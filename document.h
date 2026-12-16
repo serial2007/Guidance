@@ -19,6 +19,8 @@ inline QString write(QTextDocument *doc) {
       meta["quote"] = f.intProperty(QTextFormat::BlockQuoteLevel);
     if (f.headingLevel())
       meta["heading"] = f.headingLevel();
+    if (f.intProperty(BlockMeta::ChineseIndent))
+      meta["zhIndent"] = f.intProperty(BlockMeta::ChineseIndent);
     QJsonArray inlineCode;
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       auto frag = it.fragment();
@@ -39,7 +41,7 @@ inline QString write(QTextDocument *doc) {
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       auto frag = it.fragment();
       auto cf = frag.charFormat();
-      if (!cf.isImageFormat())
+      if (!cf.isImageFormat() || FormulaMeta::isFormula(cf))
         continue;
       if (cf.hasProperty(ImageMeta::Original) ||
           cf.hasProperty(ImageMeta::Rotation) ||
@@ -56,6 +58,25 @@ inline QString write(QTextDocument *doc) {
     }
     if (!images.isEmpty())
       meta["images"] = images;
+    QJsonArray formulas;
+    for (auto it = b.begin(); !it.atEnd(); ++it) {
+      auto frag = it.fragment();
+      auto cf = frag.charFormat();
+      if (!FormulaMeta::isFormula(cf))
+        continue;
+      double font = FormulaMeta::effectiveFontSize(cf, ZoomMeta::factor(doc));
+      if (font <= 0.1)
+        font = cf.property(FormulaMeta::FontSize).toDouble();
+      QJsonArray run{frag.position() - b.position(),
+                     cf.property(FormulaMeta::Source).toString(),
+                     cf.property(FormulaMeta::Display).toBool(),
+                     font,
+                     cf.property(FormulaMeta::WidthAt10).toDouble(),
+                     cf.property(FormulaMeta::HeightAt10).toDouble()};
+      formulas.append(run);
+    }
+    if (!formulas.isEmpty())
+      meta["formulas"] = formulas;
     QJsonArray fontQueues;
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       auto frag = it.fragment();
@@ -84,11 +105,57 @@ inline QString write(QTextDocument *doc) {
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       auto frag = it.fragment();
       auto cf = frag.charFormat();
-      if (!cf.property(FontMeta::AutoFamily).toBool())
-        continue;
-      cf.clearProperty(QTextFormat::FontFamilies);
-      cf.clearProperty(FontMeta::AutoFamily);
-      cleanups.append({frag.position(), frag.position() + frag.length(), cf});
+      bool changed = false;
+      if (cf.property(FontMeta::AutoFamily).toBool()) {
+        cf.clearProperty(QTextFormat::FontFamilies);
+        cf.clearProperty(FontMeta::AutoFamily);
+        changed = true;
+      }
+      if (cf.hasProperty(ZoomMeta::PointSize)) {
+        const double base = cf.property(ZoomMeta::PointSize).toDouble();
+        if (base > 0)
+          cf.setFontPointSize(base);
+        else
+          cf.clearProperty(QTextFormat::FontPointSize);
+        cf.clearProperty(ZoomMeta::PointSize);
+        changed = true;
+      }
+      if (cf.isImageFormat()) {
+        bool imageChanged = false;
+        auto img = cf.toImageFormat();
+        if (FormulaMeta::isFormula(cf)) {
+          const double fs = cf.property(FormulaMeta::FontSize).toDouble();
+          const double w10 = cf.property(FormulaMeta::WidthAt10).toDouble();
+          const double h10 = cf.property(FormulaMeta::HeightAt10).toDouble();
+          if (fs > 0.01 && w10 > 0 && h10 > 0) {
+            img.setWidth(w10 * fs / 10.0);
+            img.setHeight(h10 * fs / 10.0);
+          }
+          img.clearProperty(ZoomMeta::ImageWidth);
+          img.clearProperty(ZoomMeta::ImageHeight);
+          cf = img;
+          changed = true;
+        } else if (img.hasProperty(ZoomMeta::ImageWidth)) {
+          const double base = img.property(ZoomMeta::ImageWidth).toDouble();
+          if (base > 0)
+            img.setWidth(base);
+          img.clearProperty(ZoomMeta::ImageWidth);
+          imageChanged = true;
+        }
+        if (img.hasProperty(ZoomMeta::ImageHeight)) {
+          const double base = img.property(ZoomMeta::ImageHeight).toDouble();
+          if (base > 0)
+            img.setHeight(base);
+          img.clearProperty(ZoomMeta::ImageHeight);
+          imageChanged = true;
+        }
+        if (imageChanged) {
+          cf = img;
+          changed = true;
+        }
+      }
+      if (changed)
+        cleanups.append({frag.position(), frag.position() + frag.length(), cf});
     }
   }
   std::unique_ptr<QTextDocument> htmlDoc(doc->clone());
@@ -97,6 +164,66 @@ inline QString write(QTextDocument *doc) {
     fc.setPosition(cleanup.from);
     fc.setPosition(cleanup.to, QTextCursor::KeepAnchor);
     fc.setCharFormat(cleanup.format);
+  }
+  for (auto b = htmlDoc->begin(); b.isValid(); b = b.next()) {
+    QTextCursor bc(htmlDoc.get());
+    bc.setPosition(b.position());
+    auto bcf = bc.blockCharFormat();
+    if (bcf.hasProperty(ZoomMeta::PointSize)) {
+      const double base = bcf.property(ZoomMeta::PointSize).toDouble();
+      if (base > 0)
+        bcf.setFontPointSize(base);
+      else
+        bcf.clearProperty(QTextFormat::FontPointSize);
+      bcf.clearProperty(ZoomMeta::PointSize);
+      bc.setBlockCharFormat(bcf);
+    }
+    auto bf = b.blockFormat();
+    if (bf.hasProperty(LayoutMeta::BaseLeft) ||
+        bf.hasProperty(LayoutMeta::BaseRight)) {
+      if (bf.hasProperty(LayoutMeta::BaseLeft))
+        bf.setLeftMargin(bf.property(LayoutMeta::BaseLeft).toDouble());
+      if (bf.hasProperty(LayoutMeta::BaseRight))
+        bf.setRightMargin(bf.property(LayoutMeta::BaseRight).toDouble());
+      bf.clearProperty(LayoutMeta::BaseLeft);
+      bf.clearProperty(LayoutMeta::BaseRight);
+      QTextCursor fc(htmlDoc.get());
+      fc.setPosition(b.position());
+      fc.setBlockFormat(bf);
+    }
+  }
+  for (auto *table : Markdown::tables(htmlDoc.get())) {
+    auto f = table->format();
+    const int cols = table->columns();
+    if (f.hasProperty(TableMeta::PercentInfo)) {
+      const auto pct = f.property(TableMeta::PercentInfo).toStringList();
+      if (pct.size() == cols + 1) {
+        f.setWidth(QTextLength(QTextLength::PercentageLength,
+                               pct.at(0).toDouble()));
+        QList<QTextLength> constraints;
+        for (int i = 1; i <= cols; ++i)
+          constraints << QTextLength(QTextLength::PercentageLength,
+                                     pct.at(i).toDouble());
+        f.setColumnWidthConstraints(constraints);
+      }
+      f.clearProperty(TableMeta::PercentInfo);
+    } else if (f.hasProperty(TableMeta::BaseWidths)) {
+      const auto strings = f.property(TableMeta::BaseWidths).toStringList();
+      if (strings.size() == cols) {
+        QList<QTextLength> constraints;
+        int total = 0;
+        for (const QString &value : strings) {
+          const int w = value.toInt();
+          total += w;
+          constraints << QTextLength(QTextLength::FixedLength, w);
+        }
+        f.setWidth(QTextLength(QTextLength::FixedLength, total));
+        f.setColumnWidthConstraints(constraints);
+      }
+      f.clearProperty(TableMeta::BaseWidths);
+    }
+    f.setLeftMargin(0);
+    table->setFormat(f);
   }
   QString html = htmlDoc->toHtml();
   html.replace(QRegularExpression("<body\\b[^>]*>"), "<body>");
@@ -113,6 +240,8 @@ inline bool read(QTextDocument *doc, const QString &html) {
           QByteArray::fromBase64(html.mid(pos + 14).chopped(3).toLatin1()))
           .array();
   doc->setHtml(html.left(pos));
+  for (auto *table : Markdown::tables(doc))
+    Markdown::normalizeTable(table);
   for (const auto &entry : blocks) {
     auto meta = entry.toObject();
     auto b = doc->findBlockByNumber(meta["block"].toInt());
@@ -131,6 +260,8 @@ inline bool read(QTextDocument *doc, const QString &html) {
       f.setProperty(QTextFormat::BlockQuoteLevel, meta["quote"].toInt());
     if (meta.contains("heading"))
       f.setHeadingLevel(meta["heading"].toInt());
+    if (meta.contains("zhIndent"))
+      f.setProperty(BlockMeta::ChineseIndent, meta["zhIndent"].toInt());
     c.setBlockFormat(f);
     for (auto run : meta["inline"].toArray()) {
       const auto range = run.toArray();
@@ -164,6 +295,36 @@ inline bool read(QTextDocument *doc, const QString &html) {
         imageFormat.setProperty(ImageMeta::WantedWidth, range.at(3).toDouble());
         imageFormat.setProperty(ImageMeta::WantedHeight, range.at(4).toDouble());
       }
+      c.setCharFormat(imageFormat);
+    }
+    for (auto run : meta["formulas"].toArray()) {
+      const auto range = run.toArray();
+      int start = range.at(0).toInt();
+      if (start < 0 || start >= b.length() - 1)
+        continue;
+      c.setPosition(b.position() + start);
+      c.setPosition(c.position() + 1, QTextCursor::KeepAnchor);
+      if (!c.charFormat().isImageFormat())
+        continue;
+      auto imageFormat = c.charFormat().toImageFormat();
+      const QString source = range.at(1).toString();
+      const bool display = range.at(2).toBool();
+      const double fs = range.at(3).toDouble();
+      const double w10 = range.at(4).toDouble();
+      const double h10 = range.at(5).toDouble();
+      imageFormat.setProperty(FormulaMeta::Source, source);
+      imageFormat.setProperty(FormulaMeta::Display, display);
+      imageFormat.setProperty(FormulaMeta::FontSize, fs > 0 ? fs : 11.0);
+      imageFormat.setProperty(FormulaMeta::WidthAt10, w10);
+      imageFormat.setProperty(FormulaMeta::HeightAt10, h10);
+      if (fs > 0 && w10 > 0 && h10 > 0) {
+        imageFormat.setWidth(w10 * fs / 10.0);
+        imageFormat.setHeight(h10 * fs / 10.0);
+      }
+      imageFormat.clearProperty(ZoomMeta::ImageWidth);
+      imageFormat.clearProperty(ZoomMeta::ImageHeight);
+      imageFormat.clearProperty(ImageMeta::WantedWidth);
+      imageFormat.clearProperty(ImageMeta::WantedHeight);
       c.setCharFormat(imageFormat);
     }
     for (auto run : meta["fontQueues"].toArray()) {

@@ -7,6 +7,38 @@ inline QSettings &preferences() {
   return prefs;
 }
 
+inline QString codeFontFamily() {
+  const QString chosen = preferences().value("codeFont").toString().trimmed();
+  const auto families = QFontDatabase::families();
+  if (!chosen.isEmpty() && families.contains(chosen))
+    return chosen;
+  return QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
+}
+
+inline QFont codeFont() {
+  QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+  font.setFamily(codeFontFamily());
+  font.setFixedPitch(true);
+  font.setStyleHint(QFont::Monospace);
+  return font;
+}
+
+inline bool isMonospaceFamily(const QString &family) {
+  if (family.trimmed().isEmpty())
+    return false;
+  if (!QFontDatabase::isFixedPitch(family))
+    return false;
+  QFont font(family);
+  font.setStyleHint(QFont::Monospace);
+  QFontMetricsF metrics(font);
+  const qreal zero = metrics.horizontalAdvance(QLatin1Char('0'));
+  const qreal wide = metrics.horizontalAdvance(QLatin1Char('M'));
+  const qreal narrow = metrics.horizontalAdvance(QLatin1Char('i'));
+  if (zero <= 0.1)
+    return false;
+  return qAbs(zero - wide) < 0.1 && qAbs(zero - narrow) < 0.1;
+}
+
 inline QString &systemStyleName() {
   static QString name;
   return name;
@@ -92,7 +124,8 @@ public:
   static QString saveAsset(const QImage &image) { return storeImage(image); }
   explicit Formatting(QTextEdit *view) : page(view) {}
 
-  void changeSelection(std::function<void(QTextCharFormat &)> update) {
+  void changeSelection(std::function<void(QTextCharFormat &)> update,
+                       bool skipInlineCode = false) {
     auto c = page->textCursor();
     if (!c.hasSelection())
       return;
@@ -110,6 +143,8 @@ public:
         auto frag = i.fragment();
         auto f = frag.charFormat();
         const bool inlineCode = f.fontFixedPitch();
+        if (skipInlineCode && inlineCode)
+          continue;
         if (Markdown::special(f) && !inlineCode)
           continue;
         int from = qMax(start, frag.position()),
@@ -134,6 +169,281 @@ public:
     c.endEditBlock();
   }
 
+  static QList<QPair<int, int>> inlineCodeRanges(const QTextBlock &block) {
+    QList<QPair<int, int>> result;
+    if (!block.isValid() || Markdown::code(block))
+      return result;
+    int start = -1, end = -1;
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+      const auto frag = it.fragment();
+      const auto f = frag.charFormat();
+      const bool code = f.fontFixedPitch() && !f.isImageFormat();
+      const int from = frag.position();
+      const int to = from + frag.length();
+      if (code) {
+        if (start >= 0 && from == end)
+          end = to;
+        else {
+          if (start >= 0)
+            result.append({start, end});
+          start = from;
+          end = to;
+        }
+      } else if (start >= 0) {
+        result.append({start, end});
+        start = -1;
+        end = -1;
+      }
+    }
+    if (start >= 0)
+      result.append({start, end});
+    return result;
+  }
+
+  bool cursorInInlineCode(const QTextCursor &cursor) const {
+    if (Markdown::code(cursor.block()))
+      return false;
+    const auto ranges = inlineCodeRanges(cursor.block());
+    if (cursor.hasSelection()) {
+      const int start = cursor.selectionStart();
+      const int end = cursor.selectionEnd();
+      for (const auto &range : ranges)
+        if (range.second > start && range.first < end)
+          return true;
+      return false;
+    }
+    const int pos = cursor.position();
+    for (const auto &range : ranges) {
+      if (pos >= range.first && pos < range.second)
+        return true;
+      if (pos == range.second && cursor.charFormat().fontFixedPitch())
+        return true;
+    }
+    return ranges.isEmpty() && cursor.charFormat().fontFixedPitch();
+  }
+
+  bool cursorInFormula(const QTextCursor &cursor) const {
+    auto check = [&](const QTextBlock &b) {
+      if (!b.isValid() || Markdown::code(b))
+        return false;
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto frag = it.fragment();
+        if (!FormulaMeta::isFormula(frag.charFormat()))
+          continue;
+        const int from = frag.position();
+        const int to = from + frag.length();
+        if (cursor.hasSelection()) {
+          if (to > cursor.selectionStart() && from < cursor.selectionEnd())
+            return true;
+        } else if (cursor.position() >= from && cursor.position() <= to) {
+          return true;
+        }
+      }
+      return false;
+    };
+    if (!cursor.hasSelection())
+      return check(cursor.block());
+    auto *doc = page->document();
+    for (auto b = doc->findBlock(cursor.selectionStart());
+         b.isValid() && b.position() < cursor.selectionEnd(); b = b.next())
+      if (check(b))
+        return true;
+    return false;
+  }
+  void changeCodeFontSizes(std::function<double(double)> nextSize,
+                           double absolutePoints = -1.0) {
+    struct Change {
+      int from, to;
+      QTextCharFormat format;
+    };
+    struct BlockChange {
+      int position;
+      QTextCharFormat format;
+    };
+    auto *doc = page->document();
+    const QTextCursor original = page->textCursor();
+    const bool hasSelection = original.hasSelection();
+    const int selStart = hasSelection ? original.selectionStart()
+                                      : original.position();
+    const int selEnd = hasSelection ? original.selectionEnd()
+                                    : original.position();
+    const double factor = ZoomMeta::factor(doc);
+    double defaultDisplay = doc->defaultFont().pointSizeF();
+    if (defaultDisplay <= 0)
+      defaultDisplay = QFontInfo(page->font()).pointSizeF();
+    auto targetFor = [&](double current) -> double {
+      if (absolutePoints > 0)
+        return absolutePoints;
+      const double base = current > 0.01 ? current : defaultDisplay;
+      const double next = nextSize(base);
+      return next > 0.01 ? next : base;
+    };
+    QList<Change> changes;
+    QList<BlockChange> blockChanges;
+    auto changeFragment = [&](int from, int to, const QTextCharFormat &format) {
+      if (from >= to)
+        return;
+      const double current =
+          format.fontPointSize() > 0 ? format.fontPointSize() : defaultDisplay;
+      const double target = targetFor(current);
+      if (target <= 0)
+        return;
+      QTextCharFormat next = format;
+      ZoomMeta::setDisplayPointSize(next, target, factor);
+      next.clearProperty(QTextFormat::FontSizeAdjustment);
+      if (next != format)
+        changes.append({from, to, next});
+    };
+    auto processBlockCode = [&](QTextBlock block) {
+      if (!Markdown::code(block))
+        return;
+      for (QTextBlock b = block; b.isValid(); b = b.next()) {
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+          const auto frag = it.fragment();
+          changeFragment(frag.position(), frag.position() + frag.length(),
+                         frag.charFormat());
+        }
+        QTextCursor bc(doc);
+        bc.setPosition(b.position());
+        const auto bcf = bc.blockCharFormat();
+        const double current =
+            bcf.fontPointSize() > 0 ? bcf.fontPointSize() : defaultDisplay;
+        const double target = targetFor(current);
+        if (target > 0) {
+          QTextCharFormat next = bcf;
+          ZoomMeta::setDisplayPointSize(next, target, factor);
+          next.clearProperty(QTextFormat::FontSizeAdjustment);
+          if (next != bcf)
+            blockChanges.append({b.position(), next});
+        }
+        if (!Markdown::code(b.next()))
+          break;
+      }
+    };
+    QSet<int> codeRunStarts;
+    auto addCodeRun = [&](QTextBlock block) {
+      if (!Markdown::code(block))
+        return;
+      QTextBlock first = block;
+      while (Markdown::code(first.previous()))
+        first = first.previous();
+      if (codeRunStarts.contains(first.position()))
+        return;
+      codeRunStarts.insert(first.position());
+      processBlockCode(first);
+    };
+    QSet<int> formulaPositions;
+    auto addFormulaImages = [&](QTextBlock block) {
+      if (!block.isValid() || Markdown::code(block))
+        return;
+      for (auto it = block.begin(); !it.atEnd(); ++it) {
+        const auto frag = it.fragment();
+        const auto cf = frag.charFormat();
+        if (!FormulaMeta::isFormula(cf))
+          continue;
+        const int from = frag.position();
+        const int to = from + frag.length();
+        const bool touched =
+            hasSelection ? (to > selStart && from < selEnd)
+                         : (selStart >= from && selStart <= to);
+        if (!touched || formulaPositions.contains(from))
+          continue;
+        formulaPositions.insert(from);
+        double baseFont = cf.property(FormulaMeta::FontSize).toDouble();
+        if (baseFont <= 0.01)
+          baseFont = defaultDisplay / factor;
+        const double target = targetFor(baseFont * factor);
+        if (target <= 0)
+          continue;
+        QTextCharFormat next = cf;
+        FormulaMeta::setBaseFontSize(next, target / factor, factor);
+        if (next != cf)
+          changes.append({from, to, next});
+      }
+    };
+    QList<QPair<QTextBlock, QPair<int, int>>> inlineSegments;
+    auto addInlineSegments = [&](QTextBlock block) {
+      for (const auto &range : inlineCodeRanges(block)) {
+        const bool touched =
+            hasSelection ? (range.second > selStart && range.first < selEnd)
+                         : ((selStart >= range.first && selStart < range.second) ||
+                            (selStart == range.second &&
+                             original.charFormat().fontFixedPitch()));
+        if (touched)
+          inlineSegments.append({block, range});
+      }
+    };
+    if (hasSelection) {
+      for (auto b = doc->findBlock(selStart);
+           b.isValid() && b.position() < selEnd; b = b.next()) {
+        if (b.position() + b.length() <= selStart)
+          continue;
+        if (Markdown::code(b))
+          addCodeRun(b);
+        else {
+          addInlineSegments(b);
+          addFormulaImages(b);
+        }
+      }
+    } else {
+      const QTextBlock b = original.block();
+      if (Markdown::code(b))
+        addCodeRun(b);
+      else {
+        addInlineSegments(b);
+        addFormulaImages(b);
+      }
+    }
+    for (const auto &item : inlineSegments) {
+      const QTextBlock &b = item.first;
+      const int from = item.second.first, to = item.second.second;
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto frag = it.fragment();
+        const int a = qMax(from, frag.position());
+        const int z = qMin(to, frag.position() + frag.length());
+        if (a < z)
+          changeFragment(a, z, frag.charFormat());
+      }
+    }
+    if (!hasSelection && changes.isEmpty() && blockChanges.isEmpty() &&
+        original.charFormat().fontFixedPitch() &&
+        !Markdown::code(original.block())) {
+      auto f = original.charFormat();
+      const double current =
+          f.fontPointSize() > 0 ? f.fontPointSize() : defaultDisplay;
+      const double target = targetFor(current);
+      if (target > 0) {
+        ZoomMeta::setDisplayPointSize(f, target, factor);
+        f.clearProperty(QTextFormat::FontSizeAdjustment);
+        page->mergeCurrentCharFormat(f);
+      }
+      return;
+    }
+    if (changes.isEmpty() && blockChanges.isEmpty())
+      return;
+    QTextCursor edit(doc);
+    edit.beginEditBlock();
+    for (const auto &change : changes) {
+      edit.setPosition(change.from);
+      edit.setPosition(change.to, QTextCursor::KeepAnchor);
+      edit.setCharFormat(change.format);
+    }
+    for (const auto &change : blockChanges) {
+      edit.setPosition(change.position);
+      edit.setBlockCharFormat(change.format);
+    }
+    edit.endEditBlock();
+    QTextCursor restored = page->textCursor();
+    if (hasSelection) {
+      restored.setPosition(original.anchor());
+      restored.setPosition(original.position(), QTextCursor::KeepAnchor);
+    } else {
+      restored.setPosition(original.position());
+    }
+    page->setTextCursor(restored);
+    page->viewport()->update();
+  }
+
   static bool isWesternCharacter(QChar ch) {
     const ushort u = ch.unicode();
     if (u < 0x0250)
@@ -145,6 +455,8 @@ public:
     auto original = page->textCursor();
     if (!original.hasSelection())
       return;
+    if (points > 0)
+      changeCodeFontSizes([](double) { return 0.0; }, points);
     struct Change {
       int from, to;
       QTextCharFormat format;
@@ -183,8 +495,8 @@ public:
             else
               f.clearProperty(QTextFormat::FontFamilies);
           }
-          if (points > 0) {
-            f.setFontPointSize(points);
+          if (points > 0 && !inlineCode) {
+            ZoomMeta::setDisplayPointSize(f, points, ZoomMeta::factor(doc));
             f.clearProperty(QTextFormat::FontSizeAdjustment);
           }
           f.clearProperty(FontMeta::AutoFamily);
@@ -212,9 +524,11 @@ public:
     restored.setPosition(original.anchor());
     restored.setPosition(original.position(), QTextCursor::KeepAnchor);
     page->setTextCursor(restored);
+    page->viewport()->update();
   }
 
-  void fonts(std::function<void()> applyGlobal) {
+  void fonts(std::function<void()> applyGlobal,
+             std::function<void()> applyCodeFont = {}) {
     auto all = QFontDatabase::families();
     if (!all.contains(QApplication::font().family()))
       all.prepend(QApplication::font().family());
@@ -254,6 +568,13 @@ public:
             .toDouble();
     if (selected && currentFormat.fontPointSize() > 0)
       initialSize = currentFormat.fontPointSize();
+    if (selected && FormulaMeta::isFormula(currentFormat)) {
+      const double formulaSize =
+          FormulaMeta::displayFontSize(currentFormat,
+                                       ZoomMeta::factor(page->document()));
+      if (formulaSize > 0.01)
+        initialSize = formulaSize;
+    }
 
     QDialog dialog(page);
     dialog.setWindowTitle("字体选项");
@@ -332,6 +653,78 @@ public:
     points->setSuffix(" pt");
     points->setValue(initialSize);
     form->addRow("字号", points);
+
+    QStringList monoFamilies;
+    for (const QString &family : all)
+      if (isMonospaceFamily(family))
+        monoFamilies << family;
+    QString selectedCodeFont = codeFontFamily();
+    if (!monoFamilies.contains(selectedCodeFont))
+      monoFamilies.prepend(selectedCodeFont);
+
+    auto *codeGroup = new QGroupBox("默认等宽字体");
+    auto *codeGroupLayout = new QVBoxLayout(codeGroup);
+    codeGroupLayout->setContentsMargins(8, 6, 8, 6);
+    auto *codeRow = new QHBoxLayout;
+    auto *codeCurrent = new QLabel;
+    auto *codeButton = new QPushButton("默认等宽字体…");
+    codeRow->addWidget(codeCurrent, 1);
+    codeRow->addWidget(codeButton);
+    codeGroupLayout->addLayout(codeRow);
+    auto *codePreview = new QLabel("代码示例：int main() { return 0; }");
+    codePreview->setTextInteractionFlags(Qt::NoTextInteraction);
+    codeGroupLayout->addWidget(codePreview);
+    auto refreshCodePresentation = [&] {
+      codeCurrent->setText("当前：" + selectedCodeFont);
+      QFont previewFont;
+      previewFont.setFamilies({selectedCodeFont});
+      previewFont.setFixedPitch(true);
+      previewFont.setStyleHint(QFont::Monospace);
+      previewFont.setPointSizeF(10.0);
+      codePreview->setFont(previewFont);
+    };
+    refreshCodePresentation();
+    QObject::connect(codeButton, &QPushButton::clicked, &dialog, [&] {
+      QDialog codeDialog(&dialog);
+      codeDialog.setWindowTitle("默认等宽字体");
+      codeDialog.resize(440, 360);
+      auto *layout = new QVBoxLayout(&codeDialog);
+      layout->addWidget(new QLabel(
+          "用于全局代码显示（代码块、行内代码及源码模式）："));
+      auto *list = new QListWidget;
+      list->addItems(monoFamilies);
+      const auto matches = list->findItems(selectedCodeFont, Qt::MatchExactly);
+      if (!matches.isEmpty())
+        list->setCurrentItem(matches.first());
+      layout->addWidget(list, 1);
+      auto *preview = new QLabel("代码示例：int main() { return 0; }");
+      preview->setMinimumHeight(42);
+      layout->addWidget(preview);
+      auto refreshPreview = [&](const QString &family) {
+        QFont f;
+        f.setFamilies({family});
+        f.setFixedPitch(true);
+        f.setStyleHint(QFont::Monospace);
+        f.setPointSizeF(11.0);
+        preview->setFont(f);
+      };
+      if (list->currentItem())
+        refreshPreview(list->currentItem()->text());
+      QObject::connect(list, &QListWidget::currentTextChanged, &codeDialog,
+                       [&](const QString &family) { refreshPreview(family); });
+      auto *buttons = new QDialogButtonBox(
+          QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+      layout->addWidget(buttons);
+      QObject::connect(buttons, &QDialogButtonBox::accepted, &codeDialog,
+                       &QDialog::accept);
+      QObject::connect(buttons, &QDialogButtonBox::rejected, &codeDialog,
+                       &QDialog::reject);
+      if (codeDialog.exec() == QDialog::Accepted && list->currentItem()) {
+        selectedCodeFont = list->currentItem()->text();
+        refreshCodePresentation();
+      }
+    });
+    form->addRow("默认等宽字体", codeGroup);
 
     auto *preview = new QLabel("关于 今天...... Aa 123");
     preview->setMinimumHeight(46);
@@ -470,6 +863,11 @@ public:
                          : englishCombo->currentText();
     }
     const double finalSize = points->value();
+    const QString finalCodeFont = selectedCodeFont.trimmed();
+    if (!finalCodeFont.isEmpty()) {
+      preferences().setValue("codeFont", finalCodeFont);
+      preferences().sync();
+    }
     if (!defaultFontMode) {
       preferences().setValue("useFontQueue", useQueue->isChecked());
       QStringList recent = preferences().value("recentFonts").toStringList();
@@ -477,6 +875,11 @@ public:
         recent.removeAll(*it);
         recent.prepend(*it);
       }
+      QString composite = finalQueue.join(",");
+      if (!finalEnglish.isEmpty())
+        composite += "+" + finalEnglish;
+      recent.removeAll(composite);
+      recent.prepend(composite);
       preferences().setValue("recentFonts", recent.mid(0, 10));
     }
     if (result == 1) {
@@ -500,6 +903,8 @@ public:
       else
         applyFontConfig(finalQueue, finalEnglish, finalSize);
     }
+    if (applyCodeFont)
+      applyCodeFont();
     page->setFocus();
   }
 
@@ -582,6 +987,7 @@ public:
     ratio->setChecked(true);
     auto *restoreAspect = new QPushButton("恢复长宽比");
     auto *restoreSize = new QPushButton("恢复默认尺寸");
+    auto *saveImage = new QPushButton("下载图片");
     auto *replace = new QPushButton("更换图片");
     form->addRow("替代文字", alt);
     form->addRow("宽度", w);
@@ -594,8 +1000,33 @@ public:
     optionsLayout->addStretch();
     optionsLayout->addWidget(restoreAspect);
     optionsLayout->addWidget(restoreSize);
+    if (editing)
+      optionsLayout->addWidget(saveImage);
     optionsLayout->addWidget(replace);
     form->addRow(optionsRow);
+    QObject::connect(saveImage, &QPushButton::clicked, &dialog, [&] {
+      QImage current = originalImage;
+      const double degrees = std::fmod(angle->value(), 360.0);
+      if (degrees > 0.05 && degrees < 359.95)
+        current = originalImage.transformed(QTransform().rotate(degrees),
+                                            Qt::SmoothTransformation);
+      if (current.isNull()) {
+        QMessageBox::warning(&dialog, "下载图片", "没有可下载的图片。");
+        return;
+      }
+      QString path = QFileDialog::getSaveFileName(
+          &dialog, "下载图片", "图片.png",
+          "PNG 图片 (*.png);;JPEG 图片 (*.jpg *.jpeg);;WebP 图片 (*.webp);;"
+          "BMP 图片 (*.bmp)");
+      if (path.isEmpty())
+        return;
+      const QString suffix = QFileInfo(path).suffix().toLower();
+      if (suffix.isEmpty())
+        path += ".png";
+      if (!current.save(path)) {
+        QMessageBox::warning(&dialog, "下载图片", "无法保存图片。");
+      }
+    });
     QObject::connect(restoreAspect, &QPushButton::clicked, &dialog, [&] {
       ratio->setChecked(true);
       aspect = rotatedAspect(angle->value());
@@ -676,8 +1107,8 @@ public:
       format.clearProperty(ImageMeta::Rotation);
     }
     format.setProperty(QTextFormat::ImageAltText, alt->text());
-    format.setWidth(w->value());
-    format.setHeight(h->value());
+    ZoomMeta::setDisplayImageSize(format, w->value(), h->value(),
+                                  ZoomMeta::factor(page->document()));
     format.clearProperty(ImageMeta::WantedWidth);
     format.clearProperty(ImageMeta::WantedHeight);
     target.insertImage(format);

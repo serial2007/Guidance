@@ -20,6 +20,186 @@ constexpr int Queue = QTextFormat::UserProperty + 71;
 constexpr int English = QTextFormat::UserProperty + 72;
 }
 
+namespace FormulaMeta {
+constexpr int Source = QTextFormat::UserProperty + 100;
+constexpr int Display = QTextFormat::UserProperty + 101;
+constexpr int FontSize = QTextFormat::UserProperty + 102;
+constexpr int WidthAt10 = QTextFormat::UserProperty + 103;
+constexpr int HeightAt10 = QTextFormat::UserProperty + 104;
+}
+
+namespace BlockMeta {
+constexpr int ChineseIndent = QTextFormat::UserProperty + 92;
+}
+
+namespace LayoutMeta {
+constexpr int BaseLeft = QTextFormat::UserProperty + 93;
+constexpr int BaseRight = QTextFormat::UserProperty + 94;
+}
+
+namespace TableMeta {
+constexpr int BaseWidths = QTextFormat::UserProperty + 90;
+constexpr int PercentInfo = QTextFormat::UserProperty + 95;
+constexpr int BasePadding = QTextFormat::UserProperty + 96;
+}
+
+namespace ZoomMeta {
+constexpr int PointSize = QTextFormat::UserProperty + 80;
+constexpr int ImageWidth = QTextFormat::UserProperty + 81;
+constexpr int ImageHeight = QTextFormat::UserProperty + 82;
+inline double factor(const QTextDocument *doc) {
+  if (!doc)
+    return 1.0;
+  const double value = doc->property("guidanceZoomFactor").toDouble();
+  return value > 0.01 ? value : 1.0;
+}
+inline double basePointSize(const QTextCharFormat &f) {
+  if (f.hasProperty(PointSize)) {
+    const double base = f.property(PointSize).toDouble();
+    if (base > 0)
+      return base;
+  }
+  return f.fontPointSize();
+}
+inline void setDisplayPointSize(QTextCharFormat &f, double points,
+                                double factor) {
+  if (points <= 0) {
+    f.clearProperty(QTextFormat::FontPointSize);
+    f.clearProperty(PointSize);
+    return;
+  }
+  f.setFontPointSize(points);
+  if (factor > 0 && qAbs(factor - 1.0) > 1e-6)
+    f.setProperty(PointSize, points / factor);
+  else
+    f.clearProperty(PointSize);
+}
+inline double baseImageWidth(const QTextCharFormat &f) {
+  if (f.hasProperty(ImageWidth))
+    return f.property(ImageWidth).toDouble();
+  return f.toImageFormat().width();
+}
+inline double baseImageHeight(const QTextCharFormat &f) {
+  if (f.hasProperty(ImageHeight))
+    return f.property(ImageHeight).toDouble();
+  return f.toImageFormat().height();
+}
+inline void setDisplayImageSize(QTextCharFormat &f, double width, double height,
+                                double factor) {
+  auto img = f.toImageFormat();
+  img.setWidth(width);
+  img.setHeight(height);
+  if (factor > 0 && qAbs(factor - 1.0) > 1e-6) {
+    if (width > 0)
+      img.setProperty(ImageWidth, width / factor);
+    else
+      img.clearProperty(ImageWidth);
+    if (height > 0)
+      img.setProperty(ImageHeight, height / factor);
+    else
+      img.clearProperty(ImageHeight);
+  } else {
+    img.clearProperty(ImageWidth);
+    img.clearProperty(ImageHeight);
+  }
+  f = img;
+}
+}
+
+namespace FormulaMeta {
+inline bool isFormula(const QTextCharFormat &f) {
+  return f.isImageFormat() && f.hasProperty(Source);
+}
+inline QSizeF expectedDisplaySize(double w10, double h10, double baseFont,
+                                  double zoomFactor) {
+  const double zoom = zoomFactor > 0.01 ? zoomFactor : 1.0;
+  return QSizeF(w10 * baseFont / 10.0 * zoom,
+                h10 * baseFont / 10.0 * zoom);
+}
+inline void applyGeometry(QTextCharFormat &f, double zoomFactor) {
+  if (!isFormula(f))
+    return;
+  const double w10 = f.property(WidthAt10).toDouble();
+  const double h10 = f.property(HeightAt10).toDouble();
+  double font = f.property(FontSize).toDouble();
+  if (font <= 0.01)
+    font = 11.0;
+  if (w10 <= 0 || h10 <= 0)
+    return;
+  const double zoom = zoomFactor > 0.01 ? zoomFactor : 1.0;
+  const QSizeF size = expectedDisplaySize(w10, h10, font, zoom);
+  ZoomMeta::setDisplayImageSize(f, size.width(), size.height(), zoom);
+}
+inline void setBaseFontSize(QTextCharFormat &f, double newBaseFont,
+                            double zoomFactor) {
+  if (!isFormula(f) || newBaseFont <= 0.01)
+    return;
+  double w10 = f.property(WidthAt10).toDouble();
+  double h10 = f.property(HeightAt10).toDouble();
+  if (w10 <= 0 || h10 <= 0) {
+    const double oldFont = f.property(FontSize).toDouble();
+    if (oldFont > 0.01) {
+      w10 = ZoomMeta::baseImageWidth(f) / oldFont * 10.0;
+      h10 = ZoomMeta::baseImageHeight(f) / oldFont * 10.0;
+      f.setProperty(WidthAt10, w10);
+      f.setProperty(HeightAt10, h10);
+    }
+  }
+  f.setProperty(FontSize, newBaseFont);
+  f.clearProperty(ImageMeta::WantedWidth);
+  f.clearProperty(ImageMeta::WantedHeight);
+  applyGeometry(f, zoomFactor);
+}
+inline double displayFontSize(const QTextCharFormat &f, double zoomFactor) {
+  const double base = f.property(FontSize).toDouble();
+  const double zoom = zoomFactor > 0.01 ? zoomFactor : 1.0;
+  return base > 0 ? base * zoom : 0.0;
+}
+inline double effectiveFontSize(const QTextCharFormat &f, double zoomFactor,
+                                double *scaleOut = nullptr) {
+  if (scaleOut)
+    *scaleOut = 1.0;
+  if (!isFormula(f))
+    return f.property(FontSize).toDouble();
+  double font = f.property(FontSize).toDouble();
+  if (font <= 0.01)
+    font = 11.0;
+  const double w10 = f.property(WidthAt10).toDouble();
+  const double h10 = f.property(HeightAt10).toDouble();
+  if (w10 <= 0 || h10 <= 0)
+    return font;
+  const double zoom = zoomFactor > 0.01 ? zoomFactor : 1.0;
+  const auto img = f.toImageFormat();
+  const QSizeF expected = expectedDisplaySize(w10, h10, font, zoom);
+  double w = img.width();
+  double h = img.height();
+  if (img.hasProperty(ImageMeta::WantedWidth) &&
+      img.hasProperty(ImageMeta::WantedHeight)) {
+    const double ww = img.property(ImageMeta::WantedWidth).toDouble();
+    const double wh = img.property(ImageMeta::WantedHeight).toDouble();
+    if (ww > 0.01 && wh > 0.01) {
+      w = ww * zoom;
+      h = wh * zoom;
+    }
+  }
+  if (qAbs(w - expected.width()) <= 0.05 &&
+      qAbs(h - expected.height()) <= 0.05)
+    return font;
+  const double naturalW = w10 * font / 10.0 * zoom;
+  const double naturalH = h10 * font / 10.0 * zoom;
+  if (naturalW <= 0.01 || naturalH <= 0.01 || w <= 0.01 || h <= 0.01)
+    return font;
+  const double sx = w / naturalW;
+  const double sy = h / naturalH;
+  if (sx <= 0.01 || sy <= 0.01)
+    return font;
+  const double scale = std::sqrt(sx * sy);
+  if (scaleOut)
+    *scaleOut = scale;
+  return font * scale;
+}
+}
+
 namespace Markdown {
 inline bool code(const QTextBlock &b) {
   return b.isValid() &&
@@ -37,9 +217,39 @@ inline QList<QTextTable *> tables(QTextDocument *doc) {
       result << table;
   return result;
 }
+inline void normalizeTable(QTextTable *table) {
+  if (!table)
+    return;
+  const auto old = table->format();
+  QTextTableFormat f;
+  f.setHeaderRowCount(1);
+  f.setBorderCollapse(false);
+  f.setBorder(1);
+  f.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
+  f.setBorderBrush(QApplication::palette().mid());
+  f.setCellPadding(old.cellPadding());
+  f.setCellSpacing(0);
+  f.setWidth(old.width());
+  if (!old.columnWidthConstraints().isEmpty())
+    f.setColumnWidthConstraints(old.columnWidthConstraints());
+  f.setAlignment(old.alignment());
+  table->setFormat(f);
+  for (int r = 0; r < table->rows(); ++r)
+    for (int col = 0; col < table->columns(); ++col) {
+      QTextTableCellFormat fmt;
+      fmt.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
+      fmt.setBorderBrush(QApplication::palette().mid());
+      fmt.setBorder(0);
+      fmt.setRightBorder(1);
+      fmt.setBottomBorder(1);
+      table->cellAt(r, col).setFormat(fmt);
+    }
+}
 inline void layoutTable(QTextTable *table, const QList<int> &widths,
                         int padding) {
-  auto f = table->format();
+  const auto oldFormat = table->format();
+  QTextTableFormat f;
+  f.setAlignment(oldFormat.alignment());
   f.setHeaderRowCount(1);
   f.setBorderCollapse(false);
   f.setBorder(1);
@@ -61,17 +271,7 @@ inline void layoutTable(QTextTable *table, const QList<int> &widths,
                    : QTextLength(QTextLength::PercentageLength, 100));
   f.setColumnWidthConstraints(sizes);
   table->setFormat(f);
-  for (int r = 0; r < table->rows(); ++r)
-    for (int col = 0; col < table->columns(); ++col) {
-      auto cell = table->cellAt(r, col);
-      auto fmt = cell.format().toTableCellFormat();
-      fmt.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
-      fmt.setBorderBrush(QApplication::palette().mid());
-      fmt.setBorder(0);
-      fmt.setRightBorder(1);
-      fmt.setBottomBorder(1);
-      cell.setFormat(fmt);
-    }
+  normalizeTable(table);
 }
 inline QList<int> widths(QTextTable *table) {
   QList<int> result;
@@ -141,8 +341,9 @@ inline QString span(const QTextFragment &frag) {
     if (!family.isEmpty())
       css << "font-family:" + family.toHtmlEscaped();
   }
-  if (f.fontPointSize() > 0)
-    css << "font-size:" + QString::number(f.fontPointSize()) + "pt";
+  const double basePoints = ZoomMeta::basePointSize(f);
+  if (basePoints > 0)
+    css << "font-size:" + QString::number(basePoints) + "pt";
   if (f.fontUnderline())
     css << "text-decoration:underline";
   if (f.hasProperty(QTextFormat::BackgroundBrush))
@@ -171,13 +372,64 @@ inline QString span(const QTextFragment &frag) {
 
 // Let Qt write the Markdown structure. Replace only runs its writer cannot
 // express.
-inline QString write(QTextDocument *doc) {
+inline QString write(QTextDocument *doc, bool pure = false) {
+  std::unique_ptr<QTextDocument> pureDoc;
+  if (pure) {
+    pureDoc.reset(doc->clone());
+    struct FormatChange {
+      int from, to;
+      QTextCharFormat format;
+    };
+    QList<FormatChange> changes;
+    for (auto b = pureDoc->begin(); b.isValid(); b = b.next()) {
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto frag = it.fragment();
+        auto f = frag.charFormat();
+        if (f.isImageFormat())
+          continue;
+        QTextCharFormat nf = f;
+        nf.clearProperty(QTextFormat::FontFamilies);
+        nf.clearProperty(QTextFormat::FontPointSize);
+        nf.clearProperty(QTextFormat::FontUnderline);
+        nf.clearProperty(QTextFormat::TextUnderlineStyle);
+        nf.clearProperty(QTextFormat::FontOverline);
+        nf.clearProperty(QTextFormat::FontCapitalization);
+        nf.clearProperty(QTextFormat::FontLetterSpacing);
+        nf.clearProperty(QTextFormat::FontWordSpacing);
+        nf.clearProperty(QTextFormat::TextOutline);
+        nf.clearProperty(QTextFormat::ForegroundBrush);
+        nf.clearProperty(QTextFormat::BackgroundBrush);
+        nf.clearProperty(QTextFormat::TextUnderlineColor);
+        nf.clearProperty(QTextFormat::TextVerticalAlignment);
+        nf.clearProperty(InlineMeta::FamilySet);
+        nf.clearProperty(InlineMeta::Family);
+        nf.clearProperty(InlineMeta::PointSize);
+        nf.clearProperty(FontMeta::AutoFamily);
+        nf.clearProperty(FontMeta::Queue);
+        nf.clearProperty(FontMeta::English);
+        nf.clearProperty(ZoomMeta::PointSize);
+        if (nf != f)
+          changes.append({frag.position(), frag.position() + frag.length(), nf});
+      }
+    }
+    if (!changes.isEmpty()) {
+      QTextCursor edit(pureDoc.get());
+      edit.beginEditBlock();
+      for (const auto &change : changes) {
+        edit.setPosition(change.from);
+        edit.setPosition(change.to, QTextCursor::KeepAnchor);
+        edit.setCharFormat(change.format);
+      }
+      edit.endEditBlock();
+    }
+  }
+  QTextDocument *sourceDoc = pure ? pureDoc.get() : doc;
   struct Replacement {
     int pos, length;
     QString text;
   };
   QList<Replacement> replacements;
-  for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+  for (auto b = sourceDoc->begin(); b.isValid(); b = b.next()) {
     if (code(b)) {
       if (b.text().isEmpty())
         replacements << Replacement{b.position(), 0, QString()};
@@ -187,24 +439,48 @@ inline QString write(QTextDocument *doc) {
       auto frag = it.fragment();
       auto f = frag.charFormat();
       QString value;
-      if (f.isImageFormat()) {
+      if (f.isImageFormat() && f.hasProperty(FormulaMeta::Source)) {
+        const QString source = f.property(FormulaMeta::Source).toString();
+        value = f.property(FormulaMeta::Display).toBool()
+                    ? QString("$$\n%1\n$$").arg(source)
+                    : QString("$%1$").arg(source);
+      } else if (f.isImageFormat()) {
         auto img = f.toImageFormat();
         QString alt = img.stringProperty(QTextFormat::ImageAltText);
         alt.replace(']', "&#93;").replace('|', "&#124;");
-        if (img.width() > 0) {
-          alt += "|" + QString::number(qRound(img.width()));
-          if (img.height() > 0)
-            alt += "x" + QString::number(qRound(img.height()));
+        if (!pure) {
+          const double width = ZoomMeta::baseImageWidth(f);
+          const double height = ZoomMeta::baseImageHeight(f);
+          if (width > 0) {
+            alt += "|" + QString::number(qRound(width));
+            if (height > 0)
+              alt += "x" + QString::number(qRound(height));
+          }
         }
         value = "![" + alt + "](" + img.name() + ")";
-      } else
+      } else if (!pure)
         value = span(frag);
       if (!value.isEmpty())
         replacements << Replacement{frag.position(), frag.length(), value};
     }
   }
+  QJsonArray formulaSizes;
+  for (auto b = sourceDoc->begin(); b.isValid(); b = b.next()) {
+    if (code(b))
+      continue;
+    for (auto it = b.begin(); !it.atEnd(); ++it) {
+      const auto cf = it.fragment().charFormat();
+      if (!FormulaMeta::isFormula(cf))
+        continue;
+      double font = FormulaMeta::effectiveFontSize(
+          cf, ZoomMeta::factor(sourceDoc));
+      if (font <= 0.1)
+        font = cf.property(FormulaMeta::FontSize).toDouble();
+      formulaSizes.append(font);
+    }
+  }
   QJsonArray sizes;
-  for (auto *table : tables(doc)) {
+  for (auto *table : tables(sourceDoc)) {
     QJsonArray row{qRound(table->format().cellPadding())};
     for (int w : widths(table))
       row.append(w);
@@ -212,12 +488,12 @@ inline QString write(QTextDocument *doc) {
   }
   QString result;
   if (replacements.isEmpty())
-    result = doc->toMarkdown();
+    result = sourceDoc->toMarkdown();
   else {
-    std::unique_ptr<QTextDocument> copy(doc->clone());
+    std::unique_ptr<QTextDocument> copy(sourceDoc->clone());
     QTextCursor c(copy.get());
     QString prefix = QChar(0xe000);
-    const auto raw = doc->toRawText();
+    const auto raw = sourceDoc->toRawText();
     while (raw.contains(prefix))
       prefix += QChar(0xe001);
     auto token = [&](int i) {
@@ -254,9 +530,14 @@ inline QString write(QTextDocument *doc) {
         ++i;
     }
     result = lines.join('\n');
-    result += "\n<!--guidance-tables:" +
-              QJsonDocument(sizes).toJson(QJsonDocument::Compact) + "-->\n";
+    if (!pure)
+      result += "\n<!--guidance-tables:" +
+                QJsonDocument(sizes).toJson(QJsonDocument::Compact) + "-->\n";
   }
+  if (!pure && !formulaSizes.isEmpty())
+    result += "\n<!--guidance-formulas:" +
+              QJsonDocument(formulaSizes).toJson(QJsonDocument::Compact) +
+              "-->\n";
   return result;
 }
 } // namespace Markdown

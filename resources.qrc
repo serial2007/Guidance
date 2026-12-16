@@ -1,6 +1,7 @@
 <!DOCTYPE RCC><RCC version="1.0"><qresource prefix="/icons">
   <file alias="breeze/draw-eraser.svg">resources/icons/breeze/draw-eraser.svg</file>
   <file alias="breeze/draw-text.svg">resources/icons/breeze/draw-text.svg</file>
+  <file alias="breeze/format-indent-first-line.svg">resources/icons/breeze/format-indent-first-line.svg</file>
   <file alias="breeze/format-indent-less.svg">resources/icons/breeze/format-indent-less.svg</file>
   <file alias="breeze/format-indent-more.svg">resources/icons/breeze/format-indent-more.svg</file>
   <file alias="breeze/format-justify-center.svg">resources/icons/breeze/format-justify-center.svg</file>
@@ -57,4 +58,5 @@
   <file alias="oxygen/insert-table.png">resources/icons/oxygen/insert-table.png</file>
   <file alias="breeze/format-font-size-less.svg">resources/icons/breeze/format-font-size-less.svg</file>
   <file alias="breeze/format-font-size-more.svg">resources/icons/breeze/format-font-size-more.svg</file>
+  <file alias="mathjax/mathjax_bundle.js">third_party/mathjax/mathjax_bundle.js</file>
 </qresource></RCC>

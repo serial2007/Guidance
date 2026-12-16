@@ -28,7 +28,9 @@
 
 #include "markdownhighlighter.h"
 
+#include <QApplication>
 #include <QDebug>
+#include <QPalette>
 #include <QRegularExpression>
 #include <QRegularExpressionMatch>
 #include <QRegularExpressionMatchIterator>
@@ -187,26 +189,32 @@ void MarkdownHighlighter::initHighlightingRules() {
  *
  * @param defaultFontSize
  */
-void MarkdownHighlighter::initTextFormats(int defaultFontSize) {
+static QFont markdownCodeFont() {
+    QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    if (qApp) {
+        const QString family = qApp->property("guidanceCodeFont").toString();
+        if (!family.isEmpty())
+            font.setFamily(family);
+    }
+    font.setFixedPitch(true);
+    font.setStyleHint(QFont::Monospace);
+    return font;
+}
+
+void MarkdownHighlighter::initTextFormats(double defaultFontSize) {
     QTextCharFormat format;
 
     // set character formats for headlines
     format = QTextCharFormat();
     format.setForeground(QColor(2, 69, 150));
     format.setFontWeight(QFont::Bold);
-    format.setFontPointSize(defaultFontSize * 1.6);
-    _formats[H1] = format;
-    format.setFontPointSize(defaultFontSize * 1.5);
-    _formats[H2] = format;
-    format.setFontPointSize(defaultFontSize * 1.4);
-    _formats[H3] = format;
-    format.setFontPointSize(defaultFontSize * 1.3);
-    _formats[H4] = format;
-    format.setFontPointSize(defaultFontSize * 1.2);
-    _formats[H5] = format;
-    format.setFontPointSize(defaultFontSize * 1.1);
-    _formats[H6] = format;
     format.setFontPointSize(defaultFontSize);
+    _formats[H1] = format;
+    _formats[H2] = format;
+    _formats[H3] = format;
+    _formats[H4] = format;
+    _formats[H5] = format;
+    _formats[H6] = format;
 
     // set character format for horizontal rulers
     format = QTextCharFormat();
@@ -245,7 +253,8 @@ void MarkdownHighlighter::initTextFormats(int defaultFontSize) {
 
     // set character format for code blocks
     format = QTextCharFormat();
-    format.setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    format.setFont(markdownCodeFont());
+    format.setFontPointSize(defaultFontSize);
     // format.setBackground(QColor(220, 220, 220));
     _formats[CodeBlock] = format;
     _formats[InlineCodeBlock] = format;
@@ -278,7 +287,8 @@ void MarkdownHighlighter::initTextFormats(int defaultFontSize) {
 
     // set character format for tables
     format = QTextCharFormat();
-    format.setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    format.setFont(markdownCodeFont());
+    format.setFontPointSize(defaultFontSize);
     format.setForeground(QColor(100, 148, 73));
     _formats[Table] = std::move(format);
 
@@ -296,42 +306,58 @@ void MarkdownHighlighter::initTextFormats(int defaultFontSize) {
     _formats[TrailingSpace] = std::move(format);
 
     /****************************************
-     * Formats for syntax highlighting
+     * Formats for syntax highlighting (GitHub style)
      ***************************************/
+    const bool lightTheme =
+        QApplication::palette().color(QPalette::Base).lightness() > 128;
+    const QColor codeKeyword = lightTheme ? QColor("#cf222e") : QColor("#ff7b72");
+    const QColor codeString = lightTheme ? QColor("#0a3069") : QColor("#a5d6ff");
+    const QColor codeComment = lightTheme ? QColor("#6e7781") : QColor("#8b949e");
+    const QColor codeType = lightTheme ? QColor("#8250df") : QColor("#d2a8ff");
+    const QColor codeOther = lightTheme ? QColor("#953800") : QColor("#ffa657");
+    const QColor codeNumber = lightTheme ? QColor("#0550ae") : QColor("#79c0ff");
+    const QColor codeBuiltIn = codeNumber;
 
     format = QTextCharFormat();
-    format.setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    format.setForeground(QColor(249, 38, 114));
+    format.setFont(markdownCodeFont());
+    format.setFontPointSize(defaultFontSize);
+    format.setForeground(codeKeyword);
     _formats[CodeKeyWord] = std::move(format);
 
     format = QTextCharFormat();
-    format.setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    format.setForeground(QColor(163, 155, 78));
+    format.setFont(markdownCodeFont());
+    format.setFontPointSize(defaultFontSize);
+    format.setForeground(codeString);
     _formats[CodeString] = std::move(format);
 
     format = QTextCharFormat();
-    format.setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    format.setForeground(QColor(117, 113, 94));
+    format.setFont(markdownCodeFont());
+    format.setFontPointSize(defaultFontSize);
+    format.setForeground(codeComment);
     _formats[CodeComment] = std::move(format);
 
     format = QTextCharFormat();
-    format.setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    format.setForeground(QColor(84, 174, 191));
+    format.setFont(markdownCodeFont());
+    format.setFontPointSize(defaultFontSize);
+    format.setForeground(codeType);
     _formats[CodeType] = std::move(format);
 
     format = QTextCharFormat();
-    format.setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    format.setForeground(QColor(219, 135, 68));
+    format.setFont(markdownCodeFont());
+    format.setFontPointSize(defaultFontSize);
+    format.setForeground(codeOther);
     _formats[CodeOther] = std::move(format);
 
     format = QTextCharFormat();
-    format.setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    format.setForeground(QColor(174, 129, 255));
+    format.setFont(markdownCodeFont());
+    format.setFontPointSize(defaultFontSize);
+    format.setForeground(codeNumber);
     _formats[CodeNumLiteral] = std::move(format);
 
     format = QTextCharFormat();
-    format.setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    format.setForeground(QColor(1, 138, 15));
+    format.setFont(markdownCodeFont());
+    format.setFontPointSize(defaultFontSize);
+    format.setForeground(codeBuiltIn);
     _formats[CodeBuiltIn] = std::move(format);
 }
 
@@ -552,6 +578,7 @@ void MarkdownHighlighter::highlightMarkdown(const QString &text) {
             highlightLists(text);
 
             highlightInlineRules(text);
+            highlightHtmlTags(text);
         }
     }
 
@@ -2456,6 +2483,57 @@ int isInLinkRange(int pos, QVector<QPair<int, int>> &range) {
  * @brief highlight inline rules aka Emphasis, bolds, inline code spans,
  * underlines, strikethrough, links, and images.
  */
+void MarkdownHighlighter::highlightHtmlTags(const QString &text) {
+    int i = 0;
+    while (i < text.length()) {
+        if (text.at(i) == QLatin1Char('`')) {
+            int run = 1;
+            while (i + run < text.length() && text.at(i + run) == QLatin1Char('`'))
+                ++run;
+            const QString marker(run, QLatin1Char('`'));
+            const int end = text.indexOf(marker, i + run);
+            if (end < 0) {
+                i += run;
+                continue;
+            }
+            i = end + run;
+            continue;
+        }
+        if (text.at(i) == QLatin1Char('<') && i + 1 < text.length()) {
+            const QChar next = text.at(i + 1);
+            if (next.isLetter() || next == QLatin1Char('/') ||
+                next == QLatin1Char('!') || next == QLatin1Char('?')) {
+                int j = i + 1;
+                bool quoted = false;
+                QChar quote;
+                while (j < text.length()) {
+                    const QChar ch = text.at(j);
+                    if (quoted) {
+                        if (ch == quote)
+                            quoted = false;
+                    } else if (ch == QLatin1Char('"') ||
+                               ch == QLatin1Char('\'')) {
+                        quoted = true;
+                        quote = ch;
+                    } else if (ch == QLatin1Char('>')) {
+                        ++j;
+                        break;
+                    }
+                    ++j;
+                }
+                if (j > i + 1 && text.at(j - 1) == QLatin1Char('>')) {
+                    QTextCharFormat fmt = QSyntaxHighlighter::format(i);
+                    fmt.setForeground(QColor(QStringLiteral("#aaaaaa")));
+                    setFormat(i, j - i, fmt);
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        ++i;
+    }
+}
+
 void MarkdownHighlighter::highlightInlineRules(const QString &text) {
     // clear existing span ranges for this block
     auto it = _ranges.find(currentBlock().blockNumber());

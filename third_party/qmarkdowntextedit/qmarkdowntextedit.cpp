@@ -2170,13 +2170,20 @@ void QMarkdownTextEdit::updateLineNumberAreaWidth(int) {
         setViewportMargins(newMargins);
     }
 
-    // Grow lineNumArea font-size with the font size of the editor
-    const int pointSize = this->font().pointSize();
-    if (pointSize > 0) {
-        QFont font = _lineNumArea->font();
+    // Follow the editor font (including the configured code font) for line numbers
+    QFont font = _lineNumArea->font();
+    const QFont editorFont = this->font();
+    if (!editorFont.families().isEmpty())
+        font.setFamilies(editorFont.families());
+    else if (!editorFont.family().isEmpty())
+        font.setFamily(editorFont.family());
+    int pointSize = editorFont.pointSize();
+    if (pointSize <= 0)
+        pointSize = _lineNumArea->font().pointSize();
+    if (pointSize > 0)
         font.setPointSize(pointSize);
-        _lineNumArea->setFont(font);
-    }
+    font.setFixedPitch(true);
+    _lineNumArea->setFont(font);
 }
 
 /**

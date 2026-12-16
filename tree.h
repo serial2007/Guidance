@@ -4,7 +4,28 @@
 #include <unicode/translit.h>
 
 using Item = QTreeWidgetItem;
-enum { Body = Qt::UserRole, Pinyin, Rich, EntryFile, EntryTitle };
+enum { Body = Qt::UserRole, Pinyin, Rich, EntryFile, EntryTitle, Private, Owner, Dirty };
+
+inline void setItemOwner(Item *item, Item *owner) {
+  if (!item)
+    return;
+  if (owner)
+    item->setData(0, Owner, QVariant::fromValue<quintptr>(
+                                     reinterpret_cast<quintptr>(owner)));
+  else
+    item->setData(0, Owner, QVariant());
+}
+inline Item *itemOwner(const Item *item) {
+  if (!item)
+    return nullptr;
+  const QVariant value = item->data(0, Owner);
+  if (!value.isValid())
+    return nullptr;
+  return reinterpret_cast<Item *>(value.value<quintptr>());
+}
+inline bool isSecondLevel(const Item *item) {
+  return item && item->data(0, Owner).isValid();
+}
 
 inline QString pronunciation(const QString &title) {
   static const auto converter = [] {
@@ -43,15 +64,20 @@ public:
 };
 
 class TitleDelegate : public QStyledItemDelegate {
+  bool topPrefix;
+
 public:
-  using QStyledItemDelegate::QStyledItemDelegate;
+  explicit TitleDelegate(bool topPrefix, QObject *parent = nullptr)
+      : QStyledItemDelegate(parent), topPrefix(topPrefix) {}
   void initStyleOption(QStyleOptionViewItem *option,
                        const QModelIndex &index) const override {
     QStyledItemDelegate::initStyleOption(option, index);
     if (option->text.isEmpty())
       option->text = "未命名";
-    if (!index.parent().isValid())
+    if (topPrefix)
       option->text = "关于 " + option->text + "......";
+    if (index.data(Dirty).toBool())
+      option->text += "*";
   }
 };
 
@@ -62,13 +88,31 @@ public:
     setRootIsDecorated(true);
     setItemsExpandable(true);
     setIndentation(14);
-    setItemDelegate(new TitleDelegate(this));
+    setItemDelegate(new TitleDelegate(true,this));
     setEditTriggers(DoubleClicked | EditKeyPressed);
     setExpandsOnDoubleClick(false);
     connect(itemDelegate(), &QAbstractItemDelegate::commitData, this,
             [this] { QTimer::singleShot(0, this, [this] { sortAbout(); }); });
   }
   void sortAbout() { invisibleRootItem()->sortChildren(0, Qt::AscendingOrder); }
+  static bool isPrivate(const Item *item) {
+    return item && item->data(0, Private).toBool();
+  }
+  void expandAllExceptPrivate() {
+    QList<Item *> stack;
+    for (int i = topLevelItemCount() - 1; i >= 0; --i)
+      stack.append(topLevelItem(i));
+    QSet<Item *> seen;
+    while (!stack.isEmpty()) {
+      Item *item = stack.takeLast();
+      if (!item || seen.contains(item) || isPrivate(item))
+        continue;
+      seen.insert(item);
+      item->setExpanded(true);
+      for (int i = item->childCount() - 1; i >= 0; --i)
+        stack.append(item->child(i));
+    }
+  }
   void jump(QChar letter) {
     for (int i = 0; i < topLevelItemCount(); ++i) {
       auto *item = topLevelItem(i);
@@ -81,72 +125,194 @@ public:
   }
 };
 
-// Both columns use the same model. Only the second view can move children.
-class Branch : public QTreeView {
-  Tree *tree;
+// The second column displays the second-level entry tree attached to the
+// selected first-level tree node. Each first-level node owns its own tree.
+class Branch : public QTreeWidget {
+  QHash<Item *, QList<Item *>> storedEntries;
+  Item *shownOwner = nullptr;
+
+  void syncRootOrder() {
+    if (!shownOwner)
+      return;
+    QList<Item *> order;
+    for (int i = 0; i < topLevelItemCount(); ++i)
+      order << static_cast<Item *>(topLevelItem(i));
+    storedEntries[shownOwner] = order;
+  }
 
 public:
   std::function<void()> moved;
-  explicit Branch(Tree *owner) : tree(owner) {
-    setModel(tree->model());
+  explicit Branch(Tree *owner) {
+    Q_UNUSED(owner);
     setHeaderHidden(true);
-    setItemDelegate(new TitleDelegate(this));
+    setRootIsDecorated(true);
+    setIndentation(14);
+    setItemDelegate(new TitleDelegate(false, this));
     setEditTriggers(DoubleClicked | EditKeyPressed);
     setExpandsOnDoubleClick(false);
     setDragDropMode(InternalMove);
     setDefaultDropAction(Qt::MoveAction);
-    setIndentation(14);
+    setDropIndicatorShown(true);
+    setEnabled(false);
   }
-  Item *current() const { return tree->itemFromIndex(currentIndex()); }
-  void showBranch(Item *item) {
-    selectionModel()->clear();
-    setRootIndex(tree->indexFromItem(item));
+  Item *current() const { return static_cast<Item *>(currentItem()); }
+  Item *owner() const { return shownOwner; }
+  QList<Item *> entries(Item *owner) const { return storedEntries.value(owner); }
+  void appendEntry(Item *owner, Item *entry, Item *parentEntry = nullptr) {
+    if (!owner || !entry)
+      return;
+    setItemOwner(entry, owner);
+    if (parentEntry) {
+      parentEntry->addChild(entry);
+      if (shownOwner == owner)
+        expandItem(parentEntry);
+      return;
+    }
+    storedEntries[owner].append(entry);
+    if (owner == shownOwner)
+      addTopLevelItem(entry);
+  }
+  void removeEntry(Item *owner, Item *entry) {
+    if (!owner || !entry)
+      return;
+    Item *parentEntry = entry->parent();
+    if (parentEntry) {
+      parentEntry->takeChild(parentEntry->indexOfChild(entry));
+    } else {
+      if (storedEntries.contains(owner))
+        storedEntries[owner].removeAll(entry);
+      if (owner == shownOwner) {
+        const int index = indexOfTopLevelItem(entry);
+        if (index >= 0)
+          takeTopLevelItem(index);
+      }
+    }
+    delete entry;
+  }
+  void removeOwner(Item *owner) {
+    if (!owner)
+      return;
+    const auto list = storedEntries.take(owner);
+    if (shownOwner == owner) {
+      QSignalBlocker block(this);
+      while (topLevelItemCount() > 0)
+        takeTopLevelItem(0);
+      shownOwner = nullptr;
+      setEnabled(false);
+    }
+    qDeleteAll(list);
+  }
+  void clearAll() {
+    QSignalBlocker block(this);
+    while (topLevelItemCount() > 0)
+      takeTopLevelItem(0);
+    for (auto it = storedEntries.begin(); it != storedEntries.end(); ++it)
+      qDeleteAll(it.value());
+    storedEntries.clear();
+    shownOwner = nullptr;
+    clearSelection();
+    setCurrentItem(nullptr);
+    setEnabled(false);
+  }
+  void forEachEntry(const std::function<void(Item *)> &fn) const {
+    QList<Item *> stack;
+    for (auto it = storedEntries.cbegin(); it != storedEntries.cend(); ++it)
+      for (Item *entry : it.value())
+        if (entry)
+          stack.append(entry);
+    QSet<Item *> seen;
+    while (!stack.isEmpty()) {
+      Item *item = stack.takeLast();
+      if (!item || seen.contains(item))
+        continue;
+      seen.insert(item);
+      fn(item);
+      for (int i = item->childCount() - 1; i >= 0; --i)
+        stack.append(item->child(i));
+    }
+  }
+  void showOwner(Item *item) {
+    QSignalBlocker block(this);
+    while (topLevelItemCount() > 0)
+      takeTopLevelItem(0);
+    shownOwner = item;
+    if (item) {
+      for (Item *entry : storedEntries.value(item))
+        addTopLevelItem(entry);
+    }
+    clearSelection();
+    setCurrentItem(nullptr);
     setEnabled(item != nullptr);
-    if (item)
-      expandAll();
   }
   void selectItem(Item *item) {
-    auto idx = tree->indexFromItem(item);
-    setCurrentIndex(idx);
-    scrollTo(idx);
+    if (!item)
+      return;
+    setCurrentItem(item);
+    scrollToItem(item);
   }
+  void expandAllExceptPrivate() { expandAll(); }
 
 protected:
   void dropEvent(QDropEvent *event) override {
-    auto *item = current();
-    auto *target = tree->itemFromIndex(indexAt(event->position().toPoint()));
-    if (event->source() != this || !item || !item->parent())
+    Item *item = current();
+    if (event->source() != this || !item || !shownOwner) {
+      event->ignore();
       return;
-    auto *parent = target ? target : tree->itemFromIndex(rootIndex());
-    if (!parent)
-      return;
-    int row = parent->childCount();
-    if (target && target->parent() && dropIndicatorPosition() != OnItem) {
-      parent = target->parent();
-      row =
-          parent->indexOfChild(target) + (dropIndicatorPosition() == BelowItem);
     }
-    for (auto *p = parent; p; p = p->parent())
-      if (p == item)
+    const QPoint pos = event->position().toPoint();
+    Item *target = static_cast<Item *>(itemAt(pos));
+    Item *parentItem = nullptr;
+    int row = 0;
+    const auto indicator = dropIndicatorPosition();
+    if (target) {
+      if (indicator == QAbstractItemView::OnItem) {
+        parentItem = target;
+      } else {
+        parentItem = target->parent();
+      }
+    }
+    QSet<Item *> seen;
+    for (Item *p = parentItem; p && !seen.contains(p); p = p->parent()) {
+      seen.insert(p);
+      if (p == item) {
+        event->ignore();
         return;
-    auto *old = item->parent();
-    int from = old->indexOfChild(item);
-    if (old == parent && from < row)
-      --row;
-    bool expanded = isExpanded(currentIndex());
-    {
-      QSignalBlocker block(selectionModel());
-      old->takeChild(from);
-      parent->insertChild(row, item);
-      if (parent->parent())
-        expand(tree->indexFromItem(parent));
-      setExpanded(tree->indexFromItem(item), expanded);
-      selectItem(item);
+      }
     }
-    // The item has already been moved; prevent a second removal by startDrag.
+    if (parentItem && seen.size() > 256) {
+      event->ignore();
+      return;
+    }
+    if (parentItem)
+      row = parentItem->childCount();
+    if (target && indicator != QAbstractItemView::OnItem) {
+      Item *tp = target->parent();
+      row = (tp ? tp->indexOfChild(target)
+                : indexOfTopLevelItem(target)) +
+            (indicator == QAbstractItemView::BelowItem);
+    }
+    Item *oldParent = item->parent();
+    const int oldIndex =
+        oldParent ? oldParent->indexOfChild(item) : indexOfTopLevelItem(item);
+    if (oldParent == parentItem && oldIndex < row)
+      --row;
+    if (oldParent)
+      oldParent->takeChild(oldIndex);
+    else
+      takeTopLevelItem(oldIndex);
+    if (parentItem)
+      parentItem->insertChild(qBound(0, row, parentItem->childCount()), item);
+    else
+      insertTopLevelItem(qBound(0, row, topLevelItemCount()), item);
+    syncRootOrder();
+    {
+      QSignalBlocker block(this);
+      setCurrentItem(item);
+    }
     event->setDropAction(Qt::IgnoreAction);
     event->accept();
-    moved();
+    if (moved)
+      moved();
   }
 };
 

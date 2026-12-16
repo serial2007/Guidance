@@ -249,7 +249,7 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
     void timerTick();
 
    public:
-    static void refreshTextFormats(int defaultFontSize) {
+    static void refreshTextFormats(double defaultFontSize) {
         initTextFormats(defaultFontSize);
     }
 
@@ -303,7 +303,7 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
 
     void highlightBlock(const QString &text) override;
 
-    static void initTextFormats(int defaultFontSize = 12);
+    static void initTextFormats(double defaultFontSize = 12);
 
     static void initCodeLangs();
 
@@ -340,6 +340,7 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
      ******************************/
 
     void highlightInlineRules(const QString &text);
+    void highlightHtmlTags(const QString &text);
 
     int highlightInlineSpans(const QString &text, int currentPos,
                              const QChar c);
