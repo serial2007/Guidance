@@ -108,12 +108,19 @@ int main(int argc, char **argv) {
     view->setTextCursor(right);
     app.processEvents();
     const auto original = view->viewport()->grab().toImage();
-    const auto r = view->cursorRect(left);
+    auto r = view->cursorRect(left);
     const int end = view->cursorRect(right).left();
     if (r.top() != view->cursorRect(right).top() || end <= r.left())
       fprintf(stderr, "%s selection (%d,%d)..(%d,%d), viewport %d\n", qPrintable(word),
               r.left(), r.top(), end, view->cursorRect(right).top(), view->viewport()->width());
     check(r.top() == view->cursorRect(right).top() && end > r.left(), "visible selection");
+    // The selection must cover the same row as the displayed block caret.
+    // Qt's cursorRect alone still reports the fallback font's natural height.
+    if constexpr (std::is_same_v<decltype(view), WritingPage *>) {
+      const auto row = view->blockCaretRect();
+      r.moveTop(row.top());
+      r.setHeight(row.height());
+    }
     for (bool reverse : {false, true}) {
       auto cursor = reverse ? right : left;
       cursor.setPosition(reverse ? left.position() : right.position(), QTextCursor::KeepAnchor);
@@ -215,6 +222,38 @@ int main(int argc, char **argv) {
   verify(body, "host");
   verify(body, "代");
   checkSelection(body, "代码");
+  // Different fallback ascents must not change the painted row bounds.
+  editor->load("甲【】\n**乙✓★**\n丙，。", {});
+  body->moveCursor(QTextCursor::End);
+  app.processEvents();
+  const auto reference = body->viewport()->grab().toImage();
+  int rowHeight = 0, lastTop = 0;
+  for (const auto &word : {"甲", "乙", "丙"}) {
+    place(body, word);
+    const int x = body->cursorRect().center().x();
+    for (bool selected : {false, true}) {
+      if (selected)
+        body->setTextCursor(body->document()->find(word));
+      app.processEvents();
+      const auto pixels = body->viewport()->grab().toImage();
+      const int col = qRound(x * pixels.devicePixelRatio());
+      int top = pixels.height(), bottom = -1;
+      for (int y = 0; y < pixels.height(); ++y) {
+        if (pixels.pixel(col, y) != reference.pixel(col, y)) {
+          top = qMin(top, y);
+          bottom = y;
+        }
+      }
+      const int height = bottom - top + 1;
+      if (rowHeight == 0)
+        rowHeight = height;
+      else
+        check(qAbs(top - lastTop - (selected ? 0 : rowHeight)) <= 1,
+              "adjacent rows align across punctuation and bold fallback");
+      check(height > 0 && qAbs(height - rowHeight) <= 1, "uniform painted caret and selection height");
+      lastTop = top;
+    }
+  }
   editor->load("A彩色字B", {});
   auto colored = body->document()->find("彩色字");
   QTextCharFormat colors;

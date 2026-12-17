@@ -16,6 +16,12 @@ int main(int argc, char **argv) {
   QTemporaryDir temp;
   dataDirectory() = temp.path();
   initializePreferences(preferences());
+  const auto fonts = qEnvironmentVariable("GUIDANCE_TEST_FONTS").split(';');
+  if (fonts.size() == 3) {
+    preferences().setValue("fontQueue", QStringList{fonts[0]});
+    preferences().setValue("englishFontOverride", fonts[1]);
+    preferences().setValue("codeFont", fonts[2]);
+  }
   Diary window(temp.path());
   if (!window.start())
     return 1;
@@ -30,6 +36,160 @@ int main(int argc, char **argv) {
 
   if (!editor || !page)
     return 2;
+  auto action = [&](const QString &name) -> QAction * {
+    for (auto *a : window.findChildren<QAction *>())
+      if (a->text() == name)
+        return a;
+    qFatal("missing action: %s", qPrintable(name));
+  };
+  auto checkWrapped = [&](const char *stage, qreal expected = 0) {
+    auto *doc = page->document();
+    doc->documentLayout()->documentSize();
+    qreal last = 0;
+    int count = 0;
+    for (auto block = doc->begin(); block.isValid(); block = block.next()) {
+      const auto *layout = block.layout();
+      for (int i = 0; i < layout->lineCount(); ++i) {
+        const auto line = layout->lineAt(i);
+        const auto runs = line.glyphRuns(line.textStart(), 1);
+        if (runs.isEmpty() || runs.first().positions().isEmpty())
+          qFatal("%s: no glyph on line %d", stage, count);
+        const qreal baseline = layout->position().y() + runs.first().positions().first().y();
+        if (count == 1 && !expected)
+          expected = baseline - last;
+        if (count && (expected <= 0 || qAbs(baseline - last - expected) > 0.1))
+          qFatal("%s: line %d baseline gap %.3f expected %.3f", stage, count, baseline - last, expected);
+        last = baseline;
+        ++count;
+      }
+    }
+    if (count < 2)
+      qFatal("%s: expected wrapped text", stage);
+    return expected;
+  };
+  page->setFocus();
+  const QString profile = "**【性格】**\n爲人老實，可能容易收到欺騙。\n\n**【現狀】**\n在臺北工作 。";
+  const QStringList original{"【性格】", "爲人老實，可能容易收到欺騙。", "【現狀】", "在臺北工作 。"};
+  editor->load(profile, {});
+  const int profileStep = LayoutMeta::bodyStep(page->document()->begin());
+  auto checkProfile = [&](const QStringList &rows, int paragraphEnd) {
+    auto *doc = page->document();
+    if (doc->toPlainText() != rows.join('\n'))
+      qFatal("unexpected profile text: %s", qPrintable(doc->toPlainText()));
+    for (auto label : {"【性格】", "【現狀】"})
+      if (doc->find(label).charFormat().fontWeight() < QFont::Bold)
+        qFatal("lost bold label %s", label);
+    for (int pass = 0; pass < 2; ++pass) {
+      if (pass)
+        app.processEvents();
+      doc->documentLayout()->documentSize();
+      qreal last = 0;
+      const int gap = Markdown::paragraphGap(doc);
+      for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+        const int n = b.blockNumber();
+        if (b.next().isValid() && b.blockFormat().boolProperty(BlockMeta::HardBreak) != (n != paragraphEnd))
+          qFatal("wrong separator after row %d", n);
+        const auto *layout = b.layout();
+        for (int i = 0; i < layout->lineCount(); ++i) {
+          const auto l = layout->lineAt(i);
+          const qreal baseline = layout->position().y() + l.y() + l.ascent();
+          const int expected = profileStep + (!i && n - 1 == paragraphEnd ? gap : 0);
+          if (profileStep <= 0 || ((n || i) && qAbs(baseline - last - expected) > 0.1))
+            qFatal("profile pass %d row %d gap %.2f expected %d", pass, n, baseline - last, expected);
+          last = baseline;
+        }
+      }
+    }
+  };
+  checkProfile(original, 1);
+  const auto profileRich = RichDocument::write(page->document());
+  for (auto key : {Qt::Key_Backspace, Qt::Key_Delete}) {
+    for (int i = 1; i < original.size(); ++i) {
+      editor->load(profile, key == Qt::Key_Delete ? profileRich : QString());
+      checkProfile(original, 1);
+      QTextCursor cursor(page->document()->findBlockByNumber(i));
+      if (key == Qt::Key_Delete)
+        cursor.movePosition(QTextCursor::PreviousCharacter);
+      page->setTextCursor(cursor);
+      const int pos = cursor.position();
+      auto merged = original;
+      merged[i - 1] += original[i];
+      merged.removeAt(i);
+      QTest::keyClick(page, key);
+      checkProfile(merged, i == 2 ? -1 : i == 1 ? 0 : 1);
+      QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
+      checkProfile(original, 1);
+      if (page->textCursor().hasSelection() || page->textCursor().position() != pos)
+        qFatal("undo join selected surrounding text");
+      auto expanded = original;
+      const bool firstParagraph = i == 1 || (i == 2 && key == Qt::Key_Delete);
+      for (int n = 1; n <= 2; ++n) {
+        QTest::keyClick(page, Qt::Key_Return);
+        expanded.insert(i, QString());
+        checkProfile(expanded, firstParagraph ? 1 + n : 1);
+      }
+      auto oneBlank = expanded;
+      oneBlank.removeAt(i);
+      QTest::keyClick(page, Qt::Key_Backspace);
+      checkProfile(oneBlank, firstParagraph ? 2 : 1);
+      QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
+      checkProfile(expanded, firstParagraph ? 3 : 1);
+      QTest::keyClick(page, Qt::Key_Y, Qt::ControlModifier);
+      checkProfile(oneBlank, firstParagraph ? 2 : 1);
+      QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
+      QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
+      QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
+      checkProfile(original, 1);
+    }
+  }
+  editor->load("", {});
+  const auto plain = QStringLiteral("操作系统原理学习笔记").repeated(14);
+  const auto special = QStringLiteral("【进程】（调度）《同步》“中文”……——，。、！？；：").repeated(5);
+  const auto symbols = QStringLiteral("【测试】①②③→↑★✓∞∑±ABC123").repeated(6);
+  qreal step = 0;
+  for (const QString &chunk : {plain, special, plain, symbols, plain}) {
+    QInputMethodEvent commit;
+    commit.setCommitString(chunk);
+    QApplication::sendEvent(page, &commit);
+    app.processEvents();
+    step = checkWrapped("IME commit", step);
+  }
+  page->selectAll();
+  auto *bold = action("加粗");
+  bold->trigger();
+  app.processEvents();
+  if (page->document()->find("【进程】").charFormat().fontWeight() < QFont::Bold)
+    qFatal("wrapped Chinese was not bolded");
+  checkWrapped("bold", step);
+  page->setTextCursor(page->document()->find(special));
+  bold->trigger();
+  app.processEvents();
+  if (page->document()->find("【进程】").charFormat().fontWeight() >= QFont::Bold ||
+      page->document()->find("【测试】").charFormat().fontWeight() < QFont::Bold)
+    qFatal("expected both regular and bold symbol runs");
+  checkWrapped("mixed weight", step);
+  auto *in = action("放大"), *out = action("缩小");
+  for (int i = 0; i < 12; ++i)
+    in->trigger();
+  app.processEvents();
+  const auto enlarged = checkWrapped("zoom");
+  if (enlarged <= step)
+    qFatal("line spacing did not scale");
+  page->moveCursor(QTextCursor::End);
+  QInputMethodEvent composing("zhongwen", {});
+  QApplication::sendEvent(page, &composing);
+  app.processEvents();
+  checkWrapped("preedit", enlarged);
+  QInputMethodEvent done;
+  done.setCommitString("【中文】");
+  QApplication::sendEvent(page, &done);
+  for (int i = 0; i < 12; ++i)
+    out->trigger();
+  app.processEvents();
+  checkWrapped("zoom restored", step);
+  editor->load(plain + "\n【】\n" + symbols + "\n" + special, {});
+  app.processEvents();
+  checkWrapped("wrapped and hard breaks", step);
   const QString sample = "confer     授予\ndespite\nclause     条款\nconsult     查阅Z\nenforce     执行\nfacility     设施";
   editor->load(sample, "");
   page->setFocus();

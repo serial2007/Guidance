@@ -74,6 +74,12 @@ constexpr int CodeDecoration = QTextFormat::UserProperty + 98;
 constexpr int ScrollTabs = QTextFormat::UserProperty + 99;
 constexpr int BodyLeading = QTextFormat::UserProperty + 114;
 
+inline int bodyStep(const QTextBlock &block) {
+  const auto f = block.blockFormat();
+  return f.boolProperty(BodyLeading) && f.lineHeightType() == QTextBlockFormat::FixedHeight
+             ? qRound(f.lineHeight()) : 0;
+}
+
 // The extra pixels belong to the screen layout, never to paragraph styles.
 inline QTextBlockFormat logicalSpacing(QTextBlockFormat f) {
   if (f.boolProperty(BodyLeading)) {
@@ -512,7 +518,9 @@ inline void read(QTextDocument *doc, QString source) {
     }
   }
   const QString header = marker + "header" + marker;
-  const QString lineBreak = marker + "br" + marker;
+  // Keep closing emphasis after punctuation (e.g. **【性格】**) right-flanking.
+  // A private-use character immediately after the stars defeats that rule.
+  const QString lineBreak = ":" + marker + "br" + marker;
   const auto preparedSource = SourceFormat::prepareTables(source, header, lineBreak);
   doc->setMarkdown(preparedSource);
   if (preparedSource.contains(lineBreak)) {

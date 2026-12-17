@@ -67,6 +67,7 @@ inline void addSelection(QRegion &area, const QTextBlock &block, QPointF start,
     return;
   const auto first = layout->lineAt(0);
   const auto origin = start - QPointF(first.cursorToX(0), first.y());
+  const int step = LayoutMeta::bodyStep(block);
   for (int i = 0; i < layout->lineCount(); ++i) {
     const auto line = layout->lineAt(i);
     const int left = qMax(line.textStart(), from);
@@ -77,8 +78,8 @@ inline void addSelection(QRegion &area, const QTextBlock &block, QPointF start,
     const int x = qRound(origin.x() + line.cursorToX(left));
     const int end = qRound(origin.x() + line.cursorToX(right));
     const int space = newline ? qMax(1, qRound(line.height() / 4)) : 0;
-    area += QRect(qMin(x, end), qRound(origin.y() + line.y()),
-                  qAbs(end - x) + space, qCeil(line.height()));
+    const int y = qRound(origin.y() + (step ? i * step : line.y()));
+    area += QRect(qMin(x, end), y, qAbs(end - x) + space, step ? step : qCeil(line.height()));
   }
 }
 

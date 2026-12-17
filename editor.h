@@ -746,7 +746,7 @@ public:
     });
     connect(&centeredCursorTimer, &QTimer::timeout, this, [this] {
       centeredCursorOn = !centeredCursorOn;
-      viewport()->update(cursorRect());
+      viewport()->update(blockCaretRect());
     });
     document()->setBaseUrl(QUrl::fromLocalFile(dataDirectory() + "/"));
     document()->setDocumentMargin(0);
@@ -1158,6 +1158,32 @@ public:
   }
 
   auto deferReflow() { return QScopedValueRollback<bool>(reflowing, true); }
+  QRect blockCaretRect() const {
+    auto rect = cursorRect();
+    const auto c = textCursor();
+    const int step = LayoutMeta::bodyStep(c.block());
+    if (step > 0) {
+      const auto line = c.block().layout()->lineForTextPosition(c.positionInBlock());
+      if (line.isValid()) {
+        rect.translate(0, qRound(line.lineNumber() * step - line.y()));
+        rect.setHeight(step);
+      }
+    }
+    return rect;
+  }
+  static void alignBodyBaselines(const QTextBlock &block) {
+    const int step = LayoutMeta::bodyStep(block);
+    if (step <= 0)
+      return;
+    // Qt subtracts each line's positive font leading from the fixed-height
+    // baseline. A fallback glyph or a bold run can change it mid-paragraph.
+    const int baseline = qRound(step * 0.8);
+    const auto *layout = block.layout();
+    for (int i = 0; i < layout->lineCount(); ++i) {
+      auto line = layout->lineAt(i);
+      line.setPosition({line.x(), i * step + baseline - line.ascent()});
+    }
+  }
   void stabilizeBodyLines() {
     auto *doc = document();
     const auto base = doc->defaultFont();
@@ -1175,9 +1201,10 @@ public:
         families = cf.fontFamilies().toStringList();
       else if (!latin.isEmpty() && !families.contains(latin))
         families.append(latin);
-      if (families.size() < 2)
-        return 0;
       auto font = cf.font().resolve(base);
+      // Emphasis changes the ink, not the paragraph's line grid.
+      font.setWeight(QFont::Normal);
+      font.setItalic(false);
       int height = 0;
       for (const auto &family : families) {
         font.setFamilies({family});
@@ -1190,42 +1217,13 @@ public:
       }
       return height;
     };
-    struct Row { QTextBlock block; qreal above, below; };
-    QList<Row> rows;
-    qreal maxAbove = 0, maxBelow = 0, minHeight = 0;
     QList<QPair<int, QTextBlockFormat>> changes;
-    auto adjust = [&](const QTextBlock &b, qreal height, int type = QTextBlockFormat::LineDistanceHeight) {
-      const auto current = b.blockFormat();
-      auto f = LayoutMeta::logicalSpacing(current);
-      if (height > 0.01) {
-        f.setProperty(LayoutMeta::BodyLeading, true);
-        f.setLineHeight(height, type);
-      }
-      if (f != current)
-        changes.append({b.position(), f});
-    };
-    auto flush = [&] {
-      // A baseline interval spans the current descent (including leading)
-      // and the next ascent. A minimum height alone moves shorter glyphs up.
-      for (int i = 0; i < rows.size(); ++i) {
-        const auto &row = rows.at(i);
-        const auto nextAbove = i + 1 < rows.size() ? rows.at(i + 1).above : maxAbove;
-        adjust(row.block, qMax(minHeight, maxAbove + maxBelow) - row.below - nextAbove);
-      }
-      rows.clear();
-      maxAbove = maxBelow = minHeight = 0;
-    };
-    bool followsBreak = false;
     for (auto b = doc->begin(); b.isValid(); b = b.next()) {
       const auto f = b.blockFormat();
-      const bool hard = f.boolProperty(BlockMeta::HardBreak);
-      const bool candidate = hard || followsBreak;
-      followsBreak = hard;
-      const auto logical = LayoutMeta::logicalSpacing(f);
+      auto logical = LayoutMeta::logicalSpacing(f);
       bool ordinary = logical.lineHeightType() == QTextBlockFormat::ProportionalHeight &&
                       qFuzzyCompare(logical.lineHeight(), 100.0) && Markdown::bodyLine(b);
       int height = 0;
-      bool standardSize = true;
       if (ordinary && b.begin().atEnd())
         height = compositeHeight(QTextCursor(b).blockCharFormat());
       for (auto it = b.begin(); ordinary && !it.atEnd(); ++it) {
@@ -1233,41 +1231,29 @@ public:
         ordinary = Markdown::supportsScriptFont(cf);
         if (ordinary)
           height = qMax(height, compositeHeight(cf));
-        if (cf.fontPointSize() > 0 && qAbs(cf.fontPointSize() - base.pointSizeF()) >= 0.1)
-          standardSize = false;
       }
-      ordinary = ordinary && (height > 0 || (candidate && standardSize));
-      if (ordinary)
-        doc->documentLayout()->blockBoundingRect(b);
-      if (ordinary && height > 0 && (!candidate || b.layout()->lineCount() > 1 || !standardSize)) {
-        flush();
-        adjust(b, height, QTextBlockFormat::FixedHeight);
+      if (ordinary && height > 0) {
+        logical.setProperty(LayoutMeta::BodyLeading, true);
+        logical.setLineHeight(height, QTextBlockFormat::FixedHeight);
+      }
+      if (logical != f)
+        changes.append({b.position(), logical});
+    }
+    if (!changes.isEmpty()) {
+      QTextCursor cursor(doc);
+      cursor.beginEditBlock();
+      for (const auto &change : changes) {
+        cursor.setPosition(change.first);
+        cursor.setBlockFormat(change.second);
+      }
+      cursor.endEditBlock();
+    }
+    for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+      if (!b.blockFormat().boolProperty(LayoutMeta::BodyLeading))
         continue;
-      }
-      if (ordinary && b.layout()->lineCount() == 1) {
-        const auto line = b.layout()->lineAt(0);
-        const qreal above = line.ascent();
-        const qreal below = qCeil(above + line.descent() + line.leading()) - above;
-        minHeight = qMax(minHeight, qreal(height));
-        maxAbove = qMax(maxAbove, above);
-        maxBelow = qMax(maxBelow, below);
-        rows.append({b, above, below});
-      } else if (f.hasProperty(LayoutMeta::BodyLeading)) {
-        adjust(b, 0);
-      }
-      if (!hard || !ordinary || b.layout()->lineCount() != 1)
-        flush();
+      doc->documentLayout()->blockBoundingRect(b);
+      alignBodyBaselines(b);
     }
-    flush();
-    if (changes.isEmpty())
-      return;
-    QTextCursor cursor(doc);
-    cursor.beginEditBlock();
-    for (const auto &change : changes) {
-      cursor.setPosition(change.first);
-      cursor.setBlockFormat(change.second);
-    }
-    cursor.endEditBlock();
   }
   void reflowLayout() {
     if (reflowing)
@@ -3567,11 +3553,15 @@ public:
         (event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete)) {
       auto c = textCursor();
       const bool back = event->key() == Qt::Key_Backspace;
+      const int anchor = c.anchor(), position = c.position();
       if (!c.hasSelection() && (back ? c.atBlockStart() : c.atBlockEnd()))
         c.movePosition(back ? QTextCursor::PreviousCharacter : QTextCursor::NextCharacter,
                        QTextCursor::KeepAnchor);
       if (joinBodyLines(c)) {
+        // The format change covers whole blocks, not the user's selection.
+        history.setUndoSelection(anchor, position);
         setTextCursor(c);
+        reflowLayout();
         ensureCursorVisible();
         event->accept();
         return;
@@ -3668,13 +3658,15 @@ public:
                             currentCharFormat().fontFixedPitch() && leaveInline;
     if (exitInline && !textCursor().hasSelection())
       leaveInline();
-    if (lineBreak && !isReadOnly() && !textCursor().hasComplexSelection() &&
+    const bool splitBody = lineBreak && !isReadOnly() && !textCursor().hasComplexSelection() &&
         (lineMods == Qt::NoModifier || lineMods == Qt::ShiftModifier) &&
         Markdown::bodyLine(textCursor().block()) &&
         (!textCursor().hasSelection() ||
          document()->findBlock(textCursor().selectionStart()) ==
-             document()->findBlock(textCursor().selectionEnd()) || selectedBodyLines(textCursor()))) {
+             document()->findBlock(textCursor().selectionEnd()) || selectedBodyLines(textCursor()));
+    if (splitBody) {
       auto c = textCursor();
+      const int anchor = c.anchor(), position = c.position();
       c.beginEditBlock();
       if (c.hasSelection() && !joinBodyLines(c))
         c.removeSelectedText();
@@ -3688,6 +3680,7 @@ public:
       c.setBlockFormat(current);
       c.insertBlock(next, input);
       c.endEditBlock();
+      history.setUndoSelection(anchor, position);
       setTextCursor(c);
       setCurrentCharFormat(input);
       event->accept();
@@ -3734,7 +3727,9 @@ public:
       if (lineBreak && current.previous().isValid())
         applyMonoMetrics(current.previous());
     }
-    if (lineBreak)
+    if (splitBody)
+      reflowLayout();
+    else if (lineBreak)
       layoutTimer.start(0);
   }
   QTextCharFormat inputFontFormat() const {
@@ -3797,6 +3792,8 @@ public:
     if (!event->commitString().isEmpty() && afterInput)
       afterInput(textCursor().block());
     applyMonoMetrics(textCursor().block());
+    // Preedit reshapes the paragraph without emitting a text change.
+    alignBodyBaselines(textCursor().block());
   }
   void openImageFile(const QString &path) {
     imageFiles.watch(path);
@@ -4049,30 +4046,33 @@ public:
   void paintEvent(QPaintEvent *event) override {
     if (mayHaveObjects)
       refreshFormulaResources();
-    if (cursorWidth() == 0 && textCursor().hasSelection())
+    auto c = textCursor();
+    const bool block = cursorWidth() > 1 && hasFocus() && !isReadOnly() &&
+                       !c.hasSelection() && c.block().layout()->preeditAreaText().isEmpty();
+    const bool body = block && LayoutMeta::bodyStep(c.block()) > 0;
+    if (body || (cursorWidth() == 0 && c.hasSelection()))
       MonoMetrics::drawUnselected(this, event->rect());
     else
       QTextEdit::paintEvent(event);
     // Unlike QPlainTextEdit, QTextEdit doesn't expose its blink phase.
-    // Only a padded glyph repainted over the native block needs a timer.
-    auto c = textCursor();
-    const bool centered = cursorWidth() > 1 && hasFocus() && !isReadOnly() &&
-        !c.hasSelection() && !c.atBlockEnd() &&
+    const bool centered = block && !body && !c.atBlockEnd() &&
         c.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor) &&
         c.charFormat().boolProperty(MonoMeta::Cjk) && c.charFormat().fontLetterSpacing() >= 1;
     const int interval = QApplication::cursorFlashTime() / 2;
-    if (!centered || interval <= 0) {
+    if ((!body && !centered) || interval <= 0) {
       centeredCursorTimer.stop();
       centeredCursorOn = true;
     } else if (!centeredCursorTimer.isActive() || centeredCursorTimer.interval() != interval) {
       centeredCursorTimer.start(interval);
     }
-    const auto inverse = MonoMetrics::centerVisible(
+    auto inverse = MonoMetrics::centerVisible(
         this, cursorForPosition(event->rect().topLeft()).block(),
         event->rect(), centered && centeredCursorOn);
     drawCodeNumbers();
     if (mayHaveObjects)
       drawFormulaVectorOverlay();
+    if (body && centeredCursorOn)
+      inverse += blockCaretRect();
     MonoMetrics::invertSelection(viewport(), inverse);
     if (!canResizeImage(selectedImage))
       return;
@@ -4295,8 +4295,8 @@ public:
         !syncingLayout) {
       forceFullRelayout = true;
       syncingLayout = true;
-      reflowLayout();
       updateScrollPastEnd();
+      reflowLayout();
       syncingLayout = false;
     }
     if (watched == viewport() && event->type() == QEvent::Leave &&
@@ -4394,8 +4394,8 @@ public:
     forceFullRelayout = true;
     if (!syncingLayout) {
       syncingLayout = true;
-      reflowLayout();
       updateScrollPastEnd();
+      reflowLayout();
       syncingLayout = false;
     }
   }
@@ -5049,7 +5049,12 @@ class Editor : public QFrame {
     // Qt emits cursorPositionChanged before invalidating the old location,
     // then uses the new width for both locations. Keep the actual old bounds.
     auto &previous = caretRects[edit];
-    const QRect current = blockCaret && width ? edit->cursorRect() : QRect();
+    QRect current;
+    if (blockCaret && width) {
+      current = edit->cursorRect();
+      if constexpr (std::is_same_v<Edit, WritingPage>)
+        current |= edit->blockCaretRect();
+    }
     if (current == previous)
       return;
     QRegion dirty;
@@ -6467,10 +6472,8 @@ private:
     }
     page->updateChineseIndents();
     applyCodeHighlighting();
-    page->reflowLayout();
     page->updateScrollPastEnd();
-    page->document()->markContentsDirty(0,
-                                        page->document()->characterCount());
+    page->reflowLayout();
     if (rich && (markdown.isEmpty() || page->pureMarkdown))
       markdown = Markdown::write(page->document(), page->pureMarkdown);
     wirePageDocument();
