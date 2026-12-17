@@ -172,12 +172,14 @@ public:
     if (owner == shownOwner)
       addTopLevelItem(entry);
   }
-  void removeEntry(Item *owner, Item *entry) {
+  Item *takeEntry(Item *owner, Item *entry) {
     if (!owner || !entry)
-      return;
+      return nullptr;
     Item *parentEntry = entry->parent();
     if (parentEntry) {
-      parentEntry->takeChild(parentEntry->indexOfChild(entry));
+      const int index = parentEntry->indexOfChild(entry);
+      if (index >= 0)
+        parentEntry->takeChild(index);
     } else {
       if (storedEntries.contains(owner))
         storedEntries[owner].removeAll(entry);
@@ -187,6 +189,12 @@ public:
           takeTopLevelItem(index);
       }
     }
+    return entry;
+  }
+  void removeEntry(Item *owner, Item *entry) {
+    if (!owner || !entry)
+      return;
+    takeEntry(owner, entry);
     delete entry;
   }
   void removeOwner(Item *owner) {

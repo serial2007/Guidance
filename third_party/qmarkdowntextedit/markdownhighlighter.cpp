@@ -27,6 +27,7 @@
  */
 
 #include "markdownhighlighter.h"
+#include "../../monometrics.h"
 
 #include <QApplication>
 #include <QDebug>
@@ -369,6 +370,12 @@ void MarkdownHighlighter::initCodeLangs() {
         QHash<QString, MarkdownHighlighter::HighlighterState>{
             {QLatin1String("bash"), MarkdownHighlighter::CodeBash},
             {QLatin1String("zsh"), MarkdownHighlighter::CodeBash},
+            {QLatin1String("shellscript"), MarkdownHighlighter::CodeBash},
+            {QLatin1String("ksh"), MarkdownHighlighter::CodeBash},
+            {QLatin1String("dash"), MarkdownHighlighter::CodeBash},
+            {QLatin1String("fish"), MarkdownHighlighter::CodeBash},
+            {QLatin1String("csh"), MarkdownHighlighter::CodeBash},
+            {QLatin1String("tcsh"), MarkdownHighlighter::CodeBash},
             {QLatin1String("c"), MarkdownHighlighter::CodeC},
             {QLatin1String("h"), MarkdownHighlighter::CodeC},
             {QLatin1String("console"), MarkdownHighlighter::CodeConsole},
@@ -426,7 +433,14 @@ void MarkdownHighlighter::initCodeLangs() {
             {QLatin1String("forth"), MarkdownHighlighter::CodeForth},
             {QLatin1String("systemverilog"),
              MarkdownHighlighter::CodeSystemVerilog},
+            {QLatin1String("system-verilog"),
+             MarkdownHighlighter::CodeSystemVerilog},
+            {QLatin1String("verilog"), MarkdownHighlighter::CodeSystemVerilog},
             {QLatin1String("sv"), MarkdownHighlighter::CodeSystemVerilog},
+            {QLatin1String("svh"), MarkdownHighlighter::CodeSystemVerilog},
+            {QLatin1String("vh"), MarkdownHighlighter::CodeSystemVerilog},
+            {QLatin1String("vhd"), MarkdownHighlighter::CodeVHDL},
+            {QLatin1String("vhdl"), MarkdownHighlighter::CodeVHDL},
             {QLatin1String("gdscript"), MarkdownHighlighter::CodeGDScript},
             {QLatin1String("toml"), MarkdownHighlighter::CodeTOML},
         };
@@ -502,10 +516,56 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
     currentBlock().setUserState(HighlighterState::NoState);
 
     if (_markdownHighlightingEnabled) {
-        highlightMarkdown(text);
+        if (text.length() <= 4000) {
+            highlightMarkdown(text);
+        } else {
+            // Detailed Markdown highlighting on an oversized line is too
+            // costly to redo on every keystroke. Keep code fence state and
+            // plain code formatting, but skip inline regex and span work.
+            _ranges[currentBlock().blockNumber()].clear();
+            if (text.startsWith(QLatin1String("```")) ||
+                text.startsWith(QLatin1String("~~~"))) {
+                highlightCodeFence(text);
+            } else if (isCodeBlock(previousBlockState())) {
+                setCurrentBlockState(previousBlockState());
+                setFormat(0, text.length(), _formats[CodeBlock]);
+            } else {
+                setCurrentBlockState(HighlighterState::NoState);
+            }
+        }
     }
     highlightWhitespaceMarkers(text);
+    applyMonoCjkFormats(text);
     _highlightingFinished = true;
+}
+
+void MarkdownHighlighter::applyMonoCjkFormats(const QString &text) {
+    if (text.isEmpty()) {
+        return;
+    }
+    double size = _formats[CodeBlock].fontPointSize();
+    if (size <= 0.1) {
+        size = 12.0;
+    }
+    QString family;
+    if (qApp) {
+        family = qApp->property("guidanceCodeFont").toString();
+    }
+    if (family.isEmpty()) {
+        family = markdownCodeFont().family();
+    }
+    const MonoMetrics::Metrics metrics = MonoMetrics::get(family, size);
+    if (!metrics.valid) {
+        return;
+    }
+    for (const auto &run : MonoMetrics::runs(text)) {
+        if (!run.wide) {
+            continue;
+        }
+        QTextCharFormat format = this->format(run.start);
+        MonoMetrics::applyCjkFormat(format, metrics);
+        setFormat(run.start, run.length, format);
+    }
 }
 
 void MarkdownHighlighter::setMarkdownHighlightingEnabled(bool enabled) {
@@ -975,7 +1035,8 @@ void MarkdownHighlighter::highlightCodeBlock(const QString &text,
         setFormat(0, text.length(), maskedFormat);
     } else if (inCodeBlock) {
         setCurrentBlockState(previousState);
-        highlightSyntax(text);
+        if (text.length() <= 4000)
+            highlightSyntax(text);
     }
 }
 
@@ -997,6 +1058,9 @@ void MarkdownHighlighter::highlightSyntax(const QString &text) {
     bool isRust = false;
     bool isSQL = false;
     bool isTOML = false;
+    bool isShell = false;
+    bool isVerilog = false;
+    bool isVHDL = false;
     int startIndex = 0;
 
     QMultiHash<char, QLatin1String> keywords{};
@@ -1031,6 +1095,7 @@ void MarkdownHighlighter::highlightSyntax(const QString &text) {
         case HighlighterState::CodeBash + tildeOffset:
             loadShellData(types, keywords, builtin, literals, others);
             comment = QLatin1Char('#');
+            isShell = true;
             break;
         case HighlighterState::CodeConsole:
         case HighlighterState::CodeConsole + tildeOffset:
@@ -1166,6 +1231,14 @@ void MarkdownHighlighter::highlightSyntax(const QString &text) {
         case HighlighterState::CodeSystemVerilogComment:
         case HighlighterState::CodeSystemVerilogComment + tildeOffset:
             loadSystemVerilogData(types, keywords, builtin, literals, others);
+            isVerilog = true;
+            break;
+        case HighlighterState::CodeVHDL:
+        case HighlighterState::CodeVHDL + tildeOffset:
+        case HighlighterState::CodeVHDLComment:
+        case HighlighterState::CodeVHDLComment + tildeOffset:
+            loadVHDLData(types, keywords, builtin, literals, others);
+            isVHDL = true;
             break;
         case HighlighterState::CodeGDScript:
         case HighlighterState::CodeGDScript + tildeOffset:
@@ -1188,7 +1261,8 @@ void MarkdownHighlighter::highlightSyntax(const QString &text) {
 
     auto applyCodeFormat =
         [this](int i, const QMultiHash<char, QLatin1String> &data,
-               const QString &text, const QTextCharFormat &fmt) -> int {
+               const QString &text, const QTextCharFormat &fmt,
+               bool caseInsensitive = false) -> int {
         // check if we are at the beginning OR if this is the start of a word
         if (i == 0 || (!text.at(i - 1).isLetterOrNumber() &&
                        text.at(i - 1) != QLatin1Char('_'))) {
@@ -1199,7 +1273,13 @@ void MarkdownHighlighter::highlightSyntax(const QString &text) {
                 // 1. if we are at the end
                 // 2. if we have a complete word
                 const QLatin1String &word = it.value();
-                if (word == MH_SUBSTR(i, word.size()) &&
+                const bool matched =
+                    caseInsensitive
+                        ? QString::fromLatin1(word.data(), word.size())
+                                  .compare(text.mid(i, word.size()),
+                                           Qt::CaseInsensitive) == 0
+                        : word == MH_SUBSTR(i, word.size());
+                if (matched &&
                     (i + word.size() == text.length() ||
                      (!text.at(i + word.size()).isLetterOrNumber() &&
                       text.at(i + word.size()) != QLatin1Char('_')))) {
@@ -1231,7 +1311,7 @@ void MarkdownHighlighter::highlightSyntax(const QString &text) {
                 continue;
             }
             // inline comment
-            if (comment.isNull() && text[i] == QLatin1Char('/')) {
+            if (comment.isNull() && !isVHDL && text[i] == QLatin1Char('/')) {
                 if ((i + 1) < textLen) {
                     if (!isSQL && text[i + 1] == QLatin1Char('/')) {
                         setFormat(i, textLen, formatComment);
@@ -1263,7 +1343,7 @@ void MarkdownHighlighter::highlightSyntax(const QString &text) {
                         }
                     }
                 }
-            } else if (isSQL && text[i] == QLatin1Char('-') &&
+            } else if ((isSQL || isVHDL) && text[i] == QLatin1Char('-') &&
                        i + 1 < textLen && text[i + 1] == QLatin1Char('-')) {
                 setFormat(i, textLen - i, formatComment);
                 return;
@@ -1276,7 +1356,7 @@ void MarkdownHighlighter::highlightSyntax(const QString &text) {
                 i = highlightNumericLiterals(text, i);
                 // string literals
             } else if (text[i] == QLatin1Char('\"') ||
-                       text[i] == QLatin1Char('\'')) {
+                       (text[i] == QLatin1Char('\'') && !isVerilog)) {
                 if (isRust && text[i] == QLatin1Char('\'')) {
                     const int end =
                         rustLifetimeEnd(text.constData(), textLen, i);
@@ -1298,7 +1378,7 @@ void MarkdownHighlighter::highlightSyntax(const QString &text) {
         if (i == textLen || !text[i].isLetter()) continue;
 
         /* Highlight Types */
-        i = applyCodeFormat(i, types, text, formatType);
+        i = applyCodeFormat(i, types, text, formatType, isVHDL);
         /************************************************
          next letter is usually a space, in that case
          going forward is useless, so continue;
@@ -1306,15 +1386,15 @@ void MarkdownHighlighter::highlightSyntax(const QString &text) {
         if (i == textLen || !text[i].isLetter()) continue;
 
         /* Highlight Keywords */
-        i = applyCodeFormat(i, keywords, text, formatKeyword);
+        i = applyCodeFormat(i, keywords, text, formatKeyword, isVHDL);
         if (i == textLen || !text[i].isLetter()) continue;
 
         /* Highlight Literals (true/false/NULL,nullptr) */
-        i = applyCodeFormat(i, literals, text, formatNumLit);
+        i = applyCodeFormat(i, literals, text, formatNumLit, isVHDL);
         if (i == textLen || !text[i].isLetter()) continue;
 
         /* Highlight Builtin library stuff */
-        i = applyCodeFormat(i, builtin, text, formatBuiltIn);
+        i = applyCodeFormat(i, builtin, text, formatBuiltIn, isVHDL);
         if (i == textLen || !text[i].isLetter()) continue;
 
         /* Highlight other stuff (preprocessor etc.) */
@@ -1358,6 +1438,9 @@ void MarkdownHighlighter::highlightSyntax(const QString &text) {
     if (isForth) forthHighlighter(text);
     if (isGDScript) gdscriptHighlighter(text);
     if (isTOML) tomlHighlighter(text);
+    if (isShell) shellHighlighter(text);
+    if (isVerilog) verilogHighlighter(text);
+    if (isVHDL) vhdlHighlighter(text);
 }
 
 /**
@@ -2731,6 +2814,20 @@ void MarkdownHighlighter::formatAndMaskRemaining(
  */
 int MarkdownHighlighter::highlightLinkOrImage(const QString &text,
                                               int startIndex) {
+    const QChar first = text.at(startIndex);
+    if (first != QLatin1Char('[') && first != QLatin1Char('<')) {
+        // Bare URLs and href attributes can only start with these letters.
+        // Rejecting ordinary prose here avoids scanning the rest of a long
+        // line for every character while typing in source mode.
+        switch (first.unicode()) {
+        case 'h': case 'f': case 'w': case 'm': case 't': case 's':
+        case 'd': case 'i': case 'g': case 'p': case 'b': case 'e':
+        case 'n':
+            break;
+        default:
+            return startIndex;
+        }
+    }
     // If the first 4 characters are spaces (for 4-spaces fence code),
     // but not list markers, return
     if (text.left(4).trimmed().isEmpty()) {
@@ -3489,19 +3586,19 @@ void MarkdownHighlighter::highlightEmAndStrong(const QString &text,
             int k = startDelim.pos;
             while (text.at(k) == startDelim.marker)
                 ++k;    // look for first letter after the delim chain
-            // per character highlighting
+            // per character highlighting, merged into contiguous runs
             const int boldLen = endDelim.pos - startDelim.pos;
             const bool underline = _highlightingOptions.testFlag(Underline) &&
                                    startDelim.marker == QLatin1Char('_');
+            const QStringList boldFamilies =
+                _formats[Bold].fontFamilies().toStringList();
+            QTextCharFormat runFormat;
+            int runStart = k;
+            bool hasRun = false;
             while (k != (startDelim.pos + boldLen)) {
                 QTextCharFormat fmt = QSyntaxHighlighter::format(k);
-#if QT_VERSION < QT_VERSION_CHECK(5, 13, 0)
-                fmt.setFontFamily(_formats[Bold].fontFamily());
-#else
-                const QStringList fontFamilies =
-                    _formats[Bold].fontFamilies().toStringList();
-                if (!fontFamilies.isEmpty()) fmt.setFontFamilies(fontFamilies);
-#endif
+                if (!boldFamilies.isEmpty())
+                    fmt.setFontFamilies(boldFamilies);
 
                 if (_formats[state].fontPointSize() > 0)
                     fmt.setFontPointSize(_formats[state].fontPointSize());
@@ -3515,9 +3612,19 @@ void MarkdownHighlighter::highlightEmAndStrong(const QString &text,
                     fmt.setFontUnderline(_formats[StUnderline].fontUnderline());
                 } else if (_formats[Bold].font().bold())
                     fmt.setFontWeight(QFont::Bold);
-                setFormat(k, 1, fmt);
+                if (hasRun && fmt == runFormat) {
+                    ++k;
+                    continue;
+                }
+                if (hasRun)
+                    setFormat(runStart, k - runStart, runFormat);
+                runFormat = fmt;
+                runStart = k;
+                hasRun = true;
                 ++k;
             }
+            if (hasRun)
+                setFormat(runStart, k - runStart, runFormat);
             masked.append({startDelim.pos - 1, 2});
             masked.append({endDelim.pos, 2});
 
@@ -3536,16 +3643,15 @@ void MarkdownHighlighter::highlightEmAndStrong(const QString &text,
             const bool underline = _highlightingOptions.testFlag(Underline) &&
                                    startDelim.marker == QLatin1Char('_');
             const int itLen = endDelim.pos - startDelim.pos;
+            const QStringList italicFamilies =
+                _formats[Italic].fontFamilies().toStringList();
+            QTextCharFormat runFormat;
+            int runStart = k;
+            bool hasRun = false;
             while (k != (startDelim.pos + itLen)) {
                 QTextCharFormat fmt = QSyntaxHighlighter::format(k);
-
-#if QT_VERSION < QT_VERSION_CHECK(5, 13, 0)
-                fmt.setFontFamily(_formats[Italic].fontFamily());
-#else
-                const QStringList fontFamilies =
-                    _formats[Italic].fontFamilies().toStringList();
-                if (!fontFamilies.isEmpty()) fmt.setFontFamilies(fontFamilies);
-#endif
+                if (!italicFamilies.isEmpty())
+                    fmt.setFontFamilies(italicFamilies);
 
                 if (_formats[state].fontPointSize() > 0)
                     fmt.setFontPointSize(_formats[state].fontPointSize());
@@ -3557,9 +3663,19 @@ void MarkdownHighlighter::highlightEmAndStrong(const QString &text,
                     fmt.setFontUnderline(_formats[StUnderline].fontUnderline());
                 else
                     fmt.setFontItalic(_formats[Italic].fontItalic());
-                setFormat(k, 1, fmt);
+                if (hasRun && fmt == runFormat) {
+                    ++k;
+                    continue;
+                }
+                if (hasRun)
+                    setFormat(runStart, k - runStart, runFormat);
+                runFormat = fmt;
+                runStart = k;
+                hasRun = true;
                 ++k;
             }
+            if (hasRun)
+                setFormat(runStart, k - runStart, runFormat);
             masked.append({startDelim.pos, 1});
             masked.append({endDelim.pos, 1});
 
@@ -3576,6 +3692,83 @@ void MarkdownHighlighter::highlightEmAndStrong(const QString &text,
         if (_formats[state].fontPointSize() > 0 && !isHidingForCurrentBlock())
             maskedFmt.setFontPointSize(_formats[state].fontPointSize());
         setFormat(masked.at(i).first, masked.at(i).second, maskedFmt);
+    }
+}
+
+void MarkdownHighlighter::shellHighlighter(const QString &text) {
+    if (text.isEmpty()) return;
+    static const QRegularExpression variable(
+        QStringLiteral("\\$(?:\\{[^}\\n]+\\}|[A-Za-z_][A-Za-z0-9_]*|"
+                       "[0-9@#?*!$-])"));
+    bool inSingle = false;
+    bool inDouble = false;
+    for (int i = 0; i < text.length(); ++i) {
+        const QChar ch = text.at(i);
+        if (ch == QLatin1Char('\\') && i + 1 < text.length()) {
+            ++i;
+            continue;
+        }
+        if (ch == QLatin1Char('\'') && !inDouble) {
+            inSingle = !inSingle;
+            continue;
+        }
+        if (ch == QLatin1Char('"') && !inSingle) {
+            inDouble = !inDouble;
+            continue;
+        }
+        if (ch == QLatin1Char('#') && !inSingle && !inDouble &&
+            (i == 0 || text.at(i - 1).isSpace() ||
+             text.at(i - 1) == QLatin1Char(';')))
+            break;
+        if (ch == QLatin1Char('$') && !inSingle) {
+            const auto match = variable.match(text, i);
+            if (match.hasMatch() && match.capturedStart() == i) {
+                setFormat(i, match.capturedLength(), _formats[CodeType]);
+                i += match.capturedLength() - 1;
+            }
+        }
+    }
+}
+
+void MarkdownHighlighter::verilogHighlighter(const QString &text) {
+    if (text.isEmpty()) return;
+    int commentPos = text.indexOf(QLatin1String("//"));
+    const int blockCommentPos = text.indexOf(QLatin1String("/*"));
+    if (blockCommentPos >= 0 && (commentPos < 0 || blockCommentPos < commentPos))
+        commentPos = blockCommentPos;
+    auto apply = [&](const QRegularExpression &re,
+                     const QTextCharFormat &format) {
+        auto it = re.globalMatch(text);
+        while (it.hasNext()) {
+            const auto match = it.next();
+            if (commentPos >= 0 && match.capturedStart() > commentPos)
+                continue;
+            setFormat(match.capturedStart(), match.capturedLength(), format);
+        }
+    };
+    apply(QRegularExpression(QStringLiteral(
+              "(?:\\b\\d*'[sS]?[bBoOdDhH][0-9a-fA-FxXzZ_?]+|'[01xXzZ])")),
+          _formats[CodeNumLiteral]);
+    apply(QRegularExpression(QStringLiteral("`[A-Za-z_][A-Za-z0-9_$]*")),
+          _formats[CodeOther]);
+    apply(QRegularExpression(QStringLiteral("\\\\$[A-Za-z_][A-Za-z0-9_$]*")),
+          _formats[CodeBuiltIn]);
+}
+
+void MarkdownHighlighter::vhdlHighlighter(const QString &text) {
+    if (text.isEmpty()) return;
+    int commentPos = text.indexOf(QLatin1String("--"));
+    static const QStringList operators = {
+        QStringLiteral("<="), QStringLiteral("=>"), QStringLiteral(":="),
+        QStringLiteral("/="), QStringLiteral(">="), QStringLiteral("**")};
+    for (int i = 0; i + 1 < text.length(); ++i) {
+        if (commentPos >= 0 && i >= commentPos)
+            break;
+        const QString pair = text.mid(i, 2);
+        if (operators.contains(pair)) {
+            setFormat(i, 2, _formats[CodeOther]);
+            ++i;
+        }
     }
 }
 

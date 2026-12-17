@@ -283,13 +283,21 @@ public:
     auto changeFragment = [&](int from, int to, const QTextCharFormat &format) {
       if (from >= to)
         return;
+      const bool cjkMono =
+          format.hasProperty(MonoMeta::BasePointSize) &&
+          format.property(MonoMeta::BasePointSize).toDouble() > 0.1;
       const double current =
-          format.fontPointSize() > 0 ? format.fontPointSize() : defaultDisplay;
+          cjkMono ? format.property(MonoMeta::BasePointSize).toDouble() * factor
+                  : (format.fontPointSize() > 0 ? format.fontPointSize()
+                                                : defaultDisplay);
       const double target = targetFor(current);
       if (target <= 0)
         return;
       QTextCharFormat next = format;
-      ZoomMeta::setDisplayPointSize(next, target, factor);
+      if (cjkMono)
+        next.setProperty(MonoMeta::BasePointSize, target / factor);
+      else
+        ZoomMeta::setDisplayPointSize(next, target, factor);
       next.clearProperty(QTextFormat::FontSizeAdjustment);
       if (next != format)
         changes.append({from, to, next});
@@ -306,12 +314,20 @@ public:
         QTextCursor bc(doc);
         bc.setPosition(b.position());
         const auto bcf = bc.blockCharFormat();
+        const bool cjkMono =
+            bcf.hasProperty(MonoMeta::BasePointSize) &&
+            bcf.property(MonoMeta::BasePointSize).toDouble() > 0.1;
         const double current =
-            bcf.fontPointSize() > 0 ? bcf.fontPointSize() : defaultDisplay;
+            cjkMono ? bcf.property(MonoMeta::BasePointSize).toDouble() * factor
+                    : (bcf.fontPointSize() > 0 ? bcf.fontPointSize()
+                                               : defaultDisplay);
         const double target = targetFor(current);
         if (target > 0) {
           QTextCharFormat next = bcf;
-          ZoomMeta::setDisplayPointSize(next, target, factor);
+          if (cjkMono)
+            next.setProperty(MonoMeta::BasePointSize, target / factor);
+          else
+            ZoomMeta::setDisplayPointSize(next, target, factor);
           next.clearProperty(QTextFormat::FontSizeAdjustment);
           if (next != bcf)
             blockChanges.append({b.position(), next});
@@ -450,6 +466,98 @@ public:
       return true;
     return u >= 0x1E00 && u <= 0x1EFF;
   }
+  void applyDefaultFont() {
+    auto *doc = page->document();
+    if (!doc)
+      return;
+    QStringList primary = preferences().value("fontQueue").toStringList();
+    if (primary.isEmpty() && preferences().contains("font"))
+      primary << preferences().value("font").toString();
+    if (primary.isEmpty())
+      primary = doc->defaultFont().families();
+    if (primary.isEmpty() && !doc->defaultFont().family().isEmpty())
+      primary << doc->defaultFont().family();
+    const QString english =
+        preferences().value("englishFontOverride").toString();
+    auto makeDefault = [&](QTextCharFormat f, bool western) {
+      if (western && !english.isEmpty())
+        f.setFontFamilies({english});
+      else if (!primary.isEmpty())
+        f.setFontFamilies(primary);
+      else
+        f.clearProperty(QTextFormat::FontFamilies);
+      f.clearProperty(FontMeta::Queue);
+      f.clearProperty(FontMeta::English);
+      f.setProperty(FontMeta::AutoFamily, true);
+      return f;
+    };
+    auto original = page->textCursor();
+    if (!original.hasSelection()) {
+      if (Markdown::code(original.block()))
+        return;
+      auto f = original.charFormat();
+      if (f.isImageFormat() || FormulaMeta::isFormula(f) ||
+          f.fontFixedPitch())
+        return;
+      f = makeDefault(f, false);
+      page->setCurrentCharFormat(f);
+      page->viewport()->update();
+      page->setFocus();
+      return;
+    }
+    struct Change {
+      int from, to;
+      QTextCharFormat format;
+    };
+    QList<Change> changes;
+    const int start = original.selectionStart(), end = original.selectionEnd();
+    for (auto b = doc->findBlock(start);
+         b.isValid() && b.position() < end; b = b.next()) {
+      if (Markdown::code(b))
+        continue;
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        auto frag = it.fragment();
+        const auto f = frag.charFormat();
+        if (f.fontFixedPitch() || Markdown::special(f))
+          continue;
+        const int from = qMax(start, frag.position());
+        const int to = qMin(end, frag.position() + frag.length());
+        if (from >= to)
+          continue;
+        const QString text = frag.text();
+        const int base = frag.position();
+        int i = from - base;
+        const int stop = to - base;
+        while (i < stop) {
+          const bool western = isWesternCharacter(text.at(i));
+          int j = i + 1;
+          while (j < stop &&
+                 isWesternCharacter(text.at(j)) == western)
+            ++j;
+          changes.append(
+              {base + i, base + j, makeDefault(f, western)});
+          i = j;
+        }
+      }
+    }
+    if (changes.isEmpty())
+      return;
+    QTextCursor edit(doc);
+    edit.beginEditBlock();
+    for (const auto &change : changes) {
+      edit.setPosition(change.from);
+      edit.setPosition(change.to, QTextCursor::KeepAnchor);
+      edit.setCharFormat(change.format);
+    }
+    edit.endEditBlock();
+    QTextCursor restored = page->textCursor();
+    restored.setPosition(original.anchor());
+    restored.setPosition(original.position(), QTextCursor::KeepAnchor);
+    page->setTextCursor(restored);
+    page->viewport()->update();
+    page->setFocus();
+  }
+
   void applyFontConfig(const QStringList &primary, const QString &english,
                        double points) {
     auto original = page->textCursor();

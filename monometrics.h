@@ -1,0 +1,260 @@
+#pragma once
+
+#include <QFont>
+#include <QFontDatabase>
+#include <QFontMetricsF>
+#include <QHash>
+#include <QList>
+#include <QString>
+#include <QTextCharFormat>
+
+namespace MonoMetrics {
+
+inline bool isWideCodePoint(uint cp) {
+  if (cp < 0x1100)
+    return false;
+  if (cp >= 0x1100 && cp <= 0x115F)
+    return true;
+  if (cp == 0x2329 || cp == 0x232A)
+    return true;
+  if (cp >= 0x2E80 && cp <= 0x303E)
+    return true;
+  if (cp >= 0x3040 && cp <= 0xA4CF) {
+    if (cp == 0x3099 || cp == 0x309A)
+      return false;
+    return true;
+  }
+  if (cp >= 0xAC00 && cp <= 0xD7A3)
+    return true;
+  if (cp >= 0xF900 && cp <= 0xFAFF)
+    return true;
+  if (cp >= 0xFE10 && cp <= 0xFE19)
+    return true;
+  if (cp >= 0xFE30 && cp <= 0xFE6F)
+    return true;
+  if (cp >= 0xFF01 && cp <= 0xFF60)
+    return true;
+  if (cp >= 0xFFE0 && cp <= 0xFFE6)
+    return true;
+  if (cp >= 0x1F300 && cp <= 0x1FAFF)
+    return true;
+  if (cp >= 0x20000 && cp <= 0x3FFFD)
+    return true;
+  return false;
+}
+
+struct TextRun {
+  int start = 0;
+  int length = 0;
+  bool wide = false;
+};
+
+inline QList<TextRun> runs(const QString &text) {
+  QList<TextRun> result;
+  int i = 0;
+  while (i < text.size()) {
+    const int start = i;
+    bool wide = false;
+    const QChar ch = text.at(i);
+    if (ch.isHighSurrogate() && i + 1 < text.size() &&
+        text.at(i + 1).isLowSurrogate()) {
+      const uint cp =
+          ((uint(ch.unicode() - 0xD800) << 10) |
+           uint(text.at(i + 1).unicode() - 0xDC00)) +
+          0x10000;
+      wide = isWideCodePoint(cp);
+      i += 2;
+    } else {
+      wide = isWideCodePoint(ch.unicode());
+      ++i;
+    }
+    if (!result.isEmpty() && result.last().wide == wide &&
+        result.last().start + result.last().length == start) {
+      result.last().length += i - start;
+    } else {
+      TextRun run;
+      run.start = start;
+      run.length = i - start;
+      run.wide = wide;
+      result.append(run);
+    }
+  }
+  return result;
+}
+
+struct Metrics {
+  bool valid = false;
+  QString monoFamily;
+  double pointSize = 0.0;
+  double cell = 0.0;
+  QString cjkFamily;
+  double scale = 1.0;
+  double cjkPointSize = 0.0;
+  double cjkAdvance = 0.0;
+  double letterSpacing = 0.0;
+};
+
+inline QFont makeFont(const QString &family, double pointSize) {
+  QFont font;
+  font.setFamily(family);
+  font.setPointSizeF(pointSize);
+  font.setFixedPitch(true);
+  font.setStyleHint(QFont::Monospace);
+  return font;
+}
+
+inline bool fitsMonoMetrics(const QFontMetricsF &cjk,
+                            const QFontMetricsF &mono) {
+  const double eps = 0.02;
+  return cjk.ascent() <= mono.ascent() + eps &&
+         cjk.descent() <= mono.descent() + eps &&
+         cjk.height() <= mono.height() + eps;
+}
+
+inline double fittedScale(const QFontMetricsF &mono, const QString &family,
+                          double pointSize) {
+  auto fits = [&](double scale) {
+    const QFont font = makeFont(family, pointSize * scale);
+    return fitsMonoMetrics(QFontMetricsF(font), mono);
+  };
+  double lo = 0.35, hi = 1.0;
+  if (!fits(lo))
+    return 0.0;
+  if (fits(hi))
+    return 1.0;
+  for (int i = 0; i < 18; ++i) {
+    const double mid = (lo + hi) / 2.0;
+    if (fits(mid))
+      lo = mid;
+    else
+      hi = mid;
+  }
+  return lo;
+}
+
+inline const QStringList &candidateFamilies() {
+  static const QStringList families = {
+      QStringLiteral("文泉驿等宽微米黑"),
+      QStringLiteral("WenQuanYi Zen Hei Mono"),
+      QStringLiteral("文泉驿微米黑"),
+      QStringLiteral("WenQuanYi Micro Hei"),
+      QStringLiteral("Noto Sans Mono CJK SC"),
+      QStringLiteral("Noto Sans CJK SC"),
+      QStringLiteral("Noto Sans SC"),
+      QStringLiteral("Microsoft YaHei UI"),
+      QStringLiteral("Microsoft YaHei"),
+      QStringLiteral("微软雅黑"),
+      QStringLiteral("PingFang SC"),
+      QStringLiteral("Hiragino Sans GB"),
+      QStringLiteral("Source Han Sans SC"),
+      QStringLiteral("思源黑体"),
+      QStringLiteral("Droid Sans Fallback"),
+      QStringLiteral("Microsoft JhengHei UI")};
+  return families;
+}
+
+inline const QStringList &serifCandidateFamilies() {
+  static const QStringList families = {QStringLiteral("SimSun"),
+                                       QStringLiteral("宋体"),
+                                       QStringLiteral("NSimSun"),
+                                       QStringLiteral("新宋体")};
+  return families;
+}
+
+inline bool supportsCjk(const QString &family) {
+  const auto systems = QFontDatabase::writingSystems(family);
+  return systems.contains(QFontDatabase::SimplifiedChinese) ||
+         systems.contains(QFontDatabase::TraditionalChinese) ||
+         systems.contains(QFontDatabase::Japanese) ||
+         systems.contains(QFontDatabase::Korean);
+}
+
+inline Metrics get(const QString &monoFamily, double pointSize) {
+  static QHash<QString, Metrics> cache;
+  const QString key = monoFamily + QLatin1Char('|') +
+                      QString::number(pointSize, 'f', 3);
+  const auto cached = cache.constFind(key);
+  if (cached != cache.constEnd())
+    return cached.value();
+  Metrics result;
+  result.monoFamily = monoFamily;
+  result.pointSize = pointSize;
+  if (monoFamily.isEmpty() || pointSize <= 0.01) {
+    cache.insert(key, result);
+    return result;
+  }
+  const QFont mono = makeFont(monoFamily, pointSize);
+  const QFontMetricsF monoMetrics(mono);
+  result.cell = monoMetrics.horizontalAdvance(QLatin1Char('0'));
+  if (result.cell <= 0.01)
+    result.cell = monoMetrics.horizontalAdvance(QLatin1Char('M'));
+  if (result.cell <= 0.01) {
+    cache.insert(key, result);
+    return result;
+  }
+  static const QStringList installed = QFontDatabase::families();
+  auto tryFamily = [&](const QString &family, double &bestScale,
+                       QString &bestFamily) -> bool {
+    if (family == monoFamily || !installed.contains(family) ||
+        !supportsCjk(family))
+      return false;
+    const QFont probe = makeFont(family, pointSize);
+    const QFontMetricsF probeMetrics(probe);
+    if (probeMetrics.horizontalAdvance(QStringLiteral("中")) <= 0.1)
+      return false;
+    const double scale = fittedScale(monoMetrics, family, pointSize);
+    if (scale <= 0.0)
+      return false;
+    if (scale > bestScale + 0.002) {
+      bestScale = scale;
+      bestFamily = family;
+      if (bestScale >= 0.999)
+        return true;
+    }
+    return false;
+  };
+  double bestScale = -1.0;
+  QString bestFamily;
+  for (const QString &family : candidateFamilies()) {
+    if (tryFamily(family, bestScale, bestFamily))
+      break;
+  }
+  if (bestFamily.isEmpty()) {
+    for (const QString &family : serifCandidateFamilies()) {
+      if (tryFamily(family, bestScale, bestFamily))
+        break;
+    }
+  }
+  if (bestFamily.isEmpty()) {
+    for (const QString &family :
+         QFontDatabase::families(QFontDatabase::SimplifiedChinese)) {
+      if (tryFamily(family, bestScale, bestFamily))
+        break;
+    }
+  }
+  if (bestFamily.isEmpty()) {
+    cache.insert(key, result);
+    return result;
+  }
+  const QFont cjk = makeFont(bestFamily, pointSize * bestScale);
+  const QFontMetricsF cjkMetrics(cjk);
+  result.valid = true;
+  result.cjkFamily = bestFamily;
+  result.scale = bestScale;
+  result.cjkPointSize = pointSize * bestScale;
+  result.cjkAdvance = cjkMetrics.horizontalAdvance(QStringLiteral("中"));
+  result.letterSpacing = 2.0 * result.cell - result.cjkAdvance;
+  cache.insert(key, result);
+  return result;
+}
+
+inline void applyCjkFormat(QTextCharFormat &format, const Metrics &metrics) {
+  if (!metrics.valid)
+    return;
+  format.setFontFamilies({metrics.cjkFamily});
+  format.setFontPointSize(metrics.cjkPointSize);
+  format.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+  format.setFontLetterSpacing(metrics.letterSpacing);
+}
+
+} // namespace MonoMetrics

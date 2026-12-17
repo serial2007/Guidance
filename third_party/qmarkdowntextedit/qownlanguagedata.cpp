@@ -7460,3 +7460,111 @@ void loadTOMLData(QMultiHash<char, QLatin1String> &types,
     literals = TOML_literals;
     other = TOML_other;
 }
+
+/********************************************************/
+/***   VHDL DATA      ***********************************/
+/********************************************************/
+static bool vhdlDataInitialized = false;
+static QMultiHash<char, QLatin1String> vhdl_keywords;
+static QMultiHash<char, QLatin1String> vhdl_types;
+static QMultiHash<char, QLatin1String> vhdl_literals;
+static QMultiHash<char, QLatin1String> vhdl_builtin;
+static QMultiHash<char, QLatin1String> vhdl_other;
+
+void initVHDLData() {
+    vhdl_keywords = {
+        {'a', QLatin1String("abs")},        {'a', QLatin1String("access")},
+        {'a', QLatin1String("after")},      {'a', QLatin1String("alias")},
+        {'a', QLatin1String("all")},        {'a', QLatin1String("and")},
+        {'a', QLatin1String("architecture")}, {'a', QLatin1String("array")},
+        {'a', QLatin1String("assert")},     {'a', QLatin1String("attribute")},
+        {'b', QLatin1String("begin")},      {'b', QLatin1String("block")},
+        {'b', QLatin1String("body")},       {'b', QLatin1String("buffer")},
+        {'b', QLatin1String("bus")},        {'c', QLatin1String("case")},
+        {'c', QLatin1String("component")},  {'c', QLatin1String("configuration")},
+        {'c', QLatin1String("constant")},   {'c', QLatin1String("context")},
+        {'d', QLatin1String("disconnect")}, {'d', QLatin1String("downto")},
+        {'e', QLatin1String("else")},       {'e', QLatin1String("elsif")},
+        {'e', QLatin1String("end")},        {'e', QLatin1String("entity")},
+        {'e', QLatin1String("exit")},       {'f', QLatin1String("falling_edge")},
+        {'f', QLatin1String("file")},       {'f', QLatin1String("for")},
+        {'f', QLatin1String("force")},      {'f', QLatin1String("function")},
+        {'g', QLatin1String("generate")},   {'g', QLatin1String("generic")},
+        {'g', QLatin1String("group")},      {'g', QLatin1String("guarded")},
+        {'i', QLatin1String("if")},         {'i', QLatin1String("impure")},
+        {'i', QLatin1String("in")},         {'i', QLatin1String("inertial")},
+        {'i', QLatin1String("inout")},      {'i', QLatin1String("is")},
+        {'l', QLatin1String("label")},      {'l', QLatin1String("library")},
+        {'l', QLatin1String("linkage")},    {'l', QLatin1String("literal")},
+        {'l', QLatin1String("loop")},       {'m', QLatin1String("map")},
+        {'m', QLatin1String("mod")},        {'n', QLatin1String("nand")},
+        {'n', QLatin1String("new")},        {'n', QLatin1String("next")},
+        {'n', QLatin1String("nor")},        {'n', QLatin1String("not")},
+        {'n', QLatin1String("null")},       {'o', QLatin1String("of")},
+        {'o', QLatin1String("on")},         {'o', QLatin1String("open")},
+        {'o', QLatin1String("or")},         {'o', QLatin1String("others")},
+        {'o', QLatin1String("out")},        {'p', QLatin1String("package")},
+        {'p', QLatin1String("port")},       {'p', QLatin1String("postponed")},
+        {'p', QLatin1String("procedure")},  {'p', QLatin1String("process")},
+        {'p', QLatin1String("protected")},  {'p', QLatin1String("pure")},
+        {'r', QLatin1String("range")},      {'r', QLatin1String("record")},
+        {'r', QLatin1String("reference")},  {'r', QLatin1String("register")},
+        {'r', QLatin1String("reject")},     {'r', QLatin1String("release")},
+        {'r', QLatin1String("rem")},        {'r', QLatin1String("report")},
+        {'r', QLatin1String("return")},     {'r', QLatin1String("rising_edge")},
+        {'r', QLatin1String("rol")},        {'r', QLatin1String("ror")},
+        {'s', QLatin1String("select")},     {'s', QLatin1String("severity")},
+        {'s', QLatin1String("shared")},     {'s', QLatin1String("signal")},
+        {'s', QLatin1String("sla")},        {'s', QLatin1String("sll")},
+        {'s', QLatin1String("sra")},        {'s', QLatin1String("srl")},
+        {'s', QLatin1String("subtype")},    {'t', QLatin1String("then")},
+        {'t', QLatin1String("to")},         {'t', QLatin1String("transport")},
+        {'t', QLatin1String("type")},       {'u', QLatin1String("unaffected")},
+        {'u', QLatin1String("units")},      {'u', QLatin1String("until")},
+        {'u', QLatin1String("use")},        {'v', QLatin1String("variable")},
+        {'w', QLatin1String("wait")},       {'w', QLatin1String("when")},
+        {'w', QLatin1String("while")},      {'w', QLatin1String("with")},
+        {'x', QLatin1String("xnor")},       {'x', QLatin1String("xor")}
+    };
+    vhdl_types = {
+        {'a', QLatin1String("array")},      {'b', QLatin1String("bit")},
+        {'b', QLatin1String("bit_vector")}, {'b', QLatin1String("boolean")},
+        {'c', QLatin1String("character")},  {'f', QLatin1String("file_open_kind")},
+        {'f', QLatin1String("file_open_status")}, {'i', QLatin1String("integer")},
+        {'n', QLatin1String("natural")},    {'p', QLatin1String("positive")},
+        {'r', QLatin1String("real")},       {'s', QLatin1String("severity_level")},
+        {'s', QLatin1String("signed")},     {'s', QLatin1String("std_logic")},
+        {'s', QLatin1String("std_logic_vector")},
+        {'s', QLatin1String("std_ulogic")},
+        {'s', QLatin1String("std_ulogic_vector")},
+        {'s', QLatin1String("string")},     {'t', QLatin1String("time")},
+        {'u', QLatin1String("unsigned")},   {'w', QLatin1String("work")}
+    };
+    vhdl_literals = {{'f', QLatin1String("false")},
+                     {'t', QLatin1String("true")}};
+    vhdl_builtin = {
+        {'i', QLatin1String("ieee")},       {'s', QLatin1String("std")},
+        {'r', QLatin1String("resize")},     {'s', QLatin1String("shift_left")},
+        {'s', QLatin1String("shift_right")}, {'r', QLatin1String("rotate_left")},
+        {'r', QLatin1String("rotate_right")}, {'s', QLatin1String("std_match")},
+        {'t', QLatin1String("to_integer")}, {'t', QLatin1String("to_signed")},
+        {'t', QLatin1String("to_unsigned")}
+    };
+    vhdl_other = {};
+}
+
+void loadVHDLData(QMultiHash<char, QLatin1String> &types,
+                  QMultiHash<char, QLatin1String> &keywords,
+                  QMultiHash<char, QLatin1String> &builtin,
+                  QMultiHash<char, QLatin1String> &literals,
+                  QMultiHash<char, QLatin1String> &other) {
+    if (!vhdlDataInitialized) {
+        initVHDLData();
+        vhdlDataInitialized = true;
+    }
+    types = vhdl_types;
+    keywords = vhdl_keywords;
+    builtin = vhdl_builtin;
+    literals = vhdl_literals;
+    other = vhdl_other;
+}

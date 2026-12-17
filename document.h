@@ -1,11 +1,26 @@
 #pragma once
 #include "markdown.h"
+#include <QCryptographicHash>
+#include <climits>
 #include <memory>
 
 // HTML carries the rich formatting. A trailing comment preserves Qt properties
 // which have no reliable HTML round trip (notably code fences and task
 // markers).
 namespace RichDocument {
+inline QString blockTextHash(const QTextBlock &block) {
+  QByteArray data = block.text().toUtf8();
+  data.append("\n--images--");
+  for (auto it = block.begin(); !it.atEnd(); ++it) {
+    const auto cf = it.fragment().charFormat();
+    if (!cf.isImageFormat())
+      continue;
+    data.append('\x1f');
+    data.append(cf.toImageFormat().name().toUtf8());
+  }
+  return QString::fromLatin1(
+      QCryptographicHash::hash(data, QCryptographicHash::Sha1).toHex());
+}
 inline QString write(QTextDocument *doc) {
   QJsonArray blocks;
   for (auto b = doc->begin(); b.isValid(); b = b.next()) {
@@ -93,6 +108,7 @@ inline QString write(QTextDocument *doc) {
       meta["fontQueues"] = fontQueues;
     if (!meta.isEmpty()) {
       meta["block"] = b.blockNumber();
+      meta["text"] = blockTextHash(b);
       blocks.append(meta);
     }
   }
@@ -153,6 +169,21 @@ inline QString write(QTextDocument *doc) {
           cf = img;
           changed = true;
         }
+      }
+      if (cf.hasProperty(MonoMeta::Cjk) ||
+          cf.hasProperty(MonoMeta::BasePointSize)) {
+        const double base =
+            cf.property(MonoMeta::BasePointSize).toDouble();
+        cf.clearProperty(MonoMeta::Cjk);
+        cf.clearProperty(MonoMeta::BasePointSize);
+        cf.clearProperty(QTextFormat::FontLetterSpacing);
+        cf.clearProperty(QTextFormat::FontLetterSpacingType);
+        cf.clearProperty(ZoomMeta::PointSize);
+        cf.clearProperty(QTextFormat::FontFamilies);
+        cf.setFontFixedPitch(true);
+        if (base > 0.1)
+          cf.setFontPointSize(base);
+        changed = true;
       }
       if (changed)
         cleanups.append({frag.position(), frag.position() + frag.length(), cf});
@@ -242,9 +273,39 @@ inline bool read(QTextDocument *doc, const QString &html) {
   doc->setHtml(html.left(pos));
   for (auto *table : Markdown::tables(doc))
     Markdown::normalizeTable(table);
+  QHash<QString, QList<int>> blocksByHash;
+  for (auto b = doc->begin(); b.isValid(); b = b.next())
+    blocksByHash[blockTextHash(b)].append(b.blockNumber());
+  QSet<int> usedBlocks;
   for (const auto &entry : blocks) {
     auto meta = entry.toObject();
-    auto b = doc->findBlockByNumber(meta["block"].toInt());
+    const int originalNumber = meta["block"].toInt();
+    const QString wantedHash = meta["text"].toString();
+    int blockNumber = originalNumber;
+    auto candidate = doc->findBlockByNumber(originalNumber);
+    if (!candidate.isValid() || usedBlocks.contains(originalNumber) ||
+        (!wantedHash.isEmpty() &&
+         blockTextHash(candidate) != wantedHash)) {
+      const auto matches = blocksByHash.value(wantedHash);
+      if (matches.isEmpty())
+        continue;
+      int best = -1;
+      int bestDist = INT_MAX;
+      for (int number : matches) {
+        if (usedBlocks.contains(number))
+          continue;
+        const int dist = qAbs(number - originalNumber);
+        if (dist < bestDist) {
+          best = number;
+          bestDist = dist;
+        }
+      }
+      if (best < 0)
+        continue;
+      blockNumber = best;
+    }
+    usedBlocks.insert(blockNumber);
+    auto b = doc->findBlockByNumber(blockNumber);
     if (!b.isValid())
       continue;
     QTextCursor c(b);

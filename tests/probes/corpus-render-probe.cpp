@@ -1,0 +1,164 @@
+#define main appMain
+#include "main.cpp"
+#undef main
+#include <QtTest/QTest>
+#include <iostream>
+static void req(bool c,const QString&m){if(!c){std::cerr<<"FAIL "<<m.toStdString()<<"\n";exit(1);}}
+static QAction*findAction(QObject*root,const QString&text){for(auto*a:root->findChildren<QAction*>())if(a->text()==text)return a;return nullptr;}
+static void setChecked(QAction*a,bool on){if(!a)return;if(a->isChecked()!=on)a->trigger();}
+struct Stats{int blocks=0,formulas=0,codeBlocks=0,headings=0;};
+static Stats stats(QTextDocument*doc){Stats s;for(auto b=doc->begin();b.isValid();b=b.next()){s.blocks++;if(b.blockFormat().headingLevel()>0)s.headings++;if(Markdown::code(b))s.codeBlocks++;for(auto it=b.begin();!it.atEnd();++it){auto cf=it.fragment().charFormat();if(FormulaMeta::isFormula(cf))s.formulas++;}}return s;}
+static QString outsideCodeFences(const QString &md){
+ QString out;QStringList lines=md.split('\n');QChar fenceChar;int fenceLen=0;
+ for(const QString &line:lines){
+  int p=0;while(p<line.size()&&p<3&&line.at(p)==' ')p++;
+  int run=0;while(p+run<line.size()&&(line.at(p+run)=='`'||line.at(p+run)=='~'))run++;
+  if(run>=3){QChar ch=line.at(p);bool restSpace=true;for(int k=p+run;k<line.size();++k)if(line.at(k)!=' '&&line.at(k)!='\t'&&line.at(k)!='\r'){restSpace=false;break;}
+   if(fenceLen==0){fenceChar=ch;fenceLen=run;continue;}
+   if(ch==fenceChar&&run>=fenceLen&&restSpace){fenceLen=0;continue;}
+  }
+  if(fenceLen==0)out+=line+'\n';
+ }
+ return out;
+}
+static double contrast(QColor a,QColor b){auto lum=[](QColor c){double r=c.redF(),g=c.greenF(),bl=c.blueF();auto f=[](double v){return v<=0.03928?v/12.92:std::pow((v+0.055)/1.055,2.4);};return 0.2126*f(r)+0.7152*f(g)+0.0722*f(bl);};double x=lum(a),y=lum(b);return (std::max(x,y)+0.05)/(std::min(x,y)+0.05);}
+int main(int argc,char**argv){
+ QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
+ preferences().setValue("fontQueue",QStringList{"宋体"});preferences().setValue("englishFontOverride","Times New Roman");preferences().setValue("fontSize",11);preferences().setValue("codeFont","Hack");preferences().setValue("zoom",0);preferences().setValue("codeWrap",true);preferences().setValue("fitLargeImages",true);preferences().setValue("fitLargeTables",true);preferences().setValue("pureMarkdown",false);
+ QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
+ Diary d(dir);req(d.start(),"start");d.resize(1150,720);d.show();app.processEvents();
+ Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
+ auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());req(ed&&page,"widgets");
+ QToolButton*mode=nullptr;for(auto*b:d.findChildren<QToolButton*>())if(b->isCheckable()&&(b->toolTip()=="源码"||b->toolTip()=="返回排版"))mode=b;req(mode,"source mode button");
+ QAction*zoomIn=findAction(&d,"放大");QAction*zoomOut=findAction(&d,"缩小");QAction*zoomReset=findAction(&d,"恢复默认大小");req(zoomIn&&zoomOut&&zoomReset,"zoom actions");
+ QAction*fitImg=findAction(&d,"缩小超大图片");QAction*fitTable=findAction(&d,"缩小过宽表格");QAction*codeWrap=findAction(&d,"代码自动换行");QAction*pure=findAction(&d,"Markdown");req(fitImg&&fitTable&&codeWrap&&pure,"view actions");
+ QString corpusDir=qEnvironmentVariableIsSet("GUIDANCE_CORPUS_DIR")?QString::fromUtf8(qgetenv("GUIDANCE_CORPUS_DIR")):QStringLiteral("build/tmp/corpus");
+ QDir cdir(corpusDir);req(cdir.exists(),"corpus dir");
+ QStringList files=cdir.entryList({"*.md","*.txt"},QDir::Files,QDir::Name);req(!files.isEmpty(),"corpus files");
+ const QColor baseBg=page->palette().color(QPalette::Base),baseFg=page->palette().color(QPalette::Text);
+ req(contrast(baseBg,baseFg)>4.5,"palette text contrast");
+ auto checkInvariants=[&](const char*tag){
+  auto*doc=page->document();Stats st=stats(doc);req(st.blocks>0,"blocks");
+  const int z=0;Q_UNUSED(z);
+  double lastTop=-1e9;double lastBottom=-1e9;
+  for(auto b=doc->begin();b.isValid();b=b.next()){
+    const auto bf=b.blockFormat();
+    req(std::isfinite(bf.topMargin())&&std::isfinite(bf.bottomMargin()),QString(tag)+" finite margins");
+    req(bf.topMargin()>=-0.01&&bf.bottomMargin()>=-0.01,QString(tag)+" nonnegative margins");
+    const int lv=bf.headingLevel();if(lv>0){req(bf.topMargin()>0.01&&bf.bottomMargin()>0.01,QString(tag)+" heading spacing");}
+    bool displayFormula=false;
+    for(auto it=b.begin();!it.atEnd();++it){
+      const auto frag=it.fragment();const auto cf=frag.charFormat();
+      if(FormulaMeta::isFormula(cf)){
+        if(cf.property(FormulaMeta::Display).toBool())displayFormula=true;
+        const auto im=cf.toImageFormat();const double fs=cf.property(FormulaMeta::FontSize).toDouble();
+        req(std::isfinite(im.width())&&im.width()>0.5&&std::isfinite(im.height())&&im.height()>0.5,QString(tag)+" formula geometry");
+        const double w10=cf.property(FormulaMeta::WidthAt10).toDouble(),h10=cf.property(FormulaMeta::HeightAt10).toDouble();
+        req(w10>0&&h10>0,QString(tag)+" formula intrinsic metrics");
+        const double zoom=ZoomMeta::factor(doc);const double expW=w10*fs/10.0*zoom;
+        req(std::abs(im.width()-expW)<0.4,QString(tag)+" formula width matches font size");
+        const double desc=cf.property(FormulaMeta::DescentFraction).toDouble();req(desc>=0.0&&desc<=1.0,QString(tag)+" formula descent");
+        req(cf.property(FormulaMeta::InlinePadTop).toDouble()>=-0.01&&cf.property(FormulaMeta::InlinePadBottom).toDouble()>=-0.01,QString(tag)+" formula pads");
+      }
+    }
+    if(displayFormula)req(bf.topMargin()>0.01&&bf.bottomMargin()>0.01,QString(tag)+" display formula spacing");
+    if(Markdown::code(b)){
+      const bool prev=Markdown::code(b.previous()),next=Markdown::code(b.next());
+      if(!prev)req(bf.topMargin()>0.01,QString(tag)+" code block top spacing");
+      if(!next)req(bf.bottomMargin()>0.01,QString(tag)+" code block bottom spacing");
+      if(prev&&next){req(bf.topMargin()<0.01&&bf.bottomMargin()<0.01,QString(tag)+" code block internal margins");}
+    }
+    const QRectF br=doc->documentLayout()->blockBoundingRect(b);
+    req(std::isfinite(br.width())&&std::isfinite(br.height())&&br.height()>=0.0,QString(tag)+" block bounds finite");
+    req(br.top()>=lastTop-100.0,QString(tag)+" block order");
+    lastTop=br.top();lastBottom=qMax(lastBottom,br.bottom());
+    if(auto*l=b.layout()){
+      const QString txt=b.text();const bool needsLine=!txt.trimmed().isEmpty()||!b.textList();
+      if(needsLine&&l->lineCount()==0)req(false,QString(tag)+" block has no lines");
+      for(int i=0;i<l->lineCount();++i){const auto ln=l->lineAt(i);req(std::isfinite(ln.height())&&ln.height()>0.0,QString(tag)+" line height");req(std::isfinite(ln.naturalTextWidth())&&ln.naturalTextWidth()>=0.0,QString(tag)+" line width");}
+    }
+  }
+  const double docH=doc->size().height();req(std::isfinite(docH)&&docH>0.0,QString(tag)+" doc height");
+  // Render readability: page must contain visible ink, no blank/collapsed view, and visible formulas must be drawn
+  QImage shot(page->viewport()->size(),QImage::Format_ARGB32);shot.fill(baseBg);QPainter p(&shot);page->viewport()->render(&p);p.end();
+  QColor bg=baseBg;int nonBg=0;for(int y=0;y<shot.height();y+=2)for(int x=0;x<shot.width();x+=2){if(shot.pixelColor(x,y)!=bg)nonBg++;}
+  req(nonBg>20,QString(tag)+" rendered visible content");
+  int visibleFormulas=0,inkedFormulas=0;
+  for(auto b=doc->begin();b.isValid();b=b.next()){for(auto it=b.begin();!it.atEnd();++it){const auto cf=it.fragment().charFormat();if(!FormulaMeta::isFormula(cf))continue;int pos=it.fragment().position();QTextCursor ca(doc),cb(doc);ca.setPosition(pos);cb.setPosition(pos+1);QRect r1=page->cursorRect(ca),r2=page->cursorRect(cb);QSize sz(qRound(cf.toImageFormat().width()),qRound(cf.toImageFormat().height()));QRect fr(r1.left(),r1.top(),sz.width(),sz.height());if(!shot.rect().intersects(fr))continue;visibleFormulas++;int dark=0;QRect crop=fr.intersected(shot.rect());for(int y=crop.top();y<=crop.bottom();++y)for(int x=crop.left();x<=crop.right();++x){if(shot.pixelColor(x,y)!=baseBg)dark++;}if(dark>1)inkedFormulas++;}
+    if(visibleFormulas>20)break;}
+  if(visibleFormulas>0)req(inkedFormulas>0,QString(tag)+" visible formula rendered");
+ };
+ int processed=0;
+ for(const QString&name:files){
+   QString path=cdir.filePath(name);QFile f(path);req(f.open(QIODevice::ReadOnly),QString("open ")+name);
+   QString content=QString::fromUtf8(f.readAll());req(!content.trimmed().isEmpty(),QString("nonempty ")+name);
+   QString tag=name;
+   ed->load(content,"");page->reflowLayout();app.processEvents();
+   Stats before=stats(page->document());req(before.blocks>0,QString(tag)+" loaded blocks");
+   checkInvariants((tag+"|load").toUtf8().constData());
+   // Markdown roundtrip
+   auto formulaSources=[&](QTextDocument*d){QStringList out;for(auto b=d->begin();b.isValid();b=b.next())for(auto it=b.begin();!it.atEnd();++it){auto cf=it.fragment().charFormat();if(FormulaMeta::isFormula(cf))out<<(cf.property(FormulaMeta::Display).toBool()?"D:":"I:")+cf.property(FormulaMeta::Source).toString();}return out;};
+   QStringList beforeSources=formulaSources(page->document());
+   QString md=Markdown::write(page->document());req(!md.trimmed().isEmpty(),QString(tag)+" markdown output");
+   ed->load(md,"");page->reflowLayout();app.processEvents();Stats afterMd=stats(page->document());
+   req(afterMd.blocks>0,QString(tag)+" markdown roundtrip blocks");
+   if(afterMd.formulas!=before.formulas){QFile df("build/tmp/corpus-fail-roundtrip.md");if(df.open(QIODevice::WriteOnly))df.write(md.toUtf8());QStringList afterSources=formulaSources(page->document());QMap<QString,int> counts;for(auto&x:beforeSources)counts[x]++;for(auto&x:afterSources)counts[x]--;std::cerr<<"FDBG before="<<before.formulas<<" after="<<afterMd.formulas<<" mdLen="<<md.size()<<"\n";for(auto it=counts.begin();it!=counts.end();++it)if(it.value()!=0)std::cerr<<"  diff "<<it.value()<<" ["<<it.key().toStdString()<<"]\n";}
+   req(afterMd.formulas==before.formulas,QString(tag)+" markdown roundtrip formula count");
+   checkInvariants((tag+"|md-roundtrip").toUtf8().constData());
+   // Rich roundtrip
+   QString rich=RichDocument::write(page->document());
+   ed->load("",rich);page->reflowLayout();app.processEvents();Stats afterRich=stats(page->document());
+   req(afterRich.blocks>0,QString(tag)+" rich roundtrip blocks");
+   req(afterRich.formulas==before.formulas,QString(tag)+" rich roundtrip formula count");
+   checkInvariants((tag+"|rich-roundtrip").toUtf8().constData());
+   // Source toggle roundtrip
+   QString richMd=Markdown::write(page->document());page->reflowLayout();app.processEvents();
+   mode->click();app.processEvents();
+   {auto*src=ed->findChild<QMarkdownTextEdit*>();req(src&&src->document()->blockCount()>0,QString(tag)+" source mode");
+    for(auto b=src->document()->begin();b.isValid();b=b.next()){if(auto*l=b.layout())for(int i=0;i<l->lineCount();++i){req(l->lineAt(i).height()>0,QString(tag)+" source line height");}}}
+   mode->click();app.processEvents();page->reflowLayout();app.processEvents();
+   checkInvariants((tag+"|source-roundtrip").toUtf8().constData());
+   // Copy/paste rich and plain and paste-as-Markdown
+   QTextCursor all(page->document());all.select(QTextCursor::Document);page->setTextCursor(all);app.processEvents();
+   page->copyRich();app.processEvents();auto*mime=QApplication::clipboard()->mimeData();req(mime&&mime->hasText()&&!mime->text().isEmpty(),QString(tag)+" clipboard text");
+   req(mime->hasHtml(),QString(tag)+" clipboard html");
+   int startLen=page->toPlainText().size();int oldFormulas=stats(page->document()).formulas;
+   ed->load("","");page->reflowLayout();app.processEvents();page->pasteRich();app.processEvents();page->reflowLayout();app.processEvents();
+   int pastedLen=page->toPlainText().size();req(pastedLen>=qMax(1,startLen/2),QString(tag)+" rich paste content preserved");
+   req(stats(page->document()).formulas==oldFormulas,QString(tag)+" rich paste formulas preserved");
+   checkInvariants((tag+"|rich-paste").toUtf8().constData());
+   QApplication::clipboard()->setText(richMd);
+   ed->load("","");page->reflowLayout();app.processEvents();page->pasteMarkdown();app.processEvents();page->reflowLayout();app.processEvents();
+   req(page->toPlainText().size()>=qMax(1,startLen/2),QString(tag)+" markdown paste preserved");
+   req(stats(page->document()).formulas==oldFormulas,QString(tag)+" markdown paste formulas preserved");
+   checkInvariants((tag+"|markdown-paste").toUtf8().constData());
+   // Copy plain must not leave raw object replacement chars
+   QTextCursor all2(page->document());all2.select(QTextCursor::Document);page->setTextCursor(all2);page->copyPlain();app.processEvents();
+   QString plain=QApplication::clipboard()->text();req(!plain.contains(QChar::ObjectReplacementCharacter),QString(tag)+" plain copy resolves formulas");
+   req(plain.trimmed().size()>=qMax(1,startLen/2),QString(tag)+" plain copy content preserved");
+   // Pure Markdown toggle and clean output
+   pure->trigger();app.processEvents();QString pureMd=Markdown::write(page->document(),true);
+   const QString pureProse=outsideCodeFences(pureMd);
+   req(!pureProse.contains(QRegularExpression("(?m)^<!--guidance"))&&!pureProse.contains(QRegularExpression("<span[^>]*\\bstyle\\s*=")),QString(tag)+" pure markdown clean");pure->trigger();app.processEvents();page->reflowLayout();app.processEvents();
+   // Zoom and preserve rendering
+   zoomIn->trigger();zoomIn->trigger();app.processEvents();page->reflowLayout();app.processEvents();checkInvariants((tag+"|zoom-in").toUtf8().constData());
+   zoomOut->trigger();zoomOut->trigger();app.processEvents();page->reflowLayout();app.processEvents();
+   zoomReset->trigger();app.processEvents();page->reflowLayout();app.processEvents();checkInvariants((tag+"|zoom-reset").toUtf8().constData());
+   // All combinations of main layout/view options
+   for(int wi=0;wi<2;wi++)for(int ti=0;ti<2;ti++)for(int ci=0;ci<2;ci++){
+     setChecked(fitImg,wi);setChecked(fitTable,ti);setChecked(codeWrap,ci);page->reflowLayout();app.processEvents();
+     checkInvariants((tag+QString("|opts-%1%2%3").arg(wi).arg(ti).arg(ci)).toUtf8().constData());
+   }
+   setChecked(fitImg,true);setChecked(fitTable,true);setChecked(codeWrap,true);page->reflowLayout();app.processEvents();
+   // Formatting operation combinations + undo/redo
+   QTextCursor all3(page->document());all3.select(QTextCursor::Document);page->setTextCursor(all3);app.processEvents();
+   for(const QString&act: {QStringLiteral("加粗"),QStringLiteral("斜体"),QStringLiteral("下划线"),QStringLiteral("删除线")}){auto*a=findAction(&d,act);req(a,QString(tag)+" action "+act);a->trigger();app.processEvents();page->reflowLayout();app.processEvents();checkInvariants((tag+"|fmt-"+act).toUtf8().constData());}
+   auto*clear=findAction(&d,"清除选中格式");req(clear,QString(tag)+" clear format");clear->trigger();app.processEvents();checkInvariants((tag+"|fmt-clear").toUtf8().constData());
+   // Undo/redo safety
+   {QTextCursor c(page->document());c.movePosition(QTextCursor::End);page->setTextCursor(c);c.insertText(QStringLiteral(" \u6d4b\u8bd5"));page->setTextCursor(c);app.processEvents();auto*u=findAction(&d,"撤销");auto*r=findAction(&d,"重做");req(u&&r,QString(tag)+" undo redo actions");u->trigger();app.processEvents();r->trigger();app.processEvents();page->reflowLayout();app.processEvents();checkInvariants((tag+"|undo-redo").toUtf8().constData());}
+   std::cerr<<"PASS "<<name.toStdString()<<" blocks="<<before.blocks<<" formulas="<<before.formulas<<" code="<<before.codeBlocks<<"\n";
+   processed++;
+ }
+ req(processed==files.size(),"all corpus files processed");
+ std::cerr<<"ok corpus files="<<processed<<"\n";return 0;
+}

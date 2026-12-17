@@ -253,6 +253,7 @@ class Office : public QWidget {
     auto recent = preferences().value("recentFonts").toStringList();
     auto installed = QFontDatabase::families();
     family->clear();
+    family->addItem("<默认>");
     family->addItem("字体选项…");
     family->insertSeparator(family->count());
     bool recentAdded = false;
@@ -275,6 +276,15 @@ class Office : public QWidget {
     const auto c = page->textCursor();
     if (!changeSize && Markdown::code(c.block()) && !c.hasSelection())
       return;
+    if (!changeSize && chosen.trimmed() == "<默认>") {
+      formatting->applyDefaultFont();
+      sync();
+      if (reflowPage)
+        reflowPage();
+      page->viewport()->update();
+      page->setFocus();
+      return;
+    }
     const QString sizeText =
         changeSize && !chosen.isEmpty() ? chosen : size->currentText();
     auto points = sizeText.toDouble();
@@ -379,6 +389,8 @@ class Office : public QWidget {
         size->lineEdit()->deselect();
       }
     }
+    if (changeSize && reflowPage)
+      reflowPage();
     page->viewport()->update();
     page->setFocus();
   }
@@ -432,7 +444,10 @@ class Office : public QWidget {
   void openFile() {
     auto name = QFileDialog::getOpenFileName(
         this, "在光标处插入文档", {},
-        "文档 (*.md *.markdown *.txt *.html *.htm)");
+        "文档或代码 (*.md *.markdown *.txt *.html *.htm *.v *.sv *.vh *.svh "
+        "*.vhd *.vhdl *.sh *.bash *.zsh *.py *.c *.h *.cpp *.hpp *.cc *.cxx "
+        "*.js *.ts *.rs *.go *.java *.sql *.css *.json *.xml *.yaml *.yml);;"
+        "所有文件 (*)");
     if (name.isEmpty())
       return;
     QFile file(name);
@@ -442,33 +457,63 @@ class Office : public QWidget {
     }
     auto content = QString::fromUtf8(file.readAll());
     auto suffix = QFileInfo(file).suffix().toLower();
-    if (suffix == "txt")
+    const bool insertSource =
+        preferences().value("insertAsSource", false).toBool();
+    if (suffix == "txt") {
+      if (!insertSource) {
+        const QString detected = RawCode::detect(content);
+        if (!detected.isEmpty() && insertCodeBlock) {
+          insertCodeBlock(content, detected);
+          return;
+        }
+      }
       page->insertPlainText(content);
-    else if (suffix.startsWith("htm"))
-      page->insertHtml(content);
-    else if (preferences().value("insertAsSource", false).toBool()) {
-      page->insertPlainText(content);
-      if (reflowPage)
-        reflowPage();
-    } else {
-      QTextDocument doc;
-      const double zoom = ZoomMeta::factor(page->document());
-      double base = page->document()->defaultFont().pointSizeF();
-      if (base <= 0.1)
-        base = 11.0;
-      if (zoom > 0.01)
-        base /= zoom;
-      Formula::readMarkdown(
-          &doc, content,
-          [base, zoom](const QString &source, bool display,
-                       double storedFont) {
-            const double font = storedFont > 0.1 ? storedFont : base;
-            return Formula::makeFormat(source, display, font, zoom);
-          });
-      page->textCursor().insertFragment(QTextDocumentFragment(&doc));
-      if (reflowPage)
-        reflowPage();
+      return;
     }
+    if (suffix.startsWith("htm")) {
+      page->insertHtml(content);
+      return;
+    }
+    if (insertSource) {
+      page->insertPlainText(content);
+      if (reflowPage)
+        reflowPage();
+      return;
+    }
+    const QString codeLanguage = RawCode::suffixLanguage(suffix);
+    if (!codeLanguage.isEmpty()) {
+      if (insertCodeBlock)
+        insertCodeBlock(content, codeLanguage);
+      else
+        page->insertPlainText(content);
+      if (reflowPage)
+        reflowPage();
+      return;
+    }
+    if (suffix != "md" && suffix != "markdown") {
+      const QString detected = RawCode::detect(content);
+      if (!detected.isEmpty() && insertCodeBlock) {
+        insertCodeBlock(content, detected);
+        return;
+      }
+    }
+    QTextDocument doc;
+    const double zoom = ZoomMeta::factor(page->document());
+    double base = page->document()->defaultFont().pointSizeF();
+    if (base <= 0.1)
+      base = 11.0;
+    if (zoom > 0.01)
+      base /= zoom;
+    Formula::readMarkdown(
+        &doc, content,
+        [base, zoom](const QString &source, bool display,
+                     double storedFont) {
+          const double font = storedFont > 0.1 ? storedFont : base;
+          return Formula::makeFormat(source, display, font, zoom);
+        });
+    page->textCursor().insertFragment(QTextDocumentFragment(&doc));
+    if (reflowPage)
+      reflowPage();
   }
 public:
   bool askScaleDialog(const QString &title, const QString &key,
@@ -499,6 +544,7 @@ public:
   static void prepareExportResources(QTextDocument *doc) {
     if (!doc)
       return;
+    Formula::flushAssets();
     for (auto b = doc->begin(); b.isValid(); b = b.next())
       for (auto i = b.begin(); !i.atEnd(); ++i) {
         const auto format = i.fragment().charFormat();
@@ -510,6 +556,19 @@ public:
         const QUrl url(src);
         const QUrl resolved =
             url.isRelative() ? doc->baseUrl().resolved(url) : url;
+        if (FormulaMeta::isFormula(format)) {
+          const auto imgFmt = format.toImageFormat();
+          const QSize target(qMax(1, qRound(imgFmt.width() * 4)),
+                             qMax(1, qRound(imgFmt.height() * 4)));
+          const QImage formulaImage = Formula::displayImage(doc, format, target);
+          if (!formulaImage.isNull()) {
+            doc->addResource(QTextDocument::ImageResource, url, formulaImage);
+            doc->addResource(QTextDocument::ImageResource, resolved,
+                             formulaImage);
+            doc->setProperty("guidanceFormulaResourcesDirty", true);
+          }
+          continue;
+        }
         if (!resolved.isLocalFile())
           continue;
         const QImage image(resolved.toLocalFile());
@@ -650,14 +709,24 @@ public:
       flags |= QTextDocument::FindCaseSensitively;
     if (backwards)
       flags |= QTextDocument::FindBackward;
-    if (!page->find(findText->text(), flags)) {
-      auto old = page->textCursor();
-      page->moveCursor(backwards ? QTextCursor::End : QTextCursor::Start);
-      if (!page->find(findText->text(), flags)) {
-        page->setTextCursor(old);
-        status->setText("找不到：" + findText->text());
-      }
+    QTextDocument *doc =
+        activeDocument ? activeDocument() : page->document();
+    QTextCursor cursor =
+        activeCursor ? activeCursor() : page->textCursor();
+    QTextCursor found = doc->find(findText->text(), cursor, flags);
+    if (found.isNull()) {
+      QTextCursor wrap(doc);
+      wrap.movePosition(backwards ? QTextCursor::End : QTextCursor::Start);
+      found = doc->find(findText->text(), wrap, flags);
     }
+    if (found.isNull()) {
+      status->setText("找不到：" + findText->text());
+      return;
+    }
+    if (setActiveCursor)
+      setActiveCursor(found);
+    else
+      page->setTextCursor(found);
   }
   void buildSearch() {
     auto *row = new QHBoxLayout(search);
@@ -676,24 +745,30 @@ public:
     button("上一个", [this] { find(true); });
     button("下一个", [this] { find(); });
     button("替换", [this] {
-      auto c = page->textCursor();
+      QTextCursor c = activeCursor ? activeCursor() : page->textCursor();
       if (c.hasSelection() &&
           !c.selectedText().compare(
               findText->text(),
-              matchCase->isChecked() ? Qt::CaseSensitive : Qt::CaseInsensitive))
+              matchCase->isChecked() ? Qt::CaseSensitive : Qt::CaseInsensitive)) {
         c.insertText(replacement->text());
+        if (setActiveCursor)
+          setActiveCursor(c);
+        else
+          page->setTextCursor(c);
+      }
       find();
     });
     button("全部替换", [this] {
       if (findText->text().isEmpty())
         return;
-      QTextCursor edit(page->document()), c = edit;
+      QTextDocument *doc =
+          activeDocument ? activeDocument() : page->document();
+      QTextCursor edit(doc), c = edit;
       edit.beginEditBlock();
       int count = 0;
       auto flags = matchCase->isChecked() ? QTextDocument::FindCaseSensitively
                                           : QTextDocument::FindFlags();
-      while (
-          !(c = page->document()->find(findText->text(), c, flags)).isNull()) {
+      while (!(c = doc->find(findText->text(), c, flags)).isNull()) {
         c.insertText(replacement->text());
         ++count;
       }
@@ -702,13 +777,17 @@ public:
     });
     button("关闭", [this] {
       search->hide();
-      page->setFocus();
+      if (focusActive)
+        focusActive();
+      else
+        page->setFocus();
     });
     search->hide();
   }
+  void showFindReplace() { showSearch(); }
   void showSearch() {
     search->show();
-    auto c = page->textCursor();
+    QTextCursor c = activeCursor ? activeCursor() : page->textCursor();
     if (c.hasSelection())
       findText->setText(c.selectedText());
     findText->setFocus();
@@ -717,55 +796,131 @@ public:
   void sync() {
     auto c = page->textCursor();
     auto f = c.charFormat();
+    auto *doc = page->document();
+    auto familyDisplay = [&](const QTextCharFormat &format) {
+      if (format.hasProperty(FontMeta::Queue) ||
+          format.hasProperty(FontMeta::English)) {
+        QString display = format.property(FontMeta::Queue)
+                              .toStringList()
+                              .join(",");
+        const QString english =
+            format.property(FontMeta::English).toString();
+        if (!english.isEmpty())
+          display += "+" + english;
+        return display;
+      }
+      if (format.property(FontMeta::AutoFamily).toBool())
+        return QStringLiteral("<默认>");
+      if (format.property(MonoMeta::Cjk).toBool())
+        return codeFontFamily();
+      const QStringList families = format.fontFamilies().toStringList();
+      return families.isEmpty() ? QStringLiteral("<默认>")
+                                : families.join(",");
+    };
+    auto familySignature = [&](const QTextCharFormat &format) {
+      if (format.hasProperty(FontMeta::Queue) ||
+          format.hasProperty(FontMeta::English)) {
+        return QStringLiteral("Q:") +
+               format.property(FontMeta::Queue).toStringList().join(",") +
+               QLatin1Char('|') +
+               format.property(FontMeta::English).toString();
+      }
+      if (format.property(FontMeta::AutoFamily).toBool())
+        return QStringLiteral("A");
+      if (format.property(MonoMeta::Cjk).toBool())
+        return QStringLiteral("F:") + codeFontFamily();
+      const QStringList families = format.fontFamilies().toStringList();
+      return families.isEmpty() ? QStringLiteral("A")
+                                : QStringLiteral("F:") + families.join(",");
+    };
+    auto displaySize = [&](const QTextCharFormat &format) {
+      if (FormulaMeta::isFormula(format)) {
+        const double value = FormulaMeta::displayFontSize(
+            format, ZoomMeta::factor(doc));
+        if (value > 0.1)
+          return value;
+      } else if (format.hasProperty(MonoMeta::BasePointSize) &&
+                 format.property(MonoMeta::BasePointSize).toDouble() >
+                     0.1) {
+        const double value =
+            format.property(MonoMeta::BasePointSize).toDouble() *
+            ZoomMeta::factor(doc);
+        if (value > 0.1)
+          return value;
+      } else if (format.fontPointSize() > 0.1) {
+        return format.fontPointSize();
+      }
+      double fallback = defaultFont().pointSizeF();
+      if (fallback <= 0.1)
+        fallback = preferences()
+                       .value("fontSize",
+                              QFontInfo(QApplication::font()).pointSizeF())
+                       .toDouble();
+      return fallback;
+    };
+    QStringList familySignatures;
+    QVector<QPair<QString, QTextCharFormat>> familySamples;
+    QSet<qint64> sizeKeys;
+    double minSelectedSize = 0.0;
+    if (c.hasSelection() && doc) {
+      const int start = c.selectionStart(), end = c.selectionEnd();
+      for (auto b = doc->findBlock(start);
+           b.isValid() && b.position() < end; b = b.next()) {
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+          const auto frag = it.fragment();
+          const int from = qMax(start, frag.position());
+          const int to = qMin(end, frag.position() + frag.length());
+          if (from >= to)
+            continue;
+          const auto format = frag.charFormat();
+          if (format.isImageFormat() && !FormulaMeta::isFormula(format))
+            continue;
+          const double size = displaySize(format);
+          if (size > 0.1) {
+            sizeKeys.insert(qRound64(size * 10.0));
+            if (minSelectedSize <= 0.0 || size < minSelectedSize)
+              minSelectedSize = size;
+          }
+          if (!format.isImageFormat()) {
+            const QString signature = familySignature(format);
+            if (!familySignatures.contains(signature)) {
+              familySignatures.append(signature);
+              familySamples.append({signature, format});
+            }
+          }
+        }
+      }
+    }
     if (!family->hasFocus()) {
       QString display;
-      if (f.hasProperty(FontMeta::Queue) ||
-          f.hasProperty(FontMeta::English)) {
-        display = f.property(FontMeta::Queue).toStringList().join(",");
-        const QString english = f.property(FontMeta::English).toString();
-        if (!english.isEmpty())
-          display += "+" + english;
-      } else if (f.property(FontMeta::AutoFamily).toBool()) {
-        QStringList queue = preferences().value("fontQueue").toStringList();
-        if (queue.isEmpty())
-          queue = defaultFont().families();
-        display = queue.join(",");
-        const QString english =
-            preferences().value("englishFontOverride").toString();
-        if (!english.isEmpty())
-          display += "+" + english;
+      if (c.hasSelection()) {
+        if (familySignatures.size() == 1 && !familySamples.isEmpty())
+          display = familyDisplay(familySamples.first().second);
+        else
+          display.clear();
       } else {
-        QStringList families = f.fontFamilies().toStringList();
-        if (families.isEmpty()) {
-          QStringList queue = preferences().value("fontQueue").toStringList();
-          if (!queue.isEmpty()) {
-            display = queue.join(",");
-            const QString english =
-                preferences().value("englishFontOverride").toString();
-            if (!english.isEmpty())
-              display += "+" + english;
-          } else {
-            families = defaultFont().families();
-            if (families.isEmpty())
-              families << defaultFont().family();
-            display = families.join(",");
-          }
-        } else {
-          display = families.join(",");
-        }
+        display = familyDisplay(f);
       }
       family->setCurrentText(display);
       family->lineEdit()->setCursorPosition(0);
       family->lineEdit()->deselect();
     }
-    if (!size->hasFocus())
-      size->setCurrentText(formatFontSizeValue(
-          f.fontPointSize() > 0
-              ? f.fontPointSize()
-              : preferences()
-                    .value("fontSize",
-                           QFontInfo(QApplication::font()).pointSizeF())
-                    .toDouble()));
+    if (!size->hasFocus()) {
+      if (c.hasSelection() && sizeKeys.size() > 1) {
+        size->setCurrentText(formatFontSizeValue(minSelectedSize) + "+");
+      } else {
+        double shownSize =
+            c.hasSelection() && !sizeKeys.isEmpty()
+                ? minSelectedSize
+                : displaySize(f);
+        if (shownSize <= 0.1)
+          shownSize = preferences()
+                          .value("fontSize",
+                                 QFontInfo(QApplication::font()).pointSizeF())
+                          .toDouble();
+        size->setCurrentText(formatFontSizeValue(shownSize));
+      }
+    }
     styles->setCurrentIndex(c.blockFormat().headingLevel());
     if (zhIndent)
       zhIndent->setChecked(
@@ -792,8 +947,15 @@ public:
   std::function<void()> editMarginPresets, openFontOptions,
       configureUndoLimit, configureRedoLimit;
   std::function<void(bool)> setPureMarkdown;
+  std::function<void(bool)> setGrammarCheck;
+  std::function<QTextDocument *()> activeDocument;
+  std::function<QTextCursor()> activeCursor;
+  std::function<void(const QTextCursor &)> setActiveCursor;
+  std::function<void()> focusActive;
+  std::function<void(const QString &, const QString &)> insertCodeBlock;
   std::function<void(bool)> setFitLargeImages, setFitLargeTables, setCodeWrap;
-  std::function<void()> copyRich, copyPlain, pasteRich, pastePlain;
+  std::function<void()> copyRich, copyPlain, pasteRich, pasteMarkdown,
+      pastePlain;
   std::function<bool(const QString &)> chooseDataLocation;
   std::function<void(bool)> navigation, cursorBlink, blockCursor;
   QAction *navAction = nullptr;
@@ -908,11 +1070,12 @@ public:
             openMarkdownFile();
         });
     openMdAction->setShortcut(QKeySequence::Open);
-    standardAction(file, "新建 Markdown", "document-new", [this] {
+    file->addAction(image("document-new"), "新建 Markdown", this, [this] {
       if (newMarkdownFile)
         newMarkdownFile();
     });
-    standardAction(file, "插入文档…", "document-open", [this] { openFile(); });
+    file->addAction(image("document-open"), "插入文档…", this,
+                    [this] { openFile(); });
     auto *insertSource = file->addAction("以源码形式插入");
     insertSource->setCheckable(true);
     insertSource->setChecked(
@@ -942,10 +1105,12 @@ public:
       printPdfScaled(page->document(), printer, scale);
     })->setShortcut(QKeySequence::Print);
     standardAction(file, "打印预览", "document-print-preview", [this] {
+      prepareExportResources(page->document());
       QPrintPreviewDialog preview(&printer, this);
       connect(&preview, &QPrintPreviewDialog::paintRequested, page,
               &QTextEdit::print);
       preview.exec();
+      page->viewport()->update();
     });
     auto *locationMenu = file->addMenu("数据保存位置");
     auto *locationGroup = new QActionGroup(locationMenu);
@@ -1050,6 +1215,14 @@ public:
         pasteRich();
       else
         page->paste();
+    });
+    edit->addAction("粘贴为 Markdown", this, [this] {
+      if (pasteMarkdown)
+        pasteMarkdown();
+      else if (pasteRich)
+        pasteRich();
+      else
+        page->insertPlainText(QApplication::clipboard()->text());
     });
     edit->addAction("粘贴为纯文本", this, [this] {
       if (pastePlain)
@@ -1505,6 +1678,8 @@ public:
         f.clearProperty(QTextFormat::FontSizeAdjustment);
         page->mergeCurrentCharFormat(f);
       }
+      if (reflowPage)
+        reflowPage();
     };
     auto *grow = fmt->addAction("增大字号", this, [bumpSize] { bumpSize(true); });
     grow->setShortcut(QKeySequence("Ctrl+]"));
@@ -1547,9 +1722,18 @@ public:
       page->insertPlainText(QTime::currentTime().toString("HH:mm:ss"));
     });
     insert->addAction("分页符", this, [this] {
-      QTextBlockFormat b;
+      auto cursor = page->textCursor();
+      QTextBlockFormat b = cursor.blockFormat();
+      if (qAbs(b.lineHeight()) < 0.01 && qAbs(b.bottomMargin()) < 0.01 &&
+          qAbs(b.topMargin()) < 0.01) {
+        const auto standard =
+            Markdown::standardParagraphFormat(page->document());
+        b.setTopMargin(standard.topMargin());
+        b.setBottomMargin(standard.bottomMargin());
+        b.setLineHeight(standard.lineHeight(), standard.lineHeightType());
+      }
       b.setPageBreakPolicy(QTextFormat::PageBreak_AlwaysBefore);
-      page->textCursor().insertBlock(b);
+      cursor.insertBlock(b);
       if (reflowPage)
         reflowPage();
     });
@@ -1591,6 +1775,17 @@ public:
         f.setBackground(color);
         cell.setFormat(f);
       }
+    });
+    auto *grammarAction = tools->addAction("语法检查");
+    grammarAction->setCheckable(true);
+    grammarAction->setChecked(
+        preferences().value("grammarCheck", false).toBool());
+    grammarAction->setToolTip("可选语法检查（中文/英文/日文）");
+    connect(grammarAction, &QAction::toggled, this, [this](bool on) {
+      preferences().setValue("grammarCheck", on);
+      preferences().sync();
+      if (setGrammarCheck)
+        setGrammarCheck(on);
     });
     tools->addAction("字数统计", this, [this] {
       auto c = page->textCursor();
@@ -1762,12 +1957,12 @@ public:
     });
     connect(mode, &QToolButton::toggled, this,
             [this, file, edit, insert, fmt, tools, table](bool on) {
-              for (auto *menu : {file, edit, insert, fmt, tools, table})
+              for (auto *menu : {insert, fmt, tools, table})
                 menu->setEnabled(!on);
               standard->setDisabled(on);
-              status->setVisible(!on);
-              if (on)
-                search->hide();
+              Q_UNUSED(file);
+              Q_UNUSED(edit);
+              Q_UNUSED(status);
             });
     help->addAction("快捷键", this, [this] {
       QMessageBox::information(

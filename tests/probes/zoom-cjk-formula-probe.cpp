@@ -1,0 +1,41 @@
+#define main appMain
+#include "main.cpp"
+#undef main
+#include <QtTest/QTest>
+#include <iostream>
+static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
+int main(int argc,char**argv){
+ QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
+ preferences().setValue("codeFont","Hack");preferences().setValue("fontQueue",QStringList{"宋体"});preferences().setValue("englishFontOverride","Times New Roman");preferences().setValue("fontSize",11);preferences().setValue("zoom",2);
+ QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
+ Diary d(dir);d.start();d.resize(1200,700);d.show();app.processEvents();
+ Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
+ auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());req(ed&&page,"widgets");
+ QString md=QStringLiteral("输出满足 $V_{OH} \\ge V_{OH(\\min)}$ 的最大输入为 $V_{IL}$，输出满足 $V_{OL} \\le V_{OL(\\max)}$ 的最小输入为 $V_{IH}$。\n\n```verilog\ninput WE, RE, // 均为低有效\n```\n");
+ ed->load(md,"");app.processEvents();page->reflowLayout();app.processEvents();
+ double zoom=ZoomMeta::factor(page->document());double def=page->document()->defaultFont().pointSizeF();
+ std::cerr<<"zoomPref="<<preferences().value("zoom").toInt()<<" factor="<<zoom<<" docDefaultDisplay="<<def<<" base="<<def/zoom<<"\n";
+ for(auto b=page->document()->begin();b.isValid();b=b.next()){
+  std::cerr<<"block code="<<Markdown::code(b)<<" text=["<<b.text().left(25).toStdString()<<"]\n";
+  if(auto*l=b.layout())std::cerr<<" line0 h="<<l->lineAt(0).height()<<" asc="<<l->lineAt(0).ascent()<<" desc="<<l->lineAt(0).descent()<<"\n";
+  for(auto it=b.begin();!it.atEnd();++it){auto cf=it.fragment().charFormat();if(FormulaMeta::isFormula(cf)){
+    double fs=cf.property(FormulaMeta::FontSize).toDouble();auto im=cf.toImageFormat();
+    std::cerr<<"  F base="<<fs<<" display="<<FormulaMeta::displayFontSize(cf,zoom)<<" img="<<im.width()<<"x"<<im.height()<<" padT="<<cf.property(FormulaMeta::InlinePadTop).toDouble()<<" desc="<<cf.property(FormulaMeta::DescentFraction).toDouble()<<" zoomMeta="<<cf.property(ZoomMeta::ImageWidth).toDouble()<<"\n";
+  }else{auto t=it.fragment().text();if(!t.trimmed().isEmpty()){std::cerr<<"  T ["<<t.left(12).toStdString()<<"] fam="<<cf.fontFamilies().toStringList().join(",").toStdString()<<" pt="<<cf.fontPointSize()<<" base="<<cf.property(MonoMeta::BasePointSize).toDouble()<<" cjk="<<cf.property(MonoMeta::Cjk).toBool()<<" ls="<<cf.fontLetterSpacing()<<"\n";}}
+  }
+ }
+ QImage img(page->viewport()->size(),QImage::Format_ARGB32);img.fill(Qt::white);QPainter p(&img);page->viewport()->render(&p);p.end();img.save("build/tmp/zoom-cjk-formula-probe.png");
+ // Set selection font size to 11 at decimal zoom
+ QComboBox*size=nullptr;for(auto*c:d.findChildren<QComboBox*>())if(c->isEditable()&&c->findText("24")>=0&&c->findText("11")>=0){size=c;break;}
+ QTextCursor all(page->document());all.select(QTextCursor::Document);page->setTextCursor(all);app.processEvents();
+ size->setCurrentText("11");QTest::keyClick(size->lineEdit(),Qt::Key_Return);app.processEvents();page->reflowLayout();app.processEvents();
+ std::cerr<<"--- after set11 ---\n";
+ for(auto b=page->document()->begin();b.isValid();b=b.next()){
+  std::cerr<<"block code="<<Markdown::code(b)<<" lineH="<<(b.layout()?b.layout()->lineAt(0).height():-1)<<"\n";
+  for(auto it=b.begin();!it.atEnd();++it){auto cf=it.fragment().charFormat();if(FormulaMeta::isFormula(cf)){double fs=cf.property(FormulaMeta::FontSize).toDouble();auto im=cf.toImageFormat();std::cerr<<"  F base="<<fs<<" display="<<FormulaMeta::displayFontSize(cf,zoom)<<" img="<<im.width()<<"x"<<im.height()<<" padT="<<cf.property(FormulaMeta::InlinePadTop).toDouble()<<" desc="<<cf.property(FormulaMeta::DescentFraction).toDouble()<<"\n";}else{auto t=it.fragment().text();if(!t.trimmed().isEmpty())std::cerr<<"  T ["<<t.left(10).toStdString()<<"] pt="<<cf.fontPointSize()<<" base="<<cf.property(MonoMeta::BasePointSize).toDouble()<<" cjk="<<cf.property(MonoMeta::Cjk).toBool()<<" ls="<<cf.fontLetterSpacing()<<"\n";}}
+ }
+ QMetaObject::invokeMethod(ed,"refreshContext");
+ {QTextCursor cc(page->document());int p=page->toPlainText().indexOf(QStringLiteral("均"));cc.setPosition(p);page->setTextCursor(cc);app.processEvents();QMetaObject::invokeMethod(ed,"refreshContext");std::cerr<<"cursor code cjk sizeCombo=["<<size->currentText().toStdString()<<"]\n";req(size->currentText()=="11","code cjk logical size 11");}
+ {QTextCursor f(page->document());for(auto b=page->document()->begin();b.isValid();b=b.next())for(auto it=b.begin();!it.atEnd();++it){auto cf=it.fragment().charFormat();if(FormulaMeta::isFormula(cf)){f.setPosition(it.fragment().position());break;}}page->setTextCursor(f);app.processEvents();QMetaObject::invokeMethod(ed,"refreshContext");std::cerr<<"cursor formula sizeCombo=["<<size->currentText().toStdString()<<"]\n";req(size->currentText()=="11","formula logical size 11");}
+ QImage img2(page->viewport()->size(),QImage::Format_ARGB32);img2.fill(Qt::white);QPainter p2(&img2);page->viewport()->render(&p2);p2.end();img2.save("build/tmp/zoom-cjk-formula-probe-size11.png");
+ return 0;}

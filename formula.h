@@ -1,10 +1,18 @@
 #pragma once
 #include "formatting.h"
 #include <QRegularExpression>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#include <atomic>
+#include <memory>
+#include <vector>
 #include <QJSEngine>
 #include <QJSValue>
+#include <QCoreApplication>
 #include <QSaveFile>
 #include <QtWidgets>
+#include <QDebug>
 #include <QSvgRenderer>
 
 namespace Formula {
@@ -12,6 +20,7 @@ struct RenderResult {
   QString asset;
   double widthAt10 = 0.0;
   double heightAt10 = 0.0;
+  double descentFraction = 0.0;
   bool tex = false;
 };
 
@@ -34,49 +43,163 @@ inline QString storePng(const QByteArray &bytes, const QByteArray &hash,
   return rel;
 }
 
-inline QString mathjaxSvg(const QString &source, bool display) {
+class MathJaxWorker {
+public:
+  MathJaxWorker() : thread_([this] { run(); }) {}
+  ~MathJaxWorker() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      stop_ = true;
+    }
+    cv_.notify_all();
+    if (thread_.joinable())
+      thread_.join();
+  }
+  QString render(const QString &source, bool display) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    requestSource_ = source;
+    requestDisplay_ = display;
+    hasRequest_ = true;
+    hasResponse_ = false;
+    cv_.notify_all();
+    cv_.wait(lock, [this] { return hasResponse_; });
+    return response_;
+  }
+
+private:
+  void run() {
+    QJSEngine engine;
+    QJSValue fn;
+    QFile bundle(QStringLiteral(":/icons/mathjax/mathjax_bundle.js"));
+    if (bundle.open(QIODevice::ReadOnly)) {
+      const QJSValue result = engine.evaluate(
+          QString::fromUtf8(bundle.readAll()), QStringLiteral("mathjax_bundle.js"));
+      if (!result.isError())
+        fn = engine.globalObject().property(
+            QStringLiteral("__guidanceRenderFormula"));
+    }
+    std::unique_lock<std::mutex> lock(mutex_);
+    ready_ = fn.isCallable();
+    cv_.notify_all();
+    for (;;) {
+      cv_.wait(lock, [this] { return hasRequest_ || stop_; });
+      if (stop_ && !hasRequest_)
+        return;
+      const QString source = requestSource_;
+      const bool display = requestDisplay_;
+      hasRequest_ = false;
+      lock.unlock();
+      QString svg;
+      if (ready_ && fn.isCallable()) {
+        const QJSValue out =
+            fn.call(QJSValueList{QJSValue(source), QJSValue(display)});
+        const QString html = out.toString();
+        if (!html.startsWith(QLatin1String("ERROR:"))) {
+          const int start = html.indexOf(QLatin1String("<svg"));
+          const int end = html.lastIndexOf(QLatin1String("</svg>"));
+          if (start >= 0 && end >= start) {
+            svg = html.mid(start, end - start + 6);
+            static const QRegularExpression exSize(
+                QStringLiteral("\\s(?:width|height)=\"[^\"]*ex\""));
+            svg.remove(exSize);
+          }
+        }
+      }
+      lock.lock();
+      response_ = svg;
+      hasResponse_ = true;
+      cv_.notify_all();
+    }
+  }
+  std::thread thread_;
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  bool stop_ = false;
+  bool ready_ = false;
+  bool hasRequest_ = false;
+  bool hasResponse_ = false;
+  QString requestSource_;
+  bool requestDisplay_ = false;
+  QString response_;
+};
+
+inline QHash<QString, QString> &formulaSvgCache() {
   static QHash<QString, QString> cache;
+  return cache;
+}
+
+class MathJaxPool {
+public:
+  MathJaxPool() {
+    const int count = qBound(2, QThread::idealThreadCount(), 4);
+    workers_.reserve(count);
+    for (int i = 0; i < count; ++i)
+      workers_.push_back(std::make_unique<MathJaxWorker>());
+  }
+  QString renderOne(const QString &source, bool display) {
+    const size_t index = next_.fetch_add(1) % workers_.size();
+    return workers_[index]->render(source, display);
+  }
+  QVector<QString> renderBatch(
+      const QList<QPair<QString, bool>> &tasks) {
+    QVector<QString> results(tasks.size());
+    const int n = int(workers_.size());
+    std::vector<std::thread> threads;
+    threads.reserve(n);
+    for (int workerIndex = 0; workerIndex < n; ++workerIndex) {
+      threads.emplace_back([this, workerIndex, n, &tasks, &results] {
+        for (int k = workerIndex; k < tasks.size(); k += n)
+          results[k] =
+              workers_[workerIndex]->render(tasks.at(k).first, tasks.at(k).second);
+      });
+    }
+    for (auto &thread : threads)
+      thread.join();
+    return results;
+  }
+
+private:
+  std::vector<std::unique_ptr<MathJaxWorker>> workers_;
+  std::atomic<size_t> next_{0};
+};
+
+inline MathJaxPool *&mathjaxPoolPtr() {
+  static MathJaxPool *pool = nullptr;
+  return pool;
+}
+inline MathJaxPool &mathjaxPool() {
+  if (!mathjaxPoolPtr())
+    mathjaxPoolPtr() = new MathJaxPool;
+  return *mathjaxPoolPtr();
+}
+inline void shutdownFormula();
+inline void registerFormulaCleanup() {
+  static bool done = [] {
+    if (qApp)
+      qAddPostRoutine([] { shutdownFormula(); });
+    return true;
+  }();
+  Q_UNUSED(done);
+}
+inline void prewarm() {
+  registerFormulaCleanup();
+  (void)mathjaxPool();
+}
+
+inline QString mathjaxSvg(const QString &source, bool display) {
+  auto &cache = formulaSvgCache();
   const QString key = QString(display ? "D\n" : "I\n") + source;
   auto it = cache.constFind(key);
   if (it != cache.constEnd())
     return it.value();
-  static QJSEngine *engine = nullptr;
-  if (!engine) {
-    engine = new QJSEngine;
-    QFile bundle(QStringLiteral(":/icons/mathjax/mathjax_bundle.js"));
-    if (!bundle.open(QIODevice::ReadOnly)) {
-      cache.insert(key, QString());
-      return {};
-    }
-    const QJSValue result =
-        engine->evaluate(QString::fromUtf8(bundle.readAll()), "mathjax_bundle.js");
-    if (result.isError())
-      qWarning("MathJax init failed: %s", qPrintable(result.toString()));
-  }
-  const QJSValue fn =
-      engine->globalObject().property(QStringLiteral("__guidanceRenderFormula"));
-  QString svg;
-  if (fn.isCallable()) {
-    const QJSValue out =
-        fn.call(QJSValueList{QJSValue(source), QJSValue(display)});
-    const QString html = out.toString();
-    if (!html.startsWith(QLatin1String("ERROR:"))) {
-      const int start = html.indexOf(QLatin1String("<svg"));
-      const int end = html.lastIndexOf(QLatin1String("</svg>"));
-      if (start >= 0 && end >= start) {
-        svg = html.mid(start, end - start + 6);
-        static const QRegularExpression exSize(
-            QStringLiteral("\\s(?:width|height)=\"[^\"]*ex\""));
-        svg.remove(exSize);
-      }
-    }
-  }
+  const QString svg = mathjaxPool().renderOne(source, display);
   cache.insert(key, svg);
   return svg;
 }
 
 inline QImage renderSvgImage(const QString &svg, const QSize &target,
-                             const QColor &color = QColor(Qt::black)) {
+                             const QColor &color = QColor(Qt::black),
+                             const QRectF &contentFrac = QRectF()) {
   if (svg.isEmpty() || target.isEmpty())
     return {};
   QString colored = svg;
@@ -89,7 +212,14 @@ inline QImage renderSvgImage(const QString &svg, const QSize &target,
   QPainter painter(&image);
   painter.setRenderHint(QPainter::Antialiasing, true);
   painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-  renderer.render(&painter, QRectF(QPointF(0, 0), QSizeF(target)));
+  QRectF dest(QPointF(0, 0), QSizeF(target));
+  if (!contentFrac.isEmpty()) {
+    dest = QRectF(contentFrac.x() * target.width(),
+                  contentFrac.y() * target.height(),
+                  contentFrac.width() * target.width(),
+                  contentFrac.height() * target.height());
+  }
+  renderer.render(&painter, dest);
   painter.end();
   return image;
 }
@@ -111,6 +241,164 @@ inline QImage smoothScale(const QImage &source, const QSize &target) {
   return img.scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 }
 
+struct AssetTask {
+  QString path;
+  QByteArray bytes;
+};
+
+class AssetWriter {
+public:
+  AssetWriter() : thread_([this] { run(); }) {}
+  ~AssetWriter() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      stop_ = true;
+    }
+    cv_.notify_all();
+    if (thread_.joinable())
+      thread_.join();
+  }
+  void submit(const QString &path, const QByteArray &bytes) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      pending_.append({path, bytes});
+    }
+    cv_.notify_all();
+  }
+  void flush() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    done_.wait(lock, [this] { return pending_.isEmpty() && !busy_; });
+  }
+
+private:
+  void run() {
+    for (;;) {
+      AssetTask task;
+      {
+        std::unique_lock<std::mutex> lock(mutex_);
+        cv_.wait(lock, [this] { return !pending_.isEmpty() || stop_; });
+        if (stop_ && pending_.isEmpty())
+          return;
+        task = pending_.takeFirst();
+        busy_ = true;
+      }
+      QDir().mkpath(QFileInfo(task.path).absolutePath());
+      QSaveFile file(task.path);
+      if (file.open(QIODevice::WriteOnly) &&
+          file.setPermissions(QFileDevice::ReadOwner |
+                              QFileDevice::WriteOwner) &&
+          file.write(task.bytes) == task.bytes.size())
+        file.commit();
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        busy_ = false;
+      }
+      done_.notify_all();
+    }
+  }
+  std::thread thread_;
+  std::mutex mutex_;
+  std::condition_variable cv_, done_;
+  QList<AssetTask> pending_;
+  bool stop_ = false;
+  bool busy_ = false;
+};
+
+inline AssetWriter *&assetWriterPtr() {
+  static AssetWriter *writer = nullptr;
+  return writer;
+}
+inline AssetWriter &assetWriter() {
+  registerFormulaCleanup();
+  if (!assetWriterPtr())
+    assetWriterPtr() = new AssetWriter;
+  return *assetWriterPtr();
+}
+inline void flushAssets() {
+  if (assetWriterPtr())
+    assetWriterPtr()->flush();
+}
+inline void shutdownFormula() {
+  if (assetWriterPtr()) {
+    assetWriterPtr()->flush();
+    delete assetWriterPtr();
+    assetWriterPtr() = nullptr;
+  }
+  if (mathjaxPoolPtr()) {
+    delete mathjaxPoolPtr();
+    mathjaxPoolPtr() = nullptr;
+  }
+  formulaSvgCache().clear();
+}
+inline void shutdown() { shutdownFormula(); }
+
+inline bool svgViewBoxInfo(const QString &svgText, double *w10, double *h10,
+                           double *descentFraction = nullptr) {
+  static const QRegularExpression viewBoxRe(
+      QStringLiteral("viewBox=\"([^\"]+)\""));
+  const auto match = viewBoxRe.match(svgText);
+  if (!match.hasMatch())
+    return false;
+  const QStringList parts = match.captured(1).trimmed().split(
+      QRegularExpression(QStringLiteral("\\s+")));
+  if (parts.size() != 4)
+    return false;
+  const double boxW = parts.at(2).toDouble();
+  const double boxH = parts.at(3).toDouble();
+  const double minY = parts.at(1).toDouble();
+  if (boxW <= 0 || boxH <= 0)
+    return false;
+  if (w10)
+    *w10 = boxW / 75.0;
+  if (h10)
+    *h10 = boxH / 75.0;
+  if (descentFraction) {
+    const double descentUnits = boxH + minY;
+    *descentFraction = qBound(0.0, descentUnits / boxH, 1.0);
+  }
+  return true;
+}
+
+inline double formulaDescentFraction(QTextDocument *doc,
+                                     const QTextCharFormat &cf) {
+  if (cf.hasProperty(FormulaMeta::DescentFraction))
+    return cf.property(FormulaMeta::DescentFraction).toDouble();
+  const QString source =
+      cf.property(FormulaMeta::Source).toString().trimmed();
+  const bool display = cf.property(FormulaMeta::Display).toBool();
+  const QString asset = cf.toImageFormat().name();
+  const QString key = asset.isEmpty()
+                          ? QString(display ? "D\n" : "I\n") + source
+                          : asset;
+  static QHash<QString, double> cache;
+  const auto cached = cache.constFind(key);
+  if (cached != cache.constEnd())
+    return cached.value();
+  QString svg;
+  if (asset.endsWith(QLatin1String(".svg"), Qt::CaseInsensitive)) {
+    QString path;
+    if (doc) {
+      const QUrl resolved = doc->baseUrl().resolved(QUrl(asset));
+      if (resolved.isLocalFile())
+        path = resolved.toLocalFile();
+    }
+    if (path.isEmpty() || !QFile::exists(path))
+      path = QDir(dataDirectory()).filePath(asset);
+    QFile file(path);
+    if (file.open(QIODevice::ReadOnly))
+      svg = QString::fromUtf8(file.readAll());
+  }
+  if (svg.isEmpty())
+    svg = mathjaxSvg(source, display);
+  double descent = 0.0;
+  if (!svg.isEmpty())
+    svgViewBoxInfo(svg, nullptr, nullptr, &descent);
+  if (cache.size() > 512)
+    cache.clear();
+  cache.insert(key, descent);
+  return descent;
+}
+
 inline QImage displayImage(QTextDocument *doc, const QTextCharFormat &cf,
                            const QSize &target) {
   if (!FormulaMeta::isFormula(cf) || target.isEmpty())
@@ -119,13 +407,55 @@ inline QImage displayImage(QTextDocument *doc, const QTextCharFormat &cf,
       cf.property(FormulaMeta::Source).toString().trimmed();
   const bool display = cf.property(FormulaMeta::Display).toBool();
   const QColor color = QApplication::palette().color(QPalette::Text);
-  const QString svg = mathjaxSvg(source, display);
-  if (!svg.isEmpty()) {
-    const QImage image = renderSvgImage(svg, target, color);
-    if (!image.isNull())
-      return image;
-  }
+  const double h10 = cf.property(FormulaMeta::HeightAt10).toDouble();
+  const double padTop = qMax(0.0, cf.property(FormulaMeta::InlinePadTop).toDouble());
+  const double padBottom =
+      qMax(0.0, cf.property(FormulaMeta::InlinePadBottom).toDouble());
+  const double totalH = h10 + padTop + padBottom;
+  const double padTopFrac = totalH > 0.01 ? padTop / totalH : 0.0;
+  const double contentHFrac = totalH > 0.01 ? h10 / totalH : 1.0;
+  static QHash<QString, QImage> displayCache;
+  const QString displayKey =
+      QStringLiteral("%1|%2|%3x%4|%5|%6|%7")
+          .arg(display ? QStringLiteral("D") : QStringLiteral("I"), source)
+          .arg(target.width())
+          .arg(target.height())
+          .arg(color.name())
+          .arg(padTopFrac, 0, 'f', 4)
+          .arg(contentHFrac, 0, 'f', 4);
+  auto cachedDisplay = displayCache.constFind(displayKey);
+  if (cachedDisplay != displayCache.constEnd() &&
+      !cachedDisplay.value().isNull())
+    return cachedDisplay.value();
+  QString svg;
   const QString asset = cf.toImageFormat().name();
+  if (asset.endsWith(QLatin1String(".svg"), Qt::CaseInsensitive)) {
+    QString path;
+    if (doc) {
+      const QUrl resolved = doc->baseUrl().resolved(QUrl(asset));
+      if (resolved.isLocalFile())
+        path = resolved.toLocalFile();
+    }
+    if (path.isEmpty() || !QFile::exists(path))
+      path = QDir(dataDirectory()).filePath(asset);
+    QFile file(path);
+    if (file.open(QIODevice::ReadOnly))
+      svg = QString::fromUtf8(file.readAll());
+  }
+  if (svg.isEmpty())
+    svg = mathjaxSvg(source, display);
+  if (!svg.isEmpty()) {
+    QRectF contentFrac;
+    if (totalH > 0.01 && (padTop > 0.001 || padBottom > 0.001))
+      contentFrac = QRectF(0, padTopFrac, 1.0, contentHFrac);
+    const QImage image = renderSvgImage(svg, target, color, contentFrac);
+    if (!image.isNull()) {
+      if (displayCache.size() > 512)
+        displayCache.clear();
+      displayCache.insert(displayKey, image);
+      return image;
+    }
+  }
   if (asset.isEmpty())
     return {};
   QString path;
@@ -142,6 +472,84 @@ inline QImage displayImage(QTextDocument *doc, const QTextCharFormat &cf,
   return smoothScale(master, target);
 }
 
+inline QString formulaSvgForVector(QTextDocument *doc,
+                                   const QTextCharFormat &cf) {
+  const QString source =
+      cf.property(FormulaMeta::Source).toString().trimmed();
+  const bool display = cf.property(FormulaMeta::Display).toBool();
+  const QString asset = cf.toImageFormat().name();
+  const QString key = asset.isEmpty()
+                          ? QString(display ? "D\n" : "I\n") + source
+                          : asset;
+  static QHash<QString, QString> cache;
+  const auto cached = cache.constFind(key);
+  if (cached != cache.constEnd())
+    return cached.value();
+  QString svg;
+  if (asset.endsWith(QLatin1String(".svg"), Qt::CaseInsensitive)) {
+    QString path;
+    if (doc) {
+      const QUrl resolved = doc->baseUrl().resolved(QUrl(asset));
+      if (resolved.isLocalFile())
+        path = resolved.toLocalFile();
+    }
+    if (path.isEmpty() || !QFile::exists(path))
+      path = QDir(dataDirectory()).filePath(asset);
+    QFile file(path);
+    if (file.open(QIODevice::ReadOnly))
+      svg = QString::fromUtf8(file.readAll());
+  }
+  if (svg.isEmpty())
+    svg = mathjaxSvg(source, display);
+  if (cache.size() > 512)
+    cache.clear();
+  cache.insert(key, svg);
+  return svg;
+}
+
+inline bool paintFormulaVector(QTextDocument *doc, const QTextCharFormat &cf,
+                               QPainter *painter, const QRectF &frame,
+                               const QColor &color) {
+  if (!painter || !FormulaMeta::isFormula(cf) || frame.isEmpty())
+    return false;
+  const QString svg = formulaSvgForVector(doc, cf);
+  if (svg.isEmpty())
+    return false;
+  const QString asset = cf.toImageFormat().name();
+  const QString source = cf.property(FormulaMeta::Source).toString().trimmed();
+  const QString key = (asset.isEmpty() ? QStringLiteral("S:") + source : asset) +
+                      QLatin1Char('|') + color.name();
+  static QHash<QString, std::shared_ptr<QSvgRenderer>> renderers;
+  auto it = renderers.find(key);
+  if (it == renderers.end()) {
+    QString colored = svg;
+    colored.replace(QLatin1String("currentColor"), color.name());
+    auto renderer = std::make_shared<QSvgRenderer>(colored.toUtf8());
+    if (!renderer->isValid())
+      return false;
+    if (renderers.size() > 512)
+      renderers.clear();
+    it = renderers.insert(key, std::move(renderer));
+  }
+  const double h10 = cf.property(FormulaMeta::HeightAt10).toDouble();
+  const double padTop =
+      qMax(0.0, cf.property(FormulaMeta::InlinePadTop).toDouble());
+  const double padBottom =
+      qMax(0.0, cf.property(FormulaMeta::InlinePadBottom).toDouble());
+  const double totalH = h10 + padTop + padBottom;
+  QRectF dest = frame;
+  if (totalH > 0.01 && (padTop > 0.001 || padBottom > 0.001)) {
+    dest = QRectF(frame.left(), frame.top() + frame.height() * padTop / totalH,
+                  frame.width(), frame.height() * h10 / totalH);
+  }
+  painter->save();
+  painter->setRenderHint(QPainter::Antialiasing, true);
+  painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
+  it.value()->render(painter, dest);
+  painter->restore();
+  return true;
+}
+
 inline RenderResult renderAsset(const QString &source, bool display) {
   RenderResult result;
   const QString texSource = source.trimmed();
@@ -152,28 +560,57 @@ inline RenderResult renderAsset(const QString &source, bool display) {
       QCryptographicHash::Sha1);
   static QHash<QByteArray, RenderResult> cache;
   auto cached = cache.constFind(hash);
-  if (cached != cache.constEnd()) {
-    const QString path = QDir(dataDirectory()).filePath(cached.value().asset);
-    if (!cached.value().asset.isEmpty() && QFile::exists(path))
-      return cached.value();
+  if (cached != cache.constEnd() && !cached.value().asset.isEmpty())
+    return cached.value();
+  const QString assetRel =
+      QStringLiteral("assets/formula-svg-%1.svg")
+          .arg(QString::fromLatin1(hash.toHex()));
+  const QString cachedPath = QDir(dataDirectory()).filePath(assetRel);
+  if (QFile::exists(cachedPath)) {
+    QFile cachedFile(cachedPath);
+    if (cachedFile.open(QIODevice::ReadOnly)) {
+      const QString cachedSvg = QString::fromUtf8(cachedFile.readAll());
+      double w10 = 0, h10 = 0, descent = 0;
+      if (svgViewBoxInfo(cachedSvg, &w10, &h10, &descent)) {
+        result.asset = assetRel;
+        result.widthAt10 = w10;
+        result.heightAt10 = h10;
+        result.descentFraction = descent;
+        result.tex = true;
+        cache.insert(hash, result);
+        return result;
+      }
+    }
+  }
+  // Legacy PNG formula assets remain readable.
+  const QString legacyRel =
+      QStringLiteral("assets/formula-m-%1.png")
+          .arg(QString::fromLatin1(hash.toHex()));
+  const QString legacyPath = QDir(dataDirectory()).filePath(legacyRel);
+  if (QFile::exists(legacyPath)) {
+    const QImage cachedImage(legacyPath);
+    if (!cachedImage.isNull()) {
+      result.asset = legacyRel;
+      result.widthAt10 = cachedImage.width() / 12.5;
+      result.heightAt10 = cachedImage.height() / 12.5;
+      result.tex = true;
+      cache.insert(hash, result);
+      return result;
+    }
   }
   QImage master;
   const QString svg = mathjaxSvg(texSource, display);
   if (!svg.isEmpty()) {
-    QSvgRenderer renderer(svg.toUtf8());
-    if (renderer.isValid()) {
-      const QRectF box = renderer.viewBoxF();
-      if (!box.isEmpty() && box.width() > 0 && box.height() > 0) {
-        result.widthAt10 = box.width() / 75.0;
-        result.heightAt10 = box.height() / 75.0;
-        const double scale = 12.5;
-        const QSize target(
-            qMax(1, qRound(result.widthAt10 * scale)),
-            qMax(1, qRound(result.heightAt10 * scale)));
-        const QColor ink = QApplication::palette().color(QPalette::Text);
-        master = renderSvgImage(svg, target, ink);
-        result.tex = true;
-      }
+    double w10 = 0, h10 = 0, descent = 0;
+    if (svgViewBoxInfo(svg, &w10, &h10, &descent)) {
+      result.widthAt10 = w10;
+      result.heightAt10 = h10;
+      result.descentFraction = descent;
+      result.asset = assetRel;
+      result.tex = true;
+      assetWriter().submit(cachedPath, svg.toUtf8());
+      cache.insert(hash, result);
+      return result;
     }
   }
   if (master.isNull() || result.widthAt10 <= 0 || result.heightAt10 <= 0) {
@@ -209,6 +646,53 @@ inline RenderResult renderAsset(const QString &source, bool display) {
   return result;
 }
 
+inline QTextCharFormat normalizedFormat(QTextDocument *doc,
+                                        const QTextCharFormat &cf,
+                                        double zoomFactor,
+                                        double fallbackBaseFont) {
+  if (!FormulaMeta::isFormula(cf))
+    return cf;
+  QTextCharFormat nf = cf;
+  double w10 = cf.property(FormulaMeta::WidthAt10).toDouble();
+  double h10 = cf.property(FormulaMeta::HeightAt10).toDouble();
+  double descent = cf.hasProperty(FormulaMeta::DescentFraction)
+                       ? cf.property(FormulaMeta::DescentFraction).toDouble()
+                       : 0.0;
+  const QString source =
+      cf.property(FormulaMeta::Source).toString().trimmed();
+  const bool display = cf.property(FormulaMeta::Display).toBool();
+  bool intrinsic = false;
+  if (!source.isEmpty()) {
+    const RenderResult rendered = renderAsset(source, display);
+    if (rendered.widthAt10 > 0 && rendered.heightAt10 > 0) {
+      w10 = rendered.widthAt10;
+      h10 = rendered.heightAt10;
+      descent = rendered.descentFraction;
+      intrinsic = true;
+    }
+  }
+  if (!intrinsic && (w10 <= 0 || h10 <= 0 || descent <= 0.0) &&
+      !source.isEmpty())
+    descent = formulaDescentFraction(doc, cf);
+  double baseFont = cf.property(FormulaMeta::FontSize).toDouble();
+  if (baseFont <= 0.1)
+    baseFont = fallbackBaseFont > 0.1 ? fallbackBaseFont : 11.0;
+  nf.clearProperty(ImageMeta::WantedWidth);
+  nf.clearProperty(ImageMeta::WantedHeight);
+  nf.clearProperty(ZoomMeta::ImageWidth);
+  nf.clearProperty(ZoomMeta::ImageHeight);
+  nf.clearProperty(FormulaMeta::InlinePadTop);
+  nf.clearProperty(FormulaMeta::InlinePadBottom);
+  nf.setVerticalAlignment(QTextCharFormat::AlignNormal);
+  nf.setProperty(FormulaMeta::FontSize, baseFont);
+  if (w10 > 0 && h10 > 0) {
+    nf.setProperty(FormulaMeta::WidthAt10, w10);
+    nf.setProperty(FormulaMeta::HeightAt10, h10);
+    nf.setProperty(FormulaMeta::DescentFraction, descent);
+  }
+  return nf;
+}
+
 inline QTextImageFormat makeFormat(const QString &source, bool display,
                                    double baseFontSize, double zoomFactor) {
   const QString trimmedSource = source.trimmed();
@@ -224,6 +708,7 @@ inline QTextImageFormat makeFormat(const QString &source, bool display,
   format.setProperty(FormulaMeta::FontSize, baseFont);
   format.setProperty(FormulaMeta::WidthAt10, rendered.widthAt10);
   format.setProperty(FormulaMeta::HeightAt10, rendered.heightAt10);
+  format.setProperty(FormulaMeta::DescentFraction, rendered.descentFraction);
   FormulaMeta::applyGeometry(format, zoom);
   return format;
 }
@@ -233,6 +718,26 @@ struct MarkdownSource {
   bool display = false;
   double fontSize = 0.0;
 };
+
+inline void prefetchMarkdownFormulas(const QList<MarkdownSource> &items) {
+  auto &cache = formulaSvgCache();
+  QList<QPair<QString, bool>> tasks;
+  QSet<QString> pendingKeys;
+  for (const auto &item : items) {
+    const QString key = QString(item.display ? "D\n" : "I\n") + item.source;
+    if (cache.contains(key) || pendingKeys.contains(key))
+      continue;
+    pendingKeys.insert(key);
+    tasks.append({item.source, item.display});
+  }
+  if (tasks.isEmpty())
+    return;
+  const auto results = mathjaxPool().renderBatch(tasks);
+  for (int i = 0; i < tasks.size(); ++i)
+    cache.insert(QString(tasks.at(i).second ? "D\n" : "I\n") +
+                     tasks.at(i).first,
+                 results.at(i));
+}
 
 inline int findUnescapedDollar(const QString &text, int from, bool doubleDollar) {
   for (int i = from; i < text.size(); ++i) {
@@ -252,13 +757,45 @@ inline int findUnescapedDollar(const QString &text, int from, bool doubleDollar)
   return -1;
 }
 
-inline QString formulaPlaceholder(int index) {
-  return QStringLiteral("![guidance-formula-%1](guidance-formula:%1)").arg(index);
+inline int findBackslashDelimiterClose(const QString &text, int from,
+                                        QChar closeChar, bool allowNewline) {
+  for (int i = from; i + 1 < text.size(); ++i) {
+    const QChar ch = text.at(i);
+    if (!allowNewline && (ch == '\n' || ch == '\r'))
+      return -1;
+    if (allowNewline && ch == '\n') {
+      int j = i + 1;
+      while (j < text.size() && text.at(j) != '\n') {
+        if (text.at(j) != ' ' && text.at(j) != '\t' && text.at(j) != '\r')
+          break;
+        ++j;
+      }
+      if (j < text.size() && text.at(j) == '\n')
+        return -1;
+    }
+    if (ch != '\\')
+      continue;
+    if (text.at(i + 1) == closeChar)
+      return i;
+    ++i;
+  }
+  return -1;
+}
+
+inline QString formulaPlaceholder(int index,
+                                  const QString &prefix =
+                                      QStringLiteral("GuidanceFormulaToken")) {
+  return prefix + QString::number(index) + QStringLiteral("End");
 }
 
 inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
-                         QString &masked) {
+                         QString &masked, QString *tokenPrefixOut = nullptr) {
   items.clear();
+  QString tokenPrefix = QStringLiteral("GuidanceFormulaToken");
+  while (source.contains(tokenPrefix))
+    tokenPrefix += QLatin1Char('X');
+  if (tokenPrefixOut)
+    *tokenPrefixOut = tokenPrefix;
   QString out;
   out.reserve(source.size());
   int i = 0;
@@ -308,6 +845,46 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
     }
     const QChar ch = source.at(i);
     if (ch == '\\' && i + 1 < source.size()) {
+      const QChar next = source.at(i + 1);
+      if (next == '(' || next == '[') {
+        const bool display = next == '[';
+        const QChar closeChar = display ? QChar(']') : QChar(')');
+        const int close =
+            findBackslashDelimiterClose(source, i + 2, closeChar, display);
+        if (close > i + 1) {
+          const QString src = source.mid(i + 2, close - (i + 2)).trimmed();
+          if (!src.isEmpty()) {
+            const int index = items.size();
+            items.append({src, display});
+            if (display) {
+              const int afterClose = close + 2;
+              int lineStart = source.lastIndexOf('\n', i);
+              lineStart = lineStart < 0 ? 0 : lineStart + 1;
+              int lineEnd = source.indexOf('\n', afterClose);
+              if (lineEnd < 0)
+                lineEnd = source.size();
+              const QString before = source.mid(lineStart, i - lineStart);
+              const QString after =
+                  source.mid(afterClose, lineEnd - afterClose);
+              if (before.trimmed().isEmpty() && after.trimmed().isEmpty()) {
+                while (!out.isEmpty() &&
+                       (out.endsWith(' ') || out.endsWith('\t')))
+                  out.chop(1);
+                out += formulaPlaceholder(index, tokenPrefix);
+                i = lineEnd;
+                if (i < source.size() && source.at(i) == '\n') {
+                  out += QLatin1Char('\n');
+                  ++i;
+                }
+                continue;
+              }
+            }
+            out += formulaPlaceholder(index, tokenPrefix);
+            i = close + 2;
+            continue;
+          }
+        }
+      }
       out += source.mid(i, 2);
       i += 2;
       continue;
@@ -349,7 +926,7 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
               while (!out.isEmpty() &&
                      (out.endsWith(' ') || out.endsWith('\t')))
                 out.chop(1);
-              out += formulaPlaceholder(index);
+              out += formulaPlaceholder(index, tokenPrefix);
               i = lineEnd;
               if (i < source.size() && source.at(i) == '\n') {
                 out += QLatin1Char('\n');
@@ -357,7 +934,7 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
               }
               continue;
             }
-            out += formulaPlaceholder(index);
+            out += formulaPlaceholder(index, tokenPrefix);
             i = afterClose;
             continue;
           }
@@ -369,7 +946,7 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
           if (!src.isEmpty()) {
             const int index = items.size();
             items.append({src, false});
-            out += formulaPlaceholder(index);
+            out += formulaPlaceholder(index, tokenPrefix);
             i = close + 1;
             continue;
           }
@@ -404,15 +981,17 @@ inline bool readMarkdown(
   }
   QList<MarkdownSource> items;
   QString masked;
-  if (!maskMarkdown(text, items, masked)) {
+  QString tokenPrefix;
+  if (!maskMarkdown(text, items, masked, &tokenPrefix)) {
     Markdown::read(doc, text);
     return false;
   }
   for (int i = 0; i < items.size() && i < formulaSizes.size(); ++i)
     items[i].fontSize = formulaSizes.at(i).toDouble();
+  prefetchMarkdownFormulas(items);
   Markdown::read(doc, masked);
-  static const QRegularExpression altRe(QStringLiteral("^guidance-formula-(\\d+)$"));
-  static const QRegularExpression nameRe(QStringLiteral("^guidance-formula:(\\d+)$"));
+  const QRegularExpression placeholderRe(
+      QRegularExpression::escape(tokenPrefix) + QStringLiteral("(\\d+)End"));
   struct Change {
     int from, to;
     QTextCharFormat format;
@@ -421,21 +1000,11 @@ inline bool readMarkdown(
   for (auto b = doc->begin(); b.isValid(); b = b.next()) {
     if (Markdown::code(b))
       continue;
-    for (auto it = b.begin(); !it.atEnd(); ++it) {
-      const auto frag = it.fragment();
-      const auto cf = frag.charFormat();
-      if (!cf.isImageFormat() || !factory)
-        continue;
-      const auto img = cf.toImageFormat();
-      int index = -1;
-      auto m = altRe.match(img.stringProperty(QTextFormat::ImageAltText));
-      if (m.hasMatch())
-        index = m.captured(1).toInt();
-      else {
-        m = nameRe.match(img.name());
-        if (m.hasMatch())
-          index = m.captured(1).toInt();
-      }
+    const QString blockText = b.text();
+    auto it = placeholderRe.globalMatch(blockText);
+    while (it.hasNext()) {
+      const auto match = it.next();
+      const int index = match.captured(1).toInt();
       if (index < 0 || index >= items.size())
         continue;
       QTextCharFormat next = factory(items.at(index).source,
@@ -443,7 +1012,8 @@ inline bool readMarkdown(
                                      items.at(index).fontSize);
       if (!next.isImageFormat() || next.toImageFormat().name().isEmpty())
         continue;
-      changes.append({frag.position(), frag.position() + frag.length(), next});
+      changes.append({b.position() + int(match.capturedStart()),
+                      b.position() + int(match.capturedEnd()), next});
     }
   }
   if (!changes.isEmpty()) {
@@ -451,13 +1021,51 @@ inline bool readMarkdown(
     doc->setUndoRedoEnabled(false);
     QTextCursor edit(doc);
     edit.beginEditBlock();
-    for (const auto &change : changes) {
-      edit.setPosition(change.from);
-      edit.setPosition(change.to, QTextCursor::KeepAnchor);
-      edit.setCharFormat(change.format);
+    for (int i = changes.size() - 1; i >= 0; --i) {
+      edit.setPosition(changes.at(i).from);
+      edit.setPosition(changes.at(i).to, QTextCursor::KeepAnchor);
+      edit.removeSelectedText();
+      edit.insertText(QString(QChar::ObjectReplacementCharacter),
+                      changes.at(i).format);
     }
     edit.endEditBlock();
     doc->setUndoRedoEnabled(undoWas);
+  }
+  // Standalone display formulas default to centered alignment when the
+  // source did not specify a block alignment (e.g. Markdown paste).
+  for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+    if (Markdown::code(b))
+      continue;
+    bool hasDisplayFormula = false;
+    bool hasOtherContent = false;
+    for (auto it = b.begin(); !it.atEnd(); ++it) {
+      const auto fragment = it.fragment();
+      const auto cf = fragment.charFormat();
+      if (FormulaMeta::isFormula(cf)) {
+        if (cf.property(FormulaMeta::Display).toBool())
+          hasDisplayFormula = true;
+        else
+          hasOtherContent = true;
+        continue;
+      }
+      if (cf.isImageFormat()) {
+        hasOtherContent = true;
+        break;
+      }
+      if (!fragment.text().trimmed().isEmpty()) {
+        hasOtherContent = true;
+        break;
+      }
+    }
+    if (!hasDisplayFormula || hasOtherContent)
+      continue;
+    auto bf = b.blockFormat();
+    if (bf.hasProperty(QTextFormat::BlockAlignment))
+      continue;
+    bf.setAlignment(Qt::AlignHCenter);
+    QTextCursor center(doc);
+    center.setPosition(b.position());
+    center.setBlockFormat(bf);
   }
   return true;
 }
@@ -502,6 +1110,26 @@ protected:
       QTextCharFormat fmt;
       fmt.setForeground(commentColor);
       setFormat(commentPos, text.size() - commentPos, fmt);
+    }
+    if (QTextDocument *doc = document()) {
+      const QFont base = doc->defaultFont();
+      double size = base.pointSizeF();
+      if (size <= 0.1)
+        size = 11.0;
+      QString family = base.family();
+      const QStringList families = base.families();
+      if (!families.isEmpty() && !families.first().isEmpty())
+        family = families.first();
+      const MonoMetrics::Metrics metrics = MonoMetrics::get(family, size);
+      if (metrics.valid) {
+        for (const auto &run : MonoMetrics::runs(text)) {
+          if (!run.wide)
+            continue;
+          QTextCharFormat fmt = format(run.start);
+          MonoMetrics::applyCjkFormat(fmt, metrics);
+          setFormat(run.start, run.length, fmt);
+        }
+      }
     }
   }
 };

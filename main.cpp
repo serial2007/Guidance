@@ -252,10 +252,6 @@ class Diary : public QMainWindow {
   };
   void changed() {
     dirty = true;
-    if (autoSave)
-      timer.start(350);
-    else
-      timer.stop();
   }
   void markDirtyItem(Item *item) {
     if (!item || updatingDirtyMarkers)
@@ -323,6 +319,8 @@ class Diary : public QMainWindow {
       return true;
     if (!markdownFileDirty)
       return true;
+    text->flushContent();
+    Formula::flushAssets();
     const QString content = text->currentMarkdown();
     QSaveFile file(markdownFilePath);
     const QByteArray data = content.toUtf8();
@@ -399,7 +397,7 @@ class Diary : public QMainWindow {
       static const QSet<QString> entryActions{
           "新建词条", "词条", "二级词条", "新建二级词条", "新建子词条",
           "新建一级子词条", "删除词条", "重命名", "自动保存",
-          "回滚到启动版本", "数据保存位置"};
+          "回滚到启动版本", "数据保存位置", "自动保存间隔…"};
       for (QAction *action : findChildren<QAction *>()) {
         if (entryActions.contains(action->text()) ||
             action->text().contains("数据保存位置")) {
@@ -486,12 +484,28 @@ class Diary : public QMainWindow {
     }
     switchToMarkdownFile(file);
   }
+  void configureAutoSaveInterval() {
+    bool ok = false;
+    const int current = qBound(
+        1, preferences().value("autoSaveIntervalMinutes", 5).toInt(), 1440);
+    const int minutes = QInputDialog::getInt(
+        this, "自动保存间隔", "自动保存间隔（分钟）：", current, 1, 1440, 1,
+        &ok);
+    if (!ok)
+      return;
+    preferences().setValue("autoSaveIntervalMinutes", minutes);
+    preferences().sync();
+    timer.setInterval(minutes * 60 * 1000);
+    if (autoSave)
+      timer.start();
+  }
   bool save() {
     if (markdownFileMode)
       return saveMarkdownFile();
-    timer.stop();
+    text->flushContent();
     if (!dirty)
       return true;
+    Formula::flushAssets();
     QSignalBlocker blockTree(tree);
     QSignalBlocker blockBranch(branch);
     const QString dir = QFileInfo(path).absolutePath();
@@ -769,6 +783,8 @@ class Diary : public QMainWindow {
   }
   void select(Item *item) {
     const bool changedItem = active != item;
+    if (changedItem)
+      text->flushContent();
     active = item;
     if (changedItem) {
       text->setEnabled(item != nullptr);
@@ -1066,12 +1082,7 @@ class Diary : public QMainWindow {
     collectPrivateItems(tree->invisibleRootItem(), privateItems);
     for (Item *privateItem : privateItems)
       tree->collapseItem(privateItem);
-    if (tree->topLevelItemCount())
-      tree->setCurrentItem(tree->topLevelItem(0));
-    else {
-      branch->showOwner(nullptr);
-      select(nullptr);
-    }
+    restoreLastEntry();
     dirty = false;
     clearDirtyMarks();
     return true;
@@ -1120,10 +1131,13 @@ class Diary : public QMainWindow {
       QMessageBox::critical(this, "回滚失败", "无法读取启动时的版本。");
       return false;
     }
+    if (autoSave)
+      timer.start();
     return true;
   }
   void closeEvent(QCloseEvent *event) override {
     if (markdownFileMode) {
+      Formula::flushAssets();
       preferences().setValue("markdownWindow", saveGeometry());
       preferences().setValue("markdownOutlineWidth",
                              text->outlinePaneWidth());
@@ -1179,7 +1193,18 @@ class Diary : public QMainWindow {
         return;
       }
     }
+    if (active) {
+      const QString entryFile = active->data(0, EntryFile).toString();
+      if (!entryFile.isEmpty()) {
+        preferences().setValue("lastEntryFile", entryFile);
+        preferences().sync();
+      }
+    } else {
+      preferences().remove("lastEntryFile");
+      preferences().sync();
+    }
     removeSnapshot();
+    Formula::flushAssets();
     // Images whose reference count has dropped to zero are kept for the
     // session so Ctrl+Z still works; finally release them on close.
     cleanupUnusedAssets();
@@ -1192,6 +1217,8 @@ public:
       markdownFileMode = true;
       markdownFilePath = QFileInfo(markdownFile).absoluteFilePath();
     }
+    timer.setParent(this);
+    layoutTimer.setParent(this);
     autoSave = preferences().value("autoSave", true).toBool();
     setWindowTitle("Guidance");
     resize(1150, 680);
@@ -1215,11 +1242,13 @@ public:
         autoSave = on;
         preferences().setValue("autoSave", on);
         preferences().sync();
-        if (on && dirty)
-          timer.start(350);
-        else if (!on)
+        if (on)
+          timer.start();
+        else
           timer.stop();
       });
+      fileMenu->addAction("自动保存间隔…", this,
+                          [this] { configureAutoSaveInterval(); });
       rollbackAction = fileMenu->addAction(
           "回滚到启动版本", this, [this] { rollbackToStartup(); });
       rollbackAction->setEnabled(false);
@@ -1302,8 +1331,17 @@ public:
                                       : branch->owner());
       changed();
     };
-    timer.setSingleShot(true);
-    connect(&timer, &QTimer::timeout, this, [this] { save(); });
+    timer.setSingleShot(false);
+    timer.setInterval(
+        qBound(1, preferences().value("autoSaveIntervalMinutes", 5).toInt(),
+               1440) *
+        60 * 1000);
+    connect(&timer, &QTimer::timeout, this, [this] {
+      if (autoSave && dirty)
+        save();
+    });
+    if (autoSave)
+      timer.start();
     connect(tree, &Tree::currentItemChanged, this, [this](Item *item) {
       branch->showOwner(item);
       select(item);
@@ -1330,6 +1368,16 @@ public:
               markDirtyItem(item);
               changed();
             });
+    text->touched = [this] {
+      if (markdownFileMode) {
+        markdownFileDirty = true;
+        timer.stop();
+        updateMarkdownFileTitle();
+      } else {
+        markDirtyItem(active);
+        changed();
+      }
+    };
     text->edited = [this](const QString &body, const QString &rich) {
       if (markdownFileMode) {
         markdownFileContent = body;
@@ -1505,6 +1553,20 @@ public:
                     connect(privateAction, &QAction::triggered, this,
                             [this, clicked] { togglePrivateFolder(clicked); });
                   }
+                  if (clicked) {
+                    menu.addSeparator();
+                    if (view == tree) {
+                      menu.addAction("复制到……", this,
+                                     [this, clicked] { copyFirstEntryTo(clicked); });
+                      menu.addAction("移动到……", this,
+                                     [this, clicked] { moveFirstEntryTo(clicked); });
+                    } else {
+                      menu.addAction("复制到……", this,
+                                     [this, clicked] { copySecondEntryTo(clicked); });
+                      menu.addAction("移动到……", this,
+                                     [this, clicked] { moveSecondEntryTo(clicked); });
+                    }
+                  }
                   menu.addSeparator();
                   menu.addAction(rename);
                   menu.addAction(del);
@@ -1524,6 +1586,334 @@ public:
                 });
                 menu.exec(view->viewport()->mapToGlobal(p));
               });
+    }
+  }
+  struct EntryDestination {
+    Item *owner = nullptr;
+    Item *parent = nullptr;
+  };
+  static bool isDescendantOf(const Item *item, const Item *ancestor) {
+    if (!item || !ancestor)
+      return false;
+    for (const Item *p = item; p; p = p->parent())
+      if (p == ancestor)
+        return true;
+    return false;
+  }
+  static QString destinationTitle(const Item *item) {
+    if (!item)
+      return QStringLiteral("未命名");
+    const QString title = item->text(0).trimmed();
+    return title.isEmpty() ? QStringLiteral("未命名") : title;
+  }
+  Item *cloneEntryShallow(Item *source, Item *parent) {
+    if (!source)
+      return nullptr;
+    auto *copy = create(parent, source->text(0),
+                        source->data(0, Body).toString());
+    const QString rich = source->data(0, Rich).toString();
+    if (!rich.isEmpty())
+      copy->setData(0, Rich, rich);
+    if (!isSecondLevel(source) && source->data(0, Private).toBool())
+      copy->setData(0, Private, true);
+    return copy;
+  }
+  void copySecondLevelChildren(Item *source, Item *newOwner,
+                               Item *newParent) {
+    if (!source || !newOwner)
+      return;
+    for (int i = 0; i < source->childCount(); ++i) {
+      Item *oldChild = source->child(i);
+      Item *newChild = cloneEntryShallow(oldChild, nullptr);
+      branch->appendEntry(newOwner, newChild, newParent);
+      copySecondLevelChildren(oldChild, newOwner, newChild);
+    }
+  }
+  Item *copySecondLevelEntry(Item *source, Item *newOwner,
+                             Item *newParent) {
+    if (!source || !newOwner)
+      return nullptr;
+    Item *copy = cloneEntryShallow(source, nullptr);
+    branch->appendEntry(newOwner, copy, newParent);
+    copySecondLevelChildren(source, newOwner, copy);
+    return copy;
+  }
+  Item *copyFirstLevelSubtree(Item *source, Item *destinationParent) {
+    if (!source)
+      return nullptr;
+    Item *copy = cloneEntryShallow(source, destinationParent);
+    for (int i = 0; i < source->childCount(); ++i)
+      copyFirstLevelSubtree(source->child(i), copy);
+    for (Item *oldRoot : branch->entries(source)) {
+      if (!oldRoot)
+        continue;
+      copySecondLevelEntry(oldRoot, copy, nullptr);
+    }
+    return copy;
+  }
+  bool chooseEntryDestination(bool firstLevel, Item *source, bool copy,
+                              EntryDestination *result) {
+    if (!source || !result)
+      return false;
+    QDialog dialog(this);
+    dialog.setWindowTitle(copy ? QStringLiteral("复制到……")
+                               : QStringLiteral("移动到……"));
+    dialog.resize(440, 380);
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->addWidget(new QLabel(
+        QStringLiteral("将“%1”%2：")
+            .arg(destinationTitle(source),
+                 copy ? QStringLiteral("复制到") : QStringLiteral("移动到")),
+        &dialog));
+    auto *list = new QListWidget(&dialog);
+    layout->addWidget(list, 1);
+    QVector<EntryDestination> destinations;
+    auto addRow = [&](const QString &text, Item *owner, Item *parent) {
+      list->addItem(text);
+      destinations.append(EntryDestination{owner, parent});
+    };
+    if (firstLevel) {
+      addRow(QStringLiteral("根目录（最外层）"), nullptr, nullptr);
+      std::function<void(Item *, int)> walk = [&](Item *parent, int depth) {
+        for (int i = 0; i < parent->childCount(); ++i) {
+          Item *item = parent->child(i);
+          if (isDescendantOf(item, source))
+            continue;
+          addRow(QString(qMax(0, depth), QChar(0x3000)) +
+                     destinationTitle(item),
+                 nullptr, item);
+          walk(item, depth + 1);
+        }
+      };
+      walk(tree->invisibleRootItem(), 0);
+    } else {
+      std::function<void(Item *, int)> walkOwners = [&](Item *parent,
+                                                        int depth) {
+        for (int i = 0; i < parent->childCount(); ++i) {
+          Item *owner = parent->child(i);
+          addRow(QString(qMax(0, depth), QChar(0x3000)) +
+                     destinationTitle(owner) + QStringLiteral("（顶层）"),
+                 owner, nullptr);
+          std::function<void(Item *, int)> walkEntries =
+              [&](Item *entry, int entryDepth) {
+                if (!entry || isDescendantOf(entry, source))
+                  return;
+                addRow(QStringLiteral("    ").repeated(entryDepth) +
+                           destinationTitle(entry),
+                       owner, entry);
+                for (int j = 0; j < entry->childCount(); ++j)
+                  walkEntries(entry->child(j), entryDepth + 1);
+              };
+          for (Item *rootEntry : branch->entries(owner)) {
+            if (!rootEntry || isDescendantOf(rootEntry, source))
+              continue;
+            walkEntries(rootEntry, 1);
+          }
+          walkOwners(owner, depth + 1);
+        }
+      };
+      walkOwners(tree->invisibleRootItem(), 0);
+    }
+    if (list->count() > 0)
+      list->setCurrentRow(0);
+    connect(list, &QListWidget::itemDoubleClicked, &dialog,
+            [&](QListWidgetItem *) { dialog.accept(); });
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok |
+                                         QDialogButtonBox::Cancel);
+    buttons->button(QDialogButtonBox::Ok)->setEnabled(list->count() > 0);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    if (dialog.exec() != QDialog::Accepted || list->currentRow() < 0 ||
+        list->currentRow() >= destinations.size())
+      return false;
+    *result = destinations.at(list->currentRow());
+    return true;
+  }
+  void selectBranchEntry(Item *owner, Item *entry) {
+    if (!owner || !entry)
+      return;
+    if (tree->currentItem() != owner)
+      tree->setCurrentItem(owner);
+    if (branch->owner() != owner)
+      branch->showOwner(owner);
+    branch->expandAllExceptPrivate();
+    for (Item *parent = entry->parent(); parent; parent = parent->parent())
+      if (isSecondLevel(parent))
+        branch->expandItem(parent);
+    branch->selectItem(entry);
+    if (active != entry)
+      select(entry);
+  }
+  void copyFirstEntryTo(Item *source) {
+    text->flushContent();
+    if (!source || isSecondLevel(source))
+      return;
+    EntryDestination dest;
+    if (!chooseEntryDestination(true, source, true, &dest))
+      return;
+    Item *destinationParent =
+        dest.parent ? dest.parent : tree->invisibleRootItem();
+    if (isDescendantOf(destinationParent, source))
+      return;
+    Item *copy = copyFirstLevelSubtree(source, destinationParent);
+    if (!copy)
+      return;
+    if (destinationParent != tree->invisibleRootItem())
+      tree->expandItem(destinationParent);
+    tree->sortAbout();
+    tree->setCurrentItem(copy);
+    tree->scrollToItem(copy);
+    markDirtyItem(copy);
+    changed();
+    updatePrivateFolders();
+  }
+  void moveFirstEntryTo(Item *source) {
+    text->flushContent();
+    if (!source || isSecondLevel(source))
+      return;
+    EntryDestination dest;
+    if (!chooseEntryDestination(true, source, false, &dest))
+      return;
+    Item *destinationParent =
+        dest.parent ? dest.parent : tree->invisibleRootItem();
+    if (isDescendantOf(destinationParent, source))
+      return;
+    Item *oldParent =
+        source->parent() ? source->parent() : tree->invisibleRootItem();
+    if (oldParent == destinationParent)
+      return;
+    Item *moved = nullptr;
+    if (oldParent == tree->invisibleRootItem()) {
+      const int index = tree->indexOfTopLevelItem(source);
+      if (index < 0)
+        return;
+      moved = tree->takeTopLevelItem(index);
+    } else {
+      const int index = oldParent->indexOfChild(source);
+      if (index < 0)
+        return;
+      moved = oldParent->takeChild(index);
+    }
+    if (!moved)
+      return;
+    if (destinationParent == tree->invisibleRootItem())
+      tree->addTopLevelItem(moved);
+    else {
+      destinationParent->addChild(moved);
+      tree->expandItem(destinationParent);
+    }
+    tree->sortAbout();
+    tree->setCurrentItem(moved);
+    tree->scrollToItem(moved);
+    markDirtyItem(moved);
+    if (oldParent != tree->invisibleRootItem())
+      markDirtyItem(oldParent);
+    changed();
+    updatePrivateFolders();
+  }
+  void copySecondEntryTo(Item *source) {
+    text->flushContent();
+    if (!source || !isSecondLevel(source))
+      return;
+    EntryDestination dest;
+    if (!chooseEntryDestination(false, source, true, &dest))
+      return;
+    if (!dest.owner || !isTreeOwner(dest.owner))
+      return;
+    if (dest.parent && isDescendantOf(dest.parent, source))
+      return;
+    Item *copy = copySecondLevelEntry(source, dest.owner, dest.parent);
+    if (!copy)
+      return;
+    selectBranchEntry(dest.owner, copy);
+    markDirtyItem(copy);
+    changed();
+  }
+  void moveSecondEntryTo(Item *source) {
+    text->flushContent();
+    if (!source || !isSecondLevel(source))
+      return;
+    Item *oldOwner = itemOwner(source);
+    if (!oldOwner)
+      return;
+    EntryDestination dest;
+    if (!chooseEntryDestination(false, source, false, &dest))
+      return;
+    if (!dest.owner || !isTreeOwner(dest.owner))
+      return;
+    if (dest.parent && isDescendantOf(dest.parent, source))
+      return;
+    if (dest.owner == oldOwner && dest.parent == source->parent())
+      return;
+    Item *moved = branch->takeEntry(oldOwner, source);
+    if (!moved)
+      return;
+    std::function<void(Item *)> updateOwner = [&](Item *item) {
+      setItemOwner(item, dest.owner);
+      for (int i = 0; i < item->childCount(); ++i)
+        updateOwner(item->child(i));
+    };
+    updateOwner(moved);
+    branch->appendEntry(dest.owner, moved, dest.parent);
+    selectBranchEntry(dest.owner, moved);
+    markDirtyItem(moved);
+    changed();
+  }
+  void restoreLastEntry() {
+    const QString saved = preferences().value("lastEntryFile").toString();
+    if (!saved.isEmpty()) {
+      Item *treeMatch = nullptr;
+      QList<Item *> stack;
+      auto *root = tree->invisibleRootItem();
+      for (int i = 0; i < root->childCount(); ++i)
+        stack.append(root->child(i));
+      QSet<Item *> seen;
+      while (!stack.isEmpty()) {
+        Item *item = stack.takeLast();
+        if (!item || seen.contains(item))
+          continue;
+        seen.insert(item);
+        if (item->data(0, EntryFile).toString() == saved) {
+          treeMatch = item;
+          break;
+        }
+        for (int i = 0; i < item->childCount(); ++i)
+          stack.append(item->child(i));
+      }
+      if (treeMatch) {
+        tree->setCurrentItem(treeMatch);
+        tree->scrollToItem(treeMatch);
+        return;
+      }
+      Item *branchMatch = nullptr;
+      branch->forEachEntry([&](Item *entry) {
+        if (!branchMatch && entry &&
+            entry->data(0, EntryFile).toString() == saved)
+          branchMatch = entry;
+      });
+      if (branchMatch) {
+        Item *owner = itemOwner(branchMatch);
+        if (owner) {
+          tree->setCurrentItem(owner);
+          branch->expandAllExceptPrivate();
+          for (Item *parent = branchMatch->parent(); parent;
+               parent = parent->parent()) {
+            if (isSecondLevel(parent))
+              branch->expandItem(parent);
+          }
+          branch->selectItem(branchMatch);
+          if (active != branchMatch)
+            select(branchMatch);
+          return;
+        }
+      }
+    }
+    if (tree->topLevelItemCount()) {
+      tree->setCurrentItem(tree->topLevelItem(0));
+    } else {
+      branch->showOwner(nullptr);
+      select(nullptr);
     }
   }
   bool start() {
@@ -1587,12 +1977,7 @@ public:
     collectPrivateItems(tree->invisibleRootItem(), privateItems);
     for (Item *privateItem : privateItems)
       tree->collapseItem(privateItem);
-    if (tree->topLevelItemCount())
-      tree->setCurrentItem(tree->topLevelItem(0));
-    else {
-      branch->showOwner(nullptr);
-      select(nullptr);
-    }
+    restoreLastEntry();
     text->setFocus();
     return true;
   }
@@ -1627,5 +2012,8 @@ int main(int argc, char **argv) {
   if (!diary.start())
     return 1;
   diary.show();
-  return app.exec();
+  Formula::prewarm();
+  const int result = app.exec();
+  Formula::shutdown();
+  return result;
 }

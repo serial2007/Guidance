@@ -1,5 +1,12 @@
 #pragma once
+#include "monometrics.h"
+#include "rawcode.h"
 #include <QtWidgets>
+
+namespace MonoMeta {
+constexpr int Cjk = QTextFormat::UserProperty + 110;
+constexpr int BasePointSize = QTextFormat::UserProperty + 111;
+}
 
 namespace InlineMeta {
 constexpr int FamilySet = QTextFormat::UserProperty + 50;
@@ -26,6 +33,9 @@ constexpr int Display = QTextFormat::UserProperty + 101;
 constexpr int FontSize = QTextFormat::UserProperty + 102;
 constexpr int WidthAt10 = QTextFormat::UserProperty + 103;
 constexpr int HeightAt10 = QTextFormat::UserProperty + 104;
+constexpr int DescentFraction = QTextFormat::UserProperty + 105;
+constexpr int InlinePadTop = QTextFormat::UserProperty + 106;
+constexpr int InlinePadBottom = QTextFormat::UserProperty + 107;
 }
 
 namespace BlockMeta {
@@ -110,6 +120,10 @@ namespace FormulaMeta {
 inline bool isFormula(const QTextCharFormat &f) {
   return f.isImageFormat() && f.hasProperty(Source);
 }
+inline double totalHeightAt10(const QTextCharFormat &f, double h10) {
+  return h10 + qMax(0.0, f.property(InlinePadTop).toDouble()) +
+         qMax(0.0, f.property(InlinePadBottom).toDouble());
+}
 inline QSizeF expectedDisplaySize(double w10, double h10, double baseFont,
                                   double zoomFactor) {
   const double zoom = zoomFactor > 0.01 ? zoomFactor : 1.0;
@@ -127,7 +141,9 @@ inline void applyGeometry(QTextCharFormat &f, double zoomFactor) {
   if (w10 <= 0 || h10 <= 0)
     return;
   const double zoom = zoomFactor > 0.01 ? zoomFactor : 1.0;
-  const QSizeF size = expectedDisplaySize(w10, h10, font, zoom);
+  const double totalH = totalHeightAt10(f, h10);
+  const QSizeF size(w10 * font / 10.0 * zoom,
+                    totalH * font / 10.0 * zoom);
   ZoomMeta::setDisplayImageSize(f, size.width(), size.height(), zoom);
 }
 inline void setBaseFontSize(QTextCharFormat &f, double newBaseFont,
@@ -170,7 +186,9 @@ inline double effectiveFontSize(const QTextCharFormat &f, double zoomFactor,
     return font;
   const double zoom = zoomFactor > 0.01 ? zoomFactor : 1.0;
   const auto img = f.toImageFormat();
-  const QSizeF expected = expectedDisplaySize(w10, h10, font, zoom);
+  const double totalH10 = totalHeightAt10(f, h10);
+  const QSizeF expected(w10 * font / 10.0 * zoom,
+                        totalH10 * font / 10.0 * zoom);
   double w = img.width();
   double h = img.height();
   if (img.hasProperty(ImageMeta::WantedWidth) &&
@@ -186,7 +204,7 @@ inline double effectiveFontSize(const QTextCharFormat &f, double zoomFactor,
       qAbs(h - expected.height()) <= 0.05)
     return font;
   const double naturalW = w10 * font / 10.0 * zoom;
-  const double naturalH = h10 * font / 10.0 * zoom;
+  const double naturalH = totalH10 * font / 10.0 * zoom;
   if (naturalW <= 0.01 || naturalH <= 0.01 || w <= 0.01 || h <= 0.01)
     return font;
   const double sx = w / naturalW;
@@ -201,6 +219,15 @@ inline double effectiveFontSize(const QTextCharFormat &f, double zoomFactor,
 }
 
 namespace Markdown {
+inline QTextBlockFormat standardParagraphFormat(const QTextDocument *doc) {
+  QTextBlockFormat format;
+  format.setTopMargin(0);
+  format.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
+  const double height =
+      doc ? QFontMetricsF(doc->defaultFont()).height() : 15.0;
+  format.setBottomMargin(qMax(3, qRound(height * 0.45)));
+  return format;
+}
 inline bool code(const QTextBlock &b) {
   return b.isValid() &&
          (b.blockFormat().hasProperty(QTextFormat::BlockCodeLanguage) ||
@@ -232,24 +259,29 @@ inline void normalizeTable(QTextTable *table) {
   f.setWidth(old.width());
   if (!old.columnWidthConstraints().isEmpty())
     f.setColumnWidthConstraints(old.columnWidthConstraints());
-  f.setAlignment(old.alignment());
-  table->setFormat(f);
+  f.setAlignment(Qt::AlignLeft);
+  if (table->format() != f)
+    table->setFormat(f);
   for (int r = 0; r < table->rows(); ++r)
     for (int col = 0; col < table->columns(); ++col) {
-      QTextTableCellFormat fmt;
+      auto cell = table->cellAt(r, col);
+      QTextTableCellFormat fmt = cell.format().toTableCellFormat();
+      if (!fmt.isValid())
+        fmt = QTextTableCellFormat();
       fmt.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
       fmt.setBorderBrush(QApplication::palette().mid());
       fmt.setBorder(0);
       fmt.setRightBorder(1);
       fmt.setBottomBorder(1);
-      table->cellAt(r, col).setFormat(fmt);
+      if (cell.format() != fmt)
+        cell.setFormat(fmt);
     }
 }
 inline void layoutTable(QTextTable *table, const QList<int> &widths,
                         int padding) {
   const auto oldFormat = table->format();
   QTextTableFormat f;
-  f.setAlignment(oldFormat.alignment());
+  f.setAlignment(Qt::AlignLeft);
   f.setHeaderRowCount(1);
   f.setBorderCollapse(false);
   f.setBorder(1);
@@ -270,7 +302,8 @@ inline void layoutTable(QTextTable *table, const QList<int> &widths,
   f.setWidth(total ? QTextLength(QTextLength::FixedLength, total)
                    : QTextLength(QTextLength::PercentageLength, 100));
   f.setColumnWidthConstraints(sizes);
-  table->setFormat(f);
+  if (table->format() != f)
+    table->setFormat(f);
   normalizeTable(table);
 }
 inline QList<int> widths(QTextTable *table) {
@@ -331,19 +364,40 @@ inline void read(QTextDocument *doc, QString source) {
   }
 }
 
-inline QString span(const QTextFragment &frag) {
+inline QString span(const QTextFragment &frag, bool inHeading = false,
+                    const QFont *defaultFont = nullptr) {
   auto f = frag.charFormat();
   if (special(f))
     return {};
   QStringList css;
-  if (f.hasProperty(QTextFormat::FontFamilies)) {
-    auto family = f.fontFamilies().toStringList().value(0);
-    if (!family.isEmpty())
-      css << "font-family:" + family.toHtmlEscaped();
+  if (f.hasProperty(QTextFormat::FontFamilies) &&
+      !f.property(FontMeta::AutoFamily).toBool()) {
+    const QStringList families = f.fontFamilies().toStringList();
+    const QStringList docFamilies =
+        defaultFont ? defaultFont->families() : QStringList();
+    const QStringList queue =
+        qApp ? qApp->property("guidanceFontQueue").toStringList()
+             : QStringList();
+    const QString english =
+        qApp ? qApp->property("guidanceEnglishFont").toString() : QString();
+    const bool isDefault =
+        families == docFamilies ||
+        (!queue.isEmpty() && families == queue) ||
+        (!english.isEmpty() && families == QStringList{english});
+    if (!isDefault) {
+      const QString family = families.value(0);
+      if (!family.isEmpty())
+        css << "font-family:" + family.toHtmlEscaped();
+    }
   }
   const double basePoints = ZoomMeta::basePointSize(f);
-  if (basePoints > 0)
-    css << "font-size:" + QString::number(basePoints) + "pt";
+  if (basePoints > 0 && !inHeading) {
+    const double displayedPoints =
+        f.fontPointSize() > 0 ? f.fontPointSize() : basePoints;
+    const double docPoints = defaultFont ? defaultFont->pointSizeF() : 0.0;
+    if (docPoints <= 0.1 || qAbs(displayedPoints - docPoints) > 0.05)
+      css << "font-size:" + QString::number(basePoints) + "pt";
+  }
   if (f.fontUnderline())
     css << "text-decoration:underline";
   if (f.hasProperty(QTextFormat::BackgroundBrush))
@@ -356,11 +410,11 @@ inline QString span(const QTextFragment &frag) {
     css << "vertical-align:sub";
   if (css.isEmpty())
     return {};
-  if (f.fontWeight() >= QFont::Bold)
+  if (!inHeading && f.fontWeight() >= QFont::Bold)
     css << "font-weight:700";
-  if (f.fontItalic())
+  if (!inHeading && f.fontItalic())
     css << "font-style:italic";
-  if (f.fontStrikeOut())
+  if (!inHeading && f.fontStrikeOut())
     css << "text-decoration:line-through";
   auto text = frag.text().toHtmlEscaped();
   text.replace('|', "&#124;")
@@ -395,6 +449,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         nf.clearProperty(QTextFormat::FontOverline);
         nf.clearProperty(QTextFormat::FontCapitalization);
         nf.clearProperty(QTextFormat::FontLetterSpacing);
+        nf.clearProperty(QTextFormat::FontLetterSpacingType);
         nf.clearProperty(QTextFormat::FontWordSpacing);
         nf.clearProperty(QTextFormat::TextOutline);
         nf.clearProperty(QTextFormat::ForegroundBrush);
@@ -408,6 +463,8 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         nf.clearProperty(FontMeta::Queue);
         nf.clearProperty(FontMeta::English);
         nf.clearProperty(ZoomMeta::PointSize);
+        nf.clearProperty(MonoMeta::Cjk);
+        nf.clearProperty(MonoMeta::BasePointSize);
         if (nf != f)
           changes.append({frag.position(), frag.position() + frag.length(), nf});
       }
@@ -424,6 +481,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
     }
   }
   QTextDocument *sourceDoc = pure ? pureDoc.get() : doc;
+  const QFont defaultFont = doc->defaultFont();
   struct Replacement {
     int pos, length;
     QString text;
@@ -459,7 +517,8 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         }
         value = "![" + alt + "](" + img.name() + ")";
       } else if (!pure)
-        value = span(frag);
+        value = span(frag, b.blockFormat().headingLevel() > 0,
+                     &defaultFont);
       if (!value.isEmpty())
         replacements << Replacement{frag.position(), frag.length(), value};
     }

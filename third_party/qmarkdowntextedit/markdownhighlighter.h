@@ -223,7 +223,9 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
         CodeTOML = 254,
         CodeTOMLString = 255,
         CodeConsole = 256,
-        CodeR = 258
+        CodeR = 258,
+        CodeVHDL = 260,
+        CodeVHDLComment = 261
     };
     Q_ENUM(HighlighterState)
 
@@ -309,6 +311,7 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
 
     void highlightMarkdown(const QString &text);
     void highlightWhitespaceMarkers(const QString &text);
+    void applyMonoCjkFormats(const QString &text);
 
     void formatAndMaskRemaining(int formatBegin, int formatLength,
                                 int beginningText, int endText,
@@ -399,6 +402,9 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
     void gdscriptHighlighter(const QString &text);
     void sqlHighlighter(const QString &text);
     void tomlHighlighter(const QString &text);
+    void shellHighlighter(const QString &text);
+    void verilogHighlighter(const QString &text);
+    void vhdlHighlighter(const QString &text);
 
     void addDirtyBlock(const QTextBlock &block);
 
