@@ -115,6 +115,16 @@ int main(int argc, char **argv) {
         a->trigger();
     check(split->widget(0)->isVisible() && split->widget(1)->isVisible(),
           "reset layout restores both columns");
+    split->setSizes({225, 200, split->sizes().at(2)});
+    diary.close();
+  }
+  {
+    Diary diary(data.path());
+    check(diary.start(), "reopen custom layout");
+    diary.show();
+    app.processEvents();
+    const auto sizes = qobject_cast<QSplitter *>(diary.centralWidget())->sizes();
+    check(sizes[0] == 225 && sizes[1] == 200, "preserve saved column widths");
     diary.close();
   }
   QFile md(data.filePath("standalone.md"));

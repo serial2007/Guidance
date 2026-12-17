@@ -1815,15 +1815,6 @@ public:
     else if (markdownFileMode)
       QMainWindow::restoreState(preferences().value("toolbars").toByteArray());
     split->restoreState(preferences().value("columns").toByteArray());
-    const auto restoredSizes = split->sizes();
-    if (restoredSizes.size() == 3 &&
-        (qAbs(restoredSizes[0] - 225) <= 8 &&
-             qAbs(restoredSizes[1] - 200) <= 8 ||
-         restoredSizes[0] < 140 || restoredSizes[1] < 120)) {
-      split->setSizes({180, 160,
-                       qMax(290, restoredSizes[0] + restoredSizes[1] +
-                                     restoredSizes[2] - 340)});
-    }
     text->restoreOutlineWidth(markdownFileMode ? "markdownOutlineWidth"
                                                 : "outlineWidth");
     text->syncToolbarChecks();

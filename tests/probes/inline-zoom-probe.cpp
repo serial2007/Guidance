@@ -19,6 +19,8 @@ int main(int argc, char **argv) {
   TestFonts().apply();
   preferences().setValue("fontSize", 11);
   preferences().setValue("zoom", 6);
+  initializePreferences(preferences());
+  check(!preferences().contains("codeWrap"), "leave legacy preferences unseeded");
   Diary d(temp.path());
   check(d.start(), "startup");
   d.setMinimumSize(1500, 800);
@@ -208,6 +210,7 @@ int main(int argc, char **argv) {
   {
     QTemporaryDir other;
     preferences().setValue("fontSize", 14);
+    initializePreferences(preferences());
     Diary reopened(other.path());
     check(reopened.start(),"second window");
     auto *label=reopened.findChild<QLineEdit *>("zoomPercent");

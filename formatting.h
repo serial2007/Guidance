@@ -13,32 +13,23 @@ inline QSettings &preferences() {
   return prefs;
 }
 
-// Only seed portable editing preferences. Layout blobs, paths and recent
-// documents belong to the user's profile and must never become defaults.
 inline void initializePreferences(QSettings &settings) {
+  // Missing keys in an existing profile can be intentional (system fonts)
+  // or needed for migration (the old shared zoom).
+  if (QFileInfo::exists(settings.fileName()) || !settings.allKeys().isEmpty())
+    return;
+
   const QVariantMap defaults{
-      {"style", "Fusion"}, {"fontSize", 12.0}, {"codeFont", "Courier New"},
+      {"style", "Fusion"}, {"fontSize", 12.0},
+      {"fontQueue", QStringList{QStringLiteral("宋体")}}, {"useFontQueue", false},
+      {"englishFontOverride", "Times New Roman"}, {"codeFont", "Courier New"},
+      {"bodyZoomFactor", 1.0}, {"sourceZoomFactor", 1.0},
       {"codeWrap", "scroll"}, {"sourceWrap", false}, {"codeLineNumbers", true},
       {"codeBlockShading", true}, {"codeShading", false},
       {"firstColumnVisible", true}, {"secondColumnVisible", true},
       {"outlineWidth", 180}, {"markdownOutlineWidth", 253}};
   for (auto it = defaults.cbegin(); it != defaults.cend(); ++it)
-    if (!settings.contains(it.key()))
-      settings.setValue(it.key(), it.value());
-
-  // A legacy single font or a user's own queue takes precedence as a group.
-  if (!settings.contains("fontQueue") && !settings.contains("font") &&
-      !settings.contains("englishFontOverride")) {
-    settings.setValue("fontQueue", QStringList{QStringLiteral("宋体")});
-    settings.setValue("englishFontOverride", "Times New Roman");
-    settings.setValue("useFontQueue", false);
-  }
-
-  // The three views remember independent zoom levels during a session only.
-  settings.remove("zoom");
-  settings.setValue("bodyZoomFactor", 1.0);
-  settings.setValue("sourceZoomFactor", 1.0);
-  settings.remove("formulaEditorFontSize");
+    settings.setValue(it.key(), it.value());
 }
 
 enum class CodeWrap { Wrap, Scroll, Overflow };

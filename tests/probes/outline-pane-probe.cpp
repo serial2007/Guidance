@@ -63,8 +63,19 @@ int main(int argc,char**argv){
  };
  verifyEdge(d);
  QAction*act=nullptr;for(auto*a:d.findChildren<QAction*>())if(a->text()=="大纲")act=a;req(act&&act->isChecked(),"outline action checked");
+ act->trigger();
+ req(d.close(), "close with outline hidden");
+ {
+   Diary reopened(dir, md);
+   req(reopened.start(), "reopen standalone");
+   reopened.show();
+   app.processEvents();
+   auto *pane = reopened.findChild<QTreeWidget *>("headingOutline");
+   req(pane && !pane->isVisible(), "standalone respects saved hidden outline");
+   reopened.close();
+ }
  // normal mode optional
- QDir().mkpath(dir+"/normal");Diary d2(dir+"/normal");d.close();app.processEvents();req(d2.start(),"start normal");d2.resize(1000,600);d2.show();app.processEvents();
+ QDir().mkpath(dir+"/normal");Diary d2(dir+"/normal");app.processEvents();req(d2.start(),"start normal");d2.resize(1000,600);d2.show();app.processEvents();
  auto *out2 = d2.findChild<QTreeWidget *>("headingOutline");
  req(out2&&!out2->isVisible(),"normal mode outline optional hidden default");
  for(auto*a:d2.findChildren<QAction*>())if(a->text()=="大纲"){a->trigger();break;}

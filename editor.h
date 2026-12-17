@@ -7806,7 +7806,7 @@ public:
     source->setStyleSheet(standalone ?
         "QPlainTextEdit { border: 1px solid #b4b4b4; background: palette(base); }" : "");
     page->setFrameStyle(standalone ? int(QFrame::StyledPanel) | QFrame::Sunken : QFrame::NoFrame);
-    setOutlinePaneVisible(standalone || preferences().value("navigation", false).toBool());
+    setOutlinePaneVisible(preferences().value("navigation", standalone).toBool());
   }
   bool inSource() const { return pages->currentWidget() == source; }
   void showSource(bool on) { sourceMode->setChecked(on); }

@@ -23,37 +23,56 @@ int main(int argc, char **argv) {
         !settings.value("codeShading").toBool(), "code defaults");
   check(!settings.contains("window") && !settings.contains("lastEntryFile") &&
         !settings.contains("recentFonts"), "no personal state");
+  auto verifyZoom = [&](int body, int source, int formula, double points) {
+    Diary window(dir.path());
+    check(window.start(), "start");
+    window.show();
+    app.processEvents();
+    Editor *editor = nullptr;
+    for (auto *w : window.findChildren<QWidget *>())
+      if ((editor = dynamic_cast<Editor *>(w)))
+        break;
+    auto *page = window.findChild<QTextEdit *>();
+    auto *zoom = window.findChild<QLineEdit *>("zoomPercent");
+    check(editor && page && zoom && zoom->text() == QString::number(body) + "%" &&
+          qAbs(page->document()->defaultFont().pointSizeF() - points * body / 100) < 0.01,
+          "body zoom and base size");
+    editor->showSource(true);
+    check(zoom->text() == QString::number(source) + "%", "source zoom");
+    editor->showSource(false);
+    editor->load("$x$", "");
+    page->moveCursor(QTextCursor::Start);
+    QTest::keyClick(page, Qt::Key_Right);
+    auto *label = window.findChild<QLineEdit *>("formulaZoomPercent");
+    auto *input = window.findChild<QPlainTextEdit *>("formulaSource");
+    check(label && label->isVisible() && label->text() == QString::number(formula) + "%" &&
+          input && qAbs(input->font().pointSizeF() - 12.0 * formula / 100) < 0.01,
+          "formula zoom relative to 12pt");
+    QTest::keyClick(input, Qt::Key_Escape);
+    check(window.close(), "close");
+  };
+  verifyZoom(100, 100, 100, 12);
   settings.setValue("bodyZoomFactor", 1.78);
   settings.setValue("sourceZoomFactor", 1.89);
   settings.setValue("zoom", 7);
-  settings.setValue("formulaEditorFontSize", 17);
-  settings.setValue("codeShading", true);
-  initializePreferences(settings);
-  check(settings.value("codeShading").toBool(), "preserve user choice");
-  Diary window(dir.path());
-  check(window.start(), "start");
-  window.show();
-  app.processEvents();
-  Editor *editor = nullptr;
-  for (auto *w : window.findChildren<QWidget *>())
-    if ((editor = dynamic_cast<Editor *>(w)))
-      break;
-  auto *page = window.findChild<QTextEdit *>();
-  auto *zoom = window.findChild<QLineEdit *>("zoomPercent");
-  check(editor && page && zoom && zoom->text() == "100%" &&
-        qAbs(page->document()->defaultFont().pointSizeF() - 12) < 0.01, "body starts at 12pt / 100%");
-  editor->showSource(true);
-  check(zoom->text() == "100%", "source starts at 100%");
-  editor->showSource(false);
-  editor->load("$x$", "");
-  page->moveCursor(QTextCursor::Start);
-  QTest::keyClick(page, Qt::Key_Right);
-  auto *formula = window.findChild<QLineEdit *>("formulaZoomPercent");
-  auto *input = window.findChild<QPlainTextEdit *>("formulaSource");
-  check(formula && formula->isVisible() && formula->text() == "100%" && input &&
-        qAbs(input->document()->defaultFont().pointSizeF() - 12) < 0.01,
-        "formula starts at 12pt / 100%");
+  settings.setValue("formulaEditorFontSize", 18);
   settings.setValue("fontSize", 14);
+  settings.remove("fontQueue");
+  settings.remove("englishFontOverride");
+  settings.setValue("codeFont", "Hack");
+  settings.setValue("codeWrap", true);
+  settings.setValue("sourceWrap", true);
+  settings.setValue("codeShading", true);
+  settings.setValue("codeBlockShading", false);
+  settings.setValue("codeLineNumbers", false);
+  settings.setValue("markdownOutlineWidth", 312);
+  settings.sync();
   initializePreferences(settings);
-  check(settings.value("fontSize").toDouble() == 14, "preserve future custom font size");
+  check(!settings.contains("fontQueue") && !settings.contains("englishFontOverride") &&
+        settings.value("codeFont") == "Hack", "preserve system font and custom code font");
+  check(codeWrapMode() == CodeWrap::Wrap && settings.value("sourceWrap").toBool() &&
+        settings.value("codeShading").toBool() && !settings.value("codeBlockShading").toBool() &&
+        !settings.value("codeLineNumbers").toBool() && settings.value("markdownOutlineWidth") == 312,
+        "preserve code and layout choices");
+  verifyZoom(178, 189, 150, 14);
 }
