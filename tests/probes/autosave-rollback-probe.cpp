@@ -7,10 +7,10 @@
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
 static void wait(int ms){for(int i=0;i<ms/25;i++){QThread::msleep(25);QApplication::processEvents();}}
 static void writeJsonFile(const QString&p,const QJsonObject&o){QDir().mkpath(QFileInfo(p).absolutePath());QFile f(p);req(f.open(QIODevice::WriteOnly),"open write");f.write(QJsonDocument(o).toJson());f.close();}
-static QJsonObject readJsonFile(const QString&p){QFile f(p);f.open(QIODevice::ReadOnly);return QJsonDocument::fromJson(f.readAll()).object();}
+static QString readMd(const QString&p){QFile f(p);req(f.open(QIODevice::ReadOnly),"open read");return QString::fromUtf8(f.readAll());}
 int main(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
- preferences().setValue("autoSave",false);preferences().setValue("undoLimit",50);preferences().setValue("fontQueue",QStringList{"宋体"});
+ preferences().setValue("autoSave",false);preferences().setValue("undoLimit",50);
  QString dir=data.path()+"/store";QDir().mkpath(dir+"/entries");QDir().mkpath(dir+"/assets");
  QFile asset(dir+"/assets/a.bin");req(asset.open(QIODevice::WriteOnly),"asset create");asset.write("ASSETDATA");asset.close();
  writeJsonFile(dir+"/entries/Root.json",QJsonObject{{"title","Root"},{"body","hello assets/a.bin"},{"rich",""}});
@@ -23,7 +23,8 @@ int main(int argc,char**argv){
  Tree*tree=nullptr;Branch*branch=nullptr;for(auto*w:d.findChildren<QTreeWidget*>()){if(auto*t=dynamic_cast<Tree*>(w))tree=t;if(auto*b=dynamic_cast<Branch*>(w))branch=b;}req(tree&&branch,"views");
  // check snapshot exists & rollback button
  req(QFile::exists(dir+"/.rollback/diary.json"),"snapshot diary exists");
- req(QFile::exists(dir+"/.rollback/entries/Root.json"),"snapshot entry exists");
+ req(QFile::exists(dir+"/.rollback/entries/Root.md"),"snapshot entry exists");
+ req(QFile::exists(dir+"/.legacy-json/entries/Root.json")&&!QFile::exists(dir+"/entries/Root.json"),"migration backup");
  QAction*saveAct=nullptr,*rollAct=nullptr;for(auto*a:d.findChildren<QAction*>()){if(a->text()=="保存")saveAct=a;if(a->text()=="回滚到启动版本")rollAct=a;}
  req(saveAct&&rollAct,"save/rollback actions exist");req(rollAct->isEnabled(),"rollback enabled");
  QAction*autoAction=nullptr;for(auto*a:d.findChildren<QAction*>())if(a->text()=="自动保存")autoAction=a;req(autoAction!=nullptr,"autosave action");req(!autoAction->isChecked(),"autosave initial off");
@@ -43,24 +44,24 @@ int main(int argc,char**argv){
  req(childItem->data(0,Dirty).toBool(),"child dirty");req(rootItem->data(0,Dirty).toBool(),"owner root dirty from child");
  // wait > autosave delay: disk must remain original because autoSave off
  wait(600);
- req(readJsonFile(dir+"/entries/Root.json")["body"].toString()=="hello assets/a.bin","manual save required root disk unchanged");
- req(readJsonFile(dir+"/entries/Child.json")["body"].toString()=="child body","manual save child disk unchanged");
+ req(readMd(dir+"/entries/Root.md")=="hello assets/a.bin","manual save required root disk unchanged");
+ req(readMd(dir+"/entries/Child.md")=="child body","manual save child disk unchanged");
  // click save button clears markers and writes disk
  saveAct->trigger();app.processEvents();
  req(!rootItem->data(0,Dirty).toBool()&&!childItem->data(0,Dirty).toBool(),"save clears dirty");
- req(readJsonFile(dir+"/entries/Root.json")["body"].toString().contains("X"),"save wrote root");
- req(readJsonFile(dir+"/entries/Child.json")["body"].toString().contains("Y"),"save wrote child");
+ req(readMd(dir+"/entries/Root.md").contains("X"),"save wrote root");
+ req(readMd(dir+"/entries/Child.md").contains("Y"),"save wrote child");
  // now enable autosave and edit root, wait autosave; snapshot must stay original
  autoAction->setChecked(true);app.processEvents();req(preferences().value("autoSave").toBool(),"pref autosave on");
  // select root item
  tree->setCurrentItem(nullptr);app.processEvents();tree->setCurrentItem(rootItem);app.processEvents();
  QTextCursor c2(page->document());c2.movePosition(QTextCursor::End);page->setTextCursor(c2);QTest::keyClicks(page,"Z");app.processEvents();wait(600);
- req(!readJsonFile(dir+"/entries/Root.json")["body"].toString().contains("Z"),"autosave waits for configured interval");
+ req(!readMd(dir+"/entries/Root.md").contains("Z"),"autosave waits for configured interval");
  QTimer*periodic=nullptr;for(auto*t:d.findChildren<QTimer*>())if(t->interval()==5*60*1000&&!t->isSingleShot()&&t->isActive())periodic=t;
  req(periodic,"periodic autosave timer active");
  QMetaObject::invokeMethod(periodic,"timeout",Qt::DirectConnection);app.processEvents();
- req(readJsonFile(dir+"/entries/Root.json")["body"].toString().contains("Z"),"autosave timeout wrote root");
- req(readJsonFile(dir+"/.rollback/entries/Root.json")["body"].toString()=="hello assets/a.bin","snapshot unchanged after autosave");
+ req(readMd(dir+"/entries/Root.md").contains("Z"),"autosave timeout wrote root");
+ req(readMd(dir+"/.rollback/entries/Root.md")=="hello assets/a.bin","snapshot unchanged after autosave");
  // rollback via action with auto modal confirm
  QTimer::singleShot(200,[&]{
    auto*w=QApplication::activeModalWidget();if(!w)return;
@@ -68,8 +69,8 @@ int main(int argc,char**argv){
    qobject_cast<QMessageBox*>(w)->button(QMessageBox::Yes)->click();
  });
  rollAct->trigger();app.processEvents();
- req(readJsonFile(dir+"/entries/Root.json")["body"].toString()=="hello assets/a.bin","rollback restored disk root");
- req(readJsonFile(dir+"/entries/Child.json")["body"].toString()=="child body","rollback restored disk child");
+ req(readMd(dir+"/entries/Root.md")=="hello assets/a.bin","rollback restored disk root");
+ req(readMd(dir+"/entries/Child.md")=="child body","rollback restored disk child");
  req(page->toPlainText()=="hello assets/a.bin","rollback reloaded editor");
  req(QFile::exists(dir+"/assets/a.bin"),"asset kept after rollback");
  req(tree->topLevelItem(0)->data(0,Dirty).toBool()==false,"dirty cleared after rollback");
@@ -90,6 +91,6 @@ int main(int argc,char**argv){
    for(auto*b:w->findChildren<QPushButton*>())if(b->text()=="不保存"){b->click();return;}
  });
  closed=d.close();app.processEvents();req(closed,"close discard succeeds");
- req(readJsonFile(dir+"/entries/Root.json")["body"].toString()=="hello assets/a.bin","discard did not save");
+ req(readMd(dir+"/entries/Root.md")=="hello assets/a.bin","discard did not save");
  std::cerr<<"ok\n";return 0;
 }

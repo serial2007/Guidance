@@ -1,0 +1,219 @@
+#define main appMain
+#include "main.cpp"
+#undef main
+#include <QtTest/QTest>
+
+static void check(bool ok, const char *reason) {
+  if (!ok) {
+    fprintf(stderr,"FAIL %s\n",reason);
+    std::exit(1);
+  }
+}
+
+int main(int argc, char **argv) {
+  QApplication app(argc, argv);
+  QTemporaryDir root;
+  dataDirectory() = root.path();
+  preferences().setValue("zoom", 6);
+  preferences().setValue("fontSize", 11);
+  Diary window(root.path());
+  check(window.start(), "start");
+  window.show();
+  app.processEvents();
+  auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
+  Editor *ed = nullptr;
+  for (auto *w : window.findChildren<QWidget *>())
+    if ((ed = dynamic_cast<Editor *>(w)))
+      break;
+  check(page && ed, "editor");
+  ed->setPureMarkdownMode(true);
+  auto key = [&](Qt::Key key) {
+    QTest::keyClick(page,key,Qt::ControlModifier);
+    app.processEvents();
+  };
+  ed->load("# 标题\n\n**Bold** *Italic* ~~Strike~~ `inline` [Link](https://example.org) $x^2$\n\n"
+           "1. First\n2. Second\n\n```cpp\nint n;\n```\n\n|one|two|\n|---|---|\n|three|four|\n", "");
+  page->selectAll();
+  key(Qt::Key_C);
+  if (qEnvironmentVariableIsSet("GUIDANCE_CLIPBOARD_HOLD")) {
+    QTimer::singleShot(180000,&app,&QCoreApplication::quit);
+    return app.exec();
+  }
+  const auto *clipboard = app.clipboard()->mimeData();
+  check(clipboard->hasText() && clipboard->hasHtml() &&
+        clipboard->hasFormat("text/markdown") && clipboard->hasFormat("application/x-guidance-rich"),
+        "clipboard provides plain, HTML, Markdown and native data");
+  const auto md=QString::fromUtf8(clipboard->data("text/markdown"));
+  const auto html=clipboard->html();
+  check(html.indexOf("<!--StartFragment-->")>=0 &&
+        html.indexOf("<!--StartFragment-->")<html.indexOf("<h1") &&
+        html.indexOf("<!--EndFragment-->")>html.lastIndexOf("</table>"),"complete Office fragment");
+  fprintf(stderr,"clipboard:\n%s\n",qPrintable(md));
+  check(md.contains("# 标题") && md.contains("**Bold**") && md.contains("`inline`") &&
+        md.contains("$x^2$") && !md.contains("style="), "Markdown flavor");
+  QTextDocument external;
+  external.setHtml(clipboard->html());
+  check(external.find("Bold").charFormat().fontWeight()>=QFont::Bold &&
+        external.find("Italic").charFormat().fontItalic() &&
+        external.find("Strike").charFormat().fontStrikeOut() &&
+        external.find("Link").charFormat().isAnchor() && external.find("First").currentList() &&
+        !Markdown::tables(&external).isEmpty() && clipboard->html().contains("data:image/png;base64,"),
+        "independent HTML consumer receives rich text, list, table and rendered formula");
+  auto verify = [&] {
+    auto *doc=page->document();
+    fprintf(stderr,"pasted:\n%s\n",qPrintable(Markdown::write(doc,true)));
+    check(doc->find("标题").blockFormat().headingLevel()==1 &&
+          doc->find("Bold").charFormat().fontWeight()>=QFont::Bold &&
+          doc->find("Italic").charFormat().fontItalic() &&
+          doc->find("Strike").charFormat().fontStrikeOut(), "heading and emphasis");
+    check(doc->find("inline").charFormat().fontFixedPitch() &&
+          doc->find("Link").charFormat().isAnchor() &&
+          Markdown::code(doc->find("int n;").block()), "inline, link and code");
+    check(doc->find("First").currentList() &&
+          doc->find("First").currentList()->format().style()==QTextListFormat::ListDecimal &&
+          Markdown::tables(doc).size()==1 &&
+          Markdown::write(doc,true).contains("$x^2$"), "numbering, table and editable formula");
+  };
+  ed->load("","");
+  key(Qt::Key_V);
+  verify();
+  key(Qt::Key_Z);
+  check(page->document()->isEmpty(),"one undo removes paste");
+  key(Qt::Key_Y);
+  verify();
+  auto *standard = new QMimeData;
+  standard->setData("text/markdown",md.toUtf8());
+  standard->setText("fallback");
+  app.clipboard()->setMimeData(standard);
+  ed->load("","");
+  key(Qt::Key_V);
+  verify();
+  ed->load("**bold**","");
+  page->selectAll();
+  key(Qt::Key_X);
+  check(page->document()->isEmpty(),"cut");
+  ed->load("prefix ","");
+  page->moveCursor(QTextCursor::End);
+  key(Qt::Key_V);
+  check(page->document()->find("bold").charFormat().fontWeight()>=QFont::Bold,
+        "cut and paste inside paragraph");
+  page->selectAll();
+  page->copyPlain();
+  check(!app.clipboard()->mimeData()->hasHtml() && !app.clipboard()->mimeData()->hasFormat("text/markdown"),
+        "explicit plain copy");
+  auto run = [&](const QString &name) {
+    for (auto *a : window.findChildren<QAction *>())
+      if (a->text()==name && a->isEnabled()) {
+        a->trigger();
+        app.processEvents();
+        return;
+      }
+    check(false,qPrintable(name));
+  };
+  ed->load("plain **Formatted** tail", "");
+  page->setTextCursor(page->document()->find("ormat"));
+  run("复制（保留格式）");
+  ed->showSource(true);
+  auto *source=ed->findChild<QMarkdownTextEdit *>();
+  source->selectAll();
+  QTest::keyClick(source,Qt::Key_V,Qt::ControlModifier);
+  check(source->toPlainText()=="**ormat**","partial rich selection pasted as Markdown source");
+  source->selectAll();
+  run("粘贴为纯文本");
+  check(source->toPlainText()=="ormat","source menu requests literal fallback");
+  source->selectAll();
+  run("粘贴（保留格式）");
+  source->selectAll();
+  run("复制为纯文本");
+  check(!app.clipboard()->mimeData()->hasFormat("text/markdown"),"plain source menu");
+  source->selectAll();
+  run("复制（保留格式）");
+  ed->showSource(false);
+  ed->load("","");
+  run("粘贴（保留格式）");
+  check(page->toPlainText()=="ormat" && page->document()->begin().begin().fragment().charFormat().fontWeight()>=QFont::Bold,
+        "source to rendered Markdown");
+  ed->load("","");
+  auto *web = new QMimeData;
+  web->setHtml("<h2>Section</h2><ol><li><b style='color:red'>first</b></li><li><em>second</em></li></ol>"
+               "<p><a href='https://example.org'>link</a></p><table><tr><td>cell</td></tr></table>");
+  web->setText("Section\n1. first\n2. second\nlink\ncell");
+  app.clipboard()->setMimeData(web);
+  run("粘贴（保留格式）");
+  auto *doc=page->document();
+  fprintf(stderr,"external HTML imported:\n%s\n",qPrintable(Markdown::write(doc,true)));
+  check(doc->find("Section").blockFormat().headingLevel()==2 &&
+        doc->find("first").currentList() && doc->find("first").charFormat().fontWeight()>=QFont::Bold &&
+        doc->find("first").charFormat().foreground().color()!=Qt::red &&
+        doc->find("second").charFormat().fontItalic() && doc->find("link").charFormat().isAnchor() &&
+         doc->find("cell").currentTable(),"HTML structure without CSS");
+  // Word processors also export visually numbered paragraphs without ol/li.
+  ed->load("","");
+  auto *office=new QMimeData;
+  office->setText("1. 甲\n2. 乙\n间隔\n• 丙");
+  office->setHtml(R"(<html><body><!--StartFragment-->
+    <p class=MsoListParagraph style='mso-list:l0 level1 lfo1;color:red'><![if !supportLists]><span
+    style='mso-list:Ignore'>1.<span>&nbsp; </span></span><![endif]><b>甲</b></p>
+    <p style='mso-list:l0 level1 lfo1'><!--[if !supportLists]--><span
+    style='mso-list:Ignore'>2. </span><!--[endif]--><i>乙</i></p>
+    <p>间隔</p>
+    <p style='mso-list:l1 level1 lfo2'><![if !supportLists]><span
+    style='mso-list:Ignore'>•&nbsp;</span><![endif]>丙</p><!--EndFragment--></body></html>)");
+  app.clipboard()->setMimeData(office);
+  key(Qt::Key_V);
+  doc=page->document();
+  const auto first=doc->find("甲"), second=doc->find("乙"), bullet=doc->find("丙");
+  check(first.currentList() && first.currentList()==second.currentList() &&
+        first.currentList()->format().style()==QTextListFormat::ListDecimal &&
+        first.block().text()=="甲" && second.block().text()=="乙" &&
+        first.charFormat().fontWeight()>=QFont::Bold && second.charFormat().fontItalic() &&
+        first.charFormat().foreground().color()!=Qt::red && !doc->find("间隔").currentList() &&
+        bullet.currentList() && bullet.currentList()->format().style()==QTextListFormat::ListDisc &&
+        bullet.block().text()=="丙","Office HTML markers become real lists without duplicate numbering or CSS");
+  ed->load("","");
+  run("粘贴为纯文本");
+  check(page->toPlainText()==office->text() && !page->document()->begin().textList(),
+        "explicit plain paste bypasses Office HTML");
+  const auto from=root.filePath("from"),to=root.filePath("to");
+  check(QDir().mkpath(from+"/assets") && QDir().mkpath(to),"asset roots");
+  QImage original(19,11,QImage::Format_RGB32);
+  original.fill(Qt::green);
+  check(original.save(from+"/assets/green.png"),"fixture PNG");
+  ed->setAssetDirectory(from);
+  ed->load("**green** ![pixel](assets/green.png) $x+1$","");
+  page->selectAll();
+  key(Qt::Key_C);
+  ed->setAssetDirectory(to);
+  ed->load("","");
+  key(Qt::Key_V);
+  const auto pasted=Markdown::write(page->document(),true);
+  const auto copied=QRegularExpression("assets/[a-z0-9]+\\.png").match(pasted).captured();
+  check(!copied.isEmpty() && QImage(to+"/"+copied).convertToFormat(original.format())==original &&
+        pasted.contains("**green**") && pasted.contains("$x+1$"),"cross-document asset, formula and emphasis");
+  check(QFile::remove(from+"/assets/green.png") && QFile::remove(to+"/"+copied),"discard draft assets");
+  ed->load("","");
+  key(Qt::Key_V);
+  const auto restored=Markdown::write(page->document(),true);
+  check(restored.contains("$x+1$") && restored.contains("**green**") && restored.contains(copied) &&
+        QImage(to+"/"+copied).convertToFormat(original.format())==original,
+        "clipboard survives removal of source draft without flattening formula");
+  ed->load("```bash\ncmake -S . -B build\n```\n\n```sh\necho \"$HOME\"\n```\n\n"
+           "```zsh\ngit status\n```\n\n```rust\nfn main() {}\n```\n\n"
+           "```cmake\nadd_executable(app main.cpp)\n```", "");
+  for (auto word : {"cmake","echo","git","fn","add_executable"}) {
+    const auto hit=page->document()->find(word);
+    check(!hit.isNull() && Markdown::code(hit.block()) &&
+          hit.charFormat().hasProperty(QTextFormat::ForegroundBrush),word);
+  }
+  ed->showSource(true);
+  app.processEvents();
+  for (auto word : {"cmake","echo","git","fn","add_executable"}) {
+    bool colored=false;
+    for(auto b=source->document()->begin();b.isValid();b=b.next())
+      if(b.text().startsWith(word))
+        for(const auto &r:b.layout()->formats())
+          if(r.start==0 && r.format.hasProperty(QTextFormat::ForegroundBrush))
+            colored=true;
+    check(colored,word);
+  }
+}

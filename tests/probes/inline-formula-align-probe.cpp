@@ -1,11 +1,14 @@
 #define main appMain
 #include "main.cpp"
 #undef main
+#include "tests/testfonts.h"
+#include <QtTest/QTest>
 #include <iostream>
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
 int main(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
- preferences().setValue("fontQueue",QStringList{"宋体"});preferences().setValue("fontSize",11);
+ TestFonts().apply();
+ preferences().setValue("fontSize",11);
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
  Diary d(dir);d.start();d.resize(1200,400);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
@@ -17,4 +20,67 @@ int main(int argc,char**argv){
  }
  QImage img(page->viewport()->size(),QImage::Format_ARGB32);img.fill(Qt::white);QPainter p(&img);page->viewport()->render(&p);p.end();img.save("build/tmp/inline-formula-align.png");
  page->grab().save("build/tmp/inline-formula-align-grab.png");
- return 0;}
+  const QString input = R"(### 图 P8.3(a)
+
+极点为 $s=-1,1$，可能 ROC 为 $$
+\mathrm{Re}\{s\}<-1,\qquad -1<\mathrm{Re}\{s\}<1,\qquad \mathrm{Re}\{s\}>1
+$$)";
+  ed->setPureMarkdownMode(true);
+  ed->load(input,"");
+  d.resize(1740,650);
+  page->setSideLayout(0,16);
+  app.processEvents();
+  auto block=page->document()->find("ROC").block();
+  QList<int> positions;
+  for(auto it=block.begin();!it.atEnd();++it) {
+    auto frag=it.fragment();
+    if(!FormulaMeta::isFormula(frag.charFormat())) continue;
+    req(frag.charFormat().hasProperty(FormulaMeta::InlinePadTop),"mixed math uses text baseline");
+    positions.append(frag.position());
+  }
+  req(positions.size()==2,"both formulas in same paragraph");
+  req(Markdown::write(page->document(),true).contains("$$\\mathrm{Re}"),"keep display math delimiters");
+  auto cursor=[&](int pos) {
+    QTextCursor c(page->document());
+    c.setPosition(pos);
+    return c;
+  };
+  auto drag=[&](int pos,bool allowed) {
+    auto old=cursor(pos+1).charFormat().toImageFormat();
+    auto r=page->cursorRect(cursor(pos));
+    QPoint edge(r.x()+qRound(old.width())-2,r.center().y());
+    QTest::mousePress(page->viewport(),Qt::LeftButton,Qt::NoModifier,edge);
+    QTest::mouseMove(page->viewport(),edge+QPoint(36,0));
+    QTest::mouseRelease(page->viewport(),Qt::LeftButton,Qt::NoModifier,edge+QPoint(36,0));
+    app.processEvents();
+    auto after=cursor(pos+1).charFormat().toImageFormat();
+    req(allowed ? after.width()>old.width()+10 : old==after,"formula drag respects Markdown mode");
+  };
+  for(int pos:positions) drag(pos,false);
+  req(!page->history.canUndo(),"blocked drags leave no history");
+  page->setTextCursor(cursor(0));
+  page->viewport()->grab().save("build/tmp/formula-roc.png");
+  ed->setPureMarkdownMode(false);
+  drag(positions.first(),true);
+  ed->load("H $H$ H $$H$$ H", "");
+  page->reflowLayout();
+  app.processEvents();
+  page->clearFocus();
+  const auto pixels=page->viewport()->grab().toImage();
+  const auto scale=pixels.devicePixelRatio();
+  QList<int> bottoms;
+  for(int i=0;i<page->document()->begin().text().size();++i){
+    if(page->document()->characterAt(i).isSpace()) continue;
+    const auto r=page->cursorRect(cursor(i));
+    const auto end=page->cursorRect(cursor(i+1));
+    int last=-1;
+    for(int y=qMax(0,qRound(r.top()*scale));y<qMin(pixels.height(),qRound((r.bottom()+1)*scale));++y)
+      for(int x=qRound(r.x()*scale);x<qRound(end.x()*scale);++x)
+        if(qGray(pixels.pixel(x,y))<160) last=y;
+    req(last>=0,"text and formulas rendered");
+    bottoms.append(last);
+  }
+  req(bottoms.size()==5,"two mixed formulas surrounded by text");
+  req(qAbs(bottoms[1]-bottoms[3])<=scale && qAbs(bottoms[1]-bottoms[2])<=2*scale,
+      "inline and display capitals share painted text baseline");
+  return 0;}

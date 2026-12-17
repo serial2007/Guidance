@@ -7,7 +7,7 @@ static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);
 static QTextCursor formulaCursor(QTextDocument*doc){for(auto b=doc->begin();b.isValid();b=b.next())for(auto it=b.begin();!it.atEnd();++it){if(FormulaMeta::isFormula(it.fragment().charFormat())){QTextCursor c(doc);c.setPosition(it.fragment().position());c.setPosition(c.position()+1,QTextCursor::KeepAnchor);return c;}}return {};}
 int main(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
- preferences().setValue("fontQueue",QStringList{"宋体"});preferences().setValue("fontSize",11);
+ preferences().setValue("fontSize",11);
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
  Diary d(dir);d.start();d.resize(1100,700);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
@@ -24,7 +24,11 @@ int main(int argc,char**argv){
  req(hasImg,"single formula provides image data");
  QImage clipImg=qvariant_cast<QImage>(mime->imageData());req(!clipImg.isNull()&&clipImg.width()>40,"clipboard image nonempty");
  QTextDocument external;external.setHtml(html);QImage embedded;for(auto b=external.begin();b.isValid();b=b.next())for(auto it=b.begin();!it.atEnd();++it){auto cf=it.fragment().charFormat();if(cf.isImageFormat())embedded=qvariant_cast<QImage>(external.resource(QTextDocument::ImageResource,QUrl(cf.toImageFormat().name())));}
- req(!embedded.isNull(),"external html image resolves");
+  req(!embedded.isNull(),"external html image resolves");
+  page->copyPlain();
+  mime=QApplication::clipboard()->mimeData();
+  req(mime->text()==txt && !mime->hasImage() && !mime->hasHtml(),
+      "single formula plain copy supplies only the LaTeX text");
  // Mixed selection copy
  QTextCursor all(page->document());all.select(QTextCursor::Document);page->setTextCursor(all);page->copyRich();app.processEvents();
  mime=QApplication::clipboard()->mimeData();txt=mime->text();html=mime->html();

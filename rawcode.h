@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QJsonDocument>
+#include <QFileInfo>
+#include <QHash>
 #include <QJsonParseError>
 #include <QRegularExpression>
 #include <QString>
@@ -49,10 +51,10 @@ inline QString suffixLanguage(QString suffix) {
   if (suffix == "h" || suffix == "cc" || suffix == "cpp" || suffix == "cxx" ||
       suffix == "hpp" || suffix == "hh" || suffix == "hxx")
     return QStringLiteral("cpp");
-  if (suffix == "js" || suffix == "jsx" || suffix == "mjs" ||
+  if (suffix == "js" || suffix == "mjs" ||
       suffix == "cjs")
     return QStringLiteral("javascript");
-  if (suffix == "ts" || suffix == "tsx")
+  if (suffix == "ts")
     return QStringLiteral("typescript");
   if (suffix == "rs")
     return QStringLiteral("rust");
@@ -74,9 +76,28 @@ inline QString suffixLanguage(QString suffix) {
     return QStringLiteral("yaml");
   if (suffix == "ini" || suffix == "cfg")
     return QStringLiteral("ini");
-  if (suffix == "cmake")
-    return QStringLiteral("cmake");
-  return {};
+  static const QHash<QString, QString> more{
+    {"ps1","powershell"}, {"psm1","powershell"}, {"cs","csharp"}, {"fs","fsharp"},
+    {"kt","kotlin"}, {"kts","kotlin"}, {"rb","ruby"}, {"pl","perl"}, {"jl","julia"},
+    {"bat","batch"}, {"cmd","batch"}, {"mm","objectivec"}, {"m","matlab"},
+    {"s","asm"}, {"cu","cuda"}, {"cuh","cuda"}, {"mk","makefile"}, {"tex","latex"},
+    {"f90","fortran"}, {"f","fortran"}, {"ex","elixir"}, {"erl","erlang"}, {"hs","haskell"},
+    {"proto","protobuf"}, {"pas","pascal"}, {"gradle","groovy"}, {"clj","clojure"}};
+  static const QStringList direct = QStringLiteral(
+      "cmake jsx tsx swift php lua r scala dart vue svelte scss sass less toml asm diff "
+      "kotlin groovy zig nim perl qml dockerfile makefile fish ksh graphql").split(' ');
+  return direct.contains(suffix) ? suffix : more.value(suffix);
+}
+
+inline QString fileLanguage(const QFileInfo &file) {
+  const auto name = file.fileName().toLower();
+  if (name == "cmakelists.txt")
+    return "cmake";
+  if (name == "makefile" || name == "gnumakefile")
+    return "makefile";
+  if (name == "dockerfile" || name.startsWith("dockerfile."))
+    return "docker";
+  return suffixLanguage(file.suffix());
 }
 
 inline QString detectShell(const QString &text,
@@ -144,6 +165,13 @@ inline QString detect(const QString &input) {
       return QStringLiteral("json");
   }
 
+  if (matches(QStringLiteral(R"((?im)^\s*(?:cmake_minimum_required|add_executable|target_link_libraries|target_include_directories|add_library)\s*\()"), text))
+    return "cmake";
+  if (matches(QStringLiteral(R"((?m)^\s*(?:pub\s+)?(?:async\s+)?fn\s+\w+\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?:->|\{)|^\s*use\s+(?:std|crate)::)"), text))
+    return "rust";
+  if (matches(QStringLiteral(R"((?m)^\s*package\s+\w+\s*$)"), text) &&
+      matches(QStringLiteral(R"((?m)^\s*func\s+\w+\s*\()"), text))
+    return "go";
   // Shell/Python shebang is explicit.
   const QString shell = detectShell(text, nonEmpty);
   if (!shell.isEmpty())

@@ -1,0 +1,351 @@
+#define main appMain
+#include "main.cpp"
+#undef main
+#include <QtTest/QTest>
+#include <iostream>
+
+static void check(bool ok, const char *name) {
+  if (!ok) {
+    std::cerr << "FAIL " << name << '\n';
+    exit(1);
+  }
+}
+int main(int argc, char **argv) {
+  QTemporaryDir root;
+  qputenv("XDG_CONFIG_HOME", root.path().toUtf8());
+  qputenv("XDG_DATA_HOME", root.path().toUtf8());
+  QApplication app(argc, argv);
+  preferences().setValue("undoLimit", 3);
+  preferences().setValue("redoLimit", 2);
+  preferences().setValue("zoom", 6);
+  preferences().setValue("fontSize", 11);
+  dataDirectory() = root.path();
+  Diary window(root.path());
+  check(window.start(), "startup");
+  window.show();
+  app.processEvents();
+  auto *p = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
+  Editor *editor = nullptr;
+  for (auto *widget : window.findChildren<QWidget *>())
+    if ((editor = dynamic_cast<Editor *>(widget))) break;
+  check(editor && p, "editor");
+  auto key = [&](Qt::Key k) {
+    QTest::keyClick(p, k, Qt::ControlModifier);
+    app.processEvents();
+  };
+  editor->load("", "");
+  auto append = [](auto *page, const QString &s) {
+    auto c = page->textCursor();
+    c.movePosition(QTextCursor::End);
+    c.beginEditBlock();
+    c.insertText(s);
+    QTextCharFormat bold;
+    bold.setFontWeight(QFont::Bold);
+    c.insertText(s, bold);
+    c.endEditBlock();
+    page->setTextCursor(c);
+  };
+  for (const auto &s : {"a", "b", "c", "d", "e"})
+    append(p, s);
+  key(Qt::Key_Z);
+  check(p->toPlainText()=="aabbccdd", "one atomic command");
+  window.resize(920, 630);
+  app.processEvents();
+  p->reflowLayout();
+  key(Qt::Key_Z);
+  key(Qt::Key_Z);
+  key(Qt::Key_Z);
+  check(p->toPlainText()=="aabb" && !p->history.canUndo(), "bounded undo");
+  key(Qt::Key_Y);
+  key(Qt::Key_Y);
+  key(Qt::Key_Y);
+  check(p->toPlainText()=="aabbccdd" && !p->history.canRedo(), "bounded redo");
+  key(Qt::Key_Z);
+  append(p, "x");
+  key(Qt::Key_Y);
+  check(p->toPlainText()=="aabbccxx", "branch invalidates redo");
+  editor->load("first\n\nsecond\n\nthird", "");
+  key(Qt::Key_Z);
+  check(!p->history.canUndo(), "no history across entries");
+  const auto before = p->toPlainText();
+  QTextCursor c(p->document()->findBlockByNumber(1));
+  c.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+  p->setTextCursor(c);
+  QTest::keyClick(p, Qt::Key_Up, Qt::AltModifier);
+  check(p->toPlainText().startsWith("second"), "line moved");
+  key(Qt::Key_Z);
+  check(p->toPlainText()==before && p->textCursor().selectedText()=="second",
+        "undo line move and selection");
+  key(Qt::Key_Y);
+  check(p->toPlainText().startsWith("second") && p->textCursor().selectedText()=="second",
+        "redo line move and selection");
+  editor->load("- item1\n- item2\n\n|col|b|\n|---|---|\n|a|$x^2$|\n", "");
+  const auto initial = p->toPlainText();
+  auto *table = Markdown::tables(p->document()).first();
+  auto cell = table->cellAt(1,0);
+  auto f = cell.format();
+  f.setBackground(Qt::yellow);
+  cell.setFormat(f);
+  key(Qt::Key_Z);
+  table = Markdown::tables(p->document()).first();
+  check(table->cellAt(1,0).format().background().color()!=Qt::yellow &&
+        p->document()->begin().textList() && p->toPlainText()==initial,
+        "undo cell style keeps list and table");
+  key(Qt::Key_Y);
+  table = Markdown::tables(p->document()).first();
+  check(table->cellAt(1,0).format().background().color()==Qt::yellow,
+        "redo cell style");
+  p->setTextCursor(table->cellAt(1,0).lastCursorPosition());
+  QTest::keyClicks(p, "2");
+  key(Qt::Key_Z);
+  check(p->toPlainText()==initial && Markdown::tables(p->document()).first()->rows()==2,
+        "undo local cell typing");
+  editor->load("source", "");
+  QToolButton *mode = nullptr;
+  for (auto *b : window.findChildren<QToolButton *>())
+    if (b->toolTip()=="源码" && b->isCheckable()) mode=b;
+  check(mode, "mode");
+  mode->click();
+  app.processEvents();
+  auto *source=editor->findChild<QMarkdownTextEdit *>();
+  const auto original=source->toPlainText();
+  for (const auto &s : {"a","b","c","d"})
+    append(source,s);
+  auto menuHistory = [&](const QString &name) {
+    for (auto *action : window.findChildren<QAction *>())
+      if (action->text() == name && action->isEnabled()) {
+        action->trigger();
+        return;
+      }
+    check(false, "enabled source history action");
+  };
+  const auto hiddenBody = p->toPlainText();
+  check(window.findChild<QToolBar *>("standardToolbar")->isEnabled(),
+        "source clipboard and undo toolbar enabled");
+  menuHistory("撤销");
+  check(source->toPlainText() == original + "aabbcc" && p->toPlainText() == hiddenBody,
+        "menu undo targets source only");
+  menuHistory("重做");
+  check(source->toPlainText() == original + "aabbccdd", "source menu redo");
+  for (int i=0;i<4;++i)
+    QTest::keyClick(source,Qt::Key_Z,Qt::ControlModifier);
+  check(source->toPlainText()==original+"aa","source undo limit");
+  for (int i=0;i<3;++i)
+    QTest::keyClick(source,Qt::Key_Y,Qt::ControlModifier);
+  check(source->toPlainText()==original+"aabbcc","source redo limit");
+  for (auto *action : window.findChildren<QAction *>())
+    if (action->text()=="Markdown" && action->isCheckable()) {
+      action->trigger();
+      check(source->toPlainText()==original+"aabbcc","Markdown option retains source edits");
+      action->trigger();
+      break;
+    }
+  mode->click();app.processEvents();
+  check(p->toPlainText().contains("aabbcc"), "source edits rendered");
+  mode->click();app.processEvents();
+  QTest::keyClick(source,Qt::Key_Z,Qt::ControlModifier);
+  check(source->toPlainText()==original+"aabb","source undo after visiting body");
+  QTest::keyClick(source,Qt::Key_Z,Qt::ControlModifier|Qt::ShiftModifier);
+  check(source->toPlainText()==original+"aabbcc","source redo after visiting body");
+  mode->click();app.processEvents();
+  key(Qt::Key_Z);
+  check(p->toPlainText()=="source", "undo source session in body");
+  key(Qt::Key_Y);
+  check(p->toPlainText().contains("aabbcc"), "redo source session in body");
+  append(p,"z");
+  mode->click();app.processEvents();mode->click();app.processEvents();
+  key(Qt::Key_Z);
+  check(!p->toPlainText().endsWith("zz"),"view switch keeps undo");
+  editor->load("seed", "");
+  for (int i=0;i<300;++i) append(p,"x");
+  app.processEvents();
+  key(Qt::Key_Z);
+  check(p->toPlainText()=="seed"+QString(598,'x'),"history survives Qt stack cleanup");
+  key(Qt::Key_Y);
+  check(p->toPlainText()=="seed"+QString(600,'x'),"redo after cleanup");
+  mode->click();app.processEvents();
+  append(source,"old");
+  editor->load("other entry","");
+  QTest::keyClick(source,Qt::Key_Z,Qt::ControlModifier);
+  check(source->toPlainText()=="other entry","source undo isolated after entry switch");
+  source->selectAll();
+  for(auto *a:window.findChildren<QAction*>())
+    if(a->text()=="剪切"){a->trigger();break;}
+  check(source->toPlainText().isEmpty()&&QApplication::clipboard()->text()=="other entry",
+        "toolbar cut in source mode");
+  QTest::keyClick(source,Qt::Key_Z,Qt::ControlModifier);
+  mode->click();app.processEvents();
+  check(p->toPlainText()=="other entry","new source rendered after cut and undo");
+  Tree *tree = nullptr;
+  Branch *branch = nullptr;
+  for (auto *w : window.findChildren<QTreeWidget *>()) {
+    if (auto *t = dynamic_cast<Tree *>(w)) tree = t;
+    if (auto *b = dynamic_cast<Branch *>(w)) branch = b;
+  }
+  check(tree && branch, "entry widgets");
+  auto *first = new Entry(tree->invisibleRootItem(), "First");
+  auto *second = new Entry(tree->invisibleRootItem(), "Second");
+  auto *child = new Entry(nullptr, "Child");
+  branch->appendEntry(first, child);
+  tree->setCurrentItem(first);
+  append(p, "A");
+  append(p, "B");
+  key(Qt::Key_Z);
+  branch->selectItem(child);
+  check(!p->history.canUndo() && !p->history.canRedo(), "new child isolated");
+  append(p, "C");
+  tree->setCurrentItem(second);
+  append(p, "D");
+  tree->setCurrentItem(first);
+  tree->setFocus();
+  window.activateWindow();
+  app.processEvents();
+  check(p->toPlainText()=="AA" && p->history.canRedo(), "redo survives entry switch");
+  QTest::keyClick(tree, Qt::Key_Y, Qt::ControlModifier);
+  check(p->toPlainText()=="AABB", "redo while tree has focus");
+  QTest::keyClick(tree, Qt::Key_Z, Qt::ControlModifier);
+  check(p->toPlainText()=="AA", "undo while tree has focus");
+  branch->selectItem(child);
+  key(Qt::Key_Z);
+  check(p->toPlainText().isEmpty(), "child history restored");
+  check(p->history.canRedo(), "redo after clearing child");
+  tree->itemClicked(first, 0);
+  check(child->data(0, Body).toString().isEmpty(),"empty child saves zero characters");
+  check(!branch->current() && p->toPlainText()=="AA", "click parent detaches child");
+  branch->selectItem(child);
+  check(p->history.canRedo(), "child redo restored");
+  check(p->document()->isEmpty(), "empty child reopens empty");
+  key(Qt::Key_Y);
+  check(p->toPlainText()=="CC", "reselect same child after parent click");
+  mode->click();
+  const auto childBefore = source->toPlainText();
+  append(source,"q");
+  const auto childSource = source->toPlainText();
+  tree->setCurrentItem(second);
+  check(source->toPlainText().count("D")==2 && !source->toPlainText().contains("q"),
+        "second entry in source");
+  tree->setCurrentItem(first);
+  branch->selectItem(child);
+  QTest::keyClick(source,Qt::Key_Z,Qt::ControlModifier);
+  check(source->toPlainText()==childBefore, "source history follows child");
+  QTest::keyClick(source,Qt::Key_Y,Qt::ControlModifier);
+  check(source->toPlainText()==childSource, "source redo follows child");
+  mode->click();
+  tree->setCurrentItem(second);
+  key(Qt::Key_Z);
+  check(p->toPlainText().isEmpty(), "body history survives switch in source");
+  key(Qt::Key_Y);
+  QDialog other;
+  other.show();
+  other.activateWindow();
+  app.processEvents();
+  other.close();
+  window.activateWindow();
+  p->setFocus();
+  app.processEvents();
+  key(Qt::Key_Z);
+  check(p->toPlainText().isEmpty(), "undo after window deactivation");
+  mode->click();
+  append(source, "new");
+  mode->click();
+  check(!p->history.canRedo() && p->toPlainText().contains("newnew"),
+        "source edit invalidates abandoned body redo");
+  mode->click();
+  QTest::keyClick(source, Qt::Key_Z, Qt::ControlModifier);
+  mode->click();
+  append(p, "fork");
+  mode->click();
+  QTest::keyClick(source, Qt::Key_Y, Qt::ControlModifier);
+  check(source->toPlainText().contains("fork") && !source->toPlainText().contains("newnew"),
+        "body edit invalidates abandoned source redo");
+  mode->click();
+  auto *objects = new Entry(tree->invisibleRootItem(), "Objects");
+  objects->setData(0,Body,"|left|right|\n|---|---|\n|cell|$x$|\n");
+  tree->setCurrentItem(objects);
+  auto *grid = Markdown::tables(p->document()).first();
+  p->setTextCursor(grid->cellAt(1,1).firstCursorPosition());
+  QTest::keyClick(p,Qt::Key_Right);
+  auto *input = p->findChild<QPlainTextEdit *>("formulaSource");
+  check(input->isVisible(), "edit formula in cell");
+  input->setPlainText("x+1");
+  objects->setText(0,"Renamed");
+  tree->setCurrentItem(first);
+  tree->setCurrentItem(objects);
+  auto cellFormula = [&] {
+    auto tables = Markdown::tables(p->document());
+    check(tables.size()==1 && tables.first()->columns()==2 &&
+          tables.first()->rows()==2 && p->toPlainText().contains("cell"), "table survives switch");
+    auto cursor = tables.first()->cellAt(1,1).firstCursorPosition();
+    cursor.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+    return cursor.charFormat().stringProperty(FormulaMeta::Source);
+  };
+  check(cellFormula()=="x+1","entry switch commits formula");
+  key(Qt::Key_Z);
+  check(cellFormula()=="x","undo after rename and switch");
+  tree->setCurrentItem(second);
+  tree->setCurrentItem(objects);
+  key(Qt::Key_Y);
+  check(cellFormula()=="x+1","redo formula after switch");
+
+  // Simulate a renderer outage with an unwritable fallback asset directory.
+  tree->setCurrentItem(first);
+  branch->selectItem(child);
+  p->moveCursor(QTextCursor::End);
+  QTest::keyClicks(p, "$v");
+  check(input->isVisible(), "new draft before failed commit");
+  const QString draft = "v+1234567";
+  input->setPlainText(draft);
+  const QString cacheKey = "I\n" + draft;
+  Formula::formulaSvgCache().insert(cacheKey, {});
+  QFile blocked(root.filePath("not-a-directory"));
+  check(blocked.open(QIODevice::WriteOnly), "create blocked asset root");
+  blocked.close();
+  dataDirectory() = blocked.fileName();
+  check(!editor->flushContent() && input->isVisible(), "failed commit retains draft");
+  mode->click();
+  check(!mode->isChecked() && p->isVisible() && !source->isVisible(), "failed commit prevents source switch");
+  tree->setCurrentItem(second);
+  check(tree->currentItem()==first && branch->current()==child && input->isVisible() &&
+        input->toPlainText()==draft, "failed commit restores child selection");
+  check(!window.close() && input->toPlainText()==draft,"failed commit prevents close");
+  dataDirectory() = root.path();
+  Formula::formulaSvgCache().remove(cacheKey);
+  tree->setCurrentItem(second);
+  check(!input->isVisible() && child->data(0,Body).toString().contains(draft),
+        "can retry switching without retyping");
+  auto removeCurrent = [&](QTreeWidget *view) {
+    view->setFocus();
+    for (auto *action : view->actions()) {
+      if (action->text() != "删除词条")
+        continue;
+      QTimer::singleShot(0, [] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        check(box, "delete confirmation");
+        box->button(QMessageBox::Yes)->click();
+      });
+      action->trigger();
+      app.processEvents();
+      return;
+    }
+    check(false,"delete action");
+  };
+  tree->setCurrentItem(first);
+  branch->selectItem(child);
+  removeCurrent(branch);
+  check(branch->entries(first).isEmpty() && !p->toPlainText().contains(draft),
+        "deleted child detaches its history");
+  auto *replacement = new Entry(nullptr, "Child");
+  branch->appendEntry(first, replacement);
+  branch->selectItem(replacement);
+  check(p->document()->isEmpty() && !p->history.canUndo() && !p->history.canRedo(),
+        "same name after deletion has fresh history");
+  append(p, "replacement");
+  tree->setCurrentItem(first);
+  removeCurrent(tree);
+  tree->setCurrentItem(objects);
+  key(Qt::Key_Z);
+  check(cellFormula()=="x","deleting owner cannot corrupt surviving undo");
+  key(Qt::Key_Y);
+  check(cellFormula()=="x+1","surviving redo remains isolated");
+  std::cerr << "ok\n";
+}

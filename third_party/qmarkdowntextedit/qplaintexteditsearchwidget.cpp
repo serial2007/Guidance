@@ -103,7 +103,6 @@ QPlainTextEditSearchWidget::QPlainTextEditSearchWidget(QPlainTextEdit *parent)
       selectionColor(0, 180, 0, 100) {
     ui->setupUi(this);
     _textEdit = parent;
-    _darkMode = false;
     hide();
     // Use the muted text color of the palette, so the count is readable with
     // every color scheme
@@ -582,17 +581,9 @@ bool QPlainTextEditSearchWidget::doSearch(bool searchDown,
         }
 
         // add a background color according if we found the text or not
-        const QString bgColorCode = _darkMode
-                                        ? (found ? QStringLiteral("#135a13")
-                                                 : QStringLiteral("#8d2b36"))
-                                    : found ? QStringLiteral("#D5FAE2")
-                                            : QStringLiteral("#FAE9EB");
-        const QString fgColorCode =
-            _darkMode ? QStringLiteral("#cccccc") : QStringLiteral("#404040");
-
         ui->searchLineEdit->setStyleSheet(
-            QStringLiteral("* { background: ") + bgColorCode +
-            QStringLiteral("; color: ") + fgColorCode + QStringLiteral("; }"));
+            QStringLiteral("* { background: %1; color: #404040; }")
+                .arg(found ? QStringLiteral("#D5FAE2") : QStringLiteral("#FAE9EB")));
 
         // restore the search extra selections after the find command
         this->setSearchExtraSelections();
@@ -658,10 +649,6 @@ void QPlainTextEditSearchWidget::doSearchCount() {
     }
 
     updateSearchCountLabelText();
-}
-
-void QPlainTextEditSearchWidget::setDarkMode(bool enabled) {
-    _darkMode = enabled;
 }
 
 void QPlainTextEditSearchWidget::setSearchText(const QString &searchText) {

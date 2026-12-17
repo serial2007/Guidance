@@ -1,65 +1,218 @@
 #pragma once
 #include <QtWidgets>
 
-// QTextDocument does not expose its undo limit publicly. Trim the oldest
-// edit blocks from its internal undo stack so Ctrl+Z keeps only the configured
-// number of steps without splitting a multi-command block.
-#define private public
-#include <QtGui/private/qtextdocument_p.h>
-#undef private
+// contentsChange reports the affected range after the edit. Keep its previous
+// contents in a mirror, so normal typing copies only the affected paragraph.
+class UndoHistory : public QObject {
+  struct State {
+    int block; // -1 for structural edits (frames, lists, paragraph breaks)
+    QTextDocumentFragment content;
+    QTextBlockFormat format;
+    QTextCharFormat initial;
+    int anchor, position;
 
-inline void trimUndoHistory(QTextDocument *doc, int undoLimit,
-                             int redoLimit = -1) {
-  if (!doc || undoLimit <= 0)
-    return;
-  auto *priv = QTextDocumentPrivate::get(doc);
-  auto stepEnd = [priv](int start) {
-    if (start < 0 || start >= priv->undoStack.size())
-      return start;
-    if (!priv->undoStack.at(start).block_part)
-      return start + 1;
-    int i = start;
-    while (i < priv->undoStack.size() && !priv->undoStack.at(i).block_end)
-      ++i;
-    return qMin(i + 1, int(priv->undoStack.size()));
-  };
-  while (priv->undoState > 0 && !priv->undoStack.isEmpty()) {
-    int steps = 0;
-    for (int i = 0; i < priv->undoState;) {
-      const int next = stepEnd(i);
-      if (next <= i)
-        return;
-      i = next;
-      if (++steps > undoLimit)
-        break;
-    }
-    if (steps <= undoLimit)
-      break;
-    const int removeEnd = qMin(stepEnd(0), priv->undoState);
-    if (removeEnd <= 0)
-      break;
-    priv->undoStack.remove(0, removeEnd);
-    priv->undoState -= removeEnd;
-  }
-  if (redoLimit > 0 && priv->undoState < priv->undoStack.size()) {
-    int seen = 0;
-    int end = priv->undoState;
-    for (int i = priv->undoState; i < priv->undoStack.size();) {
-      const int next = stepEnd(i);
-      if (next <= i)
-        break;
-      if (seen == redoLimit) {
-        end = i;
-        break;
+    static QTextCursor range(QTextDocument *doc, int block) {
+      QTextCursor c(doc);
+      if (block < 0)
+        c.select(QTextCursor::Document);
+      else {
+        c = QTextCursor(doc->findBlockByNumber(block));
+        c.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
       }
-      i = next;
-      end = i;
-      ++seen;
+      return c;
     }
-    if (end < priv->undoStack.size()) {
-      priv->undoStack.resize(end);
-      priv->emitUndoAvailable(priv->isUndoAvailable());
-      priv->emitRedoAvailable(priv->isRedoAvailable());
+    static State capture(QTextDocument *doc, int block, int anchor, int pos) {
+      const auto c = range(doc, block);
+      const QTextCursor first(doc->findBlock(c.selectionStart()));
+      return {block, QTextDocumentFragment(c), first.blockFormat(),
+              first.blockCharFormat(), anchor, pos};
+    }
+    void restore(QTextDocument *doc) const {
+      auto c = range(doc, block);
+      c.beginEditBlock();
+      c.removeSelectedText();
+      if (!content.isEmpty())
+        c.insertFragment(content);
+      QTextCursor first(block < 0 ? doc->begin() : doc->findBlockByNumber(block));
+      // Lists acquire a fresh object index when their fragment is inserted.
+      auto bf = format;
+      bf.setObjectIndex(first.blockFormat().objectIndex());
+      first.setBlockFormat(bf);
+      if (!first.currentTable())
+        first.setBlockCharFormat(initial);
+      c.endEditBlock();
+    }
+  };
+
+  QPointer<QTextDocument> doc;
+  std::unique_ptr<QTextDocument> mirror;
+  QList<State> past, future;
+  int undoLimit = 50, redoLimit = 50;
+  bool newCommand = true, restoring = false;
+  bool resizing = false, resizeRecorded = false;
+
+  void sync() {
+    mirror.reset(doc->clone());
+    mirror->setUndoRedoEnabled(false);
+  }
+  void record(int pos, int removed, int added) {
+    if (restoring || !mirror)
+      return;
+    if (!doc->isUndoRedoEnabled() || (!automatic && !doc->isUndoAvailable())) {
+      past.clear();
+      future.clear();
+      sync();
+      notify();
+      return;
+    }
+    const auto before = mirror->findBlock(pos);
+    const auto after = doc->findBlock(pos);
+    const bool local = !resizing && before.isValid() && after.isValid() &&
+        before.blockNumber() == after.blockNumber() &&
+        before.position() == after.position() &&
+        pos + removed < before.position() + before.length() &&
+        pos + added < after.position() + after.length() &&
+        !before.textList() && !after.textList() &&
+        mirror->blockCount() == doc->blockCount();
+    const int block = local ? after.blockNumber() : -1;
+    if (!automatic) {
+      // Qt coalesces consecutive keystrokes without another undoCommandAdded.
+      if (resizing ? !resizeRecorded :
+          (newCommand || past.isEmpty() || past.last().block != block)) {
+        past.append(State::capture(mirror.get(), block, pos + removed, pos));
+        resizeRecorded = resizing;
+        if (past.size() > undoLimit)
+          past.removeFirst();
+      }
+      future.clear();
+    }
+    newCommand = automatic;
+    if (local)
+      State::capture(doc, block, 0, 0).restore(mirror.get());
+    else
+      sync();
+    notify();
+    // Native commands supply grouping signals only; release them in batches.
+    if (doc->availableUndoSteps() > 256 && !cleanup.isActive())
+      cleanup.start(0);
+  }
+  QTimer cleanup;
+  void notify() {
+    if (changed)
+      changed();
+  }
+
+public:
+  // Only the commands travel with an entry. The live document, timer and
+  // mirror belong to the editor and are never shared between entries.
+  struct Stack {
+    QList<State> past, future;
+    int anchor = 0, position = 0;
+    bool empty() const { return past.isEmpty() && future.isEmpty(); }
+  };
+  Stack snapshot() const { return {past, future}; }
+  Stack take(const QTextCursor &cursor, bool checkpoint = false) {
+    if (checkpoint) {
+      future.clear();
+      if (undoLimit > 0) {
+        past.append(State::capture(doc, -1, cursor.anchor(), cursor.position()));
+        if (past.size() > undoLimit)
+          past.removeFirst();
+      }
+    }
+    return {std::exchange(past, {}), std::exchange(future, {}),
+            cursor.anchor(), cursor.position()};
+  }
+  template<class Edit> void resume(Edit *edit, Stack stack, bool selection = true) {
+    past = std::move(stack.past);
+    future = std::move(stack.future);
+    newCommand = true;
+    setLimits(undoLimit, redoLimit);
+    if (selection && (canUndo() || canRedo())) {
+      QTextCursor c(doc);
+      const int last = doc->characterCount() - 1;
+      c.setPosition(qBound(0, stack.anchor, last));
+      c.setPosition(qBound(0, stack.position, last), QTextCursor::KeepAnchor);
+      edit->setTextCursor(c);
     }
   }
-}
+  bool automatic = false;
+  std::function<void()> changed;
+  UndoHistory() {
+    cleanup.setSingleShot(true);
+    connect(&cleanup, &QTimer::timeout, this, [this] {
+      if (doc && !restoring)
+        doc->clearUndoRedoStacks();
+    });
+  }
+  void setResizing(bool active) {
+    resizing = active;
+    resizeRecorded = false;
+    newCommand = true;
+  }
+  void bind(QTextDocument *document) {
+    if (doc)
+      disconnect(doc, nullptr, this, nullptr);
+    cleanup.stop();
+    doc = document;
+    past.clear();
+    future.clear();
+    setResizing(false);
+    doc->clearUndoRedoStacks();
+    sync();
+    connect(doc, &QTextDocument::undoCommandAdded, this,
+            [this] { newCommand = true; });
+    connect(doc, &QTextDocument::contentsChange, this, &UndoHistory::record);
+    notify();
+  }
+  void setLimits(int undo, int redo) {
+    undoLimit = qMax(0, undo);
+    redoLimit = qMax(0, redo);
+    while (past.size() > undoLimit)
+      past.removeFirst();
+    while (future.size() > redoLimit)
+      future.removeFirst();
+    notify();
+  }
+  bool canUndo() const { return !past.isEmpty(); }
+  bool canRedo() const { return !future.isEmpty(); }
+  void setUndoSelection(int anchor, int pos) {
+    if (!past.isEmpty()) {
+      past.last().anchor = anchor;
+      past.last().position = pos;
+    }
+  }
+  template<class Edit> bool step(Edit *edit, bool redo) {
+    auto &from = redo ? future : past;
+    auto &to = redo ? past : future;
+    if (restoring || resizing || from.isEmpty() || doc != edit->document())
+      return false;
+    if (from.last().block >= doc->blockCount())
+      return false;
+    QScopedValueRollback<bool> guard(restoring, true);
+    const auto state = from.takeLast();
+    const auto cursor = edit->textCursor();
+    to.append(State::capture(doc, state.block, cursor.anchor(), cursor.position()));
+    if (to.size() > (redo ? undoLimit : redoLimit))
+      to.removeFirst();
+    state.restore(doc);
+    if (state.block < 0)
+      sync();
+    else
+      state.restore(mirror.get());
+    newCommand = true;
+    QTextCursor c(doc);
+    const int last = doc->characterCount() - 1;
+    c.setPosition(qBound(0, state.anchor, last));
+    c.setPosition(qBound(0, state.position, last), QTextCursor::KeepAnchor);
+    edit->setTextCursor(c);
+    edit->ensureCursorVisible();
+    notify();
+    return true;
+  }
+};
+
+struct EntryHistory {
+  UndoHistory::Stack body, source;
+  QString sourceText;
+};

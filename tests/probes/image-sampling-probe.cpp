@@ -1,0 +1,68 @@
+#define main appMain
+#include "main.cpp"
+#undef main
+
+static void check(bool ok, const char *what) {
+  if (!ok) {
+    fprintf(stderr, "FAIL %s\n", what);
+    std::exit(1);
+  }
+}
+
+int main(int argc, char **argv) {
+  const QByteArray requested = argc > 1 ? QByteArray(argv[1]) : QByteArray("1");
+  qputenv("QT_SCALE_FACTOR", requested);
+  QApplication app(argc, argv);
+  QTemporaryDir root;
+  dataDirectory() = root.path();
+  WritingPage page;
+  page.resize(560, 360);
+  page.show();
+  const auto dpr = page.viewport()->devicePixelRatioF();
+  check(qAbs(dpr - requested.toDouble()) < 0.01, "requested scale actually active");
+  auto sample = [&](int pixels, int width, bool dark) {
+    QImage input(pixels, pixels, QImage::Format_RGB32);
+    for (int y = 0; y < pixels; ++y)
+      for (int x = 0; x < pixels; ++x)
+        input.setPixel(x, y, qRgb(((x+y)&1) ? (dark ? 128 : 255) : 0, 0, 255));
+    auto *doc = new QTextDocument;
+    doc->setBaseUrl(QUrl::fromLocalFile(root.path() + "/"));
+    const QUrl url = doc->baseUrl().resolved(QUrl("pattern.png"));
+    doc->addResource(QTextDocument::ImageResource, url, input);
+    QTextImageFormat format;
+    format.setName(url.toString());
+    format.setWidth(width);
+    format.setHeight(width);
+    QTextCursor(doc).insertImage(format);
+    page.adoptDocument(doc);
+    page.reflowLayout();
+    app.processEvents();
+    const auto shot = page.viewport()->grab().toImage();
+    int solid = 0, mixed = 0;
+    for (int y = 0; y < shot.height(); ++y)
+      for (int x = 0; x < shot.width(); ++x) {
+        const auto p = shot.pixel(x,y);
+        if (qGreen(p) != 0 || qBlue(p) != 255)
+          continue;
+        const int red = qRed(p);
+        const int peak = dark ? 128 : 255;
+        if (red > peak/8 && red < 7*peak/8)
+          ++mixed;
+        else
+          ++solid;
+      }
+    fprintf(stderr, "DPR %g from %d to %g: solid %d mixed %d\n", dpr, pixels, width*dpr, solid, mixed);
+    check(qAbs(solid+mixed-width*width*dpr*dpr) < 4*width*dpr, "physical dimensions");
+    check(doc->resource(QTextDocument::ImageResource, url).value<QImage>() == input,
+          "display scaling preserves the original");
+    if (pixels == qRound(width*dpr))
+      check(mixed == 0, "native physical pixels remain sharp");
+    else if (pixels > width*dpr)
+      check(mixed > 10*solid, "fine patterns survive shrinking without moire");
+    else
+      check(mixed > solid, "smooth interpolation on enlargement");
+  };
+  sample(qRound(80*dpr), 80, false);
+  sample(512, 80, false);
+  sample(16, 96, true);
+}

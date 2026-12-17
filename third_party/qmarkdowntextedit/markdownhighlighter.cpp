@@ -28,10 +28,10 @@
 
 #include "markdownhighlighter.h"
 #include "../../monometrics.h"
+#include "../../codesyntax.h"
 
-#include <QApplication>
+#include <QCoreApplication>
 #include <QDebug>
-#include <QPalette>
 #include <QRegularExpression>
 #include <QRegularExpressionMatch>
 #include <QRegularExpressionMatchIterator>
@@ -52,10 +52,6 @@
 
 QHash<QString, MarkdownHighlighter::HighlighterState>
     MarkdownHighlighter::_langStringToEnum;
-QHash<MarkdownHighlighter::HighlighterState, QTextCharFormat>
-    MarkdownHighlighter::_formats;
-QVector<MarkdownHighlighter::HighlightingRule>
-    MarkdownHighlighter::_highlightingRules;
 
 /**
  * Markdown syntax highlighting
@@ -135,6 +131,7 @@ void MarkdownHighlighter::addDirtyBlock(const QTextBlock &block) {
  * /usr/share/kde4/apps/katepart/syntax/markdown.xml
  */
 void MarkdownHighlighter::initHighlightingRules() {
+    _highlightingRules.clear();
     // highlight block quotes
     {
         HighlightingRule rule(HighlighterState::BlockQuote);
@@ -219,7 +216,7 @@ void MarkdownHighlighter::initTextFormats(double defaultFontSize) {
 
     // set character format for horizontal rulers
     format = QTextCharFormat();
-    format.setForeground(Qt::darkGray);
+    format.setForeground(QColor("#505967"));
     format.setBackground(Qt::lightGray);
     _formats[HorizontalRule] = std::move(format);
 
@@ -248,8 +245,7 @@ void MarkdownHighlighter::initTextFormats(double defaultFontSize) {
 
     // set character format for images
     format = QTextCharFormat();
-    format.setForeground(QColor(0, 191, 0));
-    format.setBackground(QColor(228, 255, 228));
+    format.setForeground(QColor("#c21870"));
     _formats[Image] = std::move(format);
 
     // set character format for code blocks
@@ -278,12 +274,12 @@ void MarkdownHighlighter::initTextFormats(double defaultFontSize) {
 
     // set character format for comments
     format = QTextCharFormat();
-    format.setForeground(QBrush(Qt::gray));
+    format.setForeground(QColor("#505967"));
     _formats[Comment] = std::move(format);
 
     // set character format for masked syntax
     format = QTextCharFormat();
-    format.setForeground(QColor(204, 204, 204));
+    format.setForeground(QColor("#505967"));
     _formats[MaskedSyntax] = std::move(format);
 
     // set character format for tables
@@ -298,25 +294,23 @@ void MarkdownHighlighter::initTextFormats(double defaultFontSize) {
     format.setForeground(Qt::darkRed);
     _formats[BlockQuote] = std::move(format);
 
-    format = QTextCharFormat();
-    _formats[HeadlineEnd] = std::move(format);
-    _formats[NoState] = std::move(format);
+    _formats[HeadlineEnd] = QTextCharFormat();
+    _formats[NoState] = QTextCharFormat();
 
     // set character format for trailing spaces
+    format = QTextCharFormat();
     format.setBackground(QColor(252, 175, 62));
     _formats[TrailingSpace] = std::move(format);
 
     /****************************************
      * Formats for syntax highlighting (GitHub style)
      ***************************************/
-    const bool lightTheme =
-        QApplication::palette().color(QPalette::Base).lightness() > 128;
-    const QColor codeKeyword = lightTheme ? QColor("#cf222e") : QColor("#ff7b72");
-    const QColor codeString = lightTheme ? QColor("#0a3069") : QColor("#a5d6ff");
-    const QColor codeComment = lightTheme ? QColor("#6e7781") : QColor("#8b949e");
-    const QColor codeType = lightTheme ? QColor("#8250df") : QColor("#d2a8ff");
-    const QColor codeOther = lightTheme ? QColor("#953800") : QColor("#ffa657");
-    const QColor codeNumber = lightTheme ? QColor("#0550ae") : QColor("#79c0ff");
+    const QColor codeKeyword("#cf222e");
+    const QColor codeString("#0a3069");
+    const QColor codeComment("#6e7781");
+    const QColor codeType("#8250df");
+    const QColor codeOther("#953800");
+    const QColor codeNumber("#0550ae");
     const QColor codeBuiltIn = codeNumber;
 
     format = QTextCharFormat();
@@ -516,7 +510,19 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
     currentBlock().setUserState(HighlighterState::NoState);
 
     if (_markdownHighlightingEnabled) {
-        if (text.length() <= 4000) {
+        QList<QTextLayout::FormatRange> syntax;
+        const int state = CodeSyntax::highlight(currentBlock(), text, _formats[CodeBlock], syntax);
+        if (state >= 0) {
+            _ranges[currentBlock().blockNumber()].clear();
+            setCurrentBlockState(state);
+            if (syntax.isEmpty())
+                setFormat(0, text.size(), currentMaskedFormat());
+            for (auto &range : syntax) {
+                if (_sourceContrast && range.format.foreground() == _formats[CodeComment].foreground())
+                    range.format.setForeground(_formats[Comment].foreground());
+                setFormat(range.start, range.length, range.format);
+            }
+        } else if (text.length() <= 4000) {
             highlightMarkdown(text);
         } else {
             // Detailed Markdown highlighting on an oversized line is too
@@ -946,15 +952,10 @@ void MarkdownHighlighter::highlightIndentedCodeBlock(const QString &text) {
 }
 
 void MarkdownHighlighter::highlightCodeFence(const QString &text) {
-    // already in tilde block
-    if ((previousBlockState() == CodeBlockTilde ||
-         previousBlockState() == CodeBlockTildeComment ||
-         previousBlockState() >= CodeCpp + tildeOffset)) {
-        highlightCodeBlock(text, QStringLiteral("~~~"));
-        // start of a tilde block
-    } else if ((previousBlockState() != CodeBlock &&
-                previousBlockState() < CodeCpp) &&
-               text.startsWith(QLatin1String("~~~"))) {
+    const int state = previousBlockState();
+    const bool tilde = state == CodeBlockTilde || state == CodeBlockTildeComment ||
+                       state >= CodeCpp + tildeOffset;
+    if (tilde || (!isCodeBlock(state) && text.startsWith(QLatin1String("~~~")))) {
         highlightCodeBlock(text, QStringLiteral("~~~"));
     } else {
         // back tick block
@@ -1293,7 +1294,7 @@ void MarkdownHighlighter::highlightSyntax(const QString &text) {
 
     const QTextCharFormat &formatType = _formats[CodeType];
     const QTextCharFormat &formatKeyword = _formats[CodeKeyWord];
-    const QTextCharFormat &formatComment = _formats[CodeComment];
+    const auto formatComment = codeCommentFormat();
     const QTextCharFormat &formatNumLit = _formats[CodeNumLiteral];
     const QTextCharFormat &formatBuiltIn = _formats[CodeBuiltIn];
     const QTextCharFormat &formatOther = _formats[CodeOther];
@@ -1745,7 +1746,7 @@ void MarkdownHighlighter::taggerScriptHighlighter(const QString &text) {
         if (MH_SUBSTR(i, 5) == QLatin1String("$noop")) {
             const int next = text.indexOf(QChar(')'), i);
             if (next == -1) break;
-            setFormat(i, next - i + 1, _formats[CodeComment]);
+            setFormat(i, next - i + 1, codeCommentFormat());
             i = next;
         }
 
@@ -1878,7 +1879,7 @@ void MarkdownHighlighter::iniHighlighter(const QString &text) {
 
         // comment ';'
         else if (text.at(i) == QChar(';')) {
-            setFormat(i, textLen - i, _formats[CodeComment]);
+            setFormat(i, textLen - i, codeCommentFormat());
             i = textLen;
             break;
         }
@@ -2064,7 +2065,7 @@ void MarkdownHighlighter::forthHighlighter(const QString &text) {
         if (i + 1 < textLen && text[i] == QLatin1Char('\\') &&
             text[i + 1] == QLatin1Char(' ')) {
             // The full line is commented
-            setFormat(i, textLen - i, _formats[CodeComment]);
+            setFormat(i, textLen - i, codeCommentFormat());
             break;
         }
         // 2. It highlights the "( " comments
@@ -2074,7 +2075,7 @@ void MarkdownHighlighter::forthHighlighter(const QString &text) {
             const int lastBracket = text.indexOf(QLatin1Char(')'), i + 2);
             // Can't Handle wrong Format
             if (lastBracket < 0) return;
-            setFormat(i, lastBracket - i + 1, _formats[CodeComment]);
+            setFormat(i, lastBracket - i + 1, codeCommentFormat());
             i = lastBracket;
         }
     }
@@ -2126,7 +2127,7 @@ void MarkdownHighlighter::sqlHighlighter(const QString &text) {
         }
         // Check for comments: single-line, or multi-line start or end
         if (text[i] == QLatin1Char('-') && text[i + 1] == QLatin1Char('-')) {
-            setFormat(i, textLen - i, _formats[CodeComment]);
+            setFormat(i, textLen - i, codeCommentFormat());
         } else if (text[i] == QLatin1Char('/') &&
                    text[i + 1] == QLatin1Char('*')) {
             // we're in a multi-line comment now
@@ -2139,7 +2140,7 @@ void MarkdownHighlighter::sqlHighlighter(const QString &text) {
                     highlightEnd = endingComment + 2;
                 }
 
-                setFormat(i, highlightEnd - i, _formats[CodeComment]);
+                setFormat(i, highlightEnd - i, codeCommentFormat());
             }
         } else if (text[i] == QLatin1Char('*') &&
                    text[i + 1] == QLatin1Char('/')) {
@@ -2153,7 +2154,7 @@ void MarkdownHighlighter::sqlHighlighter(const QString &text) {
                     highlightStart = startingComment;
                 }
 
-                setFormat(highlightStart - i, i + 1, _formats[CodeComment]);
+                setFormat(highlightStart - i, i + 1, codeCommentFormat());
             }
         }
     }
@@ -2240,7 +2241,7 @@ void MarkdownHighlighter::tomlHighlighter(const QString &text) {
 
         // do comment highlighting
         if (text[i] == QLatin1Char('#') && !inString) {
-            setFormat(i, textLen - i, _formats[CodeComment]);
+            setFormat(i, textLen - i, codeCommentFormat());
             return;
         }
 
@@ -2606,7 +2607,7 @@ void MarkdownHighlighter::highlightHtmlTags(const QString &text) {
                 }
                 if (j > i + 1 && text.at(j - 1) == QLatin1Char('>')) {
                     QTextCharFormat fmt = QSyntaxHighlighter::format(i);
-                    fmt.setForeground(QColor(QStringLiteral("#aaaaaa")));
+                    fmt.setForeground(_formats[MaskedSyntax].foreground());
                     setFormat(i, j - i, fmt);
                     i = j;
                     continue;
@@ -2956,10 +2957,18 @@ int MarkdownHighlighter::highlightLinkOrImage(const QString &text,
 
     // If there is an '!' preceding the starting character, it's an image
     if (startIndex != 0 && text.at(startIndex - 1) == QLatin1Char('!')) {
-        // Find the index of the closing ')' character after the image link
-        int closingIndex = text.indexOf(QLatin1Char(')'), endIndex);
-        if (closingIndex == -1) return startIndex;
-        ++closingIndex;
+        // Keep the whole reference visible even when the alt label is empty.
+        // Store the parsed destination on the run used for hit testing.
+        static const QRegularExpression image(
+            R"rx(\[(?:\\.|[^\]\\])*\]\(\s*(?:<([^>\n]+)>|((?:\\.|[^\s()\\]|\([^()\n]*\))+))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\))rx");
+        const auto match = image.match(text, startIndex, QRegularExpression::NormalMatch,
+                                       QRegularExpression::AnchorAtOffsetMatchOption);
+        if (!match.hasMatch()) return startIndex;
+        int escapes = 0;
+        for (int p = startIndex - 2; p >= 0 && text.at(p) == '\\'; --p)
+            ++escapes;
+        if (escapes % 2) return startIndex;
+        const int closingIndex = match.capturedEnd();
 
         // Check for optional image dimension attributes like { width=300
         // height=200 }
@@ -2979,10 +2988,14 @@ int MarkdownHighlighter::highlightLinkOrImage(const QString &text,
             }
         }
 
-        // Apply formatting to highlight the image.
-        formatAndMaskRemaining(startIndex + 1, endIndex - startIndex - 1,
-                               startIndex - 1, endOfImage, _formats[Image]);
-        return endOfImage;
+        auto format = _formats[Image];
+        auto path = match.captured(match.hasCaptured(1) ? 1 : 2);
+        path.replace("\\(", "(").replace("\\)", ")").replace("\\ ", " ");
+        format.setProperty(ImageSource, path);
+        setFormat(startIndex - 1, endOfImage - startIndex + 1, format);
+        _ranges[currentBlock().blockNumber()].append(
+            InlineRange(startIndex - 1, endOfImage, RangeType::Link));
+        return endOfImage - 1;
     }
     // If the character after the closing ']' is '(', it's a regular link
     else if (text.at(endIndex + 1) == QLatin1Char('(')) {

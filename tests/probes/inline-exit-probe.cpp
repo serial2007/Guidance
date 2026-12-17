@@ -1,0 +1,133 @@
+#define main appMain
+#include "main.cpp"
+#undef main
+#include <QtTest/QTest>
+#include <iostream>
+
+static void check(bool ok, const char *reason) {
+  if (!ok) {
+    std::cerr << "FAIL " << reason << '\n';
+    std::exit(1);
+  }
+}
+
+int main(int argc, char **argv) {
+  QApplication app(argc, argv);
+  QTemporaryDir tmp;
+  dataDirectory() = tmp.path();
+  preferences().setValue("fontSize", 14);
+  Diary diary(tmp.path());
+  check(diary.start(), "startup");
+  diary.resize(1250, 760);
+  diary.show();
+  app.processEvents();
+  Editor *ed = nullptr;
+  for (auto *w : diary.findChildren<QWidget *>())
+    if ((ed = dynamic_cast<Editor *>(w)))
+      break;
+  auto *page = dynamic_cast<WritingPage *>(diary.findChild<QTextEdit *>());
+  auto *toolbar = diary.findChild<QToolBar *>("inlineToolbar");
+  check(page && toolbar && ed, "controls");
+  auto trigger = [&](const QString &name) {
+    const auto actions = name == "转为正文" ? toolbar->actions() : diary.findChildren<QAction *>();
+    for (auto *action : actions)
+      if (action->text() == name && action->isEnabled()) {
+        action->trigger();
+        app.processEvents();
+        return;
+      }
+    std::cerr << "missing " << name.toStdString() << '\n';
+    std::exit(2);
+  };
+  auto load = [&](const QString &source) {
+    ed->load(source, "");
+    app.processEvents();
+  };
+  auto typeBody = [&] {
+    QInputMethodEvent ime;
+    ime.setCommitString("正文");
+    QApplication::sendEvent(page, &ime);
+    QTest::keyClicks(page, "body");
+    app.processEvents();
+    const auto body = page->document()->find("正文body");
+    check(!body.isNull() && !body.charFormat().fontFixedPitch() &&
+              !body.charFormat().hasProperty(MonoMeta::Cjk) &&
+              !body.charFormat().hasProperty(MonoMeta::Family), "plain input after exit");
+  };
+  for (int mode = 0; mode < 5; ++mode) {
+    load("`abc`");
+    if (mode == 0)
+      page->selectAll();
+    else
+      page->moveCursor(mode == 1 ? QTextCursor::NextCharacter : QTextCursor::End);
+    if (mode < 2)
+      trigger("退出行内代码");
+    else if (mode == 2)
+      trigger("行内代码");
+    else
+      QTest::keyClick(page, Qt::Key_Return, mode == 3 ? Qt::NoModifier : Qt::ShiftModifier);
+    typeBody();
+    check(page->document()->find("abc").charFormat().fontFixedPitch() &&
+              Markdown::write(page->document(), true).contains("`abc`"), "exit preserves code");
+    if (mode == 3)
+      check(page->document()->blockCount() == 2, "single paragraph break");
+  }
+  load("`abc中文def`");
+  page->moveCursor(QTextCursor::NextCharacter);
+  trigger("转为正文");
+  check(Formatting::inlineCodeRanges(page->document()->begin()).isEmpty() &&
+            page->toPlainText() == "abc中文def", "convert whole code including CJK runs");
+  page->undoWithCursor();
+  check(page->document()->find("中文").charFormat().fontFixedPitch(), "undo conversion");
+  load("`abcd`");
+  auto c = page->textCursor();
+  c.setPosition(2);
+  page->setTextCursor(c);
+  QTest::keyClick(page, Qt::Key_Return);
+  typeBody();
+  check(page->document()->find("ab").charFormat().fontFixedPitch() &&
+            page->document()->find("cd").charFormat().fontFixedPitch(),
+        "break inside code preserves both halves");
+  load("`abc`");
+  page->selectAll();
+  QTest::keyClick(page, Qt::Key_Backspace);
+  typeBody();
+  load("`abc中文` end\n\n```cpp\nabc\n```\n");
+  auto shaded = [&](bool inlineOn, bool blockOn) {
+    auto *doc = page->document();
+    const auto first = doc->begin();
+    const auto block = doc->lastBlock();
+    page->moveCursor(QTextCursor::End);
+    page->clearFocus();
+    app.processEvents();
+    auto shot = page->viewport()->grab().toImage();
+    for (auto b : {first, block}) {
+      const auto box = page->cursorRect(QTextCursor(b));
+      int pixels = 0;
+      for (int y = box.top(); y <= box.bottom(); ++y)
+        for (int x = box.left(); x < box.left() + 25; ++x)
+          pixels += shot.pixelColor(x, y) == QColor("#edf1f6");
+      check((pixels > 40) == (b == first ? inlineOn : blockOn), "independent shading pixels");
+    }
+    const auto dir = qEnvironmentVariable("GUIDANCE_GRID_SHOTS");
+    if (!dir.isEmpty())
+      shot.save(QDir(dir).filePath(QString("shading-%1-%2.png").arg(inlineOn).arg(blockOn)));
+  };
+  shaded(true,false);
+  const auto plain = Markdown::write(page->document());
+  const auto rich = RichDocument::write(page->document());
+  trigger("代码底纹");
+  shaded(false,false);
+  trigger("代码块底纹");
+  shaded(false,true);
+  check(!preferences().value("codeShading", true).toBool() &&
+            preferences().value("codeBlockShading", false).toBool() &&
+            Markdown::write(page->document()) == plain && RichDocument::write(page->document()) == rich &&
+            !page->history.canUndo(), "global preference is not content or history");
+  load("`next`\n\n```\nnext\n```");
+  shaded(false,true);
+  trigger("代码底纹");
+  shaded(true,true);
+  trigger("代码块底纹");
+  shaded(true,false);
+}

@@ -9,6 +9,42 @@ static void wait(int ms){for(int i=0;i<ms/25;i++){QThread::msleep(25);QApplicati
 int main(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  preferences().setValue("autoSave",true);preferences().setValue("undoLimit",50);
+ for (const auto &name : QStringList{"笔记.txt","debug.LOG","README","config.ini","main.cpp"}) {
+   const auto path = data.filePath(name);
+   const bool utf16 = name.endsWith(".txt");
+   const auto encoding = utf16 ? QStringConverter::Utf16LE : QStringConverter::Utf8;
+   QStringEncoder out(encoding, utf16 ? QStringConverter::Flag::WriteBom : QStringConverter::Flag::Stateless);
+   const QByteArray bytes = out.encode(QStringLiteral("# 标题\r\n\r\n**重要**"));
+   req(MdStore::writeBytes(path,bytes),"write text");
+   auto open = documentArgument({"Guidance",path});
+   req(open==path,"command line accepts text by content");
+   Diary text(data.path(),open);
+   req(text.start(),"open plain text");
+   auto *page = dynamic_cast<WritingPage *>(text.findChild<QTextEdit *>());
+   req(page && page->pureMarkdown && page->document()->begin().blockFormat().headingLevel()==1 &&
+       page->document()->find("重要").charFormat().fontWeight()>=QFont::Bold,"render text as Markdown");
+   page->moveCursor(QTextCursor::End);
+   page->insertPlainText("X");
+   for(auto *a:text.findChildren<QAction *>())
+     if(a->text()=="保存"){a->trigger();break;}
+   QFile saved(path);
+   req(saved.open(QIODevice::ReadOnly),"same file");
+   const auto updated=saved.readAll();
+   QStringDecoder decode(encoding);
+   const QString value=decode.decode(updated);
+   req(value.contains("X") && value.contains("**") && value.contains("\r\n") &&
+       updated.startsWith(bytes.left(2)) && !QFile::exists(path+".md"),"retain suffix, encoding and CRLF");
+   req(text.close(),"close text");
+ }
+ const auto binary=data.filePath("binary.txt");
+ req(MdStore::writeBytes(binary,QByteArray("a\0b",3)),"write binary");
+ Diary binaryWindow(data.path(),binary);
+ QTimer::singleShot(0, [] {
+   auto *box=qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+   req(box && box->windowTitle()=="读取失败","reject binary");
+   box->accept();
+ });
+ req(!binaryWindow.start(),"binary is not text");
  QString dir=data.path()+"/store";QString mdpath=data.path()+"/note.md";{QFile f(mdpath);req(f.open(QIODevice::WriteOnly),"write md");f.write("# Title\n\ntext\n");f.close();}
  Diary d(dir,mdpath);req(d.start(),"start md");d.resize(1000,600);d.show();app.processEvents();wait(50);
  req(!QFile::exists(dir+"/diary.json"),"no diary created");
@@ -27,19 +63,89 @@ int main(int argc,char**argv){
  QTextCursor c(page->document());c.movePosition(QTextCursor::End);page->setTextCursor(c);QTest::keyClicks(page,"EDITED");app.processEvents();
  req(d.windowTitle().contains("*"),"dirty title star");
  wait(600);
- QFile rf(mdpath);rf.open(QIODevice::ReadOnly);QString disk=QString::fromUtf8(rf.readAll());rf.close();
+  QFile rf(mdpath);req(rf.open(QIODevice::ReadOnly),"read md");QString disk=QString::fromUtf8(rf.readAll());rf.close();
  req(disk=="# Title\n\ntext\n","no autosave in md mode");
  // Ctrl+S / save action
  QAction*saveAct=nullptr;for(auto*a:d.findChildren<QAction*>())if(a->text()=="保存"){saveAct=a;break;}
  req(saveAct!=nullptr,"save action");saveAct->trigger();app.processEvents();
- QFile rf2(mdpath);rf2.open(QIODevice::ReadOnly);QString disk2=QString::fromUtf8(rf2.readAll());rf2.close();
+  QFile rf2(mdpath);req(rf2.open(QIODevice::ReadOnly),"read saved md");QString disk2=QString::fromUtf8(rf2.readAll());rf2.close();
  std::cerr<<"disk2=["<<disk2.toStdString()<<"] title="<<d.windowTitle().toStdString()<<"\n";
- req(disk2.contains("EDITED"),"manual save wrote file");req(!d.windowTitle().contains("*"),"title clean after save");
+  req(disk2.contains("EDITED"),"manual save wrote file");req(!d.windowTitle().contains("*"),"title clean after save");
+  QTest::keyClicks(page,"$x");
+  auto *input = page->findChild<QPlainTextEdit *>("formulaSource");
+  req(input && input->isVisible(), "floating formula before save");
+  input->setPlainText("x^2");
+  saveAct->trigger();app.processEvents();
+  req(!input->isVisible() && rf2.open(QIODevice::ReadOnly) && rf2.readAll().contains("$x^2$"),
+      "manual save commits floating input");
+  rf2.close();
+  QTest::keyClick(page,Qt::Key_Left);
+  req(input->isVisible(),"edit saved object");
+  input->setPlainText("x^3");
+  saveAct->trigger();app.processEvents();
+  req(rf2.open(QIODevice::ReadOnly) && rf2.readAll().contains("$x^3$"),"save formula-only change in clean file");
+  rf2.close();
+  QImage picture(96,54,QImage::Format_RGB32);picture.fill(Qt::cyan);
+  QApplication::clipboard()->setImage(picture);
+  QTest::keyClick(page,Qt::Key_V,Qt::ControlModifier);app.processEvents();
+  saveAct->trigger();app.processEvents();
+  QFile saved(mdpath);req(saved.open(QIODevice::ReadOnly),"open saved Markdown");
+  const auto savedText=QString::fromUtf8(saved.readAll());
+  auto match=QRegularExpression(R"(!\[[^\]]*\]\((assets/[a-z0-9]+\.png)\))").match(savedText);
+  req(match.hasMatch(),"relative markdown asset");
+  req(QImage(data.filePath(match.captured(1))).convertToFormat(picture.format())==picture,"saved beside markdown");
+  req(!QFile::exists(dir+"/"+match.captured(1)),"independent of diary");
+  saved.close();
  // edit again and close -> warning; cancel then discard
  QTest::keyClicks(page,"X");app.processEvents();req(d.windowTitle().contains("*"),"dirty again");
  bool warned=false;QTimer::singleShot(150,[&]{auto*w=QApplication::activeModalWidget();if(!w)return;if(w->windowTitle().contains("未保存"))warned=true;for(auto*b:w->findChildren<QPushButton*>())if(b->text()=="取消"){b->click();return;}});
  req(!d.close(),"close canceled");req(warned,"close warning shown");
  QTimer::singleShot(150,[&]{auto*w=QApplication::activeModalWidget();if(!w)return;for(auto*b:w->findChildren<QPushButton*>())if(b->text()=="不保存"){b->click();return;}});
- req(d.close(),"close discard");
- std::cerr<<"ok\n";return 0;
+  req(d.close(),"close discard");
+  Diary reopen(dir,mdpath);req(reopen.start(),"reopen Markdown");
+  reopen.show();app.processEvents();
+  auto *view=dynamic_cast<WritingPage*>(reopen.findChild<QTextEdit*>());
+  req(view&&view->toPlainText().contains(QChar::ObjectReplacementCharacter),"reopen image");
+  QTextCursor formula;
+  for(auto b=view->document()->begin();b.isValid();b=b.next())
+    for(auto it=b.begin();!it.atEnd();++it){
+      const auto cf=it.fragment().charFormat();
+      if(FormulaMeta::isFormula(cf)){
+        req(cf.stringProperty(FormulaMeta::Source)=="x^3","reopen edited formula");
+        formula=QTextCursor(view->document());
+        formula.setPosition(it.fragment().position());
+      }
+      else if(cf.isImageFormat())req(view->imageForFormat(cf).convertToFormat(picture.format())==picture,"reopen Markdown pixels");
+    }
+  req(!formula.isNull(),"formula present after reopening");
+  view->insertPlainText("local edit");
+  view->setTextCursor(formula);
+  QTest::keyClick(view,Qt::Key_Right);
+  auto *draft=view->findChild<QPlainTextEdit*>("formulaSource");
+  req(draft && draft->isVisible(),"edit before save conflict");
+  draft->setPlainText("x^4");
+  QFile external(mdpath);
+  req(external.open(QIODevice::WriteOnly) && external.write("external") == 8, "external edit");
+  external.close();
+  bool conflict = false;
+  QTimer::singleShot(0, [&] {
+    if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+      conflict = box->text().contains("外部修改");
+      box->accept();
+    }
+  });
+  for (auto *a : reopen.findChildren<QAction *>())
+    if (a->text() == "保存") {
+      a->trigger();
+      break;
+    }
+  req(conflict && reopen.windowTitle().contains('*') && external.open(QIODevice::ReadOnly) &&
+          external.readAll() == "external" && view->toPlainText().contains("local edit") &&
+          Markdown::write(view->document(),true).contains("$x^4$"),
+      "keep both versions on standalone save conflict");
+  view->undoWithCursor();
+  req(Markdown::write(view->document(),true).contains("$x^3$"),"failed save preserves undo");
+  view->redoWithCursor();
+  req(Markdown::write(view->document(),true).contains("$x^4$"),"failed save preserves redo");
+  std::cerr<<"ok\n";return 0;
 }

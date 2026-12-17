@@ -68,7 +68,7 @@ class QMarkdownTextEdit : public QPlainTextEdit {
         QList<QRegularExpression> ignoredClickUrlRegexps);
     virtual void openUrl(const QString &urlString, bool openInNewTab = false);
     QString getMarkdownUrlAtPosition(const QString &text, int position);
-    void initSearchFrame(QWidget *searchFrame, bool darkMode = false);
+    void initSearchFrame(QWidget *searchFrame);
     void setAutoTextOptions(AutoTextOptions options);
     static bool isValidUrl(const QString &urlString);
     void resetMouseCursor() const;
@@ -186,7 +186,9 @@ class QMarkdownTextEdit : public QPlainTextEdit {
     void updateLineNumAreaGeometry();
     void updateLineNumberArea(const QRect rect, int dy);
     Q_SLOT void updateLineNumberAreaWidth(int);
-    bool hasMarkdownUrlAtViewportPosition(const QPoint &position);
+    QTextCursor characterAtViewportPosition(const QPoint &position) const;
+    virtual bool hasMarkdownUrlAt(const QTextCursor &cursor);
+    virtual void paintTextOverlay(const QRect &) {}
     void updateLinkCursor(const QPoint &position,
                           Qt::KeyboardModifiers modifiers);
     bool _handleBracketClosingUsed;

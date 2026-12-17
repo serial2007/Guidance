@@ -1,0 +1,343 @@
+#define main appMain
+#include "main.cpp"
+#undef main
+#include <QtTest/QTest>
+#include "tests/testfonts.h"
+
+static void check(bool ok, const char *what) {
+  if (!ok) {
+    fprintf(stderr, "FAIL %s\n", what);
+    std::exit(1);
+  }
+}
+static QByteArray readFile(const QString &name) {
+  QFile file(name);
+  check(file.open(QIODevice::ReadOnly), "read file");
+  return file.readAll();
+}
+static QAction *action(Diary &d, QString name) {
+  for (auto *act : d.findChildren<QAction *>())
+    if (act->text()==name)
+      return act;
+  fprintf(stderr, "missing %s\n", qPrintable(name));
+  std::exit(1);
+}
+static QPoint point(QTextEdit *page, const QString &text) {
+  auto hit = page->document()->find(text);
+  check(!hit.isNull(), "link text present");
+  hit.setPosition(hit.selectionStart()+1);
+  return page->cursorRect(hit).center();
+}
+static void click(QTextEdit *page, const QString &text, Qt::KeyboardModifiers mods = {}) {
+  auto pos = point(page, text);
+  check(page->anchorAt(pos).startsWith("guidance:"), "real Markdown hyperlink");
+  QTest::mouseClick(page->viewport(),Qt::LeftButton,mods,pos);
+  QApplication::processEvents();
+}
+static void saveAs(Diary &d, const QString &file) {
+  QTimer::singleShot(0,&d,[file] {
+    auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+    check(dialog && dialog->acceptMode()==QFileDialog::AcceptSave,"save as dialog");
+    dialog->setDirectory(QFileInfo(file).absolutePath());
+    for (auto *view:dialog->findChildren<QAbstractItemView *>())
+      if (qobject_cast<QFileSystemModel *>(view->model()))
+        view->clearSelection();
+    dialog->selectFile(file);
+    dialog->findChild<QLineEdit *>("fileNameEdit")->setText(QFileInfo(file).fileName());
+    const auto target=dialog->selectedFiles().value(0);
+    if (target!=file)
+      fprintf(stderr,"save as selected [%s] expected [%s]\n",qPrintable(target),qPrintable(file));
+    check(target==file,"save as selected destination");
+    QMetaObject::invokeMethod(dialog,"accept");
+  });
+  action(d,"另存为…")->trigger();
+  check(QFile::exists(file),"saved a copy");
+}
+int main(int argc,char **argv) {
+  QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+  QApplication app(argc,argv);
+  TestFonts().apply();
+  const auto shortName=QDir::toNativeSeparators("~/notes/ans.md");
+  check(RecentFiles::displayPath("/home/chen/notes/ans.md","/home/chen")==shortName &&
+         RecentFiles::displayPath("c:/users/Chen/notes/ans.md","C:/Users/chen")==shortName &&
+         RecentFiles::displayPath(R"(C:\Users\Chen\notes\ans.md)",R"(C:\Users\chen\)")==shortName &&
+         RecentFiles::displayPath(R"(C:\User\notes\ans.md)","C:/Users/chen")==shortName &&
+         !RecentFiles::displayPath(R"(C:\Users\chen2\ans.md)","C:/Users/chen").startsWith("~") &&
+        RecentFiles::displayPath("C:/User/notes/ans.md","C:/Users/chen")==shortName &&
+        !RecentFiles::displayPath("/home/chen2/notes/ans.md","/home/chen").startsWith("~"),
+        "shorten home at directory boundary only");
+  QTimer::singleShot(16000,&app,[] {
+    if(auto *modal=QApplication::activeModalWidget()) {
+      fprintf(stderr,"modal: %s\n",qPrintable(modal->windowTitle()));
+      if(auto *dialog=qobject_cast<QFileDialog *>(modal))
+        fprintf(stderr,"file: %s\n",qPrintable(dialog->selectedFiles().value(0)));
+    }
+    check(false,"unexpected modal");
+  });
+  QTemporaryDir root;
+  dataDirectory()=root.path();
+  preferences().setValue("navigation",false);
+  preferences().setValue("pureMarkdown",false);
+  const auto doc = root.filePath("测试 [a]_.md");
+  const auto copy = root.filePath("copy.md");
+  check(MdStore::writeBytes(doc,"# Original\n\nbody"),"fixture");
+  {
+    Diary d(root.path());
+    check(d.start(),"start");
+    d.resize(1500,780);
+    d.show();
+    app.processEvents();
+    auto *page = d.findChild<QTextEdit *>();
+    {
+      QTextEdit *links=page;
+      links->setMarkdown("[example](https://example.org) plain");
+      links->setFocus();
+      app.processEvents();
+      auto *view=links->viewport();
+      QTest::mouseMove(view,point(links,"example"));
+      check(view->cursor().shape()==Qt::IBeamCursor,"editable link starts as text");
+      QTest::keyPress(links,Qt::Key_Control);
+      check(view->cursor().shape()==Qt::PointingHandCursor,"stationary Ctrl over ordinary link");
+      QTest::keyRelease(links,Qt::Key_Control);
+      check(view->cursor().shape()==Qt::IBeamCursor,"stationary Ctrl release restores caret");
+      links->clear();
+    }
+    Tree *tree=nullptr;
+    Branch *branch=nullptr;
+    for(auto *v:d.findChildren<QTreeWidget *>()) {
+      if(auto *t=dynamic_cast<Tree *>(v))tree=t;
+      if(auto *b=dynamic_cast<Branch *>(v))branch=b;
+    }
+    check(tree && branch && tree->headerItem()->text(0)=="关于 最近的界面……" &&
+          !tree->isHeaderHidden() && !(tree->headerItem()->flags() & Qt::ItemIsEditable),
+          "pinned entry");
+    auto firstInk=[](QWidget *view, QRect area) {
+      const auto image=view->grab(area).toImage();
+      for(int x=0;x<image.width();++x)
+        for(int y=0;y<image.height();++y)
+          if(qGray(image.pixel(x,y))<130) return x;
+      return -1;
+    };
+    tree->clearSelection();
+    app.processEvents();
+    auto first=tree->visualItemRect(tree->topLevelItem(0));
+    first.setLeft(0);
+    const auto pinnedX=firstInk(tree->header()->viewport(),tree->header()->viewport()->rect());
+    const auto rowX=firstInk(tree->viewport(),first);
+    fprintf(stderr,"tree starts header=%d item=%d\n",pinnedX,rowX);
+    if(qEnvironmentVariableIsSet("GUIDANCE_GRID_SHOTS"))
+      tree->grab().save(qEnvironmentVariable("GUIDANCE_GRID_SHOTS")+"/recent-tree.png");
+    check(pinnedX>=tree->indentation() && pinnedX==rowX,
+          "pinned and ordinary titles start on the same pixel");
+    auto *owner=new Entry(tree->invisibleRootItem(),"公开");
+    auto *child=new Entry(nullptr,"LongName中文");
+    branch->appendEntry(owner,child);
+    tree->setCurrentItem(owner);
+    branch->selectItem(child);
+    page->insertPlainText("childBody");
+    auto *privateItem=new Entry(nullptr,"secret");
+    auto *desc=new Entry(nullptr,"hiddenChild");
+    privateItem->setData(0,Private,true);
+    branch->appendEntry(owner,privateItem);
+    branch->appendEntry(owner,desc,privateItem);
+    branch->selectItem(desc);
+    auto *ancestor=new Entry(tree->invisibleRootItem(),"privateAncestor");
+    auto *nested=new Entry(ancestor,"privateOwner");
+    ancestor->setData(0,Private,true);
+    auto *hidden=new Entry(nullptr,"hiddenByOwner");
+    branch->appendEntry(nested,hidden);
+    tree->setCurrentItem(nested);
+    branch->selectItem(hidden);
+    action(d,"保存")->trigger();
+    QTest::mouseClick(tree->header()->viewport(),Qt::LeftButton,{},QPoint(18,8));
+    app.processEvents();
+    const auto body=page->toPlainText();
+    fprintf(stderr,"%s\n",qPrintable(body));
+    check(body.contains("公开 / LongName中文") && body.count("LongName中文")==1 &&
+          !body.contains("hidden") && !body.contains("private") &&
+          !body.contains("secret"), "no private descendants or owners");
+    auto pathFormat=page->document()->find("LongName中文").charFormat();
+    check(pathFormat.fontFamilies().toStringList()==app.font().families() &&
+          pathFormat.foreground().color()==Qt::black,"black UI font on path");
+    for (auto label:{"LongName中文","删除","固定"}) {
+      const auto pos=point(page,label);
+      check(page->viewport()->rect().contains(pos) && page->anchorAt(pos).startsWith("guidance:"),
+            "recent target in view");
+      auto *view=page->viewport();
+      QMouseEvent hover(QEvent::MouseMove,pos,view->mapToGlobal(pos),Qt::NoButton,Qt::NoButton,{});
+      app.sendEvent(view,&hover);
+      check(page->viewport()->cursor().shape()==Qt::PointingHandCursor,"recent links need no Ctrl");
+    }
+    check(!action(d,"二级词条")->isEnabled() && !tree->currentItem(),"no children on pinned page");
+    check(!action(d,"Markdown")->isChecked() && !preferences().value("pureMarkdown").toBool(),
+          "recent does not enable Markdown");
+    auto table=Markdown::tables(page->document()).value(0);
+    check(table && table->rows()>=2 && table->format().border()==0,"borderless aligned list");
+    check(page->cursorRect(table->cellAt(0,0).firstCursorPosition()).top()>=6,"space above the first row");
+    for (int col:{1,2})
+      check(page->cursorRect(table->cellAt(0,col).firstCursorPosition()).left() ==
+            page->cursorRect(table->cellAt(1,col).firstCursorPosition()).left(),"aligned link columns");
+    if (qEnvironmentVariableIsSet("GUIDANCE_GRID_SHOTS"))
+      d.grab().save(qEnvironmentVariable("GUIDANCE_GRID_SHOTS")+"/recent.png");
+    click(page,"删除",Qt::ControlModifier);
+    check(!page->toPlainText().contains("LongName中文") && branch->entries(owner).contains(child),
+          "delete only removes history");
+    tree->setCurrentItem(owner);
+    branch->selectItem(child);
+    action(d,"最近的文件")->trigger();
+    app.processEvents();
+    click(page,"固定");
+    check(page->toPlainText().contains("取消固定"),"pinned");
+    check(!action(d,"Markdown")->isChecked(),"refresh does not change editing mode");
+    click(page,"LongName中文",Qt::ControlModifier);
+    check(branch->current()==child && page->toPlainText()=="childBody","ctrl click opens child");
+    check(page->viewport()->cursor().shape()==Qt::IBeamCursor,"no hand after leaving recent page");
+    check(!action(d,"Markdown")->isChecked(),"return to library formatting");
+    child->setText(0,"Renamed");
+    check(!d.windowTitle().contains("最近的文件"), "left recent page");
+    action(d,"保存")->trigger();
+    action(d,"最近的文件")->trigger();
+    check(page->toPlainText().contains("Renamed") && page->toPlainText().contains("取消固定"),
+          "rename preserves pin");
+    action(d,"源码")->trigger();
+    auto *source=d.findChild<QMarkdownTextEdit *>();
+    check(source->isVisible() && source->toPlainText().contains("guidance:pin/"),"editable normal source");
+    source->moveCursor(QTextCursor::End);
+    source->insertPlainText("\n\nmanual edits");
+    saveAs(d,root.filePath("recent.md"));
+    check(readFile(root.filePath("recent.md")).contains("manual edits"),"save as keeps edits");
+    check(d.close(),"close transient page");
+    check(!readFile(root.filePath("diary.json")).contains("manual edits"),"not persisted");
+  }
+  {
+    Diary d(root.path());
+    check(d.start(),"reopen");
+    d.show();
+    app.processEvents();
+    auto *page=d.findChild<QTextEdit *>();
+    check(d.windowTitle().contains("最近的文件") && page->toPlainText().contains("取消固定") &&
+          !page->toPlainText().contains("manual edits") && !action(d,"Markdown")->isChecked(),
+          "restore recent page and pins without changing editing mode");
+    click(page,"Renamed");
+    check(page->toPlainText()=="childBody","open after restart");
+    d.close();
+  }
+  {
+    Diary d(root.path(),doc);
+    check(d.start(),"file mode");
+    d.resize(1440,770);
+    d.show();
+    app.processEvents();
+    auto *page=d.findChild<QTextEdit *>();
+    page->moveCursor(QTextCursor::End);
+    page->insertPlainText("unsaved");
+    const auto modeBefore=action(d,"Markdown")->isChecked();
+    action(d,"最近的文件")->trigger();
+    app.processEvents();
+    check(action(d,"Markdown")->isChecked()==modeBefore,"recent keeps file editing mode");
+    QToolButton *back=nullptr;
+    for(auto *b:d.findChildren<QToolButton *>())
+      if(b->text()=="返回到当前文件")back=b;
+    check(back && back->isVisible() && page->toPlainText().count("测试 [a]_.md")==1 &&
+          page->toPlainText().contains("Renamed") && !page->toPlainText().contains("hidden"),
+          "file mode has back and filtered history");
+    page->insertPlainText("temporary");
+    const auto temporary=page->document()->baseUrl().toLocalFile();
+    QImage image(31,22,QImage::Format_RGB32);
+    image.fill(Qt::magenta);
+    app.clipboard()->setImage(image);
+    QTest::keyClick(page,Qt::Key_V,Qt::ControlModifier);
+    const auto asset=QRegularExpression("assets/[a-z0-9]+\\.png")
+                         .match(Markdown::write(page->document(),true)).captured();
+    check(!asset.isEmpty() && QFileInfo::exists(QDir(temporary).filePath(asset)) &&
+          !QFileInfo::exists(root.filePath(asset)),"temporary assets isolated from open file");
+    QTimer::singleShot(0,&d,[] {
+      auto *dialog=qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+      check(dialog,"save transient page prompts for destination");
+      dialog->reject();
+    });
+    action(d,"保存")->trigger();
+    check(back->isVisible() && page->toPlainText().contains("temporary") &&
+          !readFile(doc).contains("temporary"),"cancel keeps temporary page and original file");
+    back->click();
+    check(!QDir(temporary).exists(),"temporary assets discarded");
+    check(page->toPlainText().contains("unsaved") && !page->toPlainText().contains("temporary") &&
+          d.windowTitle().contains('*') && !back->isVisible(),"back restores unsaved file");
+    QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
+    check(!page->toPlainText().contains("unsaved"),"back restores undo");
+    page->insertPlainText("copyOnly");
+    saveAs(d, copy);
+    check(!readFile(doc).contains("copyOnly") && readFile(copy).contains("copyOnly") &&
+          d.windowTitle().startsWith("copy.md"),"save as changes target");
+    action(d,"源码")->trigger();
+    auto *source=d.findChild<QMarkdownTextEdit *>();
+    source->moveCursor(QTextCursor::End);
+    const auto old=source->toPlainText();
+    source->insertPlainText("\n\n**source draft**");
+    action(d,"最近的文件")->trigger();
+    check(page->isVisible() && back->isVisible(),"recent always renders on entry");
+    back->click();
+    check(source->isVisible() && source->toPlainText().contains("**source draft**"),"return to raw edits");
+    QTest::keyClick(source,Qt::Key_Z,Qt::ControlModifier);
+    check(source->toPlainText()==old,"return to raw undo");
+    action(d,"保存")->trigger();
+    action(d,"源码")->trigger();
+    check(QFile::remove(root.filePath("recent.md")),"delete external file");
+    action(d,"最近的文件")->trigger();
+    app.processEvents();
+    QTimer::singleShot(0,&d,[] {
+      auto *box=qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+      check(box && box->windowTitle()=="读取失败","missing file message");
+      box->accept();
+    });
+    click(page,"recent.md");
+    check(back->isVisible() && page->toPlainText().contains("recent.md"),"missing file keeps list and back");
+    click(page,"测试 [a]_.md");
+    check(d.windowTitle().contains("测试 [a]_.md") && page->toPlainText().contains("Original"),
+          "open another recent file");
+    action(d,"最近的文件")->trigger();
+    app.processEvents();
+    QLockFile busy(root.filePath("diary.lock"));
+    check(busy.tryLock(),"file window does not hold library lock");
+    QTimer::singleShot(0,&d,[] {
+      auto *box=qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+      check(box && box->windowTitle()=="无法打开","lock failure visible");
+      box->accept();
+    });
+    click(page,"Renamed");
+    check(page->isEnabled() && page->toPlainText().contains("Original") &&
+          d.windowTitle().contains("测试 [a]_.md"),"lock failure preserves current file");
+    busy.unlock();
+    action(d,"最近的文件")->trigger();
+    app.processEvents();
+    click(page,"Renamed");
+    check(page->toPlainText()=="childBody", "file to entry");
+    check(!action(d,"大纲")->isChecked() && !action(d,"Markdown")->isChecked() &&
+          page->frameShape()==QFrame::NoFrame && page->styleSheet().isEmpty() &&
+          action(d,"自动保存")->isVisible(),"restore library layout, preferences and actions");
+    Tree *tree=nullptr;
+    for(auto *w:d.findChildren<QTreeWidget *>())
+      if(auto *t=dynamic_cast<Tree *>(w))tree=t;
+    check(tree && tree->currentItem() && tree->isVisible(),"tree restored");
+    tree->currentItem()->setData(0,Private,true);
+    action(d,"保存")->trigger();
+    action(d,"最近的文件")->trigger();
+    check(!page->toPlainText().contains("Renamed") && !page->toPlainText().contains("公开"),
+          "privatizing owner drops both owner and pinned child");
+    d.close();
+  }
+  RecentFiles recent(preferences(),root.filePath("other.json"));
+  recent.visit("file:/pinned.md");
+  auto pin=QRegularExpression("guidance:pin/[a-f0-9]+").match(recent.markdown({})).captured();
+  recent.activate(pin);
+  for(int i=0;i<110;++i) recent.visit("file:/test"+QString::number(i)+".md");
+  auto list=recent.markdown({});
+  check(list.count("guidance:open/")==100 && list.contains("pinned.md") &&
+        !list.contains("test10.md") && list.contains("test109.md"),"100 total with pins retained");
+  recent.activate(pin);
+  check(!recent.markdown({}).contains("取消固定"),"unpin");
+  const auto managed=root.filePath("entries/Renamed.md");
+  check(QFileInfo::exists(managed),"private entry file");
+  recent.visitFile(managed,root.filePath("diary.json"));
+  check(!recent.markdown({}).contains("Renamed.md"),"opening private file directly doesn't leak path");
+}

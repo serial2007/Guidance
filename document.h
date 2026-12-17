@@ -22,12 +22,22 @@ inline QString blockTextHash(const QTextBlock &block) {
       QCryptographicHash::hash(data, QCryptographicHash::Sha1).toHex());
 }
 inline QString write(QTextDocument *doc) {
+  if (doc->isEmpty() && Markdown::bodyLine(doc->begin()))
+    return {};
   QJsonArray blocks;
   for (auto b = doc->begin(); b.isValid(); b = b.next()) {
     auto f = b.blockFormat();
     QJsonObject meta;
-    if (Markdown::code(b))
+    if (f.boolProperty(BlockMeta::HardBreak))
+      meta["hardBreak"] = true;
+    if (Markdown::code(b)) {
       meta["code"] = f.stringProperty(QTextFormat::BlockCodeLanguage);
+      if (f.indent())
+        meta["codeIndent"] = f.indent();
+      const auto family = b.charFormat().stringProperty(MonoMeta::Family);
+      if (!family.isEmpty())
+        meta["codeFamily"] = family;
+    }
     if (f.marker() != QTextBlockFormat::MarkerType::NoMarker)
       meta["task"] = int(f.marker());
     if (f.intProperty(QTextFormat::BlockQuoteLevel))
@@ -46,6 +56,12 @@ inline QString write(QTextDocument *doc) {
           run.append(cf.property(InlineMeta::FamilySet).toBool());
           run.append(cf.property(InlineMeta::Family).toString());
           run.append(cf.property(InlineMeta::PointSize).toDouble());
+        }
+        const auto family = cf.stringProperty(MonoMeta::Family);
+        if (!family.isEmpty()) {
+          while (run.size() < 5)
+            run.append(QJsonValue::Null);
+          run.append(family);
         }
         inlineCode.append(run);
       }
@@ -178,6 +194,7 @@ inline QString write(QTextDocument *doc) {
         cf.clearProperty(MonoMeta::BasePointSize);
         cf.clearProperty(QTextFormat::FontLetterSpacing);
         cf.clearProperty(QTextFormat::FontLetterSpacingType);
+        cf.clearProperty(QTextFormat::FontStretch);
         cf.clearProperty(ZoomMeta::PointSize);
         cf.clearProperty(QTextFormat::FontFamilies);
         cf.setFontFixedPitch(true);
@@ -190,6 +207,12 @@ inline QString write(QTextDocument *doc) {
     }
   }
   std::unique_ptr<QTextDocument> htmlDoc(doc->clone());
+  // The top and scroll-past-end margins belong to the viewport. Qt serializes them
+  // as a root table, which adds a spurious paragraph to an empty entry.
+  auto root = htmlDoc->rootFrame()->frameFormat();
+  root.setTopMargin(htmlDoc->documentMargin());
+  root.setBottomMargin(htmlDoc->documentMargin());
+  htmlDoc->rootFrame()->setFrameFormat(root);
   for (const auto &cleanup : cleanups) {
     QTextCursor fc(htmlDoc.get());
     fc.setPosition(cleanup.from);
@@ -210,6 +233,22 @@ inline QString write(QTextDocument *doc) {
       bc.setBlockCharFormat(bcf);
     }
     auto bf = b.blockFormat();
+    if (bf.boolProperty(LayoutMeta::ScrollTabs)) {
+      bf.clearProperty(LayoutMeta::ScrollTabs);
+      bf.clearProperty(QTextFormat::TabPositions);
+      bc.setBlockFormat(bf);
+    }
+    if (bf.boolProperty(LayoutMeta::ScrollGap)) {
+      bf.clearProperty(LayoutMeta::ScrollGap);
+      bf.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
+      bc.setBlockFormat(bf);
+    }
+    // Qt imports a code paragraph's HTML background as the whole cell's
+    // fill. The editor reapplies code shading from the block metadata.
+    if (Markdown::code(b)) {
+      bf.clearBackground();
+      bc.setBlockFormat(bf);
+    }
     if (bf.hasProperty(LayoutMeta::BaseLeft) ||
         bf.hasProperty(LayoutMeta::BaseRight)) {
       if (bf.hasProperty(LayoutMeta::BaseLeft))
@@ -253,6 +292,8 @@ inline QString write(QTextDocument *doc) {
       }
       f.clearProperty(TableMeta::BaseWidths);
     }
+    f.setCellPadding(Markdown::basePadding(table));
+    f.clearProperty(TableMeta::BasePadding);
     f.setLeftMargin(0);
     table->setFormat(f);
   }
@@ -311,12 +352,17 @@ inline bool read(QTextDocument *doc, const QString &html) {
     QTextCursor c(b);
     auto f = b.blockFormat();
     if (meta.contains("code")) {
+      // Qt's HTML reader inherits the preceding list's indentation on <pre>.
+      // Four leading spaces turn a fenced Markdown block into literal text.
+      f.setIndent(meta["codeIndent"].toInt());
       f.setProperty(QTextFormat::BlockCodeLanguage, meta["code"].toString());
       f.setProperty(QTextFormat::BlockCodeFence, "`");
       f.setNonBreakableLines(true);
     }
     if (meta.contains("task"))
       f.setMarker(QTextBlockFormat::MarkerType(meta["task"].toInt()));
+    if (meta["hardBreak"].toBool())
+      f.setProperty(BlockMeta::HardBreak, true);
     if (meta.contains("quote"))
       f.setProperty(QTextFormat::BlockQuoteLevel, meta["quote"].toInt());
     if (meta.contains("heading"))
@@ -324,6 +370,14 @@ inline bool read(QTextDocument *doc, const QString &html) {
     if (meta.contains("zhIndent"))
       f.setProperty(BlockMeta::ChineseIndent, meta["zhIndent"].toInt());
     c.setBlockFormat(f);
+    if (meta.contains("codeFamily") && meta.contains("code")) {
+      QTextCharFormat font;
+      font.setProperty(MonoMeta::Family, meta["codeFamily"].toString());
+      c.mergeBlockCharFormat(font);
+      c.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+      if (c.hasSelection())
+        c.mergeCharFormat(font);
+    }
     for (auto run : meta["inline"].toArray()) {
       const auto range = run.toArray();
       int start = range.at(0).toInt(), length = range.at(1).toInt();
@@ -333,11 +387,13 @@ inline bool read(QTextDocument *doc, const QString &html) {
       c.setPosition(c.position() + length, QTextCursor::KeepAnchor);
       QTextCharFormat fixed;
       fixed.setFontFixedPitch(true);
-      if (range.size() >= 5) {
+      if (range.size() >= 5 && range.at(2).isBool()) {
         fixed.setProperty(InlineMeta::FamilySet, range.at(2).toBool());
         fixed.setProperty(InlineMeta::Family, range.at(3).toString());
         fixed.setProperty(InlineMeta::PointSize, range.at(4).toDouble());
       }
+      if (range.size() >= 6)
+        fixed.setProperty(MonoMeta::Family, range.at(5).toString());
       c.mergeCharFormat(fixed);
     }
     for (auto run : meta["images"].toArray()) {

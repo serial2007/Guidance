@@ -1,0 +1,317 @@
+#define main appMain
+#include "main.cpp"
+#undef main
+#include <QtTest/QTest>
+#include <iostream>
+
+static void check(bool success, const char *why) {
+  if (!success) {
+    std::cerr << "FAIL " << why << '\n';
+    std::exit(1);
+  }
+}
+
+int main(int argc, char **argv) {
+  QApplication app(argc, argv);
+  QTemporaryDir temp;
+  dataDirectory() = temp.path();
+  Diary d(temp.path());
+  check(d.start(), "startup");
+  d.resize(1440, 780);
+  d.show();
+  d.activateWindow();
+  app.processEvents();
+  Editor *ed = nullptr;
+  for (auto *w : d.findChildren<QWidget *>())
+    if ((ed = dynamic_cast<Editor *>(w)))
+      break;
+  auto *page = dynamic_cast<WritingPage *>(d.findChild<QTextEdit *>());
+  auto *input = page->findChild<QPlainTextEdit *>("formulaSource");
+  auto load = [&](const QString &md) {
+    ed->load(md, "");
+    page->setFocus();
+    app.processEvents();
+  };
+  auto type = [&](const QString &s) {
+    for (auto ch : s)
+      QTest::keyClicks(input->isVisible() ? static_cast<QWidget *>(input) : page, QString(ch));
+    app.processEvents();
+  };
+  load("");
+  type("a`");
+  check(!page->currentCharFormat().fontFixedPitch(), "pending tick");
+  type("x");
+  check(page->toPlainText() == "ax" && page->currentCharFormat().fontFixedPitch(), "start inline");
+  type("y`b");
+  check(Markdown::write(page->document(), true) == "a`xy`b", "close inline");
+  load("");
+  type("`");
+  QInputMethodEvent ime;
+  ime.setCommitString("中文");
+  QApplication::sendEvent(page, &ime);
+  type("`a");
+  check(page->document()->find("中文").charFormat().fontFixedPitch() &&
+            !page->currentCharFormat().fontFixedPitch(), "IME inside delimiters");
+  load("");
+  type("\\`literal \\$5");
+  check(page->toPlainText()=="\\`literal \\$5" && !ed->editingFormula() &&
+        !page->currentCharFormat().fontFixedPitch(), "escaped delimiters stay literal");
+  load("");
+  type("`a`$b$`c`");
+  std::cerr << "adjacent: " << Markdown::write(page->document(), true).toStdString() << '\n';
+  check(Markdown::write(page->document(), true)=="`a`$b$`c`", "adjacent inline objects");
+  load("");
+  type("`price$5`");
+  check(page->toPlainText()=="price$5" && !ed->editingFormula(), "code protects math delimiter");
+  load("");
+  type("``");
+  check(!Markdown::code(page->textCursor().block()), "pending second tick");
+  type("`");
+  check(Markdown::code(page->textCursor().block()), "open fence");
+  type("x=1");
+  QTest::keyClick(page, Qt::Key_Return);
+  type("y=2```end");
+  check(page->toPlainText() == "x=1\ny=2\nend" && !Markdown::code(page->textCursor().block()) &&
+            Markdown::write(page->document(), true).contains("x=1\ny=2\n```"), "close fence");
+  load("");
+  type("```foo");
+  QTest::keyClick(page, Qt::Key_Return);
+  type("```bar");
+  check(page->toPlainText()=="foo\nbar" && !Markdown::code(page->textCursor().block()),
+        "fence on own line does not leave an empty code line");
+  load("");
+  type("before$");
+  QInputMethodEvent commit;
+  commit.setCommitString("变量");
+  QApplication::sendEvent(page, &commit);
+  check(ed->editingFormula() && input->toPlainText()=="变量", "formula via IME");
+  QTest::keyClick(input, Qt::Key_Escape);
+  check(page->toPlainText()=="before" && !ed->editingFormula(), "cancel typed formula");
+  page->undoWithCursor();
+  check(!page->toPlainText().contains('$'), "cancel never restores a stray dollar");
+  load("");
+  type("$x");
+  QTest::keyClick(input, Qt::Key_Escape);
+  check(!page->history.canUndo(),"cancel typed formula leaves no empty undo");
+  type("`x`");
+  page->undoWithCursor();
+  check(page->toPlainText().isEmpty() && !page->history.canUndo(),"undo inline without opening delimiter");
+  load("");
+  type("```");
+  page->undoWithCursor();
+  check(page->toPlainText().isEmpty() && !Markdown::code(page->textCursor().block()) &&
+        !page->history.canUndo(), "undo fence without backticks");
+  load("");
+  type("a$x");
+  check(input->isVisible() && input->toPlainText() == "x" && page->toPlainText()=="a", "start math");
+  type("^2$b");
+  auto doc = page->document();
+  check(!input->isVisible() && Markdown::write(doc, true) == "a$x^2$b", "commit inline");
+  const auto original = doc->size();
+  QTest::keyClick(page, Qt::Key_Left);
+  QTest::keyClick(page, Qt::Key_Left);
+  check(input->isVisible() && input->textCursor().atEnd(), "enter math from right");
+  auto cross = [&] {
+    QTextCursor at(doc);
+    at.setPosition(1);
+    const auto origin = page->cursorRect(at).topLeft();
+    at.setPosition(2, QTextCursor::KeepAnchor);
+    const auto image = at.charFormat().toImageFormat();
+    const QRect box(origin, QSize(qRound(image.width()), qRound(image.height())));
+    auto *panel = page->findChild<QFrame *>("formulaPanel");
+    check(!panel->isVisible() || panel->geometry().topLeft() == box.topLeft(), "matched top-left corners");
+    // Capture the viewport layer alone, underneath the floating input.
+    QImage shot(box.size(), QImage::Format_ARGB32_Premultiplied);
+    shot.fill(Qt::white);
+    page->viewport()->render(&shot, QPoint(), QRegion(box), QWidget::DrawWindowBackground);
+    auto ink = [&](int x, int y) {
+      for (int j = qMax(0, y-1); j <= qMin(shot.height()-1, y+1); ++j)
+        for (int i = qMax(0, x-1); i <= qMin(shot.width()-1, x+1); ++i) {
+          const auto color = shot.pixelColor(i,j);
+          if (color.blue() - color.red() >= 12 && color.red() < 215)
+            return true;
+        }
+      return false;
+    };
+    const int w = shot.width()-1, h = shot.height()-1;
+    return ink(0,h/2) && ink(w,h/2) && ink(w/2,0) && ink(w/2,h) &&
+           ink(w/4,h/4) && ink(3*w/4,h/4) && ink(w/2,h/2);
+  };
+  check(cross(), "empty frame and both diagonals");
+  type("+z");
+  const auto shots = qEnvironmentVariable("GUIDANCE_GRID_SHOTS");
+  if (!shots.isEmpty())
+    d.grab().save(QDir(shots).filePath("formula-panel.png"));
+  std::cerr << original.width() << "x" << original.height() << " -> " << doc->size().width()
+            << "x" << doc->size().height() << " md=" << Markdown::write(doc, true).toStdString() << '\n';
+  check(doc->size() == original && Markdown::write(doc, true) == "a$x^2$b", "virtual edit");
+  QTest::keyClick(input, Qt::Key_Right);
+  check(!input->isVisible() && page->textCursor().position() == 2 &&
+            Markdown::write(doc, true) == "a$x^2+z$b", "exit right");
+  check(!cross(), "formula restored on commit");
+  page->undoWithCursor();
+  check(Markdown::write(doc, true) == "a$x^2$b", "one undo");
+  QTextCursor c(doc);
+  c.setPosition(1);
+  page->setTextCursor(c);
+  QTest::keyClick(page, Qt::Key_Right);
+  check(input->isVisible() && input->textCursor().atStart(), "enter math from left");
+  QTest::keyClick(input, Qt::Key_Left);
+  check(!input->isVisible() && page->textCursor().position() == 1, "exit left");
+  QTest::keyClick(page, Qt::Key_Right, Qt::ShiftModifier);
+  check(!input->isVisible() && page->textCursor().hasSelection(), "selection skips editor");
+  load("");
+  type("$$");
+  check(input->isVisible() && input->toPlainText().isEmpty(), "display opening");
+  type("x+y$");
+  check(input->isVisible(), "pending display close");
+  type("$end");
+  check(!input->isVisible() && Markdown::write(page->document(), true).contains("$$\nx+y\n$$") &&
+            page->textCursor().block().text() == "end", "display close");
+  load("beforeafter");
+  auto mid = page->textCursor();
+  mid.setPosition(6);
+  page->setTextCursor(mid);
+  type("$$x$$");
+  check(page->document()->blockCount()==3 && page->document()->begin().text()=="before" &&
+        page->document()->lastBlock().text()=="after" &&
+        page->document()->begin().next().text()==QString(QChar::ObjectReplacementCharacter),
+        "split display at insertion position");
+  load("");
+  type("a$x");
+  QTest::qWait(500);
+  check(ed->editingFormula() && input->toPlainText()=="x", "debounce never closes input");
+  type("\\$");
+  check(ed->editingFormula() && input->toPlainText()=="x\\$", "escaped close");
+  input->setPlainText("x+1");
+  QToolButton *sourceMode = nullptr;
+  for (auto *button : d.findChildren<QToolButton *>())
+    if (button->toolTip()=="源码")
+      sourceMode=button;
+  check(sourceMode, "source button");
+  sourceMode->click();
+  app.processEvents();
+  check(!ed->editingFormula() && ed->findChild<QMarkdownTextEdit *>()->toPlainText().contains("a$x+1$"),
+        "source switch commits draft");
+  sourceMode->click();
+  app.processEvents();
+  page->moveCursor(QTextCursor::End);
+  QTest::keyClick(page, Qt::Key_Left);
+  check(input->isVisible(), "reenter after source switch");
+  type("+2");
+  QTest::keyClick(input, Qt::Key_Escape);
+  check(Markdown::write(page->document(),true)=="a$x+1$", "cancel restores original");
+  // The formula starts at the lower right, where a child placed at the
+  // caret without panning would leave the input and buttons clipped.
+  load(QString("line\n").repeated(65) + "edge $v$");
+  page->moveCursor(QTextCursor::End);
+  page->setAlignment(Qt::AlignRight);
+  page->ensureCursorVisible();
+  app.processEvents();
+  auto edge = page->textCursor();
+  edge.movePosition(QTextCursor::PreviousCharacter);
+  const auto originalSize = page->document()->size();
+  const int oldMax = page->horizontalScrollBar()->maximum();
+  QTest::keyClick(page, Qt::Key_Left);
+  auto *panel = page->findChild<QFrame *>("formulaPanel");
+  auto visibleAtEdge = [&] {
+    app.processEvents();
+    auto object=edge;
+    object.movePosition(QTextCursor::NextCharacter,QTextCursor::KeepAnchor);
+    const auto right=page->cursorRect(edge).left()+object.charFormat().toImageFormat().width();
+    check(panel->isVisible() && qAbs(panel->x()+panel->width()-right)<1 &&
+          page->horizontalScrollBar()->maximum()==oldMax,"right edges coincide without panning");
+    check(page->viewport()->rect().contains(panel->geometry()), "panel fully visible");
+  };
+  visibleAtEdge();
+  check(page->document()->size()==originalSize,"no layout shift while panning");
+  type("+delta");
+  visibleAtEdge();
+  auto command = [&](QString name) {
+    for (auto *a : d.findChildren<QAction *>())
+      if (a->text()==name && a->isEnabled()) {
+        a->trigger();
+        return;
+      }
+    check(false,"enabled formula history action");
+  };
+  command("撤销");
+  check(input->toPlainText()=="v" && ed->editingFormula(),"formula undo isolated");
+  command("重做");
+  check(input->toPlainText()=="v+delta","formula redo isolated");
+  command("全选");
+  check(input->textCursor().selectedText()=="v+delta" && !page->textCursor().hasSelection(),
+        "menu selects only formula input");
+  check(!d.findChild<QToolBar *>("formatToolbar")->isEnabled(),"body controls inactive inside formula");
+  command("剪切");
+  check(input->toPlainText().isEmpty() && app.clipboard()->text()=="v+delta" &&
+        page->toPlainText().endsWith(QChar::ObjectReplacementCharacter),"cut inside formula only");
+  command("粘贴");
+  QTest::keyClick(input,Qt::Key_A,Qt::ControlModifier);
+  command("复制");
+  check(input->textCursor().selectedText()=="v+delta" && app.clipboard()->text()=="v+delta" &&
+        !page->textCursor().hasSelection(), "inner copy stays local");
+  QTest::keyClick(input, Qt::Key_Plus, Qt::ControlModifier);
+  visibleAtEdge();
+  QTest::keyClick(input,Qt::Key_Escape);
+  app.processEvents();
+  check(page->horizontalScrollBar()->maximum()==oldMax && page->document()->size()==originalSize,
+        "cancel restores original scroll range");
+  check(d.findChild<QToolBar *>("formatToolbar")->isEnabled(),"body tools restored");
+  load("left $x+y$ right");
+  auto at = [&](int pos) {
+    QTextCursor cursor(page->document());
+    cursor.setPosition(pos);
+    return page->cursorRect(cursor).center();
+  };
+  auto *view = page->viewport();
+  QTest::mousePress(view,Qt::LeftButton,Qt::NoModifier,at(1));
+  QTest::mouseMove(view,(at(5)+at(6))/2);
+  QTest::mouseMove(view,at(10));
+  QTest::mouseRelease(view,Qt::LeftButton,Qt::NoModifier,at(10));
+  check(!input->isVisible() && page->textCursor().selectedText().contains(QChar::ObjectReplacementCharacter),
+        "drag across formula selects the object without entering");
+  QTest::mouseClick(view,Qt::LeftButton,Qt::NoModifier,at(1));
+  QTest::mouseClick(view,Qt::LeftButton,Qt::ShiftModifier,at(9));
+  check(!input->isVisible() && page->textCursor().selectedText().contains(QChar::ObjectReplacementCharacter),
+        "shift click across formula");
+  page->moveCursor(QTextCursor::End);
+  for (int i=0; i<8; ++i)
+    QTest::keyClick(page,Qt::Key_Left,Qt::ShiftModifier);
+  check(!input->isVisible() && page->textCursor().selectedText().contains(QChar::ObjectReplacementCharacter),
+        "reverse shift selection passes formula");
+  QTest::keyClick(page, Qt::Key_A, Qt::ControlModifier);
+  check(!input->isVisible() && page->textCursor().selectedText()==page->toPlainText(),
+        "body select all keeps formula closed");
+  const auto hit = (at(5)+at(6))/2;
+  QTest::mouseClick(view,Qt::LeftButton,Qt::NoModifier,hit);
+  QTest::mouseDClick(view,Qt::LeftButton,Qt::NoModifier,hit);
+  app.processEvents();
+  check(input->isVisible() && !page->textCursor().hasSelection(), "enter clears outer selection");
+  auto *inside = input->viewport();
+  QTest::mousePress(inside,Qt::LeftButton,Qt::NoModifier,QPoint(4,9));
+  QTest::mouseMove(inside,QPoint(inside->width()+40,9));
+  QTest::mouseRelease(inside,Qt::LeftButton,Qt::NoModifier,QPoint(inside->width()+40,9));
+  check(input->textCursor().hasSelection() && !page->textCursor().hasSelection(),
+        "drag out from inside never selects body");
+  page->selectAll();
+  check(!ed->editingFormula() && !input->textCursor().hasSelection() &&
+        page->textCursor().selectedText()==page->toPlainText(), "body selection closes layer");
+  load("left $x$");
+  QTest::mouseDClick(view, Qt::LeftButton, Qt::NoModifier, at(6)+QPoint(45,0));
+  check(!ed->editingFormula(), "double click in whitespace after formula stays in body");
+  page->setTextCursor(page->document()->find("left"));
+  command("行内公式");
+  check(input->isVisible() && !page->textCursor().hasSelection(), "replace selection without leaking it");
+  QTest::keyClick(input,Qt::Key_Escape);
+  check(page->textCursor().selectedText()=="left", "cancel restores replacement selection");
+  load("`code`");
+  page->moveCursor(QTextCursor::End);
+  auto *mime = new QMimeData;
+  mime->setText("text");
+  mime->setHtml("<b style='font-size:40pt'>text</b>");
+  QApplication::clipboard()->setMimeData(mime);
+  page->pasteRich();
+  check(page->document()->find("text").charFormat().fontFixedPitch() &&
+            page->document()->find("text").charFormat().fontPointSize() != 40, "literal paste");
+}

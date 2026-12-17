@@ -1,12 +1,15 @@
 #define main appMain
 #include "main.cpp"
 #undef main
+#include "tests/testfonts.h"
 #include <QtTest/QTest>
 #include <iostream>
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
 int main(int argc,char**argv){
- QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
- preferences().setValue("fontQueue",QStringList{"宋体"});preferences().setValue("englishFontOverride","Times New Roman");preferences().setValue("fontSize",11);
+ // Keep the desktop's font search path; the test dictionary and preferences
+ // are isolated independently of XDG_DATA_HOME.
+ QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;QApplication app(argc,argv);app.setApplicationName("Test");
+ const TestFonts fonts;fonts.apply();preferences().setValue("fontSize",11);
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
  Diary d(dir);d.start();d.resize(1100,700);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
@@ -15,23 +18,59 @@ int main(int argc,char**argv){
  QComboBox*family=nullptr,*size=nullptr;
  for(auto*c:d.findChildren<QComboBox*>()){
    if(c->isEditable()&&c->findText("字体选项…")>=0)family=c;
-   if(c->isEditable()&&c->findText("24")>=0&&!c->findText("字体选项…")>=0)size=c;
+   if(c->isEditable()&&c->findText("24")>=0&&c->findText("字体选项…")<0)size=c;
  }
  req(family&&size,"combos");
+ const QString mono=fonts.otherMono;
+ req(family->findText(mono)>=0,"user font in ordinary font list");
+ req(isMonospaceFamily(mono)&&!isMonospaceFamily(fonts.latin),"actual character widths");
+ bool verified=false;
+ QTimer::singleShot(0,[&]{
+   auto *dlg=qobject_cast<QDialog*>(app.activeModalWidget());
+   req(dlg,"font options opened");
+   int labels=0;
+   for(auto *label:dlg->findChildren<QLabel*>()) {
+     req(!label->text().startsWith("代码示例") && !label->text().contains("Aa 123"),
+         "font options omit sample rows");
+     if(label->text()=="默认等宽字体") ++labels;
+   }
+   req(labels==1 && dlg->findChildren<QGroupBox*>().isEmpty(),"one code font label");
+   if(auto *button=dlg->findChild<QPushButton*>("chooseCodeFont")){
+     req(button->text()=="选择…","compact font selector");
+     QTimer::singleShot(0,[&]{
+       auto *picker=qobject_cast<QDialog*>(app.activeModalWidget());
+       auto *list=picker->findChild<QListWidget*>();
+       auto matches=list->findItems(mono,Qt::MatchExactly);
+       req(!matches.isEmpty(),"user font in code list");
+       list->setCurrentItem(matches.first());
+       for(auto *label:picker->findChildren<QLabel*>())
+         if(label->text().startsWith("代码示例") && QFontInfo(label->font()).family()==mono)
+           verified=true;
+       picker->accept();
+     });
+     button->click();
+     bool updated=false;
+     for(auto *label:dlg->findChildren<QLabel*>())
+       updated |= label->text()==mono;
+     req(updated,"selected family displayed");
+   }
+   dlg->reject();
+ });
+ for(auto *a:d.findChildren<QAction*>())if(a->text()=="字体和字号"){a->trigger();break;}
+ req(verified,"code preview uses selected family");
+ std::cerr<<"regular and mono lists: "<<mono.toStdString()<<"\n";
  std::cerr<<"family count="<<family->count()<<" first=["<<family->itemText(0).toStdString()<<"] defaultIndex="<<family->findText("<默认>")<<"\n";
  req(family->findText("<默认>")>=0,"default item exists");
  // caret in default body should show default/size 11
  QTextCursor all(page->document());all.select(QTextCursor::Document);page->setTextCursor(all);app.processEvents();
- QMetaObject::invokeMethod(ed,"refreshContext");
+ ed->refreshContext();
  std::cerr<<"uniform default family=["<<family->currentText().toStdString()<<"] size=["<<size->currentText().toStdString()<<"]\n";
  req(family->currentText()=="<默认>","default family shown");
  req(size->currentText()=="11","uniform size shown");
- // Apply custom font Hack through combo
- family->setCurrentText("Hack");QTest::keyClick(family->lineEdit(),Qt::Key_Return);app.processEvents();
+ family->setCurrentText(mono);QTest::keyClick(family->lineEdit(),Qt::Key_Return);app.processEvents();
  QString md=Markdown::write(page->document());
- std::cerr<<"after Hack md=["<<md.toStdString()<<"] family=["<<family->currentText().toStdString()<<"]\n";
- req(md.contains("font-family:Hack"),"custom font creates css");
- req(family->currentText()=="Hack","combo shows Hack");
+ req(md.contains("font-family:"+mono),"custom font creates css");
+ req(family->currentText()==mono,"combo shows chosen font");
  // Apply default format
  all=QTextCursor(page->document());all.select(QTextCursor::Document);page->setTextCursor(all);app.processEvents();
  family->setCurrentText("<默认>");QTest::keyClick(family->lineEdit(),Qt::Key_Return);app.processEvents();
@@ -41,23 +80,23 @@ int main(int argc,char**argv){
  req(family->currentText()=="<默认>","combo shows default");
  bool anyAuto=false;for(auto b=page->document()->begin();b.isValid();b=b.next())for(auto it=b.begin();!it.atEnd();++it){if(it.fragment().charFormat().property(FontMeta::AutoFamily).toBool())anyAuto=true;}
  req(anyAuto,"default format marked");
- // Mixed fonts: custom Hack on first part, default on second
+ // Mixed fonts: custom on first part, default on second
  QTextCursor part=page->textCursor();part.setPosition(0);part.setPosition(2,QTextCursor::KeepAnchor);page->setTextCursor(part);app.processEvents();
- family->setCurrentText("Hack");QTest::keyClick(family->lineEdit(),Qt::Key_Return);app.processEvents();
+ family->setCurrentText(mono);QTest::keyClick(family->lineEdit(),Qt::Key_Return);app.processEvents();
  QTextCursor sel(page->document());sel.select(QTextCursor::Document);page->setTextCursor(sel);app.processEvents();
- QMetaObject::invokeMethod(ed,"refreshContext");
+ ed->refreshContext();
  std::cerr<<"mixed family shows=["<<family->currentText().toStdString()<<"]\n";
  req(family->currentText().isEmpty(),"mixed fonts blank");
  // Mixed sizes: set first part 24, rest 11
  part=QTextCursor(page->document());part.setPosition(0);part.setPosition(2,QTextCursor::KeepAnchor);page->setTextCursor(part);app.processEvents();
  size->setCurrentText("24");QTest::keyClick(size->lineEdit(),Qt::Key_Return);app.processEvents();
  sel=QTextCursor(page->document());sel.select(QTextCursor::Document);page->setTextCursor(sel);app.processEvents();
- QMetaObject::invokeMethod(ed,"refreshContext");
+ ed->refreshContext();
  std::cerr<<"mixed size shows=["<<size->currentText().toStdString()<<"] lineEdit=["<<size->lineEdit()->text().toStdString()<<"]\n";
  req(size->currentText()=="11+","mixed size shows min+");
  // Apply 11 to whole mixed selection -> uniform 11
  size->setCurrentText("11");QTest::keyClick(size->lineEdit(),Qt::Key_Return);app.processEvents();
- QMetaObject::invokeMethod(ed,"refreshContext");
+ ed->refreshContext();
  std::cerr<<"after apply 11 size=["<<size->currentText().toStdString()<<"]\n";
  req(size->currentText()=="11","uniform size after apply");
  for(auto b=page->document()->begin();b.isValid();b=b.next())for(auto it=b.begin();!it.atEnd();++it){double pts=it.fragment().charFormat().fontPointSize();if(pts>0.1)req(qAbs(pts-11)<0.05,"all fragments 11");}
@@ -67,5 +106,69 @@ int main(int argc,char**argv){
  md=Markdown::write(page->document());
  std::cerr<<"final md=["<<md.toStdString()<<"]\n";
  req(!md.contains("style="),"default still no css");
+ preferences().setValue("codeFont",fonts.mono);
+ auto choose=[&](const QString &name){
+   family->setCurrentText(name);
+   QTest::keyClick(family->lineEdit(),Qt::Key_Return);
+   app.processEvents();
+ };
+ for(bool block : {true,false}){
+   ed->load(block ? "```cpp\nAB中C\nnext\n```\n" : "`AB中C` body", "");
+   auto *doc=page->document();
+   QTextCursor c(doc);
+   c.setPosition(1);
+   page->setTextCursor(c);
+   app.processEvents();
+   req(family->findText(mono)>=0 && family->findText(fonts.latin)<0,"code font filter");
+   choose(fonts.latin);
+   req(!doc->begin().begin().fragment().charFormat().hasProperty(MonoMeta::Family),"reject proportional");
+   choose(mono);
+   auto verify=[&]{
+     auto *current=page->document();
+     auto b=current->begin();
+     current->documentLayout()->blockBoundingRect(b);
+     auto line=b.layout()->lineAt(0);
+     auto f=b.begin().fragment().charFormat();
+     req(f.stringProperty(MonoMeta::Family)==mono && f.fontFamilies().toStringList().first()==mono,"custom code family");
+     req(qAbs((line.cursorToX(3)-line.cursorToX(2))-(line.cursorToX(2)-line.cursorToX(0)))<0.15,"CJK exactly two cells");
+     if(block)req(b.next().begin().fragment().charFormat().stringProperty(MonoMeta::Family)==mono,"whole block");
+     else req(!current->find("body").charFormat().fontFixedPitch(),"ordinary text unaffected");
+   };
+   verify();
+   page->undoWithCursor();app.processEvents();
+   req(!doc->begin().begin().fragment().charFormat().hasProperty(MonoMeta::Family),"undo code font");
+   page->redoWithCursor();app.processEvents();
+   verify();
+   const auto cache=RichDocument::write(doc);
+   const auto source=Markdown::write(doc);
+   ed->load(source, cache);app.processEvents();
+   verify();
+   c=QTextCursor(page->document());c.setPosition(1);page->setTextCursor(c);
+   choose("<默认>");
+   req(page->document()->begin().begin().fragment().charFormat().stringProperty(MonoMeta::Family).isEmpty(),"reset code family");
+ }
+ ed->setPureMarkdownMode(true);
+ ed->load("```\n\n```\n", "");
+ app.processEvents();
+ req(Markdown::code(page->textCursor().block()) && family->isEnabled() && size->isEnabled(),
+     "empty code block font controls in Markdown");
+ choose(mono);
+ QTest::keyClicks(page,"AB");
+ QInputMethodEvent ime;
+ ime.setCommitString("中");
+ QApplication::sendEvent(page,&ime);
+ QTest::keyClick(page,Qt::Key_Return);
+ QTest::keyClicks(page,"next");
+ req(page->document()->find("中").charFormat().stringProperty(MonoMeta::Family)==mono &&
+     page->document()->find("next").charFormat().stringProperty(MonoMeta::Family)==mono,
+     "new lines and IME inherit local font");
+ req(!Markdown::write(page->document(),true).contains("font-family"),"no font css");
+ ed->load("| aa | bb |\n|---|---|\n| `code` | body |\n", "");
+ page->setTextCursor(page->document()->find("code"));
+ choose(mono);
+ req(page->document()->find("code").charFormat().stringProperty(MonoMeta::Family)==mono &&
+     !page->document()->find("body").charFormat().fontFixedPitch(),"cell-local font");
+ page->selectAll();
+ req(!family->isEnabled() && !size->isEnabled(),"mixed Markdown has no rich font controls");
  std::cerr<<"ok\n";return 0;
 }

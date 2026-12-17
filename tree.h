@@ -1,10 +1,22 @@
 #pragma once
+#include "undohistory.h"
 #include <QtWidgets>
 #include <memory>
 #include <unicode/translit.h>
 
 using Item = QTreeWidgetItem;
-enum { Body = Qt::UserRole, Pinyin, Rich, EntryFile, EntryTitle, Private, Owner, Dirty };
+inline constexpr int MaxTreeDepth = 64;
+inline constexpr int MaxNodes = 100000;
+
+inline bool subtreeFits(const Item *item, int depth) {
+  if (depth > MaxTreeDepth)
+    return false;
+  for (int i = 0; i < item->childCount(); ++i)
+    if (!subtreeFits(item->child(i), depth + 1))
+      return false;
+  return true;
+}
+enum { Body = Qt::UserRole, Pinyin, Rich, EntryFile, EntryTitle, Private, Owner, Dirty, LineEnding, EntryBom };
 
 inline void setItemOwner(Item *item, Item *owner) {
   if (!item)
@@ -48,6 +60,8 @@ inline QString pronunciation(const QString &title) {
 
 class Entry : public Item {
 public:
+  std::unique_ptr<EntryHistory> history;
+  QString recentKey;
   Entry(Item *parent, const QString &title) : Item(parent) {
     setText(0, title);
     setFlags(flags() | Qt::ItemIsEditable);
@@ -82,6 +96,36 @@ public:
 };
 
 class Tree : public QTreeWidget {
+  class PinnedHeader : public QHeaderView {
+    QTreeWidget *tree;
+  public:
+    bool selected = false;
+    explicit PinnedHeader(QTreeWidget *tree)
+        : QHeaderView(Qt::Horizontal, tree), tree(tree) {
+      setStretchLastSection(true);
+    }
+  protected:
+    void paintSection(QPainter *painter, const QRect &rect, int column) const override {
+      // Give the style the same item rectangle and font as the first-level rows.
+      QStyleOptionViewItem option;
+      option.initFrom(tree);
+      option.widget = tree;
+      option.font = tree->font();
+      option.rect = rect.adjusted(tree->indentation(), 0, 0, 0);
+      option.displayAlignment = Qt::AlignLeft | Qt::AlignVCenter;
+      option.features = QStyleOptionViewItem::HasDisplay;
+      option.text = tree->headerItem()->text(column);
+      option.state.setFlag(QStyle::State_HasFocus, false);
+      option.state.setFlag(QStyle::State_Selected, selected);
+      option.showDecorationSelected = true;
+      painter->save();
+      painter->setFont(option.font);
+      painter->fillRect(rect, selected ? option.palette.highlight() : option.palette.base());
+      tree->style()->drawControl(QStyle::CE_ItemViewItem, &option, painter, tree);
+      painter->restore();
+    }
+  };
+  PinnedHeader *pinned = nullptr;
 public:
   Tree() {
     setHeaderHidden(true);
@@ -95,13 +139,34 @@ public:
             [this] { QTimer::singleShot(0, this, [this] { sortAbout(); }); });
   }
   void sortAbout() { invisibleRootItem()->sortChildren(0, Qt::AscendingOrder); }
+  // The header owns the pinned entry. It stays visible while scrolling and
+  // is outside both the sortable tree and the set of possible parents.
+  void pin(Entry *entry) {
+    entry->setFlags(Qt::ItemIsEnabled);
+    pinned = new PinnedHeader(this);
+    setHeader(pinned);
+    setHeaderItem(entry);
+    setHeaderHidden(false);
+    header()->setSectionsClickable(true);
+    header()->setSectionsMovable(false);
+    header()->setSectionResizeMode(QHeaderView::Fixed);
+    header()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    header()->setFixedHeight(fontMetrics().height() + 5);
+    highlightPinned(false);
+  }
+  void highlightPinned(bool active) {
+    if (pinned) {
+      pinned->selected = active;
+      pinned->viewport()->update();
+    }
+  }
   static bool isPrivate(const Item *item) {
     return item && item->data(0, Private).toBool();
   }
-  void expandAllExceptPrivate() {
+  static void expandPublicItems(QTreeWidget *view) {
     QList<Item *> stack;
-    for (int i = topLevelItemCount() - 1; i >= 0; --i)
-      stack.append(topLevelItem(i));
+    for (int i = view->topLevelItemCount() - 1; i >= 0; --i)
+      stack.append(view->topLevelItem(i));
     QSet<Item *> seen;
     while (!stack.isEmpty()) {
       Item *item = stack.takeLast();
@@ -113,6 +178,7 @@ public:
         stack.append(item->child(i));
     }
   }
+  void expandAllExceptPrivate() { expandPublicItems(this); }
   void jump(QChar letter) {
     for (int i = 0; i < topLevelItemCount(); ++i) {
       auto *item = topLevelItem(i);
@@ -154,6 +220,12 @@ public:
     setDefaultDropAction(Qt::MoveAction);
     setDropIndicatorShown(true);
     setEnabled(false);
+  }
+  ~Branch() override {
+    // The widget owns only the visible roots. Other owners' trees are detached.
+    for (auto it = storedEntries.cbegin(); it != storedEntries.cend(); ++it)
+      if (it.key() != shownOwner)
+        qDeleteAll(it.value());
   }
   Item *current() const { return static_cast<Item *>(currentItem()); }
   Item *owner() const { return shownOwner; }
@@ -197,19 +269,14 @@ public:
     takeEntry(owner, entry);
     delete entry;
   }
-  void removeOwner(Item *owner) {
+  QList<Item *> takeEntries(Item *owner) {
     if (!owner)
-      return;
-    const auto list = storedEntries.take(owner);
-    if (shownOwner == owner) {
-      QSignalBlocker block(this);
-      while (topLevelItemCount() > 0)
-        takeTopLevelItem(0);
-      shownOwner = nullptr;
-      setEnabled(false);
-    }
-    qDeleteAll(list);
+      return {};
+    if (shownOwner == owner)
+      showOwner(nullptr);
+    return storedEntries.take(owner);
   }
+  void removeOwner(Item *owner) { qDeleteAll(takeEntries(owner)); }
   void clearAll() {
     QSignalBlocker block(this);
     while (topLevelItemCount() > 0)
@@ -258,7 +325,7 @@ public:
     setCurrentItem(item);
     scrollToItem(item);
   }
-  void expandAllExceptPrivate() { expandAll(); }
+  void expandAllExceptPrivate() { Tree::expandPublicItems(this); }
 
 protected:
   void dropEvent(QDropEvent *event) override {
@@ -287,7 +354,7 @@ protected:
         return;
       }
     }
-    if (parentItem && seen.size() > 256) {
+    if (!subtreeFits(item, seen.size() + 1)) {
       event->ignore();
       return;
     }
@@ -304,6 +371,7 @@ protected:
         oldParent ? oldParent->indexOfChild(item) : indexOfTopLevelItem(item);
     if (oldParent == parentItem && oldIndex < row)
       --row;
+    QSignalBlocker block(this);
     if (oldParent)
       oldParent->takeChild(oldIndex);
     else
@@ -313,10 +381,8 @@ protected:
     else
       insertTopLevelItem(qBound(0, row, topLevelItemCount()), item);
     syncRootOrder();
-    {
-      QSignalBlocker block(this);
-      setCurrentItem(item);
-    }
+    setCurrentItem(item);
+    block.unblock();
     event->setDropAction(Qt::IgnoreAction);
     event->accept();
     if (moved)
@@ -355,10 +421,7 @@ public:
       QRectF cell(0, i * height() / 27., width(), height() / 27.);
       if (i == active)
         p.fillRect(cell, palette().highlight());
-      QColor gray = palette().window().color().lightness() > 128
-                        ? QColor("#999999")
-                        : QColor("#858585");
-      p.setPen(i == active ? palette().highlightedText().color() : gray);
+      p.setPen(i == active ? palette().highlightedText().color() : QColor("#666666"));
       p.drawText(cell, Qt::AlignCenter, letters.mid(i, 1));
     }
   }

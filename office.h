@@ -4,6 +4,29 @@
 #include <QSvgRenderer>
 #include <QtPrintSupport>
 
+struct MarginPreset {
+  int id;
+  const char *label;
+  int width, margin;
+  QString widthKey() const { return QString("marginPreset%1Width").arg(id); }
+  QString marginKey() const { return QString("marginPreset%1Margin").arg(id); }
+  int savedWidth() const { return preferences().value(widthKey(), width).toInt(); }
+  int savedMargin() const { return preferences().value(marginKey(), margin).toInt(); }
+};
+
+// Settings use persistent IDs, independent of the order in the menu.
+inline constexpr MarginPreset marginPresets[] = {
+    {0, "铺满", 0, 16}, {3, "紧凑", 1040, 23},
+    {1, "适中", 860, 30}, {2, "宽松", 680, 40}};
+
+inline const MarginPreset &currentMarginPreset() {
+  const int id = preferences().value("editorMarginPreset", 0).toInt();
+  for (const auto &preset : marginPresets)
+    if (preset.id == id)
+      return preset;
+  return marginPresets[0];
+}
+
 class ElidedLineEdit : public QLineEdit {
 public:
   using QLineEdit::QLineEdit;
@@ -32,6 +55,22 @@ protected:
     painter.drawText(content,
                      Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine,
                      shown);
+  }
+};
+
+// Center the visible Latin glyphs, independent of the UI font's CJK
+// ascent/descent and of the pressed-label offset used by the native style.
+class MarkdownModeButton : public QToolButton {
+protected:
+  void paintEvent(QPaintEvent *) override {
+    QStyleOptionToolButton option;
+    initStyleOption(&option);
+    option.text.clear();
+    QStylePainter painter(this);
+    painter.drawComplexControl(QStyle::CC_ToolButton, option);
+    const auto ink = fontMetrics().tightBoundingRect(text());
+    painter.setPen(option.palette.color(QPalette::ButtonText));
+    painter.drawText((QRectF(rect()).center() - QRectF(ink).center()).toPoint(), text());
   }
 };
 
@@ -80,20 +119,30 @@ class Office : public QWidget {
   QToolBar *standard = new QToolBar("常用");
   QToolBar *formatBar = nullptr, *extraBar = nullptr, *tableBar = nullptr,
            *codeBar = nullptr, *inlineBar = nullptr, *zoomBar = nullptr;
+  QToolBar *formulaBar = new QToolBar;
   QHash<QToolBar *, QAction *> visibilityChecks;
   QComboBox *family = new QComboBox, *size = new QComboBox,
             *styles = new QComboBox;
   QLabel *status = new QLabel;
+  QToolButton *grammarStatus = new QToolButton;
   QLineEdit *findText = new QLineEdit, *replacement = new QLineEdit;
   QCheckBox *matchCase = new QCheckBox("区分大小写");
   QWidget *search = new QWidget;
   QTextCharFormat brush;
+  double brushPoints = 0;
+  bool markdownBrush = false;
+  QTextListFormat::Style brushList = QTextListFormat::ListStyleUndefined;
+  int brushIndent = 1, brushQuote = 0, brushHeading = 0;
+  std::function<void(int)> paintHeading;
+  QAction *copyFormat = nullptr;
+  QAction *fontColorAction = nullptr, *highlightAction = nullptr;
+  bool plainEditing = false;
+  QList<QToolButton *> painterButtons;
   QAction *painter = nullptr;
   QAction *zhIndent = nullptr;
   QAction *markdownModeAction = nullptr;
   QToolButton *markdownModeButton = nullptr;
   QList<QAction *> pureDisabledActions;
-  QList<QWidget *> pureDisabledWidgets;
   bool painterActive = false;
   bool painterLocked = false;
   bool painterApplying = false;
@@ -104,7 +153,7 @@ class Office : public QWidget {
   static QIcon image(QString name, QIcon fallback = {}) {
     // Keep the coloured Oxygen artwork, but use thin Breeze line icons only
     // for monochrome text-formatting controls.
-    static const QStringList darkIcons = {
+    static const QStringList breezeIcons = {
         "format-text-bold", "format-text-italic", "format-text-underline",
         "format-text-strikethrough", "format-text-superscript",
         "format-text-subscript", "format-justify-left", "format-justify-center",
@@ -113,7 +162,7 @@ class Office : public QWidget {
         "format-line-spacing-normal", "format-line-spacing-triple",
         "format-font-size-less", "format-font-size-more",
         "draw-eraser", "draw-text"};
-    if (darkIcons.contains(name)) {
+    if (breezeIcons.contains(name)) {
       const QString breeze = ":/icons/breeze/" + name + ".svg";
       if (QFile::exists(breeze)) {
         QFile file(breeze);
@@ -139,18 +188,92 @@ class Office : public QWidget {
       return QIcon(oxygen);
     return QIcon::fromTheme(name, fallback);
   }
-  static QIcon colorSwatchIcon(const QColor &color) {
-    QPixmap pixmap(32, 32);
+  static QIcon colorIcon(bool highlight, const QColor &color) {
+    QPixmap pixmap(64, 64);
+    pixmap.setDevicePixelRatio(4);
     pixmap.fill(Qt::transparent);
-    QPainter painter(&pixmap);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(QPen(QApplication::palette().color(QPalette::WindowText),
-                        1.2));
-    painter.setBrush(color);
-    painter.drawRoundedRect(QRectF(6, 6, 20, 20), 2, 2);
-    painter.end();
-    pixmap.setDevicePixelRatio(2);
+    QPainter p(&pixmap);
+    const QColor ink = QApplication::palette().color(QPalette::WindowText);
+    p.setRenderHint(QPainter::Antialiasing);
+    if (highlight) {
+      p.setPen(QPen(ink, 1.25, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+      p.drawPolygon(QPolygonF{{4,7},{10.5,0.5},{14,4},{7.5,10.5}});
+      p.setPen(Qt::NoPen);
+      p.setBrush(ink);
+      p.drawPolygon(QPolygonF{{4.5,7.5},{7,10},{5,12},{1,12}});
+    } else {
+      p.setPen(QPen(ink, 1.7, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin));
+      p.drawPolyline(QPolygonF{{3,11.5},{7.5,1},{8.5,1},{13,11.5}});
+      p.drawLine(QLineF(5,8,11,8));
+    }
+    p.setRenderHint(QPainter::Antialiasing, false);
+    p.fillRect(QRect(0,13,16,3), color);
+    p.end();
     return QIcon(pixmap);
+  }
+  void setupColorButton(QAction *action, QMenu *formatMenu, bool highlight) {
+    (highlight ? highlightAction : fontColorAction) = action;
+    action->setCheckable(true);
+    connect(action, &QAction::triggered, this, &Office::sync);
+    auto *button = qobject_cast<QToolButton *>(formatBar->widgetForAction(action));
+    const QString key = highlight ? "highlightColor" : "fontColor";
+    const QString title = highlight ? "高亮颜色" : "字体颜色";
+    button->setObjectName(key + "Button");
+    button->setPopupMode(QToolButton::MenuButtonPopup);
+    auto *menu = new QMenu(button);
+    button->setMenu(menu);
+    action->setIcon(colorIcon(highlight, Formatting::textColor(highlight)));
+    auto choose = [this, action, key, highlight](const QColor &color) {
+      if (!action->isEnabled() || plainEditing)
+        return;
+      if (color.isValid()) {
+        preferences().setValue(key, color.name());
+        action->setIcon(colorIcon(highlight, color));
+      }
+      formatting->applyColor(highlight, color);
+      sync();
+      page->setFocus();
+    };
+    menu->addAction(highlight ? "无颜色" : "自动", this, [choose] { choose({}); });
+    menu->addSeparator();
+    auto *palette = new QWidgetAction(menu);
+    auto *tiles = new QWidget;
+    auto *grid = new QGridLayout(tiles);
+    grid->setContentsMargins(6, 4, 6, 4);
+    grid->setSpacing(1);
+    const QStringList colors = {
+        "#ffffff", "#e7e6e6", "#bfbfbf", "#a5a5a5", "#808080", "#595959", "#404040", "#000000",
+        "#ffcccc", "#ffe0b2", "#fff2cc", "#d9ead3", "#ccffff", "#cfe2f3", "#d9d2e9", "#f4cccc",
+        "#ff6666", "#ffb347", "#ffff66", "#92d050", "#66e0da", "#66b2ff", "#b4a7d6", "#ff99cc",
+        "#ff0000", "#ff9900", "#ffff00", "#00ff00", "#00ffff", "#0070c0", "#7030a0", "#ff00ff",
+        "#c00000", "#c65911", "#bf9000", "#008000", "#008080", "#0000ff", "#4c2682", "#c00060",
+        "#800000", "#843c0c", "#806000", "#385723", "#005050", "#002060", "#3a165b", "#800040"};
+    int i = 0;
+    for (const auto &name : colors) {
+      auto *tile = new QToolButton(tiles);
+      tile->setFixedSize(21, 21);
+      tile->setToolTip(name);
+      tile->setAccessibleName(name);
+      tile->setStyleSheet(QString(
+          "QToolButton { background:%1; border:1px solid #bdbdbd; }"
+          "QToolButton:hover, QToolButton:focus { border:2px solid #2270b5; }").arg(name));
+      grid->addWidget(tile, i/8, i%8);
+      ++i;
+      connect(tile, &QToolButton::clicked, menu, [menu, choose, name] {
+        menu->close();
+        choose(QColor(name));
+      });
+    }
+    palette->setDefaultWidget(tiles);
+    menu->addAction(palette);
+    menu->addSeparator();
+    auto custom = [this, choose, highlight, title] {
+      const auto color = QColorDialog::getColor(Formatting::textColor(highlight), page, title);
+      if (color.isValid())
+        choose(color);
+    };
+    menu->addAction("其他颜色…", this, custom);
+    formatMenu->addAction(title + "…", this, custom);
   }
   void applyMenuBarStyle(const QColor &sampled = {}) {
     const QPalette appPalette = QApplication::palette();
@@ -247,11 +370,13 @@ class Office : public QWidget {
     preferences().setValue("recentFonts", recent.mid(0, 10));
     preferences().sync();
   }
+  bool showingCodeFonts = false;
   void fillFonts() {
     QSignalBlocker block(family);
     auto value = family->currentText();
     auto recent = preferences().value("recentFonts").toStringList();
-    auto installed = QFontDatabase::families();
+    showingCodeFonts = formatting->codeOnly();
+    auto installed = showingCodeFonts ? monospaceFamilies() : QFontDatabase::families();
     family->clear();
     family->addItem("<默认>");
     family->addItem("字体选项…");
@@ -260,7 +385,7 @@ class Office : public QWidget {
     for (const auto &s : recent) {
       QStringList primary;
       QString english;
-      if (installed.contains(s) || parseScriptFont(s, primary, english)) {
+      if (installed.contains(s) || (!showingCodeFonts && parseScriptFont(s, primary, english))) {
         family->addItem(s);
         recentAdded = true;
       }
@@ -273,9 +398,24 @@ class Office : public QWidget {
     family->setCurrentText(value);
   }
   void changeFont(bool changeSize, const QString &chosen = QString()) {
-    const auto c = page->textCursor();
-    if (!changeSize && Markdown::code(c.block()) && !c.hasSelection())
+    auto c = page->textCursor();
+    if (!changeSize && formatting->codeOnly()) {
+      const auto input = chosen.trimmed();
+      const auto &fonts = monospaceFamilies();
+      const auto index = fonts.indexOf(input, 0, Qt::CaseInsensitive);
+      if (index >= 0 || input == "<默认>") {
+        const auto name = fonts.value(index);
+        const auto old = c.charFormat().stringProperty(MonoMeta::Family);
+        if (c.hasSelection() || (old != name && !(old.isEmpty() && name == codeFontFamily()))) {
+          formatting->changeCodeFamily(name);
+          if (reflowPage)
+            reflowPage();
+        }
+      }
+      page->setFocus();
+      sync();
       return;
+    }
     if (!changeSize && chosen.trimmed() == "<默认>") {
       formatting->applyDefaultFont();
       sync();
@@ -353,9 +493,10 @@ class Office : public QWidget {
       }
     };
     if (changeSize) {
+      c.beginEditBlock();
       formatting->changeCodeFontSizes([](double) { return 0.0; }, points);
       if (c.hasSelection())
-        formatting->changeSelection(update, true);
+        formatting->changeSelection(update);
       else if (!Markdown::code(c.block()) &&
                !formatting->cursorInInlineCode(c) &&
                !Markdown::special(c.charFormat())) {
@@ -363,12 +504,11 @@ class Office : public QWidget {
         update(f);
         page->mergeCurrentCharFormat(f);
       }
+      c.endEditBlock();
     } else if (c.hasSelection()) {
       formatting->changeSelection(update);
     } else if (!Markdown::special(c.charFormat())) {
-      QTextCharFormat f;
-      update(f);
-      page->mergeCurrentCharFormat(f);
+      formatting->changeText(update);
     }
     if (!changeSize) {
       family->setCurrentText(name);
@@ -395,6 +535,8 @@ class Office : public QWidget {
     page->setFocus();
   }
   void paragraph() {
+    if (Formatting::protectedBlocks(page->textCursor()))
+      return;
     auto f = page->textCursor().blockFormat();
     QDialog dialog(this);
     dialog.setWindowTitle("段落");
@@ -446,7 +588,9 @@ class Office : public QWidget {
         this, "在光标处插入文档", {},
         "文档或代码 (*.md *.markdown *.txt *.html *.htm *.v *.sv *.vh *.svh "
         "*.vhd *.vhdl *.sh *.bash *.zsh *.py *.c *.h *.cpp *.hpp *.cc *.cxx "
-        "*.js *.ts *.rs *.go *.java *.sql *.css *.json *.xml *.yaml *.yml);;"
+        "*.js *.ts *.rs *.go *.java *.sql *.css *.json *.xml *.yaml *.yml "
+        "*.cmake Makefile Dockerfile *.ps1 *.bat *.kt *.cs *.rb *.lua *.php "
+        "*.swift *.toml *.jsx *.tsx *.vue *.cu *.asm *.m *.r *.scala *.dart);;"
         "所有文件 (*)");
     if (name.isEmpty())
       return;
@@ -455,11 +599,19 @@ class Office : public QWidget {
       QMessageBox::warning(this, "读取失败", file.errorString());
       return;
     }
-    auto content = QString::fromUtf8(file.readAll());
+    auto content = RawCode::normalized(QString::fromUtf8(file.readAll()));
     auto suffix = QFileInfo(file).suffix().toLower();
+    const auto codeLanguage = RawCode::fileLanguage(QFileInfo(file));
+    if (activeDocument && activeDocument() != page->document()) {
+      auto c = activeCursor();
+      c.insertText(codeLanguage.isEmpty() || preferences().value("insertAsSource", false).toBool()
+                       ? content : RawCode::fenced(content, codeLanguage));
+      setActiveCursor(c);
+      return;
+    }
     const bool insertSource =
         preferences().value("insertAsSource", false).toBool();
-    if (suffix == "txt") {
+    if (suffix == "txt" && codeLanguage.isEmpty()) {
       if (!insertSource) {
         const QString detected = RawCode::detect(content);
         if (!detected.isEmpty() && insertCodeBlock) {
@@ -471,7 +623,14 @@ class Office : public QWidget {
       return;
     }
     if (suffix.startsWith("htm")) {
-      page->insertHtml(content);
+      QTextDocument doc;
+      doc.setDefaultFont(page->document()->defaultFont());
+      doc.setHtml(content);
+      for (auto *table : Markdown::tables(&doc))
+        Markdown::normalizeTable(table);
+      page->textCursor().insertFragment(QTextDocumentFragment(&doc));
+      if (reflowPage)
+        reflowPage();
       return;
     }
     if (insertSource) {
@@ -480,7 +639,6 @@ class Office : public QWidget {
         reflowPage();
       return;
     }
-    const QString codeLanguage = RawCode::suffixLanguage(suffix);
     if (!codeLanguage.isEmpty()) {
       if (insertCodeBlock)
         insertCodeBlock(content, codeLanguage);
@@ -665,9 +823,7 @@ public:
       QTextDocumentWriter writer(&buffer, "ODF");
       ok = writer.write(doc) && file.write(data) == data.size();
     } else if (ok) {
-      QString result = type == "md"    ? Markdown::write(doc, preferences().value("pureMarkdown", false).toBool())
-                       : type == "txt" ? doc->toPlainText()
-                                       : doc->toHtml();
+      QString result = type == "html" ? doc->toHtml() : exportText(type == "md");
       if (type == "html") {
         QMimeDatabase mimeDb;
         for (auto b = doc->begin(); b.isValid(); b = b.next())
@@ -793,11 +949,157 @@ public:
     findText->setFocus();
     findText->selectAll();
   }
+  bool canCopyFormat() const {
+    const auto c = page->textCursor();
+    if (!c.hasSelection())
+      return !Markdown::code(c.block()) && !Markdown::special(c.charFormat());
+    if (c.hasComplexSelection())
+      return false;
+    for (auto b = page->document()->findBlock(c.selectionStart());
+         b.isValid() && b.position() < c.selectionEnd(); b = b.next()) {
+      if (Markdown::code(b))
+        return false;
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto frag = it.fragment();
+        if (frag.position() < c.selectionEnd() &&
+            frag.position() + frag.length() > c.selectionStart() &&
+            Markdown::special(frag.charFormat()))
+          return false;
+      }
+    }
+    return true;
+  }
+  void syncPainter() {
+    if (!copyFormat || !painter)
+      return;
+    const bool allowed = !plainEditing && canCopyFormat();
+    copyFormat->setEnabled(allowed);
+    painter->setEnabled(allowed || (!plainEditing && painterActive));
+    for (auto *button : painterButtons)
+      button->setEnabled(painter->isEnabled());
+  }
+  bool captureBrush() {
+    if (plainEditing || !canCopyFormat())
+      return false;
+    auto cursor = page->textCursor();
+    cursor.setPosition(cursor.selectionStart());
+    const auto block = cursor.blockFormat();
+    const auto *list = cursor.currentList();
+    const auto source = Markdown::textFormat(page->currentCharFormat());
+    if (Markdown::special(source))
+      return false;
+    markdownBrush = markdownModeAction->isChecked();
+    brushList = list ? list->format().style() : QTextListFormat::ListStyleUndefined;
+    brushIndent = list ? list->format().indent() : 1;
+    brushQuote = block.intProperty(QTextFormat::BlockQuoteLevel);
+    brushHeading = block.headingLevel();
+    // Only transfer text styling. Never copy object identity, links, table
+    // markers, syntax metadata or transient display measurements.
+    brush = QTextCharFormat();
+    brush.setFontWeight(source.fontWeight() >= QFont::Bold ? QFont::Bold : QFont::Normal);
+    brush.setFontItalic(source.fontItalic());
+    brush.setFontStrikeOut(source.fontStrikeOut());
+    if (markdownBrush)
+      return true;
+    for (int key : QList<int>{QTextFormat::FontFamilies,
+                              QTextFormat::TextUnderlineStyle, QTextFormat::TextUnderlineColor,
+                              QTextFormat::TextVerticalAlignment, QTextFormat::ForegroundBrush,
+                              QTextFormat::BackgroundBrush, FontMeta::AutoFamily,
+                              FontMeta::Queue, FontMeta::English})
+      if (source.hasProperty(key))
+        brush.setProperty(key, source.property(key));
+    const auto zoom = ZoomMeta::factor(page->document());
+    brushPoints = source.fontPointSize() > 0 ? source.fontPointSize() / zoom
+                                             : defaultFont().pointSizeF() / zoom;
+    return true;
+  }
+  void applyMarkdownBrush(QTextCursor edit) {
+    if (canCopyFormat() && !edit.currentTable() && !Formatting::protectedBlocks(edit)) {
+      if (brushHeading)
+        paintHeading(brushHeading);
+      if (brushList != QTextListFormat::ListStyleUndefined) {
+        QTextListFormat list;
+        list.setStyle(brushList);
+        list.setIndent(brushIndent);
+        if (edit.hasSelection()) {
+          const int end = edit.selectionEnd();
+          edit.setPosition(edit.selectionStart());
+          edit.setPosition(end - 1, QTextCursor::KeepAnchor);
+        }
+        edit.createList(list);
+      }
+      if (brushQuote) {
+        QTextBlockFormat quote;
+        quote.setProperty(QTextFormat::BlockQuoteLevel, brushQuote);
+        quote.setProperty(LayoutMeta::BaseLeft, 30.0 * brushQuote);
+        quote.setLeftMargin(30.0 * brushQuote);
+        edit.mergeBlockFormat(quote);
+      }
+    }
+    formatting->changeText([this](QTextCharFormat &target) {
+      target.setFontWeight(brush.fontWeight());
+      target.setFontItalic(brush.fontItalic());
+      target.setFontStrikeOut(brush.fontStrikeOut());
+    });
+  }
+  void applyBrush() {
+    if (plainEditing || brush.isEmpty() || page->isReadOnly())
+      return;
+    auto edit = page->textCursor();
+    if (markdownBrush || markdownModeAction->isChecked()) {
+      edit.beginEditBlock();
+      applyMarkdownBrush(edit);
+      edit.endEditBlock();
+      if (reflowPage)
+        reflowPage();
+      return;
+    }
+    const auto zoom = ZoomMeta::factor(page->document());
+    const auto points = brushPoints * zoom;
+    auto style = brush;
+    ZoomMeta::setDisplayPointSize(style, points, zoom);
+    edit.beginEditBlock();
+    if (edit.hasSelection() || Markdown::code(edit.block()) ||
+        edit.charFormat().fontFixedPitch() || FormulaMeta::isFormula(edit.charFormat()))
+      formatting->changeCodeFontSizes([](double) { return 0.0; }, points);
+    if (edit.hasSelection())
+      formatting->changeSelection([&](auto &f) { f = style; });
+    else if (canCopyFormat())
+      page->setCurrentCharFormat(style);
+    edit.endEditBlock();
+    if (reflowPage)
+      reflowPage();
+  }
+  void updateAlignments(bool pure) {
+    const bool inTable = page->textCursor().currentTable() != nullptr;
+    for (auto *a : alignments->actions())
+      a->setEnabled(!pure || (inTable && a->data().toInt() != Qt::AlignJustify));
+  }
   void sync() {
+    syncPainter();
+    const bool pure = markdownModeAction && markdownModeAction->isChecked();
+    updateAlignments(pure);
+    if (showingCodeFonts != formatting->codeOnly())
+      fillFonts();
+    family->setEnabled(!pure || showingCodeFonts);
+    size->setEnabled(!pure || showingCodeFonts);
     auto c = page->textCursor();
-    auto f = c.charFormat();
+    auto f = page->currentCharFormat();
     auto *doc = page->document();
+    bool hasText = false, colored = true, highlighted = true;
+    auto sampleColors = [&](const QTextCharFormat &format) {
+      const auto text = Markdown::textFormat(format);
+      if (Markdown::special(text))
+        return;
+      hasText = true;
+      colored &= text.foreground().style() != Qt::NoBrush && text.foreground().color().alpha() > 0;
+      highlighted &= text.background().style() != Qt::NoBrush && text.background().color().alpha() > 0;
+    };
+    if (!c.hasSelection() && !Markdown::code(c.block()))
+      sampleColors(f);
     auto familyDisplay = [&](const QTextCharFormat &format) {
+      if (format.fontFixedPitch())
+        return MonoMeta::family(format, codeFontFamily());
       if (format.hasProperty(FontMeta::Queue) ||
           format.hasProperty(FontMeta::English)) {
         QString display = format.property(FontMeta::Queue)
@@ -811,13 +1113,13 @@ public:
       }
       if (format.property(FontMeta::AutoFamily).toBool())
         return QStringLiteral("<默认>");
-      if (format.property(MonoMeta::Cjk).toBool())
-        return codeFontFamily();
       const QStringList families = format.fontFamilies().toStringList();
       return families.isEmpty() ? QStringLiteral("<默认>")
                                 : families.join(",");
     };
     auto familySignature = [&](const QTextCharFormat &format) {
+      if (format.fontFixedPitch())
+        return QStringLiteral("F:") + MonoMeta::family(format, codeFontFamily());
       if (format.hasProperty(FontMeta::Queue) ||
           format.hasProperty(FontMeta::English)) {
         return QStringLiteral("Q:") +
@@ -827,8 +1129,6 @@ public:
       }
       if (format.property(FontMeta::AutoFamily).toBool())
         return QStringLiteral("A");
-      if (format.property(MonoMeta::Cjk).toBool())
-        return QStringLiteral("F:") + codeFontFamily();
       const QStringList families = format.fontFamilies().toStringList();
       return families.isEmpty() ? QStringLiteral("A")
                                 : QStringLiteral("F:") + families.join(",");
@@ -873,6 +1173,8 @@ public:
           if (from >= to)
             continue;
           const auto format = frag.charFormat();
+          if (!Markdown::code(b) && (colored || highlighted))
+            sampleColors(format);
           if (format.isImageFormat() && !FormulaMeta::isFormula(format))
             continue;
           const double size = displaySize(format);
@@ -891,6 +1193,9 @@ public:
         }
       }
     }
+    const bool colorAllowed = hasText && !plainEditing && !pure;
+    fontColorAction->setChecked(colorAllowed && colored);
+    highlightAction->setChecked(colorAllowed && highlighted);
     if (!family->hasFocus()) {
       QString display;
       if (c.hasSelection()) {
@@ -947,14 +1252,22 @@ public:
   std::function<void()> editMarginPresets, openFontOptions,
       configureUndoLimit, configureRedoLimit;
   std::function<void(bool)> setPureMarkdown;
+  std::function<QString(bool)> exportText;
   std::function<void(bool)> setGrammarCheck;
+  std::function<void()> nextGrammarIssue;
+  void showGrammarCount(int count) {
+    grammarStatus->setVisible(count >= 0);
+    grammarStatus->setEnabled(count > 0);
+    grammarStatus->setText(QString("语法检查：%1 处").arg(qMax(0, count)));
+  }
   std::function<QTextDocument *()> activeDocument;
   std::function<QTextCursor()> activeCursor;
   std::function<void(const QTextCursor &)> setActiveCursor;
   std::function<void()> focusActive;
+  std::function<void(bool)> setPlainEditing;
   std::function<void(const QString &, const QString &)> insertCodeBlock;
-  std::function<void(bool)> setFitLargeImages, setFitLargeTables, setCodeWrap;
-  std::function<void()> copyRich, copyPlain, pasteRich, pasteMarkdown,
+  std::function<void(bool)> setFitLargeImages, setFitLargeTables, setSourceNumbers;
+  std::function<void()> cutSelection, copyRich, copyPlain, pasteRich, pasteMarkdown,
       pastePlain;
   std::function<bool(const QString &)> chooseDataLocation;
   std::function<void(bool)> navigation, cursorBlink, blockCursor;
@@ -976,9 +1289,10 @@ public:
   }
   QList<QToolBar *> toolbars() const {
     return {standard, extraBar, zoomBar, formatBar, tableBar, codeBar,
-            inlineBar};
+            inlineBar, formulaBar};
   }
-  QList<QToolBar *> contextToolbars() const { return {tableBar, codeBar, inlineBar}; }
+  QList<QToolBar *> contextToolbars() const { return {tableBar, codeBar, inlineBar, formulaBar}; }
+  QToolBar *formulaToolbar() const { return formulaBar; }
   void syncToolbarChecks() {
     for (auto it = visibilityChecks.begin(); it != visibilityChecks.end(); ++it) {
       QSignalBlocker block(it.value());
@@ -1002,19 +1316,20 @@ public:
     return QWidget::eventFilter(watched, event);
   }
   void updatePureMarkdownUi(bool on) {
-    family->setEnabled(!on);
-    size->setEnabled(!on);
+    updateAlignments(on);
+    const bool allowFont = !on || formatting->codeOnly();
+    family->setEnabled(allowFont);
+    size->setEnabled(allowFont);
     for (QAction *action : pureDisabledActions)
       if (action)
         action->setEnabled(!on);
-    for (QWidget *widget : pureDisabledWidgets)
-      if (widget)
-        widget->setEnabled(!on);
+    sync();
   }
-  void build(QVBoxLayout *layout, QToolBar *format, QToolBar *extra,
+  void build(QVBoxLayout *layout, QWidget *sourceControls, QToolBar *format, QToolBar *extra,
              QToolBar *tables, QToolBar *code, QToolBar *inlineTools,
              QToolButton *mode, QToolBar *zoom,
              std::function<void(int)> heading) {
+    paintHeading = heading;
     formatBar = format;
     extraBar = extra;
     tableBar = tables;
@@ -1043,6 +1358,9 @@ public:
     tables->setObjectName("tableToolbar");
     code->setObjectName("codeToolbar");
     inlineTools->setObjectName("inlineToolbar");
+    formulaBar->setObjectName("formulaToolbar");
+    formulaBar->setWindowTitle("公式操作");
+    formulaBar->hide();
     zoom->setWindowTitle("缩放");
     tables->setWindowTitle("表格操作");
     code->setWindowTitle("代码块操作");
@@ -1167,7 +1485,9 @@ public:
     file->addSeparator();
     file->addAction("关闭", this, [this] { window()->close(); });
     standard->addSeparator();
-    standardAction(edit, "剪切", "edit-cut", [this] { page->cut(); });
+    standardAction(edit, "剪切", "edit-cut", [this] {
+      cutSelection ? cutSelection() : page->cut();
+    });
     auto copyDefault = [this] {
       if (preferences().value("copyRichByDefault", true).toBool()) {
         if (copyRich)
@@ -1230,15 +1550,9 @@ public:
       else
         page->insertPlainText(QApplication::clipboard()->text());
     });
-    edit->addAction("复制格式", QKeySequence("Ctrl+Shift+C"), this, [this] {
-      brush = page->currentCharFormat();
-    });
-    edit->addAction("粘贴格式", QKeySequence("Ctrl+Shift+V"), this, [this] {
-      if (page->textCursor().hasSelection())
-        formatting->changeSelection([this](auto &f) { f = brush; });
-      else
-        page->mergeCurrentCharFormat(brush);
-    });
+    copyFormat = edit->addAction("复制格式", QKeySequence("Ctrl+Shift+C"), this,
+                                 [this] { captureBrush(); });
+    edit->addAction("粘贴格式", QKeySequence("Ctrl+Shift+V"), this, &Office::applyBrush);
     edit->addSeparator();
     auto *copyRichDefault = edit->addAction("复制默认保留格式");
     copyRichDefault->setCheckable(true);
@@ -1257,36 +1571,39 @@ public:
       preferences().sync();
     });
     edit->addSeparator();
-    edit->addAction("全选", page, &QTextEdit::selectAll);
+    edit->addAction("全选", this, [this] {
+      auto cursor = activeCursor();
+      cursor.select(QTextCursor::Document);
+      setActiveCursor(cursor);
+      focusActive();
+    });
     painter = fmt->addAction(image("draw-brush"), "格式刷");
     painter->setCheckable(true);
-    painter->setToolTip("格式刷：单击使用一次，双击保持，再次点击取消");
     auto *standardPainter = new FormatPainterButton;
     standardPainter->setIcon(image("draw-brush"));
     standardPainter->setCheckable(true);
-    standardPainter->setToolTip("格式刷：单击使用一次，双击保持，再次点击取消");
+    standardPainter->setToolTip(painter->text());
     standard->addWidget(standardPainter);
     auto *formatPainter = new FormatPainterButton;
     formatPainter->setIcon(image("draw-brush"));
     formatPainter->setCheckable(true);
     formatPainter->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     formatPainter->setText("格式刷");
-    formatPainter->setToolTip("格式刷：单击使用一次，双击保持，再次点击取消");
+    formatPainter->setToolTip(painter->text());
     format->addWidget(formatPainter);
+    painterButtons = {standardPainter, formatPainter};
     auto syncPainterUi = [this, standardPainter, formatPainter] {
       const bool active = painterActive;
       painter->setChecked(active);
       standardPainter->setChecked(active);
       formatPainter->setChecked(active);
-      QString tip = active && painterLocked
-                        ? "格式刷（持续模式）：再次点击取消"
-                        : "格式刷：单击使用一次，双击保持，再次点击取消";
-      painter->setToolTip(tip);
-      standardPainter->setToolTip(tip);
-      formatPainter->setToolTip(tip);
+      syncPainter();
     };
     auto startPainter = [this, syncPainterUi](bool locked) {
-      brush = page->currentCharFormat();
+      if (!captureBrush()) {
+        syncPainterUi();
+        return;
+      }
       painterActive = true;
       painterLocked = locked;
       painterApplying = true;
@@ -1322,7 +1639,7 @@ public:
       if (!painterActive || painterApplying || !page->textCursor().hasSelection())
         return;
       painterApplying = true;
-      formatting->changeSelection([this](auto &f) { f = brush; });
+      applyBrush();
       painterApplying = false;
       if (!painterLocked)
         stopPainter();
@@ -1370,6 +1687,8 @@ public:
     family->setFixedWidth(180);
     family->setInsertPolicy(QComboBox::NoInsert);
     fillFonts();
+    connect(qApp, &QGuiApplication::fontDatabaseChanged, this, &Office::fillFonts,
+            Qt::QueuedConnection);
     family->completer()->setFilterMode(Qt::MatchContains);
     family->completer()->setCompletionMode(QCompleter::PopupCompletion);
     size->setEditable(true);
@@ -1416,8 +1735,6 @@ public:
                                         {"删除线", "format-text-strikethrough"},
                                         {"无序列表", "format-list-unordered"},
                                         {"有序列表", "format-list-ordered"},
-                                        {"文字颜色", "format-text-color"},
-                                        {"高亮", "format-fill-color"},
                                         {"清除选中格式", "draw-eraser"},
                                         {"字体和字号", "draw-text"}}) {
       auto *a = commands[pair.first];
@@ -1426,71 +1743,17 @@ public:
     }
     commands["字体和字号"]->setShortcut(QKeySequence("Ctrl+D"));
     commands["清除选中格式"]->setShortcut(QKeySequence("Ctrl+Space"));
-    auto *highlightColor = new QAction("高亮颜色…", this);
-    auto refreshHighlightIcon = [highlightColor] {
-      QColor color(
-          preferences().value("highlightColor", "#ffff00").toString());
-      if (!color.isValid())
-        color = QColor("#ffff00");
-      highlightColor->setIcon(colorSwatchIcon(color));
-      highlightColor->setToolTip("高亮颜色…（当前 " + color.name() + "）");
-    };
-    refreshHighlightIcon();
-    connect(highlightColor, &QAction::triggered, this,
-            [this, highlightColor, refreshHighlightIcon] {
-      QColor current(
-          preferences().value("highlightColor", "#ffff00").toString());
-      if (!current.isValid())
-        current = QColor("#ffff00");
-      const QColor color = QColorDialog::getColor(current, this, "高亮颜色");
-      if (color.isValid()) {
-        preferences().setValue("highlightColor", color.name());
-        preferences().sync();
-        refreshHighlightIcon();
-      }
-    });
-    fmt->addAction(highlightColor);
     extra->removeAction(commands["下划线"]);
     format->insertAction(commands["删除线"], commands["下划线"]);
     for (const QString &name : {"字体和字号", "高亮", "文字颜色", "清除选中格式"}) {
       extra->removeAction(commands[name]);
       format->insertAction(commands["加粗"], commands[name]);
     }
-    format->insertAction(commands["文字颜色"], highlightColor);
-    auto *fontColor = new QAction("字体颜色…", this);
-    auto refreshFontColorIcon = [fontColor] {
-      QColor color(preferences().value("fontColor", "#ff0000").toString());
-      if (!color.isValid())
-        color = QColor("#ff0000");
-      fontColor->setIcon(colorSwatchIcon(color));
-      fontColor->setToolTip("字体颜色…（当前 " + color.name() + "）");
-    };
-    refreshFontColorIcon();
-    connect(fontColor, &QAction::triggered, this,
-            [this, fontColor, refreshFontColorIcon] {
-              QColor current(
-                  preferences().value("fontColor", "#ff0000").toString());
-              if (!current.isValid())
-                current = QColor("#ff0000");
-              const QColor color =
-                  QColorDialog::getColor(current, this, "字体颜色");
-              if (color.isValid()) {
-                preferences().setValue("fontColor", color.name());
-                preferences().sync();
-                refreshFontColorIcon();
-              }
-            });
-    QAction *afterTextColor = nullptr;
-    const auto formatActions = format->actions();
-    for (int i = 0; i + 1 < formatActions.size(); ++i)
-      if (formatActions.at(i) == commands["文字颜色"]) {
-        afterTextColor = formatActions.at(i + 1);
-        break;
-      }
-    if (afterTextColor)
-      format->insertAction(afterTextColor, fontColor);
-    else
-      format->addAction(fontColor);
+    for (bool highlight : {true, false}) {
+      auto *action = commands[highlight ? "高亮" : "文字颜色"];
+      fmt->addAction(action);
+      setupColorButton(action, fmt, highlight);
+    }
     format->addSeparator();
     for (auto pair : QList<QPair<QString, Qt::AlignmentFlag>>{
              {"左对齐", Qt::AlignLeft},
@@ -1502,7 +1765,20 @@ public:
       const QString iconName = "format-justify-" + id;
       auto *a =
           format->addAction(image(iconName), pair.first, this, [this, pair] {
-            page->setAlignment(pair.second);
+            const auto c = page->textCursor();
+            auto *table = c.currentTable();
+            int row = -1, rows = -1, col = -1, cols = -1;
+            c.selectedTableCells(&row, &rows, &col, &cols);
+            const bool pure = markdownModeAction->isChecked();
+            if (table && pure && cols < 1) {
+              const auto cell = table->cellAt(c);
+              col = cell.column();
+              cols = cell.columnSpan();
+            }
+            if (table && cols > 0 && (pure || (row == 0 && rows == table->rows())))
+              Markdown::alignCells(table, col, cols, pair.second);
+            else
+              page->setAlignment(pair.second);
             if (reflowPage)
               reflowPage();
           });
@@ -1525,6 +1801,8 @@ public:
           image(iconName),
           delta > 0 ? "增加缩进" : "减少缩进", this, [this, delta] {
             auto c = page->textCursor();
+            if (Formatting::protectedBlocks(c))
+              return;
             QTextBlockFormat b;
             b.setIndent(qMax(0, c.blockFormat().indent() + delta));
             c.mergeBlockFormat(b);
@@ -1600,6 +1878,8 @@ public:
                               int percent) {
       auto *a = fmt->addAction(label, this, [this, percent] {
         auto c = page->textCursor();
+        if (Formatting::protectedBlocks(c))
+          return;
         const int start = c.selectionStart(), end = c.selectionEnd();
         QTextCursor edit(page->document());
         edit.beginEditBlock();
@@ -1658,6 +1938,7 @@ public:
       auto c = page->textCursor();
       const auto resize = [&](double current) { return nextFor(current, up); };
       if (c.hasSelection()) {
+        c.beginEditBlock();
         formatting->changeCodeFontSizes(resize);
         formatting->changeSelection(
             [&](QTextCharFormat &f) {
@@ -1665,8 +1946,8 @@ public:
                   f.fontPointSize() > 0 ? f.fontPointSize() : fallback;
               ZoomMeta::setDisplayPointSize(f, nextFor(current, up), zoom);
               f.clearProperty(QTextFormat::FontSizeAdjustment);
-            },
-            true);
+            });
+        c.endEditBlock();
       } else if (Markdown::code(c.block()) ||
                  formatting->cursorInInlineCode(c) ||
                  formatting->cursorInFormula(c)) {
@@ -1702,7 +1983,7 @@ public:
                 page->currentCharFormat().verticalAlignment() == type
                     ? QTextCharFormat::AlignNormal
                     : type);
-            page->mergeCurrentCharFormat(f);
+            formatting->changeText([&](auto &target) { target.merge(f); });
           });
       a->setShortcut(up ? QKeySequence("Ctrl+Alt+Shift+=")
                         : QKeySequence("Ctrl+Alt+="));
@@ -1748,7 +2029,10 @@ public:
         image("edit-table-cell-merge"), "合并选中单元格", this, [this] {
           auto c = page->textCursor();
           if (auto *t = c.currentTable(); t && c.hasComplexSelection()) {
+            c.beginEditBlock();
             t->mergeCells(c);
+            Markdown::normalizeTable(t);
+            c.endEditBlock();
             if (reflowPage)
               reflowPage();
           }
@@ -1759,7 +2043,10 @@ public:
                                           auto c = page->textCursor();
                                           if (auto *t = c.currentTable()) {
                                             auto cell = t->cellAt(c);
+                                            c.beginEditBlock();
                                             t->splitCell(cell.row(), cell.column(), 1, 1);
+                                            Markdown::normalizeTable(t);
+                                            c.endEditBlock();
                                             if (reflowPage) reflowPage();
                                           }
                                         });
@@ -1781,6 +2068,22 @@ public:
     grammarAction->setChecked(
         preferences().value("grammarCheck", false).toBool());
     grammarAction->setToolTip("可选语法检查（中文/英文/日文）");
+    auto *language = tools->addMenu("语法检查语言");
+    auto *languageGroup = new QActionGroup(language);
+    const auto currentLanguage = preferences().value("grammarLanguage", "auto").toString();
+    for (const auto &choice : QList<QPair<QString, QString>>{
+             {"自动（中、英、日）", "auto"}, {"中文", "zh"}, {"英文", "en"}, {"日文", "ja"}}) {
+      auto *action = language->addAction(choice.first);
+      languageGroup->addAction(action);
+      action->setData(choice.second);
+      action->setCheckable(true);
+      action->setChecked(currentLanguage == choice.second);
+    }
+    connect(languageGroup, &QActionGroup::triggered, this, [this, grammarAction](QAction *a) {
+      preferences().setValue("grammarLanguage", a->data());
+      if (grammarAction->isChecked() && setGrammarCheck)
+        setGrammarCheck(true);
+    });
     connect(grammarAction, &QAction::toggled, this, [this](bool on) {
       preferences().setValue("grammarCheck", on);
       preferences().sync();
@@ -1788,8 +2091,8 @@ public:
         setGrammarCheck(on);
     });
     tools->addAction("字数统计", this, [this] {
-      auto c = page->textCursor();
-      auto text = c.hasSelection() ? c.selectedText() : page->toPlainText();
+      auto c = activeCursor();
+      auto text = c.hasSelection() ? c.selectedText() : c.document()->toPlainText();
       int chars = text.size();
       int paragraphs = text.count(QRegularExpression("[\\n\\x{2029}]")) + 1;
       text.remove(QRegularExpression("\\s"));
@@ -1804,7 +2107,20 @@ public:
     codeMenu->addAction(commands["代码块"]);
     codeMenu->addActions(code->actions());
     status->setFrameStyle(QFrame::Panel | QFrame::Sunken);
-    layout->addWidget(status);
+    auto *statusRow = new QHBoxLayout;
+    statusRow->setSpacing(3);
+    layout->addLayout(statusRow);
+    statusRow->addWidget(status, 1);
+    grammarStatus->setObjectName("grammarStatus");
+    grammarStatus->setAutoRaise(true);
+    grammarStatus->setToolTip("跳到下一处，悬停查看原因");
+    grammarStatus->hide();
+    statusRow->addWidget(grammarStatus);
+    statusRow->addWidget(sourceControls);
+    connect(grammarStatus, &QToolButton::clicked, this, [this] {
+      if (nextGrammarIssue)
+        nextGrammarIssue();
+    });
     status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     navAction = view->addAction("大纲");
     navAction->setCheckable(true);
@@ -1841,16 +2157,15 @@ public:
     auto *marginMenu = view->addMenu("左右留白");
     auto *marginGroup = new QActionGroup(marginMenu);
     marginGroup->setExclusive(true);
-    const int currentMargin = preferences().value("editorMarginPreset", 0).toInt();
-    const QStringList marginLabels = {"紧凑（铺满）", "适中", "宽松"};
-    for (int i = 0; i < marginLabels.size(); ++i) {
-      auto *a = marginMenu->addAction(marginLabels[i]);
+    const int currentMargin = currentMarginPreset().id;
+    for (const auto &preset : marginPresets) {
+      auto *a = marginMenu->addAction(preset.label);
       a->setCheckable(true);
-      a->setChecked(currentMargin == i);
+      a->setChecked(currentMargin == preset.id);
       marginGroup->addAction(a);
-      connect(a, &QAction::triggered, this, [this, i] {
+      connect(a, &QAction::triggered, this, [this, id = preset.id] {
         if (setMarginPreset)
-          setMarginPreset(i);
+          setMarginPreset(id);
       });
     }
     marginMenu->addSeparator();
@@ -1872,12 +2187,47 @@ public:
       if (setFitLargeTables)
         setFitLargeTables(on);
     });
-    auto *codeWrap = view->addAction("代码自动换行");
-    codeWrap->setCheckable(true);
-    codeWrap->setChecked(preferences().value("codeWrap", true).toBool());
-    connect(codeWrap, &QAction::toggled, this, [this](bool on) {
-      if (setCodeWrap)
-        setCodeWrap(on);
+    auto *wrapping = view->addMenu("代码块换行");
+    auto *wrapModes = new QActionGroup(wrapping);
+    for (const auto &choice : QList<QPair<QString, CodeWrap>>{
+             {"自动换行", CodeWrap::Wrap},
+             {"不换行（块内横向滚动）", CodeWrap::Scroll},
+             {"不换行（允许超出留白）", CodeWrap::Overflow}}) {
+      auto *a = wrapping->addAction(choice.first);
+      wrapModes->addAction(a);
+      a->setCheckable(true);
+      a->setChecked(codeWrapMode() == choice.second);
+      connect(a, &QAction::triggered, this, [this, mode = choice.second] {
+        preferences().setValue("codeWrap", mode == CodeWrap::Scroll
+                                               ? QVariant("scroll") : QVariant(mode == CodeWrap::Wrap));
+        reflowPage();
+      });
+    }
+    auto *sourceNumbers = view->addAction("源码行号");
+    sourceNumbers->setCheckable(true);
+    sourceNumbers->setChecked(preferences().value("sourceLineNumbers", true).toBool());
+    connect(sourceNumbers, &QAction::toggled, this, [this](bool on) {
+      preferences().setValue("sourceLineNumbers", on);
+      setSourceNumbers(on);
+    });
+    auto shading = [this, view](const QString &name, const QString &key, bool initial) {
+      auto *action = view->addAction(name);
+      action->setCheckable(true);
+      action->setChecked(preferences().value(key, initial).toBool());
+      connect(action, &QAction::toggled, this, [this, key](bool on) {
+        preferences().setValue(key, on);
+        preferences().sync();
+        reflowPage();
+      });
+    };
+    shading("代码底纹", "codeShading", true);
+    shading("代码块底纹", "codeBlockShading", false);
+    auto *codeNumbers = view->addAction("代码块行号");
+    codeNumbers->setCheckable(true);
+    codeNumbers->setChecked(preferences().value("codeLineNumbers", false).toBool());
+    connect(codeNumbers, &QAction::toggled, this, [this](bool on) {
+      preferences().setValue("codeLineNumbers", on);
+      reflowPage();
     });
     markdownModeAction = view->addAction("Markdown");
     markdownModeAction->setCheckable(true);
@@ -1885,7 +2235,8 @@ public:
         preferences().value("pureMarkdown", false).toBool());
     markdownModeAction->setToolTip(
         "纯 Markdown 模式：禁用会生成 HTML/CSS 的格式功能");
-    markdownModeButton = new QToolButton;
+    markdownModeButton = new MarkdownModeButton;
+    markdownModeButton->setFixedHeight(22);
     markdownModeButton->setText("Markdown");
     markdownModeButton->setCheckable(true);
     markdownModeButton->setAutoRaise(true);
@@ -1949,21 +2300,24 @@ public:
     auto *raw = view->addAction("源码", QKeySequence("Ctrl+Alt+M"),
                                 mode, &QToolButton::click);
     raw->setCheckable(true);
-    connect(mode, &QToolButton::toggled, raw, &QAction::setChecked);
+    connect(mode, &QToolButton::toggled, raw, [mode, raw] { raw->setChecked(mode->isChecked()); });
     view->addSeparator();
     view->addAction("恢复默认布局", this, [this] {
       if (resetLayout)
         resetLayout();
     });
-    connect(mode, &QToolButton::toggled, this,
-            [this, file, edit, insert, fmt, tools, table](bool on) {
-              for (auto *menu : {insert, fmt, tools, table})
-                menu->setEnabled(!on);
-              standard->setDisabled(on);
-              Q_UNUSED(file);
-              Q_UNUSED(edit);
-              Q_UNUSED(status);
-            });
+    setPlainEditing = [this, insert, fmt, tools, table, link = commands["链接"],
+                       stopPainter](bool on) {
+      plainEditing = on;
+      for (auto *menu : {insert, fmt, tools, table})
+        menu->setEnabled(!on);
+      for (auto *bar : {formatBar, extraBar, tableBar, codeBar, inlineBar})
+        bar->setEnabled(!on);
+      link->setEnabled(!on);
+      if (on)
+        stopPainter();
+      sync();
+    };
     help->addAction("快捷键", this, [this] {
       QMessageBox::information(
           this, "Guidance",
@@ -1976,6 +2330,7 @@ public:
           "缩放：Ctrl+滚轮\n恢复缩放：Ctrl+0\n切换源码：Ctrl+Alt+M");
     });
     connect(page, &QTextEdit::cursorPositionChanged, this, &Office::sync);
+    connect(page, &QTextEdit::selectionChanged, this, &Office::sync);
     connect(page, &QTextEdit::currentCharFormatChanged, this, &Office::sync);
     connect(page, &QTextEdit::textChanged, this, &Office::sync);
     connect(commands["字体和字号"], &QAction::triggered, this, [this] {
@@ -1986,19 +2341,13 @@ public:
       static const QSet<QString> blocked{
           "字体和字号", "下划线", "文字颜色", "高亮", "高亮颜色…",
           "字体颜色…", "增大字号", "减小字号", "上标", "下标",
-          "左对齐", "居中", "右对齐", "两端对齐", "增加缩进", "减少缩进",
+          "增加缩进", "减少缩进",
           "段落和行距…", "中文首行缩进", "单倍行距", "1.5 倍行距",
-          "两倍行距", "格式刷", "复制格式", "粘贴格式",
-          "复制（保留格式）", "粘贴（保留格式）", "表格左对齐",
-          "表格居中", "表格右对齐", "单元格底色…"};
+          "两倍行距", "单元格底色…"};
       QList<QAction *> allActions;
       for (QToolBar *bar : toolbars()) {
         for (QAction *action : bar->actions())
           allActions.append(action);
-        for (QToolButton *button : bar->findChildren<QToolButton *>())
-          if (auto *painterButton =
-                  dynamic_cast<FormatPainterButton *>(button))
-            pureDisabledWidgets.append(painterButton);
       }
       for (QMenu *menu : menus->findChildren<QMenu *>()) {
         for (QAction *action : menu->actions())
@@ -2014,8 +2363,6 @@ public:
         seen.insert(action);
         pureDisabledActions.append(action);
       }
-      pureDisabledWidgets.append(family);
-      pureDisabledWidgets.append(size);
       updatePureMarkdownUi(markdownModeAction &&
                            markdownModeAction->isChecked());
     }

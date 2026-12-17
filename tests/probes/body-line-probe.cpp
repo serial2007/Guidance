@@ -1,0 +1,127 @@
+#define main appMain
+#include "main.cpp"
+#undef main
+#include "tests/testfonts.h"
+#include <QtTest/QTest>
+#include <iostream>
+
+static void check(bool ok, const char *reason) {
+  if (!ok) {
+    std::cerr << "FAIL " << reason << '\n';
+    std::exit(1);
+  }
+}
+
+int main(int argc, char **argv) {
+  QApplication app(argc, argv);
+  QTemporaryDir temp;
+  dataDirectory() = temp.path();
+  const TestFonts fonts;
+  fonts.apply();
+  preferences().setValue("fontSize", 11);
+  preferences().setValue("zoom", 6);
+  Diary diary(temp.path());
+  check(diary.start(), "startup");
+  diary.resize(1300, 700);
+  diary.show();
+  app.processEvents();
+  Editor *ed = nullptr;
+  for (auto *w : diary.findChildren<QWidget *>())
+    if ((ed = dynamic_cast<Editor *>(w)))
+      break;
+  auto *page = dynamic_cast<WritingPage *>(diary.findChild<QTextEdit *>());
+  auto commit = [&](const QString &text) {
+    QInputMethodEvent event;
+    event.setCommitString(text);
+    QApplication::sendEvent(page, &event);
+    app.processEvents();
+  };
+  auto inputFont = [&] {
+    QInputMethodQueryEvent query(Qt::ImFont);
+    QApplication::sendEvent(page, &query);
+    return query.value(Qt::ImFont).value<QFont>().family();
+  };
+  const QString a = "纯洁干净的Markdown", b = "无添加，无污染";
+  auto verify = [&] {
+    auto *doc = page->document();
+    check(doc->blockCount() == 2 && doc->begin().text() == a && doc->lastBlock().text() == b,
+          "exactly two lines");
+    const auto first = page->cursorRect(QTextCursor(doc->begin()));
+    const auto second = page->cursorRect(QTextCursor(doc->lastBlock()));
+    check(doc->begin().blockFormat().bottomMargin() == 0 &&
+              second.top() - first.bottom() <= 3, "no paragraph gap");
+    const auto md = Markdown::write(doc, true);
+    std::cerr << "body=[" << md.toStdString() << "]\n";
+    check(md == a + "\n" + b, "one bare newline without trailing spaces");
+  };
+  ed->load("", "");
+  page->setFocus();
+  commit("纯洁干净的");
+  check(inputFont() == fonts.latin, "input font after Chinese");
+  QInputMethodEvent preedit("mark", {});
+  QApplication::sendEvent(page, &preedit);
+  bool english = false;
+  for (const auto &range : page->textCursor().block().layout()->formats())
+    if (range.format.fontFamilies().toStringList().contains(fonts.latin))
+      english = true;
+  check(english, "Latin preedit font");
+  commit("Markdown");
+  QTest::keyClick(page, Qt::Key_Return);
+  commit(b);
+  verify();
+  check(inputFont() == fonts.latin, "input font after second line");
+  auto *doc = page->document();
+  check(doc->find("Markdown").charFormat().fontFamilies().toStringList().contains(fonts.latin) &&
+            doc->find("纯洁").charFormat().fontFamilies().toStringList().contains(fonts.primary),
+        "committed script fonts");
+  const auto dir = qEnvironmentVariable("GUIDANCE_GRID_SHOTS");
+  if (!dir.isEmpty())
+    page->viewport()->grab().save(QDir(dir).filePath("body-lines.png"));
+  const auto md = Markdown::write(doc);
+  const auto rich = RichDocument::write(doc);
+  ed->load(md, rich);
+  app.processEvents();
+  verify();
+  ed->load(md, "");
+  app.processEvents();
+  verify();
+  const QString longLine = QString("the quick brown fox ").repeated(18).trimmed();
+  const QString prose = longLine + "\n" + QString("中文").repeated(80) + "\n`a|b`\nlast";
+  ed->load(prose, "");
+  check(page->document()->blockCount() == 4, "literal pipe does not swallow a line");
+  check(Markdown::write(page->document(), true) == prose, "no automatic source wraps");
+  ed->load("leftRIGHTend", "");
+  page->setTextCursor(page->document()->find("RIGHT"));
+  QTest::keyClick(page, Qt::Key_Return);
+  check(Markdown::write(page->document(), true) == "left\nend", "replace selection with one LF");
+  page->undoWithCursor();
+  check(page->toPlainText() == "leftRIGHTend", "undo line and selection together");
+  ed->load("left", "");
+  page->moveCursor(QTextCursor::End);
+  for (int n = 1; n <= 3; ++n) {
+    QTest::keyClick(page, Qt::Key_Return);
+    check(Markdown::write(page->document(), true) == "left" + QString(n, '\n'), "exact final LF count");
+  }
+  commit("right");
+  check(Markdown::write(page->document(), true) == "left\n\n\nright", "preserve empty lines");
+  ed->load("left\n\n\nright", "");
+  check(Markdown::write(page->document(), true)=="left\n\n\nright", "reopen consecutive empty lines");
+  const auto mixed = longLine + " $x$ " + longLine + " `code` last\nnext";
+  ed->load(mixed, "");
+  std::cerr << "mixed: [" << Markdown::write(page->document(), true).toStdString() << "]\n";
+  check(Markdown::write(page->document(), true)==mixed, "mixed long line stays physical line");
+  ed->load("中文", "");
+  page->moveCursor(QTextCursor::End);
+  QTextCharFormat local;
+  local.setFontFamilies({fonts.primary});
+  local.setProperty(FontMeta::Queue, QStringList{fonts.primary});
+  local.setProperty(FontMeta::English, fonts.otherLatin);
+  page->setCurrentCharFormat(local);
+  check(inputFont() == fonts.otherLatin, "local override precedes global override");
+  commit("ABC中文");
+  check(page->document()->find("ABC").charFormat().fontFamilies().toStringList().contains(fonts.otherLatin),
+        "local English commit");
+  ed->load("```cpp\nfirst\nsecond\n```\n\n# Heading\n\n- one\n- two\n", "");
+  check(inputFont() != fonts.latin, "code keeps monospace IME");
+  check(Markdown::write(page->document(), true).contains("first\nsecond\n```"), "code intact");
+}

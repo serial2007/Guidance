@@ -1,6 +1,7 @@
 #define main appMain
 #include "main.cpp"
 #undef main
+#include "tests/testfonts.h"
 #include <QtTest/QTest>
 #include <iostream>
 static void req(bool c,const QString&m){if(!c){std::cerr<<"FAIL "<<m.toStdString()<<"\n";exit(1);}}
@@ -24,14 +25,15 @@ static QString outsideCodeFences(const QString &md){
 static double contrast(QColor a,QColor b){auto lum=[](QColor c){double r=c.redF(),g=c.greenF(),bl=c.blueF();auto f=[](double v){return v<=0.03928?v/12.92:std::pow((v+0.055)/1.055,2.4);};return 0.2126*f(r)+0.7152*f(g)+0.0722*f(bl);};double x=lum(a),y=lum(b);return (std::max(x,y)+0.05)/(std::min(x,y)+0.05);}
 int main(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
- preferences().setValue("fontQueue",QStringList{"宋体"});preferences().setValue("englishFontOverride","Times New Roman");preferences().setValue("fontSize",11);preferences().setValue("codeFont","Hack");preferences().setValue("zoom",0);preferences().setValue("codeWrap",true);preferences().setValue("fitLargeImages",true);preferences().setValue("fitLargeTables",true);preferences().setValue("pureMarkdown",false);
+ TestFonts().apply();
+ preferences().setValue("fontSize",11);preferences().setValue("zoom",0);preferences().setValue("codeWrap",true);preferences().setValue("fitLargeImages",true);preferences().setValue("fitLargeTables",true);preferences().setValue("pureMarkdown",false);
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
  Diary d(dir);req(d.start(),"start");d.resize(1150,720);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
  auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());req(ed&&page,"widgets");
  QToolButton*mode=nullptr;for(auto*b:d.findChildren<QToolButton*>())if(b->isCheckable()&&(b->toolTip()=="源码"||b->toolTip()=="返回排版"))mode=b;req(mode,"source mode button");
  QAction*zoomIn=findAction(&d,"放大");QAction*zoomOut=findAction(&d,"缩小");QAction*zoomReset=findAction(&d,"恢复默认大小");req(zoomIn&&zoomOut&&zoomReset,"zoom actions");
- QAction*fitImg=findAction(&d,"缩小超大图片");QAction*fitTable=findAction(&d,"缩小过宽表格");QAction*codeWrap=findAction(&d,"代码自动换行");QAction*pure=findAction(&d,"Markdown");req(fitImg&&fitTable&&codeWrap&&pure,"view actions");
+ QAction*fitImg=findAction(&d,"缩小超大图片");QAction*fitTable=findAction(&d,"缩小过宽表格");QAction*codeWrap=findAction(&d,"自动换行");QAction*overflow=findAction(&d,"不换行（允许超出留白）");QAction*pure=findAction(&d,"Markdown");req(fitImg&&fitTable&&codeWrap&&overflow&&pure,"view actions");
  QString corpusDir=qEnvironmentVariableIsSet("GUIDANCE_CORPUS_DIR")?QString::fromUtf8(qgetenv("GUIDANCE_CORPUS_DIR")):QStringLiteral("build/tmp/corpus");
  QDir cdir(corpusDir);req(cdir.exists(),"corpus dir");
  QStringList files=cdir.entryList({"*.md","*.txt"},QDir::Files,QDir::Name);req(!files.isEmpty(),"corpus files");
@@ -39,7 +41,8 @@ int main(int argc,char**argv){
  req(contrast(baseBg,baseFg)>4.5,"palette text contrast");
  auto checkInvariants=[&](const char*tag){
   auto*doc=page->document();Stats st=stats(doc);req(st.blocks>0,"blocks");
-  const int z=0;Q_UNUSED(z);
+  // QTextDocument lays out long pages lazily; finish it before inspecting lines.
+  doc->documentLayout()->documentSize();
   double lastTop=-1e9;double lastBottom=-1e9;
   for(auto b=doc->begin();b.isValid();b=b.next()){
     const auto bf=b.blockFormat();
@@ -74,7 +77,7 @@ int main(int argc,char**argv){
     lastTop=br.top();lastBottom=qMax(lastBottom,br.bottom());
     if(auto*l=b.layout()){
       const QString txt=b.text();const bool needsLine=!txt.trimmed().isEmpty()||!b.textList();
-      if(needsLine&&l->lineCount()==0)req(false,QString(tag)+" block has no lines");
+      if(needsLine&&l->lineCount()==0)req(false,QString(tag)+" block has no lines: number="+QString::number(b.blockNumber())+" length="+QString::number(b.length())+" table="+QString::number(QTextCursor(b).currentTable()!=nullptr)+" text="+b.text().left(40)+" visible="+QString::number(b.isVisible())+" y="+QString::number(br.y())+" height="+QString::number(br.height()));
       for(int i=0;i<l->lineCount();++i){const auto ln=l->lineAt(i);req(std::isfinite(ln.height())&&ln.height()>0.0,QString(tag)+" line height");req(std::isfinite(ln.naturalTextWidth())&&ln.naturalTextWidth()>=0.0,QString(tag)+" line width");}
     }
   }
@@ -82,7 +85,9 @@ int main(int argc,char**argv){
   // Render readability: page must contain visible ink, no blank/collapsed view, and visible formulas must be drawn
   QImage shot(page->viewport()->size(),QImage::Format_ARGB32);shot.fill(baseBg);QPainter p(&shot);page->viewport()->render(&p);p.end();
   QColor bg=baseBg;int nonBg=0;for(int y=0;y<shot.height();y+=2)for(int x=0;x<shot.width();x+=2){if(shot.pixelColor(x,y)!=bg)nonBg++;}
-  req(nonBg>20,QString(tag)+" rendered visible content");
+   req(nonBg>20,QString(tag)+QString(" rendered visible content; scroll=%1,%2 viewport=%3x%4 height=%5 cursor=%6")
+       .arg(page->horizontalScrollBar()->value()).arg(page->verticalScrollBar()->value())
+       .arg(shot.width()).arg(shot.height()).arg(docH).arg(page->cursorRect().top()));
   int visibleFormulas=0,inkedFormulas=0;
   for(auto b=doc->begin();b.isValid();b=b.next()){for(auto it=b.begin();!it.atEnd();++it){const auto cf=it.fragment().charFormat();if(!FormulaMeta::isFormula(cf))continue;int pos=it.fragment().position();QTextCursor ca(doc),cb(doc);ca.setPosition(pos);cb.setPosition(pos+1);QRect r1=page->cursorRect(ca),r2=page->cursorRect(cb);QSize sz(qRound(cf.toImageFormat().width()),qRound(cf.toImageFormat().height()));QRect fr(r1.left(),r1.top(),sz.width(),sz.height());if(!shot.rect().intersects(fr))continue;visibleFormulas++;int dark=0;QRect crop=fr.intersected(shot.rect());for(int y=crop.top();y<=crop.bottom();++y)for(int x=crop.left();x<=crop.right();++x){if(shot.pixelColor(x,y)!=baseBg)dark++;}if(dark>1)inkedFormulas++;}
     if(visibleFormulas>20)break;}
@@ -146,7 +151,7 @@ int main(int argc,char**argv){
    zoomReset->trigger();app.processEvents();page->reflowLayout();app.processEvents();checkInvariants((tag+"|zoom-reset").toUtf8().constData());
    // All combinations of main layout/view options
    for(int wi=0;wi<2;wi++)for(int ti=0;ti<2;ti++)for(int ci=0;ci<2;ci++){
-     setChecked(fitImg,wi);setChecked(fitTable,ti);setChecked(codeWrap,ci);page->reflowLayout();app.processEvents();
+     setChecked(fitImg,wi);setChecked(fitTable,ti);setChecked(ci?codeWrap:overflow,true);page->reflowLayout();app.processEvents();
      checkInvariants((tag+QString("|opts-%1%2%3").arg(wi).arg(ti).arg(ci)).toUtf8().constData());
    }
    setChecked(fitImg,true);setChecked(fitTable,true);setChecked(codeWrap,true);page->reflowLayout();app.processEvents();

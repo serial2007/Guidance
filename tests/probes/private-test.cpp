@@ -8,7 +8,7 @@ int main(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());
  QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());
  QApplication app(argc,argv);app.setApplicationName("Test");
- preferences().setValue("fontQueue",QStringList{"宋体"});preferences().setValue("fontSize",11);
+ preferences().setValue("fontSize",11);
  QString dir=data.path()+"/store";QDir().mkpath(dir+"/entries");
  auto writeEntry=[&](QString title,QString file){
    writeJsonFile(dir+"/"+file,QJsonObject{{"title",title},{"body",title},{"rich",""}});

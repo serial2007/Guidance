@@ -1,9 +1,28 @@
 #define main appMain
 #include "main.cpp"
 #undef main
+#include "tests/testfonts.h"
 #include <QtTest/QTest>
 #include <iostream>
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
+static void checkPlainInk(QPlainTextEdit *edit, const QTextBlock &b) {
+  const int offset=b.text().indexOf("中");
+  req(offset>=0,"Chinese glyph in plain editor");
+  QTextCursor caret(b);
+  caret.setPosition(b.position()+offset);
+  const auto rect=edit->cursorRect(caret);
+  caret.movePosition(QTextCursor::NextCharacter);
+  const auto next=edit->cursorRect(caret);
+  req(next.top()==rect.top() && edit->viewport()->rect().contains(rect.center()),"visible plain cell");
+  const auto image=edit->viewport()->grab().toImage();
+  const auto dpr=image.devicePixelRatio();
+  const int start=qRound(rect.left()*dpr),end=qRound(next.left()*dpr);
+  int lo=end,hi=start;
+  for(int x=start;x<end;++x)
+    for(int y=qRound(rect.top()*dpr);y<qRound((rect.bottom()+1)*dpr);++y)
+      if(qGray(image.pixel(x,y))<150){lo=qMin(lo,x);hi=qMax(hi,x+1);}
+  req(hi>lo && qAbs((lo+hi)-(start+end))<=4*dpr,"centered ink in source and formula editors");
+}
 static void dumpBlock(QTextDocument*doc,const QTextBlock&b,const char*tag){
  std::cerr<<"== "<<tag<<" text=["<<b.text().toStdString()<<"]\n";
  for(auto it=b.begin();!it.atEnd();++it){auto f=it.fragment().charFormat();std::cerr<<" frag["<<it.fragment().text().toStdString()<<"] fam="<<f.fontFamilies().toStringList().join(",").toStdString()<<" pt="<<f.fontPointSize()<<" ls="<<f.fontLetterSpacing()<<" ltype="<<int(f.fontLetterSpacingType())<<" fixed="<<f.fontFixedPitch()<<" cjk="<<f.property(MonoMeta::Cjk).toBool()<<" base="<<f.property(MonoMeta::BasePointSize).toDouble()<<"\n";}
@@ -11,16 +30,63 @@ static void dumpBlock(QTextDocument*doc,const QTextBlock&b,const char*tag){
 }
 int main(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
- preferences().setValue("codeFont","Hack");preferences().setValue("fontQueue",QStringList{"宋体"});preferences().setValue("fontSize",11);
+ TestFonts fonts;
+ fonts.apply();preferences().setValue("fontSize",11);
+ const auto requested=qEnvironmentVariable("GUIDANCE_TEST_FONTS").split(';');
+ if(requested.size()==3 && QFontDatabase::families().contains(requested[0]) &&
+    QFontDatabase::families().contains(requested[1]) && QFontDatabase::families().contains(requested[2])) {
+   preferences().setValue("fontQueue",QStringList{requested[0]});
+   preferences().setValue("englishFontOverride",requested[1]);
+   preferences().setValue("codeFont",requested[2]);
+ }
+ for (const auto &family : QSet<QString>{fonts.mono,fonts.otherMono,codeFontFamily()}) {
+   const auto metrics=MonoMetrics::get(family,24);
+   if(!metrics.valid) continue;
+    QTextCharFormat fmt;
+    fmt.setFontStretch(155);
+    MonoMetrics::applyCjkFormat(fmt,metrics);
+    req(!fmt.hasProperty(QTextFormat::FontStretch) && metrics.letterSpacing>=0,"padding without horizontal scaling");
+   QTextLayout layout("（中）",fmt.font());
+   layout.beginLayout();
+   auto line=layout.createLine();
+   line.setLineWidth(1000);
+   layout.endLayout();
+   const auto width=line.cursorToX(3)-line.cursorToX(0);
+   req(qAbs(width-6*metrics.cell)<0.2,"punctuation occupies two cells each");
+   QImage pixels(qCeil(width),qCeil(line.height()),QImage::Format_RGB32);
+   pixels.fill(Qt::white);
+   QPainter painter(&pixels);
+    layout.draw(&painter,{});
+    MonoMetrics::centerRun(painter,line,{},0,3,fmt.fontLetterSpacing(),Qt::white,Qt::black);
+   painter.end();
+   auto ink=[&](int i) {
+     int begin=qRound(line.cursorToX(i)),end=qRound(line.cursorToX(i+1));
+     int lo=end,hi=begin;
+     for(int x=begin;x<end;++x)
+       for(int y=0;y<pixels.height();++y)
+         if(qGray(pixels.pixel(x,y))<160) {
+           lo=qMin(lo,x);hi=qMax(hi,x+1);
+         }
+     req(hi>lo,"glyph coverage");
+     return QRectF(lo,0,hi-lo,pixels.height());
+   };
+    const auto left=ink(0),middle=ink(1),right=ink(2);
+    const QFontMetricsF native(MonoMetrics::makeFont(metrics.cjkFamily,metrics.cjkPointSize));
+    req(qAbs(middle.width()-native.tightBoundingRect("中").width())<2.0,"preserve native ink width");
+    fprintf(stderr,"font %s cjk %s cell %.2f spacing %.2f ink %.2f,%.2f,%.2f total %.2f\n",
+            qPrintable(family),qPrintable(metrics.cjkFamily),metrics.cell,metrics.letterSpacing,
+           left.left(),middle.center().x(),right.right(),width);
+   req(qAbs((left.left()+right.right()-width)/2)<2.0 &&
+       qAbs(middle.center().x()-width/2)<2.0,"paired brackets and glyph centered geometrically");
+ }
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
  Diary d(dir);d.start();d.resize(1100,700);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
  auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());req(ed&&page,"widgets");
- {auto all=QFontDatabase::families();auto f=QStringLiteral("文泉驿等宽微米黑");std::cerr<<"db has="<<all.contains(f)<<" supports="<<MonoMetrics::supportsCjk(f)<<" count="<<all.size()<<"\n";QFont fh=QFontDatabase::systemFont(QFontDatabase::FixedFont);fh.setFamily("Hack");fh.setPointSizeF(11);fh.setFixedPitch(true);fh.setStyleHint(QFont::Monospace);QFontMetricsF fmh(fh);QFont fc(f);fc.setPointSizeF(11);QFontMetricsF fmc(fc);std::cerr<<"Hack fixed h="<<fmh.height()<<" asc="<<fmh.ascent()<<" desc="<<fmh.descent()<<" cell="<<fmh.horizontalAdvance('0')<<" | Wen h="<<fmc.height()<<" asc="<<fmc.ascent()<<" desc="<<fmc.descent()<<" z="<<fmc.horizontalAdvance(QStringLiteral("中"))<<"\n";}
  {auto m0=MonoMetrics::get(codeFontFamily(),11);std::cerr<<"before load metrics valid="<<m0.valid<<" cjk="<<m0.cjkFamily.toStdString()<<" scale="<<m0.scale<<" cell="<<m0.cell<<" ls="<<m0.letterSpacing<<" codeFam="<<codeFontFamily().toStdString()<<"\n";}
  ed->load("正文 `A中中AB` 结束\n\n```cpp\nA中中AB\nAAB\n```\n","");page->reflowLayout();app.processEvents();
  {auto m0=MonoMetrics::get(codeFontFamily(),11);std::cerr<<"after load metrics valid="<<m0.valid<<" cjk="<<m0.cjkFamily.toStdString()<<" scale="<<m0.scale<<" cell="<<m0.cell<<" ls="<<m0.letterSpacing<<" codeFam="<<codeFontFamily().toStdString()<<"\n";}
- auto*mono=new QFont(codeFontFamily());mono->setPointSizeF(11);QFontMetricsF mm(*mono);
+ QFont mono(codeFontFamily());mono.setPointSizeF(11);QFontMetricsF mm(mono);
  std::cerr<<"mono "<<codeFontFamily().toStdString()<<" cell="<<mm.horizontalAdvance('0')<<" h="<<mm.height()<<" sp="<<mm.lineSpacing()<<"\n";
  bool checkedCode=false,checkedInline=false;
  for(auto b=page->document()->begin();b.isValid();b=b.next()){
@@ -58,7 +124,7 @@ int main(int argc,char**argv){
  }
  req(checkedCode&&checkedInline,"both contexts");
  // Source mode check
- auto*src=static_cast<QMarkdownTextEdit*>(ed->findChild<QPlainTextEdit*>());req(src,"source");
+ auto*src=ed->findChild<QMarkdownTextEdit*>();req(src,"source");
  QToolButton*mode=nullptr;for(auto*b:d.findChildren<QToolButton*>())if(b->isCheckable()&&(b->toolTip()=="源码"||b->toolTip()=="返回排版"))mode=b;req(mode,"mode");
  mode->click();app.processEvents();
  QTextBlock sb;
@@ -78,17 +144,19 @@ int main(int argc,char**argv){
  req(qAbs((sx[2]-sx[1])-2*sc)<0.1,"source CJK width 2 cells");
  req(qAbs((sx[3]-sx[2])-2*sc)<0.1,"source CJK2 width 2 cells");
  req(qAbs((sx[4]-sx[3])-sc)<0.1,"source ascii cell");
- req(qAbs(sl.height()-sal.height())<0.1,"source line height mono");
+  req(qAbs(sl.height()-sal.height())<0.1,"source line height mono");
+  src->moveCursor(QTextCursor::Start);
+  checkPlainInk(src,sb);
  mode->click();app.processEvents();
  // Formula editor check
  ed->load("$$\n\\text{中文}\n$$\n","");page->reflowLayout();app.processEvents();
  QTextCursor fc;for(auto b=page->document()->begin();b.isValid();b=b.next())for(auto it=b.begin();!it.atEnd();++it)if(FormulaMeta::isFormula(it.fragment().charFormat())){fc=QTextCursor(page->document());fc.setPosition(it.fragment().position());fc.setPosition(fc.position()+1,QTextCursor::KeepAnchor);}
  req(fc.hasSelection(),"formula exists");
  int fp=fc.selectionStart();QTextCursor a(page->document()),z(page->document());a.setPosition(fp);z.setPosition(fp+1);QRect ra=page->cursorRect(a),rz=page->cursorRect(z);QPoint click((ra.left()+rz.left())/2,ra.top()+qMax(ra.height(),rz.height())/2);
- bool seen=false;
- QTimer::singleShot(150,[&]{
-  auto*dlg=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!dlg)return;seen=true;
-  FormulaSourceEdit*edit=nullptr;for(auto*w:dlg->findChildren<QPlainTextEdit*>())if((edit=dynamic_cast<FormulaSourceEdit*>(w)))break;if(!edit){dlg->reject();return;}
+ QTest::mouseDClick(page->viewport(),Qt::LeftButton,Qt::NoModifier,click);app.processEvents();
+ {
+  auto*edit=page->findChild<QPlainTextEdit*>("formulaSource");
+  req(edit && edit->isVisible(),"floating formula editor opened");
   std::cerr<<"formula editor font="<<edit->font().family().toStdString()<<" pt="<<edit->font().pointSizeF()<<" text=["<<edit->toPlainText().toStdString()<<"]\n";
   auto b=edit->document()->begin();req(b.text().contains(QStringLiteral("中文")),"formula has cjk");
   if(auto*l=b.layout()){std::cerr<<"formula fmt ranges="<<l->formats().size()<<"\n";for(auto&r:l->formats()){if(r.format.hasProperty(QTextFormat::FontLetterSpacing)||r.format.hasProperty(QTextFormat::FontFamilies))std::cerr<<"  range "<<r.start<<","<<r.length<<" fam="<<r.format.fontFamilies().toStringList().join(",").toStdString()<<" pt="<<r.format.fontPointSize()<<" ls="<<r.format.fontLetterSpacing()<<"\n";}}
@@ -100,10 +168,80 @@ int main(int argc,char**argv){
   QTextDocument tpure;tpure.setDefaultFont(edit->document()->defaultFont());QTextCursor tc(&tpure);tc.insertText("AAB");tpure.documentLayout()->documentSize();qreal pureH=tpure.begin().layout()->lineAt(0).height();
   req(qAbs((fx[p+1]-fx[p])-2*cell)<0.1,"formula CJK width 2 cells");
   req(qAbs((fx[p+2]-fx[p+1])-2*cell)<0.1,"formula CJK2 width 2 cells");
-  req(qAbs(fl.height()-pureH)<0.1,"formula line height mono");
-  dlg->reject();
- });
- QTest::mouseDClick(page->viewport(),Qt::LeftButton,Qt::NoModifier,click);app.processEvents();
- req(seen,"formula dialog opened");
+   req(qAbs(fl.height()-pureH)<0.1,"formula line height mono");
+   edit->moveCursor(QTextCursor::Start);
+   checkPlainInk(edit,b);
+  QTest::keyClick(edit,Qt::Key_Escape);
+ }
+ // Check the widget's painted cells, including highlighting and clipping.
+ ed->load("`A中中A`\n\n```text\nA中中A\n```\n","");
+ QWheelEvent zoom({}, {}, {}, QPoint(0,120*18), Qt::NoButton, Qt::ControlModifier,
+                  Qt::NoScrollPhase,false);
+ app.sendEvent(page->viewport(),&zoom);
+ page->clearFocus();
+ app.processEvents();
+ const auto pixels=page->viewport()->grab().toImage();
+ const auto dpr=pixels.devicePixelRatio();
+ int painted=0;
+ for(auto b=page->document()->begin();b.isValid();b=b.next()) {
+   if(!b.text().contains("A中中A"))continue;
+   ++painted;
+   QTextCursor c(b);
+   c.movePosition(QTextCursor::NextCharacter);
+   for(int i=0;i<2;++i) {
+     const auto at=page->cursorRect(c);
+     c.movePosition(QTextCursor::NextCharacter);
+     const int start=qRound(at.left()*dpr),end=qRound(page->cursorRect(c).left()*dpr);
+     int lo=end,hi=start;
+     for(int x=start;x<end;++x)
+       for(int y=qRound(at.top()*dpr);y<qRound((at.bottom()+1)*dpr);++y)
+         if(qGray(pixels.pixel(x,y))<140){lo=qMin(lo,x);hi=qMax(hi,x+1);}
+     req(hi>lo && qAbs((lo+hi)-(start+end))<=4*dpr,"centered Chinese ink on actual editing surface");
+     const auto f=c.charFormat();
+     req(!f.hasProperty(QTextFormat::FontStretch),"no stretched glyph in document");
+   }
+   c.movePosition(QTextCursor::PreviousCharacter,QTextCursor::KeepAnchor);
+   page->setTextCursor(c);
+   const auto selected=page->viewport()->grab().toImage();
+   const auto start=page->cursorRect(c);
+   c.setPosition(c.selectionEnd());
+   const int end=page->cursorRect(c).left();
+   int highlight=0;
+   for(int x=qRound(start.left()*dpr);x<qRound(end*dpr);++x)
+     for(int y=qRound(start.top()*dpr);y<qRound((start.bottom()+1)*dpr);++y)
+       highlight+=selected.pixelColor(x,y)==page->palette().highlight().color();
+   req(highlight>(end-start.left())*start.height()*dpr*dpr/3,"selection covers a whole Chinese cell");
+   req(page->textCursor().selectedText()=="中" && page->cursorForPosition(start.center()).position()==c.position()-1,
+       "cell boundary hit test and selection match");
+ }
+ req(painted==2,"tested both inline and block ink");
+ auto caret=page->document()->find("中中");
+ caret.setPosition(caret.selectionStart()+1);
+ page->setTextCursor(caret);
+ page->setFocus();
+ const auto before=page->viewport()->grab().toImage();
+ QInputMethodEvent composing("zhong",{});
+ app.sendEvent(page,&composing);
+ app.processEvents();
+ const auto during=page->viewport()->grab().toImage();
+ auto *layout=caret.block().layout();
+ req(layout->preeditAreaText()=="zhong" && caret.block().text()=="A中中A","preedit stays transient");
+ auto line=layout->lineAt(0);
+ const auto cell=line.cursorToX(1)-line.cursorToX(0);
+ qInfo()<<"composition cell, preedit width"<<cell<<line.cursorToX(7)-line.cursorToX(2);
+ QInputMethodQueryEvent query(Qt::ImFont);
+ app.sendEvent(page,&query);
+ req(qAbs(QFontMetricsF(query.value(Qt::ImFont).value<QFont>()).horizontalAdvance('0')-cell)<0.1,
+     "code IME candidate window uses the cell font");
+ req(qAbs(line.cursorToX(7)-line.cursorToX(2)-5*cell)<0.2,"Latin preedit after Chinese occupies one cell per letter");
+ const auto firstCell=page->cursorRect(QTextCursor(caret.block()));
+ const auto previous=QRect(qRound((firstCell.left()+cell+1)*dpr),qRound(firstCell.top()*dpr),
+                           qRound((2*cell-3)*dpr),qRound(firstCell.height()*dpr));
+ req(before.copy(previous)==during.copy(previous),"preedit keeps previous glyph centered");
+ QInputMethodEvent commit;
+ commit.setCommitString("中");
+ app.sendEvent(page,&commit);
+ app.processEvents();
+ req(caret.block().text()=="A中中中A" && caret.block().layout()->preeditAreaText().isEmpty(),"composition commit");
  std::cerr<<"ok\n";return 0;
 }

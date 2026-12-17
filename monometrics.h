@@ -115,7 +115,9 @@ inline double fittedScale(const QFontMetricsF &mono, const QString &family,
                           double pointSize) {
   auto fits = [&](double scale) {
     const QFont font = makeFont(family, pointSize * scale);
-    return fitsMonoMetrics(QFontMetricsF(font), mono);
+    const QFontMetricsF metrics(font);
+    return fitsMonoMetrics(metrics, mono) &&
+           metrics.horizontalAdvance(u'中') <= 2 * mono.horizontalAdvance(u'0') + 0.01;
   };
   double lo = 0.35, hi = 1.0;
   if (!fits(lo))
@@ -161,14 +163,6 @@ inline const QStringList &serifCandidateFamilies() {
   return families;
 }
 
-inline bool supportsCjk(const QString &family) {
-  const auto systems = QFontDatabase::writingSystems(family);
-  return systems.contains(QFontDatabase::SimplifiedChinese) ||
-         systems.contains(QFontDatabase::TraditionalChinese) ||
-         systems.contains(QFontDatabase::Japanese) ||
-         systems.contains(QFontDatabase::Korean);
-}
-
 inline Metrics get(const QString &monoFamily, double pointSize) {
   static QHash<QString, Metrics> cache;
   const QString key = monoFamily + QLatin1Char('|') +
@@ -195,12 +189,12 @@ inline Metrics get(const QString &monoFamily, double pointSize) {
   static const QStringList installed = QFontDatabase::families();
   auto tryFamily = [&](const QString &family, double &bestScale,
                        QString &bestFamily) -> bool {
-    if (family == monoFamily || !installed.contains(family) ||
-        !supportsCjk(family))
+    if (!installed.contains(family))
       return false;
-    const QFont probe = makeFont(family, pointSize);
+    QFont probe = makeFont(family, pointSize);
+    probe.setStyleStrategy(QFont::NoFontMerging);
     const QFontMetricsF probeMetrics(probe);
-    if (probeMetrics.horizontalAdvance(QStringLiteral("中")) <= 0.1)
+    if (!probeMetrics.inFont(u'中') || !probeMetrics.inFont(u'文'))
       return false;
     const double scale = fittedScale(monoMetrics, family, pointSize);
     if (scale <= 0.0)
@@ -215,10 +209,11 @@ inline Metrics get(const QString &monoFamily, double pointSize) {
   };
   double bestScale = -1.0;
   QString bestFamily;
-  for (const QString &family : candidateFamilies()) {
-    if (tryFamily(family, bestScale, bestFamily))
-      break;
-  }
+  if (!tryFamily(monoFamily, bestScale, bestFamily))
+    for (const QString &family : candidateFamilies()) {
+      if (tryFamily(family, bestScale, bestFamily))
+        break;
+    }
   if (bestFamily.isEmpty()) {
     for (const QString &family : serifCandidateFamilies()) {
       if (tryFamily(family, bestScale, bestFamily))
@@ -237,12 +232,11 @@ inline Metrics get(const QString &monoFamily, double pointSize) {
     return result;
   }
   const QFont cjk = makeFont(bestFamily, pointSize * bestScale);
-  const QFontMetricsF cjkMetrics(cjk);
   result.valid = true;
   result.cjkFamily = bestFamily;
   result.scale = bestScale;
   result.cjkPointSize = pointSize * bestScale;
-  result.cjkAdvance = cjkMetrics.horizontalAdvance(QStringLiteral("中"));
+  result.cjkAdvance = QFontMetricsF(cjk).horizontalAdvance(QStringLiteral("中"));
   result.letterSpacing = 2.0 * result.cell - result.cjkAdvance;
   cache.insert(key, result);
   return result;
@@ -253,6 +247,7 @@ inline void applyCjkFormat(QTextCharFormat &format, const Metrics &metrics) {
     return;
   format.setFontFamilies({metrics.cjkFamily});
   format.setFontPointSize(metrics.cjkPointSize);
+  format.clearProperty(QTextFormat::FontStretch);
   format.setFontLetterSpacingType(QFont::AbsoluteSpacing);
   format.setFontLetterSpacing(metrics.letterSpacing);
 }

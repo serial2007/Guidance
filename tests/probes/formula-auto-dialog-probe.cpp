@@ -16,34 +16,30 @@ int main(int argc,char**argv){
  for(int mode=0;mode<2;mode++){
   ed->load(mode==0?"正文 ":"","");app.processEvents();
   if(mode==1)page->setTextCursor(QTextCursor(page->document()));
-  bool seen=false;QString selected;QString typed=mode==0?"x^2":"\\frac{1}{2}";QSize seenSize;
-  QTimer::singleShot(150,[&]{
-    auto*dlg=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!dlg)return;seen=true;
-    FormulaSourceEdit*edit=nullptr;for(auto*w:dlg->findChildren<QPlainTextEdit*>())if((edit=dynamic_cast<FormulaSourceEdit*>(w)))break;
-    if(!edit){dlg->reject();return;}
-    selected=edit->textCursor().selectedText();seenSize=dlg->size();
-    edit->setPlainText(typed);dlg->accept();
-  });
+  QString typed=mode==0?"x^2":"\\frac{1}{2}";
+  const auto original = page->toPlainText();
+  const auto size = page->document()->size();
   (mode==0?inl:disp)->trigger();app.processEvents();
-  req(seen,"dialog auto opened");
-  std::cerr<<"mode="<<mode<<" selected=["<<selected.toStdString()<<"] dialog="<<seenSize.width()<<"x"<<seenSize.height()<<"\n";
-  req(selected=="latex","placeholder selected for direct typing");
+  auto *edit=page->findChild<QPlainTextEdit*>("formulaSource");
+  req(edit && edit->isVisible() && !QApplication::activeModalWidget(),"floating editor auto opened");
+  req(edit->textCursor().selectedText()=="latex","placeholder selected for direct typing");
+  edit->setPlainText(typed);
+  std::cerr << size.width() << "x" << size.height() << " -> " << page->document()->size().width()
+            << "x" << page->document()->size().height() << " text=" << page->toPlainText().toStdString() << '\n';
+  req(page->toPlainText()==original && page->document()->size()==size,"no reflow while editing");
+  QTest::keyClick(edit,Qt::Key_Return,Qt::ControlModifier);
+  req(!edit->isVisible(),"accepted");
   bool dispF=false;QString src=findFormula(&dispF);
   std::cerr<<" formula src=["<<src.toStdString()<<"] display="<<dispF<<"\n";
   req(src==typed,"formula source accepted");
   req(dispF==(mode==1),"display mode preserved");
  }
- // Cancel leaves placeholder and dialog auto-open verified; also double-click uses same edit dialog without selecting source
+ // A canceled virtual insertion never creates a placeholder in the document.
  ed->load("","");app.processEvents();
- bool opened=false;
- QTimer::singleShot(150,[&]{
-  auto*dlg=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!dlg)return;opened=true;
-  FormulaSourceEdit*edit=nullptr;for(auto*w:dlg->findChildren<QPlainTextEdit*>())if((edit=dynamic_cast<FormulaSourceEdit*>(w)))break;
-  if(edit)req(edit->textCursor().selectedText()=="latex","new formula dialog selected placeholder");
-  dlg->reject();
- });
  inl->trigger();app.processEvents();
- req(opened,"dialog opened on cancel test");
- bool df=false;req(findFormula(&df)=="latex","cancel keeps placeholder");
+ auto *edit=page->findChild<QPlainTextEdit*>("formulaSource");
+ req(edit && edit->isVisible(),"editor opened on cancel test");
+ QTest::keyClick(edit, Qt::Key_Escape);
+ req(page->toPlainText().isEmpty() && !page->history.canUndo(),"cancel leaves no placeholder or undo");
  std::cerr<<"ok\n";return 0;
 }

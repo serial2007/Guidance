@@ -2,22 +2,68 @@
 #include "main.cpp"
 #undef main
 #include <iostream>
-int main(int argc,char**argv){
- QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
- QString dir=QDir("build/tmp/actual-copy").absolutePath();dataDirectory()=dir;Diary d(dir);if(!d.start())return 1;d.show();app.processEvents();
- Tree*tree=nullptr;for(auto*w:d.findChildren<QTreeWidget*>())if((tree=dynamic_cast<Tree*>(w)))break;
- Item*entry=nullptr;for(int i=0;i<tree->topLevelItemCount();++i)if(tree->topLevelItem(i)->text(0)=="何意味")entry=tree->topLevelItem(i);tree->setCurrentItem(entry);app.processEvents();
- auto*page=static_cast<WritingPage*>(d.findChild<QTextEdit*>());auto*doc=page->document();
- std::cerr<<"baseUrl="<<doc->baseUrl().toString().toStdString()<<"\n";
- for(auto b=doc->begin();b.isValid();b=b.next())for(auto it=b.begin();!it.atEnd();++it){auto f=it.fragment().charFormat();if(f.isImageFormat()){auto img=f.toImageFormat();std::cerr<<"img name='"<<img.name().toStdString()<<"' w="<<img.width()<<" h="<<img.height()<<"\n";}}
- QString html=doc->toHtml();
- int pos=0;while((pos=html.indexOf("<img",pos))>=0){int end=html.indexOf(">",pos);std::cerr<<"htmlimg: "<<html.mid(pos,end-pos+1).toStdString()<<"\n";pos=end+1;}
- // replicate export html
- QString result=html;
- for(auto b=doc->begin();b.isValid();b=b.next())for(auto i=b.begin();!i.atEnd();++i){auto format=i.fragment().charFormat();if(!format.isImageFormat())continue;auto src=format.toImageFormat().name();if(!src.startsWith("assets/"))continue;QFile imageFile(doc->baseUrl().resolved(QUrl(src)).toLocalFile());if(imageFile.open(QIODevice::ReadOnly)){QString rep="src=\"data:image/png;base64,"+QString::fromLatin1(imageFile.readAll().toBase64())+"\"";result.replace("src=\""+src+"\"",rep);}}
- std::cerr<<"datauri count="<<result.count("data:image/png;base64")<<"\n";
- QFile out("build/tmp/export-test.html");out.open(QIODevice::WriteOnly);out.write(result.toUtf8());out.close();
- for(auto b=doc->begin();b.isValid();b=b.next())for(auto i=b.begin();!i.atEnd();++i){auto format=i.fragment().charFormat();if(!format.isImageFormat())continue;QString src=format.toImageFormat().name().trimmed();if(src.isEmpty()||src.startsWith("data:",Qt::CaseInsensitive))continue;QUrl url(src);QUrl resolved=url.isRelative()?doc->baseUrl().resolved(url):url;if(!resolved.isLocalFile())continue;QImage image(resolved.toLocalFile());if(!image.isNull()){doc->addResource(QTextDocument::ImageResource,url,image);doc->addResource(QTextDocument::ImageResource,resolved,image);}}
- QPrinter pdf(QPrinter::HighResolution);pdf.setOutputFormat(QPrinter::PdfFormat);pdf.setOutputFileName("build/tmp/export-test.pdf");doc->print(&pdf);std::cerr<<"pdf state="<<int(pdf.printerState())<<" exists="<<QFile::exists("build/tmp/export-test.pdf")<<"\n";
- d.close();return 0;
+
+int main(int argc, char **argv) {
+  QTemporaryDir root;
+  qputenv("XDG_CONFIG_HOME", root.path().toUtf8());
+  qputenv("XDG_DATA_HOME", root.path().toUtf8());
+  QApplication app(argc, argv);
+  dataDirectory() = root.path();
+  Diary window(root.path());
+  if (!window.start())
+    return 1;
+  window.show();
+  app.processEvents();
+  auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
+  if (!page)
+    return 2;
+  QImage image(120, 60, QImage::Format_ARGB32);
+  image.fill(QColor("#ef9135"));
+  QApplication::clipboard()->setImage(image);
+  page->pasteRich();
+  auto cursor = page->textCursor();
+  cursor.insertBlock();
+  page->setTextCursor(cursor);
+  page->insertTextAsMarkdown("inline $x^2$ and text", true);
+  auto *doc = page->document();
+  Office::prepareExportResources(doc);
+  int photos = 0, formulas = 0;
+  for (auto b = doc->begin(); b.isValid(); b = b.next())
+    for (auto it = b.begin(); !it.atEnd(); ++it) {
+      const auto cf = it.fragment().charFormat();
+      if (!cf.isImageFormat())
+        continue;
+      const auto url = doc->baseUrl().resolved(QUrl(cf.toImageFormat().name()));
+      auto resource = doc->resource(QTextDocument::ImageResource, url).value<QImage>();
+      if (resource.isNull())
+        return 3;
+      if (FormulaMeta::isFormula(cf)) {
+        if (resource.width() < 3 * cf.toImageFormat().width())
+          return 4;
+        ++formulas;
+      } else if (resource.convertToFormat(image.format()) == image) {
+        ++photos;
+      }
+    }
+  if (photos != 1 || formulas != 1)
+    return 5;
+  page->selectAll();
+  page->copyRich();
+  const auto html = QApplication::clipboard()->mimeData()->html();
+  if (html.count("data:image/png;base64,") != 2 || html.contains("assets/"))
+    return 6;
+  for (double scale : {1.0, 0.75}) {
+    QPrinter pdf(QPrinter::HighResolution);
+    pdf.setOutputFormat(QPrinter::PdfFormat);
+    pdf.setOutputFileName(root.filePath("export.pdf"));
+    Office::printPdfScaled(doc, pdf, scale);
+    QFile file(pdf.outputFileName());
+    if (pdf.printerState() == QPrinter::Error || !file.open(QIODevice::ReadOnly))
+      return 7;
+    const auto bytes = file.readAll();
+    if (!bytes.startsWith("%PDF-") || !bytes.contains("/Image") ||
+        !bytes.trimmed().endsWith("%%EOF"))
+      return 8;
+  }
+  std::cerr << "ok\n";
 }

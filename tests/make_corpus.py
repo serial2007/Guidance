@@ -2,8 +2,6 @@
 import os, sys, glob, re, textwrap
 out = sys.argv[1] if len(sys.argv) > 1 else 'build/tmp/corpus'
 os.makedirs(out, exist_ok=True)
-for f in glob.glob(os.path.join(out, '*')):
-    if os.path.isfile(f): os.remove(f)
 
 def write(name, text):
     with open(os.path.join(out, name), 'w', encoding='utf-8') as f: f.write(text)
@@ -174,11 +172,16 @@ for p in copyrights:
     if count >= 6: break
 write('05-doc-prose.md', ''.join(extra)[:60000])
 
-# Authorized synthetic long paste fixture, if present
+# Always exercise a long source with short code lines and literal dollars.
+lines = ['# 长文本粘贴\n']
+for i in range(30):
+    lines.append(f'## 第 {i+1} 节\n\n' + '中英文混排 Example 2027-1-3，段落折行与缩放。' * 8 +
+                 '\n\n```text\n' + '\n'.join(f'$t{j}～$t7：8～15' for j in range(8)) + '\n```\n')
+write('06-long-paste.md', '\n'.join(lines))
 for cand in ['build/tests/long-ai-paste.md']:
     if os.path.isfile(cand):
         try:
             t = open(cand, 'r', encoding='utf-8', errors='ignore').read()
-            if t.strip(): write('06-long-paste.md', t)
+            if t.strip(): write('07-long-paste.md', t)
         except Exception: pass
 print('corpus files:', len(os.listdir(out)), 'bytes:', sum(os.path.getsize(os.path.join(out,f)) for f in os.listdir(out)))

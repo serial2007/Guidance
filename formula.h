@@ -111,7 +111,6 @@ private:
       cv_.notify_all();
     }
   }
-  std::thread thread_;
   std::mutex mutex_;
   std::condition_variable cv_;
   bool stop_ = false;
@@ -121,6 +120,7 @@ private:
   QString requestSource_;
   bool requestDisplay_ = false;
   QString response_;
+  std::thread thread_;
 };
 
 inline QHash<QString, QString> &formulaSvgCache() {
@@ -296,12 +296,12 @@ private:
       done_.notify_all();
     }
   }
-  std::thread thread_;
   std::mutex mutex_;
   std::condition_variable cv_, done_;
   QList<AssetTask> pending_;
   bool stop_ = false;
   bool busy_ = false;
+  std::thread thread_;
 };
 
 inline AssetWriter *&assetWriterPtr() {
@@ -1076,12 +1076,10 @@ public:
 
 protected:
   void highlightBlock(const QString &text) override {
-    const bool light =
-        QApplication::palette().color(QPalette::Base).lightness() > 128;
-    const QColor commandColor = light ? QColor("#cf222e") : QColor("#ff7b72");
-    const QColor numberColor = light ? QColor("#0550ae") : QColor("#79c0ff");
-    const QColor braceColor = light ? QColor("#8250df") : QColor("#d2a8ff");
-    const QColor commentColor = light ? QColor("#6e7781") : QColor("#8b949e");
+    const QColor commandColor("#cf222e");
+    const QColor numberColor("#0550ae");
+    const QColor braceColor("#8250df");
+    const QColor commentColor("#6e7781");
     int commentPos = -1;
     for (int i = 0; i < text.size(); ++i) {
       if (text.at(i) == '%' && (i == 0 || text.at(i - 1) != '\\')) {

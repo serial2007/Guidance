@@ -6,8 +6,8 @@
 #include <iostream>
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
 static void wait(int ms){for(int i=0;i<ms/25;i++){QThread::msleep(25);QApplication::processEvents();}}
-static void writeJsonFile(const QString&p,const QJsonObject&o){QDir().mkpath(QFileInfo(p).absolutePath());QFile f(p);f.open(QIODevice::WriteOnly);f.write(QJsonDocument(o).toJson());f.close();}
-static QJsonObject readJsonFile(const QString&p){QFile f(p);f.open(QIODevice::ReadOnly);return QJsonDocument::fromJson(f.readAll()).object();}
+static void writeJsonFile(const QString&p,const QJsonObject&o){QDir().mkpath(QFileInfo(p).absolutePath());QFile f(p);req(f.open(QIODevice::WriteOnly),"open write");f.write(QJsonDocument(o).toJson());f.close();}
+static QString readMd(const QString&p){QFile f(p);req(f.open(QIODevice::ReadOnly),"open read");return QString::fromUtf8(f.readAll());}
 int main(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  preferences().setValue("autoSave",true);
@@ -20,9 +20,9 @@ int main(int argc,char**argv){
  QAction*intervalAct=nullptr;for(auto*a:d.findChildren<QAction*>())if(a->text()=="自动保存间隔…")intervalAct=a;req(intervalAct!=nullptr,"interval menu action");
  auto*page=static_cast<WritingPage*>(d.findChild<QTextEdit*>());QTest::keyClicks(page,"X");app.processEvents();
  wait(600);
- req(readJsonFile(dir+"/entries/Root.json")["body"].toString()=="hello","no immediate disk write on edit");
+ req(readMd(dir+"/entries/Root.md")=="hello","no immediate disk write on edit");
  // close saves automatically even without timer elapsed
  d.close();app.processEvents();
- req(readJsonFile(dir+"/entries/Root.json")["body"].toString().contains("X"),"close saves auto-save changes");
+ req(readMd(dir+"/entries/Root.md").contains("X"),"close saves auto-save changes");
  std::cerr<<"ok\n";return 0;
 }

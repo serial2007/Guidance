@@ -325,7 +325,7 @@ bool QMarkdownTextEdit::eventFilter(QObject *obj, QEvent *event) {
 
         if (keyEvent->key() == Qt::Key_Control) {
             updateLinkCursor(viewport()->mapFromGlobal(QCursor::pos()),
-                             QGuiApplication::keyboardModifiers());
+                             Qt::ControlModifier);
         }
 
         // disallow keys if text edit hasn't focus
@@ -561,8 +561,7 @@ bool QMarkdownTextEdit::eventFilter(QObject *obj, QEvent *event) {
         auto *keyEvent = static_cast<QKeyEvent *>(event);
 
         if (keyEvent->key() == Qt::Key_Control) {
-            updateLinkCursor(viewport()->mapFromGlobal(QCursor::pos()),
-                             QGuiApplication::keyboardModifiers());
+            resetMouseCursor();
         }
 
         return QPlainTextEdit::eventFilter(obj, event);
@@ -573,27 +572,24 @@ bool QMarkdownTextEdit::eventFilter(QObject *obj, QEvent *event) {
         // track `Ctrl + Click` and `Ctrl + Shift + Click` in the text edit
         if ((obj == this->viewport()) &&
             (mouseEvent->button() == Qt::LeftButton)) {
-            auto modifiers = QGuiApplication::keyboardModifiers();
+            const auto modifiers = mouseEvent->modifiers();
 
             // Check for Ctrl+Shift+Click (open in new tab)
-            if (modifiers.testFlag(Qt::ControlModifier) &&
-                modifiers.testFlag(Qt::ShiftModifier)) {
-                _openLinkInNewTab = true;
-                openLinkAtCursorPosition();
+            if (modifiers == Qt::ControlModifier ||
+                modifiers == (Qt::ControlModifier | Qt::ShiftModifier)) {
+                const auto hit = characterAtViewportPosition(mouseEvent->pos());
+                if (hit.isNull() || !hasMarkdownUrlAt(hit)) return false;
+                setTextCursor(hit);
+                _openLinkInNewTab = modifiers.testFlag(Qt::ShiftModifier);
+                const bool opened = openLinkAtCursorPosition();
                 _openLinkInNewTab = false;
-                return true;
-            }
-            // Check for Ctrl+Click (open in current tab)
-            else if (modifiers == Qt::ControlModifier ||
-                     modifiers == Qt::ExtraButton24) {
-                _openLinkInNewTab = false;
-                openLinkAtCursorPosition();
-                return true;
+                return opened;
             }
         }
-    } else if (event->type() == QEvent::MouseButtonPress) {
-        _mouseButtonDown = true;
-    } else if (event->type() == QEvent::MouseButtonDblClick) {
+    } else if (obj == viewport() && event->type() == QEvent::Leave) {
+        resetMouseCursor();
+    } else if (event->type() == QEvent::MouseButtonPress ||
+               event->type() == QEvent::MouseButtonDblClick) {
         _mouseButtonDown = true;
     } else if (event->type() == QEvent::Wheel) {
         auto *wheel = dynamic_cast<QWheelEvent *>(event);
@@ -812,25 +808,44 @@ QTextCursor QMarkdownTextEdit::cursorForPosition(const QPoint &position) const {
     return cursor;
 }
 
-bool QMarkdownTextEdit::hasMarkdownUrlAtViewportPosition(
-    const QPoint &position) {
-    QTextCursor cursor = cursorForPosition(position);
-    const int clickedPosition = cursor.position();
+QTextCursor QMarkdownTextEdit::characterAtViewportPosition(const QPoint &position) const {
+    if (!viewport()->rect().contains(position)) return {};
+    auto *editor = const_cast<QMarkdownTextEdit *>(this);
+    const auto backups = editor->applyHangingIndentLayout();
+    auto cursor = QPlainTextEdit::cursorForPosition(position);
+    const auto block = cursor.block();
+    const auto point = position - contentOffset() - blockBoundingGeometry(block).topLeft();
+    QTextCursor hit;
+    const auto *layout = block.layout();
+    for (int i = 0; i < layout->lineCount(); ++i) {
+        const auto line = layout->lineAt(i);
+        if (!line.naturalTextRect().contains(point)) continue;
+        const int offset = line.xToCursor(point.x(), QTextLine::CursorOnCharacter);
+        if (offset >= 0 && offset < block.length() - 1) {
+            cursor.setPosition(block.position() + offset);
+            hit = cursor;
+        }
+        break;
+    }
+    editor->restoreHangingIndentLayout(backups);
+    return hit;
+}
 
-    cursor.movePosition(QTextCursor::StartOfBlock);
-    const int positionFromStart = clickedPosition - cursor.position();
-    cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
-
-    return !getMarkdownUrlAtPosition(cursor.selectedText(), positionFromStart)
-                .isEmpty();
+bool QMarkdownTextEdit::hasMarkdownUrlAt(const QTextCursor &cursor) {
+    if (MarkdownHighlighter::isCodeBlock(cursor.block().userState()) ||
+        (_highlighter && _highlighter->isPosInACodeSpan(cursor.blockNumber(), cursor.positionInBlock())))
+        return false;
+    return !getMarkdownUrlAtPosition(cursor.block().text(), cursor.positionInBlock()).isEmpty();
 }
 
 void QMarkdownTextEdit::updateLinkCursor(const QPoint &position,
                                          Qt::KeyboardModifiers modifiers) {
-    if (modifiers.testFlag(Qt::ControlModifier) &&
-        hasMarkdownUrlAtViewportPosition(position)) {
-        viewport()->setCursor(Qt::PointingHandCursor);
-        return;
+    if (modifiers.testFlag(Qt::ControlModifier)) {
+        const auto hit = characterAtViewportPosition(position);
+        if (!hit.isNull() && hasMarkdownUrlAt(hit)) {
+            viewport()->setCursor(Qt::PointingHandCursor);
+            return;
+        }
     }
 
     resetMouseCursor();
@@ -1727,18 +1742,10 @@ QString QMarkdownTextEdit::getMarkdownUrlAtPosition(const QString &text,
         const QString &linkText = i.key();
         const QString &urlString = i.value();
 
-        const int foundPositionStart = text.indexOf(linkText);
-
-        if (foundPositionStart >= 0) {
-            // calculate end position of found linkText
-            const int foundPositionEnd = foundPositionStart + linkText.size();
-
-            // check if position is in found string range
-            if ((position >= foundPositionStart) &&
-                (position <= foundPositionEnd)) {
-                url = urlString;
-                break;
-            }
+        const int start = text.lastIndexOf(linkText, position);
+        if (start >= 0 && position < start + linkText.size()) {
+            url = urlString;
+            break;
         }
     }
 
@@ -1819,7 +1826,7 @@ void QMarkdownTextEdit::setPlainText(const QString &text) {
 /**
  * Uses another widget as parent for the search widget
  */
-void QMarkdownTextEdit::initSearchFrame(QWidget *searchFrame, bool darkMode) {
+void QMarkdownTextEdit::initSearchFrame(QWidget *searchFrame) {
     _searchFrame = searchFrame;
 
     // remove the search widget from our layout
@@ -1834,7 +1841,6 @@ void QMarkdownTextEdit::initSearchFrame(QWidget *searchFrame, bool darkMode) {
         layout->setContentsMargins(0, 0, 0, 0);
     }
 
-    _searchWidget->setDarkMode(darkMode);
     layout->addWidget(_searchWidget);
     _searchFrame->setLayout(layout);
 }
@@ -2162,7 +2168,7 @@ void QMarkdownTextEdit::updateLineNumberAreaWidth(int) {
     _lineNumArea->setHidden(sidebarWidth <= 0);
     const int width = sidebarWidth > 0
                           ? sidebarWidth + _lineNumberLeftMarginOffset
-                          : oldMargins.left();
+                          : 0;
     const auto newMargins = QMargins{width, oldMargins.top(),
                                      oldMargins.right(), oldMargins.bottom()};
 
@@ -2184,6 +2190,7 @@ void QMarkdownTextEdit::updateLineNumberAreaWidth(int) {
         font.setPointSize(pointSize);
     font.setFixedPitch(true);
     _lineNumArea->setFont(font);
+    updateLineNumAreaGeometry();
 }
 
 /**
@@ -2253,7 +2260,8 @@ void QMarkdownTextEdit::paintEvent(QPaintEvent *e) {
     qreal dy = 0.0;
     bool done = false;
 
-    const QColor &color = MarkdownHighlighter::codeBlockBackgroundColor();
+    const auto color = _highlighter ? _highlighter->codeBlockBackgroundColor()
+                                    : QColor(Qt::transparent);
     const int cornerRadius = 5;
 
     while (block.isValid() && !done) {
@@ -2373,6 +2381,7 @@ void QMarkdownTextEdit::paintEvent(QPaintEvent *e) {
     painter.end();
 
     QPlainTextEdit::paintEvent(e);
+    paintTextOverlay(e->rect());
 
     // Paint block (rectangular) selection overlay on top of rendered text
     if (_blockSelectionActive && _blockSelStartBlock >= 0) {
@@ -2639,7 +2648,7 @@ void QMarkdownTextEdit::mouseMoveEvent(QMouseEvent *event) {
         QPlainTextEdit::mouseMoveEvent(event);
     }
 
-    updateLinkCursor(event->pos(), QGuiApplication::keyboardModifiers());
+    updateLinkCursor(event->pos(), event->modifiers());
 }
 
 void QMarkdownTextEdit::mouseReleaseEvent(QMouseEvent *event) {

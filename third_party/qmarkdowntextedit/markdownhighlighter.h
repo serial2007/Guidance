@@ -74,8 +74,8 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
         QTextDocument *parent = nullptr,
         HighlightingOptions highlightingOptions = HighlightingOption::None);
 
-    static inline QColor codeBlockBackgroundColor() {
-        const QBrush brush = _formats[CodeBlock].background();
+    QColor codeBlockBackgroundColor() const {
+        const QBrush brush = _formats.value(CodeBlock).background();
 
         if (!brush.isOpaque()) {
             return QColor(Qt::transparent);
@@ -107,6 +107,7 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
     }
 
     enum class RangeType { CodeSpan, Emphasis, Link };
+    static constexpr int ImageSource = QTextFormat::UserProperty + 0x494d;
 
     QPair<int, int> findPositionInRanges(MarkdownHighlighter::RangeType type,
                                          int blockNum, int pos) const;
@@ -229,15 +230,16 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
     };
     Q_ENUM(HighlighterState)
 
-    static void setTextFormats(
+    void setTextFormats(
         QHash<HighlighterState, QTextCharFormat> formats);
-    static void setTextFormat(HighlighterState state, QTextCharFormat format);
+    void setTextFormat(HighlighterState state, QTextCharFormat format);
     void clearDirtyBlocks();
     void setHighlightingOptions(const HighlightingOptions options);
     void initHighlightingRules();
 
     void setHideFormattingSyntax(bool hide);
     void setMarkdownHighlightingEnabled(bool enabled);
+    void setSourceContrast(bool enabled) { _sourceContrast = enabled; }
     void setMultilineInlineHighlightingEnabled(bool enabled);
     void setWhitespaceMarkerHighlighting(bool enabled, const QColor &color);
     void setCurrentCursorBlockNumber(int blockNumber);
@@ -251,7 +253,7 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
     void timerTick();
 
    public:
-    static void refreshTextFormats(double defaultFontSize) {
+    void refreshTextFormats(double defaultFontSize) {
         initTextFormats(defaultFontSize);
     }
 
@@ -305,7 +307,7 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
 
     void highlightBlock(const QString &text) override;
 
-    static void initTextFormats(double defaultFontSize = 12);
+    void initTextFormats(double defaultFontSize = 12);
 
     static void initCodeLangs();
 
@@ -419,16 +421,23 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
     QHash<int, QVector<InlineRange>> _ranges;
 
     QTextCharFormat currentMaskedFormat() const;
+    QTextCharFormat codeCommentFormat() const {
+        auto fmt = _formats.value(CodeComment);
+        if (_sourceContrast)
+            fmt.setForeground(_formats.value(Comment).foreground());
+        return fmt;
+    }
     bool isHidingForCurrentBlock() const;
 
-    static QVector<HighlightingRule> _highlightingRules;
-    static QHash<HighlighterState, QTextCharFormat> _formats;
+    QVector<HighlightingRule> _highlightingRules;
+    QHash<HighlighterState, QTextCharFormat> _formats;
     static QHash<QString, HighlighterState> _langStringToEnum;
     static constexpr int tildeOffset = 300;
 
     int _currentCursorBlockNumber = -1;
     bool _hideFormattingSyntax = false;
     bool _markdownHighlightingEnabled = true;
+    bool _sourceContrast = false;
     bool _multilineInlineHighlightingEnabled = true;
     bool _whitespaceMarkerHighlightingEnabled = false;
     QColor _whitespaceMarkerColor;

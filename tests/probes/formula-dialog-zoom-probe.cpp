@@ -18,13 +18,49 @@ int main(int argc,char**argv){
  int call=0;double firstFont=0;QSize firstSize;
  for(int pass=0;pass<2;pass++){
   bool seen=false;double seenFont=0;QSize seenSize;QString zoomText;
-  QTimer::singleShot(150,[&]{
-    auto*dlg=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(!dlg)return;seen=true;
-    FormulaSourceEdit*edit=nullptr;for(auto*w:dlg->findChildren<QPlainTextEdit*>())if((edit=dynamic_cast<FormulaSourceEdit*>(w)))break;if(!edit)return;
+  QTest::mouseDClick(page->viewport(),Qt::LeftButton,Qt::NoModifier,click);app.processEvents();
+  {
+    auto*dlg=page->viewport()->findChild<QFrame*>("formulaPanel");
+    req(dlg && dlg->isVisible() && !QApplication::activeModalWidget(),"non-modal panel");
+    seen=true;
+    auto*edit=dlg->findChild<QPlainTextEdit*>("formulaSource");req(edit,"source");
+    auto *options=d.findChild<QWidget*>("formulaOptions");
+    req(options && !dlg->isAncestorOf(options),"options in toolbar");
+    auto *formulaBar=d.findChild<QToolBar*>("formulaToolbar");
+    auto *formatBar=d.findChild<QToolBar*>("formatToolbar");
+    req(formulaBar && formulaBar->isAncestorOf(options) && options->isVisible() &&
+        options->isEnabled(),"formula controls in active context toolbar");
+    const auto right=options->mapTo(&d,options->rect().topRight()).x();
+    req(right>=d.width()-32 && formulaBar->geometry().center().y()>=formatBar->y() &&
+        formulaBar->geometry().center().y()<=formatBar->geometry().bottom(),
+        "formula controls at right of formatting row");
     seenFont=edit->font().pointSizeF();seenSize=dlg->size();
-    QLabel*zoomLabel=nullptr;for(auto*l:dlg->findChildren<QLabel*>())if(l->text().endsWith("%"))zoomLabel=l;
+    auto *zoomLabel=dlg->findChild<QLineEdit*>("formulaZoomPercent");
+    req(zoomLabel && zoomLabel->text().endsWith("%"),"zoom percent field");
+    for (auto *b:dlg->findChildren<QPushButton*>()) {
+      QTest::mouseMove(b,b->rect().center());
+      req(b->cursor().shape()==Qt::PointingHandCursor,"hand cursor on formula controls");
+    }
+    QTest::mouseMove(edit->viewport(),edit->viewport()->rect().center());
+    req(edit->viewport()->cursor().shape()==Qt::IBeamCursor,"text cursor back in formula");
     if(pass==0){
-      if(zoomLabel)zoomText=zoomLabel->text();
+      zoomText=zoomLabel->text();
+      auto enterPercent = [&](QString value, Qt::Key key) {
+        QTest::mouseDClick(zoomLabel,Qt::LeftButton);
+        req(zoomLabel->cursor().shape()==Qt::IBeamCursor,"text cursor while entering percentage");
+        req(zoomLabel->hasSelectedText(),"double click selects percentage");
+        QTest::keyClicks(zoomLabel,value);
+        QTest::keyClick(zoomLabel,key);
+        req(zoomLabel->cursor().shape()==Qt::PointingHandCursor,"hand after leaving percentage");
+        req(dlg->isVisible() && zoomLabel->isReadOnly(),"return and escape keep formula dialog open");
+      };
+      enterPercent("164",Qt::Key_Return);
+      req(zoomLabel->text()=="164%" && qAbs(edit->font().pointSizeF()-baseSize*1.64)<0.01,"typed percent");
+      enterPercent("75",Qt::Key_Escape);
+      req(zoomLabel->text()=="164%","escape cancels");
+      enterPercent("5000",Qt::Key_Return);
+      req(zoomLabel->text()=="4000%" && qAbs(edit->font().pointSizeF()-baseSize*40)<0.01,"4000 percent cap");
+      enterPercent("100%",Qt::Key_Return);
       // ctrl+wheel up twice
       for(int i=0;i<2;i++){
         QPointF vp(edit->viewport()->width()/2.0,edit->viewport()->height()/2.0);
@@ -33,29 +69,79 @@ int main(int argc,char**argv){
       }
       // also click '+' once
       for(auto*b:dlg->findChildren<QPushButton*>())if(b->text()=="+"){b->click();break;}
-      dlg->resize(620,340);app.processEvents();
+      app.processEvents();
+      req(zoomLabel->y()>=edit->geometry().bottom(),"zoom below input");
       firstFont=edit->font().pointSizeF();firstSize=dlg->size();
       seenFont=firstFont;seenSize=firstSize;
-      dlg->accept();
+      QTest::keyClick(edit,Qt::Key_Return,Qt::ControlModifier);
     }else{
-      dlg->reject();
+      QTest::mouseDClick(zoomLabel,Qt::LeftButton);
+      QTest::keyClicks(zoomLabel,"164");
+      QTest::keyClick(zoomLabel,Qt::Key_Return);
+      d.resize(1900,850);
+      app.processEvents();
+      const QString sample=R"(X(s)=\int_{-\infty}^{0} e^{-at}e^{-st}\,dt
+=\int_{-\infty}^{0} e^{-(s+a)t}\,dt
+==\frac{1}{s+a},\qquad \mathrm{Re}\{s\}<-a)";
+      auto setText=[&](const QString &text) {
+        edit->setPlainText(text);
+        app.processEvents();
+        req(page->viewport()->rect().contains(dlg->geometry()),"formula fits viewport");
+        const int limit=page->screen()->availableGeometry().height()/3;
+        req(dlg->height()<=qMax(limit,dlg->minimumSizeHint().height()),"one third screen height");
+        req(!page->horizontalScrollBar()->isVisible() && !edit->horizontalScrollBar()->isVisible(),
+            "formula adds no horizontal scrollbar");
+      };
+      setText(sample);
+      auto *horizontal=edit->horizontalScrollBar();
+      auto *vertical=edit->verticalScrollBar();
+      auto compact=[&] {
+        const auto bottom=edit->cursorRect(QTextCursor(edit->document()->lastBlock())).bottom();
+        const int gap=edit->viewport()->height()-1-bottom;
+        std::cerr<<"3 lines: panel="<<dlg->width()<<"x"<<dlg->height()<<" bottom gap="<<gap
+                 <<" scroll="<<horizontal->maximum()<<","<<vertical->maximum()<<"\n";
+        req(gap>=0 && gap<=10 && !vertical->isVisible() && horizontal->maximum()==0,
+            "three-line formula fits without stale wrapped space or clipping");
+        const auto box=dlg->geometry();
+        const auto img=fc.charFormat().toImageFormat();
+        const auto center=page->cursorRect(a).left()+img.width()/2;
+        req(qAbs(center-box.left()-box.width()/2.)<1,"centered formula uses geometric center");
+      };
+      compact();
+      const auto small=dlg->size();
+      setText(QString(2000,'x'));
+      req(edit->document()->begin().layout()->lineCount()>1 && vertical->isVisible(),
+          "long single line wraps within viewport");
+      setText(QString("a+b\n").repeated(40)+"x");
+      req(vertical->isVisible() && vertical->maximum()>0 && !horizontal->isVisible(),
+          "many lines scroll vertically");
+      setText(QString("a+b\n").repeated(40)+QString(500,'x'));
+      req(vertical->isVisible() && !horizontal->isVisible(),"oversized input scrolls vertically only");
+      setText(sample);
+      compact();
+      req(dlg->size()==small,"shrinks back after long input");
+      edit->setPlainText("a+b");
+      app.processEvents();
+      req(!horizontal->isVisible() && !vertical->isVisible() && dlg->height()<small.height(),
+          "short input has no scrollbars");
+      QTest::keyClick(edit,Qt::Key_0,Qt::ControlModifier);
+      for (int i=0;i<3;++i)
+        QTest::keyClick(edit,Qt::Key_Plus,Qt::ControlModifier);
+      QTest::keyClick(edit,Qt::Key_Escape);
     }
-  });
-  QTest::mouseDClick(page->viewport(),Qt::LeftButton,Qt::NoModifier,click);app.processEvents();
+    req(formulaBar->isHidden(),"hide options on finish or cancel");
+  }
   req(seen,"dialog opened");
   std::cerr<<"pass="<<pass<<" font="<<seenFont<<" size="<<seenSize.width()<<"x"<<seenSize.height()<<" zoomText="<<zoomText.toStdString()<<"\n";
   if(pass==0){
     req(seenFont>baseSize+0.1,"formula editor font zoomed");
     req(qAbs(seenFont-(baseSize+3.0))<0.01,"wheel twice and + once adds 3pt");
-    req(seenSize.width()==620&&seenSize.height()==340,"dialog resized");
+    req(seenSize.width()<=page->viewport()->width(),"panel inside viewport");
   }else{
     req(qAbs(seenFont-firstFont)<0.01,"font size persisted");
-    req(seenSize==firstSize,"dialog size persisted");
   }
  }
- double savedFont=preferences().value("formulaEditorFontSize").toDouble();QSize savedSize=preferences().value("formulaDialogSize").toSize();
- std::cerr<<"prefs font="<<savedFont<<" size="<<savedSize.width()<<"x"<<savedSize.height()<<"\n";
+ double savedFont=preferences().value("formulaEditorFontSize").toDouble();
  req(qAbs(savedFont-firstFont)<0.01,"font preference saved");
- req(savedSize==firstSize,"size preference saved");
  std::cerr<<"ok\n";return 0;
 }

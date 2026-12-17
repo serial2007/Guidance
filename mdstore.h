@@ -1,0 +1,38 @@
+#pragma once
+#include <QtCore>
+#include <optional>
+
+namespace MdStore {
+constexpr qint64 MaxBytes = 64LL << 20;
+QRegularExpressionMatchIterator imageLinks(const QString &body);
+QByteArray hash(const QByteArray &bytes);
+bool readIndex(const QString &path, QJsonArray &items, bool *legacy = nullptr,
+               QByteArray *revision = nullptr);
+QByteArray indexText(const QJsonArray &items);
+bool readEntry(const QDir &dir, const QString &file, QString &body,
+               QString &rich, bool &bom, QByteArray &revision);
+class SaveBatch {
+  struct Change {
+    QString path;
+    std::optional<QByteArray> before, after;
+  };
+  QList<Change> changes;
+
+public:
+  bool stage(const QString &path, std::optional<QByteArray> bytes,
+             QString &error, const QByteArray *expected = nullptr);
+  bool stageEntry(const QDir &dir, const QString &file, const QString &body,
+                  const QString &rich, bool bom, QByteArray &revision,
+                  QString &error);
+  bool commit(QString &error);
+};
+bool writeBytes(const QString &path, const QByteArray &data,
+                QString *error = nullptr);
+bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
+              QString &error,
+              const QHash<QString, QByteArray> *expected = nullptr);
+void removeEntry(const QDir &dir, const QString &file,
+                 const QByteArray &revision);
+bool backupLegacy(const QDir &dir, const QJsonArray &items);
+bool validPath(const QString &file, bool legacy);
+} // namespace MdStore

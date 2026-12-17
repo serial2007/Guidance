@@ -8,18 +8,22 @@ static QAction* findAction(QObject*root,const QString&text){for(auto*a:root->fin
 static Tree*findTree(QObject*o){for(auto*w:o->findChildren<QTreeWidget*>())if(auto*t=dynamic_cast<Tree*>(w))return t;return nullptr;}
 static Branch*findBranch(QObject*o){for(auto*w:o->findChildren<QTreeWidget*>())if(auto*b=dynamic_cast<Branch*>(w))return b;return nullptr;}
 static QTextEdit*findPage(QObject*o){for(auto*w:o->findChildren<QTextEdit*>())if(dynamic_cast<WritingPage*>(w))return w;return nullptr;}
-static void commitTitle(Tree*tree,const QString&title){
- QApplication::processEvents();QLineEdit*edit=tree->viewport()->findChild<QLineEdit*>();
- if(!edit)edit=qobject_cast<QLineEdit*>(QApplication::focusWidget());
- if(edit){edit->setText(title);QTest::keyClick(edit,Qt::Key_Return);QApplication::processEvents();}
- else if(auto*it=tree->currentItem())it->setText(0,title);
+static void commitTitle(QTreeWidget*tree,const QString&title){
+ QApplication::processEvents();
+ for(auto *edit:tree->viewport()->findChildren<QLineEdit*>()){
+   if(!edit->isVisible())continue;
+   edit->setText(title);QTest::keyClick(edit,Qt::Key_Return);QApplication::processEvents();
+   return;
+ }
+ req(false,"title editor not visible");
 }
 static void waitFor(std::function<bool()> pred,std::function<void()> act,int tries=150){
  QTimer::singleShot(20,[=]{if(pred())act();else if(tries>0)waitFor(pred,act,tries-1);});
 }
 static QMenu*visibleMenuWithAction(const QString&text){for(auto*w:QApplication::topLevelWidgets())if(auto*m=qobject_cast<QMenu*>(w))if(m->isVisible())for(auto*a:m->actions())if(a->text()==text)return m;return nullptr;}
 static QDialog*visibleDestDialog(QListWidget**listOut){for(auto*w:QApplication::topLevelWidgets())if(auto*d=qobject_cast<QDialog*>(w))if(d->isVisible())if(auto*l=d->findChild<QListWidget*>()){if(listOut)*listOut=l;return d;}return nullptr;}
-static bool runContextAction(QTreeView*view,Item*item,const QString&actionText,const QString&destContains){
+static bool runContextAction(QTreeView*view,Item*item,const QString&actionText,const QString&destContains,
+                             const QStringList &excluded={}){
  bool sawMenu=false,sawDialog=false,chosen=false;
  waitFor([&]{
    if(auto*m=visibleMenuWithAction(actionText)){Q_UNUSED(m);return true;}
@@ -29,7 +33,11 @@ static bool runContextAction(QTreeView*view,Item*item,const QString&actionText,c
    sawMenu=true;QMenu*m=visibleMenuWithAction(actionText);if(!m)return;QAction*act=nullptr;for(auto*a:m->actions())if(a->text()==actionText)act=a;
    if(!act)return;
    waitFor([&]{QListWidget*l=nullptr;return visibleDestDialog(&l)!=nullptr;},[&]{
-     QListWidget*list=nullptr;QDialog*dlg=visibleDestDialog(&list);if(!dlg||!list)return;sawDialog=true;
+      QListWidget*list=nullptr;QDialog*dlg=visibleDestDialog(&list);if(!dlg||!list)return;sawDialog=true;
+      for(int i=0;i<list->count();++i)
+        for(const auto &title:excluded)
+          req(!list->item(i)->text().contains(title),"no destination in moved subtree");
+      if(destContains.isEmpty()){dlg->reject();chosen=true;return;}
      int row=-1;for(int i=0;i<list->count();++i)if(list->item(i)->text().contains(destContains)){row=i;break;}
      if(row>=0){list->setCurrentRow(row);dlg->accept();chosen=true;}else{std::cerr<<"dest not found: "<<destContains.toStdString()<<" options:";for(int i=0;i<list->count();++i)std::cerr<<" ["<<list->item(i)->text().toStdString()<<"]";std::cerr<<"\n";dlg->reject();}
    });
@@ -41,7 +49,7 @@ static bool runContextAction(QTreeView*view,Item*item,const QString&actionText,c
 }
 int main(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
- preferences().setValue("fontQueue",QStringList{"宋体"});preferences().setValue("fontSize",11);preferences().setValue("autoSave",true);preferences().sync();
+ preferences().setValue("fontSize",11);preferences().setValue("autoSave",true);preferences().sync();
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;
  {
  Diary d(dir);req(d.start(),"start");d.resize(1100,700);d.show();app.processEvents();
@@ -52,7 +60,7 @@ int main(int argc,char**argv){
  Item*alpha=nullptr,*beta=nullptr;for(int i=0;i<tree->topLevelItemCount();++i){auto*it=tree->topLevelItem(i);if(it->text(0)=="Alpha")alpha=it;if(it->text(0)=="Beta")beta=it;}
  req(alpha&&beta,"created Alpha/Beta");
  tree->setCurrentItem(alpha);app.processEvents();
- addSecond->trigger();commitTitle(tree,"Child");
+ addSecond->trigger();commitTitle(branch,"Child");
  Item*child=branch->current();req(child&&child->text(0)=="Child","created Child");
  page->setFocus();app.processEvents();page->insertPlainText("child body");app.processEvents();
  // 1) copy second-level Child from Alpha to Beta top-level
@@ -62,7 +70,14 @@ int main(int argc,char**argv){
  auto betaEntries=branch->entries(beta);req(betaEntries.size()==1,"copy second placed under Beta");
  Item*copiedChild=betaEntries.value(0);req(copiedChild->text(0)=="Child","copied child title");
  req(copiedChild->data(0,Body).toString().contains("child body"),"copied child body");
- req(copiedChild->data(0,EntryFile).toString().isEmpty(),"copied child gets new file");
+  req(copiedChild->data(0,EntryFile).toString().isEmpty(),"copied child gets new file");
+  req(!static_cast<WritingPage*>(page)->history.canUndo(),"copy starts with independent history");
+  tree->setCurrentItem(alpha);branch->selectItem(child);
+  QTest::keyClick(page,Qt::Key_Z,Qt::ControlModifier);
+  req(page->toPlainText().isEmpty() && copiedChild->data(0,Body).toString().contains("child body"),
+      "undo on original cannot affect copy");
+  QTest::keyClick(page,Qt::Key_Y,Qt::ControlModifier);
+  tree->setCurrentItem(beta);
  // 2) move copied Child from Beta back to Alpha top-level
  branch->selectItem(copiedChild);app.processEvents();
  ok=runContextAction(branch,copiedChild,"移动到……","Alpha（顶层）");std::cerr<<"move second="<<ok<<"\n";req(ok,"move second-level action");
@@ -93,6 +108,76 @@ int main(int argc,char**argv){
   int childBodies=0;for(int i=0;i<t2->topLevelItemCount();++i){auto*it=t2->topLevelItem(i);for(auto*e:b2->entries(it))if(e->data(0,Body).toString().contains("child body"))childBodies++;}
   std::cerr<<"restart child bodies="<<childBodies<<"\n";
   req(childBodies==4,"second-level copies persisted");
-  d2.close();app.processEvents();}
+   d2.close();app.processEvents();}
+  QString entryFile;
+  {
+    Diary d(dir);req(d.start(),"start level change");d.show();app.processEvents();
+    auto *t=findTree(&d);auto *b=findBranch(&d);auto *p=findPage(&d);
+    auto *item=t->topLevelItem(0);
+    t->setCurrentItem(item);item->setText(0,"Topic");
+    auto *nested=new Entry(item,"Nested");
+    auto *note=new Entry(nullptr,"Note");note->setData(0,Body,"nested note");
+    b->appendEntry(nested,note);
+    auto *sub=new Entry(nullptr,"Sub");b->appendEntry(nested,sub,note);
+    nested->setData(0,Private,true);
+    findAction(&d,"保存")->trigger();app.processEvents();
+    entryFile=item->data(0,EntryFile).toString();
+    req(!entryFile.isEmpty(),"file before level change");
+    p->insertPlainText("unsaved ");
+    QImage image(30,20,QImage::Format_RGB32);image.fill(Qt::yellow);
+    QApplication::clipboard()->setImage(image);
+    QTest::keyClick(p,Qt::Key_V,Qt::ControlModifier);
+    auto before=p->toPlainText();
+    req(before.contains(QChar::ObjectReplacementCharacter),"image before level change");
+    req(runContextAction(t,item,"降低为二级词条","",{"Topic","Nested","Note"}),"cancel lower");
+    req(t->currentItem()==item&&b->entries(item).size()==2,"cancel preserves both trees");
+    req(runContextAction(t,item,"降低为二级词条","Beta（顶层）",{"Topic","Nested","Note"}),"lower");
+    auto *beta=t->currentItem();
+    req(beta->text(0)=="Beta"&&b->current()==item&&itemOwner(item)==beta,"lower selected");
+    req(item->childCount()==3&&nested->parent()==item&&note->parent()==nested&&sub->parent()==note,
+        "first and second descendants move together");
+    req(itemOwner(sub)==beta&&b->entries(nested).isEmpty()&&b->entries(item).isEmpty(),"owner transfer");
+    req(!nested->isExpanded()&&Tree::isPrivate(nested),"private subtree stays collapsed");
+    req(p->toPlainText()==before&&item->data(0,Dirty).toBool(),"body and selection after lower");
+    QTest::keyClick(p,Qt::Key_Z,Qt::ControlModifier);
+    req(!p->toPlainText().contains(QChar::ObjectReplacementCharacter) &&
+        p->toPlainText().contains("unsaved"),"undo image after lower");
+    QTest::keyClick(p,Qt::Key_Y,Qt::ControlModifier);
+    req(p->toPlainText()==before,"redo image after lower");
+    req(d.close(),"save lower");
+  }
+  {
+    Diary d(dir);req(d.start(),"restart after lower");d.show();app.processEvents();
+    auto *t=findTree(&d);auto *b=findBranch(&d);auto *p=findPage(&d);
+    auto *item=b->current();
+    req(item&&item->text(0)=="Topic"&&item->data(0,EntryFile).toString()==entryFile,"lower persisted");
+    auto *beta=itemOwner(item);
+    req(item->childCount()==3&&Tree::isPrivate(item->child(0)),"private nested child persisted");
+    req(p->toPlainText().contains("unsaved")&&p->toPlainText().contains(QChar::ObjectReplacementCharacter),"content persisted");
+    auto *nested=item->child(0);
+    p->moveCursor(QTextCursor::End);
+    p->insertPlainText("promotion");
+    req(runContextAction(b,item,"提升为一级词条","根目录"),"promote");
+    QTest::keyClick(p,Qt::Key_Z,Qt::ControlModifier);
+    req(!p->toPlainText().contains("promotion") && p->toPlainText().contains("unsaved"),
+        "undo after promotion");
+    req(t->currentItem()==item&&!isSecondLevel(item)&&!item->parent()&&b->owner()==item,"promote selected");
+    req(b->entries(beta).isEmpty()&&b->entries(item).size()==3&&itemOwner(nested->child(0))==item,
+        "promote children become own second-level entries");
+    req(d.close(),"save promote");
+  }
+  {
+    Diary d(dir);req(d.start(),"restart after promote");d.show();app.processEvents();
+    auto *t=findTree(&d);auto *b=findBranch(&d);
+    auto *item=t->currentItem();
+    req(item&&item->text(0)=="Topic"&&item->data(0,EntryFile).toString()==entryFile,"promotion persisted");
+    auto *nested=b->entries(item).value(0);
+    req(nested&&nested->childCount()&&nested->child(0)->data(0,Body).toString()=="nested note","child body persisted");
+    b->expandItem(nested);app.processEvents();
+    req(runContextAction(b,nested->child(0),"提升为一级词条","Beta"),"promote nested entry");
+    req(t->currentItem()->parent()&&t->currentItem()->parent()->text(0)=="Beta"&&
+        b->entries(t->currentItem()).size()==1,"promote under another parent");
+    req(d.close(),"save nested promotion");
+  }
  std::cerr<<"ok\n";return 0;
 }

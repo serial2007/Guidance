@@ -41,7 +41,6 @@ class QPlainTextEditSearchWidget : public QWidget {
     explicit QPlainTextEditSearchWidget(QPlainTextEdit *parent = nullptr);
     bool doSearch(bool searchDown = true, bool allowRestartAtTop = true,
                   bool updateUI = true);
-    void setDarkMode(bool enabled);
     ~QPlainTextEditSearchWidget();
 
     void setSearchText(const QString &searchText);
@@ -75,7 +74,6 @@ class QPlainTextEditSearchWidget : public QWidget {
 
    protected:
     QPlainTextEdit *_textEdit;
-    bool _darkMode;
     bool eventFilter(QObject *obj, QEvent *event) override;
 
    public Q_SLOTS:

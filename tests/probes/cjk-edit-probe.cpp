@@ -1,6 +1,7 @@
 #define main appMain
 #include "main.cpp"
 #undef main
+#include "tests/testfonts.h"
 #include <QtTest/QTest>
 #include <iostream>
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
@@ -16,7 +17,7 @@ static qreal cjkWidth(QTextDocument*doc,const QTextBlock&b,const QString&text,co
 }
 int main(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
- preferences().setValue("codeFont","Hack");preferences().setValue("fontQueue",QStringList{"宋体"});preferences().setValue("fontSize",11);
+ TestFonts().apply();preferences().setValue("fontSize",11);
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
  Diary d(dir);d.start();d.resize(1100,700);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
@@ -33,8 +34,11 @@ int main(int argc,char**argv){
  {QTextBlock b=findText(page->document(),"A中中AB中B");QTextCursor bc(b);auto f=bc.blockCharFormat();req(!f.hasProperty(MonoMeta::Cjk),"block cjk cleared");for(auto it=b.begin();!it.atEnd();++it){QString t=it.fragment().text();auto cf=it.fragment().charFormat();if(t.contains('B')){req(!cf.hasProperty(MonoMeta::Cjk),"ascii not marked cjk");req(cf.fontLetterSpacing()==0||qAbs(cf.fontLetterSpacing())<0.01,"ascii no spacing");}}}
  // Rich/markdown roundtrip
  QString rich=RichDocument::write(page->document());QString md=Markdown::write(page->document());
- std::cerr<<"rich has cjkfont="<<rich.contains(QStringLiteral("文泉驿"))<<" rich has cjkmeta?="<<rich.contains("LetterSpacing")<<"\n";
- req(!rich.contains(QStringLiteral("文泉驿")),"rich cleaned font");
+ QTextDocument clean;
+ req(RichDocument::read(&clean,rich),"read cleaned cache");
+ auto cached=clean.find("中中").charFormat();
+ req(cached.fontLetterSpacing()==0 && !cached.hasProperty(MonoMeta::Cjk) &&
+     !cached.hasProperty(QTextFormat::FontFamilies),"rich cleaned fallback and spacing");
  req(!md.contains("<span"),"markdown no span");
  QString codePart=md.mid(md.indexOf("```"),md.indexOf("```",md.indexOf("```")+3)+3);
  std::cerr<<"md code=["<<codePart.toStdString()<<"]\n";
@@ -46,7 +50,8 @@ int main(int argc,char**argv){
  QAction*zoomIn=nullptr,*zoomOut=nullptr;for(auto*a:d.findChildren<QAction*>()){if(a->text()=="放大")zoomIn=a;if(a->text()=="缩小")zoomOut=a;}
  req(zoomIn&&zoomOut,"zoom actions");
  for(int i=0;i<2;i++){zoomIn->trigger();app.processEvents();}
- int z=preferences().value("zoom").toInt();std::cerr<<"zoom steps after in="<<z<<"\n";req(z>0,"zoomed");
+ const auto z=preferences().value("bodyZoomFactor").toDouble();
+ req(z>1 && qAbs(z-ZoomMeta::factor(page->document()))<0.001,"body zoom saved and applied");
  {QTextBlock b=findText(page->document(),"A中中AB中B");req(b.isValid(),"zoomed code");auto ln=b.layout()->lineAt(0);qreal cell=ln.cursorToX(1)-ln.cursorToX(0);int p=b.text().indexOf(QStringLiteral("中"));qreal cw=ln.cursorToX(p+1)-ln.cursorToX(p);auto cf=b.begin().fragment().charFormat();for(auto it=b.begin();!it.atEnd();++it)if(it.fragment().text().contains(QStringLiteral("中")))cf=it.fragment().charFormat();std::cerr<<"zoomed cell="<<cell<<" cw="<<cw<<" base="<<cf.property(MonoMeta::BasePointSize).toDouble()<<" pt="<<cf.fontPointSize()<<"\n";req(qAbs(cw-2*cell)<0.1,"zoom width 2 cells");req(qAbs(cf.property(MonoMeta::BasePointSize).toDouble()-11)<0.1,"zoom base preserved");}
  for(int i=0;i<2;i++){zoomOut->trigger();app.processEvents();}
  chk("after zoom back");

@@ -8,16 +8,18 @@ static QAction* findAction(QObject*root,const QString&text){for(auto*a:root->fin
 static Tree*findTree(QObject*o){for(auto*w:o->findChildren<QTreeWidget*>())if(auto*t=dynamic_cast<Tree*>(w))return t;return nullptr;}
 static Branch*findBranch(QObject*o){for(auto*w:o->findChildren<QTreeWidget*>())if(auto*b=dynamic_cast<Branch*>(w))return b;return nullptr;}
 static QTextEdit*findPage(QObject*o){for(auto*w:o->findChildren<QTextEdit*>())if(dynamic_cast<WritingPage*>(w))return w;return nullptr;}
-static void commitTitle(Tree*tree,const QString&title){
+static void commitTitle(QTreeWidget*tree,const QString&title){
  QApplication::processEvents();
- QLineEdit*edit=tree->viewport()->findChild<QLineEdit*>();
- if(!edit)edit=qobject_cast<QLineEdit*>(QApplication::focusWidget());
- if(edit){edit->setText(title);QTest::keyClick(edit,Qt::Key_Return);QApplication::processEvents();}
- else if(auto*it=tree->currentItem())it->setText(0,title);
+ for(auto *edit:tree->viewport()->findChildren<QLineEdit*>()){
+   if(!edit->isVisible())continue;
+   edit->setText(title);QTest::keyClick(edit,Qt::Key_Return);QApplication::processEvents();
+   return;
+ }
+ req(false,"title editor not visible");
 }
 int main(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
- preferences().setValue("fontQueue",QStringList{"宋体"});preferences().setValue("fontSize",11);preferences().setValue("autoSave",true);preferences().sync();
+ preferences().setValue("fontSize",11);preferences().setValue("autoSave",true);preferences().sync();
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;
  {
    Diary d(dir);req(d.start(),"start1");d.resize(1100,700);d.show();QApplication::processEvents();
@@ -28,7 +30,7 @@ int main(int argc,char**argv){
    Item*alpha=nullptr,*beta=nullptr;for(int i=0;i<tree->topLevelItemCount();++i){auto*it=tree->topLevelItem(i);if(it->text(0)=="Alpha")alpha=it;if(it->text(0)=="Beta")beta=it;}
    req(alpha&&beta,"created first items");
    tree->setCurrentItem(alpha);QApplication::processEvents();
-   addSecond->trigger();commitTitle(tree,"Child");
+    addSecond->trigger();commitTitle(branch,"Child");
    Item*child=branch->current();req(child&&child->text(0)=="Child","created second item");
    auto*page=findPage(&d);req(page,"page");page->setFocus();QApplication::processEvents();page->insertPlainText("child body");QApplication::processEvents();
    std::cerr<<"before close tree="<<tree->currentItem()->text(0).toStdString()<<" branch="<<(branch->current()?branch->current()->text(0):QString()).toStdString()<<" childFile="<<child->data(0,EntryFile).toString().toStdString()<<"\n";

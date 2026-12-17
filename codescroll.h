@@ -1,0 +1,32 @@
+#pragma once
+#include <QScrollBar>
+#include <QTextBlock>
+#include <QTextEdit>
+#include <memory>
+
+// Scroll positions and clipping belong to the viewport, never the text.
+class CodeScroll : public QObject {
+  struct Line {
+    QTextBlock block;
+    std::shared_ptr<QTextLayout> full;
+    int revision;
+  };
+  struct Run {
+    QList<Line> lines;
+    QScrollBar *bar;
+    int width;
+  };
+  QTextEdit *page;
+  QList<Run> runs;
+  bool updating = false;
+  bool pendingFollow = false;
+  bool &automatic;
+  void display(const Run &run);
+  void place();
+  void followCursor();
+
+public:
+  CodeScroll(QTextEdit *page, bool &automatic);
+  void reset();
+  void rebuild(bool enabled);
+};

@@ -7,7 +7,9 @@ static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);
 static QAction*findAction(QObject*root,const QString&text){for(auto*a:root->findChildren<QAction*>())if(a->text()==text)return a;return nullptr;}
 int main(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
- preferences().setValue("fontQueue",QStringList{"宋体"});preferences().setValue("englishFontOverride","Times New Roman");preferences().setValue("fontSize",11);
+  applyInterfaceStyle("Fusion");
+  req(app.palette().base().color()==Qt::white && app.palette().text().color()==Qt::black,"light editor palette");
+  preferences().setValue("fontSize",11);
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
  Diary d(dir);req(d.start(),"start");d.resize(1100,700);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
@@ -29,7 +31,6 @@ int main(int argc,char**argv){
  QList<ToggleCase> toggles={
    {QStringLiteral("缩小超大图片"),"fitLargeImages"},
    {QStringLiteral("缩小过宽表格"),"fitLargeTables"},
-   {QStringLiteral("代码自动换行"),"codeWrap"},
    {QStringLiteral("Markdown"),"pureMarkdown"},
    {QStringLiteral("粘贴图片复制到素材目录"),"copyPastedImages"},
    {QStringLiteral("光标闪烁"),"cursorBlink"},
@@ -53,8 +54,68 @@ int main(int argc,char**argv){
  conv->trigger();app.processEvents();req(!preferences().value("autoSave",true).toBool(),"autosave off");conv->trigger();app.processEvents();req(preferences().value("autoSave",true).toBool(),"autosave on");
  auto*insertSource=findAction(&d,"以源码形式插入");req(insertSource,"insert source action");
  // Margin presets
- auto*margin=findAction(&d,"适中");req(margin,"margin preset action");margin->trigger();app.processEvents();req(preferences().value("editorMarginPreset").toInt()==1,"margin preset 1");
- auto*compact=findAction(&d,"紧凑（铺满）");req(compact,"margin compact");compact->trigger();app.processEvents();req(preferences().value("editorMarginPreset").toInt()==0,"margin preset 0");
+ const QStringList names = {"铺满","紧凑","适中","宽松"};
+ auto *full = findAction(&d,"铺满");
+ req(full && full->isChecked() && !findAction(&d,"紧凑（铺满）"),"default fill");
+ QStringList order;
+ for (auto *action : full->actionGroup()->actions())
+   order << action->text();
+ req(order==names,"four presets in order");
+ auto measure = [&] {
+   int last = -1;
+   for (const auto &name : names) {
+     auto *action = findAction(&d,name);
+     action->trigger();
+     app.processEvents();
+     int side = page->contentOrigin().x();
+     req(action->isChecked() && side>last,"increasing margins in viewport");
+     last = side;
+   }
+ };
+ measure();
+ d.setMinimumWidth(1920);
+ app.processEvents();
+ req(page->viewport()->width()>1100,"wide layout");
+ measure();
+ req(preferences().value("editorMarginPreset").toInt()==2,"legacy wide id");
+ d.setMinimumWidth(0);
+ d.resize(1100,700);
+ app.processEvents();
+ preferences().setValue("marginPreset1Margin",34);
+ auto *compact=findAction(&d,"紧凑");
+ compact->trigger();
+ auto customize = [&](bool reset) {
+   QTimer::singleShot(0,[&] {
+     auto *dialog=qobject_cast<QDialog*>(app.activeModalWidget());
+     req(dialog && dialog->windowTitle()=="左右留白档位","custom margins");
+     auto *grid=qobject_cast<QGridLayout*>(dialog->layout());
+     for (int i=0; i<names.size(); ++i)
+       req(qobject_cast<QLabel*>(grid->itemAtPosition(i+1,0)->widget())->text()==names[i],
+           "preset names match menu");
+     auto *side=qobject_cast<QSpinBox*>(grid->itemAtPosition(2,2)->widget());
+     if (reset) {
+       req(side->value()==26,"custom compact margin persisted");
+       dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::RestoreDefaults)->click();
+     } else {
+       side->setValue(26);
+     }
+     dialog->accept();
+   });
+   findAction(&d,"自定义档位…")->trigger();
+   app.processEvents();
+ };
+ customize(false);
+ req(page->contentOrigin().x()==26,"custom compact applied");
+ auto *margin=findAction(&d,"适中");
+ margin->trigger();
+ req(preferences().value("editorMarginPreset").toInt()==1 &&
+     page->contentOrigin().x()==34,"legacy medium kept separate");
+ compact->trigger();
+ customize(true);
+ req(page->contentOrigin().x()==23,"reset compact");
+ full->trigger();
+ req(preferences().value("editorMarginPreset").toInt()==0 &&
+     page->contentOrigin().x()==16,"legacy fill preset");
  // Style options menu entries exist
  for(QString style: {QStringLiteral("Fusion（紧凑，默认）"),QStringLiteral("跟随系统")}) {
    bool found=false;for(auto*a:d.findChildren<QAction*>())if(a->text().startsWith(style))found=true;req(found,"style option exists");

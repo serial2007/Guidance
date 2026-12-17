@@ -1,6 +1,7 @@
 #define main appMain
 #include "main.cpp"
 #undef main
+#include "tests/testfonts.h"
 #include <QElapsedTimer>
 #include <QThread>
 #include <iostream>
@@ -10,7 +11,7 @@ struct FInfo{QTextBlock block;int pos=0;QTextCharFormat cf;QTextImageFormat img;
 static QList<FInfo> formulas(QTextDocument*doc){QList<FInfo> out;for(auto b=doc->begin();b.isValid();b=b.next())for(auto it=b.begin();!it.atEnd();++it){auto cf=it.fragment().charFormat();if(FormulaMeta::isFormula(cf))out.append({b,it.fragment().position(),cf,cf.toImageFormat()});}return out;}
 int main(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
- preferences().setValue("fontQueue",QStringList{"宋体"});preferences().setValue("englishFontOverride","Times New Roman");preferences().setValue("fontSize",11);
+ TestFonts().apply();preferences().setValue("fontSize",11);
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
  Formula::prewarm();for(int i=0;i<80;i++){QThread::msleep(10);app.processEvents();}
  Diary d(dir);d.start();d.resize(1200,700);d.show();app.processEvents();
@@ -89,14 +90,23 @@ int main(int argc,char**argv){
  // 3) Toolbar display formula insertion defaults to centered and body font
  ed->load("","");page->setTextCursor(QTextCursor(page->document()));app.processEvents();
  auto*disp=findAction(&d,"行外公式");req(disp,"display action");
- page->setFocus();QTimer::singleShot(120,[]{if(auto*dlg=qobject_cast<QDialog*>(QApplication::activeModalWidget()))dlg->reject();});disp->trigger();app.processEvents();
+ auto insertDisplay = [&] {
+   page->setFocus();
+   disp->trigger();
+   auto *input = page->findChild<QPlainTextEdit*>("formulaSource");
+   req(input && input->isVisible(),"display input");
+   input->setPlainText("x^2");
+   ed->flushContent();
+   app.processEvents();
+ };
+ insertDisplay();
  fs=formulas(page->document());req(fs.size()==1,"inserted display formula");
  checkNatural(fs[0],"inserted-display");
  req(fs[0].block.blockFormat().alignment().testFlag(Qt::AlignHCenter),"inserted display formula centered");
  // 4) Explicit alignment is preserved on insertion
  ed->load("hello\n","");app.processEvents();
  {QTextCursor c(page->document()->begin());auto bf=c.blockFormat();bf.setAlignment(Qt::AlignRight);c.setBlockFormat(bf);page->setTextCursor(c);}
- QTimer::singleShot(120,[]{if(auto*dlg=qobject_cast<QDialog*>(QApplication::activeModalWidget()))dlg->reject();});disp->trigger();app.processEvents();
+ insertDisplay();
  fs=formulas(page->document());req(fs.size()==1,"inserted display formula explicit align");
  req(fs[0].block.blockFormat().alignment().testFlag(Qt::AlignRight),"explicit alignment preserved");
  // 4b) Screenshot-like inline formulas with subscripts keep baseline aligned
