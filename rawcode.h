@@ -252,7 +252,7 @@ inline QString detect(const QString &input) {
     return QStringLiteral("java");
 
   // JavaScript / TypeScript.
-  if (matches(QStringLiteral(R"(\b(?:console\.log|=>|function\s+[A-Za-z_$][\w$]*\s*\(|document\.|window\.|require\s*\()"),
+  if (matches(QStringLiteral(R"(\b(?:console\.log|=>|function\s+[A-Za-z_$][\w$]*\s*\(|document\.|window\.|require\s*\())"),
               text) &&
       (matches(QStringLiteral(R"((?m)^\s*(?:const|let|var|function|import|export)\b)"),
                text) ||

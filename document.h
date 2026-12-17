@@ -84,7 +84,10 @@ inline QString write(QTextDocument *doc) {
           imageRun.append(cf.property(ImageMeta::WantedWidth).toDouble());
           imageRun.append(cf.property(ImageMeta::WantedHeight).toDouble());
         }
-        images.append(imageRun);
+        for (int n = 0; n < frag.length(); ++n) {
+          imageRun[0] = frag.position() - b.position() + n;
+          images.append(imageRun);
+        }
       }
     }
     if (!images.isEmpty())
@@ -104,7 +107,11 @@ inline QString write(QTextDocument *doc) {
                      font,
                      cf.property(FormulaMeta::WidthAt10).toDouble(),
                      cf.property(FormulaMeta::HeightAt10).toDouble()};
-      formulas.append(run);
+      FormulaMeta::appendColors(run, cf);
+      for (int n = 0; n < frag.length(); ++n) {
+        run[0] = frag.position() - b.position() + n;
+        formulas.append(run);
+      }
     }
     if (!formulas.isEmpty())
       meta["formulas"] = formulas;
@@ -207,6 +214,9 @@ inline QString write(QTextDocument *doc) {
     }
   }
   std::unique_ptr<QTextDocument> htmlDoc(doc->clone());
+  htmlDoc->setUndoRedoEnabled(false);
+  QTextCursor batch(htmlDoc.get());
+  batch.beginEditBlock();
   // The top and scroll-past-end margins belong to the viewport. Qt serializes them
   // as a root table, which adds a spurious paragraph to an empty entry.
   auto root = htmlDoc->rootFrame()->frameFormat();
@@ -232,22 +242,19 @@ inline QString write(QTextDocument *doc) {
       bcf.clearProperty(ZoomMeta::PointSize);
       bc.setBlockCharFormat(bcf);
     }
-    auto bf = b.blockFormat();
+    auto bf = LayoutMeta::logicalSpacing(b.blockFormat());
     if (bf.boolProperty(LayoutMeta::ScrollTabs)) {
       bf.clearProperty(LayoutMeta::ScrollTabs);
       bf.clearProperty(QTextFormat::TabPositions);
-      bc.setBlockFormat(bf);
     }
     if (bf.boolProperty(LayoutMeta::ScrollGap)) {
       bf.clearProperty(LayoutMeta::ScrollGap);
       bf.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
-      bc.setBlockFormat(bf);
     }
     // Qt imports a code paragraph's HTML background as the whole cell's
     // fill. The editor reapplies code shading from the block metadata.
     if (Markdown::code(b)) {
       bf.clearBackground();
-      bc.setBlockFormat(bf);
     }
     if (bf.hasProperty(LayoutMeta::BaseLeft) ||
         bf.hasProperty(LayoutMeta::BaseRight)) {
@@ -257,10 +264,9 @@ inline QString write(QTextDocument *doc) {
         bf.setRightMargin(bf.property(LayoutMeta::BaseRight).toDouble());
       bf.clearProperty(LayoutMeta::BaseLeft);
       bf.clearProperty(LayoutMeta::BaseRight);
-      QTextCursor fc(htmlDoc.get());
-      fc.setPosition(b.position());
-      fc.setBlockFormat(bf);
     }
+    if (bf != b.blockFormat())
+      bc.setBlockFormat(bf);
   }
   for (auto *table : Markdown::tables(htmlDoc.get())) {
     auto f = table->format();
@@ -297,6 +303,7 @@ inline QString write(QTextDocument *doc) {
     f.setLeftMargin(0);
     table->setFormat(f);
   }
+  batch.endEditBlock();
   QString html = htmlDoc->toHtml();
   html.replace(QRegularExpression("<body\\b[^>]*>"), "<body>");
   return html + "\n<!--Guidance:" +
@@ -434,6 +441,7 @@ inline bool read(QTextDocument *doc, const QString &html) {
       imageFormat.setProperty(FormulaMeta::FontSize, fs > 0 ? fs : 11.0);
       imageFormat.setProperty(FormulaMeta::WidthAt10, w10);
       imageFormat.setProperty(FormulaMeta::HeightAt10, h10);
+      FormulaMeta::readColors(imageFormat, range, 6);
       if (fs > 0 && w10 > 0 && h10 > 0) {
         imageFormat.setWidth(w10 * fs / 10.0);
         imageFormat.setHeight(h10 * fs / 10.0);
@@ -459,6 +467,12 @@ inline bool read(QTextDocument *doc, const QString &html) {
       format.setProperty(FontMeta::English, range.at(3).toString());
       c.mergeCharFormat(format);
     }
+  }
+  // Also repair paragraphs with no Guidance metadata (plain body text).
+  for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+    const auto f = LayoutMeta::logicalSpacing(b.blockFormat());
+    if (f != b.blockFormat())
+      QTextCursor(b).setBlockFormat(f);
   }
   doc->clearUndoRedoStacks();
   return true;

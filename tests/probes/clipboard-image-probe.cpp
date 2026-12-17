@@ -68,14 +68,53 @@ int main(int argc,char**argv){
     action("粘贴图片复制到素材目录")->setChecked(true);
   }
   {
+    // Windows can advertise both an opaque DIB preview and a lossless PNG.
+    ed->load("","");
+    auto transparent = shot;
+    transparent.setPixelColor(0,0,QColor(45,110,223,80));
+    auto *mixed = new QMimeData;
+    mixed->setImageData(shot);
+    mixed->setData("application/x-qt-windows-mime;value=\"PNG\"",pngBytes(transparent));
+    QApplication::clipboard()->setMimeData(mixed);
+    key(Qt::Key_V);
+    req(storedImage()==transparent,"Windows PNG keeps alpha when a bitmap preview is also offered");
+    key(Qt::Key_V);
+    const auto md = Markdown::write(page->document(),true);
+    req(md.count("](assets/")==2,"two identical screenshots survive serialization");
+    ed->load(md,"");
+    req(page->toPlainText().count(QChar::ObjectReplacementCharacter)==2,"reopen both images");
+
+    ed->load("before after","");
+    ed->showSource(true);
+    auto *source=ed->findChild<QMarkdownTextEdit *>();
+    auto cursor=source->textCursor();
+    cursor.setPosition(7);
+    source->setTextCursor(cursor);
+    QTest::keyClick(source,Qt::Key_V,Qt::ControlModifier);
+    req(source->toPlainText().startsWith("before ![](assets/")&&source->toPlainText().endsWith(".png)after"),
+        "screenshot pasted at source caret");
+    QTest::keyClick(source,Qt::Key_Z,Qt::ControlModifier);
+    req(source->toPlainText()=="before after","source paste is one undo");
+    QTest::keyClick(source,Qt::Key_Y,Qt::ControlModifier);
+    ed->showSource(false);
+    req(storedImage()==transparent,"source screenshot renders without loss");
+  }
+  {
     QTcpServer server;
     req(server.listen(QHostAddress::LocalHost),"local image server");
     int requests=0;
+    QByteArray requestLine;
     QObject::connect(&server,&QTcpServer::newConnection,&server,[&]{
       auto *socket=server.nextPendingConnection();
       QObject::connect(socket,&QTcpSocket::readyRead,socket,[&,socket]{
         if(!socket->canReadLine())return;
+        requestLine=socket->readLine();
         socket->readAll();++requests;
+        if(requestLine.contains("/missing.png")){
+          socket->write("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+          socket->disconnectFromHost();
+          return;
+        }
         socket->write("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\nContent-Length: "+
                       QByteArray::number(png.size())+"\r\n\r\n"+png);
         socket->disconnectFromHost();
@@ -86,22 +125,46 @@ int main(int argc,char**argv){
     auto *html=new QMimeData;html->setHtml("<img src='"+url+"'>");
     QApplication::clipboard()->setMimeData(html);key(Qt::Key_V);
     req(storedImage()==shot && requests==1,"HTML download pixels, one request");
+    ed->load("","");
+    auto *relative = new QMimeData;
+    relative->setHtml("<base href='../img/'><img src='test.png'>");
+    relative->setData("application/x-qt-windows-mime;value=\"HTML Format\"",
+                      "Version:1.0\r\nSourceURL:"+url.toUtf8()+"/index.html\r\n<html>");
+    QApplication::clipboard()->setMimeData(relative);
+    key(Qt::Key_V);
+    req(storedImage()==shot && requests==2 && requestLine.startsWith("GET /img/test.png "),
+        "resolve relative image with Windows clipboard source URL");
+    ed->load("","");
+    ed->showSource(true);
+    auto *source=ed->findChild<QMarkdownTextEdit *>();
+    QTest::keyClick(source,Qt::Key_V,Qt::ControlModifier);
+    req(source->toPlainText().contains("](assets/")&&requests==3,"web image pasted as Markdown source");
+    ed->showSource(false);
+    req(storedImage()==shot,"web image from source reopens locally");
     action("粘贴图片复制到素材目录")->setChecked(false);
     ed->load("","");
     auto *linked=new QMimeData;linked->setHtml("<img src='"+url+"'>");linked->setImageData(shot);
     QApplication::clipboard()->setMimeData(linked);key(Qt::Key_V);
     const auto md=ed->currentMarkdown();
-    req(requests==1&&md.contains(url),"use clipboard pixels for linked URL");
+    req(requests==3&&md.contains(url),"use clipboard pixels for linked URL");
     ed->load(md,"");
     auto refs=imagesIn(page->document());
     req(refs.size()==1,"reopen linked URL");
     QElapsedTimer timer;timer.start();
     while(page->imageForFormat(refs.first().cf).isNull()&&timer.elapsed()<3000)
       QTest::qWait(10);
-    req(requests==2&&page->imageForFormat(refs.first().cf).convertToFormat(shot.format())==shot,
+    req(requests==4&&page->imageForFormat(refs.first().cf).convertToFormat(shot.format())==shot,
         "linked URL reloaded once without asset copy");
     req(!page->history.canUndo(),"download is not an edit");
     action("粘贴图片复制到素材目录")->setChecked(true);
+    ed->load("","");
+    auto *missing = new QMimeData;
+    const auto absent = QUrl(url).resolved(QUrl("missing.png")).toString();
+    missing->setHtml("<img src='"+absent+"'>");
+    QApplication::clipboard()->setMimeData(missing);
+    key(Qt::Key_V);
+    req(ed->currentMarkdown().contains(absent) && requests==5,
+        "failed web download retains original URL");
   }
   // 1) Spectacle-like raw image/png only clipboard (no text, no HTML)
  {
@@ -247,6 +310,16 @@ int main(int argc,char**argv){
    req(images.size()==1&&page->toPlainText().contains("说明文字"),"mixed cross-directory paste");
    req(QImage(other.filePath(images.first().cf.toImageFormat().name())).convertToFormat(shot.format())==shot,
        "cross-directory asset persisted");
+   QTemporaryDir sourceFolder;
+   ed->setAssetDirectory(sourceFolder.path());
+   ed->load("","");
+   ed->showSource(true);
+   auto *source=ed->findChild<QMarkdownTextEdit *>();
+   QTest::keyClick(source,Qt::Key_V,Qt::ControlModifier);
+   const auto copied=QRegularExpression("assets/[a-z0-9]+\\.png").match(source->toPlainText()).captured();
+   req(!copied.isEmpty()&&QImage(sourceFolder.filePath(copied)).convertToFormat(shot.format())==shot,
+       "source paste copies assets across directories");
+   ed->showSource(false);
    ed->setAssetDirectory(dir);
   }
   {

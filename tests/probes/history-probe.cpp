@@ -300,7 +300,8 @@ int main(int argc, char **argv) {
   QFile blocked(root.filePath("not-a-directory"));
   check(blocked.open(QIODevice::WriteOnly), "create blocked asset root");
   blocked.close();
-  dataDirectory() = blocked.fileName();
+  const auto assetDirectory = editor->assetDirectory();
+  editor->setAssetDirectory(blocked.fileName());
   check(!editor->flushContent() && input->isVisible(), "failed commit retains draft");
   mode->click();
   check(!mode->isChecked() && p->isVisible() && !source->isVisible(), "failed commit prevents source switch");
@@ -308,7 +309,7 @@ int main(int argc, char **argv) {
   check(tree->currentItem()==first && branch->current()==child && input->isVisible() &&
         input->toPlainText()==draft, "failed commit restores child selection");
   check(!window.close() && input->toPlainText()==draft,"failed commit prevents close");
-  dataDirectory() = root.path();
+  editor->setAssetDirectory(assetDirectory);
   Formula::formulaSvgCache().remove(cacheKey);
   tree->setCurrentItem(second);
   check(!input->isVisible() && child->data(0,Body).toString().contains(draft),

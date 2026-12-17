@@ -11,6 +11,13 @@ bool readIndex(const QString &path, QJsonArray &items, bool *legacy = nullptr,
 QByteArray indexText(const QJsonArray &items);
 bool readEntry(const QDir &dir, const QString &file, QString &body,
                QString &rich, bool &bom, QByteArray &revision);
+// Standalone files have a sibling HTML document, keyed to the exact text
+// revision. Track both revisions to detect concurrent window edits.
+struct FileStyle {
+  QString html;
+  QByteArray revision;
+};
+FileStyle readFileStyle(const QString &file, const QByteArray &textRevision);
 class SaveBatch {
   struct Change {
     QString path;
@@ -21,6 +28,8 @@ class SaveBatch {
 public:
   bool stage(const QString &path, std::optional<QByteArray> bytes,
              QString &error, const QByteArray *expected = nullptr);
+  bool stageFileStyle(const QString &file, const QByteArray &textRevision,
+                      FileStyle &style, QString &error);
   bool stageEntry(const QDir &dir, const QString &file, const QString &body,
                   const QString &rich, bool bom, QByteArray &revision,
                   QString &error);

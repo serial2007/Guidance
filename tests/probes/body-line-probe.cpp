@@ -90,6 +90,26 @@ int main(int argc, char **argv) {
   ed->load(prose, "");
   check(page->document()->blockCount() == 4, "literal pipe does not swallow a line");
   check(Markdown::write(page->document(), true) == prose, "no automatic source wraps");
+  for (auto key : {Qt::Key_Backspace, Qt::Key_Delete}) {
+    ed->load("left\nright\n\nnext", "");
+    QTextCursor join(page->document());
+    join.setPosition(key == Qt::Key_Backspace ? 5 : 4);
+    page->setTextCursor(join);
+    QTest::keyClick(page, key);
+    const auto format = page->document()->begin().blockFormat();
+    check(format.bottomMargin() > 0 && format.lineHeight() > 0 &&
+          Markdown::write(page->document(), true) == "leftright\n\nnext",
+          "deleting a line break preserves the following paragraph gap");
+    page->undoWithCursor();
+    check(Markdown::write(page->document(), true) == "left\nright\n\nnext", "undo join");
+  }
+  ed->load("left\n\nright\nnext", "");
+  QTextCursor range(page->document());
+  range.setPosition(3);
+  range.setPosition(6, QTextCursor::KeepAnchor);
+  page->setTextCursor(range);
+  QTest::keyClick(page, Qt::Key_Delete);
+  check(Markdown::write(page->document(), true) == "lefight\nnext", "preserve trailing hard break");
   ed->load("leftRIGHTend", "");
   page->setTextCursor(page->document()->find("RIGHT"));
   QTest::keyClick(page, Qt::Key_Return);

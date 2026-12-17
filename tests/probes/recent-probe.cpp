@@ -10,6 +10,14 @@ static void check(bool ok, const char *what) {
     std::exit(1);
   }
 }
+class StartupWatcher : public QObject {
+  bool eventFilter(QObject *object, QEvent *event) override {
+    if (event->type() == QEvent::Show)
+      if (auto *bar = qobject_cast<QToolBar *>(object))
+        check(!bar->isWindow(), "toolbar shown as a window during startup");
+    return false;
+  }
+};
 static QByteArray readFile(const QString &name) {
   QFile file(name);
   check(file.open(QIODevice::ReadOnly), "read file");
@@ -56,16 +64,22 @@ static void saveAs(Diary &d, const QString &file) {
 int main(int argc,char **argv) {
   QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
   QApplication app(argc,argv);
-  TestFonts().apply();
-  const auto shortName=QDir::toNativeSeparators("~/notes/ans.md");
-  check(RecentFiles::displayPath("/home/chen/notes/ans.md","/home/chen")==shortName &&
-         RecentFiles::displayPath("c:/users/Chen/notes/ans.md","C:/Users/chen")==shortName &&
-         RecentFiles::displayPath(R"(C:\Users\Chen\notes\ans.md)",R"(C:\Users\chen\)")==shortName &&
-         RecentFiles::displayPath(R"(C:\User\notes\ans.md)","C:/Users/chen")==shortName &&
-         !RecentFiles::displayPath(R"(C:\Users\chen2\ans.md)","C:/Users/chen").startsWith("~") &&
-        RecentFiles::displayPath("C:/User/notes/ans.md","C:/Users/chen")==shortName &&
-        !RecentFiles::displayPath("/home/chen2/notes/ans.md","/home/chen").startsWith("~"),
+  const TestFonts fonts;
+  fonts.apply();
+#ifdef Q_OS_WIN
+  check(RecentFiles::displayPath("C:/Users/Chen/notes/ans.md","C:/Users/Chen") ==
+            R"(C:\Users\Chen\notes\ans.md)" &&
+        RecentFiles::displayPath(R"(C:\Users\Chen\笔记 1.md)",R"(C:\Users\chen\)") ==
+            R"(C:\Users\Chen\笔记 1.md)" &&
+        RecentFiles::displayPath("C:/User/notes/ans.md","C:/Users/chen") ==
+            R"(C:\User\notes\ans.md)" &&
+        RecentFiles::displayPath("//server/share/notes.md","//server/share") ==
+            R"(\\server\share\notes.md)", "full Windows drive and UNC paths");
+#else
+  check(RecentFiles::displayPath("/home/chen/notes/ans.md","/home/chen/") == "~/notes/ans.md" &&
+        RecentFiles::displayPath("/home/chen2/notes/ans.md","/home/chen") == "/home/chen2/notes/ans.md",
         "shorten home at directory boundary only");
+#endif
   QTimer::singleShot(16000,&app,[] {
     if(auto *modal=QApplication::activeModalWidget()) {
       fprintf(stderr,"modal: %s\n",qPrintable(modal->windowTitle()));
@@ -82,8 +96,17 @@ int main(int argc,char **argv) {
   const auto copy = root.filePath("copy.md");
   check(MdStore::writeBytes(doc,"# Original\n\nbody"),"fixture");
   {
+    StartupWatcher watcher;
+    app.installEventFilter(&watcher);
     Diary d(root.path());
     check(d.start(),"start");
+    app.removeEventFilter(&watcher);
+    QTimer::singleShot(0, &d, [] {
+      auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+      check(dialog && dialog->windowTitle() == "打开", "open dialog caption");
+      dialog->reject();
+    });
+    action(d, "打开…")->trigger();
     d.resize(1500,780);
     d.show();
     app.processEvents();
@@ -156,9 +179,15 @@ int main(int argc,char **argv) {
     check(body.contains("公开 / LongName中文") && body.count("LongName中文")==1 &&
           !body.contains("hidden") && !body.contains("private") &&
           !body.contains("secret"), "no private descendants or owners");
-    auto pathFormat=page->document()->find("LongName中文").charFormat();
-    check(pathFormat.fontFamilies().toStringList()==app.font().families() &&
-          pathFormat.foreground().color()==Qt::black,"black UI font on path");
+    for (const auto &label : {"LongName", "中文", "删除", "固定"}) {
+      const auto format = page->document()->find(label).charFormat();
+      const bool latin = QString(label) == "LongName";
+      check(format.boolProperty(FontMeta::AutoFamily) &&
+            format.fontFamilies().toStringList() == QStringList{latin ? fonts.latin : fonts.primary},
+            "recent links follow the document's default script fonts");
+      if (latin)
+        check(format.foreground().color() == Qt::black, "black path text");
+    }
     for (auto label:{"LongName中文","删除","固定"}) {
       const auto pos=point(page,label);
       check(page->viewport()->rect().contains(pos) && page->anchorAt(pos).startsWith("guidance:"),
@@ -241,6 +270,10 @@ int main(int argc,char **argv) {
     check(back && back->isVisible() && page->toPlainText().count("测试 [a]_.md")==1 &&
           page->toPlainText().contains("Renamed") && !page->toPlainText().contains("hidden"),
           "file mode has back and filtered history");
+#ifdef Q_OS_WIN
+    check(page->toPlainText().contains(QDir::toNativeSeparators(QFileInfo(doc).canonicalFilePath())),
+          "recent page renders the entire path including drive and user directory");
+#endif
     page->insertPlainText("temporary");
     const auto temporary=page->document()->baseUrl().toLocalFile();
     QImage image(31,22,QImage::Format_RGB32);

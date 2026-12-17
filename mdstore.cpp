@@ -130,6 +130,37 @@ bool readEntry(const QDir &dir, const QString &file, QString &body,
   }
   return true;
 }
+FileStyle readFileStyle(const QString &file, const QByteArray &textRevision) {
+  FileStyle style;
+  QByteArray bytes;
+  if (!readBytes(file + ".html", bytes) || !bytes.startsWith("<!-- Guidance file ") ||
+      !bytes.contains("\n<!--Guidance:") || !bytes.endsWith("-->"))
+    return style;
+  style.revision = hash(bytes);
+  const QByteArray header = "<!-- Guidance file " + textRevision + " -->\n";
+  if (bytes.startsWith(header) && !decode(bytes.mid(header.size()), style.html))
+    style.html.clear();
+  return style;
+}
+
+bool SaveBatch::stageFileStyle(const QString &file, const QByteArray &textRevision,
+                               FileStyle &style, QString &error) {
+  const QString path = file + ".html";
+  if (style.html.isEmpty() && style.revision.isEmpty())
+    return true;
+  if (style.revision.isEmpty() && QFileInfo::exists(path)) {
+    error = "已存在同名 HTML 文件，未覆盖。请另存为其他文件名：\n" + path;
+    return false;
+  }
+  std::optional<QByteArray> bytes;
+  if (!style.html.isEmpty())
+    bytes = "<!-- Guidance file " + textRevision + " -->\n" + style.html.toUtf8();
+  if (!stage(path, bytes, error, &style.revision))
+    return false;
+  style.revision = bytes ? hash(*bytes) : QByteArray();
+  return true;
+}
+
 bool SaveBatch::stage(const QString &path, std::optional<QByteArray> bytes,
                       QString &error, const QByteArray *expected) {
   const QFileInfo info(path);

@@ -13,6 +13,34 @@ inline QSettings &preferences() {
   return prefs;
 }
 
+// Only seed portable editing preferences. Layout blobs, paths and recent
+// documents belong to the user's profile and must never become defaults.
+inline void initializePreferences(QSettings &settings) {
+  const QVariantMap defaults{
+      {"style", "Fusion"}, {"fontSize", 12.0}, {"codeFont", "Courier New"},
+      {"codeWrap", "scroll"}, {"sourceWrap", false}, {"codeLineNumbers", true},
+      {"codeBlockShading", true}, {"codeShading", false},
+      {"firstColumnVisible", true}, {"secondColumnVisible", true},
+      {"outlineWidth", 180}, {"markdownOutlineWidth", 253}};
+  for (auto it = defaults.cbegin(); it != defaults.cend(); ++it)
+    if (!settings.contains(it.key()))
+      settings.setValue(it.key(), it.value());
+
+  // A legacy single font or a user's own queue takes precedence as a group.
+  if (!settings.contains("fontQueue") && !settings.contains("font") &&
+      !settings.contains("englishFontOverride")) {
+    settings.setValue("fontQueue", QStringList{QStringLiteral("宋体")});
+    settings.setValue("englishFontOverride", "Times New Roman");
+    settings.setValue("useFontQueue", false);
+  }
+
+  // The three views remember independent zoom levels during a session only.
+  settings.remove("zoom");
+  settings.setValue("bodyZoomFactor", 1.0);
+  settings.setValue("sourceZoomFactor", 1.0);
+  settings.remove("formulaEditorFontSize");
+}
+
 enum class CodeWrap { Wrap, Scroll, Overflow };
 inline CodeWrap codeWrapMode() {
   const auto value = preferences().value("codeWrap", true);
@@ -23,8 +51,7 @@ inline CodeWrap codeWrapMode() {
 
 inline QString codeFontFamily() {
   const QString chosen = preferences().value("codeFont").toString().trimmed();
-  const auto families = QFontDatabase::families();
-  if (!chosen.isEmpty() && families.contains(chosen))
+  if (!chosen.isEmpty() && QFontDatabase::hasFamily(chosen))
     return chosen;
   return QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
 }
@@ -134,7 +161,8 @@ class Formatting {
       return {};
     const QString hash = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
     QDir dir(baseUrl.isLocalFile() ? baseUrl.toLocalFile() : dataDirectory());
-    if (!dir.mkpath("assets"))
+    const QFileInfo assets(dir.filePath("assets"));
+    if (assets.isSymLink() || assets.isJunction() || !dir.mkpath("assets"))
       return {};
     // An external editor can change an asset without changing its name.
     // Reuse only identical bytes and never overwrite an edited original.
@@ -195,7 +223,8 @@ public:
           const auto frag = it.fragment();
           if (frag.position() < c.selectionEnd() &&
               frag.position()+frag.length() > c.selectionStart() &&
-              !Markdown::special(frag.charFormat()) && !matches(frag.charFormat())) {
+              (!Markdown::special(frag.charFormat()) || FormulaMeta::isFormula(frag.charFormat())) &&
+              !matches(frag.charFormat())) {
             remove = false;
             break;
           }
@@ -207,7 +236,7 @@ public:
         f.clearProperty(property);
       else
         f.setProperty(property, QBrush(color));
-    });
+    }, true);
   }
 
   // Structural commands such as createList operate on the whole selection.
@@ -224,17 +253,17 @@ public:
     }
     return false;
   }
-  void changeText(std::function<void(QTextCharFormat &)> update) {
+  void changeText(std::function<void(QTextCharFormat &)> update, bool includeFormulas = false) {
     const auto c = page->textCursor();
     if (c.hasSelection())
-      return changeSelection(update);
+      return changeSelection(update, includeFormulas);
     auto f = Markdown::textFormat(page->currentCharFormat());
     if (page->isReadOnly() || Markdown::code(c.block()) || Markdown::special(f))
       return;
     update(f);
     page->setCurrentCharFormat(f);
   }
-  void changeSelection(std::function<void(QTextCharFormat &)> update) {
+  void changeSelection(std::function<void(QTextCharFormat &)> update, bool includeFormulas = false) {
     auto c = page->textCursor();
     if (!c.hasSelection() || page->isReadOnly())
       return;
@@ -251,7 +280,7 @@ public:
       for (auto i = b.begin(); !i.atEnd(); ++i) {
         auto frag = i.fragment();
         auto f = frag.charFormat();
-        if (Markdown::special(f))
+        if (Markdown::special(f) && !(includeFormulas && FormulaMeta::isFormula(f)))
           continue;
         int from = qMax(start, frag.position()),
             to = qMin(end, frag.position() + frag.length());
@@ -666,7 +695,7 @@ public:
       if (Markdown::code(original.block()))
         return;
       auto f = original.charFormat();
-      if (Markdown::special(f))
+      if (!Markdown::supportsScriptFont(f))
         return;
       f = makeDefault(f, false);
       page->setCurrentCharFormat(f);
@@ -687,7 +716,7 @@ public:
       for (auto it = b.begin(); !it.atEnd(); ++it) {
         auto frag = it.fragment();
         const auto f = frag.charFormat();
-        if (f.fontFixedPitch() || Markdown::special(f))
+        if (!Markdown::supportsScriptFont(f))
           continue;
         const int from = qMax(start, frag.position());
         const int to = qMin(end, frag.position() + frag.length());
@@ -747,7 +776,7 @@ public:
         continue;
       for (auto it = b.begin(); !it.atEnd(); ++it) {
         auto frag = it.fragment();
-        if (Markdown::special(frag.charFormat()))
+        if (!Markdown::supportsScriptFont(frag.charFormat()))
           continue;
         const int from = qMax(start, frag.position());
         const int to = qMin(end, frag.position() + frag.length());

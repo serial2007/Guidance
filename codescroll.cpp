@@ -177,6 +177,27 @@ void CodeScroll::followCursor() {
     }
 }
 
+namespace {
+// Use Qt's existing layout when the complete line is already visible.
+// Clipped/tab-adjusted lines must still be measured without decorations.
+bool fitsLine(const QTextBlock &b, int width) {
+  const auto *layout = b.layout();
+  if (layout->lineCount() != 1 || !layout->formats().isEmpty() ||
+      b.blockFormat().boolProperty(LayoutMeta::ScrollTabs))
+    return false;
+  const auto line = layout->lineAt(0);
+  return line.textLength() == b.length() - 1 && line.horizontalAdvance() <= width;
+}
+}
+
+bool CodeScroll::fitsWithoutScroll(const QTextBlock &block) const {
+  if (!runs.isEmpty() || !block.isValid() || !Markdown::code(block))
+    return false;
+  page->document()->documentLayout()->blockBoundingRect(block);
+  return block.layout()->lineCount() == 1 &&
+         fitsLine(block, qFloor(block.layout()->lineAt(0).width()) - 2);
+}
+
 void CodeScroll::rebuild(bool enabled) {
   if (updating || (!enabled && runs.isEmpty()))
     return;
@@ -196,6 +217,24 @@ void CodeScroll::rebuild(bool enabled) {
     if (!b.layout()->lineCount())
       continue;
     const int width = qMax(1, qFloor(b.layout()->lineAt(0).width()) - 2);
+    if (previous.isEmpty()) {
+      auto last = b;
+      bool fits = true;
+      for (;;) {
+        layout->blockBoundingRect(last);
+        if (!fitsLine(last, width)) {
+          fits = false;
+          break;
+        }
+        if (!Markdown::sameCodeBlock(last, last.next()))
+          break;
+        last = last.next();
+      }
+      if (fits) {
+        b = last;
+        continue;
+      }
+    }
     Run run{{}, nullptr, width};
     int longest = 0;
     do {
@@ -230,6 +269,18 @@ void CodeScroll::rebuild(bool enabled) {
       auto *bar = new QScrollBar(Qt::Horizontal, page->viewport());
       bar->setObjectName("codeScrollBar");
       bar->setFocusPolicy(Qt::NoFocus);
+      // A child of the text viewport otherwise inherits its I-beam cursor.
+      bar->setCursor(Qt::ArrowCursor);
+      bar->setAttribute(Qt::WA_Hover);
+#ifdef Q_OS_WIN
+      bar->setStyleSheet(
+          "QScrollBar:horizontal { background: palette(alternate-base); margin: 0; }"
+          "QScrollBar::handle:horizontal { background: palette(mid); min-width: 24px; border-radius: 4px; margin: 2px 0; }"
+          "QScrollBar::handle:horizontal:hover { background: palette(highlight); }"
+          "QScrollBar::handle:horizontal:pressed { background: palette(dark); }"
+          "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }"
+          "QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }");
+#endif
       bar->setSingleStep(24);
       connect(bar, &QScrollBar::valueChanged, this, [this, bar] {
         if (!updating)

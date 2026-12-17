@@ -14,7 +14,7 @@ int main(int argc,char**argv){
  ed->load("$$\nx^2\n$$\n","");page->reflowLayout();app.processEvents();
  QTextCursor fc=formulaCursor(page->document());req(fc.hasSelection(),"formula exists");
  int pos=fc.selectionStart();QTextCursor a(page->document()),z(page->document());a.setPosition(pos);z.setPosition(pos+1);QRect ra=page->cursorRect(a),rz=page->cursorRect(z);QPoint click((ra.left()+rz.left())/2,ra.top()+qMax(ra.height(),rz.height())/2);
- double baseSize=codeFont().pointSizeF();if(baseSize<=0.1)baseSize=11.0;
+ constexpr double baseSize = 12.0;
  int call=0;double firstFont=0;QSize firstSize;
  for(int pass=0;pass<2;pass++){
   bool seen=false;double seenFont=0;QSize seenSize;QString zoomText;
@@ -45,6 +45,7 @@ int main(int argc,char**argv){
     req(edit->viewport()->cursor().shape()==Qt::IBeamCursor,"text cursor back in formula");
     if(pass==0){
       zoomText=zoomLabel->text();
+      req(zoomText=="100%" && qAbs(seenFont-baseSize)<0.01,"LaTeX starts at 12 pt");
       auto enterPercent = [&](QString value, Qt::Key key) {
         QTest::mouseDClick(zoomLabel,Qt::LeftButton);
         req(zoomLabel->cursor().shape()==Qt::IBeamCursor,"text cursor while entering percentage");
@@ -61,6 +62,7 @@ int main(int argc,char**argv){
       enterPercent("5000",Qt::Key_Return);
       req(zoomLabel->text()=="4000%" && qAbs(edit->font().pointSizeF()-baseSize*40)<0.01,"4000 percent cap");
       enterPercent("100%",Qt::Key_Return);
+      req(qAbs(edit->font().pointSizeF()-baseSize)<0.01,"100 percent is 12 pt");
       // ctrl+wheel up twice
       for(int i=0;i<2;i++){
         QPointF vp(edit->viewport()->width()/2.0,edit->viewport()->height()/2.0);
@@ -125,6 +127,8 @@ int main(int argc,char**argv){
       req(!horizontal->isVisible() && !vertical->isVisible() && dlg->height()<small.height(),
           "short input has no scrollbars");
       QTest::keyClick(edit,Qt::Key_0,Qt::ControlModifier);
+      req(zoomLabel->text()=="100%" && qAbs(edit->font().pointSizeF()-baseSize)<0.01,
+          "Ctrl+0 restores 12 pt");
       for (int i=0;i<3;++i)
         QTest::keyClick(edit,Qt::Key_Plus,Qt::ControlModifier);
       QTest::keyClick(edit,Qt::Key_Escape);

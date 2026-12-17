@@ -46,6 +46,22 @@ if(WIN32 AND NOT GUIDANCE_WINDOWS_CONSOLE)
   endif()
 endif()
 
+if(WIN32)
+  option(GUIDANCE_DEPLOY_WINDOWS "Deploy runtime DLLs beside Guidance.exe" ON)
+  if(GUIDANCE_DEPLOY_WINDOWS)
+    get_filename_component(compiler_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    add_custom_command(TARGET Guidance POST_BUILD
+      COMMAND Qt6::windeployqt --compiler-runtime
+              "$<IF:$<CONFIG:Debug>,--debug,--release>" "$<TARGET_FILE:Guidance>"
+      COMMAND "${CMAKE_COMMAND}" "-DAPP=$<TARGET_FILE:Guidance>"
+              "-DICU_DIR=$<TARGET_FILE_DIR:ICU::uc>"
+              "-DARCHIVE_DIR=$<TARGET_FILE_DIR:LibArchive::LibArchive>"
+              "-DTOOLCHAIN_DIR=${compiler_dir}"
+              -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/DeployWindows.cmake"
+      VERBATIM)
+  endif()
+endif()
+
 option(GUIDANCE_BUILD_TESTS "Build editor regression tests" OFF)
 if(GUIDANCE_BUILD_TESTS)
   enable_testing()

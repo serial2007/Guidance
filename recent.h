@@ -36,22 +36,17 @@ class RecentFiles {
   }
 public:
   static QString displayPath(const QString &file, const QString &home = QDir::homePath()) {
-    auto separators = [](QString value) {
-      if (value.size() >= 2 && value[1] == ':')
-        value.replace('\\', '/');
-      return QDir::fromNativeSeparators(value);
-    };
-    auto path = separators(file);
-    auto root = separators(home);
+#ifdef Q_OS_WIN
+    Q_UNUSED(home);
+    return QDir::toNativeSeparators(file);
+#else
+    auto root = home;
     while (root.endsWith('/') && root.size() > 1)
       root.chop(1);
-    const auto cs = root.size() > 1 && root.at(1) == ':' ? Qt::CaseInsensitive : Qt::CaseSensitive;
-    if (!root.isEmpty() && (path.compare(root, cs) == 0 || path.startsWith(root + '/', cs)))
-      path = "~" + path.mid(root.size());
-    else if (path.compare("C:/User", Qt::CaseInsensitive) == 0 ||
-             path.startsWith("C:/User/", Qt::CaseInsensitive))
-      path = "~" + path.mid(7);
-    return QDir::toNativeSeparators(path);
+    if (!root.isEmpty() && (file == root || file.startsWith(root + '/')))
+      return "~" + file.mid(root.size());
+    return file;
+#endif
   }
   explicit RecentFiles(QSettings &prefs, const QString &index)
       : settings(prefs), group("recent/" + hash(QFileInfo(index).absoluteFilePath())) {

@@ -148,7 +148,8 @@ int main(int argc,char**argv){
    }
    fs=formulas(page->document());req(fs.size()==1,"paste-as-markdown formula");
    req(heading&&list,"paste-as-markdown structure");
-   req(maxFont<20.0,"paste-as-markdown ignores html font size");
+   req(qAbs(maxFont - bodyFont * guidanceHeadingScale(1)) < 0.01,
+       "paste-as-markdown uses the document heading scale instead of the HTML size");
  }
  // 7) Plain formatted clipboard without Markdown still keeps HTML formatting
  ed->load("","");page->setTextCursor(QTextCursor(page->document()));app.processEvents();

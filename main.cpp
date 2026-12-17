@@ -6,6 +6,7 @@
 #include <QStringDecoder>
 #include <QStringEncoder>
 #include <QSet>
+#include <vector>
 
 static QString resolveDataDirectory() {
   const QString key = preferences().value("dataLocation", "home").toString();
@@ -23,6 +24,32 @@ static QString documentArgument(const QStringList &args) {
       return file.absoluteFilePath();
   }
   return {};
+}
+
+static QUrl documentLink(QString href, const QString &directory) {
+  href = QDir::fromNativeSeparators(href.trimmed());
+  if (href.startsWith('<') && href.endsWith('>'))
+    href = href.mid(1, href.size() - 2);
+#ifdef Q_OS_WIN
+  if (href.size() >= 3 && href.at(1) == ':' && href.at(2) == '/')
+    href.prepend("file:///");
+#endif
+  const QUrl url(href);
+  if (!url.isRelative() && !url.isLocalFile())
+    return url;
+  if (url.isLocalFile() && QDir::isRelativePath(url.toLocalFile())) {
+    auto local = QUrl::fromLocalFile(QDir(directory).absoluteFilePath(url.toLocalFile()));
+    local.setFragment(url.fragment());
+    return local.adjusted(QUrl::NormalizePathSegments);
+  }
+  return QUrl::fromLocalFile(QDir(directory).absolutePath() + '/').resolved(url);
+}
+
+static bool internalDocument(const QFileInfo &file) {
+  static const QSet<QString> types{"md", "markdown", "mdown", "mkd", "mkdn", "mdwn",
+                                   "txt", "text", "log"};
+  return file.isFile() && (types.contains(file.suffix().toLower()) ||
+                           file.fileName().compare("README", Qt::CaseInsensitive) == 0);
 }
 
 class Diary : public QMainWindow {
@@ -54,10 +81,23 @@ class Diary : public QMainWindow {
   QString markdownFilePath;
   std::unique_ptr<QTemporaryDir> markdownDraft;
   std::unique_ptr<QTemporaryDir> recentDraft;
-  QString markdownFileContent;
+  QString markdownFileContent, markdownFileRich;
+  MdStore::FileStyle fileStyle;
+  bool filePure = true;
   bool markdownBom = false;
   QStringConverter::Encoding fileEncoding = QStringConverter::Utf8;
   QToolButton *backToFile = nullptr;
+  QAction *backAction = nullptr;
+  QToolButton *backToPage = nullptr;
+  enum class OpenMode { Startup, Replace, Follow, Back };
+  struct Visit {
+    enum Kind { File, Library, Position } kind;
+    QString name;
+    Editor::ViewPosition view;
+    QByteArray revision;
+    std::unique_ptr<EntryHistory> history;
+  };
+  std::vector<Visit> visits;
   std::unique_ptr<EntryHistory> fileHistory;
   bool fileSource = false;
   QString fileEnding;
@@ -314,8 +354,14 @@ class Diary : public QMainWindow {
       return false;
     if (!text->flushContent())
       return false;
-    if (!saveAs && !markdownFileDirty && !markdownFilePath.isEmpty())
-      return true;
+    if (!saveAs && !markdownFileDirty && !markdownFilePath.isEmpty()) {
+      // An explicit save after a mode switch may need to split existing
+      // styled spans out of the text, or drop a previous HTML companion.
+      const bool splitStyles = !text->isPureMarkdown() && fileStyle.html.isEmpty() &&
+                               markdownFileContent.contains("<span ", Qt::CaseInsensitive);
+      if (!splitStyles && !(text->isPureMarkdown() && !fileStyle.html.isEmpty()))
+        return true;
+    }
     const bool savingFile = markdownFileMode && active != recentPage;
     QString target = savingFile ? markdownFilePath : QString();
     if (saveAs || target.isEmpty()) {
@@ -340,14 +386,20 @@ class Diary : public QMainWindow {
       QMessageBox::warning(this, "另存为", "请选择当前文件以外的位置。");
       return false;
     }
+    MdStore::FileStyle style;
+    const QString content = savingFile ? text->standaloneText(style.html) : text->currentMarkdown();
     Formula::flushAssets();
-    const QString content = text->currentMarkdown();
     const bool bom = savingFile ? markdownBom : active && active->data(0, EntryBom).toBool();
+    const auto encoding = savingFile ? fileEncoding : QStringConverter::Utf8;
     auto flags = QStringConverter::Flags(QStringConverter::Flag::Stateless);
-    if (bom)
+    if (bom && encoding != QStringConverter::Utf8)
       flags |= QStringConverter::Flag::WriteBom;
-    QStringEncoder encoder(savingFile ? fileEncoding : QStringConverter::Utf8, flags);
-    const QByteArray data = encoder.encode(content);
+    QStringEncoder encoder(encoding, flags);
+    QByteArray data = encoder.encode(content);
+    // Qt's stateless UTF-8 encoder can ignore WriteBom. Reproduce the
+    // original signature explicitly, including for an otherwise empty file.
+    if (bom && encoding == QStringConverter::Utf8)
+      data.prepend("\xef\xbb\xbf", 3);
     if (encoder.hasError() || data.size() > MdStore::MaxBytes) {
       QMessageBox::critical(this, "保存失败", encoder.hasError() ? "文本编码失败。" : "文件过大。");
       return false;
@@ -358,7 +410,9 @@ class Diary : public QMainWindow {
     if (newTarget) {
       const QDir source(text->assetDirectory());
       const auto destination = QFileInfo(target).absoluteDir();
-      QSet<QString> refs;
+      QSet<QString> refs = text->formulaAssets();
+      if (savingFile)
+        collectRichAssetRefs(style.html, refs);
       for (const auto &match : MdStore::imageLinks(content)) {
         if (!match.hasCaptured(5) || match.hasCaptured(4))
           continue;
@@ -387,7 +441,11 @@ class Diary : public QMainWindow {
         }
       }
     }
+    const auto revision = MdStore::hash(data);
+    if (savingFile)
+      style.revision = newTarget ? MdStore::readFileStyle(target, {}).revision : fileStyle.revision;
     if (!batch.stage(target, data, error, newTarget ? nullptr : &markdownRevision) ||
+        (savingFile && !batch.stageFileStyle(target, revision, style, error)) ||
         !batch.commit(error)) {
       QMessageBox::critical(this, "保存失败", error);
       return false;
@@ -401,8 +459,10 @@ class Diary : public QMainWindow {
       text->setAssetDirectory(QFileInfo(target).absolutePath(), true);
       markdownDraft.reset();
     }
-    markdownRevision = MdStore::hash(data);
-    markdownFileContent = content;
+    markdownRevision = revision;
+    fileStyle = std::move(style);
+    markdownFileContent = text->currentMarkdown();
+    markdownFileRich = fileStyle.html;
     markdownFileDirty = false;
     updateMarkdownFileTitle();
     return true;
@@ -443,7 +503,70 @@ class Diary : public QMainWindow {
       return false;
     return box.clickedButton() == saveBtn ? saveMarkdownFile() : true;
   }
-  bool switchToMarkdownFile(const QString &filePath, bool fromStartup = false) {
+  void syncBackAction() {
+    const bool overlay = markdownFileMode && active == recentPage;
+    const bool available = !visits.empty() && !overlay;
+    backAction->setVisible(available);
+    backAction->setEnabled(available);
+    backToPage->setVisible(available);
+    columnButtons->setVisible(!markdownFileMode || overlay || available);
+    for (auto *toggle : columnToggles)
+      toggle->setVisible(!markdownFileMode);
+  }
+  void followLink(const QString &href) {
+    if (href.startsWith("guidance:")) {
+      recentLink(href);
+      return;
+    }
+    const QUrl url = documentLink(href, text->assetDirectory());
+    if (!url.isValid() || href.isEmpty())
+      return;
+    const auto fragment = url.fragment(QUrl::FullyDecoded);
+    const QFileInfo file(url.toLocalFile());
+    if (href.startsWith('#') || (url.isLocalFile() && markdownFileMode &&
+        !markdownFilePath.isEmpty() && file == QFileInfo(markdownFilePath))) {
+      const auto view = text->viewPosition();
+      if (text->jumpToFragment(fragment)) {
+        visits.push_back({Visit::Position, {}, view, {}, {}});
+        syncBackAction();
+      }
+      return;
+    }
+    if (url.isLocalFile() && !file.exists()) {
+      QMessageBox::warning(this, "打开失败", "文件不存在：\n" + file.absoluteFilePath());
+      return;
+    }
+    if (url.isLocalFile() && internalDocument(file)) {
+      if (openMarkdownPath(file.absoluteFilePath(), OpenMode::Follow))
+        text->jumpToFragment(fragment);
+      return;
+    }
+    if (!QDesktopServices::openUrl(url))
+      QMessageBox::warning(this, "打开失败", "无法打开链接：\n" + url.toDisplayString());
+  }
+  void navigateBack() {
+    if (visits.empty())
+      return;
+    auto &last = visits.back();
+    if (last.kind == Visit::Library) {
+      if (!returnToLibrary())
+        return;
+      const auto entry = last.name;
+      const auto view = last.view;
+      visits.pop_back();
+      restoreEntry(entry);
+      text->restoreViewPosition(view);
+      syncBackAction();
+      return;
+    } else if (last.kind == Visit::File) {
+      if (!confirmLeaveCurrentForOpen() || !switchToMarkdownFile(last.name, OpenMode::Back))
+        return;
+    }
+    text->restoreViewPosition(last.view);
+    visits.pop_back();
+    syncBackAction();
+  }
+  bool switchToMarkdownFile(const QString &filePath, OpenMode mode = OpenMode::Replace) {
     std::unique_ptr<QTemporaryDir> draft;
     if (filePath.isEmpty()) {
       draft = std::make_unique<QTemporaryDir>();
@@ -470,9 +593,31 @@ class Diary : public QMainWindow {
       QMessageBox::critical(this, "读取失败", "无法按纯文本读取：\n" + filePath);
       return false;
     }
+    // Only commit navigation after decoding succeeds. A failed open or
+    // cancelled save must leave both the current document and stack intact.
+    std::unique_ptr<EntryHistory> restored;
+    const auto revision = MdStore::hash(bytes);
+    const auto style = draft ? MdStore::FileStyle() :
+                       MdStore::readFileStyle(QFileInfo(filePath).canonicalFilePath(), revision);
+    if (mode == OpenMode::Follow) {
+      if (markdownFileMode) {
+        visits.push_back({Visit::File, markdownFilePath, text->viewPosition(),
+                          markdownRevision + fileStyle.revision,
+                          markdownFileDirty ? nullptr : text->takeHistory()});
+      } else {
+        const auto entry = active == recentPage ? QStringLiteral(":recent")
+                           : active ? active->data(0, EntryFile).toString() : QString();
+        visits.push_back({Visit::Library, entry, text->viewPosition(), {}, {}});
+      }
+    } else if (mode == OpenMode::Back) {
+      if (visits.back().revision == revision + style.revision)
+        restored = std::move(visits.back().history);
+    } else {
+      visits.clear();
+    }
     markdownBom = encoding.has_value();
     fileEncoding = encoding.value_or(QStringConverter::Utf8);
-    markdownRevision = MdStore::hash(bytes);
+    markdownRevision = revision;
     const bool wasMarkdown = markdownFileMode;
     if (!wasMarkdown) {
       if (auto *entry = dynamic_cast<Entry *>(active))
@@ -493,6 +638,8 @@ class Diary : public QMainWindow {
     if (!markdownFilePath.isEmpty())
       recent.visitFile(markdownFilePath, path);
     markdownFileContent = content;
+    fileStyle = style;
+    markdownFileRich = style.html;
     markdownFileDirty = false;
     timer.stop();
     text->setEnabled(true);
@@ -528,43 +675,42 @@ class Diary : public QMainWindow {
       text->setFileLayout(true);
       markdownUiConfigured = true;
     }
-    if (!fromStartup && !wasMarkdown)
+    if (mode != OpenMode::Startup && !wasMarkdown)
       text->restoreOutlineWidth("markdownOutlineWidth");
     text->setAssetDirectory(markdownDraft ? markdownDraft->path()
                                          : QFileInfo(markdownFilePath).absolutePath());
     recentDraft.reset();
     text->setLinkPage(false);
-    text->setPureMarkdownMode(true);
-    text->load(markdownFileContent, QString());
+    text->setPureMarkdownMode(markdownFileRich.isEmpty());
+    text->load(markdownFileContent, markdownFileRich, {}, std::move(restored));
+    syncBackAction();
     text->refreshContext();
     text->matchMenuBarStyle();
     updateMarkdownFileTitle();
     return true;
   }
   bool startMarkdownFile() {
-    return switchToMarkdownFile(markdownFilePath, true);
+    return switchToMarkdownFile(markdownFilePath, OpenMode::Startup);
   }
   void openMarkdownFromDialog() {
     const QString startDir =
         !markdownFilePath.isEmpty() ? QFileInfo(markdownFilePath).absolutePath()
                          : QDir::homePath();
     const QString file = QFileDialog::getOpenFileName(
-        this, "打开 Markdown 或纯文本文件", startDir,
+        this, "打开", startDir,
         "所有文件 (*);;Markdown 文件 (*.md *.markdown *.mdown *.mkd);;纯文本 (*.txt *.text *.log *.ini *.conf *.csv *.tsv)");
     openMarkdownPath(file);
   }
-  void openMarkdownPath(const QString &file) {
-    if (file.isEmpty())
-      return;
-    if (!confirmLeaveCurrentForOpen())
-      return;
+  bool openMarkdownPath(const QString &file, OpenMode mode = OpenMode::Replace) {
+    if (file.isEmpty() || !confirmLeaveCurrentForOpen())
+      return false;
     if (!markdownFileMode) {
       // Save normal-mode window/column layout before switching to file mode.
       saveLayoutState();
       preferences().setValue("window", saveGeometry());
       preferences().sync();
     }
-    switchToMarkdownFile(file);
+    return switchToMarkdownFile(file, mode);
   }
   void newMarkdownFromDialog() {
     if (!confirmLeaveCurrentForOpen())
@@ -959,10 +1105,11 @@ class Diary : public QMainWindow {
     text->setLinkPage(false);
     text->setAssetDirectory(markdownDraft ? markdownDraft->path()
                                          : QFileInfo(markdownFilePath).absolutePath());
-    text->load(markdownFileContent, {}, fileEnding, std::move(fileHistory));
+    text->setPureMarkdownMode(filePure);
+    text->load(markdownFileContent, markdownFileRich, fileEnding, std::move(fileHistory));
     recentDraft.reset();
     backToFile->hide();
-    columnButtons->hide();
+    syncBackAction();
     updateMarkdownFileTitle();
     text->setFocus();
     return true;
@@ -999,6 +1146,7 @@ class Diary : public QMainWindow {
     }
     if (markdownFileMode) {
       fileSource = text->inSource();
+      filePure = text->isPureMarkdown();
       fileEnding = text->lineEndingName();
       fileHistory = text->takeHistory();
       for (auto *toggle : columnToggles)
@@ -1010,6 +1158,7 @@ class Diary : public QMainWindow {
     }
     text->setAssetDirectory(recentDraft->path());
     select(recentPage);
+    syncBackAction();
     text->showSource(false);
   }
   void recentLink(const QString &href) {
@@ -1026,6 +1175,8 @@ class Diary : public QMainWindow {
     } else if (!key.isEmpty()) {
       if (!returnToLibrary())
         return;
+      visits.clear();
+      syncBackAction();
       auto *item = publicEntries().value(key);
       if (!item) {
         showRecent();
@@ -1055,6 +1206,10 @@ class Diary : public QMainWindow {
           branch->showOwner(owner);
         branch->setCurrentItem(child ? active : nullptr);
         return;
+      }
+      if (!markdownFileMode && active && !visits.empty()) {
+        visits.clear();
+        syncBackAction();
       }
       if (auto *entry = dynamic_cast<Entry *>(active))
         entry->history = text->takeHistory();
@@ -1221,7 +1376,7 @@ class Diary : public QMainWindow {
     }
     changed();
   }
-  void layoutDefaultToolbars() {
+  void layoutDefaultToolbars(bool reset = false) {
     auto bars = text->toolbars();
     auto context = text->contextToolbars();
     for (auto *bar : bars) {
@@ -1241,7 +1396,8 @@ class Diary : public QMainWindow {
         addToolBar(Qt::TopToolBarArea, bar);
     }
     for (auto *bar : bars)
-      bar->setVisible(!context.contains(bar));
+      bar->setVisible(!context.contains(bar) &&
+                      (reset || preferences().value("bar/" + bar->windowTitle(), true).toBool()));
   }
   void saveLayoutState() {
     if (markdownFileMode)
@@ -1257,7 +1413,7 @@ class Diary : public QMainWindow {
       removeToolBar(bar);
       bar->hide();
     }
-    layoutDefaultToolbars();
+    layoutDefaultToolbars(true);
     if (!markdownFileMode)
       for (auto *button : columnToggles)
         button->setChecked(true);
@@ -1602,6 +1758,16 @@ public:
     buttons->setContentsMargins(0, 0, 4, 0);
     buttons->setSpacing(2);
     menuBar()->setCornerWidget(columnButtons, Qt::TopRightCorner);
+    backAction = new QAction("回到上一个界面", this);
+    backAction->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Left));
+    connect(backAction, &QAction::triggered, this, &Diary::navigateBack);
+    addAction(backAction);
+    backAction->setVisible(false);
+    backToPage = new QToolButton(columnButtons);
+    backToPage->setAutoRaise(true);
+    backToPage->setDefaultAction(backAction);
+    backToPage->hide();
+    buttons->addWidget(backToPage);
     backToFile = new QToolButton(columnButtons);
     backToFile->setText("返回到当前文件");
     backToFile->setAutoRaise(true);
@@ -1738,6 +1904,7 @@ public:
     text->edited = [this](const QString &body, const QString &rich) {
       if (markdownFileMode && active != recentPage) {
         markdownFileContent = body;
+        markdownFileRich = rich;
         markdownFileDirty = true;
         timer.stop();
         updateMarkdownFileTitle();
@@ -1762,7 +1929,7 @@ public:
       else
         save();
     };
-    text->activateLink = [this](const QString &href) { recentLink(href); };
+    text->activateLink = [this](const QString &href) { followLink(href); };
     text->setupFileActions([this] { addFirst(nullptr); }, manualSave);
     text->setupOpenMarkdown([this] { openMarkdownFromDialog(); });
     text->setupNewMarkdown([this] { newMarkdownFromDialog(); });
@@ -2378,7 +2545,9 @@ public:
     changed();
   }
   void restoreLastEntry() {
-    const QString saved = preferences().value("lastEntryFile").toString();
+    restoreEntry(preferences().value("lastEntryFile").toString());
+  }
+  void restoreEntry(const QString &saved) {
     if (saved == ":recent") {
       showRecent();
       return;
@@ -2404,6 +2573,8 @@ public:
       }
       if (treeMatch) {
         tree->setCurrentItem(treeMatch);
+        if (active != treeMatch)
+          select(treeMatch);
         tree->scrollToItem(treeMatch);
         return;
       }
@@ -2432,6 +2603,8 @@ public:
     }
     if (tree->topLevelItemCount()) {
       tree->setCurrentItem(tree->topLevelItem(0));
+      if (active != tree->currentItem())
+        select(tree->currentItem());
     } else {
       branch->showOwner(nullptr);
       select(nullptr);
@@ -2536,6 +2709,7 @@ int main(int argc, char **argv) {
 #ifdef Q_OS_WIN
   app.setWindowIcon(QFileIconProvider().icon(QFileInfo(app.applicationFilePath())));
 #endif
+  initializePreferences(preferences());
   applyInterfaceStyle(preferences().value("style", "Fusion").toString());
   dataDirectory() = resolveDataDirectory();
   const QString dir = dataDirectory();

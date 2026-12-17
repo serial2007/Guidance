@@ -14,6 +14,35 @@ int main(int argc,char**argv){
  Diary d(dir);d.start();d.resize(1100,700);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
  auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());req(ed&&page,"widgets");
+ const QString links = "[版本 v2](notes.md)\n\n| 代码入口 |\n|---|\n| [v1 官方原解](v1.md) |\n| [demo.py](demo.py) |\n";
+ const QString latinLink = QFontDatabase::families().contains("Times New Roman")
+     ? QStringLiteral("Times New Roman") : fonts.latin;
+ preferences().setValue("englishFontOverride", latinLink);
+ ed->load(links, "");
+ auto verifyLinks = [&] {
+   for (const auto &label : {"v1", "官方原解", "demo.py", "v2"}) {
+     const auto hit = page->document()->find(label);
+     const auto f = hit.charFormat();
+     const QString name(label);
+     const bool chinese = name == "官方原解";
+     const auto expected = name == "v2" ? "notes.md" : name == "demo.py" ? "demo.py" : "v1.md";
+     req(!hit.isNull() && f.isAnchor() && f.anchorHref() == expected, "link destination retained");
+     req(f.boolProperty(FontMeta::AutoFamily) &&
+         f.fontFamilies().toStringList() == QStringList{chinese ? fonts.primary : latinLink},
+         "links in tables and paragraphs respect both default fonts");
+   }
+ };
+ verifyLinks();
+ for (bool pure : {true, false}) {
+   const auto saved = Markdown::write(page->document(), pure);
+   req(saved.contains("[版本 v2](notes.md)"), "mixed paragraph link remains intact");
+   req(saved.contains("[v1 官方原解](v1.md)") && saved.count("](v1.md)") == 1,
+       "mixed link remains one Markdown link");
+   ed->load(saved, "");
+   verifyLinks();
+ }
+
+ fonts.apply();
  ed->load("中文 English 测试\n","");page->reflowLayout();app.processEvents();
  QComboBox*family=nullptr,*size=nullptr;
  for(auto*c:d.findChildren<QComboBox*>()){

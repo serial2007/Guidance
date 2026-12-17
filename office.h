@@ -561,8 +561,9 @@ class Office : public QWidget {
     auto *first = field("首行缩进", f.textIndent(), -200);
     auto *before = field("段前间距", f.topMargin()),
          *after = field("段后间距", f.bottomMargin());
+    const auto spacing = LayoutMeta::logicalSpacing(f);
     auto *height =
-        field("行距 (%)", f.lineHeight() > 0 ? f.lineHeight() : 100, 70, 400);
+        field("行距 (%)", spacing.lineHeight() > 0 ? spacing.lineHeight() : 100, 70, 400);
     QDialogButtonBox ok(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     layout.addRow(&ok);
     connect(&ok, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -664,10 +665,10 @@ class Office : public QWidget {
       base /= zoom;
     Formula::readMarkdown(
         &doc, content,
-        [base, zoom](const QString &source, bool display,
+        [base, zoom, url = page->document()->baseUrl()](const QString &source, bool display,
                      double storedFont) {
           const double font = storedFont > 0.1 ? storedFont : base;
-          return Formula::makeFormat(source, display, font, zoom);
+          return Formula::makeFormat(source, display, font, zoom, url);
         });
     page->textCursor().insertFragment(QTextDocumentFragment(&doc));
     if (reflowPage)
@@ -749,15 +750,41 @@ public:
       return src;
     return {};
   }
-  static void printPdfScaled(QTextDocument *doc, QPrinter &pdf,
-                             double scale) {
-    if (qAbs(scale - 1.0) < 0.005) {
-      doc->print(&pdf);
-      return;
-    }
+  static std::unique_ptr<QTextDocument> exportDocument(QTextDocument *doc) {
     std::unique_ptr<QTextDocument> copy(doc->clone());
     copy->setBaseUrl(doc->baseUrl());
+    // Equal formulas share one asset URL. Embed colored instances separately
+    // so printing and HTML export never recolor their neighbours.
+    QTextCursor edit(copy.get());
+    for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto frag = it.fragment();
+        const auto cf = frag.charFormat();
+        if (!FormulaMeta::isFormula(cf) || cf.foreground().style() == Qt::NoBrush)
+          continue;
+        auto format = cf.toImageFormat();
+        const QSize target(qMax(1, qRound(format.width() * 4)), qMax(1, qRound(format.height() * 4)));
+        const auto image = Formula::displayImage(doc, cf, target);
+        QBuffer data;
+        if (!data.open(QIODevice::WriteOnly) || !image.save(&data, "PNG"))
+          continue;
+        format.setName("data:image/png;base64," + QString::fromLatin1(data.data().toBase64()));
+        copy->addResource(QTextDocument::ImageResource, QUrl(format.name()), image);
+        edit.setPosition(frag.position());
+        edit.setPosition(frag.position() + frag.length(), QTextCursor::KeepAnchor);
+        edit.setCharFormat(format);
+      }
+    }
     prepareExportResources(copy.get());
+    return copy;
+  }
+  static void printPdfScaled(QTextDocument *doc, QPrinter &pdf,
+                             double scale) {
+    auto copy = exportDocument(doc);
+    if (qAbs(scale - 1.0) < 0.005) {
+      copy->print(&pdf);
+      return;
+    }
     const QRectF pagePixels = pdf.pageLayout().paintRectPixels(pdf.resolution());
     const qreal pageW = qMax(1.0, pagePixels.width());
     const qreal pageH = qMax(1.0, pagePixels.height());
@@ -803,8 +830,11 @@ public:
     if (!name.endsWith("." + type, Qt::CaseInsensitive))
       name += "." + type;
     auto *doc = page->document();
-    if (type == "html" || type == "pdf" || type == "odt")
-      prepareExportResources(doc);
+    std::unique_ptr<QTextDocument> copy;
+    if (type == "html" || type == "odt") {
+      copy = exportDocument(doc);
+      doc = copy.get();
+    }
     if (type == "pdf") {
       QPrinter pdf(QPrinter::HighResolution);
       pdf.setOutputFormat(QPrinter::PdfFormat);
@@ -1089,7 +1119,7 @@ public:
     bool hasText = false, colored = true, highlighted = true;
     auto sampleColors = [&](const QTextCharFormat &format) {
       const auto text = Markdown::textFormat(format);
-      if (Markdown::special(text))
+      if (Markdown::special(text) && !FormulaMeta::isFormula(text))
         return;
       hasText = true;
       colored &= text.foreground().style() != Qt::NoBrush && text.foreground().color().alpha() > 0;
@@ -1419,14 +1449,13 @@ public:
         return;
       if (!askScaleDialog("打印比例", "printScale", scale))
         return;
-      prepareExportResources(page->document());
       printPdfScaled(page->document(), printer, scale);
     })->setShortcut(QKeySequence::Print);
     standardAction(file, "打印预览", "document-print-preview", [this] {
-      prepareExportResources(page->document());
+      auto copy = exportDocument(page->document());
       QPrintPreviewDialog preview(&printer, this);
-      connect(&preview, &QPrintPreviewDialog::paintRequested, page,
-              &QTextEdit::print);
+      connect(&preview, &QPrintPreviewDialog::paintRequested, &preview,
+              [&](QPrinter *device) { copy->print(device); });
       preview.exec();
       page->viewport()->update();
     });
@@ -2284,7 +2313,8 @@ public:
       a->setCheckable(true);
       auto key = "bar/" + bar->windowTitle();
       a->setChecked(preferences().value(key, true).toBool());
-      bar->setVisible(a->isChecked());
+      // The main window applies visibility after docking. Showing an
+      // unparented toolbar here creates a separate native window.
       visibilityChecks[bar] = a;
       connect(a, &QAction::toggled, this, [bar, key](bool on) {
         bar->setVisible(on);

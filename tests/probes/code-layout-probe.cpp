@@ -82,7 +82,8 @@ int main(int argc, char **argv) {
     const int x = page->cursorRect(QTextCursor(first)).x() + 20;
     for (int y = page->cursorRect(QTextCursor(first)).center().y();
          y <= page->cursorRect().center().y(); ++y)
-      check(shot.pixelColor(x, y) == QColor("#edf1f6"), "solid fill across empty lines");
+      check(shot.pixelColor(qRound(x * shot.devicePixelRatio()), qRound(y * shot.devicePixelRatio())) ==
+                QColor("#edf1f6"), "solid fill across empty lines");
     page->setTextCursor(QTextCursor(first.next()));
     QTest::keyClicks(page, "abc");
     const auto r = page->cursorRect();
@@ -189,6 +190,19 @@ int main(int argc, char **argv) {
   check(bars().size() == 1 && bars().first()->isVisible() &&
             bars().first()->width() <= 380 && bars().first()->maximum() > 0, "local bar");
   auto *bar = bars().first();
+  check(bar->cursor().shape() == Qt::ArrowCursor && bar->testAttribute(Qt::WA_Hover),
+        "scrollbar has its own cursor and accepts hover");
+#ifdef Q_OS_WIN
+  auto hover = [&](QPoint pos) {
+    QEnterEvent enter(pos, bar->mapTo(bar->window(), pos), bar->mapToGlobal(pos));
+    app.sendEvent(bar, &enter);
+    QHoverEvent move(QEvent::HoverMove, pos, bar->mapToGlobal(pos), QPoint(-1, -1));
+    app.sendEvent(bar, &move);
+    return bar->grab().toImage();
+  };
+  const auto track = hover({bar->width() - 3, bar->height() / 2});
+  check(track != hover({10, bar->height() / 2}), "code scrollbar handle highlights on hover");
+#endif
   const auto y = page->cursorRect(QTextCursor(first.next())).bottom();
   qInfo() << "short line bottom" << y << "bar" << bar->geometry();
   check(y < bar->y() + 2, "scrollbar below text");

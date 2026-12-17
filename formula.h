@@ -25,8 +25,7 @@ struct RenderResult {
 };
 
 inline QString storePng(const QByteArray &bytes, const QByteArray &hash,
-                        const char *kind) {
-  QDir dir(dataDirectory());
+                        const char *kind, const QDir &dir) {
   if (!dir.mkpath("assets"))
     return {};
   const QString rel = QStringLiteral("assets/formula-%1-%2.png")
@@ -382,7 +381,7 @@ inline double formulaDescentFraction(QTextDocument *doc,
       if (resolved.isLocalFile())
         path = resolved.toLocalFile();
     }
-    if (path.isEmpty() || !QFile::exists(path))
+    if (path.isEmpty())
       path = QDir(dataDirectory()).filePath(asset);
     QFile file(path);
     if (file.open(QIODevice::ReadOnly))
@@ -399,6 +398,11 @@ inline double formulaDescentFraction(QTextDocument *doc,
   return descent;
 }
 
+inline QColor inkColor(const QTextCharFormat &cf, const QPalette &palette) {
+  return cf.foreground().style() == Qt::NoBrush ? palette.color(QPalette::Text)
+                                                : cf.foreground().color();
+}
+
 inline QImage displayImage(QTextDocument *doc, const QTextCharFormat &cf,
                            const QSize &target) {
   if (!FormulaMeta::isFormula(cf) || target.isEmpty())
@@ -406,7 +410,7 @@ inline QImage displayImage(QTextDocument *doc, const QTextCharFormat &cf,
   const QString source =
       cf.property(FormulaMeta::Source).toString().trimmed();
   const bool display = cf.property(FormulaMeta::Display).toBool();
-  const QColor color = QApplication::palette().color(QPalette::Text);
+  const QColor color = inkColor(cf, QApplication::palette());
   const double h10 = cf.property(FormulaMeta::HeightAt10).toDouble();
   const double padTop = qMax(0.0, cf.property(FormulaMeta::InlinePadTop).toDouble());
   const double padBottom =
@@ -436,7 +440,7 @@ inline QImage displayImage(QTextDocument *doc, const QTextCharFormat &cf,
       if (resolved.isLocalFile())
         path = resolved.toLocalFile();
     }
-    if (path.isEmpty() || !QFile::exists(path))
+    if (path.isEmpty())
       path = QDir(dataDirectory()).filePath(asset);
     QFile file(path);
     if (file.open(QIODevice::ReadOnly))
@@ -464,7 +468,7 @@ inline QImage displayImage(QTextDocument *doc, const QTextCharFormat &cf,
     if (resolved.isLocalFile())
       path = resolved.toLocalFile();
   }
-  if (path.isEmpty() || !QFile::exists(path))
+  if (path.isEmpty())
     path = QDir(dataDirectory()).filePath(asset);
   const QImage master(path);
   if (master.isNull())
@@ -493,7 +497,7 @@ inline QString formulaSvgForVector(QTextDocument *doc,
       if (resolved.isLocalFile())
         path = resolved.toLocalFile();
     }
-    if (path.isEmpty() || !QFile::exists(path))
+    if (path.isEmpty())
       path = QDir(dataDirectory()).filePath(asset);
     QFile file(path);
     if (file.open(QIODevice::ReadOnly))
@@ -550,7 +554,10 @@ inline bool paintFormulaVector(QTextDocument *doc, const QTextCharFormat &cf,
   return true;
 }
 
-inline RenderResult renderAsset(const QString &source, bool display) {
+inline RenderResult renderAsset(const QString &source, bool display, const QUrl &base = {}) {
+  const QDir dir(base.isLocalFile() ? base.toLocalFile() : dataDirectory());
+  const QFileInfo assets(dir.filePath("assets"));
+  const bool writableLocation = !assets.isSymLink() && !assets.isJunction();
   RenderResult result;
   const QString texSource = source.trimmed();
   if (texSource.isEmpty())
@@ -559,13 +566,14 @@ inline RenderResult renderAsset(const QString &source, bool display) {
       QByteArray("v3\n") + (display ? "D" : "I") + '\n' + texSource.toUtf8(),
       QCryptographicHash::Sha1);
   static QHash<QByteArray, RenderResult> cache;
-  auto cached = cache.constFind(hash);
+  const QByteArray key = dir.absolutePath().toUtf8() + '\0' + hash;
+  auto cached = cache.constFind(key);
   if (cached != cache.constEnd() && !cached.value().asset.isEmpty())
     return cached.value();
   const QString assetRel =
       QStringLiteral("assets/formula-svg-%1.svg")
           .arg(QString::fromLatin1(hash.toHex()));
-  const QString cachedPath = QDir(dataDirectory()).filePath(assetRel);
+  const QString cachedPath = dir.filePath(assetRel);
   if (QFile::exists(cachedPath)) {
     QFile cachedFile(cachedPath);
     if (cachedFile.open(QIODevice::ReadOnly)) {
@@ -577,7 +585,7 @@ inline RenderResult renderAsset(const QString &source, bool display) {
         result.heightAt10 = h10;
         result.descentFraction = descent;
         result.tex = true;
-        cache.insert(hash, result);
+        cache.insert(key, result);
         return result;
       }
     }
@@ -586,7 +594,7 @@ inline RenderResult renderAsset(const QString &source, bool display) {
   const QString legacyRel =
       QStringLiteral("assets/formula-m-%1.png")
           .arg(QString::fromLatin1(hash.toHex()));
-  const QString legacyPath = QDir(dataDirectory()).filePath(legacyRel);
+  const QString legacyPath = dir.filePath(legacyRel);
   if (QFile::exists(legacyPath)) {
     const QImage cachedImage(legacyPath);
     if (!cachedImage.isNull()) {
@@ -594,7 +602,7 @@ inline RenderResult renderAsset(const QString &source, bool display) {
       result.widthAt10 = cachedImage.width() / 12.5;
       result.heightAt10 = cachedImage.height() / 12.5;
       result.tex = true;
-      cache.insert(hash, result);
+      cache.insert(key, result);
       return result;
     }
   }
@@ -608,8 +616,9 @@ inline RenderResult renderAsset(const QString &source, bool display) {
       result.descentFraction = descent;
       result.asset = assetRel;
       result.tex = true;
-      assetWriter().submit(cachedPath, svg.toUtf8());
-      cache.insert(hash, result);
+      if (writableLocation && !QFileInfo(cachedPath).isSymLink() && !QFileInfo::exists(cachedPath))
+        assetWriter().submit(cachedPath, svg.toUtf8());
+      cache.insert(key, result);
       return result;
     }
   }
@@ -638,11 +647,11 @@ inline RenderResult renderAsset(const QString &source, bool display) {
   QBuffer buffer(&bytes);
   buffer.open(QIODevice::WriteOnly);
   master.save(&buffer, "PNG");
-  const QString stored = storePng(bytes, hash, "m");
+  const QString stored = writableLocation ? storePng(bytes, hash, "m", dir) : QString();
   if (stored.isEmpty())
     return {};
   result.asset = stored;
-  cache.insert(hash, result);
+  cache.insert(key, result);
   return result;
 }
 
@@ -663,7 +672,7 @@ inline QTextCharFormat normalizedFormat(QTextDocument *doc,
   const bool display = cf.property(FormulaMeta::Display).toBool();
   bool intrinsic = false;
   if (!source.isEmpty()) {
-    const RenderResult rendered = renderAsset(source, display);
+    const RenderResult rendered = renderAsset(source, display, doc ? doc->baseUrl() : QUrl());
     if (rendered.widthAt10 > 0 && rendered.heightAt10 > 0) {
       w10 = rendered.widthAt10;
       h10 = rendered.heightAt10;
@@ -694,9 +703,10 @@ inline QTextCharFormat normalizedFormat(QTextDocument *doc,
 }
 
 inline QTextImageFormat makeFormat(const QString &source, bool display,
-                                   double baseFontSize, double zoomFactor) {
+                                   double baseFontSize, double zoomFactor,
+                                   const QUrl &base = {}) {
   const QString trimmedSource = source.trimmed();
-  const RenderResult rendered = renderAsset(trimmedSource, display);
+  const RenderResult rendered = renderAsset(trimmedSource, display, base);
   if (rendered.asset.isEmpty())
     return {};
   QTextImageFormat format;
@@ -716,7 +726,6 @@ inline QTextImageFormat makeFormat(const QString &source, bool display,
 struct MarkdownSource {
   QString source;
   bool display = false;
-  double fontSize = 0.0;
 };
 
 inline void prefetchMarkdownFormulas(const QList<MarkdownSource> &items) {
@@ -986,8 +995,6 @@ inline bool readMarkdown(
     Markdown::read(doc, text);
     return false;
   }
-  for (int i = 0; i < items.size() && i < formulaSizes.size(); ++i)
-    items[i].fontSize = formulaSizes.at(i).toDouble();
   prefetchMarkdownFormulas(items);
   Markdown::read(doc, masked);
   const QRegularExpression placeholderRe(
@@ -1007,9 +1014,11 @@ inline bool readMarkdown(
       const int index = match.captured(1).toInt();
       if (index < 0 || index >= items.size())
         continue;
-      QTextCharFormat next = factory(items.at(index).source,
-                                     items.at(index).display,
-                                     items.at(index).fontSize);
+      const auto entry = formulaSizes.at(index);
+      const auto style = entry.toArray();
+      const double size = style.isEmpty() ? entry.toDouble() : style.first().toDouble();
+      QTextCharFormat next = factory(items.at(index).source, items.at(index).display, size);
+      FormulaMeta::readColors(next, style, 1);
       if (!next.isImageFormat() || next.toImageFormat().name().isEmpty())
         continue;
       changes.append({b.position() + int(match.capturedStart()),

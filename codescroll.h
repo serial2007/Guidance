@@ -28,5 +28,6 @@ class CodeScroll : public QObject {
 public:
   CodeScroll(QTextEdit *page, bool &automatic);
   void reset();
+  bool fitsWithoutScroll(const QTextBlock &block) const;
   void rebuild(bool enabled);
 };

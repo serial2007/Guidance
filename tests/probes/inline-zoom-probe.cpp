@@ -56,6 +56,14 @@ int main(int argc, char **argv) {
           qAbs(f.doubleProperty(MonoMeta::BasePointSize)-11)<0.1,
           "same base size and two cells per Chinese character");
   };
+  ed->load("正文 `Ctrl+0`\n\n```\nReferences\n```\n", "");
+  for (const auto &sample : {"Ctrl+0", "References"}) {
+    const auto *doc = page->document();
+    const auto hit = doc->find(sample);
+    const auto font = hit.charFormat().font().resolve(doc->defaultFont());
+    check(!hit.isNull() && qAbs(font.pointSizeF() - 17.0) < 0.01,
+          "Markdown code uses the body zoom exactly once");
+  }
   QFile file("README.md");
   check(file.open(QIODevice::ReadOnly), "read README");
   const QString md = QString::fromUtf8(file.readAll());

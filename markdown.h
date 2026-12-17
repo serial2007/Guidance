@@ -42,6 +42,23 @@ constexpr int HeightAt10 = QTextFormat::UserProperty + 104;
 constexpr int DescentFraction = QTextFormat::UserProperty + 105;
 constexpr int InlinePadTop = QTextFormat::UserProperty + 106;
 constexpr int InlinePadBottom = QTextFormat::UserProperty + 107;
+
+inline void appendColors(QJsonArray &run, const QTextCharFormat &format) {
+  if (format.foreground().style() == Qt::NoBrush && format.background().style() == Qt::NoBrush)
+    return;
+  for (const auto &brush : {format.foreground(), format.background()})
+    run.append(brush.style() == Qt::NoBrush ? QString() : brush.color().name(QColor::HexArgb));
+}
+
+inline void readColors(QTextCharFormat &format, const QJsonArray &run, int offset) {
+  if (run.size() < offset + 2)
+    return;
+  const QColor ink(run.at(offset).toString()), background(run.at(offset + 1).toString());
+  if (ink.isValid())
+    format.setForeground(ink);
+  if (background.isValid())
+    format.setBackground(background);
+}
 }
 
 namespace BlockMeta {
@@ -55,6 +72,22 @@ constexpr int BaseRight = QTextFormat::UserProperty + 94;
 constexpr int ScrollGap = QTextFormat::UserProperty + 97;
 constexpr int CodeDecoration = QTextFormat::UserProperty + 98;
 constexpr int ScrollTabs = QTextFormat::UserProperty + 99;
+constexpr int BodyLeading = QTextFormat::UserProperty + 114;
+
+// The extra pixels belong to the screen layout, never to paragraph styles.
+inline QTextBlockFormat logicalSpacing(QTextBlockFormat f) {
+  if (f.boolProperty(BodyLeading)) {
+    f.clearProperty(BodyLeading);
+    if (f.lineHeightType() == QTextBlockFormat::LineDistanceHeight)
+      f.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
+  }
+  // SingleHeight without a value is Qt's implicit default. Explicit zero
+  // percentages and fixed heights, however, can collapse a paragraph.
+  if (f.hasProperty(QTextFormat::LineHeight) &&
+      (!std::isfinite(f.lineHeight()) || f.lineHeight() <= 0))
+    f.setLineHeight(f.headingLevel() ? 115 : 100, QTextBlockFormat::ProportionalHeight);
+  return f;
+}
 }
 
 namespace TableMeta {
@@ -290,9 +323,14 @@ inline QTextCharFormat textFormat(QTextCharFormat f) {
   }
   return f;
 }
+// Link labels use the same script fonts as body text. Their anchor,
+// underline and foreground remain protected from other formatting actions.
+inline bool supportsScriptFont(const QTextCharFormat &f) {
+  return !f.isImageFormat() && !f.fontFixedPitch() &&
+         textFormat(f).objectType() == QTextFormat::NoObject;
+}
 inline bool special(const QTextCharFormat &f) {
-  return f.isImageFormat() || f.fontFixedPitch() || f.isAnchor() ||
-         textFormat(f).objectType() != QTextFormat::NoObject;
+  return f.isAnchor() || !supportsScriptFont(f);
 }
 inline QList<QTextTable *> tables(QTextDocument *doc) {
   QList<QTextTable *> result;
@@ -697,6 +735,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
     bool prose = false;
   };
   QList<Replacement> replacements;
+  QList<QTextFragment> linkFonts;
   for (auto b = sourceDoc->begin(); b.isValid(); b = b.next()) {
     if (code(b)) {
       const QTextCursor cursor(b);
@@ -732,6 +771,8 @@ inline QString write(QTextDocument *doc, bool pure = false) {
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       auto frag = it.fragment();
       auto f = frag.charFormat();
+      if (f.isAnchor() && f.boolProperty(FontMeta::AutoFamily))
+        linkFonts.append(frag);
       QString value;
       if (f.isImageFormat() && f.hasProperty(FormulaMeta::Source)) {
         const QString source = f.property(FormulaMeta::Source).toString();
@@ -740,6 +781,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
                                                 : "$$\n" + source + "\n$$";
         else
           value = "$" + source + "$";
+        value = value.repeated(frag.length());
       } else if (f.isImageFormat()) {
         auto img = f.toImageFormat();
         QString alt = img.stringProperty(QTextFormat::ImageAltText);
@@ -760,7 +802,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         }
         QString name = img.name();
         name.replace(' ', "%20").replace('(', "%28").replace(')', "%29");
-        value = "![" + alt + "](" + name + ")";
+        value = ("![" + alt + "](" + name + ")").repeated(frag.length());
       } else {
         const bool heading = b.blockFormat().headingLevel() > 0;
         if (!pure)
@@ -807,7 +849,11 @@ inline QString write(QTextDocument *doc, bool pure = false) {
           cf, ZoomMeta::factor(sourceDoc));
       if (font <= 0.1)
         font = cf.property(FormulaMeta::FontSize).toDouble();
-      formulaSizes.append(font);
+      QJsonArray style{font};
+      FormulaMeta::appendColors(style, cf);
+      // Keep the original numeric entry for uncolored formulas.
+      for (int n = 0; n < it.fragment().length(); ++n)
+        formulaSizes.append(style.size() == 1 ? QJsonValue(font) : QJsonValue(style));
     }
   }
   QJsonArray sizes;
@@ -829,11 +875,21 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         before.insertBlock(QTextBlockFormat(), QTextCharFormat());
     }
   };
-  if (replacements.isEmpty() && sizes.isEmpty())
+  if (replacements.isEmpty() && sizes.isEmpty() && linkFonts.isEmpty())
     result = sourceDoc->toMarkdown();
   else {
     std::unique_ptr<QTextDocument> copy(sourceDoc->clone());
     QTextCursor c(copy.get());
+    // Qt writes one link per format run. Merge script-specific display
+    // fonts on the export copy so a bilingual label stays a single link.
+    for (const auto &frag : linkFonts) {
+      auto format = frag.charFormat();
+      format.clearProperty(QTextFormat::FontFamilies);
+      format.clearProperty(FontMeta::AutoFamily);
+      c.setPosition(frag.position());
+      c.setPosition(frag.position() + frag.length(), QTextCursor::KeepAnchor);
+      c.setCharFormat(format);
+    }
     QString prefix = QChar(0xe000);
     const auto raw = sourceDoc->toRawText();
     while (raw.contains(prefix))
