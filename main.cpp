@@ -61,6 +61,7 @@ class Diary : public QMainWindow {
   const QString path;
   Entry *const recentPage = new Entry(nullptr, "关于 最近的界面……");
   RecentFiles recent{preferences(), path};
+  QHash<QString, QString> recentLocations;
   QList<QPointer<QAction>> libraryActions;
   QHash<QString, QByteArray> revisions;
   QSet<QString> snapshotFiles;
@@ -1133,7 +1134,7 @@ class Diary : public QMainWindow {
       recent.reconcile(entries);
     else if (QFileInfo::exists(path))
       MdStore::readIndex(path, index);
-    const auto body = recent.markdown(entries, index);
+    const auto body = recent.markdown(entries, index, &recentLocations);
     // Like any other entry, this page uses the regular document and undo
     // history. It has no parent in either tree, so it never enters the index.
     recentPage->history.reset();
@@ -1647,19 +1648,8 @@ class Diary : public QMainWindow {
         return;
       }
     }
-    if (active == recentPage) {
-      preferences().setValue("lastEntryFile", ":recent");
-      preferences().sync();
-    } else if (active) {
-      const QString entryFile = active->data(0, EntryFile).toString();
-      if (!entryFile.isEmpty()) {
-        preferences().setValue("lastEntryFile", entryFile);
-        preferences().sync();
-      }
-    } else {
-      preferences().remove("lastEntryFile");
-      preferences().sync();
-    }
+    rememberLastEntry(active);
+    preferences().sync();
     removeSnapshot();
     Formula::flushAssets();
     // Images whose reference count has dropped to zero are kept for the
@@ -1921,6 +1911,19 @@ public:
         save();
     };
     text->activateLink = [this](const QString &href) { followLink(href); };
+    text->linkLocation = [this](const QString &href) {
+      if (href.startsWith("guidance:"))
+        return active == recentPage ? recentLocations.value(href) : QString();
+      if (href.startsWith('#'))
+        return href;
+      const auto url = documentLink(href, text->assetDirectory());
+      if (!url.isLocalFile())
+        return url.toDisplayString();
+      auto location = QDir::toNativeSeparators(url.toLocalFile());
+      if (url.hasFragment())
+        location += '#' + url.fragment(QUrl::FullyDecoded);
+      return location;
+    };
     text->setupFileActions([this] { addFirst(nullptr); }, manualSave);
     text->setupOpenMarkdown([this] { openMarkdownFromDialog(); });
     text->setupNewMarkdown([this] { newMarkdownFromDialog(); });
@@ -2535,89 +2538,67 @@ public:
     markDirtyItem(moved);
     changed();
   }
-  void restoreLastEntry() {
-    restoreEntry(preferences().value("lastEntryFile").toString());
+  void rememberLastEntry(Item *item) {
+    if (!item)
+      preferences().remove("lastEntryFile");
+    else if (item == recentPage || !RecentFiles::allowed(item))
+      preferences().setValue("lastEntryFile", ":recent");
+    else if (const auto file = item->data(0, EntryFile).toString(); !file.isEmpty())
+      preferences().setValue("lastEntryFile", file);
   }
-  void restoreEntry(const QString &saved) {
+  Item *entryForFile(const QString &file) const {
+    if (file.isEmpty())
+      return nullptr;
+    for (QTreeWidgetItemIterator it(tree); *it; ++it)
+      if ((*it)->data(0, EntryFile).toString() == file)
+        return *it;
+    Item *match = nullptr;
+    branch->forEachEntry([&](Item *item) {
+      if (!match && item->data(0, EntryFile).toString() == file)
+        match = item;
+    });
+    return match;
+  }
+  void restoreLastEntry() {
+    restoreEntry(preferences().value("lastEntryFile").toString(), true);
+  }
+  void restoreEntry(const QString &saved, bool startup = false) {
     if (saved == ":recent") {
       showRecent();
       return;
     }
-    if (!saved.isEmpty()) {
-      Item *treeMatch = nullptr;
-      QList<Item *> stack;
-      auto *root = tree->invisibleRootItem();
-      for (int i = 0; i < root->childCount(); ++i)
-        stack.append(root->child(i));
-      QSet<Item *> seen;
-      while (!stack.isEmpty()) {
-        Item *item = stack.takeLast();
-        if (!item || seen.contains(item))
-          continue;
-        seen.insert(item);
-        if (item->data(0, EntryFile).toString() == saved) {
-          treeMatch = item;
-          break;
-        }
-        for (int i = 0; i < item->childCount(); ++i)
-          stack.append(item->child(i));
-      }
-      if (treeMatch) {
-        tree->setCurrentItem(treeMatch);
-        if (active != treeMatch)
-          select(treeMatch);
-        tree->scrollToItem(treeMatch);
-        return;
-      }
-      Item *branchMatch = nullptr;
-      branch->forEachEntry([&](Item *entry) {
-        if (!branchMatch && entry &&
-            entry->data(0, EntryFile).toString() == saved)
-          branchMatch = entry;
-      });
-      if (branchMatch) {
-        Item *owner = itemOwner(branchMatch);
-        if (owner) {
-          tree->setCurrentItem(owner);
-          branch->expandAllExceptPrivate();
-          for (Item *parent = branchMatch->parent(); parent;
-               parent = parent->parent()) {
-            if (isSecondLevel(parent))
-              branch->expandItem(parent);
-          }
-          branch->selectItem(branchMatch);
-          if (active != branchMatch)
-            select(branchMatch);
-          return;
-        }
-      }
+    Item *item = entryForFile(saved);
+    if (!item)
+      item = tree->topLevelItem(0);
+    // Check the entire chain before selecting or expanding even the owner.
+    if (startup && item && !RecentFiles::allowed(item)) {
+      rememberLastEntry(recentPage);
+      showRecent();
+      return;
     }
-    if (tree->topLevelItemCount()) {
-      tree->setCurrentItem(tree->topLevelItem(0));
-      if (active != tree->currentItem())
-        select(tree->currentItem());
-    } else {
+    if (startup)
+      recent.reconcile(publicEntries());
+    if (!item) {
       branch->showOwner(nullptr);
       select(nullptr);
+    } else if (isSecondLevel(item)) {
+      selectBranchEntry(itemOwner(item), item);
+    } else {
+      tree->setCurrentItem(item);
+      if (active != item)
+        select(item);
+      tree->scrollToItem(item);
     }
   }
   bool migrateJson(const QDir &dir, const QJsonArray &items) {
     if (!MdStore::backupLegacy(dir, items))
       return false;
-    const auto last = preferences().value("lastEntryFile").toString();
-    Item *previous = nullptr;
-    auto locate = [&](Item *item) {
-      if (item->data(0, EntryFile).toString() == last)
-        previous = item;
-    };
-    for (QTreeWidgetItemIterator it(tree); *it; ++it)
-      locate(*it);
-    branch->forEachEntry(locate);
+    Item *previous = entryForFile(preferences().value("lastEntryFile").toString());
     dirty = true;
     if (!save())
       return false;
     if (previous)
-      preferences().setValue("lastEntryFile", previous->data(0, EntryFile));
+      rememberLastEntry(previous);
     return true;
   }
   bool start() {

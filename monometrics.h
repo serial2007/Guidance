@@ -252,4 +252,24 @@ inline void applyCjkFormat(QTextCharFormat &format, const Metrics &metrics) {
   format.setFontLetterSpacing(metrics.letterSpacing);
 }
 
+// Script boundaries need not coincide with syntax or emphasis boundaries.
+template <typename GetFormat, typename SetFormat>
+void formatWideRuns(const QString &text, const Metrics &metrics, GetFormat get, SetFormat set) {
+  if (!metrics.valid)
+    return;
+  for (const auto &run : runs(text)) {
+    if (!run.wide)
+      continue;
+    for (int start = run.start; start < run.start + run.length;) {
+      auto format = get(start);
+      int end = start + 1;
+      while (end < run.start + run.length && get(end) == format)
+        ++end;
+      applyCjkFormat(format, metrics);
+      set(start, end - start, format);
+      start = end;
+    }
+  }
+}
+
 } // namespace MonoMetrics

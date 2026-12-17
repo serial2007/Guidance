@@ -2380,8 +2380,7 @@ void QMarkdownTextEdit::paintEvent(QPaintEvent *e) {
 
     painter.end();
 
-    QPlainTextEdit::paintEvent(e);
-    paintTextOverlay(e->rect());
+    paintText(e);
 
     // Paint block (rectangular) selection overlay on top of rendered text
     if (_blockSelectionActive && _blockSelStartBlock >= 0) {

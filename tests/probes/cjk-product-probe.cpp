@@ -28,6 +28,56 @@ static void dumpBlock(QTextDocument*doc,const QTextBlock&b,const char*tag){
  for(auto it=b.begin();!it.atEnd();++it){auto f=it.fragment().charFormat();std::cerr<<" frag["<<it.fragment().text().toStdString()<<"] fam="<<f.fontFamilies().toStringList().join(",").toStdString()<<" pt="<<f.fontPointSize()<<" ls="<<f.fontLetterSpacing()<<" ltype="<<int(f.fontLetterSpacingType())<<" fixed="<<f.fontFixedPitch()<<" cjk="<<f.property(MonoMeta::Cjk).toBool()<<" base="<<f.property(MonoMeta::BasePointSize).toDouble()<<"\n";}
  if(auto*l=b.layout()){std::cerr<<" lines="<<l->lineCount();for(int i=0;i<l->lineCount();++i){auto ln=l->lineAt(i);std::cerr<<" line"<<i<<" h="<<ln.height()<<" asc="<<ln.ascent()<<" desc="<<ln.descent()<<" nat="<<ln.naturalTextWidth();}std::cerr<<"\n";QString xs;auto ln=l->lineAt(0);for(int i=0;i<=b.text().size();++i)xs+=QString::number(i)+":"+QString::number(ln.cursorToX(i))+" ";std::cerr<<" xs="<<xs.toStdString()<<"\n";}
 }
+static void checkStyledCells() {
+  auto metrics = MonoMetrics::get(codeFontFamily(), 28);
+  if (!metrics.valid)
+    return;
+  const QString text = "中文";
+  QTextCharFormat first, second;
+  first.setFontStrikeOut(true);
+  first.setFontWeight(QFont::Bold);
+  first.setForeground(Qt::red);
+  first.setBackground(Qt::yellow);
+  second.setFontOverline(true);
+  second.setForeground(Qt::blue);
+  second.setBackground(Qt::cyan);
+  QList<QTextLayout::FormatRange> ranges;
+  MonoMetrics::formatWideRuns(text, metrics, [&](int i) { return i ? second : first; },
+      [&](int i, int n, const QTextCharFormat &f) { ranges.append({i, n, f}); });
+  req(ranges.size() == 2 && ranges[0].format.fontWeight() == QFont::Bold &&
+      ranges[1].format.fontOverline() && !ranges[1].format.fontStrikeOut(),
+      "adjacent Chinese characters keep distinct styles");
+  QTextLayout layout(text, codeFont());
+  layout.setFormats(ranges);
+  layout.beginLayout();
+  auto line = layout.createLine();
+  line.setLineWidth(1000);
+  layout.endLayout();
+  QImage image(qCeil(line.naturalTextWidth()), qCeil(line.height()), QImage::Format_RGB32);
+  image.fill(Qt::white);
+  QPainter p(&image);
+  layout.draw(&p, {});
+  for (const auto &r : ranges)
+    MonoMetrics::centerRun(p, line, {}, r.start, r.start + r.length,
+                           r.format.fontLetterSpacing(), r.format.background(),
+                           r.format.foreground(), &layout);
+  p.end();
+  for (const auto &r : ranges) {
+    const int left = qRound(line.cursorToX(r.start)), right = qRound(line.cursorToX(r.start + 1));
+    int longest = 0, background = 0;
+    for (int y = 0; y < image.height(); ++y) {
+      int ink = 0;
+      for (int x = left; x < right; ++x) {
+        const auto pixel = image.pixelColor(x, y);
+        ink += pixel == r.format.foreground().color();
+        background += pixel == r.format.background().color();
+      }
+      longest = qMax(longest, ink);
+    }
+    req(longest >= right - left - 2 && background > (right - left) * image.height() / 4,
+        "strikeout, overline and background survive centering");
+  }
+}
 int main(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  TestFonts fonts;
@@ -39,7 +89,8 @@ int main(int argc,char**argv){
    preferences().setValue("englishFontOverride",requested[1]);
    preferences().setValue("codeFont",requested[2]);
  }
- for (const auto &family : QSet<QString>{fonts.mono,fonts.otherMono,codeFontFamily()}) {
+  checkStyledCells();
+  for (const auto &family : QSet<QString>{fonts.mono,fonts.otherMono,codeFontFamily()}) {
    const auto metrics=MonoMetrics::get(family,24);
    if(!metrics.valid) continue;
     QTextCharFormat fmt;

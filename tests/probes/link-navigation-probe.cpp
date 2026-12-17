@@ -5,12 +5,15 @@
 #include <QtTest/QTest>
 
 static void check(bool ok, const char *what) {
-  if (!ok)
-    qFatal("FAIL %s", what);
+  if (!ok) {
+    fprintf(stderr, "FAIL %s\n", what);
+    std::exit(1);
+  }
 }
 
 int main(int argc, char **argv) {
   QApplication app(argc, argv);
+  applyInterfaceStyle("Fusion");
   QTemporaryDir root;
   dataDirectory() = root.path();
   check(QDir().mkpath(root.filePath("子 dir")), "mkdir");
@@ -37,6 +40,28 @@ int main(int argc, char **argv) {
     if (a->text() == "回到上一个界面")
       back = a;
   check(editor && page && back && !back->isVisible(), "no initial history");
+  window.activateWindow();
+  page->setFocus();
+  check(QTest::qWaitFor([&] { return page->hasFocus(); }), "active shortcut window");
+  auto *status = window.findChild<QLabel *>("editorStatus");
+  auto hover = [&](auto *edit) {
+    auto cursor = edit->document()->find("child");
+    cursor.setPosition(cursor.selectionStart() + 1);
+    const auto pos = edit->cursorRect(cursor).center();
+    auto *view = edit->viewport();
+    QMouseEvent move(QEvent::MouseMove, pos, view->mapToGlobal(pos), Qt::NoButton, Qt::NoButton, {});
+    app.sendEvent(view, &move);
+    check(status && status->text().endsWith(QDir::toNativeSeparators(child) + "#target") &&
+          edit->textCursor().position() != cursor.position(), "hover resolves path without moving caret");
+  };
+  hover(page);
+  editor->showSource(true);
+  app.processEvents();
+  check(!status->text().contains("child.md"), "mode change clears link");
+  hover(window.findChild<QMarkdownTextEdit *>());
+  editor->showSource(false);
+  page->setFocus();
+  app.processEvents();
   auto click = [&](QString title) {
     auto cursor = page->document()->find(title);
     check(!cursor.isNull(), "link label");
@@ -48,7 +73,8 @@ int main(int argc, char **argv) {
   };
   editor->activateLink("#end");
   check(page->textCursor().block().text() == "End" && back->isVisible(), "same page jump");
-  QTest::keyClick(page, Qt::Key_Left, Qt::AltModifier);
+  check(back->isEnabled() && page->hasFocus(), "back shortcut ready");
+  QTest::keyClick(window.windowHandle(), Qt::Key_Left, Qt::AltModifier);
   app.processEvents();
   check(!back->isVisible(), "same page back");
   click("child");

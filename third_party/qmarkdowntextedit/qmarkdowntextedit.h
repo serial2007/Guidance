@@ -188,7 +188,7 @@ class QMarkdownTextEdit : public QPlainTextEdit {
     Q_SLOT void updateLineNumberAreaWidth(int);
     QTextCursor characterAtViewportPosition(const QPoint &position) const;
     virtual bool hasMarkdownUrlAt(const QTextCursor &cursor);
-    virtual void paintTextOverlay(const QRect &) {}
+    virtual void paintText(QPaintEvent *event) { QPlainTextEdit::paintEvent(event); }
     void updateLinkCursor(const QPoint &position,
                           Qt::KeyboardModifiers modifiers);
     bool _handleBracketClosingUsed;

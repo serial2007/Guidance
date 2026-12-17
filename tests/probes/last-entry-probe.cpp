@@ -54,5 +54,55 @@ int main(int argc,char**argv){
    req(branch->current()&&branch->current()->text(0)=="Child","reopen keeps second-level");
    d.close();QApplication::processEvents();
  }
+ // Each possible private ancestor must prevent restoring the same target.
+ for (int level = 0; level < 4; ++level) {
+   const auto folder = data.filePath("privacy" + QString::number(level));
+   QDir().mkpath(folder);
+   dataDirectory() = folder;
+   preferences().remove("lastEntryFile");
+   QString file, key;
+   {
+     Diary d(folder);
+     req(d.start(), "start privacy fixture");
+     auto *tree = findTree(&d);
+     auto *branch = findBranch(&d);
+     auto *parent = new Entry(tree->invisibleRootItem(), "Parent");
+     auto *owner = new Entry(parent, "Owner");
+     auto *group = new Entry(nullptr, "Group");
+     auto *leaf = new Entry(nullptr, "Hidden");
+     branch->appendEntry(owner, group);
+     branch->appendEntry(owner, leaf, group);
+     tree->setCurrentItem(owner);
+     branch->selectItem(leaf);
+     findPage(&d)->insertPlainText("private body");
+     findAction(&d, "保存")->trigger();
+     file = leaf->data(0, EntryFile).toString();
+     key = RecentFiles::entryKey(leaf);
+     req(!file.isEmpty(), "saved private fixture");
+     Item *chain[] = {parent, owner, group, leaf};
+     chain[level]->setData(0, Private, true);
+     req(d.close() && preferences().value("lastEntryFile") == ":recent", "private exit");
+   }
+   auto verify = [&] {
+     Diary d(folder);
+     req(d.start() && d.windowTitle().contains("最近的文件") &&
+             !findTree(&d)->currentItem() && !findBranch(&d)->current() &&
+             !findPage(&d)->toPlainText().contains("Hidden") &&
+             preferences().value("lastEntryFile") == ":recent", "safe startup");
+     for (const auto &name : preferences().allKeys())
+       if (name.startsWith("recent/"))
+         req(!preferences().value(name).toStringList().join('\n').contains(key),
+             "no private history on disk");
+     req(d.close(), "close recent");
+   };
+   verify();
+   // Simulate a previous version that persisted both the path and a pin.
+   preferences().setValue("lastEntryFile", file);
+   RecentFiles stale(preferences(), folder + "/diary.json");
+   stale.visit(key);
+   const auto id = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex();
+   stale.activate("guidance:pin/" + QString::fromLatin1(id));
+   verify();
+ }
  std::cerr<<"ok\n";return 0;
 }

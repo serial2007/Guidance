@@ -1,0 +1,413 @@
+#define main appMain
+#include "main.cpp"
+#undef main
+#include <QtTest/QTest>
+
+static void check(bool ok, const char *what) {
+  if (!ok) {
+    fprintf(stderr, "FAIL %s\n", what);
+    std::exit(1);
+  }
+}
+
+struct PaintRecorder : QObject {
+  QRegion painted;
+  bool eventFilter(QObject *, QEvent *event) override {
+    if (event->type() == QEvent::Paint)
+      painted += static_cast<QPaintEvent *>(event)->region();
+    return false;
+  }
+};
+
+int main(int argc, char **argv) {
+  QApplication app(argc, argv);
+  QTemporaryDir dir;
+  dataDirectory() = dir.path();
+  initializePreferences(preferences());
+  applyInterfaceStyle("Fusion");
+  preferences().setValue("fontSize", 28);
+  preferences().setValue("codeFont", qEnvironmentVariable("GUIDANCE_TEST_MONO", "Hack"));
+  preferences().setValue("cursorBlink", false);
+  Diary window(dir.path());
+  check(window.start(), "start");
+  window.resize(1360, 760);
+  window.show();
+  app.processEvents();
+  Editor *editor = nullptr;
+  for (auto *widget : window.findChildren<QWidget *>())
+    if ((editor = dynamic_cast<Editor *>(widget)))
+      break;
+  auto *body = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
+  auto *source = window.findChild<QMarkdownTextEdit *>();
+  auto action = [&](const QString &name) -> QAction * {
+    for (auto *a : window.findChildren<QAction *>())
+      if (a->text() == name)
+        return a;
+    return nullptr;
+  };
+  auto *block = action("实心块光标"), *overwrite = action("改写模式");
+  check(editor && body && source && block && overwrite, "widgets");
+  auto place = [&](auto *view, const QString &word) {
+    if (!window.isActiveWindow())
+      window.activateWindow();
+    view->setFocus();
+    auto cursor = view->document()->find(word);
+    check(!cursor.isNull(), "cursor target");
+    cursor.setPosition(cursor.selectionStart());
+    view->setTextCursor(cursor);
+    app.processEvents();
+  };
+  auto verify = [&](auto *view, const QString &word) {
+    place(view, word);
+    check(QTest::qWaitFor([&] { return view->hasFocus(); }), "focus");
+    const auto pixels = view->viewport()->grab().toImage();
+    auto next = view->textCursor();
+    next.movePosition(QTextCursor::NextCharacter);
+    const auto rect = view->cursorRect();
+    const int width = view->cursorRect(next).x() - rect.x();
+    if (width <= 2 || qAbs(view->cursorWidth() - width) > 1)
+      fprintf(stderr, "%s U+%04x x=%d next=%d caret=%d viewport=%d\n",
+              view->metaObject()->className(), int(word.front().unicode()), rect.x(),
+              view->cursorRect(next).x(), view->cursorWidth(), view->viewport()->width());
+    check(width > 2 && qAbs(view->cursorWidth() - width) <= 1, "whole character width");
+    int dark = 0;
+    for (int y = rect.top(); y <= rect.bottom(); ++y)
+      for (int x = rect.x() + width / 2; x < rect.x() + width; ++x)
+        dark += pixels.pixelColor(qRound(x * pixels.devicePixelRatio()),
+                                  qRound(y * pixels.devicePixelRatio())).lightness() < 128;
+    check(dark > width * rect.height() / 5, "paint covers second half");
+  };
+  auto toggle = [&](auto *view) {
+    const auto before = view->textCursor();
+    const bool was = overwrite->isChecked();
+    QTest::keyClick(view, Qt::Key_Insert);
+    app.processEvents();
+    check(overwrite->isChecked() != was && view->textCursor().position() == before.position() &&
+          view->textCursor().anchor() == before.anchor(), "Insert toggles once without moving");
+  };
+  auto commit = [](auto *view, const QString &text) {
+    QInputMethodEvent ime;
+    ime.setCommitString(text);
+    QApplication::sendEvent(view, &ime);
+  };
+  auto blankWidth = [&](auto *view, QFont font) {
+    view->moveCursor(QTextCursor::EndOfBlock);
+    app.processEvents();
+    const auto space = QFontMetricsF(font, view->viewport()).horizontalAdvance(' ');
+    if (qAbs(view->cursorWidth() - space) > 1) {
+      fprintf(stderr, "width %d, space %f\n", view->cursorWidth(), space);
+      check(false, "blank caret matches one Latin space");
+    }
+  };
+  auto checkSelection = [&](auto *view, const QString &word) {
+    const auto found = view->document()->find(word);
+    check(!found.isNull(), "selection target");
+    auto left = found, right = found;
+    left.setPosition(found.selectionStart());
+    right.setPosition(found.selectionEnd());
+    view->setTextCursor(right);
+    app.processEvents();
+    const auto original = view->viewport()->grab().toImage();
+    const auto r = view->cursorRect(left);
+    const int end = view->cursorRect(right).left();
+    if (r.top() != view->cursorRect(right).top() || end <= r.left())
+      fprintf(stderr, "%s selection (%d,%d)..(%d,%d), viewport %d\n", qPrintable(word),
+              r.left(), r.top(), end, view->cursorRect(right).top(), view->viewport()->width());
+    check(r.top() == view->cursorRect(right).top() && end > r.left(), "visible selection");
+    for (bool reverse : {false, true}) {
+      auto cursor = reverse ? right : left;
+      cursor.setPosition(reverse ? left.position() : right.position(), QTextCursor::KeepAnchor);
+      view->setTextCursor(cursor);
+      app.processEvents();
+      const auto pixels = view->viewport()->grab().toImage();
+      const qreal dpr = pixels.devicePixelRatio();
+      if (word.contains(QChar::ObjectReplacementCharacter)) {
+        auto object = left;
+        int ink = 0, picture = 0;
+        for (int i = 0; i < word.size(); ++i) {
+          if (word.at(i) != QChar::ObjectReplacementCharacter)
+            continue;
+          object.setPosition(left.position() + i);
+          const auto start = view->cursorRect(object).x();
+          object.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+          const auto stop = view->cursorRect(object).x();
+          const bool formula = FormulaMeta::isFormula(object.charFormat());
+          for (int y = r.top() + 1; y < r.bottom(); ++y)
+            for (int x = start + 1; x < stop - 1; ++x) {
+              const auto p = pixels.pixelColor(qRound(x * dpr), qRound(y * dpr));
+              ink += formula && p.lightness() > 160;
+              picture += !formula && p == QColor("#ca6b3d");
+            }
+        }
+        check(ink > 5 && picture > 50, "selected formula and image remain visible in inverse colors");
+      }
+      if (!reverse && (word.contains("/class/") || word.contains(QChar::ObjectReplacementCharacter))) {
+        const auto dir = qEnvironmentVariable("GUIDANCE_GRID_SHOTS");
+        if (!dir.isEmpty()) {
+          const auto prefix = dir + (word.contains("/class/") ? "/link" : "/objects");
+          original.save(prefix + "-normal.png");
+          pixels.save(prefix + "-inverted.png");
+        }
+      }
+      int changed = 0, total = 0;
+      for (int y = r.top() + 1; y < r.bottom(); ++y)
+        for (int x = r.left() + 1; x < end - 1; ++x) {
+          const QPoint pos(qRound(x * dpr), qRound(y * dpr));
+          const auto before = original.pixelColor(pos), after = pixels.pixelColor(pos);
+          changed += qAbs(before.red() + after.red() - 255) > 2 ||
+                     qAbs(before.green() + after.green() - 255) > 2 ||
+                     qAbs(before.blue() + after.blue() - 255) > 2;
+          ++total;
+        }
+      if (changed || !total || view->cursorWidth())
+        fprintf(stderr, "%s reverse=%d mismatches=%d/%d rect=%d,%d..%d,%d now=%d,%d width=%d\n",
+                qPrintable(word), reverse, changed, total, r.left(), r.top(), end, r.bottom(),
+                view->cursorRect(left).x(), view->cursorRect(left).y(), view->cursorWidth());
+      check(view->cursorWidth() == 0 && total && changed == 0,
+            "selection only inverts original RGB, including glyphs and decorations");
+    }
+    view->setTextCursor(left);
+  };
+  auto checkCentered = [&](auto *view) {
+    place(view, "妈");
+    const auto r = view->cursorRect();
+    auto grab = [&] { return view->viewport()->grab().toImage(); };
+    const auto on = grab();
+    view->moveCursor(QTextCursor::Start);
+    app.processEvents();
+    const auto off = grab();
+    const auto scale = on.devicePixelRatio();
+    int changed = 0, count = 0;
+    for (int y = r.top() + 1; y < r.bottom(); ++y)
+      for (int x = r.left() + 1; x < r.right(); ++x) {
+        const QPoint p(qRound(x * scale), qRound(y * scale));
+        const int delta = qGray(on.pixel(p)) + qGray(off.pixel(p)) - 255;
+        changed += qAbs(delta) > 30;
+        ++count;
+      }
+    check(count > 0 && changed < count / 20, "block inverts centered glyph without moving it");
+  };
+  auto checkVerticalMove = [&](auto *view) {
+    place(view, "中");
+    auto *viewport = view->viewport();
+    PaintRecorder recorder;
+    viewport->installEventFilter(&recorder);
+    for (auto key : {Qt::Key_Down, Qt::Key_Up}) {
+      const auto old = view->cursorRect();
+      recorder.painted = {};
+      QTest::keyClick(view, key);
+      app.processEvents();
+      const auto now = view->cursorRect();
+      check(key == Qt::Key_Down ? now.top() > old.top() && now.width() < old.width()
+                                : now.top() < old.top() && now.width() > old.width(),
+            "move between wide and narrow glyphs");
+      // A full grab would repaint over a stranded half-caret and hide the bug.
+      check((QRegion(old) + now).subtracted(recorder.painted).isEmpty(),
+            "incremental paint covers both complete caret rectangles");
+    }
+    viewport->removeEventFilter(&recorder);
+  };
+  const auto normalSelection = body->palette().highlight();
+  block->trigger();
+  editor->load("**代码涵盖**\n\n```sh\nexperimental/math/ntt/op_host\n\n"
+               "experimental/math/ntt/tests/ut/op_kernel/test_ntt.cpp  # CPU\n```\n\n测试入口", {});
+  verify(body, "代");
+  verify(body, "host");
+  verify(body, "代");
+  checkSelection(body, "代码");
+  editor->load("A彩色字B", {});
+  auto colored = body->document()->find("彩色字");
+  QTextCharFormat colors;
+  colors.setForeground(QColor("#1c7baf"));
+  colors.setBackground(QColor("#f7ca75"));
+  colors.setFontUnderline(true);
+  colored.mergeCharFormat(colors);
+  checkSelection(body, "彩色字");
+  editor->load("对$x+y$、图片", {});
+  const QString object(QChar::ObjectReplacementCharacter);
+  auto formula = body->document()->find(object);
+  check(!formula.isNull() && FormulaMeta::isFormula(formula.charFormat()), "inline formula");
+  auto insert = body->document()->find("、");
+  insert.setPosition(insert.selectionEnd());
+  QImage sample(32, 32, QImage::Format_RGB32);
+  sample.fill(QColor("#3594c2"));
+  const auto file = dir.filePath("sample.png");
+  check(sample.save(file), "write sample image");
+  QTextImageFormat picture;
+  picture.setName(QUrl::fromLocalFile(file).toString());
+  picture.setWidth(sample.width());
+  picture.setHeight(sample.height());
+  insert.insertImage(picture);
+  body->reflowLayout();
+  app.processEvents();
+  checkSelection(body, "对" + object + "、" + object);
+  editor->load("中文\n\niii", {});
+  checkVerticalMove(body);
+  auto latin = body->document()->defaultFont();
+  latin.setFamily(preferences().value("englishFontOverride").toString());
+  for (const auto &sample : {"考试", "English", ""}) {
+    editor->load(sample, {});
+    blankWidth(body, latin);
+  }
+  editor->load("| 名称 |\n| --- |\n| 计算机组成 |\n", {});
+  verify(body, "机");
+  blankWidth(body, latin);
+  toggle(body);
+  QTest::keyClick(body, Qt::Key_X);
+  check(body->textCursor().currentTable() && body->textCursor().block().text() == "计算机组成x",
+        "table cell boundary");
+  toggle(body);
+  check(body->cursorWidth() > 1 && block->isChecked(), "keep block preference after Insert");
+  editor->load("计算机组成 iW", {});
+  verify(body, "机");
+  const auto initialWidth = body->cursorWidth();
+  auto *zoom = action("放大");
+  check(zoom, "zoom action");
+  for (int i = 0; i < 4; ++i)
+    zoom->trigger();
+  verify(body, "机");
+  check(body->cursorWidth() > initialWidth, "zoom follows character width");
+  verify(body, "i");
+  QTest::keyClick(body, Qt::Key_A);
+  check(body->toPlainText().contains("aiW"), "block style alone inserts");
+  editor->showSource(true);
+  verify(source, "机");
+  editor->load("中文\niii", {});
+  checkVerticalMove(source);
+  editor->load("[A中文A](https://example.org)", {});
+  source->moveCursor(QTextCursor::End);
+  source->horizontalScrollBar()->setValue(0);
+  app.processEvents();
+  const auto label = source->document()->find("A中文A");
+  check(!label.isNull(), "mixed link");
+  auto left = label, right = label;
+  left.setPosition(label.selectionStart());
+  right.setPosition(label.selectionEnd());
+  const auto image = source->viewport()->grab().toImage();
+  const auto dpr = image.devicePixelRatio();
+  const auto r = source->cursorRect(left);
+  const int end = source->cursorRect(right).left();
+  int longest = 0;
+  for (int y = r.center().y(); y <= r.bottom() + 1; ++y) {
+    int ink = 0;
+    for (int x = r.x(); x < end; ++x) {
+      auto color = image.pixelColor(qRound(x * dpr), qRound(y * dpr));
+      ink += color.blue() - color.red() > 80;
+    }
+    longest = qMax(longest, ink);
+  }
+  check(longest >= end - r.x() - 2 && longest > 0, "link underline spans Latin and Chinese");
+  checkSelection(source, "A中文A");
+  editor->load("[/class/大二下/NTT](guidance:open/test)", {});
+  checkSelection(source, "/class/大二下/NTT");
+  if (source->viewport()->width() > 600) {
+    for (int i = 0; i < 24; ++i)
+      zoom->trigger();
+    checkSelection(source, "/class/大二下/NTT");
+    auto *out = action("缩小");
+    check(out, "zoom out action");
+    for (int i = 0; i < 24; ++i)
+      out->trigger();
+  }
+  editor->load("[他（妈）在](https://example.org)", {});
+  for (int i = 0; i < 6; ++i)
+    zoom->trigger();
+  checkCentered(source);
+  checkSelection(source, "妈");
+  editor->load("计算机组成\nnext", {});
+  verify(source, "机");
+  blankWidth(source, source->document()->defaultFont());
+  block->trigger();
+  check(source->cursorWidth() == 1, "disable block");
+  check(body->palette().highlight() == normalSelection, "restore selection palette");
+  toggle(source);
+  verify(source, "机");
+  QTest::keyClick(source, Qt::Key_A);
+  check(source->toPlainText() == "计算a组成\nnext", "source overwrite");
+  QTest::keyClick(source, Qt::Key_Z, Qt::ControlModifier);
+  check(source->toPlainText() == "计算机组成\nnext", "single undo");
+  source->moveCursor(QTextCursor::EndOfBlock);
+  QTest::keyClick(source, Qt::Key_X);
+  check(source->toPlainText() == "计算机组成x\nnext", "source newline protected");
+  source->moveCursor(QTextCursor::End);
+  toggle(source);
+  toggle(source);
+  editor->load("a中文\nsecond", {});
+  place(source, "中");
+  commit(source, "测试");
+  check(source->toPlainText() == "a测试\nsecond", "source IME overwrite");
+  place(source, "测");
+  QInputMethodEvent explicitRange;
+  explicitRange.setCommitString("Z", -1, 1);
+  QApplication::sendEvent(source, &explicitRange);
+  check(source->toPlainText() == "Z测试\nsecond", "respect IME replacement range");
+  editor->showSource(false);
+  editor->load("`他（妈）在`", {});
+  checkCentered(body);
+  editor->load("```cpp\nabc\nnext\n```", {});
+  place(body, "b");
+  QTest::keyClick(body, Qt::Key_X);
+  body->moveCursor(QTextCursor::EndOfBlock);
+  QTest::keyClick(body, Qt::Key_Z);
+  check(body->textCursor().block().text() == "axcz" &&
+        body->textCursor().block().next().text() == "next" &&
+        Markdown::code(body->textCursor().block()), "code line boundary");
+  editor->load("abc\nnext", {});
+  place(body, "b");
+  QInputMethodEvent preedit("zhong", {});
+  QApplication::sendEvent(body, &preedit);
+  check(body->toPlainText() == "abc\nnext", "preedit does not overwrite");
+  commit(body, "中文词");
+  check(body->toPlainText() == "a中文词\nnext", "IME stops at line end");
+  body->setTextCursor(body->document()->find("中文"));
+  toggle(body);
+  toggle(body);
+  QTest::keyClick(body, Qt::Key_X);
+  check(body->toPlainText() == "ax词\nnext", "selection only");
+  body->setTextCursor(body->document()->find("x"));
+  QInputMethodEvent selectedPreedit("zi", {});
+  QApplication::sendEvent(body, &selectedPreedit);
+  commit(body, "字");
+  check(body->toPlainText() == "a字词\nnext", "preedit replaces only original selection");
+  editor->load("a😀éz", {});
+  place(body, "😀");
+  QTest::keyClicks(body, "xy");
+  check(body->toPlainText() == "axyz", "whole surrogate and combining clusters");
+  editor->load("a $x+y$ bc", {});
+  body->setFocus();
+  auto c = body->document()->find(QString(QChar::ObjectReplacementCharacter));
+  check(!c.isNull(), "formula object");
+  c.setPosition(c.selectionStart());
+  body->setTextCursor(c);
+  QTest::keyClick(body, Qt::Key_P);
+  check(body->document()->characterAt(body->textCursor().position()) == QChar::ObjectReplacementCharacter,
+        "typing before a formula preserves it");
+  QTest::keyClick(body, Qt::Key_Right);
+  auto *input = window.findChild<QPlainTextEdit *>("formulaSource");
+  check(input && input->isVisible(), "open formula");
+  verify(input, "x");
+  checkSelection(input, "x+");
+  toggle(input);
+  toggle(input);
+  QTest::keyClick(input, Qt::Key_T);
+  check(input->toPlainText() == "t+y", "formula overwrite");
+  blankWidth(input, input->document()->defaultFont());
+  QTest::keyClick(input, Qt::Key_Z);
+  check(input->toPlainText() == "t+yz", "formula end appends");
+  QTest::keyClick(input, Qt::Key_Right);
+  check(!input->isVisible(), "exit formula at end");
+  QTest::keyClick(body, Qt::Key_R);
+  check(Markdown::write(body->document(), true).contains("p$t+yz$rbc"), "right boundary");
+  QTest::keyClick(body, Qt::Key_Left);
+  QTest::keyClick(body, Qt::Key_Left);
+  check(input->isVisible() && input->textCursor().atEnd(), "enter formula from right");
+  input->moveCursor(QTextCursor::Start);
+  QTest::keyClick(input, Qt::Key_Left);
+  check(!input->isVisible(), "exit formula at start");
+  QTest::keyClick(body, Qt::Key_Left);
+  commit(body, "中文");
+  check(Markdown::write(body->document(), true).contains("中文$t+yz$rbc"),
+        "multi-character commit stops before formula");
+  toggle(body);
+  check(body->cursorWidth() == 1 && !block->isChecked(), "restore normal caret");
+}

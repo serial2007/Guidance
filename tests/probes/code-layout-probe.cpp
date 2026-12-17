@@ -45,6 +45,16 @@ int main(int argc, char **argv) {
     page->setSideLayout(380, 45);
     app.processEvents();
   };
+  load("");
+  auto *vertical = page->verticalScrollBar();
+  const int viewportWidth = page->viewport()->width();
+  check(vertical->isVisible() && vertical->maximum() == 0, "empty page reserves scrollbar");
+  load(QString("line\n").repeated(100));
+  check(vertical->maximum() > 0 && page->viewport()->width() == viewportWidth,
+        "overflow keeps body width");
+  load("short");
+  check(vertical->isVisible() && vertical->maximum() == 0 &&
+            page->viewport()->width() == viewportWidth, "short page keeps body width");
   const QString longLine = "start " + QString("abc中文123 ").repeated(40) + "end";
   const QString md = "```cpp\n" + longLine + "\nshort\n```\n";
   const QString overflow = "不换行（允许超出留白）";
@@ -128,6 +138,25 @@ int main(int argc, char **argv) {
   QTest::keyClick(page, Qt::Key_Left, Qt::ShiftModifier);
   check(page->textCursor().hasSelection(), "shift extends selection");
   trigger(overflow);
+  load("代码涵盖\n\n```sh\nexperimental/math/ntt/op_host\n"
+       "experimental/math/ntt/op_kernel\nexperimental/math/ntt/examples\n"
+       "experimental/math/ntt/scripts\n\n"
+       "experimental/math/ntt/tests/ut/op_kernel/test_ntt.cpp  # CPU\n"
+       "experimental/math/ntt/examples/test_aclnn_ntt.cpp      # NPU\n```\n\n测试入口");
+  const auto blank = page->document()->findBlockByNumber(5);
+  check(blank.text().isEmpty() && Markdown::sameCodeBlock(blank, blank.previous()) &&
+        Markdown::sameCodeBlock(blank, blank.next()), "blank inside overflowing code");
+  auto checkBlank = [&] {
+    const auto row = page->cursorRect(QTextCursor(blank));
+    const auto shot = page->viewport()->grab().toImage();
+    const auto dpr = shot.devicePixelRatio();
+    const int x = page->viewport()->width() - 10;
+    if (!dir.isEmpty())
+      shot.save(QDir(dir).filePath("overflow-blank.png"));
+    check(shot.pixelColor(qRound(x * dpr), qRound(row.center().y() * dpr)) == QColor("#edf1f6"),
+          "blank line background reaches right edge like surrounding code");
+  };
+  checkBlank();
   for (const auto &alignment : {"左对齐", "右对齐", "居中"}) {
     load(md);
     page->moveCursor(QTextCursor::Start);
@@ -182,7 +211,7 @@ int main(int argc, char **argv) {
             << "lines" << first.layout()->lineCount() << "width"
             << first.layout()->lineAt(0).naturalTextWidth() << first.layout()->lineAt(0).width();
     check(!bars().isEmpty() && bars().first()->pageStep()<=first.layout()->lineAt(0).width(),
-          "local bar follows the available width after vertical scrollbar changes");
+          "local bar fits the available width");
     check(first.layout()->lineCount() == 1 && page->horizontalScrollBar()->maximum() == 0,
           "one line, no page overflow");
   };

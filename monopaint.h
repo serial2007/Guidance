@@ -5,11 +5,98 @@
 
 namespace MonoMetrics {
 
+// The native selection replaces both brushes before painting. For a block
+// selection, draw the original content first, then invert the finished pixels.
+inline void drawUnselected(QTextEdit *view, const QRect &dirty) {
+  auto *bar = view->horizontalScrollBar();
+  const QPoint offset(view->isRightToLeft() ? bar->maximum() - bar->value() : bar->value(),
+                      view->verticalScrollBar()->value());
+  QPainter painter(view->viewport());
+  painter.translate(-offset);
+  QAbstractTextDocumentLayout::PaintContext context;
+  context.palette = view->palette();
+  context.clip = dirty.translated(offset);
+  for (const auto &extra : view->extraSelections())
+    context.selections.append({extra.cursor, extra.format});
+  view->document()->documentLayout()->draw(&painter, context);
+}
+
+inline void drawUnselected(QPlainTextEdit *view, const QRect &dirty, QTextBlock first,
+                           QPointF offset) {
+  QPainter painter(view->viewport());
+  painter.setPen(view->palette().text().color());
+  painter.setBrushOrigin(offset);
+  const auto extras = view->extraSelections();
+  auto *doc = view->document()->documentLayout();
+  for (auto b = first; b.isValid() && offset.y() <= dirty.bottom(); b = b.next()) {
+    const auto rect = doc->blockBoundingRect(b).translated(offset);
+    if (b.isVisible() && rect.bottom() >= dirty.top()) {
+      const auto paper = b.blockFormat().background();
+      if (paper.style() != Qt::NoBrush)
+        painter.fillRect(rect, paper);
+      QList<QTextLayout::FormatRange> ranges;
+      for (const auto &extra : extras) {
+        const int from = extra.cursor.selectionStart() - b.position();
+        const int to = extra.cursor.selectionEnd() - b.position();
+        if (from < b.length() && to > 0 && from < to)
+          ranges.append({from, to - from, extra.format});
+      }
+      b.layout()->draw(&painter, offset, ranges, dirty);
+    }
+    offset.ry() += rect.height();
+  }
+}
+
+inline void addSelection(QRegion &area, const QTextBlock &block, QPointF start,
+                         const QTextCursor &selection) {
+  int from = selection.selectionStart() - block.position();
+  int to = selection.selectionEnd() - block.position();
+  if (selection.hasComplexSelection()) {
+    const auto *table = selection.currentTable();
+    const auto cell = table->cellAt(block.position());
+    int row, rows, column, columns;
+    selection.selectedTableCells(&row, &rows, &column, &columns);
+    if (!cell.isValid() || cell.row() < row || cell.row() >= row + rows ||
+        cell.column() < column || cell.column() >= column + columns)
+      return;
+    from = 0;
+    to = block.length();
+  }
+  const auto *layout = block.layout();
+  if (to <= 0 || from >= block.length() || !layout->lineCount())
+    return;
+  const auto first = layout->lineAt(0);
+  const auto origin = start - QPointF(first.cursorToX(0), first.y());
+  for (int i = 0; i < layout->lineCount(); ++i) {
+    const auto line = layout->lineAt(i);
+    const int left = qMax(line.textStart(), from);
+    const int right = qMin(line.textStart() + line.textLength(), to);
+    const bool newline = i == layout->lineCount() - 1 && to >= block.length();
+    if (left >= right && !newline)
+      continue;
+    const int x = qRound(origin.x() + line.cursorToX(left));
+    const int end = qRound(origin.x() + line.cursorToX(right));
+    const int space = newline ? qMax(1, qRound(line.height() / 4)) : 0;
+    area += QRect(qMin(x, end), qRound(origin.y() + line.y()),
+                  qAbs(end - x) + space, qCeil(line.height()));
+  }
+}
+
+inline void invertSelection(QWidget *viewport, const QRegion &area) {
+  if (area.isEmpty())
+    return;
+  QPainter painter(viewport);
+  painter.setCompositionMode(QPainter::CompositionMode_Difference);
+  painter.setClipRegion(area);
+  painter.fillRect(area.boundingRect(), Qt::white);
+}
+
 // Qt puts absolute letter spacing after the glyph. Keep its advances for
 // wrapping, selection and hit testing; move only the ink by half the padding.
 inline void centerRun(QPainter &p, const QTextLine &line, QPointF origin,
                       int from, int to, qreal padding, const QBrush &background,
-                      const QBrush &foreground) {
+                      const QBrush &foreground, const QTextLayout *styled = nullptr,
+                      bool selected = false) {
   const auto left = line.cursorToX(from);
   const auto right = line.cursorToX(to);
   if (right <= left || padding < 1.0)
@@ -17,21 +104,39 @@ inline void centerRun(QPainter &p, const QTextLine &line, QPointF origin,
   QRectF rect(origin.x() + left, origin.y() + line.y(), right - left, line.height());
   if (!rect.intersects(p.viewport()) || (p.hasClipping() && !rect.intersects(p.clipBoundingRect())))
     return;
-  const auto runs = line.glyphRuns(from, to - from);
-  if (runs.isEmpty())
-    return;
   p.save();
   p.setClipRect(rect, Qt::IntersectClip);
   p.fillRect(rect, background);
   p.setPen(QPen(foreground, 1));
-  for (const auto &run : runs)
-    p.drawGlyphRun(origin + QPointF(padding / 2, 0), run);
+  if (styled) {
+    // Glyph runs omit Qt's decorations. Replay the formatted line, moving
+    // half its trailing blank padding to the left so decoration edges stay put.
+    QList<QTextLayout::FormatRange> selections;
+    if (selected) {
+      QTextCharFormat highlight;
+      highlight.setForeground(foreground);
+      highlight.setBackground(background);
+      selections.append({from, to - from, highlight});
+    }
+    const auto draw = [&](QRectF clip, qreal dx) {
+      p.save();
+      p.setClipRect(clip, Qt::IntersectClip);
+      styled->draw(&p, origin - styled->position() + QPointF(dx, 0), selections, clip);
+      p.restore();
+    };
+    const qreal half = padding / 2;
+    draw(rect.adjusted(half, 0, 0, 0), half);
+    draw(QRectF(rect.topLeft(), QSizeF(half, rect.height())), half - rect.width());
+  } else {
+    for (const auto &run : line.glyphRuns(from, to - from))
+      p.drawGlyphRun(origin + QPointF(padding / 2, 0), run);
+  }
   p.restore();
 }
 
 template <typename Edit>
 void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF startPoint,
-                 const QBrush &background) {
+                 const QBrush &background, bool cursorOn) {
   const auto *layout = b.layout();
   if (!layout || !layout->lineCount())
     return;
@@ -42,11 +147,16 @@ void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF startPoin
   const auto selection = view->textCursor();
   const int begin = selection.selectionStart() - b.position();
   const int end = selection.selectionEnd() - b.position();
+  const bool nativeSelection = selection.hasSelection() && view->cursorWidth() != 0;
+  const bool blockCursor = cursorOn && view->cursorWidth() > 1 && !selection.hasSelection() &&
+                           selection.block() == b && !composing;
   const auto palette = view->palette();
   auto paint = [&](int start, int stop, const QTextCharFormat &f, const QBrush &paper) {
     if (f.fontLetterSpacingType() != QFont::AbsoluteSpacing || f.fontLetterSpacing() < 1)
       return;
     const auto ink = f.foreground().style() == Qt::NoBrush ? palette.text() : f.foreground();
+    const bool styled = f.underlineStyle() != QTextCharFormat::NoUnderline ||
+                        f.fontStrikeOut() || f.fontOverline() || f.hasProperty(QTextFormat::TextOutline);
     const auto initial = layout->lineForTextPosition(start);
     if (!initial.isValid())
       return;
@@ -59,12 +169,23 @@ void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF startPoin
           start = qMin(last, preedit + composing);
           continue;
         }
-        const bool selected = start >= begin && start < end;
-        int next = start < begin ? qMin(begin, last) : selected ? qMin(end, last) : last;
+        const bool selected = nativeSelection && start >= begin && start < end;
+        int next = last;
+        if (nativeSelection && start < end)
+          next = qMin(start < begin ? begin : end, last);
         if (composing && start < preedit)
           next = qMin(next, preedit);
         centerRun(p, line, origin, start, next, f.fontLetterSpacing(),
-                  selected ? palette.highlight() : paper, selected ? palette.highlightedText() : ink);
+                  selected ? palette.highlight() : paper, selected ? palette.highlightedText() : ink,
+                  styled ? layout : nullptr, selected);
+        // The native caret inverted the original, uncentered glyph. Invert
+        // the centered cell instead, leaving decorations outside it intact.
+        if (blockCursor && start <= begin && begin < next) {
+          p.save();
+          p.setCompositionMode(QPainter::CompositionMode_Difference);
+          p.fillRect(view->cursorRect(), Qt::white);
+          p.restore();
+        }
         start = next;
       }
     }
@@ -116,10 +237,12 @@ void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF startPoin
 }
 
 template <typename Edit>
-void centerVisible(Edit *view, QTextBlock first, const QRect &dirty) {
+QRegion centerVisible(Edit *view, QTextBlock first, const QRect &dirty, bool cursorOn) {
   QPainter painter(view->viewport());
   QRegion area(dirty);
-  if (view->hasFocus() && !view->textCursor().hasSelection())
+  QRegion inverse;
+  const auto selection = view->textCursor();
+  if (view->hasFocus() && view->cursorWidth() <= 1 && !view->textCursor().hasSelection())
     area -= view->cursorRect();
   painter.setClipRegion(area);
   for (auto b = first; b.isValid(); b = b.next()) {
@@ -131,7 +254,10 @@ void centerVisible(Edit *view, QTextBlock first, const QRect &dirty) {
     auto paper = b.blockFormat().background();
     if (paper.style() == Qt::NoBrush)
       paper = view->palette().base();
-    centerBlock(view, painter, b, start, paper);
+    centerBlock(view, painter, b, start, paper, cursorOn);
+    if (view->cursorWidth() == 0 && selection.hasSelection())
+      addSelection(inverse, b, start, selection);
   }
+  return inverse.intersected(dirty);
 }
 } // namespace MonoMetrics

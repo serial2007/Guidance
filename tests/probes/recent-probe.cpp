@@ -117,12 +117,22 @@ int main(int argc,char **argv) {
       links->setFocus();
       app.processEvents();
       auto *view=links->viewport();
-      QTest::mouseMove(view,point(links,"example"));
+      auto hover = [&](const QString &label) {
+        const auto pos = point(links, label);
+        QTest::mouseMove(view, pos);
+        QMouseEvent move(QEvent::MouseMove, pos, view->mapToGlobal(pos), Qt::NoButton, Qt::NoButton, {});
+        app.sendEvent(view, &move);
+      };
+      hover("example");
       check(view->cursor().shape()==Qt::IBeamCursor,"editable link starts as text");
+      auto *status = d.findChild<QLabel *>("editorStatus");
+      check(status && status->text().contains("字符    https://example.org"),"hover URL after count");
       QTest::keyPress(links,Qt::Key_Control);
       check(view->cursor().shape()==Qt::PointingHandCursor,"stationary Ctrl over ordinary link");
       QTest::keyRelease(links,Qt::Key_Control);
       check(view->cursor().shape()==Qt::IBeamCursor,"stationary Ctrl release restores caret");
+      hover("plain");
+      check(!status->text().contains("example.org"),"clear location outside link");
       links->clear();
     }
     Tree *tree=nullptr;
@@ -176,7 +186,7 @@ int main(int argc,char **argv) {
     app.processEvents();
     const auto body=page->toPlainText();
     fprintf(stderr,"%s\n",qPrintable(body));
-    check(body.contains("公开 / LongName中文") && body.count("LongName中文")==1 &&
+    check(body.contains("公开/LongName中文") && body.count("LongName中文")==1 &&
           !body.contains("hidden") && !body.contains("private") &&
           !body.contains("secret"), "no private descendants or owners");
     for (const auto &label : {"LongName", "中文", "删除", "固定"}) {
@@ -196,6 +206,10 @@ int main(int argc,char **argv) {
       QMouseEvent hover(QEvent::MouseMove,pos,view->mapToGlobal(pos),Qt::NoButton,Qt::NoButton,{});
       app.sendEvent(view,&hover);
       check(page->viewport()->cursor().shape()==Qt::PointingHandCursor,"recent links need no Ctrl");
+      const auto status = d.findChild<QLabel *>("editorStatus")->text();
+      check(!status.contains("guidance:") &&
+            status.contains("公开/LongName中文") == (QString(label) == "LongName中文"),
+            "hover shows public location only for open links");
     }
     check(!action(d,"二级词条")->isEnabled() && !tree->currentItem(),"no children on pinned page");
     check(!action(d,"Markdown")->isChecked() && !preferences().value("pureMarkdown").toBool(),

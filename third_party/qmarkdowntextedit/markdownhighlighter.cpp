@@ -561,17 +561,8 @@ void MarkdownHighlighter::applyMonoCjkFormats(const QString &text) {
         family = markdownCodeFont().family();
     }
     const MonoMetrics::Metrics metrics = MonoMetrics::get(family, size);
-    if (!metrics.valid) {
-        return;
-    }
-    for (const auto &run : MonoMetrics::runs(text)) {
-        if (!run.wide) {
-            continue;
-        }
-        QTextCharFormat format = this->format(run.start);
-        MonoMetrics::applyCjkFormat(format, metrics);
-        setFormat(run.start, run.length, format);
-    }
+    MonoMetrics::formatWideRuns(text, metrics, [this](int i) { return format(i); },
+        [this](int i, int n, const QTextCharFormat &f) { setFormat(i, n, f); });
 }
 
 void MarkdownHighlighter::setMarkdownHighlightingEnabled(bool enabled) {

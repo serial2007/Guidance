@@ -22,24 +22,61 @@ int main(int argc,char**argv){
    if(style==QTextListFormat::ListDecimal){dec++;req(cf.fontFamilies().toStringList()==QStringList{fonts.latin},"decimal marker Latin");req(cf.property(FontMeta::AutoFamily).toBool(),"decimal marker auto");}
    if(style==QTextListFormat::ListDisc){bul++;req(cf.fontFamilies().toStringList()==QStringList{fonts.primary},"bullet marker primary");}
  }
- req(dec==2&&bul==1,"list block counts");
+  req(dec==2&&bul==1,"list block counts");
+  auto *ol = findAction(&d, "有序列表"), *ul = findAction(&d, "无序列表");
+  auto *bar = d.findChild<QToolBar *>("formatToolbar");
+  req(ol && ul && bar, "list commands");
+  auto *ordered = qobject_cast<QToolButton *>(bar->widgetForAction(ol));
+  auto *unordered = qobject_cast<QToolButton *>(bar->widgetForAction(ul));
+  auto state = [&](bool numbered, bool bullets) {
+    app.processEvents();
+    req(ordered && unordered && ordered->isChecked() == numbered &&
+        unordered->isChecked() == bullets, "list buttons match current paragraphs");
+  };
+  state(true, false);
+  auto items = page->document()->find("项目");
+  page->setTextCursor(items);
+  state(false, true);
+  items.setPosition(0, QTextCursor::KeepAnchor);
+  page->setTextCursor(items);
+  state(true, false); // Ends at the start of the first bullet.
+  items.setPosition(page->document()->characterCount() - 1);
+  items.setPosition(0, QTextCursor::KeepAnchor);
+  page->setTextCursor(items);
+  state(false, false);
  // Enter creates a new list item with the same marker font.
  QTextBlock first=page->document()->begin();QTextCursor c(first);c.movePosition(QTextCursor::EndOfBlock);page->setTextCursor(c);page->setFocus();app.processEvents();
  QTest::keyClick(page,Qt::Key_Return);app.processEvents();
  QTextBlock nb=page->textCursor().block();
  auto ncf=QTextCursor(nb).blockCharFormat();
  std::cerr<<"after enter list="<<(nb.textList()!=nullptr)<<" markerFont="<<ncf.fontFamilies().toStringList().join(",").toStdString()<<" auto="<<ncf.property(FontMeta::AutoFamily).toBool()<<"\n";
- req(nb.textList()!=nullptr,"enter keeps list");
+  req(nb.textList()!=nullptr,"enter keeps list");
+  state(true, false);
  req(ncf.fontFamilies().toStringList()==QStringList{fonts.latin},"new item marker inherits Latin font");
  for(QChar ch:QString("新项")){QKeyEvent press(QEvent::KeyPress,0,Qt::NoModifier,QString(ch));QApplication::sendEvent(page,&press);app.processEvents();}app.processEvents();
  bool typed=false;for(auto it=nb.begin();!it.atEnd();++it){if(it.fragment().text().contains("新")){typed=true;req(it.fragment().charFormat().fontFamilies().toStringList()==QStringList{fonts.primary},"typed Chinese gets primary font");}}
  req(typed,"typed text exists");
  // toolbar list creation
  ed->load("测试\n","");page->reflowLayout();app.processEvents();
- auto*ol=findAction(&d,"有序列表");req(ol,"ordered list action");QTextCursor tc(page->document()->begin());page->setTextCursor(tc);ol->trigger();app.processEvents();
+  state(false, false);
+  QTextCursor tc(page->document()->begin());page->setTextCursor(tc);ol->trigger();
+  state(true, false);
  QTextBlock lb=page->document()->begin();req(lb.textList()&&lb.textList()->format().style()==QTextListFormat::ListDecimal,"toolbar creates decimal list");
  std::cerr<<"toolbar markerFont="<<QTextCursor(lb).blockCharFormat().fontFamilies().toStringList().join(",").toStdString()<<"\n";
- req(QTextCursor(lb).blockCharFormat().fontFamilies().toStringList()==QStringList{fonts.latin},"toolbar decimal marker Latin");
+  req(QTextCursor(lb).blockCharFormat().fontFamilies().toStringList()==QStringList{fonts.latin},"toolbar decimal marker Latin");
+  unordered->click();
+  state(false, true);
+  unordered->click();
+  state(false, false);
+  req(!page->textCursor().currentList(), "click checked button removes list");
+  page->undoWithCursor();
+  state(false, true);
+  page->redoWithCursor();
+  state(false, false);
+  ed->load("```sh\necho hello\n```", {});
+  ol->trigger();
+  state(false, false);
+  req(Markdown::code(page->textCursor().block()), "blocked command keeps code");
  // default formatting Markdown export should use Markdown syntax without CSS spans
  ed->load("# 标题\n\n**粗体** 和 *斜体* 以及 ~~删除~~ 和 `code`\n\n1. 一项\n2. 二项\n\n- 无序号\n","");page->reflowLayout();app.processEvents();
  QString md=Markdown::write(page->document());

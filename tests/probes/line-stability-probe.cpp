@@ -6,6 +6,12 @@
 // Check actual baselines as well as the underlying paragraph separators.
 // An edit must already be correct before deferred layout and serialization.
 int main(int argc, char **argv) {
+  qInstallMessageHandler([](QtMsgType type, const QMessageLogContext &, const QString &message) {
+    if (type == QtFatalMsg || type == QtInfoMsg) {
+      fprintf(stderr, "%s\n", qPrintable(message));
+      fflush(stderr);
+    }
+  });
   QApplication app(argc, argv);
   QTemporaryDir temp;
   dataDirectory() = temp.path();
@@ -242,5 +248,53 @@ int main(int argc, char **argv) {
   if (Markdown::write(page->document(), true) != "fir修改ddle\n\nlast" ||
       page->document()->begin().blockFormat().bottomMargin() <= 0)
     qFatal("preedit changed paragraph separator");
+
+  // Choose two installed faces by metrics, not by platform-specific names.
+  int shortest = INT_MAX, tallest = 0;
+  QString small, large;
+  for (const auto &family : QFontDatabase::families()) {
+    if (!QFontDatabase::isScalable(family))
+      continue;
+    QFont font(family, 18);
+    const QFontMetricsF metrics(font, page->viewport());
+    if (!metrics.inFont('a') || metrics.height() > 48)
+      continue;
+    const int h = qCeil(qMax(metrics.lineSpacing(), metrics.height()));
+    if (h < shortest) {
+      shortest = h;
+      small = family;
+    }
+    if (h > tallest) {
+      tallest = h;
+      large = family;
+    }
+    if (tallest - shortest >= 5)
+      break;
+  }
+  if (tallest > shortest) {
+    for (bool overrideEnglish : {true, false}) {
+      editor->load(QString("a ").repeated(160) + "\n\nend", {});
+      auto *document = page->document();
+      QTextCursor range(document->begin());
+      range.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+      QTextCharFormat format;
+      format.setFontFamilies({small});
+      format.setFontPointSize(18);
+      format.setProperty(FontMeta::Queue, overrideEnglish ? QStringList{large} : QStringList{small, large});
+      format.setProperty(FontMeta::English, overrideEnglish ? small : QString());
+      range.setCharFormat(format);
+      page->reflowLayout();
+      document->documentLayout()->documentSize();
+      const auto *layout = document->begin().layout();
+      if (layout->lineCount() < 2)
+        qFatal("expected wrapped composite paragraph");
+      for (int i = 1; i < layout->lineCount(); ++i)
+        if (qAbs(layout->lineAt(i).y() - layout->lineAt(i - 1).y() - tallest) > 0.1)
+          qFatal("unused taller font missing from visual line height");
+      if (document->begin().blockFormat().bottomMargin() <=
+          qRound(QFontMetricsF(document->defaultFont()).height() * 0.45))
+        qFatal("paragraph spacing did not increase");
+    }
+  }
   return 0;
 }

@@ -126,7 +126,10 @@ public:
         }) || !renamed.isEmpty())
       store();
   }
-  QString markdown(const QHash<QString, Item *> &entries, const QJsonArray &index = {}) const {
+  QString markdown(const QHash<QString, Item *> &entries, const QJsonArray &index = {},
+                   QHash<QString, QString> *locations = nullptr) const {
+    if (locations)
+      locations->clear();
     // A standalone Markdown window can resolve links from the public index
     // without acquiring the dictionary lock or opening any entry bodies.
     QHash<QString, QJsonObject> byId;
@@ -156,7 +159,7 @@ public:
         }
         if (!id.isEmpty() || parts.isEmpty())
           continue;
-        path = parts.join(" / ");
+        path = parts.join('/');
       } else {
         const auto *item = entries.value(row.key);
         if (!allowed(item))
@@ -166,9 +169,11 @@ public:
           parts.prepend(p->text(0));
         for (auto *p = itemOwner(item); p; p = p->parent())
           parts.prepend(p->text(0));
-        path = parts.join(" / ");
+        path = parts.join('/');
       }
       const auto id = hash(row.key);
+      if (locations)
+        locations->insert("guidance:open/" + id, path);
       const bool first = result.isEmpty();
       result += "| [" + label(path) + "](guidance:open/" + id +
                 ") | [[删除]](guidance:delete/" + id + ") | [[" +

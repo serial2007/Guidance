@@ -34,6 +34,8 @@ int main(int argc,char**argv){
  req(alpha&&beta,"top items");
  req(alpha->text(0)=="Alpha"&&beta->text(0)=="Beta","order");
  req(alpha->data(0,Private).toBool(),"private flag loaded");
+ req(!tree->currentItem() && d.windowTitle().contains("最近的文件"),
+     "do not fall back to the first private entry");
  req(!alpha->isExpanded(),"private collapsed on startup");
  req(beta->isExpanded(),"normal expanded on startup");
  int optCount=0;
@@ -66,7 +68,9 @@ int main(int argc,char**argv){
    for(auto*a:menu->actions())if(a->text()=="全部折叠"){a->trigger();app.processEvents();}
  }
  req(!beta->isExpanded()&&!alpha->isExpanded(),"options collapse");
- d.close();app.processEvents();
+ tree->setCurrentItem(alpha->child(0));
+ req(d.close() && preferences().value("lastEntryFile")==":recent","private first-level descendant");
+ app.processEvents();
  }
  {Diary d2(dir);req(d2.start(),"restart");Tree *t2=nullptr;for(auto*w:d2.findChildren<QTreeWidget*>())if((t2=dynamic_cast<Tree*>(w)))break;req(t2,"t2");
   auto*a2=t2->topLevelItem(0);req(a2&&a2->text(0)=="Alpha"&&!a2->isExpanded()&&a2->data(0,Private).toBool(),"private persisted/collapsed after restart");d2.close();}

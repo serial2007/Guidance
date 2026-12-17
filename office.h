@@ -124,6 +124,7 @@ class Office : public QWidget {
   QComboBox *family = new QComboBox, *size = new QComboBox,
             *styles = new QComboBox;
   QLabel *status = new QLabel;
+  QString linkLocation;
   QToolButton *grammarStatus = new QToolButton;
   QLineEdit *findText = new QLineEdit, *replacement = new QLineEdit;
   QCheckBox *matchCase = new QCheckBox("区分大小写");
@@ -1265,17 +1266,32 @@ public:
     for (auto *a : alignments->actions())
       a->setChecked(
           currentAlignment.testFlag(Qt::AlignmentFlag(a->data().toInt())));
-    status->setText(QString("  第 %1 段    第 %2 列    %3 字符%4")
+    syncStatus();
+  }
+  void syncStatus() {
+    const auto c = activeCursor ? activeCursor() : page->textCursor();
+    if (c.isNull())
+      return;
+    auto text = QString("  第 %1 段    第 %2 列    %3 字符%4")
                         .arg(c.blockNumber() + 1)
                         .arg(c.positionInBlock() + 1)
-                        .arg(page->document()->characterCount() - 1)
+                        .arg(c.document()->characterCount() - 1)
                         .arg(c.hasSelection() ? QString("    已选 %1 字符")
                                                     .arg(c.selectionEnd() -
                                                          c.selectionStart())
-                                              : ""));
+                                              : "");
+    if (!linkLocation.isEmpty())
+      text += "    " + linkLocation;
+    status->setText(text);
   }
 
 public:
+  void showLinkLocation(const QString &location) {
+    if (linkLocation == location)
+      return;
+    linkLocation = location;
+    syncStatus();
+  }
   std::function<void()> save, newEntry, openMarkdownFile, newMarkdownFile,
       resetLayout, reflowPage;
   std::function<void(int)> setMarginPreset;
@@ -1302,6 +1318,7 @@ public:
   std::function<bool(const QString &)> chooseDataLocation;
   std::function<void(bool)> navigation, cursorBlink, blockCursor;
   QAction *navAction = nullptr;
+  QAction *overwriteAction = nullptr;
   QMenuBar *menuWidget() const { return menus; }
   void matchMenuBarStyle() { matchMenuBarToToolbar(); }
   void setPureMarkdownMode(bool on) {
@@ -2135,6 +2152,8 @@ public:
     auto *codeMenu = tools->addMenu("代码块");
     codeMenu->addAction(commands["代码块"]);
     codeMenu->addActions(code->actions());
+    status->setObjectName("editorStatus");
+    status->setTextFormat(Qt::PlainText);
     status->setFrameStyle(QFrame::Panel | QFrame::Sunken);
     auto *statusRow = new QHBoxLayout;
     statusRow->setSpacing(3);
@@ -2307,6 +2326,11 @@ public:
       if (blockCursor)
         blockCursor(on);
     });
+    overwriteAction = view->addAction("改写模式");
+    overwriteAction->setCheckable(true);
+    overwriteAction->setShortcut(Qt::Key_Insert);
+    overwriteAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    overwriteAction->setAutoRepeat(false);
     auto *bars = view->addMenu("工具栏");
     for (auto *bar : {standard, format, extra, zoom}) {
       auto *a = bars->addAction(bar->windowTitle());
@@ -2357,7 +2381,7 @@ public:
           "Ctrl+Shift+M\n字体：Ctrl+D\n复制/粘贴格式：Ctrl+Shift+C / "
           "Ctrl+Shift+V\n标题 1-3：Ctrl+Alt+1/2/3\n正文：Ctrl+Shift+N\n"
           "代码块：Ctrl+Alt+C\n退出代码块：Ctrl+Enter\n编辑图片：双击图片\n"
-          "缩放：Ctrl+滚轮\n恢复缩放：Ctrl+0\n切换源码：Ctrl+Alt+M");
+          "缩放：Ctrl+滚轮\n恢复缩放：Ctrl+0\n切换源码：Ctrl+Alt+M\n改写模式：Insert");
     });
     connect(page, &QTextEdit::cursorPositionChanged, this, &Office::sync);
     connect(page, &QTextEdit::selectionChanged, this, &Office::sync);

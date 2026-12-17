@@ -78,7 +78,8 @@ constexpr int BodyLeading = QTextFormat::UserProperty + 114;
 inline QTextBlockFormat logicalSpacing(QTextBlockFormat f) {
   if (f.boolProperty(BodyLeading)) {
     f.clearProperty(BodyLeading);
-    if (f.lineHeightType() == QTextBlockFormat::LineDistanceHeight)
+    if (f.lineHeightType() == QTextBlockFormat::LineDistanceHeight ||
+        f.lineHeightType() == QTextBlockFormat::FixedHeight)
       f.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
   }
   // SingleHeight without a value is Qt's implicit default. Explicit zero
@@ -262,13 +263,15 @@ inline double effectiveFontSize(const QTextCharFormat &f, double zoomFactor,
 }
 
 namespace Markdown {
+inline int paragraphGap(const QTextDocument *doc) {
+  const double height = doc ? QFontMetricsF(doc->defaultFont()).height() : 15.0;
+  return qMax(3, qRound(height * 0.55));
+}
 inline QTextBlockFormat standardParagraphFormat(const QTextDocument *doc) {
   QTextBlockFormat format;
   format.setTopMargin(0);
   format.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
-  const double height =
-      doc ? QFontMetricsF(doc->defaultFont()).height() : 15.0;
-  format.setBottomMargin(qMax(3, qRound(height * 0.45)));
+  format.setBottomMargin(paragraphGap(doc));
   return format;
 }
 inline bool code(const QTextBlock &b) {

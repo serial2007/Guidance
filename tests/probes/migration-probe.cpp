@@ -64,6 +64,22 @@ int main(int argc, char **argv) {
           .toJson();
   write("entries/b.json", legacy);
   preferences().setValue("lastEntryFile", "entries/b.json");
+  auto openPrivateChild = [](Diary &d) {
+    Tree *tree = nullptr;
+    Branch *branch = nullptr;
+    for (auto *view : d.findChildren<QTreeWidget *>()) {
+      if (auto *t = dynamic_cast<Tree *>(view))
+        tree = t;
+      if (auto *b = dynamic_cast<Branch *>(view))
+        branch = b;
+    }
+    check(tree && branch && !tree->currentItem() && !branch->current() &&
+              d.windowTitle().contains("最近的文件") &&
+              preferences().value("lastEntryFile") == ":recent",
+          "private migration target is not restored");
+    tree->setCurrentItem(tree->topLevelItem(0));
+    branch->selectItem(branch->topLevelItem(0));
+  };
   QString b;
   {
     Diary d(temp.path());
@@ -88,13 +104,15 @@ int main(int argc, char **argv) {
               read(".legacy-json/entries/b.json") == legacy &&
               !dir.exists("entries/b.json"),
           "old bytes retained");
+    openPrivateChild(d);
     check(d.findChild<QTextEdit *>()->toPlainText() == "原始",
-          "restored selection");
+          "manual selection after migration");
     d.close();
   }
   {
     Diary d(temp.path());
     check(d.start(), "reopen migration");
+    openPrivateChild(d);
     auto *page = d.findChild<QTextEdit *>();
     check(page->document()->find("原始").charFormat().fontWeight() >=
               QFont::Bold,
@@ -107,6 +125,7 @@ int main(int argc, char **argv) {
   {
     Diary d(temp.path());
     check(d.start(), "reopen external edits");
+    openPrivateChild(d);
     auto *page = d.findChild<QTextEdit *>();
     check(page->toPlainText().contains("外部编辑") &&
               !page->toPlainText().contains("原始"),
@@ -150,6 +169,7 @@ int main(int argc, char **argv) {
   {
     Diary d(temp.path());
     check(d.start(), "open for conflict");
+    openPrivateChild(d);
     auto *page = d.findChild<QTextEdit *>();
     auto *tree =
         d.findChild<QSplitter *>()->widget(0)->findChild<QTreeWidget *>();
@@ -183,6 +203,7 @@ int main(int argc, char **argv) {
   {
     Diary d(temp.path());
     check(d.start(), "reopen after rename");
+    openPrivateChild(d);
     auto *tree =
         d.findChild<QSplitter *>()->widget(0)->findChild<QTreeWidget *>();
     auto *root = tree->topLevelItem(0);

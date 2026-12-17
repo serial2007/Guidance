@@ -1128,15 +1128,8 @@ protected:
       if (!families.isEmpty() && !families.first().isEmpty())
         family = families.first();
       const MonoMetrics::Metrics metrics = MonoMetrics::get(family, size);
-      if (metrics.valid) {
-        for (const auto &run : MonoMetrics::runs(text)) {
-          if (!run.wide)
-            continue;
-          QTextCharFormat fmt = format(run.start);
-          MonoMetrics::applyCjkFormat(fmt, metrics);
-          setFormat(run.start, run.length, fmt);
-        }
-      }
+      MonoMetrics::formatWideRuns(text, metrics, [this](int i) { return format(i); },
+          [this](int i, int n, const QTextCharFormat &f) { setFormat(i, n, f); });
     }
   }
 };

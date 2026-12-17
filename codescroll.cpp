@@ -168,11 +168,16 @@ void CodeScroll::followCursor() {
         pendingFollow = true;
         return;
       }
-      const int x = qRound(full.cursorToX(c.positionInBlock()));
-      if (x < run.bar->value())
-        run.bar->setValue(x);
-      else if (x >= run.bar->value() + run.width)
-        run.bar->setValue(x - run.width + 1);
+      // clipLine hides partial clusters. Keep the whole character at the
+      // insertion point visible, even when the caret was previously narrow.
+      const int pos = c.positionInBlock();
+      const int left = qFloor(full.cursorToX(pos));
+      const int right = c.atBlockEnd() ? left + 1
+          : qCeil(full.cursorToX(line.full->nextCursorPosition(pos)));
+      if (left < run.bar->value())
+        run.bar->setValue(left);
+      else if (right > run.bar->value() + run.width)
+        run.bar->setValue(qMin(left, right - run.width));
       return;
     }
 }
