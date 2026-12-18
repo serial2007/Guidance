@@ -7355,6 +7355,52 @@ private:
       }
     }
   }
+  bool importBody(QTextDocument *fresh, const QString &markdown, const QString &html, bool preview = false) {
+    const auto inheritedFont = page->document()->defaultFont();
+    fresh->setUndoRedoEnabled(false);
+    fresh->setBaseUrl(page->document()->baseUrl());
+    fresh->setDocumentMargin(0);
+    fresh->setDefaultFont(inheritedFont);
+    fresh->setDefaultTextOption(page->document()->defaultTextOption());
+    const bool rich = RichDocument::read(fresh, html);
+    const bool hasFormulas = !rich && Formula::containsFormula(markdown);
+    if (!rich && (html.isEmpty() || hasFormulas || markdown.contains("```") ||
+        markdown.contains('`') ||
+        markdown.contains("<!--guidance-tables:") ||
+        markdown.contains("<span ") || markdown.contains("![") ||
+        markdown.contains("- [") || markdown.contains("> "))) {
+      // Qt's Markdown importer copies the document size into inline and
+      // fenced code. Import at logical size; applyDocumentZoom scales it once.
+      QFont importFont = inheritedFont;
+      importFont.setPointSizeF(headingSize(0));
+      fresh->setDefaultFont(importFont);
+      if (hasFormulas && preview) {
+        Formula::readMarkdown(fresh, markdown, {});
+      } else if (hasFormulas) {
+        const double zoom = currentZoomFactor();
+        const double baseFont = baseSize > 0.1 ? baseSize : 11.0;
+        Formula::readMarkdown(
+            fresh, markdown,
+            [baseFont, zoom, base = fresh->baseUrl()](const QString &source, bool display,
+                                                       double storedFont) {
+              const double font =
+                  storedFont > 0.1 ? storedFont : baseFont;
+              return Formula::makeFormat(source, display, font, zoom, base);
+            });
+      } else {
+        Markdown::read(fresh, markdown);
+      }
+      fresh->setDefaultFont(inheritedFont);
+    } else if (!rich) {
+      static const QRegularExpression bodySize("<body\\b[^>]*>");
+      QString content = html;
+      fresh->setHtml(content.replace(bodySize, "<body>"));
+      for (auto *table : Markdown::tables(fresh))
+        Markdown::normalizeTable(table);
+    }
+    splitHeadingImages(fresh);
+    return rich;
+  }
   void render() {
     // QTextEdit keeps extra selections across setDocument(). Release their
     // cursors while the old document is still alive, before deleteLater().
@@ -7367,49 +7413,8 @@ private:
     bodyLoaded = true;
     page->noteDocumentReloaded();
     page->clearImageSelection();
-    const QFont inheritedFont = page->document()->defaultFont();
-    const QTextOption inheritedOption = page->document()->defaultTextOption();
-    std::unique_ptr<QTextDocument> fresh(new QTextDocument);
-    fresh->setUndoRedoEnabled(false);
-    fresh->setBaseUrl(page->document()->baseUrl());
-    fresh->setDocumentMargin(0);
-    fresh->setDefaultFont(inheritedFont);
-    fresh->setDefaultTextOption(inheritedOption);
-    const bool rich = RichDocument::read(fresh.get(), html);
-    const bool hasFormulas = !rich && Formula::containsFormula(markdown);
-    if (!rich && (html.isEmpty() || hasFormulas || markdown.contains("```") ||
-        markdown.contains('`') ||
-        markdown.contains("<!--guidance-tables:") ||
-        markdown.contains("<span ") || markdown.contains("![") ||
-        markdown.contains("- [") || markdown.contains("> "))) {
-      // Qt's Markdown importer copies the document size into inline and
-      // fenced code. Import at logical size; applyDocumentZoom scales it once.
-      QFont importFont = inheritedFont;
-      importFont.setPointSizeF(headingSize(0));
-      fresh->setDefaultFont(importFont);
-      if (hasFormulas) {
-        const double zoom = currentZoomFactor();
-        const double baseFont = baseSize > 0.1 ? baseSize : 11.0;
-        Formula::readMarkdown(
-            fresh.get(), markdown,
-            [baseFont, zoom, base = fresh->baseUrl()](const QString &source, bool display,
-                                                       double storedFont) {
-              const double font =
-                  storedFont > 0.1 ? storedFont : baseFont;
-              return Formula::makeFormat(source, display, font, zoom, base);
-            });
-      } else {
-        Markdown::read(fresh.get(), markdown);
-      }
-      fresh->setDefaultFont(inheritedFont);
-    } else if (!rich) {
-      static const QRegularExpression bodySize("<body\\b[^>]*>");
-      QString content = html;
-      fresh->setHtml(content.replace(bodySize, "<body>"));
-      for (auto *table : Markdown::tables(fresh.get()))
-        Markdown::normalizeTable(table);
-    }
-    splitHeadingImages(fresh.get());
+    auto fresh = std::make_unique<QTextDocument>();
+    const bool rich = importBody(fresh.get(), markdown, html);
     installFormulaPlaceholders(fresh.get());
     {
       // setDocument may synchronously resize the viewport (scrollbars).
@@ -9404,6 +9409,25 @@ public:
   std::function<void(QComboBox &)> notebookPages;
   std::function<QString(const QString &)> linkLocation;
   const Office::FileActions &fileActions() const { return office->files; }
+  void setupFileSearch(std::function<QString()> entryId,
+                       std::function<Office::FileResult(const Office::FileSearch &)> scan) {
+    office->currentEntryId = [this, entryId] { return editingFormula() ? QString() : entryId(); };
+    office->searchFiles = std::move(scan);
+  }
+  bool containsMatch(const QString &body, const QString &rich, const Office::FileSearch &query) {
+    auto normalized = RawCode::normalized(body);
+    QTextDocument preview;
+    preview.setLayoutEnabled(false);
+    if (inSource()) {
+      if (!rich.isEmpty() && (page->pureMarkdown || normalized.isEmpty()) &&
+          importBody(&preview, normalized, rich, true))
+        normalized = Markdown::write(&preview, page->pureMarkdown);
+      preview.setPlainText(longText(normalized) ? normalized : SourceFormat::format(normalized));
+    } else {
+      importBody(&preview, normalized, rich, true);
+    }
+    return !preview.find(query.needle, 0, query.flags & ~QTextDocument::FindBackward).isNull();
+  }
   void setupOpenMarkdown(std::function<void()> open) {
     openMarkdown = std::move(open);
   }
@@ -10003,6 +10027,7 @@ public:
         page->ensureCursorVisible();
       }
       pages->setCurrentWidget(raw ? static_cast<QWidget *>(source) : page);
+      office->resetSearchTarget(false);
       applyCursorOptions();
       if (!replacing)
         updateOutline();
@@ -10105,6 +10130,9 @@ public:
       if (auto *edit = plainEditor())
         return edit->document();
       return page->document();
+    };
+    office->sourceOrigins = [this] {
+      return plainEditor() == source ? &sourceHistory.origins : nullptr;
     };
     office->exportText = [this](bool md) {
       if (pages->currentWidget() == source)
@@ -10554,6 +10582,7 @@ public:
     }
     applyCursorOptions();
     syncTools();
+    office->resetSearchTarget();
     loading = false;
     if (grammarCheck && pages->currentWidget() == page)
       grammarTimer.start();

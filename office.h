@@ -123,6 +123,23 @@ inline QString formatFontSizeValue(double value) {
 }
 
 class Office : public QWidget {
+public:
+  struct FileSearch {
+    QString needle, rootId;
+    QTextDocument::FindFlags flags;
+    // Called only after opening a matching file with a write lock.
+    std::function<int()> replaceAll;
+  };
+  struct FileResult {
+    QString title;
+    bool wrapped = false;
+    int replacements = 0, files = 0, skipped = 0;
+  };
+  std::function<QString()> currentEntryId;
+  std::function<FileResult(const FileSearch &)> searchFiles;
+  std::function<SourceFormat::Origins *()> sourceOrigins;
+
+private:
   QTextEdit *page;
   Formatting *formatting;
   QMenuBar *menus = new QMenuBar;
@@ -138,6 +155,12 @@ class Office : public QWidget {
   QToolButton *grammarStatus = new QToolButton;
   QLineEdit *findText = new QLineEdit, *replacement = new QLineEdit;
   QCheckBox *matchCase = new QCheckBox("区分大小写");
+  QCheckBox *crossFiles = new QCheckBox("跨文件");
+  QComboBox *searchScope = new QComboBox;
+  QLabel *searchNotice = new QLabel;
+  QTextCursor rangeStart, rangeEnd;
+  QString scopeRoot;
+  bool searchingFiles = false;
   QWidget *search = new QWidget;
   QTextCharFormat brush;
   double brushPoints = 0;
@@ -924,41 +947,195 @@ public:
     if (!ok || !file.commit())
       QMessageBox::warning(this, "导出失败", file.errorString());
   }
-  void find(bool backwards = false) {
-    if (findText->text().isEmpty())
+  bool selectionOnly() const { return !crossFiles->isChecked() && searchScope->currentIndex() == 1; }
+  void captureScope() {
+    searchNotice->clear();
+    rangeStart = rangeEnd = {};
+    scopeRoot.clear();
+    if (searchScope->currentIndex() != 1)
       return;
-    QTextDocument::FindFlags flags;
-    if (matchCase->isChecked())
-      flags |= QTextDocument::FindCaseSensitively;
+    if (crossFiles->isChecked()) {
+      scopeRoot = currentEntryId();
+      return;
+    }
+    const auto c = activeCursor();
+    if (!c.hasSelection() || c.hasComplexSelection()) {
+      searchNotice->setText("请先选中一段连续文本");
+      return;
+    }
+    // Keep independent live boundaries when the editor selects a hit or
+    // replaces either end of the range with a longer or shorter string.
+    rangeStart = rangeEnd = c;
+    rangeStart.setPosition(c.selectionStart());
+    rangeStart.setKeepPositionOnInsert(true);
+    rangeEnd.setPosition(c.selectionEnd());
+  }
+  bool readyToSearch() {
+    if (findText->text().isEmpty())
+      return false;
+    if (selectionOnly() && (rangeStart.isNull() || rangeStart.document() != activeDocument() ||
+                            rangeStart.position() >= rangeEnd.position())) {
+      captureScope();
+      if (rangeStart.isNull())
+        return false;
+    }
+    if (crossFiles->isChecked() && (!currentEntryId || currentEntryId().isEmpty() ||
+                                    (searchScope->currentIndex() == 1 && scopeRoot.isEmpty()))) {
+      searchNotice->setText("请先选择日记本词条");
+      return false;
+    }
+    return true;
+  }
+  int firstPosition() const { return selectionOnly() ? rangeStart.position() : 0; }
+  int lastPosition() const {
+    return selectionOnly() ? rangeEnd.position() : activeDocument()->characterCount() - 1;
+  }
+  QTextDocument::FindFlags searchFlags() const {
+    return matchCase->isChecked() ? QTextDocument::FindCaseSensitively : QTextDocument::FindFlags{};
+  }
+  int replaceMatches(QTextCursor &c, int end, bool all) {
+    // Qt reports a grouped edit as one contiguous change. Track the
+    // individual replacements so untouched source keeps its cached CSS.
+    auto *origins = sourceOrigins();
+    auto mapped = origins ? *origins : SourceFormat::Origins{};
+    auto edit = c;
+    edit.beginEditBlock();
+    const auto needle = findText->text(), value = replacement->text();
+    const auto flags = searchFlags();
+    int count = 0;
+    do {
+      const int start = c.selectionStart(), length = c.selectionEnd() - start;
+      c.insertText(value);
+      const int added = c.position() - start;
+      if (origins)
+        mapped.replace(start, length, added);
+      end += added - length;
+      ++count;
+      if (!all || c.position() >= end)
+        break;
+      c = edit.document()->find(needle, c, flags);
+    } while (!c.isNull() && c.selectionEnd() <= end);
+    edit.endEditBlock();
+    if (origins)
+      *origins = std::move(mapped);
+    return count;
+  }
+  void find(bool backwards = false, bool replace = false) {
+    if (!readyToSearch() || (replace && page->isReadOnly()))
+      return;
+    auto flags = searchFlags();
     if (backwards)
       flags |= QTextDocument::FindBackward;
-    QTextDocument *doc =
-        activeDocument ? activeDocument() : page->document();
-    QTextCursor cursor =
-        activeCursor ? activeCursor() : page->textCursor();
-    QTextCursor found = doc->find(findText->text(), cursor, flags);
-    if (found.isNull()) {
-      QTextCursor wrap(doc);
-      wrap.movePosition(backwards ? QTextCursor::End : QTextCursor::Start);
-      found = doc->find(findText->text(), wrap, flags);
+    const QString needle = findText->text();
+    auto c = activeCursor();
+    const bool inside = c.selectionStart() >= firstPosition() && c.selectionEnd() <= lastPosition();
+    bool replaced = false;
+    if (replace && inside && c.hasSelection() && !c.hasComplexSelection() &&
+        !c.selectedText().compare(needle, matchCase->isChecked() ? Qt::CaseSensitive : Qt::CaseInsensitive)) {
+      replaceMatches(c, lastPosition(), false);
+      setActiveCursor(c);
+      replaced = true;
     }
-    if (found.isNull()) {
-      status->setText("找不到：" + findText->text());
+    const auto boundary = [&] { return backwards ? lastPosition() : firstPosition(); };
+    int start = backwards ? c.selectionStart() : c.selectionEnd();
+    if (!inside || (selectionOnly() && c.selectionStart() == firstPosition() &&
+                    c.selectionEnd() == lastPosition() && lastPosition() - firstPosition() > needle.size()))
+      start = boundary();
+    auto locate = [&](int pos) {
+      const auto hit = activeDocument()->find(needle, pos, flags);
+      return !hit.isNull() && hit.selectionStart() >= firstPosition() && hit.selectionEnd() <= lastPosition()
+                 ? hit : QTextCursor{};
+    };
+    auto hit = locate(start);
+    QStringList notice;
+    if (replaced)
+      notice << "已替换 1 处";
+    if (hit.isNull()) {
+      FileResult result;
+      if (crossFiles->isChecked()) {
+        QScopedValueRollback<bool> guard(searchingFiles, true);
+        result = searchFiles({needle, scopeRoot, flags, {}});
+      }
+      if (result.wrapped || result.title.isEmpty())
+        notice << (backwards ? "已回绕到末尾" : "已回绕到开头");
+      if (!result.title.isEmpty())
+        notice << "已切换到：" + result.title;
+      if (result.skipped)
+        notice << QString("跳过 %1 个无法读取的文件").arg(result.skipped);
+      hit = locate(boundary());
+      if (hit.isNull())
+        notice << "找不到：" + needle;
+    }
+    if (!hit.isNull())
+      setActiveCursor(hit);
+    searchNotice->setText(notice.join(" · "));
+  }
+  void replaceAll() {
+    if (!readyToSearch() || page->isReadOnly())
       return;
+    const auto replaceHere = [this] {
+      auto c = activeDocument()->find(findText->text(), firstPosition(), searchFlags());
+      if (c.isNull() || c.selectionEnd() > lastPosition())
+        return 0;
+      return replaceMatches(c, lastPosition(), true);
+    };
+    const int local = replaceHere();
+    FileResult result;
+    if (crossFiles->isChecked()) {
+      QScopedValueRollback<bool> guard(searchingFiles, true);
+      const auto old = activeCursor();
+      const int position = old.position(), anchor = old.anchor();
+      result = searchFiles({findText->text(), scopeRoot, searchFlags(), replaceHere});
+      const int limit = lastPosition();
+      QTextCursor restored(activeDocument());
+      restored.setPosition(qMin(anchor, limit));
+      restored.setPosition(qMin(position, limit), QTextCursor::KeepAnchor);
+      setActiveCursor(restored);
     }
-    if (setActiveCursor)
-      setActiveCursor(found);
-    else
-      page->setTextCursor(found);
+    auto message = QString("已替换 %1 处").arg(local + result.replacements);
+    if (crossFiles->isChecked())
+      message += QString("，涉及 %1 个文件").arg(result.files + (local > 0));
+    if (result.skipped)
+      message += QString("，跳过 %1 个只读或无法读取的文件").arg(result.skipped);
+    if (result.wrapped)
+      message += "（已回绕到开头）";
+    searchNotice->setText(message);
   }
   void buildSearch() {
-    auto *row = new QHBoxLayout(search);
-    row->setContentsMargins(3, 2, 3, 2);
+    auto *layout = new QVBoxLayout(search);
+    layout->setContentsMargins(3, 2, 3, 2);
+    layout->setSpacing(2);
+    auto *row = new QHBoxLayout;
+    auto *options = new QHBoxLayout;
+    layout->addLayout(row);
+    layout->addLayout(options);
     findText->setPlaceholderText("查找");
     replacement->setPlaceholderText("替换为");
     row->addWidget(findText);
     row->addWidget(replacement);
-    row->addWidget(matchCase);
+    options->addWidget(matchCase);
+    crossFiles->setToolTip("按词条树中序查找。跳过其他私密分支，全部替换会跳过只读文件。");
+    options->addWidget(crossFiles);
+    options->addWidget(new QLabel("范围："));
+    options->addWidget(searchScope);
+    searchScope->setObjectName("searchScope");
+    searchScope->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    searchScope->addItems({"当前文件", "选区"});
+    searchNotice->setObjectName("searchNotice");
+    searchNotice->setTextFormat(Qt::PlainText);
+    searchNotice->setWordWrap(true);
+    searchNotice->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    options->addWidget(searchNotice, 1);
+    connect(crossFiles, &QCheckBox::toggled, this, [this](bool on) {
+      QSignalBlocker block(searchScope);
+      searchScope->clear();
+      searchScope->addItems(on ? QStringList{"整个日记本", "当前词条及子词条"}
+                               : QStringList{"当前文件", "选区"});
+      captureScope();
+    });
+    connect(searchScope, &QComboBox::currentIndexChanged, this, [this] { captureScope(); });
+    connect(findText, &QLineEdit::textChanged, searchNotice, &QLabel::clear);
+    connect(matchCase, &QCheckBox::toggled, searchNotice, &QLabel::clear);
     auto button = [&](QString name, auto fn) {
       auto *b = new QPushButton(name);
       row->addWidget(b);
@@ -968,39 +1145,12 @@ public:
     connect(findText, &QLineEdit::returnPressed, this, [this] { find(); });
     button("上一个", [this] { find(true); });
     button("下一个", [this] { find(); });
-    replaceControls << replacement << button("替换", [this] {
-      QTextCursor c = activeCursor ? activeCursor() : page->textCursor();
-      if (c.hasSelection() &&
-          !c.selectedText().compare(
-              findText->text(),
-              matchCase->isChecked() ? Qt::CaseSensitive : Qt::CaseInsensitive)) {
-        c.insertText(replacement->text());
-        if (setActiveCursor)
-          setActiveCursor(c);
-        else
-          page->setTextCursor(c);
-      }
-      find();
-    });
-    replaceControls << button("全部替换", [this] {
-      if (findText->text().isEmpty())
-        return;
-      QTextDocument *doc =
-          activeDocument ? activeDocument() : page->document();
-      QTextCursor edit(doc), c = edit;
-      edit.beginEditBlock();
-      int count = 0;
-      auto flags = matchCase->isChecked() ? QTextDocument::FindCaseSensitively
-                                          : QTextDocument::FindFlags();
-      while (!(c = doc->find(findText->text(), c, flags)).isNull()) {
-        c.insertText(replacement->text());
-        ++count;
-      }
-      edit.endEditBlock();
-      status->setText(QString("已替换 %1 处").arg(count));
-    });
+    replaceControls << replacement << button("替换", [this] { find(false, true); })
+                    << button("全部替换", [this] { replaceAll(); });
     button("关闭", [this] {
       search->hide();
+      crossFiles->setChecked(false);
+      searchScope->setCurrentIndex(0);
       if (focusActive)
         focusActive();
       else
@@ -1009,10 +1159,22 @@ public:
     search->hide();
   }
   void showFindReplace() { showSearch(); }
+  void resetSearchTarget(bool newFile = true) {
+    if (searchingFiles)
+      return;
+    crossFiles->setEnabled(currentEntryId && !currentEntryId().isEmpty());
+    if (!crossFiles->isEnabled())
+      crossFiles->setChecked(false);
+    if (!search->isHidden() && (newFile || !crossFiles->isChecked()))
+      captureScope();
+  }
   void showSearch() {
+    const bool opening = search->isHidden();
     search->show();
+    if (opening)
+      resetSearchTarget();
     QTextCursor c = activeCursor ? activeCursor() : page->textCursor();
-    if (c.hasSelection())
+    if (c.hasSelection() && !selectionOnly())
       findText->setText(c.selectedText());
     findText->setFocus();
     findText->selectAll();

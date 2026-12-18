@@ -1614,7 +1614,7 @@ class Diary : public QMainWindow {
     if ((styleStamp.update(style) || bodyChanged) && !refreshReadOnly())
       bodyStamp = {};
   }
-  void select(Item *item) {
+  void select(Item *item, Item *batchOrigin = nullptr) {
     const bool changedItem = active != item;
     if (changedItem) {
       if (!text->flushContent()) {
@@ -1631,7 +1631,7 @@ class Diary : public QMainWindow {
       }
       if (auto *entry = dynamic_cast<Entry *>(active)) {
         entry->history = text->takeHistory();
-        if (!entry->bodyDirty && entry->text(0) == entry->data(0, EntryTitle).toString())
+        if (active != batchOrigin && !entry->bodyDirty && entry->text(0) == entry->data(0, EntryTitle).toString())
           entryLocks.remove(activeFile());
       }
       if (active == recentPage) {
@@ -1650,7 +1650,7 @@ class Diary : public QMainWindow {
           entryLocks.insert(file, handle);
       }
       updateAccess();
-      if (!temporary && RecentFiles::allowed(item))
+      if (!batchOrigin && !temporary && RecentFiles::allowed(item))
         recent.visit(RecentFiles::entryKey(item, true));
       text->setLinkPage(temporary);
       text->setEnabled(item != nullptr);
@@ -1660,7 +1660,104 @@ class Diary : public QMainWindow {
                  item ? item->data(0, LineEnding).toString() : QString(),
                  entry ? std::move(entry->history) : nullptr);
     }
-    updatePrivateFolders();
+    if (!batchOrigin)
+      updatePrivateFolders();
+  }
+  QList<Item *> searchOrder(const QString &rootId) const {
+    QList<Item *> order;
+    // The second column is a detached forest, appended after the owner's
+    // first-column children. Inorder visits the first child before its parent.
+    auto walk = [&](auto &&self, Item *node) -> void {
+      bool visited = false;
+      auto child = [&](Item *next) {
+        if (Tree::isPrivate(next))
+          return;
+        self(self, next);
+        if (!visited) {
+          order.append(node);
+          visited = true;
+        }
+      };
+      for (int i = 0; i < node->childCount(); ++i)
+        child(node->child(i));
+      for (auto *next : branch->entries(node))
+        child(next);
+      if (!visited)
+        order.append(node);
+    };
+    // A subtree stays anchored at the original entry as matches change.
+    // A private branch can only be searched from inside it.
+    for (auto *p = active; p; p = p->parent() ? p->parent() : itemOwner(p)) {
+      if (Tree::isPrivate(p) || static_cast<Entry *>(p)->id == rootId) {
+        walk(walk, p);
+        return order;
+      }
+    }
+    if (rootId.isEmpty())
+      for (int i = 0; i < tree->entryCount(); ++i)
+        if (!Tree::isPrivate(tree->entryAt(i)))
+          walk(walk, tree->entryAt(i));
+    return order;
+  }
+  Office::FileResult searchFiles(const Office::FileSearch &query) {
+    Office::FileResult result;
+    if (markdownFileMode || !active || active == recentPage || text->editingFormula())
+      return result;
+    QScopedValueRollback<bool> guard(busy, true);
+    const auto order = searchOrder(query.rootId);
+    auto *origin = active;
+    int index = order.indexOf(origin);
+    if (index < 0)
+      return result;
+    const bool backwards = query.flags.testFlag(QTextDocument::FindBackward);
+    for (int step = 1; step < order.size(); ++step) {
+      index += backwards ? -1 : 1;
+      if (index < 0 || index >= order.size()) {
+        index = backwards ? order.size() - 1 : 0;
+        result.wrapped = true;
+      }
+      auto *item = order.at(index);
+      const auto file = item->data(0, EntryFile).toString();
+      if (!file.isEmpty() && !entryLocks.contains(file) && !refreshEntry(item)) {
+        ++result.skipped;
+        continue;
+      }
+      if (!text->containsMatch(item->data(0, Body).toString(), item->data(0, Rich).toString(), query))
+        continue;
+      if (query.replaceAll) {
+        // Use the normal editor, lock, history and save path. Do not select
+        // intermediate entries in the tree or add them to recent files.
+        select(item, origin);
+        if (active != item || text->isReadOnly()) {
+          ++result.skipped;
+          continue;
+        }
+        const int count = query.replaceAll();
+        result.replacements += count;
+        result.files += count > 0;
+        continue;
+      }
+      select(item);
+      if (active != item)
+        break;
+      auto *owner = isSecondLevel(item) ? itemOwner(item) : item;
+      QSignalBlocker blockTree(tree), blockBranch(branch);
+      tree->setCurrentItem(owner);
+      tree->scrollToItem(owner);
+      if (branch->owner() != owner)
+        showBranch(owner);
+      if (item != owner)
+        selectBranchEntry(owner, item);
+      else
+        branch->setCurrentItem(nullptr);
+      result.title = RecentFiles::pageTitle(item);
+      if (result.title.isEmpty())
+        result.title = "未命名";
+      return result;
+    }
+    if (active != origin)
+      select(origin, origin);
+    return result;
   }
   static int ancestorDepth(Item *item) {
     QSet<Item *> seen;
@@ -2559,6 +2656,10 @@ public:
               markDirtyItem(item);
               changed();
             });
+    text->setupFileSearch([this] {
+      return !markdownFileMode && active && active != recentPage
+                 ? static_cast<Entry *>(active)->id : QString();
+    }, [this](const Office::FileSearch &query) { return searchFiles(query); });
     text->touched = [this] {
       if (active == recentPage || text->isReadOnly())
         return;

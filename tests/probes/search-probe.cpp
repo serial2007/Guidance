@@ -1,0 +1,192 @@
+#define main appMain
+#include "main.cpp"
+#undef main
+#include <QtTest/QTest>
+
+static void check(bool ok, const char *message) {
+  if (!ok) {
+    fprintf(stderr, "FAIL %s\n", message);
+    std::exit(1);
+  }
+}
+template<class T> static T *named(QWidget &window, const QString &name) {
+  for (auto *control : window.findChildren<T *>())
+    if (control->text() == name)
+      return control;
+  qFatal("missing %s", qPrintable(name));
+}
+template<class T> static T *view(QWidget &window) {
+  for (auto *widget : window.findChildren<QWidget *>())
+    if (auto *v = dynamic_cast<T *>(widget))
+      return v;
+  qFatal("missing view");
+}
+
+int main(int argc, char **argv) {
+  QTemporaryDir data, config;
+  qputenv("XDG_CONFIG_HOME", config.path().toUtf8());
+  QApplication app(argc, argv);
+  dataDirectory() = data.path();
+  initializePreferences(preferences());
+  Diary window(data.path());
+  check(window.start(), "start");
+  window.resize(1320, 800);
+  window.show();
+  app.processEvents();
+  auto *tree = view<Tree>(window);
+  auto *branch = view<Branch>(window);
+  auto *editor = view<Editor>(window);
+  auto *page = view<WritingPage>(window);
+  auto *source = view<QMarkdownTextEdit>(window);
+  auto action = [&](const char *name) { named<QAction>(window, name)->trigger(); };
+  auto *root = tree->currentItem();
+  root->setText(0, "A");
+  auto entry = [](Item *parent, const char *name, const char *body) {
+    auto *item = new Entry(parent, name);
+    item->setData(0, Body, body);
+    return item;
+  };
+  auto *left = entry(root, "L", "left key");
+  auto *right = entry(root, "R", "nothing");
+  auto *chapter = entry(nullptr, "Chapter", "chapter **key**");
+  auto *child = entry(nullptr, "Child", "child KEY");
+  auto *last = entry(nullptr, "Last", "last key");
+  branch->appendEntry(root, chapter);
+  branch->appendEntry(root, child, chapter);
+  branch->appendEntry(root, last);
+  auto *other = entry(tree->invisibleRootItem(), "B", "other key");
+  auto *secret = entry(tree->invisibleRootItem(), "C", "private key");
+  secret->setData(0, Private, true);
+  page->insertPlainText("key a key b key c key");
+  action("保存");
+  check(!last->data(0, EntryFile).toString().isEmpty(), "saved entries");
+  page->moveCursor(QTextCursor::Start);
+  action("查找");
+  auto *scope = window.findChild<QComboBox *>("searchScope");
+  auto *notice = window.findChild<QLabel *>("searchNotice");
+  auto *cross = named<QCheckBox>(window, "跨文件");
+  auto *matchCase = named<QCheckBox>(window, "区分大小写");
+  auto *panel = scope->parentWidget();
+  const auto fields = panel->findChildren<QLineEdit *>();
+  check(fields.size() == 2 && !cross->isChecked(), "local by default");
+  auto *needle = fields.first(), *value = fields.last();
+  auto click = [&](const char *name) { named<QPushButton>(*panel, name)->click(); };
+  auto next = [&] { click("下一个"); };
+  auto prev = [&] { click("上一个"); };
+  needle->setText("key");
+  prev();
+  check(page->textCursor().selectionStart() == 18 && notice->text().contains("回绕到末尾"), "wrap back");
+  next();
+  check(page->textCursor().selectionStart() == 0 && notice->text().contains("回绕到开头"), "wrap forward");
+  next();
+  check(page->textCursor().selectionStart() == 6 && notice->text().isEmpty(), "old message cleared");
+  page->setTextCursor(page->document()->find("key b key"));
+  scope->setCurrentText("选区");
+  next();
+  check(page->textCursor().selectionStart() == 6, "start of scope");
+  prev();
+  check(page->textCursor().selectionStart() == 12 && notice->text().contains("回绕"), "selection wrap");
+  action("替换");
+  value->setText("longer");
+  click("替换");
+  check(page->textCursor().selectionStart() == 6 && notice->text().contains("回绕"), "replace and wrap");
+  click("全部替换");
+  check(page->toPlainText() == "key a longer b longer c key", "selection retained");
+  needle->setText("longer");
+  value->setText("key");
+  click("全部替换");
+  check(page->toPlainText() == "key a key b key c key" && notice->text().contains("2 处"), "live bounds");
+  cross->click();
+  check(cross->isChecked() && !matchCase->isChecked(), "cross file control");
+  needle->setText("key");
+  page->moveCursor(QTextCursor::End);
+  QTest::keyClick(needle, Qt::Key_Return);
+  check(branch->current() == child && page->textCursor().selectedText() == "KEY" &&
+        notice->text().contains("A/Chapter/Child") && !notice->text().contains("回绕"), "nested inorder");
+  next();
+  check(branch->current() == chapter && page->textCursor().selectedText() == "key", "parent after first child");
+  next();
+  check(branch->current() == last, "manual order");
+  next();
+  check(tree->currentItem() == other && !branch->current(), "next root");
+  value->setText("changed");
+  click("替换");
+  check(tree->currentItem() == left && notice->text().contains("回绕") &&
+        notice->text().contains("切换") && notice->text().contains("已替换") &&
+        other->data(0, Body).toString().contains("changed"), "single replacement and wrap past private");
+  needle->setText("changed");
+  prev();
+  check(tree->currentItem() == other && notice->text().contains("回绕到末尾"), "reverse forest wrap");
+  action("撤销");
+  check(page->toPlainText() == "other key", "unsaved single replacement can be undone after navigation");
+  needle->setText("key");
+  tree->setCurrentItem(secret);
+  page->moveCursor(QTextCursor::End);
+  next();
+  check(tree->currentItem() == secret && notice->text().contains("回绕"), "stay in private branch");
+  tree->setCurrentItem(root);
+  scope->setCurrentText("当前词条及子词条");
+  matchCase->click();
+  page->moveCursor(QTextCursor::End);
+  next();
+  check(branch->current() == chapter, "case sensitive across files");
+  next();
+  next();
+  check(tree->currentItem() == left && notice->text().contains("回绕"), "anchored subtree");
+  auto lock = MdStore::tryWriteLock(data.filePath(last->data(0, EntryFile).toString()));
+  check(bool(lock), "external lock");
+  value->setText("new");
+  click("全部替换");
+  check(tree->currentItem() == left && page->toPlainText() == "left new" &&
+        notice->text().contains("6 处") && notice->text().contains("3 个文件") &&
+        notice->text().contains("跳过 1"), "bulk result and lock");
+  action("保存");
+  check(root->data(0, Body).toString().count("new") == 4 &&
+        chapter->data(0, Body).toString().contains("new") &&
+        last->data(0, Body).toString() == "last key" && other->data(0, Body).toString() == "other key" &&
+        child->data(0, Body).toString() == "child KEY" && right->data(0, Body).toString() == "nothing",
+        "bulk respects subtree, locks and case");
+  tree->setCurrentItem(root);
+  action("撤销");
+  check(page->toPlainText().count("key") == 4, "one undo for other file");
+  lock.reset();
+  editor->showSource(true);
+  needle->setText("**new**");
+  next();
+  check(branch->current() == chapter && source->textCursor().selectedText() == "**new**", "source syntax");
+  action("只读模式");
+  needle->setText("key");
+  next();
+  check(branch->current() == last && source->isReadOnly() && !named<QPushButton>(*panel, "替换")->isEnabled(),
+        "read-only navigation");
+  needle->setText("missing");
+  next();
+  check(branch->current() == last && notice->text().contains("找不到"), "no match stays put");
+  action("只读模式");
+  cross->click();
+  QTextDocument rich;
+  Markdown::read(&rich, "key middle key");
+  QTextCharFormat color;
+  color.setForeground(Qt::red);
+  color.setProperty(WebMeta::LocalColors, true);
+  rich.find("middle").mergeCharFormat(color);
+  editor->load("key middle key", RichDocument::write(&rich));
+  needle->setText("key");
+  value->clear();
+  click("全部替换");
+  check(source->toPlainText() == " middle ", "delete all in source");
+  editor->showSource(false);
+  check(page->document()->find("middle").charFormat().foreground().color() == Qt::red,
+        "source bulk preserves unrelated CSS");
+  page->moveCursor(QTextCursor::Start);
+  scope->setCurrentText("选区");
+  needle->setText("middle");
+  click("全部替换");
+  check(page->toPlainText().contains("middle") && notice->text().contains("请先选中"), "empty scope cannot broaden");
+  const auto path = data.filePath("single.md");
+  check(MdStore::writeBytes(path, "key"), "standalone fixture");
+  Diary single(data.path(), path);
+  check(single.start(), "standalone start");
+  named<QAction>(single, "查找")->trigger();
+  check(!named<QCheckBox>(single, "跨文件")->isEnabled(), "standalone has no notebook traversal");
+}

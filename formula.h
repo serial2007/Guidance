@@ -1038,10 +1038,16 @@ inline bool readMarkdown(
     Markdown::read(doc, text);
     return false;
   }
-  prefetchMarkdownFormulas(items);
-  Markdown::read(doc, masked);
   const QRegularExpression placeholderRe(
       QRegularExpression::escape(tokenPrefix) + QStringLiteral("(\\d+)End"));
+  if (!factory) {
+    // Searching unopened entries only needs the inline object boundary.
+    // Avoid rendering formulas or writing assets during a read-only scan.
+    Markdown::read(doc, masked.replace(placeholderRe, QString(QChar::ObjectReplacementCharacter)));
+    return true;
+  }
+  prefetchMarkdownFormulas(items);
+  Markdown::read(doc, masked);
   struct Change {
     int from, to;
     QTextCharFormat format;
