@@ -120,8 +120,8 @@ def main():
     parser.add_argument("--links", action="store_true", help="检查常见本机 file:/// 行内链接")
     args = parser.parse_args()
     root = args.root
-    if (root / "diary.lock").exists():
-        print("提示：发现 diary.lock，当前只读快照可能变化。")
+    if (root / "notebook.lock").exists():
+        print("提示：发现 notebook.lock，索引可能正在更新。")
     try:
         items = index(root)
         selected = list(dict.fromkeys(args.id)) if args.id else list(items)
@@ -138,6 +138,8 @@ def main():
             body = internal_body(read(path).decode("utf-8-sig"))
             status = cache_status(path.parent / ".rich" / (path.stem + ".html"), body)
             summary = f"{uid} cache={status}"
+            if path.with_name(path.name + ".guidance.lock").exists():
+                summary += " write-lock"
             if args.links:
                 checked, missing, skipped = local_links(body)
                 summary += f" checked={checked} missing={missing} skipped={skipped}"

@@ -3906,6 +3906,17 @@ public:
     }
   }
   void keyPressEvent(QKeyEvent *event) override {
+    if (isReadOnly()) {
+      if (event->matches(QKeySequence::Copy)) {
+        if (preferences().value("copyRichByDefault", true).toBool())
+          copyRich();
+        else
+          copyPlain();
+      } else {
+        QTextEdit::keyPressEvent(event);
+      }
+      return;
+    }
     const auto lineMods = event->modifiers() & ~Qt::KeypadModifier;
     if (lineMods == Qt::NoModifier &&
         (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right) &&
@@ -4134,6 +4145,8 @@ public:
     return format.font().resolve(answer.value<QFont>());
   }
   void inputMethodEvent(QInputMethodEvent *event) override {
+    if (isReadOnly())
+      return;
     // Qt can delete the selection on the first preedit, before any commit.
     // Join first, in the same undo transaction as the native IME edit.
     auto replacement = textCursor();
@@ -4194,13 +4207,13 @@ public:
     const bool hasSelection = textCursor().hasSelection();
     auto *undoAction =
         menu.addAction("撤销", this, [this] { undoWithCursor(); });
-    undoAction->setEnabled(history.canUndo());
+    undoAction->setEnabled(!isReadOnly() && history.canUndo());
     auto *redoAction =
         menu.addAction("重做", this, [this] { redoWithCursor(); });
-    redoAction->setEnabled(history.canRedo());
+    redoAction->setEnabled(!isReadOnly() && history.canRedo());
     menu.addSeparator();
     auto *cutAction = menu.addAction("剪切", this, [this] { cut(); });
-    cutAction->setEnabled(hasSelection);
+    cutAction->setEnabled(hasSelection && !isReadOnly());
     auto *copyRichAction =
         menu.addAction("复制（保留格式）", this, [this] { copyRich(); });
     copyRichAction->setEnabled(hasSelection);
@@ -4208,9 +4221,9 @@ public:
         menu.addAction("复制为纯文本", this, [this] { copyPlain(); });
     copyPlainAction->setEnabled(hasSelection);
     menu.addSeparator();
-    menu.addAction("粘贴（保留格式）", this, [this] { pasteRich(); });
-    menu.addAction("粘贴为 Markdown", this, [this] { pasteMarkdown(); });
-    menu.addAction("粘贴为纯文本", this, [this] { pastePlain(); });
+    menu.addAction("粘贴（保留格式）", this, [this] { pasteRich(); })->setEnabled(!isReadOnly());
+    menu.addAction("粘贴为 Markdown", this, [this] { pasteMarkdown(); })->setEnabled(!isReadOnly());
+    menu.addAction("粘贴为纯文本", this, [this] { pastePlain(); })->setEnabled(!isReadOnly());
     menu.addSeparator();
     menu.addAction("格式化为 Markdown", this, [this] { formatAsMarkdown(); })
         ->setEnabled(hasSelection && !isReadOnly() && bool(formatAsMarkdown));
@@ -4518,6 +4531,10 @@ public:
     QTextEdit::mouseDoubleClickEvent(event);
   }
   void mousePressEvent(QMouseEvent *event) override {
+    if (isReadOnly()) {
+      QTextEdit::mousePressEvent(event);
+      return;
+    }
     if (event->button() == Qt::LeftButton)
       pressedTask = {};
     if (event->button() == Qt::LeftButton && event->modifiers().testFlag(Qt::ShiftModifier)) {
@@ -4780,7 +4797,7 @@ public:
     if (event->button() == Qt::LeftButton && pressedTask.isValid()) {
       const auto block = std::exchange(pressedTask, {});
       const auto pos = event->position().toPoint();
-      if (event->modifiers() == Qt::NoModifier && cursorForPosition(pos).block() == block &&
+      if (!isReadOnly() && event->modifiers() == Qt::NoModifier && cursorForPosition(pos).block() == block &&
           hitsTaskMarker(block, pos)) {
         using Mark = QTextBlockFormat::MarkerType;
         QTextBlockFormat change;
@@ -5309,6 +5326,12 @@ public:
       insertPlainText(RawCode::normalized(mime->text()));
   }
 protected:
+  bool eventFilter(QObject *object, QEvent *event) override {
+    // The Markdown widget implements its own indentation, line moves and cut.
+    if (isReadOnly() && event->type() == QEvent::KeyPress)
+      return QPlainTextEdit::eventFilter(object, event);
+    return QMarkdownTextEdit::eventFilter(object, event);
+  }
   void keyReleaseEvent(QKeyEvent *event) override {
     QMarkdownTextEdit::keyReleaseEvent(event);
     if (event->key() == Qt::Key_Control && singleClickLinks() &&
@@ -5439,6 +5462,7 @@ class Editor : public QFrame {
   bool applyingCodeHighlight = false;
   QString markdown, html;
   QComboBox *lineEndings = new QComboBox;
+  QToolButton *formatButton = new QToolButton;
   QAction *formatAll = new QAction("格式化全部", this);
   QAction *formatSelection = new QAction("格式化选中", this);
   void formatSourceAsMarkdown() {
@@ -7568,7 +7592,7 @@ private:
     bool inCode = visual && Markdown::code(c.block());
     bool inlineActive = visual && hasInlineCode();
     for (auto *a : codeTools->actions())
-      a->setEnabled(inCode);
+      a->setEnabled(inCode && (!page->isReadOnly() || a->text() == "复制代码"));
     auto *table = c.currentTable();
     for (auto *a : tableTools->actions())
       a->setEnabled(visual && table && !page->isReadOnly() &&
@@ -7584,7 +7608,7 @@ private:
       tableLayoutActions[5]->setChecked(f.alignment().testFlag(Qt::AlignRight));
     }
     for (auto *a : inlineTools->actions())
-      a->setEnabled(inlineActive);
+      a->setEnabled(inlineActive && !page->isReadOnly());
     codeTools->setVisible(inCode);
     tableTools->setVisible(visual && c.currentTable());
     inlineTools->setVisible(inlineActive);
@@ -8643,7 +8667,7 @@ private:
           !finishFormula(true, false, false))
         return true;
     }
-    if (event->type() == QEvent::InputMethod && formulaPanel &&
+    if (event->type() == QEvent::InputMethod && !page->isReadOnly() && formulaPanel &&
         (object == page || object == formulaPanel->input)) {
       auto *ime = static_cast<QInputMethodEvent *>(event);
       if (commitMarkup(object, ime)) {
@@ -8680,7 +8704,7 @@ private:
       QToolTip::hideText();
       return true;
     }
-    if (object == page->viewport() &&
+    if (object == page->viewport() && !page->isReadOnly() &&
         event->type() == QEvent::MouseButtonDblClick) {
       auto *mouse = static_cast<QMouseEvent *>(event);
       if (mouse->button() != Qt::LeftButton || mouse->modifiers() != Qt::NoModifier)
@@ -8790,16 +8814,17 @@ private:
       auto *contextEvent = static_cast<QContextMenuEvent *>(event);
       QMenu menu(this);
       menu.addAction("撤销", this, [this] { sourceHistory.step(source, false); })
-          ->setEnabled(sourceHistory.canUndo());
+          ->setEnabled(!source->isReadOnly() && sourceHistory.canUndo());
       menu.addAction("重做", this, [this] { sourceHistory.step(source, true); })
-          ->setEnabled(sourceHistory.canRedo());
+          ->setEnabled(!source->isReadOnly() && sourceHistory.canRedo());
       menu.addSeparator();
       const bool selected = source->textCursor().hasSelection();
-      menu.addAction("剪切", source, &QPlainTextEdit::cut)->setEnabled(selected);
+      menu.addAction("剪切", source, &QPlainTextEdit::cut)->setEnabled(selected && !source->isReadOnly());
       menu.addAction("复制", source, &QPlainTextEdit::copy)->setEnabled(selected);
       menu.addAction("复制为纯文本", source, [this] { source->copySelection(false); })->setEnabled(selected);
-      menu.addAction("粘贴", source, &QPlainTextEdit::paste)->setEnabled(source->canPaste());
-      menu.addAction("粘贴为纯文本", source, [this] { source->pasteSelection(false); })->setEnabled(source->canPaste());
+      const bool paste = !source->isReadOnly() && source->canPaste();
+      menu.addAction("粘贴", source, &QPlainTextEdit::paste)->setEnabled(paste);
+      menu.addAction("粘贴为纯文本", source, [this] { source->pasteSelection(false); })->setEnabled(paste);
       menu.addAction("全选", source, &QPlainTextEdit::selectAll);
       const auto image = sourceImageFile(source->imageAt(contextEvent->pos()));
       if (!image.isEmpty()) {
@@ -8819,6 +8844,8 @@ private:
       menu.exec(contextEvent->globalPos());
       return true;
     }
+    if (page->isReadOnly())
+      return false;
     if (object == source && event->type() == QEvent::KeyPress) {
       auto *key = static_cast<QKeyEvent *>(event);
       const auto mods = key->modifiers() & ~Qt::KeypadModifier;
@@ -8917,6 +8944,20 @@ private:
   }
 
 public:
+  bool isReadOnly() const { return page->isReadOnly(); }
+  void setReadOnly(bool on) {
+    if (isReadOnly() == on)
+      return;
+    page->setReadOnly(on);
+    source->setReadOnly(on);
+    lineEndings->setEnabled(!on);
+    formatButton->setEnabled(!on);
+    formatAll->setEnabled(!on);
+    formatSelection->setEnabled(!on && source->textCursor().hasSelection());
+    office->updateWriteAccess();
+    page->history.changed();
+    updateContext();
+  }
   std::function<void(const QString &, const QString &)> edited;
   std::function<void()> touched;
   std::function<void()> openMarkdown;
@@ -8924,11 +8965,7 @@ public:
   std::function<void(const QString &)> activateLink;
   std::function<void(QComboBox &)> notebookPages;
   std::function<QString(const QString &)> linkLocation;
-  void setupFileActions(std::function<void()> create,
-                        std::function<void()> save) {
-    office->newEntry = create;
-    office->save = save;
-  }
+  const Office::FileActions &fileActions() const { return office->files; }
   void setupOpenMarkdown(std::function<void()> open) {
     openMarkdown = std::move(open);
   }
@@ -9158,7 +9195,6 @@ public:
     auto *controls = new QHBoxLayout(sourceControls);
     controls->setContentsMargins(0, 0, 0, 0);
     controls->setSpacing(3);
-    auto *formatButton = new QToolButton;
     formatButton->setIcon(icon("M4 5h16M4 10h12M4 15h8M14 18l3 3 5-7"));
     formatButton->setAutoRaise(true);
     formatButton->setToolTip("格式化表格和公式");
@@ -9169,7 +9205,9 @@ public:
     connect(formatAll, &QAction::triggered, this, [this] { formatSource(false); });
     connect(formatSelection, &QAction::triggered, this, [this] { formatSource(true); });
     formatSelection->setEnabled(false);
-    connect(source, &QPlainTextEdit::copyAvailable, formatSelection, &QAction::setEnabled);
+    connect(source, &QPlainTextEdit::copyAvailable, this, [this](bool selected) {
+      formatSelection->setEnabled(selected && !source->isReadOnly());
+    });
     connect(formatButton, &QToolButton::clicked, this, [this] {
       formatSource(source->textCursor().hasSelection());
     });
@@ -9204,7 +9242,7 @@ public:
     controls->addWidget(lineEndings);
     sourceControls->hide();
     connect(lineEndings, &QComboBox::currentIndexChanged, this, [this] {
-      if (!loading && inSource() && edited) {
+      if (!loading && !isReadOnly() && inSource() && edited) {
         if (contentDirty)
           flushContent();
         else
@@ -9408,8 +9446,8 @@ public:
         return;
       }
       const auto &active = pages->currentWidget() == source ? sourceHistory : page->history;
-      undo->setEnabled(active.canUndo());
-      redo->setEnabled(active.canRedo());
+      undo->setEnabled(!isReadOnly() && active.canUndo());
+      redo->setEnabled(!isReadOnly() && active.canRedo());
     };
     // Navigation panes keep keyboard focus after selecting an entry. Text
     // fields still take precedence through Qt's ShortcutOverride event.
@@ -9421,7 +9459,7 @@ public:
             &Editor::syncTools);
     connect(page, &QTextEdit::cursorPositionChanged, this, &Editor::syncTools);
     connect(page, &QTextEdit::textChanged, this, [this] {
-      if (loading || pages->currentWidget() != page)
+      if (loading || isReadOnly() || pages->currentWidget() != page)
         return;
       if (page->history.automatic)
         return;
@@ -9444,7 +9482,7 @@ public:
     sourceHighlightTimer.setSingleShot(true);
     connect(&sourceHighlightTimer, &QTimer::timeout, this, &Editor::highlightSourceSlice);
     connect(source->document(), &QTextDocument::contentsChange, this, [this](int, int removed, int added) {
-      if (loading || pages->currentWidget() != source)
+      if (loading || isReadOnly() || pages->currentWidget() != source)
         return;
       if (!removed && !added)
         return;
@@ -9926,6 +9964,27 @@ public:
       showSource(quick);
     }
     load(body, rich);
+  }
+  void reloadView(const QString &body, const QString &rich, const QString &ending, bool file = false) {
+    const bool raw = inSource();
+    const auto old = raw ? source->textCursor() : page->textCursor();
+    const int anchor = old.anchor(), position = old.position();
+    auto *scroll = raw ? source->verticalScrollBar() : page->verticalScrollBar();
+    const int top = scroll->value();
+    if (file) {
+      loading = true;
+      setPureMarkdownMode(rich.isEmpty());
+    }
+    load(body, rich, ending);
+    QTextCursor cursor(raw ? source->document() : page->document());
+    const int last = cursor.document()->characterCount() - 1;
+    cursor.setPosition(qMin(anchor, last));
+    cursor.setPosition(qMin(position, last), QTextCursor::KeepAnchor);
+    if (raw)
+      source->setTextCursor(cursor);
+    else
+      page->setTextCursor(cursor);
+    scroll->setValue(top);
   }
   void load(const QString &body, const QString &rich, const QString &ending = {},
             std::unique_ptr<EntryHistory> saved = {}) {

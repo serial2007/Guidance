@@ -67,10 +67,13 @@ class Entry : public Item {
 
 public:
   std::unique_ptr<EntryHistory> history;
+  QString id = QUuid::createUuid().toString(QUuid::Id128);
+  bool bodyDirty = false;
   QString recentKey;
-  Entry(Item *parent, const QString &title) : Item(parent) {
+  enum { RecentPage = Item::UserType };
+  Entry(Item *parent, const QString &title, int type = Item::Type) : Item(parent, type) {
     setText(0, title);
-    setFlags(flags() | Qt::ItemIsEditable);
+    setFlags(type == RecentPage ? Qt::ItemIsEnabled | Qt::ItemIsSelectable : flags() | Qt::ItemIsEditable);
   }
   void setData(int column, int role, const QVariant &value) override {
     if (role == Qt::EditRole || role == Qt::DisplayRole)
@@ -80,13 +83,14 @@ public:
   QVariant data(int column, int role) const override {
     if (role != Pinyin)
       return Item::data(column, role);
-    // The pinned header, file windows and manually ordered second-level
-    // entries never need to initialize ICU or transliterate their titles.
+    // File windows and manually ordered second-level entries need no ICU.
     if (sortKey.isEmpty())
       sortKey = pronunciation(text(0));
     return sortKey;
   }
   bool operator<(const Item &other) const override {
+    if (type() == RecentPage || other.type() == RecentPage)
+      return type() == RecentPage && other.type() != RecentPage;
     auto a = data(0, Pinyin).toString(), b = other.data(0, Pinyin).toString();
     return a == b ? text(0) < other.text(0) : a < b;
   }
@@ -98,51 +102,46 @@ class TitleDelegate : public QStyledItemDelegate {
 public:
   explicit TitleDelegate(bool topPrefix, QObject *parent = nullptr)
       : QStyledItemDelegate(parent), topPrefix(topPrefix) {}
+  static QString about(const QString &title) { return "关于 " + title + "……"; }
+  static void draw(QPainter *painter, QStyleOptionViewItem option) {
+    auto *style = option.widget->style();
+    // Keep the same text inset even when the platform style elides or
+    // highlights the current row. Let it paint the background and focus.
+    const int inset = style->pixelMetric(QStyle::PM_FocusFrameHMargin, &option, option.widget) + 1;
+    const auto area = option.rect.adjusted(inset, 0, -inset, 0);
+    const auto label = option.fontMetrics.elidedText(option.text, Qt::ElideRight, area.width());
+    option.text.clear();
+    style->drawControl(QStyle::CE_ItemViewItem, &option, painter, option.widget);
+    painter->save();
+    painter->setFont(option.font);
+    style->drawItemText(painter, area, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine,
+                        option.palette, option.state & QStyle::State_Enabled, label,
+                        option.state & QStyle::State_Selected ? QPalette::HighlightedText : QPalette::Text);
+    painter->restore();
+  }
+  void paint(QPainter *painter, const QStyleOptionViewItem &option,
+             const QModelIndex &index) const override {
+    auto row = option;
+    initStyleOption(&row, index);
+    draw(painter, row);
+  }
   void initStyleOption(QStyleOptionViewItem *option,
                        const QModelIndex &index) const override {
     QStyledItemDelegate::initStyleOption(option, index);
     if (option->text.isEmpty())
       option->text = "未命名";
     if (topPrefix)
-      option->text = "关于 " + option->text + "......";
+      option->text = about(option->text);
     if (index.data(Dirty).toBool())
       option->text += "*";
   }
 };
 
 class Tree : public QTreeWidget {
-  class PinnedHeader : public QHeaderView {
-    QTreeWidget *tree;
-  public:
-    bool selected = false;
-    explicit PinnedHeader(QTreeWidget *tree)
-        : QHeaderView(Qt::Horizontal, tree), tree(tree) {
-      setStretchLastSection(true);
-    }
-  protected:
-    void paintSection(QPainter *painter, const QRect &rect, int column) const override {
-      // Give the style the same item rectangle and font as the first-level rows.
-      QStyleOptionViewItem option;
-      option.initFrom(tree);
-      option.widget = tree;
-      option.font = tree->font();
-      option.rect = rect.adjusted(tree->indentation(), 0, 0, 0);
-      option.displayAlignment = Qt::AlignLeft | Qt::AlignVCenter;
-      option.features = QStyleOptionViewItem::HasDisplay;
-      option.text = tree->headerItem()->text(column);
-      option.state.setFlag(QStyle::State_HasFocus, false);
-      option.state.setFlag(QStyle::State_Selected, selected);
-      option.showDecorationSelected = true;
-      painter->save();
-      painter->setFont(option.font);
-      painter->fillRect(rect, selected ? option.palette.highlight() : option.palette.base());
-      tree->style()->drawControl(QStyle::CE_ItemViewItem, &option, painter, tree);
-      painter->restore();
-    }
-  };
-  PinnedHeader *pinned = nullptr;
 public:
+  Entry *const recentPage = new Entry(nullptr, "最近的文件", Entry::RecentPage);
   Tree() {
+    addTopLevelItem(recentPage);
     setHeaderHidden(true);
     setRootIsDecorated(true);
     setItemsExpandable(true);
@@ -154,26 +153,19 @@ public:
             [this] { QTimer::singleShot(0, this, [this] { sortAbout(); }); });
   }
   void sortAbout() { invisibleRootItem()->sortChildren(0, Qt::AscendingOrder); }
-  // The header owns the pinned entry. It stays visible while scrolling and
-  // is outside both the sortable tree and the set of possible parents.
-  void pin(Entry *entry) {
-    entry->setFlags(Qt::ItemIsEnabled);
-    pinned = new PinnedHeader(this);
-    setHeader(pinned);
-    setHeaderItem(entry);
-    setHeaderHidden(false);
-    header()->setSectionsClickable(true);
-    header()->setSectionsMovable(false);
-    header()->setSectionResizeMode(QHeaderView::Fixed);
-    header()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    header()->setFixedHeight(fontMetrics().height() + 5);
-    highlightPinned(false);
+  // Row zero participates in selection and scrolling, but never in storage.
+  int entryCount() const { return topLevelItemCount() - 1; }
+  Item *entryAt(int i) const { return topLevelItem(i + 1); }
+  Item *currentEntry() const { return currentItem() == recentPage ? nullptr : currentItem(); }
+  void clearEntries() {
+    setCurrentItem(nullptr);
+    while (entryCount())
+      delete takeTopLevelItem(entryCount());
   }
-  void highlightPinned(bool active) {
-    if (pinned) {
-      pinned->selected = active;
-      pinned->viewport()->update();
-    }
+  void forEachEntry(const std::function<void(Item *)> &fn) {
+    for (QTreeWidgetItemIterator it(this); *it; ++it)
+      if (*it != recentPage)
+        fn(*it);
   }
   static bool isPrivate(const Item *item) {
     return item && item->data(0, Private).toBool();
@@ -195,8 +187,8 @@ public:
   }
   void expandAllExceptPrivate() { expandPublicItems(this); }
   void jump(QChar letter) {
-    for (int i = 0; i < topLevelItemCount(); ++i) {
-      auto *item = topLevelItem(i);
+    for (int i = 0; i < entryCount(); ++i) {
+      auto *item = entryAt(i);
       if (!item->data(0, Pinyin).toString().startsWith(letter))
         continue;
       setCurrentItem(item);

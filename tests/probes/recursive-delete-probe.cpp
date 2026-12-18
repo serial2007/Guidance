@@ -93,13 +93,13 @@ int main(int argc, char **argv) {
   {
     Diary d(data.path());
     setup(d);
-    auto *root = tree->topLevelItem(0);
-    check(tree->topLevelItemCount() == 1 && root->childCount() == 0 && root->text(0) == "保留" &&
+    auto *root = tree->entryAt(0);
+    check(tree->entryCount() == 1 && root->childCount() == 0 && root->text(0) == "保留" &&
               branch->entries(root).size() == 1,
           "survives restart");
     tree->setCurrentItem(root);
     removeTree(tree, 2, 1, 1);
-    check(!tree->topLevelItemCount() && !branch->owner() &&
+    check(!tree->entryCount() && tree->topLevelItem(0)==tree->recentPage && !branch->owner() &&
               !d.findChild<QTextEdit *>()->isEnabled(),
           "last item clears editor");
     check(d.close(), "close empty dictionary");

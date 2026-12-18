@@ -87,7 +87,7 @@ int main(int argc,char**argv){
    auto verify = [&] {
      Diary d(folder);
      req(d.start() && d.windowTitle().contains("最近的文件") &&
-             !findTree(&d)->currentItem() && !findBranch(&d)->current() &&
+             findTree(&d)->currentItem()==findTree(&d)->recentPage && !findBranch(&d)->current() &&
              !findPage(&d)->toPlainText().contains("Hidden") &&
              preferences().value(last) == ":recent", "safe startup");
      for (const auto &name : preferences().allKeys())

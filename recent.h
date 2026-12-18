@@ -175,7 +175,7 @@ public:
     if (locations)
       locations->clear();
     // A standalone Markdown window can resolve links from the public index
-    // without acquiring the dictionary lock or opening any entry bodies.
+    // without opening any entry bodies.
     QHash<QString, QJsonObject> byId;
     QHash<QString, QString> byKey;
     for (const auto &value : index) {

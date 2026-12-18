@@ -22,15 +22,18 @@ int main(int argc,char**argv){
  Diary d(dir);req(d.start(),"start");d.resize(1100,700);d.show();app.processEvents();wait(50);
  Tree*tree=nullptr;Branch*branch=nullptr;for(auto*w:d.findChildren<QTreeWidget*>()){if(auto*t=dynamic_cast<Tree*>(w))tree=t;if(auto*b=dynamic_cast<Branch*>(w))branch=b;}req(tree&&branch,"views");
  // check snapshot exists & rollback button
- req(QFile::exists(dir+"/.rollback/diary.json"),"snapshot diary exists");
- req(QFile::exists(dir+"/.rollback/entries/Root.md"),"snapshot entry exists");
+ const auto snapshots=QDir(dir).entryList({".rollback-*"}, QDir::Dirs | QDir::Hidden);
+ req(snapshots.size()==1,"per-window snapshot");
+ const auto snap=dir+"/"+snapshots.first();
+ req(QFile::exists(snap+"/diary.json"),"snapshot diary exists");
+ req(QFile::exists(snap+"/entries/Root.md"),"snapshot entry exists");
  req(QFile::exists(dir+"/.legacy-json/entries/Root.json")&&!QFile::exists(dir+"/entries/Root.json"),"migration backup");
  QAction*saveAct=nullptr,*rollAct=nullptr;for(auto*a:d.findChildren<QAction*>()){if(a->text()=="保存")saveAct=a;if(a->text()=="回滚到启动版本")rollAct=a;}
  req(saveAct&&rollAct,"save/rollback actions exist");req(rollAct->isEnabled(),"rollback enabled");
  QAction*autoAction=nullptr;for(auto*a:d.findChildren<QAction*>())if(a->text()=="自动保存")autoAction=a;req(autoAction!=nullptr,"autosave action");req(!autoAction->isChecked(),"autosave initial off");
  auto*page=static_cast<WritingPage*>(d.findChild<QTextEdit*>());
  // edit root: dirty marks root
- req(tree->topLevelItemCount()==1,"root tree");Item*rootItem=tree->topLevelItem(0);
+ req(tree->entryCount()==1,"root tree");Item*rootItem=tree->entryAt(0);
  std::cerr<<"Dirty role="<<int(Dirty)<<" value type="<<rootItem->data(0,Dirty).typeId()<<" bool="<<rootItem->data(0,Dirty).toBool()<<" title="<<rootItem->text(0).toStdString()<<" count="<<tree->topLevelItemCount()<<"\n";
  req(!rootItem->data(0,Dirty).toBool(),"root clean initially");
  QTextCursor endc(page->document());endc.movePosition(QTextCursor::End);page->setTextCursor(endc);QTest::keyClicks(page,"X");app.processEvents();
@@ -61,7 +64,7 @@ int main(int argc,char**argv){
  req(periodic,"periodic autosave timer active");
  QMetaObject::invokeMethod(periodic,"timeout",Qt::DirectConnection);app.processEvents();
  req(readMd(dir+"/entries/Root.md").contains("Z"),"autosave timeout wrote root");
- req(readMd(dir+"/.rollback/entries/Root.md")=="hello assets/a.bin","snapshot unchanged after autosave");
+ req(readMd(snap+"/entries/Root.md")=="hello assets/a.bin","snapshot unchanged after autosave");
  // rollback via action with auto modal confirm
  QTimer::singleShot(200,[&]{
    auto*w=QApplication::activeModalWidget();if(!w)return;
@@ -73,7 +76,7 @@ int main(int argc,char**argv){
  req(readMd(dir+"/entries/Child.md")=="child body","rollback restored disk child");
  req(page->toPlainText()=="hello assets/a.bin","rollback reloaded editor");
  req(QFile::exists(dir+"/assets/a.bin"),"asset kept after rollback");
- req(tree->topLevelItem(0)->data(0,Dirty).toBool()==false,"dirty cleared after rollback");
+ req(tree->entryAt(0)->data(0,Dirty).toBool()==false,"dirty cleared after rollback");
  // close with autosave off + dirty: cancel warning then discard
  autoAction->setChecked(false);app.processEvents();
  QTextCursor c3(page->document());c3.movePosition(QTextCursor::End);page->setTextCursor(c3);QTest::keyClicks(page,"Q");app.processEvents();

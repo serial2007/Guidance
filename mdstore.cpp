@@ -1,5 +1,8 @@
 #include "mdstore.h"
 #include "rawcode.h"
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 namespace MdStore {
 // Skip code samples. Captures 3–5 are the image prefix, optional parent
@@ -12,23 +15,38 @@ QRegularExpressionMatchIterator imageLinks(const QString &body) {
 QByteArray hash(const QByteArray &bytes) {
   return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
 }
-namespace {
 bool readBytes(const QString &path, QByteArray &bytes) {
   const QFileInfo info(path);
+  if (!info.isFile() || info.isSymLink() || info.size() > MaxBytes)
+    return false;
+#ifdef Q_OS_WIN
+  // A reader must not prevent QSaveFile/other editors from replacing the
+  // original, even for the short time it takes to read a large document.
+  const auto native = QDir::toNativeSeparators(info.absoluteFilePath());
+  HANDLE file = CreateFileW(reinterpret_cast<LPCWSTR>(native.utf16()), GENERIC_READ,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE)
+    return false;
+  bytes.resize(info.size() + 1);
+  DWORD count = 0;
+  const bool ok = ReadFile(file, bytes.data(), DWORD(bytes.size()), &count, nullptr);
+  CloseHandle(file);
+  bytes.resize(count);
+  return ok && count == info.size();
+#else
   QFile file(path);
-  if (!info.isFile() || info.isSymLink() || info.size() > MaxBytes ||
-      !file.open(QIODevice::ReadOnly))
+  if (!file.open(QIODevice::ReadOnly))
     return false;
   bytes = file.readAll();
   return file.error() == QFile::NoError && bytes.size() == info.size();
+#endif
 }
+namespace {
 bool decode(const QByteArray &data, QString &text) {
   QStringDecoder utf8(QStringDecoder::Utf8, QStringDecoder::Flag::Stateless);
   text = utf8.decode(data);
   return !utf8.hasError();
-}
-QString richFile(const QString &file) {
-  return "entries/.rich/" + QFileInfo(file).completeBaseName() + ".html";
 }
 bool safeDir(const QDir &dir, const QString &sub) {
   const QFileInfo info(dir.filePath(sub));
@@ -54,6 +72,132 @@ QString assetPaths(const QString &body, bool onDisk) {
   return pos ? out + body.mid(pos) : body;
 }
 } // namespace
+
+QString richFile(const QString &file) {
+  return "entries/.rich/" + QFileInfo(file).completeBaseName() + ".html";
+}
+
+WriteLock tryIndexLock(const QDir &dir) {
+  auto lock = std::make_shared<QLockFile>(dir.filePath("notebook.lock"));
+  lock->setStaleLockTime(0);
+  return lock->tryLock(1500) ? lock : nullptr;
+}
+
+WriteLock tryWriteLock(const QString &path) {
+  const QFileInfo file(path);
+  const auto target = file.exists() ? file.canonicalFilePath() : file.absoluteFilePath();
+  if (target.isEmpty() || (file.exists() && !file.isWritable()))
+    return {};
+  // Only the sidecar stays open. Windows must be able to replace the document
+  // atomically while another window is reading it.
+  auto lock = std::make_shared<QLockFile>(target + ".guidance.lock");
+  lock->setStaleLockTime(0);
+  return lock->tryLock() ? lock : nullptr;
+}
+
+bool mergeIndex(const QJsonArray &base, QJsonArray &local, const QJsonArray &disk) {
+  // IDs survive sorting, renames and moves. Array order is significant only
+  // among second-level siblings. Merge their order independently of metadata.
+  using Records = QHash<QString, QJsonObject>;
+  auto records = [](const QJsonArray &rows) {
+    Records result;
+    for (const auto &value : rows) {
+      auto row = value.toObject();
+      result.insert(row["id"].toString(), row);
+    }
+    return result;
+  };
+  const auto original = records(base), mine = records(local), theirs = records(disk);
+  if (original.size() != base.size() || mine.size() != local.size() || theirs.size() != disk.size())
+    return false;
+  Records merged = theirs;
+  for (auto it = original.begin(); it != original.end(); ++it) {
+    const auto id = it.key();
+    const auto before = it.value(), left = mine.value(id), right = theirs.value(id);
+    if (left == before || left == right)
+      continue;
+    if (right == before) {
+      if (left.isEmpty())
+        merged.remove(id);
+      else
+        merged.insert(id, left);
+      continue;
+    }
+    if (left.isEmpty() || right.isEmpty())
+      return false;
+    auto row = right;
+    for (const auto &key : {"title", "file", "kind", "parent", "owner", "private", "eol"}) {
+      if (left[key] == before[key])
+        continue;
+      if (right[key] != before[key] && right[key] != left[key])
+        return false;
+      row.insert(key, left[key]);
+    }
+    merged.insert(id, row);
+  }
+  for (auto it = mine.begin(); it != mine.end(); ++it)
+    if (!original.contains(it.key())) {
+      if (theirs.contains(it.key()))
+        return false;
+      merged.insert(it.key(), it.value());
+    }
+  using Group = QPair<QString, QString>;
+  auto groups = [&](const QJsonArray &rows) {
+    QMap<Group, QStringList> lists;
+    for (const auto &v : rows) {
+      const auto row = v.toObject();
+      const auto id = row["id"].toString();
+      const auto final = merged.value(id);
+      if (final.isEmpty() || row["parent"] != final["parent"] || row["owner"] != final["owner"])
+        continue;
+      lists[{row["owner"].toString(), row["parent"].toString()}].append(id);
+    }
+    return lists;
+  };
+  const auto oldGroups = groups(base), localGroups = groups(local), diskGroups = groups(disk);
+  QJsonArray result;
+  auto keys = diskGroups.keys();
+  for (const auto &g : localGroups.keys())
+    if (!diskGroups.contains(g))
+      keys.append(g);
+  for (const auto &key : std::as_const(keys)) {
+    auto left = localGroups.value(key), right = diskGroups.value(key);
+    const auto old = oldGroups.value(key);
+    const QSet<QString> common(old.begin(), old.end());
+    auto order = [&](QStringList list) {
+      list.removeIf([&](const QString &id) { return !common.contains(id); });
+      return list;
+    };
+    if (!key.first.isEmpty() && order(left) != old) {
+      if (order(right) != old && order(right) != order(left))
+        return false;
+      left.swap(right);
+    }
+    // Insert new runs before the next sibling shared by both versions.
+    const QSet<QString> present(right.begin(), right.end());
+    QHash<QString, QStringList> additions;
+    QStringList run;
+    for (const auto &id : std::as_const(left)) {
+      if (!present.contains(id))
+        run.append(id);
+      else if (!run.isEmpty()) {
+        additions.insert(id, run);
+        run.clear();
+      }
+    }
+    for (const auto &id : std::as_const(right)) {
+      for (const auto &extra : additions.value(id))
+        result.append(merged.value(extra));
+      result.append(merged.value(id));
+    }
+    for (const auto &id : std::as_const(run))
+      result.append(merged.value(id));
+  }
+  if (result.size() != merged.size())
+    return false;
+  local = result;
+  return true;
+}
 
 bool validPath(const QString &file, bool legacy) {
   return file.startsWith("entries/") &&
@@ -307,8 +451,7 @@ bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
       return true;
     }
     const auto revision = expected->value(name);
-    return batch.stage(to.filePath(name), std::move(bytes), error,
-                       name.startsWith("entries/.rich/") ? nullptr : &revision);
+    return batch.stage(to.filePath(name), std::move(bytes), error, &revision);
   };
   for (const auto &file : files) {
     if (!validPath(file, false) || !copy(file))
@@ -317,8 +460,11 @@ bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
     if (QFileInfo::exists(from.filePath(cache))) {
       if (!copy(cache))
         return false;
-    } else if (expected && !batch.stage(to.filePath(cache), std::nullopt, error))
-      return false;
+    } else if (expected) {
+      const auto revision = expected->value(cache);
+      if (!batch.stage(to.filePath(cache), std::nullopt, error, &revision))
+        return false;
+    }
   }
   return copy("diary.json") && batch.commit(error);
 }

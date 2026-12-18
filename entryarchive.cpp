@@ -214,8 +214,8 @@ bool write(const QString &file, const QDir &data, Tree *tree, Branch *branch,
     if (!encode(source, 1, roots))
       return false;
   } else {
-    for (int i = 0; i < tree->topLevelItemCount(); ++i)
-      if (!encode(tree->topLevelItem(i), 1, roots))
+    for (int i = 0; i < tree->entryCount(); ++i)
+      if (!encode(tree->entryAt(i), 1, roots))
         return false;
   }
   QSaveFile output(file);
@@ -288,7 +288,7 @@ bool read(const QString &file, const QDir &data, Tree *tree, Branch *branch,
     parent = isSecondLevel(destination) ? destination : nullptr;
     owner = parent        ? itemOwner(parent)
             : destination ? destination
-                          : tree->currentItem();
+                          : tree->currentEntry();
     if (!owner) {
       error = "请先选择接收二级词条的一级词条。";
       return false;
@@ -301,8 +301,7 @@ bool read(const QString &file, const QDir &data, Tree *tree, Branch *branch,
     parent = destination;
   }
   int count = 0, depth = 1;
-  for (QTreeWidgetItemIterator it(tree); *it; ++it)
-    ++count;
+  tree->forEachEntry([&](Item *) { ++count; });
   branch->forEachEntry([&](Item *) { ++count; });
   for (Item *p = parent; p; p = p->parent())
     ++depth;

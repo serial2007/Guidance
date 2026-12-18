@@ -73,11 +73,11 @@ int main(int argc, char **argv) {
       if (auto *b = dynamic_cast<Branch *>(view))
         branch = b;
     }
-    check(tree && branch && !tree->currentItem() && !branch->current() &&
+    check(tree && branch && tree->currentItem()==tree->recentPage && !branch->current() &&
               d.windowTitle().contains("最近的文件") &&
               preferences().value("lastEntryFile") == ":recent",
           "private migration target is not restored");
-    tree->setCurrentItem(tree->topLevelItem(0));
+    tree->setCurrentItem(tree->entryAt(0));
     branch->selectItem(branch->topLevelItem(0));
   };
   QString b;
@@ -173,8 +173,8 @@ int main(int argc, char **argv) {
     auto *page = d.findChild<QTextEdit *>();
     auto *tree =
         d.findChild<QSplitter *>()->widget(0)->findChild<QTreeWidget *>();
-    check(tree && tree->topLevelItemCount() == 1, "entry tree");
-    auto *root = tree->topLevelItem(0);
+    check(tree && tree->topLevelItemCount() == 2, "recent and one entry");
+    auto *root = tree->topLevelItem(1);
     const auto before = read("diary.json");
     const auto firstFile = root->data(0, EntryFile).toString();
     const auto original = read(b);
@@ -206,7 +206,7 @@ int main(int argc, char **argv) {
     openPrivateChild(d);
     auto *tree =
         d.findChild<QSplitter *>()->widget(0)->findChild<QTreeWidget *>();
-    auto *root = tree->topLevelItem(0);
+    auto *root = tree->topLevelItem(1);
     check(root->text(0) == "改名" &&
               root->data(0, EntryFile) == "entries/改名.md",
           "index follows renamed body");

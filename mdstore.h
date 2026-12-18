@@ -6,9 +6,15 @@ namespace MdStore {
 constexpr qint64 MaxBytes = 64LL << 20;
 QRegularExpressionMatchIterator imageLinks(const QString &body);
 QByteArray hash(const QByteArray &bytes);
+bool readBytes(const QString &path, QByteArray &bytes);
 bool readIndex(const QString &path, QJsonArray &items, bool *legacy = nullptr,
                QByteArray *revision = nullptr);
 QByteArray indexText(const QJsonArray &items);
+bool mergeIndex(const QJsonArray &base, QJsonArray &local, const QJsonArray &disk);
+using WriteLock = std::shared_ptr<QLockFile>;
+WriteLock tryWriteLock(const QString &path);
+WriteLock tryIndexLock(const QDir &dir);
+QString richFile(const QString &file);
 bool readEntry(const QDir &dir, const QString &file, QString &body,
                QString &rich, bool &bom, QByteArray &revision);
 // Standalone files have a sibling HTML document, keyed to the exact text

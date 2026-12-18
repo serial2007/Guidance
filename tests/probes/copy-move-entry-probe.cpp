@@ -113,7 +113,7 @@ int main(int argc,char**argv){
   {
     Diary d(dir);req(d.start(),"start level change");d.show();app.processEvents();
     auto *t=findTree(&d);auto *b=findBranch(&d);auto *p=findPage(&d);
-    auto *item=t->topLevelItem(0);
+    auto *item=t->entryAt(0);
     t->setCurrentItem(item);item->setText(0,"Topic");
     auto *nested=new Entry(item,"Nested");
     auto *note=new Entry(nullptr,"Note");note->setData(0,Body,"nested note");

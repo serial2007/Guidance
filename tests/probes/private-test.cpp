@@ -30,11 +30,11 @@ int main(int argc,char**argv){
  for(auto*w:d.findChildren<QTreeWidget*>())if((tree=dynamic_cast<Tree*>(w)))break;
  for(auto*w:d.findChildren<QTreeView*>())if((branch=dynamic_cast<Branch*>(w)))break;
  req(tree&&branch,"views");
- auto *alpha=tree->topLevelItem(0);auto *beta=tree->topLevelItem(1);
+ auto *alpha=tree->entryAt(0);auto *beta=tree->entryAt(1);
  req(alpha&&beta,"top items");
  req(alpha->text(0)=="Alpha"&&beta->text(0)=="Beta","order");
  req(alpha->data(0,Private).toBool(),"private flag loaded");
- req(!tree->currentItem() && d.windowTitle().contains("最近的文件"),
+ req(tree->currentItem()==tree->recentPage && d.windowTitle().contains("最近的文件"),
      "do not fall back to the first private entry");
  req(!alpha->isExpanded(),"private collapsed on startup");
  req(beta->isExpanded(),"normal expanded on startup");
@@ -73,6 +73,6 @@ int main(int argc,char**argv){
  app.processEvents();
  }
  {Diary d2(dir);req(d2.start(),"restart");Tree *t2=nullptr;for(auto*w:d2.findChildren<QTreeWidget*>())if((t2=dynamic_cast<Tree*>(w)))break;req(t2,"t2");
-  auto*a2=t2->topLevelItem(0);req(a2&&a2->text(0)=="Alpha"&&!a2->isExpanded()&&a2->data(0,Private).toBool(),"private persisted/collapsed after restart");d2.close();}
+  auto*a2=t2->entryAt(0);req(a2&&a2->text(0)=="Alpha"&&!a2->isExpanded()&&a2->data(0,Private).toBool(),"private persisted/collapsed after restart");d2.close();}
  std::cerr<<"ok\n";return 0;
 }

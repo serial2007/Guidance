@@ -93,13 +93,13 @@ int main(int argc, char **argv) {
     red.fill(Qt::red);
     check(red.save(to + asset), "conflicting asset");
     check(!d.importArchive(first, nullptr, error) &&
-              tree->topLevelItemCount() == 1 &&
+              tree->entryCount() == 1 &&
               QImage(to + asset).pixelColor(0, 0) == Qt::red,
           "conflict is atomic");
     check(QFile::remove(to + asset), "clear conflict");
     check(d.importArchive(first, nullptr, error), error);
     auto *root = tree->currentItem();
-    check(tree->topLevelItemCount() == 2 && root != original &&
+    check(tree->entryCount() == 2 && root != original &&
               Tree::isPrivate(root) &&
               original->data(0, Body).toString().contains("保留同名词条"),
           "non-destructive merge");
@@ -126,13 +126,13 @@ int main(int argc, char **argv) {
     check(branch->current()->parent() == entry, "nested second destination");
     check(!d.importArchive(first, entry, error), "wrong destination rejected");
     check(d.importArchive(all, nullptr, error), error);
-    check(tree->topLevelItemCount() == 4 &&
+    check(tree->entryCount() == 4 &&
               tree->findItems("无关", Qt::MatchExactly).size() == 1,
           "entire dictionary merged");
     QFile bad(first);
     check(bad.resize(50), "truncate fixture");
     check(!d.importArchive(first, nullptr, error) &&
-              tree->topLevelItemCount() == 4,
+              tree->entryCount() == 4,
           "reject truncated archive");
     check(d.close(), "save merged dictionary");
   }
@@ -140,12 +140,12 @@ int main(int argc, char **argv) {
     Diary d(to);
     check(d.start(), "restart");
     auto *t = firstTree(d);
-    check(t->topLevelItemCount() == 4 &&
+    check(t->entryCount() == 4 &&
               t->findItems("主题", Qt::MatchExactly).size() == 3,
           "duplicates persisted");
     QSet<QString> files;
-    for (int i = 0; i < t->topLevelItemCount(); ++i)
-      files.insert(t->topLevelItem(i)->data(0, EntryFile).toString());
+    for (int i = 0; i < t->entryCount(); ++i)
+      files.insert(t->entryAt(i)->data(0, EntryFile).toString());
     check(files.size() == 4, "unique entry files");
     check(d.close(), "close");
   }

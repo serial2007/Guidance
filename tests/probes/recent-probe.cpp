@@ -23,7 +23,7 @@ static QByteArray readFile(const QString &name) {
   check(file.open(QIODevice::ReadOnly), "read file");
   return file.readAll();
 }
-static QAction *action(Diary &d, QString name) {
+static QAction *action(QObject &d, QString name) {
   for (auto *act : d.findChildren<QAction *>())
     if (act->text()==name)
       return act;
@@ -180,9 +180,9 @@ int main(int argc,char **argv) {
       if(auto *t=dynamic_cast<Tree *>(v))tree=t;
       if(auto *b=dynamic_cast<Branch *>(v))branch=b;
     }
-    check(tree && branch && tree->headerItem()->text(0)=="关于 最近的文件……" &&
-          !tree->isHeaderHidden() && !(tree->headerItem()->flags() & Qt::ItemIsEditable),
-          "pinned entry");
+    check(tree && branch && tree->isHeaderHidden() && tree->topLevelItem(0)==tree->recentPage &&
+          tree->recentPage->text(0)=="最近的文件" && !(tree->recentPage->flags() & Qt::ItemIsEditable),
+          "recent page is the first tree row");
     auto firstInk=[](QWidget *view, QRect area) {
       const auto image=view->grab(area).toImage();
       for(int x=0;x<image.width();++x)
@@ -192,14 +192,16 @@ int main(int argc,char **argv) {
     };
     tree->clearSelection();
     app.processEvents();
-    auto first=tree->visualItemRect(tree->topLevelItem(0));
-    first.setLeft(0);
-    const auto pinnedX=firstInk(tree->header()->viewport(),tree->header()->viewport()->rect());
+    const auto pinned=tree->visualItemRect(tree->recentPage);
+    const auto first=tree->visualItemRect(tree->entryAt(0));
+    check(pinned.left()==first.left() && pinned.height()==first.height() &&
+          pinned.bottom()+1==first.top(), "same row geometry without a header gap");
+    const auto pinnedX=firstInk(tree->viewport(),pinned);
     const auto rowX=firstInk(tree->viewport(),first);
     fprintf(stderr,"tree starts header=%d item=%d\n",pinnedX,rowX);
     if(qEnvironmentVariableIsSet("GUIDANCE_GRID_SHOTS"))
       tree->grab().save(qEnvironmentVariable("GUIDANCE_GRID_SHOTS")+"/recent-tree.png");
-    check(pinnedX>=tree->indentation() && pinnedX==rowX,
+    check(pinnedX>=0 && pinnedX==rowX,
           "pinned and ordinary titles start on the same pixel");
     auto *owner=new Entry(tree->invisibleRootItem(),"公开");
     auto *child=new Entry(nullptr,"LongName中文");
@@ -221,7 +223,10 @@ int main(int argc,char **argv) {
     tree->setCurrentItem(nested);
     branch->selectItem(hidden);
     action(d,"保存")->trigger();
-    QTest::mouseClick(tree->header()->viewport(),Qt::LeftButton,{},QPoint(18,8));
+    tree->sortAbout();
+    check(tree->topLevelItem(0)==tree->recentPage &&
+          !readFile(root.filePath("diary.json")).contains("最近的文件"), "first after sort, excluded from storage");
+    QTest::mouseClick(tree->viewport(),Qt::LeftButton,{},tree->visualItemRect(tree->recentPage).center());
     app.processEvents();
     const auto body=page->toPlainText();
     fprintf(stderr,"%s\n",qPrintable(body));
@@ -250,7 +255,8 @@ int main(int argc,char **argv) {
             status.contains("公开/LongName中文") == (QString(label) == "LongName中文"),
             "hover shows public location only for open links");
     }
-    check(!action(d,"二级词条")->isEnabled() && !tree->currentItem(),"no children on pinned page");
+    check(!action(d,"二级词条")->isEnabled() && tree->currentItem()==tree->recentPage &&
+          !branch->owner() && !action(*tree,"删除词条")->isEnabled(), "temporary row has no children or delete");
     check(!action(d,"Markdown")->isChecked() && !preferences().value("pureMarkdown").toBool(),
           "recent does not enable Markdown");
     auto table=Markdown::tables(page->document()).value(0);
@@ -438,16 +444,11 @@ int main(int argc,char **argv) {
           "open another recent file");
     action(d,"最近的文件")->trigger();
     app.processEvents();
-    QLockFile busy(root.filePath("diary.lock"));
-    check(busy.tryLock(),"file window does not hold library lock");
-    QTimer::singleShot(0,&d,[] {
-      auto *box=qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-      check(box && box->windowTitle()=="无法打开","lock failure visible");
-      box->accept();
-    });
+    QLockFile busy(root.filePath("notebook.lock"));
+    check(busy.tryLock(),"file window does not hold index lock");
     click(page,"Renamed");
-    check(page->isEnabled() && page->toPlainText().contains("Original") &&
-          d.windowTitle().contains("测试 [a]_.md"),"lock failure preserves current file");
+    check(page->isEnabled() && page->toPlainText()=="childBody" && !page->isReadOnly(),
+          "index lock does not prevent opening an entry");
     busy.unlock();
     action(d,"最近的文件")->trigger();
     app.processEvents();
@@ -472,8 +473,8 @@ int main(int argc,char **argv) {
       second.findChild<QTextEdit *>()->insertPlainText("second notebook");
       check(second.close(), "save second notebook");
     }
-    QLockFile busy(root.filePath("diary.lock"));
-    check(busy.tryLock(), "hold first notebook lock");
+    QLockFile busy(root.filePath("notebook.lock"));
+    check(busy.tryLock(), "hold first index lock");
     Diary launcher(root.path());
     check(launcher.start(), "locked notebook starts on recent page");
     launcher.show();
@@ -490,9 +491,9 @@ int main(int argc,char **argv) {
     action(launcher,"最近的文件")->trigger();
     app.processEvents();
     click(page,"Notebook: " + RecentFiles::displayPath(root.path()));
-    QLockFile released(other.filePath("diary.lock"));
-    check(launcher.isVisible() && released.tryLock() && !busy.tryLock(),
-          "switch back in place and transfer notebook lock");
+    QLockFile released(other.filePath("notebook.lock"));
+    check(launcher.isVisible() && released.tryLock() && busy.tryLock(),
+           "both notebooks remain available after switching");
     check(launcher.close(), "close notebook window");
   }
   {

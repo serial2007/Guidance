@@ -1,0 +1,176 @@
+#define main appMain
+#include "main.cpp"
+#undef main
+#include <QtTest/QTest>
+
+static void check(bool ok, const char *message) {
+  if (!ok) {
+    fprintf(stderr, "FAIL %s\n", message);
+    std::exit(1);
+  }
+}
+static QAction *action(QObject &parent, const QString &name) {
+  for (auto *a : parent.findChildren<QAction *>())
+    if (a->text() == name)
+      return a;
+  qFatal("missing %s", qPrintable(name));
+}
+template <typename T> static T *view(Diary &d) {
+  for (auto *w : d.findChildren<QTreeWidget *>())
+    if (auto *v = dynamic_cast<T *>(w))
+      return v;
+  qFatal("missing view");
+}
+static Diary *openEntry(QTreeWidget *tree, Item *item) {
+  QApplication::processEvents();
+  auto windows = QApplication::topLevelWidgets();
+  QTimer::singleShot(0, [] {
+    auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+    check(menu, "context menu");
+    auto *open = action(*menu, "在新窗口中打开");
+    menu->close();
+    open->trigger();
+  });
+  const QPoint p = tree->visualItemRect(item).center();
+  QContextMenuEvent event(QContextMenuEvent::Mouse, p, tree->viewport()->mapToGlobal(p));
+  QApplication::sendEvent(tree->viewport(), &event);
+  for (auto *w : QApplication::topLevelWidgets())
+    if (auto *d = dynamic_cast<Diary *>(w); d && !windows.contains(w))
+      return d;
+  qFatal("missing new window");
+}
+int main(int argc, char **argv) {
+  QTemporaryDir data, config;
+  qputenv("XDG_CONFIG_HOME", config.path().toUtf8());
+  QApplication app(argc, argv);
+  dataDirectory() = data.path();
+  preferences().setValue("autoSave", true);
+  Diary a(data.path());
+  check(a.start(), "start");
+  a.show();
+  auto *first = view<Tree>(a);
+  auto *second = view<Branch>(a);
+  auto *owner = first->currentItem();
+  owner->setText(0, "Root");
+  auto *child = new Entry(nullptr, "Chapter");
+  second->appendEntry(owner, child);
+  auto *page = a.findChild<QTextEdit *>();
+  page->insertPlainText("original");
+  action(a, "保存")->trigger();
+  auto *reader = openEntry(first, owner);
+  auto *other = openEntry(second, child);
+  auto *preview = reader->findChild<QTextEdit *>();
+  auto *source = reader->findChild<QMarkdownTextEdit *>();
+  check(preview->isReadOnly() && source->isReadOnly() && reader->windowTitle().contains("只读模式"),
+        "second open is read only");
+  check(!other->findChild<QTextEdit *>()->isReadOnly() && !second->current() &&
+        view<Branch>(*other)->current()->text(0) == "Chapter", "right click keeps original selection");
+  for (const auto &name : {"保存", "剪切", "粘贴", "加粗", "替换", "撤销", "重命名", "词条", "格式化全部"})
+    check(!action(*reader, name)->isEnabled(), qPrintable(name));
+  check(action(*reader, "复制")->isEnabled(), "copy enabled");
+  preview->selectAll();
+  QTest::keyClicks(preview, "write");
+  QTest::keyClick(preview, Qt::Key_Delete);
+  check(preview->toPlainText() == "original", "no rich mutations");
+  action(*reader, "源码")->trigger();
+  reader->activateWindow();
+  source->setFocus();
+  check(QTest::qWaitFor([&] { return source->hasFocus(); }), "source has focus");
+  source->selectAll();
+  QTest::keyClick(source, Qt::Key_Tab);
+  QTest::keyClick(source, Qt::Key_X, Qt::ControlModifier);
+  check(source->toPlainText() == "original", "no source mutations");
+  auto *toggle = action(*reader, "只读模式");
+  auto indicatorVisible = [](Diary &window) {
+    auto *toggle = action(window, "只读模式");
+    for (auto *button : window.findChildren<QToolButton *>())
+      if (button->defaultAction() == toggle)
+        return button->isVisible();
+    return false;
+  };
+  reader->resize(1800, 800);
+  a.resize(1800, 800);
+  app.processEvents();
+  check(!indicatorVisible(a) && action(a,"只读模式")->isVisible() && indicatorVisible(*reader),
+        "only readers show the toolbar button, writable window keeps the menu action");
+  toggle->trigger();
+  check(toggle->isChecked() && source->isReadOnly(), "cannot steal lock");
+  other->findChild<QTextEdit *>()->insertPlainText("independent");
+  page->insertPlainText(" update");
+  QLockFile committing(data.filePath("notebook.lock"));
+  check(committing.tryLock(), "open windows do not monopolize notebook");
+  action(a, "保存")->trigger();
+  action(*other, "保存")->trigger();
+  committing.unlock();
+  check(QTest::qWaitFor([&] { return source->toPlainText() == "original update"; }, 4000),
+        "reader follows atomic save in source view");
+  action(a, "只读模式")->trigger();
+  toggle->trigger();
+  check(page->isReadOnly() && !source->isReadOnly() && action(*reader, "保存")->isEnabled(), "transfer");
+  app.processEvents();
+  check(indicatorVisible(a) && !indicatorVisible(*reader), "indicator follows lock transfer");
+  reader->activateWindow();
+  source->setFocus();
+  check(QTest::qWaitFor([&] { return source->hasFocus(); }), "focus after transfer");
+  source->moveCursor(QTextCursor::End);
+  QTest::keyClicks(source, " newest");
+  check(source->toPlainText().endsWith(" newest"), "source resumes editing");
+  toggle->trigger();
+  check(source->isReadOnly() && QTest::qWaitFor([&] { return page->toPlainText().endsWith(" newest"); }, 4000),
+        "release saves and updates rendered reader");
+  action(a, "只读模式")->trigger();
+  auto *left = new Entry(view<Tree>(a)->invisibleRootItem(), "Left");
+  auto *right = new Entry(view<Tree>(*other)->invisibleRootItem(), "Right");
+  left->setText(0, "Left addition");
+  right->setText(0, "Right addition");
+  action(a, "保存")->trigger();
+  action(*other, "保存")->trigger();
+  check(QTest::qWaitFor([&] { return view<Tree>(a)->entryCount() == 3 &&
+                                    view<Tree>(*reader)->entryCount() == 3; }, 4000),
+        "concurrent additions merged and refreshed");
+  check(view<Branch>(*other)->current() && other->findChild<QTextEdit *>()->toPlainText() == "independent",
+        "merge keeps branch selection and body");
+  first->currentItem()->setText(0, "Renamed");
+  action(a, "保存")->trigger();
+  check(QTest::qWaitFor([&] {
+    auto *selected = view<Tree>(*reader)->currentItem();
+    return selected && selected->text(0) == "Renamed";
+  }, 4000), "read-only selection follows rename by ID");
+  check(source->isReadOnly() && !page->isReadOnly() &&
+        !MdStore::tryWriteLock(data.filePath("entries/Renamed.md")), "writer owns renamed file");
+  auto *del = action(*first, "递归删除…");
+  int prompts = 0;
+  QTimer confirm;
+  QObject::connect(&confirm, &QTimer::timeout, [&] {
+    if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+      ++prompts;
+      if (auto *yes = box->button(QMessageBox::Yes))
+        yes->click();
+      else
+        box->accept();
+    }
+  });
+  confirm.start(10);
+  del->trigger();
+  confirm.stop();
+  check(prompts == 3 && first->entryCount() == 3 && second->topLevelItemCount() == 1,
+        "occupied descendant prevents partial deletion");
+  check(!QFileInfo::exists(data.filePath("notebook.lock")), "no persistent index lock");
+  reader->close();
+  other->close();
+  check(a.close(), "close writer");
+  const auto path = data.filePath("entries/Chapter.md");
+  Diary x(data.path(), path), y(data.path(), path);
+  check(x.start() && y.start(), "standalone opens");
+  auto *p = y.findChild<QTextEdit *>();
+  check(p->isReadOnly() && p->toPlainText() == "independent", "standalone reader");
+  x.findChild<QTextEdit *>()->insertPlainText("updated ");
+  action(x, "保存")->trigger();
+  check(QTest::qWaitFor([&] { return p->toPlainText() == "updated independent"; }, 4000),
+        "standalone reader refreshes while locked");
+  check(x.close() && QFile::rename(path, path + ".old"), "reader does not pin file");
+  check(MdStore::writeBytes(path, "new file"), "replace while reader is open");
+  action(y, "只读模式")->trigger();
+  check(!p->isReadOnly() && p->toPlainText() == "new file", "acquire reloads before editing");
+  check(y.close(), "standalone close");
+}
