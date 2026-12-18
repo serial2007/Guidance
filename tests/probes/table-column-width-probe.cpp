@@ -1,6 +1,7 @@
 #define main appMain
 #include "main.cpp"
 #undef main
+#include <QtTest/QTest>
 #include <iostream>
 static void req(bool c,const QString&m){if(!c){std::cerr<<"FAIL "<<m.toStdString()<<"\n";exit(1);}}
 static QAction*findAction(QObject*root,const QString&text){for(auto*a:root->findChildren<QAction*>())if(a->text()==text&&!a->menu())return a;return nullptr;}
@@ -14,7 +15,10 @@ int main(int argc,char**argv){
  auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());req(ed&&page,"widgets");
  ed->load("| 介质 | 来源 | 靶点 |\n|---|---|---|\n| 缓激肽 | 血浆激肽原 | B2R |\n","");app.processEvents();
  auto tables=Markdown::tables(page->document());req(tables.size()==1,"table exists");QTextTable*t=tables.first();
- req(!findAction(&d,"表格左对齐")&&!findAction(&d,"表格居中")&&!findAction(&d,"表格右对齐"),"table alignment options removed");
+ auto *left=findAction(&d,"表格左对齐"), *center=findAction(&d,"表格居中"), *right=findAction(&d,"表格右对齐");
+ auto *bar=d.findChild<QToolBar*>("tableToolbar");
+ auto *fill=findAction(bar,"铺满"), *fit=findAction(bar,"自适应");
+ req(left && center && right && fill && fit,"table layout commands");
  Markdown::layoutTable(t,{380,380,380},10);page->reflowLayout();app.processEvents();
  auto original=Markdown::widths(t);int originalW=tableWidth(t);
  std::cerr<<"orig widths=";for(int w:original)std::cerr<<w<<",";std::cerr<<" total="<<originalW<<" max="<<page->viewport()->width()<<"\n";
@@ -57,6 +61,106 @@ int main(int argc,char**argv){
  QString md=Markdown::write(page->document());ed->load(md,"");page->reflowLayout();app.processEvents();
  t=Markdown::tables(page->document()).first();req(t&&t->columns()==3,"table after markdown roundtrip");
  for(int i=0;i<original.size();++i)req(qAbs(Markdown::widths(t).value(i)-original.value(i))<=4,"width preserved after markdown roundtrip");
- req(t->format().alignment()==Qt::AlignLeft,"left aligned after markdown roundtrip");
+  req(t->format().alignment()==Qt::AlignLeft,"left aligned after markdown roundtrip");
+  d.resize(1400,720);
+  ed->load("| A | B | C |\n|---|---|---|\n| a | Medium width | c |\n| d | e | f |","");
+  auto select=[&]{
+    page->setSideLayout(0,56);
+    t=Markdown::tables(page->document()).first();
+    page->setTextCursor(t->cellAt(1,1).firstCursorPosition());
+    page->setFocus();
+    app.processEvents();
+  };
+  select();
+  auto *view=page->viewport();
+  // Locate painted borders independently of Qt's frame, which includes margins.
+  auto grid=[&] {
+    app.processEvents();
+    auto img=view->grab().toImage();
+    const auto dpr=img.devicePixelRatio();
+    QList<int> xs,ys;
+    for (int y=0;y<img.height();++y) {
+      int run=0;
+      for (int x=0;x<img.width() && run<50*dpr;++x)
+        run=qGray(img.pixel(x,y))<80 ? run+1 : 0;
+      if (run>=50*dpr && (ys.isEmpty() || y/dpr>ys.last()+2))
+        ys<<qRound(y/dpr);
+    }
+    req(ys.size()==4,"four horizontal borders");
+    for (int x=0;x<img.width();++x) {
+      int n=0;
+      for(int y=qRound(ys.first()*dpr);y<qRound(ys.last()*dpr);++y)
+        n+=qGray(img.pixel(x,y))<80;
+      if(n>(ys.last()-ys.first()-4)*dpr && (xs.isEmpty() || x/dpr>xs.last()+2))
+        xs<<qRound(x/dpr);
+    }
+    req(xs.size()==4,"four vertical borders");
+    std::cerr<<"viewport="<<view->width()<<" grid="<<xs[0]<<","<<xs[1]<<","<<xs[2]<<","<<xs[3]
+             <<" rows="<<ys[0]<<","<<ys[1]<<","<<ys[2]<<","<<ys[3]<<" margin="<<t->format().leftMargin()<<"\n";
+    req(xs.first()>=55 && xs.last()<=view->width()-55,"borders within margins");
+    return qMakePair(xs,ys);
+  };
+  auto drag=[&](QPoint pos,QPoint delta) {
+    QTest::mousePress(view,Qt::LeftButton,Qt::NoModifier,pos);
+    QTest::mouseMove(view,pos+delta/2);
+    QTest::mouseMove(view,pos+delta);
+    QTest::mouseRelease(view,Qt::LeftButton,Qt::NoModifier,pos+delta);
+    app.processEvents();
+  };
+  fill->trigger();
+  const auto full=grid();
+  req(full.first.last()-full.first.first()>=view->width()-118,"fill text width");
+  const int y=(full.second[1]+full.second[2])/2;
+  drag({full.first[1],y},{22,0});
+  auto changed=grid();
+  req(changed.first[1]==full.first[1]+22 && changed.first[2]==full.first[2],"resize interior column");
+  drag({changed.first.last(),y},{-48,0});
+  const auto narrow=grid();
+  req(narrow.first.last()==changed.first.last()-48 && narrow.first[2]==changed.first[2],"last column only");
+  page->undoWithCursor();
+  select();
+  req(grid()==changed,"one undo for drag");
+  page->redoWithCursor();
+  select();
+  req(grid()==narrow,"redo column drag");
+  const int x=(narrow.first[2]+narrow.first[3])/2;
+  drag({x,narrow.second[1]},{0,24});
+  auto tall=grid();
+  req(tall.second[1]==narrow.second[1]+24 && tall.second.last()==narrow.second.last()+24,"first row only");
+  drag({x,tall.second.last()},{0,18});
+  auto taller=grid();
+  req(taller.second[2]==tall.second[2] && taller.second.last()==tall.second.last()+18,"last row only");
+  fit->trigger();
+  auto compact=grid();
+  req(compact.first.last()<narrow.first.last() && Markdown::widths(t)[1]>Markdown::widths(t)[0],"content fit");
+  QTest::keyClicks(page,"growing");
+  auto grown=grid();
+  req(grown.first.last()>compact.first.last(),"content fit follows editing");
+  const auto textAlignment=Markdown::columnAlignment(t);
+  center->trigger();
+  auto centered=grid();
+  req(qAbs(centered.first.first()+centered.first.last()-view->width())<=4,"center table");
+  right->trigger();
+  auto aligned=grid();
+  req(qAbs(aligned.first.last()-view->width()+56)<=4 && Markdown::columnAlignment(t)==textAlignment,"right align without changing text");
+  const auto rich=RichDocument::write(page->document());
+  const auto saved=Markdown::write(page->document());
+  for (bool html : {false,true}) {
+    ed->load(html?QString():saved,html?rich:QString());
+    select();
+    req(t->format().alignment()==Qt::AlignRight && t->format().boolProperty(TableMeta::ContentFit) &&
+        Markdown::rowExtra(t,0)==24 && Markdown::rowExtra(t,2)==18,"table layout survives reload");
+    grid();
+  }
+  left->trigger();
+  req(grid().first.first()<=59,"left align");
+  ed->setPureMarkdownMode(true);
+  select();
+  for (auto *a:{left,center,right,fill,fit,findAction(&d,"尺寸")})
+    req(a && !a->isEnabled(),"pure Markdown disables layout");
+  const auto locked=grid();
+  drag({locked.first.last(),locked.second[1]+10},{35,0});
+  drag({locked.first.first()+10,locked.second[1]},{0,20});
+  req(grid()==locked && !Markdown::write(page->document(),true).contains("guidance-tables"),"pure Markdown prevents resizing");
  std::cerr<<"ok\n";return 0;
 }

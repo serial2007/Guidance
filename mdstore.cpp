@@ -294,10 +294,18 @@ bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
       error = "无法读取：" + from.filePath(name);
       return false;
     }
-    // A new startup snapshot has no previous contents to restore. Stream
-    // one file at a time instead of keeping a second dictionary in memory.
-    if (!expected)
-      return writeBytes(to.filePath(name), bytes, &error);
+    // The session-only snapshot is published only after the entire copy
+    // succeeds. Avoid a synchronous disk commit for every temporary file.
+    if (!expected) {
+      QFile file(to.filePath(name));
+      if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly,
+                     QFileDevice::ReadOwner | QFileDevice::WriteOwner) ||
+          file.write(bytes) != bytes.size() || !file.flush()) {
+        error = file.errorString();
+        return false;
+      }
+      return true;
+    }
     const auto revision = expected->value(name);
     return batch.stage(to.filePath(name), std::move(bytes), error,
                        name.startsWith("entries/.rich/") ? nullptr : &revision);
@@ -309,7 +317,7 @@ bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
     if (QFileInfo::exists(from.filePath(cache))) {
       if (!copy(cache))
         return false;
-    } else if (!batch.stage(to.filePath(cache), std::nullopt, error))
+    } else if (expected && !batch.stage(to.filePath(cache), std::nullopt, error))
       return false;
   }
   return copy("diary.json") && batch.commit(error);

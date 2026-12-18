@@ -16,10 +16,13 @@ inline QString normalized(QString text) {
   return text;
 }
 
-inline bool matches(const QString &pattern, const QString &text,
-                    QRegularExpression::PatternOptions options =
-                        QRegularExpression::NoPatternOption) {
-  return QRegularExpression(pattern, options).match(text).hasMatch();
+inline bool matches(const QString &pattern, const QString &text) {
+  // detect() uses a fixed set of language patterns on every paste.
+  static thread_local QHash<QString, QRegularExpression> compiled;
+  auto it = compiled.constFind(pattern);
+  if (it == compiled.cend())
+    it = compiled.insert(pattern, QRegularExpression(pattern));
+  return it->match(text).hasMatch();
 }
 
 inline int countMatchingLines(const QRegularExpression &re,

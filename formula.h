@@ -14,6 +14,7 @@
 #include <QtWidgets>
 #include <QDebug>
 #include <QSvgRenderer>
+#include <QXmlStreamReader>
 
 namespace Formula {
 struct RenderResult {
@@ -40,6 +41,44 @@ inline QString storePng(const QByteArray &bytes, const QByteArray &hash,
       return {};
   }
   return rel;
+}
+
+// MathJax puts the straight middle of a stretchy delimiter in a nested
+// viewport, scaled to 150% and cropped symmetrically. Qt SVG can skip the
+// nested viewport. Fit the extender to that same span in parent coordinates.
+inline QString flattenExtenders(const QString &svg) {
+  if (!svg.contains("<svg width="))
+    return svg;
+  static const QRegularExpression extender(
+      R"rx(<svg width="[^"]+" height="[^"]+" [^>]*viewBox="[^"]+">(<path [^>]*transform="scale\(([^,]+),([^)]+)\)"[^>]*></path>)</svg>)rx");
+  QString flat;
+  qsizetype offset = 0;
+  auto matches = extender.globalMatch(svg);
+  while (matches.hasNext()) {
+    const auto match = matches.next();
+    QXmlStreamReader viewport(match.captured());
+    if (!viewport.readNextStartElement())
+      continue;
+    const auto attributes = viewport.attributes();
+    const auto box = attributes.value("viewBox").split(' ', Qt::SkipEmptyParts);
+    if (box.size() != 4)
+      continue;
+    const bool horizontal = match.capturedView(3) == u"1" &&
+                            (match.capturedView(2) != u"1" || box[0].toDouble() != 0);
+    const double sx = horizontal ? 2.0 / 3 : 1;
+    const double sy = horizontal ? 1 : 2.0 / 3;
+    const double x = attributes.value("x").toDouble() + (1 - sx) * box[2].toDouble() / 2
+                     - sx * box[0].toDouble();
+    const double y = attributes.value("y").toDouble() + (1 - sy) * box[3].toDouble() / 2
+                     - sy * box[1].toDouble();
+    flat += QStringView(svg).mid(offset, match.capturedStart() - offset);
+    flat += QStringLiteral("<g transform=\"translate(%1,%2) scale(%3,%4)\">")
+                .arg(x).arg(y).arg(sx).arg(sy);
+    flat += match.capturedView(1);
+    flat += "</g>";
+    offset = match.capturedEnd();
+  }
+  return offset ? flat + svg.mid(offset) : svg;
 }
 
 class MathJaxWorker {
@@ -101,6 +140,7 @@ private:
             static const QRegularExpression exSize(
                 QStringLiteral("\\s(?:width|height)=\"[^\"]*ex\""));
             svg.remove(exSize);
+            svg = flattenExtenders(svg);
           }
         }
       }
@@ -201,7 +241,8 @@ inline QImage renderSvgImage(const QString &svg, const QSize &target,
                              const QRectF &contentFrac = QRectF()) {
   if (svg.isEmpty() || target.isEmpty())
     return {};
-  QString colored = svg;
+  // Existing asset files may predate the viewport conversion.
+  QString colored = flattenExtenders(svg);
   colored.replace(QLatin1String("currentColor"), color.name());
   QSvgRenderer renderer(colored.toUtf8());
   if (!renderer.isValid())
@@ -507,6 +548,7 @@ inline QString formulaSvgForVector(QTextDocument *doc,
     svg = mathjaxSvg(source, display);
   if (cache.size() > 512)
     cache.clear();
+  svg = flattenExtenders(svg);
   cache.insert(key, svg);
   return svg;
 }

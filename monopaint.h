@@ -5,9 +5,9 @@
 
 namespace MonoMetrics {
 
-// The native selection replaces both brushes before painting. For a block
-// selection, draw the original content first, then invert the finished pixels.
-inline void drawUnselected(QTextEdit *view, const QRect &dirty) {
+// Preserve each run's ink instead of replacing it with HighlightedText.
+// Block selections are inverted later, after painting all objects.
+inline void drawRichText(QTextEdit *view, const QRect &dirty) {
   auto *bar = view->horizontalScrollBar();
   const QPoint offset(view->isRightToLeft() ? bar->maximum() - bar->value() : bar->value(),
                       view->verticalScrollBar()->value());
@@ -177,8 +177,9 @@ void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF startPoin
           next = qMin(start < begin ? begin : end, last);
         if (composing && start < preedit)
           next = qMin(next, preedit);
+        const bool plain = std::is_base_of_v<QPlainTextEdit, Edit>;
         centerRun(p, line, origin, start, next, f.fontLetterSpacing(),
-                  selected ? palette.highlight() : paper, selected ? palette.highlightedText() : ink,
+                  selected ? palette.highlight() : paper, selected && plain ? palette.highlightedText() : ink,
                   styled ? layout : nullptr, selected);
         // The native caret inverted the original, uncentered glyph. Invert
         // the centered cell instead, leaving decorations outside it intact.
@@ -256,6 +257,23 @@ QRegion centerVisible(Edit *view, QTextBlock first, const QRect &dirty, bool cur
     auto paper = b.blockFormat().background();
     if (paper.style() == Qt::NoBrush)
       paper = view->palette().base();
+    if constexpr (std::is_base_of_v<QTextEdit, Edit>) {
+      if (view->cursorWidth() && selection.hasSelection()) {
+        // Qt's selection format also discards character backgrounds, even
+        // with a translucent brush. Tint the already painted row instead.
+        QRegion selected;
+        addSelection(selected, b, start, selection);
+        if (!selected.isEmpty()) {
+          auto tint = view->palette().highlight().color();
+          tint.setAlpha(72);
+          painter.save();
+          painter.setCompositionMode(QPainter::CompositionMode_Multiply);
+          painter.setClipRegion(selected, Qt::IntersectClip);
+          painter.fillRect(selected.boundingRect(), tint);
+          painter.restore();
+        }
+      }
+    }
     centerBlock(view, painter, b, start, paper, cursorOn);
     if (view->cursorWidth() == 0 && selection.hasSelection())
       addSelection(inverse, b, start, selection);

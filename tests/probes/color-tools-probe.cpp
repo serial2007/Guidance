@@ -30,7 +30,7 @@ int main(int argc, char **argv) {
     check(button && button->isVisible() && button->menu() &&
           button->popupMode()==QToolButton::MenuButtonPopup, "split control");
     auto *menu = button->menu();
-    const QString hex = highlight ? "#00ff00" : "#0070c0";
+    const QString hex = highlight ? "#00ff00" : "#ff0000";
     auto brush = [&](const QString &word) {
       const auto f = page->document()->find(word).charFormat();
       return highlight ? f.background() : f.foreground();
@@ -52,6 +52,19 @@ int main(int argc, char **argv) {
     check(opened && !menu->isVisible() && preferences().value(key).toString()==hex,
           "arrow opens palette and remembers chosen color");
     check(brush("alpha").color()==QColor(hex), "picker applies to selection");
+    check(page->textCursor().selectedText()=="alpha", "picker keeps text selected");
+    const auto selected = page->viewport()->grab().toImage();
+    bool visible = false;
+    for (int y = 0; y < selected.height() && !visible; ++y)
+      for (int x = 0; x < selected.width(); ++x) {
+        const auto pixel = selected.pixelColor(x, y);
+        if (highlight ? pixel.green() > pixel.red() + 100 && pixel.green() > pixel.blue() + 100
+                      : pixel.red() > pixel.green() + 100 && pixel.red() > pixel.blue() + 100) {
+          visible = true;
+          break;
+        }
+      }
+    check(visible, highlight ? "selected highlight visible" : "selected font color visible");
     check(button->isChecked(),"palette sets pressed state");
     const auto shot = button->grab().toImage();
     QRect line;

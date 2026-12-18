@@ -5,30 +5,33 @@
 // contents in a mirror, so normal typing copies only the affected paragraph.
 class UndoHistory : public QObject {
   struct State {
-    int block; // -1 for structural edits (frames, lists, paragraph breaks)
+    int block; // -1 for a whole document (frames, lists, checkpoints)
+    int count, replaceCount;
     QTextDocumentFragment content;
     QTextBlockFormat format;
     QTextCharFormat initial;
     int anchor, position;
 
-    static QTextCursor range(QTextDocument *doc, int block) {
+    static QTextCursor range(QTextDocument *doc, int block, int count) {
       QTextCursor c(doc);
       if (block < 0)
         c.select(QTextCursor::Document);
       else {
         c = QTextCursor(doc->findBlockByNumber(block));
-        c.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        const auto last = doc->findBlockByNumber(block + count - 1);
+        c.setPosition(last.position() + last.length() - 1, QTextCursor::KeepAnchor);
       }
       return c;
     }
-    static State capture(QTextDocument *doc, int block, int anchor, int pos) {
-      const auto c = range(doc, block);
+    static State capture(QTextDocument *doc, int block, int anchor, int pos,
+                         int count = 1, int replaceCount = 1) {
+      const auto c = range(doc, block, count);
       const QTextCursor first(doc->findBlock(c.selectionStart()));
-      return {block, QTextDocumentFragment(c), first.blockFormat(),
+      return {block, count, replaceCount, QTextDocumentFragment(c), first.blockFormat(),
               first.blockCharFormat(), anchor, pos};
     }
     void restore(QTextDocument *doc) const {
-      auto c = range(doc, block);
+      auto c = range(doc, block, replaceCount);
       c.beginEditBlock();
       c.removeSelectedText();
       if (!content.isEmpty())
@@ -53,6 +56,7 @@ class UndoHistory : public QObject {
 
   void sync() {
     mirror.reset(doc->clone());
+    mirror->setLayoutEnabled(false);
     mirror->setUndoRedoEnabled(false);
   }
   void record(int pos, int removed, int added) {
@@ -67,19 +71,33 @@ class UndoHistory : public QObject {
     }
     const auto before = mirror->findBlock(pos);
     const auto after = doc->findBlock(pos);
-    const bool local = !resizing && before.isValid() && after.isValid() &&
+    // A split, join or paste replaces a contiguous run of paragraphs.
+    // Keep the old and new extents separately so undo and redo also work
+    // when the first or last paragraph is empty.
+    auto extent = [](QTextBlock first, int end) {
+      int count = 0;
+      for (auto b = first; b.isValid(); b = b.next()) {
+        if (b.textList() || QTextCursor(b).currentFrame() != b.document()->rootFrame())
+          break;
+        ++count;
+        if (end < b.position() + b.length())
+          return count;
+      }
+      return 0;
+    };
+    const int oldCount = extent(before, pos + removed);
+    const int newCount = extent(after, pos + added);
+    const bool local = !resizing && oldCount && newCount &&
         before.blockNumber() == after.blockNumber() &&
         before.position() == after.position() &&
-        pos + removed < before.position() + before.length() &&
-        pos + added < after.position() + after.length() &&
-        !before.textList() && !after.textList() &&
-        mirror->blockCount() == doc->blockCount();
+        mirror->blockCount() - oldCount == doc->blockCount() - newCount;
     const int block = local ? after.blockNumber() : -1;
     if (!automatic) {
       // Qt coalesces consecutive keystrokes without another undoCommandAdded.
       if (resizing ? !resizeRecorded :
-          (newCommand || past.isEmpty() || past.last().block != block)) {
-        past.append(State::capture(mirror.get(), block, pos + removed, pos));
+           (newCommand || past.isEmpty() || past.last().block != block ||
+            (local && (oldCount != 1 || newCount != 1 || past.last().replaceCount != 1)))) {
+        past.append(State::capture(mirror.get(), block, pos + removed, pos, oldCount, newCount));
         resizeRecorded = resizing;
         if (past.size() > undoLimit)
           past.removeFirst();
@@ -88,7 +106,7 @@ class UndoHistory : public QObject {
     }
     newCommand = automatic;
     if (local)
-      State::capture(doc, block, 0, 0).restore(mirror.get());
+      State::capture(doc, block, 0, 0, newCount, oldCount).restore(mirror.get());
     else
       sync();
     notify();
@@ -137,6 +155,10 @@ public:
     }
   }
   bool automatic = false;
+  // The view's contentsChange handler runs before record() updates the mirror.
+  QTextBlock previousBlock(int pos) const {
+    return mirror && !restoring ? mirror->findBlock(pos) : QTextBlock();
+  }
   std::function<void()> changed;
   UndoHistory() {
     cleanup.setSingleShot(true);
@@ -187,12 +209,13 @@ public:
     auto &to = redo ? past : future;
     if (restoring || resizing || from.isEmpty() || doc != edit->document())
       return false;
-    if (from.last().block >= doc->blockCount())
+    if (from.last().block >= 0 && from.last().block + from.last().replaceCount > doc->blockCount())
       return false;
     QScopedValueRollback<bool> guard(restoring, true);
     const auto state = from.takeLast();
     const auto cursor = edit->textCursor();
-    to.append(State::capture(doc, state.block, cursor.anchor(), cursor.position()));
+    to.append(State::capture(doc, state.block, cursor.anchor(), cursor.position(),
+                             state.replaceCount, state.count));
     if (to.size() > (redo ? undoLimit : redoLimit))
       to.removeFirst();
     state.restore(doc);

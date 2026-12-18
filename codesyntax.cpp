@@ -123,6 +123,11 @@ public:
   }
 };
 
+Lexer &lexer() {
+  static thread_local Lexer instance;
+  return instance;
+}
+
 struct Fence {
   int revision = 0, state = 0;
   QString marker, language;
@@ -157,9 +162,8 @@ bool readFence(QTextBlock first, Fence &fence) {
     offsets.append(code.size());
     code += text + '\n';
   }
-  static thread_local Lexer lexer;
   Spans spans;
-  if (!lexer.scan(fence.language, code, spans))
+  if (!lexer().scan(fence.language, code, spans))
     return false;
   int next = 0;
   offsets.append(code.size());
@@ -179,6 +183,25 @@ bool readFence(QTextBlock first, Fence &fence) {
   }
   return true;
 }
+}
+
+QVector<QColor> colors(const QString &language, const QString &code) {
+  const auto id = registry().names.value(language);
+  if (id.isEmpty() || code.size() > 65536)
+    return {};
+  for (const auto line : QStringView(code).tokenize(u'\n'))
+    if (line.size() > 4000 || line.trimmed().startsWith(u"```"))
+      return {};
+  Spans spans;
+  if (!lexer().scan(id, code + '\n', spans))
+    return {};
+  QVector<QColor> result(code.size());
+  for (const auto &span : spans) {
+    const int end = qMin(code.size(), span.start + span.length);
+    for (int i = qMax(0, span.start); i < end; ++i)
+      result[i] = span.color;
+  }
+  return result;
 }
 
 QStringList languages() {

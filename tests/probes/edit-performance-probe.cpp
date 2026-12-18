@@ -104,5 +104,21 @@ int main(int argc, char **argv) {
     qCritical() << "FAIL incremental syntax differs from reopening";
     return 5;
   }
+  const auto large = lines.repeated(4);
+  editor->load(fenced(large), "");
+  if (!QTest::qWaitFor([&] { return colors().first() == plain.first(); }, 3000))
+    return 6;
+  const auto normal = colors();
+  QTextCursor mid(page->document()->findBlockByNumber(150));
+  mid.insertText("/* ");
+  if (!QTest::qWaitFor([&] { return colors().last() != normal.last(); }, 3000))
+    return 7;
+  mid.insertText("*/ ");
+  QTest::qWait(15);
+  editor->load("无代码 plain", "");
+  QTest::qWait(100);
+  if (page->document()->begin().text() != "无代码 plain" ||
+      page->history.canUndo() || colors().last().style() != Qt::NoBrush)
+    return 8;
   return 0;
 }

@@ -159,6 +159,8 @@ namespace TableMeta {
 constexpr int BaseWidths = QTextFormat::UserProperty + 90;
 constexpr int PercentInfo = QTextFormat::UserProperty + 95;
 constexpr int BasePadding = QTextFormat::UserProperty + 96;
+constexpr int ContentFit = QTextFormat::UserProperty + 116;
+constexpr int WithinMargins = QTextFormat::UserProperty + 117;
 }
 
 namespace ZoomMeta {
@@ -417,7 +419,8 @@ inline void normalizeTable(QTextTable *table) {
   f.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
   f.setBorderBrush(Qt::black);
   f.setCellSpacing(0);
-  f.setAlignment(Qt::AlignLeft);
+  if (!f.hasProperty(QTextFormat::BlockAlignment))
+    f.setAlignment(Qt::AlignLeft);
   if (table->format() != f)
     table->setFormat(f);
   for (int r = 0; r < table->rows(); ++r)
@@ -512,7 +515,7 @@ inline QList<int> widths(QTextTable *table) {
 }
 inline QList<int> baseWidths(QTextTable *table) {
   const auto f = table->format();
-  if (f.hasProperty(TableMeta::PercentInfo))
+  if (f.hasProperty(TableMeta::PercentInfo) || f.boolProperty(TableMeta::ContentFit))
     return QList<int>(table->columns(), 0);
   QList<int> result;
   for (const auto &w : f.property(TableMeta::BaseWidths).toStringList())
@@ -523,6 +526,75 @@ inline int basePadding(QTextTable *table) {
   const auto f = table->format();
   return f.hasProperty(TableMeta::BasePadding)
              ? f.intProperty(TableMeta::BasePadding) : qRound(f.cellPadding());
+}
+inline double rowExtra(QTextTable *table, int row) {
+  const double pad = table->format().cellPadding();
+  for (int col = 0; col < table->columns(); ++col) {
+    const auto cell = table->cellAt(row, col);
+    if (cell.rowSpan() != 1)
+      continue;
+    const auto f = cell.format().toTableCellFormat();
+    if (f.hasProperty(QTextFormat::TableCellTopPadding) && f.hasProperty(QTextFormat::TableCellBottomPadding))
+      return qMax(0.0, f.topPadding() + f.bottomPadding() - 2 * pad);
+    return 0;
+  }
+  return 0;
+}
+inline void setRowExtra(QTextTable *table, int row, double extra) {
+  const double pad = table->format().cellPadding() + extra / 2;
+  for (int col = 0; col < table->columns(); ++col) {
+    auto cell = table->cellAt(row, col);
+    if (cell.column() != col || cell.rowSpan() != 1)
+      continue;
+    auto f = cell.format().toTableCellFormat();
+    if (extra > 0) {
+      f.setTopPadding(pad);
+      f.setBottomPadding(pad);
+    } else {
+      f.clearProperty(QTextFormat::TableCellTopPadding);
+      f.clearProperty(QTextFormat::TableCellBottomPadding);
+    }
+    if (f != cell.format())
+      cell.setFormat(f);
+  }
+}
+inline QJsonObject tableOptions(QTextTable *table) {
+  const auto f = table->format();
+  QJsonObject options;
+  if (f.boolProperty(TableMeta::ContentFit))
+    options["fit"] = true;
+  if (f.boolProperty(TableMeta::WithinMargins))
+    options["bounded"] = true;
+  if (f.alignment().testFlag(Qt::AlignRight))
+    options["align"] = "right";
+  else if (f.alignment().testFlag(Qt::AlignHCenter))
+    options["align"] = "center";
+  QJsonObject spacing;
+  for (int r = 0; r < table->rows(); ++r)
+    if (const double extra = rowExtra(table, r); extra > 0)
+      spacing[QString::number(r)] = extra;
+  if (!spacing.isEmpty())
+    options["rows"] = spacing;
+  return options;
+}
+inline void restoreTableOptions(QTextTable *table, const QJsonObject &options) {
+  if (options.isEmpty())
+    return;
+  auto f = table->format();
+  if (options["fit"].toBool())
+    f.setProperty(TableMeta::ContentFit, true);
+  if (options["bounded"].toBool())
+    f.setProperty(TableMeta::WithinMargins, true);
+  const auto align = options["align"].toString();
+  f.setAlignment(align == "right" ? Qt::AlignRight : align == "center" ? Qt::AlignHCenter : Qt::AlignLeft);
+  table->setFormat(f);
+  const auto spacing = options["rows"].toObject();
+  for (auto i = spacing.begin(); i != spacing.end(); ++i) {
+    bool ok;
+    const int row = i.key().toInt(&ok);
+    if (ok && row >= 0 && row < table->rows())
+      setRowExtra(table, row, qBound(0.0, i.value().toDouble(), 8192.0));
+  }
 }
 inline void read(QTextDocument *doc, QString source) {
   // Table layout is an optional comment; the table itself stays ordinary GFM.
@@ -664,9 +736,10 @@ inline void read(QTextDocument *doc, QString source) {
   for (auto *table : tables(doc)) {
     auto values = sizes.at(n++).toArray();
     QList<int> w;
-    for (int i = 1; i < values.size(); ++i)
+    for (int i = 1; i < values.size() && i <= table->columns(); ++i)
       w << qBound(0, values.at(i).toInt(), 4000);
     layoutTable(table, w, qBound(0, values.at(0).toInt(5), 60));
+    restoreTableOptions(table, values.at(table->columns() + 1).toObject());
   }
   static const QRegularExpression dimensions(R"((?:\||;size=)(\d{1,5})(?:x(\d{1,5}))?$)");
   for (auto b = doc->begin(); b.isValid(); b = b.next()) {
@@ -797,6 +870,8 @@ inline QString write(QTextDocument *doc, bool pure = false) {
   std::unique_ptr<QTextDocument> pureDoc;
   if (pure) {
     pureDoc.reset(doc->clone());
+    pureDoc->setLayoutEnabled(false);
+    pureDoc->setUndoRedoEnabled(false);
     struct FormatChange {
       int from, to;
       QTextCharFormat format;
@@ -878,6 +953,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         linkFonts.append(frag);
       }
       QString value;
+      QString combined;
       bool linkLabel = false;
       int length = frag.length();
       if (f.isImageFormat() && f.hasProperty(FormulaMeta::Source)) {
@@ -912,7 +988,6 @@ inline QString write(QTextDocument *doc, bool pure = false) {
       } else {
         const bool heading = b.blockFormat().headingLevel() > 0;
         // A local Chinese/Latin font switch must not split one link or web style.
-        QString combined;
         if (f.isAnchor() || (f.hasProperty(FontMeta::MissingFamilies) && !special(f))) {
           auto logical = [](QTextCharFormat cf) {
             FontMeta::restoreFamilies(cf);
@@ -1001,6 +1076,20 @@ inline QString write(QTextDocument *doc, bool pure = false) {
       }
       if (!value.isEmpty())
         replacements << Replacement{frag.position(), length, value, false, false, false, body, linkLabel};
+      else if (length >= 128 && !special(f) && !f.fontItalic() &&
+               f.fontWeight() < QFont::Bold && !f.fontStrikeOut() && !QTextCursor(b).currentTable()) {
+        // Qt's 80-column wrapper repeatedly scans long runs of spaces
+        // in imported pages. Preserve interior whitespace verbatim; leave
+        // indentation and trailing hard breaks to the Markdown writer.
+        static const QRegularExpression spaces(" {128,}");
+        const auto text = combined.isNull() ? frag.text() : combined;
+        for (const auto &match : spaces.globalMatch(text)) {
+          const int start = frag.position() + match.capturedStart();
+          const int count = match.capturedLength();
+          if (start > b.position() && start + count < b.position() + b.length() - 1)
+            replacements << Replacement{start, count, match.captured(), false, false, false, body};
+        }
+      }
     }
     if (body) {
       const bool hard = b.blockFormat().boolProperty(BlockMeta::HardBreak) && bodyLine(b.next());
@@ -1034,6 +1123,9 @@ inline QString write(QTextDocument *doc, bool pure = false) {
     QJsonArray row{basePadding(table)};
     for (int w : baseWidths(table))
       row.append(w);
+    if (!pure)
+      if (auto options = tableOptions(table); !options.isEmpty())
+        row.append(options);
     sizes.append(row);
   }
   QString result;
@@ -1050,7 +1142,10 @@ inline QString write(QTextDocument *doc, bool pure = false) {
     result = sourceDoc->toMarkdown();
   else {
     std::unique_ptr<QTextDocument> copy(sourceDoc->clone());
+    copy->setLayoutEnabled(false);
+    copy->setUndoRedoEnabled(false);
     QTextCursor c(copy.get());
+    c.beginEditBlock();
     // Qt writes one link per format run. Merge script-specific display
     // fonts on the export copy so a bilingual label stays a single link.
     for (const auto &frag : linkFonts) {
@@ -1091,6 +1186,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
       table->cellAt(1, 0).firstCursorPosition().insertText(extraRow);
       padded = true;
     }
+    c.endEditBlock();
     result = copy->toMarkdown();
     if (padded) {
       auto lines = result.split('\n');

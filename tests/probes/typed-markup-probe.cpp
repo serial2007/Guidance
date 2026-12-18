@@ -15,6 +15,13 @@ int main(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir temp;
   dataDirectory() = temp.path();
+  initializePreferences(preferences());
+  const auto fonts = qEnvironmentVariable("GUIDANCE_TEST_FONTS").split(';');
+  if (fonts.size() == 3) {
+    preferences().setValue("fontQueue", QStringList{fonts[0]});
+    preferences().setValue("englishFontOverride", fonts[1]);
+    preferences().setValue("codeFont", fonts[2]);
+  }
   Diary d(temp.path());
   check(d.start(), "startup");
   d.resize(1440, 780);
@@ -37,6 +44,50 @@ int main(int argc, char **argv) {
       QTest::keyClicks(input->isVisible() ? static_cast<QWidget *>(input) : page, QString(ch));
     app.processEvents();
   };
+  auto commit = [&](const QString &s) {
+    QInputMethodEvent event;
+    event.setCommitString(s);
+    QApplication::sendEvent(input->isVisible() ? static_cast<QWidget *>(input) : page, &event);
+    app.processEvents();
+  };
+  for (const auto &mark : {QString("$"), QString("`")}) {
+    load("中文");
+    page->moveCursor(QTextCursor::End);
+    type(mark);
+    const auto family = page->currentCharFormat().fontFamilies().toStringList().value(0);
+    check(family == preferences().value("englishFontOverride").toString(), "pending delimiter uses Latin font");
+    QKeyEvent compose(QEvent::KeyPress, Qt::Key_unknown, Qt::NoModifier);
+    QApplication::sendEvent(page, &compose);
+    commit("int");
+    if (mark == "$") {
+      check(ed->editingFormula() && input->toPlainText() == "int", "composition keeps pending dollar");
+      QTest::keyClick(input, Qt::Key_Escape);
+      check(page->toPlainText() == "中文" && !page->history.canUndo(), "cancel after composition");
+    } else {
+      check(page->toPlainText() == "中文int" && page->currentCharFormat().fontFixedPitch(),
+            "composition keeps pending tick");
+    }
+  }
+  load("");
+  commit("$int");
+  check(ed->editingFormula() && input->toPlainText() == "int", "combined IME inline formula");
+  commit("$");
+  check(!ed->editingFormula() && Markdown::write(page->document(), true) == "$int$", "IME closes formula");
+  load("");
+  commit("$$");
+  check(ed->editingFormula() && input->toPlainText().isEmpty(), "combined IME display opening");
+  commit("x$$");
+  check(!ed->editingFormula() && Markdown::write(page->document(), true).contains("$$\nx\n$$"),
+        "combined IME display close");
+  load("");
+  commit("`int`");
+  check(Markdown::write(page->document(), true) == "`int`" && !page->currentCharFormat().fontFixedPitch(),
+        "combined IME inline code");
+  load("");
+  commit("```int");
+  check(Markdown::code(page->textCursor().block()) && page->toPlainText()=="int", "combined IME fence");
+  commit("```");
+  check(!Markdown::code(page->textCursor().block()), "IME exits fence");
   load("");
   type("a`");
   check(!page->currentCharFormat().fontFixedPitch(), "pending tick");
@@ -81,9 +132,7 @@ int main(int argc, char **argv) {
         "fence on own line does not leave an empty code line");
   load("");
   type("before$");
-  QInputMethodEvent commit;
-  commit.setCommitString("变量");
-  QApplication::sendEvent(page, &commit);
+  commit("变量");
   check(ed->editingFormula() && input->toPlainText()=="变量", "formula via IME");
   QTest::keyClick(input, Qt::Key_Escape);
   check(page->toPlainText()=="before" && !ed->editingFormula(), "cancel typed formula");

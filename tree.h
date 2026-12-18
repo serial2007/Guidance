@@ -59,6 +59,8 @@ inline QString pronunciation(const QString &title) {
 }
 
 class Entry : public Item {
+  mutable QString sortKey;
+
 public:
   std::unique_ptr<EntryHistory> history;
   QString recentKey;
@@ -68,8 +70,17 @@ public:
   }
   void setData(int column, int role, const QVariant &value) override {
     if (role == Qt::EditRole || role == Qt::DisplayRole)
-      Item::setData(column, Pinyin, pronunciation(value.toString()));
+      sortKey.clear();
     Item::setData(column, role, value);
+  }
+  QVariant data(int column, int role) const override {
+    if (role != Pinyin)
+      return Item::data(column, role);
+    // The pinned header, file windows and manually ordered second-level
+    // entries never need to initialize ICU or transliterate their titles.
+    if (sortKey.isEmpty())
+      sortKey = pronunciation(text(0));
+    return sortKey;
   }
   bool operator<(const Item &other) const override {
     auto a = data(0, Pinyin).toString(), b = other.data(0, Pinyin).toString();

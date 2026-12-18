@@ -79,11 +79,11 @@ inline bool isMonospaceFamily(const QString &family) {
   return true;
 }
 
-inline const QStringList &monospaceFamilies() {
+inline const QStringList &monospaceFamilies(bool cachedOnly = false) {
   static QStringList families;
   static const auto connection = QObject::connect(qApp, &QGuiApplication::fontDatabaseChanged,
                                                   [] { families.clear(); });
-  if (families.isEmpty())
+  if (!cachedOnly && families.isEmpty())
     for (const auto &family : QFontDatabase::families())
       if (isMonospaceFamily(family))
         families.append(family);
@@ -1502,7 +1502,7 @@ public:
     page->setTextCursor(target);
   }
 
-  void table() {
+  void table(bool pure = false) {
     auto cursor = page->textCursor();
     if (Markdown::code(cursor.block()))
       return;
@@ -1517,7 +1517,9 @@ public:
     auto widths = table ? Markdown::baseWidths(table) : QList<int>();
     const auto initialWidths = widths;
     auto *width = number(0, 4000, widths.value(0), " px");
-    width->setSpecialValueText("自适应");
+    width->setSpecialValueText("铺满");
+    width->setEnabled(!pure);
+    padding->setEnabled(!pure);
     form->addRow("行数（含表头）", rows);
     form->addRow("列数", columns);
     form->addRow("每列宽度", width);
@@ -1528,6 +1530,7 @@ public:
       current = table->cellAt(cursor).column();
       single = number(0, 4000, widths.value(current), " px");
       single->setSpecialValueText("同其他列");
+      single->setEnabled(!pure);
       form->addRow("当前列宽", single);
     }
     buttons(dialog, form);
@@ -1561,6 +1564,12 @@ public:
         widths[current] = single->value();
       } else
         widths[current] = width->value();
+    }
+    if (!pure && (widths != initialWidths || !table->format().boolProperty(TableMeta::ContentFit))) {
+      auto f = table->format();
+      f.clearProperty(TableMeta::ContentFit);
+      f.setProperty(TableMeta::WithinMargins, true);
+      table->setFormat(f);
     }
     Markdown::layoutTable(table, widths, padding->value());
     cursor.endEditBlock();

@@ -154,7 +154,12 @@ class Office : public QWidget {
   bool painterApplying = false;
   std::function<void()> applyPainterSelection;
   QActionGroup *alignments = new QActionGroup(this);
-  QPrinter printer{QPrinter::HighResolution};
+  std::unique_ptr<QPrinter> printDevice;
+  QPrinter &printer() {
+    if (!printDevice)
+      printDevice = std::make_unique<QPrinter>(QPrinter::HighResolution);
+    return *printDevice;
+  }
   QFont defaultFont() const { return page->document()->defaultFont(); }
   static QIcon image(QString name, QIcon fallback = {}) {
     // Keep the coloured Oxygen artwork, but use thin Breeze line icons only
@@ -377,12 +382,24 @@ class Office : public QWidget {
     preferences().sync();
   }
   bool showingCodeFonts = false;
-  void fillFonts() {
+  bool pendingCodeFonts = false;
+  void fillFonts(bool expand = false) {
     QSignalBlocker block(family);
     auto value = family->currentText();
     auto recent = preferences().value("recentFonts").toStringList();
     showingCodeFonts = formatting->codeOnly();
-    auto installed = showingCodeFonts ? monospaceFamilies() : QFontDatabase::families();
+    // Probing glyph advances for every installed family takes hundreds of
+    // milliseconds. Only the font picker needs the full dual-width list.
+    pendingCodeFonts = showingCodeFonts && !expand && !family->hasFocus() &&
+                       monospaceFamilies(true).isEmpty();
+    auto installed = showingCodeFonts && !pendingCodeFonts
+                         ? monospaceFamilies() : QFontDatabase::families();
+    if (pendingCodeFonts) {
+      const auto current = codeFontFamily();
+      installed.removeIf([&](const QString &name) {
+        return name != current && !QFontDatabase::isFixedPitch(name);
+      });
+    }
     family->clear();
     family->addItem("<默认>");
     family->addItem("字体选项…");
@@ -846,7 +863,7 @@ public:
     if (type == "pdf") {
       QPrinter pdf(QPrinter::HighResolution);
       pdf.setOutputFormat(QPrinter::PdfFormat);
-      pdf.setPageLayout(printer.pageLayout());
+      pdf.setPageLayout(printer().pageLayout());
       pdf.setOutputFileName(name);
       printPdfScaled(doc, pdf, pdfScale);
       if (pdf.printerState() == QPrinter::Error || !QFileInfo::exists(name))
@@ -1362,9 +1379,13 @@ public:
   }
   explicit Office(QTextEdit *p, Formatting *f) : page(p), formatting(f) {
     family->setLineEdit(new ElidedLineEdit(family));
+    family->installEventFilter(this);
     page->viewport()->installEventFilter(this);
   }
   bool eventFilter(QObject *watched, QEvent *event) override {
+    if (watched == family && pendingCodeFonts &&
+        (event->type() == QEvent::FocusIn || event->type() == QEvent::MouseButtonPress))
+      fillFonts(true);
     if (watched == page->viewport() && event->type() == QEvent::MouseButtonRelease &&
         static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton &&
         painterActive && applyPainterSelection)
@@ -1470,19 +1491,19 @@ public:
       exportMenu->addAction(type.toUpper() + "…", this,
                             [this, type] { exportFile(type); });
     file->addAction("页面设置…", this,
-                    [this] { QPageSetupDialog(&printer, this).exec(); });
+                    [this] { QPageSetupDialog(&printer(), this).exec(); });
     standard->addSeparator();
     standardAction(file, "打印…", "document-print", [this] {
       double scale = 1.0;
-      if (QPrintDialog(&printer, this).exec() != QDialog::Accepted)
+      if (QPrintDialog(&printer(), this).exec() != QDialog::Accepted)
         return;
       if (!askScaleDialog("打印比例", "printScale", scale))
         return;
-      printPdfScaled(page->document(), printer, scale);
+      printPdfScaled(page->document(), printer(), scale);
     })->setShortcut(QKeySequence::Print);
     standardAction(file, "打印预览", "document-print-preview", [this] {
       auto copy = exportDocument(page->document());
-      QPrintPreviewDialog preview(&printer, this);
+      QPrintPreviewDialog preview(&printer(), this);
       connect(&preview, &QPrintPreviewDialog::paintRequested, &preview,
               [&](QPrinter *device) { copy->print(device); });
       preview.exec();
@@ -1745,7 +1766,7 @@ public:
     family->setFixedWidth(180);
     family->setInsertPolicy(QComboBox::NoInsert);
     fillFonts();
-    connect(qApp, &QGuiApplication::fontDatabaseChanged, this, &Office::fillFonts,
+    connect(qApp, &QGuiApplication::fontDatabaseChanged, this, [this] { fillFonts(); },
             Qt::QueuedConnection);
     family->completer()->setFilterMode(Qt::MatchContains);
     family->completer()->setCompletionMode(QCompleter::PopupCompletion);

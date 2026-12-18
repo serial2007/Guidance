@@ -83,4 +83,34 @@ $$)";
   req(bottoms.size()==5,"two mixed formulas surrounded by text");
   req(qAbs(bottoms[1]-bottoms[3])<=scale && qAbs(bottoms[1]-bottoms[2])<=2*scale,
       "inline and display capitals share painted text baseline");
+  for (const auto &math : {QString("latex"), QString("\\frac{1}{2}")}) {
+    ed->load("`int main()`\n$"+math+"$\nnext", "");
+    app.processEvents();
+    auto formula=page->document()->find(QString(QChar::ObjectReplacementCharacter));
+    req(!formula.isNull(), "formula on its own line");
+    const auto block=formula.block();
+    const auto position=formula.selectionStart();
+    auto measure=[&] {
+      app.processEvents();
+      auto cf=cursor(position+1).charFormat().toImageFormat();
+      const auto frame=page->formulaFrame(position,cf);
+      const auto h=cf.doubleProperty(FormulaMeta::HeightAt10);
+      const auto base=cf.doubleProperty(FormulaMeta::InlinePadTop)+h*(1-cf.doubleProperty(FormulaMeta::DescentFraction));
+      const auto y=frame.y()+frame.height()*base/FormulaMeta::totalHeightAt10(cf,h);
+      const auto next=page->cursorRect(QTextCursor(block.next())).top();
+      const auto line=block.layout()->lineAt(0);
+      std::cerr<<"math="<<qPrintable(math)<<" y="<<y<<" next="<<next<<" top="<<frame.top()
+               <<" height="<<line.height()<<" ascent="<<line.ascent()<<" pad="<<base<<" frame="<<frame.height()<<"\n";
+      return QPointF(y,next);
+    };
+    auto same=[](QPointF a,QPointF b) {return qAbs(a.x()-b.x())<=1 && qAbs(a.y()-b.y())<=1;};
+    const auto alone=measure();
+    page->setTextCursor(cursor(position+1));
+    page->setCurrentCharFormat({});
+    QTest::keyClick(page,Qt::Key_H);
+    const auto withText=measure();
+    QTest::keyClick(page,Qt::Key_Backspace);
+    const auto removed=measure();
+    req(same(alone,withText) && same(removed,withText),"inline math retains text baseline and line advance without text");
+  }
   return 0;}

@@ -79,6 +79,34 @@ int main(int argc, char **argv) {
   key(Qt::Key_Y);
   check(p->toPlainText().startsWith("second") && p->textCursor().selectedText()=="second",
         "redo line move and selection");
+  editor->load("head\n\none **bold**\ntwo\nthree\n\nend", "");
+  const auto originalLines = Markdown::write(p->document(), true);
+  auto span = p->document()->find("one");
+  span.setPosition(p->document()->find("three").selectionEnd(), QTextCursor::KeepAnchor);
+  p->setTextCursor(span);
+  QApplication::clipboard()->setText("甲\n乙\n丙\n丁");
+  key(Qt::Key_V);
+  const auto pasted = p->toPlainText();
+  check(pasted=="head\n甲\n乙\n丙\n丁\nend", "replace across paragraphs");
+  QTest::keyClick(p, Qt::Key_Return);
+  QTest::keyClick(p, Qt::Key_Return);
+  app.processEvents();
+  check(p->toPlainText()=="head\n甲\n乙\n丙\n丁\n\n\nend", "two empty paragraphs");
+  key(Qt::Key_Z);
+  key(Qt::Key_Z);
+  check(p->toPlainText()==pasted, "undo consecutive splits");
+  key(Qt::Key_Z);
+  check(Markdown::write(p->document(), true)==originalLines &&
+        p->document()->find("bold").charFormat().fontWeight()>=QFont::Bold,
+        "undo range restores emphasis and hard breaks");
+  key(Qt::Key_Y);
+  key(Qt::Key_Y);
+  check(p->toPlainText()=="head\n甲\n乙\n丙\n丁\n\nend", "redo paste and empty tail");
+  QTest::keyClick(p, Qt::Key_Backspace);
+  app.processEvents();
+  check(p->toPlainText()==pasted, "merge empty paragraph");
+  key(Qt::Key_Z);
+  check(p->toPlainText()=="head\n甲\n乙\n丙\n丁\n\nend", "undo merge restores empty paragraph");
   editor->load("- item1\n- item2\n\n|col|b|\n|---|---|\n|a|$x^2$|\n", "");
   const auto initial = p->toPlainText();
   auto *table = Markdown::tables(p->document()).first();

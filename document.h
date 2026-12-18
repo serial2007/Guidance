@@ -242,6 +242,7 @@ inline QString write(QTextDocument *doc) {
     }
   }
   std::unique_ptr<QTextDocument> htmlDoc(doc->clone());
+  htmlDoc->setLayoutEnabled(false);
   htmlDoc->setUndoRedoEnabled(false);
   QTextCursor batch(htmlDoc.get());
   batch.beginEditBlock();
@@ -301,7 +302,14 @@ inline QString write(QTextDocument *doc) {
     if (bf != b.blockFormat())
       bc.setBlockFormat(bf);
   }
+  int tableIndex = 0;
   for (auto *table : Markdown::tables(htmlDoc.get())) {
+    auto options = Markdown::tableOptions(table);
+    if (!options.isEmpty()) {
+      options["tableIndex"] = tableIndex;
+      blocks.append(options);
+    }
+    ++tableIndex;
     auto f = table->format();
     const int cols = table->columns();
     if (f.hasProperty(TableMeta::PercentInfo)) {
@@ -334,6 +342,8 @@ inline QString write(QTextDocument *doc) {
     f.setCellPadding(Markdown::basePadding(table));
     f.clearProperty(TableMeta::BasePadding);
     f.setLeftMargin(0);
+    f.setRightMargin(0);
+    f.setAlignment(Qt::AlignLeft);
     table->setFormat(f);
   }
   batch.endEditBlock();
@@ -354,7 +364,8 @@ inline bool read(QTextDocument *doc, const QString &html) {
           QByteArray::fromBase64(html.mid(pos + 14).chopped(3).toLatin1()))
           .array();
   doc->setHtml(html.left(pos));
-  for (auto *table : Markdown::tables(doc))
+  const auto tables = Markdown::tables(doc);
+  for (auto *table : tables)
     Markdown::normalizeTable(table);
   QHash<QString, QList<int>> blocksByHash;
   for (auto b = doc->begin(); b.isValid(); b = b.next())
@@ -362,6 +373,11 @@ inline bool read(QTextDocument *doc, const QString &html) {
   QSet<int> usedBlocks;
   for (const auto &entry : blocks) {
     auto meta = entry.toObject();
+    if (meta.contains("tableIndex")) {
+      if (auto *table = tables.value(meta["tableIndex"].toInt(-1)))
+        Markdown::restoreTableOptions(table, meta);
+      continue;
+    }
     const int originalNumber = meta["block"].toInt();
     const QString wantedHash = meta["text"].toString();
     int blockNumber = originalNumber;

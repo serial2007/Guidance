@@ -77,10 +77,16 @@ int main(int argc, char **argv) {
                 .charFormat().fontWeight() < QFont::Bold, "ordinary first row");
   page->setTextCursor(t->cellAt(0, 1).firstCursorPosition());
   auto *bar = d.findChild<QToolBar *>("tableToolbar");
-  check(bar && bar->actions().size() == 8 && bar->toolButtonStyle() == Qt::ToolButtonIconOnly,
+  check(bar && bar->toolButtonStyle() == Qt::ToolButtonIconOnly,
         "compact table toolbar");
-  for (auto *a : bar->actions())
+  int commands = 0;
+  for (auto *a : bar->actions()) {
+    if (a->isSeparator())
+      continue;
+    ++commands;
     check(!a->icon().isNull() && !a->toolTip().isEmpty(), "icons with labels");
+  }
+  check(commands == 13, "table editing and layout commands");
   app.processEvents();
   shot(bar, "table-actions");
   mode->click();
@@ -175,6 +181,12 @@ int main(int argc, char **argv) {
   for (int y = page->cursorRect(QTextCursor(first)).center().y(); y <= last.center().y(); ++y)
     check(rendered.pixelColor(rendered.width() - 40, y) == QColor("#edf1f6"), "no white gaps in code");
 
+  const auto padding = QString(1200, ' ');
+  const auto paddedText = "left" + padding + "right";
+  ed->load(paddedText, {});
+  for (bool pure : {false, true})
+    check(Markdown::write(page->document(), pure) == paddedText,
+          "long interior spaces survive export without hard breaks");
   ed->showSource(true);
   auto *vertical = src->verticalScrollBar();
   for (const auto &text : {QString(), QStringLiteral("一行\n末行"),

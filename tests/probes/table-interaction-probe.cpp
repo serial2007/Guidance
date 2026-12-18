@@ -241,7 +241,11 @@ int main(int argc,char**argv){
   for(int width:{910,1460,initialSize.width()}){
     d.resize(width,initialSize.height());app.processEvents();page->reflowLayout();
     req(Markdown::baseWidths(t)==logical,"resize preserves logical width");
-    req(page->document()->documentLayout()->frameBoundingRect(t).right()<=page->viewport()->width()+1,"actual frame fits");
+    // frameBoundingRect starts at the first cell's text and includes both
+    // outer margins in its width. Measure the last cell's edge instead.
+    auto last=t->cellAt(0,t->columns()-1).firstCursorPosition().block();
+    const auto edge=page->document()->documentLayout()->blockBoundingRect(last).right()+t->format().cellPadding()+1;
+    req(edge<=page->viewport()->width()+1,"actual table fits");
   }
   if(page->viewport()->width()!=maxW){
     d.resize(d.width()+int(maxW)-page->viewport()->width(),initialSize.height());
