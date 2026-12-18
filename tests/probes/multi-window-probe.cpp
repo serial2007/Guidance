@@ -168,6 +168,42 @@ int main(int argc, char **argv) {
   action(x, "保存")->trigger();
   check(QTest::qWaitFor([&] { return p->toPlainText() == "updated independent"; }, 4000),
         "standalone reader refreshes while locked");
+  y.show();
+  auto *writer = x.findChild<QTextEdit *>();
+  QString lines;
+  for (int i = 0; i < 180; ++i)
+    lines += QString("paragraph %1\n").arg(i);
+  writer->setPlainText(lines);
+  action(x, "保存")->trigger();
+  auto checkReadingPosition = [&](auto *view) {
+    check(QTest::qWaitFor([&] { return view->toPlainText().contains("paragraph 179"); }, 4000),
+          "long document refreshed");
+    auto selected = view->document()->find("paragraph 85");
+    view->setTextCursor(selected);
+    auto *bar = view->verticalScrollBar();
+    bar->setValue(bar->maximum() / 2);
+    app.processEvents();
+    const QPoint edge(10, 10);
+    const auto top = view->cursorForPosition(edge);
+    const auto line = top.block().text();
+    const int y = view->cursorRect(top).top();
+    check(line.startsWith("paragraph ") && bar->value() > 0, "scrolled into document");
+    for (bool insert : {true, false}) {
+      writer->setPlainText(insert ? "inserted above\nanother line\n" + lines : lines);
+      action(x, "保存")->trigger();
+      check(QTest::qWaitFor([&] { return view->toPlainText().startsWith("inserted above") == insert; }, 4000),
+            "reader received preceding edits");
+      app.processEvents();
+      const auto now = view->cursorForPosition(edge);
+      check(now.block().text() == line && view->cursorRect(now).top() == y,
+            "refresh preserves visible paragraph and offset");
+      check(view->textCursor().selectedText() == "paragraph 85", "refresh keeps selection on text");
+    }
+  };
+  checkReadingPosition(p);
+  action(y, "源码")->trigger();
+  checkReadingPosition(y.findChild<QMarkdownTextEdit *>());
+  action(y, "源码")->trigger();
   check(x.close() && QFile::rename(path, path + ".old"), "reader does not pin file");
   check(MdStore::writeBytes(path, "new file"), "replace while reader is open");
   action(y, "只读模式")->trigger();

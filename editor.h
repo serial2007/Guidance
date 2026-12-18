@@ -10014,22 +10014,61 @@ public:
     const bool raw = inSource();
     const auto old = raw ? source->textCursor() : page->textCursor();
     const int anchor = old.anchor(), position = old.position();
+    const auto before = old.document()->toRawText();
+    const auto edge = raw ? source->cursorForPosition({qRound(source->document()->documentMargin()), 0})
+                          : page->cursorForPosition(page->contentOrigin());
+    const int first = edge.position();
+    const int y = (raw ? source->cursorRect(edge) : page->cursorRect(edge)).top();
     auto *scroll = raw ? source->verticalScrollBar() : page->verticalScrollBar();
-    const int top = scroll->value();
+    auto *horizontal = raw ? source->horizontalScrollBar() : page->horizontalScrollBar();
+    const int top = scroll->value(), left = horizontal->value();
     if (file) {
       loading = true;
       setPureMarkdownMode(rich.isEmpty());
     }
     load(body, rich, ending);
     QTextCursor cursor(raw ? source->document() : page->document());
-    const int last = cursor.document()->characterCount() - 1;
-    cursor.setPosition(qMin(anchor, last));
-    cursor.setPosition(qMin(position, last), QTextCursor::KeepAnchor);
+    // Raw text preserves the document's UTF-16 offsets, including objects and table cells.
+    const auto after = cursor.document()->toRawText();
+    const int limit = qMin(before.size(), after.size());
+    int prefix = 0, suffix = 0;
+    while (prefix < limit && before[prefix] == after[prefix])
+      ++prefix;
+    while (suffix < limit - prefix && before[before.size() - suffix - 1] == after[after.size() - suffix - 1])
+      ++suffix;
+    auto relocate = [&](int pos) -> int {
+      if (pos < prefix || prefix == before.size())
+        return pos;
+      if (pos >= before.size() - suffix)
+        return pos + after.size() - before.size();
+      // Edits on both sides: follow a unique unchanged passage if it survived.
+      const int start = qMax(0, pos - 48);
+      const auto context = QStringView(before).mid(start, pos - start + 48);
+      const auto match = after.indexOf(context);
+      if (!context.isEmpty() && match >= 0 && after.indexOf(context, match + 1) < 0)
+        return match + pos - start;
+      return qMin<qsizetype>(pos, after.size() - suffix);
+    };
+    cursor.setPosition(relocate(anchor));
+    cursor.setPosition(relocate(position), QTextCursor::KeepAnchor);
     if (raw)
       source->setTextCursor(cursor);
     else
       page->setTextCursor(cursor);
+    horizontal->setValue(left);
     scroll->setValue(top);
+    if (top == 0)
+      return;
+    cursor.setPosition(relocate(first));
+    if (raw) {
+      // QPlainTextEdit scrolls by visual lines, not pixels.
+      const auto block = cursor.block();
+      source->document()->documentLayout()->blockBoundingRect(block);
+      const auto line = block.layout()->lineForTextPosition(cursor.positionInBlock());
+      scroll->setValue(block.firstLineNumber() + (line.isValid() ? line.lineNumber() : 0));
+    } else {
+      scroll->setValue(scroll->value() + page->cursorRect(cursor).top() - y);
+    }
   }
   void load(const QString &body, const QString &rich, const QString &ending = {},
             std::unique_ptr<EntryHistory> saved = {}) {
