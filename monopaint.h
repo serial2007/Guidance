@@ -255,6 +255,35 @@ void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF startPoin
   }
 }
 
+// Qt draws <hr> with an unfiltered one-unit pen. At fractional scaling
+// it can cover one or two solid rows depending on the scroll offset.
+inline void drawRule(QTextEdit *view, QPainter &painter, const QTextBlock &block) {
+  const auto device = painter.deviceTransform();
+  if (qFuzzyCompare(device.m22(), qreal(qRound(device.m22()))))
+    return;
+  auto *bar = view->horizontalScrollBar();
+  const int x = view->isRightToLeft() ? bar->maximum() - bar->value() : bar->value();
+  const auto rect = view->document()->documentLayout()->blockBoundingRect(block)
+                        .translated(-x, -view->verticalScrollBar()->value());
+  const auto format = block.blockFormat();
+  const auto width = format.lengthProperty(QTextFormat::BlockTrailingHorizontalRulerWidth).value(rect.width());
+  if (width <= 0)
+    return;
+  const auto color = format.hasProperty(QTextFormat::BackgroundBrush)
+                         ? format.background().color()
+                         : view->palette().color(QPalette::Inactive, QPalette::WindowText);
+  // Replace the native stroke before selection tinting. Snap its upper
+  // edge, leaving only the fractional bottom row for antialiasing.
+  QRectF line(rect.center().x() - width / 2, rect.center().y() - 0.5, width, 1);
+  painter.fillRect(line.adjusted(-1, -1, 1, 1), view->palette().base());
+  const qreal top = device.map(line.topLeft()).y();
+  line.translate(0, (qRound(top) - top) / device.m22());
+  painter.save();
+  painter.setRenderHint(QPainter::Antialiasing);
+  painter.fillRect(line, color);
+  painter.restore();
+}
+
 template <typename Edit>
 QRegion centerVisible(Edit *view, QTextBlock first, const QRect &dirty, bool cursorOn) {
   QPainter painter(view->viewport());
@@ -274,6 +303,8 @@ QRegion centerVisible(Edit *view, QTextBlock first, const QRect &dirty, bool cur
     if (paper.style() == Qt::NoBrush)
       paper = view->palette().base();
     if constexpr (std::is_base_of_v<QTextEdit, Edit>) {
+      if (b.length() == 1 && Markdown::horizontalRule(b))
+        drawRule(view, painter, b);
       if (view->cursorWidth() && selection.hasSelection()) {
         // Qt's selection format also discards character backgrounds, even
         // with a translucent brush. Tint the already painted row instead.

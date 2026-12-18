@@ -96,7 +96,7 @@ if(GUIDANCE_BUILD_TESTS)
       ENVIRONMENT "QT_QPA_PLATFORM=offscreen;TMPDIR=${test_tmp};TEMP=${test_tmp};TMP=${test_tmp};GUIDANCE_CORPUS_DIR=${test_tmp}/corpus")
   endforeach()
   set_tests_properties(corpus-render-probe PROPERTIES FIXTURES_REQUIRED corpus)
-  foreach(scale IN ITEMS 1.25 2)
+  foreach(scale IN ITEMS 1.25 1.5 1.75 2)
     add_test(NAME image-sampling-${scale} COMMAND image-sampling-probe ${scale})
     set_tests_properties(image-sampling-${scale} PROPERTIES
       ENVIRONMENT "QT_QPA_PLATFORM=offscreen;TMPDIR=${test_tmp};TEMP=${test_tmp};TMP=${test_tmp}")

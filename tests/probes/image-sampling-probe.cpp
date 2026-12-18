@@ -65,4 +65,39 @@ int main(int argc, char **argv) {
   sample(qRound(80*dpr), 80, false);
   sample(512, 80, false);
   sample(16, 96, true);
+
+  // Measure actual pixel coverage, including the antialiased edge, as
+  // the same rule passes through every fractional device-pixel phase.
+  auto *doc = new QTextDocument;
+  Markdown::read(doc, QString("before\n\n---\n\nafter\n\n").repeated(12));
+  page.adoptDocument(doc);
+  QPalette colors = page.palette();
+  colors.setColor(QPalette::Base, Qt::white);
+  colors.setColor(QPalette::WindowText, Qt::black);
+  page.setPalette(colors);
+  page.reflowLayout();
+  app.processEvents();
+  const auto rule = doc->begin().next();
+  check(Markdown::horizontalRule(rule), "Markdown rule");
+  const auto rect = doc->documentLayout()->blockBoundingRect(rule);
+  for (int scroll = 0; scroll < 8; ++scroll) {
+    page.verticalScrollBar()->setValue(scroll);
+    check(page.verticalScrollBar()->value() == scroll, "scroll position");
+    const auto image = page.viewport()->grab().toImage();
+    const int y = qRound((rect.center().y() - scroll) * dpr);
+    for (const auto fraction : {0.15, 0.5, 0.85}) {
+      const int x = qRound((rect.left() + rect.width() * fraction) * dpr);
+      int coverage = 0, peak = 0;
+      for (int row = y - 4; row <= y + 4; ++row) {
+        const int ink = 255 - qGray(image.pixel(x, row));
+        coverage += ink;
+        peak = qMax(peak, ink);
+      }
+      if (qAbs(coverage - 255 * dpr) > 3 || peak < 254) {
+        fprintf(stderr, "DPR %g scroll %d at %d,%d: coverage %d peak %d\n",
+                dpr, scroll, x, y, coverage, peak);
+        check(false, "stable rule thickness while scrolling");
+      }
+    }
+  }
 }
