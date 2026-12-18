@@ -369,12 +369,23 @@ inline bool standaloneFormula(const QTextBlock &b) {
   }
   return found;
 }
+inline bool horizontalRule(const QTextBlock &b) {
+  return b.isValid() && b.blockFormat().hasProperty(QTextFormat::BlockTrailingHorizontalRulerWidth);
+}
+inline std::unique_ptr<QTextDocument> cloneDocument(const QTextDocument *doc, bool layout = false) {
+  std::unique_ptr<QTextDocument> copy(doc->clone());
+  copy->setLayoutEnabled(layout);
+  copy->setUndoRedoEnabled(false);
+  // QTextDocument::clone drops the format of an empty first paragraph.
+  if (horizontalRule(doc->begin()))
+    QTextCursor(copy.get()).setBlockFormat(doc->begin().blockFormat());
+  return copy;
+}
 inline bool bodyLine(const QTextBlock &b) {
   if (!b.isValid() || code(b) || b.textList() || QTextCursor(b).currentTable())
     return false;
   const auto f = b.blockFormat();
-  if (f.headingLevel() || f.intProperty(QTextFormat::BlockQuoteLevel) ||
-      f.hasProperty(QTextFormat::BlockTrailingHorizontalRulerWidth))
+  if (f.headingLevel() || f.intProperty(QTextFormat::BlockQuoteLevel) || horizontalRule(b))
     return false;
   return !standaloneFormula(b);
 }
@@ -662,6 +673,15 @@ inline void read(QTextDocument *doc, QString source) {
   const QString lineBreak = ":" + marker + "br" + marker;
   const auto preparedSource = SourceFormat::prepareTables(source, header, lineBreak);
   doc->setMarkdown(preparedSource);
+  // Qt inserts an empty paragraph before a leading rule, but leaves no
+  // paragraph for typing after a trailing one.
+  if (doc->begin().length() == 1 && bodyLine(doc->begin()) && horizontalRule(doc->begin().next()))
+    QTextCursor(doc).deleteChar();
+  if (horizontalRule(doc->lastBlock())) {
+    QTextCursor end(doc);
+    end.movePosition(QTextCursor::End);
+    end.insertBlock(standardParagraphFormat(doc), QTextCharFormat());
+  }
   if (!citations.isEmpty()) {
     const QRegularExpression token(marker + "r(\\d+)" + marker);
     QTextCursor c(doc);
@@ -864,9 +884,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
     return {};
   std::unique_ptr<QTextDocument> pureDoc;
   if (pure) {
-    pureDoc.reset(doc->clone());
-    pureDoc->setLayoutEnabled(false);
-    pureDoc->setUndoRedoEnabled(false);
+    pureDoc = cloneDocument(doc);
     struct FormatChange {
       int from, to;
       QTextCharFormat format;
@@ -899,7 +917,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
   struct Replacement {
     int pos, length;
     QString text;
-    bool codeCell = false;
+    bool resetBlockFormat = false;
     bool lineEnd = false;
     bool hardBreak = false;
     bool prose = false;
@@ -908,6 +926,12 @@ inline QString write(QTextDocument *doc, bool pure = false) {
   QList<Replacement> replacements;
   QList<QTextFragment> linkFonts;
   for (auto b = sourceDoc->begin(); b.isValid(); b = b.next()) {
+    // Qt emits a rule only when the next paragraph is written. Give it
+    // its own Markdown block even at EOF or immediately before a fence.
+    if (b.length() == 1 && horizontalRule(b) && !QTextCursor(b).currentTable()) {
+      replacements << Replacement{b.position(), 0, "---", true};
+      continue;
+    }
     if (code(b)) {
       const QTextCursor cursor(b);
       if (auto *table = cursor.currentTable()) {
@@ -1141,9 +1165,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
   if (replacements.isEmpty() && sizes.isEmpty() && linkFonts.isEmpty())
     result = sourceDoc->toMarkdown();
   else {
-    std::unique_ptr<QTextDocument> copy(sourceDoc->clone());
-    copy->setLayoutEnabled(false);
-    copy->setUndoRedoEnabled(false);
+    auto copy = cloneDocument(sourceDoc);
     QTextCursor c(copy.get());
     c.beginEditBlock();
     // Qt writes one link per format run. Merge script-specific display
@@ -1171,7 +1193,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
       c.setPosition(r.pos);
       c.setPosition(r.pos + r.length, QTextCursor::KeepAnchor);
       c.insertText(token(i), r.linkLabel ? c.charFormat() : QTextCharFormat());
-      if (r.codeCell)
+      if (r.resetBlockFormat)
         c.setBlockFormat(QTextBlockFormat());
     }
     separateFences(copy.get());

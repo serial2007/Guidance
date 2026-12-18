@@ -1,4 +1,5 @@
 #pragma once
+#include "markdown.h"
 #include <QtWidgets>
 
 // contentsChange reports the affected range after the edit. Keep its previous
@@ -60,9 +61,7 @@ class UndoHistory : public QObject {
       sourceLines = doc->toRawText().split(QChar::ParagraphSeparator);
       return;
     }
-    mirror.reset(doc->clone());
-    mirror->setLayoutEnabled(false);
-    mirror->setUndoRedoEnabled(false);
+    mirror = Markdown::cloneDocument(doc);
   }
   void syncSource(int block, int before, int after) {
     if (before > after)

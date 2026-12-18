@@ -50,6 +50,57 @@ int main(int argc, char **argv) {
     QApplication::sendEvent(input->isVisible() ? static_cast<QWidget *>(input) : page, &event);
     app.processEvents();
   };
+  auto checkRule = [&] {
+    auto *doc = page->document();
+    check(doc->blockCount() == 2 && Markdown::horizontalRule(doc->begin()) &&
+          doc->begin().text().isEmpty() && Markdown::bodyLine(doc->lastBlock()),
+          "one rule followed by an editable paragraph");
+    check(Markdown::write(doc, true).trimmed() == "---", "rule survives Markdown export at EOF");
+  };
+  load("");
+  type("--");
+  check(page->toPlainText() == "--", "two dashes stay literal");
+  type("-");
+  checkRule();
+  check(page->textCursor().block() == page->document()->lastBlock(), "cursor below rule");
+  page->undoWithCursor();
+  check(page->toPlainText() == "---" && page->textCursor().atEnd() &&
+        Markdown::bodyLine(page->textCursor().block()), "undo automatic rule");
+  page->redoWithCursor();
+  checkRule();
+  const auto ruleMd = Markdown::write(page->document());
+  ed->load(ruleMd, RichDocument::write(page->document()));
+  checkRule();
+  load(ruleMd);
+  checkRule();
+  load("before");
+  page->moveCursor(QTextCursor::End);
+  QTest::keyClick(page, Qt::Key_Return);
+  commit("---");
+  type("after");
+  const auto divided = Markdown::write(page->document(), true);
+  check(divided == "before\n\n---\n\nafter", "IME rule separates paragraphs");
+  load(divided);
+  check(Markdown::horizontalRule(page->document()->begin().next()) &&
+        page->toPlainText() == "before\n\nafter", "rule reopens between paragraphs");
+  load("");
+  type("a---b");
+  check(page->toPlainText() == "a---b", "embedded hyphens stay literal");
+  load("");
+  type("`---`");
+  check(page->toPlainText() == "---" && page->document()->find("---").charFormat().fontFixedPitch(),
+        "literal hyphens in inline code");
+  load("");
+  type("```---");
+  check(Markdown::code(page->textCursor().block()) && page->toPlainText() == "---",
+        "literal hyphens in a fence");
+  load("| a | b |\n|---|---|\n| x | y |");
+  auto cell = Markdown::tables(page->document()).first()->cellAt(1, 0).firstCursorPosition();
+  cell.deleteChar();
+  page->setTextCursor(cell);
+  type("---");
+  check(page->textCursor().currentTable() && page->textCursor().block().text() == "---",
+        "literal hyphens in a table cell");
   for (const auto &mark : {QString("$"), QString("`")}) {
     load("中文");
     page->moveCursor(QTextCursor::End);

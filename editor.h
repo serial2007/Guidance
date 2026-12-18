@@ -8529,9 +8529,40 @@ private:
     page->setCurrentCharFormat(old);
     page->setFocus();
   }
+  bool typeHorizontalRule(const QString &text) {
+    auto c = page->textCursor();
+    if (page->isReadOnly() || c.hasSelection() || !c.atBlockEnd() ||
+        c.positionInBlock() + text.size() != 3 || c.block().text() + text != "---" ||
+        !Markdown::bodyLine(c.block()) || Markdown::special(page->currentCharFormat()))
+      return false;
+    for (auto it = c.block().begin(); !it.atEnd(); ++it)
+      if (Markdown::special(it.fragment().charFormat()))
+        return false;
+
+    // Keep the literal line one undo away from the automatic conversion.
+    if (!page->insertTextWithScriptFonts(text))
+      page->insertPlainText(text);
+    c = page->textCursor();
+    const int end = c.position();
+    const auto body = Markdown::standardParagraphFormat(page->document());
+    auto rule = body;
+    rule.setProperty(QTextFormat::BlockTrailingHorizontalRulerWidth,
+                     QTextLength(QTextLength::PercentageLength, 100));
+    c.beginEditBlock();
+    c.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
+    c.removeSelectedText();
+    c.setBlockFormat(rule);
+    c.insertBlock(body, QTextCharFormat());
+    c.endEditBlock();
+    page->history.setUndoSelection(end, end);
+    page->setTextCursor(c);
+    page->reflowLayout();
+    page->ensureCursorVisible();
+    return true;
+  }
   bool typeDelimiter(const QString &text) {
     if (delimiter.isEmpty() && text != "`" && text != "$")
-      return false;
+      return text.startsWith('-') && typeHorizontalRule(text);
     auto c = page->textCursor();
     if (page->isReadOnly() || c.hasSelection() || text.isEmpty() || !text.front().isPrint()) {
       delimiter.clear();

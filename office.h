@@ -783,7 +783,7 @@ public:
     return {};
   }
   static std::unique_ptr<QTextDocument> exportDocument(QTextDocument *doc) {
-    std::unique_ptr<QTextDocument> copy(doc->clone());
+    auto copy = Markdown::cloneDocument(doc, true);
     copy->setBaseUrl(doc->baseUrl());
     // Equal formulas share one asset URL. Embed colored instances separately
     // so printing and HTML export never recolor their neighbours.
