@@ -1333,7 +1333,10 @@ public:
         // Remember the last automatic gap. A custom value must not start
         // scaling just because a later zoom step happens to match it.
         const int previous = logical.hasProperty(LayoutMeta::BodyGap) ? logical.intProperty(LayoutMeta::BodyGap) : gap;
-        const bool automatic = previous > 0 && logical.bottomMargin() == previous;
+        // Imported paragraphs can specify a line height without a margin.
+        // Qt reports 0 for an absent margin, even when the default is nonzero.
+        const bool automatic = !logical.hasProperty(QTextFormat::BlockBottomMargin) ||
+                               (previous > 0 && logical.bottomMargin() == previous);
         if (automatic)
           logical.setBottomMargin(gap);
         logical.setProperty(LayoutMeta::BodyGap, automatic ? gap : 0);
@@ -3854,7 +3857,10 @@ public:
       target.setProperty(BlockMeta::HardBreak, true);
     else
       target.clearProperty(BlockMeta::HardBreak);
-    target.setBottomMargin(source.bottomMargin());
+    if (source.hasProperty(QTextFormat::BlockBottomMargin))
+      target.setBottomMargin(source.bottomMargin());
+    else
+      target.clearProperty(QTextFormat::BlockBottomMargin);
     if (source.hasProperty(LayoutMeta::BodyGap))
       target.setProperty(LayoutMeta::BodyGap, source.intProperty(LayoutMeta::BodyGap));
     else
@@ -3891,8 +3897,6 @@ public:
       auto first = tail;
       const auto incoming = fragment.begin().blockFormat();
       copySeparator(first, incoming);
-      if (!incoming.hasProperty(QTextFormat::BlockBottomMargin))
-        first.setBottomMargin(Markdown::paragraphGap(document()));
       c.setBlockFormat(first);
     }
     c.insertFragment(QTextDocumentFragment(&fragment));

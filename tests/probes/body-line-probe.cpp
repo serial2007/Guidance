@@ -100,6 +100,46 @@ int main(int argc, char **argv) {
   ed->load(md, "");
   app.processEvents();
   verify();
+  const auto styled = [](const QString &text, bool bold = false) {
+    return "<span style=\"font-family:楷体;font-size:12.7796pt" +
+        QString(bold ? ";font-weight:700" : "") + "\">" + text + "</span>";
+  };
+  const auto before = styled(QString("示例内容").repeated(15)) + styled("重点", true) + styled("。");
+  const auto after = styled(QString("下一段正文").repeated(28));
+  auto checkMiddleGap = [&] {
+    app.processEvents();
+    auto *d = page->document();
+    d->documentLayout()->documentSize();
+    const auto hit = d->find("重点"), next = d->find("下一段");
+    const auto first = hit.block();
+    check(first.next() == next.block() && hit.charFormat().fontWeight() >= QFont::Bold &&
+          next.charFormat().fontWeight() < QFont::Bold, "styled paragraphs remain separate");
+    const auto advance = next.block().layout()->position().y() - first.layout()->position().y();
+    const auto height = first.layout()->lineCount() * LayoutMeta::bodyStep(first);
+    check(height > 0 && qAbs(advance - height - Markdown::paragraphGap(d)) < 0.1,
+          "one visible gap between wrapped, styled paragraphs");
+  };
+  ed->load("---\n\n前文\n\n" + before + "\n" + after + "\n\n" +
+           styled(QString(QChar::LineSeparator)) + "\n\n末尾", {});
+  checkMiddleGap();
+  ed->load("", {});
+  QMimeData mime;
+  mime.setHtml(QString("<p>前文</p><div style=\"line-height:100%\">%1</div>"
+                       "<div style=\"line-height:100%\">%2</div><p>末尾</p>").arg(before, after));
+  page->pasteMime(&mime, WritingPage::Paste::Rich);
+  checkMiddleGap();
+  page->setTextCursor(QTextCursor(page->document()->find("下一段").block()));
+  QTest::keyClick(page, Qt::Key_Backspace);
+  QTest::keyClick(page, Qt::Key_Return);
+  checkMiddleGap();
+  page->undoWithCursor();
+  check(page->document()->blockCount() == 3, "undo paragraph split");
+  page->redoWithCursor();
+  checkMiddleGap();
+  const auto saved = Markdown::write(page->document());
+  check(saved.contains("。</span>\n<span"), "a single LF separates styled paragraphs");
+  ed->load(saved, RichDocument::write(page->document()));
+  checkMiddleGap();
   const QString longLine = QString("the quick brown fox ").repeated(18).trimmed();
   const QString prose = longLine + "\n" + QString("中文").repeated(80) + "\n`a|b`\nlast";
   ed->load(prose, "");

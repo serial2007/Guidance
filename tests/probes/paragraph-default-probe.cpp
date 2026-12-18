@@ -60,6 +60,7 @@ int main(int argc, char **argv) {
   const QString file = "设为当前文件默认值", global = "设为全局默认值";
   const QList<int> local{17, 21, -5, 6, 0, 150}, shared{8, 4, 23, 1, 18, 125};
   const QList<int> custom{0, 0, 0, 0, 3, 100};
+  const QList<int> compact{0, 0, 0, 0, 0, 100};
   auto open = [&](Diary &d) {
     check(d.start(), "open file");
     d.show();
@@ -123,6 +124,8 @@ int main(int argc, char **argv) {
     action(d, "Markdown")->trigger();
     page->setTextCursor(page->document()->find("alpha"));
     setParagraph(d, "选中段落", custom);
+    page->setTextCursor(page->document()->find("beta"));
+    setParagraph(d, "选中段落", compact);
     action(d, "保存")->trigger();
     check(QFile::exists(path + ".html"), "explicit spacing gets a companion");
     check(d.close(), "close styled file");
@@ -132,8 +135,11 @@ int main(int argc, char **argv) {
     auto *page = open(d);
     setParagraph(d, file, {});
     auto *doc = page->document();
-    check(style(doc->find("alpha").block()) == custom && style(doc->find("beta").block()) == shared,
-          "follow global without overwriting explicit spacing after HTML round trip");
+    check(style(doc->find("alpha").block()) == custom && style(doc->find("beta").block()) == compact &&
+          style(doc->find("new").block()) == shared, "explicit spacing, including zero, survives reopening");
+    page->setTextCursor(QTextCursor(doc->find("beta").block()));
+    setParagraph(d, "当前段落", {});
+    check(style(doc->find("beta").block()) == shared, "restore default after explicit zero spacing");
     page->setTextCursor(doc->find("alpha"));
     setParagraph(d, "选中段落", {});
     check(style(doc->find("alpha").block()) == shared, "remove explicit paragraph override");

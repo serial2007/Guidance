@@ -35,7 +35,7 @@ inline QString write(QTextDocument *doc) {
     }
     if (f.boolProperty(BlockMeta::HardBreak)) {
       meta["hardBreak"] = true;
-      if (f.bottomMargin() == 0)
+      if (f.hasProperty(QTextFormat::BlockBottomMargin) && f.bottomMargin() == 0)
         meta["noGap"] = true;
     }
     if (Markdown::code(b)) {
@@ -462,7 +462,9 @@ inline bool read(QTextDocument *doc, const QString &html) {
       f.setProperty(BlockMeta::HardBreak, true);
       // Older versions forced every single LF to zero margin. Preserve
       // explicit zero spacing chosen in the paragraph dialog since then.
-      if (f.bottomMargin() == 0 && !meta["noGap"].toBool() && Markdown::bodyLine(b))
+      if (meta["noGap"].toBool())
+        f.setBottomMargin(0);
+      else if (f.bottomMargin() == 0 && Markdown::bodyLine(b))
         f.setBottomMargin(Markdown::paragraphGap(doc));
     }
     if (meta.contains("quote"))
@@ -479,6 +481,10 @@ inline bool read(QTextDocument *doc, const QString &html) {
       else {
         f.setProperty(LayoutMeta::ParagraphDefault, false);
         f.setProperty(LayoutMeta::BodyGap, 0);
+        // Qt omits zero margins on HTML import. An explicit paragraph
+        // override still owns that zero, even without a single-LF marker.
+        if (!f.hasProperty(QTextFormat::BlockBottomMargin))
+          f.setBottomMargin(0);
       }
     }
     c.setBlockFormat(f);
