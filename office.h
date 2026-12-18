@@ -1515,57 +1515,11 @@ public:
       preview.exec();
       page->viewport()->update();
     });
-    auto *locationMenu = file->addMenu("数据保存位置");
-    auto *locationGroup = new QActionGroup(locationMenu);
-    locationGroup->setExclusive(true);
-    auto addLocation = [&](const QString &label, const QString &key) {
-      auto *a = locationMenu->addAction(label);
-      a->setCheckable(true);
-      a->setChecked(preferences().value("dataLocation", "home").toString() == key);
-      a->setToolTip(dataDirForLocationKey(key));
-      locationGroup->addAction(a);
-      connect(a, &QAction::triggered, this, [this, key] {
-        if (chooseDataLocation)
-          chooseDataLocation(key);
-      });
-    };
-    addLocation("用户目录 ~/.Guidance（默认）", "home");
-    addLocation("当前目录 ./.Guidance", "portable");
-    auto *customLocation = locationMenu->addAction("自定义…");
-    customLocation->setCheckable(true);
-    customLocation->setChecked(
-        preferences().value("dataLocation", "home").toString() == "custom");
-    customLocation->setToolTip(
-        preferences().value("customDataLocation").toString());
-    locationGroup->addAction(customLocation);
-    connect(customLocation, &QAction::triggered, this, [this, customLocation] {
-      const QString start = preferences()
-                                .value("customDataLocation")
-                                .toString()
-                                .isEmpty()
-                            ? dataDirForLocationKey(
-                                  preferences()
-                                      .value("dataLocation", "home")
-                                      .toString())
-                            : preferences().value("customDataLocation").toString();
-      const QString dir = QFileDialog::getExistingDirectory(
-          this, "选择自定义数据目录", start);
-      if (dir.isEmpty()) {
-        customLocation->setChecked(
-            preferences().value("dataLocation", "home").toString() ==
-            "custom");
-        return;
-      }
-      preferences().setValue("customDataLocation", dir);
-      preferences().sync();
-      customLocation->setToolTip(dir);
-      bool ok = false;
-      if (chooseDataLocation)
-        ok = chooseDataLocation("custom");
-      if (!ok)
-        customLocation->setChecked(
-            preferences().value("dataLocation", "home").toString() ==
-            "custom");
+    file->addAction("打开日记本…", this, [this] {
+      const auto dir = QFileDialog::getExistingDirectory(
+          this, "打开日记本（选择空目录可新建）", QFileInfo(dataDirectory()).absolutePath());
+      if (!dir.isEmpty() && chooseDataLocation)
+        chooseDataLocation(dir);
     });
     file->addSeparator();
     file->addAction("关闭", this, [this] { window()->close(); });

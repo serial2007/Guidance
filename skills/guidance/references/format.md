@@ -46,7 +46,10 @@
 
 ## 本地链接与原生 ZIP
 
-- `main.cpp` 的 `documentLink` 和 `followLink` 以当前资源目录解析链接。词库通常以词库根目录为基准，独立文件以所在目录为基准。固定本机文件可用 Python 的 `Path.resolve().as_uri()` 生成 `file:///` 链接。避免二次编码，保留查询和片段的真实含义。点击一般使用 Ctrl 加单击。文内标题跳转用 `#标题`。
+- `Ctrl+K` 可插入网址、文件链接或日记本内已保存的公开页面。默认单击打开；启用「按住 Ctrl 单击打开超链接」后用 Ctrl 加单击。文内标题用 `#标题`。同一日记本内的页面和文档在当前窗口跳转。
+- `editor.h` 的 `encodeFileLink` 默认在同一挂载点（Windows 同一盘符）使用相对路径。文件链接开关为 `relativeFileLinks`，默认开启；页面链接独立优先使用相对路径。跨挂载点、跨盘或关闭文件相对路径时，文件链接写成 `file:///` URI。
+- `main.cpp` 的 `documentLink` 以日记本根目录或独立文档所在目录为基准。例如从 `云盘/Documents/.Guidance` 链接到 `云盘/class/课程/第 1 章.pdf`，写 `../../class/课程/第%201%20章.pdf`。页面链接取索引 `file` 字段，例如 `entries/复习.md`；普通链接不套用图片的 `../assets/` 规则。
+- 中文目录和文件名直接写 UTF-8 原文，不对整条路径调用 `quote()` 或 `as_uri()`。只转义会干扰解析的字符，例如文件名中的空格、`#`、`?`、`%` 分别写 `%20`、`%23`、`%3F`、`%25`，Markdown 目标中的括号可写 `%28`、`%29`。先分离查询和片段，不要转义 `#page=3` 中作为分隔符的 `#`。转换旧链接后核对解析结果与原目标一致。
 - 只读脚本的 `--links` 核对常见行内 `file:///` 地址，跳过远程主机。相对路径、引用式链接、复杂转义、代码示例和特殊图片写法需要另按原文检查。含素材图片且签名无法确定时，核对 `mdstore.cpp` 的匹配规则再判断缓存是否过时。
 - `entryarchive.cpp` 的原生 ZIP 根部为 `guidance.json`，包含 `format` 为 `Guidance-1`、`scope`、`roots` 和 `assets`。范围可为 `dictionary`、`first` 或 `second`，后两者只有一个根。每个节点保留 `title`、`body`、`rich`、`eol`、`bom`、`private`、`children` 和 `entries`。同类子项在 children，一级拥有的二级根在 entries。rich 不带磁盘哈希首行，body 使用内部素材路径。
 - 仅按授权范围打包子树。收集正文、富文本及块元数据中引用的素材图片。assets 将 `assets/原名.png` 映射到小写 SHA-256，ZIP 成员是 `assets/哈希值`，同内容只写一次。无素材时为 `{}`。外部文件链接仍依赖原路径。验证清单、成员哈希、引用集合和私密范围，拒绝意外路径及链接。压缩整个词库目录不能代替原生导入包。

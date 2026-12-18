@@ -12,12 +12,33 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QStringDecoder>
+#include <QStorageInfo>
 #include <QSvgRenderer>
 #include <numeric>
 #include <climits>
 #include <QtWidgets>
 #include <qmarkdowntextedit.h>
 #include "codesyntax.h"
+
+inline QString encodeFileLink(const QString &directory, const QString &file, bool relative) {
+  const auto target = QFileInfo(file).absoluteFilePath();
+  const auto path = QDir(directory).relativeFilePath(target);
+  bool sameRoot = !QDir::isAbsolutePath(path);
+#ifndef Q_OS_WIN
+  if (relative && sameRoot) {
+    const QStorageInfo base(directory), destination(target);
+    sameRoot = base.isValid() && destination.isValid() && base.rootPath() == destination.rootPath();
+  }
+#endif
+  QUrl url;
+  if (relative && sameRoot)
+    url.setPath(path.section('/', 0, 0).contains(':') ? "./" + path : path);
+  else
+    url = QUrl::fromLocalFile(target);
+  // Keep Unicode readable. Escape URL delimiters and Markdown link boundaries.
+  return url.toString(QUrl::EncodeSpaces | QUrl::EncodeDelimiters | QUrl::EncodeReserved)
+      .replace('(', "%28").replace(')', "%29");
+}
 
 inline void guidanceApplyHeadingSpacing(QTextBlockFormat &format, int level,
                                         const QTextDocument *doc) {
@@ -8368,7 +8389,68 @@ private:
         c.selectedText().contains(QChar::ParagraphSeparator) ||
         formatting.cursorInInlineCode(c))
       return;
-    auto url = QInputDialog::getText(this, "插入链接", "网址").trimmed();
+    QDialog dialog(this);
+    dialog.setWindowTitle("插入链接");
+    dialog.resize(500, 160);
+    QFormLayout form(&dialog);
+    QComboBox kind;
+    kind.addItems({"网址", "文件链接", "日记本内页面"});
+    form.addRow("类型", &kind);
+    QLineEdit address;
+    address.setPlaceholderText("https://");
+    QPushButton browse("选择文件…");
+    auto *targetRow = new QHBoxLayout;
+    targetRow->addWidget(&address);
+    targetRow->addWidget(&browse);
+    form.addRow(targetRow);
+    QComboBox pages;
+    form.addRow(&pages);
+#ifdef Q_OS_WIN
+    QCheckBox relative("同一盘符时使用相对路径");
+#else
+    QCheckBox relative("同一挂载点时使用相对路径");
+#endif
+    relative.setChecked(preferences().value("relativeFileLinks", true).toBool());
+    form.addRow(&relative);
+    QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    form.addRow(&buttons);
+    connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(&browse, &QPushButton::clicked, &dialog, [&] {
+      const auto file = QFileDialog::getOpenFileName(&dialog, "选择文件", assetDirectory());
+      if (!file.isEmpty())
+        address.setText(QDir::toNativeSeparators(file));
+    });
+    auto update = [&](int index) {
+      address.setVisible(index != 2);
+      address.setPlaceholderText(index == 0 ? "https://" : "文件路径");
+      browse.setVisible(index == 1);
+      relative.setVisible(index == 1);
+      pages.setVisible(index == 2);
+      if (index == 2 && !pages.count() && notebookPages)
+        notebookPages(pages);
+      if (index == 2 && !pages.count())
+        pages.setPlaceholderText("没有已保存的公开页面");
+      buttons.button(QDialogButtonBox::Ok)->setEnabled(index != 2 || pages.count());
+    };
+    connect(&kind, &QComboBox::currentIndexChanged, &dialog, update);
+    update(0);
+    if (dialog.exec() != QDialog::Accepted)
+      return;
+    auto url = address.text().trimmed();
+    QString label = url;
+    if (kind.currentIndex() == 1) {
+      if (url.isEmpty())
+        return;
+      const auto file = url.startsWith("file:", Qt::CaseInsensitive) ? QUrl(url).toLocalFile()
+          : QDir(assetDirectory()).absoluteFilePath(QDir::fromNativeSeparators(url));
+      preferences().setValue("relativeFileLinks", relative.isChecked());
+      label = QFileInfo(file).fileName();
+      url = encodeFileLink(assetDirectory(), file, relative.isChecked());
+    } else if (kind.currentIndex() == 2) {
+      label = pages.currentText();
+      url = encodeFileLink(assetDirectory(), pages.currentData().toString(), true);
+    }
     if (url.isEmpty())
       return;
     auto old = page->currentCharFormat();
@@ -8377,7 +8459,7 @@ private:
     f.setAnchorHref(url);
     f.setFontUnderline(true);
     f.setForeground(palette().link());
-    c.insertText(c.hasSelection() ? c.selectedText() : url, f);
+    c.insertText(c.hasSelection() ? c.selectedText() : label, f);
     page->setTextCursor(c);
     page->setCurrentCharFormat(old);
     page->setFocus();
@@ -8502,6 +8584,24 @@ private:
   }
   bool eventFilter(QObject *object, QEvent *event) override {
     if (object == page->viewport() || object == source->viewport()) {
+      // Qt replaces the second press with a double-click. Keep link activation
+      // on release, including the normal drag and modifier checks.
+      if (event->type() == QEvent::MouseButtonDblClick) {
+        const auto *mouse = static_cast<QMouseEvent *>(event);
+        const auto pos = mouse->position().toPoint();
+        const bool rich = object == page->viewport();
+        const bool follow = mouse->modifiers().testFlag(Qt::ControlModifier) ||
+            (mouse->modifiers() == Qt::NoModifier &&
+             (rich ? page->linkPage || !linksRequireCtrl() : source->singleClickLinks()));
+        if (mouse->button() == Qt::LeftButton && follow &&
+            !(rich ? page->anchorAt(pos) : source->linkAt(pos).href).isEmpty()) {
+          QMouseEvent press(QEvent::MouseButtonPress, mouse->position(), mouse->scenePosition(),
+                            mouse->globalPosition(), mouse->button(), mouse->buttons(),
+                            mouse->modifiers(), mouse->pointingDevice());
+          QApplication::sendEvent(object, &press);
+          return true;
+        }
+      }
       if (event->type() == QEvent::MouseMove) {
         const auto *mouse = static_cast<QMouseEvent *>(event);
         const auto pos = mouse->position().toPoint();
@@ -8822,6 +8922,7 @@ public:
   std::function<void()> openMarkdown;
   std::function<void()> newMarkdown;
   std::function<void(const QString &)> activateLink;
+  std::function<void(QComboBox &)> notebookPages;
   std::function<QString(const QString &)> linkLocation;
   void setupFileActions(std::function<void()> create,
                         std::function<void()> save) {

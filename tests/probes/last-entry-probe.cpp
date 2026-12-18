@@ -59,7 +59,8 @@ int main(int argc,char**argv){
    const auto folder = data.filePath("privacy" + QString::number(level));
    QDir().mkpath(folder);
    dataDirectory() = folder;
-   preferences().remove("lastEntryFile");
+   const auto last = RecentFiles(preferences(), folder + "/diary.json").lastEntryKey();
+   preferences().remove(last);
    QString file, key;
    {
      Diary d(folder);
@@ -81,14 +82,14 @@ int main(int argc,char**argv){
      req(!file.isEmpty(), "saved private fixture");
      Item *chain[] = {parent, owner, group, leaf};
      chain[level]->setData(0, Private, true);
-     req(d.close() && preferences().value("lastEntryFile") == ":recent", "private exit");
+     req(d.close() && preferences().value(last) == ":recent", "private exit");
    }
    auto verify = [&] {
      Diary d(folder);
      req(d.start() && d.windowTitle().contains("最近的文件") &&
              !findTree(&d)->currentItem() && !findBranch(&d)->current() &&
              !findPage(&d)->toPlainText().contains("Hidden") &&
-             preferences().value("lastEntryFile") == ":recent", "safe startup");
+             preferences().value(last) == ":recent", "safe startup");
      for (const auto &name : preferences().allKeys())
        if (name.startsWith("recent/"))
          req(!preferences().value(name).toStringList().join('\n').contains(key),
@@ -97,7 +98,7 @@ int main(int argc,char**argv){
    };
    verify();
    // Simulate a previous version that persisted both the path and a pin.
-   preferences().setValue("lastEntryFile", file);
+   preferences().setValue(last, file);
    RecentFiles stale(preferences(), folder + "/diary.json");
    stale.visit(key);
    const auto id = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex();

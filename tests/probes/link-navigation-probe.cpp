@@ -57,6 +57,13 @@ int main(int argc, char **argv) {
   const auto first = root.filePath("index.md");
   const auto child = root.filePath("子 dir/child.md");
   const auto pdf = root.filePath("子 dir/demo.pdf");
+  const auto special = root.filePath("子 dir/笔记 #1 (50%).md");
+  check(MdStore::writeBytes(special, "test"), "create file with URL delimiters");
+  const auto encoded = encodeFileLink(root.path(), special, true);
+  check(QUrl(encoded).isRelative() && encoded.contains("子%20dir/笔记") && !encoded.contains('#') &&
+        documentLink(encoded, root.path()).toLocalFile() == special &&
+        encodeFileLink(root.path(), special, false).contains("子%20dir/笔记"),
+        "relative and absolute file links round trip");
   check(MdStore::writeBytes(first, "[child](子%20dir/child.md#target)\n\n# End\n") &&
         MdStore::writeBytes(child, "Intro\n\n# Target\n\n[third](../note.TXT)\n") &&
         MdStore::writeBytes(root.filePath("note.TXT"), "last") &&
@@ -122,6 +129,13 @@ int main(int argc, char **argv) {
     auto *opened = openLink([&] { QTest::mouseClick(view, Qt::LeftButton, {}, pos); });
     check(opened->windowTitle().contains("child.md"), "plain click follows relative link");
     closeWindow(opened);
+    opened = openLink([&] {
+      QTest::mouseDClick(view, Qt::LeftButton, {}, pos);
+      QTest::mouseRelease(view, Qt::LeftButton, {}, pos);
+    });
+    check(!edit->textCursor().hasSelection() && opened->windowTitle().contains("child.md"),
+          "double-click follows link without selecting a word");
+    closeWindow(opened);
     ctrlLinks->trigger();
     check(preferences().value("linksRequireCtrl").toBool(), "Ctrl preference saved");
     QTest::mouseClick(view, Qt::LeftButton, {}, pos);
@@ -156,7 +170,16 @@ int main(int argc, char **argv) {
         page->toPlainText() == original + "dirty", "original file still dirty");
   QTextBrowser handler;
   QDesktopServices::setUrlHandler("file", &handler, "setSource");
+#ifdef Q_OS_LINUX
+  // Exercise the Qt fallback without launching the desktop PDF reader.
+  const auto savedPath = qgetenv("PATH");
+  QTemporaryDir emptyPath;
+  qputenv("PATH", emptyPath.path().toLocal8Bit());
+#endif
   editorFor(*childWindow)->activateLink("demo.pdf");
+#ifdef Q_OS_LINUX
+  qputenv("PATH", savedPath);
+#endif
   QDesktopServices::unsetUrlHandler("file");
   check(QFileInfo(handler.source().toLocalFile()) == QFileInfo(pdf), "external application");
   auto *third = click(childPage, "third");
@@ -198,8 +221,46 @@ int main(int argc, char **argv) {
   page = dynamic_cast<WritingPage *>(library.findChild<QTextEdit *>());
   check(editor && page, "library editor");
   page->insertPlainText("original entry");
-  auto *linked = openLink([&] { editor->activateLink("index.md"); });
-  check(linked->windowTitle().contains("index.md") && page->toPlainText() == "original entry" &&
-        !page->pureMarkdown, "library entry remains open");
-  closeWindow(linked);
+  editor->activateLink("index.md");
+  check(windows() == QSet<Diary *>{&library} && library.windowTitle().contains("index.md"),
+        "open notebook file in place");
+  editor->activateLink("子%20dir/child.md#target");
+  check(windows() == QSet<Diary *>{&library} && library.windowTitle().contains("child.md") &&
+        page->textCursor().block().text() == "Target", "navigate within notebook in place");
+  editor->activateLink("../entries/今天.md");
+  check(windows() == QSet<Diary *>{&library} && page->toPlainText() == "original entry" &&
+        !page->pureMarkdown, "managed entry returns to library editor");
+  auto insert = [&](int kind) {
+    QTimer::singleShot(0, &library, [&] {
+      auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      check(dialog && dialog->windowTitle() == "插入链接", "link picker");
+      for (auto *combo : dialog->findChildren<QComboBox *>())
+        if (combo->findText("文件链接") >= 0)
+          combo->setCurrentIndex(kind);
+      if (kind == 1) {
+        dialog->findChild<QLineEdit *>()->setText(special);
+        dialog->findChild<QCheckBox *>()->setChecked(false);
+      }
+      dialog->accept();
+    });
+    for (auto *action : library.findChildren<QAction *>())
+      if (action->text() == "链接") {
+        action->trigger();
+        return;
+      }
+    check(false, "link action");
+  };
+  auto hrefAt = [&](const QString &label) {
+    auto cursor = page->document()->find(label);
+    check(!cursor.isNull(), "inserted link text");
+    cursor.setPosition(cursor.selectionStart() + 1);
+    return cursor.charFormat().anchorHref();
+  };
+  page->moveCursor(QTextCursor::End);
+  insert(1);
+  check(!preferences().value("relativeFileLinks", true).toBool() &&
+        hrefAt(QFileInfo(special).fileName()).startsWith("file:"), "disable relative links");
+  insert(2);
+  check(hrefAt("今天") == "entries/今天.md",
+        "page links stay relative independently of file preference");
 }

@@ -12,9 +12,7 @@
 
 static QString resolveDataDirectory() {
   const QString key = preferences().value("dataLocation", "home").toString();
-  const QString dir = dataDirForLocationKey(key);
-  QDir().mkpath(dir);
-  return dir;
+  return QDir::cleanPath(dataDirForLocationKey(key));
 }
 
 static QString documentArgument(const QStringList &args) {
@@ -60,15 +58,16 @@ class Diary : public QMainWindow {
   Branch *branch = new Branch(tree);
   Item *active = nullptr;
   Editor *text = new Editor;
-  const QString path;
+  QString path;
   Entry *const recentPage = new Entry(nullptr, "关于 最近的文件……");
   RecentFiles recent{preferences(), path};
+  RecentFiles notebooks{preferences(), {}};
   QHash<QString, QString> recentLocations;
   QList<QPointer<QAction>> libraryActions;
   QHash<QString, QByteArray> revisions;
   QSet<QString> snapshotFiles;
   QByteArray indexRevision, markdownRevision;
-  QLockFile lock;
+  std::unique_ptr<QLockFile> lock;
   QTimer timer, layoutTimer;
   bool dirty = false;
   bool autoSave = true;
@@ -514,14 +513,40 @@ class Diary : public QMainWindow {
       return;
     }
     if (url.isLocalFile() && internalDocument(file)) {
-      openWindow(QFileInfo(path).absolutePath(), file.absoluteFilePath(), fragment);
+      const QDir root(QFileInfo(path).absoluteDir().canonicalPath());
+      const auto target = file.canonicalFilePath();
+      const auto rel = root.relativeFilePath(target);
+      if (!QFileInfo(path).absoluteDir().exists() || target.isEmpty() ||
+          rel.startsWith("../") || QDir::isAbsolutePath(rel)) {
+        openWindow(QFileInfo(path).absolutePath(), file.absoluteFilePath(), fragment);
+        return;
+      }
+      if (rel.startsWith("entries/") && (lock->isLocked() || QFileInfo::exists(path))) {
+        if (!returnToLibrary())
+          return;
+        if (auto *entry = entryForFile(rel)) {
+          if (isSecondLevel(entry))
+            selectBranchEntry(itemOwner(entry), entry);
+          else {
+            tree->setCurrentItem(entry);
+            select(entry);
+          }
+          text->jumpToFragment(fragment);
+          return;
+        }
+      }
+      if ((markdownFileMode && target == markdownFilePath) || openMarkdownPath(target))
+        text->jumpToFragment(fragment);
       return;
     }
 #ifdef Q_OS_LINUX
     // Use the desktop MIME default and preserve URL fragments such as #page=3.
-    if (url.isLocalFile() &&
-        QProcess::startDetached("gio", {"open", url.toString(QUrl::FullyEncoded)}))
-      return;
+    if (url.isLocalFile()) {
+      const auto target = url.hasFragment() || url.hasQuery() ? url.toString(QUrl::FullyEncoded)
+                                                             : url.toLocalFile();
+      if (QProcess::startDetached("gio", {"open", target}))
+        return;
+    }
 #endif
     if (!QDesktopServices::openUrl(url))
       QMessageBox::warning(this, "打开失败", "无法打开链接：\n" + url.toDisplayString());
@@ -570,7 +595,7 @@ class Diary : public QMainWindow {
         clearAllData();
         dirty = false;
         removeSnapshot();
-        lock.unlock();
+        lock->unlock();
       }
     }
     markdownFileMode = true;
@@ -590,10 +615,9 @@ class Diary : public QMainWindow {
           "新建词条", "词条", "二级词条", "新建二级词条", "新建子词条",
           "新建一级子词条", "删除词条", "重命名", "自动保存",
           "导出总词典压缩包…", "加载压缩包…", "导入 EPUB…", "递归删除…",
-          "回滚到启动版本", "数据保存位置", "自动保存间隔…"};
+          "回滚到启动版本", "自动保存间隔…"};
       for (QAction *action : findChildren<QAction *>()) {
-        if (entryActions.contains(action->text()) ||
-            action->text().contains("数据保存位置")) {
+        if (entryActions.contains(action->text())) {
           libraryActions.append(action);
           action->setVisible(false);
           action->setEnabled(false);
@@ -791,7 +815,8 @@ class Diary : public QMainWindow {
     return true;
   }
   enum class LibraryRead { Full, Legacy, Titles };
-  bool loadItems(const QJsonArray &array, const QString &dir, LibraryRead mode = LibraryRead::Full) {
+  bool loadItems(const QJsonArray &array, const QString &dir, LibraryRead mode = LibraryRead::Full,
+                 const std::function<void()> &beforeAttach = {}) {
     QSignalBlocker blockTree(tree);
     QSignalBlocker blockBranch(branch);
     struct Record {
@@ -902,6 +927,8 @@ class Diary : public QMainWindow {
         }
       }
     }
+    if (beforeAttach)
+      beforeAttach();
     revisions = std::move(loadedRevisions);
     // Attach first-level nodes to the tree iteratively.
     for (auto &rec : records) {
@@ -987,7 +1014,7 @@ class Diary : public QMainWindow {
       return true;
     if (!confirmLeaveCurrentForOpen())
       return false;
-    if (!lock.isLocked()) {
+    if (!lock->isLocked()) {
       markdownFileMode = false;
       const bool ok = loadLibrary();
       markdownFileMode = true;
@@ -996,11 +1023,15 @@ class Diary : public QMainWindow {
         // editor intact and start the next attempt with an empty tree.
         clearLibraryItems();
         dirty = false;
-        if (lock.isLocked())
-          lock.unlock();
+        if (lock->isLocked())
+          lock->unlock();
         return false;
       }
     }
+    restoreLibraryUi();
+    return true;
+  }
+  void restoreLibraryUi() {
     markdownFileMode = markdownUiConfigured = markdownFileDirty = false;
     markdownFilePath.clear();
     markdownDraft.reset();
@@ -1020,14 +1051,13 @@ class Diary : public QMainWindow {
     rollbackAction->setEnabled(snapshotValid);
     if (autoSave)
       timer.start();
-    return true;
   }
   bool returnToFile() {
     if (!markdownFileMode || active != recentPage || !text->flushContent())
       return false;
     preferences().setValue("columns", split->saveState());
     restoreSidebars(true);
-    if (!lock.isLocked())
+    if (!lock->isLocked())
       clearLibraryItems();
     text->showSource(fileSource);
     active = nullptr;
@@ -1056,11 +1086,14 @@ class Diary : public QMainWindow {
     }
     const auto entries = publicEntries();
     QJsonArray index;
-    if (lock.isLocked())
+    if (lock->isLocked())
       recent.reconcile(entries);
     else if (QFileInfo::exists(path))
       MdStore::readIndex(path, index);
-    const auto body = recent.markdown(entries, index, &recentLocations);
+    notebooks.refresh();
+    auto body = recent.markdown(entries, index, &recentLocations, &notebooks);
+    if (body.isEmpty())
+      body = "暂无最近的文件";
     // Like any other entry, this page uses the regular document and undo
     // history. It has no parent in either tree, so it never enters the index.
     recentPage->history.reset();
@@ -1077,7 +1110,7 @@ class Diary : public QMainWindow {
       fileEnding = text->lineEndingName();
       fileHistory = text->takeHistory();
       // Preview the public index without reading entry bodies or taking the library lock.
-      if (!lock.isLocked()) {
+      if (!lock->isLocked()) {
         loadItems(index, {}, LibraryRead::Titles);
         tree->sortAbout();
         tree->expandAllExceptPrivate();
@@ -1098,6 +1131,12 @@ class Diary : public QMainWindow {
   void recentLink(const QString &href) {
     if (active != recentPage || !text->flushContent())
       return;
+    preferences().sync();
+    const auto book = notebooks.activate(href);
+    if (book.startsWith("notebook:")) {
+      openNotebook(book.mid(9), true);
+      return;
+    }
     const auto key = recent.activate(href);
     if (key.startsWith("file:")) {
       if (markdownFileMode && key.mid(5) == markdownFilePath)
@@ -1430,16 +1469,94 @@ class Diary : public QMainWindow {
     QMainWindow::showEvent(event);
     text->matchMenuBarStyle();
   }
-  bool switchDataLocation(const QString &key) {
-    const QString target = dataDirForLocationKey(key);
-    if (!save())
+  void rememberNotebook() {
+    auto &prefs = preferences();
+    prefs.sync();
+    const auto dir = QFileInfo(path).absolutePath();
+    notebooks.visit("notebook:" + dir);
+    prefs.setValue("customDataLocation", dir);
+    prefs.setValue("dataLocation", "custom");
+    prefs.sync();
+  }
+  bool openNotebook(const QString &directory, bool inPlace = false) {
+    const auto dir = QDir(directory).canonicalPath();
+    if (dir.isEmpty() || !QFileInfo(dir).isDir()) {
+      QMessageBox::warning(this, "打开失败", "目录不存在：\n" + directory);
       return false;
-    preferences().setValue("dataLocation", key);
-    preferences().sync();
-    QMessageBox::information(
-        this, "数据保存位置",
-        QString("数据位置已设置为：\n%1\n原目录的数据不会移动或复制。\n重新启动 Guidance 后生效。")
-            .arg(target));
+    }
+    for (auto *widget : QApplication::topLevelWidgets()) {
+      auto *diary = dynamic_cast<Diary *>(widget);
+      if (!diary || !diary->lock->isLocked() || QFileInfo(diary->path).absoluteDir() != QDir(dir))
+        continue;
+      const bool restore = diary->markdownFileMode || diary->active == diary->recentPage;
+      if (!diary->returnToLibrary())
+        return false;
+      diary->rememberNotebook();
+      if (restore)
+        diary->restoreLastEntry(false);
+      if (diary->isMinimized())
+        diary->showNormal();
+      else
+        diary->show();
+      diary->raise();
+      diary->activateWindow();
+      return true;
+    }
+    if (!inPlace)
+      return openWindow(dir, {});
+    auto nextLock = std::make_unique<QLockFile>(dir + "/diary.lock");
+    if (!nextLock->tryLock()) {
+      QMessageBox::warning(this, "无法打开", "无法取得日记写入锁：\n" + dir);
+      return false;
+    }
+    const auto nextPath = dir + "/diary.json";
+    QJsonArray items;
+    QByteArray revision;
+    bool legacy = false;
+    const bool existing = QFileInfo::exists(nextPath);
+    if (existing && !MdStore::readIndex(nextPath, items, &legacy, &revision)) {
+      QMessageBox::critical(this, "读取失败", nextPath);
+      return false;
+    }
+    if (!confirmLeaveCurrentForOpen())
+      return false;
+    // Retain the current tree and lock until every target entry is validated.
+    const auto replace = [&] {
+      timer.stop();
+      Formula::flushAssets();
+      if (lock->isLocked()) {
+        if (!markdownFileMode && active != recentPage && !dirty)
+          rememberLastEntry(active);
+        removeSnapshot();
+      }
+      clearAllData();
+      dirty = false;
+      recentDraft.reset();
+      lock = std::move(nextLock);
+      path = nextPath;
+      recent.resetIndex(path);
+      indexRevision = revision;
+      if (markdownFileMode)
+        restoreLibraryUi();
+      text->setAssetDirectory(dir);
+    };
+    if (!loadItems(items, dir, legacy ? LibraryRead::Legacy : LibraryRead::Full, replace)) {
+      QMessageBox::critical(this, "读取失败", nextPath);
+      return false;
+    }
+    if (legacy && !migrateJson(QDir(dir), items)) {
+      QMessageBox::critical(this, "迁移失败", path);
+      clearAllData();
+      dirty = false;
+      lock->unlock();
+      switchToMarkdownFile({});
+      showRecent();
+      return false;
+    }
+    finishLibraryLoad(existing);
+    restoreLastEntry(false);
+    if (autoSave)
+      timer.start();
     return true;
   }
   static void collectAssetRefs(const QString &text, QSet<QString> &refs) {
@@ -1596,9 +1713,9 @@ class Diary : public QMainWindow {
           return;
         }
       }
-      if (wasRecent)
-        preferences().setValue("lastEntryFile", ":recent");
-      if (lock.isLocked())
+      if (wasRecent && lock->isLocked())
+        preferences().setValue(lastEntryKey(), ":recent");
+      if (lock->isLocked())
         removeSnapshot();
       event->accept();
       return;
@@ -1643,7 +1760,7 @@ class Diary : public QMainWindow {
 
 public:
   explicit Diary(const QString &dir, const QString &markdownFile = {})
-      : path(dir + "/diary.json"), lock(dir + "/diary.lock") {
+      : path(dir + "/diary.json"), lock(std::make_unique<QLockFile>(dir + "/diary.lock")) {
     if (!markdownFile.isEmpty()) {
       markdownFileMode = true;
       markdownFilePath = QFileInfo(markdownFile).absoluteFilePath();
@@ -1659,8 +1776,8 @@ public:
     resize(1150, 680);
     setMenuBar(text->takeMenuBar());
     text->setupResetLayout([this] { resetDefaultLayout(); });
-    text->setupDataLocation(
-        [this](const QString &key) { return switchDataLocation(key); });
+    text->setAssetDirectory(dir);
+    text->setupDataLocation([this](const QString &dir) { return openNotebook(dir); });
     QMenu *fileMenu = nullptr;
     for (QAction *action : menuBar()->actions()) {
       if (action->menu() && action->text().contains("文件")) {
@@ -1915,6 +2032,30 @@ public:
         save();
     };
     text->activateLink = [this](const QString &href) { followLink(href); };
+    text->notebookPages = [this](QComboBox &pages) {
+      const auto root = QFileInfo(path).absoluteDir();
+      if (lock->isLocked()) {
+        for (auto *item : publicEntries()) {
+          const auto file = item->data(0, EntryFile).toString();
+          if (file.isEmpty())
+            continue;
+          pages.addItem(RecentFiles::pageTitle(item), root.filePath(file));
+        }
+      } else {
+        QJsonArray items;
+        if (!MdStore::readIndex(path, items))
+          return;
+        QHash<QString, QJsonObject> byId;
+        for (const auto &value : items)
+          byId.insert(value.toObject()["id"].toString(), value.toObject());
+        for (const auto &item : std::as_const(byId)) {
+          const auto title = RecentFiles::pageTitle(byId, item["id"].toString());
+          if (!title.isNull())
+            pages.addItem(title, root.filePath(item["file"].toString()));
+        }
+      }
+      pages.model()->sort(0);
+    };
     text->linkLocation = [this](const QString &href) {
       if (href.startsWith("guidance:"))
         return active == recentPage ? recentLocations.value(href) : QString();
@@ -2638,13 +2779,18 @@ public:
     markDirtyItem(moved);
     changed();
   }
+  QString lastEntryKey() const {
+    // Keep the pre-notebook preference associated with the original library.
+    return preferences().value("originalNotebook").toString() == path
+               ? QStringLiteral("lastEntryFile") : recent.lastEntryKey();
+  }
   void rememberLastEntry(Item *item) {
     if (!item)
-      preferences().remove("lastEntryFile");
+      preferences().remove(lastEntryKey());
     else if (item == recentPage || !RecentFiles::allowed(item))
-      preferences().setValue("lastEntryFile", ":recent");
+      preferences().setValue(lastEntryKey(), ":recent");
     else if (const auto file = item->data(0, EntryFile).toString(); !file.isEmpty())
-      preferences().setValue("lastEntryFile", file);
+      preferences().setValue(lastEntryKey(), file);
   }
   Item *entryForFile(const QString &file) const {
     if (file.isEmpty())
@@ -2659,9 +2805,9 @@ public:
     });
     return match;
   }
-  void restoreLastEntry() {
-    const auto saved = preferences().value("lastEntryFile").toString();
-    if (saved == ":recent") {
+  void restoreLastEntry(bool allowRecent = true) {
+    const auto saved = preferences().value(lastEntryKey()).toString();
+    if (allowRecent && saved == ":recent") {
       showRecent();
       return;
     }
@@ -2690,7 +2836,7 @@ public:
   bool migrateJson(const QDir &dir, const QJsonArray &items) {
     if (!MdStore::backupLegacy(dir, items))
       return false;
-    Item *previous = entryForFile(preferences().value("lastEntryFile").toString());
+    Item *previous = entryForFile(preferences().value(lastEntryKey()).toString());
     dirty = true;
     if (!save())
       return false;
@@ -2710,45 +2856,33 @@ public:
     return true;
   }
   bool start() {
+    if (!preferences().contains("originalNotebook"))
+      preferences().setValue("originalNotebook", path);
     if (markdownFileMode)
       return switchToMarkdownFile(markdownFilePath);
-    if (!loadLibrary())
-      return false;
+    if (!loadLibrary(true)) {
+      if (lock->error() != QLockFile::LockFailedError || !switchToMarkdownFile({}))
+        return false;
+      showRecent();
+      return true;
+    }
     restoreLastEntry();
     text->setFocus();
     return true;
   }
 private:
-  bool loadLibrary() {
-    lock.setStaleLockTime(30000);
-    if (!lock.tryLock()) {
-      if (lock.error() == QLockFile::PermissionError) {
+  bool loadLibrary(bool startup = false) {
+    lock->setStaleLockTime(30000);
+    if (!lock->tryLock()) {
+      if (lock->error() == QLockFile::PermissionError) {
         QMessageBox::critical(
             this, "无法打开",
             "数据目录不可写：\n" + QFileInfo(path).absolutePath());
         return false;
       }
-      qint64 pid = 0;
-      QString hostname, appname;
-      const bool hasInfo = lock.getLockInfo(&pid, &hostname, &appname);
-      bool stale = !hasInfo;
-#ifdef Q_OS_LINUX
-      if (hasInfo && pid > 0 && hostname == QSysInfo::machineHostName())
-        stale = !QFile::exists(QStringLiteral("/proc/%1").arg(pid));
-#endif
-      if (stale) {
-        lock.removeStaleLockFile();
-        if (!lock.tryLock()) {
-          QMessageBox::warning(this, "无法打开",
-                               "无法取得日记写入锁，请检查数据目录权限。");
-          return false;
-        }
-      } else {
-        QMessageBox::warning(
-            this, "无法打开",
-            QString("日记已在另一个 Guidance 窗口打开（PID %1）。").arg(pid));
-        return false;
-      }
+      if (!startup || lock->error() != QLockFile::LockFailedError)
+        QMessageBox::warning(this, "无法打开", "无法取得日记写入锁：\n" + path);
+      return false;
     }
     const auto dir = QFileInfo(path).absoluteDir();
     if (QFileInfo::exists(path)) {
@@ -2762,6 +2896,12 @@ private:
         QMessageBox::critical(this, legacy ? "迁移失败" : "读取失败", path);
         return false;
       }
+    }
+    finishLibraryLoad(QFileInfo::exists(path));
+    return true;
+  }
+  void finishLibraryLoad(bool existing) {
+    if (existing) {
       if (!createStartupSnapshot())
         QMessageBox::warning(this, "回滚副本",
                              "无法创建打开软件时的回滚副本。");
@@ -2775,7 +2915,7 @@ private:
     collectPrivateItems(tree->invisibleRootItem(), privateItems);
     for (Item *privateItem : privateItems)
       tree->collapseItem(privateItem);
-    return true;
+    rememberNotebook();
   }
 };
 

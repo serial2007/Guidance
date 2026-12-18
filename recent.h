@@ -1,5 +1,6 @@
 #pragma once
 #include "tree.h"
+#include <chrono>
 
 // Entry titles and paths are resolved from the current tree, never copied
 // into preferences. New entries have a session-only key until their first save.
@@ -7,6 +8,7 @@ class RecentFiles {
   struct Record {
     QString key;
     bool pinned;
+    qint64 order;
   };
   QList<Record> records;
   QStringList persisted;
@@ -14,11 +16,18 @@ class RecentFiles {
   QString group;
   static constexpr int Limit = 100;
 
+  static qint64 nextOrder() {
+    using namespace std::chrono;
+    static qint64 last = 0;
+    const qint64 now = duration_cast<microseconds>(system_clock::now().time_since_epoch()).count();
+    return last = qMax(now, last + 1);
+  }
+
   void store() {
     QStringList lines;
     for (const auto &row : records)
       if (!row.key.startsWith("draft:"))
-        lines << (row.pinned ? "+" : "-") + row.key;
+        lines << (row.pinned ? "+" : "-") + QString::number(row.order) + ":" + row.key;
     settings.setValue(group, lines);
     persisted = lines;
   }
@@ -49,9 +58,17 @@ public:
 #endif
   }
   explicit RecentFiles(QSettings &prefs, const QString &index)
-      : settings(prefs), group("recent/" + hash(QFileInfo(index).absoluteFilePath())) {
+      : settings(prefs), group(index.isEmpty() ? "recentNotebooks" :
+                               "recent/" + hash(QFileInfo(index).absoluteFilePath())) {
     refresh();
   }
+  void resetIndex(const QString &index) {
+    group = "recent/" + hash(QFileInfo(index).absoluteFilePath());
+    records.clear();
+    persisted.clear();
+    refresh();
+  }
+  QString lastEntryKey() const { return group + "/lastEntryFile"; }
   void refresh() {
     // File windows share the same history. Keep unsaved entries local.
     const auto lines = settings.value(group).toStringList();
@@ -62,8 +79,13 @@ public:
     for (const auto &line : lines) {
       if (records.size() == Limit)
         break;
-      if (line.size() > 1 && (line.startsWith('+') || line.startsWith('-')))
-        records.append({line.mid(1), line.startsWith('+')});
+      if (line.size() > 1 && (line.startsWith('+') || line.startsWith('-'))) {
+        // Older records start directly with the key, e.g. +file:/path.
+        const auto colon = line.indexOf(':');
+        bool dated = false;
+        const auto order = line.mid(1, colon - 1).toLongLong(&dated);
+        records.append({line.mid(dated ? colon + 1 : 1), line.startsWith('+'), order});
+      }
     }
     std::stable_partition(records.begin(), records.end(), [](const Record &r) { return r.pinned; });
   }
@@ -75,6 +97,27 @@ public:
         if (Tree::isPrivate(p))
           return false;
     return true;
+  }
+  static QString pageTitle(const Item *item) {
+    QStringList parts;
+    for (auto *p = item; p; p = p->parent())
+      parts.prepend(p->text(0));
+    for (auto *p = itemOwner(item); p; p = p->parent())
+      parts.prepend(p->text(0));
+    return parts.join('/');
+  }
+  static QString pageTitle(const QHash<QString, QJsonObject> &byId, QString id) {
+    QStringList parts;
+    while (!id.isEmpty() && parts.size() <= 2 * MaxTreeDepth) {
+      const auto object = byId.value(id);
+      if (object.isEmpty() || object["private"].toBool())
+        return {};
+      parts.prepend(object["title"].toString());
+      id = object["parent"].toString();
+      if (id.isEmpty())
+        id = object["owner"].toString();
+    }
+    return id.isEmpty() && !parts.isEmpty() ? parts.join('/') : QString();
   }
   static QString entryKey(Item *item, bool create = false) {
     const QString path = item->data(0, EntryFile).toString();
@@ -104,7 +147,7 @@ public:
       records.removeLast();
     }
     auto first = std::find_if(records.begin(), records.end(), [](const Record &r) { return !r.pinned; });
-    records.insert(first, Record{key, false});
+    records.insert(first, Record{key, false, nextOrder()});
     store();
   }
   void visitFile(const QString &path, const QString &index) {
@@ -127,7 +170,8 @@ public:
       store();
   }
   QString markdown(const QHash<QString, Item *> &entries, const QJsonArray &index = {},
-                   QHash<QString, QString> *locations = nullptr) const {
+                   QHash<QString, QString> *locations = nullptr, const RecentFiles *notebooks = nullptr) const {
+    QString result;
     if (locations)
       locations->clear();
     // A standalone Markdown window can resolve links from the public index
@@ -140,36 +184,27 @@ public:
       byId.insert(id, obj);
       byKey.insert("entry:" + hash(obj["file"].toString()), id);
     }
-    QString result;
-    for (const auto &row : records) {
+    auto rows = records;
+    if (notebooks)
+      rows.append(notebooks->records);
+    std::stable_sort(rows.begin(), rows.end(), [](const Record &a, const Record &b) {
+      return a.pinned != b.pinned ? a.pinned : a.order > b.order;
+    });
+    for (const auto &row : std::as_const(rows)) {
       QString path;
-      if (row.key.startsWith("file:")) {
+      if (row.key.startsWith("notebook:")) {
+        path = "Notebook: " + displayPath(row.key.mid(9));
+      } else if (row.key.startsWith("file:")) {
         path = displayPath(row.key.mid(5));
       } else if (!index.isEmpty()) {
-        auto id = byKey.value(row.key);
-        QStringList parts;
-        while (!id.isEmpty() && parts.size() <= 2 * MaxTreeDepth) {
-          const auto object = byId.value(id);
-          if (object.isEmpty() || object["private"].toBool())
-            break;
-          parts.prepend(object["title"].toString());
-          id = object["parent"].toString();
-          if (id.isEmpty())
-            id = object["owner"].toString();
-        }
-        if (!id.isEmpty() || parts.isEmpty())
+        path = pageTitle(byId, byKey.value(row.key));
+        if (path.isNull())
           continue;
-        path = parts.join('/');
       } else {
         const auto *item = entries.value(row.key);
         if (!allowed(item))
           continue;
-        QStringList parts;
-        for (auto *p = item; p; p = p->parent())
-          parts.prepend(p->text(0));
-        for (auto *p = itemOwner(item); p; p = p->parent())
-          parts.prepend(p->text(0));
-        path = parts.join('/');
+        path = pageTitle(item);
       }
       const auto id = hash(row.key);
       if (locations)
@@ -181,7 +216,7 @@ public:
       if (first)
         result += "|:---|:---|:---|\n";
     }
-    return result.isEmpty() ? QStringLiteral("暂无最近的文件") : result;
+    return result;
   }
   QString activate(const QString &url) {
     refresh();
@@ -196,9 +231,10 @@ public:
       else if (url.startsWith("guidance:pin/")) {
         auto row = records.takeAt(i);
         row.pinned = !row.pinned;
-        if (row.pinned)
+        if (row.pinned) {
+          row.order = nextOrder();
           records.prepend(row);
-        else {
+        } else {
           visit(row.key);
           return {};
         }

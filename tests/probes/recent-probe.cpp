@@ -464,6 +464,52 @@ int main(int argc,char **argv) {
           "privatizing owner drops both owner and pinned child");
     d.close();
   }
+  {
+    QTemporaryDir other;
+    {
+      Diary second(other.path());
+      check(second.start(), "open another notebook");
+      second.findChild<QTextEdit *>()->insertPlainText("second notebook");
+      check(second.close(), "save second notebook");
+    }
+    QLockFile busy(root.filePath("diary.lock"));
+    check(busy.tryLock(), "hold first notebook lock");
+    Diary launcher(root.path());
+    check(launcher.start(), "locked notebook starts on recent page");
+    launcher.show();
+    app.processEvents();
+    auto *page = launcher.findChild<QTextEdit *>();
+    const auto link = "Notebook: " + RecentFiles::displayPath(other.path());
+    check(launcher.windowTitle().contains("最近的文件") &&
+          page->toPlainText().contains(link) && action(launcher,"打开日记本…")->isVisible(),
+          "locked startup exposes shared notebook links and picker");
+    click(page,link);
+    check(launcher.isVisible() && page->toPlainText()=="second notebook" && busy.isLocked(),
+          "switch notebook in the locked startup window");
+    busy.unlock();
+    action(launcher,"最近的文件")->trigger();
+    app.processEvents();
+    click(page,"Notebook: " + RecentFiles::displayPath(root.path()));
+    QLockFile released(other.filePath("diary.lock"));
+    check(launcher.isVisible() && released.tryLock() && !busy.tryLock(),
+          "switch back in place and transfer notebook lock");
+    check(launcher.close(), "close notebook window");
+  }
+  {
+    QSettings prefs(root.filePath("order.ini"), QSettings::IniFormat);
+    RecentFiles files(prefs, "index.json"), books(prefs, {});
+    files.visit("file:/first.md");
+    books.visit("notebook:/middle");
+    files.visit("file:/last.md");
+    RecentFiles restored(prefs, "index.json"), shared(prefs, {});
+    auto list = restored.markdown({}, {}, nullptr, &shared);
+    check(list.contains("last.md") && list.indexOf("last.md") < list.indexOf("Notebook:") &&
+          list.indexOf("Notebook:") < list.indexOf("first.md"), "mixed history survives reload");
+    books.visit("notebook:/middle");
+    shared.refresh();
+    list = restored.markdown({}, {}, nullptr, &shared);
+    check(list.indexOf("Notebook:") < list.indexOf("last.md"), "reopened notebook moves to top");
+  }
   RecentFiles recent(preferences(),root.filePath("other.json"));
   recent.visit("file:/pinned.md");
   auto pin=QRegularExpression("guidance:pin/[a-f0-9]+").match(recent.markdown({})).captured();
