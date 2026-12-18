@@ -1012,9 +1012,9 @@ inline QString span(const QTextFragment &frag, bool inHeading = false,
     return {};
   if (!inHeading && f.fontWeight() >= QFont::Bold)
     css << "font-weight:700";
-  if (!inHeading && f.fontItalic())
+  if (f.fontItalic())
     css << "font-style:italic";
-  if (!inHeading && f.fontStrikeOut())
+  if (f.fontStrikeOut())
     css << (f.fontUnderline() ? "text-decoration:underline line-through" : "text-decoration:line-through");
   auto text = (combined.isNull() ? frag.text() : combined).toHtmlEscaped();
   text.replace('|', "&#124;")
@@ -1150,7 +1150,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
           // A literal closing bracket must not complete a display formula.
           if (ch == ']')
             value += "&#93;";
-          else if (QStringLiteral("\\`$*~_[]-+#.>").contains(ch))
+          else if (QStringLiteral("\\`$*~_[]-+#.>)").contains(ch))
             value += '\\' + QString(ch);
           else
             value += ch;
@@ -1268,11 +1268,14 @@ inline QString write(QTextDocument *doc, bool pure = false) {
             linkLabel = true;
           }
         }
-        if (value.isEmpty() && !heading && !special(f) && (bold || f.fontItalic())) {
+        // Qt suppresses inline emphasis in headings along with the heading's
+        // own bold weight. Only the latter is implied by the leading hashes.
+        const bool headingEmphasis = heading && (f.fontItalic() || f.fontStrikeOut());
+        if (value.isEmpty() && !special(f) && (bold || f.fontItalic() || headingEmphasis)) {
           const QFontInfo face(f.font());
-          if ((bold && (!face.bold() || QTextCursor(b).currentTable())) ||
+          if (headingEmphasis || (bold && (!face.bold() || QTextCursor(b).currentTable())) ||
               (f.fontItalic() && !face.italic())) {
-            const auto text = frag.text();
+            const auto text = combined.isNull() ? frag.text() : combined;
             auto inner = text.trimmed();
             if (!inner.isEmpty()) {
               const int start = text.indexOf(inner);

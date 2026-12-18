@@ -150,6 +150,74 @@ int main(int argc, char **argv) {
   load("");
   type("\\- [ ] literal");
   check(!page->textCursor().currentList() && page->toPlainText() == "- [ ] literal", "escape list");
+  for (int level = 1; level <= 6; ++level) {
+    load("前文\n\n已有*内容*\n\n后文");
+    page->moveCursor(QTextCursor::NextBlock);
+    const auto hashes = QString(level, '#');
+    if (level % 2)
+      type(hashes + " ");
+    else
+      commit(hashes + " ");
+    auto verifyHeading = [&] {
+      auto *doc = page->document();
+      const auto title = doc->find("已有");
+      check(doc->toPlainText() == "前文\n已有内容\n后文" &&
+            title.blockFormat().headingLevel() == level && title.charFormat().fontWeight() >= QFont::Bold &&
+            doc->find("内容").charFormat().fontItalic() && !doc->lastBlock().blockFormat().headingLevel(),
+            "heading prefix converts just the current paragraph and preserves emphasis");
+    };
+    verifyHeading();
+    check(page->textCursor().atBlockStart() && !page->textCursor().hasSelection(), "heading caret");
+    page->undoWithCursor();
+    check(page->textCursor().block().text() == hashes + "已有内容" &&
+          page->textCursor().positionInBlock() == level && !page->textCursor().blockFormat().headingLevel(),
+          "undo restores heading prefix and caret");
+    page->redoWithCursor();
+    verifyHeading();
+    const auto saved = Markdown::write(page->document(), true);
+    check(saved.contains("\n" + hashes + " "), "heading level saved");
+    load(saved);
+    verifyHeading();
+  }
+  load("已有正文");
+  type("#");
+  commit("# 新");
+  check(page->textCursor().blockFormat().headingLevel() == 2 && page->toPlainText() == "新已有正文",
+        "IME finishes a partially typed heading");
+  load("**强调**后文");
+  type("> ");
+  check(page->textCursor().blockFormat().intProperty(QTextFormat::BlockQuoteLevel) == 1 &&
+        page->textCursor().atBlockStart() && Markdown::write(page->document(), true).startsWith("> **强调**后文"),
+        "prepend a quote to styled prose");
+  load("待办事项");
+  type("- [ ] ");
+  check(page->textCursor().blockFormat().marker() == QTextBlockFormat::MarkerType::Unchecked &&
+        page->toPlainText() == "待办事项" && page->textCursor().atBlockStart(), "task before existing text");
+  type(" ");
+  check(page->toPlainText() == " 待办事项", "consume only the task separator");
+  load("已办事项");
+  commit("- [x] ");
+  check(page->textCursor().blockFormat().marker() == QTextBlockFormat::MarkerType::Checked &&
+        page->toPlainText() == "已办事项" && page->textCursor().atBlockStart(), "IME task before existing text");
+  for (const auto &mark : {"```cpp ", "~~~cpp ", "``` "}) {
+    load("int x;\n\n后文");
+    type(mark);
+    check(Markdown::code(page->textCursor().block()) && page->textCursor().atBlockStart() &&
+          page->textCursor().blockFormat().stringProperty(QTextFormat::BlockCodeLanguage) ==
+              QString(mark).mid(3).trimmed() &&
+          page->toPlainText() == "int x;\n后文" && !Markdown::code(page->document()->lastBlock()),
+          "fence applies to existing text without appending a block");
+  }
+  load("已有正文");
+  type("--- ");
+  check(Markdown::horizontalRule(page->document()->begin()) && page->textCursor().atBlockStart() &&
+        page->textCursor().block().text() == "已有正文", "rule before an existing paragraph");
+  for (const auto &mark : {"\\# ", "####### ", "\\> ", "1\\) ", "text ## "}) {
+    load("已有正文");
+    type(mark);
+    check(Markdown::bodyLine(page->textCursor().block()) &&
+          page->toPlainText() == QString(mark).remove('\\') + "已有正文", "invalid or escaped block prefix");
+  }
   load("**第一项**\n\n**永远给自己留**个后路，不要做得太绝！");
   type("1. ");
   page->moveCursor(QTextCursor::NextBlock);
@@ -181,10 +249,16 @@ int main(int argc, char **argv) {
   QTest::keyClick(page, Qt::Key_B, Qt::ControlModifier);
   app.processEvents();
   check(page->document()->begin().next().charFormat().fontWeight() < QFont::Bold, "marker updates after editing");
-  load("已输入");
-  type("- ");
-  check(Formatting::listKind(page->textCursor().block()) == QTextListFormat::ListDisc &&
-        page->toPlainText() == "已输入", "bullet before existing text");
+  for (const auto &mark : {"- ", "+ ", "* "}) {
+    load("已输入");
+    type(mark);
+    check(Formatting::listKind(page->textCursor().block()) == QTextListFormat::ListDisc &&
+          page->toPlainText() == "已输入", "bullet before existing text");
+  }
+  load("条目");
+  type("1) ");
+  check(page->textCursor().currentList() && page->textCursor().currentList()->itemText(page->textCursor().block()) == "1)" &&
+        Markdown::write(page->document(), true).startsWith("1) "), "parenthesized ordered marker");
   load("<span style=\"font-size:22pt;font-weight:700\">首字</span>后文");
   commit("- ");
   auto checkBullet = [&] {

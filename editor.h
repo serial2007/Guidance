@@ -5540,6 +5540,7 @@ class Editor : public QFrame {
   FormulaPanel *formulaPanel = nullptr;
   int delimiterEnd = -1;
   QString delimiter;
+  bool taskSeparatorPending = false;
   UndoHistory::Stack beforeDelimiter;
   Formatting formatting{page, page->imageFiles};
   Office *office = new Office(page, &formatting);
@@ -8952,23 +8953,17 @@ private:
     }
     return false;
   }
-  bool typeListPrefix(QTextCursor c) {
-    if (page->isReadOnly() || c.hasSelection() || c.currentList() || !Markdown::bodyLine(c.block()))
-      return false;
-    if (!c.positionInBlock() || !QStringLiteral(".-+*").contains(c.document()->characterAt(c.position() - 1)))
-      return false;
-    const auto prefix = c.block().text().left(c.positionInBlock());
-    static const QRegularExpression item(R"(^(\t*)(?:([-+*])|([0-9]{1,9})\.)$)");
-    const auto match = item.match(prefix);
-    if (!match.hasMatch() || Formatting::protectedBlocks(c))
-      return false;
-    const int tabs = match.capturedLength(1);
-    for (int i = tabs; i < prefix.size(); ++i)
-      if (literalMarkup(c.block(), i))
-        return false;
-    const bool ordered = match.hasCaptured(3);
+  static QRegularExpressionMatch blockPrefix(const QString &prefix) {
+    static const QRegularExpression marker(
+        R"(^(?:#{1,6}|>|---|(?:```|~~~)(?<language>[\w+#.-]*)|(?<tabs>\t*)(?:[-+*]|(?<number>[0-9]{1,9})[.)]))$)");
+    return marker.match(prefix);
+  }
+  static void applyListPrefix(QTextCursor &c, const QRegularExpressionMatch &match) {
+    const int tabs = match.capturedLength("tabs");
+    const bool ordered = match.hasCaptured("number");
     const auto style = ordered ? QTextListFormat::ListDecimal : QTextListFormat::ListDisc;
-    const int start = match.captured(3).toInt();
+    const int start = match.captured("number").toInt();
+    const bool paren = ordered && match.captured().endsWith(')');
     const auto previous = c.block().previous();
     auto *list = previous.isValid() ? previous.textList() : nullptr;
     if (list && (list->format().indent() != tabs + 1 || list->format().style() != style ||
@@ -8979,38 +8974,73 @@ private:
 #if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
       first = list->format().start();
 #endif
-      if (start != first + list->itemNumber(previous) + 1)
+      if (start != first + list->itemNumber(previous) + 1 || paren != (list->format().numberSuffix() == ")"))
         list = nullptr;
     }
-    const int undoPos = c.position();
-    c.beginEditBlock();
-    c.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
-    c.removeSelectedText();
     if (list) {
       list->add(c.block());
     } else {
       QTextListFormat format;
       format.setStyle(style);
       format.setIndent(tabs + 1);
+      if (paren)
+        format.setNumberSuffix(")");
 #if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
       if (ordered)
         format.setStart(start);
 #endif
       c.createList(format);
     }
+  }
+  bool typeBlockPrefix(QTextCursor c) {
+    if (page->isReadOnly() || c.hasSelection() || !c.positionInBlock())
+      return false;
+    const auto first = c.document()->characterAt(c.block().position());
+    if (!first.isDigit() && !QStringLiteral("#>-+*`~\t").contains(first))
+      return false;
+    // The text to the right of the caret is the content, not part of the marker.
+    const auto prefix = c.block().text().left(c.positionInBlock());
+    const auto match = blockPrefix(prefix);
+    if (!match.hasMatch() || !Markdown::bodyLine(c.block()) || Formatting::protectedBlocks(c))
+      return false;
+    for (int i = 0; i < prefix.size(); ++i)
+      if (literalMarkup(c.block(), i))
+        return false;
+    const bool fence = match.hasCaptured("language");
+    if (fence && c.block().text().contains(QChar::ObjectReplacementCharacter))
+      return false;
+    if (prefix == "---")
+      return insertRule(c);
+    const int undoPos = c.position();
+    c.beginEditBlock();
+    c.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
+    c.removeSelectedText();
+    if (match.hasCaptured("tabs")) {
+      applyListPrefix(c, match);
+      page->setTextCursor(c);
+      syncListButtons();
+    } else {
+      if (fence && !c.atBlockEnd()) {
+        // Convert the existing line instead of appending an empty code block.
+        c.movePosition(QTextCursor::EndOfBlock);
+        c.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
+      }
+      page->setTextCursor(c);
+      if (prefix.startsWith('#'))
+        heading(prefix.size());
+      else
+        blockStyle(fence, match.captured("language"));
+    }
     c.endEditBlock();
     page->history.setUndoSelection(undoPos, undoPos);
-    page->setTextCursor(c);
-    page->reflowLayout();
-    syncListButtons();
+    if (match.hasCaptured("tabs") || prefix.startsWith('#'))
+      page->reflowLayout();
     return true;
   }
   bool typeTask(QTextCursor c) {
-    if (!c.atBlockEnd() || (!c.currentList() && !Markdown::bodyLine(c.block())))
-      return false;
     static const QRegularExpression taskPrefix(R"(^(\t*)(?:[-*+] )?\[([ xX])$)");
-    const auto m = taskPrefix.match(c.block().text());
-    if (!m.hasMatch())
+    const auto m = taskPrefix.match(c.block().text().left(c.positionInBlock()));
+    if (!m.hasMatch() || (!c.currentList() && !Markdown::bodyLine(c.block())) || Formatting::protectedBlocks(c))
       return false;
     for (int i = m.capturedLength(1); i < c.positionInBlock(); ++i)
       if (literalMarkup(c.block(), i))
@@ -9034,6 +9064,7 @@ private:
     page->history.setUndoSelection(undoPos, undoPos);
     page->setTextCursor(c);
     applyListMarkerFonts(c.block());
+    taskSeparatorPending = true;
     return true;
   }
   bool typePunctuation(QChar ch) {
@@ -9072,10 +9103,12 @@ private:
     // Keep the literal line one undo away from the automatic conversion.
     if (!page->insertTextWithScriptFonts(text))
       page->insertPlainText(text);
-    c = page->textCursor();
+    return insertRule(page->textCursor());
+  }
+  bool insertRule(QTextCursor c) {
     const int end = c.position();
-    const auto body = Markdown::standardParagraphFormat(page->document());
-    auto rule = body;
+    auto rule = Markdown::standardParagraphFormat(page->document());
+    const auto body = c.atBlockEnd() ? rule : c.blockFormat();
     rule.setProperty(QTextFormat::BlockTrailingHorizontalRulerWidth,
                      QTextLength(QTextLength::PercentageLength, 100));
     c.beginEditBlock();
@@ -9091,14 +9124,15 @@ private:
     return true;
   }
   bool typeDelimiter(const QString &text) {
-    if (delimiter.isEmpty() && text.size() == 1 && QStringLiteral("\\`$*~_[]-+#.>").contains(text[0]) &&
+    const bool afterTask = std::exchange(taskSeparatorPending, false);
+    if (delimiter.isEmpty() && text.size() == 1 && QStringLiteral("\\`$*~_[]-+#.>)").contains(text[0]) &&
         typePunctuation(text[0]))
       return true;
     if (delimiter.isEmpty() && text == " ") {
       const auto c = page->textCursor();
-      if (typeListPrefix(c))
+      if (typeBlockPrefix(c))
         return true;
-      if (!c.hasSelection() && c.currentList() && c.block().length() == 1 &&
+      if (!c.hasSelection() && c.currentList() && c.atBlockStart() && (afterTask || c.atBlockEnd()) &&
           c.blockFormat().marker() != QTextBlockFormat::MarkerType::NoMarker)
         return true;
     }
@@ -9166,6 +9200,9 @@ private:
     if ((left.size() - slash) % 2)
       return false;
     if (tick && pending == "``" && (block || !c.currentTable())) {
+      // Before existing text, wait for a space so a language can follow the fence.
+      if (!block && left == pending && !c.atBlockEnd())
+        return false;
       consume();
       c.beginEditBlock();
       if (block && c.atBlockStart() && Markdown::sameCodeBlock(c.block(), c.block().previous()))
@@ -9201,12 +9238,12 @@ private:
     if (cursor.hasSelection() || page->isReadOnly())
       return false;
     // An IME can commit the whole marker and its space in one event.
-    if (!math && cursor.atBlockStart() && text.size() > 1 && text.contains(' ') &&
+    if (!math && text.size() > 1 && text.contains(' ') &&
         Markdown::bodyLine(cursor.block()) && !Markdown::special(page->currentCharFormat())) {
-      static const QRegularExpression marker(R"(^\t*(?:[-+*]|[0-9]{1,9}\.) )");
-      const auto match = marker.match(text);
-      if (match.hasMatch()) {
-        for (const auto &part : {match.captured().chopped(1), QStringLiteral(" "), text.mid(match.capturedEnd())}) {
+      const auto space = text.indexOf(' ');
+      const auto prefix = cursor.block().text().left(cursor.positionInBlock()) + text.left(space);
+      if (blockPrefix(prefix).hasMatch()) {
+        for (const auto &part : {text.left(space), QStringLiteral(" "), text.mid(space + 1)}) {
           if (part.isEmpty())
             continue;
           QInputMethodEvent input;
@@ -9544,40 +9581,9 @@ private:
       else if (!key->text().isEmpty() && typeDelimiter(key->text()))
         return true;
     }
-    if (Markdown::code(page->textCursor().block())) {
-      if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
-          key->modifiers().testFlag(Qt::ControlModifier)) {
-        exitCode();
-        return true;
-      }
-      return false;
-    }
-    if (key->key() != Qt::Key_Space || key->modifiers() != Qt::NoModifier)
-      return false;
-    auto c = page->textCursor();
-    if (page->isReadOnly() || c.hasSelection() || !c.atBlockEnd() || c.currentList() ||
-        Markdown::special(page->currentCharFormat()))
-      return false;
-    const auto prefix = c.block().text();
-    static const QRegularExpression fence("^```([\\w+#.-]*)$");
-    auto m = fence.match(prefix);
-    if (m.hasMatch()) {
-      c.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
-      c.removeSelectedText();
-      page->setTextCursor(c);
-      blockStyle(true, m.captured(1));
-      return true;
-    }
-    if (prefix == "#" || prefix == "##" || prefix == "###") {
-      for (int i = 0; i < prefix.size(); ++i)
-        if (literalMarkup(c.block(), i))
-          return false;
-      c.beginEditBlock();
-      c.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
-      c.removeSelectedText();
-      page->setTextCursor(c);
-      heading(prefix.size());
-      c.endEditBlock();
+    if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
+        key->modifiers().testFlag(Qt::ControlModifier) && Markdown::code(page->textCursor().block())) {
+      exitCode();
       return true;
     }
     return false;
@@ -10488,6 +10494,7 @@ public:
     };
     connect(formulaPanel->download, &QPushButton::clicked, this, &Editor::downloadFormula);
     connect(page, &QTextEdit::cursorPositionChanged, this, [this] {
+      taskSeparatorPending = false;
       if (page->textCursor().position() == delimiterEnd && !page->textCursor().hasSelection())
         return;
       delimiter.clear();
