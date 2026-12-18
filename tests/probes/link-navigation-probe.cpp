@@ -94,8 +94,8 @@ int main(int argc, char **argv) {
   auto *editor = editorFor(window);
   auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
   check(page, "file editor");
-  for (auto *a : window.actions())
-    check(a->text() != "回到上一个界面", "no back action");
+  auto *corner = window.menuBar()->cornerWidget();
+  check(corner && corner->findChildren<QToolButton *>().size() >= 2, "navigation in menu corner");
   window.activateWindow();
   page->setFocus();
   check(QTest::qWaitFor([&] { return page->hasFocus(); }), "active shortcut window");
@@ -172,8 +172,14 @@ int main(int argc, char **argv) {
   app.processEvents();
   page->moveCursor(QTextCursor::End);
   plainClick(page);
+  window.activateWindow();
+  page->setFocus();
+  check(QTest::qWaitFor([&] { return page->hasFocus(); }), "active after closing linked windows");
+  page->moveCursor(QTextCursor::Start);
   editor->activateLink("#end");
   check(page->textCursor().block().text() == "End" && windows().size() == 1, "same page jump");
+  QTest::keyClick(page, Qt::Key_Left, Qt::AltModifier);
+  check(page->textCursor().block().text().contains("child"), "back to the original link");
   const auto original = page->toPlainText();
   page->moveCursor(QTextCursor::End);
   page->insertPlainText("dirty");
@@ -266,7 +272,7 @@ int main(int argc, char **argv) {
   check(!page->isReadOnly() && !readOnly->isChecked(), "temporary read-only ends on navigation");
   editor->activateLink("entries/今天.md");
   occupied.reset();
-  auto insert = [&](int kind) {
+  auto insert = [&](int kind, const QString &fragment = {}) {
     QTimer::singleShot(0, &library, [&] {
       auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
       check(dialog && dialog->windowTitle() == "插入链接", "link picker");
@@ -277,6 +283,8 @@ int main(int argc, char **argv) {
         dialog->findChild<QLineEdit *>()->setText(special);
         dialog->findChild<QCheckBox *>()->setChecked(false);
       }
+      if (!fragment.isEmpty())
+        dialog->findChildren<QLineEdit *>().last()->setText(fragment);
       dialog->accept();
     });
     for (auto *action : library.findChildren<QAction *>())
@@ -296,7 +304,7 @@ int main(int argc, char **argv) {
   insert(1);
   check(!preferences().value("relativeFileLinks", true).toBool() &&
         hrefAt(QFileInfo(special).fileName()).startsWith("file:"), "disable relative links");
-  insert(2);
-  check(hrefAt("今天") == "entries/今天.md",
-        "page links stay relative independently of file preference");
+  insert(2, "#^intro");
+  check(hrefAt("今天") == "entries/今天.md#^intro",
+        "page links keep a relative path and separate block fragment");
 }

@@ -166,6 +166,18 @@ class Diary : public QMainWindow {
   bool markdownBom = false;
   QStringConverter::Encoding fileEncoding = QStringConverter::Utf8;
   QToolButton *backToFile = nullptr;
+  QAction *previousView = new QAction("上一个界面", this);
+  QAction *nextView = new QAction("下一个界面", this);
+  struct Location {
+    enum Kind { None, Page, File, Draft, Recent } kind = None;
+    QString index, target;
+    Editor::ViewPosition view{};
+    bool samePage(const Location &other) const {
+      return kind == other.kind && index == other.index && target == other.target;
+    }
+  };
+  QList<Location> past, future;
+  bool navigating = false;
   std::unique_ptr<EntryHistory> fileHistory;
   bool fileSource = false;
   QString fileEnding;
@@ -605,6 +617,125 @@ class Diary : public QMainWindow {
       return false;
     return box.clickedButton() == saveBtn ? saveMarkdownFile() : true;
   }
+  Location location() const {
+    if (active == recentPage)
+      return {Location::Recent, path, {}, text->viewPosition()};
+    if (markdownFileMode) {
+      if (markdownDraft)
+        return {Location::Draft, path, markdownDraft->path(), text->viewPosition()};
+      return {Location::File, path, markdownFilePath, text->viewPosition()};
+    }
+    if (auto *entry = dynamic_cast<Entry *>(active))
+      return {Location::Page, path, entry->id, text->viewPosition()};
+    return {};
+  }
+  void updateNavigation() {
+    previousView->setEnabled(!past.isEmpty());
+    nextView->setEnabled(!future.isEmpty());
+  }
+  void rememberJump(const Location &before) {
+    if (before.kind == Location::None)
+      return;
+    const auto after = location();
+    if (after.kind == Location::None || (before.samePage(after) && before.view.sameView(after.view)))
+      return;
+    if (past.size() >= 100)
+      past.removeFirst();
+    past.append(before);
+    future.clear();
+    updateNavigation();
+  }
+  // A link can switch notebooks, select a parent and then a child, and
+  // finally jump to an anchor. Only the user's starting view goes on the stack.
+  template<class Open> void visit(Open open) {
+    if (navigating || restoringSelection || !isVisible())
+      return open();
+    QScopedValueRollback<bool> guard(navigating, true);
+    const auto before = location();
+    open();
+    rememberJump(before);
+  }
+  Item *entryById(const QString &id) const {
+    Item *result = nullptr;
+    auto match = [&](Item *item) {
+      if (static_cast<Entry *>(item)->id == id)
+        result = item;
+    };
+    tree->forEachEntry(match);
+    branch->forEachEntry(match);
+    return result;
+  }
+  void revealEntry(Item *entry) {
+    auto *owner = isSecondLevel(entry) ? itemOwner(entry) : entry;
+    for (auto *p = owner->parent(); p; p = p->parent())
+      tree->expandItem(p);
+    if (owner != entry)
+      selectBranchEntry(owner, entry);
+    else {
+      tree->setCurrentItem(entry);
+      if (branch->owner() != entry)
+        showBranch(entry);
+      branch->setCurrentItem(nullptr);
+      if (active != entry)
+        select(entry);
+    }
+    tree->scrollToItem(owner);
+  }
+  void travel(bool forward) {
+    if (navigating || !text->flushContent())
+      return;
+    QScopedValueRollback<bool> guard(navigating, true);
+    auto &from = forward ? future : past;
+    auto &to = forward ? past : future;
+    const auto before = location();
+    while (!from.isEmpty()) {
+      const auto dest = from.last();
+      // History never owns a live tree item or a document. Discard stale
+      // destinations without reopening a deleted file as a blank document.
+      if ((dest.kind == Location::File && !QFileInfo(dest.target).isFile()) ||
+          (dest.kind == Location::Draft && (!markdownDraft || markdownDraft->path() != dest.target)) ||
+          (dest.index != path && !QFileInfo(dest.index).isFile())) {
+        from.removeLast();
+        continue;
+      }
+      if (dest.index != path && !openNotebook(QFileInfo(dest.index).absolutePath(), true))
+        break;
+      if (!dest.samePage(location())) {
+        if (dest.kind == Location::Recent) {
+          showRecent();
+        } else if (dest.kind == Location::Page) {
+          if (libraryLoaded && !entryById(dest.target)) {
+            from.removeLast();
+            continue;
+          }
+          if (!returnToLibrary())
+            break;
+          auto *entry = entryById(dest.target);
+          if (!entry) {
+            restoreLastEntry();
+            from.removeLast();
+            continue;
+          }
+          revealEntry(entry);
+        } else if (active == recentPage && markdownFileMode &&
+                   (dest.kind == Location::Draft || markdownFilePath == dest.target)) {
+          if (!returnToFile())
+            break;
+        } else if (!openMarkdownPath(dest.target)) {
+          break;
+        }
+      }
+      if (!dest.samePage(location()))
+        break;
+      from.removeLast();
+      if (before.kind != Location::None)
+        to.append(before);
+      text->restoreView(dest.view);
+      text->setFocus();
+      break;
+    }
+    updateNavigation();
+  }
   void followLink(const QString &href) {
     if (active == recentPage) {
       const auto it = recentLocations.constFind(QUrl(href));
@@ -643,13 +774,9 @@ class Diary : public QMainWindow {
         if (!returnToLibrary())
           return;
         if (auto *entry = entryForFile(rel)) {
-          if (isSecondLevel(entry))
-            selectBranchEntry(itemOwner(entry), entry);
-          else {
-            tree->setCurrentItem(entry);
-            select(entry);
-          }
-          text->jumpToFragment(fragment);
+          revealEntry(entry);
+          if (active == entry)
+            text->jumpToFragment(fragment);
           return;
         }
       }
@@ -780,7 +907,8 @@ class Diary : public QMainWindow {
     const QString file = QFileDialog::getOpenFileName(
         this, "打开", startDir,
         "所有文件 (*);;Markdown 文件 (*.md *.markdown *.mdown *.mkd);;纯文本 (*.txt *.text *.log *.ini *.conf *.csv *.tsv)");
-    openMarkdownPath(file);
+    if (!file.isEmpty())
+      visit([&] { openMarkdownPath(file); });
   }
   bool openMarkdownPath(const QString &file) {
     if (file.isEmpty() || !confirmLeaveCurrentForOpen())
@@ -1423,14 +1551,7 @@ class Diary : public QMainWindow {
       showRecent();
       return;
     }
-    if (isSecondLevel(item))
-      selectBranchEntry(itemOwner(item), item);
-    else {
-      tree->setCurrentItem(item);
-      if (active != item)
-        select(item);
-      tree->scrollToItem(item);
-    }
+    revealEntry(item);
   }
   QString activeFile() const {
     return active && active != recentPage && !markdownFileMode
@@ -1746,21 +1867,13 @@ class Diary : public QMainWindow {
         result.files += count > 0;
         continue;
       }
+      const auto before = location();
       select(item);
       if (active != item)
         break;
-      auto *owner = isSecondLevel(item) ? itemOwner(item) : item;
       QSignalBlocker blockTree(tree), blockBranch(branch);
-      for (auto *parent = owner->parent(); parent; parent = parent->parent())
-        tree->expandItem(parent);
-      tree->setCurrentItem(owner);
-      tree->scrollToItem(owner);
-      if (branch->owner() != owner)
-        showBranch(owner);
-      if (item != owner)
-        selectBranchEntry(owner, item);
-      else
-        branch->setCurrentItem(nullptr);
+      revealEntry(item);
+      rememberJump(before);
       result.titleHit = title && !body;
       result.title = RecentFiles::pageTitle(item);
       if (result.title.isEmpty())
@@ -2427,7 +2540,7 @@ public:
     text->setupDataLocation([this](const QString &dir) { return openNotebook(dir); });
     {
       const auto &files = text->fileActions();
-      connect(files.recent, &QAction::triggered, this, &Diary::showRecent);
+      connect(files.recent, &QAction::triggered, this, [this] { visit([&] { showRecent(); }); });
       connect(files.newEntry, &QAction::triggered, this, [this] { addFirst(nullptr); });
       connect(files.save, &QAction::triggered, this, [this] {
         if (text->isReadOnly())
@@ -2534,12 +2647,32 @@ public:
     buttons->setContentsMargins(0, 0, 4, 0);
     buttons->setSpacing(2);
     format->insertWidget(format->actions().first(), columnButtons);
-    backToFile = new QToolButton(menuBar());
+    auto *corner = new QWidget(menuBar());
+    auto *navigation = new QHBoxLayout(corner);
+    navigation->setContentsMargins(0, 0, 0, 0);
+    navigation->setSpacing(2);
+    backToFile = new QToolButton(corner);
     backToFile->setText("返回到当前文件");
     backToFile->setAutoRaise(true);
     backToFile->hide();
-    menuBar()->setCornerWidget(backToFile, Qt::TopRightCorner);
-    connect(backToFile, &QToolButton::clicked, this, &Diary::returnToFile);
+    navigation->addWidget(backToFile);
+    connect(backToFile, &QToolButton::clicked, this, [this] { visit([&] { returnToFile(); }); });
+    for (auto *action : {previousView, nextView}) {
+      const bool forward = action == nextView;
+      action->setShortcut(QKeySequence(forward ? "Alt+Right" : "Alt+Left"));
+      action->setToolTip(action->text() + " (" + action->shortcut().toString(QKeySequence::NativeText) + ")");
+      action->setIcon(text->icon(forward ? "M4 12h16M13 5l7 7-7 7" : "M20 12H4M11 5l-7 7 7 7"));
+      addAction(action);
+      connect(action, &QAction::triggered, this, [this, forward] { travel(forward); });
+      auto *button = new QToolButton(corner);
+      button->setDefaultAction(action);
+      button->setAutoRaise(true);
+      button->setIconSize({16, 16});
+      button->setFocusPolicy(Qt::NoFocus);
+      navigation->addWidget(button);
+    }
+    menuBar()->setCornerWidget(corner, Qt::TopRightCorner);
+    updateNavigation();
     for (int i = 0; i < 2; ++i) {
       auto *button = new QToolButton(columnButtons);
       columnToggles << button;
@@ -2629,12 +2762,12 @@ public:
     connect(tree, &Tree::currentItemChanged, this, [this](Item *item) {
       if (markdownFileMode)
         return;
-      if (item == recentPage) {
-        showRecent();
-        return;
-      }
-      showBranch(item);
-      select(item);
+      visit([&] {
+        if (item == recentPage)
+          return showRecent();
+        showBranch(item);
+        select(item);
+      });
     });
     connect(tree, &Tree::itemClicked, this, [this](Item *item) {
       if (item == recentPage || (QApplication::mouseButtons() & Qt::RightButton))
@@ -2643,7 +2776,7 @@ public:
         const auto key = RecentFiles::entryKey(item);
         QTimer::singleShot(0, this, [this, key] {
           if (active == recentPage)
-            openRecentEntry(key);
+            visit([&] { openRecentEntry(key); });
         });
         return;
       }
@@ -2652,7 +2785,7 @@ public:
     });
     connect(branch, &QTreeWidget::currentItemChanged, this,
             [this](Item *item, Item *) {
-              select(item ? item : tree->currentItem());
+              visit([&] { select(item ? item : tree->currentItem()); });
             });
     connect(tree, &Tree::itemChanged, this,
             [this](Item *item, int) {
@@ -2715,7 +2848,12 @@ public:
     auto *root = addAction("词条", QKeySequence::New, this, [this] { addFirst(nullptr); });
     root->setToolTip("新建词条");
     writeActions << root;
-    text->activateLink = [this](const QString &href) { followLink(href); };
+    text->activateLink = [this](const QString &href) { visit([&] { followLink(href); }); };
+    text->outlineJumped = [this](const Editor::ViewPosition &view) {
+      auto before = location();
+      before.view = view;
+      rememberJump(before);
+    };
     text->notebookPages = [this](QComboBox &pages) {
       const auto root = QFileInfo(path).absoluteDir();
       if (libraryLoaded) {
@@ -3610,13 +3748,7 @@ public:
     } else if (entryId.isEmpty()) {
       restoreLastEntry();
     } else {
-      Item *target = nullptr;
-      auto match = [&](Item *item) {
-        if (static_cast<Entry *>(item)->id == entryId)
-          target = item;
-      };
-      tree->forEachEntry(match);
-      branch->forEachEntry(match);
+      auto *target = entryById(entryId);
       if (!target) {
         QMessageBox::warning(this, "打开失败", "该词条已不存在。");
         return false;

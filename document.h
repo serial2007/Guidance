@@ -58,6 +58,8 @@ inline QString write(QTextDocument *doc) {
       meta["quote"] = f.intProperty(QTextFormat::BlockQuoteLevel);
     if (f.headingLevel())
       meta["heading"] = f.headingLevel();
+    if (f.hasProperty(BlockMeta::Anchors))
+      meta["anchors"] = QJsonArray::fromStringList(f.property(BlockMeta::Anchors).toStringList());
     if (f.intProperty(BlockMeta::ChineseIndent))
       meta["zhIndent"] = f.intProperty(BlockMeta::ChineseIndent);
     QJsonArray inlineCode, escaped, css;
@@ -455,6 +457,8 @@ inline bool read(QTextDocument *doc, const QString &html) {
       f.setProperty(QTextFormat::BlockQuoteLevel, meta["quote"].toInt());
     if (meta.contains("heading"))
       f.setHeadingLevel(meta["heading"].toInt());
+    if (meta.contains("anchors"))
+      f.setProperty(BlockMeta::Anchors, meta["anchors"].toVariant().toStringList());
     if (meta.contains("zhIndent"))
       f.setProperty(BlockMeta::ChineseIndent, meta["zhIndent"].toInt());
     if (meta.contains("paragraphDefault")) {

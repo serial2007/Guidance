@@ -2804,7 +2804,7 @@ public:
           "Ctrl+Shift+V\n标题 1-3：Ctrl+Alt+1/2/3\n正文：Ctrl+Shift+N\n"
           "代码块：Ctrl+Alt+C\n退出代码块：Ctrl+Enter\n切换自动换行：Alt+Z\n编辑图片：双击图片\n"
           "缩放：Ctrl+滚轮\n恢复缩放：Ctrl+0\n切换源码：Ctrl+Alt+M\n改写模式：Insert\n"
-          "全屏：F11\n大纲：F12");
+          "上一个界面：Alt+←\n下一个界面：Alt+→\n全屏：F11\n大纲：F12");
     });
     connect(page, &QTextEdit::cursorPositionChanged, this, &Office::sync);
     connect(page, &QTextEdit::selectionChanged, this, &Office::sync);

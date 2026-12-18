@@ -123,6 +123,7 @@ inline void readColors(QTextCharFormat &format, const QJsonArray &run, int offse
 }
 
 namespace BlockMeta {
+constexpr int Anchors = QTextFormat::UserProperty + 119;
 constexpr int ChineseIndent = QTextFormat::UserProperty + 92;
 // Serialize one LF instead of a blank line. Both use normal paragraph spacing.
 constexpr int HardBreak = QTextFormat::UserProperty + 113;
@@ -758,10 +759,23 @@ inline void read(QTextDocument *doc, QString source) {
   // A private-use character immediately after the stars defeats that rule.
   const QString lineBreak = ":" + marker + "br" + marker;
   const QString cssToken = marker + "css";
-  QStringList extra;
-  source = SourceFormat::splitStyles(source, cssToken, &extra);
+  QStringList extra, anchors;
+  source = SourceFormat::splitStyles(source, cssToken, &extra, &anchors);
   const auto preparedSource = SourceFormat::prepareTables(source, header, lineBreak);
   doc->setMarkdown(preparedSource);
+  if (!anchors.isEmpty()) {
+    const QRegularExpression token(cssToken + "a(\\d+)" + cssToken);
+    QTextCursor run(doc);
+    while (!(run = doc->find(token, run)).isNull()) {
+      const int index = run.selectedText().mid(cssToken.size() + 1).chopped(cssToken.size()).toInt();
+      run.removeSelectedText();
+      auto format = run.blockFormat();
+      auto ids = format.property(BlockMeta::Anchors).toStringList();
+      ids.append(anchors.at(index));
+      format.setProperty(BlockMeta::Anchors, ids);
+      run.setBlockFormat(format);
+    }
+  }
   if (!extra.isEmpty()) {
     const QRegularExpression token(cssToken + "(\\d+)" + cssToken);
     QTextCursor run(doc);
@@ -1103,6 +1117,8 @@ inline QString write(QTextDocument *doc, bool pure = false) {
     if (body && b.length() > 1 && code(b.previous()) && !QTextCursor(b.previous()).currentTable())
       replacements << Replacement{b.position(), 0, "\n"};
     bool hasLink = false;
+    for (const auto &id : b.blockFormat().property(BlockMeta::Anchors).toStringList())
+      replacements << Replacement{b.position(), 0, "<a id=\"" + id.toHtmlEscaped() + "\"></a>"};
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       auto frag = it.fragment();
       auto f = frag.charFormat();
@@ -1177,6 +1193,19 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         }
         if (!pure)
           value = span(frag, heading, &defaultFont, combined);
+        // Qt escapes '<' even inside backticks. Those backslashes become
+        // literal characters on reload and shift every subsequent anchor.
+        if (f.fontFixedPitch() && !f.isAnchor() && frag.text().contains('<') &&
+            !QTextCursor(b).currentTable()) {
+          auto literal = frag.text();
+          QString fence = "`";
+          while (literal.contains(fence))
+            fence += '`';
+          if (literal.startsWith('`') || literal.endsWith('`') ||
+              (literal.startsWith(' ') && literal.endsWith(' ')))
+            literal = ' ' + literal + ' ';
+          value = fence + literal + fence;
+        }
         // Qt's Markdown writer consults the installed font face. A font with
         // no bold or italic face must not erase the requested emphasis.
         const bool bold = !heading && f.fontWeight() >= QFont::Bold;

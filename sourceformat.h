@@ -19,7 +19,9 @@ struct Origins {
 
 QList<int> tableStarts(const QString &text);
 QString withoutFontSize(const QString &css);
-QString splitStyles(const QString &text, const QString &marker = {}, QStringList *extra = nullptr);
+QString anchorId(const QString &tag);
+QString splitStyles(const QString &text, const QString &marker = {}, QStringList *extra = nullptr,
+                    QStringList *anchors = nullptr);
 // Empty marker = unspecified, L/C/R = explicit Markdown alignment.
 struct TableLayout {
   QString alignment;

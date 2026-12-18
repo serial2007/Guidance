@@ -4114,6 +4114,11 @@ public:
       if (!next.hasProperty(QTextFormat::BlockBottomMargin))
         next.setBottomMargin(Markdown::paragraphGap(document()));
       auto current = next;
+      // The anchor belongs to the original paragraph, not its formatting.
+      if (c.atBlockStart() && !c.atBlockEnd())
+        current.clearProperty(BlockMeta::Anchors);
+      else
+        next.clearProperty(BlockMeta::Anchors);
       current.setProperty(BlockMeta::HardBreak, true);
       auto input = currentCharFormat();
       if (Markdown::special(input))
@@ -6780,6 +6785,20 @@ private:
       title.replace(Formula::formulaPlaceholder(i, prefix), formulas[i].source);
     return title;
   }
+  static bool fencedLine(QStringView line, QString &fence) {
+    if (!fence.isEmpty()) {
+      if (line.startsWith(fence) && line.count(fence.front()) == line.size())
+        fence.clear();
+      return true;
+    }
+    if (!line.startsWith(u"```") && !line.startsWith(u"~~~"))
+      return false;
+    int count = 3;
+    while (count < line.size() && line[count] == line.front())
+      ++count;
+    fence = line.left(count).toString();
+    return true;
+  }
   QList<Heading> sourceHeadings(QTextDocument *doc) {
     // Highlighting can still be pending thousands of lines before a heading.
     // Read structural markers separately so the outline is ready on opening.
@@ -6792,20 +6811,11 @@ private:
     for (auto b = doc->begin(); b.isValid(); b = b.next()) {
       const auto text = b.text();
       const auto line = QStringView(text).trimmed();
-      if (!fence.isEmpty()) {
-        if (line.startsWith(fence) && line.count(fence.front()) == line.size())
-          fence.clear();
-        continue;
-      }
       const auto prior = std::exchange(previous, QTextBlock());
-      if (line.isEmpty() || text.startsWith("    ") || text.startsWith('\t'))
+      if ((fence.isEmpty() && (text.startsWith("    ") || text.startsWith('\t'))) ||
+          fencedLine(line, fence) || line.isEmpty())
         continue;
-      if (line.startsWith(u"```") || line.startsWith(u"~~~")) {
-        int count = 3;
-        while (count < line.size() && line[count] == line.front())
-          ++count;
-        fence = line.left(count).toString();
-      } else if (line.startsWith('#') || line.startsWith('>')) {
+      if (line.startsWith('#') || line.startsWith('>')) {
         const auto match = atx.matchView(line);
         if (match.hasMatch())
           result.append({b, int(match.capturedLength(1)), text});
@@ -6929,7 +6939,10 @@ private:
     auto cursor = item->data(0, Qt::UserRole).value<QTextCursor>();
     if (cursor.isNull() || cursor.document() != (inSource() ? source->document() : page->document()))
       return;
-    cursor.movePosition(QTextCursor::StartOfBlock);
+    goToBlock(cursor.block());
+  }
+  void goToBlock(const QTextBlock &block) {
+    QTextCursor cursor(block);
     cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
     auto jump = [&](auto *view) {
       view->setTextCursor(cursor);
@@ -8754,6 +8767,9 @@ private:
     form.addRow(targetRow);
     QComboBox pages;
     form.addRow(&pages);
+    QLineEdit fragment;
+    fragment.setPlaceholderText("标题、段落 ID 或 ^块标识（可选）");
+    form.addRow("跳转到", &fragment);
 #ifdef Q_OS_WIN
     QCheckBox relative("同一盘符时使用相对路径");
 #else
@@ -8776,6 +8792,7 @@ private:
       browse.setVisible(index == 1);
       relative.setVisible(index == 1);
       pages.setVisible(index == 2);
+      form.setRowVisible(&fragment, index != 0);
       if (index == 2 && !pages.count() && notebookPages)
         notebookPages(pages);
       if (index == 2 && !pages.count())
@@ -8788,11 +8805,26 @@ private:
       return;
     auto url = address.text().trimmed();
     QString label = url;
+    auto id = fragment.text().trimmed();
     if (kind.currentIndex() == 1) {
       if (url.isEmpty())
         return;
-      const auto file = url.startsWith("file:", Qt::CaseInsensitive) ? QUrl(url).toLocalFile()
-          : QDir(assetDirectory()).absoluteFilePath(QDir::fromNativeSeparators(url));
+      QString file;
+      if (url.startsWith("file:", Qt::CaseInsensitive)) {
+        const QUrl local(url);
+        file = local.toLocalFile();
+        if (id.isEmpty())
+          id = local.fragment(QUrl::FullyDecoded);
+      } else {
+        file = QDir(assetDirectory()).absoluteFilePath(QDir::fromNativeSeparators(url));
+        // A file chosen in the picker can itself have '#' in its name.
+        const auto hash = url.lastIndexOf('#');
+        if (hash > 0 && !QFileInfo::exists(file)) {
+          if (id.isEmpty())
+            id = QUrl::fromPercentEncoding(url.mid(hash + 1).toUtf8());
+          file.truncate(file.lastIndexOf('#'));
+        }
+      }
       preferences().setValue("relativeFileLinks", relative.isChecked());
       label = QFileInfo(file).fileName();
       url = encodeFileLink(assetDirectory(), file, relative.isChecked());
@@ -8802,6 +8834,15 @@ private:
     }
     if (url.isEmpty())
       return;
+    if (kind.currentIndex() != 0 && !id.isEmpty()) {
+      if (id.startsWith('#'))
+        id.remove(0, 1);
+      if (!id.isEmpty()) {
+        QUrl suffix;
+        suffix.setFragment(id, QUrl::DecodedMode);
+        url += suffix.toString(QUrl::EncodeSpaces).replace('(', "%28").replace(')', "%29").replace("%5E", "^");
+      }
+    }
     auto old = page->currentCharFormat();
     QTextCharFormat f = old;
     f.setAnchor(true);
@@ -10138,8 +10179,14 @@ public:
       if (!loading)
         outlineTimer.start(120);
     });
-    connect(outline, &QTreeWidget::itemClicked, this, &Editor::goToHeading);
-    connect(outline, &QTreeWidget::itemActivated, this, &Editor::goToHeading);
+    auto jump = [this](QTreeWidgetItem *item) {
+      const auto before = viewPosition();
+      goToHeading(item);
+      if (outlineJumped)
+        outlineJumped(before);
+    };
+    connect(outline, &QTreeWidget::itemClicked, this, jump);
+    connect(outline, &QTreeWidget::itemActivated, this, jump);
     office->openFontOptions = [this] {
       formatting.fonts([this] { applyGlobal(); },
                        [this] { applyCodeFont(); });
@@ -10525,6 +10572,46 @@ public:
       page->imageFiles.relocate(oldBase, page->document()->baseUrl());
   }
   QString assetDirectory() const { return page->document()->baseUrl().toLocalFile(); }
+  struct ViewPosition {
+    bool raw;
+    int anchor, position, top, left, first, y;
+    bool sameView(const ViewPosition &other) const {
+      return raw == other.raw && anchor == other.anchor && position == other.position &&
+             top == other.top && left == other.left;
+    }
+  };
+  std::function<void(const ViewPosition &)> outlineJumped;
+  ViewPosition viewPosition() const {
+    const bool raw = inSource();
+    const auto cursor = raw ? source->textCursor() : page->textCursor();
+    const auto edge = raw ? source->cursorForPosition({qRound(source->document()->documentMargin()), 0})
+                          : page->cursorForPosition(page->contentOrigin());
+    auto *view = raw ? static_cast<QAbstractScrollArea *>(source) : page;
+    return {raw, cursor.anchor(), cursor.position(), view->verticalScrollBar()->value(),
+            view->horizontalScrollBar()->value(), edge.position(),
+            (raw ? source->cursorRect(edge) : page->cursorRect(edge)).top()};
+  }
+  void restoreView(const ViewPosition &saved) {
+    if (inSource() != saved.raw)
+      showSource(saved.raw);
+    auto restore = [&](auto *view) {
+      QTextCursor cursor(view->document());
+      const int end = view->document()->characterCount() - 1;
+      cursor.setPosition(qBound(0, saved.anchor, end));
+      cursor.setPosition(qBound(0, saved.position, end), QTextCursor::KeepAnchor);
+      view->setTextCursor(cursor);
+      view->horizontalScrollBar()->setValue(saved.left);
+      view->verticalScrollBar()->setValue(saved.top);
+      if (saved.top > 0) {
+        cursor.setPosition(qBound(0, saved.first, end));
+        alignToViewportTop(cursor, saved.y);
+      }
+    };
+    if (inSource())
+      restore(source);
+    else
+      restore(page);
+  }
   bool jumpToFragment(const QString &fragment) {
     if (fragment.isEmpty())
       return false;
@@ -10533,13 +10620,82 @@ public:
       static const QRegularExpression punctuation(R"([^\p{L}\p{N}_\s-])");
       return title.toLower().remove(punctuation).simplified().replace(' ', '-');
     };
+    QHash<QString, int> used;
+    const auto wanted = fragment.toLower();
     for (QTreeWidgetItemIterator it(outline); *it; ++it) {
       auto *item = *it;
-      if ((item->flags() & Qt::ItemIsEnabled) &&
-          (item->text(0) == fragment || slug(item->text(0)) == fragment.toLower())) {
+      if (!(item->flags() & Qt::ItemIsEnabled))
+        continue;
+      const auto base = slug(item->text(0));
+      auto id = base;
+      while (used.contains(id))
+        id = base + '-' + QString::number(++used[base]);
+      used.insert(id, 0);
+      if (item->text(0) == fragment || id == wanted) {
         goToHeading(item);
         return true;
       }
+    }
+    const bool raw = inSource();
+    auto *doc = raw ? source->document() : page->document();
+    const auto marker = fragment.startsWith('^') ? fragment : "{#" + fragment + '}';
+    static const QRegularExpression htmlAnchor(
+        R"rx(\\.|(`+).*?\1|(<(a|span)\s+(?:[^>"']|"[^"]*"|'[^']*')+>)</\3>)rx",
+        QRegularExpression::CaseInsensitiveOption);
+    QString fence;
+    QTextBlock exact;
+    for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+      if (Markdown::code(b))
+        continue;
+      const auto line = b.text().trimmed();
+      if (raw && fencedLine(line, fence))
+        continue;
+      if (!exact.isValid() && line == fragment)
+        exact = b;
+      const int start = line.size() - marker.size();
+      if (line.endsWith(marker) && (!start || line.at(start - 1).isSpace())) {
+        if (!raw) {
+          QTextCursor last(b);
+          last.setPosition(b.position() + b.text().lastIndexOf(marker) + 1);
+          if (last.charFormat().fontFixedPitch())
+            continue;
+        }
+        auto target = b;
+        if (!start && fragment.startsWith('^')) {
+          // A standalone Obsidian block ID refers to the preceding paragraph.
+          auto previous = b.previous();
+          while (previous.isValid() && previous.text().trimmed().isEmpty())
+            previous = previous.previous();
+          if (previous.isValid())
+            target = previous;
+        }
+        goToBlock(target);
+        return true;
+      }
+      bool anchor = b.blockFormat().property(BlockMeta::Anchors).toStringList().contains(fragment);
+      bool standalone = line.isEmpty();
+      if (raw && line.contains('<')) {
+        for (const auto &match : htmlAnchor.globalMatch(line)) {
+          if (match.hasCaptured(2) && SourceFormat::anchorId(match.captured(2)) == fragment) {
+            anchor = true;
+            standalone = match.capturedLength() == line.size();
+            break;
+          }
+        }
+      }
+      if (anchor) {
+        auto target = b;
+        if (standalone)
+          do {
+            target = target.next();
+          } while (target.isValid() && target.text().trimmed().isEmpty());
+        goToBlock(target.isValid() ? target : b);
+        return true;
+      }
+    }
+    if (exact.isValid()) {
+      goToBlock(exact);
+      return true;
     }
     return false;
   }
@@ -10569,25 +10725,16 @@ public:
     load(body, rich);
   }
   void reloadView(const QString &body, const QString &rich, const QString &ending, bool file = false) {
-    const bool raw = inSource();
-    const auto old = raw ? source->textCursor() : page->textCursor();
-    const int anchor = old.anchor(), position = old.position();
-    const auto before = old.document()->toRawText();
-    const auto edge = raw ? source->cursorForPosition({qRound(source->document()->documentMargin()), 0})
-                          : page->cursorForPosition(page->contentOrigin());
-    const int first = edge.position();
-    const int y = (raw ? source->cursorRect(edge) : page->cursorRect(edge)).top();
-    auto *scroll = raw ? source->verticalScrollBar() : page->verticalScrollBar();
-    auto *horizontal = raw ? source->horizontalScrollBar() : page->horizontalScrollBar();
-    const int top = scroll->value(), left = horizontal->value();
+    auto saved = viewPosition();
+    auto contents = [&] { return (saved.raw ? source->document() : page->document())->toRawText(); };
+    const auto before = contents();
     if (file) {
       loading = true;
       setPureMarkdownMode(rich.isEmpty());
     }
     load(body, rich, ending);
-    QTextCursor cursor(raw ? source->document() : page->document());
     // Raw text preserves the document's UTF-16 offsets, including objects and table cells.
-    const auto after = cursor.document()->toRawText();
+    const auto after = contents();
     const int limit = qMin(before.size(), after.size());
     int prefix = 0, suffix = 0;
     while (prefix < limit && before[prefix] == after[prefix])
@@ -10607,18 +10754,10 @@ public:
         return match + pos - start;
       return qMin<qsizetype>(pos, after.size() - suffix);
     };
-    cursor.setPosition(relocate(anchor));
-    cursor.setPosition(relocate(position), QTextCursor::KeepAnchor);
-    if (raw)
-      source->setTextCursor(cursor);
-    else
-      page->setTextCursor(cursor);
-    horizontal->setValue(left);
-    scroll->setValue(top);
-    if (top == 0)
-      return;
-    cursor.setPosition(relocate(first));
-    alignToViewportTop(cursor, y);
+    saved.anchor = relocate(saved.anchor);
+    saved.position = relocate(saved.position);
+    saved.first = relocate(saved.first);
+    restoreView(saved);
   }
   void load(const QString &body, const QString &rich, const QString &ending = {},
             std::unique_ptr<EntryHistory> saved = {}) {

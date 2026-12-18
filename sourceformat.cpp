@@ -410,11 +410,20 @@ static QString extraCss(QString &tag) {
   return keep.join(';');
 }
 
+QString anchorId(const QString &tag) {
+  static const QRegularExpression anchor(
+      R"rx(^<(?:a|span)\s+(?:id|name)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))\s*>)rx",
+      QRegularExpression::CaseInsensitiveOption);
+  const auto match = anchor.match(tag);
+  return (match.captured(1) + match.captured(2) + match.captured(3))
+      .replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+}
+
 // Qt buffers inline HTML until the closing tag. A Markdown hard break
 // inside that buffer moves ahead of the text, and an orphan opener can
 // swallow the rest of the document. Balance each physical line for Qt
 // only; leave the editable source and code samples untouched.
-QString splitStyles(const QString &text, const QString &marker, QStringList *extra) {
+QString splitStyles(const QString &text, const QString &marker, QStringList *extra, QStringList *anchors) {
   if (!text.contains("style", Qt::CaseInsensitive) && !text.contains("</span", Qt::CaseInsensitive) &&
       !text.contains("</a>", Qt::CaseInsensitive))
     return text;
@@ -454,6 +463,17 @@ QString splitStyles(const QString &text, const QString &marker, QStringList *ext
     if (stack.last().captured(5).compare(m.captured(5), Qt::CaseInsensitive))
       continue;
     const auto open = stack.takeLast();
+    // Qt drops empty HTML anchors. Pass their IDs through the Markdown
+    // importer without interpreting code samples as destinations.
+    if (anchors && open.capturedEnd() == m.capturedStart()) {
+      const auto id = anchorId(open.captured());
+      if (!id.isEmpty()) {
+        edits.append({int(open.capturedStart()), int(m.capturedEnd() - open.capturedStart()),
+                      marker + "a" + QString::number(anchors->size()) + marker});
+        anchors->append(id);
+        continue;
+      }
+    }
     if (!style.match(open.captured()).hasMatch())
       continue;
     const auto body = text.mid(open.capturedEnd(), m.capturedStart() - open.capturedEnd());
