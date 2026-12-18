@@ -123,6 +123,7 @@ class Diary : public QMainWindow {
   QHash<QString, MdStore::WriteLock> entryLocks;
   MdStore::WriteLock fileLock;
   bool manualReadOnly = false;
+  inline static bool privateView = false;
   bool restoringSelection = false;
   bool libraryLoaded = false;
   std::unique_ptr<QTemporaryDir> snapshot;
@@ -172,6 +173,7 @@ class Diary : public QMainWindow {
     enum Kind { None, Page, File, Draft, Recent } kind = None;
     QString index, target;
     Editor::ViewPosition view{};
+    bool wasPrivate = false;
     bool samePage(const Location &other) const {
       return kind == other.kind && index == other.index && target == other.target;
     }
@@ -487,6 +489,8 @@ class Diary : public QMainWindow {
         return false;
       target = dialog.selectedFiles().first();
     }
+    if (!canOpenDocument(target))
+      return false;
     if (active == recentPage && !markdownFilePath.isEmpty() &&
         QFileInfo(target) == QFileInfo(markdownFilePath)) {
       QMessageBox::warning(this, "另存为", "请选择当前文件以外的位置。");
@@ -561,7 +565,7 @@ class Diary : public QMainWindow {
       QMessageBox::critical(this, "保存失败", error);
       return false;
     }
-    if (markdownFileMode || RecentFiles::allowed(active))
+    if ((markdownFileMode || RecentFiles::allowed(active)) && !privateDocument(target))
       recent.visitFile(target, path);
     if (!savingFile)
       return true;
@@ -617,16 +621,56 @@ class Diary : public QMainWindow {
       return false;
     return box.clickedButton() == saveBtn ? saveMarkdownFile() : true;
   }
+  static bool hiddenEntry(const Item *item) {
+    return !privateView && Tree::privateRoot(item);
+  }
+  // File dialogs and relative links can address an entry without selecting
+  // its notebook. Resolve the owning index even in a standalone file window.
+  bool privateDocument(const QString &file) const {
+    if (file.isEmpty())
+      return false;
+    const auto canonical = QFileInfo(file).canonicalFilePath();
+    const QFileInfo info(canonical.isEmpty() ? file : canonical);
+    auto dir = info.absoluteDir();
+    const bool cache = dir.dirName() == ".rich";
+    if (cache && !dir.cdUp())
+      return false;
+    if (dir.dirName() != "entries" || !dir.cdUp())
+      return false;
+    const auto rel = "entries/" + (cache ? info.completeBaseName() + ".md" : info.fileName());
+    if (libraryLoaded && dir == QFileInfo(path).absoluteDir()) {
+      if (auto *entry = entryForFile(rel))
+        return Tree::privateRoot(entry);
+    }
+    QJsonArray items;
+    const auto index = dir.filePath("diary.json");
+    bool legacy = false;
+    if (!MdStore::readIndex(index, items, &legacy))
+      return QFileInfo::exists(index);
+    QHash<QString, QJsonObject> byId;
+    QString id;
+    for (const auto &value : items) {
+      const auto obj = value.toObject();
+      byId.insert(obj["id"].toString(), obj);
+      if (obj["file"].toString().compare(rel, Qt::CaseInsensitive) == 0)
+        id = obj["id"].toString();
+    }
+    return !id.isEmpty() && RecentFiles::pageTitle(byId, id).isNull();
+  }
+  bool canOpenDocument(const QString &file) const {
+    return privateView || !privateDocument(file);
+  }
   Location location() const {
     if (active == recentPage)
       return {Location::Recent, path, {}, text->viewPosition()};
     if (markdownFileMode) {
       if (markdownDraft)
         return {Location::Draft, path, markdownDraft->path(), text->viewPosition()};
-      return {Location::File, path, markdownFilePath, text->viewPosition()};
+      return {Location::File, path, markdownFilePath, text->viewPosition(),
+              privateView && privateDocument(markdownFilePath)};
     }
     if (auto *entry = dynamic_cast<Entry *>(active))
-      return {Location::Page, path, entry->id, text->viewPosition()};
+      return {Location::Page, path, entry->id, text->viewPosition(), Tree::privateRoot(entry) != nullptr};
     return {};
   }
   void updateNavigation() {
@@ -666,6 +710,8 @@ class Diary : public QMainWindow {
     return result;
   }
   void revealEntry(Item *entry) {
+    if (hiddenEntry(entry))
+      return;
     auto *owner = isSecondLevel(entry) ? itemOwner(entry) : entry;
     for (auto *p = owner->parent(); p; p = p->parent())
       tree->expandItem(p);
@@ -692,7 +738,8 @@ class Diary : public QMainWindow {
       const auto dest = from.last();
       // History never owns a live tree item or a document. Discard stale
       // destinations without reopening a deleted file as a blank document.
-      if ((dest.kind == Location::File && !QFileInfo(dest.target).isFile()) ||
+      if ((!privateView && dest.wasPrivate) ||
+          (dest.kind == Location::File && (!QFileInfo(dest.target).isFile() || !canOpenDocument(dest.target))) ||
           (dest.kind == Location::Draft && (!markdownDraft || markdownDraft->path() != dest.target)) ||
           (dest.index != path && !QFileInfo(dest.index).isFile())) {
         from.removeLast();
@@ -704,14 +751,16 @@ class Diary : public QMainWindow {
         if (dest.kind == Location::Recent) {
           showRecent();
         } else if (dest.kind == Location::Page) {
-          if (libraryLoaded && !entryById(dest.target)) {
+          auto *entry = libraryLoaded ? entryById(dest.target) : nullptr;
+          if (libraryLoaded && (!entry || hiddenEntry(entry))) {
             from.removeLast();
             continue;
           }
           if (!returnToLibrary())
             break;
-          auto *entry = entryById(dest.target);
-          if (!entry) {
+          if (!entry)
+            entry = entryById(dest.target);
+          if (!entry || hiddenEntry(entry)) {
             restoreLastEntry();
             from.removeLast();
             continue;
@@ -757,6 +806,8 @@ class Diary : public QMainWindow {
       text->jumpToFragment(fragment);
       return;
     }
+    if (url.isLocalFile() && !canOpenDocument(file.absoluteFilePath()))
+      return;
     if (url.isLocalFile() && !file.exists()) {
       QMessageBox::warning(this, "打开失败", "文件不存在：\n" + file.absoluteFilePath());
       return;
@@ -828,6 +879,8 @@ class Diary : public QMainWindow {
     return true;
   }
   bool switchToMarkdownFile(const QString &filePath) {
+    if (!canOpenDocument(filePath))
+      return false;
     std::unique_ptr<QTemporaryDir> draft;
     if (filePath.isEmpty()) {
       draft = std::make_unique<QTemporaryDir>();
@@ -864,7 +917,7 @@ class Diary : public QMainWindow {
     markdownFileMode = true;
     markdownDraft = std::move(draft);
     markdownFilePath = target;
-    if (!markdownFilePath.isEmpty())
+    if (!markdownFilePath.isEmpty() && !privateDocument(markdownFilePath))
       recent.visitFile(markdownFilePath, path);
     markdownFileDirty = false;
     timer.stop();
@@ -911,7 +964,7 @@ class Diary : public QMainWindow {
       visit([&] { openMarkdownPath(file); });
   }
   bool openMarkdownPath(const QString &file) {
-    if (file.isEmpty() || !confirmLeaveCurrentForOpen())
+    if (file.isEmpty() || !canOpenDocument(file) || !confirmLeaveCurrentForOpen())
       return false;
     if (!markdownFileMode) {
       // Save normal-mode window/column layout before switching to file mode.
@@ -1324,6 +1377,90 @@ class Diary : public QMainWindow {
     }
     return true;
   }
+  void filterRows(Item *item, bool parentHidden = false) {
+    const bool hide = parentHidden || ((!privateView || markdownFileMode) && Tree::isPrivate(item));
+    item->setHidden(hide);
+    for (int i = 0; i < item->childCount(); ++i)
+      filterRows(item->child(i), hide);
+  }
+  void filterTree(QTreeWidget *view) {
+    for (int i = 0; i < view->topLevelItemCount(); ++i)
+      filterRows(view->topLevelItem(i));
+  }
+  void watchPrivateRows(QTreeWidget *view) {
+    // Detached second-column rows lose Qt's hidden state when reattached.
+    connect(view->model(), &QAbstractItemModel::rowsInserted, this,
+            [this, view](const QModelIndex &parent, int first, int last) {
+      auto *root = parent.isValid() ? view->itemFromIndex(parent) : view->invisibleRootItem();
+      for (int i = first; i <= last; ++i)
+        filterRows(root->child(i), parent.isValid() && root->isHidden());
+    });
+    connect(view->model(), &QAbstractItemModel::dataChanged, this,
+            [this, view](const QModelIndex &index, const QModelIndex &, const QList<int> &roles) {
+      if (roles.contains(Private)) {
+        auto *item = view->itemFromIndex(index);
+        filterRows(item, item->parent() && item->parent()->isHidden());
+      }
+    });
+    connect(view, &QTreeWidget::currentItemChanged, this, [view](Item *item, Item *previous) {
+      if (hiddenEntry(item)) {
+        QSignalBlocker block(view);
+        view->setCurrentItem(hiddenEntry(previous) ? nullptr : previous);
+      }
+    });
+  }
+  void setPrivateView(bool on) {
+    if (privateView == on)
+      return;
+    QList<QPointer<Diary>> windows;
+    for (auto *widget : QApplication::topLevelWidgets())
+      if (auto *window = dynamic_cast<Diary *>(widget))
+        windows.append(window);
+    // Commit edits before hiding a page. A failed formula edit or cancelled
+    // save must leave the view available in every window.
+    if (!on) {
+      for (const auto &window : std::as_const(windows)) {
+        if (!window)
+          continue;
+        const bool file = window->markdownFileMode && window->privateDocument(window->markdownFilePath);
+        if ((file && !window->returnToLibrary()) ||
+            (Tree::privateRoot(window->active) && !window->text->flushContent())) {
+          text->fileActions().privateView->setChecked(true);
+          return;
+        }
+        if (file)
+          window->showRecent();
+      }
+    }
+    privateView = on;
+    for (const auto &window : std::as_const(windows))
+      if (window)
+        window->applyPrivateView();
+  }
+  void applyPrivateView() {
+    const auto &files = text->fileActions();
+    QSignalBlocker block(files.privateView);
+    files.privateView->setChecked(privateView);
+    files.exportArchive->setToolTip(privateView ? "导出全部词条" : "仅导出公开词条");
+    text->setPrivateView(privateView);
+    if (!privateView) {
+      if (hiddenEntry(active)) {
+        showRecent();
+        if (hiddenEntry(active)) {
+          // Even a failure to create the recent-page draft must hide the note.
+          branch->showOwner(nullptr);
+          tree->setCurrentItem(nullptr);
+          select(nullptr);
+        }
+      }
+      auto expired = [](const Location &loc) { return loc.wasPrivate; };
+      past.removeIf(expired);
+      future.removeIf(expired);
+      updateNavigation();
+    }
+    filterTree(tree);
+    filterTree(branch);
+  }
   static void collectPrivateItems(Item *parent, QList<Item *> &items) {
     if (!parent)
       return;
@@ -1359,7 +1496,7 @@ class Diary : public QMainWindow {
       restoreExpansion(branch);
   }
   void togglePrivateFolder(Item *item) {
-    if (!item)
+    if (!privateView || !item)
       return;
     const bool enable = !item->data(0, Private).toBool();
     {
@@ -1370,8 +1507,11 @@ class Diary : public QMainWindow {
       item->setExpanded(false);
     markDirtyItem(item);
     changed();
-    if (enable)
+    if (enable) {
       recent.reconcile(publicEntries());
+      if (active == recentPage)
+        showRecent();
+    }
     updatePrivateFolders();
   }
   void updatePrivateFolders() {
@@ -1511,9 +1651,6 @@ class Diary : public QMainWindow {
         tree->sortAbout();
         restoreExpansion(tree);
       }
-      for (QTreeWidgetItemIterator it(tree); *it; ++it)
-        if (Tree::isPrivate(*it))
-          (*it)->setHidden(true);
       restoreSidebars(false);
     }
     text->setAssetDirectory(recentDraft->path());
@@ -1688,7 +1825,11 @@ class Diary : public QMainWindow {
       };
       tree->forEachEntry(match);
       branch->forEachEntry(match);
-      if (active) {
+      if (hiddenEntry(active)) {
+        active = nullptr;
+        text->load({}, {});
+        showRecent();
+      } else if (active) {
         const bool second = isSecondLevel(active);
         auto *owner = second ? itemOwner(active) : active;
         tree->setCurrentItem(owner);
@@ -1738,6 +1879,8 @@ class Diary : public QMainWindow {
       bodyStamp = {};
   }
   void select(Item *item, Item *batchOrigin = nullptr) {
+    if (hiddenEntry(item))
+      return;
     const bool changedItem = active != item;
     if (changedItem) {
       if (!text->flushContent()) {
@@ -1835,7 +1978,7 @@ class Diary : public QMainWindow {
     if (markdownFileMode || !active || active == recentPage || text->editingFormula())
       return result;
     QScopedValueRollback<bool> guard(busy, true);
-    const auto order = searchOrder(query.rootId, query.includePrivate);
+    const auto order = searchOrder(query.rootId, privateView && query.includePrivate);
     auto *origin = active;
     int index = order.indexOf(origin);
     if (index < 0)
@@ -1952,7 +2095,7 @@ class Diary : public QMainWindow {
     changed();
   }
   void remove(Item *item, bool recursive = false) {
-    if (!item || markdownFileMode || text->isReadOnly() || item == recentPage)
+    if (!item || markdownFileMode || text->isReadOnly() || item == recentPage || hiddenEntry(item))
       return;
     const bool second = isSecondLevel(item);
     // A first-level node owns a separate second tree, even when not shown.
@@ -1961,6 +2104,10 @@ class Diary : public QMainWindow {
     int entries = 0;
     while (!pending.isEmpty()) {
       auto *node = pending.takeLast();
+      if (!privateView && Tree::isPrivate(node)) {
+        statusBar()->showMessage("请先开启私密视图，再删除包含私密词条的目录。", 4000);
+        return;
+      }
       const auto file = node->data(0, EntryFile).toString();
       if (!file.isEmpty())
         files.append(file);
@@ -2013,8 +2160,10 @@ class Diary : public QMainWindow {
       const auto list = branch->entries(owner);
       const int index = list.indexOf(item);
       Item *next = item->parent() ? item->parent() : list.value(index + 1);
-      if (!next && index > 0)
+      if ((!next || hiddenEntry(next)) && index > 0)
         next = list.value(index - 1);
+      if (hiddenEntry(next))
+        next = nullptr;
       if (isDescendantOf(active, item))
         select(next ? next : tree->currentItem());
       entryLocks.insert(deletion.locks);
@@ -2052,7 +2201,7 @@ class Diary : public QMainWindow {
     if (!top && parent != tree->invisibleRootItem())
       markDirtyItem(parent);
     auto *next = parent->child(qMin(index, parent->childCount() - 1));
-    if (next == recentPage)
+    if (next == recentPage || hiddenEntry(next))
       next = nullptr;
     if (recursive) {
       tree->setCurrentItem(next ? next : top ? nullptr : parent);
@@ -2145,10 +2294,7 @@ class Diary : public QMainWindow {
     text->restoreOutline(file);
     tree->setEditTriggers(markdownFileMode ? QAbstractItemView::NoEditTriggers :
                           QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
-    if (!markdownFileMode)
-      for (QTreeWidgetItemIterator it(tree); *it; ++it)
-        if (Tree::isPrivate(*it))
-          (*it)->setHidden(false);
+    filterTree(tree);
     backToFile->setVisible(!file && markdownFileMode);
     for (int i = 0; i < columnToggles.size(); ++i) {
       columnToggles[i]->setVisible(!file);
@@ -2547,6 +2693,7 @@ public:
     {
       const auto &files = text->fileActions();
       connect(files.recent, &QAction::triggered, this, [this] { visit([&] { showRecent(); }); });
+      connect(files.privateView, &QAction::toggled, this, &Diary::setPrivateView);
       connect(files.newEntry, &QAction::triggered, this, [this] { addFirst(nullptr); });
       connect(files.save, &QAction::triggered, this, [this] {
         if (text->isReadOnly())
@@ -2765,8 +2912,10 @@ public:
     }
     if (autoSave)
       timer.start();
+    watchPrivateRows(tree);
+    watchPrivateRows(branch);
     connect(tree, &Tree::currentItemChanged, this, [this](Item *item) {
-      if (markdownFileMode)
+      if (markdownFileMode || hiddenEntry(item))
         return;
       visit([&] {
         if (item == recentPage)
@@ -2791,7 +2940,8 @@ public:
     });
     connect(branch, &QTreeWidget::currentItemChanged, this,
             [this](Item *item, Item *) {
-              visit([&] { select(item ? item : tree->currentItem()); });
+              if (!hiddenEntry(item))
+                visit([&] { select(item ? item : tree->currentItem()); });
             });
     connect(tree, &Tree::itemChanged, this,
             [this](Item *item, int) {
@@ -2813,6 +2963,7 @@ public:
     }, [this] { return active ? active->text(0) : QString(); },
     [this] { return Tree::privateRoot(active) != nullptr; },
     [this](const Office::FileSearch &query) { return searchFiles(query); });
+    applyPrivateView();
     text->touched = [this] {
       if (active == recentPage || text->isReadOnly())
         return;
@@ -2898,12 +3049,15 @@ public:
       const auto url = documentLink(href, text->assetDirectory());
       if (!url.isLocalFile())
         return url.toDisplayString();
+      if (!canOpenDocument(url.toLocalFile()))
+        return QString();
       auto location = QDir::toNativeSeparators(url.toLocalFile());
       if (url.hasFragment())
         location += '#' + url.fragment(QUrl::FullyDecoded);
       return location;
     };
-    text->setupOpenMarkdown([this] { openMarkdownFromDialog(); });
+    text->setupOpenMarkdown([this] { openMarkdownFromDialog(); },
+                            [this](const QString &name) { return canOpenDocument(name); });
     text->setupNewMarkdown([this] { newMarkdownFromDialog(); });
     auto *child =
         addAction("二级词条", QKeySequence("Ctrl+Alt+N"), this, [this] {
@@ -3088,8 +3242,9 @@ public:
                       if (Item *owner = branch->owner())
                         addSecond(owner, clicked);
                     });
-                  if (clicked && (view == tree || Tree::isPrivate(clicked))) {
+                  if (clicked) {
                     auto *privateAction = menu.addAction("私密文件夹");
+                    privateAction->setEnabled(privateView);
                     privateAction->setCheckable(true);
                     privateAction->setChecked(
                         clicked->data(0, Private).toBool());
@@ -3196,7 +3351,7 @@ public:
       book.front = {active == recentPage ? "最近的文件" : QFileInfo(markdownFilePath).completeBaseName(),
                     text->currentMarkdown(), {}};
     } else {
-      if (!isTreeOwner(owner)) {
+      if (!isTreeOwner(owner) || hiddenEntry(owner)) {
         error = "请先选择一级词条。";
         return false;
       }
@@ -3206,6 +3361,8 @@ public:
       };
       book.front = section(owner, -1);
       std::function<void(Item *, int)> append = [&](Item *item, int parent) {
+        if (hiddenEntry(item))
+          return;
         const int index = book.chapters.size();
         book.chapters.append(section(item, parent));
         for (int n = 0; n < item->childCount(); ++n)
@@ -3236,6 +3393,8 @@ public:
       QMessageBox::warning(this, "导出失败", error);
   }
   void importWebPage(const QUrl &url) {
+    if (url.isLocalFile() && !canOpenDocument(url.toLocalFile()))
+      return;
     QString error;
     if (!text->importWebPage(url, error) && !error.isEmpty())
       QMessageBox::warning(this, "导入失败", error);
@@ -3251,7 +3410,7 @@ public:
       error = "文件正在使用或不可写：\n" + file;
       return false;
     }
-    return EntryArchive::write(file, QFileInfo(path).absoluteDir(), tree, branch, source, error);
+    return EntryArchive::write(file, QFileInfo(path).absoluteDir(), tree, branch, source, privateView, error);
   }
   bool importArchive(const QString &file, Item *destination, QString &error) {
     if (text->isReadOnly()) {
@@ -3269,12 +3428,8 @@ public:
     if (!selected)
       return true;
     tree->sortAbout();
-    if (isSecondLevel(selected))
-      selectBranchEntry(itemOwner(selected), selected);
-    else {
-      tree->setCurrentItem(selected);
-      tree->scrollToItem(selected);
-    }
+    if (!hiddenEntry(selected))
+      revealEntry(selected);
     markDirtyItem(selected);
     changed();
     updatePrivateFolders();
@@ -3339,6 +3494,8 @@ public:
       return;
     for (int i = 0; i < source->childCount(); ++i) {
       Item *oldChild = source->child(i);
+      if (hiddenEntry(oldChild))
+        continue;
       Item *newChild = cloneEntryShallow(oldChild, nullptr);
       branch->appendEntry(newOwner, newChild, newParent);
       copySecondLevelChildren(oldChild, newOwner, newChild);
@@ -3346,7 +3503,7 @@ public:
   }
   Item *copySecondLevelEntry(Item *source, Item *newOwner,
                              Item *newParent) {
-    if (!source || !newOwner)
+    if (!source || !newOwner || hiddenEntry(source))
       return nullptr;
     Item *copy = cloneEntryShallow(source, nullptr);
     branch->appendEntry(newOwner, copy, newParent);
@@ -3354,7 +3511,7 @@ public:
     return copy;
   }
   Item *copyFirstLevelSubtree(Item *source, Item *destinationParent) {
-    if (!source)
+    if (!source || hiddenEntry(source))
       return nullptr;
     Item *copy = cloneEntryShallow(source, destinationParent);
     for (int i = 0; i < source->childCount(); ++i)
@@ -3396,7 +3553,7 @@ public:
       std::function<void(Item *, int)> walk = [&](Item *parent, int depth) {
         for (int i = 0; i < parent->childCount(); ++i) {
           Item *item = parent->child(i);
-          if (item == recentPage || isDescendantOf(item, source))
+          if (item == recentPage || hiddenEntry(item) || isDescendantOf(item, source))
             continue;
           addRow(QString(qMax(0, depth), QChar(0x3000)) +
                      destinationTitle(item),
@@ -3410,14 +3567,14 @@ public:
                                                         int depth) {
         for (int i = 0; i < parent->childCount(); ++i) {
           Item *owner = parent->child(i);
-          if (owner == recentPage || isDescendantOf(owner, source))
+          if (owner == recentPage || hiddenEntry(owner) || isDescendantOf(owner, source))
             continue;
           addRow(QString(qMax(0, depth), QChar(0x3000)) +
                      destinationTitle(owner) + QStringLiteral("（顶层）"),
                  owner, nullptr);
           std::function<void(Item *, int)> walkEntries =
               [&](Item *entry, int entryDepth) {
-                if (!entry || isDescendantOf(entry, source))
+                if (!entry || hiddenEntry(entry) || isDescendantOf(entry, source))
                   return;
                 addRow(QStringLiteral("    ").repeated(entryDepth) +
                            destinationTitle(entry),
@@ -3460,7 +3617,7 @@ public:
     return true;
   }
   void selectBranchEntry(Item *owner, Item *entry) {
-    if (!owner || !entry)
+    if (!owner || !entry || hiddenEntry(entry))
       return;
     if (tree->currentItem() != owner)
       tree->setCurrentItem(owner);
@@ -3756,6 +3913,8 @@ public:
       restoreLastEntry();
     } else {
       auto *target = entryById(entryId);
+      if (hiddenEntry(target))
+        return false;
       if (!target) {
         QMessageBox::warning(this, "打开失败", "该词条已不存在。");
         return false;

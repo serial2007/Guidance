@@ -178,7 +178,11 @@ bool installAssets(const QDir &data, const QTemporaryDir &stage,
 } // namespace
 
 bool write(const QString &file, const QDir &data, Tree *tree, Branch *branch,
-           Item *source, QString &error) {
+           Item *source, bool includePrivate, QString &error) {
+  if (!includePrivate && Tree::privateRoot(source)) {
+    error = "请先开启私密视图。";
+    return false;
+  }
   const QString scope = !source                 ? "dictionary"
                         : isSecondLevel(source) ? "second"
                                                 : "first";
@@ -187,6 +191,8 @@ bool write(const QString &file, const QDir &data, Tree *tree, Branch *branch,
   error = "词条数量、层级或内容大小超出限制。";
   std::function<bool(Item *, int, QJsonArray &)> encode =
       [&](Item *item, int depth, QJsonArray &out) {
+        if (!includePrivate && Tree::isPrivate(item))
+          return true;
         if (++count > MaxNodes || depth > MaxTreeDepth)
           return false;
         const auto body = item->data(0, Body).toString();

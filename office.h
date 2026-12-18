@@ -740,7 +740,7 @@ private:
         "*.cmake Makefile Dockerfile *.ps1 *.bat *.kt *.cs *.rb *.lua *.php "
         "*.swift *.toml *.jsx *.tsx *.vue *.cu *.asm *.m *.r *.scala *.dart);;"
         "所有文件 (*)");
-    if (name.isEmpty())
+    if (name.isEmpty() || (canOpenDocument && !canOpenDocument(name)))
       return;
     QFile file(name);
     if (!file.open(QIODevice::ReadOnly)) {
@@ -1040,6 +1040,19 @@ public:
       QMessageBox::warning(this, "导出失败", file.errorString());
   }
   bool selectionOnly() const { return !crossFiles->isChecked() && searchScope->currentIndex() == 1; }
+  void setPrivateView(bool on) {
+    includePrivate->setEnabled(on);
+    includePrivate->setChecked(on && crossFiles->isChecked() && currentEntryPrivate());
+    includePrivate->setToolTip(on ? "在所选范围内查找和替换时包含私密词条及其子词条。"
+                                  : "请先开启「文件 → 私密视图」。");
+    if (!on) {
+      // Clear the line edits' undo stacks as well as the last matching path.
+      findText->setText({});
+      replacement->setText({});
+      resetSearchHit();
+      showLinkLocation({});
+    }
+  }
   bool searchCurrentEntry() const {
     return !crossFiles->isChecked() || includePrivate->isChecked() || !currentEntryPrivate();
   }
@@ -1246,7 +1259,6 @@ public:
     options->addWidget(chineseVariants);
     crossFiles->setToolTip("查找词条名和正文，替换仅作用于正文。全部替换会跳过只读文件。");
     options->addWidget(crossFiles);
-    includePrivate->setToolTip("在所选范围内查找和替换时包含私密词条及其子词条。");
     includePrivate->hide();
     options->addWidget(includePrivate);
     options->addWidget(new QLabel("范围："));
@@ -1261,7 +1273,7 @@ public:
     options->addWidget(searchNotice, 1);
     connect(crossFiles, &QCheckBox::toggled, this, [this](bool on) {
       includePrivate->setVisible(on);
-      includePrivate->setChecked(on && currentEntryPrivate());
+      includePrivate->setChecked(on && includePrivate->isEnabled() && currentEntryPrivate());
       QSignalBlocker block(searchScope);
       searchScope->clear();
       searchScope->addItems(on ? QStringList{"整个日记本", "当前词条及子词条"}
@@ -1306,7 +1318,7 @@ public:
     if (!crossFiles->isEnabled())
       crossFiles->setChecked(false);
     if (newFile && crossFiles->isChecked())
-      includePrivate->setChecked(currentEntryPrivate());
+      includePrivate->setChecked(includePrivate->isEnabled() && currentEntryPrivate());
     if (!search->isHidden() && (newFile || !crossFiles->isChecked()))
       captureScope();
   }
@@ -1640,12 +1652,13 @@ public:
   }
   // The window supplies notebook operations; the menu owns their order.
   struct FileActions {
-    QAction *newEntry, *recent, *save, *saveAs, *readOnly;
+    QAction *newEntry, *recent, *save, *saveAs, *readOnly, *privateView;
     QAction *recovery, *autoSave, *interval, *rollback;
     QAction *importHtml, *importUrl, *importEpub, *importArchive;
     QAction *exportEpub, *exportArchive;
   } files{};
   std::function<void()> openMarkdownFile, newMarkdownFile, resetLayout, reflowPage;
+  std::function<bool(const QString &)> canOpenDocument;
   std::function<void(int)> setMarginPreset;
   std::function<void()> editMarginPresets, openFontOptions,
       configureUndoLimit, configureRedoLimit;
@@ -1812,6 +1825,9 @@ public:
         chooseDataLocation(dir);
     });
     files.recent = file->addAction("最近的文件");
+    files.privateView = file->addAction("私密视图");
+    files.privateView->setCheckable(true);
+    files.privateView->setToolTip("在所有窗口显示私密词条及其子词条，允许查找和导出私密内容。");
     file->addSeparator();
     files.save = file->addAction(image("document-save"), "保存");
     standard->addAction(files.save);

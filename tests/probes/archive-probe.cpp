@@ -44,6 +44,9 @@ int main(int argc, char **argv) {
     dataDirectory() = from;
     Diary d(from);
     check(d.start(), "start source");
+    for (auto *action : d.findChildren<QAction *>())
+      if (action->text() == "私密视图")
+        action->setChecked(true);
     d.show();
     app.processEvents();
     auto *tree = firstTree(d);

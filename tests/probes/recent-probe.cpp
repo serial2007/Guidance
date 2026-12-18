@@ -214,6 +214,7 @@ int main(int argc,char **argv) {
     privateItem->setData(0,Private,true);
     branch->appendEntry(owner,privateItem);
     branch->appendEntry(owner,desc,privateItem);
+    action(d,"私密视图")->trigger();
     branch->selectItem(desc);
     auto *ancestor=new Entry(tree->invisibleRootItem(),"privateAncestor");
     auto *nested=new Entry(ancestor,"privateOwner");
@@ -228,6 +229,7 @@ int main(int argc,char **argv) {
           !readFile(root.filePath("diary.json")).contains("最近的文件"), "first after sort, excluded from storage");
     QTest::mouseClick(tree->viewport(),Qt::LeftButton,{},tree->visualItemRect(tree->recentPage).center());
     app.processEvents();
+    action(d,"私密视图")->trigger();
     const auto body=page->toPlainText();
     fprintf(stderr,"%s\n",qPrintable(body));
     check(body.contains("公开/LongName中文") && body.count("LongName中文")==1 &&

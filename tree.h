@@ -196,7 +196,7 @@ public:
   void jump(QChar letter) {
     for (int i = 0; i < entryCount(); ++i) {
       auto *item = entryAt(i);
-      if (!item->data(0, Pinyin).toString().startsWith(letter))
+      if (item->isHidden() || !item->data(0, Pinyin).toString().startsWith(letter))
         continue;
       setCurrentItem(item);
       scrollToItem(item, PositionAtTop);

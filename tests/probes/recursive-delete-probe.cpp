@@ -77,6 +77,13 @@ int main(int argc, char **argv) {
     removeTree(branch, 2, 0, 2);
     check(branch->current() == two && branch->entries(book).size() == 1,
           "remove only selected branch");
+    for (auto *a : tree->actions())
+      if (a->text() == "递归删除…")
+        a->trigger();
+    check(part->isHidden() && book->childCount() == 1, "cannot delete unseen descendants");
+    for (auto *a : d.findChildren<QAction *>())
+      if (a->text() == "私密视图")
+        a->setChecked(true);
     removeTree(tree, 1, 2, 2);
     check(tree->currentItem() == book && part->parent() == book, "cancel leaves descendants");
     removeTree(tree, 2, 2, 2);

@@ -89,6 +89,10 @@ int main(int argc, char **argv) {
     child->setData(0, Body, "章节正文");
     branch->appendEntry(root, a);
     branch->appendEntry(root, child, a);
+    auto *hidden = new Entry(nullptr, "私密章节");
+    hidden->setData(0, Private, true);
+    hidden->setData(0, Body, "![不导出](assets/missing.png)");
+    branch->appendEntry(root, hidden);
     branch->appendEntry(root, b);
     check(d.exportEpub(file, root, error), error);
     QFile input(file);

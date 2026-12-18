@@ -57,15 +57,18 @@ int main(int argc,char**argv){
  auto*add=findAction(&d,"词条");auto*addSecond=findAction(&d,"二级词条");req(add&&addSecond,"actions");
  add->trigger();commitTitle(tree,"Alpha");
  add->trigger();commitTitle(tree,"Beta");
- Item*alpha=nullptr,*beta=nullptr;for(int i=0;i<tree->topLevelItemCount();++i){auto*it=tree->topLevelItem(i);if(it->text(0)=="Alpha")alpha=it;if(it->text(0)=="Beta")beta=it;}
- req(alpha&&beta,"created Alpha/Beta");
+  Item*alpha=nullptr,*beta=nullptr;for(int i=0;i<tree->topLevelItemCount();++i){auto*it=tree->topLevelItem(i);if(it->text(0)=="Alpha")alpha=it;if(it->text(0)=="Beta")beta=it;}
+  req(alpha&&beta,"created Alpha/Beta");
+  auto *hidden = new Entry(beta,"HiddenOwner");
+  hidden->setData(0,Private,true);
+  branch->appendEntry(hidden,new Entry(nullptr,"HiddenNote"));
  tree->setCurrentItem(alpha);app.processEvents();
  addSecond->trigger();commitTitle(branch,"Child");
  Item*child=branch->current();req(child&&child->text(0)=="Child","created Child");
  page->setFocus();app.processEvents();page->insertPlainText("child body");app.processEvents();
  // 1) copy second-level Child from Alpha to Beta top-level
  tree->setCurrentItem(alpha);app.processEvents();branch->selectItem(child);app.processEvents();
- bool ok=runContextAction(branch,child,"复制到……","Beta（顶层）");std::cerr<<"copy second="<<ok<<"\n";req(ok,"copy second-level action");
+  bool ok=runContextAction(branch,child,"复制到……","Beta（顶层）",{"HiddenOwner","HiddenNote"});std::cerr<<"copy second="<<ok<<"\n";req(ok,"copy second-level action");
  req(tree->currentItem()==beta,"copy second switches owner");
  auto betaEntries=branch->entries(beta);req(betaEntries.size()==1,"copy second placed under Beta");
  Item*copiedChild=betaEntries.value(0);req(copiedChild->text(0)=="Child","copied child title");
@@ -87,7 +90,7 @@ int main(int argc,char**argv){
  req(copiedChild->data(0,Body).toString().contains("child body"),"moved child body kept");
  // 3) copy first-level Alpha to Beta (with branch entries)
  tree->setCurrentItem(alpha);app.processEvents();
- ok=runContextAction(tree,alpha,"复制到……","Beta");std::cerr<<"copy first="<<ok<<"\n";req(ok,"copy first-level action");
+  ok=runContextAction(tree,alpha,"复制到……","Beta",{"HiddenOwner"});std::cerr<<"copy first="<<ok<<"\n";req(ok,"copy first-level action");
  Item*copyAlpha=tree->currentItem();req(copyAlpha&&copyAlpha!=alpha&&copyAlpha->text(0)=="Alpha","copied first item selected");
  req(copyAlpha->parent()==beta,"copied first placed under Beta");
  req(branch->entries(copyAlpha).size()==2,"copied first clones branch entries");
@@ -173,6 +176,8 @@ int main(int argc,char**argv){
     req(item&&item->text(0)=="Topic"&&item->data(0,EntryFile).toString()==entryFile,"promotion persisted");
     auto *nested=b->entries(item).value(0);
     req(nested&&nested->childCount()&&nested->child(0)->data(0,Body).toString()=="nested note","child body persisted");
+    req(nested->isHidden() && nested->child(0)->isHidden(), "private branch hidden after level changes");
+    findAction(&d,"私密视图")->trigger();
     b->expandItem(nested);app.processEvents();
     req(runContextAction(b,nested->child(0),"提升为一级词条","Beta"),"promote nested entry");
     req(t->currentItem()->parent()&&t->currentItem()->parent()->text(0)=="Beta"&&

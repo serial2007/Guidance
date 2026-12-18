@@ -106,7 +106,13 @@ int main(int argc, char **argv) {
   check(page->toPlainText() == "key a key b key c key" && notice->text().contains("2 处"), "live bounds");
   cross->click();
   check(cross->isChecked() && !matchCase->isChecked() && includePrivate->isVisible() &&
-        !includePrivate->isChecked(), "public search excludes private entries by default");
+        !includePrivate->isChecked() && !includePrivate->isEnabled(), "private search disabled outside private view");
+  includePrivate->click();
+  needle->setText("象徵");
+  click("查找");
+  check(notice->text().contains("找不到") && tree->currentItem() == root, "cannot search hidden notes");
+  action("私密视图");
+  check(includePrivate->isEnabled() && !includePrivate->isChecked(), "public search still defaults to public");
   needle->setText("key");
   page->moveCursor(QTextCursor::End);
   QTest::keyClick(needle, Qt::Key_Return);
@@ -174,8 +180,15 @@ int main(int argc, char **argv) {
   click("全部替换");
   check(notice->text().contains("2 处") && page->toPlainText() == "含义甲" &&
         secondCard->data(0, Body).toString().contains("含义"), "opted-in bulk replacement includes private siblings");
-  scope->setCurrentText("整个日记本");
+  action("私密视图");
+  check(!includePrivate->isEnabled() && !includePrivate->isChecked() &&
+        notice->text().isEmpty() && needle->text().isEmpty() && value->text().isEmpty() &&
+        tree->currentItem() == tree->recentPage && !page->toPlainText().contains("含义"),
+        "exit hides active private result, query, replacement and result path");
+  action("私密视图");
   tree->setCurrentItem(root);
+  cross->setChecked(true);
+  scope->setCurrentText("整个日记本");
   check(!includePrivate->isChecked(), "manual navigation back to public resets the default");
   needle->setText("key");
   scope->setCurrentText("当前词条及子词条");

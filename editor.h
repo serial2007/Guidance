@@ -9612,6 +9612,7 @@ public:
   std::function<void(QComboBox &)> notebookPages;
   std::function<QString(const QString &)> linkLocation;
   const Office::FileActions &fileActions() const { return office->files; }
+  void setPrivateView(bool on) { office->setPrivateView(on); }
   void setParagraphTarget(const QString &identity, bool saveAs = false) {
     office->setParagraphTarget(identity, saveAs);
   }
@@ -9639,8 +9640,9 @@ public:
     }
     return !query.pattern.find(&preview, 0).isNull();
   }
-  void setupOpenMarkdown(std::function<void()> open) {
+  void setupOpenMarkdown(std::function<void()> open, std::function<bool(const QString &)> allowed) {
     openMarkdown = std::move(open);
+    office->canOpenDocument = std::move(allowed);
   }
   void setupNewMarkdown(std::function<void()> create) {
     newMarkdown = std::move(create);

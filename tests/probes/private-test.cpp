@@ -36,7 +36,18 @@ int main(int argc,char**argv){
  req(alpha->data(0,Private).toBool(),"private flag loaded");
  req(tree->currentItem()==tree->recentPage && d.windowTitle().contains("最近的文件"),
      "do not fall back to the first private entry");
- req(!alpha->isExpanded(),"private collapsed on startup");
+  req(!alpha->isExpanded(),"private collapsed on startup");
+  auto *privacy = [&] {
+    for(auto *action:d.findChildren<QAction*>())
+      if(action->text()=="私密视图") return action;
+    return static_cast<QAction*>(nullptr);
+  }();
+  req(privacy && !privacy->isChecked() && alpha->isHidden() && alpha->child(0)->isHidden(),
+      "private entries and descendants start hidden");
+  tree->jump('A');
+  req(tree->currentItem()==tree->recentPage, "alphabet skips hidden entries");
+  privacy->trigger();
+  req(!alpha->isHidden() && !alpha->child(0)->isHidden(), "private view restores rows");
  req(beta->isExpanded(),"normal expanded on startup");
  int optCount=0;
  for(auto*b:d.findChildren<QToolButton*>()){
