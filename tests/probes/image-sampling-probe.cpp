@@ -75,28 +75,42 @@ int main(int argc, char **argv) {
   colors.setColor(QPalette::Base, Qt::white);
   colors.setColor(QPalette::WindowText, Qt::black);
   page.setPalette(colors);
-  page.reflowLayout();
-  app.processEvents();
   const auto rule = doc->begin().next();
   check(Markdown::horizontalRule(rule), "Markdown rule");
-  const auto rect = doc->documentLayout()->blockBoundingRect(rule);
-  for (int scroll = 0; scroll < 8; ++scroll) {
-    page.verticalScrollBar()->setValue(scroll);
-    check(page.verticalScrollBar()->value() == scroll, "scroll position");
-    const auto image = page.viewport()->grab().toImage();
-    const int y = qRound((rect.center().y() - scroll) * dpr);
-    for (const auto fraction : {0.15, 0.5, 0.85}) {
-      const int x = qRound((rect.left() + rect.width() * fraction) * dpr);
-      int coverage = 0, peak = 0;
-      for (int row = y - 4; row <= y + 4; ++row) {
-        const int ink = 255 - qGray(image.pixel(x, row));
-        coverage += ink;
-        peak = qMax(peak, ink);
-      }
-      if (qAbs(coverage - 255 * dpr) > 3 || peak < 254) {
-        fprintf(stderr, "DPR %g scroll %d at %d,%d: coverage %d peak %d\n",
-                dpr, scroll, x, y, coverage, peak);
-        check(false, "stable rule thickness while scrolling");
+  for (int maxWidth : {0, 320}) {
+    page.setSideLayout(maxWidth, 16);
+    app.processEvents();
+    const auto column = page.textColumn();
+    const auto left = column.left() * dpr, right = (column.right() + 1) * dpr;
+    check(column.left() == page.cursorRect(QTextCursor(doc->begin())).left(), "body margin");
+    for (int scroll = 0; scroll < 8; ++scroll) {
+      page.verticalScrollBar()->setValue(scroll);
+      check(page.verticalScrollBar()->value() == scroll, "scroll position");
+      const auto image = page.viewport()->grab().toImage();
+      const int y = qRound(page.cursorRect(QTextCursor(rule)).center().y() * dpr);
+      int reference = -1;
+      for (int x = 0; x < image.width(); ++x) {
+        int coverage = 0, peak = 0, peakY = -1;
+        for (int row = y - 4; row <= y + 4; ++row) {
+          const int ink = 255 - qGray(image.pixel(x, row));
+          coverage += ink;
+          if (ink > peak) {
+            peak = ink;
+            peakY = row;
+          }
+        }
+        // Allow Qt's square pen cap and a partially covered end pixel.
+        if (x < left - 2 || x >= right + 2)
+          check(!coverage, "no rule ink in either page margin");
+        if (x < left + 1 || x >= right - 1)
+          continue;
+        if (reference < 0)
+          reference = peakY;
+        if (qAbs(coverage - 255 * dpr) > 3 || peak < 254 || peakY != reference) {
+          fprintf(stderr, "DPR %g scroll %d at %d,%d: coverage %d peak %d\n",
+                  dpr, scroll, x, y, coverage, peak);
+          check(false, "continuous level rule with stable thickness while scrolling");
+        }
       }
     }
   }

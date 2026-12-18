@@ -263,8 +263,12 @@ inline void drawRule(QTextEdit *view, QPainter &painter, const QTextBlock &block
     return;
   auto *bar = view->horizontalScrollBar();
   const int x = view->isRightToLeft() ? bar->maximum() - bar->value() : bar->value();
-  const auto rect = view->document()->documentLayout()->blockBoundingRect(block)
-                        .translated(-x, -view->verticalScrollBar()->value());
+  // blockBoundingRect gives the layout origin, not the ink origin. Qt
+  // draws <hr> with the layout's local offset (including the page margin).
+  // Use that same rectangle for both erasing and replacing the stroke.
+  const auto origin = view->document()->documentLayout()->blockBoundingRect(block).topLeft();
+  const auto rect = block.layout()->boundingRect().translated(
+      origin - QPointF(x, view->verticalScrollBar()->value()));
   const auto format = block.blockFormat();
   const auto width = format.lengthProperty(QTextFormat::BlockTrailingHorizontalRulerWidth).value(rect.width());
   if (width <= 0)
