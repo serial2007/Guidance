@@ -56,9 +56,11 @@ inline QString write(QTextDocument *doc) {
       meta["heading"] = f.headingLevel();
     if (f.intProperty(BlockMeta::ChineseIndent))
       meta["zhIndent"] = f.intProperty(BlockMeta::ChineseIndent);
-    QJsonArray inlineCode;
+    QJsonArray inlineCode, escaped;
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       auto frag = it.fragment();
+      if (frag.charFormat().boolProperty(InlineMeta::Escaped))
+        escaped.append(QJsonArray{frag.position() - b.position(), frag.length()});
       if (!Markdown::code(b) && frag.charFormat().fontFixedPitch()) {
         const auto cf = frag.charFormat();
         QJsonArray run{frag.position() - b.position(), frag.length()};
@@ -78,6 +80,8 @@ inline QString write(QTextDocument *doc) {
     }
     if (!inlineCode.isEmpty())
       meta["inline"] = inlineCode;
+    if (!escaped.isEmpty())
+      meta["escaped"] = escaped;
     QJsonArray images;
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       auto frag = it.fragment();
@@ -445,6 +449,17 @@ inline bool read(QTextDocument *doc, const QString &html) {
       c.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
       if (c.hasSelection())
         c.mergeCharFormat(font);
+    }
+    for (auto run : meta["escaped"].toArray()) {
+      const auto range = run.toArray();
+      const int start = range.at(0).toInt(), length = range.at(1).toInt();
+      if (start < 0 || length < 1 || start >= b.length() - length)
+        continue;
+      c.setPosition(b.position() + start);
+      c.setPosition(c.position() + length, QTextCursor::KeepAnchor);
+      QTextCharFormat literal;
+      literal.setProperty(InlineMeta::Escaped, true);
+      c.mergeCharFormat(literal);
     }
     for (auto run : meta["inline"].toArray()) {
       const auto range = run.toArray();

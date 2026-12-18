@@ -88,7 +88,9 @@ QString formatTable(const QList<QStringList> &rows, const QString &alignment,
 
 QString transform(const QString &text, bool formulas, const Columns &alignments,
                   int first, int last, const QString &marker, const QString &lineBreak = {}) {
-  if (!text.contains('|') && !formulas && (lineBreak.isEmpty() || !text.contains('\n')))
+  const bool tabs = !marker.isEmpty() && text.contains('\t');
+  const bool tasks = !marker.isEmpty() && text.contains('[');
+  if (!tabs && !tasks && !text.contains('|') && !formulas && (lineBreak.isEmpty() || !text.contains('\n')))
     return text;
   const auto lines = text.split('\n');
   if (last < 0)
@@ -99,19 +101,50 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
   // (including setext headings and indented code) keeps its own rules.
   static const QRegularExpression structural(
       R"(^((    |\t)| {0,3}(#{1,6}(\s|$)|>|[-+*]\s|\d+[.)]\s|`{3,}|~{3,}|[-=*_]{2,}\s*$|<(?!(?:span|a)\b)|\[[^\]]+\]:)))");
-  auto prose = [](const QString &s) {
+  static const QRegularExpression item(R"(^(\t*)(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$))");
+  auto prose = [tabs](const QString &s) {
+    if (tabs && s.startsWith('\t'))
+      return !item.match(s).hasMatch();
     return !s.trimmed().isEmpty() && !structural.match(s).hasMatch();
   };
   QString delimiter;
+  int listDepth = -1;
   int table = 0;
   for (int i = 0; i < lines.size(); ++i) {
-    const auto &line = lines[i];
+    auto line = lines[i];
     const auto trimmed = line.trimmed();
     if (!delimiter.isEmpty()) {
       output << line;
       if (trimmed.startsWith(delimiter) && trimmed.count(delimiter[0]) == trimmed.size())
         delimiter.clear();
       continue;
+    }
+    if (tasks && trimmed.endsWith(']')) {
+      static const QRegularExpression emptyTask(R"(^[ \t]*(?:[-+*]|\d{1,9}[.)])\h+\[[ xX]\]\h*$)");
+      if (emptyTask.match(line).hasMatch())
+        line += " " + marker + "empty";
+    }
+    if (tabs && !line.isEmpty()) {
+      const auto m = item.match(line);
+      const int depth = m.hasMatch() ? m.capturedLength(1) : -1;
+      // Without a parent Qt parses a leading tab as indented code. Supply
+      // missing levels only to the parser; Markdown::read removes them.
+      if (depth > 0 && depth <= 32) {
+        for (int level = listDepth + 1; level < depth; ++level)
+          output << QString(level, '\t') + "- " + marker + "parent";
+        output << (m.capturedEnd() == line.size() ? line + " " + marker + "empty" : line);
+        listDepth = depth;
+        continue;
+      }
+      listDepth = depth;
+      // Guidance uses literal tabs for body indentation. Qt would otherwise
+      // expand them into spaces or treat the whole paragraph as code.
+      if (depth < 0 && line.startsWith('\t')) {
+        int n = 1;
+        while (n < line.size() && line.at(n) == '\t')
+          ++n;
+        line.replace(0, n, (marker + "tab").repeated(n));
+      }
     }
     const auto match = fence.match(line);
     if (match.hasMatch()) {

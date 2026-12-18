@@ -140,6 +140,28 @@ inline void applyInterfaceStyle(const QString &key) {
 class Formatting {
   QTextEdit *page;
   ImageFiles &imageFiles;
+  struct Run {
+    int a, b;
+    QTextCharFormat format;
+  };
+  struct StyleToggle {
+    QPointer<QTextDocument> document;
+    int revision = -1, start = 0, end = 0;
+    QAction *action = nullptr;
+    QList<Run> original;
+  } lastToggle;
+
+  static void applyRuns(QTextCursor c, const QList<Run> &runs) {
+    if (runs.isEmpty())
+      return;
+    c.beginEditBlock();
+    for (const auto &run : runs) {
+      c.setPosition(run.a);
+      c.setPosition(run.b, QTextCursor::KeepAnchor);
+      c.setCharFormat(run.format);
+    }
+    c.endEditBlock();
+  }
   static QSpinBox *number(int low, int high, int value, QString suffix = {}) {
     auto *box = new QSpinBox;
     box->setRange(low, high);
@@ -294,17 +316,31 @@ public:
     preserveLink(before, f);
     page->setCurrentCharFormat(f);
   }
-  void changeSelection(std::function<void(QTextCharFormat &)> update, bool includeFormulas = false) {
-    auto c = page->textCursor();
-    if (!c.hasSelection() || page->isReadOnly())
+  // Both button state and edits must inspect exactly the same characters.
+  // The active end can be outside the selection or on a protected object.
+  template<class Visit>
+  static void selectedTextRuns(const QTextCursor &c, Visit visit, bool includeFormulas = false) {
+    if (!c.hasSelection())
       return;
+    if (c.hasComplexSelection()) {
+      auto *table = c.currentTable();
+      if (!table)
+        return;
+      int row, rows, col, cols;
+      c.selectedTableCells(&row, &rows, &col, &cols);
+      for (int r = row; r < row + rows; ++r)
+        for (int k = col; k < col + cols; ++k) {
+          const auto cell = table->cellAt(r, k);
+          if (cell.row() != r || cell.column() != k)
+            continue;
+          auto range = cell.firstCursorPosition();
+          range.setPosition(cell.lastPosition(), QTextCursor::KeepAnchor);
+          selectedTextRuns(range, visit, includeFormulas);
+        }
+      return;
+    }
     const int start = c.selectionStart(), end = c.selectionEnd();
-    struct Run {
-      int a, b;
-      QTextCharFormat format;
-    };
-    QList<Run> runs;
-    for (auto b = page->document()->findBlock(start);
+    for (auto b = c.document()->findBlock(start);
          b.isValid() && b.position() < end; b = b.next()) {
       if (Markdown::code(b))
         continue;
@@ -317,20 +353,51 @@ public:
             to = qMin(end, frag.position() + frag.length());
         if (from >= to)
           continue;
-        const auto before = f;
-        update(f);
-        preserveLink(before, f);
-        if (f != before)
-          runs.append({from, to, f});
+        visit(from, to, f);
       }
     }
-    c.beginEditBlock();
-    for (const auto &run : runs) {
-      c.setPosition(run.a);
-      c.setPosition(run.b, QTextCursor::KeepAnchor);
-      c.setCharFormat(run.format);
+  }
+  void changeSelection(std::function<void(QTextCharFormat &)> update, bool includeFormulas = false,
+                       QList<Run> *original = nullptr) {
+    const auto c = page->textCursor();
+    if (!c.hasSelection() || page->isReadOnly())
+      return;
+    QList<Run> runs;
+    selectedTextRuns(c, [&](int from, int to, QTextCharFormat f) {
+      const auto before = f;
+      update(f);
+      preserveLink(before, f);
+      if (f != before) {
+        runs.append({from, to, f});
+        if (original)
+          original->append({from, to, before});
+      }
+    }, includeFormulas);
+    applyRuns(c, runs);
+  }
+  void resetToggle() { lastToggle = {}; }
+  void toggleStyle(QAction *action, std::function<void(QTextCharFormat &)> update) {
+    const auto c = page->textCursor();
+    if (page->isReadOnly())
+      return;
+    if (!c.hasSelection()) {
+      resetToggle();
+      return changeText(update);
     }
-    c.endEditBlock();
+    // A second toggle on an unchanged range restores even mixed weights,
+    // underline styles and unstyled runs. It remains a separate undo step.
+    auto previous = std::exchange(lastToggle, {});
+    if (previous.action == action && previous.document == c.document() &&
+        previous.revision == c.document()->revision() &&
+        previous.start == c.selectionStart() && previous.end == c.selectionEnd()) {
+      applyRuns(c, previous.original);
+      return;
+    }
+    QList<Run> original;
+    changeSelection(update, false, &original);
+    if (!original.isEmpty())
+      lastToggle = {c.document(), c.document()->revision(), c.selectionStart(), c.selectionEnd(),
+                    action, std::move(original)};
   }
 
   static QList<QPair<int, int>> inlineCodeRanges(const QTextBlock &block) {

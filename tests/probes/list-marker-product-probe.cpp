@@ -73,6 +73,91 @@ int main(int argc,char**argv){
   state(false, true);
   page->redoWithCursor();
   state(false, false);
+  for (auto *button : {ordered, unordered}) {
+    ed->load("", {});
+    page->setFocus();
+    QTest::keyClick(page, Qt::Key_Tab);
+    button->click();
+    auto verify = [&] {
+      const auto b = page->document()->begin();
+      req(b.textList() && b.textList()->format().indent() == 2 &&
+          b.blockFormat().indent() == 0 && !b.text().startsWith('\t'), "tab indents the list marker");
+    };
+    verify();
+    const auto prefix = button == ordered ? "\t1. " : "\t- ";
+    const auto empty = Markdown::write(page->document(), true);
+    req(empty.startsWith(prefix), "empty item retains leading tab");
+    page->undoWithCursor();
+    req(!page->textCursor().currentList() && page->toPlainText() == "\t", "undo restores literal tab");
+    page->redoWithCursor();
+    verify();
+    QTest::keyClicks(page, "one");
+    QTest::keyClick(page, Qt::Key_Return);
+    QTest::keyClicks(page, "two");
+    const auto saved = ed->currentMarkdown();
+    req(saved.startsWith(prefix) && saved.contains(button == ordered ? "\n\t2. " : "\n\t- two") &&
+        !saved.contains("style=") && saved.count('\t') == 2, "save one real tab before each marker");
+    const auto rich = RichDocument::write(page->document());
+    for (const auto &cache : {QString(), rich}) {
+      ed->load(saved, cache);
+      verify();
+      req(page->toPlainText() == "one\ntwo" && Markdown::write(page->document(), true) == saved,
+          "ordered and unordered tab lists reopen without relying on CSS");
+    }
+    ed->load(empty, {});
+    verify();
+  }
+  ed->load("", {});
+  page->setPlainText("top\n\tone\n\t\ttwo\n\tthree\nend");
+  page->selectAll();
+  unordered->click();
+  const auto hierarchy = QStringLiteral("- top\n\t- one\n\t\t- two\n\t- three\n- end\n");
+  req(Markdown::write(page->document()) == hierarchy, "selected lines retain individual depths");
+  ed->load(hierarchy, {});
+  req(Markdown::write(page->document()) == hierarchy, "nested tabs round trip");
+  auto tab = [](auto *view, bool back = false) {
+    QTest::keyClick(view, Qt::Key_Tab, back ? Qt::ShiftModifier : Qt::NoModifier);
+  };
+  page->setTextCursor(page->document()->find("two"));
+  tab(page, true);
+  req(Markdown::write(page->document()).contains("\n\t- two\n"), "outdent one nested item");
+  tab(page);
+  req(Markdown::write(page->document()) == hierarchy, "reindent one nested item");
+  const QString plain = "first\nsecond\nthird";
+  const QString indented = "\tfirst\n\tsecond\nthird";
+  auto indentLines = [&](auto *view) {
+    ed->load(plain, {});
+    view->setFocus();
+    QTextCursor range(view->document()->findBlockByNumber(2));
+    range.setPosition(0, QTextCursor::KeepAnchor);
+    view->setTextCursor(range);
+    tab(view);
+    req(view->toPlainText() == indented && ed->currentMarkdown() == indented,
+        "reverse selection excludes the next paragraph and saves literal tabs");
+    tab(view, true);
+    req(view->toPlainText() == plain && ed->currentMarkdown() == plain, "Shift+Tab removes one level");
+    view->moveCursor(QTextCursor::Start);
+    tab(view);
+    tab(view);
+    req(ed->currentMarkdown() == "\t\t" + plain, "two literal tabs");
+    tab(view, true);
+    req(ed->currentMarkdown() == "\t" + plain, "one level remains");
+  };
+  indentLines(page);
+  ed->load("", {});
+  tab(page);
+  QTest::keyClicks(page, "- [x] done");
+  req(ed->currentMarkdown().startsWith("\t- [x] done"), "Tab before a typed task marker");
+  ed->load(indented, {});
+  req(page->toPlainText() == indented && Markdown::bodyLine(page->document()->begin()) &&
+      Markdown::write(page->document(), true) == indented, "body tabs survive Markdown reload");
+  ed->showSource(true);
+  indentLines(ed->findChild<QMarkdownTextEdit *>());
+  ed->showSource(false);
+  req(page->toPlainText() == "\t" + plain, "source tab returns to a body paragraph");
+  ed->load("```\n\t- literal\n\t1. literal\n```", {});
+  req(!page->document()->begin().textList() && Markdown::code(page->document()->begin()) &&
+      page->toPlainText().trimmed().startsWith("- literal"), "fence protects literal tab markers");
   ed->load("```sh\necho hello\n```", {});
   ol->trigger();
   state(false, false);

@@ -101,6 +101,73 @@ int main(int argc, char **argv) {
   type("---");
   check(page->textCursor().currentTable() && page->textCursor().block().text() == "---",
         "literal hyphens in a table cell");
+  for (const auto &mark : QStringList{"*", "**", "***", "~", "~~", "_"}) {
+    load("");
+    type(mark + "word");
+    check(page->toPlainText() == mark + "word", "incomplete pair remains editable");
+    type(mark + "!");
+    auto f = page->document()->find("word").charFormat();
+    auto after = page->document()->find("!").charFormat();
+    check(page->toPlainText() == "word!" &&
+          f.fontItalic() == (mark == "*" || mark == "***") &&
+          (f.fontWeight() >= QFont::Bold) == (mark == "**" || mark == "***") &&
+          f.fontStrikeOut() == mark.startsWith('~') && f.fontUnderline() == (mark == "_"),
+          "paired markup applies the matching style");
+    check(!after.fontItalic() && after.fontWeight() < QFont::Bold && !after.fontStrikeOut() &&
+          !after.fontUnderline(), "closing delimiter ends the style");
+  }
+  load("");
+  commit("**中文**和*日文*");
+  check(page->toPlainText() == "中文和日文" &&
+        page->document()->find("中文").charFormat().fontWeight() >= QFont::Bold &&
+        page->document()->find("日文").charFormat().fontItalic(), "IME commits several paired spans");
+  page->undoWithCursor();
+  check(page->toPlainText() == "中文和*日文*", "undo keeps literal pair");
+  page->redoWithCursor();
+  check(page->toPlainText() == "中文和日文", "redo paired markup");
+  load("prefix suffix");
+  auto insertion = page->textCursor();
+  insertion.setPosition(7);
+  page->setTextCursor(insertion);
+  type("*one **two** three*");
+  const auto two = page->document()->find("two").charFormat();
+  check(page->toPlainText() == "prefix one two threesuffix" && two.fontItalic() &&
+        two.fontWeight() >= QFont::Bold && !page->document()->find("suffix").charFormat().fontItalic(),
+        "nested emphasis preserves existing styles and following text");
+  load("");
+  type("\\*literal* \\~plain\\~ \\[x\\]");
+  check(page->toPlainText() == "*literal* ~plain~ [x]" &&
+        !page->document()->find("literal").charFormat().fontItalic(), "escaped syntax stays literal");
+  const auto escaped = Markdown::write(page->document(), true);
+  ed->load(escaped, RichDocument::write(page->document()));
+  check(Markdown::write(page->document(), true) == escaped, "rich cache retains escaped delimiters");
+  load(escaped);
+  check(page->toPlainText() == "*literal* ~plain~ [x]" &&
+        !page->document()->find("plain").charFormat().fontStrikeOut(), "escaped Markdown reopens");
+  load("");
+  type("\\---");
+  check(page->toPlainText() == "---" && Markdown::bodyLine(page->document()->begin()), "escape rule");
+  load("");
+  type("\\- [ ] literal");
+  check(!page->textCursor().currentList() && page->toPlainText() == "- [ ] literal", "escape list");
+  load("");
+  using Marker = QTextBlockFormat::MarkerType;
+  type("- [ ]");
+  check(page->textCursor().blockFormat().marker() == Marker::Unchecked, "task closes immediately");
+  const auto emptyTask = Markdown::write(page->document(), true);
+  type(" todo");
+  check(page->textCursor().currentList() && page->textCursor().blockFormat().marker() == Marker::Unchecked &&
+        page->toPlainText() == "todo" && Markdown::write(page->document()).startsWith("- [ ] todo"),
+        "typed unchecked task");
+  load(emptyTask);
+  check(page->textCursor().blockFormat().marker() == Marker::Unchecked, "empty task reopens");
+  load("");
+  commit("- [x] 已完成");
+  check(page->textCursor().blockFormat().marker() == Marker::Checked && page->toPlainText() == "已完成",
+        "IME checked task");
+  load("");
+  type("`*x* **y** ~z~ \\*`");
+  check(page->toPlainText() == "*x* **y** ~z~ \\*", "inline code protects literal syntax");
   for (const auto &mark : {QString("$"), QString("`")}) {
     load("中文");
     page->moveCursor(QTextCursor::End);
@@ -156,7 +223,7 @@ int main(int argc, char **argv) {
             !page->currentCharFormat().fontFixedPitch(), "IME inside delimiters");
   load("");
   type("\\`literal \\$5");
-  check(page->toPlainText()=="\\`literal \\$5" && !ed->editingFormula() &&
+  check(page->toPlainText()=="`literal $5" && !ed->editingFormula() &&
         !page->currentCharFormat().fontFixedPitch(), "escaped delimiters stay literal");
   load("");
   type("`a`$b$`c`");

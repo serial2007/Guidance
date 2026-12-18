@@ -12,6 +12,7 @@ class UndoHistory : public QObject {
     QTextBlockFormat format;
     QTextCharFormat initial;
     int anchor, position;
+    Markdown::LeadingList leadingList;
 
     static QTextCursor range(QTextDocument *doc, int block, int count) {
       QTextCursor c(doc);
@@ -29,12 +30,14 @@ class UndoHistory : public QObject {
       const auto c = range(doc, block, count);
       const QTextCursor first(doc->findBlock(c.selectionStart()));
       return {block, count, replaceCount, QTextDocumentFragment(c), first.blockFormat(),
-              first.blockCharFormat(), anchor, pos};
+              first.blockCharFormat(), anchor, pos, Markdown::LeadingList::capture(first.block())};
     }
     void restore(QTextDocument *doc) const {
       auto c = range(doc, block, replaceCount);
       c.beginEditBlock();
       c.removeSelectedText();
+      if (block < 0 && c.currentList())
+        c.setBlockFormat(QTextBlockFormat());
       if (!content.isEmpty())
         c.insertFragment(content);
       QTextCursor first(block < 0 ? doc->begin() : doc->findBlockByNumber(block));
@@ -42,6 +45,7 @@ class UndoHistory : public QObject {
       auto bf = format;
       bf.setObjectIndex(first.blockFormat().objectIndex());
       first.setBlockFormat(bf);
+      leadingList.restore(doc);
       if (!first.currentTable())
         first.setBlockCharFormat(initial);
       c.endEditBlock();

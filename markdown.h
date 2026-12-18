@@ -18,6 +18,7 @@ namespace InlineMeta {
 constexpr int FamilySet = QTextFormat::UserProperty + 50;
 constexpr int Family = QTextFormat::UserProperty + 51;
 constexpr int PointSize = QTextFormat::UserProperty + 52;
+constexpr int Escaped = QTextFormat::UserProperty + 53;
 }
 
 namespace ImageMeta {
@@ -372,6 +373,30 @@ inline bool standaloneFormula(const QTextBlock &b) {
 inline bool horizontalRule(const QTextBlock &b) {
   return b.isValid() && b.blockFormat().hasProperty(QTextFormat::BlockTrailingHorizontalRulerWidth);
 }
+// Qt drops an empty first list item when cloning or copying a fragment.
+// Rejoin its next sibling when present so numbering continues.
+struct LeadingList {
+  QTextListFormat format;
+  int sibling = -1;
+  static LeadingList capture(const QTextBlock &first) {
+    auto *list = first.textList();
+    if (!list || first.length() != 1)
+      return {};
+    return {list->format(), list->count() > 1 ? list->item(1).blockNumber() : -1};
+  }
+  void restore(QTextDocument *doc) const {
+    if (format.style() == QTextListFormat::ListStyleUndefined || doc->begin().textList())
+      return;
+    QTextCursor c(doc);
+    auto bf = c.blockFormat();
+    bf.setObjectIndex(-1);
+    c.setBlockFormat(bf);
+    if (auto *list = sibling >= 0 ? doc->findBlockByNumber(sibling).textList() : nullptr)
+      list->add(doc->begin());
+    else
+      c.createList(format);
+  }
+};
 inline std::unique_ptr<QTextDocument> cloneDocument(const QTextDocument *doc, bool layout = false) {
   std::unique_ptr<QTextDocument> copy(doc->clone());
   copy->setLayoutEnabled(layout);
@@ -379,6 +404,7 @@ inline std::unique_ptr<QTextDocument> cloneDocument(const QTextDocument *doc, bo
   // QTextDocument::clone drops the format of an empty first paragraph.
   if (horizontalRule(doc->begin()))
     QTextCursor(copy.get()).setBlockFormat(doc->begin().blockFormat());
+  LeadingList::capture(doc->begin()).restore(copy.get());
   return copy;
 }
 inline bool bodyLine(const QTextBlock &b) {
@@ -673,6 +699,23 @@ inline void read(QTextDocument *doc, QString source) {
   const QString lineBreak = ":" + marker + "br" + marker;
   const auto preparedSource = SourceFormat::prepareTables(source, header, lineBreak);
   doc->setMarkdown(preparedSource);
+  if (preparedSource.contains(header + "tab")) {
+    QTextCursor tab(doc);
+    while (!(tab = doc->find(header + "tab", tab)).isNull())
+      tab.insertText("\t", QTextCharFormat());
+  }
+  if (preparedSource.contains(header + "parent")) {
+    QTextCursor parent(doc);
+    while (!(parent = doc->find(header + "parent", parent)).isNull()) {
+      parent.removeSelectedText();
+      parent.deleteChar();
+    }
+  }
+  if (preparedSource.contains(header + "empty")) {
+    QTextCursor empty(doc);
+    while (!(empty = doc->find(header + "empty", empty)).isNull())
+      empty.removeSelectedText();
+  }
   // Qt inserts an empty paragraph before a leading rule, but leaves no
   // paragraph for typing after a trailing one.
   if (doc->begin().length() == 1 && bodyLine(doc->begin()) && horizontalRule(doc->begin().next()))
@@ -922,6 +965,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
     bool hardBreak = false;
     bool prose = false;
     bool linkLabel = false;
+    int listTabs = 0;
   };
   QList<Replacement> replacements;
   QList<QTextFragment> linkFonts;
@@ -962,6 +1006,13 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         replacements << Replacement{b.position(), 0, QString()};
       continue;
     }
+    if (auto *list = b.textList(); list && list->format().indent() > 1 && !QTextCursor(b).currentTable()) {
+      // Mark the content start so only this list's prefix is rewritten,
+      // never a similar-looking line in a fence, formula or table.
+      Replacement prefix{b.position(), 0, {}};
+      prefix.listTabs = list->format().indent() - 1;
+      replacements << prefix;
+    }
     const bool body = bodyLine(b);
     bool hasLink = false;
     for (auto it = b.begin(); !it.atEnd(); ++it) {
@@ -975,7 +1026,17 @@ inline QString write(QTextDocument *doc, bool pure = false) {
       QString combined;
       bool linkLabel = false;
       int length = frag.length();
-      if (f.isImageFormat() && f.hasProperty(FormulaMeta::Source)) {
+      if (f.boolProperty(InlineMeta::Escaped) && !special(f)) {
+        for (const auto ch : frag.text()) {
+          // A literal closing bracket must not complete a display formula.
+          if (ch == ']')
+            value += "&#93;";
+          else if (QStringLiteral("\\`$*~_[]-+#.>").contains(ch))
+            value += '\\' + QString(ch);
+          else
+            value += ch;
+        }
+      } else if (f.isImageFormat() && f.hasProperty(FormulaMeta::Source)) {
         const QString source = f.property(FormulaMeta::Source).toString();
         if (f.property(FormulaMeta::Display).toBool())
           value = QTextCursor(b).currentTable() || !standaloneFormula(b) ? "$$" + source + "$$"
@@ -1225,6 +1286,13 @@ inline QString write(QTextDocument *doc, bool pure = false) {
       const auto match = matches.next();
       const auto &r = replacements.at(match.captured(1).toInt());
       auto part = result.mid(copied, match.capturedStart() - copied);
+      if (r.listTabs) {
+        const auto start = part.lastIndexOf('\n') + 1;
+        auto end = start;
+        while (end < part.size() && part.at(end) == ' ')
+          ++end;
+        part.replace(start, end - start, QString(r.listTabs, '\t'));
+      }
       if (r.lineEnd || r.prose) {
         const auto split = part.lastIndexOf("\n\n");
         const auto from = split < 0 ? 0 : split + 2;
