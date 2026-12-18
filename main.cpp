@@ -4,6 +4,7 @@
 #include "epub.h"
 #include "mdstore.h"
 #include "recent.h"
+#include <QProcess>
 #include <QStringDecoder>
 #include <QStringEncoder>
 #include <QSet>
@@ -516,6 +517,12 @@ class Diary : public QMainWindow {
       openWindow(QFileInfo(path).absolutePath(), file.absoluteFilePath(), fragment);
       return;
     }
+#ifdef Q_OS_LINUX
+    // Use the desktop MIME default and preserve URL fragments such as #page=3.
+    if (url.isLocalFile() &&
+        QProcess::startDetached("gio", {"open", url.toString(QUrl::FullyEncoded)}))
+      return;
+#endif
     if (!QDesktopServices::openUrl(url))
       QMessageBox::warning(this, "打开失败", "无法打开链接：\n" + url.toDisplayString());
   }
