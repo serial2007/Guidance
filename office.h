@@ -141,7 +141,7 @@ public:
     enum Target { BodyOnly, TitlesOnly, Both };
     const SearchPattern &pattern;
     QString rootId;
-    bool backwards;
+    bool backwards, includePrivate;
     // Called only after opening a matching file with a write lock.
     std::function<int()> replaceAll;
     Target target = BodyOnly;
@@ -152,6 +152,7 @@ public:
     int replacements = 0, files = 0, skipped = 0;
   };
   std::function<QString()> currentEntryId, currentEntryName;
+  std::function<bool()> currentEntryPrivate;
   std::function<FileResult(const FileSearch &)> searchFiles;
   std::function<SourceFormat::Origins *()> sourceOrigins;
   std::function<void()> paragraphDefaultsChanged;
@@ -211,6 +212,7 @@ private:
   QCheckBox *chineseVariants = new QCheckBox("简繁通用");
   SearchPattern searchPattern;
   QCheckBox *crossFiles = new QCheckBox("跨文件");
+  QCheckBox *includePrivate = new QCheckBox("包含私密词条");
   QComboBox *searchScope = new QComboBox;
   QLabel *searchNotice = new QLabel;
   QTextCursor rangeStart, rangeEnd;
@@ -1038,6 +1040,13 @@ public:
       QMessageBox::warning(this, "导出失败", file.errorString());
   }
   bool selectionOnly() const { return !crossFiles->isChecked() && searchScope->currentIndex() == 1; }
+  bool searchCurrentEntry() const {
+    return !crossFiles->isChecked() || includePrivate->isChecked() || !currentEntryPrivate();
+  }
+  FileResult scanFiles(bool backwards, FileSearch::Target target, std::function<int()> replace = {}) {
+    QScopedValueRollback<bool> guard(searchingFiles, true);
+    return searchFiles({searchPattern, scopeRoot, backwards, includePrivate->isChecked(), std::move(replace), target});
+  }
   void resetSearchHit() {
     atTitle = false;
     freshSearch = true;
@@ -1120,8 +1129,9 @@ public:
     const bool titles = crossFiles->isChecked() && !replace;
     const bool fromTitle = std::exchange(atTitle, false) && c.position() == 0 && !c.hasSelection();
     const bool first = std::exchange(freshSearch, false);
-    const auto currentTitle = titles ? currentEntryName() : QString();
-    const bool matchesTitle = titles && searchPattern.contains(currentTitle);
+    const bool here = searchCurrentEntry();
+    const auto currentTitle = titles && here ? currentEntryName() : QString();
+    const bool matchesTitle = titles && here && searchPattern.contains(currentTitle);
     auto showTitle = [&](const QString &title, QStringList notice, bool changed) {
       atTitle = true;
       setActiveCursor(QTextCursor(activeDocument()));
@@ -1133,14 +1143,13 @@ public:
     if (titles && first && preferTitle) {
       if (matchesTitle)
         return showTitle(currentTitle, {}, false);
-      QScopedValueRollback<bool> guard(searchingFiles, true);
-      const auto result = searchFiles({searchPattern, scopeRoot, false, {}, FileSearch::TitlesOnly});
+      const auto result = scanFiles(false, FileSearch::TitlesOnly);
       if (result.titleHit)
         return showTitle(result.title, result.wrapped ? QStringList{"已回绕到开头"} : QStringList{}, true);
     }
     const bool inside = c.selectionStart() >= firstPosition() && c.selectionEnd() <= lastPosition();
     bool replaced = false;
-    if (replace && inside && c.hasSelection() && !c.hasComplexSelection() &&
+    if (here && replace && inside && c.hasSelection() && !c.hasComplexSelection() &&
         searchPattern.matches(c.selectedText())) {
       replaceMatches(c, lastPosition(), false);
       setActiveCursor(c);
@@ -1156,7 +1165,7 @@ public:
       return !hit.isNull() && hit.selectionStart() >= firstPosition() && hit.selectionEnd() <= lastPosition()
                  ? hit : QTextCursor{};
     };
-    auto hit = backwards && fromTitle ? QTextCursor{} : locate(start);
+    auto hit = !here || (backwards && fromTitle) ? QTextCursor{} : locate(start);
     QStringList notice;
     if (replaced)
       notice << "已替换 1 处";
@@ -1165,11 +1174,8 @@ public:
       if (backwards && !fromTitle && matchesTitle)
         return showTitle(currentTitle, notice, false);
       FileResult result;
-      if (crossFiles->isChecked()) {
-        QScopedValueRollback<bool> guard(searchingFiles, true);
-        result = searchFiles({searchPattern, scopeRoot, backwards, {},
-                              titles ? FileSearch::Both : FileSearch::BodyOnly});
-      }
+      if (crossFiles->isChecked())
+        result = scanFiles(backwards, titles ? FileSearch::Both : FileSearch::BodyOnly);
       if (result.wrapped || result.title.isEmpty())
         notice << (backwards ? "已回绕到末尾" : "已回绕到开头");
       if (result.skipped)
@@ -1180,7 +1186,8 @@ public:
         return showTitle(currentTitle, notice, false);
       if (!result.title.isEmpty())
         notice << "已切换到：" + result.title;
-      hit = locate(boundary());
+      if (here || !result.title.isEmpty())
+        hit = locate(boundary());
       if (hit.isNull() && result.title.isEmpty() && matchesTitle)
         return showTitle(currentTitle, notice, false);
       if (hit.isNull())
@@ -1200,13 +1207,12 @@ public:
         return 0;
       return replaceMatches(c, lastPosition(), true);
     };
-    const int local = replaceHere();
+    const int local = searchCurrentEntry() ? replaceHere() : 0;
     FileResult result;
     if (crossFiles->isChecked()) {
-      QScopedValueRollback<bool> guard(searchingFiles, true);
       const auto old = activeCursor();
       const int position = old.position(), anchor = old.anchor();
-      result = searchFiles({searchPattern, scopeRoot, false, replaceHere});
+      result = scanFiles(false, FileSearch::BodyOnly, replaceHere);
       const int limit = lastPosition();
       QTextCursor restored(activeDocument());
       restored.setPosition(qMin(anchor, limit));
@@ -1238,8 +1244,11 @@ public:
     chineseVariants->setChecked(true);
     chineseVariants->setToolTip("简体字和繁体字都能匹配，替换内容按输入原样写入。");
     options->addWidget(chineseVariants);
-    crossFiles->setToolTip("查找词条名和正文，替换仅作用于正文。跳过其他私密分支，全部替换会跳过只读文件。");
+    crossFiles->setToolTip("查找词条名和正文，替换仅作用于正文。全部替换会跳过只读文件。");
     options->addWidget(crossFiles);
+    includePrivate->setToolTip("在所选范围内查找和替换时包含私密词条及其子词条。");
+    includePrivate->hide();
+    options->addWidget(includePrivate);
     options->addWidget(new QLabel("范围："));
     options->addWidget(searchScope);
     searchScope->setObjectName("searchScope");
@@ -1251,6 +1260,8 @@ public:
     searchNotice->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     options->addWidget(searchNotice, 1);
     connect(crossFiles, &QCheckBox::toggled, this, [this](bool on) {
+      includePrivate->setVisible(on);
+      includePrivate->setChecked(on && currentEntryPrivate());
       QSignalBlocker block(searchScope);
       searchScope->clear();
       searchScope->addItems(on ? QStringList{"整个日记本", "当前词条及子词条"}
@@ -1261,6 +1272,7 @@ public:
     connect(findText, &QLineEdit::textChanged, this, &Office::resetSearchHit);
     connect(matchCase, &QCheckBox::toggled, this, &Office::resetSearchHit);
     connect(chineseVariants, &QCheckBox::toggled, this, &Office::resetSearchHit);
+    connect(includePrivate, &QCheckBox::toggled, this, &Office::resetSearchHit);
     auto button = [&](QString name, auto fn) {
       auto *b = new QPushButton(name);
       row->addWidget(b);
@@ -1293,6 +1305,8 @@ public:
     crossFiles->setEnabled(currentEntryId && !currentEntryId().isEmpty());
     if (!crossFiles->isEnabled())
       crossFiles->setChecked(false);
+    if (newFile && crossFiles->isChecked())
+      includePrivate->setChecked(currentEntryPrivate());
     if (!search->isHidden() && (newFile || !crossFiles->isChecked()))
       captureScope();
   }

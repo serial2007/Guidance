@@ -1788,17 +1788,22 @@ class Diary : public QMainWindow {
     if (!batchOrigin)
       updatePrivateFolders();
   }
-  QList<Item *> searchOrder(const QString &rootId) const {
+  QList<Item *> searchOrder(const QString &rootId, bool includePrivate) const {
     QList<Item *> order;
+    const auto *excluded = includePrivate ? nullptr : Tree::privateRoot(active);
     // The second column is a detached forest, appended after the owner's
     // first-column children. Inorder visits the first child before its parent.
-    auto walk = [&](auto &&self, Item *node) -> void {
+    auto walk = [&](auto &&self, Item *node) -> bool {
+      if (!includePrivate && Tree::isPrivate(node)) {
+        // Keep the starting position for next/previous after unchecking
+        // private entries, without visiting the excluded branch.
+        if (node == excluded)
+          order.append(active);
+        return false;
+      }
       bool visited = false;
       auto child = [&](Item *next) {
-        if (Tree::isPrivate(next))
-          return;
-        self(self, next);
-        if (!visited) {
+        if (self(self, next) && !visited) {
           order.append(node);
           visited = true;
         }
@@ -1809,19 +1814,20 @@ class Diary : public QMainWindow {
         child(next);
       if (!visited)
         order.append(node);
+      return true;
     };
     // A subtree stays anchored at the original entry as matches change.
-    // A private branch can only be searched from inside it.
-    for (auto *p = active; p; p = p->parent() ? p->parent() : itemOwner(p)) {
-      if (Tree::isPrivate(p) || static_cast<Entry *>(p)->id == rootId) {
-        walk(walk, p);
-        return order;
-      }
-    }
-    if (rootId.isEmpty())
+    if (rootId.isEmpty()) {
       for (int i = 0; i < tree->entryCount(); ++i)
-        if (!Tree::isPrivate(tree->entryAt(i)))
-          walk(walk, tree->entryAt(i));
+        walk(walk, tree->entryAt(i));
+    } else {
+      for (auto *p = active; p; p = p->parent() ? p->parent() : itemOwner(p))
+        if (static_cast<Entry *>(p)->id == rootId) {
+          if (includePrivate || !Tree::privateRoot(p))
+            walk(walk, p);
+          break;
+        }
+    }
     return order;
   }
   Office::FileResult searchFiles(const Office::FileSearch &query) {
@@ -1829,7 +1835,7 @@ class Diary : public QMainWindow {
     if (markdownFileMode || !active || active == recentPage || text->editingFormula())
       return result;
     QScopedValueRollback<bool> guard(busy, true);
-    const auto order = searchOrder(query.rootId);
+    const auto order = searchOrder(query.rootId, query.includePrivate);
     auto *origin = active;
     int index = order.indexOf(origin);
     if (index < 0)
@@ -2805,6 +2811,7 @@ public:
       return !markdownFileMode && active && active != recentPage
                  ? static_cast<Entry *>(active)->id : QString();
     }, [this] { return active ? active->text(0) : QString(); },
+    [this] { return Tree::privateRoot(active) != nullptr; },
     [this](const Office::FileSearch &query) { return searchFiles(query); });
     text->touched = [this] {
       if (active == recentPage || text->isReadOnly())

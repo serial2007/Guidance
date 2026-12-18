@@ -170,6 +170,13 @@ public:
   static bool isPrivate(const Item *item) {
     return item && item->data(0, Private).toBool();
   }
+  static const Item *privateRoot(const Item *item) {
+    const Item *root = nullptr;
+    for (auto *p = item; p; p = p->parent() ? p->parent() : itemOwner(p))
+      if (isPrivate(p))
+        root = p;
+    return root;
+  }
   static void expandPublicItems(QTreeWidget *view) {
     QList<Item *> stack;
     for (int i = view->topLevelItemCount() - 1; i >= 0; --i)

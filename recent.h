@@ -97,11 +97,7 @@ public:
   static bool allowed(const Item *item) {
     if (!item || (isSecondLevel(item) && !itemOwner(item)))
       return false;
-    for (auto *root : {item, static_cast<const Item *>(itemOwner(item))})
-      for (auto *p = root; p; p = p->parent())
-        if (Tree::isPrivate(p))
-          return false;
-    return true;
+    return !Tree::privateRoot(item);
   }
   static QString pageTitle(const Item *item) {
     QStringList parts;

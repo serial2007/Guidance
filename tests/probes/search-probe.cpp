@@ -57,6 +57,11 @@ int main(int argc, char **argv) {
   auto *other = entry(tree->invisibleRootItem(), "B", "other key");
   auto *secret = entry(tree->invisibleRootItem(), "C", "private key");
   secret->setData(0, Private, true);
+  auto *firstCard = entry(nullptr, "第一张", "象徵甲");
+  auto *secondCard = entry(nullptr, "第二张", "象**征**乙");
+  secondCard->setData(0, Private, true);
+  branch->appendEntry(secret, firstCard);
+  branch->appendEntry(secret, secondCard);
   page->insertPlainText("key a key b key c key");
   action("保存");
   check(!last->data(0, EntryFile).toString().isEmpty(), "saved entries");
@@ -65,12 +70,13 @@ int main(int argc, char **argv) {
   auto *scope = window.findChild<QComboBox *>("searchScope");
   auto *notice = window.findChild<QLabel *>("searchNotice");
   auto *cross = named<QCheckBox>(window, "跨文件");
+  auto *includePrivate = named<QCheckBox>(window, "包含私密词条");
   auto *matchCase = named<QCheckBox>(window, "区分大小写");
   auto *variants = named<QCheckBox>(window, "简繁通用");
   check(variants->isChecked() && !matchCase->isChecked(), "Chinese and case folding defaults");
   auto *panel = scope->parentWidget();
   const auto fields = panel->findChildren<QLineEdit *>();
-  check(fields.size() == 2 && !cross->isChecked(), "local by default");
+  check(fields.size() == 2 && !cross->isChecked() && includePrivate->isHidden(), "local by default");
   auto *needle = fields.first(), *value = fields.last();
   auto click = [&](const char *name) { named<QPushButton>(*panel, name)->click(); };
   auto next = [&] { click("下一个"); };
@@ -99,7 +105,8 @@ int main(int argc, char **argv) {
   click("全部替换");
   check(page->toPlainText() == "key a key b key c key" && notice->text().contains("2 处"), "live bounds");
   cross->click();
-  check(cross->isChecked() && !matchCase->isChecked(), "cross file control");
+  check(cross->isChecked() && !matchCase->isChecked() && includePrivate->isVisible() &&
+        !includePrivate->isChecked(), "public search excludes private entries by default");
   needle->setText("key");
   page->moveCursor(QTextCursor::End);
   QTest::keyClick(needle, Qt::Key_Return);
@@ -123,10 +130,54 @@ int main(int argc, char **argv) {
   check(page->toPlainText() == "other key", "unsaved single replacement can be undone after navigation");
   needle->setText("key");
   tree->setCurrentItem(secret);
+  check(includePrivate->isChecked(), "manual navigation into a private entry updates default");
   page->moveCursor(QTextCursor::End);
   next();
-  check(tree->currentItem() == secret && notice->text().contains("回绕"), "stay in private branch");
+  check(tree->currentItem() == left && notice->text().contains("回绕") && includePrivate->isChecked(),
+        "search from a private entry can wrap to public entries without resetting the checkbox");
+  prev();
+  check(tree->currentItem() == secret, "reverse search returns to private entry");
+  cross->click();
+  branch->setCurrentItem(firstCard);
+  cross->click();
+  check(includePrivate->isChecked(), "second column inherits owner privacy on search start");
+  needle->setText("象徵");
+  page->moveCursor(QTextCursor::End);
+  click("查找");
+  check(branch->current() == secondCard && page->textCursor().selectedText() == "象征" &&
+        !notice->text().contains("回绕"), "find next private sibling across mixed styles and scripts");
+  prev();
+  check(branch->current() == firstCard && page->textCursor().selectedText() == "象徵", "previous private sibling");
+  includePrivate->click();
+  value->setText("含义");
+  click("替换");
+  check(notice->text().contains("找不到") && page->toPlainText() == "象徵甲",
+        "unchecked search skips selected private text and wraparound");
+  click("全部替换");
+  check(notice->text().contains("0 处"), "exclude private entries in bulk");
+  needle->setText("key");
+  prev();
+  check(tree->currentItem() == other && !includePrivate->isChecked(), "leave excluded private subtree");
+  needle->setText("第二张");
+  click("查找");
+  check(notice->text().contains("找不到"), "skip private title");
+  includePrivate->click();
+  click("查找");
+  check(branch->current() == secondCard && notice->text().contains("匹配词条名"), "opt in from public entry");
+  tree->setCurrentItem(other);
+  tree->setCurrentItem(secret);
+  scope->setCurrentText("当前词条及子词条");
+  needle->setText("象徵");
+  next();
+  next();
+  check(branch->current() == firstCard && notice->text().contains("回绕"), "private subtree stays anchored");
+  click("全部替换");
+  check(notice->text().contains("2 处") && page->toPlainText() == "含义甲" &&
+        secondCard->data(0, Body).toString().contains("含义"), "opted-in bulk replacement includes private siblings");
+  scope->setCurrentText("整个日记本");
   tree->setCurrentItem(root);
+  check(!includePrivate->isChecked(), "manual navigation back to public resets the default");
+  needle->setText("key");
   scope->setCurrentText("当前词条及子词条");
   matchCase->click();
   page->moveCursor(QTextCursor::End);

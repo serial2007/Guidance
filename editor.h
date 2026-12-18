@@ -9616,9 +9616,11 @@ public:
     office->setParagraphTarget(identity, saveAs);
   }
   void setupFileSearch(std::function<QString()> entryId, std::function<QString()> entryName,
+                       std::function<bool()> entryPrivate,
                        std::function<Office::FileResult(const Office::FileSearch &)> scan) {
     office->currentEntryId = [this, entryId] { return editingFormula() ? QString() : entryId(); };
     office->currentEntryName = std::move(entryName);
+    office->currentEntryPrivate = std::move(entryPrivate);
     office->searchFiles = std::move(scan);
   }
   bool containsMatch(const QString &body, const QString &rich, const Office::FileSearch &query) {
