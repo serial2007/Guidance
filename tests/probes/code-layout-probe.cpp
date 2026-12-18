@@ -16,6 +16,12 @@ int main(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir root;
   dataDirectory() = root.path();
+  const auto fonts = qEnvironmentVariable("GUIDANCE_TEST_FONTS").split(';');
+  if (fonts.size() == 3) {
+    preferences().setValue("fontQueue", QStringList{fonts[0]});
+    preferences().setValue("englishFontOverride", fonts[1]);
+    preferences().setValue("codeFont", fonts[2]);
+  }
   preferences().setValue("codeLineNumbers", true);
   preferences().setValue("codeBlockShading", true);
   Diary diary(root.path());
@@ -235,6 +241,23 @@ int main(int argc, char **argv) {
   const auto y = page->cursorRect(QTextCursor(first.next())).bottom();
   qInfo() << "short line bottom" << y << "bar" << bar->geometry();
   check(y < bar->y() + 2, "scrollbar below text");
+  auto wheel = [&](QPoint pos, QPoint pixels, QPoint angle, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+    QWheelEvent event(pos, page->viewport()->mapToGlobal(pos), pixels, angle, Qt::NoButton,
+                      mods, Qt::ScrollUpdate, false);
+    app.sendEvent(page->viewport(), &event);
+    app.processEvents();
+  };
+  const QPoint shortLine(bar->geometry().center().x(), page->cursorRect(QTextCursor(first.next())).center().y());
+  const int oldVertical = vertical->value();
+  wheel(shortLine, {-43, 2}, {-120, 0});
+  check(bar->value() == 43 && vertical->value() == oldVertical, "touchpad uses pixel delta over short line");
+  wheel(shortLine, {17, 0}, {});
+  check(bar->value() == 26, "reverse horizontal swipe");
+  wheel(shortLine, {}, {-120, 0});
+  check(bar->value() > 26, "horizontal angle delta");
+  const int previous = bar->value();
+  wheel({shortLine.x(), bar->geometry().bottom() + 15}, {-30, 0}, {});
+  check(bar->value() == previous && !page->history.canUndo(), "outside gesture leaves code intact");
   bar->setValue(bar->maximum());
   app.processEvents();
   singleLine();
@@ -253,6 +276,20 @@ int main(int argc, char **argv) {
   trigger(scroll);
   trigger(overflow);
   check(bars().isEmpty() && page->horizontalScrollBar()->maximum() > 0, "restore overflow");
+  page->setFocus();
+  for (const auto unwrapped : {CodeWrap::Overflow, CodeWrap::Scroll}) {
+    if (unwrapped == CodeWrap::Scroll)
+      trigger(scroll);
+    QTest::keyClick(page, Qt::Key_Z, Qt::AltModifier);
+    app.processEvents();
+    check(codeWrapMode()==CodeWrap::Wrap && first.layout()->lineCount()>1 && bars().isEmpty(),
+          "Alt+Z wraps code");
+    QTest::keyClick(page, Qt::Key_Z, Qt::AltModifier);
+    app.processEvents();
+    check(codeWrapMode()==unwrapped && first.layout()->lineCount()==1 &&
+          (unwrapped==CodeWrap::Scroll ? !bars().isEmpty() : page->horizontalScrollBar()->maximum()>0)
+          && !page->history.canUndo(), "Alt+Z restores previous non-wrapping mode without editing");
+  }
   trigger(scroll);
   const auto complex = QString("a\te\u0301📁中").repeated(25) + "tail";
   load("```text\n" + complex + "\n```");
@@ -283,12 +320,102 @@ int main(int argc, char **argv) {
   trigger("自动换行");
   check(first.blockFormat().tabPositions().isEmpty(), "restore natural tabs");
   trigger(scroll);
+  {
+    const QStringList prefixes{"abcdefghijklmn", "外部配置与控制", "    │   ├── mem",
+                               "a\tbcd", "中英abc测试123", "e\u0301📁中文012345"};
+    QStringList lines;
+    for (const auto &prefix : prefixes)
+      lines << prefix + "MARK " + longLine;
+    load("```text\n" + lines.join('\n') + "\n```");
+    check(bars().size() == 1, "one scrollbar for mixed code");
+    auto *mixed = bars().first();
+    auto markerX = [&](int n) {
+      const auto b = page->document()->findBlockByNumber(n);
+      QTextCursor c(b);
+      c.setPosition(b.position() + prefixes[n].size());
+      return page->cursorRect(c).x();
+    };
+    QList<int> origins;
+    for (int i = 0; i < lines.size(); ++i)
+      origins << markerX(i);
+    for (int dx : {1, 3, 7, 10, 14, 18, 23, 36, 49, 72, 47, 15, 0}) {
+      mixed->setValue(dx);
+      app.processEvents();
+      for (int i = 0; i < lines.size(); ++i) {
+        const int moved = origins[i] - markerX(i);
+        if (qAbs(moved - dx) > 1)
+          fprintf(stderr, "mixed scroll line=%d offset=%d moved=%d\n", i, dx, moved);
+        check(qAbs(moved - dx) <= 1, "all code rows move together in pixels");
+      }
+    }
+    check(!page->history.canUndo(), "scroll is not an edit");
+    // Compare painted columns, not only cursor positions. The first four
+    // Chinese characters occupy the same eight cells as the spaces below.
+    diary.setMinimumWidth(1680);
+    app.processEvents();
+    load("```text\n外部配置 ──> context: 当前/下一配置\n"
+         "                  │\n                  ├──> tfg: 自身KCM装表\n"
+         "外部系数 <──> io: 线性装入/读出\n" + longLine + "\n```");
+    page->setSideLayout(680,16);
+    page->moveCursor(QTextCursor::Start);
+    wheel(page->cursorRect().center(), {}, {0, 120*18}, Qt::ControlModifier);
+    auto *diagram = bars().first();
+    auto rowRect = [&](int n) {
+      return page->cursorRect(QTextCursor(page->document()->findBlockByNumber(n)));
+    };
+    const auto spaceLine = page->document()->findBlockByNumber(1).layout()->lineAt(0);
+    const qreal cell = spaceLine.cursorToX(1)-spaceLine.cursorToX(0);
+    const auto config = page->document()->begin().layout()->lineAt(0);
+    check(qAbs(config.cursorToX(4)-config.cursorToX(0)-8*cell)<0.5, "four CJK characters occupy eight cells");
+    const int left = diagram->x();
+    auto snapshot = [&] {
+      app.processEvents();
+      return page->viewport()->grab().toImage();
+    };
+    const auto unscrolled = snapshot();
+    for (int delta : {qRound(cell),qRound(5*cell),qRound(6.5*cell),qRound(7*cell),1,0}) {
+      diagram->setValue(delta);
+      const auto moved = snapshot();
+      const auto ratio = moved.devicePixelRatio();
+      if (!dir.isEmpty() && (delta == 0 || delta == qRound(6.5*cell)))
+        moved.save(QDir(dir).filePath("diagram-"+QString::number(delta)+".png"));
+      for (int n=0; n<4; ++n) {
+        auto firstInk = [&](const QImage &image, int dx) {
+          const auto rect = rowRect(n);
+          for (int x=qRound((left + 8.5*cell-dx)*ratio); x<qRound((left+19.5*cell-dx)*ratio); ++x)
+            for (int y=qRound(rect.top()*ratio); y<qRound(rect.bottom()*ratio); ++y)
+              if (image.valid(x,y) && qGray(image.pixel(x,y))<120)
+                return x;
+          return -1;
+        };
+        const int before = firstInk(unscrolled,0), after = firstInk(moved,delta);
+        if (before<0 || after<0 || qAbs(before-after-delta*ratio)>ratio)
+          qCritical()<<"diagram row"<<n<<"cell"<<cell<<"offset"<<delta<<"ink"<<before<<after<<diagram->geometry();
+        check(before>=0 && after>=0 && qAbs(before-after-delta*ratio)<=ratio, "diagram moves as one grid");
+      }
+    }
+    wheel(page->cursorRect().center(), {}, {0, -120*18}, Qt::ControlModifier);
+    load("```text\n" + longLine + "\n" + QString("short\n").repeated(90) + "```\n");
+    page->moveCursor(QTextCursor::Start);
+    app.processEvents();
+    check(bars().size() == 1 && !bars().first()->isVisible(), "bar below viewport");
+    const QPoint overCode(page->viewport()->width()/2, page->cursorRect().center().y());
+    wheel(overCode, {-20, 0}, {});
+    check(bars().first()->value() == 20, "swipe works with scrollbar offscreen");
+    const int oldY = vertical->value();
+    wheel(overCode, {-1, -24}, {-1, -120});
+    check(bars().first()->value() == 20 && vertical->value() > oldY, "vertical wheel stays on page");
+  }
   const QString cell = "<pre><code class=\"language-cpp\">" + longLine + "</code></pre>";
   load("|" + cell + "|" + cell + "|\n|---|---|\n");
   auto *table = Markdown::tables(page->document()).value(0);
   check(table && table->columns() == 2 && bars().size() == 2, "two independent cell bars");
   first = table->cellAt(0, 0).firstCursorPosition().block();
   singleLine();
+  wheel({bars().last()->geometry().center().x(),page->cursorRect(QTextCursor(first)).center().y()},
+        {-25, 0}, {});
+  check(bars().last()->value() == 25 && !bars().first()->value(), "gesture targets only hovered cell");
+  bars().last()->setValue(0);
   bars().first()->setValue(bars().first()->maximum());
   check(bars().last()->value() == 0, "independent scrolling");
   page->setTextCursor(QTextCursor(first));
@@ -298,4 +425,37 @@ int main(int argc, char **argv) {
   check(table->columns() == 2 && first.text() == "text" &&
             table->cellAt(0, 1).firstCursorPosition().block().text() == longLine &&
             bars().size() == 1, "delete only current cell code");
+
+  const auto big = "```cpp\n" + QString("int value = 123; // 中文\n").repeated(3200) + "```";
+  load(big);
+  auto *doc = page->document();
+  auto middle = doc->findBlockByNumber(1600);
+  auto color = [](QTextBlock b) {
+    for (const auto &r : b.layout()->formats())
+      if (r.start == 0 && r.format.boolProperty(CodeSyntax::SyntaxInk))
+        return r.format.foreground().color();
+    return QColor();
+  };
+  check(QTest::qWaitFor([&] { return color(doc->lastBlock()).isValid(); }, 5000),
+        "large native fence reaches last line");
+  const auto normalInk = color(middle.next());
+  check(!page->history.canUndo() && normalInk.isValid(), "syntax does not create edits");
+  auto edit = QTextCursor(middle);
+  edit.insertText("/*");
+  check(QTest::qWaitFor([&] { return color(doc->lastBlock()) != normalInk; }, 5000) &&
+        color(middle.next()).isValid() && color(middle.next()) != normalInk,
+        "multiline comment changes following lines");
+  page->undoWithCursor();
+  check(QTest::qWaitFor([&] { return color(doc->lastBlock()) == normalInk; }, 5000) &&
+        !page->history.canUndo(), "undo restores lexer state");
+  edit = QTextCursor(middle);
+  edit.insertText("/*\n注释\n*/\n");
+  check(QTest::qWaitFor([&] { return color(middle.next()).isValid() &&
+        color(middle.next()) != normalInk && color(middle.next().next().next()) == normalInk; }),
+        "pasted comment closes before existing text");
+  edit.insertText("/*");
+  load("ordinary");
+  QTest::qWait(40);
+  check(page->toPlainText() == "ordinary" && page->document()->begin().layout()->formats().isEmpty(),
+        "discard queued native work on document switch");
 }

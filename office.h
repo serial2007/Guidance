@@ -1342,11 +1342,13 @@ public:
   std::function<void(bool)> setPlainEditing;
   std::function<void(const QString &, const QString &)> insertCodeBlock;
   std::function<void(bool)> setFitLargeImages, setFitLargeTables, setSourceNumbers;
+  std::function<void()> toggleSourceWrap;
   std::function<void()> cutSelection, copyRich, copyPlain, pasteRich, pasteMarkdown,
       pastePlain;
   std::function<bool(const QString &)> chooseDataLocation;
   std::function<void(bool)> cursorBlink, blockCursor;
   QAction *navAction = nullptr;
+  QAction *wrapAction = nullptr;
   QAction *overwriteAction = nullptr;
   QMenuBar *menuWidget() const { return menus; }
   void matchMenuBarStyle() { matchMenuBarToToolbar(); }
@@ -2264,20 +2266,33 @@ public:
     });
     auto *wrapping = view->addMenu("代码块换行");
     auto *wrapModes = new QActionGroup(wrapping);
+    QHash<CodeWrap, QAction *> wrapActions;
     for (const auto &choice : QList<QPair<QString, CodeWrap>>{
              {"自动换行", CodeWrap::Wrap},
              {"不换行（块内横向滚动）", CodeWrap::Scroll},
              {"不换行（允许超出留白）", CodeWrap::Overflow}}) {
       auto *a = wrapping->addAction(choice.first);
+      wrapActions.insert(choice.second, a);
       wrapModes->addAction(a);
       a->setCheckable(true);
       a->setChecked(codeWrapMode() == choice.second);
       connect(a, &QAction::triggered, this, [this, mode = choice.second] {
+        if (mode == CodeWrap::Wrap && codeWrapMode() != CodeWrap::Wrap)
+          preferences().setValue("codeOverflow", codeWrapMode() == CodeWrap::Overflow);
         preferences().setValue("codeWrap", mode == CodeWrap::Scroll
                                                ? QVariant("scroll") : QVariant(mode == CodeWrap::Wrap));
         reflowPage();
       });
     }
+    wrapAction = view->addAction("切换自动换行", QKeySequence("Alt+Z"), this, [this, wrapActions] {
+      if (plainEditing) {
+        toggleSourceWrap();
+        return;
+      }
+      const auto unwrapped = preferences().value("codeOverflow", false).toBool()
+                                 ? CodeWrap::Overflow : CodeWrap::Scroll;
+      wrapActions.value(codeWrapMode() == CodeWrap::Wrap ? unwrapped : CodeWrap::Wrap)->trigger();
+    });
     auto *sourceNumbers = view->addAction("源码行号");
     sourceNumbers->setCheckable(true);
     sourceNumbers->setChecked(preferences().value("sourceLineNumbers", true).toBool());
@@ -2407,7 +2422,7 @@ public:
           "Ctrl+J\n行距：Ctrl+1 / Ctrl+5 / Ctrl+2\n缩进：Ctrl+M / "
           "Ctrl+Shift+M\n字体：Ctrl+D\n复制/粘贴格式：Ctrl+Shift+C / "
           "Ctrl+Shift+V\n标题 1-3：Ctrl+Alt+1/2/3\n正文：Ctrl+Shift+N\n"
-          "代码块：Ctrl+Alt+C\n退出代码块：Ctrl+Enter\n编辑图片：双击图片\n"
+          "代码块：Ctrl+Alt+C\n退出代码块：Ctrl+Enter\n切换自动换行：Alt+Z\n编辑图片：双击图片\n"
           "缩放：Ctrl+滚轮\n恢复缩放：Ctrl+0\n切换源码：Ctrl+Alt+M\n改写模式：Insert");
     });
     connect(page, &QTextEdit::cursorPositionChanged, this, &Office::sync);

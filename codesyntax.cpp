@@ -1,6 +1,7 @@
 #include "codesyntax.h"
 #include "markdownhighlighter.h"
 #include <QCache>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJSEngine>
 #include <QJsonArray>
@@ -157,7 +158,7 @@ bool readFence(QTextBlock first, Fence &fence) {
     if (trimmed.startsWith(fence.marker) && trimmed.count(fence.marker[0]) == trimmed.size())
       break;
     // Preserve the fast native fallback for unusually large input.
-    if (text.size() > 4000 || code.size() + text.size() > 65536)
+    if (text.size() > 4000 || code.size() + text.size() > LexerLimit)
       return false;
     offsets.append(code.size());
     code += text + '\n';
@@ -185,9 +186,158 @@ bool readFence(QTextBlock first, Fence &fence) {
 }
 }
 
+// Use the native lexer on a single scratch line. Calling rehighlightBlock
+// on the real document would also reformat every following line on a state
+// change, bypassing the timer budget and erasing horizontal clipping.
+class LongFences::Scanner : public MarkdownHighlighter {
+  int input = NoState;
+  QString previous;
+  QList<QTextLayout::FormatRange> ink;
+  void highlightBlock(const QString &text) override {
+    setCurrentBlockState(input);
+    highlightSyntax(text);
+  }
+public:
+  Scanner() {
+    setDocument(new QTextDocument(this));
+    document()->setUndoRedoEnabled(false);
+    document()->setLayoutEnabled(false);
+  }
+  int initial(const QString &language) const {
+    return _langStringToEnum.value(language, CodeBlock);
+  }
+  int scan(QTextBlock b, int state, bool &changed) {
+    const auto text = b.text();
+    if (text.size() > 4000) {
+      changed |= setInk(b, {});
+      return state;
+    }
+    if (text != previous || state != input) {
+      input = state;
+      previous = text;
+      document()->setPlainText(text);
+      rehighlightBlock(document()->begin());
+      ink.clear();
+      for (const auto &r : document()->begin().layout()->formats()) {
+        if (!r.format.hasProperty(QTextFormat::ForegroundBrush))
+          continue;
+        QTextCharFormat f;
+        f.setProperty(SyntaxInk, true);
+        f.setForeground(r.format.foreground());
+        ink.append({r.start, r.length, f});
+      }
+    }
+    changed |= setInk(b, ink);
+    return document()->begin().userState();
+  }
+  static bool setInk(QTextBlock b, QList<QTextLayout::FormatRange> ranges) {
+    const auto old = b.layout()->formats();
+    // Clipping comes last: offscreen characters must stay transparent.
+    for (const auto &r : old)
+      if (!r.format.boolProperty(SyntaxInk))
+        ranges.append(r);
+    if (old == ranges)
+      return false;
+    b.layout()->setFormats(ranges);
+    return true;
+  }
+};
+
+LongFences::LongFences() {
+  timer.setSingleShot(true);
+  QObject::connect(&timer, &QTimer::timeout, &timer, [this] { paintSlice(); });
+}
+LongFences::~LongFences() = default;
+void LongFences::reset() {
+  timer.stop();
+  runs.clear();
+}
+void LongFences::clear(QTextBlock b) {
+  if (b.userState() != -1) {
+    if (Scanner::setInk(b, {}))
+      const_cast<QTextDocument *>(b.document())->markContentsDirty(b.position(), b.length());
+    b.setUserState(-1);
+  }
+}
+void LongFences::add(const QTextBlock &first, const QTextBlock &last) {
+  auto start = QTextCursor(first);
+  start.setKeepPositionOnInsert(true);
+  const auto language = first.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage);
+  runs.append({start, QTextCursor(last), start, QTextCursor(last), language});
+  timer.start(0);
+}
+bool LongFences::changed(QTextDocument *doc, int pos, int added) {
+  for (auto &run : runs) {
+    if (run.first.isNull() || run.first.document() != doc ||
+        pos < run.first.block().position() + run.first.block().length() ||
+        pos + added >= run.last.block().position())
+      continue;
+    const auto first = doc->findBlock(pos), last = doc->findBlock(pos + added);
+    for (auto b = first; b.isValid() && b.position() <= last.position(); b = b.next()) {
+      const auto f = b.blockFormat();
+      if ((!f.hasProperty(QTextFormat::BlockCodeFence) && !f.hasProperty(QTextFormat::BlockCodeLanguage)) ||
+          f.stringProperty(QTextFormat::BlockCodeLanguage) != run.language)
+        return false;
+    }
+    if (run.next.isNull() || first.position() < run.next.position()) {
+      run.next = QTextCursor(first);
+      run.next.setKeepPositionOnInsert(true);
+    }
+    if (run.through.isNull() || last.position() > run.through.position())
+      run.through = QTextCursor(last);
+    timer.start(60);
+    return true;
+  }
+  return false;
+}
+void LongFences::paintSlice() {
+  if (!scanner)
+    scanner = std::make_unique<Scanner>();
+  QElapsedTimer elapsed;
+  elapsed.start();
+  for (auto &run : runs) {
+    if (run.next.isNull())
+      continue;
+    auto b = run.next.block();
+    auto *doc = run.next.document();
+    const int start = b.position();
+    int end = start;
+    int lines = 0;
+    bool changed = false;
+    int state = b == run.first.block() ? scanner->initial(run.language.trimmed().toLower())
+                                       : b.previous().userState();
+    while (b.isValid()) {
+      const int old = b.userState();
+      state = scanner->scan(b, state, changed);
+      end = b.position() + b.length();
+      b.setUserState(state);
+      if (b == run.last.block() || (b.position() >= run.through.position() && state == old)) {
+        b = {};
+        break;
+      }
+      b = b.next();
+      // markContentsDirty shapes the changed lines after lexing. Cap that
+      // work too, especially when many identical lines hit the scan cache.
+      if (++lines >= 64 || elapsed.elapsed() >= 2)
+        break;
+    }
+    run.next = b.isValid() ? QTextCursor(b) : QTextCursor();
+    if (b.isValid())
+      run.next.setKeepPositionOnInsert(true);
+    else
+      run.through = {};
+    if (changed)
+      doc->markContentsDirty(start, end - start);
+    if (b.isValid() || elapsed.elapsed() >= 2) {
+      timer.start(5);
+      return;
+    }
+  }
+}
+
 QVector<QColor> colors(const QString &language, const QString &code) {
   const auto id = registry().names.value(language);
-  if (id.isEmpty() || code.size() > 65536)
+  if (id.isEmpty() || code.size() > LexerLimit)
     return {};
   for (const auto line : QStringView(code).tokenize(u'\n'))
     if (line.size() > 4000 || line.trimmed().startsWith(u"```"))

@@ -96,6 +96,42 @@ int main(int argc,char **argv) {
   const auto copy = root.filePath("copy.md");
   check(MdStore::writeBytes(doc,"# Original\n\nbody"),"fixture");
   {
+    // A grammar underline on the recent list used to outlive its document.
+    QTemporaryDir store;
+    const auto old = store.filePath("我的的笔记.md");
+    const auto target = store.filePath("ans.md");
+    const auto fixture = qEnvironmentVariable("GUIDANCE_RECENT_FIXTURE");
+    const auto bytes = fixture.isEmpty() ? QByteArray("# Test\n\n$x(t)$\n\n$$X(s)=1$$\n")
+                                         : readFile(fixture);
+    check(MdStore::writeBytes(old, "before") && MdStore::writeBytes(target, bytes), "recent files");
+    const auto index = store.filePath("diary.json");
+    RecentFiles(preferences(), index).visitFile(target, index);
+    Diary d(store.path(),old);
+    check(d.start(), "open old file");
+    d.resize(1450,780);
+    d.show();
+    action(d,"最近的文件")->trigger();
+    app.processEvents();
+    auto *page=d.findChild<QTextEdit *>();
+    action(d,"语法检查")->setChecked(true);
+    check(QTest::qWaitFor([&] { return !page->extraSelections().isEmpty(); }),
+          "grammar highlighted the recent list");
+    QPointer<QTextDocument> recent = page->document();
+    click(page,"ans.md");
+    check(d.windowTitle().contains("ans.md") && page->extraSelections().isEmpty(),
+          "switch releases previous grammar cursors");
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    check(!recent, "old document released");
+    auto *status = d.findChild<QToolButton *>("grammarStatus");
+    check(QTest::qWaitFor([&] { return status && status->isVisible(); }, 2500),
+          "grammar timer restarted on new document");
+    for (const auto &issue : page->extraSelections())
+      check(issue.cursor.document() == page->document(), "grammar targets current document");
+    check(readFile(target)==bytes, "opening a recent document preserves its bytes");
+    action(d,"语法检查")->setChecked(false);
+    check(d.close(), "close recent test");
+  }
+  {
     StartupWatcher watcher;
     app.installEventFilter(&watcher);
     Diary d(root.path());
@@ -141,7 +177,7 @@ int main(int argc,char **argv) {
       if(auto *t=dynamic_cast<Tree *>(v))tree=t;
       if(auto *b=dynamic_cast<Branch *>(v))branch=b;
     }
-    check(tree && branch && tree->headerItem()->text(0)=="关于 最近的界面……" &&
+    check(tree && branch && tree->headerItem()->text(0)=="关于 最近的文件……" &&
           !tree->isHeaderHidden() && !(tree->headerItem()->flags() & Qt::ItemIsEditable),
           "pinned entry");
     auto firstInk=[](QWidget *view, QRect area) {

@@ -15,6 +15,7 @@ class CodeScroll : public QObject {
     QList<Line> lines;
     QScrollBar *bar;
     int width;
+    qreal wheelRemainder = 0;
   };
   QTextEdit *page;
   QList<Run> runs;
@@ -28,6 +29,7 @@ class CodeScroll : public QObject {
 public:
   CodeScroll(QTextEdit *page, bool &automatic);
   void reset();
+  bool scrollAt(const QWheelEvent &event);
   bool fitsWithoutScroll(const QTextBlock &block) const;
   void rebuild(bool enabled);
 };

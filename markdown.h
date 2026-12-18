@@ -160,7 +160,6 @@ constexpr int BaseWidths = QTextFormat::UserProperty + 90;
 constexpr int PercentInfo = QTextFormat::UserProperty + 95;
 constexpr int BasePadding = QTextFormat::UserProperty + 96;
 constexpr int ContentFit = QTextFormat::UserProperty + 116;
-constexpr int WithinMargins = QTextFormat::UserProperty + 117;
 }
 
 namespace ZoomMeta {
@@ -563,8 +562,6 @@ inline QJsonObject tableOptions(QTextTable *table) {
   QJsonObject options;
   if (f.boolProperty(TableMeta::ContentFit))
     options["fit"] = true;
-  if (f.boolProperty(TableMeta::WithinMargins))
-    options["bounded"] = true;
   if (f.alignment().testFlag(Qt::AlignRight))
     options["align"] = "right";
   else if (f.alignment().testFlag(Qt::AlignHCenter))
@@ -583,8 +580,6 @@ inline void restoreTableOptions(QTextTable *table, const QJsonObject &options) {
   auto f = table->format();
   if (options["fit"].toBool())
     f.setProperty(TableMeta::ContentFit, true);
-  if (options["bounded"].toBool())
-    f.setProperty(TableMeta::WithinMargins, true);
   const auto align = options["align"].toString();
   f.setAlignment(align == "right" ? Qt::AlignRight : align == "center" ? Qt::AlignHCenter : Qt::AlignLeft);
   table->setFormat(f);
@@ -1119,7 +1114,12 @@ inline QString write(QTextDocument *doc, bool pure = false) {
   QJsonArray sizes;
   SourceFormat::Columns alignments;
   for (auto *table : tables(sourceDoc)) {
-    alignments << columnAlignment(table);
+    int blanks = 0;
+    for (auto b = sourceDoc->findBlock(table->firstPosition() - 1);
+         b.isValid() && b.length() == 1 && b.previous().isValid() &&
+         !QTextCursor(b.previous()).currentTable() && !code(b); b = b.previous())
+      ++blanks;
+    alignments.append({columnAlignment(table), blanks});
     QJsonArray row{basePadding(table)};
     for (int w : baseWidths(table))
       row.append(w);

@@ -30,6 +30,7 @@
 #include <QRegularExpression>
 #include <QSyntaxHighlighter>
 #include <QTextCharFormat>
+#include <QTextCursor>
 
 #ifdef QT_QUICK_LIB
 #include <QQuickTextDocument>
@@ -73,6 +74,10 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
     MarkdownHighlighter(
         QTextDocument *parent = nullptr,
         HighlightingOptions highlightingOptions = HighlightingOption::None);
+
+    // Stop Qt's state propagation at the first unprocessed paragraph.
+    // A cursor follows insertions and deletions during a staged load.
+    void setPendingStart(const QTextCursor &cursor) { _pendingStart = cursor; }
 
     QColor codeBlockBackgroundColor() const {
         const QBrush brush = _formats.value(CodeBlock).background();
@@ -412,7 +417,8 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
 
     void reHighlightDirtyBlocks();
 
-    bool _highlightingFinished;
+    QTextCursor _pendingStart;
+    bool _highlightingFinished = false;
     HighlightingOptions _highlightingOptions;
     QTimer *_timer;
     QVector<QTextBlock> _dirtyTextBlocks;

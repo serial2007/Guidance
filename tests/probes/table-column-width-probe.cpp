@@ -161,6 +161,59 @@ int main(int argc,char**argv){
   const auto locked=grid();
   drag({locked.first.last(),locked.second[1]+10},{35,0});
   drag({locked.first.first()+10,locked.second[1]},{0,20});
-  req(grid()==locked && !Markdown::write(page->document(),true).contains("guidance-tables"),"pure Markdown prevents resizing");
+   req(grid()==locked && !Markdown::write(page->document(),true).contains("guidance-tables"),"pure Markdown prevents resizing");
+   auto *shrink=findAction(&d,"缩小过宽表格");
+   req(shrink && shrink->isChecked(),"shrink initially enabled");
+   shrink->trigger();
+   const QString wide="| 甲 | 乙 | 丙 |\n|---|---|---|\n|"+
+       QString("长列").repeated(25)+"|"+QString("text ").repeated(18)+"|"+QString("测试").repeated(21)+"|";
+   ed->load(wide,{});
+   select();
+   auto *horizontal=page->horizontalScrollBar();
+   auto unwrapped=[&] {
+     app.processEvents();
+     page->document()->documentLayout()->documentSize();
+     req(tableWidth(t)>view->width() && horizontal->maximum()>0,"natural columns overflow horizontally");
+     for(int col=0;col<3;++col)
+       req(t->cellAt(1,col).firstCursorPosition().block().layout()->lineCount()==1,"wide content stays on one line");
+   };
+   unwrapped();
+   const auto natural=Markdown::widths(t);
+   const auto source=Markdown::write(page->document(),true);
+   shrink->trigger();app.processEvents();
+   req(tableWidth(t)<=view->width()-112 && !horizontal->maximum(),"re-enable fit to margins");
+   shrink->trigger();
+   unwrapped();
+   req(natural==Markdown::widths(t) && source==Markdown::write(page->document(),true),
+       "view preference restores widths without editing markdown");
+   ed->setPureMarkdownMode(false);
+   select();
+   fit->trigger();
+   unwrapped();
+   for(auto *align:{center,right,left}) {
+     align->trigger();
+     unwrapped();
+     const auto frame=page->document()->documentLayout()->frameBoundingRect(t);
+     const double origin=frame.left()-t->format().cellPadding()-1.5;
+     const double x=origin-horizontal->value();
+     const double end=x+tableWidth(t);
+     req(qAbs(align==center ? x+end-view->width() : align==right ? end-view->width()+56 : x-56)<=4,
+         "overflow anchored to selected alignment");
+     horizontal->setValue(horizontal->maximum());
+     req(origin+tableWidth(t)-horizontal->value()<=view->width()+2,"rightmost column reachable");
+   }
+   ed->load("| A | B | C |\n|---|---|---|\n| a | b | c |\n| d | e | f |",{});
+   select();
+   const auto filled=grid();
+   drag({filled.first.last(),filled.second[1]+10},{32,0});
+   req(tableWidth(t)>view->width()-100,"last column can cross margin when shrink is off");
+   const auto manual=Markdown::baseWidths(t);
+   auto cell=t->cellAt(1,0).firstCursorPosition();
+   cell.insertText(QString("内容").repeated(100));
+   unwrapped();
+   req(Markdown::baseWidths(t)==manual,"natural overflow preserves manual widths");
+   page->undoWithCursor();
+   select();
+   req(Markdown::widths(t)==manual,"undo growth restores manual widths");
  std::cerr<<"ok\n";return 0;
 }

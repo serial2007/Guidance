@@ -49,18 +49,33 @@ class UndoHistory : public QObject {
 
   QPointer<QTextDocument> doc;
   std::unique_ptr<QTextDocument> mirror;
+  QStringList sourceLines;
   QList<State> past, future;
   int undoLimit = 50, redoLimit = 50;
   bool newCommand = true, restoring = false;
   bool resizing = false, resizeRecorded = false;
 
   void sync() {
+    if (!sourceLines.isEmpty()) {
+      sourceLines = doc->toRawText().split(QChar::ParagraphSeparator);
+      return;
+    }
     mirror.reset(doc->clone());
     mirror->setLayoutEnabled(false);
     mirror->setUndoRedoEnabled(false);
   }
+  void syncSource(int block, int before, int after) {
+    if (before > after)
+      sourceLines.remove(block + after, before - after);
+    else if (before < after)
+      sourceLines.insert(block + before, after - before, QString());
+    auto b = doc->findBlockByNumber(block);
+    for (int i = 0; i < after; ++i, b = b.next())
+      sourceLines[block + i] = b.text();
+  }
   void record(int pos, int removed, int added) {
-    if (restoring || !mirror)
+    const bool source = !sourceLines.isEmpty();
+    if (restoring || (!mirror && !source))
       return;
     if (!doc->isUndoRedoEnabled() || (!automatic && !doc->isUndoAvailable())) {
       past.clear();
@@ -69,7 +84,7 @@ class UndoHistory : public QObject {
       notify();
       return;
     }
-    const auto before = mirror->findBlock(pos);
+    const auto before = source ? QTextBlock() : mirror->findBlock(pos);
     const auto after = doc->findBlock(pos);
     // A split, join or paste replaces a contiguous run of paragraphs.
     // Keep the old and new extents separately so undo and redo also work
@@ -85,19 +100,27 @@ class UndoHistory : public QObject {
       }
       return 0;
     };
-    const int oldCount = extent(before, pos + removed);
     const int newCount = extent(after, pos + added);
+    const int oldCount = source ? int(sourceLines.size()) - doc->blockCount() + newCount
+                                : extent(before, pos + removed);
     const bool local = !resizing && oldCount && newCount &&
-        before.blockNumber() == after.blockNumber() &&
+        (source || (before.blockNumber() == after.blockNumber() &&
         before.position() == after.position() &&
-        mirror->blockCount() - oldCount == doc->blockCount() - newCount;
+        mirror->blockCount() - oldCount == doc->blockCount() - newCount));
     const int block = local ? after.blockNumber() : -1;
     if (!automatic) {
       // Qt coalesces consecutive keystrokes without another undoCommandAdded.
       if (resizing ? !resizeRecorded :
            (newCommand || past.isEmpty() || past.last().block != block ||
             (local && (oldCount != 1 || newCount != 1 || past.last().replaceCount != 1)))) {
-        past.append(State::capture(mirror.get(), block, pos + removed, pos, oldCount, newCount));
+        if (source) {
+          const auto lines = local ? sourceLines.mid(block, oldCount) : sourceLines;
+          past.append({block, oldCount, newCount,
+                       QTextDocumentFragment::fromPlainText(lines.join('\n')),
+                       {}, {}, pos + removed, pos});
+        } else {
+          past.append(State::capture(mirror.get(), block, pos + removed, pos, oldCount, newCount));
+        }
         resizeRecorded = resizing;
         if (past.size() > undoLimit)
           past.removeFirst();
@@ -105,7 +128,9 @@ class UndoHistory : public QObject {
       future.clear();
     }
     newCommand = automatic;
-    if (local)
+    if (local && source)
+      syncSource(block, oldCount, newCount);
+    else if (local)
       State::capture(doc, block, 0, 0, newCount, oldCount).restore(mirror.get());
     else
       sync();
@@ -172,16 +197,30 @@ public:
     resizeRecorded = false;
     newCommand = true;
   }
-  void bind(QTextDocument *document) {
+  void detach() {
     if (doc)
       disconnect(doc, nullptr, this, nullptr);
     cleanup.stop();
+    doc.clear();
+    mirror.reset();
+    sourceLines.clear();
+  }
+  void bind(QTextDocument *document, const QString *plainText = nullptr) {
+    detach();
     doc = document;
     past.clear();
     future.clear();
     setResizing(false);
     doc->clearUndoRedoStacks();
-    sync();
+    if (plainText) {
+      // Source highlighting lives on QTextLayout. Store just the original
+      // lines and materialize a fragment only when a command needs it.
+      sourceLines = plainText->split('\n');
+      if (sourceLines.size() != doc->blockCount())
+        sync();
+    } else {
+      sync();
+    }
     connect(doc, &QTextDocument::undoCommandAdded, this,
             [this] { newCommand = true; });
     connect(doc, &QTextDocument::contentsChange, this, &UndoHistory::record);
@@ -221,6 +260,8 @@ public:
     state.restore(doc);
     if (state.block < 0)
       sync();
+    else if (!sourceLines.isEmpty())
+      syncSource(state.block, state.replaceCount, state.count);
     else
       state.restore(mirror.get());
     newCommand = true;

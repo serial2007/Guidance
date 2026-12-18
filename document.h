@@ -343,6 +343,8 @@ inline QString write(QTextDocument *doc) {
     f.clearProperty(TableMeta::BasePadding);
     f.setLeftMargin(0);
     f.setRightMargin(0);
+    f.setTopMargin(0);
+    f.setBottomMargin(0);
     f.setAlignment(Qt::AlignLeft);
     table->setFormat(f);
   }

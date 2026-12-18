@@ -60,7 +60,7 @@ class Diary : public QMainWindow {
   Item *active = nullptr;
   Editor *text = new Editor;
   const QString path;
-  Entry *const recentPage = new Entry(nullptr, "关于 最近的界面……");
+  Entry *const recentPage = new Entry(nullptr, "关于 最近的文件……");
   RecentFiles recent{preferences(), path};
   QHash<QString, QString> recentLocations;
   QList<QPointer<QAction>> libraryActions;
@@ -607,8 +607,7 @@ class Diary : public QMainWindow {
                                          : QFileInfo(markdownFilePath).absolutePath());
     recentDraft.reset();
     text->setLinkPage(false);
-    text->setPureMarkdownMode(markdownFileRich.isEmpty());
-    text->load(markdownFileContent, markdownFileRich);
+    text->loadFile(markdownFileContent, markdownFileRich);
     text->refreshContext();
     text->matchMenuBarStyle();
     updateMarkdownFileTitle();

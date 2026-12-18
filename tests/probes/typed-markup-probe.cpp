@@ -157,37 +157,26 @@ int main(int argc, char **argv) {
   auto doc = page->document();
   check(!input->isVisible() && Markdown::write(doc, true) == "a$x^2$b", "commit inline");
   const auto original = doc->size();
+  auto *panel = page->findChild<QFrame *>("formulaPanel");
+  auto formulaImage = [&] {
+    QTextCursor at(doc);
+    at.setPosition(1);
+    at.setPosition(2, QTextCursor::KeepAnchor);
+    const auto box = page->formulaFrame(1, at.charFormat().toImageFormat()).toAlignedRect();
+    if (panel->isVisible()) {
+      check(panel->y() > box.bottom() && panel->y() <= box.bottom()+4, "input just below formula");
+      check(panel->x() == page->cursorRect(QTextCursor(doc)).left(), "input aligned to text column");
+    }
+    // The insertion caret can occupy either edge pixel on Windows.
+    return page->viewport()->grab(box.adjusted(1,0,-1,0)).toImage();
+  };
+  const auto ink = formulaImage();
   QTest::keyClick(page, Qt::Key_Left);
   QTest::keyClick(page, Qt::Key_Left);
   check(input->isVisible() && input->textCursor().atEnd(), "enter math from right");
-  auto cross = [&] {
-    QTextCursor at(doc);
-    at.setPosition(1);
-    const auto origin = page->cursorRect(at).topLeft();
-    at.setPosition(2, QTextCursor::KeepAnchor);
-    const auto image = at.charFormat().toImageFormat();
-    const QRect box(origin, QSize(qRound(image.width()), qRound(image.height())));
-    auto *panel = page->findChild<QFrame *>("formulaPanel");
-    check(!panel->isVisible() || panel->geometry().topLeft() == box.topLeft(), "matched top-left corners");
-    // Capture the viewport layer alone, underneath the floating input.
-    QImage shot(box.size(), QImage::Format_ARGB32_Premultiplied);
-    shot.fill(Qt::white);
-    page->viewport()->render(&shot, QPoint(), QRegion(box), QWidget::DrawWindowBackground);
-    auto ink = [&](int x, int y) {
-      for (int j = qMax(0, y-1); j <= qMin(shot.height()-1, y+1); ++j)
-        for (int i = qMax(0, x-1); i <= qMin(shot.width()-1, x+1); ++i) {
-          const auto color = shot.pixelColor(i,j);
-          if (color.blue() - color.red() >= 12 && color.red() < 215)
-            return true;
-        }
-      return false;
-    };
-    const int w = shot.width()-1, h = shot.height()-1;
-    return ink(0,h/2) && ink(w,h/2) && ink(w/2,0) && ink(w/2,h) &&
-           ink(w/4,h/4) && ink(3*w/4,h/4) && ink(w/2,h/2);
-  };
-  check(cross(), "empty frame and both diagonals");
+  check(formulaImage() == ink, "original inline formula remains visible");
   type("+z");
+  check(formulaImage() == ink, "draft leaves formula pixels unchanged");
   const auto shots = qEnvironmentVariable("GUIDANCE_GRID_SHOTS");
   if (!shots.isEmpty())
     d.grab().save(QDir(shots).filePath("formula-panel.png"));
@@ -197,7 +186,7 @@ int main(int argc, char **argv) {
   QTest::keyClick(input, Qt::Key_Right);
   check(!input->isVisible() && page->textCursor().position() == 2 &&
             Markdown::write(doc, true) == "a$x^2+z$b", "exit right");
-  check(!cross(), "formula restored on commit");
+  check(formulaImage() != ink, "commit updates visible formula");
   page->undoWithCursor();
   check(Markdown::write(doc, true) == "a$x^2$b", "one undo");
   QTextCursor c(doc);
@@ -253,6 +242,7 @@ int main(int argc, char **argv) {
   // The formula starts at the lower right, where a child placed at the
   // caret without panning would leave the input and buttons clipped.
   load(QString("line\n").repeated(65) + "edge $v$");
+  page->setSideLayout(480, 32);
   page->moveCursor(QTextCursor::End);
   page->setAlignment(Qt::AlignRight);
   page->ensureCursorVisible();
@@ -262,14 +252,21 @@ int main(int argc, char **argv) {
   const auto originalSize = page->document()->size();
   const int oldMax = page->horizontalScrollBar()->maximum();
   QTest::keyClick(page, Qt::Key_Left);
-  auto *panel = page->findChild<QFrame *>("formulaPanel");
   auto visibleAtEdge = [&] {
     app.processEvents();
     auto object=edge;
     object.movePosition(QTextCursor::NextCharacter,QTextCursor::KeepAnchor);
-    const auto right=page->cursorRect(edge).left()+object.charFormat().toImageFormat().width();
-    check(panel->isVisible() && qAbs(panel->x()+panel->width()-right)<1 &&
-          page->horizontalScrollBar()->maximum()==oldMax,"right edges coincide without panning");
+    const auto frame=page->formulaFrame(edge.position(),object.charFormat().toImageFormat());
+    const int side=qMax(32,(page->viewport()->width()-480)/2);
+    const QRect screen=page->screen()->availableGeometry();
+    const QRect visible(page->viewport()->mapFromGlobal(screen.topLeft()), screen.size());
+    const auto area=page->viewport()->rect().adjusted(side,0,-side,0).intersected(visible);
+    if (!area.contains(panel->geometry()))
+      std::cerr<<"area "<<area.x()<<","<<area.y()<<" "<<area.width()<<"x"<<area.height()
+               <<" panel "<<panel->x()<<","<<panel->y()<<" "<<panel->width()<<"x"<<panel->height()<<"\n";
+    check(panel->isVisible() && panel->x()==area.left() && area.contains(panel->geometry()) &&
+          frame.top() >= area.top() && panel->y() >= frame.bottom() &&
+          page->horizontalScrollBar()->maximum()==oldMax,"inline panel below right-aligned formula within margins");
     check(page->viewport()->rect().contains(panel->geometry()), "panel fully visible");
   };
   visibleAtEdge();
@@ -302,6 +299,18 @@ int main(int argc, char **argv) {
         !page->textCursor().hasSelection(), "inner copy stays local");
   QTest::keyClick(input, Qt::Key_Plus, Qt::ControlModifier);
   visibleAtEdge();
+  input->setPlainText(QString(1500,'x'));
+  visibleAtEdge();
+  check(input->document()->begin().layout()->lineCount()>1,"long draft wraps at text margin");
+  const auto codeMode=codeWrapMode();
+  QTest::keyClick(input,Qt::Key_Z,Qt::AltModifier);
+  visibleAtEdge();
+  check(input->document()->begin().layout()->lineCount()==1 && input->horizontalScrollBar()->isVisible() &&
+        codeWrapMode()==codeMode,"Alt+Z scrolls long formula without changing block wrap");
+  QTest::keyClick(input,Qt::Key_Z,Qt::AltModifier);
+  visibleAtEdge();
+  check(input->document()->begin().layout()->lineCount()>1 && !input->horizontalScrollBar()->isVisible(),
+        "Alt+Z restores formula wrap");
   QTest::keyClick(input,Qt::Key_Escape);
   app.processEvents();
   check(page->horizontalScrollBar()->maximum()==oldMax && page->document()->size()==originalSize,

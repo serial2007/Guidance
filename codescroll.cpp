@@ -1,5 +1,7 @@
 #include "codescroll.h"
+#include "codesyntax.h"
 #include "markdown.h"
+#include <QWheelEvent>
 
 namespace {
 constexpr int BarHeight = 14;
@@ -41,29 +43,36 @@ void clipLine(const QTextBlock &block, const QTextLayout &full, int offset, int 
   int first = line.xToCursor(offset);
   if (line.cursorToX(first) < offset && first < end)
     first = full.nextCursorPosition(first);
-  int last = line.xToCursor(line.cursorToX(first) + width);
-  if (last > first && line.cursorToX(last) - line.cursorToX(first) > width)
+  // All lines share the same pixel window. Rounding the origin separately
+  // to the next tab, CJK glyph or Latin letter makes columns wobble.
+  const qreal inset = first < end ? qMax(0.0, line.cursorToX(first) - offset) : 0;
+  int last = line.xToCursor(offset + width);
+  if (last > first && line.cursorToX(last) > offset + width)
     last = full.previousCursorPosition(last);
+  last = qMax(first, last);
   // Qt expands tabs independently of glyph spacing. Give offscreen tabs
   // minimal stops and translate visible stops from the uncut line.
   QList<QTextOption::Tab> tabs;
   const auto content = block.text();
   if ((first || last < end) && content.contains('\t')) {
-    const auto origin = line.cursorToX(first);
     qreal x = 0;
     for (int i = 0; i < end; ++i) {
       if (content.at(i) != '\t')
         continue;
       if (i < first)
-        x += 1.0 / 64;
+        x = qMax(x + 1.0 / 64, i + 1 == first ? inset : 0.0);
       else if (i >= last)
-        x = qMax(x, line.cursorToX(last) - origin) + 1.0 / 64;
+        x = qMax(x, line.cursorToX(last) - offset) + 1.0 / 64;
       else
-        x = line.cursorToX(i + 1) - origin;
+        x = line.cursorToX(i + 1) - offset;
       tabs.append(QTextOption::Tab(x, QTextOption::LeftTab));
     }
   }
   QList<QTextLayout::FormatRange> ranges;
+  if (!first && last == end) {
+    setClip(block, {});
+    return;
+  }
   for (auto it = block.begin(); !it.atEnd(); ++it) {
     const auto fragment = it.fragment();
     const int start = fragment.position() - block.position();
@@ -74,6 +83,7 @@ void clipLine(const QTextBlock &block, const QTextLayout &full, int offset, int 
     font.setLetterSpacing(QFont::AbsoluteSpacing, 0);
     const QFontMetricsF metrics(font);
     const auto text = fragment.text();
+    qreal ascii[128] = {};
     for (int i = start; i < stop;) {
       if (i >= first && i < last) {
         i = last;
@@ -83,11 +93,22 @@ void clipLine(const QTextBlock &block, const QTextLayout &full, int offset, int 
       const int count = qMax(1, next - i);
       // Fallback fonts (especially emoji) need the shaped cluster advance
       // without the extra cell padding.
-      const auto advance = count == 1 && text.at(i - start).unicode() < 128
-          ? metrics.horizontalAdvance(text.at(i - start))
-          : line.cursorToX(i + count) - line.cursorToX(i) -
-                (fragment.charFormat().fontLetterSpacingType() == QFont::AbsoluteSpacing
-                     ? fragment.charFormat().fontLetterSpacing() : 0.0);
+      const auto ch = text.at(i - start);
+      qreal advance;
+      if (count == 1 && ch.unicode() < 128) {
+        auto &cached = ascii[ch.unicode()];
+        if (!cached)
+          cached = metrics.horizontalAdvance(ch);
+        advance = cached;
+      } else {
+        advance = line.cursorToX(i + count) - line.cursorToX(i) -
+                  (fragment.charFormat().fontLetterSpacingType() == QFont::AbsoluteSpacing
+                       ? fragment.charFormat().fontLetterSpacing() : 0.0);
+      }
+      // Leave the visible tail of the clipped cluster as transparent space.
+      // Tabs use their explicit stop above instead of font letter spacing.
+      if (i + count == first && ch != '\t')
+        advance -= inset;
       if (!ranges.isEmpty() && ranges.last().start + ranges.last().length == i &&
           ranges.last().format.fontLetterSpacing() == -advance) {
         ranges.last().length += count;
@@ -120,6 +141,42 @@ void CodeScroll::reset() {
   pendingFollow = false;
 }
 
+bool CodeScroll::scrollAt(const QWheelEvent &event) {
+  if (updating || runs.isEmpty() || event.modifiers().testFlag(Qt::ControlModifier))
+    return false;
+  const bool pixels = !event.pixelDelta().isNull();
+  const auto delta = pixels ? event.pixelDelta() : event.angleDelta();
+  const int dx = event.modifiers().testFlag(Qt::ShiftModifier) && !delta.x()
+                     ? delta.y() : delta.x();
+  if (!dx || qAbs(dx) < qAbs(delta.y()))
+    return false;
+
+  // The bar can be below the viewport. Use its horizontal extent and
+  // the entire run's height, including the blank part of short lines.
+  const auto pos = event.position().toPoint();
+  for (auto &run : runs) {
+    const auto rect = run.bar->geometry();
+    if (pos.x() < rect.left() || pos.x() > rect.right() || pos.y() > rect.bottom())
+      continue;
+    const auto first = run.lines.first().block;
+    if (!first.isValid() || !run.lines.last().block.isValid())
+      continue;
+    const auto box = page->document()->documentLayout()->blockBoundingRect(first);
+    if (pos.y() + page->verticalScrollBar()->value() < box.top())
+      continue;
+    // Qt already applies the system's natural scrolling preference.
+    if (pixels || event.phase() == Qt::ScrollBegin || run.wheelRemainder * dx < 0)
+      run.wheelRemainder = 0;
+    run.wheelRemainder += pixels ? qreal(dx)
+        : dx / 120.0 * QApplication::wheelScrollLines() * run.bar->singleStep();
+    const int step = int(run.wheelRemainder);
+    run.wheelRemainder -= step;
+    run.bar->setValue(run.bar->value() - step);
+    return true;
+  }
+  return false;
+}
+
 void CodeScroll::place() {
   if (updating)
     return;
@@ -144,14 +201,18 @@ void CodeScroll::display(const Run &run) {
   // scrollbar. Do not replace the active run in the middle of clipping it.
   QScopedValueRollback<bool> rendering(updating, true);
   QScopedValueRollback<bool> guard(automatic, true);
+  const int offset = run.bar->value();
+  QTextCursor batch(page->document());
+  batch.beginEditBlock();
   for (const auto &line : run.lines) {
     if (!line.block.isValid() || !line.full->lineCount())
       continue;
     const auto full = line.full->lineAt(0);
     if (full.textLength() != line.block.length() - 1)
       continue;
-    clipLine(line.block, *line.full, run.bar->value(), run.width);
+    clipLine(line.block, *line.full, offset, run.width);
   }
+  batch.endEditBlock();
   page->viewport()->update();
 }
 
@@ -187,9 +248,12 @@ namespace {
 // Clipped/tab-adjusted lines must still be measured without decorations.
 bool fitsLine(const QTextBlock &b, int width) {
   const auto *layout = b.layout();
-  if (layout->lineCount() != 1 || !layout->formats().isEmpty() ||
+  if (layout->lineCount() != 1 ||
       b.blockFormat().boolProperty(LayoutMeta::ScrollTabs))
     return false;
+  for (const auto &r : layout->formats())
+    if (!r.format.boolProperty(CodeSyntax::SyntaxInk))
+      return false;
   const auto line = layout->lineAt(0);
   return line.textLength() == b.length() - 1 && line.horizontalAdvance() <= width;
 }

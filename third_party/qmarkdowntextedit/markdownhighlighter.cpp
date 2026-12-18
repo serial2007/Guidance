@@ -502,6 +502,8 @@ bool MarkdownHighlighter::isHidingForCurrentBlock() const {
  * @param text
  */
 void MarkdownHighlighter::highlightBlock(const QString &text) {
+    if (!_pendingStart.isNull() && currentBlock().position() >= _pendingStart.position())
+        return;
     if (currentBlockState() == HeadlineEnd) {
         currentBlock().previous().setUserState(NoState);
         addDirtyBlock(currentBlock().previous());

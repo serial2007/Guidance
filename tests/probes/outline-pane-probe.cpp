@@ -19,7 +19,17 @@ int main(int argc,char**argv){
  req(branch->child(0)->text(0) == R"((a) x(t)=e^{-at}u(-t),\ a>0)" &&
      branch->child(1)->text(0) == "(b) x and y" && branch->child(2)->text(0) == "z",
      "outline shows formula source without placeholders or delimiters");
- req(branch->child(0)->toolTip(0) == branch->child(0)->text(0), "full formula tooltip");
+  req(branch->child(0)->toolTip(0) == branch->child(0)->text(0), "full formula tooltip");
+  auto labels = [](QTreeWidget *tree) {
+    QStringList result;
+    for (QTreeWidgetItemIterator i(tree); *i; ++i) {
+      auto *item=*i;
+      req(item->toolTip(0)==item->text(0), "outline tooltip matches label");
+      result << QString::number(item->data(0,Qt::UserRole+1).toInt()) + ":" + item->text(0);
+    }
+    return result;
+  };
+  const auto visual = labels(outline);
  auto trigger = [&](QString name) {
    for (auto *action : d.findChildren<QAction *>())
      if (action->text() == name) {
@@ -43,7 +53,8 @@ int main(int argc,char**argv){
  req(!root->isExpanded() && !preferences().value("outlineExpanded").toBool(), "save collapsed default");
  trigger("全部展开");
  req(root->isExpanded() && !preferences().value("outlineExpanded").toBool(), "one-off expansion");
- trigger("源码");
+  trigger("源码");
+  req(labels(outline)==visual, "source outline preserves formatted and formula headings");
  req(outline->topLevelItemCount() == 1 && outline->topLevelItem(0)->childCount() == 1 &&
      outline->topLevelItem(0)->isExpanded(), "source outline tracks hierarchy");
  auto *src = d.findChild<QMarkdownTextEdit *>();
@@ -96,7 +107,29 @@ int main(int argc,char**argv){
  Editor *editor = nullptr;
  for (auto *widget : d2.findChildren<QWidget *>())
    if ((editor = dynamic_cast<Editor *>(widget))) break;
- req(editor, "editor");
+  req(editor, "editor");
+  const QString styled = "# **粗体** *斜体* `a_b` &amp; [链接](https://example.com) ###\n\n"
+      "## <span style=\"color:#123456\">颜色</span> $a_i+b_j$ `**literal**`\n\n"
+      "```md\n# hidden\n```\n\n**下划线标题**\n----\n\n"
+      "### \\*星号\\* ~~删除~~ ![图标](small.png)\n";
+  editor->load(styled, {});
+  const auto expected=labels(out2);
+  req(expected.size()==4 && expected.first()=="1:粗体 斜体 a_b & 链接" &&
+      expected.at(1)=="2:颜色 a_i+b_j **literal**","rendered titles");
+  out2->topLevelItem(0)->setExpanded(true);
+  out2->setCurrentItem(out2->topLevelItem(0)->child(0));
+  editor->showSource(true);
+  req(labels(out2)==expected && out2->topLevelItem(0)->isExpanded(), "same hierarchy and text in source");
+  req(out2->currentItem()==out2->topLevelItem(0)->child(0), "current branch survives switch");
+  auto *source=d2.findChild<QMarkdownTextEdit *>();
+  out2->itemClicked(out2->currentItem(),0);
+  req(source->textCursor().selectedText()==styled.section('\n',2,2), "source jump keeps markup");
+  source->insertPlainText("## **修改** [label](target) $x_{i+1}$");
+  req(QTest::qWaitFor([&]{return labels(out2).contains("2:修改 label x_{i+1}");}),
+      "editing source refreshes formatted label");
+  const auto edited=labels(out2);
+  editor->showSource(false);
+  req(labels(out2)==edited, "edited outline matches rendering");
  const QString nested = "# A\n\n### Duplicate\n\n#### Nested\n\n## Duplicate\n\n### Child\n\n# B\n";
  editor->load(nested, {});
  req(out2->topLevelItemCount() == 2 && !out2->topLevelItem(0)->isExpanded() &&

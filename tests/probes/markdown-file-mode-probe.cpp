@@ -9,6 +9,60 @@ static void wait(int ms){for(int i=0;i<ms/25;i++){QThread::msleep(25);QApplicati
 int main(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  preferences().setValue("autoSave",true);preferences().setValue("undoLimit",50);
+ {
+   const auto path=data.filePath("long.md");
+   const auto body=QStringLiteral("# Long\r\n") + QStringLiteral("alpha 中文\r\n").repeated(10000) +
+                   QStringLiteral("```cpp\r\n# example\r\n```\r\n# **End**");
+   req(MdStore::writeBytes(path,body.toUtf8()),"write long source");
+   Diary file(data.path(),path);
+   req(file.start(),"open long source");
+   file.show();
+   auto *src=file.findChild<QMarkdownTextEdit*>();
+   Editor *editor=nullptr;
+   for(auto *w:file.findChildren<QWidget*>())if((editor=dynamic_cast<Editor*>(w)))break;
+   req(editor && editor->inSource() && src->document()->blockCount()==10005,"all lines editable on open");
+   auto *tree=file.findChild<QTreeWidget*>("headingOutline");
+   req(tree && tree->topLevelItemCount()==2 && tree->topLevelItem(1)->text(0)=="End",
+       "outline ready before highlighting reaches the tail, ignoring headings in fences");
+   auto *doc=src->document();
+   src->setTextCursor(QTextCursor(doc->findBlockByNumber(5000)));
+   src->setFocus();
+   QApplication::clipboard()->setText("X\nY");
+   QTest::keyClick(src,Qt::Key_V,Qt::ControlModifier);
+   req(file.windowTitle().contains('*') && doc->blockCount()==10006,"source edit immediately dirty");
+   QTest::keyClick(src,Qt::Key_Z,Qt::ControlModifier);
+   req(editor->currentMarkdown()==body,"undo before highlighting completes");
+   QTest::keyClick(src,Qt::Key_Y,Qt::ControlModifier);
+   for(auto *a:file.findChildren<QAction*>())if(a->text()=="保存"){a->trigger();break;}
+   auto expected=body;
+   expected.insert(body.indexOf("alpha")+4999*QStringLiteral("alpha 中文\r\n").size(),"X\r\nY");
+   QFile saved(path);
+   req(saved.open(QIODevice::ReadOnly) && saved.readAll()==expected.toUtf8(),"preserve all lines and CRLF");
+   req(QTest::qWaitFor([&]{return MarkdownHighlighter::isHeading(doc->lastBlock().userState());},10000),
+       "highlight reaches tail after earlier insertions");
+   req(!file.windowTitle().contains('*') && editor->currentMarkdown()==expected,"highlight is not an edit");
+   auto range=QTextCursor(doc->findBlockByNumber(5000));
+   range.setPosition(doc->findBlockByNumber(5003).position(),QTextCursor::KeepAnchor);
+   src->setTextCursor(range);
+   src->insertPlainText("\n\n甲🌱\u00a0乙\n\n");
+   const auto replaced=editor->currentMarkdown();
+   req(replaced.contains("\r\n\r\n甲🌱\u00a0乙\r\n\r\n"),"empty lines, surrogate pair and nonbreaking space");
+   QTest::keyClick(src,Qt::Key_Z,Qt::ControlModifier);
+   req(editor->currentMarkdown()==expected,"undo multiline source replacement");
+   QTest::keyClick(src,Qt::Key_Y,Qt::ControlModifier);
+   req(editor->currentMarkdown()==replaced,"redo multiline source replacement");
+   QTest::keyClick(src,Qt::Key_Z,Qt::ControlModifier);
+   req(editor->currentMarkdown()==expected,"restore original source before switching");
+   for(auto *a:file.findChildren<QAction*>())if(a->text()=="保存"){a->trigger();break;}
+   editor->showSource(false);
+   auto *page=dynamic_cast<WritingPage*>(file.findChild<QTextEdit*>());
+   req(!editor->inSource() && page->document()->find("Yalpha").block().isValid(),"render current long source");
+   editor->loadFile(body,{});
+   editor->loadFile("# small",{});
+   wait(50);
+   req(!editor->inSource() && page->toPlainText()=="small","replace pending large file with normal preview");
+   req(file.close(),"close long source");
+ }
  for (const auto &name : QStringList{"笔记.txt","debug.LOG","README","config.ini","main.cpp"}) {
    const auto path = data.filePath(name);
    const bool utf16 = name.endsWith(".txt");

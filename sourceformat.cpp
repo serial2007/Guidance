@@ -174,6 +174,15 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
     }
     const auto indent = line.left(line.indexOf(trimmed));
     if (!marker.isEmpty()) {
+      // One empty line separates Markdown blocks. Preserve additional
+      // editable paragraphs through Qt's whitespace collapsing.
+      if (!lineBreak.isEmpty()) {
+        int start = i;
+        while (start > 0 && lines[start - 1].trimmed().isEmpty())
+          --start;
+        for (int n = start + 1; n < i; ++n)
+          output << lineBreak << QString();
+      }
       // Qt forces bold on the first row, losing explicit **...** boundaries.
       // Parse every user row as body data and discard this sentinel afterwards.
       output << indent + '|' + marker + QString(header.size(), '|')
@@ -183,8 +192,17 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
         output << lines[++i];
       continue;
     }
-    if (alignments.value(table).size() == alignment.size())
-      alignment = alignments.at(table);
+    if (table < alignments.size() && alignments[table].alignment.size() == alignment.size()) {
+      const auto &layout = alignments[table];
+      alignment = layout.alignment;
+      // Qt emits the same whitespace for a frame boundary and an empty
+      // paragraph before a table. Use the actual document's paragraph count.
+      while (!output.isEmpty() && output.last().isEmpty())
+        output.removeLast();
+      const int count = layout.blankLines + int(!output.isEmpty());
+      for (int n = 0; n < count; ++n)
+        output << QString();
+    }
     ++table;
     QList<QStringList> rows{header};
     ++i;

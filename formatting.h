@@ -1310,7 +1310,6 @@ public:
     ratio->setChecked(true);
     auto *restoreAspect = new QPushButton("恢复长宽比");
     auto *restoreSize = new QPushButton("恢复默认尺寸");
-    auto *saveImage = new QPushButton("下载图片", &dialog);
     auto *replace = new QPushButton("更换图片");
     form->addRow("替代文字", alt);
     form->addRow("宽度", w);
@@ -1323,11 +1322,7 @@ public:
     optionsLayout->addStretch();
     optionsLayout->addWidget(restoreAspect);
     optionsLayout->addWidget(restoreSize);
-    if (editing)
-      optionsLayout->addWidget(saveImage);
-    optionsLayout->addWidget(replace);
-    form->addRow(optionsRow);
-    QObject::connect(saveImage, &QPushButton::clicked, &dialog, [&] {
+    auto download = [&] {
       QImage current = originalImage;
       const double degrees = std::fmod(angle->value(), 360.0);
       if (degrees > 0.05 && degrees < 359.95)
@@ -1349,7 +1344,14 @@ public:
       if (!current.save(path)) {
         QMessageBox::warning(&dialog, "下载图片", "无法保存图片。");
       }
-    });
+    };
+    if (editing) {
+      auto *saveImage = new QPushButton("下载图片");
+      optionsLayout->addWidget(saveImage);
+      QObject::connect(saveImage, &QPushButton::clicked, &dialog, download);
+    }
+    optionsLayout->addWidget(replace);
+    form->addRow(optionsRow);
     QObject::connect(restoreAspect, &QPushButton::clicked, &dialog, [&] {
       ratio->setChecked(true);
       aspect = rotatedAspect(angle->value());
@@ -1568,7 +1570,6 @@ public:
     if (!pure && (widths != initialWidths || !table->format().boolProperty(TableMeta::ContentFit))) {
       auto f = table->format();
       f.clearProperty(TableMeta::ContentFit);
-      f.setProperty(TableMeta::WithinMargins, true);
       table->setFormat(f);
     }
     Markdown::layoutTable(table, widths, padding->value());

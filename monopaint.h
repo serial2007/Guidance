@@ -1,5 +1,6 @@
 #pragma once
 #include "markdown.h"
+#include "codesyntax.h"
 #include <QPainter>
 #include <QPlainTextEdit>
 
@@ -208,7 +209,21 @@ void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF startPoin
         if (stop > preedit)
           stop += composing;
       }
-      paint(start, stop, f, paper);
+      for (const auto &r : ranges) {
+        if (!r.format.boolProperty(CodeSyntax::SyntaxInk) || r.start + r.length <= start)
+          continue;
+        if (r.start >= stop)
+          break;
+        if (r.start > start)
+          paint(start, r.start, f, paper);
+        auto colored = f;
+        colored.setForeground(r.format.foreground());
+        const int end = qMin(stop, r.start + r.length);
+        paint(qMax(start, r.start), end, colored, paper);
+        start = end;
+      }
+      if (start < stop)
+        paint(start, stop, f, paper);
     };
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       const auto frag = it.fragment();
@@ -227,7 +242,8 @@ void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF startPoin
           continue;
         if (r.format.background().style() != Qt::NoBrush)
           paper = r.format.background();
-        if (r.format.fontLetterSpacing() < 0) {
+        if (r.format.hasProperty(QTextFormat::ForegroundBrush) &&
+            r.format.foreground().color().alpha() == 0) {
           if (start < r.start)
             draw(start, r.start, f, paper);
           start = r.start + r.length;

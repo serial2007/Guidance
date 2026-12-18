@@ -99,6 +99,14 @@ int main(int argc, char **argv) {
   check(src->lineWrapMode() == QPlainTextEdit::NoWrap, "disable wrap");
   wrap->setChecked(true);
   check(src->lineWrapMode() == QPlainTextEdit::WidgetWidth, "enable wrap");
+  const auto codeMode = codeWrapMode();
+  src->setFocus();
+  QTest::keyClick(src, Qt::Key_Z, Qt::AltModifier);
+  check(!wrap->isChecked() && src->lineWrapMode() == QPlainTextEdit::NoWrap &&
+        codeMode == codeWrapMode(), "Alt+Z toggles only source wrapping");
+  QTest::keyClick(src, Qt::Key_Z, Qt::AltModifier);
+  check(wrap->isChecked() && src->lineWrapMode() == QPlainTextEdit::WidgetWidth &&
+        src->toPlainText().startsWith(canonical), "Alt+Z restores source wrapping");
   auto *numbers = src->findChild<LineNumArea *>();
   check(numbers && numbers->isVisible(), "source numbers default on");
   action("源码行号")->trigger();

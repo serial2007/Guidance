@@ -70,6 +70,34 @@ int main(int argc, char **argv) {
   auto *doc = page.document();
   const auto base = doc->baseUrl();
   const auto red = picture(Qt::red);
+  auto checkLayout = [](QDialog *dialog, bool editing) {
+    auto *form = qobject_cast<QFormLayout *>(dialog->layout());
+    check(form && form->rowCount() >= 5, "picture properties form");
+    auto *label = form->itemAt(0, QFormLayout::LabelRole)->widget();
+    auto *alt = form->itemAt(0, QFormLayout::FieldRole)->widget();
+    check(label->isVisible() && alt->isVisible(), "alternative text row visible");
+    int downloads = 0;
+    for (auto *button : dialog->findChildren<QPushButton *>()) {
+      if (!button->isVisible())
+        continue;
+      const QRect box(button->mapTo(dialog,QPoint()),button->size());
+      check(!box.intersects(label->geometry()) && !box.intersects(alt->geometry()),
+            "picture actions leave alternative text unobstructed");
+      downloads += button->text() == "下载图片";
+    }
+    check(downloads == int(editing), "download only when editing");
+    const auto dir = qEnvironmentVariable("GUIDANCE_GRID_SHOTS");
+    if (!dir.isEmpty())
+      dialog->grab().save(QDir(dir).filePath(editing ? "edit-picture.png" : "insert-picture.png"));
+  };
+  QTimer::singleShot(0, &page, [&] {
+    auto *dialog = qobject_cast<QDialog *>(app.activeModalWidget());
+    check(dialog && dialog->windowTitle() == "插入图片", "insert picture dialog");
+    checkLayout(dialog, false);
+    dialog->reject();
+  });
+  formatting.picture(red);
+  check(doc->isEmpty(), "cancel insertion leaves document alone");
   const auto ref = Formatting::saveAsset(red, base);
   const auto path = ImageFiles::localPath(base, ref);
   const QTransform rotation = QTransform().rotate(90);
@@ -103,6 +131,7 @@ int main(int argc, char **argv) {
   QTimer::singleShot(0, &page, [&] {
     auto *dialog = qobject_cast<QDialog *>(app.activeModalWidget());
     check(dialog && dialog->windowTitle() == "编辑图片", "picture dialog");
+    checkLayout(dialog, true);
     QToolButton *open = nullptr;
     for (auto *button : dialog->findChildren<QToolButton *>())
       if (button->text() == "打开方式")
