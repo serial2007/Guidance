@@ -3454,6 +3454,7 @@ int main(int argc, char **argv) {
 #endif
   initializePreferences(preferences());
   applyInterfaceStyle(preferences().value("style", "Fusion").toString());
+  applyCursorBlink(preferences().value("cursorBlink", true).toBool());
   dataDirectory() = resolveDataDirectory();
   const QString dir = dataDirectory();
   if (!QDir().mkpath(dir)) {

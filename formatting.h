@@ -25,7 +25,7 @@ inline void initializePreferences(QSettings &settings) {
     return;
 
   const QVariantMap defaults{
-      {"style", "Fusion"}, {"fontSize", 12.0},
+      {"style", "Fusion"}, {"fontSize", 12.0}, {"cursorBlink", true},
       {"fontQueue", QStringList{QStringLiteral("宋体")}}, {"useFontQueue", false},
       {"englishFontOverride", "Times New Roman"}, {"codeFont", "Courier New"},
       {"bodyZoomFactor", 1.0}, {"sourceZoomFactor", 1.0},
@@ -35,6 +35,14 @@ inline void initializePreferences(QSettings &settings) {
       {"outlineWidth", 180}, {"markdownOutlineWidth", 253}};
   for (auto it = defaults.cbegin(); it != defaults.cend(); ++it)
     settings.setValue(it.key(), it.value());
+}
+
+inline void applyCursorBlink(bool enabled) {
+  // Qt shares one flash interval across all windows. Remember it before disabling it.
+  static const int normal = QApplication::cursorFlashTime();
+  const int interval = enabled ? (normal > 0 ? normal : 1000) : 0;
+  if (QApplication::cursorFlashTime() != interval)
+    QApplication::setCursorFlashTime(interval);
 }
 
 enum class CodeWrap { Wrap, Scroll, Overflow };
@@ -227,6 +235,22 @@ public:
       else
         f.setProperty(property, QBrush(color));
     }, true);
+  }
+
+  // Select the table first; a second Select All extends to the document.
+  static void selectAll(QTextCursor &c) {
+    if (auto *table = c.currentTable()) {
+      int row, rows, col, cols;
+      c.selectedTableCells(&row, &rows, &col, &cols);
+      if (rows != table->rows() || cols != table->columns()) {
+        // A single cell has no rectangular selection. Include its frame markers.
+        const bool single = table->cellAt(0, 0) == table->cellAt(table->rows() - 1, table->columns() - 1);
+        c.setPosition(table->firstPosition() - int(single));
+        c.setPosition(table->lastPosition() + int(single), QTextCursor::KeepAnchor);
+        return;
+      }
+    }
+    c.select(QTextCursor::Document);
   }
 
   // Structural commands such as createList operate on the whole selection.

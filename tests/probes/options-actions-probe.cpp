@@ -49,7 +49,18 @@ int main(int argc,char**argv){
    a->trigger();app.processEvents();
    req(a->isChecked()==before&&preferences().value(tc.key).toBool()==before,"toggle preference restored");
  }
- // Conversion toggles and auto save
+  auto *blink=findAction(&d,"光标闪烁");
+  blink->trigger();
+  req(QApplication::cursorFlashTime()==0,"disable cursor blinking");
+  {
+    Diary other(dir);
+    auto *otherBlink=findAction(&other,"光标闪烁");
+    req(otherBlink&&!otherBlink->isChecked()&&QApplication::cursorFlashTime()==0,
+        "new window respects disabled blinking");
+    otherBlink->trigger();
+    req(blink->isChecked()&&QApplication::cursorFlashTime()>0,"blink synchronized across windows");
+  }
+  // Conversion toggles and auto save
  auto*conv=findAction(&d,"自动保存");req(conv&&conv->isCheckable(),"autosave action");
  conv->trigger();app.processEvents();req(!preferences().value("autoSave",true).toBool(),"autosave off");conv->trigger();app.processEvents();req(preferences().value("autoSave",true).toBool(),"autosave on");
  auto*insertSource=findAction(&d,"以源码形式插入");req(insertSource,"insert source action");

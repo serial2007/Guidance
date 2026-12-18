@@ -14,6 +14,7 @@ int main(int argc, char **argv) {
   dataDirectory() = dir.path();
   auto &settings = preferences();
   initializePreferences(settings);
+  check(settings.value("cursorBlink").toBool(), "cursor blink enabled in a new profile");
   check(settings.value("fontSize").toDouble() == 12 &&
         settings.value("fontQueue").toStringList() == QStringList{"宋体"} &&
         settings.value("englishFontOverride") == "Times New Roman" &&
@@ -66,8 +67,10 @@ int main(int argc, char **argv) {
   settings.setValue("codeBlockShading", false);
   settings.setValue("codeLineNumbers", false);
   settings.setValue("markdownOutlineWidth", 312);
+  settings.setValue("cursorBlink", false);
   settings.sync();
   initializePreferences(settings);
+  check(!settings.value("cursorBlink", true).toBool(), "preserve disabled cursor blink");
   check(!settings.contains("fontQueue") && !settings.contains("englishFontOverride") &&
         settings.value("codeFont") == "Hack", "preserve system font and custom code font");
   check(codeWrapMode() == CodeWrap::Wrap && settings.value("sourceWrap").toBool() &&

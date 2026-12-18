@@ -301,5 +301,59 @@ int main(int argc,char**argv){
   req(countFormulas(page->document())==2,"surrounding formulas");
   req(Markdown::code(page->document()->find("print").block()),"surrounding code");
  checkInvariants("delete-table");
+ // 8) Rectangular selections remove complete rows/columns only.
+ ed->load("before\n\n| A | B | C |\n|---|---|---|\n| x | y | z |\n| p | q | r |\n\nafter","");
+ t=Markdown::tables(page->document()).first();
+ Markdown::layoutTable(t,{110,140,170},6);
+ auto selectCells=[&](int r,int c,int endRow,int endCol){
+   auto cursor=t->cellAt(r,c).firstCursorPosition();
+   cursor.setPosition(t->cellAt(endRow,endCol).lastCursorPosition().position(),QTextCursor::KeepAnchor);
+   page->setTextCursor(cursor);
+ };
+ selectCells(1,2,1,0);
+ QTest::keyClick(page,Qt::Key_Delete);
+ req(t->rows()==2&&t->columns()==3&&t->cellAt(1,0).firstCursorPosition().block().text()=="p",
+     "delete reverse row selection");
+ QTest::keyClick(page,Qt::Key_Z,Qt::ControlModifier);
+ t=Markdown::tables(page->document()).first();
+ req(t->rows()==3&&page->textCursor().hasComplexSelection()&&page->toPlainText().contains("y"),
+     "undo restores row and selection");
+ selectCells(0,1,2,1);
+ QTest::keyClick(page,Qt::Key_Backspace);
+ req(t->columns()==2&&t->rows()==3&&t->cellAt(1,1).firstCursorPosition().block().text()=="z"&&
+     Markdown::baseWidths(t)==QList<int>{110,170},"backspace column preserves other widths");
+ QTest::keyClick(page,Qt::Key_Z,Qt::ControlModifier);
+ t=Markdown::tables(page->document()).first();
+ selectCells(1,0,1,1);
+ QTest::keyClick(page,Qt::Key_Delete);
+ req(t->columns()==3&&t->rows()==3&&t->cellAt(1,0).firstCursorPosition().block().text().isEmpty()&&
+     t->cellAt(1,1).firstCursorPosition().block().text().isEmpty()&&
+     t->cellAt(1,2).firstCursorPosition().block().text()=="z","partial selection clears only selected cells");
+ page->setTextCursor(t->cellAt(1,2).firstCursorPosition());
+ QTest::keyClick(page,Qt::Key_A,Qt::ControlModifier);
+ req(page->textCursor().hasComplexSelection(),"select all inside table");
+ QTest::keyClick(page,Qt::Key_Delete);
+ req(Markdown::tables(page->document()).isEmpty()&&page->toPlainText().contains("before")&&
+     page->toPlainText().contains("after"),"delete selected table only");
+ QTest::keyClick(page,Qt::Key_Z,Qt::ControlModifier);
+ req(Markdown::tables(page->document()).size()==1&&page->textCursor().hasComplexSelection(),
+     "undo restores selected table");
+ findAction(&d,"全选")->trigger();
+ req(page->textCursor().selectionStart()==0&&page->textCursor().selectionEnd()==page->document()->characterCount()-1,
+     "second select all includes surrounding document");
+ ed->load("before\n\nafter","");
+ auto cursor=page->document()->find("after");
+ cursor.clearSelection();
+ cursor.movePosition(QTextCursor::StartOfBlock);
+ t=cursor.insertTable(1,1);
+ t->firstCursorPosition().insertText("cell");
+ selectCells(0,0,0,0);
+ QTest::keyClick(page,Qt::Key_Backspace);
+ req(Markdown::tables(page->document()).size()==1&&!page->toPlainText().contains("cell"),
+     "deleting text in a single cell keeps the table");
+ QTest::keyClick(page,Qt::Key_A,Qt::ControlModifier);
+ QTest::keyClick(page,Qt::Key_Backspace);
+ req(Markdown::tables(page->document()).isEmpty()&&page->toPlainText().contains("before")&&
+     page->toPlainText().contains("after"),"select all removes even an empty one-cell table");
  std::cerr<<"ok\n";return 0;
 }

@@ -3891,6 +3891,62 @@ public:
       c.setBlockFormat(last);
     }
   }
+  void selectAllInContext() {
+    auto c = textCursor();
+    Formatting::selectAll(c);
+    setTextCursor(c);
+  }
+  enum class TableRemoval { Selection, Rows, Columns, Table };
+  bool removeTablePart(TableRemoval target) {
+    auto c = textCursor();
+    auto *table = c.currentTable();
+    if (!table || isReadOnly())
+      return false;
+    const auto cell = table->cellAt(c);
+    int row = cell.row(), col = cell.column(), rows = 1, cols = 1;
+    if (c.hasComplexSelection())
+      c.selectedTableCells(&row, &rows, &col, &cols);
+    if (target == TableRemoval::Selection) {
+      // Selecting text in one cell is never a structural edit.
+      if (!c.hasComplexSelection())
+        return false;
+      if (cols == table->columns())
+        target = TableRemoval::Rows;
+      else if (rows == table->rows())
+        target = TableRemoval::Columns;
+      else
+        return false;
+    }
+    const bool whole = target == TableRemoval::Table ||
+                       (target == TableRemoval::Rows && rows == table->rows()) ||
+                       (target == TableRemoval::Columns && cols == table->columns());
+    const int anchor = c.anchor(), position = c.position();
+    c.clearSelection();
+    c.beginEditBlock();
+    if (whole) {
+      c.setPosition(table->firstPosition() - 1);
+      table->removeRows(0, table->rows());
+    } else {
+      if (target == TableRemoval::Rows) {
+        table->removeRows(row, rows);
+      } else {
+        auto widths = Markdown::baseWidths(table);
+        const int padding = Markdown::basePadding(table);
+        if (widths.size() == table->columns())
+          widths.remove(col, cols);
+        table->removeColumns(col, cols);
+        Markdown::layoutTable(table, widths, padding);
+      }
+      c.setPosition(table->cellAt(qMin(row, table->rows() - 1),
+                                  qMin(col, table->columns() - 1)).firstCursorPosition().position());
+    }
+    c.endEditBlock();
+    history.setUndoSelection(anchor, position);
+    setTextCursor(c);
+    reflowLayout();
+    ensureCursorVisible();
+    return true;
+  }
   void cut() {
     auto c = textCursor();
     if (!c.hasSelection() || isReadOnly())
@@ -3906,6 +3962,11 @@ public:
     }
   }
   void keyPressEvent(QKeyEvent *event) override {
+    if (event->matches(QKeySequence::SelectAll) && textCursor().currentTable()) {
+      selectAllInContext();
+      event->accept();
+      return;
+    }
     if (isReadOnly()) {
       if (event->matches(QKeySequence::Copy)) {
         if (preferences().value("copyRichByDefault", true).toBool())
@@ -3926,7 +3987,8 @@ public:
     }
     if ((event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete) &&
         lineMods == Qt::NoModifier && textCursor().hasSelection() &&
-        (removeCodeBlock(textCursor()) || removeWholeInline(textCursor()))) {
+        (removeTablePart(TableRemoval::Selection) ||
+         removeCodeBlock(textCursor()) || removeWholeInline(textCursor()))) {
       event->accept();
       return;
     }
@@ -4252,7 +4314,7 @@ public:
       }
     }
     menu.addSeparator();
-    menu.addAction("全选", this, [this] { selectAll(); });
+    menu.addAction("全选", this, [this] { selectAllInContext(); });
     menu.exec(event->globalPos());
     event->accept();
   }
@@ -5616,10 +5678,6 @@ class Editor : public QFrame {
   int savedOutlineWidth = 180;
   QTreeWidget *outline = new QTreeWidget;
 
-  static int &cursorFlashDefault() {
-    static int value = QApplication::cursorFlashTime();
-    return value;
-  }
   void refreshSourceHighlightFormats() {
     if (!source || !source->highlighter())
       return;
@@ -5760,13 +5818,6 @@ class Editor : public QFrame {
         preeditSelection = nullptr;
     }
     return false;
-  }
-  void setCursorBlink(bool on) {
-    preferences().setValue("cursorBlink", on);
-    int normal = cursorFlashDefault();
-    if (normal <= 0)
-      normal = 1000;
-    QApplication::setCursorFlashTime(on ? normal : 0);
   }
   void updateHistoryLimits() {
     const int undoLimit =
@@ -8182,6 +8233,13 @@ private:
                            "删行",     "删列",     "删除表格"};
     for (int i = 0; i < actions.size(); ++i)
       tableTools->addAction(tableIcon(i), actions[i], this, [this, i] {
+        if (i >= 4) {
+          using Removal = WritingPage::TableRemoval;
+          page->removeTablePart(i == 4 ? Removal::Rows : i == 5 ? Removal::Columns : Removal::Table);
+          page->setFocus();
+          updateContext();
+          return;
+        }
         auto c = page->textCursor();
         auto *t = c.currentTable();
         if (!t)
@@ -8190,14 +8248,6 @@ private:
         c.beginEditBlock();
         auto widths = Markdown::baseWidths(t);
         const auto padding = Markdown::basePadding(t);
-        bool erased = i == 6 || (i == 4 && t->rows() == 1) ||
-                      (i == 5 && t->columns() == 1);
-        if (widths.size() == t->columns()) {
-          if (i == 2 || i == 3)
-            widths.insert(cell.column() + i - 2, widths.value(cell.column()));
-          if (i == 5)
-            widths.removeAt(cell.column());
-        }
         if (i < 2) {
           const auto alignments = Markdown::columnAlignment(t);
           const int row = cell.row() + i;
@@ -8210,16 +8260,12 @@ private:
             block.setAlignment(a == 'R' ? Qt::AlignRight : a == 'C' ? Qt::AlignHCenter : Qt::AlignLeft);
             t->cellAt(row, col).firstCursorPosition().mergeBlockFormat(block);
           }
-        } else if (i < 4)
+        } else {
+          if (widths.size() == t->columns())
+            widths.insert(cell.column() + i - 2, widths.value(cell.column()));
           t->insertColumns(cell.column() + i - 2, 1);
-        else if (i == 4)
-          t->removeRows(cell.row(), 1);
-        else if (i == 5)
-          t->removeColumns(cell.column(), 1);
-        else
-          t->removeRows(0, t->rows());
-        if (!erased)
-          Markdown::layoutTable(t, widths, padding);
+        }
+        Markdown::layoutTable(t, widths, padding);
         c.endEditBlock();
         page->reflowLayout();
         page->setFocus();
@@ -9643,7 +9689,6 @@ public:
       else if (auto *edit = plainEditor()) edit->paste();
       else page->pastePlain();
     };
-    office->cursorBlink = [this](bool on) { setCursorBlink(on); };
     office->blockCursor = [this](bool on) {
       preferences().setValue("blockCursor", on);
       applyCursorOptions();
@@ -9808,8 +9853,6 @@ public:
         setOutlinePaneVisible(on);
     });
     restoreOutline(false);
-    if (!preferences().value("cursorBlink", true).toBool())
-      QApplication::setCursorFlashTime(0);
     applyCursorOptions();
     applyMarginPreset();
     wirePageDocument();

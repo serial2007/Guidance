@@ -1365,7 +1365,7 @@ public:
   std::function<void()> cutSelection, copyRich, copyPlain, pasteRich, pasteMarkdown,
       pastePlain;
   std::function<bool(const QString &)> chooseDataLocation;
-  std::function<void(bool)> cursorBlink, blockCursor;
+  std::function<void(bool)> blockCursor;
   QAction *navAction = nullptr;
   QAction *wrapAction = nullptr;
   QAction *overwriteAction = nullptr;
@@ -1640,7 +1640,7 @@ public:
     });
     edit->addAction("全选", this, [this] {
       auto cursor = activeCursor();
-      cursor.select(QTextCursor::Document);
+      Formatting::selectAll(cursor);
       setActiveCursor(cursor);
       focusActive();
     });
@@ -2448,10 +2448,13 @@ public:
     auto *blink = cursorMenu->addAction("光标闪烁");
     blink->setCheckable(true);
     blink->setChecked(preferences().value("cursorBlink", true).toBool());
-    connect(blink, &QAction::toggled, this, [this](bool on) {
-      if (cursorBlink)
-        cursorBlink(on);
+    connect(blink, &QAction::triggered, this, [](bool on) {
+      preferences().setValue("cursorBlink", on);
+      preferences().sync();
+      applyCursorBlink(on);
     });
+    connect(QApplication::styleHints(), &QStyleHints::cursorFlashTimeChanged, blink,
+            [blink](int interval) { blink->setChecked(interval > 0); });
     auto *block = cursorMenu->addAction("实心块光标");
     block->setCheckable(true);
     block->setChecked(preferences().value("blockCursor", false).toBool());
