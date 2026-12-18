@@ -159,8 +159,11 @@ int main(int argc,char **argv) {
         QMouseEvent move(QEvent::MouseMove, pos, view->mapToGlobal(pos), Qt::NoButton, Qt::NoButton, {});
         app.sendEvent(view, &move);
       };
+      auto *ctrlLinks=action(d,"按住 Ctrl 单击打开超链接");
+      check(!ctrlLinks->isChecked(),"Ctrl requirement defaults off");
+      ctrlLinks->trigger();
       hover("example");
-      check(view->cursor().shape()==Qt::IBeamCursor,"editable link starts as text");
+      check(view->cursor().shape()==Qt::IBeamCursor,"editable link with Ctrl required");
       auto *status = d.findChild<QLabel *>("editorStatus");
       check(status && status->text().contains("字符    https://example.org"),"hover URL after count");
       QTest::keyPress(links,Qt::Key_Control);

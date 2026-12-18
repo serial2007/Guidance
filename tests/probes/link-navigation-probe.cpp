@@ -107,15 +107,40 @@ int main(int argc, char **argv) {
     return opened;
   };
   auto *source = window.findChild<QMarkdownTextEdit *>();
+  QAction *ctrlLinks = nullptr;
+  for (auto *action : window.findChildren<QAction *>())
+    if (action->text() == "按住 Ctrl 单击打开超链接")
+      ctrlLinks = action;
+  check(ctrlLinks && ctrlLinks->isCheckable() && !ctrlLinks->isChecked(), "single click default");
+  auto plainClick = [&](auto *edit) {
+    auto cursor = edit->document()->find("child");
+    cursor.setPosition(cursor.selectionStart() + 1);
+    const auto pos = edit->cursorRect(cursor).center();
+    auto *view = edit->viewport();
+    hover(edit);
+    check(view->cursor().shape() == Qt::PointingHandCursor, "plain hover points at link");
+    auto *opened = openLink([&] { QTest::mouseClick(view, Qt::LeftButton, {}, pos); });
+    check(opened->windowTitle().contains("child.md"), "plain click follows relative link");
+    closeWindow(opened);
+    ctrlLinks->trigger();
+    check(preferences().value("linksRequireCtrl").toBool(), "Ctrl preference saved");
+    QTest::mouseClick(view, Qt::LeftButton, {}, pos);
+    app.processEvents();
+    check(windows().size() == 1, "plain click edits link with Ctrl required");
+  };
   hover(source);
+  plainClick(source);
   source->setTextCursor(source->document()->find("End"));
   auto *fromSource = click(source, "child");
   check(source->isVisible() && fromSource->windowTitle().contains("child.md"),
         "source mode stays open");
   closeWindow(fromSource);
+  ctrlLinks->trigger();
   editor->showSource(false);
   page->setFocus();
   app.processEvents();
+  page->moveCursor(QTextCursor::End);
+  plainClick(page);
   editor->activateLink("#end");
   check(page->textCursor().block().text() == "End" && windows().size() == 1, "same page jump");
   const auto original = page->toPlainText();
@@ -123,6 +148,7 @@ int main(int argc, char **argv) {
   page->insertPlainText("dirty");
   page->setTextCursor(page->document()->find("dirty"));
   auto *childWindow = click(page, "child");
+  ctrlLinks->trigger();
   auto *childPage = childWindow->findChild<QTextEdit *>();
   check(childWindow->windowTitle().contains("child.md") && childPage &&
         childPage->textCursor().block().text() == "Target", "relative markdown and heading");

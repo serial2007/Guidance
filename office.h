@@ -4,6 +4,10 @@
 #include <QSvgRenderer>
 #include <QtPrintSupport>
 
+inline bool linksRequireCtrl() {
+  return preferences().value("linksRequireCtrl", false).toBool();
+}
+
 struct MarginPreset {
   int id;
   const char *label;
@@ -1649,6 +1653,18 @@ public:
         preferences().value("pasteRichByDefault", true).toBool());
     connect(pasteRichDefault, &QAction::toggled, this, [](bool on) {
       preferences().setValue("pasteRichByDefault", on);
+      preferences().sync();
+    });
+    auto *ctrlLinks = edit->addAction("按住 Ctrl 单击打开超链接");
+    ctrlLinks->setToolTip("同时适用于正文和源码中的超链接，以及源码中的图片引用");
+    ctrlLinks->setCheckable(true);
+    ctrlLinks->setChecked(linksRequireCtrl());
+    connect(edit, &QMenu::aboutToShow, ctrlLinks, [ctrlLinks] {
+      QSignalBlocker guard(ctrlLinks);
+      ctrlLinks->setChecked(linksRequireCtrl());
+    });
+    connect(ctrlLinks, &QAction::toggled, this, [](bool on) {
+      preferences().setValue("linksRequireCtrl", on);
       preferences().sync();
     });
     edit->addSeparator();

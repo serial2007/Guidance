@@ -77,6 +77,52 @@ int main(int argc,char**argv){
   ol->trigger();
   state(false, false);
   req(Markdown::code(page->textCursor().block()), "blocked command keeps code");
+  ed->loadFile("- [ ] first\n  - [x] nested\n- ordinary\n- [ ] " +
+               QStringLiteral("wrapped ").repeated(60), {});
+  page->reflowLayout();
+  app.processEvents();
+  using Mark = QTextBlockFormat::MarkerType;
+  const auto firstTask = page->document()->find("first").block();
+  const auto nested = page->document()->find("nested").block();
+  const auto ordinary = page->document()->find("ordinary").block();
+  const auto wrapped = page->document()->find("wrapped").block();
+  auto start = [&](QTextBlock b) { return page->cursorRect(QTextCursor(b)); };
+  auto click = [&](QPoint p) {
+    QTest::mouseClick(page->viewport(), Qt::LeftButton, Qt::NoModifier, p);
+  };
+  req(firstTask.blockFormat().marker() == Mark::Unchecked &&
+      nested.blockFormat().marker() == Mark::Checked, "load task markers");
+  const QPoint edge = start(firstTask).topLeft() + QPoint(-22, 1);
+  click(edge);
+  req(firstTask.blockFormat().marker() == Mark::Checked &&
+      Markdown::write(page->document()).contains("[x] first"), "click outer edge checks task");
+  const QPoint box = start(nested).center() - QPoint(10, 0);
+  auto *view = page->viewport();
+  QMouseEvent move(QEvent::MouseMove, box, view->mapToGlobal(box), Qt::NoButton, Qt::NoButton, {});
+  app.sendEvent(view, &move);
+  req(page->viewport()->cursor().shape() == Qt::PointingHandCursor, "task hover");
+  QTest::mousePress(view, Qt::LeftButton, Qt::NoModifier, box);
+  QTest::mouseRelease(view, Qt::LeftButton, Qt::NoModifier, edge);
+  req(firstTask.blockFormat().marker() == Mark::Checked &&
+      nested.blockFormat().marker() == Mark::Checked, "release on another task cancels click");
+  click(box);
+  req(nested.blockFormat().marker() == Mark::Unchecked, "uncheck nested task");
+  QTest::mouseDClick(view, Qt::LeftButton, Qt::NoModifier, box);
+  QTest::mouseRelease(view, Qt::LeftButton, Qt::NoModifier, box);
+  req(nested.blockFormat().marker() == Mark::Checked && !page->textCursor().hasSelection(),
+      "second press in a double click toggles immediately");
+  click(box);
+  req(nested.blockFormat().marker() == Mark::Unchecked, "third rapid click toggles again");
+  click(start(nested).center() + QPoint(3, 0));
+  click(start(ordinary).center() - QPoint(10, 0));
+  req(wrapped.layout()->lineCount() > 1, "task wraps");
+  click(start(wrapped).center() + QPoint(-10, start(wrapped).height()));
+  req(nested.blockFormat().marker() == Mark::Unchecked &&
+      ordinary.blockFormat().marker() == Mark::NoMarker &&
+      wrapped.blockFormat().marker() == Mark::Unchecked, "ignore text, bullets and continuation lines");
+  page->undoWithCursor();
+  req(page->document()->find("nested").block().blockFormat().marker() == Mark::Checked,
+      "undo task click");
  // default formatting Markdown export should use Markdown syntax without CSS spans
  ed->load("# 标题\n\n**粗体** 和 *斜体* 以及 ~~删除~~ 和 `code`\n\n1. 一项\n2. 二项\n\n- 无序号\n","");page->reflowLayout();app.processEvents();
  QString md=Markdown::write(page->document());

@@ -66,10 +66,10 @@ int main(int argc, char **argv) {
   QTest::keyPress(src,Qt::Key_Control);
   check(src->viewport()->cursor().shape()==Qt::PointingHandCursor,"Ctrl points at source image");
   QTest::keyRelease(src,Qt::Key_Control);
-  check(src->viewport()->cursor().shape()==Qt::IBeamCursor,"release restores editing cursor");
-  auto hover=[&](QPoint pt) {
+  check(src->viewport()->cursor().shape()==Qt::PointingHandCursor,"image remains clickable without Ctrl");
+  auto hover=[&](QPoint pt, Qt::KeyboardModifiers mods = Qt::ControlModifier) {
     auto *view=src->viewport();
-    QMouseEvent move(QEvent::MouseMove,pt,view->mapToGlobal(pt),Qt::NoButton,Qt::NoButton,Qt::ControlModifier);
+    QMouseEvent move(QEvent::MouseMove,pt,view->mapToGlobal(pt),Qt::NoButton,Qt::NoButton,mods);
     app.sendEvent(view,&move);
     return view->cursor().shape();
   };
@@ -86,12 +86,29 @@ int main(int argc, char **argv) {
   check(urls.isEmpty(),"no source link in empty space");
   QTest::mouseClick(src->viewport(),Qt::LeftButton,Qt::ControlModifier,link);
   check(urls==QStringList{"target"},"Ctrl click opens source hyperlink once");
+  check(hover(pos,{})==Qt::PointingHandCursor && hover(link,{})==Qt::PointingHandCursor,
+        "images and links share the plain hover cursor");
+  auto *view=src->viewport();
+  const auto end=position(17);
+  QTest::mousePress(view,Qt::LeftButton,{},pos);
+  QMouseEvent drag(QEvent::MouseMove,end,view->mapToGlobal(end),Qt::NoButton,Qt::LeftButton,{});
+  app.sendEvent(view,&drag);
+  QTest::mouseRelease(view,Qt::LeftButton,{},end);
+  check(src->textCursor().hasSelection() && opened.isEmpty(),"drag selects the image path without opening");
+  QTest::mouseClick(view,Qt::LeftButton,{},position(5));
+  check(opened==QList<QUrl>{QUrl::fromLocalFile(file)} && page->imageFiles.wasOpened(file) &&
+        urls==QStringList{"target"},"plain click opens the image exactly once without following a text link");
+  opened.clear();
+  preferences().setValue("linksRequireCtrl",true);
+  check(hover(pos,{})==Qt::IBeamCursor && hover(link,{})==Qt::IBeamCursor,
+        "Ctrl preference applies to images and links together");
   QTest::mouseClick(src->viewport(),Qt::LeftButton,{},pos);
-  check(opened.isEmpty(),"plain click edits text");
+  check(opened.isEmpty(),"plain click edits text when Ctrl is required");
   QTest::mouseClick(src->viewport(),Qt::LeftButton,Qt::ControlModifier,pos);
   check(opened==QList<QUrl>{QUrl::fromLocalFile(file)} && page->imageFiles.wasOpened(file),"ctrl opens actual file once");
+  preferences().setValue("linksRequireCtrl",false);
   const auto next=position(first.size()+3);
-  QTest::mouseClick(src->viewport(),Qt::LeftButton,Qt::ControlModifier,next);
+  QTest::mouseClick(src->viewport(),Qt::LeftButton,{},next);
   check(opened.size()==2 && opened.last().toLocalFile()==other,"second reference with title and parentheses");
   QTimer::singleShot(0,&editor,[&] {
     auto *menu=qobject_cast<QMenu *>(app.activePopupWidget());

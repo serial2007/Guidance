@@ -1,0 +1,4 @@
+interface:
+  display_name: "Guidance 词库"
+  short_description: "创建和维护 Guidance 词条，保留表格排版、勾选状态和本地资料链接"
+  default_prompt: "使用 $guidance 整理我的 Guidance 词库，保留已有排版与勾选状态，并检查本地资料链接。"

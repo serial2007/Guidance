@@ -147,6 +147,7 @@ inline int guidanceBlockSpacingGap(const QTextDocument *doc) {
 class WritingPage : public QTextEdit {
   enum DragMode { None, ImageResize, TableResize };
   DragMode dragMode = None;
+  QTextBlock pressedTask;
   int selectedImage = -1;
   bool forceFullRelayout = true;
   bool mayHaveObjects = false;
@@ -2326,6 +2327,7 @@ public:
     codeGutter = 0;
     imageFiles.reset();
     dragMode = None;
+    pressedTask = {};
     dragTable = nullptr;
     auto *old = document();
     if (old->parent() == this)
@@ -4470,7 +4472,33 @@ public:
     else
       QTextEdit::wheelEvent(event);
   }
+  bool hitsTaskMarker(const QTextBlock &block, const QPoint &pos) const {
+    if (isReadOnly() || !block.textList() ||
+        block.blockFormat().marker() == QTextBlockFormat::MarkerType::NoMarker)
+      return false;
+    // Anchor the hit area to the first line, including its indent and scroll
+    // offset. Extend into the gutter only, keeping the first character editable.
+    const QRect first = cursorRect(QTextCursor(block));
+    const QFontMetrics metrics(block.charFormat().font(), viewport());
+    const int width = qMax(24, metrics.lineSpacing() + 6);
+    const int x = block.textDirection() == Qt::RightToLeft
+                      ? pos.x() - first.left() : first.left() - pos.x();
+    return x > 0 && x <= width && pos.y() >= first.top() - 2 &&
+           pos.y() <= first.top() + qMin(first.height(), metrics.height() + 4) + 1;
+  }
+  void mouseDoubleClickEvent(QMouseEvent *event) override {
+    // Qt delivers the second press of a rapid pair as a double-click.
+    const auto pos = event->position().toPoint();
+    if (event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier &&
+        hitsTaskMarker(cursorForPosition(pos).block(), pos)) {
+      mousePressEvent(event);
+      return;
+    }
+    QTextEdit::mouseDoubleClickEvent(event);
+  }
   void mousePressEvent(QMouseEvent *event) override {
+    if (event->button() == Qt::LeftButton)
+      pressedTask = {};
     if (event->button() == Qt::LeftButton && event->modifiers().testFlag(Qt::ShiftModifier)) {
       clearImageSelection();
       QTextEdit::mousePressEvent(event);
@@ -4552,6 +4580,11 @@ public:
       }
       if (event->modifiers() == Qt::NoModifier) {
         const auto hit = cursorForPosition(pos);
+        if (hitsTaskMarker(hit.block(), pos)) {
+          pressedTask = hit.block();
+          event->accept();
+          return;
+        }
         // Qt maps the shared empty paragraph to a cell of the next
         // table. The reserved space between the grids is editable.
         if (auto *table = hit.currentTable()) {
@@ -4601,8 +4634,8 @@ public:
     QTextEdit::mousePressEvent(event);
   }
   bool linkCursor(const QPoint &pos, bool control) {
-    const bool hand = (control || linkPage) && viewport()->rect().contains(pos) &&
-                      !anchorAt(pos).isEmpty();
+    const bool hand = viewport()->rect().contains(pos) && !anchorAt(pos).isEmpty() &&
+                      (control || linkPage || !linksRequireCtrl());
     if (hand)
       viewport()->setCursor(Qt::PointingHandCursor);
     else if (viewport()->cursor().shape() == Qt::PointingHandCursor)
@@ -4618,6 +4651,12 @@ public:
     }
     if (dragMode == TableResize) {
       resizeTableTo(pos);
+      event->accept();
+      return;
+    }
+    if (!event->buttons() && event->modifiers() == Qt::NoModifier &&
+        hitsTaskMarker(cursorForPosition(pos).block(), pos)) {
+      viewport()->setCursor(Qt::PointingHandCursor);
       event->accept();
       return;
     }
@@ -4671,8 +4710,8 @@ public:
       if ((type == QEvent::KeyPress || type == QEvent::KeyRelease) &&
           static_cast<QKeyEvent *>(event)->key() == Qt::Key_Control && dragMode == None)
         linkCursor(viewport()->mapFromGlobal(QCursor::pos()), type == QEvent::KeyPress);
-      if (type == QEvent::FocusOut && !linkPage)
-        linkCursor({}, false);
+      if (type == QEvent::FocusOut && viewport()->cursor().shape() == Qt::PointingHandCursor)
+        viewport()->setCursor(Qt::IBeamCursor);
       if (type == QEvent::MouseButtonPress) {
         auto *mouse = static_cast<QMouseEvent *>(event);
         if (mouse->button() == Qt::LeftButton &&
@@ -4717,6 +4756,20 @@ public:
     return QTextEdit::eventFilter(watched, event);
   }
   void mouseReleaseEvent(QMouseEvent *event) override {
+    if (event->button() == Qt::LeftButton && pressedTask.isValid()) {
+      const auto block = std::exchange(pressedTask, {});
+      const auto pos = event->position().toPoint();
+      if (event->modifiers() == Qt::NoModifier && cursorForPosition(pos).block() == block &&
+          hitsTaskMarker(block, pos)) {
+        using Mark = QTextBlockFormat::MarkerType;
+        QTextBlockFormat change;
+        change.setMarker(block.blockFormat().marker() == Mark::Checked ? Mark::Unchecked
+                                                                      : Mark::Checked);
+        QTextCursor(block).mergeBlockFormat(change);
+      }
+      event->accept();
+      return;
+    }
     if (dragMode != None) {
       const bool wasImageResize = dragMode == ImageResize;
       const bool wasTableResize = dragMode == TableResize;
@@ -5176,7 +5229,15 @@ public:
 };
 
 class MarkdownSourceEdit : public QMarkdownTextEdit {
+  struct Link {
+    QString href;
+    bool image = false;
+  };
+  Link pressedLink;
 public:
+  bool linkPage = false;
+  bool singleClickLinks() const { return linkPage || !linksRequireCtrl(); }
+  std::function<void(const QString &)> openImage;
   MarkdownSourceEdit() {
     viewport()->setMouseTracking(true);
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
@@ -5186,12 +5247,14 @@ public:
   QString imageAt(const QPoint &pos) const {
     return imageAt(characterAtViewportPosition(pos));
   }
-  QString linkAt(const QPoint &pos) {
+  Link linkAt(const QPoint &pos) {
     const auto hit = characterAtViewportPosition(pos);
     if (hit.isNull() || MarkdownHighlighter::isCodeBlock(hit.block().userState()) ||
         (highlighter() && highlighter()->isPosInACodeSpan(hit.blockNumber(), hit.positionInBlock())))
       return {};
-    return getMarkdownUrlAtPosition(hit.block().text(), hit.positionInBlock());
+    if (const auto image = imageAt(hit); !image.isEmpty())
+      return {image, true};
+    return {getMarkdownUrlAtPosition(hit.block().text(), hit.positionInBlock())};
   }
   QString imageAt(const QTextCursor &cursor) const {
     if (cursor.isNull())
@@ -5225,6 +5288,34 @@ public:
       insertPlainText(RawCode::normalized(mime->text()));
   }
 protected:
+  void keyReleaseEvent(QKeyEvent *event) override {
+    QMarkdownTextEdit::keyReleaseEvent(event);
+    if (event->key() == Qt::Key_Control && singleClickLinks() &&
+        !linkAt(viewport()->mapFromGlobal(QCursor::pos())).href.isEmpty())
+      viewport()->setCursor(Qt::PointingHandCursor);
+  }
+  void mousePressEvent(QMouseEvent *event) override {
+    if (event->button() == Qt::LeftButton) {
+      pressedLink = event->modifiers() == Qt::NoModifier && singleClickLinks()
+                        ? linkAt(event->pos()) : Link{};
+    }
+    QMarkdownTextEdit::mousePressEvent(event);
+  }
+  void mouseReleaseEvent(QMouseEvent *event) override {
+    QMarkdownTextEdit::mouseReleaseEvent(event);
+    if (event->button() != Qt::LeftButton)
+      return;
+    const auto pressed = std::exchange(pressedLink, {});
+    if (pressed.href.isEmpty() || event->modifiers() != Qt::NoModifier || textCursor().hasSelection())
+      return;
+    const auto link = linkAt(event->pos());
+    if (link.href != pressed.href || link.image != pressed.image)
+      return;
+    if (!link.image)
+      emit urlClicked(link.href);
+    else if (openImage)
+      openImage(link.href);
+  }
   bool hasMarkdownUrlAt(const QTextCursor &cursor) override {
     return !imageAt(cursor).isEmpty() || QMarkdownTextEdit::hasMarkdownUrlAt(cursor);
   }
@@ -5294,6 +5385,7 @@ class Editor : public QFrame {
   Formatting formatting{page, page->imageFiles};
   Office *office = new Office(page, &formatting);
   MarkdownSourceEdit *source = new MarkdownSourceEdit;
+  QString pressedLink;
   QString pressedImage;
   QString sourceImageFile(const QString &name) const {
     const auto path = ImageFiles::localPath(page->document()->baseUrl(), name);
@@ -8414,8 +8506,13 @@ private:
         const auto *mouse = static_cast<QMouseEvent *>(event);
         const auto pos = mouse->position().toPoint();
         const auto href = mouse->buttons() ? QString()
-            : object == page->viewport() ? page->anchorAt(pos) : source->linkAt(pos);
+            : object == page->viewport() ? page->anchorAt(pos) : source->linkAt(pos).href;
         office->showLinkLocation(!href.isEmpty() && linkLocation ? linkLocation(href) : href);
+        if (!href.isEmpty() && object == source->viewport() &&
+            mouse->modifiers() == Qt::NoModifier && source->singleClickLinks()) {
+          source->viewport()->setCursor(Qt::PointingHandCursor);
+          return true;
+        }
       } else if (event->type() == QEvent::Leave || event->type() == QEvent::Hide) {
         office->showLinkLocation({});
       }
@@ -8553,21 +8650,23 @@ private:
     if (object == page->viewport() &&
         (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease)) {
       auto *mouse = static_cast<QMouseEvent *>(event);
-      auto href = page->anchorAt(mouse->position().toPoint());
-      if (event->type() == QEvent::MouseButtonPress)
-        return mouse->button() == Qt::LeftButton && mouse->modifiers().testFlag(Qt::ControlModifier) &&
-               !href.isEmpty() && !href.startsWith("guidance:");
-      if (mouse->button() == Qt::LeftButton && href.startsWith("guidance:")) {
-        if (activateLink && !page->textCursor().hasSelection())
-          activateLink(href);
-        return true;
-      }
-      if (mouse->button() == Qt::LeftButton && !href.isEmpty() &&
-          (mouse->modifiers().testFlag(Qt::ControlModifier) ||
-           (page->linkPage && !page->textCursor().hasSelection()))) {
-        if (activateLink)
-          activateLink(href);
-        return true;
+      if (mouse->button() == Qt::LeftButton) {
+        const auto href = page->anchorAt(mouse->position().toPoint());
+        const bool control = mouse->modifiers().testFlag(Qt::ControlModifier);
+        const bool follow = control || (mouse->modifiers() == Qt::NoModifier &&
+                                         (page->linkPage || !linksRequireCtrl()));
+        if (event->type() == QEvent::MouseButtonPress) {
+          pressedLink = follow ? href : QString();
+          // Leave ordinary presses to the editor so dragging can select link text.
+          return control && !href.isEmpty();
+        }
+        const auto pressed = std::exchange(pressedLink, {});
+        if (follow && !href.isEmpty() && href == pressed &&
+            (control || !page->textCursor().hasSelection())) {
+          if (activateLink)
+            activateLink(href);
+          return true;
+        }
       }
     }
     if (object == source->viewport() &&
@@ -8581,13 +8680,8 @@ private:
             return true;
         } else if (!pressedImage.isEmpty()) {
           const auto name = std::exchange(pressedImage, {});
-          if (mouse->modifiers().testFlag(Qt::ControlModifier) && source->imageAt(pos) == name) {
-            const auto path = sourceImageFile(name);
-            if (!path.isEmpty())
-              page->openImageFile(path);
-            else if (const auto url = QUrl(name); url.scheme() == "https" || url.scheme() == "http")
-              QDesktopServices::openUrl(url);
-          }
+          if (mouse->modifiers().testFlag(Qt::ControlModifier) && source->imageAt(pos) == name)
+            source->openImage(name);
           return true;
         }
       }
@@ -8776,7 +8870,7 @@ public:
       office->setPureMarkdownMode(on);
   }
   void setLinkPage(bool on) {
-    page->linkPage = on;
+    page->linkPage = source->linkPage = on;
     if (!on && page->viewport()->cursor().shape() == Qt::PointingHandCursor)
       page->viewport()->setCursor(Qt::IBeamCursor);
   }
@@ -9024,6 +9118,13 @@ public:
                                                        : Qt::ToolButtonTextOnly);
       context->hide();
     }
+    source->openImage = [this](const QString &name) {
+      const auto path = sourceImageFile(name);
+      if (!path.isEmpty())
+        page->openImageFile(path);
+      else if (const auto url = QUrl(name); url.scheme() == "https" || url.scheme() == "http")
+        QDesktopServices::openUrl(url);
+    };
     source->imageMarkdown = [this](const QMimeData *mime) {
       return page->sourceImageMarkdown(mime);
     };
