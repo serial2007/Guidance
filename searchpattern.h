@@ -1,0 +1,19 @@
+#pragma once
+#include <QRegularExpression>
+#include <QTextCursor>
+#include <QTextDocument>
+
+// One literal query shared by the visible editor and all notebook previews.
+class SearchPattern {
+  QString literal;
+  bool variants = false;
+  QTextDocument::FindFlags flags;
+  QRegularExpression expression;
+  QStringList requiredHan;
+
+public:
+  void set(const QString &text, bool chineseVariants, bool caseSensitive);
+  QTextCursor find(QTextDocument *doc, int from, bool backwards = false) const;
+  bool matches(const QString &text) const;
+  bool mayOccurIn(const QString &body, const QString &rich) const;
+};

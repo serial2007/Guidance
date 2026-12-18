@@ -13,7 +13,7 @@ if(WIN32)
 endif()
 # https://github.com/pbek/qmarkdowntextedit @ 1cf4547b33ab3dbb29f4cf76a3a0ecbf3f8e2a98 (MIT)
 set(md third_party/qmarkdowntextedit)
-add_library(GuidanceSupport OBJECT resources.qrc entryarchive.cpp epub.cpp mdstore.cpp imagefiles.cpp sourceformat.cpp codescroll.cpp codesyntax.cpp
+add_library(GuidanceSupport OBJECT resources.qrc entryarchive.cpp epub.cpp mdstore.cpp imagefiles.cpp sourceformat.cpp searchpattern.cpp codescroll.cpp codesyntax.cpp
     ${md}/qmarkdowntextedit.cpp
     ${md}/markdownhighlighter.cpp
     ${md}/qownlanguagedata.cpp

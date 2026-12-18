@@ -47,10 +47,10 @@ int main(int argc, char **argv) {
     return item;
   };
   auto *left = entry(root, "L", "left key");
-  auto *right = entry(root, "R", "nothing");
+  auto *right = entry(root, "R", "nothing 繁**體**字AbC");
   auto *chapter = entry(nullptr, "Chapter", "chapter **key**");
   auto *child = entry(nullptr, "Child", "child KEY");
-  auto *last = entry(nullptr, "Last", "last key");
+  auto *last = entry(nullptr, "Last", "last key 繁体字abc");
   branch->appendEntry(root, chapter);
   branch->appendEntry(root, child, chapter);
   branch->appendEntry(root, last);
@@ -66,6 +66,8 @@ int main(int argc, char **argv) {
   auto *notice = window.findChild<QLabel *>("searchNotice");
   auto *cross = named<QCheckBox>(window, "跨文件");
   auto *matchCase = named<QCheckBox>(window, "区分大小写");
+  auto *variants = named<QCheckBox>(window, "简繁通用");
+  check(variants->isChecked() && !matchCase->isChecked(), "Chinese and case folding defaults");
   auto *panel = scope->parentWidget();
   const auto fields = panel->findChildren<QLineEdit *>();
   check(fields.size() == 2 && !cross->isChecked(), "local by default");
@@ -143,13 +145,32 @@ int main(int argc, char **argv) {
   action("保存");
   check(root->data(0, Body).toString().count("new") == 4 &&
         chapter->data(0, Body).toString().contains("new") &&
-        last->data(0, Body).toString() == "last key" && other->data(0, Body).toString() == "other key" &&
-        child->data(0, Body).toString() == "child KEY" && right->data(0, Body).toString() == "nothing",
+        last->data(0, Body).toString() == "last key 繁体字abc" && other->data(0, Body).toString() == "other key" &&
+        child->data(0, Body).toString() == "child KEY" && right->data(0, Body).toString().startsWith("nothing"),
         "bulk respects subtree, locks and case");
   tree->setCurrentItem(root);
   action("撤销");
   check(page->toPlainText().count("key") == 4, "one undo for other file");
   lock.reset();
+  needle->setText("繁体字abc");
+  next();
+  check(branch->current() == last, "case sensitive skips traditional mixed case");
+  matchCase->click();
+  prev();
+  check(tree->currentItem() == right && page->textCursor().selectedText() == "繁體字AbC",
+        "reverse search across rich runs preserves original text");
+  variants->click();
+  prev();
+  check(branch->current() == last && page->textCursor().selectedText() == "繁体字abc",
+        "exact Chinese independent of case");
+  variants->click();
+  needle->setText("繁體字ABC");
+  value->setText("中文Test");
+  click("全部替换");
+  check(notice->text().contains("2 处") && notice->text().contains("2 个文件") &&
+        right->data(0, Body).toString().contains("中文Test") && page->toPlainText().endsWith("中文Test"),
+        "cross-file batch writes literal replacement");
+  tree->setCurrentItem(root);
   editor->showSource(true);
   needle->setText("**new**");
   next();
@@ -183,6 +204,28 @@ int main(int argc, char **argv) {
   needle->setText("middle");
   click("全部替换");
   check(page->toPlainText().contains("middle") && notice->text().contains("请先选中"), "empty scope cannot broaden");
+  scope->setCurrentText("当前文件");
+  editor->showSource(true);
+  editor->load("😀檔案.A+B[1] 档案.a+b[1] 檔案Xaab1", {});
+  needle->setText("档案.a+b[1]");
+  next();
+  check(source->textCursor().selectionStart() == 2 && source->textCursor().selectedText() == "檔案.A+B[1]",
+        "literal metacharacters and UTF-16 offsets");
+  matchCase->click();
+  value->setText("結果Ab");
+  click("替换");
+  check(source->textCursor().selectedText() == "档案.a+b[1]" && !source->toPlainText().contains("結果"),
+        "case toggle revalidates current selection");
+  needle->setText("檔案.a+b[1]");
+  click("替换");
+  check(source->toPlainText() == "😀檔案.A+B[1] 結果Ab 檔案Xaab1", "single replacement across variants");
+  editor->load("发 發 髮 发", {});
+  source->setTextCursor(source->document()->find("發 髮"));
+  scope->setCurrentText("选区");
+  needle->setText("发");
+  value->setText("替换");
+  click("全部替换");
+  check(source->toPlainText() == "发 替换 替换 发", "many-to-one matches within selection");
   const auto path = data.filePath("single.md");
   check(MdStore::writeBytes(path, "key"), "standalone fixture");
   Diary single(data.path(), path);

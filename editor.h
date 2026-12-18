@@ -9415,6 +9415,8 @@ public:
     office->searchFiles = std::move(scan);
   }
   bool containsMatch(const QString &body, const QString &rich, const Office::FileSearch &query) {
+    if (!query.pattern.mayOccurIn(body, rich))
+      return false;
     auto normalized = RawCode::normalized(body);
     QTextDocument preview;
     preview.setLayoutEnabled(false);
@@ -9426,7 +9428,7 @@ public:
     } else {
       importBody(&preview, normalized, rich, true);
     }
-    return !preview.find(query.needle, 0, query.flags & ~QTextDocument::FindBackward).isNull();
+    return !query.pattern.find(&preview, 0).isNull();
   }
   void setupOpenMarkdown(std::function<void()> open) {
     openMarkdown = std::move(open);

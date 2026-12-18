@@ -1709,7 +1709,7 @@ class Diary : public QMainWindow {
     int index = order.indexOf(origin);
     if (index < 0)
       return result;
-    const bool backwards = query.flags.testFlag(QTextDocument::FindBackward);
+    const bool backwards = query.backwards;
     for (int step = 1; step < order.size(); ++step) {
       index += backwards ? -1 : 1;
       if (index < 0 || index >= order.size()) {

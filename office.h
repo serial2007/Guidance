@@ -2,6 +2,7 @@
 #include "formatting.h"
 #include "formula.h"
 #include "mdstore.h"
+#include "searchpattern.h"
 #include <QSvgRenderer>
 #include <QtPrintSupport>
 
@@ -125,8 +126,9 @@ inline QString formatFontSizeValue(double value) {
 class Office : public QWidget {
 public:
   struct FileSearch {
-    QString needle, rootId;
-    QTextDocument::FindFlags flags;
+    const SearchPattern &pattern;
+    QString rootId;
+    bool backwards;
     // Called only after opening a matching file with a write lock.
     std::function<int()> replaceAll;
   };
@@ -155,6 +157,8 @@ private:
   QToolButton *grammarStatus = new QToolButton;
   QLineEdit *findText = new QLineEdit, *replacement = new QLineEdit;
   QCheckBox *matchCase = new QCheckBox("区分大小写");
+  QCheckBox *chineseVariants = new QCheckBox("简繁通用");
+  SearchPattern searchPattern;
   QCheckBox *crossFiles = new QCheckBox("跨文件");
   QComboBox *searchScope = new QComboBox;
   QLabel *searchNotice = new QLabel;
@@ -984,14 +988,12 @@ public:
       searchNotice->setText("请先选择日记本词条");
       return false;
     }
+    searchPattern.set(findText->text(), chineseVariants->isChecked(), matchCase->isChecked());
     return true;
   }
   int firstPosition() const { return selectionOnly() ? rangeStart.position() : 0; }
   int lastPosition() const {
     return selectionOnly() ? rangeEnd.position() : activeDocument()->characterCount() - 1;
-  }
-  QTextDocument::FindFlags searchFlags() const {
-    return matchCase->isChecked() ? QTextDocument::FindCaseSensitively : QTextDocument::FindFlags{};
   }
   int replaceMatches(QTextCursor &c, int end, bool all) {
     // Qt reports a grouped edit as one contiguous change. Track the
@@ -1000,8 +1002,7 @@ public:
     auto mapped = origins ? *origins : SourceFormat::Origins{};
     auto edit = c;
     edit.beginEditBlock();
-    const auto needle = findText->text(), value = replacement->text();
-    const auto flags = searchFlags();
+    const auto value = replacement->text();
     int count = 0;
     do {
       const int start = c.selectionStart(), length = c.selectionEnd() - start;
@@ -1013,7 +1014,7 @@ public:
       ++count;
       if (!all || c.position() >= end)
         break;
-      c = edit.document()->find(needle, c, flags);
+      c = searchPattern.find(edit.document(), c.position());
     } while (!c.isNull() && c.selectionEnd() <= end);
     edit.endEditBlock();
     if (origins)
@@ -1023,15 +1024,12 @@ public:
   void find(bool backwards = false, bool replace = false) {
     if (!readyToSearch() || (replace && page->isReadOnly()))
       return;
-    auto flags = searchFlags();
-    if (backwards)
-      flags |= QTextDocument::FindBackward;
     const QString needle = findText->text();
     auto c = activeCursor();
     const bool inside = c.selectionStart() >= firstPosition() && c.selectionEnd() <= lastPosition();
     bool replaced = false;
     if (replace && inside && c.hasSelection() && !c.hasComplexSelection() &&
-        !c.selectedText().compare(needle, matchCase->isChecked() ? Qt::CaseSensitive : Qt::CaseInsensitive)) {
+        searchPattern.matches(c.selectedText())) {
       replaceMatches(c, lastPosition(), false);
       setActiveCursor(c);
       replaced = true;
@@ -1039,10 +1037,10 @@ public:
     const auto boundary = [&] { return backwards ? lastPosition() : firstPosition(); };
     int start = backwards ? c.selectionStart() : c.selectionEnd();
     if (!inside || (selectionOnly() && c.selectionStart() == firstPosition() &&
-                    c.selectionEnd() == lastPosition() && lastPosition() - firstPosition() > needle.size()))
+                    c.selectionEnd() == lastPosition() && !searchPattern.matches(c.selectedText())))
       start = boundary();
     auto locate = [&](int pos) {
-      const auto hit = activeDocument()->find(needle, pos, flags);
+      const auto hit = searchPattern.find(activeDocument(), pos, backwards);
       return !hit.isNull() && hit.selectionStart() >= firstPosition() && hit.selectionEnd() <= lastPosition()
                  ? hit : QTextCursor{};
     };
@@ -1054,7 +1052,7 @@ public:
       FileResult result;
       if (crossFiles->isChecked()) {
         QScopedValueRollback<bool> guard(searchingFiles, true);
-        result = searchFiles({needle, scopeRoot, flags, {}});
+        result = searchFiles({searchPattern, scopeRoot, backwards, {}});
       }
       if (result.wrapped || result.title.isEmpty())
         notice << (backwards ? "已回绕到末尾" : "已回绕到开头");
@@ -1074,7 +1072,7 @@ public:
     if (!readyToSearch() || page->isReadOnly())
       return;
     const auto replaceHere = [this] {
-      auto c = activeDocument()->find(findText->text(), firstPosition(), searchFlags());
+      auto c = searchPattern.find(activeDocument(), firstPosition());
       if (c.isNull() || c.selectionEnd() > lastPosition())
         return 0;
       return replaceMatches(c, lastPosition(), true);
@@ -1085,7 +1083,7 @@ public:
       QScopedValueRollback<bool> guard(searchingFiles, true);
       const auto old = activeCursor();
       const int position = old.position(), anchor = old.anchor();
-      result = searchFiles({findText->text(), scopeRoot, searchFlags(), replaceHere});
+      result = searchFiles({searchPattern, scopeRoot, false, replaceHere});
       const int limit = lastPosition();
       QTextCursor restored(activeDocument());
       restored.setPosition(qMin(anchor, limit));
@@ -1114,6 +1112,9 @@ public:
     row->addWidget(findText);
     row->addWidget(replacement);
     options->addWidget(matchCase);
+    chineseVariants->setChecked(true);
+    chineseVariants->setToolTip("简体字和繁体字都能匹配，替换内容按输入原样写入。");
+    options->addWidget(chineseVariants);
     crossFiles->setToolTip("按词条树中序查找。跳过其他私密分支，全部替换会跳过只读文件。");
     options->addWidget(crossFiles);
     options->addWidget(new QLabel("范围："));
@@ -1136,6 +1137,7 @@ public:
     connect(searchScope, &QComboBox::currentIndexChanged, this, [this] { captureScope(); });
     connect(findText, &QLineEdit::textChanged, searchNotice, &QLabel::clear);
     connect(matchCase, &QCheckBox::toggled, searchNotice, &QLabel::clear);
+    connect(chineseVariants, &QCheckBox::toggled, searchNotice, &QLabel::clear);
     auto button = [&](QString name, auto fn) {
       auto *b = new QPushButton(name);
       row->addWidget(b);
