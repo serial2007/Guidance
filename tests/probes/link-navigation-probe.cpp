@@ -247,6 +247,25 @@ int main(int argc, char **argv) {
   editor->activateLink("../entries/今天.md");
   check(windows() == QSet<Diary *>{&library} && page->toPlainText() == "original entry" &&
         !page->pureMarkdown, "managed entry returns to library editor");
+  auto *readOnly = editor->fileActions().readOnly;
+  readOnly->trigger();
+  editor->activateLink("index.md");
+  check(readOnly->isChecked() && page->isReadOnly() && MdStore::tryWriteLock(first),
+        "manual read-only follows entry to file without holding its lock");
+  auto occupied = MdStore::tryWriteLock(child);
+  check(bool(occupied), "lock second document");
+  editor->activateLink("子%20dir/child.md");
+  editor->activateLink("../entries/今天.md");
+  check(page->isReadOnly() && page->toPlainText() == "original entry" &&
+        MdStore::tryWriteLock(root.filePath("entries/今天.md")), "manual mode survives locked file");
+  readOnly->trigger();
+  check(!page->isReadOnly(), "manual mode clears on request");
+  editor->activateLink("子%20dir/child.md");
+  check(page->isReadOnly(), "lock conflict restricts file");
+  editor->activateLink("../index.md");
+  check(!page->isReadOnly() && !readOnly->isChecked(), "temporary read-only ends on navigation");
+  editor->activateLink("entries/今天.md");
+  occupied.reset();
   auto insert = [&](int kind) {
     QTimer::singleShot(0, &library, [&] {
       auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());

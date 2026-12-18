@@ -38,7 +38,7 @@ static QPoint point(QTextEdit *page, const QString &text) {
 }
 static void click(QTextEdit *page, const QString &text, Qt::KeyboardModifiers mods = {}) {
   auto pos = point(page, text);
-  check(page->anchorAt(pos).startsWith("guidance:"), "real Markdown hyperlink");
+  check(!page->anchorAt(pos).isEmpty(), "real Markdown hyperlink");
   QTest::mouseClick(page->viewport(),Qt::LeftButton,mods,pos);
   QApplication::processEvents();
 }
@@ -244,7 +244,8 @@ int main(int argc,char **argv) {
     }
     for (auto label:{"LongName中文","删除","固定"}) {
       const auto pos=point(page,label);
-      check(page->viewport()->rect().contains(pos) && page->anchorAt(pos).startsWith("guidance:"),
+      check(page->viewport()->rect().contains(pos) && (QString(label) == "LongName中文"
+            ? page->anchorAt(pos).startsWith("entries/") : page->anchorAt(pos).startsWith("guidance:")),
             "recent target in view");
       auto *view=page->viewport();
       QMouseEvent hover(QEvent::MouseMove,pos,view->mapToGlobal(pos),Qt::NoButton,Qt::NoButton,{});
@@ -289,7 +290,9 @@ int main(int argc,char **argv) {
           "rename preserves pin");
     action(d,"源码")->trigger();
     auto *source=d.findChild<QMarkdownTextEdit *>();
-    check(source->isVisible() && source->toPlainText().contains("guidance:pin/"),"editable normal source");
+    check(source->isVisible() && source->toPlainText().contains("guidance:pin/") &&
+          source->toPlainText().contains("](entries/Renamed.md)") &&
+          !source->toPlainText().contains("guidance:open/"),"portable page link in editable source");
     source->moveCursor(QTextCursor::End);
     source->insertPlainText("\n\nmanual edits");
     saveAs(d,root.filePath("recent.md"));
@@ -517,7 +520,7 @@ int main(int argc,char **argv) {
   recent.activate(pin);
   for(int i=0;i<110;++i) recent.visit("file:/test"+QString::number(i)+".md");
   auto list=recent.markdown({});
-  check(list.count("guidance:open/")==100 && list.contains("pinned.md") &&
+  check(list.count("guidance:pin/")==100 && !list.contains("guidance:open/") && list.contains("pinned.md") &&
         !list.contains("test10.md") && list.contains("test109.md"),"100 total with pins retained");
   recent.activate(pin);
   check(!recent.markdown({}).contains("取消固定"),"unpin");

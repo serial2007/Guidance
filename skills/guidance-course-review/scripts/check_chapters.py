@@ -44,13 +44,16 @@ def check(root, source, entry):
             if url.scheme or url.netloc or path.is_absolute():
                 raise ValueError(f"不是相对链接：{href}")
             if img:
+                size = re.fullmatch(r"(.+)(?:\||;size=)([1-9]\d{0,4})x([1-9]\d{0,4})", label)
+                if not size:
+                    raise ValueError(f"缺少有效显示尺寸：{label}")
                 asset = note.parent / path
                 if (path.parent != Path("../assets") or asset.is_symlink()
-                        or asset.parent.is_symlink() or not label.strip()):
+                        or asset.parent.is_symlink() or not size[1].strip()):
                     raise ValueError(f"图片路径或图名无效：{href}")
                 with Image.open(asset) as image:
                     image.load()
-                caption = label
+                caption = size[1]
                 images += 1
             else:
                 page = re.fullmatch(r"page=([1-9]\d*)", url.fragment)

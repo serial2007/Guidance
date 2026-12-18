@@ -54,7 +54,47 @@ int main(int argc,char**argv){
    req(branch->current()&&branch->current()->text(0)=="Child","reopen keeps second-level");
    d.close();QApplication::processEvents();
  }
- // Each possible private ancestor must prevent restoring the same target.
+  {
+    Diary d(dir);
+    req(d.start(), "open expansion fixture");
+    auto *tree = findTree(&d);
+    auto *branch = findBranch(&d);
+    auto *owner = tree->currentItem();
+    auto *group = branch->current();
+    new Entry(owner, "Nested");
+    branch->appendEntry(owner, new Entry(nullptr, "Leaf"), group);
+    auto *folded = new Entry(nullptr, "Folded");
+    branch->appendEntry(owner, folded);
+    branch->appendEntry(owner, new Entry(nullptr, "Hidden leaf"), folded);
+    group->setText(0, "Renamed child");
+    findAction(&d, "保存")->trigger();
+    owner->setExpanded(true);
+    owner->setExpanded(false);
+    folded->setExpanded(false);
+    group->setExpanded(true);
+    tree->setCurrentItem(tree->recentPage);
+    tree->setCurrentItem(owner);
+    req(group->isExpanded() && !folded->isExpanded(), "switch owner preserves independent folds");
+    branch->selectItem(group);
+    req(d.close(), "save expansion fixture");
+  }
+  {
+    Diary d(dir);
+    req(d.start(), "reopen expansion fixture");
+    auto *tree = findTree(&d);
+    auto *branch = findBranch(&d);
+    req(tree->currentItem()->text(0) == "Alpha" && !tree->currentItem()->isExpanded(),
+        "first column remembers collapse");
+    req(branch->current() && branch->current()->text(0) == "Renamed child" &&
+        branch->current()->isExpanded() && !branch->topLevelItem(1)->isExpanded(),
+        "second column restores only expanded nodes");
+    branch->collapseAll();
+    tree->setCurrentItem(tree->recentPage);
+    tree->setCurrentItem(tree->findItems("Alpha", Qt::MatchExactly).first());
+    req(!branch->topLevelItem(0)->isExpanded(), "collapse all survives owner switch");
+    d.close();
+  }
+  // Each possible private ancestor must prevent restoring the same target.
  for (int level = 0; level < 4; ++level) {
    const auto folder = data.filePath("privacy" + QString::number(level));
    QDir().mkpath(folder);

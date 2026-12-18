@@ -27,19 +27,24 @@ int main(int argc, char **argv) {
     diary.show();
     app.processEvents();
     auto *split = qobject_cast<QSplitter *>(diary.centralWidget());
-    auto *first =
-        diary.menuBar()->findChild<QToolButton *>("firstColumnVisible");
-    auto *second =
-        diary.menuBar()->findChild<QToolButton *>("secondColumnVisible");
+    auto *first = diary.findChild<QToolButton *>("firstColumnVisible");
+    auto *second = diary.findChild<QToolButton *>("secondColumnVisible");
     check(split && first && second && first->isVisible() &&
-              second->isVisible() && !first->icon().isNull() &&
-              !second->icon().isNull(),
-          "menu icons");
-    first->click();
-    check(split->widget(0)->isHidden() && !split->widget(1)->isHidden(),
+              second->isVisible() && !first->icon().isNull() && !second->icon().isNull() &&
+              first->isChecked() && second->isChecked(), "pane icons");
+    auto closePane = [&](const QString &label) {
+      for (auto *b : diary.findChildren<QToolButton *>())
+        if (b->isVisible() && b->toolTip() == label) {
+          b->click();
+          return;
+        }
+      check(false, "missing close button");
+    };
+    closePane("关闭词条");
+    check(!first->isChecked() && split->widget(0)->isHidden() && !split->widget(1)->isHidden(),
           "hide first");
-    second->click();
-    check(split->widget(1)->isHidden() && split->widget(2)->isVisible(),
+    closePane("关闭二级词条");
+    check(!second->isChecked() && split->widget(1)->isHidden() && split->widget(2)->isVisible(),
           "hide both");
     first->click();
     check(!split->widget(0)->isHidden() && split->widget(1)->isHidden(),
@@ -134,7 +139,8 @@ int main(int argc, char **argv) {
     auto *pane = diary.findChild<QTreeWidget *>("headingOutline");
     auto *page = diary.findChild<QTextEdit *>();
     check(outline && outline->isVisible() && !outline->icon().isNull() &&
-          outline->geometry().right() < first->geometry().left(), "outline button before entry buttons");
+          first->geometry().right() < second->geometry().left() &&
+          second->geometry().right() < outline->geometry().left(), "pane buttons in column order");
     auto layout = [&](int width, bool left, bool right, bool headings) {
       diary.resize(width, 680);
       app.processEvents();
@@ -154,6 +160,15 @@ int main(int argc, char **argv) {
     check(QTest::qWaitFor([&] { return page->hasFocus(); }), "focus editor for window shortcuts");
     QTest::keyClick(page, Qt::Key_F12);
     layout(1200, true, true, true);
+    auto *close = [&]() -> QToolButton * {
+      for (auto *b : diary.findChildren<QToolButton *>())
+        if (b->toolTip() == "关闭大纲") return b;
+      return nullptr;
+    }();
+    check(close && close->isVisible(), "outline close");
+    close->click();
+    layout(1200, true, true, false);
+    outline->click();
     layout(940, false, true, true);
     layout(760, false, false, true);
     layout(560, false, false, false);
@@ -198,7 +213,7 @@ int main(int argc, char **argv) {
   app.processEvents();
   for (const auto *name : {"firstColumnVisible", "secondColumnVisible"})
     check(!diary.findChild<QToolButton *>(name)->isVisible(),
-          "hide menu icons in standalone");
+          "hide entry controls in standalone");
   auto *outline = diary.findChild<QToolButton *>("outlineVisible");
   diary.resize(560, 600);
   app.processEvents();

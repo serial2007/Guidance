@@ -32,7 +32,7 @@
 
 词库正文在 `entries/名称.md`，排版缓存在 `entries/.rich/名称.html`。没有缓存时使用原生 Markdown。缓存有效时编辑器可直接显示缓存内的完整正文，因此修改文字、链接或状态时要让两份内容一致。只有颜色等表现变化时尽量保持 Markdown 字节完全不变。
 
-1. 按 `MdStore::readEntry` 读取正文，移除 UTF-8 BOM。对代码之外的 Markdown 图片，将磁盘里的 `../assets/…` 按 `MdStore::assetPaths` 转为内部 `assets/…`。普通文件链接不做这项替换。
+1. 按 `MdStore::readEntry` 读取正文，移除 UTF-8 BOM。对代码之外的 Markdown 图片，将磁盘里的 `../assets/…` 按 `MdStore::assetPaths` 转为内部 `assets/…`。普通文件链接不做这项替换。`markdown.h` 将 `![图名|360x210](../assets/图.png)` 的末尾尺寸解析为显示宽高。图片和图注的居中另存为富文本段落对齐，勿将公式图当作插图调整。
 2. 按 `RawCode::normalized` 将 CRLF、CR 转为 LF，保留末尾换行和其余空白。计算 UTF-8 字节的 SHA-256 小写十六进制。缓存首行严格为 `<!-- 哈希值 -->`，随后一个 LF。不要给过时的 HTML 换一个新哈希来掩盖正文差异。
 3. 其余内容为 Qt 富文本 HTML，末尾紧接换行和 `<!--Guidance:BASE64-->`，结束标记后不加换行。解码为 UTF-8 JSON 数组。保留所有无关块、图片、公式、代码、字体和表格元数据。纯样式调整通常无需改尾注。
 4. `document.h` 的 `RichDocument::read/write` 用 `block` 和 `text` 定位。后者为块文字加 `\n--images--`，再按顺序为每张图追加 `\x1f` 和图片名，整体按 UTF-8 求 SHA-1。块编号是 QTextDocument 的块序号，不能用 Markdown 行号或表格行号代替。改块文字后检查哈希与重复块匹配。
@@ -47,7 +47,7 @@
 ## 本地链接与原生 ZIP
 
 - `Ctrl+K` 可插入网址、文件链接或日记本内已保存的公开页面。默认单击打开；启用「按住 Ctrl 单击打开超链接」后用 Ctrl 加单击。文内标题用 `#标题`。同一日记本内的页面和文档在当前窗口跳转。
-- `editor.h` 的 `encodeFileLink` 默认在同一挂载点（Windows 同一盘符）使用相对路径。文件链接开关为 `relativeFileLinks`，默认开启；页面链接独立优先使用相对路径。跨挂载点、跨盘或关闭文件相对路径时，文件链接写成 `file:///` URI。
+- `filelink.h` 的 `encodeFileLink` 默认在同一挂载点（Windows 同一盘符）使用相对路径。文件链接开关为 `relativeFileLinks`，默认开启；页面和最近记录中的已保存目标独立优先使用相对路径。跨挂载点、跨盘或关闭文件相对路径时，文件链接写成 `file:///` URI。
 - `main.cpp` 的 `documentLink` 以日记本根目录或独立文档所在目录为基准。例如从 `云盘/Documents/.Guidance` 链接到 `云盘/class/课程/第 1 章.pdf`，写 `../../class/课程/第%201%20章.pdf`。页面链接取索引 `file` 字段，例如 `entries/复习.md`；普通链接不套用图片的 `../assets/` 规则。
 - 中文目录和文件名直接写 UTF-8 原文，不对整条路径调用 `quote()` 或 `as_uri()`。只转义会干扰解析的字符，例如文件名中的空格、`#`、`?`、`%` 分别写 `%20`、`%23`、`%3F`、`%25`，Markdown 目标中的括号可写 `%28`、`%29`。先分离查询和片段，不要转义 `#page=3` 中作为分隔符的 `#`。转换旧链接后核对解析结果与原目标一致。
 - 只读脚本的 `--links` 核对常见行内 `file:///` 地址，跳过远程主机。相对路径、引用式链接、复杂转义、代码示例和特殊图片写法需要另按原文检查。含素材图片且签名无法确定时，核对 `mdstore.cpp` 的匹配规则再判断缓存是否过时。

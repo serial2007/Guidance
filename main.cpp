@@ -113,7 +113,7 @@ class Diary : public QMainWindow {
   Entry *const recentPage = tree->recentPage;
   RecentFiles recent{preferences(), path};
   RecentFiles notebooks{preferences(), {}};
-  QHash<QString, QString> recentLocations;
+  QHash<QUrl, RecentFiles::Location> recentLocations;
   QList<QPointer<QAction>> libraryActions;
   QHash<QString, QByteArray> revisions;
   QSet<QString> snapshotFiles;
@@ -122,6 +122,8 @@ class Diary : public QMainWindow {
   QJsonArray baseIndex;
   QHash<QString, MdStore::WriteLock> entryLocks;
   MdStore::WriteLock fileLock;
+  bool manualReadOnly = false;
+  bool restoringSelection = false;
   bool libraryLoaded = false;
   std::unique_ptr<QTemporaryDir> snapshot;
   QTimer timer, layoutTimer, refreshTimer;
@@ -149,7 +151,6 @@ class Diary : public QMainWindow {
   bool snapshotValid = false;
   bool updatingDirtyMarkers = false;
   QAction *rollbackAction = text->fileActions().rollback;
-  QWidget *columnButtons = nullptr;
   QList<QToolButton *> columnToggles;
   bool columnRequested[2] = {true, true};
   int columnWidths[2] = {180, 160};
@@ -604,6 +605,13 @@ class Diary : public QMainWindow {
     return box.clickedButton() == saveBtn ? saveMarkdownFile() : true;
   }
   void followLink(const QString &href) {
+    if (active == recentPage) {
+      const auto it = recentLocations.constFind(QUrl(href));
+      if (it != recentLocations.cend()) {
+        recentLink(it->action);
+        return;
+      }
+    }
     if (href.startsWith("guidance:")) {
       recentLink(href);
       return;
@@ -627,7 +635,7 @@ class Diary : public QMainWindow {
       const auto rel = root.relativeFilePath(target);
       if (!QFileInfo(path).absoluteDir().exists() || target.isEmpty() ||
           rel.startsWith("../") || QDir::isAbsolutePath(rel)) {
-        openWindow(QFileInfo(path).absolutePath(), file.absoluteFilePath(), fragment);
+        openWindow(QFileInfo(path).absolutePath(), file.absoluteFilePath(), fragment, {}, manualReadOnly);
         return;
       }
       if (rel.startsWith("entries/") && (libraryLoaded || QFileInfo::exists(path))) {
@@ -702,7 +710,7 @@ class Diary : public QMainWindow {
     }
     const auto target = draft ? QString() : QFileInfo(filePath).canonicalFilePath();
     MdStore::WriteLock next;
-    if (!draft) {
+    if (!draft && !manualReadOnly) {
       const auto rel = QFileInfo(path).absoluteDir().relativeFilePath(target);
       next = fileLock && target == markdownFilePath ? fileLock : entryLocks.value(rel);
       if (!next)
@@ -1202,6 +1210,24 @@ class Diary : public QMainWindow {
         stack.append(item->child(i));
     }
   }
+  void rememberExpansion(Item *item, bool expanded) {
+    if (!restoringSelection && item->childCount() && RecentFiles::allowed(item))
+      preferences().setValue(recent.expansionKey(static_cast<Entry *>(item)->id), expanded);
+  }
+  void restoreExpansion(QTreeWidget *view) {
+    QSignalBlocker block(view);
+    for (QTreeWidgetItemIterator it(view); *it; ++it) {
+      auto *item = static_cast<Entry *>(*it);
+      if (item->childCount())
+        item->setExpanded(RecentFiles::allowed(item) &&
+                          preferences().value(recent.expansionKey(item->id), view == tree).toBool());
+    }
+  }
+  void showBranch(Item *owner) {
+    branch->showOwner(owner);
+    if (owner)
+      restoreExpansion(branch);
+  }
   void togglePrivateFolder(Item *item) {
     if (!item)
       return;
@@ -1353,7 +1379,7 @@ class Diary : public QMainWindow {
       if (!libraryLoaded) {
         loadItems(index, {}, LibraryRead::Titles);
         tree->sortAbout();
-        tree->expandAllExceptPrivate();
+        restoreExpansion(tree);
       }
       for (QTreeWidgetItemIterator it(tree); *it; ++it)
         if (Tree::isPrivate(*it))
@@ -1411,15 +1437,18 @@ class Diary : public QMainWindow {
   void updateAccess() {
     const auto file = activeFile();
     const bool standalone = markdownFileMode && active != recentPage;
-    const bool readOnly = standalone ? !markdownFilePath.isEmpty() && !fileLock
-                                     : !file.isEmpty() && !entryLocks.contains(file);
+    const bool missingLock = standalone ? !markdownFilePath.isEmpty() && !fileLock
+                                        : !file.isEmpty() && !entryLocks.contains(file);
+    const bool readOnly = manualReadOnly || missingLock;
     if (readOnly != text->isReadOnly())
       bodyStamp = {};
     text->setReadOnly(readOnly);
     readOnlyAction->setChecked(readOnly);
     readOnlyIndicator->setVisible(readOnly);
-    readOnlyAction->setEnabled(standalone ? !markdownFilePath.isEmpty() : active && active != recentPage);
-    readOnlyAction->setToolTip(readOnly ? "获取写锁并刷新文件" : "保存并释放写锁");
+    readOnlyAction->setEnabled(manualReadOnly || (standalone ? !markdownFilePath.isEmpty()
+                                                             : active && active != recentPage));
+    readOnlyAction->setToolTip(manualReadOnly ? "退出手动只读模式" :
+                               missingLock ? "当前文件只读，点击重新获取写锁" : "保存并开启只读模式");
     if (standalone)
       updateMarkdownFileTitle();
     else
@@ -1461,7 +1490,7 @@ class Diary : public QMainWindow {
     return true;
   }
   bool refreshReadOnly() {
-    if (!text->isReadOnly() || active == recentPage)
+    if (!text->isReadOnly() || active == recentPage || (markdownFileMode && markdownFilePath.isEmpty()))
       return true;
     if (markdownFileMode) {
       const auto before = markdownRevision, style = fileStyle.revision;
@@ -1483,13 +1512,18 @@ class Diary : public QMainWindow {
     QScopedValueRollback<bool> guard(busy, true);
     if (!text->isReadOnly()) {
       if (save()) {
-        if (markdownFileMode)
-          fileLock.reset();
-        else
-          entryLocks.remove(activeFile());
+        manualReadOnly = true;
+        fileLock.reset();
+        entryLocks.clear();
       }
     } else {
+      // A failed lock attempt only restricts the current file.
+      manualReadOnly = false;
       const auto file = activeFile();
+      if (active == recentPage || (markdownFileMode ? markdownFilePath.isEmpty() : file.isEmpty())) {
+        updateAccess();
+        return;
+      }
       const auto target = markdownFileMode ? markdownFilePath : QFileInfo(path).absoluteDir().filePath(file);
       auto handle = MdStore::tryWriteLock(target);
       if (handle && refreshReadOnly()) {
@@ -1521,7 +1555,6 @@ class Diary : public QMainWindow {
     libraryLoaded = true;
     indexRevision = revision;
     tree->sortAbout();
-    tree->expandAllExceptPrivate();
     if (recentVisible) {
       active = recentPage;
       tree->setCurrentItem(recentPage);
@@ -1550,6 +1583,9 @@ class Diary : public QMainWindow {
         text->setEnabled(false);
       }
     }
+    // Setting the current row can open its parents, even with signals blocked.
+    restoreExpansion(tree);
+    restoreExpansion(branch);
     updateAccess();
   }
   void refreshFromDisk() {
@@ -1589,7 +1625,7 @@ class Diary : public QMainWindow {
         if (owner == recentPage)
           owner = nullptr;
         if (branch->owner() != owner)
-          branch->showOwner(owner);
+          showBranch(owner);
         branch->setCurrentItem(child ? active : nullptr);
         return;
       }
@@ -1608,7 +1644,8 @@ class Diary : public QMainWindow {
       const bool temporary = item == recentPage;
       const auto file = activeFile();
       if (!file.isEmpty() && !entryLocks.contains(file)) {
-        auto handle = MdStore::tryWriteLock(QFileInfo(path).absoluteDir().filePath(file));
+        auto handle = manualReadOnly ? MdStore::WriteLock{} :
+                                      MdStore::tryWriteLock(QFileInfo(path).absoluteDir().filePath(file));
         if (refreshEntry(item) && handle)
           entryLocks.insert(file, handle);
       }
@@ -1976,7 +2013,7 @@ class Diary : public QMainWindow {
       return false;
     }
     if (!inPlace)
-      return openWindow(dir, {});
+      return openWindow(dir, {}, {}, {}, manualReadOnly);
     if (QFileInfo(path).absoluteDir() == QDir(dir)) {
       if (!returnToLibrary())
         return false;
@@ -2120,11 +2157,7 @@ class Diary : public QMainWindow {
     indexRevision = revision;
     libraryLoaded = true;
     tree->sortAbout();
-    tree->expandAllExceptPrivate();
-    QList<Item *> privateItems;
-    collectPrivateItems(tree->invisibleRootItem(), privateItems);
-    for (Item *privateItem : privateItems)
-      tree->collapseItem(privateItem);
+    restoreExpansion(tree);
     restoreLastEntry();
     dirty = false;
     clearDirtyMarks();
@@ -2357,7 +2390,7 @@ public:
     row->setSpacing(0);
     row->addWidget(new Alphabet(tree));
     row->addWidget(tree);
-    auto column = [this](QWidget *content) {
+    auto column = [this](QWidget *content, int index) {
       auto *panel = new QWidget;
       auto *layout = new QVBoxLayout(panel);
       layout->setContentsMargins(0, 0, 0, 0);
@@ -2367,32 +2400,37 @@ public:
       bar->setFixedHeight(43);
       bar->setStyleSheet(
           "QToolBar {border:none; padding: 0 1px; spacing:0px;}");
-      layout->addWidget(bar);
+      auto *header = new QHBoxLayout;
+      header->setSpacing(0);
+      header->addWidget(bar, 1);
+      auto *close = new QToolButton;
+      close->setIcon(text->icon("M6 6l12 12M18 6L6 18"));
+      close->setIconSize({16, 16});
+      close->setAutoRaise(true);
+      close->setToolTip(index == 0 ? "关闭词条" : "关闭二级词条");
+      close->setAccessibleName(close->toolTip());
+      header->addWidget(close);
+      connect(close, &QToolButton::clicked, this, [this, index] { columnToggles[index]->setChecked(false); });
+      layout->addLayout(header);
       layout->addWidget(content, 1);
       split->addWidget(panel);
       return bar;
     };
-    auto *rootBar = column(left);
-    auto *childBar = column(branch);
+    auto *rootBar = column(left, 0);
+    auto *childBar = column(branch, 1);
     split->addWidget(text);
-    columnButtons = new QWidget(menuBar());
+    auto *format = text->toolbars().at(3);
+    auto *columnButtons = new QWidget(format);
     auto *buttons = new QHBoxLayout(columnButtons);
     buttons->setContentsMargins(0, 0, 4, 0);
     buttons->setSpacing(2);
-    menuBar()->setCornerWidget(columnButtons, Qt::TopRightCorner);
-    backToFile = new QToolButton(columnButtons);
+    format->insertWidget(format->actions().first(), columnButtons);
+    backToFile = new QToolButton(menuBar());
     backToFile->setText("返回到当前文件");
     backToFile->setAutoRaise(true);
     backToFile->hide();
-    buttons->addWidget(backToFile);
+    menuBar()->setCornerWidget(backToFile, Qt::TopRightCorner);
     connect(backToFile, &QToolButton::clicked, this, &Diary::returnToFile);
-    auto *outline = new QToolButton(columnButtons);
-    outline->setObjectName("outlineVisible");
-    outline->setAutoRaise(true);
-    outline->setIconSize({16, 16});
-    text->outlineAction()->setIcon(text->icon("M3 5h3m4 0h11M5 12h3m4 0h9M5 19h3m4 0h9"));
-    outline->setDefaultAction(text->outlineAction());
-    buttons->addWidget(outline);
     for (int i = 0; i < 2; ++i) {
       auto *button = new QToolButton(columnButtons);
       columnToggles << button;
@@ -2411,6 +2449,13 @@ public:
         fitSidebars(visible ? i : -1);
       });
     }
+    auto *outline = new QToolButton(columnButtons);
+    outline->setObjectName("outlineVisible");
+    outline->setAutoRaise(true);
+    outline->setIconSize({16, 16});
+    text->outlineAction()->setIcon(text->icon("M3 5h3m4 0h11M5 12h3m4 0h9M5 19h3m4 0h9"));
+    outline->setDefaultAction(text->outlineAction());
+    buttons->addWidget(outline);
     text->outlineToggled = [this](bool visible) { fitSidebars(visible ? 2 : -1); };
     connect(split, &QSplitter::splitterMoved, this, [this] { rememberColumnWidths(); });
     split->setSizes({180, 160, 810});
@@ -2466,6 +2511,10 @@ public:
         save();
     });
     connect(&refreshTimer, &QTimer::timeout, this, &Diary::refreshFromDisk);
+    for (auto *view : QList<QTreeWidget *>{tree, branch}) {
+      connect(view, &QTreeWidget::itemExpanded, this, [this](Item *item) { rememberExpansion(item, true); });
+      connect(view, &QTreeWidget::itemCollapsed, this, [this](Item *item) { rememberExpansion(item, false); });
+    }
     if (autoSave)
       timer.start();
     connect(tree, &Tree::currentItemChanged, this, [this](Item *item) {
@@ -2475,7 +2524,7 @@ public:
         showRecent();
         return;
       }
-      branch->showOwner(item);
+      showBranch(item);
       select(item);
     });
     connect(tree, &Tree::itemClicked, this, [this](Item *item) {
@@ -2578,8 +2627,13 @@ public:
       pages.model()->sort(0);
     };
     text->linkLocation = [this](const QString &href) {
+      if (active == recentPage) {
+        const auto it = recentLocations.constFind(QUrl(href));
+        if (it != recentLocations.cend())
+          return it->label;
+      }
       if (href.startsWith("guidance:"))
-        return active == recentPage ? recentLocations.value(href) : QString();
+        return QString();
       if (href.startsWith('#'))
         return href;
       const auto url = documentLink(href, text->assetDirectory());
@@ -2727,7 +2781,7 @@ public:
                         : static_cast<Item *>(branch->itemFromIndex(idx));
                 if (clicked == recentPage) {
                   menu.addAction("在新窗口中打开", this, [this] {
-                    openWindow(QFileInfo(path).absolutePath(), {}, {}, ":recent");
+                    openWindow(QFileInfo(path).absolutePath(), {}, {}, ":recent", manualReadOnly);
                   });
                   menu.exec(view->viewport()->mapToGlobal(p));
                   return;
@@ -2738,7 +2792,7 @@ public:
                     if (!markdownFileMode && (clicked->data(0, Dirty).toBool() ||
                         clicked->data(0, EntryFile).toString().isEmpty()) && !save())
                       return;
-                    openWindow(QFileInfo(path).absolutePath(), {}, {}, id);
+                    openWindow(QFileInfo(path).absolutePath(), {}, {}, id, manualReadOnly);
                   });
                   menu.addSeparator();
                 }
@@ -3152,8 +3206,7 @@ public:
     if (tree->currentItem() != owner)
       tree->setCurrentItem(owner);
     if (branch->owner() != owner)
-      branch->showOwner(owner);
-    branch->expandAllExceptPrivate();
+      showBranch(owner);
     for (Item *parent = entry->parent(); parent; parent = parent->parent())
       if (isSecondLevel(parent))
         branch->expandItem(parent);
@@ -3375,6 +3428,7 @@ public:
     return match;
   }
   void restoreLastEntry(bool allowRecent = true) {
+    QScopedValueRollback<bool> guard(restoringSelection, true);
     const auto saved = preferences().value(lastEntryKey()).toString();
     if (allowRecent && saved == ":recent") {
       showRecent();
@@ -3401,6 +3455,9 @@ public:
         select(item);
       tree->scrollToItem(item);
     }
+    // Selecting a descendant can expand its ancestors in QTreeView.
+    restoreExpansion(tree);
+    restoreExpansion(branch);
   }
   bool migrateJson(const QDir &dir, const QJsonArray &items) {
     if (!MdStore::backupLegacy(dir, items))
@@ -3414,8 +3471,9 @@ public:
     return true;
   }
   static bool openWindow(const QString &dir, const QString &file, const QString &fragment = {},
-                         const QString &entryId = {}) {
+                         const QString &entryId = {}, bool manualReadOnly = false) {
     auto *window = new Diary(dir, file);
+    window->manualReadOnly = manualReadOnly;
     if (!window->start(entryId)) {
       delete window;
       return false;
@@ -3486,11 +3544,7 @@ private:
     }
     createStartupSnapshot();
     tree->sortAbout();
-    tree->expandAllExceptPrivate();
-    QList<Item *> privateItems;
-    collectPrivateItems(tree->invisibleRootItem(), privateItems);
-    for (Item *privateItem : privateItems)
-      tree->collapseItem(privateItem);
+    restoreExpansion(tree);
     rememberNotebook();
     return true;
   }

@@ -1,4 +1,5 @@
 #pragma once
+#include "filelink.h"
 #include "tree.h"
 #include <chrono>
 
@@ -14,6 +15,7 @@ class RecentFiles {
   QStringList persisted;
   QSettings &settings;
   QString group;
+  QString directory;
   static constexpr int Limit = 100;
 
   static qint64 nextOrder() {
@@ -59,16 +61,19 @@ public:
   }
   explicit RecentFiles(QSettings &prefs, const QString &index)
       : settings(prefs), group(index.isEmpty() ? "recentNotebooks" :
-                               "recent/" + hash(QFileInfo(index).absoluteFilePath())) {
+                               "recent/" + hash(QFileInfo(index).absoluteFilePath())),
+        directory(QFileInfo(index).absolutePath()) {
     refresh();
   }
   void resetIndex(const QString &index) {
+    directory = QFileInfo(index).absolutePath();
     group = "recent/" + hash(QFileInfo(index).absoluteFilePath());
     records.clear();
     persisted.clear();
     refresh();
   }
   QString lastEntryKey() const { return group + "/lastEntryFile"; }
+  QString expansionKey(const QString &id) const { return group + "/expanded/" + hash(id); }
   void refresh() {
     // File windows share the same history. Keep unsaved entries local.
     const auto lines = settings.value(group).toStringList();
@@ -169,8 +174,11 @@ public:
         }) || !renamed.isEmpty())
       store();
   }
+  struct Location {
+    QString label, action;
+  };
   QString markdown(const QHash<QString, Item *> &entries, const QJsonArray &index = {},
-                   QHash<QString, QString> *locations = nullptr, const RecentFiles *notebooks = nullptr) const {
+                   QHash<QUrl, Location> *locations = nullptr, const RecentFiles *notebooks = nullptr) const {
     QString result;
     if (locations)
       locations->clear();
@@ -191,26 +199,33 @@ public:
       return a.pinned != b.pinned ? a.pinned : a.order > b.order;
     });
     for (const auto &row : std::as_const(rows)) {
-      QString path;
+      QString path, target;
       if (row.key.startsWith("notebook:")) {
-        path = "Notebook: " + displayPath(row.key.mid(9));
+        target = row.key.mid(9);
+        path = "Notebook: " + displayPath(target);
       } else if (row.key.startsWith("file:")) {
-        path = displayPath(row.key.mid(5));
+        target = row.key.mid(5);
+        path = displayPath(target);
       } else if (!index.isEmpty()) {
         path = pageTitle(byId, byKey.value(row.key));
         if (path.isNull())
           continue;
+        target = byId.value(byKey.value(row.key))["file"].toString();
       } else {
         const auto *item = entries.value(row.key);
         if (!allowed(item))
           continue;
         path = pageTitle(item);
+        target = item->data(0, EntryFile).toString();
       }
       const auto id = hash(row.key);
+      const auto action = "guidance:open/" + id;
+      const auto href = target.isEmpty() ? action :
+          encodeFileLink(directory, QDir(directory).absoluteFilePath(target), true);
       if (locations)
-        locations->insert("guidance:open/" + id, path);
+        locations->insert(QUrl(href), {path, action});
       const bool first = result.isEmpty();
-      result += "| [" + label(path) + "](guidance:open/" + id +
+      result += "| [" + label(path) + "](" + href +
                 ") | [[删除]](guidance:delete/" + id + ") | [[" +
                 (row.pinned ? "取消固定" : "固定") + "]](guidance:pin/" + id + ") |\n";
       if (first)

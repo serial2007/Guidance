@@ -19,26 +19,7 @@
 #include <QtWidgets>
 #include <qmarkdowntextedit.h>
 #include "codesyntax.h"
-
-inline QString encodeFileLink(const QString &directory, const QString &file, bool relative) {
-  const auto target = QFileInfo(file).absoluteFilePath();
-  const auto path = QDir(directory).relativeFilePath(target);
-  bool sameRoot = !QDir::isAbsolutePath(path);
-#ifndef Q_OS_WIN
-  if (relative && sameRoot) {
-    const QStorageInfo base(directory), destination(target);
-    sameRoot = base.isValid() && destination.isValid() && base.rootPath() == destination.rootPath();
-  }
-#endif
-  QUrl url;
-  if (relative && sameRoot)
-    url.setPath(path.section('/', 0, 0).contains(':') ? "./" + path : path);
-  else
-    url = QUrl::fromLocalFile(target);
-  // Keep Unicode readable. Escape URL delimiters and Markdown link boundaries.
-  return url.toString(QUrl::EncodeSpaces | QUrl::EncodeDelimiters | QUrl::EncodeReserved)
-      .replace('(', "%28").replace(')', "%29");
-}
+#include "filelink.h"
 
 inline void guidanceApplyHeadingSpacing(QTextBlockFormat &format, int level,
                                         const QTextDocument *doc) {
@@ -6241,7 +6222,7 @@ class Editor : public QFrame {
       for (auto it = b.begin(); !it.atEnd(); ++it) {
         auto frag = it.fragment();
         auto f = frag.charFormat();
-        const bool recentLink = page->linkPage && f.anchorHref().startsWith("guidance:");
+        const bool recentLink = page->linkPage && !f.anchorHref().isEmpty();
         if (!recentLink && Markdown::supportsScriptFont(f))
           FontMeta::useFallbackIfMissing(f);
         if (!recentLink && !matchesAuto(f))
@@ -6264,7 +6245,8 @@ class Editor : public QFrame {
                  Formatting::isWesternCharacter(text.at(j)) == western)
             ++j;
           QTextCharFormat nf = f;
-          if (recentLink && f.anchorHref().startsWith("guidance:open/"))
+          if (recentLink && !f.anchorHref().startsWith("guidance:delete/") &&
+              !f.anchorHref().startsWith("guidance:pin/"))
             nf.setForeground(Qt::black);
           if (western && !effectiveEnglish.isEmpty())
             nf.setFontFamilies({effectiveEnglish});
@@ -9406,6 +9388,14 @@ public:
     more->setMenu(options);
     more->setPopupMode(QToolButton::InstantPopup);
     navRow->addWidget(more);
+    auto *closeOutline = new QToolButton(navPane);
+    closeOutline->setIcon(icon("M6 6l12 12M18 6L6 18"));
+    closeOutline->setIconSize({16, 16});
+    closeOutline->setAutoRaise(true);
+    closeOutline->setToolTip("关闭大纲");
+    closeOutline->setAccessibleName(closeOutline->toolTip());
+    navRow->addWidget(closeOutline);
+    connect(closeOutline, &QToolButton::clicked, this, [this] { outlineAction()->trigger(); });
     outline->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(outline, &QTreeWidget::customContextMenuRequested, options, [this, options](QPoint pos) {
       options->popup(outline->viewport()->mapToGlobal(pos));
