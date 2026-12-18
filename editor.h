@@ -4872,9 +4872,9 @@ public:
     if (adjustingScrollMargin)
       return;
     auto format = document()->rootFrame()->frameFormat();
-    // Keep the last lines visible even when unwrapping code shortens the page.
+    // Leave room to scroll even the last heading to the top.
     const int line = QFontMetrics(document()->defaultFont()).lineSpacing();
-    const qreal extra = qMax(0, viewport()->height() - 3 * line);
+    const qreal extra = qMax(0, viewport()->height() - line);
     // Document padding scrolls away with the first line.
     const int top = qBound(4, qRound(line * 0.5), 20);
     if (qAbs(format.bottomMargin() - extra) <= 0.5 && format.topMargin() == top)
@@ -6683,6 +6683,18 @@ private:
     }
     outline->verticalScrollBar()->setValue(scroll);
   }
+  void alignToViewportTop(const QTextCursor &cursor, int y = 0) {
+    if (inSource()) {
+      // QPlainTextEdit scrolls by visual lines, not pixels.
+      const auto block = cursor.block();
+      source->document()->documentLayout()->blockBoundingRect(block);
+      const auto line = block.layout()->lineForTextPosition(cursor.positionInBlock());
+      source->verticalScrollBar()->setValue(block.firstLineNumber() + (line.isValid() ? line.lineNumber() : 0));
+    } else {
+      auto *bar = page->verticalScrollBar();
+      bar->setValue(bar->value() + page->cursorRect(cursor).top() - y);
+    }
+  }
   void goToHeading(QTreeWidgetItem *item) {
     if (!item || !(item->flags() & Qt::ItemIsEnabled))
       return;
@@ -6693,8 +6705,8 @@ private:
     cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
     auto jump = [&](auto *view) {
       view->setTextCursor(cursor);
-      view->ensureCursorVisible();
       view->setFocus();
+      alignToViewportTop(QTextCursor(cursor.block()));
     };
     if (inSource())
       jump(source);
@@ -10060,15 +10072,7 @@ public:
     if (top == 0)
       return;
     cursor.setPosition(relocate(first));
-    if (raw) {
-      // QPlainTextEdit scrolls by visual lines, not pixels.
-      const auto block = cursor.block();
-      source->document()->documentLayout()->blockBoundingRect(block);
-      const auto line = block.layout()->lineForTextPosition(cursor.positionInBlock());
-      scroll->setValue(block.firstLineNumber() + (line.isValid() ? line.lineNumber() : 0));
-    } else {
-      scroll->setValue(scroll->value() + page->cursorRect(cursor).top() - y);
-    }
+    alignToViewportTop(cursor, y);
   }
   void load(const QString &body, const QString &rich, const QString &ending = {},
             std::unique_ptr<EntryHistory> saved = {}) {

@@ -43,6 +43,13 @@ int main(int argc,char**argv){
  QTest::mouseClick(outline->viewport(), Qt::LeftButton, {},
                    outline->visualItemRect(branch).center());
  req(page->textCursor().selectedText() == "H2", "click jumps to heading");
+ auto atTop = [&](auto *view) {
+   app.processEvents();
+   const auto start = QTextCursor(view->textCursor().block());
+   const int y = view->cursorRect(start).top();
+   return y >= 0 && y <= 1;
+ };
+ req(atTop(page), "visible heading moves to top");
  branch->setExpanded(false);
  req(root->isExpanded() && !branch->isExpanded(), "fold only one branch");
  trigger("全部折叠");
@@ -60,6 +67,7 @@ int main(int argc,char**argv){
  auto *src = d.findChild<QMarkdownTextEdit *>();
  outline->itemClicked(outline->topLevelItem(0)->child(0), 0);
  req(src->textCursor().selectedText() == "## H2", "source jumps to heading line");
+ req(atTop(src), "source heading moves to top");
  trigger("源码");
  if (qEnvironmentVariableIsSet("GUIDANCE_GRID_SHOTS"))
    outline->parentWidget()->grab().save(qEnvironmentVariable("GUIDANCE_GRID_SHOTS") + "/outline.png");
@@ -153,6 +161,19 @@ int main(int argc,char**argv){
  auto *split=d2.findChild<QSplitter*>("outlineSplit");
  split->setSizes({225,500});
  app.processEvents();
- verifyEdge(d2);
+  verifyEdge(d2);
+  const auto wrapped = QString("wrapped text ").repeated(50);
+  editor->load("# First\n\n" + (wrapped + "\n\n").repeated(15) + "## " + wrapped + "\n\n# Last", {});
+  app.processEvents();
+  out2->itemActivated(out2->topLevelItem(1), 0);
+  req(body->textCursor().selectedText() == "Last" && atTop(body), "last heading at top");
+  out2->itemClicked(out2->topLevelItem(0)->child(0), 0);
+  req(atTop(body), "wrapped heading starts at top");
+  editor->showSource(true);
+  app.processEvents();
+  out2->itemActivated(out2->topLevelItem(1), 0);
+  req(source->textCursor().selectedText() == "# Last" && atTop(source), "last source heading at top");
+  out2->itemClicked(out2->topLevelItem(0)->child(0), 0);
+  req(atTop(source), "wrapped source heading starts at top");
  std::cerr<<"ok\n";return 0;
 }
