@@ -29,6 +29,126 @@ int main(int argc,char**argv){
  std::cerr<<"rich roundtrip md:\n"<<md.toStdString()<<"\n";
  req(!md.contains("style=")&&!md.contains("<span")&&!md.contains("<li style")&&!md.contains("<p "),"rich default roundtrip no css/html");
  req(md.contains("# 标题")&&md.contains("**粗体**")&&md.contains("*斜体*")&&md.contains("~~删除~~")&&md.contains("`code`"),"rich roundtrip markdown syntax");
- req(md.contains("1.  ")||md.contains("1. "),"list markdown");
+  req(md.contains("1.  ")||md.contains("1. "),"list markdown");
+  QComboBox *size = nullptr;
+  for (auto *combo : d.findChildren<QComboBox *>())
+    if (combo->isEditable() && combo->findText("10.5") >= 0)
+      size = combo;
+  req(size && size->itemText(0) == "<默认>", "default size option");
+  auto choose = [&](const QString &value) {
+    size->setCurrentText(value);
+    QTest::keyClick(size->lineEdit(), Qt::Key_Return);
+    app.processEvents();
+  };
+  ed->setPureMarkdownMode(false);
+  ed->load("# One\n\n## Two\n\n正文 **粗体**\n\n- 列表", {});
+  QTest::keyClick(page, Qt::Key_Plus, Qt::ControlModifier);
+  page->selectAll();
+  choose("24");
+  req(Markdown::write(page->document()).contains("font-size:"), "custom size written");
+  size->setCurrentIndex(0);
+  size->activated(0);
+  app.processEvents();
+  auto checkSizes = [&] {
+    auto *doc = page->document();
+    const auto bodySize = doc->defaultFont().pointSizeF();
+    req(bodySize > 11, "zoomed");
+    req(qAbs(doc->find("One").charFormat().fontPointSize() - 2 * bodySize) < 0.01 &&
+        qAbs(doc->find("Two").charFormat().fontPointSize() - 1.6 * bodySize) < 0.01,
+        "each heading inherits its own level");
+    req(!doc->find("正文").charFormat().hasProperty(QTextFormat::FontPointSize) &&
+        !doc->find("列表").charFormat().hasProperty(ZoomMeta::PointSize) &&
+        doc->find("粗体").charFormat().fontWeight() >= QFont::Bold, "body inherits, bold preserved");
+    req(!Markdown::write(doc).contains("font-size:"), "no CSS size after reset");
+  };
+  checkSizes();
+  page->undoWithCursor();
+  req(Markdown::write(page->document()).contains("font-size:"), "undo size reset");
+  page->redoWithCursor();
+  checkSizes();
+  rich = RichDocument::write(page->document());
+  req(!rich.contains("font-size:"), "computed sizes omitted from cache CSS");
+  ed->load(Markdown::write(page->document()), rich);
+  checkSizes();
+  ed->load("## 标题 $x$ `abc`\n\n正文 $y$\n\n```\ncode 代码\n```", {});
+  page->selectAll();
+  choose("24");
+  auto fontOptions = [&] {
+    for (auto *action : d.findChildren<QAction *>())
+      if (action->text() == "字体和字号") {
+        action->trigger();
+        return;
+      }
+    req(false, "font options");
+  };
+  QTimer::singleShot(0, [&] {
+    auto *dialog = qobject_cast<QDialog *>(app.activeModalWidget());
+    req(dialog, "selection font options");
+    for (auto *check : dialog->findChildren<QCheckBox *>())
+      if (check->text() == "<默认>")
+        check->click();
+    for (auto *button : dialog->findChildren<QPushButton *>())
+      if (button->text() == "保存") {
+        button->click();
+        return;
+      }
+    req(false, "save selection settings");
+  });
+  fontOptions();
+  auto checkSpecial = [&] {
+    app.processEvents();
+    auto *doc = page->document();
+    const double body = doc->defaultFont().pointSizeF();
+    int formulas = 0;
+    for (auto b = doc->begin(); b.isValid(); b = b.next())
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto f = it.fragment().charFormat();
+        if (!FormulaMeta::isFormula(f))
+          continue;
+        ++formulas;
+        req(qAbs(FormulaMeta::displayFontSize(f, ZoomMeta::factor(doc)) -
+                 (b.blockFormat().headingLevel() ? 1.6 : 1.0) * body) < 0.01, "formula inherits block size");
+      }
+    req(formulas == 2, "both formulas");
+    req(qAbs(doc->find("abc").charFormat().fontPointSize() - 1.6 * body) < 0.01,
+        "inline code follows heading");
+    const auto blockSize = doc->find("code").charFormat().fontPointSize();
+    req(blockSize == 0 || qAbs(blockSize - body) < 0.01, "fenced code follows body");
+    req(!Markdown::write(doc).contains("font-size:"), "dialog resets selection sizes");
+  };
+  checkSpecial();
+  const auto saved = Markdown::write(page->document());
+  rich = RichDocument::write(page->document());
+  page->moveCursor(QTextCursor::Start);
+  QTimer::singleShot(0, [&] {
+    auto *dialog = qobject_cast<QDialog *>(app.activeModalWidget());
+    req(dialog, "global font options");
+    dialog->findChild<QDoubleSpinBox *>()->setValue(15);
+    dialog->accept();
+  });
+  fontOptions();
+  req(page->document()->defaultFont().pointSizeF() >= 15, "changed global size");
+  checkSpecial();
+  ed->load(saved, rich);
+  checkSpecial();
+  ed->load(saved, {});
+  checkSpecial();
+  ed->load("<span style=\"font-size:23px;color:#ab1234;--x:'a;b';letter-spacing:2px\">AB</span>", {});
+  page->setTextCursor(page->document()->find("A"));
+  choose("<默认>");
+  const auto first = page->document()->find("A").charFormat();
+  req(!first.hasProperty(QTextFormat::FontPixelSize) && !first.hasProperty(QTextFormat::FontPointSize) &&
+      !first.stringProperty(InlineMeta::ExtraCss).contains("font-size") &&
+      first.stringProperty(InlineMeta::ExtraCss).contains("--x:'a;b'") &&
+      first.stringProperty(InlineMeta::ExtraCss).contains("letter-spacing") &&
+      first.foreground().color() == QColor("#ab1234"), "remove only selected font size");
+  req(page->document()->find("B").charFormat().stringProperty(InlineMeta::ExtraCss).contains("font-size"),
+      "adjacent CSS preserved");
+  page->moveCursor(QTextCursor::End);
+  choose("<默认>");
+  QTest::keyClicks(page, "C");
+  const auto typed = page->document()->find("C").charFormat();
+  req(!typed.hasProperty(QTextFormat::FontPixelSize) && !typed.hasProperty(QTextFormat::FontPointSize) &&
+      !typed.stringProperty(InlineMeta::ExtraCss).contains("font-size"), "subsequent typing inherits");
  std::cerr<<"ok\n";return 0;
 }

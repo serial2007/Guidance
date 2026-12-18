@@ -144,13 +144,6 @@ class Formatting {
     int a, b;
     QTextCharFormat format;
   };
-  struct StyleToggle {
-    QPointer<QTextDocument> document;
-    int revision = -1, start = 0, end = 0;
-    QAction *action = nullptr;
-    QList<Run> original;
-  } lastToggle;
-
   static void applyRuns(QTextCursor c, const QList<Run> &runs) {
     if (runs.isEmpty())
       return;
@@ -357,8 +350,7 @@ public:
       }
     }
   }
-  void changeSelection(std::function<void(QTextCharFormat &)> update, bool includeFormulas = false,
-                       QList<Run> *original = nullptr) {
+  void changeSelection(std::function<void(QTextCharFormat &)> update, bool includeFormulas = false) {
     const auto c = page->textCursor();
     if (!c.hasSelection() || page->isReadOnly())
       return;
@@ -367,39 +359,11 @@ public:
       const auto before = f;
       update(f);
       preserveLink(before, f);
-      if (f != before) {
+      if (f != before)
         runs.append({from, to, f});
-        if (original)
-          original->append({from, to, before});
-      }
     }, includeFormulas);
     applyRuns(c, runs);
   }
-  void resetToggle() { lastToggle = {}; }
-  void toggleStyle(QAction *action, std::function<void(QTextCharFormat &)> update) {
-    const auto c = page->textCursor();
-    if (page->isReadOnly())
-      return;
-    if (!c.hasSelection()) {
-      resetToggle();
-      return changeText(update);
-    }
-    // A second toggle on an unchanged range restores even mixed weights,
-    // underline styles and unstyled runs. It remains a separate undo step.
-    auto previous = std::exchange(lastToggle, {});
-    if (previous.action == action && previous.document == c.document() &&
-        previous.revision == c.document()->revision() &&
-        previous.start == c.selectionStart() && previous.end == c.selectionEnd()) {
-      applyRuns(c, previous.original);
-      return;
-    }
-    QList<Run> original;
-    changeSelection(update, false, &original);
-    if (!original.isEmpty())
-      lastToggle = {c.document(), c.document()->revision(), c.selectionStart(), c.selectionEnd(),
-                    action, std::move(original)};
-  }
-
   static QList<QPair<int, int>> inlineCodeRanges(const QTextBlock &block) {
     QList<QPair<int, int>> result;
     if (!block.isValid() || Markdown::code(block))
@@ -547,6 +511,64 @@ public:
         return true;
     return false;
   }
+  static void defaultTextSize(QTextCharFormat &f, const QTextDocument *doc, int level) {
+    f.clearProperty(QTextFormat::FontSizeAdjustment);
+    f.clearProperty(InlineMeta::PointSize);
+    f.clearProperty(MonoMeta::BasePointSize);
+    if (f.hasProperty(InlineMeta::ExtraCss)) {
+      const auto css = SourceFormat::withoutFontSize(f.stringProperty(InlineMeta::ExtraCss));
+      if (css.isEmpty())
+        f.clearProperty(InlineMeta::ExtraCss);
+      else
+        f.setProperty(InlineMeta::ExtraCss, css);
+    }
+    const bool computed = level > 0 || f.fontFixedPitch();
+    const double points = computed ? doc->defaultFont().pointSizeF() * guidanceHeadingScale(level) : 0;
+    ZoomMeta::setDisplayPointSize(f, points, ZoomMeta::factor(doc), computed);
+  }
+
+  void applyTextSize(double points) {
+    auto cursor = page->textCursor();
+    if (page->isReadOnly())
+      return;
+    auto *doc = cursor.document();
+    cursor.beginEditBlock();
+    changeCodeFontSizes({}, points);
+    if (points > 0) {
+      if (cursor.hasSelection() || !cursorInInlineCode(cursor))
+        changeText([&](QTextCharFormat &f) {
+          ZoomMeta::setDisplayPointSize(f, points, ZoomMeta::factor(doc));
+          f.clearProperty(QTextFormat::FontSizeAdjustment);
+        });
+    } else if (cursor.hasSelection()) {
+      QList<Run> runs;
+      selectedTextRuns(cursor, [&](int from, int to, QTextCharFormat f) {
+        const auto before = f;
+        defaultTextSize(f, doc, doc->findBlock(from).blockFormat().headingLevel());
+        if (f != before)
+          runs.append({from, to, f});
+      });
+      applyRuns(cursor, runs);
+      // A list marker's size is inherited by the whole item on HTML import.
+      for (auto b = doc->findBlock(cursor.selectionStart());
+           b.isValid() && b.position() < cursor.selectionEnd(); b = b.next()) {
+        if (!b.textList() || cursor.selectionStart() > b.position() ||
+            cursor.selectionEnd() < b.position() + b.length() - 1)
+          continue;
+        auto f = b.charFormat();
+        defaultTextSize(f, doc, b.blockFormat().headingLevel());
+        if (f != b.charFormat())
+          QTextCursor(b).setBlockCharFormat(f);
+      }
+    } else if (!cursorInInlineCode(cursor)) {
+      changeText([&](QTextCharFormat &f) {
+        defaultTextSize(f, doc, cursor.blockFormat().headingLevel());
+      });
+    }
+    cursor.endEditBlock();
+  }
+
+  // Zero selects the enclosing style; a negative value steps the current size.
   void changeCodeFontSizes(std::function<double(double)> nextSize,
                            double absolutePoints = -1.0) {
     struct Change {
@@ -577,9 +599,12 @@ public:
     };
     QList<Change> changes;
     QList<BlockChange> blockChanges;
-    auto changeFragment = [&](int from, int to, const QTextCharFormat &format) {
-      if (from >= to)
-        return;
+    auto resized = [&](const QTextCharFormat &format, int level) {
+      QTextCharFormat next = format;
+      if (absolutePoints == 0) {
+        defaultTextSize(next, doc, level);
+        return next;
+      }
       const bool cjkMono =
           format.hasProperty(MonoMeta::BasePointSize) &&
           format.property(MonoMeta::BasePointSize).toDouble() > 0.1;
@@ -588,14 +613,18 @@ public:
                   : (format.fontPointSize() > 0 ? format.fontPointSize()
                                                 : defaultDisplay);
       const double target = targetFor(current);
-      if (target <= 0)
-        return;
-      QTextCharFormat next = format;
+      next.clearProperty(FontMeta::AutoSize);
       if (cjkMono)
         next.setProperty(MonoMeta::BasePointSize, target / factor);
       else
         ZoomMeta::setDisplayPointSize(next, target, factor);
       next.clearProperty(QTextFormat::FontSizeAdjustment);
+      return next;
+    };
+    auto changeFragment = [&](int from, int to, const QTextCharFormat &format, int level) {
+      if (from >= to)
+        return;
+      const auto next = resized(format, level);
       if (next != format)
         changes.append({from, to, next});
     };
@@ -606,29 +635,14 @@ public:
         for (auto it = b.begin(); !it.atEnd(); ++it) {
           const auto frag = it.fragment();
           changeFragment(frag.position(), frag.position() + frag.length(),
-                         frag.charFormat());
+                         frag.charFormat(), 0);
         }
         QTextCursor bc(doc);
         bc.setPosition(b.position());
         const auto bcf = bc.blockCharFormat();
-        const bool cjkMono =
-            bcf.hasProperty(MonoMeta::BasePointSize) &&
-            bcf.property(MonoMeta::BasePointSize).toDouble() > 0.1;
-        const double current =
-            cjkMono ? bcf.property(MonoMeta::BasePointSize).toDouble() * factor
-                    : (bcf.fontPointSize() > 0 ? bcf.fontPointSize()
-                                               : defaultDisplay);
-        const double target = targetFor(current);
-        if (target > 0) {
-          QTextCharFormat next = bcf;
-          if (cjkMono)
-            next.setProperty(MonoMeta::BasePointSize, target / factor);
-          else
-            ZoomMeta::setDisplayPointSize(next, target, factor);
-          next.clearProperty(QTextFormat::FontSizeAdjustment);
-          if (next != bcf)
-            blockChanges.append({b.position(), next});
-        }
+        const auto next = resized(bcf, 0);
+        if (next != bcf)
+          blockChanges.append({b.position(), next});
         if (!Markdown::sameCodeBlock(b, b.next()))
           break;
       }
@@ -665,11 +679,13 @@ public:
         double baseFont = cf.property(FormulaMeta::FontSize).toDouble();
         if (baseFont <= 0.01)
           baseFont = defaultDisplay / factor;
-        const double target = targetFor(baseFont * factor);
+        const double target = absolutePoints == 0
+            ? defaultDisplay * guidanceHeadingScale(block.blockFormat().headingLevel())
+            : targetFor(baseFont * factor);
         if (target <= 0)
           continue;
         QTextCharFormat next = cf;
-        FormulaMeta::setBaseFontSize(next, target / factor, factor);
+        FormulaMeta::setBaseFontSize(next, target / factor, factor, absolutePoints == 0);
         if (next != cf)
           changes.append({from, to, next});
       }
@@ -715,21 +731,13 @@ public:
         const int a = qMax(from, frag.position());
         const int z = qMin(to, frag.position() + frag.length());
         if (a < z)
-          changeFragment(a, z, frag.charFormat());
+          changeFragment(a, z, frag.charFormat(), b.blockFormat().headingLevel());
       }
     }
     if (!hasSelection && changes.isEmpty() && blockChanges.isEmpty() &&
         original.charFormat().fontFixedPitch() &&
         !Markdown::code(original.block())) {
-      auto f = original.charFormat();
-      const double current =
-          f.fontPointSize() > 0 ? f.fontPointSize() : defaultDisplay;
-      const double target = targetFor(current);
-      if (target > 0) {
-        ZoomMeta::setDisplayPointSize(f, target, factor);
-        f.clearProperty(QTextFormat::FontSizeAdjustment);
-        page->mergeCurrentCharFormat(f);
-      }
+      page->setCurrentCharFormat(resized(original.charFormat(), original.blockFormat().headingLevel()));
       return;
     }
     if (changes.isEmpty() && blockChanges.isEmpty())
@@ -859,7 +867,7 @@ public:
           if (markdownOnly && b.blockFormat().headingLevel() > 0) {
             const auto zoom = ZoomMeta::factor(doc);
             ZoomMeta::setDisplayPointSize(next, doc->defaultFont().pointSizeF() *
-                guidanceHeadingScale(b.blockFormat().headingLevel()), zoom);
+                guidanceHeadingScale(b.blockFormat().headingLevel()), zoom, true);
           }
           if (next != f)
             changes.append({base + i, base + j, next});
@@ -889,13 +897,10 @@ public:
     page->setFocus();
   }
 
-  void applyFontConfig(const QStringList &primary, const QString &english,
-                       double points) {
+  void applyFontConfig(const QStringList &primary, const QString &english) {
     auto original = page->textCursor();
     if (!original.hasSelection())
       return;
-    if (points > 0)
-      changeCodeFontSizes([](double) { return 0.0; }, points);
     struct Change {
       int from, to;
       QTextCharFormat format;
@@ -931,10 +936,6 @@ public:
             f.setFontFamilies(primary);
           else
             f.clearProperty(QTextFormat::FontFamilies);
-          if (points > 0) {
-            ZoomMeta::setDisplayPointSize(f, points, ZoomMeta::factor(doc));
-            f.clearProperty(QTextFormat::FontSizeAdjustment);
-          }
           f.clearProperty(FontMeta::AutoFamily);
           f.clearProperty(FontMeta::MissingFamilies);
           if (!primary.isEmpty() || !english.isEmpty()) {
@@ -966,6 +967,15 @@ public:
 
   void fonts(std::function<void()> applyGlobal,
              std::function<void()> applyCodeFont = {}) {
+    auto sizeRow = [](QFormLayout *form, QDoubleSpinBox *points) {
+      auto *row = new QHBoxLayout;
+      auto *reset = new QCheckBox("<默认>");
+      row->addWidget(points, 1);
+      row->addWidget(reset);
+      QObject::connect(reset, &QCheckBox::toggled, points, &QWidget::setDisabled);
+      form->addRow("字号", row);
+      return reset;
+    };
     if (codeOnly()) {
       QDialog dialog(page);
       dialog.setWindowTitle("代码字体和字号");
@@ -975,6 +985,7 @@ public:
       family.addItems(monospaceFamilies());
       const auto f = page->textCursor().charFormat();
       family.setCurrentText(MonoMeta::family(f, "<默认>"));
+      const int initialFamily = family.currentIndex();
       form.addRow("等宽字体", &family);
       QDoubleSpinBox points;
       points.setRange(5, 200);
@@ -982,7 +993,7 @@ public:
       points.setValue(base > 0 ? base * ZoomMeta::factor(page->document()) :
                       f.fontPointSize() > 0 ? f.fontPointSize() : page->document()->defaultFont().pointSizeF());
       const double initial = points.value();
-      form.addRow("字号", &points);
+      auto *reset = sizeRow(&form, &points);
       QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
       form.addRow(&buttons);
       QObject::connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -990,9 +1001,10 @@ public:
       if (dialog.exec() == QDialog::Accepted) {
         auto edit = page->textCursor();
         edit.beginEditBlock();
-        changeCodeFamily(family.currentIndex() ? family.currentText() : QString());
-        if (points.value() != initial)
-          changeCodeFontSizes([](double) { return 0.0; }, points.value());
+        if (family.currentIndex() != initialFamily)
+          changeCodeFamily(family.currentIndex() ? family.currentText() : QString());
+        if (reset->isChecked() || points.value() != initial)
+          changeCodeFontSizes({}, reset->isChecked() ? 0 : points.value());
         edit.endEditBlock();
       }
       return;
@@ -1120,7 +1132,10 @@ public:
     points->setSingleStep(1.0);
     points->setSuffix(" pt");
     points->setValue(initialSize);
-    form->addRow("字号", points);
+    initialSize = points->value();
+    auto *resetSize = selected ? sizeRow(form, points) : nullptr;
+    if (!selected)
+      form->addRow("字号", points);
 
     auto monoFamilies = monospaceFamilies();
     QString selectedCodeFont = codeFontFamily();
@@ -1244,6 +1259,8 @@ public:
     auto *saveButton = actions->addButton("保存", QDialogButtonBox::ActionRole);
     auto *globalButton =
         actions->addButton("设置为默认", QDialogButtonBox::ActionRole);
+    if (resetSize)
+      QObject::connect(resetSize, &QCheckBox::toggled, globalButton, &QWidget::setDisabled);
     layout->addWidget(actions);
     QObject::connect(actions, &QDialogButtonBox::rejected, &dialog,
                      &QDialog::reject);
@@ -1251,6 +1268,7 @@ public:
                      [&] { dialog.done(selected ? 2 : 1); });
     QObject::connect(globalButton, &QPushButton::clicked, &dialog,
                      [&] { dialog.done(1); });
+    const int initialEnglish = englishCombo->currentIndex();
     dialog.adjustSize();
     const int result = dialog.exec();
     if (!result)
@@ -1313,10 +1331,19 @@ public:
       if (applyGlobal)
         applyGlobal();
     } else {
-      if (defaultFontMode)
-        applyFontConfig(QStringList(), QString(), finalSize);
-      else
-        applyFontConfig(finalQueue, finalEnglish, finalSize);
+      // Saving a family change must not freeze every heading at the
+      // displayed size of the selection's active end (or vice versa).
+      const bool familyChanged = defaultFontMode != usingDefault ||
+          useQueue->isChecked() != savedQueueMode || englishCombo->currentIndex() != initialEnglish ||
+          (useQueue->isChecked() ? currentQueue() != queue : singleFont->currentText() != queue.first());
+      cursor.beginEditBlock();
+      if (familyChanged)
+        applyFontConfig(finalQueue, finalEnglish);
+      if (resetSize && resetSize->isChecked())
+        applyTextSize(0);
+      else if (finalSize != initialSize)
+        applyTextSize(finalSize);
+      cursor.endEditBlock();
     }
     if (applyCodeFont)
       applyCodeFont();

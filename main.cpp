@@ -1721,12 +1721,17 @@ class Diary : public QMainWindow {
         result.wrapped = true;
       }
       auto *item = order.at(index);
+      const bool title = query.target != Office::FileSearch::BodyOnly && query.pattern.contains(item->text(0));
+      if (query.target == Office::FileSearch::TitlesOnly && !title)
+        continue;
       const auto file = item->data(0, EntryFile).toString();
       if (!file.isEmpty() && !entryLocks.contains(file) && !refreshEntry(item)) {
         ++result.skipped;
         continue;
       }
-      if (!text->containsMatch(item->data(0, Body).toString(), item->data(0, Rich).toString(), query))
+      const bool body = (!title || backwards) &&
+          text->containsMatch(item->data(0, Body).toString(), item->data(0, Rich).toString(), query);
+      if (!body && !title)
         continue;
       if (query.replaceAll) {
         // Use the normal editor, lock, history and save path. Do not select
@@ -1746,6 +1751,8 @@ class Diary : public QMainWindow {
         break;
       auto *owner = isSecondLevel(item) ? itemOwner(item) : item;
       QSignalBlocker blockTree(tree), blockBranch(branch);
+      for (auto *parent = owner->parent(); parent; parent = parent->parent())
+        tree->expandItem(parent);
       tree->setCurrentItem(owner);
       tree->scrollToItem(owner);
       if (branch->owner() != owner)
@@ -1754,6 +1761,7 @@ class Diary : public QMainWindow {
         selectBranchEntry(owner, item);
       else
         branch->setCurrentItem(nullptr);
+      result.titleHit = title && !body;
       result.title = RecentFiles::pageTitle(item);
       if (result.title.isEmpty())
         result.title = "未命名";
@@ -2663,7 +2671,8 @@ public:
     text->setupFileSearch([this] {
       return !markdownFileMode && active && active != recentPage
                  ? static_cast<Entry *>(active)->id : QString();
-    }, [this](const Office::FileSearch &query) { return searchFiles(query); });
+    }, [this] { return active ? active->text(0) : QString(); },
+    [this](const Office::FileSearch &query) { return searchFiles(query); });
     text->touched = [this] {
       if (active == recentPage || text->isReadOnly())
         return;

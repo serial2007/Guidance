@@ -129,9 +129,7 @@ inline QString write(QTextDocument *doc) {
       auto cf = frag.charFormat();
       if (!FormulaMeta::isFormula(cf))
         continue;
-      double font = FormulaMeta::effectiveFontSize(cf, ZoomMeta::factor(doc));
-      if (font <= 0.1)
-        font = cf.property(FormulaMeta::FontSize).toDouble();
+      const double font = FormulaMeta::storedFontSize(cf, ZoomMeta::factor(doc));
       QJsonArray run{frag.position() - b.position(),
                      cf.property(FormulaMeta::Source).toString(),
                      cf.property(FormulaMeta::Display).toBool(),
@@ -258,6 +256,10 @@ inline QString write(QTextDocument *doc) {
           cf.setFontPointSize(base);
         changed = true;
       }
+      if (cf.boolProperty(FontMeta::AutoSize)) {
+        ZoomMeta::setDisplayPointSize(cf, 0, 1);
+        changed = true;
+      }
       if (changed)
         cleanups.append({frag.position(), frag.position() + frag.length(), cf});
     }
@@ -285,6 +287,8 @@ inline QString write(QTextDocument *doc) {
     // Keep it separate so text reset to the default cannot inherit it again.
     if (b.textList())
       bcf.clearProperty(QTextFormat::FontFamilies);
+    if (bcf.boolProperty(FontMeta::AutoSize))
+      ZoomMeta::setDisplayPointSize(bcf, 0, 1);
     if (bcf.hasProperty(ZoomMeta::PointSize)) {
       const double base = bcf.property(ZoomMeta::PointSize).toDouble();
       if (base > 0)
@@ -556,6 +560,8 @@ inline bool read(QTextDocument *doc, const QString &html) {
       imageFormat.setProperty(FormulaMeta::Source, source);
       imageFormat.setProperty(FormulaMeta::Display, display);
       imageFormat.setProperty(FormulaMeta::FontSize, fs > 0 ? fs : 11.0);
+      if (fs == 0)
+        imageFormat.setProperty(FontMeta::AutoSize, true);
       imageFormat.setProperty(FormulaMeta::WidthAt10, w10);
       imageFormat.setProperty(FormulaMeta::HeightAt10, h10);
       FormulaMeta::readColors(imageFormat, range, 6);

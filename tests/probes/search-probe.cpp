@@ -184,6 +184,42 @@ int main(int argc, char **argv) {
   next();
   check(branch->current() == last && notice->text().contains("找不到"), "no match stays put");
   action("只读模式");
+  scope->setCurrentText("整个日记本");
+  child->setText(0, "心理学：聚光燈效應");
+  secret->setText(0, "聚光灯效应");
+  tree->setCurrentItem(other);
+  source->insertPlainText("聚光灯效应");
+  source->moveCursor(QTextCursor::Start);
+  needle->setText("聚光灯效应");
+  auto *find = named<QPushButton>(*panel, "查找");
+  check(find->isVisible() && find->x() > needle->x(), "visible search button to the right");
+  find->click();
+  check(branch->current() == child && chapter->isExpanded() && !source->textCursor().hasSelection() &&
+        notice->text().contains("A/Chapter/心理学：聚光燈效應") && notice->text().contains("匹配词条名"),
+        "title-only match before body mentions, skip private title");
+  next();
+  check(tree->currentItem() == other && source->textCursor().selectedText() == "聚光灯效应",
+        "next from title reaches body");
+  prev();
+  check(branch->current() == child && notice->text().contains("匹配词条名"), "reverse to title");
+  value->setText("换");
+  click("全部替换");
+  check(child->text(0) == "心理学：聚光燈效應" && notice->text().contains("1 处"),
+        "replace only body mentions");
+  needle->setText("聚光灯");
+  QTest::keyClick(needle, Qt::Key_Return);
+  check(notice->text().contains("当前词条") && notice->text().contains("匹配词条名"), "current title");
+  variants->click();
+  click("查找");
+  check(notice->text().contains("找不到"), "literal title search skips private entries");
+  variants->click();
+  needle->setText("chapter");
+  click("查找");
+  check(branch->current() == chapter && notice->text().contains("匹配词条名"), "title before own body");
+  next();
+  check(source->textCursor().selectedText() == "chapter", "same entry body after title");
+  prev();
+  check(notice->text().contains("匹配词条名"), "previous from first body hit reaches title");
   cross->click();
   QTextDocument rich;
   Markdown::read(&rich, "key middle key");

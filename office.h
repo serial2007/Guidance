@@ -123,21 +123,35 @@ inline QString formatFontSizeValue(double value) {
   return QString::number(qRound(value * 10.0) / 10.0);
 }
 
+class FontSizeValidator : public QDoubleValidator {
+public:
+  using QDoubleValidator::QDoubleValidator;
+  State validate(QString &text, int &pos) const override {
+    if (text == "<默认>")
+      return Acceptable;
+    if (QStringLiteral("<默认>").startsWith(text))
+      return Intermediate;
+    return QDoubleValidator::validate(text, pos);
+  }
+};
+
 class Office : public QWidget {
 public:
   struct FileSearch {
+    enum Target { BodyOnly, TitlesOnly, Both };
     const SearchPattern &pattern;
     QString rootId;
     bool backwards;
     // Called only after opening a matching file with a write lock.
     std::function<int()> replaceAll;
+    Target target = BodyOnly;
   };
   struct FileResult {
     QString title;
-    bool wrapped = false;
+    bool wrapped = false, titleHit = false;
     int replacements = 0, files = 0, skipped = 0;
   };
-  std::function<QString()> currentEntryId;
+  std::function<QString()> currentEntryId, currentEntryName;
   std::function<FileResult(const FileSearch &)> searchFiles;
   std::function<SourceFormat::Origins *()> sourceOrigins;
   std::function<void()> paragraphDefaultsChanged;
@@ -201,7 +215,7 @@ private:
   QLabel *searchNotice = new QLabel;
   QTextCursor rangeStart, rangeEnd;
   QString scopeRoot;
-  bool searchingFiles = false;
+  bool searchingFiles = false, atTitle = false, freshSearch = true;
   QWidget *search = new QWidget;
   QTextCharFormat brush;
   double brushPoints = 0;
@@ -521,8 +535,9 @@ private:
     }
     const QString sizeText =
         changeSize && !chosen.isEmpty() ? chosen : size->currentText();
-    auto points = sizeText.toDouble();
-    if (changeSize && (points < 5 || points > 200))
+    const bool resetSize = sizeText.trimmed() == "<默认>";
+    const double points = resetSize ? 0 : sizeText.toDouble();
+    if (changeSize && !resetSize && (points < 5 || points > 200))
       return;
     QString name = (chosen.isEmpty() ? family->currentText() : chosen).trimmed();
     if (!changeSize) {
@@ -534,7 +549,7 @@ private:
             (english.isEmpty() ? QString() : QStringLiteral("+") + english);
         rememberRecentFont(composite);
         if (c.hasSelection()) {
-          formatting->applyFontConfig(primary, english, 0.0);
+          formatting->applyFontConfig(primary, english);
         } else if (!Markdown::code(c.block()) &&
                    !formatting->cursorInInlineCode(c) &&
                    Markdown::supportsScriptFont(c.charFormat())) {
@@ -575,37 +590,16 @@ private:
       name = resolved;
       rememberRecentFont(name);
     }
-    const double zoom = ZoomMeta::factor(page->document());
-    auto update = [=](QTextCharFormat &f) {
-      if (changeSize) {
-        ZoomMeta::setDisplayPointSize(f, points, zoom);
-        f.clearProperty(QTextFormat::FontSizeAdjustment);
-      } else {
+    if (changeSize)
+      formatting->applyTextSize(points);
+    else if (c.hasSelection() || Markdown::supportsScriptFont(c.charFormat()))
+      formatting->changeText([&](QTextCharFormat &f) {
         f.setFontFamilies({name});
         f.clearProperty(FontMeta::AutoFamily);
         f.clearProperty(FontMeta::MissingFamilies);
         f.clearProperty(FontMeta::Queue);
         f.clearProperty(FontMeta::English);
-      }
-    };
-    if (changeSize) {
-      c.beginEditBlock();
-      formatting->changeCodeFontSizes([](double) { return 0.0; }, points);
-      if (c.hasSelection())
-        formatting->changeSelection(update);
-      else if (!Markdown::code(c.block()) &&
-               !formatting->cursorInInlineCode(c) &&
-               Markdown::supportsScriptFont(c.charFormat())) {
-        QTextCharFormat f;
-        update(f);
-        page->mergeCurrentCharFormat(f);
-      }
-      c.endEditBlock();
-    } else if (c.hasSelection()) {
-      formatting->changeSelection(update);
-    } else if (Markdown::supportsScriptFont(c.charFormat())) {
-      formatting->changeText(update);
-    }
+      });
     if (!changeSize) {
       family->setCurrentText(name);
       family->lineEdit()->setCursorPosition(0);
@@ -619,7 +613,7 @@ private:
         }
       });
     } else {
-      size->setCurrentText(formatFontSizeValue(points));
+      size->setCurrentText(resetSize ? "<默认>" : formatFontSizeValue(points));
       if (size->lineEdit()) {
         size->lineEdit()->setCursorPosition(0);
         size->lineEdit()->deselect();
@@ -1044,8 +1038,13 @@ public:
       QMessageBox::warning(this, "导出失败", file.errorString());
   }
   bool selectionOnly() const { return !crossFiles->isChecked() && searchScope->currentIndex() == 1; }
-  void captureScope() {
+  void resetSearchHit() {
+    atTitle = false;
+    freshSearch = true;
     searchNotice->clear();
+  }
+  void captureScope() {
+    resetSearchHit();
     rangeStart = rangeEnd = {};
     scopeRoot.clear();
     if (searchScope->currentIndex() != 1)
@@ -1113,11 +1112,32 @@ public:
       *origins = std::move(mapped);
     return count;
   }
-  void find(bool backwards = false, bool replace = false) {
+  void find(bool backwards = false, bool replace = false, bool preferTitle = false) {
     if (!readyToSearch() || (replace && page->isReadOnly()))
       return;
     const QString needle = findText->text();
     auto c = activeCursor();
+    const bool titles = crossFiles->isChecked() && !replace;
+    const bool fromTitle = std::exchange(atTitle, false) && c.position() == 0 && !c.hasSelection();
+    const bool first = std::exchange(freshSearch, false);
+    const auto currentTitle = titles ? currentEntryName() : QString();
+    const bool matchesTitle = titles && searchPattern.contains(currentTitle);
+    auto showTitle = [&](const QString &title, QStringList notice, bool changed) {
+      atTitle = true;
+      setActiveCursor(QTextCursor(activeDocument()));
+      notice << (changed ? "已切换到：" : "当前词条：") + title << "匹配词条名";
+      searchNotice->setText(notice.join(" · "));
+    };
+    // A new query can locate an entry without opening every file that
+    // happens to mention it. Subsequent navigation follows notebook order.
+    if (titles && first && preferTitle) {
+      if (matchesTitle)
+        return showTitle(currentTitle, {}, false);
+      QScopedValueRollback<bool> guard(searchingFiles, true);
+      const auto result = searchFiles({searchPattern, scopeRoot, false, {}, FileSearch::TitlesOnly});
+      if (result.titleHit)
+        return showTitle(result.title, result.wrapped ? QStringList{"已回绕到开头"} : QStringList{}, true);
+    }
     const bool inside = c.selectionStart() >= firstPosition() && c.selectionEnd() <= lastPosition();
     bool replaced = false;
     if (replace && inside && c.hasSelection() && !c.hasComplexSelection() &&
@@ -1136,23 +1156,33 @@ public:
       return !hit.isNull() && hit.selectionStart() >= firstPosition() && hit.selectionEnd() <= lastPosition()
                  ? hit : QTextCursor{};
     };
-    auto hit = locate(start);
+    auto hit = backwards && fromTitle ? QTextCursor{} : locate(start);
     QStringList notice;
     if (replaced)
       notice << "已替换 1 处";
     if (hit.isNull()) {
+      // The title is one logical hit immediately before the file's body.
+      if (backwards && !fromTitle && matchesTitle)
+        return showTitle(currentTitle, notice, false);
       FileResult result;
       if (crossFiles->isChecked()) {
         QScopedValueRollback<bool> guard(searchingFiles, true);
-        result = searchFiles({searchPattern, scopeRoot, backwards, {}});
+        result = searchFiles({searchPattern, scopeRoot, backwards, {},
+                              titles ? FileSearch::Both : FileSearch::BodyOnly});
       }
       if (result.wrapped || result.title.isEmpty())
         notice << (backwards ? "已回绕到末尾" : "已回绕到开头");
-      if (!result.title.isEmpty())
-        notice << "已切换到：" + result.title;
       if (result.skipped)
         notice << QString("跳过 %1 个无法读取的文件").arg(result.skipped);
+      if (result.titleHit)
+        return showTitle(result.title, notice, true);
+      if (result.title.isEmpty() && !backwards && matchesTitle)
+        return showTitle(currentTitle, notice, false);
+      if (!result.title.isEmpty())
+        notice << "已切换到：" + result.title;
       hit = locate(boundary());
+      if (hit.isNull() && result.title.isEmpty() && matchesTitle)
+        return showTitle(currentTitle, notice, false);
       if (hit.isNull())
         notice << "找不到：" + needle;
     }
@@ -1163,6 +1193,7 @@ public:
   void replaceAll() {
     if (!readyToSearch() || page->isReadOnly())
       return;
+    resetSearchHit();
     const auto replaceHere = [this] {
       auto c = searchPattern.find(activeDocument(), firstPosition());
       if (c.isNull() || c.selectionEnd() > lastPosition())
@@ -1207,7 +1238,7 @@ public:
     chineseVariants->setChecked(true);
     chineseVariants->setToolTip("简体字和繁体字都能匹配，替换内容按输入原样写入。");
     options->addWidget(chineseVariants);
-    crossFiles->setToolTip("按词条树中序查找。跳过其他私密分支，全部替换会跳过只读文件。");
+    crossFiles->setToolTip("查找词条名和正文，替换仅作用于正文。跳过其他私密分支，全部替换会跳过只读文件。");
     options->addWidget(crossFiles);
     options->addWidget(new QLabel("范围："));
     options->addWidget(searchScope);
@@ -1227,16 +1258,18 @@ public:
       captureScope();
     });
     connect(searchScope, &QComboBox::currentIndexChanged, this, [this] { captureScope(); });
-    connect(findText, &QLineEdit::textChanged, searchNotice, &QLabel::clear);
-    connect(matchCase, &QCheckBox::toggled, searchNotice, &QLabel::clear);
-    connect(chineseVariants, &QCheckBox::toggled, searchNotice, &QLabel::clear);
+    connect(findText, &QLineEdit::textChanged, this, &Office::resetSearchHit);
+    connect(matchCase, &QCheckBox::toggled, this, &Office::resetSearchHit);
+    connect(chineseVariants, &QCheckBox::toggled, this, &Office::resetSearchHit);
     auto button = [&](QString name, auto fn) {
       auto *b = new QPushButton(name);
       row->addWidget(b);
       connect(b, &QPushButton::clicked, this, fn);
       return b;
     };
-    connect(findText, &QLineEdit::returnPressed, this, [this] { find(); });
+    const auto searchNow = [this] { find(false, false, true); };
+    connect(findText, &QLineEdit::returnPressed, this, searchNow);
+    button("查找", searchNow)->setToolTip("跨文件时优先查找词条名（回车）");
     button("上一个", [this] { find(true); });
     button("下一个", [this] { find(); });
     replaceControls << replacement << button("替换", [this] { find(false, true); })
@@ -1256,6 +1289,7 @@ public:
   void resetSearchTarget(bool newFile = true) {
     if (searchingFiles)
       return;
+    resetSearchHit();
     crossFiles->setEnabled(currentEntryId && !currentEntryId().isEmpty());
     if (!crossFiles->isEnabled())
       crossFiles->setChecked(false);
@@ -2066,11 +2100,11 @@ public:
     family->completer()->setFilterMode(Qt::MatchContains);
     family->completer()->setCompletionMode(QCompleter::PopupCompletion);
     size->setEditable(true);
-    size->setFixedWidth(68);
+    size->setFixedWidth(qMax(68, size->fontMetrics().horizontalAdvance("<默认>") + 31));
     size->setInsertPolicy(QComboBox::NoInsert);
-    size->addItems({"8", "9", "10", "10.5", "11", "12", "14", "16", "18", "20",
+    size->addItems({"<默认>", "8", "9", "10", "10.5", "11", "12", "14", "16", "18", "20",
                     "22", "24", "26", "28", "32", "36", "48", "56", "72"});
-    auto *sizeValidator = new QDoubleValidator(5, 200, 1, size);
+    auto *sizeValidator = new FontSizeValidator(5, 200, 1, size);
     sizeValidator->setNotation(QDoubleValidator::StandardNotation);
     sizeValidator->setLocale(QLocale::c());
     size->setValidator(sizeValidator);
@@ -2347,7 +2381,7 @@ public:
         const double current = f.fontPointSize() > 0 ? f.fontPointSize() : fallback;
         ZoomMeta::setDisplayPointSize(f, nextFor(current, up), zoom);
         f.clearProperty(QTextFormat::FontSizeAdjustment);
-        page->mergeCurrentCharFormat(f);
+        page->setCurrentCharFormat(f);
       }
       if (reflowPage)
         reflowPage();

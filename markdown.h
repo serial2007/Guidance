@@ -34,6 +34,9 @@ constexpr int AutoFamily = QTextFormat::UserProperty + 70;
 constexpr int Queue = QTextFormat::UserProperty + 71;
 constexpr int English = QTextFormat::UserProperty + 72;
 constexpr int MissingFamilies = QTextFormat::UserProperty + 73;
+// Headings, code and formula images can need a concrete display size
+// even when they inherit it from the enclosing style.
+constexpr int AutoSize = QTextFormat::UserProperty + 75;
 
 // Fallback is a display choice, not a replacement for the imported font.
 inline void restoreFamilies(QTextCharFormat &f) {
@@ -186,7 +189,12 @@ inline double basePointSize(const QTextCharFormat &f) {
   return f.fontPointSize();
 }
 inline void setDisplayPointSize(QTextCharFormat &f, double points,
-                                double factor) {
+                                double factor, bool automatic = false) {
+  if (automatic)
+    f.setProperty(FontMeta::AutoSize, true);
+  else
+    f.clearProperty(FontMeta::AutoSize);
+  f.clearProperty(QTextFormat::FontPixelSize);
   if (points <= 0) {
     f.clearProperty(QTextFormat::FontPointSize);
     f.clearProperty(PointSize);
@@ -261,7 +269,7 @@ inline void applyGeometry(QTextCharFormat &f, double zoomFactor) {
   ZoomMeta::setDisplayImageSize(f, size.width(), size.height(), zoom);
 }
 inline void setBaseFontSize(QTextCharFormat &f, double newBaseFont,
-                            double zoomFactor) {
+                            double zoomFactor, bool automatic = false) {
   if (!isFormula(f) || newBaseFont <= 0.01)
     return;
   double w10 = f.property(WidthAt10).toDouble();
@@ -275,6 +283,10 @@ inline void setBaseFontSize(QTextCharFormat &f, double newBaseFont,
       f.setProperty(HeightAt10, h10);
     }
   }
+  if (automatic)
+    f.setProperty(FontMeta::AutoSize, true);
+  else
+    f.clearProperty(FontMeta::AutoSize);
   f.setProperty(FontSize, newBaseFont);
   f.clearProperty(ImageMeta::WantedWidth);
   f.clearProperty(ImageMeta::WantedHeight);
@@ -329,6 +341,13 @@ inline double effectiveFontSize(const QTextCharFormat &f, double zoomFactor,
   if (scaleOut)
     *scaleOut = scale;
   return font * scale;
+}
+// Zero is the reader's fallback to the enclosing style, not a physical size.
+inline double storedFontSize(const QTextCharFormat &f, double zoom) {
+  if (f.boolProperty(FontMeta::AutoSize))
+    return 0;
+  const double size = effectiveFontSize(f, zoom);
+  return size > 0.1 ? size : f.doubleProperty(FontSize);
 }
 }
 
@@ -906,7 +925,7 @@ inline QTextCharFormat withoutCss(QTextCharFormat f) {
            QTextFormat::FontLetterSpacingType, QTextFormat::FontStretch, QTextFormat::FontWordSpacing,
            QTextFormat::TextOutline, QTextFormat::ForegroundBrush, QTextFormat::BackgroundBrush,
            QTextFormat::TextUnderlineColor, QTextFormat::TextVerticalAlignment, InlineMeta::FamilySet,
-           InlineMeta::Family, InlineMeta::PointSize, FontMeta::AutoFamily, FontMeta::Queue,
+           InlineMeta::Family, InlineMeta::PointSize, FontMeta::AutoFamily, FontMeta::AutoSize, FontMeta::Queue,
            FontMeta::English, FontMeta::MissingFamilies, WebMeta::LocalColors, ZoomMeta::PointSize,
            MonoMeta::Cjk, MonoMeta::BasePointSize, MonoMeta::Family, InlineMeta::ExtraCss})
     f.clearProperty(key);
@@ -943,7 +962,7 @@ inline QString span(const QTextFragment &frag, bool inHeading = false,
     }
   }
   const double basePoints = ZoomMeta::basePointSize(f);
-  if (basePoints > 0 && !inHeading) {
+  if (basePoints > 0 && !inHeading && !f.boolProperty(FontMeta::AutoSize)) {
     const double displayedPoints =
         f.fontPointSize() > 0 ? f.fontPointSize() : basePoints;
     const double docPoints = defaultFont ? defaultFont->pointSizeF() : 0.0;
@@ -1254,10 +1273,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
       const auto cf = it.fragment().charFormat();
       if (!FormulaMeta::isFormula(cf))
         continue;
-      double font = FormulaMeta::effectiveFontSize(
-          cf, ZoomMeta::factor(sourceDoc));
-      if (font <= 0.1)
-        font = cf.property(FormulaMeta::FontSize).toDouble();
+      const double font = FormulaMeta::storedFontSize(cf, ZoomMeta::factor(sourceDoc));
       QJsonArray style{font};
       FormulaMeta::appendColors(style, cf);
       // Keep the original numeric entry for uncolored formulas.

@@ -100,22 +100,34 @@ int main(int argc, char **argv) {
     press();
     const auto mixed = Markdown::write(page->document());
     page->selectAll();
+    auto uniform = [&](bool on) {
+      if (!page->textCursor().hasSelection() || action->isChecked() != on)
+        return false;
+      for (auto it = page->document()->begin().begin(); !it.atEnd(); ++it)
+        if (active(it.fragment().charFormat()) != on)
+          return false;
+      return true;
+    };
     press();
-    if (active(page->document()->find("中间").charFormat())) {
-      fprintf(stderr, "FAIL %s cannot clear inside a larger selection\n", qPrintable(name));
+    if (!uniform(true)) {
+      fprintf(stderr, "FAIL %s did not apply to all selected text\n", qPrintable(name));
       ++failed;
     }
-    press();
-    if (Markdown::write(page->document()) != mixed) {
-      fprintf(stderr, "FAIL %s mixed styles lost\n", qPrintable(name));
+    action->trigger();
+    if (!uniform(false)) {
+      fprintf(stderr, "FAIL %s did not clear the whole selection\n", qPrintable(name));
       ++failed;
     }
     page->undoWithCursor();
-    if (active(page->document()->find("中间").charFormat()) || !page->textCursor().hasSelection())
+    if (!uniform(true))
       ++failed;
-    page->redoWithCursor();
+    page->undoWithCursor();
     if (Markdown::write(page->document()) != mixed)
       ++failed;
+    page->redoWithCursor();
+    if (!uniform(true))
+      ++failed;
+    page->undoWithCursor();
     auto edge = page->document()->find("中间");
     edge.setPosition(edge.selectionEnd());
     page->setTextCursor(edge);

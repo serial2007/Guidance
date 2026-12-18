@@ -119,13 +119,13 @@ inline void normalizeHeadings(QTextDocument *doc, double body, double zoom, bool
         const double stored = f.doubleProperty(FormulaMeta::FontSize);
         if (!pure && stored > 0 && qAbs(stored - body) > 0.01)
           continue;
-        FormulaMeta::setBaseFontSize(f, points, zoom);
-      } else if (Markdown::supportsScriptFont(f)) {
+        FormulaMeta::setBaseFontSize(f, points, zoom, f.boolProperty(FontMeta::AutoSize));
+      } else if (Markdown::supportsScriptFont(f) || (f.fontFixedPitch() && !f.isImageFormat())) {
         // Inline HTML in a Markdown heading loses Qt's inherited size and weight.
         const auto original = f;
         f.clearProperty(QTextFormat::FontSizeAdjustment);
         if (f.fontPointSize() <= 0 && !f.hasProperty(QTextFormat::FontPixelSize))
-          ZoomMeta::setDisplayPointSize(f, points * zoom, zoom);
+          ZoomMeta::setDisplayPointSize(f, points * zoom, zoom, true);
         if (!f.hasProperty(QTextFormat::FontWeight))
           f.setFontWeight(QFont::Bold);
         if (original == f)
@@ -1005,6 +1005,8 @@ public:
       defaultBase = 11.0;
     auto baseFromFormat = [&](const QTextCharFormat &f,
                               double fallbackBase) -> double {
+      if (f.boolProperty(FontMeta::AutoSize))
+        return fallbackBase;
       if (f.hasProperty(MonoMeta::BasePointSize)) {
         const double value =
             f.property(MonoMeta::BasePointSize).toDouble();
@@ -1076,7 +1078,8 @@ public:
       }
       QTextCursor bc(b);
       const auto bcf = bc.blockCharFormat();
-      double blockBase = baseFromFormat(bcf, defaultBase);
+      const auto styleBase = defaultBase * guidanceHeadingScale(b.blockFormat().headingLevel());
+      double blockBase = baseFromFormat(bcf, styleBase);
       if (blockCode && !bcf.hasProperty(MonoMeta::BasePointSize) &&
           !bcf.hasProperty(ZoomMeta::PointSize) &&
           bcf.fontPointSize() <= 0.1) {
@@ -1129,7 +1132,7 @@ public:
           }
         }
         if (!blockCode && !inlineBase) {
-          inlineBase = baseFromFormat(cf, blockBase);
+          inlineBase = baseFromFormat(cf, cf.boolProperty(FontMeta::AutoSize) ? styleBase : blockBase);
           for (auto next = it; !next.atEnd(); ++next) {
             const auto part = next.fragment();
             const auto format = part.charFormat();
@@ -1139,7 +1142,7 @@ public:
             if (std::any_of(chars.cbegin(), chars.cend(), [](QChar ch) {
                   return ch.unicode() >= 32 && ch.unicode() < 127;
                 })) {
-              inlineBase = baseFromFormat(format, blockBase);
+              inlineBase = baseFromFormat(format, format.boolProperty(FontMeta::AutoSize) ? styleBase : blockBase);
               break;
             }
           }
@@ -6128,7 +6131,10 @@ class Editor : public QFrame {
         bool changed = false;
         if (cf.isImageFormat() && FormulaMeta::isFormula(cf)) {
           auto img = cf.toImageFormat();
-          FormulaMeta::applyGeometry(img, factor);
+          if (cf.boolProperty(FontMeta::AutoSize))
+            FormulaMeta::setBaseFontSize(img, headingSize(b.blockFormat().headingLevel()), factor, true);
+          else
+            FormulaMeta::applyGeometry(img, factor);
           cf = img;
           changed = true;
         } else if (cf.isImageFormat()) {
@@ -6167,7 +6173,11 @@ class Editor : public QFrame {
             cf = img;
         }
         double basePoints = 0;
-        if (cf.hasProperty(ZoomMeta::PointSize)) {
+        if (cf.boolProperty(FontMeta::AutoSize) && !cf.isImageFormat() && !cf.boolProperty(MonoMeta::Cjk)) {
+          const double points = headingSize(b.blockFormat().headingLevel()) * factor;
+          ZoomMeta::setDisplayPointSize(cf, points, factor, true);
+          changed = cf != frag.charFormat();
+        } else if (cf.hasProperty(ZoomMeta::PointSize)) {
           basePoints = cf.property(ZoomMeta::PointSize).toDouble();
           if (zoomed) {
             cf.setFontPointSize(basePoints * factor);
@@ -6196,7 +6206,11 @@ class Editor : public QFrame {
       bc.setPosition(b.position());
       auto bcf = bc.blockCharFormat();
       bool changed = false;
-      if (bcf.hasProperty(ZoomMeta::PointSize)) {
+      if (bcf.boolProperty(FontMeta::AutoSize)) {
+        const double points = headingSize(b.blockFormat().headingLevel()) * factor;
+        ZoomMeta::setDisplayPointSize(bcf, points, factor, true);
+        changed = bcf != bc.blockCharFormat();
+      } else if (bcf.hasProperty(ZoomMeta::PointSize)) {
         const double base = bcf.property(ZoomMeta::PointSize).toDouble();
         if (zoomed) {
           bcf.setFontPointSize(base * factor);
@@ -8052,7 +8066,7 @@ private:
                   hasFamily ? f.fontFamilies().toStringList().value(0) : QString());
     f.setProperty(InlineMeta::PointSize, ZoomMeta::basePointSize(f));
   }
-  static bool restoreInlineBase(QTextCharFormat &f, double factor) {
+  static bool restoreInlineBase(QTextCharFormat &f, const QTextBlock &block) {
     f.clearProperty(MonoMeta::Family);
     f.clearProperty(QTextFormat::FontLetterSpacing);
     f.clearProperty(QTextFormat::FontLetterSpacingType);
@@ -8071,7 +8085,10 @@ private:
       f.clearProperty(QTextFormat::FontFamilies);
     }
     const double size = f.property(InlineMeta::PointSize).toDouble();
-    if (size > 0)
+    const double factor = ZoomMeta::factor(block.document());
+    if (f.boolProperty(FontMeta::AutoSize))
+      Formatting::defaultTextSize(f, block.document(), block.blockFormat().headingLevel());
+    else if (size > 0)
       ZoomMeta::setDisplayPointSize(f, size * factor, factor);
     else {
       f.clearProperty(QTextFormat::FontPointSize);
@@ -8162,7 +8179,7 @@ private:
           if (!f.fontFixedPitch())
             continue;
           f.clearProperty(QTextFormat::FontFixedPitch);
-          if (!restoreInlineBase(f, zoom)) {
+          if (!restoreInlineBase(f, b)) {
             QTextCharFormat neighbor;
             if (!f.isAnchor() && nearestNeighbor(b, from, to, neighbor)) {
               f = neighbor;
@@ -8171,7 +8188,7 @@ private:
               f.clearProperty(QTextFormat::FontFamilies);
               int level = b.blockFormat().headingLevel();
               if (level > 0) {
-                ZoomMeta::setDisplayPointSize(f, headingSize(level) * zoom, zoom);
+                ZoomMeta::setDisplayPointSize(f, headingSize(level) * zoom, zoom, true);
                 f.setFontWeight(QFont::Bold);
               } else {
                 f.clearProperty(QTextFormat::FontPointSize);
@@ -8529,7 +8546,7 @@ private:
     page->leaveInline = [this] {
       auto f = page->currentCharFormat();
       f.clearProperty(QTextFormat::FontFixedPitch);
-      if (!restoreInlineBase(f, ZoomMeta::factor(page->document()))) {
+      if (!restoreInlineBase(f, page->textCursor().block())) {
         f = Markdown::textFormat(page->textCursor().blockCharFormat());
         if (Markdown::special(f))
           f = QTextCharFormat();
@@ -8545,22 +8562,23 @@ private:
     connect(page, &QTextEdit::selectionChanged, this, &Editor::updateContext);
   }
   void syncTools() {
-    bool heavy = false, slanted = false, underlined = false, struck = false;
+    bool sampled = false, heavy = true, slanted = true, underlined = true, struck = true;
     auto sample = [&](const QTextCharFormat &f) {
-      heavy |= f.fontWeight() >= QFont::Bold;
-      slanted |= f.fontItalic();
-      underlined |= f.fontUnderline();
-      struck |= f.fontStrikeOut();
+      sampled = true;
+      heavy &= f.fontWeight() >= QFont::Bold;
+      slanted &= f.fontItalic();
+      underlined &= f.fontUnderline();
+      struck &= f.fontStrikeOut();
     };
     auto c = page->textCursor();
     if (c.hasSelection())
       Formatting::selectedTextRuns(c, [&](int, int, const auto &f) { sample(f); });
     else
       sample(page->currentCharFormat());
-    bold->setChecked(heavy);
-    italic->setChecked(slanted);
-    underline->setChecked(underlined);
-    strike->setChecked(struck);
+    bold->setChecked(sampled && heavy);
+    italic->setChecked(sampled && slanted);
+    underline->setChecked(sampled && underlined);
+    strike->setChecked(sampled && struck);
   }
   void heading(int level) {
     auto original = page->textCursor();
@@ -8573,7 +8591,7 @@ private:
     const double preset = headingSize(level) * zoom;
     auto presetFormat = [&] {
       QTextCharFormat f;
-      ZoomMeta::setDisplayPointSize(f, preset, zoom);
+      ZoomMeta::setDisplayPointSize(f, preset, zoom, true);
       f.setFontWeight(level ? QFont::Bold : QFont::Normal);
       return f;
     };
@@ -8604,7 +8622,7 @@ private:
           if (!Markdown::supportsScriptFont(f))
             continue;
           f.clearProperty(QTextFormat::FontSizeAdjustment);
-          ZoomMeta::setDisplayPointSize(f, preset, zoom);
+          ZoomMeta::setDisplayPointSize(f, preset, zoom, true);
           f.setFontWeight(level ? QFont::Bold : QFont::Normal);
         }
         QTextCursor fc(doc);
@@ -8702,10 +8720,10 @@ private:
     auto *action = (bar ? bar : tools)->addAction(name);
     action->setShortcut(key);
     action->setCheckable(true);
-    connect(action, &QAction::triggered, this, [this, action, change](bool on) {
+    connect(action, &QAction::triggered, this, [this, change](bool on) {
       const auto c = page->textCursor();
       const auto revision = c.document()->revision();
-      formatting.toggleStyle(action, [&](auto &f) { change(f, on); });
+      formatting.changeText([&](auto &f) { change(f, on); });
       if (c.hasSelection() && c.document()->revision() != revision)
         page->history.setUndoSelection(c.anchor(), c.position());
       syncTools();
@@ -9472,9 +9490,10 @@ public:
   void setParagraphTarget(const QString &identity, bool saveAs = false) {
     office->setParagraphTarget(identity, saveAs);
   }
-  void setupFileSearch(std::function<QString()> entryId,
+  void setupFileSearch(std::function<QString()> entryId, std::function<QString()> entryName,
                        std::function<Office::FileResult(const Office::FileSearch &)> scan) {
     office->currentEntryId = [this, entryId] { return editingFormula() ? QString() : entryId(); };
+    office->currentEntryName = std::move(entryName);
     office->searchFiles = std::move(scan);
   }
   bool containsMatch(const QString &body, const QString &rich, const Office::FileSearch &query) {
@@ -10000,10 +10019,7 @@ public:
     connect(page, &QTextEdit::currentCharFormatChanged, this,
             &Editor::syncTools);
     connect(page, &QTextEdit::cursorPositionChanged, this, &Editor::syncTools);
-    connect(page, &QTextEdit::selectionChanged, this, [this] {
-      formatting.resetToggle();
-      syncTools();
-    });
+    connect(page, &QTextEdit::selectionChanged, this, &Editor::syncTools);
     connect(page, &QTextEdit::textChanged, this, [this] {
       if (page->textCursor().hasSelection())
         syncTools();

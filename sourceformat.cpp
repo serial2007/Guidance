@@ -347,21 +347,11 @@ QList<int> tableStarts(const QString &text) {
   return result;
 }
 
-// Keep declarations the Markdown writer does not generate, including CSS
-// variables and values with embedded semicolons (functions or strings).
-static QString extraCss(QString &tag) {
-  static const QRegularExpression attribute(R"rx(\sstyle\s*=\s*(["'])(.*?)\1)rx",
-                                            QRegularExpression::CaseInsensitiveOption);
-  const auto attr = attribute.match(tag);
-  auto css = attr.captured(2);
-  css.replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<")
-     .replace("&gt;", ">").replace("&amp;", "&");
-  static const QRegularExpression native(
-      R"(^(?:font-family:\s*.+|font-size:\s*[\d.]+pt|font-weight:\s*(?:700|bold)|font-style:\s*italic|(?:background-)?color:\s*(?:#[\da-f]{3,8}|[a-z]+)|vertical-align:\s*(?:sub|super)|text-decoration:\s*(?:none|underline|line-through|underline line-through))$)",
-      QRegularExpression::CaseInsensitiveOption);
+// CSS strings and functions can contain literal semicolons.
+static QStringList declarations(QString css) {
+  QStringList rules;
   int start = 0, depth = 0;
   QChar quote;
-  QStringList keep, render;
   css += ';';
   for (int i = 0; i < css.size(); ++i) {
     const auto ch = css.at(i);
@@ -378,14 +368,41 @@ static QString extraCss(QString &tag) {
       --depth;
     else if (ch == ';' && !depth) {
       const QString rule = css.mid(start, i - start).trimmed();
-      // Qt rejects the entire style attribute on a CSS variable.
-      const bool variable = rule.startsWith("--") || rule.contains("var(", Qt::CaseInsensitive);
-      if (!variable)
-        render << rule;
-      if (!rule.isEmpty() && (variable || !native.match(rule).hasMatch()))
-        keep << rule;
+      if (!rule.isEmpty())
+        rules << rule;
       start = i + 1;
     }
+  }
+  return rules;
+}
+
+QString withoutFontSize(const QString &css) {
+  auto rules = declarations(css);
+  rules.removeIf([](const QString &rule) {
+    return rule.section(':', 0, 0).trimmed().compare("font-size", Qt::CaseInsensitive) == 0;
+  });
+  return rules.join(';');
+}
+
+// Keep declarations the Markdown writer does not generate.
+static QString extraCss(QString &tag) {
+  static const QRegularExpression attribute(R"rx(\sstyle\s*=\s*(["'])(.*?)\1)rx",
+                                            QRegularExpression::CaseInsensitiveOption);
+  const auto attr = attribute.match(tag);
+  auto css = attr.captured(2);
+  css.replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<")
+     .replace("&gt;", ">").replace("&amp;", "&");
+  static const QRegularExpression native(
+      R"(^(?:font-family:\s*.+|font-size:\s*[\d.]+pt|font-weight:\s*(?:700|bold)|font-style:\s*italic|(?:background-)?color:\s*(?:#[\da-f]{3,8}|[a-z]+)|vertical-align:\s*(?:sub|super)|text-decoration:\s*(?:none|underline|line-through|underline line-through))$)",
+      QRegularExpression::CaseInsensitiveOption);
+  QStringList keep, render;
+  for (const auto &rule : declarations(css)) {
+    // Qt rejects the entire style attribute on a CSS variable.
+    const bool variable = rule.startsWith("--") || rule.contains("var(", Qt::CaseInsensitive);
+    if (!variable)
+      render << rule;
+    if (variable || !native.match(rule).hasMatch())
+      keep << rule;
   }
   if (!keep.isEmpty())
     tag.replace(attr.capturedStart(2), attr.capturedLength(2),
