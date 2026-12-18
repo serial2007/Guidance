@@ -39,7 +39,7 @@ inline bool isSecondLevel(const Item *item) {
   return item && item->data(0, Owner).isValid();
 }
 
-inline QString pronunciation(const QString &title) {
+inline const icu::Transliterator &pinyinConverter() {
   static const auto converter = [] {
     UErrorCode status = U_ZERO_ERROR;
     auto result = std::unique_ptr<icu::Transliterator>(
@@ -49,9 +49,13 @@ inline QString pronunciation(const QString &title) {
       qFatal("ICU Han-Latin unavailable");
     return result;
   }();
+  return *converter;
+}
+
+inline QString pronunciation(const QString &title) {
   const QString name = title.trimmed();
   icu::UnicodeString str(name.utf16(), name.size());
-  converter->transliterate(str);
+  pinyinConverter().transliterate(str);
   QString key = QString::fromUtf16(str.getBuffer(), str.length()).simplified();
   if (key.isEmpty() || key.front() < 'A' || key.front() > 'Z')
     key.prepend('~');

@@ -1641,6 +1641,10 @@ public:
     if (!markdownFile.isEmpty()) {
       markdownFileMode = true;
       markdownFilePath = QFileInfo(markdownFile).absoluteFilePath();
+    } else if (QFileInfo(path).size() > 0) {
+      // Build ICU's rules while loading the library and its rollback copy.
+      // The local static synchronizes first use; only the UI sorts entries.
+      QThreadPool::globalInstance()->start([] { pinyinConverter(); });
     }
     timer.setParent(this);
     layoutTimer.setParent(this);
