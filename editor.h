@@ -18,6 +18,7 @@
 #include <climits>
 #include <QtWidgets>
 #include <qmarkdowntextedit.h>
+#include <unicode/ubrk.h>
 #include "codesyntax.h"
 #include "filelink.h"
 
@@ -5759,6 +5760,42 @@ class Editor : public QFrame {
     }
     return end - start;
   }
+  static bool moveCjkWord(QTextCursor &cursor, bool forward, bool select) {
+    // Refine Qt's word jump only where it would cross Chinese or Japanese.
+    // Let Qt handle paragraph and cell boundaries, and ordinary Latin text.
+    auto native = cursor;
+    if (cursor.hasComplexSelection() ||
+        !native.movePosition(forward ? QTextCursor::NextWord : QTextCursor::PreviousWord) ||
+        native.block() != cursor.block())
+      return false;
+    const auto text = cursor.block().text();
+    const int pos = cursor.positionInBlock(), limit = native.positionInBlock();
+    static const QRegularExpression cjk(R"([\p{Han}\p{Hiragana}\p{Katakana}])");
+    if (!cjk.matchView(QStringView(text).mid(qMin(pos, limit), qAbs(limit - pos))).hasMatch())
+      return false;
+
+    // ICU needs the entire paragraph to find the same word in both directions.
+    // Its UTF-16 offsets map directly to positions inside a QTextBlock.
+    UErrorCode status = U_ZERO_ERROR;
+    icu::LocalUBreakIteratorPointer words(
+        ubrk_open(UBRK_WORD, "root", QStringView(text).utf16(), text.size(), &status));
+    if (U_FAILURE(status))
+      return false;
+    int at = pos;
+    if (!forward)
+      while (at > limit && text.at(at - 1).isSpace())
+        --at;
+    int next = forward ? ubrk_following(words.getAlias(), at) : ubrk_preceding(words.getAlias(), at);
+    if (next == UBRK_DONE)
+      return false;
+    if (forward)
+      while (next < limit && text.at(next).isSpace())
+        ++next;
+    next = forward ? qMin(next, limit) : qMax(next, limit);
+    cursor.setPosition(cursor.block().position() + next,
+                       select ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor);
+    return true;
+  }
   QObject *preeditSelection = nullptr;
   template <typename Edit> bool handleCaret(Edit *edit, QEvent *event) {
     if (event->type() == QEvent::FocusOut && preeditSelection == edit)
@@ -5766,6 +5803,15 @@ class Editor : public QFrame {
     if (event->type() == QEvent::KeyPress) {
       auto *key = static_cast<QKeyEvent *>(event);
       const auto mods = key->modifiers() & ~Qt::KeypadModifier;
+      if ((key->key() == Qt::Key_Left || key->key() == Qt::Key_Right) &&
+          (mods & ~Qt::ShiftModifier) == Qt::ControlModifier) {
+        auto cursor = edit->textCursor();
+        if (moveCjkWord(cursor, key->key() == Qt::Key_Right, mods.testFlag(Qt::ShiftModifier))) {
+          edit->setTextCursor(cursor);
+          edit->ensureCursorVisible();
+          return true;
+        }
+      }
       if (key->key() == Qt::Key_Insert && mods == Qt::NoModifier) {
         if (!key->isAutoRepeat())
           office->overwriteAction->trigger();

@@ -215,6 +215,44 @@ int main(int argc, char **argv) {
     }
     viewport->removeEventFilter(&recorder);
   };
+  auto checkWords = [&](auto *view) {
+    const auto ctrl = Qt::ControlModifier;
+    const auto extend = ctrl | Qt::ShiftModifier;
+    editor->load("我們正在學習中文分詞\n日本語の文章を読みます\nhello中文测试ABC", {});
+    place(view, "我們");
+    QTest::keyClick(view, Qt::Key_Right, ctrl);
+    check(view->textCursor().positionInBlock() == 2, "Ctrl+Right crosses one Chinese word");
+    QTest::keyClick(view, Qt::Key_Right, extend);
+    QTest::keyClick(view, Qt::Key_Right, extend);
+    check(view->textCursor().selectedText() == "正在學習", "extend by two words");
+    QTest::keyClick(view, Qt::Key_Left, extend);
+    check(view->textCursor().selectedText() == "正在", "shrink by one word");
+    place(view, "習");
+    QTest::keyClick(view, Qt::Key_Left, ctrl);
+    check(view->textCursor().positionInBlock() == 4, "from inside a Chinese word");
+    place(view, "日本語");
+    QTest::keyClick(view, Qt::Key_Right, ctrl);
+    check(view->textCursor().positionInBlock() == 3, "Japanese compound");
+    QTest::keyClick(view, Qt::Key_Right, ctrl);
+    check(view->textCursor().positionInBlock() == 4, "Japanese particle");
+    QTest::keyClick(view, Qt::Key_Right, ctrl);
+    QTest::keyClick(view, Qt::Key_Left, extend);
+    check(view->textCursor().selectedText() == "文章", "select Japanese word backwards");
+    place(view, "hello");
+    QTest::keyClick(view, Qt::Key_Right, ctrl);
+    QTest::keyClick(view, Qt::Key_Right, extend);
+    check(view->textCursor().selectedText() == "中文", "adjacent Latin and Chinese");
+    editor->setReadOnly(true);
+    view->moveCursor(QTextCursor::End);
+    QTest::keyClick(view, Qt::Key_Left, ctrl);
+    QTest::keyClick(view, Qt::Key_Left, ctrl);
+    check(view->textCursor().positionInBlock() == 7, "read-only mixed word navigation");
+    editor->setReadOnly(false);
+  };
+  checkWords(body);
+  editor->showSource(true);
+  checkWords(source);
+  editor->showSource(false);
   const auto normalSelection = body->palette().highlight();
   block->trigger();
   editor->load("**代码涵盖**\n\n```sh\nexperimental/math/ntt/op_host\n\n"
