@@ -150,6 +150,63 @@ int main(int argc, char **argv) {
   load("");
   type("\\- [ ] literal");
   check(!page->textCursor().currentList() && page->toPlainText() == "- [ ] literal", "escape list");
+  load("**第一项**\n\n**永远给自己留**个后路，不要做得太绝！");
+  type("1. ");
+  page->moveCursor(QTextCursor::NextBlock);
+  type("2. ");
+  auto numbered = [&] {
+    auto first = page->document()->begin(), second = first.next();
+    auto *list = first.textList();
+    check(list && second.textList() == list && list->itemText(second) == "2." &&
+          second.text() == "永远给自己留个后路，不要做得太绝！", "prefix joins preceding ordered list");
+    check(second.charFormat().fontWeight() >= QFont::Bold &&
+          page->document()->find("永远").charFormat().fontWeight() >= QFont::Bold &&
+          page->document()->find("后路").charFormat().fontWeight() < QFont::Bold,
+          "marker follows first character without making the whole item bold");
+  };
+  numbered();
+  check(page->textCursor().atBlockStart(), "caret before existing item");
+  page->undoWithCursor();
+  check(!page->textCursor().currentList() && page->textCursor().block().text().startsWith("2.永远"),
+        "undo restores typed prefix");
+  page->redoWithCursor();
+  numbered();
+  const auto numberedMd = Markdown::write(page->document());
+  const auto numberedCache = RichDocument::write(page->document());
+  for (const auto &cache : {QString(), numberedCache}) {
+    ed->load(numberedMd, cache);
+    numbered();
+  }
+  page->setTextCursor(page->document()->find("永"));
+  QTest::keyClick(page, Qt::Key_B, Qt::ControlModifier);
+  app.processEvents();
+  check(page->document()->begin().next().charFormat().fontWeight() < QFont::Bold, "marker updates after editing");
+  load("已输入");
+  type("- ");
+  check(Formatting::listKind(page->textCursor().block()) == QTextListFormat::ListDisc &&
+        page->toPlainText() == "已输入", "bullet before existing text");
+  load("<span style=\"font-size:22pt;font-weight:700\">首字</span>后文");
+  commit("- ");
+  auto checkBullet = [&] {
+    auto *doc = page->document();
+    const auto item = doc->begin();
+    check(item.textList() && item.charFormat().fontWeight() >= QFont::Bold &&
+          qAbs(ZoomMeta::basePointSize(item.charFormat()) - 22) < 0.01 &&
+          !doc->find("后文").charFormat().hasProperty(QTextFormat::FontPointSize) &&
+          doc->find("后文").charFormat().fontWeight() < QFont::Bold, "IME bullet inherits first run only");
+  };
+  checkBullet();
+  page->selectAll();
+  page->copyRich();
+  load("");
+  page->pasteRich();
+  checkBullet();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+  load("已有内容");
+  type("12. ");
+  check(page->textCursor().currentList() && page->textCursor().currentList()->itemText(page->textCursor().block()) == "12." &&
+        Markdown::write(page->document()).startsWith("12. "), "explicit start number");
+#endif
   load("");
   using Marker = QTextBlockFormat::MarkerType;
   type("- [ ]");

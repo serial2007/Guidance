@@ -726,6 +726,7 @@ public:
       afterUndoRedo();
   }
   std::function<void(QImage)> insertPicture;
+  std::function<void(QTextDocument *)> zoomFragment;
   std::function<void()> afterPaste;
   std::function<void()> formatAsMarkdown;
   std::function<void(const QTextBlock &)> afterInput;
@@ -1438,6 +1439,8 @@ public:
     changedCodeLine = changedCodeEnd = {};
     renumberCode = false;
     QScopedValueRollback<bool> layoutGuard(history.automatic, true);
+    if (enforceListMarkerFonts)
+      enforceListMarkerFonts();
     const int vpW = qMax(1, viewport()->width());
     const int side = desiredSideMargin(vpW);
     currentSide = side;
@@ -2307,7 +2310,8 @@ public:
         codeCheckTimer.start(0);
         return;
       }
-      if (removed || b.blockFormat().boolProperty(LayoutMeta::BodyLeading) ||
+      if (removed || (b.textList() && pos == b.position()) ||
+          b.blockFormat().boolProperty(LayoutMeta::BodyLeading) ||
           b.blockFormat().boolProperty(BlockMeta::HardBreak) ||
           (b.previous().isValid() && b.previous().blockFormat().boolProperty(BlockMeta::HardBreak)) ||
           (Markdown::code(b) && codeWrapMode() != CodeWrap::Wrap) ||
@@ -2817,10 +2821,13 @@ public:
       }
       if (block != b.blockFormat())
         QTextCursor(b).setBlockFormat(block);
-      if (b.textList() && b.charFormat().hasProperty(FontMeta::MissingFamilies)) {
+      if (b.textList()) {
         auto marker = b.charFormat();
         FontMeta::restoreFamilies(marker);
-        QTextCursor(b).setBlockCharFormat(marker);
+        if (b.length() > 1)
+          Markdown::listMarkerStyle(marker);
+        if (marker != b.charFormat())
+          QTextCursor(b).setBlockCharFormat(marker);
       }
       for (auto it = b.begin(); !it.atEnd(); ++it) {
         const auto frag = it.fragment();
@@ -2970,7 +2977,6 @@ public:
     }
     QTextDocument temp;
     temp.setBaseUrl(document()->baseUrl());
-    temp.setDefaultFont(document()->defaultFont());
     temp.setDefaultTextOption(document()->defaultTextOption());
     const double zoom = ZoomMeta::factor(document());
     double baseFont = document()->defaultFont().pointSizeF();
@@ -2980,6 +2986,9 @@ public:
     // stored base font size must match the unzoomed body text size.
     if (zoom > 0.01)
       baseFont /= zoom;
+    auto importFont = document()->defaultFont();
+    importFont.setPointSizeF(baseFont);
+    temp.setDefaultFont(importFont);
     if (!rawCode && Formula::containsFormula(pasted)) {
       Formula::readMarkdown(
           &temp, markdownText,
@@ -2993,7 +3002,7 @@ public:
     }
     if (!pureMarkdown && !rawCode && styledTag.match(pasted).hasMatch())
       WebMeta::importColors(&temp);
-    normalizeHeadings(&temp, baseFont, zoom, pureMarkdown);
+    normalizeHeadings(&temp, baseFont, 1, pureMarkdown);
     if (!imagesPrepared)
       preparePastedImages(temp);
     c = textCursor();
@@ -3011,18 +3020,20 @@ public:
     setTextCursor(c);
     finishPaste();
   }
-  QString sourceImageMarkdown(const QMimeData *mime) {
+  QString sourceClipboardMarkdown(const QMimeData *mime) {
     if (mime->hasFormat("application/x-guidance-rich")) {
       const auto base = QUrl::fromEncoded(mime->data("application/x-guidance-base"));
-      if (!base.isLocalFile() || base == document()->baseUrl() ||
-          !mime->data("text/markdown").contains("!["))
+      const bool relocate = base.isLocalFile() && base != document()->baseUrl() &&
+                            mime->data("text/markdown").contains("![");
+      if (!relocate && pureMarkdown)
         return {};
       QTextDocument fragment;
       fragment.setBaseUrl(base);
       if (!RichDocument::read(&fragment, QString::fromUtf8(mime->data("application/x-guidance-rich"))))
         return {};
-      preparePastedImages(fragment, {}, mime);
-      return Markdown::write(&fragment, true);
+      if (relocate)
+        preparePastedImages(fragment, {}, mime);
+      return Markdown::write(&fragment, pureMarkdown);
     }
     const QString html = webImages(mime->html());
     const bool hasImage = html.contains("<img", Qt::CaseInsensitive);
@@ -3187,6 +3198,7 @@ public:
           insertTextAsMarkdown(Markdown::write(&temp, true), true, true);
           return;
         }
+        normalizeHeadings(&temp, document()->defaultFont().pointSizeF() / ZoomMeta::factor(document()), 1, false);
         QTextCursor c = textCursor();
         c.beginEditBlock();
         joinBodyLines(c);
@@ -3322,7 +3334,7 @@ public:
     static const QRegularExpression sizeRule(
         R"(font-size\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*(px|pt|em|rem|%))",
         QRegularExpression::CaseInsensitiveOption);
-    double baseSize = document()->defaultFont().pointSizeF();
+    double baseSize = document()->defaultFont().pointSizeF() / ZoomMeta::factor(document());
     if (baseSize <= 0)
       baseSize = 11.0;
     QString result;
@@ -3865,6 +3877,10 @@ public:
   }
   void insertBodyFragment(QTextCursor &c, QTextDocument &fragment) {
     splitHeadingImages(&fragment);
+    // RichDocument and CSS carry logical sizes. Scale only the incoming
+    // fragment, before insertion, so undo/redo sees the same size metadata.
+    if (zoomFragment)
+      zoomFragment(&fragment);
     if (c.block().text().isEmpty() && fragment.begin().blockFormat().headingLevel() &&
         !fragment.begin().textList())
       c.setBlockFormat(fragment.begin().blockFormat());
@@ -5346,7 +5362,7 @@ public:
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
     setCenterOnScroll(true);
   }
-  std::function<QString(const QMimeData *)> imageMarkdown;
+  std::function<QString(const QMimeData *)> clipboardMarkdown;
   QString imageAt(const QPoint &pos) const {
     return imageAt(characterAtViewportPosition(pos));
   }
@@ -5492,11 +5508,11 @@ private:
       return;
     const bool markdown = mime->hasFormat("text/markdown") && preferMarkdown;
     if ((!markdown || mime->hasFormat("application/x-guidance-rich")) &&
-        imageMarkdown && (preferMarkdown || !mime->hasText()) &&
+        clipboardMarkdown && (preferMarkdown || !mime->hasText()) &&
         !MarkdownHighlighter::isCodeBlock(textCursor().block().userState())) {
-      const auto image = imageMarkdown(mime);
-      if (!image.isEmpty()) {
-        insertPlainText(image);
+      const auto fragment = clipboardMarkdown(mime);
+      if (!fragment.isEmpty()) {
+        insertPlainText(fragment);
         return;
       }
     }
@@ -6115,8 +6131,9 @@ class Editor : public QFrame {
     page->reflowLayout();
     page->viewport()->update();
   }
-  void applyDocumentZoom(double factor) {
-    auto *doc = page->document();
+  void applyDocumentZoom(double factor, QTextDocument *doc = nullptr) {
+    if (!doc)
+      doc = page->document();
     if (!doc)
       return;
     if (factor <= 0.01)
@@ -6386,21 +6403,19 @@ class Editor : public QFrame {
       QTextCursor bc(b);
       auto cf = bc.blockCharFormat();
       FontMeta::useFallbackIfMissing(cf);
-      if (cf.hasProperty(QTextFormat::FontFamilies) &&
-          !cf.property(FontMeta::AutoFamily).toBool()) {
-        const QStringList families = cf.fontFamilies().toStringList();
-        const bool autoFamily =
-            families.isEmpty() || families == primary ||
-            (!english.isEmpty() && families == QStringList{english});
-        if (!autoFamily)
-          continue;
+      if (!b.begin().atEnd()) {
+        const auto first = b.begin().fragment().charFormat();
+        if (!first.isImageFormat())
+          Markdown::listMarkerStyle(cf, first);
       }
-      if (cf.fontFamilies().toStringList() == wanted &&
-          cf.property(FontMeta::AutoFamily).toBool() && cf == bc.blockCharFormat())
-        continue;
-      cf.setFontFamilies(wanted);
-      cf.setProperty(FontMeta::AutoFamily, true);
-      changes.append({b.position(), cf});
+      const auto families = cf.fontFamilies().toStringList();
+      if (cf.boolProperty(FontMeta::AutoFamily) || families.isEmpty() || families == primary ||
+          (!english.isEmpty() && families == QStringList{english})) {
+        cf.setFontFamilies(wanted);
+        cf.setProperty(FontMeta::AutoFamily, true);
+      }
+      if (cf != bc.blockCharFormat())
+        changes.append({b.position(), cf});
     }
     if (changes.isEmpty())
       return;
@@ -8724,7 +8739,6 @@ private:
     }
     c.endEditBlock();
     page->history.setUndoSelection(anchor, position);
-    applyListMarkerFonts();
     page->reflowLayout();
     page->setFocus();
   }
@@ -8934,6 +8948,59 @@ private:
     }
     return false;
   }
+  bool typeListPrefix(QTextCursor c) {
+    if (page->isReadOnly() || c.hasSelection() || c.currentList() || !Markdown::bodyLine(c.block()))
+      return false;
+    if (!c.positionInBlock() || !QStringLiteral(".-+*").contains(c.document()->characterAt(c.position() - 1)))
+      return false;
+    const auto prefix = c.block().text().left(c.positionInBlock());
+    static const QRegularExpression item(R"(^(\t*)(?:([-+*])|([0-9]{1,9})\.)$)");
+    const auto match = item.match(prefix);
+    if (!match.hasMatch() || Formatting::protectedBlocks(c))
+      return false;
+    const int tabs = match.capturedLength(1);
+    for (int i = tabs; i < prefix.size(); ++i)
+      if (literalMarkup(c.block(), i))
+        return false;
+    const bool ordered = match.hasCaptured(3);
+    const auto style = ordered ? QTextListFormat::ListDecimal : QTextListFormat::ListDisc;
+    const int start = match.captured(3).toInt();
+    const auto previous = c.block().previous();
+    auto *list = previous.isValid() ? previous.textList() : nullptr;
+    if (list && (list->format().indent() != tabs + 1 || list->format().style() != style ||
+                 previous.blockFormat().marker() != QTextBlockFormat::MarkerType::NoMarker))
+      list = nullptr;
+    if (ordered && list) {
+      int first = 1;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+      first = list->format().start();
+#endif
+      if (start != first + list->itemNumber(previous) + 1)
+        list = nullptr;
+    }
+    const int undoPos = c.position();
+    c.beginEditBlock();
+    c.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
+    c.removeSelectedText();
+    if (list) {
+      list->add(c.block());
+    } else {
+      QTextListFormat format;
+      format.setStyle(style);
+      format.setIndent(tabs + 1);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+      if (ordered)
+        format.setStart(start);
+#endif
+      c.createList(format);
+    }
+    c.endEditBlock();
+    page->history.setUndoSelection(undoPos, undoPos);
+    page->setTextCursor(c);
+    page->reflowLayout();
+    syncListButtons();
+    return true;
+  }
   bool typeTask(QTextCursor c) {
     if (!c.atBlockEnd() || (!c.currentList() && !Markdown::bodyLine(c.block())))
       return false;
@@ -9025,6 +9092,8 @@ private:
       return true;
     if (delimiter.isEmpty() && text == " ") {
       const auto c = page->textCursor();
+      if (typeListPrefix(c))
+        return true;
       if (!c.hasSelection() && c.currentList() && c.block().length() == 1 &&
           c.blockFormat().marker() != QTextBlockFormat::MarkerType::NoMarker)
         return true;
@@ -9127,6 +9196,22 @@ private:
     const auto cursor = math ? formulaPanel->input->textCursor() : page->textCursor();
     if (cursor.hasSelection() || page->isReadOnly())
       return false;
+    // An IME can commit the whole marker and its space in one event.
+    if (!math && cursor.atBlockStart() && text.size() > 1 && text.contains(' ') &&
+        Markdown::bodyLine(cursor.block()) && !Markdown::special(page->currentCharFormat())) {
+      static const QRegularExpression marker(R"(^\t*(?:[-+*]|[0-9]{1,9}\.) )");
+      const auto match = marker.match(text);
+      if (match.hasMatch()) {
+        for (const auto &part : {match.captured().chopped(1), QStringLiteral(" "), text.mid(match.capturedEnd())}) {
+          if (part.isEmpty())
+            continue;
+          QInputMethodEvent input;
+          input.setCommitString(part);
+          QApplication::sendEvent(page, &input);
+        }
+        return true;
+      }
+    }
     // Some IMEs deliver a whole opening fence or a delimiter together
     // with the first word. Keep ordinary text runs in one IME transaction.
     const auto split = [math](QChar ch) {
@@ -9466,16 +9551,10 @@ private:
     if (key->key() != Qt::Key_Space || key->modifiers() != Qt::NoModifier)
       return false;
     auto c = page->textCursor();
-    if (c.hasSelection() || !c.atBlockEnd() || c.currentList() ||
+    if (page->isReadOnly() || c.hasSelection() || !c.atBlockEnd() || c.currentList() ||
         Markdown::special(page->currentCharFormat()))
       return false;
-    const auto line = c.block().text();
-    int tabs = 0;
-    while (tabs < line.size() && line.at(tabs) == '\t')
-      ++tabs;
-    const auto prefix = line.mid(tabs);
-    if (tabs && prefix != "-" && prefix != "*" && prefix != "+" && prefix != "1.")
-      return false;
+    const auto prefix = c.block().text();
     static const QRegularExpression fence("^```([\\w+#.-]*)$");
     auto m = fence.match(prefix);
     if (m.hasMatch()) {
@@ -9485,20 +9564,15 @@ private:
       blockStyle(true, m.captured(1));
       return true;
     }
-    if (prefix == "-" || prefix == "*" || prefix == "+" || prefix == "1." || prefix == "#" ||
-        prefix == "##" || prefix == "###") {
-      for (int i = tabs; i < line.size(); ++i)
+    if (prefix == "#" || prefix == "##" || prefix == "###") {
+      for (int i = 0; i < prefix.size(); ++i)
         if (literalMarkup(c.block(), i))
           return false;
       c.beginEditBlock();
-      c.setPosition(c.block().position() + tabs, QTextCursor::KeepAnchor);
+      c.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
       c.removeSelectedText();
       page->setTextCursor(c);
-      if (prefix.startsWith('#'))
-        heading(prefix.size());
-      else
-        list(prefix == "1." ? QTextListFormat::ListDecimal
-                            : QTextListFormat::ListDisc);
+      heading(prefix.size());
       c.endEditBlock();
       return true;
     }
@@ -9858,8 +9932,11 @@ public:
       else if (const auto url = QUrl(name); url.scheme() == "https" || url.scheme() == "http")
         QDesktopServices::openUrl(url);
     };
-    source->imageMarkdown = [this](const QMimeData *mime) {
-      return page->sourceImageMarkdown(mime);
+    source->clipboardMarkdown = [this](const QMimeData *mime) {
+      return page->sourceClipboardMarkdown(mime);
+    };
+    page->zoomFragment = [this](QTextDocument *fragment) {
+      applyDocumentZoom(currentZoomFactor(), fragment);
     };
     page->insertPicture = [this](QImage image) {
       formatting.insertPastedImage(image);

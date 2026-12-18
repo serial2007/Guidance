@@ -25,6 +25,7 @@ inline QString write(QTextDocument *doc) {
   if (doc->isEmpty() && Markdown::bodyLine(doc->begin()))
     return {};
   QJsonArray blocks;
+  const double exportSize = doc->defaultFont().pointSizeF();
   for (auto b = doc->begin(); b.isValid(); b = b.next()) {
     auto f = b.blockFormat();
     QJsonObject meta;
@@ -62,10 +63,16 @@ inline QString write(QTextDocument *doc) {
       meta["anchors"] = QJsonArray::fromStringList(f.property(BlockMeta::Anchors).toStringList());
     if (f.intProperty(BlockMeta::ChineseIndent))
       meta["zhIndent"] = f.intProperty(BlockMeta::ChineseIndent);
-    QJsonArray inlineCode, escaped, css;
+    QJsonArray inlineCode, escaped, css, matchingSizes;
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       auto frag = it.fragment();
+      // Qt factors sizes equal to its export font into <body>. That
+      // wrapper is discarded so inherited text can adopt the reader's font.
       const auto format = frag.charFormat();
+      const double points = ZoomMeta::basePointSize(format);
+      if (!format.isImageFormat() && !format.boolProperty(FontMeta::AutoSize) && points > 0 &&
+          qFuzzyCompare(points, exportSize))
+        matchingSizes.append(QJsonArray{frag.position() - b.position(), frag.length(), points});
       // Qt's HTML exporter drops letter spacing and CSS it cannot render.
       if (!Markdown::code(b) && Markdown::supportsScriptFont(format) &&
           (format.hasProperty(InlineMeta::ExtraCss) || format.hasProperty(QTextFormat::FontLetterSpacing))) {
@@ -97,6 +104,8 @@ inline QString write(QTextDocument *doc) {
     }
     if (!inlineCode.isEmpty())
       meta["inline"] = inlineCode;
+    if (!matchingSizes.isEmpty())
+      meta["sizes"] = matchingSizes;
     if (!escaped.isEmpty())
       meta["escaped"] = escaped;
     if (!css.isEmpty())
@@ -287,8 +296,11 @@ inline QString write(QTextDocument *doc) {
     auto bcf = bc.blockCharFormat();
     // Qt exports a list marker's font as inherited CSS on the entire <li>.
     // Keep it separate so text reset to the default cannot inherit it again.
-    if (b.textList())
+    if (b.textList()) {
       bcf.clearProperty(QTextFormat::FontFamilies);
+      if (b.length() > 1)
+        Markdown::listMarkerStyle(bcf);
+    }
     if (bcf.boolProperty(FontMeta::AutoSize))
       ZoomMeta::setDisplayPointSize(bcf, 0, 1);
     if (bcf.hasProperty(ZoomMeta::PointSize)) {
@@ -527,6 +539,18 @@ inline bool read(QTextDocument *doc, const QString &html) {
       if (range.size() >= 6)
         fixed.setProperty(MonoMeta::Family, range.at(5).toString());
       c.mergeCharFormat(fixed);
+    }
+    for (auto run : meta["sizes"].toArray()) {
+      const auto range = run.toArray();
+      const int start = range.at(0).toInt(), length = range.at(1).toInt();
+      const double points = range.at(2).toDouble();
+      if (start < 0 || length <= 0 || start > b.length() - 1 - length || points <= 0)
+        continue;
+      c.setPosition(b.position() + start);
+      c.setPosition(c.position() + length, QTextCursor::KeepAnchor);
+      QTextCharFormat size;
+      size.setFontPointSize(points);
+      c.mergeCharFormat(size);
     }
     for (auto run : meta["images"].toArray()) {
       const auto range = run.toArray();

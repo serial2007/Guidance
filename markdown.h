@@ -434,6 +434,21 @@ inline bool standaloneFormula(const QTextBlock &b) {
 inline bool horizontalRule(const QTextBlock &b) {
   return b.isValid() && b.blockFormat().hasProperty(QTextFormat::BlockTrailingHorizontalRulerWidth);
 }
+// Qt draws a marker with the block's character format, but exports that
+// format as inherited <li> CSS. Only the on-screen marker mirrors the text.
+inline void listMarkerStyle(QTextCharFormat &marker, const QTextCharFormat &first = {}) {
+  static constexpr int keys[] = {
+      QTextFormat::FontWeight, QTextFormat::FontItalic, QTextFormat::FontStrikeOut,
+      QTextFormat::TextUnderlineStyle, QTextFormat::FontUnderline, QTextFormat::TextUnderlineColor,
+      QTextFormat::ForegroundBrush, QTextFormat::FontPointSize, QTextFormat::FontPixelSize,
+      ZoomMeta::PointSize, FontMeta::AutoSize};
+  for (int key : keys) {
+    if (first.hasProperty(key))
+      marker.setProperty(key, first.property(key));
+    else
+      marker.clearProperty(key);
+  }
+}
 // Qt drops an empty first list item when cloning or copying a fragment.
 // Rejoin its next sibling when present so numbering continues.
 struct LeadingList {
