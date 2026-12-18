@@ -54,13 +54,20 @@ int main(int argc, char **argv) {
   load("");
   auto *vertical = page->verticalScrollBar();
   const int viewportWidth = page->viewport()->width();
-  check(vertical->isVisible() && vertical->maximum() == 0, "empty page reserves scrollbar");
+  auto singleLineRange = [&] {
+    // Even a one-line page can scroll its top padding away. The last
+    // line should reach the top edge without disappearing above it.
+    vertical->setValue(vertical->maximum());
+    const auto line = page->cursorRect(QTextCursor(page->document()));
+    vertical->setValue(0);
+    return vertical->isVisible() && line.top() <= 1 && line.bottom() >= 0;
+  };
+  check(singleLineRange(), "empty page reserves scrollbar");
   load(QString("line\n").repeated(100));
   check(vertical->maximum() > 0 && page->viewport()->width() == viewportWidth,
         "overflow keeps body width");
   load("short");
-  check(vertical->isVisible() && vertical->maximum() == 0 &&
-            page->viewport()->width() == viewportWidth, "short page keeps body width");
+  check(singleLineRange() && page->viewport()->width() == viewportWidth, "short page keeps body width");
   const QString longLine = "start " + QString("abc中文123 ").repeated(40) + "end";
   const QString md = "```cpp\n" + longLine + "\nshort\n```\n";
   const QString overflow = "不换行（允许超出留白）";

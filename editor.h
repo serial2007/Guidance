@@ -5095,6 +5095,7 @@ class FormulaPanel : public QFrame {
     place();
   }
 public:
+  void zoomBy(double ratio) { setPoints(input->font().pointSizeF() * ratio); }
   std::function<void()> syncHistory;
   FormulaSourceEdit *input = new FormulaSourceEdit;
   QComboBox *mode = new QComboBox;
@@ -5686,6 +5687,9 @@ class Editor : public QFrame {
   quint64 zoomRevision = 0;
   int wheelDelta = 0;
   qreal pinchAccumulator = 0.0;
+  QPointer<QWidget> middleZoomView;
+  QCursor beforeMiddleZoom;
+  qreal middleZoomY = 0;
   QWidget *navPane = new QWidget;
   QSplitter *outlineSplit = nullptr;
   bool fileOutline = false;
@@ -6219,6 +6223,47 @@ class Editor : public QFrame {
       edit.setBlockCharFormat(block.second);
     }
     edit.endEditBlock();
+  }
+  bool middleZoom(QWidget *view, QEvent *event) {
+    const auto type = event->type();
+    if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick) {
+      auto *mouse = static_cast<QMouseEvent *>(event);
+      if (mouse->button() != Qt::MiddleButton)
+        return false;
+      middleZoomView = view;
+      middleZoomY = mouse->globalPosition().y();
+      beforeMiddleZoom = view->cursor();
+      view->setCursor(Qt::SizeVerCursor);
+      office->showLinkLocation({});
+      return true;
+    }
+    const bool release = type == QEvent::MouseButtonRelease &&
+                         static_cast<QMouseEvent *>(event)->button() == Qt::MiddleButton;
+    if (middleZoomView != view)
+      return release; // Never paste the X11 selection on a late release.
+    if (type == QEvent::MouseMove) {
+      auto *mouse = static_cast<QMouseEvent *>(event);
+      if (mouse->buttons().testFlag(Qt::MiddleButton)) {
+        // Okular's continuous zoom uses screen coordinates so reflowing
+        // the editor (especially the floating formula input) adds no motion.
+        const qreal y = mouse->globalPosition().y();
+        const qreal dy = std::exchange(middleZoomY, y) - y;
+        if (dy != 0) {
+          const double ratio = 1.0 + dy / 500.0;
+          if (formulaPanel && view == formulaPanel->input->viewport())
+            formulaPanel->zoomBy(ratio);
+          else
+            zoom((viewBaseSize() + viewSteps()) * ratio - viewBaseSize());
+        }
+        return true;
+      }
+    } else if (!release && type != QEvent::Hide && type != QEvent::UngrabMouse &&
+               type != QEvent::WindowDeactivate) {
+      return false;
+    }
+    middleZoomView.clear();
+    view->setCursor(beforeMiddleZoom);
+    return release;
   }
   void applyPinchDelta(qreal delta) {
     pinchAccumulator += delta;
@@ -9035,6 +9080,10 @@ private:
     return typeDelimiter(text);
   }
   bool eventFilter(QObject *object, QEvent *event) override {
+    if ((object == page->viewport() || object == source->viewport() ||
+         (formulaPanel && object == formulaPanel->input->viewport())) &&
+        middleZoom(static_cast<QWidget *>(object), event))
+      return true;
     if (object == page->viewport() || object == source->viewport()) {
       // Qt replaces the second press with a double-click. Keep link activation
       // on release, including the normal drag and modifier checks.

@@ -46,6 +46,18 @@ int main(int argc,char**argv){
     if(pass==0){
       zoomText=zoomLabel->text();
       req(zoomText=="100%" && qAbs(seenFont-baseSize)<0.01,"LaTeX starts at 12 pt");
+      auto *vp = edit->viewport();
+      const auto start = vp->rect().center();
+      const auto bodyZoom = ZoomMeta::factor(page->document());
+      const auto text = edit->toPlainText();
+      QTest::mousePress(vp, Qt::MiddleButton, Qt::NoModifier, start);
+      const QPointF up = start - QPoint(0, 50);
+      QMouseEvent move(QEvent::MouseMove, up, vp->mapToGlobal(up),
+                       Qt::NoButton, Qt::MiddleButton, Qt::NoModifier);
+      QApplication::sendEvent(vp, &move);
+      QTest::mouseRelease(vp, Qt::MiddleButton, Qt::NoModifier, start);
+      req(zoomLabel->text()=="110%" && dlg->isVisible() && edit->toPlainText()==text &&
+          ZoomMeta::factor(page->document())==bodyZoom, "middle drag only zooms formula input");
       auto enterPercent = [&](QString value, Qt::Key key) {
         QTest::mouseDClick(zoomLabel,Qt::LeftButton);
         req(zoomLabel->cursor().shape()==Qt::IBeamCursor,"text cursor while entering percentage");

@@ -241,4 +241,44 @@ int main(int argc, char **argv) {
         matched=qAbs(r.format.fontPointSize()-src->font().pointSizeF())<0.01;
     check(matched,"another highlighter cannot reset source font size");
   }
+  auto dragZoom = [&](auto *view) {
+    auto *vp = view->viewport();
+    const auto start = vp->rect().center();
+    const auto cursor = vp->cursor().shape();
+    const auto text = view->toPlainText();
+    view->setTextCursor(view->document()->find("Heading"));
+    const auto points = [&] { return view->document()->defaultFont().pointSizeF(); };
+    const auto initial = points();
+    auto move = [&](QPoint delta, Qt::MouseButtons buttons) {
+      const QPointF pos = start + delta;
+      QMouseEvent event(QEvent::MouseMove, pos, vp->mapToGlobal(pos),
+                        Qt::NoButton, buttons, Qt::NoModifier);
+      QApplication::sendEvent(vp, &event);
+      app.processEvents();
+    };
+    QTest::mousePress(vp, Qt::MiddleButton, Qt::NoModifier, start);
+    check(vp->cursor().shape() == Qt::SizeVerCursor, "middle drag cursor");
+    move({30, 0}, Qt::MiddleButton);
+    check(points() == initial, "horizontal motion does not zoom");
+    move({30, -50}, Qt::MiddleButton);
+    check(qAbs(points() - initial * 1.1) < 0.01, "drag up zooms in continuously");
+    move({0, 0}, Qt::MiddleButton);
+    check(qAbs(points() - initial * 1.1 * 0.9) < 0.01, "drag down uses previous global position");
+    QTest::mouseRelease(vp, Qt::MiddleButton, Qt::NoModifier, start);
+    check(vp->cursor().shape() == cursor, "release restores cursor");
+    const auto finalSize = points();
+    move({0, -80}, Qt::NoButton);
+    QWheelEvent scroll(start, vp->mapToGlobal(start), {}, QPoint(0, 120), Qt::NoButton,
+                       Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(vp, &scroll);
+    check(points() == finalSize && view->toPlainText() == text &&
+          view->textCursor().selectedText() == "Heading", "release stops zoom; plain wheel and selection preserved");
+  };
+  dragZoom(src);
+  const auto afterSource = src->font().pointSizeF();
+  mode->click();
+  check(percent->text() == "100%", "source drag does not zoom body");
+  ed->setReadOnly(true);
+  dragZoom(page);
+  check(src->font().pointSizeF() == afterSource, "read-only body drag does not zoom source");
 }

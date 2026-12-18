@@ -89,7 +89,7 @@ Guidance 是一个使用 C++ / Qt 6 编写的离线交互式词典兼日记软�
 - 上标/下标：`Ctrl+Alt+Shift+=` / `Ctrl+Alt+=`
 - 代码块：`Ctrl+Alt+C`；退出代码块：`Ctrl+Enter`
 - 保存：`Ctrl+S`；新建词条：`Ctrl+N`；新建二级词条：`Ctrl+Alt+N`
-- 缩放：`Ctrl+滚轮` 或 `Ctrl++` / `Ctrl+-`；恢复缩放：`Ctrl+0`
+- 缩放：按住滚轮中键向上拖动放大、向下拖动缩小，松开停止。也可用 `Ctrl+滚轮` 或 `Ctrl++` / `Ctrl+-`；恢复缩放：`Ctrl+0`
 - Markdown 源码：`Ctrl+Alt+M`。仅在源码模式显示 `LF` / `CRLF` 选择框，转换后按 `Ctrl+S` 写入。保留 UTF-8 BOM；混用换行符时默认选多数，数量相同取首次出现的格式。
 
 ## 词条与压缩包
