@@ -25,7 +25,7 @@ set_target_properties(GuidanceSupport PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC O
 target_include_directories(GuidanceSupport PUBLIC ${md} ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(GuidanceSupport PUBLIC Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Network Qt6::Qml Qt6::Xml ICU::i18n ICU::uc Threads::Threads LibArchive::LibArchive ZLIB::ZLIB)
 if(WIN32)
-  target_link_libraries(GuidanceSupport PUBLIC shell32)
+  target_link_libraries(GuidanceSupport PUBLIC shell32 shlwapi)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_package(Qt6 6.5 REQUIRED COMPONENTS DBus)
   target_link_libraries(GuidanceSupport PUBLIC Qt6::DBus)

@@ -57,6 +57,23 @@ int main(int argc, char **argv) {
   const auto first = root.filePath("index.md");
   const auto child = root.filePath("子 dir/child.md");
   const auto pdf = root.filePath("子 dir/demo.pdf");
+  const auto slide = documentLink("子%20dir/课件%20%231.PDF#page=16", root.path());
+  const auto slidePath = root.filePath("子 dir/课件 #1.PDF");
+  check(slide.toLocalFile() == slidePath && slide.fragment() == "page=16", "PDF page URL");
+#ifdef Q_OS_WIN
+  const auto native = QDir::toNativeSeparators(slidePath);
+  check(pdfPageArguments("SumatraPDF.exe", slide) == QStringList{"-page", "16", native} &&
+        pdfPageArguments("AcroRd32.exe", slide) == QStringList{"/A", "page=16", native},
+        "native PDF reader page switches");
+  const auto args = pdfPageArguments("msedge.exe", slide);
+  check(args.size() == 1 && args.first().endsWith(".PDF#page=16") &&
+        args.first().contains("%20%231") && QUrl(args.first()).toLocalFile() == slidePath,
+        "browser gets the entire PDF URL as one argument");
+  check(pdfPageArguments("msedge.exe", QUrl::fromLocalFile(pdf)).isEmpty() &&
+        pdfPageArguments("msedge.exe", documentLink("demo.pdf#page=0", root.path())).isEmpty() &&
+        pdfPageArguments("msedge.exe", documentLink("demo.md#page=1", root.path())).isEmpty(),
+        "ordinary links stay with the original handler");
+#endif
   const auto special = root.filePath("子 dir/笔记 #1 (50%).md");
   check(MdStore::writeBytes(special, "test"), "create file with URL delimiters");
   const auto encoded = encodeFileLink(root.path(), special, true);

@@ -9,6 +9,10 @@
 #include <QStringEncoder>
 #include <QSet>
 #include <vector>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include <shlwapi.h>
+#endif
 
 static QString resolveDataDirectory() {
   const QString key = preferences().value("dataLocation", "home").toString();
@@ -44,6 +48,53 @@ static QUrl documentLink(QString href, const QString &directory) {
   }
   return QUrl::fromLocalFile(QDir(directory).absolutePath() + '/').resolved(url);
 }
+
+#ifdef Q_OS_WIN
+// ShellExecute on a local path loses the URL fragment. Native readers need a
+// page argument; browsers instead take the entire escaped file URL.
+static QStringList pdfPageArguments(const QString &program, const QUrl &url) {
+  const auto path = url.toLocalFile();
+  if (!path.endsWith(".pdf", Qt::CaseInsensitive))
+    return {};
+  static const QRegularExpression fragment("^page=([1-9][0-9]*)(?:&.*)?$");
+  const auto page = fragment.match(url.fragment()).captured(1);
+  if (page.toInt() <= 0)
+    return {};
+  const auto name = QFileInfo(program).fileName().toLower();
+  if (name == "sumatrapdf.exe")
+    return {"-page", page, QDir::toNativeSeparators(path)};
+  if (name == "acrord32.exe" || name == "acrobat.exe")
+    return {"/A", "page=" + page, QDir::toNativeSeparators(path)};
+  if (name == "msedge.exe" || name == "chrome.exe" || name == "firefox.exe" ||
+      name == "brave.exe")
+    return {url.toString(QUrl::FullyEncoded)};
+  return {};
+}
+
+static bool openPdfPage(const QUrl &url) {
+  if (!url.isLocalFile() || !url.toLocalFile().endsWith(".pdf", Qt::CaseInsensitive) ||
+      !url.fragment().startsWith("page="))
+    return false;
+  const auto launch = [&](const QString &program) {
+    const auto args = pdfPageArguments(program, url);
+    return !args.isEmpty() && QFileInfo(program).isFile() && QProcess::startDetached(program, args);
+  };
+  wchar_t executable[32768];
+  DWORD size = DWORD(std::size(executable));
+  if (AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_EXECUTABLE, L".pdf", L"open", executable, &size)
+          == S_OK && launch(QString::fromWCharArray(executable)))
+    return true;
+  for (const auto *browser : {"msedge.exe", "chrome.exe", "firefox.exe"}) {
+    for (const auto *hive : {"HKEY_CURRENT_USER", "HKEY_LOCAL_MACHINE"}) {
+      const QSettings app(QString(hive) + "\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\" +
+                              browser, QSettings::NativeFormat);
+      if (launch(app.value(".").toString()))
+        return true;
+    }
+  }
+  return false;
+}
+#endif
 
 static bool internalDocument(const QFileInfo &file) {
   static const QSet<QString> types{"md", "markdown", "mdown", "mkd", "mkdn", "mdwn",
@@ -597,7 +648,10 @@ class Diary : public QMainWindow {
         text->jumpToFragment(fragment);
       return;
     }
-#ifdef Q_OS_LINUX
+#ifdef Q_OS_WIN
+    if (openPdfPage(url))
+      return;
+#elif defined(Q_OS_LINUX)
     // Use the desktop MIME default and preserve URL fragments such as #page=3.
     if (url.isLocalFile()) {
       const auto target = url.hasFragment() || url.hasQuery() ? url.toString(QUrl::FullyEncoded)
