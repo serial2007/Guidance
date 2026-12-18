@@ -556,6 +556,7 @@ class Diary : public QMainWindow {
     if (newTarget) {
       fileLock = std::move(targetLock);
       markdownFilePath = QFileInfo(target).canonicalFilePath();
+      text->setParagraphTarget(markdownFilePath, true);
       text->setAssetDirectory(QFileInfo(target).absolutePath(), true);
       markdownDraft.reset();
     }
@@ -764,6 +765,7 @@ class Diary : public QMainWindow {
                                          : QFileInfo(markdownFilePath).absolutePath());
     recentDraft.reset();
     text->setLinkPage(false);
+    text->setParagraphTarget(markdownFilePath);
     text->loadFile(markdownFileContent, markdownFileRich);
     updateAccess();
     text->refreshContext();
@@ -1655,6 +1657,8 @@ class Diary : public QMainWindow {
       text->setLinkPage(temporary);
       text->setEnabled(item != nullptr);
       auto *entry = dynamic_cast<Entry *>(item);
+      if (entry && !temporary)
+        text->setParagraphTarget(path + '\n' + entry->id);
       text->load(item ? item->data(0, Body).toString() : QString(),
                  item ? item->data(0, Rich).toString() : QString(),
                  item ? item->data(0, LineEnding).toString() : QString(),

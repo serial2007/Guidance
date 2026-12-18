@@ -28,6 +28,10 @@ inline QString write(QTextDocument *doc) {
   for (auto b = doc->begin(); b.isValid(); b = b.next()) {
     auto f = b.blockFormat();
     QJsonObject meta;
+    if (f.hasProperty(LayoutMeta::ParagraphDefault)) {
+      meta["paragraphDefault"] = f.boolProperty(LayoutMeta::ParagraphDefault);
+      f = Markdown::withoutParagraphDefault(f, doc);
+    }
     if (f.boolProperty(BlockMeta::HardBreak)) {
       meta["hardBreak"] = true;
       if (f.bottomMargin() == 0)
@@ -291,7 +295,7 @@ inline QString write(QTextDocument *doc) {
     }
     if (bcf != bc.blockCharFormat())
       bc.setBlockCharFormat(bcf);
-    auto bf = LayoutMeta::logicalSpacing(b.blockFormat());
+    auto bf = Markdown::withoutParagraphDefault(b.blockFormat(), doc);
     if (bf.boolProperty(LayoutMeta::ScrollTabs)) {
       bf.clearProperty(LayoutMeta::ScrollTabs);
       bf.clearProperty(QTextFormat::TabPositions);
@@ -449,6 +453,14 @@ inline bool read(QTextDocument *doc, const QString &html) {
       f.setHeadingLevel(meta["heading"].toInt());
     if (meta.contains("zhIndent"))
       f.setProperty(BlockMeta::ChineseIndent, meta["zhIndent"].toInt());
+    if (meta.contains("paragraphDefault")) {
+      if (meta["paragraphDefault"].toBool())
+        f.setBottomMargin(Markdown::paragraphGap(doc));
+      else {
+        f.setProperty(LayoutMeta::ParagraphDefault, false);
+        f.setProperty(LayoutMeta::BodyGap, 0);
+      }
+    }
     c.setBlockFormat(f);
     if (b.textList() && meta.contains("markerFonts")) {
       QTextCharFormat marker;

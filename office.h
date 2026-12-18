@@ -140,8 +140,45 @@ public:
   std::function<QString()> currentEntryId;
   std::function<FileResult(const FileSearch &)> searchFiles;
   std::function<SourceFormat::Origins *()> sourceOrigins;
+  std::function<void()> paragraphDefaultsChanged;
+  bool temporaryPage = false;
+  void setParagraphTarget(const QString &identity, bool saveAs = false) {
+    paragraphKey = identity.isEmpty() ? QString() : "paragraph/files/" + QString::fromLatin1(
+        QCryptographicHash::hash(identity.toUtf8(), QCryptographicHash::Sha256).toHex());
+    if (saveAs)
+      saveParagraphDefault(paragraphKey, fileParagraph);
+    else
+      fileParagraph = paragraphKey.isEmpty() ? QVariantList{} : preferences().value(paragraphKey).toList();
+  }
+  QTextBlockFormat paragraphDefault(bool global = false) const {
+    if (temporaryPage && !global)
+      return {};
+    const auto values = global || fileParagraph.isEmpty()
+        ? preferences().value("paragraph/global").toList() : fileParagraph;
+    if (values.size() != 6)
+      return {};
+    auto f = Markdown::paragraphFormat(qBound(0, values[0].toInt(), 500),
+                                       qBound(0, values[1].toInt(), 500),
+                                       qBound(-200, values[2].toInt(), 500),
+                                       qBound(0, values[3].toInt(), 500),
+                                       qBound(0, values[4].toInt(), 500),
+                                       qBound(70, values[5].toInt(), 400));
+    f.setProperty(LayoutMeta::ParagraphDefault, true);
+    return f;
+  }
 
 private:
+  QString paragraphKey;
+  QVariantList fileParagraph;
+  static void saveParagraphDefault(const QString &key, const QVariantList &values) {
+    if (key.isEmpty())
+      return;
+    if (values.isEmpty())
+      preferences().remove(key);
+    else
+      preferences().setValue(key, values);
+    preferences().sync();
+  }
   QTextEdit *page;
   Formatting *formatting;
   QMenuBar *menus = new QMenuBar;
@@ -594,52 +631,107 @@ private:
     page->setFocus();
   }
   void paragraph() {
-    if (Formatting::protectedBlocks(page->textCursor()))
+    if (page->isReadOnly() || plainEditing)
       return;
-    auto f = page->textCursor().blockFormat();
+    const auto cursor = page->textCursor();
     QDialog dialog(this);
     dialog.setWindowTitle("段落");
     QFormLayout layout(&dialog);
-    auto field = [&](QString name, int value, int low = 0, int high = 500) {
+    enum Scope { Selection, File, Global };
+    QComboBox scope;
+    if (!markdownModeAction->isChecked() && !Formatting::protectedBlocks(cursor))
+      scope.addItem(cursor.hasSelection() ? "选中段落" : "当前段落", Selection);
+    if (!temporaryPage)
+      scope.addItem("设为当前文件默认值", File);
+    scope.addItem("设为全局默认值", Global);
+    layout.addRow("应用范围", &scope);
+    auto field = [&](QString name, int low = 0, int high = 500) {
       auto *spin = new QSpinBox;
       spin->setRange(low, high);
-      spin->setValue(value);
       layout.addRow(name, spin);
       return spin;
     };
-    const int baseLeft =
-        f.hasProperty(LayoutMeta::BaseLeft)
-            ? qRound(f.property(LayoutMeta::BaseLeft).toDouble())
-            : qRound(f.leftMargin());
-    const int baseRight =
-        f.hasProperty(LayoutMeta::BaseRight)
-            ? qRound(f.property(LayoutMeta::BaseRight).toDouble())
-            : qRound(f.rightMargin());
-    auto *left = field("左缩进", baseLeft),
-         *right = field("右缩进", baseRight);
-    auto *first = field("首行缩进", f.textIndent(), -200);
-    auto *before = field("段前间距", f.topMargin()),
-         *after = field("段后间距", f.bottomMargin());
-    const auto spacing = LayoutMeta::logicalSpacing(f);
-    auto *height =
-        field("行距 (%)", spacing.lineHeight() > 0 ? spacing.lineHeight() : 100, 70, 400);
+    auto *left = field("左缩进"), *right = field("右缩进");
+    auto *first = field("首行缩进", -200);
+    auto *before = field("段前间距"), *after = field("段后间距");
+    auto *height = field("行距 (%)", 70, 400);
+    QCheckBox reset;
+    layout.addRow(&reset);
+    QLabel note;
+    layout.addRow(&note);
+    auto display = [&](QTextBlockFormat f) {
+      if (f.isEmpty())
+        f = Markdown::standardParagraphFormat(page->document());
+      f = LayoutMeta::logicalSpacing(f);
+      left->setValue(qRound(f.hasProperty(LayoutMeta::BaseLeft) ?
+                                f.doubleProperty(LayoutMeta::BaseLeft) : f.leftMargin()));
+      right->setValue(qRound(f.hasProperty(LayoutMeta::BaseRight) ?
+                                 f.doubleProperty(LayoutMeta::BaseRight) : f.rightMargin()));
+      first->setValue(qRound(f.textIndent()));
+      before->setValue(qRound(f.topMargin()));
+      after->setValue(qRound(f.bottomMargin()));
+      height->setValue(f.lineHeight() > 0 ? qRound(f.lineHeight()) : 100);
+    };
+    bool edited = false;
+    auto refresh = [&] {
+      const int target = scope.currentData().toInt();
+      reset.setText(target == File ? "跟随全局默认值" : target == Global ? "恢复初始值" : "使用默认值");
+      note.setText(target == Global && !temporaryPage && !fileParagraph.isEmpty() ? "当前文件已单独设置默认值。" :
+                   target != Selection ? "仅用于普通正文，保存在本机。" : QString());
+      note.setVisible(!note.text().isEmpty());
+      for (auto *spin : {left, right, first, before, after, height})
+        spin->setEnabled(!reset.isChecked());
+      // Allow setting the values first and choosing their scope afterwards.
+      if (edited && !reset.isChecked())
+        return;
+      if (reset.isChecked())
+        display(target == Global ? QTextBlockFormat{} : paragraphDefault(target == File));
+      else
+        display(target == Selection ? cursor.blockFormat() : paragraphDefault(target == Global));
+      edited = false;
+    };
+    connect(&scope, &QComboBox::currentIndexChanged, &dialog, [&] {
+      reset.setChecked(false);
+      refresh();
+    });
+    connect(&reset, &QCheckBox::toggled, &dialog, refresh);
+    refresh();
+    for (auto *spin : {left, right, first, before, after, height})
+      connect(spin, &QSpinBox::valueChanged, &dialog, [&] { edited = true; });
     QDialogButtonBox ok(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     layout.addRow(&ok);
     connect(&ok, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(&ok, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     if (!dialog.exec())
       return;
-    QTextBlockFormat b;
-    b.setProperty(LayoutMeta::BaseLeft, double(left->value()));
-    b.setProperty(LayoutMeta::BaseRight, double(right->value()));
-    b.setLeftMargin(left->value());
-    b.setRightMargin(right->value());
-    b.clearProperty(BlockMeta::ChineseIndent);
-    b.setTextIndent(first->value());
-    b.setTopMargin(before->value());
-    b.setBottomMargin(after->value());
-    b.setLineHeight(height->value(), QTextBlockFormat::ProportionalHeight);
-    page->textCursor().mergeBlockFormat(b);
+    const int target = scope.currentData().toInt();
+    if (target != Selection) {
+      QVariantList values;
+      if (!reset.isChecked())
+        values = {left->value(), right->value(), first->value(), before->value(), after->value(), height->value()};
+      if (target == File)
+        fileParagraph = values;
+      saveParagraphDefault(target == File ? paragraphKey : "paragraph/global", values);
+      if (paragraphDefaultsChanged)
+        paragraphDefaultsChanged();
+      return;
+    }
+    auto style = Markdown::paragraphFormat(left->value(), right->value(), first->value(),
+                                            before->value(), after->value(), height->value());
+    style.setProperty(LayoutMeta::ParagraphDefault, reset.isChecked());
+    QTextCursor edit(page->document());
+    edit.beginEditBlock();
+    const int end = qMax(cursor.selectionStart(), cursor.selectionEnd() - 1);
+    for (auto b = page->document()->findBlock(cursor.selectionStart());
+         b.isValid() && b.position() <= end; b = b.next()) {
+      auto f = LayoutMeta::logicalSpacing(b.blockFormat());
+      f.clearProperty(BlockMeta::ChineseIndent);
+      f.merge(style);
+      if (reset.isChecked())
+        f = Markdown::withoutParagraphDefault(f, page->document());
+      QTextCursor(b).setBlockFormat(f);
+    }
+    edit.endEditBlock();
     if (reflowPage)
       reflowPage();
   }
@@ -2148,9 +2240,10 @@ public:
       QTextCursor edit(doc);
       edit.beginEditBlock();
       for (const auto &b : blocks) {
-        QTextCursor bc(b);
-        auto f = b.blockFormat();
-        if (all) {
+          QTextCursor bc(b);
+          auto f = b.blockFormat();
+          f.setProperty(LayoutMeta::ParagraphDefault, false);
+          if (all) {
           f.clearProperty(BlockMeta::ChineseIndent);
           f.setTextIndent(0);
         } else {
@@ -2182,6 +2275,7 @@ public:
              b.isValid() && b.position() <= end; b = b.next()) {
           QTextCursor line(b);
           auto f = b.blockFormat();
+          f.setProperty(LayoutMeta::ParagraphDefault, false);
           f.setLineHeight(percent, QTextBlockFormat::ProportionalHeight);
           line.setBlockFormat(f);
         }
@@ -2691,7 +2785,7 @@ public:
           "字体和字号", "下划线", "文字颜色", "高亮", "高亮颜色…",
           "字体颜色…", "增大字号", "减小字号", "上标", "下标",
           "增加缩进", "减少缩进",
-          "段落和行距…", "中文首行缩进", "单倍行距", "1.5 倍行距",
+          "中文首行缩进", "单倍行距", "1.5 倍行距",
           "两倍行距", "单元格底色…"};
       QList<QAction *> allActions;
       for (QToolBar *bar : toolbars()) {

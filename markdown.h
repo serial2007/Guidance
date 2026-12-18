@@ -133,6 +133,9 @@ constexpr int CodeDecoration = QTextFormat::UserProperty + 98;
 constexpr int ScrollTabs = QTextFormat::UserProperty + 99;
 constexpr int BodyLeading = QTextFormat::UserProperty + 114;
 constexpr int BodyGap = QTextFormat::UserProperty + 115;
+// True for a view-only paragraph preset, false for an explicit paragraph edit.
+// Older documents have neither and are classified by their logical spacing.
+constexpr int ParagraphDefault = QTextFormat::UserProperty + 118;
 
 inline int bodyStep(const QTextBlock &block) {
   const auto f = block.blockFormat();
@@ -340,6 +343,43 @@ inline QTextBlockFormat standardParagraphFormat(const QTextDocument *doc) {
   format.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
   format.setBottomMargin(paragraphGap(doc));
   return format;
+}
+inline QTextBlockFormat paragraphFormat(int left, int right, int first, int before,
+                                        int after, int height) {
+  QTextBlockFormat f;
+  f.setProperty(LayoutMeta::BaseLeft, double(left));
+  f.setProperty(LayoutMeta::BaseRight, double(right));
+  f.setLeftMargin(left);
+  f.setRightMargin(right);
+  f.setTextIndent(first);
+  f.setTopMargin(before);
+  f.setBottomMargin(after);
+  f.setLineHeight(height, QTextBlockFormat::ProportionalHeight);
+  f.setProperty(LayoutMeta::BodyGap, 0);
+  return f;
+}
+inline bool inheritsParagraph(const QTextBlockFormat &f, int gap) {
+  if (f.hasProperty(LayoutMeta::ParagraphDefault))
+    return f.boolProperty(LayoutMeta::ParagraphDefault);
+  const auto left = f.hasProperty(LayoutMeta::BaseLeft) ? f.doubleProperty(LayoutMeta::BaseLeft) : f.leftMargin();
+  const auto right = f.hasProperty(LayoutMeta::BaseRight) ? f.doubleProperty(LayoutMeta::BaseRight) : f.rightMargin();
+  const int previous = f.intProperty(LayoutMeta::BodyGap);
+  const bool standardGap = !f.hasProperty(QTextFormat::BlockBottomMargin) ||
+                           f.bottomMargin() == gap || (previous > 0 && f.bottomMargin() == previous);
+  return !left && !right && !f.textIndent() && !f.intProperty(BlockMeta::ChineseIndent) &&
+         !f.topMargin() && standardGap &&
+         (!f.lineHeight() || (f.lineHeightType() == QTextBlockFormat::ProportionalHeight &&
+                              f.lineHeight() == 100));
+}
+inline QTextBlockFormat withoutParagraphDefault(QTextBlockFormat f, const QTextDocument *doc) {
+  f = LayoutMeta::logicalSpacing(f);
+  if (f.boolProperty(LayoutMeta::ParagraphDefault)) {
+    const int gap = paragraphGap(doc);
+    f.merge(paragraphFormat(0, 0, 0, 0, gap, 100));
+    f.setProperty(LayoutMeta::BodyGap, gap);
+    f.clearProperty(LayoutMeta::ParagraphDefault);
+  }
+  return f;
 }
 inline bool code(const QTextBlock &b) {
   return b.isValid() &&
@@ -1039,6 +1079,10 @@ inline QString write(QTextDocument *doc, bool pure = false) {
       replacements << prefix;
     }
     const bool body = bodyLine(b);
+    // Qt emits a single LF after the closing fence. Keep the fence out of
+    // the prose run whose soft wraps are removed during token expansion.
+    if (body && b.length() > 1 && code(b.previous()) && !QTextCursor(b.previous()).currentTable())
+      replacements << Replacement{b.position(), 0, "\n"};
     bool hasLink = false;
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       auto frag = it.fragment();

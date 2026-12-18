@@ -716,6 +716,7 @@ public:
   ImageFiles imageFiles;
   bool pureMarkdown = false;
   bool linkPage = false;
+  QTextBlockFormat paragraphDefault;
   void undoWithCursor() {
     if (history.step(this, false) && afterUndoRedo)
       afterUndoRedo();
@@ -1302,12 +1303,19 @@ public:
         logical.clearBackground();
       const bool body = Markdown::bodyLine(b);
       if (body) {
-        if (local) {
+        const bool inherited = f.boolProperty(LayoutMeta::ParagraphDefault);
+        const bool preset = !paragraphDefault.isEmpty() && Markdown::inheritsParagraph(logical, gap) &&
+                            !(b.length() == 2 && b.begin().fragment().charFormat().isImageFormat());
+        if (preset)
+          logical.merge(paragraphDefault);
+        else if (inherited)
+          logical = Markdown::withoutParagraphDefault(logical, doc);
+        if (local || inherited || preset) {
           // New paragraphs from the clipboard have logical margins only.
-          const auto left = f.hasProperty(LayoutMeta::BaseLeft) ?
-              f.doubleProperty(LayoutMeta::BaseLeft) : f.leftMargin();
-          const auto right = f.hasProperty(LayoutMeta::BaseRight) ?
-              f.doubleProperty(LayoutMeta::BaseRight) : f.rightMargin();
+          const auto left = logical.hasProperty(LayoutMeta::BaseLeft) ?
+              logical.doubleProperty(LayoutMeta::BaseLeft) : logical.leftMargin();
+          const auto right = logical.hasProperty(LayoutMeta::BaseRight) ?
+              logical.doubleProperty(LayoutMeta::BaseRight) : logical.rightMargin();
           logical.setProperty(LayoutMeta::BaseLeft, left);
           logical.setProperty(LayoutMeta::BaseRight, right);
           logical.setLeftMargin(canvasLeft + currentSide + left);
@@ -1320,8 +1328,8 @@ public:
         }
         // Remember the last automatic gap. A custom value must not start
         // scaling just because a later zoom step happens to match it.
-        const int previous = f.hasProperty(LayoutMeta::BodyGap) ? f.intProperty(LayoutMeta::BodyGap) : gap;
-        const bool automatic = previous > 0 && f.bottomMargin() == previous;
+        const int previous = logical.hasProperty(LayoutMeta::BodyGap) ? logical.intProperty(LayoutMeta::BodyGap) : gap;
+        const bool automatic = previous > 0 && logical.bottomMargin() == previous;
         if (automatic)
           logical.setBottomMargin(gap);
         logical.setProperty(LayoutMeta::BodyGap, automatic ? gap : 0);
@@ -2021,6 +2029,9 @@ public:
     for (auto b = doc->begin(); b.isValid(); b = b.next()) {
       const BlockLayout info = layouts.value(b.position());
       auto f = b.blockFormat();
+      const bool leaveBody = f.boolProperty(LayoutMeta::ParagraphDefault) && !Markdown::bodyLine(b);
+      if (leaveBody)
+        f = Markdown::withoutParagraphDefault(f, doc);
       const qreal baseL =
           f.hasProperty(LayoutMeta::BaseLeft)
               ? f.property(LayoutMeta::BaseLeft).toDouble()
@@ -2064,7 +2075,7 @@ public:
       }
       const bool propChanged = !f.hasProperty(LayoutMeta::BaseLeft) ||
                                !f.hasProperty(LayoutMeta::BaseRight);
-      bool spacingChanged = false;
+      bool spacingChanged = leaveBody;
       if (f.hasProperty(QTextFormat::LineHeight) &&
           (!std::isfinite(f.lineHeight()) || f.lineHeight() <= 0)) {
         f = LayoutMeta::logicalSpacing(f);
@@ -7934,7 +7945,7 @@ private:
              : !first.blockFormat().intProperty(QTextFormat::BlockQuoteLevel);
     for (auto b = first; b.isValid() && b.position() <= end; b = b.next()) {
       QTextCursor line(b);
-      auto f = b.blockFormat();
+      auto f = Markdown::withoutParagraphDefault(b.blockFormat(), page->document());
       if (code) {
         if (turnOn) {
           f = QTextBlockFormat();
@@ -8571,7 +8582,7 @@ private:
          b = b.next()) {
       if (Markdown::code(b))
         continue;
-      auto bf = b.blockFormat();
+      auto bf = Markdown::withoutParagraphDefault(b.blockFormat(), doc);
       bf.setHeadingLevel(level);
       if (level > 0) {
         guidanceApplyHeadingSpacing(bf, level, doc);
@@ -9458,6 +9469,9 @@ public:
   std::function<void(QComboBox &)> notebookPages;
   std::function<QString(const QString &)> linkLocation;
   const Office::FileActions &fileActions() const { return office->files; }
+  void setParagraphTarget(const QString &identity, bool saveAs = false) {
+    office->setParagraphTarget(identity, saveAs);
+  }
   void setupFileSearch(std::function<QString()> entryId,
                        std::function<Office::FileResult(const Office::FileSearch &)> scan) {
     office->currentEntryId = [this, entryId] { return editingFormula() ? QString() : entryId(); };
@@ -9528,7 +9542,7 @@ public:
       office->setPureMarkdownMode(on);
   }
   void setLinkPage(bool on) {
-    page->linkPage = source->linkPage = on;
+    page->linkPage = source->linkPage = office->temporaryPage = on;
     if (!on && page->viewport()->cursor().shape() == Qt::PointingHandCursor)
       page->viewport()->setCursor(Qt::IBeamCursor);
   }
@@ -10123,6 +10137,10 @@ public:
     office->editMarginPresets = [this] { customizeMarginPresets(); };
     office->setFitLargeImages = [this](bool on) { page->setFitLargeImages(on); };
     office->reflowPage = [this] { page->reflowLayout(); };
+    office->paragraphDefaultsChanged = [this] {
+      page->paragraphDefault = office->paragraphDefault();
+      page->reflowLayout();
+    };
     office->insertCodeBlock = [this](const QString &code, const QString &lang) {
       page->insertTextAsMarkdown(RawCode::fenced(code, lang), false);
     };
@@ -10388,9 +10406,10 @@ public:
     const QFont font = doc->defaultFont();
     bool styled = false;
     for (auto b = doc->begin(); b.isValid() && !styled; b = b.next()) {
-      const auto bf = LayoutMeta::logicalSpacing(b.blockFormat());
+      const auto bf = Markdown::withoutParagraphDefault(b.blockFormat(), doc);
       if (Markdown::bodyLine(b) &&
           (bf.alignment() & (Qt::AlignHCenter | Qt::AlignRight | Qt::AlignJustify) ||
+           bf.hasProperty(LayoutMeta::ParagraphDefault) ||
            bf.textIndent() || bf.indent() || bf.doubleProperty(LayoutMeta::BaseLeft) ||
            bf.doubleProperty(LayoutMeta::BaseRight) ||
            (bf.lineHeight() > 0 && !qFuzzyCompare(bf.lineHeight(), 100.0))))
@@ -10600,6 +10619,7 @@ public:
     page->clearImageSelection();
     contentDirty = false;
     loading = true;
+    page->paragraphDefault = office->paragraphDefault();
     const auto pairs = body.count("\r\n");
     const auto singles = body.count('\n') + body.count('\r') - 2 * pairs;
     const bool crlf = pairs + singles == 0 ? ending == "CRLF"
