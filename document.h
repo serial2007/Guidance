@@ -56,9 +56,20 @@ inline QString write(QTextDocument *doc) {
       meta["heading"] = f.headingLevel();
     if (f.intProperty(BlockMeta::ChineseIndent))
       meta["zhIndent"] = f.intProperty(BlockMeta::ChineseIndent);
-    QJsonArray inlineCode, escaped;
+    QJsonArray inlineCode, escaped, css;
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       auto frag = it.fragment();
+      const auto format = frag.charFormat();
+      // Qt's HTML exporter drops letter spacing and CSS it cannot render.
+      if (!Markdown::code(b) && Markdown::supportsScriptFont(format) &&
+          (format.hasProperty(InlineMeta::ExtraCss) || format.hasProperty(QTextFormat::FontLetterSpacing))) {
+        QJsonArray run{frag.position() - b.position(), frag.length(), format.stringProperty(InlineMeta::ExtraCss)};
+        if (format.hasProperty(QTextFormat::FontLetterSpacing)) {
+          run.append(format.fontLetterSpacing());
+          run.append(int(format.fontLetterSpacingType()));
+        }
+        css.append(run);
+      }
       if (frag.charFormat().boolProperty(InlineMeta::Escaped))
         escaped.append(QJsonArray{frag.position() - b.position(), frag.length()});
       if (!Markdown::code(b) && frag.charFormat().fontFixedPitch()) {
@@ -82,6 +93,8 @@ inline QString write(QTextDocument *doc) {
       meta["inline"] = inlineCode;
     if (!escaped.isEmpty())
       meta["escaped"] = escaped;
+    if (!css.isEmpty())
+      meta["css"] = css;
     QJsonArray images;
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       auto frag = it.fragment();
@@ -449,6 +462,22 @@ inline bool read(QTextDocument *doc, const QString &html) {
       c.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
       if (c.hasSelection())
         c.mergeCharFormat(font);
+    }
+    for (const auto &run : meta["css"].toArray()) {
+      const auto range = run.toArray();
+      const int start = range.at(0).toInt(-1), length = range.at(1).toInt();
+      if (start < 0 || length < 1 || start >= b.length() - length)
+        continue;
+      QTextCharFormat style;
+      if (!range.at(2).toString().isEmpty())
+        style.setProperty(InlineMeta::ExtraCss, range.at(2).toString());
+      if (range.size() >= 5) {
+        style.setFontLetterSpacing(range.at(3).toDouble());
+        style.setFontLetterSpacingType(QFont::SpacingType(range.at(4).toInt()));
+      }
+      c.setPosition(b.position() + start);
+      c.setPosition(c.position() + length, QTextCursor::KeepAnchor);
+      c.mergeCharFormat(style);
     }
     for (auto run : meta["escaped"].toArray()) {
       const auto range = run.toArray();

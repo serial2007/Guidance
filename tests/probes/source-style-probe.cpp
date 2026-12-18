@@ -1,0 +1,241 @@
+#define main appMain
+#include "main.cpp"
+#undef main
+#include <QtTest/QTest>
+
+static void check(bool ok, const char *what) {
+  if (!ok) {
+    fprintf(stderr, "FAIL %s\n", what);
+    exit(1);
+  }
+}
+
+int main(int argc, char **argv) {
+  QApplication app(argc, argv);
+  QTemporaryDir data;
+  dataDirectory() = data.path();
+  initializePreferences(preferences());
+  Diary window(data.path());
+  check(window.start(), "start");
+  window.show();
+  window.activateWindow();
+  app.processEvents();
+  Editor *editor = nullptr;
+  for (auto *widget : window.findChildren<QWidget *>())
+    if ((editor = dynamic_cast<Editor *>(widget)))
+      break;
+  auto *page = window.findChild<QTextEdit *>();
+  auto *src = window.findChild<QMarkdownTextEdit *>();
+  check(editor && src && page, "views");
+  editor->setPureMarkdownMode(false);
+  const QString initial = "前言\n相同\n相同\n结束";
+  QTextDocument original;
+  Markdown::read(&original, initial);
+  auto first = original.find("相同");
+  auto second = original.find("相同", first);
+  auto paint = [](QTextCursor c, QColor ink, Qt::Alignment align) {
+    QTextCharFormat format;
+    format.setForeground(ink);
+    format.setProperty(WebMeta::LocalColors, true);
+    c.mergeCharFormat(format);
+    QTextBlockFormat block;
+    block.setAlignment(align);
+    c.mergeBlockFormat(block);
+  };
+  paint(first, Qt::red, Qt::AlignRight);
+  paint(second, Qt::blue, Qt::AlignHCenter);
+  const auto cache = RichDocument::write(&original);
+  auto load = [&] {
+    editor->load(initial, cache);
+    editor->showSource(true);
+    src->setFocus();
+    check(src->toPlainText() == initial, "source contains no cached CSS");
+  };
+  auto verify = [](QTextDocument *doc, int n, QColor color, Qt::AlignmentFlag align) {
+    const auto block = doc->findBlockByNumber(n);
+    check(block.text() == "相同", "unchanged text");
+    const auto cf = block.begin().fragment().charFormat();
+    check(color.isValid() ? cf.foreground().color() == color && WebMeta::localColors(cf)
+                          : cf.foreground().style() == Qt::NoBrush, "character color follows original text");
+    check(block.blockFormat().alignment().testFlag(align), "paragraph alignment");
+  };
+  load();
+  src->setTextCursor(src->document()->find("相同"));
+  src->copy();
+  check(!app.clipboard()->mimeData()->hasHtml() && app.clipboard()->text() == "相同", "copy source only");
+  src->moveCursor(QTextCursor::Start);
+  src->paste();
+  src->insertPlainText("\n");
+  check(editor->flushContent(), "save in source mode");
+  QString rich;
+  const auto saved = editor->standaloneText(rich);
+  QTextDocument reopened;
+  check(RichDocument::read(&reopened, rich) && saved.contains("前言"), "save companion");
+  verify(&reopened, 0, {}, Qt::AlignLeft);
+  verify(&reopened, 2, Qt::red, Qt::AlignRight);
+  verify(&reopened, 3, Qt::blue, Qt::AlignHCenter);
+  auto remove = src->document()->find("相同", src->document()->find("前言"));
+  remove.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+  src->setTextCursor(remove);
+  QTest::keyClick(src, Qt::Key_Delete);
+  editor->showSource(false);
+  verify(page->document(), 0, {}, Qt::AlignLeft);
+  verify(page->document(), 2, Qt::blue, Qt::AlignHCenter);
+  check(!RichDocument::write(page->document()).contains("#ff0000"), "removed style is gone");
+  load();
+  src->setTextCursor(src->document()->find("相同"));
+  src->paste();
+  check(editor->currentMarkdown() == initial, "replacement has identical source");
+  editor->showSource(false);
+  verify(page->document(), 1, {}, Qt::AlignLeft);
+  verify(page->document(), 2, Qt::blue, Qt::AlignHCenter);
+  editor->showSource(true);
+  QTest::keyClick(src, Qt::Key_Z, Qt::ControlModifier);
+  editor->showSource(false);
+  verify(page->document(), 1, Qt::red, Qt::AlignRight);
+  editor->showSource(true);
+  QTest::keyClick(src, Qt::Key_Y, Qt::ControlModifier);
+  editor->showSource(false);
+  verify(page->document(), 1, {}, Qt::AlignLeft);
+  load();
+  auto mid = src->document()->find("相同");
+  mid.setPosition(mid.selectionStart() + 1);
+  src->setTextCursor(mid);
+  src->insertPlainText("插入");
+  editor->showSource(false);
+  check(page->document()->find("插入").charFormat().foreground().style() == Qt::NoBrush &&
+        page->document()->find("相").charFormat().foreground().color() == Qt::red &&
+        page->document()->find("同").charFormat().foreground().color() == Qt::red,
+        "new characters do not inherit hidden brushes");
+  load();
+  src->selectAll();
+  QTest::keyClick(src, Qt::Key_Tab);
+  editor->showSource(false);
+  const auto indented = page->document()->find("相同");
+  check(indented.block().text() == "\t相同" && indented.charFormat().foreground().color() == Qt::red &&
+        page->document()->find("相同", indented).charFormat().foreground().color() == Qt::blue,
+        "multi-line indentation retains both styles");
+  load();
+  src->selectAll();
+  src->insertPlainText("plain");
+  check(editor->flushContent() && editor->standaloneText(rich) == "plain" && rich.isEmpty(),
+        "deleting all styled text removes the companion");
+
+  const QString span = "<span style=\"color:#ff0000\">甲乙</span>";
+  editor->load(span + "\n后文", {});
+  editor->showSource(true);
+  auto split = src->document()->find("甲");
+  split.clearSelection();
+  src->setTextCursor(split);
+  QTest::keyClick(src, Qt::Key_Return);
+  editor->showSource(false);
+  check(page->toPlainText() == "甲\n乙\n后文" &&
+        page->document()->find("甲").charFormat().foreground().color() == Qt::red &&
+        page->document()->find("乙").charFormat().foreground().color() == Qt::red &&
+        page->document()->find("后文").charFormat().foreground().style() == Qt::NoBrush,
+        "break inside inline CSS stays in place");
+  editor->showSource(true);
+  src->selectAll();
+  app.clipboard()->setText(span + "\n后文");
+  src->paste();
+  editor->showSource(false);
+  check(page->document()->find("甲乙").charFormat().foreground().color() == Qt::red,
+        "explicit CSS pasted as source is honored");
+  editor->showSource(true);
+  src->setTextCursor(src->document()->find("甲乙"));
+  QTest::keyClick(src, Qt::Key_X, Qt::ControlModifier);
+  check(src->toPlainText() == "\n后文" && app.clipboard()->text() == "甲乙", "cut also removes empty span");
+  QTest::keyClick(src, Qt::Key_Z, Qt::ControlModifier);
+  check(src->toPlainText() == span + "\n后文", "undo restores text and style together");
+  src->setTextCursor(src->document()->find("</span>"));
+  QTest::keyClick(src, Qt::Key_Delete);
+  editor->showSource(false);
+  check(page->toPlainText() == "甲乙\n后文", "orphan opener does not swallow subsequent text");
+  editor->load("甲乙</span>\n后文", {});
+  check(page->toPlainText() == "甲乙\n后文", "orphan closer does not swallow subsequent text");
+  const QString sample = "```html\n" + span + "\n```\n`" + span + "`";
+  check(SourceFormat::splitStyles(sample) == sample, "literal HTML code");
+  const QString css = "letter-spacing:3px;word-spacing:5px;text-decoration:overline;--custom:var(--accent)";
+  const QString styled = "<span style=\"" + css + "\">原文</span>\n末尾";
+  editor->load(styled, {});
+  auto checkCss = [&](QTextDocument *doc) {
+    const auto f = doc->find("原文").charFormat();
+    check(f.fontLetterSpacing() == 3 && f.fontWordSpacing() == 5 && f.fontOverline(),
+          "non-toolbar CSS survives");
+    const auto source = Markdown::write(doc);
+    check(source.contains("--custom:var(--accent)") && source.contains("letter-spacing:3px") &&
+          !Markdown::write(doc, true).contains("--custom"), "unsupported CSS stays in styled source only");
+  };
+  checkCss(page->document());
+  editor->load(styled, RichDocument::write(page->document()));
+  editor->showSource(true);
+  src->moveCursor(QTextCursor::Start);
+  src->insertPlainText("上方新增\n");
+  editor->showSource(false);
+  checkCss(page->document());
+  check(page->document()->find("上方新增").charFormat().fontLetterSpacing() == 0,
+        "new line has no custom spacing");
+  editor->showSource(true);
+  src->setTextCursor(src->document()->find("letter-spacing:3px;"));
+  QTest::keyClick(src, Qt::Key_Delete);
+  editor->showSource(false);
+  const auto reduced = page->document()->find("原文").charFormat();
+  check(reduced.fontLetterSpacing() == 0 && reduced.fontOverline() &&
+        !Markdown::write(page->document()).contains("letter-spacing:"), "source removal overrides old CSS");
+  QTextDocument hidden;
+  Markdown::read(&hidden, initial);
+  QTextCharFormat custom;
+  custom.setFontOverline(true);
+  custom.setFontStrikeOut(true);
+  custom.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+  custom.setFontLetterSpacing(4);
+  hidden.find("相同").mergeCharFormat(custom);
+  editor->load(initial, RichDocument::write(&hidden));
+  editor->showSource(true);
+  src->moveCursor(QTextCursor::Start);
+  src->insertPlainText("增加\n");
+  editor->showSource(false);
+  const auto kept = page->document()->find("相同").charFormat();
+  check(kept.fontOverline() && kept.fontStrikeOut() && kept.fontLetterSpacing() == 4,
+        "unlisted cached formats survive source edits");
+  const QString raw = initial + "\n\n|a|b|\n|---|---|\n|1|2|";
+  QTextDocument withTable;
+  Markdown::read(&withTable, raw);
+  paint(withTable.find("相同"), Qt::red, Qt::AlignRight);
+  auto cell = Markdown::tables(&withTable).first()->cellAt(1, 1);
+  auto cellStyle = cell.format();
+  cellStyle.setBackground(Qt::yellow);
+  cell.setFormat(cellStyle);
+  editor->load(raw, RichDocument::write(&withTable));
+  editor->showSource(true);
+  src->moveCursor(QTextCursor::End);
+  src->insertPlainText("\n\n$$x$$");
+  for (auto *a : editor->findChildren<QAction *>())
+    if (a->text() == "格式化全部")
+      a->trigger();
+  check(src->toPlainText().endsWith("$$\nx\n$$"), "source reformatted");
+  editor->showSource(false);
+  verify(page->document(), 1, Qt::red, Qt::AlignRight);
+  check(Markdown::tables(page->document()).first()->cellAt(1, 1).format().background().color() == Qt::yellow,
+        "table cell background survives formatting");
+  const QString formulas = "$a$ $b$\n<!--guidance-formulas:[[13,\"#ff0000\",\"\"],[26,\"#0000ff\",\"\"]]-->\n";
+  editor->load(formulas, {});
+  editor->showSource(true);
+  src->setTextCursor(src->document()->find("$a$"));
+  QTest::keyClick(src, Qt::Key_Delete);
+  const auto result = editor->currentMarkdown();
+  check(result.contains("formulas:[[26,\"#0000ff\",\"\"]]") && !result.contains("#ff0000"),
+        "deleted formula removes its own CSS");
+  editor->showSource(false);
+  const auto formula = page->document()->find(QString(QChar::ObjectReplacementCharacter)).charFormat();
+  check(formula.foreground().color() == Qt::blue, "remaining formula retained color");
+  const QString table = "| a | b |\n|---|---|\n| x | y |\n\n";
+  editor->load(table + table + "<!--guidance-tables:[[4,80,120],[6,130,170]]-->\n", {});
+  editor->showSource(true);
+  auto range = src->textCursor();
+  range.setPosition(0);
+  range.setPosition(src->toPlainText().indexOf("\n\n") + 2, QTextCursor::KeepAnchor);
+  src->setTextCursor(range);
+  QTest::keyClick(src, Qt::Key_Delete);
+  check(editor->currentMarkdown().contains("tables:[[6,130,170]]"), "table layout follows surviving table");
+}

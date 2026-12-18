@@ -3,6 +3,83 @@
 #include <QRegularExpression>
 
 namespace SourceFormat {
+void Origins::reset(const QString &source, const QString &html) {
+  *this = {};
+  if (html.isEmpty() && !source.contains("<!--guidance-"))
+    return;
+  text = source;
+  rich = html;
+  runs.append({0, 0, int(text.size())});
+}
+
+void Origins::replace(int pos, int removed, int added) {
+  if (runs.isEmpty() || (!added && !removed))
+    return;
+  QList<Run> next;
+  auto append = [&](int start, int original, int length) {
+    if (length <= 0)
+      return;
+    if (!next.isEmpty() && next.last().start + next.last().length == start &&
+        next.last().original + next.last().length == original)
+      next.last().length += length;
+    else
+      next.append({start, original, length});
+  };
+  for (const auto &r : std::as_const(runs)) {
+    const int end = r.start + r.length;
+    append(r.start, r.original, qMin(end, pos) - r.start);
+    const int right = qMax(pos + removed, r.start);
+    append(right + added - removed, r.original + right - r.start, end - right);
+  }
+  runs = std::move(next);
+}
+
+int Origins::original(int pos) const {
+  auto it = std::upper_bound(runs.cbegin(), runs.cend(), pos,
+                             [](int p, const Run &r) { return p < r.start; });
+  if (it == runs.cbegin())
+    return -1;
+  --it;
+  return pos < it->start + it->length ? it->original + pos - it->start : -1;
+}
+
+bool Origins::intact() const {
+  return text.isEmpty() || (runs.size() == 1 && runs.first().start == 0 &&
+                            runs.first().original == 0 && runs.first().length == text.size());
+}
+
+// Format All rewrites the whole selection as one Qt edit, even when
+// only formula whitespace and table padding/separators changed.
+void Origins::reformat(const QString &before, const QString &after) {
+  if (runs.isEmpty())
+    return;
+  QList<Run> next;
+  auto padding = [](QChar ch) { return ch.isSpace() || ch == '|' || ch == '-'; };
+  int i = 0, j = 0;
+  while (i < before.size() && j < after.size()) {
+    if (before[i] != after[j]) {
+      if (padding(after[j]))
+        ++j;
+      else if (padding(before[i]))
+        ++i;
+      else
+        break;
+      continue;
+    }
+    const int old = original(i);
+    if (old >= 0) {
+      if (!next.isEmpty() && next.last().start + next.last().length == j &&
+          next.last().original + next.last().length == old)
+        ++next.last().length;
+      else
+        next.append({j, old, 1});
+    }
+    ++i;
+    ++j;
+  }
+  runs = std::move(next);
+}
+
 namespace {
 int width(const QString &text) {
   int cells = 0;
@@ -87,7 +164,8 @@ QString formatTable(const QList<QStringList> &rows, const QString &alignment,
 }
 
 QString transform(const QString &text, bool formulas, const Columns &alignments,
-                  int first, int last, const QString &marker, const QString &lineBreak = {}) {
+                  int first, int last, const QString &marker, const QString &lineBreak = {},
+                  QList<int> *tables = nullptr) {
   const bool tabs = !marker.isEmpty() && text.contains('\t');
   const bool tasks = !marker.isEmpty() && text.contains('[');
   if (!tabs && !tasks && !text.contains('|') && !formulas && (lineBreak.isEmpty() || !text.contains('\n')))
@@ -205,6 +283,8 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
         output << line;
       continue;
     }
+    if (tables)
+      tables->append(i);
     const auto indent = line.left(line.indexOf(trimmed));
     if (!marker.isEmpty()) {
       // One empty line separates Markdown blocks. Preserve additional
@@ -246,10 +326,143 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       rows << cells;
       ++i;
     }
-    output << formatTable(rows, alignment, indent);
+    if (!tables)
+      output << formatTable(rows, alignment, indent);
   }
   return output.join('\n');
 }
+}
+
+QList<int> tableStarts(const QString &text) {
+  QList<int> result;
+  transform(text, false, {}, 0, -1, {}, {}, &result);
+  int line = 0, pos = 0;
+  for (auto &start : result) {
+    while (line < start) {
+      pos = text.indexOf('\n', pos) + 1;
+      ++line;
+    }
+    start = pos;
+  }
+  return result;
+}
+
+// Keep declarations the Markdown writer does not generate, including CSS
+// variables and values with embedded semicolons (functions or strings).
+static QString extraCss(QString &tag) {
+  static const QRegularExpression attribute(R"rx(\sstyle\s*=\s*(["'])(.*?)\1)rx",
+                                            QRegularExpression::CaseInsensitiveOption);
+  const auto attr = attribute.match(tag);
+  auto css = attr.captured(2);
+  css.replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<")
+     .replace("&gt;", ">").replace("&amp;", "&");
+  static const QRegularExpression native(
+      R"(^(?:font-family:\s*.+|font-size:\s*[\d.]+pt|font-weight:\s*(?:700|bold)|font-style:\s*italic|(?:background-)?color:\s*(?:#[\da-f]{3,8}|[a-z]+)|vertical-align:\s*(?:sub|super)|text-decoration:\s*(?:none|underline|line-through|underline line-through))$)",
+      QRegularExpression::CaseInsensitiveOption);
+  int start = 0, depth = 0;
+  QChar quote;
+  QStringList keep, render;
+  css += ';';
+  for (int i = 0; i < css.size(); ++i) {
+    const auto ch = css.at(i);
+    if (ch == '\\')
+      ++i;
+    else if (!quote.isNull()) {
+      if (ch == quote)
+        quote = {};
+    } else if (ch == '"' || ch == '\'')
+      quote = ch;
+    else if (ch == '(')
+      ++depth;
+    else if (ch == ')' && depth)
+      --depth;
+    else if (ch == ';' && !depth) {
+      const QString rule = css.mid(start, i - start).trimmed();
+      // Qt rejects the entire style attribute on a CSS variable.
+      const bool variable = rule.startsWith("--") || rule.contains("var(", Qt::CaseInsensitive);
+      if (!variable)
+        render << rule;
+      if (!rule.isEmpty() && (variable || !native.match(rule).hasMatch()))
+        keep << rule;
+      start = i + 1;
+    }
+  }
+  if (!keep.isEmpty())
+    tag.replace(attr.capturedStart(2), attr.capturedLength(2),
+                render.join(';').toHtmlEscaped().replace('\'', "&#39;"));
+  return keep.join(';');
+}
+
+// Qt buffers inline HTML until the closing tag. A Markdown hard break
+// inside that buffer moves ahead of the text, and an orphan opener can
+// swallow the rest of the document. Balance each physical line for Qt
+// only; leave the editable source and code samples untouched.
+QString splitStyles(const QString &text, const QString &marker, QStringList *extra) {
+  if (!text.contains("style", Qt::CaseInsensitive) && !text.contains("</span", Qt::CaseInsensitive) &&
+      !text.contains("</a>", Qt::CaseInsensitive))
+    return text;
+  static const QRegularExpression token(
+      R"rx((^ {0,3}(`{3,}|~{3,})[^\n]*)|\\.|(`+)[^\n]*?\3|<(/?)(span|a)\b(?:[^>"'\n]|"[^"\n]*"|'[^'\n]*')*>)rx",
+      QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression style(R"(\sstyle\s*=)", QRegularExpression::CaseInsensitiveOption);
+  QString fence;
+  QList<QRegularExpressionMatch> stack;
+  struct Edit { int start, length; QString replacement; };
+  QList<Edit> edits;
+  auto discardOpeners = [&] {
+    for (const auto &open : std::as_const(stack))
+      if (style.match(open.captured()).hasMatch())
+        edits.append(Edit{int(open.capturedStart()), int(open.capturedLength()), {}});
+    stack.clear();
+  };
+  for (const auto &m : token.globalMatch(text)) {
+    if (m.hasCaptured(2)) {
+      if (fence.isEmpty()) {
+        discardOpeners();
+        fence = m.captured(2);
+      } else if (m.captured(2).startsWith(fence) && m.captured().trimmed() == m.captured(2))
+        fence.clear();
+      continue;
+    }
+    if (!fence.isEmpty() || !m.hasCaptured(5))
+      continue;
+    if (m.captured(4).isEmpty()) {
+      stack.append(m);
+      continue;
+    }
+    if (stack.isEmpty()) {
+      edits.append(Edit{int(m.capturedStart()), int(m.capturedLength()), {}});
+      continue;
+    }
+    if (stack.last().captured(5).compare(m.captured(5), Qt::CaseInsensitive))
+      continue;
+    const auto open = stack.takeLast();
+    if (!style.match(open.captured()).hasMatch())
+      continue;
+    const auto body = text.mid(open.capturedEnd(), m.capturedStart() - open.capturedEnd());
+    auto tag = open.captured();
+    const auto css = extra ? extraCss(tag) : QString();
+    if ((css.isEmpty() && !body.isEmpty() && !body.contains('\n')) || body.contains('<'))
+      continue;
+    auto lines = body.split('\n');
+    for (auto &line : lines) {
+      if (line.isEmpty())
+        continue;
+      if (!css.isEmpty()) {
+        const auto token = marker + QString::number(extra->size()) + marker;
+        extra->append(css);
+        line = token + line + token;
+      }
+      line = tag + line + m.captured();
+    }
+    edits.append({int(open.capturedStart()), int(m.capturedEnd() - open.capturedStart()), lines.join('\n')});
+  }
+  discardOpeners();
+  std::sort(edits.begin(), edits.end(), [](const Edit &a, const Edit &b) { return a.start > b.start; });
+  auto result = text;
+  for (const auto &edit : std::as_const(edits))
+    result.replace(edit.start, edit.length, edit.replacement);
+  return result;
 }
 
 QString format(const QString &text, bool formulas, const Columns &alignments,

@@ -19,6 +19,7 @@ constexpr int FamilySet = QTextFormat::UserProperty + 50;
 constexpr int Family = QTextFormat::UserProperty + 51;
 constexpr int PointSize = QTextFormat::UserProperty + 52;
 constexpr int Escaped = QTextFormat::UserProperty + 53;
+constexpr int ExtraCss = QTextFormat::UserProperty + 54;
 }
 
 namespace ImageMeta {
@@ -697,8 +698,30 @@ inline void read(QTextDocument *doc, QString source) {
   // Keep closing emphasis after punctuation (e.g. **【性格】**) right-flanking.
   // A private-use character immediately after the stars defeats that rule.
   const QString lineBreak = ":" + marker + "br" + marker;
+  const QString cssToken = marker + "css";
+  QStringList extra;
+  source = SourceFormat::splitStyles(source, cssToken, &extra);
   const auto preparedSource = SourceFormat::prepareTables(source, header, lineBreak);
   doc->setMarkdown(preparedSource);
+  if (!extra.isEmpty()) {
+    const QRegularExpression token(cssToken + "(\\d+)" + cssToken);
+    QTextCursor run(doc);
+    while (!(run = doc->find(token, run)).isNull()) {
+      const auto tag = run.selectedText();
+      const int index = tag.mid(cssToken.size()).chopped(cssToken.size()).toInt();
+      run.removeSelectedText();
+      auto close = doc->find(tag, run);
+      if (close.isNull() || close.block() != run.block())
+        continue;
+      close.removeSelectedText();
+      run.setPosition(close.position(), QTextCursor::KeepAnchor);
+      if (run.hasSelection() && !code(run.block()) && !run.charFormat().fontFixedPitch()) {
+        QTextCharFormat style;
+        style.setProperty(InlineMeta::ExtraCss, extra.value(index));
+        run.mergeCharFormat(style);
+      }
+    }
+  }
   if (preparedSource.contains(header + "tab")) {
     QTextCursor tab(doc);
     while (!(tab = doc->find(header + "tab", tab)).isNull())
@@ -845,7 +868,7 @@ inline QTextCharFormat withoutCss(QTextCharFormat f) {
            QTextFormat::TextUnderlineColor, QTextFormat::TextVerticalAlignment, InlineMeta::FamilySet,
            InlineMeta::Family, InlineMeta::PointSize, FontMeta::AutoFamily, FontMeta::Queue,
            FontMeta::English, FontMeta::MissingFamilies, WebMeta::LocalColors, ZoomMeta::PointSize,
-           MonoMeta::Cjk, MonoMeta::BasePointSize, MonoMeta::Family})
+           MonoMeta::Cjk, MonoMeta::BasePointSize, MonoMeta::Family, InlineMeta::ExtraCss})
     f.clearProperty(key);
   return f;
 }
@@ -857,6 +880,8 @@ inline QString span(const QTextFragment &frag, bool inHeading = false,
     return {};
   FontMeta::restoreFamilies(f);
   QStringList css;
+  if (f.hasProperty(InlineMeta::ExtraCss))
+    css << f.stringProperty(InlineMeta::ExtraCss).toHtmlEscaped();
   if (f.hasProperty(QTextFormat::FontFamilies) &&
       !f.property(FontMeta::AutoFamily).toBool()) {
     const QStringList families = f.fontFamilies().toStringList();

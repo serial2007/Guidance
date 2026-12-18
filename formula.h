@@ -768,6 +768,7 @@ inline QTextImageFormat makeFormat(const QString &source, bool display,
 struct MarkdownSource {
   QString source;
   bool display = false;
+  int start = 0;
 };
 
 inline void prefetchMarkdownFormulas(const QList<MarkdownSource> &items) {
@@ -906,7 +907,7 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
           const QString src = source.mid(i + 2, close - (i + 2)).trimmed();
           if (!src.isEmpty()) {
             const int index = items.size();
-            items.append({src, display});
+            items.append({src, display, i});
             if (display) {
               const int afterClose = close + 2;
               int lineStart = source.lastIndexOf('\n', i);
@@ -964,7 +965,7 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
           const QString src = source.mid(i + 2, close - (i + 2)).trimmed();
           if (!src.isEmpty()) {
             const int index = items.size();
-            items.append({src, true});
+            items.append({src, true, i});
             int lineStart = source.lastIndexOf('\n', i);
             lineStart = lineStart < 0 ? 0 : lineStart + 1;
             const int afterClose = close + 2;
@@ -996,7 +997,7 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
           const QString src = source.mid(i + 1, close - (i + 1)).trimmed();
           if (!src.isEmpty()) {
             const int index = items.size();
-            items.append({src, false});
+            items.append({src, false, i});
             out += formulaPlaceholder(index, tokenPrefix);
             i = close + 1;
             continue;

@@ -6,6 +6,7 @@
 #include "undohistory.h"
 #include <cmath>
 #include "formula.h"
+#include "sourcestyles.h"
 #include "grammarcheck.h"
 #include <QEventLoop>
 #include <QNetworkAccessManager>
@@ -5369,6 +5370,38 @@ public:
     else if (mime->hasText())
       insertPlainText(RawCode::normalized(mime->text()));
   }
+  // Deleting the entire contents of a generated span also deletes the
+  // now-empty style. Do not expand partial selections, links or code.
+  bool removeStyledText(bool cut, bool backwards = false) {
+    auto c = textCursor();
+    if (isReadOnly() || (cut && !c.hasSelection()) || !c.block().text().contains("</span>"))
+      return false;
+    if (!c.hasSelection())
+      c.movePosition(backwards ? QTextCursor::PreviousCharacter : QTextCursor::NextCharacter,
+                     QTextCursor::KeepAnchor);
+    const auto b = c.block();
+    const int first = c.selectionStart() - b.position(), last = c.selectionEnd() - b.position();
+    if (first < 0 || last >= b.length() || !c.hasSelection() ||
+        !QStringView(b.text()).mid(last).startsWith(u"</span>") ||
+        MarkdownHighlighter::isCodeBlock(b.userState()) ||
+        (highlighter() && highlighter()->isPosInACodeSpan(b.blockNumber(), first)))
+      return false;
+    static const QRegularExpression opener(R"rx(<span style="[^"]*">$)rx");
+    const auto open = opener.match(b.text().left(first));
+    if (!open.hasMatch() || c.selectedText().contains('<'))
+      return false;
+    if (cut)
+      copy();
+    c.setPosition(b.position() + open.capturedStart());
+    c.setPosition(b.position() + last + 7, QTextCursor::KeepAnchor);
+    c.removeSelectedText();
+    setTextCursor(c);
+    return true;
+  }
+  void cutSource() {
+    if (!removeStyledText(true))
+      cut();
+  }
 protected:
   bool eventFilter(QObject *object, QEvent *event) override {
     // The Markdown widget implements its own indentation, line moves and cut.
@@ -5417,7 +5450,8 @@ protected:
     MonoMetrics::invertSelection(viewport(), inverse);
   }
   QMimeData *createMimeDataFromSelection() const override {
-    auto *mime = QMarkdownTextEdit::createMimeDataFromSelection();
+    auto *mime = new QMimeData;
+    mime->setText(textCursor().selectedText().replace(QChar::ParagraphSeparator, '\n'));
     if (preferences().value("copyRichByDefault", true).toBool())
       mime->setData("text/markdown", mime->text().toUtf8());
     return mime;
@@ -5449,10 +5483,7 @@ private:
     const auto text = RawCode::normalized(markdown ? QString::fromUtf8(mime->data("text/markdown"))
                                                    : mime->text());
     if (!text.contains('|') || !text.contains('\n')) {
-      if (markdown)
-        insertPlainText(text);
-      else
-        QMarkdownTextEdit::insertFromMimeData(mime);
+      insertPlainText(text);
       return;
     }
     auto c = textCursor();
@@ -5557,6 +5588,8 @@ class Editor : public QFrame {
     const auto formatted = SourceFormat::format(text, true, {}, first, last);
     if (formatted == text)
       return;
+    auto origins = sourceHistory.origins;
+    origins.reformat(text, formatted);
     const int start = doc->findBlockByNumber(first).position();
     const auto endBlock = doc->findBlockByNumber(last);
     const int end = endBlock.position() + endBlock.length() - 1;
@@ -5566,6 +5599,7 @@ class Editor : public QFrame {
     edit.setPosition(end, QTextCursor::KeepAnchor);
     edit.insertText(formatted.mid(start, end - start + formatted.size() - text.size()));
     edit.endEditBlock();
+    sourceHistory.origins = std::move(origins);
     sourceHistory.setUndoSelection(cursor.anchor(), cursor.position());
     if (selectionOnly)
       edit.setPosition(start, QTextCursor::KeepAnchor);
@@ -5638,6 +5672,7 @@ class Editor : public QFrame {
     sourceBaseline = text;
     baselineMarkdown = markdown;
     baselineHtml = html;
+    sourceHistory.origins.reset(text, html);
     sourceChanged = false;
   }
   ZoomPercentEdit *scale = new ZoomPercentEdit;
@@ -5827,6 +5862,7 @@ class Editor : public QFrame {
     const auto last = doc->findBlock(qMax(c.selectionStart(), c.selectionEnd() - 1));
     const bool includeStart = c.hasSelection() && c.selectionStart() == first.position();
     const auto revision = doc->revision();
+    auto origins = sourceHistory.origins;
     c.beginEditBlock();
     for (auto b = first; b.isValid() && b != last.next(); b = b.next()) {
       if (rich && b.textList() && !QTextCursor(b).currentTable()) {
@@ -5837,6 +5873,8 @@ class Editor : public QFrame {
         continue;
       QTextCursor line(b);
       if (!reverse) {
+        if (!rich)
+          origins.replace(b.position(), 0, 1);
         line.insertText("\t", QTextCharFormat());
       } else {
         const auto text = b.text();
@@ -5847,10 +5885,15 @@ class Editor : public QFrame {
           while (count < 4 && count < text.size() && text.at(count) == ' ')
             ++count;
         line.setPosition(b.position() + count, QTextCursor::KeepAnchor);
+        if (!rich)
+          origins.replace(b.position(), count, 0);
         line.removeSelectedText();
       }
     }
     c.endEditBlock();
+    // Qt reports a single replacement spanning every selected line.
+    if (!rich)
+      sourceHistory.origins = std::move(origins);
     if (doc->revision() != revision)
       (rich ? page->history : sourceHistory).setUndoSelection(anchor, pos);
     if (includeStart) {
@@ -6583,11 +6626,11 @@ public:
   }
 
 private:
-  void spaceParagraphs() {
-    QTextCursor edit(page->document());
+  void spaceParagraphs(QTextDocument *doc) {
+    QTextCursor edit(doc);
     edit.beginEditBlock();
-    const int paragraphGap = Markdown::paragraphGap(page->document());
-    for (auto b = page->document()->begin(); b.isValid(); b = b.next()) {
+    const int paragraphGap = Markdown::paragraphGap(doc);
+    for (auto b = doc->begin(); b.isValid(); b = b.next()) {
       QTextCursor cursor(b);
       auto format = b.blockFormat();
       bool hasImage = false;
@@ -6611,10 +6654,9 @@ private:
                            QTextBlockFormat::ProportionalHeight);
       format.setBottomMargin(sameList ? 2 : (headingLevel ? paragraphGap + 2 : paragraphGap));
       if (headingLevel > 0)
-        guidanceApplyHeadingSpacing(format, headingLevel,
-                                    page->document());
+        guidanceApplyHeadingSpacing(format, headingLevel, doc);
       if (Markdown::standaloneFormula(b)) {
-        const int gap = guidanceBlockSpacingGap(page->document());
+        const int gap = guidanceBlockSpacingGap(doc);
         format.setTopMargin(gap);
         format.setBottomMargin(gap);
       }
@@ -6623,7 +6665,7 @@ private:
       cursor.setBlockFormat(format);
     }
     edit.endEditBlock();
-    page->document()->clearUndoRedoStacks();
+    doc->clearUndoRedoStacks();
   }
   double headingSize(int level) const {
     double body = baseSize;
@@ -6833,7 +6875,7 @@ private:
     QString plain;
     QVector<int> sourceStart;
   };
-  MarkdownCursorMap buildMarkdownCursorMap(const QString &md) const {
+  MarkdownCursorMap buildMarkdownCursorMap(const QString &md, bool forStyles = false) const {
     MarkdownCursorMap out;
     auto add = [&](QChar ch, int start) {
       out.plain.append(ch);
@@ -6962,6 +7004,11 @@ private:
       }
       const QChar ch = md[i];
       if (ch == '\n') {
+        if (forStyles) {
+          add(ch, i++);
+          lineStart = true;
+          continue;
+        }
         int j = i + 1;
         while (j < n && (md[j] == '\r' || md[j] == ' ' || md[j] == '\t'))
           ++j;
@@ -7051,9 +7098,17 @@ private:
         while (i + len < n && md[i + len] == '`')
           ++len;
         i += len;
+        if (forStyles) {
+          const int end = md.indexOf(QString(len, '`'), i);
+          if (end >= i) {
+            for (; i < end; ++i)
+              add(md[i], i);
+            i += len;
+          }
+        }
         continue;
       }
-      if (ch == '*' || ch == '_') {
+      if (!forStyles && (ch == '*' || ch == '_')) {
         ++i;
         continue;
       }
@@ -7116,7 +7171,8 @@ private:
           }
         } else {
           const int end = md.indexOf('$', i + 1);
-          if (end > 0 && md.indexOf('\n', i) > end) {
+          const int newline = md.indexOf('\n', i);
+          if (end > i + 1 && (newline < 0 || newline > end)) {
             add(QChar::ObjectReplacementCharacter, i);
             i = end + 1;
             continue;
@@ -7362,7 +7418,7 @@ private:
       fresh->setLayoutEnabled(false);
       page->adoptDocument(fresh.release());
       if (!rich)
-        spaceParagraphs();
+        spaceParagraphs(page->document());
       normalizeHeadings(page->document(), headingSize(0), 1.0, page->pureMarkdown);
       applyDefaultScriptFonts();
       applyCodeFont();
@@ -7383,7 +7439,7 @@ private:
     }
     page->reflowLayout();
     page->document()->setUndoRedoEnabled(true);
-    if (rich && (markdown.isEmpty() || page->pureMarkdown))
+    if (rich && (markdown.isEmpty() || (page->pureMarkdown && !sourceChanged)))
       markdown = Markdown::write(page->document(), page->pureMarkdown);
     wirePageDocument();
     updateContext();
@@ -9186,7 +9242,7 @@ private:
           ->setEnabled(!source->isReadOnly() && sourceHistory.canRedo());
       menu.addSeparator();
       const bool selected = source->textCursor().hasSelection();
-      menu.addAction("剪切", source, &QPlainTextEdit::cut)->setEnabled(selected && !source->isReadOnly());
+      menu.addAction("剪切", source, [this] { source->cutSource(); })->setEnabled(selected && !source->isReadOnly());
       menu.addAction("复制", source, &QPlainTextEdit::copy)->setEnabled(selected);
       menu.addAction("复制为纯文本", source, [this] { source->copySelection(false); })->setEnabled(selected);
       const bool paste = !source->isReadOnly() && source->canPaste();
@@ -9216,6 +9272,11 @@ private:
     if (object == source && event->type() == QEvent::KeyPress) {
       auto *key = static_cast<QKeyEvent *>(event);
       const auto mods = key->modifiers() & ~Qt::KeypadModifier;
+      if (key->matches(QKeySequence::Cut) && source->removeStyledText(true))
+        return true;
+      if (mods == Qt::NoModifier && (key->key() == Qt::Key_Delete || key->key() == Qt::Key_Backspace) &&
+          source->removeStyledText(false, key->key() == Qt::Key_Backspace))
+        return true;
       if (key->key() == Qt::Key_V && mods == Qt::ControlModifier) {
         source->pasteSelection(preferences().value("pasteRichByDefault", true).toBool());
         return true;
@@ -10002,7 +10063,8 @@ public:
         newMarkdown();
     };
     office->cutSelection = [this] {
-      if (auto *edit = plainEditor()) edit->cut();
+      if (inSource()) source->cutSource();
+      else if (auto *edit = plainEditor()) edit->cut();
       else page->cut();
     };
     office->copyRich = [this] {
@@ -10233,20 +10295,15 @@ public:
     QTextDocument parsed;
     auto *doc = page->document();
     if (sourceChanged || !bodyLoaded) {
-      if (!html.isEmpty() && RichDocument::read(&parsed, html)) {
-        rich = html;
-        return serializedText(Markdown::write(&parsed, true));
-      }
-      if (!markdown.contains("<span ", Qt::CaseInsensitive) &&
-          !markdown.contains("<a ", Qt::CaseInsensitive) &&
-          !markdown.contains("<!--guidance-"))
-        return currentMarkdown();
       parsed.setBaseUrl(doc->baseUrl());
       parsed.setDefaultFont(doc->defaultFont());
-      Formula::readMarkdown(&parsed, markdown, [&](const QString &src, bool display, double size) {
-        return Formula::makeFormat(src, display, size > 0 ? size : headingSize(0), 1,
-                                   parsed.baseUrl());
-      });
+      if (!RichDocument::read(&parsed, html)) {
+        if (!markdown.contains("<span ", Qt::CaseInsensitive) &&
+            !markdown.contains("<a ", Qt::CaseInsensitive) &&
+            !markdown.contains("<!--guidance-"))
+          return currentMarkdown();
+        parseSource(&parsed, markdown);
+      }
       doc = &parsed;
     }
     const QFont font = doc->defaultFont();
@@ -10271,6 +10328,8 @@ public:
         } else if (!Markdown::code(b)) {
           styled = WebMeta::localColors(cf) || cf.hasProperty(FontMeta::Queue) || cf.hasProperty(InlineMeta::PointSize) ||
                    cf.boolProperty(InlineMeta::FamilySet) ||
+                   (!cf.fontFixedPitch() && (cf.fontOverline() || cf.fontLetterSpacing() != 0 ||
+                                            cf.fontWordSpacing() != 0 || cf.fontCapitalization() != QFont::MixedCase)) ||
                    !Markdown::span(frag, bf.headingLevel() > 0, &font).isEmpty();
         }
       }
@@ -10296,6 +10355,34 @@ public:
   }
   QString lineEndingName() const { return lineEndings->currentText(); }
   bool editingFormula() const { return formulaPanel && !formulaPanel->isHidden(); }
+private:
+  void parseSource(QTextDocument *doc, const QString &text) {
+    Formula::readMarkdown(doc, text, [&](const QString &src, bool display, double size) {
+      return Formula::makeFormat(src, display, size > 0 ? size : headingSize(0), 1, doc->baseUrl());
+    });
+  }
+  QString sourceCache(const SourceFormat::Origins &origins) {
+    if (origins.rich.isEmpty() || origins.runs.isEmpty() || (standaloneFile && page->pureMarkdown))
+      return {};
+    if (origins.intact() && markdown == origins.text)
+      return origins.rich;
+    QTextDocument parsed, original;
+    auto font = page->document()->defaultFont();
+    font.setPointSizeF(headingSize(0));
+    for (auto *doc : {&parsed, &original}) {
+      doc->setUndoRedoEnabled(false);
+      doc->setLayoutEnabled(false);
+      doc->setBaseUrl(page->document()->baseUrl());
+      doc->setDefaultFont(font);
+      parseSource(doc, doc == &parsed ? markdown : origins.text);
+      spaceParagraphs(doc);
+    }
+    if (!SourceStyles::restore(&parsed, buildMarkdownCursorMap(markdown, true), origins,
+                               buildMarkdownCursorMap(origins.text, true), &original))
+      return {};
+    return RichDocument::write(&parsed);
+  }
+public:
   bool flushContent(bool commitFormula = true) {
     if (commitFormula && !finishFormula(true, false, false))
       return false;
@@ -10304,9 +10391,10 @@ public:
     contentDirty = false;
     if (inSource()) {
       const auto current = source->toPlainText();
-      sourceChanged = current != sourceBaseline;
-      markdown = sourceChanged ? current : baselineMarkdown;
-      html = sourceChanged ? QString() : baselineHtml;
+      const auto &origins = sourceHistory.origins;
+      sourceChanged = current != sourceBaseline || !origins.intact() || origins.rich != baselineHtml;
+      markdown = sourceChanged ? SourceStyles::remapObjects(current, origins) : baselineMarkdown;
+      html = sourceChanged ? sourceCache(origins) : baselineHtml;
     } else {
       markdown = Markdown::write(page->document(), page->pureMarkdown);
       html = standaloneFile && page->pureMarkdown && !page->linkPage

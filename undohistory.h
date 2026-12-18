@@ -13,6 +13,7 @@ class UndoHistory : public QObject {
     QTextCharFormat initial;
     int anchor, position;
     Markdown::LeadingList leadingList;
+    SourceFormat::Origins origins;
 
     static QTextCursor range(QTextDocument *doc, int block, int count) {
       QTextCursor c(doc);
@@ -81,6 +82,7 @@ class UndoHistory : public QObject {
     if (restoring || (!mirror && !source))
       return;
     if (!doc->isUndoRedoEnabled() || (!automatic && !doc->isUndoAvailable())) {
+      origins.replace(pos, removed, added);
       past.clear();
       future.clear();
       sync();
@@ -120,7 +122,7 @@ class UndoHistory : public QObject {
           const auto lines = local ? sourceLines.mid(block, oldCount) : sourceLines;
           past.append({block, oldCount, newCount,
                        QTextDocumentFragment::fromPlainText(lines.join('\n')),
-                       {}, {}, pos + removed, pos});
+                       {}, {}, pos + removed, pos, {}, origins});
         } else {
           past.append(State::capture(mirror.get(), block, pos + removed, pos, oldCount, newCount));
         }
@@ -131,6 +133,8 @@ class UndoHistory : public QObject {
       future.clear();
     }
     newCommand = automatic;
+    if (source)
+      origins.replace(pos, removed, added);
     if (local && source)
       syncSource(block, oldCount, newCount);
     else if (local)
@@ -149,6 +153,7 @@ class UndoHistory : public QObject {
   }
 
 public:
+  SourceFormat::Origins origins;
   // Only the commands travel with an entry. The live document, timer and
   // mirror belong to the editor and are never shared between entries.
   struct Stack {
@@ -162,6 +167,7 @@ public:
       future.clear();
       if (undoLimit > 0) {
         past.append(State::capture(doc, -1, cursor.anchor(), cursor.position()));
+        past.last().origins = origins;
         if (past.size() > undoLimit)
           past.removeFirst();
       }
@@ -207,6 +213,7 @@ public:
     doc.clear();
     mirror.reset();
     sourceLines.clear();
+    origins = {};
   }
   void bind(QTextDocument *document, const QString *plainText = nullptr) {
     detach();
@@ -258,6 +265,8 @@ public:
     const auto cursor = edit->textCursor();
     to.append(State::capture(doc, state.block, cursor.anchor(), cursor.position(),
                              state.replaceCount, state.count));
+    to.last().origins = origins;
+    origins = state.origins;
     if (to.size() > (redo ? undoLimit : redoLimit))
       to.removeFirst();
     state.restore(doc);

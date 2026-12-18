@@ -125,6 +125,37 @@ int main(int argc, char **argv) {
           f.fontPointSize()>page->document()->defaultFont().pointSizeF(), "link style round trip");
   }
   const auto other = root.filePath("other.md");
+  const auto custom = root.filePath("custom.md");
+  check(MdStore::writeBytes(custom, "<span style=\"letter-spacing:3px;--custom:abc\">styled</span>\nend"),
+        "custom CSS fixture");
+  {
+    Diary d(store, custom);
+    check(d.start(), "open styled source");
+    action(d, "Markdown")->trigger();
+    action(d, "源码")->trigger();
+    auto *source = d.findChild<QMarkdownTextEdit *>();
+    source->moveCursor(QTextCursor::Start);
+    source->insertPlainText("new\n");
+    action(d, "保存")->trigger();
+    check(read(custom) == "new\nstyled\nend" && QFileInfo::exists(custom + ".html"),
+          "source save separates CSS");
+    check(d.close(), "close source");
+  }
+  {
+    Diary d(store, custom);
+    check(d.start(), "reopen styled source");
+    auto *page = d.findChild<QTextEdit *>();
+    check(page->document()->find("styled").charFormat().fontLetterSpacing() == 3 &&
+          !page->document()->find("new").charFormat().hasProperty(InlineMeta::ExtraCss),
+          "custom style stays in place after disk round trip");
+    action(d, "源码")->trigger();
+    auto *source = d.findChild<QMarkdownTextEdit *>();
+    check(source->toPlainText().contains("--custom:abc"), "unknown CSS retained");
+    source->selectAll();
+    source->insertPlainText("end");
+    action(d, "保存")->trigger();
+    check(read(custom) == "end" && !QFileInfo::exists(custom + ".html"), "deletion removes saved styles");
+  }
   check(MdStore::writeBytes(other + ".html", "unrelated"), "unrelated file");
   MdStore::SaveBatch batch;
   MdStore::FileStyle style{"new style", {}};
