@@ -100,6 +100,8 @@ class Diary : public QMainWindow {
   QAction *rollbackAction = text->fileActions().rollback;
   QWidget *columnButtons = nullptr;
   QList<QToolButton *> columnToggles;
+  bool columnRequested[2] = {true, true};
+  int columnWidths[2] = {180, 160};
   bool markdownFileMode = false;
   bool markdownUiConfigured = false;
   bool markdownFileDirty = false;
@@ -1781,11 +1783,44 @@ class Diary : public QMainWindow {
   }
   bool fileSidebars() const { return markdownFileMode && active != recentPage; }
   void showColumn(int i, bool visible) {
+    QSignalBlocker block(columnToggles[i]);
+    columnToggles[i]->setChecked(visible);
     split->widget(i)->setVisible(visible);
     const auto label = QString(visible ? "隐藏" : "显示") +
                        (i == 0 ? "一级词条窗口" : "二级词条窗口");
     columnToggles[i]->setToolTip(label);
     columnToggles[i]->setAccessibleName(label);
+  }
+  void rememberColumnWidths() {
+    const auto widths = split->sizes();
+    for (int i = 0; i < 2; ++i)
+      if (widths[i] > 0)
+        columnWidths[i] = widths[i];
+  }
+  void fitSidebars(int reveal = -1) {
+    // Use the requested widths, not the space freed by the previous collapse.
+    // An explicit click can temporarily bring a pane back even in a narrow window.
+    constexpr int editorWidth = 460;
+    int available = split->contentsRect().width() - editorWidth;
+    int widths[] = {0, 0, text->requestedOutlineWidth()};
+    for (int i = 0; i < 2; ++i)
+      if (columnRequested[i])
+        widths[i] = columnWidths[i] + split->handleWidth();
+    for (int width : widths)
+      available -= width;
+    for (int i = 0; i < 3 && available < 0; ++i) {
+      if (i == reveal)
+        continue;
+      available += widths[i];
+      widths[i] = 0;
+    }
+    for (int i = 0; i < 2; ++i) {
+      const bool hidden = widths[i] == 0;
+      if (split->widget(i)->isHidden() != hidden)
+        showColumn(i, !hidden);
+    }
+    if (text->outlineVisible() != (widths[2] > 0))
+      text->setOutlinePaneVisible(widths[2] > 0);
   }
   void restoreSidebars(bool file) {
     text->restoreOutline(file);
@@ -1795,16 +1830,18 @@ class Diary : public QMainWindow {
       for (QTreeWidgetItemIterator it(tree); *it; ++it)
         if (Tree::isPrivate(*it))
           (*it)->setHidden(false);
-    columnButtons->setVisible(!file);
     backToFile->setVisible(!file && markdownFileMode);
+    for (int i = 0; i < columnToggles.size(); ++i) {
+      columnToggles[i]->setVisible(!file);
+      columnRequested[i] = !file && preferences().value(columnToggles[i]->objectName(), true).toBool();
+      showColumn(i, columnRequested[i]);
+    }
     if (!file && !split->restoreState(preferences().value("columns").toByteArray()))
       split->setSizes({180, 160, 810});
     split->setHandleWidth(file ? 0 : style()->pixelMetric(QStyle::PM_SplitterWidth));
-    for (int i = 0; i < columnToggles.size(); ++i) {
-      auto *button = columnToggles[i];
-      QSignalBlocker block(button);
-      button->setChecked(!file && preferences().value(button->objectName(), true).toBool());
-      showColumn(i, button->isChecked());
+    if (isVisible()) {
+      rememberColumnWidths();
+      fitSidebars();
     }
   }
   void saveLayoutState() {
@@ -1821,18 +1858,29 @@ class Diary : public QMainWindow {
       bar->hide();
     }
     layoutDefaultToolbars(true);
-    if (!fileSidebars())
-      for (auto *button : columnToggles)
-        button->setChecked(true);
+    if (!fileSidebars()) {
+      for (int i = 0; i < 2; ++i) {
+        columnRequested[i] = true;
+        preferences().setValue(columnToggles[i]->objectName(), true);
+      }
+    }
+    columnWidths[0] = 180;
+    columnWidths[1] = 160;
     const int totalWidth = qMax(640, split->width());
     split->setSizes({180, 160, qMax(300, totalWidth - 340)});
     text->resetLayoutState();
+    fitSidebars();
     text->syncToolbarChecks();
     text->refreshContext();
     text->matchMenuBarStyle();
     saveLayoutState();
   }
   bool eventFilter(QObject *watched, QEvent *event) override {
+    if (watched == split && event->type() == QEvent::Resize) {
+      auto *resize = static_cast<QResizeEvent *>(event);
+      if (resize->oldSize().isValid() && resize->oldSize().width() != resize->size().width())
+        fitSidebars();
+    }
     // The context menu can open a different entry without moving our cursor
     // or taking its file lock in this window first.
     if (event->type() == QEvent::MouseButtonPress &&
@@ -1854,6 +1902,8 @@ class Diary : public QMainWindow {
   }
   void showEvent(QShowEvent *event) override {
     QMainWindow::showEvent(event);
+    rememberColumnWidths();
+    fitSidebars();
     text->matchMenuBarStyle();
   }
   void rememberNotebook() {
@@ -2282,6 +2332,13 @@ public:
     backToFile->hide();
     buttons->addWidget(backToFile);
     connect(backToFile, &QToolButton::clicked, this, &Diary::returnToFile);
+    auto *outline = new QToolButton(columnButtons);
+    outline->setObjectName("outlineVisible");
+    outline->setAutoRaise(true);
+    outline->setIconSize({16, 16});
+    text->outlineAction()->setIcon(text->icon("M3 5h3m4 0h11M5 12h3m4 0h9M5 19h3m4 0h9"));
+    outline->setDefaultAction(text->outlineAction());
+    buttons->addWidget(outline);
     for (int i = 0; i < 2; ++i) {
       auto *button = new QToolButton(columnButtons);
       columnToggles << button;
@@ -2295,10 +2352,13 @@ public:
       const QString key = i == 0 ? "firstColumnVisible" : "secondColumnVisible";
       button->setObjectName(key);
       connect(button, &QToolButton::toggled, this, [this, i, key](bool visible) {
-        showColumn(i, visible);
+        columnRequested[i] = visible;
         preferences().setValue(key, visible);
+        fitSidebars(visible ? i : -1);
       });
     }
+    text->outlineToggled = [this](bool visible) { fitSidebars(visible ? 2 : -1); };
+    connect(split, &QSplitter::splitterMoved, this, [this] { rememberColumnWidths(); });
     split->setSizes({180, 160, 810});
     split->setStretchFactor(2, 1);
     split->setChildrenCollapsible(false);

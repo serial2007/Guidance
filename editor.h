@@ -5610,6 +5610,7 @@ class Editor : public QFrame {
   QWidget *navPane = new QWidget;
   QSplitter *outlineSplit = nullptr;
   bool fileOutline = false;
+  bool outlineRequested = false;
   QString outlineWidthKey() const { return fileOutline ? "markdownOutlineWidth" : "outlineWidth"; }
   QString navigationKey() const { return fileOutline ? "markdownNavigation" : "navigation"; }
   int savedOutlineWidth = 180;
@@ -8985,7 +8986,13 @@ public:
     office->chooseDataLocation = std::move(choose);
   }
   void resetLayoutState() {
-    office->navAction->setChecked(false);
+    outlineRequested = false;
+    preferences().setValue(navigationKey(), false);
+    setOutlinePaneVisible(false);
+  }
+  std::function<void(bool)> outlineToggled;
+  int requestedOutlineWidth() const {
+    return outlineRequested ? qMax(navPane->minimumWidth(), savedOutlineWidth) + 4 : 0;
   }
   void applyOutlineWidth(int width) {
     if (!outlineSplit || !navPane || !navPane->isVisible())
@@ -9001,7 +9008,8 @@ public:
   void restoreOutline(bool fileMode) {
     fileOutline = fileMode;
     savedOutlineWidth = qBound(80, preferences().value(outlineWidthKey(), 180).toInt(), 1200);
-    setOutlinePaneVisible(preferences().value(navigationKey(), fileMode).toBool());
+    outlineRequested = preferences().value(navigationKey(), fileMode).toBool();
+    setOutlinePaneVisible(outlineRequested);
   }
   void setPureMarkdownMode(bool on) {
     if (office)
@@ -9102,11 +9110,11 @@ public:
     return true;
   }
   void showSource(bool on) { sourceMode->setChecked(on); }
+  QAction *outlineAction() const { return office->navAction; }
+  bool outlineVisible() const { return !navPane->isHidden(); }
   void setOutlinePaneVisible(bool visible) {
-    if (office->navAction) {
-      QSignalBlocker block(office->navAction);
-      office->navAction->setChecked(visible);
-    }
+    office->navAction->setChecked(visible);
+    office->navAction->setToolTip(visible ? "隐藏大纲窗口 (F12)" : "显示大纲窗口 (F12)");
     navPane->setVisible(visible);
     if (outlineSplit)
       outlineSplit->setHandleWidth(visible ? 4 : 0);
@@ -9791,9 +9799,13 @@ public:
       delimiter.clear();
       beforeDelimiter = {};
     });
-    connect(office->navAction, &QAction::toggled, this, [this](bool on) {
+    connect(office->navAction, &QAction::triggered, this, [this](bool on) {
+      outlineRequested = on;
       preferences().setValue(navigationKey(), on);
-      setOutlinePaneVisible(on);
+      if (outlineToggled)
+        outlineToggled(on);
+      else
+        setOutlinePaneVisible(on);
     });
     restoreOutline(false);
     if (!preferences().value("cursorBlink", true).toBool())

@@ -103,6 +103,7 @@ int main(int argc, char **argv) {
   {
     Diary diary(data.path());
     check(diary.start(), "reopen");
+    diary.resize(1150, 680);
     diary.show();
     app.processEvents();
     auto *split = qobject_cast<QSplitter *>(diary.centralWidget());
@@ -121,10 +122,71 @@ int main(int argc, char **argv) {
   {
     Diary diary(data.path());
     check(diary.start(), "reopen custom layout");
+    diary.resize(1200, 680);
     diary.show();
     app.processEvents();
-    const auto sizes = qobject_cast<QSplitter *>(diary.centralWidget())->sizes();
+    auto *split = qobject_cast<QSplitter *>(diary.centralWidget());
+    const auto sizes = split->sizes();
     check(sizes[0] == 225 && sizes[1] == 200, "preserve saved column widths");
+    auto *first = diary.findChild<QToolButton *>("firstColumnVisible");
+    auto *second = diary.findChild<QToolButton *>("secondColumnVisible");
+    auto *outline = diary.findChild<QToolButton *>("outlineVisible");
+    auto *pane = diary.findChild<QTreeWidget *>("headingOutline");
+    auto *page = diary.findChild<QTextEdit *>();
+    check(outline && outline->isVisible() && !outline->icon().isNull() &&
+          outline->geometry().right() < first->geometry().left(), "outline button before entry buttons");
+    auto layout = [&](int width, bool left, bool right, bool headings) {
+      diary.resize(width, 680);
+      app.processEvents();
+      const bool matches = split->widget(0)->isVisible() == left && first->isChecked() == left &&
+            split->widget(1)->isVisible() == right && second->isChecked() == right &&
+            pane->isVisible() == headings && outline->isChecked() == headings;
+      if (!matches)
+        std::cerr << "requested " << width << " actual " << split->width() << " panes "
+                  << split->widget(0)->isVisible() << split->widget(1)->isVisible() << pane->isVisible()
+                  << " toggles " << first->isChecked() << second->isChecked() << outline->isChecked()
+                  << " expected " << left << right << headings << '\n';
+      check(matches, "responsive panes and buttons agree");
+    };
+    diary.activateWindow();
+    page->setFocus();
+    app.processEvents();
+    check(QTest::qWaitFor([&] { return page->hasFocus(); }), "focus editor for window shortcuts");
+    QTest::keyClick(page, Qt::Key_F12);
+    layout(1200, true, true, true);
+    layout(940, false, true, true);
+    layout(760, false, false, true);
+    layout(560, false, false, false);
+    check(preferences().value("firstColumnVisible").toBool() &&
+          preferences().value("secondColumnVisible").toBool() &&
+          preferences().value("navigation").toBool(), "auto collapse keeps user choices");
+    outline->click();
+    check(pane->isVisible() && outline->isChecked(), "manually reveal collapsed outline");
+    QTest::keyClick(page, Qt::Key_F12);
+    check(!pane->isVisible() && !outline->isChecked(), "F12 hides manually opened outline");
+    QTest::keyClick(page, Qt::Key_F12);
+    check(pane->isVisible() && outline->isChecked(), "F12 reveals collapsed outline");
+    layout(760, false, false, true);
+    layout(940, false, true, true);
+    layout(1200, true, true, true);
+    check(split->sizes().mid(0, 2) == sizes.mid(0, 2), "restore custom column widths");
+    second->click();
+    layout(560, false, false, false);
+    layout(1200, true, false, true);
+    QTest::keyClick(page, Qt::Key_F11);
+    check(QTest::qWaitFor([&] { return diary.isFullScreen(); }), "F11 enters fullscreen");
+    QTest::keyClick(page, Qt::Key_F11);
+    check(QTest::qWaitFor([&] { return !diary.isFullScreen() && !diary.isMaximized(); }),
+          "F11 restores normal window");
+    diary.showMaximized();
+    app.processEvents();
+    check(diary.isMaximized(), "maximize before fullscreen");
+    QTest::keyClick(page, Qt::Key_F11);
+    app.processEvents();
+    check(diary.isFullScreen(), "fullscreen from maximized");
+    QTest::keyClick(page, Qt::Key_F11);
+    app.processEvents();
+    check(!diary.isFullScreen() && diary.isMaximized(), "F11 restores maximized window");
     diary.close();
   }
   QFile md(data.filePath("standalone.md"));
@@ -137,5 +199,13 @@ int main(int argc, char **argv) {
   for (const auto *name : {"firstColumnVisible", "secondColumnVisible"})
     check(!diary.findChild<QToolButton *>(name)->isVisible(),
           "hide menu icons in standalone");
+  auto *outline = diary.findChild<QToolButton *>("outlineVisible");
+  diary.resize(560, 600);
+  app.processEvents();
+  check(outline->isVisible() && !outline->isChecked(), "standalone keeps outline control when narrow");
+  diary.resize(1000, 600);
+  app.processEvents();
+  check(outline->isChecked() && diary.findChild<QTreeWidget *>("headingOutline")->isVisible(),
+        "standalone restores outline");
   check(diary.close(), "close markdown");
 }
