@@ -141,6 +141,130 @@ int main(int argc,char**argv){
    QTest::keyClick(family->lineEdit(),Qt::Key_Return);
    app.processEvents();
  };
+ {
+  ed->setPureMarkdownMode(false);
+  ed->load("", "");
+  auto *web = new QMimeData;
+  web->setHtml("<div style=\"font-family:'Web Sans',sans-serif;font-size:18px\">"
+               "<h2>一、基本定義</h2><p>在<strong>人際互動</strong>中</p>"
+               "<ul><li><strong>正情緒價值</strong>：讓對方感到舒適</li>"
+               "<li>負情緒價值</li></ul><h2>二、核心特徵</h2>"
+               "<ol><li><strong>雙向性</strong>與互動性 ABC</li></ol></div>");
+  app.clipboard()->setMimeData(web);
+  page->pasteRich();
+  app.processEvents();
+  auto webFont = [](QTextCharFormat f) {
+    FontMeta::restoreFamilies(f);
+    return f.fontFamilies().toStringList().contains("Web Sans");
+  };
+  req(webFont(page->document()->find("雙向性").charFormat()), "rich paste imports web font");
+  page->setTextCursor(page->document()->find("雙向性"));
+  choose("<默认>");
+  ed->load(Markdown::write(page->document()), RichDocument::write(page->document()));
+  app.processEvents();
+  auto item = page->document()->find("雙向性");
+  req(item.charFormat().boolProperty(FontMeta::AutoFamily) && !webFont(item.charFormat()) &&
+      webFont(item.blockCharFormat()) && webFont(page->document()->find("互動性").charFormat()),
+      "partial reset preserves marker and unselected web font after reopening");
+  page->setFocus();
+  QTest::keyClick(page, Qt::Key_A, Qt::ControlModifier);
+  choose("<默认>");
+  auto verifyDefault = [&] {
+    auto *doc = page->document();
+    for (const auto &word : {"基本定義", "人際互動", "正情緒價值", "舒適", "負情緒價值", "雙向性", "ABC"}) {
+      const auto hit = doc->find(word);
+      const auto f = hit.charFormat();
+      const auto expected = QString(word) == "ABC" ? fonts.latin : fonts.primary;
+      req(!hit.isNull() && f.boolProperty(FontMeta::AutoFamily) &&
+          f.fontFamilies().toStringList() == QStringList{expected}, word);
+    }
+    req(doc->find("正情緒價值").charFormat().fontWeight() >= QFont::Bold &&
+        doc->find("雙向性").charFormat().fontWeight() >= QFont::Bold, "web emphasis preserved");
+    const auto bullet = doc->find("正情緒價值"), number = doc->find("雙向性");
+    req(bullet.currentList() && number.currentList() &&
+        bullet.blockCharFormat().fontFamilies().toStringList() == QStringList{fonts.primary} &&
+        number.blockCharFormat().fontFamilies().toStringList() == QStringList{fonts.latin},
+        "bullet and number use their respective default fonts");
+  };
+  verifyDefault();
+  const auto webMd = Markdown::write(page->document());
+  const auto webRich = RichDocument::write(page->document());
+  req(!webMd.contains("Web Sans") && !webRich.contains("Web Sans"), "no residual web CSS");
+  ed->load(webMd, webRich);
+  app.processEvents();
+  verifyDefault();
+ }
+ {
+  const auto requested = qEnvironmentVariable("GUIDANCE_TEST_FONTS").split(';');
+  const auto primary = requested.size() == 3 ? requested[0] : fonts.primary;
+  const auto latin = requested.size() == 3 ? requested[1] : fonts.latin;
+  preferences().setValue("fontQueue", QStringList{primary});
+  preferences().setValue("englishFontOverride", latin);
+  preferences().setValue("codeFont", requested.value(2, fonts.mono));
+  ed->load("", "");
+  const QString missing = QFontDatabase::hasFamily("Google Sans Text")
+      ? "Guidance Missing Web Typeface" : "Google Sans Text";
+  QMimeData mime;
+  mime.setHtml(QString("<p>情<span style=\"font-family:'%1',sans-serif;background-color:#000000;"
+                       "color:#1f1f1f\">緒價值（Emotional Value）</span></p>").arg(missing));
+  page->pasteMime(&mime, WritingPage::Paste::Rich);
+  app.processEvents();
+  auto verifyWeb = [&] {
+    d.activateWindow();
+    app.processEvents();
+    auto *doc = page->document();
+    const auto zh = doc->find("緒價值").charFormat();
+    const auto en = doc->find("Emotional").charFormat();
+    req(zh.fontFamilies().toStringList() == QStringList{primary} &&
+        en.fontFamilies().toStringList() == QStringList{latin}, "local script fallback");
+    req(zh.background().color() == QColor("#000000") && zh.background().style() != Qt::NoBrush &&
+        en.foreground().color() == QColor("#1f1f1f"), "native highlight and foreground");
+    const auto md = Markdown::write(doc);
+    req(md.count("font-family:" + missing) == 1 && !md.contains("color:") &&
+        !md.contains("（无效）"), "logical web family without color CSS");
+    page->setTextCursor(doc->find("緒價值（Emotional Value）"));
+    page->setFocus();
+    app.processEvents();
+    auto *field = dynamic_cast<ElidedLineEdit *>(family->lineEdit());
+    req(field && field->displayLabel().startsWith("（无效）" + missing) &&
+        field->text().startsWith(missing), "invalid family label is display-only");
+    QTest::mouseClick(field, Qt::LeftButton);
+    app.processEvents();
+    req(field->hasFocus() && field->displayLabel() == field->text() &&
+        field->text().startsWith(missing), "editable name");
+    page->setFocus();
+    std::unique_ptr<QMimeData> copy(page->selectionMime(true));
+    const auto html = copy->html();
+    req(html.contains(missing) && html.contains("sans-serif") && !html.contains("（无效）") &&
+        html.contains("background-color:#000000") && html.contains("color:#1f1f1f"),
+        "external HTML restores original web font stack and native colors");
+    return copy;
+  };
+  auto copy = verifyWeb();
+  ed->showSource(true);
+  const auto source = ed->findChild<QMarkdownTextEdit *>()->toPlainText();
+  req(!source.contains("color:") && source.contains("緒價值（Emotional Value）"),
+      "source view omits web colors and script boundaries");
+  ed->showSource(false);
+  ed->load(Markdown::write(page->document()), RichDocument::write(page->document()));
+  verifyWeb();
+  ed->load("", "");
+  page->pasteMime(copy.get(), WritingPage::Paste::Rich);
+  verifyWeb();
+  choose("<默认>");
+  req(!Markdown::write(page->document()).contains(missing) && !RichDocument::write(page->document()).contains(missing),
+      "explicit default removes the original web family");
+  for (auto *button : d.findChildren<QAction *>())
+    if (button->text() == "高亮") {
+      req(button->isChecked(), "imported highlight is active");
+      button->trigger();
+      break;
+    }
+  std::unique_ptr<QMimeData> edited(page->selectionMime(true));
+  req(!edited->html().contains("background-color:#000000") && edited->html().contains("color:#1f1f1f") &&
+      !edited->html().contains(missing), "external copy respects subsequent edits");
+  fonts.apply();
+ }
  for(bool block : {true,false}){
    ed->load(block ? "```cpp\nAB中C\nnext\n```\n" : "`AB中C` body", "");
    auto *doc=page->document();

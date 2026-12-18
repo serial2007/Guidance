@@ -46,10 +46,13 @@ int main(int argc, char **argv) {
     auto *doc = page->document();
     check(doc->blockCount() == 2 && doc->begin().text() == a && doc->lastBlock().text() == b,
           "exactly two lines");
-    const auto first = page->cursorRect(QTextCursor(doc->begin()));
-    const auto second = page->cursorRect(QTextCursor(doc->lastBlock()));
-    check(doc->begin().blockFormat().bottomMargin() == 0 &&
-              second.top() - first.bottom() <= 3, "no paragraph gap");
+    doc->documentLayout()->documentSize();
+    const auto first = doc->begin();
+    const auto gap = Markdown::paragraphGap(doc);
+    const auto advance = doc->lastBlock().layout()->position().y() - first.layout()->position().y();
+    check(gap > 0 && first.blockFormat().bottomMargin() == gap &&
+          qAbs(advance - first.layout()->lineCount() * LayoutMeta::bodyStep(first) - gap) < 0.1,
+          "one paragraph gap after Return, including after reopening");
     const auto md = Markdown::write(doc, true);
     std::cerr << "body=[" << md.toStdString() << "]\n";
     check(md == a + "\n" + b, "one bare newline without trailing spaces");
@@ -82,6 +85,18 @@ int main(int argc, char **argv) {
   ed->load(md, rich);
   app.processEvents();
   verify();
+  auto legacy = rich;
+  legacy.replace(QString("margin-bottom:%1px").arg(Markdown::paragraphGap(page->document())),
+                 "margin-bottom:0px");
+  check(legacy != rich, "legacy zero-margin fixture");
+  ed->load(md, legacy);
+  app.processEvents();
+  verify();
+  QTextBlockFormat compact;
+  compact.setBottomMargin(0);
+  QTextCursor(page->document()->begin()).mergeBlockFormat(compact);
+  ed->load(md, RichDocument::write(page->document()));
+  check(page->document()->begin().blockFormat().bottomMargin() == 0, "explicit compact spacing survives");
   ed->load(md, "");
   app.processEvents();
   verify();

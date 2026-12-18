@@ -30,6 +30,11 @@ inline const MarginPreset &currentMarginPreset() {
 class ElidedLineEdit : public QLineEdit {
 public:
   using QLineEdit::QLineEdit;
+  QString missingFamily;
+  QString displayLabel() const {
+    return !hasFocus() && !missingFamily.isEmpty() && text() == missingFamily
+               ? QStringLiteral("（无效）") + text() : text();
+  }
 
 protected:
   void paintEvent(QPaintEvent *event) override {
@@ -48,7 +53,7 @@ protected:
     content.adjust(margins.left(), margins.top(), -margins.right(),
                    -margins.bottom());
     const QString shown = fontMetrics().elidedText(
-        text(), Qt::ElideRight, qMax(0, content.width()));
+        displayLabel(), Qt::ElideRight, qMax(0, content.width()));
     painter.setPen(palette().color(isEnabled() ? QPalette::Active
                                                 : QPalette::Disabled,
                                    QPalette::Text));
@@ -444,13 +449,14 @@ class Office : public QWidget {
           formatting->applyFontConfig(primary, english, 0.0);
         } else if (!Markdown::code(c.block()) &&
                    !formatting->cursorInInlineCode(c) &&
-                   !Markdown::special(c.charFormat())) {
+                   Markdown::supportsScriptFont(c.charFormat())) {
           QTextCharFormat f = c.charFormat();
           f.setFontFamilies(primary);
           f.setProperty(FontMeta::Queue, primary);
           f.setProperty(FontMeta::English, english);
           f.clearProperty(FontMeta::AutoFamily);
-          page->mergeCurrentCharFormat(f);
+          f.clearProperty(FontMeta::MissingFamilies);
+          page->setCurrentCharFormat(f);
         }
         family->setCurrentText(composite);
         family->lineEdit()->setCursorPosition(0);
@@ -489,6 +495,7 @@ class Office : public QWidget {
       } else {
         f.setFontFamilies({name});
         f.clearProperty(FontMeta::AutoFamily);
+        f.clearProperty(FontMeta::MissingFamilies);
         f.clearProperty(FontMeta::Queue);
         f.clearProperty(FontMeta::English);
       }
@@ -500,7 +507,7 @@ class Office : public QWidget {
         formatting->changeSelection(update);
       else if (!Markdown::code(c.block()) &&
                !formatting->cursorInInlineCode(c) &&
-               !Markdown::special(c.charFormat())) {
+               Markdown::supportsScriptFont(c.charFormat())) {
         QTextCharFormat f;
         update(f);
         page->mergeCurrentCharFormat(f);
@@ -508,7 +515,7 @@ class Office : public QWidget {
       c.endEditBlock();
     } else if (c.hasSelection()) {
       formatting->changeSelection(update);
-    } else if (!Markdown::special(c.charFormat())) {
+    } else if (Markdown::supportsScriptFont(c.charFormat())) {
       formatting->changeText(update);
     }
     if (!changeSize) {
@@ -983,7 +990,7 @@ public:
   bool canCopyFormat() const {
     const auto c = page->textCursor();
     if (!c.hasSelection())
-      return !Markdown::code(c.block()) && !Markdown::special(c.charFormat());
+      return !Markdown::code(c.block()) && Markdown::supportsScriptFont(c.charFormat());
     if (c.hasComplexSelection())
       return false;
     for (auto b = page->document()->findBlock(c.selectionStart());
@@ -994,7 +1001,7 @@ public:
         const auto frag = it.fragment();
         if (frag.position() < c.selectionEnd() &&
             frag.position() + frag.length() > c.selectionStart() &&
-            Markdown::special(frag.charFormat()))
+            !Markdown::supportsScriptFont(frag.charFormat()))
           return false;
       }
     }
@@ -1017,7 +1024,7 @@ public:
     const auto block = cursor.blockFormat();
     const auto *list = cursor.currentList();
     const auto source = Markdown::textFormat(page->currentCharFormat());
-    if (Markdown::special(source))
+    if (!Markdown::supportsScriptFont(source))
       return false;
     markdownBrush = markdownModeAction->isChecked();
     brushList = list ? list->format().style() : QTextListFormat::ListStyleUndefined;
@@ -1036,9 +1043,16 @@ public:
                               QTextFormat::TextUnderlineStyle, QTextFormat::TextUnderlineColor,
                               QTextFormat::TextVerticalAlignment, QTextFormat::ForegroundBrush,
                               QTextFormat::BackgroundBrush, FontMeta::AutoFamily,
-                              FontMeta::Queue, FontMeta::English})
+                              FontMeta::Queue, FontMeta::English, FontMeta::MissingFamilies,
+                              WebMeta::LocalColors})
       if (source.hasProperty(key))
         brush.setProperty(key, source.property(key));
+    if (source.isAnchor()) {
+      brush.clearForeground();
+      brush.clearBackground();
+      brush.clearProperty(QTextFormat::TextUnderlineColor);
+      brush.clearProperty(WebMeta::LocalColors);
+    }
     const auto zoom = ZoomMeta::factor(page->document());
     brushPoints = source.fontPointSize() > 0 ? source.fontPointSize() / zoom
                                              : defaultFont().pointSizeF() / zoom;
@@ -1093,10 +1107,8 @@ public:
     if (edit.hasSelection() || Markdown::code(edit.block()) ||
         edit.charFormat().fontFixedPitch() || FormulaMeta::isFormula(edit.charFormat()))
       formatting->changeCodeFontSizes([](double) { return 0.0; }, points);
-    if (edit.hasSelection())
-      formatting->changeSelection([&](auto &f) { f = style; });
-    else if (canCopyFormat())
-      page->setCurrentCharFormat(style);
+    if (edit.hasSelection() || canCopyFormat())
+      formatting->changeText([&](auto &f) { f = style; });
     edit.endEditBlock();
     if (reflowPage)
       reflowPage();
@@ -1131,6 +1143,8 @@ public:
     auto familyDisplay = [&](const QTextCharFormat &format) {
       if (format.fontFixedPitch())
         return MonoMeta::family(format, codeFontFamily());
+      if (format.hasProperty(FontMeta::MissingFamilies))
+        return format.property(FontMeta::MissingFamilies).toStringList().join(",");
       if (format.hasProperty(FontMeta::Queue) ||
           format.hasProperty(FontMeta::English)) {
         QString display = format.property(FontMeta::Queue)
@@ -1151,6 +1165,8 @@ public:
     auto familySignature = [&](const QTextCharFormat &format) {
       if (format.fontFixedPitch())
         return QStringLiteral("F:") + MonoMeta::family(format, codeFontFamily());
+      if (format.hasProperty(FontMeta::MissingFamilies))
+        return QStringLiteral("M:") + familyDisplay(format);
       if (format.hasProperty(FontMeta::Queue) ||
           format.hasProperty(FontMeta::English)) {
         return QStringLiteral("Q:") +
@@ -1228,15 +1244,11 @@ public:
     fontColorAction->setChecked(colorAllowed && colored);
     highlightAction->setChecked(colorAllowed && highlighted);
     if (!family->hasFocus()) {
-      QString display;
-      if (c.hasSelection()) {
-        if (familySignatures.size() == 1 && !familySamples.isEmpty())
-          display = familyDisplay(familySamples.first().second);
-        else
-          display.clear();
-      } else {
-        display = familyDisplay(f);
-      }
+      const auto *sample = !c.hasSelection() ? &f :
+          familySamples.size() == 1 ? &familySamples.first().second : nullptr;
+      const auto display = sample ? familyDisplay(*sample) : QString();
+      auto *field = static_cast<ElidedLineEdit *>(family->lineEdit());
+      field->missingFamily = sample && sample->hasProperty(FontMeta::MissingFamilies) ? display : QString();
       family->setCurrentText(display);
       family->lineEdit()->setCursorPosition(0);
       family->lineEdit()->deselect();
@@ -1316,7 +1328,7 @@ public:
   std::function<void()> cutSelection, copyRich, copyPlain, pasteRich, pasteMarkdown,
       pastePlain;
   std::function<bool(const QString &)> chooseDataLocation;
-  std::function<void(bool)> navigation, cursorBlink, blockCursor;
+  std::function<void(bool)> cursorBlink, blockCursor;
   QAction *navAction = nullptr;
   QAction *overwriteAction = nullptr;
   QMenuBar *menuWidget() const { return menus; }
@@ -1998,7 +2010,7 @@ public:
                  formatting->cursorInInlineCode(c) ||
                  formatting->cursorInFormula(c)) {
         formatting->changeCodeFontSizes(resize);
-      } else if (!Markdown::special(c.charFormat())) {
+      } else if (Markdown::supportsScriptFont(c.charFormat())) {
         QTextCharFormat f = c.charFormat();
         const double current = f.fontPointSize() > 0 ? f.fontPointSize() : fallback;
         ZoomMeta::setDisplayPointSize(f, nextFor(current, up), zoom);
@@ -2172,12 +2184,6 @@ public:
     status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     navAction = view->addAction("大纲");
     navAction->setCheckable(true);
-    navAction->setChecked(preferences().value("navigation", false).toBool());
-    connect(navAction, &QAction::toggled, this, [this](bool on) {
-      preferences().setValue("navigation", on);
-      if (navigation)
-        navigation(on);
-    });
     if (systemStyleName().isEmpty())
       systemStyleName() = QApplication::style()->objectName();
     auto *styleMenu = view->addMenu("界面样式");

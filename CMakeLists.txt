@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.17)
 project(Guidance LANGUAGES CXX)
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Svg PrintSupport Network Qml)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Svg PrintSupport Network Qml Xml)
+find_package(ZLIB REQUIRED)
 find_package(ICU REQUIRED COMPONENTS i18n uc)
 find_package(LibArchive REQUIRED)
 find_package(Threads REQUIRED)
@@ -12,7 +13,7 @@ if(WIN32)
 endif()
 # https://github.com/pbek/qmarkdowntextedit @ 1cf4547b33ab3dbb29f4cf76a3a0ecbf3f8e2a98 (MIT)
 set(md third_party/qmarkdowntextedit)
-add_library(GuidanceSupport OBJECT resources.qrc entryarchive.cpp mdstore.cpp imagefiles.cpp sourceformat.cpp codescroll.cpp codesyntax.cpp
+add_library(GuidanceSupport OBJECT resources.qrc entryarchive.cpp epub.cpp mdstore.cpp imagefiles.cpp sourceformat.cpp codescroll.cpp codesyntax.cpp
     ${md}/qmarkdowntextedit.cpp
     ${md}/markdownhighlighter.cpp
     ${md}/qownlanguagedata.cpp
@@ -22,7 +23,7 @@ add_library(GuidanceSupport OBJECT resources.qrc entryarchive.cpp mdstore.cpp im
     ${md}/media.qrc)
 set_target_properties(GuidanceSupport PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON)
 target_include_directories(GuidanceSupport PUBLIC ${md} ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(GuidanceSupport PUBLIC Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Network Qt6::Qml ICU::i18n ICU::uc Threads::Threads LibArchive::LibArchive)
+target_link_libraries(GuidanceSupport PUBLIC Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Network Qt6::Qml Qt6::Xml ICU::i18n ICU::uc Threads::Threads LibArchive::LibArchive ZLIB::ZLIB)
 if(WIN32)
   target_link_libraries(GuidanceSupport PUBLIC shell32)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -56,6 +57,7 @@ if(WIN32)
       COMMAND "${CMAKE_COMMAND}" "-DAPP=$<TARGET_FILE:Guidance>"
               "-DICU_DIR=$<TARGET_FILE_DIR:ICU::uc>"
               "-DARCHIVE_DIR=$<TARGET_FILE_DIR:LibArchive::LibArchive>"
+              "-DZLIB_DIR=$<TARGET_FILE_DIR:ZLIB::ZLIB>"
               "-DTOOLCHAIN_DIR=${compiler_dir}"
               -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/DeployWindows.cmake"
       VERBATIM)

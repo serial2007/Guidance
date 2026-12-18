@@ -195,6 +195,7 @@ class QMarkdownTextEdit : public QPlainTextEdit {
     LineNumArea *_lineNumArea;
 
    private:
+    bool openLinkAt(QTextCursor cursor);
     struct LineBackup {
         QPointF position;
         qreal width;

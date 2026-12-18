@@ -174,4 +174,20 @@ int main(int argc, char **argv) {
   const auto last = page->cursorRect(page->textCursor());
   for (int y = page->cursorRect(QTextCursor(first)).center().y(); y <= last.center().y(); ++y)
     check(rendered.pixelColor(rendered.width() - 40, y) == QColor("#edf1f6"), "no white gaps in code");
+
+  ed->showSource(true);
+  auto *vertical = src->verticalScrollBar();
+  for (const auto &text : {QString(), QStringLiteral("一行\n末行"),
+                           QStringLiteral("正文\n").repeated(100) + QStringLiteral("末行").repeated(120)}) {
+    ed->load(text, {});
+    src->moveCursor(QTextCursor::End);
+    app.processEvents();
+    check(vertical->isVisible(), "source scrollbar stays visible even for empty files");
+    vertical->setValue(vertical->maximum());
+    app.processEvents();
+    const auto lastLine = src->cursorRect();
+    check(lastLine.top() >= 0 && lastLine.top() <= src->document()->documentMargin() + 1,
+          "last visual line can scroll to the top");
+    check(src->toPlainText() == text, "scrolling past the end adds no blank lines");
+  }
 }

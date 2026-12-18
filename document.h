@@ -28,8 +28,11 @@ inline QString write(QTextDocument *doc) {
   for (auto b = doc->begin(); b.isValid(); b = b.next()) {
     auto f = b.blockFormat();
     QJsonObject meta;
-    if (f.boolProperty(BlockMeta::HardBreak))
+    if (f.boolProperty(BlockMeta::HardBreak)) {
       meta["hardBreak"] = true;
+      if (f.bottomMargin() == 0)
+        meta["noGap"] = true;
+    }
     if (Markdown::code(b)) {
       meta["code"] = f.stringProperty(QTextFormat::BlockCodeLanguage);
       if (f.indent())
@@ -40,6 +43,13 @@ inline QString write(QTextDocument *doc) {
     }
     if (f.marker() != QTextBlockFormat::MarkerType::NoMarker)
       meta["task"] = int(f.marker());
+    if (b.textList()) {
+      auto marker = b.charFormat();
+      FontMeta::restoreFamilies(marker);
+      const auto families = marker.fontFamilies().toStringList();
+      if (!marker.boolProperty(FontMeta::AutoFamily) && !families.isEmpty())
+        meta["markerFonts"] = QJsonArray::fromStringList(families);
+    }
     if (f.intProperty(QTextFormat::BlockQuoteLevel))
       meta["quote"] = f.intProperty(QTextFormat::BlockQuoteLevel);
     if (f.headingLevel())
@@ -115,10 +125,20 @@ inline QString write(QTextDocument *doc) {
     }
     if (!formulas.isEmpty())
       meta["formulas"] = formulas;
-    QJsonArray fontQueues;
+    QJsonArray fontQueues, webColors;
+    int colorStart = -1, colorEnd = -1;
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       auto frag = it.fragment();
       auto cf = frag.charFormat();
+      if (WebMeta::localColors(cf)) {
+        const int from = frag.position() - b.position();
+        if (from != colorEnd) {
+          if (colorStart >= 0)
+            webColors.append(QJsonArray{colorStart, colorEnd});
+          colorStart = from;
+        }
+        colorEnd = from + frag.length();
+      }
       if (!cf.hasProperty(FontMeta::Queue) && !cf.hasProperty(FontMeta::English))
         continue;
       QJsonArray run{frag.position() - b.position(), frag.length()};
@@ -129,6 +149,10 @@ inline QString write(QTextDocument *doc) {
     }
     if (!fontQueues.isEmpty())
       meta["fontQueues"] = fontQueues;
+    if (colorStart >= 0) {
+      webColors.append(QJsonArray{colorStart, colorEnd});
+      meta["webColors"] = webColors;
+    }
     if (!meta.isEmpty()) {
       meta["block"] = b.blockNumber();
       meta["text"] = blockTextHash(b);
@@ -145,6 +169,10 @@ inline QString write(QTextDocument *doc) {
       auto frag = it.fragment();
       auto cf = frag.charFormat();
       bool changed = false;
+      if (cf.hasProperty(FontMeta::MissingFamilies)) {
+        FontMeta::restoreFamilies(cf);
+        changed = true;
+      }
       if (cf.property(FontMeta::AutoFamily).toBool()) {
         cf.clearProperty(QTextFormat::FontFamilies);
         cf.clearProperty(FontMeta::AutoFamily);
@@ -233,6 +261,10 @@ inline QString write(QTextDocument *doc) {
     QTextCursor bc(htmlDoc.get());
     bc.setPosition(b.position());
     auto bcf = bc.blockCharFormat();
+    // Qt exports a list marker's font as inherited CSS on the entire <li>.
+    // Keep it separate so text reset to the default cannot inherit it again.
+    if (b.textList())
+      bcf.clearProperty(QTextFormat::FontFamilies);
     if (bcf.hasProperty(ZoomMeta::PointSize)) {
       const double base = bcf.property(ZoomMeta::PointSize).toDouble();
       if (base > 0)
@@ -240,8 +272,9 @@ inline QString write(QTextDocument *doc) {
       else
         bcf.clearProperty(QTextFormat::FontPointSize);
       bcf.clearProperty(ZoomMeta::PointSize);
-      bc.setBlockCharFormat(bcf);
     }
+    if (bcf != bc.blockCharFormat())
+      bc.setBlockCharFormat(bcf);
     auto bf = LayoutMeta::logicalSpacing(b.blockFormat());
     if (bf.boolProperty(LayoutMeta::ScrollTabs)) {
       bf.clearProperty(LayoutMeta::ScrollTabs);
@@ -306,6 +339,8 @@ inline QString write(QTextDocument *doc) {
   batch.endEditBlock();
   QString html = htmlDoc->toHtml();
   html.replace(QRegularExpression("<body\\b[^>]*>"), "<body>");
+  // HTML anchors default to underline; Qt writes explicit underlines on the inner span.
+  html.replace("<a href=", "<a style=\"text-decoration:none\" href=");
   return html + "\n<!--Guidance:" +
          QJsonDocument(blocks).toJson(QJsonDocument::Compact).toBase64() +
          "-->";
@@ -368,8 +403,13 @@ inline bool read(QTextDocument *doc, const QString &html) {
     }
     if (meta.contains("task"))
       f.setMarker(QTextBlockFormat::MarkerType(meta["task"].toInt()));
-    if (meta["hardBreak"].toBool())
+    if (meta["hardBreak"].toBool()) {
       f.setProperty(BlockMeta::HardBreak, true);
+      // Older versions forced every single LF to zero margin. Preserve
+      // explicit zero spacing chosen in the paragraph dialog since then.
+      if (f.bottomMargin() == 0 && !meta["noGap"].toBool() && Markdown::bodyLine(b))
+        f.setBottomMargin(Markdown::paragraphGap(doc));
+    }
     if (meta.contains("quote"))
       f.setProperty(QTextFormat::BlockQuoteLevel, meta["quote"].toInt());
     if (meta.contains("heading"))
@@ -377,6 +417,11 @@ inline bool read(QTextDocument *doc, const QString &html) {
     if (meta.contains("zhIndent"))
       f.setProperty(BlockMeta::ChineseIndent, meta["zhIndent"].toInt());
     c.setBlockFormat(f);
+    if (b.textList() && meta.contains("markerFonts")) {
+      QTextCharFormat marker;
+      marker.setFontFamilies(meta["markerFonts"].toVariant().toStringList());
+      c.mergeBlockCharFormat(marker);
+    }
     if (meta.contains("codeFamily") && meta.contains("code")) {
       QTextCharFormat font;
       font.setProperty(MonoMeta::Family, meta["codeFamily"].toString());
@@ -451,6 +496,17 @@ inline bool read(QTextDocument *doc, const QString &html) {
       imageFormat.clearProperty(ImageMeta::WantedWidth);
       imageFormat.clearProperty(ImageMeta::WantedHeight);
       c.setCharFormat(imageFormat);
+    }
+    for (const auto &run : meta["webColors"].toArray()) {
+      const auto range = run.toArray();
+      const int from = range.at(0).toInt(-1), to = range.at(1).toInt(-1);
+      if (from < 0 || to <= from || to >= b.length())
+        continue;
+      c.setPosition(b.position() + from);
+      c.setPosition(b.position() + to, QTextCursor::KeepAnchor);
+      QTextCharFormat native;
+      native.setProperty(WebMeta::LocalColors, true);
+      c.mergeCharFormat(native);
     }
     for (auto run : meta["fontQueues"].toArray()) {
       const auto range = run.toArray();

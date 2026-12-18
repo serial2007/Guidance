@@ -565,8 +565,9 @@ bool QMarkdownTextEdit::eventFilter(QObject *obj, QEvent *event) {
         }
 
         return QPlainTextEdit::eventFilter(obj, event);
-    } else if (event->type() == QEvent::MouseButtonRelease) {
-        _mouseButtonDown = false;
+    } else if (event->type() == QEvent::MouseButtonPress ||
+               event->type() == QEvent::MouseButtonRelease) {
+        _mouseButtonDown = event->type() == QEvent::MouseButtonPress;
         auto *mouseEvent = static_cast<QMouseEvent *>(event);
 
         // track `Ctrl + Click` and `Ctrl + Shift + Click` in the text edit
@@ -579,17 +580,17 @@ bool QMarkdownTextEdit::eventFilter(QObject *obj, QEvent *event) {
                 modifiers == (Qt::ControlModifier | Qt::ShiftModifier)) {
                 const auto hit = characterAtViewportPosition(mouseEvent->pos());
                 if (hit.isNull() || !hasMarkdownUrlAt(hit)) return false;
-                setTextCursor(hit);
+                // Follow the hit without moving the editing cursor or selection.
+                if (_mouseButtonDown) return true;
                 _openLinkInNewTab = modifiers.testFlag(Qt::ShiftModifier);
-                const bool opened = openLinkAtCursorPosition();
+                const bool opened = openLinkAt(hit);
                 _openLinkInNewTab = false;
                 return opened;
             }
         }
     } else if (obj == viewport() && event->type() == QEvent::Leave) {
         resetMouseCursor();
-    } else if (event->type() == QEvent::MouseButtonPress ||
-               event->type() == QEvent::MouseButtonDblClick) {
+    } else if (event->type() == QEvent::MouseButtonDblClick) {
         _mouseButtonDown = true;
     } else if (event->type() == QEvent::Wheel) {
         auto *wheel = dynamic_cast<QWheelEvent *>(event);
@@ -1382,7 +1383,10 @@ bool QMarkdownTextEdit::increaseSelectedTextIndention(
  * @brief Opens the link (if any) at the current cursor position
  */
 bool QMarkdownTextEdit::openLinkAtCursorPosition() {
-    QTextCursor cursor = this->textCursor();
+    return openLinkAt(textCursor());
+}
+
+bool QMarkdownTextEdit::openLinkAt(QTextCursor cursor) {
     const int clickedPosition = cursor.position();
 
     // select the text in the clicked block and find out on
@@ -1733,6 +1737,16 @@ QMap<QString, QString> QMarkdownTextEdit::parseMarkdownUrlsFromText(
  */
 QString QMarkdownTextEdit::getMarkdownUrlAtPosition(const QString &text,
                                                     int position) {
+    if (text.contains(QLatin1String("<a href="))) {
+        static const QRegularExpression anchor(QStringLiteral(R"rx(<a href="([^"]*)"[^>]*>.*?</a>)rx"));
+        auto matches = anchor.globalMatch(text);
+        while (matches.hasNext()) {
+            const auto match = matches.next();
+            if (position >= match.capturedStart() && position < match.capturedEnd())
+                return match.captured(1).replace("&quot;", "\"").replace("&lt;", "<")
+                                        .replace("&gt;", ">").replace("&amp;", "&");
+        }
+    }
     QString url;
 
     // get a map of parsed Markdown urls with their link texts as key

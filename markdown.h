@@ -31,6 +31,62 @@ namespace FontMeta {
 constexpr int AutoFamily = QTextFormat::UserProperty + 70;
 constexpr int Queue = QTextFormat::UserProperty + 71;
 constexpr int English = QTextFormat::UserProperty + 72;
+constexpr int MissingFamilies = QTextFormat::UserProperty + 73;
+
+// Fallback is a display choice, not a replacement for the imported font.
+inline void restoreFamilies(QTextCharFormat &f) {
+  if (!f.hasProperty(MissingFamilies))
+    return;
+  f.setFontFamilies(f.property(MissingFamilies).toStringList());
+  f.clearProperty(MissingFamilies);
+  f.clearProperty(AutoFamily);
+}
+inline void useFallbackIfMissing(QTextCharFormat &f) {
+  if (f.hasProperty(Queue) || f.hasProperty(English) || f.boolProperty(AutoFamily))
+    return;
+  const auto families = f.fontFamilies().toStringList();
+  if (families.size() == 1 && !families.first().compare("inherit", Qt::CaseInsensitive)) {
+    f.clearProperty(QTextFormat::FontFamilies);
+    return;
+  }
+  if (!families.isEmpty() && !families.first().isEmpty() && !QFontDatabase::hasFamily(families.first())) {
+    f.setProperty(MissingFamilies, families);
+    f.setProperty(AutoFamily, true);
+  }
+}
+}
+
+namespace WebMeta {
+// The brushes themselves are native, editable QTextCharFormat properties.
+constexpr int LocalColors = QTextFormat::UserProperty + 74;
+inline bool localColors(const QTextCharFormat &f) {
+  return f.boolProperty(LocalColors) &&
+         (f.hasProperty(QTextFormat::BackgroundBrush) || f.hasProperty(QTextFormat::ForegroundBrush));
+}
+inline void importColors(QTextDocument *doc) {
+  QList<QPair<int, int>> ranges;
+  for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+    for (auto it = b.begin(); !it.atEnd(); ++it) {
+      const auto frag = it.fragment();
+      const auto cf = frag.charFormat();
+      if (!cf.isImageFormat() && (cf.hasProperty(QTextFormat::BackgroundBrush) ||
+                                  cf.hasProperty(QTextFormat::ForegroundBrush)))
+        ranges.append({frag.position(), frag.length()});
+    }
+  }
+  if (ranges.isEmpty())
+    return;
+  QTextCharFormat native;
+  native.setProperty(LocalColors, true);
+  QTextCursor edit(doc);
+  edit.beginEditBlock();
+  for (auto [pos, length] : ranges) {
+    edit.setPosition(pos);
+    edit.setPosition(pos + length, QTextCursor::KeepAnchor);
+    edit.mergeCharFormat(native);
+  }
+  edit.endEditBlock();
+}
 }
 
 namespace FormulaMeta {
@@ -63,6 +119,7 @@ inline void readColors(QTextCharFormat &format, const QJsonArray &run, int offse
 
 namespace BlockMeta {
 constexpr int ChineseIndent = QTextFormat::UserProperty + 92;
+// Serialize one LF instead of a blank line. Both use normal paragraph spacing.
 constexpr int HardBreak = QTextFormat::UserProperty + 113;
 }
 
@@ -73,6 +130,7 @@ constexpr int ScrollGap = QTextFormat::UserProperty + 97;
 constexpr int CodeDecoration = QTextFormat::UserProperty + 98;
 constexpr int ScrollTabs = QTextFormat::UserProperty + 99;
 constexpr int BodyLeading = QTextFormat::UserProperty + 114;
+constexpr int BodyGap = QTextFormat::UserProperty + 115;
 
 inline int bodyStep(const QTextBlock &block) {
   const auto f = block.blockFormat();
@@ -332,8 +390,8 @@ inline QTextCharFormat textFormat(QTextCharFormat f) {
   }
   return f;
 }
-// Link labels use the same script fonts as body text. Their anchor,
-// underline and foreground remain protected from other formatting actions.
+// Link labels are editable text, but their identity must not carry over
+// to newly inserted paragraphs and other objects.
 inline bool supportsScriptFont(const QTextCharFormat &f) {
   return !f.isImageFormat() && !f.fontFixedPitch() &&
          textFormat(f).objectType() == QTextFormat::NoObject;
@@ -502,6 +560,20 @@ inline void read(QTextDocument *doc, QString source) {
   }
   if (!labels.isEmpty())
     source = prepared + source.mid(copied);
+  // Older exports split a bracketed citation into three links (opening
+  // bracket, number, closing bracket). Only join identical destinations.
+  QList<QRegularExpressionMatch> citations;
+  if (source.contains("[[](")) {
+    static const QRegularExpression splitCitation(
+        R"rx(\[\[\]\(([^\s()]+)\)\h*\[(\d+)\]\(\1\)\h*\[\]\]\(\1\))rx");
+    auto it = splitCitation.globalMatch(source);
+    while (it.hasNext())
+      citations.append(it.next());
+    for (qsizetype i = citations.size(); i-- > 0;) {
+      const auto &m = citations.at(i);
+      source.replace(m.capturedStart(), m.capturedLength(), marker + "r" + QString::number(i) + marker);
+    }
+  }
   // A GFM row must occupy one source line. Protect code cells from the
   // Markdown parser, then restore real code paragraphs inside their cells.
   static const QRegularExpression codeCell(
@@ -523,6 +595,22 @@ inline void read(QTextDocument *doc, QString source) {
   const QString lineBreak = ":" + marker + "br" + marker;
   const auto preparedSource = SourceFormat::prepareTables(source, header, lineBreak);
   doc->setMarkdown(preparedSource);
+  if (!citations.isEmpty()) {
+    const QRegularExpression token(marker + "r(\\d+)" + marker);
+    QTextCursor c(doc);
+    while (!(c = doc->find(token, c)).isNull()) {
+      const auto &m = citations.at(c.selectedText().mid(marker.size() + 1).chopped(marker.size()).toInt());
+      auto f = c.charFormat();
+      if (code(c.block()) || f.fontFixedPitch()) {
+        c.insertText(m.captured(), f);
+      } else {
+        f.setAnchor(true);
+        f.setAnchorHref(m.captured(1));
+        f.setForeground(QApplication::palette().link());
+        c.insertText("[" + m.captured(2) + "]", f);
+      }
+    }
+  }
   if (preparedSource.contains(lineBreak)) {
     QTextCursor hit(doc);
     while (!(hit = doc->find(lineBreak, hit)).isNull()) {
@@ -530,7 +618,7 @@ inline void read(QTextDocument *doc, QString source) {
       if (bodyLine(hit.block()) && bodyLine(hit.block().next())) {
         QTextBlockFormat format;
         format.setProperty(BlockMeta::HardBreak, true);
-        format.setBottomMargin(0);
+        format.setBottomMargin(paragraphGap(doc));
         hit.mergeBlockFormat(format);
       }
     }
@@ -616,11 +704,27 @@ inline void read(QTextDocument *doc, QString source) {
   }
 }
 
+inline QTextCharFormat withoutCss(QTextCharFormat f) {
+  for (int key : QList<int>{
+           QTextFormat::FontFamilies, QTextFormat::FontPointSize, QTextFormat::FontPixelSize,
+           QTextFormat::FontUnderline, QTextFormat::TextUnderlineStyle, QTextFormat::FontOverline,
+           QTextFormat::FontCapitalization, QTextFormat::FontLetterSpacing,
+           QTextFormat::FontLetterSpacingType, QTextFormat::FontStretch, QTextFormat::FontWordSpacing,
+           QTextFormat::TextOutline, QTextFormat::ForegroundBrush, QTextFormat::BackgroundBrush,
+           QTextFormat::TextUnderlineColor, QTextFormat::TextVerticalAlignment, InlineMeta::FamilySet,
+           InlineMeta::Family, InlineMeta::PointSize, FontMeta::AutoFamily, FontMeta::Queue,
+           FontMeta::English, FontMeta::MissingFamilies, WebMeta::LocalColors, ZoomMeta::PointSize,
+           MonoMeta::Cjk, MonoMeta::BasePointSize, MonoMeta::Family})
+    f.clearProperty(key);
+  return f;
+}
+
 inline QString span(const QTextFragment &frag, bool inHeading = false,
-                    const QFont *defaultFont = nullptr) {
+                    const QFont *defaultFont = nullptr, const QString &combined = {}) {
   auto f = frag.charFormat();
-  if (special(f))
+  if (!supportsScriptFont(f))
     return {};
+  FontMeta::restoreFamilies(f);
   QStringList css;
   if (f.hasProperty(QTextFormat::FontFamilies) &&
       !f.property(FontMeta::AutoFamily).toBool()) {
@@ -636,7 +740,7 @@ inline QString span(const QTextFragment &frag, bool inHeading = false,
         families == docFamilies ||
         (!queue.isEmpty() && families == queue) ||
         (!english.isEmpty() && families == QStringList{english});
-    if (!isDefault) {
+    if (!isDefault || frag.charFormat().hasProperty(FontMeta::MissingFamilies)) {
       const QString family = families.value(0);
       if (!family.isEmpty())
         css << "font-family:" + family.toHtmlEscaped();
@@ -652,9 +756,9 @@ inline QString span(const QTextFragment &frag, bool inHeading = false,
   }
   if (f.fontUnderline())
     css << "text-decoration:underline";
-  if (f.hasProperty(QTextFormat::BackgroundBrush))
+  if (!f.isAnchor() && !WebMeta::localColors(f) && f.hasProperty(QTextFormat::BackgroundBrush))
     css << "background-color:" + f.background().color().name();
-  if (f.hasProperty(QTextFormat::ForegroundBrush))
+  if (!f.isAnchor() && !WebMeta::localColors(f) && f.hasProperty(QTextFormat::ForegroundBrush))
     css << "color:" + f.foreground().color().name();
   if (f.verticalAlignment() == QTextCharFormat::AlignSuperScript)
     css << "vertical-align:super";
@@ -667,12 +771,21 @@ inline QString span(const QTextFragment &frag, bool inHeading = false,
   if (!inHeading && f.fontItalic())
     css << "font-style:italic";
   if (!inHeading && f.fontStrikeOut())
-    css << "text-decoration:line-through";
-  auto text = frag.text().toHtmlEscaped();
+    css << (f.fontUnderline() ? "text-decoration:underline line-through" : "text-decoration:line-through");
+  auto text = (combined.isNull() ? frag.text() : combined).toHtmlEscaped();
   text.replace('|', "&#124;")
       .replace('*', "&#42;")
       .replace('_', "&#95;")
       .replace('`', "&#96;");
+  if (f.isAnchor()) {
+    // Qt drops the destination when a Markdown link contains a styled span.
+    if (!f.fontUnderline() && !f.fontStrikeOut())
+      css << "text-decoration:none";
+    auto tag = "<a href=\"" + f.anchorHref().toHtmlEscaped() + "\"";
+    if (!f.toolTip().isEmpty())
+      tag += " title=\"" + f.toolTip().toHtmlEscaped() + "\"";
+    return tag + " style=\"" + css.join(';') + "\">" + text + "</a>";
+  }
   return "<span style=\"" + css.join(';') + "\">" + text + "</span>";
 }
 
@@ -695,31 +808,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         auto f = frag.charFormat();
         if (f.isImageFormat())
           continue;
-        QTextCharFormat nf = f;
-        nf.clearProperty(QTextFormat::FontFamilies);
-        nf.clearProperty(QTextFormat::FontPointSize);
-        nf.clearProperty(QTextFormat::FontUnderline);
-        nf.clearProperty(QTextFormat::TextUnderlineStyle);
-        nf.clearProperty(QTextFormat::FontOverline);
-        nf.clearProperty(QTextFormat::FontCapitalization);
-        nf.clearProperty(QTextFormat::FontLetterSpacing);
-        nf.clearProperty(QTextFormat::FontLetterSpacingType);
-        nf.clearProperty(QTextFormat::FontStretch);
-        nf.clearProperty(QTextFormat::FontWordSpacing);
-        nf.clearProperty(QTextFormat::TextOutline);
-        nf.clearProperty(QTextFormat::ForegroundBrush);
-        nf.clearProperty(QTextFormat::BackgroundBrush);
-        nf.clearProperty(QTextFormat::TextUnderlineColor);
-        nf.clearProperty(QTextFormat::TextVerticalAlignment);
-        nf.clearProperty(InlineMeta::FamilySet);
-        nf.clearProperty(InlineMeta::Family);
-        nf.clearProperty(InlineMeta::PointSize);
-        nf.clearProperty(FontMeta::AutoFamily);
-        nf.clearProperty(FontMeta::Queue);
-        nf.clearProperty(FontMeta::English);
-        nf.clearProperty(ZoomMeta::PointSize);
-        nf.clearProperty(MonoMeta::Cjk);
-        nf.clearProperty(MonoMeta::BasePointSize);
+        const auto nf = withoutCss(f);
         if (nf != f)
           changes.append({frag.position(), frag.position() + frag.length(), nf});
       }
@@ -744,6 +833,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
     bool lineEnd = false;
     bool hardBreak = false;
     bool prose = false;
+    bool linkLabel = false;
   };
   QList<Replacement> replacements;
   QList<QTextFragment> linkFonts;
@@ -779,12 +869,17 @@ inline QString write(QTextDocument *doc, bool pure = false) {
       continue;
     }
     const bool body = bodyLine(b);
+    bool hasLink = false;
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       auto frag = it.fragment();
       auto f = frag.charFormat();
-      if (f.isAnchor() && f.boolProperty(FontMeta::AutoFamily))
+      if (f.isAnchor() && !f.isImageFormat()) {
+        hasLink = true;
         linkFonts.append(frag);
+      }
       QString value;
+      bool linkLabel = false;
+      int length = frag.length();
       if (f.isImageFormat() && f.hasProperty(FormulaMeta::Source)) {
         const QString source = f.property(FormulaMeta::Source).toString();
         if (f.property(FormulaMeta::Display).toBool())
@@ -816,11 +911,76 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         value = ("![" + alt + "](" + name + ")").repeated(frag.length());
       } else {
         const bool heading = b.blockFormat().headingLevel() > 0;
+        // A local Chinese/Latin font switch must not split one link or web style.
+        QString combined;
+        if (f.isAnchor() || (f.hasProperty(FontMeta::MissingFamilies) && !special(f))) {
+          auto logical = [](QTextCharFormat cf) {
+            FontMeta::restoreFamilies(cf);
+            if (cf.boolProperty(FontMeta::AutoFamily))
+              cf.clearProperty(QTextFormat::FontFamilies);
+            return cf;
+          };
+          const auto original = logical(f);
+          auto next = it;
+          while (!(++next).atEnd() && logical(next.fragment().charFormat()) == original) {
+            if (combined.isNull())
+              combined = frag.text();
+            combined += next.fragment().text();
+            length += next.fragment().length();
+            it = next;
+            if (f.isAnchor())
+              linkFonts.append(next.fragment());
+          }
+        }
         if (!pure)
-          value = span(frag, heading, &defaultFont);
+          value = span(frag, heading, &defaultFont, combined);
         // Qt's Markdown writer consults the installed font face. A font with
         // no bold or italic face must not erase the requested emphasis.
-        const bool bold = f.fontWeight() >= QFont::Bold;
+        const bool bold = !heading && f.fontWeight() >= QFont::Bold;
+        if (value.isEmpty() && f.isAnchor()) {
+          const auto label = combined.isNull() ? frag.text() : combined;
+          const bool bracketed = frag.position() > b.position() &&
+                                 sourceDoc->characterAt(frag.position() - 1) == '[' &&
+                                 sourceDoc->characterAt(frag.position() + length) == ']';
+          if (!bold && !f.fontItalic() && !f.fontStrikeOut() && !f.fontFixedPitch() &&
+              !bracketed && !label.contains('[') && !label.contains(']'))
+            continue;
+          value = label;
+          if (f.fontFixedPitch()) {
+            QString fence = "`";
+            while (value.contains(fence))
+              fence += '`';
+            value = fence + value + fence;
+          } else {
+            value.replace('\\', "\\\\").replace('*', "\\*").replace('_', "\\_").replace('|', "\\|");
+            // Balanced brackets are legal inside a Markdown label. Escaping
+            // both would turn a citation into a display math delimiter.
+            int depth = 0;
+            for (auto ch : std::as_const(value)) {
+              if (ch == '[')
+                ++depth;
+              else if (ch == ']' && --depth < 0)
+                break;
+            }
+            if (depth)
+              value.replace('[', "\\[").replace(']', "\\]");
+            const QString emphasis((bold ? 2 : 0) + int(f.fontItalic()), '*');
+            const QString strike = f.fontStrikeOut() ? "~~" : "";
+            value = strike + emphasis + value + emphasis + strike;
+          }
+          if (bracketed) {
+            // Qt adds spaces around a link between literal brackets. Keep
+            // those brackets outside the clickable text on every round trip.
+            auto target = f.anchorHref();
+            target.replace(' ', "%20").replace('(', "%28").replace(')', "%29");
+            auto title = f.toolTip();
+            if (!title.isEmpty())
+              target += " \"" + title.replace('\\', "\\\\").replace('"', "\\\"") + "\"";
+            value = "[" + value + "](" + target + ")";
+          } else {
+            linkLabel = true;
+          }
+        }
         if (value.isEmpty() && !heading && !special(f) && (bold || f.fontItalic())) {
           const QFontInfo face(f.font());
           if ((bold && (!face.bold() || QTextCursor(b).currentTable())) ||
@@ -840,11 +1000,11 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         }
       }
       if (!value.isEmpty())
-        replacements << Replacement{frag.position(), frag.length(), value, false, false, false, body};
+        replacements << Replacement{frag.position(), length, value, false, false, false, body, linkLabel};
     }
     if (body) {
       const bool hard = b.blockFormat().boolProperty(BlockMeta::HardBreak) && bodyLine(b.next());
-      if (hard || b.length() > 60)
+      if (hard || hasLink || b.length() > 60)
         replacements << Replacement{b.position() + b.length() - 1, 0, {}, false, true, hard};
     }
   }
@@ -894,9 +1054,12 @@ inline QString write(QTextDocument *doc, bool pure = false) {
     // Qt writes one link per format run. Merge script-specific display
     // fonts on the export copy so a bilingual label stays a single link.
     for (const auto &frag : linkFonts) {
-      auto format = frag.charFormat();
-      format.clearProperty(QTextFormat::FontFamilies);
-      format.clearProperty(FontMeta::AutoFamily);
+      const auto original = frag.charFormat();
+      QTextCharFormat format;
+      format.setAnchor(true);
+      format.setAnchorHref(original.anchorHref());
+      if (!original.toolTip().isEmpty())
+        format.setToolTip(original.toolTip());
       c.setPosition(frag.position());
       c.setPosition(frag.position() + frag.length(), QTextCursor::KeepAnchor);
       c.setCharFormat(format);
@@ -912,7 +1075,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
       auto &r = replacements[i];
       c.setPosition(r.pos);
       c.setPosition(r.pos + r.length, QTextCursor::KeepAnchor);
-      c.insertText(token(i), QTextCharFormat());
+      c.insertText(token(i), r.linkLabel ? c.charFormat() : QTextCharFormat());
       if (r.codeCell)
         c.setBlockFormat(QTextBlockFormat());
     }

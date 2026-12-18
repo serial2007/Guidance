@@ -2,6 +2,11 @@
 #include "imagefiles.h"
 #include "markdown.h"
 
+inline double guidanceHeadingScale(int level) {
+  static constexpr double scale[] = {2.0, 1.6, 1.35, 1.2, 1.1, 1.0};
+  return level > 0 ? scale[qMin(level, 6) - 1] : 1.0;
+}
+
 inline QSettings &preferences() {
 #ifdef GUIDANCE_TEST
   static QTemporaryDir config;
@@ -189,23 +194,17 @@ public:
   void applyColor(bool highlight, const QColor &color, bool toggle = false) {
     if (page->isReadOnly())
       return;
-    auto c = page->textCursor();
-    if (!c.hasSelection()) {
-      if (Markdown::code(c.block()) || Markdown::special(page->currentCharFormat()))
-        return;
-      c.select(QTextCursor::WordUnderCursor);
-      if (c.hasSelection())
-        page->setTextCursor(c);
-    }
+    const auto c = page->textCursor();
     const int property = highlight ? QTextFormat::BackgroundBrush : QTextFormat::ForegroundBrush;
     auto matches = [&](const QTextCharFormat &f) {
       const auto brush = f.brushProperty(property);
       return brush.style() != Qt::NoBrush && brush.color() == color;
     };
     bool remove = toggle;
-    if (!c.hasSelection())
-      remove = toggle && matches(page->currentCharFormat());
-    else if (toggle) {
+    if (toggle && !c.hasSelection()) {
+      const auto brush = Markdown::textFormat(page->currentCharFormat()).brushProperty(property);
+      remove = brush.style() != Qt::NoBrush && brush.color().alpha() > 0;
+    } else if (toggle) {
       for (auto b = page->document()->findBlock(c.selectionStart());
            remove && b.isValid() && b.position() < c.selectionEnd(); b = b.next()) {
         if (Markdown::code(b))
@@ -244,14 +243,31 @@ public:
     }
     return false;
   }
+  // Clearing styles and the format painter replace the entire character format.
+  // The destination link and its colors belong to the label, not to the brush.
+  static void preserveLink(const QTextCharFormat &original, QTextCharFormat &format) {
+    if (!original.isAnchor())
+      return;
+    for (int key : QList<int>{QTextFormat::IsAnchor, QTextFormat::AnchorHref, QTextFormat::AnchorName,
+                              QTextFormat::TextToolTip, QTextFormat::ForegroundBrush,
+                              QTextFormat::BackgroundBrush, QTextFormat::TextUnderlineColor,
+                              WebMeta::LocalColors}) {
+      if (original.hasProperty(key))
+        format.setProperty(key, original.property(key));
+      else
+        format.clearProperty(key);
+    }
+  }
   void changeText(std::function<void(QTextCharFormat &)> update, bool includeFormulas = false) {
     const auto c = page->textCursor();
     if (c.hasSelection())
       return changeSelection(update, includeFormulas);
     auto f = Markdown::textFormat(page->currentCharFormat());
-    if (page->isReadOnly() || Markdown::code(c.block()) || Markdown::special(f))
+    if (page->isReadOnly() || Markdown::code(c.block()) || !Markdown::supportsScriptFont(f))
       return;
+    const auto before = f;
     update(f);
+    preserveLink(before, f);
     page->setCurrentCharFormat(f);
   }
   void changeSelection(std::function<void(QTextCharFormat &)> update, bool includeFormulas = false) {
@@ -271,7 +287,7 @@ public:
       for (auto i = b.begin(); !i.atEnd(); ++i) {
         auto frag = i.fragment();
         auto f = frag.charFormat();
-        if (Markdown::special(f) && !(includeFormulas && FormulaMeta::isFormula(f)))
+        if (!Markdown::supportsScriptFont(f) && !(includeFormulas && FormulaMeta::isFormula(f)))
           continue;
         int from = qMax(start, frag.position()),
             to = qMin(end, frag.position() + frag.length());
@@ -279,6 +295,7 @@ public:
           continue;
         const auto before = f;
         update(f);
+        preserveLink(before, f);
         if (f != before)
           runs.append({from, to, f});
       }
@@ -655,7 +672,22 @@ public:
       return true;
     return u >= 0x1E00 && u <= 0x1EFF;
   }
-  void applyDefaultFont() {
+  static QTextListFormat::Style listKind(const QTextBlock &block) {
+    const auto *list = block.textList();
+    if (!list)
+      return QTextListFormat::ListStyleUndefined;
+    switch (list->format().style()) {
+    case QTextListFormat::ListDisc:
+    case QTextListFormat::ListCircle:
+    case QTextListFormat::ListSquare:
+      return QTextListFormat::ListDisc;
+    case QTextListFormat::ListStyleUndefined:
+      return QTextListFormat::ListStyleUndefined;
+    default:
+      return QTextListFormat::ListDecimal;
+    }
+  }
+  void applyDefaultFont(bool markdownOnly = false) {
     auto *doc = page->document();
     if (!doc)
       return;
@@ -670,6 +702,11 @@ public:
         preferences().value("englishFontOverride").toString();
     auto makeDefault = [&](QTextCharFormat f, bool western) {
       f = Markdown::textFormat(f);
+      if (markdownOnly) {
+        f = Markdown::withoutCss(f);
+        if (f.isAnchor())
+          f.setForeground(QApplication::palette().link());
+      }
       if (western && !english.isEmpty())
         f.setFontFamilies({english});
       else if (!primary.isEmpty())
@@ -678,12 +715,13 @@ public:
         f.clearProperty(QTextFormat::FontFamilies);
       f.clearProperty(FontMeta::Queue);
       f.clearProperty(FontMeta::English);
+      f.clearProperty(FontMeta::MissingFamilies);
       f.setProperty(FontMeta::AutoFamily, true);
       return f;
     };
     auto original = page->textCursor();
     if (!original.hasSelection()) {
-      if (Markdown::code(original.block()))
+      if (markdownOnly || Markdown::code(original.block()))
         return;
       auto f = original.charFormat();
       if (!Markdown::supportsScriptFont(f))
@@ -699,11 +737,14 @@ public:
       QTextCharFormat format;
     };
     QList<Change> changes;
+    QList<QTextBlock> items;
     const int start = original.selectionStart(), end = original.selectionEnd();
     for (auto b = doc->findBlock(start);
          b.isValid() && b.position() < end; b = b.next()) {
       if (Markdown::code(b))
         continue;
+      if (b.textList() && start <= b.position() && end >= b.position() + b.length() - 1)
+        items.append(b);
       for (auto it = b.begin(); !it.atEnd(); ++it) {
         auto frag = it.fragment();
         const auto f = frag.charFormat();
@@ -723,16 +764,26 @@ public:
           while (j < stop &&
                  isWesternCharacter(text.at(j)) == western)
             ++j;
-          changes.append(
-              {base + i, base + j, makeDefault(f, western)});
+          auto next = makeDefault(f, western);
+          if (markdownOnly && b.blockFormat().headingLevel() > 0) {
+            const auto zoom = ZoomMeta::factor(doc);
+            ZoomMeta::setDisplayPointSize(next, doc->defaultFont().pointSizeF() *
+                guidanceHeadingScale(b.blockFormat().headingLevel()), zoom);
+          }
+          if (next != f)
+            changes.append({base + i, base + j, next});
           i = j;
         }
       }
     }
-    if (changes.isEmpty())
+    if (changes.isEmpty() && items.isEmpty())
       return;
     QTextCursor edit(doc);
     edit.beginEditBlock();
+    for (const auto &item : items) {
+      edit.setPosition(item.position());
+      edit.setBlockCharFormat(makeDefault(item.charFormat(), listKind(item) == QTextListFormat::ListDecimal));
+    }
     for (const auto &change : changes) {
       edit.setPosition(change.from);
       edit.setPosition(change.to, QTextCursor::KeepAnchor);
@@ -794,6 +845,7 @@ public:
             f.clearProperty(QTextFormat::FontSizeAdjustment);
           }
           f.clearProperty(FontMeta::AutoFamily);
+          f.clearProperty(FontMeta::MissingFamilies);
           if (!primary.isEmpty() || !english.isEmpty()) {
             f.setProperty(FontMeta::Queue, primary);
             f.setProperty(FontMeta::English, english);
@@ -872,7 +924,7 @@ public:
     }
     if (queue.isEmpty()) {
       const auto families = currentFormat.fontFamilies().toStringList();
-      if (!families.isEmpty() && !Markdown::special(currentFormat))
+      if (!families.isEmpty() && Markdown::supportsScriptFont(currentFormat))
         queue = families;
       else if (preferences().contains("font"))
         queue << preferences().value("font").toString();

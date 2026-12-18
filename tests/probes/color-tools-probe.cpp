@@ -142,6 +142,50 @@ int main(int argc, char **argv) {
   checked(false);
   QTest::keyClicks(page,"fresh");
   check(plain(page->document()->find("fresh").charFormat()),"clear pending styles in empty paragraph");
+  QTest::keyClick(page, Qt::Key_Return);
+  auto commit = [&](const QString &text) {
+    QInputMethodEvent preedit("zhong", {});
+    app.sendEvent(page, &preedit);
+    QInputMethodEvent input;
+    input.setCommitString(text);
+    app.sendEvent(page, &input);
+    app.processEvents();
+  };
+  commit("连续中文没有空格");
+  auto cursor = page->document()->find("连续中文");
+  cursor.clearSelection();
+  page->setTextCursor(cursor);
+  auto click = [&](QAction *a, bool on) {
+    const auto pos = page->textCursor().position();
+    const auto revision = page->document()->revision();
+    auto *button = bar->widgetForAction(a);
+    QTest::mouseClick(button, Qt::LeftButton, Qt::NoModifier, QPoint(8,button->height()/2));
+    app.processEvents();
+    check(!page->textCursor().hasSelection() && page->textCursor().position() == pos &&
+          page->document()->revision() == revision, "color toggle leaves text and caret untouched");
+    check(a->isChecked() == on, "color button reflects pending input format");
+  };
+  click(color, true);
+  click(highlight, true);
+  commit("新增");
+  click(highlight, false);
+  QTest::keyClicks(page, "X");
+  click(color, false);
+  commit("原色");
+  check(page->textCursor().block().text() == "连续中文新增X原色没有空格", "insert at original caret");
+  const auto both = page->document()->find("新增").charFormat();
+  const auto ink = page->document()->find("X").charFormat();
+  check(both.foreground().color() == Formatting::textColor(false) &&
+        both.background().color() == Formatting::textColor(true), "IME inherits both colors");
+  check(ink.foreground() == both.foreground() && ink.background().style() == Qt::NoBrush,
+        "turning off highlight preserves text color");
+  for (const auto &text : {"连续中文", "原色", "没有空格"})
+    check(plain(page->document()->find(text).charFormat()), "surrounding and later text stays plain");
+  page->moveCursor(QTextCursor::End);
+  click(highlight, true);
+  click(highlight, false);
+  click(color, true);
+  click(color, false);
   const auto dir = qEnvironmentVariable("GUIDANCE_GRID_SHOTS");
   if (!dir.isEmpty()) {
     auto rect = bar->findChild<QToolButton *>("highlightColorButton")->geometry() |

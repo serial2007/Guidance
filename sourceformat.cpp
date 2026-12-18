@@ -98,7 +98,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
   // Preserve a physical newline between prose lines. Structural Markdown
   // (including setext headings and indented code) keeps its own rules.
   static const QRegularExpression structural(
-      R"(^((    |\t)| {0,3}(#{1,6}(\s|$)|>|[-+*]\s|\d+[.)]\s|`{3,}|~{3,}|[-=*_]{2,}\s*$|<(?!span\b)|\[[^\]]+\]:)))");
+      R"(^((    |\t)| {0,3}(#{1,6}(\s|$)|>|[-+*]\s|\d+[.)]\s|`{3,}|~{3,}|[-=*_]{2,}\s*$|<(?!(?:span|a)\b)|\[[^\]]+\]:)))");
   auto prose = [](const QString &s) {
     return !s.trimmed().isEmpty() && !structural.match(s).hasMatch();
   };

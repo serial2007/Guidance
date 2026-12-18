@@ -103,6 +103,27 @@ int main(int argc, char **argv) {
     check(read(inlineStyle).trimmed() == "red" && read(inlineStyle + ".html").contains("#c01234"),
           "split CSS on explicit save");
   }
+  const auto linkOnly = root.filePath("link.md");
+  check(MdStore::writeBytes(linkOnly, "[双语 link](page.md \"title\")"), "link fixture");
+  {
+    Diary d(store, linkOnly);
+    check(d.start(), "open link");
+    action(d, "Markdown")->trigger();
+    auto *page = d.findChild<QTextEdit *>();
+    page->selectAll();
+    action(d, "增大字号")->trigger();
+    action(d, "保存")->trigger();
+    check(read(linkOnly).trimmed() == QByteArray("[双语 link](page.md \"title\")") &&
+          QFileInfo::exists(linkOnly + ".html"), "custom link size saved separately from Markdown");
+  }
+  {
+    Diary d(store, linkOnly);
+    check(d.start(), "reopen link");
+    auto *page = d.findChild<QTextEdit *>();
+    const auto f = page->document()->find("link").charFormat();
+    check(f.anchorHref()=="page.md" && f.toolTip()=="title" && !f.fontUnderline() &&
+          f.fontPointSize()>page->document()->defaultFont().pointSizeF(), "link style round trip");
+  }
   const auto other = root.filePath("other.md");
   check(MdStore::writeBytes(other + ".html", "unrelated"), "unrelated file");
   MdStore::SaveBatch batch;

@@ -64,6 +64,7 @@ int main(int argc,char**argv){
  verifyEdge(d);
  QAction*act=nullptr;for(auto*a:d.findChildren<QAction*>())if(a->text()=="大纲")act=a;req(act&&act->isChecked(),"outline action checked");
  act->trigger();
+ req(!preferences().contains("navigation"),"file outline toggle leaves library preference alone");
  req(d.close(), "close with outline hidden");
  {
    Diary reopened(dir, md);
@@ -81,6 +82,17 @@ int main(int argc,char**argv){
  for(auto*a:d2.findChildren<QAction*>())if(a->text()=="大纲"){a->trigger();break;}
   app.processEvents();req(out2->isVisible(),"normal mode outline can be enabled");
  verifyEdge(d2);
+ {
+   const auto txt=data.filePath("another.txt");
+   req(MdStore::writeBytes(txt,"# Text"),"create txt");
+   Diary other(dir,txt);
+   req(other.start(),"open txt");
+   other.show();
+   app.processEvents();
+   req(!other.findChild<QTreeWidget *>("headingOutline")->isVisible() && out2->isVisible(),
+       "TXT uses MD sidebar settings while normal window stays visible");
+   other.close();
+ }
  Editor *editor = nullptr;
  for (auto *widget : d2.findChildren<QWidget *>())
    if ((editor = dynamic_cast<Editor *>(widget))) break;

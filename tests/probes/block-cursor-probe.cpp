@@ -247,9 +247,11 @@ int main(int argc, char **argv) {
       const int height = bottom - top + 1;
       if (rowHeight == 0)
         rowHeight = height;
-      else
-        check(qAbs(top - lastTop - (selected ? 0 : rowHeight)) <= 1,
+      else {
+        const auto gap = Markdown::paragraphGap(body->document()) * pixels.devicePixelRatio();
+        check(qAbs(top - lastTop - (selected ? 0 : rowHeight + gap)) <= 1.5,
               "adjacent rows align across punctuation and bold fallback");
+      }
       check(height > 0 && qAbs(height - rowHeight) <= 1, "uniform painted caret and selection height");
       lastTop = top;
     }
@@ -282,6 +284,58 @@ int main(int argc, char **argv) {
   checkSelection(body, "对" + object + "、" + object);
   editor->load("中文\n\niii", {});
   checkVerticalMove(body);
+  // A large run on the first visual line makes subsequent small text share
+  // a row taller than Qt's own selection and cursor update rectangles.
+  editor->load("大" + QStringLiteral("混排小字abcdef").repeated(120) + "\n\n尾", {});
+  auto text = body->document()->begin();
+  QTextCursor mixed(text);
+  mixed.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+  QTextCharFormat size;
+  size.setFontPointSize(12);
+  mixed.mergeCharFormat(size);
+  size.setFontPointSize(48);
+  body->document()->find("大").mergeCharFormat(size);
+  body->reflowLayout();
+  place(body, "大");
+  auto *vp = body->viewport();
+  auto *layout = text.layout();
+  check(layout->lineCount() >= 4, "wrapped mixed sizes");
+  const auto smallLine = layout->lineAt(1);
+  const int pos = smallLine.textStart() + 1;
+  QTextCursor start(text);
+  start.setPosition(pos);
+  body->setTextCursor(start);
+  app.processEvents();
+  const auto cell = body->blockCaretRect();
+  check(cell.height() > smallLine.height() + 4 && vp->rect().contains(cell), "tall small-text cell");
+  PaintRecorder edits;
+  vp->installEventFilter(&edits);
+  auto select = [&](int from, int to) {
+    QTextCursor c(text);
+    c.setPosition(from);
+    c.setPosition(to, QTextCursor::KeepAnchor);
+    edits.painted = {};
+    body->setTextCursor(c);
+    app.processEvents();
+  };
+  select(pos, pos + 4);
+  check(!edits.painted.contains(vp->rect().bottomRight()), "selecting one word avoids full viewport repaint");
+  select(pos + 2, pos + 4);
+  check(QRegion(cell).subtracted(edits.painted).isEmpty(), "shrinking selection clears full mixed-size row");
+  select(pos, pos + 4);
+  select(layout->lineAt(2).textStart(), layout->lineAt(2).textStart() + 3);
+  check(QRegion(cell).subtracted(edits.painted).isEmpty(), "moving selection clears old mixed-size row");
+  select(pos, pos + 4);
+  select(0, 0);
+  check(QRegion(cell).subtracted(edits.painted).isEmpty(), "collapsing selection clears old mixed-size row");
+  select(0, layout->lineAt(2).textStart() + 3);
+  for (int i = 0; i < 2; ++i) {
+    edits.painted = {};
+    block->trigger();
+    app.processEvents();
+    check(QRegion(cell).subtracted(edits.painted).isEmpty(), "style toggle updates middle of selection");
+  }
+  vp->removeEventFilter(&edits);
   auto latin = body->document()->defaultFont();
   latin.setFamily(preferences().value("englishFontOverride").toString());
   for (const auto &sample : {"考试", "English", ""}) {

@@ -11,6 +11,43 @@ static void check(bool ok, const char *what) {
   }
 }
 
+static Editor *editorFor(Diary &window) {
+  for (auto *widget : window.findChildren<QWidget *>())
+    if (auto *editor = dynamic_cast<Editor *>(widget))
+      return editor;
+  qFatal("missing editor");
+}
+
+static QSet<Diary *> windows() {
+  QSet<Diary *> result;
+  for (auto *widget : QApplication::topLevelWidgets())
+    if (auto *window = dynamic_cast<Diary *>(widget); window && window->isVisible())
+      result.insert(window);
+  return result;
+}
+
+template <typename Follow> static Diary *openLink(Follow follow) {
+  const auto before = windows();
+  QTimer guard;
+  QObject::connect(&guard, &QTimer::timeout, [] {
+    if (QApplication::activeModalWidget())
+      qFatal("following a link should not prompt to save");
+  });
+  guard.start(50);
+  follow();
+  QApplication::processEvents();
+  const auto after = windows();
+  const auto added = after - before;
+  check(added.size() == 1 && (before - after).isEmpty(), "one independent window added");
+  return *added.begin();
+}
+
+static void closeWindow(QPointer<Diary> window) {
+  check(window->close(), "close linked window");
+  QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  check(window.isNull(), "linked window released");
+}
+
 int main(int argc, char **argv) {
   QApplication app(argc, argv);
   applyInterfaceStyle("Fusion");
@@ -21,7 +58,7 @@ int main(int argc, char **argv) {
   const auto child = root.filePath("子 dir/child.md");
   const auto pdf = root.filePath("子 dir/demo.pdf");
   check(MdStore::writeBytes(first, "[child](子%20dir/child.md#target)\n\n# End\n") &&
-        MdStore::writeBytes(child, "# Target\n\n[third](../note.TXT)\n") &&
+        MdStore::writeBytes(child, "Intro\n\n# Target\n\n[third](../note.TXT)\n") &&
         MdStore::writeBytes(root.filePath("note.TXT"), "last") &&
         MdStore::writeBytes(pdf, "test"), "write");
   check(QFileInfo(documentLink(child, root.path()).toLocalFile()) == QFileInfo(child) &&
@@ -30,16 +67,11 @@ int main(int argc, char **argv) {
   check(window.start(), "start");
   window.show();
   app.processEvents();
-  Editor *editor = nullptr;
-  for (auto *widget : window.findChildren<QWidget *>())
-    if ((editor = dynamic_cast<Editor *>(widget)))
-      break;
+  auto *editor = editorFor(window);
   auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
-  QAction *back = nullptr;
+  check(page, "file editor");
   for (auto *a : window.actions())
-    if (a->text() == "回到上一个界面")
-      back = a;
-  check(editor && page && back && !back->isVisible(), "no initial history");
+    check(a->text() != "回到上一个界面", "no back action");
   window.activateWindow();
   page->setFocus();
   check(QTest::qWaitFor([&] { return page->hasFocus(); }), "active shortcut window");
@@ -58,82 +90,90 @@ int main(int argc, char **argv) {
   editor->showSource(true);
   app.processEvents();
   check(!status->text().contains("child.md"), "mode change clears link");
-  hover(window.findChild<QMarkdownTextEdit *>());
+  auto click = [](auto *edit, const QString &title) {
+    auto cursor = edit->document()->find(title);
+    check(!cursor.isNull(), "link label");
+    cursor.setPosition(cursor.selectionStart() + 1);
+    const auto pos = edit->cursorRect(cursor).center();
+    check(edit->viewport()->rect().contains(pos), "link visible");
+    const auto selection = edit->textCursor();
+    const int scroll = edit->verticalScrollBar()->value();
+    auto *opened = openLink([&] {
+      QTest::mouseClick(edit->viewport(), Qt::LeftButton, Qt::ControlModifier, pos);
+    });
+    check(edit->textCursor().anchor() == selection.anchor() &&
+          edit->textCursor().position() == selection.position() &&
+          edit->verticalScrollBar()->value() == scroll, "selection and scroll unchanged");
+    return opened;
+  };
+  auto *source = window.findChild<QMarkdownTextEdit *>();
+  hover(source);
+  source->setTextCursor(source->document()->find("End"));
+  auto *fromSource = click(source, "child");
+  check(source->isVisible() && fromSource->windowTitle().contains("child.md"),
+        "source mode stays open");
+  closeWindow(fromSource);
   editor->showSource(false);
   page->setFocus();
   app.processEvents();
-  auto click = [&](QString title) {
-    auto cursor = page->document()->find(title);
-    check(!cursor.isNull(), "link label");
-    cursor.setPosition(cursor.selectionStart() + 1);
-    auto pos = page->cursorRect(cursor).center();
-    check(!page->anchorAt(pos).isEmpty(), "anchor");
-    QTest::mouseClick(page->viewport(), Qt::LeftButton, Qt::ControlModifier, pos);
-    app.processEvents();
-  };
   editor->activateLink("#end");
-  check(page->textCursor().block().text() == "End" && back->isVisible(), "same page jump");
-  check(back->isEnabled() && page->hasFocus(), "back shortcut ready");
-  QTest::keyClick(window.windowHandle(), Qt::Key_Left, Qt::AltModifier);
-  app.processEvents();
-  check(!back->isVisible(), "same page back");
-  click("child");
-  check(window.windowTitle().contains("child.md") && back->isVisible() &&
-        page->textCursor().block().text() == "Target", "relative markdown and heading");
+  check(page->textCursor().block().text() == "End" && windows().size() == 1, "same page jump");
+  const auto original = page->toPlainText();
+  page->moveCursor(QTextCursor::End);
+  page->insertPlainText("dirty");
+  page->setTextCursor(page->document()->find("dirty"));
+  auto *childWindow = click(page, "child");
+  auto *childPage = childWindow->findChild<QTextEdit *>();
+  check(childWindow->windowTitle().contains("child.md") && childPage &&
+        childPage->textCursor().block().text() == "Target", "relative markdown and heading");
+  check(window.windowTitle().contains("index.md") && window.windowTitle().contains('*') &&
+        page->toPlainText() == original + "dirty", "original file still dirty");
   QTextBrowser handler;
   QDesktopServices::setUrlHandler("file", &handler, "setSource");
-  editor->activateLink("demo.pdf");
+  editorFor(*childWindow)->activateLink("demo.pdf");
   QDesktopServices::unsetUrlHandler("file");
   check(QFileInfo(handler.source().toLocalFile()) == QFileInfo(pdf), "external application");
-  click("third");
-  check(page->toPlainText() == "last", "uppercase TXT in parent directory");
-  page->moveCursor(QTextCursor::End);
-  QTest::keyClicks(page, "dirty");
-  auto respond = [](QMessageBox::ButtonRole role) {
-    QTimer::singleShot(0, [role] {
-      auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-      if (!box || box->windowTitle() != "未保存的更改")
-        qFatal("FAIL save confirmation role=%d title=%s", int(role),
-               box ? qPrintable(box->windowTitle()) : "no modal");
-      for (auto *button : box->buttons())
-        if (box->buttonRole(button) == role) {
-          button->click();
-          return;
-        }
-      check(false, "missing button");
-    });
-  };
-  respond(QMessageBox::RejectRole);
-  back->trigger();
-  check(page->toPlainText() == "lastdirty" && back->isVisible(), "cancel preserves document and stack");
-  respond(QMessageBox::AcceptRole);
-  back->trigger();
-  app.processEvents();
-  check(window.windowTitle().contains("child.md") && back->isVisible(), "first back");
+  auto *third = click(childPage, "third");
+  closeWindow(childWindow);
+  check(third->isVisible() && third->findChild<QTextEdit *>()->toPlainText() == "last",
+        "uppercase TXT stays open after closing referring window");
+  closeWindow(third);
+  auto *same = openLink([&] { editor->activateLink("index.md#end"); });
+  check(same->findChild<QTextEdit *>()->toPlainText() == original &&
+        page->textCursor().selectedText() == "dirty", "explicit same-file link reads saved copy");
+  closeWindow(same);
   QTimer::singleShot(0, [] {
     auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
     check(box && box->windowTitle() == "打开失败", "missing document warning");
     box->accept();
   });
   editor->activateLink("missing.md");
-  back->trigger();
+  check(windows().size() == 1 && page->textCursor().selectedText() == "dirty", "failed link preserves edits");
+  window.activateWindow();
+  page->setFocus();
+  check(QTest::qWaitFor([&] { return page->hasFocus(); }), "reactivate original window");
+  QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
   app.processEvents();
-  check(window.windowTitle().contains("index.md") && !back->isVisible(), "second back");
-  window.close();
+  check(page->toPlainText() == original, "original undo history intact");
+  QTimer::singleShot(0, &window, [] {
+    if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+      for (auto *button : box->buttons())
+        if (box->buttonRole(button) == QMessageBox::DestructiveRole) {
+          button->click();
+          return;
+        }
+  });
+  check(window.close(), "close original");
   preferences().setValue("autoSave", true);
   Diary library(root.path());
   check(library.start(), "start library");
   library.show();
-  for (auto *widget : library.findChildren<QWidget *>())
-    if ((editor = dynamic_cast<Editor *>(widget)))
-      break;
+  editor = editorFor(library);
   page = dynamic_cast<WritingPage *>(library.findChild<QTextEdit *>());
   check(editor && page, "library editor");
   page->insertPlainText("original entry");
-  editor->activateLink("index.md");
-  check(library.windowTitle().contains("index.md"), "library to file");
-  for (auto *a : library.actions())
-    if (a->text() == "回到上一个界面")
-      a->trigger();
-  check(page->toPlainText() == "original entry" && !page->pureMarkdown, "back to library");
+  auto *linked = openLink([&] { editor->activateLink("index.md"); });
+  check(linked->windowTitle().contains("index.md") && page->toPlainText() == "original entry" &&
+        !page->pureMarkdown, "library entry remains open");
+  closeWindow(linked);
 }

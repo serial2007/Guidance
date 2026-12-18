@@ -55,10 +55,11 @@ int main(int argc, char **argv) {
         if (runs.isEmpty() || runs.first().positions().isEmpty())
           qFatal("%s: no glyph on line %d", stage, count);
         const qreal baseline = layout->position().y() + runs.first().positions().first().y();
+        const int gap = i == 0 ? Markdown::paragraphGap(doc) : 0;
         if (count == 1 && !expected)
-          expected = baseline - last;
-        if (count && (expected <= 0 || qAbs(baseline - last - expected) > 0.1))
-          qFatal("%s: line %d baseline gap %.3f expected %.3f", stage, count, baseline - last, expected);
+          expected = baseline - last - gap;
+        if (count && (expected <= 0 || qAbs(baseline - last - expected - gap) > 0.1))
+          qFatal("%s: line %d baseline gap %.3f expected %.3f", stage, count, baseline - last, expected + gap);
         last = baseline;
         ++count;
       }
@@ -68,6 +69,69 @@ int main(int argc, char **argv) {
     return expected;
   };
   page->setFocus();
+  for (const auto &sample : {QStringLiteral("中文同字号删除测试"), QStringLiteral("**中文同字号删除测试**")}) {
+    editor->load("上段\n" + sample + "\n下段", {});
+    auto *doc = page->document();
+    const auto row = doc->findBlockByNumber(1);
+    QTextCursor cursor(row);
+    cursor.setPosition(row.position() + 4);
+    page->setTextCursor(cursor);
+    app.processEvents();
+    auto baseline = [&] {
+      doc->documentLayout()->blockBoundingRect(row);
+      const auto line = row.layout()->lineAt(0);
+      return row.layout()->position().y() + line.y() + line.ascent() - page->verticalScrollBar()->value();
+    };
+    const auto before = baseline();
+    for (auto key : {Qt::Key_Backspace, Qt::Key_Delete}) {
+      const int length = row.length();
+      QTest::keyClick(page, key);
+      const auto immediate = baseline();
+      app.processEvents();
+      const auto settled = baseline();
+      if (row.length() != length - 1 || qAbs(immediate - before) > 0.1 || qAbs(settled - before) > 0.1)
+        qFatal("delete: edited row moved from %.2f to %.2f then %.2f", before, immediate, settled);
+    }
+  }
+  editor->load("編輯這句話\n**【現狀】**\n在臺北工作。", {});
+  auto *imeDoc = page->document();
+  QTextCharFormat size;
+  size.setFontPointSize(22);
+  imeDoc->find("編").mergeCharFormat(size);
+  size.setFontPointSize(10);
+  imeDoc->find("這句話").mergeCharFormat(size);
+  size.setFontPointSize(24);
+  imeDoc->find("【現狀】").mergeCharFormat(size);
+  page->reflowLayout();
+  page->moveCursor(QTextCursor::EndOfBlock);
+  app.processEvents();
+  auto nextBaseline = [&] {
+    const auto b = imeDoc->begin().next();
+    imeDoc->documentLayout()->blockBoundingRect(b);
+    const auto line = b.layout()->lineAt(0);
+    return b.layout()->position().y() + line.y() + line.ascent() - page->verticalScrollBar()->value();
+  };
+  const auto originalY = nextBaseline();
+  auto checkIme = [&](const char *stage) {
+    const auto immediate = nextBaseline();
+    app.processEvents();
+    const auto settled = nextBaseline();
+    if (qAbs(originalY - immediate) > 0.1 || qAbs(originalY - settled) > 0.1)
+      qFatal("%s: following bold line moved from %.2f to %.2f then %.2f", stage, originalY, immediate, settled);
+  };
+  for (const auto &pinyin : {"z", "zhong", "", "w", "wen", ""}) {
+    QInputMethodEvent event(pinyin, {});
+    QApplication::sendEvent(page, &event);
+    checkIme("preedit/cancel");
+  }
+  QInputMethodEvent insert;
+  insert.setCommitString("中文");
+  QApplication::sendEvent(page, &insert);
+  checkIme("commit");
+  if (!imeDoc->begin().text().endsWith("中文"))
+    qFatal("commit missed mixed-size line");
+  QTest::keyClick(page, Qt::Key_Backspace);
+  checkIme("backspace");
   const QString profile = "**【性格】**\n爲人老實，可能容易收到欺騙。\n\n**【現狀】**\n在臺北工作 。";
   const QStringList original{"【性格】", "爲人老實，可能容易收到欺騙。", "【現狀】", "在臺北工作 。"};
   editor->load(profile, {});
@@ -93,7 +157,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < layout->lineCount(); ++i) {
           const auto l = layout->lineAt(i);
           const qreal baseline = layout->position().y() + l.y() + l.ascent();
-          const int expected = profileStep + (!i && n - 1 == paragraphEnd ? gap : 0);
+          const int expected = profileStep + (i == 0 ? gap : 0);
           if (profileStep <= 0 || ((n || i) && qAbs(baseline - last - expected) > 0.1))
             qFatal("profile pass %d row %d gap %.2f expected %d", pass, n, baseline - last, expected);
           last = baseline;
@@ -227,6 +291,7 @@ int main(int argc, char **argv) {
       return b.layout()->position().y() + line.y() + line.ascent();
     };
     const qreal original = baseline(row.next()) - baseline(row);
+    const qreal originalTop = baseline(row);
     int steps = 0;
     auto checkEdit = [&](const QString &expected) {
       ++steps;
@@ -240,6 +305,8 @@ int main(int argc, char **argv) {
                  qPrintable(expected), qPrintable(row.text()));
       };
       checkFormat();
+      if (qAbs(baseline(row) - originalTop) > 0.1)
+        qFatal("transient baseline drift at step %d: %.2f to %.2f", steps, originalTop, baseline(row));
       verify();
       checkFormat();
       if (qAbs(baseline(row) - baseline(row.previous()) - original) > 0.9 ||

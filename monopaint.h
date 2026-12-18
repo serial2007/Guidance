@@ -48,7 +48,7 @@ inline void drawUnselected(QPlainTextEdit *view, const QRect &dirty, QTextBlock 
 }
 
 inline void addSelection(QRegion &area, const QTextBlock &block, QPointF start,
-                         const QTextCursor &selection) {
+                         const QTextCursor &selection, int onlyLine = -1) {
   int from = selection.selectionStart() - block.position();
   int to = selection.selectionEnd() - block.position();
   if (selection.hasComplexSelection()) {
@@ -68,7 +68,8 @@ inline void addSelection(QRegion &area, const QTextBlock &block, QPointF start,
   const auto first = layout->lineAt(0);
   const auto origin = start - QPointF(first.cursorToX(0), first.y());
   const int step = LayoutMeta::bodyStep(block);
-  for (int i = 0; i < layout->lineCount(); ++i) {
+  const int stop = onlyLine < 0 ? layout->lineCount() : onlyLine + 1;
+  for (int i = qMax(0, onlyLine); i < stop; ++i) {
     const auto line = layout->lineAt(i);
     const int left = qMax(line.textStart(), from);
     const int right = qMin(line.textStart() + line.textLength(), to);

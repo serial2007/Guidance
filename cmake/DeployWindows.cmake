@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.17)
 # including ICU data and the compression libraries used by libarchive.
 get_filename_component(output "${APP}" DIRECTORY)
 set(search_dirs)
-foreach(dir IN ITEMS "${ICU_DIR}" "${ARCHIVE_DIR}")
+foreach(dir IN ITEMS "${ICU_DIR}" "${ARCHIVE_DIR}" "${ZLIB_DIR}")
   get_filename_component(prefix "${dir}" DIRECTORY)
   list(APPEND search_dirs "${dir}" "${prefix}/bin64" "${prefix}/bin")
 endforeach()

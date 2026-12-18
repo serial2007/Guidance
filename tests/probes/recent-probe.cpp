@@ -266,18 +266,69 @@ int main(int argc,char **argv) {
     d.close();
   }
   {
+    preferences().setValue("firstColumnVisible",true);
+    Diary preview(root.path(),doc);
+    check(preview.start(),"start preview");
+    preview.show();
+    action(preview,"最近的文件")->trigger();
+    app.processEvents();
+    Tree *tree = nullptr;
+    Branch *branch = nullptr;
+    for (auto *view : preview.findChildren<QTreeWidget *>()) {
+      if (auto *t=dynamic_cast<Tree *>(view)) tree=t;
+      if (auto *b=dynamic_cast<Branch *>(view)) branch=b;
+    }
+    auto *item = tree->findItems("公开",Qt::MatchExactly).value(0);
+    check(item && branch->entries(item).isEmpty(), "preview contains only titles");
+    QTest::mouseClick(tree->viewport(), Qt::LeftButton, {}, tree->visualItemRect(item).center());
+    app.processEvents();
+    auto *selected = tree->currentItem();
+    check(selected && selected->text(0)=="公开" && branch->owner()==selected &&
+          !branch->entries(selected).isEmpty() &&
+          branch->entries(selected).first()->data(0,Body).toString()=="childBody" &&
+          !tree->findItems("privateAncestor",Qt::MatchExactly).first()->isExpanded(),
+          "preview click loads actual entry and keeps private folders collapsed");
+    check(preview.close(),"close preview");
+  }
+  {
+    preferences().setValue("secondColumnVisible",false);
+    preferences().setValue("outlineWidth",190);
+    preferences().setValue("markdownOutlineWidth",280);
     Diary d(root.path(),doc);
     check(d.start(),"file mode");
-    d.resize(1440,770);
+    d.setMinimumSize(1440,770);
     d.show();
     app.processEvents();
     auto *page=d.findChild<QTextEdit *>();
+    auto *columns=qobject_cast<QSplitter *>(d.centralWidget());
+    auto *outline=d.findChild<QSplitter *>("outlineSplit")->widget(0);
+    auto *second=d.findChild<QToolButton *>("secondColumnVisible");
+    check(outline->isVisible() && outline->width()==280 && !columns->widget(0)->isVisible() &&
+          !columns->widget(1)->isVisible(),"file outline and columns independent of library");
     page->moveCursor(QTextCursor::End);
     page->insertPlainText("unsaved");
     const auto modeBefore=action(d,"Markdown")->isChecked();
     action(d,"最近的文件")->trigger();
     app.processEvents();
     check(action(d,"Markdown")->isChecked()==modeBefore,"recent keeps file editing mode");
+    check(!outline->isVisible() && !action(d,"大纲")->isChecked() &&
+          columns->widget(0)->isVisible() && !columns->widget(1)->isVisible() && second->isVisible(),
+          "recent shares normal sidebar visibility");
+    Tree *tree=nullptr;
+    for(auto *w:d.findChildren<QTreeWidget *>())
+      if(auto *t=dynamic_cast<Tree *>(w))tree=t;
+    check(tree && tree->editTriggers()==QAbstractItemView::NoEditTriggers &&
+          !tree->findItems("公开",Qt::MatchExactly).isEmpty() &&
+          tree->findItems("privateAncestor",Qt::MatchExactly).value(0) &&
+          tree->findItems("privateAncestor",Qt::MatchExactly).first()->isHidden(),
+          "file recent pane previews public titles only");
+    action(d,"大纲")->trigger();
+    second->click();
+    app.processEvents();
+    check(columns->widget(1)->isVisible() && preferences().value("navigation").toBool() &&
+          preferences().value("secondColumnVisible").toBool(), "recent writes normal settings");
+    check(outline->width()==190, "recent uses normal width");
+    action(d,"大纲")->trigger();
     QToolButton *back=nullptr;
     for(auto *b:d.findChildren<QToolButton *>())
       if(b->text()=="返回到当前文件")back=b;
@@ -307,6 +358,10 @@ int main(int argc,char **argv) {
     check(back->isVisible() && page->toPlainText().contains("temporary") &&
           !readFile(doc).contains("temporary"),"cancel keeps temporary page and original file");
     back->click();
+    app.processEvents();
+    check(outline->isVisible() && outline->width()==280 && !second->isVisible() &&
+          !columns->widget(0)->isVisible() && !columns->widget(1)->isVisible(),
+          "return restores file outline and hides library columns");
     check(!QDir(temporary).exists(),"temporary assets discarded");
     check(page->toPlainText().contains("unsaved") && !page->toPlainText().contains("temporary") &&
           d.windowTitle().contains('*') && !back->isVisible(),"back restores unsaved file");
@@ -362,9 +417,6 @@ int main(int argc,char **argv) {
     check(!action(d,"大纲")->isChecked() && !action(d,"Markdown")->isChecked() &&
           page->frameShape()==QFrame::NoFrame && page->styleSheet().isEmpty() &&
           action(d,"自动保存")->isVisible(),"restore library layout, preferences and actions");
-    Tree *tree=nullptr;
-    for(auto *w:d.findChildren<QTreeWidget *>())
-      if(auto *t=dynamic_cast<Tree *>(w))tree=t;
     check(tree && tree->currentItem() && tree->isVisible(),"tree restored");
     tree->currentItem()->setData(0,Private,true);
     action(d,"保存")->trigger();

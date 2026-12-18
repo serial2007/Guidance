@@ -319,9 +319,15 @@ int main(int argc, char **argv) {
     for (auto *action : view->actions()) {
       if (action->text() != "删除词条")
         continue;
-      QTimer::singleShot(0, [] {
+      QTimer::singleShot(0, [view, tree] {
         auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
         check(box, "delete confirmation");
+        if (view == tree)
+          QTimer::singleShot(0, [] {
+            auto *second = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            check(second && second->windowTitle()=="再次确认删除", "owner also removes branch");
+            second->button(QMessageBox::Yes)->click();
+          });
         box->button(QMessageBox::Yes)->click();
       });
       action->trigger();
