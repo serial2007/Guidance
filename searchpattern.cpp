@@ -87,10 +87,13 @@ QTextCursor SearchPattern::find(QTextDocument *doc, int from, bool backwards) co
 }
 
 bool SearchPattern::contains(const QString &text) const {
+  return indexIn(text) >= 0;
+}
+qsizetype SearchPattern::indexIn(const QString &text) const {
   if (!expression.pattern().isEmpty())
-    return expression.match(text).hasMatch();
-  return text.contains(literal, flags.testFlag(QTextDocument::FindCaseSensitively)
-                                    ? Qt::CaseSensitive : Qt::CaseInsensitive);
+    return text.indexOf(expression);
+  return text.indexOf(literal, 0, flags.testFlag(QTextDocument::FindCaseSensitively)
+                                      ? Qt::CaseSensitive : Qt::CaseInsensitive);
 }
 
 bool SearchPattern::matches(const QString &text) const {

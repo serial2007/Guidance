@@ -236,10 +236,15 @@ private:
   QAction *markdownModeAction = nullptr;
   QToolButton *markdownModeButton = nullptr;
   QList<QAction *> pureDisabledActions;
-  bool painterActive = false;
+  // A repeating tool and the sampled format brush share one selection mode.
+  // Keep this separate from QAction::checked, which describes the selection.
+  QAction *paintAction = nullptr;
+  QSet<QObject *> paintButtons;
+  QPointer<QToolButton> firstPaintClick;
+  QTextCharFormat typingBeforeClick;
+  QToolButton *paintIndicator = nullptr;
+  QShortcut *cancelPaint = nullptr;
   bool painterLocked = false;
-  bool painterApplying = false;
-  std::function<void()> applyPainterSelection;
   QActionGroup *alignments = new QActionGroup(this);
   std::unique_ptr<QPrinter> printDevice;
   QPrinter &printer() {
@@ -327,6 +332,8 @@ private:
       if (color.isValid()) {
         preferences().setValue(key, color.name());
         action->setIcon(colorIcon(highlight, color));
+        if (action == paintAction)
+          paintIndicator->setIcon(action->icon());
       }
       formatting->applyColor(highlight, color);
       sync();
@@ -1358,9 +1365,35 @@ public:
       return;
     const bool allowed = !plainEditing && canCopyFormat();
     copyFormat->setEnabled(allowed);
-    painter->setEnabled(!page->isReadOnly() && (allowed || (!plainEditing && painterActive)));
+    painter->setEnabled(!page->isReadOnly() && (allowed || (!plainEditing && paintAction == painter)));
     for (auto *button : painterButtons)
       button->setEnabled(painter->isEnabled());
+  }
+  void setPainter(QAction *action, bool locked = false) {
+    paintAction = action;
+    painterLocked = locked;
+    cancelPaint->setEnabled(action != nullptr);
+    painter->setChecked(action == painter);
+    for (auto *button : painterButtons)
+      button->setChecked(action == painter);
+    if (action) {
+      paintIndicator->setText(action->text());
+      paintIndicator->setIcon(action->icon());
+      paintIndicator->setToolTip(action->text() + (locked ? "（连续）" : "（单次）") + "，点击或按 Esc 退出");
+      page->setFocus();
+    }
+    paintIndicator->setVisible(action != nullptr);
+    syncPainter();
+  }
+  void applyPainterSelection() {
+    if (!paintAction || page->isReadOnly() || plainEditing || !page->textCursor().hasSelection())
+      return;
+    if (paintAction == painter)
+      applyBrush();
+    else
+      paintAction->trigger();
+    if (!painterLocked)
+      setPainter(nullptr);
   }
   bool captureBrush() {
     if (plainEditing || !canCopyFormat())
@@ -1686,6 +1719,8 @@ public:
   QAction *navAction = nullptr;
   QAction *wrapAction = nullptr;
   QAction *overwriteAction = nullptr;
+  bool paintingSelection() const { return paintAction != nullptr; }
+  QToolButton *painterModeButton() const { return paintIndicator; }
   QMenuBar *menuWidget() const { return menus; }
   void matchMenuBarStyle() { matchMenuBarToToolbar(); }
   void setPureMarkdownMode(bool on) {
@@ -1724,13 +1759,56 @@ public:
     if (watched == family && pendingCodeFonts &&
         (event->type() == QEvent::FocusIn || event->type() == QEvent::MouseButtonPress))
       fillFonts(true);
-    if (watched == page->viewport() && event->type() == QEvent::MouseButtonRelease &&
-        static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton &&
-        painterActive && applyPainterSelection)
-      QTimer::singleShot(0, this, [this] {
-        if (painterActive && applyPainterSelection)
-          applyPainterSelection();
-      });
+    const auto type = event->type();
+    if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick ||
+        type == QEvent::MouseButtonRelease) {
+      auto *mouse = static_cast<QMouseEvent *>(event);
+      if (mouse->button() != Qt::LeftButton)
+        return false;
+      if (paintButtons.contains(watched) && type != QEvent::MouseButtonRelease) {
+        auto *button = static_cast<QToolButton *>(watched);
+        auto *action = button->defaultAction();
+        if (button->menu()) {
+          QStyleOptionToolButton option;
+          option.initFrom(button);
+          option.features = QStyleOptionToolButton::MenuButtonPopup;
+          if (button->style()->subControlRect(QStyle::CC_ToolButton, &option,
+                QStyle::SC_ToolButtonMenu, button).contains(mouse->position().toPoint()))
+            return false;
+        }
+        if (type == QEvent::MouseButtonDblClick && action->isEnabled() && !plainEditing && !page->isReadOnly()) {
+          // The first click already toggled the pending typing format. A
+          // double-click should only arm the brush, even if Esc follows it.
+          if (firstPaintClick == button && !page->textCursor().hasSelection())
+            page->setCurrentCharFormat(typingBeforeClick);
+          firstPaintClick.clear();
+          setPainter(action, true);
+          return true;
+        }
+        if (paintAction == action) {
+          firstPaintClick.clear();
+          setPainter(nullptr);
+          return true;
+        }
+        firstPaintClick = page->textCursor().hasSelection() ? nullptr : button;
+        typingBeforeClick = page->currentCharFormat();
+      }
+      if (watched == page->viewport() && paintAction) {
+        if (type == QEvent::MouseButtonRelease) {
+          const auto selection = page->textCursor();
+          QTimer::singleShot(0, this, [this, action = paintAction, selection] {
+            if (paintAction == action && page->textCursor() == selection)
+              applyPainterSelection();
+          });
+        } else if (!mouse->modifiers().testFlag(Qt::ShiftModifier) && page->textCursor().hasSelection()) {
+          // QTextEdit starts a drag when a press hits the previous selection.
+          // Collapse it before Qt handles the press so it starts a fresh range.
+          auto cursor = page->textCursor();
+          cursor.clearSelection();
+          page->setTextCursor(cursor);
+        }
+      }
+    }
     return QWidget::eventFilter(watched, event);
   }
   void updatePureMarkdownUi(bool on) {
@@ -1741,6 +1819,8 @@ public:
     for (QAction *action : pureDisabledActions)
       if (action)
         action->setEnabled(!on && !page->isReadOnly());
+    if (paintAction && !paintAction->isEnabled())
+      setPainter(nullptr);
     sync();
   }
   void updateWriteAccess() {
@@ -2021,58 +2101,30 @@ public:
     formatPainter->setToolTip(painter->text());
     format->addWidget(formatPainter);
     painterButtons = {standardPainter, formatPainter};
-    auto syncPainterUi = [this, standardPainter, formatPainter] {
-      const bool active = painterActive;
-      painter->setChecked(active);
-      standardPainter->setChecked(active);
-      formatPainter->setChecked(active);
-      syncPainter();
+    paintIndicator = new QToolButton(this);
+    paintIndicator->setObjectName("paintMode");
+    paintIndicator->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    paintIndicator->setIconSize({16, 16});
+    paintIndicator->setAutoRaise(true);
+    paintIndicator->setFocusPolicy(Qt::NoFocus);
+    paintIndicator->hide();
+    cancelPaint = new QShortcut(QKeySequence(Qt::Key_Escape), page);
+    cancelPaint->setEnabled(false);
+    auto stopPainter = [this] { setPainter(nullptr); };
+    connect(cancelPaint, &QShortcut::activated, this, stopPainter);
+    connect(paintIndicator, &QToolButton::clicked, this, stopPainter);
+    auto singlePainter = [this] {
+      setPainter(paintAction != painter && captureBrush() ? painter : nullptr);
     };
-    auto startPainter = [this, syncPainterUi](bool locked) {
-      if (!captureBrush()) {
-        syncPainterUi();
-        return;
-      }
-      painterActive = true;
-      painterLocked = locked;
-      painterApplying = true;
-      page->setFocus();
-      painterApplying = false;
-      syncPainterUi();
-    };
-    auto stopPainter = [this, syncPainterUi] {
-      painterActive = false;
-      painterLocked = false;
-      syncPainterUi();
-    };
-    auto singlePainter = [this, startPainter, stopPainter] {
-      if (painterActive)
-        stopPainter();
-      else
-        startPainter(false);
-    };
-    auto lockedPainter = [this, startPainter, syncPainterUi] {
-      if (!painterActive || !painterLocked)
-        startPainter(true);
-      else {
-        painterLocked = true;
-        syncPainterUi();
-      }
+    auto lockedPainter = [this] {
+      if (paintAction == painter || captureBrush())
+        setPainter(painter, true);
     };
     connect(painter, &QAction::triggered, this, [singlePainter] { singlePainter(); });
     for (auto *button : {standardPainter, formatPainter}) {
       button->singleClick = singlePainter;
       button->doubleClick = lockedPainter;
     }
-    applyPainterSelection = [this, stopPainter] {
-      if (!painterActive || painterApplying || !page->textCursor().hasSelection())
-        return;
-      painterApplying = true;
-      applyBrush();
-      painterApplying = false;
-      if (!painterLocked)
-        stopPainter();
-    };
     standard->addSeparator();
     for (QString s : {"撤销", "重做", "链接"}) {
       auto *a = commands[s];
@@ -2196,6 +2248,11 @@ public:
         colors->addSeparator();
       colors->addAction(action);
       setupColorButton(action, colors, highlight);
+    }
+    for (const auto *name : {"高亮", "文字颜色", "清除选中格式", "加粗", "斜体", "下划线", "删除线"}) {
+      auto *button = format->widgetForAction(commands[name]);
+      paintButtons.insert(button);
+      button->installEventFilter(this);
     }
     fmt->addSeparator();
     auto *headings = fmt->addMenu("正文与标题");
@@ -2834,7 +2891,7 @@ public:
           "Ctrl+Shift+V\n标题 1-3：Ctrl+Alt+1/2/3\n正文：Ctrl+Shift+N\n"
           "代码块：Ctrl+Alt+C\n退出代码块：Ctrl+Enter\n切换自动换行：Alt+Z\n编辑图片：双击图片\n"
           "缩放：Ctrl+滚轮\n恢复缩放：Ctrl+0\n切换源码：Ctrl+Alt+M\n改写模式：Insert\n"
-          "上一个界面：Alt+←\n下一个界面：Alt+→\n全屏：F11\n大纲：F12");
+          "退出格式刷或连续格式：Esc\n上一个界面：Alt+←\n下一个界面：Alt+→\n全屏：F11\n大纲：F12");
     });
     connect(page, &QTextEdit::cursorPositionChanged, this, &Office::sync);
     connect(page, &QTextEdit::selectionChanged, this, &Office::sync);

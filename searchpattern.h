@@ -15,6 +15,7 @@ public:
   void set(const QString &text, bool chineseVariants, bool caseSensitive);
   QTextCursor find(QTextDocument *doc, int from, bool backwards = false) const;
   bool contains(const QString &text) const;
+  qsizetype indexIn(const QString &text) const;
   bool matches(const QString &text) const;
   bool mayOccurIn(const QString &body, const QString &rich) const;
 };

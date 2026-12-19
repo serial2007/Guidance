@@ -13,7 +13,7 @@ if(WIN32)
 endif()
 # https://github.com/pbek/qmarkdowntextedit @ 1cf4547b33ab3dbb29f4cf76a3a0ecbf3f8e2a98 (MIT)
 set(md third_party/qmarkdowntextedit)
-add_library(GuidanceSupport OBJECT resources.qrc entryarchive.cpp epub.cpp mdstore.cpp imagefiles.cpp sourceformat.cpp searchpattern.cpp codescroll.cpp codesyntax.cpp
+add_library(GuidanceSupport OBJECT resources.qrc cli.cpp notebookcli.cpp entryarchive.cpp epub.cpp mdstore.cpp imagefiles.cpp sourceformat.cpp searchpattern.cpp codescroll.cpp codesyntax.cpp
     ${md}/qmarkdowntextedit.cpp
     ${md}/markdownhighlighter.cpp
     ${md}/qownlanguagedata.cpp
@@ -69,6 +69,8 @@ if(GUIDANCE_BUILD_TESTS)
   enable_testing()
   find_package(Qt6 REQUIRED COMPONENTS Test)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME cli COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli.py"
+           "$<TARGET_FILE:Guidance>")
   if(WIN32)
     add_test(NAME windows-icon COMMAND "${Python3_EXECUTABLE}"
              "${CMAKE_CURRENT_SOURCE_DIR}/tests/windows_icon.py"

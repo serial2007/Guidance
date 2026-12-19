@@ -7,7 +7,12 @@ cmake -S . -B build -DGUIDANCE_BUILD_TESTS=ON
 args=()
 targets=()
 if (( $# )); then
-  targets=(--target Guidance "$@")
+  targets=(--target Guidance)
+  for name in "$@"; do
+    if [[ $name != cli ]]; then
+      targets+=("$name")
+    fi
+  done
   pattern=$(IFS='|'; echo "$*")
   args=(-R "^($pattern)$")
 fi

@@ -4,6 +4,7 @@
 #include "epub.h"
 #include "mdstore.h"
 #include "recent.h"
+#include "cli.h"
 #include <QProcess>
 #include <QStringDecoder>
 #include <QStringEncoder>
@@ -11,8 +12,12 @@
 #include <vector>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
+#include <shellapi.h>
 #include <shlwapi.h>
 #endif
+
+using MdStore::entryBaseName;
+using MdStore::allocateEntryFile;
 
 static QString resolveDataDirectory() {
   const QString key = preferences().value("dataLocation", "home").toString();
@@ -129,7 +134,7 @@ class Diary : public QMainWindow {
   std::unique_ptr<QTemporaryDir> snapshot;
   QTimer timer, layoutTimer, refreshTimer;
   QAction *readOnlyAction = text->fileActions().readOnly;
-  QAction *readOnlyIndicator = nullptr;
+  QToolButton *readOnlyIndicator = nullptr, *privateIndicator = nullptr;
   QList<QAction *> writeActions;
   std::function<void()> refreshActions;
   bool busy = false;
@@ -189,37 +194,6 @@ class Diary : public QMainWindow {
     auto *item = new Entry(parent, title);
     item->setData(0, Body, body);
     return item;
-  }
-  static QString entryBaseName(const QString &title) {
-    QString name = title.trimmed();
-    name.remove(QRegularExpression(QStringLiteral("^关于\\s*")));
-    name.replace(QRegularExpression(QStringLiteral(R"([/\\:*?"<>|\x00-\x1f])")),
-                 "_");
-    name.remove(QRegularExpression(QStringLiteral(R"(\.+$)")));
-    name = name.trimmed();
-    while (name.startsWith('.'))
-      name.remove(0, 1);
-    if (name.size() > 80)
-      name.truncate(80);
-    if (!name.isEmpty() && name.back().isHighSurrogate())
-      name.chop(1);
-    name = name.trimmed();
-    name.remove(QRegularExpression(QStringLiteral("[. ]+$")));
-    static const QRegularExpression reserved(
-        QStringLiteral("^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\.|$)"),
-        QRegularExpression::CaseInsensitiveOption);
-    if (reserved.match(name).hasMatch())
-      name.prepend('_');
-    return name.isEmpty() ? QStringLiteral("未命名") : name;
-  }
-  static QString allocateEntryFile(const QString &base, QSet<QString> &used) {
-    for (int n = 1;; ++n) {
-      const QString stem =
-          n == 1 ? base : base + "-" + QString::number(n);
-      const QString rel = QStringLiteral("entries/") + stem + ".md";
-      if (!used.contains(rel.toCaseFolded()))
-        return rel;
-    }
   }
   QString snapshotDir() const {
     return snapshot ? snapshot->path() : QString();
@@ -455,11 +429,18 @@ class Diary : public QMainWindow {
       title = "未命名";
     if (markdownFileDirty)
       title += "*";
-    setWindowTitle(title + (text->isReadOnly() ? " [只读模式] - Guidance" : " - Guidance"));
+    setWindowTitle(title + " - Guidance");
   }
-  bool saveMarkdownFile(bool saveAs = false) {
+  bool saveMarkdownFile(bool saveAs = false, QString *failure = nullptr) {
     if (text->isReadOnly() || (!markdownFileMode && !active))
       return false;
+    auto fail = [&](const QString &message) {
+      if (failure)
+        *failure = message;
+      else
+        QMessageBox::critical(this, "保存失败", message);
+      return false;
+    };
     if (!text->flushContent())
       return false;
     if (!saveAs && !markdownFileDirty && !markdownFilePath.isEmpty()) {
@@ -473,6 +454,8 @@ class Diary : public QMainWindow {
     const bool savingFile = markdownFileMode && active != recentPage;
     QString target = savingFile ? markdownFilePath : QString();
     if (saveAs || target.isEmpty()) {
+      if (failure)
+        return fail("请先为文件指定保存位置。");
       const QFileInfo original(target);
       QFileDialog dialog(this, saveAs ? "另存为" : "保存 Markdown 文件",
                          target.isEmpty() ? QDir::homePath() : original.absolutePath(),
@@ -510,18 +493,14 @@ class Diary : public QMainWindow {
     // original signature explicitly, including for an otherwise empty file.
     if (bom && encoding == QStringConverter::Utf8)
       data.prepend("\xef\xbb\xbf", 3);
-    if (encoder.hasError() || data.size() > MdStore::MaxBytes) {
-      QMessageBox::critical(this, "保存失败", encoder.hasError() ? "文本编码失败。" : "文件过大。");
-      return false;
-    }
+    if (encoder.hasError() || data.size() > MdStore::MaxBytes)
+      return fail(encoder.hasError() ? "文本编码失败。" : "文件过大。");
     MdStore::SaveBatch batch;
     QString error;
     const bool newTarget = markdownFilePath.isEmpty() || QFileInfo(target) != QFileInfo(markdownFilePath);
     auto targetLock = newTarget ? MdStore::tryWriteLock(target) : fileLock;
-    if (!targetLock) {
-      QMessageBox::warning(this, "保存失败", "文件正在使用或不可写：\n" + target);
-      return false;
-    }
+    if (!targetLock)
+      return fail("文件正在使用或不可写：\n" + target);
     if (newTarget) {
       const QDir source(text->assetDirectory());
       const auto destination = QFileInfo(target).absoluteDir();
@@ -561,10 +540,8 @@ class Diary : public QMainWindow {
       style.revision = newTarget ? MdStore::readFileStyle(target, {}).revision : fileStyle.revision;
     if (!batch.stage(target, data, error, newTarget ? nullptr : &markdownRevision) ||
         (savingFile && !batch.stageFileStyle(target, revision, style, error)) ||
-        !batch.commit(error)) {
-      QMessageBox::critical(this, "保存失败", error);
-      return false;
-    }
+        !batch.commit(error))
+      return fail(error);
     if ((markdownFileMode || RecentFiles::allowed(active)) && !privateDocument(target))
       recent.visitFile(target, path);
     if (!savingFile)
@@ -999,9 +976,9 @@ class Diary : public QMainWindow {
     if (autoSave)
       timer.start();
   }
-  bool save() {
+  bool save(QString *failure = nullptr) {
     if (markdownFileMode)
-      return saveMarkdownFile();
+      return saveMarkdownFile(false, failure);
     if (!text->flushContent())
       return false;
     if (!dirty)
@@ -1012,7 +989,10 @@ class Diary : public QMainWindow {
     if (saveLibrary(error))
       return true;
     // No dialog or nested event loop while the short-lived commit lock is held.
-    QMessageBox::critical(this, "保存失败", error);
+    if (failure)
+      *failure = error;
+    else
+      QMessageBox::critical(this, "保存失败", error);
     return false;
   }
   bool saveLibrary(QString &error) {
@@ -1441,6 +1421,7 @@ class Diary : public QMainWindow {
     const auto &files = text->fileActions();
     QSignalBlocker block(files.privateView);
     files.privateView->setChecked(privateView);
+    privateIndicator->setVisible(privateView);
     files.exportArchive->setToolTip(privateView ? "导出全部词条" : "仅导出公开词条");
     text->setPrivateView(privateView);
     if (!privateView) {
@@ -1712,8 +1693,7 @@ class Diary : public QMainWindow {
     if (standalone)
       updateMarkdownFileTitle();
     else
-      setWindowTitle(active == recentPage ? "最近的文件 - Guidance" :
-                     readOnly ? "只读模式 - Guidance" : "Guidance");
+      setWindowTitle(active == recentPage ? "最近的文件 - Guidance" : "Guidance");
     for (auto *action : writeActions)
       action->setEnabled(!readOnly);
     const auto triggers = readOnly || markdownFileMode ? QAbstractItemView::NoEditTriggers :
@@ -2707,12 +2687,6 @@ public:
       connect(files.saveAs, &QAction::triggered, this, [this] { saveMarkdownFile(true); });
       writeActions = {files.newEntry, files.save, files.saveAs, files.importArchive,
                       files.importHtml, files.importUrl, files.importEpub};
-      auto *indicator = new QToolButton;
-      indicator->setDefaultAction(readOnlyAction);
-      indicator->setToolButtonStyle(Qt::ToolButtonTextOnly);
-      indicator->setAutoRaise(true);
-      readOnlyIndicator = text->toolbars().first()->addWidget(indicator);
-      readOnlyIndicator->setVisible(false);
       readOnlyAction->setEnabled(false);
       connect(readOnlyAction, &QAction::triggered, this, &Diary::toggleReadOnly);
       connect(files.exportEpub, &QAction::triggered, this, [this] { exportEpubDialog(); });
@@ -2810,6 +2784,19 @@ public:
     backToFile->hide();
     navigation->addWidget(backToFile);
     connect(backToFile, &QToolButton::clicked, this, [this] { visit([&] { returnToFile(); }); });
+    auto modeButton = [corner, navigation](QAction *action) {
+      auto *button = new QToolButton(corner);
+      button->setDefaultAction(action);
+      button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+      button->setFocusPolicy(Qt::NoFocus);
+      button->setAutoRaise(true);
+      button->hide();
+      navigation->addWidget(button);
+      return button;
+    };
+    privateIndicator = modeButton(text->fileActions().privateView);
+    readOnlyIndicator = modeButton(readOnlyAction);
+    text->addModeIndicators(navigation);
     for (auto *action : {previousView, nextView}) {
       const bool forward = action == nextView;
       action->setShortcut(QKeySequence(forward ? "Alt+Right" : "Alt+Left"));
@@ -3886,6 +3873,127 @@ public:
       rememberLastEntry(previous);
     return true;
   }
+  static QJsonObject exportCommand(const QJsonObject &request, const QJsonArray &rows) {
+    const auto dir = request["notebook"].toString();
+    const auto file = QFileInfo(request["arg"].toString()).absoluteFilePath();
+    const auto id = request["root"].toString();
+    const bool epub = file.endsWith(".epub", Qt::CaseInsensitive);
+    if ((!epub && !file.endsWith(".zip", Qt::CaseInsensitive)) || (epub && id.isEmpty()))
+      return Cli::fail("请指定 ZIP 文件，或指定 EPUB 文件和 --root 一级词条ID。", 2);
+    QScopedValueRollback<bool> view(privateView, request["private"].toBool());
+    Diary book(dir);
+    if (!book.loadItems(rows, dir))
+      return Cli::fail("无法读取要导出的词条。");
+    book.tree->sortAbout();
+    auto *root = id.isEmpty() ? nullptr : book.entryById(id);
+    if (!id.isEmpty() && (!root || hiddenEntry(root)))
+      return Cli::missing();
+    if (epub && isSecondLevel(root))
+      return Cli::fail("EPUB 需要一级词条。", 2);
+    QString error;
+    if (!(epub ? book.exportEpub(file, root, error) : book.exportArchive(file, root, error)))
+      return Cli::fail(error);
+    return Cli::success({{"file", file}});
+  }
+  QJsonObject windowCommand(const QJsonObject &r) {
+    const auto cmd = r["command"].toString(), arg = r["arg"].toString();
+    const bool privacy = privateView && r["private"].toBool();
+    const bool secret = markdownFileMode ? privateDocument(markdownFilePath) : Tree::privateRoot(active) != nullptr;
+    if (secret && !privacy)
+      return cmd == "status" ? Cli::success({{"hidden", true}}) : Cli::missing();
+    auto status = [this] {
+      QJsonObject result{{"source", text->inSource()}, {"readOnly", text->isReadOnly()},
+                         {"dirty", markdownFileMode ? markdownFileDirty : dirty}};
+      if (markdownFileMode)
+        result["file"] = markdownFilePath;
+      else
+        result["notebook"] = QFileInfo(path).absolutePath();
+      if (active == recentPage)
+        result["recent"] = true;
+      else if (active) {
+        result["id"] = static_cast<Entry *>(active)->id;
+        result["title"] = active->text(0);
+      }
+      return Cli::success(result);
+    };
+    if (cmd == "status")
+      return status();
+    if (busy || navigating || QApplication::activeModalWidget() || QApplication::activePopupWidget() ||
+        text->editingFormula() || tree->findChild<QLineEdit *>() || branch->findChild<QLineEdit *>())
+      return Cli::fail("窗口正在编辑公式、标题或处理其他操作。", 4);
+    QScopedValueRollback<bool> guard(busy, true);
+    if (cmd == "open") {
+      if (markdownFileMode)
+        return Cli::fail("请指定日记本窗口。", 2);
+      auto *target = entryById(arg);
+      if (!target || (!privacy && Tree::privateRoot(target)))
+        return Cli::missing();
+      bool found = true;
+      visit([&] {
+        revealEntry(target);
+        if (active == target && r.contains("anchor"))
+          found = text->jumpToFragment(r["anchor"].toString());
+      });
+      if (active != target)
+        return Cli::fail("无法切换词条。", 4);
+      return found ? status() : Cli::fail("已打开词条，未找到锚点。", 3);
+    }
+    if (active == recentPage || (!markdownFileMode && !active))
+      return Cli::fail("请先打开词条或文件。", 3);
+    if (cmd == "source" || cmd == "render") {
+      text->showSource(cmd == "source");
+      return status();
+    }
+    auto cursor = text->editingCursor();
+    if (cmd == "find") {
+      SearchPattern pattern;
+      pattern.set(arg, !r["exact"].toBool(), r["case-sensitive"].toBool());
+      auto hit = pattern.find(cursor.document(), cursor.selectionEnd());
+      if (hit.isNull())
+        hit = pattern.find(cursor.document(), 0);
+      if (hit.isNull())
+        return Cli::fail("未找到文本。", 3);
+      text->setEditingCursor(hit);
+      return Cli::success({{"start", hit.selectionStart()}, {"end", hit.selectionEnd()},
+                           {"selection", hit.selectedText()}});
+    }
+    if (cmd == "read" || r.contains("if-match")) {
+      const auto body = text->currentMarkdown();
+      const auto key = markdownFileMode ? markdownFilePath : path + '\n' + static_cast<Entry *>(active)->id;
+      const auto revision = QString::fromLatin1(MdStore::hash(key.toUtf8() + '\0' + body.toUtf8()));
+      if (cmd == "read") {
+        auto result = status();
+        result["markdown"] = body;
+        result["revision"] = revision;
+        result["start"] = cursor.selectionStart();
+        result["end"] = cursor.selectionEnd();
+        result["selection"] = cursor.selectedText().replace(QChar::ParagraphSeparator, '\n');
+        return result;
+      }
+      if (revision != r["if-match"].toString())
+        return Cli::fail("窗口文档或正文版本已改变。", 4);
+    }
+    if (text->isReadOnly())
+      return Cli::fail("当前文档只读。", 4);
+    if (cmd == "save") {
+      QString error;
+      if (!save(&error))
+        return Cli::fail(error.isEmpty() ? "无法保存。" : error, 4);
+    } else if (cmd == "undo" || cmd == "redo") {
+      if (!text->stepHistory(cmd == "redo"))
+        return Cli::fail("没有可撤销或重做的编辑。", 3);
+    } else if ((cmd == "insert" || cmd == "append") && r["text"].isString()) {
+      if (cmd == "append")
+        cursor.movePosition(QTextCursor::End);
+      cursor.beginEditBlock();
+      cursor.insertText(RawCode::normalized(r["text"].toString()));
+      cursor.endEditBlock();
+      text->setEditingCursor(cursor);
+    } else {
+      return Cli::fail("窗口命令无效。", 2);
+    }
+    return status();
+  }
   static bool openWindow(const QString &dir, const QString &file, const QString &fragment = {},
                          const QString &entryId = {}, bool manualReadOnly = false) {
     auto *window = new Diary(dir, file);
@@ -3897,6 +4005,7 @@ public:
     window->setAttribute(Qt::WA_DeleteOnClose);
     window->show();
     window->text->jumpToFragment(fragment);
+    Cli::listen(window, [window](const QJsonObject &r) { return window->windowCommand(r); });
     return true;
   }
   bool start(const QString &entryId = {}) {
@@ -3963,12 +4072,46 @@ private:
 };
 
 int main(int argc, char **argv) {
-  QApplication app(argc, argv);
+  const bool cli = argc > 1 && QByteArrayView(argv[1]) == "--cli";
+  // Keep Qt from interpreting literal input such as "--text -style" as a
+  // toolkit option. CLI commands never connect to the desktop on Linux.
+#ifdef Q_OS_LINUX
+  if (cli)
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+#endif
+  int qtArgc = cli ? 1 : argc;
+  QApplication app(qtArgc, argv);
+  app.setApplicationName("Guidance");
+  if (cli) {
+    QStringList args;
+#ifdef Q_OS_WIN
+    int count = 0;
+    auto **wide = CommandLineToArgvW(GetCommandLineW(), &count);
+    for (int i = 1; i < count; ++i)
+      args << QString::fromWCharArray(wide[i]);
+    LocalFree(wide);
+#else
+    for (int i = 1; i < argc; ++i)
+      args << QString::fromLocal8Bit(argv[i]);
+#endif
+    const auto code = Cli::run(args, resolveDataDirectory(), [](const QJsonObject &request) {
+      dataDirectory() = request["notebook"].toString();
+      return Cli::notebook(request, [](QString &body, const SourceFormat::Origins &origins) {
+        body = SourceStyles::remapObjects(body, origins);
+        if (origins.rich.isEmpty() || origins.runs.isEmpty())
+          return QString();
+        Editor editor;
+        editor.setAssetDirectory(dataDirectory());
+        return editor.sourceCache(body, origins);
+      }, Diary::exportCommand);
+    });
+    Formula::shutdown();
+    return code;
+  }
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
   app.styleHints()->setColorScheme(Qt::ColorScheme::Light);
 #endif
   systemStyleName() = QApplication::style()->objectName();
-  app.setApplicationName("Guidance");
 #ifdef Q_OS_WIN
   app.setWindowIcon(QFileIconProvider().icon(QFileInfo(app.applicationFilePath())));
 #endif

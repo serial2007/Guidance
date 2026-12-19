@@ -15,6 +15,8 @@ using WriteLock = std::shared_ptr<QLockFile>;
 WriteLock tryWriteLock(const QString &path);
 WriteLock tryIndexLock(const QDir &dir);
 QString richFile(const QString &file);
+QString entryBaseName(const QString &title);
+QString allocateEntryFile(const QString &base, const QSet<QString> &used);
 bool readEntry(const QDir &dir, const QString &file, QString &body,
                QString &rich, bool &bom, QByteArray &revision);
 // Standalone files have a sibling HTML document, keyed to the exact text

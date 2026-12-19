@@ -9290,7 +9290,7 @@ private:
         const bool follow = mouse->modifiers().testFlag(Qt::ControlModifier) ||
             (mouse->modifiers() == Qt::NoModifier &&
              (rich ? page->linkPage || !linksRequireCtrl() : source->singleClickLinks()));
-        if (mouse->button() == Qt::LeftButton && follow &&
+        if (mouse->button() == Qt::LeftButton && follow && !(rich && office->paintingSelection()) &&
             !(rich ? page->anchorAt(pos) : source->linkAt(pos).href).isEmpty()) {
           QMouseEvent press(QEvent::MouseButtonPress, mouse->position(), mouse->scenePosition(),
                             mouse->globalPosition(), mouse->button(), mouse->buttons(),
@@ -9377,7 +9377,7 @@ private:
       QToolTip::hideText();
       return true;
     }
-    if (object == page->viewport() && !page->isReadOnly() &&
+    if (object == page->viewport() && !page->isReadOnly() && !office->paintingSelection() &&
         event->type() == QEvent::MouseButtonDblClick) {
       auto *mouse = static_cast<QMouseEvent *>(event);
       if (mouse->button() != Qt::LeftButton || mouse->modifiers() != Qt::NoModifier)
@@ -9444,7 +9444,7 @@ private:
         return true;
       }
     }
-    if (object == page->viewport() &&
+    if (object == page->viewport() && !office->paintingSelection() &&
         (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease)) {
       auto *mouse = static_cast<QMouseEvent *>(event);
       if (mouse->button() == Qt::LeftButton) {
@@ -9612,6 +9612,27 @@ public:
   std::function<void(QComboBox &)> notebookPages;
   std::function<QString(const QString &)> linkLocation;
   const Office::FileActions &fileActions() const { return office->files; }
+  void addModeIndicators(QHBoxLayout *layout) {
+    auto add = [layout](const QString &name) {
+      auto *button = new QToolButton;
+      button->setText(name);
+      button->setToolTip("点击退出" + name);
+      button->setAutoRaise(true);
+      button->setFocusPolicy(Qt::NoFocus);
+      button->hide();
+      layout->addWidget(button);
+      return button;
+    };
+    auto *raw = add("源码");
+    connect(raw, &QToolButton::clicked, this, [this] { showSource(false); });
+    connect(pages, &QStackedWidget::currentChanged, raw, [this, raw] { raw->setVisible(inSource()); });
+    auto *overwrite = add("改写模式");
+    connect(overwrite, &QToolButton::clicked, office->overwriteAction, &QAction::trigger);
+    connect(office->overwriteAction, &QAction::changed, overwrite, [this, overwrite] {
+      overwrite->setVisible(office->overwriteAction->isEnabled() && office->overwriteAction->isChecked());
+    });
+    layout->addWidget(office->painterModeButton());
+  }
   void setPrivateView(bool on) { office->setPrivateView(on); }
   void setParagraphTarget(const QString &identity, bool saveAs = false) {
     office->setParagraphTarget(identity, saveAs);
@@ -10608,16 +10629,32 @@ public:
   }
   QString lineEndingName() const { return lineEndings->currentText(); }
   bool editingFormula() const { return formulaPanel && !formulaPanel->isHidden(); }
+  QTextCursor editingCursor() const { return office->activeCursor(); }
+  void setEditingCursor(const QTextCursor &cursor) { office->setActiveCursor(cursor); }
+  bool stepHistory(bool redo) {
+    if (isReadOnly() || editingFormula())
+      return false;
+    if (inSource())
+      return sourceHistory.step(source, redo);
+    if (redo ? !page->history.canRedo() : !page->history.canUndo())
+      return false;
+    if (redo)
+      page->redoWithCursor();
+    else
+      page->undoWithCursor();
+    return true;
+  }
 private:
   void parseSource(QTextDocument *doc, const QString &text) {
     Formula::readMarkdown(doc, text, [&](const QString &src, bool display, double size) {
       return Formula::makeFormat(src, display, size > 0 ? size : headingSize(0), 1, doc->baseUrl());
     });
   }
-  QString sourceCache(const SourceFormat::Origins &origins) {
+public:
+  QString sourceCache(const QString &sourceText, const SourceFormat::Origins &origins) {
     if (origins.rich.isEmpty() || origins.runs.isEmpty() || (standaloneFile && page->pureMarkdown))
       return {};
-    if (origins.intact() && markdown == origins.text)
+    if (origins.intact() && sourceText == origins.text)
       return origins.rich;
     QTextDocument parsed, original;
     auto font = page->document()->defaultFont();
@@ -10627,15 +10664,14 @@ private:
       doc->setLayoutEnabled(false);
       doc->setBaseUrl(page->document()->baseUrl());
       doc->setDefaultFont(font);
-      parseSource(doc, doc == &parsed ? markdown : origins.text);
+      parseSource(doc, doc == &parsed ? sourceText : origins.text);
       spaceParagraphs(doc);
     }
-    if (!SourceStyles::restore(&parsed, buildMarkdownCursorMap(markdown, true), origins,
+    if (!SourceStyles::restore(&parsed, buildMarkdownCursorMap(sourceText, true), origins,
                                buildMarkdownCursorMap(origins.text, true), &original))
       return {};
     return RichDocument::write(&parsed);
   }
-public:
   bool flushContent(bool commitFormula = true) {
     if (commitFormula && !finishFormula(true, false, false))
       return false;
@@ -10647,7 +10683,7 @@ public:
       const auto &origins = sourceHistory.origins;
       sourceChanged = current != sourceBaseline || !origins.intact() || origins.rich != baselineHtml;
       markdown = sourceChanged ? SourceStyles::remapObjects(current, origins) : baselineMarkdown;
-      html = sourceChanged ? sourceCache(origins) : baselineHtml;
+      html = sourceChanged ? sourceCache(markdown, origins) : baselineHtml;
     } else {
       markdown = Markdown::write(page->document(), page->pureMarkdown);
       html = standaloneFile && page->pureMarkdown && !page->linkPage

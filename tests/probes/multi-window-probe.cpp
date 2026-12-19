@@ -61,7 +61,7 @@ int main(int argc, char **argv) {
   auto *other = openEntry(second, child);
   auto *preview = reader->findChild<QTextEdit *>();
   auto *source = reader->findChild<QMarkdownTextEdit *>();
-  check(preview->isReadOnly() && source->isReadOnly() && reader->windowTitle().contains("只读模式"),
+  check(preview->isReadOnly() && source->isReadOnly() && !reader->windowTitle().contains("只读模式"),
         "second open is read only");
   check(!other->findChild<QTextEdit *>()->isReadOnly() && !second->current() &&
         view<Branch>(*other)->current()->text(0) == "Chapter", "right click keeps original selection");
@@ -83,7 +83,7 @@ int main(int argc, char **argv) {
   auto *toggle = action(*reader, "只读模式");
   auto indicatorVisible = [](Diary &window) {
     auto *toggle = action(window, "只读模式");
-    for (auto *button : window.findChildren<QToolButton *>())
+    for (auto *button : window.menuBar()->cornerWidget()->findChildren<QToolButton *>())
       if (button->defaultAction() == toggle)
         return button->isVisible();
     return false;
@@ -92,7 +92,7 @@ int main(int argc, char **argv) {
   a.resize(1800, 800);
   app.processEvents();
   check(!indicatorVisible(a) && action(a,"只读模式")->isVisible() && indicatorVisible(*reader),
-        "only readers show the toolbar button, writable window keeps the menu action");
+         "only readers show the corner button, writable window keeps the menu action");
   toggle->trigger();
   check(toggle->isChecked() && source->isReadOnly(), "cannot steal lock");
   other->findChild<QTextEdit *>()->insertPlainText("independent");

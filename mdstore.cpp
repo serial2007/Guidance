@@ -76,6 +76,35 @@ QString assetPaths(const QString &body, bool onDisk) {
 QString richFile(const QString &file) {
   return "entries/.rich/" + QFileInfo(file).completeBaseName() + ".html";
 }
+QString entryBaseName(const QString &title) {
+  QString name = title.trimmed();
+  name.remove(QRegularExpression(QStringLiteral("^关于\\s*")));
+  name.replace(QRegularExpression(QStringLiteral(R"([/\\:*?"<>|\x00-\x1f])")), "_");
+  name.remove(QRegularExpression(QStringLiteral(R"(\.+$)")));
+  name = name.trimmed();
+  while (name.startsWith('.'))
+    name.remove(0, 1);
+  if (name.size() > 80)
+    name.truncate(80);
+  if (!name.isEmpty() && name.back().isHighSurrogate())
+    name.chop(1);
+  name = name.trimmed();
+  name.remove(QRegularExpression(QStringLiteral("[. ]+$")));
+  static const QRegularExpression reserved(
+      QStringLiteral("^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\.|$)"),
+      QRegularExpression::CaseInsensitiveOption);
+  if (reserved.match(name).hasMatch())
+    name.prepend('_');
+  return name.isEmpty() ? QStringLiteral("未命名") : name;
+}
+QString allocateEntryFile(const QString &base, const QSet<QString> &used) {
+  for (int n = 1;; ++n) {
+    const QString stem = n == 1 ? base : base + "-" + QString::number(n);
+    const auto rel = QStringLiteral("entries/") + stem + ".md";
+    if (!used.contains(rel.toCaseFolded()))
+      return rel;
+  }
+}
 
 WriteLock tryIndexLock(const QDir &dir) {
   auto lock = std::make_shared<QLockFile>(dir.filePath("notebook.lock"));
