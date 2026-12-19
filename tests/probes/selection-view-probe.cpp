@@ -76,6 +76,64 @@ int run(int argc, char **argv) {
     check(!edit->textCursor().hasSelection() && edit->textCursor().position() == start,
           "slight movement during click does not select an adjacent character");
   };
+  auto reselect = [&](auto *edit) {
+    edit->setFocus();
+    app.processEvents();
+    auto *view = edit->viewport();
+    const auto text = edit->toPlainText();
+    auto point = [&](int offset) {
+      QTextCursor c(edit->document());
+      c.setPosition(offset);
+      return edit->cursorRect(c).center();
+    };
+    auto drag = [&](int start, int end) {
+      const auto before = scroll(edit);
+      const auto from = point(start), to = point(end);
+      check(view->rect().contains(from) && view->rect().contains(to), "drag endpoints visible");
+      check(edit->textCursor().selectionStart() < start && start < edit->textCursor().selectionEnd(),
+            "press inside previous selection");
+      QTest::mousePress(view, Qt::LeftButton, {}, from);
+      check(!edit->textCursor().hasSelection() && edit->textCursor().position() == start,
+            "press immediately replaces selection with new anchor");
+      QTest::mouseMove(view, to);
+      check(edit->textCursor().anchor() == start && edit->textCursor().position() == end,
+            "drag inside selection selects live instead of moving text");
+      QTest::mouseRelease(view, Qt::LeftButton, {}, to);
+      stable(edit, before, "reselect without scrolling");
+      const auto c = edit->textCursor();
+      check(c.anchor() == start && c.position() == end &&
+            c.selectedText() == text.mid(qMin(start, end), qAbs(end - start)), "new range after release");
+      check(edit->toPlainText() == text, "reselection never moves or copies text");
+    };
+    edit->selectAll();
+    drag(1, 10);
+    drag(6, 16);
+    drag(11, 2);
+    QTest::mouseClick(view, Qt::LeftButton, Qt::ShiftModifier, point(8));
+    check(edit->textCursor().anchor() == 11 && edit->textCursor().position() == 8,
+          "Shift-click inside selection retains the anchor");
+  };
+
+  const QString sample = "alpha beta gamma delta";
+  editor->load(sample, {});
+  reselect(page);
+  editor->setReadOnly(true);
+  reselect(page);
+  editor->setReadOnly(false);
+  editor->showSource(true);
+  reselect(source);
+  editor->setReadOnly(true);
+  reselect(source);
+  editor->setReadOnly(false);
+  editor->showSource(false);
+  {
+    FormulaSourceEdit formula;
+    formula.setPlainText(sample);
+    formula.resize(500, 100);
+    formula.show();
+    reselect(&formula);
+  }
+  window.activateWindow();
 
   const auto filler = QString("alpha beta gamma delta\n\n").repeated(120);
   editor->load(filler, "");

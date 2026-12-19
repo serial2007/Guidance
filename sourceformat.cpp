@@ -399,10 +399,10 @@ static QStringList declarations(QString css) {
   return rules;
 }
 
-QString withoutFontSize(const QString &css) {
+QString withoutProperty(const QString &css, const QString &property) {
   auto rules = declarations(css);
-  rules.removeIf([](const QString &rule) {
-    return rule.section(':', 0, 0).trimmed().compare("font-size", Qt::CaseInsensitive) == 0;
+  rules.removeIf([&](const QString &rule) {
+    return rule.section(':', 0, 0).trimmed().compare(property, Qt::CaseInsensitive) == 0;
   });
   return rules.join(';');
 }

@@ -500,7 +500,7 @@ public:
     f.clearProperty(InlineMeta::PointSize);
     f.clearProperty(MonoMeta::BasePointSize);
     if (f.hasProperty(InlineMeta::ExtraCss)) {
-      const auto css = SourceFormat::withoutFontSize(f.stringProperty(InlineMeta::ExtraCss));
+      const auto css = SourceFormat::withoutProperty(f.stringProperty(InlineMeta::ExtraCss), "font-size");
       if (css.isEmpty())
         f.clearProperty(InlineMeta::ExtraCss);
       else

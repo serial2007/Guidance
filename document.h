@@ -29,6 +29,8 @@ inline QString write(QTextDocument *doc) {
   for (auto b = doc->begin(); b.isValid(); b = b.next()) {
     auto f = b.blockFormat();
     QJsonObject meta;
+    if (f.hasProperty(LayoutMeta::LineSpacing))
+      meta["lineSpacing"] = f.doubleProperty(LayoutMeta::LineSpacing);
     if (f.hasProperty(LayoutMeta::ParagraphDefault)) {
       meta["paragraphDefault"] = f.boolProperty(LayoutMeta::ParagraphDefault);
       f = Markdown::withoutParagraphDefault(f, doc);
@@ -314,13 +316,17 @@ inline QString write(QTextDocument *doc) {
     if (bcf != bc.blockCharFormat())
       bc.setBlockCharFormat(bcf);
     auto bf = Markdown::withoutParagraphDefault(b.blockFormat(), doc);
+    if (bf.hasProperty(LayoutMeta::LineSpacing) && !bf.doubleProperty(LayoutMeta::LineSpacing)) {
+      bf.clearProperty(QTextFormat::LineHeight);
+      bf.clearProperty(QTextFormat::LineHeightType);
+    }
     if (bf.boolProperty(LayoutMeta::ScrollTabs)) {
       bf.clearProperty(LayoutMeta::ScrollTabs);
       bf.clearProperty(QTextFormat::TabPositions);
     }
-    if (bf.boolProperty(LayoutMeta::ScrollGap)) {
+    if (bf.hasProperty(LayoutMeta::ScrollGap)) {
+      bf.setBottomMargin(bf.bottomMargin() - bf.intProperty(LayoutMeta::ScrollGap));
       bf.clearProperty(LayoutMeta::ScrollGap);
-      bf.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
     }
     // Qt imports a code paragraph's HTML background as the whole cell's
     // fill. The editor reapplies code shading from the block metadata.
@@ -475,6 +481,13 @@ inline bool read(QTextDocument *doc, const QString &html) {
       f.setProperty(BlockMeta::Anchors, meta["anchors"].toVariant().toStringList());
     if (meta.contains("zhIndent"))
       f.setProperty(BlockMeta::ChineseIndent, meta["zhIndent"].toInt());
+    if (meta.contains("lineSpacing")) {
+      const auto percent = meta["lineSpacing"].toDouble();
+      f.setProperty(LayoutMeta::LineSpacing, percent);
+      // A cleared CSS height must not make the importer reset explicit margins.
+      if (!percent)
+        f.setLineHeight(Markdown::DefaultLineHeight, QTextBlockFormat::ProportionalHeight);
+    }
     if (meta.contains("paragraphDefault")) {
       if (meta["paragraphDefault"].toBool())
         f.setBottomMargin(Markdown::paragraphGap(doc));

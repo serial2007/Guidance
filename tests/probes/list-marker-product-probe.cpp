@@ -171,6 +171,30 @@ int run(int argc,char**argv){
   const auto nested = page->document()->find("nested").block();
   const auto ordinary = page->document()->find("ordinary").block();
   const auto wrapped = page->document()->find("wrapped").block();
+  auto *insert = d.findChild<QToolBar *>("insertToolbar");
+  auto *task = findAction(&d, "任务列表：待办 / 完成 / 普通列表");
+  req(insert && task, "task command");
+  auto *taskButton = qobject_cast<QToolButton *>(insert->widgetForAction(task));
+  auto taskState = [&](bool on) {
+    app.processEvents();
+    req(taskButton && !taskButton->isDown() && taskButton->isChecked() == on,
+        "task button matches only actual tasks");
+  };
+  page->setTextCursor(QTextCursor(firstTask));
+  taskState(true);
+  page->setTextCursor(QTextCursor(nested));
+  taskState(true);
+  page->setTextCursor(QTextCursor(ordinary));
+  taskState(false);
+  QTextCursor range(ordinary);
+  range.setPosition(firstTask.position(), QTextCursor::KeepAnchor);
+  page->setTextCursor(range);
+  taskState(true);
+  range.setPosition(ordinary.position() + 1);
+  range.setPosition(firstTask.position(), QTextCursor::KeepAnchor);
+  page->setTextCursor(range);
+  taskState(false);
+  page->setTextCursor(QTextCursor(firstTask));
   auto start = [&](QTextBlock b) { return page->cursorRect(QTextCursor(b)); };
   auto click = [&](QPoint p) {
     QTest::mouseClick(page->viewport(), Qt::LeftButton, Qt::NoModifier, p);
@@ -208,6 +232,25 @@ int run(int argc,char**argv){
   page->undoWithCursor();
   req(page->document()->find("nested").block().blockFormat().marker() == Mark::Checked,
       "undo task click");
+  ed->load("body\nnext", {});
+  taskState(false);
+  for (auto marker : {Mark::Unchecked, Mark::Checked, Mark::NoMarker}) {
+    taskButton->click();
+    taskState(marker != Mark::NoMarker);
+    req(page->textCursor().blockFormat().marker() == marker, "task cycle");
+  }
+  page->undoWithCursor();
+  taskState(true);
+  page->redoWithCursor();
+  taskState(false);
+  taskButton->click();
+  unordered->click();
+  taskState(false);
+  req(!page->textCursor().currentList() && page->textCursor().blockFormat().marker() == Mark::NoMarker,
+      "removing the list clears its task marker");
+  unordered->click();
+  taskState(false);
+  req(page->textCursor().blockFormat().marker() == Mark::NoMarker, "ordinary bullet does not revive task");
  // default formatting Markdown export should use Markdown syntax without CSS spans
  ed->load("# 标题\n\n**粗体** 和 *斜体* 以及 ~~删除~~ 和 `code`\n\n1. 一项\n2. 二项\n\n- 无序号\n","");page->reflowLayout();app.processEvents();
  QString md=Markdown::write(page->document());

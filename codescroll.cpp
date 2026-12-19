@@ -376,14 +376,16 @@ void CodeScroll::rebuild(bool enabled) {
   for (auto b = doc->begin(); b.isValid(); b = b.next()) {
     auto f = b.blockFormat();
     const bool reserve = ends.contains(b.blockNumber());
-    if (reserve == f.boolProperty(LayoutMeta::ScrollGap))
+    if (reserve == f.hasProperty(LayoutMeta::ScrollGap))
       continue;
+    // Reserve the scrollbar below the last code row, independently of
+    // the percentage used to lay out the code itself.
     if (reserve) {
-      f.setProperty(LayoutMeta::ScrollGap, true);
-      f.setLineHeight(BarHeight, QTextBlockFormat::LineDistanceHeight);
+      f.setProperty(LayoutMeta::ScrollGap, BarHeight);
+      f.setBottomMargin(f.bottomMargin() + BarHeight);
     } else {
+      f.setBottomMargin(qMax(0.0, f.bottomMargin() - f.intProperty(LayoutMeta::ScrollGap)));
       f.clearProperty(LayoutMeta::ScrollGap);
-      f.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
     }
     edit.setPosition(b.position());
     edit.setBlockFormat(f);

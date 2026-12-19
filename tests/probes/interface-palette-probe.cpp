@@ -9,6 +9,8 @@ static void check(bool ok, const char *what) {
 }
 
 int run(int argc, char **argv) {
+  if (!qEnvironmentVariableIsSet("QT_SCALE_FACTOR"))
+    qputenv("QT_SCALE_FACTOR", "1.25");
   QApplication app(argc, argv);
   QTemporaryDir root;
   dataDirectory() = root.path();
@@ -109,6 +111,30 @@ int run(int argc, char **argv) {
   editor->showSource(false);
   app.processEvents();
   lightPaper(page->viewport());
+  if (QStyleFactory::keys().contains("Windows", Qt::CaseInsensitive)) {
+    desktop(false);
+    applyInterfaceStyle("Windows");
+    app.processEvents();
+    const auto image = bar->grab().toImage();
+    if (!shots.isEmpty())
+      image.save(shots + "/windows-menu.png");
+    const int end = qRound((bar->actionGeometry(bar->actions().last()).right() + 30) * image.devicePixelRatio());
+    check(end < image.width(), "blank area after menus");
+    bool continuous = false;
+    for (int y = image.height() - qCeil(2 * image.devicePixelRatio()); y < image.height(); ++y) {
+      const auto edge = image.pixelColor(end, y);
+      if (edge.lightness() >= bar->palette().window().color().lightness() - 10)
+        continue;
+      int x = 1;
+      while (x < end && image.pixelColor(x, y) == edge)
+        ++x;
+      continuous |= x == end;
+    }
+    check(continuous, "Windows separator spans menu items and empty space");
+    applyInterfaceStyle("Fusion");
+    app.processEvents();
+    inspect(false);
+  }
   return 0;
 }
 }

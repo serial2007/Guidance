@@ -63,12 +63,17 @@ int run(int argc,char**argv){
         "bold paragraph between two lists");
     auto gap = [&](const QTextBlock &line) {
       auto *layout=doc->documentLayout();
-      return layout->blockBoundingRect(line.next()).top()-layout->blockBoundingRect(line).bottom();
+      const auto rect = layout->blockBoundingRect(line);
+      // Qt's bounding rect ends at the last glyph box. The rest of its
+      // 125% line height is leading, not extra space between list items.
+      const auto step = LayoutMeta::bodyStep(line);
+      const auto bottom = step ? rect.top() + line.layout()->lineCount() * step : rect.bottom();
+      return layout->blockBoundingRect(line.next()).top() - bottom;
     };
     const auto lineHeight = QFontMetricsF(doc->defaultFont()).height();
     req(gap(b.previous())>=lineHeight*0.45 && gap(b)>=lineHeight*0.45,
         "visible separation before and after solution");
-    req(gap(b.previous().previous())<lineHeight*0.35 && gap(b.next())<lineHeight*0.35,
+    req(qAbs(gap(b.previous().previous()) - 2) < 0.5 && qAbs(gap(b.next()) - 2) < 0.5,
         "compact inside lists");
     req(Markdown::write(doc,true).contains("\n\n**解决方案**\n\n- "), "keep both source blank lines");
   };

@@ -12,6 +12,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QScopeGuard>
 #include <QStringDecoder>
 #include <QStorageInfo>
 #include <QSvgRenderer>
@@ -24,6 +25,28 @@
 #include <unicode/ubrk.h>
 #include "codesyntax.h"
 #include "filelink.h"
+
+// Qt scrolls to expose the whole caret when placing it or setting a range.
+// Restore synchronously, before the next pointer event is hit-tested.
+inline auto keepTextView(QAbstractScrollArea *edit) {
+  auto *h = edit->horizontalScrollBar();
+  auto *v = edit->verticalScrollBar();
+  return qScopeGuard([h, v, x = h->value(), y = v->value()] {
+    h->setValue(x);
+    v->setValue(y);
+  });
+}
+
+template <typename Edit>
+void restartTextSelection(Edit *edit, const QMouseEvent *event) {
+  if (event->button() != Qt::LeftButton || event->modifiers().testFlag(Qt::ShiftModifier))
+    return;
+  if (!edit->textCursor().hasSelection())
+    return;
+  // Disarm Qt's text drag before the native press sets the new selection anchor.
+  const auto keep = keepTextView(edit);
+  edit->setTextCursor(edit->cursorForPosition(event->position().toPoint()));
+}
 
 inline void setPaperPalette(QAbstractScrollArea *area) {
   // The splitter stylesheet prevents ordinary palette inheritance in Qt.
@@ -1206,7 +1229,10 @@ public:
       return;
     // Qt subtracts each line's positive font leading from the fixed-height
     // baseline. A fallback glyph or a bold run can change it mid-paragraph.
-    const int baseline = qRound(step * 0.8);
+    // Additional leading belongs between rows, not above the first glyph.
+    const auto percent = block.blockFormat().doubleProperty(LayoutMeta::BodyLeading);
+    const int natural = percent > 100 ? qFloor(step * 100.0 / percent) : step;
+    const int baseline = qRound(natural * 0.8);
     const auto *layout = block.layout();
     for (int i = 0; i < layout->lineCount(); ++i) {
       auto line = layout->lineAt(i);
@@ -1411,9 +1437,11 @@ public:
     };
     QList<QPair<int, QTextBlockFormat>> changes;
     const int gap = Markdown::paragraphGap(doc);
+    const qreal defaultHeight = paragraphDefault.isEmpty() ? Markdown::DefaultLineHeight
+                                                          : paragraphDefault.lineHeight();
     for (auto b = first; b.isValid() && b != stop; b = b.next()) {
       const auto f = b.blockFormat();
-      auto logical = LayoutMeta::logicalSpacing(f);
+      auto logical = LayoutMeta::storedSpacing(f);
       // Qt collapses an empty paragraph onto the following table and
       // excludes it from hit testing unless it has a block background.
       // An explicit NoBrush keeps the editable line without painting it
@@ -1430,12 +1458,13 @@ public:
       const bool body = Markdown::bodyLine(b);
       if (body) {
         const bool inherited = f.boolProperty(LayoutMeta::ParagraphDefault);
-        const bool preset = !paragraphDefault.isEmpty() && Markdown::inheritsParagraph(logical, gap) &&
-                            !(b.length() == 2 && b.begin().fragment().charFormat().isImageFormat());
+        const bool useDefault = Markdown::inheritsParagraph(logical, gap) &&
+                                !(b.length() == 2 && b.begin().fragment().charFormat().isImageFormat());
+        const bool preset = useDefault && !paragraphDefault.isEmpty();
+        if (inherited && (!preset || !paragraphDefault.hasProperty(QTextFormat::BlockBottomMargin)))
+          logical = Markdown::withoutParagraphDefault(logical, doc);
         if (preset)
           logical.merge(paragraphDefault);
-        else if (inherited)
-          logical = Markdown::withoutParagraphDefault(logical, doc);
         if (local || inherited || preset) {
           // New paragraphs from the clipboard have logical margins only.
           const auto left = logical.hasProperty(LayoutMeta::BaseLeft) ?
@@ -1449,7 +1478,7 @@ public:
           if (qAbs(logical.lineHeight()) < 0.01) {
             logical.setTopMargin(0);
             logical.setBottomMargin(gap);
-            logical.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
+            logical.setLineHeight(Markdown::DefaultLineHeight, QTextBlockFormat::ProportionalHeight);
           }
         }
         // Remember the last automatic gap. A custom value must not start
@@ -1463,14 +1492,25 @@ public:
           logical.setBottomMargin(gap);
         logical.setProperty(LayoutMeta::BodyGap, automatic ? gap : 0);
       }
+      // Line spacing inherits independently of margins and paragraph kind.
+      // In particular an old bottom margin must not pin the old line height.
+      if (logical.hasProperty(LayoutMeta::LineSpacing)) {
+        const auto spacing = logical.doubleProperty(LayoutMeta::LineSpacing);
+        logical.setLineHeight(spacing > 0 ? spacing : defaultHeight, QTextBlockFormat::ProportionalHeight);
+      } else if (!logical.hasProperty(LayoutMeta::ParagraphDefault) &&
+                 Markdown::defaultLineHeight(logical) && logical.lineHeight() != defaultHeight &&
+                 !Markdown::horizontalRule(b) && !Markdown::standaloneFormula(b) &&
+                 !(b.length() == 2 && b.begin().fragment().charFormat().isImageFormat())) {
+        logical.setProperty(LayoutMeta::BaseLineHeight, logical.lineHeight());
+        logical.setLineHeight(defaultHeight, QTextBlockFormat::ProportionalHeight);
+      }
       setTabGrid(b, logical);
-      // Paragraph margins are structural. Text in cells, lists, quotes
-      // and headings still needs the same line grid as ordinary prose.
+      // Scale every dialog percentage from the same font queue height.
+      // Qt's proportional height alone measures only glyphs on each line.
       const auto percent = logical.lineHeight();
       bool ordinary = !Markdown::code(b) && !Markdown::horizontalRule(b) &&
                       logical.lineHeightType() == QTextBlockFormat::ProportionalHeight &&
-                      (qFuzzyCompare(percent, 100.0) ||
-                       (logical.headingLevel() && qFuzzyCompare(percent, 115.0)));
+                      percent >= 70 && percent <= 400;
       int height = 0;
       if (ordinary && b.begin().atEnd())
         height = compositeHeight(QTextCursor(b).blockCharFormat());
@@ -1489,7 +1529,7 @@ public:
         height = qMax(height, found.value());
       }
       if (ordinary && height > 0) {
-        logical.setProperty(LayoutMeta::BodyLeading, qRound(percent));
+        logical.setProperty(LayoutMeta::BodyLeading, percent);
         logical.setLineHeight(qCeil(height * percent / 100), QTextBlockFormat::FixedHeight);
       }
       if (logical != f)
@@ -2169,7 +2209,7 @@ public:
           const bool prevCode = Markdown::sameCodeBlock(b, b.previous());
           const bool nextCode = Markdown::sameCodeBlock(b, b.next());
           const qreal top = prevCode ? 0.0 : qreal(gap);
-          const qreal bottom = nextCode ? 0.0 : qreal(gap);
+          const qreal bottom = (nextCode ? 0 : gap) + f.intProperty(LayoutMeta::ScrollGap);
           if (qAbs(f.topMargin() - top) > 0.01 ||
               qAbs(f.bottomMargin() - bottom) > 0.01) {
             f.setTopMargin(top);
@@ -2200,7 +2240,7 @@ public:
         const auto oldLineHeightType = f.lineHeightType();
         guidanceApplyHeadingSpacing(f, headingLevel, doc);
         if (qAbs(oldLineHeight) < 0.01)
-          f.setLineHeight(115, QTextBlockFormat::ProportionalHeight);
+          f.setLineHeight(Markdown::DefaultLineHeight, QTextBlockFormat::ProportionalHeight);
         if (qAbs(f.topMargin() - oldTop) > 0.01 ||
             qAbs(f.bottomMargin() - oldBottom) > 0.01 ||
             qAbs(f.lineHeight() - oldLineHeight) > 0.01 ||
@@ -2208,10 +2248,10 @@ public:
              f.lineHeightType() != oldLineHeightType))
           spacingChanged = true;
       } else if (!Markdown::code(b) && qAbs(f.lineHeight()) < 0.01) {
-        const auto standard = Markdown::standardParagraphFormat(doc);
-        f.setTopMargin(standard.topMargin());
-        f.setBottomMargin(standard.bottomMargin());
-        f.setLineHeight(standard.lineHeight(), standard.lineHeightType());
+        f.setTopMargin(0);
+        f.setBottomMargin(Markdown::paragraphGap(doc));
+        f.setLineHeight(Markdown::bodyLine(b) ? Markdown::DefaultLineHeight : 100,
+                        QTextBlockFormat::ProportionalHeight);
         spacingChanged = true;
       }
       if (mayHaveObjects && !Markdown::code(b) && !info.inTable) {
@@ -2892,8 +2932,8 @@ public:
       auto block = LayoutMeta::logicalSpacing(b.blockFormat());
       if (block.boolProperty(LayoutMeta::ScrollTabs))
         block.clearProperty(QTextFormat::TabPositions);
-      if (block.boolProperty(LayoutMeta::ScrollGap))
-        block.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
+      if (block.hasProperty(LayoutMeta::ScrollGap))
+        block.setBottomMargin(block.bottomMargin() - block.intProperty(LayoutMeta::ScrollGap));
       for (auto key : {LayoutMeta::BaseLeft, LayoutMeta::BaseRight}) {
         if (!block.hasProperty(key))
           continue;
@@ -3648,10 +3688,7 @@ public:
         auto left = c.blockFormat();
         auto right = left;
         left.setBottomMargin(0);
-        if (left.boolProperty(LayoutMeta::ScrollGap)) {
-          left.clearProperty(LayoutMeta::ScrollGap);
-          left.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
-        }
+        left.clearProperty(LayoutMeta::ScrollGap);
         if (left != c.blockFormat())
           c.setBlockFormat(left);
         right.setTopMargin(0);
@@ -3945,7 +3982,7 @@ public:
     auto merged = LayoutMeta::logicalSpacing(c.blockFormat());
     copySeparator(merged, tail);
     if (merged.lineHeight() <= 0)
-      merged.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
+      merged.setLineHeight(Markdown::DefaultLineHeight, QTextBlockFormat::ProportionalHeight);
     if (merged != c.blockFormat())
       c.setBlockFormat(merged);
     c.endEditBlock();
@@ -3974,7 +4011,7 @@ public:
       auto last = LayoutMeta::logicalSpacing(c.blockFormat());
       copySeparator(last, tail);
       if (last.lineHeight() <= 0)
-        last.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
+        last.setLineHeight(Markdown::DefaultLineHeight, QTextBlockFormat::ProportionalHeight);
       c.setBlockFormat(last);
     }
   }
@@ -4234,7 +4271,12 @@ public:
           !f.hasProperty(BlockMeta::ChineseIndent) &&
           !f.hasProperty(QTextFormat::BlockTrailingHorizontalRulerWidth) &&
           !c.currentTable();
-      if (lostSpacing) {
+      // Return after display math copies the formula's 100% line height
+      // and outer margins onto the new, ordinary paragraph.
+      const auto previous = c.block().previous();
+      const bool afterFormula = !splitBody && c.block().length() == 1 && previous.isValid() &&
+                                Markdown::standaloneFormula(previous) && Markdown::bodyLine(c.block());
+      if (lostSpacing || afterFormula) {
         const auto standard = Markdown::standardParagraphFormat(document());
         f.setTopMargin(standard.topMargin());
         f.setLineHeight(standard.lineHeight(), standard.lineHeightType());
@@ -4673,6 +4715,7 @@ public:
   }
   void mousePressEvent(QMouseEvent *event) override {
     if (isReadOnly()) {
+      restartTextSelection(this, event);
       QTextEdit::mousePressEvent(event);
       return;
     }
@@ -4810,6 +4853,7 @@ public:
         }
       }
     }
+    restartTextSelection(this, event);
     const auto keep = keepTextView(this);
     QTextEdit::mousePressEvent(event);
   }
@@ -5091,6 +5135,10 @@ public:
   }
 
 protected:
+  void mousePressEvent(QMouseEvent *event) override {
+    restartTextSelection(this, event);
+    QPlainTextEdit::mousePressEvent(event);
+  }
   void paintEvent(QPaintEvent *event) override {
     if (cursorWidth() == 0 && textCursor().hasSelection())
       MonoMetrics::drawUnselected(this, event->rect(), firstVisibleBlock(), contentOffset());
@@ -5542,6 +5590,7 @@ protected:
       pressedLink = event->modifiers() == Qt::NoModifier && singleClickLinks()
                         ? linkAt(event->pos()) : Link{};
     }
+    restartTextSelection(this, event);
     const auto keep = keepTextView(this);
     QMarkdownTextEdit::mousePressEvent(event);
   }
@@ -5676,7 +5725,7 @@ private:
   QAction *language = nullptr;
   QTimer outlineTimer, codeHighlightTimer;
   QAction *bold, *italic, *strike, *underline;
-  QAction *unorderedList, *orderedList;
+  QAction *unorderedList, *orderedList, *taskList;
 
   bool loading = false;
   bool grammarCheck = false;
@@ -6852,7 +6901,8 @@ private:
           nextBlock.textList() == b.textList();
       const int headingLevel = format.headingLevel();
       format.setTopMargin(0);
-      format.setLineHeight(headingLevel && !hasBlockImage(b) ? 115 : 100,
+      const int height = headingLevel || Markdown::bodyLine(b) ? Markdown::DefaultLineHeight : 100;
+      format.setLineHeight(height != 100 && hasBlockImage(b) ? 100 : height,
                            QTextBlockFormat::ProportionalHeight);
       format.setBottomMargin(sameList ? 2 : (headingLevel ? paragraphGap + 2 : paragraphGap));
       if (headingLevel > 0)
@@ -8139,20 +8189,47 @@ private:
       updateContext();
     });
   }
+  static QTextBlockFormat::MarkerType selectionTaskMarker(const QTextCursor &c) {
+    using Mark = QTextBlockFormat::MarkerType;
+    if (c.isNull())
+      return Mark::NoMarker;
+    const int end = qMax(c.selectionStart(), c.selectionEnd() - 1);
+    auto result = Mark::Checked;
+    for (auto b = c.document()->findBlock(c.selectionStart()); b.isValid() && b.position() <= end; b = b.next()) {
+      const auto marker = b.blockFormat().marker();
+      if (!b.textList() || marker == Mark::NoMarker)
+        return Mark::NoMarker;
+      if (marker == Mark::Unchecked)
+        result = Mark::Unchecked;
+    }
+    return result;
+  }
   void task() {
     auto c = page->textCursor();
-    if (Formatting::protectedBlocks(c))
+    if (Formatting::protectedBlocks(c)) {
+      syncListButtons();
       return;
-    c.beginEditBlock();
-    if (!c.currentList())
-      c.createList(QTextListFormat::ListDisc);
-    auto f = c.blockFormat();
+    }
     using Mark = QTextBlockFormat::MarkerType;
-    f.setMarker(f.marker() == Mark::Unchecked ? Mark::Checked
-                : f.marker() == Mark::Checked ? Mark::NoMarker
-                                              : Mark::Unchecked);
-    c.setBlockFormat(f);
+    const auto current = selectionTaskMarker(c);
+    QTextBlockFormat change;
+    change.setMarker(current == Mark::Unchecked ? Mark::Checked
+                     : current == Mark::Checked ? Mark::NoMarker : Mark::Unchecked);
+    const int end = qMax(c.selectionStart(), c.selectionEnd() - 1);
+    c.beginEditBlock();
+    QTextList *created = nullptr;
+    for (auto b = c.document()->findBlock(c.selectionStart()); b.isValid() && b.position() <= end; b = b.next()) {
+      QTextCursor line(b);
+      if (b.textList())
+        created = nullptr;
+      else if (created)
+        created->add(b);
+      else
+        created = line.createList(QTextListFormat::ListDisc);
+      line.mergeBlockFormat(change);
+    }
     c.endEditBlock();
+    syncListButtons();
     page->setFocus();
   }
   static void rememberInlineBase(QTextCharFormat &f) {
@@ -8512,9 +8589,9 @@ private:
     bar->addSeparator();
     bar->addAction(icon("M4 6h6v8l-5 5m-1-7h6M14 6h6v8l-5 5m-1-7h6"), "引用",
                    this, [this] { blockStyle(false); });
-    bar->addAction(icon("M4 4h16v16H4zM7 12l3 3 7-7"),
-                   "任务列表：待办 / 完成 / 普通列表", this,
-                   [this] { task(); });
+    taskList = bar->addAction(icon("M2 6l2 2 4-5M12 6h10M2 14h6v6H2zM12 17h10"),
+                              "任务列表：待办 / 完成 / 普通列表", this, &Editor::task);
+    taskList->setCheckable(true);
     auto *inlineCode = bar->addAction(
         icon("M8 7l-5 5 5 5M16 7l5 5-5 5"), "行内代码", this,
         [this] { toggleInlineCode(); });
@@ -8741,11 +8818,12 @@ private:
     return kind;
   }
   void syncListButtons() {
-    const auto kind = pages->currentWidget() == page && !editingFormula()
-                          ? selectionListKind(page->textCursor())
-                          : QTextListFormat::ListStyleUndefined;
+    const auto c = page->textCursor();
+    const bool visual = pages->currentWidget() == page && !editingFormula() && !c.isNull();
+    const auto kind = visual ? selectionListKind(c) : QTextListFormat::ListStyleUndefined;
     unorderedList->setChecked(kind == QTextListFormat::ListDisc);
     orderedList->setChecked(kind == QTextListFormat::ListDecimal);
+    taskList->setChecked(visual && selectionTaskMarker(c) != QTextBlockFormat::MarkerType::NoMarker);
   }
   void list(QTextListFormat::Style type) {
     auto c = page->textCursor();
@@ -8763,6 +8841,7 @@ private:
         QTextCursor line(b);
         auto f = line.blockFormat();
         f.setObjectIndex(-1);
+        f.clearProperty(QTextFormat::BlockMarker);
         f.setIndent(0);
         line.setBlockFormat(f);
       }
@@ -9723,9 +9802,6 @@ public:
   }
   void setPrivateView(bool on) { office->setPrivateView(on); }
   bool crossFileSearchOpen() const { return office->crossFileSearchOpen(); }
-  void setParagraphTarget(const QString &identity, bool saveAs = false) {
-    office->setParagraphTarget(identity, saveAs);
-  }
   void setupFileSearch(std::function<QString()> entryId, std::function<QString()> entryName,
                        std::function<bool()> entryPrivate,
                        std::function<Office::FileResult(const Office::FileSearch &)> scan) {
@@ -9800,7 +9876,7 @@ public:
       office->setPureMarkdownMode(on);
   }
   void setLinkPage(bool on) {
-    page->linkPage = source->linkPage = office->temporaryPage = on;
+    page->linkPage = source->linkPage = on;
     if (!on && page->viewport()->cursor().shape() == Qt::PointingHandCursor)
       page->viewport()->setCursor(Qt::IBeamCursor);
   }
@@ -10386,8 +10462,7 @@ public:
       if (cursorJumped)
         cursorJumped(before);
     };
-    // A press inside selected text leaves the old selection in place until
-    // QTextEdit processes the release. Only then can we distinguish a drag.
+    // Release commits one navigation step for the whole selection gesture.
     page->selectionFinished = [this](QMouseEvent *mouse) {
       if (followPressedLink(mouse))
         return;
@@ -10689,12 +10764,14 @@ public:
     bool styled = false;
     for (auto b = doc->begin(); b.isValid() && !styled; b = b.next()) {
       const auto bf = Markdown::withoutParagraphDefault(b.blockFormat(), doc);
-      if (Markdown::bodyLine(b) &&
+      if (bf.doubleProperty(LayoutMeta::LineSpacing) > 0)
+        styled = true;
+      else if (Markdown::bodyLine(b) &&
           (bf.alignment() & (Qt::AlignHCenter | Qt::AlignRight | Qt::AlignJustify) ||
            bf.hasProperty(LayoutMeta::ParagraphDefault) ||
            bf.textIndent() || bf.indent() || bf.doubleProperty(LayoutMeta::BaseLeft) ||
            bf.doubleProperty(LayoutMeta::BaseRight) ||
-           (bf.lineHeight() > 0 && !qFuzzyCompare(bf.lineHeight(), 100.0))))
+           !Markdown::defaultLineHeight(bf)))
         styled = true;
       for (auto it = b.begin(); !it.atEnd() && !styled; ++it) {
         const auto frag = it.fragment();

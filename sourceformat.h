@@ -18,7 +18,7 @@ struct Origins {
 };
 
 QList<int> tableStarts(const QString &text);
-QString withoutFontSize(const QString &css);
+QString withoutProperty(const QString &css, const QString &property);
 QString anchorId(const QString &tag);
 // Punctuation at both ends keeps adjacent Markdown emphasis delimiters valid.
 inline QString tabToken(const QString &marker) { return ":" + marker + "tab:"; }

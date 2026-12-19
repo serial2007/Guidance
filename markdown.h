@@ -129,6 +129,10 @@ constexpr int ChineseIndent = QTextFormat::UserProperty + 92;
 constexpr int HardBreak = QTextFormat::UserProperty + 113;
 }
 
+namespace Markdown {
+constexpr int DefaultLineHeight = 125;
+}
+
 namespace LayoutMeta {
 constexpr int BaseLeft = QTextFormat::UserProperty + 93;
 constexpr int BaseRight = QTextFormat::UserProperty + 94;
@@ -141,6 +145,11 @@ constexpr int BodyGap = QTextFormat::UserProperty + 115;
 // Older documents have neither and are classified by their logical spacing.
 constexpr int ParagraphDefault = QTextFormat::UserProperty + 118;
 constexpr int TabGrid = QTextFormat::UserProperty + 120;
+// Independent of the indent/margin preset: positive = local %, zero = follow default.
+constexpr int LineSpacing = QTextFormat::UserProperty + 121;
+// Original percentage before applying the shared line height to a block
+// whose margins (list, table, code, imported text) are managed separately.
+constexpr int BaseLineHeight = QTextFormat::UserProperty + 122;
 
 inline qreal baseLeft(const QTextBlockFormat &f) {
   return f.hasProperty(BaseLeft) ? f.property(BaseLeft).toDouble() : f.leftMargin();
@@ -163,17 +172,26 @@ inline QTextBlockFormat logicalSpacing(QTextBlockFormat f) {
       f.clearProperty(QTextFormat::TabPositions);
   }
   if (f.hasProperty(BodyLeading)) {
-    const int percent = f.intProperty(BodyLeading);
+    const auto percent = f.doubleProperty(BodyLeading);
     f.clearProperty(BodyLeading);
     if (f.lineHeightType() == QTextBlockFormat::LineDistanceHeight ||
         f.lineHeightType() == QTextBlockFormat::FixedHeight)
-      f.setLineHeight(percent == 115 ? 115 : 100, QTextBlockFormat::ProportionalHeight);
+      f.setLineHeight(percent >= 70 && percent <= 400 ? percent : 100,
+                      QTextBlockFormat::ProportionalHeight);
   }
   // SingleHeight without a value is Qt's implicit default. Explicit zero
   // percentages and fixed heights, however, can collapse a paragraph.
   if (f.hasProperty(QTextFormat::LineHeight) &&
       (!std::isfinite(f.lineHeight()) || f.lineHeight() <= 0))
-    f.setLineHeight(f.headingLevel() ? 115 : 100, QTextBlockFormat::ProportionalHeight);
+    f.setLineHeight(f.headingLevel() ? Markdown::DefaultLineHeight : 100, QTextBlockFormat::ProportionalHeight);
+  return f;
+}
+inline QTextBlockFormat storedSpacing(QTextBlockFormat f) {
+  f = logicalSpacing(f);
+  if (f.hasProperty(BaseLineHeight)) {
+    f.setLineHeight(f.doubleProperty(BaseLineHeight), QTextBlockFormat::ProportionalHeight);
+    f.clearProperty(BaseLineHeight);
+  }
   return f;
 }
 }
@@ -420,12 +438,12 @@ inline int paragraphGap(const QTextDocument *doc) {
 inline QTextBlockFormat standardParagraphFormat(const QTextDocument *doc) {
   QTextBlockFormat format;
   format.setTopMargin(0);
-  format.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
+  format.setLineHeight(DefaultLineHeight, QTextBlockFormat::ProportionalHeight);
   format.setBottomMargin(paragraphGap(doc));
   return format;
 }
 inline QTextBlockFormat paragraphFormat(int left, int right, int first, int before,
-                                        int after, int height) {
+                                        int after, qreal height) {
   QTextBlockFormat f;
   f.setProperty(LayoutMeta::BaseLeft, double(left));
   f.setProperty(LayoutMeta::BaseRight, double(right));
@@ -438,6 +456,11 @@ inline QTextBlockFormat paragraphFormat(int left, int right, int first, int befo
   f.setProperty(LayoutMeta::BodyGap, 0);
   return f;
 }
+inline bool defaultLineHeight(const QTextBlockFormat &f) {
+  // Older unstyled paragraphs used 100% or 115%. Explicit edits have their own metadata.
+  return !f.lineHeight() || (f.lineHeightType() == QTextBlockFormat::ProportionalHeight &&
+                             (f.lineHeight() == 100 || f.lineHeight() == 115 || f.lineHeight() == DefaultLineHeight));
+}
 inline bool inheritsParagraph(const QTextBlockFormat &f, int gap) {
   if (f.hasProperty(LayoutMeta::ParagraphDefault))
     return f.boolProperty(LayoutMeta::ParagraphDefault);
@@ -447,15 +470,14 @@ inline bool inheritsParagraph(const QTextBlockFormat &f, int gap) {
   const bool standardGap = !f.hasProperty(QTextFormat::BlockBottomMargin) ||
                            f.bottomMargin() == gap || (previous > 0 && f.bottomMargin() == previous);
   return !left && !right && !f.textIndent() && !f.intProperty(BlockMeta::ChineseIndent) &&
-         !f.topMargin() && standardGap &&
-         (!f.lineHeight() || (f.lineHeightType() == QTextBlockFormat::ProportionalHeight &&
-                              f.lineHeight() == 100));
+         !f.topMargin() && standardGap && (f.hasProperty(LayoutMeta::LineSpacing) || defaultLineHeight(f));
 }
 inline QTextBlockFormat withoutParagraphDefault(QTextBlockFormat f, const QTextDocument *doc) {
-  f = LayoutMeta::logicalSpacing(f);
+  f = LayoutMeta::storedSpacing(f);
   if (f.boolProperty(LayoutMeta::ParagraphDefault)) {
     const int gap = paragraphGap(doc);
-    f.merge(paragraphFormat(0, 0, 0, 0, gap, 100));
+    const auto spacing = f.doubleProperty(LayoutMeta::LineSpacing);
+    f.merge(paragraphFormat(0, 0, 0, 0, gap, spacing > 0 ? spacing : DefaultLineHeight));
     f.setProperty(LayoutMeta::BodyGap, gap);
     f.clearProperty(LayoutMeta::ParagraphDefault);
   }

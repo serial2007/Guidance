@@ -3,7 +3,6 @@
 #include "formula.h"
 #include "mdstore.h"
 #include "searchpattern.h"
-#include <QScopeGuard>
 #include <QSvgRenderer>
 #include <QtPrintSupport>
 
@@ -43,17 +42,6 @@ public:
 
 inline bool linksRequireCtrl() {
   return preferences().value("linksRequireCtrl", false).toBool();
-}
-
-// Qt scrolls to expose the whole caret when placing it or setting a range.
-// Restore synchronously, before the next pointer event is hit-tested.
-inline auto keepTextView(QAbstractScrollArea *edit) {
-  auto *h = edit->horizontalScrollBar();
-  auto *v = edit->verticalScrollBar();
-  return qScopeGuard([h, v, x = h->value(), y = v->value()] {
-    h->setValue(x);
-    v->setValue(y);
-  });
 }
 
 struct MarginPreset {
@@ -181,6 +169,43 @@ public:
   }
 };
 
+class LineSpacingBox : public QDoubleSpinBox {
+  QPointer<QComboBox> sizeBox;
+public:
+  explicit LineSpacingBox(QComboBox *size = nullptr) : sizeBox(size) {
+    if (sizeBox)
+      setLineEdit(new ElidedLineEdit(this));
+    setLocale(QLocale::c());
+    setDecimals(1);
+    setRange(70, 400);
+    setSingleStep(12.5);
+    setKeyboardTracking(false);
+  }
+  QString textFromValue(double value) const override {
+    return QString::number(value, 'f', value == qRound(value) ? 0 : 1);
+  }
+  QSize sizeHint() const override {
+    auto hint = QDoubleSpinBox::sizeHint();
+    if (!sizeBox)
+      return hint;
+    // Match the editable area of the font controls. The native spin box
+    // and combo box can reserve different amounts of space for their frames.
+    QStyleOptionComboBox combo;
+    combo.initFrom(sizeBox);
+    combo.editable = true;
+    combo.rect.setSize(sizeBox->sizeHint());
+    QStyleOptionSpinBox spin;
+    initStyleOption(&spin);
+    spin.rect.setSize(hint);
+    const auto field = sizeBox->style()->subControlRect(
+        QStyle::CC_ComboBox, &combo, QStyle::SC_ComboBoxEditField, sizeBox);
+    const auto editor = style()->subControlRect(
+        QStyle::CC_SpinBox, &spin, QStyle::SC_SpinBoxEditField, this);
+    hint.setHeight(qMax(combo.rect.height(), field.height() + hint.height() - editor.height()));
+    return hint;
+  }
+};
+
 class SearchPanel : public QWidget {
 protected:
   void paintEvent(QPaintEvent *) override {
@@ -211,20 +236,15 @@ public:
   std::function<FileResult(const FileSearch &)> searchFiles;
   std::function<SourceFormat::Origins *()> sourceOrigins;
   std::function<void()> paragraphDefaultsChanged;
-  bool temporaryPage = false;
-  void setParagraphTarget(const QString &identity, bool saveAs = false) {
-    paragraphKey = identity.isEmpty() ? QString() : "paragraph/files/" + QString::fromLatin1(
-        QCryptographicHash::hash(identity.toUtf8(), QCryptographicHash::Sha256).toHex());
-    if (saveAs)
-      saveParagraphDefault(paragraphKey, fileParagraph);
-    else
-      fileParagraph = paragraphKey.isEmpty() ? QVariantList{} : preferences().value(paragraphKey).toList();
-  }
-  QTextBlockFormat paragraphDefault(bool global = false) const {
-    if (temporaryPage && !global)
-      return {};
-    const auto values = global || fileParagraph.isEmpty()
-        ? preferences().value("paragraph/global").toList() : fileParagraph;
+  QTextBlockFormat paragraphDefault() const {
+    const auto values = preferences().value("paragraph/global").toList();
+    // A spacing-only preference leaves the automatic margins zoom-dependent.
+    if (values.size() == 1) {
+      QTextBlockFormat f;
+      f.setLineHeight(qBound(70.0, values.first().toDouble(), 400.0), QTextBlockFormat::ProportionalHeight);
+      f.setProperty(LayoutMeta::ParagraphDefault, true);
+      return f;
+    }
     if (values.size() != 6)
       return {};
     auto f = Markdown::paragraphFormat(qBound(0, values[0].toInt(), 500),
@@ -232,22 +252,23 @@ public:
                                        qBound(-200, values[2].toInt(), 500),
                                        qBound(0, values[3].toInt(), 500),
                                        qBound(0, values[4].toInt(), 500),
-                                       qBound(70, values[5].toInt(), 400));
+                                        qBound(70.0, values[5].toDouble(), 400.0));
     f.setProperty(LayoutMeta::ParagraphDefault, true);
     return f;
   }
 
 private:
-  QString paragraphKey;
-  QVariantList fileParagraph;
-  static void saveParagraphDefault(const QString &key, const QVariantList &values) {
-    if (key.isEmpty())
-      return;
+  void saveParagraphDefault(const QVariantList &values) {
     if (values.isEmpty())
-      preferences().remove(key);
+      preferences().remove("paragraph/global");
     else
-      preferences().setValue(key, values);
+      preferences().setValue("paragraph/global", values);
     preferences().sync();
+    for (auto *widget : QApplication::allWidgets())
+      if (auto *office = dynamic_cast<Office *>(widget); office && office->paragraphDefaultsChanged) {
+        office->paragraphDefaultsChanged();
+        office->sync();
+      }
   }
   QTextEdit *page;
   Formatting *formatting;
@@ -259,6 +280,8 @@ private:
   QHash<QToolBar *, QAction *> visibilityChecks;
   QComboBox *family = new QComboBox, *size = new QComboBox,
             *styles = new QComboBox;
+  LineSpacingBox *lineSpacing = new LineSpacingBox(size);
+  QToolButton *spacingMenu = new QToolButton;
   QLabel *status = new QLabel;
   QString linkLocation;
   QToolButton *grammarStatus = new QToolButton;
@@ -636,6 +659,88 @@ private:
     page->viewport()->update();
     page->setFocus();
   }
+  void saveLineSpacing(double percent) {
+    auto values = preferences().value("paragraph/global").toList();
+    if (values.size() == 6)
+      values.last() = percent ? percent : Markdown::DefaultLineHeight;
+    else
+      values = percent ? QVariantList{percent} : QVariantList{};
+    saveParagraphDefault(values);
+  }
+  void applyLineSpacing(double percent) {
+    const auto c = page->textCursor();
+    if (!canFormatBody() || c.isNull())
+      return;
+    if (markdownModeAction->isChecked()) {
+      saveLineSpacing(percent);
+      return;
+    }
+    auto *doc = page->document();
+    const int end = qMax(c.selectionStart(), c.selectionEnd() - 1);
+    QTextCursor edit(doc);
+    edit.beginEditBlock();
+    QList<Markdown::FormatChange> changes;
+    for (auto b = doc->findBlock(c.selectionStart()); b.isValid() && b.position() <= end; b = b.next()) {
+      if (Markdown::standaloneFormula(b) || Markdown::horizontalRule(b))
+        continue;
+      auto f = LayoutMeta::storedSpacing(b.blockFormat());
+      f.setProperty(LayoutMeta::LineSpacing, percent);
+      if (percent)
+        f.setLineHeight(percent, QTextBlockFormat::ProportionalHeight);
+      QTextCursor(b).setBlockFormat(f);
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto frag = it.fragment();
+        auto cf = frag.charFormat();
+        const auto css = cf.stringProperty(InlineMeta::ExtraCss);
+        if (!css.contains("line-height", Qt::CaseInsensitive))
+          continue;
+        const auto rest = SourceFormat::withoutProperty(css, "line-height");
+        if (rest.isEmpty())
+          cf.clearProperty(InlineMeta::ExtraCss);
+        else
+          cf.setProperty(InlineMeta::ExtraCss, rest);
+        changes.append({frag.position(), frag.position() + frag.length(), cf});
+      }
+    }
+    Markdown::setFormats(edit, changes);
+    edit.endEditBlock();
+    if (reflowPage)
+      reflowPage();
+    sync();
+  }
+  void buildLineSpacing(QAction *before) {
+    auto *box = new QWidget;
+    auto *row = new QHBoxLayout(box);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(0);
+    lineSpacing->setObjectName("lineSpacingPercent");
+    lineSpacing->setAccessibleName("行距");
+    lineSpacing->setSuffix("%");
+    lineSpacing->setPrefix("行距 ");
+    lineSpacing->setButtonSymbols(QAbstractSpinBox::PlusMinus);
+    lineSpacing->setFixedWidth(lineSpacing->sizeHint().width() + lineSpacing->fontMetrics().horizontalAdvance(".5"));
+    spacingMenu->setObjectName("lineSpacingMenu");
+    spacingMenu->setToolTip("行距默认值");
+    spacingMenu->setAutoRaise(true);
+    spacingMenu->setPopupMode(QToolButton::InstantPopup);
+    spacingMenu->setArrowType(Qt::DownArrow);
+    spacingMenu->setStyleSheet("QToolButton#lineSpacingMenu::menu-indicator { image: none; }");
+    auto *menu = new QMenu(spacingMenu);
+    auto *makeDefault = menu->addAction("设置为默认", this, [this] {
+      saveLineSpacing(lineSpacing->value());
+      applyLineSpacing(0);
+    });
+    connect(menu, &QMenu::aboutToShow, this, [this, makeDefault] {
+      makeDefault->setEnabled(!markdownModeAction->isChecked());
+    });
+    menu->addAction("恢复为默认", this, [this] { applyLineSpacing(0); });
+    spacingMenu->setMenu(menu);
+    row->addWidget(lineSpacing);
+    row->addWidget(spacingMenu);
+    formatBar->insertWidget(before, box);
+    connect(lineSpacing, &QDoubleSpinBox::valueChanged, this, &Office::applyLineSpacing);
+    connect(lineSpacing->findChild<QLineEdit *>(), &QLineEdit::returnPressed, page, [this] { page->setFocus(); });
+  }
   void paragraph() {
     if (page->isReadOnly() || plainEditing)
       return;
@@ -643,12 +748,10 @@ private:
     QDialog dialog(this);
     dialog.setWindowTitle("段落");
     QFormLayout layout(&dialog);
-    enum Scope { Selection, File, Global };
+    enum Scope { Selection, Global };
     QComboBox scope;
     if (!markdownModeAction->isChecked() && !Formatting::protectedBlocks(cursor))
       scope.addItem(cursor.hasSelection() ? "选中段落" : "当前段落", Selection);
-    if (!temporaryPage)
-      scope.addItem("设为当前文件默认值", File);
     scope.addItem("设为全局默认值", Global);
     layout.addRow("应用范围", &scope);
     auto field = [&](QString name, int low = 0, int high = 500) {
@@ -660,14 +763,19 @@ private:
     auto *left = field("左缩进"), *right = field("右缩进");
     auto *first = field("首行缩进", -200);
     auto *before = field("段前间距"), *after = field("段后间距");
-    auto *height = field("行距 (%)", 70, 400);
+    auto *height = new LineSpacingBox;
+    layout.addRow("行距 (%)", height);
     QCheckBox reset;
     layout.addRow(&reset);
     QLabel note;
     layout.addRow(&note);
     auto display = [&](QTextBlockFormat f) {
-      if (f.isEmpty())
-        f = Markdown::standardParagraphFormat(page->document());
+      if (f.isEmpty() || (f.boolProperty(LayoutMeta::ParagraphDefault) &&
+                          !f.hasProperty(QTextFormat::BlockBottomMargin))) {
+        auto standard = Markdown::standardParagraphFormat(page->document());
+        standard.merge(f);
+        f = standard;
+      }
       f = LayoutMeta::logicalSpacing(f);
       left->setValue(qRound(f.hasProperty(LayoutMeta::BaseLeft) ?
                                 f.doubleProperty(LayoutMeta::BaseLeft) : f.leftMargin()));
@@ -676,24 +784,24 @@ private:
       first->setValue(qRound(f.textIndent()));
       before->setValue(qRound(f.topMargin()));
       after->setValue(qRound(f.bottomMargin()));
-      height->setValue(f.lineHeight() > 0 ? qRound(f.lineHeight()) : 100);
+      height->setValue(f.lineHeight() > 0 ? f.lineHeight() : Markdown::DefaultLineHeight);
     };
     bool edited = false;
     auto refresh = [&] {
       const int target = scope.currentData().toInt();
-      reset.setText(target == File ? "跟随全局默认值" : target == Global ? "恢复初始值" : "使用默认值");
-      note.setText(target == Global && !temporaryPage && !fileParagraph.isEmpty() ? "当前文件已单独设置默认值。" :
-                   target != Selection ? "仅用于普通正文，保存在本机。" : QString());
+      reset.setText(target == Global ? "恢复初始值" : "使用默认值");
+      note.setText(target == Global ? "行距适用于正文、标题、列表、引用、表格和代码块。" : QString());
       note.setVisible(!note.text().isEmpty());
-      for (auto *spin : {left, right, first, before, after, height})
+      for (auto *spin : {left, right, first, before, after})
         spin->setEnabled(!reset.isChecked());
+      height->setEnabled(!reset.isChecked());
       // Allow setting the values first and choosing their scope afterwards.
       if (edited && !reset.isChecked())
         return;
       if (reset.isChecked())
-        display(target == Global ? QTextBlockFormat{} : paragraphDefault(target == File));
+        display(target == Global ? QTextBlockFormat{} : paragraphDefault());
       else
-        display(target == Selection ? cursor.blockFormat() : paragraphDefault(target == Global));
+        display(target == Selection ? cursor.blockFormat() : paragraphDefault());
       edited = false;
     };
     connect(&scope, &QComboBox::currentIndexChanged, &dialog, [&] {
@@ -702,8 +810,9 @@ private:
     });
     connect(&reset, &QCheckBox::toggled, &dialog, refresh);
     refresh();
-    for (auto *spin : {left, right, first, before, after, height})
+    for (auto *spin : {left, right, first, before, after})
       connect(spin, &QSpinBox::valueChanged, &dialog, [&] { edited = true; });
+    connect(height, &QDoubleSpinBox::valueChanged, &dialog, [&] { edited = true; });
     QDialogButtonBox ok(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     layout.addRow(&ok);
     connect(&ok, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -715,11 +824,7 @@ private:
       QVariantList values;
       if (!reset.isChecked())
         values = {left->value(), right->value(), first->value(), before->value(), after->value(), height->value()};
-      if (target == File)
-        fileParagraph = values;
-      saveParagraphDefault(target == File ? paragraphKey : "paragraph/global", values);
-      if (paragraphDefaultsChanged)
-        paragraphDefaultsChanged();
+      saveParagraphDefault(values);
       return;
     }
     auto style = Markdown::paragraphFormat(left->value(), right->value(), first->value(),
@@ -730,8 +835,9 @@ private:
     const int end = qMax(cursor.selectionStart(), cursor.selectionEnd() - 1);
     for (auto b = page->document()->findBlock(cursor.selectionStart());
          b.isValid() && b.position() <= end; b = b.next()) {
-      auto f = LayoutMeta::logicalSpacing(b.blockFormat());
+      auto f = LayoutMeta::storedSpacing(b.blockFormat());
       f.clearProperty(BlockMeta::ChineseIndent);
+      f.clearProperty(LayoutMeta::LineSpacing);
       f.merge(style);
       if (reset.isChecked())
         f = Markdown::withoutParagraphDefault(f, page->document());
@@ -1550,6 +1656,18 @@ public:
     family->setEnabled(allowFont);
     size->setEnabled(allowFont);
     auto c = page->textCursor();
+    const bool spacingEnabled = canFormatBody() && !c.isNull() &&
+                                (pure || c.hasSelection() || (!Markdown::standaloneFormula(c.block()) &&
+                                                             !Markdown::horizontalRule(c.block())));
+    lineSpacing->setEnabled(spacingEnabled);
+    spacingMenu->setEnabled(spacingEnabled);
+    lineSpacing->setToolTip(pure ? "行距（全局默认值）" : "行距（当前段落或选中段落）");
+    if (spacingEnabled) {
+      const QSignalBlocker block(lineSpacing);
+      const auto b = page->document()->findBlock(c.selectionStart());
+      const auto spacing = pure ? paragraphDefault().lineHeight() : LayoutMeta::logicalSpacing(b.blockFormat()).lineHeight();
+      lineSpacing->setValue(spacing > 0 ? spacing : Markdown::DefaultLineHeight);
+    }
     auto f = page->currentCharFormat();
     auto *doc = page->document();
     bool hasText = false, colored = true, highlighted = true;
@@ -1797,8 +1915,8 @@ public:
   }
   explicit Office(QTextEdit *p, Formatting *f) : page(p), formatting(f) {
     family->setLineEdit(new ElidedLineEdit(family));
+    size->setLineEdit(new ElidedLineEdit(size));
     family->installEventFilter(this);
-    page->viewport()->installEventFilter(this);
   }
   bool eventFilter(QObject *watched, QEvent *event) override {
     if (watched == family && pendingCodeFonts &&
@@ -1836,17 +1954,6 @@ public:
         }
         firstPaintClick = page->textCursor().hasSelection() ? nullptr : button;
         typingBeforeClick = page->currentCharFormat();
-      }
-      if (watched == page->viewport() && paintingSelection() &&
-          !mouse->modifiers().testFlag(Qt::ShiftModifier) && page->textCursor().hasSelection()) {
-        // Only a press inside the old range can start a text drag. Never
-        // collapse at its old end: it may be many screens away.
-        const auto selection = page->textCursor();
-        const auto hit = page->cursorForPosition(mouse->position().toPoint());
-        if (hit.position() >= selection.selectionStart() && hit.position() <= selection.selectionEnd()) {
-          const auto keep = keepTextView(page);
-          page->setTextCursor(hit);
-        }
       }
     }
     return QWidget::eventFilter(watched, event);
@@ -2222,6 +2329,7 @@ public:
     size->setValidator(sizeValidator);
     for (auto *combo : {styles, family, size})
       format->insertWidget(before, combo);
+    buildLineSpacing(before);
     auto fontFamilyActivated = [this](const QString &chosen) {
       if (chosen == "字体选项…") {
         if (openFontOptions)
@@ -2353,10 +2461,8 @@ public:
     zhIndent = indentation->addAction("中文首行缩进", this, [this] {
       auto c = page->textCursor();
       auto *doc = page->document();
-      const int start = c.hasSelection() ? c.selectionStart()
-                                         : c.block().position();
-      const int end = c.hasSelection() ? c.selectionEnd()
-                                       : c.block().position();
+      const int start = c.selectionStart();
+      const int end = qMax(start, c.selectionEnd() - 1);
       QList<QTextBlock> blocks;
       for (auto b = doc->findBlock(start); b.isValid() && b.position() <= end;
            b = b.next()) {
@@ -2374,10 +2480,14 @@ public:
       QTextCursor edit(doc);
       edit.beginEditBlock();
       for (const auto &b : blocks) {
-          QTextCursor bc(b);
-          auto f = b.blockFormat();
-          f.setProperty(LayoutMeta::ParagraphDefault, false);
-          if (all) {
+        QTextCursor bc(b);
+        auto f = b.blockFormat();
+        if (!f.hasProperty(LayoutMeta::LineSpacing) &&
+            (f.boolProperty(LayoutMeta::ParagraphDefault) ||
+             (!f.hasProperty(LayoutMeta::ParagraphDefault) && Markdown::defaultLineHeight(LayoutMeta::storedSpacing(f)))))
+          f.setProperty(LayoutMeta::LineSpacing, 0.0);
+        f.setProperty(LayoutMeta::ParagraphDefault, false);
+        if (all) {
           f.clearProperty(BlockMeta::ChineseIndent);
           f.setTextIndent(0);
         } else {
@@ -2399,21 +2509,8 @@ public:
     auto addLineSpacing = [&](const QString &label, const QString &key,
                               int percent) {
       auto *a = spacing->addAction(label, this, [this, percent] {
-        auto c = page->textCursor();
-        if (Formatting::protectedBlocks(c))
-          return;
-        const int start = c.selectionStart(), end = c.selectionEnd();
-        QTextCursor edit(page->document());
-        edit.beginEditBlock();
-        for (auto b = page->document()->findBlock(start);
-             b.isValid() && b.position() <= end; b = b.next()) {
-          QTextCursor line(b);
-          auto f = b.blockFormat();
-          f.setProperty(LayoutMeta::ParagraphDefault, false);
-          f.setLineHeight(percent, QTextBlockFormat::ProportionalHeight);
-          line.setBlockFormat(f);
-        }
-        edit.endEditBlock();
+        if (!Formatting::protectedBlocks(page->textCursor()))
+          applyLineSpacing(percent);
       });
       a->setShortcut(QKeySequence(key));
     };

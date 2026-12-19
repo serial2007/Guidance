@@ -571,7 +571,6 @@ class Diary : public QMainWindow {
     if (newTarget) {
       fileLock = std::move(targetLock);
       markdownFilePath = QFileInfo(target).canonicalFilePath();
-      text->setParagraphTarget(markdownFilePath, true);
       text->setAssetDirectory(QFileInfo(target).absolutePath(), true);
       markdownDraft.reset();
     }
@@ -974,7 +973,6 @@ class Diary : public QMainWindow {
                                          : QFileInfo(markdownFilePath).absolutePath());
     recentDraft.reset();
     text->setLinkPage(false);
-    text->setParagraphTarget(documentIdentity());
     text->loadFile(markdownFileContent, markdownFileRich);
     updateAccess();
     text->refreshContext();
@@ -1953,8 +1951,6 @@ class Diary : public QMainWindow {
       text->setLinkPage(temporary);
       text->setEnabled(item != nullptr);
       auto *entry = dynamic_cast<Entry *>(item);
-      if (entry && !temporary)
-        text->setParagraphTarget(documentIdentity());
       text->load(item ? item->data(0, Body).toString() : QString(),
                  item ? item->data(0, Rich).toString() : QString(),
                  item ? item->data(0, LineEnding).toString() : QString(),
@@ -2374,8 +2370,17 @@ class Diary : public QMainWindow {
     text->refreshContext();
     saveLayoutState();
   }
+  void updateMenuSeparator() {
+    // At fractional scales Windows style clips the separator under menu
+    // actions differently from the empty area. Draw one border for the bar.
+    menuBar()->setStyleSheet(style()->objectName() == "windows"
+                                 ? "QMenuBar { border-bottom: 1px solid palette(dark); }"
+                                 : "");
+  }
   bool event(QEvent *event) override {
     const bool handled = QMainWindow::event(event);
+    if (event->type() == QEvent::StyleChange)
+      updateMenuSeparator();
     if (event->type() == QEvent::ApplicationPaletteChange) {
       // Qt caches inherited colors below stylesheet roots, even for rules
       // that only set borders or spacing. Refresh after desktop propagation.
@@ -2705,6 +2710,7 @@ public:
     setWindowTitle("Guidance");
     resize(1150, 680);
     setMenuBar(text->takeMenuBar());
+    updateMenuSeparator();
     text->setupResetLayout([this] { resetDefaultLayout(); });
     text->setAssetDirectory(dir);
     text->setupDataLocation([this](const QString &dir) { return openNotebook(dir); });

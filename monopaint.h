@@ -309,6 +309,19 @@ QRegion centerVisible(Edit *view, QTextBlock first, const QRect &dirty, bool cur
     if constexpr (std::is_base_of_v<QTextEdit, Edit>) {
       if (b.length() == 1 && Markdown::horizontalRule(b))
         drawRule(view, painter, b);
+      // Qt shades the text box, excluding proportional leading between
+      // consecutive code paragraphs. Continue the same fill up to the next row.
+      if (Markdown::code(b) && b.blockFormat().background().style() != Qt::NoBrush &&
+          Markdown::sameCodeBlock(b, b.next())) {
+        auto *doc = view->document()->documentLayout();
+        const auto rect = b.layout()->boundingRect().translated(doc->blockBoundingRect(b).topLeft());
+        const auto next = doc->blockBoundingRect(b.next()).top();
+        if (next > rect.bottom()) {
+          const QPointF offset(view->horizontalScrollBar()->value(), view->verticalScrollBar()->value());
+          painter.fillRect(QRectF(rect.left(), rect.bottom(), rect.width(), next - rect.bottom())
+                               .translated(-offset), paper);
+        }
+      }
       if (view->cursorWidth() && selection.hasSelection()) {
         // Qt's selection format also discards character backgrounds, even
         // with a translucent brush. Tint the already painted row instead.

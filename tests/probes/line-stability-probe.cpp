@@ -381,7 +381,7 @@ int run(int argc, char **argv) {
       auto checkFormat = [&] {
         const auto f = LayoutMeta::logicalSpacing(row.blockFormat());
         if (row.text() != expected || doc->blockCount() != 6 || page->textCursor().block() != row ||
-            f.lineHeightType() != initial.lineHeightType() || f.lineHeight() != 100 ||
+            f.lineHeightType() != initial.lineHeightType() || f.lineHeight() != 125 ||
             f.topMargin() != initial.topMargin() || f.bottomMargin() != initial.bottomMargin() ||
             !f.boolProperty(BlockMeta::HardBreak))
           qFatal("same-line format or text changed at step %d, expected %s got %s", steps,
@@ -477,7 +477,7 @@ int run(int argc, char **argv) {
   custom.setLineHeight(150, QTextBlockFormat::ProportionalHeight);
   c.mergeBlockFormat(custom);
   page->reflowLayout();
-  if (c.blockFormat().lineHeight() != 150 || c.blockFormat().hasProperty(LayoutMeta::BodyLeading))
+  if (LayoutMeta::logicalSpacing(c.blockFormat()).lineHeight() != 150)
     qFatal("explicit line spacing lost");
   // Save before the deferred screen layout has had a chance to run.
   editor->load("first\nmiddle\n\nlast", "");
@@ -646,7 +646,7 @@ int run(int argc, char **argv) {
       if (layout->lineCount() < 2)
         qFatal("expected wrapped composite paragraph");
       for (int i = 1; i < layout->lineCount(); ++i)
-        if (qAbs(layout->lineAt(i).y() - layout->lineAt(i - 1).y() - tallest) > 0.1)
+        if (qAbs(layout->lineAt(i).y() - layout->lineAt(i - 1).y() - qCeil(tallest * 1.25)) > 0.1)
           qFatal("unused taller font missing from visual line height");
       if (document->begin().blockFormat().bottomMargin() <=
           qRound(QFontMetricsF(document->defaultFont()).height() * 0.45))
