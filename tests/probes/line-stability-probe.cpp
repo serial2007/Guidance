@@ -582,6 +582,53 @@ int run(int argc, char **argv) {
       break;
   }
   if (tallest > shortest) {
+    // A Latin space must not enlarge a CJK-only row. Compare the position
+    // of the following row too, including the next row in the same table.
+    for (const auto *md : {"物理层\n数据链路层\n网络层", "- 物理层\n- 数据链路层\n- 网络层",
+                           "1. 物理层\n2. 数据链路层\n3. 网络层", "- [ ] 数据链路层\n- [x] 网络层",
+                           "> 数据链路层\n\n网络层", "## 数据链路层\n\n网络层",
+                           "- 数据链路层 `link`\n- 网络层", "[数据链路层](https://example.org)\n\n网络层",
+                           "| 物理层 | 甲 |\n|---|---|\n| 数据链路层 | 乙 |\n| 网络层 | 丙 |"}) {
+      editor->load(md, {});
+      auto *document = page->document();
+      auto c = document->find("数据链路层");
+      if (auto *table = c.currentTable())
+        Markdown::layoutTable(table, {320, 100}, 4);
+      auto format = c.charFormat();
+      format.setFontFamilies({small});
+      ZoomMeta::setDisplayPointSize(format, 18, ZoomMeta::factor(document));
+      format.setProperty(FontMeta::Queue, QStringList{small, large});
+      format.setProperty(FontMeta::English, large);
+      c.setCharFormat(format);
+      c.setPosition(c.selectionStart() + 2);
+      page->setTextCursor(c);
+      page->reflowLayout();
+      app.processEvents();
+      auto geometry = [&] {
+        const auto row = document->find("数据").block();
+        const auto next = document->find("网络层").block();
+        auto baseline = [&](QTextBlock b) {
+          const auto box = document->documentLayout()->blockBoundingRect(b);
+          const auto line = b.layout()->lineAt(0);
+          return box.y() + line.y() + line.ascent();
+        };
+        if (LayoutMeta::bodyStep(row) < tallest)
+          qFatal("font queue height missing: %s", md);
+        return QPointF(baseline(row), baseline(next));
+      };
+      const auto initial = geometry();
+      QTest::keyClick(page, Qt::Key_Space);
+      if (document->find("数据 链路层").isNull() || geometry() != initial)
+        qFatal("space changed immediate row geometry: %s, (%g,%g) -> (%g,%g), %d lines", md,
+               initial.x(), initial.y(), geometry().x(), geometry().y(), c.block().layout()->lineCount());
+      app.processEvents();
+      if (geometry() != initial)
+        qFatal("space changed settled row geometry: %s", md);
+      page->undoWithCursor();
+      app.processEvents();
+      if (!document->find("数据链路层").hasSelection() || geometry() != initial)
+        qFatal("space undo changed row geometry: %s", md);
+    }
     for (bool overrideEnglish : {true, false}) {
       editor->load(QString("a ").repeated(160) + "\n\nend", {});
       auto *document = page->document();

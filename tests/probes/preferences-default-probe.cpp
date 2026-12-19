@@ -1,4 +1,5 @@
 #include "tests/probe.h"
+#include "tests/testfonts.h"
 #include <QtTest/QTest>
 
 namespace preferences_default_probe {
@@ -11,6 +12,12 @@ int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir dir;
   dataDirectory() = dir.path();
+  QFile empty(dir.filePath("empty.ini"));
+  check(empty.open(QIODevice::WriteOnly), "create existing empty profile");
+  empty.close();
+  QSettings existing(empty.fileName(), QSettings::IniFormat);
+  initializePreferences(existing);
+  check(existing.allKeys().isEmpty(), "do not seed an existing empty profile");
   auto &settings = preferences();
   initializePreferences(settings);
   check(settings.value("cursorBlink").toBool(), "cursor blink enabled in a new profile");
@@ -52,6 +59,20 @@ int run(int argc, char **argv) {
     check(window.close(), "close");
   };
   verifyZoom(100, 100, 100, 12);
+  const TestFonts fonts;
+  const QStringList queue{fonts.primary, fonts.mono};
+  settings.setValue("fontQueue", queue);
+  settings.setValue("englishFontOverride", fonts.latin);
+  settings.sync();
+  {
+    QSettings reopened(settings.fileName(), QSettings::IniFormat);
+    initializePreferences(reopened);
+    check(reopened.value("fontQueue").toStringList() == queue &&
+          reopened.value("englishFontOverride") == fonts.latin, "preserve saved custom fonts on startup");
+  }
+  verifyZoom(100, 100, 100, 12);
+  check(qApp->property("guidanceFontQueue").toStringList() == queue &&
+        qApp->property("guidanceEnglishFont") == fonts.latin, "editor uses saved custom fonts");
   settings.setValue("bodyZoomFactor", 1.78);
   settings.setValue("sourceZoomFactor", 1.89);
   settings.setValue("zoom", 7);

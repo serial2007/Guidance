@@ -10,6 +10,10 @@
 
 namespace MonoMetrics {
 
+inline qreal tabWidth(const QFont &font, const QPaintDevice *device) {
+  return qMax(1.0, 4 * QFontMetricsF(font, device).horizontalAdvance(u'0'));
+}
+
 inline bool isWideCodePoint(uint cp) {
   if (cp < 0x1100)
     return false;

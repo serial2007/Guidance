@@ -309,6 +309,8 @@ void CodeScroll::rebuild(bool enabled) {
     do {
       auto full = std::make_shared<QTextLayout>(b);
       auto opt = doc->defaultTextOption();
+      if (const auto step = b.blockFormat().doubleProperty(LayoutMeta::TabGrid); step > 0)
+        opt.setTabStopDistance(step);
       opt.setWrapMode(QTextOption::NoWrap);
       opt.setAlignment(Qt::AlignLeft);
       full->setTextOption(opt);

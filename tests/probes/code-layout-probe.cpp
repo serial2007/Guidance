@@ -327,8 +327,9 @@ int run(int argc, char **argv) {
   check(first.blockFormat().tabPositions().isEmpty(), "restore natural tabs");
   trigger(scroll);
   {
+    // Keep MARK visible even at the largest scroll offset with four-cell tabs.
     const QStringList prefixes{"abcdefghijklmn", "外部配置与控制", "    │   ├── mem",
-                               "a\tbcd", "中英abc测试123", "e\u0301📁中文012345"};
+                               "a\tbcdefghijkl", "中英abc测试123", "e\u0301📁中文012345"};
     QStringList lines;
     for (const auto &prefix : prefixes)
       lines << prefix + "MARK " + longLine;

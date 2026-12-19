@@ -429,6 +429,14 @@ class WritingPage : public QTextEdit {
       *horizontalOut = best.horizontal;
     return true;
   }
+  static int cellTextWidth(QTextTable *table, int position, int fallback) {
+    const auto cell = table->cellAt(position);
+    const auto sizes = Markdown::widths(table);
+    int width = 0;
+    for (int i = 0; i < cell.columnSpan(); ++i)
+      width += sizes.value(cell.column() + i);
+    return width > 0 ? qMax(1, width - 2 * qCeil(table->format().cellPadding()) - 2) : fallback;
+  }
   QList<int> contentWidths(QTextTable *table) const {
     const int padding = qCeil(2 * table->format().cellPadding()) + 3;
     QList<int> widths(table->columns(), qMax(20, padding + 8));
@@ -765,7 +773,9 @@ public:
       for (auto b = first; b.isValid(); b = b.next()) {
         if (renumber)
           applyMonoMetrics(b);
-        if (!codeScroll.fitsWithoutScroll(b)) {
+        // A short custom-font code line can still need new four-cell stops.
+        if (b.blockFormat().hasProperty(LayoutMeta::TabGrid) || b.text().contains('\t') ||
+            !codeScroll.fitsWithoutScroll(b)) {
           reflowLayout();
           return;
         }
@@ -871,15 +881,8 @@ public:
       int available = qMax(
           40, int(std::floor(double(vpW) - 2.0 * side - baseL - baseR -
                              qMax(0.0, bf.textIndent()))));
-      if (auto *table = QTextCursor(b).currentTable()) {
-        const auto cell = table->cellAt(b.position());
-        const auto sizes = Markdown::widths(table);
-        int width = 0;
-        for (int i = 0; i < cell.columnSpan(); ++i)
-          width += sizes.value(cell.column() + i);
-        if (width > 0)
-          available = qMax(1, width - 2 * qCeil(table->format().cellPadding()) - 2);
-      }
+      if (auto *table = QTextCursor(b).currentTable())
+        available = cellTextWidth(table, b.position(), available);
       for (auto it = b.begin(); !it.atEnd(); ++it) {
         auto frag = it.fragment();
         auto cf = frag.charFormat();
@@ -1199,6 +1202,165 @@ public:
       line.setPosition({line.x(), i * step + baseline - line.ascent()});
     }
   }
+  void alignEditedLines(int start, int end) const {
+    auto *doc = document();
+    auto first = doc->findBlock(start);
+    auto last = doc->findBlock(end);
+    if (!first.isValid())
+      return;
+    // Qt reshapes the whole table even when only one cell changed.
+    // Include neighbouring cells before the first paint, including IME edits.
+    if (auto *table = QTextCursor(first).currentTable())
+      first = table->firstCursorPosition().block();
+    if (!last.isValid())
+      last = doc->lastBlock();
+    if (auto *table = QTextCursor(last).currentTable())
+      last = table->lastCursorPosition().block();
+    const auto stop = last.next();
+    for (auto b = first; b.isValid() && b != stop; b = b.next())
+      alignBodyBaselines(b);
+    alignTabGroups(first, stop);
+  }
+  qreal tabGrid(const QTextCharFormat &format, bool code) const {
+    auto font = format.font().resolve(document()->defaultFont());
+    if (code || format.fontFixedPitch()) {
+      const auto family = MonoMeta::family(format, codeFontFamily());
+      const auto base = format.doubleProperty(MonoMeta::BasePointSize);
+      if (base > 0)
+        font.setPointSizeF(base * ZoomMeta::factor(document()));
+      font.setFamilies({family});
+      font.setLetterSpacing(QFont::AbsoluteSpacing, 0);
+      return MonoMetrics::tabWidth(font, viewport());
+    }
+    // Automatic Latin/CJK runs share a grid, even when the preceding
+    // character switches script. A Song full-width glyph occupies one em.
+    if (format.hasProperty(FontMeta::Queue))
+      font.setFamilies(format.property(FontMeta::Queue).toStringList());
+    else if (format.boolProperty(FontMeta::AutoFamily))
+      font.setFamilies(document()->defaultFont().families());
+    if (isMonospaceFamily(font.family()))
+      return MonoMetrics::tabWidth(font, viewport());
+    const int em = font.pixelSize() > 0 ? font.pixelSize()
+                                        : qRound(font.pointSizeF() * viewport()->logicalDpiY() / 72.0);
+    return 2 * qMax(1, em);
+  }
+  void setTabGrid(const QTextBlock &b, QTextBlockFormat &f) const {
+    const auto text = b.text();
+    const int tab = text.indexOf('\t');
+    if (tab < 0)
+      return;
+    auto *table = QTextCursor(b).currentTable();
+    const bool code = Markdown::code(b);
+    // Coalesce adjacent tabs using the same grid, even across script runs.
+    QList<QPair<int, qreal>> grids;
+    for (auto it = b.begin(); !it.atEnd(); ++it) {
+      const auto fragment = it.fragment();
+      const int start = fragment.position() - b.position();
+      const int at = QStringView(text).mid(start, fragment.length()).indexOf(u'\t');
+      if (at < 0)
+        continue;
+      const auto step = tabGrid(fragment.charFormat(), code);
+      if (grids.isEmpty() || grids.last().second != step)
+        grids.append({start + at, step});
+      if (code || text.indexOf('\t', start + fragment.length()) < 0)
+        break;
+    }
+    const auto grid = grids.first().second;
+    if (code && qFuzzyCompare(grid, tabStopDistance()))
+      return;
+    f.setProperty(LayoutMeta::TabGrid, grid);
+    if (f.boolProperty(LayoutMeta::ScrollTabs))
+      return; // CodeScroll owns the translated stops while clipped.
+    const auto *doc = document();
+    const int depth = f.indent() + (b.textList() ? b.textList()->format().indent() : 0);
+    const qreal indent = depth * doc->indentWidth() + f.textIndent();
+    const qreal available = table ? cellTextWidth(table, b.position(), qFloor(doc->textWidth())) : doc->textWidth();
+    const qreal width = qMax(1.0, available - f.leftMargin() - f.rightMargin() - indent - 1);
+    const qreal offset = code || table ? 0 : f.leftMargin() + indent - canvasLeft - currentSide;
+    QList<QTextOption::Tab> stops;
+    auto next = [offset](qreal x, qreal step) {
+      return (qFloor((x + offset) / step) + 1) * step - offset;
+    };
+    qreal x = 0;
+    if (grids.size() > 1) {
+      // Qt accepts one stop list per paragraph. Shape the fields once to
+      // find the next multiple of each tab's own grid, excluding earlier tabs.
+      QTextLayout measure(b);
+      auto option = doc->defaultTextOption();
+      option.setWrapMode(QTextOption::NoWrap);
+      option.setAlignment(Qt::AlignLeft);
+      measure.setTextOption(option);
+      measure.beginLayout();
+      auto line = measure.createLine();
+      line.setNumColumns(b.length());
+      measure.endLayout();
+      int field = 0, run = 0;
+      for (int i = tab; i >= 0; i = text.indexOf('\t', i + 1)) {
+        if (run + 1 < grids.size() && i >= grids[run + 1].first)
+          ++run;
+        x = next(x + qMax(0.0, line.cursorToX(i) - line.cursorToX(field)), grids[run].second);
+        if (x >= width)
+          break;
+        stops.append(QTextOption::Tab(x, QTextOption::LeftTab));
+        field = i + 1;
+      }
+    }
+    for (x = next(x, grid); x < width; x += grid)
+      stops.append(QTextOption::Tab(x, QTextOption::LeftTab));
+    // One last stop at the text edge: Qt wraps subsequent tabs instead
+    // of falling back to its unrelated default interval in the margin.
+    stops.append(QTextOption::Tab(width, QTextOption::LeftTab));
+    f.setTabPositions(stops);
+  }
+  void alignTabGroups(QTextBlock first, QTextBlock stop) const {
+    auto gridOf = [](const QTextBlock &b) {
+      if (!b.isValid())
+        return 0.0;
+      const auto f = b.blockFormat();
+      return (f.alignment() & (Qt::AlignHCenter | Qt::AlignRight)) &&
+                     !Markdown::code(b) && !QTextCursor(b).currentTable()
+                 ? f.doubleProperty(LayoutMeta::TabGrid) : 0.0;
+    };
+    // Editing or removing the widest row also moves its neighbours.
+    while (gridOf(first.previous()))
+      first = first.previous();
+    while (gridOf(stop))
+      stop = stop.next();
+    for (auto b = first; b.isValid() && b != stop;) {
+      const auto grid = gridOf(b);
+      if (!grid) {
+        b = b.next();
+        continue;
+      }
+      const auto format = b.blockFormat();
+      const bool center = format.alignment().testFlag(Qt::AlignHCenter);
+      QList<QTextLine> rows;
+      qreal room = document()->textWidth();
+      do {
+        document()->documentLayout()->blockBoundingRect(b);
+        const auto text = b.text();
+        const auto *layout = b.layout();
+        for (int i = 0; i < layout->lineCount(); ++i) {
+          const auto line = layout->lineAt(i);
+          if (!QStringView(text).mid(line.textStart(), line.textLength()).contains(u'\t'))
+            continue;
+          rows.append(line);
+          room = qMin(room, line.width() - qMax(line.naturalTextWidth(), line.horizontalAdvance()));
+        }
+        b = b.next();
+      } while (b != stop && gridOf(b) == grid && b.blockFormat().alignment() == format.alignment() &&
+               b.blockFormat().rightMargin() == format.rightMargin());
+      // Move the group by whole cells only. Subtract Qt's per-line
+      // alignment offset, which varies with the text after the last tab.
+      const int cells = qMax(0, qFloor(room / grid));
+      const qreal shift = grid * (center ? qMin(cells, qRound(room / (2 * grid))) : cells);
+      for (auto line : rows) {
+        const auto left = document()->textWidth() - format.rightMargin() - line.width();
+        const auto offset = line.cursorToX(line.textStart()) - line.x();
+        line.setPosition({left + shift - offset, line.y()});
+      }
+    }
+  }
   void stabilizeBodyLines(QTextBlock first = {}, QTextBlock stop = {}) {
     auto *doc = document();
     const bool local = first.isValid();
@@ -1290,8 +1452,14 @@ public:
           logical.setBottomMargin(gap);
         logical.setProperty(LayoutMeta::BodyGap, automatic ? gap : 0);
       }
-      bool ordinary = body && logical.lineHeightType() == QTextBlockFormat::ProportionalHeight &&
-                      qFuzzyCompare(logical.lineHeight(), 100.0);
+      setTabGrid(b, logical);
+      // Paragraph margins are structural. Text in cells, lists, quotes
+      // and headings still needs the same line grid as ordinary prose.
+      const auto percent = logical.lineHeight();
+      bool ordinary = !Markdown::code(b) && !Markdown::horizontalRule(b) &&
+                      logical.lineHeightType() == QTextBlockFormat::ProportionalHeight &&
+                      (qFuzzyCompare(percent, 100.0) ||
+                       (logical.headingLevel() && qFuzzyCompare(percent, 115.0)));
       int height = 0;
       if (ordinary && b.begin().atEnd())
         height = compositeHeight(QTextCursor(b).blockCharFormat());
@@ -1301,14 +1469,17 @@ public:
         auto found = formatHeights.constFind(index);
         if (found == formatHeights.cend()) {
           const auto cf = frag.charFormat();
-          found = formatHeights.insert(index, Markdown::supportsScriptFont(cf) ? compositeHeight(cf) : -1);
+          // Inline code contributes its own font height. Only embedded
+          // objects (images and formulas) require Qt's intrinsic sizing.
+          const bool text = Markdown::textFormat(cf).objectType() == QTextFormat::NoObject;
+          found = formatHeights.insert(index, text ? compositeHeight(cf) : -1);
         }
         ordinary = found.value() >= 0;
         height = qMax(height, found.value());
       }
       if (ordinary && height > 0) {
-        logical.setProperty(LayoutMeta::BodyLeading, true);
-        logical.setLineHeight(height, QTextBlockFormat::FixedHeight);
+        logical.setProperty(LayoutMeta::BodyLeading, qRound(percent));
+        logical.setLineHeight(qCeil(height * percent / 100), QTextBlockFormat::FixedHeight);
       }
       if (logical != f)
         changes.append({b.position(), logical});
@@ -1327,13 +1498,14 @@ public:
     if (!local && !doc->isLayoutEnabled())
       doc->setLayoutEnabled(true);
     for (auto b = first; b.isValid() && b != stop; b = b.next()) {
-      if (!b.blockFormat().boolProperty(LayoutMeta::BodyLeading))
+      if (!b.blockFormat().hasProperty(LayoutMeta::BodyLeading))
         continue;
       doc->documentLayout()->blockBoundingRect(b);
       alignBodyBaselines(b);
     }
     if (stop.isValid())
       alignBodyBaselines(stop);
+    alignTabGroups(first, stop);
   }
   static bool ordinaryRange(QTextBlock first, int end) {
     for (auto b = first; b.isValid(); b = b.next()) {
@@ -1396,6 +1568,11 @@ public:
     const int vpW = qMax(1, viewport()->width());
     const int side = desiredSideMargin(vpW);
     currentSide = side;
+    auto mono = codeFont();
+    mono.setPointSizeF(doc->defaultFont().pointSizeF());
+    const qreal codeTab = MonoMetrics::tabWidth(mono, viewport());
+    if (!qFuzzyCompare(codeTab, tabStopDistance()))
+      setTabStopDistance(codeTab);
     if (doc->textWidth() <= 1)
       doc->setTextWidth(vpW);
     applyMonoMetrics();
@@ -2203,7 +2380,8 @@ public:
         return;
       }
       if (removed || (b.textList() && pos == b.position()) ||
-          b.blockFormat().boolProperty(LayoutMeta::BodyLeading) ||
+          b.blockFormat().hasProperty(LayoutMeta::BodyLeading) ||
+          b.blockFormat().hasProperty(LayoutMeta::TabGrid) || b.text().contains('\t') ||
           b.blockFormat().boolProperty(BlockMeta::HardBreak) ||
           (b.previous().isValid() && b.previous().blockFormat().boolProperty(BlockMeta::HardBreak)) ||
           (Markdown::code(b) && codeWrapMode() != CodeWrap::Wrap) ||
@@ -2214,10 +2392,8 @@ public:
       // Even color-only changes reset line positions. Restore the grid
       // before the first paint, including the block at a separator boundary.
       const int start = std::exchange(baselineStart, -1);
-      if (start >= 0 && !reflowing) {
-        for (auto b = document()->findBlock(start); b.isValid() && b.position() <= baselineEnd; b = b.next())
-          alignBodyBaselines(b);
-      }
+      if (start >= 0 && !reflowing)
+        alignEditedLines(start, baselineEnd);
       if (selectedImage < 0)
         return;
       if (selectedImage + 1 >= document()->characterCount()) {
@@ -3365,7 +3541,8 @@ public:
                             : first;
       if (!c.hasSelection() && !reverseTab) {
         c.beginEditBlock();
-        c.insertText(unit, c.blockCharFormat());
+        c.insertText(c.positionInBlock() <= codeLeadingWhitespace(c.block().text()).size()
+                         ? unit : QStringLiteral("\t"), c.blockCharFormat());
         c.endEditBlock();
         setTextCursor(c);
         ensureCursorVisible();
@@ -3872,16 +4049,6 @@ public:
       return;
     }
     const auto lineMods = event->modifiers() & ~Qt::KeypadModifier;
-    if ((event->key() == Qt::Key_Tab || event->key() == Qt::Key_Backtab) &&
-        (lineMods == Qt::NoModifier || lineMods == Qt::ShiftModifier) &&
-        textCursor().currentTable() && !Markdown::code(textCursor().block())) {
-      auto cursor = textCursor();
-      const bool backwards = event->key() == Qt::Key_Backtab || lineMods == Qt::ShiftModifier;
-      if (cursor.movePosition(backwards ? QTextCursor::PreviousCell : QTextCursor::NextCell))
-        setTextCursor(cursor);
-      event->accept();
-      return;
-    }
     if (isReadOnly()) {
       if (event->matches(QKeySequence::Copy)) {
         if (preferences().value("copyRichByDefault", true).toBool())
@@ -4149,9 +4316,7 @@ public:
     // Qt's preedit range includes the paragraph separator, so its inclusive
     // layout end also resets the next block's baseline before the first paint.
     const auto block = textCursor().block();
-    alignBodyBaselines(block);
-    if (block.next().isValid())
-      alignBodyBaselines(block.next());
+    alignEditedLines(block.position(), block.next().isValid() ? block.next().position() : block.position());
   }
   void openImageFile(const QString &path) {
     imageFiles.watch(path);
@@ -5013,6 +5178,7 @@ class FormulaPanel : public QFrame {
     font.setPointSizeF(qBound(6.0, points, BasePoints * MaxZoomFactor));
     input->setFont(font);
     input->document()->setDefaultFont(font);
+    input->setTabStopDistance(MonoMetrics::tabWidth(font, input->viewport()));
     highlighter->rehighlight();
     percent->setText(QString::number(qRound(100 * font.pointSizeF() / BasePoints)) + "%");
     place();
@@ -5661,6 +5827,7 @@ private:
       size = source->document()->defaultFont().pointSizeF();
     if (size <= 0)
       return;
+    source->setTabStopDistance(MonoMetrics::tabWidth(source->font(), source->viewport()));
     source->highlighter()->refreshTextFormats(qMax(1.0, size));
     source->highlighter()->rehighlight();
   }
@@ -5808,13 +5975,49 @@ private:
     }
     QTextCursor(block).createList(format);
   }
-  template<class Edit> bool indentParagraphs(Edit *edit, bool reverse) {
+  static bool beforeBodyText(const QTextCursor &c, bool rich) {
+    if (c.atBlockStart())
+      return true;
+    const auto line = c.block().text();
+    if (rich || MarkdownHighlighter::isCodeBlock(c.block().userState()))
+      return QStringView(line).left(c.positionInBlock()).trimmed().isEmpty();
+    // In source view, Markdown prefixes occupy real cursor positions.
+    static const QRegularExpression prefix(
+        R"(^[ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)(?:\[[ xX]\](?:[ \t]+|$))?)?(?:#{1,6}(?:[ \t]+|$))?(?:[*_`]+|~~|\[(?=[^\]]+\]\())?)");
+    return c.positionInBlock() <= prefix.match(line).capturedEnd();
+  }
+  static QTextCharFormat tabFormat(const QTextCursor &c) {
+    auto f = c.charFormat();
+    if (f.isImageFormat())
+      return {};
+    if ((c.atBlockStart() || c.atBlockEnd()) && f.isAnchor()) {
+      f.clearProperty(QTextFormat::IsAnchor);
+      f.clearProperty(QTextFormat::AnchorHref);
+    }
+    return f;
+  }
+  template<class Edit> bool handleTab(Edit *edit, bool reverse) {
     auto c = edit->textCursor();
     auto *doc = c.document();
     const bool rich = doc == page->document();
-    if (edit->isReadOnly() || (!rich && doc != source->document()) ||
-        (rich && (c.currentTable() || Markdown::code(c.block()))))
+    // Read-only QTextEdit uses Tab for focus traversal before keyPressEvent.
+    if (rich && c.currentTable() && (edit->isReadOnly() || !Markdown::code(c.block()))) {
+      if (c.movePosition(reverse ? QTextCursor::PreviousCell : QTextCursor::NextCell))
+        edit->setTextCursor(c);
+      return true;
+    }
+    if (edit->isReadOnly() || (!rich && doc != source->document()) || (rich && Markdown::code(c.block())))
       return false;
+    if (!reverse && !c.hasSelection() && !beforeBodyText(c, rich)) {
+      c.beginEditBlock();
+      c.insertText("\t", rich ? tabFormat(c) : QTextCharFormat());
+      c.endEditBlock();
+      edit->setTextCursor(c);
+      if (rich)
+        page->finishLayout();
+      edit->ensureCursorVisible();
+      return true;
+    }
     const int anchor = c.anchor(), pos = c.position();
     const auto first = doc->findBlock(c.selectionStart());
     const auto last = doc->findBlock(qMax(c.selectionStart(), c.selectionEnd() - 1));
@@ -5827,13 +6030,14 @@ private:
         indentListItem(b, reverse ? -1 : 1);
         continue;
       }
-      if (rich && !Markdown::bodyLine(b))
+      if (rich && (QTextCursor(b).currentTable() || Markdown::code(b) ||
+                   Markdown::horizontalRule(b) || Markdown::standaloneFormula(b)))
         continue;
       QTextCursor line(b);
       if (!reverse) {
         if (!rich)
           origins.replace(b.position(), 0, 1);
-        line.insertText("\t", QTextCharFormat());
+        line.insertText("\t", rich ? tabFormat(line) : QTextCharFormat());
       } else {
         const auto text = b.text();
         int count = 0;
@@ -5883,7 +6087,7 @@ private:
       }
       if ((key->key() == Qt::Key_Tab || key->key() == Qt::Key_Backtab) &&
           (mods == Qt::NoModifier || mods == Qt::ShiftModifier) &&
-          indentParagraphs(edit, key->key() == Qt::Key_Backtab || mods == Qt::ShiftModifier))
+          handleTab(edit, key->key() == Qt::Key_Backtab || mods == Qt::ShiftModifier))
         return true;
       if ((key->key() == Qt::Key_Left || key->key() == Qt::Key_Right) &&
           (mods & ~Qt::ShiftModifier) == Qt::ControlModifier) {
@@ -6709,7 +6913,8 @@ private:
       const auto text = b.text();
       const auto line = QStringView(text).trimmed();
       const auto prior = std::exchange(previous, QTextBlock());
-      if ((fence.isEmpty() && (text.startsWith("    ") || text.startsWith('\t'))) ||
+      if ((fence.isEmpty() && (text.startsWith("    ") ||
+                               (text.startsWith('\t') && !atx.matchView(line).hasMatch()))) ||
           fencedLine(line, fence) || line.isEmpty())
         continue;
       if (line.startsWith('#') || line.startsWith('>')) {

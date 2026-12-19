@@ -20,8 +20,10 @@ struct Origins {
 QList<int> tableStarts(const QString &text);
 QString withoutFontSize(const QString &css);
 QString anchorId(const QString &tag);
+// Punctuation at both ends keeps adjacent Markdown emphasis delimiters valid.
+inline QString tabToken(const QString &marker) { return ":" + marker + "tab:"; }
 QString splitStyles(const QString &text, const QString &marker = {}, QStringList *extra = nullptr,
-                    QStringList *anchors = nullptr);
+                    QStringList *anchors = nullptr, const QString &tab = {});
 // Empty marker = unspecified, L/C/R = explicit Markdown alignment.
 struct TableLayout {
   QString alignment;

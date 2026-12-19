@@ -167,6 +167,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
                   int first, int last, const QString &marker, const QString &lineBreak = {},
                   QList<int> *tables = nullptr) {
   const bool tabs = !marker.isEmpty() && text.contains('\t');
+  const auto tab = tabToken(marker);
   const bool tasks = !marker.isEmpty() && text.contains('[');
   if (!tabs && !tasks && !text.contains('|') && !formulas && (lineBreak.isEmpty() || !text.contains('\n')))
     return text;
@@ -179,10 +180,11 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
   // (including setext headings and indented code) keeps its own rules.
   static const QRegularExpression structural(
       R"(^((    |\t)| {0,3}(#{1,6}(\s|$)|>|[-+*]\s|\d+[.)]\s|`{3,}|~{3,}|[-=*_]{2,}\s*$|<(?!(?:span|a)\b)|\[[^\]]+\]:)))");
-  static const QRegularExpression item(R"(^(\t*)(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$))");
+  static const QRegularExpression item(R"(^(\t*)(?:[-+*]|(\d{1,9})[.)])(?:[ \t]+|$))");
+  static const QRegularExpression headingOrQuote(R"(^(\t*)((?:> *)+(?:#{1,6} +)?|#{1,6} +)(\t*))");
   auto prose = [tabs](const QString &s) {
     if (tabs && s.startsWith('\t'))
-      return !item.match(s).hasMatch();
+      return !item.match(s).hasMatch() && !headingOrQuote.match(s).hasMatch();
     return !s.trimmed().isEmpty() && !structural.match(s).hasMatch();
   };
   QString delimiter;
@@ -203,6 +205,23 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
         line += " " + marker + "empty";
     }
     if (tabs && !line.isEmpty()) {
+      // Qt drops trailing whitespace and consumes whitespace following
+      // heading/quote markers. Hide literal tabs only in the parser input.
+      if (line.back().isSpace() && !trimmed.isEmpty() && !fence.match(line).hasMatch()) {
+        int end = line.size();
+        while (end && line.at(end - 1).isSpace())
+          --end;
+        if (end >= item.match(line).capturedEnd())
+          line.replace(end, line.size() - end, line.mid(end).replace('\t', tab));
+      }
+      if (line.contains('\t')) {
+        const auto prefix = headingOrQuote.match(line);
+        if (prefix.hasMatch()) {
+          const int count = prefix.capturedLength(1) + prefix.capturedLength(3);
+          if (count)
+            line.replace(0, prefix.capturedEnd(), prefix.captured(2) + tab.repeated(count));
+        }
+      }
       const auto m = item.match(line);
       const int depth = m.hasMatch() ? m.capturedLength(1) : -1;
       // Without a parent Qt parses a leading tab as indented code. Supply
@@ -210,6 +229,10 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       if (depth > 0 && depth <= 32) {
         for (int level = listDepth + 1; level < depth; ++level)
           output << QString(level, '\t') + "- " + marker + "parent";
+        // A number other than 1 cannot interrupt a Markdown paragraph.
+        // Separate the first nested item from its parent for Qt only.
+        if (depth > listDepth && m.hasCaptured(2) && m.captured(2).toInt() != 1)
+          output << QString();
         output << (m.capturedEnd() == line.size() ? line + " " + marker + "empty" : line);
         listDepth = depth;
         continue;
@@ -221,7 +244,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
         int n = 1;
         while (n < line.size() && line.at(n) == '\t')
           ++n;
-        line.replace(0, n, (marker + "tab").repeated(n));
+        line.replace(0, n, tab.repeated(n));
       }
     }
     const auto match = fence.match(line);
@@ -423,7 +446,8 @@ QString anchorId(const QString &tag) {
 // inside that buffer moves ahead of the text, and an orphan opener can
 // swallow the rest of the document. Balance each physical line for Qt
 // only; leave the editable source and code samples untouched.
-QString splitStyles(const QString &text, const QString &marker, QStringList *extra, QStringList *anchors) {
+QString splitStyles(const QString &text, const QString &marker, QStringList *extra, QStringList *anchors,
+                    const QString &tab) {
   if (!text.contains("style", Qt::CaseInsensitive) && !text.contains("</span", Qt::CaseInsensitive) &&
       !text.contains("</a>", Qt::CaseInsensitive))
     return text;
@@ -474,17 +498,21 @@ QString splitStyles(const QString &text, const QString &marker, QStringList *ext
         continue;
       }
     }
-    if (!style.match(open.captured()).hasMatch())
-      continue;
     const auto body = text.mid(open.capturedEnd(), m.capturedStart() - open.capturedEnd());
+    // Qt's inline HTML importer collapses tabs to spaces, including inside links.
+    const bool protectTabs = !tab.isEmpty() && body.contains('\t');
+    if (!protectTabs && !style.match(open.captured()).hasMatch())
+      continue;
     auto tag = open.captured();
     const auto css = extra ? extraCss(tag) : QString();
-    if ((css.isEmpty() && !body.isEmpty() && !body.contains('\n')) || body.contains('<'))
+    if ((!protectTabs && css.isEmpty() && !body.isEmpty() && !body.contains('\n')) || body.contains('<'))
       continue;
     auto lines = body.split('\n');
     for (auto &line : lines) {
       if (line.isEmpty())
         continue;
+      if (protectTabs)
+        line.replace('\t', tab);
       if (!css.isEmpty()) {
         const auto token = marker + QString::number(extra->size()) + marker;
         extra->append(css);

@@ -140,6 +140,7 @@ constexpr int BodyGap = QTextFormat::UserProperty + 115;
 // True for a view-only paragraph preset, false for an explicit paragraph edit.
 // Older documents have neither and are classified by their logical spacing.
 constexpr int ParagraphDefault = QTextFormat::UserProperty + 118;
+constexpr int TabGrid = QTextFormat::UserProperty + 120;
 
 inline qreal baseLeft(const QTextBlockFormat &f) {
   return f.hasProperty(BaseLeft) ? f.property(BaseLeft).toDouble() : f.leftMargin();
@@ -150,17 +151,23 @@ inline qreal baseRight(const QTextBlockFormat &f) {
 
 inline int bodyStep(const QTextBlock &block) {
   const auto f = block.blockFormat();
-  return f.boolProperty(BodyLeading) && f.lineHeightType() == QTextBlockFormat::FixedHeight
+  return f.hasProperty(BodyLeading) && f.lineHeightType() == QTextBlockFormat::FixedHeight
              ? qRound(f.lineHeight()) : 0;
 }
 
 // The extra pixels belong to the screen layout, never to paragraph styles.
 inline QTextBlockFormat logicalSpacing(QTextBlockFormat f) {
-  if (f.boolProperty(BodyLeading)) {
+  if (f.hasProperty(TabGrid)) {
+    f.clearProperty(TabGrid);
+    if (!f.boolProperty(ScrollTabs))
+      f.clearProperty(QTextFormat::TabPositions);
+  }
+  if (f.hasProperty(BodyLeading)) {
+    const int percent = f.intProperty(BodyLeading);
     f.clearProperty(BodyLeading);
     if (f.lineHeightType() == QTextBlockFormat::LineDistanceHeight ||
         f.lineHeightType() == QTextBlockFormat::FixedHeight)
-      f.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
+      f.setLineHeight(percent == 115 ? 115 : 100, QTextBlockFormat::ProportionalHeight);
   }
   // SingleHeight without a value is Qt's implicit default. Explicit zero
   // percentages and fixed heights, however, can collapse a paragraph.
@@ -808,7 +815,8 @@ inline void read(QTextDocument *doc, QString source) {
   const QString lineBreak = ":" + marker + "br" + marker;
   const QString cssToken = marker + "css";
   QStringList extra, anchors;
-  source = SourceFormat::splitStyles(source, cssToken, &extra, &anchors);
+  const auto tabToken = SourceFormat::tabToken(header);
+  source = SourceFormat::splitStyles(source, cssToken, &extra, &anchors, tabToken);
   const auto preparedSource = SourceFormat::prepareTables(source, header, lineBreak);
   doc->setMarkdown(preparedSource);
   if (!anchors.isEmpty()) {
@@ -843,10 +851,10 @@ inline void read(QTextDocument *doc, QString source) {
       }
     }
   }
-  if (preparedSource.contains(header + "tab")) {
+  if (preparedSource.contains(tabToken)) {
     QTextCursor tab(doc);
-    while (!(tab = doc->find(header + "tab", tab)).isNull())
-      tab.insertText("\t", QTextCharFormat());
+    while (!(tab = doc->find(tabToken, tab)).isNull())
+      tab.insertText("\t");
   }
   if (preparedSource.contains(header + "parent")) {
     QTextCursor parent(doc);
@@ -1291,13 +1299,18 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         // Qt suppresses inline emphasis in headings along with the heading's
         // own bold weight. Only the latter is implied by the leading hashes.
         const bool headingEmphasis = heading && (f.fontItalic() || f.fontStrikeOut());
-        if (value.isEmpty() && !special(f) && (bold || f.fontItalic() || headingEmphasis)) {
+        if (value.isEmpty() && !special(f) && (bold || f.fontItalic() || f.fontStrikeOut())) {
           const QFontInfo face(f.font());
-          if (headingEmphasis || (bold && (!face.bold() || QTextCursor(b).currentTable())) ||
+          const auto text = combined.isNull() ? frag.text() : combined;
+          // A tab at a style boundary belongs outside the delimiters:
+          // "**word<TAB>**" is literal text to a Markdown parser.
+          if (text.startsWith('\t') || text.endsWith('\t') ||
+              headingEmphasis || (bold && (!face.bold() || QTextCursor(b).currentTable())) ||
               (f.fontItalic() && !face.italic())) {
-            const auto text = combined.isNull() ? frag.text() : combined;
             auto inner = text.trimmed();
-            if (!inner.isEmpty()) {
+            if (inner.isEmpty() && text.contains('\t'))
+              value = text;
+            else if (!inner.isEmpty()) {
               const int start = text.indexOf(inner);
               const int end = start + inner.size();
               inner.replace('\\', "\\\\").replace('*', "\\*").replace('`', "\\`")
