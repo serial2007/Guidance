@@ -118,9 +118,10 @@ public:
 protected:
   bool event(QEvent *event) override {
     const bool handled = QWidget::event(event);
-    if (event->type() == QEvent::LayoutRequest && isVisible() && lastHint != sizeHint()) {
-      // QMenuBar tracks the corner's own visibility, but not changes to its
-      // children. Recalculate the right edge even when the bar didn't resize.
+    if (event->type() == QEvent::LayoutRequest && isVisible() &&
+        (lastHint != sizeHint() || width() != sizeHint().width())) {
+      // The bar can resize us while an indicator is briefly hidden, then
+      // coalesce both visibility changes into a request with the old hint.
       lastHint = sizeHint();
       bar->setCornerWidget(this);
     }

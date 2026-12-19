@@ -23,6 +23,12 @@ int run(int argc, char **argv) {
   auto *bar = window.findChild<QToolBar *>("formatToolbar");
   auto *corner = window.menuBar()->cornerWidget();
   auto *mode = corner->findChild<QToolButton *>("paintMode");
+  auto *raw = window.findChild<QMarkdownTextEdit *>();
+  Editor *editor = nullptr;
+  for (auto *w : window.findChildren<QWidget *>())
+    if ((editor = dynamic_cast<Editor *>(w)))
+      break;
+  check(editor && raw, "editor and source view");
   auto navigation = [&] {
     app.processEvents();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
@@ -105,6 +111,18 @@ int run(int argc, char **argv) {
   lock("清除选中格式");
   lock("高亮");
   clickMode("高亮");
+  auto suspend = [&](const QString &name) {
+    editor->showSource(true);
+    app.processEvents();
+    check(raw->isVisible() && mode->isHidden(), "no brush in source");
+    editor->showSource(false);
+    app.processEvents();
+    check(mode->isVisible() && mode->text() == name, "restore after source");
+    editor->setReadOnly(true);
+    check(mode->isHidden(), "no brush in read-only view");
+    editor->setReadOnly(false);
+    check(mode->isVisible() && mode->text() == name, "restore after read-only view");
+  };
   for (const QString name : {"高亮", "文字颜色", "清除选中格式", "加粗", "斜体", "下划线", "删除线"}) {
     page->setPlainText(line);
     page->selectAll();
@@ -125,6 +143,7 @@ int run(int argc, char **argv) {
       return (name == "高亮" ? f.background() : f.foreground()).style() != Qt::NoBrush;
     };
     lock(name);
+    suspend(name);
     drag(0, 5);
     check(applied("alpha") && !applied("beta"), qPrintable(name + ": first application"));
     drag(3, 10);
@@ -160,6 +179,7 @@ int run(int argc, char **argv) {
           QTest::mouseDClick(b, Qt::LeftButton);
           QTest::mouseRelease(b, Qt::LeftButton);
           check(mode->isVisible() && a->isChecked(), "locked brush");
+          suspend("格式刷");
           QTest::keyClick(page, Qt::Key_Escape);
           check(!mode->isVisible() && !a->isChecked(), "escape cancels locked brush");
           break;

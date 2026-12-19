@@ -709,7 +709,7 @@ class WritingPage : public QTextEdit {
 
 public:
   UndoHistory history;
-  std::function<void()> selectionFinished;
+  std::function<void(QMouseEvent *)> selectionFinished;
   QTextCursor objectAt(const QPoint &point) const {
     const int pos = cursorForPosition(point).position();
     for (int index : {pos, pos - 1}) {
@@ -4956,7 +4956,7 @@ public:
     }
     QTextEdit::mouseReleaseEvent(event);
     if (event->button() == Qt::LeftButton && selectionFinished)
-      selectionFinished();
+      selectionFinished(event);
   }
   void updateScrollPastEnd() {
     if (adjustingScrollMargin)
@@ -9300,6 +9300,18 @@ private:
       return text == "$" && formulaPanel->input->closeDelimiter();
     return typeDelimiter(text);
   }
+  bool followPressedLink(QMouseEvent *mouse) {
+    const auto pressed = std::exchange(pressedLink, {});
+    if (pressed.isEmpty() ||
+        (!mouse->modifiers().testFlag(Qt::ControlModifier) &&
+         (mouse->modifiers() != Qt::NoModifier || page->textCursor().hasSelection())) ||
+        page->anchorAt(mouse->position().toPoint()) != pressed)
+      return false;
+    mouseOrigin.reset();
+    if (activateLink)
+      activateLink(pressed);
+    return true;
+  }
   bool eventFilter(QObject *object, QEvent *event) override {
     if ((object == page->viewport() || object == source->viewport() ||
          (formulaPanel && object == formulaPanel->input->viewport())) &&
@@ -9335,7 +9347,7 @@ private:
         const bool follow = mouse->modifiers().testFlag(Qt::ControlModifier) ||
             (mouse->modifiers() == Qt::NoModifier &&
              (rich ? page->linkPage || !linksRequireCtrl() : source->singleClickLinks()));
-        if (mouse->button() == Qt::LeftButton && follow && !(rich && office->paintingSelection()) &&
+        if (mouse->button() == Qt::LeftButton && follow &&
             !(rich ? page->anchorAt(pos) : source->linkAt(pos).href).isEmpty()) {
           QMouseEvent press(QEvent::MouseButtonPress, mouse->position(), mouse->scenePosition(),
                             mouse->globalPosition(), mouse->button(), mouse->buttons(),
@@ -9502,26 +9514,20 @@ private:
         return true;
       }
     }
-    if (object == page->viewport() && !office->paintingSelection() &&
+    if (object == page->viewport() &&
         (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease)) {
       auto *mouse = static_cast<QMouseEvent *>(event);
       if (mouse->button() == Qt::LeftButton) {
-        const auto href = page->anchorAt(mouse->position().toPoint());
         const bool control = mouse->modifiers().testFlag(Qt::ControlModifier);
-        const bool follow = control || (mouse->modifiers() == Qt::NoModifier &&
-                                         (page->linkPage || !linksRequireCtrl()));
         if (event->type() == QEvent::MouseButtonPress) {
-          pressedLink = follow ? href : QString();
-          // Leave ordinary presses to the editor so dragging can select link text.
-          return control && !href.isEmpty();
+          const bool follow = control || (mouse->modifiers() == Qt::NoModifier &&
+                                           (page->linkPage || !linksRequireCtrl()));
+          pressedLink = follow ? page->anchorAt(mouse->position().toPoint()) : QString();
+          return control && !pressedLink.isEmpty();
         }
-        const auto pressed = std::exchange(pressedLink, {});
-        if (follow && !href.isEmpty() && href == pressed &&
-            (control || !page->textCursor().hasSelection())) {
-          if (activateLink)
-            activateLink(href);
-          return true;
-        }
+        // Ctrl-click bypasses the editor so it never moves the selection.
+        if (control)
+          return followPressedLink(mouse);
       }
     }
     if (object == source->viewport() &&
@@ -10345,7 +10351,13 @@ public:
       if (cursorJumped)
         cursorJumped(before);
     };
-    page->selectionFinished = source->selectionFinished = [this] { finishCursorMove(mouseOrigin); };
+    // A press inside selected text leaves the old selection in place until
+    // QTextEdit processes the release. Only then can we distinguish a drag.
+    page->selectionFinished = [this](QMouseEvent *mouse) {
+      if (!followPressedLink(mouse))
+        finishCursorMove(mouseOrigin);
+    };
+    source->selectionFinished = [this] { finishCursorMove(mouseOrigin); };
     connect(outline, &QTreeWidget::itemClicked, this, jump);
     connect(outline, &QTreeWidget::itemActivated, this, jump);
     office->openFontOptions = [this] {

@@ -1379,27 +1379,30 @@ public:
     const bool allowed = !plainEditing && canCopyFormat();
     copyFormat->setEnabled(allowed);
     painter->setEnabled(!page->isReadOnly() && (allowed || (!plainEditing && paintAction == painter)));
-    for (auto *button : painterButtons)
+    // Temporary loss of formatting access suspends a locked tool. Its lifetime
+    // belongs to this window, not to the selection or the current view.
+    const bool active = paintingSelection();
+    cancelPaint->setEnabled(active);
+    paintIndicator->setVisible(active);
+    painter->setChecked(active && paintAction == painter);
+    for (auto *button : painterButtons) {
       button->setEnabled(painter->isEnabled());
+      button->setChecked(painter->isChecked());
+    }
   }
   void setPainter(QAction *action, bool locked = false) {
     paintAction = action;
     painterLocked = locked;
-    cancelPaint->setEnabled(action != nullptr);
-    painter->setChecked(action == painter);
-    for (auto *button : painterButtons)
-      button->setChecked(action == painter);
     if (action) {
       paintIndicator->setText(action->text());
       paintIndicator->setIcon(action->icon());
       paintIndicator->setToolTip(action->text() + (locked ? "（连续）" : "（单次）") + "，点击或按 Esc 退出");
       page->setFocus();
     }
-    paintIndicator->setVisible(action != nullptr);
     syncPainter();
   }
   void applyPainterSelection() {
-    if (!paintAction || page->isReadOnly() || plainEditing || !page->textCursor().hasSelection())
+    if (!paintingSelection() || !page->textCursor().hasSelection())
       return;
     if (paintAction == painter)
       applyBrush();
@@ -1734,7 +1737,9 @@ public:
   QAction *navAction = nullptr;
   QAction *wrapAction = nullptr;
   QAction *overwriteAction = nullptr;
-  bool paintingSelection() const { return paintAction != nullptr; }
+  bool paintingSelection() const {
+    return paintAction && canFormatBody() && paintAction->isEnabled();
+  }
   QToolButton *painterModeButton() const { return paintIndicator; }
   QMenuBar *menuWidget() const { return menus; }
   void matchMenuBarStyle() { matchMenuBarToToolbar(); }
@@ -1808,7 +1813,7 @@ public:
         firstPaintClick = page->textCursor().hasSelection() ? nullptr : button;
         typingBeforeClick = page->currentCharFormat();
       }
-      if (watched == page->viewport() && paintAction) {
+      if (watched == page->viewport() && paintingSelection()) {
         if (type == QEvent::MouseButtonRelease) {
           const auto selection = page->textCursor();
           QTimer::singleShot(0, this, [this, action = paintAction, selection] {
@@ -1833,7 +1838,7 @@ public:
     for (QAction *action : pureDisabledActions)
       if (action)
         action->setEnabled(!on && canFormatBody());
-    if (paintAction && !paintAction->isEnabled())
+    if (paintAction && !painterLocked && !paintingSelection())
       setPainter(nullptr);
     sync();
   }
@@ -2856,7 +2861,7 @@ public:
     for (auto *bar : {format, extra})
       bodyActions.append(bar->actions());
     setPlainEditing = [this, insert, fmt, table, grammarAction, language, codeMenu,
-                       bodyActions, stopPainter](bool on) {
+                       bodyActions](bool on) {
       plainEditing = on;
       const bool writable = canFormatBody();
       for (auto *action : bodyActions)
@@ -2869,8 +2874,6 @@ public:
       codeBar->setEnabled(!on);
       for (auto *bar : {tableBar, inlineBar})
         bar->setEnabled(!on);
-      if (!writable)
-        stopPainter();
       updatePureMarkdownUi(markdownModeAction->isChecked());
     };
     help->addAction("快捷键", this, [this] {

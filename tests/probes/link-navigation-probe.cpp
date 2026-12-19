@@ -47,11 +47,70 @@ static void closeWindow(QPointer<Diary> window) {
   check(window.isNull(), "linked window released");
 }
 
+static void captionClicks(const QTemporaryDir &root) {
+  const auto dir = root.filePath("资料/词库");
+  check(QDir().mkpath(dir), "create notebook root");
+  const QString title = "服务原语的执行次序 · 第 26 页";
+  const QString href = "../../class/大三上/计算机网络原理/第2章%20网络体系结构.pdf#page=26";
+  const auto file = root.filePath("class/大三上/计算机网络原理/第2章 网络体系结构.pdf");
+  check(QDir().mkpath(QFileInfo(file).absolutePath()) && MdStore::writeBytes(file, "test"), "create slide");
+  Diary window(dir);
+  check(window.start(), "caption notebook");
+  window.resize(1280, 760);
+  window.show();
+  auto *editor = editorFor(window);
+  auto *page = window.findChild<QTextEdit *>();
+  auto *source = window.findChild<QMarkdownTextEdit *>();
+  editor->load("[" + title + "](" + href + ")", {});
+  page->setAlignment(Qt::AlignHCenter);
+  QApplication::processEvents();
+  QStringList clicks;
+  editor->activateLink = [&](const QString &link) {
+    clicks << link;
+    check(editor->linkLocation(link) == QDir::toNativeSeparators(file) + "#page=26",
+          "caption target and page");
+  };
+  auto exercise = [&](auto *edit) {
+    edit->setFocus();
+    QApplication::processEvents();
+    auto label = edit->document()->find(title);
+    check(!label.isNull(), "Chinese caption");
+    auto point = [&](int offset) {
+      auto c = label;
+      c.setPosition(label.selectionStart() + offset);
+      return edit->cursorRect(c).center();
+    };
+    auto *view = edit->viewport();
+    const auto pos = point(2);
+    for (bool readOnly : {false, true}) {
+      editor->setReadOnly(readOnly);
+      edit->setTextCursor(label);
+      clicks.clear();
+      QTest::mouseClick(view, Qt::LeftButton, {}, pos);
+      check(clicks.size() == 1, "first click inside an existing selection opens caption");
+      QTest::mouseClick(view, Qt::LeftButton, {}, pos);
+      check(clicks.size() == 2, "next click opens caption once");
+      QTest::mousePress(view, Qt::LeftButton, {}, pos);
+      QTest::mouseMove(view, point(8));
+      QTest::mouseRelease(view, Qt::LeftButton, {}, point(8));
+      check(edit->textCursor().hasSelection() && clicks.size() == 2, "drag selects without following");
+      const auto selection = edit->textCursor().selectedText();
+      QTest::mouseClick(view, Qt::LeftButton, Qt::ControlModifier, pos);
+      check(clicks.size() == 3 && edit->textCursor().selectedText() == selection, "Ctrl click retains selection");
+    }
+    editor->setReadOnly(false);
+  };
+  exercise(page);
+  editor->showSource(true);
+  exercise(source);
+}
+
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
   applyInterfaceStyle("Fusion");
   QTemporaryDir root;
   dataDirectory() = root.path();
+  captionClicks(root);
   check(QDir().mkpath(root.filePath("子 dir")), "mkdir");
   const auto first = root.filePath("index.md");
   const auto child = root.filePath("子 dir/child.md");
