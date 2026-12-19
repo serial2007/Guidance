@@ -65,7 +65,13 @@ int run(int argc, char **argv) {
   action("保存");
   check(!last->data(0, EntryFile).toString().isEmpty(), "saved entries");
   page->moveCursor(QTextCursor::Start);
-  action("查找");
+  window.activateWindow();
+  page->setFocus();
+  check(QTest::qWaitFor([&] { return page->hasFocus(); }), "focus editor for shortcuts");
+  auto shortcut = [](Qt::Key key) {
+    QTest::keyClick(QApplication::focusWidget(), key, Qt::ControlModifier);
+  };
+  shortcut(Qt::Key_F);
   auto *scope = window.findChild<QComboBox *>("searchScope");
   auto *notice = window.findChild<QLabel *>("searchNotice");
   auto *cross = named<QCheckBox>(window, "跨文件");
@@ -77,6 +83,10 @@ int run(int argc, char **argv) {
   const auto fields = panel->findChildren<QLineEdit *>();
   check(fields.size() == 2 && !cross->isChecked() && includePrivate->isHidden(), "local by default");
   auto *needle = fields.first(), *value = fields.last();
+  check(needle->hasFocus(), "Ctrl+F focuses search");
+  shortcut(Qt::Key_F);
+  check(panel->isHidden() && page->hasFocus(), "Ctrl+F from search returns to the document");
+  shortcut(Qt::Key_F);
   auto click = [&](const char *name) { named<QPushButton>(*panel, name)->click(); };
   auto next = [&] { click("下一个"); };
   auto prev = [&] { click("上一个"); };
@@ -93,7 +103,8 @@ int run(int argc, char **argv) {
   check(page->textCursor().selectionStart() == 6, "start of scope");
   prev();
   check(page->textCursor().selectionStart() == 12 && notice->text().contains("回绕"), "selection wrap");
-  action("替换");
+  shortcut(Qt::Key_H);
+  check(value->hasFocus() && needle->text() == "key", "switch to replace without losing the query");
   value->setText("longer");
   click("替换");
   check(page->textCursor().selectionStart() == 6 && notice->text().contains("回绕"), "replace and wrap");
@@ -356,6 +367,10 @@ int run(int argc, char **argv) {
   includePrivate->click();
   scope->setCurrentText("当前词条及子词条");
   click("关闭");
+  shortcut(Qt::Key_H);
+  check(panel->isVisible(), "Ctrl+H opens replace from source");
+  shortcut(Qt::Key_H);
+  check(panel->isHidden() && source->hasFocus(), "Ctrl+H from replace returns to source");
   action("查找");
   check(matchCase->isChecked() && !variants->isChecked() && cross->isChecked() &&
         includePrivate->isChecked() && scope->currentIndex() == 1, "reopen search with all options");

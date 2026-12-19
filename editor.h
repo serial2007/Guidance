@@ -9547,7 +9547,8 @@ private:
       }
       if (target && mods == Qt::ControlModifier &&
           (key->key() == Qt::Key_F || key->key() == Qt::Key_H)) {
-        office->showFindReplace();
+        if (!key->isAutoRepeat())
+          office->toggleSearch(key->key() == Qt::Key_H);
         return true;
       }
     }
@@ -9850,6 +9851,7 @@ public:
     preferences().setValue(navigationKey(), false);
     setOutlinePaneVisible(false);
   }
+  static constexpr int sidebarHeaderHeight = 43;
   std::function<void(bool)> outlineToggled;
   int requestedOutlineWidth() const {
     return outlineRequested ? qMax(navPane->minimumWidth(), savedOutlineWidth) + 4 : 0;
@@ -9993,8 +9995,6 @@ public:
     connect(&outlineWidthTimer, &QTimer::timeout, this, &Editor::applyOutlineWidth);
     page->pureMarkdown = preferences().value("pureMarkdown", false).toBool();
     grammarCheck = preferences().value("grammarCheck", false).toBool();
-    setFrameShape(QFrame::StyledPanel);
-    setFrameShadow(QFrame::Sunken);
     if (qApp)
       qApp->setProperty("guidanceCodeFont", codeFontFamily());
     QFont codeFont = ::codeFont();
@@ -10168,13 +10168,11 @@ public:
     };
     page->enforceListMarkerFonts = [this] { applyListMarkerFonts(); };
     applyGlobal();
-    auto *line = new QFrame;
-    line->setFrameShape(QFrame::HLine);
-    line->setFrameShadow(QFrame::Sunken);
-    layout->addWidget(line);
     auto *navLayout = new QVBoxLayout(navPane);
-    navLayout->setContentsMargins(4, 4, 4, 4);
+    navLayout->setContentsMargins(4, 0, 4, 4);
+    navLayout->setSpacing(0);
     auto *navTitle = new QLabel("大纲");
+    navTitle->setFixedHeight(sidebarHeaderHeight);
     QFont navFont = navTitle->font();
     navFont.setBold(true);
     navTitle->setFont(navFont);

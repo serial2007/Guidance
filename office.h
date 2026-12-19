@@ -296,6 +296,7 @@ private:
   QTextCursor rangeStart, rangeEnd;
   QString scopeRoot;
   bool searchingFiles = false, atTitle = false, freshSearch = true;
+  bool replaceMode = false;
   QWidget *search = new SearchPanel;
   QTextCharFormat brush;
   double brushPoints = 0;
@@ -1439,18 +1440,18 @@ public:
     button("下一个", [this] { find(); });
     replaceControls << replacement << button("替换", [this] { find(false, true); })
                     << button("全部替换", [this] { replaceAll(); });
-    button("关闭", [this] {
-      search->hide();
-      rangeStart = rangeEnd = {};
-      scopeRoot.clear();
-      if (focusActive)
-        focusActive();
-      else
-        page->setFocus();
-    });
+    button("关闭", &Office::closeSearch);
     search->hide();
   }
-  void showFindReplace() { showSearch(); }
+  void closeSearch() {
+    search->hide();
+    rangeStart = rangeEnd = {};
+    scopeRoot.clear();
+    if (focusActive)
+      focusActive();
+    else
+      page->setFocus();
+  }
   bool crossFileSearchOpen() const { return !search->isHidden() && crossFiles->isChecked(); }
   void resetSearchTarget(bool newFile = true, bool opening = false) {
     if (searchingFiles || search->isHidden())
@@ -1470,20 +1471,27 @@ public:
     if (newFile || changed || !crossFiles->isChecked())
       captureScope();
   }
-  void showSearch() {
-    const bool opening = search->isHidden();
-    search->show();
-    if (opening) {
+  void toggleSearch(bool replace) {
+    if (replace && !replacement->isEnabled())
+      return;
+    if (!search->isHidden() && replaceMode == replace) {
+      closeSearch();
+      return;
+    }
+    replaceMode = replace;
+    if (search->isHidden()) {
+      search->show();
       const QSignalBlocker blockCase(matchCase), blockVariants(chineseVariants);
       matchCase->setChecked(preferences().value("search/matchCase", false).toBool());
       chineseVariants->setChecked(preferences().value("search/chineseVariants", true).toBool());
       resetSearchTarget(true, true);
+      QTextCursor c = activeCursor ? activeCursor() : page->textCursor();
+      if (c.hasSelection() && !selectionOnly())
+        findText->setText(c.selectedText());
     }
-    QTextCursor c = activeCursor ? activeCursor() : page->textCursor();
-    if (c.hasSelection() && !selectionOnly())
-      findText->setText(c.selectedText());
-    findText->setFocus();
-    findText->selectAll();
+    auto *field = replace && !findText->text().isEmpty() ? replacement : findText;
+    field->setFocus();
+    field->selectAll();
   }
   bool canCopyFormat() const {
     const auto c = page->textCursor();
@@ -2283,13 +2291,16 @@ public:
       if (configureRedoLimit)
         configureRedoLimit();
     });
-    standardAction(edit, "查找", "edit-find", [this] {
-      showSearch();
-    })->setShortcut(QKeySequence::Find);
+    auto *findAction = standardAction(edit, "查找", "edit-find", [this] {
+      toggleSearch(false);
+    });
+    findAction->setShortcut(QKeySequence::Find);
+    findAction->setAutoRepeat(false);
     auto *replaceAction = standardAction(edit, "替换", "edit-find-replace", [this] {
-      showSearch();
+      toggleSearch(true);
     });
     replaceAction->setShortcut(QKeySequence("Ctrl+H"));
+    replaceAction->setAutoRepeat(false);
     writeActions << replaceAction;
     edit->addAction("定位到段落…", QKeySequence("Ctrl+G"), this, [this] {
       bool ok;

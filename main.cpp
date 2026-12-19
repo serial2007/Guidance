@@ -2790,7 +2790,7 @@ public:
       layout->setSpacing(0);
       auto *bar = new QToolBar;
       bar->setIconSize({16, 16});
-      bar->setFixedHeight(43);
+      bar->setFixedHeight(Editor::sidebarHeaderHeight);
       bar->setStyleSheet(
           "QToolBar {border:none; padding: 0 1px; spacing:0px;}");
       auto *header = new QHBoxLayout;
