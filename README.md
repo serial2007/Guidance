@@ -184,4 +184,9 @@ ctest --test-dir build -C Release --output-on-failure
 
 Guidance 原创代码和文档采用 [MIT 许可证](LICENSE)。
 
-内置组件和图标沿用各自的许可证：[QMarkdownTextEdit](third_party/qmarkdowntextedit/LICENSE) 和 [PrismJS](third_party/prismjs/LICENSE) 为 MIT，[MathJax](third_party/mathjax/LICENSE) 为 Apache-2.0，KDE [Breeze](resources/icons/breeze/COPYING-ICONS) 和 [Oxygen](resources/icons/oxygen/COPYING) 图标为 LGPL-3.0-or-later。
+第三方代码沿用上游许可证：[QMarkdownTextEdit](third_party/qmarkdowntextedit/LICENSE) 和 [PrismJS](third_party/prismjs/LICENSE) 为 MIT，[MathJax](third_party/mathjax/LICENSE) 为 Apache-2.0。
+
+图标按原作者的授权使用：
+
+- [KDE Breeze](https://invent.kde.org/frameworks/breeze-icons)：[LGPL-3.0-or-later](resources/icons/breeze/COPYING-ICONS)，包括由 KWrite 图标转换的 ICO 和 [QMarkdownTextEdit 随附的 6 个图标](third_party/qmarkdowntextedit/media/NOTICE)。
+- [KDE Oxygen](https://invent.kde.org/frameworks/oxygen-icons)：[LGPL-3.0-or-later](resources/icons/oxygen/COPYING)。
