@@ -16,9 +16,11 @@
 #include <QSvgRenderer>
 #include <QXmlStreamReader>
 
-// Keep the static module's bytecode loader linked even without a QML plugin.
 inline void initMathJaxCache() {
+#ifdef GUIDANCE_MATHJAX_CACHE
+  // Keep the static module's bytecode loader linked even without a QML plugin.
   Q_INIT_RESOURCE(qmlcache_GuidanceMathJax);
+#endif
 }
 
 namespace Formula {
@@ -110,9 +112,15 @@ public:
   }
 
 private:
+  static QJSValue loadModule(QJSEngine &engine) {
+    // Qt's generated validator shares mutable state across engines during import.
+    static std::mutex importMutex;
+    std::lock_guard<std::mutex> lock(importMutex);
+    return engine.importModule(QStringLiteral(":/MathJax/mathjax_bundle.mjs"));
+  }
   void run() {
     QJSEngine engine;
-    const auto module = engine.importModule(QStringLiteral(":/MathJax/mathjax_bundle.mjs"));
+    const auto module = loadModule(engine);
     if (module.isError())
       qWarning() << "Cannot load MathJax:" << module.toString();
     auto fn = module.property(QStringLiteral("render"));

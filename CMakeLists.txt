@@ -22,6 +22,10 @@ qt_add_qml_module(GuidanceMathJax STATIC
     URI MathJax RESOURCE_PREFIX / OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/MathJax"
     NO_PLUGIN NO_GENERATE_QMLTYPES NO_LINT
     QML_FILES ${mathjax})
+get_target_property(mathjax_no_cachegen GuidanceMathJax QT_QML_MODULE_NO_CACHEGEN)
+if(NOT mathjax_no_cachegen)
+  target_compile_definitions(GuidanceMathJax INTERFACE GUIDANCE_MATHJAX_CACHE)
+endif()
 
 # https://github.com/pbek/qmarkdowntextedit @ 1cf4547b33ab3dbb29f4cf76a3a0ecbf3f8e2a98 (MIT)
 set(md third_party/qmarkdowntextedit)
