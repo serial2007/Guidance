@@ -141,6 +141,13 @@ constexpr int BodyGap = QTextFormat::UserProperty + 115;
 // Older documents have neither and are classified by their logical spacing.
 constexpr int ParagraphDefault = QTextFormat::UserProperty + 118;
 
+inline qreal baseLeft(const QTextBlockFormat &f) {
+  return f.hasProperty(BaseLeft) ? f.property(BaseLeft).toDouble() : f.leftMargin();
+}
+inline qreal baseRight(const QTextBlockFormat &f) {
+  return f.hasProperty(BaseRight) ? f.property(BaseRight).toDouble() : f.rightMargin();
+}
+
 inline int bodyStep(const QTextBlock &block) {
   const auto f = block.blockFormat();
   return f.boolProperty(BodyLeading) && f.lineHeightType() == QTextBlockFormat::FixedHeight
@@ -353,6 +360,32 @@ inline double storedFontSize(const QTextCharFormat &f, double zoom) {
 }
 
 namespace Markdown {
+struct FormatChange {
+  int from, to;
+  QTextCharFormat format;
+};
+inline void setFormats(QTextCursor &edit, const QList<FormatChange> &changes) {
+  for (const auto &change : changes) {
+    edit.setPosition(change.from);
+    edit.setPosition(change.to, QTextCursor::KeepAnchor);
+    edit.setCharFormat(change.format);
+  }
+}
+// Work on a copy of the cursor. Character and paragraph marker updates
+// belong to the same undo step and must trigger a single layout pass.
+inline void applyFormats(QTextCursor edit, const QList<FormatChange> &changes,
+                         const QList<QPair<int, QTextCharFormat>> &markers = {}) {
+  if (changes.isEmpty() && markers.isEmpty())
+    return;
+  edit.beginEditBlock();
+  setFormats(edit, changes);
+  for (const auto &marker : markers) {
+    edit.setPosition(marker.first);
+    edit.setBlockCharFormat(marker.second);
+  }
+  edit.endEditBlock();
+}
+
 inline int paragraphGap(const QTextDocument *doc) {
   const double height = doc ? QFontMetricsF(doc->defaultFont()).height() : 15.0;
   return qMax(3, qRound(height * 0.55));
@@ -1041,10 +1074,6 @@ inline QString write(QTextDocument *doc, bool pure = false) {
   std::unique_ptr<QTextDocument> pureDoc;
   if (pure) {
     pureDoc = cloneDocument(doc);
-    struct FormatChange {
-      int from, to;
-      QTextCharFormat format;
-    };
     QList<FormatChange> changes;
     for (auto b = pureDoc->begin(); b.isValid(); b = b.next()) {
       for (auto it = b.begin(); !it.atEnd(); ++it) {
@@ -1057,16 +1086,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
           changes.append({frag.position(), frag.position() + frag.length(), nf});
       }
     }
-    if (!changes.isEmpty()) {
-      QTextCursor edit(pureDoc.get());
-      edit.beginEditBlock();
-      for (const auto &change : changes) {
-        edit.setPosition(change.from);
-        edit.setPosition(change.to, QTextCursor::KeepAnchor);
-        edit.setCharFormat(change.format);
-      }
-      edit.endEditBlock();
-    }
+    applyFormats(QTextCursor(pureDoc.get()), changes);
   }
   QTextDocument *sourceDoc = pure ? pureDoc.get() : doc;
   const QFont defaultFont = doc->defaultFont();

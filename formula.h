@@ -399,6 +399,28 @@ inline bool svgViewBoxInfo(const QString &svgText, double *w10, double *h10,
   return true;
 }
 
+inline QString assetPath(const QTextDocument *doc, const QString &asset) {
+  if (doc) {
+    const auto resolved = doc->baseUrl().resolved(QUrl(asset));
+    if (resolved.isLocalFile() && !resolved.toLocalFile().isEmpty())
+      return resolved.toLocalFile();
+  }
+  return QDir(dataDirectory()).filePath(asset);
+}
+
+inline QString loadSvg(const QTextDocument *doc, const QString &asset,
+                       const QString &source, bool display) {
+  if (asset.endsWith(QLatin1String(".svg"), Qt::CaseInsensitive)) {
+    QFile file(assetPath(doc, asset));
+    if (file.open(QIODevice::ReadOnly)) {
+      const auto svg = QString::fromUtf8(file.readAll());
+      if (!svg.isEmpty())
+        return svg;
+    }
+  }
+  return mathjaxSvg(source, display);
+}
+
 inline double formulaDescentFraction(QTextDocument *doc,
                                      const QTextCharFormat &cf) {
   if (cf.hasProperty(FormulaMeta::DescentFraction))
@@ -414,22 +436,7 @@ inline double formulaDescentFraction(QTextDocument *doc,
   const auto cached = cache.constFind(key);
   if (cached != cache.constEnd())
     return cached.value();
-  QString svg;
-  if (asset.endsWith(QLatin1String(".svg"), Qt::CaseInsensitive)) {
-    QString path;
-    if (doc) {
-      const QUrl resolved = doc->baseUrl().resolved(QUrl(asset));
-      if (resolved.isLocalFile())
-        path = resolved.toLocalFile();
-    }
-    if (path.isEmpty())
-      path = QDir(dataDirectory()).filePath(asset);
-    QFile file(path);
-    if (file.open(QIODevice::ReadOnly))
-      svg = QString::fromUtf8(file.readAll());
-  }
-  if (svg.isEmpty())
-    svg = mathjaxSvg(source, display);
+  const auto svg = loadSvg(doc, asset, source, display);
   double descent = 0.0;
   if (!svg.isEmpty())
     svgViewBoxInfo(svg, nullptr, nullptr, &descent);
@@ -472,23 +479,8 @@ inline QImage displayImage(QTextDocument *doc, const QTextCharFormat &cf,
   if (cachedDisplay != displayCache.constEnd() &&
       !cachedDisplay.value().isNull())
     return cachedDisplay.value();
-  QString svg;
   const QString asset = cf.toImageFormat().name();
-  if (asset.endsWith(QLatin1String(".svg"), Qt::CaseInsensitive)) {
-    QString path;
-    if (doc) {
-      const QUrl resolved = doc->baseUrl().resolved(QUrl(asset));
-      if (resolved.isLocalFile())
-        path = resolved.toLocalFile();
-    }
-    if (path.isEmpty())
-      path = QDir(dataDirectory()).filePath(asset);
-    QFile file(path);
-    if (file.open(QIODevice::ReadOnly))
-      svg = QString::fromUtf8(file.readAll());
-  }
-  if (svg.isEmpty())
-    svg = mathjaxSvg(source, display);
+  const auto svg = loadSvg(doc, asset, source, display);
   if (!svg.isEmpty()) {
     QRectF contentFrac;
     if (totalH > 0.01 && (padTop > 0.001 || padBottom > 0.001))
@@ -503,15 +495,7 @@ inline QImage displayImage(QTextDocument *doc, const QTextCharFormat &cf,
   }
   if (asset.isEmpty())
     return {};
-  QString path;
-  if (doc) {
-    const QUrl resolved = doc->baseUrl().resolved(QUrl(asset));
-    if (resolved.isLocalFile())
-      path = resolved.toLocalFile();
-  }
-  if (path.isEmpty())
-    path = QDir(dataDirectory()).filePath(asset);
-  const QImage master(path);
+  const QImage master(assetPath(doc, asset));
   if (master.isNull())
     return {};
   return smoothScale(master, target);
@@ -530,25 +514,9 @@ inline QString formulaSvgForVector(QTextDocument *doc,
   const auto cached = cache.constFind(key);
   if (cached != cache.constEnd())
     return cached.value();
-  QString svg;
-  if (asset.endsWith(QLatin1String(".svg"), Qt::CaseInsensitive)) {
-    QString path;
-    if (doc) {
-      const QUrl resolved = doc->baseUrl().resolved(QUrl(asset));
-      if (resolved.isLocalFile())
-        path = resolved.toLocalFile();
-    }
-    if (path.isEmpty())
-      path = QDir(dataDirectory()).filePath(asset);
-    QFile file(path);
-    if (file.open(QIODevice::ReadOnly))
-      svg = QString::fromUtf8(file.readAll());
-  }
-  if (svg.isEmpty())
-    svg = mathjaxSvg(source, display);
+  const auto svg = flattenExtenders(loadSvg(doc, asset, source, display));
   if (cache.size() > 512)
     cache.clear();
-  svg = flattenExtenders(svg);
   cache.insert(key, svg);
   return svg;
 }

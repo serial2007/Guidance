@@ -2334,23 +2334,6 @@ public:
     auto *para = format->addAction(image("format-line-spacing-double"),
                                    "段落和行距…", this, &Office::paragraph);
     zhIndent = indentation->addAction("中文首行缩进", this, [this] {
-      auto indentWidth = [&](const QTextBlock &b) {
-        auto *doc = page->document();
-        double size = doc->defaultFont().pointSizeF();
-        for (auto it = b.begin(); !it.atEnd(); ++it) {
-          const auto frag = it.fragment();
-          const auto cf = frag.charFormat();
-          if (cf.fontPointSize() > 0 && !frag.text().trimmed().isEmpty()) {
-            size = cf.fontPointSize();
-            break;
-          }
-        }
-        QFont font = doc->defaultFont();
-        if (size > 0)
-          font.setPointSizeF(size);
-        return qMax(0, qRound(QFontMetricsF(font, page->viewport())
-                                  .horizontalAdvance(QStringLiteral("中中"))));
-      };
       auto c = page->textCursor();
       auto *doc = page->document();
       const int start = c.hasSelection() ? c.selectionStart()
@@ -2382,7 +2365,7 @@ public:
           f.setTextIndent(0);
         } else {
           f.setProperty(BlockMeta::ChineseIndent, 2);
-          f.setTextIndent(indentWidth(b));
+          f.setTextIndent(Formatting::chineseIndentWidth(page, b));
         }
         bc.setBlockFormat(f);
       }
@@ -2557,7 +2540,7 @@ public:
     table->addSeparator();
     table->addActions({commands["左侧插列"], commands["右侧插列"], commands["删列"]});
     table->addSeparator();
-    auto *mergeCells = table->addAction(
+    table->addAction(
         image("edit-table-cell-merge"), "合并选中单元格", this, [this] {
           auto c = page->textCursor();
           if (auto *t = c.currentTable(); t && c.hasComplexSelection()) {
@@ -2570,18 +2553,18 @@ public:
           }
         });
 
-    auto *splitCells = table->addAction(image("edit-table-cell-split"),
-                                        "拆分合并的单元格", this, [this] {
-                                          auto c = page->textCursor();
-                                          if (auto *t = c.currentTable()) {
-                                            auto cell = t->cellAt(c);
-                                            c.beginEditBlock();
-                                            t->splitCell(cell.row(), cell.column(), 1, 1);
-                                            Markdown::normalizeTable(t);
-                                            c.endEditBlock();
-                                            if (reflowPage) reflowPage();
-                                          }
-                                        });
+    table->addAction(image("edit-table-cell-split"), "拆分合并的单元格", this, [this] {
+      auto c = page->textCursor();
+      if (auto *t = c.currentTable()) {
+        auto cell = t->cellAt(c);
+        c.beginEditBlock();
+        t->splitCell(cell.row(), cell.column(), 1, 1);
+        Markdown::normalizeTable(t);
+        c.endEditBlock();
+        if (reflowPage)
+          reflowPage();
+      }
+    });
 
     table->addAction("单元格底色…", this, [this] {
       auto c = page->textCursor();
@@ -2828,13 +2811,7 @@ public:
     connect(markdownModeAction, &QAction::toggled, this, [this](bool on) {
       preferences().setValue("pureMarkdown", on);
       preferences().sync();
-      if (markdownModeButton && markdownModeButton->isChecked() != on) {
-        QSignalBlocker block(markdownModeButton);
-        markdownModeButton->setChecked(on);
-      }
-      updatePureMarkdownUi(on);
-      if (setPureMarkdown)
-        setPureMarkdown(on);
+      setPureMarkdownMode(on);
     });
     auto *cursorMenu = view->addMenu("光标样式");
     auto *blink = cursorMenu->addAction("光标闪烁");

@@ -140,21 +140,6 @@ inline void applyInterfaceStyle(const QString &key) {
 class Formatting {
   QTextEdit *page;
   ImageFiles &imageFiles;
-  struct Run {
-    int a, b;
-    QTextCharFormat format;
-  };
-  static void applyRuns(QTextCursor c, const QList<Run> &runs) {
-    if (runs.isEmpty())
-      return;
-    c.beginEditBlock();
-    for (const auto &run : runs) {
-      c.setPosition(run.a);
-      c.setPosition(run.b, QTextCursor::KeepAnchor);
-      c.setCharFormat(run.format);
-    }
-    c.endEditBlock();
-  }
   static QSpinBox *number(int low, int high, int value, QString suffix = {}) {
     auto *box = new QSpinBox;
     box->setRange(low, high);
@@ -354,7 +339,7 @@ public:
     const auto c = page->textCursor();
     if (!c.hasSelection() || page->isReadOnly())
       return;
-    QList<Run> runs;
+    QList<Markdown::FormatChange> runs;
     selectedTextRuns(c, [&](int from, int to, QTextCharFormat f) {
       const auto before = f;
       update(f);
@@ -362,7 +347,7 @@ public:
       if (f != before)
         runs.append({from, to, f});
     }, includeFormulas);
-    applyRuns(c, runs);
+    Markdown::applyFormats(c, runs);
   }
   static QList<QPair<int, int>> inlineCodeRanges(const QTextBlock &block) {
     QList<QPair<int, int>> result;
@@ -541,14 +526,14 @@ public:
           f.clearProperty(QTextFormat::FontSizeAdjustment);
         });
     } else if (cursor.hasSelection()) {
-      QList<Run> runs;
+      QList<Markdown::FormatChange> runs;
       selectedTextRuns(cursor, [&](int from, int to, QTextCharFormat f) {
         const auto before = f;
         defaultTextSize(f, doc, doc->findBlock(from).blockFormat().headingLevel());
         if (f != before)
           runs.append({from, to, f});
       });
-      applyRuns(cursor, runs);
+      Markdown::applyFormats(cursor, runs);
       // A list marker's size is inherited by the whole item on HTML import.
       for (auto b = doc->findBlock(cursor.selectionStart());
            b.isValid() && b.position() < cursor.selectionEnd(); b = b.next()) {
@@ -571,14 +556,6 @@ public:
   // Zero selects the enclosing style; a negative value steps the current size.
   void changeCodeFontSizes(std::function<double(double)> nextSize,
                            double absolutePoints = -1.0) {
-    struct Change {
-      int from, to;
-      QTextCharFormat format;
-    };
-    struct BlockChange {
-      int position;
-      QTextCharFormat format;
-    };
     auto *doc = page->document();
     const QTextCursor original = page->textCursor();
     const bool hasSelection = original.hasSelection();
@@ -597,8 +574,8 @@ public:
       const double next = nextSize(base);
       return next > 0.01 ? next : base;
     };
-    QList<Change> changes;
-    QList<BlockChange> blockChanges;
+    QList<Markdown::FormatChange> changes;
+    QList<QPair<int, QTextCharFormat>> blockChanges;
     auto resized = [&](const QTextCharFormat &format, int level) {
       QTextCharFormat next = format;
       if (absolutePoints == 0) {
@@ -702,26 +679,20 @@ public:
           inlineSegments.append({block, range});
       }
     };
-    if (hasSelection) {
-      for (auto b = doc->findBlock(selStart);
-           b.isValid() && b.position() < selEnd; b = b.next()) {
-        if (b.position() + b.length() <= selStart)
-          continue;
-        if (Markdown::code(b))
-          addCodeRun(b);
-        else {
-          addInlineSegments(b);
-          addFormulaImages(b);
-        }
-      }
-    } else {
-      const QTextBlock b = original.block();
+    auto collect = [&](const QTextBlock &b) {
       if (Markdown::code(b))
         addCodeRun(b);
       else {
         addInlineSegments(b);
         addFormulaImages(b);
       }
+    };
+    if (hasSelection) {
+      for (auto b = doc->findBlock(selStart); b.isValid() && b.position() < selEnd; b = b.next())
+        if (b.position() + b.length() > selStart)
+          collect(b);
+    } else {
+      collect(original.block());
     }
     for (const auto &item : inlineSegments) {
       const QTextBlock &b = item.first;
@@ -742,27 +713,30 @@ public:
     }
     if (changes.isEmpty() && blockChanges.isEmpty())
       return;
-    QTextCursor edit(doc);
-    edit.beginEditBlock();
-    for (const auto &change : changes) {
-      edit.setPosition(change.from);
-      edit.setPosition(change.to, QTextCursor::KeepAnchor);
-      edit.setCharFormat(change.format);
-    }
-    for (const auto &change : blockChanges) {
-      edit.setPosition(change.position);
-      edit.setBlockCharFormat(change.format);
-    }
-    edit.endEditBlock();
-    QTextCursor restored = page->textCursor();
-    if (hasSelection) {
-      restored.setPosition(original.anchor());
-      restored.setPosition(original.position(), QTextCursor::KeepAnchor);
-    } else {
-      restored.setPosition(original.position());
-    }
-    page->setTextCursor(restored);
+    Markdown::applyFormats(QTextCursor(doc), changes, blockChanges);
+    restoreSelection(page, original);
     page->viewport()->update();
+  }
+
+  static void restoreSelection(QTextEdit *page, const QTextCursor &original) {
+    QTextCursor restored = page->textCursor();
+    restored.setPosition(original.anchor());
+    if (original.hasSelection())
+      restored.setPosition(original.position(), QTextCursor::KeepAnchor);
+    page->setTextCursor(restored);
+  }
+
+  static int chineseIndentWidth(const QTextEdit *page, const QTextBlock &block) {
+    auto font = page->document()->defaultFont();
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+      const auto frag = it.fragment();
+      const auto size = frag.charFormat().fontPointSize();
+      if (size > 0 && !frag.text().trimmed().isEmpty()) {
+        font.setPointSizeF(size);
+        break;
+      }
+    }
+    return qMax(0, qRound(QFontMetricsF(font, page->viewport()).horizontalAdvance(QStringLiteral("中中"))));
   }
 
   static bool isWesternCharacter(QChar ch) {
@@ -831,11 +805,7 @@ public:
       page->setFocus();
       return;
     }
-    struct Change {
-      int from, to;
-      QTextCharFormat format;
-    };
-    QList<Change> changes;
+    QList<Markdown::FormatChange> changes;
     QList<QTextBlock> items;
     const int start = original.selectionStart(), end = original.selectionEnd();
     for (auto b = doc->findBlock(start);
@@ -883,16 +853,9 @@ public:
       edit.setPosition(item.position());
       edit.setBlockCharFormat(makeDefault(item.charFormat(), listKind(item) == QTextListFormat::ListDecimal));
     }
-    for (const auto &change : changes) {
-      edit.setPosition(change.from);
-      edit.setPosition(change.to, QTextCursor::KeepAnchor);
-      edit.setCharFormat(change.format);
-    }
+    Markdown::setFormats(edit, changes);
     edit.endEditBlock();
-    QTextCursor restored = page->textCursor();
-    restored.setPosition(original.anchor());
-    restored.setPosition(original.position(), QTextCursor::KeepAnchor);
-    page->setTextCursor(restored);
+    restoreSelection(page, original);
     page->viewport()->update();
     page->setFocus();
   }
@@ -901,11 +864,7 @@ public:
     auto original = page->textCursor();
     if (!original.hasSelection())
       return;
-    struct Change {
-      int from, to;
-      QTextCharFormat format;
-    };
-    QList<Change> changes;
+    QList<Markdown::FormatChange> changes;
     auto *doc = page->document();
     const int start = original.selectionStart(), end = original.selectionEnd();
     for (auto b = doc->findBlock(start); b.isValid() && b.position() < end;
@@ -950,18 +909,8 @@ public:
         }
       }
     }
-    QTextCursor edit(doc);
-    edit.beginEditBlock();
-    for (const auto &change : changes) {
-      edit.setPosition(change.from);
-      edit.setPosition(change.to, QTextCursor::KeepAnchor);
-      edit.setCharFormat(change.format);
-    }
-    edit.endEditBlock();
-    QTextCursor restored = page->textCursor();
-    restored.setPosition(original.anchor());
-    restored.setPosition(original.position(), QTextCursor::KeepAnchor);
-    page->setTextCursor(restored);
+    Markdown::applyFormats(QTextCursor(doc), changes);
+    restoreSelection(page, original);
     page->viewport()->update();
   }
 

@@ -588,28 +588,15 @@ class Diary : public QMainWindow {
       return false;
     if (!text->flushContent())
       return false;
-    if (!markdownFileMode) {
-      if (autoSave)
-        return save();
-      if (!dirty)
-        return true;
-      QMessageBox box(QMessageBox::Warning, "未保存的更改",
-                      "当前词条存在未保存的更改。是否保存？",
-                      QMessageBox::NoButton, this);
-      auto *saveBtn = box.addButton("保存", QMessageBox::AcceptRole);
-      box.addButton("不保存", QMessageBox::DestructiveRole);
-      auto *cancelBtn = box.addButton("取消", QMessageBox::RejectRole);
-      box.setDefaultButton(saveBtn);
-      box.exec();
-      if (box.clickedButton() == cancelBtn)
-        return false;
-      return box.clickedButton() == saveBtn ? save() : true;
-    }
-    if (!markdownFileDirty)
+    if (!markdownFileMode && autoSave)
+      return save();
+    if (!(markdownFileMode ? markdownFileDirty : dirty))
       return true;
-    QMessageBox box(QMessageBox::Warning, "未保存的更改",
-                    "当前 Markdown 文件存在未保存的更改。是否保存？",
-                    QMessageBox::NoButton, this);
+    return confirmSave(markdownFileMode ? "当前 Markdown 文件存在未保存的更改。是否保存？"
+                                        : "当前词条存在未保存的更改。是否保存？");
+  }
+  bool confirmSave(const QString &message) {
+    QMessageBox box(QMessageBox::Warning, "未保存的更改", message, QMessageBox::NoButton, this);
     auto *saveBtn = box.addButton("保存", QMessageBox::AcceptRole);
     box.addButton("不保存", QMessageBox::DestructiveRole);
     auto *cancelBtn = box.addButton("取消", QMessageBox::RejectRole);
@@ -617,7 +604,7 @@ class Diary : public QMainWindow {
     box.exec();
     if (box.clickedButton() == cancelBtn)
       return false;
-    return box.clickedButton() == saveBtn ? saveMarkdownFile() : true;
+    return box.clickedButton() != saveBtn || save();
   }
   static bool hiddenEntry(const Item *item) {
     return !privateView && Tree::privateRoot(item);
@@ -1006,10 +993,12 @@ class Diary : public QMainWindow {
       visit([&] { openMarkdownPath(file); });
   }
   bool openMarkdownPath(const QString &file) {
-    if (file.isEmpty() || !canOpenDocument(file) || !confirmLeaveCurrentForOpen())
+    return !file.isEmpty() && canOpenDocument(file) && openMarkdownOrDraft(file);
+  }
+  bool openMarkdownOrDraft(const QString &file) {
+    if (!confirmLeaveCurrentForOpen())
       return false;
     if (!markdownFileMode) {
-      // Save normal-mode window/column layout before switching to file mode.
       saveLayoutState();
       preferences().setValue("window", saveGeometry());
       preferences().sync();
@@ -1017,14 +1006,7 @@ class Diary : public QMainWindow {
     return switchToMarkdownFile(file);
   }
   void newMarkdownFromDialog() {
-    if (!confirmLeaveCurrentForOpen())
-      return;
-    if (!markdownFileMode) {
-      saveLayoutState();
-      preferences().setValue("window", saveGeometry());
-      preferences().sync();
-    }
-    switchToMarkdownFile({});
+    openMarkdownOrDraft({});
   }
   void configureAutoSaveInterval() {
     bool ok = false;
@@ -2648,6 +2630,7 @@ class Diary : public QMainWindow {
       event->ignore();
       return;
     }
+    const QString prompt = "存在未保存的更改。关闭前是否保存？";
     if (markdownFileMode) {
       const bool wasRecent = active == recentPage;
       if (wasRecent && markdownFileDirty && !returnToFile()) {
@@ -2660,23 +2643,9 @@ class Diary : public QMainWindow {
         preferences().setValue("columns", split->saveState());
       preferences().setValue("markdownToolbars", QMainWindow::saveState());
       preferences().sync();
-      if (markdownFileDirty) {
-        QMessageBox box(QMessageBox::Warning, "未保存的更改",
-                        "存在未保存的更改。关闭前是否保存？",
-                        QMessageBox::NoButton, this);
-        auto *saveBtn = box.addButton("保存", QMessageBox::AcceptRole);
-        box.addButton("不保存", QMessageBox::DestructiveRole);
-        auto *cancelBtn = box.addButton("取消", QMessageBox::RejectRole);
-        box.setDefaultButton(saveBtn);
-        box.exec();
-        if (box.clickedButton() == cancelBtn) {
-          event->ignore();
-          return;
-        }
-        if (box.clickedButton() == saveBtn && !saveMarkdownFile()) {
-          event->ignore();
-          return;
-        }
+      if (markdownFileDirty && !confirmSave(prompt)) {
+        event->ignore();
+        return;
       }
       if (wasRecent && libraryLoaded)
         preferences().setValue(lastEntryKey(), ":recent");
@@ -2691,31 +2660,10 @@ class Diary : public QMainWindow {
     tree->setFocus(); // Commit an in-progress rename before writing.
     preferences().setValue("window", saveGeometry());
     saveLayoutState();
-    if (!autoSave && dirty) {
-      QMessageBox box(QMessageBox::Warning, "未保存的更改",
-                      "存在未保存的更改。关闭前是否保存？",
-                      QMessageBox::NoButton, this);
-      auto *saveBtn = box.addButton("保存", QMessageBox::AcceptRole);
-      auto *discardBtn = box.addButton("不保存", QMessageBox::DestructiveRole);
-      auto *cancelBtn = box.addButton("取消", QMessageBox::RejectRole);
-      box.setDefaultButton(saveBtn);
-      box.exec();
-      if (box.clickedButton() == cancelBtn) {
-        event->ignore();
-        return;
-      }
-      if (box.clickedButton() == saveBtn) {
-        if (!save()) {
-          event->ignore();
-          return;
-        }
-      }
-      Q_UNUSED(discardBtn);
-    } else {
-      if (!save()) {
-        event->ignore();
-        return;
-      }
+    const bool canClose = !autoSave && dirty ? confirmSave(prompt) : save();
+    if (!canClose) {
+      event->ignore();
+      return;
     }
     rememberLastEntry(active);
     rememberView();
