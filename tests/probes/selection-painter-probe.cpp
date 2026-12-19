@@ -24,6 +24,26 @@ int main(int argc, char **argv) {
   auto *bar = window.findChild<QToolBar *>("formatToolbar");
   auto *corner = window.menuBar()->cornerWidget();
   auto *mode = corner->findChild<QToolButton *>("paintMode");
+  auto navigation = [&] {
+    app.processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+    QList<QRect> geometry{window.menuBar()->geometry()};
+    for (auto *b : corner->findChildren<QToolButton *>())
+      if (b->text() == "上一个界面" || b->text() == "下一个界面")
+        geometry.append(QRect(b->mapTo(&window, QPoint()), b->size()));
+    return geometry;
+  };
+  const auto original = navigation();
+  check(original.size() == 3, "both navigation arrows");
+  auto checkNavigation = [&] {
+    const auto current = navigation();
+    if (current != original)
+      fprintf(stderr, "menu and arrows: %s -> %s (corner %dx%d, preferred %dx%d)\n",
+              qPrintable(QDebug::toString(original)), qPrintable(QDebug::toString(current)),
+              corner->width(), corner->height(), corner->sizeHint().width(), corner->sizeHint().height());
+    check(current == original, "mode changes leave menu height and arrow positions fixed");
+    check(corner->width() == corner->sizeHint().width(), "corner releases space when modes close");
+  };
   auto button = [bar](const QString &name) -> QToolButton * {
     for (auto *a : bar->actions())
       if (a->text() == name)
@@ -31,12 +51,13 @@ int main(int argc, char **argv) {
     qFatal("missing action: %s", qPrintable(name));
   };
   auto clickMode = [&](const QString &name) {
-    app.processEvents();
+    checkNavigation();
     for (auto *b : corner->findChildren<QToolButton *>())
       if (b->isVisible() && b->text() == name) {
         QTest::mouseClick(b, Qt::LeftButton);
         app.processEvents();
         check(!b->isVisible(), "click mode name to exit");
+        checkNavigation();
         return;
       }
     qFatal("missing mode: %s", qPrintable(name));
@@ -49,6 +70,7 @@ int main(int argc, char **argv) {
     QTest::mouseRelease(tool, Qt::LeftButton, {}, pos);
     app.processEvents();
     check(mode->isVisible() && mode->text() == name, "show locked mode");
+    checkNavigation();
     check(mode->width() >= mode->sizeHint().width(), "mode label fits beside navigation");
     for (auto *b : corner->findChildren<QToolButton *>())
       if (b->text() == "上一个界面")
@@ -80,6 +102,10 @@ int main(int argc, char **argv) {
   lock("加粗");
   QTest::keyClick(page, Qt::Key_Escape);
   check(page->currentCharFormat() == before, "double-click leaves typing format unchanged");
+  lock("高亮");
+  lock("清除选中格式");
+  lock("高亮");
+  clickMode("高亮");
   for (const QString name : {"高亮", "文字颜色", "清除选中格式", "加粗", "斜体", "下划线", "删除线"}) {
     page->setPlainText(line);
     page->selectAll();
@@ -110,6 +136,7 @@ int main(int argc, char **argv) {
     else
       QTest::keyClick(page, Qt::Key_Escape);
     check(!mode->isVisible(), "exit locked style");
+    checkNavigation();
     drag(16, 11);
     check(!applied("gamma"), "no format after cancel");
   }

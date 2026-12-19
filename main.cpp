@@ -108,6 +108,26 @@ static bool internalDocument(const QFileInfo &file) {
                            file.fileName().compare("README", Qt::CaseInsensitive) == 0);
 }
 
+class NavigationCorner final : public QWidget {
+  QMenuBar *bar;
+  QSize lastHint;
+
+public:
+  explicit NavigationCorner(QMenuBar *menu) : QWidget(menu), bar(menu) {}
+
+protected:
+  bool event(QEvent *event) override {
+    const bool handled = QWidget::event(event);
+    if (event->type() == QEvent::LayoutRequest && isVisible() && lastHint != sizeHint()) {
+      // QMenuBar tracks the corner's own visibility, but not changes to its
+      // children. Recalculate the right edge even when the bar didn't resize.
+      lastHint = sizeHint();
+      bar->setCornerWidget(this);
+    }
+    return handled;
+  }
+};
+
 class Diary : public QMainWindow {
   QSplitter *split = new QSplitter;
   Tree *tree = new Tree;
@@ -2774,10 +2794,11 @@ public:
     buttons->setContentsMargins(0, 0, 4, 0);
     buttons->setSpacing(2);
     format->insertWidget(format->actions().first(), columnButtons);
-    auto *corner = new QWidget(menuBar());
+    auto *corner = new NavigationCorner(menuBar());
     auto *navigation = new QHBoxLayout(corner);
     navigation->setContentsMargins(0, 0, 0, 0);
     navigation->setSpacing(2);
+    navigation->addStretch();
     backToFile = new QToolButton(corner);
     backToFile->setText("返回到当前文件");
     backToFile->setAutoRaise(true);
@@ -2797,6 +2818,10 @@ public:
     privateIndicator = modeButton(text->fileActions().privateView);
     readOnlyIndicator = modeButton(readOnlyAction);
     text->addModeIndicators(navigation);
+    // Let the arrows set the row height. Mode labels need their natural
+    // width, but not the extra vertical padding of a text tool button.
+    for (auto *button : corner->findChildren<QToolButton *>(Qt::FindDirectChildrenOnly))
+      button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Ignored);
     for (auto *action : {previousView, nextView}) {
       const bool forward = action == nextView;
       action->setShortcut(QKeySequence(forward ? "Alt+Right" : "Alt+Left"));
