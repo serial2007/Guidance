@@ -131,7 +131,7 @@ int run(int argc,char**argv){
        qAbs(middle.center().x()-width/2)<2.0,"paired brackets and glyph centered geometrically");
  }
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
- Diary d(dir);d.start();d.resize(1100,700);d.show();app.processEvents();
+ NotebookWindow d(dir);d.start();d.resize(1100,700);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
  auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());req(ed&&page,"widgets");
  {auto m0=MonoMetrics::get(codeFontFamily(),11);std::cerr<<"before load metrics valid="<<m0.valid<<" cjk="<<m0.cjkFamily.toStdString()<<" scale="<<m0.scale<<" cell="<<m0.cell<<" ls="<<m0.letterSpacing<<" codeFam="<<codeFontFamily().toStdString()<<"\n";}

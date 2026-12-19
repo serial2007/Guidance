@@ -1,6 +1,6 @@
 #pragma once
-#include "filelink.h"
-#include "tree.h"
+#include "storage/filelink.h"
+#include "app/tree.h"
 #include <chrono>
 
 // Entry titles and paths are resolved from the current tree, never copied

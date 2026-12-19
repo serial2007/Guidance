@@ -14,7 +14,7 @@ int run(int argc, char **argv) {
   applyInterfaceStyle("Fusion");
   QTemporaryDir root;
   dataDirectory() = root.path();
-  Diary window(root.path());
+  NotebookWindow window(root.path());
   check(window.start(), "start");
   window.setMinimumSize(1680, 730);
   window.show();

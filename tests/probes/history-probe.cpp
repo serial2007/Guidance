@@ -19,7 +19,7 @@ int run(int argc, char **argv) {
   preferences().setValue("zoom", 6);
   preferences().setValue("fontSize", 11);
   dataDirectory() = root.path();
-  Diary window(root.path());
+  NotebookWindow window(root.path());
   check(window.start(), "startup");
   window.show();
   app.processEvents();

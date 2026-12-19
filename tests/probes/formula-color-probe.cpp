@@ -13,7 +13,7 @@ int run(int argc, char **argv) {
   dataDirectory() = root.path();
   preferences().setValue("fontColor", "#c01234");
   preferences().setValue("highlightColor", "#ffee00");
-  Diary window(root.path());
+  NotebookWindow window(root.path());
   check(window.start(), "startup");
   window.show();
   app.processEvents();

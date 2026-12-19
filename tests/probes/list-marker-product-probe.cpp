@@ -10,7 +10,7 @@ int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  const TestFonts fonts;fonts.apply();preferences().setValue("fontSize",11);
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
- Diary d(dir);d.start();d.resize(1100,700);d.show();app.processEvents();
+ NotebookWindow d(dir);d.start();d.resize(1100,700);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
  auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());req(ed&&page,"widgets");
  ed->load("1. 第一项\n2. 第二项\n\n- 项目\n","");page->reflowLayout();app.processEvents();

@@ -116,7 +116,7 @@ int run(int argc, char **argv) {
   for (int pass = 0; pass < 3; ++pass) {
     if (pass == 2)
       check(QDir(data.filePath("entries/.rich")).removeRecursively(), "clear test cache");
-    Diary diary(data.path());
+    NotebookWindow diary(data.path());
     check(diary.start(), "open dictionary");
     diary.resize(1280, 850);
     diary.show();

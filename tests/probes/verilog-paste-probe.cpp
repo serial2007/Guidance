@@ -9,7 +9,7 @@ int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  preferences().setValue("fontSize",11);
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
- Diary d(dir);d.start();d.resize(1100,700);d.show();app.processEvents();
+ NotebookWindow d(dir);d.start();d.resize(1100,700);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
  auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());req(ed&&page,"widgets");
  QString raw="module cd74hc670 (\n    input D0, D1, D2, D3,\n    input WE, RE,\n    output Q0, Q1, Q2, Q3\n);\n    wire [3:0] din = {D3, D2, D1, D0};";

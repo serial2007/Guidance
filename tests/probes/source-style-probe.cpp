@@ -14,7 +14,7 @@ int run(int argc, char **argv) {
   QTemporaryDir data;
   dataDirectory() = data.path();
   initializePreferences(preferences());
-  Diary window(data.path());
+  NotebookWindow window(data.path());
   check(window.start(), "start");
   window.show();
   window.activateWindow();

@@ -13,7 +13,7 @@ int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir dir;
   dataDirectory() = dir.path();
-  Diary window(dir.path());
+  NotebookWindow window(dir.path());
   check(window.start(), "open");
   window.resize(1800, 860);
   window.show();

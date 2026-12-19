@@ -20,7 +20,7 @@ int run(int argc, char **argv) {
   preferences().setValue("zoom", 6);
   initializePreferences(preferences());
   check(!preferences().contains("codeWrap"), "leave legacy preferences unseeded");
-  Diary d(temp.path());
+  NotebookWindow d(temp.path());
   check(d.start(), "startup");
   d.setMinimumSize(1500, 800);
   d.show();
@@ -210,7 +210,7 @@ int run(int argc, char **argv) {
     QTemporaryDir other;
     preferences().setValue("fontSize", 14);
     initializePreferences(preferences());
-    Diary reopened(other.path());
+    NotebookWindow reopened(other.path());
     check(reopened.start(),"second window");
     auto *label=reopened.findChild<QLineEdit *>("zoomPercent");
     check(label && label->text()=="137%","persist body zoom");

@@ -1,5 +1,5 @@
-#include "imagefiles.h"
-#include "markdown.h"
+#include "storage/imagefiles.h"
+#include "document/markdown.h"
 #include <QPainter>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>

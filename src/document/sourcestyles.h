@@ -1,6 +1,6 @@
 #pragma once
-#include "document.h"
-#include "formula.h"
+#include "document/document.h"
+#include "document/formula.h"
 
 namespace SourceStyles {
 

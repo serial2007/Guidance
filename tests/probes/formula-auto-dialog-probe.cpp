@@ -8,7 +8,7 @@ static QAction*findAction(QObject*root,const QString&text){for(auto*a:root->find
 int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
- Diary d(dir);d.start();d.resize(1100,700);d.show();app.processEvents();
+ NotebookWindow d(dir);d.start();d.resize(1100,700);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
  auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());req(ed&&page,"widgets");
  auto*inl=findAction(&d,"行内公式");auto*disp=findAction(&d,"行外公式");req(inl&&disp,"actions");

@@ -10,7 +10,7 @@ int run(int argc,char**argv){
   applyInterfaceStyle("Fusion");
   preferences().setValue("fontSize",11);
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
- Diary d(dir);req(d.start(),"start");d.resize(1100,700);d.show();app.processEvents();
+ NotebookWindow d(dir);req(d.start(),"start");d.resize(1100,700);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
  auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());req(ed&&page,"widgets");
  req(page->palette().base().color()==Qt::white && page->palette().text().color()==Qt::black,"light editor palette");
@@ -53,7 +53,7 @@ int run(int argc,char**argv){
   blink->trigger();
   req(QApplication::cursorFlashTime()==0,"disable cursor blinking");
   {
-    Diary other(dir);
+    NotebookWindow other(dir);
     auto *otherBlink=findAction(&other,"光标闪烁");
     req(otherBlink&&!otherBlink->isChecked()&&QApplication::cursorFlashTime()==0,
         "new window respects disabled blinking");

@@ -10,22 +10,22 @@ static void check(bool ok, const char *what) {
   }
 }
 
-static Editor *editorFor(Diary &window) {
+static Editor *editorFor(NotebookWindow &window) {
   for (auto *widget : window.findChildren<QWidget *>())
     if (auto *editor = dynamic_cast<Editor *>(widget))
       return editor;
   qFatal("missing editor");
 }
 
-static QSet<Diary *> windows() {
-  QSet<Diary *> result;
+static QSet<NotebookWindow *> windows() {
+  QSet<NotebookWindow *> result;
   for (auto *widget : QApplication::topLevelWidgets())
-    if (auto *window = dynamic_cast<Diary *>(widget); window && window->isVisible())
+    if (auto *window = dynamic_cast<NotebookWindow *>(widget); window && window->isVisible())
       result.insert(window);
   return result;
 }
 
-template <typename Follow> static Diary *openLink(Follow follow) {
+template <typename Follow> static NotebookWindow *openLink(Follow follow) {
   const auto before = windows();
   QTimer guard;
   QObject::connect(&guard, &QTimer::timeout, [] {
@@ -41,7 +41,7 @@ template <typename Follow> static Diary *openLink(Follow follow) {
   return *added.begin();
 }
 
-static void closeWindow(QPointer<Diary> window) {
+static void closeWindow(QPointer<NotebookWindow> window) {
   check(window->close(), "close linked window");
   QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
   check(window.isNull(), "linked window released");
@@ -54,7 +54,7 @@ static void captionClicks(const QTemporaryDir &root) {
   const QString href = "../../class/大三上/计算机网络原理/第2章%20网络体系结构.pdf#page=26";
   const auto file = root.filePath("class/大三上/计算机网络原理/第2章 网络体系结构.pdf");
   check(QDir().mkpath(QFileInfo(file).absolutePath()) && MdStore::writeBytes(file, "test"), "create slide");
-  Diary window(dir);
+  NotebookWindow window(dir);
   check(window.start(), "caption notebook");
   window.resize(1280, 760);
   window.show();
@@ -193,7 +193,7 @@ int run(int argc, char **argv) {
         MdStore::writeBytes(pdf, "test"), "write");
   check(QFileInfo(documentLink(child, root.path()).toLocalFile()) == QFileInfo(child) &&
         documentLink("https://example.org/abc", root.path()).scheme() == "https", "absolute links");
-  Diary window(root.filePath("library"), first);
+  NotebookWindow window(root.filePath("library"), first);
   check(window.start(), "start");
   window.show();
   app.processEvents();
@@ -343,7 +343,7 @@ int run(int argc, char **argv) {
   });
   check(window.close(), "close original");
   preferences().setValue("autoSave", true);
-  Diary library(root.path());
+  NotebookWindow library(root.path());
   check(library.start(), "start library");
   library.show();
   editor = editorFor(library);
@@ -351,13 +351,13 @@ int run(int argc, char **argv) {
   check(editor && page, "library editor");
   page->insertPlainText("original entry");
   editor->activateLink("index.md");
-  check(windows() == QSet<Diary *>{&library} && library.windowTitle().contains("index.md"),
+  check(windows() == QSet<NotebookWindow *>{&library} && library.windowTitle().contains("index.md"),
         "open notebook file in place");
   editor->activateLink("子%20dir/child.md#target");
-  check(windows() == QSet<Diary *>{&library} && library.windowTitle().contains("child.md") &&
+  check(windows() == QSet<NotebookWindow *>{&library} && library.windowTitle().contains("child.md") &&
         page->textCursor().block().text() == "Target", "navigate within notebook in place");
   editor->activateLink("../entries/今天.md");
-  check(windows() == QSet<Diary *>{&library} && page->toPlainText() == "original entry" &&
+  check(windows() == QSet<NotebookWindow *>{&library} && page->toPlainText() == "original entry" &&
         !page->pureMarkdown, "managed entry returns to library editor");
   auto *readOnly = editor->fileActions().readOnly;
   readOnly->trigger();

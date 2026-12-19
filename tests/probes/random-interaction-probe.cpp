@@ -25,7 +25,7 @@ int run(int argc, char **argv) {
     check(!QApplication::activeModalWidget(), "unexpected modal dialog");
   });
   guard.start(100);
-  Diary window(root.path()), other(otherRoot.path());
+  NotebookWindow window(root.path()), other(otherRoot.path());
   check(window.start() && other.start(), "open two notebooks");
   other.show();
   window.resize(1760, 850);
@@ -44,7 +44,7 @@ int run(int argc, char **argv) {
     if (timer->isActive() && !timer->isSingleShot() && timer->interval() == 300000)
       autosave = timer;
   check(editor && bar && mode && autosave, "window controls");
-  auto activate = [&](Diary &target, QWidget *view) {
+  auto activate = [&](NotebookWindow &target, QWidget *view) {
     target.activateWindow();
     view->setFocus();
     check(QTest::qWaitFor([&] { return view->hasFocus(); }), "switch focus");
@@ -285,7 +285,7 @@ int run(int argc, char **argv) {
   }
   editor->fileActions().save->trigger();
   check(window.close() && other.close(), "close");
-  Diary reopened(root.path());
+  NotebookWindow reopened(root.path());
   check(reopened.start(), "reopen");
   page = reopened.findChild<QTextEdit *>();
   verify();

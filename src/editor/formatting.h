@@ -1,6 +1,6 @@
 #pragma once
-#include "imagefiles.h"
-#include "markdown.h"
+#include "storage/imagefiles.h"
+#include "document/markdown.h"
 
 inline double guidanceHeadingScale(int level) {
   static constexpr double scale[] = {2.0, 1.6, 1.35, 1.2, 1.1, 1.0};

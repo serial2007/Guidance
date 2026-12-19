@@ -2,7 +2,7 @@
 
 Guidance 是一个使用 C++ / Qt 6 编写的离线交互式词典兼日记软件。所有词条都以「关于 内容......」的形式组织，支持树形目录、富文本编辑、Markdown 源码与多种导出格式。
 
-![Guidance 界面截图](screenshot.png)
+![Guidance 界面截图](resources/screenshot.png)
 
 ## 主要功能
 

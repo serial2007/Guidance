@@ -36,7 +36,7 @@ int run(int argc, char **argv) {
   dataDirectory() = data.path();
   Tree *tree = nullptr;
   Branch *branch = nullptr;
-  auto setup = [&](Diary &d) {
+  auto setup = [&](NotebookWindow &d) {
     check(d.start(), "start");
     d.show();
     app.processEvents();
@@ -49,7 +49,7 @@ int run(int argc, char **argv) {
     check(tree && branch, "both columns");
   };
   {
-    Diary d(data.path());
+    NotebookWindow d(data.path());
     setup(d);
     auto *keep = tree->currentItem();
     keep->setText(0, "保留");
@@ -97,7 +97,7 @@ int run(int argc, char **argv) {
     check(d.close(), "save");
   }
   {
-    Diary d(data.path());
+    NotebookWindow d(data.path());
     setup(d);
     auto *root = tree->entryAt(0);
     check(tree->entryCount() == 1 && root->childCount() == 0 && root->text(0) == "保留" &&

@@ -1,5 +1,5 @@
-#include "mdstore.h"
-#include "rawcode.h"
+#include "storage/mdstore.h"
+#include "document/rawcode.h"
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif

@@ -1,5 +1,5 @@
 #pragma once
 
 #define main appMain
-#include "main.cpp"
+#include "app/main.cpp"
 #undef main

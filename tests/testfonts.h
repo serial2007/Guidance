@@ -1,5 +1,5 @@
 #pragma once
-#include "formatting.h"
+#include "editor/formatting.h"
 
 // Select test inputs by glyph coverage and measured advances, independently
 // of Guidance's font filter and of the platform's fixed-pitch metadata.

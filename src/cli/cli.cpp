@@ -1,5 +1,5 @@
-#include "cli.h"
-#include "mdstore.h"
+#include "cli/cli.h"
+#include "storage/mdstore.h"
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <cstdio>

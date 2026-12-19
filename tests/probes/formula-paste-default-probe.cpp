@@ -14,7 +14,7 @@ int run(int argc,char**argv){
  TestFonts().apply();preferences().setValue("fontSize",11);
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
  Formula::prewarm();for(int i=0;i<80;i++){QThread::msleep(10);app.processEvents();}
- Diary d(dir);d.start();d.resize(1200,700);d.show();app.processEvents();
+ NotebookWindow d(dir);d.start();d.resize(1200,700);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
  auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());
  req(ed&&page,"widgets");

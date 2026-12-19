@@ -22,7 +22,7 @@ int run(int argc, char **argv) {
     check(false, "unexpected modal");
   });
   preferences().setValue("autoSave", true);
-  Diary diary(dataDirectory());
+  NotebookWindow diary(dataDirectory());
   check(diary.start(), "startup");
   diary.show();
   app.processEvents();
@@ -113,7 +113,7 @@ int run(int argc, char **argv) {
   check(diary.windowTitle().startsWith("未命名 -") && page->toPlainText().isEmpty(),
         "next document is a new clean draft");
   check(diary.close(), "clean draft closes without prompt");
-  Diary reopened(dataDirectory(), path);
+  NotebookWindow reopened(dataDirectory(), path);
   check(reopened.start(), "reopen saved draft");
   auto *view = dynamic_cast<WritingPage *>(reopened.findChild<QTextEdit *>());
   check(view && view->toPlainText().contains("more") &&

@@ -1,4 +1,4 @@
-#include "codesyntax.h"
+#include "editor/codesyntax.h"
 #include "markdownhighlighter.h"
 #include <QCache>
 #include <QElapsedTimer>

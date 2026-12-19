@@ -37,7 +37,7 @@ int run(int argc, char **argv) {
   const TestFonts fonts;
   fonts.apply();
   preferences().setValue("fontSize", 11);
-  Diary window(data.path());
+  NotebookWindow window(data.path());
   check(window.start(), "start");
   window.show();
   app.processEvents();

@@ -7,7 +7,7 @@ static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);
 static QAction* findAction(QObject*root,const QString&text){for(auto*a:root->findChildren<QAction*>())if(a->text()==text)return a;return nullptr;}
 int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
- QString dir=data.path()+"/store";QDir().mkpath(dir);Diary d(dir);d.start();d.resize(1200,700);d.show();app.processEvents();
+ QString dir=data.path()+"/store";QDir().mkpath(dir);NotebookWindow d(dir);d.start();d.resize(1200,700);d.show();app.processEvents();
  auto*page=static_cast<WritingPage*>(d.findChild<QTextEdit*>());Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
  QString lastBody,lastRich;int calls=0;ed->edited=[&](const QString&b,const QString&r){lastBody=b;lastRich=r;++calls;};
  ed->load("hello $latex$ world\n","");app.processEvents();

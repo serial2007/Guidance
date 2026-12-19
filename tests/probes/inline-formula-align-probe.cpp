@@ -10,7 +10,7 @@ int run(int argc,char**argv){
  TestFonts().apply();
  preferences().setValue("fontSize",11);
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
- Diary d(dir);d.start();d.resize(1200,400);d.show();app.processEvents();
+ NotebookWindow d(dir);d.start();d.resize(1200,400);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
  auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());req(ed&&page,"widgets");
  ed->load(QStringLiteral("年的新生个体的数量为： $n = 0.9 \\cdot \\min(K_F, 2.5K_M)$\n"),"");page->reflowLayout();app.processEvents();

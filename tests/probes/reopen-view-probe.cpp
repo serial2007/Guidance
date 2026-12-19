@@ -7,7 +7,7 @@ static void check(bool ok, const char *what) {
     qFatal("%s", what);
 }
 
-template<class T> static T *widget(Diary &window) {
+template<class T> static T *widget(NotebookWindow &window) {
   for (auto *w : window.findChildren<QWidget *>())
     if (auto *p = dynamic_cast<T *>(w))
       return p;
@@ -24,7 +24,7 @@ int run(int argc, char **argv) {
     body += QString("第 %1 段 ").arg(i) + QString("mixed 中文 text ").repeated(12) + "\n\n";
   const auto file = root.filePath("test.md");
   check(MdStore::writeBytes(file, body.toUtf8()), "write file");
-  auto open = [&](Diary &window, int width = 990) {
+  auto open = [&](NotebookWindow &window, int width = 990) {
     check(window.start(), "start");
     window.resize(width, 620);
     window.show();
@@ -56,7 +56,7 @@ int run(int argc, char **argv) {
   };
   Editor::ViewPosition parent, child, raw;
   {
-    Diary window(root.path());
+    NotebookWindow window(root.path());
     auto *editor = open(window);
     auto *tree = widget<Tree>(window);
     auto *branch = widget<Branch>(window);
@@ -71,7 +71,7 @@ int run(int argc, char **argv) {
     check(window.close(), "save notebook");
   }
   {
-    Diary window(root.path());
+    NotebookWindow window(root.path());
     auto *editor = open(window);
     auto *branch = widget<Branch>(window);
     auto *entry = branch->current();
@@ -86,7 +86,7 @@ int run(int argc, char **argv) {
     check(window.close(), "close on child");
   }
   {
-    Diary window(root.path());
+    NotebookWindow window(root.path());
     auto *editor = open(window);
     check(widget<Branch>(window)->current(), "reopened child");
     verify(editor, child, "reopen child");
@@ -96,7 +96,7 @@ int run(int argc, char **argv) {
     check(window.close(), "close on parent");
   }
   {
-    Diary window(root.path());
+    NotebookWindow window(root.path());
     auto *editor = open(window, 800);
     auto *page = widget<WritingPage>(window);
     QTextCursor edge(page->document());
@@ -106,7 +106,7 @@ int run(int argc, char **argv) {
     check(window.close(), "close after rewrap");
   }
   {
-    Diary window(root.path(), file);
+    NotebookWindow window(root.path(), file);
     auto *editor = open(window);
     editor->showSource(true);
     app.processEvents();
@@ -114,7 +114,7 @@ int run(int argc, char **argv) {
     check(window.close(), "close source");
   }
   {
-    Diary window(root.path(), file);
+    NotebookWindow window(root.path(), file);
     auto *editor = open(window);
     verify(editor, raw, "reopen source");
     editor->showSource(false);
@@ -123,7 +123,7 @@ int run(int argc, char **argv) {
     check(window.close(), "close rendered");
   }
   {
-    Diary window(root.path(), file);
+    NotebookWindow window(root.path(), file);
     auto *editor = open(window);
     verify(editor, parent, "reopen rendered");
     check(window.close(), "close");

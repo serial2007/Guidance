@@ -1,6 +1,6 @@
-#include "codescroll.h"
-#include "codesyntax.h"
-#include "markdown.h"
+#include "editor/codescroll.h"
+#include "editor/codesyntax.h"
+#include "document/markdown.h"
 #include <QWheelEvent>
 
 namespace {

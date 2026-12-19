@@ -1,8 +1,8 @@
-#include "epub.h"
-#include "document.h"
-#include "formatting.h"
-#include "mdstore.h"
-#include "tree.h"
+#include "storage/epub.h"
+#include "document/document.h"
+#include "editor/formatting.h"
+#include "storage/mdstore.h"
+#include "app/tree.h"
 #include <QDomDocument>
 #include <QStringDecoder>
 #include <archive.h>

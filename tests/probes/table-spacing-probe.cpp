@@ -13,7 +13,7 @@ int run(int argc, char **argv) {
   QTemporaryDir data;
   dataDirectory() = data.path();
   TestFonts().apply();
-  Diary window(data.path());
+  NotebookWindow window(data.path());
   check(window.start(), "start");
   window.resize(1380, 850);
   window.show();

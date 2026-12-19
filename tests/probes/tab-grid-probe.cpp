@@ -14,7 +14,7 @@ int run(int argc, char **argv) {
   fonts.apply();
   preferences().setValue("fontQueue", QStringList{fonts.latin, fonts.primary});
   preferences().setValue("fontSize", 12);
-  Diary window(data.path());
+  NotebookWindow window(data.path());
   if (!window.start())
     return 1;
   window.resize(1440, 820);

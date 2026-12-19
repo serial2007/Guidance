@@ -27,7 +27,7 @@ int run(int argc, char **argv) {
   QApplication app(argc, argv);
   dataDirectory() = data.path();
   initializePreferences(preferences());
-  Diary window(data.path());
+  NotebookWindow window(data.path());
   check(window.start(), "start");
   window.resize(1320, 800);
   window.show();
@@ -377,13 +377,13 @@ int run(int argc, char **argv) {
   action("私密视图");
   const auto path = data.filePath("single.md");
   check(MdStore::writeBytes(path, "key"), "standalone fixture");
-  Diary single(data.path(), path);
+  NotebookWindow single(data.path(), path);
   check(single.start(), "standalone start");
   named<QAction>(single, "查找")->trigger();
   check(!named<QCheckBox>(single, "跨文件")->isEnabled(), "standalone has no notebook traversal");
   check(single.findChild<QComboBox *>("searchScope")->currentText() == "选区", "standalone uses local scope");
   QTemporaryDir second;
-  Diary reopened(second.path());
+  NotebookWindow reopened(second.path());
   check(reopened.start(), "second notebook");
   named<QAction>(reopened, "查找")->trigger();
   auto *remembered = named<QCheckBox>(reopened, "包含私密词条");

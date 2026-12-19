@@ -7,7 +7,7 @@ static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);
 int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  QString dir=data.path()+"/store";QString md=data.path()+"/note.md";{QFile f(md);req(f.open(QIODevice::WriteOnly),"write md");f.write("# H1\n\ntext\n\n## H2\n\n### (a) $x(t)=e^{-at}u(-t),\\ a>0$\n\n### **(b)** $x$ and $y$\n\n### $z$\n");f.close();}
- Diary d(dir,md);req(d.start(),"start");d.resize(1000,600);d.show();app.processEvents();
+ NotebookWindow d(dir,md);req(d.start(),"start");d.resize(1000,600);d.show();app.processEvents();
  auto *outline = d.findChild<QTreeWidget *>("headingOutline");
  req(outline && outline->isVisible(), "outline visible in markdown mode");
  auto *root = outline->topLevelItem(0);
@@ -71,7 +71,7 @@ int run(int argc,char**argv){
  trigger("源码");
  if (qEnvironmentVariableIsSet("GUIDANCE_GRID_SHOTS"))
    outline->parentWidget()->grab().save(qEnvironmentVariable("GUIDANCE_GRID_SHOTS") + "/outline.png");
- auto verifyEdge = [&](Diary &window) {
+ auto verifyEdge = [&](NotebookWindow &window) {
    auto *split=window.findChild<QSplitter*>("outlineSplit");
    req(split && split->handle(1)->isVisible(),"outline resize handle");
    auto *handle=split->handle(1);
@@ -86,7 +86,7 @@ int run(int argc,char**argv){
  req(!preferences().contains("navigation"),"file outline toggle leaves library preference alone");
  req(d.close(), "close with outline hidden");
  {
-   Diary reopened(dir, md);
+   NotebookWindow reopened(dir, md);
    req(reopened.start(), "reopen standalone");
    reopened.show();
    app.processEvents();
@@ -95,7 +95,7 @@ int run(int argc,char**argv){
    reopened.close();
  }
  // normal mode optional
- QDir().mkpath(dir+"/normal");Diary d2(dir+"/normal");app.processEvents();req(d2.start(),"start normal");d2.resize(1000,600);d2.show();app.processEvents();
+ QDir().mkpath(dir+"/normal");NotebookWindow d2(dir+"/normal");app.processEvents();req(d2.start(),"start normal");d2.resize(1000,600);d2.show();app.processEvents();
  auto *out2 = d2.findChild<QTreeWidget *>("headingOutline");
  req(out2&&!out2->isVisible(),"normal mode outline optional hidden default");
  for(auto*a:d2.findChildren<QAction*>())if(a->text()=="大纲"){a->trigger();break;}
@@ -104,7 +104,7 @@ int run(int argc,char**argv){
  {
    const auto txt=data.filePath("another.txt");
    req(MdStore::writeBytes(txt,"# Text"),"create txt");
-   Diary other(dir,txt);
+   NotebookWindow other(dir,txt);
    req(other.start(),"open txt");
    other.show();
    app.processEvents();

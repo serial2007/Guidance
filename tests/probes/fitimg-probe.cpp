@@ -6,7 +6,7 @@ static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);
 static QAction* findAction(QObject*r,const QString&t){for(auto*a:r->findChildren<QAction*>())if(a->text()==t)return a;return nullptr;}
 int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
- QString dir=data.path()+"/store";QDir().mkpath(dir);Diary d(dir);req(d.start(),"start");d.resize(1200,700);d.show();app.processEvents();
+ QString dir=data.path()+"/store";QDir().mkpath(dir);NotebookWindow d(dir);req(d.start(),"start");d.resize(1200,700);d.show();app.processEvents();
  auto*page=static_cast<WritingPage*>(d.findChild<QTextEdit*>());Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
  auto*fit=findAction(&d,"缩小超大图片");req(fit,"fit action");if(!fit->isChecked())fit->trigger();
  page->setSideLayout(0,16);app.processEvents();

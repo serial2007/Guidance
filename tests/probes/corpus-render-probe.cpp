@@ -29,7 +29,7 @@ int run(int argc,char**argv) try {
  TestFonts().apply();
  preferences().setValue("fontSize",11);preferences().setValue("zoom",0);preferences().setValue("codeWrap",true);preferences().setValue("fitLargeImages",true);preferences().setValue("fitLargeTables",true);preferences().setValue("pureMarkdown",false);
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
- Diary d(dir);req(d.start(),"start");d.resize(1150,720);d.show();app.processEvents();
+ NotebookWindow d(dir);req(d.start(),"start");d.resize(1150,720);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
  auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());req(ed&&page,"widgets");
  QToolButton*mode=nullptr;for(auto*b:d.findChildren<QToolButton*>())if(b->isCheckable()&&(b->toolTip()=="源码"||b->toolTip()=="返回排版"))mode=b;req(mode,"source mode button");

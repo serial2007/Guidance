@@ -22,7 +22,7 @@ int run(int argc, char **argv) {
       "目标段落 ^intro\n\n## 同名\n\n<a id=\"锚点\"></a>\n\n后面的文字\n\n结尾 {#end}\n";
   check(MdStore::writeBytes(root.filePath("first.md"), first.toUtf8()) &&
         MdStore::writeBytes(root.filePath("other.md"), other.toUtf8()), "write fixtures");
-  Diary window(root.path());
+  NotebookWindow window(root.path());
   check(window.start(), "start");
   window.show();
   window.activateWindow();

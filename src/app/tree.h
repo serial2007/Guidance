@@ -1,5 +1,5 @@
 #pragma once
-#include "undohistory.h"
+#include "editor/undohistory.h"
 #include <QtWidgets>
 #include <memory>
 #include <unicode/translit.h>

@@ -7,7 +7,7 @@ static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);
 int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  const TestFonts fonts;fonts.apply();preferences().setValue("pureMarkdown",false);
- QString dir=data.path()+"/store";QDir().mkpath(dir);Diary d(dir);req(d.start(),"start");d.setMinimumSize(1550,700);d.show();app.processEvents();
+ QString dir=data.path()+"/store";QDir().mkpath(dir);NotebookWindow d(dir);req(d.start(),"start");d.setMinimumSize(1550,700);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
  auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());auto*src=ed->findChild<QMarkdownTextEdit*>();
  QToolButton*mode=nullptr;for(auto*b:d.findChildren<QToolButton*>())if(b->isCheckable()&&b->toolTip()=="源码")mode=b;

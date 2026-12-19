@@ -7,14 +7,14 @@ static void check(bool ok, const char *what) {
     qFatal("FAIL %s", what);
 }
 
-static QAction *action(Diary &d, const QString &name) {
+static QAction *action(NotebookWindow &d, const QString &name) {
   for (auto *a : d.findChildren<QAction *>())
     if (a->text() == name)
       return a;
   qFatal("missing action %s", qPrintable(name));
 }
 
-static void setParagraph(Diary &d, const QString &scope, QList<int> values, bool cancel = false) {
+static void setParagraph(NotebookWindow &d, const QString &scope, QList<int> values, bool cancel = false) {
   auto *a = action(d, "段落和行距…");
   check(a->isEnabled(), "paragraph dialog available");
   QTimer::singleShot(0, &d, [&] {
@@ -65,14 +65,14 @@ int run(int argc, char **argv) {
   const QList<int> alternate{17, 21, -5, 6, 0, 150}, shared{8, 4, 23, 1, 18, 125};
   const QList<int> custom{0, 0, 0, 0, 3, 115};
   const QList<int> compact{0, 0, 0, 0, 0, 100};
-  auto open = [&](Diary &d) {
+  auto open = [&](NotebookWindow &d) {
     check(d.start(), "open file");
     d.show();
     app.processEvents();
     return dynamic_cast<WritingPage *>(d.findChild<QTextEdit *>());
   };
   {
-    Diary d(store, path);
+    NotebookWindow d(store, path);
     auto *page = open(d);
     auto *doc = page->document();
     auto alpha = doc->find("alpha");
@@ -130,7 +130,7 @@ int run(int argc, char **argv) {
   {
     preferences().setValue("fontSize", 11);
     preferences().setValue("bodyZoomFactor", 2.1);
-    Diary d(store, other);
+    NotebookWindow d(store, other);
     auto *page = open(d);
     check(style(page->document()->begin()).mid(0, 5) == shared.mid(0, 5) &&
           LayoutMeta::logicalSpacing(page->document()->begin().blockFormat()).lineHeight() == 137.5,
@@ -158,7 +158,7 @@ int run(int argc, char **argv) {
     check(d.close(), "close other");
   }
   {
-    Diary d(store, path);
+    NotebookWindow d(store, path);
     auto *page = open(d);
     check(style(page->document()->find("new").block()) == shared, "reopened file");
     action(d, "Markdown")->trigger();
@@ -172,7 +172,7 @@ int run(int argc, char **argv) {
     check(d.close(), "close styled file");
   }
   {
-    Diary d(store, path);
+    NotebookWindow d(store, path);
     auto *page = open(d);
     auto *doc = page->document();
     check(style(doc->find("alpha").block()) == custom && style(doc->find("beta").block()) == compact &&
@@ -187,7 +187,7 @@ int run(int argc, char **argv) {
     check(d.close(), "close reset file");
   }
   {
-    Diary d(store);
+    NotebookWindow d(store);
     auto *page = open(d);
     Tree *tree = nullptr;
     for (auto *w : d.findChildren<QWidget *>())
@@ -217,7 +217,7 @@ int run(int argc, char **argv) {
   const auto richPath = root.filePath("spacing.md");
   check(MdStore::writeBytes(richPath, "alpha\nbeta\ngamma"), "toolbar fixture");
   {
-    Diary d(store, richPath);
+    NotebookWindow d(store, richPath);
     auto *page = open(d);
     action(d, "Markdown")->trigger();
     auto *doc = page->document();
@@ -260,7 +260,7 @@ int run(int argc, char **argv) {
     check(d.close(), "close toolbar fixture");
   }
   {
-    Diary d(store, richPath);
+    NotebookWindow d(store, richPath);
     auto *page = open(d);
     setParagraph(d, global, alternate);
     auto *doc = page->document();

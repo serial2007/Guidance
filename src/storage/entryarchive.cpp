@@ -1,5 +1,5 @@
-#include "entryarchive.h"
-#include "mdstore.h"
+#include "storage/entryarchive.h"
+#include "storage/mdstore.h"
 #include <archive.h>
 #include <archive_entry.h>
 

@@ -23,7 +23,7 @@ int run(int argc, char **argv) {
   }
   preferences().setValue("codeLineNumbers", true);
   preferences().setValue("codeBlockShading", true);
-  Diary diary(root.path());
+  NotebookWindow diary(root.path());
   check(diary.start(), "startup");
   diary.resize(1180, 740);
   diary.show();

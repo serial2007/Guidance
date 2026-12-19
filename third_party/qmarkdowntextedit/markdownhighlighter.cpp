@@ -27,8 +27,8 @@
  */
 
 #include "markdownhighlighter.h"
-#include "../../monometrics.h"
-#include "../../codesyntax.h"
+#include "editor/monometrics.h"
+#include "editor/codesyntax.h"
 
 #include <QCoreApplication>
 #include <QDebug>

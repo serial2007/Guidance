@@ -1,4 +1,4 @@
-#include "searchpattern.h"
+#include "editor/searchpattern.h"
 #include <QHash>
 #include <memory>
 #include <unicode/translit.h>

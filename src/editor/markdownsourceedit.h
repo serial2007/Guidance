@@ -1,0 +1,207 @@
+#pragma once
+#include "editor/writingpage.h"
+
+class MarkdownSourceEdit : public QMarkdownTextEdit {
+public:
+  struct Link {
+    QString href;
+    bool image = false;
+  };
+private:
+  Link pressedLink;
+public:
+  bool linkPage = false;
+  bool singleClickLinks() const { return linkPage || !linksRequireCtrl(); }
+  void cancelLinkPress() { pressedLink = {}; }
+  std::function<void(const QString &)> openImage;
+  std::function<void()> selectionFinished;
+  MarkdownSourceEdit() {
+    setPaperPalette(this);
+    lineNumberArea()->setPalette(Markdown::paperPalette());
+    viewport()->setMouseTracking(true);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+    setCenterOnScroll(true);
+  }
+  std::function<QString(const QMimeData *)> clipboardMarkdown;
+  QString imageAt(const QPoint &pos) const {
+    return imageAt(characterAtViewportPosition(pos));
+  }
+  Link linkAt(const QPoint &pos) {
+    const auto hit = characterAtViewportPosition(pos);
+    if (hit.isNull() || MarkdownHighlighter::isCodeBlock(hit.block().userState()) ||
+        (highlighter() && highlighter()->isPosInACodeSpan(hit.blockNumber(), hit.positionInBlock())))
+      return {};
+    if (const auto image = imageAt(hit); !image.isEmpty())
+      return {image, true};
+    return {getMarkdownUrlAtPosition(hit.block().text(), hit.positionInBlock())};
+  }
+  void follow(const Link &link) {
+    if (!link.image)
+      emit urlClicked(link.href);
+    else if (openImage)
+      openImage(link.href);
+  }
+  QString imageAt(const QTextCursor &cursor) const {
+    if (cursor.isNull())
+      return {};
+    const auto block = cursor.block();
+    if (!block.isValid() || !block.layout())
+      return {};
+    const int offset = cursor.positionInBlock();
+    for (const auto &range : block.layout()->formats())
+      if (offset >= range.start && offset < range.start + range.length)
+        return range.format.stringProperty(MarkdownHighlighter::ImageSource);
+    return {};
+  }
+  void copySelection(bool formatted) {
+    if (!textCursor().hasSelection())
+      return;
+    auto *data = new QMimeData;
+    const auto value = textCursor().selectedText().replace(QChar::ParagraphSeparator,'\n');
+    data->setText(value);
+    if (formatted)
+      data->setData("text/markdown",value.toUtf8());
+    QApplication::clipboard()->setMimeData(data);
+  }
+  void pasteSelection(bool formatted) {
+    auto *mime = QApplication::clipboard()->mimeData();
+    if (!mime || isReadOnly())
+      return;
+    if (formatted || !mime->hasText())
+      insertSource(mime, formatted);
+    else if (mime->hasText())
+      insertPlainText(RawCode::normalized(mime->text()));
+  }
+  // Deleting the entire contents of a generated span also deletes the
+  // now-empty style. Do not expand partial selections, links or code.
+  bool removeStyledText(bool cut, bool backwards = false) {
+    auto c = textCursor();
+    if (isReadOnly() || (cut && !c.hasSelection()) || !c.block().text().contains("</span>"))
+      return false;
+    if (!c.hasSelection())
+      c.movePosition(backwards ? QTextCursor::PreviousCharacter : QTextCursor::NextCharacter,
+                     QTextCursor::KeepAnchor);
+    const auto b = c.block();
+    const int first = c.selectionStart() - b.position(), last = c.selectionEnd() - b.position();
+    if (first < 0 || last >= b.length() || !c.hasSelection() ||
+        !QStringView(b.text()).mid(last).startsWith(u"</span>") ||
+        MarkdownHighlighter::isCodeBlock(b.userState()) ||
+        (highlighter() && highlighter()->isPosInACodeSpan(b.blockNumber(), first)))
+      return false;
+    static const QRegularExpression opener(R"rx(<span style="[^"]*">$)rx");
+    const auto open = opener.match(b.text().left(first));
+    if (!open.hasMatch() || c.selectedText().contains('<'))
+      return false;
+    if (cut)
+      copy();
+    c.setPosition(b.position() + open.capturedStart());
+    c.setPosition(b.position() + last + 7, QTextCursor::KeepAnchor);
+    c.removeSelectedText();
+    setTextCursor(c);
+    return true;
+  }
+  void cutSource() {
+    if (!removeStyledText(true))
+      cut();
+  }
+protected:
+  bool eventFilter(QObject *object, QEvent *event) override {
+    // The Markdown widget implements its own indentation, line moves and cut.
+    if (isReadOnly() && event->type() == QEvent::KeyPress)
+      return QPlainTextEdit::eventFilter(object, event);
+    // Editor owns Ctrl-clicks. The upstream filter also opens links when
+    // Ctrl was only pressed at the end of an ordinary selection drag.
+    if (object == viewport() && event->type() == QEvent::MouseButtonRelease &&
+        static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
+      _mouseButtonDown = false;
+      return QPlainTextEdit::eventFilter(object, event);
+    }
+    return QMarkdownTextEdit::eventFilter(object, event);
+  }
+  void keyReleaseEvent(QKeyEvent *event) override {
+    QMarkdownTextEdit::keyReleaseEvent(event);
+    if (event->key() == Qt::Key_Control && singleClickLinks() &&
+        !linkAt(viewport()->mapFromGlobal(QCursor::pos())).href.isEmpty())
+      viewport()->setCursor(Qt::PointingHandCursor);
+  }
+  void mousePressEvent(QMouseEvent *event) override {
+    if (event->button() == Qt::LeftButton) {
+      pressedLink = event->modifiers() == Qt::NoModifier && singleClickLinks()
+                        ? linkAt(event->pos()) : Link{};
+    }
+    restartTextSelection(this, event);
+    const auto keep = keepTextView(this);
+    QMarkdownTextEdit::mousePressEvent(event);
+  }
+  void mouseReleaseEvent(QMouseEvent *event) override {
+    QMarkdownTextEdit::mouseReleaseEvent(event);
+    if (event->button() != Qt::LeftButton)
+      return;
+    const auto pressed = std::exchange(pressedLink, {});
+    if (pressed.href.isEmpty() || event->modifiers() != Qt::NoModifier || textCursor().hasSelection()) {
+      if (selectionFinished)
+        selectionFinished();
+      return;
+    }
+    const auto link = linkAt(event->pos());
+    if (link.href != pressed.href || link.image != pressed.image)
+      return;
+    follow(link);
+  }
+  bool hasMarkdownUrlAt(const QTextCursor &cursor) override {
+    return !imageAt(cursor).isEmpty() || QMarkdownTextEdit::hasMarkdownUrlAt(cursor);
+  }
+  void paintText(QPaintEvent *event) override {
+    if (cursorWidth() == 0 && textCursor().hasSelection())
+      MonoMetrics::drawUnselected(this, event->rect(), firstVisibleBlock(), contentOffset());
+    else
+      QPlainTextEdit::paintEvent(event);
+    const auto inverse = MonoMetrics::centerVisible(
+        this, firstVisibleBlock(), event->rect(), getPaintContext().cursorPosition >= 0);
+    MonoMetrics::invertSelection(viewport(), inverse);
+  }
+  QMimeData *createMimeDataFromSelection() const override {
+    auto *mime = new QMimeData;
+    mime->setText(textCursor().selectedText().replace(QChar::ParagraphSeparator, '\n'));
+    if (preferences().value("copyRichByDefault", true).toBool())
+      mime->setData("text/markdown", mime->text().toUtf8());
+    return mime;
+  }
+  bool canInsertFromMimeData(const QMimeData *mime) const override {
+    return mime && (mime->hasImage() || mime->hasUrls() || mime->hasFormat("text/markdown") ||
+                    mime->hasFormat("image/png") ||
+                    mime->hasFormat("application/x-qt-windows-mime;value=\"PNG\"") ||
+                    (mime->hasHtml() && mime->html().contains("<img", Qt::CaseInsensitive)) ||
+                    QMarkdownTextEdit::canInsertFromMimeData(mime));
+  }
+  void insertFromMimeData(const QMimeData *mime) override {
+    insertSource(mime, preferences().value("pasteRichByDefault", true).toBool());
+  }
+private:
+  void insertSource(const QMimeData *mime, bool preferMarkdown) {
+    if (!mime || isReadOnly())
+      return;
+    const bool markdown = mime->hasFormat("text/markdown") && preferMarkdown;
+    if ((!markdown || mime->hasFormat("application/x-guidance-rich")) &&
+        clipboardMarkdown && (preferMarkdown || !mime->hasText()) &&
+        !MarkdownHighlighter::isCodeBlock(textCursor().block().userState())) {
+      const auto fragment = clipboardMarkdown(mime);
+      if (!fragment.isEmpty()) {
+        insertPlainText(fragment);
+        return;
+      }
+    }
+    const auto text = RawCode::normalized(markdown ? QString::fromUtf8(mime->data("text/markdown"))
+                                                   : mime->text());
+    if (!text.contains('|') || !text.contains('\n')) {
+      insertPlainText(text);
+      return;
+    }
+    auto c = textCursor();
+    const auto start = document()->findBlock(c.selectionStart()).blockNumber();
+    const auto prefix = toPlainText().left(c.selectionStart());
+    const auto formatted = SourceFormat::format(prefix + text, false, {}, start);
+    c.insertText(formatted.mid(prefix.size()));
+    setTextCursor(c);
+  }
+};

@@ -1,6 +1,6 @@
 #pragma once
 #include <QtCore>
-#include "sourceformat.h"
+#include "document/sourceformat.h"
 
 namespace Cli {
 using Handler = std::function<QJsonObject(const QJsonObject &)>;

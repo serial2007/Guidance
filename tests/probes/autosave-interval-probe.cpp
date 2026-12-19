@@ -14,7 +14,7 @@ int run(int argc,char**argv){
  QString dir=data.path()+"/store";QDir().mkpath(dir+"/entries");
  writeJsonFile(dir+"/entries/Root.json",QJsonObject{{"title","Root"},{"body","hello"},{"rich",""}});
  writeJsonFile(dir+"/diary.json",QJsonObject{{"format",4},{"items",QJsonArray{QJsonObject{{"title","Root"},{"file","entries/Root.json"},{"kind","first"},{"id","f0"},{"parent",""}}}}});
- Diary d(dir);req(d.start(),"start");d.resize(900,500);d.show();app.processEvents();
+ NotebookWindow d(dir);req(d.start(),"start");d.resize(900,500);d.show();app.processEvents();
  bool foundTimer=false;for(auto*t:d.findChildren<QTimer*>())if(t->interval()==5*60*1000&&!t->isSingleShot()&&t->isActive())foundTimer=true;
  req(foundTimer,"5 minute periodic timer active");
  QAction*intervalAct=nullptr;for(auto*a:d.findChildren<QAction*>())if(a->text()=="自动保存间隔…")intervalAct=a;req(intervalAct!=nullptr,"interval menu action");

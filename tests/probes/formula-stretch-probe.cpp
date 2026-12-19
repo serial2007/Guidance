@@ -1,4 +1,4 @@
-#include "formula.h"
+#include "document/formula.h"
 
 namespace formula_stretch_probe {
 static void check(bool ok, const char *reason) {

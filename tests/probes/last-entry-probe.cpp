@@ -22,7 +22,7 @@ int run(int argc,char**argv){
  preferences().setValue("fontSize",11);preferences().setValue("autoSave",true);preferences().sync();
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;
  {
-   Diary d(dir);req(d.start(),"start1");d.resize(1100,700);d.show();QApplication::processEvents();
+   NotebookWindow d(dir);req(d.start(),"start1");d.resize(1100,700);d.show();QApplication::processEvents();
    Tree*tree=findTree(&d);Branch*branch=findBranch(&d);req(tree&&branch,"widgets");
    auto*add=findAction(&d,"词条");auto*addSecond=findAction(&d,"二级词条");req(add&&addSecond,"actions");
    add->trigger();commitTitle(tree,"Alpha");
@@ -39,7 +39,7 @@ int run(int argc,char**argv){
    std::cerr<<"saved lastEntryFile="<<preferences().value("lastEntryFile").toString().toStdString()<<"\n";
  }
  {
-   Diary d(dir);req(d.start(),"start2");d.resize(1100,700);d.show();QApplication::processEvents();
+   NotebookWindow d(dir);req(d.start(),"start2");d.resize(1100,700);d.show();QApplication::processEvents();
    Tree*tree=findTree(&d);Branch*branch=findBranch(&d);auto*page=findPage(&d);
    std::cerr<<"restored tree="<<(tree->currentItem()?tree->currentItem()->text(0):QString()).toStdString()<<" branch="<<(branch->current()?branch->current()->text(0):QString()).toStdString()<<" body=["<<page->toPlainText().toStdString()<<"]\n";
    req(tree->currentItem()&&tree->currentItem()->text(0)=="Alpha","restored owner tree selection");
@@ -48,14 +48,14 @@ int run(int argc,char**argv){
    d.close();QApplication::processEvents();
  }
  {
-   Diary d(dir);req(d.start(),"start3");d.resize(1100,700);d.show();QApplication::processEvents();
+   NotebookWindow d(dir);req(d.start(),"start3");d.resize(1100,700);d.show();QApplication::processEvents();
    Tree*tree=findTree(&d);Branch*branch=findBranch(&d);
    req(tree->currentItem()&&tree->currentItem()->text(0)=="Alpha","reopen keeps owner");
    req(branch->current()&&branch->current()->text(0)=="Child","reopen keeps second-level");
    d.close();QApplication::processEvents();
  }
   {
-    Diary d(dir);
+    NotebookWindow d(dir);
     req(d.start(), "open expansion fixture");
     auto *tree = findTree(&d);
     auto *branch = findBranch(&d);
@@ -79,7 +79,7 @@ int run(int argc,char**argv){
     req(d.close(), "save expansion fixture");
   }
   {
-    Diary d(dir);
+    NotebookWindow d(dir);
     req(d.start(), "reopen expansion fixture");
     auto *tree = findTree(&d);
     auto *branch = findBranch(&d);
@@ -103,7 +103,7 @@ int run(int argc,char**argv){
    preferences().remove(last);
    QString file, key;
    {
-     Diary d(folder);
+     NotebookWindow d(folder);
      req(d.start(), "start privacy fixture");
      auto *tree = findTree(&d);
      auto *branch = findBranch(&d);
@@ -125,7 +125,7 @@ int run(int argc,char**argv){
      req(d.close() && preferences().value(last) == ":recent", "private exit");
    }
    auto verify = [&] {
-     Diary d(folder);
+     NotebookWindow d(folder);
      req(d.start() && d.windowTitle().contains("最近的文件") &&
              findTree(&d)->currentItem()==findTree(&d)->recentPage && !findBranch(&d)->current() &&
              !findPage(&d)->toPlainText().contains("Hidden") &&

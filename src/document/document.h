@@ -1,5 +1,5 @@
 #pragma once
-#include "markdown.h"
+#include "document/markdown.h"
 #include <QCryptographicHash>
 #include <climits>
 #include <memory>

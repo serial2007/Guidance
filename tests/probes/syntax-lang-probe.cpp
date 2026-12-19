@@ -1,6 +1,6 @@
 #include "markdownhighlighter.h"
-#include "codesyntax.h"
-#include "rawcode.h"
+#include "editor/codesyntax.h"
+#include "document/rawcode.h"
 #include <QtWidgets>
 #include <iostream>
 

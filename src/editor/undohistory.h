@@ -1,5 +1,5 @@
 #pragma once
-#include "markdown.h"
+#include "document/markdown.h"
 #include <QtWidgets>
 
 // contentsChange reports the affected range after the edit. Keep its previous

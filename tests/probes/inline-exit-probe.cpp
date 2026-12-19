@@ -15,7 +15,7 @@ int run(int argc, char **argv) {
   QTemporaryDir tmp;
   dataDirectory() = tmp.path();
   preferences().setValue("fontSize", 14);
-  Diary diary(tmp.path());
+  NotebookWindow diary(tmp.path());
   check(diary.start(), "startup");
   diary.resize(1250, 760);
   diary.show();

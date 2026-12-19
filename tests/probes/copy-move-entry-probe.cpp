@@ -52,7 +52,7 @@ int run(int argc,char**argv){
  preferences().setValue("fontSize",11);preferences().setValue("autoSave",true);preferences().sync();
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;
  {
- Diary d(dir);req(d.start(),"start");d.resize(1100,700);d.show();app.processEvents();
+ NotebookWindow d(dir);req(d.start(),"start");d.resize(1100,700);d.show();app.processEvents();
  Tree*tree=findTree(&d);Branch*branch=findBranch(&d);auto*page=findPage(&d);req(tree&&branch&&page,"widgets");
  auto*add=findAction(&d,"词条");auto*addSecond=findAction(&d,"二级词条");req(add&&addSecond,"actions");
  add->trigger();commitTitle(tree,"Alpha");
@@ -104,7 +104,7 @@ int run(int argc,char**argv){
  // save persistence
  std::cerr<<"closing...\n";d.close();app.processEvents();std::cerr<<"closed\n";
  }
- {Diary d2(dir);req(d2.start(),"restart");d2.show();app.processEvents();Tree*t2=findTree(&d2);Branch*b2=findBranch(&d2);
+ {NotebookWindow d2(dir);req(d2.start(),"restart");d2.show();app.processEvents();Tree*t2=findTree(&d2);Branch*b2=findBranch(&d2);
   QStringList titles;for(int i=0;i<t2->topLevelItemCount();++i)titles<<t2->topLevelItem(i)->text(0);
   std::cerr<<"restart top titles="<<titles.join(",").toStdString()<<"\n";
   req(titles.count("Alpha")==2,"copied/moved first persisted");
@@ -114,7 +114,7 @@ int run(int argc,char**argv){
    d2.close();app.processEvents();}
   QString entryFile;
   {
-    Diary d(dir);req(d.start(),"start level change");d.show();app.processEvents();
+    NotebookWindow d(dir);req(d.start(),"start level change");d.show();app.processEvents();
     auto *t=findTree(&d);auto *b=findBranch(&d);auto *p=findPage(&d);
     auto *item=t->entryAt(0);
     t->setCurrentItem(item);item->setText(0,"Topic");
@@ -150,7 +150,7 @@ int run(int argc,char**argv){
     req(d.close(),"save lower");
   }
   {
-    Diary d(dir);req(d.start(),"restart after lower");d.show();app.processEvents();
+    NotebookWindow d(dir);req(d.start(),"restart after lower");d.show();app.processEvents();
     auto *t=findTree(&d);auto *b=findBranch(&d);auto *p=findPage(&d);
     auto *item=b->current();
     req(item&&item->text(0)=="Topic"&&item->data(0,EntryFile).toString()==entryFile,"lower persisted");
@@ -170,7 +170,7 @@ int run(int argc,char**argv){
     req(d.close(),"save promote");
   }
   {
-    Diary d(dir);req(d.start(),"restart after promote");d.show();app.processEvents();
+    NotebookWindow d(dir);req(d.start(),"restart after promote");d.show();app.processEvents();
     auto *t=findTree(&d);auto *b=findBranch(&d);
     auto *item=t->currentItem();
     req(item&&item->text(0)=="Topic"&&item->data(0,EntryFile).toString()==entryFile,"promotion persisted");

@@ -1,0 +1,360 @@
+#pragma once
+#include "editor/writingpage.h"
+#include "editor/zoomedit.h"
+
+class FormulaSourceEdit : public QPlainTextEdit {
+public:
+  std::function<void(int)> zoomStep;
+  std::function<void(bool, bool)> finish;
+  std::function<bool()> display;
+  explicit FormulaSourceEdit(QWidget *parent = nullptr)
+      : QPlainTextEdit(parent) {
+    setPaperPalette(this);
+  }
+  bool closeDelimiter() {
+    auto c = textCursor();
+    if (c.hasSelection() || !c.atEnd())
+      return false;
+    const auto line = c.block().text();
+    const bool paired = display();
+    if (paired && !line.endsWith('$'))
+      return false;
+    const int end = line.size() - int(paired);
+    int i = end;
+    while (i > 0 && line[i - 1] == '\\')
+      --i;
+    if ((end - i) % 2)
+      return false;
+    if (paired)
+      c.deletePreviousChar();
+    finish(true, false);
+    return true;
+  }
+
+protected:
+  void mousePressEvent(QMouseEvent *event) override {
+    restartTextSelection(this, event);
+    QPlainTextEdit::mousePressEvent(event);
+  }
+  void paintEvent(QPaintEvent *event) override {
+    if (cursorWidth() == 0 && textCursor().hasSelection())
+      MonoMetrics::drawUnselected(this, event->rect(), firstVisibleBlock(), contentOffset());
+    else
+      QPlainTextEdit::paintEvent(event);
+    const auto inverse = MonoMetrics::centerVisible(
+        this, firstVisibleBlock(), event->rect(), getPaintContext().cursorPosition >= 0);
+    MonoMetrics::invertSelection(viewport(), inverse);
+  }
+  bool event(QEvent *event) override {
+    if (event->type() == QEvent::ShortcutOverride) {
+      auto *key = static_cast<QKeyEvent *>(event);
+      if (key->modifiers().testFlag(Qt::ControlModifier) &&
+          (key->key() == Qt::Key_Plus || key->key() == Qt::Key_Equal ||
+           key->key() == Qt::Key_Minus || key->key() == Qt::Key_0)) {
+        key->accept();
+        return true;
+      }
+    }
+    return QPlainTextEdit::event(event);
+  }
+  void keyPressEvent(QKeyEvent *event) override {
+    const int key = event->key();
+    const auto mods = event->modifiers() & ~Qt::KeypadModifier;
+    const bool ctrl = mods.testFlag(Qt::ControlModifier);
+    auto c = textCursor();
+    if (ctrl && (key == Qt::Key_Plus || key == Qt::Key_Equal ||
+                 key == Qt::Key_Minus || key == Qt::Key_0)) {
+      zoomStep(key == Qt::Key_0 ? 0 : key == Qt::Key_Minus ? -1 : 1);
+      return;
+    }
+    if (key == Qt::Key_Escape) {
+      finish(false, false);
+      return;
+    }
+    if ((key == Qt::Key_Return || key == Qt::Key_Enter) &&
+        (ctrl || (!display() && mods == Qt::NoModifier))) {
+      finish(true, false);
+      return;
+    }
+    if (!c.hasSelection() && mods == Qt::NoModifier &&
+        ((key == Qt::Key_Left && c.atStart()) || (key == Qt::Key_Right && c.atEnd()))) {
+      finish(true, key == Qt::Key_Left);
+      return;
+    }
+    if (!ctrl && event->text() == "$" && closeDelimiter())
+      return;
+    QPlainTextEdit::keyPressEvent(event);
+  }
+  void wheelEvent(QWheelEvent *event) override {
+    if ((event->modifiers() & Qt::ControlModifier) && zoomStep) {
+      const int delta = event->angleDelta().y();
+      if (delta != 0) {
+        zoomStep(delta > 0 ? 1 : -1);
+        event->accept();
+        return;
+      }
+    }
+    QPlainTextEdit::wheelEvent(event);
+  }
+};
+
+// A viewport child, deliberately outside QTextDocument's layout and history.
+class FormulaPanel : public QFrame {
+  WritingPage *page;
+  QToolBar *controls;
+  ZoomPercentEdit *percent = new ZoomPercentEdit;
+  Formula::Highlighter *highlighter;
+  QLabel *caption = new QLabel("LaTeX");
+  QHBoxLayout *row = new QHBoxLayout;
+  QHBoxLayout *zoomButtons = new QHBoxLayout;
+  QHBoxLayout *actions = new QHBoxLayout;
+  bool placing = false;
+  int scrollBeforeExtension = -1;
+  void reveal(int origin, int extent, int available) {
+    auto *bar = page->verticalScrollBar();
+    const int delta = origin < 0 ? origin : qMax(0, origin + extent - available);
+    const int scroll = bar->value() + delta;
+    if (scroll > bar->maximum()) {
+      if (scrollBeforeExtension < 0)
+        scrollBeforeExtension = bar->value();
+      bar->setMaximum(scroll);
+    }
+    bar->setValue(scroll);
+  }
+  void restoreRange() {
+    if (scrollBeforeExtension < 0)
+      return;
+    auto *bar = page->verticalScrollBar();
+    const auto size = page->document()->size().toSize();
+    bar->setMaximum(qMax(0, size.height() - page->viewport()->height()));
+    bar->setValue(scrollBeforeExtension);
+    scrollBeforeExtension = -1;
+  }
+  static constexpr double BasePoints = 12.0;
+  void setPoints(double points) {
+    QFont font = codeFont();
+    font.setPointSizeF(qBound(6.0, points, BasePoints * MaxZoomFactor));
+    input->setFont(font);
+    input->document()->setDefaultFont(font);
+    input->setTabStopDistance(MonoMetrics::tabWidth(font, input->viewport()));
+    highlighter->rehighlight();
+    percent->setText(QString::number(qRound(100 * font.pointSizeF() / BasePoints)) + "%");
+    place();
+  }
+public:
+  void zoomBy(double ratio) { setPoints(input->font().pointSizeF() * ratio); }
+  std::function<void()> syncHistory;
+  FormulaSourceEdit *input = new FormulaSourceEdit;
+  QComboBox *mode = new QComboBox;
+  QDoubleSpinBox *scale = new QDoubleSpinBox;
+  QPushButton *download = new QPushButton("下载图片");
+  QTextCursor target;
+  bool inserting = false;
+  FormulaPanel(WritingPage *view, QToolBar *bar)
+      : QFrame(view->viewport()), page(view), controls(bar) {
+    hide();
+    setObjectName("formulaPanel");
+    setCursor(Qt::ArrowCursor);
+    download->setCursor(Qt::PointingHandCursor);
+    mode->setCursor(Qt::PointingHandCursor);
+    setAutoFillBackground(true);
+    setFrameShape(QFrame::StyledPanel);
+    auto *options = new QWidget;
+    options->setObjectName("formulaOptions");
+    options->setFixedHeight(22);
+    auto *top = new QHBoxLayout(options);
+    top->setContentsMargins(4, 0, 0, 0);
+    mode->addItems({"行内", "行间"});
+    mode->setToolTip("公式显示模式");
+    scale->setRange(0.1, 20);
+    scale->setSingleStep(0.25);
+    scale->setValue(1);
+    scale->setSuffix("×");
+    scale->setToolTip("保存图片缩放比例");
+    top->addWidget(new QLabel("公式"));
+    top->addWidget(mode);
+    top->addWidget(scale);
+    top->addWidget(download);
+    auto *space = new QWidget;
+    space->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    controls->addWidget(space);
+    options->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    controls->addWidget(options);
+    controls->setMinimumWidth(options->sizeHint().width() + 24);
+    auto *box = new QVBoxLayout(this);
+    box->setContentsMargins(2, 2, 2, 2);
+    box->setSpacing(2);
+    input->setObjectName("formulaSource");
+    input->setTabChangesFocus(false);
+    input->setFrameShape(QFrame::NoFrame);
+    input->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    setWrap(preferences().value("formulaWrap", true).toBool());
+    input->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    input->setMinimumHeight(20);
+    highlighter = new Formula::Highlighter(input->document());
+    box->addWidget(input);
+    row->setSpacing(2);
+    box->addLayout(row);
+    row->addWidget(caption);
+    for (auto *group : {zoomButtons, actions}) {
+      group->setSpacing(2);
+      group->addStretch();
+      row->addLayout(group);
+    }
+    auto button = [&](QHBoxLayout *group, const QString &name, auto action) {
+      auto *b = new QPushButton(name);
+      b->setCursor(Qt::PointingHandCursor);
+      b->setFocusPolicy(Qt::NoFocus);
+      b->setFixedWidth(qMax(26, b->fontMetrics().horizontalAdvance(name) + 14));
+      group->addWidget(b);
+      connect(b, &QPushButton::clicked, this, action);
+    };
+    input->display = [this] { return mode->currentIndex() == 1; };
+    input->zoomStep = [this](int step) {
+      setPoints(step ? input->font().pointSizeF() + step : BasePoints);
+    };
+    percent->apply = [this](int value) { setPoints(BasePoints * value / 100); };
+    percent->setObjectName("formulaZoomPercent");
+    percent->returnFocus = [this] { input->setFocus(); };
+    button(zoomButtons, "−", [this] { input->zoomStep(-1); });
+    zoomButtons->addWidget(percent);
+    button(zoomButtons, "+", [this] { input->zoomStep(1); });
+    button(zoomButtons, "重置", [this] { input->zoomStep(0); });
+    button(actions, "完成", [this] { input->finish(true, false); });
+    button(actions, "取消", [this] { input->finish(false, false); });
+    for (auto *scroll : {page->verticalScrollBar(), page->horizontalScrollBar()})
+      connect(scroll, &QScrollBar::valueChanged, this, [this] { place(false); });
+    connect(input, &QPlainTextEdit::textChanged, this, [this] { place(); });
+    connect(mode, &QComboBox::activated, input, [this] { input->setFocus(); });
+    connect(mode, &QComboBox::currentIndexChanged, this, [this] { place(); });
+  }
+  void setWrap(bool on) {
+    input->setLineWrapMode(on ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
+    input->setHorizontalScrollBarPolicy(on ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
+    place();
+  }
+  void place(bool ensureVisible = true) {
+    if (placing || isHidden() || target.isNull() || target.document() != page->document())
+      return;
+    QScopedValueRollback<bool> guard(placing, true);
+    auto bounds = page->viewport()->rect();
+    const auto screen = page->screen()->availableGeometry();
+    // An existing inline object stays visible even while changing its draft mode.
+    const bool below = !input->display() || (!inserting && !target.charFormat().boolProperty(FormulaMeta::Display));
+    if (below) {
+      const QRect visible(page->viewport()->mapFromGlobal(screen.topLeft()), screen.size());
+      const auto area = page->textColumn().intersected(bounds).intersected(visible);
+      if (!area.isEmpty())
+        bounds = area;
+    }
+    caption->setVisible(bounds.width() >= 350);
+    const auto insets = contentsMargins() + layout()->contentsMargins();
+    const int sides = insets.left() + insets.right();
+    const int buttonsWidth = zoomButtons->minimumSize().width() + actions->minimumSize().width() + row->spacing();
+    row->setDirection(buttonsWidth + sides > bounds.width() ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    const auto minimum = minimumSizeHint();
+    auto anchor = target;
+    anchor.setPosition(target.selectionStart());
+    auto frame = [&] {
+      return inserting ? QRectF(page->cursorRect(anchor))
+                       : page->formulaFrame(anchor.position(), target.charFormat().toImageFormat());
+    };
+    const auto original = frame();
+    const int reserve = below ? qCeil(original.bottom()) - qFloor(original.top()) + 2 : 0;
+    const int maxHeight = qMin(bounds.height(), qMax(minimum.height(),
+        qMin(screen.height() / 3, bounds.height() - reserve)));
+    // Measure against the available column, never against the previous panel width.
+    auto *doc = input->document();
+    const int margin = qCeil(2 * doc->documentMargin());
+    const int footer = insets.top() + insets.bottom() + layout()->spacing() + row->sizeHint().height();
+    const int padding = margin + input->cursorWidth() + 2;
+    const int available = qMax(1, bounds.width() - sides - padding);
+    const bool wrap = input->lineWrapMode() != QPlainTextEdit::NoWrap;
+    int textHeight = margin + 2, textWidth = 0;
+    for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+      QTextLayout measure(b.text(), doc->defaultFont(), input->viewport());
+      measure.setFormats(b.layout()->formats());
+      auto option = doc->defaultTextOption();
+      option.setWrapMode(wrap ? input->wordWrapMode() : QTextOption::NoWrap);
+      measure.setTextOption(option);
+      measure.beginLayout();
+      while (true) {
+        auto line = measure.createLine();
+        if (!line.isValid())
+          break;
+        line.setLeadingIncluded(true);
+        line.setLineWidth(available);
+        textWidth = line.lineNumber() ? available :
+            qMax(textWidth, qCeil(qMax(line.naturalTextWidth(), line.horizontalAdvance())));
+        textHeight += qCeil(line.height());
+        if (textHeight + footer > maxHeight && textWidth >= available)
+          break;
+      }
+      measure.endLayout();
+      if (textHeight + footer > maxHeight && textWidth >= available)
+        break;
+    }
+    // A scrollbar left over from a narrower draft can itself cause wrapping
+    // and keep the scrollbar visible after the text would otherwise fit.
+    if (!wrap && textWidth > available)
+      textHeight += input->horizontalScrollBar()->sizeHint().height();
+    const bool overflow = textHeight + footer > maxHeight;
+    input->setVerticalScrollBarPolicy(overflow ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
+    if (overflow)
+      textWidth += input->verticalScrollBar()->sizeHint().width();
+    const int width = qMin(bounds.width(), qMax(minimum.width(), textWidth + sides + padding));
+    const int height = qMin(maxHeight, qMax(minimum.height(), textHeight + footer));
+    if (below) {
+      if (ensureVisible) {
+        const int extent = qMin(bounds.height(), reserve + height);
+        reveal(qCeil(original.bottom()) + 2 + height - extent - bounds.top(), extent, bounds.height());
+      }
+      setGeometry(bounds.left(), qCeil(frame().bottom()) + 2, width, height);
+      return;
+    }
+    if (ensureVisible)
+      reveal(qRound(frame().top()), height, bounds.height());
+    const auto rect = frame();
+    const auto alignment = anchor.blockFormat().alignment();
+    qreal left = rect.left();
+    if (alignment.testFlag(Qt::AlignHCenter))
+      left = rect.center().x() - width / 2.0;
+    else if (alignment.testFlag(Qt::AlignRight))
+      left = rect.right() - width;
+    setGeometry(qBound(0, qRound(left), bounds.width()-width), qRound(rect.top()), width, height);
+  }
+  void open(const QTextCursor &cursor, bool create, bool display, const QString &text,
+            bool select, bool fromRight) {
+    target = cursor;
+    inserting = create;
+    if (page->textCursor().hasSelection()) {
+      auto caret = target;
+      caret.setPosition(target.selectionStart());
+      page->setTextCursor(caret);
+    }
+    mode->setCurrentIndex(int(display));
+    controls->setVisible(true);
+    input->setPlainText(text);
+    setPoints(preferences().value("formulaEditorFontSize", BasePoints).toDouble());
+    if (select)
+      input->selectAll();
+    else
+      input->moveCursor(fromRight ? QTextCursor::End : QTextCursor::Start);
+    show();
+    raise();
+    place();
+    input->setFocus();
+    syncHistory();
+  }
+  void dismiss() {
+    preferences().setValue("formulaEditorFontSize", input->font().pointSizeF());
+    target = QTextCursor();
+    hide();
+    auto caret = input->textCursor();
+    caret.clearSelection();
+    input->setTextCursor(caret);
+    restoreRange();
+    controls->setVisible(false);
+    syncHistory();
+  }
+};

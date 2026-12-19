@@ -1,6 +1,6 @@
 #pragma once
-#include "markdown.h"
-#include "codesyntax.h"
+#include "document/markdown.h"
+#include "editor/codesyntax.h"
 #include <QPainter>
 #include <QPlainTextEdit>
 

@@ -30,7 +30,7 @@ int run(int argc, char **argv) {
   };
   desktop(true);
   applyInterfaceStyle("Fusion");
-  Diary window(root.path());
+  NotebookWindow window(root.path());
   check(window.start(), "open notebook");
   window.resize(1420, 730);
   window.show();

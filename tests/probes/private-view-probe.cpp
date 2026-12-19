@@ -5,7 +5,7 @@ static void check(bool ok, const char *message) {
   if (!ok)
     qFatal("FAIL %s", message);
 }
-template<class T> static T *view(Diary &window) {
+template<class T> static T *view(NotebookWindow &window) {
   for (auto *widget : window.findChildren<QWidget *>())
     if (auto *v = dynamic_cast<T *>(widget))
       return v;
@@ -17,7 +17,7 @@ int run(int argc, char **argv) {
   QTemporaryDir dir;
   dataDirectory() = dir.path();
   initializePreferences(preferences());
-  Diary window(dir.path());
+  NotebookWindow window(dir.path());
   check(window.start(), "start");
   window.show();
   app.processEvents();
@@ -46,7 +46,7 @@ int run(int argc, char **argv) {
   editor->activateLink(rel + "#intro");
   check(!branch->current() && editor->linkLocation(rel).isEmpty(), "blocked link and hover path");
   {
-    Diary direct(dir.path(), dir.filePath(rel));
+    NotebookWindow direct(dir.path(), dir.filePath(rel));
     check(!direct.start(), "direct file open checks inherited privacy even before notebook load");
   }
   privacy->trigger();
@@ -54,7 +54,7 @@ int run(int argc, char **argv) {
   editor->activateLink(rel);
   check(branch->current() == note && page->toPlainText() == "private body", "private link enabled");
   tree->setCurrentItem(other);
-  Diary reader(dir.path());
+  NotebookWindow reader(dir.path());
   check(reader.start(static_cast<Entry *>(note)->id), "private view inherited by new window");
   reader.show();
   auto *readerEditor = view<Editor>(reader);
@@ -79,7 +79,7 @@ int run(int argc, char **argv) {
   readerEditor->activateLink(rel);
   check(readerPage->toPlainText() == "private body pending", "private edits survive hiding");
   check(reader.close(), "save pending private edit");
-  Diary direct(dir.path(), dir.filePath(rel));
+  NotebookWindow direct(dir.path(), dir.filePath(rel));
   check(direct.start() && view<WritingPage>(direct)->toPlainText().contains("pending"), "private file while enabled");
   direct.show();
   privacy->trigger();
@@ -89,7 +89,7 @@ int run(int argc, char **argv) {
   const auto archive = dir.filePath("public.zip");
   check(window.exportArchive(archive, nullptr, error), "export visible entries");
   QTemporaryDir copy;
-  Diary imported(copy.path());
+  NotebookWindow imported(copy.path());
   check(imported.start() && imported.importArchive(archive, nullptr, error), "read public archive");
   int count = 0;
   view<Branch>(imported)->forEachEntry([&](Item *) { ++count; });

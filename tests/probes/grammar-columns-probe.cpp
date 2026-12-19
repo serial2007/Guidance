@@ -21,7 +21,7 @@ int run(int argc, char **argv) {
             GrammarCheck::check("They\n\nis", "en").isEmpty(),
         "punctuation, particles, articles and paragraph boundaries");
   {
-    Diary diary(data.path());
+    NotebookWindow diary(data.path());
     check(diary.start(), "open");
     diary.show();
     app.processEvents();
@@ -105,7 +105,7 @@ int run(int argc, char **argv) {
     check(diary.close(), "close");
   }
   {
-    Diary diary(data.path());
+    NotebookWindow diary(data.path());
     check(diary.start(), "reopen");
     diary.resize(1150, 680);
     diary.show();
@@ -124,7 +124,7 @@ int run(int argc, char **argv) {
     diary.close();
   }
   {
-    Diary diary(data.path());
+    NotebookWindow diary(data.path());
     check(diary.start(), "reopen custom layout");
     diary.resize(1200, 680);
     diary.show();
@@ -247,7 +247,7 @@ int run(int argc, char **argv) {
   QFile md(data.filePath("standalone.md"));
   check(md.open(QIODevice::WriteOnly), "create md");
   md.close();
-  Diary diary(data.path(), md.fileName());
+  NotebookWindow diary(data.path(), md.fileName());
   check(diary.start(), "open markdown");
   diary.show();
   app.processEvents();

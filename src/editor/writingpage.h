@@ -1,0 +1,5077 @@
+#pragma once
+#include "document/document.h"
+#include "editor/monopaint.h"
+#include "editor/codescroll.h"
+#include "editor/office.h"
+#include "editor/undohistory.h"
+#include <cmath>
+#include "document/formula.h"
+#include "document/sourcestyles.h"
+#include "editor/grammarcheck.h"
+#include <QEventLoop>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QScopeGuard>
+#include <QStringDecoder>
+#include <QStorageInfo>
+#include <QSvgRenderer>
+#include <numeric>
+#include <optional>
+#include <climits>
+#include <QtWidgets>
+#include <qmarkdowntextedit.h>
+#include <linenumberarea.h>
+#include <unicode/ubrk.h>
+#include "editor/codesyntax.h"
+#include "storage/filelink.h"
+
+// Qt scrolls to expose the whole caret when placing it or setting a range.
+// Restore synchronously, before the next pointer event is hit-tested.
+inline auto keepTextView(QAbstractScrollArea *edit) {
+  auto *h = edit->horizontalScrollBar();
+  auto *v = edit->verticalScrollBar();
+  return qScopeGuard([h, v, x = h->value(), y = v->value()] {
+    h->setValue(x);
+    v->setValue(y);
+  });
+}
+
+template <typename Edit>
+void restartTextSelection(Edit *edit, const QMouseEvent *event) {
+  if (event->button() != Qt::LeftButton || event->modifiers().testFlag(Qt::ShiftModifier))
+    return;
+  if (!edit->textCursor().hasSelection())
+    return;
+  // Disarm Qt's text drag before the native press sets the new selection anchor.
+  const auto keep = keepTextView(edit);
+  edit->setTextCursor(edit->cursorForPosition(event->position().toPoint()));
+}
+
+inline void setPaperPalette(QAbstractScrollArea *area) {
+  // The splitter stylesheet prevents ordinary palette inheritance in Qt.
+  const auto &paper = Markdown::paperPalette();
+  area->setPalette(paper);
+  area->viewport()->setPalette(paper);
+  area->verticalScrollBar()->setPalette(paper);
+  area->horizontalScrollBar()->setPalette(paper);
+}
+
+inline void guidanceApplyHeadingSpacing(QTextBlockFormat &format, int level,
+                                        const QTextDocument *doc) {
+  if (level <= 0 || !doc)
+    return;
+  const double bodyHeight = QFontMetricsF(doc->defaultFont()).height();
+  const double headingScale = guidanceHeadingScale(level);
+  const int top = qMax(3, qRound(bodyHeight * (0.5 + 0.45 * headingScale)));
+  const int bottom =
+      qMax(3, qRound(bodyHeight * (0.3 + 0.28 * headingScale)));
+  format.setTopMargin(top);
+  format.setBottomMargin(bottom);
+}
+
+// QTextCursor::setCharFormat preserves the object index of an existing
+// float. Replace its character to detach the frame and reserve line height.
+inline void inlineFloatingImages(QTextDocument *doc) {
+  if (doc->rootFrame()->childFrames().isEmpty())
+    return;
+  struct Float { int pos, length; QTextImageFormat format; };
+  QList<Float> floats;
+  for (auto b = doc->begin(); b.isValid(); b = b.next())
+    for (auto it = b.begin(); !it.atEnd(); ++it) {
+      const auto frag = it.fragment();
+      const auto f = frag.charFormat();
+      if (f.isImageFormat() && f.objectIndex() >= 0)
+        floats.append({frag.position(), frag.length(), f.toImageFormat()});
+    }
+  QTextCursor edit(doc);
+  for (auto &item : floats) {
+    item.format.clearProperty(QTextFormat::ObjectIndex);
+    edit.setPosition(item.pos);
+    edit.setPosition(item.pos + item.length, QTextCursor::KeepAnchor);
+    edit.removeSelectedText();
+    for (int n = 0; n < item.length; ++n)
+      edit.insertImage(item.format);
+  }
+}
+
+// A large illustration copied immediately after a heading would otherwise
+// put the entire title on the image's bottom baseline. Keep small icons inline.
+inline void splitHeadingImages(QTextDocument *doc) {
+  inlineFloatingImages(doc);
+  for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+    if (!b.blockFormat().headingLevel() || b.textList() || QTextCursor(b).currentTable())
+      continue;
+    const auto text = b.text();
+    int start = text.size();
+    bool large = false;
+    for (auto it = b.end(); it != b.begin();) {
+      const auto frag = (--it).fragment();
+      const auto cf = frag.charFormat();
+      if (!cf.isImageFormat()) {
+        if (!frag.text().trimmed().isEmpty())
+          break;
+        continue;
+      }
+      if (FormulaMeta::isFormula(cf))
+        break;
+      const auto img = cf.toImageFormat();
+      auto extent = qMax(ZoomMeta::baseImageWidth(cf), ZoomMeta::baseImageHeight(cf));
+      if (extent <= 0) {
+        const auto resource = doc->resource(QTextDocument::ImageResource, QUrl(img.name()));
+        const auto size = resource.value<QImage>().deviceIndependentSize();
+        extent = qMax(size.width(), size.height());
+      }
+      if (extent < 64)
+        break;
+      large = true;
+      start = frag.position() - b.position();
+    }
+    if (!large || text.left(start).trimmed().isEmpty())
+      continue;
+    QTextCursor split(b);
+    split.setPosition(b.position() + start);
+    split.insertBlock(Markdown::standardParagraphFormat(doc), QTextCharFormat());
+  }
+}
+
+inline void normalizeHeadings(QTextDocument *doc, double body, double zoom, bool pure) {
+  QTextCursor edit(doc);
+  edit.beginEditBlock();
+  for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+    auto bf = b.blockFormat();
+    const int level = bf.headingLevel();
+    if (level <= 0)
+      continue;
+    guidanceApplyHeadingSpacing(bf, level, doc);
+    QTextCursor(b).setBlockFormat(bf);
+    const double points = body * guidanceHeadingScale(level);
+    for (auto it = b.begin(); !it.atEnd(); ++it) {
+      const auto frag = it.fragment();
+      auto f = frag.charFormat();
+      if (FormulaMeta::isFormula(f)) {
+        const double stored = f.doubleProperty(FormulaMeta::FontSize);
+        if (!pure && stored > 0 && qAbs(stored - body) > 0.01)
+          continue;
+        FormulaMeta::setBaseFontSize(f, points, zoom, f.boolProperty(FontMeta::AutoSize));
+      } else if (Markdown::supportsScriptFont(f) || (f.fontFixedPitch() && !f.isImageFormat())) {
+        // Inline HTML in a Markdown heading loses Qt's inherited size and weight.
+        const auto original = f;
+        f.clearProperty(QTextFormat::FontSizeAdjustment);
+        if (f.fontPointSize() <= 0 && !f.hasProperty(QTextFormat::FontPixelSize))
+          ZoomMeta::setDisplayPointSize(f, points * zoom, zoom, true);
+        if (!f.hasProperty(QTextFormat::FontWeight))
+          f.setFontWeight(QFont::Bold);
+        if (original == f)
+          continue;
+      } else {
+        continue;
+      }
+      edit.setPosition(frag.position());
+      edit.setPosition(frag.position() + frag.length(), QTextCursor::KeepAnchor);
+      edit.setCharFormat(f);
+    }
+  }
+  edit.endEditBlock();
+  doc->clearUndoRedoStacks();
+}
+
+inline int guidanceBlockSpacingGap(const QTextDocument *doc) {
+  const double bodyHeight =
+      doc ? QFontMetricsF(doc->defaultFont()).height() : 15.0;
+  return qMax(Markdown::paragraphGap(doc) + 2, qRound(bodyHeight * 0.65));
+}
+
+class WritingPage : public QTextEdit {
+  enum DragMode { None, ImageResize, TableResize };
+  DragMode dragMode = None;
+  QTextBlock pressedTask;
+  int selectedImage = -1;
+  bool forceFullRelayout = true;
+  bool mayHaveObjects = false;
+  int lastFormulaRevision = -1;
+  qreal lastFormulaDpr = -1.0;
+  int lastFormulaScroll = -1;
+  int dragImagePos = -1;
+  int dragHandle = 0;
+  QPoint dragStartPos;
+  QRect dragStartRect;
+  double dragStartFormulaFont = 0.0;
+  double dragStartImageW = 0.0;
+  double dragStartImageH = 0.0;
+  QPointer<QTextTable> dragTable;
+  int dragColumn = 0;
+  bool dragTableHorizontal = false;
+  int dragRow = 0;
+  QList<int> dragStartWidths;
+  double dragStartExtra = 0;
+  int maxContentWidth = 0;
+  int minSideMargin = 16;
+  bool fittingImages = false;
+  bool syncingLayout = false;
+  bool adjustingScrollMargin = false;
+  bool reflowing = false;
+  bool applyingMonoMetrics = false;
+  // Interior edits move the endpoints with the document. Only a change of
+  // fence boundaries requires rediscovering the runs.
+  QList<QPair<QTextBlock, QTextBlock>> numberedFences;
+  int codeGutter = 0;
+  QTimer layoutTimer, codeCheckTimer;
+  QTextBlock dirtyFirst, dirtyLast;
+  int baselineStart = -1, baselineEnd = 0;
+  QTimer centeredCursorTimer;
+  bool centeredCursorOn = true;
+  QTextBlock changedCodeLine, changedCodeEnd;
+  bool renumberCode = false;
+  int currentSide = -1;
+  int canvasLeft = 0;
+  QCursor marginArrow;
+  bool marginDragging = false;
+  int marginAnchorBlock = -1;
+  bool marginCursorActive = false;
+
+  static QCursor mirroredArrowCursor() {
+    QCursor base(Qt::ArrowCursor);
+    const QPixmap pixmap = base.pixmap();
+    if (!pixmap.isNull()) {
+      QImage image = pixmap.toImage().convertToFormat(QImage::Format_ARGB32);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+      image.flip(Qt::Horizontal);
+#else
+      image = image.mirrored(true, false);
+#endif
+      QPoint hotspot = base.hotSpot();
+      hotspot.setX(qMax(0, image.width() - 1 - hotspot.x()));
+      return QCursor(QPixmap::fromImage(image), hotspot.x(), hotspot.y());
+    }
+    QPixmap arrow(24, 24);
+    arrow.fill(Qt::transparent);
+    QPainter painter(&arrow);
+    painter.setRenderHint(QPainter::Antialiasing);
+    QPainterPath path;
+    const QList<QPointF> points = {
+        {22, 1}, {22, 18}, {18, 14}, {14, 22},
+        {11, 20}, {15, 13}, {9, 13}};
+    path.moveTo(points.first());
+    for (int i = 1; i < points.size(); ++i)
+      path.lineTo(points.at(i));
+    path.closeSubpath();
+    painter.setPen(QPen(QColor("#202020"), 1.2));
+    painter.setBrush(Qt::white);
+    painter.drawPath(path);
+    painter.end();
+    return QCursor(arrow, 22, 1);
+  }
+  bool inLeftMargin(const QPoint &pagePos) const {
+    const QRect area = viewport()->geometry();
+    const int textLeft = area.left() + canvasLeft + qMax(0, currentSide) -
+                         horizontalScrollBar()->value();
+    return pagePos.x() >= area.left() && pagePos.x() < textLeft &&
+           pagePos.y() >= area.top() && pagePos.y() <= area.bottom();
+  }
+  QTextBlock blockAtPageY(int pageY) const {
+    int viewportY = pageY - viewport()->geometry().top();
+    viewportY = qBound(0, viewportY, qMax(0, viewport()->height() - 1));
+    auto *self = const_cast<WritingPage *>(this);
+    return self->cursorForPosition(QPoint(0, viewportY)).block();
+  }
+  void selectMarginLines(int pageY) {
+    const QTextBlock current = blockAtPageY(pageY);
+    if (!current.isValid() || marginAnchorBlock < 0 ||
+        marginAnchorBlock >= document()->blockCount())
+      return;
+    const int first = qMin(marginAnchorBlock, current.blockNumber());
+    const int last = qMax(marginAnchorBlock, current.blockNumber());
+    const QTextBlock firstBlock = document()->findBlockByNumber(first);
+    const QTextBlock lastBlock = document()->findBlockByNumber(last);
+    if (!firstBlock.isValid() || !lastBlock.isValid())
+      return;
+    QTextCursor selection(document());
+    selection.setPosition(firstBlock.position());
+    selection.setPosition(lastBlock.position() + lastBlock.length() - 1,
+                          QTextCursor::KeepAnchor);
+    setTextCursor(selection);
+  }
+  int desiredSideMargin(int viewportWidth) const {
+    return maxContentWidth > 0
+               ? qMax(minSideMargin, (viewportWidth - maxContentWidth) / 2)
+               : minSideMargin;
+  }
+  bool imageRectFor(int imagePos, QRect *rect) const {
+    if (imagePos < 0 || imagePos + 1 >= document()->characterCount())
+      return false;
+    if (document()->characterAt(imagePos) != QChar::ObjectReplacementCharacter)
+      return false;
+    QTextCursor a(document()), b(document());
+    a.setPosition(imagePos);
+    b.setPosition(imagePos + 1);
+    QTextCursor test = a;
+    test.setPosition(imagePos + 1, QTextCursor::KeepAnchor);
+    if (!test.charFormat().isImageFormat())
+      return false;
+    const QRect r1 = cursorRect(a);
+    const QRect r2 = cursorRect(b);
+    const int width = qMax(1, r2.left() - r1.left());
+    const int height = qMax(1, qMax(r1.height(), r2.height()));
+    if (rect)
+      *rect = QRect(r1.left(), r1.top(), width, height);
+    return true;
+  }
+  bool imageAt(const QPoint &pos, int *imagePos, QRect *rect) const {
+    const QTextCursor c = cursorForPosition(pos);
+    for (int p : {c.position(), c.position() - 1}) {
+      QRect candidate;
+      if (!imageRectFor(p, &candidate))
+        continue;
+      if (candidate.adjusted(-9, -9, 9, 9).contains(pos)) {
+        if (imagePos)
+          *imagePos = p;
+        if (rect)
+          *rect = candidate;
+        return true;
+      }
+    }
+    return false;
+  }
+  bool canResizeImage(int pos) const {
+    if (isReadOnly() || pos < 0 || pos + 1 >= document()->characterCount())
+      return false;
+    QTextCursor c(document());
+    c.setPosition(pos + 1);
+    return c.charFormat().isImageFormat() &&
+           !(pureMarkdown && FormulaMeta::isFormula(c.charFormat()));
+  }
+  static bool nearImageHandle(const QRect &r, const QPoint &p, int &handle) {
+    const int t = qBound(2, qMin(r.width(), r.height()) / 4, 8);
+    if (!r.adjusted(-t, -t, t, t).contains(p))
+      return false;
+    const bool left = qAbs(p.x() - r.left()) <= t;
+    const bool right = qAbs(p.x() - r.right()) <= t;
+    const bool top = qAbs(p.y() - r.top()) <= t;
+    const bool bottom = qAbs(p.y() - r.bottom()) <= t;
+    handle = 0;
+    if (left && (top || bottom))
+      handle |= 1;
+    if (right && (top || bottom))
+      handle |= 2;
+    if ((left || right) && top)
+      handle |= 4;
+    if ((left || right) && bottom)
+      handle |= 8;
+    if (handle)
+      return true;
+    // Edge handles (not corners) resize one dimension.
+    if (right || left) {
+      if (p.y() >= r.top() && p.y() <= r.bottom()) {
+        handle = left ? 1 : 2;
+        return true;
+      }
+    }
+    if (top || bottom) {
+      if (p.x() >= r.left() && p.x() <= r.right()) {
+        handle = top ? 4 : 8;
+        return true;
+      }
+    }
+    return false;
+  }
+  bool tableBoundaryAt(const QPoint &pos, QTextTable **tableOut,
+                       int *indexOut,
+                       bool *horizontalOut = nullptr) const {
+    if (pureMarkdown || isReadOnly() || linkPage)
+      return false;
+    struct Candidate {
+      QTextTable *table = nullptr;
+      int index = 0;
+      bool horizontal = false;
+      double distance = 1e9;
+    } bestVertical, bestHorizontal;
+    auto *layout = document()->documentLayout();
+    if (!layout)
+      return false;
+    const double scrollX = horizontalScrollBar()->value();
+    const double scrollY = verticalScrollBar()->value();
+    const int tolerance = 4;
+    for (auto *table : Markdown::tables(document())) {
+      if (!table || table->columns() < 1 || table->rows() < 1)
+        continue;
+      const QRectF frame = layout->frameBoundingRect(table);
+      if (frame.isEmpty())
+        continue;
+      // Qt's frame starts at the first cell's text, while its width
+      // includes the frame margins. Hit-test the actual collapsed grid.
+      const auto format = table->format();
+      const auto widths = Markdown::widths(table);
+      if (widths.size() != table->columns())
+        continue;
+      const auto first = table->cellAt(0, 0).format().toTableCellFormat();
+      const auto leftPad = first.hasProperty(QTextFormat::TableCellLeftPadding)
+                               ? first.leftPadding() : format.cellPadding();
+      const double left = frame.left() - scrollX - leftPad - 1.5;
+      const auto topPad = first.hasProperty(QTextFormat::TableCellTopPadding)
+                              ? first.topPadding() : format.cellPadding();
+      const double top = frame.top() - scrollY - topPad - 1.5;
+      const double bottom = top + frame.height() - 4 - format.topMargin() - format.bottomMargin();
+      if (pos.y() < top - tolerance || pos.y() > bottom + tolerance || pos.x() < left - tolerance)
+        continue;
+      double right = left;
+      int col = 0;
+      for (int i = 0; i < widths.size(); ++i) {
+        right += widths[i];
+        if (pos.x() > right)
+          col = i + 1;
+        const double distance = qAbs(pos.x() - right);
+        if (distance <= tolerance && distance < bestVertical.distance) {
+          bestVertical.table = table;
+          bestVertical.index = i + 1;
+          bestVertical.horizontal = false;
+          bestVertical.distance = distance;
+        }
+      }
+      if (pos.x() > right + tolerance)
+        continue;
+      col = qMin(col, table->columns() - 1);
+      for (int row = 1; row <= table->rows(); ++row) {
+        double y = bottom;
+        if (row < table->rows()) {
+          const auto cell = table->cellAt(row, col);
+          if (cell.row() != row)
+            continue;
+          const auto style = cell.format().toTableCellFormat();
+          const double pad = style.hasProperty(QTextFormat::TableCellTopPadding)
+                                 ? style.topPadding() : format.cellPadding();
+          y = layout->blockBoundingRect(cell.firstCursorPosition().block()).top() - scrollY - pad - 1.5;
+        }
+        const double distance = qAbs(pos.y() - y);
+        if (distance <= tolerance && distance < bestHorizontal.distance) {
+          bestHorizontal.table = table;
+          bestHorizontal.index = row;
+          bestHorizontal.horizontal = true;
+          bestHorizontal.distance = distance;
+        }
+        if (y > pos.y() + tolerance)
+          break;
+      }
+    }
+    const Candidate &best = bestVertical.table ? bestVertical : bestHorizontal;
+    if (!best.table)
+      return false;
+    if (tableOut)
+      *tableOut = best.table;
+    if (indexOut)
+      *indexOut = best.index;
+    if (horizontalOut)
+      *horizontalOut = best.horizontal;
+    return true;
+  }
+  static int cellTextWidth(QTextTable *table, int position, int fallback) {
+    const auto cell = table->cellAt(position);
+    const auto sizes = Markdown::widths(table);
+    int width = 0;
+    for (int i = 0; i < cell.columnSpan(); ++i)
+      width += sizes.value(cell.column() + i);
+    return width > 0 ? qMax(1, width - 2 * qCeil(table->format().cellPadding()) - 2) : fallback;
+  }
+  QList<int> contentWidths(QTextTable *table) const {
+    const int padding = qCeil(2 * table->format().cellPadding()) + 3;
+    QList<int> widths(table->columns(), qMax(20, padding + 8));
+    auto *layout = document()->documentLayout();
+    layout->frameBoundingRect(table);
+    for (int r = 0; r < table->rows(); ++r) {
+      for (int c = 0; c < table->columns(); ++c) {
+        const auto cell = table->cellAt(r, c);
+        if (cell.column() != c || cell.row() != r)
+          continue;
+        const int last = cell.lastCursorPosition().position();
+        for (auto b = cell.firstCursorPosition().block(); b.isValid() && b.position() <= last; b = b.next()) {
+          layout->blockBoundingRect(b);
+          // maximumWidth is the unwrapped advance, including inline objects.
+          const int needed = qCeil(b.layout()->maximumWidth()) + padding;
+          for (int i = c; i < c + cell.columnSpan(); ++i)
+            widths[i] = qMax(widths[i], qCeil(double(needed) / cell.columnSpan()));
+        }
+      }
+    }
+    return widths;
+  }
+  void resizeTableTo(const QPoint &pos) {
+    if (!dragTable || pureMarkdown || isReadOnly())
+      return;
+    if (dragTableHorizontal) {
+      auto edit = dragTable->firstCursorPosition();
+      edit.beginEditBlock();
+      Markdown::setRowExtra(dragTable, dragRow,
+                            qBound(0.0, dragStartExtra + pos.y() - dragStartPos.y(), 8192.0));
+      edit.endEditBlock();
+      return;
+    }
+    const int columns = dragTable->columns();
+    if (dragStartWidths.size() != columns || dragColumn < 1 || dragColumn > columns)
+      return;
+    auto widths = dragStartWidths;
+    const int total = std::accumulate(widths.cbegin(), widths.cend(), 0);
+    const int available = qMax(columns, viewport()->width() - 2 * currentSide - 4);
+    const int minimum = qMin(20, available / columns);
+    const bool fit = preferences().value("fitLargeTables", true).toBool();
+    const int growth = dragColumn < columns ? qMax(0, widths[dragColumn] - minimum)
+                          : fit ? qMax(0, available - total)
+                                : qMax(0, 4000 - widths.last());
+    const int delta = qBound(qMin(0, minimum - widths[dragColumn - 1]),
+                             pos.x() - dragStartPos.x(), growth);
+    widths[dragColumn - 1] += delta;
+    if (dragColumn < columns)
+      widths[dragColumn] -= delta;
+    if (widths == Markdown::widths(dragTable))
+      return;
+    auto f = dragTable->format();
+    f.clearProperty(TableMeta::BaseWidths);
+    f.clearProperty(TableMeta::PercentInfo);
+    f.clearProperty(TableMeta::ContentFit);
+    Markdown::setColumnSizes(f, widths);
+    dragTable->setFormat(f);
+  }
+
+  void resizeImageTo(const QPoint &pos) {
+    if (!canResizeImage(dragImagePos) || dragStartRect.width() < 1)
+      return;
+    QTextCursor selected(document());
+    selected.setPosition(dragImagePos);
+    selected.setPosition(dragImagePos + 1, QTextCursor::KeepAnchor);
+    if (!selected.charFormat().isImageFormat())
+      return;
+    const int dx = pos.x() - dragStartPos.x();
+    const int dy = pos.y() - dragStartPos.y();
+    const double baseW = qMax(16, dragStartRect.width());
+    const double baseH = qMax(16, dragStartRect.height());
+    double newW = baseW, newH = baseH;
+    const bool left = dragHandle & 1, right = dragHandle & 2;
+    const bool top = dragHandle & 4, bottom = dragHandle & 8;
+    if ((left || right) && (top || bottom)) {
+      newW = qMax(16.0, baseW + (right ? dx : -dx));
+      newH = qMax(16.0, newW * baseH / baseW);
+    } else if (left || right) {
+      newW = qMax(16.0, baseW + (right ? dx : -dx));
+    } else if (top || bottom) {
+      newH = qMax(16.0, baseH + (bottom ? dy : -dy));
+    } else {
+      return;
+    }
+    auto format = selected.charFormat().toImageFormat();
+    if (FormulaMeta::isFormula(format)) {
+      const double oldW =
+          dragStartImageW > 1.0 ? dragStartImageW : qMax(1.0, format.width());
+      const double oldH =
+          dragStartImageH > 1.0 ? dragStartImageH : qMax(1.0, format.height());
+      double factor = 1.0;
+      if ((left || right) && (top || bottom)) {
+        const double targetW = qMax(16.0, oldW + (right ? dx : -dx));
+        factor = targetW / oldW;
+      } else if (left || right) {
+        const double targetW = qMax(16.0, oldW + (right ? dx : -dx));
+        factor = targetW / oldW;
+      } else if (top || bottom) {
+        const double targetH = qMax(16.0, oldH + (bottom ? dy : -dy));
+        factor = targetH / oldH;
+      } else {
+        return;
+      }
+      double oldFont = dragStartFormulaFont > 0.1
+                           ? dragStartFormulaFont
+                           : format.property(FormulaMeta::FontSize).toDouble();
+      if (oldFont <= 0.1)
+        oldFont = 11.0;
+      const double zoom = ZoomMeta::factor(document());
+      FormulaMeta::setBaseFontSize(format, oldFont * factor, zoom);
+      selected.setCharFormat(format);
+      selectedImage = dragImagePos;
+      viewport()->update();
+      return;
+    }
+    ZoomMeta::setDisplayImageSize(format, newW, newH,
+                                  ZoomMeta::factor(document()));
+    format.clearProperty(ImageMeta::WantedWidth);
+    format.clearProperty(ImageMeta::WantedHeight);
+    selected.setCharFormat(format);
+    selectedImage = dragImagePos;
+    viewport()->update();
+  }
+
+  bool moveLines(int direction) {
+    auto *doc = document();
+    if (!doc)
+      return false;
+    QTextCursor original = textCursor();
+    const int anchor = original.anchor();
+    const int pos = original.position();
+    const int selStart = original.selectionStart();
+    const int selEnd = original.selectionEnd();
+    QTextBlock first = doc->findBlock(selStart);
+    QTextBlock last = original.hasSelection() ? doc->findBlock(selEnd)
+                                              : first;
+    if (original.hasSelection() && last != first &&
+        selEnd == last.position())
+      last = last.previous();
+    if (!first.isValid() || !last.isValid() ||
+        last.position() < first.position())
+      return false;
+
+    auto inTable = [](const QTextBlock &b) {
+      return b.isValid() && QTextCursor(b).currentTable() != nullptr;
+    };
+    bool anyCode = false, allCode = true;
+    for (QTextBlock b = first; b.isValid() && b.position() <= last.position();
+         b = b.next()) {
+      if (inTable(b))
+        return false;
+      if (Markdown::code(b))
+        anyCode = true;
+      else
+        allCode = false;
+    }
+    if (anyCode && !allCode)
+      return false;
+
+    QTextBlock neighbor;
+    QTextBlock runStart = first, runEnd = last;
+    bool wholeCodeRun = false;
+    if (allCode && anyCode) {
+      while (Markdown::code(runStart.previous()))
+        runStart = runStart.previous();
+      while (Markdown::code(runEnd.next()))
+        runEnd = runEnd.next();
+      wholeCodeRun = original.hasSelection() && first == runStart &&
+                     last == runEnd;
+      if (wholeCodeRun) {
+        neighbor = direction < 0 ? runStart.previous() : runEnd.next();
+        if (!neighbor.isValid() || Markdown::code(neighbor) ||
+            inTable(neighbor))
+          return false;
+      } else {
+        neighbor = direction < 0 ? first.previous() : last.next();
+        if (!neighbor.isValid() || !Markdown::code(neighbor))
+          return false;
+      }
+    } else {
+      neighbor = direction < 0 ? first.previous() : last.next();
+      if (!neighbor.isValid() || Markdown::code(neighbor) || inTable(neighbor))
+        return false;
+    }
+
+    QList<QTextBlock> order;
+    if (direction < 0) {
+      for (QTextBlock b = first; b.isValid() && b.position() <= last.position();
+           b = b.next())
+        order << b;
+      order << neighbor;
+    } else {
+      order << neighbor;
+      for (QTextBlock b = first; b.isValid() && b.position() <= last.position();
+           b = b.next())
+        order << b;
+    }
+
+    const QTextBlock startBlock = direction < 0 ? neighbor : first;
+    const QTextBlock endBlock = direction < 0 ? last : neighbor;
+    QList<int> slotBlocks;
+    for (QTextBlock b = startBlock;
+         b.isValid() && b.position() <= endBlock.position(); b = b.next())
+      slotBlocks << b.blockNumber();
+    if (slotBlocks.size() != order.size())
+      return false;
+
+    struct TextRun {
+      QString text;
+      QTextCharFormat format;
+    };
+    struct MovedBlock {
+      QTextBlockFormat blockFormat;
+      QTextCharFormat blockCharFormat;
+      QList<TextRun> runs;
+    };
+    QList<MovedBlock> moved;
+    moved.reserve(order.size());
+    for (const QTextBlock &b : order) {
+      MovedBlock item;
+      item.blockFormat = b.blockFormat();
+      QTextCursor bc(b);
+      item.blockCharFormat = bc.blockCharFormat();
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto frag = it.fragment();
+        item.runs.append({frag.text(), frag.charFormat()});
+      }
+      moved.append(item);
+    }
+
+    const int delta = direction < 0 ? -neighbor.length() : neighbor.length();
+    const int maxPos = qMax(0, doc->characterCount() - 1);
+    const int newAnchor = qBound(0, anchor + delta, maxPos);
+    const int newPos = qBound(0, pos + delta, maxPos);
+    QTextCursor edit(doc);
+    edit.beginEditBlock();
+    for (int i = slotBlocks.size() - 1; i >= 0; --i) {
+      QTextBlock target = doc->findBlockByNumber(slotBlocks.at(i));
+      if (!target.isValid())
+        continue;
+      const int from = target.position();
+      const int to = from + target.length() - 1;
+      QTextCursor c(doc);
+      c.setPosition(from);
+      c.setPosition(to, QTextCursor::KeepAnchor);
+      c.removeSelectedText();
+      for (const auto &run : moved.at(i).runs)
+        c.insertText(run.text, run.format);
+      QTextBlock updated = doc->findBlock(from);
+      if (updated.isValid()) {
+        QTextCursor u(updated);
+        if (u.blockFormat() != moved.at(i).blockFormat)
+          u.setBlockFormat(moved.at(i).blockFormat);
+        if (u.blockCharFormat() != moved.at(i).blockCharFormat)
+          u.setBlockCharFormat(moved.at(i).blockCharFormat);
+      }
+    }
+    edit.endEditBlock();
+    history.setUndoSelection(anchor, pos);
+
+    QTextCursor result(doc);
+    result.setPosition(newAnchor);
+    result.setPosition(newPos, QTextCursor::KeepAnchor);
+    setTextCursor(result);
+    reflowLayout();
+    setTextCursor(result);
+    ensureCursorVisible();
+    return true;
+  }
+
+public:
+  UndoHistory history;
+  std::function<void(QMouseEvent *)> selectionFinished;
+  QTextCursor objectAt(const QPoint &point) const {
+    const int pos = cursorForPosition(point).position();
+    for (int index : {pos, pos - 1}) {
+      QRect box;
+      if (!imageRectFor(index, &box) || !box.contains(point))
+        continue;
+      QTextCursor c(document());
+      c.setPosition(index);
+      c.setPosition(index + 1, QTextCursor::KeepAnchor);
+      return c;
+    }
+    return {};
+  }
+  CodeScroll codeScroll{this, history.automatic};
+  ImageFiles imageFiles;
+  bool pureMarkdown = false;
+  bool linkPage = false;
+  QTextBlockFormat paragraphDefault;
+  void undoWithCursor() {
+    if (history.step(this, false) && afterUndoRedo)
+      afterUndoRedo();
+  }
+  void redoWithCursor() {
+    if (history.step(this, true) && afterUndoRedo)
+      afterUndoRedo();
+  }
+  std::function<void(QImage)> insertPicture;
+  std::function<void(QTextDocument *)> zoomFragment;
+  std::function<void()> afterPaste;
+  std::function<void()> formatAsMarkdown;
+  std::function<void(const QTextBlock &)> afterInput;
+  std::function<void()> enforceListMarkerFonts;
+  std::function<void()> afterUndoRedo;
+  std::function<void()> leaveInline;
+  WritingPage() {
+    setPaperPalette(this);
+    setFrameShape(QFrame::NoFrame);
+    setBackgroundRole(QPalette::Base);
+    setAutoFillBackground(true);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+    setMouseTracking(true);
+    viewport()->setMouseTracking(true);
+    viewport()->installEventFilter(this);
+    installEventFilter(this);
+    marginArrow = mirroredArrowCursor();
+    codeCheckTimer.setSingleShot(true);
+    connect(&codeCheckTimer, &QTimer::timeout, this, [this] {
+      // contentsChange runs before Qt has laid out the edited line.
+      const auto first = std::exchange(changedCodeLine, {});
+      const auto last = std::exchange(changedCodeEnd, {});
+      const bool renumber = std::exchange(renumberCode, false);
+      if (layoutTimer.isActive())
+        return;
+      const int oldGutter = codeGutter;
+      if (renumber)
+        updateCodeGutter();
+      if (!first.isValid() || !last.isValid() || oldGutter != codeGutter) {
+        reflowLayout();
+        return;
+      }
+      for (auto b = first; b.isValid(); b = b.next()) {
+        if (renumber)
+          applyMonoMetrics(b);
+        // A short custom-font code line can still need new four-cell stops.
+        if (b.blockFormat().hasProperty(LayoutMeta::TabGrid) || b.text().contains('\t') ||
+            !codeScroll.fitsWithoutScroll(b)) {
+          reflowLayout();
+          return;
+        }
+        if (b == last)
+          break;
+      }
+      if (renumber)
+        viewport()->update();
+    });
+    layoutTimer.setSingleShot(true);
+    connect(&layoutTimer, &QTimer::timeout, this, &WritingPage::finishLayout);
+    auto updateInputFont = [this] {
+      if (hasFocus())
+        QGuiApplication::inputMethod()->update(Qt::ImFont);
+    };
+    connect(this, &QTextEdit::currentCharFormatChanged, this, updateInputFont);
+    connect(this, &QTextEdit::cursorPositionChanged, this, updateInputFont);
+    connect(this, &QTextEdit::cursorPositionChanged, this, [this] {
+      centeredCursorTimer.stop();
+      centeredCursorOn = true;
+    });
+    connect(&centeredCursorTimer, &QTimer::timeout, this, [this] {
+      centeredCursorOn = !centeredCursorOn;
+      viewport()->update(blockCaretRect());
+    });
+    document()->setBaseUrl(QUrl::fromLocalFile(dataDirectory() + "/"));
+    document()->setDocumentMargin(0);
+    bindDocumentSignals();
+    connect(&imageFiles, &ImageFiles::reloaded, this, &WritingPage::reloadImage);
+  }
+  void syncTextWidth() { reflowLayout(); }
+  QRect textColumn() const {
+    // Side margins live in document coordinates, including left overflow.
+    const int side = qMax(0, currentSide);
+    const auto bounds = viewport()->rect();
+    return bounds.adjusted(side, 0, -side, 0).translated(canvasLeft - horizontalScrollBar()->value(), 0);
+  }
+  QPoint contentOrigin() const {
+    return {qBound(0, textColumn().left(), qMax(0, viewport()->width() - 1)), 0};
+  }
+  void updateChineseIndents() {
+    auto *doc = document();
+    if (!doc)
+      return;
+    QList<QPair<int, QTextBlockFormat>> changes;
+    for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+      auto f = b.blockFormat();
+      if (!f.intProperty(BlockMeta::ChineseIndent))
+        continue;
+      const int want = Formatting::chineseIndentWidth(this, b);
+      if (qAbs(f.textIndent() - want) > 0.5) {
+        f.setTextIndent(want);
+        changes.append({b.position(), f});
+      }
+    }
+    if (changes.isEmpty())
+      return;
+    QScopedValueRollback<bool> layout(history.automatic, true);
+    QTextCursor edit(doc);
+    edit.beginEditBlock();
+    for (const auto &change : changes) {
+      edit.setPosition(change.first);
+      edit.setBlockFormat(change.second);
+    }
+    edit.endEditBlock();
+    viewport()->update();
+  }
+  void setSideLayout(int maxWidth, int minMargin) {
+    maxContentWidth = qMax(0, maxWidth);
+    minSideMargin = qMax(0, minMargin);
+    reflowLayout();
+  }
+  void setFitLargeTables(bool on) {
+    preferences().setValue("fitLargeTables", on);
+    preferences().sync();
+    reflowLayout();
+  }
+  void setFitLargeImages(bool on) {
+    preferences().setValue("fitLargeImages", on);
+    preferences().sync();
+    reflowLayout();
+  }
+  QFont codeNumberFont() const {
+    auto font = codeFont();
+    font.setPointSizeF(qMax(6.0, document()->defaultFont().pointSizeF() * 0.85));
+    return font;
+  }
+  void fitLargeImages() {
+    if (fittingImages)
+      return;
+    auto *doc = document();
+    if (!doc || doc->textWidth() <= 1)
+      return;
+    const bool fit = preferences().value("fitLargeImages", true).toBool();
+    const double factor = ZoomMeta::factor(doc);
+    const int vpW = qMax(1, viewport()->width());
+    const int side = desiredSideMargin(vpW);
+    QList<Markdown::FormatChange> changes;
+    for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+      const auto bf = b.blockFormat();
+      const qreal baseL = LayoutMeta::baseLeft(bf);
+      const qreal baseR = LayoutMeta::baseRight(bf);
+      int available = qMax(
+          40, int(std::floor(double(vpW) - 2.0 * side - baseL - baseR -
+                             qMax(0.0, bf.textIndent()))));
+      if (auto *table = QTextCursor(b).currentTable())
+        available = cellTextWidth(table, b.position(), available);
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        auto frag = it.fragment();
+        auto cf = frag.charFormat();
+        if (!cf.isImageFormat())
+          continue;
+        // Formulas keep their requested (body-text) font size even when
+        // wider than the page; they must not be scaled to fill the width.
+        if (FormulaMeta::isFormula(cf))
+          continue;
+        auto img = cf.toImageFormat();
+        const bool hasWanted =
+            img.hasProperty(ImageMeta::WantedWidth) &&
+            img.hasProperty(ImageMeta::WantedHeight) &&
+            img.property(ImageMeta::WantedWidth).toDouble() > 0 &&
+            img.property(ImageMeta::WantedHeight).toDouble() > 0;
+        double wantedW = hasWanted
+                             ? img.property(ImageMeta::WantedWidth).toDouble()
+                             : ZoomMeta::baseImageWidth(cf);
+        double wantedH = hasWanted
+                             ? img.property(ImageMeta::WantedHeight).toDouble()
+                             : ZoomMeta::baseImageHeight(cf);
+        if (wantedW <= 0 || wantedH <= 0) {
+          const QImage source = imageForFormat(cf);
+          if (!source.isNull()) {
+            if (wantedW > 0)
+              wantedH = wantedW * source.height() / source.width();
+            else if (wantedH > 0)
+              wantedW = wantedH * source.width() / source.height();
+            else {
+              wantedW = source.deviceIndependentSize().width();
+              wantedH = source.deviceIndependentSize().height();
+            }
+          }
+        }
+        if (wantedW <= 0 || wantedH <= 0)
+          continue;
+        const double displayW = wantedW * factor;
+        const double displayH = wantedH * factor;
+        double targetW = displayW, targetH = displayH;
+        const bool needStore = fit && displayW > available;
+        if (!needStore) {
+          if (!hasWanted) {
+            if (qAbs(img.width() - targetW) <= 0.01 &&
+                qAbs(img.height() - targetH) <= 0.01)
+              continue;
+          } else {
+            img.clearProperty(ImageMeta::WantedWidth);
+            img.clearProperty(ImageMeta::WantedHeight);
+          }
+        } else {
+          const double scale = double(available) / displayW;
+          targetW = available;
+          targetH = qMax(1.0, std::round(displayH * scale));
+          img.setProperty(ImageMeta::WantedWidth, wantedW);
+          img.setProperty(ImageMeta::WantedHeight, wantedH);
+        }
+        const bool geometryChanged =
+            std::abs(img.width() - targetW) > 0.01 ||
+            std::abs(img.height() - targetH) > 0.01;
+        const bool propsChanged = needStore != hasWanted;
+        if (!geometryChanged && !propsChanged)
+          continue;
+        ZoomMeta::setDisplayImageSize(img, targetW, targetH, factor);
+        if (needStore) {
+          img.setProperty(ZoomMeta::ImageWidth, wantedW);
+          img.setProperty(ZoomMeta::ImageHeight, wantedH);
+        }
+        changes.append({frag.position(), frag.position() + frag.length(), img});
+      }
+    }
+    if (changes.isEmpty())
+      return;
+    fittingImages = true;
+    Markdown::applyFormats(QTextCursor(doc), changes);
+    fittingImages = false;
+    viewport()->update();
+  }
+  void applyMonoMetrics(const QTextBlock &onlyBlock = QTextBlock()) {
+    if (applyingMonoMetrics)
+      return;
+    auto *doc = document();
+    if (!doc)
+      return;
+    const double zoom = qMax(0.01, ZoomMeta::factor(doc));
+    const bool zoomed = qAbs(zoom - 1.0) > 1e-6;
+    const QString codeFamily = codeFontFamily();
+    const bool shading = preferences().value("codeShading", true).toBool();
+    double defaultBase = doc->defaultFont().pointSizeF();
+    if (defaultBase <= 0.1)
+      defaultBase = 11.0;
+    defaultBase /= zoom;
+    if (defaultBase <= 0.1)
+      defaultBase = 11.0;
+    auto baseFromFormat = [&](const QTextCharFormat &f,
+                              double fallbackBase) -> double {
+      if (f.boolProperty(FontMeta::AutoSize))
+        return fallbackBase;
+      if (f.hasProperty(MonoMeta::BasePointSize)) {
+        const double value =
+            f.property(MonoMeta::BasePointSize).toDouble();
+        if (value > 0.1)
+          return value;
+      }
+      if (f.hasProperty(ZoomMeta::PointSize)) {
+        const double value = f.property(ZoomMeta::PointSize).toDouble();
+        if (value > 0.1)
+          return value;
+      }
+      if (f.fontPointSize() > 0.1)
+        return f.fontPointSize() / zoom;
+      return fallbackBase;
+    };
+    auto monoBaseFormat = [&](const QTextCharFormat &in,
+                              double base) -> QTextCharFormat {
+      QTextCharFormat out = in;
+      out.clearProperty(MonoMeta::Cjk);
+      out.clearProperty(MonoMeta::BasePointSize);
+      out.clearProperty(QTextFormat::FontLetterSpacing);
+      out.clearProperty(QTextFormat::FontLetterSpacingType);
+      out.clearProperty(QTextFormat::FontStretch);
+      out.setFontFamilies({MonoMeta::family(in, codeFamily)});
+      out.setFontFixedPitch(true);
+      out.setFontPointSize(base * zoom);
+      if (zoomed)
+        out.setProperty(ZoomMeta::PointSize, base);
+      else
+        out.clearProperty(ZoomMeta::PointSize);
+      return out;
+    };
+    QList<Markdown::FormatChange> changes;
+    QList<QPair<int, QTextCharFormat>> blockChanges;
+    for (auto b = onlyBlock.isValid() ? onlyBlock : doc->begin(); b.isValid();
+         b = onlyBlock.isValid() ? QTextBlock() : b.next()) {
+      const bool blockCode = Markdown::code(b);
+      if (!blockCode) {
+        // Shading belongs to the rendered line, not the clipboard or the
+        // character format inherited when the cursor leaves inline code.
+        auto *layout = b.layout();
+        auto decorations = layout->formats();
+        decorations.removeIf([](const auto &range) {
+          return range.format.boolProperty(LayoutMeta::CodeDecoration);
+        });
+        const auto ranges = Formatting::inlineCodeRanges(b);
+        if (shading)
+          for (const auto &range : ranges) {
+            QTextCharFormat shade;
+            shade.setBackground(QColor("#edf1f6"));
+            shade.setProperty(LayoutMeta::CodeDecoration, true);
+            decorations.append({range.first - b.position(), range.second - range.first, shade});
+          }
+        if (decorations != layout->formats()) {
+          layout->setFormats(decorations);
+          doc->markContentsDirty(b.position(), b.length());
+        }
+        if (ranges.isEmpty())
+          continue;
+      }
+      QTextCursor bc(b);
+      const auto bcf = bc.blockCharFormat();
+      const auto styleBase = defaultBase * guidanceHeadingScale(b.blockFormat().headingLevel());
+      double blockBase = baseFromFormat(bcf, styleBase);
+      if (blockCode && !bcf.hasProperty(MonoMeta::BasePointSize) &&
+          !bcf.hasProperty(ZoomMeta::PointSize) &&
+          bcf.fontPointSize() <= 0.1) {
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+          const auto cf = it.fragment().charFormat();
+          if (cf.isImageFormat() || FormulaMeta::isFormula(cf) ||
+              cf.property(MonoMeta::Cjk).toBool() ||
+              cf.hasProperty(MonoMeta::BasePointSize))
+            continue;
+          if (cf.fontPointSize() > 0.1) {
+            blockBase = cf.fontPointSize() / zoom;
+            break;
+          }
+        }
+      }
+      // Old rich caches can contain a twice-zoomed point size on just the
+      // CJK fragment. A contiguous inline code run has one logical size.
+      double inlineBase = 0;
+      if (bcf.hasProperty(MonoMeta::Cjk) ||
+          bcf.hasProperty(MonoMeta::BasePointSize)) {
+        auto nf = monoBaseFormat(bcf, blockBase);
+        if (nf != bcf)
+          blockChanges.append({b.position(), nf});
+      }
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto frag = it.fragment();
+        const auto cf = frag.charFormat();
+        if (cf.isImageFormat() || FormulaMeta::isFormula(cf)) {
+          inlineBase = 0;
+          continue;
+        }
+        if (!blockCode && !cf.fontFixedPitch()) {
+          inlineBase = 0;
+          continue;
+        }
+        const QString text = frag.text();
+        const bool hadMeta =
+            cf.hasProperty(MonoMeta::Cjk) ||
+            cf.hasProperty(MonoMeta::BasePointSize);
+        if (blockCode && !hadMeta && std::none_of(text.cbegin(), text.cend(),
+              [](QChar ch) { return ch.unicode() >= 0x1100; }))
+          continue;
+        const QList<MonoMetrics::TextRun> runList =
+            MonoMetrics::runs(text);
+        bool hasWide = false;
+        for (const auto &run : runList) {
+          if (run.wide) {
+            hasWide = true;
+            break;
+          }
+        }
+        if (!blockCode && !inlineBase) {
+          inlineBase = baseFromFormat(cf, cf.boolProperty(FontMeta::AutoSize) ? styleBase : blockBase);
+          for (auto next = it; !next.atEnd(); ++next) {
+            const auto part = next.fragment();
+            const auto format = part.charFormat();
+            if (format.isImageFormat() || !format.fontFixedPitch())
+              break;
+            const auto chars = part.text();
+            if (std::any_of(chars.cbegin(), chars.cend(), [](QChar ch) {
+                  return ch.unicode() >= 32 && ch.unicode() < 127;
+                })) {
+              inlineBase = baseFromFormat(format, format.boolProperty(FontMeta::AutoSize) ? styleBase : blockBase);
+              break;
+            }
+          }
+        }
+        const double base = blockCode ? blockBase : inlineBase;
+        if (!hasWide) {
+          if (!hadMeta)
+            continue;
+          const auto nf = monoBaseFormat(cf, base);
+          if (nf != cf)
+            changes.append({frag.position(),
+                            frag.position() + frag.length(), nf});
+          continue;
+        }
+        const double display = base * zoom;
+        const MonoMetrics::Metrics metrics =
+            MonoMetrics::get(MonoMeta::family(cf, codeFamily), display);
+        for (const auto &run : runList) {
+          QTextCharFormat nf = cf;
+          if (run.wide) {
+            if (!metrics.valid)
+              continue;
+            MonoMetrics::applyCjkFormat(nf, metrics);
+            nf.setFontFixedPitch(true);
+            nf.setProperty(MonoMeta::Cjk, true);
+            nf.setProperty(MonoMeta::BasePointSize, base);
+            if (zoomed)
+              nf.setProperty(ZoomMeta::PointSize, base * metrics.scale);
+            else
+              nf.clearProperty(ZoomMeta::PointSize);
+          } else {
+            if (!hadMeta)
+              continue;
+            nf = monoBaseFormat(cf, base);
+          }
+          if (nf != cf)
+            changes.append({frag.position() + run.start,
+                            frag.position() + run.start + run.length, nf});
+        }
+      }
+    }
+    if (changes.isEmpty() && blockChanges.isEmpty())
+      return;
+    applyingMonoMetrics = true;
+    QScopedValueRollback<bool> layout(history.automatic, true);
+    Markdown::applyFormats(QTextCursor(doc), changes, blockChanges);
+    applyingMonoMetrics = false;
+  }
+
+  auto deferReflow() { return QScopedValueRollback<bool>(reflowing, true); }
+  void finishDeferredLayout() {
+    auto *doc = document();
+    if (doc->isLayoutEnabled())
+      return;
+    doc->setLayoutEnabled(true);
+    // Qt lays out long documents in chunks. A subsequent format change can
+    // leave the unprocessed tail with zero lines, even after scrolling to it.
+    doc->documentLayout()->documentSize();
+  }
+  QRect blockCaretRect() const {
+    auto rect = cursorRect();
+    const auto c = textCursor();
+    const int step = LayoutMeta::bodyStep(c.block());
+    if (step > 0) {
+      const auto line = c.block().layout()->lineForTextPosition(c.positionInBlock());
+      if (line.isValid()) {
+        rect.translate(0, qRound(line.lineNumber() * step - line.y()));
+        rect.setHeight(step);
+      }
+    }
+    return rect;
+  }
+  QRegion blockSelectionEdges() const {
+    const auto c = textCursor();
+    QRegion area;
+    if (!c.hasSelection() || c.hasComplexSelection())
+      return area;
+    // Qt repaints the intervening rows, but the two ends only extend to
+    // the glyphs' natural line boxes. In a mixed-size paragraph the
+    // inverted row can extend well above and below those boxes.
+    auto add = [&](int pos) {
+      const auto b = document()->findBlock(pos);
+      const auto start = cursorRect(QTextCursor(b)).topLeft();
+      const auto line = b.layout()->lineForTextPosition(pos - b.position());
+      if (line.isValid())
+        MonoMetrics::addSelection(area, b, start, c, line.lineNumber());
+    };
+    add(c.selectionStart());
+    add(c.selectionEnd() - 1);
+    return area.intersected(viewport()->rect());
+  }
+  static void alignBodyBaselines(const QTextBlock &block) {
+    const int step = LayoutMeta::bodyStep(block);
+    if (step <= 0)
+      return;
+    // Qt subtracts each line's positive font leading from the fixed-height
+    // baseline. A fallback glyph or a bold run can change it mid-paragraph.
+    // Additional leading belongs between rows, not above the first glyph.
+    const auto percent = block.blockFormat().doubleProperty(LayoutMeta::BodyLeading);
+    const int natural = percent > 100 ? qFloor(step * 100.0 / percent) : step;
+    const int baseline = qRound(natural * 0.8);
+    const auto *layout = block.layout();
+    for (int i = 0; i < layout->lineCount(); ++i) {
+      auto line = layout->lineAt(i);
+      line.setPosition({line.x(), i * step + baseline - line.ascent()});
+    }
+  }
+  void alignEditedLines(int start, int end) const {
+    auto *doc = document();
+    auto first = doc->findBlock(start);
+    auto last = doc->findBlock(end);
+    if (!first.isValid())
+      return;
+    // Qt reshapes the whole table even when only one cell changed.
+    // Include neighbouring cells before the first paint, including IME edits.
+    if (auto *table = QTextCursor(first).currentTable())
+      first = table->firstCursorPosition().block();
+    if (!last.isValid())
+      last = doc->lastBlock();
+    if (auto *table = QTextCursor(last).currentTable())
+      last = table->lastCursorPosition().block();
+    const auto stop = last.next();
+    for (auto b = first; b.isValid() && b != stop; b = b.next())
+      alignBodyBaselines(b);
+    alignTabGroups(first, stop);
+  }
+  qreal tabGrid(const QTextCharFormat &format, bool code) const {
+    auto font = format.font().resolve(document()->defaultFont());
+    if (code || format.fontFixedPitch()) {
+      const auto family = MonoMeta::family(format, codeFontFamily());
+      const auto base = format.doubleProperty(MonoMeta::BasePointSize);
+      if (base > 0)
+        font.setPointSizeF(base * ZoomMeta::factor(document()));
+      font.setFamilies({family});
+      font.setLetterSpacing(QFont::AbsoluteSpacing, 0);
+      return MonoMetrics::tabWidth(font, viewport());
+    }
+    // Automatic Latin/CJK runs share a grid, even when the preceding
+    // character switches script. A Song full-width glyph occupies one em.
+    if (format.hasProperty(FontMeta::Queue))
+      font.setFamilies(format.property(FontMeta::Queue).toStringList());
+    else if (format.boolProperty(FontMeta::AutoFamily))
+      font.setFamilies(document()->defaultFont().families());
+    if (isMonospaceFamily(font.family()))
+      return MonoMetrics::tabWidth(font, viewport());
+    const int em = font.pixelSize() > 0 ? font.pixelSize()
+                                        : qRound(font.pointSizeF() * viewport()->logicalDpiY() / 72.0);
+    return 2 * qMax(1, em);
+  }
+  void setTabGrid(const QTextBlock &b, QTextBlockFormat &f) const {
+    const auto text = b.text();
+    const int tab = text.indexOf('\t');
+    if (tab < 0)
+      return;
+    auto *table = QTextCursor(b).currentTable();
+    const bool code = Markdown::code(b);
+    // Coalesce adjacent tabs using the same grid, even across script runs.
+    QList<QPair<int, qreal>> grids;
+    for (auto it = b.begin(); !it.atEnd(); ++it) {
+      const auto fragment = it.fragment();
+      const int start = fragment.position() - b.position();
+      const int at = QStringView(text).mid(start, fragment.length()).indexOf(u'\t');
+      if (at < 0)
+        continue;
+      const auto step = tabGrid(fragment.charFormat(), code);
+      if (grids.isEmpty() || grids.last().second != step)
+        grids.append({start + at, step});
+      if (code || text.indexOf('\t', start + fragment.length()) < 0)
+        break;
+    }
+    const auto grid = grids.first().second;
+    if (code && qFuzzyCompare(grid, tabStopDistance()))
+      return;
+    f.setProperty(LayoutMeta::TabGrid, grid);
+    if (f.boolProperty(LayoutMeta::ScrollTabs))
+      return; // CodeScroll owns the translated stops while clipped.
+    const auto *doc = document();
+    const int depth = f.indent() + (b.textList() ? b.textList()->format().indent() : 0);
+    const qreal indent = depth * doc->indentWidth() + f.textIndent();
+    const qreal available = table ? cellTextWidth(table, b.position(), qFloor(doc->textWidth())) : doc->textWidth();
+    const qreal width = qMax(1.0, available - f.leftMargin() - f.rightMargin() - indent - 1);
+    const qreal offset = code || table ? 0 : f.leftMargin() + indent - canvasLeft - currentSide;
+    QList<QTextOption::Tab> stops;
+    auto next = [offset](qreal x, qreal step) {
+      return (qFloor((x + offset) / step) + 1) * step - offset;
+    };
+    qreal x = 0;
+    if (grids.size() > 1) {
+      // Qt accepts one stop list per paragraph. Shape the fields once to
+      // find the next multiple of each tab's own grid, excluding earlier tabs.
+      QTextLayout measure(b);
+      auto option = doc->defaultTextOption();
+      option.setWrapMode(QTextOption::NoWrap);
+      option.setAlignment(Qt::AlignLeft);
+      measure.setTextOption(option);
+      measure.beginLayout();
+      auto line = measure.createLine();
+      line.setNumColumns(b.length());
+      measure.endLayout();
+      int field = 0, run = 0;
+      for (int i = tab; i >= 0; i = text.indexOf('\t', i + 1)) {
+        if (run + 1 < grids.size() && i >= grids[run + 1].first)
+          ++run;
+        x = next(x + qMax(0.0, line.cursorToX(i) - line.cursorToX(field)), grids[run].second);
+        if (x >= width)
+          break;
+        stops.append(QTextOption::Tab(x, QTextOption::LeftTab));
+        field = i + 1;
+      }
+    }
+    for (x = next(x, grid); x < width; x += grid)
+      stops.append(QTextOption::Tab(x, QTextOption::LeftTab));
+    // One last stop at the text edge: Qt wraps subsequent tabs instead
+    // of falling back to its unrelated default interval in the margin.
+    stops.append(QTextOption::Tab(width, QTextOption::LeftTab));
+    f.setTabPositions(stops);
+  }
+  void alignTabGroups(QTextBlock first, QTextBlock stop) const {
+    auto gridOf = [](const QTextBlock &b) {
+      if (!b.isValid())
+        return 0.0;
+      const auto f = b.blockFormat();
+      return (f.alignment() & (Qt::AlignHCenter | Qt::AlignRight)) &&
+                     !Markdown::code(b) && !QTextCursor(b).currentTable()
+                 ? f.doubleProperty(LayoutMeta::TabGrid) : 0.0;
+    };
+    // Editing or removing the widest row also moves its neighbours.
+    while (gridOf(first.previous()))
+      first = first.previous();
+    while (gridOf(stop))
+      stop = stop.next();
+    for (auto b = first; b.isValid() && b != stop;) {
+      const auto grid = gridOf(b);
+      if (!grid) {
+        b = b.next();
+        continue;
+      }
+      const auto format = b.blockFormat();
+      const bool center = format.alignment().testFlag(Qt::AlignHCenter);
+      QList<QTextLine> rows;
+      qreal room = document()->textWidth();
+      do {
+        document()->documentLayout()->blockBoundingRect(b);
+        const auto text = b.text();
+        const auto *layout = b.layout();
+        for (int i = 0; i < layout->lineCount(); ++i) {
+          const auto line = layout->lineAt(i);
+          if (!QStringView(text).mid(line.textStart(), line.textLength()).contains(u'\t'))
+            continue;
+          rows.append(line);
+          room = qMin(room, line.width() - qMax(line.naturalTextWidth(), line.horizontalAdvance()));
+        }
+        b = b.next();
+      } while (b != stop && gridOf(b) == grid && b.blockFormat().alignment() == format.alignment() &&
+               b.blockFormat().rightMargin() == format.rightMargin());
+      // Move the group by whole cells only. Subtract Qt's per-line
+      // alignment offset, which varies with the text after the last tab.
+      const int cells = qMax(0, qFloor(room / grid));
+      const qreal shift = grid * (center ? qMin(cells, qRound(room / (2 * grid))) : cells);
+      for (auto line : rows) {
+        const auto left = document()->textWidth() - format.rightMargin() - line.width();
+        const auto offset = line.cursorToX(line.textStart()) - line.x();
+        line.setPosition({left + shift - offset, line.y()});
+      }
+    }
+  }
+  void stabilizeBodyLines(QTextBlock first = {}, QTextBlock stop = {}) {
+    auto *doc = document();
+    const bool local = first.isValid();
+    if (!local)
+      first = doc->begin();
+    const auto base = doc->defaultFont();
+    const auto english = preferences().value("englishFontOverride").toString();
+    QHash<QFont, int> heights;
+    QHash<int, int> formatHeights;
+    // Qt normally measures only the fonts actually used to shape the text.
+    // Measure every family in the effective queue at the displayed size.
+    auto compositeHeight = [&](const QTextCharFormat &cf) {
+      const bool local = cf.hasProperty(FontMeta::Queue) || cf.hasProperty(FontMeta::English);
+      QStringList families = local ? cf.property(FontMeta::Queue).toStringList() : base.families();
+      if (families.isEmpty())
+        families = base.families();
+      const QString latin = local ? cf.stringProperty(FontMeta::English) : english;
+      if (!local && !cf.boolProperty(FontMeta::AutoFamily) && cf.hasProperty(QTextFormat::FontFamilies))
+        families = cf.fontFamilies().toStringList();
+      else if (!latin.isEmpty() && !families.contains(latin))
+        families.append(latin);
+      auto font = cf.font().resolve(base);
+      // Emphasis changes the ink, not the paragraph's line grid.
+      font.setWeight(QFont::Normal);
+      font.setItalic(false);
+      int height = 0;
+      for (const auto &family : families) {
+        font.setFamilies({family});
+        auto it = heights.constFind(font);
+        if (it == heights.cend()) {
+          const QFontMetricsF metrics(font, viewport());
+          it = heights.insert(font, qCeil(qMax(metrics.height(), metrics.lineSpacing())));
+        }
+        height = qMax(height, it.value());
+      }
+      return height;
+    };
+    QList<QPair<int, QTextBlockFormat>> changes;
+    const int gap = Markdown::paragraphGap(doc);
+    const qreal defaultHeight = paragraphDefault.isEmpty() ? Markdown::DefaultLineHeight
+                                                          : paragraphDefault.lineHeight();
+    for (auto b = first; b.isValid() && b != stop; b = b.next()) {
+      const auto f = b.blockFormat();
+      auto logical = LayoutMeta::storedSpacing(f);
+      // Qt collapses an empty paragraph onto the following table and
+      // excludes it from hit testing unless it has a block background.
+      // An explicit NoBrush keeps the editable line without painting it
+      // or inserting a character. Two tables share a frame separator;
+      // Qt would hide it at the right edge of the first table instead.
+      const bool beforeTable = b.length() == 1 && b.next().isValid() &&
+          !QTextCursor(b).currentTable() && QTextCursor(b.next()).currentTable() &&
+          !(b.previous().isValid() && QTextCursor(b.previous()).currentTable());
+      if (beforeTable && !f.hasProperty(QTextFormat::BackgroundBrush))
+        logical.setProperty(QTextFormat::BackgroundBrush, QBrush(Qt::NoBrush));
+      else if (!beforeTable && f.hasProperty(QTextFormat::BackgroundBrush) &&
+               f.background().style() == Qt::NoBrush)
+        logical.clearBackground();
+      const bool body = Markdown::bodyLine(b);
+      if (body) {
+        const bool inherited = f.boolProperty(LayoutMeta::ParagraphDefault);
+        const bool useDefault = Markdown::inheritsParagraph(logical, gap) &&
+                                !(b.length() == 2 && b.begin().fragment().charFormat().isImageFormat());
+        const bool preset = useDefault && !paragraphDefault.isEmpty();
+        if (inherited && (!preset || !paragraphDefault.hasProperty(QTextFormat::BlockBottomMargin)))
+          logical = Markdown::withoutParagraphDefault(logical, doc);
+        if (preset)
+          logical.merge(paragraphDefault);
+        if (local || inherited || preset) {
+          // New paragraphs from the clipboard have logical margins only.
+          const auto left = logical.hasProperty(LayoutMeta::BaseLeft) ?
+              logical.doubleProperty(LayoutMeta::BaseLeft) : logical.leftMargin();
+          const auto right = logical.hasProperty(LayoutMeta::BaseRight) ?
+              logical.doubleProperty(LayoutMeta::BaseRight) : logical.rightMargin();
+          logical.setProperty(LayoutMeta::BaseLeft, left);
+          logical.setProperty(LayoutMeta::BaseRight, right);
+          logical.setLeftMargin(canvasLeft + currentSide + left);
+          logical.setRightMargin(currentSide + right);
+          if (qAbs(logical.lineHeight()) < 0.01) {
+            logical.setTopMargin(0);
+            logical.setBottomMargin(gap);
+            logical.setLineHeight(Markdown::DefaultLineHeight, QTextBlockFormat::ProportionalHeight);
+          }
+        }
+        // Remember the last automatic gap. A custom value must not start
+        // scaling just because a later zoom step happens to match it.
+        const int previous = logical.hasProperty(LayoutMeta::BodyGap) ? logical.intProperty(LayoutMeta::BodyGap) : gap;
+        // Imported paragraphs can specify a line height without a margin.
+        // Qt reports 0 for an absent margin, even when the default is nonzero.
+        const bool automatic = !logical.hasProperty(QTextFormat::BlockBottomMargin) ||
+                               (previous > 0 && logical.bottomMargin() == previous);
+        if (automatic)
+          logical.setBottomMargin(gap);
+        logical.setProperty(LayoutMeta::BodyGap, automatic ? gap : 0);
+      }
+      // Line spacing inherits independently of margins and paragraph kind.
+      // In particular an old bottom margin must not pin the old line height.
+      if (logical.hasProperty(LayoutMeta::LineSpacing)) {
+        const auto spacing = logical.doubleProperty(LayoutMeta::LineSpacing);
+        logical.setLineHeight(spacing > 0 ? spacing : defaultHeight, QTextBlockFormat::ProportionalHeight);
+      } else if (!logical.hasProperty(LayoutMeta::ParagraphDefault) &&
+                 Markdown::defaultLineHeight(logical) && logical.lineHeight() != defaultHeight &&
+                 !Markdown::horizontalRule(b) && !Markdown::standaloneFormula(b) &&
+                 !(b.length() == 2 && b.begin().fragment().charFormat().isImageFormat())) {
+        logical.setProperty(LayoutMeta::BaseLineHeight, logical.lineHeight());
+        logical.setLineHeight(defaultHeight, QTextBlockFormat::ProportionalHeight);
+      }
+      setTabGrid(b, logical);
+      // Scale every dialog percentage from the same font queue height.
+      // Qt's proportional height alone measures only glyphs on each line.
+      const auto percent = logical.lineHeight();
+      bool ordinary = !Markdown::code(b) && !Markdown::horizontalRule(b) &&
+                      logical.lineHeightType() == QTextBlockFormat::ProportionalHeight &&
+                      percent >= 70 && percent <= 400;
+      int height = 0;
+      if (ordinary && b.begin().atEnd())
+        height = compositeHeight(QTextCursor(b).blockCharFormat());
+      for (auto it = b.begin(); ordinary && !it.atEnd(); ++it) {
+        const auto frag = it.fragment();
+        const int index = frag.charFormatIndex();
+        auto found = formatHeights.constFind(index);
+        if (found == formatHeights.cend()) {
+          const auto cf = frag.charFormat();
+          // Inline code contributes its own font height. Only embedded
+          // objects (images and formulas) require Qt's intrinsic sizing.
+          const bool text = Markdown::textFormat(cf).objectType() == QTextFormat::NoObject;
+          found = formatHeights.insert(index, text ? compositeHeight(cf) : -1);
+        }
+        ordinary = found.value() >= 0;
+        height = qMax(height, found.value());
+      }
+      if (ordinary && height > 0) {
+        logical.setProperty(LayoutMeta::BodyLeading, percent);
+        logical.setLineHeight(qCeil(height * percent / 100), QTextBlockFormat::FixedHeight);
+      }
+      if (logical != f)
+        changes.append({b.position(), logical});
+    }
+    if (!changes.isEmpty()) {
+      QTextCursor cursor(doc);
+      cursor.beginEditBlock();
+      for (const auto &change : changes) {
+        cursor.setPosition(change.first);
+        cursor.setBlockFormat(change.second);
+      }
+      cursor.endEditBlock();
+    }
+    // On import and zoom, install the margins and line grid before shaping.
+    if (!local)
+      finishDeferredLayout();
+    for (auto b = first; b.isValid() && b != stop; b = b.next()) {
+      if (!b.blockFormat().hasProperty(LayoutMeta::BodyLeading))
+        continue;
+      doc->documentLayout()->blockBoundingRect(b);
+      alignBodyBaselines(b);
+    }
+    if (stop.isValid())
+      alignBodyBaselines(stop);
+    alignTabGroups(first, stop);
+  }
+  static bool ordinaryRange(QTextBlock first, int end) {
+    for (auto b = first; b.isValid(); b = b.next()) {
+      if (!Markdown::bodyLine(b) || b.blockFormat().intProperty(BlockMeta::ChineseIndent))
+        return false;
+      for (auto it = b.begin(); !it.atEnd(); ++it)
+        if (!Markdown::supportsScriptFont(it.fragment().charFormat()))
+          return false;
+      if (end < b.position() + b.length())
+        return true;
+    }
+    return false;
+  }
+  void finishLayout() {
+    if (!dirtyFirst.isValid() || !dirtyLast.isValid() || forceFullRelayout) {
+      reflowLayout();
+      return;
+    }
+    layoutTimer.stop();
+    auto first = std::exchange(dirtyFirst, {});
+    auto last = std::exchange(dirtyLast, {});
+    QScopedValueRollback<bool> guard(history.automatic, true);
+    stabilizeBodyLines(first, last.next());
+  }
+  void updateCodeGutter() {
+    int longest = 0;
+    for (const auto &run : std::as_const(numberedFences))
+      longest = qMax(longest, run.second.blockNumber() - run.first.blockNumber() + 1);
+    codeGutter = longest ? QFontMetrics(codeNumberFont()).horizontalAdvance(QString::number(longest)) + 14 : 0;
+  }
+  void updateCodeNumbers() {
+    numberedFences.clear();
+    if (preferences().value("codeLineNumbers", false).toBool()) {
+      for (auto b = document()->begin(); b.isValid(); b = b.next()) {
+        if (!Markdown::code(b))
+          continue;
+        const auto first = b;
+        while (Markdown::sameCodeBlock(b, b.next()))
+          b = b.next();
+        numberedFences.append({first, b});
+      }
+    }
+    updateCodeGutter();
+  }
+  void reflowLayout() {
+    if (reflowing)
+      return;
+    auto *doc = document();
+    if (!doc)
+      return;
+    reflowing = true;
+    layoutTimer.stop();
+    dirtyFirst = dirtyLast = {};
+    codeCheckTimer.stop();
+    changedCodeLine = changedCodeEnd = {};
+    renumberCode = false;
+    QScopedValueRollback<bool> layoutGuard(history.automatic, true);
+    if (enforceListMarkerFonts)
+      enforceListMarkerFonts();
+    const int vpW = qMax(1, viewport()->width());
+    const int side = desiredSideMargin(vpW);
+    currentSide = side;
+    auto mono = codeFont();
+    mono.setPointSizeF(doc->defaultFont().pointSizeF());
+    const qreal codeTab = MonoMetrics::tabWidth(mono, viewport());
+    if (!qFuzzyCompare(codeTab, tabStopDistance()))
+      setTabStopDistance(codeTab);
+    if (doc->textWidth() <= 1)
+      doc->setTextWidth(vpW);
+    applyMonoMetrics();
+    auto alignFormulas = [&] {
+      const double zoom = ZoomMeta::factor(doc);
+      struct FormulaFix {
+        int from, to;
+        QTextCharFormat format;
+      };
+      QList<FormulaFix> fixes;
+      for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+        bool metricsReady = false;
+        double blockAscent = 0.0, blockDescent = 0.0;
+        auto ensureBlockMetrics = [&] {
+          if (metricsReady)
+            return;
+          metricsReady = true;
+          QFont baseFont = doc->defaultFont();
+          QTextCursor blockCursor(b);
+          const QTextCharFormat blockFormat = blockCursor.blockCharFormat();
+          if (blockFormat.hasProperty(QTextFormat::FontFamilies)) {
+            const QStringList families =
+                blockFormat.fontFamilies().toStringList();
+            if (!families.isEmpty())
+              baseFont.setFamilies(families);
+          }
+          if (blockFormat.fontPointSize() > 0.01)
+            baseFont.setPointSizeF(blockFormat.fontPointSize());
+          blockAscent = 0.0;
+          blockDescent = 0.0;
+          bool hasText = false;
+          for (auto textIt = b.begin(); !textIt.atEnd(); ++textIt) {
+            const auto cf = textIt.fragment().charFormat();
+            if (cf.isImageFormat() || textIt.fragment().text().isEmpty())
+              continue;
+            hasText = true;
+            QFont font = baseFont;
+            if (cf.hasProperty(QTextFormat::FontFamilies)) {
+              const QStringList families = cf.fontFamilies().toStringList();
+              if (!families.isEmpty())
+                font.setFamilies(families);
+            }
+            if (cf.fontPointSize() > 0.01)
+              font.setPointSizeF(cf.fontPointSize());
+            const QFontMetricsF metrics(font);
+            blockAscent = qMax(blockAscent, metrics.ascent());
+            blockDescent = qMax(blockDescent, metrics.descent());
+          }
+          if (!hasText) {
+            // Use the same font a Latin character typed beside the formula
+            // would get. No dummy character belongs in the document.
+            const bool local = blockFormat.hasProperty(FontMeta::Queue) ||
+                               blockFormat.hasProperty(FontMeta::English);
+            const auto latin = local ? blockFormat.stringProperty(FontMeta::English) :
+                                       preferences().value("englishFontOverride").toString();
+            if (!latin.isEmpty() && (local || blockFormat.boolProperty(FontMeta::AutoFamily) ||
+                                     !blockFormat.hasProperty(QTextFormat::FontFamilies)))
+              baseFont.setFamilies({latin});
+            const QFontMetricsF metrics(baseFont, viewport());
+            blockAscent = metrics.ascent();
+            blockDescent = metrics.descent();
+          }
+        };
+        struct InlineFormula {
+          int from = 0;
+          int to = 0;
+          QTextCharFormat original;
+          QTextCharFormat format;
+          double baseFont = 11.0;
+          double unit = 1.0;
+          double descent = 0.0;
+          double contentH = 0.0;
+          double ascentPx = 0.0;
+          double descentPx = 0.0;
+          int visualLine = 0;
+        };
+        QList<InlineFormula> inlineItems;
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+          const auto frag = it.fragment();
+          const auto cf = frag.charFormat();
+          if (!FormulaMeta::isFormula(cf))
+            continue;
+          const double fallbackBase =
+              doc->defaultFont().pointSizeF() > 0.1
+                  ? doc->defaultFont().pointSizeF() / zoom
+                  : 11.0;
+          // Always ignore any stored/initial rendered size and recompute
+          // formula geometry from its font size and intrinsic SVG metrics.
+          auto nf =
+              Formula::normalizedFormat(doc, cf, zoom, fallbackBase);
+          bool changed = nf != cf;
+          const bool display = cf.boolProperty(FormulaMeta::Display) && Markdown::standaloneFormula(b);
+          if (!display) {
+            const double w10 = nf.property(FormulaMeta::WidthAt10).toDouble();
+            const double h10 = nf.property(FormulaMeta::HeightAt10).toDouble();
+            double baseFont = nf.property(FormulaMeta::FontSize).toDouble();
+            if (baseFont <= 0.1)
+              baseFont = 11.0;
+            const double unit = baseFont * zoom / 10.0;
+            if (w10 > 0 && h10 > 0 && unit > 0.001) {
+              InlineFormula item;
+              item.from = frag.position();
+              item.to = frag.position() + frag.length();
+              item.original = cf;
+              item.format = nf;
+              item.baseFont = baseFont;
+              item.unit = unit;
+              item.descent = qBound(
+                  0.0,
+                  nf.hasProperty(FormulaMeta::DescentFraction)
+                      ? nf.property(FormulaMeta::DescentFraction).toDouble()
+                      : Formula::formulaDescentFraction(doc, nf),
+                  1.0);
+              item.contentH = h10 * unit;
+              item.descentPx = item.contentH * item.descent;
+              item.ascentPx = item.contentH - item.descentPx;
+              inlineItems.append(item);
+              continue;
+            }
+          } else {
+            FormulaMeta::applyGeometry(nf, zoom);
+            changed = true;
+          }
+          if (changed && nf != cf)
+            fixes.append({frag.position(), frag.position() + frag.length(), nf});
+        }
+        if (!inlineItems.isEmpty()) {
+          ensureBlockMetrics();
+          if (doc->documentLayout()) {
+            // Ensure the block layout reflects any formula width changes
+            // before grouping formulas by visual line.
+            doc->documentLayout()->blockBoundingRect(b);
+          }
+          QMap<int, QList<int>> visualLines;
+          auto *blockLayout = b.layout();
+          for (int i = 0; i < inlineItems.size(); ++i) {
+            int lineNumber = 0;
+            if (blockLayout && blockLayout->lineCount() > 0) {
+              const int localPos = qBound(
+                  0, inlineItems.at(i).from - b.position(),
+                  qMax(0, b.length() - 1));
+              const QTextLine line =
+                  blockLayout->lineForTextPosition(localPos);
+              if (line.lineNumber() >= 0)
+                lineNumber = line.lineNumber();
+            }
+            inlineItems[i].visualLine = lineNumber;
+            visualLines[lineNumber].append(i);
+          }
+          const double eps = 0.05;
+          for (auto lineIt = visualLines.begin();
+               lineIt != visualLines.end(); ++lineIt) {
+            const QList<int> &group = lineIt.value();
+            double maxAscent = 0.0;
+            double maxDescent = 0.0;
+            for (int index : group) {
+              maxAscent =
+                  qMax(maxAscent, inlineItems.at(index).ascentPx);
+              maxDescent =
+                  qMax(maxDescent, inlineItems.at(index).descentPx);
+            }
+            // All inline formulas share the top anchor. When every formula
+            // fits the normal line box, align against the font ascent.
+            // Otherwise Qt expands the line to the tallest image and moves
+            // the text baseline to (Hmax + Af - Df) / 2; choose the shared
+            // baseline B and any extra bottom padding needed so every
+            // formula baseline lands on that line baseline.
+            double baseline = 0.0;
+            double extraBottom = 0.0;
+            if (maxAscent <= blockAscent + eps &&
+                maxDescent <= blockDescent + eps) {
+              baseline = blockAscent;
+              if (blockLayout && lineIt.key() < blockLayout->lineCount() &&
+                  formulaOnlyLine(b, blockLayout->lineAt(lineIt.key())))
+                extraBottom = qCeil(blockAscent + blockDescent) - baseline - maxDescent;
+            } else {
+              // Qt rounds inline image heights to whole pixels when it
+              // computes line ascent/descent. Choose an integer line height K
+              // so the shared formula baseline B=(K+Af-Df)/2 is both at or
+              // below every formula's ascent (padTop >= 0) and consistent
+              // with the rounded height Qt will use for the layout.
+              const double minKForAscent =
+                  2.0 * maxAscent - blockAscent + blockDescent;
+              const double maxKForDescent =
+                  2.0 * maxDescent + blockAscent - blockDescent;
+              const int lineHeightK =
+                  qMax(1, qMax(int(std::ceil(minKForAscent - 1e-6)),
+                               int(std::floor(maxKForDescent - 1.0 + 1e-6)) +
+                                   1));
+              baseline =
+                  (lineHeightK + blockAscent - blockDescent) / 2.0;
+              const double baseMaxH = baseline + maxDescent;
+              extraBottom =
+                  baseMaxH < lineHeightK - 0.5 ? lineHeightK - baseMaxH : 0.0;
+            }
+            int extraIndex = group.first();
+            for (int index : group) {
+              if (inlineItems.at(index).descentPx >
+                  inlineItems.at(extraIndex).descentPx + 0.001)
+                extraIndex = index;
+            }
+            for (int index : group) {
+              auto &item = inlineItems[index];
+              const double padTop = qMax(0.0, baseline - item.ascentPx);
+              const double padBottom =
+                  index == extraIndex ? extraBottom : 0.0;
+              const double padTop10 = padTop / item.unit;
+              const double padBottom10 = padBottom / item.unit;
+              QTextImageFormat img = item.format.toImageFormat();
+              img.setVerticalAlignment(QTextCharFormat::AlignTop);
+              img.setProperty(FormulaMeta::DescentFraction, item.descent);
+              img.setProperty(FormulaMeta::InlinePadTop, padTop10);
+              img.setProperty(FormulaMeta::InlinePadBottom, padBottom10);
+              item.format = img;
+              FormulaMeta::applyGeometry(item.format, zoom);
+              if (item.format != item.original)
+                fixes.append(
+                    {item.from, item.to, item.format});
+            }
+          }
+        }
+      }
+      if (!fixes.isEmpty()) {
+        QTextCursor edit(doc);
+        edit.beginEditBlock();
+        for (const auto &fix : fixes) {
+          edit.setPosition(fix.from);
+          edit.setPosition(fix.to, QTextCursor::KeepAnchor);
+          edit.setCharFormat(fix.format);
+        }
+        edit.endEditBlock();
+      }
+    };
+    const auto wrapMode = codeWrapMode();
+    const bool shading = preferences().value("codeBlockShading", false).toBool();
+    if (wrapMode != CodeWrap::Scroll)
+      codeScroll.rebuild(false);
+    const bool codeWrap = wrapMode != CodeWrap::Overflow;
+    updateCodeNumbers();
+    {
+      QList<QPair<int, QTextBlockFormat>> nonBreakChanges;
+      for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+        if (!Markdown::code(b))
+          continue;
+        auto f = b.blockFormat();
+        const bool want = !codeWrap;
+        const auto fill = shading ? QBrush(QColor("#edf1f6")) : QBrush();
+        if (f.nonBreakableLines() != want || f.background() != fill) {
+          f.setBackground(fill);
+          f.setNonBreakableLines(want);
+          nonBreakChanges.append({b.position(), f});
+        }
+      }
+      if (!nonBreakChanges.isEmpty()) {
+        QTextCursor edit(doc);
+        edit.beginEditBlock();
+        for (const auto &change : nonBreakChanges) {
+          edit.setPosition(change.first);
+          edit.setBlockFormat(change.second);
+        }
+        edit.endEditBlock();
+      }
+    }
+    QHash<int, double> codeLineWidths;
+    QSet<int> codeVisualPositions;
+    if (!codeWrap) {
+      finishDeferredLayout();
+      QList<int> runPositions;
+      bool runOverflow = false;
+      auto flushCodeRun = [&] {
+        if (runOverflow)
+          for (int pos : runPositions)
+            codeVisualPositions.insert(pos);
+        runPositions.clear();
+        runOverflow = false;
+      };
+      for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+        if (!Markdown::code(b) || QTextCursor(b).currentTable()) {
+          flushCodeRun();
+          continue;
+        }
+        if (!Markdown::sameCodeBlock(b, b.previous()))
+          flushCodeRun();
+        double maxLineW = 0.0;
+        if (auto *lay = b.layout())
+          for (int i = 0; i < lay->lineCount(); ++i) {
+            const auto line = lay->lineAt(i);
+            maxLineW = qMax(maxLineW, line.naturalTextWidth());
+          }
+        codeLineWidths.insert(b.position(), maxLineW);
+        runPositions.append(b.position());
+        const auto f = b.blockFormat();
+        const qreal baseL = LayoutMeta::baseLeft(f);
+        const qreal baseR = LayoutMeta::baseRight(f);
+        const double fitLimit = vpW - 2.0 * side - baseL - baseR - codeGutter;
+        if (maxLineW > fitLimit + 0.01)
+          runOverflow = true;
+      }
+      flushCodeRun();
+    }
+    // Derive display widths from the logical columns, never from a previous fit.
+    const bool fitTables = preferences().value("fitLargeTables", true).toBool();
+    const auto tables = Markdown::tables(doc);
+    QHash<QTextTable *, int> wideTableOrigins;
+    double leftOverflow = 0.0;
+    for (auto *table : tables) {
+      if (!table || table->columns() < 1)
+        continue;
+      const auto old = table->format();
+      const int cols = table->columns();
+      if (linkPage && cols == 3 && table->rows() &&
+          table->cellAt(0, 1).firstCursorPosition().charFormat().anchorHref().startsWith("guidance:delete/")) {
+        const QFontMetricsF metrics(doc->defaultFont());
+        QFont latin = doc->defaultFont();
+        const auto english = preferences().value("englishFontOverride").toString();
+        if (!english.isEmpty())
+          latin.setFamily(english);
+        const auto brackets = QFontMetricsF(latin).horizontalAdvance("[]");
+        const int remove = qCeil(metrics.horizontalAdvance("删除") + brackets) + 18;
+        const int pin = qCeil(metrics.horizontalAdvance("取消固定") + brackets) + 18;
+        auto f = old;
+        f.setBorder(0);
+        f.setCellPadding(3);
+        Markdown::setColumnSizes(f, {qMax(40, vpW - 2 * side - remove - pin - 8), remove, pin});
+        if (f != old)
+          table->setFormat(f);
+        for (int row = 0; row < table->rows(); ++row)
+          for (int col = 0; col < cols; ++col) {
+            auto cell = table->cellAt(row, col);
+            auto style = cell.format().toTableCellFormat();
+            if (style.topBorder() || style.bottomBorder() || style.leftBorder() || style.rightBorder()) {
+              style.setBorder(0);
+              cell.setFormat(style);
+            }
+          }
+        continue;
+      }
+      const int available = qMax(cols, vpW - 2 * side - 4);
+      const int minimum = qMin(20, available / cols);
+      const bool fitContent = old.boolProperty(TableMeta::ContentFit);
+      if (fitContent || !fitTables)
+        finishDeferredLayout();
+      QList<int> widths = fitContent ? contentWidths(table) : Markdown::baseWidths(table);
+      QStringList pct;
+      if (old.hasProperty(TableMeta::PercentInfo)) {
+        pct = old.property(TableMeta::PercentInfo).toStringList();
+      } else if (!fitContent && (old.width().type() == QTextLength::PercentageLength ||
+                                 widths.size() != cols || widths.contains(0))) {
+        // HTML can omit the table width, individual column widths, or both.
+        // Resolve auto columns before laying out and hit-testing the grid.
+        const auto width = old.width();
+        const bool fixed = width.type() == QTextLength::FixedLength && width.rawValue() > 0;
+        const double percent = width.type() == QTextLength::PercentageLength && width.rawValue() > 0
+                                   ? width.rawValue() : 100;
+        const double target = fixed ? width.rawValue() : available * percent / 100;
+        const auto cons = old.columnWidthConstraints();
+        QList<double> sizes(cols);
+        double remaining = target;
+        for (int i = 0; i < cols; ++i) {
+          const auto length = cons.value(i);
+          if (length.type() != QTextLength::VariableLength && length.rawValue() > 0) {
+            sizes[i] = length.value(target);
+            remaining -= sizes[i];
+          }
+        }
+        const int missing = sizes.count(0);
+        const double share = missing ? qMax(double(minimum), remaining / missing) : 0;
+        if (!fixed)
+          pct << QString::number(percent);
+        widths.clear();
+        double edge = 0;
+        for (double size : std::as_const(sizes)) {
+          if (!size)
+            size = share;
+          if (fixed) {
+            widths << qMax(1, qRound(edge + size) - qRound(edge));
+            edge += size;
+          } else {
+            pct << QString::number(100 * size / target);
+          }
+        }
+      }
+      auto nf = old;
+      const bool relative = !fitContent && pct.size() == cols + 1 && pct.first().toDouble() > 0;
+      if (relative) {
+        nf.setProperty(TableMeta::PercentInfo, pct);
+        widths.clear();
+        for (int i = 1; i <= cols; ++i)
+          widths << qMax(1, qRound(1000 * pct[i].toDouble()));
+      }
+      if (widths.size() == cols && !widths.contains(0)) {
+        int total = 0;
+        for (int w : widths)
+          total += w;
+        int target = relative ? qRound(available * pct.first().toDouble() / 100)
+                              : total;
+        if (fitTables)
+          target = qMin(target, available);
+        if (target != total) {
+          if (!relative && !fitContent) {
+            QStringList base;
+            for (int w : widths)
+              base << QString::number(w);
+            nf.setProperty(TableMeta::BaseWidths, base);
+          }
+          target = qMax(minimum * cols, target);
+          for (int i = 0; i < cols; ++i) {
+            const int weight = widths[i];
+            const int share = qRound(double(target) * weight / total);
+            widths[i] = qBound(minimum, share, target - minimum * (cols - i - 1));
+            total -= weight;
+            target -= widths[i];
+          }
+        } else {
+          nf.clearProperty(TableMeta::BaseWidths);
+        }
+        if (!fitTables && !fitContent) {
+          const auto natural = contentWidths(table);
+          if (relative) {
+            // A filled table can borrow unused space from shorter columns.
+            // Only the excess beyond the text column needs to overflow.
+            int deficit = 0, spare = 0;
+            for (int i = 0; i < cols; ++i) {
+              deficit += qMax(0, natural[i] - widths[i]);
+              spare += qMax(0, widths[i] - natural[i]);
+            }
+            for (int i = 0; i < cols && deficit && spare; ++i) {
+              const int room = qMax(0, widths[i] - natural[i]);
+              const int take = qMin(room, qRound(double(deficit) * room / spare));
+              widths[i] -= take;
+              deficit -= take;
+              spare -= room;
+            }
+          }
+          const auto requested = widths;
+          for (int i = 0; i < cols; ++i)
+            widths[i] = qMax(widths[i], natural[i]);
+          if (!relative && requested != widths) {
+            QStringList base;
+            for (int w : requested)
+              base << QString::number(w);
+            nf.setProperty(TableMeta::BaseWidths, base);
+          }
+        }
+        Markdown::setColumnSizes(nf, widths);
+        const int grid = std::accumulate(widths.cbegin(), widths.cend(), 4);
+        if (!fitTables && grid > vpW - 2 * side) {
+          const int x = nf.alignment().testFlag(Qt::AlignRight) ? vpW - side - grid
+                      : nf.alignment().testFlag(Qt::AlignHCenter) ? qFloor((vpW - grid) / 2.0)
+                                                                  : side;
+          wideTableOrigins.insert(table, x);
+          leftOverflow = qMax(leftOverflow, double(-x));
+        }
+      }
+      if (nf != old)
+        table->setFormat(nf);
+    }
+    if (mayHaveObjects)
+      fitLargeImages();
+
+    struct BlockLayout {
+      bool padded = false;
+      bool inTable = false;
+      double width = 0.0;
+      double xw = 0.0;
+      double baseL = 0.0;
+      double baseR = 0.0;
+      Qt::Alignment align = Qt::AlignLeft;
+    };
+    QHash<int, BlockLayout> layouts;
+    auto alignmentOf = [](Qt::Alignment a) {
+      if (a.testFlag(Qt::AlignHCenter))
+        return Qt::Alignment(Qt::AlignHCenter);
+      if (a.testFlag(Qt::AlignRight))
+        return Qt::Alignment(Qt::AlignRight);
+      return Qt::Alignment(Qt::AlignLeft);
+    };
+    for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+      BlockLayout info;
+      info.inTable = QTextCursor(b).currentTable() != nullptr;
+      const auto bf = b.blockFormat();
+      if (!info.inTable && Markdown::code(b) && !codeWrap) {
+        const double maxLineW = codeLineWidths.value(b.position(), 0.0);
+        // Empty lines have zero advance but share the block's overflow margins.
+        if (codeVisualPositions.contains(b.position())) {
+          info.padded = true;
+          info.width = maxLineW + codeGutter;
+        }
+      } else if (!info.inTable && mayHaveObjects) {
+        double maxImageW = 0.0;
+        double maxDisplayFormulaW = 0.0;
+        double maxInlineFormulaW = 0.0;
+        bool hasImage = false;
+        bool hasDisplayFormula = false;
+        bool hasInlineFormula = false;
+        bool hasText = false;
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+          const auto frag = it.fragment();
+          const auto cf = frag.charFormat();
+          if (!cf.isImageFormat()) {
+            if (!frag.text().trimmed().isEmpty())
+              hasText = true;
+            continue;
+          }
+          const auto img = cf.toImageFormat();
+          const double w = img.width() > 0 ? img.width()
+                                           : ZoomMeta::baseImageWidth(cf);
+          if (FormulaMeta::isFormula(cf)) {
+            if (cf.boolProperty(FormulaMeta::Display) && Markdown::standaloneFormula(b)) {
+              hasDisplayFormula = true;
+              maxDisplayFormulaW = qMax(maxDisplayFormulaW, w);
+            } else {
+              hasInlineFormula = true;
+              maxInlineFormulaW = qMax(maxInlineFormulaW, w);
+            }
+          } else {
+            hasImage = true;
+            maxImageW = qMax(maxImageW, w);
+          }
+        }
+        const qreal baseL = LayoutMeta::baseLeft(bf);
+        const qreal baseR = LayoutMeta::baseRight(bf);
+        const double fitLimit =
+            vpW - 2.0 * side - baseL - baseR - qMax(0.0, bf.textIndent());
+        bool visual = hasImage && maxImageW > fitLimit + 0.01;
+        double visualWidth = maxImageW;
+        if (hasDisplayFormula && maxDisplayFormulaW > fitLimit + 0.01) {
+          visual = true;
+          visualWidth = qMax(visualWidth, maxDisplayFormulaW);
+        }
+        if (hasInlineFormula && maxInlineFormulaW > 0.0 &&
+            ((!hasText && maxInlineFormulaW > fitLimit + 0.01) ||
+             maxInlineFormulaW > vpW)) {
+          visual = true;
+          visualWidth = qMax(visualWidth, maxInlineFormulaW);
+        }
+        if (visual && visualWidth > 0.0) {
+          info.width = visualWidth;
+          info.padded = true;
+        }
+      }
+      if (info.padded) {
+        info.align = alignmentOf(bf.alignment());
+        info.baseL = LayoutMeta::baseLeft(bf);
+        info.baseR = LayoutMeta::baseRight(bf);
+        const double leftEdge = side + info.baseL;
+        const double rightEdge = vpW - side - info.baseR;
+        info.xw = info.align.testFlag(Qt::AlignHCenter)
+                      ? (leftEdge + rightEdge) / 2.0 - info.width / 2.0
+                      : info.align.testFlag(Qt::AlignRight) ? rightEdge - info.width : leftEdge;
+        if (info.xw < 0)
+          leftOverflow = qMax(leftOverflow, -info.xw);
+      }
+      layouts.insert(b.position(), info);
+    }
+    const int L = qMax(0, int(std::ceil(leftOverflow - 1e-6)));
+    const qreal docTW = qreal(L + vpW);
+    bool layoutWidthChanged = false;
+    if (qAbs(doc->textWidth() - docTW) > 0.01) {
+      doc->setTextWidth(docTW);
+      layoutWidthChanged = true;
+    }
+
+    QList<QPair<int, QTextBlockFormat>> blockChanges;
+    for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+      const BlockLayout info = layouts.value(b.position());
+      auto f = b.blockFormat();
+      const bool leaveBody = f.boolProperty(LayoutMeta::ParagraphDefault) && !Markdown::bodyLine(b);
+      if (leaveBody)
+        f = Markdown::withoutParagraphDefault(f, doc);
+      const qreal baseL = LayoutMeta::baseLeft(f);
+      const qreal baseR = LayoutMeta::baseRight(f);
+      qreal newL = baseL, newR = baseR;
+      if (!info.inTable) {
+        if (info.padded) {
+          if (info.align.testFlag(Qt::AlignRight)) {
+            newL = 0;
+            newR = side + info.baseR;
+          } else if (info.align.testFlag(Qt::AlignHCenter)) {
+            if (info.width > vpW)
+              newL = qMax(0.0, L + info.xw);
+            else
+              newL = qMax(0.0, L + info.baseL - info.baseR);
+            newR = 0;
+          } else {
+            newL = L + side + info.baseL;
+            newR = 0;
+          }
+        } else {
+          newL = L + side + baseL;
+          newR = side + baseR;
+        }
+      }
+      const bool propChanged = !f.hasProperty(LayoutMeta::BaseLeft) ||
+                               !f.hasProperty(LayoutMeta::BaseRight);
+      bool spacingChanged = leaveBody;
+      if (f.hasProperty(QTextFormat::LineHeight) &&
+          (!std::isfinite(f.lineHeight()) || f.lineHeight() <= 0)) {
+        f = LayoutMeta::logicalSpacing(f);
+        spacingChanged = true;
+      }
+      const int headingLevel = f.headingLevel();
+      if (Markdown::code(b)) {
+        newL += codeGutter;
+        if (!info.inTable) {
+          const int gap = guidanceBlockSpacingGap(doc);
+          const bool prevCode = Markdown::sameCodeBlock(b, b.previous());
+          const bool nextCode = Markdown::sameCodeBlock(b, b.next());
+          const qreal top = prevCode ? 0.0 : qreal(gap);
+          const qreal bottom = (nextCode ? 0 : gap) + f.intProperty(LayoutMeta::ScrollGap);
+          if (qAbs(f.topMargin() - top) > 0.01 ||
+              qAbs(f.bottomMargin() - bottom) > 0.01) {
+            f.setTopMargin(top);
+            f.setBottomMargin(bottom);
+            spacingChanged = true;
+          }
+        }
+      } else if (b.textList() && !info.inTable && !headingLevel) {
+        // A list is a single group. Pasting and leaving a list can give
+        // both neighbours its compact item spacing, even across blank lines.
+        const auto previous = b.previous(), next = b.next();
+        const int gap = guidanceBlockSpacingGap(doc);
+        const int top = previous.isValid() && !previous.textList() ? gap : 0;
+        const int bottom = next.isValid() && !next.textList() ? gap : 2;
+        if (f.topMargin() != top || f.bottomMargin() != bottom) {
+          f.setTopMargin(top);
+          f.setBottomMargin(bottom);
+          spacingChanged = true;
+        }
+        if (qAbs(f.lineHeight()) < 0.01) {
+          f.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
+          spacingChanged = true;
+        }
+      } else if (headingLevel > 0) {
+        const qreal oldTop = f.topMargin();
+        const qreal oldBottom = f.bottomMargin();
+        const qreal oldLineHeight = f.lineHeight();
+        const auto oldLineHeightType = f.lineHeightType();
+        guidanceApplyHeadingSpacing(f, headingLevel, doc);
+        if (qAbs(oldLineHeight) < 0.01)
+          f.setLineHeight(Markdown::DefaultLineHeight, QTextBlockFormat::ProportionalHeight);
+        if (qAbs(f.topMargin() - oldTop) > 0.01 ||
+            qAbs(f.bottomMargin() - oldBottom) > 0.01 ||
+            qAbs(f.lineHeight() - oldLineHeight) > 0.01 ||
+            (qAbs(oldLineHeight) < 0.01 &&
+             f.lineHeightType() != oldLineHeightType))
+          spacingChanged = true;
+      } else if (!Markdown::code(b) && qAbs(f.lineHeight()) < 0.01) {
+        f.setTopMargin(0);
+        f.setBottomMargin(Markdown::paragraphGap(doc));
+        f.setLineHeight(Markdown::bodyLine(b) ? Markdown::DefaultLineHeight : 100,
+                        QTextBlockFormat::ProportionalHeight);
+        spacingChanged = true;
+      }
+      if (mayHaveObjects && !Markdown::code(b) && !info.inTable) {
+        if (Markdown::standaloneFormula(b)) {
+          const int gap = guidanceBlockSpacingGap(doc);
+          if (f.topMargin() < 0.01) {
+            f.setTopMargin(gap);
+            spacingChanged = true;
+          }
+          if (f.bottomMargin() < gap - 0.01) {
+            f.setBottomMargin(gap);
+            spacingChanged = true;
+          }
+        }
+      }
+      if (!spacingChanged && qAbs(f.leftMargin() - newL) <= 0.01 &&
+          qAbs(f.rightMargin() - newR) <= 0.01 && !propChanged)
+        continue;
+      f.setProperty(LayoutMeta::BaseLeft, baseL);
+      f.setProperty(LayoutMeta::BaseRight, baseR);
+      f.setLeftMargin(newL);
+      f.setRightMargin(newR);
+      blockChanges.append({b.position(), f});
+    }
+    if (!blockChanges.isEmpty()) {
+      QTextCursor edit(doc);
+      edit.beginEditBlock();
+      for (const auto &change : blockChanges) {
+        edit.setPosition(change.first);
+        edit.setBlockFormat(change.second);
+      }
+      edit.endEditBlock();
+    }
+    // Qt aligns the whole frame including both margins. Give it the same
+    // text area as ordinary paragraphs, even with a left overflow canvas.
+    for (auto *table : tables) {
+      auto tf = table->format();
+      const auto before = doc->findBlock(table->firstPosition() - 1);
+      const auto after = doc->findBlock(table->lastPosition() + 1);
+      const int gap = guidanceBlockSpacingGap(doc);
+      // Paragraph margins do not span a frame boundary. Reserve the
+      // shared caret line above the second grid when both frames touch.
+      const bool shared = before.length() == 1 && before.previous().isValid() &&
+                          QTextCursor(before.previous()).currentTable();
+      const int top = shared ? qMax(gap, QFontMetrics(doc->defaultFont()).height() + 3) : gap;
+      const bool sharedBelow = after.length() == 1 && after.next().isValid() &&
+                               QTextCursor(after.next()).currentTable();
+      const int bottom = sharedBelow ? 3 : (after.length() > 1 ? gap : 0);
+      // Qt stops aligning a frame wider than its parent. Position its grid
+      // explicitly on the same overflow canvas used by images and code.
+      const int left = L + wideTableOrigins.value(table, side);
+      const int right = wideTableOrigins.contains(table)
+          ? qMax(0, L + vpW - left - qRound(tf.width().rawValue()) - 4) : side;
+      if (tf.leftMargin() != left || tf.rightMargin() != right ||
+          tf.topMargin() != top || tf.bottomMargin() != bottom) {
+        tf.setLeftMargin(left);
+        tf.setRightMargin(right);
+        tf.setTopMargin(top);
+        tf.setBottomMargin(bottom);
+        table->setFormat(tf);
+      }
+    }
+    const int oldCanvasLeft = canvasLeft;
+    canvasLeft = L;
+    if (doc->isLayoutEnabled() && (layoutWidthChanged || forceFullRelayout)) {
+      doc->markContentsDirty(0, doc->characterCount());
+      doc->documentLayout()->documentSize();
+    }
+    // Visual line groups depend on the final margins and column widths.
+    if (mayHaveObjects) {
+      finishDeferredLayout();
+      alignFormulas();
+    }
+    stabilizeBodyLines();
+    if (wrapMode == CodeWrap::Scroll)
+      codeScroll.rebuild(true);
+    // Recompute clipping if the viewport was resized during guarded reflow.
+    forceFullRelayout = vpW != qMax(1, viewport()->width());
+    if (forceFullRelayout)
+      layoutTimer.start(0);
+    if (L != oldCanvasLeft) {
+      horizontalScrollBar()->setValue(L);
+      QTimer::singleShot(0, this, [this] {
+        if (!reflowing)
+          horizontalScrollBar()->setValue(canvasLeft);
+      });
+    }
+    reflowing = false;
+    viewport()->update();
+  }
+  void noteDocumentReloaded() { forceFullRelayout = true; }
+  void bindDocumentSignals() {
+    mayHaveObjects = document()->toRawText().contains(QChar::ObjectReplacementCharacter);
+    new DocumentImages(document()->documentLayout());
+    // A split or join can copy an oversized block's display margins to a
+    // normal paragraph. Recompute from the logical margins once per edit.
+    connect(document(), &QTextDocument::blockCountChanged, this, [this] {
+      if (!reflowing && !history.automatic && !layoutTimer.isActive() && !codeCheckTimer.isActive())
+        layoutTimer.start(0);
+    });
+    connect(document(), &QTextDocument::contentsChange, this, [this](int pos, int removed, int added) {
+      // Capture the actual edit before Qt reshapes it. The active cursor may
+      // be elsewhere, and a full reflow has no dirtyFirst/dirtyLast pair.
+      if (!reflowing && document()->isLayoutEnabled()) {
+        baselineStart = pos;
+        baselineEnd = pos + added;
+      }
+      if (!mayHaveObjects && added > 0) {
+        if (added == 1)
+          mayHaveObjects = document()->characterAt(pos) == QChar::ObjectReplacementCharacter;
+        else
+          for (auto block = document()->findBlock(pos);
+               block.isValid() && block.position() < pos + added; block = block.next())
+            if (block.text().contains(QChar::ObjectReplacementCharacter)) {
+              mayHaveObjects = true;
+              break;
+            }
+      }
+      if (reflowing || history.automatic)
+        return;
+      const auto b = document()->findBlock(pos);
+      if (auto *table = QTextCursor(b).currentTable();
+          table && (table->format().boolProperty(TableMeta::ContentFit) ||
+                    !preferences().value("fitLargeTables", true).toBool())) {
+        dirtyFirst = dirtyLast = {};
+        layoutTimer.start(0);
+        return;
+      }
+      const auto old = history.previousBlock(pos);
+      const auto last = document()->findBlock(pos + added);
+      if (old.isValid() && last.isValid() &&
+          (old.length() != b.length() || old.document()->blockCount() != document()->blockCount()) &&
+          (b.length() == 1 || old.length() == 1 || b != last) &&
+          ((b.previous().isValid() && QTextCursor(b.previous()).currentTable()) ||
+           (last.next().isValid() && QTextCursor(last.next()).currentTable()))) {
+        dirtyFirst = dirtyLast = {};
+        layoutTimer.start(0);
+        return;
+      }
+      // Restrict ordinary edits to the touched paragraphs. Deleting a
+      // table, image, list or fence can change the layout outside the edit.
+      if (!forceFullRelayout && currentSide >= 0 && !codeCheckTimer.isActive() &&
+          (!layoutTimer.isActive() || (dirtyFirst == b && dirtyLast == last)) &&
+          old.isValid() && last.isValid() &&
+          (old.document()->blockCount() == document()->blockCount() || numberedFences.isEmpty()) &&
+          ordinaryRange(old, pos + removed) && ordinaryRange(b, pos + added)) {
+        dirtyFirst = b;
+        dirtyLast = last;
+        layoutTimer.start(0);
+        return;
+      }
+      dirtyFirst = dirtyLast = {};
+      auto insideFence = [](QTextBlock line, int end) {
+        if (!Markdown::sameCodeBlock(line.previous(), line))
+          return false;
+        for (; line.isValid(); line = line.next()) {
+          if (!Markdown::sameCodeBlock(line, line.next()) ||
+              line.blockFormat().topMargin() || line.blockFormat().bottomMargin())
+            return false;
+          if (end < line.position() + line.length())
+            return true;
+        }
+        return false;
+      };
+      if (Markdown::code(b) && codeWrapMode() == CodeWrap::Scroll &&
+          b.blockFormat().hasProperty(LayoutMeta::BaseLeft) &&
+          old.isValid() && Markdown::code(old) && last.isValid() &&
+          (!codeCheckTimer.isActive() || (changedCodeLine == b && changedCodeEnd == last)) &&
+          !QTextCursor(b).currentTable() &&
+          ((pos + removed < old.position() + old.length() && b == last) ||
+           (insideFence(old, pos + removed) && insideFence(b, pos + added)))) {
+        changedCodeLine = b;
+        changedCodeEnd = last;
+        renumberCode |= old.document()->blockCount() != document()->blockCount();
+        codeCheckTimer.start(0);
+        return;
+      }
+      if (removed || (b.textList() && pos == b.position()) ||
+          b.blockFormat().hasProperty(LayoutMeta::BodyLeading) ||
+          b.blockFormat().hasProperty(LayoutMeta::TabGrid) || b.text().contains('\t') ||
+          b.blockFormat().boolProperty(BlockMeta::HardBreak) ||
+          (b.previous().isValid() && b.previous().blockFormat().boolProperty(BlockMeta::HardBreak)) ||
+          (Markdown::code(b) && codeWrapMode() != CodeWrap::Wrap) ||
+          !b.blockFormat().hasProperty(LayoutMeta::BaseLeft))
+        layoutTimer.start(0);
+    });
+    connect(document(), &QTextDocument::contentsChanged, this, [this] {
+      // Even color-only changes reset line positions. Restore the grid
+      // before the first paint, including the block at a separator boundary.
+      const int start = std::exchange(baselineStart, -1);
+      if (start >= 0 && !reflowing)
+        alignEditedLines(start, baselineEnd);
+      if (selectedImage < 0)
+        return;
+      if (selectedImage + 1 >= document()->characterCount()) {
+        selectedImage = -1;
+        return;
+      }
+      QTextCursor c(document());
+      c.setPosition(selectedImage);
+      c.setPosition(selectedImage + 1, QTextCursor::KeepAnchor);
+      if (!c.charFormat().isImageFormat()) {
+        selectedImage = -1;
+        viewport()->update();
+      }
+    });
+  }
+  void adoptDocument(QTextDocument *newDocument) {
+    layoutTimer.stop();
+    dirtyFirst = dirtyLast = {};
+    baselineStart = -1;
+    codeCheckTimer.stop();
+    changedCodeLine = changedCodeEnd = {};
+    renumberCode = false;
+    codeScroll.reset();
+    numberedFences.clear();
+    codeGutter = 0;
+    imageFiles.reset();
+    dragMode = None;
+    pressedTask = {};
+    dragTable = nullptr;
+    auto *old = document();
+    if (old->parent() == this)
+      old->deleteLater();
+    newDocument->setParent(this);
+    newDocument->setDocumentMargin(0);
+    setDocument(newDocument);
+    // QTextEdit keeps the previous insertion format when the next document
+    // is empty. Start from this document's own block/character properties.
+    setTextCursor(QTextCursor(newDocument));
+    if (newDocument->isEmpty())
+      setCurrentCharFormat(QTextCharFormat());
+    bindDocumentSignals();
+    loadLinkedImages();
+    lastFormulaRevision = -1;
+    lastFormulaDpr = -1.0;
+    lastFormulaScroll = -1;
+  }
+  void clearImageSelection() {
+    if (selectedImage >= 0) {
+      selectedImage = -1;
+      viewport()->update();
+    }
+  }
+  QUrl clipboardBase(const QString &html, const QMimeData *mime, QUrl origin = {}) const {
+    // Qt exposes only the fragment in html(). CF_HTML also carries the URL
+    // of the page it came from, which is needed for relative src and base.
+    if (origin.isEmpty())
+      origin = document()->baseUrl();
+    const auto header = mime->data("application/x-qt-windows-mime;value=\"HTML Format\"").left(8192);
+    static const QRegularExpression sourceRe(
+        R"((?:^|[\r\n])SourceURL:[ \t]*([^\r\n]+))", QRegularExpression::CaseInsensitiveOption);
+    const auto source = sourceRe.match(header.isEmpty() ? html.left(8192) : QString::fromUtf8(header));
+    const QUrl location(source.captured(1).trimmed());
+    if (location.isValid() && origin == document()->baseUrl() &&
+        (location.scheme() == "http" || location.scheme() == "https"))
+      origin = location;
+    static const QRegularExpression baseRe(
+        "<base\\b[^>]*\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))",
+        QRegularExpression::CaseInsensitiveOption);
+    const auto baseMatch = baseRe.match(html);
+    if (baseMatch.hasMatch()) {
+      QString href = baseMatch.captured(1);
+      if (href.isEmpty())
+        href = baseMatch.captured(2);
+      if (href.isEmpty())
+        href = baseMatch.captured(3);
+      const auto base = origin.resolved(QUrl(href));
+      if (origin.isLocalFile() || base.scheme() == "https" || base.scheme() == "http")
+        return base;
+    }
+    return origin;
+  }
+  QString imageReference(const QUrl &url, const QImage &image) const {
+    const auto base = document()->baseUrl();
+    if (url.isLocalFile()) {
+      const QString path = QFileInfo(url.toLocalFile()).canonicalFilePath();
+      const QDir assets(base.resolved(QUrl("assets/")).toLocalFile());
+      if (!path.isEmpty() && assets.exists()) {
+        const auto rel = QDir(assets.canonicalPath()).relativeFilePath(path);
+        if (QDir::isRelativePath(rel) && !rel.startsWith("../")) {
+          QUrl ref;
+          ref.setPath("assets/" + rel);
+          return ref.toString();
+        }
+      }
+    }
+    if ((url.scheme() == "https" || url.scheme() == "http" ||
+         (url.isLocalFile() && QFileInfo::exists(url.toLocalFile()))) &&
+        !preferences().value("copyPastedImages", true).toBool())
+      return url.toString(QUrl::FullyEncoded);
+    return Formatting::saveAsset(image, base);
+  }
+  static QNetworkRequest imageRequest(const QUrl &url) {
+    QNetworkRequest request(url);
+    request.setTransferTimeout(8000);
+    request.setHeader(QNetworkRequest::UserAgentHeader, "Mozilla/5.0 Guidance");
+    return request;
+  }
+  void reloadImage(const QString &path, const QImage &image) {
+    auto *doc = document();
+    const auto base = doc->baseUrl();
+    struct Change { int pos, length; QTextImageFormat format; };
+    QList<Change> changes;
+    bool found = false;
+    for (auto block = doc->begin(); block.isValid(); block = block.next()) {
+      for (auto it = block.begin(); !it.atEnd(); ++it) {
+        const auto frag = it.fragment();
+        const auto cf = frag.charFormat();
+        if (!cf.isImageFormat() || FormulaMeta::isFormula(cf))
+          continue;
+        auto format = cf.toImageFormat();
+        if (ImageFiles::localPath(base, ImageFiles::original(format)) != path)
+          continue;
+        found = true;
+        QImage display = image;
+        const double angle = format.doubleProperty(ImageMeta::Rotation);
+        if (angle != 0) {
+          display = image.transformed(QTransform().rotate(angle), Qt::SmoothTransformation);
+          // Rotated previews can be shared with unrelated images.
+          const auto ref = Formatting::saveAsset(display, base);
+          if (ref.isEmpty())
+            continue;
+          format.setName(ref);
+        }
+        const QUrl name(format.name());
+        doc->addResource(QTextDocument::ImageResource, name, display);
+        doc->addResource(QTextDocument::ImageResource, base.resolved(name), display);
+        if (format != cf)
+          changes.append({frag.position(), frag.length(), format});
+      }
+    }
+    if (!found)
+      return;
+    if (!changes.isEmpty()) {
+      QTextCursor edit(doc);
+      edit.beginEditBlock();
+      for (const auto &change : changes) {
+        edit.setPosition(change.pos);
+        edit.setPosition(change.pos + change.length, QTextCursor::KeepAnchor);
+        edit.setCharFormat(change.format);
+      }
+      edit.endEditBlock();
+    }
+    doc->markContentsDirty(0, doc->characterCount());
+    reflowLayout();
+    viewport()->update();
+  }
+  void loadLinkedImages() {
+    auto *doc = document();
+    QSet<QUrl> urls;
+    for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto f = it.fragment().charFormat();
+        if (!f.isImageFormat() || FormulaMeta::isFormula(f))
+          continue;
+        const QUrl url(f.toImageFormat().name());
+        if (url.scheme() == "http" || url.scheme() == "https")
+          urls.insert(url);
+        const auto original = ImageFiles::localPath(doc->baseUrl(), ImageFiles::original(f.toImageFormat()));
+        if (!original.isEmpty() && imageFiles.wasOpened(original))
+          imageFiles.watch(original);
+      }
+    }
+    if (urls.isEmpty())
+      return;
+    auto *manager = new QNetworkAccessManager(doc);
+    for (const auto &url : urls) {
+      auto *reply = manager->get(imageRequest(url));
+      connect(reply, &QNetworkReply::finished, this, [this, doc, reply, url] {
+        reply->deleteLater();
+        if (doc != document() || reply->error() != QNetworkReply::NoError)
+          return;
+        const auto image = QImage::fromData(reply->readAll());
+        if (image.isNull())
+          return;
+        doc->addResource(QTextDocument::ImageResource, url, image);
+        doc->markContentsDirty(0, doc->characterCount());
+        reflowLayout();
+        viewport()->update();
+      });
+    }
+  }
+  void preparePastedImages(QTextDocument &fragment, const QImage &pixels = {},
+                           const QMimeData *native = nullptr) {
+    struct Run { int pos, length; QTextImageFormat format; };
+    QList<Run> runs;
+    // The external HTML and native fragment have the same object order.
+    // Keep formulas editable even after the source draft directory is gone.
+    QStringList embedded;
+    bool readEmbedded = false;
+    int object = 0;
+    for (auto b = fragment.begin(); b.isValid(); b = b.next())
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto f = it.fragment();
+        if (!f.charFormat().isImageFormat())
+          continue;
+        const int index = object;
+        object += f.length();
+        if (FormulaMeta::isFormula(f.charFormat()))
+          continue;
+        auto format = f.charFormat().toImageFormat();
+        const auto path = ImageFiles::localPath(fragment.baseUrl(), format.name());
+        if (native && !path.isEmpty() && !QFileInfo::exists(path)) {
+          if (!readEmbedded) {
+            readEmbedded = true;
+            QTextDocument html;
+            html.setHtml(native->html());
+            for (auto line = html.begin(); line.isValid(); line = line.next())
+              for (auto part = line.begin(); !part.atEnd(); ++part) {
+                const auto image = part.fragment();
+                if (image.charFormat().isImageFormat())
+                  for (int i = 0; i < image.length(); ++i)
+                    embedded.append(image.charFormat().toImageFormat().name());
+              }
+          }
+          const auto data = embedded.value(index);
+          if (data.startsWith("data:image/png;base64,")) {
+            format.setName(data);
+            format.clearProperty(ImageMeta::Original);
+            format.clearProperty(ImageMeta::Rotation);
+          }
+        }
+        runs.append({f.position(), f.length(), format});
+      }
+    if (runs.isEmpty())
+      return;
+    const bool web = fragment.baseUrl().scheme() == "https" || fragment.baseUrl().scheme() == "http";
+    auto imageUrl = [&](const QTextImageFormat &format) {
+      auto url = QUrl(format.name());
+      // A protocol-relative web URL must never become a local UNC path.
+      if (url.isRelative() && !url.host().isEmpty() && fragment.baseUrl().isLocalFile())
+        url.setScheme("https");
+      url = fragment.baseUrl().resolved(url);
+      if (web && url.scheme() != "http" && url.scheme() != "https" && url.scheme() != "data")
+        return QUrl();
+      return url;
+    };
+    QHash<QUrl, QImage> images;
+    QNetworkAccessManager manager;
+    QEventLoop loop;
+    int pending = 0;
+    for (const auto &run : runs) {
+      const auto url = imageUrl(run.format);
+      if (images.contains(url))
+        continue;
+      QImage image;
+      const bool remote = url.scheme() == "http" || url.scheme() == "https";
+      if (runs.size() == 1 && (!remote || pixels.width() > 1 || pixels.height() > 1))
+        image = pixels;
+      if (image.isNull() && url.isLocalFile())
+        image.load(url.toLocalFile());
+      if (image.isNull() && url.scheme() == "data")
+        image = imageForFormat(run.format);
+      if (image.isNull() && remote)
+        image = qvariant_cast<QImage>(
+            document()->resource(QTextDocument::ImageResource, url));
+      images.insert(url, image);
+      if (!image.isNull() || !remote)
+        continue;
+      auto *reply = manager.get(imageRequest(url));
+      ++pending;
+      connect(reply, &QNetworkReply::finished, &loop, [&, reply, url] {
+        if (reply->error() == QNetworkReply::NoError)
+          images[url] = QImage::fromData(reply->readAll());
+        if (!--pending)
+          loop.quit();
+      });
+    }
+    if (pending) {
+      QTimer::singleShot(8000, &loop, &QEventLoop::quit);
+      loop.exec(QEventLoop::ExcludeUserInputEvents);
+    }
+    for (auto &run : runs) {
+      const auto url = imageUrl(run.format);
+      const auto image = images.value(url);
+      const auto name = imageReference(url, image);
+      const auto ref = name.isEmpty() ? url.toString(QUrl::FullyEncoded) : name;
+      if (!image.isNull()) {
+        const auto local = document()->baseUrl().resolved(QUrl(ref));
+        document()->addResource(QTextDocument::ImageResource, local, image);
+        fragment.addResource(QTextDocument::ImageResource, fragment.baseUrl().resolved(QUrl(ref)), image);
+      }
+      if (run.format.name() == ref)
+        continue;
+      run.format.setName(ref);
+      QTextCursor c(&fragment);
+      c.setPosition(run.pos);
+      c.setPosition(run.pos + run.length, QTextCursor::KeepAnchor);
+      c.setCharFormat(run.format);
+    }
+  }
+  QImage clipboardImageFromMime(const QMimeData *data) const {
+    if (!data)
+      return {};
+    // Windows screenshot tools can offer a flattened DIB alongside the
+    // original PNG. Prefer the lossless payload, retaining its alpha channel.
+    for (const auto &fmt : data->formats()) {
+      if (fmt.compare("image/png", Qt::CaseInsensitive) &&
+          fmt.compare("application/x-qt-windows-mime;value=\"PNG\"", Qt::CaseInsensitive))
+        continue;
+      const auto png = QImage::fromData(data->data(fmt), "PNG");
+      if (!png.isNull())
+        return png;
+    }
+    if (data->hasImage()) {
+      const auto image = qvariant_cast<QImage>(data->imageData());
+      if (!image.isNull())
+        return image;
+    }
+    for (const auto &fmt : data->formats()) {
+      if (!fmt.startsWith("image/", Qt::CaseInsensitive))
+        continue;
+      const auto image = QImage::fromData(data->data(fmt));
+      if (!image.isNull())
+        return image;
+    }
+    return {};
+  }
+  QString htmlVisibleText(const QString &html) const {
+    if (html.isEmpty())
+      return {};
+    QString text = QTextDocumentFragment::fromHtml(html).toPlainText();
+    text.remove(QChar::ObjectReplacementCharacter);
+    text.remove(QChar(0x200b));
+    text.remove(QChar(0xfeff));
+    return text.simplified();
+  }
+  bool htmlHasStructuredContent(const QString &html) const {
+    static const QRegularExpression re(
+        QStringLiteral("<\\s*(?:ul|ol|li|table|tr|td|th|h[1-6]|strong|b|em|i|a|img|pre|code|blockquote|figure|section|article|header|footer)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    return re.match(html).hasMatch();
+  }
+  // Office puts the list marker in a conditional span, outside the actual
+  // paragraph content. Recover the structure before removing CSS in Markdown.
+  static QString officeLists(const QString &html) {
+    if (!html.contains("!supportLists", Qt::CaseInsensitive))
+      return html;
+    static const QRegularExpression item(
+        R"(<p\b[^>]*\bmso-list\s*:\s*(l\d+\s+level\d+\s+lfo\d+)[^>]*>\s*)"
+        R"(<!(?:--)?\[if\s+!supportLists\](?:--)?>((?:(?!</p>)[\s\S])+?)<!(?:--)?\[endif\](?:--)?>([\s\S]*?)</p>)",
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression numbered(R"(^\d{1,9}[.)、]$)");
+    QString result, group, tag;
+    qsizetype end = 0;
+    auto items = item.globalMatch(html);
+    while (items.hasNext()) {
+      const auto match = items.next();
+      // A bounded repeat of the lookahead above exceeds PCRE2's compiled
+      // pattern limit on Windows. Check the marker length before parsing it.
+      if (match.capturedLength(2) > 2048)
+        continue;
+      const auto marker = QTextDocumentFragment::fromHtml(match.captured(2)).toPlainText().trimmed();
+      const bool ordered = numbered.match(marker).hasMatch();
+      if (!ordered && (marker.size() != 1 || !QStringLiteral("•·●○▪■–-\uf0b7").contains(marker)))
+        continue;
+      const auto gap = QStringView(html).mid(end, match.capturedStart() - end);
+      const auto kind = ordered ? QStringLiteral("ol") : QStringLiteral("ul");
+      if (kind != tag || group != match.captured(1) || !gap.trimmed().isEmpty()) {
+        if (!tag.isEmpty())
+          result += "</" + tag + ">";
+        tag = kind;
+        group = match.captured(1);
+        result += gap;
+        result += "<" + tag + ">";
+      }
+      result += "<li>" + match.captured(3) + "</li>";
+      end = match.capturedEnd();
+    }
+    return tag.isEmpty() ? html : result + "</" + tag + ">" + html.mid(end);
+  }
+  QImage imageForFormat(const QTextCharFormat &cf) const {
+    if (!cf.isImageFormat() || FormulaMeta::isFormula(cf))
+      return {};
+    const QString name = cf.toImageFormat().name().trimmed();
+    if (name.isEmpty())
+      return {};
+    if (name.startsWith("data:", Qt::CaseInsensitive)) {
+      const int comma = name.indexOf(',');
+      if (comma > 0)
+        return QImage::fromData(QByteArray::fromBase64(
+            name.mid(comma + 1).toLatin1()));
+      return {};
+    }
+    const QUrl url(name);
+    if (url.isLocalFile())
+      return QImage(url.toLocalFile());
+    auto *doc = document();
+    const QUrl resolved = doc->baseUrl().resolved(url);
+    QVariant res = doc->resource(QTextDocument::ImageResource, url);
+    QImage image = qvariant_cast<QImage>(res);
+    if (image.isNull() && res.canConvert<QPixmap>())
+      image = qvariant_cast<QPixmap>(res).toImage();
+    if (image.isNull() && resolved != url) {
+      res = doc->resource(QTextDocument::ImageResource, resolved);
+      image = qvariant_cast<QImage>(res);
+      if (image.isNull() && res.canConvert<QPixmap>())
+        image = qvariant_cast<QPixmap>(res).toImage();
+    }
+    if (image.isNull() && resolved.isLocalFile())
+      image = QImage(resolved.toLocalFile());
+    if (image.isNull() && QFile::exists(name))
+      image = QImage(name);
+    return image;
+  }
+  QString selectionPlainText(const QTextCursor &c) const {
+    auto *doc = document();
+    if (!doc || !c.hasSelection())
+      return {};
+    const int start = c.selectionStart(), end = c.selectionEnd();
+    QString result;
+    bool firstBlock = true;
+    for (auto b = doc->findBlock(start);
+         b.isValid() && b.position() < end; b = b.next()) {
+      if (!firstBlock)
+        result += QLatin1Char('\n');
+      firstBlock = false;
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto frag = it.fragment();
+        const int from = qMax(start, frag.position());
+        const int to = qMin(end, frag.position() + frag.length());
+        if (from >= to)
+          continue;
+        const auto cf = frag.charFormat();
+        if (FormulaMeta::isFormula(cf)) {
+          const QString source =
+              cf.property(FormulaMeta::Source).toString().trimmed();
+          if (cf.property(FormulaMeta::Display).toBool())
+            result += QStringLiteral("$$\n%1\n$$").arg(source);
+          else
+            result += QStringLiteral("$%1$").arg(source);
+        } else if (cf.isImageFormat()) {
+          result += cf.toImageFormat().stringProperty(
+              QTextFormat::ImageAltText);
+        } else {
+          result += frag.text().mid(from - frag.position(),
+                                    to - from);
+        }
+      }
+    }
+    return result;
+  }
+  QMimeData *selectionMime(bool rich) const {
+    const auto c = textCursor();
+    auto *doc = document();
+    auto *mime = new QMimeData;
+    const auto plain = selectionPlainText(c);
+    const bool oneImage = c.selectedText().trimmed() == QString(QChar::ObjectReplacementCharacter);
+    if (!rich && (!oneImage || FormulaMeta::isFormula(c.charFormat()))) {
+      mime->setText(plain);
+      return mime;
+    }
+    QTextDocument fragmentDoc;
+    fragmentDoc.setBaseUrl(doc->baseUrl());
+    fragmentDoc.setDefaultFont(doc->defaultFont());
+    fragmentDoc.setProperty("guidanceZoomFactor", ZoomMeta::factor(doc));
+    QTextCursor fc(&fragmentDoc);
+    fc.insertFragment(QTextDocumentFragment(c));
+    const auto first = doc->findBlock(c.selectionStart());
+    if (first.isValid() && !first.textList() && !QTextCursor(first).currentTable() &&
+        c.selectionStart() == first.position()) {
+      QTextCursor(fragmentDoc.begin()).setBlockFormat(first.blockFormat());
+    }
+    // Keep editable objects and relative asset references for Guidance.
+    // External applications receive a self-contained HTML fragment below.
+    const auto internal = rich ? RichDocument::write(&fragmentDoc).toUtf8() : QByteArray();
+    const auto markdown = rich ? Markdown::write(&fragmentDoc, true).toUtf8() : QByteArray();
+    const auto zoom = qMax(0.01, ZoomMeta::factor(doc));
+    auto baseFont = fragmentDoc.defaultFont();
+    if (baseFont.pointSizeF() > 0)
+      baseFont.setPointSizeF(baseFont.pointSizeF() / zoom);
+    fragmentDoc.setDefaultFont(baseFont);
+    struct Replacement { int position, length; QTextCharFormat format; };
+    QList<Replacement> replacements;
+    for (auto b = fragmentDoc.begin(); b.isValid(); b = b.next()) {
+      auto block = LayoutMeta::logicalSpacing(b.blockFormat());
+      if (block.boolProperty(LayoutMeta::ScrollTabs))
+        block.clearProperty(QTextFormat::TabPositions);
+      if (block.hasProperty(LayoutMeta::ScrollGap))
+        block.setBottomMargin(block.bottomMargin() - block.intProperty(LayoutMeta::ScrollGap));
+      for (auto key : {LayoutMeta::BaseLeft, LayoutMeta::BaseRight}) {
+        if (!block.hasProperty(key))
+          continue;
+        if (key == LayoutMeta::BaseLeft)
+          block.setLeftMargin(block.doubleProperty(key));
+        else
+          block.setRightMargin(block.doubleProperty(key));
+      }
+      if (block != b.blockFormat())
+        QTextCursor(b).setBlockFormat(block);
+      if (b.textList()) {
+        auto marker = b.charFormat();
+        FontMeta::restoreFamilies(marker);
+        if (b.length() > 1)
+          Markdown::listMarkerStyle(marker);
+        if (marker != b.charFormat())
+          QTextCursor(b).setBlockCharFormat(marker);
+      }
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto frag = it.fragment();
+        const auto cf = frag.charFormat();
+        if (!cf.isImageFormat()) {
+          auto logical = cf;
+          FontMeta::restoreFamilies(logical);
+          if (cf.fontPointSize() > 0 && zoom != 1.0)
+            logical.setFontPointSize(cf.fontPointSize() / zoom);
+          if (logical != cf)
+            replacements.append({frag.position(), frag.length(), logical});
+          continue;
+        }
+        QImage image;
+        if (FormulaMeta::isFormula(cf)) {
+          const auto img = cf.toImageFormat();
+          const QSize target(qMax(1, qRound(img.width() * 4 / zoom)),
+                             qMax(1, qRound(img.height() * 4 / zoom)));
+          const QImage rendered = Formula::displayImage(doc, cf, target);
+          if (!rendered.isNull()) {
+            image = QImage(rendered.size(), QImage::Format_ARGB32_Premultiplied);
+            image.fill(Qt::white);
+            QPainter painter(&image);
+            painter.drawImage(0, 0, rendered);
+            painter.end();
+          }
+        } else {
+          image = imageForFormat(cf);
+        }
+        if (image.isNull())
+          continue;
+        QByteArray bytes;
+        QBuffer buffer(&bytes);
+        buffer.open(QIODevice::WriteOnly);
+        if (!image.save(&buffer, "PNG"))
+          continue;
+        if (oneImage) {
+          mime->setData("image/png", bytes);
+          mime->setImageData(image);
+        }
+        auto nf = cf.toImageFormat();
+        if (nf.width() > 0)
+          nf.setWidth(nf.width() / zoom);
+        if (nf.height() > 0)
+          nf.setHeight(nf.height() / zoom);
+        nf.setProperty(QTextFormat::ImageName,
+                       QStringLiteral("data:image/png;base64,") +
+                           QString::fromLatin1(bytes.toBase64()));
+        replacements.append({frag.position(), frag.length(), nf});
+      }
+    }
+    fc.beginEditBlock();
+    for (const auto &[position, length, format] : replacements) {
+      fc.setPosition(position);
+      fc.setPosition(position + length, QTextCursor::KeepAnchor);
+      fc.setCharFormat(format);
+    }
+    fc.endEditBlock();
+    auto html = QTextDocumentFragment(&fragmentDoc).toHtml();
+    // Office consumers may import only the marked fragment. Qt places the
+    // markers inside the first and last paragraph, losing list/table wrappers.
+    html.remove("<!--StartFragment-->").remove("<!--EndFragment-->");
+    html.replace("<body>", "<body><!--StartFragment-->");
+    html.replace("</body>", "<!--EndFragment--></body>");
+    mime->setHtml(html);
+    if (rich) {
+      mime->setData("text/markdown", markdown);
+      mime->setData("application/x-guidance-base", doc->baseUrl().toEncoded());
+      mime->setData("application/x-guidance-rich", internal);
+    }
+    mime->setText(plain);
+    return mime;
+  }
+  QMimeData *createMimeDataFromSelection() const override {
+    return selectionMime(preferences().value("copyRichByDefault", true).toBool());
+  }
+  void copyPlain() {
+    if (textCursor().hasSelection())
+      QApplication::clipboard()->setMimeData(selectionMime(false));
+  }
+  void copyRich() {
+    if (textCursor().hasSelection())
+      QApplication::clipboard()->setMimeData(selectionMime(true));
+  }
+  bool looksLikeMarkdown(const QString &text) const {
+    if (text.isEmpty())
+      return false;
+    if (Formula::containsFormula(text))
+      return true;
+    static const QRegularExpression blockSyntax(
+        QStringLiteral("(?:^|\\n)[ \\t]{0,3}"
+                       "(?:#{1,6}(?:[ \\t]|$)|[-+*][ \\t]|"
+                       "\\d{1,9}[.)][ \\t]|>[ \\t]?|```|~~~|\\|.*\\|)"));
+    if (blockSyntax.match(text).hasMatch())
+      return true;
+    static const QRegularExpression inlineSyntax(
+        QStringLiteral("\\*\\*[^*\\n]+\\*\\*|__[^_\\n]+__|"
+                       "~~[^~\\n]+~~|`[^`\\n]+`|"
+                       "!?\\[[^\\]\\n]*\\]\\([^)\\n]+\\)"));
+    return inlineSyntax.match(text).hasMatch();
+  }
+  void finishPaste() {
+    if (dirtyFirst.isValid() && dirtyLast.isValid() && afterInput) {
+      const auto stop = dirtyLast.next();
+      for (auto b = dirtyFirst; b.isValid() && b != stop; b = b.next())
+        afterInput(b);
+      finishLayout();
+    } else {
+      if (afterPaste)
+        afterPaste();
+      reflowLayout();
+    }
+  }
+  void insertTextAsMarkdown(const QString &pasted, bool forceMarkdown,
+                            bool imagesPrepared = false) {
+    auto c = textCursor();
+    const bool literalCode =
+        Markdown::code(c.block()) || c.charFormat().fontFixedPitch();
+    const bool insertAsSource =
+        !forceMarkdown &&
+        preferences().value("insertAsSource", false).toBool();
+    if (literalCode || insertAsSource) {
+      c.beginEditBlock();
+      if (c.hasSelection() && !joinBodyLines(c))
+        c.removeSelectedText();
+      c.insertText(pasted);
+      c.endEditBlock();
+      setTextCursor(c);
+      if (!literalCode)
+        finishPaste();
+      else if (codeCheckTimer.isActive() && !layoutTimer.isActive())
+        applyMonoMetrics(c.block());
+      else
+        reflowLayout();
+      return;
+    }
+    const QString rawLanguage = forceMarkdown ? QString() : RawCode::detect(pasted);
+    const bool rawCode = !rawLanguage.isEmpty();
+    QString markdownText =
+        rawCode ? RawCode::fenced(pasted, rawLanguage) : pasted;
+    static const QRegularExpression styledTag(
+        R"(<[a-z][^>]*\sstyle\s*=)", QRegularExpression::CaseInsensitiveOption);
+    if (pureMarkdown && !rawCode && styledTag.match(pasted).hasMatch()) {
+      QTextDocument stripped;
+      Markdown::read(&stripped, pasted);
+      markdownText = Markdown::write(&stripped, true);
+    }
+    QTextDocument temp;
+    temp.setBaseUrl(document()->baseUrl());
+    temp.setDefaultTextOption(document()->defaultTextOption());
+    const double zoom = ZoomMeta::factor(document());
+    double baseFont = document()->defaultFont().pointSizeF();
+    if (baseFont <= 0.1)
+      baseFont = 11.0;
+    // Formula geometry is scaled by the zoom factor separately, so the
+    // stored base font size must match the unzoomed body text size.
+    if (zoom > 0.01)
+      baseFont /= zoom;
+    auto importFont = document()->defaultFont();
+    importFont.setPointSizeF(baseFont);
+    temp.setDefaultFont(importFont);
+    if (!rawCode && Formula::containsFormula(pasted)) {
+      Formula::readMarkdown(
+          &temp, markdownText,
+          [baseFont, zoom, base = temp.baseUrl()](const QString &source, bool display,
+                                                 double storedFont) {
+            const double font = storedFont > 0.1 ? storedFont : baseFont;
+            return Formula::makeFormat(source, display, font, zoom, base);
+          });
+    } else {
+      Markdown::read(&temp, markdownText);
+    }
+    if (!pureMarkdown && !rawCode && styledTag.match(pasted).hasMatch())
+      WebMeta::importColors(&temp);
+    normalizeHeadings(&temp, baseFont, 1, pureMarkdown);
+    if (!imagesPrepared)
+      preparePastedImages(temp);
+    c = textCursor();
+    c.beginEditBlock();
+    if (c.hasSelection() && !joinBodyLines(c))
+      c.removeSelectedText();
+    // Qt keeps the destination paragraph format for the first line of a
+    // fragment. An empty table cell would lose its opening code fence.
+    if (c.block().text().isEmpty() && !temp.begin().textList() &&
+        (Markdown::code(temp.begin()) || temp.begin().blockFormat().headingLevel() ||
+         temp.begin().blockFormat().intProperty(QTextFormat::BlockQuoteLevel)))
+      c.setBlockFormat(temp.begin().blockFormat());
+    insertBodyFragment(c, temp);
+    c.endEditBlock();
+    setTextCursor(c);
+    finishPaste();
+  }
+  QString sourceClipboardMarkdown(const QMimeData *mime) {
+    if (mime->hasFormat("application/x-guidance-rich")) {
+      const auto base = QUrl::fromEncoded(mime->data("application/x-guidance-base"));
+      const bool relocate = base.isLocalFile() && base != document()->baseUrl() &&
+                            mime->data("text/markdown").contains("![");
+      if (!relocate && pureMarkdown)
+        return {};
+      QTextDocument fragment;
+      fragment.setBaseUrl(base);
+      if (!RichDocument::read(&fragment, QString::fromUtf8(mime->data("application/x-guidance-rich"))))
+        return {};
+      if (relocate)
+        preparePastedImages(fragment, {}, mime);
+      return Markdown::write(&fragment, pureMarkdown);
+    }
+    const QString html = webImages(mime->html());
+    const bool hasImage = html.contains("<img", Qt::CaseInsensitive);
+    if (!hasImage && !htmlVisibleText(html).isEmpty())
+      return {};
+    const auto pixels = clipboardImageFromMime(mime);
+    if (pixels.isNull() && !mime->hasUrls() && !hasImage)
+      return {};
+    QTextDocument fragment;
+    fragment.setBaseUrl(clipboardBase(html, mime));
+    if (hasImage) {
+      fragment.setHtml(html);
+      normalizeWebLinks(fragment, !fragment.baseUrl().isLocalFile());
+    }
+    if (!fragment.toPlainText().contains(QChar::ObjectReplacementCharacter)) {
+      QTextCursor insert(&fragment);
+      for (const auto &url : mime->urls()) {
+        if ((url.isLocalFile() && !QImageReader::imageFormat(url.toLocalFile()).isEmpty()) ||
+            (!pixels.isNull() && (url.scheme() == "https" || url.scheme() == "http")))
+          insert.insertImage(url.toString(QUrl::FullyEncoded));
+      }
+      if (fragment.isEmpty()) {
+        if (pixels.isNull())
+          return {};
+        const auto ref = Formatting::saveAsset(pixels, document()->baseUrl());
+        if (ref.isEmpty()) {
+          QMessageBox::warning(this, "图片", "无法保存图片。");
+          return {};
+        }
+        insert.insertImage(ref);
+        return Markdown::write(&fragment, true).trimmed();
+      }
+    }
+    preparePastedImages(fragment, pixels);
+    splitHeadingImages(&fragment);
+    return Markdown::write(&fragment, true).trimmed();
+  }
+  enum class Paste { Rich, Markdown, Plain };
+  void pasteRich() { pasteMime(QApplication::clipboard()->mimeData(), Paste::Rich); }
+  void pasteMarkdown() { pasteMime(QApplication::clipboard()->mimeData(), Paste::Markdown); }
+  void pastePlain() { pasteMime(QApplication::clipboard()->mimeData(), Paste::Plain); }
+  static QString webImages(QString html) {
+    // Qt treats HTML5 figure elements as inline content, which can put the
+    // photo on the baseline of the previous paragraph or its edit link.
+    static const QRegularExpression figures(R"(<(/?)(?:figure|figcaption)(?=[\s>]))",
+                                             QRegularExpression::CaseInsensitiveOption);
+    html.replace(figures, "<\\1div");
+    // Lazy loaders often put a transparent pixel in src until scrolled into view.
+    static const QRegularExpression tags("<img\\b[^>]*>", QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression src(R"rx(\s(src|data-src|data-original|srcset|data-srcset)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))rx",
+                                        QRegularExpression::CaseInsensitiveOption);
+    auto matches = tags.globalMatch(html);
+    QString result;
+    qsizetype copied = 0;
+    while (matches.hasNext()) {
+      const auto m = matches.next();
+      auto tag = m.captured();
+      QRegularExpressionMatch original;
+      QString source, lazy, variants;
+      auto attributes = src.globalMatch(tag);
+      while (attributes.hasNext()) {
+        const auto a = attributes.next();
+        const auto value = a.captured(a.lastCapturedIndex()).trimmed();
+        const auto name = a.captured(1).toLower();
+        if (name == "src") {
+          original = a;
+          source = value;
+        } else if (name.endsWith("srcset"))
+          variants = value;
+        else if (!value.isEmpty())
+          lazy = value;
+      }
+      if (lazy.isEmpty() && (source.isEmpty() || source.startsWith("data:image/")))
+        lazy = variants.section(',', 0, 0).simplified().section(' ', 0, 0);
+      if (lazy.isEmpty())
+        continue;
+      const auto attr = " src=\"" + lazy.replace('"', "&quot;") + "\"";
+      if (original.hasMatch())
+        tag.replace(original.capturedStart(), original.capturedLength(), attr);
+      else
+        tag.insert(4, attr);
+      result += QStringView(html).mid(copied, m.capturedStart() - copied);
+      result += tag;
+      copied = m.capturedEnd();
+    }
+    return copied ? result + html.mid(copied) : html;
+  }
+  static void normalizeWebLinks(QTextDocument &fragment, bool resolve) {
+    const auto base = fragment.baseUrl();
+    struct Link { int pos, length; QTextCharFormat format; };
+    QList<Link> links;
+    for (auto b = fragment.begin(); b.isValid(); b = b.next())
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto frag = it.fragment();
+        auto format = frag.charFormat();
+        const auto href = format.anchorHref();
+        // Qt marks the first letter after an HTML id as an anchor and can
+        // drop IsAnchor on the rest of a real link. Only href denotes a link.
+        format.clearProperty(QTextFormat::AnchorName);
+        if (href.isEmpty()) {
+          format.clearProperty(QTextFormat::IsAnchor);
+          format.clearProperty(QTextFormat::AnchorHref);
+        } else {
+          format.setAnchor(true);
+          if (resolve && QUrl(href).isRelative())
+            format.setAnchorHref(base.resolved(QUrl(href)).toString(QUrl::FullyEncoded));
+        }
+        if (format != frag.charFormat())
+          links.append({frag.position(), frag.length(), format});
+      }
+    QTextCursor edit(&fragment);
+    edit.beginEditBlock();
+    for (const auto &run : links) {
+      edit.setPosition(run.pos);
+      edit.setPosition(run.pos + run.length, QTextCursor::KeepAnchor);
+      edit.setCharFormat(run.format);
+    }
+    edit.endEditBlock();
+  }
+  void pasteMime(const QMimeData *mime, Paste mode, const QUrl &origin = {}) {
+    if (!mime || isReadOnly())
+      return;
+    const auto target = textCursor();
+    if (Markdown::code(target.block()) || currentCharFormat().fontFixedPitch()) {
+      // Protect code before handling internal fragments, CSS or image URLs.
+      auto text = RawCode::normalized(mime->text());
+      if (text.isEmpty() && mime->hasHtml())
+        text = QTextDocumentFragment::fromHtml(mime->html()).toPlainText();
+      if (!text.isEmpty())
+        insertTextAsMarkdown(text, false);
+      return;
+    }
+    const bool markdownDefault = mode == Paste::Rich && pureMarkdown;
+    if (mode != Paste::Plain && mime->hasFormat("application/x-guidance-rich")) {
+      QTextDocument temp;
+      const auto base = QUrl::fromEncoded(mime->data("application/x-guidance-base"));
+      temp.setBaseUrl(base.isLocalFile() ? base : document()->baseUrl());
+      if (RichDocument::read(
+              &temp, QString::fromUtf8(
+                         mime->data("application/x-guidance-rich")))) {
+        if (markdownDefault || mode == Paste::Markdown) {
+          bool hasAssets = false;
+          for (auto b = temp.begin(); b.isValid() && !hasAssets; b = b.next())
+            for (auto it = b.begin(); !it.atEnd(); ++it) {
+              const auto f = it.fragment().charFormat();
+              if (f.isImageFormat() && !FormulaMeta::isFormula(f)) {
+                hasAssets = true;
+                break;
+              }
+            }
+          if (!hasAssets && mime->hasFormat("text/markdown")) {
+            const auto md = QString::fromUtf8(mime->data("text/markdown"));
+            if (!md.isEmpty()) {
+              insertTextAsMarkdown(RawCode::normalized(md), true);
+              return;
+            }
+          }
+        }
+        preparePastedImages(temp, {}, mime);
+        if (markdownDefault || mode == Paste::Markdown) {
+          insertTextAsMarkdown(Markdown::write(&temp, true), true, true);
+          return;
+        }
+        normalizeHeadings(&temp, document()->defaultFont().pointSizeF() / ZoomMeta::factor(document()), 1, false);
+        QTextCursor c = textCursor();
+        c.beginEditBlock();
+        joinBodyLines(c);
+        insertBodyFragment(c, temp);
+        c.endEditBlock();
+        setTextCursor(c);
+        finishPaste();
+        return;
+      }
+    }
+    if (mode != Paste::Plain && mime->hasFormat("text/markdown") &&
+        !mime->hasFormat("application/x-guidance-rich")) {
+      const auto md = QString::fromUtf8(mime->data("text/markdown"));
+      if (!md.isEmpty()) {
+        insertTextAsMarkdown(RawCode::normalized(md), true);
+        return;
+      }
+    }
+    const QString html = webImages(officeLists(mime->html()));
+    const QString plain = RawCode::normalized(mime->text());
+    const QImage image = clipboardImageFromMime(mime);
+    const bool imageOnly = htmlVisibleText(html).isEmpty();
+    const bool formulaSource = (mode != Paste::Rich || markdownDefault) &&
+                               Formula::containsFormula(plain);
+    const bool htmlImage = html.contains("<img", Qt::CaseInsensitive);
+    if (mime->hasUrls() && imageOnly && pasteImageFiles(mime->urls()))
+      return;
+    if (!image.isNull() && imageOnly && !formulaSource && !htmlImage &&
+        mime->urls().size() == 1 &&
+        (mime->urls().first().scheme() == "https" || mime->urls().first().scheme() == "http")) {
+      const auto ref = imageReference(mime->urls().first(), image);
+      if (!ref.isEmpty()) {
+        document()->addResource(QTextDocument::ImageResource, document()->baseUrl().resolved(QUrl(ref)), image);
+        auto c = textCursor();
+        c.insertImage(ref);
+        setTextCursor(c);
+        reflowLayout();
+        return;
+      }
+    }
+    if (!image.isNull() && imageOnly && !formulaSource && !htmlImage && insertPicture) {
+      insertPicture(image);
+      return;
+    }
+    if (markdownDefault && !plain.isEmpty() &&
+        (!htmlHasStructuredContent(html) || (imageOnly && formulaSource))) {
+      if (looksLikeMarkdown(plain) || !RawCode::detect(plain).isEmpty()) {
+        insertTextAsMarkdown(plain, false);
+        return;
+      }
+      if (!insertTextWithScriptFonts(plain))
+        insertPlainText(plain);
+      return;
+    }
+    if (!html.isEmpty() && (mode == Paste::Rich ||
+                            (imageOnly && !formulaSource && htmlImage))) {
+      if (!plain.isEmpty() && !htmlHasStructuredContent(html) &&
+          (!RawCode::detect(plain).isEmpty() || looksLikeMarkdown(plain))) {
+        insertTextAsMarkdown(plain, false);
+        return;
+      }
+      QTextDocument fragment;
+      fragment.setBaseUrl(clipboardBase(html, mime, origin));
+      fragment.setDefaultFont(document()->defaultFont());
+      if (markdownDefault && !imageOnly) {
+        // Strip web styles before Qt turns CSS into semantic emphasis.
+        static const QRegularExpression styles(
+            R"rx(<style\b[^>]*>[\s\S]*?</style\s*>|(<[a-z][^<>]*?)\sstyle\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))rx",
+            QRegularExpression::CaseInsensitiveOption);
+        fragment.setHtml(QString(html).replace(styles, "\\1"));
+        normalizeWebLinks(fragment, !origin.isEmpty() || !fragment.baseUrl().isLocalFile());
+        preparePastedImages(fragment, image);
+        splitHeadingImages(&fragment);
+        insertTextAsMarkdown(Markdown::write(&fragment, true), true, true);
+        return;
+      }
+      fragment.setHtml(normalizeClipboardHtml(html));
+      normalizeWebLinks(fragment, !origin.isEmpty() || !fragment.baseUrl().isLocalFile());
+      WebMeta::importColors(&fragment);
+      for (auto *table : Markdown::tables(&fragment))
+        Markdown::normalizeTable(table);
+      preparePastedImages(fragment, image);
+      auto c = textCursor();
+      if (mode == Paste::Rich && !markdownDefault) {
+        c.beginEditBlock();
+        joinBodyLines(c);
+        insertBodyFragment(c, fragment);
+        c.endEditBlock();
+      } else {
+        // Use the destination's text style. Only the image reference and alt
+        // text survive a paste from HTML into Markdown mode.
+        auto format = Markdown::textFormat(c.charFormat());
+        if (format.isImageFormat())
+          format = QTextCharFormat();
+        c.beginEditBlock();
+        if (c.hasSelection() && !joinBodyLines(c))
+          c.removeSelectedText();
+        for (auto b = fragment.begin(); b.isValid(); b = b.next()) {
+          if (b != fragment.begin())
+            c.insertBlock(Markdown::standardParagraphFormat(document()), format);
+          for (auto it = b.begin(); !it.atEnd(); ++it) {
+            const auto frag = it.fragment();
+            const auto cf = frag.charFormat();
+            if (!cf.isImageFormat()) {
+              c.insertText(frag.text(), format);
+              continue;
+            }
+            QTextImageFormat imageFormat;
+            imageFormat.setName(cf.toImageFormat().name());
+            imageFormat.setProperty(QTextFormat::ImageAltText,
+                                    cf.stringProperty(QTextFormat::ImageAltText));
+            for (int n = 0; n < frag.length(); ++n)
+              c.insertImage(imageFormat);
+          }
+        }
+        c.endEditBlock();
+      }
+      setTextCursor(c);
+      finishPaste();
+      return;
+    }
+    if (plain.isEmpty())
+      return;
+    if (mode != Paste::Plain) {
+      insertTextAsMarkdown(plain, mode == Paste::Markdown);
+      return;
+    }
+    if (!insertTextWithScriptFonts(plain))
+      insertPlainText(plain);
+    finishLayout();
+  }
+  QString normalizeClipboardHtml(const QString &html) const {
+    static const QRegularExpression sizeRule(
+        R"(font-size\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*(px|pt|em|rem|%))",
+        QRegularExpression::CaseInsensitiveOption);
+    double baseSize = document()->defaultFont().pointSizeF() / ZoomMeta::factor(document());
+    if (baseSize <= 0)
+      baseSize = 11.0;
+    QString result;
+    int last = 0;
+    auto it = sizeRule.globalMatch(html);
+    while (it.hasNext()) {
+      const auto match = it.next();
+      const double value = match.captured(1).toDouble();
+      const QString unit = match.captured(2).toLower();
+      double points = value;
+      if (unit == "px")
+        points = value * 0.75;
+      else if (unit == "em" || unit == "rem")
+        points = value * baseSize;
+      else if (unit == "%")
+        points = value * baseSize / 100.0;
+      points = qBound(1.0, points, 400.0);
+      result += html.mid(last, match.capturedStart() - last);
+      result += QString("font-size:%1pt").arg(points, 0, 'g', 5);
+      last = match.capturedEnd();
+    }
+    result += html.mid(last);
+    return result;
+  }
+  bool insertTextWithScriptFonts(const QString &text) {
+    if (text.isEmpty())
+      return false;
+    QTextCursor c = textCursor();
+    const auto f = Markdown::textFormat(currentCharFormat());
+    if (Markdown::code(c.block()) || f.fontFixedPitch() ||
+        f.objectType() != QTextFormat::NoObject)
+      return false;
+    QStringList primary;
+    QString english;
+    bool explicitQueue = false;
+    const bool hasQueue = f.hasProperty(FontMeta::Queue) ||
+                          f.hasProperty(FontMeta::English);
+    const bool autoFamily =
+        f.property(FontMeta::AutoFamily).toBool() ||
+        !f.hasProperty(QTextFormat::FontFamilies);
+    if (hasQueue) {
+      explicitQueue = true;
+      primary = f.property(FontMeta::Queue).toStringList();
+      english = f.property(FontMeta::English).toString();
+    } else if (autoFamily) {
+      primary = preferences().value("fontQueue").toStringList();
+      if (primary.isEmpty())
+        primary = document()->defaultFont().families();
+      english = preferences().value("englishFontOverride").toString();
+    } else {
+      return false;
+    }
+    if (primary.isEmpty() && english.isEmpty())
+      return false;
+    c.beginEditBlock();
+    if (c.hasSelection() && !joinBodyLines(c))
+      c.removeSelectedText();
+    int i = 0;
+    while (i < text.size()) {
+      const bool western = Formatting::isWesternCharacter(text.at(i));
+      int j = i + 1;
+      while (j < text.size() &&
+             Formatting::isWesternCharacter(text.at(j)) == western)
+        ++j;
+      QTextCharFormat nf = f;
+      if (western && !english.isEmpty())
+        nf.setFontFamilies({english});
+      else if (!primary.isEmpty())
+        nf.setFontFamilies(primary);
+      if (explicitQueue) {
+        nf.setProperty(FontMeta::Queue, primary);
+        nf.setProperty(FontMeta::English, english);
+        nf.clearProperty(FontMeta::AutoFamily);
+      } else {
+        nf.setProperty(FontMeta::AutoFamily, true);
+        nf.clearProperty(FontMeta::Queue);
+        nf.clearProperty(FontMeta::English);
+      }
+      c.insertText(text.mid(i, j - i), nf);
+      i = j;
+    }
+    c.endEditBlock();
+    setTextCursor(c);
+    ensureCursorVisible();
+    return true;
+  }
+  static QString codeLeadingWhitespace(const QString &line) {
+    int i = 0;
+    while (i < line.size() && (line.at(i) == QLatin1Char(' ') ||
+                               line.at(i) == QLatin1Char('\t')))
+      ++i;
+    return line.left(i);
+  }
+  static bool codePairFor(QChar ch, QChar *closing) {
+    if (ch == QLatin1Char('('))
+      *closing = QLatin1Char(')');
+    else if (ch == QLatin1Char('['))
+      *closing = QLatin1Char(']');
+    else if (ch == QLatin1Char('{'))
+      *closing = QLatin1Char('}');
+    else if (ch == QLatin1Char('"') || ch == QLatin1Char('\'') ||
+             ch == QLatin1Char('`'))
+      *closing = ch;
+    else
+      return false;
+    return true;
+  }
+  static bool codeIsQuote(QChar ch) {
+    return ch == QLatin1Char('"') || ch == QLatin1Char('\'') ||
+           ch == QLatin1Char('`');
+  }
+  bool handleCodeBlockKeyPress(QKeyEvent *event) {
+    QTextCursor c = textCursor();
+    auto *doc = document();
+    if (!doc || !Markdown::code(c.block()))
+      return false;
+    const auto mods = event->modifiers() & ~Qt::KeypadModifier;
+    if (mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
+      return false;
+    const int key = event->key();
+    const QString unit = QStringLiteral("    ");
+    const bool lineBreak = key == Qt::Key_Return || key == Qt::Key_Enter;
+    const bool reverseTab = key == Qt::Key_Backtab ||
+                            (key == Qt::Key_Tab &&
+                             (mods & Qt::ShiftModifier));
+    const bool forwardTab = key == Qt::Key_Tab && !reverseTab;
+
+    if (forwardTab || reverseTab) {
+      QTextBlock first = doc->findBlock(c.selectionStart());
+      QTextBlock last = c.hasSelection()
+                            ? doc->findBlock(qMax(c.selectionStart(),
+                                                 c.selectionEnd() - 1))
+                            : first;
+      if (!c.hasSelection() && !reverseTab) {
+        c.beginEditBlock();
+        c.insertText(c.positionInBlock() <= codeLeadingWhitespace(c.block().text()).size()
+                         ? unit : QStringLiteral("\t"), c.blockCharFormat());
+        c.endEditBlock();
+        setTextCursor(c);
+        ensureCursorVisible();
+        return true;
+      }
+      if (c.hasSelection()) {
+        for (QTextBlock b = first; b.isValid() && b.position() <= last.position();
+             b = b.next())
+          if (!Markdown::code(b))
+            return false;
+      }
+      struct LineEdit {
+        int blockNumber;
+        int removeCount;
+        int insertCount;
+      };
+      QList<LineEdit> edits;
+      for (QTextBlock b = first; b.isValid() && b.position() <= last.position();
+           b = b.next()) {
+        const QString line = b.text();
+        if (reverseTab) {
+          int remove = 0;
+          if (line.startsWith(QLatin1Char('\t')))
+            remove = 1;
+          else {
+            while (remove < unit.size() && remove < line.size() &&
+                   line.at(remove) == QLatin1Char(' '))
+              ++remove;
+          }
+          if (remove > 0)
+            edits.append({b.blockNumber(), remove, 0});
+        } else {
+          edits.append({b.blockNumber(), 0, int(unit.size())});
+        }
+      }
+      if (edits.isEmpty())
+        return true;
+      const int anchorPos = c.anchor();
+      const int cursorPos = c.position();
+      auto adjustPosition = [&](int position) {
+        int result = position;
+        for (const auto &edit : edits) {
+          QTextBlock b = doc->findBlockByNumber(edit.blockNumber);
+          if (!b.isValid())
+            continue;
+          const int blockPos = b.position();
+          const int blockLen = b.length();
+          if (position <= blockPos)
+            continue;
+          const int local = qMin(position - blockPos, blockLen - 1);
+          if (edit.removeCount > 0) {
+            const int removed = qMin(local, edit.removeCount);
+            result -= removed;
+          } else if (edit.insertCount > 0) {
+            result += edit.insertCount;
+          }
+        }
+        return result;
+      };
+      QTextCursor edit(doc);
+      edit.beginEditBlock();
+      for (int i = edits.size() - 1; i >= 0; --i) {
+        QTextBlock b = doc->findBlockByNumber(edits.at(i).blockNumber);
+        if (!b.isValid())
+          continue;
+        QTextCursor lineCursor(doc);
+        lineCursor.setPosition(b.position());
+        if (edits.at(i).removeCount > 0) {
+          lineCursor.setPosition(b.position() + edits.at(i).removeCount,
+                                 QTextCursor::KeepAnchor);
+          lineCursor.removeSelectedText();
+        } else {
+          QTextCursor blockCursor(b);
+          lineCursor.insertText(unit, blockCursor.blockCharFormat());
+        }
+      }
+      edit.endEditBlock();
+      const int maxPos = qMax(0, doc->characterCount() - 1);
+      QTextCursor result(doc);
+      result.setPosition(qBound(0, adjustPosition(anchorPos), maxPos));
+      result.setPosition(qBound(0, adjustPosition(cursorPos), maxPos),
+                         QTextCursor::KeepAnchor);
+      setTextCursor(result);
+      ensureCursorVisible();
+      return true;
+    }
+
+    if (lineBreak) {
+      // Split outer spacing, never duplicate it. This also keeps the layout
+      // contiguous before the next event loop or an immediate undo snapshot.
+      auto splitLine = [&](const QTextCharFormat &cf) {
+        auto left = c.blockFormat();
+        auto right = left;
+        left.setBottomMargin(0);
+        left.clearProperty(LayoutMeta::ScrollGap);
+        if (left != c.blockFormat())
+          c.setBlockFormat(left);
+        right.setTopMargin(0);
+        c.insertBlock(right, Markdown::textFormat(cf));
+      };
+      QTextBlock b = c.block();
+      QString line = b.text();
+      int p = c.positionInBlock();
+      if (!c.hasSelection() && p > 0 && p < line.size() &&
+          line.at(p - 1) == QLatin1Char('{') &&
+          line.at(p) == QLatin1Char('}')) {
+        const QString base = codeLeadingWhitespace(line);
+        const QString inner = base + unit;
+        const auto cf = Markdown::textFormat(c.charFormat());
+        c.beginEditBlock();
+        c.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor);
+        c.removeSelectedText();
+        splitLine(cf);
+        c.insertText(inner, cf);
+        splitLine(cf);
+        c.insertText(base + QStringLiteral("}"), cf);
+        c.movePosition(QTextCursor::StartOfBlock);
+        c.movePosition(QTextCursor::PreviousBlock);
+        c.movePosition(QTextCursor::StartOfBlock);
+        c.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor,
+                       inner.size());
+        c.endEditBlock();
+        setTextCursor(c);
+        ensureCursorVisible();
+        return true;
+      }
+      c.beginEditBlock();
+      if (c.hasSelection())
+        c.removeSelectedText();
+      b = c.block();
+      line = b.text();
+      p = c.positionInBlock();
+      const QString base = codeLeadingWhitespace(line);
+      const QString before = line.left(p).trimmed();
+      const QChar last =
+          before.isEmpty() ? QChar() : before.at(before.size() - 1);
+      const bool increase = last == QLatin1Char('{') ||
+                            last == QLatin1Char('(') ||
+                            last == QLatin1Char('[');
+      const auto cf = Markdown::textFormat(c.charFormat());
+      splitLine(cf);
+      c.insertText(base + (increase ? unit : QString()), cf);
+      c.endEditBlock();
+      setTextCursor(c);
+      ensureCursorVisible();
+      return true;
+    }
+
+    if (key == Qt::Key_Backspace && !c.hasSelection()) {
+      const QString line = c.block().text();
+      const int p = c.positionInBlock();
+      if (p > 0 && p < line.size()) {
+        const QChar before = line.at(p - 1);
+        const QChar after = line.at(p);
+        QChar closing;
+        const bool pair =
+            (codePairFor(before, &closing) && closing == after) ||
+            before == after &&
+                (before == QLatin1Char('"') || before == QLatin1Char('\'') ||
+                 before == QLatin1Char('`'));
+        if (pair) {
+          const int pos = c.position();
+          c.beginEditBlock();
+          c.setPosition(pos - 1);
+          c.setPosition(pos + 1, QTextCursor::KeepAnchor);
+          c.removeSelectedText();
+          c.endEditBlock();
+          setTextCursor(c);
+          return true;
+        }
+      }
+      return false;
+    }
+    QString typed = event->text();
+    if (typed.size() != 1)
+      return false;
+    const QChar ch = typed.at(0);
+    if (!ch.isPrint())
+      return false;
+
+    if (!c.hasSelection()) {
+      const QString line = c.block().text();
+      const int p = c.positionInBlock();
+      if (p < line.size()) {
+        const QChar next = line.at(p);
+        if ((ch == QLatin1Char(')') || ch == QLatin1Char(']') ||
+             ch == QLatin1Char('}') || ch == QLatin1Char('"') ||
+             ch == QLatin1Char('\'') || ch == QLatin1Char('`')) &&
+            next == ch) {
+          c.movePosition(QTextCursor::Right);
+          setTextCursor(c);
+          return true;
+        }
+      }
+    }
+
+    QChar closing;
+    if (codePairFor(ch, &closing)) {
+      if (c.hasSelection()) {
+        const QString selected = c.selectedText();
+        c.beginEditBlock();
+        c.insertText(QString(ch) + selected + QString(closing));
+        const int end = c.position() - 1;
+        const int start = end - selected.size();
+        c.setPosition(start);
+        c.setPosition(end, QTextCursor::KeepAnchor);
+        c.endEditBlock();
+        setTextCursor(c);
+        return true;
+      }
+      const QString line = c.block().text();
+      const int p = c.positionInBlock();
+      const QChar next = p < line.size() ? line.at(p) : QChar();
+      const QChar prev = p > 0 ? line.at(p - 1) : QChar();
+      bool allow = true;
+      if (codeIsQuote(ch)) {
+        if (!next.isNull() && !next.isSpace() &&
+            QStringLiteral(")]};,.:!?").contains(next) == false)
+          allow = false;
+        if (!prev.isNull() &&
+            (prev.isLetterOrNumber() || prev == QLatin1Char('_')))
+          allow = false;
+      } else if (!next.isNull() && !next.isSpace() &&
+                 !QStringLiteral(")]};,.:!?").contains(next)) {
+        allow = false;
+      }
+      if (allow) {
+        c.beginEditBlock();
+        c.insertText(QString(ch) + QString(closing), c.charFormat());
+        c.movePosition(QTextCursor::Left);
+        c.endEditBlock();
+        setTextCursor(c);
+        ensureCursorVisible();
+        return true;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  void leaveCode(QTextBlock edge, bool before) {
+    if (!Markdown::code(edge))
+      return;
+    auto adjacent = [&] { return before ? edge.previous() : edge.next(); };
+    while (Markdown::sameCodeBlock(edge, adjacent()))
+      edge = adjacent();
+    const auto outside = adjacent();
+    auto *table = QTextCursor(edge).currentTable();
+    const bool sameContainer = outside.isValid() && QTextCursor(outside).currentTable() == table &&
+        (!table || table->cellAt(edge.position()) == table->cellAt(outside.position()));
+    QTextCursor target(edge);
+    if (sameContainer) {
+      target = QTextCursor(outside);
+      if (before)
+        target.movePosition(QTextCursor::EndOfBlock);
+    } else {
+      if (isReadOnly())
+        return;
+      auto plain = Markdown::standardParagraphFormat(document());
+      if (table)
+        plain.setAlignment(edge.blockFormat().alignment());
+      target.beginEditBlock();
+      if (before) {
+        const auto codeFormat = edge.blockFormat();
+        auto codeChar = Markdown::textFormat(target.blockCharFormat());
+        codeChar.setFontFixedPitch(true);
+        target.insertBlock(codeFormat, codeChar);
+        target.movePosition(QTextCursor::PreviousBlock);
+        target.setBlockFormat(plain);
+        if (!table)
+          target.setBlockCharFormat(QTextCharFormat());
+      } else {
+        target.movePosition(QTextCursor::EndOfBlock);
+        target.insertBlock(plain, QTextCharFormat());
+      }
+      target.endEditBlock();
+      reflowLayout();
+    }
+    setTextCursor(target);
+    if (target.block().text().isEmpty() || Markdown::special(target.charFormat()))
+      setCurrentCharFormat(QTextCharFormat());
+    ensureCursorVisible();
+  }
+  bool leaveCodeAtEdge(bool before) {
+    const auto c = textCursor();
+    if (c.hasSelection())
+      return false;
+    const auto b = c.block();
+    if (Markdown::code(b)) {
+      if (!(before ? c.atBlockStart() : c.atBlockEnd()) ||
+          Markdown::sameCodeBlock(b, before ? b.previous() : b.next()))
+        return false;
+      leaveCode(b, before);
+      return true;
+    }
+    if (!currentCharFormat().fontFixedPitch() || !leaveInline)
+      return false;
+    const int pos = c.position() - int(before);
+    for (auto it = b.begin(); !it.atEnd(); ++it) {
+      const auto f = it.fragment();
+      if (f.contains(pos) && f.charFormat().fontFixedPitch())
+        return false;
+    }
+    leaveInline();
+    return true;
+  }
+  bool removeWholeInline(QTextCursor c) {
+    if (!c.hasSelection() || c.hasComplexSelection() || !leaveInline || isReadOnly())
+      return false;
+    for (const auto &range : Formatting::inlineCodeRanges(c.block())) {
+      if (range.first != c.selectionStart() || range.second != c.selectionEnd())
+        continue;
+      c.removeSelectedText();
+      setTextCursor(c);
+      if (currentCharFormat().fontFixedPitch())
+        leaveInline();
+      return true;
+    }
+    return false;
+  }
+  bool removeCodeBlock(QTextCursor c) {
+    if (isReadOnly() || c.hasComplexSelection())
+      return false;
+    const auto first = document()->findBlock(c.selectionStart());
+    const auto last = document()->findBlock(c.selectionEnd());
+    if (!Markdown::code(first) || c.selectionStart() != first.position() ||
+        c.selectionEnd() != last.position() + last.length() - 1 ||
+        Markdown::sameCodeBlock(first, first.previous()) ||
+        Markdown::sameCodeBlock(last, last.next()))
+      return false;
+    for (auto b = first; b != last; b = b.next())
+      if (!Markdown::sameCodeBlock(b, b.next()))
+        return false;
+    auto paragraph = Markdown::standardParagraphFormat(document());
+    if (c.currentTable())
+      paragraph.setAlignment(first.blockFormat().alignment());
+    c.beginEditBlock();
+    c.removeSelectedText();
+    c.setBlockFormat(paragraph);
+    // The first block in a cell shares its character format with the cell marker.
+    if (!c.currentTable() || c.blockCharFormat().objectType() == QTextFormat::NoObject)
+      c.setBlockCharFormat(QTextCharFormat());
+    c.endEditBlock();
+    setTextCursor(c);
+    setCurrentCharFormat(QTextCharFormat());
+    reflowLayout();
+    ensureCursorVisible();
+    return true;
+  }
+  // The separator after the last selected line survives a join. Qt normally
+  // keeps the first block's format, including the separator we just deleted.
+  bool selectedBodyLines(const QTextCursor &c) const {
+    if (isReadOnly() || c.hasComplexSelection() || !c.hasSelection())
+      return false;
+    const auto first = document()->findBlock(c.selectionStart());
+    const auto last = document()->findBlock(c.selectionEnd());
+    if (first == last || !Markdown::bodyLine(last))
+      return false;
+    for (auto b = first; b != last; b = b.next())
+      if (!Markdown::bodyLine(b))
+        return false;
+    return true;
+  }
+  // A paragraph separator belongs to the text after the replaced range.
+  // Preserve it independently of the first line's font, alignment and indent.
+  static void copySeparator(QTextBlockFormat &target, const QTextBlockFormat &source) {
+    if (source.boolProperty(BlockMeta::HardBreak))
+      target.setProperty(BlockMeta::HardBreak, true);
+    else
+      target.clearProperty(BlockMeta::HardBreak);
+    if (source.hasProperty(QTextFormat::BlockBottomMargin))
+      target.setBottomMargin(source.bottomMargin());
+    else
+      target.clearProperty(QTextFormat::BlockBottomMargin);
+    if (source.hasProperty(LayoutMeta::BodyGap))
+      target.setProperty(LayoutMeta::BodyGap, source.intProperty(LayoutMeta::BodyGap));
+    else
+      target.clearProperty(LayoutMeta::BodyGap);
+  }
+  bool joinBodyLines(QTextCursor &c) {
+    if (!selectedBodyLines(c))
+      return false;
+    const auto tail = document()->findBlock(c.selectionEnd()).blockFormat();
+    c.beginEditBlock();
+    c.removeSelectedText();
+    auto merged = LayoutMeta::logicalSpacing(c.blockFormat());
+    copySeparator(merged, tail);
+    if (merged.lineHeight() <= 0)
+      merged.setLineHeight(Markdown::DefaultLineHeight, QTextBlockFormat::ProportionalHeight);
+    if (merged != c.blockFormat())
+      c.setBlockFormat(merged);
+    c.endEditBlock();
+    return true;
+  }
+  void insertBodyFragment(QTextCursor &c, QTextDocument &fragment) {
+    splitHeadingImages(&fragment);
+    // RichDocument and CSS carry logical sizes. Scale only the incoming
+    // fragment, before insertion, so undo/redo sees the same size metadata.
+    if (zoomFragment)
+      zoomFragment(&fragment);
+    if (c.block().text().isEmpty() && fragment.begin().blockFormat().headingLevel() &&
+        !fragment.begin().textList())
+      c.setBlockFormat(fragment.begin().blockFormat());
+    const bool multiline = fragment.blockCount() > 1 && Markdown::bodyLine(c.block()) &&
+                           Markdown::bodyLine(fragment.begin()) && Markdown::bodyLine(fragment.lastBlock());
+    const auto tail = LayoutMeta::logicalSpacing(c.blockFormat());
+    if (multiline) {
+      auto first = tail;
+      const auto incoming = fragment.begin().blockFormat();
+      copySeparator(first, incoming);
+      c.setBlockFormat(first);
+    }
+    c.insertFragment(QTextDocumentFragment(&fragment));
+    if (multiline && Markdown::bodyLine(c.block())) {
+      auto last = LayoutMeta::logicalSpacing(c.blockFormat());
+      copySeparator(last, tail);
+      if (last.lineHeight() <= 0)
+        last.setLineHeight(Markdown::DefaultLineHeight, QTextBlockFormat::ProportionalHeight);
+      c.setBlockFormat(last);
+    }
+  }
+  void selectAllInContext() {
+    auto c = textCursor();
+    if (!c.currentTable()) {
+      selectAll();
+      return;
+    }
+    const auto keep = keepTextView(this);
+    Formatting::selectAll(c);
+    setTextCursor(c);
+  }
+  enum class TableRemoval { Selection, Rows, Columns, Table };
+  bool removeTablePart(TableRemoval target) {
+    auto c = textCursor();
+    auto *table = c.currentTable();
+    if (!table || isReadOnly())
+      return false;
+    const auto cell = table->cellAt(c);
+    int row = cell.row(), col = cell.column(), rows = 1, cols = 1;
+    if (c.hasComplexSelection())
+      c.selectedTableCells(&row, &rows, &col, &cols);
+    if (target == TableRemoval::Selection) {
+      // Selecting text in one cell is never a structural edit.
+      if (!c.hasComplexSelection())
+        return false;
+      if (cols == table->columns())
+        target = TableRemoval::Rows;
+      else if (rows == table->rows())
+        target = TableRemoval::Columns;
+      else
+        return false;
+    }
+    const bool whole = target == TableRemoval::Table ||
+                       (target == TableRemoval::Rows && rows == table->rows()) ||
+                       (target == TableRemoval::Columns && cols == table->columns());
+    const int anchor = c.anchor(), position = c.position();
+    c.clearSelection();
+    c.beginEditBlock();
+    if (whole) {
+      c.setPosition(table->firstPosition() - 1);
+      table->removeRows(0, table->rows());
+    } else {
+      if (target == TableRemoval::Rows) {
+        table->removeRows(row, rows);
+      } else {
+        auto widths = Markdown::baseWidths(table);
+        const int padding = Markdown::basePadding(table);
+        if (widths.size() == table->columns())
+          widths.remove(col, cols);
+        table->removeColumns(col, cols);
+        Markdown::layoutTable(table, widths, padding);
+      }
+      c.setPosition(table->cellAt(qMin(row, table->rows() - 1),
+                                  qMin(col, table->columns() - 1)).firstCursorPosition().position());
+    }
+    c.endEditBlock();
+    history.setUndoSelection(anchor, position);
+    setTextCursor(c);
+    reflowLayout();
+    ensureCursorVisible();
+    return true;
+  }
+  void cut() {
+    auto c = textCursor();
+    if (!c.hasSelection() || isReadOnly())
+      return;
+    if (preferences().value("copyRichByDefault", true).toBool())
+      copyRich();
+    else
+      copyPlain();
+    if (!removeCodeBlock(c) && !removeWholeInline(c)) {
+      if (!joinBodyLines(c))
+        c.removeSelectedText();
+      setTextCursor(c);
+    }
+  }
+  void keyPressEvent(QKeyEvent *event) override {
+    if (event->matches(QKeySequence::SelectAll) && textCursor().currentTable()) {
+      selectAllInContext();
+      event->accept();
+      return;
+    }
+    const auto lineMods = event->modifiers() & ~Qt::KeypadModifier;
+    if (isReadOnly()) {
+      if (event->matches(QKeySequence::Copy)) {
+        if (preferences().value("copyRichByDefault", true).toBool())
+          copyRich();
+        else
+          copyPlain();
+      } else {
+        QTextEdit::keyPressEvent(event);
+      }
+      return;
+    }
+    if (lineMods == Qt::NoModifier &&
+        (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right) &&
+        leaveCodeAtEdge(event->key() == Qt::Key_Left)) {
+      event->accept();
+      return;
+    }
+    if ((event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete) &&
+        lineMods == Qt::NoModifier && textCursor().hasSelection() &&
+        (removeTablePart(TableRemoval::Selection) ||
+         removeCodeBlock(textCursor()) || removeWholeInline(textCursor()))) {
+      event->accept();
+      return;
+    }
+    if (lineMods == Qt::NoModifier &&
+        (event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete)) {
+      auto c = textCursor();
+      const bool back = event->key() == Qt::Key_Backspace;
+      const int anchor = c.anchor(), position = c.position();
+      if (!c.hasSelection() && (back ? c.atBlockStart() : c.atBlockEnd()))
+        c.movePosition(back ? QTextCursor::PreviousCharacter : QTextCursor::NextCharacter,
+                       QTextCursor::KeepAnchor);
+      if (joinBodyLines(c)) {
+        // The format change covers whole blocks, not the user's selection.
+        history.setUndoSelection(anchor, position);
+        setTextCursor(c);
+        finishLayout();
+        ensureCursorVisible();
+        event->accept();
+        return;
+      }
+    }
+    if ((event->key() == Qt::Key_Up || event->key() == Qt::Key_Down) &&
+        lineMods == Qt::AltModifier) {
+      const int direction = event->key() == Qt::Key_Up ? -1 : 1;
+      moveLines(direction);
+      event->accept();
+      return;
+    }
+    const bool ctrlOnly =
+        (event->modifiers() & ~Qt::KeypadModifier) == Qt::ControlModifier;
+    if (ctrlOnly && event->key() == Qt::Key_Z) {
+      undoWithCursor();
+      event->accept();
+      return;
+    }
+    if (ctrlOnly && event->key() == Qt::Key_Y) {
+      redoWithCursor();
+      event->accept();
+      return;
+    }
+    if ((event->modifiers() & ~Qt::KeypadModifier) ==
+            (Qt::ControlModifier | Qt::ShiftModifier) &&
+        event->key() == Qt::Key_Z) {
+      redoWithCursor();
+      event->accept();
+      return;
+    }
+    if (ctrlOnly && event->key() == Qt::Key_C) {
+      if (preferences().value("copyRichByDefault", true).toBool())
+        copyRich();
+      else
+        copyPlain();
+      return;
+    }
+    if (ctrlOnly && event->key() == Qt::Key_V) {
+      if (preferences().value("pasteRichByDefault", true).toBool())
+        pasteRich();
+      else
+        pastePlain();
+      return;
+    }
+    if (event->matches(QKeySequence::Cut)) {
+      cut();
+      return;
+    }
+    const bool lineBreak = event->key() == Qt::Key_Return ||
+                           event->key() == Qt::Key_Enter;
+    const auto handleMods = event->modifiers();
+    if (Markdown::code(textCursor().block()) &&
+        !(handleMods & (Qt::ControlModifier | Qt::AltModifier |
+                        Qt::MetaModifier))) {
+      if (handleCodeBlockKeyPress(event)) {
+        const QTextBlock current = textCursor().block();
+        applyMonoMetrics(current);
+        if (current.previous().isValid())
+          applyMonoMetrics(current.previous());
+        event->accept();
+        return;
+      }
+    }
+    const auto textMods = event->modifiers();
+    if (!lineBreak && !event->text().isEmpty() &&
+        event->text().at(0).isPrint() &&
+        !(textMods & (Qt::ControlModifier | Qt::AltModifier |
+                      Qt::MetaModifier))) {
+      if (insertTextWithScriptFonts(event->text())) {
+        if (!textCursor().block().layout()->formats().isEmpty())
+          applyMonoMetrics(textCursor().block());
+        event->accept();
+        return;
+      }
+    }
+    const bool exitInline = lineBreak && !Markdown::code(textCursor().block()) &&
+                            currentCharFormat().fontFixedPitch() && leaveInline;
+    if (exitInline && !textCursor().hasSelection())
+      leaveInline();
+    const bool splitBody = lineBreak && !isReadOnly() && !textCursor().hasComplexSelection() &&
+        (lineMods == Qt::NoModifier || lineMods == Qt::ShiftModifier) &&
+        Markdown::bodyLine(textCursor().block()) &&
+        (!textCursor().hasSelection() ||
+         document()->findBlock(textCursor().selectionStart()) ==
+             document()->findBlock(textCursor().selectionEnd()) || selectedBodyLines(textCursor()));
+    if (splitBody) {
+      auto c = textCursor();
+      const int anchor = c.anchor(), position = c.position();
+      c.beginEditBlock();
+      if (c.hasSelection() && !joinBodyLines(c))
+        c.removeSelectedText();
+      auto next = LayoutMeta::logicalSpacing(c.blockFormat());
+      if (!next.hasProperty(QTextFormat::BlockBottomMargin))
+        next.setBottomMargin(Markdown::paragraphGap(document()));
+      auto current = next;
+      // The anchor belongs to the original paragraph, not its formatting.
+      if (c.atBlockStart() && !c.atBlockEnd())
+        current.clearProperty(BlockMeta::Anchors);
+      else
+        next.clearProperty(BlockMeta::Anchors);
+      current.setProperty(BlockMeta::HardBreak, true);
+      auto input = currentCharFormat();
+      if (Markdown::special(input))
+        input = QTextCharFormat();
+      c.setBlockFormat(current);
+      c.insertBlock(next, input);
+      c.endEditBlock();
+      history.setUndoSelection(anchor, position);
+      setTextCursor(c);
+      setCurrentCharFormat(input);
+      event->accept();
+    } else if (!event->text().isEmpty() && event->text().front().isPrint() &&
+               !(textMods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) &&
+               selectedBodyLines(textCursor())) {
+      // Explicit fonts bypass insertTextWithScriptFonts.
+      auto c = textCursor();
+      const auto input = currentCharFormat();
+      c.beginEditBlock();
+      joinBodyLines(c);
+      c.insertText(event->text(), input);
+      c.endEditBlock();
+      setTextCursor(c);
+      event->accept();
+    } else
+      QTextEdit::keyPressEvent(event);
+    if (exitInline && currentCharFormat().fontFixedPitch())
+      leaveInline();
+    if (lineBreak && !Markdown::code(textCursor().block())) {
+      QTextCursor c = textCursor();
+      auto f = c.blockFormat();
+      const bool lostSpacing =
+          qAbs(f.lineHeight()) < 0.01 && qAbs(f.topMargin()) < 0.01 &&
+          qAbs(f.bottomMargin()) < 0.01 && f.headingLevel() == 0 &&
+          !f.hasProperty(BlockMeta::ChineseIndent) &&
+          !f.hasProperty(QTextFormat::BlockTrailingHorizontalRulerWidth) &&
+          !c.currentTable();
+      // Return after display math copies the formula's 100% line height
+      // and outer margins onto the new, ordinary paragraph.
+      const auto previous = c.block().previous();
+      const bool afterFormula = !splitBody && c.block().length() == 1 && previous.isValid() &&
+                                Markdown::standaloneFormula(previous) && Markdown::bodyLine(c.block());
+      if (lostSpacing || afterFormula) {
+        const auto standard = Markdown::standardParagraphFormat(document());
+        f.setTopMargin(standard.topMargin());
+        f.setLineHeight(standard.lineHeight(), standard.lineHeightType());
+        f.setBottomMargin(standard.bottomMargin());
+        QScopedValueRollback<bool> layout(history.automatic, true);
+        QTextCursor fix(c.block());
+        fix.setBlockFormat(f);
+      }
+    }
+    if (lineBreak && !splitBody && enforceListMarkerFonts)
+      enforceListMarkerFonts();
+    {
+      const QTextBlock current = textCursor().block();
+      applyMonoMetrics(current);
+      if (lineBreak && current.previous().isValid())
+        applyMonoMetrics(current.previous());
+    }
+    if (splitBody)
+      finishLayout();
+    else if (lineBreak)
+      layoutTimer.start(0);
+  }
+  QTextCharFormat inputFontFormat() const {
+    const auto f = Markdown::textFormat(currentCharFormat());
+    QTextCharFormat font;
+    if (f.boolProperty(MonoMeta::Cjk)) {
+      // A Latin composition after a Chinese character must not inherit its
+      // fallback family, smaller point size, or double-cell padding.
+      font.setFontFamilies({MonoMeta::family(f, codeFontFamily())});
+      font.setFontPointSize(f.doubleProperty(MonoMeta::BasePointSize) * ZoomMeta::factor(document()));
+      font.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+      font.setFontLetterSpacing(0);
+    } else if (!Markdown::code(textCursor().block()) && Markdown::supportsScriptFont(f)) {
+      QString english;
+      if (f.hasProperty(FontMeta::English) || f.hasProperty(FontMeta::Queue))
+        english = f.stringProperty(FontMeta::English);
+      else if (f.boolProperty(FontMeta::AutoFamily) || !f.hasProperty(QTextFormat::FontFamilies))
+        english = preferences().value("englishFontOverride").toString();
+      if (!english.isEmpty())
+        font.setFontFamilies({english});
+    }
+    return font;
+  }
+  QVariant inputMethodQuery(Qt::InputMethodQuery query) const override {
+    const auto answer = QTextEdit::inputMethodQuery(query);
+    if (query != Qt::ImFont)
+      return answer;
+    const auto format = inputFontFormat();
+    if (!format.hasProperty(QTextFormat::FontFamilies))
+      return answer;
+    return format.font().resolve(answer.value<QFont>());
+  }
+  void inputMethodEvent(QInputMethodEvent *event) override {
+    if (isReadOnly())
+      return;
+    // Qt can delete the selection on the first preedit, before any commit.
+    // Join first, in the same undo transaction as the native IME edit.
+    auto replacement = textCursor();
+    // Updating a composition marks the entire block dirty in Qt even
+    // though no document text or line-height preference has changed.
+    const bool preeditOnly = event->commitString().isEmpty() && !event->replacementLength() &&
+                             !replacement.hasSelection() && LayoutMeta::bodyStep(replacement.block()) > 0;
+    QScopedValueRollback<bool> preedit(history.automatic, history.automatic || preeditOnly);
+    const bool join = (!event->commitString().isEmpty() || !event->preeditString().isEmpty() ||
+                       event->replacementLength() > 0) && selectedBodyLines(replacement);
+    if (join) {
+      replacement.beginEditBlock();
+      joinBodyLines(replacement);
+      setTextCursor(replacement);
+    }
+    const auto font = event->preeditString().isEmpty() ? QTextCharFormat() : inputFontFormat();
+    if (!font.hasProperty(QTextFormat::FontFamilies)) {
+      QTextEdit::inputMethodEvent(event);
+    } else {
+      // The platform candidate window queries ImFont. Qt draws the inline
+      // preedit separately, using the preceding character unless overridden.
+      auto attrs = event->attributes();
+      attrs.prepend({QInputMethodEvent::TextFormat, 0, int(event->preeditString().size()), font});
+      QInputMethodEvent composition(event->preeditString(), attrs);
+      composition.setCommitString(event->commitString(), event->replacementStart(),
+                                  event->replacementLength());
+      QTextEdit::inputMethodEvent(&composition);
+      event->setAccepted(composition.isAccepted());
+    }
+    if (join)
+      replacement.endEditBlock();
+    if (!event->commitString().isEmpty() && afterInput)
+      afterInput(textCursor().block());
+    applyMonoMetrics(textCursor().block());
+    // Qt's preedit range includes the paragraph separator, so its inclusive
+    // layout end also resets the next block's baseline before the first paint.
+    const auto block = textCursor().block();
+    alignEditedLines(block.position(), block.next().isValid() ? block.next().position() : block.position());
+  }
+  void openImageFile(const QString &path) {
+    imageFiles.watch(path);
+    QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+  }
+  void addImageFileActions(QMenu &menu, const QString &path) {
+    menu.addAction("打开图片", this, [this, path] { openImageFile(path); });
+    menu.addAction("打开方式", this, [this, path] {
+      imageFiles.watch(path);
+      ImageFiles::openWith(this, path);
+    });
+    menu.addAction("打开所在目录", this, [path] {
+      QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath()));
+    });
+  }
+  void contextMenuEvent(QContextMenuEvent *event) override {
+    QMenu menu(this);
+    const bool hasSelection = textCursor().hasSelection();
+    auto *undoAction =
+        menu.addAction("撤销", this, [this] { undoWithCursor(); });
+    undoAction->setEnabled(!isReadOnly() && history.canUndo());
+    auto *redoAction =
+        menu.addAction("重做", this, [this] { redoWithCursor(); });
+    redoAction->setEnabled(!isReadOnly() && history.canRedo());
+    menu.addSeparator();
+    auto *cutAction = menu.addAction("剪切", this, [this] { cut(); });
+    cutAction->setEnabled(hasSelection && !isReadOnly());
+    auto *copyRichAction =
+        menu.addAction("复制（保留格式）", this, [this] { copyRich(); });
+    copyRichAction->setEnabled(hasSelection);
+    auto *copyPlainAction =
+        menu.addAction("复制为纯文本", this, [this] { copyPlain(); });
+    copyPlainAction->setEnabled(hasSelection);
+    menu.addSeparator();
+    menu.addAction("粘贴（保留格式）", this, [this] { pasteRich(); })->setEnabled(!isReadOnly());
+    menu.addAction("粘贴为 Markdown", this, [this] { pasteMarkdown(); })->setEnabled(!isReadOnly());
+    menu.addAction("粘贴为纯文本", this, [this] { pastePlain(); })->setEnabled(!isReadOnly());
+    menu.addSeparator();
+    menu.addAction("格式化为 Markdown", this, [this] { formatAsMarkdown(); })
+        ->setEnabled(hasSelection && !isReadOnly() && bool(formatAsMarkdown));
+    int imagePos = -1;
+    QRect imageBox;
+    const QPoint pos = event->pos();
+    if (!imageAt(pos, &imagePos, &imageBox))
+      imageAt(pos - viewport()->pos(), &imagePos, &imageBox);
+    if (imagePos >= 0) {
+      QTextCursor ic(document());
+      ic.setPosition(imagePos);
+      ic.setPosition(imagePos + 1, QTextCursor::KeepAnchor);
+      if (ic.charFormat().isImageFormat()) {
+        const QString name = ImageFiles::original(ic.charFormat().toImageFormat());
+        menu.addSeparator();
+        menu.addAction("复制图片", this, [this, imagePos] {
+          QTextCursor c(document());
+          c.setPosition(imagePos);
+          c.setPosition(imagePos + 1, QTextCursor::KeepAnchor);
+          setTextCursor(c);
+          copyRich();
+        });
+        const auto filePath = ImageFiles::localPath(document()->baseUrl(), name);
+        if (!FormulaMeta::isFormula(ic.charFormat()) && QFileInfo(filePath).isFile())
+          addImageFileActions(menu, filePath);
+      }
+    }
+    menu.addSeparator();
+    menu.addAction("全选", this, [this] { selectAllInContext(); });
+    menu.exec(event->globalPos());
+    event->accept();
+  }
+  bool canInsertFromMimeData(const QMimeData *data) const override {
+    if (!data)
+      return false;
+    for (const auto &fmt : data->formats())
+      if (fmt.startsWith("image/", Qt::CaseInsensitive) ||
+          !fmt.compare("application/x-qt-windows-mime;value=\"PNG\"", Qt::CaseInsensitive))
+        return true;
+    return data->hasFormat("text/markdown") || data->hasImage() || data->hasUrls() ||
+           QTextEdit::canInsertFromMimeData(data);
+  }
+  void insertFromMimeData(const QMimeData *data) override {
+    pasteMime(data, preferences().value("pasteRichByDefault", true).toBool()
+                        ? Paste::Rich : Paste::Plain);
+  }
+  bool pasteImageFiles(const QList<QUrl> &urls) {
+    auto c = textCursor();
+    if (Markdown::code(c.block()))
+      return false;
+    bool handled = false;
+    c.beginEditBlock();
+    for (const auto &url : urls) {
+      if (!url.isLocalFile())
+        continue;
+      const QImage image(url.toLocalFile());
+      if (image.isNull())
+        continue;
+      const auto name = imageReference(url, image);
+      if (name.isEmpty())
+        continue;
+      QTextImageFormat format;
+      format.setName(name);
+      c.insertImage(format);
+      handled = true;
+    }
+    c.endEditBlock();
+    if (handled) {
+      setTextCursor(c);
+      reflowLayout();
+    }
+    return handled;
+  }
+  void refreshFormulaResources() {
+    auto *doc = document();
+    if (!doc)
+      return;
+    double dpr = viewport()->devicePixelRatioF();
+    if (dpr <= 0.01) {
+      const auto *screen = QGuiApplication::primaryScreen();
+      dpr = screen ? qMax(1.0, screen->devicePixelRatio()) : 1.0;
+    }
+    const int scrollValue = verticalScrollBar() ? verticalScrollBar()->value() : 0;
+    const bool exportDirty =
+        doc->property("guidanceFormulaResourcesDirty").toBool();
+    if (!exportDirty && doc->revision() == lastFormulaRevision &&
+        qAbs(dpr - lastFormulaDpr) < 0.01 &&
+        scrollValue == lastFormulaScroll)
+      return;
+    lastFormulaRevision = doc->revision();
+    lastFormulaDpr = dpr;
+    lastFormulaScroll = scrollValue;
+    if (exportDirty)
+      doc->setProperty("guidanceFormulaResourcesDirty", false);
+    const int viewportH = qMax(1, viewport()->height());
+    const int visibleTop = scrollValue - viewportH;
+    const int visibleBottom = scrollValue + viewportH * 2;
+    bool changed = false;
+    const bool linear = doc->rootFrame()->childFrames().isEmpty();
+    const auto first = linear ? cursorForPosition(QPoint(0, -viewportH)).block() : doc->begin();
+    for (auto b = first; b.isValid(); b = b.next()) {
+      const QRectF blockRect = doc->documentLayout()->blockBoundingRect(b);
+      if (linear && blockRect.top() > visibleBottom)
+        break;
+      if (blockRect.isValid() &&
+          (blockRect.bottom() < visibleTop || blockRect.top() > visibleBottom))
+        continue;
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto cf = it.fragment().charFormat();
+        if (!FormulaMeta::isFormula(cf))
+          continue;
+        const auto img = cf.toImageFormat();
+        if (img.name().isEmpty())
+          continue;
+        // QTextImageFormat already carries the logical dimensions. The SVG
+        // overlay paints the pixels; a full raster at 4000% can cost gigabytes.
+        const QSize target(1, 1);
+        const QUrl nameUrl(img.name());
+        const QImage current =
+            qvariant_cast<QImage>(doc->resource(QTextDocument::ImageResource,
+                                               nameUrl));
+        if (!current.isNull() && current.size() == target &&
+            current.text(QStringLiteral("guidanceVectorPlaceholder")) ==
+                QStringLiteral("1"))
+          continue;
+        QImage placeholder(target, QImage::Format_ARGB32_Premultiplied);
+        placeholder.fill(Qt::transparent);
+        placeholder.setText(QStringLiteral("guidanceVectorPlaceholder"),
+                            QStringLiteral("1"));
+        doc->addResource(QTextDocument::ImageResource, nameUrl, placeholder);
+        const QUrl resolved = doc->baseUrl().resolved(nameUrl);
+        if (resolved != nameUrl)
+          doc->addResource(QTextDocument::ImageResource, resolved, placeholder);
+        changed = true;
+      }
+    }
+    if (changed)
+      viewport()->update();
+  }
+  static bool formulaOnlyLine(const QTextBlock &block, const QTextLine &line) {
+    if (!line.isValid() || !line.textLength())
+      return false;
+    const auto *doc = block.document();
+    const int first = block.position() + line.textStart();
+    for (int pos = first; pos < first + line.textLength(); ++pos)
+      if (doc->characterAt(pos) != QChar::ObjectReplacementCharacter)
+        return false;
+    return true;
+  }
+  QRectF formulaFrame(int pos, const QTextImageFormat &img) const {
+    QTextCursor cursor(document());
+    cursor.setPosition(pos);
+    QRectF frame(cursorRect(cursor).topLeft(), QSizeF(img.width(), img.height()));
+    if (img.hasProperty(FormulaMeta::InlinePadTop)) {
+      // Use the final line ascent after font fallback, wrapping and rounding.
+      const auto line = cursor.block().layout()->lineForTextPosition(cursor.positionInBlock());
+      const double h = img.doubleProperty(FormulaMeta::HeightAt10);
+      const double total = FormulaMeta::totalHeightAt10(img, h);
+      // Without text Qt reports half the image height as the ascent.
+      // The formula's top padding already encodes the text baseline.
+      if (line.isValid() && total > 0 && !formulaOnlyLine(cursor.block(), line)) {
+        const double baseline = img.doubleProperty(FormulaMeta::InlinePadTop) +
+                                h * (1 - img.doubleProperty(FormulaMeta::DescentFraction));
+        frame.translate(0, line.ascent() - img.height() * baseline / total);
+      }
+    }
+    return frame;
+  }
+  void drawFormulaVectorOverlay() {
+    auto *doc = document();
+    if (!doc)
+      return;
+    QPainter painter(viewport());
+    const int scrollValue =
+        verticalScrollBar() ? verticalScrollBar()->value() : 0;
+    const int viewportH = qMax(1, viewport()->height());
+    const int visibleTop = scrollValue - 64;
+    const int visibleBottom = scrollValue + viewportH + 64;
+    const bool linear = doc->rootFrame()->childFrames().isEmpty();
+    const auto first = linear ? cursorForPosition(QPoint(0, -64)).block() : doc->begin();
+    for (auto b = first; b.isValid(); b = b.next()) {
+      const QRectF blockRect = doc->documentLayout()->blockBoundingRect(b);
+      if (linear && blockRect.top() > visibleBottom)
+        break;
+      if (blockRect.isValid() &&
+          (blockRect.bottom() < visibleTop || blockRect.top() > visibleBottom))
+        continue;
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto frag = it.fragment();
+        const auto cf = frag.charFormat();
+        if (!FormulaMeta::isFormula(cf))
+          continue;
+        const auto img = cf.toImageFormat();
+        for (int pos = frag.position(); pos < frag.position() + frag.length(); ++pos) {
+          const auto frame = formulaFrame(pos, img);
+          if (!viewport()->rect().intersects(frame.toAlignedRect()))
+            continue;
+          Formula::paintFormulaVector(doc, cf, &painter, frame, Formula::inkColor(cf, palette()));
+        }
+      }
+    }
+  }
+  void drawCodeNumbers() {
+    if (!codeGutter)
+      return;
+    QPainter p(viewport());
+    p.setFont(codeNumberFont());
+    p.setPen(QColor("#677586"));
+    const bool linear = document()->rootFrame()->childFrames().isEmpty();
+    auto first = linear ? cursorForPosition(QPoint(0, 0)).block() : document()->begin();
+    for (auto b = first; b.isValid(); b = b.next()) {
+      if (linear && b.layout()->position().y() > verticalScrollBar()->value() + viewport()->height())
+        break;
+      if (!Markdown::code(b))
+        continue;
+      const auto run = std::lower_bound(numberedFences.cbegin(), numberedFences.cend(),
+          b.blockNumber(), [](const auto &r, int index) { return r.second.blockNumber() < index; });
+      if (run == numberedFences.cend() || b.blockNumber() < run->first.blockNumber())
+        continue;
+      const int n = b.blockNumber() - run->first.blockNumber() + 1;
+      const auto rect = cursorRect(QTextCursor(b));
+      if (rect.bottom() < 0 || rect.top() >= viewport()->height())
+        continue;
+      p.drawText(QRect(rect.left() - codeGutter, rect.top(), codeGutter - 8, rect.height()),
+                 Qt::AlignRight | Qt::AlignVCenter, QString::number(n));
+    }
+  }
+  void paintEvent(QPaintEvent *event) override {
+    if (mayHaveObjects)
+      refreshFormulaResources();
+    auto c = textCursor();
+    const bool block = cursorWidth() > 1 && hasFocus() && !isReadOnly() &&
+                       !c.hasSelection() && c.block().layout()->preeditAreaText().isEmpty();
+    const bool body = block && LayoutMeta::bodyStep(c.block()) > 0;
+    if (body || c.hasSelection())
+      MonoMetrics::drawRichText(this, event->rect());
+    else
+      QTextEdit::paintEvent(event);
+    // Unlike QPlainTextEdit, QTextEdit doesn't expose its blink phase.
+    const bool centered = block && !body && !c.atBlockEnd() &&
+        c.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor) &&
+        c.charFormat().boolProperty(MonoMeta::Cjk) && c.charFormat().fontLetterSpacing() >= 1;
+    const int interval = QApplication::cursorFlashTime() / 2;
+    if ((!body && !centered) || interval <= 0) {
+      centeredCursorTimer.stop();
+      centeredCursorOn = true;
+    } else if (!centeredCursorTimer.isActive() || centeredCursorTimer.interval() != interval) {
+      centeredCursorTimer.start(interval);
+    }
+    auto inverse = MonoMetrics::centerVisible(
+        this, cursorForPosition(event->rect().topLeft()).block(),
+        event->rect(), centered && centeredCursorOn);
+    drawCodeNumbers();
+    if (mayHaveObjects)
+      drawFormulaVectorOverlay();
+    if (body && centeredCursorOn)
+      inverse += blockCaretRect();
+    MonoMetrics::invertSelection(viewport(), inverse);
+    if (!canResizeImage(selectedImage))
+      return;
+    QRect rect;
+    if (!imageRectFor(selectedImage, &rect))
+      return;
+    QPainter painter(viewport());
+    const QColor color = palette().highlight().color();
+    painter.setPen(QPen(color, 1));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRect(rect.adjusted(0, 0, -1, -1));
+    painter.setBrush(color);
+    for (const QPoint &corner :
+         {rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight()}) {
+      QRect handle(0, 0, 7, 7);
+      handle.moveCenter(corner);
+      painter.drawRect(handle);
+    }
+  }
+  void wheelEvent(QWheelEvent *event) override {
+    if (codeScroll.scrollAt(*event))
+      event->accept();
+    else
+      QTextEdit::wheelEvent(event);
+  }
+  bool hitsTaskMarker(const QTextBlock &block, const QPoint &pos) const {
+    if (isReadOnly() || !block.textList() ||
+        block.blockFormat().marker() == QTextBlockFormat::MarkerType::NoMarker)
+      return false;
+    // Anchor the hit area to the first line, including its indent and scroll
+    // offset. Extend into the gutter only, keeping the first character editable.
+    const QRect first = cursorRect(QTextCursor(block));
+    const QFontMetrics metrics(block.charFormat().font(), viewport());
+    const int width = qMax(24, metrics.lineSpacing() + 6);
+    const int x = block.textDirection() == Qt::RightToLeft
+                      ? pos.x() - first.left() : first.left() - pos.x();
+    return x > 0 && x <= width && pos.y() >= first.top() - 2 &&
+           pos.y() <= first.top() + qMin(first.height(), metrics.height() + 4) + 1;
+  }
+  void mouseDoubleClickEvent(QMouseEvent *event) override {
+    // Qt delivers the second press of a rapid pair as a double-click.
+    const auto pos = event->position().toPoint();
+    if (event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier &&
+        hitsTaskMarker(cursorForPosition(pos).block(), pos)) {
+      mousePressEvent(event);
+      return;
+    }
+    QTextEdit::mouseDoubleClickEvent(event);
+  }
+  void mousePressEvent(QMouseEvent *event) override {
+    if (isReadOnly()) {
+      restartTextSelection(this, event);
+      QTextEdit::mousePressEvent(event);
+      return;
+    }
+    if (event->button() == Qt::LeftButton)
+      pressedTask = {};
+    if (event->button() == Qt::LeftButton && event->modifiers().testFlag(Qt::ShiftModifier)) {
+      clearImageSelection();
+      QTextEdit::mousePressEvent(event);
+      return;
+    }
+    if (event->button() == Qt::LeftButton) {
+      const QPoint pos = event->position().toPoint();
+      int imagePos = -1;
+      QRect rect;
+      if (imageAt(pos, &imagePos, &rect)) {
+        int handle = 0;
+        selectedImage = imagePos;
+        if (canResizeImage(imagePos) && nearImageHandle(rect, pos, handle)) {
+          dragMode = ImageResize;
+          history.setResizing(true);
+          dragImagePos = imagePos;
+          dragHandle = handle;
+          dragStartPos = pos;
+          dragStartRect = rect;
+          dragStartFormulaFont = 0.0;
+          dragStartImageW = 0.0;
+          dragStartImageH = 0.0;
+          QTextCursor dc(document());
+          dc.setPosition(imagePos);
+          dc.setPosition(imagePos + 1, QTextCursor::KeepAnchor);
+          const auto df = dc.charFormat();
+          if (FormulaMeta::isFormula(df)) {
+            const double zoom = ZoomMeta::factor(document());
+            dragStartFormulaFont = FormulaMeta::effectiveFontSize(df, zoom);
+            const double w10 = df.property(FormulaMeta::WidthAt10).toDouble();
+            const double h10 = df.property(FormulaMeta::HeightAt10).toDouble();
+            const double font = dragStartFormulaFont > 0.1
+                                    ? dragStartFormulaFont
+                                    : df.property(FormulaMeta::FontSize).toDouble();
+            if (w10 > 0 && h10 > 0 && font > 0.1) {
+              const double unit = font * zoom / 10.0;
+              dragStartImageW = w10 * unit;
+              dragStartImageH = h10 * unit;
+            } else {
+              const auto di = df.toImageFormat();
+              dragStartImageW = di.width() > 0 ? di.width() : rect.width();
+              dragStartImageH = di.height() > 0 ? di.height() : rect.height();
+            }
+          }
+        } else {
+          QTextCursor c(document());
+          c.setPosition(imagePos);
+          c.setPosition(imagePos + 1, QTextCursor::KeepAnchor);
+          setTextCursor(c);
+        }
+        viewport()->update();
+        event->accept();
+        return;
+      }
+      QTextTable *table = nullptr;
+      int index = 0;
+      bool horizontal = false;
+      if (tableBoundaryAt(pos, &table, &index, &horizontal)) {
+        dragMode = TableResize;
+        history.setResizing(true);
+        dragTable = table;
+        dragStartPos = pos;
+        dragTableHorizontal = horizontal;
+        if (horizontal) {
+          dragRow = index - 1;
+          dragStartExtra = Markdown::rowExtra(table, dragRow);
+          viewport()->setCursor(Qt::SplitVCursor);
+        } else {
+          dragColumn = index;
+          dragStartWidths = Markdown::widths(table);
+          viewport()->setCursor(Qt::SplitHCursor);
+        }
+        event->accept();
+        return;
+      }
+      if (selectedImage >= 0) {
+        selectedImage = -1;
+        viewport()->update();
+      }
+      if (event->modifiers() == Qt::NoModifier) {
+        const auto hit = cursorForPosition(pos);
+        if (hitsTaskMarker(hit.block(), pos)) {
+          pressedTask = hit.block();
+          event->accept();
+          return;
+        }
+        // Qt maps the shared empty paragraph to a cell of the next
+        // table. The reserved space between the grids is editable.
+        if (auto *table = hit.currentTable()) {
+          const auto before = document()->findBlock(table->firstPosition() - 1);
+          if (before.length() == 1 && before.previous().isValid() &&
+              QTextCursor(before.previous()).currentTable()) {
+            const auto line = cursorRect(QTextCursor(before));
+            if (pos.y() >= line.top() && pos.y() <= line.bottom()) {
+              setTextCursor(QTextCursor(before));
+              event->accept();
+              return;
+            }
+          }
+        }
+        const auto b = hit.block();
+        const auto box = document()->documentLayout()->blockBoundingRect(b)
+                             .translated(-horizontalScrollBar()->value(), -verticalScrollBar()->value());
+        const auto caret = cursorRect(hit);
+        const int slop = qBound(10, caret.height(), 24);
+        if (Markdown::code(b) && b.layout()->lineCount()) {
+          const auto line = b.layout()->lineForTextPosition(hit.positionInBlock());
+          const qreal right = hit.currentTable() ? box.right() :
+              document()->textWidth() - b.blockFormat().rightMargin() - horizontalScrollBar()->value();
+          const bool beyondText = line.isValid() &&
+              pos.x() > box.left() + line.naturalTextRect().right();
+          // The right edge spans the whole run. Only the final paragraph
+          // has an exit below it, never the gap between two code lines.
+          const bool beside = pos.x() >= right - slop && beyondText;
+          const bool below = !Markdown::sameCodeBlock(b, b.next()) &&
+              (pos.y() >= box.bottom() ||
+               (pos.y() >= box.bottom() - slop / 3 && (b.text().isEmpty() || beyondText)));
+          if (beside || below) {
+            leaveCode(b, false);
+            event->accept();
+            return;
+          }
+        } else if (!Markdown::code(b) && hit.charFormat().fontFixedPitch() &&
+                   (pos.x() > caret.right() || pos.y() >= box.bottom())) {
+          setTextCursor(hit);
+          if (leaveCodeAtEdge(false)) {
+            event->accept();
+            return;
+          }
+        }
+      }
+    }
+    restartTextSelection(this, event);
+    const auto keep = keepTextView(this);
+    QTextEdit::mousePressEvent(event);
+  }
+  bool linkCursor(const QPoint &pos, bool control) {
+    const bool hand = viewport()->rect().contains(pos) && !anchorAt(pos).isEmpty() &&
+                      (control || linkPage || !linksRequireCtrl());
+    if (hand)
+      viewport()->setCursor(Qt::PointingHandCursor);
+    else if (viewport()->cursor().shape() == Qt::PointingHandCursor)
+      viewport()->setCursor(Qt::IBeamCursor);
+    return hand;
+  }
+  void mouseMoveEvent(QMouseEvent *event) override {
+    const QPoint pos = event->position().toPoint();
+    if (dragMode == ImageResize) {
+      resizeImageTo(pos);
+      event->accept();
+      return;
+    }
+    if (dragMode == TableResize) {
+      resizeTableTo(pos);
+      event->accept();
+      return;
+    }
+    if (!event->buttons() && event->modifiers() == Qt::NoModifier &&
+        hitsTaskMarker(cursorForPosition(pos).block(), pos)) {
+      viewport()->setCursor(Qt::PointingHandCursor);
+      event->accept();
+      return;
+    }
+    if (!event->buttons() && linkCursor(pos, event->modifiers().testFlag(Qt::ControlModifier))) {
+      event->accept();
+      return;
+    }
+    int imagePos = -1, handle = 0;
+    QRect imageBox;
+    if (imageAt(pos, &imagePos, &imageBox) && canResizeImage(imagePos) &&
+        nearImageHandle(imageBox, pos, handle)) {
+      const bool horizontal = handle & (1 | 2);
+      const bool vertical = handle & (4 | 8);
+      Qt::CursorShape shape = Qt::SizeHorCursor;
+      if (horizontal && vertical)
+        shape = (handle == (1 | 4) || handle == (2 | 8)) ? Qt::SizeFDiagCursor
+                                                         : Qt::SizeBDiagCursor;
+      else if (vertical)
+        shape = Qt::SizeVerCursor;
+      viewport()->setCursor(shape);
+      event->accept();
+      return;
+    }
+    QTextTable *table = nullptr;
+    int index = 0;
+    bool horizontal = false;
+    if (tableBoundaryAt(pos, &table, &index, &horizontal)) {
+      viewport()->setCursor(horizontal ? Qt::SplitVCursor
+                                       : Qt::SplitHCursor);
+      event->accept();
+      return;
+    }
+    if (viewport()->cursor().shape() != Qt::IBeamCursor)
+      viewport()->setCursor(Qt::IBeamCursor);
+    QTextEdit::mouseMoveEvent(event);
+  }
+  bool eventFilter(QObject *watched, QEvent *event) override {
+    if (watched == viewport() && event->type() == QEvent::Resize &&
+        !syncingLayout) {
+      forceFullRelayout = true;
+      syncingLayout = true;
+      updateScrollPastEnd();
+      reflowLayout();
+      syncingLayout = false;
+    }
+    if (watched == viewport() && event->type() == QEvent::Leave &&
+        dragMode == None)
+      viewport()->setCursor(Qt::IBeamCursor);
+    if (watched == this) {
+      const auto type = event->type();
+      if ((type == QEvent::KeyPress || type == QEvent::KeyRelease) &&
+          static_cast<QKeyEvent *>(event)->key() == Qt::Key_Control && dragMode == None)
+        linkCursor(viewport()->mapFromGlobal(QCursor::pos()), type == QEvent::KeyPress);
+      if (type == QEvent::FocusOut && viewport()->cursor().shape() == Qt::PointingHandCursor)
+        viewport()->setCursor(Qt::IBeamCursor);
+      if (type == QEvent::MouseButtonPress) {
+        auto *mouse = static_cast<QMouseEvent *>(event);
+        if (mouse->button() == Qt::LeftButton &&
+            inLeftMargin(mouse->position().toPoint())) {
+          const QTextBlock block = blockAtPageY(mouse->position().toPoint().y());
+          if (block.isValid()) {
+            marginAnchorBlock = block.blockNumber();
+            marginDragging = true;
+            selectMarginLines(mouse->position().toPoint().y());
+            setFocus();
+            return true;
+          }
+        }
+      } else if (type == QEvent::MouseMove) {
+        auto *mouse = static_cast<QMouseEvent *>(event);
+        const QPoint pos = mouse->position().toPoint();
+        if (inLeftMargin(pos)) {
+          if (marginDragging)
+            selectMarginLines(pos.y());
+          if (!marginCursorActive) {
+            setCursor(marginArrow);
+            marginCursorActive = true;
+          }
+          return true;
+        }
+        if (marginCursorActive && !marginDragging) {
+          setCursor(Qt::ArrowCursor);
+          marginCursorActive = false;
+        }
+      } else if (type == QEvent::MouseButtonRelease) {
+        if (marginDragging) {
+          marginDragging = false;
+          return true;
+        }
+      } else if (type == QEvent::Leave) {
+        if (marginCursorActive && !marginDragging) {
+          setCursor(Qt::ArrowCursor);
+          marginCursorActive = false;
+        }
+      }
+    }
+    return QTextEdit::eventFilter(watched, event);
+  }
+  void mouseReleaseEvent(QMouseEvent *event) override {
+    if (event->button() == Qt::LeftButton && pressedTask.isValid()) {
+      const auto block = std::exchange(pressedTask, {});
+      const auto pos = event->position().toPoint();
+      if (!isReadOnly() && event->modifiers() == Qt::NoModifier && cursorForPosition(pos).block() == block &&
+          hitsTaskMarker(block, pos)) {
+        using Mark = QTextBlockFormat::MarkerType;
+        QTextBlockFormat change;
+        change.setMarker(block.blockFormat().marker() == Mark::Checked ? Mark::Unchecked
+                                                                      : Mark::Checked);
+        QTextCursor(block).mergeBlockFormat(change);
+      }
+      event->accept();
+      return;
+    }
+    if (dragMode != None) {
+      const bool wasImageResize = dragMode == ImageResize;
+      const bool wasTableResize = dragMode == TableResize;
+      history.setResizing(false);
+      dragMode = None;
+      dragTable = nullptr;
+      dragTableHorizontal = false;
+      dragStartWidths.clear();
+      dragImagePos = -1;
+      viewport()->setCursor(Qt::IBeamCursor);
+      if (wasImageResize || wasTableResize)
+        reflowLayout();
+      event->accept();
+      return;
+    }
+    QTextEdit::mouseReleaseEvent(event);
+    if (event->button() == Qt::LeftButton && selectionFinished)
+      selectionFinished(event);
+  }
+  void updateScrollPastEnd() {
+    if (adjustingScrollMargin)
+      return;
+    auto format = document()->rootFrame()->frameFormat();
+    // Leave room to scroll even the last heading to the top.
+    const int line = QFontMetrics(document()->defaultFont()).lineSpacing();
+    const qreal extra = qMax(0, viewport()->height() - line);
+    // Document padding scrolls away with the first line.
+    const int top = qBound(4, qRound(line * 0.5), 20);
+    if (qAbs(format.bottomMargin() - extra) <= 0.5 && format.topMargin() == top)
+      return;
+    format.setTopMargin(top);
+    format.setBottomMargin(extra);
+    adjustingScrollMargin = true;
+    QScopedValueRollback<bool> layout(history.automatic, true);
+    document()->rootFrame()->setFrameFormat(format);
+    adjustingScrollMargin = false;
+  }
+  void resizeEvent(QResizeEvent *event) override {
+    QTextEdit::resizeEvent(event);
+    forceFullRelayout = true;
+    if (!syncingLayout) {
+      syncingLayout = true;
+      updateScrollPastEnd();
+      reflowLayout();
+      syncingLayout = false;
+    }
+  }
+};

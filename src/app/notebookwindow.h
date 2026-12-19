@@ -1,10 +1,11 @@
-#include "editor.h"
-#include "tree.h"
-#include "entryarchive.h"
-#include "epub.h"
-#include "mdstore.h"
-#include "recent.h"
-#include "cli.h"
+#pragma once
+#include "editor/editor.h"
+#include "app/tree.h"
+#include "storage/entryarchive.h"
+#include "storage/epub.h"
+#include "storage/mdstore.h"
+#include "app/recent.h"
+#include "cli/cli.h"
 #include <QProcess>
 #include <QStringDecoder>
 #include <QStringEncoder>
@@ -18,22 +19,6 @@
 
 using MdStore::entryBaseName;
 using MdStore::allocateEntryFile;
-
-static QString resolveDataDirectory() {
-  const QString key = preferences().value("dataLocation", "home").toString();
-  return QDir::cleanPath(dataDirForLocationKey(key));
-}
-
-static QString documentArgument(const QStringList &args) {
-  for (const auto &arg : args.sliced(1)) {
-    if (arg.startsWith('-'))
-      continue;
-    const QFileInfo file(arg);
-    if (file.isFile())
-      return file.absoluteFilePath();
-  }
-  return {};
-}
 
 static QUrl documentLink(QString href, const QString &directory) {
   href = QDir::fromNativeSeparators(href.trimmed());
@@ -129,7 +114,7 @@ protected:
   }
 };
 
-class Diary : public QMainWindow {
+class NotebookWindow : public QMainWindow {
   QSplitter *split = new QSplitter;
   Tree *tree = new Tree;
   Branch *branch = new Branch(tree);
@@ -1437,9 +1422,9 @@ class Diary : public QMainWindow {
   void setPrivateView(bool on) {
     if (privateView == on)
       return;
-    QList<QPointer<Diary>> windows;
+    QList<QPointer<NotebookWindow>> windows;
     for (auto *widget : QApplication::topLevelWidgets())
-      if (auto *window = dynamic_cast<Diary *>(widget))
+      if (auto *window = dynamic_cast<NotebookWindow *>(widget))
         windows.append(window);
     // Commit edits before hiding a page. A failed formula edit or cancelled
     // save must leave the view available in every window.
@@ -2694,7 +2679,7 @@ class Diary : public QMainWindow {
   }
 
 public:
-  explicit Diary(const QString &dir, const QString &markdownFile = {})
+  explicit NotebookWindow(const QString &dir, const QString &markdownFile = {})
       : path(dir + "/diary.json") {
     if (!markdownFile.isEmpty()) {
       markdownFileMode = true;
@@ -2717,7 +2702,7 @@ public:
     {
       const auto &files = text->fileActions();
       connect(files.recent, &QAction::triggered, this, [this] { visit([&] { showRecent(); }); });
-      connect(files.privateView, &QAction::toggled, this, &Diary::setPrivateView);
+      connect(files.privateView, &QAction::toggled, this, &NotebookWindow::setPrivateView);
       connect(files.newEntry, &QAction::triggered, this, [this] { addFirst(nullptr); });
       connect(files.save, &QAction::triggered, this, [this] {
         if (text->isReadOnly())
@@ -2732,7 +2717,7 @@ public:
       writeActions = {files.newEntry, files.save, files.saveAs, files.importArchive,
                       files.importHtml, files.importUrl, files.importEpub};
       readOnlyAction->setEnabled(false);
-      connect(readOnlyAction, &QAction::triggered, this, &Diary::toggleReadOnly);
+      connect(readOnlyAction, &QAction::triggered, this, &NotebookWindow::toggleReadOnly);
       connect(files.exportEpub, &QAction::triggered, this, [this] { exportEpubDialog(); });
       connect(files.exportArchive, &QAction::triggered, this, [this] { exportArchiveDialog(nullptr); });
       connect(files.importArchive, &QAction::triggered, this, [this] { importArchiveDialog(nullptr); });
@@ -2771,7 +2756,7 @@ public:
         else
           timer.stop();
       });
-      connect(files.interval, &QAction::triggered, this, &Diary::configureAutoSaveInterval);
+      connect(files.interval, &QAction::triggered, this, &NotebookWindow::configureAutoSaveInterval);
       connect(rollbackAction, &QAction::triggered, this, [this] { rollbackToStartup(); });
       rollbackAction->setEnabled(false);
     }
@@ -2937,7 +2922,7 @@ public:
           !QApplication::activeModalWidget() && !QApplication::activePopupWidget())
         save();
     });
-    connect(&refreshTimer, &QTimer::timeout, this, &Diary::refreshFromDisk);
+    connect(&refreshTimer, &QTimer::timeout, this, &NotebookWindow::refreshFromDisk);
     for (auto *view : QList<QTreeWidget *>{tree, branch}) {
       connect(view, &QTreeWidget::itemExpanded, this, [this](Item *item) { rememberExpansion(item, true); });
       connect(view, &QTreeWidget::itemCollapsed, this, [this](Item *item) { rememberExpansion(item, false); });
@@ -3919,7 +3904,7 @@ public:
     if ((!epub && !file.endsWith(".zip", Qt::CaseInsensitive)) || (epub && id.isEmpty()))
       return Cli::fail("请指定 ZIP 文件，或指定 EPUB 文件和 --root 一级词条ID。", 2);
     QScopedValueRollback<bool> view(privateView, request["private"].toBool());
-    Diary book(dir);
+    NotebookWindow book(dir);
     if (!book.loadItems(rows, dir))
       return Cli::fail("无法读取要导出的词条。");
     book.tree->sortAbout();
@@ -4034,7 +4019,7 @@ public:
   }
   static bool openWindow(const QString &dir, const QString &file, const QString &fragment = {},
                          const QString &entryId = {}, bool manualReadOnly = false) {
-    auto *window = new Diary(dir, file);
+    auto *window = new NotebookWindow(dir, file);
     window->manualReadOnly = manualReadOnly;
     if (!window->start(entryId)) {
       delete window;
@@ -4108,61 +4093,3 @@ private:
     return true;
   }
 };
-
-int main(int argc, char **argv) {
-  const bool cli = argc > 1 && QByteArrayView(argv[1]) == "--cli";
-  // Keep Qt from interpreting literal input such as "--text -style" as a
-  // toolkit option. CLI commands never connect to the desktop on Linux.
-#ifdef Q_OS_LINUX
-  if (cli)
-    qputenv("QT_QPA_PLATFORM", "offscreen");
-#endif
-  int qtArgc = cli ? 1 : argc;
-  QApplication app(qtArgc, argv);
-  app.setApplicationName("Guidance");
-  if (cli) {
-    QStringList args;
-#ifdef Q_OS_WIN
-    int count = 0;
-    auto **wide = CommandLineToArgvW(GetCommandLineW(), &count);
-    for (int i = 1; i < count; ++i)
-      args << QString::fromWCharArray(wide[i]);
-    LocalFree(wide);
-#else
-    for (int i = 1; i < argc; ++i)
-      args << QString::fromLocal8Bit(argv[i]);
-#endif
-    const auto code = Cli::run(args, resolveDataDirectory(), [](const QJsonObject &request) {
-      dataDirectory() = request["notebook"].toString();
-      return Cli::notebook(request, [](QString &body, const SourceFormat::Origins &origins) {
-        body = SourceStyles::remapObjects(body, origins);
-        if (origins.rich.isEmpty() || origins.runs.isEmpty())
-          return QString();
-        Editor editor;
-        editor.setAssetDirectory(dataDirectory());
-        return editor.sourceCache(body, origins);
-      }, Diary::exportCommand);
-    });
-    Formula::shutdown();
-    return code;
-  }
-  systemStyleName() = QApplication::style()->objectName();
-#ifdef Q_OS_WIN
-  app.setWindowIcon(QFileIconProvider().icon(QFileInfo(app.applicationFilePath())));
-#endif
-  initializePreferences(preferences());
-  applyInterfaceStyle(preferences().value("style", "Fusion").toString());
-  applyCursorBlink(preferences().value("cursorBlink", true).toBool());
-  dataDirectory() = resolveDataDirectory();
-  const QString dir = dataDirectory();
-  if (!QDir().mkpath(dir)) {
-    QMessageBox::critical(nullptr, "无法创建数据目录", dir);
-    return 1;
-  }
-  if (!Diary::openWindow(dir, documentArgument(app.arguments())))
-    return 1;
-  Formula::prewarm();
-  const int result = app.exec();
-  Formula::shutdown();
-  return result;
-}

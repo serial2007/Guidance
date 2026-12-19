@@ -9,13 +9,13 @@ static void check(bool ok, QString message) {
     exit(1);
   }
 }
-static Tree *firstTree(Diary &d) {
+static Tree *firstTree(NotebookWindow &d) {
   for (auto *w : d.findChildren<QTreeWidget *>())
     if (auto *t = dynamic_cast<Tree *>(w))
       return t;
   return nullptr;
 }
-static Branch *secondTree(Diary &d) {
+static Branch *secondTree(NotebookWindow &d) {
   for (auto *w : d.findChildren<QTreeWidget *>())
     if (auto *t = dynamic_cast<Branch *>(w))
       return t;
@@ -41,7 +41,7 @@ int run(int argc, char **argv) {
       "## 标题\r\n\r\n![图](assets/中文%20图片.png)\r\n\r\n末行";
   {
     dataDirectory() = from;
-    Diary d(from);
+    NotebookWindow d(from);
     check(d.start(), "start source");
     for (auto *action : d.findChildren<QAction *>())
       if (action->text() == "私密视图")
@@ -81,7 +81,7 @@ int run(int argc, char **argv) {
   check(QDir(from).removeRecursively(), "independent from source");
   dataDirectory() = to;
   {
-    Diary d(to);
+    NotebookWindow d(to);
     check(d.start(), "start destination");
     d.show();
     app.processEvents();
@@ -139,7 +139,7 @@ int run(int argc, char **argv) {
     check(d.close(), "save merged dictionary");
   }
   {
-    Diary d(to);
+    NotebookWindow d(to);
     check(d.start(), "restart");
     auto *t = firstTree(d);
     check(t->entryCount() == 4 &&

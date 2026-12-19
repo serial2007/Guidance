@@ -19,7 +19,7 @@ int run(int argc,char**argv){
  items.append(QJsonObject{{"title","Root"},{"file","entries/Root.json"},{"kind","first"},{"id","f0"},{"parent",""}});
  items.append(QJsonObject{{"title","Child"},{"file","entries/Child.json"},{"kind","second"},{"id","s0"},{"owner","f0"},{"parent",""}});
  writeJsonFile(dir+"/diary.json",QJsonObject{{"format",4},{"items",items}});
- Diary d(dir);req(d.start(),"start");d.resize(1100,700);d.show();app.processEvents();wait(50);
+ NotebookWindow d(dir);req(d.start(),"start");d.resize(1100,700);d.show();app.processEvents();wait(50);
  Tree*tree=nullptr;Branch*branch=nullptr;for(auto*w:d.findChildren<QTreeWidget*>()){if(auto*t=dynamic_cast<Tree*>(w))tree=t;if(auto*b=dynamic_cast<Branch*>(w))branch=b;}req(tree&&branch,"views");
  // check snapshot exists & rollback button
  const auto snapshots=QDir(dir).entryList({".rollback-*"}, QDir::Dirs | QDir::Hidden);

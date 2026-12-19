@@ -1,7 +1,7 @@
 #pragma once
-#include "monometrics.h"
-#include "rawcode.h"
-#include "sourceformat.h"
+#include "editor/monometrics.h"
+#include "document/rawcode.h"
+#include "document/sourceformat.h"
 #include <QtWidgets>
 
 namespace MonoMeta {

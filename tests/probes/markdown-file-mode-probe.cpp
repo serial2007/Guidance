@@ -14,7 +14,7 @@ int run(int argc,char**argv){
    const auto body=QStringLiteral("# Long\r\n") + QStringLiteral("alpha 中文\r\n").repeated(10000) +
                    QStringLiteral("```cpp\r\n# example\r\n```\r\n# **End**");
    req(MdStore::writeBytes(path,body.toUtf8()),"write long source");
-   Diary file(data.path(),path);
+   NotebookWindow file(data.path(),path);
    req(file.start(),"open long source");
    file.show();
    auto *src=file.findChild<QMarkdownTextEdit*>();
@@ -72,7 +72,7 @@ int run(int argc,char**argv){
    req(MdStore::writeBytes(path,bytes),"write text");
    auto open = documentArgument({"Guidance",path});
    req(open==path,"command line accepts text by content");
-   Diary text(data.path(),open);
+   NotebookWindow text(data.path(),open);
    req(text.start(),"open plain text");
    auto *page = dynamic_cast<WritingPage *>(text.findChild<QTextEdit *>());
    req(page && page->pureMarkdown && page->document()->begin().blockFormat().headingLevel()==1 &&
@@ -92,7 +92,7 @@ int run(int argc,char**argv){
  }
  const auto binary=data.filePath("binary.txt");
  req(MdStore::writeBytes(binary,QByteArray("a\0b",3)),"write binary");
- Diary binaryWindow(data.path(),binary);
+ NotebookWindow binaryWindow(data.path(),binary);
  QTimer::singleShot(0, [] {
    auto *box=qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
    req(box && box->windowTitle()=="读取失败","reject binary");
@@ -100,7 +100,7 @@ int run(int argc,char**argv){
  });
  req(!binaryWindow.start(),"binary is not text");
  QString dir=data.path()+"/store";QString mdpath=data.path()+"/note.md";{QFile f(mdpath);req(f.open(QIODevice::WriteOnly),"write md");f.write("# Title\n\ntext\n");f.close();}
- Diary d(dir,mdpath);req(d.start(),"start md");d.resize(1000,600);d.show();app.processEvents();wait(50);
+ NotebookWindow d(dir,mdpath);req(d.start(),"start md");d.resize(1000,600);d.show();app.processEvents();wait(50);
  req(!QFile::exists(dir+"/diary.json"),"no diary created");
  req(d.windowTitle().contains("note.md"),"title file name");
  Tree*tree=nullptr;Branch*branch=nullptr;for(auto*w:d.findChildren<QTreeWidget*>()){if(auto*t=dynamic_cast<Tree*>(w))tree=t;if(auto*b=dynamic_cast<Branch*>(w))branch=b;}
@@ -156,7 +156,7 @@ int run(int argc,char**argv){
  req(!d.close(),"close canceled");req(warned,"close warning shown");
  QTimer::singleShot(150,[&]{auto*w=QApplication::activeModalWidget();if(!w)return;for(auto*b:w->findChildren<QPushButton*>())if(b->text()=="不保存"){b->click();return;}});
   req(d.close(),"close discard");
-  Diary reopen(dir,mdpath);req(reopen.start(),"reopen Markdown");
+  NotebookWindow reopen(dir,mdpath);req(reopen.start(),"reopen Markdown");
   reopen.show();app.processEvents();
   auto *view=dynamic_cast<WritingPage*>(reopen.findChild<QTextEdit*>());
   req(view&&view->toPlainText().contains(QChar::ObjectReplacementCharacter),"reopen image");

@@ -1,5 +1,5 @@
-#include "sourceformat.h"
-#include "monometrics.h"
+#include "document/sourceformat.h"
+#include "editor/monometrics.h"
 #include <QRegularExpression>
 
 namespace SourceFormat {

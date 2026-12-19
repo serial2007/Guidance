@@ -7,7 +7,7 @@ static void check(bool ok, const char *what) {
     qFatal("FAIL %s", what);
 }
 
-static QAction *action(Diary &d, const QString &name) {
+static QAction *action(NotebookWindow &d, const QString &name) {
   for (auto *a : d.findChildren<QAction *>())
     if (a->text() == name)
       return a;
@@ -36,7 +36,7 @@ int run(int argc, char **argv) {
     const auto style = path + ".html";
     check(MdStore::writeBytes(path, "alpha $x$"), "fixture");
     {
-      Diary d(store, path);
+      NotebookWindow d(store, path);
       check(d.start(), "start");
       d.show();
       app.processEvents();
@@ -59,7 +59,7 @@ int run(int argc, char **argv) {
       check(d.close(), "close");
     }
     {
-      Diary d(store, path);
+      NotebookWindow d(store, path);
       check(d.start(), "reopen");
       auto *page = dynamic_cast<WritingPage *>(d.findChild<QTextEdit *>());
       check(!page->pureMarkdown &&
@@ -87,7 +87,7 @@ int run(int argc, char **argv) {
       check(d.close(), "close copy");
     }
     check(MdStore::writeBytes(path, "external update"), "external edit");
-    Diary newer(store, path);
+    NotebookWindow newer(store, path);
     check(newer.start(), "load changed");
     auto *page = dynamic_cast<WritingPage *>(newer.findChild<QTextEdit *>());
     check(page->pureMarkdown && page->toPlainText() == "external update", "ignore stale HTML");
@@ -95,7 +95,7 @@ int run(int argc, char **argv) {
   const auto inlineStyle = root.filePath("old.md");
   check(MdStore::writeBytes(inlineStyle, "<span style=\"color:#c01234\">red</span>"), "inline CSS");
   {
-    Diary d(store, inlineStyle);
+    NotebookWindow d(store, inlineStyle);
     check(d.start(), "load CSS");
     action(d, "Markdown")->trigger();
     action(d, "保存")->trigger();
@@ -105,7 +105,7 @@ int run(int argc, char **argv) {
   const auto linkOnly = root.filePath("link.md");
   check(MdStore::writeBytes(linkOnly, "[双语 link](page.md \"title\")"), "link fixture");
   {
-    Diary d(store, linkOnly);
+    NotebookWindow d(store, linkOnly);
     check(d.start(), "open link");
     action(d, "Markdown")->trigger();
     auto *page = d.findChild<QTextEdit *>();
@@ -116,7 +116,7 @@ int run(int argc, char **argv) {
           QFileInfo::exists(linkOnly + ".html"), "custom link size saved separately from Markdown");
   }
   {
-    Diary d(store, linkOnly);
+    NotebookWindow d(store, linkOnly);
     check(d.start(), "reopen link");
     auto *page = d.findChild<QTextEdit *>();
     const auto f = page->document()->find("link").charFormat();
@@ -128,7 +128,7 @@ int run(int argc, char **argv) {
   check(MdStore::writeBytes(custom, "<span style=\"letter-spacing:3px;--custom:abc\">styled</span>\nend"),
         "custom CSS fixture");
   {
-    Diary d(store, custom);
+    NotebookWindow d(store, custom);
     check(d.start(), "open styled source");
     action(d, "Markdown")->trigger();
     action(d, "源码")->trigger();
@@ -141,7 +141,7 @@ int run(int argc, char **argv) {
     check(d.close(), "close source");
   }
   {
-    Diary d(store, custom);
+    NotebookWindow d(store, custom);
     check(d.start(), "reopen styled source");
     auto *page = d.findChild<QTextEdit *>();
     check(page->document()->find("styled").charFormat().fontLetterSpacing() == 3 &&

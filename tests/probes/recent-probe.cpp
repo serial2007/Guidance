@@ -41,7 +41,7 @@ static void click(QTextEdit *page, const QString &text, Qt::KeyboardModifiers mo
   QTest::mouseClick(page->viewport(),Qt::LeftButton,mods,pos);
   QApplication::processEvents();
 }
-static void saveAs(Diary &d, const QString &file) {
+static void saveAs(NotebookWindow &d, const QString &file) {
   QTimer::singleShot(0,&d,[file] {
     auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
     check(dialog && dialog->acceptMode()==QFileDialog::AcceptSave,"save as dialog");
@@ -105,7 +105,7 @@ int run(int argc,char **argv) {
     check(MdStore::writeBytes(old, "before") && MdStore::writeBytes(target, bytes), "recent files");
     const auto index = store.filePath("diary.json");
     RecentFiles(preferences(), index).visitFile(target, index);
-    Diary d(store.path(),old);
+    NotebookWindow d(store.path(),old);
     check(d.start(), "open old file");
     d.resize(1450,780);
     d.show();
@@ -133,7 +133,7 @@ int run(int argc,char **argv) {
   {
     StartupWatcher watcher;
     app.installEventFilter(&watcher);
-    Diary d(root.path());
+    NotebookWindow d(root.path());
     check(d.start(),"start");
     app.removeEventFilter(&watcher);
     QTimer::singleShot(0, &d, [] {
@@ -302,7 +302,7 @@ int run(int argc,char **argv) {
     check(!readFile(root.filePath("diary.json")).contains("manual edits"),"not persisted");
   }
   {
-    Diary d(root.path());
+    NotebookWindow d(root.path());
     check(d.start(),"reopen");
     d.show();
     app.processEvents();
@@ -316,7 +316,7 @@ int run(int argc,char **argv) {
   }
   {
     preferences().setValue("firstColumnVisible",true);
-    Diary preview(root.path(),doc);
+    NotebookWindow preview(root.path(),doc);
     check(preview.start(),"start preview");
     preview.show();
     action(preview,"最近的文件")->trigger();
@@ -343,7 +343,7 @@ int run(int argc,char **argv) {
     preferences().setValue("secondColumnVisible",false);
     preferences().setValue("outlineWidth",190);
     preferences().setValue("markdownOutlineWidth",280);
-    Diary d(root.path(),doc);
+    NotebookWindow d(root.path(),doc);
     check(d.start(),"file mode");
     d.setMinimumSize(1440,770);
     d.show();
@@ -472,14 +472,14 @@ int run(int argc,char **argv) {
   {
     QTemporaryDir other;
     {
-      Diary second(other.path());
+      NotebookWindow second(other.path());
       check(second.start(), "open another notebook");
       second.findChild<QTextEdit *>()->insertPlainText("second notebook");
       check(second.close(), "save second notebook");
     }
     QLockFile busy(root.filePath("notebook.lock"));
     check(busy.tryLock(), "hold first index lock");
-    Diary launcher(root.path());
+    NotebookWindow launcher(root.path());
     check(launcher.start(), "locked notebook starts on recent page");
     launcher.show();
     app.processEvents();

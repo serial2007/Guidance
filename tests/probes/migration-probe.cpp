@@ -44,7 +44,7 @@ int run(int argc, char **argv) {
   write("entries/a.json", QJsonDocument(QJsonObject{{"body", body}}).toJson());
   write("entries/" + title + ".md", "external");
   {
-    Diary d(temp.path());
+    NotebookWindow d(temp.path());
     QTimer::singleShot(0, [] {
       if (auto *box =
               qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
@@ -64,7 +64,7 @@ int run(int argc, char **argv) {
   write("entries/b.json", legacy);
   preferences().setValue("lastEntryFile", "entries/b.json");
   bool privateView = false;
-  auto openPrivateChild = [&](Diary &d) {
+  auto openPrivateChild = [&](NotebookWindow &d) {
     Tree *tree = nullptr;
     Branch *branch = nullptr;
     for (auto *view : d.findChildren<QTreeWidget *>()) {
@@ -90,7 +90,7 @@ int run(int argc, char **argv) {
   };
   QString b;
   {
-    Diary d(temp.path());
+    NotebookWindow d(temp.path());
     check(d.start(), "migrate");
     const auto index = QJsonDocument::fromJson(read("diary.json")).object();
     const auto records = index["items"].toArray();
@@ -118,7 +118,7 @@ int run(int argc, char **argv) {
     d.close();
   }
   {
-    Diary d(temp.path());
+    NotebookWindow d(temp.path());
     check(d.start(), "reopen migration");
     openPrivateChild(d);
     auto *page = d.findChild<QTextEdit *>();
@@ -131,7 +131,7 @@ int run(int argc, char **argv) {
   }
   write(b, "\xef\xbb\xbf外部编辑\r\n\r\n第二段");
   {
-    Diary d(temp.path());
+    NotebookWindow d(temp.path());
     check(d.start(), "reopen external edits");
     openPrivateChild(d);
     auto *page = d.findChild<QTextEdit *>();
@@ -175,7 +175,7 @@ int run(int argc, char **argv) {
           "late name collision rolls back earlier writes");
   }
   {
-    Diary d(temp.path());
+    NotebookWindow d(temp.path());
     check(d.start(), "open for conflict");
     openPrivateChild(d);
     auto *page = d.findChild<QTextEdit *>();
@@ -209,7 +209,7 @@ int run(int argc, char **argv) {
           "retry saves edits without deleting externally changed old path");
   }
   {
-    Diary d(temp.path());
+    NotebookWindow d(temp.path());
     check(d.start(), "reopen after rename");
     openPrivateChild(d);
     auto *tree =

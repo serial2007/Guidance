@@ -33,7 +33,7 @@ int run(int argc, char **argv) {
     check(f.open(QIODevice::WriteOnly), "write");
     f.write(encode(plain, crlf));
     f.close();
-    Diary d(temp.path(), file);
+    NotebookWindow d(temp.path(), file);
     check(d.start(), "open");
     d.resize(1400, 750);
     d.show();

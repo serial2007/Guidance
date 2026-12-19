@@ -25,7 +25,7 @@ int run(int argc,char**argv){
                   rec("BetaChild","entries/BetaChild.json","f3","f2")};
  writeJsonFile(dir+"/diary.json",QJsonObject{{"format",4},{"items",items}});
  {
- Diary d(dir);req(d.start(),"start");d.resize(1100,650);d.show();app.processEvents();
+ NotebookWindow d(dir);req(d.start(),"start");d.resize(1100,650);d.show();app.processEvents();
  Tree *tree=nullptr;Branch *branch=nullptr;
  for(auto*w:d.findChildren<QTreeWidget*>())if((tree=dynamic_cast<Tree*>(w)))break;
  for(auto*w:d.findChildren<QTreeView*>())if((branch=dynamic_cast<Branch*>(w)))break;
@@ -83,7 +83,7 @@ int run(int argc,char**argv){
  req(d.close() && preferences().value("lastEntryFile")==":recent","private first-level descendant");
  app.processEvents();
  }
- {Diary d2(dir);req(d2.start(),"restart");Tree *t2=nullptr;for(auto*w:d2.findChildren<QTreeWidget*>())if((t2=dynamic_cast<Tree*>(w)))break;req(t2,"t2");
+ {NotebookWindow d2(dir);req(d2.start(),"restart");Tree *t2=nullptr;for(auto*w:d2.findChildren<QTreeWidget*>())if((t2=dynamic_cast<Tree*>(w)))break;req(t2,"t2");
   auto*a2=t2->entryAt(0);req(a2&&a2->text(0)=="Alpha"&&!a2->isExpanded()&&a2->data(0,Private).toBool(),"private persisted/collapsed after restart");d2.close();}
  std::cerr<<"ok\n";return 0;
 }

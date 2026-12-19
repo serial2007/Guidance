@@ -8,7 +8,7 @@ int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  preferences().setValue("fontSize",11);
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
- Diary d(dir);req(d.start(),"start");d.resize(1100,700);d.show();app.processEvents();
+ NotebookWindow d(dir);req(d.start(),"start");d.resize(1100,700);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
  auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());req(ed&&page,"widgets");
  ed->load("# 一级标题\n\n正文\n\n## 二级标题\n\n正文\n\n```\ncode\n```\n\n### 三级标题\n\n### 四级标题\n\n##### 五级标题\n\n###### 六级标题\n","");page->reflowLayout();app.processEvents();

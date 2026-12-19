@@ -21,7 +21,7 @@ int run(int argc, char **argv) {
     preferences().setValue("englishFontOverride", fonts[1]);
     preferences().setValue("codeFont", fonts[2]);
   }
-  Diary window(temp.path());
+  NotebookWindow window(temp.path());
   if (!window.start())
     return 1;
   window.resize(1320, 820);

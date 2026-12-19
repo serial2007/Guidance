@@ -1,8 +1,8 @@
-#include "cli.h"
-#include "mdstore.h"
-#include "rawcode.h"
-#include "searchpattern.h"
-#include "tree.h"
+#include "cli/cli.h"
+#include "storage/mdstore.h"
+#include "document/rawcode.h"
+#include "editor/searchpattern.h"
+#include "app/tree.h"
 
 namespace Cli {
 namespace {

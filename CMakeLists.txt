@@ -29,7 +29,18 @@ endif()
 
 # https://github.com/pbek/qmarkdowntextedit @ 1cf4547b33ab3dbb29f4cf76a3a0ecbf3f8e2a98 (MIT)
 set(md third_party/qmarkdowntextedit)
-add_library(GuidanceSupport OBJECT resources.qrc cli.cpp notebookcli.cpp entryarchive.cpp epub.cpp mdstore.cpp imagefiles.cpp sourceformat.cpp searchpattern.cpp codescroll.cpp codesyntax.cpp
+add_library(GuidanceSupport OBJECT
+    resources/resources.qrc
+    src/cli/cli.cpp
+    src/cli/notebookcli.cpp
+    src/document/sourceformat.cpp
+    src/editor/codescroll.cpp
+    src/editor/codesyntax.cpp
+    src/editor/searchpattern.cpp
+    src/storage/entryarchive.cpp
+    src/storage/epub.cpp
+    src/storage/imagefiles.cpp
+    src/storage/mdstore.cpp
     ${md}/qmarkdowntextedit.cpp
     ${md}/markdownhighlighter.cpp
     ${md}/qownlanguagedata.cpp
@@ -38,7 +49,7 @@ add_library(GuidanceSupport OBJECT resources.qrc cli.cpp notebookcli.cpp entryar
     ${md}/qplaintexteditsearchwidget.ui
     ${md}/media.qrc)
 set_target_properties(GuidanceSupport PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON)
-target_include_directories(GuidanceSupport PUBLIC ${md} ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(GuidanceSupport PUBLIC ${md} src)
 target_link_libraries(GuidanceSupport PUBLIC GuidanceMathJax Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Network Qt6::Qml Qt6::Xml ICU::i18n ICU::uc Threads::Threads LibArchive::LibArchive ZLIB::ZLIB)
 if(WIN32)
   target_link_libraries(GuidanceSupport PUBLIC shell32 shlwapi)
@@ -47,10 +58,11 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_libraries(GuidanceSupport PUBLIC Qt6::DBus)
 endif()
 target_compile_features(GuidanceSupport PUBLIC cxx_std_17)
-add_executable(Guidance main.cpp)
+add_executable(Guidance src/app/main.cpp)
 target_link_libraries(Guidance PRIVATE GuidanceSupport)
 if(WIN32)
   enable_language(RC)
+  target_include_directories(Guidance PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_sources(Guidance PRIVATE resources/guidance.rc)
   set_property(SOURCE resources/guidance.rc APPEND PROPERTY OBJECT_DEPENDS
                "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/breeze/kwrite.ico")
@@ -111,6 +123,7 @@ if(GUIDANCE_BUILD_TESTS)
   endforeach()
   configure_file(tests/runner.cpp.in tests/runner.cpp @ONLY)
   add_executable(GuidanceProbes "${CMAKE_CURRENT_BINARY_DIR}/tests/runner.cpp" ${probes})
+  target_include_directories(GuidanceProbes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   set_target_properties(GuidanceProbes PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 0
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
   target_link_libraries(GuidanceProbes PRIVATE GuidanceSupport Qt6::Test)

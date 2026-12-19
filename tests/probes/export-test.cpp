@@ -8,7 +8,7 @@ int run(int argc, char **argv) {
   qputenv("XDG_DATA_HOME", root.path().toUtf8());
   QApplication app(argc, argv);
   dataDirectory() = root.path();
-  Diary window(root.path());
+  NotebookWindow window(root.path());
   if (!window.start())
     return 1;
   window.show();

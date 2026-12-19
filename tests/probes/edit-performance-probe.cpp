@@ -9,7 +9,7 @@ int run(int argc, char **argv) {
   QTemporaryDir temp;
   dataDirectory() = temp.path();
   initializePreferences(preferences());
-  Diary window(temp.path());
+  NotebookWindow window(temp.path());
   if (!window.start())
     return 1;
   window.resize(1320, 820);

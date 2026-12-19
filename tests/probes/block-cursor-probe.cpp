@@ -28,7 +28,7 @@ int run(int argc, char **argv) {
   preferences().setValue("codeFont", qEnvironmentVariable("GUIDANCE_TEST_MONO", "Hack"));
   preferences().setValue("cursorBlink", false);
   applyCursorBlink(preferences().value("cursorBlink").toBool());
-  Diary window(dir.path());
+  NotebookWindow window(dir.path());
   check(window.start(), "start");
   window.resize(1360, 760);
   window.show();

@@ -31,7 +31,7 @@ int run(int argc, char **argv) {
   check(!settings.contains("window") && !settings.contains("lastEntryFile") &&
         !settings.contains("recentFonts"), "no personal state");
   auto verifyZoom = [&](int body, int source, int formula, double points) {
-    Diary window(dir.path());
+    NotebookWindow window(dir.path());
     check(window.start(), "start");
     window.show();
     app.processEvents();

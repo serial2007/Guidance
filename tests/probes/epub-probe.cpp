@@ -56,7 +56,7 @@ int run(int argc, char **argv) {
   QDir().mkpath(to);
   const auto file = temp.filePath("测试.epub");
   QString error;
-  auto trees = [](Diary &d, Tree *&tree, Branch *&branch) {
+  auto trees = [](NotebookWindow &d, Tree *&tree, Branch *&branch) {
     for (auto *w : d.findChildren<QTreeWidget *>()) {
       if (auto *t = dynamic_cast<Tree *>(w))
         tree = t;
@@ -71,7 +71,7 @@ int run(int argc, char **argv) {
   picture.fill(Qt::green);
   {
     dataDirectory() = from;
-    Diary d(from);
+    NotebookWindow d(from);
     check(d.start(), "start");
     trees(d, tree, branch);
     auto *root = tree->currentItem();
@@ -130,7 +130,7 @@ int run(int argc, char **argv) {
           "chapter emphasis, links and local picture: " + body);
   };
   {
-    Diary d(to);
+    NotebookWindow d(to);
     check(d.start(), "destination");
     trees(d, tree, branch);
     const auto count = tree->topLevelItemCount();
@@ -142,7 +142,7 @@ int run(int argc, char **argv) {
     check(d.close(), "save import");
   }
   {
-    Diary d(to);
+    NotebookWindow d(to);
     check(d.start(), "restart");
     trees(d, tree, branch);
     verify();

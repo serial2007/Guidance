@@ -1,5 +1,5 @@
 #pragma once
-#include "formatting.h"
+#include "editor/formatting.h"
 #include <QRegularExpression>
 #include <condition_variable>
 #include <mutex>

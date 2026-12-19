@@ -14,13 +14,13 @@ static QAction *action(QObject &parent, const QString &name) {
       return a;
   qFatal("missing %s", qPrintable(name));
 }
-template <typename T> static T *view(Diary &d) {
+template <typename T> static T *view(NotebookWindow &d) {
   for (auto *w : d.findChildren<QTreeWidget *>())
     if (auto *v = dynamic_cast<T *>(w))
       return v;
   qFatal("missing view");
 }
-static Diary *openEntry(QTreeWidget *tree, Item *item) {
+static NotebookWindow *openEntry(QTreeWidget *tree, Item *item) {
   QApplication::processEvents();
   auto windows = QApplication::topLevelWidgets();
   QTimer::singleShot(0, [] {
@@ -34,7 +34,7 @@ static Diary *openEntry(QTreeWidget *tree, Item *item) {
   QContextMenuEvent event(QContextMenuEvent::Mouse, p, tree->viewport()->mapToGlobal(p));
   QApplication::sendEvent(tree->viewport(), &event);
   for (auto *w : QApplication::topLevelWidgets())
-    if (auto *d = dynamic_cast<Diary *>(w); d && !windows.contains(w))
+    if (auto *d = dynamic_cast<NotebookWindow *>(w); d && !windows.contains(w))
       return d;
   qFatal("missing new window");
 }
@@ -44,7 +44,7 @@ int run(int argc, char **argv) {
   QApplication app(argc, argv);
   dataDirectory() = data.path();
   preferences().setValue("autoSave", true);
-  Diary a(data.path());
+  NotebookWindow a(data.path());
   check(a.start(), "start");
   a.show();
   auto *first = view<Tree>(a);
@@ -66,7 +66,7 @@ int run(int argc, char **argv) {
         view<Branch>(*other)->current()->text(0) == "Chapter", "right click keeps original selection");
   for (const auto &name : {"保存", "剪切", "粘贴", "加粗", "替换", "撤销", "重命名", "词条", "格式化全部"})
     check(!action(*reader, name)->isEnabled(), qPrintable(name));
-  auto checkBrowsing = [](Diary &window) {
+  auto checkBrowsing = [](NotebookWindow &window) {
     auto *split = qobject_cast<QSplitter *>(window.centralWidget());
     for (int i = 0; i < 2; ++i) {
       auto *button = window.findChild<QToolButton *>(i ? "secondColumnVisible" : "firstColumnVisible");
@@ -99,7 +99,7 @@ int run(int argc, char **argv) {
   QTest::keyClick(source, Qt::Key_X, Qt::ControlModifier);
   check(source->toPlainText() == "original", "no source mutations");
   auto *toggle = action(*reader, "只读模式");
-  auto indicatorVisible = [](Diary &window) {
+  auto indicatorVisible = [](NotebookWindow &window) {
     auto *toggle = action(window, "只读模式");
     for (auto *button : window.menuBar()->cornerWidget()->findChildren<QToolButton *>())
       if (button->defaultAction() == toggle)
@@ -179,7 +179,7 @@ int run(int argc, char **argv) {
   other->close();
   check(a.close(), "close writer");
   const auto path = data.filePath("entries/Chapter.md");
-  Diary x(data.path(), path), y(data.path(), path);
+  NotebookWindow x(data.path(), path), y(data.path(), path);
   check(x.start() && y.start(), "standalone opens");
   auto *p = y.findChild<QTextEdit *>();
   check(p->isReadOnly() && p->toPlainText() == "independent", "standalone reader");

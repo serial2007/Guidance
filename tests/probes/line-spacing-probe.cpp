@@ -9,7 +9,7 @@ int run(int argc, char **argv) {
   dataDirectory() = root.path();
   initializePreferences(preferences());
   applyInterfaceStyle("Fusion");
-  Diary window(root.path());
+  NotebookWindow window(root.path());
   if (!window.start())
     return 1;
   window.resize(1450, 900);
