@@ -1505,10 +1505,11 @@ public:
     if (reflowPage)
       reflowPage();
   }
+  bool canFormatBody() const { return !plainEditing && !page->isReadOnly(); }
   void updateAlignments(bool pure) {
     const bool inTable = page->textCursor().currentTable() != nullptr;
     for (auto *a : alignments->actions())
-      a->setEnabled(!page->isReadOnly() && (!pure || (inTable && a->data().toInt() != Qt::AlignJustify)));
+      a->setEnabled(canFormatBody() && (!pure || (inTable && a->data().toInt() != Qt::AlignJustify)));
   }
   void sync() {
     syncPainter();
@@ -1516,8 +1517,9 @@ public:
     updateAlignments(pure);
     if (showingCodeFonts != formatting->codeOnly())
       fillFonts();
-    family->setEnabled(!page->isReadOnly() && (!pure || showingCodeFonts));
-    size->setEnabled(!page->isReadOnly() && (!pure || showingCodeFonts));
+    const bool allowFont = canFormatBody() && (!pure || showingCodeFonts);
+    family->setEnabled(allowFont);
+    size->setEnabled(allowFont);
     auto c = page->textCursor();
     auto f = page->currentCharFormat();
     auto *doc = page->document();
@@ -1828,13 +1830,9 @@ public:
     return QWidget::eventFilter(watched, event);
   }
   void updatePureMarkdownUi(bool on) {
-    updateAlignments(on);
-    const bool allowFont = !on || formatting->codeOnly();
-    family->setEnabled(allowFont);
-    size->setEnabled(allowFont);
     for (QAction *action : pureDisabledActions)
       if (action)
-        action->setEnabled(!on && !page->isReadOnly());
+        action->setEnabled(!on && canFormatBody());
     if (paintAction && !paintAction->isEnabled())
       setPainter(nullptr);
     sync();
@@ -1847,7 +1845,6 @@ public:
       control->setEnabled(writable);
     markdownModeButton->setEnabled(writable);
     setPlainEditing(plainEditing);
-    updatePureMarkdownUi(markdownModeAction->isChecked());
   }
   void build(QVBoxLayout *layout, QWidget *sourceControls, QToolBar *format, QToolBar *extra,
              QToolBar *tables, QToolBar *code, QToolBar *inlineTools,
@@ -1939,7 +1936,6 @@ public:
     files.rollback = recovery->addAction("回滚到启动版本");
     file->addSeparator();
     auto *imports = file->addMenu("导入");
-    writeActions << imports->menuAction();
     writeActions << imports->addAction(image("document-open"), "插入文档…", this, [this] { openFile(); });
     auto *insertSource = imports->addAction("以源码形式插入");
     insertSource->setCheckable(true);
@@ -2170,10 +2166,9 @@ public:
     edit->addAction("定位到段落…", QKeySequence("Ctrl+G"), this, [this] {
       bool ok;
       int n = QInputDialog::getInt(this, "定位", "段落", 1, 1,
-                                   page->document()->blockCount(), 1, &ok);
+                                   activeDocument()->blockCount(), 1, &ok);
       if (ok)
-        page->setTextCursor(
-            QTextCursor(page->document()->findBlockByNumber(n - 1)));
+        setActiveCursor(QTextCursor(activeDocument()->findBlockByNumber(n - 1)));
     });
     edit->addSeparator();
     overwriteAction = edit->addAction("改写模式");
@@ -2852,25 +2847,31 @@ public:
       });
     }
     writeActions << markdownModeAction << overwriteAction;
+    // Capture only the editor commands. Diary adds the navigation buttons
+    // to the same toolbar after build(), and they never require write access.
+    QList<QAction *> bodyActions;
     for (auto *menu : {insert, fmt, table, symbols, effects, colors, headings, lists,
                        alignment, indentation, spacing, tableAlignment})
-      writeActions.append(menu->actions());
+      bodyActions.append(menu->actions());
     for (auto *bar : {format, extra})
-      writeActions.append(bar->actions());
-    setPlainEditing = [this, insert, fmt, tools, table, link = commands["链接"],
-                       stopPainter](bool on) {
+      bodyActions.append(bar->actions());
+    setPlainEditing = [this, insert, fmt, table, grammarAction, language, codeMenu,
+                       bodyActions, stopPainter](bool on) {
       plainEditing = on;
-      const bool writable = !on && !page->isReadOnly();
+      const bool writable = canFormatBody();
+      for (auto *action : bodyActions)
+        action->setEnabled(writable);
       for (auto *menu : {insert, fmt, table})
         menu->setEnabled(writable);
-      tools->setEnabled(!on);
-      for (auto *bar : {formatBar, extraBar, tableBar, inlineBar})
-        bar->setEnabled(writable);
+      grammarAction->setEnabled(!on);
+      language->setEnabled(!on);
+      codeMenu->setEnabled(!on);
       codeBar->setEnabled(!on);
-      link->setEnabled(writable);
+      for (auto *bar : {tableBar, inlineBar})
+        bar->setEnabled(!on);
       if (!writable)
         stopPainter();
-      sync();
+      updatePureMarkdownUi(markdownModeAction->isChecked());
     };
     help->addAction("快捷键", this, [this] {
       QMessageBox::information(

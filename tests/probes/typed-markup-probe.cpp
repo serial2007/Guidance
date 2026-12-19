@@ -536,7 +536,12 @@ int run(int argc, char **argv) {
   command("全选");
   check(input->textCursor().selectedText()=="v+delta" && !page->textCursor().hasSelection(),
         "menu selects only formula input");
-  check(!d.findChild<QToolBar *>("formatToolbar")->isEnabled(),"body controls inactive inside formula");
+  QAction *bold = nullptr;
+  for (auto *action : d.findChild<QToolBar *>("formatToolbar")->actions())
+    if (action->text() == "加粗")
+      bold = action;
+  check(bold && !bold->isEnabled() && d.findChild<QToolButton *>("firstColumnVisible")->isEnabled(),
+        "formula editing disables body formatting but keeps navigation");
   command("剪切");
   check(input->toPlainText().isEmpty() && app.clipboard()->text()=="v+delta" &&
         page->toPlainText().endsWith(QChar::ObjectReplacementCharacter),"cut inside formula only");
@@ -563,7 +568,7 @@ int run(int argc, char **argv) {
   app.processEvents();
   check(page->horizontalScrollBar()->maximum()==oldMax && page->document()->size()==originalSize,
         "cancel restores original scroll range");
-  check(d.findChild<QToolBar *>("formatToolbar")->isEnabled(),"body tools restored");
+  check(bold->isEnabled(),"body tools restored");
   load("left $x+y$ right");
   auto at = [&](int pos) {
     QTextCursor cursor(page->document());

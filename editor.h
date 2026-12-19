@@ -3316,16 +3316,6 @@ public:
     ensureCursorVisible();
     return true;
   }
-  void scrollViewByLine(int direction) {
-    auto *bar = verticalScrollBar();
-    if (!bar)
-      return;
-    int step = cursorRect().height();
-    if (step <= 0)
-      step = QFontMetrics(document()->defaultFont()).lineSpacing();
-    step = qBound(4, step, 200);
-    bar->setValue(bar->value() + direction * step);
-  }
   static QString codeLeadingWhitespace(const QString &line) {
     int i = 0;
     while (i < line.size() && (line.at(i) == QLatin1Char(' ') ||
@@ -3881,6 +3871,17 @@ public:
       event->accept();
       return;
     }
+    const auto lineMods = event->modifiers() & ~Qt::KeypadModifier;
+    if ((event->key() == Qt::Key_Tab || event->key() == Qt::Key_Backtab) &&
+        (lineMods == Qt::NoModifier || lineMods == Qt::ShiftModifier) &&
+        textCursor().currentTable() && !Markdown::code(textCursor().block())) {
+      auto cursor = textCursor();
+      const bool backwards = event->key() == Qt::Key_Backtab || lineMods == Qt::ShiftModifier;
+      if (cursor.movePosition(backwards ? QTextCursor::PreviousCell : QTextCursor::NextCell))
+        setTextCursor(cursor);
+      event->accept();
+      return;
+    }
     if (isReadOnly()) {
       if (event->matches(QKeySequence::Copy)) {
         if (preferences().value("copyRichByDefault", true).toBool())
@@ -3892,7 +3893,6 @@ public:
       }
       return;
     }
-    const auto lineMods = event->modifiers() & ~Qt::KeypadModifier;
     if (lineMods == Qt::NoModifier &&
         (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right) &&
         leaveCodeAtEdge(event->key() == Qt::Key_Left)) {
@@ -3923,22 +3923,6 @@ public:
         event->accept();
         return;
       }
-    }
-    if (textCursor().currentTable() && !Markdown::code(textCursor().block()) &&
-        (event->key() == Qt::Key_Tab || event->key() == Qt::Key_Backtab) &&
-        (lineMods == Qt::NoModifier || lineMods == Qt::ShiftModifier)) {
-      auto cursor = textCursor();
-      const bool backwards = event->key() == Qt::Key_Backtab || lineMods == Qt::ShiftModifier;
-      if (cursor.movePosition(backwards ? QTextCursor::PreviousCell : QTextCursor::NextCell))
-        setTextCursor(cursor);
-      event->accept();
-      return;
-    }
-    if ((event->key() == Qt::Key_Up || event->key() == Qt::Key_Down) &&
-        lineMods == (Qt::ControlModifier | Qt::AltModifier)) {
-      scrollViewByLine(event->key() == Qt::Key_Up ? -1 : 1);
-      event->accept();
-      return;
     }
     if ((event->key() == Qt::Key_Up || event->key() == Qt::Key_Down) &&
         lineMods == Qt::AltModifier) {
@@ -5886,6 +5870,17 @@ private:
     if (event->type() == QEvent::KeyPress) {
       auto *key = static_cast<QKeyEvent *>(event);
       const auto mods = key->modifiers() & ~Qt::KeypadModifier;
+      if ((key->key() == Qt::Key_Up || key->key() == Qt::Key_Down) &&
+          mods == (Qt::ControlModifier | Qt::AltModifier) &&
+          (edit->document() == page->document() || edit->document() == source->document())) {
+        auto *bar = edit->verticalScrollBar();
+        int step = edit->cursorRect().height();
+        if (step <= 0)
+          step = QFontMetrics(edit->document()->defaultFont()).lineSpacing();
+        step = qBound(4, step, 200);
+        bar->setValue(bar->value() + (key->key() == Qt::Key_Up ? -step : step));
+        return true;
+      }
       if ((key->key() == Qt::Key_Tab || key->key() == Qt::Key_Backtab) &&
           (mods == Qt::NoModifier || mods == Qt::ShiftModifier) &&
           indentParagraphs(edit, key->key() == Qt::Key_Backtab || mods == Qt::ShiftModifier))
@@ -9397,19 +9392,6 @@ private:
             key->key() == Qt::Key_Y ||
             (mods & Qt::ShiftModifier);
         sourceHistory.step(source, redo);
-        return true;
-      }
-      if ((key->key() == Qt::Key_Up || key->key() == Qt::Key_Down) &&
-          mods == (Qt::ControlModifier | Qt::AltModifier)) {
-        auto *bar = source->verticalScrollBar();
-        if (bar) {
-          int step = source->cursorRect().height();
-          if (step <= 0)
-            step = QFontMetrics(source->document()->defaultFont()).lineSpacing();
-          step = qBound(4, step, 200);
-          bar->setValue(bar->value() +
-                        (key->key() == Qt::Key_Up ? -step : step));
-        }
         return true;
       }
     }

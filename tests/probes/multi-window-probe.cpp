@@ -66,12 +66,31 @@ int run(int argc, char **argv) {
         view<Branch>(*other)->current()->text(0) == "Chapter", "right click keeps original selection");
   for (const auto &name : {"保存", "剪切", "粘贴", "加粗", "替换", "撤销", "重命名", "词条", "格式化全部"})
     check(!action(*reader, name)->isEnabled(), qPrintable(name));
-  check(action(*reader, "复制")->isEnabled(), "copy enabled");
+  auto checkBrowsing = [](Diary &window) {
+    auto *split = qobject_cast<QSplitter *>(window.centralWidget());
+    for (int i = 0; i < 2; ++i) {
+      auto *button = window.findChild<QToolButton *>(i ? "secondColumnVisible" : "firstColumnVisible");
+      check(split && button && button->isEnabled(), "read-only pane button enabled");
+      if (button->isChecked())
+        button->click();
+      check(split->widget(i)->isHidden(), "close read-only pane");
+      button->click();
+      check(!split->widget(i)->isHidden(), "reopen read-only pane");
+    }
+    auto *outline = window.findChild<QToolButton *>("outlineVisible");
+    check(outline && outline->isEnabled(), "read-only outline button enabled");
+    for (const auto *name : {"复制", "查找", "字数统计", "定位到段落…", "源码"})
+      check(action(window, name)->isEnabled(), name);
+    check(!action(window, "加粗")->isEnabled() && !action(window, "链接")->isEnabled(),
+          "navigation does not enable editing");
+  };
+  checkBrowsing(*reader);
   preview->selectAll();
   QTest::keyClicks(preview, "write");
   QTest::keyClick(preview, Qt::Key_Delete);
   check(preview->toPlainText() == "original", "no rich mutations");
   action(*reader, "源码")->trigger();
+  checkBrowsing(*reader);
   reader->activateWindow();
   source->setFocus();
   check(QTest::qWaitFor([&] { return source->hasFocus(); }), "source has focus");
@@ -104,6 +123,7 @@ int run(int argc, char **argv) {
   check(QTest::qWaitFor([&] { return source->toPlainText() == "original update"; }, 4000),
         "reader follows atomic save in source view");
   action(a, "只读模式")->trigger();
+  checkBrowsing(a);
   toggle->trigger();
   check(page->isReadOnly() && !source->isReadOnly() && action(*reader, "保存")->isEnabled(), "transfer");
   app.processEvents();
