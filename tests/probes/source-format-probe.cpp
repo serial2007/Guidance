@@ -1,11 +1,10 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include "tests/testfonts.h"
 #include <QtTest/QTest>
 #include <linenumberarea.h>
 #include <iostream>
 
+namespace source_format_probe {
 static void check(bool ok, const char *reason) {
   if (!ok) {
     std::cerr << "FAIL " << reason << '\n';
@@ -13,7 +12,7 @@ static void check(bool ok, const char *reason) {
   }
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir temp;
   dataDirectory() = temp.path();
@@ -210,4 +209,6 @@ int main(int argc, char **argv) {
           "last visual line can scroll to the top");
     check(src->toPlainText() == text, "scrolling past the end adds no blank lines");
   }
+  return 0;
 }
+} // namespace source_format_probe

@@ -1,9 +1,8 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <iostream>
 
-int main(int argc, char **argv) {
+namespace export_test {
+int run(int argc, char **argv) {
   QTemporaryDir root;
   qputenv("XDG_CONFIG_HOME", root.path().toUtf8());
   qputenv("XDG_DATA_HOME", root.path().toUtf8());
@@ -66,4 +65,6 @@ int main(int argc, char **argv) {
       return 8;
   }
   std::cerr << "ok\n";
+  return 0;
 }
+} // namespace export_test

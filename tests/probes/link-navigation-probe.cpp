@@ -1,9 +1,8 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QTextBrowser>
 #include <QtTest/QTest>
 
+namespace link_navigation_probe {
 static void check(bool ok, const char *what) {
   if (!ok) {
     fprintf(stderr, "FAIL %s\n", what);
@@ -48,7 +47,7 @@ static void closeWindow(QPointer<Diary> window) {
   check(window.isNull(), "linked window released");
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   applyInterfaceStyle("Fusion");
   QTemporaryDir root;
@@ -307,4 +306,6 @@ int main(int argc, char **argv) {
   insert(2, "#^intro");
   check(hrefAt("今天") == "entries/今天.md#^intro",
         "page links keep a relative path and separate block fragment");
+  return 0;
 }
+} // namespace link_navigation_probe

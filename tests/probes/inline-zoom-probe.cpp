@@ -1,10 +1,9 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include "tests/testfonts.h"
 #include <QtTest/QTest>
 #include <iostream>
 
+namespace inline_zoom_probe {
 static void check(bool ok, const char *why) {
   if (!ok) {
     std::cerr << "FAIL " << why << '\n';
@@ -12,7 +11,7 @@ static void check(bool ok, const char *why) {
   }
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir temp;
   dataDirectory() = temp.path();
@@ -281,4 +280,6 @@ int main(int argc, char **argv) {
   ed->setReadOnly(true);
   dragZoom(page);
   check(src->font().pointSizeF() == afterSource, "read-only body drag does not zoom source");
+  return 0;
 }
+} // namespace inline_zoom_probe

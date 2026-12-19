@@ -1,10 +1,10 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <iostream>
+
+namespace private_test {
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
 static void writeJsonFile(const QString&p,const QJsonObject&o){QDir().mkpath(QFileInfo(p).absolutePath());QFile f(p);req(f.open(QIODevice::WriteOnly),"write json");f.write(QJsonDocument(o).toJson());f.close();}
-int main(int argc,char**argv){
+int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());
  QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());
  QApplication app(argc,argv);app.setApplicationName("Test");
@@ -87,3 +87,4 @@ int main(int argc,char**argv){
   auto*a2=t2->entryAt(0);req(a2&&a2->text(0)=="Alpha"&&!a2->isExpanded()&&a2->data(0,Private).toBool(),"private persisted/collapsed after restart");d2.close();}
  std::cerr<<"ok\n";return 0;
 }
+} // namespace private_test

@@ -1,10 +1,9 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include "tests/testfonts.h"
 #include <QtTest/QTest>
 #include <iostream>
 
+namespace table_grid_probe {
 static void check(bool ok, const char *reason) {
   if (!ok) {
     std::cerr << "FAIL " << reason << '\n';
@@ -102,7 +101,7 @@ static QImage verify(WritingPage *page, const QImage &photo, int pass) {
   return shot.copy(QRect(QPoint(xs.first(), ys.first()), QPoint(xs.last(), ys.last())));
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   applyInterfaceStyle("Fusion");
   QTemporaryDir data;
@@ -147,4 +146,6 @@ int main(int argc, char **argv) {
                 bytes.contains("\\frac{a+b}{c}"), "table contents saved in Markdown");
     }
   }
+  return 0;
 }
+} // namespace table_grid_probe

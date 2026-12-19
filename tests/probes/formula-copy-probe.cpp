@@ -1,11 +1,11 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 #include <iostream>
+
+namespace formula_copy_probe {
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
 static QTextCursor formulaCursor(QTextDocument*doc){for(auto b=doc->begin();b.isValid();b=b.next())for(auto it=b.begin();!it.atEnd();++it){if(FormulaMeta::isFormula(it.fragment().charFormat())){QTextCursor c(doc);c.setPosition(it.fragment().position());c.setPosition(c.position()+1,QTextCursor::KeepAnchor);return c;}}return {};}
-int main(int argc,char**argv){
+int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  preferences().setValue("fontSize",11);
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
@@ -45,3 +45,4 @@ int main(int argc,char**argv){
  req(mime->html().contains("data:image/png;base64,"),"display html embeds png");
  std::cerr<<"ok\n";return 0;
 }
+} // namespace formula_copy_probe

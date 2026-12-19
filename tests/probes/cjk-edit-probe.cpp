@@ -1,9 +1,9 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include "tests/testfonts.h"
 #include <QtTest/QTest>
 #include <iostream>
+
+namespace cjk_edit_probe {
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
 static QTextBlock findText(QTextDocument*doc,const QString&part,int nth=0){int n=0;for(auto b=doc->begin();b.isValid();b=b.next())if(b.text().contains(part)){if(n++==nth)return b;}return {};}
 static qreal cjkWidth(QTextDocument*doc,const QTextBlock&b,const QString&text,const char*tag){
@@ -15,7 +15,7 @@ static qreal cjkWidth(QTextDocument*doc,const QTextBlock&b,const QString&text,co
  req(qAbs((x1-x0)-2*cell)<0.08||qAbs((x2-x1)-2*cell)<0.08,tag);
  return ln.height();
 }
-int main(int argc,char**argv){
+int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  TestFonts().apply();preferences().setValue("fontSize",11);
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
@@ -62,3 +62,4 @@ int main(int argc,char**argv){
  {QTextBlock bb=findText(page->document(),"A中中AB中B");auto ln=bb.layout()->lineAt(0);qreal cell=ln.cursorToX(1)-ln.cursorToX(0);int p=bb.text().indexOf(QStringLiteral("中"));qreal cw=ln.cursorToX(p+1)-ln.cursorToX(p);auto cf=bb.begin().fragment().charFormat();for(auto it=bb.begin();!it.atEnd();++it)if(it.fragment().text().contains(QStringLiteral("中")))cf=it.fragment().charFormat();std::cerr<<"size24 cell="<<cell<<" cw="<<cw<<" base="<<cf.property(MonoMeta::BasePointSize).toDouble()<<" pt="<<cf.fontPointSize()<<" h="<<ln.height()<<"\n";req(qAbs(cw-2*cell)<0.15,"size change maintains 2 cells");req(qAbs(cf.property(MonoMeta::BasePointSize).toDouble()-24)<0.1,"base size updated");req(cell>11,"font size grew");}
  std::cerr<<"ok\n";return 0;
 }
+} // namespace cjk_edit_probe

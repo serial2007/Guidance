@@ -1,12 +1,11 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 #include <iostream>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
 
+namespace image_open_probe {
 static void check(bool ok, const char *reason) {
   if (!ok) {
     std::cerr << "FAIL " << reason << '\n';
@@ -38,7 +37,7 @@ static QTextCursor selected(QTextDocument *doc, int pos) {
   return c;
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
   QApplication app(argc, argv);
   if (app.arguments().size() == 2) {
@@ -180,4 +179,6 @@ int main(int argc, char **argv) {
   check(updated(Qt::cyan), "reopened rotated and normal image");
   replace(path, picture(Qt::magenta));
   check(QTest::qWaitFor([&] { return updated(Qt::magenta); }), "watch restored after reload");
+  return 0;
 }
+} // namespace image_open_probe

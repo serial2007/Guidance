@@ -1,9 +1,8 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 
-int main(int argc, char **argv) {
+namespace style_shortcut_probe {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir dir;
   dataDirectory() = dir.path();
@@ -155,3 +154,4 @@ int main(int argc, char **argv) {
   }
   return failed || tested != 4 ? 1 : 0;
 }
+} // namespace style_shortcut_probe

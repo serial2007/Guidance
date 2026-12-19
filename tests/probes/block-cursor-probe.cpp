@@ -1,8 +1,7 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 
+namespace block_cursor_probe {
 static void check(bool ok, const char *what) {
   if (!ok) {
     fprintf(stderr, "FAIL %s\n", what);
@@ -19,7 +18,7 @@ struct PaintRecorder : QObject {
   }
 };
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir dir;
   dataDirectory() = dir.path();
@@ -542,4 +541,6 @@ int main(int argc, char **argv) {
         "multi-character commit stops before formula");
   toggle(body);
   check(body->cursorWidth() == 1 && !block->isChecked(), "restore normal caret");
+  return 0;
 }
+} // namespace block_cursor_probe

@@ -1,9 +1,9 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <iostream>
+
+namespace formula_overlay_aspect_probe {
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
-int main(int argc,char**argv){
+int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  preferences().setValue("fontSize",11);
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
@@ -29,3 +29,4 @@ int main(int argc,char**argv){
  req(qAbs(shotRatio-refRatio)/refRatio<0.08,"overlay formula aspect matches SVG");
  std::cerr<<"ok\n";return 0;
 }
+} // namespace formula_overlay_aspect_probe

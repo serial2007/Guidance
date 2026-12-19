@@ -1,16 +1,15 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 #include <iostream>
 
+namespace history_probe {
 static void check(bool ok, const char *name) {
   if (!ok) {
     std::cerr << "FAIL " << name << '\n';
     exit(1);
   }
 }
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QTemporaryDir root;
   qputenv("XDG_CONFIG_HOME", root.path().toUtf8());
   qputenv("XDG_DATA_HOME", root.path().toUtf8());
@@ -383,4 +382,6 @@ int main(int argc, char **argv) {
   key(Qt::Key_Y);
   check(cellFormula()=="x+1","surviving redo remains isolated");
   std::cerr << "ok\n";
+  return 0;
 }
+} // namespace history_probe

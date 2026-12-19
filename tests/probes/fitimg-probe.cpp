@@ -1,10 +1,10 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <iostream>
+
+namespace fitimg_probe {
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
 static QAction* findAction(QObject*r,const QString&t){for(auto*a:r->findChildren<QAction*>())if(a->text()==t)return a;return nullptr;}
-int main(int argc,char**argv){
+int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  QString dir=data.path()+"/store";QDir().mkpath(dir);Diary d(dir);req(d.start(),"start");d.resize(1200,700);d.show();app.processEvents();
  auto*page=static_cast<WritingPage*>(d.findChild<QTextEdit*>());Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
@@ -21,3 +21,4 @@ int main(int argc,char**argv){
  std::cerr<<"after off w="<<w<<" hmax="<<page->horizontalScrollBar()->maximum()<<"\n";req(qAbs(w-2000)<1,"restored size when off");
  std::cerr<<"ok\n";return 0;
 }
+} // namespace fitimg_probe

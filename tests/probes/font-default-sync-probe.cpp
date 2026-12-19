@@ -1,11 +1,11 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include "tests/testfonts.h"
 #include <QtTest/QTest>
 #include <iostream>
+
+namespace font_default_sync_probe {
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
-int main(int argc,char**argv){
+int run(int argc,char**argv){
  // Keep the desktop's font search path; the test dictionary and preferences
  // are isolated independently of XDG_DATA_HOME.
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;QApplication app(argc,argv);app.setApplicationName("Test");
@@ -325,3 +325,4 @@ int main(int argc,char**argv){
  req(!family->isEnabled() && !size->isEnabled(),"mixed Markdown has no rich font controls");
  std::cerr<<"ok\n";return 0;
 }
+} // namespace font_default_sync_probe

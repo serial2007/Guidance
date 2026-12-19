@@ -1,9 +1,8 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 #include <iostream>
 
+namespace line_ending_probe {
 static void check(bool ok, const char *message) {
   if (!ok) {
     std::cerr << "FAIL " << message << '\n';
@@ -11,7 +10,7 @@ static void check(bool ok, const char *message) {
   }
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir temp;
   dataDirectory() = temp.path();
@@ -90,4 +89,6 @@ int main(int argc, char **argv) {
     check(d.close(), "close");
   }
   std::cerr << "ok\n";
+  return 0;
 }
+} // namespace line_ending_probe

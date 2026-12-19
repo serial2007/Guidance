@@ -1,9 +1,9 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include "tests/testfonts.h"
 #include <QtTest/QTest>
 #include <iostream>
+
+namespace table_interaction_probe {
 static void req(bool c,const QString&m){if(!c){std::cerr<<"FAIL "<<m.toStdString()<<"\n";exit(1);}}
 static QAction*findAction(QObject*root,const QString&text){for(auto*a:root->findChildren<QAction*>())if(a->text()==text&&!a->menu())return a;return nullptr;}
 static int tableWidth(QTextTable*t){int sum=0;for(int w:Markdown::widths(t))sum+=w;return sum;}
@@ -11,7 +11,7 @@ static int countFormulas(QTextDocument*doc){int n=0;for(auto b=doc->begin();b.is
 static QStringList formulaSources(QTextDocument*doc){QStringList out;for(auto b=doc->begin();b.isValid();b=b.next())for(auto it=b.begin();!it.atEnd();++it){auto cf=it.fragment().charFormat();if(FormulaMeta::isFormula(cf))out<<cf.property(FormulaMeta::Source).toString();}return out;}
 static QList<QTextBlock> cellBlocks(QTextTable*t,int r,int c){QList<QTextBlock> out;auto cell=t->cellAt(r,c);int last=cell.lastCursorPosition().position();for(auto b=t->document()->findBlock(cell.firstCursorPosition().position());b.isValid()&&b.position()<=last;b=b.next())out<<b;return out;}
 static void typeKeys(QWidget*w,const QString&s){for(QChar ch:s){QKeyEvent e(QEvent::KeyPress,0,Qt::NoModifier,QString(ch));QApplication::sendEvent(w,&e);}QApplication::processEvents();}
-int main(int argc,char**argv){
+int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  const TestFonts fonts;fonts.apply();
  preferences().setValue("fontSize",11);preferences().setValue("zoom",0);preferences().setValue("codeWrap",true);preferences().setValue("fitLargeTables",true);preferences().setValue("fitLargeImages",true);preferences().setValue("pureMarkdown",false);preferences().setValue("autoSave",false);
@@ -357,3 +357,4 @@ int main(int argc,char**argv){
      page->toPlainText().contains("after"),"select all removes even an empty one-cell table");
  std::cerr<<"ok\n";return 0;
 }
+} // namespace table_interaction_probe

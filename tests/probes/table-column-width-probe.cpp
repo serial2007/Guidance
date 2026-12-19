@@ -1,12 +1,12 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 #include <iostream>
+
+namespace table_column_width_probe {
 static void req(bool c,const QString&m){if(!c){std::cerr<<"FAIL "<<m.toStdString()<<"\n";exit(1);}}
 static QAction*findAction(QObject*root,const QString&text){for(auto*a:root->findChildren<QAction*>())if(a->text()==text&&!a->menu())return a;return nullptr;}
 static int tableWidth(QTextTable*t){int sum=0;for(int w:Markdown::widths(t))sum+=w;return sum;}
-int main(int argc,char**argv){
+int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  preferences().setValue("fontSize",11);preferences().setValue("fitLargeTables",true);
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
@@ -217,3 +217,4 @@ int main(int argc,char**argv){
    req(Markdown::widths(t)==manual,"undo growth restores manual widths");
  std::cerr<<"ok\n";return 0;
 }
+} // namespace table_column_width_probe

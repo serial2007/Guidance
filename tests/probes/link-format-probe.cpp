@@ -1,9 +1,8 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include "tests/testfonts.h"
 #include <QtTest/QTest>
 
+namespace link_format_probe {
 static void check(bool ok, const char *why) {
   if (!ok) {
     fprintf(stderr, "FAIL %s\n", why);
@@ -31,7 +30,7 @@ static void convert(QAbstractScrollArea *edit, bool enabled = true) {
   QApplication::processEvents();
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir data;
   dataDirectory() = data.path();
@@ -151,4 +150,6 @@ int main(int argc, char **argv) {
         "source selection preserves other CSS and links");
   QTest::keyClick(source, Qt::Key_Z, Qt::ControlModifier);
   check(source->toPlainText() == original, "undo conversion");
+  return 0;
 }
+} // namespace link_format_probe

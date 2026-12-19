@@ -1,9 +1,8 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 #include <iostream>
 
+namespace inline_exit_probe {
 static void check(bool ok, const char *reason) {
   if (!ok) {
     std::cerr << "FAIL " << reason << '\n';
@@ -11,7 +10,7 @@ static void check(bool ok, const char *reason) {
   }
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir tmp;
   dataDirectory() = tmp.path();
@@ -130,4 +129,6 @@ int main(int argc, char **argv) {
   shaded(true,true);
   trigger("代码块底纹");
   shaded(true,false);
+  return 0;
 }
+} // namespace inline_exit_probe

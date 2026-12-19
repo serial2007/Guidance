@@ -1,8 +1,7 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 
+namespace file_style_probe {
 static void check(bool ok, const char *what) {
   if (!ok)
     qFatal("FAIL %s", what);
@@ -22,7 +21,7 @@ static QByteArray read(const QString &name) {
   return file.readAll();
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
   QApplication app(argc, argv);
   QTemporaryDir root;
@@ -162,4 +161,6 @@ int main(int argc, char **argv) {
   QString error;
   check(!batch.stageFileStyle(other, {}, style, error) && read(other + ".html") == "unrelated",
         "protect unrelated HTML");
+  return 0;
 }
+} // namespace file_style_probe

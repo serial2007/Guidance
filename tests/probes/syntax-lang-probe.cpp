@@ -3,7 +3,9 @@
 #include "rawcode.h"
 #include <QtWidgets>
 #include <iostream>
-int main(int argc, char **argv) {
+
+namespace syntax_lang_probe {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QList<QPair<QString, QString>> cases = {
       {"verilog", "module top; wire a; reg b; always @(posedge clk) begin b <= "
@@ -117,3 +119,4 @@ int main(int argc, char **argv) {
   std::cerr << "large fence ms=" << elapsed.elapsed() << "\n";
   return all ? 0 : 1;
 }
+} // namespace syntax_lang_probe

@@ -1,9 +1,8 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 #include <iostream>
 
+namespace archive_probe {
 static void check(bool ok, QString message) {
   if (!ok) {
     std::cerr << "FAIL " << message.toStdString() << '\n';
@@ -22,7 +21,7 @@ static Branch *secondTree(Diary &d) {
       return t;
   return nullptr;
 }
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir temp;
   const auto first = temp.filePath("一级 词条.zip");
@@ -153,4 +152,6 @@ int main(int argc, char **argv) {
     check(d.close(), "close");
   }
   std::cerr << "ok\n";
+  return 0;
 }
+} // namespace archive_probe

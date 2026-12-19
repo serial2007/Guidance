@@ -1,9 +1,8 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <archive.h>
 #include <archive_entry.h>
 
+namespace epub_probe {
 static void check(bool ok, const QString &why) {
   if (!ok) {
     fprintf(stderr, "FAIL %s\n", qPrintable(why));
@@ -49,7 +48,7 @@ static void fixture(const QString &path, bool toc) {
   archive_write_free(zip);
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir temp;
   const auto from = temp.filePath("from"), to = temp.filePath("to");
@@ -165,4 +164,6 @@ int main(int argc, char **argv) {
       check(book.chapters.first().body.contains("第二段") && book.chapters.last().parent == -1,
             "no bookmarks: one entry per spine page");
   }
+  return 0;
 }
+} // namespace epub_probe

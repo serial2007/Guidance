@@ -1,9 +1,8 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 #include "tests/testfonts.h"
 
+namespace recent_probe {
 static void check(bool ok, const char *what) {
   if (!ok) {
     fprintf(stderr, "FAIL %s\n", what);
@@ -61,7 +60,7 @@ static void saveAs(Diary &d, const QString &file) {
   action(d,"另存为…")->trigger();
   check(QFile::exists(file),"saved a copy");
 }
-int main(int argc,char **argv) {
+int run(int argc,char **argv) {
   QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
   QApplication app(argc,argv);
   const TestFonts fonts;
@@ -530,4 +529,6 @@ int main(int argc,char **argv) {
   check(QFileInfo::exists(managed),"private entry file");
   recent.visitFile(managed,root.filePath("diary.json"));
   check(!recent.markdown({}).contains("Renamed.md"),"opening private file directly doesn't leak path");
+  return 0;
 }
+} // namespace recent_probe

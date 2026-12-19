@@ -1,7 +1,6 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 
+namespace recursive_delete_probe {
 static void check(bool ok, const char *why) {
   if (!ok) {
     fprintf(stderr, "FAIL %s\n", why);
@@ -31,7 +30,7 @@ static void removeTree(QTreeWidget *view, int answers, int first, int second) {
   timer.stop();
   check(count == qMin(answers + 1, 2), "exact confirmation count");
 }
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir data;
   dataDirectory() = data.path();
@@ -111,4 +110,6 @@ int main(int argc, char **argv) {
           "last item clears editor");
     check(d.close(), "close empty dictionary");
   }
+  return 0;
 }
+} // namespace recursive_delete_probe

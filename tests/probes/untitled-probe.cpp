@@ -1,9 +1,8 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 #include <iostream>
 
+namespace untitled_probe {
 static void check(bool ok, const char *reason) {
   if (!ok) {
     std::cerr << "FAIL " << reason << '\n';
@@ -11,7 +10,7 @@ static void check(bool ok, const char *reason) {
   }
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
   QApplication app(argc, argv);
   QTemporaryDir root;
@@ -119,4 +118,6 @@ int main(int argc, char **argv) {
   auto *view = dynamic_cast<WritingPage *>(reopened.findChild<QTextEdit *>());
   check(view && view->toPlainText().contains("more") &&
             view->toPlainText().contains(QChar::ObjectReplacementCharacter), "saved draft content");
+  return 0;
 }
+} // namespace untitled_probe

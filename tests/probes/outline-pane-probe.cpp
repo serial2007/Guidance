@@ -1,10 +1,10 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <iostream>
 #include <QtTest/QTest>
+
+namespace outline_pane_probe {
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
-int main(int argc,char**argv){
+int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  QString dir=data.path()+"/store";QString md=data.path()+"/note.md";{QFile f(md);req(f.open(QIODevice::WriteOnly),"write md");f.write("# H1\n\ntext\n\n## H2\n\n### (a) $x(t)=e^{-at}u(-t),\\ a>0$\n\n### **(b)** $x$ and $y$\n\n### $z$\n");f.close();}
  Diary d(dir,md);req(d.start(),"start");d.resize(1000,600);d.show();app.processEvents();
@@ -177,3 +177,4 @@ int main(int argc,char**argv){
   req(atTop(source), "wrapped source heading starts at top");
  std::cerr<<"ok\n";return 0;
 }
+} // namespace outline_pane_probe

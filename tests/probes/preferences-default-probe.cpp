@@ -1,14 +1,13 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 
+namespace preferences_default_probe {
 static void check(bool ok, const char *what) {
   if (!ok)
     qFatal("FAIL %s", what);
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir dir;
   dataDirectory() = dir.path();
@@ -78,4 +77,6 @@ int main(int argc, char **argv) {
         !settings.value("codeLineNumbers").toBool() && settings.value("markdownOutlineWidth") == 312,
         "preserve code and layout choices");
   verifyZoom(178, 189, 150, 14);
+  return 0;
 }
+} // namespace preferences_default_probe

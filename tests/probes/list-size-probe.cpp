@@ -1,11 +1,11 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include "tests/testfonts.h"
 #include <QtTest/QTest>
 #include <iostream>
+
+namespace list_size_probe {
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
-int main(int argc,char**argv){
+int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  TestFonts().apply();preferences().setValue("fontSize",11);
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
@@ -37,3 +37,4 @@ int main(int argc,char**argv){
  std::cerr<<"mixed size=["<<size->currentText().toStdString()<<"]\n";req(size->currentText()=="11+","mixed shows 11+");
  std::cerr<<"ok\n";return 0;
 }
+} // namespace list_size_probe

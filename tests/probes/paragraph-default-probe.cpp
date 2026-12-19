@@ -1,8 +1,7 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 
+namespace paragraph_default_probe {
 static void check(bool ok, const char *what) {
   if (!ok)
     qFatal("FAIL %s", what);
@@ -47,7 +46,7 @@ static QList<int> style(const QTextBlock &block) {
           qRound(f.textIndent()), qRound(f.topMargin()), qRound(f.bottomMargin()), qRound(f.lineHeight())};
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   qputenv("QT_FORCE_STDERR_LOGGING", "1");
   QApplication app(argc, argv);
   QTemporaryDir root;
@@ -173,4 +172,6 @@ int main(int argc, char **argv) {
     action(d, "保存")->trigger();
     check(d.close(), "close notebook");
   }
+  return 0;
 }
+} // namespace paragraph_default_probe

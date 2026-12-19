@@ -1,8 +1,7 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <iostream>
 
+namespace migration_probe {
 static void check(bool ok, const char *message) {
   if (!ok) {
     std::cerr << "FAIL " << message << '\n';
@@ -10,7 +9,7 @@ static void check(bool ok, const char *message) {
   }
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir temp;
   dataDirectory() = temp.path();
@@ -246,4 +245,6 @@ int main(int argc, char **argv) {
           "rollback cannot overwrite a replacement at the old path");
     check(d.close(), "close after rejected rollback");
   }
+  return 0;
 }
+} // namespace migration_probe

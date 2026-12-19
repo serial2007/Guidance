@@ -1,10 +1,10 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <iostream>
+
+namespace formula_width_probe {
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
 static QString viewBox(const QString&svg){static QRegularExpression re("viewBox=\"([^\"]+)\"");auto m=re.match(svg);return m.hasMatch()?m.captured(1):QString();}
-int main(int argc,char**argv){
+int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  preferences().setValue("fontSize",11);
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
@@ -53,3 +53,4 @@ int main(int argc,char**argv){
  page->grab().save("build/tmp/formula-width-probe.png");
  std::cerr<<"saved\n";return 0;
 }
+} // namespace formula_width_probe

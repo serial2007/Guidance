@@ -1,8 +1,7 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 
+namespace source_image_probe {
 static void check(bool ok, const char *reason) {
   if (!ok) {
     fprintf(stderr, "FAIL %s\n", reason);
@@ -10,7 +9,7 @@ static void check(bool ok, const char *reason) {
   }
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc,argv);
   QTemporaryDir dir;
   dataDirectory()=dir.path();
@@ -146,4 +145,6 @@ int main(int argc, char **argv) {
     check(opened.size()==i+2 && opened.last().toLocalFile()==other,"spaced or escaped destination");
   }
   QDesktopServices::unsetUrlHandler("file");
+  return 0;
 }
+} // namespace source_image_probe

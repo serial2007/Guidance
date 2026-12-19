@@ -1,9 +1,9 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include "tests/testfonts.h"
 #include <QtTest/QTest>
 #include <iostream>
+
+namespace corpus_render_probe {
 static void req(bool c,const QString&m){if(!c){std::cerr<<"FAIL "<<m.toStdString()<<"\n";exit(1);}}
 static QAction*findAction(QObject*root,const QString&text){for(auto*a:root->findChildren<QAction*>())if(a->text()==text)return a;return nullptr;}
 static void setChecked(QAction*a,bool on){if(!a)return;if(a->isChecked()!=on)a->trigger();}
@@ -23,7 +23,7 @@ static QString outsideCodeFences(const QString &md){
  return out;
 }
 static double contrast(QColor a,QColor b){auto lum=[](QColor c){double r=c.redF(),g=c.greenF(),bl=c.blueF();auto f=[](double v){return v<=0.03928?v/12.92:std::pow((v+0.055)/1.055,2.4);};return 0.2126*f(r)+0.7152*f(g)+0.0722*f(bl);};double x=lum(a),y=lum(b);return (std::max(x,y)+0.05)/(std::min(x,y)+0.05);}
-int main(int argc,char**argv){
+int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  TestFonts().apply();
  preferences().setValue("fontSize",11);preferences().setValue("zoom",0);preferences().setValue("codeWrap",true);preferences().setValue("fitLargeImages",true);preferences().setValue("fitLargeTables",true);preferences().setValue("pureMarkdown",false);
@@ -167,3 +167,4 @@ int main(int argc,char**argv){
  req(processed==files.size(),"all corpus files processed");
  std::cerr<<"ok corpus files="<<processed<<"\n";return 0;
 }
+} // namespace corpus_render_probe

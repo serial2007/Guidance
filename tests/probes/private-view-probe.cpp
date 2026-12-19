@@ -1,7 +1,6 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 
+namespace private_view_probe {
 static void check(bool ok, const char *message) {
   if (!ok)
     qFatal("FAIL %s", message);
@@ -13,7 +12,7 @@ template<class T> static T *view(Diary &window) {
   qFatal("missing widget");
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir dir;
   dataDirectory() = dir.path();
@@ -95,4 +94,6 @@ int main(int argc, char **argv) {
   int count = 0;
   view<Branch>(imported)->forEachEntry([&](Item *) { ++count; });
   check(count == 0 && view<Tree>(imported)->entryCount() == 3, "public export omits private branches");
+  return 0;
 }
+} // namespace private_view_probe

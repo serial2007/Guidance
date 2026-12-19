@@ -1,10 +1,9 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include "tests/testfonts.h"
 #include <QtTest/QTest>
 #include <iostream>
 
+namespace format_painter_probe {
 static void check(bool ok, const char *why) {
   if (!ok) {
     std::cerr << "FAIL " << why << '\n';
@@ -12,7 +11,7 @@ static void check(bool ok, const char *why) {
   }
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir root;
   dataDirectory() = root.path();
@@ -202,4 +201,6 @@ int main(int argc, char **argv) {
   paste->trigger();
   check(doc->find("plain").blockFormat().intProperty(QTextFormat::BlockQuoteLevel)==1,
         "paint Markdown quote");
+  return 0;
 }
+} // namespace format_painter_probe

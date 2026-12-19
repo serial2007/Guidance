@@ -1,8 +1,7 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 
+namespace reopen_view_probe {
 static void check(bool ok, const char *what) {
   if (!ok)
     qFatal("%s", what);
@@ -15,7 +14,7 @@ template<class T> static T *widget(Diary &window) {
   qFatal("missing widget");
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir root;
   dataDirectory() = root.path();
@@ -129,4 +128,6 @@ int main(int argc, char **argv) {
     verify(editor, parent, "reopen rendered");
     check(window.close(), "close");
   }
+  return 0;
 }
+} // namespace reopen_view_probe

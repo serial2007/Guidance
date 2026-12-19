@@ -1,8 +1,7 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 
+namespace color_tools_probe {
 static void check(bool ok, const char *reason) {
   if (!ok) {
     fprintf(stderr, "FAIL %s\n", reason);
@@ -10,7 +9,7 @@ static void check(bool ok, const char *reason) {
   }
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   applyInterfaceStyle("Fusion");
   QTemporaryDir root;
@@ -221,4 +220,6 @@ int main(int argc, char **argv) {
   const auto marked=page->document()->find("marked").charFormat();
   check(marked.fontWeight()>=QFont::Bold && marked.fontStrikeOut() &&
         plain(page->document()->find("normal").charFormat()),"clear at end of Markdown emphasis");
+  return 0;
 }
+} // namespace color_tools_probe

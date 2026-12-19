@@ -1,8 +1,7 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 
+namespace source_style_probe {
 static void check(bool ok, const char *what) {
   if (!ok) {
     fprintf(stderr, "FAIL %s\n", what);
@@ -10,7 +9,7 @@ static void check(bool ok, const char *what) {
   }
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir data;
   dataDirectory() = data.path();
@@ -238,4 +237,6 @@ int main(int argc, char **argv) {
   src->setTextCursor(range);
   QTest::keyClick(src, Qt::Key_Delete);
   check(editor->currentMarkdown().contains("tables:[[6,130,170]]"), "table layout follows surviving table");
+  return 0;
 }
+} // namespace source_style_probe

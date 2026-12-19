@@ -1,7 +1,6 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 
+namespace image_sampling_probe {
 static void check(bool ok, const char *what) {
   if (!ok) {
     fprintf(stderr, "FAIL %s\n", what);
@@ -9,7 +8,7 @@ static void check(bool ok, const char *what) {
   }
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   const QByteArray requested = argc > 1 ? QByteArray(argv[1]) : QByteArray("1");
   qputenv("QT_SCALE_FACTOR", requested);
   QApplication app(argc, argv);
@@ -114,4 +113,6 @@ int main(int argc, char **argv) {
       }
     }
   }
+  return 0;
 }
+} // namespace image_sampling_probe

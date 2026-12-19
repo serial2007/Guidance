@@ -1,8 +1,7 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 
+namespace view_history_probe {
 static void check(bool ok, const char *what) {
   if (!ok) {
     fprintf(stderr, "FAIL %s\n", what);
@@ -10,7 +9,7 @@ static void check(bool ok, const char *what) {
   }
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir root;
   dataDirectory() = root.path();
@@ -220,4 +219,6 @@ int main(int argc, char **argv) {
   check(split.count("<a id=\"a&amp;b\"></a>") == 1, "paragraph split preserves a single anchor");
   ed->load(split, {});
   check(ed->jumpToFragment("a&b") && page->textCursor().selectedText() == "正文", "uncached anchor round trip");
+  return 0;
 }
+} // namespace view_history_probe

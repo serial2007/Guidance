@@ -1,14 +1,13 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 
+namespace formula_color_probe {
 static void check(bool ok, const char *what) {
   if (!ok)
     qFatal("FAIL %s", what);
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir root;
   dataDirectory() = root.path();
@@ -96,4 +95,6 @@ int main(int argc, char **argv) {
   check(select(0).background().style() == Qt::NoBrush, "clear without losing formula");
   editor->setPureMarkdownMode(true);
   check(!color->isEnabled() && !highlight->isEnabled(), "pure Markdown");
+  return 0;
 }
+} // namespace formula_color_probe

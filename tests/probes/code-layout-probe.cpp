@@ -1,8 +1,7 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 
+namespace code_layout_probe {
 static void check(bool ok, const char *reason) {
   if (!ok) {
     qCritical() << "FAIL" << reason;
@@ -10,7 +9,7 @@ static void check(bool ok, const char *reason) {
   }
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   qputenv("QT_FORCE_STDERR_LOGGING", "1");
   qputenv("QT_LOGGING_RULES", "qt.qml.*=false;qt.qpa.*=false");
   QApplication app(argc, argv);
@@ -465,4 +464,6 @@ int main(int argc, char **argv) {
   QTest::qWait(40);
   check(page->toPlainText() == "ordinary" && page->document()->begin().layout()->formats().isEmpty(),
         "discard queued native work on document switch");
+  return 0;
 }
+} // namespace code_layout_probe

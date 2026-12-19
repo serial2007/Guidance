@@ -172,6 +172,8 @@ Windows 可执行文件的图标由 KDE Breeze 的 [KWrite 图标](https://inven
 
 回归测试另需 Qt Test、Python 3。字体测试按字形覆盖和实际字宽从系统选取中文、比例及等宽字体。
 
+Linux 和 Windows 共用 `GuidanceProbes`，测试版编辑器只编译一次。CTest 为每项测试单独启动进程。单测可用 `ctest --test-dir build -C Release -R '^search-probe$' --output-on-failure`。
+
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGUIDANCE_BUILD_TESTS=ON
 cmake --build build --config Release --parallel 4

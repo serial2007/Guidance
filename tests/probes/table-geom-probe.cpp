@@ -1,8 +1,8 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <iostream>
-int main(int argc,char**argv){
+
+namespace table_geom_probe {
+int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  QString dir=data.path()+"/store";QDir().mkpath(dir);Diary d(dir);d.start();d.resize(1200,700);d.show();app.processEvents();
  auto*page=static_cast<WritingPage*>(d.findChild<QTextEdit*>());Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
@@ -13,3 +13,4 @@ int main(int argc,char**argv){
   auto cr=page->cursorRect(t->cellAt(r,2).lastCursorPosition());std::cerr<<" last cursorRect "<<cr.x()<<","<<cr.y()<<"\n";}
  return 0;
 }
+} // namespace table_geom_probe

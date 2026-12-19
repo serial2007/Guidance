@@ -1,11 +1,10 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 
+namespace edit_performance_probe {
 // Run a release build with GUIDANCE_BENCH_ROWS=600 for comparable timings.
 // Report durations instead of enforcing hardware-dependent wall clock limits.
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir temp;
   dataDirectory() = temp.path();
@@ -122,3 +121,4 @@ int main(int argc, char **argv) {
     return 8;
   return 0;
 }
+} // namespace edit_performance_probe

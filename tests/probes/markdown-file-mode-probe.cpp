@@ -1,12 +1,12 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 #include <QThread>
 #include <iostream>
+
+namespace markdown_file_mode_probe {
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
 static void wait(int ms){for(int i=0;i<ms/25;i++){QThread::msleep(25);QApplication::processEvents();}}
-int main(int argc,char**argv){
+int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  preferences().setValue("autoSave",true);preferences().setValue("undoLimit",50);
  {
@@ -203,3 +203,4 @@ int main(int argc,char**argv){
   req(Markdown::write(view->document(),true).contains("$x^4$"),"failed save preserves redo");
   std::cerr<<"ok\n";return 0;
 }
+} // namespace markdown_file_mode_probe

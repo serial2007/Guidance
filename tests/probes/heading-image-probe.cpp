@@ -1,8 +1,7 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include "tests/testfonts.h"
 
+namespace heading_image_probe {
 static void check(bool ok, const char *why) {
   if (!ok) {
     fprintf(stderr, "FAIL %s\n", why);
@@ -10,7 +9,7 @@ static void check(bool ok, const char *why) {
   }
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir dir;
   dataDirectory() = dir.path();
@@ -86,4 +85,6 @@ int main(int argc, char **argv) {
   check(page->document()->begin().text().endsWith(QChar::ObjectReplacementCharacter) &&
             page->toPlainText().count(citation) == 2,
         "inline icon and code stay literal");
+  return 0;
 }
+} // namespace heading_image_probe

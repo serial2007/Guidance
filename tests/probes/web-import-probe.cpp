@@ -1,16 +1,15 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QTcpServer>
 #include <QTcpSocket>
 
+namespace web_import_probe {
 static void check(bool ok, const QString &why) {
   if (!ok) {
     fprintf(stderr, "FAIL %s\n", qPrintable(why));
     std::exit(1);
   }
 }
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir dir;
   dataDirectory() = dir.path();
@@ -159,4 +158,6 @@ int main(int argc, char **argv) {
   check(edit.importWebPage(QUrl::fromLocalFile(path), error), error);
   check(edit.findChild<QMarkdownTextEdit *>()->toPlainText().contains("](assets/"),
         "source import");
+  return 0;
 }
+} // namespace web_import_probe

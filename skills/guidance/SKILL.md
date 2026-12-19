@@ -9,6 +9,8 @@ description: 在 Guidance 离线词典与日记软件中创建、整理或修复
 
 修复 Guidance 软件时，把用户指出的现象当作复现样例。先查共同原因，沿用同一逻辑的操作、入口和边界情况一起排查，在公共路径修复，补上同类操作和旧故障的回归验证。先查现有代码和历史，复用已有实现。清理重复代码时保持原有行为、执行顺序和撤销边界，功能修复与清理分开提交。GCC、Clang 的 Release 构建默认使用 `-O3`，核对实际编译参数。
 
+在 Linux 编译和运行回归，Windows 只静态检查。两端共用 `GuidanceProbes`，测试版编辑器只编译一次，CTest 逐项启动独立进程。新增测试放在 `tests/probes/`，用文件名将连字符换成下划线作为命名空间，入口 `int run(int argc, char **argv)` 显式返回状态。清理 `build/` 时核对旧产物，保留当前程序、用户文件及备份。
+
 ## 命令行
 
 - `Guidance --cli help` 查语法。日记本命令显式传 `--notebook 目录`。读取一行 UTF-8 JSON，核对退出码和 `ok`。用 `list`、`search 关键词 --titles` 定位 ID 和 `path`，`--root ID` 限定子树；`next` 非空就用 `--offset` 续查。`read ID` 返回 `markdown` 和 `revision`。只在授权范围内加 `--private`，新建私密词条同时加 `--secret`。

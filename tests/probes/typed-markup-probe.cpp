@@ -1,9 +1,8 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 #include <iostream>
 
+namespace typed_markup_probe {
 static void check(bool success, const char *why) {
   if (!success) {
     std::cerr << "FAIL " << why << '\n';
@@ -11,7 +10,7 @@ static void check(bool success, const char *why) {
   }
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir temp;
   dataDirectory() = temp.path();
@@ -621,4 +620,6 @@ int main(int argc, char **argv) {
   page->pasteRich();
   check(page->document()->find("text").charFormat().fontFixedPitch() &&
             page->document()->find("text").charFormat().fontPointSize() != 40, "literal paste");
+  return 0;
 }
+} // namespace typed_markup_probe

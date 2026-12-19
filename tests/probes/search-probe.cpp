@@ -1,8 +1,7 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 
+namespace search_probe {
 static void check(bool ok, const char *message) {
   if (!ok) {
     fprintf(stderr, "FAIL %s\n", message);
@@ -22,7 +21,7 @@ template<class T> static T *view(QWidget &window) {
   qFatal("missing view");
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QTemporaryDir data, config;
   qputenv("XDG_CONFIG_HOME", config.path().toUtf8());
   QApplication app(argc, argv);
@@ -332,4 +331,6 @@ int main(int argc, char **argv) {
   check(single.start(), "standalone start");
   named<QAction>(single, "查找")->trigger();
   check(!named<QCheckBox>(single, "跨文件")->isEnabled(), "standalone has no notebook traversal");
+  return 0;
 }
+} // namespace search_probe

@@ -1,10 +1,9 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include "tests/testfonts.h"
 #include <QtTest/QTest>
 #include <iostream>
 
+namespace body_line_probe {
 static void check(bool ok, const char *reason) {
   if (!ok) {
     std::cerr << "FAIL " << reason << '\n';
@@ -12,7 +11,7 @@ static void check(bool ok, const char *reason) {
   }
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir temp;
   dataDirectory() = temp.path();
@@ -199,4 +198,6 @@ int main(int argc, char **argv) {
   ed->load("```cpp\nfirst\nsecond\n```\n\n# Heading\n\n- one\n- two\n", "");
   check(inputFont() != fonts.latin, "code keeps monospace IME");
   check(Markdown::write(page->document(), true).contains("first\nsecond\n```"), "code intact");
+  return 0;
 }
+} // namespace body_line_probe

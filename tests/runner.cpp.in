@@ -1,0 +1,17 @@
+#include <QByteArray>
+#include <cstdio>
+
+@probe_declarations@
+int main(int argc, char **argv) {
+  static const struct {
+    const char *name;
+    int (*run)(int, char **);
+  } probes[] = {
+@probe_cases@  };
+  const auto name = qgetenv("GUIDANCE_PROBE");
+  for (const auto &probe : probes)
+    if (name == probe.name)
+      return probe.run(argc, argv);
+  std::fprintf(stderr, "Unknown GUIDANCE_PROBE: %s\n", name.constData());
+  return 2;
+}

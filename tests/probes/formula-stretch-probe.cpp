@@ -1,11 +1,12 @@
 #include "formula.h"
 
+namespace formula_stretch_probe {
 static void check(bool ok, const char *reason) {
   if (!ok)
     qFatal("%s", reason);
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir temp;
   dataDirectory() = temp.path();
@@ -66,4 +67,6 @@ int main(int argc, char **argv) {
         check((qAlpha(image.pixel(x, 5)) > 128) == (x >= 20 && x < 100), "legacy connector extent");
   }
   Formula::shutdown();
+  return 0;
 }
+} // namespace formula_stretch_probe

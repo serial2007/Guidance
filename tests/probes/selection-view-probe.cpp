@@ -1,8 +1,7 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 
+namespace selection_view_probe {
 static int failures = 0;
 static void check(bool ok, const char *what) {
   if (!ok) {
@@ -15,7 +14,7 @@ static QPoint scroll(QAbstractScrollArea *edit) {
   return {edit->horizontalScrollBar()->value(), edit->verticalScrollBar()->value()};
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir dir;
   dataDirectory() = dir.path();
@@ -152,3 +151,4 @@ int main(int argc, char **argv) {
   check(source->textCursor() == hit, "source caret at click");
   return failures != 0;
 }
+} // namespace selection_view_probe

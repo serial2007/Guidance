@@ -1,8 +1,7 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 
+namespace multi_window_probe {
 static void check(bool ok, const char *message) {
   if (!ok) {
     fprintf(stderr, "FAIL %s\n", message);
@@ -39,7 +38,7 @@ static Diary *openEntry(QTreeWidget *tree, Item *item) {
       return d;
   qFatal("missing new window");
 }
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QTemporaryDir data, config;
   qputenv("XDG_CONFIG_HOME", config.path().toUtf8());
   QApplication app(argc, argv);
@@ -209,4 +208,6 @@ int main(int argc, char **argv) {
   action(y, "只读模式")->trigger();
   check(!p->isReadOnly() && p->toPlainText() == "new file", "acquire reloads before editing");
   check(y.close(), "standalone close");
+  return 0;
 }
+} // namespace multi_window_probe

@@ -1,15 +1,14 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include "tests/testfonts.h"
 #include <QtTest/QTest>
 
+namespace table_spacing_probe {
 static void check(bool ok, const char *message) {
   if (!ok)
     qFatal("%s", message);
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir data;
   dataDirectory() = data.path();
@@ -102,4 +101,6 @@ int main(int argc, char **argv) {
     page->moveCursor(QTextCursor::End);
     check(page->cursorRect().top() - borders().last() >= gap - 2, "table touches following formula");
   }
+  return 0;
 }
+} // namespace table_spacing_probe

@@ -1,11 +1,10 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 
+namespace line_stability_probe {
 // Check actual baselines as well as the underlying paragraph separators.
 // An edit must already be correct before deferred layout and serialization.
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   qInstallMessageHandler([](QtMsgType type, const QMessageLogContext &, const QString &message) {
     if (type == QtFatalMsg || type == QtInfoMsg) {
       fprintf(stderr, "%s\n", qPrintable(message));
@@ -609,3 +608,4 @@ int main(int argc, char **argv) {
   }
   return 0;
 }
+} // namespace line_stability_probe

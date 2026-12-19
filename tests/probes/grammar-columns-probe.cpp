@@ -1,9 +1,8 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <QtTest/QTest>
 #include <iostream>
 
+namespace grammar_columns_probe {
 static void check(bool ok, const char *message) {
   if (!ok) {
     std::cerr << "FAIL " << message << '\n';
@@ -11,7 +10,7 @@ static void check(bool ok, const char *message) {
   }
 }
 
-int main(int argc, char **argv) {
+int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir data;
   dataDirectory() = data.path();
@@ -223,4 +222,6 @@ int main(int argc, char **argv) {
   check(outline->isChecked() && diary.findChild<QTreeWidget *>("headingOutline")->isVisible(),
         "standalone restores outline");
   check(diary.close(), "close markdown");
+  return 0;
 }
+} // namespace grammar_columns_probe

@@ -1,10 +1,10 @@
-#define main appMain
-#include "main.cpp"
-#undef main
+#include "tests/probe.h"
 #include <iostream>
+
+namespace verilog_paste_probe {
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
 static void dump(QTextDocument*doc,const char*tag){std::cerr<<"== "<<tag<<" blocks="<<doc->blockCount()<<"\n";for(auto b=doc->begin();b.isValid();b=b.next()){std::cerr<<"["<<b.text().left(40).toStdString()<<"] code="<<Markdown::code(b)<<" lang="<<b.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage).toStdString()<<" lm="<<b.blockFormat().leftMargin()<<" bg="<<(b.blockFormat().hasProperty(QTextFormat::BackgroundBrush))<<" fixed="<<QTextCursor(b).charFormat().fontFixedPitch()<<"\n";}}
-int main(int argc,char**argv){
+int run(int argc,char**argv){
  QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  preferences().setValue("fontSize",11);
@@ -59,3 +59,4 @@ int main(int argc,char**argv){
    verify();
  }
  return 0;}
+} // namespace verilog_paste_probe
