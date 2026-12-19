@@ -223,6 +223,24 @@ int run(int argc, char **argv) {
   check(percent->text()=="4000%", "limit typed percent");
   reset->click();
   check(percent->text()=="100%" && ZoomMeta::factor(page->document())==1, "reset icon");
+  // A small zoom step can change the heading height but leave body metrics
+  // unchanged. The tail must still be laid out before jumping or painting.
+  const auto paragraphs = QString("在通信子网中，中间节点常用哪些参数判断拥塞的产生？"
+                                  " TCP/IP 体系结构的传输层包含哪两个协议？\n\n").repeated(80);
+  ed->load("## 传输层\n\n" + paragraphs + "习题 ^exercise\n\n" + paragraphs, {});
+  enter("181", Qt::Key_Return);
+  check(ed->jumpToFragment("^exercise"), "jump into a long text document");
+  for (int scale : {182, 185, 186, 190, 194}) {
+    enter(QString::number(scale), Qt::Key_Return);
+    const auto target = page->textCursor().block();
+    check(target.layout()->lineCount() && target.next().layout()->lineCount() &&
+              page->viewport()->rect().intersects(page->cursorRect(QTextCursor(target))),
+          "zoom keeps the jump destination and following text visible");
+    const auto frame = page->viewport()->grab().toImage();
+    app.processEvents();
+    check(frame == page->viewport()->grab().toImage(), "zoom settles without a second frame shift");
+  }
+  reset->click();
   mode->click();
   check(percent->text()=="189%","body reset keeps source zoom");
   ed->load("# Heading\n\n`code`", "");

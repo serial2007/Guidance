@@ -1193,6 +1193,15 @@ public:
   }
 
   auto deferReflow() { return QScopedValueRollback<bool>(reflowing, true); }
+  void finishDeferredLayout() {
+    auto *doc = document();
+    if (doc->isLayoutEnabled())
+      return;
+    doc->setLayoutEnabled(true);
+    // Qt lays out long documents in chunks. A subsequent format change can
+    // leave the unprocessed tail with zero lines, even after scrolling to it.
+    doc->documentLayout()->documentSize();
+  }
   QRect blockCaretRect() const {
     auto rect = cursorRect();
     const auto c = textCursor();
@@ -1546,10 +1555,9 @@ public:
       }
       cursor.endEditBlock();
     }
-    // During initial import install both the text margins and the final
-    // line grid before Qt shapes the document for the first time.
-    if (!local && !doc->isLayoutEnabled())
-      doc->setLayoutEnabled(true);
+    // On import and zoom, install the margins and line grid before shaping.
+    if (!local)
+      finishDeferredLayout();
     for (auto b = first; b.isValid() && b != stop; b = b.next()) {
       if (!b.blockFormat().hasProperty(LayoutMeta::BodyLeading))
         continue;
@@ -1892,6 +1900,7 @@ public:
     QHash<int, double> codeLineWidths;
     QSet<int> codeVisualPositions;
     if (!codeWrap) {
+      finishDeferredLayout();
       QList<int> runPositions;
       bool runOverflow = false;
       auto flushCodeRun = [&] {
@@ -1930,8 +1939,6 @@ public:
     const auto tables = Markdown::tables(doc);
     QHash<QTextTable *, int> wideTableOrigins;
     double leftOverflow = 0.0;
-    if (!fitTables && !tables.isEmpty() && !doc->isLayoutEnabled())
-      doc->setLayoutEnabled(true);
     for (auto *table : tables) {
       if (!table || table->columns() < 1)
         continue;
@@ -1967,6 +1974,8 @@ public:
       const int available = qMax(cols, vpW - 2 * side - 4);
       const int minimum = qMin(20, available / cols);
       const bool fitContent = old.boolProperty(TableMeta::ContentFit);
+      if (fitContent || !fitTables)
+        finishDeferredLayout();
       QList<int> widths = fitContent ? contentWidths(table) : Markdown::baseWidths(table);
       QStringList pct;
       if (old.hasProperty(TableMeta::PercentInfo)) {
@@ -2347,8 +2356,7 @@ public:
     }
     // Visual line groups depend on the final margins and column widths.
     if (mayHaveObjects) {
-      if (!doc->isLayoutEnabled())
-        doc->setLayoutEnabled(true);
+      finishDeferredLayout();
       alignFormulas();
     }
     stabilizeBodyLines();
@@ -6352,7 +6360,6 @@ private:
       QScopedValueRollback<bool> automatic(page->history.automatic, true);
       // The default font, explicit sizes and viewport margins belong to
       // the same zoom step. Do not lay out intermediate font sizes.
-      const bool layoutEnabled = doc->isLayoutEnabled();
       doc->setLayoutEnabled(false);
       QTextCursor batch(doc);
       batch.beginEditBlock();
@@ -6361,9 +6368,8 @@ private:
       applyDocumentZoom(currentZoomFactor());
       page->updateScrollPastEnd();
       batch.endEditBlock();
-      doc->setLayoutEnabled(layoutEnabled);
+      page->updateChineseIndents();
     }
-    page->updateChineseIndents();
     page->reflowLayout();
     page->viewport()->update();
   }
@@ -7736,14 +7742,6 @@ private:
       page->updateChineseIndents();
       applyCodeHighlighting(true);
       page->updateScrollPastEnd();
-      auto *doc = page->document();
-      // Only content-sized tables and overflow code need pre-layout metrics.
-      const auto tables = Markdown::tables(doc);
-      if (codeWrapMode() == CodeWrap::Overflow ||
-          std::any_of(tables.cbegin(), tables.cend(), [](QTextTable *t) {
-            return t->format().boolProperty(TableMeta::ContentFit);
-          }))
-        doc->setLayoutEnabled(true);
     }
     page->reflowLayout();
     page->document()->setUndoRedoEnabled(true);
