@@ -7,6 +7,10 @@ find_package(LibArchive REQUIRED)
 find_package(Threads REQUIRED)
 if(MSVC)
   add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/bigobj;/Zc:__cplusplus>")
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND
+       NOT CMAKE_CXX_FLAGS_RELEASE MATCHES "(^| )-O([0-3sgz]|fast)?( |$)")
+  # Most toolchains already select -O3. Respect explicit optimization overrides.
+  add_compile_options("$<$<CONFIG:Release>:-O3>")
 endif()
 if(WIN32)
   add_compile_definitions(NOMINMAX)

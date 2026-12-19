@@ -156,10 +156,12 @@ Guidance --cli save --window 窗口ID
 需要 Qt 6.5 以上（Widgets、Svg、PrintSupport、Network、Qml、Xml，Linux 另需 DBus）、ICU、libarchive、zlib 和 CMake 3.17 以上。在项目根目录执行：
 
 ```bash
-cmake -S . -B build -G Ninja
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ./build/Guidance
 ```
+
+GCC 和 Clang 的 Release 构建默认启用 `-O3`。
 
 Windows 使用与 Qt、ICU、libarchive 和 zlib 匹配的工具链，默认无控制台。调试时可加 `-DGUIDANCE_WINDOWS_CONSOLE=ON`。构建时默认用 `windeployqt` 部署 Qt 和插件，并将 ICU、libarchive、zlib 等运行库复制到 `Guidance.exe` 旁。非标准目录的 DLL 可在构建前将所在目录加入 `PATH`。如需自行部署可用 `-DGUIDANCE_DEPLOY_WINDOWS=OFF`。
 
@@ -170,7 +172,7 @@ Windows 可执行文件的图标由 KDE Breeze 的 [KWrite 图标](https://inven
 回归测试另需 Qt Test、Python 3。字体测试按字形覆盖和实际字宽从系统选取中文、比例及等宽字体。
 
 ```sh
-cmake -S . -B build -DGUIDANCE_BUILD_TESTS=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGUIDANCE_BUILD_TESTS=ON
 cmake --build build --config Release --parallel 4
 ctest --test-dir build -C Release --output-on-failure
 ```
