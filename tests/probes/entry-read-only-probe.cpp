@@ -13,6 +13,14 @@ static void toggle(QTreeWidget *view, Item *item, bool checked) {
   QTimer::singleShot(0, view, [&] {
     auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
     check(menu, "missing context menu");
+    bool canReveal = false;
+    for (auto *action : menu->actions())
+      if (action->text() == "打开所在文件夹") {
+        const auto target = QDir::fromNativeSeparators(action->statusTip());
+        canReveal = action->isEnabled() && target.endsWith("/" + item->data(0, EntryFile).toString())
+                    && QFileInfo(target).isFile();
+      }
+    check(canReveal, "reveal must target the clicked entry even under inherited protection");
     for (auto *action : menu->actions()) {
       if (!action->text().startsWith("只读"))
         continue;

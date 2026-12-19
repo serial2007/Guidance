@@ -6,6 +6,7 @@
 #include "storage/epub.h"
 #include "storage/mdstore.h"
 #include "app/recent.h"
+#include "app/filemanager.h"
 #include "cli/cli.h"
 #include "cli/documentcli.h"
 #include <QProcess>
@@ -210,6 +211,15 @@ class NotebookWindow : public QMainWindow {
     };
     connect(folderView, &QTreeView::clicked, this, open);
     connect(folderView, &QTreeView::activated, this, open);
+    folderView->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(folderView, &QTreeView::customContextMenuRequested, this, [this](QPoint pos) {
+      const auto index = folderView->indexAt(pos);
+      if (!index.isValid())
+        return;
+      QMenu menu;
+      FileManager::addRevealAction(menu, this, folderModel->filePath(index));
+      menu.exec(folderView->viewport()->mapToGlobal(pos));
+    });
   }
   bool markdownUiConfigured = false;
   bool markdownFileDirty = false;
@@ -3743,6 +3753,19 @@ public:
                       return;
                     openWindow(QFileInfo(path).absolutePath(), {}, {}, id, manualReadOnly);
                   });
+                  const auto dir = QFileInfo(path).absoluteDir();
+                  const auto file = clicked->data(0, EntryFile).toString();
+                  const auto mount = clicked->data(0, Mount).toString();
+                  QString target;
+                  if (!mount.isEmpty())
+                    target = MdStore::mountPath(dir, mount);
+                  else if (!file.isEmpty()) {
+                    target = dir.absoluteFilePath(file);
+                    // An inferred parent can have a directory but no page yet.
+                    if (!QFileInfo::exists(target) && QFileInfo(target.chopped(3)).isDir())
+                      target.chop(3);
+                  }
+                  FileManager::addRevealAction(menu, this, target);
                   menu.addSeparator();
                 }
                 if (markdownFileMode) {
