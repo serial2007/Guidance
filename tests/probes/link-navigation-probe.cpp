@@ -97,12 +97,49 @@ static void captionClicks(const QTemporaryDir &root) {
       const auto selection = edit->textCursor().selectedText();
       QTest::mouseClick(view, Qt::LeftButton, Qt::ControlModifier, pos);
       check(clicks.size() == 3 && edit->textCursor().selectedText() == selection, "Ctrl click retains selection");
+      edit->moveCursor(QTextCursor::Start);
+      QTest::mousePress(view, Qt::LeftButton, {}, pos);
+      QTest::mouseMove(view, point(8));
+      QTest::mouseRelease(view, Qt::LeftButton, Qt::ControlModifier, point(8));
+      check(clicks.size() == 3 && edit->textCursor().hasSelection(), "late Ctrl does not follow a drag");
     }
     editor->setReadOnly(false);
   };
   exercise(page);
   editor->showSource(true);
   exercise(source);
+  editor->showSource(false);
+  editor->load("alpha\n\n[" + title + "](" + href + ")\n\n- [ ] work", {});
+  auto *tool = window.findChild<QToolButton *>("highlightColorButton");
+  QTest::mouseDClick(tool, Qt::LeftButton, {}, {8, 8});
+  QTest::mouseRelease(tool, Qt::LeftButton, {}, {8, 8});
+  auto at = [&](const QString &word, int offset) {
+    auto c = page->document()->find(word);
+    c.setPosition(c.selectionStart() + offset);
+    return page->cursorRect(c).center();
+  };
+  auto *view = page->viewport();
+  clicks.clear();
+  QTest::mousePress(view, Qt::LeftButton, {}, at("alpha", 0));
+  QTest::mouseMove(view, at("alpha", 5));
+  QTest::mouseRelease(view, Qt::LeftButton, {}, at("alpha", 5));
+  auto retained = [&] {
+    QApplication::processEvents();
+    check(clicks.isEmpty() && page->textCursor().selectedText() == "alpha" &&
+          page->document()->find("alpha").charFormat().background().style() != Qt::NoBrush,
+          "unrelated release must not reapply the highlighter");
+  };
+  retained();
+  for (bool outside : {true, false}) {
+    QTest::mousePress(view, Qt::LeftButton, Qt::ControlModifier, at(title, 2));
+    QTest::mouseRelease(view, Qt::LeftButton, outside ? Qt::ControlModifier : Qt::NoModifier,
+                        outside ? at("work", 2) : at(title, 2));
+    retained();
+  }
+  QTest::mouseClick(view, Qt::LeftButton, {}, at("work", 0) - QPoint(10, 0));
+  retained();
+  check(page->document()->find("work").blockFormat().marker() == QTextBlockFormat::MarkerType::Checked,
+        "task toggled while painting");
 }
 
 int run(int argc, char **argv) {

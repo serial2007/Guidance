@@ -1780,12 +1780,11 @@ public:
         (event->type() == QEvent::FocusIn || event->type() == QEvent::MouseButtonPress))
       fillFonts(true);
     const auto type = event->type();
-    if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick ||
-        type == QEvent::MouseButtonRelease) {
+    if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick) {
       auto *mouse = static_cast<QMouseEvent *>(event);
       if (mouse->button() != Qt::LeftButton)
         return false;
-      if (paintButtons.contains(watched) && type != QEvent::MouseButtonRelease) {
+      if (paintButtons.contains(watched)) {
         auto *button = static_cast<QToolButton *>(watched);
         auto *action = button->defaultAction();
         if (button->menu()) {
@@ -1813,22 +1812,15 @@ public:
         firstPaintClick = page->textCursor().hasSelection() ? nullptr : button;
         typingBeforeClick = page->currentCharFormat();
       }
-      if (watched == page->viewport() && paintingSelection()) {
-        if (type == QEvent::MouseButtonRelease) {
-          const auto selection = page->textCursor();
-          QTimer::singleShot(0, this, [this, action = paintAction, selection] {
-            if (paintAction == action && page->textCursor() == selection)
-              applyPainterSelection();
-          });
-        } else if (!mouse->modifiers().testFlag(Qt::ShiftModifier) && page->textCursor().hasSelection()) {
-          // Only a press inside the old range can start a text drag. Never
-          // collapse at its old end: it may be many screens away.
-          const auto selection = page->textCursor();
-          const auto hit = page->cursorForPosition(mouse->position().toPoint());
-          if (hit.position() >= selection.selectionStart() && hit.position() <= selection.selectionEnd()) {
-            const auto keep = keepTextView(page);
-            page->setTextCursor(hit);
-          }
+      if (watched == page->viewport() && paintingSelection() &&
+          !mouse->modifiers().testFlag(Qt::ShiftModifier) && page->textCursor().hasSelection()) {
+        // Only a press inside the old range can start a text drag. Never
+        // collapse at its old end: it may be many screens away.
+        const auto selection = page->textCursor();
+        const auto hit = page->cursorForPosition(mouse->position().toPoint());
+        if (hit.position() >= selection.selectionStart() && hit.position() <= selection.selectionEnd()) {
+          const auto keep = keepTextView(page);
+          page->setTextCursor(hit);
         }
       }
     }

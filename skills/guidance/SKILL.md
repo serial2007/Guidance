@@ -15,6 +15,8 @@ description: 在 Guidance 离线词典与日记软件中创建、整理或修复
 
 Guidance 原创代码和文档采用 MIT 许可证。第三方组件和图标分别按各自原始来源核对授权，包括组件随附和转换格式后的图标。保留上游版权、许可文件及来源链接，同步 README 的许可证说明。
 
+鼠标操作要分别模拟按下、移动和松开。提前松开 `Ctrl`、移出链接、拖选结束前按 `Ctrl`、勾选任务框和调整尺寸时，核对跳转次数、旧选区格式及撤销边界。只在完成文字选择时应用连续格式。
+
 ## 命令行
 
 - `Guidance --cli help` 查语法。日记本命令显式传 `--notebook 目录`。读取一行 UTF-8 JSON，核对退出码和 `ok`。用 `list`、`search 关键词 --titles` 定位 ID 和 `path`，`--root ID` 限定子树；`next` 非空就用 `--offset` 续查。`read ID` 返回 `markdown` 和 `revision`。只在授权范围内加 `--private`，新建私密词条同时加 `--secret`。

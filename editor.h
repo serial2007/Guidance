@@ -5402,10 +5402,12 @@ public:
 };
 
 class MarkdownSourceEdit : public QMarkdownTextEdit {
+public:
   struct Link {
     QString href;
     bool image = false;
   };
+private:
   Link pressedLink;
 public:
   bool linkPage = false;
@@ -5429,6 +5431,12 @@ public:
     if (const auto image = imageAt(hit); !image.isEmpty())
       return {image, true};
     return {getMarkdownUrlAtPosition(hit.block().text(), hit.positionInBlock())};
+  }
+  void follow(const Link &link) {
+    if (!link.image)
+      emit urlClicked(link.href);
+    else if (openImage)
+      openImage(link.href);
   }
   QString imageAt(const QTextCursor &cursor) const {
     if (cursor.isNull())
@@ -5498,6 +5506,13 @@ protected:
     // The Markdown widget implements its own indentation, line moves and cut.
     if (isReadOnly() && event->type() == QEvent::KeyPress)
       return QPlainTextEdit::eventFilter(object, event);
+    // Editor owns Ctrl-clicks. The upstream filter also opens links when
+    // Ctrl was only pressed at the end of an ordinary selection drag.
+    if (object == viewport() && event->type() == QEvent::MouseButtonRelease &&
+        static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
+      _mouseButtonDown = false;
+      return QPlainTextEdit::eventFilter(object, event);
+    }
     return QMarkdownTextEdit::eventFilter(object, event);
   }
   void keyReleaseEvent(QKeyEvent *event) override {
@@ -5527,10 +5542,7 @@ protected:
     const auto link = linkAt(event->pos());
     if (link.href != pressed.href || link.image != pressed.image)
       return;
-    if (!link.image)
-      emit urlClicked(link.href);
-    else if (openImage)
-      openImage(link.href);
+    follow(link);
   }
   bool hasMarkdownUrlAt(const QTextCursor &cursor) override {
     return !imageAt(cursor).isEmpty() || QMarkdownTextEdit::hasMarkdownUrlAt(cursor);
@@ -5625,7 +5637,7 @@ private:
   Office *office = new Office(page, &formatting);
   MarkdownSourceEdit *source = new MarkdownSourceEdit;
   QString pressedLink;
-  QString pressedImage;
+  MarkdownSourceEdit::Link controlLink;
   QString sourceImageFile(const QString &name) const {
     const auto path = ImageFiles::localPath(page->document()->baseUrl(), name);
     if (path.isEmpty() || !QFileInfo(path).isFile() || QImageReader::imageFormat(path).isEmpty())
@@ -9302,9 +9314,7 @@ private:
   }
   bool followPressedLink(QMouseEvent *mouse) {
     const auto pressed = std::exchange(pressedLink, {});
-    if (pressed.isEmpty() ||
-        (!mouse->modifiers().testFlag(Qt::ControlModifier) &&
-         (mouse->modifiers() != Qt::NoModifier || page->textCursor().hasSelection())) ||
+    if (pressed.isEmpty() || mouse->modifiers() != Qt::NoModifier || page->textCursor().hasSelection() ||
         page->anchorAt(mouse->position().toPoint()) != pressed)
       return false;
     mouseOrigin.reset();
@@ -9514,35 +9524,33 @@ private:
         return true;
       }
     }
-    if (object == page->viewport() &&
+    if ((object == page->viewport() || object == source->viewport()) &&
         (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease)) {
       auto *mouse = static_cast<QMouseEvent *>(event);
       if (mouse->button() == Qt::LeftButton) {
         const bool control = mouse->modifiers().testFlag(Qt::ControlModifier);
-        if (event->type() == QEvent::MouseButtonPress) {
-          const bool follow = control || (mouse->modifiers() == Qt::NoModifier &&
-                                           (page->linkPage || !linksRequireCtrl()));
-          pressedLink = follow ? page->anchorAt(mouse->position().toPoint()) : QString();
-          return control && !pressedLink.isEmpty();
-        }
-        // Ctrl-click bypasses the editor so it never moves the selection.
-        if (control)
-          return followPressedLink(mouse);
-      }
-    }
-    if (object == source->viewport() &&
-        (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease)) {
-      auto *mouse = static_cast<QMouseEvent *>(event);
-      if (mouse->button() == Qt::LeftButton) {
+        const bool rich = object == page->viewport();
         const auto pos = mouse->position().toPoint();
+        auto target = [&] {
+          return rich ? MarkdownSourceEdit::Link{page->anchorAt(pos)} : source->linkAt(pos);
+        };
         if (event->type() == QEvent::MouseButtonPress) {
-          pressedImage = mouse->modifiers().testFlag(Qt::ControlModifier) ? source->imageAt(pos) : QString();
-          if (!pressedImage.isEmpty())
-            return true;
-        } else if (!pressedImage.isEmpty()) {
-          const auto name = std::exchange(pressedImage, {});
-          if (mouse->modifiers().testFlag(Qt::ControlModifier) && source->imageAt(pos) == name)
-            source->openImage(name);
+          pressedLink = rich && mouse->modifiers() == Qt::NoModifier && (page->linkPage || !linksRequireCtrl())
+                            ? page->anchorAt(pos) : QString();
+          controlLink = control ? target() : MarkdownSourceEdit::Link{};
+          return !controlLink.href.isEmpty();
+        }
+        // A captured press owns its release even when Ctrl was released
+        // early or the pointer left the link. Never rebrush the old selection.
+        if (!controlLink.href.isEmpty()) {
+          const auto pressed = std::exchange(controlLink, {});
+          const auto hit = target();
+          if (control && hit.href == pressed.href && hit.image == pressed.image) {
+            if (!rich)
+              source->follow(hit);
+            else if (activateLink)
+              activateLink(hit.href);
+          }
           return true;
         }
       }
@@ -10354,8 +10362,12 @@ public:
     // A press inside selected text leaves the old selection in place until
     // QTextEdit processes the release. Only then can we distinguish a drag.
     page->selectionFinished = [this](QMouseEvent *mouse) {
-      if (!followPressedLink(mouse))
-        finishCursorMove(mouseOrigin);
+      if (followPressedLink(mouse))
+        return;
+      finishCursorMove(mouseOrigin);
+      // Checkbox clicks and resize handles consume their own releases.
+      // Only a completed editor selection can apply the current brush.
+      office->applyPainterSelection();
     };
     source->selectionFinished = [this] { finishCursorMove(mouseOrigin); };
     connect(outline, &QTreeWidget::itemClicked, this, jump);
