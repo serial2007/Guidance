@@ -1,0 +1,154 @@
+#define main appMain
+#include "main.cpp"
+#undef main
+#include <QtTest/QTest>
+
+static int failures = 0;
+static void check(bool ok, const char *what) {
+  if (!ok) {
+    fprintf(stderr, "FAIL: %s\n", what);
+    ++failures;
+  }
+}
+
+static QPoint scroll(QAbstractScrollArea *edit) {
+  return {edit->horizontalScrollBar()->value(), edit->verticalScrollBar()->value()};
+}
+
+int main(int argc, char **argv) {
+  QApplication app(argc, argv);
+  QTemporaryDir dir;
+  dataDirectory() = dir.path();
+  initializePreferences(preferences());
+  Diary window(dir.path());
+  if (!window.start())
+    return 1;
+  window.resize(1600, 700);
+  window.show();
+  window.activateWindow();
+  Editor *editor = nullptr;
+  for (auto *w : window.findChildren<QWidget *>())
+    if ((editor = dynamic_cast<Editor *>(w)))
+      break;
+  auto *page = window.findChild<QTextEdit *>();
+  auto *source = window.findChild<QMarkdownTextEdit *>();
+  auto action = [&](const QString &name) -> QAction * {
+    for (auto *a : window.findChildren<QAction *>())
+      if (a->text() == name && !a->menu())
+        return a;
+    qFatal("missing action: %s", qPrintable(name));
+  };
+  auto stable = [&](auto *edit, const QPoint &before, const char *what) {
+    app.processEvents();
+    if (scroll(edit) != before) {
+      fprintf(stderr, "%s: (%d,%d) -> (%d,%d)\n", what, before.x(), before.y(),
+              scroll(edit).x(), scroll(edit).y());
+      ++failures;
+    }
+  };
+  auto selectDocument = [&](auto *edit) {
+    edit->setFocus();
+    const auto before = scroll(edit);
+    QTest::keyClick(edit, Qt::Key_A, Qt::ControlModifier);
+    stable(edit, before, "Ctrl+A");
+    check(edit->textCursor().selectionStart() == 0 &&
+          edit->textCursor().selectionEnd() == edit->document()->characterCount() - 1, "select document");
+    edit->setTextCursor(edit->cursorForPosition(edit->viewport()->rect().center()));
+    action("全选")->trigger();
+    stable(edit, before, "menu select all");
+    const auto pos = edit->viewport()->rect().center();
+    const auto hit = edit->cursorForPosition(pos);
+    QTest::mouseClick(edit->viewport(), Qt::LeftButton, {}, pos);
+    stable(edit, before, "click in whole-document selection");
+    check(!edit->textCursor().hasSelection() && edit->textCursor().position() == hit.position(),
+          "click clears whole-document selection");
+  };
+  auto slightMotion = [&](auto *edit, QPoint pos) {
+    // One pixel across a character's midpoint changes Qt's hit-test result.
+    const int start = edit->cursorForPosition(pos).position();
+    do {
+      ++pos.rx();
+    } while (pos.x() < edit->viewport()->width() && edit->cursorForPosition(pos).position() == start);
+    check(pos.x() < edit->viewport()->width(), "character boundary visible");
+    auto *view = edit->viewport();
+    QTest::mousePress(view, Qt::LeftButton, {}, pos - QPoint(1, 0));
+    QTest::mouseMove(view, pos);
+    QTest::mouseRelease(view, Qt::LeftButton, {}, pos);
+    check(!edit->textCursor().hasSelection() && edit->textCursor().position() == start,
+          "slight movement during click does not select an adjacent character");
+  };
+
+  const auto filler = QString("alpha beta gamma delta\n\n").repeated(120);
+  editor->load(filler, "");
+  page->setFocus();
+  app.processEvents();
+  auto *v = page->verticalScrollBar();
+  auto target = page->document()->findBlockByNumber(60);
+  QTextCursor cursor(target);
+  cursor.setPosition(target.position() + 6);
+  v->setValue(v->value() + page->cursorRect(cursor).top() + 5);
+  auto pos = page->cursorRect(cursor).center();
+  check(page->cursorRect(cursor).top() < 0 && pos.y() >= 0, "partially visible line");
+  auto before = scroll(page);
+  QTest::mouseClick(page->viewport(), Qt::LeftButton, {}, pos);
+  stable(page, before, "click partially visible line");
+  check(page->textCursor() == cursor, "place caret on clicked line");
+  selectDocument(page);
+  slightMotion(page, pos);
+
+  auto *bar = window.findChild<QToolBar *>("formatToolbar");
+  auto *button = bar->widgetForAction(action("高亮"));
+  QTest::mouseDClick(button, Qt::LeftButton, {}, {8, 8});
+  QTest::mouseRelease(button, Qt::LeftButton, {}, {8, 8});
+  app.processEvents();
+  check(window.findChild<QToolButton *>("paintMode")->isVisible(), "locked highlighter");
+  page->setTextCursor(page->document()->find("alpha"));
+  v->setValue(v->value() + page->cursorRect(cursor).top() - 120);
+  pos = page->cursorRect(cursor).center();
+  before = scroll(page);
+  QTest::mousePress(page->viewport(), Qt::LeftButton, {}, pos);
+  stable(page, before, "new press after scrolling past highlighted selection");
+  check(page->textCursor() == cursor, "new selection starts under pointer");
+  QTest::mouseMove(page->viewport(), pos + QPoint(1, 0));
+  QTest::mouseRelease(page->viewport(), Qt::LeftButton, {}, pos + QPoint(1, 0));
+  stable(page, before, "release highlighter");
+  check(page->textCursor() == cursor, "click does not select other text");
+  QTest::keyClick(page, Qt::Key_Escape);
+  QTest::keyClick(page, Qt::Key_Left, Qt::AltModifier);
+  check(page->textCursor().selectedText() == "alpha" &&
+        page->viewport()->rect().intersects(page->cursorRect()), "back reveals offscreen selection");
+  action("下一个界面")->trigger();
+  stable(page, before, "forward restores click after scroll");
+  check(page->textCursor() == cursor, "forward restores caret after scroll");
+
+  editor->load(filler + "| A | B |\n| --- | --- |\n" + QString("| x | y |\n").repeated(90)
+               + "\n" + filler, "");
+  app.processEvents();
+  auto *table = Markdown::tables(page->document()).first();
+  page->setTextCursor(table->cellAt(30, 0).firstCursorPosition());
+  app.processEvents();
+  before = scroll(page);
+  QTest::keyClick(page, Qt::Key_A, Qt::ControlModifier);
+  stable(page, before, "Ctrl+A inside table");
+  check(page->textCursor().hasComplexSelection(), "select table first");
+  QTest::keyClick(page, Qt::Key_A, Qt::ControlModifier);
+  stable(page, before, "Ctrl+A after whole table");
+  check(page->textCursor().selectionEnd() == page->document()->characterCount() - 1, "extend to document");
+
+  editor->showSource(true);
+  source->setLineWrapMode(QPlainTextEdit::NoWrap);
+  source->setPlainText((QString("abcdefgh ").repeated(50) + "\n").repeated(120));
+  app.processEvents();
+  source->verticalScrollBar()->setValue(47);
+  source->horizontalScrollBar()->setValue(120);
+  check(scroll(source) == QPoint(120, 47), "scrolled source");
+  selectDocument(source);
+  slightMotion(source, source->viewport()->rect().center());
+  before = scroll(source);
+  const QPoint bottom(75, source->viewport()->height() - 1);
+  const auto hit = source->cursorForPosition(bottom);
+  QTest::mouseClick(source->viewport(), Qt::LeftButton, {}, bottom);
+  stable(source, before, "click last visible source line");
+  check(source->textCursor() == hit, "source caret at click");
+  return failures != 0;
+}

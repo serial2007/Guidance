@@ -3,11 +3,23 @@
 #include "formula.h"
 #include "mdstore.h"
 #include "searchpattern.h"
+#include <QScopeGuard>
 #include <QSvgRenderer>
 #include <QtPrintSupport>
 
 inline bool linksRequireCtrl() {
   return preferences().value("linksRequireCtrl", false).toBool();
+}
+
+// Qt scrolls to expose the whole caret when placing it or setting a range.
+// Restore synchronously, before the next pointer event is hit-tested.
+inline auto keepTextView(QAbstractScrollArea *edit) {
+  auto *h = edit->horizontalScrollBar();
+  auto *v = edit->verticalScrollBar();
+  return qScopeGuard([h, v, x = h->value(), y = v->value()] {
+    h->setValue(x);
+    v->setValue(y);
+  });
 }
 
 struct MarginPreset {
@@ -1707,7 +1719,7 @@ public:
   std::function<QTextDocument *()> activeDocument;
   std::function<QTextCursor()> activeCursor;
   std::function<void(const QTextCursor &)> setActiveCursor;
-  std::function<void()> focusActive;
+  std::function<void()> focusActive, selectAllActive;
   std::function<void(bool)> setPlainEditing;
   std::function<void(const QString &, const QString &)> insertCodeBlock;
   std::function<void(bool)> setFitLargeImages, setFitLargeTables, setSourceNumbers;
@@ -1801,11 +1813,14 @@ public:
               applyPainterSelection();
           });
         } else if (!mouse->modifiers().testFlag(Qt::ShiftModifier) && page->textCursor().hasSelection()) {
-          // QTextEdit starts a drag when a press hits the previous selection.
-          // Collapse it before Qt handles the press so it starts a fresh range.
-          auto cursor = page->textCursor();
-          cursor.clearSelection();
-          page->setTextCursor(cursor);
+          // Only a press inside the old range can start a text drag. Never
+          // collapse at its old end: it may be many screens away.
+          const auto selection = page->textCursor();
+          const auto hit = page->cursorForPosition(mouse->position().toPoint());
+          if (hit.position() >= selection.selectionStart() && hit.position() <= selection.selectionEnd()) {
+            const auto keep = keepTextView(page);
+            page->setTextCursor(hit);
+          }
         }
       }
     }
@@ -2039,9 +2054,7 @@ public:
         page->insertPlainText(QApplication::clipboard()->text());
     });
     edit->addAction("全选", this, [this] {
-      auto cursor = activeCursor();
-      Formatting::selectAll(cursor);
-      setActiveCursor(cursor);
+      selectAllActive();
       focusActive();
     });
     edit->addSeparator();

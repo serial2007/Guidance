@@ -674,17 +674,19 @@ class Diary : public QMainWindow {
     previousView->setEnabled(!past.isEmpty());
     nextView->setEnabled(!future.isEmpty());
   }
-  void rememberJump(const Location &before) {
+  void pushLocation(const Location &before) {
     if (before.kind == Location::None)
-      return;
-    const auto after = location();
-    if (after.kind == Location::None || (before.samePage(after) && before.view.sameView(after.view)))
       return;
     if (past.size() >= 100)
       past.removeFirst();
     past.append(before);
     future.clear();
     updateNavigation();
+  }
+  void rememberJump(const Location &before) {
+    const auto after = location();
+    if (after.kind != Location::None && (!before.samePage(after) || !before.view.sameView(after.view)))
+      pushLocation(before);
   }
   // A link can switch notebooks, select a parent and then a child, and
   // finally jump to an anchor. Only the user's starting view goes on the stack.
@@ -776,7 +778,7 @@ class Diary : public QMainWindow {
       from.removeLast();
       if (before.kind != Location::None)
         to.append(before);
-      text->restoreView(dest.view);
+      text->restoreView(dest.view, before.samePage(dest));
       text->setFocus();
       break;
     }
@@ -3019,10 +3021,14 @@ public:
     root->setToolTip("新建词条");
     writeActions << root;
     text->activateLink = [this](const QString &href) { visit([&] { followLink(href); }); };
-    text->outlineJumped = [this](const Editor::ViewPosition &view) {
+    text->cursorJumped = [this](const Editor::ViewPosition &view) {
+      if (navigating || restoringSelection || !isVisible())
+        return;
       auto before = location();
+      if (before.view.sameView(view))
+        return;
       before.view = view;
-      rememberJump(before);
+      pushLocation(before);
     };
     text->notebookPages = [this](QComboBox &pages) {
       const auto root = QFileInfo(path).absoluteDir();

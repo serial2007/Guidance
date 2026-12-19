@@ -16,6 +16,7 @@
 #include <QStorageInfo>
 #include <QSvgRenderer>
 #include <numeric>
+#include <optional>
 #include <climits>
 #include <QtWidgets>
 #include <qmarkdowntextedit.h>
@@ -699,6 +700,7 @@ class WritingPage : public QTextEdit {
 
 public:
   UndoHistory history;
+  std::function<void()> selectionFinished;
   QTextCursor objectAt(const QPoint &point) const {
     const int pos = cursorForPosition(point).position();
     for (int index : {pos, pos - 1}) {
@@ -3910,6 +3912,11 @@ public:
   }
   void selectAllInContext() {
     auto c = textCursor();
+    if (!c.currentTable()) {
+      selectAll();
+      return;
+    }
+    const auto keep = keepTextView(this);
     Formatting::selectAll(c);
     setTextCursor(c);
   }
@@ -4753,6 +4760,7 @@ public:
         }
       }
     }
+    const auto keep = keepTextView(this);
     QTextEdit::mousePressEvent(event);
   }
   bool linkCursor(const QPoint &pos, bool control) {
@@ -4908,6 +4916,8 @@ public:
       return;
     }
     QTextEdit::mouseReleaseEvent(event);
+    if (event->button() == Qt::LeftButton && selectionFinished)
+      selectionFinished();
   }
   void updateScrollPastEnd() {
     if (adjustingScrollMargin)
@@ -5361,6 +5371,7 @@ public:
   bool linkPage = false;
   bool singleClickLinks() const { return linkPage || !linksRequireCtrl(); }
   std::function<void(const QString &)> openImage;
+  std::function<void()> selectionFinished;
   MarkdownSourceEdit() {
     viewport()->setMouseTracking(true);
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
@@ -5460,6 +5471,7 @@ protected:
       pressedLink = event->modifiers() == Qt::NoModifier && singleClickLinks()
                         ? linkAt(event->pos()) : Link{};
     }
+    const auto keep = keepTextView(this);
     QMarkdownTextEdit::mousePressEvent(event);
   }
   void mouseReleaseEvent(QMouseEvent *event) override {
@@ -5467,8 +5479,11 @@ protected:
     if (event->button() != Qt::LeftButton)
       return;
     const auto pressed = std::exchange(pressedLink, {});
-    if (pressed.href.isEmpty() || event->modifiers() != Qt::NoModifier || textCursor().hasSelection())
+    if (pressed.href.isEmpty() || event->modifiers() != Qt::NoModifier || textCursor().hasSelection()) {
+      if (selectionFinished)
+        selectionFinished();
       return;
+    }
     const auto link = linkAt(event->pos());
     if (link.href != pressed.href || link.image != pressed.image)
       return;
@@ -5536,6 +5551,30 @@ private:
 };
 
 class Editor : public QFrame {
+public:
+  struct ViewPosition {
+    bool raw;
+    int anchor, position, top, left, first, y;
+    bool sameCursor(const ViewPosition &other) const {
+      return raw == other.raw && anchor == other.anchor && position == other.position;
+    }
+    bool sameView(const ViewPosition &other) const {
+      return sameCursor(other) && top == other.top && left == other.left;
+    }
+  };
+  std::function<void(const ViewPosition &)> cursorJumped;
+
+private:
+  std::optional<ViewPosition> mouseOrigin, keyOrigin;
+  std::optional<QPointF> clickPoint;
+  void finishCursorMove(std::optional<ViewPosition> &origin) {
+    const auto before = std::exchange(origin, std::nullopt);
+    if (!before || !cursorJumped || before->raw != inSource())
+      return;
+    const auto c = inSource() ? source->textCursor() : page->textCursor();
+    if (before->anchor != c.anchor() || before->position != c.position())
+      cursorJumped(*before);
+  }
   WritingPage *page = new WritingPage;
   FormulaPanel *formulaPanel = nullptr;
   int delimiterEnd = -1;
@@ -9281,6 +9320,26 @@ private:
         middleZoom(static_cast<QWidget *>(object), event))
       return true;
     if (object == page->viewport() || object == source->viewport()) {
+      if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick) {
+        const auto *mouse = static_cast<QMouseEvent *>(event);
+        mouseOrigin.reset();
+        clickPoint.reset();
+        if (event->type() == QEvent::MouseButtonPress && mouse->button() == Qt::LeftButton &&
+            !(mouse->modifiers() & ~Qt::ShiftModifier)) {
+          mouseOrigin = viewPosition();
+          clickPoint = mouse->globalPosition();
+        }
+      } else if (event->type() == QEvent::MouseMove && clickPoint) {
+        // A small tremor across a glyph midpoint must not start a selection.
+        // Once dragging, allow fine adjustments all the way back to the anchor.
+        const auto *mouse = static_cast<QMouseEvent *>(event);
+        if (mouse->buttons() == Qt::LeftButton &&
+            (mouse->globalPosition() - *clickPoint).manhattanLength() < 3)
+          return true;
+        clickPoint.reset();
+      } else if (event->type() == QEvent::MouseButtonRelease) {
+        clickPoint.reset();
+      }
       // Qt replaces the second press with a double-click. Keep link activation
       // on release, including the normal drag and modifier checks.
       if (event->type() == QEvent::MouseButtonDblClick) {
@@ -9321,6 +9380,19 @@ private:
         updateCaret(source);
       else if (formulaPanel && object == formulaPanel->input->viewport())
         updateCaret(formulaPanel->input);
+    }
+    if ((object == page || object == source) &&
+        (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease)) {
+      const auto *key = static_cast<QKeyEvent *>(event);
+      const int k = key->key();
+      if (!key->isAutoRepeat() && !(key->modifiers() & (Qt::AltModifier | Qt::MetaModifier)) &&
+          (k == Qt::Key_Home || k == Qt::Key_End || k == Qt::Key_PageUp || k == Qt::Key_PageDown ||
+           k == Qt::Key_Left || k == Qt::Key_Right || k == Qt::Key_Up || k == Qt::Key_Down)) {
+        if (event->type() == QEvent::KeyPress)
+          keyOrigin = viewPosition();
+        else
+          finishCursorMove(keyOrigin);
+      }
     }
     if (office->overwriteAction) {
       if (object == page && handleCaret(page, event))
@@ -10294,9 +10366,10 @@ public:
     auto jump = [this](QTreeWidgetItem *item) {
       const auto before = viewPosition();
       goToHeading(item);
-      if (outlineJumped)
-        outlineJumped(before);
+      if (cursorJumped)
+        cursorJumped(before);
     };
+    page->selectionFinished = source->selectionFinished = [this] { finishCursorMove(mouseOrigin); };
     connect(outline, &QTreeWidget::itemClicked, this, jump);
     connect(outline, &QTreeWidget::itemActivated, this, jump);
     office->openFontOptions = [this] {
@@ -10397,6 +10470,12 @@ public:
         page->setTextCursor(cursor);
         page->ensureCursorVisible();
       }
+    };
+    office->selectAllActive = [this] {
+      if (auto *edit = plainEditor())
+        edit->selectAll();
+      else
+        page->selectAllInContext();
     };
     office->focusActive = [this] {
       if (auto *edit = plainEditor())
@@ -10700,15 +10779,6 @@ public:
       page->imageFiles.relocate(oldBase, page->document()->baseUrl());
   }
   QString assetDirectory() const { return page->document()->baseUrl().toLocalFile(); }
-  struct ViewPosition {
-    bool raw;
-    int anchor, position, top, left, first, y;
-    bool sameView(const ViewPosition &other) const {
-      return raw == other.raw && anchor == other.anchor && position == other.position &&
-             top == other.top && left == other.left;
-    }
-  };
-  std::function<void(const ViewPosition &)> outlineJumped;
   ViewPosition viewPosition() const {
     const bool raw = inSource();
     const auto cursor = raw ? source->textCursor() : page->textCursor();
@@ -10719,7 +10789,9 @@ public:
             view->horizontalScrollBar()->value(), edge.position(),
             (raw ? source->cursorRect(edge) : page->cursorRect(edge)).top()};
   }
-  void restoreView(const ViewPosition &saved) {
+  void restoreView(const ViewPosition &saved, bool revealCursor = false) {
+    mouseOrigin.reset();
+    keyOrigin.reset();
     if (inSource() != saved.raw)
       showSource(saved.raw);
     auto restore = [&](auto *view) {
@@ -10733,6 +10805,15 @@ public:
       if (saved.top > 0) {
         cursor.setPosition(qBound(0, saved.first, end));
         alignToViewportTop(cursor, saved.y);
+      }
+      if (revealCursor) {
+        // Scrolling alone creates no jump. The previous caret (or the entire
+        // previous selection) may have left the screen before the next click.
+        auto anchor = view->textCursor();
+        anchor.setPosition(anchor.anchor());
+        const auto range = view->cursorRect(anchor).united(view->cursorRect());
+        if (!view->viewport()->rect().intersects(range))
+          view->ensureCursorVisible();
       }
     };
     if (inSource())
@@ -10889,6 +10970,8 @@ public:
   }
   void load(const QString &body, const QString &rich, const QString &ending = {},
             std::unique_ptr<EntryHistory> saved = {}) {
+    mouseOrigin.reset();
+    keyOrigin.reset();
     ++zoomRevision;
     sourceHighlightTimer.stop();
     outlineTimer.stop();
