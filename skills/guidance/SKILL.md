@@ -11,6 +11,8 @@ description: 在 Guidance 离线词典与日记软件中创建、整理或修复
 
 在 Linux 编译和运行回归，Windows 只静态检查。两端共用 `GuidanceProbes`，测试版编辑器只编译一次，CTest 逐项启动独立进程。新增测试放在 `tests/probes/`，用文件名将连字符换成下划线作为命名空间，入口 `int run(int argc, char **argv)` 显式返回状态。清理 `build/` 时核对旧产物，保留当前程序、用户文件及备份。
 
+Guidance 原创代码和文档采用 MIT 许可证。引入或更新第三方组件、图标时保留上游版权和许可文件，同步 README 的许可证说明。
+
 ## 命令行
 
 - `Guidance --cli help` 查语法。日记本命令显式传 `--notebook 目录`。读取一行 UTF-8 JSON，核对退出码和 `ok`。用 `list`、`search 关键词 --titles` 定位 ID 和 `path`，`--root ID` 限定子树；`next` 非空就用 `--offset` 续查。`read ID` 返回 `markdown` 和 `revision`。只在授权范围内加 `--private`，新建私密词条同时加 `--secret`。

@@ -179,3 +179,9 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGUIDANCE_BUILD_TESTS=ON
 cmake --build build --config Release --parallel 4
 ctest --test-dir build -C Release --output-on-failure
 ```
+
+## 许可证
+
+Guidance 原创代码和文档采用 [MIT 许可证](LICENSE)。
+
+内置组件和图标沿用各自的许可证：[QMarkdownTextEdit](third_party/qmarkdowntextedit/LICENSE) 和 [PrismJS](third_party/prismjs/LICENSE) 为 MIT，[MathJax](third_party/mathjax/LICENSE) 为 Apache-2.0，KDE [Breeze](resources/icons/breeze/COPYING-ICONS) 和 [Oxygen](resources/icons/oxygen/COPYING) 图标为 LGPL-3.0-or-later。
