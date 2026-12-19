@@ -1,0 +1,114 @@
+#include "tests/probe.h"
+
+namespace interface_palette_probe {
+static void check(bool ok, const char *what) {
+  if (!ok) {
+    fprintf(stderr, "FAIL %s\n", what);
+    std::exit(1);
+  }
+}
+
+int run(int argc, char **argv) {
+  QApplication app(argc, argv);
+  QTemporaryDir root;
+  dataDirectory() = root.path();
+  initializePreferences(preferences());
+  applyCursorBlink(false);
+  const auto shots = qEnvironmentVariable("GUIDANCE_GRID_SHOTS");
+  auto desktop = [&](bool dark) {
+    QPalette p(dark ? QColor("#202326") : QColor("#eff0f1"));
+    const QColor text(dark ? "#fcfcfc" : "#232629");
+    for (auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText})
+      p.setColor(role, text);
+    p.setColor(QPalette::Base, QColor(dark ? "#141618" : "#ffffff"));
+    p.setColor(QPalette::Link, QColor(dark ? "#1d99f3" : "#2980b9"));
+    p.setColor(QPalette::Highlight, QColor(dark ? "#1b4155" : "#3daee9"));
+    app.setPalette(p);
+    app.processEvents();
+  };
+  desktop(true);
+  applyInterfaceStyle("Fusion");
+  Diary window(root.path());
+  check(window.start(), "open notebook");
+  window.resize(1420, 730);
+  window.show();
+  Editor *editor = nullptr;
+  for (auto *widget : window.findChildren<QWidget *>())
+    if ((editor = dynamic_cast<Editor *>(widget)))
+      break;
+  auto *page = window.findChild<QTextEdit *>();
+  auto *source = window.findChild<QMarkdownTextEdit *>();
+  auto *bar = window.menuBar();
+  auto *file = bar->actions().first()->menu();
+  check(editor && page && source && file, "editor widgets");
+  const QString sample = "## 标题\n\n正文 [链接](paper.md) **Bold** `code`\n\n- [ ] 任务\n\n```cpp\nint a = 1;\n```";
+  editor->load(sample, {});
+  page->clearFocus();
+  app.processEvents();
+  auto lightPaper = [](QWidget *view) {
+    const auto p = view->palette();
+    check(p.base().color() == Qt::white && p.text().color() == Qt::black, "paper and text");
+    check(p.highlight() == Markdown::paperPalette().highlight(), "selection");
+  };
+  auto inspect = [&](bool dark) {
+    app.processEvents();
+    for (auto *widget : QList<QWidget *>{bar, file, window.findChild<QToolBar *>("formatToolbar"),
+                                         window.findChild<QTreeWidget *>()}) {
+      check(widget, "missing desktop control");
+      if ((widget->palette().window().color().lightness() < 128) != dark)
+        fprintf(stderr, "%s dark=%d widget=%s desktop=%s\n", widget->metaObject()->className(), dark,
+                qPrintable(widget->palette().window().color().name()), qPrintable(app.palette().window().color().name()));
+      check((widget->palette().window().color().lightness() < 128) == dark, "desktop background");
+      check((widget->palette().windowText().color().lightness() > 128) == dark, "desktop text");
+    }
+    lightPaper(page);
+    lightPaper(page->viewport());
+    lightPaper(source);
+    check(page->document()->find("链接").charFormat().foreground() == page->palette().link(), "link ink");
+    if (!dark)
+      return;
+    int icons = 0;
+    for (auto *action : window.findChildren<QAction *>()) {
+      if (action->icon().isNull())
+        continue;
+      const auto image = action->icon().pixmap(16, 16, QIcon::Normal).toImage();
+      int bright = 0;
+      for (int y = 0; y < image.height(); ++y)
+        for (int x = 0; x < image.width(); ++x) {
+          const auto pixel = image.pixelColor(x, y);
+          bright += pixel.alpha() > 96 && pixel.lightness() > 180;
+        }
+      if (bright < 4)
+        fprintf(stderr, "icon: %s\n", qPrintable(action->text()));
+      check(bright >= 4, "light action glyph");
+      ++icons;
+    }
+    check(icons >= 25, "toolbar and menu icons");
+  };
+  inspect(true);
+  const auto paper = page->viewport()->grab().toImage();
+  desktop(false);
+  inspect(false);
+  check(paper == page->viewport()->grab().toImage(), "same document pixels on light desktop");
+  desktop(true);
+  inspect(true);
+  if (!shots.isEmpty()) {
+    window.grab().save(shots + "/dark-window.png");
+    file->popup(bar->mapToGlobal(QPoint(0, bar->height())));
+    app.processEvents();
+    file->grab().save(shots + "/dark-menu.png");
+    file->hide();
+  }
+  editor->setFileLayout(true);
+  editor->showSource(true);
+  app.processEvents();
+  lightPaper(source->viewport());
+  lightPaper(source->findChild<LineNumArea *>());
+  if (!shots.isEmpty())
+    window.grab().save(shots + "/dark-source.png");
+  editor->showSource(false);
+  app.processEvents();
+  lightPaper(page->viewport());
+  return 0;
+}
+}

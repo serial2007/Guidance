@@ -88,6 +88,7 @@ Guidance 是一个使用 C++ / Qt 6 编写的离线交互式词典兼日记软�
 - `F11` 切换无边框全屏，`F12` 显示或隐藏大纲。
 - 「工具」→「语法检查」开启本地规则检查。「语法检查语言」可选自动、中文、英文或日文。点击底栏问题数逐处定位，悬停查看原因。源码、行内代码和代码块不检查。
 - 工具栏可拖动停靠和浮动，布局与界面样式自动保存；「视图」菜单可恢复默认布局、调整左右留白和光标样式。光标默认闪烁，关闭后重启仍保持关闭。
+- 菜单、工具栏、侧栏跟随系统配色，深色模式使用浅色图标。正文、源码和公式输入区保持浅色，保留文档自定义颜色。
 - 「视图 → 实心块光标」按当前字符宽度显示光标，行尾和空行使用一个英文空格的宽度，光标和选区按原色反色显示。按 `Insert` 或选择「编辑 → 改写模式」，可在正文、源码和公式输入框中切换插入与改写。改写时自动显示块光标，到行尾或正文公式前改为插入。
 - 「左右留白」提供铺满、紧凑、适中、宽松四档，可分别设置最大内容宽度和最小边距。
 
@@ -193,5 +194,5 @@ Guidance 原创代码和文档采用 [MIT 许可证](LICENSE)。
 
 图标按原作者的授权使用：
 
-- [KDE Breeze](https://invent.kde.org/frameworks/breeze-icons)：[LGPL-3.0-or-later](resources/icons/breeze/COPYING-ICONS)，包括由 KWrite 图标转换的 ICO 和 [QMarkdownTextEdit 随附的 6 个图标](third_party/qmarkdowntextedit/media/NOTICE)。
+- [KDE Breeze](https://invent.kde.org/frameworks/breeze-icons)：[LGPL-3.0-or-later](resources/icons/breeze/COPYING-ICONS)，包括[操作图标](https://invent.kde.org/frameworks/breeze-icons/-/tree/master/icons/actions/16)、由 KWrite 图标转换的 ICO 和 [QMarkdownTextEdit 随附的 6 个图标](third_party/qmarkdowntextedit/media/NOTICE)。
 - [KDE Oxygen](https://invent.kde.org/frameworks/oxygen-icons)：[LGPL-3.0-or-later](resources/icons/oxygen/COPYING)。

@@ -367,6 +367,26 @@ inline double storedFontSize(const QTextCharFormat &f, double zoom) {
 }
 
 namespace Markdown {
+// Keep the paper independent of the desktop, including roles that Qt's
+// single-color QPalette constructor otherwise inherits on a theme change.
+inline const QPalette &paperPalette() {
+  static const QPalette paper = [] {
+    QPalette p(QColor(239, 239, 239));
+    const bool kde = qEnvironmentVariable("XDG_CURRENT_DESKTOP").split(':').contains("KDE", Qt::CaseInsensitive)
+                     || qEnvironmentVariable("QT_QPA_PLATFORMTHEME") == "kde";
+    p.setColor(QPalette::Link, QColor(kde ? "#2980b9" : "#0000ff"));
+    p.setColor(QPalette::LinkVisited, QColor(kde ? "#9b59b6" : "#ff00ff"));
+    p.setColor(QPalette::Highlight, QColor(kde ? "#3daee9" : "#308cc6"));
+    p.setColor(QPalette::HighlightedText, Qt::white);
+    if (kde) {
+      p.setColor(QPalette::Inactive, QPalette::Highlight, QColor("#c2e0f5"));
+      p.setColor(QPalette::Inactive, QPalette::HighlightedText, QColor("#232629"));
+    }
+    return p;
+  }();
+  return paper;
+}
+
 struct FormatChange {
   int from, to;
   QTextCharFormat format;
@@ -819,6 +839,22 @@ inline void read(QTextDocument *doc, QString source) {
   source = SourceFormat::splitStyles(source, cssToken, &extra, &anchors, tabToken);
   const auto preparedSource = SourceFormat::prepareTables(source, header, lineBreak);
   doc->setMarkdown(preparedSource);
+  // Qt embeds the application link brush during Markdown import. Replace
+  // only its default, before restoring any authored colors.
+  const auto systemLink = QApplication::palette().link();
+  if (systemLink != paperPalette().link()) {
+    QList<FormatChange> links;
+    for (auto b = doc->begin(); b.isValid(); b = b.next())
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto frag = it.fragment();
+        auto f = frag.charFormat();
+        if (f.isAnchor() && f.foreground() == systemLink) {
+          f.setForeground(paperPalette().link());
+          links.append({frag.position(), frag.position() + frag.length(), f});
+        }
+      }
+    applyFormats(QTextCursor(doc), links);
+  }
   if (!anchors.isEmpty()) {
     const QRegularExpression token(cssToken + "a(\\d+)" + cssToken);
     QTextCursor run(doc);
@@ -888,7 +924,7 @@ inline void read(QTextDocument *doc, QString source) {
       } else {
         f.setAnchor(true);
         f.setAnchorHref(m.captured(1));
-        f.setForeground(QApplication::palette().link());
+        f.setForeground(paperPalette().link());
         c.insertText("[" + m.captured(2) + "]", f);
       }
     }

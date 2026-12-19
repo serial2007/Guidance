@@ -435,7 +435,7 @@ public:
       QRectF cell(0, i * height() / 27., width(), height() / 27.);
       if (i == active)
         p.fillRect(cell, palette().highlight());
-      p.setPen(i == active ? palette().highlightedText().color() : QColor("#666666"));
+      p.setPen(i == active ? palette().highlightedText().color() : palette().windowText().color());
       p.drawText(cell, Qt::AlignCenter, letters.mid(i, 1));
     }
   }

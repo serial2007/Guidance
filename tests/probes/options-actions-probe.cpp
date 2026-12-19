@@ -8,12 +8,12 @@ static QAction*findAction(QObject*root,const QString&text){for(auto*a:root->find
 int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
   applyInterfaceStyle("Fusion");
-  req(app.palette().base().color()==Qt::white && app.palette().text().color()==Qt::black,"light editor palette");
   preferences().setValue("fontSize",11);
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
  Diary d(dir);req(d.start(),"start");d.resize(1100,700);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
  auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());req(ed&&page,"widgets");
+ req(page->palette().base().color()==Qt::white && page->palette().text().color()==Qt::black,"light editor palette");
  // Menus and standard actions exist
  for(QString name: {QStringLiteral("打开…"),QStringLiteral("插入文档…"),QStringLiteral("保存"),QStringLiteral("导出为"),QStringLiteral("页面设置…"),
    QStringLiteral("撤销"),QStringLiteral("重做"),QStringLiteral("复制"),QStringLiteral("粘贴"),QStringLiteral("剪切"),QStringLiteral("全选"),

@@ -134,7 +134,6 @@ inline void applyInterfaceStyle(const QString &key) {
     }
   if (auto *style = QStyleFactory::create(match.isEmpty() ? target : match))
     QApplication::setStyle(style);
-  QApplication::setPalette(QPalette(QColor(239, 239, 239)));
 }
 
 class Formatting {
@@ -778,7 +777,7 @@ public:
       if (markdownOnly) {
         f = Markdown::withoutCss(f);
         if (f.isAnchor())
-          f.setForeground(QApplication::palette().link());
+          f.setForeground(page->palette().link());
       }
       if (western && !english.isEmpty())
         f.setFontFamilies({english});

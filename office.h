@@ -7,6 +7,40 @@
 #include <QSvgRenderer>
 #include <QtPrintSupport>
 
+// Actions are shared by menus, toolbars and floating panels. Resolve the
+// current desktop colors when painting, even for an already copied QIcon.
+class InterfaceIcon final : public QIconEngine {
+  QIcon light, dark;
+  const QIcon &current() const {
+    return QApplication::palette().window().color().lightness() < 128 ? dark : light;
+  }
+  InterfaceIcon(QIcon light, QIcon dark) : light(light), dark(dark) {}
+public:
+  static QIcon pair(const QIcon &light, const QIcon &dark) {
+    return QIcon(new InterfaceIcon(light, dark));
+  }
+  static QIcon svg(const QByteArray &source, int size, QIcon light = {}) {
+    auto render = [&](const char *ink) {
+      QSvgRenderer renderer(QByteArray(source).replace("currentColor", ink));
+      QPixmap pixmap(size * 2, size * 2);
+      pixmap.fill(Qt::transparent);
+      QPainter painter(&pixmap);
+      renderer.render(&painter);
+      painter.end();
+      pixmap.setDevicePixelRatio(2);
+      return QIcon(pixmap);
+    };
+    return pair(light.isNull() ? render("#000000") : light, render("#fcfcfc"));
+  }
+  QIconEngine *clone() const override { return new InterfaceIcon(light, dark); }
+  void paint(QPainter *p, const QRect &r, QIcon::Mode mode, QIcon::State state) override {
+    current().paint(p, r, Qt::AlignCenter, mode, state);
+  }
+  QPixmap pixmap(const QSize &size, QIcon::Mode mode, QIcon::State state) override {
+    return current().pixmap(size, 1.0, mode, state);
+  }
+};
+
 inline bool linksRequireCtrl() {
   return preferences().value("linksRequireCtrl", false).toBool();
 }
@@ -277,38 +311,24 @@ private:
         "format-line-spacing-normal", "format-line-spacing-triple",
         "format-font-size-less", "format-font-size-more",
         "draw-eraser", "draw-text"};
-    if (breezeIcons.contains(name)) {
-      const QString breeze = ":/icons/breeze/" + name + ".svg";
-      if (QFile::exists(breeze)) {
-        QFile file(breeze);
-        if (file.open(QIODevice::ReadOnly)) {
-          QByteArray svg = file.readAll();
-          const QColor ink = QApplication::palette().color(QPalette::WindowText);
-          svg.replace("currentColor", ink.name().toUtf8());
-          QSvgRenderer renderer(svg);
-          if (renderer.isValid()) {
-            QPixmap pixmap(32, 32);
-            pixmap.fill(Qt::transparent);
-            QPainter painter(&pixmap);
-            renderer.render(&painter);
-            painter.end();
-            pixmap.setDevicePixelRatio(2);
-            return QIcon(pixmap);
-          }
-        }
-      }
-    }
     const QString oxygen = ":/icons/oxygen/" + name + ".png";
-    if (QFile::exists(oxygen))
-      return QIcon(oxygen);
-    return QIcon::fromTheme(name, fallback);
+    QIcon light;
+    if (!breezeIcons.contains(name) && QFile::exists(oxygen))
+      light = QIcon(oxygen);
+    QFile file(":/icons/breeze/" + name + ".svg");
+    if (file.open(QIODevice::ReadOnly))
+      return InterfaceIcon::svg(file.readAll(), 16, light);
+    return light.isNull() ? QIcon::fromTheme(name, fallback) : light;
   }
   static QIcon colorIcon(bool highlight, const QColor &color) {
+    return InterfaceIcon::pair(colorIcon(highlight, color, Qt::black),
+                               colorIcon(highlight, color, Qt::white));
+  }
+  static QIcon colorIcon(bool highlight, const QColor &color, const QColor &ink) {
     QPixmap pixmap(64, 64);
     pixmap.setDevicePixelRatio(4);
     pixmap.fill(Qt::transparent);
     QPainter p(&pixmap);
-    const QColor ink = QApplication::palette().color(QPalette::WindowText);
     p.setRenderHint(QPainter::Antialiasing);
     if (highlight) {
       p.setPen(QPen(ink, 1.25, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
@@ -391,44 +411,6 @@ private:
     };
     menu->addAction("其他颜色…", this, custom);
     formatMenu->addAction(title + "…", this, custom);
-  }
-  void applyMenuBarStyle(const QColor &sampled = {}) {
-    const QPalette appPalette = QApplication::palette();
-    const QColor barColor =
-        sampled.isValid() ? sampled : appPalette.color(QPalette::Button);
-    QPalette menuPalette = menus->palette();
-    menuPalette.setColor(QPalette::Window, barColor);
-    menuPalette.setColor(QPalette::Button, barColor);
-    menuPalette.setColor(QPalette::WindowText,
-                         appPalette.color(QPalette::WindowText));
-    menus->setPalette(menuPalette);
-    menus->setAutoFillBackground(true);
-    menus->setStyleSheet(
-        QString("QMenuBar { background-color: %1; color: palette(window-text); }")
-            .arg(barColor.name()));
-  }
-  void matchMenuBarToToolbar() {
-    QColor background;
-    for (auto *bar : {standard, extraBar, zoomBar, formatBar}) {
-      if (!bar || bar->width() < 4 || bar->height() < 4)
-        continue;
-      const QImage image =
-          bar->grab().toImage().convertToFormat(QImage::Format_RGB32);
-      QHash<QRgb, int> counts;
-      const int rows = qMin(3, image.height());
-      for (int y = 0; y < rows; ++y)
-        for (int x = 0; x < image.width(); ++x)
-          ++counts[image.pixel(x, y)];
-      int best = 0;
-      for (auto it = counts.begin(); it != counts.end(); ++it)
-        if (it.value() > best) {
-          best = it.value();
-          background = QColor::fromRgb(it.key());
-        }
-      if (background.isValid())
-        break;
-    }
-    applyMenuBarStyle(background);
   }
   static void decorate(QAction *action, const QString &name) {
     action->setIcon(image(name, action->icon()));
@@ -1742,7 +1724,6 @@ public:
   }
   QToolButton *painterModeButton() const { return paintIndicator; }
   QMenuBar *menuWidget() const { return menus; }
-  void matchMenuBarStyle() { matchMenuBarToToolbar(); }
   void setPureMarkdownMode(bool on) {
     if (markdownModeAction) {
       QSignalBlocker block(markdownModeAction);
@@ -1859,7 +1840,6 @@ public:
     rows->setSpacing(0);
     rows->addWidget(menus);
     menus->setNativeMenuBar(false);
-    applyMenuBarStyle();
     auto *file = menus->addMenu("文件(&F)"), *edit = menus->addMenu("编辑(&E)");
     auto *view = menus->addMenu("视图(&V)"),
          *insert = menus->addMenu("插入(&I)");
@@ -2676,9 +2656,8 @@ public:
       a->setCheckable(true);
       a->setChecked(currentStyle.compare(key, Qt::CaseInsensitive) == 0);
       styleGroup->addAction(a);
-      connect(a, &QAction::triggered, this, [this, key] {
+      connect(a, &QAction::triggered, this, [key] {
         applyInterfaceStyle(key);
-        matchMenuBarToToolbar();
       });
     };
     addStyleAction("跟随系统（" + systemStyleName() + "）", "");

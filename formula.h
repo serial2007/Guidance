@@ -458,7 +458,7 @@ inline QImage displayImage(QTextDocument *doc, const QTextCharFormat &cf,
   const QString source =
       cf.property(FormulaMeta::Source).toString().trimmed();
   const bool display = cf.property(FormulaMeta::Display).toBool();
-  const QColor color = inkColor(cf, QApplication::palette());
+  const QColor color = inkColor(cf, Markdown::paperPalette());
   const double h10 = cf.property(FormulaMeta::HeightAt10).toDouble();
   const double padTop = qMax(0.0, cf.property(FormulaMeta::InlinePadTop).toDouble());
   const double padBottom =
@@ -645,7 +645,7 @@ inline RenderResult renderAsset(const QString &source, bool display, const QUrl 
     QPainter painter(&master);
     painter.setRenderHint(QPainter::TextAntialiasing, true);
     painter.setFont(font);
-    painter.setPen(QApplication::palette().color(QPalette::Text));
+    painter.setPen(Markdown::paperPalette().color(QPalette::Text));
     painter.drawText(QRect(pad, pad, w - 2 * pad, h - 2 * pad),
                      Qt::AlignCenter, texSource);
     painter.end();

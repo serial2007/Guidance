@@ -978,7 +978,6 @@ class Diary : public QMainWindow {
     text->loadFile(markdownFileContent, markdownFileRich);
     updateAccess();
     text->refreshContext();
-    text->matchMenuBarStyle();
     updateMarkdownFileTitle();
     restoreReadingView();
     return true;
@@ -2373,8 +2372,18 @@ class Diary : public QMainWindow {
     fitSidebars();
     text->syncToolbarChecks();
     text->refreshContext();
-    text->matchMenuBarStyle();
     saveLayoutState();
+  }
+  bool event(QEvent *event) override {
+    const bool handled = QMainWindow::event(event);
+    if (event->type() == QEvent::ApplicationPaletteChange) {
+      // Qt caches inherited colors below stylesheet roots, even for rules
+      // that only set borders or spacing. Refresh after desktop propagation.
+      for (auto *widget : findChildren<QWidget *>())
+        if (!widget->styleSheet().isEmpty())
+          widget->setStyleSheet(widget->styleSheet());
+    }
+    return handled;
   }
   bool eventFilter(QObject *watched, QEvent *event) override {
     if (watched == split && event->type() == QEvent::Resize) {
@@ -2405,7 +2414,6 @@ class Diary : public QMainWindow {
     QMainWindow::showEvent(event);
     rememberColumnWidths();
     fitSidebars();
-    text->matchMenuBarStyle();
     // The first visible layout determines line wrapping and scroll ranges.
     // Explicit fragment jumps run after show(), so they take precedence.
     if (std::exchange(firstShow, false))
@@ -4147,9 +4155,6 @@ int main(int argc, char **argv) {
     Formula::shutdown();
     return code;
   }
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-  app.styleHints()->setColorScheme(Qt::ColorScheme::Light);
-#endif
   systemStyleName() = QApplication::style()->objectName();
 #ifdef Q_OS_WIN
   app.setWindowIcon(QFileIconProvider().icon(QFileInfo(app.applicationFilePath())));

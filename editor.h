@@ -20,9 +20,19 @@
 #include <climits>
 #include <QtWidgets>
 #include <qmarkdowntextedit.h>
+#include <linenumberarea.h>
 #include <unicode/ubrk.h>
 #include "codesyntax.h"
 #include "filelink.h"
+
+inline void setPaperPalette(QAbstractScrollArea *area) {
+  // The splitter stylesheet prevents ordinary palette inheritance in Qt.
+  const auto &paper = Markdown::paperPalette();
+  area->setPalette(paper);
+  area->viewport()->setPalette(paper);
+  area->verticalScrollBar()->setPalette(paper);
+  area->horizontalScrollBar()->setPalette(paper);
+}
 
 inline void guidanceApplyHeadingSpacing(QTextBlockFormat &format, int level,
                                         const QTextDocument *doc) {
@@ -745,6 +755,7 @@ public:
   std::function<void()> afterUndoRedo;
   std::function<void()> leaveInline;
   WritingPage() {
+    setPaperPalette(this);
     setFrameShape(QFrame::NoFrame);
     setBackgroundRole(QPalette::Base);
     setAutoFillBackground(true);
@@ -5056,7 +5067,9 @@ public:
   std::function<void(bool, bool)> finish;
   std::function<bool()> display;
   explicit FormulaSourceEdit(QWidget *parent = nullptr)
-      : QPlainTextEdit(parent) {}
+      : QPlainTextEdit(parent) {
+    setPaperPalette(this);
+  }
   bool closeDelimiter() {
     auto c = textCursor();
     if (c.hasSelection() || !c.atEnd())
@@ -5416,6 +5429,8 @@ public:
   std::function<void(const QString &)> openImage;
   std::function<void()> selectionFinished;
   MarkdownSourceEdit() {
+    setPaperPalette(this);
+    lineNumberArea()->setPalette(Markdown::paperPalette());
     viewport()->setMouseTracking(true);
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
     setCenterOnScroll(true);
@@ -6745,32 +6760,30 @@ public:
   QIcon icon(const QString &path) const {
     QString svg =
         R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="%1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="%2"/></svg>)";
-    QSvgRenderer renderer(
-        svg.arg(palette().windowText().color().name(), path).toUtf8());
-    QPixmap pixmap(48, 48);
-    pixmap.fill(Qt::transparent);
-    QPainter p(&pixmap);
-    renderer.render(&p);
-    p.end();
-    pixmap.setDevicePixelRatio(2);
-    return QIcon(pixmap);
+    return InterfaceIcon::svg(svg.arg("currentColor", path).toUtf8(), 24);
   }
 
   static QIcon tableIcon(int operation) {
+    return InterfaceIcon::pair(tableIcon(operation, false), tableIcon(operation, true));
+  }
+  static QIcon tableIcon(int operation, bool dark) {
     QPixmap pixmap(48, 48);
     pixmap.fill(Qt::transparent);
     QPainter p(&pixmap);
     p.scale(2, 2);
     p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(QPen(QColor("#455568"), 1.6));
-    p.setBrush(Qt::white);
+    const QColor fill(dark ? "#232629" : "#ffffff");
+    const QColor blue(dark ? "#84caff" : "#2366af");
+    const QColor red(dark ? "#ff9999" : "#c53131");
+    p.setPen(QPen(QColor(dark ? "#fcfcfc" : "#455568"), 1.6));
+    p.setBrush(fill);
     if (operation >= 8) {
       const int x = operation >= 10 ? 2 + (operation - 10) * 4 : operation == 8 ? 2 : 5;
       const int w = operation >= 10 ? 12 : 24 - 2 * x;
       p.drawRect(QRect(x, 6, w, 12));
       p.drawLine(x + w / 2, 6, x + w / 2, 18);
       p.drawLine(x, 12, x + w, 12);
-      p.setPen(QPen(QColor("#2366af"), 1.7));
+      p.setPen(QPen(blue, 1.7));
       if (operation >= 10) {
         p.drawLine(2, 2, 22, 2);
         p.drawLine(2, 22, 22, 22);
@@ -6796,13 +6809,13 @@ public:
                22, 12 + (insert ? (operation % 2 ? -3 : 3) : 0));
     if (operation < 6) {
       const int y = insert ? (operation % 2 ? 20 : 4) : 12;
-      p.setPen(QPen(QColor(insert ? "#16854c" : "#c53131"), 2.4, Qt::SolidLine, Qt::RoundCap));
+      p.setPen(QPen(insert ? QColor(dark ? "#83edb1" : "#16854c") : red, 2.4, Qt::SolidLine, Qt::RoundCap));
       p.drawLine(4, y, 20, y);
       if (insert)
         p.drawLine(12, y - 3, 12, y + 3);
     } else {
-      p.fillRect(9, 9, 15, 15, Qt::white);
-      p.setPen(QPen(QColor(operation == 6 ? "#c53131" : "#2366af"), 2.3,
+      p.fillRect(9, 9, 15, 15, fill);
+      p.setPen(QPen(operation == 6 ? red : blue, 2.3,
                     Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
       p.drawLine(11, 22, 22, 11);
       if (operation == 6)
@@ -8905,7 +8918,7 @@ private:
     f.setAnchor(true);
     f.setAnchorHref(url);
     f.setFontUnderline(true);
-    f.setForeground(palette().link());
+    f.setForeground(page->palette().link());
     c.insertText(c.hasSelection() ? c.selectedText() : label, f);
     page->setTextCursor(c);
     page->setCurrentCharFormat(old);
@@ -9794,10 +9807,9 @@ public:
   void setFileLayout(bool standalone) {
     standaloneFile = standalone;
     layout()->setContentsMargins(standalone ? QMargins(10, 8, 10, 10) : QMargins());
-    page->setStyleSheet(standalone ?
-        "QTextEdit { border: 1px solid #b4b4b4; background: palette(base); }" : "");
-    source->setStyleSheet(standalone ?
-        "QPlainTextEdit { border: 1px solid #b4b4b4; background: palette(base); }" : "");
+    // palette(base) in a stylesheet reads the desktop, not the paper.
+    page->setStyleSheet(standalone ? "QTextEdit { border: 1px solid #b4b4b4; }" : "");
+    source->setStyleSheet(standalone ? "QPlainTextEdit { border: 1px solid #b4b4b4; }" : "");
     page->setFrameStyle(standalone ? int(QFrame::StyledPanel) | QFrame::Sunken : QFrame::NoFrame);
   }
   bool inSource() const { return pages->currentWidget() == source; }
@@ -9899,7 +9911,6 @@ public:
     return office->contextToolbars();
   }
   void syncToolbarChecks() { office->syncToolbarChecks(); }
-  void matchMenuBarStyle() { office->matchMenuBarStyle(); }
   void refreshContext() { updateContext(); }
   explicit Editor() {
     outlineWidthTimer.setSingleShot(true);

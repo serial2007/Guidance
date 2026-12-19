@@ -1,4 +1,26 @@
 <!DOCTYPE RCC><RCC version="1.0"><qresource prefix="/icons">
+  <file alias="breeze/document-new.svg">resources/icons/breeze/document-new.svg</file>
+  <file alias="breeze/document-open.svg">resources/icons/breeze/document-open.svg</file>
+  <file alias="breeze/document-print-preview.svg">resources/icons/breeze/document-print-preview.svg</file>
+  <file alias="breeze/document-print.svg">resources/icons/breeze/document-print.svg</file>
+  <file alias="breeze/document-save-as.svg">resources/icons/breeze/document-save-as.svg</file>
+  <file alias="breeze/document-save.svg">resources/icons/breeze/document-save.svg</file>
+  <file alias="breeze/draw-brush.svg">resources/icons/breeze/draw-brush.svg</file>
+  <file alias="breeze/edit-copy.svg">resources/icons/breeze/edit-copy.svg</file>
+  <file alias="breeze/edit-cut.svg">resources/icons/breeze/edit-cut.svg</file>
+  <file alias="breeze/edit-find-replace.svg">resources/icons/breeze/edit-find-replace.svg</file>
+  <file alias="breeze/edit-find.svg">resources/icons/breeze/edit-find.svg</file>
+  <file alias="breeze/edit-paste.svg">resources/icons/breeze/edit-paste.svg</file>
+  <file alias="breeze/edit-redo.svg">resources/icons/breeze/edit-redo.svg</file>
+  <file alias="breeze/edit-table-cell-merge.svg">resources/icons/breeze/edit-table-cell-merge.svg</file>
+  <file alias="breeze/edit-table-cell-split.svg">resources/icons/breeze/edit-table-cell-split.svg</file>
+  <file alias="breeze/edit-undo.svg">resources/icons/breeze/edit-undo.svg</file>
+  <file alias="breeze/format-list-ordered.svg">resources/icons/breeze/format-list-ordered.svg</file>
+  <file alias="breeze/format-list-unordered.svg">resources/icons/breeze/format-list-unordered.svg</file>
+  <file alias="breeze/insert-horizontal-rule.svg">resources/icons/breeze/insert-horizontal-rule.svg</file>
+  <file alias="breeze/insert-image.svg">resources/icons/breeze/insert-image.svg</file>
+  <file alias="breeze/insert-link.svg">resources/icons/breeze/insert-link.svg</file>
+  <file alias="breeze/insert-table.svg">resources/icons/breeze/insert-table.svg</file>
   <file alias="breeze/draw-eraser.svg">resources/icons/breeze/draw-eraser.svg</file>
   <file alias="breeze/draw-text.svg">resources/icons/breeze/draw-text.svg</file>
   <file alias="breeze/format-indent-first-line.svg">resources/icons/breeze/format-indent-first-line.svg</file>
