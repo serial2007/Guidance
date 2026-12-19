@@ -99,6 +99,7 @@ private:
   QAction *painter = nullptr;
   QAction *zhIndent = nullptr;
   QAction *markdownModeAction = nullptr;
+  bool styleDisabled = false;
   QToolButton *markdownModeButton = nullptr;
   QList<QAction *> pureDisabledActions;
   // A repeating tool and the sampled format brush share one selection mode.
@@ -715,10 +716,9 @@ private:
       base /= zoom;
     Formula::readMarkdown(
         &doc, content,
-        [base, zoom, url = page->document()->baseUrl()](const QString &source, bool display,
-                     double storedFont) {
+        [base, zoom](const QString &source, bool display, double storedFont) {
           const double font = storedFont > 0.1 ? storedFont : base;
-          return Formula::makeFormat(source, display, font, zoom, url);
+          return Formula::makeFormat(source, display, font, zoom);
         });
     page->textCursor().insertFragment(QTextDocumentFragment(&doc));
     if (reflowPage)
@@ -800,31 +800,10 @@ public:
       return src;
     return {};
   }
-  static std::unique_ptr<QTextDocument> exportDocument(QTextDocument *doc) {
+  static std::unique_ptr<QTextDocument> exportDocument(QTextDocument *doc, bool embedAll = false) {
     auto copy = Markdown::cloneDocument(doc, true);
     copy->setBaseUrl(doc->baseUrl());
-    // Equal formulas share one asset URL. Embed colored instances separately
-    // so printing and HTML export never recolor their neighbours.
-    QTextCursor edit(copy.get());
-    for (auto b = doc->begin(); b.isValid(); b = b.next()) {
-      for (auto it = b.begin(); !it.atEnd(); ++it) {
-        const auto frag = it.fragment();
-        const auto cf = frag.charFormat();
-        if (!FormulaMeta::isFormula(cf) || cf.foreground().style() == Qt::NoBrush)
-          continue;
-        auto format = cf.toImageFormat();
-        const QSize target(qMax(1, qRound(format.width() * 4)), qMax(1, qRound(format.height() * 4)));
-        const auto image = Formula::displayImage(doc, cf, target);
-        QBuffer data;
-        if (!data.open(QIODevice::WriteOnly) || !image.save(&data, "PNG"))
-          continue;
-        format.setName("data:image/png;base64," + QString::fromLatin1(data.data().toBase64()));
-        copy->addResource(QTextDocument::ImageResource, QUrl(format.name()), image);
-        edit.setPosition(frag.position());
-        edit.setPosition(frag.position() + frag.length(), QTextCursor::KeepAnchor);
-        edit.setCharFormat(format);
-      }
-    }
+    Formula::embedForExport(copy.get(), embedAll);
     prepareExportResources(copy.get());
     return copy;
   }
@@ -887,7 +866,7 @@ public:
     auto *doc = page->document();
     std::unique_ptr<QTextDocument> copy;
     if (type == "html" || type == "odt") {
-      copy = exportDocument(doc);
+      copy = exportDocument(doc, type == "html");
       doc = copy.get();
     }
     if (type == "pdf") {
@@ -1680,6 +1659,12 @@ public:
   }
   QToolButton *painterModeButton() const { return paintIndicator; }
   QMenuBar *menuWidget() const { return menus; }
+  void disableHtml(bool disabled) {
+    styleDisabled = disabled;
+    const bool enabled = !disabled && !page->isReadOnly();
+    markdownModeAction->setEnabled(enabled);
+    markdownModeButton->setEnabled(enabled);
+  }
   void setPureMarkdownMode(bool on) {
     if (markdownModeAction) {
       QSignalBlocker block(markdownModeAction);
@@ -1766,7 +1751,7 @@ public:
       action->setEnabled(writable);
     for (auto *control : replaceControls)
       control->setEnabled(writable);
-    markdownModeButton->setEnabled(writable);
+    disableHtml(styleDisabled);
     setPlainEditing(plainEditing);
   }
   void build(QVBoxLayout *layout, QWidget *sourceControls, QToolBar *format, QToolBar *extra,
@@ -2785,6 +2770,7 @@ public:
         bar->setEnabled(!on);
       updatePureMarkdownUi(markdownModeAction->isChecked());
     };
+    help->addAction("功能介绍与命令行…", this, [this] { Cli::showGuide(this); });
     help->addAction("快捷键", this, [this] {
       QMessageBox::information(
           this, "Guidance",
@@ -2796,6 +2782,14 @@ public:
           "代码块：Ctrl+Alt+C\n退出代码块：Ctrl+Enter\n切换自动换行：Alt+Z\n编辑图片：双击图片\n"
           "缩放：Ctrl+滚轮\n恢复缩放：Ctrl+0\n切换源码：Ctrl+Alt+M\n改写模式：Insert\n"
           "退出格式刷或连续格式：Esc\n上一个界面：Alt+←\n下一个界面：Alt+→\n全屏：F11\n大纲：F12");
+    });
+    help->addSeparator();
+    help->addAction("关于 Guidance", this, [this] {
+      QMessageBox::about(this, "关于 Guidance",
+          QStringLiteral("<h2>Guidance</h2>"
+                         "<p>Guidance 是一款离线词典和日记软件。你可以按层级整理词条，"
+                         "用链接串起相关笔记，在图文排版和 Markdown 源码之间切换。</p>"
+                         "<p>版本：%1</p>").arg(MdStore::Version));
     });
     connect(page, &QTextEdit::cursorPositionChanged, this, &Office::sync);
     connect(page, &QTextEdit::selectionChanged, this, &Office::sync);

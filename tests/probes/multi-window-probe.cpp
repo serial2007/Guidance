@@ -115,8 +115,13 @@ int run(int argc, char **argv) {
   check(toggle->isChecked() && source->isReadOnly(), "cannot steal lock");
   other->findChild<QTextEdit *>()->insertPlainText("independent");
   page->insertPlainText(" update");
-  QLockFile committing(data.filePath("notebook.lock"));
+  const auto indexLock = AppCache::lockPath(data.filePath("notebook.json"));
+  QLockFile committing(indexLock);
   check(committing.tryLock(), "open windows do not monopolize notebook");
+  AppCache::reapLocks();
+  check(QFile::exists(indexLock) && !MdStore::tryWriteLock(data.filePath("notebook.json")) &&
+        !QDirIterator(data.path(), {"*.lock"}, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories).hasNext(),
+        "live locks survive cleanup outside the notebook");
   action(a, "保存")->trigger();
   action(*other, "保存")->trigger();
   committing.unlock();
@@ -174,7 +179,7 @@ int run(int argc, char **argv) {
   confirm.stop();
   check(prompts == 3 && first->entryCount() == 3 && second->topLevelItemCount() == 1,
         "occupied descendant prevents partial deletion");
-  check(!QFileInfo::exists(data.filePath("notebook.lock")), "no persistent index lock");
+  check(!QFileInfo::exists(indexLock), "no persistent index lock");
   reader->close();
   other->close();
   check(a.close(), "close writer");

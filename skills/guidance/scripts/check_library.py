@@ -1,4 +1,4 @@
-"""Read-only structural checks for a Guidance format-5 library (Python 3.10+)."""
+"""Read-only structural checks for a Guidance notebook (Python 3.10+)."""
 import argparse
 import base64
 import hashlib
@@ -6,15 +6,10 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 from urllib.parse import unquote, urlsplit
 
 LIMIT = 64 << 20
-# Mirror the code exclusions and image prefix conversion in MdStore::imageLinks.
-IMAGES = re.compile(
-    r"(?m)^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*\1[ \t]*(?:\n|\Z)|\Z)"
-    r"|(`+)[^\n]*?\2|(!\[[^\]\n]*\]\(<?)(\.\./)?"
-    r"(assets/(?:[^<>()\n]|\([^()\n]*\))+?)(?:>?(?:[ \t]+[\"'][^\"'\n]*[\"'])?\))"
-)
 LINK = re.compile(r"\]\(\s*<?(file:///+(?:[^\s<>()]|\([^()\s]*\))+)>?(?=\s|\))", re.I)
 
 
@@ -34,8 +29,9 @@ def read(path):
 
 
 def index(root):
-    doc = json.loads(read(root / "diary.json").decode("utf-8-sig"))
-    require(isinstance(doc, dict) and doc.get("format") == 5, "仅支持 format 5")
+    doc = json.loads(read(root / "notebook.json").decode("utf-8-sig"))
+    require(isinstance(doc, dict) and isinstance(doc.get("version"), str)
+            and re.fullmatch("[0-9]+", doc["version"]), "笔记本版本字段无效")
     rows = doc.get("items")
     require(isinstance(rows, list) and len(rows) <= 100000, "items 类型或数量错误")
     items, paths = {}, set()
@@ -68,24 +64,28 @@ def index(root):
     return items
 
 
-def internal_body(text):
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    def convert(match):
-        if not match[4]:
-            return match[0]
-        start = match.start(4) - match.start()
-        return match[0][:start] + match[0][start + 3:]
-    return IMAGES.sub(convert, text)
+def lock_path(path):
+    target = path.resolve().as_posix()
+    if os.name == "nt":
+        root = Path(os.environ["LOCALAPPDATA"]) / "Guidance" / "cache"
+        target = target.casefold()
+    elif sys.platform == "darwin":
+        root = Path.home() / "Library/Caches/Guidance"
+    else:
+        root = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "Guidance"
+    return root / "locks" / (hashlib.sha256(target.encode()).hexdigest() + ".lock")
 
 
 def cache_status(path, body):
     if not path.exists() and not redirected(path):
         return "none"
     raw = read(path)
-    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
-    require(raw.startswith(f"<!-- {digest} -->\n".encode()), "排版缓存签名不匹配")
+    digest = hashlib.sha256(body).hexdigest()
+    header = re.match(rb'<!-- Guidance file version="[0-9]+" sha256="([0-9a-f]{64})" -->\n', raw)
+    require(header and header[1].decode() == digest, "排版文件头或正文签名无效")
     rich = raw.decode("utf-8")
-    _, marker, trailer = rich.rpartition("\n<!--Guidance:")
+    page, marker, trailer = rich.rpartition("\n<!--Guidance:")
+    require("<body" in page.lower() and page.lower().strip().endswith("</body></html>"), "排版 HTML 不完整")
     require(marker and trailer.endswith("-->"), "缺少排版元数据尾注")
     blocks = json.loads(base64.b64decode(trailer[:-3], validate=True).decode("utf-8"))
     require(isinstance(blocks, list) and all(isinstance(x, dict) for x in blocks),
@@ -120,13 +120,13 @@ def main():
     parser.add_argument("--links", action="store_true", help="检查常见本机 file:/// 行内链接")
     args = parser.parse_args()
     root = args.root
-    if (root / "notebook.lock").exists():
-        print("提示：发现 notebook.lock，索引可能正在更新。")
+    if lock_path(root / "notebook.json").exists():
+        print("提示：发现索引锁，索引可能正在更新。")
     try:
         items = index(root)
         selected = list(dict.fromkeys(args.id)) if args.id else list(items)
         require(all(uid in items for uid in selected), "指定的 ID 不在索引中")
-        for path in (root / "entries", root / "entries" / ".rich"):
+        for path in (root / "entries", root / "entries" / "assets"):
             require(not redirected(path), "条目目录为链接或联接，跳过读取")
     except (OSError, ValueError) as exc:
         print(f"索引检查失败：{exc}")
@@ -135,10 +135,11 @@ def main():
     for uid in selected:
         path = root / items[uid]["file"]
         try:
-            body = internal_body(read(path).decode("utf-8-sig"))
-            status = cache_status(path.parent / ".rich" / (path.stem + ".html"), body)
+            raw = read(path)
+            body = raw.decode("utf-8-sig")
+            status = cache_status(path.with_name(path.name + ".html"), raw)
             summary = f"{uid} cache={status}"
-            if path.with_name(path.name + ".guidance.lock").exists():
+            if lock_path(path).exists():
                 summary += " write-lock"
             if args.links:
                 checked, missing, skipped = local_links(body)

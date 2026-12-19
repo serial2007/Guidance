@@ -7,8 +7,9 @@ constexpr qint64 MaxBytes = 64LL << 20;
 QRegularExpressionMatchIterator imageLinks(const QString &body);
 QByteArray hash(const QByteArray &bytes);
 bool readBytes(const QString &path, QByteArray &bytes);
-bool readIndex(const QString &path, QJsonArray &items, bool *legacy = nullptr,
-               QByteArray *revision = nullptr);
+inline constexpr auto Version = GUIDANCE_FORMAT_VERSION;
+bool readIndex(const QString &path, QJsonArray &items, QByteArray *revision = nullptr,
+               QString *version = nullptr);
 QByteArray indexText(const QJsonArray &items);
 bool mergeIndex(const QJsonArray &base, QJsonArray &local, const QJsonArray &disk);
 using WriteLock = std::shared_ptr<QLockFile>;
@@ -19,13 +20,17 @@ QString entryBaseName(const QString &title);
 QString allocateEntryFile(const QString &base, const QSet<QString> &used);
 bool readEntry(const QDir &dir, const QString &file, QString &body,
                QString &rich, bool &bom, QByteArray &revision);
-// Standalone files have a sibling HTML document, keyed to the exact text
+// Entries and standalone files share a sibling HTML document keyed to the text
 // revision. Track both revisions to detect concurrent window edits.
 struct FileStyle {
   QString html;
   QByteArray revision;
+  QString problem;
+  QString version;
 };
 FileStyle readFileStyle(const QString &file, const QByteArray &textRevision);
+QByteArray styleHeader(const QByteArray &textRevision);
+bool validStyle(const QString &html);
 class SaveBatch {
   struct Change {
     QString path;
@@ -50,6 +55,5 @@ bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
               const QHash<QString, QByteArray> *expected = nullptr);
 void removeEntry(const QDir &dir, const QString &file,
                  const QByteArray &revision);
-bool backupLegacy(const QDir &dir, const QJsonArray &items);
-bool validPath(const QString &file, bool legacy);
+bool validPath(const QString &file);
 } // namespace MdStore

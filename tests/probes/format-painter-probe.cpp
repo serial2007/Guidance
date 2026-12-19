@@ -18,17 +18,17 @@ int run(int argc, char **argv) {
   preferences().setValue("fontSize", 11);
   const TestFonts fonts;
   fonts.apply();
-  NotebookWindow diary(root.path());
-  check(diary.start(), "start");
-  diary.show();
+  NotebookWindow notebook(root.path());
+  check(notebook.start(), "start");
+  notebook.show();
   app.processEvents();
   Editor *ed = nullptr;
-  for (auto *w : diary.findChildren<QWidget *>())
+  for (auto *w : notebook.findChildren<QWidget *>())
     if ((ed = dynamic_cast<Editor *>(w)))
       break;
-  auto *page = dynamic_cast<WritingPage *>(diary.findChild<QTextEdit *>());
+  auto *page = dynamic_cast<WritingPage *>(notebook.findChild<QTextEdit *>());
   auto action = [&](const QString &name) -> QAction * {
-    for (auto *a : diary.findChildren<QAction *>())
+    for (auto *a : notebook.findChildren<QAction *>())
       if (a->text() == name)
         return a;
     std::exit(2);
@@ -128,7 +128,7 @@ int run(int argc, char **argv) {
   }
   select("source");
   page->mergeCurrentCharFormat(style);
-  diary.activateWindow();
+  notebook.activateWindow();
   page->setFocus();
   app.processEvents();
   QTest::keyClick(page, Qt::Key_C, Qt::ControlModifier | Qt::ShiftModifier);
@@ -136,7 +136,7 @@ int run(int argc, char **argv) {
   QTest::keyClick(page, Qt::Key_V, Qt::ControlModifier | Qt::ShiftModifier);
   check(doc->find("body").charFormat().foreground().color() == Qt::red, "keyboard paste format");
   FormatPainterButton *button = nullptr;
-  for (auto *w : diary.findChildren<QToolButton *>())
+  for (auto *w : notebook.findChildren<QToolButton *>())
     if ((button = dynamic_cast<FormatPainterButton *>(w)) && button->isVisible())
       break;
   check(button && button->isEnabled(), "painter button");

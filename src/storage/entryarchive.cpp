@@ -1,4 +1,5 @@
 #include "storage/entryarchive.h"
+#include "storage/appcache.h"
 #include "storage/mdstore.h"
 #include <archive.h>
 #include <archive_entry.h>
@@ -44,7 +45,8 @@ bool safePath(const QDir &data, const QString &name) {
   return true;
 }
 
-void references(const QString &body, const QString &rich, QSet<QString> &refs) {
+void references(const QString &body, const QString &rich, QSet<QString> &refs,
+                QSet<QString> *legacy = nullptr) {
   auto add = [&](const QString &ref) {
     const auto name = QUrl(ref).path();
     if (validAsset(name))
@@ -59,19 +61,27 @@ void references(const QString &body, const QString &rich, QSet<QString> &refs) {
     if (match.hasCaptured(5))
       add(match.captured(5));
   }
-  matches = html.globalMatch(rich);
-  while (matches.hasNext())
-    add(matches.next().captured(1).replace("&amp;", "&"));
   const auto pos = rich.lastIndexOf("\n<!--Guidance:");
-  if (pos < 0 || !rich.endsWith("-->"))
-    return;
-  const auto blocks =
-      QJsonDocument::fromJson(
-          QByteArray::fromBase64(rich.mid(pos + 14).chopped(3).toLatin1()))
-          .array();
-  for (const auto &block : blocks)
-    for (const auto &image : block.toObject()["images"].toArray())
-      add(image.toArray().at(1).toString());
+  bool hasFormulas = false;
+  if (pos >= 0 && rich.endsWith("-->")) {
+    const auto blocks = QJsonDocument::fromJson(
+        QByteArray::fromBase64(rich.mid(pos + 14).chopped(3).toLatin1())).array();
+    for (const auto &block : blocks) {
+      hasFormulas |= !block.toObject()["formulas"].toArray().isEmpty();
+      for (const auto &image : block.toObject()["images"].toArray())
+        add(image.toArray().at(1).toString());
+    }
+  }
+  matches = html.globalMatch(rich);
+  while (matches.hasNext()) {
+    const auto name = matches.next().captured(1).replace("&amp;", "&");
+    if (hasFormulas && AppCache::legacyFormula(name)) {
+      if (legacy)
+        legacy->insert(name);
+    } else {
+      add(name);
+    }
+  }
 }
 
 bool appendFile(archive *zip, const QByteArray &name, const QByteArray &bytes) {
@@ -137,13 +147,13 @@ bool readZip(const QString &file, const QTemporaryDir &stage,
 
 bool installAssets(const QDir &data, const QTemporaryDir &stage,
                    const QJsonObject &assets, const QSet<QString> &hashes,
-                   const QSet<QString> &refs, QString &error) {
+                   const QSet<QString> &refs, const QSet<QString> &legacy, QString &error) {
   QStringList created;
   QSet<QString> used;
   qint64 remaining = MaxTotal;
   for (auto it = assets.begin(); it != assets.end(); ++it) {
     const auto hash = it.value().toString();
-    if (!hashes.contains(hash) || !refs.contains(it.key()) ||
+    if (!hashes.contains(hash) || (!refs.contains(it.key()) && !legacy.contains(it.key())) ||
         !safePath(data, it.key()))
       return false;
     used.insert(hash);
@@ -151,9 +161,16 @@ bool installAssets(const QDir &data, const QTemporaryDir &stage,
     if (remaining < 0)
       return false;
   }
-  if (used != hashes || refs.size() != assets.size())
+  if (used != hashes)
     return false;
+  for (const auto &ref : refs)
+    if (!assets.contains(ref))
+      return false;
   for (auto it = assets.begin(); it != assets.end(); ++it) {
+    // Older packages included generated formula files. Validate their hashes
+    // above, but only install actual attachments referenced by the document.
+    if (!refs.contains(it.key()))
+      continue;
     const auto hash = it.value().toString();
     const auto target = data.filePath(it.key());
     QFile existing(target);
@@ -277,9 +294,9 @@ bool read(const QString &file, const QDir &data, Tree *tree, Branch *branch,
           Item *destination, Item *&selected, QString &error) {
   selected = nullptr;
   error = "压缩包损坏或格式不受支持。";
-  QTemporaryDir stage(data.filePath(".import-XXXXXX"));
+  QTemporaryDir stage;
   QJsonObject manifest;
-  QSet<QString> hashes, refs;
+  QSet<QString> hashes, refs, legacy;
   if (!stage.isValid() || !readZip(file, stage, manifest, hashes))
     return false;
   const auto scope = manifest["scope"].toString();
@@ -323,12 +340,12 @@ bool read(const QString &file, const QDir &data, Tree *tree, Branch *branch,
               !validate(obj["children"].toArray(), sub, level + 1) ||
               !validate(obj["entries"].toArray(), true, 1))
             return false;
-          references(obj["body"].toString(), obj["rich"].toString(), refs);
+          references(obj["body"].toString(), obj["rich"].toString(), refs, &legacy);
         }
         return true;
       };
   if (!validate(roots, second, depth) ||
-      !installAssets(data, stage, manifest["assets"].toObject(), hashes, refs,
+      !installAssets(data, stage, manifest["assets"].toObject(), hashes, refs, legacy,
                      error))
     return false;
   QSignalBlocker blockTree(tree), blockBranch(branch);

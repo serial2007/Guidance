@@ -29,13 +29,13 @@ int run(int argc, char **argv) {
   const auto all = temp.filePath("总词典.zip");
   const auto from = temp.filePath("from");
   const auto to = temp.filePath("to");
-  QDir().mkpath(from + "/assets");
-  QDir().mkpath(to + "/assets");
+  QDir().mkpath(from + "/entries/assets");
+  QDir().mkpath(to + "/entries/assets");
   QImage photo(100, 50, QImage::Format_RGB32);
   photo.fill(Qt::cyan);
-  const QString asset = "/assets/中文 图片.png";
+  const QString asset = "/entries/assets/中文 图片.png";
   check(photo.save(from + asset), "fixture image");
-  check(photo.save(from + "/assets/unrelated.png"), "unrelated image");
+  check(photo.save(from + "/entries/assets/unrelated.png"), "unrelated image");
   QString error;
   const QString content =
       "## 标题\r\n\r\n![图](assets/中文%20图片.png)\r\n\r\n末行";
@@ -115,7 +115,7 @@ int run(int argc, char **argv) {
               branch->entries(root).first()->childCount() == 1,
           "nested second-level entries");
     check(QImage(to + asset).convertToFormat(photo.format()) == photo &&
-              !QFile::exists(to + "/assets/unrelated.png"),
+              !QFile::exists(to + "/entries/assets/unrelated.png"),
           "only referenced assets restored");
     check(d.importArchive(second, original, error), error);
     auto *entry = branch->current();

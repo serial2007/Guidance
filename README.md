@@ -11,7 +11,7 @@ Guidance 是一个使用 C++ / Qt 6 编写的离线交互式词典兼日记软�
 - 最近页面可编辑、切换源码；已保存词条、文件和日记本的打开链接优先用相对于日记本根目录的路径。保存会提示另存到其他位置。退出时停在此页或私密范围内的词条，下次启动均打开「关于 最近的文件……」。私密词条的路径不会保存为启动位置。从独立文件进入时，点「返回到当前文件」可继续编辑原稿。
 - 「打开」和命令行均可打开 Markdown、TXT、日志、源码及无扩展名纯文本，统一按 Markdown 编辑。支持 UTF-8 以及带 BOM 的 UTF-16、UTF-32。保存保留原文件名和编码；「另存为」可更换目标文件。
 - 没有配套排版的超长文件（至少 1 万个换行或 1048576 个 UTF-16 单元）直接打开源码，分批高亮，可立即编辑。点击「返回排版」查看完整排版。
-- 独立文件的图片和公式资源使用该文件所在目录的 `assets/`。关闭 Markdown 模式并设置额外排版后，保存会在同目录生成 `文件名.md.html` 或 `文件名.txt.html`。正文保留纯 Markdown，重开时只加载与正文版本匹配的排版。另存为时，资源和排版会随文件复制。
+- 独立文件的图片使用该文件所在目录的 `assets/`。关闭 Markdown 模式并设置额外排版后，保存会在同目录生成 `文件名.md.html` 或 `文件名.txt.html`。正文保留纯 Markdown，重开时校验正文哈希和配套排版。另存为时，图片和排版会随文件复制。
 - 正文和源码中的超链接默认单击打开，也支持 Ctrl+单击。勾选「编辑 → 按住 Ctrl 单击打开超链接」后，普通单击可编辑链接，「最近的文件」仍可直接单击。悬停时底栏显示链接位置，相对路径按当前文件所在目录解析。同一日记本目录内的 Markdown、TXT、日志和 README 在当前窗口跳转，目录外的文档在新窗口打开。纯 `#标题` 链接在当前文档内跳转，其他文件和网页交给默认应用。
 - 段末写 ` ^intro`，用 `[跳到这里](#^intro)` 或 `[查看原文](笔记.md#^intro)` 定位该段。也支持 `[章节](笔记.md#标题)` 和 `{#intro}`、`<a id="intro"></a>` 对应的 `#intro`。同名标题从第二个起加 `-1`、`-2`。插入文件或词条链接时可填写「跳转到」。
 - `Alt+←`、`Alt+→` 与右上角左右箭头共用同一份光标位置历史。同一文件内（包括同一行）和跨文件都能后退、前进。正文和源码中单击定位、拖选、用方向键或翻页键移动，以及点击链接、词条、最近文件和大纲都会记录位置。一次拖选只记一步，连续输入不逐字记录。返回时恢复视图、光标和选区，后退后移到新位置会清空前进记录。
@@ -83,8 +83,10 @@ Guidance 是一个使用 C++ / Qt 6 编写的离线交互式词典兼日记软�
 - 网页粘贴和导入共用「粘贴图片复制到素材目录」设置。开启时把图片保存到 `assets/` 并改用相对路径；关闭或下载失败时保留网址。浮动图片随正文排版，标题末尾的大图另起一段，小图标留在行内。删除图片后可用 `Ctrl+Z` 恢复，会话结束时才清理未引用素材。
 - 默认日记本在 `~/.Guidance`。「文件」→「打开日记本…」可在新窗口打开已有目录，选择空目录可新建。各窗口的「最近的文件」共用 `Notebook: 路径` 列表，点击记录在当前窗口切换日记本，也可固定或移除记录。
 - 右键一级或二级词条选「在新窗口中打开」。同一文件只有一个窗口能写入，其他窗口自动刷新已保存的正文和排版，可选中、复制、查找、切换源码。锁冲突只让当前文件只读。勾选「文件 → 只读模式」会保存并释放写锁，切换词条或文件后仍保持只读。点击右上角「只读模式」退出手动只读并尝试重新取锁。切走时，未保存的词条保留写锁直到保存或放弃更改。
-- 正文写锁为文件旁的 `文件名.guidance.lock`。普通正文保存只写修改过的文件。提交目录变更时短暂使用 `notebook.lock`，按稳定词条 ID 合并不同窗口的改动，冲突时保留当前编辑。其他窗口在本地更改保存后同步目录。回滚副本按窗口隔离。
-- 词条正文是 `entries/*.md`，`diary.json` 保存词条标题、层级、顺序、私密标记及换行偏好。`entries/.rich/` 缓存 Markdown 无法表达的排版，外部修改正文后以 Markdown 为准。首次打开旧词典时自动迁移，原 JSON 备份在 `.legacy-json/`。
+- 正文、索引和导出文件的写锁位于本机系统缓存的 `locks/`，按文件规范路径区分，不随笔记本同步。普通正文保存只写修改过的文件。提交目录变更时短暂锁定索引，按稳定词条 ID 合并不同窗口的改动，冲突时保留当前编辑。其他窗口在本地更改保存后同步目录。
+- `notebook.json` 保存版本号、标题、层级、顺序、私密标记及换行偏好。`entries/名称.md` 和 `entries/名称.md.html` 分别保存正文和额外排版。外部修改正文后以 Markdown 为准。图片放在 `entries/assets/`，正文直接写 `![图](assets/图.png)`。旧版笔记本需[手动迁移](MIGRATE.md)。
+- 「帮助 → 关于 Guidance」、新写入的 `notebook.json` 和排版 HTML 首行共用 `CMakeLists.txt` 中的 `GUIDANCE_FORMAT_VERSION`（当前为 `20261219`）。已有数字版本不同不影响加载。若配套 HTML 损坏、尾注无效或正文原始字节的 SHA-256 不符，窗口会持续提示、停用该文档的 HTML 并关闭本窗口自动保存。手动保存只写正文，保留问题文件。
+- 公式渲染和启动快照使用系统缓存目录（Linux 默认为 `~/.cache/Guidance/`）。`formulas/` 按生成时间保留最近 30 天、最多 4096 个文件、合计最多 64 MiB，缺失时从公式源码重建。`rollback/` 每个窗口保留一份启动快照，保存不更新快照。关闭窗口时删除，异常退出后下次打开笔记本时回收。
 - 重命名词条时，同名文件会自动避让。若原文件已被外部编辑器修改，旧文件保留在原处，词典指向新文件。保存或回滚遇到外部改动时会阻止覆盖。
 - 「正文」左侧的三个图标依次控制一级词条、二级词条和大纲，只读和源码模式下也可开关。栏打开时图标按下，点栏右上角的 × 可关闭。窗口变窄时从左到右收起，拉宽后按相反顺序恢复，手动隐藏的栏保持隐藏。独立打开 MD/TXT 时只显示大纲按钮，单独记住大纲的显隐和宽度。「最近的文件」与普通模式共用左栏设置。
 - 「文件 → 私密视图」启动时默认关闭，同一进程的所有窗口同步切换。关闭时，一级、二级私密词条及其后代都隐藏，不能通过链接、历史或查找进入。正在查看的私密词条会切回「最近的文件」，保留编辑内容。
@@ -130,7 +132,25 @@ Guidance 是一个使用 C++ / Qt 6 编写的离线交互式词典兼日记软�
 
 ## 命令行
 
-`Guidance --cli help` 查看语法。命令直接输出一行 UTF-8 JSON，检查 `ok` 和退出码：0 成功，1 执行失败，2 参数错误，3 未找到，4 冲突或只读。Linux 可在无桌面环境中使用。直接传文档路径仍按原方式打开窗口。
+`Guidance --version` 输出 `20261219`，`Guidance --cli --version` 输出 `{"ok":true,"version":"20261219"}`。两者均不打开窗口或笔记本。
+
+「帮助 → 功能介绍与命令行…」可搜索功能、参数并复制示例。终端用 `Guidance --cli help` 浏览命令，用 `Guidance --cli help read` 查看具体用法。脚本用 `Guidance --cli commands` 读取同一份清单，按 `scope` 区分同名命令。除帮助外，CLI 输出一行 UTF-8 JSON。检查 `ok`、`warning` 和退出码：0 成功，1 执行失败，2 参数错误，3 未找到，4 冲突或只读。Linux 可在无桌面环境中使用。
+
+```sh
+Guidance --cli notebooks
+Guidance --cli info --notebook ./笔记
+Guidance --cli locate --file 第一章 --notebook ./笔记
+Guidance --cli read --path entries/第一章.md --start 1 --end 20 --notebook ./笔记
+Guidance --cli search:context 关键词 --notebook ./笔记
+Guidance --cli tasks --todo --notebook ./笔记
+Guidance --cli batch --notebook ./笔记 --text '[["info"],["list","--limit","5"]]'
+```
+
+`notebooks` 列出默认和最近的日记本，`info` 返回索引、图片目录、版本、可见词条数与正文大小。`locate` 返回正文和排版的绝对路径、层级、锁和版本。离线命令的词条 ID 可换成 `--file 唯一标题或文件名`、`--path 相对或绝对路径`；重名时返回 `candidates`。`--notebook` 可传目录或 `notebook.json`。
+
+`search:context` 按行返回结果，`outline ID` 和 `wordcount ID` 查看大纲和字数。`tasks` 列出任务，`task ID --line 行号 --done` 标为完成，另有 `--todo`、`--toggle`。行号从 1 开始。`tags` 统计标签，`links ID`、`backlinks ID`、`unresolved`、`assets` 分别查链接、反向引用、失效目标和图片引用。`check` 查缺失正文、异常排版和缺图。
+
+`batch` 依次运行 1 至 256 组参数，子命令可继承日记本和私密范围，不可嵌套批处理或读取标准输入。首个错误处停止，`failed` 从 0 计，`results` 保留已执行的结果，已完成的写入不回滚。
 
 ```sh
 Guidance --cli init --notebook ./笔记
@@ -141,9 +161,18 @@ Guidance --cli replace 词条ID 原文 --text 新文 --if-match 版本 --noteboo
 Guidance --cli export 笔记.zip --notebook ./笔记
 ```
 
-- `--notebook` 指向 `diary.json` 所在目录，省略时用启动偏好中的日记本。`list` 和 `search` 支持 `--root ID`、`--limit N`、`--offset N`；返回的 `next` 是下一页偏移量，`null` 表示结束。`search` 查标题和 Markdown，每个词条返回一次；`--titles` 只查标题，`--exact` 关闭简繁通用，`--case-sensitive` 区分大小写。
+- `--notebook` 指向 `notebook.json` 所在目录，省略时用启动偏好中的日记本。`list` 和 `search` 支持 `--root ID`、`--limit N`、`--offset N`；返回的 `next` 是下一页偏移量，`null` 表示结束。`search` 查标题和 Markdown，每个词条返回一次；`--titles` 只查标题，`--exact` 关闭简繁通用，`--case-sensitive` 区分大小写。
 - `create 标题` 默认建在一级根目录，`--parent ID` 建同栏子词条，`--owner ID` 在指定一级词条下建二级词条。`move ID` 用同样的目标选项或 `--top` 在同栏移动；`rename ID 新标题` 保留 ID，正文文件会改名。`export` 支持 ZIP 子树和 `export 文件.epub --root 一级词条ID`。
-- `write ID` 覆盖，`append ID` 原样追加，`replace ID 原文` 要求原文唯一，`--all` 替换所有精确匹配。正文用 `--text 文本`、`--stdin` 或 `--input UTF-8文件`。用 `read` 返回的 `revision` 作为 `--if-match` 参数。词条图片按编辑器中的 `assets/` 路径读写。日记本命令直接读写已保存的内容。
+- `write ID` 覆盖，`append ID` 追加，`prepend ID` 前插，均不补换行。`replace ID 原文` 要求原文唯一，`--all` 替换所有精确匹配。正文用 `--text 文本`、`--stdin` 或 `--input UTF-8文件`。用 `read` 返回的 `revision` 作为 `--if-match` 参数。`copy ID 新标题` 只复制一个词条和排版。`delete ID` 删除正文及排版，含子项时须指定 `--recursive`，保留图片。
+
+```sh
+Guidance --cli locate --standalone ./笔记.md
+Guidance --cli read --standalone ./笔记.md.html
+Guidance --cli write --standalone ./笔记.md --html --input 排版.html --if-match HTML版本
+Guidance --cli write 词条ID --notebook ./笔记 --input 新正文.md --html-input 新排版.html --if-match 正文版本 --if-html-match HTML版本
+```
+
+`locate` 和 `read` 返回 `absolutePath`、`htmlPath`、`hasHtml`、`htmlStatus`，存在配套 HTML 时附 `warning`。`--standalone` 指向现有 UTF-8 Markdown 或 TXT 文件。`--html` 只读写配套排版，保留 Guidance 元数据尾注；同时提交两份文件时分别使用 `markdownRevision` 和 `htmlRevision`，程序按新正文生成文件头。普通词条编辑默认保留未变部分的排版。`--raw` 仅写正文，可能使原排版失效。`htmlStatus` 为 `disabled` 时，CLI 报告原因并拒绝使用问题 HTML，仍可读取正文或用 `--raw` 单独保存正文。
 
 ```sh
 Guidance --cli windows
@@ -154,7 +183,7 @@ Guidance --cli insert --window 窗口ID --text 新文 --if-match 版本
 Guidance --cli save --window 窗口ID
 ```
 
-`windows` 列出同一用户运行的新版窗口。`--window` 使用窗口的当前文档，支持 `status`、`read`、`find`、`source`、`render`、`insert`、`append`、`undo`、`redo`、`save`。`read` 包含未保存的 Markdown、当前选区和窗口版本。`insert` 替换选区或在光标处插入，`append` 在末尾插入；排版视图输入纯文本，写 Markdown 先执行 `source`。窗口命令上限 8 MiB，修改可撤销，`save` 与窗口保存范围一致。窗口与磁盘的 `revision` 分别使用。
+`windows` 列出同一用户运行的窗口。`status` 查看文件和编辑状态，`read` 包含未保存的 Markdown、选区和窗口版本。`select --start 0 --end 2` 按当前视图 UTF-16 偏移选中前两个单元，终点不含。`actions` 列出可用操作，`action 加粗` 应用到选区。`insert` 替换选区或在光标处插入，`append` 在末尾插入；写 Markdown 先执行 `source`，再用 `render` 查看排版。窗口命令上限 8 MiB，支持 `undo`、`redo`，`save` 与窗口保存范围一致。窗口与磁盘的 `revision` 分别使用。
 
 默认跳过私密词条和后代。`--private` 只对本次命令生效，访问窗口内的私密内容还需该窗口已开启私密视图。新建私密词条用 `--private --secret`。
 
@@ -182,7 +211,7 @@ Linux 和 Windows 共用 `GuidanceProbes`，测试版编辑器只编译一次。
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGUIDANCE_BUILD_TESTS=ON
-cmake --build build --config Release --parallel 4
+cmake --build build --config Release -j8
 ctest --test-dir build -C Release --output-on-failure
 ```
 

@@ -48,7 +48,7 @@ def check(root, source, entry):
                 if not size:
                     raise ValueError(f"缺少有效显示尺寸：{label}")
                 asset = note.parent / path
-                if (path.parent != Path("../assets") or asset.is_symlink()
+                if (path.parent != Path("assets") or asset.is_symlink()
                         or asset.parent.is_symlink() or not size[1].strip()):
                     raise ValueError(f"图片路径或图名无效：{href}")
                 with Image.open(asset) as image:
@@ -86,7 +86,7 @@ def main():
     parser.add_argument("ids", nargs="+")
     parser.add_argument("--source-root", type=Path)
     args = parser.parse_args()
-    doc = json.loads((args.root / "diary.json").read_text(encoding="utf-8-sig"))
+    doc = json.loads((args.root / "notebook.json").read_text(encoding="utf-8-sig"))
     index = {row["id"]: row for row in doc["items"]}
     totals = [0, 0]
     for uid in args.ids:

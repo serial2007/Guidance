@@ -2,6 +2,7 @@
 #include "editor/formatting.h"
 #include "document/formula.h"
 #include "storage/mdstore.h"
+#include "cli/commands.h"
 #include "editor/searchpattern.h"
 #include <QSvgRenderer>
 #include <QtPrintSupport>

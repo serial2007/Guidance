@@ -1,4 +1,5 @@
 #include "cli/cli.h"
+#include "cli/commands.h"
 #include "storage/mdstore.h"
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -50,71 +51,43 @@ QJsonObject send(const QString &id, const QJsonObject &request) {
   result["window"] = id;
   return result;
 }
-const char help[] = R"(用法：Guidance --cli 命令 [参数] [选项]
-日记本（默认上次打开的日记本，--notebook 目录 可指定）：
-  init --notebook 目录             新建空日记本
-  list [--root ID]                 列出词条、路径和 ID
-  search 关键词 [--root ID] [--titles] [--exact] [--case-sensitive]
-  read ID                          读取 Markdown 和 revision
-  create 标题 [--parent ID | --owner ID] [--secret] [正文]
-  write ID 正文 | append ID 正文    覆盖或原样追加 Markdown
-  replace ID 原文 正文 [--all]      精确替换，默认要求原文唯一
-  rename ID 新标题 | move ID (--parent ID | --owner ID | --top)
-  export 文件.zip [--root ID] | export 文件.epub --root ID
-窗口（使用 --window 窗口ID）：
-  windows                          列出运行中的窗口，无需指定 ID
-  status | read | open ID [--anchor 锚点] | find 文本 | source | render
-  insert 正文 | append 正文 | undo | redo | save
-正文：--text 文本、--stdin 或 --input UTF-8文件，三选一。
---parent 同栏父词条；--owner 二级词条所属的一级词条；--top 移至一级根目录。
---private 显式使用私密视图，窗口还须已开启私密视图。--secret 新建私密词条。
-list/search 支持 --offset N --limit N（默认 100）。--exact 关闭简繁通用。
-修改正文可加 --if-match revision 防止覆盖新版本。窗口编辑可撤销，save 保存。
-成功和错误均输出一行 UTF-8 JSON。退出码：0 成功，1 执行失败，2 参数有误，3 未找到，4 冲突。
-)";
-QJsonObject execute(const QStringList &args, const QString &defaultDir, const Handler &offline) {
+QJsonObject execute(const QStringList &args, const QString &defaultDir, const Handler &offline,
+                    bool inBatch = false, bool includePrivate = false) {
   QCommandLineParser parser;
   for (const auto &key : {"notebook","window","root","parent","owner","limit","offset",
-                          "text","input","if-match","anchor"})
+                          "text","input","if-match","anchor","file","path","line","start","end",
+                          "standalone","html-input","if-html-match"})
     parser.addOption(QCommandLineOption(key, {}, "value"));
-  for (const auto &key : {"private","secret","top","stdin","all","titles","exact","case-sensitive"})
+  for (const auto &key : {"private","secret","top","stdin","all","titles","exact","case-sensitive",
+                          "done","todo","toggle","recursive","html","raw"})
     parser.addOption(QCommandLineOption(key));
   if (!parser.parse(args))
     return fail("参数无效或缺少参数值，请查看 Guidance --cli help。", 2);
   auto words = parser.positionalArguments();
-  const auto cmd = words.isEmpty() ? QString() : words.takeFirst();
+  auto cmd = words.isEmpty() ? QString() : words.takeFirst();
+  if (cmd == "file" || cmd == "path") cmd = "locate";
+  if (cmd == "files") cmd = "list";
+  if (cmd == "notebook") cmd = "info";
   const bool live = parser.isSet("window");
-  static const QHash<QString, int> disk{{"init",0},{"list",0},{"search",1},{"read",1},{"create",1},
-      {"write",1},{"append",1},{"replace",2},{"rename",2},{"move",1},{"export",1},{"windows",0}};
-  static const QHash<QString, int> window{{"status",0},{"read",0},{"open",1},{"find",1},{"source",0},
-      {"render",0},{"insert",0},{"append",0},{"undo",0},{"redo",0},{"save",0}};
-  if ((live ? window : disk).value(cmd, -1) != words.size() || words.contains(QString()))
+  const auto &all = commands();
+  auto spec = std::find_if(all.begin(), all.end(), [&](const Command &c) {
+    return c.name == cmd && c.window() == live;
+  });
+  if (spec == all.end() || cmd == "help")
+    return fail("未知命令或作用范围错误，请查看 Guidance --cli help。", 2);
+  const int selectors = parser.isSet("file") + parser.isSet("path") + parser.isSet("standalone");
+  if (selectors > 1 || (parser.isSet("standalone") && parser.isSet("notebook")))
+    return fail("请选择唯一的词条或独立文件。", 2);
+  const bool select = spec->target() && selectors;
+  if (spec->arguments.split(' ', Qt::SkipEmptyParts).size() != words.size() + int(select) ||
+      words.contains(QString()))
     return fail("命令或参数数量不正确，请查看 Guidance --cli help。", 2);
+  if (select)
+    words.prepend(QString());
   QJsonObject request{{"command", cmd}, {"arg", words.value(0)}, {"second", words.value(1)}};
-  QStringList allowed{"private"};
-  if (live)
-    allowed << "window";
-  else if (cmd != "windows")
-    allowed << "notebook";
-  if (cmd == "open")
-    allowed << "anchor";
-  if (cmd == "list" || cmd == "search")
-    allowed << "root" << "limit" << "offset";
-  if (cmd == "search")
-    allowed << "titles";
-  if (cmd == "search" || cmd == "find")
-    allowed << "exact" << "case-sensitive";
-  if (cmd == "export")
-    allowed << "root";
-  if (cmd == "create" || cmd == "move")
-    allowed << "parent" << "owner" << (cmd == "create" ? "secret" : "top");
-  if (cmd == "replace")
-    allowed << "all";
-  const bool edit = cmd == "write" || cmd == "append" || cmd == "replace" || cmd == "insert";
-  if (edit)
-    allowed << "if-match";
-  if (edit || cmd == "create")
-    allowed << "text" << "input" << "stdin";
+  const auto allowed = spec->flags();
+  if (includePrivate && allowed.contains("private"))
+    request["private"] = true;
   for (const auto &key : parser.optionNames()) {
     if (!allowed.contains(key) || parser.optionNames().count(key) > 1)
       return fail("不适用或重复的参数：--" + key, 2);
@@ -128,14 +101,41 @@ QJsonObject execute(const QStringList &args, const QString &defaultDir, const Ha
     }
   }
   const int targets = parser.isSet("parent") + parser.isSet("owner") + parser.isSet("top");
+  if (request.value("path").toString().endsWith(".md.html", Qt::CaseInsensitive) ||
+      request.value("standalone").toString().endsWith(".html", Qt::CaseInsensitive)) {
+    if (cmd != "read" && cmd != "write" && cmd != "locate")
+      return fail("排版文件仅支持 read、write 和 locate。", 2);
+    request["html"] = true;
+  }
+  if (request.value("html").toBool() + parser.isSet("raw") + parser.isSet("html-input") > 1 ||
+      (request.value("html").toBool() && (parser.isSet("start") || parser.isSet("end"))))
+    return fail("不能组合使用 HTML、原始正文和分行选项。", 2);
   if (targets > 1 || (cmd == "move" && targets == 0))
     return fail("请指定唯一的目标位置。", 2);
   if (cmd == "init" && !parser.isSet("notebook"))
     return fail("新建日记本需要 --notebook。", 2);
-  if (parser.isSet("secret") && !parser.isSet("private"))
+  if (parser.isSet("secret") && !request["private"].toBool())
     return fail("新建私密词条需要 --private。", 2);
+  if (inBatch && (cmd == "batch" || parser.isSet("stdin")))
+    return fail("子命令不能嵌套 batch 或读取标准输入。", 2);
+  const int states = parser.isSet("done") + parser.isSet("todo") + parser.isSet("toggle");
+  if (states > 1 || (cmd == "task" && (!parser.isSet("line") || states != 1)))
+    return fail("请用 --line 指定任务行，并选用 --done、--todo 或 --toggle。", 2);
+  if (cmd == "select" && !parser.isSet("start"))
+    return fail("请指定 --start。", 2);
+  for (const auto *key : {"line","start","end","limit","offset"}) {
+    if (!request.contains(key))
+      continue;
+    bool ok = false;
+    const int n = request[key].toString().toInt(&ok);
+    if (!ok || n < 0 || (!n && !live && QByteArrayView(key) != "offset") ||
+        (QByteArrayView(key) == "limit" && n > 100000))
+      return fail(QString("数值无效：--") + key, 2);
+  }
+  if (parser.isSet("end") && parser.value("end").toInt() < parser.value("start").toInt())
+    return fail("结束位置不能早于起始位置。", 2);
   const int inputs = parser.isSet("text") + parser.isSet("input") + parser.isSet("stdin");
-  if (inputs > 1 || (edit && !inputs))
+  if (inputs > 1 || (allowed.contains("text") && cmd != "create" && !inputs))
     return fail("请用 --text、--input 或 --stdin 指定一份正文。", 2);
   if (parser.isSet("input") || parser.isSet("stdin")) {
     QFile file(parser.value("input"));
@@ -147,10 +147,46 @@ QJsonObject execute(const QStringList &args, const QString &defaultDir, const Ha
     request["text"] = QString::fromUtf8(bytes);
     request.remove("input");
   }
+  if (cmd == "commands")
+    return success(capabilities());
+  if (cmd == "batch") {
+    const auto jobs = QJsonDocument::fromJson(request["text"].toString().toUtf8()).array();
+    if (jobs.isEmpty() || jobs.size() > 256)
+      return fail("batch 需要 1 到 256 个 JSON 参数数组。", 2);
+    QList<QStringList> parsed;
+    for (const auto &job : jobs) {
+      if (job.toArray().isEmpty())
+        return fail("子命令须为非空参数数组。", 2);
+      QStringList argv{"--cli"};
+      for (const auto &word : job.toArray()) {
+        if (!word.isString() || word.toString().contains(QChar::Null))
+          return fail("子命令参数须为字符串。", 2);
+        argv << word.toString();
+      }
+      parsed.append(argv);
+    }
+    QJsonArray results;
+    qint64 size = 0;
+    for (const auto &argv : std::as_const(parsed)) {
+      auto result = execute(argv, request["notebook"].toString(defaultDir), offline,
+                            true, request["private"].toBool());
+      size += line(result).size();
+      if (size > MdStore::MaxBytes)
+        result = fail("批处理输出超过 64 MiB，请分批执行。");
+      results.append(result);
+      if (!result["ok"].toBool()) {
+        auto error = fail(result["error"].toString(), result["code"].toInt(1));
+        error["failed"] = results.size() - 1;
+        error["results"] = results;
+        return error;
+      }
+    }
+    return success({{"results",results}});
+  }
   if (cmd == "windows") {
     QJsonArray results;
     for (const auto &id : QDir(registry()).entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks)) {
-      const auto status = send(id, {{"command","status"},{"private",parser.isSet("private")}});
+      const auto status = send(id, {{"command","status"},{"private",request["private"].toBool()}});
       if (status["ok"].toBool())
         results.append(status);
     }
@@ -158,12 +194,28 @@ QJsonObject execute(const QStringList &args, const QString &defaultDir, const Ha
   }
   if (live)
     return send(parser.value("window"), request);
-  request["notebook"] = QDir(parser.isSet("notebook") ? parser.value("notebook") : defaultDir).absolutePath();
+  const QFileInfo location(request["notebook"].toString(defaultDir));
+  request["notebook"] = location.isFile() && location.fileName() == "notebook.json"
+                          ? location.absolutePath() : QDir(location.absoluteFilePath()).absolutePath();
+  if (parser.isSet("standalone")) {
+    auto file = request["standalone"].toString();
+    if (request["html"].toBool() && file.endsWith(".html", Qt::CaseInsensitive))
+      file.chop(5);
+    const QFileInfo info(file);
+    if (!info.isFile() || info.isSymLink() || info.canonicalFilePath().isEmpty() ||
+        !QStringList{"md","txt","markdown"}.contains(info.suffix().toLower()))
+      return fail("请指定现有的独立 Markdown 或 TXT 文件。", 3);
+    request["standalone"] = info.canonicalFilePath();
+    auto parent = QFileInfo(info.canonicalFilePath()).absoluteDir();
+    if (parent.dirName().compare("entries", Qt::CaseInsensitive) == 0 &&
+        parent.cdUp() && parent.exists("notebook.json")) {
+      request["notebook"] = parent.absolutePath();
+      request["path"] = request.take("standalone");
+    }
+  }
   return offline(request);
 }
-} // namespace
-
-int run(const QStringList &args, const QString &defaultDir, const Handler &offline) {
+void setupStreams() {
 #ifdef Q_OS_WIN
   // GUI-subsystem builds have no console when launched interactively. Leave
   // redirected standard streams alone (including subprocess pipes).
@@ -174,13 +226,31 @@ int run(const QStringList &args, const QString &defaultDir, const Handler &offli
   if (_fileno(stdout) >= 0)
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
+}
+bool writeOutput(const QByteArray &bytes) {
+  return std::fwrite(bytes.constData(), 1, bytes.size(), stdout) == size_t(bytes.size());
+}
+} // namespace
+
+int printVersion(bool json) {
+  setupStreams();
+  const auto bytes = json ? line(success({{"version", MdStore::Version}}))
+                          : QByteArray(MdStore::Version) + '\n';
+  return writeOutput(bytes) ? 0 : 1;
+}
+
+int run(const QStringList &args, const QString &defaultDir, const Handler &offline) {
+  setupStreams();
   if (args.size() == 1 || QStringList{"help","--help","-h"}.contains(args.at(1))) {
-    std::fputs(help, stdout);
-    return 0;
+    const auto help = helpText(args.value(2));
+    if (help.isEmpty() || args.size() > 3)
+      return writeOutput(line(fail("未找到命令帮助。", 2))) ? 2 : 1;
+    return writeOutput(help.toUtf8()) ? 0 : 1;
   }
   const auto result = execute(args, defaultDir, offline);
-  const auto bytes = line(result);
-  if (std::fwrite(bytes.constData(), 1, bytes.size(), stdout) != size_t(bytes.size()))
+  if (result["htmlStatus"] == "disabled")
+    std::fprintf(stderr, "%s\n", qPrintable(result["warning"].toString()));
+  if (!writeOutput(line(result)))
     return 1;
   return result["ok"].toBool() ? 0 : result["code"].toInt(1);
 }

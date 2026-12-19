@@ -99,7 +99,7 @@ int run(int argc,char**argv){
    const auto folder = data.filePath("privacy" + QString::number(level));
    QDir().mkpath(folder);
    dataDirectory() = folder;
-   const auto last = RecentFiles(preferences(), folder + "/diary.json").lastEntryKey();
+   const auto last = RecentFiles(preferences(), folder + "/notebook.json").lastEntryKey();
    preferences().remove(last);
    QString file, key;
    {
@@ -139,7 +139,7 @@ int run(int argc,char**argv){
    verify();
    // Simulate a previous version that persisted both the path and a pin.
    preferences().setValue(last, file);
-   RecentFiles stale(preferences(), folder + "/diary.json");
+   RecentFiles stale(preferences(), folder + "/notebook.json");
    stale.visit(key);
    const auto id = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex();
    stale.activate("guidance:pin/" + QString::fromLatin1(id));

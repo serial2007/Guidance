@@ -1,7 +1,7 @@
 #include "tests/probe.h"
 #include <iostream>
 
-namespace migration_probe {
+namespace notebook_store_probe {
 static void check(bool ok, const char *message) {
   if (!ok) {
     std::cerr << "FAIL " << message << '\n';
@@ -26,22 +26,23 @@ int run(int argc, char **argv) {
     return f.readAll();
   };
   const QString title = "中 [ab] (1) & 2";
+  const auto first = MdStore::allocateEntryFile(title, {("entries/" + title + ".md").toCaseFolded()});
+  const auto b = MdStore::allocateEntryFile(MdStore::entryBaseName("NUL"), {});
   QJsonArray items{QJsonObject{{"title", title},
-                               {"file", "entries/a.json"},
+                               {"file", first},
                                {"kind", "first"},
                                {"id", "f0"},
                                {"private", true}},
                    QJsonObject{{"title", "NUL"},
-                               {"file", "entries/b.json"},
+                               {"file", b}, {"eol", "CRLF"},
                                {"kind", "second"},
                                {"id", "s0"},
                                {"owner", "f0"}}};
-  const auto old =
-      QJsonDocument(QJsonObject{{"format", 4}, {"items", items}}).toJson();
+  const auto old = MdStore::indexText(items);
   const QString body =
       "第一行\r\n\r\n![](assets/a.png)\r\n\r\n`![](assets/example.png)`";
-  write("diary.json", old);
-  write("entries/a.json", QJsonDocument(QJsonObject{{"body", body}}).toJson());
+  write("notebook.json", old);
+  write(first, body.toUtf8());
   write("entries/" + title + ".md", "external");
   {
     NotebookWindow d(temp.path());
@@ -50,19 +51,17 @@ int run(int argc, char **argv) {
               qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
         box->accept();
     });
-    check(!d.start() && read("diary.json") == old &&
-              dir.exists("entries/a.json"),
-          "missing entry aborts migration before changing files");
+    check(!d.start() && read("notebook.json") == old &&
+              dir.exists(first), "missing entry aborts open before changing files");
   }
   QTextDocument doc;
   doc.setHtml("<b>原始</b>");
-  const auto legacy =
-      QJsonDocument(QJsonObject{{"body", "**原始**"},
-                                {"rich", RichDocument::write(&doc)},
-                                {"eol", "CRLF"}})
-          .toJson();
-  write("entries/b.json", legacy);
-  preferences().setValue("lastEntryFile", "entries/b.json");
+  MdStore::SaveBatch initial;
+  QString reason;
+  QByteArray rev;
+  check(initial.stageEntry(dir, b, "**原始**", RichDocument::write(&doc), false, rev, reason) &&
+        initial.commit(reason), "write styled entry");
+  preferences().setValue("lastEntryFile", b);
   bool privateView = false;
   auto openPrivateChild = [&](NotebookWindow &d) {
     Tree *tree = nullptr;
@@ -76,7 +75,7 @@ int run(int argc, char **argv) {
     check(tree && branch && tree->currentItem()==tree->recentPage && !branch->current() &&
               d.windowTitle().contains("最近的文件") &&
               preferences().value("lastEntryFile") == ":recent",
-          "private migration target is not restored");
+          "private target is not restored");
     QAction *privacy = nullptr;
     for (auto *action : d.findChildren<QAction *>())
       if (action->text() == "私密视图")
@@ -88,38 +87,34 @@ int run(int argc, char **argv) {
     tree->setCurrentItem(tree->entryAt(0));
     branch->selectItem(branch->topLevelItem(0));
   };
-  QString b;
   {
     NotebookWindow d(temp.path());
-    check(d.start(), "migrate");
-    const auto index = QJsonDocument::fromJson(read("diary.json")).object();
+    check(d.start(), "open");
+    const auto index = QJsonDocument::fromJson(read("notebook.json")).object();
     const auto records = index["items"].toArray();
-    check(index["format"].toInt() == 5 && records.size() == 2 &&
+    check(index["version"].toString() == MdStore::Version && records.size() == 2 &&
               records.first().toObject()["private"].toBool() &&
               records.last().toObject()["owner"] == "f0" &&
-              !dir.exists("diary.md"),
+              !dir.exists("notebook.md"),
           "JSON still manages structure");
     const auto a = records.first().toObject()["file"].toString();
-    b = records.last().toObject()["file"].toString();
     check(b == "entries/_NUL.md" && read(b) == "**原始**",
           "plain markdown, Windows-safe name");
+    check(read(b + ".html").startsWith("<!-- Guidance file version=\"" +
+              index["version"].toString().toUtf8() + "\" sha256=\"" + MdStore::hash(read(b)) + "\" -->\n"),
+          "entry HTML shares the notebook version and hashes the Markdown bytes");
     check(read("entries/" + title + ".md") == "external" && a.endsWith("-2.md"),
           "do not overwrite user markdown");
-    check(read(a) ==
-              QString(body).replace("](assets/a", "](../assets/a").toUtf8(),
+    check(read(a) == body.toUtf8(),
           "relative image path, literal code, CRLF");
-    check(read(".legacy-json/diary.json") == old &&
-              read(".legacy-json/entries/b.json") == legacy &&
-              !dir.exists("entries/b.json"),
-          "old bytes retained");
     openPrivateChild(d);
     check(d.findChild<QTextEdit *>()->toPlainText() == "原始",
-          "manual selection after migration");
+          "manual selection");
     d.close();
   }
   {
     NotebookWindow d(temp.path());
-    check(d.start(), "reopen migration");
+    check(d.start(), "reopen");
     openPrivateChild(d);
     auto *page = d.findChild<QTextEdit *>();
     check(page->document()->find("原始").charFormat().fontWeight() >=
@@ -138,26 +133,44 @@ int run(int argc, char **argv) {
     check(page->toPlainText().contains("外部编辑") &&
               !page->toPlainText().contains("原始"),
           "Markdown overrides stale rich formatting");
+    auto *warning = d.findChild<QLabel *>("styleWarning");
+    check(warning && warning->text().contains("签名"), "warn about detached formatting");
+    const auto damaged = read(b + ".html");
+    QAction *save = nullptr;
+    for (auto *a : d.findChildren<QAction *>()) {
+      if (a->text() == "自动保存")
+        check(!a->isChecked() && !a->isEnabled(), "automatic saves disabled for damaged entry");
+      if (a->text() == "保存")
+        save = a;
+    }
     page->insertPlainText("编辑");
+    check(save, "manual save available");
+    save->trigger();
+    check(read(b + ".html") == damaged, "manual save preserves damaged file");
     check(d.close(), "save");
     auto bytes = read(b);
     check(bytes.startsWith("\xef\xbb\xbf") && bytes.contains("编辑") &&
               bytes.contains("\r\n") &&
               !bytes.replace("\r\n", "").contains('\n'),
           "entry retains BOM and CRLF");
+    check(QFile::remove(dir.filePath(b + ".html")), "remove stale fixture before normal saves");
+    auto current = read(b);
+    QTextDocument repaired;
+    repaired.setPlainText(QString::fromUtf8(current));
+    write(b + ".html", MdStore::styleHeader(MdStore::hash(current)) + RichDocument::write(&repaired).toUtf8());
   }
   {
     const auto original = read(b);
-    const auto cache = read("entries/.rich/_NUL.html");
+    const auto cache = read("entries/_NUL.md.html");
     auto revision = MdStore::hash(original);
     MdStore::SaveBatch batch;
     QString error;
     check(batch.stageEntry(dir, b, "新正文", "<b>新正文</b>", false, revision,
                            error) &&
-              batch.stage(dir.filePath("missing/diary.json"), old, error),
+              batch.stage(dir.filePath("missing/notebook.json"), old, error),
           "stage changes");
     check(!batch.commit(error) && read(b) == original &&
-              read("entries/.rich/_NUL.html") == cache,
+              read("entries/_NUL.md.html") == cache,
           "late write failure restores body and cache");
   }
   {
@@ -183,7 +196,7 @@ int run(int argc, char **argv) {
         d.findChild<QSplitter *>()->widget(0)->findChild<QTreeWidget *>();
     check(tree && tree->topLevelItemCount() == 2, "recent and one entry");
     auto *root = tree->topLevelItem(1);
-    const auto before = read("diary.json");
+    const auto before = read("notebook.json");
     const auto firstFile = root->data(0, EntryFile).toString();
     const auto original = read(b);
     root->setText(0, "改名");
@@ -198,7 +211,7 @@ int run(int argc, char **argv) {
       }
     });
     check(!d.close() && conflict && read(b) == "external edit" &&
-              read("diary.json") == before && !dir.exists("entries/改名.md") &&
+              read("notebook.json") == before && !dir.exists("entries/改名.md") &&
               root->data(0, EntryFile).toString() == firstFile,
           "conflict prevents partial rename and preserves external edit");
     write(b, original);
@@ -232,7 +245,7 @@ int run(int argc, char **argv) {
     check(read("entries/目标.md") == "occupied" &&
               dir.exists("entries/目标-2.md") && !dir.exists("entries/改名.md"),
           "rename clears only unchanged old file");
-    const auto saved = read("diary.json");
+    const auto saved = read("notebook.json");
     write("entries/改名.md", "external replacement");
     bool refused = false;
     QTimer::singleShot(0, [&] {
@@ -250,10 +263,10 @@ int run(int argc, char **argv) {
     });
     rollback->trigger();
     check(refused && read("entries/改名.md") == "external replacement" &&
-              read("diary.json") == saved && dir.exists("entries/目标-2.md"),
+              read("notebook.json") == saved && dir.exists("entries/目标-2.md"),
           "rollback cannot overwrite a replacement at the old path");
     check(d.close(), "close after rejected rollback");
   }
   return 0;
 }
-} // namespace migration_probe
+} // namespace notebook_store_probe

@@ -19,16 +19,16 @@ int run(int argc, char **argv) {
   fonts.apply();
   preferences().setValue("fontSize", 11);
   preferences().setValue("zoom", 6);
-  NotebookWindow diary(temp.path());
-  check(diary.start(), "startup");
-  diary.resize(1300, 700);
-  diary.show();
+  NotebookWindow notebook(temp.path());
+  check(notebook.start(), "startup");
+  notebook.resize(1300, 700);
+  notebook.show();
   app.processEvents();
   Editor *ed = nullptr;
-  for (auto *w : diary.findChildren<QWidget *>())
+  for (auto *w : notebook.findChildren<QWidget *>())
     if ((ed = dynamic_cast<Editor *>(w)))
       break;
-  auto *page = dynamic_cast<WritingPage *>(diary.findChild<QTextEdit *>());
+  auto *page = dynamic_cast<WritingPage *>(notebook.findChild<QTextEdit *>());
   auto commit = [&](const QString &text) {
     QInputMethodEvent event;
     event.setCommitString(text);

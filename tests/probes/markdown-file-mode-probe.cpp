@@ -101,7 +101,7 @@ int run(int argc,char**argv){
  req(!binaryWindow.start(),"binary is not text");
  QString dir=data.path()+"/store";QString mdpath=data.path()+"/note.md";{QFile f(mdpath);req(f.open(QIODevice::WriteOnly),"write md");f.write("# Title\n\ntext\n");f.close();}
  NotebookWindow d(dir,mdpath);req(d.start(),"start md");d.resize(1000,600);d.show();app.processEvents();wait(50);
- req(!QFile::exists(dir+"/diary.json"),"no diary created");
+ req(!QFile::exists(dir+"/notebook.json"),"no notebook created");
  req(d.windowTitle().contains("note.md"),"title file name");
  Tree*tree=nullptr;Branch*branch=nullptr;for(auto*w:d.findChildren<QTreeWidget*>()){if(auto*t=dynamic_cast<Tree*>(w))tree=t;if(auto*b=dynamic_cast<Branch*>(w))branch=b;}
  req(tree&&branch,"views exist");req(!tree->isVisible()&&!branch->isVisible(),"entry columns hidden");
@@ -148,7 +148,7 @@ int run(int argc,char**argv){
   auto match=QRegularExpression(R"(!\[[^\]]*\]\((assets/[a-z0-9]+\.png)\))").match(savedText);
   req(match.hasMatch(),"relative markdown asset");
   req(QImage(data.filePath(match.captured(1))).convertToFormat(picture.format())==picture,"saved beside markdown");
-  req(!QFile::exists(dir+"/"+match.captured(1)),"independent of diary");
+  req(!QFile::exists(dir+"/"+match.captured(1)),"independent of notebook");
   saved.close();
  // edit again and close -> warning; cancel then discard
  QTest::keyClicks(page,"X");app.processEvents();req(d.windowTitle().contains("*"),"dirty again");

@@ -81,10 +81,10 @@ int run(int argc, char **argv) {
     auto *a = new Entry(nullptr, "第一章");
     auto *b = new Entry(nullptr, "第二章");
     auto *child = new Entry(nullptr, "内页");
-    const auto ref = Formatting::saveAsset(picture, QUrl::fromLocalFile(from + "/"));
+    const auto ref = Formatting::saveAsset(picture, page->document()->baseUrl());
     a->setData(0, Body,
                "# 章节标题\n\n**粗体** [链接](https://example.org)\n\n![插图](" + ref + ")");
-    b->setData(0, Body, "末章");
+    b->setData(0, Body, "末章 $x+1$");
     child->setData(0, Body, "章节正文");
     branch->appendEntry(root, a);
     branch->appendEntry(root, child, a);
@@ -126,7 +126,7 @@ int run(int argc, char **argv) {
     const auto body = pages.first()->data(0, Body).toString();
     const auto image = QRegularExpression("assets/[a-f0-9]+\\.png").match(body).captured();
     check(body.contains("**粗体**") && body.contains("https://example.org") && !image.isEmpty() &&
-              QImage(to + "/" + image).convertToFormat(picture.format()) == picture,
+              QImage(to + "/entries/" + image).convertToFormat(picture.format()) == picture,
           "chapter emphasis, links and local picture: " + body);
   };
   {

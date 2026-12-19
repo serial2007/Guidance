@@ -3148,10 +3148,9 @@ public:
     if (!rawCode && Formula::containsFormula(pasted)) {
       Formula::readMarkdown(
           &temp, markdownText,
-          [baseFont, zoom, base = temp.baseUrl()](const QString &source, bool display,
-                                                 double storedFont) {
+          [baseFont, zoom](const QString &source, bool display, double storedFont) {
             const double font = storedFont > 0.1 ? storedFont : baseFont;
-            return Formula::makeFormat(source, display, font, zoom, base);
+            return Formula::makeFormat(source, display, font, zoom);
           });
     } else {
       Markdown::read(&temp, markdownText);

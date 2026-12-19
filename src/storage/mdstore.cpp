@@ -1,5 +1,5 @@
 #include "storage/mdstore.h"
-#include "document/rawcode.h"
+#include "storage/appcache.h"
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
@@ -52,29 +52,10 @@ bool safeDir(const QDir &dir, const QString &sub) {
   const QFileInfo info(dir.filePath(sub));
   return !info.isSymLink() && !info.isJunction();
 }
-// The editor resolves assets from the dictionary root; an external Markdown
-// reader resolves them from entries/. Do not rewrite literal code examples.
-QString assetPaths(const QString &body, bool onDisk) {
-  if (!body.contains("assets/"))
-    return body;
-  auto it = imageLinks(body);
-  QString out;
-  qsizetype pos = 0;
-  while (it.hasNext()) {
-    auto m = it.next();
-    if (!m.hasCaptured(3) || m.hasCaptured(4) == onDisk)
-      continue;
-    out += QStringView(body).mid(pos, m.capturedEnd(3) - pos);
-    if (onDisk)
-      out += "../";
-    pos = m.capturedEnd(3) + m.capturedLength(4);
-  }
-  return pos ? out + body.mid(pos) : body;
-}
 } // namespace
 
 QString richFile(const QString &file) {
-  return "entries/.rich/" + QFileInfo(file).completeBaseName() + ".html";
+  return file + ".html";
 }
 QString entryBaseName(const QString &title) {
   QString name = title.trimmed();
@@ -101,27 +82,29 @@ QString allocateEntryFile(const QString &base, const QSet<QString> &used) {
   for (int n = 1;; ++n) {
     const QString stem = n == 1 ? base : base + "-" + QString::number(n);
     const auto rel = QStringLiteral("entries/") + stem + ".md";
-    if (!used.contains(rel.toCaseFolded()))
+    if (!used.contains(rel.toCaseFolded()) && !used.contains(richFile(rel).toCaseFolded()))
       return rel;
   }
 }
 
-WriteLock tryIndexLock(const QDir &dir) {
-  auto lock = std::make_shared<QLockFile>(dir.filePath("notebook.lock"));
+static WriteLock tryLock(const QString &path, int timeout) {
+  const auto name = AppCache::lockPath(path);
+  if (name.isEmpty())
+    return {};
+  auto lock = std::make_shared<QLockFile>(name);
   lock->setStaleLockTime(0);
-  return lock->tryLock(1500) ? lock : nullptr;
+  return lock->tryLock(timeout) ? lock : nullptr;
+}
+
+WriteLock tryIndexLock(const QDir &dir) {
+  return tryLock(dir.filePath("notebook.json"), 1500);
 }
 
 WriteLock tryWriteLock(const QString &path) {
   const QFileInfo file(path);
-  const auto target = file.exists() ? file.canonicalFilePath() : file.absoluteFilePath();
-  if (target.isEmpty() || (file.exists() && !file.isWritable()))
+  if ((file.exists() && !file.isWritable()) || !QFileInfo(file.absolutePath()).isWritable())
     return {};
-  // Only the sidecar stays open. Windows must be able to replace the document
-  // atomically while another window is reading it.
-  auto lock = std::make_shared<QLockFile>(target + ".guidance.lock");
-  lock->setStaleLockTime(0);
-  return lock->tryLock() ? lock : nullptr;
+  return tryLock(path, 0);
 }
 
 bool mergeIndex(const QJsonArray &base, QJsonArray &local, const QJsonArray &disk) {
@@ -228,9 +211,8 @@ bool mergeIndex(const QJsonArray &base, QJsonArray &local, const QJsonArray &dis
   return true;
 }
 
-bool validPath(const QString &file, bool legacy) {
-  return file.startsWith("entries/") &&
-         file.endsWith(legacy ? ".json" : ".md") &&
+bool validPath(const QString &file) {
+  return file.startsWith("entries/") && file.endsWith(".md") &&
          file.lastIndexOf('/') == 7 && !file.contains('\\') &&
          !file.contains(':') && !file.contains(QChar::Null) &&
          !file.mid(8).startsWith('.');
@@ -252,29 +234,28 @@ bool writeBytes(const QString &path, const QByteArray &data, QString *error) {
 }
 
 QByteArray indexText(const QJsonArray &items) {
-  return QJsonDocument(QJsonObject{{"format", 5}, {"items", items}}).toJson();
+  return QJsonDocument(QJsonObject{{"version", Version}, {"items", items}}).toJson();
 }
 
-bool readIndex(const QString &path, QJsonArray &items, bool *legacy,
-               QByteArray *revision) {
+bool readIndex(const QString &path, QJsonArray &items, QByteArray *revision, QString *version) {
   QByteArray bytes;
   if (!readBytes(path, bytes))
     return false;
   const auto obj = QJsonDocument::fromJson(bytes).object();
-  const int version = obj["format"].toInt();
-  if (!obj["items"].isArray() ||
-      (version != 5 && !(legacy != nullptr && version == 4)))
+  static const QRegularExpression validVersion(R"(^[0-9]+$)");
+  const auto format = obj["version"].toString();
+  if (!obj["items"].isArray() || !validVersion.match(format).hasMatch())
     return false;
-  if (legacy)
-    *legacy = version == 4;
+  if (version)
+    *version = format;
   if (revision)
     *revision = hash(bytes);
   items = obj["items"].toArray();
   QSet<QString> files;
   for (const auto &v : items) {
     const auto file = v.toObject()["file"].toString();
-    const auto key = version == 4 ? file : file.toCaseFolded();
-    if (!validPath(file, version == 4) || files.contains(key))
+    const auto key = file.toCaseFolded();
+    if (!validPath(file) || files.contains(key))
       return false;
     files.insert(key);
   }
@@ -284,41 +265,80 @@ bool readIndex(const QString &path, QJsonArray &items, bool *legacy,
 bool readEntry(const QDir &dir, const QString &file, QString &body,
                QString &rich, bool &bom, QByteArray &revision) {
   QByteArray bytes;
-  if (!validPath(file, false) || !safeDir(dir, "entries") ||
+  if (!validPath(file) || !safeDir(dir, "entries") ||
       !readBytes(dir.filePath(file), bytes) || !decode(bytes, body))
     return false;
   revision = hash(bytes);
   bom = bytes.startsWith("\xef\xbb\xbf");
-  body = assetPaths(body, false);
-  rich.clear();
-  // The Markdown file is authoritative. Only reuse Qt-specific formatting
-  // when the text still matches, including after a newline-only conversion.
-  QByteArray cache;
-  if (safeDir(dir, "entries/.rich") &&
-      readBytes(dir.filePath(richFile(file)), cache)) {
-    const auto header =
-        "<!-- " + hash(RawCode::normalized(body).toUtf8()) + " -->\n";
-    if (cache.startsWith(header))
-      rich = QString::fromUtf8(cache.mid(header.size()));
+  rich = readFileStyle(dir.filePath(file), revision).html;
+  return true;
+}
+QByteArray styleHeader(const QByteArray &textRevision) {
+  return "<!-- Guidance file version=\"" GUIDANCE_FORMAT_VERSION "\" sha256=\"" + textRevision + "\" -->\n";
+}
+
+bool validStyle(const QString &html) {
+  const auto pos = html.lastIndexOf("\n<!--Guidance:");
+  if (pos < 0 || !html.endsWith("-->") || html.contains(QChar::Null))
+    return false;
+  const auto page = QStringView(html).left(pos).trimmed();
+  if (!(page.startsWith(u"<!DOCTYPE HTML", Qt::CaseInsensitive) ||
+        page.startsWith(u"<html", Qt::CaseInsensitive)) ||
+      !page.contains(u"<body", Qt::CaseInsensitive) || !page.endsWith(u"</body></html>", Qt::CaseInsensitive))
+    return false;
+  const auto decoded = QByteArray::fromBase64Encoding(html.mid(pos + 14).chopped(3).toLatin1(),
+                                                      QByteArray::AbortOnBase64DecodingErrors);
+  if (!decoded)
+    return false;
+  const auto doc = QJsonDocument::fromJson(decoded.decoded);
+  if (!doc.isArray())
+    return false;
+  for (const auto &value : doc.array()) {
+    const auto block = value.toObject();
+    if (!block["block"].isDouble() && !block["tableIndex"].isDouble())
+      return false;
+    for (const auto *key : {"formulas","images","inline"})
+      if (block.contains(key) && !block[key].isArray())
+        return false;
   }
   return true;
 }
+
 FileStyle readFileStyle(const QString &file, const QByteArray &textRevision) {
   FileStyle style;
-  QByteArray bytes;
-  if (!readBytes(file + ".html", bytes) || !bytes.startsWith("<!-- Guidance file ") ||
-      !bytes.contains("\n<!--Guidance:") || !bytes.endsWith("-->"))
+  const QFileInfo path(richFile(file));
+  if (!path.exists() && !path.isSymLink())
     return style;
+  QByteArray bytes;
+  if (!readBytes(path.filePath(), bytes)) {
+    style.problem = "无法安全读取配套 HTML";
+    return style;
+  }
   style.revision = hash(bytes);
-  const QByteArray header = "<!-- Guidance file " + textRevision + " -->\n";
-  if (bytes.startsWith(header) && !decode(bytes.mid(header.size()), style.html))
+  static const QRegularExpression header(
+      R"rx(\A<!-- Guidance file version="([0-9]+)" sha256="([0-9a-f]{64})" -->\n)rx");
+  const auto match = header.match(QString::fromLatin1(bytes.left(256)));
+  style.version = match.captured(1);
+  if (!match.hasMatch())
+    style.problem = "配套 HTML 文件头损坏";
+  else if (!textRevision.isEmpty() && match.captured(2).toLatin1() != textRevision)
+    style.problem = "配套 HTML 的签名与正文不匹配";
+  else if (!decode(bytes.mid(match.capturedLength()), style.html) || !validStyle(style.html)) {
     style.html.clear();
+    style.problem = "配套 HTML 或排版元数据损坏";
+  }
   return style;
 }
 
 bool SaveBatch::stageFileStyle(const QString &file, const QByteArray &textRevision,
                                FileStyle &style, QString &error) {
-  const QString path = file + ".html";
+  const QString path = richFile(file);
+  if (!style.problem.isEmpty()) {
+    if (style.html.isEmpty())
+      return true;
+    error = style.problem + "，已保留原文件：\n" + path;
+    return false;
+  }
   if (style.html.isEmpty() && style.revision.isEmpty())
     return true;
   if (style.revision.isEmpty() && QFileInfo::exists(path)) {
@@ -327,7 +347,7 @@ bool SaveBatch::stageFileStyle(const QString &file, const QByteArray &textRevisi
   }
   std::optional<QByteArray> bytes;
   if (!style.html.isEmpty())
-    bytes = "<!-- Guidance file " + textRevision + " -->\n" + style.html.toUtf8();
+    bytes = styleHeader(textRevision) + style.html.toUtf8();
   if (!stage(path, bytes, error, &style.revision))
     return false;
   style.revision = bytes ? hash(*bytes) : QByteArray();
@@ -406,43 +426,36 @@ bool SaveBatch::commit(QString &error) {
 bool SaveBatch::stageEntry(const QDir &dir, const QString &file,
                            const QString &body, const QString &rich, bool bom,
                            QByteArray &revision, QString &error) {
-  if (!validPath(file, false) || !safeDir(dir, "entries") ||
-      !safeDir(dir, "entries/.rich"))
+  if (!validPath(file) || !safeDir(dir, "entries"))
     return false;
   const auto path = dir.filePath(file);
-  auto bytes = assetPaths(body, true).toUtf8();
+  auto bytes = body.toUtf8();
   if (bom)
     bytes.prepend("\xef\xbb\xbf");
   if (!stage(path, bytes, error, &revision))
     return false;
-  const auto cachePath = dir.filePath(richFile(file));
-  std::optional<QByteArray> cache;
-  if (!rich.isEmpty()) {
-    if (!dir.mkpath("entries/.rich")) {
-      error = "无法创建排版缓存目录";
-      return false;
-    }
-    cache = "<!-- " + hash(RawCode::normalized(body).toUtf8()) + " -->\n" +
-            rich.toUtf8();
-  }
-  if (!stage(cachePath, std::move(cache), error))
+  const auto next = hash(bytes);
+  auto style = readFileStyle(path, revision);
+  if (!style.problem.isEmpty())
+    style.html.clear();
+  else
+    style.html = rich;
+  if (!stageFileStyle(path, next, style, error))
     return false;
-  revision = hash(bytes);
+  revision = next;
   return true;
 }
 void removeEntry(const QDir &dir, const QString &file,
                  const QByteArray &revision) {
-  const bool legacy = file.endsWith(".json");
   const QString path = dir.filePath(file);
   QByteArray bytes;
-  if (!validPath(file, legacy) || !safeDir(dir, "entries") ||
+  if (!validPath(file) || !safeDir(dir, "entries") ||
       !readBytes(path, bytes) || hash(bytes) != revision)
     return;
   // An external editor may atomically replace the file between hashing and
   // cleanup. Recheck the detached file; never unlink the original pathname.
   const QString detached = dir.filePath(
-      "entries/保留-" + QUuid::createUuid().toString(QUuid::Id128) +
-      (legacy ? ".json" : ".md"));
+      "entries/保留-" + QUuid::createUuid().toString(QUuid::Id128) + ".md");
   if (!QFile::rename(path, detached))
     return;
   if (!readBytes(detached, bytes) || hash(bytes) != revision ||
@@ -451,14 +464,13 @@ void removeEntry(const QDir &dir, const QString &file,
     QFile::rename(detached, path);
     return;
   }
-  if (!legacy && safeDir(dir, "entries/.rich") && !QFileInfo::exists(path))
+  if (!QFileInfo::exists(path) && !readFileStyle(path, revision).html.isEmpty())
     QFile::remove(dir.filePath(richFile(file)));
 }
 bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
               QString &error, const QHash<QString, QByteArray> *expected) {
   if (!safeDir(from, "entries") || !safeDir(to, "entries") ||
-      !safeDir(from, "entries/.rich") || !safeDir(to, "entries/.rich") ||
-      !to.mkpath("entries/.rich"))
+      !to.mkpath("entries"))
     return false;
   SaveBatch batch;
   auto copy = [&](const QString &name) {
@@ -483,7 +495,7 @@ bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
     return batch.stage(to.filePath(name), std::move(bytes), error, &revision);
   };
   for (const auto &file : files) {
-    if (!validPath(file, false) || !copy(file))
+    if (!validPath(file) || !copy(file))
       return false;
     const auto cache = richFile(file);
     if (QFileInfo::exists(from.filePath(cache))) {
@@ -495,28 +507,6 @@ bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
         return false;
     }
   }
-  return copy("diary.json") && batch.commit(error);
-}
-bool backupLegacy(const QDir &dir, const QJsonArray &items) {
-  QTemporaryDir stage(dir.filePath(".legacy-XXXXXX"));
-  if (!stage.isValid() || !QDir(stage.path()).mkpath("entries"))
-    return false;
-  QSet<QString> files{"diary.json"};
-  for (const auto &v : items)
-    files.insert(v.toObject()["file"].toString());
-  for (const auto &name : files) {
-    QByteArray bytes;
-    if ((name != "diary.json" && !validPath(name, true)) ||
-        !readBytes(dir.filePath(name), bytes) ||
-        !writeBytes(stage.filePath(name), bytes))
-      return false;
-  }
-  QString backup = dir.filePath(".legacy-json");
-  if (QFileInfo::exists(backup))
-    backup += "-" + QUuid::createUuid().toString(QUuid::Id128);
-  if (!QDir().rename(stage.path(), backup))
-    return false;
-  stage.setAutoRemove(false);
-  return true;
+  return copy("notebook.json") && batch.commit(error);
 }
 } // namespace MdStore

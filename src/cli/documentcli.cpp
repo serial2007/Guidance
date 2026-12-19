@@ -1,0 +1,202 @@
+#include "cli/documentcli.h"
+#include "cli/query.h"
+#include "document/rawcode.h"
+#include "storage/appcache.h"
+
+namespace Cli {
+QJsonObject editBody(const QJsonObject &r, QString &body, QString &rich, const Cache &cache) {
+  auto input = RawCode::normalized(r["text"].toString());
+  const auto old = RawCode::normalized(body);
+  SourceFormat::Origins origins;
+  origins.reset(old, rich);
+  QString next;
+  int count = 0;
+  QJsonObject result = success();
+  if (r["command"] == "task") {
+    input = old;
+    result = taskEdit(r, input);
+    if (!result["ok"].toBool())
+      return result;
+  }
+  if (r["command"] == "replace") {
+    const auto needle = RawCode::normalized(r["second"].toString());
+    int from = 0;
+    const bool all = r["all"].toBool();
+    // Build surviving ranges in one pass, including for many replacements.
+    origins.runs.clear();
+    auto keep = [&](int end) {
+      if (!origins.text.isEmpty() && end > from)
+        origins.runs.append({int(next.size()), from, end - from});
+      next += QStringView(old).mid(from, end - from);
+    };
+    for (;;) {
+      const int pos = old.indexOf(needle, from);
+      if (pos < 0)
+        break;
+      if (++count > 1 && !all)
+        return fail("原文不唯一，请提供更多上下文或使用 --all。", 4);
+      keep(pos);
+      next += input;
+      if (next.size() > MdStore::MaxBytes)
+        return fail("替换结果超过大小限制。");
+      from = pos + needle.size();
+    }
+    if (!count)
+      return fail("未找到原文。", 3);
+    keep(old.size());
+  } else if (r["command"] == "append") {
+    next = old + input;
+    origins.replace(old.size(), 0, input.size());
+  } else if (r["command"] == "prepend") {
+    next = input + old;
+    origins.replace(0, 0, input.size());
+  } else {
+    next = input;
+    int left = 0, right = 0;
+    const int common = qMin(old.size(), next.size());
+    while (left < common && old[left] == next[left])
+      ++left;
+    while (right < common - left && old[old.size()-right-1] == next[next.size()-right-1])
+      ++right;
+    origins.replace(left, old.size() - left - right, next.size() - left - right);
+  }
+  result["changed"] = next != old;
+  result["replacements"] = count;
+  if (next != old) {
+    if (!origins.text.isEmpty())
+      rich = cache(next, origins);
+    else
+      rich.clear();
+    if (body.contains("\r\n"))
+      next.replace("\n", "\r\n");
+    body = next;
+  }
+  return result;
+}
+
+void describeStyle(QJsonObject &result, const QString &file, const MdStore::FileStyle &style) {
+  const bool present = !style.revision.isEmpty() || !style.problem.isEmpty();
+  result["absolutePath"] = file;
+  result["htmlPath"] = MdStore::richFile(file);
+  result["hasHtml"] = present;
+  result["htmlStatus"] = !present ? "none" : style.problem.isEmpty() ? "valid" : "disabled";
+  if (!present)
+    return;
+  result["htmlVersion"] = style.version;
+  result["htmlRevision"] = QString::fromLatin1(style.revision);
+  if (style.problem.isEmpty())
+    result["warning"] = "存在配套 HTML。直接修改 Markdown 会使排版签名失效；请同步修改排版。";
+  else {
+    result["warning"] = style.problem + "，已停用 HTML 和自动保存。请保留原文件，检查正文与排版。";
+    result["autoSave"] = false;
+  }
+}
+
+QJsonObject document(const QString &file, const QJsonObject &r, const Cache &cache) {
+  const auto cmd = r["command"].toString();
+  const bool edit = cmd == "write", html = r["html"].toBool();
+  auto lock = edit ? MdStore::tryWriteLock(file) : nullptr;
+  if (edit && !lock)
+    return fail("文件已被占用或只读。", 4);
+  QByteArray bytes;
+  if (!MdStore::readBytes(file, bytes) || !bytes.isValidUtf8() || bytes.contains('\0'))
+    return fail("无法读取 UTF-8 正文。");
+  const auto rev = MdStore::hash(bytes);
+  auto style = MdStore::readFileStyle(file, rev);
+  const auto selected = html ? style.revision : rev;
+  const auto body = QString::fromUtf8(bytes);
+  QJsonObject result = success();
+  auto warning = [&](const QString &message) {
+    auto error = fail(message, 4);
+    describeStyle(error, file, style);
+    return error;
+  };
+  if (cmd == "locate") {
+    const QFileInfo info(file);
+    result["bytes"] = bytes.size();
+    result["modified"] = info.lastModified().toUTC().toString(Qt::ISODateWithMs);
+    result["assets"] = info.absoluteDir().filePath("assets");
+    result["locked"] = QFileInfo::exists(AppCache::lockPath(file));
+  } else if (cmd == "wordcount") {
+    int count = 0;
+    static const QRegularExpression words(R"(\p{Han}|(?:(?!\p{Han})[\p{L}\p{N}])+)");
+    auto matches = words.globalMatch(body);
+    while (matches.hasNext()) {
+      matches.next();
+      ++count;
+    }
+    result["words"] = count;
+    result["characters"] = body.toUcs4().size();
+    result["lines"] = body.isEmpty() ? 0 : body.count('\n') + !body.endsWith('\n');
+    result["bytes"] = bytes.size();
+  } else if (!edit) {
+    if (html) {
+      if (!style.problem.isEmpty())
+        return warning(style.problem);
+      if (style.html.isEmpty())
+        return fail("没有配套 HTML。", 3);
+      QByteArray data;
+      if (!MdStore::readBytes(MdStore::richFile(file), data) || MdStore::hash(data) != style.revision)
+        return fail("排版文件已发生改变。", 4);
+      result["html"] = QString::fromUtf8(data);
+    } else {
+      result = readLines(r, body);
+    }
+  } else {
+    if ((r.contains("if-match") && r["if-match"] != QString::fromLatin1(selected)) ||
+        (r.contains("if-html-match") && r["if-html-match"] != QString::fromLatin1(style.revision)))
+      return warning("文件版本已改变。");
+    const bool pair = r.contains("html-input");
+    if (!style.problem.isEmpty() && (html || pair || !r["raw"].toBool()))
+      return warning(style.problem + "。请先检查文件，或用 --raw 仅保存正文。");
+    auto next = bytes;
+    if (!html) {
+      QString markdown = body;
+      if (r["raw"].toBool() || pair || r.contains("standalone")) {
+        markdown = r["text"].toString();
+        if (r.contains("standalone") && !pair && !r["raw"].toBool() && !style.html.isEmpty())
+          return warning("独立文件有配套 HTML，请用 --html-input 同步提交或 --raw 只写正文。");
+      } else {
+        result = editBody(r, markdown, style.html, cache);
+        if (!result["ok"].toBool())
+          return result;
+      }
+      next = markdown.toUtf8();
+      if (bytes.startsWith("\xef\xbb\xbf") && !next.startsWith("\xef\xbb\xbf"))
+        next.prepend("\xef\xbb\xbf");
+    }
+    const auto nextRev = MdStore::hash(next);
+    if (html || pair) {
+      QByteArray data = r["text"].toString().toUtf8();
+      if (pair && !MdStore::readBytes(r["html-input"].toString(), data))
+        return warning("无法读取配套 HTML 输入文件。");
+      if (data.startsWith("<!-- Guidance file ")) {
+        const auto header = data.first(data.indexOf('\n') + 1);
+        if (header.isEmpty() || (!header.contains("sha256=\"" + rev + "\"") &&
+                                 !header.contains("sha256=\"" + nextRev + "\"")))
+          return warning("输入的 HTML 签名与正文不匹配。");
+        data.remove(0, header.size());
+      }
+      if (!data.isValidUtf8() || !MdStore::validStyle(QString::fromUtf8(data)))
+        return warning("请输入含完整 Guidance 元数据尾注的 HTML。");
+      style.html = QString::fromUtf8(data);
+    }
+    MdStore::SaveBatch batch;
+    QString reason;
+    const auto previous = style.revision;
+    if (!batch.stage(file, next, reason, &rev) ||
+        (!r["raw"].toBool() && !batch.stageFileStyle(file, nextRev, style, reason)) ||
+        !batch.commit(reason))
+      return warning(reason);
+    style = MdStore::readFileStyle(file, nextRev);
+    result["changed"] = next != bytes || previous != style.revision;
+    result["markdownRevision"] = QString::fromLatin1(nextRev);
+  }
+  if (!edit)
+    result["markdownRevision"] = QString::fromLatin1(rev);
+  result["revision"] = html ? QString::fromLatin1(style.revision) : result.value("markdownRevision");
+  describeStyle(result, file, style);
+  return result;
+}
+
+} // namespace Cli

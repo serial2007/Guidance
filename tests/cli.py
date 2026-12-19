@@ -1,5 +1,6 @@
 """Exercise the installed command syntax and IPC with an isolated Qt profile."""
 import json
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -26,7 +27,15 @@ def test(exe, home):
     def disk(*args, **kwargs):
         return run(*args, "--notebook", book, **kwargs)
 
+    version = run("--version")["version"]
+    text = subprocess.check_output([exe, "--version"], cwd=home, env=env, timeout=5)
+    assert text == (version + "\n").encode() and not book.exists()
     disk("init")
+    assert json.loads((book / "notebook.json").read_bytes())["version"] == version
+    assert any(Path(n["path"]) == book and n["available"] for n in run("notebooks")["notebooks"])
+    assert {"locate", "actions", "tasks", "backlinks", "batch"} <= {x["name"] for x in run("commands")["commands"]}
+    assert b"--html" in subprocess.check_output([exe, "--cli", "help", "read"], env=env)
+    assert run("info", "--notebook", book / "notebook.json")["count"] == 0
     disk("init", code=4)
     disk("list", "--limit", "-1", code=2)
     disk("create", "空", "--text", "a", "--stdin", code=2)
@@ -42,6 +51,13 @@ def test(exe, home):
     disk("read", child, code=3)
     disk("append", child, "--text", "x", code=3)
     disk("create", "越界", "--parent", secret, code=3)
+    assert disk("info")["count"] == 4 and disk("info", "--private")["count"] == 6
+    hidden = disk("locate", child, "--private")
+    disk("locate", "--file", "隐藏", code=3)
+    disk("read", "--path", hidden["absolutePath"], code=3)
+    run("read", "--standalone", hidden["absolutePath"], code=3)
+    disk("delete", a, "--recursive", code=4)
+    assert disk("read", a)["entry"]["id"] == a
     assert len(disk("search", "象徵", "--private")["items"]) == 2
     assert [v["id"] for v in disk("search", "象徵")["items"]] == [c]
     assert disk("search", "象徵", "--exact")["items"] == []
@@ -61,6 +77,34 @@ def test(exe, home):
     disk("move", c, "--owner", b)
     disk("rename", c, "章节二")
     assert disk("read", d)["entry"]["path"] == ["第二章", "章节二", "小节"]
+    found = disk("locate", "--file", "第二章/章节二")
+    assert found["id"] == c and Path(found["absolutePath"]).is_file()
+    assert disk("read", "--path", found["absolutePath"], "--start", "1", "--end", "1")["markdown"] == "# 题目\r\n"
+    assert disk("search:context", "象徵")["items"][0]["line"] == 3
+    note = ("# 测试\n- [ ] 一项 #项目/进行中\n```md\n- [ ] 忽略 #隐藏\n```\n"
+            "[引用](entries/章节二.md#题目) ![图](assets/缺图.png)\n")
+    sample = disk("create", "样例", "--text", note)["id"]
+    assert disk("tags")["items"] == [{"tag": "项目/进行中", "count": 1}]
+    assert disk("outline", sample)["items"][0]["text"] == "测试"
+    assert disk("wordcount", sample)["lines"] == 6
+    assert disk("backlinks", c)["items"][0]["id"] == sample
+    assert disk("links", sample)["items"][0]["anchor"] == "题目"
+    assert Path(disk("unresolved")["items"][0]["target"]) == book / "entries/assets/缺图.png"
+    assert disk("check")["items"][0]["issue"] == "missingImage"
+    tasks = disk("tasks", "--todo")["items"]
+    assert len(tasks) == 1 and tasks[0]["line"] == 2
+    disk("task", sample, "--line", "4", "--toggle", code=3)
+    disk("task", sample, "--line", "2", "--done", "--if-match", tasks[0]["revision"])
+    assert disk("tasks", "--done")["items"][0]["done"]
+    disk("task", sample, "--line", "2", "--toggle", "--if-match", tasks[0]["revision"], code=4)
+    twin = disk("copy", sample, "样例")["id"]
+    assert len(disk("locate", "--file", "样例", code=4)["candidates"]) == 2
+    batch = [["prepend", twin, "--text", "前言\n"], ["read", twin], ["read", child], ["delete", twin]]
+    result = disk("batch", "--stdin", stdin=json.dumps(batch).encode(), code=3)
+    assert result["failed"] == 2 and result["results"][1]["markdown"].startswith("前言")
+    disk("delete", twin)
+    disk("delete", sample)
+    test_companions(run, disk, home, version)
     disk("export", "all.zip")
     with zipfile.ZipFile(home / "all.zip") as archive:
         content = archive.read("guidance.json").decode()
@@ -93,6 +137,17 @@ def test(exe, home):
 
         live("open", child, "--private", code=3)
         live("open", c, "--anchor", "题目")
+        assert Path(live("status")["file"]) == Path(found["absolutePath"])
+        assert any(item["name"] == "加粗" for item in live("actions")["actions"])
+        assert live("select", "--start", "0", "--end", "2")["selection"] == "题目"
+        live("action", "全选")
+        assert "象征" in live("read")["selection"]
+        live("action", "不存在", code=3)
+        live("select", "--start", "0")
+        live("select", "--start", "999999", code=2)
+        assert not list(book.rglob("*.lock"))
+        if sys.platform.startswith("linux"):
+            assert list((home / "cache" / "Guidance" / "locks").glob("*.lock"))
         disk("append", c, "--text", "占用", code=4)
         assert live("find", "象徵")["selection"] == "象征"
         rev = live("read")["revision"]
@@ -124,10 +179,48 @@ def test(exe, home):
         run("append", "--text", "编辑", "--window", standalone)
         run("save", "--window", standalone)
         assert "独立编辑" in note.read_text(encoding="utf-16")
+        damaged = launch(home / "独立.md")
+        status = run("read", "--window", damaged)
+        assert status["warning"] and status["htmlStatus"] == "disabled" and not status["autoSave"]
     finally:
         for proc in processes:
             proc.terminate()
             proc.wait(timeout=5)
+
+
+def test_companions(run, disk, home, version):
+    entry = disk("create", "带排版", "--text", "你好")["id"]
+    file = Path(disk("locate", entry)["absolutePath"])
+    html = Path(str(file) + ".html")
+    raw = "<html><body><b>你好</b></body></html>\n<!--Guidance:W10=-->"
+    disk("write", entry, "--html", "--text", raw)
+    info = disk("read", entry)
+    assert info["warning"] and info["htmlStatus"] == "valid"
+    original = disk("read", "--path", html)["html"]
+    assert original.endswith(raw) and version in original
+    html.write_bytes(original.replace(version, "20990101", 1).encode())
+    assert disk("read", entry)["htmlStatus"] == "valid"
+    disk("write", entry, "--html", "--text", raw, "--if-match", info["htmlRevision"], code=4)
+    updated = original.replace("你好", "再见")
+    temp = home / "排版.html"
+    temp.write_bytes(updated.encode())
+    disk("write", entry, "--text", "再见", "--html-input", temp, "--if-match", info["revision"])
+    assert hashlib.sha256(file.read_bytes()).hexdigest() in html.read_text(encoding="utf-8")
+    external = home / "独立.md"
+    external.write_bytes(file.read_bytes())
+    run("write", "--standalone", external, "--html", "--text", html.read_text(encoding="utf-8"))
+    assert run("read", "--standalone", external)["warning"]
+    run("write", "--standalone", external, "--raw", "--text", "只写正文")
+    assert run("read", "--standalone", external)["htmlStatus"] == "disabled"
+    html.write_bytes(html.read_bytes().replace(b"W10=", b"!!!!"))
+    damaged = html.read_bytes()
+    report = disk("read", entry)
+    assert report["warning"] and not report["autoSave"] and report["htmlStatus"] == "disabled"
+    disk("append", entry, "--text", "错误", code=4)
+    disk("read", entry, "--html", code=4)
+    assert html.read_bytes() == damaged and file.read_bytes() == "再见".encode()
+    html.unlink()
+    disk("delete", entry)
 
 
 if __name__ == "__main__":

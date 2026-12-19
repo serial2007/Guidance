@@ -12,8 +12,8 @@ int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  preferences().setValue("autoSave",true);
  QString dir=data.path()+"/store";QDir().mkpath(dir+"/entries");
- writeJsonFile(dir+"/entries/Root.json",QJsonObject{{"title","Root"},{"body","hello"},{"rich",""}});
- writeJsonFile(dir+"/diary.json",QJsonObject{{"format",4},{"items",QJsonArray{QJsonObject{{"title","Root"},{"file","entries/Root.json"},{"kind","first"},{"id","f0"},{"parent",""}}}}});
+ req(MdStore::writeBytes(dir+"/entries/Root.md","hello"),"root");
+ writeJsonFile(dir+"/notebook.json",QJsonObject{{"version",MdStore::Version},{"items",QJsonArray{QJsonObject{{"title","Root"},{"file","entries/Root.md"},{"kind","first"},{"id","f0"},{"parent",""}}}}});
  NotebookWindow d(dir);req(d.start(),"start");d.resize(900,500);d.show();app.processEvents();
  bool foundTimer=false;for(auto*t:d.findChildren<QTimer*>())if(t->interval()==5*60*1000&&!t->isSingleShot()&&t->isActive())foundTimer=true;
  req(foundTimer,"5 minute periodic timer active");

@@ -54,8 +54,10 @@ int run(int argc, char **argv) {
       check(body.contains("alpha $x$ beta") && !body.contains("span") &&
             !body.contains("guidance-") && !body.contains("#c01234"), "portable text");
       check(html.contains("<html") && html.contains("#c01234"), "HTML style saved");
-      check(QDir(folder.filePath("assets")).entryList({"formula-*.svg"}, QDir::Files).size() == 1 &&
-            !QDir(store + "/assets").exists(), "doc-local formula assets");
+      Formula::flushAssets();
+      check(!folder.exists("assets") && !QDir(store + "/assets").exists() &&
+            QFileInfo::exists(Formula::cachePath(Formula::cacheName("x", false))),
+            "formula cached outside documents");
       check(d.close(), "close");
     }
     {
@@ -78,15 +80,42 @@ int run(int argc, char **argv) {
       });
       action(d, "另存为…")->trigger();
       check(read(copy) == read(path) && QFileInfo::exists(copy + ".html") &&
-            !QDir(folder.filePath("copy/assets")).entryList({"formula-*.svg"}, QDir::Files).isEmpty(),
-            "save as moves styles and assets");
+            !folder.exists("copy/assets"), "save as copies styles without formula files");
       page->selectAll();
       action(d, "清除选中格式")->trigger();
       action(d, "保存")->trigger();
       check(!QFileInfo::exists(copy + ".html") && QFileInfo::exists(style), "clear removes only copy style");
       check(d.close(), "close copy");
     }
-    check(MdStore::writeBytes(path, "external update"), "external edit");
+    const auto saved = read(style);
+    const auto revision = MdStore::hash(read(path));
+    const auto prefix = QByteArray("<!-- Guidance file version=\"") + MdStore::Version + "\"";
+    check(saved.startsWith(prefix + " sha256=\"" + revision + "\" -->\n"), "version and text hash");
+    const auto future = QByteArray(saved).replace(0, prefix.size(), "<!-- Guidance file version=\"20990101\"");
+    check(MdStore::writeBytes(style, future), "future format");
+    const auto compatible = MdStore::readFileStyle(path, revision);
+    check(compatible.problem.isEmpty() && !compatible.html.isEmpty(), "version alone is informational");
+    const auto broken = future.chopped(2);
+    check(MdStore::writeBytes(style, broken), "damaged trailer");
+    auto unsupported = MdStore::readFileStyle(path, revision);
+    check(unsupported.html.isEmpty() && !unsupported.problem.isEmpty(), "ignore damaged HTML");
+    unsupported.html = "replacement";
+    MdStore::SaveBatch batch;
+    QString error;
+    check(!batch.stageFileStyle(path, revision, unsupported, error) && read(style) == broken,
+          "protect damaged HTML from overwrite");
+    {
+      NotebookWindow d(store, path);
+      check(d.start(), "open with corrupted style");
+      auto *page = dynamic_cast<WritingPage *>(d.findChild<QTextEdit *>());
+      check(d.findChild<QLabel *>("styleWarning") && page->pureMarkdown &&
+            !action(d, "Markdown")->isEnabled() && !action(d, "自动保存")->isChecked(),
+            "damaged HTML warns and disables styling and autosave");
+      page->insertPlainText("edited");
+      action(d, "保存")->trigger();
+      check(read(style) == broken && read(path).contains("edited"), "only save Markdown");
+    }
+    check(MdStore::writeBytes(style, saved) && MdStore::writeBytes(path, "external update"), "external edit");
     NotebookWindow newer(store, path);
     check(newer.start(), "load changed");
     auto *page = dynamic_cast<WritingPage *>(newer.findChild<QTextEdit *>());

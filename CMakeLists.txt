@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.17)
 project(Guidance LANGUAGES CXX)
+if(NOT DEFINED GUIDANCE_FORMAT_VERSION)
+  set(GUIDANCE_FORMAT_VERSION "20261219")
+endif()
+if(NOT GUIDANCE_FORMAT_VERSION MATCHES "^[0-9]+$")
+  message(FATAL_ERROR "GUIDANCE_FORMAT_VERSION must contain only digits")
+endif()
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Svg PrintSupport Network Qml Xml)
 find_package(ZLIB REQUIRED)
 find_package(ICU REQUIRED COMPONENTS i18n uc)
@@ -32,6 +38,9 @@ set(md third_party/qmarkdowntextedit)
 add_library(GuidanceSupport OBJECT
     resources/resources.qrc
     src/cli/cli.cpp
+    src/cli/commands.cpp
+    src/cli/documentcli.cpp
+    src/cli/query.cpp
     src/cli/notebookcli.cpp
     src/document/sourceformat.cpp
     src/editor/codescroll.cpp
@@ -50,6 +59,7 @@ add_library(GuidanceSupport OBJECT
     ${md}/media.qrc)
 set_target_properties(GuidanceSupport PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON)
 target_include_directories(GuidanceSupport PUBLIC ${md} src)
+target_compile_definitions(GuidanceSupport PUBLIC GUIDANCE_FORMAT_VERSION="${GUIDANCE_FORMAT_VERSION}")
 target_link_libraries(GuidanceSupport PUBLIC GuidanceMathJax Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Network Qt6::Qml Qt6::Xml ICU::i18n ICU::uc Threads::Threads LibArchive::LibArchive ZLIB::ZLIB)
 if(WIN32)
   target_link_libraries(GuidanceSupport PUBLIC shell32 shlwapi)
@@ -136,7 +146,7 @@ if(GUIDANCE_BUILD_TESTS)
       target_compile_options(GuidanceProbes PRIVATE -Wa,-mbig-obj)
     endif()
   endif()
-  set(test_env "QT_QPA_PLATFORM=offscreen;TMPDIR=${test_tmp};TEMP=${test_tmp};TMP=${test_tmp};GUIDANCE_CORPUS_DIR=${test_tmp}/corpus")
+  set(test_env "QT_QPA_PLATFORM=offscreen;TMPDIR=${test_tmp};TEMP=${test_tmp};TMP=${test_tmp};XDG_CACHE_HOME=${test_tmp}/cache;GUIDANCE_CORPUS_DIR=${test_tmp}/corpus")
   foreach(src IN LISTS probes)
     get_filename_component(name "${src}" NAME_WE)
     add_custom_target(${name})

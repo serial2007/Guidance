@@ -147,6 +147,7 @@ private:
     return value;
   }
   bool standaloneFile = false;
+  QString notebookRoot;
   bool automaticSource = false;
   bool contentDirty = false;
   bool sourceChanged = false;
@@ -1293,20 +1294,6 @@ private:
       title.replace(Formula::formulaPlaceholder(i, prefix), formulas[i].source);
     return title;
   }
-  static bool fencedLine(QStringView line, QString &fence) {
-    if (!fence.isEmpty()) {
-      if (line.startsWith(fence) && line.count(fence.front()) == line.size())
-        fence.clear();
-      return true;
-    }
-    if (!line.startsWith(u"```") && !line.startsWith(u"~~~"))
-      return false;
-    int count = 3;
-    while (count < line.size() && line[count] == line.front())
-      ++count;
-    fence = line.left(count).toString();
-    return true;
-  }
   QList<Heading> sourceHeadings(QTextDocument *doc) {
     // Highlighting can still be pending thousands of lines before a heading.
     // Read structural markers separately so the outline is ready on opening.
@@ -1322,7 +1309,7 @@ private:
       const auto prior = std::exchange(previous, QTextBlock());
       if ((fence.isEmpty() && (text.startsWith("    ") ||
                                (text.startsWith('\t') && !atx.matchView(line).hasMatch()))) ||
-          fencedLine(line, fence) || line.isEmpty())
+          RawCode::fencedLine(line, fence) || line.isEmpty())
         continue;
       if (line.startsWith('#') || line.startsWith('>')) {
         const auto match = atx.matchView(line);
@@ -1992,11 +1979,10 @@ private:
         const double baseFont = baseSize > 0.1 ? baseSize : 11.0;
         Formula::readMarkdown(
             fresh, markdown,
-            [baseFont, zoom, base = fresh->baseUrl()](const QString &source, bool display,
-                                                       double storedFont) {
+            [baseFont, zoom](const QString &source, bool display, double storedFont) {
               const double font =
                   storedFont > 0.1 ? storedFont : baseFont;
-              return Formula::makeFormat(source, display, font, zoom, base);
+              return Formula::makeFormat(source, display, font, zoom);
             });
       } else {
         Markdown::read(fresh, markdown);
@@ -2856,7 +2842,7 @@ private:
       double size = create ? ZoomMeta::basePointSize(old) : FormulaMeta::effectiveFontSize(old, zoom);
       if (size <= 0.1)
         size = baseSize > 0.1 ? baseSize : 11.0;
-      next = Formula::makeFormat(src, display, size, zoom, page->document()->baseUrl());
+      next = Formula::makeFormat(src, display, size, zoom);
       if (!page->pureMarkdown && (!create || !Markdown::special(old))) {
         if (old.foreground().style() != Qt::NoBrush)
           next.setForeground(old.foreground());
@@ -3292,7 +3278,7 @@ private:
     connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     connect(&browse, &QPushButton::clicked, &dialog, [&] {
-      const auto file = QFileDialog::getOpenFileName(&dialog, "选择文件", assetDirectory());
+      const auto file = QFileDialog::getOpenFileName(&dialog, "选择文件", linkDirectory());
       if (!file.isEmpty())
         address.setText(QDir::toNativeSeparators(file));
     });
@@ -3326,7 +3312,7 @@ private:
         if (id.isEmpty())
           id = local.fragment(QUrl::FullyDecoded);
       } else {
-        file = QDir(assetDirectory()).absoluteFilePath(QDir::fromNativeSeparators(url));
+        file = QDir(linkDirectory()).absoluteFilePath(QDir::fromNativeSeparators(url));
         // A file chosen in the picker can itself have '#' in its name.
         const auto hash = url.lastIndexOf('#');
         if (hash > 0 && !QFileInfo::exists(file)) {
@@ -3337,10 +3323,10 @@ private:
       }
       preferences().setValue("relativeFileLinks", relative.isChecked());
       label = QFileInfo(file).fileName();
-      url = encodeFileLink(assetDirectory(), file, relative.isChecked());
+      url = encodeFileLink(linkDirectory(), file, relative.isChecked());
     } else if (kind.currentIndex() == 2) {
       label = pages.currentText();
-      url = encodeFileLink(assetDirectory(), pages.currentData().toString(), true);
+      url = encodeFileLink(linkDirectory(), pages.currentData().toString(), true);
     }
     if (url.isEmpty())
       return;
@@ -4259,6 +4245,12 @@ public:
     if (office)
       office->setPureMarkdownMode(on);
   }
+  void protectMarkdown(bool disabled) {
+    QScopedValueRollback<bool> guard(loading, true);
+    office->disableHtml(disabled);
+    if (disabled || !standaloneFile)
+      setPureMarkdownMode(disabled || preferences().value("pureMarkdown", false).toBool());
+  }
   void setLinkPage(bool on) {
     page->linkPage = source->linkPage = on;
     if (!on && page->viewport()->cursor().shape() == Qt::PointingHandCursor)
@@ -5102,22 +5094,6 @@ public:
     updateOutline();
   }
   bool isPureMarkdown() const { return page->pureMarkdown; }
-  QSet<QString> formulaAssets() const {
-    QSet<QString> result;
-    if (!bodyLoaded || sourceChanged)
-      return result;
-    for (auto b = page->document()->begin(); b.isValid(); b = b.next())
-      for (auto it = b.begin(); !it.atEnd(); ++it) {
-        const auto cf = it.fragment().charFormat();
-        if (!FormulaMeta::isFormula(cf))
-          continue;
-        const QString name = cf.toImageFormat().name();
-        if (name.startsWith("assets/formula-") && name.lastIndexOf('/') == 6 &&
-            !name.contains('\\') && !name.contains(':'))
-          result.insert(name);
-      }
-    return result;
-  }
   // Keep standalone text portable. Only rendered styles that Markdown cannot
   // express need an HTML companion. Never serialize a stale hidden preview.
   QString standaloneText(QString &rich) {
@@ -5208,7 +5184,7 @@ public:
 private:
   void parseSource(QTextDocument *doc, const QString &text) {
     Formula::readMarkdown(doc, text, [&](const QString &src, bool display, double size) {
-      return Formula::makeFormat(src, display, size > 0 ? size : headingSize(0), 1, doc->baseUrl());
+      return Formula::makeFormat(src, display, size > 0 ? size : headingSize(0), 1);
     });
   }
 public:
@@ -5255,12 +5231,19 @@ public:
     return true;
   }
   void setAssetDirectory(const QString &dir, bool relocate = false) {
+    notebookRoot.clear();
     const auto oldBase = page->document()->baseUrl();
     page->document()->setBaseUrl(QUrl::fromLocalFile(dir + "/"));
     if (relocate)
       page->imageFiles.relocate(oldBase, page->document()->baseUrl());
   }
   QString assetDirectory() const { return page->document()->baseUrl().toLocalFile(); }
+  // File and page links are notebook-relative. Images are Markdown-relative.
+  void setNotebookDirectory(const QString &dir) {
+    setAssetDirectory(QDir(dir).filePath("entries"));
+    notebookRoot = dir;
+  }
+  QString linkDirectory() const { return notebookRoot.isEmpty() ? assetDirectory() : notebookRoot; }
   ViewPosition viewPosition() const {
     const bool raw = inSource();
     const auto cursor = raw ? source->textCursor() : page->textCursor();
@@ -5343,7 +5326,7 @@ public:
       if (Markdown::code(b))
         continue;
       const auto line = b.text().trimmed();
-      if (raw && fencedLine(line, fence))
+      if (raw && RawCode::fencedLine(line, fence))
         continue;
       if (!exact.isValid() && line == fragment)
         exact = b;

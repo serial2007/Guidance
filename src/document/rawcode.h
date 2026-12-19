@@ -10,6 +10,21 @@
 
 namespace RawCode {
 
+inline bool fencedLine(QStringView line, QString &fence) {
+  if (!fence.isEmpty()) {
+    if (line.startsWith(fence) && line.count(fence.front()) == line.size())
+      fence.clear();
+    return true;
+  }
+  if (!line.startsWith(u"```") && !line.startsWith(u"~~~"))
+    return false;
+  int count = 3;
+  while (count < line.size() && line[count] == line.front())
+    ++count;
+  fence = line.left(count).toString();
+  return true;
+}
+
 inline QString normalized(QString text) {
   text.replace("\r\n", "\n");
   text.replace('\r', '\n');

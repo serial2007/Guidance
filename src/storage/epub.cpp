@@ -1,6 +1,7 @@
 #include "storage/epub.h"
 #include "document/document.h"
 #include "editor/formatting.h"
+#include "document/formula.h"
 #include "storage/mdstore.h"
 #include "app/tree.h"
 #include <QDomDocument>
@@ -442,8 +443,12 @@ bool write(const QString &file, const QDir &data, const Book &book, QString &err
   QHash<QString, QString> images;
   auto chapter = [&](const Section &section, const QString &id) {
     ChapterDocument doc;
+    doc.setBaseUrl(QUrl::fromLocalFile(data.absolutePath() + "/"));
     if (!RichDocument::read(&doc, section.rich))
-      Markdown::read(&doc, section.body);
+      Formula::readMarkdown(&doc, section.body, [](const QString &source, bool display, double size) {
+        return Formula::makeFormat(source, display, size, 1);
+      });
+    Formula::embedForExport(&doc, true);
     auto html = doc.toHtml();
     auto body =
         xml(html.mid(html.indexOf("<body")).section("</body>", 0, 0).append("</body>").toUtf8());

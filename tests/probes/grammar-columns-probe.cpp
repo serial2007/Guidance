@@ -21,18 +21,18 @@ int run(int argc, char **argv) {
             GrammarCheck::check("They\n\nis", "en").isEmpty(),
         "punctuation, particles, articles and paragraph boundaries");
   {
-    NotebookWindow diary(data.path());
-    check(diary.start(), "open");
-    diary.show();
+    NotebookWindow notebook(data.path());
+    check(notebook.start(), "open");
+    notebook.show();
     app.processEvents();
-    auto *split = qobject_cast<QSplitter *>(diary.centralWidget());
-    auto *first = diary.findChild<QToolButton *>("firstColumnVisible");
-    auto *second = diary.findChild<QToolButton *>("secondColumnVisible");
+    auto *split = qobject_cast<QSplitter *>(notebook.centralWidget());
+    auto *first = notebook.findChild<QToolButton *>("firstColumnVisible");
+    auto *second = notebook.findChild<QToolButton *>("secondColumnVisible");
     check(split && first && second && first->isVisible() &&
               second->isVisible() && !first->icon().isNull() && !second->icon().isNull() &&
               first->isChecked() && second->isChecked(), "pane icons");
     auto closePane = [&](const QString &label) {
-      for (auto *b : diary.findChildren<QToolButton *>())
+      for (auto *b : notebook.findChildren<QToolButton *>())
         if (b->isVisible() && b->toolTip() == label) {
           b->click();
           return;
@@ -48,14 +48,14 @@ int run(int argc, char **argv) {
     first->click();
     check(!split->widget(0)->isHidden() && split->widget(1)->isHidden(),
           "show first");
-    auto *page = diary.findChild<QTextEdit *>();
-    auto *status = diary.findChild<QToolButton *>("grammarStatus");
+    auto *page = notebook.findChild<QTextEdit *>();
+    auto *status = notebook.findChild<QToolButton *>("grammarStatus");
     QToolButton *mode = nullptr;
-    for (auto *button : diary.findChildren<QToolButton *>())
+    for (auto *button : notebook.findChildren<QToolButton *>())
       if (button->toolTip() == "源码")
         mode = button;
     auto action = [&](const QString &name) -> QAction * {
-      for (auto *a : diary.findChildren<QAction *>())
+      for (auto *a : notebook.findChildren<QAction *>())
         if (a->text() == name)
           return a;
       return nullptr;
@@ -83,7 +83,7 @@ int run(int argc, char **argv) {
     }
     action("英文")->trigger();
     mode->click();
-    auto *source = diary.findChild<QMarkdownTextEdit *>();
+    auto *source = notebook.findChild<QMarkdownTextEdit *>();
     source->setPlainText(
         "They is here.\n\n`He are` $\\text{He are}$\n\n```cpp\nHe are\n```");
     QTest::qWait(500);
@@ -102,45 +102,45 @@ int run(int argc, char **argv) {
           "typing refreshes grammar");
     toggle->trigger();
     check(!status->isVisible(), "disable grammar");
-    check(diary.close(), "close");
+    check(notebook.close(), "close");
   }
   {
-    NotebookWindow diary(data.path());
-    check(diary.start(), "reopen");
-    diary.resize(1150, 680);
-    diary.show();
+    NotebookWindow notebook(data.path());
+    check(notebook.start(), "reopen");
+    notebook.resize(1150, 680);
+    notebook.show();
     app.processEvents();
-    auto *split = qobject_cast<QSplitter *>(diary.centralWidget());
+    auto *split = qobject_cast<QSplitter *>(notebook.centralWidget());
     check(!split->widget(0)->isHidden() && split->widget(1)->isHidden(),
           "saved columns");
     check(preferences().value("grammarLanguage").toString() == "en",
           "saved language");
-    for (auto *a : diary.findChildren<QAction *>())
+    for (auto *a : notebook.findChildren<QAction *>())
       if (a->text() == "恢复默认布局")
         a->trigger();
     check(split->widget(0)->isVisible() && split->widget(1)->isVisible(),
           "reset layout restores both columns");
     split->setSizes({225, 200, split->sizes().at(2)});
-    diary.close();
+    notebook.close();
   }
   {
-    NotebookWindow diary(data.path());
-    check(diary.start(), "reopen custom layout");
-    diary.resize(1200, 680);
-    diary.show();
+    NotebookWindow notebook(data.path());
+    check(notebook.start(), "reopen custom layout");
+    notebook.resize(1200, 680);
+    notebook.show();
     app.processEvents();
-    auto *split = qobject_cast<QSplitter *>(diary.centralWidget());
+    auto *split = qobject_cast<QSplitter *>(notebook.centralWidget());
     const auto sizes = split->sizes();
     check(sizes[0] == 225 && sizes[1] == 200, "preserve saved column widths");
-    auto *first = diary.findChild<QToolButton *>("firstColumnVisible");
-    auto *second = diary.findChild<QToolButton *>("secondColumnVisible");
-    auto *outline = diary.findChild<QToolButton *>("outlineVisible");
-    auto *pane = diary.findChild<QTreeWidget *>("headingOutline");
-    auto *page = diary.findChild<QTextEdit *>();
+    auto *first = notebook.findChild<QToolButton *>("firstColumnVisible");
+    auto *second = notebook.findChild<QToolButton *>("secondColumnVisible");
+    auto *outline = notebook.findChild<QToolButton *>("outlineVisible");
+    auto *pane = notebook.findChild<QTreeWidget *>("headingOutline");
+    auto *page = notebook.findChild<QTextEdit *>();
     check(outline && outline->isVisible() && !outline->icon().isNull() &&
           first->geometry().right() < second->geometry().left() &&
           second->geometry().right() < outline->geometry().left(), "pane buttons in column order");
-    auto *inner = diary.findChild<QSplitter *>("outlineSplit");
+    auto *inner = notebook.findChild<QSplitter *>("outlineSplit");
     auto checkEdge = [](QSplitterHandle *handle, bool expected) {
       if (!handle->isVisible()) {
         check(!expected, "missing sidebar handle");
@@ -162,7 +162,7 @@ int run(int argc, char **argv) {
             "single vertical line only next to the document");
     };
     auto layout = [&](int width, bool left, bool right, bool headings) {
-      diary.resize(width, 680);
+      notebook.resize(width, 680);
       app.processEvents();
       const bool matches = split->widget(0)->isVisible() == left && first->isChecked() == left &&
             split->widget(1)->isVisible() == right && second->isChecked() == right &&
@@ -177,7 +177,7 @@ int run(int argc, char **argv) {
       checkEdge(split->handle(2), (left || right) && !headings);
       checkEdge(inner->handle(1), headings);
     };
-    diary.activateWindow();
+    notebook.activateWindow();
     page->setFocus();
     app.processEvents();
     check(QTest::qWaitFor([&] { return page->hasFocus(); }), "focus editor for window shortcuts");
@@ -194,7 +194,7 @@ int run(int argc, char **argv) {
       split->grab({0, 0, page->mapTo(split, QPoint()).x(), entries->height()})
           .save(qEnvironmentVariable("GUIDANCE_GRID_SHOTS") + "/sidebar-headers.png");
     auto *close = [&]() -> QToolButton * {
-      for (auto *b : diary.findChildren<QToolButton *>())
+      for (auto *b : notebook.findChildren<QToolButton *>())
         if (b->toolTip() == "关闭大纲") return b;
       return nullptr;
     }();
@@ -229,40 +229,40 @@ int run(int argc, char **argv) {
     layout(560, false, false, false);
     layout(1200, true, false, true);
     QTest::keyClick(page, Qt::Key_F11);
-    check(QTest::qWaitFor([&] { return diary.isFullScreen(); }), "F11 enters fullscreen");
+    check(QTest::qWaitFor([&] { return notebook.isFullScreen(); }), "F11 enters fullscreen");
     QTest::keyClick(page, Qt::Key_F11);
-    check(QTest::qWaitFor([&] { return !diary.isFullScreen() && !diary.isMaximized(); }),
+    check(QTest::qWaitFor([&] { return !notebook.isFullScreen() && !notebook.isMaximized(); }),
           "F11 restores normal window");
-    diary.showMaximized();
+    notebook.showMaximized();
     app.processEvents();
-    check(diary.isMaximized(), "maximize before fullscreen");
+    check(notebook.isMaximized(), "maximize before fullscreen");
     QTest::keyClick(page, Qt::Key_F11);
     app.processEvents();
-    check(diary.isFullScreen(), "fullscreen from maximized");
+    check(notebook.isFullScreen(), "fullscreen from maximized");
     QTest::keyClick(page, Qt::Key_F11);
     app.processEvents();
-    check(!diary.isFullScreen() && diary.isMaximized(), "F11 restores maximized window");
-    diary.close();
+    check(!notebook.isFullScreen() && notebook.isMaximized(), "F11 restores maximized window");
+    notebook.close();
   }
   QFile md(data.filePath("standalone.md"));
   check(md.open(QIODevice::WriteOnly), "create md");
   md.close();
-  NotebookWindow diary(data.path(), md.fileName());
-  check(diary.start(), "open markdown");
-  diary.show();
+  NotebookWindow notebook(data.path(), md.fileName());
+  check(notebook.start(), "open markdown");
+  notebook.show();
   app.processEvents();
   for (const auto *name : {"firstColumnVisible", "secondColumnVisible"})
-    check(!diary.findChild<QToolButton *>(name)->isVisible(),
+    check(!notebook.findChild<QToolButton *>(name)->isVisible(),
           "hide entry controls in standalone");
-  auto *outline = diary.findChild<QToolButton *>("outlineVisible");
-  diary.resize(560, 600);
+  auto *outline = notebook.findChild<QToolButton *>("outlineVisible");
+  notebook.resize(560, 600);
   app.processEvents();
   check(outline->isVisible() && !outline->isChecked(), "standalone keeps outline control when narrow");
-  diary.resize(1000, 600);
+  notebook.resize(1000, 600);
   app.processEvents();
-  check(outline->isChecked() && diary.findChild<QTreeWidget *>("headingOutline")->isVisible(),
+  check(outline->isChecked() && notebook.findChild<QTreeWidget *>("headingOutline")->isVisible(),
         "standalone restores outline");
-  check(diary.close(), "close markdown");
+  check(notebook.close(), "close markdown");
   return 0;
 }
 } // namespace grammar_columns_probe

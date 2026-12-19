@@ -9,7 +9,7 @@ int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
   applyInterfaceStyle("Fusion");
   preferences().setValue("fontSize",11);
- QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;QDir().mkpath(dir+"/assets");
+ QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;
  NotebookWindow d(dir);req(d.start(),"start");d.resize(1100,700);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
  auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());req(ed&&page,"widgets");
@@ -26,6 +26,32 @@ int run(int argc,char**argv){
    if(name==QStringLiteral("更大字号")) { if(!findAction(&d,"增大字号")) { std::cerr<<"FAIL missing action 增大字号\n";return 1; } continue; }
    if(!findAction(&d,name)){std::cerr<<"FAIL missing action "<<name.toStdString()<<"\n";return 1;}
  }
+ auto *about=findAction(&d,"关于 Guidance");
+ auto *help=findAction(&d,"帮助(&H)");
+ req(about && help && help->menu() && help->menu()->actions().contains(about),"About in Help menu");
+ QTimer::singleShot(0, [&] {
+   auto *box=qobject_cast<QMessageBox *>(app.activeModalWidget());
+   req(box && box->text().contains("离线词典") && box->text().contains(MdStore::Version),
+       "About describes Guidance and displays the file format version");
+   box->accept();
+ });
+ about->trigger();
+ auto *guide=findAction(&d,"功能介绍与命令行…");
+ req(guide && help->menu()->actions().contains(guide),"command browser in Help");
+ QTimer::singleShot(0,[&] {
+   auto *dialog=qobject_cast<QDialog *>(app.activeModalWidget());
+   req(dialog && dialog->findChild<QTextBrowser *>(),"command browser");
+   dialog->findChild<QLineEdit *>()->setText("backlinks");
+   req(dialog->findChild<QTextBrowser *>()->toPlainText().contains("Guidance --cli backlinks"),
+       "command browser searches examples");
+   dialog->findChild<QLineEdit *>()->setText("--if-html-match");
+   for (auto *button : dialog->findChildren<QPushButton *>())
+     if (button->text()=="复制示例")
+       button->click();
+   req(app.clipboard()->text().startsWith("Guidance --cli write "), "copy filtered example");
+   dialog->reject();
+ });
+ guide->trigger();
  // Toggleable view/edit options persist
  struct ToggleCase { QString action; QString key; };
  QList<ToggleCase> toggles={

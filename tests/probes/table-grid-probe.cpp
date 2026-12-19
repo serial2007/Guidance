@@ -114,14 +114,17 @@ int run(int argc, char **argv) {
   photo.setPixelColor(5, 8, Qt::yellow);
   QImage original;
   for (int pass = 0; pass < 3; ++pass) {
-    if (pass == 2)
-      check(QDir(data.filePath("entries/.rich")).removeRecursively(), "clear test cache");
-    NotebookWindow diary(data.path());
-    check(diary.start(), "open dictionary");
-    diary.resize(1280, 850);
-    diary.show();
+    if (pass == 2) {
+      const QDir entries(data.filePath("entries"));
+      for (const auto &file : entries.entryList({"*.html"}, QDir::Files))
+        check(QFile::remove(entries.filePath(file)), "remove test style");
+    }
+    NotebookWindow notebook(data.path());
+    check(notebook.start(), "open dictionary");
+    notebook.resize(1280, 850);
+    notebook.show();
     app.processEvents();
-    auto *page = dynamic_cast<WritingPage *>(diary.findChild<QTextEdit *>());
+    auto *page = dynamic_cast<WritingPage *>(notebook.findChild<QTextEdit *>());
     check(page, "writing page");
     page->setMinimumSize(740, 570);
     app.processEvents();
@@ -134,7 +137,7 @@ int run(int argc, char **argv) {
       check(rendered == original, "identical rendered table after closing and reopening");
     else
       check(rendered.size() == original.size(), "grid dimensions from Markdown alone");
-    check(diary.close(), "close and save dictionary");
+    check(notebook.close(), "close and save dictionary");
     if (!pass) {
       const QDir entries(data.filePath("entries"));
       const auto names = entries.entryList({"*.md"}, QDir::Files);
@@ -142,7 +145,8 @@ int run(int argc, char **argv) {
       QFile body(entries.filePath(names.first()));
       check(body.open(QIODevice::ReadOnly), "saved Markdown");
       const auto bytes = body.readAll();
-      check(bytes.contains("print(x)") && bytes.contains("../assets/") &&
+      check(bytes.contains("print(x)") && bytes.contains("](assets/") &&
+                !bytes.contains("../assets/") &&
                 bytes.contains("\\frac{a+b}{c}"), "table contents saved in Markdown");
     }
   }

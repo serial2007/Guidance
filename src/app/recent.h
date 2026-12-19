@@ -73,6 +73,13 @@ public:
     refresh();
   }
   QString lastEntryKey() const { return group + "/lastEntryFile"; }
+  QStringList notebookPaths() const {
+    QStringList paths;
+    for (const auto &row : records)
+      if (row.key.startsWith("notebook:"))
+        paths << row.key.mid(9);
+    return paths;
+  }
   QString expansionKey(const QString &id) const { return group + "/expanded/" + hash(id); }
   void refresh() {
     // File windows share the same history. Keep unsaved entries local.

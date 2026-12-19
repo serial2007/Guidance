@@ -103,7 +103,7 @@ int run(int argc,char **argv) {
     const auto bytes = fixture.isEmpty() ? QByteArray("# Test\n\n$x(t)$\n\n$$X(s)=1$$\n")
                                          : readFile(fixture);
     check(MdStore::writeBytes(old, "before") && MdStore::writeBytes(target, bytes), "recent files");
-    const auto index = store.filePath("diary.json");
+    const auto index = store.filePath("notebook.json");
     RecentFiles(preferences(), index).visitFile(target, index);
     NotebookWindow d(store.path(),old);
     check(d.start(), "open old file");
@@ -225,7 +225,7 @@ int run(int argc,char **argv) {
     action(d,"保存")->trigger();
     tree->sortAbout();
     check(tree->topLevelItem(0)==tree->recentPage &&
-          !readFile(root.filePath("diary.json")).contains("最近的文件"), "first after sort, excluded from storage");
+          !readFile(root.filePath("notebook.json")).contains("最近的文件"), "first after sort, excluded from storage");
     QTest::mouseClick(tree->viewport(),Qt::LeftButton,{},tree->visualItemRect(tree->recentPage).center());
     app.processEvents();
     action(d,"私密视图")->trigger();
@@ -299,7 +299,7 @@ int run(int argc,char **argv) {
     saveAs(d,root.filePath("recent.md"));
     check(readFile(root.filePath("recent.md")).contains("manual edits"),"save as keeps edits");
     check(d.close(),"close transient page");
-    check(!readFile(root.filePath("diary.json")).contains("manual edits"),"not persisted");
+    check(!readFile(root.filePath("notebook.json")).contains("manual edits"),"not persisted");
   }
   {
     NotebookWindow d(root.path());
@@ -448,7 +448,7 @@ int run(int argc,char **argv) {
           "open another recent file");
     action(d,"最近的文件")->trigger();
     app.processEvents();
-    QLockFile busy(root.filePath("notebook.lock"));
+    QLockFile busy(AppCache::lockPath(root.filePath("notebook.json")));
     check(busy.tryLock(),"file window does not hold index lock");
     click(page,"Renamed");
     check(page->isEnabled() && page->toPlainText()=="childBody" && !page->isReadOnly(),
@@ -477,7 +477,7 @@ int run(int argc,char **argv) {
       second.findChild<QTextEdit *>()->insertPlainText("second notebook");
       check(second.close(), "save second notebook");
     }
-    QLockFile busy(root.filePath("notebook.lock"));
+    QLockFile busy(AppCache::lockPath(root.filePath("notebook.json")));
     check(busy.tryLock(), "hold first index lock");
     NotebookWindow launcher(root.path());
     check(launcher.start(), "locked notebook starts on recent page");
@@ -495,7 +495,7 @@ int run(int argc,char **argv) {
     action(launcher,"最近的文件")->trigger();
     app.processEvents();
     click(page,"Notebook: " + RecentFiles::displayPath(root.path()));
-    QLockFile released(other.filePath("notebook.lock"));
+    QLockFile released(AppCache::lockPath(other.filePath("notebook.json")));
     check(launcher.isVisible() && released.tryLock() && busy.tryLock(),
            "both notebooks remain available after switching");
     check(launcher.close(), "close notebook window");
@@ -527,7 +527,7 @@ int run(int argc,char **argv) {
   check(!recent.markdown({}).contains("取消固定"),"unpin");
   const auto managed=root.filePath("entries/Renamed.md");
   check(QFileInfo::exists(managed),"private entry file");
-  recent.visitFile(managed,root.filePath("diary.json"));
+  recent.visitFile(managed,root.filePath("notebook.json"));
   check(!recent.markdown({}).contains("Renamed.md"),"opening private file directly doesn't leak path");
   return 0;
 }

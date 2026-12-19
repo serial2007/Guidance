@@ -15,20 +15,20 @@ int run(int argc, char **argv) {
   QTemporaryDir tmp;
   dataDirectory() = tmp.path();
   preferences().setValue("fontSize", 14);
-  NotebookWindow diary(tmp.path());
-  check(diary.start(), "startup");
-  diary.resize(1250, 760);
-  diary.show();
+  NotebookWindow notebook(tmp.path());
+  check(notebook.start(), "startup");
+  notebook.resize(1250, 760);
+  notebook.show();
   app.processEvents();
   Editor *ed = nullptr;
-  for (auto *w : diary.findChildren<QWidget *>())
+  for (auto *w : notebook.findChildren<QWidget *>())
     if ((ed = dynamic_cast<Editor *>(w)))
       break;
-  auto *page = dynamic_cast<WritingPage *>(diary.findChild<QTextEdit *>());
-  auto *toolbar = diary.findChild<QToolBar *>("inlineToolbar");
+  auto *page = dynamic_cast<WritingPage *>(notebook.findChild<QTextEdit *>());
+  auto *toolbar = notebook.findChild<QToolBar *>("inlineToolbar");
   check(page && toolbar && ed, "controls");
   auto trigger = [&](const QString &name) {
-    const auto actions = name == "转为正文" ? toolbar->actions() : diary.findChildren<QAction *>();
+    const auto actions = name == "转为正文" ? toolbar->actions() : notebook.findChildren<QAction *>();
     for (auto *action : actions)
       if (action->text() == name && action->isEnabled()) {
         action->trigger();

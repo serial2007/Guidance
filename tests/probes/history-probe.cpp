@@ -323,12 +323,9 @@ int run(int argc, char **argv) {
   const QString draft = "v+1234567";
   input->setPlainText(draft);
   const QString cacheKey = "I\n" + draft;
-  Formula::formulaSvgCache().insert(cacheKey, {});
-  QFile blocked(root.filePath("not-a-directory"));
-  check(blocked.open(QIODevice::WriteOnly), "create blocked asset root");
-  blocked.close();
-  const auto assetDirectory = editor->assetDirectory();
-  editor->setAssetDirectory(blocked.fileName());
+  Formula::rememberSvg(cacheKey, {});
+  const auto blocked = Formula::cachePath("formula-m-" + Formula::formulaId(draft, false) + ".png");
+  check(QDir().mkdir(blocked), "block fallback cache file");
   check(!editor->flushContent() && input->isVisible(), "failed commit retains draft");
   mode->click();
   check(!mode->isChecked() && p->isVisible() && !source->isVisible(), "failed commit prevents source switch");
@@ -336,7 +333,7 @@ int run(int argc, char **argv) {
   check(tree->currentItem()==first && branch->current()==child && input->isVisible() &&
         input->toPlainText()==draft, "failed commit restores child selection");
   check(!window.close() && input->toPlainText()==draft,"failed commit prevents close");
-  editor->setAssetDirectory(assetDirectory);
+  check(QDir().rmdir(blocked), "unblock fallback");
   Formula::formulaSvgCache().remove(cacheKey);
   tree->setCurrentItem(second);
   check(!input->isVisible() && child->data(0,Body).toString().contains(draft),

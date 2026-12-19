@@ -20,7 +20,7 @@ ui_*.h
 # Built executable
 /Guidance
 
-# Local diary data and backups
+# Local notebook data and backups
 /.Guidance/
 *.before-*.json
 

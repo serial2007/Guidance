@@ -113,11 +113,11 @@ for i in range(4):
 write('02-formulas-heavy.md', '# 公式密集文本\n\n' + '\n\n'.join(formula_text))
 
 # Real code from repo wrapped as fenced blocks; collect enough lines
-code_sources = ['markdown.h', 'formatting.h', 'document.h', 'formula.h', 'tree.h', 'main.cpp', 'office.h']
+code_sources = ['document/markdown.h', 'editor/formatting.h', 'document/document.h',
+                'document/formula.h', 'app/tree.h', 'app/main.cpp', 'editor/office.h']
 parts = ['# 代码文本语料\n']
 for src in code_sources:
-    p = os.path.join('.', src)
-    if not os.path.isfile(p): continue
+    p = os.path.join('src', src)
     text = open(p, 'r', encoding='utf-8', errors='replace').read()
     # chunk to keep docs moderate and fence longer than any backticks inside
     for idx in range(0, min(len(text), 24000), 12000):

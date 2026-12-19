@@ -18,6 +18,8 @@ static QString documentArgument(const QStringList &args) {
 
 int main(int argc, char **argv) {
   const bool cli = argc > 1 && QByteArrayView(argv[1]) == "--cli";
+  if (argc == (cli ? 3 : 2) && QByteArrayView(argv[argc - 1]) == "--version")
+    return Cli::printVersion(cli);
   // Keep Qt from interpreting literal input such as "--text -style" as a
   // toolkit option. CLI commands never connect to the desktop on Linux.
 #ifdef Q_OS_LINUX
@@ -27,6 +29,7 @@ int main(int argc, char **argv) {
   int qtArgc = cli ? 1 : argc;
   QApplication app(qtArgc, argv);
   app.setApplicationName("Guidance");
+  app.setApplicationVersion(MdStore::Version);
   if (cli) {
     QStringList args;
 #ifdef Q_OS_WIN
@@ -41,19 +44,38 @@ int main(int argc, char **argv) {
 #endif
     const auto code = Cli::run(args, resolveDataDirectory(), [](const QJsonObject &request) {
       dataDirectory() = request["notebook"].toString();
-      return Cli::notebook(request, [](QString &body, const SourceFormat::Origins &origins) {
+      if (request["command"] == "notebooks") {
+        QStringList paths{resolveDataDirectory()};
+        paths += RecentFiles(preferences(), {}).notebookPaths();
+        paths.removeDuplicates();
+        QJsonArray books;
+        for (const auto &dir : std::as_const(paths)) {
+          const auto index = QDir(dir).absoluteFilePath("notebook.json");
+          books.append(QJsonObject{{"path",dir},{"index",index},{"default",books.isEmpty()},
+                                   {"available",QFileInfo(index).isFile()}});
+        }
+        return Cli::success({{"notebooks",books}});
+      }
+      const auto result = Cli::notebook(request, [](QString &body, const SourceFormat::Origins &origins) {
         body = SourceStyles::remapObjects(body, origins);
         if (origins.rich.isEmpty() || origins.runs.isEmpty())
           return QString();
         Editor editor;
-        editor.setAssetDirectory(dataDirectory());
+        editor.setNotebookDirectory(dataDirectory());
         return editor.sourceCache(body, origins);
       }, NotebookWindow::exportCommand);
+      if (request["command"] == "init" && result["ok"].toBool())
+        RecentFiles(preferences(), {}).visit("notebook:" + dataDirectory());
+      return result;
     });
     Formula::shutdown();
     return code;
   }
   systemStyleName() = QApplication::style()->objectName();
+  AppCache::reapLocks();
+  const auto formulas = AppCache::directory("formulas");
+  if (!formulas.isEmpty())
+    QThreadPool::globalInstance()->start([formulas] { AppCache::trimFormulas(QDir(formulas)); });
 #ifdef Q_OS_WIN
   app.setWindowIcon(QFileIconProvider().icon(QFileInfo(app.applicationFilePath())));
 #endif

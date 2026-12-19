@@ -14,6 +14,7 @@ inline QJsonObject success(QJsonObject result = {}) {
   return result;
 }
 inline QJsonObject missing() { return fail("词条不存在或不在当前可见范围内。", 3); }
+int printVersion(bool json);
 int run(const QStringList &args, const QString &defaultDir, const Handler &offline);
 void listen(QObject *owner, Handler handle);
 QJsonObject notebook(const QJsonObject &request, const Cache &cache, const Export &exportBook);

@@ -10,20 +10,15 @@ int run(int argc,char**argv){
  QApplication app(argc,argv);app.setApplicationName("Test");
  preferences().setValue("fontSize",11);
  QString dir=data.path()+"/store";QDir().mkpath(dir+"/entries");
- auto writeEntry=[&](QString title,QString file){
-   writeJsonFile(dir+"/"+file,QJsonObject{{"title",title},{"body",title},{"rich",""}});
- };
- writeEntry("Alpha","entries/Alpha.json");writeEntry("AlphaChild","entries/AlphaChild.json");
- writeEntry("Beta","entries/Beta.json");writeEntry("BetaChild","entries/BetaChild.json");
- auto rec=[&](QString title,QString file,QString id,QString parent,bool priv=false){
+ auto rec=[&](QString title,QString id,QString parent,bool priv=false){
+   const QString file = "entries/"+title+".md";
+   req(MdStore::writeBytes(dir+"/"+file,title.toUtf8()),"write entry");
    QJsonObject o{{"title",title},{"file",file},{"kind","first"},{"id",id},{"parent",parent}};
    if(priv)o["private"]=true;return o;
  };
- QJsonArray items{rec("Alpha","entries/Alpha.json","f0","",true),
-                  rec("AlphaChild","entries/AlphaChild.json","f1","f0"),
-                  rec("Beta","entries/Beta.json","f2",""),
-                  rec("BetaChild","entries/BetaChild.json","f3","f2")};
- writeJsonFile(dir+"/diary.json",QJsonObject{{"format",4},{"items",items}});
+ QJsonArray items{rec("Alpha","f0","",true),rec("AlphaChild","f1","f0"),
+                  rec("Beta","f2",""),rec("BetaChild","f3","f2")};
+ writeJsonFile(dir+"/notebook.json",QJsonObject{{"version",MdStore::Version},{"items",items}});
  {
  NotebookWindow d(dir);req(d.start(),"start");d.resize(1100,650);d.show();app.processEvents();
  Tree *tree=nullptr;Branch *branch=nullptr;

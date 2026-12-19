@@ -23,19 +23,19 @@ int run(int argc, char **argv) {
   }
   preferences().setValue("codeLineNumbers", true);
   preferences().setValue("codeBlockShading", true);
-  NotebookWindow diary(root.path());
-  check(diary.start(), "startup");
-  diary.resize(1180, 740);
-  diary.show();
+  NotebookWindow notebook(root.path());
+  check(notebook.start(), "startup");
+  notebook.resize(1180, 740);
+  notebook.show();
   app.processEvents();
   Editor *ed = nullptr;
-  for (auto *w : diary.findChildren<QWidget *>())
+  for (auto *w : notebook.findChildren<QWidget *>())
     if ((ed = dynamic_cast<Editor *>(w)))
       break;
-  auto *page = dynamic_cast<WritingPage *>(diary.findChild<QTextEdit *>());
+  auto *page = dynamic_cast<WritingPage *>(notebook.findChild<QTextEdit *>());
   check(page && ed, "editor");
   auto trigger = [&](const QString &name) {
-    for (auto *a : diary.findChildren<QAction *>())
+    for (auto *a : notebook.findChildren<QAction *>())
       if (a->text() == name && a->isEnabled() && !a->menu()) {
         a->trigger();
         app.processEvents();
@@ -358,7 +358,7 @@ int run(int argc, char **argv) {
     check(!page->history.canUndo(), "scroll is not an edit");
     // Compare painted columns, not only cursor positions. The first four
     // Chinese characters occupy the same eight cells as the spaces below.
-    diary.setMinimumWidth(1680);
+    notebook.setMinimumWidth(1680);
     app.processEvents();
     load("```text\n外部配置 ──> context: 当前/下一配置\n"
          "                  │\n                  ├──> tfg: 自身KCM装表\n"

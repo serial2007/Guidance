@@ -1,5 +1,7 @@
 #pragma once
+#include "storage/appcache.h"
 #include "editor/formatting.h"
+#include "storage/mdstore.h"
 #include <QRegularExpression>
 #include <condition_variable>
 #include <mutex>
@@ -29,25 +31,26 @@ struct RenderResult {
   double widthAt10 = 0.0;
   double heightAt10 = 0.0;
   double descentFraction = 0.0;
-  bool tex = false;
 };
 
-inline QString storePng(const QByteArray &bytes, const QByteArray &hash,
-                        const char *kind, const QDir &dir) {
-  if (!dir.mkpath("assets"))
+// Only a logical image ID goes into rich text. The same TeX can be rebuilt
+// from its metadata on a different machine with an empty cache.
+inline QString formulaId(const QString &source, bool display) {
+  const auto hash = QCryptographicHash::hash(
+      QByteArray("v3\n") + (display ? "D" : "I") + '\n' + source.trimmed().toUtf8(),
+      QCryptographicHash::Sha1);
+  return QString::fromLatin1(hash.toHex());
+}
+inline QString cacheName(const QString &source, bool display) {
+  return "formula-svg-" + formulaId(source, display) + ".svg";
+}
+
+inline QString cachePath(const QString &fileName) {
+  const auto root = AppCache::directory("formulas");
+  if (root.isEmpty())
     return {};
-  const QString rel = QStringLiteral("assets/formula-%1-%2.png")
-                          .arg(QString::fromLatin1(kind),
-                               QString::fromLatin1(hash.toHex()));
-  if (!dir.exists(rel)) {
-    QSaveFile file(dir.filePath(rel));
-    if (!file.open(QIODevice::WriteOnly) ||
-        !file.setPermissions(QFileDevice::ReadOwner |
-                             QFileDevice::WriteOwner) ||
-        file.write(bytes) != bytes.size() || !file.commit())
-      return {};
-  }
-  return rel;
+  const QFileInfo file(QDir(root), fileName);
+  return file.isSymLink() || file.isJunction() ? QString() : file.filePath();
 }
 
 // MathJax puts the straight middle of a stretchy delimiter in a nested
@@ -170,9 +173,13 @@ private:
   std::thread thread_;
 };
 
-inline QHash<QString, QString> &formulaSvgCache() {
-  static QHash<QString, QString> cache;
+inline QCache<QString, QString> &formulaSvgCache() {
+  static QCache<QString, QString> cache(16 << 20);
   return cache;
+}
+
+inline void rememberSvg(const QString &key, const QString &svg) {
+  formulaSvgCache().insert(key, new QString(svg), 128 + 2 * (key.size() + svg.size()));
 }
 
 class MathJaxPool {
@@ -237,11 +244,10 @@ inline void prewarm() {
 inline QString mathjaxSvg(const QString &source, bool display) {
   auto &cache = formulaSvgCache();
   const QString key = QString(display ? "D\n" : "I\n") + source;
-  auto it = cache.constFind(key);
-  if (it != cache.constEnd())
-    return it.value();
+  if (const auto *svg = cache.object(key))
+    return *svg;
   const QString svg = mathjaxPool().renderOne(source, display);
-  cache.insert(key, svg);
+  rememberSvg(key, svg);
   return svg;
 }
 
@@ -310,6 +316,9 @@ public:
   void submit(const QString &path, const QByteArray &bytes) {
     {
       std::lock_guard<std::mutex> lock(mutex_);
+      if (pendingBytes_ + bytes.size() > (8 << 20) || pending_.size() >= 512)
+        return;
+      pendingBytes_ += bytes.size();
       pending_.append({path, bytes});
     }
     cv_.notify_all();
@@ -321,6 +330,8 @@ public:
 
 private:
   void run() {
+    int written = 0;
+    qint64 bytes = 0;
     for (;;) {
       AssetTask task;
       {
@@ -329,6 +340,7 @@ private:
         if (stop_ && pending_.isEmpty())
           return;
         task = pending_.takeFirst();
+        pendingBytes_ -= task.bytes.size();
         busy_ = true;
       }
       QDir().mkpath(QFileInfo(task.path).absolutePath());
@@ -336,10 +348,19 @@ private:
       if (file.open(QIODevice::WriteOnly) &&
           file.setPermissions(QFileDevice::ReadOwner |
                               QFileDevice::WriteOwner) &&
-          file.write(task.bytes) == task.bytes.size())
-        file.commit();
+          file.write(task.bytes) == task.bytes.size() && file.commit()) {
+        ++written;
+        bytes += task.bytes.size();
+      }
       {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (written && (pending_.isEmpty() || written >= 128 || bytes >= (4 << 20))) {
+          lock.unlock();
+          AppCache::trimFormulas(QFileInfo(task.path).absoluteDir());
+          written = 0;
+          bytes = 0;
+          lock.lock();
+        }
         busy_ = false;
       }
       done_.notify_all();
@@ -348,6 +369,7 @@ private:
   std::mutex mutex_;
   std::condition_variable cv_, done_;
   QList<AssetTask> pending_;
+  qint64 pendingBytes_ = 0;
   bool stop_ = false;
   bool busy_ = false;
   std::thread thread_;
@@ -408,7 +430,47 @@ inline bool svgViewBoxInfo(const QString &svgText, double *w10, double *h10,
   return true;
 }
 
+inline QString cachedSvg(const QString &name) {
+  QFile file(cachePath(name));
+  if (file.fileName().isEmpty() || !file.open(QIODevice::ReadOnly) || file.size() > (8 << 20))
+    return {};
+  const auto svg = QString::fromUtf8(file.readAll());
+  if (!svg.startsWith("<svg") || !svg.endsWith("</svg>") ||
+      !svgViewBoxInfo(svg, nullptr, nullptr))
+    return {};
+  return svg;
+}
+
+inline void storeSvg(const QString &name, const QString &svg) {
+  if (svg.isEmpty())
+    return;
+  const auto path = cachePath(name);
+  if (!path.isEmpty())
+    assetWriter().submit(path, svg.toUtf8());
+}
+
+inline QString documentSvg(const QString &source, bool display) {
+  const QString key = QString(display ? "D\n" : "I\n") + source;
+  if (const auto *svg = formulaSvgCache().object(key))
+    return *svg;
+  const auto name = cacheName(source, display);
+  const auto cached = cachedSvg(name);
+  if (!cached.isEmpty()) {
+    rememberSvg(key, cached);
+    return cached;
+  }
+  const auto svg = mathjaxSvg(source, display);
+  storeSvg(name, svg);
+  return svg;
+}
+
 inline QString assetPath(const QTextDocument *doc, const QString &asset) {
+  if (asset.startsWith("guidance-formula:") || AppCache::legacyFormula(asset)) {
+    const auto name = QUrl(asset).fileName();
+    if (AppCache::legacyFormula("assets/" + name))
+      return cachePath(name);
+    return {};
+  }
   if (doc) {
     const auto resolved = doc->baseUrl().resolved(QUrl(asset));
     if (resolved.isLocalFile() && !resolved.toLocalFile().isEmpty())
@@ -419,7 +481,8 @@ inline QString assetPath(const QTextDocument *doc, const QString &asset) {
 
 inline QString loadSvg(const QTextDocument *doc, const QString &asset,
                        const QString &source, bool display) {
-  if (asset.endsWith(QLatin1String(".svg"), Qt::CaseInsensitive)) {
+  if (!asset.startsWith("guidance-formula:") && !AppCache::legacyFormula(asset) &&
+      asset.endsWith(QLatin1String(".svg"), Qt::CaseInsensitive)) {
     QFile file(assetPath(doc, asset));
     if (file.open(QIODevice::ReadOnly)) {
       const auto svg = QString::fromUtf8(file.readAll());
@@ -427,7 +490,7 @@ inline QString loadSvg(const QTextDocument *doc, const QString &asset,
         return svg;
     }
   }
-  return mathjaxSvg(source, display);
+  return documentSvg(source, display);
 }
 
 inline double formulaDescentFraction(QTextDocument *doc,
@@ -475,7 +538,7 @@ inline QImage displayImage(QTextDocument *doc, const QTextCharFormat &cf,
   const double totalH = h10 + padTop + padBottom;
   const double padTopFrac = totalH > 0.01 ? padTop / totalH : 0.0;
   const double contentHFrac = totalH > 0.01 ? h10 / totalH : 1.0;
-  static QHash<QString, QImage> displayCache;
+  static QCache<QString, QImage> displayCache(16 << 20);
   const QString displayKey =
       QStringLiteral("%1|%2|%3x%4|%5|%6|%7")
           .arg(display ? QStringLiteral("D") : QStringLiteral("I"), source)
@@ -484,10 +547,8 @@ inline QImage displayImage(QTextDocument *doc, const QTextCharFormat &cf,
           .arg(color.name())
           .arg(padTopFrac, 0, 'f', 4)
           .arg(contentHFrac, 0, 'f', 4);
-  auto cachedDisplay = displayCache.constFind(displayKey);
-  if (cachedDisplay != displayCache.constEnd() &&
-      !cachedDisplay.value().isNull())
-    return cachedDisplay.value();
+  if (const auto *cached = displayCache.object(displayKey))
+    return *cached;
   const QString asset = cf.toImageFormat().name();
   const auto svg = loadSvg(doc, asset, source, display);
   if (!svg.isEmpty()) {
@@ -496,9 +557,7 @@ inline QImage displayImage(QTextDocument *doc, const QTextCharFormat &cf,
       contentFrac = QRectF(0, padTopFrac, 1.0, contentHFrac);
     const QImage image = renderSvgImage(svg, target, color, contentFrac);
     if (!image.isNull()) {
-      if (displayCache.size() > 512)
-        displayCache.clear();
-      displayCache.insert(displayKey, image);
+      displayCache.insert(displayKey, new QImage(image), image.sizeInBytes() + 2 * displayKey.size() + 128);
       return image;
     }
   }
@@ -508,6 +567,34 @@ inline QImage displayImage(QTextDocument *doc, const QTextCharFormat &cf,
   if (master.isNull())
     return {};
   return smoothScale(master, target);
+}
+
+// HTML and EPUB must carry the rendered pixels even if the local cache is empty.
+// For print, only colored instances need distinct URLs.
+inline void embedForExport(QTextDocument *doc, bool all) {
+  struct Run { int pos, length; QTextImageFormat format; };
+  QList<Run> runs;
+  for (auto b = doc->begin(); b.isValid(); b = b.next())
+    for (auto it = b.begin(); !it.atEnd(); ++it) {
+      const auto frag = it.fragment();
+      const auto cf = frag.charFormat();
+      if (FormulaMeta::isFormula(cf) && (all || cf.foreground().style() != Qt::NoBrush))
+        runs.append({frag.position(), frag.length(), cf.toImageFormat()});
+    }
+  QTextCursor edit(doc);
+  for (auto &run : runs) {
+    auto &format = run.format;
+    const QSize target(qMax(1, qRound(format.width() * 4)), qMax(1, qRound(format.height() * 4)));
+    const auto image = displayImage(doc, format, target);
+    QBuffer data;
+    if (!data.open(QIODevice::WriteOnly) || !image.save(&data, "PNG"))
+      continue;
+    format.setName("data:image/png;base64," + QString::fromLatin1(data.data().toBase64()));
+    doc->addResource(QTextDocument::ImageResource, QUrl(format.name()), image);
+    edit.setPosition(run.pos);
+    edit.setPosition(run.pos + run.length, QTextCursor::KeepAnchor);
+    edit.setCharFormat(format);
+  }
 }
 
 inline QString formulaSvgForVector(QTextDocument *doc,
@@ -573,75 +660,23 @@ inline bool paintFormulaVector(QTextDocument *doc, const QTextCharFormat &cf,
   return true;
 }
 
-inline RenderResult renderAsset(const QString &source, bool display, const QUrl &base = {}) {
-  const QDir dir(base.isLocalFile() ? base.toLocalFile() : dataDirectory());
-  const QFileInfo assets(dir.filePath("assets"));
-  const bool writableLocation = !assets.isSymLink() && !assets.isJunction();
+inline RenderResult renderAsset(const QString &source, bool display) {
   RenderResult result;
   const QString texSource = source.trimmed();
   if (texSource.isEmpty())
     return result;
-  const QByteArray hash = QCryptographicHash::hash(
-      QByteArray("v3\n") + (display ? "D" : "I") + '\n' + texSource.toUtf8(),
-      QCryptographicHash::Sha1);
-  static QHash<QByteArray, RenderResult> cache;
-  const QByteArray key = dir.absolutePath().toUtf8() + '\0' + hash;
-  auto cached = cache.constFind(key);
-  if (cached != cache.constEnd() && !cached.value().asset.isEmpty())
-    return cached.value();
-  const QString assetRel =
-      QStringLiteral("assets/formula-svg-%1.svg")
-          .arg(QString::fromLatin1(hash.toHex()));
-  const QString cachedPath = dir.filePath(assetRel);
-  if (QFile::exists(cachedPath)) {
-    QFile cachedFile(cachedPath);
-    if (cachedFile.open(QIODevice::ReadOnly)) {
-      const QString cachedSvg = QString::fromUtf8(cachedFile.readAll());
-      double w10 = 0, h10 = 0, descent = 0;
-      if (svgViewBoxInfo(cachedSvg, &w10, &h10, &descent)) {
-        result.asset = assetRel;
-        result.widthAt10 = w10;
-        result.heightAt10 = h10;
-        result.descentFraction = descent;
-        result.tex = true;
-        cache.insert(key, result);
-        return result;
-      }
-    }
-  }
-  // Legacy PNG formula assets remain readable.
-  const QString legacyRel =
-      QStringLiteral("assets/formula-m-%1.png")
-          .arg(QString::fromLatin1(hash.toHex()));
-  const QString legacyPath = dir.filePath(legacyRel);
-  if (QFile::exists(legacyPath)) {
-    const QImage cachedImage(legacyPath);
-    if (!cachedImage.isNull()) {
-      result.asset = legacyRel;
-      result.widthAt10 = cachedImage.width() / 12.5;
-      result.heightAt10 = cachedImage.height() / 12.5;
-      result.tex = true;
-      cache.insert(key, result);
-      return result;
-    }
+  static QCache<QString, RenderResult> cache(2048);
+  const auto key = formulaId(texSource, display);
+  if (const auto *cached = cache.object(key))
+    return *cached;
+  const auto svg = documentSvg(texSource, display);
+  if (svgViewBoxInfo(svg, &result.widthAt10, &result.heightAt10, &result.descentFraction)) {
+    result.asset = "guidance-formula:" + key;
+    cache.insert(key, new RenderResult(result));
+    return result;
   }
   QImage master;
-  const QString svg = mathjaxSvg(texSource, display);
-  if (!svg.isEmpty()) {
-    double w10 = 0, h10 = 0, descent = 0;
-    if (svgViewBoxInfo(svg, &w10, &h10, &descent)) {
-      result.widthAt10 = w10;
-      result.heightAt10 = h10;
-      result.descentFraction = descent;
-      result.asset = assetRel;
-      result.tex = true;
-      if (writableLocation && !QFileInfo(cachedPath).isSymLink() && !QFileInfo::exists(cachedPath))
-        assetWriter().submit(cachedPath, svg.toUtf8());
-      cache.insert(key, result);
-      return result;
-    }
-  }
-  if (master.isNull() || result.widthAt10 <= 0 || result.heightAt10 <= 0) {
+  {
     QFont font(QStringLiteral("DejaVu Serif"));
     font.setItalic(true);
     font.setPixelSize(88);
@@ -660,17 +695,17 @@ inline RenderResult renderAsset(const QString &source, bool display, const QUrl 
     painter.end();
     result.widthAt10 = w / 6.0;
     result.heightAt10 = h / 6.0;
-    result.tex = false;
   }
   QByteArray bytes;
   QBuffer buffer(&bytes);
   buffer.open(QIODevice::WriteOnly);
   master.save(&buffer, "PNG");
-  const QString stored = writableLocation ? storePng(bytes, hash, "m", dir) : QString();
-  if (stored.isEmpty())
+  const auto png = "formula-m-" + key + ".png";
+  const auto path = cachePath(png);
+  if (path.isEmpty() || bytes.size() > (8 << 20) || !MdStore::writeBytes(path, bytes))
     return {};
-  result.asset = stored;
-  cache.insert(key, result);
+  AppCache::trimFormulas(QFileInfo(path).absoluteDir());
+  result.asset = "guidance-formula:" + png;
   return result;
 }
 
@@ -691,7 +726,7 @@ inline QTextCharFormat normalizedFormat(QTextDocument *doc,
   const bool display = cf.property(FormulaMeta::Display).toBool();
   bool intrinsic = false;
   if (!source.isEmpty()) {
-    const RenderResult rendered = renderAsset(source, display, doc ? doc->baseUrl() : QUrl());
+    const RenderResult rendered = renderAsset(source, display);
     if (rendered.widthAt10 > 0 && rendered.heightAt10 > 0) {
       w10 = rendered.widthAt10;
       h10 = rendered.heightAt10;
@@ -722,10 +757,9 @@ inline QTextCharFormat normalizedFormat(QTextDocument *doc,
 }
 
 inline QTextImageFormat makeFormat(const QString &source, bool display,
-                                   double baseFontSize, double zoomFactor,
-                                   const QUrl &base = {}) {
+                                   double baseFontSize, double zoomFactor) {
   const QString trimmedSource = source.trimmed();
-  const RenderResult rendered = renderAsset(trimmedSource, display, base);
+  const RenderResult rendered = renderAsset(trimmedSource, display);
   if (rendered.asset.isEmpty())
     return {};
   QTextImageFormat format;
@@ -756,16 +790,22 @@ inline void prefetchMarkdownFormulas(const QList<MarkdownSource> &items) {
     const QString key = QString(item.display ? "D\n" : "I\n") + item.source;
     if (cache.contains(key) || pendingKeys.contains(key))
       continue;
+    const auto svg = cachedSvg(cacheName(item.source, item.display));
+    if (!svg.isEmpty()) {
+      rememberSvg(key, svg);
+      continue;
+    }
     pendingKeys.insert(key);
     tasks.append({item.source, item.display});
   }
   if (tasks.isEmpty())
     return;
   const auto results = mathjaxPool().renderBatch(tasks);
-  for (int i = 0; i < tasks.size(); ++i)
-    cache.insert(QString(tasks.at(i).second ? "D\n" : "I\n") +
-                     tasks.at(i).first,
-                 results.at(i));
+  for (int i = 0; i < tasks.size(); ++i) {
+    const auto &[source, display] = tasks.at(i);
+    rememberSvg(QString(display ? "D\n" : "I\n") + source, results.at(i));
+    storeSvg(cacheName(source, display), results.at(i));
+  }
 }
 
 inline int findUnescapedDollar(const QString &text, int from, bool doubleDollar) {
