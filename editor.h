@@ -9492,6 +9492,7 @@ public:
     layout->addWidget(office->painterModeButton());
   }
   void setPrivateView(bool on) { office->setPrivateView(on); }
+  bool crossFileSearchOpen() const { return office->crossFileSearchOpen(); }
   void setParagraphTarget(const QString &identity, bool saveAs = false) {
     office->setParagraphTarget(identity, saveAs);
   }

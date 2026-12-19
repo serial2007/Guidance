@@ -1329,6 +1329,7 @@ public:
     search->hide();
   }
   void showFindReplace() { showSearch(); }
+  bool crossFileSearchOpen() const { return !search->isHidden() && crossFiles->isChecked(); }
   void resetSearchTarget(bool newFile = true) {
     if (searchingFiles)
       return;

@@ -251,6 +251,7 @@ int run(int argc, char **argv) {
   child->setText(0, "心理学：聚光燈效應");
   secret->setText(0, "聚光灯效应");
   tree->setCurrentItem(other);
+  check(editor->inSource(), "manual navigation during a cross-file search keeps source mode");
   source->insertPlainText("聚光灯效应");
   source->moveCursor(QTextCursor::Start);
   needle->setText("聚光灯效应");

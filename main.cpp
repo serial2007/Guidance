@@ -1959,7 +1959,8 @@ class Diary : public QMainWindow {
                  item ? item->data(0, Rich).toString() : QString(),
                  item ? item->data(0, LineEnding).toString() : QString(),
                  entry ? std::move(entry->history) : nullptr);
-      if (!batchOrigin && resume)
+      // An open cross-file search operates on one representation throughout.
+      if (!batchOrigin && resume && !text->crossFileSearchOpen())
         restoreReadingView();
     }
     if (!batchOrigin)
