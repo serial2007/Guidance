@@ -45,6 +45,37 @@ int run(int argc, char **argv) {
       ++failures;
     }
   };
+  auto scrollKeys = [&](auto *edit) {
+    edit->setFocus();
+    edit->setTextCursor(edit->document()->find("abc"));
+    auto *bar = edit->verticalScrollBar();
+    const auto c = edit->textCursor();
+    check(c.hasSelection() && bar->maximum() > bar->pageStep(), "scrollable selection");
+    auto press = [&](QWidget *target, Qt::Key key, int expected) {
+      QTest::keyClick(target, key);
+      app.processEvents();
+      check(bar->value() == expected, "navigation key scrolls current viewport");
+      check(edit->textCursor().position() == c.position() && edit->textCursor().anchor() == c.anchor(),
+            "viewport navigation keeps the caret and selection");
+    };
+    press(edit, Qt::Key_Home, bar->minimum());
+    press(edit, Qt::Key_PageDown, bar->pageStep());
+    press(edit, Qt::Key_PageUp, bar->minimum());
+    press(edit, Qt::Key_End, bar->maximum());
+    for (auto *widget : window.findChildren<QTreeWidget *>()) {
+      if (dynamic_cast<Tree *>(widget)) {
+        widget->setFocus();
+        const auto *item = widget->currentItem();
+        press(widget, Qt::Key_Home, bar->minimum());
+        check(widget->currentItem() == item, "sidebar navigation does not switch files");
+      }
+    }
+    edit->setFocus();
+    QTest::keyClick(edit, Qt::Key_End, Qt::ControlModifier);
+    check(edit->textCursor().atEnd() && !edit->textCursor().hasSelection(), "Ctrl+End moves caret");
+    QTest::keyClick(edit, Qt::Key_Home, Qt::ControlModifier | Qt::ShiftModifier);
+    check(edit->textCursor().position() == 0 && edit->textCursor().hasSelection(), "extend to start");
+  };
   auto selectDocument = [&](auto *edit) {
     edit->setFocus();
     const auto before = scroll(edit);
@@ -135,6 +166,9 @@ int run(int argc, char **argv) {
   }
   window.activateWindow();
 
+  editor->load(QString("abc def ghi\n\n").repeated(120), {});
+  app.processEvents();
+  scrollKeys(page);
   const auto filler = QString("alpha beta gamma delta\n\n").repeated(120);
   editor->load(filler, "");
   page->setFocus();
@@ -196,6 +230,7 @@ int run(int argc, char **argv) {
   source->setLineWrapMode(QPlainTextEdit::NoWrap);
   source->setPlainText((QString("abcdefgh ").repeated(50) + "\n").repeated(120));
   app.processEvents();
+  scrollKeys(source);
   source->verticalScrollBar()->setValue(47);
   source->horizontalScrollBar()->setValue(120);
   check(scroll(source) == QPoint(120, 47), "scrolled source");

@@ -91,10 +91,20 @@ int run(int argc, char **argv) {
   auto next = [&] { click("下一个"); };
   auto prev = [&] { click("上一个"); };
   needle->setText("key");
-  prev();
+  QTest::keyClick(needle, Qt::Key_Home);
+  check(needle->cursorPosition() == 0, "Home in search stays in the input");
+  QTest::keyClick(needle, Qt::Key_End);
+  check(needle->cursorPosition() == 3, "End in search stays in the input");
+  QTest::keyClick(needle, Qt::Key_F3, Qt::ShiftModifier);
   check(page->textCursor().selectionStart() == 18 && notice->text().contains("回绕到末尾"), "wrap back");
-  next();
+  QTest::keyClick(needle, Qt::Key_F3);
   check(page->textCursor().selectionStart() == 0 && notice->text().contains("回绕到开头"), "wrap forward");
+  QTest::keyClick(needle, Qt::Key_Return, Qt::ShiftModifier);
+  check(page->textCursor().selectionStart() == 18, "Shift+Enter finds previous match");
+  QTest::keyClick(needle, Qt::Key_Escape);
+  check(panel->isHidden() && page->hasFocus(), "Escape returns to editor");
+  QTest::keyClick(page, Qt::Key_F3);
+  check(panel->isVisible() && page->textCursor().selectionStart() == 0, "F3 resumes search");
   next();
   check(page->textCursor().selectionStart() == 6 && notice->text().isEmpty(), "old message cleared");
   page->setTextCursor(page->document()->find("key b key"));
@@ -344,7 +354,8 @@ int run(int argc, char **argv) {
   editor->showSource(true);
   editor->load("😀檔案.A+B[1] 档案.a+b[1] 檔案Xaab1", {});
   needle->setText("档案.a+b[1]");
-  next();
+  source->setFocus();
+  QTest::keyClick(source, Qt::Key_F3);
   check(source->textCursor().selectionStart() == 2 && source->textCursor().selectedText() == "檔案.A+B[1]",
         "literal metacharacters and UTF-16 offsets");
   matchCase->click();

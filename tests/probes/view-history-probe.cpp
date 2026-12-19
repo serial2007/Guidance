@@ -91,7 +91,7 @@ int run(int argc, char **argv) {
   click(page, 3);
   back->click();
   check(page->textCursor().selectedText() == "alpha", "click in selection recorded on release");
-  QTest::keyClick(page, Qt::Key_End);
+  QTest::keyClick(page, Qt::Key_End, Qt::ControlModifier);
   check(!forward->isEnabled(), "new keyboard jump discards old branch");
   key(Qt::Key_Left);
   check(page->textCursor().selectedText() == "alpha", "back from keyboard jump");

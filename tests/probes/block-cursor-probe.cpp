@@ -246,7 +246,19 @@ int run(int argc, char **argv) {
     QTest::keyClick(view, Qt::Key_Left, ctrl);
     QTest::keyClick(view, Qt::Key_Left, ctrl);
     check(view->textCursor().positionInBlock() == 7, "read-only mixed word navigation");
+    const auto original = view->toPlainText();
+    QTest::keyClick(view, Qt::Key_Backspace, ctrl);
+    check(view->toPlainText() == original, "word deletion respects read-only mode");
     editor->setReadOnly(false);
+    place(view, "正在");
+    QTest::keyClick(view, Qt::Key_Delete, ctrl);
+    check(view->toPlainText().startsWith("我們學習"), "delete next Chinese word");
+    QTest::keyClick(view, Qt::Key_Z, ctrl);
+    check(view->toPlainText() == original && view->textCursor().position() == 2 &&
+          !view->textCursor().hasSelection(), "undo word deletion restores caret");
+    place(view, "學習");
+    QTest::keyClick(view, Qt::Key_Backspace, ctrl);
+    check(view->toPlainText().startsWith("我們學習"), "delete previous Chinese word");
   };
   checkWords(body);
   editor->showSource(true);
@@ -348,6 +360,28 @@ int run(int argc, char **argv) {
   check(cell.height() > smallLine.height() + 4 && vp->rect().contains(cell), "tall small-text cell");
   PaintRecorder edits;
   vp->installEventFilter(&edits);
+  // Retract a normal (tinted) selection across a wrapped line. Qt's own
+  // repaint may stop at the glyphs and leave a strip in the line spacing.
+  block->trigger();
+  app.processEvents();
+  auto point = [&](int offset) {
+    QTextCursor cursor(text);
+    cursor.setPosition(offset);
+    return body->cursorRect(cursor).center();
+  };
+  QTest::mousePress(vp, Qt::LeftButton, {}, point(0));
+  QTest::mouseMove(vp, point(pos + 4));
+  app.processEvents();
+  check(body->textCursor().selectionEnd() == pos + 4, "drag onto second row");
+  edits.painted = {};
+  QTest::mouseMove(vp, point(2));
+  app.processEvents();
+  check(body->textCursor().selectionEnd() == 2, "drag back onto first row");
+  check(QRegion(cell).subtracted(edits.painted).isEmpty(), "clear full height of retracted tint");
+  QTest::mouseRelease(vp, Qt::LeftButton, {}, point(2));
+  block->trigger();
+  body->setTextCursor(start);
+  app.processEvents();
   auto select = [&](int from, int to) {
     QTextCursor c(text);
     c.setPosition(from);

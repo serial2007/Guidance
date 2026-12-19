@@ -186,7 +186,15 @@ int run(int argc, char **argv) {
         }
       }
     }
-    if (QStringList{"改写模式", "源码", "只读模式", "私密视图"}.contains(a->text())) {
+    if (a->text() == "私密视图") {
+      a->trigger();
+      check(a->isChecked(), "private view still available from the menu");
+      checkNavigation();
+      for (auto *b : corner->findChildren<QToolButton *>())
+        check(b->defaultAction() != a && b->text() != a->text(), "no private view indicator");
+      a->trigger();
+    }
+    if (QStringList{"改写模式", "源码", "只读模式"}.contains(a->text())) {
       a->trigger();
       check(!window.windowTitle().contains("只读模式"), "no title mode");
       clickMode(a->text());

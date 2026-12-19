@@ -1215,14 +1215,14 @@ public:
     }
     return rect;
   }
-  QRegion blockSelectionEdges() const {
+  QRegion selectionEdges() const {
     const auto c = textCursor();
     QRegion area;
     if (!c.hasSelection() || c.hasComplexSelection())
       return area;
     // Qt repaints the intervening rows, but the two ends only extend to
-    // the glyphs' natural line boxes. In a mixed-size paragraph the
-    // inverted row can extend well above and below those boxes.
+    // the glyphs' natural line boxes. Both the tint and the inverted
+    // selection cover the full row, including any extra line spacing.
     auto add = [&](int pos) {
       const auto b = document()->findBlock(pos);
       const auto start = cursorRect(QTextCursor(b)).topLeft();

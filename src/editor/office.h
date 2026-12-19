@@ -1200,6 +1200,13 @@ public:
     };
     const auto searchNow = [this] { find(false, false, true); };
     connect(findText, &QLineEdit::returnPressed, this, searchNow);
+    auto *previous = new QShortcut(findText);
+    previous->setKeys({QKeySequence("Shift+Return"), QKeySequence("Shift+Enter")});
+    previous->setContext(Qt::WidgetShortcut);
+    connect(previous, &QShortcut::activated, this, [this] { find(true); });
+    auto *dismiss = new QShortcut(QKeySequence(Qt::Key_Escape), search);
+    dismiss->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(dismiss, &QShortcut::activated, this, &Office::closeSearch);
     button("查找", searchNow)->setToolTip("跨文件时优先查找词条名（回车）");
     button("上一个", [this] { find(true); });
     button("下一个", [this] { find(); });
@@ -1208,7 +1215,9 @@ public:
     button("关闭", &Office::closeSearch);
     search->hide();
   }
-  void closeSearch() {
+  bool closeSearch() {
+    if (search->isHidden())
+      return false;
     search->hide();
     rangeStart = rangeEnd = {};
     scopeRoot.clear();
@@ -1216,6 +1225,7 @@ public:
       focusActive();
     else
       page->setFocus();
+    return true;
   }
   bool crossFileSearchOpen() const { return !search->isHidden() && crossFiles->isChecked(); }
   void resetSearchTarget(bool newFile = true, bool opening = false) {
@@ -2067,6 +2077,14 @@ public:
     });
     findAction->setShortcut(QKeySequence::Find);
     findAction->setAutoRepeat(false);
+    for (bool backwards : {false, true}) {
+      edit->addAction(backwards ? "查找上一个" : "查找下一个",
+                      QKeySequence(backwards ? "Shift+F3" : "F3"), this, [this, backwards] {
+        if (search->isHidden())
+          toggleSearch(false);
+        find(backwards);
+      });
+    }
     auto *replaceAction = standardAction(edit, "替换", "edit-find-replace", [this] {
       toggleSearch(true);
     });
@@ -2781,6 +2799,9 @@ public:
           "Ctrl+Shift+V\n标题 1-3：Ctrl+Alt+1/2/3\n正文：Ctrl+Shift+N\n"
           "代码块：Ctrl+Alt+C\n退出代码块：Ctrl+Enter\n切换自动换行：Alt+Z\n编辑图片：双击图片\n"
           "缩放：Ctrl+滚轮\n恢复缩放：Ctrl+0\n切换源码：Ctrl+Alt+M\n改写模式：Insert\n"
+          "翻页：PageUp / PageDown　到顶部或底部：Home / End\n"
+          "按词删除：Ctrl+Backspace / Ctrl+Delete　删除整行：Ctrl+Shift+K\n"
+          "查找下一个或上一个：F3 / Shift+F3　关闭查找：Esc\n"
           "退出格式刷或连续格式：Esc\n上一个界面：Alt+←\n下一个界面：Alt+→\n全屏：F11\n大纲：F12");
     });
     help->addSeparator();

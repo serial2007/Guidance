@@ -123,7 +123,7 @@ class NotebookWindow : public QMainWindow {
   std::unique_ptr<AppCache::Snapshot> snapshot;
   QTimer timer, layoutTimer, refreshTimer;
   QAction *readOnlyAction = text->fileActions().readOnly;
-  QToolButton *readOnlyIndicator = nullptr, *privateIndicator = nullptr;
+  QToolButton *readOnlyIndicator = nullptr;
   QList<QAction *> writeActions;
   std::function<void()> refreshActions;
   bool busy = false;
@@ -1400,7 +1400,6 @@ class NotebookWindow : public QMainWindow {
     const auto &files = text->fileActions();
     QSignalBlocker block(files.privateView);
     files.privateView->setChecked(privateView);
-    privateIndicator->setVisible(privateView);
     files.exportArchive->setToolTip(privateView ? "导出全部词条" : "仅导出公开词条");
     text->setPrivateView(privateView);
     if (!privateView) {
@@ -2374,6 +2373,9 @@ class NotebookWindow : public QMainWindow {
     return handled;
   }
   bool eventFilter(QObject *watched, QEvent *event) override {
+    if (event->type() == QEvent::KeyPress && (watched == tree || watched == branch || watched == this) &&
+        text->scrollDocument(static_cast<QKeyEvent *>(event)))
+      return true;
     if (watched == split && event->type() == QEvent::Resize) {
       auto *resize = static_cast<QResizeEvent *>(event);
       if (resize->oldSize().isValid() && resize->oldSize().width() != resize->size().width())
@@ -2799,18 +2801,13 @@ public:
     backToFile->hide();
     navigation->addWidget(backToFile);
     connect(backToFile, &QToolButton::clicked, this, [this] { visit([&] { returnToFile(); }); });
-    auto modeButton = [corner, navigation](QAction *action) {
-      auto *button = new QToolButton(corner);
-      button->setDefaultAction(action);
-      button->setToolButtonStyle(Qt::ToolButtonTextOnly);
-      button->setFocusPolicy(Qt::NoFocus);
-      button->setAutoRaise(true);
-      button->hide();
-      navigation->addWidget(button);
-      return button;
-    };
-    privateIndicator = modeButton(text->fileActions().privateView);
-    readOnlyIndicator = modeButton(readOnlyAction);
+    readOnlyIndicator = new QToolButton(corner);
+    readOnlyIndicator->setDefaultAction(readOnlyAction);
+    readOnlyIndicator->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    readOnlyIndicator->setFocusPolicy(Qt::NoFocus);
+    readOnlyIndicator->setAutoRaise(true);
+    readOnlyIndicator->hide();
+    navigation->addWidget(readOnlyIndicator);
     text->addModeIndicators(navigation);
     // Let the arrows set the row height. Mode labels need their natural
     // width, but not the extra vertical padding of a text tool button.

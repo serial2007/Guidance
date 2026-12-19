@@ -63,6 +63,25 @@ int run(int argc, char **argv) {
   append(p, "x");
   key(Qt::Key_Y);
   check(p->toPlainText()=="aabbccxx", "branch invalidates redo");
+  auto deleteLines = [&](auto *view) {
+    view->setPlainText("first\nsecond\nthird\nlast");
+    auto selection = view->document()->find("second");
+    selection.setPosition(view->document()->find("last").selectionStart(), QTextCursor::KeepAnchor);
+    view->setTextCursor(selection);
+    const auto selected = selection.selectedText();
+    QTest::keyClick(view, Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
+    check(view->toPlainText() == "first\nlast", "delete only touched lines");
+    QTest::keyClick(view, Qt::Key_Z, Qt::ControlModifier);
+    check(view->toPlainText() == "first\nsecond\nthird\nlast" && view->textCursor().selectedText() == selected,
+          "undo line deletion restores text and selection");
+    view->moveCursor(QTextCursor::End);
+    QTest::keyClick(view, Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
+    check(view->toPlainText() == "first\nsecond\nthird", "delete last line");
+  };
+  deleteLines(p);
+  editor->showSource(true);
+  deleteLines(window.findChild<QMarkdownTextEdit *>());
+  editor->showSource(false);
   editor->load("first\n\nsecond\n\nthird", "");
   key(Qt::Key_Z);
   check(!p->history.canUndo(), "no history across entries");

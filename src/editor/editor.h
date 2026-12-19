@@ -294,8 +294,7 @@ private:
         bounds |= edit->blockCaretRect();
       current = bounds.adjusted(-1, -1, 1, 1);
     } else if constexpr (std::is_same_v<Edit, WritingPage>) {
-      if (blockCaret)
-        current = edit->blockSelectionEdges();
+      current = edit->selectionEdges();
     }
     if (current == previous)
       return;
@@ -480,6 +479,39 @@ private:
     edit->ensureCursorVisible();
     return true;
   }
+  template<class Edit> void deleteRange(Edit *edit, QTextCursor range) {
+    const auto original = edit->textCursor();
+    const int anchor = original.anchor(), pos = original.position();
+    range.beginEditBlock();
+    range.removeSelectedText();
+    range.endEditBlock();
+    (edit->document() == page->document() ? page->history : sourceHistory).setUndoSelection(anchor, pos);
+    edit->setTextCursor(range);
+    edit->ensureCursorVisible();
+  }
+  template<class Edit> void deleteLines(Edit *edit) {
+    auto c = edit->textCursor();
+    if (edit->isReadOnly() || c.hasComplexSelection())
+      return;
+    auto *doc = edit->document();
+    const auto first = doc->findBlock(c.selectionStart());
+    const auto last = doc->findBlock(qMax(c.selectionStart(), c.selectionEnd() - 1));
+    // Never consume a table boundary or merge a cell with a neighbouring row.
+    if (doc == page->document())
+      for (auto b = first; b != last.next(); b = b.next())
+        if (QTextCursor(b).currentTable())
+          return;
+    int from = first.position(), to = last.position() + last.length() - 1;
+    if (last.next().isValid() && !QTextCursor(last.next()).currentTable())
+      ++to;
+    else if (first.previous().isValid() && !QTextCursor(first.previous()).currentTable())
+      --from;
+    if (from == to)
+      return;
+    c.setPosition(from);
+    c.setPosition(to, QTextCursor::KeepAnchor);
+    deleteRange(edit, c);
+  }
   QObject *preeditSelection = nullptr;
   template <typename Edit> bool handleCaret(Edit *edit, QEvent *event) {
     if (event->type() == QEvent::FocusOut && preeditSelection == edit)
@@ -487,16 +519,18 @@ private:
     if (event->type() == QEvent::KeyPress) {
       auto *key = static_cast<QKeyEvent *>(event);
       const auto mods = key->modifiers() & ~Qt::KeypadModifier;
-      if ((key->key() == Qt::Key_Up || key->key() == Qt::Key_Down) &&
-          mods == (Qt::ControlModifier | Qt::AltModifier) &&
-          (edit->document() == page->document() || edit->document() == source->document())) {
-        auto *bar = edit->verticalScrollBar();
-        int step = edit->cursorRect().height();
-        if (step <= 0)
-          step = QFontMetrics(edit->document()->defaultFont()).lineSpacing();
-        step = qBound(4, step, 200);
-        bar->setValue(bar->value() + (key->key() == Qt::Key_Up ? -step : step));
+      const bool documentView = edit->document() == page->document() || edit->document() == source->document();
+      if (documentView && key->key() == Qt::Key_K && mods == (Qt::ControlModifier | Qt::ShiftModifier)) {
+        deleteLines(edit);
         return true;
+      }
+      if (documentView && !edit->isReadOnly() && mods == Qt::ControlModifier &&
+          (key->key() == Qt::Key_Backspace || key->key() == Qt::Key_Delete)) {
+        auto cursor = edit->textCursor();
+        if (!cursor.hasSelection() && moveCjkWord(cursor, key->key() == Qt::Key_Delete, true)) {
+          deleteRange(edit, cursor);
+          return true;
+        }
       }
       if ((key->key() == Qt::Key_Tab || key->key() == Qt::Key_Backtab) &&
           (mods == Qt::NoModifier || mods == Qt::ShiftModifier) &&
@@ -3834,7 +3868,9 @@ private:
         office->showLinkLocation({});
       }
     }
-    if (event->type() == QEvent::Paint && blockCaret) {
+    // A scroll can move the last painted selection edges without moving the cursor.
+    if (event->type() == QEvent::Paint &&
+        (blockCaret || (object == page->viewport() && page->textCursor().hasSelection()))) {
       if (object == page->viewport())
         updateCaret(page);
       else if (object == source->viewport())
@@ -3842,6 +3878,9 @@ private:
       else if (formulaPanel && object == formulaPanel->input->viewport())
         updateCaret(formulaPanel->input);
     }
+    if ((object == page || object == source || object == outline) && event->type() == QEvent::KeyPress &&
+        scrollDocument(static_cast<QKeyEvent *>(event)))
+      return true;
     if ((object == page || object == source) &&
         (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease)) {
       const auto *key = static_cast<QKeyEvent *>(event);
@@ -3887,6 +3926,9 @@ private:
           object == page || object == page->viewport() ||
           object == source || object == source->viewport();
       const auto mods = key->modifiers() & ~Qt::KeypadModifier;
+      if (target && mods == Qt::NoModifier && key->key() == Qt::Key_Escape &&
+          !office->paintingSelection() && office->closeSearch())
+        return true;
       if ((target || (formulaPanel && object == formulaPanel->input)) &&
           mods == Qt::AltModifier && key->key() == Qt::Key_Z) {
         office->wrapAction->trigger();
@@ -4265,6 +4307,28 @@ public:
     page->setFrameStyle(standalone ? int(QFrame::StyledPanel) | QFrame::Sunken : QFrame::NoFrame);
   }
   bool inSource() const { return pages->currentWidget() == source; }
+  bool scrollDocument(QKeyEvent *event) {
+    const auto mods = event->modifiers() & ~Qt::KeypadModifier;
+    QAbstractSlider::SliderAction action;
+    if (mods == Qt::NoModifier) {
+      switch (event->key()) {
+      case Qt::Key_PageUp: action = QAbstractSlider::SliderPageStepSub; break;
+      case Qt::Key_PageDown: action = QAbstractSlider::SliderPageStepAdd; break;
+      case Qt::Key_Home: action = QAbstractSlider::SliderToMinimum; break;
+      case Qt::Key_End: action = QAbstractSlider::SliderToMaximum; break;
+      default: return false;
+      }
+    } else if (mods == (Qt::ControlModifier | Qt::AltModifier) &&
+               (event->key() == Qt::Key_Up || event->key() == Qt::Key_Down)) {
+      action = event->key() == Qt::Key_Up ? QAbstractSlider::SliderSingleStepSub
+                                         : QAbstractSlider::SliderSingleStepAdd;
+    } else {
+      return false;
+    }
+    auto *bar = inSource() ? source->verticalScrollBar() : page->verticalScrollBar();
+    bar->triggerAction(action);
+    return true;
+  }
   bool importWebPage(QUrl url, QString &error) {
     if (!isEnabled() || page->isReadOnly() || editingFormula()) {
       error = "请先选择可编辑的正文。";
@@ -4555,6 +4619,7 @@ public:
     navTitle->setAttribute(Qt::WA_TransparentForMouseEvents);
     navBar->addWidget(navTitle);
     outline->setObjectName("headingOutline");
+    outline->installEventFilter(this);
     outline->setHeaderHidden(true);
     outline->setIndentation(16);
     outline->setUniformRowHeights(true);
@@ -5032,12 +5097,11 @@ public:
     formulaPanel = new FormulaPanel(page, office->formulaToolbar());
     formulaPanel->input->installEventFilter(this);
     formulaPanel->input->viewport()->installEventFilter(this);
-    auto updatePageCaret = [this] {
+    connect(page, &QTextEdit::cursorPositionChanged, this, [this] {
       if (blockCaret)
         updateCaret(page);
-    };
-    connect(page, &QTextEdit::cursorPositionChanged, this, updatePageCaret);
-    connect(page, &QTextEdit::selectionChanged, this, updatePageCaret);
+    });
+    connect(page, &QTextEdit::selectionChanged, this, [this] { updateCaret(page); });
     connect(source, &QPlainTextEdit::cursorPositionChanged, this, [this] {
       if (blockCaret)
         updateCaret(source);
