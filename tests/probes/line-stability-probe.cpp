@@ -69,6 +69,90 @@ int main(int argc, char **argv) {
     return expected;
   };
   page->setFocus();
+  {
+    const bool pure = page->pureMarkdown;
+    editor->setPureMarkdownMode(false);
+    editor->load("上段文字\n高亮测试 alpha\n中文和 English 混排\n**加粗的文字**\n下段文字", {});
+    app.processEvents();
+    auto *doc = page->document();
+    auto baselines = [&] {
+      QList<qreal> rows;
+      for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+        doc->documentLayout()->blockBoundingRect(b);
+        auto *layout = b.layout();
+        for (int i = 0; i < layout->lineCount(); ++i) {
+          const auto line = layout->lineAt(i);
+          rows.append(layout->position().y() + line.y() + line.ascent() - page->verticalScrollBar()->value());
+        }
+      }
+      return rows;
+    };
+    auto initial = baselines();
+    auto checkGrid = [&](const char *stage) {
+      const auto current = baselines();
+      if (initial != current)
+        qFatal("%s: shifted baselines %s -> %s", stage,
+               qPrintable(QDebug::toString(initial)), qPrintable(QDebug::toString(current)));
+    };
+    auto checkPaint = [&](const char *stage) {
+      checkGrid(stage);
+      const QRect sample(0, 0, page->viewport()->width(), qCeil(initial.last()) + 15);
+      const auto firstFrame = page->viewport()->grab(sample).toImage();
+      app.processEvents();
+      checkGrid(stage);
+      if (firstFrame != page->viewport()->grab(sample).toImage())
+        qFatal("%s: flicker between first and deferred paint", stage);
+    };
+    const int start = doc->findBlockByNumber(1).position() + 1;
+    for (int end : {start + 3, doc->findBlockByNumber(3).position() + 3, doc->findBlockByNumber(4).position()}) {
+      for (bool reverse : {false, true}) {
+        QTextCursor c(doc);
+        c.setPosition(reverse ? end : start);
+        c.setPosition(reverse ? start : end, QTextCursor::KeepAnchor);
+        page->setTextCursor(c);
+        checkGrid("selected");
+        for (const auto *name : {"高亮", "文字颜色", "加粗", "斜体", "下划线", "删除线"}) {
+          auto *tool = action(name);
+          const auto original = doc->find("亮").charFormat();
+          tool->trigger();
+          if (doc->find("亮").charFormat() == original)
+            qFatal("%s: selection was not formatted", name);
+          checkPaint(name);
+          auto caret = c;
+          caret.clearSelection();
+          page->setTextCursor(caret);
+          checkGrid("deselected");
+          page->setTextCursor(c);
+          checkGrid("reselected");
+          tool->trigger();
+          checkPaint(name);
+        }
+        action("高亮")->trigger();
+        action("清除选中格式")->trigger();
+        checkPaint("clear formatting");
+        page->undoWithCursor();
+        checkPaint("undo");
+        page->redoWithCursor();
+        checkPaint("redo");
+      }
+    }
+    // A batch edit can cross a protected block with the caret elsewhere.
+    // Cover the full-reflow path as well as local, selection-based updates.
+    editor->load("光标在这里\n\n第一段\n\n`code`\n\n末段文字\n\n下段", {});
+    app.processEvents();
+    doc = page->document();
+    page->moveCursor(QTextCursor::Start);
+    initial = baselines();
+    auto first = doc->find("第一段"), last = doc->find("末段文字");
+    QTextCharFormat tint;
+    tint.setForeground(Qt::red);
+    first.beginEditBlock();
+    first.mergeCharFormat(tint);
+    last.mergeCharFormat(tint);
+    first.endEditBlock();
+    checkPaint("non-cursor batch");
+    editor->setPureMarkdownMode(pure);
+  }
   for (const auto &sample : {QStringLiteral("中文同字号删除测试"), QStringLiteral("**中文同字号删除测试**")}) {
     editor->load("上段\n" + sample + "\n下段", {});
     auto *doc = page->document();

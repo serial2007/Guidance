@@ -185,6 +185,7 @@ class WritingPage : public QTextEdit {
   int codeGutter = 0;
   QTimer layoutTimer, codeCheckTimer;
   QTextBlock dirtyFirst, dirtyLast;
+  int baselineStart = -1, baselineEnd = 0;
   QTimer centeredCursorTimer;
   bool centeredCursorOn = true;
   QTextBlock changedCodeLine, changedCodeEnd;
@@ -2245,6 +2246,12 @@ public:
         layoutTimer.start(0);
     });
     connect(document(), &QTextDocument::contentsChange, this, [this](int pos, int removed, int added) {
+      // Capture the actual edit before Qt reshapes it. The active cursor may
+      // be elsewhere, and a full reflow has no dirtyFirst/dirtyLast pair.
+      if (!reflowing && document()->isLayoutEnabled()) {
+        baselineStart = pos;
+        baselineEnd = pos + added;
+      }
       if (!mayHaveObjects && added > 0) {
         if (added == 1)
           mayHaveObjects = document()->characterAt(pos) == QChar::ObjectReplacementCharacter;
@@ -2324,10 +2331,13 @@ public:
         layoutTimer.start(0);
     });
     connect(document(), &QTextDocument::contentsChanged, this, [this] {
-      // Qt has reshaped the edited block. Restore its grid before the text
-      // control scrolls to the caret or paints, not just on the next timer.
-      if (!reflowing && !history.automatic && layoutTimer.isActive())
-        alignBodyBaselines(textCursor().block());
+      // Even color-only changes reset line positions. Restore the grid
+      // before the first paint, including the block at a separator boundary.
+      const int start = std::exchange(baselineStart, -1);
+      if (start >= 0 && !reflowing) {
+        for (auto b = document()->findBlock(start); b.isValid() && b.position() <= baselineEnd; b = b.next())
+          alignBodyBaselines(b);
+      }
       if (selectedImage < 0)
         return;
       if (selectedImage + 1 >= document()->characterCount()) {
@@ -2346,6 +2356,7 @@ public:
   void adoptDocument(QTextDocument *newDocument) {
     layoutTimer.stop();
     dirtyFirst = dirtyLast = {};
+    baselineStart = -1;
     codeCheckTimer.stop();
     changedCodeLine = changedCodeEnd = {};
     renumberCode = false;
