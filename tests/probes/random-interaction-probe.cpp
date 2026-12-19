@@ -68,7 +68,18 @@ int run(int argc, char **argv) {
     auto c = edit->document()->find(label);
     check(!c.isNull(), "missing target");
     c.setPosition(c.selectionStart() + offset);
-    const auto pos = edit->cursorRect(c).center();
+    auto pos = edit->cursorRect(c).center();
+    if (!edit->viewport()->rect().contains(pos)) {
+      fprintf(stderr, "offscreen %s position=%d,%d viewport=%dx%d scroll=%d,%d\n",
+              qPrintable(label), pos.x(), pos.y(), edit->viewport()->width(), edit->viewport()->height(),
+              edit->horizontalScrollBar()->value(), edit->verticalScrollBar()->value());
+      // Long source lines can leave the horizontal scroll offset at the old
+      // caret. Reveal the target before pressing without changing selection.
+      check(!QApplication::mouseButtons(), "target moved during gesture");
+      auto *h = edit->horizontalScrollBar();
+      h->setValue(h->value() + pos.x() - edit->viewport()->width() / 2);
+      pos = edit->cursorRect(c).center();
+    }
     check(edit->viewport()->rect().contains(pos), "target outside view");
     return pos;
   };
@@ -117,8 +128,14 @@ int run(int argc, char **argv) {
   };
   int style = 0;
   arm(styles[style]);
+  // Repeated entries weight the random draw, not the coverage denominator.
+  const QStringList operations{"drag", "drag", "drag", "drag", "focus", "focus",
+                               "arm", "zoom", "scroll", "history", "source", "readonly",
+                               "link", "task", "cancel", "lateCtrl"};
+  QStringList trace;
   for (int i = 0; i < steps; ++i) {
-    const auto op = random.bounded(16);
+    const auto op = random.bounded(int(operations.size()));
+    trace.append(operations[op]);
     fprintf(stderr, "%d: ", i);
     auto *view = page->viewport();
     if (op < 4) {
@@ -272,6 +289,7 @@ int run(int argc, char **argv) {
   check(reopened.start(), "reopen");
   page = reopened.findChild<QTextEdit *>();
   verify();
+  fprintf(stderr, "operations=%s\ntrace=%s\n", qPrintable(operations.join(' ')), qPrintable(trace.join(' ')));
   return 0;
 }
 } // namespace random_interaction_probe

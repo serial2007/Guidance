@@ -181,7 +181,9 @@ cmake --build build --config Release --parallel 4
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-Linux 多轮交互测试：`python3 tests/random_interactions.py build/tests/GuidanceProbes --rounds 40 --steps 150`。每轮独立创建临时词库，交叉测试切窗、自动保存、格式、链接、只读、源码、缩放和撤销重做。按日志文件名中的种子加 `--seed 数字 --rounds 1` 重放。
+Linux 随机交互测试：`python3 tests/random_interactions.py build/tests/GuidanceProbes`。每个种子独立创建临时词库。每批结束后，脚本按 100%、125%、150%、175%、200% 缩放分别统计同一序列内相邻两次操作的有序组合，自动为尚未覆盖完的缩放档位追加新种子。默认每个种子 150 步，总预算 20 分钟，含失败重放；可用 `--steps` 和 `--minutes` 调整。
+
+每批的种子、剩余组合数和失败原因保存在输出目录的 `batches.log`。发现失败时，每种错误自动重放一个种子，原始日志和重放日志分开保留。覆盖完成返回 0，测试失败返回 1，预算耗尽返回 124。指定 `--seed 数字 --rounds 1` 可单独重放，`--steps` 与原运行保持一致；指定 `--rounds` 时不自动追加。
 
 ## 许可证
 
