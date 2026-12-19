@@ -175,6 +175,40 @@ int run(int argc,char**argv){
   req(source->textCursor().selectedText() == "# Last" && atTop(source), "last source heading at top");
   out2->itemClicked(out2->topLevelItem(0)->child(0), 0);
   req(atTop(source), "wrapped source heading starts at top");
+  QString sections;
+  for (int i = 0; i < 60; ++i)
+    sections += QString("# Section %1\n\n## Same\n\n").arg(i) + QString("paragraph\n\n").repeated(8);
+  auto scroll = [&](auto *view, bool raw) {
+    editor->showSource(raw);
+    editor->load(sections, {});
+    app.processEvents();
+    auto *firstSection = out2->topLevelItem(0);
+    auto *lastSection = out2->topLevelItem(59);
+    auto *target = lastSection->child(0);
+    out2->setCurrentItem(firstSection);
+    out2->itemClicked(firstSection, 0);
+    const auto before = view->textCursor();
+    const auto heading = target->data(0, Qt::UserRole).value<QTextCursor>();
+    const auto block = heading.block().next().next();
+    auto *bar = view->verticalScrollBar();
+    bar->setValue(raw ? block.firstLineNumber() : bar->value() + view->cursorRect(QTextCursor(block)).top());
+    req(QTest::qWaitFor([&] {
+      return out2->currentItem() == target && target->isSelected() &&
+             out2->viewport()->rect().intersects(out2->visualItemRect(target));
+    }), "scroll selects and reveals the current section");
+    req(view->textCursor().position() == before.position() && view->textCursor().anchor() == before.anchor(),
+        "following scroll preserves editor selection");
+    lastSection->setExpanded(false);
+    bar->setValue(0);
+    req(QTest::qWaitFor([&] { return out2->currentItem() == firstSection; }), "scroll back to first section");
+    bar->setValue(bar->maximum());
+    req(QTest::qWaitFor([&] { return out2->currentItem() == lastSection && !lastSection->isExpanded(); }),
+        "follow collapsed section without expanding it");
+    lastSection->setExpanded(true);
+    req(QTest::qWaitFor([&] { return out2->currentItem() == target; }), "expand reveals current subsection");
+  };
+  scroll(body, false);
+  scroll(source, true);
  std::cerr<<"ok\n";return 0;
 }
 } // namespace outline_pane_probe

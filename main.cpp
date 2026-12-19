@@ -2788,23 +2788,8 @@ public:
       auto *layout = new QVBoxLayout(panel);
       layout->setContentsMargins(0, 0, 0, 0);
       layout->setSpacing(0);
-      auto *bar = new QToolBar;
-      bar->setIconSize({16, 16});
-      bar->setFixedHeight(Editor::sidebarHeaderHeight);
-      bar->setStyleSheet(
-          "QToolBar {border:none; padding: 0 1px; spacing:0px;}");
-      auto *header = new QHBoxLayout;
-      header->setSpacing(0);
-      header->addWidget(bar, 1);
-      auto *close = new QToolButton;
-      close->setIcon(text->icon("M6 6l12 12M18 6L6 18"));
-      close->setIconSize({16, 16});
-      close->setAutoRaise(true);
-      close->setToolTip(index == 0 ? "关闭词条" : "关闭二级词条");
-      close->setAccessibleName(close->toolTip());
-      header->addWidget(close);
-      connect(close, &QToolButton::clicked, this, [this, index] { columnToggles[index]->setChecked(false); });
-      layout->addLayout(header);
+      auto *bar = text->addSidebarHeader(layout, index == 0 ? "关闭词条" : "关闭二级词条",
+                                         [this, index] { columnToggles[index]->setChecked(false); });
       layout->addWidget(content, 1);
       split->addWidget(panel);
       return bar;
@@ -2812,6 +2797,17 @@ public:
     auto *rootBar = column(left, 0);
     auto *childBar = column(branch, 1);
     split->addWidget(text);
+    // Handle 2 precedes the editor whenever either entry pane is visible.
+    // When the outline is open its own handle already borders the document.
+    auto *edge = new QHBoxLayout(split->handle(2));
+    edge->setContentsMargins(0, 0, 0, 0);
+    auto *line = new QWidget;
+    line->setFixedWidth(1);
+    line->setStyleSheet("background: #b4b4b4;");
+    line->setAttribute(Qt::WA_TransparentForMouseEvents);
+    edge->addWidget(line, 0, Qt::AlignRight);
+    line->setHidden(text->outlineVisible());
+    connect(text->outlineAction(), &QAction::toggled, line, &QWidget::setHidden);
     auto *format = text->toolbars().at(3);
     auto *columnButtons = new QWidget(format);
     auto *buttons = new QHBoxLayout(columnButtons);
@@ -3136,19 +3132,12 @@ public:
           qobject_cast<QToolButton *>(bar->widgetForAction(createAction));
       button->setToolButtonStyle(view == tree ? Qt::ToolButtonTextBesideIcon
                                               : Qt::ToolButtonTextOnly);
-      if (view == tree) {
-        bar->addAction(leftChild);
-        if (auto *childButton = qobject_cast<QToolButton *>(
-                bar->widgetForAction(leftChild))) {
-          childButton->setToolTip("新建一级子词条");
-          childButton->setFixedSize(22, 22);
-        }
-      } else {
-        bar->addAction(nested);
-        if (auto *nestedButton =
-                qobject_cast<QToolButton *>(bar->widgetForAction(nested)))
-          nestedButton->setFixedSize(22, 22);
-      }
+      auto *childAction = view == tree ? leftChild : nested;
+      bar->addAction(childAction);
+      auto *childButton = bar->widgetForAction(childAction);
+      childButton->setFixedSize(Editor::sidebarButtonSize);
+      if (view == tree)
+        childButton->setToolTip("新建一级子词条");
       auto *rename =
           bar->addAction(text->icon("M4 16L16 4l4 4L8 20l-5 1zM13 7l4 4"),
                           "重命名", view, [this, view] {
@@ -3159,9 +3148,7 @@ public:
                            view->setFocus();
                            view->edit(view->currentIndex());
                          });
-      if (auto *renameButton =
-              qobject_cast<QToolButton *>(bar->widgetForAction(rename)))
-        renameButton->setFixedSize(22, 22);
+      bar->widgetForAction(rename)->setFixedSize(Editor::sidebarButtonSize);
       auto *del =
           view->addAction("删除词条", QKeySequence::Delete, this, [this, view] {
             Item *item =
@@ -3178,15 +3165,13 @@ public:
       del->setIcon(
           text->icon("M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7"));
       bar->addAction(del);
-      if (auto *delButton =
-              qobject_cast<QToolButton *>(bar->widgetForAction(del)))
-        delButton->setFixedSize(22, 22);
+      bar->widgetForAction(del)->setFixedSize(Editor::sidebarButtonSize);
       auto *optionsButton = new QToolButton;
       optionsButton->setAutoRaise(true);
       optionsButton->setText("选项");
       optionsButton->setIcon(text->icon("M4 6h16M4 12h16M4 18h16"));
       optionsButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
-      optionsButton->setFixedSize(22, 22);
+      optionsButton->setFixedSize(Editor::sidebarButtonSize);
       optionsButton->setToolTip("选项：全部展开 / 全部折叠");
       auto *optionsMenu = new QMenu(optionsButton);
       auto *expandAllAction = optionsMenu->addAction("全部展开");

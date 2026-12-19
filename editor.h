@@ -404,8 +404,10 @@ class WritingPage : public QTextEdit {
       const auto widths = Markdown::widths(table);
       if (widths.size() != table->columns())
         continue;
-      const double left = frame.left() - scrollX - format.cellPadding() - 1.5;
       const auto first = table->cellAt(0, 0).format().toTableCellFormat();
+      const auto leftPad = first.hasProperty(QTextFormat::TableCellLeftPadding)
+                               ? first.leftPadding() : format.cellPadding();
+      const double left = frame.left() - scrollX - leftPad - 1.5;
       const auto topPad = first.hasProperty(QTextFormat::TableCellTopPadding)
                               ? first.topPadding() : format.cellPadding();
       const double top = frame.top() - scrollY - topPad - 1.5;
@@ -1962,28 +1964,51 @@ public:
           }
         continue;
       }
+      const int available = qMax(cols, vpW - 2 * side - 4);
+      const int minimum = qMin(20, available / cols);
+      const bool fitContent = old.boolProperty(TableMeta::ContentFit);
+      QList<int> widths = fitContent ? contentWidths(table) : Markdown::baseWidths(table);
       QStringList pct;
       if (old.hasProperty(TableMeta::PercentInfo)) {
         pct = old.property(TableMeta::PercentInfo).toStringList();
-      } else if (old.width().type() == QTextLength::PercentageLength) {
-        pct << QString::number(old.width().rawValue());
+      } else if (!fitContent && (old.width().type() == QTextLength::PercentageLength ||
+                                 widths.size() != cols || widths.contains(0))) {
+        // HTML can omit the table width, individual column widths, or both.
+        // Resolve auto columns before laying out and hit-testing the grid.
+        const auto width = old.width();
+        const bool fixed = width.type() == QTextLength::FixedLength && width.rawValue() > 0;
+        const double percent = width.type() == QTextLength::PercentageLength && width.rawValue() > 0
+                                   ? width.rawValue() : 100;
+        const double target = fixed ? width.rawValue() : available * percent / 100;
         const auto cons = old.columnWidthConstraints();
-        if (cons.size() == cols) {
-          for (const auto &length : cons)
-            pct << QString::number(length.type() == QTextLength::PercentageLength
-                                       ? length.rawValue()
-                                       : 0.0);
-        } else {
-          for (int i = 0; i < cols; ++i)
-            pct << QString::number(100.0 / cols);
+        QList<double> sizes(cols);
+        double remaining = target;
+        for (int i = 0; i < cols; ++i) {
+          const auto length = cons.value(i);
+          if (length.type() != QTextLength::VariableLength && length.rawValue() > 0) {
+            sizes[i] = length.value(target);
+            remaining -= sizes[i];
+          }
+        }
+        const int missing = sizes.count(0);
+        const double share = missing ? qMax(double(minimum), remaining / missing) : 0;
+        if (!fixed)
+          pct << QString::number(percent);
+        widths.clear();
+        double edge = 0;
+        for (double size : std::as_const(sizes)) {
+          if (!size)
+            size = share;
+          if (fixed) {
+            widths << qMax(1, qRound(edge + size) - qRound(edge));
+            edge += size;
+          } else {
+            pct << QString::number(100 * size / target);
+          }
         }
       }
-      const int available = qMax(cols, vpW - 2 * side - 4);
-      const int minimum = qMin(20, available / cols);
       auto nf = old;
-      const bool fitContent = old.boolProperty(TableMeta::ContentFit);
       const bool relative = !fitContent && pct.size() == cols + 1 && pct.first().toDouble() > 0;
-      QList<int> widths = fitContent ? contentWidths(table) : Markdown::baseWidths(table);
       if (relative) {
         nf.setProperty(TableMeta::PercentInfo, pct);
         widths.clear();
@@ -5893,7 +5918,7 @@ private:
   QString outlineWidthKey() const { return fileOutline ? "markdownOutlineWidth" : "outlineWidth"; }
   QString navigationKey() const { return fileOutline ? "markdownNavigation" : "navigation"; }
   int savedOutlineWidth = 180;
-  QTimer outlineWidthTimer;
+  QTimer outlineWidthTimer, outlineSelectionTimer;
   QTreeWidget *outline = new QTreeWidget;
 
   void refreshSourceHighlightFormats() {
@@ -6518,9 +6543,7 @@ private:
     const double next = qBound(qMin(0.0, 6.0 - base), steps, base * (MaxZoomFactor - 1));
     const bool sourceActive = pages->currentWidget() == source;
     const auto revision = ++zoomRevision;
-    const auto anchor = sourceActive
-        ? source->cursorForPosition({qRound(source->document()->documentMargin()), 0})
-        : page->cursorForPosition(page->contentOrigin());
+    const auto anchor = viewportStart();
     const auto original = sourceActive ? source->cursorRect(anchor) : page->cursorRect(anchor);
     const bool atTop = (sourceActive ? source->verticalScrollBar()
                                     : page->verticalScrollBar())->value() == 0;
@@ -7020,6 +7043,43 @@ private:
     sourceTitles = std::move(titles);
     return result;
   }
+  QTextCursor viewportStart() const {
+    return inSource() ? source->cursorForPosition({qRound(source->document()->documentMargin()), 0})
+                      : page->cursorForPosition(page->contentOrigin());
+  }
+  void syncOutlineSelection() {
+    if (!outline->isVisible() || !outline->topLevelItemCount())
+      return;
+    const auto top = viewportStart();
+    const int block = top.blockNumber();
+    auto *root = outline->invisibleRootItem();
+    auto *item = root;
+    // Siblings are in document order. Stop at a folded parent so following
+    // the viewport never opens a branch the reader deliberately closed.
+    while (item == root || item->isExpanded()) {
+      int lo = 0, hi = item->childCount();
+      while (lo < hi) {
+        const int mid = (lo + hi) / 2;
+        const auto heading = item->child(mid)->data(0, Qt::UserRole).value<QTextCursor>();
+        if (heading.isNull() || heading.document() != top.document())
+          return;
+        if (heading.blockNumber() <= block)
+          lo = mid + 1;
+        else
+          hi = mid;
+      }
+      if (!lo)
+        break;
+      item = item->child(lo - 1);
+    }
+    if (item == root)
+      item = nullptr;
+    if (item == outline->currentItem() && (!item || item->isSelected()))
+      return;
+    outline->setCurrentItem(item, 0, QItemSelectionModel::ClearAndSelect);
+    if (item)
+      outline->scrollToItem(item, QAbstractItemView::EnsureVisible);
+  }
   void updateOutline() {
     outlineTimer.stop();
     const bool raw = inSource();
@@ -7098,6 +7158,7 @@ private:
       ++index;
     }
     outline->verticalScrollBar()->setValue(scroll);
+    outlineSelectionTimer.start();
   }
   void alignToViewportTop(const QTextCursor &cursor, int y = 0) {
     if (inSource()) {
@@ -9851,7 +9912,27 @@ public:
     preferences().setValue(navigationKey(), false);
     setOutlinePaneVisible(false);
   }
-  static constexpr int sidebarHeaderHeight = 43;
+  static constexpr QSize sidebarButtonSize{22, 22};
+  QToolBar *addSidebarHeader(QVBoxLayout *panel, const QString &closeTip,
+                             const std::function<void()> &onClose) {
+    auto *header = new QHBoxLayout;
+    header->setSpacing(0);
+    auto *bar = new QToolBar;
+    bar->setIconSize({16, 16});
+    bar->setFixedHeight(43);
+    bar->setStyleSheet("QToolBar {border:none; padding: 0 1px; spacing:0px;}");
+    header->addWidget(bar, 1);
+    auto *close = new QToolButton;
+    close->setIcon(icon("M6 6l12 12M18 6L6 18"));
+    close->setIconSize(bar->iconSize());
+    close->setAutoRaise(true);
+    close->setToolTip(closeTip);
+    close->setAccessibleName(closeTip);
+    header->addWidget(close);
+    connect(close, &QToolButton::clicked, this, onClose);
+    panel->addLayout(header);
+    return bar;
+  }
   std::function<void(bool)> outlineToggled;
   int requestedOutlineWidth() const {
     return outlineRequested ? qMax(navPane->minimumWidth(), savedOutlineWidth) + 4 : 0;
@@ -9866,6 +9947,7 @@ public:
       total = 1000;
     const int width = qBound(80, savedOutlineWidth, qMax(80, total - 160));
     outlineSplit->setSizes({width, qMax(100, total - width)});
+    outlineSelectionTimer.start();
   }
   void restoreOutline(bool fileMode) {
     fileOutline = fileMode;
@@ -10171,14 +10253,15 @@ public:
     auto *navLayout = new QVBoxLayout(navPane);
     navLayout->setContentsMargins(4, 0, 4, 4);
     navLayout->setSpacing(0);
-    auto *navTitle = new QLabel("大纲");
-    navTitle->setFixedHeight(sidebarHeaderHeight);
-    QFont navFont = navTitle->font();
-    navFont.setBold(true);
-    navTitle->setFont(navFont);
-    auto *navRow = new QHBoxLayout;
-    navRow->setSpacing(1);
-    navRow->addWidget(navTitle, 1);
+    auto *navBar = addSidebarHeader(navLayout, "关闭大纲", [this] { outlineAction()->trigger(); });
+    // Match the entry toolbar's text metrics without making the title clickable.
+    auto *navTitle = new QToolButton;
+    navTitle->setText("大纲");
+    navTitle->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    navTitle->setAutoRaise(true);
+    navTitle->setFocusPolicy(Qt::NoFocus);
+    navTitle->setAttribute(Qt::WA_TransparentForMouseEvents);
+    navBar->addWidget(navTitle);
     outline->setObjectName("headingOutline");
     outline->setHeaderHidden(true);
     outline->setIndentation(16);
@@ -10191,11 +10274,8 @@ public:
     auto *collapse = options->addAction(icon("M6 3l6 6 6-6M6 21l6-6 6 6"), "全部折叠",
                                         outline, &QTreeWidget::collapseAll);
     for (auto *action : {expand, collapse}) {
-      auto *button = new QToolButton(navPane);
-      button->setDefaultAction(action);
-      button->setAutoRaise(true);
-      button->setIconSize({16, 16});
-      navRow->addWidget(button);
+      navBar->addAction(action);
+      navBar->widgetForAction(action)->setFixedSize(sidebarButtonSize);
     }
     options->addSeparator();
     auto *defaults = new QActionGroup(options);
@@ -10213,27 +10293,19 @@ public:
           outline->collapseAll();
       });
     }
-    auto *more = new QToolButton(navPane);
+    auto *more = new QToolButton;
     more->setText("⋯");
+    more->setFixedSize(sidebarButtonSize);
     more->setAccessibleName("大纲选项");
     more->setToolTip("大纲选项");
     more->setAutoRaise(true);
     more->setMenu(options);
     more->setPopupMode(QToolButton::InstantPopup);
-    navRow->addWidget(more);
-    auto *closeOutline = new QToolButton(navPane);
-    closeOutline->setIcon(icon("M6 6l12 12M18 6L6 18"));
-    closeOutline->setIconSize({16, 16});
-    closeOutline->setAutoRaise(true);
-    closeOutline->setToolTip("关闭大纲");
-    closeOutline->setAccessibleName(closeOutline->toolTip());
-    navRow->addWidget(closeOutline);
-    connect(closeOutline, &QToolButton::clicked, this, [this] { outlineAction()->trigger(); });
+    navBar->addWidget(more);
     outline->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(outline, &QTreeWidget::customContextMenuRequested, options, [this, options](QPoint pos) {
       options->popup(outline->viewport()->mapToGlobal(pos));
     });
-    navLayout->addLayout(navRow);
     navLayout->addWidget(outline, 1);
     navPane->setMinimumWidth(120);
     outlineSplit = new QSplitter(Qt::Horizontal);
@@ -10444,6 +10516,14 @@ public:
     });
     outlineTimer.setSingleShot(true);
     connect(&outlineTimer, &QTimer::timeout, this, &Editor::updateOutline);
+    // Let Qt finish updating the viewport before reading the top block.
+    outlineSelectionTimer.setSingleShot(true);
+    connect(&outlineSelectionTimer, &QTimer::timeout, this, &Editor::syncOutlineSelection);
+    auto follow = [this] { outlineSelectionTimer.start(); };
+    for (auto *bar : {page->verticalScrollBar(), source->verticalScrollBar()})
+      connect(bar, &QScrollBar::valueChanged, this, follow);
+    connect(outline, &QTreeWidget::itemExpanded, this, follow);
+    connect(outline, &QTreeWidget::itemCollapsed, this, follow);
     syntaxPool.setMaxThreadCount(1);
     codeHighlightTimer.setSingleShot(true);
     connect(&codeHighlightTimer, &QTimer::timeout, this, [this] {
@@ -10884,8 +10964,7 @@ public:
   ViewPosition viewPosition() const {
     const bool raw = inSource();
     const auto cursor = raw ? source->textCursor() : page->textCursor();
-    const auto edge = raw ? source->cursorForPosition({qRound(source->document()->documentMargin()), 0})
-                          : page->cursorForPosition(page->contentOrigin());
+    const auto edge = viewportStart();
     auto *view = raw ? static_cast<QAbstractScrollArea *>(source) : page;
     return {raw, cursor.anchor(), cursor.position(), view->verticalScrollBar()->value(),
             view->horizontalScrollBar()->value(), edge.position(),

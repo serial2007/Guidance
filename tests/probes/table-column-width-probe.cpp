@@ -154,6 +154,30 @@ int run(int argc,char**argv){
   }
   left->trigger();
   req(grid().first.first()<=59,"left align");
+  for (const QString &attrs : {QString(), QString(" width=\"100%\""), QString(" width=\"501\"")}) {
+    ed->load({},{});
+    auto *mime=new QMimeData;
+    const auto cell=attrs.isEmpty() ? QString() : QString(" width=\"25%\"");
+    mime->setHtml("<table"+attrs+"><tr><td"+cell+" style=\"padding: 12px\">A</td><td>B</td><td>C</td></tr>"
+                  "<tr><td>a</td><td>b</td><td>c</td></tr><tr><td>d</td><td>e</td><td>f</td></tr></table>");
+    QApplication::clipboard()->setMimeData(mime);
+    page->pasteRich();
+    t=Markdown::tables(page->document()).first();
+    const auto pasted=grid();
+    const int total=pasted.first.last()-pasted.first.first();
+    req(total==(attrs.contains("501") ? 501 : full.first.last()-full.first.first()),"pasted table width"+attrs);
+    if (!cell.isEmpty())
+      req(qAbs(pasted.first[1]-pasted.first[0]-total/4.0)<=1,"preserve partial HTML column widths");
+    const int mid=(pasted.second[1]+pasted.second[2])/2;
+    drag({pasted.first[1],mid},{23,0});
+    const auto resized=grid();
+    req(resized.first[1]==pasted.first[1]+23 && resized.first.last()==pasted.first.last(),
+        "drag painted divider of pasted HTML table"+attrs);
+    drag({resized.first.last(),mid},{-31,0});
+    req(grid().first.last()==resized.first.last()-31,"drag pasted table right edge"+attrs);
+    drag({resized.first[1]+10,resized.second[1]},{0,18});
+    req(grid().second[1]==resized.second[1]+18,"drag pasted table row"+attrs);
+  }
   ed->setPureMarkdownMode(true);
   select();
   for (auto *a:{left,center,right,fill,fit,findAction(&d,"尺寸")})

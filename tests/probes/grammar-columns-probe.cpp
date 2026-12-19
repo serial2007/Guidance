@@ -140,6 +140,27 @@ int run(int argc, char **argv) {
     check(outline && outline->isVisible() && !outline->icon().isNull() &&
           first->geometry().right() < second->geometry().left() &&
           second->geometry().right() < outline->geometry().left(), "pane buttons in column order");
+    auto *inner = diary.findChild<QSplitter *>("outlineSplit");
+    auto checkEdge = [](QSplitterHandle *handle, bool expected) {
+      if (!handle->isVisible()) {
+        check(!expected, "missing sidebar handle");
+        return;
+      }
+      const auto image = handle->grab().toImage();
+      const auto scale = image.devicePixelRatio();
+      int lines = 0;
+      for (int x = 0; x < image.width(); ++x) {
+        int y = 0;
+        while (y < image.height() && image.pixelColor(x, y) == QColor("#b4b4b4"))
+          ++y;
+        if (y == image.height()) {
+          check(x >= image.width() - qCeil(scale), "line touches the document");
+          ++lines;
+        }
+      }
+      check(expected ? lines >= qFloor(scale) && lines <= qCeil(scale) : lines == 0,
+            "single vertical line only next to the document");
+    };
     auto layout = [&](int width, bool left, bool right, bool headings) {
       diary.resize(width, 680);
       app.processEvents();
@@ -152,6 +173,9 @@ int run(int argc, char **argv) {
                   << " toggles " << first->isChecked() << second->isChecked() << outline->isChecked()
                   << " expected " << left << right << headings << '\n';
       check(matches, "responsive panes and buttons agree");
+      checkEdge(split->handle(1), false);
+      checkEdge(split->handle(2), (left || right) && !headings);
+      checkEdge(inner->handle(1), headings);
     };
     diary.activateWindow();
     page->setFocus();
@@ -159,6 +183,16 @@ int run(int argc, char **argv) {
     check(QTest::qWaitFor([&] { return page->hasFocus(); }), "focus editor for window shortcuts");
     QTest::keyClick(page, Qt::Key_F12);
     layout(1200, true, true, true);
+    auto *entries = split->widget(1)->findChild<QToolBar *>();
+    auto *headings = inner->widget(0)->findChild<QToolBar *>();
+    auto title = [](QToolBar *bar) { return bar->widgetForAction(bar->actions().first()); };
+    check(title(entries)->font() == title(headings)->font() &&
+          title(entries)->height() == title(headings)->height() &&
+          title(entries)->mapToGlobal(QPoint()).y() == title(headings)->mapToGlobal(QPoint()).y(),
+          "entry and outline titles share font, height and baseline");
+    if (qEnvironmentVariableIsSet("GUIDANCE_GRID_SHOTS"))
+      split->grab({0, 0, page->mapTo(split, QPoint()).x(), entries->height()})
+          .save(qEnvironmentVariable("GUIDANCE_GRID_SHOTS") + "/sidebar-headers.png");
     auto *close = [&]() -> QToolButton * {
       for (auto *b : diary.findChildren<QToolButton *>())
         if (b->toolTip() == "关闭大纲") return b;
@@ -167,6 +201,13 @@ int run(int argc, char **argv) {
     check(close && close->isVisible(), "outline close");
     close->click();
     layout(1200, true, true, false);
+    first->click();
+    layout(1200, false, true, false);
+    second->click();
+    layout(1200, false, false, false);
+    first->click();
+    layout(1200, true, false, false);
+    second->click();
     outline->click();
     layout(940, false, true, true);
     layout(760, false, false, true);
