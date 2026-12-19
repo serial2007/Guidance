@@ -5787,6 +5787,7 @@ private:
   QString outlineWidthKey() const { return fileOutline ? "markdownOutlineWidth" : "outlineWidth"; }
   QString navigationKey() const { return fileOutline ? "markdownNavigation" : "navigation"; }
   int savedOutlineWidth = 180;
+  QTimer outlineWidthTimer;
   QTreeWidget *outline = new QTreeWidget;
 
   void refreshSourceHighlightFormats() {
@@ -9772,7 +9773,7 @@ public:
   int requestedOutlineWidth() const {
     return outlineRequested ? qMax(navPane->minimumWidth(), savedOutlineWidth) + 4 : 0;
   }
-  void applyOutlineWidth(int width) {
+  void applyOutlineWidth() {
     if (!outlineSplit || !navPane || !navPane->isVisible())
       return;
     int total = outlineSplit->width();
@@ -9780,7 +9781,7 @@ public:
       total = navPane->width() + pages->width();
     if (total <= 10)
       total = 1000;
-    width = qBound(80, width, qMax(80, total - 160));
+    const int width = qBound(80, savedOutlineWidth, qMax(80, total - 160));
     outlineSplit->setSizes({width, qMax(100, total - width)});
   }
   void restoreOutline(bool fileMode) {
@@ -9897,9 +9898,9 @@ public:
     if (outlineSplit)
       outlineSplit->setHandleWidth(visible ? 4 : 0);
     if (visible)
-      QTimer::singleShot(0, this, [this] {
-        applyOutlineWidth(savedOutlineWidth);
-      });
+      outlineWidthTimer.start(0);
+    else
+      outlineWidthTimer.stop();
   }
   QList<QToolBar *> toolbars() const { return office->toolbars(); }
   QList<QToolBar *> contextToolbars() const {
@@ -9909,6 +9910,8 @@ public:
   void matchMenuBarStyle() { office->matchMenuBarStyle(); }
   void refreshContext() { updateContext(); }
   explicit Editor() {
+    outlineWidthTimer.setSingleShot(true);
+    connect(&outlineWidthTimer, &QTimer::timeout, this, &Editor::applyOutlineWidth);
     page->pureMarkdown = preferences().value("pureMarkdown", false).toBool();
     grammarCheck = preferences().value("grammarCheck", false).toBool();
     setFrameShape(QFrame::StyledPanel);
@@ -10803,6 +10806,11 @@ public:
   void restoreView(const ViewPosition &saved, bool revealCursor = false) {
     mouseOrigin.reset();
     keyOrigin.reset();
+    // A late outline resize can rewrap the body and reset source scrolling.
+    if (outlineWidthTimer.isActive() && isVisible()) {
+      outlineWidthTimer.stop();
+      applyOutlineWidth();
+    }
     if (inSource() != saved.raw)
       showSource(saved.raw);
     auto restore = [&](auto *view) {

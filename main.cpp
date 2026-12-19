@@ -205,8 +205,9 @@ class Diary : public QMainWindow {
   };
   QList<Location> past, future;
   bool navigating = false;
+  bool firstShow = true;
   std::unique_ptr<EntryHistory> fileHistory;
-  bool fileSource = false;
+  Editor::ViewPosition fileView{};
   QString fileEnding;
 
   static Item *create(Item *parent, const QString &title,
@@ -657,6 +658,46 @@ class Diary : public QMainWindow {
   bool canOpenDocument(const QString &file) const {
     return privateView || !privateDocument(file);
   }
+  QString documentIdentity() const {
+    if (active == recentPage)
+      return {};
+    if (markdownFileMode)
+      return markdownFilePath;
+    return active ? path + '\n' + static_cast<Entry *>(active)->id : QString();
+  }
+  bool currentPrivate() const {
+    return markdownFileMode ? privateDocument(markdownFilePath) : Tree::privateRoot(active) != nullptr;
+  }
+  QString readingKey() const {
+    const auto id = documentIdentity();
+    if (firstShow || id.isEmpty() || currentPrivate())
+      return {};
+    return "reading/" + QString::fromLatin1(MdStore::hash(id.toUtf8()));
+  }
+  void rememberView(const Editor::ViewPosition &v) {
+    const auto key = readingKey();
+    if (key.isEmpty())
+      return;
+    if (!v.raw && !v.anchor && !v.position && !v.top && !v.left)
+      preferences().remove(key);
+    else
+      preferences().setValue(key, QVariantList{v.raw, v.anchor, v.position, v.top, v.left, v.first, v.y});
+  }
+  void rememberView() {
+    if (!firstShow && active != recentPage && (markdownFileMode || active))
+      rememberView(text->viewPosition());
+  }
+  void restoreReadingView() {
+    const auto key = readingKey();
+    if (key.isEmpty())
+      return;
+    const auto v = preferences().value(key).toList();
+    if (v.size() == 7) {
+      split->refresh();
+      text->restoreView({v[0].toBool(), v[1].toInt(), v[2].toInt(), v[3].toInt(),
+                         v[4].toInt(), v[5].toInt(), v[6].toInt()});
+    }
+  }
   Location location() const {
     if (active == recentPage)
       return {Location::Recent, path, {}, text->viewPosition()};
@@ -898,6 +939,7 @@ class Diary : public QMainWindow {
     }
     if (!readMarkdownFile(filePath))
       return false;
+    rememberView();
     fileLock = std::move(next);
     entryLocks.clear();
     const bool wasMarkdown = markdownFileMode;
@@ -944,12 +986,13 @@ class Diary : public QMainWindow {
                                          : QFileInfo(markdownFilePath).absolutePath());
     recentDraft.reset();
     text->setLinkPage(false);
-    text->setParagraphTarget(markdownFilePath);
+    text->setParagraphTarget(documentIdentity());
     text->loadFile(markdownFileContent, markdownFileRich);
     updateAccess();
     text->refreshContext();
     text->matchMenuBarStyle();
     updateMarkdownFileTitle();
+    restoreReadingView();
     return true;
   }
   void openMarkdownFromDialog() {
@@ -1559,6 +1602,7 @@ class Diary : public QMainWindow {
         return false;
       }
     }
+    rememberView();
     fileLock.reset();
     restoreLibraryUi();
     return true;
@@ -1591,7 +1635,7 @@ class Diary : public QMainWindow {
     restoreSidebars(true);
     if (!libraryLoaded)
       clearLibraryItems();
-    text->showSource(fileSource);
+    text->showSource(fileView.raw);
     active = nullptr;
     text->setLinkPage(false);
     text->setAssetDirectory(markdownDraft ? markdownDraft->path()
@@ -1599,6 +1643,7 @@ class Diary : public QMainWindow {
     text->setPureMarkdownMode(filePure);
     text->load(markdownFileContent, markdownFileRich, fileEnding, std::move(fileHistory));
     updateAccess();
+    text->restoreView(fileView);
     refreshReadOnly();
     recentDraft.reset();
     updateMarkdownFileTitle();
@@ -1644,7 +1689,8 @@ class Diary : public QMainWindow {
       return;
     }
     if (markdownFileMode) {
-      fileSource = text->inSource();
+      fileView = text->viewPosition();
+      rememberView(fileView);
       filePure = text->isPureMarkdown();
       fileEnding = text->lineEndingName();
       fileHistory = text->takeHistory();
@@ -1880,7 +1926,7 @@ class Diary : public QMainWindow {
     if ((styleStamp.update(style) || bodyChanged) && !refreshReadOnly())
       bodyStamp = {};
   }
-  void select(Item *item, Item *batchOrigin = nullptr) {
+  void select(Item *item, Item *batchOrigin = nullptr, bool resume = true) {
     if (hiddenEntry(item))
       return;
     const bool changedItem = active != item;
@@ -1897,6 +1943,8 @@ class Diary : public QMainWindow {
         branch->setCurrentItem(child ? active : nullptr);
         return;
       }
+      if (!batchOrigin && !markdownFileMode)
+        rememberView();
       if (auto *entry = dynamic_cast<Entry *>(active)) {
         entry->history = text->takeHistory();
         if (active != batchOrigin && !entry->bodyDirty && entry->text(0) == entry->data(0, EntryTitle).toString())
@@ -1924,11 +1972,13 @@ class Diary : public QMainWindow {
       text->setEnabled(item != nullptr);
       auto *entry = dynamic_cast<Entry *>(item);
       if (entry && !temporary)
-        text->setParagraphTarget(path + '\n' + entry->id);
+        text->setParagraphTarget(documentIdentity());
       text->load(item ? item->data(0, Body).toString() : QString(),
                  item ? item->data(0, Rich).toString() : QString(),
                  item ? item->data(0, LineEnding).toString() : QString(),
                  entry ? std::move(entry->history) : nullptr);
+      if (!batchOrigin && resume)
+        restoreReadingView();
     }
     if (!batchOrigin)
       updatePrivateFolders();
@@ -2019,7 +2069,7 @@ class Diary : public QMainWindow {
         continue;
       }
       const auto before = location();
-      select(item);
+      select(item, nullptr, false);
       if (active != item)
         break;
       QSignalBlocker blockTree(tree), blockBranch(branch);
@@ -2372,6 +2422,10 @@ class Diary : public QMainWindow {
     rememberColumnWidths();
     fitSidebars();
     text->matchMenuBarStyle();
+    // The first visible layout determines line wrapping and scroll ranges.
+    // Explicit fragment jumps run after show(), so they take precedence.
+    if (std::exchange(firstShow, false))
+      restoreReadingView();
   }
   void rememberNotebook() {
     auto &prefs = preferences();
@@ -2412,6 +2466,7 @@ class Diary : public QMainWindow {
     const auto replace = [&] {
       timer.stop();
       Formula::flushAssets();
+      rememberView();
       if (libraryLoaded) {
         if (!markdownFileMode && active != recentPage && !dirty)
           rememberLastEntry(active);
@@ -2625,6 +2680,8 @@ class Diary : public QMainWindow {
       }
       if (wasRecent && libraryLoaded)
         preferences().setValue(lastEntryKey(), ":recent");
+      rememberView();
+      preferences().sync();
       removeSnapshot();
       fileLock.reset();
       refreshTimer.stop();
@@ -2661,6 +2718,7 @@ class Diary : public QMainWindow {
       }
     }
     rememberLastEntry(active);
+    rememberView();
     preferences().sync();
     removeSnapshot();
     entryLocks.clear();
@@ -3929,7 +3987,7 @@ public:
   QJsonObject windowCommand(const QJsonObject &r) {
     const auto cmd = r["command"].toString(), arg = r["arg"].toString();
     const bool privacy = privateView && r["private"].toBool();
-    const bool secret = markdownFileMode ? privateDocument(markdownFilePath) : Tree::privateRoot(active) != nullptr;
+    const bool secret = currentPrivate();
     if (secret && !privacy)
       return cmd == "status" ? Cli::success({{"hidden", true}}) : Cli::missing();
     auto status = [this] {
@@ -3990,7 +4048,7 @@ public:
     }
     if (cmd == "read" || r.contains("if-match")) {
       const auto body = text->currentMarkdown();
-      const auto key = markdownFileMode ? markdownFilePath : path + '\n' + static_cast<Entry *>(active)->id;
+      const auto key = documentIdentity();
       const auto revision = QString::fromLatin1(MdStore::hash(key.toUtf8() + '\0' + body.toUtf8()));
       if (cmd == "read") {
         auto result = status();
