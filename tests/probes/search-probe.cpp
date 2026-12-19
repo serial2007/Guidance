@@ -180,15 +180,38 @@ int run(int argc, char **argv) {
   check(notice->text().contains("2 处") && page->toPlainText() == "含义甲" &&
         secondCard->data(0, Body).toString().contains("含义"), "opted-in bulk replacement includes private siblings");
   action("私密视图");
-  check(!includePrivate->isEnabled() && !includePrivate->isChecked() &&
-        notice->text().isEmpty() && needle->text().isEmpty() && value->text().isEmpty() &&
-        tree->currentItem() == tree->recentPage && !page->toPlainText().contains("含义"),
-        "exit hides active private result, query, replacement and result path");
-  action("私密视图");
+  check(!includePrivate->isEnabled() && includePrivate->isChecked(), "disabled, remembered private search");
+  check(notice->text().isEmpty() && needle->text().isEmpty() && value->text().isEmpty(),
+        "exit clears private query, replacement and result path");
+  check(tree->currentItem() == tree->recentPage && !page->toPlainText().contains("含义"),
+        "exit hides active private result");
   tree->setCurrentItem(root);
-  cross->setChecked(true);
+  check(cross->isChecked() && scope->currentText() == "当前词条及子词条" &&
+        includePrivate->isVisible() && includePrivate->isChecked() && !includePrivate->isEnabled(),
+        "return from recent restores disabled private preference and subtree scope");
   scope->setCurrentText("整个日记本");
-  check(!includePrivate->isChecked(), "manual navigation back to public resets the default");
+  if (qEnvironmentVariableIsSet("GUIDANCE_GRID_SHOTS")) {
+    app.processEvents();
+    const int y = panel->mapTo(&window, QPoint()).y();
+    window.grab(QRect(0, y - 5, window.width(), panel->height() + 50))
+        .save(qEnvironmentVariable("GUIDANCE_GRID_SHOTS") + "/search.png");
+  }
+  needle->setText("第二张");
+  click("查找");
+  check(notice->text().contains("找不到"), "checked but disabled skips private titles");
+  needle->setText("含义");
+  value->setText("不可写入");
+  next();
+  check(notice->text().contains("找不到"), "checked but disabled skips private bodies");
+  click("全部替换");
+  check(notice->text().contains("0 处") && secondCard->data(0, Body).toString().contains("含义"),
+        "disabled private option never authorizes replacement");
+  action("私密视图");
+  check(includePrivate->isEnabled() && includePrivate->isChecked(), "explicit choice survives private view toggle");
+  includePrivate->click();
+  tree->setCurrentItem(secret);
+  check(!includePrivate->isChecked(), "explicit exclusion wins over private entry default");
+  tree->setCurrentItem(root);
   needle->setText("key");
   scope->setCurrentText("当前词条及子词条");
   matchCase->click();
@@ -285,6 +308,8 @@ int run(int argc, char **argv) {
   prev();
   check(notice->text().contains("匹配词条名"), "previous from first body hit reaches title");
   cross->click();
+  check(scope->currentText() == "选区", "separate local scope restored");
+  scope->setCurrentText("当前文件");
   QTextDocument rich;
   Markdown::read(&rich, "key middle key");
   QTextCharFormat color;
@@ -326,12 +351,33 @@ int run(int argc, char **argv) {
   value->setText("替换");
   click("全部替换");
   check(source->toPlainText() == "发 替换 替换 发", "many-to-one matches within selection");
+  variants->click();
+  cross->click();
+  includePrivate->click();
+  scope->setCurrentText("当前词条及子词条");
+  click("关闭");
+  action("查找");
+  check(matchCase->isChecked() && !variants->isChecked() && cross->isChecked() &&
+        includePrivate->isChecked() && scope->currentIndex() == 1, "reopen search with all options");
+  action("私密视图");
   const auto path = data.filePath("single.md");
   check(MdStore::writeBytes(path, "key"), "standalone fixture");
   Diary single(data.path(), path);
   check(single.start(), "standalone start");
   named<QAction>(single, "查找")->trigger();
   check(!named<QCheckBox>(single, "跨文件")->isEnabled(), "standalone has no notebook traversal");
+  check(single.findChild<QComboBox *>("searchScope")->currentText() == "选区", "standalone uses local scope");
+  QTemporaryDir second;
+  Diary reopened(second.path());
+  check(reopened.start(), "second notebook");
+  named<QAction>(reopened, "查找")->trigger();
+  auto *remembered = named<QCheckBox>(reopened, "包含私密词条");
+  check(named<QCheckBox>(reopened, "区分大小写")->isChecked() &&
+        !named<QCheckBox>(reopened, "简繁通用")->isChecked() &&
+        named<QCheckBox>(reopened, "跨文件")->isChecked() &&
+        remembered->isChecked() && !remembered->isEnabled() &&
+        reopened.findChild<QComboBox *>("searchScope")->currentText() == "当前词条及子词条",
+        "new notebook restores preferences without enabling private search");
   return 0;
 }
 } // namespace search_probe

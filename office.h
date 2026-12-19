@@ -181,6 +181,15 @@ public:
   }
 };
 
+class SearchPanel : public QWidget {
+protected:
+  void paintEvent(QPaintEvent *) override {
+    QColor edge = palette().windowText().color();
+    edge.setAlphaF(0.30);
+    QPainter(this).fillRect(0, height() - 1, width(), 1, edge);
+  }
+};
+
 class Office : public QWidget {
 public:
   struct FileSearch {
@@ -264,7 +273,7 @@ private:
   QTextCursor rangeStart, rangeEnd;
   QString scopeRoot;
   bool searchingFiles = false, atTitle = false, freshSearch = true;
-  QWidget *search = new QWidget;
+  QWidget *search = new SearchPanel;
   QTextCharFormat brush;
   double brushPoints = 0;
   bool markdownBrush = false;
@@ -1041,25 +1050,35 @@ public:
       QMessageBox::warning(this, "导出失败", file.errorString());
   }
   bool selectionOnly() const { return !crossFiles->isChecked() && searchScope->currentIndex() == 1; }
+  bool searchPrivateEntries() const {
+    return includePrivate->isEnabled() && includePrivate->isChecked();
+  }
+  void restorePrivateSearch() {
+    // Use the starting entry's privacy only until the user chooses a value.
+    const QSignalBlocker block(includePrivate);
+    const bool initial = includePrivate->isEnabled() && crossFiles->isChecked() &&
+                         currentEntryPrivate && currentEntryPrivate();
+    includePrivate->setChecked(preferences().value("search/includePrivate", initial).toBool());
+  }
   void setPrivateView(bool on) {
     includePrivate->setEnabled(on);
-    includePrivate->setChecked(on && crossFiles->isChecked() && currentEntryPrivate());
+    restorePrivateSearch();
+    resetSearchHit();
     includePrivate->setToolTip(on ? "在所选范围内查找和替换时包含私密词条及其子词条。"
                                   : "请先开启「文件 → 私密视图」。");
     if (!on) {
       // Clear the line edits' undo stacks as well as the last matching path.
       findText->setText({});
       replacement->setText({});
-      resetSearchHit();
       showLinkLocation({});
     }
   }
   bool searchCurrentEntry() const {
-    return !crossFiles->isChecked() || includePrivate->isChecked() || !currentEntryPrivate();
+    return !crossFiles->isChecked() || searchPrivateEntries() || !currentEntryPrivate();
   }
   FileResult scanFiles(bool backwards, FileSearch::Target target, std::function<int()> replace = {}) {
     QScopedValueRollback<bool> guard(searchingFiles, true);
-    return searchFiles({searchPattern, scopeRoot, backwards, includePrivate->isChecked(), std::move(replace), target});
+    return searchFiles({searchPattern, scopeRoot, backwards, searchPrivateEntries(), std::move(replace), target});
   }
   void resetSearchHit() {
     atTitle = false;
@@ -1077,10 +1096,8 @@ public:
       return;
     }
     const auto c = activeCursor();
-    if (!c.hasSelection() || c.hasComplexSelection()) {
-      searchNotice->setText("请先选中一段连续文本");
+    if (!c.hasSelection() || c.hasComplexSelection())
       return;
-    }
     // Keep independent live boundaries when the editor selects a hit or
     // replaces either end of the range with a longer or shorter string.
     rangeStart = rangeEnd = c;
@@ -1094,8 +1111,10 @@ public:
     if (selectionOnly() && (rangeStart.isNull() || rangeStart.document() != activeDocument() ||
                             rangeStart.position() >= rangeEnd.position())) {
       captureScope();
-      if (rangeStart.isNull())
+      if (rangeStart.isNull()) {
+        searchNotice->setText("请先选中一段连续文本");
         return false;
+      }
     }
     if (crossFiles->isChecked() && (!currentEntryId || currentEntryId().isEmpty() ||
                                     (searchScope->currentIndex() == 1 && scopeRoot.isEmpty()))) {
@@ -1242,9 +1261,22 @@ public:
       message += "（已回绕到开头）";
     searchNotice->setText(message);
   }
+  QString searchScopeKey() const {
+    return crossFiles->isChecked() ? "search/notebookScope" : "search/localScope";
+  }
+  void restoreSearchScope() {
+    const bool cross = crossFiles->isChecked();
+    includePrivate->setVisible(cross);
+    restorePrivateSearch();
+    const QSignalBlocker block(searchScope);
+    searchScope->clear();
+    searchScope->addItems(cross ? QStringList{"整个日记本", "当前词条及子词条"}
+                                : QStringList{"当前文件", "选区"});
+    searchScope->setCurrentIndex(preferences().value(searchScopeKey()).toInt() == 1 ? 1 : 0);
+  }
   void buildSearch() {
     auto *layout = new QVBoxLayout(search);
-    layout->setContentsMargins(3, 2, 3, 2);
+    layout->setContentsMargins(3, 2, 3, 4);
     layout->setSpacing(2);
     auto *row = new QHBoxLayout;
     auto *options = new QHBoxLayout;
@@ -1255,37 +1287,39 @@ public:
     row->addWidget(findText);
     row->addWidget(replacement);
     options->addWidget(matchCase);
-    chineseVariants->setChecked(true);
     chineseVariants->setToolTip("简体字和繁体字都能匹配，替换内容按输入原样写入。");
     options->addWidget(chineseVariants);
     crossFiles->setToolTip("查找词条名和正文，替换仅作用于正文。全部替换会跳过只读文件。");
     options->addWidget(crossFiles);
-    includePrivate->hide();
     options->addWidget(includePrivate);
     options->addWidget(new QLabel("范围："));
     options->addWidget(searchScope);
     searchScope->setObjectName("searchScope");
     searchScope->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-    searchScope->addItems({"当前文件", "选区"});
     searchNotice->setObjectName("searchNotice");
     searchNotice->setTextFormat(Qt::PlainText);
     searchNotice->setWordWrap(true);
     searchNotice->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     options->addWidget(searchNotice, 1);
     connect(crossFiles, &QCheckBox::toggled, this, [this](bool on) {
-      includePrivate->setVisible(on);
-      includePrivate->setChecked(on && includePrivate->isEnabled() && currentEntryPrivate());
-      QSignalBlocker block(searchScope);
-      searchScope->clear();
-      searchScope->addItems(on ? QStringList{"整个日记本", "当前词条及子词条"}
-                               : QStringList{"当前文件", "选区"});
+      preferences().setValue("search/crossFiles", on);
+      restoreSearchScope();
       captureScope();
     });
-    connect(searchScope, &QComboBox::currentIndexChanged, this, [this] { captureScope(); });
+    connect(searchScope, &QComboBox::currentIndexChanged, this, [this](int index) {
+      preferences().setValue(searchScopeKey(), index);
+      captureScope();
+    });
     connect(findText, &QLineEdit::textChanged, this, &Office::resetSearchHit);
-    connect(matchCase, &QCheckBox::toggled, this, &Office::resetSearchHit);
-    connect(chineseVariants, &QCheckBox::toggled, this, &Office::resetSearchHit);
-    connect(includePrivate, &QCheckBox::toggled, this, &Office::resetSearchHit);
+    auto remember = [this](QCheckBox *box, const QString &key) {
+      connect(box, &QCheckBox::toggled, this, [this, key](bool on) {
+        preferences().setValue(key, on);
+        resetSearchHit();
+      });
+    };
+    remember(matchCase, "search/matchCase");
+    remember(chineseVariants, "search/chineseVariants");
+    remember(includePrivate, "search/includePrivate");
     auto button = [&](QString name, auto fn) {
       auto *b = new QPushButton(name);
       row->addWidget(b);
@@ -1301,8 +1335,8 @@ public:
                     << button("全部替换", [this] { replaceAll(); });
     button("关闭", [this] {
       search->hide();
-      crossFiles->setChecked(false);
-      searchScope->setCurrentIndex(0);
+      rangeStart = rangeEnd = {};
+      scopeRoot.clear();
       if (focusActive)
         focusActive();
       else
@@ -1312,23 +1346,33 @@ public:
   }
   void showFindReplace() { showSearch(); }
   bool crossFileSearchOpen() const { return !search->isHidden() && crossFiles->isChecked(); }
-  void resetSearchTarget(bool newFile = true) {
-    if (searchingFiles)
+  void resetSearchTarget(bool newFile = true, bool opening = false) {
+    if (searchingFiles || search->isHidden())
       return;
     resetSearchHit();
-    crossFiles->setEnabled(currentEntryId && !currentEntryId().isEmpty());
-    if (!crossFiles->isEnabled())
-      crossFiles->setChecked(false);
-    if (newFile && crossFiles->isChecked())
-      includePrivate->setChecked(includePrivate->isEnabled() && currentEntryPrivate());
-    if (!search->isHidden() && (newFile || !crossFiles->isChecked()))
+    const bool available = currentEntryId && !currentEntryId().isEmpty();
+    const bool changed = available != crossFiles->isEnabled();
+    crossFiles->setEnabled(available);
+    if (opening || changed) {
+      // A standalone file or temporary page cannot change the notebook preference.
+      const QSignalBlocker block(crossFiles);
+      crossFiles->setChecked(available && preferences().value("search/crossFiles", false).toBool());
+      restoreSearchScope();
+    } else if (newFile && crossFiles->isChecked()) {
+      restorePrivateSearch();
+    }
+    if (newFile || changed || !crossFiles->isChecked())
       captureScope();
   }
   void showSearch() {
     const bool opening = search->isHidden();
     search->show();
-    if (opening)
-      resetSearchTarget();
+    if (opening) {
+      const QSignalBlocker blockCase(matchCase), blockVariants(chineseVariants);
+      matchCase->setChecked(preferences().value("search/matchCase", false).toBool());
+      chineseVariants->setChecked(preferences().value("search/chineseVariants", true).toBool());
+      resetSearchTarget(true, true);
+    }
     QTextCursor c = activeCursor ? activeCursor() : page->textCursor();
     if (c.hasSelection() && !selectionOnly())
       findText->setText(c.selectedText());
