@@ -80,7 +80,6 @@
   <file alias="oxygen/insert-table.png">resources/icons/oxygen/insert-table.png</file>
   <file alias="breeze/format-font-size-less.svg">resources/icons/breeze/format-font-size-less.svg</file>
   <file alias="breeze/format-font-size-more.svg">resources/icons/breeze/format-font-size-more.svg</file>
-  <file alias="mathjax/mathjax_bundle.js">third_party/mathjax/mathjax_bundle.js</file>
 </qresource><qresource prefix="/syntax">
   <file alias="core.js">third_party/prismjs/core.js</file>
   <file alias="grammars.json">third_party/prismjs/grammars.json</file>

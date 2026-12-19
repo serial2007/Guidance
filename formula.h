@@ -16,6 +16,11 @@
 #include <QSvgRenderer>
 #include <QXmlStreamReader>
 
+// Keep the static module's bytecode loader linked even without a QML plugin.
+inline void initMathJaxCache() {
+  Q_INIT_RESOURCE(qmlcache_GuidanceMathJax);
+}
+
 namespace Formula {
 struct RenderResult {
   QString asset;
@@ -107,15 +112,10 @@ public:
 private:
   void run() {
     QJSEngine engine;
-    QJSValue fn;
-    QFile bundle(QStringLiteral(":/icons/mathjax/mathjax_bundle.js"));
-    if (bundle.open(QIODevice::ReadOnly)) {
-      const QJSValue result = engine.evaluate(
-          QString::fromUtf8(bundle.readAll()), QStringLiteral("mathjax_bundle.js"));
-      if (!result.isError())
-        fn = engine.globalObject().property(
-            QStringLiteral("__guidanceRenderFormula"));
-    }
+    const auto module = engine.importModule(QStringLiteral(":/MathJax/mathjax_bundle.mjs"));
+    if (module.isError())
+      qWarning() << "Cannot load MathJax:" << module.toString();
+    auto fn = module.property(QStringLiteral("render"));
     std::unique_lock<std::mutex> lock(mutex_);
     ready_ = fn.isCallable();
     cv_.notify_all();
@@ -170,6 +170,7 @@ inline QHash<QString, QString> &formulaSvgCache() {
 class MathJaxPool {
 public:
   MathJaxPool() {
+    initMathJaxCache();
     const int count = qBound(2, QThread::idealThreadCount(), 4);
     workers_.reserve(count);
     for (int i = 0; i < count; ++i)

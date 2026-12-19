@@ -1,4 +1,4 @@
-(function(){
+export const render = (function(){
 var __mods = {
 "adaptors/NodeMixin.js": function(module, exports, require){
 "use strict";
@@ -11295,7 +11295,9 @@ var Stack = (function () {
                     this.env = item.env;
                 }
                 else {
-                    item.env = this.env;
+                    // Qt's module lookup can reject the first write to the
+                    // inherited BaseItem.env setter on a new stack item.
+                    Reflect.set(item, 'env', this.env);
                 }
             }
         }
@@ -39704,7 +39706,7 @@ RegisterHTMLHandler(adaptor);
 var tex = new TeX({packages: AllPackages});
 var svg = new SVG({fontCache: 'none'});
 var html = mathjax.document('', {InputJax: tex, OutputJax: svg});
-(typeof globalThis !== "undefined" ? globalThis : this).__guidanceRenderFormula = function(source, display) {
+return function(source, display) {
   try {
     var node = html.convert(String(source), {display: !!display});
     return adaptor.innerHTML(node);

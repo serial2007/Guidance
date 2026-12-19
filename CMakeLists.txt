@@ -15,6 +15,14 @@ endif()
 if(WIN32)
   add_compile_definitions(NOMINMAX)
 endif()
+# Compile MathJax once. All formula engines use the same read-only bytecode.
+set(mathjax third_party/mathjax/mathjax_bundle.mjs)
+set_source_files_properties(${mathjax} PROPERTIES QT_RESOURCE_ALIAS mathjax_bundle.mjs)
+qt_add_qml_module(GuidanceMathJax STATIC
+    URI MathJax RESOURCE_PREFIX / OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/MathJax"
+    NO_PLUGIN NO_GENERATE_QMLTYPES NO_LINT
+    QML_FILES ${mathjax})
+
 # https://github.com/pbek/qmarkdowntextedit @ 1cf4547b33ab3dbb29f4cf76a3a0ecbf3f8e2a98 (MIT)
 set(md third_party/qmarkdowntextedit)
 add_library(GuidanceSupport OBJECT resources.qrc cli.cpp notebookcli.cpp entryarchive.cpp epub.cpp mdstore.cpp imagefiles.cpp sourceformat.cpp searchpattern.cpp codescroll.cpp codesyntax.cpp
@@ -27,7 +35,7 @@ add_library(GuidanceSupport OBJECT resources.qrc cli.cpp notebookcli.cpp entryar
     ${md}/media.qrc)
 set_target_properties(GuidanceSupport PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON)
 target_include_directories(GuidanceSupport PUBLIC ${md} ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(GuidanceSupport PUBLIC Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Network Qt6::Qml Qt6::Xml ICU::i18n ICU::uc Threads::Threads LibArchive::LibArchive ZLIB::ZLIB)
+target_link_libraries(GuidanceSupport PUBLIC GuidanceMathJax Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Network Qt6::Qml Qt6::Xml ICU::i18n ICU::uc Threads::Threads LibArchive::LibArchive ZLIB::ZLIB)
 if(WIN32)
   target_link_libraries(GuidanceSupport PUBLIC shell32 shlwapi)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
