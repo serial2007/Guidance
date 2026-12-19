@@ -16,7 +16,7 @@ inline bool subtreeFits(const Item *item, int depth) {
       return false;
   return true;
 }
-enum { Body = Qt::UserRole, Pinyin, Rich, EntryFile, EntryTitle, Private, Owner, Dirty, LineEnding, EntryBom };
+enum { Body = Qt::UserRole, Pinyin, Rich, EntryFile, EntryTitle, Private, Owner, Dirty, LineEnding, EntryBom, EntryReadOnly, Mount, OriginDirectory };
 
 inline void setItemOwner(Item *item, Item *owner) {
   if (!item)
@@ -169,6 +169,12 @@ public:
   }
   static bool isPrivate(const Item *item) {
     return item && item->data(0, Private).toBool();
+  }
+  static const Item *readOnlyRoot(const Item *item) {
+    for (auto *p = item; p; p = p->parent() ? p->parent() : itemOwner(p))
+      if (p->data(0, EntryReadOnly).toBool())
+        return p;
+    return nullptr;
   }
   static const Item *privateRoot(const Item *item) {
     const Item *root = nullptr;
@@ -368,7 +374,8 @@ protected:
         return;
       }
     }
-    if (!subtreeFits(item, seen.size() + 1)) {
+    if (Tree::readOnlyRoot(item) || Tree::readOnlyRoot(parentItem) ||
+        !subtreeFits(item, seen.size() + 1)) {
       event->ignore();
       return;
     }

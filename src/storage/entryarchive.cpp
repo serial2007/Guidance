@@ -203,7 +203,7 @@ bool write(const QString &file, const QDir &data, Tree *tree, Branch *branch,
   const QString scope = !source                 ? "dictionary"
                         : isSecondLevel(source) ? "second"
                                                 : "first";
-  QSet<QString> refs;
+  QHash<QString, QDir> sources;
   int count = 0;
   error = "词条数量、层级或内容大小超出限制。";
   std::function<bool(Item *, int, QJsonArray &)> encode =
@@ -214,7 +214,22 @@ bool write(const QString &file, const QDir &data, Tree *tree, Branch *branch,
           return false;
         const auto body = item->data(0, Body).toString();
         const auto rich = item->data(0, Rich).toString();
+        QSet<QString> refs;
         references(body, rich, refs);
+        const auto path = item->data(0, EntryFile).toString();
+        const auto base = path.isEmpty() ? data : QFileInfo(data, "../" + path).absoluteDir();
+        for (const auto &ref : refs) {
+          if (sources.contains(ref) && sources.value(ref) != base) {
+            QByteArray a, b;
+            if (!safePath(base, ref) || !safePath(sources.value(ref), ref) ||
+                !MdStore::readBytes(base.filePath(ref), a) ||
+                !MdStore::readBytes(sources.value(ref).filePath(ref), b) || a != b) {
+              error = "不同目录有同名且内容不同的素材：" + ref;
+              return false;
+            }
+          }
+          sources.insert(ref, base);
+        }
         QJsonArray children, entries;
         for (int i = 0; i < item->childCount(); ++i)
           if (!encode(item->child(i), depth + 1, children))
@@ -228,6 +243,7 @@ bool write(const QString &file, const QDir &data, Tree *tree, Branch *branch,
                                {"eol", item->data(0, LineEnding).toString()},
                                {"bom", item->data(0, EntryBom).toBool()},
                                {"private", Tree::isPrivate(item)},
+                               {"readOnly", item->data(0, EntryReadOnly).toBool()},
                                {"children", children},
                                {"entries", entries}});
         return true;
@@ -255,13 +271,14 @@ bool write(const QString &file, const QDir &data, Tree *tree, Branch *branch,
           ARCHIVE_OK)
     return false;
   QJsonObject assets;
-  if (refs.size() > MaxNodes)
+  if (sources.size() > MaxNodes)
     return false;
   QSet<QString> hashes;
   qint64 remaining = MaxTotal;
-  for (const auto &ref : refs) {
-    QFile asset(data.filePath(ref));
-    if (!safePath(data, ref) || !asset.open(QIODevice::ReadOnly) ||
+  for (auto it = sources.cbegin(); it != sources.cend(); ++it) {
+    const auto &ref = it.key();
+    QFile asset(it.value().filePath(ref));
+    if (!safePath(it.value(), ref) || !asset.open(QIODevice::ReadOnly) ||
         asset.size() <= 0 || asset.size() > MaxFile ||
         asset.size() > remaining) {
       error = "无法打包素材：" + ref;
@@ -335,6 +352,7 @@ bool read(const QString &file, const QDir &data, Tree *tree, Branch *branch,
           if (++count > MaxNodes || level > MaxTreeDepth ||
               !obj["title"].isString() || !obj["body"].isString() ||
               !obj["rich"].isString() || !obj["private"].isBool() ||
+              (obj.contains("readOnly") && !obj["readOnly"].isBool()) ||
               !obj["children"].isArray() || !obj["entries"].isArray() ||
               (sub && !obj["entries"].toArray().isEmpty()) ||
               !validate(obj["children"].toArray(), sub, level + 1) ||
@@ -359,6 +377,7 @@ bool read(const QString &file, const QDir &data, Tree *tree, Branch *branch,
           item->setData(0, LineEnding, obj["eol"].toString());
           item->setData(0, EntryBom, obj["bom"].toBool());
           item->setData(0, Private, obj["private"].toBool());
+          item->setData(0, EntryReadOnly, obj["readOnly"].toBool());
           item->setData(0, Dirty, true);
           if (owner)
             branch->appendEntry(owner, item, parent);

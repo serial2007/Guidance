@@ -9,9 +9,9 @@ int run(int argc,char**argv){
  QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());
  QApplication app(argc,argv);app.setApplicationName("Test");
  preferences().setValue("fontSize",11);
- QString dir=data.path()+"/store";QDir().mkpath(dir+"/entries");
+ QString dir=data.path()+"/store";QDir().mkpath(dir+"/main");
  auto rec=[&](QString title,QString id,QString parent,bool priv=false){
-   const QString file = "entries/"+title+".md";
+   const QString file = "main/"+title+".md";
    req(MdStore::writeBytes(dir+"/"+file,title.toUtf8()),"write entry");
    QJsonObject o{{"title",title},{"file",file},{"kind","first"},{"id",id},{"parent",parent}};
    if(priv)o["private"]=true;return o;

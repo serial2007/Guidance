@@ -153,7 +153,7 @@ int run(int argc,char**argv){
     NotebookWindow d(dir);req(d.start(),"restart after lower");d.show();app.processEvents();
     auto *t=findTree(&d);auto *b=findBranch(&d);auto *p=findPage(&d);
     auto *item=b->current();
-    req(item&&item->text(0)=="Topic"&&item->data(0,EntryFile).toString()==entryFile,"lower persisted");
+    req(item&&item->text(0)=="Topic"&&item->data(0,EntryFile).toString()=="sub/Beta/Topic.md","lower persisted");
     auto *beta=itemOwner(item);
     req(item->childCount()==3&&Tree::isPrivate(item->child(0)),"private nested child persisted");
     req(p->toPlainText().contains("unsaved")&&p->toPlainText().contains(QChar::ObjectReplacementCharacter),"content persisted");

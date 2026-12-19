@@ -21,7 +21,15 @@ public:
   std::function<bool()> currentEntryPrivate;
   std::function<FileResult(const FileSearch &)> searchFiles;
   std::function<SourceFormat::Origins *()> sourceOrigins;
-  std::function<void()> paragraphDefaultsChanged;
+  std::function<void()> paragraphDefaultsChanged, fontDefaultsChanged;
+  void refreshDefaultFonts() {
+    preferences().sync();
+    for (auto *widget : QApplication::allWidgets())
+      if (auto *office = dynamic_cast<Office *>(widget); office && office->fontDefaultsChanged) {
+        office->fontDefaultsChanged();
+        office->sync();
+      }
+  }
   QTextBlockFormat paragraphDefault() const {
     const auto values = preferences().value("paragraph/global").toList();
     // A spacing-only preference leaves the automatic margins zoom-dependent.
@@ -101,7 +109,7 @@ private:
   QAction *markdownModeAction = nullptr;
   bool styleDisabled = false;
   QToolButton *markdownModeButton = nullptr;
-  QList<QAction *> pureDisabledActions;
+  QList<QAction *> pureDisabledActions, viewFormatActions;
   // A repeating tool and the sampled format brush share one selection mode.
   // Keep this separate from QAction::checked, which describes the selection.
   QAction *paintAction = nullptr;
@@ -240,14 +248,14 @@ private:
                             : " (" + action->shortcut().toString() + ")"));
   }
   bool parseScriptFont(const QString &text, QStringList &primary,
-                       QString &english) const {
+                       QString &english, bool allowSingle = false) const {
     primary.clear();
     english.clear();
     const QString trimmed = text.trimmed();
     const int sep = trimmed.lastIndexOf('+');
     const bool hasEnglish = sep > 0;
     const bool hasComma = trimmed.contains(',');
-    if (!hasEnglish && !hasComma)
+    if (!allowSingle && !hasEnglish && !hasComma)
       return false;
     const QString queuePart =
         hasEnglish ? trimmed.left(sep) : trimmed;
@@ -295,7 +303,7 @@ private:
     QSignalBlocker block(family);
     auto value = family->currentText();
     auto recent = preferences().value("recentFonts").toStringList();
-    showingCodeFonts = formatting->codeOnly();
+    showingCodeFonts = !page->isReadOnly() && formatting->codeOnly();
     // Probing glyph advances for every installed family takes hundreds of
     // milliseconds. Only the font picker needs the full dual-width list.
     pendingCodeFonts = showingCodeFonts && !expand && !family->hasFocus() &&
@@ -328,7 +336,44 @@ private:
         family->addItem(s);
     family->setCurrentText(value);
   }
+  double defaultPointSize() const {
+    return preferences().value("fontSize", QFontInfo(QApplication::font()).pointSizeF()).toDouble();
+  }
+  QString defaultFamilyName() const {
+    auto queue = preferences().value("fontQueue").toStringList();
+    if (queue.isEmpty() && preferences().contains("font"))
+      queue << preferences().value("font").toString();
+    const auto english = preferences().value("englishFontOverride").toString();
+    return queue.isEmpty() ? QStringLiteral("<默认>") : queue.join(",") + (english.isEmpty() ? QString() : "+" + english);
+  }
   void changeFont(bool changeSize, const QString &chosen = QString()) {
+    if (plainEditing)
+      return;
+    if (page->isReadOnly()) {
+      const auto value = (chosen.isEmpty() ? (changeSize ? size : family)->currentText() : chosen).trimmed();
+      if (changeSize) {
+        const auto points = value.toDouble();
+        if (value == "<默认>")
+          preferences().remove("fontSize");
+        else if (points >= 5 && points <= 200)
+          preferences().setValue("fontSize", points);
+        else
+          return;
+      } else {
+        QStringList queue;
+        QString english;
+        if (value != "<默认>") {
+          if (!parseScriptFont(value, queue, english, true))
+            return;
+          rememberRecentFont(value);
+        }
+        preferences().setValue("useFontQueue", queue.size() > 1);
+        Formatting::saveDefaultFamily(queue, english);
+      }
+      page->setFocus();
+      refreshDefaultFonts();
+      return;
+    }
     auto c = page->textCursor();
     if (!changeSize && formatting->codeOnly()) {
       const auto input = chosen.trimmed();
@@ -457,9 +502,9 @@ private:
   }
   void applyLineSpacing(double percent) {
     const auto c = page->textCursor();
-    if (!canFormatBody() || c.isNull())
+    if (plainEditing || c.isNull())
       return;
-    if (markdownModeAction->isChecked()) {
+    if (page->isReadOnly() || markdownModeAction->isChecked()) {
       saveLineSpacing(percent);
       return;
     }
@@ -519,13 +564,13 @@ private:
       applyLineSpacing(0);
     });
     connect(menu, &QMenu::aboutToShow, this, [this, makeDefault] {
-      makeDefault->setEnabled(!markdownModeAction->isChecked());
+      makeDefault->setEnabled(canFormatBody() && !markdownModeAction->isChecked());
     });
     menu->addAction("恢复为默认", this, [this] { applyLineSpacing(0); });
     spacingMenu->setMenu(menu);
     row->addWidget(lineSpacing);
     row->addWidget(spacingMenu);
-    formatBar->insertWidget(before, box);
+    viewFormatActions << formatBar->insertWidget(before, box);
     connect(lineSpacing, &QDoubleSpinBox::valueChanged, this, &Office::applyLineSpacing);
     connect(lineSpacing->findChild<QLineEdit *>(), &QLineEdit::returnPressed, page, [this] { page->setFocus(); });
   }
@@ -1433,22 +1478,27 @@ public:
     syncPainter();
     const bool pure = markdownModeAction && markdownModeAction->isChecked();
     updateAlignments(pure);
-    if (showingCodeFonts != formatting->codeOnly())
+    const bool global = page->isReadOnly() && !plainEditing;
+    if (showingCodeFonts != (!page->isReadOnly() && formatting->codeOnly()))
       fillFonts();
-    const bool allowFont = canFormatBody() && (!pure || showingCodeFonts);
+    const bool allowFont = global || (canFormatBody() && (!pure || showingCodeFonts));
+    family->setToolTip(global ? "字体（全局默认值）" : "字体");
+    size->setToolTip(global ? "字号（全局默认值）" : "字号");
     family->setEnabled(allowFont);
     size->setEnabled(allowFont);
     auto c = page->textCursor();
-    const bool spacingEnabled = canFormatBody() && !c.isNull() &&
-                                (pure || c.hasSelection() || (!Markdown::standaloneFormula(c.block()) &&
-                                                             !Markdown::horizontalRule(c.block())));
+    const bool globalSpacing = global || pure;
+    const bool spacingEnabled = !plainEditing && !c.isNull() &&
+        (globalSpacing || c.hasSelection() || (!Markdown::standaloneFormula(c.block()) &&
+                                              !Markdown::horizontalRule(c.block())));
     lineSpacing->setEnabled(spacingEnabled);
     spacingMenu->setEnabled(spacingEnabled);
-    lineSpacing->setToolTip(pure ? "行距（全局默认值）" : "行距（当前段落或选中段落）");
+    lineSpacing->setToolTip(globalSpacing ? "行距（全局默认值）" : "行距（当前段落或选中段落）");
     if (spacingEnabled) {
       const QSignalBlocker block(lineSpacing);
       const auto b = page->document()->findBlock(c.selectionStart());
-      const auto spacing = pure ? paragraphDefault().lineHeight() : LayoutMeta::logicalSpacing(b.blockFormat()).lineHeight();
+      const auto spacing = globalSpacing ? paragraphDefault().lineHeight()
+                                         : LayoutMeta::logicalSpacing(b.blockFormat()).lineHeight();
       lineSpacing->setValue(spacing > 0 ? spacing : Markdown::DefaultLineHeight);
     }
     auto f = page->currentCharFormat();
@@ -1523,17 +1573,14 @@ public:
       }
       double fallback = defaultFont().pointSizeF();
       if (fallback <= 0.1)
-        fallback = preferences()
-                       .value("fontSize",
-                              QFontInfo(QApplication::font()).pointSizeF())
-                       .toDouble();
+        fallback = defaultPointSize();
       return fallback;
     };
     QStringList familySignatures;
     QVector<QPair<QString, QTextCharFormat>> familySamples;
     QSet<qint64> sizeKeys;
     double minSelectedSize = 0.0;
-    if (c.hasSelection() && doc) {
+    if (!global && c.hasSelection() && doc) {
       const int start = c.selectionStart(), end = c.selectionEnd();
       for (auto b = doc->findBlock(start);
            b.isValid() && b.position() < end; b = b.next()) {
@@ -1570,15 +1617,17 @@ public:
     if (!family->hasFocus()) {
       const auto *sample = !c.hasSelection() ? &f :
           familySamples.size() == 1 ? &familySamples.first().second : nullptr;
-      const auto display = sample ? familyDisplay(*sample) : QString();
+      const auto display = global ? defaultFamilyName() : sample ? familyDisplay(*sample) : QString();
       auto *field = static_cast<ElidedLineEdit *>(family->lineEdit());
-      field->missingFamily = sample && sample->hasProperty(FontMeta::MissingFamilies) ? display : QString();
+      field->missingFamily = !global && sample && sample->hasProperty(FontMeta::MissingFamilies) ? display : QString();
       family->setCurrentText(display);
       family->lineEdit()->setCursorPosition(0);
       family->lineEdit()->deselect();
     }
     if (!size->hasFocus()) {
-      if (c.hasSelection() && sizeKeys.size() > 1) {
+      if (global) {
+        size->setCurrentText(formatFontSizeValue(defaultPointSize()));
+      } else if (c.hasSelection() && sizeKeys.size() > 1) {
         size->setCurrentText(formatFontSizeValue(minSelectedSize) + "+");
       } else {
         double shownSize =
@@ -1586,10 +1635,7 @@ public:
                 ? minSelectedSize
                 : displaySize(f);
         if (shownSize <= 0.1)
-          shownSize = preferences()
-                          .value("fontSize",
-                                 QFontInfo(QApplication::font()).pointSizeF())
-                          .toDouble();
+          shownSize = defaultPointSize();
         size->setCurrentText(formatFontSizeValue(shownSize));
       }
     }
@@ -1630,7 +1676,7 @@ public:
   }
   // The window supplies notebook operations; the menu owns their order.
   struct FileActions {
-    QAction *newEntry, *recent, *save, *saveAs, *readOnly, *privateView;
+    QAction *newEntry, *openFolder, *recent, *save, *saveAll, *saveAs, *readOnly, *privateView;
     QAction *recovery, *autoSave, *interval, *rollback;
     QAction *importHtml, *importUrl, *importEpub, *importArchive;
     QAction *exportEpub, *exportArchive;
@@ -1751,6 +1797,9 @@ public:
     for (QAction *action : pureDisabledActions)
       if (action)
         action->setEnabled(!on && canFormatBody());
+    if (page->isReadOnly() && !plainEditing)
+      for (auto *action : viewFormatActions)
+        action->setEnabled(true);
     if (paintAction && !painterLocked && !paintingSelection())
       setPainter(nullptr);
     sync();
@@ -1828,6 +1877,7 @@ public:
             openMarkdownFile();
         });
     openMdAction->setShortcut(QKeySequence::Open);
+    files.openFolder = file->addAction("打开文件夹…", QKeySequence("Ctrl+Shift+O"));
     file->addAction("打开日记本…", this, [this] {
       const auto dir = QFileDialog::getExistingDirectory(
           this, "打开日记本（选择空目录可新建）", QFileInfo(dataDirectory()).absolutePath());
@@ -1841,6 +1891,7 @@ public:
     file->addSeparator();
     files.save = file->addAction(image("document-save"), "保存");
     standard->addAction(files.save);
+    files.saveAll = file->addAction("全部保存", QKeySequence("Ctrl+Alt+S"));
     files.saveAs = file->addAction("另存为…", QKeySequence::SaveAs);
     files.readOnly = file->addAction("只读模式");
     files.readOnly->setCheckable(true);
@@ -2127,8 +2178,9 @@ public:
     sizeValidator->setNotation(QDoubleValidator::StandardNotation);
     sizeValidator->setLocale(QLocale::c());
     size->setValidator(sizeValidator);
-    for (auto *combo : {styles, family, size})
-      format->insertWidget(before, combo);
+    format->insertWidget(before, styles);
+    for (auto *combo : {family, size})
+      viewFormatActions << format->insertWidget(before, combo);
     buildLineSpacing(before);
     auto fontFamilyActivated = [this](const QString &chosen) {
       if (chosen == "字体选项…") {
@@ -2309,7 +2361,7 @@ public:
     auto addLineSpacing = [&](const QString &label, const QString &key,
                               int percent) {
       auto *a = spacing->addAction(label, this, [this, percent] {
-        if (!Formatting::protectedBlocks(page->textCursor()))
+        if (page->isReadOnly() || !Formatting::protectedBlocks(page->textCursor()))
           applyLineSpacing(percent);
       });
       a->setShortcut(QKeySequence(key));
@@ -2317,6 +2369,7 @@ public:
     addLineSpacing("单倍行距", "Ctrl+1", 100);
     addLineSpacing("1.5 倍行距", "Ctrl+5", 150);
     addLineSpacing("两倍行距", "Ctrl+2", 200);
+    viewFormatActions.append(spacing->actions());
     fmt->addSeparator();
     fmt->addActions({painter, commands["清除选中格式"]});
     auto *normalStyle =
@@ -2352,6 +2405,10 @@ public:
         }
         return next;
       };
+      if (page->isReadOnly()) {
+        changeFont(true, formatFontSizeValue(qBound(5.0, nextFor(defaultPointSize(), up), 200.0)));
+        return;
+      }
       double fallback = page->document()->defaultFont().pointSizeF();
       if (fallback <= 0)
         fallback = preferences().value("fontSize", 11.0).toDouble();
@@ -2390,6 +2447,7 @@ public:
         effects->addAction("减小字号", this, [bumpSize] { bumpSize(false); });
     shrink->setShortcut(QKeySequence("Ctrl+["));
     shrink->setIcon(image("format-font-size-less"));
+    viewFormatActions << grow << shrink << commands["字体和字号"];
     format->insertAction(commands["字体和字号"], grow);
     format->insertAction(commands["字体和字号"], shrink);
     effects->addSeparator();

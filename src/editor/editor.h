@@ -147,7 +147,6 @@ private:
     return value;
   }
   bool standaloneFile = false;
-  QString notebookRoot;
   bool automaticSource = false;
   bool contentDirty = false;
   bool sourceChanged = false;
@@ -2942,7 +2941,7 @@ private:
     bar->addAction(icon("M3 20L10 4h2l7 16M6 14h10M16 5h6M19 5v5"),
                    "字体和字号", this,
                    [this] {
-                     formatting.fonts([this] { applyGlobal(); },
+                     formatting.fonts([this] { office->refreshDefaultFonts(); },
                                       [this] { applyCodeFont(); });
                      page->reflowLayout();
                    });
@@ -4910,7 +4909,7 @@ public:
     connect(outline, &QTreeWidget::itemClicked, this, jump);
     connect(outline, &QTreeWidget::itemActivated, this, jump);
     office->openFontOptions = [this] {
-      formatting.fonts([this] { applyGlobal(); },
+      formatting.fonts([this] { office->refreshDefaultFonts(); },
                        [this] { applyCodeFont(); });
       page->reflowLayout();
     };
@@ -4922,6 +4921,10 @@ public:
     office->editMarginPresets = [this] { customizeMarginPresets(); };
     office->setFitLargeImages = [this](bool on) { page->setFitLargeImages(on); };
     office->reflowPage = [this] { page->reflowLayout(); };
+    office->fontDefaultsChanged = [this] {
+      applyGlobal();
+      page->reflowLayout();
+    };
     office->paragraphDefaultsChanged = [this] {
       page->paragraphDefault = office->paragraphDefault();
       page->reflowLayout();
@@ -5295,19 +5298,16 @@ public:
     return true;
   }
   void setAssetDirectory(const QString &dir, bool relocate = false) {
-    notebookRoot.clear();
     const auto oldBase = page->document()->baseUrl();
     page->document()->setBaseUrl(QUrl::fromLocalFile(dir + "/"));
     if (relocate)
       page->imageFiles.relocate(oldBase, page->document()->baseUrl());
   }
   QString assetDirectory() const { return page->document()->baseUrl().toLocalFile(); }
-  // File and page links are notebook-relative. Images are Markdown-relative.
   void setNotebookDirectory(const QString &dir) {
-    setAssetDirectory(QDir(dir).filePath("entries"));
-    notebookRoot = dir;
+    setAssetDirectory(QDir(dir).filePath("main"));
   }
-  QString linkDirectory() const { return notebookRoot.isEmpty() ? assetDirectory() : notebookRoot; }
+  QString linkDirectory() const { return assetDirectory(); }
   ViewPosition viewPosition() const {
     const bool raw = inSource();
     const auto cursor = raw ? source->textCursor() : page->textCursor();

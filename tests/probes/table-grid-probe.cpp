@@ -115,7 +115,7 @@ int run(int argc, char **argv) {
   QImage original;
   for (int pass = 0; pass < 3; ++pass) {
     if (pass == 2) {
-      const QDir entries(data.filePath("entries"));
+      const QDir entries(data.filePath("main"));
       for (const auto &file : entries.entryList({"*.html"}, QDir::Files))
         check(QFile::remove(entries.filePath(file)), "remove test style");
     }
@@ -139,7 +139,7 @@ int run(int argc, char **argv) {
       check(rendered.size() == original.size(), "grid dimensions from Markdown alone");
     check(notebook.close(), "close and save dictionary");
     if (!pass) {
-      const QDir entries(data.filePath("entries"));
+      const QDir entries(data.filePath("main"));
       const auto names = entries.entryList({"*.md"}, QDir::Files);
       check(names.size() == 1, "one saved body");
       QFile body(entries.filePath(names.first()));

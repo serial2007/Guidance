@@ -34,7 +34,7 @@ const QList<Command> &commands() {
     {"笔记本","locate","ID","standalone","定位正文、配套 HTML、图片目录和词条层级；独立文件用 --standalone 路径","locate --file 读书笔记"},
     {"笔记本","check","",page,"检查缺失正文、排版签名和图片引用，按问题分页","check"},
     {"笔记本","export","文件","","导出 ZIP；导出 EPUB 时用 --root 指定一级词条","export 笔记.zip"},
-    {"查询","read","ID","start end html standalone","读取 Markdown 和版本，可按起止行截取（含首尾）。--html 读取配套 HTML 原文；--standalone 路径读取独立文件","read --path entries/读书笔记.md --start 1 --end 20"},
+    {"查询","read","ID","start end html standalone","读取 Markdown 和版本，可按起止行截取（含首尾）。--html 读取配套 HTML 原文；--standalone 路径读取独立文件","read --path main/读书笔记.md --start 1 --end 20"},
     {"查询","search","关键词",page+" titles "+search,"查标题和正文，返回片段与行号；--titles 只查标题，--exact 关闭简繁通用","search 复习 --limit 10"},
     {"查询","search:context","关键词",page+" "+search,"逐行查正文，返回文件、行号和行文本","search:context 复习"},
     {"查询","outline","ID","offset limit","提取 Markdown 标题、层级和行号","outline --file 读书笔记"},
@@ -45,7 +45,10 @@ const QList<Command> &commands() {
     {"查询","backlinks","ID",page,"找出链接到指定词条的来源和行号","backlinks --file 读书笔记"},
     {"查询","unresolved","",page,"查找目标不存在的本地链接和图片","unresolved"},
     {"查询","assets","",page,"列出正文引用的图片、实际位置和来源行","assets"},
-    {"编辑","create","标题",targets+" secret "+input,"创建词条；--secret 与 --private 同用时创建私密词条","create 读书笔记 --text \"# 书单\""},
+    {"编辑","create","标题",targets+" secret mount mkdir new-file "+input,"创建词条；--secret 与 --private 同用时创建私密词条","create 读书笔记 --text \"# 书单\""},
+    {"编辑","mount","ID 路径","mkdir new-file","将文件或目录挂到词条，保留本地正文。--mkdir 新建目录，--new-file 新建文件","mount ID ../资料"},
+    {"编辑","convert-link","ID 路径","recursive","将页面保存到新文件并链接，--recursive 同时转换所有下级页面","convert-link ID ../读书.md"},
+    {"编辑","unmount","ID","recursive","解除挂载，恢复本地正文","unmount ID"},
     {"编辑","write","ID",edit+" html html-input if-html-match raw standalone","默认保留未变排版。--html 单改排版；--html-input 文件 同时提交两份；--raw 只写正文，原排版可能失效。独立文件用 --standalone 路径","write --file 读书笔记 --input 草稿.md --html-input 草稿.md.html"},
     {"编辑","append","ID",edit,"在正文末尾追加，不自动换行","append --file 读书笔记 --stdin"},
     {"编辑","prepend","ID",edit,"在正文开头插入，不自动换行","prepend --file 读书笔记 --stdin"},
@@ -68,7 +71,8 @@ const QList<Command> &commands() {
     {"窗口","action","操作","if-match","执行 actions 返回的操作，例如对选区加粗","action 加粗 --window 窗口ID"},
     {"窗口","undo","","if-match","撤销上一步编辑","undo --window 窗口ID"},
     {"窗口","redo","","if-match","重做上一步编辑","redo --window 窗口ID"},
-    {"窗口","save","","if-match","将窗口编辑保存到磁盘","save --window 窗口ID"}
+    {"窗口","save","","if-match all","保存当前界面，--all 保存本窗口全部词条","save --window 窗口ID"},
+    {"窗口","save-all","","if-match","保存本窗口全部词条","save-all --window 窗口ID"}
   };
   return all;
 }

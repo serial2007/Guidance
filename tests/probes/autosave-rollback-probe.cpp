@@ -11,20 +11,21 @@ static QString readMd(const QString&p){QFile f(p);req(f.open(QIODevice::ReadOnly
 int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  preferences().setValue("autoSave",false);preferences().setValue("undoLimit",50);
- QString dir=data.path()+"/store";QDir().mkpath(dir+"/entries/assets");
- QFile asset(dir+"/entries/assets/a.bin");req(asset.open(QIODevice::WriteOnly),"asset create");asset.write("ASSETDATA");asset.close();
- req(MdStore::writeBytes(dir+"/entries/Root.md", "hello assets/a.bin"),"root");
- const auto style = dir+"/entries/Root.md.html";
+ QString dir=data.path()+"/store";QDir().mkpath(dir+"/main/assets");
+ QFile asset(dir+"/main/assets/a.bin");req(asset.open(QIODevice::WriteOnly),"asset create");asset.write("ASSETDATA");asset.close();
+ req(MdStore::writeBytes(dir+"/main/Root.md", "hello assets/a.bin"),"root");
+ const auto style = dir+"/main/Root.md.html";
  QTextDocument original;
  original.setHtml("<b>hello</b> assets/a.bin");
  const auto initialHtml = QByteArray("<!-- Guidance file version=\"")+MdStore::Version+
                           "\" sha256=\""+MdStore::hash("hello assets/a.bin")+"\" -->\n"+
                           RichDocument::write(&original).toUtf8();
  req(MdStore::writeBytes(style, initialHtml),"initial formatting");
- req(MdStore::writeBytes(dir+"/entries/Child.md", "child body"),"child");
+ QDir().mkpath(dir+"/sub/Root");
+ req(MdStore::writeBytes(dir+"/sub/Root/Child.md", "child body"),"child");
  QJsonArray items;
- items.append(QJsonObject{{"title","Root"},{"file","entries/Root.md"},{"kind","first"},{"id","f0"},{"parent",""}});
- items.append(QJsonObject{{"title","Child"},{"file","entries/Child.md"},{"kind","second"},{"id","s0"},{"owner","f0"},{"parent",""}});
+ items.append(QJsonObject{{"title","Root"},{"file","main/Root.md"},{"kind","first"},{"id","f0"},{"parent",""}});
+ items.append(QJsonObject{{"title","Child"},{"file","sub/Root/Child.md"},{"kind","second"},{"id","s0"},{"owner","f0"},{"parent",""}});
  writeJsonFile(dir+"/notebook.json",QJsonObject{{"version",MdStore::Version},{"items",items}});
  NotebookWindow d(dir);req(d.start(),"start");d.resize(1100,700);d.show();app.processEvents();wait(50);
  Tree*tree=nullptr;Branch*branch=nullptr;for(auto*w:d.findChildren<QTreeWidget*>()){if(auto*t=dynamic_cast<Tree*>(w))tree=t;if(auto*b=dynamic_cast<Branch*>(w))branch=b;}req(tree&&branch,"views");
@@ -36,7 +37,7 @@ int run(int argc,char**argv){
  req(snapshots.size()==1,"per-window snapshot");
  const auto snap=cache.filePath(snapshots.first());
  req(QFile::exists(snap+"/notebook.json"),"snapshot notebook exists");
- req(QFile::exists(snap+"/entries/Root.md"),"snapshot entry exists");
+ req(QFile::exists(snap+"/main/Root.md"),"snapshot entry exists");
  const auto stale=cache.filePath(prefix+QString(32,'a'));
  req(QDir().mkdir(stale) && MdStore::writeBytes(stale+".lock","99999999\nGuidance\n\n"),"stale session");
  AppCache::reapSnapshots(cache);
@@ -68,24 +69,27 @@ int run(int argc,char**argv){
  req(childItem->data(0,Dirty).toBool(),"child dirty");req(rootItem->data(0,Dirty).toBool(),"owner root dirty from child");
  // wait > autosave delay: disk must remain original because autoSave off
  wait(600);
- req(readMd(dir+"/entries/Root.md")=="hello assets/a.bin","manual save required root disk unchanged");
- req(readMd(dir+"/entries/Child.md")=="child body","manual save child disk unchanged");
- // click save button clears markers and writes disk
+ req(readMd(dir+"/main/Root.md")=="hello assets/a.bin","manual save required root disk unchanged");
+ req(readMd(dir+"/sub/Root/Child.md")=="child body","manual save child disk unchanged");
+ // Saving the current page leaves the other draft untouched.
  saveAct->trigger();app.processEvents();
+ req(rootItem->data(0,Dirty).toBool()&&!childItem->data(0,Dirty).toBool(),"save only clears child");
+ req(readMd(dir+"/main/Root.md")=="hello assets/a.bin" && readMd(dir+"/sub/Root/Child.md").contains("Y"),"save only writes child");
+ for(auto *action:d.findChildren<QAction*>())if(action->text()=="全部保存")action->trigger();
  req(!rootItem->data(0,Dirty).toBool()&&!childItem->data(0,Dirty).toBool(),"save clears dirty");
- req(readMd(dir+"/entries/Root.md").contains("X"),"save wrote root");
- req(readMd(dir+"/entries/Child.md").contains("Y"),"save wrote child");
+ req(readMd(dir+"/main/Root.md").contains("X"),"save wrote root");
+ req(readMd(dir+"/sub/Root/Child.md").contains("Y"),"save wrote child");
  // now enable autosave and edit root, wait autosave; snapshot must stay original
  autoAction->setChecked(true);app.processEvents();req(preferences().value("autoSave").toBool(),"pref autosave on");
  // select root item
  tree->setCurrentItem(nullptr);app.processEvents();tree->setCurrentItem(rootItem);app.processEvents();
  QTextCursor c2(page->document());c2.movePosition(QTextCursor::End);page->setTextCursor(c2);QTest::keyClicks(page,"Z");app.processEvents();wait(600);
- req(!readMd(dir+"/entries/Root.md").contains("Z"),"autosave waits for configured interval");
+ req(!readMd(dir+"/main/Root.md").contains("Z"),"autosave waits for configured interval");
  QTimer*periodic=nullptr;for(auto*t:d.findChildren<QTimer*>())if(t->interval()==5*60*1000&&!t->isSingleShot()&&t->isActive())periodic=t;
  req(periodic,"periodic autosave timer active");
  QMetaObject::invokeMethod(periodic,"timeout",Qt::DirectConnection);app.processEvents();
- req(readMd(dir+"/entries/Root.md").contains("Z"),"autosave timeout wrote root");
- req(readMd(snap+"/entries/Root.md")=="hello assets/a.bin","snapshot unchanged after autosave");
+ req(readMd(dir+"/main/Root.md").contains("Z"),"autosave timeout wrote root");
+ req(readMd(snap+"/main/Root.md")=="hello assets/a.bin","snapshot unchanged after autosave");
  // rollback via action with auto modal confirm
  QTimer::singleShot(200,[&]{
    auto*w=QApplication::activeModalWidget();if(!w)return;
@@ -93,12 +97,12 @@ int run(int argc,char**argv){
    qobject_cast<QMessageBox*>(w)->button(QMessageBox::Yes)->click();
  });
  rollAct->trigger();app.processEvents();
- req(readMd(dir+"/entries/Root.md")=="hello assets/a.bin","rollback restored disk root");
- req(readMd(dir+"/entries/Child.md")=="child body","rollback restored disk child");
+ req(readMd(dir+"/main/Root.md")=="hello assets/a.bin","rollback restored disk root");
+ req(readMd(dir+"/sub/Root/Child.md")=="child body","rollback restored disk child");
  req(page->toPlainText()=="hello assets/a.bin","rollback reloaded editor");
  req(readMd(style).toUtf8()==initialHtml && page->document()->find("hello").charFormat().fontWeight()>=QFont::Bold,
      "rollback restored formatting");
- req(QFile::exists(dir+"/entries/assets/a.bin"),"asset kept after rollback");
+ req(QFile::exists(dir+"/main/assets/a.bin"),"asset kept after rollback");
  req(tree->entryAt(0)->data(0,Dirty).toBool()==false,"dirty cleared after rollback");
  // close with autosave off + dirty: cancel warning then discard
  autoAction->setChecked(false);app.processEvents();
@@ -118,7 +122,7 @@ int run(int argc,char**argv){
  });
  closed=d.close();app.processEvents();req(closed,"close discard succeeds");
  req(!QFileInfo::exists(snap) && !QFileInfo::exists(snap+".lock"),"session removed");
- req(readMd(dir+"/entries/Root.md")=="hello assets/a.bin","discard did not save");
+ req(readMd(dir+"/main/Root.md")=="hello assets/a.bin","discard did not save");
  std::cerr<<"ok\n";return 0;
 }
 } // namespace autosave_rollback_probe

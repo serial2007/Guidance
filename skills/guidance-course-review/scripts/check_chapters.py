@@ -24,7 +24,11 @@ def check(root, source, entry):
     if entry["title"].endswith("要点") or Path(entry["file"]).stem.endswith("要点"):
         raise ValueError("章名含多余后缀")
     note = root / entry["file"]
-    if note.parent != root / "entries" or note.is_symlink() or note.parent.is_symlink():
+    relative = Path(entry["file"])
+    if (not relative.parts or relative.parts[0] not in ("main", "sub")
+            or ".." in relative.parts or note.is_symlink()
+            or any((root / folder).is_symlink() for folder in relative.parents)
+            or not note.resolve().is_relative_to(root.resolve())):
         raise ValueError("非正常词条路径")
     text = note.read_text(encoding="utf-8-sig")
     links = images = 0
@@ -57,7 +61,7 @@ def check(root, source, entry):
                 images += 1
             else:
                 page = re.fullmatch(r"page=([1-9]\d*)", url.fragment)
-                total = page_count((source / path).resolve(strict=True))
+                total = page_count((source / relative.parent / path).resolve(strict=True))
                 if not page or int(page[1]) > total:
                     raise ValueError(f"页码无效：{href}")
                 shown = re.search(r"第\s*(\d+)(?:[–—至-](\d+))?\s*页", label)

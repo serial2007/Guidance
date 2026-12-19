@@ -46,6 +46,20 @@ def test(exe, home):
     entry = disk("create", "章节", "--owner", a, "--stdin", stdin=source.encode())
     c = entry["id"]
     d = disk("create", "小节", "--parent", c)["id"]
+    index_path = book / "notebook.json"
+    original = index_path.read_bytes()
+    protected = json.loads(original)
+    next(row for row in protected["items"] if row["id"] == a)["readOnly"] = True
+    index_path.write_text(json.dumps(protected, ensure_ascii=False), encoding="utf-8")
+    assert disk("locate", d)["locked"] and disk("read", c)["entry"]["readOnly"]
+    assert not disk("locate", b)["locked"]
+    disk("append", d, "--text", "x", code=4)
+    disk("write", c, "--text", "x", code=4)
+    run("write", "--standalone", disk("locate", d)["absolutePath"], "--text", "x", code=4)
+    disk("create", "不允许", "--parent", c, code=4)
+    disk("delete", a, "--recursive", code=4)
+    assert disk("read", c)["markdown"] == source
+    index_path.write_bytes(original)
     secret = disk("create", "私密", "--private", "--secret", "--parent", a)["id"]
     child = disk("create", "隐藏", "--owner", secret, "--private", "--text", "象征")["id"]
     disk("read", child, code=3)
@@ -82,14 +96,14 @@ def test(exe, home):
     assert disk("read", "--path", found["absolutePath"], "--start", "1", "--end", "1")["markdown"] == "# 题目\r\n"
     assert disk("search:context", "象徵")["items"][0]["line"] == 3
     note = ("# 测试\n- [ ] 一项 #项目/进行中\n```md\n- [ ] 忽略 #隐藏\n```\n"
-            "[引用](entries/章节二.md#题目) ![图](assets/缺图.png)\n")
+            "[引用](../sub/第二章/章节二.md#题目) ![图](assets/缺图.png)\n")
     sample = disk("create", "样例", "--text", note)["id"]
     assert disk("tags")["items"] == [{"tag": "项目/进行中", "count": 1}]
     assert disk("outline", sample)["items"][0]["text"] == "测试"
     assert disk("wordcount", sample)["lines"] == 6
     assert disk("backlinks", c)["items"][0]["id"] == sample
     assert disk("links", sample)["items"][0]["anchor"] == "题目"
-    assert Path(disk("unresolved")["items"][0]["target"]) == book / "entries/assets/缺图.png"
+    assert Path(disk("unresolved")["items"][0]["target"]) == book / "main/assets/缺图.png"
     assert disk("check")["items"][0]["issue"] == "missingImage"
     tasks = disk("tasks", "--todo")["items"]
     assert len(tasks) == 1 and tasks[0]["line"] == 2
@@ -104,6 +118,31 @@ def test(exe, home):
     assert result["failed"] == 2 and result["results"][1]["markdown"].startswith("前言")
     disk("delete", twin)
     disk("delete", sample)
+    assert found["entry"]["file"] == "sub/第二章/章节二.md"
+    assert disk("locate", d)["entry"]["file"] == "sub/第二章/章节二/小节.md"
+    linked = home / "资料" / "新页面.md"
+    converted = disk("convert-link", c, linked, "--recursive")
+    assert converted["count"] == 2 and converted["entry"]["mount"].startswith("../")
+    assert linked.read_bytes() == (book / found["entry"]["file"]).read_bytes()
+    assert (linked.parent / "新页面/小节.md").exists()
+    disk("append", c, "--text", "已链接")
+    assert linked.read_text(encoding="utf8").endswith("已链接")
+    disk("unmount", c, "--recursive")
+    assert not disk("read", c)["markdown"].endswith("已链接")
+    disk("convert-link", c, linked, code=4)
+    disk("mount", c, linked)
+    assert disk("read", c)["markdown"].endswith("已链接")
+    disk("unmount", c)
+    folder = disk("create", "资料", "--mount", home / "目录", "--mkdir")["id"]
+    assert (home / "目录").is_dir()
+    disk("write", folder, "--text", "x", code=4)
+    disk("delete", folder)
+    assert (home / "目录").is_dir()
+    third = book / "main/发现/外部.md"
+    third.parent.mkdir(parents=True)
+    third.write_bytes(b"external")
+    assert disk("read", "--path", third)["markdown"] == "external"
+    third.unlink()
     test_companions(run, disk, home, version)
     disk("export", "all.zip")
     with zipfile.ZipFile(home / "all.zip") as archive:

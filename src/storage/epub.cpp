@@ -443,7 +443,8 @@ bool write(const QString &file, const QDir &data, const Book &book, QString &err
   QHash<QString, QString> images;
   auto chapter = [&](const Section &section, const QString &id) {
     ChapterDocument doc;
-    doc.setBaseUrl(QUrl::fromLocalFile(data.absolutePath() + "/"));
+    const auto base = section.directory.isEmpty() ? data : QDir(section.directory);
+    doc.setBaseUrl(QUrl::fromLocalFile(base.absolutePath() + "/"));
     if (!RichDocument::read(&doc, section.rich))
       Formula::readMarkdown(&doc, section.body, [](const QString &source, bool display, double size) {
         return Formula::makeFormat(source, display, size, 1);
@@ -476,7 +477,8 @@ bool write(const QString &file, const QDir &data, const Book &book, QString &err
         remote = true;
         continue;
       }
-      if (!images.contains(src)) {
+      const auto imageKey = url.isRelative() ? base.absoluteFilePath(src) : src;
+      if (!images.contains(imageKey)) {
         const auto name = url.path();
         QImage pixels;
         if (src.startsWith("data:image/"))
@@ -485,7 +487,7 @@ bool write(const QString &file, const QDir &data, const Book &book, QString &err
           pixels.load(url.toLocalFile());
         else if (url.isRelative() && url.host().isEmpty() && !QDir::isAbsolutePath(name) &&
                  !QDir::cleanPath(name).startsWith("../"))
-          pixels.load(data.filePath(name));
+          pixels.load(base.filePath(name));
         QByteArray bytes;
         QBuffer buffer(&bytes);
         buffer.open(QIODevice::WriteOnly);
@@ -496,10 +498,10 @@ bool write(const QString &file, const QDir &data, const Book &book, QString &err
           error = "无法打包图片：" + src.left(200);
           return false;
         }
-        images.insert(src, ref);
+        images.insert(imageKey, ref);
         manifest += "<item id=\"" + key + "\" href=\"" + ref + "\" media-type=\"image/png\"/>";
       }
-      tag.setAttribute("src", images.value(src));
+      tag.setAttribute("src", images.value(imageKey));
     }
     const auto href = id + ".xhtml";
     manifest += "<item id=\"" + id + "\" href=\"" + href +

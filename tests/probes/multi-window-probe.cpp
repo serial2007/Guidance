@@ -154,6 +154,8 @@ int run(int argc, char **argv) {
         "concurrent additions merged and refreshed");
   check(view<Branch>(*other)->current() && other->findChild<QTextEdit *>()->toPlainText() == "independent",
         "merge keeps branch selection and body");
+  // Renaming the owner now also moves the chapter on disk.
+  action(*other, "只读模式")->trigger();
   first->currentItem()->setText(0, "Renamed");
   action(a, "保存")->trigger();
   check(QTest::qWaitFor([&] {
@@ -161,7 +163,11 @@ int run(int argc, char **argv) {
     return selected && selected->text(0) == "Renamed";
   }, 4000), "read-only selection follows rename by ID");
   check(source->isReadOnly() && !page->isReadOnly() &&
-        !MdStore::tryWriteLock(data.filePath("entries/Renamed.md")), "writer owns renamed file");
+        !MdStore::tryWriteLock(data.filePath("main/Renamed.md")), "writer owns renamed file");
+  check(QTest::qWaitFor([&] {
+    return view<Branch>(*other)->current()->data(0, EntryFile).toString() == "sub/Renamed/Chapter.md";
+  }, 4000), "chapter follows renamed folder");
+  action(*other, "只读模式")->trigger();
   auto *del = action(*first, "递归删除…");
   int prompts = 0;
   QTimer confirm;
@@ -183,7 +189,7 @@ int run(int argc, char **argv) {
   reader->close();
   other->close();
   check(a.close(), "close writer");
-  const auto path = data.filePath("entries/Chapter.md");
+  const auto path = data.filePath("sub/Renamed/Chapter.md");
   NotebookWindow x(data.path(), path), y(data.path(), path);
   check(x.start() && y.start(), "standalone opens");
   auto *p = y.findChild<QTextEdit *>();

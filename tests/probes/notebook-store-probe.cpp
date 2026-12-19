@@ -14,7 +14,7 @@ int run(int argc, char **argv) {
   QTemporaryDir temp;
   dataDirectory() = temp.path();
   const QDir dir(temp.path());
-  check(dir.mkpath("entries"), "create entries");
+  check(dir.mkpath("main"), "create entries");
   auto write = [&](QString path, QByteArray bytes) {
     QFile f(dir.filePath(path));
     check(f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size(),
@@ -26,8 +26,10 @@ int run(int argc, char **argv) {
     return f.readAll();
   };
   const QString title = "中 [ab] (1) & 2";
-  const auto first = MdStore::allocateEntryFile(title, {("entries/" + title + ".md").toCaseFolded()});
-  const auto b = MdStore::allocateEntryFile(MdStore::entryBaseName("NUL"), {});
+  const auto first = MdStore::allocateEntryFile(title, {("main/" + title + ".md").toCaseFolded()});
+  const auto folder = MdStore::childFolder(first, true);
+  check(dir.mkpath(folder), "create nested folder");
+  const auto b = MdStore::allocateEntryFile(MdStore::entryBaseName("NUL"), {}, folder);
   QJsonArray items{QJsonObject{{"title", title},
                                {"file", first},
                                {"kind", "first"},
@@ -43,7 +45,7 @@ int run(int argc, char **argv) {
       "第一行\r\n\r\n![](assets/a.png)\r\n\r\n`![](assets/example.png)`";
   write("notebook.json", old);
   write(first, body.toUtf8());
-  write("entries/" + title + ".md", "external");
+  write("main/" + title + ".md", "external");
   {
     NotebookWindow d(temp.path());
     QTimer::singleShot(0, [] {
@@ -84,7 +86,12 @@ int run(int argc, char **argv) {
           "private visibility follows the process-wide setting");
     privacy->setChecked(true);
     privateView = true;
-    tree->setCurrentItem(tree->entryAt(0));
+    Item *owner = nullptr;
+    for (int i = 0; i < tree->entryCount(); ++i)
+      if (Tree::isPrivate(tree->entryAt(i)))
+        owner = tree->entryAt(i);
+    check(owner, "find private owner");
+    tree->setCurrentItem(owner);
     branch->selectItem(branch->topLevelItem(0));
   };
   {
@@ -98,12 +105,12 @@ int run(int argc, char **argv) {
               !dir.exists("notebook.md"),
           "JSON still manages structure");
     const auto a = records.first().toObject()["file"].toString();
-    check(b == "entries/_NUL.md" && read(b) == "**原始**",
+    check(b == folder + "/_NUL.md" && read(b) == "**原始**",
           "plain markdown, Windows-safe name");
     check(read(b + ".html").startsWith("<!-- Guidance file version=\"" +
               index["version"].toString().toUtf8() + "\" sha256=\"" + MdStore::hash(read(b)) + "\" -->\n"),
           "entry HTML shares the notebook version and hashes the Markdown bytes");
-    check(read("entries/" + title + ".md") == "external" && a.endsWith("-2.md"),
+    check(read("main/" + title + ".md") == "external" && a.endsWith("-2.md"),
           "do not overwrite user markdown");
     check(read(a) == body.toUtf8(),
           "relative image path, literal code, CRLF");
@@ -161,7 +168,7 @@ int run(int argc, char **argv) {
   }
   {
     const auto original = read(b);
-    const auto cache = read("entries/_NUL.md.html");
+    const auto cache = read(b + ".html");
     auto revision = MdStore::hash(original);
     MdStore::SaveBatch batch;
     QString error;
@@ -170,11 +177,11 @@ int run(int argc, char **argv) {
               batch.stage(dir.filePath("missing/notebook.json"), old, error),
           "stage changes");
     check(!batch.commit(error) && read(b) == original &&
-              read("entries/_NUL.md.html") == cache,
+              read(b + ".html") == cache,
           "late write failure restores body and cache");
   }
   {
-    const QString occupied = "entries/刚创建.md";
+    const QString occupied = "main/刚创建.md";
     const auto original = read(b);
     MdStore::SaveBatch batch;
     QString error;
@@ -194,8 +201,8 @@ int run(int argc, char **argv) {
     auto *page = d.findChild<QTextEdit *>();
     auto *tree =
         d.findChild<QSplitter *>()->widget(0)->findChild<QTreeWidget *>();
-    check(tree && tree->topLevelItemCount() == 2, "recent and one entry");
-    auto *root = tree->topLevelItem(1);
+    check(tree && tree->topLevelItemCount() == 4, "recent, indexed and two discovered pages");
+    auto *root = tree->currentItem();
     const auto before = read("notebook.json");
     const auto firstFile = root->data(0, EntryFile).toString();
     const auto original = read(b);
@@ -211,14 +218,14 @@ int run(int argc, char **argv) {
       }
     });
     check(!d.close() && conflict && read(b) == "external edit" &&
-              read("notebook.json") == before && !dir.exists("entries/改名.md") &&
+              read("notebook.json") == before && !dir.exists("main/改名.md") &&
               root->data(0, EntryFile).toString() == firstFile,
           "conflict prevents partial rename and preserves external edit");
     write(b, original);
     check(MdStore::writeBytes(dir.filePath(firstFile), "another external edit"),
           "external editor replaces file by atomic rename");
     check(d.close() && read(firstFile) == "another external edit" &&
-              dir.exists("entries/改名.md") && read(b).contains("未保存"),
+              dir.exists("main/改名.md") && read("sub/改名/_NUL.md").contains("未保存"),
           "retry saves edits without deleting externally changed old path");
   }
   {
@@ -227,11 +234,11 @@ int run(int argc, char **argv) {
     openPrivateChild(d);
     auto *tree =
         d.findChild<QSplitter *>()->widget(0)->findChild<QTreeWidget *>();
-    auto *root = tree->topLevelItem(1);
+    auto *root = tree->currentItem();
     check(root->text(0) == "改名" &&
-              root->data(0, EntryFile) == "entries/改名.md",
+              root->data(0, EntryFile) == "main/改名.md",
           "index follows renamed body");
-    write("entries/目标.md", "occupied");
+    write("main/目标.md", "occupied");
     root->setText(0, "目标");
     QAction *save = nullptr, *rollback = nullptr;
     for (auto *a : d.findChildren<QAction *>()) {
@@ -242,11 +249,11 @@ int run(int argc, char **argv) {
     }
     check(save && rollback, "actions");
     save->trigger();
-    check(read("entries/目标.md") == "occupied" &&
-              dir.exists("entries/目标-2.md") && !dir.exists("entries/改名.md"),
+    check(read("main/目标.md") == "occupied" &&
+              dir.exists("main/目标-2.md") && !dir.exists("main/改名.md"),
           "rename clears only unchanged old file");
     const auto saved = read("notebook.json");
-    write("entries/改名.md", "external replacement");
+    write("main/改名.md", "external replacement");
     bool refused = false;
     QTimer::singleShot(0, [&] {
       auto *box =
@@ -262,8 +269,8 @@ int run(int argc, char **argv) {
       });
     });
     rollback->trigger();
-    check(refused && read("entries/改名.md") == "external replacement" &&
-              read("notebook.json") == saved && dir.exists("entries/目标-2.md"),
+    check(refused && read("main/改名.md") == "external replacement" &&
+              read("notebook.json") == saved && dir.exists("main/目标-2.md"),
           "rollback cannot overwrite a replacement at the old path");
     check(d.close(), "close after rejected rollback");
   }

@@ -163,9 +163,8 @@ public:
     if (file.isEmpty())
       return;
     // A managed entry must never bypass its privacy flag via File > Open.
-    const auto root = QDir(QFileInfo(index).absoluteDir().canonicalPath()).filePath("entries");
-    const auto relative = QDir(root).relativeFilePath(file);
-    if (relative.startsWith("../") || QDir::isAbsolutePath(relative))
+    const auto relative = QFileInfo(index).absoluteDir().relativeFilePath(file);
+    if (!relative.startsWith("main/") && !relative.startsWith("sub/"))
       visit("file:" + file);
   }
   void reconcile(const QHash<QString, Item *> &visible, const QHash<QString, QString> &renamed = {}) {

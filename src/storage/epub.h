@@ -5,6 +5,7 @@ namespace Epub {
 struct Section {
   QString title, body, rich;
   int parent = -1;
+  QString directory;
 };
 struct Book {
   Section front;

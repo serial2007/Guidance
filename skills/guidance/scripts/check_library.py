@@ -42,7 +42,13 @@ def index(root):
         uid, name = row.get("id"), row.get("file", "")
         require(uid and uid not in items and "title" in row, f"items[{n}] ID 重复或缺少字段")
         require(row.get("kind") in ("first", "second"), f"{uid} 类型无效")
-        require(re.fullmatch(r"entries/(?!\.)[^/\\:\x00]+\.md", name), f"{uid} 路径无效")
+        prefix = "main" if row["kind"] == "first" else "sub"
+        require(name.startswith(prefix + "/") and name.lower().endswith(".md")
+                and all(part and not part.startswith(".") and part.lower() != "assets"
+                        and not re.search(r"[\\:\x00]", part) for part in name.split("/")),
+                f"{uid} 路径无效")
+        require(isinstance(row.get("readOnly", False), bool) and isinstance(row.get("mount", ""), str),
+                f"{uid} 只读或链接字段无效")
         require(name.casefold() not in paths, f"{uid} 文件路径冲突")
         paths.add(name.casefold())
         items[uid] = row
@@ -126,7 +132,7 @@ def main():
         items = index(root)
         selected = list(dict.fromkeys(args.id)) if args.id else list(items)
         require(all(uid in items for uid in selected), "指定的 ID 不在索引中")
-        for path in (root / "entries", root / "entries" / "assets"):
+        for path in (root / "main", root / "sub"):
             require(not redirected(path), "条目目录为链接或联接，跳过读取")
     except (OSError, ValueError) as exc:
         print(f"索引检查失败：{exc}")
@@ -135,6 +141,10 @@ def main():
     for uid in selected:
         path = root / items[uid]["file"]
         try:
+            parent = path.parent
+            while parent != root:
+                require(not redirected(parent), "条目目录为链接或联接")
+                parent = parent.parent
             raw = read(path)
             body = raw.decode("utf-8-sig")
             status = cache_status(path.with_name(path.name + ".html"), raw)

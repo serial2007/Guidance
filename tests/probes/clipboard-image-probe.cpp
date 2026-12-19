@@ -25,7 +25,7 @@ int run(int argc,char**argv){
    auto imgs=imagesIn(page->document());req(imgs.size()==1,"one image required");
    auto name=imgs.first().cf.toImageFormat().name();
    req(name.startsWith("assets/")&&name.endsWith(".png"),"local PNG reference: "+name.left(100));
-   return QImage(dir+"/entries/"+name).convertToFormat(QImage::Format_ARGB32);
+   return QImage(dir+"/main/"+name).convertToFormat(QImage::Format_ARGB32);
  };
  if(qEnvironmentVariableIsSet("GUIDANCE_TEST_EXTERNAL_IMAGE")){
    const auto expected=QApplication::clipboard()->image().convertToFormat(QImage::Format_ARGB32);
@@ -173,8 +173,8 @@ int run(int argc,char**argv){
   key(Qt::Key_V);req(storedImage()==shot,"screenshot exact pixels");
   auto imgs=imagesIn(page->document());req(imgs.size()==1,"raw png screenshot inserted");
   auto im=imgs.first().cf.toImageFormat();req(im.width()>0&&im.height()>0,"pasted image has dimensions");
-  req(!im.name().isEmpty()&&QFile::exists(dir+"/entries/"+im.name()),"pasted image saved to asset");
-  QImage stored(dir+"/entries/"+im.name());req(stored.size()==shot.size(),"pasted image size preserved");
+  req(!im.name().isEmpty()&&QFile::exists(dir+"/main/"+im.name()),"pasted image saved to asset");
+  QImage stored(dir+"/main/"+im.name());req(stored.size()==shot.size(),"pasted image size preserved");
  }
  // 2) screenshot clipboard with image/png + empty HTML img (typical browser/screenshot hybrid)
  {
@@ -197,7 +197,7 @@ int run(int argc,char**argv){
   auto*m=new QMimeData;m->setUrls({QUrl::fromLocalFile(pngPath)});QApplication::clipboard()->setMimeData(m);app.processEvents();
   page->pasteRich();app.processEvents();page->reflowLayout();app.processEvents();
   req(storedImage()==shot,"local image URL imported");
-  const auto path=dir+"/entries/assets/原图 中文.png";
+  const auto path=dir+"/main/assets/原图 中文.png";
   req(shot.save(path),"existing asset");
   for(bool copy:{false,true}){
    action("粘贴图片复制到素材目录")->setChecked(copy);
@@ -264,7 +264,7 @@ int run(int argc,char**argv){
   req(text.contains(QString::fromUtf8("列表甲"))&&text.contains(QString::fromUtf8("列表乙")),"web list text pasted");
   bool bold=false,link=false,list=false;for(auto b=page->document()->begin();b.isValid();b=b.next()){if(b.textList())list=true;for(auto it=b.begin();!it.atEnd();++it){auto cf=it.fragment().charFormat();if(it.fragment().text().contains(QString::fromUtf8("加粗内容"))&&cf.fontWeight()>=QFont::Bold)bold=true;if(cf.isAnchor())link=true;}}
   req(bold,"web bold preserved");req(link,"web link preserved");req(list,"web list preserved");
-  auto imgs=imagesIn(page->document());req(imgs.size()==1,"web html image one");QImage webimg(dir+"/entries/"+imgs.first().cf.toImageFormat().name());req(!webimg.isNull()&&webimg.size()==shot.size(),"web html image stored");
+  auto imgs=imagesIn(page->document());req(imgs.size()==1,"web html image one");QImage webimg(dir+"/main/"+imgs.first().cf.toImageFormat().name());req(!webimg.isNull()&&webimg.size()==shot.size(),"web html image stored");
  }
  // 7) HTML-only image (no image/png MIME) works too
  {
@@ -320,7 +320,7 @@ int run(int argc,char**argv){
    req(!copied.isEmpty()&&QImage(sourceFolder.filePath(copied)).convertToFormat(shot.format())==shot,
        "source paste copies assets across directories");
    ed->showSource(false);
-   ed->setAssetDirectory(dir+"/entries");
+   ed->setAssetDirectory(dir+"/main");
   }
   {
     ed->load("","");QApplication::clipboard()->setImage(shot);key(Qt::Key_V);

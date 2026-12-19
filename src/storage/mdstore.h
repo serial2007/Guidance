@@ -17,7 +17,13 @@ WriteLock tryWriteLock(const QString &path);
 WriteLock tryIndexLock(const QDir &dir);
 QString richFile(const QString &file);
 QString entryBaseName(const QString &title);
-QString allocateEntryFile(const QString &base, const QSet<QString> &used);
+QString allocateEntryFile(const QString &base, const QSet<QString> &used,
+                          const QString &folder = QStringLiteral("main"));
+QString childFolder(const QString &parentFile, bool second);
+QString notebookForFile(const QString &file);
+bool prepareFolder(const QDir &dir, const QString &folder);
+bool discover(const QDir &dir, QJsonArray &items);
+bool copyAssets(const QDir &from, const QDir &to, const QString &body, QString &error);
 bool readEntry(const QDir &dir, const QString &file, QString &body,
                QString &rich, bool &bom, QByteArray &revision);
 // Entries and standalone files share a sibling HTML document keyed to the text
@@ -56,4 +62,12 @@ bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
 void removeEntry(const QDir &dir, const QString &file,
                  const QByteArray &revision);
 bool validPath(const QString &file);
+QString mountPath(const QDir &dir, const QString &link);
+QString contentPath(const QDir &dir, const QJsonObject &item);
+QString folderPage(const QDir &folder);
+bool readContent(const QDir &dir, const QJsonObject &item, QString &body, QString &rich,
+                 bool &bom, QByteArray &revision);
+bool planMount(const QDir &dir, QJsonObject &row, const QString &destination,
+               bool createFolder, bool createFile, bool convert, SaveBatch &batch, QString &error);
+void rebaseLinks(QString &text, const QDir &from, const QDir &to, bool html = false);
 } // namespace MdStore

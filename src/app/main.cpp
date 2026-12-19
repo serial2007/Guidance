@@ -10,7 +10,7 @@ static QString documentArgument(const QStringList &args) {
     if (arg.startsWith('-'))
       continue;
     const QFileInfo file(arg);
-    if (file.isFile())
+    if (file.isFile() || file.isDir())
       return file.absoluteFilePath();
   }
   return {};
@@ -83,12 +83,13 @@ int main(int argc, char **argv) {
   applyInterfaceStyle(preferences().value("style", "Fusion").toString());
   applyCursorBlink(preferences().value("cursorBlink", true).toBool());
   dataDirectory() = resolveDataDirectory();
-  const QString dir = dataDirectory();
+  const auto argument = documentArgument(app.arguments());
+  const QString dir = QFileInfo(argument).isDir() ? QFileInfo(argument).canonicalFilePath() : dataDirectory();
   if (!QDir().mkpath(dir)) {
     QMessageBox::critical(nullptr, "无法创建数据目录", dir);
     return 1;
   }
-  if (!NotebookWindow::openWindow(dir, documentArgument(app.arguments())))
+  if (!NotebookWindow::openWindow(dir, argument))
     return 1;
   Formula::prewarm();
   const int result = app.exec();

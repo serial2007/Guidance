@@ -913,6 +913,17 @@ public:
     page->viewport()->update();
   }
 
+  static void saveDefaultFamily(const QStringList &queue, const QString &english) {
+    preferences().remove("font");
+    if (queue.isEmpty()) {
+      preferences().remove("fontQueue");
+      preferences().remove("englishFontOverride");
+      preferences().setValue("useFontQueue", false);
+    } else {
+      preferences().setValue("fontQueue", queue);
+      preferences().setValue("englishFontOverride", english);
+    }
+  }
   void fonts(std::function<void()> applyGlobal,
              std::function<void()> applyCodeFont = {}) {
     auto sizeRow = [](QFormLayout *form, QDoubleSpinBox *points) {
@@ -924,7 +935,7 @@ public:
       form->addRow("字号", row);
       return reset;
     };
-    if (codeOnly()) {
+    if (!page->isReadOnly() && codeOnly()) {
       QDialog dialog(page);
       dialog.setWindowTitle("代码字体和字号");
       QFormLayout form(&dialog);
@@ -961,8 +972,8 @@ public:
     if (!all.contains(QApplication::font().family()))
       all.prepend(QApplication::font().family());
     auto cursor = page->textCursor();
-    const bool selected = cursor.hasSelection();
-    const auto currentFormat = cursor.charFormat();
+    const bool selected = !page->isReadOnly() && cursor.hasSelection();
+    const auto currentFormat = page->isReadOnly() ? QTextCharFormat{} : cursor.charFormat();
     QStringList queue;
     QString english;
     if (currentFormat.hasProperty(FontMeta::Queue) ||
@@ -1264,16 +1275,7 @@ public:
       preferences().setValue("recentFonts", recent.mid(0, 10));
     }
     if (result == 1) {
-      if (defaultFontMode) {
-        preferences().remove("fontQueue");
-        preferences().remove("englishFontOverride");
-        preferences().remove("font");
-        preferences().setValue("useFontQueue", false);
-      } else {
-        preferences().setValue("fontQueue", finalQueue);
-        preferences().setValue("englishFontOverride", finalEnglish);
-        preferences().remove("font");
-      }
+      saveDefaultFamily(finalQueue, finalEnglish);
       preferences().setValue("fontSize", finalSize);
       preferences().sync();
       if (applyGlobal)

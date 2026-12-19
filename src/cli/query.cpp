@@ -71,12 +71,12 @@ bool Query::add(QJsonObject row) {
 
 bool Query::scan(const QJsonObject &entry) {
   const auto id = entry["id"].toString(), file = entry["file"].toString();
-  const auto path = dir.absoluteFilePath(file);
+  const auto path = MdStore::contentPath(dir, entry);
   QString body, rich;
   QByteArray rev;
   bool bom;
   QJsonObject source{{"id",id},{"file",file},{"absolutePath",path}};
-  if (!MdStore::readEntry(dir, file, body, rich, bom, rev)) {
+  if (!MdStore::readContent(dir, entry, body, rich, bom, rev)) {
     if (command == "check") {
       source["issue"] = "unreadable";
       return add(source);
@@ -167,7 +167,7 @@ bool Query::scan(const QJsonObject &entry) {
       row["href"] = href;
       row["text"] = m.captured(3);
       row["image"] = image;
-      const auto url = documentLink(href, image ? QFileInfo(path).absolutePath() : dir.absolutePath());
+      const auto url = documentLink(href, QFileInfo(path).isDir() ? path : QFileInfo(path).absolutePath());
       if (url.isLocalFile()) {
         const auto to = href.startsWith('#') ? path : QDir::cleanPath(url.toLocalFile());
         const bool exists = QFileInfo::exists(to);

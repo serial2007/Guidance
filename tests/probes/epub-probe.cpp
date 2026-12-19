@@ -126,7 +126,7 @@ int run(int argc, char **argv) {
     const auto body = pages.first()->data(0, Body).toString();
     const auto image = QRegularExpression("assets/[a-f0-9]+\\.png").match(body).captured();
     check(body.contains("**粗体**") && body.contains("https://example.org") && !image.isEmpty() &&
-              QImage(to + "/entries/" + image).convertToFormat(picture.format()) == picture,
+              QImage(to + "/main/" + image).convertToFormat(picture.format()) == picture,
           "chapter emphasis, links and local picture: " + body);
   };
   {
