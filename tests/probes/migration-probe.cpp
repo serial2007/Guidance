@@ -63,7 +63,8 @@ int run(int argc, char **argv) {
           .toJson();
   write("entries/b.json", legacy);
   preferences().setValue("lastEntryFile", "entries/b.json");
-  auto openPrivateChild = [](Diary &d) {
+  bool privateView = false;
+  auto openPrivateChild = [&](Diary &d) {
     Tree *tree = nullptr;
     Branch *branch = nullptr;
     for (auto *view : d.findChildren<QTreeWidget *>()) {
@@ -76,6 +77,14 @@ int run(int argc, char **argv) {
               d.windowTitle().contains("最近的文件") &&
               preferences().value("lastEntryFile") == ":recent",
           "private migration target is not restored");
+    QAction *privacy = nullptr;
+    for (auto *action : d.findChildren<QAction *>())
+      if (action->text() == "私密视图")
+        privacy = action;
+    check(privacy && privacy->isChecked() == privateView && tree->entryAt(0)->isHidden() != privateView,
+          "private visibility follows the process-wide setting");
+    privacy->setChecked(true);
+    privateView = true;
     tree->setCurrentItem(tree->entryAt(0));
     branch->selectItem(branch->topLevelItem(0));
   };

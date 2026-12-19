@@ -41,11 +41,9 @@ int run(int argc,char**argv){
     const auto bf=b.blockFormat();
     const bool inTable=QTextCursor(b).currentTable()!=nullptr;
     if(bf.headingLevel()>0)req(bf.topMargin()>0.01&&bf.bottomMargin()>0.01,tag+" heading spacing");
-    bool displayFormula=false;
     for(auto it=b.begin();!it.atEnd();++it){
       auto frag=it.fragment();auto cf=frag.charFormat();
       if(FormulaMeta::isFormula(cf)){
-        if(cf.property(FormulaMeta::Display).toBool())displayFormula=true;
         const auto im=cf.toImageFormat();const double w10=cf.property(FormulaMeta::WidthAt10).toDouble();
         const double h10=cf.property(FormulaMeta::HeightAt10).toDouble();const double fs=cf.property(FormulaMeta::FontSize).toDouble();
         req(std::isfinite(im.width())&&im.width()>0.5&&std::isfinite(im.height())&&im.height()>0.5,tag+" formula geometry");
@@ -68,9 +66,9 @@ int run(int argc,char**argv){
         }
       }
     }
-    if(displayFormula&&!inTable)req(bf.topMargin()>0.01&&bf.bottomMargin()>0.01,tag+" display formula spacing");
+    if(Markdown::standaloneFormula(b)&&!inTable)req(bf.topMargin()>0.01&&bf.bottomMargin()>0.01,tag+" display formula spacing");
     if(Markdown::code(b)&&!inTable){
-      const bool prev=Markdown::code(b.previous()),next=Markdown::code(b.next());
+      const bool prev=Markdown::sameCodeBlock(b,b.previous()),next=Markdown::sameCodeBlock(b,b.next());
       if(!prev)req(bf.topMargin()>0.01,tag+" code top spacing");
       if(!next)req(bf.bottomMargin()>0.01,tag+" code bottom spacing");
     }

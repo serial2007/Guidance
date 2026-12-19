@@ -2,9 +2,10 @@
 #include "tests/testfonts.h"
 #include <QtTest/QTest>
 #include <iostream>
+#include <stdexcept>
 
 namespace corpus_render_probe {
-static void req(bool c,const QString&m){if(!c){std::cerr<<"FAIL "<<m.toStdString()<<"\n";exit(1);}}
+static void req(bool c,const QString&m){if(!c)throw std::runtime_error(m.toStdString());}
 static QAction*findAction(QObject*root,const QString&text){for(auto*a:root->findChildren<QAction*>())if(a->text()==text)return a;return nullptr;}
 static void setChecked(QAction*a,bool on){if(!a)return;if(a->isChecked()!=on)a->trigger();}
 struct Stats{int blocks=0,formulas=0,codeBlocks=0,headings=0;};
@@ -23,7 +24,7 @@ static QString outsideCodeFences(const QString &md){
  return out;
 }
 static double contrast(QColor a,QColor b){auto lum=[](QColor c){double r=c.redF(),g=c.greenF(),bl=c.blueF();auto f=[](double v){return v<=0.03928?v/12.92:std::pow((v+0.055)/1.055,2.4);};return 0.2126*f(r)+0.7152*f(g)+0.0722*f(bl);};double x=lum(a),y=lum(b);return (std::max(x,y)+0.05)/(std::min(x,y)+0.05);}
-int run(int argc,char**argv){
+int run(int argc,char**argv) try {
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  TestFonts().apply();
  preferences().setValue("fontSize",11);preferences().setValue("zoom",0);preferences().setValue("codeWrap",true);preferences().setValue("fitLargeImages",true);preferences().setValue("fitLargeTables",true);preferences().setValue("pureMarkdown",false);
@@ -49,11 +50,9 @@ int run(int argc,char**argv){
     req(std::isfinite(bf.topMargin())&&std::isfinite(bf.bottomMargin()),QString(tag)+" finite margins");
     req(bf.topMargin()>=-0.01&&bf.bottomMargin()>=-0.01,QString(tag)+" nonnegative margins");
     const int lv=bf.headingLevel();if(lv>0){req(bf.topMargin()>0.01&&bf.bottomMargin()>0.01,QString(tag)+" heading spacing");}
-    bool displayFormula=false;
     for(auto it=b.begin();!it.atEnd();++it){
       const auto frag=it.fragment();const auto cf=frag.charFormat();
       if(FormulaMeta::isFormula(cf)){
-        if(cf.property(FormulaMeta::Display).toBool())displayFormula=true;
         const auto im=cf.toImageFormat();const double fs=cf.property(FormulaMeta::FontSize).toDouble();
         req(std::isfinite(im.width())&&im.width()>0.5&&std::isfinite(im.height())&&im.height()>0.5,QString(tag)+" formula geometry");
         const double w10=cf.property(FormulaMeta::WidthAt10).toDouble(),h10=cf.property(FormulaMeta::HeightAt10).toDouble();
@@ -64,12 +63,12 @@ int run(int argc,char**argv){
         req(cf.property(FormulaMeta::InlinePadTop).toDouble()>=-0.01&&cf.property(FormulaMeta::InlinePadBottom).toDouble()>=-0.01,QString(tag)+" formula pads");
       }
     }
-    if(displayFormula)req(bf.topMargin()>0.01&&bf.bottomMargin()>0.01,QString(tag)+" display formula spacing");
+    if(Markdown::standaloneFormula(b)&&!QTextCursor(b).currentTable())
+      req(bf.topMargin()>0.01&&bf.bottomMargin()>0.01,QString(tag)+" display formula spacing");
     if(Markdown::code(b)){
-      const bool prev=Markdown::code(b.previous()),next=Markdown::code(b.next());
-      if(!prev)req(bf.topMargin()>0.01,QString(tag)+" code block top spacing");
-      if(!next)req(bf.bottomMargin()>0.01,QString(tag)+" code block bottom spacing");
-      if(prev&&next){req(bf.topMargin()<0.01&&bf.bottomMargin()<0.01,QString(tag)+" code block internal margins");}
+      const bool prev=Markdown::sameCodeBlock(b,b.previous()),next=Markdown::sameCodeBlock(b,b.next());
+      req(prev ? bf.topMargin()<0.01 : bf.topMargin()>0.01,QString(tag)+" code block top spacing");
+      req(next ? bf.bottomMargin()<0.01 : bf.bottomMargin()>0.01,QString(tag)+" code block bottom spacing");
     }
     const QRectF br=doc->documentLayout()->blockBoundingRect(b);
     req(std::isfinite(br.width())&&std::isfinite(br.height())&&br.height()>=0.0,QString(tag)+" block bounds finite");
@@ -166,5 +165,8 @@ int run(int argc,char**argv){
  }
  req(processed==files.size(),"all corpus files processed");
  std::cerr<<"ok corpus files="<<processed<<"\n";return 0;
+} catch (const std::runtime_error &error) {
+  std::cerr << "FAIL " << error.what() << '\n';
+  return 1;
 }
 } // namespace corpus_render_probe

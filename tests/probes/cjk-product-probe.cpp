@@ -260,7 +260,7 @@ int run(int argc,char**argv){
    int highlight=0;
    for(int x=qRound(start.left()*dpr);x<qRound(end*dpr);++x)
      for(int y=qRound(start.top()*dpr);y<qRound((start.bottom()+1)*dpr);++y)
-       highlight+=selected.pixelColor(x,y)==page->palette().highlight().color();
+       highlight+=selected.pixel(x,y)!=pixels.pixel(x,y);
    req(highlight>(end-start.left())*start.height()*dpr*dpr/3,"selection covers a whole Chinese cell");
    req(page->textCursor().selectedText()=="中" && page->cursorForPosition(start.center()).position()==c.position()-1,
        "cell boundary hit test and selection match");
