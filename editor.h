@@ -5412,6 +5412,7 @@ private:
 public:
   bool linkPage = false;
   bool singleClickLinks() const { return linkPage || !linksRequireCtrl(); }
+  void cancelLinkPress() { pressedLink = {}; }
   std::function<void(const QString &)> openImage;
   std::function<void()> selectionFinished;
   MarkdownSourceEdit() {
@@ -9346,6 +9347,19 @@ private:
           return true;
         clickPoint.reset();
       } else if (event->type() == QEvent::MouseButtonRelease) {
+        const auto *mouse = static_cast<QMouseEvent *>(event);
+        // A drag stays a drag even if the selection collapses again, or
+        // another copy of the same URL lies under the release point.
+        if (mouse->button() == Qt::LeftButton &&
+            (!clickPoint || (mouse->globalPosition() - *clickPoint).manhattanLength() >= 3)) {
+          pressedLink.clear();
+          source->cancelLinkPress();
+          if (!controlLink.href.isEmpty()) {
+            controlLink = {};
+            clickPoint.reset();
+            return true;
+          }
+        }
         clickPoint.reset();
       }
       // Qt replaces the second press with a double-click. Keep link activation
@@ -9538,6 +9552,8 @@ private:
           pressedLink = rich && mouse->modifiers() == Qt::NoModifier && (page->linkPage || !linksRequireCtrl())
                             ? page->anchorAt(pos) : QString();
           controlLink = control ? target() : MarkdownSourceEdit::Link{};
+          if (!controlLink.href.isEmpty())
+            clickPoint = mouse->globalPosition();
           return !controlLink.href.isEmpty();
         }
         // A captured press owns its release even when Ctrl was released

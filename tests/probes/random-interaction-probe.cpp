@@ -97,8 +97,12 @@ int run(int argc, char **argv) {
            (int(f.fontStrikeOut()) << 4) | (int(f.fontUnderline()) << 5);
   };
   QList<int> expected(text.size(), 0);
+  using Marker = QTextBlockFormat::MarkerType;
+  bool checked = false;
   auto verify = [&] {
     check(page->toPlainText() == original, "text changed unexpectedly");
+    check(page->document()->find("任务").blockFormat().marker() ==
+              (checked ? Marker::Checked : Marker::Unchecked), "task state diverged");
     auto c = page->document()->find(text);
     const int start = c.selectionStart();
     for (int j = 0; j < text.size(); ++j) {
@@ -114,7 +118,7 @@ int run(int argc, char **argv) {
   int style = 0;
   arm(styles[style]);
   for (int i = 0; i < steps; ++i) {
-    const auto op = random.bounded(13);
+    const auto op = random.bounded(16);
     fprintf(stderr, "%d: ", i);
     auto *view = page->viewport();
     if (op < 4) {
@@ -181,10 +185,29 @@ int run(int argc, char **argv) {
       QTest::keyClick(page, Qt::Key_Y, Qt::ControlModifier);
       check(page->toPlainText() == after, "redo tab");
       QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
+    } else if (op == 13) {
+      const bool cancel = random.bounded(2);
+      const bool undo = !cancel && random.bounded(2);
+      fprintf(stderr, "task cancel=%d undo=%d\n", cancel, undo);
+      page->setTextCursor(page->document()->find(text));
+      page->verticalScrollBar()->setValue(0);
+      const auto box = point(page, "任务", 0) - QPoint(10, 0);
+      QTest::mousePress(view, Qt::LeftButton, {}, box);
+      QTest::mouseRelease(view, Qt::LeftButton, {}, cancel ? point(page, "任务", 1) : box);
+      app.processEvents();
+      if (!cancel)
+        checked = !checked;
+      verify();
+      if (undo) {
+        QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
+        checked = !checked;
+      }
     } else {
-      const bool raw = op == 10, readOnly = op == 11;
+      const bool interrupted = op >= 14;
+      const bool raw = op == 10 || (interrupted && random.bounded(2));
+      const bool readOnly = op == 11 || (interrupted && random.bounded(2));
       const bool ctrl = random.bounded(2);
-      fprintf(stderr, "click raw=%d readOnly=%d ctrl=%d\n", raw, readOnly, ctrl);
+      fprintf(stderr, "link op=%d raw=%d readOnly=%d ctrl=%d\n", op, raw, readOnly, ctrl);
       if (readOnly)
         editor->fileActions().readOnly->trigger();
       if (raw)
@@ -192,14 +215,40 @@ int run(int argc, char **argv) {
       app.processEvents();
       check(editor->isReadOnly() == readOnly && editor->inSource() == raw, "link view mode");
       auto click = [&](auto *edit) {
-        edit->setTextCursor(edit->document()->find(title));
+        // The source can contain style delimiters inside the formatted text.
+        const QString old = raw ? QString("标题") : text;
+        const auto &label = raw && edit->document()->find(title).isNull() ? href : title;
+        const auto selection = edit->document()->find(interrupted ? old : label);
+        check(!selection.isNull(), "missing selection target");
+        edit->setTextCursor(selection);
         edit->verticalScrollBar()->setValue(0);
-        const auto pos = point(edit, title, random.bounded(1, int(title.size())));
+        const auto pos = point(edit, label, random.bounded(1, int(title.size())));
+        if (raw && static_cast<MarkdownSourceEdit *>(source)->linkAt(pos).href != href) {
+          fprintf(stderr, "%s\n", qPrintable(source->toPlainText().left(500)));
+          check(false, "source link target changed");
+        }
         const int before = opened;
+        if (op == 14) {
+          QTest::mousePress(edit->viewport(), Qt::LeftButton, Qt::ControlModifier, pos);
+          QTest::mouseRelease(edit->viewport(), Qt::LeftButton, ctrl ? Qt::ControlModifier : Qt::NoModifier,
+                              ctrl ? point(edit, old, 1) : pos);
+          check(opened == before && edit->textCursor().selectedText() == old, "cancelled Ctrl-click");
+          return;
+        }
+        if (op == 15) {
+          const auto from = point(edit, label, 1), to = point(edit, label, 6);
+          QTest::mousePress(edit->viewport(), Qt::LeftButton, {}, ctrl ? from : to);
+          QTest::mouseMove(edit->viewport(), (from + to) / 2);
+          QTest::mouseMove(edit->viewport(), ctrl ? to : from);
+          QTest::mouseRelease(edit->viewport(), Qt::LeftButton, Qt::ControlModifier, ctrl ? to : from);
+          check(opened == before, "late Ctrl followed link");
+          check(edit->textCursor().hasSelection(), "late Ctrl lost drag selection");
+          return;
+        }
         QTest::mouseClick(edit->viewport(), Qt::LeftButton, ctrl ? Qt::ControlModifier : Qt::NoModifier, pos);
         check(opened == before + 1, "single link activation");
         if (ctrl)
-          check(edit->textCursor().selectedText() == title, "Ctrl-click lost selection");
+          check(edit->textCursor().selectedText() == label, "Ctrl-click lost selection");
       };
       if (raw)
         click(source);

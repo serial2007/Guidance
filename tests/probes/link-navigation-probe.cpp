@@ -61,7 +61,7 @@ static void captionClicks(const QTemporaryDir &root) {
   auto *editor = editorFor(window);
   auto *page = window.findChild<QTextEdit *>();
   auto *source = window.findChild<QMarkdownTextEdit *>();
-  editor->load("[" + title + "](" + href + ")", {});
+  editor->load("[" + title + "](" + href + ")\n\n[另一处链接](" + href + ")", {});
   page->setAlignment(Qt::AlignHCenter);
   QApplication::processEvents();
   QStringList clicks;
@@ -102,6 +102,17 @@ static void captionClicks(const QTemporaryDir &root) {
       QTest::mouseMove(view, point(8));
       QTest::mouseRelease(view, Qt::LeftButton, Qt::ControlModifier, point(8));
       check(clicks.size() == 3 && edit->textCursor().hasSelection(), "late Ctrl does not follow a drag");
+      edit->moveCursor(QTextCursor::Start);
+      QTest::mousePress(view, Qt::LeftButton, {}, pos);
+      QTest::mouseMove(view, point(8));
+      QTest::mouseMove(view, pos);
+      QTest::mouseRelease(view, Qt::LeftButton, {}, pos);
+      check(clicks.size() == 3, "returning to the drag origin is not a click");
+      auto second = edit->document()->find("另一处链接");
+      second.setPosition(second.selectionStart() + 2);
+      QTest::mousePress(view, Qt::LeftButton, Qt::ControlModifier, pos);
+      QTest::mouseRelease(view, Qt::LeftButton, Qt::ControlModifier, edit->cursorRect(second).center());
+      check(clicks.size() == 3, "distinct anchors with identical destinations");
     }
     editor->setReadOnly(false);
   };
