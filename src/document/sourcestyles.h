@@ -125,28 +125,9 @@ Format difference(const Format &cached, const Format &original, const Format &cu
   return result;
 }
 
-template<class Map>
-bool restore(QTextDocument *doc, const Map &current, const SourceFormat::Origins &origins,
-             const Map &baseline, QTextDocument *original) {
-  QTextDocument old;
-  old.setUndoRedoEnabled(false);
-  old.setDefaultFont(doc->defaultFont());
-  if (!RichDocument::read(&old, origins.rich))
-    return false;
-  const auto from = offsets(&old, baseline);
-  const auto raw = offsets(original, baseline);
-  const auto to = offsets(doc, current);
-  struct Position { int cached = -1, parsed = -1; };
-  QVector<Position> at(origins.text.size());
-  for (int i = 0; i < from.size(); ++i)
-    if (from[i] >= 0)
-      at[from[i]].cached = i;
-  for (int i = 0; i < raw.size(); ++i)
-    if (raw[i] >= 0)
-      at[raw[i]].parsed = i;
-  auto previous = [&](int pos) {
-    return at.value(origins.original(to[pos]));
-  };
+struct Position { int cached = -1, parsed = -1; };
+template<class Previous>
+bool restoreMapped(QTextDocument *doc, QTextDocument &old, QTextDocument *original, Previous previous) {
   bool restored = false;
   QTextCursor edit(doc);
   edit.beginEditBlock();
@@ -223,5 +204,28 @@ bool restore(QTextDocument *doc, const Map &current, const SourceFormat::Origins
   }
   edit.endEditBlock();
   return restored;
+}
+
+template<class Map>
+bool restore(QTextDocument *doc, const Map &current, const SourceFormat::Origins &origins,
+             const Map &baseline, QTextDocument *original) {
+  QTextDocument old;
+  old.setUndoRedoEnabled(false);
+  old.setDefaultFont(doc->defaultFont());
+  if (!RichDocument::read(&old, origins.rich))
+    return false;
+  const auto from = offsets(&old, baseline);
+  const auto raw = offsets(original, baseline);
+  const auto to = offsets(doc, current);
+  QVector<Position> at(origins.text.size());
+  for (int i = 0; i < from.size(); ++i)
+    if (from[i] >= 0)
+      at[from[i]].cached = i;
+  for (int i = 0; i < raw.size(); ++i)
+    if (raw[i] >= 0)
+      at[raw[i]].parsed = i;
+  return restoreMapped(doc, old, original, [&](int pos) {
+    return at.value(origins.original(to[pos]));
+  });
 }
 } // namespace SourceStyles

@@ -28,6 +28,8 @@ constexpr int Original = QTextFormat::UserProperty + 60;
 constexpr int Rotation = QTextFormat::UserProperty + 61;
 constexpr int WantedWidth = QTextFormat::UserProperty + 62;
 constexpr int WantedHeight = QTextFormat::UserProperty + 63;
+// 1 = authored width, 2 = authored width and height. Auto-fit is display only.
+constexpr int ExplicitSize = QTextFormat::UserProperty + 64;
 }
 
 namespace FontMeta {
@@ -720,8 +722,11 @@ inline void layoutTable(QTextTable *table, QList<int> widths, int padding) {
 }
 inline QList<int> widths(QTextTable *table) {
   QList<int> result;
+  // Qt accepts negative HTML cell widths. Treat them like missing widths:
+  // signed weights could otherwise cancel the remaining columns during fit.
   for (auto w : table->format().columnWidthConstraints())
-    result << (w.type() == QTextLength::FixedLength ? qRound(w.rawValue()) : 0);
+    result << (w.type() == QTextLength::FixedLength && w.rawValue() > 0
+                   ? qRound(qMin(w.rawValue(), qreal(QWIDGETSIZE_MAX))) : 0);
   return result;
 }
 inline QList<int> baseWidths(QTextTable *table) {
@@ -730,7 +735,7 @@ inline QList<int> baseWidths(QTextTable *table) {
     return QList<int>(table->columns(), 0);
   QList<int> result;
   for (const auto &w : f.property(TableMeta::BaseWidths).toStringList())
-    result << w.toInt();
+    result << qMax(0, w.toInt());
   return result.size() == table->columns() ? result : widths(table);
 }
 inline int basePadding(QTextTable *table) {
@@ -1093,6 +1098,7 @@ inline void read(QTextDocument *doc, QString source) {
       if (!m.hasMatch())
         continue;
       f.setWidth(qBound(1, m.captured(1).toInt(), 8192));
+      f.setProperty(ImageMeta::ExplicitSize, m.captured(2).isEmpty() ? 1 : 2);
       if (!m.captured(2).isEmpty())
         f.setHeight(qBound(1, m.captured(2).toInt(), 8192));
       f.setProperty(QTextFormat::ImageAltText, alt.left(m.capturedStart()));
@@ -1188,6 +1194,18 @@ inline QString span(const QTextFragment &frag, bool inHeading = false,
   return "<span style=\"" + css.join(';') + "\">" + text + "</span>";
 }
 
+// A typed space can inherit the preceding character's style. CommonMark
+// requires non-whitespace next to the inner edges of emphasis delimiters.
+inline QString wrapEmphasis(const QString &text, bool bold, bool italic, bool strike) {
+  const auto inner = QStringView(text).trimmed();
+  if (inner.isEmpty() || (!bold && !italic && !strike))
+    return text;
+  const auto start = inner.data() - text.constData();
+  const QString stars((bold ? 2 : 0) + int(italic), '*');
+  const QString deletion = strike ? "~~" : "";
+  return text.left(start) + deletion + stars + inner + stars + deletion + text.mid(start + inner.size());
+}
+
 // Let Qt write the Markdown structure. Replace only runs its writer cannot
 // express.
 inline QString write(QTextDocument *doc, bool pure = false) {
@@ -1196,6 +1214,15 @@ inline QString write(QTextDocument *doc, bool pure = false) {
   std::unique_ptr<QTextDocument> pureDoc;
   if (pure) {
     pureDoc = cloneDocument(doc);
+    // GFM has no cell spans. Expand them on the export copy only, leaving
+    // the contents in the top-left cell instead of repeating them.
+    for (auto *table : tables(pureDoc.get()))
+      for (int row = 0; row < table->rows(); ++row)
+        for (int col = 0; col < table->columns(); ++col) {
+          const auto cell = table->cellAt(row, col);
+          if (cell.rowSpan() > 1 || cell.columnSpan() > 1)
+            table->splitCell(row, col, 1, 1);
+        }
     QList<FormatChange> changes;
     for (auto b = pureDoc->begin(); b.isValid(); b = b.next()) {
       for (auto it = b.begin(); !it.atEnd(); ++it) {
@@ -1313,7 +1340,8 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         auto img = f.toImageFormat();
         QString alt = img.stringProperty(QTextFormat::ImageAltText);
         alt.replace(']', "&#93;").replace('|', "&#124;");
-        if (!pure) {
+        const int dimensions = f.intProperty(ImageMeta::ExplicitSize);
+        if (!pure || dimensions) {
           const double width = f.hasProperty(ImageMeta::WantedWidth)
                                    ? f.doubleProperty(ImageMeta::WantedWidth)
                                    : ZoomMeta::baseImageWidth(f);
@@ -1323,7 +1351,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
           if (width > 0) {
             alt += QTextCursor(b).currentTable() ? ";size=" : "|";
             alt += QString::number(qRound(width));
-            if (height > 0)
+            if (height > 0 && dimensions != 1)
               alt += "x" + QString::number(qRound(height));
           }
         }
@@ -1332,8 +1360,11 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         value = ("![" + alt + "](" + name + ")").repeated(frag.length());
       } else {
         const bool heading = b.blockFormat().headingLevel() > 0;
-        // A local Chinese/Latin font switch must not split one link or web style.
-        if (f.isAnchor() || (f.hasProperty(FontMeta::MissingFamilies) && !special(f))) {
+        const bool bold = !heading && f.fontWeight() >= QFont::Bold;
+        const bool emphasized = bold || f.fontItalic() || f.fontStrikeOut();
+        // Join script-specific display fonts before deciding whether a space
+        // is at the edge of the style or inside a phrase like "中断驱动 I/O".
+        if (f.isAnchor() || (!special(f) && (emphasized || f.hasProperty(FontMeta::MissingFamilies)))) {
           auto logical = [](QTextCharFormat cf) {
             FontMeta::restoreFamilies(cf);
             if (cf.boolProperty(FontMeta::AutoFamily))
@@ -1369,7 +1400,6 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         }
         // Qt's Markdown writer consults the installed font face. A font with
         // no bold or italic face must not erase the requested emphasis.
-        const bool bold = !heading && f.fontWeight() >= QFont::Bold;
         if (value.isEmpty() && f.isAnchor()) {
           const auto label = combined.isNull() ? frag.text() : combined;
           const bool bracketed = frag.position() > b.position() &&
@@ -1397,9 +1427,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
             }
             if (depth)
               value.replace('[', "\\[").replace(']', "\\]");
-            const QString emphasis((bold ? 2 : 0) + int(f.fontItalic()), '*');
-            const QString strike = f.fontStrikeOut() ? "~~" : "";
-            value = strike + emphasis + value + emphasis + strike;
+            value = wrapEmphasis(value, bold, f.fontItalic(), f.fontStrikeOut());
           }
           if (bracketed) {
             // Qt adds spaces around a link between literal brackets. Keep
@@ -1417,26 +1445,15 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         // Qt suppresses inline emphasis in headings along with the heading's
         // own bold weight. Only the latter is implied by the leading hashes.
         const bool headingEmphasis = heading && (f.fontItalic() || f.fontStrikeOut());
-        if (value.isEmpty() && !special(f) && (bold || f.fontItalic() || f.fontStrikeOut())) {
+        if (value.isEmpty() && !special(f) && emphasized) {
           const QFontInfo face(f.font());
-          const auto text = combined.isNull() ? frag.text() : combined;
-          // A tab at a style boundary belongs outside the delimiters:
-          // "**word<TAB>**" is literal text to a Markdown parser.
-          if (text.startsWith('\t') || text.endsWith('\t') ||
+          auto text = combined.isNull() ? frag.text() : combined;
+          if (!combined.isNull() || text.front().isSpace() || text.back().isSpace() ||
               headingEmphasis || (bold && (!face.bold() || QTextCursor(b).currentTable())) ||
               (f.fontItalic() && !face.italic())) {
-            auto inner = text.trimmed();
-            if (inner.isEmpty() && text.contains('\t'))
-              value = text;
-            else if (!inner.isEmpty()) {
-              const int start = text.indexOf(inner);
-              const int end = start + inner.size();
-              inner.replace('\\', "\\\\").replace('*', "\\*").replace('`', "\\`")
-                   .replace('_', "\\_").replace('|', "\\|");
-              const QString marker((bold ? 2 : 0) + int(f.fontItalic()), '*');
-              const QString strike = f.fontStrikeOut() ? "~~" : "";
-              value = text.left(start) + strike + marker + inner + marker + strike + text.mid(end);
-            }
+            text.replace('\\', "\\\\").replace('*', "\\*").replace('`', "\\`")
+                .replace('_', "\\_").replace('|', "\\|");
+            value = wrapEmphasis(text, bold, f.fontItalic(), f.fontStrikeOut());
           }
         }
       }

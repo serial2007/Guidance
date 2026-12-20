@@ -1,12 +1,13 @@
 # Build from the checked-out source: cd packaging/arch && makepkg
 pkgname=guidance
 pkgver=2026.12.20
-pkgrel=2
+pkgrel=5
 pkgdesc='Offline Markdown notebook, dictionary and diary'
 arch=('x86_64' 'aarch64')
 url='https://github.com/serial2007/Guidance'
 license=('MIT' 'Apache-2.0' 'LGPL-3.0-or-later')
 depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'icu' 'libarchive' 'zlib' 'gcc-libs' 'glibc' 'shared-mime-info' 'desktop-file-utils')
+optdepends=('languagetool: offline spelling and grammar checking (Chinese, English, Japanese and other languages)')
 makedepends=('cmake' 'ninja')
 
 build() {

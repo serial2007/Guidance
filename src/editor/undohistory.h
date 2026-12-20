@@ -7,6 +7,10 @@
 // contentsChange reports the affected range after the edit. Keep its previous
 // contents in a mirror, so normal typing copies only the affected paragraph.
 class UndoHistory : public QObject {
+public:
+  struct Version { QString markdown, html; };
+  std::function<Version(const Version &, int, int)> swapVersion;
+private:
   struct State {
     int block; // -1 for a whole document (frames, lists, checkpoints)
     int count, replaceCount;
@@ -18,6 +22,7 @@ class UndoHistory : public QObject {
     SourceFormat::Origins origins;
     std::optional<QTextCharFormat> typingFormat;
     int literalStart = -1, delimiterWidth = 0;
+    std::optional<Version> version;
 
     static QTextCursor range(QTextDocument *doc, int block, int count) {
       QTextCursor c(doc);
@@ -146,6 +151,7 @@ class UndoHistory : public QObject {
                        {}, {}, pos + removed, pos, {}, origins});
         } else {
           past.append(State::capture(mirror.get(), block, pos + removed, pos, oldCount, newCount));
+          past.last().origins = origins;
         }
         resizeRecorded = resizing;
         if (past.size() > undoLimit)
@@ -154,7 +160,7 @@ class UndoHistory : public QObject {
       future.clear();
     }
     newCommand = automatic;
-    if (source)
+    if (source || !automatic)
       origins.replace(pos, removed, added);
     if (local && source)
       syncSource(block, oldCount, newCount);
@@ -268,6 +274,23 @@ public:
   }
   bool canUndo() const { return !past.isEmpty(); }
   bool canRedo() const { return !future.isEmpty(); }
+  // A conversion can change only the hidden companion, with no character
+  // change for Qt to record. Keep both representations in one undo step.
+  void checkpoint(Version version, const QTextCursor &cursor) {
+    future.clear();
+    if (undoLimit > 0) {
+      State state{};
+      state.block = -1;
+      state.anchor = cursor.anchor();
+      state.position = cursor.position();
+      state.version = std::move(version);
+      past.append(std::move(state));
+      if (past.size() > undoLimit)
+        past.removeFirst();
+    }
+    newCommand = true;
+    notify();
+  }
   void setUndoSelection(int anchor, int pos) {
     if (!past.isEmpty()) {
       past.last().anchor = anchor;
@@ -291,6 +314,16 @@ public:
     QScopedValueRollback<bool> guard(restoring, true);
     const auto state = from.takeLast();
     const auto cursor = edit->textCursor();
+    if (state.version) {
+      State inverse{};
+      inverse.block = -1;
+      inverse.anchor = cursor.anchor();
+      inverse.position = cursor.position();
+      inverse.version = swapVersion(*state.version, state.anchor, state.position);
+      to.append(std::move(inverse));
+      setLimits(undoLimit, redoLimit);
+      return true;
+    }
     to.append(State::capture(doc, state.block, cursor.anchor(), cursor.position(),
                              state.replaceCount, state.count));
     to.last().origins = origins;

@@ -62,11 +62,12 @@ int run(int argc,char**argv){
    {QStringLiteral("光标闪烁"),"cursorBlink"},
    {QStringLiteral("实心块光标"),"blockCursor"},
    {QStringLiteral("大纲"),"navigation"},
-   {QStringLiteral("语法检查"),"grammarCheck"},
    {QStringLiteral("复制默认保留格式"),"copyRichByDefault"},
    {QStringLiteral("粘贴默认保留格式"),"pasteRichByDefault"},
    {QStringLiteral("以源码形式插入"),"insertAsSource"}
  };
+ if(!GrammarCheck::command().isEmpty())
+   toggles.append(ToggleCase{"语法检查","grammarCheck"});
  for(auto&tc:toggles){
    auto*a=findAction(&d,tc.action);req(a&&a->isCheckable(),"toggle action");
    bool before=a->isChecked();

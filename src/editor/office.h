@@ -1,5 +1,7 @@
 #pragma once
+#include "editor/formattoolbar.h"
 #include "editor/officecontrols.h"
+#include "editor/grammarcheck.h"
 
 class Office : public QWidget {
 public:
@@ -90,18 +92,25 @@ private:
   QTextEdit *page;
   Formatting *formatting;
   QMenuBar *menus = new GuidanceMenuBar;
-  QToolBar *standard = new QToolBar("常用");
-  QToolBar *formatBar = nullptr, *extraBar = nullptr, *tableBar = nullptr,
-           *codeBar = nullptr, *inlineBar = nullptr, *zoomBar = nullptr;
-  QToolBar *formulaBar = new QToolBar;
+  FlowToolBar *standard = new FlowToolBar("常用");
+  FlowToolBar *formatBar = nullptr, *extraBar = nullptr, *zoomBar = nullptr;
+  QToolBar *tableBar = nullptr, *codeBar = nullptr, *inlineBar = nullptr;
+  ContextToolBar *formulaBar = new ContextToolBar;
   QHash<QToolBar *, QAction *> visibilityChecks;
   QComboBox *family = new QComboBox, *size = new QComboBox,
             *styles = new QComboBox;
   LineSpacingBox *lineSpacing = new LineSpacingBox(size);
   QToolButton *spacingMenu = new QToolButton;
-  QLabel *status = new QLabel;
+  QLabel *status = new EditorStatusLabel;
+  QAction *wordCountAction = nullptr;
+  int countStart = 0, countEnd = 0;
   QString linkLocation;
-  QToolButton *grammarStatus = new QToolButton;
+  QToolButton *grammarStatus = new StatusTextButton;
+  QToolButton *grammarPrevious = new StatusTextButton, *grammarNext = new StatusTextButton,
+              *grammarCollapse = new StatusTextButton;
+  QAction *grammarAction = nullptr;
+  bool grammarOff = true;
+  const bool grammarAvailable = !GrammarCheck::command().isEmpty();
   QLineEdit *findText = new QLineEdit, *replacement = new QLineEdit;
   QCheckBox *matchCase = new QCheckBox("区分大小写");
   QCheckBox *chineseVariants = new QCheckBox("简繁通用");
@@ -261,7 +270,7 @@ private:
         choose(color);
     };
     menu->addAction("其他颜色…", this, custom);
-    formatMenu->addAction(title + "…", this, custom);
+    pureDisabledActions << formatMenu->addAction(title + "…", this, custom);
   }
   static void decorate(QAction *action, const QString &name) {
     action->setIcon(image(name, action->icon()));
@@ -322,11 +331,14 @@ private:
   }
   bool showingCodeFonts = false;
   bool pendingCodeFonts = false;
+  bool useDefaults() const {
+    return page->isReadOnly() || (markdownModeAction && markdownModeAction->isChecked());
+  }
   void fillFonts(bool expand = false) {
     QSignalBlocker block(family);
     auto value = family->currentText();
     auto recent = preferences().value("recentFonts").toStringList();
-    showingCodeFonts = !page->isReadOnly() && formatting->codeOnly();
+    showingCodeFonts = !useDefaults() && formatting->codeOnly();
     // Probing glyph advances for every installed family takes hundreds of
     // milliseconds. Only the font picker needs the full dual-width list.
     pendingCodeFonts = showingCodeFonts && !expand && !family->hasFocus() &&
@@ -372,7 +384,7 @@ private:
   void changeFont(bool changeSize, const QString &chosen = QString()) {
     if (plainEditing)
       return;
-    if (page->isReadOnly()) {
+    if (useDefaults()) {
       const auto value = (chosen.isEmpty() ? (changeSize ? size : family)->currentText() : chosen).trimmed();
       if (changeSize) {
         const auto points = value.toDouble();
@@ -527,7 +539,7 @@ private:
     const auto c = page->textCursor();
     if (plainEditing || c.isNull())
       return;
-    if (page->isReadOnly() || markdownModeAction->isChecked()) {
+    if (useDefaults()) {
       saveLineSpacing(percent);
       return;
     }
@@ -1514,10 +1526,10 @@ public:
     const bool pure = markdownModeAction && markdownModeAction->isChecked();
     const bool code = formatting->codeOnly();
     updateAlignments(pure);
-    const bool global = page->isReadOnly() && !plainEditing;
-    if (showingCodeFonts != (!page->isReadOnly() && code))
+    const bool global = useDefaults() && !plainEditing;
+    if (showingCodeFonts != (!useDefaults() && code))
       fillFonts();
-    const bool allowFont = global || (canFormatBody() && (!pure || showingCodeFonts));
+    const bool allowFont = global || (canFormatBody() && !pure);
     family->setToolTip(global ? "字体（全局默认值）" : "字体");
     size->setToolTip(global ? "字号（全局默认值）" : "字号");
     family->setEnabled(allowFont);
@@ -1690,17 +1702,55 @@ public:
     const auto c = activeCursor ? activeCursor() : page->textCursor();
     if (c.isNull())
       return;
-    auto text = QString("  第 %1 段    第 %2 列    %3 字符%4")
-                        .arg(c.blockNumber() + 1)
-                        .arg(c.positionInBlock() + 1)
-                        .arg(c.document()->characterCount() - 1)
-                        .arg(c.hasSelection() ? QString("    已选 %1 字符")
-                                                    .arg(c.selectionEnd() -
-                                                         c.selectionStart())
-                                              : "");
+    auto text = QString("  第 %1 段    第 %2 列    ")
+                         .arg(c.blockNumber() + 1)
+                         .arg(c.positionInBlock() + 1);
+    countStart = text.size();
+    text += QString("%1 字符").arg(c.document()->characterCount() - 1);
+    if (c.hasSelection())
+      text += QString("    已选 %1 字符").arg(c.selectionEnd() - c.selectionStart());
+    countEnd = text.size();
     if (!linkLocation.isEmpty())
       text += "    " + linkLocation;
     status->setText(text);
+  }
+  void goToPosition() {
+    const auto cursor = activeCursor();
+    if (cursor.isNull())
+      return;
+    QPointer<QTextDocument> doc = cursor.document();
+    QDialog dialog(this);
+    dialog.setWindowTitle("定位");
+    QFormLayout form(&dialog);
+    QSpinBox paragraph, column;
+    paragraph.setObjectName("goToParagraph");
+    column.setObjectName("goToColumn");
+    paragraph.setRange(1, doc->blockCount());
+    paragraph.setValue(cursor.blockNumber() + 1);
+    auto updateColumn = [&] {
+      if (doc)
+        column.setRange(1, qMax(1, doc->findBlockByNumber(paragraph.value() - 1).length()));
+    };
+    updateColumn();
+    column.setValue(cursor.positionInBlock() + 1);
+    connect(&paragraph, &QSpinBox::valueChanged, &dialog, updateColumn);
+    form.addRow("段落", &paragraph);
+    form.addRow("列", &column);
+    QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    buttons.button(QDialogButtonBox::Ok)->setText("跳转");
+    connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    form.addRow(&buttons);
+    paragraph.selectAll();
+    if (dialog.exec() != QDialog::Accepted || !doc || doc != activeDocument())
+      return;
+    const auto target = doc->findBlockByNumber(paragraph.value() - 1);
+    if (!target.isValid())
+      return;
+    QTextCursor destination(target);
+    destination.setPosition(target.position() + qMin(column.value(), target.length()) - 1);
+    setActiveCursor(destination);
+    focusActive();
   }
 
 public:
@@ -1725,11 +1775,28 @@ public:
   std::function<void(bool)> setPureMarkdown;
   std::function<QString(bool)> exportText;
   std::function<void(bool)> setGrammarCheck;
-  std::function<void()> nextGrammarIssue;
-  void showGrammarCount(int count) {
-    grammarStatus->setVisible(count >= 0);
-    grammarStatus->setEnabled(count > 0);
-    grammarStatus->setText(QString("语法检查：%1 处").arg(qMax(0, count)));
+  void resetGrammarCheck() {
+    QSignalBlocker block(grammarAction);
+    grammarAction->setChecked(grammarAvailable && !page->isReadOnly() && preferences().value("grammarCheck", false).toBool());
+    setGrammarCheck(grammarAction->isChecked());
+  }
+  std::function<void(bool)> jumpGrammarIssue;
+  std::function<void()> rebuildGrammar, manageGrammar;
+  std::function<void(QMenu &)> grammarSelectionActions;
+  void expandGrammar(bool expanded) {
+    for (auto *button : {grammarPrevious, grammarNext, grammarCollapse})
+      button->setVisible(expanded);
+  }
+  void showGrammarCount(int count, const QString &status = {}) {
+    grammarOff = count < 0;
+    if (grammarOff)
+      expandGrammar(false);
+    grammarPrevious->setEnabled(count > 0);
+    grammarNext->setEnabled(count > 0);
+    grammarStatus->setText(grammarOff ? QStringLiteral("语法检查：关") :
+                           status.isEmpty() ? QString("语法检查：%1 处").arg(count) : status);
+    grammarStatus->setToolTip(grammarOff ? (grammarAvailable ? "点击开启语法检查" : "") :
+                                         "点击展开导航并跳到下一处，右键设置语法检查");
   }
   std::function<QTextDocument *()> activeDocument;
   std::function<QTextCursor()> activeCursor;
@@ -1744,6 +1811,7 @@ public:
   std::function<bool(const QString &)> chooseDataLocation;
   std::function<void(bool)> blockCursor;
   QAction *navAction = nullptr;
+  QAction *convertAll = nullptr;
   QAction *wrapAction = nullptr;
   QAction *overwriteAction = nullptr;
   bool paintingSelection() const {
@@ -1762,20 +1830,16 @@ public:
       QSignalBlocker block(markdownModeAction);
       markdownModeAction->setChecked(on);
     }
-    if (markdownModeButton) {
-      QSignalBlocker block(markdownModeButton);
-      markdownModeButton->setChecked(on);
-    }
+    if (markdownModeButton)
+      markdownModeButton->setText(on ? "Markdown" : "默认视图");
     updatePureMarkdownUi(on);
     if (setPureMarkdown)
       setPureMarkdown(on);
   }
-  QList<QToolBar *> toolbars() const {
-    return {standard, extraBar, zoomBar, formatBar, tableBar, codeBar,
-            inlineBar, formulaBar};
+  QList<FlowToolBar *> toolbars() const {
+    return {standard, extraBar, zoomBar, formatBar};
   }
-  QList<QToolBar *> contextToolbars() const { return {tableBar, codeBar, inlineBar, formulaBar}; }
-  QToolBar *formulaToolbar() const { return formulaBar; }
+  ContextToolBar *formulaToolbar() const { return formulaBar; }
   void syncToolbarChecks() {
     for (auto it = visibilityChecks.begin(); it != visibilityChecks.end(); ++it) {
       QSignalBlocker block(it.value());
@@ -1794,6 +1858,26 @@ public:
         (event->type() == QEvent::FocusIn || event->type() == QEvent::MouseButtonPress))
       fillFonts(true);
     const auto type = event->type();
+    if (watched == status && (type == QEvent::MouseMove || type == QEvent::MouseButtonDblClick)) {
+      auto *mouse = static_cast<QMouseEvent *>(event);
+      const auto text = status->text();
+      const auto metrics = status->fontMetrics();
+      const int x = mouse->position().x() - status->contentsRect().left();
+      const int start = metrics.horizontalAdvance(text, countStart);
+      const bool count = x >= start && x < metrics.horizontalAdvance(text, countEnd);
+      if (type == QEvent::MouseMove) {
+        status->setToolTip(count ? "双击打开字数统计" : x < start ? "双击定位到段落和列（Ctrl+G）" : "");
+      } else if (mouse->button() == Qt::LeftButton) {
+        if (count) {
+          wordCountAction->trigger();
+          return true;
+        }
+        if (x >= 0 && x < start) {
+          goToPosition();
+          return true;
+        }
+      }
+    }
     if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick) {
       auto *mouse = static_cast<QMouseEvent *>(event);
       if (mouse->button() != Qt::LeftButton)
@@ -1833,7 +1917,7 @@ public:
     for (QAction *action : pureDisabledActions)
       if (action)
         action->setEnabled(!on && canFormatBody());
-    if (page->isReadOnly() && !plainEditing)
+    if ((on || page->isReadOnly()) && !plainEditing)
       for (auto *action : viewFormatActions)
         action->setEnabled(true);
     if (paintAction && !painterLocked && !paintingSelection())
@@ -1849,9 +1933,9 @@ public:
     disableHtml(styleDisabled);
     setPlainEditing(plainEditing);
   }
-  void build(QVBoxLayout *layout, QWidget *sourceControls, QToolBar *format, QToolBar *extra,
+  void build(QVBoxLayout *layout, QWidget *sourceControls, FlowToolBar *format, FlowToolBar *extra,
              QToolBar *tables, QToolBar *code, QToolBar *inlineTools,
-             QToolButton *mode, QToolBar *zoom,
+             QToolButton *mode, FlowToolBar *zoom,
              std::function<void(int)> heading) {
     paintHeading = heading;
     formatBar = format;
@@ -1870,7 +1954,7 @@ public:
          *insert = menus->addMenu("插入(&I)");
     auto *fmt = menus->addMenu("格式(&O)"), *table = menus->addMenu("表格(&A)");
     auto *tools = menus->addMenu("工具(&T)"), *help = menus->addMenu("帮助(&H)");
-    for (auto *bar : {standard, format, extra, tables, code, inlineTools, zoom}) {
+    for (auto *bar : QList<QToolBar *>{standard, format, extra, tables, code, inlineTools, zoom}) {
       bar->setIconSize({16, 16});
     }
     standard->setObjectName("standardToolbar");
@@ -2198,13 +2282,7 @@ public:
     replaceAction->setShortcut(QKeySequence("Ctrl+H"));
     replaceAction->setAutoRepeat(false);
     writeActions << replaceAction;
-    edit->addAction("定位到段落…", QKeySequence("Ctrl+G"), this, [this] {
-      bool ok;
-      int n = QInputDialog::getInt(this, "定位", "段落", 1, 1,
-                                   activeDocument()->blockCount(), 1, &ok);
-      if (ok)
-        setActiveCursor(QTextCursor(activeDocument()->findBlockByNumber(n - 1)));
-    });
+    edit->addAction("定位到段落…", QKeySequence("Ctrl+G"), this, &Office::goToPosition);
     edit->addSeparator();
     overwriteAction = edit->addAction("改写模式");
     overwriteAction->setCheckable(true);
@@ -2284,6 +2362,8 @@ public:
       format->insertAction(commands["加粗"], commands[name]);
     }
     fmt->addAction(commands["字体和字号"]);
+    pureDisabledActions << commands["下划线"]
+                        << commands["高亮"] << commands["文字颜色"];
     auto *effects = fmt->addMenu("文字样式");
     effects->addActions({commands["加粗"], commands["斜体"], commands["下划线"], commands["删除线"]});
     effects->addSeparator();
@@ -2392,6 +2472,7 @@ public:
       a->setShortcut(delta > 0 ? QKeySequence("Ctrl+M")
                                : QKeySequence("Ctrl+Shift+M"));
       indentation->addAction(a);
+      pureDisabledActions << a;
     }
     auto *para = format->addAction(image("format-line-spacing-double"),
                                    "段落和行距…", this, &Office::paragraph);
@@ -2438,6 +2519,7 @@ public:
       sync();
     });
     zhIndent->setCheckable(true);
+    pureDisabledActions << zhIndent;
     zhIndent->setIcon(image("format-indent-first-line"));
     zhIndent->setToolTip("中文首行缩进");
     format->insertAction(para, zhIndent);
@@ -2446,7 +2528,7 @@ public:
     auto addLineSpacing = [&](const QString &label, const QString &key,
                               int percent) {
       auto *a = spacing->addAction(label, this, [this, percent] {
-        if (page->isReadOnly() || !Formatting::protectedBlocks(page->textCursor()))
+        if (useDefaults() || !Formatting::protectedBlocks(page->textCursor()))
           applyLineSpacing(percent);
       });
       a->setShortcut(QKeySequence(key));
@@ -2457,6 +2539,7 @@ public:
     viewFormatActions.append(spacing->actions());
     fmt->addSeparator();
     fmt->addActions({painter, commands["清除选中格式"]});
+    fmt->addAction(convertAll);
     auto *normalStyle =
         headings->addAction("正文", this, [heading] { heading(0); });
     normalStyle->setShortcut(QKeySequence("Ctrl+Shift+N"));
@@ -2490,7 +2573,7 @@ public:
         }
         return next;
       };
-      if (page->isReadOnly()) {
+      if (useDefaults()) {
         changeFont(true, formatFontSizeValue(qBound(5.0, nextFor(defaultPointSize(), up), 200.0)));
         return;
       }
@@ -2553,6 +2636,7 @@ public:
       a->setShortcut(up ? QKeySequence("Ctrl+Alt+Shift+=")
                         : QKeySequence("Ctrl+Alt+="));
       effects->addAction(a);
+      pureDisabledActions << a;
     }
     insert->addActions({commands["链接"], commands["图片"], commands["表格"]});
     insert->addSeparator();
@@ -2574,7 +2658,7 @@ public:
                          [this, s] { page->insertPlainText(QString(s)); });
     insert->addSeparator();
     insert->addAction(commands["分隔线"]);
-    insert->addAction("分页符", this, [this] {
+    pureDisabledActions << insert->addAction("分页符", this, [this] {
       auto cursor = page->textCursor();
       QTextBlockFormat b = cursor.blockFormat();
       if (qAbs(b.lineHeight()) < 0.01 && qAbs(b.bottomMargin()) < 0.01 &&
@@ -2604,7 +2688,7 @@ public:
       columns->setEnabled(canFormatBody() && page->textCursor().currentTable());
     });
     table->addSeparator();
-    table->addAction(
+    pureDisabledActions << table->addAction(
         image("edit-table-cell-merge"), "合并选中单元格", this, [this] {
           auto c = page->textCursor();
           if (auto *t = c.currentTable(); t && c.hasComplexSelection()) {
@@ -2617,7 +2701,7 @@ public:
           }
         });
 
-    table->addAction(image("edit-table-cell-split"), "拆分合并的单元格", this, [this] {
+    pureDisabledActions << table->addAction(image("edit-table-cell-split"), "拆分合并的单元格", this, [this] {
       auto c = page->textCursor();
       if (auto *t = c.currentTable()) {
         auto cell = t->cellAt(c);
@@ -2630,7 +2714,7 @@ public:
       }
     });
 
-    table->addAction("单元格底色…", this, [this] {
+    pureDisabledActions << table->addAction("单元格底色…", this, [this] {
       auto c = page->textCursor();
       if (auto *t = c.currentTable()) {
         auto color = QColorDialog::getColor(Qt::white, this);
@@ -2648,35 +2732,64 @@ public:
     tableAlignment->addActions({commands["表格左对齐"], commands["表格居中"], commands["表格右对齐"]});
     table->addSeparator();
     table->addAction(commands["删除表格"]);
-    auto *grammarAction = tools->addAction("语法检查");
+    grammarAction = tools->addAction(grammarAvailable ? "语法检查" : "语法检查（未安装 LanguageTool）");
+    grammarAction->setObjectName("grammarCheck");
+    grammarAction->setEnabled(grammarAvailable);
     grammarAction->setCheckable(true);
     grammarAction->setChecked(
-        preferences().value("grammarCheck", false).toBool());
-    grammarAction->setToolTip("可选语法检查（中文/英文/日文）");
-    auto *language = tools->addMenu("语法检查语言");
-    auto *languageGroup = new QActionGroup(language);
-    const auto currentLanguage = preferences().value("grammarLanguage", "auto").toString();
-    for (const auto &choice : QList<QPair<QString, QString>>{
-             {"自动（中、英、日）", "auto"}, {"中文", "zh"}, {"英文", "en"}, {"日文", "ja"}}) {
-      auto *action = language->addAction(choice.first);
-      languageGroup->addAction(action);
-      action->setData(choice.second);
-      action->setCheckable(true);
-      action->setChecked(currentLanguage == choice.second);
-    }
-    connect(languageGroup, &QActionGroup::triggered, this, [this, grammarAction](QAction *a) {
-      preferences().setValue("grammarLanguage", a->data());
-      if (grammarAction->isChecked() && setGrammarCheck)
-        setGrammarCheck(true);
+        grammarAvailable && preferences().value("grammarCheck", false).toBool());
+    grammarAction->setToolTip("本地 LanguageTool 拼写和语法检查");
+    auto *rebuild = tools->addAction("重新建立语法检查", this, [this] {
+      if (!grammarAction->isChecked())
+        grammarAction->setChecked(true);
+      rebuildGrammar();
     });
-    connect(grammarAction, &QAction::toggled, this, [this](bool on) {
-      preferences().setValue("grammarCheck", on);
-      preferences().sync();
+    auto *language = tools->addMenu("设置语法检查语言");
+    language->setEnabled(grammarAvailable);
+    const auto populateLanguages = [this, language] {
+      if (!grammarAvailable)
+        return;
+      GrammarCheck::loadLanguages(language, preferences().value("grammarLanguage", "auto").toString(),
+                                  [this](const QString &tag) {
+        preferences().setValue("grammarLanguage", tag);
+        if (grammarAction->isChecked() && setGrammarCheck)
+          setGrammarCheck(true);
+      });
+    };
+    connect(tools, &QMenu::aboutToShow, this, populateLanguages);
+    if (grammarAction->isChecked())
+      populateLanguages();
+    connect(grammarAction, &QAction::toggled, this, [this, populateLanguages](bool on) {
+      if (on)
+        populateLanguages();
+      if (!page->isReadOnly()) {
+        preferences().setValue("grammarCheck", on);
+        preferences().sync();
+      }
       if (setGrammarCheck)
         setGrammarCheck(on);
     });
+    auto *manage = tools->addAction("管理语法屏蔽…", this, [this] { manageGrammar(); });
+    auto *closeGrammar = tools->addAction("关闭语法检查", this, [this] { grammarAction->setChecked(false); });
+    auto syncGrammar = [this, closeGrammar, rebuild] {
+      grammarStatus->setEnabled(grammarAction->isEnabled());
+      rebuild->setEnabled(grammarAction->isEnabled());
+      closeGrammar->setEnabled(grammarAction->isEnabled() && grammarAction->isChecked());
+    };
+    connect(grammarAction, &QAction::changed, this, syncGrammar);
+    syncGrammar();
+    grammarStatus->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(grammarStatus, &QWidget::customContextMenuRequested, this,
+            [this, populateLanguages, rebuild, language, manage, closeGrammar](QPoint pos) {
+      populateLanguages();
+      QMenu menu(grammarStatus);
+      if (grammarSelectionActions)
+        grammarSelectionActions(menu);
+      menu.addActions({rebuild, language->menuAction(), manage, closeGrammar});
+      menu.exec(grammarStatus->mapToGlobal(pos));
+    });
     tools->addSeparator();
-    tools->addAction("字数统计", this, [this] {
+    wordCountAction = tools->addAction("字数统计", this, [this] {
       auto c = activeCursor();
       auto text = c.hasSelection() ? c.selectedText() : c.document()->toPlainText();
       int chars = text.size();
@@ -2692,23 +2805,47 @@ public:
     auto *codeMenu = tools->addMenu("代码块操作");
     codeMenu->addActions(code->actions());
     status->setObjectName("editorStatus");
+    status->installEventFilter(this);
+    status->setMouseTracking(true);
+    status->setToolTip("双击定位到段落和列（Ctrl+G）");
     status->setTextFormat(Qt::PlainText);
     status->setFrameStyle(QFrame::Panel | QFrame::Sunken);
     auto *statusRow = new QHBoxLayout;
     statusRow->setSpacing(3);
     layout->addLayout(statusRow);
     statusRow->addWidget(status, 1);
+    grammarPrevious->setText("上一处");
+    grammarNext->setText("下一处");
+    grammarCollapse->setText("关闭");
+    grammarCollapse->setToolTip("收起语法导航");
+    for (auto *button : {grammarPrevious, grammarNext, grammarCollapse}) {
+      button->setAutoRaise(true);
+      button->setFocusPolicy(Qt::NoFocus);
+      statusRow->addWidget(button);
+    }
+    expandGrammar(false);
+    connect(grammarPrevious, &QToolButton::clicked, this, [this] { jumpGrammarIssue(true); });
+    connect(grammarNext, &QToolButton::clicked, this, [this] { jumpGrammarIssue(false); });
+    connect(grammarCollapse, &QToolButton::clicked, this, [this] { expandGrammar(false); });
     grammarStatus->setObjectName("grammarStatus");
     grammarStatus->setAutoRaise(true);
-    grammarStatus->setToolTip("跳到下一处，悬停查看原因");
-    grammarStatus->hide();
-    statusRow->addWidget(grammarStatus);
+    grammarStatus->setFocusPolicy(Qt::NoFocus);
+    showGrammarCount(-1);
     statusRow->addWidget(sourceControls);
+    statusRow->addWidget(grammarStatus);
     connect(grammarStatus, &QToolButton::clicked, this, [this] {
-      if (nextGrammarIssue)
-        nextGrammarIssue();
+      if (!grammarAction->isChecked()) {
+        grammarAction->trigger();
+        return;
+      }
+      if (grammarOff) {
+        rebuildGrammar();
+        return;
+      }
+      expandGrammar(true);
+      jumpGrammarIssue(false);
     });
-    status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
     auto *raw = view->addAction("源码", QKeySequence("Ctrl+Alt+M"),
                                 mode, &QToolButton::click);
     raw->setCheckable(true);
@@ -2860,18 +2997,17 @@ public:
     markdownModeAction->setChecked(
         preferences().value("pureMarkdown", false).toBool());
     markdownModeAction->setToolTip(
-        "纯 Markdown 模式：禁用会生成 HTML/CSS 的格式功能");
+        "Markdown 模式：只显示 Markdown 正文，禁用需要额外排版的操作");
     markdownModeButton = new MarkdownModeButton;
-    markdownModeButton->setFixedHeight(22);
-    markdownModeButton->setText("Markdown");
-    markdownModeButton->setCheckable(true);
+    markdownModeButton->setObjectName("markdownModeButton");
+    markdownModeButton->setFocusPolicy(Qt::TabFocus);
+    markdownModeButton->setContextMenuPolicy(Qt::PreventContextMenu);
+    markdownModeButton->setText(markdownModeAction->isChecked() ? "Markdown" : "默认视图");
     markdownModeButton->setAutoRaise(true);
     markdownModeButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    markdownModeButton->setToolTip(markdownModeAction->toolTip());
-    markdownModeButton->setChecked(markdownModeAction->isChecked());
-    zoom->addWidget(markdownModeButton);
-    connect(markdownModeButton, &QToolButton::toggled, markdownModeAction,
-            &QAction::setChecked);
+    markdownModeButton->setToolTip("左键或右键切换 Markdown 和默认视图");
+    statusRow->addWidget(markdownModeButton);
+    connect(markdownModeButton, &QToolButton::clicked, markdownModeAction, &QAction::trigger);
     connect(markdownModeAction, &QAction::toggled, this, [this](bool on) {
       preferences().setValue("pureMarkdown", on);
       preferences().sync();
@@ -2923,7 +3059,7 @@ public:
       bodyActions.append(menu->actions());
     for (auto *bar : {format, extra})
       bodyActions.append(bar->actions());
-    setPlainEditing = [this, insert, fmt, table, grammarAction, language, codeMenu,
+    setPlainEditing = [this, insert, fmt, table, language, codeMenu,
                        bodyActions](bool on) {
       plainEditing = on;
       const bool writable = canFormatBody();
@@ -2931,13 +3067,14 @@ public:
         action->setEnabled(writable);
       for (auto *menu : {insert, fmt, table})
         menu->setEnabled(writable);
-      grammarAction->setEnabled(!on);
-      language->setEnabled(!on);
+      grammarAction->setEnabled(grammarAvailable && !on);
+      language->setEnabled(grammarAvailable && !on);
       codeMenu->setEnabled(!on);
       codeBar->setEnabled(!on);
       for (auto *bar : {tableBar, inlineBar})
         bar->setEnabled(!on);
       updatePureMarkdownUi(markdownModeAction->isChecked());
+      convertAll->setEnabled(!page->isReadOnly());
     };
     help->addAction("功能介绍与命令行…", this, [this] { Cli::showGuide(this); });
     help->addAction("快捷键", this, [this] {
@@ -2978,35 +3115,6 @@ public:
       fillFonts();
       sync();
     });
-    {
-      static const QSet<QString> blocked{
-          "字体和字号", "下划线", "文字颜色", "高亮", "高亮颜色…",
-          "字体颜色…", "增大字号", "减小字号", "上标", "下标",
-          "增加缩进", "减少缩进",
-          "中文首行缩进", "单倍行距", "1.5 倍行距",
-          "两倍行距", "单元格底色…"};
-      QList<QAction *> allActions;
-      for (QToolBar *bar : toolbars()) {
-        for (QAction *action : bar->actions())
-          allActions.append(action);
-      }
-      for (QMenu *menu : menus->findChildren<QMenu *>()) {
-        for (QAction *action : menu->actions())
-          allActions.append(action);
-      }
-      for (QAction *action : menus->actions())
-        allActions.append(action);
-      QSet<QAction *> seen;
-      for (QAction *action : allActions) {
-        if (!action || seen.contains(action) ||
-            !blocked.contains(action->text()))
-          continue;
-        seen.insert(action);
-        pureDisabledActions.append(action);
-      }
-      updatePureMarkdownUi(markdownModeAction &&
-                           markdownModeAction->isChecked());
-    }
-    sync();
+    updatePureMarkdownUi(markdownModeAction->isChecked());
   }
 };

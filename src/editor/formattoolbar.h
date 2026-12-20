@@ -1,22 +1,52 @@
 #pragma once
 #include <QtWidgets>
 
+// A context group occupies a slot in the format row only while active.
+class ContextToolBar final : public QToolBar {
+  QAction *slot = nullptr;
+public:
+  void attach(QToolBar *bar) {
+    setMovable(false);
+    setFloatable(false);
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    slot = bar->addWidget(this);
+    slot->setVisible(false);
+  }
+  void setActive(bool active) {
+    if (slot && slot->isVisible() != active) {
+      slot->setVisible(active);
+      if (!active)
+        hide();
+    }
+  }
+};
+
 // Keep the original action widgets (including split buttons and editable
 // combos) in one dockable toolbar. Only take over geometry while wrapping.
-class FormatToolBar final : public QToolBar {
+class FlowToolBar final : public QToolBar {
   QToolButton *more = nullptr;
   QList<QAction *> overflow;
   bool arranging = false, wrapped = false;
+  int rowLimit = 1;
+
+public:
+  using QToolBar::QToolBar;
+  void setRowLimit(int limit) {
+    rowLimit = qBound(1, limit, 3);
+    arrange();
+    updateGeometry();
+  }
+  int maximumRows() const { return rowLimit; }
+
+private:
 
   void arrange() {
     if (arranging || !isVisible())
       return;
     QScopedValueRollback<bool> guard(arranging, true);
     const auto natural = QToolBar::sizeHint();
-    // Context bars may temporarily borrow part of this row. Entering a
-    // formula must not change the document viewport height under the caret.
-    const bool wrap = !isFloating() && orientation() == Qt::Horizontal &&
-                      window()->contentsRect().width() < natural.width();
+    const bool wrap = rowLimit > 1 && !isFloating() && orientation() == Qt::Horizontal &&
+                      (width() < natural.width() || height() > natural.height() * 3 / 2);
     if (!wrap) {
       if (wrapped) {
         wrapped = false;
@@ -32,13 +62,15 @@ class FormatToolBar final : public QToolBar {
       more = new QToolButton(this);
       more->setAutoRaise(true);
       more->setText("»");
-      more->setToolTip("更多格式命令");
+      more->setToolTip("更多命令");
       connect(more, &QToolButton::clicked, this, [this] {
         auto *menu = new QMenu(this);
         menu->setAttribute(Qt::WA_DeleteOnClose);
         for (auto *action : std::as_const(overflow)) {
           if (auto *widget = qobject_cast<QWidgetAction *>(action)) {
-            if (auto *button = qobject_cast<QAbstractButton *>(widget->defaultWidget())) {
+            if (auto *group = qobject_cast<QToolBar *>(widget->defaultWidget())) {
+              menu->addActions(group->actions());
+            } else if (auto *button = qobject_cast<QAbstractButton *>(widget->defaultWidget())) {
               auto *proxy = menu->addAction(button->icon(), button->toolTip(), button, &QAbstractButton::click);
               proxy->setEnabled(button->isEnabled());
             }
@@ -59,7 +91,7 @@ class FormatToolBar final : public QToolBar {
     const int start = margin + (isMovable() ? style()->pixelMetric(QStyle::PM_ToolBarHandleExtent, nullptr, this) : 0);
     const int end = width() - margin;
     const int rowHeight = qMax(1, natural.height() - 2 * margin);
-    setMinimumHeight(2 * (rowHeight + margin) + space);
+    const int moreWidth = more->sizeHint().width();
     int x = start, row = 0;
     overflow.clear();
     const auto items = actions();
@@ -74,30 +106,31 @@ class FormatToolBar final : public QToolBar {
       const auto size = widget->sizeHint().expandedTo(widget->minimumSize()).boundedTo(widget->maximumSize());
       const int w = qMax(1, size.width());
       const int h = action->isSeparator() ? rowHeight : qBound(1, size.height(), rowHeight);
-      if (!row && x + w > end) {
-        row = 1;
+      if (row + 1 < rowLimit && x != start && x + w > end) {
+        ++row;
         x = start;
       }
       if (action->isSeparator() && x == start) {
         widget->hide();
         continue;
       }
-      if (!overflow.isEmpty() || (row && x + w + more->sizeHint().width() > end)) {
+      if (!overflow.isEmpty() || (row + 1 == rowLimit && x + w + moreWidth > end)) {
         widget->hide();
         overflow << action;
         continue;
       }
-      widget->setGeometry(x, margin + row * (rowHeight + space) + (rowHeight - h) / 2, w, h);
+      widget->setGeometry(x, margin + row * (rowHeight + space) + (rowHeight - h) / 2,
+                          qMin(w, qMax(1, end - x)), h);
       widget->show();
       x += w + space;
     }
-    more->setGeometry(end - more->sizeHint().width(), margin + rowHeight + space,
-                      more->sizeHint().width(), rowHeight);
+    setMinimumHeight(2 * margin + (row + 1) * rowHeight + row * space);
+    more->setGeometry(end - moreWidth, margin + row * (rowHeight + space), moreWidth, rowHeight);
     more->setVisible(!overflow.isEmpty());
   }
   bool event(QEvent *e) override {
     const bool handled = QToolBar::event(e);
-    if (e->type() == QEvent::Resize || e->type() == QEvent::Show ||
+    if (e->type() == QEvent::Resize || e->type() == QEvent::Show || e->type() == QEvent::ActionChanged ||
         e->type() == QEvent::LayoutRequest || e->type() == QEvent::StyleChange)
       arrange();
     return handled;

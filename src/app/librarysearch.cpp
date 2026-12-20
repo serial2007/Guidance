@@ -24,7 +24,7 @@ struct Options {
   bool variants, matchCase, words, titles, privacy, usePrivate;
 };
 
-Matches scan(const QDir &dir, const LibrarySearch::Pages &pages, const Options &o,
+Matches scan(const QDir &dir, const LibrarySearch::Pages &pages, const Options &o, LibrarySearch::Project project,
              const std::shared_ptr<std::atomic_bool> &stop) {
   Matches out;
   FullText::Matcher matcher;
@@ -35,14 +35,13 @@ Matches scan(const QDir &dir, const LibrarySearch::Pages &pages, const Options &
       break;
     if (page.hidden && !o.privacy)
       continue;
-    auto add = [&](const QString &s, int line, int column) {
+    auto add = [&](const QString &s, int line, int column, const QString &match = {}, int occurrence = 0) {
       if (out.hits.size() == MaxHits) {
         out.truncated = true;
         return;
       }
       const auto preview = s.mid(qMax(0, column - 36), 180).simplified();
-      out.hits.append({page.id, page.title, preview, line, column,
-                       o.words ? 0 : int(o.needle.size())});
+      out.hits.append({page.id, page.title, preview, match, line, occurrence});
     };
     const int title = matcher.indexIn(page.title);
     if (title >= 0)
@@ -54,7 +53,7 @@ Matches scan(const QDir &dir, const LibrarySearch::Pages &pages, const Options &
       body = *page.draft;
     } else {
       QJsonObject row{{"id", page.id}, {"file", page.file}, {"private", page.hidden}};
-      if (!reader.mayContain(row))
+      if (!reader.mayContain(row, true))
         continue;
       if (page.implicit)
         row["implicit"] = true;
@@ -66,23 +65,38 @@ Matches scan(const QDir &dir, const LibrarySearch::Pages &pages, const Options &
         continue;
       }
     }
-    int number = 0;
     body.replace("\r\n", "\n").replace('\r', '\n');
-    for (auto part : QStringView(body).tokenize(u'\n')) {
+    const auto visible = project(body);
+    // A Markdown line may be joined to the preceding paragraph, or split
+    // into table cells. Count visible occurrences, not document blocks.
+    struct Seen { int from = 0, count = 0; };
+    QHash<QString, Seen> seen;
+    int number = 1, scanned = 0, offset = 0;
+    for (auto part : QStringView(visible.plain).tokenize(u'\n')) {
       if (stop->load() || out.truncated)
         break;
-      ++number;
       const auto line = part.toString();
-      const int column = matcher.indexIn(line);
-      if (column >= 0)
-        add(line, number, column);
+      int length = 0;
+      const int column = matcher.indexIn(line, &length);
+      if (column >= 0 && length > 0) {
+        const int pos = offset + column;
+        const int source = visible.sourceStart.at(pos);
+        number += QStringView(body).mid(scanned, source - scanned).count(u'\n');
+        scanned = source;
+        const auto match = line.mid(column, length);
+        auto &prior = seen[match];
+        prior.count += QStringView(visible.plain).mid(prior.from, pos + match.size() - prior.from).count(match);
+        prior.from = pos + 1;
+        add(line, number, column, match, prior.count);
+      }
+      offset += part.size() + 1;
     }
   }
   return out;
 }
 }
 
-LibrarySearch::LibrarySearch(QMainWindow *parent) : QWidget(parent) {
+LibrarySearch::LibrarySearch(QMainWindow *parent, Project project) : QWidget(parent), project(project) {
   setObjectName("librarySearch");
   setMinimumWidth(170);
   auto *layout = new QVBoxLayout(this);
@@ -283,7 +297,27 @@ void LibrarySearch::search() {
     status->setText(label);
   });
   status->setText("正在搜索…");
-  watch->setFuture(QtConcurrent::run(scan, book, catalog, options, stop));
+  watch->setFuture(QtConcurrent::run(scan, book, catalog, options, project, stop));
+}
+
+QTextCursor LibrarySearch::locate(const Hit &hit, QTextDocument *document, bool source) const {
+  if (hit.match.isEmpty())
+    return {};
+  const auto text = document->toPlainText();
+  // The source editor may have reformatted tables or hidden HTML since
+  // the snapshot. Map its current text rather than using stale columns.
+  const auto map = source ? project(text) : SourceFormat::CursorMap{text, {}};
+  int pos = -1;
+  for (int n = 0; n < hit.occurrence; ++n) {
+    pos = map.plain.indexOf(hit.match, pos + 1);
+    if (pos < 0)
+      return {};
+  }
+  const int last = pos + hit.match.size() - 1;
+  QTextCursor cursor(document);
+  cursor.setPosition(source ? map.sourceStart.at(pos) : pos);
+  cursor.setPosition((source ? map.sourceStart.at(last) : last) + 1, QTextCursor::KeepAnchor);
+  return cursor;
 }
 
 void LibrarySearch::activate(QTreeWidgetItem *item) {

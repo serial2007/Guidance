@@ -14,12 +14,58 @@ int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir data;
   dataDirectory() = data.path();
-  check(GrammarCheck::check("今天。。", "zh").size() == 1 &&
-            GrammarCheck::check("猫がが", "ja").size() == 1 &&
-            GrammarCheck::check("a hour, an user, a university", "en").size() ==
-                2 &&
-            GrammarCheck::check("They\n\nis", "en").isEmpty(),
-        "punctuation, particles, articles and paragraph boundaries");
+  const bool available = !GrammarCheck::command().isEmpty();
+  check(GrammarCheck::detect(u"今天 CPU 空闲。") == "zh" &&
+        GrammarCheck::detect(u"猫がいます。") == "ja" &&
+        GrammarCheck::detect(u"They are here.") == "en", "automatic language selection");
+  {
+    Tree tree;
+    auto *beta = new Entry(nullptr, "Beta");
+    tree.addTopLevelItem(beta);
+    Alphabet index(&tree);
+    QFont font = index.font();
+    font.setPixelSize(19);
+    index.setFont(font);
+    QPalette palette;
+    palette.setColor(QPalette::Window, Qt::white);
+    palette.setColor(QPalette::WindowText, Qt::black);
+    index.setPalette(palette);
+    auto rows = [&](int height) {
+      index.resize(index.width(), height);
+      const auto image = index.grab().toImage();
+      if (qEnvironmentVariableIsSet("GUIDANCE_GRID_SHOTS"))
+        image.save(qEnvironmentVariable("GUIDANCE_GRID_SHOTS") + QString("/alphabet-%1.png").arg(height));
+      bool prev = false;
+      int count = 0;
+      for (int y = 0; y < image.height(); ++y) {
+        bool ink = false;
+        for (int x = 0; x < image.width(); ++x)
+          ink |= qGray(image.pixel(x, y)) < 180;
+        count += ink && !prev;
+        prev = ink;
+      }
+      return count;
+    };
+    check(rows(900) == 27 && rows(392) == 14, "crowded alphabet shows alternate letters and #");
+    const auto compact = index.grab().toImage();
+    for (int y : {28, 364}) {
+      const QPoint gap(index.width() / 2, y);
+      QTest::mousePress(&index, Qt::LeftButton, {}, gap);
+      const auto pressed = index.grab().toImage();
+      const int edge = compact.height() / 14;
+      for (int top : {0, compact.height() - edge}) {
+        QRect cell(0, top, compact.width(), edge);
+        check(compact.copy(cell) == pressed.copy(cell), "A and # remain visible while dragging over B or Z");
+      }
+      QTest::mouseRelease(&index, Qt::LeftButton, {}, gap);
+    }
+    check(tree.currentItem() == beta, "gap still selects omitted letter");
+    const int mid = rows(180), low = rows(90);
+    check(index.height() == 90 && mid < 14 && low < mid && low > 2,
+          "index shrinks below 324 pixels and progressively drops letters");
+    check(rows(36) == 2 && index.height() == 36, "smallest index retains A and #");
+    check(rows(900) == 27, "growing the pane restores the whole alphabet");
+  }
   {
     NotebookWindow notebook(data.path());
     check(notebook.start(), "open");
@@ -64,48 +110,145 @@ int run(int argc, char **argv) {
     auto *newAtlas = action("新建图鉴");
     check(standard && newAtlas && !standard->actions().contains(newAtlas),
           "keep new atlas in the menu but not on the standard toolbar");
-    auto *toggle = action("语法检查");
+    auto *toggle = notebook.findChild<QAction *>("grammarCheck");
     check(mode && status && page && toggle && !toggle->isChecked(), "controls");
-    page->insertPlainText("我的的书。 He are here. ですです");
-    toggle->trigger();
-    check(status->isVisible() && page->extraSelections().size() == 3,
+    auto *position = notebook.findChild<QLabel *>("editorStatus");
+    page->setPlainText("abc\ndefgh");
+    QTimer::singleShot(0, [&] {
+      auto *dialog = qobject_cast<QDialog *>(app.activeModalWidget());
+      check(dialog && dialog->windowTitle() == "定位", "position dialog");
+      dialog->findChild<QSpinBox *>("goToParagraph")->setValue(2);
+      dialog->findChild<QSpinBox *>("goToColumn")->setValue(3);
+      dialog->accept();
+    });
+    QTest::mouseDClick(position, Qt::LeftButton, {}, QPoint(15, position->height() / 2));
+    check(page->textCursor().position() == 6, "jump by paragraph and column");
+    bool counted = false;
+    QTimer::singleShot(0, [&] {
+      auto *dialog = qobject_cast<QMessageBox *>(app.activeModalWidget());
+      counted = dialog && dialog->windowTitle() == "字数统计";
+      if (dialog)
+        dialog->accept();
+    });
+    const int x = position->fontMetrics().horizontalAdvance(position->text().section("字符", 0, 0));
+    QTest::mouseClick(position, Qt::LeftButton, {}, QPoint(x + 5, position->height() / 2));
+    check(!counted, "single click does not open statistics");
+    QTest::mouseDClick(position, Qt::LeftButton, {}, QPoint(x + 5, position->height() / 2));
+    app.processEvents();
+    check(counted, "double click character count opens statistics");
+    page->clear();
+    auto off = [&] { return status->isVisible() && status->text() == "语法检查：关"; };
+    check(off(), "disabled grammar remains visible");
+    if (qEnvironmentVariableIsSet("GUIDANCE_GRID_SHOTS"))
+      position->parentWidget()->grab(QRect(0, position->y(), position->parentWidget()->width(), position->height()))
+          .save(qEnvironmentVariable("GUIDANCE_GRID_SHOTS") + "/status.png");
+    if (!available) {
+      check(!toggle->isEnabled() && toggle->text() == "语法检查（未安装 LanguageTool）" &&
+            !status->isEnabled() && !app.activeModalWidget(), "missing engine only annotated in menu");
+    } else {
+    page->insertPlainText("我已经消毁了所有文件。\nHe are here.\nこれわ本です。");
+    status->click();
+    check(status->text() == "语法检查：--", "pending status");
+    check(status->isVisible() && QTest::qWaitFor([&] { return page->extraSelections().size() == 3; }, 60000),
           "auto check");
-    for (const auto &p : QList<QPair<QString, QString>>{
-             {"中文", "的的"}, {"英文", "He are"}, {"日文", "ですです"}}) {
-      auto *choice = action(p.first);
-      check(choice && choice->isCheckable(), "language menu");
-      choice->trigger();
-      auto issues = page->extraSelections();
-      check(issues.size() == 1 &&
-                issues.first().cursor.selectedText() == p.second &&
-                issues.first().format.background().style() == Qt::NoBrush &&
-                issues.first().format.underlineStyle() ==
-                    QTextCharFormat::WaveUnderline,
-            "language-specific underline");
+    auto *view = notebook.findChild<QToolButton *>("markdownModeButton");
+    check(view && view->isVisible() && status->geometry().right() < view->x() &&
+          !notebook.findChild<QToolButton *>("grammarToolbar"), "grammar beside view toggle only");
+    for (const auto &word : {"消毁", "are", "これわ"}) {
       status->click();
-      check(page->textCursor().selectedText() == p.second, "jump to issue");
+      check(page->textCursor().selectedText() == word, "jump to issue");
     }
-    action("英文")->trigger();
+    auto click = [&](const QString &text) {
+      for (auto *button : notebook.findChildren<QToolButton *>())
+        if (button->isVisible() && button->text() == text && button->parentWidget() == status->parentWidget()) {
+          button->click();
+          return;
+        }
+      check(false, "navigation control");
+    };
+    click("上一处");
+    check(page->textCursor().selectedText() == "are", "previous");
+    click("下一处");
+    check(page->textCursor().selectedText() == "これわ", "next");
+    click("关闭");
+    check(toggle->isChecked() && status->isVisible(), "collapse keeps checking active");
+    auto ignore = [&](const QString &name) {
+      QMenu choices;
+      dynamic_cast<WritingPage *>(page)->grammarMenu(choices, page->textCursor().selectionStart());
+      for (auto *choice : choices.actions())
+        if (choice->text() == name) {
+          choice->trigger();
+          return;
+        }
+      check(false, "ignore action");
+    };
+    ignore("忽略此处");
+    check(page->extraSelections().size() == 2, "ignore single occurrence");
+    status->click();
+    ignore("屏蔽此规则");
+    check(page->extraSelections().size() == 1 && !preferences().value("grammar/disabledRules").toMap().isEmpty(),
+          "disable persistent rule");
+    QTimer::singleShot(0, [&] {
+      auto *dialog = qobject_cast<QDialog *>(app.activeModalWidget());
+      check(dialog && dialog->findChild<QTreeWidget *>()->topLevelItemCount() == 2, "manage exclusions");
+      for (auto *button : dialog->findChildren<QPushButton *>())
+        if (button->text() == "全部恢复")
+          button->click();
+      dialog->accept();
+    });
+    action("管理语法屏蔽…")->trigger();
+    check(page->extraSelections().size() == 3 && preferences().value("grammar/disabledRules").toMap().isEmpty(),
+          "restore without rechecking");
+    Editor *editor = nullptr;
+    for (auto *w : notebook.findChildren<QWidget *>())
+      if ((editor = dynamic_cast<Editor *>(w)))
+        break;
+    editor->setReadOnly(true);
+    check(!toggle->isChecked() && off() && preferences().value("grammarCheck").toBool(),
+          "read-only starts disabled without losing edit preference");
+    toggle->trigger();
+    check(toggle->isChecked() && status->isVisible(), "temporary read-only override");
+    editor->load("They are here.", {});
+    check(!toggle->isChecked(), "read-only override ends on next document");
+    editor->setReadOnly(false);
+    check(toggle->isChecked(), "restore editing preference");
+    // Cached issues can arrive before the separate --list process finishes.
+    check(QTest::qWaitFor([&] {
+      return action("英语（美国） (en-US)") && action("中文（中国） (zh-CN)") && action("日语（日本） (ja-JP)");
+    }, 15000), "localized grammar languages with region codes");
+    action("英语（美国） (en-US)")->trigger();
     mode->click();
     auto *source = notebook.findChild<QMarkdownTextEdit *>();
     source->setPlainText(
         "They is here.\n\n`He are` $\\text{He are}$\n\n```cpp\nHe are\n```");
     QTest::qWait(500);
     check(page->extraSelections().isEmpty() &&
-              source->extraSelections().isEmpty() && !status->isVisible(),
+              source->extraSelections().isEmpty() && off() && !status->isEnabled(),
           "no checking in source mode");
     mode->click();
     check(QTest::qWaitFor([&] { return page->extraSelections().size() == 1; },
-                          2000),
+                          30000),
           "restart in visual mode, skip code");
-    check(page->extraSelections().first().cursor.selectedText() == "They is",
+    check(page->extraSelections().first().cursor.selectedText() == "is" &&
+          page->extraSelections().first().format.underlineStyle() == QTextCharFormat::WaveUnderline,
           "prose only");
-    page->document()->find("They is").insertText("They are");
-    check(QTest::qWaitFor([&] { return page->extraSelections().isEmpty(); },
-                          2000),
+    const auto errorCursor = page->document()->find("They is");
+    auto point = page->cursorRect(errorCursor).center() - QPoint(2, 0);
+    QTimer::singleShot(0, [&] {
+      auto *menu = qobject_cast<QMenu *>(app.activePopupWidget());
+      check(menu && menu->actions().first()->text() == "are", "suggestion first in context menu");
+      menu->actions().first()->trigger();
+      menu->close();
+    });
+    QContextMenuEvent event(QContextMenuEvent::Mouse, point, page->viewport()->mapToGlobal(point));
+    QApplication::sendEvent(page->viewport(), &event);
+    check(page->toPlainText().startsWith("They are"), "apply suggestion");
+    check(QTest::qWaitFor([&] { return status->text() == "语法检查：0 处" && page->extraSelections().isEmpty(); },
+                          30000),
           "typing refreshes grammar");
     toggle->trigger();
-    check(!status->isVisible(), "disable grammar");
+    check(off(), "disable grammar");
+    }
     check(notebook.close(), "close");
   }
   {
@@ -117,7 +260,7 @@ int run(int argc, char **argv) {
     auto *split = qobject_cast<QSplitter *>(notebook.centralWidget());
     check(!split->widget(0)->isHidden() && split->widget(1)->isHidden(),
           "saved columns");
-    check(preferences().value("grammarLanguage").toString() == "en",
+    check(!available || preferences().value("grammarLanguage").toString() == "en",
           "saved language");
     for (auto *a : notebook.findChildren<QAction *>())
       if (a->text() == "恢复默认布局")
@@ -308,6 +451,35 @@ int run(int argc, char **argv) {
   };
   notebook.resize(560, 600);
   checkRows(2);
+  auto chooseRows = [&](QToolBar *bar, int count) {
+    const QPoint point(bar->width()-2, bar->height()-2);
+    QContextMenuEvent event(QContextMenuEvent::Mouse, point, bar->mapToGlobal(point));
+    QApplication::sendEvent(bar, &event);
+    auto *menu = qobject_cast<QMenu *>(app.activePopupWidget());
+    check(menu, "toolbar context menu");
+    for (auto *a : menu->actions()) {
+      if (a->text() != "最多显示的排数")
+        continue;
+      const auto choices = a->menu()->actions();
+      check(choices.size()==3 && choices.at(count-1)->text()==QString::number(count), "row choices");
+      choices.at(count-1)->trigger();
+      menu->close();
+      app.processEvents();
+      return;
+    }
+    check(false, "row limit menu");
+  };
+  chooseRows(formats,1);
+  checkRows(1);
+  chooseRows(formats,3);
+  checkRows(3);
+  auto *standard = notebook.findChild<QToolBar *>("standardToolbar");
+  chooseRows(standard,2);
+  checkRows(3);
+  check(preferences().value("bar/fileRows").toInt()==2 &&
+        preferences().value("bar/formatRows").toInt()==3, "independent limits");
+  chooseRows(formats,2);
+  checkRows(2);
   app.processEvents();
   check(outline->isVisible() && !outline->isChecked(), "standalone keeps outline control when narrow");
   check(filePage && filePage->frameWidth() > 0, "standalone retains frame without sidebars");
@@ -319,6 +491,11 @@ int run(int argc, char **argv) {
   notebook.resize(1760, 640);
   checkRows(1);
   check(notebook.close(), "close markdown");
+  NotebookWindow reopened(data.path(),md.fileName());
+  check(reopened.start(), "reopen toolbar settings");
+  for(auto *bar:reopened.findChildren<QToolBar*>())
+    if(auto *flow=dynamic_cast<FlowToolBar*>(bar))
+      check(flow->maximumRows()==2,"restore both row settings");
   return 0;
 }
 } // namespace grammar_columns_probe

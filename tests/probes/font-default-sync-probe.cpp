@@ -312,17 +312,22 @@ int run(int argc,char**argv){
  QApplication::sendEvent(page,&ime);
  QTest::keyClick(page,Qt::Key_Return);
  QTest::keyClicks(page,"next");
- req(page->document()->find("中").charFormat().stringProperty(MonoMeta::Family)==mono &&
-     page->document()->find("next").charFormat().stringProperty(MonoMeta::Family)==mono,
-     "new lines and IME inherit local font");
+ req(page->document()->find("中").charFormat().stringProperty(MonoMeta::Family).isEmpty() &&
+     page->document()->find("next").charFormat().stringProperty(MonoMeta::Family).isEmpty() &&
+     preferences().value("fontQueue").toStringList().contains(mono),
+     "Markdown font is a default, not a local code style");
  req(!Markdown::write(page->document(),true).contains("font-family"),"no font css");
  ed->load("| aa | bb |\n|---|---|\n| `code` | body |\n", "");
  page->setTextCursor(page->document()->find("code"));
  choose(mono);
- req(page->document()->find("code").charFormat().stringProperty(MonoMeta::Family)==mono &&
-     !page->document()->find("body").charFormat().fontFixedPitch(),"cell-local font");
+ req(page->document()->find("code").charFormat().stringProperty(MonoMeta::Family).isEmpty() &&
+     !page->document()->find("body").charFormat().fontFixedPitch(),"no cell-local font");
  page->selectAll();
- req(!family->isEnabled() && !size->isEnabled(),"mixed Markdown has no rich font controls");
+ req(family->isEnabled() && size->isEnabled(),"mixed Markdown uses default font controls");
+ const auto before=ed->currentMarkdown();
+ size->setCurrentText("19");QTest::keyClick(size->lineEdit(),Qt::Key_Return);app.processEvents();
+ req(preferences().value("fontSize").toDouble()==19 && ed->currentMarkdown()==before &&
+     !page->history.canUndo(),"default size leaves Markdown and history intact");
  std::cerr<<"ok\n";return 0;
 }
 } // namespace font_default_sync_probe

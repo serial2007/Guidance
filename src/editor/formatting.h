@@ -759,6 +759,64 @@ public:
       return QTextListFormat::ListDecimal;
     }
   }
+  static void stripLayout(const QTextCursor &range) {
+    auto *doc = range.document();
+    QList<Markdown::FormatChange> changes;
+    auto clear = [&](int start, int end) {
+      for (auto b = doc->findBlock(start); b.isValid() && b.position() < end; b = b.next()) {
+        const bool full = start <= b.position() && end >= b.position() + b.length() - 1;
+        if (full) {
+          QTextCursor line(b);
+          auto block = LayoutMeta::logicalSpacing(b.blockFormat());
+          block.clearProperty(QTextFormat::PageBreakPolicy);
+          block.clearProperty(LayoutMeta::LineSpacing);
+          block.clearProperty(QTextFormat::BackgroundBrush);
+          if (Markdown::bodyLine(b)) {
+            auto clean = Markdown::standardParagraphFormat(doc);
+            for (int key : {BlockMeta::HardBreak, BlockMeta::Anchors})
+              if (block.hasProperty(key))
+                clean.setProperty(key, block.property(key));
+            block = clean;
+          }
+          line.setBlockFormat(block);
+          if (!line.currentTable())
+            line.setBlockCharFormat(Markdown::withoutCss(b.charFormat()));
+        }
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+          const auto frag = it.fragment();
+          const int from = qMax(start, frag.position()), to = qMin(end, frag.position() + frag.length());
+          if (from >= to)
+            continue;
+          auto f = Markdown::withoutCss(frag.charFormat());
+          if (f.isAnchor())
+            f.setForeground(Markdown::paperPalette().link());
+          if (FormulaMeta::isFormula(f))
+            FormulaMeta::setBaseFontSize(f, doc->defaultFont().pointSizeF() *
+                                         guidanceHeadingScale(b.blockFormat().headingLevel()), 1, true);
+          if (f != frag.charFormat())
+            changes.append({from, to, f});
+        }
+      }
+    };
+    int row, rows, col, cols;
+    range.selectedTableCells(&row, &rows, &col, &cols);
+    auto *table = range.currentTable();
+    if (table && rows > 0) {
+      for (int r = row; r < row + rows; ++r)
+        for (int c = col; c < col + cols; ++c) {
+          auto cell = table->cellAt(r, c);
+          if (cell.row() != r || cell.column() != c)
+            continue;
+          auto f = cell.format();
+          f.clearBackground();
+          cell.setFormat(f);
+          clear(cell.firstPosition(), cell.lastPosition());
+        }
+    } else {
+      clear(range.selectionStart(), range.selectionEnd());
+    }
+    Markdown::applyFormats(QTextCursor(doc), changes);
+  }
   void applyDefaultFont(bool markdownOnly = false) {
     auto *doc = page->document();
     if (!doc)
@@ -925,7 +983,8 @@ public:
     }
   }
   void fonts(std::function<void()> applyGlobal,
-             std::function<void()> applyCodeFont = {}) {
+             std::function<void()> applyCodeFont = {}, bool defaultsOnly = false) {
+    defaultsOnly |= page->isReadOnly();
     auto sizeRow = [](QFormLayout *form, QDoubleSpinBox *points) {
       auto *row = new QHBoxLayout;
       auto *reset = new QCheckBox("<默认>");
@@ -935,7 +994,7 @@ public:
       form->addRow("字号", row);
       return reset;
     };
-    if (!page->isReadOnly() && codeOnly()) {
+    if (!defaultsOnly && codeOnly()) {
       QDialog dialog(page);
       dialog.setWindowTitle("代码字体和字号");
       QFormLayout form(&dialog);
@@ -972,8 +1031,8 @@ public:
     if (!all.contains(QApplication::font().family()))
       all.prepend(QApplication::font().family());
     auto cursor = page->textCursor();
-    const bool selected = !page->isReadOnly() && cursor.hasSelection();
-    const auto currentFormat = page->isReadOnly() ? QTextCharFormat{} : cursor.charFormat();
+    const bool selected = !defaultsOnly && cursor.hasSelection();
+    const auto currentFormat = defaultsOnly ? QTextCharFormat{} : cursor.charFormat();
     QStringList queue;
     QString english;
     if (currentFormat.hasProperty(FontMeta::Queue) ||
@@ -1374,6 +1433,7 @@ public:
                          ? qRound(format.height())
                          : qRound(initial / aspect),
                      " px");
+    const QSize initialSize(w->value(), h->value());
     auto *ratio = new QCheckBox("保持宽高比");
     ratio->setChecked(true);
     auto *restoreAspect = new QPushButton("恢复长宽比");
@@ -1542,10 +1602,15 @@ public:
       format.clearProperty(ImageMeta::Rotation);
     }
     format.setProperty(QTextFormat::ImageAltText, alt->text());
-    ZoomMeta::setDisplayImageSize(format, w->value(), h->value(),
-                                  ZoomMeta::factor(page->document()));
-    format.clearProperty(ImageMeta::WantedWidth);
-    format.clearProperty(ImageMeta::WantedHeight);
+    const bool resized = QSize(w->value(), h->value()) != initialSize;
+    if (resized)
+      format.setProperty(ImageMeta::ExplicitSize, 2);
+    if (!editing || resized || name.isEmpty()) {
+      ZoomMeta::setDisplayImageSize(format, w->value(), h->value(),
+                                    ZoomMeta::factor(page->document()));
+      format.clearProperty(ImageMeta::WantedWidth);
+      format.clearProperty(ImageMeta::WantedHeight);
+    }
     target.insertImage(format);
     page->setTextCursor(target);
   }

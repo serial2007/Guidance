@@ -2,6 +2,11 @@
 #include <QStringList>
 
 namespace SourceFormat {
+struct CursorMap {
+  QString plain;
+  QList<int> sourceStart;
+};
+
 inline constexpr int MaxEmphasisLength = 96;
 struct EmphasisPair {
   int start, end, width;

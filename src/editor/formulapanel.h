@@ -101,7 +101,7 @@ protected:
 // A viewport child, deliberately outside QTextDocument's layout and history.
 class FormulaPanel : public QFrame {
   WritingPage *page;
-  QToolBar *controls;
+  ContextToolBar *controls;
   ZoomPercentEdit *percent = new ZoomPercentEdit;
   Formula::Highlighter *highlighter;
   QLabel *caption = new QLabel("LaTeX");
@@ -150,7 +150,7 @@ public:
   QPushButton *download = new QPushButton("下载图片");
   QTextCursor target;
   bool inserting = false;
-  FormulaPanel(WritingPage *view, QToolBar *bar)
+  FormulaPanel(WritingPage *view, ContextToolBar *bar)
       : QFrame(view->viewport()), page(view), controls(bar) {
     hide();
     setObjectName("formulaPanel");
@@ -175,9 +175,6 @@ public:
     top->addWidget(mode);
     top->addWidget(scale);
     top->addWidget(download);
-    auto *space = new QWidget;
-    space->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    controls->addWidget(space);
     options->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     controls->addWidget(options);
     controls->setMinimumWidth(options->sizeHint().width() + 24);
@@ -333,7 +330,6 @@ public:
       page->setTextCursor(caret);
     }
     mode->setCurrentIndex(int(display));
-    controls->setVisible(true);
     input->setPlainText(text);
     setPoints(preferences().value("formulaEditorFontSize", BasePoints).toDouble());
     if (select)
@@ -341,6 +337,7 @@ public:
     else
       input->moveCursor(fromRight ? QTextCursor::End : QTextCursor::Start);
     show();
+    controls->setActive(true);
     raise();
     place();
     input->setFocus();
@@ -354,7 +351,7 @@ public:
     caret.clearSelection();
     input->setTextCursor(caret);
     restoreRange();
-    controls->setVisible(false);
+    controls->setActive(false);
     syncHistory();
   }
 };

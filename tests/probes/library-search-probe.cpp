@@ -18,7 +18,7 @@ int run(int argc, char **argv) {
     check(MdStore::writeBytes(book.filePath("main/A/" + name + ".md"), body.toUtf8()), "write fixture");
   };
   save("README", "index");
-  save("One", "introduction\nhit here\nsecond hit");
+  save("One", "# introduction\n\n<span style=\"color:red\" title=\"hit\">hit</span> here hit\n\nsecond **hit**");
   save("Two", "private hit");
   createTestIndex(book, {QJsonObject{{"kind","first"},{"id","a"},{"title","A"},{"file","main/A/README.md"}},
       QJsonObject{{"kind","second"},{"owner","a"},{"id","one"},{"title","One"},{"file","main/A/One.md"}},
@@ -65,10 +65,30 @@ int run(int argc, char **argv) {
   find("hit", 1);
   auto *group = tree->topLevelItem(0);
   check(group->text(0) == "One" && group->childCount() == 2, "one preview per line");
+  check(group->child(0)->text(0).contains("hit here hit") &&
+        !group->child(0)->text(0).contains('<') && !group->child(0)->toolTip(0).contains("color"),
+        "preview omits HTML and CSS");
   tree->itemActivated(group->child(0), 0);
   app.processEvents();
   const auto read = window.windowCommand({{"command","read"}});
-  check(read["id"] == "one" && read["selection"] == "hit", "activate matching source range");
+  check(read["id"] == "one" && read["selection"] == "hit" && read["source"] == false,
+        "activate matching rendered range");
+  tree->itemActivated(group->child(1), 0);
+  const auto second = window.windowCommand({{"command","read"}});
+  check(second["selection"] == "hit" && second["start"].toInt() > read["end"].toInt() + 8,
+        "repeated hits on previous line count separately");
+  window.windowCommand({{"command","open"},{"arg","a"}});
+  window.windowCommand({{"command","source"}});
+  tree->itemActivated(group->child(0), 0);
+  const auto raw = window.windowCommand({{"command","read"}});
+  check(raw["id"] == "one" && raw["source"] == true && raw["selection"] == "hit" &&
+        raw["start"].toInt() > 40, "source stays active and skips attribute matches");
+  window.windowCommand({{"command","open"},{"arg","a"}});
+  window.windowCommand({{"command","render"}});
+  tree->itemActivated(group->child(1), 0);
+  const auto again = window.windowCommand({{"command","read"}});
+  check(again["source"] == false && again["start"] == second["start"],
+        "search ignores the destination's saved source view");
   action("私密视图")->trigger();
   check(secret->isEnabled(), "private option enabled");
   NotebookWindow peer(data.path());

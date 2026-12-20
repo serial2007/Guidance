@@ -81,6 +81,30 @@ int run(int argc, char **argv) {
       action(d, "另存为…")->trigger();
       check(read(copy) == read(path) && QFileInfo::exists(copy + ".html") &&
             !folder.exists("copy/assets"), "save as copies styles without formula files");
+      const auto companion = read(copy + ".html");
+      auto colored = [&] {
+        return page->document()->find("alpha").charFormat().foreground().color() == QColor("#c01234");
+      };
+      action(d, "Markdown")->trigger();
+      check(!colored(), "hide companion");
+      action(d, "保存")->trigger();
+      check(read(copy + ".html") == companion, "view switch preserves companion bytes");
+      page->moveCursor(QTextCursor::End);
+      page->insertPlainText(" tail");
+      action(d, "保存")->trigger();
+      check(read(copy + ".html").contains("#c01234") && read(copy).contains("tail"), "preserve hidden style on edit");
+      action(d, "全文格式化为 Markdown")->trigger();
+      check(QFile::exists(copy + ".html"), "conversion is an edit");
+      action(d, "保存")->trigger();
+      check(!QFile::exists(copy + ".html"), "save conversion");
+      page->undoWithCursor();
+      action(d, "保存")->trigger();
+      check(!colored() && read(copy + ".html").contains("#c01234"), "undo restores hidden style");
+      page->redoWithCursor();
+      action(d, "Markdown")->trigger();
+      check(!colored(), "redo clears style");
+      page->undoWithCursor();
+      check(colored(), "undo restores visible style");
       page->selectAll();
       action(d, "清除选中格式")->trigger();
       action(d, "保存")->trigger();

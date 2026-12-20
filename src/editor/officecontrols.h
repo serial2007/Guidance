@@ -149,9 +149,28 @@ protected:
   }
 };
 
-// Center the visible Latin glyphs, independent of the UI font's CJK
-// ascent/descent and of the pressed-label offset used by the native style.
-class MarkdownModeButton : public QToolButton {
+// A sunken label and native tool buttons use different vertical insets.
+// Align their text against the full row, independent of the frame and state.
+inline int statusBaseline(const QWidget *widget, bool latin = false) {
+  const auto ink = widget->fontMetrics().tightBoundingRect(latin ? "Markdown" : "默认视图");
+  return qRound((widget->height() - ink.height()) / 2.0) - ink.top();
+}
+
+class EditorStatusLabel : public QLabel {
+protected:
+  void paintEvent(QPaintEvent *event) override {
+    QFrame::paintEvent(event);
+    QPainter painter(this);
+    painter.setClipRect(contentsRect());
+    painter.setPen(palette().color(foregroundRole()));
+    painter.drawText(contentsRect().left(), statusBaseline(this), text());
+  }
+};
+
+class StatusTextButton : public QToolButton {
+public:
+  StatusTextButton() { setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Minimum); }
+
 protected:
   void paintEvent(QPaintEvent *) override {
     QStyleOptionToolButton option;
@@ -161,7 +180,38 @@ protected:
     painter.drawComplexControl(QStyle::CC_ToolButton, option);
     const auto ink = fontMetrics().tightBoundingRect(text());
     painter.setPen(option.palette.color(QPalette::ButtonText));
-    painter.drawText((QRectF(rect()).center() - QRectF(ink).center()).toPoint(), text());
+    painter.drawText(qRound((width() - ink.width()) / 2.0) - ink.left(),
+                     statusBaseline(this, text() == "Markdown"), text());
+  }
+};
+
+class MarkdownModeButton : public StatusTextButton {
+protected:
+  void mousePressEvent(QMouseEvent *event) override {
+    if (event->button() == Qt::RightButton) {
+      setDown(true);
+      event->accept();
+      return;
+    }
+    QToolButton::mousePressEvent(event);
+  }
+  void mouseReleaseEvent(QMouseEvent *event) override {
+    if (event->button() == Qt::RightButton) {
+      const bool activate = isDown() && rect().contains(event->position().toPoint());
+      setDown(false);
+      if (activate)
+        click();
+      event->accept();
+      return;
+    }
+    QToolButton::mouseReleaseEvent(event);
+  }
+  void keyPressEvent(QKeyEvent *event) override {
+    if (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right) {
+      click();
+      return;
+    }
+    QToolButton::keyPressEvent(event);
   }
 };
 

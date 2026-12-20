@@ -53,11 +53,11 @@ private:
       return formulaPanel->input;
     return pages->currentWidget() == source ? source : nullptr;
   }
-  QToolBar *tools = new FormatToolBar;
-  QToolBar *tableTools = new QToolBar;
+  FlowToolBar *tools = new FlowToolBar;
+  ContextToolBar *tableTools = new ContextToolBar;
   QList<QAction *> tableLayoutActions;
-  QToolBar *codeTools = new QToolBar;
-  QToolBar *inlineTools = new QToolBar;
+  ContextToolBar *codeTools = new ContextToolBar;
+  ContextToolBar *inlineTools = new ContextToolBar;
   QAction *language = nullptr;
   QTimer outlineTimer, codeHighlightTimer;
   QAction *bold, *italic, *strike, *underline;
@@ -65,25 +65,48 @@ private:
 
   bool loading = false;
   bool grammarCheck = false;
-  QList<GrammarCheck::Issue> grammarIssues;
-  QTimer grammarTimer;
+  GrammarCheck::Engine grammarEngine;
+  GrammarCheck::Exclusions exclusions{preferences()};
+  QList<GrammarCheck::Issue> grammarIssues, allGrammarIssues;
+  QTimer grammarTimer, grammarViewportTimer;
   bool applyingCodeHighlight = false;
   QString markdown, html;
   QComboBox *lineEndings = new QComboBox;
   QToolButton *formatButton = new QToolButton;
   QAction *formatAll = new QAction("格式化全部", this);
   QAction *formatSelection = new QAction("格式化选中", this);
-  void formatSourceAsMarkdown() {
+  QAction *convertAll = new QAction("全文格式化为 Markdown", this);
+  QString portableMarkdown(const QString &text) {
+    static const QRegularExpression styled(
+        R"(<(?:span|font|u|sub|sup|table|style)\b|<[a-z][^>\n]*\sstyle\s*=|<!--guidance-(?:tables|formulas):)",
+        QRegularExpression::CaseInsensitiveOption);
+    if (!text.contains('<') || !styled.match(text).hasMatch())
+      return text;
+    QTextDocument doc;
+    doc.setLayoutEnabled(false);
+    doc.setUndoRedoEnabled(false);
+    doc.setBaseUrl(page->document()->baseUrl());
+    parseSource(&doc, text);
+    return Markdown::write(&doc, true);
+  }
+  QString viewMarkdown() {
+    return page->pureMarkdown && !page->linkPage ? portableMarkdown(markdown) : markdown;
+  }
+  void formatSourceAsMarkdown(bool whole = false) {
     auto cursor = source->textCursor();
+    const int anchor = cursor.anchor(), pos = cursor.position();
+    if (whole)
+      cursor.select(QTextCursor::Document);
     if (!cursor.hasSelection() || source->isReadOnly())
       return;
     const int start = cursor.selectionStart();
-    const QString text = cursor.selectedText();
+    const QString text = cursor.selection().toPlainText();
+    whole |= start == 0 && cursor.selectionEnd() == source->document()->characterCount() - 1;
     // Convert only complete styled runs; leave surrounding Markdown and code literal.
     static const QRegularExpression styled(
         R"rx(<(span|a)\b[^>]*\sstyle\s*=\s*"[^"]*"[^>]*>[^<]*</\1>)rx",
         QRegularExpression::CaseInsensitiveOption);
-    auto matches = styled.globalMatch(text);
+    auto matches = styled.globalMatch(whole ? QString() : text);
     QString result;
     int copied = 0;
     while (matches.hasNext()) {
@@ -98,15 +121,21 @@ private:
       result += text.mid(copied, m.capturedStart() - copied) + Markdown::write(&run, true);
       copied = m.capturedEnd();
     }
-    if (!copied)
-      return;
     result += text.mid(copied);
-    const int anchor = cursor.anchor(), pos = cursor.position();
+    if (whole)
+      result = portableMarkdown(text);
+    if (result == text && sourceHistory.origins.rich.isEmpty())
+      return;
     cursor.beginEditBlock();
     cursor.insertText(result);
     cursor.endEditBlock();
+    if (whole)
+      sourceHistory.origins = {};
     sourceHistory.setUndoSelection(anchor, pos);
-    cursor.setPosition(start, QTextCursor::KeepAnchor);
+    if (whole && anchor == pos)
+      cursor.setPosition(qMin(pos, int(result.size())));
+    else
+      cursor.setPosition(start, QTextCursor::KeepAnchor);
     source->setTextCursor(cursor);
   }
   void formatSource(bool selectionOnly) {
@@ -207,7 +236,7 @@ private:
     sourceBaseline = text;
     baselineMarkdown = markdown;
     baselineHtml = html;
-    sourceHistory.origins.reset(text, html);
+    sourceHistory.origins.reset(text, hiddenStyles(text));
     sourceChanged = false;
   }
   ZoomPercentEdit *scale = new ZoomPercentEdit;
@@ -1532,11 +1561,9 @@ private:
     else
       jump(page);
   }
-  struct MarkdownCursorMap {
-    QString plain;
-    QVector<int> sourceStart;
-  };
-  MarkdownCursorMap buildMarkdownCursorMap(const QString &md, bool forStyles = false) const {
+  using MarkdownCursorMap = SourceFormat::CursorMap;
+  static MarkdownCursorMap buildMarkdownCursorMap(const QString &md, bool forStyles = false,
+                                                 bool search = false) {
     MarkdownCursorMap out;
     auto add = [&](QChar ch, int start) {
       out.plain.append(ch);
@@ -1702,12 +1729,17 @@ private:
         continue;
       }
       if (ch == '<') {
+        if (search && QStringView(md).mid(i, 4) == u"<!--") {
+          const int end = md.indexOf("-->", i + 4);
+          i = end < 0 ? n : end + 3;
+          continue;
+        }
         int j = i + 1;
         if (j < n && (md[j].isLetter() || md[j] == '/' || md[j] == '!' ||
                       md[j] == '?')) {
           bool quoted = false;
           QChar quote;
-          while (j < n && md[j] != '\n') {
+          while (j < n && (md[j] != '\n' || search)) {
             const QChar c = md[j];
             if (quoted) {
               if (c == quote)
@@ -1722,6 +1754,11 @@ private:
             ++j;
           }
           if (j > i + 1 && md[j - 1] == '>') {
+            if (search && QStringView(md).mid(i, 6).compare(u"<style", Qt::CaseInsensitive) == 0 &&
+                (md[i + 6] == '>' || md[i + 6].isSpace())) {
+              const int end = md.indexOf("</style>", j, Qt::CaseInsensitive);
+              j = end < 0 ? n : end + 8;
+            }
             i = j;
             continue;
           }
@@ -1772,7 +1809,7 @@ private:
         while (i + len < n && md[i + len] == '`')
           ++len;
         i += len;
-        if (forStyles) {
+        if (forStyles || search) {
           const int end = md.indexOf(QString(len, '`'), i);
           if (end >= i) {
             for (; i < end; ++i)
@@ -1783,6 +1820,10 @@ private:
         continue;
       }
       if (!forStyles && (ch == '*' || ch == '_')) {
+        if (search && i > 0 && i + 1 < n &&
+            ((md[i - 1].isSpace() && md[i + 1].isSpace()) ||
+             (ch == '_' && md[i - 1].isLetterOrNumber() && md[i + 1].isLetterOrNumber())))
+          add(ch, i);
         ++i;
         continue;
       }
@@ -1903,52 +1944,56 @@ private:
 
   void clearGrammarSelections() {
     grammarTimer.stop();
-    office->showGrammarCount(-1);
+    grammarViewportTimer.stop();
+    grammarEngine.stop();
+    if (grammarCheck && !inSource())
+      office->showGrammarCount(0, "语法检查：--");
+    else
+      office->showGrammarCount(-1);
+    allGrammarIssues.clear();
     grammarIssues.clear();
     page->setExtraSelections({});
   }
-  void runGrammarCheck() {
+  void runGrammarCheck(bool force = false) {
     if (!grammarCheck || pages->currentWidget() != page) {
       clearGrammarSelections();
       return;
     }
-    QTextDocument *doc = page->document();
-    const QString text = doc->toPlainText();
-    QVector<bool> skip(text.size(), false);
-    for (auto b = doc->begin(); b.isValid(); b = b.next()) {
-      const bool code = Markdown::code(b);
-      for (auto it = b.begin(); !it.atEnd(); ++it) {
-        const auto frag = it.fragment();
-        if (!code && !frag.charFormat().fontFixedPitch())
-          continue;
-        const auto end = qMin(int(text.size()), frag.position() + frag.length());
-        for (int i = frag.position(); i < end; ++i)
-          skip[i] = true;
-      }
-    }
-    QString prose = text;
-    for (int i = 0; i < skip.size(); ++i)
-      if (skip[i] && text[i] != '\n')
-        prose[i] = QChar::ObjectReplacementCharacter;
-    const auto found = GrammarCheck::check(
-        prose, preferences().value("grammarLanguage", "auto").toString());
-    QList<GrammarCheck::Issue> filtered;
-    for (const auto &issue : found) {
-      int s = qBound(0, issue.start, int(text.size()));
-      int e = qBound(s, issue.end, int(text.size()));
-      if (s >= e)
-        continue;
-      bool inSkipped = false;
-      for (int i = s; i < e && i < skip.size(); ++i)
-        if (skip.at(i)) {
-          inSkipped = true;
-          break;
-        }
-      if (!inSkipped)
-        filtered.append({s, e, issue.message});
-    }
+    grammarTimer.stop();
+    allGrammarIssues.clear();
+    grammarIssues.clear();
+    page->setExtraSelections({});
+    office->showGrammarCount(0, "语法检查：--");
+    const bool privateEntry = office->currentEntryPrivate && office->currentEntryPrivate();
+    grammarEngine.check(page->document(), preferences().value("grammarLanguage", "auto").toString(),
+                        !privateEntry && !page->linkPage, force);
+  }
+  void refreshGrammarIssues() {
+    grammarIssues = exclusions.filter(allGrammarIssues);
+    office->showGrammarCount(grammarIssues.size());
+    if (grammarIssues.isEmpty())
+      page->setExtraSelections({});
+    else
+      drawGrammarIssues();
+  }
+  auto grammarAt(int pos) const {
+    auto it = std::lower_bound(grammarIssues.cbegin(), grammarIssues.cend(), pos,
+                               [](const auto &issue, int p) { return issue.start < p; });
+    while (it != grammarIssues.cbegin() && (it - 1)->end > pos)
+      --it;
+    return it;
+  }
+  void drawGrammarIssues() {
+    grammarViewportTimer.stop();
+    if (grammarIssues.isEmpty())
+      return;
+    auto *doc = page->document();
+    const auto area = page->viewport()->rect();
+    const int top = page->cursorForPosition(area.topLeft()).position();
+    const int bottom = page->cursorForPosition(area.bottomRight()).position();
     QList<QTextEdit::ExtraSelection> selections;
-    for (const auto &issue : filtered) {
+    for (auto it = grammarAt(qMin(top, bottom)); it != grammarIssues.cend() && it->start <= qMax(top, bottom); ++it) {
+      const auto &issue = *it;
       QTextEdit::ExtraSelection sel;
       sel.cursor = QTextCursor(doc);
       sel.cursor.setPosition(issue.start);
@@ -1958,8 +2003,6 @@ private:
       selections.append(sel);
     }
     page->setExtraSelections(selections);
-    grammarIssues = filtered;
-    office->showGrammarCount(filtered.size());
   }
 
   void wirePageDocument() {
@@ -1997,7 +2040,10 @@ private:
       }
     }
   }
-  bool importBody(QTextDocument *fresh, const QString &markdown, const QString &html, bool preview = false) {
+  bool importBody(QTextDocument *fresh, const QString &body, const QString &companion, bool preview = false) {
+    const bool pure = page->pureMarkdown && !page->linkPage;
+    const auto markdown = pure ? portableMarkdown(body) : body;
+    const auto html = pure ? QString() : companion;
     const auto inheritedFont = page->document()->defaultFont();
     fresh->setUndoRedoEnabled(false);
     fresh->setBaseUrl(page->document()->baseUrl());
@@ -2039,6 +2085,23 @@ private:
       for (auto *table : Markdown::tables(fresh))
         Markdown::normalizeTable(table);
     }
+    // A companion can contain a link brush from another desktop theme.
+    // Use the same paper ink as Markdown without modifying the saved HTML.
+    if (!page->linkPage && (!html.isEmpty() || markdown.contains("<a ", Qt::CaseInsensitive))) {
+      QList<Markdown::FormatChange> links;
+      const auto ink = Markdown::paperPalette().link();
+      for (auto b = fresh->begin(); b.isValid(); b = b.next()) {
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+          const auto frag = it.fragment();
+          auto f = frag.charFormat();
+          if (f.anchorHref().isEmpty() || f.isImageFormat() || f.foreground() == ink)
+            continue;
+          f.setForeground(ink);
+          links.append({frag.position(), frag.position() + frag.length(), f});
+        }
+      }
+      Markdown::applyFormats(QTextCursor(fresh), links);
+    }
     splitHeadingImages(fresh);
     return rich;
   }
@@ -2046,6 +2109,7 @@ private:
     // QTextEdit keeps extra selections across setDocument(). Release their
     // cursors while the old document is still alive, before deleteLater().
     clearGrammarSelections();
+    exclusions.clearDocument();
     codeHighlightTimer.stop();
     longFences.reset();
     localCodeEdit = false;
@@ -2082,9 +2146,18 @@ private:
     }
     page->reflowLayout();
     page->document()->setUndoRedoEnabled(true);
-    if (rich && (markdown.isEmpty() || (page->pureMarkdown && !sourceChanged)))
+    if (rich && markdown.isEmpty())
       markdown = Markdown::write(page->document(), page->pureMarkdown);
     wirePageDocument();
+    if (page->pureMarkdown && !page->linkPage) {
+      const auto plain = viewMarkdown();
+      const auto hidden = hiddenStyles(plain);
+      if (!hidden.isEmpty()) {
+        auto &origins = page->history.origins;
+        origins.reset(plain, hidden);
+        origins.runs = {{0, 0, page->document()->characterCount() - 1}};
+      }
+    }
     updateContext();
     if (!inSource())
       updateOutline();
@@ -2425,7 +2498,7 @@ private:
     bool visual = pages->currentWidget() == page;
     syncListButtons();
     if (formulaPanel)
-      office->formulaToolbar()->setVisible(visual && editingFormula());
+      office->formulaToolbar()->setActive(visual && editingFormula());
     bool inCode = visual && Markdown::code(c.block());
     bool inlineActive = visual && hasInlineCode();
     for (auto *a : codeTools->actions())
@@ -2446,9 +2519,11 @@ private:
     }
     for (auto *a : inlineTools->actions())
       a->setEnabled(inlineActive && !page->isReadOnly());
-    codeTools->setVisible(inCode);
-    tableTools->setVisible(visual && c.currentTable());
-    inlineTools->setVisible(inlineActive);
+    codeTools->setActive(inCode);
+    // The recent-files list uses a table for layout. Showing table controls
+    // on press can move the link out from under the pointer before release.
+    tableTools->setActive(visual && table && !page->linkPage);
+    inlineTools->setActive(inlineActive);
     if (inCode && language) {
       auto name =
           c.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage);
@@ -2957,11 +3032,7 @@ private:
   void extraTools(QToolBar *bar) {
     bar->addAction(icon("M3 20L10 4h2l7 16M6 14h10M16 5h6M19 5v5"),
                    "字体和字号", this,
-                   [this] {
-                     formatting.fonts([this] { office->refreshDefaultFonts(); },
-                                      [this] { applyCodeFont(); });
-                     page->reflowLayout();
-                   });
+                   [this] { office->openFontOptions(); });
     underline = toggle("下划线", QKeySequence::Underline,
                        [](auto &f, bool on) { f.setFontUnderline(on); }, bar);
     underline->setIcon(icon("M5 4v7a7 7 0 0 0 14 0V4M4 22h16"));
@@ -3291,21 +3362,131 @@ private:
     });
     return action;
   }
-  void insertLink() {
-    auto c = page->textCursor();
-    if (Formatting::protectedBlocks(c) || c.hasComplexSelection() ||
+  struct LinkTarget {
+    QTextCursor range;
+    QString href, label, suffix;
+  };
+  void linkMenu(QMenu &menu, const LinkTarget &link) {
+    const auto href = link.href;
+    if (href.isEmpty() || href.startsWith("guidance:"))
+      return;
+    const auto url = documentLink(href, linkDirectory());
+    const bool local = url.isLocalFile() && !href.startsWith('#');
+    if (local && office->canOpenDocument && !office->canOpenDocument(url.toLocalFile()))
+      return;
+    menu.addAction("打开超链接", &menu, [this, href] {
+      if (activateLink)
+        activateLink(href);
+    });
+    if (local) {
+      const QFileInfo file(url.toLocalFile());
+      const auto folder = file.isDir() ? file.absoluteFilePath() : file.absolutePath();
+      menu.addAction("打开所在文件夹", &menu, [this, folder, url] {
+        if (!office->canOpenDocument || office->canOpenDocument(url.toLocalFile()))
+          QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
+      })->setEnabled(QFileInfo(folder).isDir());
+    }
+    menu.addAction("复制超链接", &menu, [href] { QApplication::clipboard()->setText(href); });
+    const bool writable = !isReadOnly() && !page->linkPage && link.range.hasSelection();
+    menu.addAction("编辑超链接…", &menu, [this, link] { editLink(link); })->setEnabled(writable);
+    menu.addAction("删除超链接", &menu, [this, link] {
+      auto c = link.range;
+      if (isReadOnly() || page->linkPage || c.isNull() || c.document() != office->activeDocument())
+        return;
+      if (inSource()) {
+        c.beginEditBlock();
+        c.insertText(link.label);
+        c.endEditBlock();
+        source->setTextCursor(c);
+      } else {
+        QList<Markdown::FormatChange> changes;
+        for (auto it = c.block().begin(); !it.atEnd(); ++it) {
+          const auto frag = it.fragment();
+          if (frag.position() < c.selectionStart() || frag.position() >= c.selectionEnd())
+            continue;
+          auto f = frag.charFormat();
+          f.clearProperty(QTextFormat::IsAnchor);
+          f.clearProperty(QTextFormat::AnchorHref);
+          f.clearProperty(QTextFormat::TextToolTip);
+          f.clearProperty(QTextFormat::TextUnderlineStyle);
+          f.clearProperty(QTextFormat::FontUnderline);
+          if (f.foreground() == page->palette().link() || f.foreground() == QApplication::palette().link())
+            f.clearForeground();
+          changes.append({frag.position(), frag.position() + frag.length(), f});
+        }
+        Markdown::applyFormats(c, changes);
+        page->setTextCursor(c);
+      }
+      office->focusActive();
+    })->setEnabled(writable);
+    menu.addSeparator();
+  }
+  void bodyLinkMenu(QMenu &menu, int pos, const QString &href) {
+    if (href.isEmpty())
+      return;
+    const auto block = page->document()->findBlock(pos);
+    int start = -1, end = -1;
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+      const auto frag = it.fragment();
+      if (frag.charFormat().anchorHref() != href) {
+        if (end > pos)
+          break;
+        start = -1;
+        continue;
+      }
+      if (start < 0)
+        start = frag.position();
+      end = frag.position() + frag.length();
+    }
+    if (start < 0 || pos < start || pos > end)
+      return;
+    QTextCursor range(block);
+    range.setPosition(start);
+    range.setPosition(end, QTextCursor::KeepAnchor);
+    linkMenu(menu, {range, href, range.selectedText(), {}});
+  }
+  void sourceLinkMenu(QMenu &menu, const QPoint &point) {
+    const auto hit = source->linkAt(point);
+    if (hit.href.isEmpty() || hit.image)
+      return;
+    auto c = source->cursorForPosition(point);
+    const auto block = c.block();
+    const int pos = c.positionInBlock();
+    static const QRegularExpression link(
+        R"rx((?<!!)\[((?:\\.|[^\]\\])*)\]\(\s*(?:<([^>]+)>|((?:[^\s()]|\([^()]*\))+))(\s+["'][^"']*["'])?\s*\))rx");
+    for (const auto &m : link.globalMatch(block.text())) {
+      if (pos < m.capturedStart() || pos > m.capturedEnd())
+        continue;
+      c.setPosition(block.position() + m.capturedStart());
+      c.setPosition(block.position() + m.capturedEnd(), QTextCursor::KeepAnchor);
+      linkMenu(menu, {c, m.captured(2).isEmpty() ? m.captured(3) : m.captured(2), m.captured(1), m.captured(4)});
+      return;
+    }
+    linkMenu(menu, {{}, hit.href, {}, {}});
+  }
+  void insertLink() { editLink({}); }
+  void editLink(const LinkTarget &link) {
+    const bool editing = !link.href.isEmpty();
+    auto c = editing ? link.range : page->textCursor();
+    if (isReadOnly() || page->linkPage || c.isNull() || c.document() != office->activeDocument())
+      return;
+    if (!editing && (Formatting::protectedBlocks(c) || c.hasComplexSelection() ||
         c.selectedText().contains(QChar::ObjectReplacementCharacter) ||
         c.selectedText().contains(QChar::ParagraphSeparator) ||
-        formatting.cursorInInlineCode(c))
+        formatting.cursorInInlineCode(c)))
       return;
     QDialog dialog(this);
-    dialog.setWindowTitle("插入链接");
+    dialog.setWindowTitle(editing ? "编辑超链接" : "插入链接");
     dialog.resize(500, 160);
     QFormLayout form(&dialog);
+    QLineEdit display(link.label);
+    if (editing)
+      form.addRow("显示文字", &display);
     QComboBox kind;
     kind.addItems({"网址", "文件链接", "日记本内页面"});
     form.addRow("类型", &kind);
     QLineEdit address;
+    address.setObjectName("linkAddress");
     address.setPlaceholderText("https://");
     QPushButton browse("选择文件…");
     auto *targetRow = new QHBoxLayout;
@@ -3348,7 +3529,18 @@ private:
     };
     connect(&kind, &QComboBox::currentIndexChanged, &dialog, update);
     update(0);
-    if (dialog.exec() != QDialog::Accepted)
+    if (editing) {
+      const auto target = documentLink(link.href, linkDirectory());
+      if (target.isLocalFile() && !link.href.startsWith('#')) {
+        kind.setCurrentIndex(1);
+        address.setText(QDir::toNativeSeparators(target.toLocalFile()));
+        relative.setChecked(QUrl(link.href).isRelative() && QDir::isRelativePath(link.href));
+        fragment.setText(target.fragment(QUrl::FullyDecoded));
+      } else {
+        address.setText(link.href);
+      }
+    }
+    if (dialog.exec() != QDialog::Accepted || isReadOnly() || c.isNull() || c.document() != office->activeDocument())
       return;
     auto url = address.text().trimmed();
     QString label = url;
@@ -3372,7 +3564,8 @@ private:
           file.truncate(file.lastIndexOf('#'));
         }
       }
-      preferences().setValue("relativeFileLinks", relative.isChecked());
+      if (!editing)
+        preferences().setValue("relativeFileLinks", relative.isChecked());
       label = QFileInfo(file).fileName();
       url = encodeFileLink(linkDirectory(), file, relative.isChecked());
     } else if (kind.currentIndex() == 2) {
@@ -3389,6 +3582,34 @@ private:
         suffix.setFragment(id, QUrl::DecodedMode);
         url += suffix.toString(QUrl::EncodeSpaces).replace('(', "%28").replace(')', "%29").replace("%5E", "^");
       }
+    }
+    if (editing) {
+      if (!display.text().isEmpty())
+        label = display.text();
+      if (inSource()) {
+        url.replace(" ", "%20").replace("(", "%28").replace(")", "%29");
+        if (label != link.label)
+          label.replace("]", "\\]");
+        c.beginEditBlock();
+        c.insertText("[" + label + "](" + url + link.suffix + ")");
+        c.endEditBlock();
+        source->setTextCursor(c);
+      } else {
+        c.beginEditBlock();
+        if (label == link.label) {
+          QTextCharFormat change;
+          change.setAnchorHref(url);
+          c.mergeCharFormat(change);
+        } else {
+          auto f = c.charFormat();
+          f.setAnchorHref(url);
+          c.insertText(label, f);
+        }
+        c.endEditBlock();
+        page->setTextCursor(c);
+      }
+      office->focusActive();
+      return;
     }
     auto old = page->currentCharFormat();
     QTextCharFormat f = old;
@@ -3815,6 +4036,8 @@ private:
     return true;
   }
   bool eventFilter(QObject *object, QEvent *event) override {
+    if (object == page->viewport() && event->type() == QEvent::Resize && !grammarIssues.isEmpty())
+      grammarViewportTimer.start();
     if (object == folderPane &&
         (event->type() == QEvent::ShowToParent || event->type() == QEvent::HideToParent))
       updateDocumentFrame();
@@ -3965,9 +4188,9 @@ private:
     if (grammarCheck && event->type() == QEvent::ToolTip && object == page->viewport()) {
       auto *help = static_cast<QHelpEvent *>(event);
       const int pos = page->cursorForPosition(help->pos()).position();
-      for (const auto &issue : grammarIssues) {
-        if (pos >= issue.start && pos < issue.end) {
-          QToolTip::showText(help->globalPos(), issue.message, page->viewport());
+      for (auto it = grammarAt(pos); it != grammarIssues.cend() && it->start <= pos; ++it) {
+        if (pos < it->end) {
+          QToolTip::showText(help->globalPos(), it->message, page->viewport());
           return true;
         }
       }
@@ -4077,6 +4300,7 @@ private:
     if (object == source->viewport() && event->type() == QEvent::ContextMenu) {
       auto *contextEvent = static_cast<QContextMenuEvent *>(event);
       QMenu menu(this);
+      sourceLinkMenu(menu, contextEvent->pos());
       menu.addAction("撤销", this, [this] { sourceHistory.step(source, false); })
           ->setEnabled(!source->isReadOnly() && sourceHistory.canUndo());
       menu.addAction("重做", this, [this] { sourceHistory.step(source, true); })
@@ -4103,7 +4327,7 @@ private:
       menu.addSeparator();
       menu.addAction(formatAll);
       menu.addAction(formatSelection);
-      menu.addAction("格式化为 Markdown", this, &Editor::formatSourceAsMarkdown)
+      menu.addAction("格式化为 Markdown", this, [this] { formatSourceAsMarkdown(); })
           ->setEnabled(selected && !source->isReadOnly());
       menu.exec(contextEvent->globalPos());
       return true;
@@ -4174,9 +4398,11 @@ public:
       return;
     page->setReadOnly(on);
     source->setReadOnly(on);
+    office->resetGrammarCheck();
     lineEndings->setEnabled(!on);
     formatButton->setEnabled(!on);
     formatAll->setEnabled(!on);
+    convertAll->setEnabled(!on);
     formatSelection->setEnabled(!on && source->textCursor().hasSelection());
     office->updateWriteAccess();
     page->history.changed();
@@ -4229,7 +4455,9 @@ public:
     QTextDocument preview;
     preview.setLayoutEnabled(false);
     if (inSource()) {
-      if (!rich.isEmpty() && (page->pureMarkdown || normalized.isEmpty()) &&
+      if (page->pureMarkdown)
+        normalized = portableMarkdown(normalized);
+      else if (!rich.isEmpty() && normalized.isEmpty() &&
           importBody(&preview, normalized, rich, true))
         normalized = Markdown::write(&preview, page->pureMarkdown);
       preview.setPlainText(longText(normalized) ? normalized : SourceFormat::format(normalized));
@@ -4291,6 +4519,30 @@ public:
     label->setFocusPolicy(Qt::NoFocus);
     label->setAttribute(Qt::WA_TransparentForMouseEvents);
     bar->addWidget(label);
+  }
+  void addExpansionOptions(QMenu *menu, const QString &key, bool initial,
+                           const std::function<void(bool)> &apply, QToolBar *bar = nullptr) {
+    for (bool open : {true, false}) {
+      auto *action = menu->addAction(icon(open ? "M6 9l6-6 6 6M6 15l6 6 6-6" : "M6 3l6 6 6-6M6 21l6-6 6 6"),
+                                     open ? "全部展开" : "全部折叠", menu, [apply, open] { apply(open); });
+      if (bar) {
+        bar->addAction(action);
+        bar->widgetForAction(action)->setFixedSize(sidebarButtonSize);
+      }
+    }
+    menu->addSeparator();
+    auto *defaults = new QActionGroup(menu);
+    for (bool open : {true, false}) {
+      auto *action = menu->addAction(open ? "默认展开" : "默认折叠");
+      defaults->addAction(action);
+      action->setCheckable(true);
+      action->setChecked(open == preferences().value(key, initial).toBool());
+      connect(action, &QAction::triggered, menu, [key, open, apply] {
+        preferences().setValue(key, open);
+        preferences().sync();
+        apply(open);
+      });
+    }
   }
   static void addSidebarOptions(QToolBar *bar, QMenu *menu, const QString &name) {
     auto *more = new QToolButton;
@@ -4381,6 +4633,9 @@ public:
     updateDocumentFrame();
   }
   bool inSource() const { return pages->currentWidget() == source; }
+  static SourceFormat::CursorMap searchText(const QString &markdown) {
+    return buildMarkdownCursorMap(markdown, false, true);
+  }
   bool scrollDocument(QKeyEvent *event) {
     const auto mods = event->modifiers() & ~Qt::KeypadModifier;
     QAbstractSlider::SliderAction action;
@@ -4502,17 +4757,14 @@ public:
     else
       outlineWidthTimer.stop();
   }
-  QList<QToolBar *> toolbars() const { return office->toolbars(); }
-  QList<QToolBar *> contextToolbars() const {
-    return office->contextToolbars();
-  }
+  QList<FlowToolBar *> toolbars() const { return office->toolbars(); }
   void syncToolbarChecks() { office->syncToolbarChecks(); }
   void refreshContext() { updateContext(); }
   explicit Editor() {
     outlineWidthTimer.setSingleShot(true);
     connect(&outlineWidthTimer, &QTimer::timeout, this, &Editor::applyOutlineWidth);
     page->pureMarkdown = preferences().value("pureMarkdown", false).toBool();
-    grammarCheck = preferences().value("grammarCheck", false).toBool();
+    grammarCheck = !GrammarCheck::command().isEmpty() && preferences().value("grammarCheck", false).toBool();
     if (qApp)
       qApp->setProperty("guidanceCodeFont", codeFontFamily());
     QFont codeFont = ::codeFont();
@@ -4531,7 +4783,7 @@ public:
     layout->setSpacing(0);
     tools->setIconSize({17, 17});
     tools->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    auto *bar = new QToolBar;
+    auto *bar = new FlowToolBar;
     auto *smaller = new QToolButton;
     auto *larger = new QToolButton;
     auto *reset = new QToolButton;
@@ -4588,6 +4840,14 @@ public:
     formatButton->setPopupMode(QToolButton::MenuButtonPopup);
     auto *formatMenu = new QMenu(formatButton);
     formatMenu->addActions({formatAll, formatSelection});
+    formatMenu->addSeparator();
+    formatMenu->addAction(convertAll);
+    connect(convertAll, &QAction::triggered, this, [this] {
+      if (inSource())
+        formatSourceAsMarkdown(true);
+      else
+        convertBody(true);
+    });
     formatButton->setMenu(formatMenu);
     connect(formatAll, &QAction::triggered, this, [this] { formatSource(false); });
     connect(formatSelection, &QAction::triggered, this, [this] { formatSource(true); });
@@ -4636,7 +4896,7 @@ public:
           edited(serializedText(markdown), html);
       }
     });
-    auto *extra = new QToolBar;
+    auto *extra = new FlowToolBar;
     extra->setIconSize(tools->iconSize());
     extraTools(extra);
     for (auto *context : {tableTools, codeTools, inlineTools}) {
@@ -4664,12 +4924,16 @@ public:
     page->afterInput = [this](const QTextBlock &block) {
       applyDefaultScriptFonts(false, block);
     };
-    page->formatAsMarkdown = [this] {
-      if (!page->textCursor().hasSelection() || page->isReadOnly())
-        return;
-      formatting.applyDefaultFont(true);
-      page->reflowLayout();
-      updateContext();
+    page->linkMenu = [this](QMenu &menu, int pos, const QString &href) {
+      bodyLinkMenu(menu, pos, href);
+    };
+    page->formatAsMarkdown = [this] { convertBody(false); };
+    office->convertAll = convertAll;
+    page->history.swapVersion = [this](const UndoHistory::Version &version, int anchor, int position) {
+      flushContent();
+      UndoHistory::Version old{markdown, html};
+      replaceBody(version, anchor, position);
+      return old;
     };
     page->afterPaste = [this] {
       QScopedValueRollback<bool> guard(page->history.automatic, true);
@@ -4701,30 +4965,12 @@ public:
     outline->setExpandsOnDoubleClick(false);
     outline->setAccessibleName("大纲");
     auto *options = new QMenu(navPane);
-    auto *expand = options->addAction(icon("M6 9l6-6 6 6M6 15l6 6 6-6"), "全部展开",
-                                      outline, &QTreeWidget::expandAll);
-    auto *collapse = options->addAction(icon("M6 3l6 6 6-6M6 21l6-6 6 6"), "全部折叠",
-                                        outline, &QTreeWidget::collapseAll);
-    for (auto *action : {expand, collapse}) {
-      navBar->addAction(action);
-      navBar->widgetForAction(action)->setFixedSize(sidebarButtonSize);
-    }
-    options->addSeparator();
-    auto *defaults = new QActionGroup(options);
-    for (bool open : {true, false}) {
-      auto *action = options->addAction(open ? "默认展开" : "默认折叠");
-      defaults->addAction(action);
-      action->setCheckable(true);
-      action->setChecked(open == preferences().value("outlineExpanded", true).toBool());
-      connect(action, &QAction::triggered, this, [this, open] {
-        preferences().setValue("outlineExpanded", open);
-        preferences().sync();
-        if (open)
-          outline->expandAll();
-        else
-          outline->collapseAll();
-      });
-    }
+    addExpansionOptions(options, "outlineExpanded", true, [this](bool open) {
+      if (open)
+        outline->expandAll();
+      else
+        outline->collapseAll();
+    }, navBar);
     addSidebarOptions(navBar, options, "大纲选项");
     outline->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(outline, &QTreeWidget::customContextMenuRequested, options, [this, options](QPoint pos) {
@@ -4889,8 +5135,16 @@ public:
         ++highlightGeneration;
         codeHighlightTimer.start(10);
       }
-      if (grammarCheck)
+      if (grammarCheck) {
+        if (!grammarTimer.isActive()) {
+          grammarEngine.stop(false);
+          allGrammarIssues.clear();
+          grammarIssues.clear();
+          page->setExtraSelections({});
+          office->showGrammarCount(0, "语法检查：--");
+        }
         grammarTimer.start();
+      }
     });
     connect(source, &QMarkdownTextEdit::urlClicked, this, [this](const QString &href) {
       if (activateLink)
@@ -4925,7 +5179,8 @@ public:
       if (raw && !replacing) {
         const QString richPlain = page->document()->toPlainText();
         const int richPos = page->textCursor().position();
-        const QString sourceText = longText(markdown) ? markdown : SourceFormat::format(markdown);
+        const auto visible = viewMarkdown();
+        const QString sourceText = longText(visible) ? visible : SourceFormat::format(visible);
         showSourceText(sourceText);
         const MarkdownCursorMap map = buildMarkdownCursorMap(sourceText);
         const int plainPos =
@@ -4974,8 +5229,10 @@ public:
       loading = replacing;
       if (raw)
         clearGrammarSelections();
-      else if (grammarCheck)
+      else if (grammarCheck) {
+        office->showGrammarCount(0, "语法检查：--");
         grammarTimer.start();
+      }
     });
     outlineTimer.setSingleShot(true);
     connect(&outlineTimer, &QTimer::timeout, this, &Editor::updateOutline);
@@ -5017,7 +5274,7 @@ public:
     connect(outline, &QTreeWidget::itemActivated, this, jump);
     office->openFontOptions = [this] {
       formatting.fonts([this] { office->refreshDefaultFonts(); },
-                       [this] { applyCodeFont(); });
+                       [this] { applyCodeFont(); }, page->pureMarkdown);
       page->reflowLayout();
     };
     office->setMarginPreset = [this](int index) {
@@ -5130,6 +5387,35 @@ public:
       else if (auto *current = pages->currentWidget())
         current->setFocus();
     };
+    grammarViewportTimer.setSingleShot(true);
+    connect(&grammarViewportTimer, &QTimer::timeout, this, &Editor::drawGrammarIssues);
+    connect(page->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+      if (!grammarIssues.isEmpty())
+        grammarViewportTimer.start();
+    });
+    grammarEngine.finished = [this](const auto &found, const auto &error) {
+      allGrammarIssues = found;
+      if (error.isEmpty())
+        refreshGrammarIssues();
+      else
+        office->showGrammarCount(-1);
+    };
+    exclusions.changed = [] {
+      QToolTip::hideText();
+      for (auto *widget : QApplication::allWidgets())
+        if (auto *editor = dynamic_cast<Editor *>(widget); editor && !editor->allGrammarIssues.isEmpty())
+          editor->refreshGrammarIssues();
+    };
+    page->grammarMenu = [this](QMenu &menu, int pos) {
+      const auto it = grammarAt(pos);
+      if (it != grammarIssues.cend() && it->start <= pos && pos < it->end)
+        exclusions.addActions(menu, page, *it);
+    };
+    office->grammarSelectionActions = [this](QMenu &menu) {
+      page->grammarMenu(menu, page->textCursor().selectionStart());
+    };
+    office->manageGrammar = [this] { exclusions.manage(this); };
+    office->rebuildGrammar = [this] { runGrammarCheck(true); };
     office->setGrammarCheck = [this](bool on) {
       grammarCheck = on;
       if (on)
@@ -5137,7 +5423,7 @@ public:
       else
         clearGrammarSelections();
     };
-    office->nextGrammarIssue = [this] {
+    office->jumpGrammarIssue = [this](bool backwards) {
       if (plainEditor())
         return;
       if (grammarTimer.isActive()) {
@@ -5147,11 +5433,12 @@ public:
       if (grammarIssues.isEmpty())
         return;
       auto c = office->activeCursor();
-      auto it = std::find_if(grammarIssues.cbegin(), grammarIssues.cend(),
-                             [&](const auto &issue) {
-                               return issue.start >= c.selectionEnd();
-                             });
-      if (it == grammarIssues.cend())
+      auto it = std::lower_bound(grammarIssues.cbegin(), grammarIssues.cend(),
+                                 backwards ? c.selectionStart() : c.selectionEnd(),
+                                 [](const auto &issue, int p) { return issue.start < p; });
+      if (backwards)
+        it = (it == grammarIssues.cbegin() ? grammarIssues.cend() : it) - 1;
+      else if (it == grammarIssues.cend())
         it = grammarIssues.cbegin();
       c.setPosition(it->start);
       c.setPosition(it->end, QTextCursor::KeepAnchor);
@@ -5162,49 +5449,52 @@ public:
       QToolTip::showText(view->mapToGlobal(rect.bottomLeft()), it->message, view);
     };
     grammarTimer.setSingleShot(true);
-    grammarTimer.setInterval(350);
-    connect(&grammarTimer, &QTimer::timeout, this,
-            &Editor::runGrammarCheck);
+    grammarTimer.setInterval(700);
+    connect(&grammarTimer, &QTimer::timeout, this, [this] { runGrammarCheck(); });
     office->setPureMarkdown = [this](bool on) {
+      if (page->pureMarkdown == on)
+        return;
+      if (!loading && !flushContent())
+        return;
       page->pureMarkdown = on;
       updateContext();
       page->viewport()->update();
-      if (loading)
+      if (loading || page->linkPage)
         return;
+      QScopedValueRollback<bool> guard(loading, true);
       if (pages->currentWidget() == source) {
-        flushContent();
-        if (sourceChanged || !bodyLoaded) {
-          // The rendered page still belongs to the previous source revision.
-          // Never overwrite unsaved source with that stale document.
-          return;
-        }
-        const QString oldText = sourceBaseline;
+        const QString oldText = source->toPlainText();
         const int oldPos = source->textCursor().position();
         const MarkdownCursorMap oldMap = buildMarkdownCursorMap(oldText);
         const int plainPos = plainOffsetForSource(oldMap, oldPos);
-        const QString newText =
-            Markdown::write(page->document(), on);
+        const QString newText = viewMarkdown();
         const MarkdownCursorMap newMap = buildMarkdownCursorMap(newText);
         const int newPlain =
             mapPlainOffsetBetween(oldMap.plain, plainPos, newMap.plain);
         const int newPos =
             sourcePositionForPlain(newMap, newPlain, newText.size());
-        loading = true;
-        markdown = newText;
+        // Commit the source session once before replacing its baseline.
+        // A view change by itself must not add an undo step.
+        if (bodyLoaded && (sourceChanged || !html.isEmpty() || markdown.contains('<'))) {
+          const auto cursor = page->textCursor();
+          if (sourceChanged)
+            page->history.checkpoint({baselineMarkdown, baselineHtml}, cursor);
+          refreshBody(cursor.anchor(), cursor.position());
+        }
         showSourceText(newText);
         QTextCursor cursor(source->document());
         cursor.setPosition(qBound(
             0, newPos, qMax(0, source->document()->characterCount() - 1)));
         source->setTextCursor(cursor);
         source->ensureCursorVisible();
-        loading = false;
-      } else {
-        markdown = Markdown::write(page->document(), on);
-      }
+      } else if (bodyLoaded && (!html.isEmpty() || markdown.contains('<')))
+        refreshBody(page->textCursor().anchor(), page->textCursor().position());
     };
     office->build(layout, sourceControls, tools, extra, tableTools, codeTools, inlineTools,
                   mode, bar, [this](int level) { heading(level); });
     formulaPanel = new FormulaPanel(page, office->formulaToolbar());
+    for (auto *group : {tableTools, codeTools, inlineTools, office->formulaToolbar()})
+      group->attach(tools);
     formulaPanel->input->installEventFilter(this);
     formulaPanel->input->viewport()->installEventFilter(this);
     connect(page, &QTextEdit::cursorPositionChanged, this, [this] {
@@ -5272,8 +5562,11 @@ public:
   // express need an HTML companion. Never serialize a stale hidden preview.
   QString standaloneText(QString &rich) {
     rich.clear();
-    if (page->pureMarkdown)
-      return currentMarkdown();
+    if (page->pureMarkdown) {
+      flushContent();
+      rich = html;
+      return serializedText(html.isEmpty() ? markdown : viewMarkdown());
+    }
     QTextDocument parsed;
     auto *doc = page->document();
     if (sourceChanged || !bodyLoaded) {
@@ -5356,6 +5649,103 @@ public:
     return true;
   }
 private:
+  // Keep the rich version as an edit baseline, never as the Markdown view.
+  QString hiddenStyles(const QString &visible) {
+    if (!html.isEmpty() || !page->pureMarkdown || !markdown.contains('<') ||
+        visible == markdown || portableMarkdown(markdown) == markdown)
+      return html;
+    QTextDocument styled;
+    styled.setLayoutEnabled(false);
+    styled.setBaseUrl(page->document()->baseUrl());
+    parseSource(&styled, markdown);
+    spaceParagraphs(&styled);
+    return RichDocument::write(&styled);
+  }
+  QString retainedStyles() {
+    const auto &origins = page->history.origins;
+    if (origins.rich.isEmpty() || origins.runs.isEmpty())
+      return {};
+    QTextDocument old, original, current;
+    for (auto *doc : {&old, &original, &current}) {
+      doc->setUndoRedoEnabled(false);
+      doc->setLayoutEnabled(false);
+      doc->setBaseUrl(page->document()->baseUrl());
+      auto font = page->document()->defaultFont();
+      font.setPointSizeF(headingSize(0));
+      doc->setDefaultFont(font);
+    }
+    if (!RichDocument::read(&old, origins.rich))
+      return {};
+    parseSource(&original, origins.text);
+    parseSource(&current, markdown);
+    spaceParagraphs(&original);
+    spaceParagraphs(&current);
+    // Body edits already use rendered UTF-16 offsets. Do not match by word:
+    // two identical paragraphs can have entirely different formatting.
+    const bool restored = SourceStyles::restoreMapped(&current, old, &original, [&](int pos) {
+      const int previous = origins.original(pos);
+      if (previous < 0 || previous >= old.characterCount() || previous >= original.characterCount())
+        return SourceStyles::Position{};
+      return SourceStyles::Position{previous, previous};
+    });
+    return restored ? RichDocument::write(&current) : QString();
+  }
+  void refreshBody(int anchor, int position) {
+    QScopedValueRollback<bool> guard(loading, true);
+    auto stack = page->history.take(page->textCursor());
+    const int scroll = page->verticalScrollBar()->value();
+    render();
+    page->history.resume(page, std::move(stack), false);
+    QTextCursor cursor(page->document());
+    const int last = cursor.document()->characterCount() - 1;
+    cursor.setPosition(qBound(0, anchor, last));
+    cursor.setPosition(qBound(0, position, last), QTextCursor::KeepAnchor);
+    page->setTextCursor(cursor);
+    page->verticalScrollBar()->setValue(scroll);
+    if (grammarCheck && !inSource())
+      grammarTimer.start();
+  }
+  void replaceBody(const UndoHistory::Version &version, int anchor, int position) {
+    markdown = version.markdown;
+    html = version.html;
+    cacheRepaired = contentDirty = sourceChanged = false;
+    refreshBody(anchor, position);
+    if (edited)
+      edited(serializedText(markdown), html);
+  }
+  void convertBody(bool whole) {
+    const auto cursor = page->textCursor();
+    if (isReadOnly() || editingFormula() || (!whole && !cursor.hasSelection()) || !flushContent())
+      return;
+    whole |= cursor.selectionStart() == 0 &&
+             cursor.selectionEnd() == page->document()->characterCount() - 1;
+    UndoHistory::Version next;
+    if (whole) {
+      next.markdown = page->pureMarkdown ? viewMarkdown() : Markdown::write(page->document(), true);
+    } else {
+      QTextDocument styled;
+      styled.setBaseUrl(page->document()->baseUrl());
+      styled.setUndoRedoEnabled(false);
+      styled.setLayoutEnabled(false);
+      auto font = page->document()->defaultFont();
+      font.setPointSizeF(headingSize(0));
+      styled.setDefaultFont(font);
+      const auto rich = page->pureMarkdown ? hiddenStyles(viewMarkdown()) : RichDocument::write(page->document());
+      if (rich.isEmpty() || !RichDocument::read(&styled, rich) ||
+          styled.toRawText() != page->document()->toRawText())
+        return;
+      QTextCursor range(&styled);
+      range.setPosition(cursor.anchor());
+      range.setPosition(cursor.position(), QTextCursor::KeepAnchor);
+      Formatting::stripLayout(range);
+      next.markdown = Markdown::write(&styled, page->pureMarkdown);
+      next.html = RichDocument::write(&styled);
+    }
+    if (next.markdown == markdown && next.html == html)
+      return;
+    page->history.checkpoint({markdown, html}, cursor);
+    replaceBody(next, cursor.anchor(), cursor.position());
+  }
   void parseSource(QTextDocument *doc, const QString &text) {
     Formula::readMarkdown(doc, text, [&](const QString &src, bool display, double size) {
       return Formula::makeFormat(src, display, size > 0 ? size : headingSize(0), 1);
@@ -5363,7 +5753,7 @@ private:
   }
 public:
   QString sourceCache(const QString &sourceText, const SourceFormat::Origins &origins) {
-    if (origins.rich.isEmpty() || origins.runs.isEmpty() || (standaloneFile && page->pureMarkdown))
+    if (origins.rich.isEmpty() || origins.runs.isEmpty())
       return {};
     if (origins.intact() && sourceText == origins.text)
       return origins.rich;
@@ -5440,8 +5830,7 @@ public:
       html = sourceChanged ? sourceCache(markdown, origins) : baselineHtml;
     } else {
       markdown = Markdown::write(page->document(), page->pureMarkdown);
-      html = standaloneFile && page->pureMarkdown && !page->linkPage
-                 ? QString() : RichDocument::write(page->document());
+      html = page->pureMarkdown && !page->linkPage ? retainedStyles() : RichDocument::write(page->document());
     }
     if (edited)
       edited(serializedText(markdown), html);
@@ -5653,6 +6042,8 @@ public:
   }
   void load(const QString &body, const QString &rich, const QString &ending = {},
             std::unique_ptr<EntryHistory> saved = {}) {
+    if (isReadOnly() && grammarCheck)
+      office->resetGrammarCheck();
     mouseOrigin.reset();
     keyOrigin.reset();
     ++zoomRevision;
@@ -5698,7 +6089,8 @@ public:
       sourceHistory.resume(source, std::move(saved->source));
     }
     if (raw) {
-      showSourceText(longText(markdown) ? markdown : SourceFormat::format(markdown));
+      const auto visible = viewMarkdown();
+      showSourceText(longText(visible) ? visible : SourceFormat::format(visible));
       updateOutline();
     }
     applyCursorOptions();

@@ -50,6 +50,7 @@ add_library(GuidanceSupport OBJECT
     src/document/sourceformat.cpp
     src/editor/codescroll.cpp
     src/editor/codesyntax.cpp
+    src/editor/grammarcheck.cpp
     src/editor/searchpattern.cpp
     src/storage/entryarchive.cpp
     src/storage/epub.cpp

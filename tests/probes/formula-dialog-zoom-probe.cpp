@@ -30,10 +30,8 @@ int run(int argc,char**argv){
     auto *formatBar=d.findChild<QToolBar*>("formatToolbar");
     req(formulaBar && formulaBar->isAncestorOf(options) && options->isVisible() &&
         options->isEnabled(),"formula controls in active context toolbar");
-    const auto right=options->mapTo(&d,options->rect().topRight()).x();
-    req(right>=d.width()-32 && formulaBar->geometry().center().y()>=formatBar->y() &&
-        formulaBar->geometry().center().y()<=formatBar->geometry().bottom(),
-        "formula controls at right of formatting row");
+    req(formulaBar->parentWidget()==formatBar && formatBar->rect().contains(formulaBar->geometry()),
+        "formula controls flow inside format toolbar");
     seenFont=edit->font().pointSizeF();seenSize=dlg->size();
     auto *zoomLabel=dlg->findChild<QLineEdit*>("formulaZoomPercent");
     req(zoomLabel && zoomLabel->text().endsWith("%"),"zoom percent field");

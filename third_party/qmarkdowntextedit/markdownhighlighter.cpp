@@ -258,7 +258,6 @@ void MarkdownHighlighter::initTextFormats(double defaultFontSize) {
 
     // set character format for italic
     format = QTextCharFormat();
-    format.setFontWeight(QFont::StyleItalic);
     format.setFontItalic(true);
     _formats[Italic] = std::move(format);
 
@@ -563,7 +562,7 @@ void MarkdownHighlighter::applyMonoCjkFormats(const QString &text) {
         family = markdownCodeFont().family();
     }
     const MonoMetrics::Metrics metrics = MonoMetrics::get(family, size);
-    MonoMetrics::formatWideRuns(text, metrics, [this](int i) { return format(i); },
+    MonoMetrics::formatRuns(text, metrics, [this](int i) { return format(i); },
         [this](int i, int n, const QTextCharFormat &f) { setFormat(i, n, f); });
 }
 

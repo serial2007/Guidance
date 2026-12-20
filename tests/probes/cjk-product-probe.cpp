@@ -42,7 +42,7 @@ static void checkStyledCells() {
   second.setForeground(Qt::blue);
   second.setBackground(Qt::cyan);
   QList<QTextLayout::FormatRange> ranges;
-  MonoMetrics::formatWideRuns(text, metrics, [&](int i) { return i ? second : first; },
+  MonoMetrics::formatRuns(text, metrics, [&](int i) { return i ? second : first; },
       [&](int i, int n, const QTextCharFormat &f) { ranges.append({i, n, f}); });
   req(ranges.size() == 2 && ranges[0].format.fontWeight() == QFont::Bold &&
       ranges[1].format.fontOverline() && !ranges[1].format.fontStrikeOut(),
@@ -78,6 +78,34 @@ static void checkStyledCells() {
         "strikeout, overline and background survive centering");
   }
 }
+static void checkStyledGrid(const QString &family, int size) {
+  const auto metrics = MonoMetrics::get(family, size);
+  const auto font = MonoMetrics::makeFont(family, size);
+  const QString text = metrics.valid ? "Aabc中文Z" : "AabcZ";
+  auto measure = [&](bool bold, bool italic) {
+    QTextLayout layout(text, font);
+    QTextCharFormat style;
+    style.setFontWeight(bold ? QFont::Bold : QFont::Normal);
+    style.setFontItalic(italic);
+    QList<QTextLayout::FormatRange> ranges;
+    ranges.append({1, int(text.size()) - 2, style});
+    MonoMetrics::formatRuns(text, metrics, [&](int i) {
+      return i && i + 1 < text.size() ? style : QTextCharFormat();
+    }, [&](int i, int n, const QTextCharFormat &f) { ranges.append({i,n,f}); });
+    layout.setFormats(ranges);
+    layout.beginLayout();
+    auto line = layout.createLine();
+    line.setLeadingIncluded(true);
+    line.setLineWidth(1000);
+    layout.endLayout();
+    return QSizeF(line.cursorToX(text.size()), line.height());
+  };
+  const auto regular = measure(false, false);
+  for (const auto style : {measure(true, false), measure(false, true), measure(true, true)}) {
+    req(style.height() == regular.height(), "emphasis must not increase monospace leading");
+    req(qAbs(style.width() - regular.width()) < 0.2, "emphasis must not change columns");
+  }
+}
 int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  TestFonts fonts;
@@ -90,12 +118,16 @@ int run(int argc,char**argv){
    preferences().setValue("codeFont",requested[2]);
  }
   checkStyledCells();
+  for (const auto &family : QSet<QString>{fonts.mono, fonts.otherMono, "Courier New", "文泉驿等宽微米黑"})
+    if (QFontDatabase::hasFamily(family))
+      for (int size : {11, 14, 16, 20})
+        checkStyledGrid(family, size);
   for (const auto &family : QSet<QString>{fonts.mono,fonts.otherMono,codeFontFamily()}) {
    const auto metrics=MonoMetrics::get(family,24);
    if(!metrics.valid) continue;
     QTextCharFormat fmt;
     fmt.setFontStretch(155);
-    MonoMetrics::applyCjkFormat(fmt,metrics);
+    MonoMetrics::fitRun(fmt,metrics,true);
     req(!fmt.hasProperty(QTextFormat::FontStretch) && metrics.letterSpacing>=0,"padding without horizontal scaling");
    QTextLayout layout("（中）",fmt.font());
    layout.beginLayout();

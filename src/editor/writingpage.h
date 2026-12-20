@@ -617,6 +617,7 @@ class WritingPage : public QTextEdit {
     }
     ZoomMeta::setDisplayImageSize(format, newW, newH,
                                   ZoomMeta::factor(document()));
+    format.setProperty(ImageMeta::ExplicitSize, 2);
     format.clearProperty(ImageMeta::WantedWidth);
     format.clearProperty(ImageMeta::WantedHeight);
     selected.setCharFormat(format);
@@ -803,6 +804,8 @@ public:
   std::function<void(QTextDocument *)> zoomFragment;
   std::function<void()> afterPaste;
   std::function<void()> formatAsMarkdown;
+  std::function<void(QMenu &, int)> grammarMenu;
+  std::function<void(QMenu &, int, const QString &)> linkMenu;
   std::function<void(const QTextBlock &)> afterInput;
   std::function<void()> enforceListMarkerFonts;
   std::function<void()> afterUndoRedo;
@@ -1149,18 +1152,12 @@ public:
         const bool hadMeta =
             cf.hasProperty(MonoMeta::Cjk) ||
             cf.hasProperty(MonoMeta::BasePointSize);
-        if (blockCode && !hadMeta && std::none_of(text.cbegin(), text.cend(),
+        const bool styled = MonoMetrics::styled(cf);
+        if (blockCode && !hadMeta && !styled && std::none_of(text.cbegin(), text.cend(),
               [](QChar ch) { return ch.unicode() >= 0x1100; }))
           continue;
         const QList<MonoMetrics::TextRun> runList =
             MonoMetrics::runs(text);
-        bool hasWide = false;
-        for (const auto &run : runList) {
-          if (run.wide) {
-            hasWide = true;
-            break;
-          }
-        }
         if (!blockCode && !inlineBase) {
           inlineBase = baseFromFormat(cf, cf.boolProperty(FontMeta::AutoSize) ? styleBase : blockBase);
           for (auto next = it; !next.atEnd(); ++next) {
@@ -1178,35 +1175,22 @@ public:
           }
         }
         const double base = blockCode ? blockBase : inlineBase;
-        if (!hasWide) {
-          if (!hadMeta)
-            continue;
-          const auto nf = monoBaseFormat(cf, base);
-          if (nf != cf)
-            changes.append({frag.position(),
-                            frag.position() + frag.length(), nf});
+        if (!styled && !hadMeta && runList.size() == 1 && !runList.first().wide)
           continue;
-        }
         const double display = base * zoom;
         const MonoMetrics::Metrics metrics =
             MonoMetrics::get(MonoMeta::family(cf, codeFamily), display);
         for (const auto &run : runList) {
-          QTextCharFormat nf = cf;
-          if (run.wide) {
-            if (!metrics.valid)
-              continue;
-            MonoMetrics::applyCjkFormat(nf, metrics);
+          QTextCharFormat nf = hadMeta ? monoBaseFormat(cf, base) : cf;
+          if (MonoMetrics::fitRun(nf, metrics, run.wide)) {
             nf.setFontFixedPitch(true);
-            nf.setProperty(MonoMeta::Cjk, true);
+            if (run.wide)
+              nf.setProperty(MonoMeta::Cjk, true);
             nf.setProperty(MonoMeta::BasePointSize, base);
             if (zoomed)
-              nf.setProperty(ZoomMeta::PointSize, base * metrics.scale);
+              nf.setProperty(ZoomMeta::PointSize, nf.fontPointSize() / zoom);
             else
               nf.clearProperty(ZoomMeta::PointSize);
-          } else {
-            if (!hadMeta)
-              continue;
-            nf = monoBaseFormat(cf, base);
           }
           if (nf != cf)
             changes.append({frag.position() + run.start,
@@ -1447,8 +1431,10 @@ public:
         continue;
       int start = -1, end = 0;
       for (auto b = first; b.isValid() && b != stop; b = b.next()) {
-        if (adjust == Justify::distribute && b.blockFormat().alignment().testFlag(Qt::AlignJustify))
+        if (adjust == Justify::distribute && !Markdown::code(b)) {
           doc->documentLayout()->blockBoundingRect(b);
+          Justify::keepPunctuation(doc, b);
+        }
         if (adjust(b)) {
           if (start < 0)
             start = b.position();
@@ -1525,7 +1511,8 @@ public:
       // An explicit NoBrush keeps the editable line without painting it
       // or inserting a character. Two tables share a frame separator;
       // Qt would hide it at the right edge of the first table instead.
-      const bool beforeTable = b.length() == 1 && b.next().isValid() &&
+      // The recent-files grid starts at the top, without an editable caret row.
+      const bool beforeTable = !(linkPage && b == doc->begin()) && b.length() == 1 && b.next().isValid() &&
           !QTextCursor(b).currentTable() && QTextCursor(b.next()).currentTable() &&
           !(b.previous().isValid() && QTextCursor(b.previous()).currentTable());
       if (beforeTable && !f.hasProperty(QTextFormat::BackgroundBrush))
@@ -2071,7 +2058,7 @@ public:
         const bool fixed = width.type() == QTextLength::FixedLength && width.rawValue() > 0;
         const double percent = width.type() == QTextLength::PercentageLength && width.rawValue() > 0
                                    ? width.rawValue() : 100;
-        const double target = fixed ? width.rawValue() : available * percent / 100;
+        const double target = fixed ? width.rawValue() : qMax(1.0, available * percent / 100);
         const auto cons = old.columnWidthConstraints();
         QList<double> sizes(cols);
         double remaining = target;
@@ -2108,11 +2095,11 @@ public:
           widths << qMax(1, qRound(1000 * pct[i].toDouble()));
       }
       if (widths.size() == cols && !widths.contains(0)) {
-        int total = 0;
+        qint64 total = 0;
         for (int w : widths)
           total += w;
         int target = relative ? qRound(available * pct.first().toDouble() / 100)
-                              : total;
+                              : int(qMin<qint64>(total, QWIDGETSIZE_MAX));
         if (fitTables)
           target = qMin(target, available);
         if (target != total) {
@@ -2423,7 +2410,8 @@ public:
       // shared caret line above the second grid when both frames touch.
       const bool shared = before.length() == 1 && before.previous().isValid() &&
                           QTextCursor(before.previous()).currentTable();
-      const int top = shared ? qMax(gap, QFontMetrics(doc->defaultFont()).height() + 3) : gap;
+      const int top = linkPage && before == doc->begin() && before.length() == 1 ? 0 :
+                      shared ? qMax(gap, QFontMetrics(doc->defaultFont()).height() + 3) : gap;
       const bool sharedBelow = after.length() == 1 && after.next().isValid() &&
                                QTextCursor(after.next()).currentTable();
       const int bottom = sharedBelow ? 3 : (after.length() > 1 ? gap : 0);
@@ -4559,6 +4547,20 @@ public:
   }
   void contextMenuEvent(QContextMenuEvent *event) override {
     QMenu menu(this);
+    if (grammarMenu || linkMenu) {
+      auto hit = cursorForPosition(event->pos());
+      // Qt returns the nearest caret, including the one after a word when
+      // the right half of its last glyph is clicked.
+      if (event->reason() == QContextMenuEvent::Keyboard)
+        hit.setPosition(textCursor().selectionStart());
+      else if (!hit.atBlockStart() && event->pos().x() < cursorRect(hit).left() && !hit.block().text().isRightToLeft())
+        hit.movePosition(QTextCursor::PreviousCharacter);
+      if (linkMenu)
+        linkMenu(menu, hit.position(), event->reason() == QContextMenuEvent::Keyboard
+                                      ? hit.charFormat().anchorHref() : anchorAt(event->pos()));
+      if (grammarMenu)
+        grammarMenu(menu, hit.position());
+    }
     const bool hasSelection = textCursor().hasSelection();
     auto *undoAction =
         menu.addAction("撤销", this, [this] { undoWithCursor(); });

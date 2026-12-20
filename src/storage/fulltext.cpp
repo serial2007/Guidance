@@ -369,14 +369,17 @@ void Matcher::set(const QString &needle, bool variants, bool caseSensitive, bool
   }
 }
 
-qsizetype Matcher::indexIn(const QString &text) const {
+qsizetype Matcher::indexIn(const QString &text, int *length) const {
   qsizetype first = -1;
   for (const auto &pattern : patterns) {
     const auto pos = pattern.indexIn(text);
     if (pos < 0)
       return -1;
-    if (first < 0 || pos < first)
+    if (first < 0 || pos < first) {
       first = pos;
+      if (length)
+        *length = pattern.needle().size();
+    }
   }
   return first;
 }

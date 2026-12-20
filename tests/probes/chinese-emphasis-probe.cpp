@@ -10,6 +10,28 @@ int run(int argc, char **argv) {
                                        .replace("~~文字", "~~ 文字");
   check(SourceFormat::repairEmphasis(original) == fixed && SourceFormat::repairEmphasis(fixed) == fixed,
         "canonical edges");
+  for (int mask = 1; mask < 8; ++mask) {
+    QTextCharFormat style;
+    if (mask & 1) style.setFontWeight(QFont::Bold);
+    if (mask & 2) style.setFontItalic(true);
+    if (mask & 4) style.setFontStrikeOut(true);
+    QTextDocument doc;
+    QTextCursor c(&doc);
+    c.insertText("前");
+    c.insertText("  中断驱动 I/O ");
+    c.setPosition(1, QTextCursor::KeepAnchor);
+    c.mergeCharFormat(style);
+    c.movePosition(QTextCursor::End);
+    c.insertText("后", QTextCharFormat());
+    c.insertText(" \t　", style);
+    c.insertText("尾", QTextCharFormat());
+    const QString stars((mask & 1 ? 2 : 0) + (mask & 2 ? 1 : 0), '*');
+    const QString strike = mask & 4 ? "~~" : "";
+    const auto expected = "前  " + strike + stars + "中断驱动 I/O" + stars + strike + " 后 \t　尾";
+    for (bool pure : {true, false})
+      check(Markdown::write(&doc, pure) == expected, "emphasis excludes edge whitespace only");
+    check(doc.find("I/O ").charFormat() == style, "export preserves live typing style");
+  }
   QTextDocument old;
   old.setPlainText("抽象。**逻辑设备表（LUT）**保存");
   check(RichDocument::repairCachedEmphasis(&old, old.toPlainText()) &&

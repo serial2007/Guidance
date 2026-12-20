@@ -113,6 +113,7 @@ protected:
 
 class NotebookWindow : public QMainWindow {
   LibrarySearch *librarySearch = nullptr;
+  bool followingSearchHit = false;
   QWidget *sidebarEdge = nullptr;
   QSplitter *split = new QSplitter;
   Tree *tree = new Tree;
@@ -632,11 +633,10 @@ class NotebookWindow : public QMainWindow {
     if (!text->flushForSave((explicitSave || markdownFileDirty) && MdStore::markdownDocument(markdownFilePath)))
       return false;
     if (!saveAs && !markdownFileDirty && !markdownFilePath.isEmpty()) {
-      // An explicit save after a mode switch may need to split existing
-      // styled spans out of the text, or drop a previous HTML companion.
+      // Viewing Markdown alone never discards a companion.
       const bool splitStyles = !text->isPureMarkdown() && fileStyle.html.isEmpty() &&
                                markdownFileContent.contains("<span ", Qt::CaseInsensitive);
-      if (!splitStyles && !(text->isPureMarkdown() && !fileStyle.html.isEmpty()))
+      if (!splitStyles)
         return true;
     }
     const bool savingFile = markdownFileMode && active != recentPage;
@@ -943,7 +943,7 @@ class NotebookWindow : public QMainWindow {
     }
     tree->scrollToItem(owner);
   }
-  void travel(bool forward) {
+  void travel(bool forward, bool skipRecent = false) {
     if (navigating || !text->flushContent())
       return;
     QScopedValueRollback<bool> guard(navigating, true);
@@ -954,7 +954,8 @@ class NotebookWindow : public QMainWindow {
       const auto dest = from.last();
       // History never owns a live tree item or a document. Discard stale
       // destinations without reopening a deleted file as a blank document.
-      if ((!privateView && dest.wasPrivate) ||
+      if ((skipRecent && dest.kind == Location::Recent) ||
+          (!privateView && dest.wasPrivate) ||
           (dest.kind == Location::File && (!QFileInfo(dest.target).isFile() || !canOpenDocument(dest.target))) ||
           (dest.kind == Location::Draft && (!markdownDraft || markdownDraft->path() != dest.target)) ||
           (dest.index != path && !QFileInfo(dest.index).isFile())) {
@@ -1807,17 +1808,24 @@ class NotebookWindow : public QMainWindow {
         stack.append(item->child(i));
     }
   }
+  QString expansionSetting(const QTreeWidget *view) const {
+    return view == tree ? "atlasExpanded" : "entryExpanded";
+  }
   void rememberExpansion(Item *item, bool expanded) {
-    if (!restoringSelection && item->childCount() && RecentFiles::allowed(item))
+    if (!restoringSelection && item->childCount() && RecentFiles::allowed(item) &&
+        !preferences().contains(expansionSetting(item->treeWidget())))
       preferences().setValue(recent.expansionKey(static_cast<Entry *>(item)->id), expanded);
   }
   void restoreExpansion(QTreeWidget *view) {
     QSignalBlocker block(view);
+    // Preserve individual folds until the user chooses a fixed default for this pane.
+    const auto preset = preferences().value(expansionSetting(view));
     for (QTreeWidgetItemIterator it(view); *it; ++it) {
       auto *item = static_cast<Entry *>(*it);
       if (item->childCount())
         item->setExpanded(RecentFiles::allowed(item) &&
-                          preferences().value(recent.expansionKey(item->id), view == tree).toBool());
+                          (preset.isValid() ? preset.toBool() :
+                           preferences().value(recent.expansionKey(item->id), view == tree).toBool()));
     }
   }
   void showBranch(Item *owner) {
@@ -2528,7 +2536,7 @@ class NotebookWindow : public QMainWindow {
                  item ? item->data(0, LineEnding).toString() : QString(),
                  entry ? std::move(entry->history) : nullptr);
       // An open cross-file search operates on one representation throughout.
-      if (!batchOrigin && resume && !text->crossFileSearchOpen())
+      if (!batchOrigin && resume && !followingSearchHit && !text->crossFileSearchOpen())
         restoreReadingView();
     }
     if (!batchOrigin)
@@ -2582,7 +2590,7 @@ class NotebookWindow : public QMainWindow {
     const auto dir = QFileInfo(path).absoluteDir();
     const auto key = "search/privateIndex/" + AppCache::pathId(dir.canonicalPath());
     if (!librarySearch) {
-      librarySearch = new LibrarySearch(this);
+      librarySearch = new LibrarySearch(this, &Editor::searchText);
       text->attachSearch(librarySearch, librarySearch->options);
       librarySearch->visibilityChanged = [this] {
         text->syncSearchLayout();
@@ -2640,18 +2648,13 @@ class NotebookWindow : public QMainWindow {
         if (!entry || hiddenEntry(entry) || markdownFileMode)
           return;
         visit([&] {
+          QScopedValueRollback<bool> guard(followingSearchHit, true);
           revealEntry(entry);
           if (active != entry || hit.line == 0)
             return;
-          text->showSource(true);
-          auto cursor = text->editingCursor();
-          auto block = cursor.document()->findBlockByNumber(hit.line - 1);
-          if (block.isValid()) {
-            const int end = block.position() + block.length() - 1;
-            cursor.setPosition(qMin(end, block.position() + hit.column));
-            cursor.setPosition(qMin(end, cursor.position() + hit.length), QTextCursor::KeepAnchor);
+          const auto cursor = librarySearch->locate(hit, text->editingCursor().document(), text->inSource());
+          if (!cursor.isNull())
             text->setEditingCursor(cursor);
-          }
         });
       };
     }
@@ -3020,28 +3023,30 @@ class NotebookWindow : public QMainWindow {
     }
     changed();
   }
+  void setToolbarRows(bool format, int rows) {
+    for (auto *bar : text->toolbars())
+      if ((bar->objectName() == "formatToolbar") == format)
+        bar->setRowLimit(rows);
+  }
   void layoutDefaultToolbars(bool reset = false) {
     auto bars = text->toolbars();
-    auto context = text->contextToolbars();
+    for (bool format : {false, true}) {
+      const auto key = format ? "bar/formatRows" : "bar/fileRows";
+      if (reset)
+        preferences().remove(key);
+      setToolbarRows(format, preferences().value(key, format ? 2 : 1).toInt());
+    }
     for (auto *bar : bars) {
       bar->setMovable(true);
       bar->setFloatable(true);
     }
-    if (bars.size() >= 4) {
-      addToolBar(Qt::TopToolBarArea, bars[0]);
-      addToolBar(Qt::TopToolBarArea, bars[1]);
-      addToolBar(Qt::TopToolBarArea, bars[2]);
-      addToolBarBreak(Qt::TopToolBarArea);
-      addToolBar(Qt::TopToolBarArea, bars[3]);
-      for (int i = 4; i < bars.size(); ++i)
-        addToolBar(Qt::TopToolBarArea, bars[i]);
-    } else {
-      for (auto *bar : bars)
-        addToolBar(Qt::TopToolBarArea, bar);
-    }
+    addToolBar(Qt::TopToolBarArea, bars[0]);
+    addToolBar(Qt::TopToolBarArea, bars[1]);
+    addToolBar(Qt::TopToolBarArea, bars[2]);
+    addToolBarBreak(Qt::TopToolBarArea);
+    addToolBar(Qt::TopToolBarArea, bars[3]);
     for (auto *bar : bars)
-      bar->setVisible(!context.contains(bar) &&
-                      (reset || preferences().value("bar/" + bar->windowTitle(), true).toBool()));
+      bar->setVisible(reset || preferences().value("bar/" + bar->windowTitle(), true).toBool());
   }
   bool fileSidebars() const { return markdownFileMode && active != recentPage; }
   void showColumn(int i, bool visible) {
@@ -3695,6 +3700,24 @@ public:
     }
     menuBar()->setCornerWidget(corner, Qt::TopRightCorner);
     updateNavigation();
+    auto *clock = new QToolButton(columnButtons);
+    clock->setObjectName("recentFilesButton");
+    clock->setAutoRaise(true);
+    clock->setFocusPolicy(Qt::NoFocus);
+    clock->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    clock->setIconSize({16, 16});
+    auto *recentAction = text->fileActions().recent;
+    recentAction->setIcon(text->icon("M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20M12 6v6l4 2"));
+    clock->setIcon(recentAction->icon());
+    clock->setAccessibleName(recentAction->text());
+    clock->setToolTip("最近的文件，再次点击返回原位置");
+    connect(clock, &QToolButton::clicked, this, [this, recentAction] {
+      if (active == recentPage)
+        travel(false, true);
+      else
+        recentAction->trigger();
+    });
+    buttons->addWidget(clock);
     for (int i = 0; i < 2; ++i) {
       auto *button = new QToolButton(columnButtons);
       columnToggles << button;
@@ -3750,6 +3773,28 @@ public:
     layoutTimer.setSingleShot(true);
     connect(&layoutTimer, &QTimer::timeout, this, [this] { saveLayoutState(); });
     for (auto *bar : text->toolbars()) {
+      bar->setContextMenuPolicy(Qt::CustomContextMenu);
+      connect(bar, &QWidget::customContextMenuRequested, this, [this, bar](QPoint point) {
+        auto *menu = createPopupMenu();
+        if (!menu)
+          menu = new QMenu(this);
+        menu->setAttribute(Qt::WA_DeleteOnClose);
+        if (!menu->isEmpty())
+          menu->addSeparator();
+        auto *rows = menu->addMenu("最多显示的排数");
+        const bool format = bar->objectName() == "formatToolbar";
+        auto *choices = new QActionGroup(rows);
+        for (int i = 1; i <= 3; ++i) {
+          auto *a = rows->addAction(QString::number(i), this, [this, format, i] {
+            preferences().setValue(format ? "bar/formatRows" : "bar/fileRows", i);
+            setToolbarRows(format, i);
+          });
+          choices->addAction(a);
+          a->setCheckable(true);
+          a->setChecked(i == bar->maximumRows());
+        }
+        menu->popup(bar->mapToGlobal(point));
+      });
       connect(bar, &QToolBar::topLevelChanged, this, [this] {
         if (isVisible())
           layoutTimer.start(120);
@@ -3986,7 +4031,7 @@ public:
     connect(branch, &QTreeWidget::currentItemChanged, this, [this] { refreshActions(); });
     refreshActions();
     writeActions << addAction("保存", QKeySequence::Save, text->fileActions().save, &QAction::trigger);
-    for (QTreeView *view : QList<QTreeView *>{tree, branch}) {
+    for (QTreeWidget *view : QList<QTreeWidget *>{tree, branch}) {
       if (folderView && view == branch)
         continue;
       auto *bar = view == tree ? rootBar : childBar;
@@ -4035,21 +4080,13 @@ public:
       optionsButton->setIcon(text->icon("M4 6h16M4 12h16M4 18h16"));
       optionsButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
       optionsButton->setFixedSize(Editor::sidebarButtonSize);
-      optionsButton->setToolTip("选项：全部展开 / 全部折叠");
+      optionsButton->setToolTip(view == tree ? "图鉴选项" : "词条选项");
       auto *optionsMenu = new QMenu(optionsButton);
-      auto *expandAllAction = optionsMenu->addAction("全部展开");
-      auto *collapseAllAction = optionsMenu->addAction("全部折叠");
-      connect(expandAllAction, &QAction::triggered, this, [this, view] {
-        if (view == tree)
-          tree->expandAllExceptPrivate();
-        else
-          branch->expandAllExceptPrivate();
-      });
-      connect(collapseAllAction, &QAction::triggered, this, [this, view] {
-        if (view == tree)
-          tree->collapseAll();
-        else
-          branch->collapseAll();
+      text->addExpansionOptions(optionsMenu, expansionSetting(view), view == tree, [this, view](bool open) {
+        if (!open)
+          view->collapseAll();
+        else if (view == tree || !Tree::privateRoot(branch->owner()))
+          Tree::expandPublicItems(view);
       });
       connect(optionsButton, &QToolButton::clicked, this, [optionsButton, optionsMenu] {
         optionsMenu->exec(optionsButton->mapToGlobal(QPoint(0, optionsButton->height())));
@@ -4073,7 +4110,7 @@ public:
       };
       view->setContextMenuPolicy(Qt::CustomContextMenu);
       connect(view, &QTreeView::customContextMenuRequested, this,
-              [this, view, rename, del, recursive](QPoint p) {
+              [this, view, rename, del, recursive, optionsMenu](QPoint p) {
                 auto idx = view->indexAt(p);
                 QMenu menu;
                 Item *clicked =
@@ -4200,18 +4237,7 @@ public:
                     if (!browse.contains(action) && !action->text().startsWith("导出"))
                       action->setEnabled(false);
                 menu.addSeparator();
-                menu.addAction("全部展开", this, [this, view] {
-                  if (view == tree)
-                    tree->expandAllExceptPrivate();
-                  else
-                    branch->expandAllExceptPrivate();
-                });
-                menu.addAction("全部折叠", this, [this, view] {
-                  if (view == tree)
-                    tree->collapseAll();
-                  else
-                    branch->collapseAll();
-                });
+                menu.addActions(optionsMenu->actions());
                 menu.exec(view->viewport()->mapToGlobal(p));
               });
     }

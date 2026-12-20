@@ -42,7 +42,8 @@ struct Usage {
 
 // Only discard generated files. In-progress writes, symlinks and unrelated
 // files in the same directory must survive even when over budget.
-inline Usage trimFormulas(const QDir &root, qint64 bytes = FormulaBytes, int files = FormulaFiles) {
+enum class Generated { Formula, Grammar };
+inline Usage trimGenerated(const QDir &root, Generated kind, qint64 bytes = FormulaBytes, int files = FormulaFiles) {
   QLockFile cleanup(root.filePath(".trim.lock"));
   cleanup.setStaleLockTime(0);
   if (!cleanup.tryLock())
@@ -53,11 +54,14 @@ inline Usage trimFormulas(const QDir &root, qint64 bytes = FormulaBytes, int fil
     return !now.isSymLink() && now.size() == file.size() && now.lastModified() == file.lastModified() &&
            QFile::remove(file.filePath());
   };
-  auto entries = root.entryInfoList({"formula-*.svg", "formula-*.png"},
-                                    QDir::Files | QDir::NoSymLinks, QDir::Unsorted);
+  const QStringList patterns = kind == Generated::Formula ? QStringList{"formula-*.svg", "formula-*.png"}
+                                                          : QStringList{"grammar-*.json"};
+  auto entries = root.entryInfoList(patterns, QDir::Files | QDir::NoSymLinks, QDir::Unsorted);
+  static const QRegularExpression grammarName(R"(^grammar-[0-9a-f]{64}\.json$)");
   Usage usage;
   entries.removeIf([&](const QFileInfo &entry) {
-    if (!legacyFormula("assets/" + entry.fileName()))
+    if (kind == Generated::Formula ? !legacyFormula("assets/" + entry.fileName())
+                                   : !grammarName.match(entry.fileName()).hasMatch())
       return true;
     if ((entry.lastModified() < cutoff || entry.size() > bytes) && removeUnchanged(entry))
       return true;
@@ -83,9 +87,14 @@ inline Usage trimFormulas(const QDir &root, qint64 bytes = FormulaBytes, int fil
   return usage;
 }
 
+inline Usage trimFormulas(const QDir &root, qint64 bytes = FormulaBytes, int files = FormulaFiles) {
+  return trimGenerated(root, Generated::Formula, bytes, files);
+}
+
 // Count committed writes, not queue wakeups. A replacement only overestimates
 // usage, so the next threshold check will simply reconcile it with disk.
-inline void accountFormula(const QDir &root, qint64 written) {
+template<Generated Kind>
+inline void accountGenerated(const QDir &root, qint64 written) {
   static QMutex mutex;
   static QString previous;
   static Usage usage, delta;
@@ -98,9 +107,13 @@ inline void accountFormula(const QDir &root, qint64 written) {
       usage.bytes > FormulaBytes || usage.files > FormulaFiles ||
       delta.files >= 512 || delta.bytes >= (8 << 20)) {
     previous = root.absolutePath();
-    usage = trimFormulas(root);
+    usage = trimGenerated(root, Kind);
     delta = {};
   }
+}
+
+inline void accountFormula(const QDir &root, qint64 written) {
+  accountGenerated<Generated::Formula>(root, written);
 }
 
 inline QString pathId(QString path) {

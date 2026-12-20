@@ -1,4 +1,5 @@
 #pragma once
+#include "document/sourceformat.h"
 #include <QtWidgets>
 #include <atomic>
 #include <optional>
@@ -13,9 +14,10 @@ public:
     std::optional<QString> draft;
   };
   struct Hit {
-    QString id, title, preview;
-    int line, column, length;
+    QString id, title, preview, match;
+    int line, occurrence;
   };
+  using Project = SourceFormat::CursorMap (*)(const QString &);
   using Pages = QList<Page>;
   enum Scope { Notebook, Atlas, Subtree, Current };
   std::function<QPair<QString, QString>(Scope)> scopeTarget;
@@ -23,7 +25,8 @@ public:
   std::function<void()> visibilityChanged;
   QMenu *options = new QMenu(this);
   std::function<void(const Hit &)> navigate;
-  explicit LibrarySearch(QMainWindow *parent);
+  LibrarySearch(QMainWindow *parent, Project project);
+  QTextCursor locate(const Hit &hit, QTextDocument *document, bool source) const;
   ~LibrarySearch() override;
   void openBook(const QDir &book, bool privateView, bool privateIndex);
   void invalidate();
@@ -31,6 +34,7 @@ public:
   std::function<void(bool)> privateChanged;
 
 private:
+  const Project project;
   void hideEvent(QHideEvent *event) override;
   void chooseScope(int index);
   QComboBox *scope = new QComboBox;

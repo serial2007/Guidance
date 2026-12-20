@@ -1191,7 +1191,7 @@ protected:
       if (!families.isEmpty() && !families.first().isEmpty())
         family = families.first();
       const MonoMetrics::Metrics metrics = MonoMetrics::get(family, size);
-      MonoMetrics::formatWideRuns(text, metrics, [this](int i) { return format(i); },
+      MonoMetrics::formatRuns(text, metrics, [this](int i) { return format(i); },
           [this](int i, int n, const QTextCharFormat &f) { setFormat(i, n, f); });
     }
   }

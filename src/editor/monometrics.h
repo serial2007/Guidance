@@ -112,16 +112,16 @@ inline bool fitsMonoMetrics(const QFontMetricsF &cjk,
   const double eps = 0.02;
   return cjk.ascent() <= mono.ascent() + eps &&
          cjk.descent() <= mono.descent() + eps &&
-         cjk.height() <= mono.height() + eps;
+         cjk.ascent() + qMax(0., cjk.leading()) <= mono.ascent() + qMax(0., mono.leading()) + eps;
 }
 
-inline double fittedScale(const QFontMetricsF &mono, const QString &family,
-                          double pointSize) {
+inline double fittedScale(const QFontMetricsF &mono, QFont font, bool wide) {
+  const double pointSize = font.pointSizeF();
   auto fits = [&](double scale) {
-    const QFont font = makeFont(family, pointSize * scale);
+    font.setPointSizeF(pointSize * scale);
     const QFontMetricsF metrics(font);
     return fitsMonoMetrics(metrics, mono) &&
-           metrics.horizontalAdvance(u'中') <= 2 * mono.horizontalAdvance(u'0') + 0.01;
+           (!wide || metrics.horizontalAdvance(u'中') <= 2 * mono.horizontalAdvance(u'0') + 0.01);
   };
   double lo = 0.35, hi = 1.0;
   if (!fits(lo))
@@ -199,7 +199,7 @@ inline Metrics get(const QString &monoFamily, double pointSize) {
     const QFontMetricsF probeMetrics(probe);
     if (!probeMetrics.inFont(u'中') || !probeMetrics.inFont(u'文'))
       return false;
-    const double scale = fittedScale(monoMetrics, family, pointSize);
+    const double scale = fittedScale(monoMetrics, makeFont(family, pointSize), true);
     if (scale <= 0.0)
       return false;
     if (scale > bestScale + 0.002) {
@@ -245,31 +245,63 @@ inline Metrics get(const QString &monoFamily, double pointSize) {
   return result;
 }
 
-inline void applyCjkFormat(QTextCharFormat &format, const Metrics &metrics) {
-  if (!metrics.valid)
-    return;
-  format.setFontFamilies({metrics.cjkFamily});
-  format.setFontPointSize(metrics.cjkPointSize);
+inline bool styled(const QTextCharFormat &format) {
+  return format.fontItalic() || format.fontWeight() != QFont::Normal;
+}
+
+// Some fixed-pitch faces change ascent, leading or advance when emphasized.
+// Fit the actual face to the regular grid, keeping the ink and syntax colors.
+inline bool fitRun(QTextCharFormat &format, const Metrics &metrics, bool wide) {
+  if (metrics.cell <= 0 || (wide && !metrics.valid))
+    return false;
+  double size = wide ? metrics.cjkPointSize : metrics.pointSize;
+  double spacing = wide ? metrics.letterSpacing : 0;
+  if (styled(format)) {
+    struct Fit { double size, spacing; };
+    static QCache<QPair<QFont, bool>, Fit> cache(256);
+    auto font = makeFont(metrics.monoFamily, metrics.pointSize);
+    font.setWeight(QFont::Weight(format.fontWeight()));
+    font.setItalic(format.fontItalic());
+    const auto key = qMakePair(font, wide);
+    auto *fit = cache.object(key);
+    if (!fit) {
+      const QFontMetricsF regular(makeFont(metrics.monoFamily, metrics.pointSize));
+      if (wide) {
+        font.setFamily(metrics.cjkFamily);
+        font.setPointSizeF(size);
+      }
+      const auto scale = fittedScale(regular, font, wide);
+      if (scale > 0)
+        font.setPointSizeF(size * scale);
+      const auto advance = QFontMetricsF(font).horizontalAdvance(wide ? u'中' : u'0');
+      fit = new Fit{font.pointSizeF(), (wide ? 2 : 1) * metrics.cell - advance};
+      cache.insert(key, fit);
+    }
+    size = fit->size;
+    spacing = fit->spacing;
+  }
+  if (!wide && size == metrics.pointSize && spacing == 0)
+    return false;
+  if (wide)
+    format.setFontFamilies({metrics.cjkFamily});
+  format.setFontPointSize(size);
   format.clearProperty(QTextFormat::FontStretch);
   format.setFontLetterSpacingType(QFont::AbsoluteSpacing);
-  format.setFontLetterSpacing(metrics.letterSpacing);
+  format.setFontLetterSpacing(spacing);
+  return true;
 }
 
 // Script boundaries need not coincide with syntax or emphasis boundaries.
 template <typename GetFormat, typename SetFormat>
-void formatWideRuns(const QString &text, const Metrics &metrics, GetFormat get, SetFormat set) {
-  if (!metrics.valid)
-    return;
+void formatRuns(const QString &text, const Metrics &metrics, GetFormat get, SetFormat set) {
   for (const auto &run : runs(text)) {
-    if (!run.wide)
-      continue;
     for (int start = run.start; start < run.start + run.length;) {
       auto format = get(start);
       int end = start + 1;
       while (end < run.start + run.length && get(end) == format)
         ++end;
-      applyCjkFormat(format, metrics);
-      set(start, end - start, format);
+      if (fitRun(format, metrics, run.wide))
+        set(start, end - start, format);
       start = end;
     }
   }

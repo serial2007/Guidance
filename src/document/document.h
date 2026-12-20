@@ -129,13 +129,14 @@ inline QString write(QTextDocument *doc) {
         continue;
       if (cf.hasProperty(ImageMeta::Original) ||
           cf.hasProperty(ImageMeta::Rotation) ||
-          cf.hasProperty(ImageMeta::WantedWidth)) {
+          cf.hasProperty(ImageMeta::WantedWidth) || cf.hasProperty(ImageMeta::ExplicitSize)) {
         QJsonArray imageRun{frag.position() - b.position(),
                             cf.property(ImageMeta::Original).toString(),
                             cf.property(ImageMeta::Rotation).toDouble()};
-        if (cf.hasProperty(ImageMeta::WantedWidth)) {
+        if (cf.hasProperty(ImageMeta::WantedWidth) || cf.hasProperty(ImageMeta::ExplicitSize)) {
           imageRun.append(cf.property(ImageMeta::WantedWidth).toDouble());
           imageRun.append(cf.property(ImageMeta::WantedHeight).toDouble());
+          imageRun.append(cf.intProperty(ImageMeta::ExplicitSize));
         }
         for (int n = 0; n < frag.length(); ++n) {
           imageRun[0] = frag.position() - b.position() + n;
@@ -670,9 +671,13 @@ inline bool read(QTextDocument *doc, const QString &html) {
       auto imageFormat = c.charFormat();
       if (!imageFormat.isImageFormat())
         continue;
-      imageFormat.setProperty(ImageMeta::Original, range.at(1).toString());
-      imageFormat.setProperty(ImageMeta::Rotation, range.at(2).toDouble());
-      if (range.size() >= 5) {
+      if (!range.at(1).toString().isEmpty())
+        imageFormat.setProperty(ImageMeta::Original, range.at(1).toString());
+      if (range.at(2).toDouble())
+        imageFormat.setProperty(ImageMeta::Rotation, range.at(2).toDouble());
+      if (range.size() >= 6 && range.at(5).toInt())
+        imageFormat.setProperty(ImageMeta::ExplicitSize, range.at(5).toInt());
+      if (range.size() >= 5 && range.at(3).toDouble() > 0) {
         imageFormat.setProperty(ImageMeta::WantedWidth, range.at(3).toDouble());
         imageFormat.setProperty(ImageMeta::WantedHeight, range.at(4).toDouble());
       }

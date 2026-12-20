@@ -413,19 +413,28 @@ class Alphabet : public QWidget {
   Tree *tree;
   const QString letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ#";
   int active = -1;
+  int visibleRows() const {
+    const int capacity = height() / (fontMetrics().capHeight() + 5);
+    const int count = letters.size();
+    return capacity >= count ? count : qBound(2, capacity, (count + 1) / 2);
+  }
   void choose(int y) {
-    int index = qBound(0, y * 27 / height(), 26);
+    if (!height())
+      return;
+    // Interpolate between the centers of A and #, including omitted letters.
+    const int rows = visibleRows(), last = letters.size() - 1;
+    const qreal row = y * qreal(rows) / height() - .5;
+    const int index = qBound(0, qRound(row * last / (rows - 1)), last);
     if (index == active)
       return;
     active = index;
-    tree->jump(index == 26 ? QChar('~') : letters.at(index));
+    tree->jump(letters.at(index) == '#' ? QChar('~') : letters.at(index));
     update();
   }
 
 public:
   explicit Alphabet(Tree *t) : tree(t) {
     setFixedWidth(fontMetrics().horizontalAdvance('W') + 12);
-    setMinimumHeight(27 * 12);
     setCursor(Qt::PointingHandCursor);
   }
   void mousePressEvent(QMouseEvent *e) override { choose(e->position().y()); }
@@ -436,12 +445,26 @@ public:
   }
   void paintEvent(QPaintEvent *) override {
     QPainter p(this);
-    for (int i = 0; i < 27; ++i) {
-      QRectF cell(0, i * height() / 27., width(), height() / 27.);
-      if (i == active)
+    const int rows = visibleRows(), last = letters.size() - 1;
+    const qreal pitch = height() / qreal(rows);
+    if (pitch < fontMetrics().capHeight() + 2) {
+      auto smaller = font();
+      smaller.setPixelSize(qMax(1, int(pitch)));
+      p.setFont(smaller);
+    }
+    int highlighted = -1;
+    if (active == 0 || active == last)
+      highlighted = active == 0 ? 0 : rows - 1;
+    else if (active > 0 && rows > 2)
+      highlighted = qBound(1, qRound(active * qreal(rows - 1) / last), rows - 2);
+    for (int row = 0; row < rows; ++row) {
+      const bool selected = row == highlighted;
+      const int index = selected ? active : qRound(row * qreal(last) / (rows - 1));
+      QRectF cell(0, row * pitch, width(), pitch);
+      if (selected)
         p.fillRect(cell, palette().highlight());
-      p.setPen(i == active ? palette().highlightedText().color() : palette().windowText().color());
-      p.drawText(cell, Qt::AlignCenter, letters.mid(i, 1));
+      p.setPen(selected ? palette().highlightedText().color() : palette().windowText().color());
+      p.drawText(cell, Qt::AlignCenter, letters.mid(index, 1));
     }
   }
 };

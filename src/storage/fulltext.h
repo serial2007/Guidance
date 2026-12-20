@@ -15,7 +15,7 @@ class Matcher {
 
 public:
   void set(const QString &needle, bool variants, bool caseSensitive, bool words = false);
-  qsizetype indexIn(const QString &text) const;
+  qsizetype indexIn(const QString &text, int *length = nullptr) const;
   bool contains(const QString &text) const { return indexIn(text) >= 0; }
 };
 

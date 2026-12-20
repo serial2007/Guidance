@@ -109,25 +109,36 @@ int run(int argc,char **argv) {
     check(d.start(), "open old file");
     d.resize(1450,780);
     d.show();
-    action(d,"最近的文件")->trigger();
-    app.processEvents();
+    auto *clock=d.findChild<QToolButton*>("recentFilesButton");
+    check(clock && clock->isVisible() && clock->toolButtonStyle()==Qt::ToolButtonIconOnly &&
+          !clock->icon().isNull() && clock->accessibleName()=="最近的文件", "recent clock");
     auto *page=d.findChild<QTextEdit *>();
-    action(d,"语法检查")->setChecked(true);
-    check(QTest::qWaitFor([&] { return !page->extraSelections().isEmpty(); }),
-          "grammar highlighted the recent list");
+    page->setTextCursor(page->document()->find("fore"));
+    clock->click();
+    app.processEvents();
+    check(page->toPlainText().contains("ans.md"), "clock opens recent files");
+    QTest::keyClick(page, Qt::Key_Right);
+    clock->click();
+    app.processEvents();
+    check(page->toPlainText()=="before" && page->textCursor().selectedText()=="fore",
+          "second click skips recent-page cursor moves and restores original selection");
+    clock->click();
+    app.processEvents();
+    QTextEdit::ExtraSelection issue;
+    issue.cursor = page->document()->find("的的");
+    issue.format.setUnderlineStyle(QTextCharFormat::WaveUnderline);
+    check(!issue.cursor.isNull(), "recent list has text to underline");
+    page->setExtraSelections({issue});
+    issue.cursor = {};
     QPointer<QTextDocument> recent = page->document();
     click(page,"ans.md");
     check(d.windowTitle().contains("ans.md") && page->extraSelections().isEmpty(),
           "switch releases previous grammar cursors");
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     check(!recent, "old document released");
-    auto *status = d.findChild<QToolButton *>("grammarStatus");
-    check(QTest::qWaitFor([&] { return status && status->isVisible(); }, 2500),
-          "grammar timer restarted on new document");
     for (const auto &issue : page->extraSelections())
       check(issue.cursor.document() == page->document(), "grammar targets current document");
     check(readFile(target)==bytes, "opening a recent document preserves its bytes");
-    action(d,"语法检查")->setChecked(false);
     check(d.close(), "close recent test");
   }
   {
@@ -208,6 +219,12 @@ int run(int argc,char **argv) {
     tree->setCurrentItem(owner);
     branch->selectItem(child);
     page->insertPlainText("childBody");
+    auto *clock=d.findChild<QToolButton*>("recentFilesButton");
+    page->setTextCursor(page->document()->find("Body"));
+    clock->click();
+    clock->click();
+    check(branch->current()==child && page->textCursor().selectedText()=="Body",
+          "clock returns to the selected entry and its position");
     auto *privateItem=new Entry(nullptr,"secret");
     auto *desc=new Entry(nullptr,"hiddenChild");
     privateItem->setData(0,Private,true);
@@ -488,6 +505,9 @@ int run(int argc,char **argv) {
     check(launcher.windowTitle().contains("最近的文件") &&
           page->toPlainText().contains(link) && action(launcher,"打开日记本…")->isVisible(),
           "locked startup exposes shared notebook links and picker");
+    const auto first = Markdown::tables(page->document()).first()->cellAt(0, 0).firstCursorPosition();
+    const auto row = page->cursorRect(first);
+    check(row.top() >= 0 && row.top() < row.height(), "no empty row above recent files");
     click(page,link);
     check(launcher.isVisible() && page->toPlainText()=="second notebook" && busy.isLocked(),
           "switch notebook in the locked startup window");

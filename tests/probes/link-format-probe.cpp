@@ -15,6 +15,8 @@ static void convert(QAbstractScrollArea *edit, bool enabled = true) {
     auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
     check(menu, "context menu");
     for (auto *a : menu->actions())
+      check(a->text() != "全文格式化为 Markdown", "whole document conversion stays out of context menu");
+    for (auto *a : menu->actions())
       if (a->text() == "格式化为 Markdown") {
         check(a->isEnabled() == enabled, "requires selection");
         if (enabled)
@@ -69,6 +71,19 @@ int run(int argc, char **argv) {
   };
   auto format = [&](const QString &str) { return page->document()->find(str).charFormat(); };
   const QString url = "https://zh.wikipedia.org/wiki/%E7%A4%BE%E4%BA%A4%E5%AD%A4%E7%AB%8B";
+  const QString simple = "[链接](paper.md \"note\")";
+  QTextDocument older;
+  Markdown::read(&older, simple);
+  QTextCharFormat oldInk;
+  oldInk.setForeground(QColor("#1d99f3"));
+  older.find("链接").mergeCharFormat(oldInk);
+  editor->load(simple, RichDocument::write(&older));
+  for (bool pure : {false, true, false}) {
+    editor->setPureMarkdownMode(pure);
+    auto f = format("链接");
+    check(f.foreground() == page->palette().link() && f.anchorHref()=="paper.md" && f.toolTip()=="note",
+          "consistent link brush and destination across views");
+  }
   const QString wiki = "<span style=\"font-size:11.6745pt;font-weight:700\">孤独</span>"
                        "<span style=\"font-size:11.6745pt\">是对</span> [社交孤立](" +
                        url + " \"社交孤立\") 的反应。";
@@ -135,6 +150,32 @@ int run(int argc, char **argv) {
   trigger("清除选中格式");
   check(format("demo").anchorHref()=="note.md" && format("demo").fontPointSize()<=0,
         "clear keeps anchor");
+  auto linkCommand = [&](QString name) {
+    QMenu menu;
+    const auto hit = page->document()->find("demo");
+    page->linkMenu(menu, hit.selectionStart(), hit.charFormat().anchorHref());
+    for (auto *a : menu.actions())
+      if (a->text() == name) {
+        check(a->isEnabled(), qPrintable(name));
+        a->trigger();
+        return;
+      }
+    check(false, qPrintable(name));
+  };
+  linkCommand("复制超链接");
+  check(app.clipboard()->text()=="note.md","copy link");
+  QTimer::singleShot(0, &window, [] {
+    auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+    check(dialog && dialog->windowTitle()=="编辑超链接", "edit link dialog");
+    dialog->findChild<QLineEdit *>("linkAddress")->setText("other.md");
+    dialog->accept();
+  });
+  linkCommand("编辑超链接…");
+  check(format("双语").anchorHref().endsWith("other.md") && format("demo").toolTip()=="note","edit whole link");
+  linkCommand("删除超链接");
+  check(!format("双语").isAnchor() && !format("demo").isAnchor(),"unlink keeps text");
+  page->undoWithCursor();
+  check(format("demo").anchorHref().endsWith("other.md"),"undo unlink");
   editor->load(wiki, {});
   editor->showSource(true);
   app.processEvents();

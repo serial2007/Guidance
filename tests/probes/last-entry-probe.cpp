@@ -92,6 +92,35 @@ int run(int argc,char**argv){
     tree->setCurrentItem(tree->recentPage);
     tree->setCurrentItem(tree->findItems("Alpha", Qt::MatchExactly).first());
     req(!branch->topLevelItem(0)->isExpanded(), "collapse all survives owner switch");
+    auto choose = [&](const QString &pane, const QString &name) {
+      for (auto *button : d.findChildren<QToolButton *>())
+        if (button->toolTip() == pane) {
+          auto *action = findAction(button, name);
+          req(action && action->isEnabled(), "expansion option");
+          action->trigger();
+          return;
+        }
+      req(false, "missing expansion menu");
+    };
+    choose("图鉴选项", "默认折叠");
+    choose("词条选项", "默认展开");
+    req(!tree->currentItem()->isExpanded() && branch->topLevelItem(0)->isExpanded() &&
+        branch->topLevelItem(1)->isExpanded(), "different defaults apply immediately");
+    choose("图鉴选项", "全部展开");
+    choose("词条选项", "全部折叠");
+    req(tree->currentItem()->isExpanded() && !branch->topLevelItem(0)->isExpanded(),
+        "temporary changes override current display");
+    d.close();
+  }
+  {
+    NotebookWindow d(dir);
+    req(d.start(), "reopen defaults");
+    auto *tree = findTree(&d);
+    auto *branch = findBranch(&d);
+    tree->setCurrentItem(tree->findItems("Alpha", Qt::MatchExactly).first());
+    req(!tree->currentItem()->isExpanded() && branch->topLevelItemCount() == 2 &&
+        branch->topLevelItem(0)->isExpanded() && branch->topLevelItem(1)->isExpanded(),
+        "explicit defaults survive one-off changes and reopening");
     d.close();
   }
   // Each possible private ancestor must prevent restoring the same target.

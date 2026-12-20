@@ -1,5 +1,6 @@
 #include "tests/probe.h"
 #include "tests/testfonts.h"
+#include <QtTest/QTest>
 #include <iostream>
 
 namespace pure_markdown_probe {
@@ -11,27 +12,11 @@ int run(int argc,char**argv){
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
  auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());auto*src=ed->findChild<QMarkdownTextEdit*>();
  QToolButton*mode=nullptr;for(auto*b:d.findChildren<QToolButton*>())if(b->isCheckable()&&b->toolTip()=="源码")mode=b;
- QToolButton*mdBtn=nullptr;for(auto*b:d.findChildren<QToolButton*>())if(b->text()=="Markdown")mdBtn=b;
- req(mdBtn!=nullptr,"Markdown text toggle exists");
- auto center = [](QWidget *button) {
-   const auto image=button->grab().toImage();
-   int top=image.height(), bottom=-1;
-   for(int y=0;y<image.height();++y)
-     for(int x=0;x<image.width();++x)
-       if(qGray(image.pixel(x,y))<105) {
-         top=qMin(top,y);
-         bottom=qMax(bottom,y);
-       }
-   req(bottom>=top,"toolbar label rendered");
-   return button->y()+(top+bottom+1)/(2*image.devicePixelRatio());
- };
- auto aligned = [&] {
-   auto *percent=d.findChild<QLineEdit*>("zoomPercent");
-   const auto label=center(mdBtn), icon=center(mode), zoom=center(percent);
-   std::cerr<<"Markdown="<<label<<" icon="<<icon<<" percent="<<zoom<<"\n";
-   req(qAbs(label-icon)<=1 && qAbs(label-zoom)<=1,"Markdown centered with zoom and source");
- };
- aligned();
+ auto *mdBtn=d.findChild<QToolButton*>("markdownModeButton");
+ auto *status=d.findChild<QLabel*>("editorStatus");
+ req(mdBtn && mdBtn->text()=="默认视图" && mdBtn->parentWidget()==status->parentWidget() &&
+     mdBtn->x()>status->x() && mdBtn->geometry().intersects(status->geometry().adjusted(0,0,d.width(),0)),
+     "view toggle at right of status row");
  const auto shots=qEnvironmentVariable("GUIDANCE_GRID_SHOTS");
  if(!shots.isEmpty())
    d.findChild<QToolBar*>("zoomToolbar")->grab().save(QDir(shots).filePath("zoom-toolbar.png"));
@@ -45,8 +30,12 @@ int run(int argc,char**argv){
  std::cerr<<"normal source=["<<src->toPlainText().toStdString()<<"]\n";
  req(src->toPlainText().contains("<span"),"normal mode uses span");
  mode->click();app.processEvents();
+ QTest::mouseClick(mdBtn,Qt::RightButton);app.processEvents();
+ req(mdBtn->text()=="Markdown" && ed->isPureMarkdown() && !mdBtn->isChecked() && !mdBtn->isDown(),
+     "right click toggles view without latched appearance");
  mdBtn->click();app.processEvents();
- aligned();
+ req(mdBtn->text()=="默认视图" && !ed->isPureMarkdown(),"left click returns to default");
+ mdBtn->click();app.processEvents();
  std::cerr<<"pure pref="<<preferences().value("pureMarkdown").toBool()<<" disabled family="<<(d.findChildren<QComboBox*>().size()>0)<<"\n";
  // formatting actions disabled check: find 下划线 action
  for(auto*a:d.findChildren<QAction*>())if(a->text()=="下划线")req(!a->isEnabled(),"underline disabled in pure mode");
@@ -78,7 +67,11 @@ int run(int argc,char**argv){
   req(mathList,"pure list and formula");
   paste("def f(x):\n    return x + 1\n","<pre style='color:red'>def f(x):\n    return x + 1</pre>");
   req(Markdown::code(page->document()->begin()),"pure source paste recognized");
-  req(!ed->currentMarkdown().contains("style="),"pure source without web CSS");
+   req(!ed->currentMarkdown().contains("style="),"pure source without web CSS");
+   ed->load("![small|90](a.png) ![large|300x200](b.png) ![fit](c.png)", "");
+   const auto sizes=Markdown::write(page->document(),true);
+   req(sizes.contains("small|90]") && sizes.contains("large|300x200]") && sizes.contains("![fit]"),
+       "explicit image dimensions survive Markdown export");
   ed->load("![](a.png) ![a&#124;b&#93;](b.png)\n\n`![](c.png)`\n\n```text\n![](d.png)\n```\n","");
   const auto loaded=page->toPlainText();
   req(loaded.count(QChar::ObjectReplacementCharacter)==2&&loaded.contains("![](c.png)")&&

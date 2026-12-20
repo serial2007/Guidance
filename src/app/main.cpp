@@ -76,6 +76,11 @@ int main(int argc, char **argv) {
   const auto formulas = AppCache::directory("formulas");
   if (!formulas.isEmpty())
     QThreadPool::globalInstance()->start([formulas] { AppCache::accountFormula(QDir(formulas), 0); });
+  const auto grammar = AppCache::directory("grammar");
+  if (!grammar.isEmpty())
+    QThreadPool::globalInstance()->start([grammar] {
+      AppCache::accountGenerated<AppCache::Generated::Grammar>(QDir(grammar), 0);
+    });
 #ifdef Q_OS_WIN
   app.setWindowIcon(QFileIconProvider().icon(QFileInfo(app.applicationFilePath())));
 #elif defined(Q_OS_LINUX)
