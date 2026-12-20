@@ -602,11 +602,13 @@ inline void listMarkerStyle(QTextCharFormat &marker, const QTextCharFormat &firs
 struct LeadingList {
   QTextListFormat format;
   int sibling = -1;
+  QTextBlockFormat::MarkerType marker = QTextBlockFormat::MarkerType::NoMarker;
   static LeadingList capture(const QTextBlock &first) {
     auto *list = first.textList();
     if (!list || first.length() != 1)
       return {};
-    return {list->format(), list->count() > 1 ? list->item(1).blockNumber() : -1};
+    return {list->format(), list->count() > 1 ? list->item(1).blockNumber() : -1,
+            first.blockFormat().marker()};
   }
   void restore(QTextDocument *doc) const {
     if (format.style() == QTextListFormat::ListStyleUndefined || doc->begin().textList())
@@ -614,6 +616,8 @@ struct LeadingList {
     QTextCursor c(doc);
     auto bf = c.blockFormat();
     bf.setObjectIndex(-1);
+    if (marker != QTextBlockFormat::MarkerType::NoMarker)
+      bf.setMarker(marker);
     c.setBlockFormat(bf);
     if (auto *list = sibling >= 0 ? doc->findBlockByNumber(sibling).textList() : nullptr)
       list->add(doc->begin());
@@ -631,13 +635,14 @@ inline std::unique_ptr<QTextDocument> cloneDocument(const QTextDocument *doc, bo
   LeadingList::capture(doc->begin()).restore(copy.get());
   return copy;
 }
+// List items and quotes use the body alignment but keep their own
+// indentation, spacing and Markdown separators.
+inline bool proseBlock(const QTextBlock &b) {
+  return b.isValid() && !code(b) && !b.blockFormat().headingLevel() &&
+         !horizontalRule(b) && !QTextCursor(b).currentTable() && !standaloneFormula(b);
+}
 inline bool bodyLine(const QTextBlock &b) {
-  if (!b.isValid() || code(b) || b.textList() || QTextCursor(b).currentTable())
-    return false;
-  const auto f = b.blockFormat();
-  if (f.headingLevel() || f.intProperty(QTextFormat::BlockQuoteLevel) || horizontalRule(b))
-    return false;
-  return !standaloneFormula(b);
+  return proseBlock(b) && !b.textList() && !b.blockFormat().intProperty(QTextFormat::BlockQuoteLevel);
 }
 // At the beginning of an empty cell Qt returns the cell marker's format.
 inline QTextCharFormat textFormat(QTextCharFormat f) {
@@ -706,11 +711,14 @@ inline void alignCells(QTextTable *table, int first, int count, Qt::Alignment al
       const auto cell = table->cellAt(r, col);
       if (cell.row() != r || cell.column() != col || col + cell.columnSpan() > first + count)
         continue;
-      cursor = cell.firstCursorPosition();
-      cursor.setPosition(cell.lastCursorPosition().position(), QTextCursor::KeepAnchor);
-      QTextBlockFormat f;
-      f.setAlignment(alignment);
-      cursor.mergeBlockFormat(f);
+      // Explicit column edits replace the alignment hidden by code layout.
+      const auto stop = cell.lastCursorPosition().block().next();
+      for (auto b = cell.firstCursorPosition().block(); b != stop; b = b.next()) {
+        auto f = b.blockFormat();
+        f.clearProperty(LayoutMeta::ViewAlignment);
+        f.setAlignment(alignment);
+        QTextCursor(b).setBlockFormat(f);
+      }
     }
   }
   cursor.endEditBlock();
@@ -723,7 +731,7 @@ inline QString columnAlignment(QTextTable *table) {
       const auto cell = table->cellAt(r, col);
       if (cell.columnSpan() != 1)
         continue;
-      const auto bf = cell.firstCursorPosition().blockFormat();
+      const auto bf = LayoutMeta::logicalAlignment(cell.firstCursorPosition().blockFormat());
       const auto a = bf.alignment();
       const QChar next = a.testFlag(Qt::AlignRight) ? 'R' :
                          a.testFlag(Qt::AlignHCenter) ? 'C' :
@@ -900,7 +908,7 @@ inline QString paragraphStyle(const QTextBlock &block) {
   const auto f = withoutParagraphDefault(block.blockFormat(), block.document());
   QStringList css;
   if (f.hasProperty(QTextFormat::BlockAlignment) && !QTextCursor(block).currentTable() &&
-      !standaloneFormula(block) && (bodyLine(block) || f.alignment() != Qt::AlignLeft)) {
+      !standaloneFormula(block) && (proseBlock(block) || f.alignment() != Qt::AlignLeft)) {
     const auto a = f.alignment();
     css << QStringLiteral("text-align:") + (a.testFlag(Qt::AlignHCenter) ? "center" :
         a.testFlag(Qt::AlignRight) ? "right" : a.testFlag(Qt::AlignJustify) ? "justify" : "left");
@@ -996,17 +1004,27 @@ inline QString cjkInlineBoundaries(const QString &source) {
       if (mark.front() == '~' && mark.size() > 2)
         continue;
       const bool wordBoundary = mark.front() != '*';
+      // A partial strike can begin or end inside a word or page number,
+      // including in a link label. Leave single tildes in numeric ranges
+      // (1~2, 3~4) and underscores in identifiers alone.
+      const bool strike = mark == u"~~";
       auto &open = opening[QStringView(u"*_~").indexOf(mark.front())][mark.size()];
       const auto start = m.capturedStart(), end = m.capturedEnd();
       const auto prev = at(start - 1), next = at(end);
       if (open && !prev.isSpace() && start > open - 1 + mark.size()) {
         const auto left = at(open - 2), first = at(open - 1 + mark.size());
-        if (han(left) && (first.isPunct() || first.isSymbol() || wordBoundary))
+        // A bilingual label can start with a Latin acronym, end in a
+        // Chinese parenthesis and be followed immediately by a digit.
+        const auto content = line.sliced(open - 1 + mark.size(), start - (open - 1 + mark.size()));
+        const bool mixed = strike || (!wordBoundary && (han(left) || han(next) ||
+                           std::any_of(content.begin(), content.end(), han)));
+        auto adjacent = [&](QChar ch) { return han(ch) || (mixed && ch.isLetterOrNumber()); };
+        if (adjacent(left) && (first.isPunct() || first.isSymbol() || wordBoundary))
           boundaries << open - 1;
-        if (han(next) && (prev.isPunct() || prev.isSymbol() || wordBoundary))
+        if (adjacent(next) && (prev.isPunct() || prev.isSymbol() || wordBoundary))
           boundaries << end;
         open = 0;
-      } else if (!next.isSpace() && (!wordBoundary || !prev.isLetterOrNumber() || han(prev))) {
+      } else if (!next.isSpace() && (!wordBoundary || strike || !prev.isLetterOrNumber() || han(prev))) {
         open = start + 1;
       }
     }
@@ -1497,6 +1515,40 @@ inline QString wrapEmphasis(const QString &text, bool bold, bool italic, bool st
   return result;
 }
 
+// Pure Markdown has no CSS fallback. Keep the strike open across all
+// adjacent runs it covers and nest their star markers inside it.
+struct EmphasisRun {
+  enum { Bold = 1, Italic = 2, Strike = 4 };
+  int style;
+  QString text;
+};
+inline QString nestedEmphasis(const QList<EmphasisRun> &runs, int first, int stop, int outer = 0) {
+  QString result;
+  while (first < stop) {
+    const int style = runs[first].style & ~outer;
+    int last = first + 1;
+    QString part;
+    if (style & EmphasisRun::Strike) {
+      while (last < stop && (runs[last].style & EmphasisRun::Strike))
+        ++last;
+      part = wrapEmphasis(nestedEmphasis(runs, first, last, EmphasisRun::Strike), false, false, true);
+    } else {
+      part = runs[first].text;
+      part.replace('\\', "\\\\").replace('*', "\\*").replace('~', "\\~")
+          .replace('_', "\\_").replace('`', "\\`").replace('|', "\\|");
+      part = wrapEmphasis(part, style & EmphasisRun::Bold, style & EmphasisRun::Italic, false);
+    }
+    // Crossing ranges need separate closing and opening markers. A
+    // zero-width Markdown comment prevents merging without adding a space.
+    if ((result.endsWith('*') && part.startsWith('*')) ||
+        (result.endsWith('~') && part.startsWith('~')))
+      result += "<!---->";
+    result += part;
+    first = last;
+  }
+  return result;
+}
+
 // Let Qt write the Markdown structure. Replace only runs its writer cannot
 // express.
 inline QString write(QTextDocument *doc, bool pure = false) {
@@ -1685,6 +1737,35 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         const bool heading = b.blockFormat().headingLevel() > 0;
         const bool bold = !heading && f.fontWeight() >= QFont::Bold;
         const bool emphasized = bold || f.fontItalic() || f.fontStrikeOut();
+        if (pure && emphasized && supportsScriptFont(f)) {
+          QList<EmphasisRun> runs;
+          auto last = it;
+          for (auto next = it; !next.atEnd(); ++next) {
+            const auto part = next.fragment();
+            const auto cf = part.charFormat();
+            const int style = (!heading && cf.fontWeight() >= QFont::Bold ? EmphasisRun::Bold : 0) |
+                              (cf.fontItalic() ? EmphasisRun::Italic : 0) |
+                              (cf.fontStrikeOut() ? EmphasisRun::Strike : 0);
+            if (!style || !supportsScriptFont(cf) || cf.isAnchor() != f.isAnchor() ||
+                (cf.isAnchor() && (cf.anchorHref() != f.anchorHref() || cf.toolTip() != f.toolTip())))
+              break;
+            if (runs.isEmpty() || runs.last().style != style)
+              runs.append(EmphasisRun{style, {}});
+            runs.last().text += part.text();
+            last = next;
+          }
+          if (runs.size() > 1) {
+            const auto end = last.fragment();
+            length = end.position() + end.length() - frag.position();
+            if (f.isAnchor())
+              while (it != last)
+                linkFonts.append((++it).fragment());
+            it = last;
+            replacements << Replacement{frag.position(), length, nestedEmphasis(runs, 0, runs.size()),
+                                        false, false, false, body, f.isAnchor()};
+            continue;
+          }
+        }
         // Join script-specific display fonts before deciding whether a space
         // is at the edge of the style or inside a phrase like "中断驱动 I/O".
         if (f.isAnchor() || (!special(f) && (emphasized || f.hasProperty(FontMeta::MissingFamilies)))) {
@@ -1810,8 +1891,10 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         if (value.isEmpty() && !special(f) && emphasized) {
           const QFontInfo face(f.font());
           auto text = combined.isNull() ? frag.text() : combined;
+          // Qt can close nested styles in their opening order (**~~x**~~).
+          const bool nestedStrike = f.fontStrikeOut() && (bold || f.fontItalic());
           if (prefix.unwrapped || !combined.isNull() || text.front().isSpace() || text.back().isSpace() ||
-              headingEmphasis || (bold && (!face.bold() || QTextCursor(b).currentTable())) ||
+              nestedStrike || headingEmphasis || (bold && (!face.bold() || QTextCursor(b).currentTable())) ||
               (f.fontItalic() && !face.italic())) {
             text.replace('\\', "\\\\").replace('*', "\\*").replace('`', "\\`")
                 .replace('_', "\\_").replace('|', "\\|");

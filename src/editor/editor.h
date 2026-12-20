@@ -2,6 +2,7 @@
 #include "editor/formulapanel.h"
 #include "editor/formattoolbar.h"
 #include "editor/markdownsourceedit.h"
+#include "document/sourceedit.h"
 
 class Editor : public QFrame {
 public:
@@ -190,6 +191,9 @@ private:
   QPointer<QWidget> folderPane;
   bool automaticSource = false;
   bool contentDirty = false;
+  // The source is authoritative. The export of the same unedited view
+  // is a comparison baseline only, never a replacement for the source.
+  SourceEdit::Baseline bodyBaseline;
   bool sourceChanged = false;
   bool bodyLoaded = false, sourceLoaded = false;
   QString sourceBaseline, baselineMarkdown, baselineHtml;
@@ -246,6 +250,7 @@ private:
     baselineMarkdown = markdown;
     baselineHtml = html;
     sourceHistory.origins.reset(text, hasStyles(text) ? QString() : html);
+    sourceHistory.markSerialized({markdown, html});
     sourceChanged = false;
   }
   ZoomPercentEdit *scale = new ZoomPercentEdit;
@@ -1219,7 +1224,9 @@ private:
     }
     page->viewport()->update();
   }
-  void applyGlobal() {
+  void applyGlobal(bool initial = false) {
+    // Zoom belongs to the window. Saved factors seed new editors only.
+    const auto bodyZoom = currentZoomFactor();
     QScopedValueRollback<bool> guard(loading, true);
     QFont font = QApplication::font();
 #ifdef Q_OS_WIN
@@ -1237,15 +1244,18 @@ private:
     if (baseSize <= 0 || !std::isfinite(baseSize))
       baseSize = 11;
     page->document()->setDefaultFont(font);
-    const auto legacy = preferences().value("zoom", 0).toDouble();
-    const auto steps = preferences().contains("bodyZoomFactor")
-        ? (preferences().value("bodyZoomFactor").toDouble() - 1) * baseSize : legacy;
+    double steps = (bodyZoom - 1) * baseSize;
+    if (initial)
+      steps = preferences().contains("bodyZoomFactor")
+          ? (preferences().value("bodyZoomFactor").toDouble() - 1) * baseSize
+          : preferences().value("zoom", 0).toDouble();
     applyBodyZoom(qBound(qMin(0.0, 6.0 - baseSize), steps, baseSize * (MaxZoomFactor - 1)));
     if (!preferences().contains("bodyZoomFactor"))
       preferences().setValue("bodyZoomFactor", currentZoomFactor());
-    sourceZoom = qBound(qMin(1.0, 6.0 / sourceBaseSize),
-                        preferences().value("sourceZoomFactor", currentZoomFactor()).toDouble(),
-                        double(MaxZoomFactor));
+    if (initial)
+      sourceZoom = qBound(qMin(1.0, 6.0 / sourceBaseSize),
+                          preferences().value("sourceZoomFactor", currentZoomFactor()).toDouble(),
+                          double(MaxZoomFactor));
     if (!preferences().contains("sourceZoomFactor"))
       preferences().setValue("sourceZoomFactor", sourceZoom);
     applySourceZoom();
@@ -2018,6 +2028,7 @@ private:
     connect(page->document(), &QTextDocument::contentsChange, this, [this](int pos, int removed, int added) {
       if (loading || page->history.automatic)
         return;
+      bodyBaseline.visible.replace(pos, removed, added);
       if (grammarCheck && !isReadOnly() && pages->currentWidget() == page && (removed || added)) {
         grammarEngine.edited(page->document(), pos, removed, added, page->history.previousBlock(pos));
         if (grammarEngine.pending())
@@ -2165,10 +2176,12 @@ private:
     if (rich && markdown.isEmpty())
       markdown = Markdown::write(page->document(), page->pureMarkdown);
     wirePageDocument();
+    page->history.markSerialized({markdown, html});
     if (!baseline.rich.isEmpty()) {
       baseline.runs = {{0, 0, page->document()->characterCount() - 1}};
       page->history.origins = std::move(baseline);
     }
+    bodyBaseline.reset(page->toPlainText(), exportBody());
     updateContext();
     if (!inSource())
       updateOutline();
@@ -4419,7 +4432,7 @@ public:
     updateContext();
   }
   std::function<void(const QString &, const QString &)> edited;
-  std::function<void()> touched;
+  std::function<void()> touched, reverted;
   std::function<void()> openMarkdown;
   std::function<void()> newMarkdown;
   std::function<void(const QString &)> activateLink;
@@ -4953,12 +4966,16 @@ public:
     };
     page->afterUndoRedo = [this] {
       QScopedValueRollback<bool> guard(page->history.automatic, true);
+      // A saved fragment can still carry the defaults from before an edit.
+      applyDefaultScriptFonts(false);
+      applyCodeFont();
       applyDocumentZoom(currentZoomFactor());
+      page->updateChineseIndents();
       page->reflowLayout();
       updateContext();
     };
     page->enforceListMarkerFonts = [this] { applyListMarkerFonts(); };
-    applyGlobal();
+    applyGlobal(true);
     auto *navLayout = new QVBoxLayout(navPane);
     navLayout->setContentsMargins(0, 0, 0, 0);
     navLayout->setSpacing(0);
@@ -5120,6 +5137,24 @@ public:
     undo->setShortcut(QKeySequence("Ctrl+Z"));
     redo->setShortcuts({QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")});
     page->history.changed = sourceHistory.changed = syncHistory;
+    page->history.restored = sourceHistory.restored = [this](const UndoHistory::Version &saved) {
+      if (!contentDirty || loading)
+        return;
+      contentDirty = false;
+      if (!inSource())
+        bodyBaseline.reset(page->toPlainText(), exportBody());
+      if (saved.markdown == markdown && saved.html == html) {
+        if (reverted)
+          reverted();
+        return;
+      }
+      markdown = saved.markdown;
+      html = saved.html;
+      if (inSource())
+        sourceChanged = markdown != baselineMarkdown || html != baselineHtml;
+      if (edited)
+        edited(serializedText(markdown), html);
+    };
     connect(pages, &QStackedWidget::currentChanged, this, syncHistory);
     connect(page, &QTextEdit::currentCharFormatChanged, this,
             &Editor::syncTools);
@@ -5272,8 +5307,15 @@ public:
     connect(outline, &QTreeWidget::itemClicked, this, jump);
     connect(outline, &QTreeWidget::itemActivated, this, jump);
     office->openFontOptions = [this] {
+      const auto previousCodeFont = codeFontFamily();
       formatting.fonts([this] { office->refreshDefaultFonts(); },
-                       [this] { applyCodeFont(); }, page->pureMarkdown);
+                       [this, previousCodeFont] {
+        // Saving a selection can still change the global monospace family.
+        if (previousCodeFont != codeFontFamily() && source->font().family() != codeFontFamily())
+          office->refreshDefaultFonts();
+        else
+          applyCodeFont();
+      }, page->pureMarkdown);
       page->reflowLayout();
     };
     office->setMarginPreset = [this](int index) {
@@ -5286,6 +5328,7 @@ public:
     office->reflowPage = [this] { page->reflowLayout(); };
     office->fontDefaultsChanged = [this] {
       applyGlobal();
+      applyCodeFont();
       page->reflowLayout();
     };
     office->paragraphDefaultsChanged = [this] {
@@ -5445,6 +5488,8 @@ public:
       // preference must never replace its text or reset its baseline.
       if (bodyLoaded && (!html.isEmpty() || markdown.contains('<')))
         refreshBody(page->textCursor().anchor(), page->textCursor().position());
+      else if (bodyLoaded)
+        bodyBaseline.reset(page->toPlainText(), exportBody());
     };
     office->build(layout, sourceControls, tools, extra, tableTools, codeTools, inlineTools,
                   mode, bar, [this](int level) { heading(level); });
@@ -5537,7 +5582,54 @@ public:
     return true;
   }
 private:
-  QString retainedStyles() {
+  bool rendersAsEdited(const QString &candidate) {
+    QTextDocument parsed;
+    parsed.setLayoutEnabled(false);
+    importBody(&parsed, candidate, {});
+    const auto *live = page->document();
+    if (parsed.toRawText() != live->toRawText())
+      return false;
+    for (auto b = live->begin(), other = parsed.begin(); b.isValid(); b = b.next(), other = other.next()) {
+      if (!other.isValid() || Markdown::code(b) != Markdown::code(other) ||
+          bool(b.textList()) != bool(other.textList()) ||
+          b.blockFormat().headingLevel() != other.blockFormat().headingLevel() ||
+          b.blockFormat().marker() != other.blockFormat().marker() ||
+          b.blockFormat().intProperty(QTextFormat::BlockQuoteLevel) !=
+              other.blockFormat().intProperty(QTextFormat::BlockQuoteLevel) ||
+          Markdown::paragraphStyle(b) != Markdown::paragraphStyle(other))
+        return false;
+      auto it = b.begin(), jt = other.begin();
+      while (!it.atEnd() && !jt.atEnd()) {
+        const auto a = it.fragment(), d = jt.fragment();
+        const auto f = a.charFormat(), g = d.charFormat();
+        if (f.isImageFormat() != g.isImageFormat() || f.anchorHref() != g.anchorHref() ||
+            (!Markdown::code(b) && !f.isImageFormat() &&
+             ((f.fontWeight() >= QFont::Bold) != (g.fontWeight() >= QFont::Bold) ||
+              f.fontItalic() != g.fontItalic() || f.fontStrikeOut() != g.fontStrikeOut() ||
+              f.fontUnderline() != g.fontUnderline() || f.fontFixedPitch() != g.fontFixedPitch() ||
+              f.foreground() != g.foreground() || f.background() != g.background() ||
+              f.verticalAlignment() != g.verticalAlignment() || f.fontOverline() != g.fontOverline())))
+          return false;
+        if (a.position() + a.length() <= d.position() + d.length())
+          ++it;
+        if (d.position() + d.length() <= a.position() + a.length())
+          ++jt;
+      }
+    }
+    return true;
+  }
+  QString exportBody(QString *rich = nullptr) {
+    auto value = Markdown::write(page->document(), page->pureMarkdown);
+    if (page->pureMarkdown && !page->linkPage) {
+      const auto restored = retainedStyles(value);
+      if (rich)
+        *rich = restored;
+    } else if (rich) {
+      *rich = RichDocument::write(page->document());
+    }
+    return value;
+  }
+  QString retainedStyles(QString &value) {
     const auto &origins = page->history.origins;
     if (origins.rich.isEmpty() || origins.runs.isEmpty())
       return {};
@@ -5553,7 +5645,7 @@ private:
     if (!RichDocument::read(&old, origins.rich))
       return {};
     parseSource(&original, origins.text);
-    parseSource(&current, markdown);
+    parseSource(&current, value);
     spaceParagraphs(&original);
     spaceParagraphs(&current);
     // Body edits already use rendered UTF-16 offsets. Do not match by word:
@@ -5566,7 +5658,7 @@ private:
     });
     if (!restored)
       return {};
-    markdown = Markdown::write(&current, false);
+    value = Markdown::write(&current, false);
     return RichDocument::write(&current);
   }
   void refreshBody(int anchor, int position) {
@@ -5668,9 +5760,14 @@ public:
       // Inline CSS is authoritative, including a deliberate deletion.
       html = sourceChanged ? sourceCache(markdown, origins) : baselineHtml;
     } else {
-      markdown = Markdown::write(page->document(), page->pureMarkdown);
-      html = page->pureMarkdown && !page->linkPage ? retainedStyles() : RichDocument::write(page->document());
+      const auto exported = exportBody(&html);
+      const auto text = page->toPlainText();
+      markdown = bodyBaseline.apply(markdown, text, exported,
+          [](const QString &md) { return buildMarkdownCursorMap(md, true); },
+          [this](const QString &candidate) { return rendersAsEdited(candidate); });
+      bodyBaseline.reset(text, exported);
     }
+    (inSource() ? sourceHistory : page->history).markSerialized({markdown, html});
     if (edited)
       edited(serializedText(markdown), html);
     return true;

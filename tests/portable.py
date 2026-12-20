@@ -18,9 +18,11 @@ def test(exe, home):
     (mount / "assets").mkdir(parents=True)
     (mount / "folder").mkdir()
     (mount / "secret").mkdir()
+    # Start from the previous release, including its signed HTML companion.
     version = "2026122001"
+    current = subprocess.check_output([exe, "--version"], cwd=home, env=env, text=True).strip()
 
-    def write(path, **meta):
+    def write(path, version=version, **meta):
         path.write_text(json.dumps(dict(meta, version=version)), encoding="utf-8")
 
     def export(path, *args, ok=True):
@@ -69,6 +71,17 @@ def test(exe, home):
     export(book / "copy", ok=False)
     export(mount / "copy", ok=False)
     assert not (mount / "copy").exists()
+    # A newly saved root may still refer to an older mounted atlas.
+    for index in (book / "notebook.json", local / "atlas.json", mount / "atlas.json"):
+        metadata = json.loads(index.read_bytes())
+        write(index, **dict(metadata, version="99999999"))
+        export(home / "unsupported", ok=False)
+        assert not (home / "unsupported").exists()
+        write(index, **dict(metadata, version=current))
+        if index == local / "atlas.json":
+            before = (mount / "atlas.json").read_bytes()
+            export(home / "mixed")
+            assert (mount / "atlas.json").read_bytes() == before
     full = home / "full"
     export(full, "--private")
     assert (full / "main/same-2/secret/page.md").read_bytes() == b"private child"
@@ -97,7 +110,11 @@ def test(exe, home):
     mount.rename(home / "old-mount")
     moved = home / "moved"
     dest.rename(moved)
-    refs = json.loads((moved / "notebook.json").read_bytes())["atlases"]
+    index = json.loads((moved / "notebook.json").read_bytes())
+    assert index["version"] == current
+    refs = index["atlases"]
+    for ref in refs:
+        assert json.loads((moved / ref["directory"] / "atlas.json").read_bytes())["version"] == current
     assert refs[1] == dict(directory="main/same-2", parent="a")
     atlas = moved / refs[1]["directory"]
     assert json.loads((atlas / "atlas.json").read_bytes())["readOnly"]

@@ -182,6 +182,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
   static const QRegularExpression structural(
       R"(^((    |\t)| {0,3}(#{1,6}(\s|$)|>|[-+*]\s|\d+[.)]\s|`{3,}|~{3,}|[-=*_]{2,}\s*$|<(?!(?:span|a)\b)|\[[^\]]+\]:)))");
   static const QRegularExpression item(R"(^(\t*)(?:[-+*]|(\d{1,9})[.)])(?:[ \t]+|$))");
+  static const QRegularExpression emptyItem(R"(^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]*$)");
   static const QRegularExpression headingOrQuote(R"(^(\t*)((?:> *)+(?:#{1,6} +)?|#{1,6} +)(\t*))");
   auto prose = [tabs](const QString &s) {
     if (tabs && s.startsWith('\t'))
@@ -199,6 +200,13 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       if (trimmed.startsWith(delimiter) && trimmed.count(delimiter[0]) == trimmed.size())
         delimiter.clear();
       continue;
+    }
+    // Qt skips an empty item between siblings. Keep the marker in the
+    // parser input only, and don't reinterpret a Setext heading underline.
+    if (!marker.isEmpty() && emptyItem.match(line).hasMatch() &&
+        (!i || lines[i - 1].trimmed().isEmpty() || item.match(lines[i - 1].trimmed()).hasMatch())) {
+      line.truncate(line.indexOf(trimmed) + trimmed.size());
+      line += " " + marker + "empty";
     }
     if (tasks && trimmed.endsWith(']')) {
       static const QRegularExpression emptyTask(R"(^[ \t]*(?:[-+*]|\d{1,9}[.)])\h+\[[ xX]\]\h*$)");

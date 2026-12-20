@@ -1,5 +1,6 @@
 #pragma once
 #include <QAbstractTextDocumentLayout>
+#include <QBitArray>
 #include <QTextBlock>
 #include <QTextBoundaryFinder>
 #include <QTextDocument>
@@ -50,13 +51,40 @@ inline bool gap(const QString &text, int at, QTextBoundaryFinder &breaks) {
   return breaks.isAtBoundary();
 }
 
+// Each tab ends a fixed-width field. Only the final field can absorb
+// extra width without moving tab stops or undoing a leading indent.
+inline int fieldStart(const QString &text, const QTextLine &line) {
+  const auto row = QStringView(text).mid(line.textStart(), line.textLength());
+  return line.textStart() + row.lastIndexOf(u'\t') + 1;
+}
+
+// Inline code uses absolute letter spacing for its column grid. Even
+// the last character owns its full cell, including any trailing padding.
+inline QBitArray fixedColumns(const QTextBlock &block) {
+  QBitArray fixed;
+  for (auto it = block.begin(); !it.atEnd(); ++it) {
+    const auto fragment = it.fragment();
+    const auto f = fragment.charFormat();
+    if (!f.fontFixedPitch() && !f.hasProperty(QTextFormat::FontLetterSpacing) &&
+        !f.hasProperty(QTextFormat::FontWordSpacing))
+      continue;
+    if (fixed.isEmpty())
+      fixed.resize(block.length());
+    const int from = fragment.position() - block.position();
+    fixed.fill(true, from, from + fragment.length());
+  }
+  return fixed;
+}
+
 // If a Han character and its stop miss the line by less than half a
 // cell, use the empty right side of the stop. Otherwise a one-pixel
 // shortfall can add nearly two cells of tracking across the whole row.
-inline bool fitClosingPair(QTextDocument *doc, const QTextBlock &block, int row, const QString &text) {
+inline bool fitClosingPair(QTextDocument *doc, const QTextBlock &block, int row, const QString &text,
+                           const QBitArray &fixed) {
   auto *layout = block.layout();
   const int start = layout->lineAt(row).textStart();
-  if (start + 1 >= text.size() || text.at(start).script() != QChar::Script_Han ||
+  if (start + 1 >= text.size() || (!fixed.isEmpty() && fixed.testBit(start + 1)) ||
+      text.at(start).script() != QChar::Script_Han ||
       !QStringView(u"，。、").contains(text.at(start + 1)))
     return false;
   const auto previous = layout->lineAt(row - 1);
@@ -106,16 +134,17 @@ inline void keepPunctuation(QTextDocument *doc, const QTextBlock &block) {
     if (range.format.boolProperty(BreakSpacing))
       return;
   const auto text = block.text();
-  const bool justify = layout->textOption().alignment().testFlag(Qt::AlignJustify) && !text.contains('\t');
+  const auto fixed = fixedColumns(block);
+  const bool justify = layout->textOption().alignment().testFlag(Qt::AlignJustify);
   QTextBoundaryFinder breaks;
   for (int i = 1; i < layout->lineCount(); ++i) {
-    if (justify && fitClosingPair(doc, block, i, text))
+    if (justify && fitClosingPair(doc, block, i, text, fixed))
       continue;
     const int mark = layout->lineAt(i).textStart();
     if (mark >= text.size() || !closingMark(text.at(mark)))
       continue;
     const auto line = layout->lineAt(i - 1);
-    const int start = line.textStart();
+    const int start = fieldStart(text, line);
     int end = mark;
     while (end > start && text.at(end - 1) == ' ')
       --end;
@@ -131,28 +160,20 @@ inline void keepPunctuation(QTextDocument *doc, const QTextBlock &block) {
     auto ranges = layout->formats();
     const auto original = ranges.size();
     int count = 0;
-    for (auto it = block.begin(); !it.atEnd(); ++it) {
-      const auto fragment = it.fragment();
-      const int from = fragment.position() - block.position();
-      if (from >= end)
-        break;
-      const auto format = fragment.charFormat();
-      if (format.fontFixedPitch() || format.hasProperty(QTextFormat::FontLetterSpacing))
+    for (int j = start; j < end; ++j) {
+      if ((!fixed.isEmpty() && fixed.testBit(j)) || !gap(text, j + 1, breaks))
         continue;
-      for (int j = qMax(start, from); j < qMin(end, from + fragment.length()); ++j) {
-        if (!gap(text, j + 1, breaks))
-          continue;
-        if (ranges.size() == original || ranges.last().start + ranges.last().length != j)
-          ranges.append(QTextLayout::FormatRange{j, 0, {}});
-        ++ranges.last().length;
-        ++count;
-      }
+      if (ranges.size() == original || ranges.last().start + ranges.last().length != j)
+        ranges.append(QTextLayout::FormatRange{j, 0, {}});
+      ++ranges.last().length;
+      ++count;
     }
     if (!count) {
       // An overlong word has no gap. Pad its new line end only, never
       // spread the letters that stay together on the preceding line.
       const int prev = layout->previousCursorPosition(end);
-      if (prev < start || text.at(prev) == QChar::ObjectReplacementCharacter || text.at(prev) == '\t')
+      if (prev < start || (!fixed.isEmpty() && fixed.testBit(prev)) ||
+          text.at(prev) == QChar::ObjectReplacementCharacter || text.at(prev) == '\t')
         continue;
       ranges.append(QTextLayout::FormatRange{prev, end - prev, {}});
       count = 1;
@@ -178,21 +199,21 @@ inline bool distribute(const QTextBlock &block) {
   if (!layout->textOption().alignment().testFlag(Qt::AlignJustify))
     return false;
   const auto text = block.text();
-  if (text.contains('\t'))
-    return true; // Keep the tab grid, without Qt's inter-letter expansion.
   auto ranges = layout->formats();
   for (const auto &range : std::as_const(ranges))
     if (range.format.boolProperty(Spacing))
       return false;
   const int original = ranges.size();
+  const auto fixed = fixedColumns(block);
+  auto adjustable = [&](int at) { return fixed.isEmpty() || !fixed.testBit(at); };
   QTextBoundaryFinder breaks(QTextBoundaryFinder::Line, text);
   QVarLengthArray<int, 128> gaps;
   // With no word spaces Qt stretches every letter and digit. Allocate
   // the spare width explicitly, only at safe boundaries.
   for (int i = 0; i + 1 < layout->lineCount(); ++i) {
     const auto line = layout->lineAt(i);
-    const int start = line.textStart();
-    int end = start + line.textLength();
+    const int start = fieldStart(text, line);
+    int end = line.textStart() + line.textLength();
     if (end <= start || end > text.size() || text.at(end - 1) == QChar::LineSeparator)
       continue;
     while (end > start && text.at(end - 1).isSpace())
@@ -202,8 +223,8 @@ inline bool distribute(const QTextBlock &block) {
     // At a tight fit Qt can discover a negative right bearing only when
     // wrapping a second time. Leave room for the overhang of a final letter.
     const auto last = text.at(end - 1);
-    const qreal bearing = last.isLetter() && last.script() != QChar::Script_Han ? 1. : 0.;
-    const qreal spare = line.width() - line.naturalTextWidth() - bearing;
+    const qreal bearing = last.isLetter() && last.script() != QChar::Script_Han ? 0.5 : 0.;
+    const qreal spare = line.width() - qMax(line.naturalTextWidth(), line.horizontalAdvance() + bearing);
     if (spare <= 0)
       continue;
     bool adjusted = false;
@@ -219,7 +240,7 @@ inline bool distribute(const QTextBlock &block) {
       continue;
     gaps.clear();
     for (int j = start; j + 1 < end; ++j)
-      if (gap(text, j + 1, breaks))
+      if (adjustable(j) && gap(text, j + 1, breaks))
         gaps.append(j);
     const int count = gaps.size();
     if (!count)
@@ -228,7 +249,7 @@ inline bool distribute(const QTextBlock &block) {
     // Qt stores advances in 1/64 px. Round the line budget down once, then
     // round cumulative offsets to the nearest unit. Every prefix stays
     // within half a unit of its ideal position, without widening the line.
-    const qint64 units = qint64(qMin(spare, count * line.ascent() / 3) * 64);
+    const qint64 units = qint64(spare * 64);
     const auto base = units / count;
     const int remainder = units % count;
     QTextCharFormat spacing[2];
@@ -239,23 +260,31 @@ inline bool distribute(const QTextBlock &block) {
     }
     int carry = count / 2;
     int previous = -1;
-    for (int j : std::as_const(gaps)) {
+    for (int index = 0; index < count; ++index) {
+      const auto j = gaps.at(index);
       carry += remainder;
       const int extra = carry >= count;
       if (extra)
         carry -= count;
-      // Applying letter spacing to the space alone splits the shaping
-      // run. Times New Roman then loses the kerning of "A " in "DMA ",
-      // which can push a Han character onto the next line. Include the
-      // word in a word-spacing range so only the gap grows.
-      if (text.at(j) == ' ' && j > start && text.at(j - 1).script() == QChar::Script_Latin) {
-        int from = j - 1;
-        while (from > start && text.at(from - 1).script() == QChar::Script_Latin)
+      // Keep both sides of a Latin space in the same shaping run. In
+      // Times New Roman either "A " or " A" can be a kerning pair.
+      if (text.at(j) == ' ' && j > start && (text.at(j - 1).script() == QChar::Script_Latin ||
+                                            (text.at(j - 1).unicode() < 128 && text.at(j + 1).script() == QChar::Script_Latin))) {
+        int from = j;
+        while (from > start && adjustable(from - 1) && text.at(from - 1).script() == QChar::Script_Latin)
           --from;
+        int to = j + 1;
+        while (to < end && adjustable(to) && text.at(to).script() == QChar::Script_Latin) {
+          ++to;
+          if (index + 1 < count && gaps.at(index + 1) == to && text.at(to) == ' ') {
+            ++index;
+            ++to;
+          }
+        }
         QTextCharFormat word;
         word.setProperty(Spacing, true);
-        word.setFontWordSpacing((base + extra) / 64.0);
-        ranges.append(QTextLayout::FormatRange{from, j + 1 - from, word});
+        word.setFontWordSpacing(base / 64.);
+        ranges.append(QTextLayout::FormatRange{from, to - from, word});
         previous = -1;
         continue;
       }

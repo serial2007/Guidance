@@ -273,7 +273,7 @@ class NotebookWindow : public QMainWindow {
     });
   }
   bool markdownUiConfigured = false;
-  bool markdownFileDirty = false;
+  bool markdownFileDirty = false, dirtyBeforeInput = false;
   QString markdownFilePath;
   std::unique_ptr<QTemporaryDir> markdownDraft;
   std::unique_ptr<QTemporaryDir> recentDraft;
@@ -420,6 +420,7 @@ class NotebookWindow : public QMainWindow {
     QSet<Item *> deferred;
     QHash<Item *, QPair<QString, QString>> relocated;
     QSet<QString> folders;
+    QHash<QString, QByteArray> renamedStyles;
   };
   bool reserveFile(PendingSave &pending, const QString &rel) {
     if (pending.locks.contains(rel))
@@ -490,7 +491,12 @@ class NotebookWindow : public QMainWindow {
         return {};
       }
     }
-    if (write && storedFile != rel) {
+    // Renaming in place needs no link rebasing or legacy style migration.
+    // The stored source, including its original line endings, is authoritative.
+    const bool renameOnly = write && storedFile != rel && !revisions.value(storedFile).isEmpty() &&
+                            QFileInfo(storedFile).path() == folder &&
+                            (defer || !static_cast<Entry *>(item)->bodyDirty);
+    if (write && storedFile != rel && !renameOnly) {
       if (!revisions.value(storedFile).isEmpty() && static_cast<Entry *>(item)->bodyDirty) {
         QByteArray old;
         if (!MdStore::readBytes(QDir(dir).filePath(storedFile), old) ||
@@ -538,6 +544,36 @@ class NotebookWindow : public QMainWindow {
       pending.error = absolute + "\n" + error;
       ok = false;
       return {};
+    }
+    if (renameOnly) {
+      const QDir book(dir);
+      const auto source = book.filePath(storedFile);
+      if (!reserveFile(pending, storedFile) || !MdStore::safeParents(book, storedFile) ||
+          revision != revisions.value(storedFile)) {
+        pending.error = "原词条正在使用或内容已变化：" + source;
+        ok = false;
+        return {};
+      }
+      // Carry only a validated, matching companion. Reserve the absence
+      // of the destination even when no style is moved, to catch races.
+      QByteArray bytes;
+      const auto name = MdStore::richFile(storedFile);
+      const auto style = MdStore::readBytes(book.filePath(name), bytes)
+                           ? MdStore::decodeFileStyle(bytes, revision) : MdStore::FileStyle{};
+      const bool valid = !style.html.isEmpty();
+      const QByteArray absent;
+      if (snapshotValid && (snapshotFiles.contains(storedFile) || cacheRevisions.contains(name)) &&
+          cacheRevisions.value(name) != style.revision) {
+        pending.error = "配套 HTML 已被外部修改：" + name;
+        ok = false;
+        return {};
+      }
+      if (!pending.batch.stage(MdStore::richFile(absolute), valid ? std::optional<QByteArray>(bytes) : std::nullopt,
+                               pending.error, &absent)) {
+        ok = false;
+        return {};
+      }
+      pending.renamedStyles.insert(storedFile, style.revision);
     }
     pending.files.insert(item, rel);
     pending.revisions.insert(rel, revision);
@@ -1477,6 +1513,10 @@ class NotebookWindow : public QMainWindow {
           !MdStore::readBytes(full, old) || MdStore::hash(old) != revision)
         continue;
       const auto style = MdStore::readFileStyle(full, revision);
+      if (pending.renamedStyles.contains(file) && style.revision != pending.renamedStyles.value(file)) {
+        error = "配套 HTML 已被外部修改：" + file;
+        return false;
+      }
       if (!pending.batch.stage(full, std::nullopt, error, &revision) ||
           (style.problem.isEmpty() &&
            !pending.batch.stage(MdStore::richFile(full), std::nullopt, error, &style.revision)))
@@ -3924,10 +3964,21 @@ public:
     [this] { return Tree::privateRoot(active) != nullptr; },
     [this](const Office::FileSearch &query) { return searchFiles(query); });
     applyPrivateView();
+    text->reverted = [this] {
+      if (active == recentPage)
+        return;
+      if (markdownFileMode) {
+        markdownFileDirty = dirtyBeforeInput;
+        updateMarkdownFileTitle();
+      } else {
+        updateDirtyMarks();
+      }
+    };
     text->touched = [this] {
       if (active == recentPage || text->isReadOnly())
         return;
       if (markdownFileMode) {
+        dirtyBeforeInput = markdownFileDirty;
         markdownFileDirty = true;
         timer.stop();
         updateMarkdownFileTitle();

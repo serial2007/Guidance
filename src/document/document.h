@@ -31,13 +31,17 @@ inline QString write(QTextDocument *doc) {
     QJsonObject meta;
     // Qt omits align="left" on export. An explicit left alignment must
     // survive even when another reader defaults to justified paragraphs.
-    if (f.hasProperty(QTextFormat::BlockAlignment) && f.alignment().testFlag(Qt::AlignLeft) && Markdown::bodyLine(b))
+    if (f.hasProperty(QTextFormat::BlockAlignment) && f.alignment().testFlag(Qt::AlignLeft) && Markdown::proseBlock(b))
       meta["leftAligned"] = true;
     if (f.hasProperty(LayoutMeta::LineSpacing))
       meta["lineSpacing"] = f.doubleProperty(LayoutMeta::LineSpacing);
     if (f.hasProperty(LayoutMeta::ParagraphDefault)) {
       meta["paragraphDefault"] = f.boolProperty(LayoutMeta::ParagraphDefault);
       f = Markdown::withoutParagraphDefault(f, doc);
+    } else if (Markdown::bodyLine(b) && Markdown::inheritsParagraph(f, Markdown::paragraphGap(doc))) {
+      // A freshly parsed style cache uses the unzoomed paragraph gap.
+      // Recompute it when that cache is displayed at another zoom.
+      meta["paragraphDefault"] = true;
     }
     if (f.boolProperty(BlockMeta::HardBreak)) {
       meta["hardBreak"] = true;
@@ -428,7 +432,7 @@ inline bool read(QTextDocument *doc, const QString &html) {
   // and Guidance's explicit left choices are reapplied from metadata below.
   for (auto b = doc->begin(); b.isValid(); b = b.next()) {
     if (b.blockFormat().alignment() == Qt::AlignLeft &&
-        b.blockFormat().hasProperty(QTextFormat::BlockAlignment) && Markdown::bodyLine(b)) {
+        b.blockFormat().hasProperty(QTextFormat::BlockAlignment) && Markdown::proseBlock(b)) {
       auto f = b.blockFormat();
       f.clearProperty(QTextFormat::BlockAlignment);
       QTextCursor(b).setBlockFormat(f);

@@ -23,6 +23,7 @@ private:
     std::optional<QTextCharFormat> typingFormat;
     int literalStart = -1, delimiterWidth = 0;
     std::optional<Version> version;
+    std::optional<Version> serialized;
 
     static QTextCursor range(QTextDocument *doc, int block, int count) {
       QTextCursor c(doc);
@@ -79,6 +80,9 @@ private:
     }
   };
 
+  // Share the original source only at serialization boundaries. This
+  // travels with its own history state, independent of stack depth.
+  std::optional<Version> serialized;
   QPointer<QTextDocument> doc;
   std::unique_ptr<QTextDocument> mirror;
   QStringList sourceLines;
@@ -108,6 +112,8 @@ private:
     if (restoring || (!mirror && !source))
       return;
     if (!doc->isUndoRedoEnabled() || (!automatic && !doc->isUndoAvailable())) {
+      if (!automatic)
+        serialized.reset();
       origins.replace(pos, removed, added);
       past.clear();
       future.clear();
@@ -153,10 +159,12 @@ private:
           past.append(State::capture(mirror.get(), block, pos + removed, pos, oldCount, newCount));
           past.last().origins = origins;
         }
+        past.last().serialized = serialized;
         resizeRecorded = resizing;
         if (past.size() > undoLimit)
           past.removeFirst();
       }
+      serialized.reset();
       future.clear();
     }
     newCommand = automatic;
@@ -181,6 +189,11 @@ private:
 
 public:
   SourceFormat::Origins origins;
+  void markSerialized(Version value) {
+    serialized = std::move(value);
+    newCommand = true;
+  }
+  std::function<void(const Version &)> restored;
   // Only the commands travel with an entry. The live document, timer and
   // mirror belong to the editor and are never shared between entries.
   struct Stack {
@@ -195,6 +208,7 @@ public:
       if (undoLimit > 0) {
         past.append(State::capture(doc, -1, cursor.anchor(), cursor.position()));
         past.last().origins = origins;
+        past.last().serialized = serialized;
         if (past.size() > undoLimit)
           past.removeFirst();
       }
@@ -241,6 +255,7 @@ public:
     mirror.reset();
     sourceLines.clear();
     origins = {};
+    serialized.reset();
   }
   void bind(QTextDocument *document, const QString *plainText = nullptr) {
     detach();
@@ -301,6 +316,7 @@ public:
     if (past.isEmpty())
       return;
     setUndoSelection(end, end);
+    past.last().serialized.reset();
     past.last().literalStart = start;
     past.last().delimiterWidth = width;
   }
@@ -327,6 +343,8 @@ public:
     to.append(State::capture(doc, state.block, cursor.anchor(), cursor.position(),
                              state.replaceCount, state.count));
     to.last().origins = origins;
+    to.last().serialized = serialized;
+    serialized = state.serialized;
     // A collapsed cursor may have left a styled run without typing the
     // next character yet. Redo must restore that insertion style as well.
     if constexpr (std::is_base_of_v<QTextEdit, Edit>) {
@@ -361,6 +379,8 @@ public:
       }
     }
     edit->ensureCursorVisible();
+    if (serialized && restored)
+      restored(*serialized);
     notify();
     return true;
   }

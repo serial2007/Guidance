@@ -5,6 +5,12 @@
 
 namespace MdStore {
 namespace {
+// Both releases use the same atlas index schema. A mounted atlas keeps
+// its own version when reattached, so check each index independently.
+bool supportedIndexVersion(const QString &version) {
+  return version == Version || version == "2026122001";
+}
+
 bool within(const QDir &root, const QString &path) {
   const auto rel = root.relativeFilePath(path);
   return !QDir::isAbsolutePath(rel) && rel != ".." && !rel.startsWith("../");
@@ -85,7 +91,7 @@ struct Export {
         if (!readBytes(book.filePath(metadata), bytes))
           return fail("无法读取图鉴：" + metadata);
         const auto saved = QJsonDocument::fromJson(bytes).object();
-        if (saved["version"] != Version)
+        if (!supportedIndexVersion(saved["version"].toString()))
           return fail("请先核对图鉴版本：" + metadata);
         for (const auto &page : saved["items"].toArray()) {
           const auto original = QFileInfo(metadata).path() + "/" + page.toObject()["file"].toString();
@@ -277,7 +283,7 @@ struct Export {
     QJsonArray rows;
     QByteArray before;
     QString version;
-    if (!readIndex(index, rows, &before, &version) || version != Version)
+    if (!readIndex(index, rows, &before, &version) || !supportedIndexVersion(version))
       return fail("无法读取当前版本的日记本。");
     if (!plan(rows, includePrivate))
       return false;

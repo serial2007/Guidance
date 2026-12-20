@@ -184,6 +184,58 @@ int run(int argc, char **argv) {
     }
     check(page->document()->toPlainText() == dma, "caret changed content");
   }
+  // A leading Tab is an indent, not a reason to leave every line ragged.
+  // Kerning applies both before and after a space in Times New Roman.
+  ed.setPureMarkdownMode(true);
+  ed.resize(1600, 760);
+  page->setSideLayout(1040, 23);
+  for (const auto &prefix : QStringList{"", "\t", "\t\t", "12\tABC\t"}) {
+    for (const auto &body : {QString("汉字换行后保持两端对齐").repeated(32),
+                            QString("1234 ABC test. ").repeated(60).trimmed()}) {
+      ed.loadFile(prefix + body, {});
+      for (auto w : {1610, 940, 1580}) {
+        ed.resize(w, 760);
+        verify(false);
+        const auto b = page->document()->begin();
+        const auto row = b.layout()->lineAt(0);
+        const auto grid = b.blockFormat().doubleProperty(LayoutMeta::TabGrid);
+        for (int j = 0; j < prefix.size(); ++j) {
+          if (prefix[j] != '\t')
+            continue;
+          const auto offset = row.cursorToX(j + 1) - row.x();
+          check(grid > 0 && qAbs(offset - qRound(offset / grid) * grid) < 0.1,
+                "justification shifted a tab stop");
+        }
+        check(b.text() == prefix + body, "justification modified the Markdown text");
+      }
+    }
+  }
+  // Chinese code cells and their spaces already have explicit advances.
+  // Justify the surrounding prose, including in lists and after tab stops.
+  for (const auto &prefix : QStringList{"", "\t", "- ", "> "}) {
+    ed.loadFile(prefix + "操作：`Ctrl+滚轮 A B` " + dma.repeated(3), {});
+    for (int w : {1560, 900, 1130}) {
+      ed.resize(w, 720);
+      flush();
+      const auto code = page->document()->find("Ctrl+滚轮 A B");
+      check(!code.isNull() && code.charFormat().fontFixedPitch(), "inline shortcut lost code format");
+      const auto *layout = code.block().layout();
+      const int start = code.selectionStart() - code.block().position();
+      const int end = code.selectionEnd() - code.block().position();
+      const auto first = layout->lineForTextPosition(start);
+      const auto cell = first.cursorToX(start + 1) - first.cursorToX(start);
+      const auto wheels = first.cursorToX(start + 7) - first.cursorToX(start + 5);
+      check(qAbs(wheels - 4 * cell) < 0.15, "inline Han cells changed width");
+      bool spaced = false;
+      for (const auto &r : layout->formats()) {
+        if (!r.format.boolProperty(Justify::Spacing) && !r.format.boolProperty(Justify::BreakSpacing))
+          continue;
+        check(r.start + r.length <= start || r.start >= end, "justification touched inline code");
+        spaced = true;
+      }
+      check(spaced, "inline code disabled spacing for the whole paragraph");
+    }
+  }
   return 0;
 }
 } // namespace mixed_prose_probe

@@ -273,6 +273,46 @@ int run(int argc, char **argv) {
           "rollback cannot overwrite a replacement at the old path");
     check(d.close(), "close after rejected rollback");
   }
+  // A sibling rename does not edit Markdown or migrate an older cache.
+  // The adjacent HTML is either signed for this body or owned by someone else.
+  for (bool valid : {true, false}) {
+    QTemporaryDir root;
+    dataDirectory() = root.path();
+    QDir book(root.path());
+    const auto home = QStringLiteral("main/Root/README.md");
+    const auto from = QStringLiteral("main/Root/Old.md");
+    const auto occupied = QStringLiteral("main/Root/New.md.html");
+    const auto source = QByteArray("\xef\xbb\xbf**CSMA/CD**\r\n\n正文  ");
+    QTextDocument parsed;
+    Markdown::read(&parsed, QString::fromUtf8(source));
+    const auto cache = header(MdStore::hash(valid ? source : QByteArray("other"))) + RichDocument::write(&parsed).toUtf8();
+    check(book.mkpath("main/Root") && MdStore::writeBytes(book.filePath(home), "root") &&
+          MdStore::writeBytes(book.filePath(from), source) &&
+          MdStore::writeBytes(book.filePath(MdStore::richFile(from)), cache) &&
+          MdStore::writeBytes(book.filePath(occupied), "user HTML"), "prepare sibling rename");
+    createTestIndex(book, QJsonArray{
+        QJsonObject{{"title","Root"},{"file",home},{"kind","first"},{"id","f0"},{"parent",""}},
+        QJsonObject{{"title","Old"},{"file",from},{"kind","second"},{"id","s0"},{"owner","f0"}}});
+    NotebookWindow window(root.path());
+    check(window.start("s0"), "open sibling");
+    Branch *branch = nullptr;
+    for (auto *view : window.findChildren<QTreeWidget *>())
+      if ((branch = dynamic_cast<Branch *>(view)))
+        break;
+    check(branch && branch->current(), "selected sibling");
+    branch->current()->setText(0, "New");
+    for (auto *action : window.findChildren<QAction *>())
+      if (action->text() == "全部保存")
+        action->trigger();
+    const auto to = branch->current()->data(0, EntryFile).toString();
+    QByteArray bytes;
+    check(to == "main/Root/New-2.md" && !book.exists(from) &&
+          MdStore::readBytes(book.filePath(to), bytes) && bytes == source &&
+          MdStore::readBytes(book.filePath(occupied), bytes) && bytes == "user HTML" &&
+          MdStore::readBytes(book.filePath(MdStore::richFile(valid ? to : from)), bytes) && bytes == cache &&
+          !book.exists(MdStore::richFile(valid ? from : to)), "rename only matching companion");
+    check(window.close(), "close sibling");
+  }
   return 0;
 }
 } // namespace notebook_store_probe

@@ -2772,10 +2772,9 @@ void MarkdownHighlighter::formatAndMaskRemaining(
     int afterFormat = formatBegin + formatLength;
 
     auto maskedSyntax = currentMaskedFormat();
-    if (!isHidingForCurrentBlock()) {
-        maskedSyntax.setFontPointSize(
-            QSyntaxHighlighter::format(beginningText).fontPointSize());
-    }
+    if (const auto size = QSyntaxHighlighter::format(beginningText).fontPointSize();
+        !isHidingForCurrentBlock() && size > 0)
+        maskedSyntax.setFontPointSize(size);
 
     // highlight before the link
     setFormat(beginningText, formatBegin - beginningText, maskedSyntax);
@@ -2786,10 +2785,9 @@ void MarkdownHighlighter::formatAndMaskRemaining(
     }
 
     // highlight after the link
-    if (!isHidingForCurrentBlock()) {
-        maskedSyntax.setFontPointSize(
-            QSyntaxHighlighter::format(afterFormat).fontPointSize());
-    }
+    if (const auto size = QSyntaxHighlighter::format(afterFormat).fontPointSize();
+        !isHidingForCurrentBlock() && size > 0)
+        maskedSyntax.setFontPointSize(size);
     setFormat(afterFormat, endText - afterFormat, maskedSyntax);
 
     _ranges[currentBlock().blockNumber()].append(
@@ -3037,10 +3035,9 @@ int MarkdownHighlighter::highlightLinkOrImage(const QString &text,
         // visible.
         if (!isHeading(currentBlockState()) && urlLength > 0) {
             QTextCharFormat urlFormat = _formats[MaskedSyntax];
-            if (!isHidingForCurrentBlock()) {
-                urlFormat.setFontPointSize(
-                    QSyntaxHighlighter::format(urlStartIndex).fontPointSize());
-            }
+            if (const auto size = QSyntaxHighlighter::format(urlStartIndex).fontPointSize();
+                !isHidingForCurrentBlock() && size > 0)
+                urlFormat.setFontPointSize(size);
             setFormat(urlStartIndex, urlLength, urlFormat);
         }
 

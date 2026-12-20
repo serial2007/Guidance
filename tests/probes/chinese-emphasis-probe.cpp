@@ -29,6 +29,49 @@ int run(int argc, char **argv) {
           doc.find("单线").charFormat().fontStrikeOut() && doc.find("双线").charFormat().fontStrikeOut() &&
           !doc.find("后").charFormat().fontStrikeOut() && doc.find("下划线").charFormat().fontUnderline() &&
           !doc.find("原样").charFormat().fontStrikeOut(), "CJK strikethrough without punctuation");
+    // A brush drag can end between digits in a linked title. Both the
+    // emphasis and the link must survive saving and reopening the file.
+    const QString link = "[课~~**程讲义第2**~~6页](lecture.pdf#page=26)";
+    for (bool pure : {false, true}) {
+      Markdown::read(&doc, link);
+      const auto marked = doc.find("程讲义第2").charFormat();
+      check(doc.toPlainText() == "课程讲义第26页" && marked.fontStrikeOut() &&
+            marked.fontWeight() >= QFont::Bold && marked.anchorHref() == "lecture.pdf#page=26" &&
+            !doc.find("6页").charFormat().fontStrikeOut() && Markdown::write(&doc, pure) == link,
+            "partial strikethrough in a mixed link");
+      Markdown::read(&doc, "~~**123**~~");
+      check(Markdown::write(&doc, pure) == "~~**123**~~", "nested strike closes in reverse order");
+    }
+    Markdown::read(&doc, "A~~BC~~D 1~~23~~4 1~2，3~4 snake_case_name 课**讲义（ABC）**6页");
+    check(doc.toPlainText() == "ABCD 1234 1~2，3~4 snake_case_name 课讲义（ABC）6页" &&
+          doc.find("BC").charFormat().fontStrikeOut() && doc.find("23").charFormat().fontStrikeOut() &&
+          doc.find("讲义（ABC）").charFormat().fontWeight() >= QFont::Bold,
+          "intraword strikes preserve ranges and identifiers");
+    const auto label = QStringLiteral("CSMA/CD（带冲突检测的载波监听多路访问）");
+    for (const auto &tail : {"协议", "2", "TCP/IP"}) {
+      const auto source = "**" + label + "**" + tail;
+      Markdown::read(&doc, source);
+      check(doc.toPlainText() == label + tail && doc.find(label).charFormat().fontWeight() >= QFont::Bold &&
+            Markdown::write(&doc, true) == source && Markdown::write(&doc) == source, "bilingual bold label");
+    }
+    for (const auto &marker : QStringList{"*", "**", "***"}) {
+      for (const auto &source : QStringList{"left ~~alpha~~ post", "前~alpha~后", "[~~alpha~~](a.md)"}) {
+        Markdown::read(&doc, source);
+        QTextCharFormat inner;
+        inner.setFontWeight(marker.size() > 1 ? QFont::Bold : QFont::Normal);
+        inner.setFontItalic(marker.size() != 2);
+        doc.find("lp").mergeCharFormat(inner);
+        const auto text = doc.toPlainText();
+        const auto saved = Markdown::write(&doc, true);
+        check(saved.contains("~~a" + marker + "lp" + marker + "ha~~"), "shared strike around nested stars");
+        Markdown::read(&doc, saved);
+        const auto middle = doc.find("lp").charFormat();
+        check(doc.toPlainText() == text && middle.fontStrikeOut() && doc.find("ha").charFormat().fontStrikeOut() &&
+              middle.fontItalic() == inner.fontItalic() && middle.fontWeight() == inner.fontWeight() &&
+              middle.isAnchor() == source.startsWith('[') && Markdown::write(&doc, true) == saved,
+              "nested emphasis survives reopening");
+      }
+    }
     const auto longLabel = QString("调度").repeated(700) + "（FCFS）";
     Markdown::read(&doc, "**" + longLabel + "**按进入");
     check(doc.find(longLabel).charFormat().fontWeight() >= QFont::Bold && doc.toPlainText() == longLabel + "按进入",

@@ -1587,8 +1587,8 @@ public:
       else if (!beforeTable && f.hasProperty(QTextFormat::BackgroundBrush) &&
                f.background().style() == Qt::NoBrush)
         logical.clearBackground();
-      const bool body = Markdown::bodyLine(b);
-      if (body) {
+      const bool prose = Markdown::proseBlock(b);
+      if (Markdown::bodyLine(b)) {
         const bool inherited = f.boolProperty(LayoutMeta::ParagraphDefault);
         const bool useDefault = Markdown::inheritsParagraph(logical, gap) &&
                                 !(b.length() == 2 && b.begin().fragment().charFormat().isImageFormat());
@@ -1638,10 +1638,17 @@ public:
       }
       // A line consisting entirely of inline code has the same fixed
       // columns as a fenced block. Mixed prose still follows the body setting.
-      bool monoLine = body && b.length() > 1;
-      for (auto it = b.begin(); monoLine && !it.atEnd(); ++it)
-        monoLine = it.fragment().charFormat().fontFixedPitch();
-      if (body && !monoLine && justify && !logical.hasProperty(QTextFormat::BlockAlignment) &&
+      bool monoLine = false;
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto fragment = it.fragment();
+        if (fragment.charFormat().fontFixedPitch())
+          monoLine = true;
+        else if (!fragment.text().trimmed().isEmpty()) {
+          monoLine = false;
+          break;
+        }
+      }
+      if (prose && !monoLine && justify && !logical.hasProperty(QTextFormat::BlockAlignment) &&
           !(b.length() == 2 && b.begin().fragment().charFormat().isImageFormat())) {
         logical.setProperty(LayoutMeta::ViewAlignment, 0);
         logical.setAlignment(Qt::AlignJustify);
@@ -3262,7 +3269,7 @@ public:
     for (auto b = fragment.begin(); b.isValid(); b = b.next()) {
       auto f = b.blockFormat();
       if (f.hasProperty(QTextFormat::BlockAlignment) && f.alignment().testFlag(Qt::AlignLeft) &&
-          Markdown::bodyLine(b)) {
+          Markdown::proseBlock(b)) {
         f.clearProperty(QTextFormat::BlockAlignment);
         QTextCursor(b).setBlockFormat(f);
       }

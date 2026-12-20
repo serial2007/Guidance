@@ -1,6 +1,6 @@
 # Guidance 文件格式
 
-以下对应 `notebook.json` 的版本 `"2026122001"`。遇到不同版本，先按实际版本读源码。应用源码位于 `src/` 下的 `app/`、`cli/`、`document/`、`editor/` 和 `storage/`。
+以下对应 `notebook.json` 的版本 `"20261221"`。遇到不同版本，先按实际版本读源码。应用源码位于 `src/` 下的 `app/`、`cli/`、`document/`、`editor/` 和 `storage/`。
 
 ## 定位与索引
 
@@ -15,13 +15,13 @@
 `src/storage/atlas.cpp` 读写日记本和图鉴。`notebook.json` 只存有序的图鉴引用与父图鉴 ID：
 
 ```json
-{"version":"2026122001","atlases":[{"directory":"main/资料","parent":""}]}
+{"version":"20261221","atlases":[{"directory":"main/资料","parent":""}]}
 ```
 
 首页是 `main/资料/README.md`，同目录 `atlas.json` 如下：
 
 ```json
-{"version":"2026122001","id":"f0","title":"资料","items":[
+{"version":"20261221","id":"f0","title":"资料","items":[
   {"id":"s0","parent":"","title":"专题","file":"专题.md","eol":"LF"},
   {"id":"s1","parent":"s0","title":"小节","file":"专题/小节.md"}
 ]}

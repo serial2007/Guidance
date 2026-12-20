@@ -128,6 +128,87 @@ int run(int argc, char **argv) {
           doc->find("example").blockFormat().alignment() == Qt::AlignLeft, "explicit alignments survive reopen");
     check(window.close(), "close styled file");
   }
+  {
+    preferences().setValue("paragraph/global", QVariantList{0, 0, 0, 0, 18, 125});
+    preferences().setValue("bodyZoomFactor", 1.6409772321269165);
+    const QString items = QStringLiteral(R"md(数据链路层提供的基本功能包括：
+
+- 数据链路管理（链路的建立、维护和释放）
+- 帧定界（成帧和帧同步）
+- 流量控制
+- 差错控制
+- 数据区分（区分业务数据与控制信息）
+- 透明传输
+- 寻址和介质访问控制。)md");
+    const QString wrapped = QString("链路的建立、维护和释放，帧定界与流量控制。").repeated(6);
+    const auto input = QString("# 标题\n\n" + items + "\n\n1. " + wrapped + "\n\n- [ ] " + wrapped +
+                               "\n\n> " + wrapped + "\n\n`inline`\n\n```\ncode\n```").toUtf8();
+    check(MdStore::writeBytes(file, input), "list fixture");
+    NotebookWindow window(store, file);
+    auto *page = open(window);
+    page->setSideLayout(305, 24);
+    auto *doc = page->document();
+    const auto title = window.windowTitle();
+    auto *justify = action(window, "两端对齐");
+    check(page->pureMarkdown && justify->isChecked(), "heading must not misreport the default");
+    auto verify = [&](bool on) {
+      app.processEvents();
+      int items = 0, quotes = 0, wrapped = 0;
+      for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+        const auto f = b.blockFormat();
+        const bool quote = f.intProperty(QTextFormat::BlockQuoteLevel);
+        if (!b.textList() && !quote)
+          continue;
+        items += b.textList() != nullptr;
+        quotes += quote;
+        check(f.alignment() == (on ? Qt::AlignJustify : Qt::AlignLeft), "prose default");
+        check(!LayoutMeta::logicalAlignment(f).hasProperty(QTextFormat::BlockAlignment),
+              "display default became an explicit style");
+        if (!on || b.layout()->lineCount() < 2)
+          continue;
+        ++wrapped;
+        for (int i = 0; i + 1 < b.layout()->lineCount(); ++i) {
+          const auto line = b.layout()->lineAt(i);
+          if (qAbs(line.width() - line.horizontalAdvance()) > 1.1)
+            qFatal("ragged list/quote: %s row %d, %g of %g", qPrintable(b.text().left(12)), i,
+                   line.horizontalAdvance(), line.width());
+        }
+      }
+      check(items == 9 && quotes == 1 && (!on || wrapped >= 4), "missing list/quote rows");
+      check(doc->find("code").blockFormat().alignment() == Qt::AlignLeft &&
+            doc->find("inline").blockFormat().alignment() == Qt::AlignLeft, "code follows its own alignment");
+    };
+    verify(true);
+    page->setTextCursor(doc->find("流量控制"));
+    check(justify->isChecked(), "Markdown list toolbar");
+    action(window, "左对齐")->trigger();
+    verify(false);
+    page->setTextCursor(doc->find("code"));
+    justify->trigger();
+    verify(true);
+    check(justify->isChecked(), "code caret does not override Markdown toolbar");
+    check(window.windowTitle() == title && !page->history.canUndo(), "view preference created an edit");
+    action(window, "保存")->trigger();
+    QByteArray saved;
+    check(MdStore::readBytes(file, saved) && saved == input, "implicit alignment rewrote list source");
+    action(window, "Markdown")->trigger();
+    page->setTextCursor(page->document()->find("流量控制"));
+    action(window, "左对齐")->trigger();
+    action(window, "保存")->trigger();
+    check(window.close(), "save list alignment");
+  }
+  {
+    NotebookWindow window(store, file);
+    auto *page = open(window);
+    auto *doc = page->document();
+    check(!page->pureMarkdown && doc->find("流量控制").blockFormat().alignment() == Qt::AlignLeft &&
+          doc->find("差错控制").blockFormat().alignment() == Qt::AlignJustify,
+          "explicit list alignment must survive without leaking to the next item");
+    action(window, "Markdown")->trigger();
+    check(page->document()->find("流量控制").blockFormat().alignment() == Qt::AlignJustify,
+          "Markdown must hide local list alignment");
+    check(window.close(), "close list");
+  }
   return 0;
 }
 } // namespace default_alignment_probe

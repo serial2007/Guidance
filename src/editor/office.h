@@ -1721,7 +1721,11 @@ public:
       zhIndent->setChecked(
           !Markdown::code(c.block()) &&
           c.blockFormat().intProperty(BlockMeta::ChineseIndent));
-    const Qt::Alignment currentAlignment = page->alignment();
+    // In Markdown and read-only views these buttons change the default.
+    // Moving the caret to a heading or code fence must not change the indicator.
+    Qt::Alignment currentAlignment = plainEditing ? Qt::AlignLeft : page->alignment();
+    if (global)
+      currentAlignment = preferences().value("paragraph/justify", true).toBool() ? Qt::AlignJustify : Qt::AlignLeft;
     for (auto *a : alignments->actions())
       a->setChecked(
           currentAlignment.testFlag(Qt::AlignmentFlag(a->data().toInt())));
