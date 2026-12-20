@@ -140,9 +140,12 @@ protected:
     painter.setPen(palette().color(isEnabled() ? QPalette::Active
                                                 : QPalette::Disabled,
                                    QPalette::Text));
-    painter.drawText(content,
-                     Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine,
-                     shown);
+    // Center the primary font's line box. Centering each shaped string
+    // separately lets a fallback CJK prefix move the adjacent digits.
+    const QFontMetricsF metrics(painter.font(), painter.device());
+    const auto baseline = content.top() + (content.height() + metrics.ascent() - metrics.descent()) / 2;
+    painter.setClipRect(content);
+    painter.drawText(QPointF(content.left(), qRound(baseline)), shown);
   }
 };
 

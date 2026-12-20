@@ -15,9 +15,11 @@ int run(int argc,char**argv){
  for(auto b=page->document()->begin();b.isValid();b=b.next())for(auto it=b.begin();!it.atEnd();++it){auto f=it.fragment().charFormat();if(FormulaMeta::isFormula(f)){cf=f;pos=it.fragment().position();break;}}
  req(pos>=0,"formula exists");
  const auto img=cf.toImageFormat();
- QTextCursor ca(page->document()),cb(page->document());ca.setPosition(pos);cb.setPosition(pos+1);QRect r1=page->cursorRect(ca),r2=page->cursorRect(cb);QRect frame(r1.left(),r1.top(),qRound(double(img.width())),qRound(double(img.height())));
- QRect cropRect(frame.left(),frame.top(),qRound(double(img.width())),qRound(double(img.height())));
- cropRect=cropRect.intersected(page->viewport()->rect());req(cropRect.width()>5&&cropRect.height()>5,"formula visible frame");
+ // The caret starts at the top of the text line, while the formula is
+ // baseline-aligned. Cropping from the caret can cut off the subscript.
+ const auto cropRect = page->formulaFrame(pos, img).toAlignedRect();
+ req(page->viewport()->rect().contains(cropRect) && cropRect.width()>5 && cropRect.height()>5,
+     "entire formula frame visible");
  QImage shot(page->viewport()->size(),QImage::Format_ARGB32);shot.fill(Qt::white);QPainter p(&shot);page->viewport()->render(&p);p.end();
  auto bboxRatio=[&](const QImage&im,int x0,int y0,int x1,int y1,double*outW,double*outH){int minx=99999,maxx=-1,miny=99999,maxy=-1;for(int y=qMax(0,y0);y<qMin(y1,im.height());++y)for(int x=qMax(0,x0);x<qMin(x1,im.width());++x){QColor c=im.pixelColor(x,y);if(c.red()<210||c.green()<210||c.blue()<210){minx=qMin(minx,x);maxx=qMax(maxx,x);miny=qMin(miny,y);maxy=qMax(maxy,y);}}req(maxx>=minx&&maxy>=miny,"formula ink found");*outW=maxx-minx+1;*outH=maxy-miny+1;return *outW / *outH;};
  double sw=0,sh=0;double shotRatio=bboxRatio(shot,cropRect.left(),cropRect.top(),cropRect.right()+1,cropRect.bottom()+1,&sw,&sh);

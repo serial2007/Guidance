@@ -1052,6 +1052,21 @@ inline void read(QTextDocument *doc, QString source) {
   }
   static const QRegularExpression dimensions(R"((?:\||;size=)(\d{1,5})(?:x(\d{1,5}))?$)");
   for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+    // Qt assigns backtick spans the import font's body size even in a
+    // heading. Leave that size inherited for heading normalization and zoom.
+    if (b.blockFormat().headingLevel() > 0) {
+      QList<FormatChange> inherited;
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto frag = it.fragment();
+        auto f = frag.charFormat();
+        if (f.fontFixedPitch() && !f.isImageFormat() && !f.hasProperty(InlineMeta::ExtraCss) &&
+            qFuzzyCompare(f.fontPointSize(), doc->defaultFont().pointSizeF())) {
+          f.clearProperty(QTextFormat::FontPointSize);
+          inherited.append({frag.position(), frag.position() + frag.length(), f});
+        }
+      }
+      applyFormats(QTextCursor(b), inherited);
+    }
     if (code(b) && b.text() == "\u200b") {
       QTextCursor empty(b);
       empty.deleteChar();

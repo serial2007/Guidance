@@ -69,12 +69,15 @@ inline QString write(QTextDocument *doc) {
       meta["anchors"] = QJsonArray::fromStringList(f.property(BlockMeta::Anchors).toStringList());
     if (f.intProperty(BlockMeta::ChineseIndent))
       meta["zhIndent"] = f.intProperty(BlockMeta::ChineseIndent);
-    QJsonArray inlineCode, escaped, css, matchingSizes;
+    QJsonArray inlineCode, escaped, css, matchingSizes, linkTitles;
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       auto frag = it.fragment();
       // Qt factors sizes equal to its export font into <body>. That
       // wrapper is discarded so inherited text can adopt the reader's font.
       const auto format = frag.charFormat();
+      // Qt writes the href to HTML but omits the Markdown link title.
+      if (format.isAnchor() && !format.anchorHref().isEmpty() && !format.toolTip().isEmpty())
+        linkTitles.append(QJsonArray{frag.position() - b.position(), frag.length(), format.toolTip()});
       const double points = ZoomMeta::basePointSize(format);
       if (!format.isImageFormat() && !format.boolProperty(FontMeta::AutoSize) && points > 0 &&
           qFuzzyCompare(points, exportSize))
@@ -108,6 +111,8 @@ inline QString write(QTextDocument *doc) {
         inlineCode.append(run);
       }
     }
+    if (!linkTitles.isEmpty())
+      meta["linkTitles"] = linkTitles;
     if (!inlineCode.isEmpty())
       meta["inline"] = inlineCode;
     if (!matchingSizes.isEmpty())
@@ -584,6 +589,19 @@ inline bool read(QTextDocument *doc, const QString &html) {
       c.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
       if (c.hasSelection())
         c.mergeCharFormat(font);
+    }
+    for (const auto &run : meta.value("linkTitles").toArray()) {
+      const auto range = run.toArray();
+      const int start = range.at(0).toInt(-1), length = range.at(1).toInt();
+      if (start < 0 || length < 1 || start >= b.length() - length || !range.at(2).isString())
+        continue;
+      c.setPosition(b.position() + start);
+      c.setPosition(c.position() + length, QTextCursor::KeepAnchor);
+      if (c.charFormat().isAnchor()) {
+        QTextCharFormat title;
+        title.setToolTip(range.at(2).toString());
+        c.mergeCharFormat(title);
+      }
     }
     for (const auto &run : meta["css"].toArray()) {
       const auto range = run.toArray();
