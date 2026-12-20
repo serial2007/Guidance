@@ -7,14 +7,6 @@ struct CursorMap {
   QList<int> sourceStart;
 };
 
-inline constexpr int MaxEmphasisLength = 96;
-struct EmphasisPair {
-  int start, end, width;
-  bool before, after;
-};
-QString repairEmphasis(const QString &source, bool display = false, QList<int> *spaces = nullptr,
-                       QList<EmphasisPair> *pairs = nullptr, bool clipboard = false,
-                       const QString &literalToken = {});
 // Only surviving source ranges own cached formatting. Inserted text, even
 // another copy of the same line, never acquires an old range by equality.
 struct Origins {
@@ -36,7 +28,8 @@ QString anchorId(const QString &tag);
 // Punctuation at both ends keeps adjacent Markdown emphasis delimiters valid.
 inline QString tabToken(const QString &marker) { return ":" + marker + "tab:"; }
 QString splitStyles(const QString &text, const QString &marker = {}, QStringList *extra = nullptr,
-                    QStringList *anchors = nullptr, const QString &tab = {});
+                    QStringList *anchors = nullptr, const QString &tab = {},
+                    QStringList *paragraphs = nullptr);
 // Empty marker = unspecified, L/C/R = explicit Markdown alignment.
 struct TableLayout {
   QString alignment;

@@ -114,7 +114,7 @@ int run(int argc, char **argv) {
     check(page->document()->find("justify").blockFormat().alignment() == Qt::AlignJustify,
           "explicit justification overrides left default");
     action(window, "保存")->trigger();
-    check(QFile::exists(MdStore::richFile(file)) && window.close(), "save explicit alignments");
+    check(!QFile::exists(MdStore::richFile(file)) && window.close(), "save explicit alignments");
   }
   {
     NotebookWindow window(store, file);

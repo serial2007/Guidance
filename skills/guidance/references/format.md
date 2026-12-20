@@ -33,18 +33,16 @@
 
 ## 正文与排版
 
-正文和排版并排保存为 `名称.md`、`名称.md.html`。没有排版文件时使用原生 Markdown。排版有效时编辑器可直接显示其中的完整正文，因此修改文字、链接或状态时要让两份内容一致。只改颜色等表现时保持 Markdown 字节不变。
+独立文档和词条各自只有一份正文。保留 BOM、原换行和已有转义，不添加版本头、完整 HTML 副本或 `.md.html`。旧文件仅在签名及内容核对成功后合并。
 
-1. 图片保存到当前页面目录的 `assets/`，磁盘和编辑器均写 `![图名|360x210](assets/图.png)`。图片和图注的居中另存为富文本段落对齐。公式使用 `guidance-formula:` 逻辑标识和尾注中的源码，不在笔记本内生成公式图片。
-2. 对正文原始字节（含 BOM 和原换行）计算 SHA-256 小写十六进制。排版首行严格为 `<!-- Guidance file version="2026122001" sha256="哈希值" -->`，随后一个 LF。新写入的版本由 CMake 的 `GUIDANCE_FORMAT_VERSION` 指定。已有数字版本不同不算损坏。正文签名不符、文件头、HTML 或尾注损坏时，告知用户，停用 HTML 和自动保存。保留原文件，不要给过时的 HTML 换一个新哈希来掩盖正文差异。
-3. 其余内容为 Qt 富文本 HTML，末尾紧接换行和 `<!--Guidance:BASE64-->`，结束标记后不加换行。解码为 UTF-8 JSON 数组。保留所有无关块、图片、公式、代码、字体和表格元数据。纯样式调整通常无需改尾注。
-4. `document.h` 的 `RichDocument::read/write` 用 `block` 和 `text` 定位。后者为块文字加 `\n--images--`，再按顺序为每张图追加 `\x1f` 和图片名，整体按 UTF-8 求 SHA-1。块编号是 QTextDocument 的块序号，不能用 Markdown 行号或表格行号代替。改块文字后检查哈希与重复块匹配。
-5. 独立文档也使用原路径追加 `.html`，例如 `笔记.md.html`、`笔记.txt.html`，签名规则相同。
+1. 文字样式用 `<span style="color:#c01234">文字</span>`，链接样式直接写在 `<a>` 上。段落对齐用段首 `<span data-guidance-block style="text-align:center"></span>`。图片和图注需要各自设置。
+2. 图片保存到当前页面目录的 `assets/`，尺寸写成 `![图名|360x210](assets/图.png)`。公式保留 LaTeX，公式样式和表格布局使用 `guidance-formulas` 与 `guidance-tables` 注释，保留未修改对象的元数据。
+3. `RichDocument` 供内存快照及旧版兼容使用。编辑或粘贴源码时不要重排未涉及的源文，不得仅凭连续星号或空格推断原意。
 
 ### 表格与任务状态
 
 - 从 `src/editor/writingpage.h` 的 `hitsTaskMarker` 和任务按钮逻辑核对当前版本。点击命中要求真实的文本列表块和非空 marker。普通方框字符、HTML 表单控件及 CSS 伪元素不能提供相同行为。
-- 若原表已有任务单元格，保留该格的列表结构和缩进，仅同步相应的 `li` 类名 `unchecked` / `checked`、对应块的 `task` 值 1 / 2，以及正文中原有的任务表示。0 表示无标记。新建时优先沿用经验证的同版本样例，保持表格行列及其他单元格不变。表格 Markdown 不一定保留 Qt 列表语义，不能通过纯文本占位符推断交互成功。
+- 任务单元格用 `- [ ]` 或 `- [x]`，保留原任务的文字和其他格式。回读检查列表块和勾选状态。
 - 未进行同版本回读时明确说明文件验证范围。用户禁止 GUI 时不要为验证启动应用或窗口探针。相关行为可查 `tests/probes/list-marker-product-probe.cpp`，普通列表测试不代表表格测试。
 
 ## 本地链接与原生 ZIP
@@ -54,5 +52,5 @@
 - `documentLink` 按当前页面目录解析。外部图鉴引用用 `{"mount":"../资料","parent":""}`，相对日记本根目录解析。首页为 `../资料/README.md`，元数据为 `../资料/atlas.json`，词条路径与本地图鉴相同。用 CLI 的 `absolutePath` 核对实际位置。
 - 中文目录和文件名直接写 UTF-8 原文，不对整条路径调用 `quote()` 或 `as_uri()`。只转义会干扰解析的字符，例如文件名中的空格、`#`、`?`、`%` 分别写 `%20`、`%23`、`%3F`、`%25`，Markdown 目标中的括号可写 `%28`、`%29`。先分离查询和片段，不要转义 `#page=3` 中作为分隔符的 `#`。转换旧链接后核对解析结果与原目标一致。
 - 只读脚本的 `--links` 核对常见行内 `file:///` 地址，跳过远程主机。相对路径、引用式链接、复杂转义、代码示例和特殊图片写法需要另按原文检查。含素材图片且签名无法确定时，核对 `mdstore.cpp` 的匹配规则再判断缓存是否过时。
-- `entryarchive.cpp` 的原生 ZIP 根部为 `guidance.json`，包含 `format` 为 `Guidance-1`、`scope`、`roots` 和 `assets`。范围可为 `dictionary`、`first` 或 `second`，后两者只有一个根。每个节点保留 `title`、`body`、`rich`、`eol`、`bom`、`private`、`children` 和 `entries`。同类子项在 children，图鉴拥有的根词条在 entries。rich 不带磁盘哈希首行，body 使用内部素材路径。
+- `entryarchive.cpp` 的原生 ZIP 根部为 `guidance.json`，包含 `format` 为 `Guidance-1`、`scope`、`roots` 和 `assets`。范围可为 `dictionary`、`first` 或 `second`，后两者只有一个根。每个节点保留 `title`、`body`、`eol`、`bom`、`private`、`children` 和 `entries`。同类子项在 children，图鉴拥有的根词条在 entries。body 包含行内样式并使用内部素材路径。旧包中单独的 rich 字段只在导入时读取。
 - 仅按授权范围打包子树。收集正文、富文本及块元数据中引用的素材图片。assets 将 `assets/原名.png` 映射到小写 SHA-256，ZIP 成员是 `assets/哈希值`，同内容只写一次。无素材时为 `{}`。外部文件链接仍依赖原路径。验证清单、成员哈希、引用集合和私密范围，拒绝意外路径及链接。压缩整个词库目录不能代替原生导入包。

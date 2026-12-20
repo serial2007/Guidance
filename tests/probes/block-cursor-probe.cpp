@@ -612,6 +612,30 @@ int run(int argc, char **argv) {
         "multi-character commit stops before formula");
   toggle(body);
   check(body->cursorWidth() == 1 && !block->isChecked(), "restore normal caret");
+  editor->load(QString("两端对齐的文字在移动光标和拖选时应清除上一行的旧字形。CPU 调度。").repeated(8), {});
+  place(body, "两端");
+  const auto first = body->document()->begin();
+  check(first.layout()->lineCount() >= 3 && first.blockFormat().alignment().testFlag(Qt::AlignJustify),
+        "wrapped justified paragraph");
+  PaintRecorder rows;
+  vp->installEventFilter(&rows);
+  auto move = [&](int pos, QTextCursor::MoveMode mode) {
+    auto c = body->textCursor();
+    const auto old = body->cursorRect(c).center().y();
+    rows.painted = {};
+    c.setPosition(pos, mode);
+    body->setTextCursor(c);
+    app.processEvents();
+    for (int y : {old, body->cursorRect().center().y()})
+      check(QRegion(QRect(0, y, vp->width(), 1)).subtracted(rows.painted).isEmpty(),
+            "repaint both justified rows, including fractional glyph overhang");
+    check(!rows.painted.contains(vp->rect().bottomRight()), "caret move avoids full viewport");
+  };
+  move(2, QTextCursor::MoveAnchor);
+  move(first.layout()->lineAt(1).textStart() + 3, QTextCursor::KeepAnchor);
+  move(4, QTextCursor::KeepAnchor);
+  move(1, QTextCursor::MoveAnchor);
+  vp->removeEventFilter(&rows);
   return 0;
 }
 } // namespace block_cursor_probe

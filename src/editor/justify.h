@@ -4,6 +4,7 @@
 #include <QTextBoundaryFinder>
 #include <QTextDocument>
 #include <QTextLayout>
+#include <QVarLengthArray>
 
 namespace Justify {
 // Display-only ranges: no inserted spaces, cursor offsets or stored formats.
@@ -26,18 +27,73 @@ inline bool closingMark(QChar ch) {
          QStringView(u"，。、；：？！…％·～．｡､,.;:!?%").contains(ch);
 }
 
+inline bool fullWidthMark(QChar ch) {
+  const auto u = ch.unicode();
+  return ch.isPunct() && ((u >= 0x3000 && u <= 0x303f) || (u >= 0xff01 && u <= 0xff65));
+}
+
 // A legal line break alone is not a spacing opportunity: Unicode permits
 // wrapping after a hyphen or slash inside a word, URL or numeric range.
 inline bool gap(const QString &text, int at, QTextBoundaryFinder &breaks) {
   const auto left = text.at(at - 1), right = text.at(at);
+  // Full-width punctuation occupies one cell in Chinese prose. Its
+  // no-break side still needs the same tracking as the surrounding Han.
+  // These are display offsets, not new line-break opportunities.
+  if ((left.script() == QChar::Script_Han && fullWidthMark(right)) ||
+      (fullWidthMark(left) && right.script() == QChar::Script_Han))
+    return true;
   if (right.isSpace() || right.isMark() || closingMark(right))
     return false;
-  const auto u = left.unicode();
-  const bool cjkMark = left.isPunct() && ((u >= 0x3000 && u <= 0x303f) || (u >= 0xff01 && u <= 0xff65));
-  if (left != ' ' && left.script() != QChar::Script_Han && !cjkMark)
+  if (left != ' ' && left.script() != QChar::Script_Han && !fullWidthMark(left))
     return false;
   breaks.setPosition(at);
   return breaks.isAtBoundary();
+}
+
+// If a Han character and its stop miss the line by less than half a
+// cell, use the empty right side of the stop. Otherwise a one-pixel
+// shortfall can add nearly two cells of tracking across the whole row.
+inline bool fitClosingPair(QTextDocument *doc, const QTextBlock &block, int row, const QString &text) {
+  auto *layout = block.layout();
+  const int start = layout->lineAt(row).textStart();
+  if (start + 1 >= text.size() || text.at(start).script() != QChar::Script_Han ||
+      !QStringView(u"，。、").contains(text.at(start + 1)))
+    return false;
+  const auto previous = layout->lineAt(row - 1);
+  const auto room = previous.width() - previous.naturalTextWidth();
+  if (room <= 0 || !start || text.at(start - 1) == QChar::LineSeparator)
+    return false;
+  const auto runs = layout->lineAt(row).glyphRuns(start + 1, 1);
+  if (runs.size() != 1 || runs.first().glyphIndexes().size() != 1)
+    return false;
+  const auto &run = runs.first();
+  const auto font = run.rawFont();
+  const auto cell = font.advancesForGlyphIndexes(run.glyphIndexes()).value(0).x();
+  // Some fonts centre punctuation. Never trim into its ink.
+  if (cell <= 0 || room < cell * 1.5 - 0.5 || font.boundingRect(run.glyphIndexes().first()).right() > cell / 2)
+    return false;
+  auto ranges = layout->formats();
+  auto apply = [&] {
+    layout->setFormats(ranges);
+    doc->markContentsDirty(block.position(), block.length());
+    doc->documentLayout()->blockBoundingRect(block);
+  };
+  QTextCharFormat format;
+  format.setProperty(BreakSpacing, true);
+  format.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+  format.setFontLetterSpacing(-qFloor(cell * 32) / 64.);
+  ranges.append(QTextLayout::FormatRange{start + 1, 1, format});
+  apply();
+  const auto line = layout->lineAt(row - 1);
+  int end = line.textStart() + line.textLength();
+  while (end > start + 2 && text.at(end - 1) == ' ')
+    --end;
+  if (end == start + 2)
+    return true;
+  // A font change, list indent or a second mark can invalidate the estimate.
+  ranges.removeLast();
+  apply();
+  return false;
 }
 
 // Qt handles ordinary word boundaries, but permits a break before punctuation
@@ -50,8 +106,11 @@ inline void keepPunctuation(QTextDocument *doc, const QTextBlock &block) {
     if (range.format.boolProperty(BreakSpacing))
       return;
   const auto text = block.text();
+  const bool justify = layout->textOption().alignment().testFlag(Qt::AlignJustify) && !text.contains('\t');
   QTextBoundaryFinder breaks;
   for (int i = 1; i < layout->lineCount(); ++i) {
+    if (justify && fitClosingPair(doc, block, i, text))
+      continue;
     const int mark = layout->lineAt(i).textStart();
     if (mark >= text.size() || !closingMark(text.at(mark)))
       continue;
@@ -127,6 +186,7 @@ inline bool distribute(const QTextBlock &block) {
       return false;
   const int original = ranges.size();
   QTextBoundaryFinder breaks(QTextBoundaryFinder::Line, text);
+  QVarLengthArray<int, 128> gaps;
   // With no word spaces Qt stretches every letter and digit. Allocate
   // the spare width explicitly, only at safe boundaries.
   for (int i = 0; i + 1 < layout->lineCount(); ++i) {
@@ -149,33 +209,61 @@ inline bool distribute(const QTextBlock &block) {
     bool adjusted = false;
     for (int j = 0; j < original; ++j) {
       const auto &r = ranges.at(j);
-      if (r.start < end && r.start + r.length > start && r.format.boolProperty(BreakSpacing)) {
+      if (r.start < end && r.start + r.length > start && r.format.boolProperty(BreakSpacing) &&
+          r.format.fontLetterSpacing() >= 0) {
         adjusted = true;
         break;
       }
     }
     if (adjusted)
       continue;
-    int count = 0;
-    const int first = ranges.size();
-    for (int j = start; j + 1 < end; ++j) {
-      if (!gap(text, j + 1, breaks))
-        continue;
-      if (ranges.size() == first || ranges.last().start + ranges.last().length != j)
-        ranges.append(QTextLayout::FormatRange{j, 0, {}});
-      ++ranges.last().length;
-      ++count;
-    }
+    gaps.clear();
+    for (int j = start; j + 1 < end; ++j)
+      if (gap(text, j + 1, breaks))
+        gaps.append(j);
+    const int count = gaps.size();
     if (!count)
       continue;
-    // Round down to Qt's 1/64 pixel grid to avoid pushing a glyph to the next line.
-    const qreal step = qFloor(qMin(spare / count, line.ascent() / 3) * 64) / 64.0;
-    QTextCharFormat spacing;
-    spacing.setProperty(Spacing, true);
-    spacing.setFontLetterSpacingType(QFont::AbsoluteSpacing);
-    spacing.setFontLetterSpacing(step);
-    for (int j = first; j < ranges.size(); ++j)
-      ranges[j].format = spacing;
+
+    // Qt stores advances in 1/64 px. Round the line budget down once, then
+    // round cumulative offsets to the nearest unit. Every prefix stays
+    // within half a unit of its ideal position, without widening the line.
+    const qint64 units = qint64(qMin(spare, count * line.ascent() / 3) * 64);
+    const auto base = units / count;
+    const int remainder = units % count;
+    QTextCharFormat spacing[2];
+    for (int k = 0; k < 2; ++k) {
+      spacing[k].setProperty(Spacing, true);
+      spacing[k].setFontLetterSpacingType(QFont::AbsoluteSpacing);
+      spacing[k].setFontLetterSpacing((base + k) / 64.0);
+    }
+    int carry = count / 2;
+    int previous = -1;
+    for (int j : std::as_const(gaps)) {
+      carry += remainder;
+      const int extra = carry >= count;
+      if (extra)
+        carry -= count;
+      // Applying letter spacing to the space alone splits the shaping
+      // run. Times New Roman then loses the kerning of "A " in "DMA ",
+      // which can push a Han character onto the next line. Include the
+      // word in a word-spacing range so only the gap grows.
+      if (text.at(j) == ' ' && j > start && text.at(j - 1).script() == QChar::Script_Latin) {
+        int from = j - 1;
+        while (from > start && text.at(from - 1).script() == QChar::Script_Latin)
+          --from;
+        QTextCharFormat word;
+        word.setProperty(Spacing, true);
+        word.setFontWordSpacing((base + extra) / 64.0);
+        ranges.append(QTextLayout::FormatRange{from, j + 1 - from, word});
+        previous = -1;
+        continue;
+      }
+      if (extra != previous || ranges.last().start + ranges.last().length != j)
+        ranges.append(QTextLayout::FormatRange{j, 0, spacing[extra]});
+      ++ranges.last().length;
+      previous = extra;
+    }
   }
   if (ranges.size() != original)
     layout->setFormats(ranges);

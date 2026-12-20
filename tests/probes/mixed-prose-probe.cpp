@@ -1,0 +1,189 @@
+#include "tests/probe.h"
+#include <QtTest/QTest>
+
+namespace mixed_prose_probe {
+static void check(bool ok, const char *what) {
+  if (!ok)
+    qFatal("mixed prose: %s", what);
+}
+
+int run(int argc, char **argv) {
+  if (argc > 1 && argv[1][0] != '-')
+    qputenv("QT_SCALE_FACTOR", argv[1]);
+  QApplication app(argc, argv);
+  QTemporaryDir dir;
+  dataDirectory() = dir.path();
+  initializePreferences(preferences());
+  applyInterfaceStyle("Fusion");
+  applyCursorBlink(false);
+  const auto families = QFontDatabase::families();
+  auto han = QFontDatabase::families(QFontDatabase::SimplifiedChinese).value(0, app.font().family());
+  for (const auto &family : QStringList{"Noto Sans CJK SC", "SimSun", "宋体"})
+    if (families.contains(family))
+      han = family;
+  preferences().setValue("fontQueue", QStringList{han});
+  preferences().setValue("englishFontOverride", families.contains("Times New Roman") ?
+                         "Times New Roman" : "Liberation Serif");
+  preferences().setValue("fontSize", 12);
+  preferences().setValue("bodyZoomFactor", 1.324447626049199);
+  preferences().setValue("blockCursor", true);
+  preferences().setValue("paragraph/justify", true);
+  Editor ed;
+  ed.setAttribute(Qt::WA_DontShowOnScreen);
+  ed.resize(970, 530);
+  ed.show();
+  QApplication::setActiveWindow(&ed);
+  auto flush = [&] { for (int i = 0; i < 4; ++i) app.processEvents(); };
+  flush();
+  auto *page = dynamic_cast<WritingPage *>(ed.findChild<QTextEdit *>());
+  check(page, "writing page");
+  auto *vp = page->viewport();
+  page->setFocus();
+  const QString dma = "以设备输入为例，驱动程序设置内存缓冲区首地址、传送字节数和方向，启动设备。"
+                      "设备准备好后提出 DMA 请求，DMA 控制器得总线，将数据送入主存。每传送一个单位，"
+                      "地址相应递增、计数相应递减。整块传送结束时通知 CPU，由中断处理程序检查状态并完成请求。";
+  const QString tape = "多个进程先把作业写入磁盘队列，后台程序按作业串行使用磁带机，"
+                       "避免不同进程的顺序数据交错。一个缓冲区传输时填充另一个，维持磁带连续运行。";
+  // At 860 px the pair "行。" used to miss the second row by just
+  // one pixel. Both edges aligned but the second row was visibly loose.
+  const auto original = "（b）用假脱机、双缓冲和中断。" + tape +
+                        "块传输可用 DMA，完成时中断通知。顺序访问的重复读取少，普通块缓存收益有限。";
+  if (han == "宋体" || han == "SimSun" || han == "Noto Sans CJK SC") {
+    QTextDocument doc;
+    doc.setDocumentMargin(0);
+    QFont font(han);
+    font.setPixelSize(21);
+    doc.setDefaultFont(font);
+    doc.setPlainText(original);
+    const auto block = doc.begin();
+    QTextBlockFormat format;
+    format.setAlignment(Qt::AlignJustify);
+    QTextCursor(block).setBlockFormat(format);
+    for (int w : {860, 855, 859, 860}) {
+      Justify::clear(block);
+      doc.setTextWidth(w);
+      doc.size();
+      Justify::keepPunctuation(&doc, block);
+      if (Justify::distribute(block))
+        doc.markContentsDirty(0, doc.characterCount());
+      doc.size();
+      Justify::finish(block);
+      const auto *layout = block.layout();
+      check(layout->lineCount() >= 3 && layout->lineAt(2).textStart() == original.indexOf("块传输"),
+            "a full Han and stop should fit without clipping");
+      auto pitch = [&](int row, const QString &phrase) {
+        const auto line = layout->lineAt(row);
+        check(qAbs(line.width() - line.horizontalAdvance()) <= 1. / 64, "loose line end");
+        const int start = original.indexOf(phrase);
+        return (line.cursorToX(start + phrase.size()) - line.cursorToX(start)) / phrase.size();
+      };
+      const auto first = pitch(0, "多个进程先把作业写入磁盘队列");
+      const auto second = pitch(1, "一个缓冲区传输时填充另一个");
+      if (qAbs(first - second) > 0.15)
+        qFatal("width %d: adjacent CJK rows have different pitches %g and %g", w, first, second);
+      check(doc.toPlainText() == original, "line-end adjustment changed source");
+    }
+  }
+  QSet<qreal> widths;
+  auto verify = [&](bool uniform) {
+    flush();
+    const auto block = page->document()->begin();
+    const auto text = block.text();
+    auto *layout = block.layout();
+    check(layout->lineCount() >= 3, "fixture must wrap");
+    check(!layout->textOption().alignment().testFlag(Qt::AlignJustify), "Qt fallback spacing");
+    for (int i = 0; i + 1 < layout->lineCount(); ++i) {
+      const auto line = layout->lineAt(i);
+      const int start = line.textStart();
+      int end = start + line.textLength();
+      while (end > start && text.at(end - 1).isSpace())
+        --end;
+      widths.insert(line.width());
+      const auto slack = line.x() + line.width() - line.cursorToX(end);
+      if (qAbs(slack) > 1.1 || qAbs(line.width() - line.horizontalAdvance()) > 1.1)
+        qFatal("width %d row %d slack %g advance %g target %g: %s", ed.width(), i, slack,
+               line.horizontalAdvance(), line.width(), qPrintable(text.mid(start, end - start)));
+      if (!uniform)
+        continue;
+      // All the characters here, including the comma and stop, occupy one full cell.
+      const auto pitch = (line.cursorToX(end - 1) - line.cursorToX(start)) / (end - start - 1);
+      for (int j = start + 1; j < end; ++j) {
+        const auto delta = line.cursorToX(j) - line.cursorToX(j - 1);
+        if (qAbs(delta - pitch) > 1. / 64 + 0.001)
+          qFatal("width %d row %d uneven spacing at %d (%s): %g vs %g", ed.width(), i, j,
+                 qPrintable(text.mid(j - 1, 2)), delta, pitch);
+      }
+    }
+    const int finalStart = layout->lineAt(layout->lineCount() - 1).textStart();
+    for (const auto &r : layout->formats())
+      check(!r.format.boolProperty(Justify::Spacing) || r.start + r.length <= finalStart,
+            "last line should retain natural spacing");
+  };
+  for (const auto &sample : {tape.repeated(3), dma}) {
+    ed.load(sample, {});
+    page->setSideLayout(0, 36);
+    for (int w = 860; w <= 1040; ++w) {
+      ed.resize(w, 530);
+      verify(sample != dma);
+    }
+    check(page->document()->toPlainText() == sample, "reflow mutated text");
+  }
+  check(widths.size() >= 150, "width sweep was clamped");
+  ed.resize(970, 530);
+  auto caret = page->document()->find("求。");
+  caret.setPosition(caret.selectionStart());
+  page->setTextCursor(caret);
+  QTest::keyClick(page, Qt::Key_A);
+  verify(false);
+  QTest::keyClick(page, Qt::Key_Backspace);
+  verify(false);
+  QInputMethodEvent ime("pin", {});
+  QApplication::sendEvent(page, &ime);
+  flush();
+  QInputMethodEvent cancel;
+  QApplication::sendEvent(page, &cancel);
+  verify(false);
+
+  // QWidget::grab repaints and masks stale pixels. Read the actual backing
+  // store before requesting a complete redraw of the same state.
+  auto frame = [&] {
+    flush();
+    auto *store = ed.backingStore();
+    auto *dev = store ? store->paintDevice() : nullptr;
+    check(dev && dev->devType() == QInternal::Image, "raster backing store");
+    const auto dpr = ed.devicePixelRatioF();
+    const auto origin = vp->mapTo(&ed, QPoint());
+    const auto rect = QRectF(QPointF(origin) * dpr, QSizeF(vp->size()) * dpr).toAlignedRect();
+    return static_cast<QImage *>(dev)->copy(rect);
+  };
+  auto compare = [&](const char *action) {
+    const auto incremental = frame();
+    vp->update();
+    check(!incremental.isNull() && incremental == frame(), action);
+  };
+  auto point = [&](int offset) {
+    QTextCursor cursor(page->document());
+    cursor.setPosition(offset);
+    return page->cursorRect(cursor).center();
+  };
+  for (bool block : {true, false}) {
+    preferences().setValue("blockCursor", block);
+    ed.load(dma, {});
+    flush();
+    const auto before = frame();
+    QTest::mousePress(vp, Qt::LeftButton, {}, point(3));
+    QTest::mouseMove(vp, point(53));
+    check(page->textCursor().hasSelection() && before != frame(), "drag should paint selection");
+    compare("extend selection");
+    QTest::mouseMove(vp, point(8));
+    compare("shrink selection");
+    QTest::mouseRelease(vp, Qt::LeftButton, {}, point(8));
+    for (int i = 0; i < 48; ++i) {
+      QTest::keyClick(page, Qt::Key_Right);
+      compare("move caret");
+    }
+    check(page->document()->toPlainText() == dma, "caret changed content");
+  }
+  return 0;
+}
+} // namespace mixed_prose_probe

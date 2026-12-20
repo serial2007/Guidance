@@ -91,9 +91,21 @@ inline QString flattenExtenders(const QString &svg) {
   return offset ? flat + svg.mid(offset) : svg;
 }
 
+using RenderTask = QPair<QString, bool>;
+
 class MathJaxWorker {
 public:
   MathJaxWorker() : thread_([this] { run(); }) {}
+  void anticipate(QList<RenderTask> tasks) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    upcoming_ = std::move(tasks);
+    cv_.notify_all();
+  }
+  QString take(const QString &key) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_ptr<QString> value(upcomingSvg_.take(key));
+    return value ? *value : QString();
+  }
   ~MathJaxWorker() {
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -110,6 +122,10 @@ public:
     hasRequest_ = true;
     hasResponse_ = false;
     cv_.notify_all();
+  }
+  bool ready() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return ready_;
   }
   QString result() {
     std::unique_lock<std::mutex> lock(mutex_);
@@ -134,14 +150,21 @@ private:
     ready_ = fn.isCallable();
     cv_.notify_all();
     for (;;) {
-      cv_.wait(lock, [this] { return hasRequest_ || stop_; });
+      cv_.wait(lock, [this] { return hasRequest_ || stop_ || !upcoming_.isEmpty(); });
       if (stop_ && !hasRequest_)
         return;
-      const QString source = requestSource_;
-      const bool display = requestDisplay_;
+      const bool background = !hasRequest_;
+      const auto task = background ? upcoming_.takeFirst() : RenderTask{requestSource_, requestDisplay_};
+      const auto &[source, display] = task;
       hasRequest_ = false;
       lock.unlock();
+      // Never queue a foreground request behind a whole shelf. At most
+      // the one expression already in progress can precede it.
       QString svg;
+      if (background && QFileInfo::exists(cachePath(cacheName(source, display)))) {
+        lock.lock();
+        continue;
+      }
       if (ready_ && fn.isCallable()) {
         const QJSValue out =
             fn.call(QJSValueList{QJSValue(source), QJSValue(display)});
@@ -159,6 +182,13 @@ private:
         }
       }
       lock.lock();
+      if (background) {
+        if (!svg.isEmpty()) {
+          const auto key = QString(display ? "D\n" : "I\n") + source;
+          upcomingSvg_.insert(key, new QString(svg), 128 + 2 * (key.size() + svg.size()));
+        }
+        continue;
+      }
       response_ = svg;
       hasResponse_ = true;
       cv_.notify_all();
@@ -173,6 +203,8 @@ private:
   QString requestSource_;
   bool requestDisplay_ = false;
   QString response_;
+  QList<RenderTask> upcoming_;
+  QCache<QString, QString> upcomingSvg_{4 << 20};
   std::thread thread_;
 };
 
@@ -191,6 +223,24 @@ public:
     initMathJaxCache();
     workers_.push_back(std::make_unique<MathJaxWorker>());
   }
+  static constexpr int ParallelThreshold = 16;
+  void anticipate(const QList<RenderTask> &tasks) {
+    ensureWorkers(tasks.size());
+    QList<RenderTask> queues[2];
+    int n = 0;
+    for (const auto &task : tasks)
+      queues[n++ % workers_.size()].append(task);
+    for (size_t i = 0; i < workers_.size(); ++i)
+      workers_[i]->anticipate(std::move(queues[i]));
+  }
+  QString take(const QString &key) {
+    for (auto &worker : workers_) {
+      auto svg = worker->take(key);
+      if (!svg.isEmpty())
+        return svg;
+    }
+    return {};
+  }
   QString renderOne(const QString &source, bool display) {
     workers_.front()->submit(source, display);
     return workers_.front()->result();
@@ -199,19 +249,25 @@ public:
     // The persistent engines already have their own sleeping worker threads.
     // Only start a second engine for a substantial batch of uncached formulas.
     QVector<QString> results(tasks.size());
-    const int n = tasks.size() >= 16 && QThread::idealThreadCount() > 1 ? 2 : 1;
-    if (n == 2 && workers_.size() < 2)
-      workers_.push_back(std::make_unique<MathJaxWorker>());
-    for (qsizetype i = 0; i < tasks.size(); i += n) {
-      const auto count = qMin<qsizetype>(n, tasks.size() - i);
+    ensureWorkers(tasks.size());
+    const bool parallel = workers_.size() > 1;
+    for (qsizetype i = 0; i < tasks.size();) {
+      // Imports serialize. Let the first engine keep rendering instead of
+      // blocking the whole batch on startup of the second engine.
+      const int count = parallel && i + 1 < tasks.size() && workers_[1]->ready() ? 2 : 1;
       for (int j = 0; j < count; ++j)
         workers_[j]->submit(tasks.at(i + j).first, tasks.at(i + j).second);
       for (int j = 0; j < count; ++j)
         results[i + j] = workers_[j]->result();
+      i += count;
     }
     return results;
   }
 private:
+  void ensureWorkers(qsizetype count) {
+    if (count >= ParallelThreshold && QThread::idealThreadCount() > 1 && workers_.size() < 2)
+      workers_.push_back(std::make_unique<MathJaxWorker>());
+  }
   std::vector<std::unique_ptr<MathJaxWorker>> workers_;
 };
 
@@ -236,7 +292,6 @@ inline void registerFormulaCleanup() {
   Q_UNUSED(done);
 }
 inline void prewarm() {
-  registerFormulaCleanup();
   (void)mathjaxPool();
 }
 
@@ -788,6 +843,14 @@ inline void prefetchMarkdownFormulas(const QList<MarkdownSource> &items) {
     const QString key = QString(item.display ? "D\n" : "I\n") + item.source;
     if (cache.contains(key) || pendingKeys.contains(key))
       continue;
+    if (auto *pool = mathjaxPoolPtr()) {
+      auto ready = pool->take(key);
+      if (!ready.isEmpty()) {
+        rememberSvg(key, ready);
+        storeSvg(cacheName(item.source, item.display), ready);
+        continue;
+      }
+    }
     const auto svg = cachedSvg(cacheName(item.source, item.display));
     if (!svg.isEmpty()) {
       rememberSvg(key, svg);
@@ -1022,7 +1085,12 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
   return !items.isEmpty();
 }
 
+inline bool mayHaveFormula(const QString &source) {
+  return source.contains('$') || source.contains("\\(") || source.contains("\\[");
+}
 inline bool containsFormula(const QString &source) {
+  if (!mayHaveFormula(source))
+    return false;
   QList<MarkdownSource> items;
   QString masked;
   return maskMarkdown(source, items, masked);

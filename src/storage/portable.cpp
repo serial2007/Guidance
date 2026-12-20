@@ -200,7 +200,7 @@ struct Export {
         .replace('(', "%28").replace(')', "%29");
   }
 
-  void rewrite(QString &text, const QString &from, const QString &to, bool html) {
+  void rewrite(QString &text, const QString &from, const QString &to) {
     static const QRegularExpression links(
         R"rx((?im)^[ \t]*(\x60{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*\1[ \t]*\r?$|\z)|(\x60+)[^\n]*?\2|)rx"
         R"rx(\[[^\]\n]*\]\([ \t]*(?:<([^>\r\n]+)>|((?:[^<>()\r\n]|\([^()\n]*\))+?))(?:[ \t]+["'][^"'\r\n]*["'])?[ \t]*\)|)rx"
@@ -211,12 +211,12 @@ struct Export {
     while (matches.hasNext() && error.isEmpty()) {
       const auto match = matches.next();
       const int group = match.lastCapturedIndex();
-      if (group < 3 || (html && group != 6))
+      if (group < 3)
         continue;
       auto href = match.captured(group);
       if (group == 6)
         href.replace("&amp;", "&");
-      if (html && AppCache::legacyFormula(href) && !QFileInfo::exists(QDir(from).filePath(href)))
+      if (group == 6 && AppCache::legacyFormula(href) && !QFileInfo::exists(QDir(from).filePath(href)))
         continue;
       auto next = relocate(href, from, to);
       if (next == href)
@@ -228,32 +228,6 @@ struct Export {
     }
     if (offset)
       text = result + text.mid(offset);
-  }
-
-  void rewriteImages(QString &html, const QString &from, const QString &to) {
-    const auto start = html.lastIndexOf("\n<!--Guidance:") + 14;
-    auto blocks = QJsonDocument::fromJson(
-        QByteArray::fromBase64(html.mid(start).chopped(3).toLatin1())).array();
-    bool changed = false;
-    for (qsizetype i = 0; i < blocks.size(); ++i) {
-      auto block = blocks.at(i).toObject();
-      auto images = block["images"].toArray();
-      for (qsizetype j = 0; j < images.size(); ++j) {
-        auto run = images.at(j).toArray();
-        const auto href = run.at(1).toString();
-        const auto next = relocate(href, from, to);
-        if (next == href)
-          continue;
-        run[1] = next;
-        images[j] = run;
-        block["images"] = images;
-        blocks[i] = block;
-        changed = true;
-      }
-    }
-    if (changed)
-      html = html.left(start) +
-             QString::fromLatin1(QJsonDocument(blocks).toJson(QJsonDocument::Compact).toBase64()) + "-->";
   }
 
   bool document(const QJsonObject &row) {
@@ -280,7 +254,14 @@ struct Export {
     QString body = utf8.decode(raw);
     if (utf8.hasError())
       return fail("正文不是有效 UTF-8：" + source);
-    rewrite(body, from, to, false);
+    if (!mergeLegacy(body, style.html, error))
+      return false;
+    // Asset folders keep their relative location in a portable copy.
+    // Image titles can additionally refer to the unrotated original.
+    if (body.contains("guidance:rotate="))
+      for (const auto &asset : imageAssets(body))
+        mapFile(QDir(from).absoluteFilePath(QUrl(asset).path()));
+    rewrite(body, from, to);
     auto bytes = body.toUtf8();
     if (raw.startsWith("\xef\xbb\xbf"))
       bytes.prepend("\xef\xbb\xbf");
@@ -288,14 +269,7 @@ struct Export {
       return false;
     if (digest(target) != hash(bytes))
       return fail("正文校验失败：" + rel);
-    if (style.html.isEmpty())
-      return true;
-    rewrite(style.html, from, to, true);
-    rewriteImages(style.html, from, to);
-    const auto next = hash(bytes);
-    if (!error.isEmpty() || !writeBytes(richFile(target), styleHeader(next) + style.html.toUtf8(), &error))
-      return false;
-    return readFileStyle(target, next).html == style.html || fail("排版校验失败：" + rel);
+    return true;
   }
 
   bool run(bool includePrivate) {

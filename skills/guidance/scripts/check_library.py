@@ -18,6 +18,14 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def supported_document(name):
+    # Keep in sync with MdStore::documentFilters, including mounted TXT entries.
+    path = Path(name)
+    return path.name.casefold() == "readme" or path.suffix.casefold() in {
+        ".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".mdwn", ".txt", ".text", ".log"
+    }
+
+
 def redirected(path):
     return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
 
@@ -69,7 +77,7 @@ def index(root):
             require(isinstance(row, dict) and isinstance(row.get("file"), str)
                     and not {"kind", "owner", "mount"}.intersection(row), "词条记录无效")
             name = row["file"]
-            require(name.casefold() not in known and name.lower().endswith(".md")
+            require(name.casefold() not in known and supported_document(name)
                     and all(part and not part.startswith(".") and part.lower() != "assets"
                             and not re.search(r"[\\:\x00]", part) for part in name.split("/")),
                     "词条路径无效或重复")
@@ -83,7 +91,7 @@ def index(root):
             elif target.with_suffix("").is_dir():
                 rows.append(dict(row, kind="second", owner=data.get("id"), base=base, implicit=True))
         for file in base.iterdir():
-            if (file.suffix.lower() != ".md" or file.name.startswith(".") or redirected(file)
+            if (not supported_document(file.name) or file.name.startswith(".") or redirected(file)
                     or not file.is_file() or file.name.casefold() in known):
                 continue
             key = hashlib.sha256(f"{data.get('id')}/{file.name}".encode()).hexdigest()[:32]
@@ -98,7 +106,7 @@ def index(root):
         require(uid and uid not in items and "title" in row, f"items[{n}] ID 重复或缺少字段")
         require(row.get("kind") in ("first", "second"), f"{uid} 类型无效")
         base = row["base"]
-        require(name.lower().endswith(".md")
+        require(supported_document(name)
                 and all(part and not part.startswith(".") and part.lower() != "assets"
                         and not re.search(r"[\\:\x00]", part) for part in name.split("/")),
                 f"{uid} 路径无效")
@@ -207,7 +215,7 @@ def main():
             raw = read(path)
             body = raw.decode("utf-8-sig")
             status = cache_status(path.with_name(path.name + ".html"), raw)
-            summary = f"{uid} cache={status}"
+            summary = f"{uid} legacy_html={status}"
             if lock_path(path).exists():
                 summary += " write-lock"
             if args.links:

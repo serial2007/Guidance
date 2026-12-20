@@ -50,10 +50,10 @@ int run(int argc, char **argv) {
       page->selectAll();
       action(d, "文字颜色")->trigger();
       action(d, "保存")->trigger();
-      const auto body = read(path), html = read(style);
-      check(body.contains("alpha $x$ beta") && !body.contains("span") &&
-            !body.contains("guidance-") && !body.contains("#c01234"), "portable text");
-      check(html.contains("<html") && html.contains("#c01234"), "HTML style saved");
+      const auto body = read(path);
+      check(body.contains("alpha") && body.contains("$x$") && body.contains("beta") &&
+            body.contains("color:#c01234") && !body.contains("version=") &&
+            !QFile::exists(style), "single styled document");
       Formula::flushAssets();
       check(!folder.exists("assets") && !QDir(store + "/assets").exists() &&
             QFileInfo::exists(Formula::cachePath(Formula::cacheName("x", false))),
@@ -79,27 +79,27 @@ int run(int argc, char **argv) {
         QMetaObject::invokeMethod(dialog, "accept");
       });
       action(d, "另存为…")->trigger();
-      check(read(copy) == read(path) && QFileInfo::exists(copy + ".html") &&
+      check(read(copy) == read(path) && !QFileInfo::exists(copy + ".html") &&
             !folder.exists("copy/assets"), "save as copies styles without formula files");
-      const auto companion = read(copy + ".html");
+      const auto original = read(copy);
       auto colored = [&] {
         return page->document()->find("alpha").charFormat().foreground().color() == QColor("#c01234");
       };
       action(d, "Markdown")->trigger();
       check(!colored(), "hide companion");
       action(d, "保存")->trigger();
-      check(read(copy + ".html") == companion, "view switch preserves companion bytes");
+      check(read(copy) == original, "view switch preserves source bytes");
       page->moveCursor(QTextCursor::End);
       page->insertPlainText(" tail");
       action(d, "保存")->trigger();
-      check(read(copy + ".html").contains("#c01234") && read(copy).contains("tail"), "preserve hidden style on edit");
+      check(read(copy).contains("#c01234") && read(copy).contains("tail"), "preserve hidden style on edit");
       action(d, "全文格式化为 Markdown")->trigger();
-      check(QFile::exists(copy + ".html"), "conversion is an edit");
+      check(read(copy).contains("#c01234"), "conversion is an edit");
       action(d, "保存")->trigger();
-      check(!QFile::exists(copy + ".html"), "save conversion");
+      check(!read(copy).contains("#c01234") && !QFile::exists(copy + ".html"), "save conversion");
       page->undoWithCursor();
       action(d, "保存")->trigger();
-      check(!colored() && read(copy + ".html").contains("#c01234"), "undo restores hidden style");
+      check(!colored() && read(copy).contains("#c01234"), "undo restores hidden style");
       page->redoWithCursor();
       action(d, "Markdown")->trigger();
       check(!colored(), "redo clears style");
@@ -108,13 +108,14 @@ int run(int argc, char **argv) {
       page->selectAll();
       action(d, "清除选中格式")->trigger();
       action(d, "保存")->trigger();
-      check(!QFileInfo::exists(copy + ".html") && QFileInfo::exists(style), "clear removes only copy style");
+      check(!read(copy).contains("#c01234") && read(path).contains("#c01234"), "clear removes only copy style");
       check(d.close(), "close copy");
     }
-    const auto saved = read(style);
     const auto revision = MdStore::hash(read(path));
     const auto prefix = QByteArray("<!-- Guidance file version=\"") + MdStore::Version + "\"";
-    check(saved.startsWith(prefix + " sha256=\"" + revision + "\" -->\n"), "version and text hash");
+    QTextDocument legacy;
+    legacy.setPlainText("alpha");
+    const auto saved = prefix + " sha256=\"" + revision + "\" -->\n" + RichDocument::write(&legacy).toUtf8();
     const auto future = QByteArray(saved).replace(0, prefix.size(), "<!-- Guidance file version=\"20990101\"");
     check(MdStore::writeBytes(style, future), "future format");
     const auto compatible = MdStore::readFileStyle(path, revision);
@@ -126,7 +127,7 @@ int run(int argc, char **argv) {
     unsupported.html = "replacement";
     MdStore::SaveBatch batch;
     QString error;
-    check(!batch.stageFileStyle(path, revision, unsupported, error) && read(style) == broken,
+    check(batch.retireStyle(path, unsupported, error) && batch.commit(error) && read(style) == broken,
           "protect damaged HTML from overwrite");
     {
       NotebookWindow d(store, path);
@@ -150,10 +151,15 @@ int run(int argc, char **argv) {
   {
     NotebookWindow d(store, inlineStyle);
     check(d.start(), "load CSS");
-    action(d, "Markdown")->trigger();
     action(d, "保存")->trigger();
-    check(read(inlineStyle).trimmed() == "red" && read(inlineStyle + ".html").contains("#c01234"),
-          "split CSS on explicit save");
+    check(read(inlineStyle) == "<span style=\"color:#c01234\">red</span>" &&
+          !QFileInfo::exists(inlineStyle + ".html"), "clean save leaves inline CSS in place");
+    auto *page = d.findChild<QTextEdit *>();
+    page->moveCursor(QTextCursor::End);
+    page->insertPlainText("!");
+    action(d, "保存")->trigger();
+    check(read(inlineStyle).contains("red!") && read(inlineStyle).contains("#c01234") && !QFile::exists(inlineStyle + ".html"),
+          "save edited rich text inline");
   }
   const auto linkOnly = root.filePath("link.md");
   check(MdStore::writeBytes(linkOnly, "[双语 link](page.md \"title\")"), "link fixture");
@@ -165,8 +171,8 @@ int run(int argc, char **argv) {
     page->selectAll();
     action(d, "增大字号")->trigger();
     action(d, "保存")->trigger();
-    check(read(linkOnly).trimmed() == QByteArray("[双语 link](page.md \"title\")") &&
-          QFileInfo::exists(linkOnly + ".html"), "custom link size saved separately from Markdown");
+    check(read(linkOnly).contains("href=\"page.md\"") && read(linkOnly).contains("font-size:") &&
+          !QFileInfo::exists(linkOnly + ".html"), "custom link size saved in place");
   }
   {
     NotebookWindow d(store, linkOnly);
@@ -183,14 +189,13 @@ int run(int argc, char **argv) {
   {
     NotebookWindow d(store, custom);
     check(d.start(), "open styled source");
-    action(d, "Markdown")->trigger();
     action(d, "源码")->trigger();
     auto *source = d.findChild<QMarkdownTextEdit *>();
     source->moveCursor(QTextCursor::Start);
     source->insertPlainText("new\n");
     action(d, "保存")->trigger();
-    check(read(custom) == "new\nstyled\nend" && QFileInfo::exists(custom + ".html"),
-          "source save separates CSS");
+    check(read(custom) == "new\n<span style=\"letter-spacing:3px;--custom:abc\">styled</span>\nend" &&
+          !QFileInfo::exists(custom + ".html"), "source save preserves raw CSS");
     check(d.close(), "close source");
   }
   {
@@ -212,7 +217,7 @@ int run(int argc, char **argv) {
   MdStore::SaveBatch batch;
   MdStore::FileStyle style{"new style", {}};
   QString error;
-  check(!batch.stageFileStyle(other, {}, style, error) && read(other + ".html") == "unrelated",
+  check(batch.retireStyle(other, style, error) && batch.commit(error) && read(other + ".html") == "unrelated",
         "protect unrelated HTML");
   return 0;
 }

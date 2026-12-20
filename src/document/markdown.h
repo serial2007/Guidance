@@ -821,7 +821,9 @@ inline void setRowExtra(QTextTable *table, int row, double extra) {
       cell.setFormat(f);
   }
 }
-inline QJsonObject tableOptions(QTextTable *table) {
+// A GFM grid stores merged content in the top-left cell. Keep only
+// geometry and cell backgrounds in the existing table layout comment.
+inline QJsonObject tableOptions(QTextTable *table, bool includeCells = false) {
   const auto f = table->format();
   QJsonObject options;
   if (f.boolProperty(TableMeta::ContentFit))
@@ -836,6 +838,24 @@ inline QJsonObject tableOptions(QTextTable *table) {
       spacing[QString::number(r)] = extra;
   if (!spacing.isEmpty())
     options["rows"] = spacing;
+  if (includeCells) {
+    QJsonArray cells;
+    for (int r = 0; r < table->rows(); ++r)
+      for (int col = 0; col < table->columns(); ++col) {
+        const auto cell = table->cellAt(r, col);
+        if (cell.row() != r || cell.column() != col)
+          continue;
+        const auto bg = cell.format().background();
+        if (cell.rowSpan() == 1 && cell.columnSpan() == 1 && bg.style() == Qt::NoBrush)
+          continue;
+        QJsonArray item{r, col, cell.rowSpan(), cell.columnSpan()};
+        if (bg.style() != Qt::NoBrush)
+          item.append(bg.color().name(QColor::HexArgb));
+        cells.append(item);
+      }
+    if (!cells.isEmpty())
+      options["cells"] = cells;
+  }
   return options;
 }
 inline void restoreTableOptions(QTextTable *table, const QJsonObject &options) {
@@ -847,6 +867,23 @@ inline void restoreTableOptions(QTextTable *table, const QJsonObject &options) {
   const auto align = options["align"].toString();
   f.setAlignment(align == "right" ? Qt::AlignRight : align == "center" ? Qt::AlignHCenter : Qt::AlignLeft);
   table->setFormat(f);
+  for (const auto &value : options["cells"].toArray()) {
+    const auto data = value.toArray();
+    const int r = data.at(0).toInt(-1), col = data.at(1).toInt(-1);
+    const int rows = data.at(2).toInt(), cols = data.at(3).toInt();
+    if (r < 0 || col < 0 || rows < 1 || cols < 1 ||
+        rows > table->rows() - r || cols > table->columns() - col)
+      continue;
+    if (rows > 1 || cols > 1)
+      table->mergeCells(r, col, rows, cols);
+    const QColor color(data.at(4).toString());
+    if (color.isValid()) {
+      auto cell = table->cellAt(r, col);
+      auto format = cell.format();
+      format.setBackground(color);
+      cell.setFormat(format);
+    }
+  }
   const auto spacing = options["rows"].toObject();
   for (auto i = spacing.begin(); i != spacing.end(); ++i) {
     bool ok;
@@ -855,6 +892,133 @@ inline void restoreTableOptions(QTextTable *table, const QJsonObject &options) {
       setRowExtra(table, row, qBound(0.0, i.value().toDouble(), 8192.0));
   }
 }
+// An empty inline element doesn't interrupt Markdown parsing like a <p>
+// wrapper would. Only explicit paragraph edits belong in the source.
+inline QString paragraphStyle(const QTextBlock &block) {
+  if (block.length() == 1)
+    return {};
+  const auto f = withoutParagraphDefault(block.blockFormat(), block.document());
+  QStringList css;
+  if (f.hasProperty(QTextFormat::BlockAlignment) && !QTextCursor(block).currentTable() &&
+      !standaloneFormula(block) && (bodyLine(block) || f.alignment() != Qt::AlignLeft)) {
+    const auto a = f.alignment();
+    css << QStringLiteral("text-align:") + (a.testFlag(Qt::AlignHCenter) ? "center" :
+        a.testFlag(Qt::AlignRight) ? "right" : a.testFlag(Qt::AlignJustify) ? "justify" : "left");
+  }
+  if (f.hasProperty(LayoutMeta::ParagraphDefault) && bodyLine(block)) {
+    auto px = [&](const QString &name, double value) { css << name + ":" + QString::number(value) + "px"; };
+    px("margin-left", LayoutMeta::baseLeft(f));
+    px("margin-right", LayoutMeta::baseRight(f));
+    px("text-indent", f.textIndent());
+    px("margin-top", f.topMargin());
+    px("margin-bottom", f.bottomMargin());
+  }
+  const double spacing = f.doubleProperty(LayoutMeta::LineSpacing);
+  if (spacing > 0 || (!f.hasProperty(LayoutMeta::LineSpacing) &&
+                      f.hasProperty(LayoutMeta::ParagraphDefault) && f.lineHeight() > 0))
+    css << "line-height:" + QString::number(spacing > 0 ? spacing : f.lineHeight()) + "%";
+  if (const int indent = f.intProperty(BlockMeta::ChineseIndent))
+    css << "--guidance-indent:" + QString::number(indent);
+  return css.isEmpty() ? QString() : "<span data-guidance-block style=\"" + css.join(';') + "\"></span>";
+}
+
+inline void applyParagraphStyle(QTextCursor &run, const QString &css) {
+  auto f = run.blockFormat();
+  for (const auto &rule : css.split(';')) {
+    const auto key = rule.section(':', 0, 0).trimmed();
+    auto value = rule.section(':', 1).trimmed();
+    if (key == "text-align") {
+      if (value == "center") f.setAlignment(Qt::AlignHCenter);
+      else if (value == "right") f.setAlignment(Qt::AlignRight);
+      else if (value == "justify") f.setAlignment(Qt::AlignJustify);
+      else if (value == "left") f.setAlignment(Qt::AlignLeft);
+    } else if (key == "line-height" && value.endsWith('%')) {
+      const double percent = value.chopped(1).toDouble();
+      if (percent >= 70 && percent <= 400) {
+        f.setProperty(LayoutMeta::LineSpacing, percent);
+        f.setLineHeight(percent, QTextBlockFormat::ProportionalHeight);
+      }
+    } else if (key == "--guidance-indent") {
+      f.setProperty(BlockMeta::ChineseIndent, qBound(0, value.toInt(), 100));
+    } else if (value.endsWith("px")) {
+      bool ok;
+      const double n = value.chopped(2).toDouble(&ok);
+      if (!ok || !std::isfinite(n) || qAbs(n) > 8192)
+        continue;
+      if (key == "margin-left") {
+        f.setProperty(LayoutMeta::BaseLeft, n);
+        f.setLeftMargin(n);
+      } else if (key == "margin-right") {
+        f.setProperty(LayoutMeta::BaseRight, n);
+        f.setRightMargin(n);
+      } else if (key == "text-indent") f.setTextIndent(n);
+      else if (key == "margin-top") f.setTopMargin(n);
+      else if (key == "margin-bottom") f.setBottomMargin(n);
+      else continue;
+      f.setProperty(LayoutMeta::ParagraphDefault, false);
+      f.setProperty(LayoutMeta::BodyGap, 0);
+    }
+  }
+  if (f.hasProperty(LayoutMeta::ParagraphDefault) && !f.hasProperty(LayoutMeta::LineSpacing)) {
+    f.setProperty(LayoutMeta::LineSpacing, 0.0);
+    f.setLineHeight(DefaultLineHeight, QTextBlockFormat::ProportionalHeight);
+  }
+  run.setBlockFormat(f);
+}
+
+// Qt applies CommonMark's punctuation rule to CJK prose too. An empty
+// inline comment gives the importer a punctuation boundary without adding
+// a character, format or offset to the document. Only the parser sees it.
+inline QString cjkInlineBoundaries(const QString &source) {
+  if (!source.contains('*') && !source.contains('_'))
+    return source;
+  static const QRegularExpression token(
+      R"rx(\\.|(`++).*?\1|<[^>\n]*>|!\[[^\]\n]*(?=\])|\]\((?:[^()\n]++|\([^()\n]*\))*\)|(?:https?://|www\.)\S+|(\*++|_++))rx");
+  QString parsed, fence;
+  qsizetype copied = 0;
+  for (auto line : QStringView(source).tokenize(u'\n')) {
+    auto body = line.trimmed();
+    while (body.startsWith('>'))
+      body = body.mid(1).trimmed();
+    if (RawCode::fencedLine(body, fence) || line.startsWith(u"    ") || line.startsWith('\t') ||
+        (!line.contains('*') && !line.contains('_')))
+      continue;
+    qsizetype opening[2][4]{};
+    QList<qsizetype> boundaries;
+    auto at = [&](qsizetype i) { return i < 0 || i >= line.size() ? QChar(' ') : line.at(i); };
+    auto han = [](QChar c) { return c.script() == QChar::Script_Han; };
+    for (const auto &m : token.globalMatchView(line)) {
+      const auto mark = m.capturedView(2);
+      if (mark.isEmpty() || mark.size() > 3)
+        continue;
+      const bool underline = mark.front() == '_';
+      auto &open = opening[underline][mark.size()];
+      const auto start = m.capturedStart(), end = m.capturedEnd();
+      const auto prev = at(start - 1), next = at(end);
+      if (open && !prev.isSpace() && start > open - 1 + mark.size()) {
+        const auto left = at(open - 2), first = at(open - 1 + mark.size());
+        if (han(left) && (first.isPunct() || first.isSymbol() || underline))
+          boundaries << open - 1;
+        if (han(next) && (prev.isPunct() || prev.isSymbol() || underline))
+          boundaries << end;
+        open = 0;
+      } else if (!next.isSpace() && (!underline || !prev.isLetterOrNumber() || han(prev))) {
+        open = start + 1;
+      }
+    }
+    if (boundaries.isEmpty())
+      continue;
+    std::sort(boundaries.begin(), boundaries.end());
+    for (const auto pos : std::as_const(boundaries)) {
+      const auto cut = line.data() - source.constData() + pos;
+      parsed += QStringView(source).mid(copied, cut - copied);
+      parsed += "<!---->";
+      copied = cut;
+    }
+  }
+  return copied ? parsed + source.mid(copied) : source;
+}
+
 inline void read(QTextDocument *doc, QString source) {
   // Table layout is an optional comment; the table itself stays ordinary GFM.
   static const QRegularExpression layout(
@@ -891,20 +1055,6 @@ inline void read(QTextDocument *doc, QString source) {
   }
   if (!labels.isEmpty())
     source = prepared + source.mid(copied);
-  // Older exports split a bracketed citation into three links (opening
-  // bracket, number, closing bracket). Only join identical destinations.
-  QList<QRegularExpressionMatch> citations;
-  if (source.contains("[[](")) {
-    static const QRegularExpression splitCitation(
-        R"rx(\[\[\]\(([^\s()]+)\)\h*\[(\d+)\]\(\1\)\h*\[\]\]\(\1\))rx");
-    auto it = splitCitation.globalMatch(source);
-    while (it.hasNext())
-      citations.append(it.next());
-    for (qsizetype i = citations.size(); i-- > 0;) {
-      const auto &m = citations.at(i);
-      source.replace(m.capturedStart(), m.capturedLength(), marker + "r" + QString::number(i) + marker);
-    }
-  }
   // A GFM row must occupy one source line. Protect code cells from the
   // Markdown parser, then restore real code paragraphs inside their cells.
   static const QRegularExpression codeCell(
@@ -925,30 +1075,51 @@ inline void read(QTextDocument *doc, QString source) {
   // A private-use character immediately after the stars defeats that rule.
   const QString lineBreak = ":" + marker + "br" + marker;
   const QString cssToken = marker + "css";
-  QStringList extra, anchors;
+  QStringList extra, anchors, paragraphs;
   const auto tabToken = SourceFormat::tabToken(header);
-  source = SourceFormat::splitStyles(source, cssToken, &extra, &anchors, tabToken);
+  source = SourceFormat::splitStyles(source, cssToken, &extra, &anchors, tabToken, &paragraphs);
   const auto listToken = marker + "list" + marker;
   const auto listStyles = ListMarkers::prepare(source, listToken);
+  // Qt consumes explicit backslash escapes. Remember only those literal
+  // characters so exporting again cannot turn them into formatting.
   const auto literalToken = marker + "literal";
-  source = SourceFormat::repairEmphasis(source, true, nullptr, nullptr, false, literalToken);
+  const QString delimiters = "*~_";
+  if (source.contains("\\*") || source.contains("\\~") || source.contains("\\_")) {
+    // Skip code, HTML tags, link targets and escaped backslashes.
+    static const QRegularExpression escaped(
+        R"rx((`+).*?\1|<[^>]*>|\]\([^)]*\)|\\([*~_])|\\.)rx");
+    QString masked, fence;
+    qsizetype start = 0;
+    for (const auto line : QStringView(source).tokenize(u'\n')) {
+      auto body = line.trimmed();
+      while (body.startsWith('>'))
+        body = body.mid(1).trimmed();
+      if (RawCode::fencedLine(body, fence) || line.startsWith(u"    ") || !line.contains('\\'))
+        continue;
+      for (const auto &m : escaped.globalMatchView(line)) {
+        if (!m.hasCaptured(2))
+          continue;
+        const auto pos = line.data() - source.constData() + m.capturedStart();
+        masked += QStringView(source).mid(start, pos - start);
+        masked += literalToken + QString::number(delimiters.indexOf(m.capturedView(2)));
+        start = pos + m.capturedLength();
+      }
+    }
+    if (start)
+      source = masked + source.mid(start);
+  }
   const auto preparedSource = SourceFormat::prepareTables(source, header, lineBreak);
-  doc->setMarkdown(preparedSource);
+  doc->setMarkdown(cjkInlineBoundaries(preparedSource));
   if (preparedSource.contains(literalToken)) {
     QTextCursor literal(doc);
     literal.beginEditBlock();
-    for (auto b = doc->begin(); b.isValid(); b = b.next()) {
-      const auto line = b.text();
-      int pos = line.size();
-      while (pos > 0 && (pos = line.lastIndexOf(literalToken, pos - 1)) >= 0) {
-        const int end = pos + literalToken.size();
-        if (end >= line.size() || line.at(end) < '0' || line.at(end) > '2')
-          continue;
-        literal.setPosition(b.position() + pos);
-        literal.setPosition(b.position() + end + 1, QTextCursor::KeepAnchor);
-        auto f = literal.charFormat();
+    for (int i = 0; i < delimiters.size(); ++i) {
+      QTextCursor run(doc);
+      const auto token = literalToken + QString::number(i);
+      while (!(run = doc->find(token, run)).isNull()) {
+        auto f = run.charFormat();
         f.setProperty(InlineMeta::Escaped, true);
-        literal.insertText(QString(QStringLiteral("*~_").at(line.at(end).digitValue())), f);
+        run.insertText(QString(delimiters.at(i)), f);
       }
     }
     literal.endEditBlock();
@@ -969,6 +1140,15 @@ inline void read(QTextDocument *doc, QString source) {
         }
       }
     applyFormats(QTextCursor(doc), links);
+  }
+  if (!paragraphs.isEmpty()) {
+    const QRegularExpression token(cssToken + "p(\\d+)" + cssToken);
+    QTextCursor run(doc);
+    while (!(run = doc->find(token, run)).isNull()) {
+      const int index = run.selectedText().mid(cssToken.size() + 1).chopped(cssToken.size()).toInt();
+      run.removeSelectedText();
+      applyParagraphStyle(run, paragraphs.value(index));
+    }
   }
   if (!anchors.isEmpty()) {
     const QRegularExpression token(cssToken + "a(\\d+)" + cssToken);
@@ -997,7 +1177,27 @@ inline void read(QTextDocument *doc, QString source) {
       run.setPosition(close.position(), QTextCursor::KeepAnchor);
       if (run.hasSelection() && !code(run.block()) && !run.charFormat().fontFixedPitch()) {
         QTextCharFormat style;
-        style.setProperty(InlineMeta::ExtraCss, extra.value(index));
+        auto css = extra.value(index);
+        // The displayed family may differ between adjacent CJK and Latin
+        // runs. Retain the user's ordered fallbacks independently.
+        for (const auto &key : {QStringLiteral("--guidance-font-queue"), QStringLiteral("--guidance-english")}) {
+          if (!css.contains(key))
+            continue;
+          const auto rule = QRegularExpression("(?:^|;)" + key + ":([^;]*)").match(css);
+          if (!rule.hasMatch())
+            continue;
+          if (key == "--guidance-font-queue") {
+            QStringList families;
+            for (const auto &name : rule.captured(1).split(',', Qt::SkipEmptyParts))
+              families << QUrl::fromPercentEncoding(name.toUtf8());
+            style.setProperty(FontMeta::Queue, families);
+          } else {
+            style.setProperty(FontMeta::English, QUrl::fromPercentEncoding(rule.captured(1).toUtf8()));
+          }
+          css = SourceFormat::withoutProperty(css, key);
+        }
+        if (!css.isEmpty())
+          style.setProperty(InlineMeta::ExtraCss, css);
         run.mergeCharFormat(style);
       }
     }
@@ -1028,22 +1228,6 @@ inline void read(QTextDocument *doc, QString source) {
     end.movePosition(QTextCursor::End);
     end.insertBlock(standardParagraphFormat(doc), QTextCharFormat());
   }
-  if (!citations.isEmpty()) {
-    const QRegularExpression token(marker + "r(\\d+)" + marker);
-    QTextCursor c(doc);
-    while (!(c = doc->find(token, c)).isNull()) {
-      const auto &m = citations.at(c.selectedText().mid(marker.size() + 1).chopped(marker.size()).toInt());
-      auto f = c.charFormat();
-      if (code(c.block()) || f.fontFixedPitch()) {
-        c.insertText(m.captured(), f);
-      } else {
-        f.setAnchor(true);
-        f.setAnchorHref(m.captured(1));
-        f.setForeground(paperPalette().link());
-        c.insertText("[" + m.captured(2) + "]", f);
-      }
-    }
-  }
   if (preparedSource.contains(lineBreak)) {
     QTextCursor hit(doc);
     while (!(hit = doc->find(lineBreak, hit)).isNull()) {
@@ -1051,7 +1235,8 @@ inline void read(QTextDocument *doc, QString source) {
       if (bodyLine(hit.block()) && bodyLine(hit.block().next())) {
         QTextBlockFormat format;
         format.setProperty(BlockMeta::HardBreak, true);
-        format.setBottomMargin(paragraphGap(doc));
+        if (!hit.blockFormat().hasProperty(LayoutMeta::ParagraphDefault))
+          format.setBottomMargin(paragraphGap(doc));
         hit.mergeBlockFormat(format);
       }
     }
@@ -1101,6 +1286,28 @@ inline void read(QTextDocument *doc, QString source) {
       w << qBound(0, values.at(i).toInt(), 4000);
     layoutTable(table, w, qBound(0, values.at(0).toInt(5), 60));
     restoreTableOptions(table, values.at(table->columns() + 1).toObject());
+    // Qt treats a task marker inside a pipe table as ordinary text.
+    // Restore the actual list block so it can be clicked and toggled.
+    static const QRegularExpression task(R"(^(?:- )?\[([ xX])\](?: |$))");
+    for (int row = 0; row < table->rows(); ++row)
+      for (int col = 0; col < table->columns(); ++col) {
+        const auto cell = table->cellAt(row, col);
+        if (cell.row() != row || cell.column() != col)
+          continue;
+        auto cursor = cell.firstCursorPosition();
+        const auto block = cursor.block();
+        const auto match = task.match(block.text());
+        if (!match.hasMatch() || code(block) || block.begin().fragment().charFormat().fontFixedPitch() ||
+            (block.text().startsWith('[') && match.capturedLength() != block.text().size()))
+          continue;
+        cursor.setPosition(cursor.position() + match.capturedLength(), QTextCursor::KeepAnchor);
+        cursor.removeSelectedText();
+        cursor.createList(QTextListFormat::ListDisc);
+        auto format = cursor.blockFormat();
+        format.setMarker(match.captured(1) == " " ? QTextBlockFormat::MarkerType::Unchecked
+                                                 : QTextBlockFormat::MarkerType::Checked);
+        cursor.setBlockFormat(format);
+      }
   }
   static const QRegularExpression dimensions(R"((?:\||;size=)(\d{1,5})(?:x(\d{1,5}))?$)");
   for (auto b = doc->begin(); b.isValid(); b = b.next()) {
@@ -1141,6 +1348,20 @@ inline void read(QTextDocument *doc, QString source) {
         f.setProperty(QTextFormat::ImageAltText, alt);
         c.setCharFormat(f);
       }
+      static const QRegularExpression rotation(
+          R"(^guidance:rotate=(-?[\d.]+);original=(assets/[^/\\:"\s]+)$)");
+      const auto rotated = rotation.match(f.stringProperty(QTextFormat::ImageTitle));
+      if (rotated.hasMatch()) {
+        const auto angle = rotated.captured(1).toDouble();
+        const auto ref = QUrl::fromPercentEncoding(rotated.captured(2).toUtf8());
+        if (angle && qAbs(angle) <= 360 && ref.lastIndexOf('/') == 6 &&
+            !ref.contains('\\') && !ref.contains(':') && !ref.contains(QChar::Null)) {
+          f.setProperty(ImageMeta::Rotation, angle);
+          f.setProperty(ImageMeta::Original, ref);
+          f.clearProperty(QTextFormat::ImageTitle);
+          c.setCharFormat(f);
+        }
+      }
       auto m = dimensions.match(alt);
       if (!m.hasMatch())
         continue;
@@ -1170,7 +1391,7 @@ inline QTextCharFormat withoutCss(QTextCharFormat f) {
 }
 
 inline QString span(const QTextFragment &frag, bool inHeading = false,
-                    const QFont *defaultFont = nullptr, const QString &combined = {}) {
+                    const QFont *defaultFont = nullptr, const QString &combined = {}, bool explicitStyle = false) {
   auto f = frag.charFormat();
   if (!supportsScriptFont(f))
     return {};
@@ -1178,6 +1399,14 @@ inline QString span(const QTextFragment &frag, bool inHeading = false,
   QStringList css;
   if (f.hasProperty(InlineMeta::ExtraCss))
     css << f.stringProperty(InlineMeta::ExtraCss).toHtmlEscaped();
+  if (f.hasProperty(FontMeta::Queue)) {
+    QStringList names;
+    for (const auto &name : f.property(FontMeta::Queue).toStringList())
+      names << QString::fromLatin1(QUrl::toPercentEncoding(name));
+    css << "--guidance-font-queue:" + names.join(',');
+  }
+  if (f.hasProperty(FontMeta::English))
+    css << "--guidance-english:" + QString::fromLatin1(QUrl::toPercentEncoding(f.stringProperty(FontMeta::English)));
   if (f.hasProperty(QTextFormat::FontFamilies) &&
       !f.property(FontMeta::AutoFamily).toBool()) {
     const QStringList families = f.fontFamilies().toStringList();
@@ -1208,15 +1437,22 @@ inline QString span(const QTextFragment &frag, bool inHeading = false,
   }
   if (f.fontUnderline())
     css << "text-decoration:underline";
-  if (!f.isAnchor() && !WebMeta::localColors(f) && f.hasProperty(QTextFormat::BackgroundBrush))
+  if (f.fontOverline() && !css.join(';').contains("overline"))
+    css << "text-decoration:overline";
+  if (f.fontLetterSpacingType() == QFont::AbsoluteSpacing && f.fontLetterSpacing() &&
+      !css.join(';').contains("letter-spacing", Qt::CaseInsensitive))
+    css << "letter-spacing:" + QString::number(f.fontLetterSpacing()) + "px";
+  if (f.fontWordSpacing() && !css.join(';').contains("word-spacing", Qt::CaseInsensitive))
+    css << "word-spacing:" + QString::number(f.fontWordSpacing()) + "px";
+  if (!f.isAnchor() && f.hasProperty(QTextFormat::BackgroundBrush))
     css << "background-color:" + f.background().color().name();
-  if (!f.isAnchor() && !WebMeta::localColors(f) && f.hasProperty(QTextFormat::ForegroundBrush))
+  if (!f.isAnchor() && f.hasProperty(QTextFormat::ForegroundBrush))
     css << "color:" + f.foreground().color().name();
   if (f.verticalAlignment() == QTextCharFormat::AlignSuperScript)
     css << "vertical-align:super";
   if (f.verticalAlignment() == QTextCharFormat::AlignSubScript)
     css << "vertical-align:sub";
-  if (css.isEmpty())
+  if (css.isEmpty() && !explicitStyle)
     return {};
   if (!inHeading && f.fontWeight() >= QFont::Bold)
     css << "font-weight:700";
@@ -1265,15 +1501,6 @@ inline QString write(QTextDocument *doc, bool pure = false) {
   std::unique_ptr<QTextDocument> pureDoc;
   if (pure) {
     pureDoc = cloneDocument(doc);
-    // GFM has no cell spans. Expand them on the export copy only, leaving
-    // the contents in the top-left cell instead of repeating them.
-    for (auto *table : tables(pureDoc.get()))
-      for (int row = 0; row < table->rows(); ++row)
-        for (int col = 0; col < table->columns(); ++col) {
-          const auto cell = table->cellAt(row, col);
-          if (cell.rowSpan() > 1 || cell.columnSpan() > 1)
-            table->splitCell(row, col, 1, 1);
-        }
     QList<FormatChange> changes;
     for (auto b = pureDoc->begin(); b.isValid(); b = b.next()) {
       for (auto it = b.begin(); !it.atEnd(); ++it) {
@@ -1300,6 +1527,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
     bool linkLabel = false;
     int listTabs = 0;
     QString listMarker;
+    bool unwrapped = false;
   };
   QList<Replacement> replacements;
   QList<QTextFragment> linkFonts;
@@ -1340,21 +1568,54 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         replacements << Replacement{b.position(), 0, QString()};
       continue;
     }
-    if (auto *list = b.textList(); list && !QTextCursor(b).currentTable() &&
-        (list->format().indent() > 1 || ListMarkers::extended(list->format()))) {
-      // Mark the content start so only this list's prefix is rewritten,
-      // never a similar-looking line in a fence, formula or table.
-      Replacement prefix{b.position(), 0, {}};
-      prefix.listTabs = list->format().indent() - 1;
+    const bool body = bodyLine(b);
+    // Qt's 80-column writer can wrap *between* script/font runs (without
+    // consuming a space), or skip a character in a long unbroken word.
+    // Use its unwrapped heading path on the export copy. A separate token
+    // identifies exactly the synthetic prefix, even after a list marker.
+    const int quote = b.blockFormat().intProperty(QTextFormat::BlockQuoteLevel);
+    const bool listItem = b.textList() && !QTextCursor(b).currentTable();
+    const bool quoted = quote > 0 && !b.blockFormat().headingLevel() && !QTextCursor(b).currentTable();
+    Replacement prefix{b.position(), 0, {}};
+    if (body || listItem || quoted) {
+      // Allow for escaped characters, formatting tokens and list prefixes.
+      int columns = b.length() + 2 * quote + (listItem ? 4 * b.textList()->format().indent() : 0);
+      for (auto it = b.begin(); columns <= 60 && !it.atEnd(); ++it) {
+        const auto f = it.fragment().charFormat();
+        if (f.isAnchor() || f.isImageFormat()) {
+          prefix.unwrapped = true;
+          break;
+        }
+        if (f.fontWeight() >= QFont::Bold || f.fontItalic() || f.fontStrikeOut() || f.fontFixedPitch())
+          columns += 8;
+      }
+      prefix.unwrapped |= columns > 60;
+    }
+    if (listItem) {
+      auto *list = b.textList();
+      prefix.listTabs = qMax(0, list->format().indent() - 1);
       if (ListMarkers::extended(list->format()))
         prefix.listMarker = list->itemText(b);
-      replacements << prefix;
     }
-    const bool body = bodyLine(b);
+    if (prefix.unwrapped && quoted)
+      prefix.text = QStringLiteral("> ").repeated(quote);
+    if (prefix.unwrapped || prefix.listTabs || !prefix.listMarker.isEmpty())
+      replacements << prefix;
     // Qt emits a single LF after the closing fence. Keep the fence out of
     // the prose run whose soft wraps are removed during token expansion.
     if (body && b.length() > 1 && code(b.previous()) && !QTextCursor(b.previous()).currentTable())
       replacements << Replacement{b.position(), 0, "\n"};
+    if (!pure) {
+      // Between two hard breaks an empty paragraph would serialize as
+      // the ordinary two-LF separator and disappear on the next read.
+      auto style = paragraphStyle(b);
+      if (b.length() == 1 && body && bodyLine(b.previous()) && bodyLine(b.next()) &&
+          b.blockFormat().boolProperty(BlockMeta::HardBreak) &&
+          b.previous().blockFormat().boolProperty(BlockMeta::HardBreak))
+        style = "<span data-guidance-block style=\"\"></span>";
+      if (!style.isEmpty())
+        replacements << Replacement{b.position(), 0, style};
+    }
     bool hasLink = false;
     for (const auto &id : b.blockFormat().property(BlockMeta::Anchors).toStringList())
       replacements << Replacement{b.position(), 0, "<a id=\"" + id.toHtmlEscaped() + "\"></a>"};
@@ -1408,6 +1669,13 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         }
         QString name = img.name();
         name.replace(' ', "%20").replace('(', "%28").replace(')', "%29");
+        auto title = img.stringProperty(QTextFormat::ImageTitle);
+        const auto original = img.stringProperty(ImageMeta::Original);
+        if (!pure && !original.isEmpty() && img.doubleProperty(ImageMeta::Rotation))
+          title = "guidance:rotate=" + QString::number(img.doubleProperty(ImageMeta::Rotation)) +
+                  ";original=" + QString::fromLatin1(QUrl::toPercentEncoding(original, "/"));
+        if (!title.isEmpty())
+          name += " \"" + title.replace('\\', "\\\\").replace('"', "\\\"") + "\"";
         value = ("![" + alt + "](" + name + ")").repeated(frag.length());
       } else {
         const bool heading = b.blockFormat().headingLevel() > 0;
@@ -1418,13 +1686,29 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         if (f.isAnchor() || (!special(f) && (emphasized || f.hasProperty(FontMeta::MissingFamilies)))) {
           auto logical = [](QTextCharFormat cf) {
             FontMeta::restoreFamilies(cf);
-            if (cf.boolProperty(FontMeta::AutoFamily))
+            if (cf.boolProperty(FontMeta::AutoFamily)) {
               cf.clearProperty(QTextFormat::FontFamilies);
+              cf.clearProperty(FontMeta::AutoFamily);
+            }
             return cf;
           };
           const auto original = logical(f);
+          // Adjacent runs can differ in display-only metadata or explicit
+          // defaults. Closing and reopening the same style would emit ****
+          // inside the phrase. Join only runs with identical Markdown and
+          // no separate CSS, link, object or literal escape to preserve.
+          auto sameRun = [&](const QTextFragment &other) {
+            const auto cf = other.charFormat();
+            if (logical(cf) == original)
+              return true;
+            return emphasized && !special(f) && !special(cf) && !cf.boolProperty(InlineMeta::Escaped) &&
+                   bold == (!heading && cf.fontWeight() >= QFont::Bold) &&
+                   f.fontItalic() == cf.fontItalic() && f.fontStrikeOut() == cf.fontStrikeOut() &&
+                   (pure || (span(frag, heading, &defaultFont).isEmpty() &&
+                             span(other, heading, &defaultFont).isEmpty()));
+          };
           auto next = it;
-          while (!(++next).atEnd() && logical(next.fragment().charFormat()) == original) {
+          while (!(++next).atEnd() && sameRun(next.fragment())) {
             if (combined.isNull())
               combined = frag.text();
             combined += next.fragment().text();
@@ -1434,18 +1718,41 @@ inline QString write(QTextDocument *doc, bool pure = false) {
               linkFonts.append(next.fragment());
           }
         }
-        if (!pure)
-          value = span(frag, heading, &defaultFont, combined);
-        // Qt escapes '<' even inside backticks. Those backslashes become
-        // literal characters on reload and shift every subsequent anchor.
-        if (f.fontFixedPitch() && !f.isAnchor() && frag.text().contains('<') &&
-            !QTextCursor(b).currentTable()) {
+        if (!pure) {
+          // Closing and reopening different emphasis runs can produce an
+          // ambiguous delimiter sequence (e.g. ~~~~ or *****). Use inline
+          // CSS at that boundary, leaving ordinary Markdown emphasis alone.
+          auto adjacent = [&](int pos) {
+            if (!emphasized || pos < b.position() || pos >= b.position() + b.length() - 1)
+              return false;
+            QTextCursor at(b);
+            at.setPosition(pos + 1);
+            const auto other = at.charFormat();
+            return !special(other) && ((!heading && other.fontWeight() >= QFont::Bold) ||
+                                       other.fontItalic() || other.fontStrikeOut());
+          };
+          value = span(frag, heading, &defaultFont, combined,
+                       adjacent(frag.position() - 1) || adjacent(frag.position() + length));
+        }
+        // The Qt writer can absorb an adjacent link or a styled space into
+        // a code span. Export the complete run, including its script changes.
+        if (f.fontFixedPitch() && !f.isAnchor() && !QTextCursor(b).currentTable()) {
           auto literal = frag.text();
+          auto next = it;
+          while (!(++next).atEnd()) {
+            const auto run = next.fragment();
+            const auto format = run.charFormat();
+            if (!format.fontFixedPitch() || format.isAnchor() || format.isImageFormat())
+              break;
+            literal += run.text();
+            length += run.length();
+            it = next;
+          }
           QString fence = "`";
           while (literal.contains(fence))
             fence += '`';
           if (literal.startsWith('`') || literal.endsWith('`') ||
-              (literal.startsWith(' ') && literal.endsWith(' ')))
+              (literal.startsWith(' ') && literal.endsWith(' ') && literal.count(' ') != literal.size()))
             literal = ' ' + literal + ' ';
           value = fence + literal + fence;
         }
@@ -1499,7 +1806,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         if (value.isEmpty() && !special(f) && emphasized) {
           const QFontInfo face(f.font());
           auto text = combined.isNull() ? frag.text() : combined;
-          if (!combined.isNull() || text.front().isSpace() || text.back().isSpace() ||
+          if (prefix.unwrapped || !combined.isNull() || text.front().isSpace() || text.back().isSpace() ||
               headingEmphasis || (bold && (!face.bold() || QTextCursor(b).currentTable())) ||
               (f.fontItalic() && !face.italic())) {
             text.replace('\\', "\\\\").replace('*', "\\*").replace('`', "\\`")
@@ -1560,7 +1867,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
     for (int w : baseWidths(table))
       row.append(w);
     if (!pure)
-      if (auto options = tableOptions(table); !options.isEmpty())
+      if (auto options = tableOptions(table, true); !options.isEmpty())
         row.append(options);
     sizes.append(row);
   }
@@ -1604,10 +1911,27 @@ inline QString write(QTextDocument *doc, bool pure = false) {
       auto &r = replacements[i];
       c.setPosition(r.pos);
       c.setPosition(r.pos + r.length, QTextCursor::KeepAnchor);
-      c.insertText(token(i), r.linkLabel ? c.charFormat() : QTextCharFormat());
+      auto format = r.linkLabel ? c.charFormat() : QTextCharFormat();
+      if (r.unwrapped) {
+        auto block = c.blockFormat();
+        block.setHeadingLevel(1);
+        c.setBlockFormat(block);
+        // Keep the token separate so Qt escapes a leading list number or '#'.
+        format.setProperty(QTextFormat::UserProperty, true);
+      }
+      c.insertText(token(i), format);
       if (r.resetBlockFormat)
         c.setBlockFormat(QTextBlockFormat());
     }
+    // GFM has no cell spans. Only expand the export copy, after capturing
+    // geometry and applying all position-based replacements.
+    for (auto *table : tables(copy.get()))
+      for (int row = 0; row < table->rows(); ++row)
+        for (int col = 0; col < table->columns(); ++col) {
+          const auto cell = table->cellAt(row, col);
+          if (cell.rowSpan() > 1 || cell.columnSpan() > 1)
+            table->splitCell(row, col, 1, 1);
+        }
     separateFences(copy.get());
     // Qt only emits the Markdown separator when it reaches the second row.
     // Supply that row on the export copy so a one-row table also round-trips.
@@ -1637,6 +1961,8 @@ inline QString write(QTextDocument *doc, bool pure = false) {
       const auto match = matches.next();
       const auto &r = replacements.at(match.captured(1).toInt());
       auto part = result.mid(copied, match.capturedStart() - copied);
+      if (r.unwrapped && part.endsWith("# "))
+        part.chop(2);
       if (r.listTabs) {
         const auto start = part.lastIndexOf('\n') + 1;
         auto end = start;

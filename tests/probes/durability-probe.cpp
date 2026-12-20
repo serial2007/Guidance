@@ -1,4 +1,5 @@
 #include "storage/appcache.h"
+#include <QApplication>
 #include "storage/durability.h"
 #include "storage/mdstore.h"
 
@@ -17,7 +18,7 @@ static QByteArray bytes(const QString &path) {
 }
 
 int run(int argc, char **argv) {
-  QCoreApplication app(argc, argv);
+  QApplication app(argc, argv);
   app.setApplicationName("Guidance-durability-probe");
   QStandardPaths::setTestModeEnabled(true);
   QString error;
@@ -42,8 +43,8 @@ int run(int argc, char **argv) {
   const auto file = book.filePath("中文 日记.md");
   const auto style = richFile(file);
   const QByteArray original("\xef\xbb\xbf" "original\r\n");
-  const auto rich = styleHeader(hash(original)) +
-                    "<html><body>original</body></html>\n<!--Guidance:W10=-->";
+  const auto rich = "<!-- Guidance file version=\"20261220\" sha256=\"" + hash(original) + "\" -->\n" +
+                    "<html><body><b>original</b></body></html>\n<!--Guidance:W10=-->";
   auto write = [&](const QString &path, const QByteArray &content) {
     check(writeBytes(path, content, &error), error);
   };
@@ -64,12 +65,13 @@ int run(int argc, char **argv) {
           "stale restore rejected");
     check(!restoreVersion(book, file, "../one.md", hash(original), {}, error), "unsafe id");
     check(restoreVersion(book, file, id, hash(original), {}, error), error);
-    check(bytes(file) == original && bytes(style) == rich && verifyFile(book, file, error), error);
+    check(bytes(file) == "\xef\xbb\xbf**original**\r\n" && !QFile::exists(style) && verifyFile(book, file, error), error);
     check(history(book, file, error).size() == 2, "restore is itself reversible");
   }
   write(file, "external");
   check(!verifyFile(book, file, error), "drift");
   write(file, original);
+  write(style, rich);
   {
     SaveBatch batch;
     batch.setNotebook(book);

@@ -56,7 +56,7 @@ int run(int argc, char **argv) {
   MdStore::SaveBatch initial;
   QString reason;
   QByteArray rev;
-  check(initial.stageEntry(dir, b, "**原始**", RichDocument::write(&doc), false, rev, reason) &&
+  check(initial.stageEntry(dir, b, "**原始**", false, rev, reason) &&
         initial.commit(reason), "write styled entry");
   preferences().setValue("lastEntryFile", b);
   bool privateView = false;
@@ -103,9 +103,7 @@ int run(int argc, char **argv) {
     const auto a = records.first().toObject()["file"].toString();
     check(b == folder + "/_NUL.md" && read(b) == "**原始**",
           "plain markdown, Windows-safe name");
-    check(read(b + ".html").startsWith("<!-- Guidance file version=\"" +
-              index["version"].toString().toUtf8() + "\" sha256=\"" + MdStore::hash(read(b)) + "\" -->\n"),
-          "entry HTML shares the notebook version and hashes the Markdown bytes");
+    check(!dir.exists(b + ".html"), "no companion or body version header");
     check(read("main/" + title + ".md") == "external" && a.endsWith("-2/README.md"),
           "do not overwrite user markdown");
     check(read(a) == body.toUtf8(),
@@ -127,6 +125,10 @@ int run(int argc, char **argv) {
           "single-line ending preference");
     d.close();
   }
+  auto header = [](const QByteArray &rev) {
+    return "<!-- Guidance file version=\"20261220\" sha256=\"" + rev + "\" -->\n";
+  };
+  write(b + ".html", header(rev) + RichDocument::write(&doc).toUtf8());
   write(b, "\xef\xbb\xbf外部编辑\r\n\r\n第二段");
   {
     NotebookWindow d(temp.path());
@@ -160,7 +162,7 @@ int run(int argc, char **argv) {
     auto current = read(b);
     QTextDocument repaired;
     repaired.setPlainText(QString::fromUtf8(current));
-    write(b + ".html", MdStore::styleHeader(MdStore::hash(current)) + RichDocument::write(&repaired).toUtf8());
+    write(b + ".html", header(MdStore::hash(current)) + RichDocument::write(&repaired).toUtf8());
   }
   {
     const auto original = read(b);
@@ -168,7 +170,7 @@ int run(int argc, char **argv) {
     auto revision = MdStore::hash(original);
     MdStore::SaveBatch batch;
     QString error;
-    check(batch.stageEntry(dir, b, "新正文", "<b>新正文</b>", false, revision,
+    check(batch.stageEntry(dir, b, "新正文", false, revision,
                            error) &&
               batch.stage(dir.filePath("missing/notebook.json"), old, error),
           "stage changes");

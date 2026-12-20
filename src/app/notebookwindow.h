@@ -503,6 +503,12 @@ class NotebookWindow : public QMainWindow {
       const QDir from(entryBase(item)), to = QFileInfo(absolute).absoluteDir();
       auto draft = item->data(0, Body).toString();
       auto styled = item->data(0, Rich).toString();
+      if (!storedFile.isEmpty() && !static_cast<Entry *>(item)->bodyDirty && !styled.isEmpty() &&
+          !MdStore::readFileStyle(QDir(dir).filePath(storedFile), revisions.value(storedFile)).html.isEmpty() &&
+          !MdStore::mergeLegacy(draft, styled, pending.error)) {
+        ok = false;
+        return {};
+      }
       if (!MdStore::copyAssets(from, to, draft, pending.error) ||
           (defer && !MdStore::copyAssets(from, to, body, pending.error))) {
         ok = false;
@@ -527,7 +533,7 @@ class NotebookWindow : public QMainWindow {
     }
     if (write)
       snapshotBeforeWrite(rel);
-    if (write && !pending.batch.stageEntry(QDir(dir), rel, body, rich, bom,
+    if (write && !pending.batch.stageEntry(QDir(dir), rel, body, bom,
                              revision, error)) {
       pending.error = absolute + "\n" + error;
       ok = false;
@@ -620,7 +626,7 @@ class NotebookWindow : public QMainWindow {
       title += "*";
     setWindowTitle(title + " - Guidance");
   }
-  bool saveMarkdownFile(bool saveAs = false, QString *failure = nullptr, bool explicitSave = false) {
+  bool saveMarkdownFile(bool saveAs = false, QString *failure = nullptr) {
     if (text->isReadOnly() || (!markdownFileMode && !active))
       return false;
     auto fail = [&](const QString &message) {
@@ -630,15 +636,12 @@ class NotebookWindow : public QMainWindow {
         QMessageBox::critical(this, "保存失败", message);
       return false;
     };
-    if (!text->flushForSave((explicitSave || markdownFileDirty) && MdStore::markdownDocument(markdownFilePath)))
+    if (!text->flushContent())
       return false;
-    if (!saveAs && !markdownFileDirty && !markdownFilePath.isEmpty()) {
-      // Viewing Markdown alone never discards a companion.
-      const bool splitStyles = !text->isPureMarkdown() && fileStyle.html.isEmpty() &&
-                               markdownFileContent.contains("<span ", Qt::CaseInsensitive);
-      if (!splitStyles)
-        return true;
-    }
+    // Viewing or switching modes alone must not migrate inline styles or
+    // replace a companion file, even on an explicit Save.
+    if (!saveAs && !markdownFileDirty && !markdownFilePath.isEmpty())
+      return true;
     const bool savingFile = markdownFileMode && active != recentPage;
     QString target = savingFile ? markdownFilePath : QString();
     if (saveAs || target.isEmpty()) {
@@ -667,8 +670,12 @@ class NotebookWindow : public QMainWindow {
       QMessageBox::warning(this, "另存为", "请选择当前文件以外的位置。");
       return false;
     }
-    MdStore::FileStyle style;
-    const QString content = savingFile ? text->standaloneText(style.html) : text->currentMarkdown();
+    auto content = text->currentMarkdown();
+    if (savingFile && !fileStyle.html.isEmpty() && (!markdownFileDirty || text->inSource())) {
+      QString reason;
+      if (!MdStore::mergeLegacy(content, markdownFileRich, reason))
+        return fail(reason);
+    }
     Formula::flushAssets();
     const bool bom = savingFile ? markdownBom : active && active->data(0, EntryBom).toBool();
     const auto encoding = savingFile ? fileEncoding : QStringConverter::Utf8;
@@ -696,13 +703,11 @@ class NotebookWindow : public QMainWindow {
       const auto destination = QFileInfo(target).absoluteDir();
       QSet<QString> refs;
       if (savingFile) {
-        collectRichAssetRefs(style.html, refs);
+        collectRichAssetRefs(markdownFileRich, refs);
         refs.removeIf(AppCache::legacyFormula);
       }
-      for (const auto &match : MdStore::imageLinks(content)) {
-        if (!match.hasCaptured(5) || match.hasCaptured(4))
-          continue;
-        const auto name = QUrl(match.captured(5)).path();
+      for (const auto &asset : MdStore::imageAssets(content)) {
+        const auto name = QUrl(asset).path();
         if (name.startsWith("assets/") && name.lastIndexOf('/') == 6 &&
             !name.contains('\\') && !name.contains(':'))
           refs.insert(name);
@@ -728,13 +733,14 @@ class NotebookWindow : public QMainWindow {
       }
     }
     const auto revision = MdStore::hash(data);
-    if (savingFile) {
-      const auto prior = newTarget ? MdStore::readFileStyle(target, {}) : fileStyle;
-      style.revision = prior.revision;
-      style.problem = prior.problem;
+    auto prior = newTarget ? MdStore::FileStyle{} : fileStyle;
+    if (newTarget && QFileInfo::exists(MdStore::richFile(target))) {
+      QByteArray old;
+      if (MdStore::readBytes(target, old))
+        prior = MdStore::readFileStyle(target, MdStore::hash(old));
     }
     if (!batch.stage(target, data, error, newTarget ? nullptr : &markdownRevision) ||
-        (savingFile && !batch.stageFileStyle(target, revision, style, error)) ||
+        (savingFile && !batch.retireStyle(target, prior, error)) ||
         !batch.commit(error))
       return fail(error);
     if ((markdownFileMode || RecentFiles::allowed(active)) && !privateDocument(target))
@@ -749,9 +755,9 @@ class NotebookWindow : public QMainWindow {
       markdownDraft.reset();
     }
     markdownRevision = revision;
-    fileStyle = std::move(style);
-    markdownFileContent = text->currentMarkdown();
-    markdownFileRich = fileStyle.html;
+    fileStyle = prior.problem.isEmpty() ? MdStore::FileStyle{} : prior;
+    markdownFileContent = content;
+    markdownFileRich.clear();
     markdownFileDirty = false;
     updateAccess();
     updateMarkdownFileTitle();
@@ -1233,29 +1239,14 @@ class NotebookWindow : public QMainWindow {
     if (autoSave)
       timer.start();
   }
-  bool save(QString *failure = nullptr, bool currentOnly = false, bool explicitSave = false) {
+  bool save(QString *failure = nullptr, bool currentOnly = false) {
     if (markdownFileMode)
-      return saveMarkdownFile(false, failure, explicitSave);
-    if (!text->flushForSave(active && active != recentPage && (explicitSave || active->data(0, Dirty).toBool()) &&
-                            MdStore::markdownDocument(activeFile())))
+      return saveMarkdownFile(false, failure);
+    if (!text->flushContent())
       return false;
     if (!dirty)
       return true;
     QScopedValueRollback<bool> guard(busy, true);
-    if (!currentOnly) {
-      auto repairOther = [&](Item *item) {
-        if (item == active || !static_cast<Entry *>(item)->bodyDirty ||
-            !MdStore::markdownDocument(item->data(0, EntryFile).toString()))
-          return;
-        const auto body = item->data(0, Body).toString();
-        const auto repaired = SourceFormat::repairEmphasis(body);
-        if (repaired != body)
-          item->setData(0, Body, repaired);
-      };
-      QSignalBlocker blockTree(tree), blockBranch(branch);
-      tree->forEachEntry(repairOther);
-      branch->forEachEntry(repairOther);
-    }
     Formula::flushAssets();
     QString error;
     if (saveLibrary(error, currentOnly))
@@ -1297,7 +1288,7 @@ class NotebookWindow : public QMainWindow {
         auto revision = revisions.value(rel);
         if (!entryLocks.contains(rel) ||
             !batch.stageEntry(QDir(dir), rel, entry->data(0, Body).toString(),
-                              entry->data(0, Rich).toString(), entry->data(0, EntryBom).toBool(),
+                              entry->data(0, EntryBom).toBool(),
                               revision, error)) {
           if (error.isEmpty())
             error = "无法写入：" + rel;
@@ -1835,6 +1826,36 @@ class NotebookWindow : public QMainWindow {
   }
   void showBranch(Item *owner) {
     branch->showOwner(owner);
+    // A small, replaceable queue for the visible shelf only. Do not read
+    // unopened files or send private entries to speculative rendering.
+    QList<Formula::RenderTask> tasks;
+    QSet<QString> keys;
+    int remaining = 128 * 1024;
+    for (int i = 0; i < qMin(32, branch->topLevelItemCount()) && tasks.size() < 32; ++i) {
+      const auto *entry = branch->topLevelItem(i);
+      if (entry->isHidden() || Tree::privateRoot(entry))
+        continue;
+      const auto body = entry->data(0, Body).toString();
+      if (body.size() > remaining)
+        continue;
+      remaining -= body.size();
+      if (!Formula::mayHaveFormula(body))
+        continue;
+      QList<Formula::MarkdownSource> items;
+      QString masked;
+      Formula::maskMarkdown(body, items, masked);
+      for (const auto &item : std::as_const(items)) {
+        if (tasks.size() == 32)
+          break;
+        const auto key = QString(item.display ? "D\n" : "I\n") + item.source;
+        if (item.source.size() <= 1024 && !keys.contains(key) && !Formula::formulaSvgCache().contains(key)) {
+          keys.insert(key);
+          tasks.append({item.source, item.display});
+        }
+      }
+    }
+    if (!tasks.isEmpty() || Formula::mathjaxPoolPtr())
+      Formula::mathjaxPool().anticipate(tasks);
     watchVisibleDirectory();
     if (owner)
       restoreExpansion(branch);
@@ -2236,7 +2257,9 @@ class NotebookWindow : public QMainWindow {
       return true;
     if (!MdStore::readEntry(QFileInfo(path).absoluteDir(), file, body, rich, bom, revision))
       return false;
-    if (revision == revisions.value(file) && rich == item->data(0, Rich).toString())
+    if (revision == revisions.value(file) &&
+        (rich == item->data(0, Rich).toString() ||
+         (rich.isEmpty() && !cacheRevisions.contains(MdStore::richFile(file)))))
       return true;
     if (revisions.value(file) != Unloaded)
       invalidateSnapshot();
@@ -3460,7 +3483,7 @@ class NotebookWindow : public QMainWindow {
     }
     cacheRevisions.clear();
     for (const auto &file : std::as_const(snapshotFiles))
-      rememberCache(QDir(snap), file, true);
+      rememberCache(QDir(dir), file);
     if (autoSave)
       timer.start();
     return true;
@@ -3565,9 +3588,9 @@ public:
         if (active == recentPage)
           saveMarkdownFile(true);
         else
-          save(nullptr, true, true);
+          save(nullptr, true);
       });
-      connect(files.saveAll, &QAction::triggered, this, [this] { save(nullptr, false, true); });
+      connect(files.saveAll, &QAction::triggered, this, [this] { save(); });
       connect(files.batchSearch, &QAction::triggered, this, &NotebookWindow::showLibrarySearch);
       connect(files.history, &QAction::triggered, this, &NotebookWindow::showHistory);
       connect(files.portable, &QAction::triggered, this, [this] { libraryOperation(true); });
@@ -5009,7 +5032,7 @@ public:
       return Cli::fail("当前文档只读。", 4);
     if (cmd == "save" || cmd == "save-all") {
       QString error;
-      if (!save(&error, cmd == "save" && !r["all"].toBool(), true))
+      if (!save(&error, cmd == "save" && !r["all"].toBool()))
         return Cli::fail(error.isEmpty() ? "无法保存。" : error, 4);
     } else if (cmd == "undo" || cmd == "redo") {
       if (!text->stepHistory(cmd == "redo"))

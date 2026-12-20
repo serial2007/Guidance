@@ -55,12 +55,8 @@ void references(const QString &body, const QString &rich, QSet<QString> &refs,
   static const QRegularExpression html(
       R"rx(<img\b[^>]*\bsrc=["'](assets/[^"']+)["'])rx",
       QRegularExpression::CaseInsensitiveOption);
-  auto matches = MdStore::imageLinks(body);
-  while (matches.hasNext()) {
-    const auto match = matches.next();
-    if (match.hasCaptured(5))
-      add(match.captured(5));
-  }
+  for (const auto &asset : MdStore::imageAssets(body))
+    add(asset);
   const auto pos = rich.lastIndexOf("\n<!--Guidance:");
   bool hasFormulas = false;
   if (pos >= 0 && rich.endsWith("-->")) {
@@ -72,7 +68,7 @@ void references(const QString &body, const QString &rich, QSet<QString> &refs,
         add(image.toArray().at(1).toString());
     }
   }
-  matches = html.globalMatch(rich);
+  auto matches = html.globalMatch(rich);
   while (matches.hasNext()) {
     const auto name = matches.next().captured(1).replace("&amp;", "&");
     if (hasFormulas && AppCache::legacyFormula(name)) {
@@ -239,7 +235,6 @@ bool write(const QString &file, const QDir &data, Tree *tree, Branch *branch,
             return false;
         out.append(QJsonObject{{"title", item->text(0)},
                                {"body", body},
-                               {"rich", rich},
                                {"eol", item->data(0, LineEnding).toString()},
                                {"bom", item->data(0, EntryBom).toBool()},
                                {"private", Tree::isPrivate(item)},
@@ -318,7 +313,7 @@ bool read(const QString &file, const QDir &data, Tree *tree, Branch *branch,
     return false;
   const auto scope = manifest["scope"].toString();
   const bool second = scope == "second";
-  const auto roots = manifest["roots"].toArray();
+  auto roots = manifest["roots"].toArray();
   if ((!second && scope != "first" && scope != "dictionary") ||
       !manifest["assets"].isObject() || !manifest["roots"].isArray() ||
       (scope != "dictionary" && roots.size() != 1))
@@ -345,20 +340,28 @@ bool read(const QString &file, const QDir &data, Tree *tree, Branch *branch,
   branch->forEachEntry([&](Item *) { ++count; });
   for (Item *p = parent; p; p = p->parent())
     ++depth;
-  std::function<bool(const QJsonArray &, bool, int)> validate =
-      [&](const QJsonArray &nodes, bool sub, int level) {
-        for (const auto &node : nodes) {
-          const auto obj = node.toObject();
+  std::function<bool(QJsonArray &, bool, int)> validate =
+      [&](QJsonArray &nodes, bool sub, int level) {
+        for (qsizetype i = 0; i < nodes.size(); ++i) {
+          auto obj = nodes.at(i).toObject();
+          auto children = obj["children"].toArray(), entries = obj["entries"].toArray();
           if (++count > MaxNodes || level > MaxTreeDepth ||
               !obj["title"].isString() || !obj["body"].isString() ||
-              !obj["rich"].isString() || !obj["private"].isBool() ||
+              (obj.contains("rich") && !obj["rich"].isString()) || !obj["private"].isBool() ||
               (obj.contains("readOnly") && !obj["readOnly"].isBool()) ||
               !obj["children"].isArray() || !obj["entries"].isArray() ||
-              (sub && !obj["entries"].toArray().isEmpty()) ||
-              !validate(obj["children"].toArray(), sub, level + 1) ||
-              !validate(obj["entries"].toArray(), true, 1))
+              (sub && !entries.isEmpty()) ||
+              !validate(children, sub, level + 1) || !validate(entries, true, 1))
             return false;
-          references(obj["body"].toString(), obj["rich"].toString(), refs, &legacy);
+          auto body = obj["body"].toString();
+          const auto rich = obj.take("rich").toString();
+          references(body, rich, refs, &legacy);
+          if (!MdStore::mergeLegacy(body, rich, error))
+            return false;
+          obj["body"] = body;
+          obj["children"] = children;
+          obj["entries"] = entries;
+          nodes[i] = obj;
         }
         return true;
       };
@@ -373,7 +376,6 @@ bool read(const QString &file, const QDir &data, Tree *tree, Branch *branch,
           const auto obj = node.toObject();
           auto *item = new Entry(nullptr, obj["title"].toString());
           item->setData(0, Body, obj["body"].toString());
-          item->setData(0, Rich, obj["rich"].toString());
           item->setData(0, LineEnding, obj["eol"].toString());
           item->setData(0, EntryBom, obj["bom"].toBool());
           item->setData(0, Private, obj["private"].toBool());

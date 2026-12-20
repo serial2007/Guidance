@@ -1,16 +1,26 @@
 #include "storage/mdstore.h"
 #include "storage/appcache.h"
+#include "document/document.h"
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
 
 namespace MdStore {
-// Skip code samples. Captures 3–5 are the image prefix, optional parent
-// directory and the asset URL, respectively.
-QRegularExpressionMatchIterator imageLinks(const QString &body) {
+// Only local assets of real Markdown images, including rotated originals.
+QSet<QString> imageAssets(const QString &body) {
   static const QRegularExpression links(
       R"rx((?m)^[ \t]*(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?(?:^[ \t]*\1[ \t]*\r?$|\z)|(`+)[^\n]*?\2|(!\[[^\]\n]*\]\(<?)(\.\./)?(assets/(?:[^<>()\r\n]|\([^()\n]*\))+?)(?:>?(?:[ \t]+["'][^"'\r\n]*["'])?\)))rx");
-  return links.globalMatch(body);
+  static const QRegularExpression original(R"rx("guidance:rotate=-?[\d.]+;original=(assets/[^/\\:"\s]+)"\)$)rx");
+  QSet<QString> assets;
+  for (const auto &match : links.globalMatch(body)) {
+    if (!match.hasCaptured(5) || match.hasCaptured(4))
+      continue;
+    assets.insert(match.captured(5));
+    const auto title = original.match(match.captured());
+    if (title.hasMatch())
+      assets.insert(title.captured(1));
+  }
+  return assets;
 }
 QByteArray hash(const QByteArray &bytes) {
   return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
@@ -319,12 +329,8 @@ bool prepareFolder(const QDir &dir, const QString &folder) {
 bool copyAssets(const QDir &from, const QDir &to, const QString &body, QString &error) {
   if (from == to)
     return true;
-  auto matches = imageLinks(body);
-  while (matches.hasNext()) {
-    const auto m = matches.next();
-    if (!m.hasCaptured(5) || m.hasCaptured(4))
-      continue;
-    const auto ref = QUrl(m.captured(5)).path();
+  for (const auto &asset : imageAssets(body)) {
+    const auto ref = QUrl(asset).path();
     if (!ref.startsWith("assets/") || QDir::cleanPath(ref) != ref || ref.contains('\\') ||
         !from.exists(ref))
       continue;
@@ -377,8 +383,38 @@ bool readEntry(const QDir &dir, const QString &file, QString &body,
   rich = readFileStyle(dir.filePath(file), revision).html;
   return true;
 }
-QByteArray styleHeader(const QByteArray &textRevision) {
-  return "<!-- Guidance file version=\"" GUIDANCE_FORMAT_VERSION "\" sha256=\"" + textRevision + "\" -->\n";
+
+// Only legacy inputs need conversion. Never serialize the editor's transient
+// HTML snapshot over an authored source edit.
+bool mergeLegacy(QString &body, const QString &rich, QString &error) {
+  if (rich.isEmpty())
+    return true;
+  QTextDocument doc;
+  doc.setLayoutEnabled(false);
+  if (!RichDocument::read(&doc, rich)) {
+    error = "无法读取旧排版。";
+    return false;
+  }
+  auto styled = Markdown::write(&doc, false);
+  const auto source = RawCode::normalized(body);
+  if (source.trimmed() == styled.trimmed())
+    return true;
+  const auto plain = Markdown::write(&doc, true);
+  if (source.trimmed() != plain.trimmed()) {
+    QTextDocument original;
+    original.setLayoutEnabled(false);
+    Markdown::read(&original, source);
+    if (original.toRawText() != doc.toRawText()) {
+      error = "旧排版和 Markdown 内容不一致，已保留原文件。";
+      return false;
+    }
+  }
+  if (source.endsWith('\n') && !styled.endsWith('\n'))
+    styled += '\n';
+  if (body.contains("\r\n"))
+    styled.replace("\n", "\r\n");
+  body = styled;
+  return true;
 }
 
 bool validStyle(const QString &html) {
@@ -418,6 +454,11 @@ FileStyle readFileStyle(const QString &file, const QByteArray &textRevision) {
     style.problem = "无法安全读取配套 HTML";
     return style;
   }
+  return decodeFileStyle(bytes, textRevision);
+}
+
+FileStyle decodeFileStyle(const QByteArray &bytes, const QByteArray &textRevision) {
+  FileStyle style;
   style.revision = hash(bytes);
   static const QRegularExpression header(
       R"rx(\A<!-- Guidance file version="([0-9]+)" sha256="([0-9a-f]{64})" -->\n)rx");
@@ -434,28 +475,11 @@ FileStyle readFileStyle(const QString &file, const QByteArray &textRevision) {
   return style;
 }
 
-bool SaveBatch::stageFileStyle(const QString &file, const QByteArray &textRevision,
-                               FileStyle &style, QString &error) {
-  const QString path = richFile(file);
-  if (!style.problem.isEmpty()) {
-    if (style.html.isEmpty())
-      return true;
-    error = style.problem + "，已保留原文件：\n" + path;
-    return false;
-  }
-  if (style.html.isEmpty() && style.revision.isEmpty())
-    return true;
-  if (style.revision.isEmpty() && QFileInfo::exists(path)) {
-    error = "已存在同名 HTML 文件，未覆盖。请另存为其他文件名：\n" + path;
-    return false;
-  }
-  std::optional<QByteArray> bytes;
-  if (!style.html.isEmpty())
-    bytes = styleHeader(textRevision) + style.html.toUtf8();
-  if (!stage(path, bytes, error, &style.revision))
-    return false;
-  style.revision = bytes ? hash(*bytes) : QByteArray();
-  return true;
+bool SaveBatch::retireStyle(const QString &file, const FileStyle &style, QString &error) {
+  // Only detach a validated companion in the same transaction as its body.
+  // A damaged or unrelated .html belongs to the user.
+  return !style.problem.isEmpty() || style.revision.isEmpty() ||
+         stage(richFile(file), std::nullopt, error, &style.revision);
 }
 
 SaveBatch::~SaveBatch() {
@@ -507,7 +531,7 @@ bool SaveBatch::stage(const QString &path, std::optional<QByteArray> bytes,
 }
 
 bool SaveBatch::stageEntry(const QDir &dir, const QString &file,
-                           const QString &body, const QString &rich, bool bom,
+                           const QString &body, bool bom,
                            QByteArray &revision, QString &error) {
   if (!safeParents(dir, file) || !dir.mkpath(QFileInfo(file).path()))
     return false;
@@ -517,15 +541,9 @@ bool SaveBatch::stageEntry(const QDir &dir, const QString &file,
     bytes.prepend("\xef\xbb\xbf");
   if (!stage(path, bytes, error, &revision))
     return false;
-  const auto next = hash(bytes);
-  auto style = readFileStyle(path, revision);
-  if (!style.problem.isEmpty())
-    style.html.clear();
-  else
-    style.html = rich;
-  if (!stageFileStyle(path, next, style, error))
+  if (!revision.isEmpty() && !retireStyle(path, readFileStyle(path, revision), error))
     return false;
-  revision = next;
+  revision = hash(bytes);
   return true;
 }
 void removeEntry(const QDir &dir, const QString &file,
@@ -580,6 +598,19 @@ bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
       }
       return true;
     }
+    if (supportedDocument(name)) {
+      const auto style = readFileStyle(source, hash(bytes));
+      if (!style.problem.isEmpty()) {
+        error = style.problem;
+        return false;
+      }
+      if (!style.html.isEmpty()) {
+        QString body;
+        if (!decode(bytes, body) || !mergeLegacy(body, style.html, error))
+          return false;
+        bytes = (bytes.startsWith("\xef\xbb\xbf") ? QByteArray("\xef\xbb\xbf") : QByteArray()) + body.toUtf8();
+      }
+    }
     const auto revision = expected->value(name);
     return batch.stage(target, std::move(bytes), error, &revision);
   };
@@ -593,7 +624,7 @@ bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
     if (meta)
       continue;
     const auto cache = richFile(file);
-    if (QFileInfo::exists(from.filePath(expected ? richFile(cached) : cache))) {
+    if (!expected && QFileInfo::exists(from.filePath(cache))) {
       if (!copy(cache, richFile(cached)))
         return false;
     } else if (expected) {

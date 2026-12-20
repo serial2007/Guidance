@@ -66,10 +66,12 @@ int run(int argc, char **argv) {
   src->paste();
   src->insertPlainText("\n");
   check(editor->flushContent(), "save in source mode");
-  QString rich;
-  const auto saved = editor->standaloneText(rich);
+  const auto saved = editor->currentMarkdown();
   QTextDocument reopened;
-  check(RichDocument::read(&reopened, rich) && saved.contains("前言"), "save companion");
+  check(saved.contains("前言"), "save source");
+  editor->showSource(false);
+  check(RichDocument::read(&reopened, RichDocument::write(page->document())), "restore cached legacy styles");
+  editor->showSource(true);
   verify(&reopened, 0, {}, Qt::AlignLeft);
   verify(&reopened, 2, Qt::red, Qt::AlignRight);
   verify(&reopened, 3, Qt::blue, Qt::AlignHCenter);
@@ -117,7 +119,7 @@ int run(int argc, char **argv) {
   load();
   src->selectAll();
   src->insertPlainText("plain");
-  check(editor->flushContent() && editor->standaloneText(rich) == "plain" && rich.isEmpty(),
+  check(editor->flushContent() && editor->currentMarkdown() == "plain",
         "deleting all styled text removes the companion");
 
   const QString span = "<span style=\"color:#ff0000\">甲乙</span>";

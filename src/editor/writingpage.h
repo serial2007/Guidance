@@ -1229,16 +1229,44 @@ public:
     }
     return rect;
   }
+  // Justification changes glyph positions across the entire visual line.
+  // Qt's native caret/selection damage only covers its own rounded advances.
+  QRect justifiedRow(const QTextCursor &cursor) const {
+    if (!cursor.blockFormat().alignment().testFlag(Qt::AlignJustify))
+      return {};
+    auto rect = cursorRect(cursor);
+    const auto b = cursor.block();
+    const auto line = b.layout()->lineForTextPosition(cursor.positionInBlock());
+    if (!line.isValid() || b.layout()->lineCount() < 2)
+      return {};
+    const int step = LayoutMeta::bodyStep(b);
+    if (step > 0) {
+      const int top = rect.top() + qRound(line.lineNumber() * step - line.y());
+      rect |= QRect(rect.left(), top, 1, step);
+    }
+    rect.setLeft(0);
+    rect.setRight(viewport()->width() - 1);
+    return rect.adjusted(0, -2, 0, 2).intersected(viewport()->rect());
+  }
   QRegion selectionEdges() const {
     const auto c = textCursor();
     QRegion area;
-    if (!c.hasSelection() || c.hasComplexSelection())
+    if (!c.hasSelection())
+      return justifiedRow(c);
+    if (c.hasComplexSelection())
       return area;
     // Qt repaints the intervening rows, but the two ends only extend to
     // the glyphs' natural line boxes. Both the tint and the inverted
     // selection cover the full row, including any extra line spacing.
     auto add = [&](int pos) {
-      const auto b = document()->findBlock(pos);
+      QTextCursor edge(document());
+      edge.setPosition(pos);
+      const auto row = justifiedRow(edge);
+      if (!row.isEmpty()) {
+        area += row;
+        return;
+      }
+      const auto b = edge.block();
       const auto start = cursorRect(QTextCursor(b)).topLeft();
       const auto line = b.layout()->lineForTextPosition(pos - b.position());
       if (line.isValid())
@@ -3184,13 +3212,11 @@ public:
                        "!?\\[[^\\]\\n]*\\]\\([^)\\n]+\\)"));
     if (inlineSyntax.match(text).hasMatch())
       return true;
-    // A clipboard containing just one italic or strike span also needs
-    // Markdown import. Limit lookahead to the same budget as live typing.
-    static const QRegularExpression single(
-        QStringLiteral(R"(([~*_])(?=\S)[^\r\n]{1,%1}(?<!\s)\1)").arg(SourceFormat::MaxEmphasisLength));
+    // A single italic or strike span can occupy the entire line.
+    static const QRegularExpression single(R"(([~*_])(?=\S)[^\r\n]+(?<!\s)\1)");
     return single.match(text).hasMatch();
   }
-  static void normalizeWebBody(QTextDocument &fragment, const QString &plain) {
+  static void normalizeWebBody(QTextDocument &fragment) {
     // Browser defaults such as text-align:left should not override the
     // notebook's paragraph preference. Keep deliberate right/center alignment.
     for (auto b = fragment.begin(); b.isValid(); b = b.next()) {
@@ -3201,7 +3227,6 @@ public:
         QTextCursor(b).setBlockFormat(f);
       }
     }
-    RichDocument::repairCachedEmphasis(&fragment, plain.isEmpty() ? fragment.toPlainText() : plain, true);
   }
   void finishPaste() {
     if (dirtyFirst.isValid() && dirtyLast.isValid() && afterInput) {
@@ -3541,7 +3566,7 @@ public:
             R"rx(<style\b[^>]*>[\s\S]*?</style\s*>|(<[a-z][^<>]*?)\sstyle\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))rx",
             QRegularExpression::CaseInsensitiveOption);
         fragment.setHtml(QString(html).replace(styles, "\\1"));
-        normalizeWebBody(fragment, plain);
+        normalizeWebBody(fragment);
         normalizeWebLinks(fragment, !origin.isEmpty() || !fragment.baseUrl().isLocalFile());
         preparePastedImages(fragment, image);
         splitHeadingImages(&fragment);
@@ -3549,7 +3574,7 @@ public:
         return;
       }
       fragment.setHtml(normalizeClipboardHtml(html));
-      normalizeWebBody(fragment, plain);
+      normalizeWebBody(fragment);
       normalizeWebLinks(fragment, !origin.isEmpty() || !fragment.baseUrl().isLocalFile());
       WebMeta::importColors(&fragment);
       for (auto *table : Markdown::tables(&fragment))
@@ -4529,6 +4554,13 @@ public:
     // Qt's preedit range includes the paragraph separator, so its inclusive
     // layout end also resets the next block's baseline before the first paint.
     const auto block = textCursor().block();
+    // Cancelling preedit resets Qt's layout without committing a text edit.
+    if (preeditOnly && event->preeditString().isEmpty() && !reflowing &&
+        block.blockFormat().alignment().testFlag(Qt::AlignJustify)) {
+      spaceBodyLines(block, block.next());
+      document()->documentLayout()->blockBoundingRect(block);
+      Justify::finish(block);
+    }
     alignEditedLines(block.position(), block.next().isValid() ? block.next().position() : block.position());
   }
   void openImageFile(const QString &path) {

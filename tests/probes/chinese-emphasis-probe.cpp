@@ -6,10 +6,40 @@ int run(int argc, char **argv) {
   auto check = [](bool ok, const char *reason) { if (!ok) qFatal("emphasis: %s", reason); };
   const QString original = "Linux 位于 " + QString(QChar(96)) + "/dev" + QChar(96) +
       "。**逻辑设备表（LUT）**保存，*斜体（A）*文字，~~删除（B）~~文字。";
-  const auto fixed = QString(original).replace("**保存", "** 保存").replace("*文字", "* 文字")
-                                       .replace("~~文字", "~~ 文字");
-  check(SourceFormat::repairEmphasis(original) == fixed && SourceFormat::repairEmphasis(fixed) == fixed,
-        "canonical edges");
+  {
+    const auto fcfs = QStringLiteral("**先来先服务（FCFS）**按进入就绪队列的顺序分配 CPU。");
+    QTextDocument doc;
+    Markdown::read(&doc, fcfs);
+    check(doc.toPlainText() == "先来先服务（FCFS）按进入就绪队列的顺序分配 CPU。" &&
+          doc.find("先来先服务（FCFS）").charFormat().fontWeight() >= QFont::Bold &&
+          doc.find("按进入").charFormat().fontWeight() < QFont::Bold &&
+          Markdown::write(&doc) == fcfs, "render punctuation flanking without rewriting FCFS");
+    for (const auto &mark : QStringList{"*", "**", "***", "_", "~", "~~"}) {
+      Markdown::read(&doc, "前" + mark + "（示例）" + mark + "后，正常**加粗**文本");
+      const auto f = doc.find("（示例）").charFormat();
+      check(doc.toPlainText() == "前（示例）后，正常加粗文本" &&
+            (f.fontWeight() >= QFont::Bold) == (mark == "**" || mark == "***") &&
+            f.fontItalic() == (mark == "*" || mark == "***") &&
+            f.fontUnderline() == (mark == "_") && f.fontStrikeOut() == mark.startsWith('~') &&
+            doc.find("加粗").charFormat().fontWeight() >= QFont::Bold &&
+            doc.find("后").charFormat().fontWeight() < QFont::Bold, "CJK emphasis boundaries");
+    }
+    const auto longLabel = QString("调度").repeated(700) + "（FCFS）";
+    Markdown::read(&doc, "**" + longLabel + "**按进入");
+    check(doc.find(longLabel).charFormat().fontWeight() >= QFont::Bold && doc.toPlainText() == longLabel + "按进入",
+          "render long CJK emphasis");
+    const auto protectedText = QStringLiteral(R"md(`**服务（A）**按`  \*\*服务（A）\*\*按  snake_case_name
+
+```
+**服务（A）**按
+```
+
+[**服务（A）**按](test.md))md");
+    Markdown::read(&doc, protectedText);
+    check(doc.toPlainText().count("**服务（A）**按") == 3 && doc.toPlainText().contains("snake_case_name") &&
+          doc.lastBlock().text() == "服务（A）按" && doc.lastBlock().begin().fragment().charFormat().isAnchor() &&
+          !doc.toPlainText().contains("<!---->"), "literal, code and link boundaries");
+  }
   for (int mask = 1; mask < 8; ++mask) {
     QTextCharFormat style;
     if (mask & 1) style.setFontWeight(QFont::Bold);
@@ -32,33 +62,85 @@ int run(int argc, char **argv) {
       check(Markdown::write(&doc, pure) == expected, "emphasis excludes edge whitespace only");
     check(doc.find("I/O ").charFormat() == style, "export preserves live typing style");
   }
-  QTextDocument old;
-  old.setPlainText("抽象。**逻辑设备表（LUT）**保存");
-  check(RichDocument::repairCachedEmphasis(&old, old.toPlainText()) &&
-        old.toPlainText() == "抽象。逻辑设备表（LUT） 保存" &&
-        old.find("逻辑设备表").charFormat().fontWeight() >= QFont::Bold, "previous cached literal");
-  const auto tick = QString(QChar(96));
-  const auto protectedText = tick + original.mid(original.indexOf("。")) + tick +
-      "\n~~~cpp\n" + original + "\n~~~\n$**甲）**乙$\n$$\n*甲）*乙\n$$\n"
-      "\\*\\*甲）\\*\\*乙\n[a](file:///目录/**甲）**乙)\n中文**正常**中文\n5~10 和 20~30";
-  check(SourceFormat::repairEmphasis(protectedText) == protectedText, "code, math, escape, URL, range");
-  for (QString mark : {"~", "~~", "*", "**", "***", "_", "__"}) {
-    for (const auto &gap : {QString("甲）\n乙"), QString("长").repeated(200) + "）"}) {
-      const auto source = mark + gap + mark + "丙";
+  const auto question = "1. 在单用户 PC 上，考虑下列 I/O 场景。（a）鼠标。（b）磁带机。" +
+      QString("测试文字").repeated(8) + "（c）磁盘。" + QString("中断驱动").repeated(8) + "应采用哪种方式？";
+  const auto answer = "答：（a）用中断和事件缓冲队列。" + QString("中文测试").repeated(20);
+  const auto spool = QStringLiteral("SPOOLing（外部设备联机并行操作，假脱机）");
+  for (bool pure : {false, true}) {
+    for (const auto &sample : {question.mid(3), answer, QString("中").repeated(77) + "CPU  可运行其他任务"}) {
       QTextDocument doc;
-      Markdown::read(&doc, source);
-      check(SourceFormat::repairEmphasis(source) == source && doc.toPlainText().count(mark) == 2,
-            "long or multiline delimiters stay literal");
+      QTextCursor c(&doc);
+      for (auto ch : sample) {
+        QTextCharFormat f;
+        f.setProperty(FontMeta::AutoFamily, true);
+        f.setFontFamilies({ch.unicode() < 128 ? "Latin" : "CJK"});
+        c.insertText(ch, f);
+      }
+      check(Markdown::write(&doc, pure) == sample, "font boundaries never introduce spaces or drop letters");
     }
+    const auto source = "**" + question + "**\n\n" + answer + "\n\n**中文**测试。**" + spool + "**";
+    auto saved = source;
+    for (int pass = 0; pass < 3; ++pass) {
+      QTextDocument doc;
+      Markdown::read(&doc, saved);
+      check(doc.begin().text() == question && doc.begin().next().text() == answer &&
+            doc.lastBlock().text() == "中文测试。" + spool &&
+            doc.find("应采用").charFormat().fontWeight() >= QFont::Bold &&
+            doc.find(spool).charFormat().fontWeight() >= QFont::Bold, "reopen long emphasis and adjacent text");
+      saved = Markdown::write(&doc, pure);
+      check(saved == source, "stable delimiters and spaces after repeated writes");
+    }
+    QTextDocument split;
+    QTextCursor c(&split);
+    QTextCharFormat f;
+    f.setFontWeight(QFont::Bold);
+    const auto lead = QString("输入输出。").repeated(14);
+    c.insertText(lead, f);
+    f.setFontItalic(false);
+    f.setProperty(FontMeta::AutoSize, true);
+    f.setProperty(FontMeta::AutoFamily, true);
+    c.insertText("SPOOLing", f);
+    f.setFontFamilies({"CJK"});
+    c.insertText(spool.mid(8), f);
+    c.insertText("。", QTextCharFormat());
+    const auto expected = "**" + lead + spool + "**。";
+    auto exported = Markdown::write(&split, pure);
+    for (int pass = 0; pass < 3; ++pass) {
+      check(exported == expected, "adjacent bold fragments have only one delimiter pair");
+      QTextDocument reopened;
+      Markdown::read(&reopened, exported);
+      check(reopened.toPlainText() == lead + spool + "。" &&
+            reopened.find(spool).charFormat().fontWeight() >= QFont::Bold,
+            "no literal stars introduced by reloading bold text");
+      exported = Markdown::write(&reopened, pure);
+    }
+    const auto stars = QStringLiteral("\\*").repeated(4);
+    const auto existing = stars + spool + stars;
+    QTextDocument literal;
+    Markdown::read(&literal, existing);
+    check(literal.toPlainText() == "****" + spool + "****" && Markdown::write(&literal, pure) == existing,
+          "existing escaped stars remain literal");
   }
-  for (const auto &sample : {QString("普通正文，无标记。\n").repeated(100000), original.repeated(20000),
-                             QString("*x ").repeated(300000)}) {
-    QElapsedTimer timer;
-    timer.start();
-    const auto result = SourceFormat::repairEmphasis(sample, true);
-    qInfo() << "emphasis chars" << sample.size() << "elapsed ms" << timer.elapsed();
-    check(!result.isEmpty(), "benchmark");
+  const auto pool = QString("缓冲区").repeated(17) + "链入 emq，链入 inq，等待输出的链入 outq。" +
+      QString("循环缓冲").repeated(20) + "收容输入 hin、提取输入 sin、收容输出 hout 或提取输出 sout。";
+  const auto semaphore = QString("互斥信号量MS ").repeated(5) +
+      "`Getbuf(type)`先等待RS，再等待MS，摘取队首，释放MS。`Putbuf(type,buf)`先取得MS，把缓冲区挂入队尾，"
+      "释放MS 后增加RS。不能占住队列互斥权再等待队列中出现资源。";
+  for (const auto &prefix : {QString("- "), QString("\t- "), QString("> "), QString("> > ")}) {
+    QTextDocument doc;
+    Markdown::read(&doc, prefix + answer);
+    check(Markdown::write(&doc, true).trimmed() == (prefix + answer).trimmed(),
+          "long list and quote retain structural markers without wrapping");
   }
+  const auto escaped = QStringLiteral(R"md(前\*\*中文\*\*后 \~文字\~ \_测试\_ `\*`
+
+```
+\*文字\*
+```)md");
+  QTextDocument literal;
+  Markdown::read(&literal, escaped);
+  check(literal.begin().text() == "前**中文**后 ~文字~ _测试_ \\*" &&
+        literal.lastBlock().text() == "\\*文字\\*", "escapes respect inline and block code");
   QTemporaryDir tmp;
   dataDirectory() = tmp.path();
   initializePreferences(preferences());
@@ -71,9 +153,9 @@ int run(int argc, char **argv) {
     app.processEvents();
     auto *doc = window.findChild<QTextEdit *>()->document();
     check(doc->begin().blockFormat().alignment() == Qt::AlignJustify, "mixed prose justified");
-    check(doc->find("逻辑设备表").charFormat().fontWeight() >= QFont::Bold &&
-          doc->find("斜体").charFormat().fontItalic() && doc->find("删除").charFormat().fontStrikeOut() &&
-          !doc->toPlainText().contains('*') && !doc->toPlainText().contains('~'), "render styles");
+    check(doc->find("逻辑设备表（LUT）").charFormat().fontWeight() >= QFont::Bold &&
+          doc->find("斜体（A）").charFormat().fontItalic() && doc->find("删除（B）").charFormat().fontStrikeOut() &&
+          !doc->toPlainText().contains("） 保存"), "styled rendering without inserted spaces");
     auto run = [&](const QString &name) {
       for (auto *a : window.findChildren<QAction *>())
         if (a->text() == name) { a->trigger(); app.processEvents(); return; }
@@ -85,36 +167,30 @@ int run(int argc, char **argv) {
     check(MdStore::readBytes(file, saved) && saved == original.toUtf8(), "no write on read");
     run("保存");
     run("保存");
-    check(MdStore::readBytes(file, saved) && saved == fixed.toUtf8(), "idempotent save");
-    if (raw)
-      check(window.findChild<QMarkdownTextEdit *>()->toPlainText() == fixed, "source updated");
-    if (!raw) {
-      auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
-      auto paste = [&](const QString &plain, const QString &html = {}) {
-        page->selectAll();
-        QMimeData mime;
-        mime.setText(plain);
-        if (!html.isEmpty())
-          mime.setHtml(html);
-        page->pasteMime(&mime, WritingPage::Paste::Rich);
-        app.processEvents();
-      };
-      paste("*斜体（A）*文字");
-      check(doc->find("斜体").charFormat().fontItalic(), "plain clipboard italic");
-      const auto body = QStringLiteral("抽象。**设备（LUT）**保存，*斜体*，~~删除（B）~~文字");
-      const auto web = "<section><p><strong>介绍</strong></p><p style='text-align:left'>" + body +
-                       "</p><p>结束</p></section>";
-      for (bool rich : {false, true}) {
-        if (rich)
-          run("Markdown");
-        paste("介绍\n" + body + "\n结束", web);
-        check(doc->find("设备").charFormat().fontWeight() >= QFont::Bold &&
-              doc->find("斜体").charFormat().fontItalic() && doc->find("删除").charFormat().fontStrikeOut() &&
-              doc->find("设备").blockFormat().alignment() == Qt::AlignJustify &&
-              !doc->toPlainText().contains('*'), "structured clipboard styles and alignment");
-      }
+    check(MdStore::readBytes(file, saved) && saved == original.toUtf8(), "explicit saves preserve source bytes");
+    if (raw) {
+      auto *source = window.findChild<QMarkdownTextEdit *>();
+      check(source->toPlainText() == original, "save leaves source untouched");
+      source->moveCursor(QTextCursor::End);
+      source->insertPlainText("末尾");
       run("保存");
-      check(MdStore::readBytes(file, saved) && !saved.contains("\\*"), "pasted markup saved");
+      check(MdStore::readBytes(file, saved) && saved == (original + "末尾").toUtf8(),
+            "editing source does not trigger repairs");
+    } else {
+      Editor *editor = nullptr;
+      for (auto *widget : window.findChildren<QWidget *>())
+        if ((editor = dynamic_cast<Editor *>(widget)))
+          break;
+      check(editor, "editor");
+      const auto mixed = pool + "\n\n" + semaphore;
+      auto value = mixed;
+      for (int pass = 0; pass < 4; ++pass) {
+        editor->load(value, {});
+        doc = window.findChild<QTextEdit *>()->document();
+        check(doc->find("Putbuf(type,buf)").charFormat().fontFixedPitch(), "inline code reopens");
+        value = Markdown::write(doc, pass % 2 == 0);
+        check(value == mixed, "no extra spaces around Latin runs or inside code");
+      }
     }
     check(window.close(), "close");
   }

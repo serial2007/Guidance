@@ -14,7 +14,7 @@ const QString usageNotes = QStringLiteral(
     "范围：--notebook 目录或索引路径，默认上次使用的笔记本。--root ID 包含该词条及子树。\n"
     "分页：--offset 从 0 开始，--limit 默认 100；用 next 继续，null 表示结束。行号从 1 开始。\n"
     "正文：--text 文本、--stdin、--input UTF-8文件 三选一；--if-match 使用 read 返回的 revision。\n"
-    "排版：先查 locate。htmlStatus 为 disabled 表示配套 HTML 异常，已停用排版和自动保存。版本号不同不影响加载。\n"
+    "排版随正文保存。htmlStatus 为 disabled 表示旧版 HTML 异常，已停用旧排版和自动保存。\n"
     "层级：--parent 同栏父项，--owner 词条所属图鉴，--top 图鉴根目录。\n"
     "私密：默认排除私密词条和后代。--private 显式包含；窗口还须已开启私密视图。\n"
     "结果：一行 UTF-8 JSON。退出码 0 成功，1 操作失败，2 参数错误，3 未找到，4 冲突或只读。");
@@ -31,14 +31,14 @@ const QList<Command> &commands() {
     {"笔记本","info","","","查看笔记本位置、版本、词条数和正文大小","info"},
     {"笔记本","init","","","在指定目录新建笔记本","init --notebook ./笔记"},
     {"笔记本","list","",page,"按目录层级列出词条、ID 和路径","list --limit 20"},
-    {"笔记本","locate","ID","standalone","定位正文、配套 HTML、图片目录和词条层级；独立文件用 --standalone 路径","locate --file 读书笔记"},
+    {"笔记本","locate","ID","standalone","定位正文、旧配套文件、图片目录和词条层级；独立文件用 --standalone 路径","locate --file 读书笔记"},
     {"笔记本","check","",page,"检查缺失正文、排版签名和图片引用，按问题分页","check"},
     {"笔记本","portable","目录","","将已保存的笔记本、挂载图鉴及引用的资源导出到空目录，--private 包含私密词条","portable ./副本"},
     {"笔记本","index","","rebuild clear-private","增量更新本机全文索引，--rebuild 重建，--private 包含私密词条，--clear-private 清除私密索引","index --rebuild"},
     {"查询","history","ID","","列出本机保留的历史版本，最新的在前","history --file 日记"},
-    {"编辑","restore","ID 版本","if-match","从历史还原正文和配套排版，版本取自 history 的 id","restore --file 日记 版本"},
+    {"编辑","restore","ID 版本","if-match","从历史还原正文和样式，版本取自 history 的 id","restore --file 日记 版本"},
     {"笔记本","export","文件","","导出 ZIP；导出 EPUB 时用 --root 指定图鉴","export 笔记.zip"},
-    {"查询","read","ID","start end html standalone","读取 Markdown 和版本，可按起止行截取（含首尾）。--html 读取配套 HTML 原文；--standalone 路径读取独立文件","read --path main/读书笔记/README.md --start 1 --end 20"},
+    {"查询","read","ID","start end html standalone","读取 Markdown 和版本，可按起止行截取（含首尾）。--html 读取旧版配套 HTML 原文；--standalone 路径读取独立文件","read --path main/读书笔记/README.md --start 1 --end 20"},
     {"查询","search","关键词",page+" titles words "+search,"--words 使用分词匹配；查标题和正文，返回片段与行号；--titles 只查标题，--exact 关闭简繁通用","search 复习 --limit 10"},
     {"查询","search:context","关键词",page+" words "+search,"逐行查正文，返回文件、行号和行文本","search:context 复习"},
     {"查询","outline","ID","offset limit","提取 Markdown 标题、层级和行号","outline --file 读书笔记"},
@@ -52,7 +52,7 @@ const QList<Command> &commands() {
     {"编辑","create","标题",targets+" secret mount mkdir "+input,"默认新建图鉴，--owner 图鉴ID 新建词条；--mount 目录 直接关联目录内的 README.md 和 atlas.json，只识别本层未登记的 Markdown；--secret 与 --private 同用","create 读书笔记 --text \"# 书单\""},
     {"编辑","mount","ID 路径","mkdir","把没有词条的图鉴移入目录，首页为 README.md。已有图鉴用 create 标题 --mount 目录 关联。--mkdir 新建目录","mount 图鉴ID ../资料"},
     {"编辑","unmount","ID","","解除图鉴挂载，保留外部目录和文件","unmount 图鉴ID"},
-    {"编辑","write","ID",edit+" html html-input if-html-match raw standalone","默认保留未变排版。--html 单改排版；--html-input 文件 同时提交两份；--raw 只写正文，原排版可能失效。独立文件用 --standalone 路径","write --file 读书笔记 --input 草稿.md --html-input 草稿.md.html"},
+    {"编辑","write","ID",edit+" html html-input if-html-match raw standalone","正文和样式写入同一文件。--html 或 --html-input 文件 导入旧排版。--raw 仅更新正文。独立文件用 --standalone 路径","write --file 读书笔记 --input 草稿.md"},
     {"编辑","append","ID",edit,"在正文末尾追加，不自动换行","append --file 读书笔记 --stdin"},
     {"编辑","prepend","ID",edit,"在正文开头插入，不自动换行","prepend --file 读书笔记 --stdin"},
     {"编辑","replace","ID 原文",edit+" all","精确替换唯一片段；--all 替换全部","replace --file 读书笔记 书单 --text 阅读计划"},

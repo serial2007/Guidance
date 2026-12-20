@@ -410,61 +410,6 @@ inline QString write(QTextDocument *doc) {
          QJsonDocument(blocks).toJson(QJsonDocument::Compact).toBase64() +
          "-->";
 }
-// A cache created by an older parser can still contain literal delimiters.
-// Touch only exact damaged spans also found in the Markdown. Keep the other
-// character and paragraph properties (including explicit alignment) intact.
-inline bool repairCachedEmphasis(QTextDocument *doc, const QString &markdown, bool clipboard = false) {
-  QList<SourceFormat::EmphasisPair> pairs;
-  SourceFormat::repairEmphasis(markdown, false, nullptr, &pairs, clipboard);
-  if (pairs.isEmpty())
-    return false;
-  QSet<QStringView> damaged;
-  for (const auto &pair : std::as_const(pairs))
-    damaged.insert(QStringView(markdown).mid(pair.start, pair.end - pair.start));
-  QTextCursor cursor(doc);
-  bool changed = false;
-  cursor.beginEditBlock();
-  for (auto block = doc->begin(); block.isValid(); block = block.next()) {
-    if (Markdown::code(block))
-      continue;
-    const auto line = block.text();
-    pairs.clear();
-    SourceFormat::repairEmphasis(line, false, nullptr, &pairs, clipboard);
-    int right = line.size();
-    for (auto it = pairs.crbegin(); it != pairs.crend(); ++it) {
-      if (it->end > right || !damaged.contains(QStringView(line).mid(it->start, it->end - it->start)))
-        continue;
-      const int start = block.position() + it->start, end = block.position() + it->end;
-      cursor.setPosition(start + it->width);
-      if (cursor.charFormat().fontFixedPitch())
-        continue;
-      const auto mark = line.at(it->start);
-      QTextCharFormat style;
-      if (mark == '~')
-        style.setFontStrikeOut(true);
-      else if (mark == '_' && it->width == 1)
-        style.setFontUnderline(true);
-      else {
-        if (it->width > 1)
-          style.setFontWeight(QFont::Bold);
-        if (it->width != 2)
-          style.setFontItalic(true);
-      }
-      cursor.setPosition(end - it->width, QTextCursor::KeepAnchor);
-      cursor.mergeCharFormat(style);
-      cursor.setPosition(end - it->width);
-      cursor.setPosition(end, QTextCursor::KeepAnchor);
-      cursor.insertText(it->after ? " " : "", cursor.charFormat());
-      cursor.setPosition(start);
-      cursor.setPosition(start + it->width, QTextCursor::KeepAnchor);
-      cursor.insertText(it->before ? " " : "", cursor.charFormat());
-      right = it->start;
-      changed = true;
-    }
-  }
-  cursor.endEditBlock();
-  return changed;
-}
 inline bool read(QTextDocument *doc, const QString &html) {
   int pos = html.lastIndexOf("\n<!--Guidance:");
   if (pos < 0)

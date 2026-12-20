@@ -271,6 +271,7 @@ def test(exe, home):
         run("append", "--text", "编辑", "--window", standalone)
         run("save", "--window", standalone)
         assert "独立编辑" in note.read_text(encoding="utf-16")
+        (home / "独立.md.html").write_bytes(b"invalid legacy style")
         damaged = launch(home / "独立.md")
         status = run("read", "--window", damaged)
         assert status["warning"] and status["htmlStatus"] == "disabled" and not status["autoSave"]
@@ -287,30 +288,31 @@ def test_companions(run, disk, home, version):
     raw = "<html><body><b>你好</b></body></html>\n<!--Guidance:W10=-->"
     disk("write", entry, "--html", "--text", raw)
     info = disk("read", entry)
-    assert info["warning"] and info["htmlStatus"] == "valid"
-    original = disk("read", "--path", html)["html"]
-    assert original.endswith(raw) and version in original
+    assert info["markdown"] == "**你好**" and not html.exists() and not info["hasHtml"]
+    original = f'<!-- Guidance file version="{version}" sha256="{info["revision"]}" -->\n' + raw
+    html.write_bytes(original.encode())
+    info = disk("read", entry)
+    assert info["warning"] and disk("read", "--path", html)["html"] == original
     html.write_bytes(original.replace(version, "20990101", 1).encode())
     assert disk("read", entry)["htmlStatus"] == "valid"
     disk("write", entry, "--html", "--text", raw, "--if-match", info["htmlRevision"], code=4)
-    updated = original.replace("你好", "再见")
     temp = home / "排版.html"
-    temp.write_bytes(updated.encode())
+    temp.write_bytes(original.replace("你好", "再见").encode())
+    disk("write", entry, "--text", "不匹配", "--html-input", temp, "--if-match", info["revision"], code=4)
     disk("write", entry, "--text", "再见", "--html-input", temp, "--if-match", info["revision"])
-    assert hashlib.sha256(file.read_bytes()).hexdigest() in html.read_text(encoding="utf-8")
+    assert not html.exists() and file.read_bytes() == "**再见**".encode()
     external = home / "独立.md"
-    external.write_bytes(file.read_bytes())
-    run("write", "--standalone", external, "--html", "--text", html.read_text(encoding="utf-8"))
-    assert run("read", "--standalone", external)["warning"]
-    run("write", "--standalone", external, "--raw", "--text", "只写正文")
-    assert run("read", "--standalone", external)["htmlStatus"] == "disabled"
-    html.write_bytes(html.read_bytes().replace(b"W10=", b"!!!!"))
+    external.write_bytes("你好".encode())
+    run("write", "--standalone", external, "--html", "--text", raw)
+    assert external.read_bytes() == "**你好**".encode() and not Path(str(external)+".html").exists()
+    html.write_bytes((f'<!-- Guidance file version="{version}" sha256="{hashlib.sha256(file.read_bytes()).hexdigest()}" -->\n' +
+                      raw.replace("W10=", "!!!!")).encode())
     damaged = html.read_bytes()
     report = disk("read", entry)
     assert report["warning"] and not report["autoSave"] and report["htmlStatus"] == "disabled"
     disk("append", entry, "--text", "错误", code=4)
     disk("read", entry, "--html", code=4)
-    assert html.read_bytes() == damaged and file.read_bytes() == "再见".encode()
+    assert html.read_bytes() == damaged and file.read_bytes() == "**再见**".encode()
     html.unlink()
     disk("delete", entry)
 

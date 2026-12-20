@@ -294,17 +294,17 @@ QJsonObject changeMount(const QDir &dir, const Index &index, QJsonObject atlas,
           if (dir.exists(file))
             return fail("目标目录已有 README.md，未覆盖。", 4);
           const auto from = QFileInfo(source).absoluteDir();
-          if (!MdStore::copyAssets(from, QDir(folder), body, error))
+          if (!MdStore::mergeLegacy(body, rich, error) ||
+              !MdStore::copyAssets(from, QDir(folder), body, error))
             return fail(error, 4);
           MdStore::rebaseLinks(body, from, QDir(folder));
-          MdStore::rebaseLinks(rich, from, QDir(folder), true);
         }
       }
       if (dir.exists(file)) {
         if (r.contains("text"))
           return fail("目标目录已有 README.md，未覆盖。", 4);
       } else if (dir.exists(MdStore::richFile(file)) ||
-                 !batch.stageEntry(dir, file, body, rich, bom, rev, error)) {
+                 !batch.stageEntry(dir, file, body, bom, rev, error)) {
         return fail(error.isEmpty() ? "目标目录已有排版文件。" : error, 4);
       }
       atlas["file"] = file;
@@ -656,10 +656,9 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
       }
       if (!before.isEmpty() && !row["implicit"].toBool()) {
         const auto from = QFileInfo(dir, before).absoluteDir(), to = QFileInfo(dir, next).absoluteDir();
-        if (!MdStore::copyAssets(from, to, md, error))
+        if (!MdStore::mergeLegacy(md, html, error) || !MdStore::copyAssets(from, to, md, error))
           return fail(error, 4);
         MdStore::rebaseLinks(md, from, to);
-        MdStore::rebaseLinks(html, from, to, true);
         if (!copy) {
           const auto full = dir.filePath(before);
           const auto style = MdStore::readFileStyle(full, rev);
@@ -669,7 +668,7 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
         }
       }
       rev.clear();
-      if (!row["implicit"].toBool() && !batch.stageEntry(dir, next, md, html, marker, rev, error))
+      if (!row["implicit"].toBool() && !batch.stageEntry(dir, next, md, marker, rev, error))
         return fail(error, 4);
       row["file"] = next;
       rows[updated.position.value(key)] = row;
@@ -681,12 +680,15 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
     updated.rows = rows;
     result["entry"] = updated.describe(id);
   } else {
+    if (!MdStore::mergeLegacy(body, rich, error))
+      return fail(error, 4);
+    rich.clear();
     result = editBody(r, body, rich, cache);
     if (!result["ok"].toBool())
       return result;
   }
   if (!changeIndex && result["changed"].toBool()) {
-    if (!batch.stageEntry(dir, file, body, rich, bom, revision, error))
+    if (!batch.stageEntry(dir, file, body, bom, revision, error))
       return fail(error, 4);
   }
   if (changeIndex && !batch.stageIndex(dir, rows, indexRevision, error))

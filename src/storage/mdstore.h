@@ -6,7 +6,7 @@ namespace MdStore {
 // Size of an entire library, independent of the limits on a single import or CLI page.
 inline constexpr int MaxLibraryNodes = 1'100'000;
 constexpr qint64 MaxBytes = 64LL << 20;
-QRegularExpressionMatchIterator imageLinks(const QString &body);
+QSet<QString> imageAssets(const QString &body);
 QByteArray hash(const QByteArray &bytes);
 bool readBytes(const QString &path, QByteArray &bytes);
 inline constexpr auto Version = GUIDANCE_FORMAT_VERSION;
@@ -40,8 +40,7 @@ bool readAtlas(const QDir &dir, const QJsonObject &ref, QJsonArray &items, QSet<
 bool copyAssets(const QDir &from, const QDir &to, const QString &body, QString &error);
 bool readEntry(const QDir &dir, const QString &file, QString &body,
                QString &rich, bool &bom, QByteArray &revision);
-// Entries and standalone files share a sibling HTML document keyed to the text
-// revision. Track both revisions to detect concurrent window edits.
+// Read-only compatibility with signed sibling HTML from older releases.
 struct FileStyle {
   QString html;
   QByteArray revision;
@@ -49,7 +48,8 @@ struct FileStyle {
   QString version;
 };
 FileStyle readFileStyle(const QString &file, const QByteArray &textRevision);
-QByteArray styleHeader(const QByteArray &textRevision);
+FileStyle decodeFileStyle(const QByteArray &bytes, const QByteArray &textRevision);
+bool mergeLegacy(QString &body, const QString &rich, QString &error);
 bool validStyle(const QString &html);
 class SaveBatch {
   struct Change {
@@ -69,10 +69,9 @@ public:
                   QString &error, QByteArray *next = nullptr);
   bool stage(const QString &path, std::optional<QByteArray> bytes,
              QString &error, const QByteArray *expected = nullptr);
-  bool stageFileStyle(const QString &file, const QByteArray &textRevision,
-                      FileStyle &style, QString &error);
+  bool retireStyle(const QString &file, const FileStyle &style, QString &error);
   bool stageEntry(const QDir &dir, const QString &file, const QString &body,
-                  const QString &rich, bool bom, QByteArray &revision,
+                  bool bom, QByteArray &revision,
                   QString &error);
   bool commit(QString &error);
 };

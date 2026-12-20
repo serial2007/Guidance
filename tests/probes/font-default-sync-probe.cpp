@@ -220,8 +220,8 @@ int run(int argc,char**argv){
     req(zh.background().color() == QColor("#000000") && zh.background().style() != Qt::NoBrush &&
         en.foreground().color() == QColor("#1f1f1f"), "native highlight and foreground");
     const auto md = Markdown::write(doc);
-    req(md.count("font-family:" + missing) == 1 && !md.contains("color:") &&
-        !md.contains("（无效）"), "logical web family without color CSS");
+    req(md.count("font-family:" + missing) == 1 && md.contains("color:#1f1f1f") &&
+        !md.contains("（无效）"), "logical web family with inline colors");
     page->setTextCursor(doc->find("緒價值（Emotional Value）"));
     page->setFocus();
     app.processEvents();
@@ -243,8 +243,8 @@ int run(int argc,char**argv){
   auto copy = verifyWeb();
   ed->showSource(true);
   const auto source = ed->findChild<QMarkdownTextEdit *>()->toPlainText();
-  req(!source.contains("color:") && source.contains("緒價值（Emotional Value）"),
-      "source view omits web colors and script boundaries");
+  req(source.contains("color:#1f1f1f") && source.contains("緒價值（Emotional Value）"),
+      "source includes web colors without script boundaries");
   ed->showSource(false);
   ed->load(Markdown::write(page->document()), RichDocument::write(page->document()));
   verifyWeb();

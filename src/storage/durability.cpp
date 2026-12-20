@@ -569,9 +569,30 @@ bool restoreVersion(const QDir &book, const QString &absoluteFile, const QString
   }
   if (!text)
     return fail(error, "找不到历史版本：" + id);
+  if (html) {
+    const auto style = decodeFileStyle(*html, hash(*text));
+    if (!style.problem.isEmpty())
+      return fail(error, style.problem);
+    const auto encoding = QStringConverter::encodingForData(*text);
+    QStringDecoder decoder(encoding.value_or(QStringConverter::Utf8), QStringConverter::Flag::Stateless);
+    const QString original = decoder.decode(*text);
+    if (decoder.hasError())
+      return fail(error, "无法解码历史正文。");
+    auto body = original;
+    if (!mergeLegacy(body, style.html, error))
+      return false;
+    if (body != original) {
+      QStringEncoder encoder(encoding.value_or(QStringConverter::Utf8), QStringConverter::Flag::Stateless);
+      if (encoding)
+        body.prepend(QChar::ByteOrderMark);
+      *text = encoder.encode(body);
+      if (encoder.hasError())
+        return fail(error, "无法编码历史正文。");
+    }
+  }
   SaveBatch batch;
   batch.setNotebook(book);
   return batch.stage(file, text, error, &expectedTextRevision) &&
-         batch.stage(richFile(file), html, error, &expectedHtmlRevision) && batch.commit(error);
+         batch.stage(richFile(file), std::nullopt, error, &expectedHtmlRevision) && batch.commit(error);
 }
 } // namespace MdStore

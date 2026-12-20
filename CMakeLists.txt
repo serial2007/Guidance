@@ -175,7 +175,17 @@ if(GUIDANCE_BUILD_TESTS)
       ENVIRONMENT "${test_env};GUIDANCE_PROBE=${name}")
   endforeach()
   set_tests_properties(corpus-render-probe PROPERTIES FIXTURES_REQUIRED corpus)
+  if(WIN32)
+    # Exercise native font shaping (notably the Times New Roman "A " pair).
+    # The probe keeps its editor hidden and does not access the clipboard.
+    add_test(NAME mixed-prose-windows COMMAND GuidanceProbes -platform windows)
+    set_tests_properties(mixed-prose-windows PROPERTIES
+      ENVIRONMENT "${test_env};GUIDANCE_PROBE=mixed-prose-probe")
+  endif()
   foreach(scale IN ITEMS 1.25 1.5 1.75 2)
+    add_test(NAME mixed-prose-${scale} COMMAND GuidanceProbes ${scale})
+    set_tests_properties(mixed-prose-${scale} PROPERTIES
+      ENVIRONMENT "${test_env};GUIDANCE_PROBE=mixed-prose-probe")
     add_test(NAME image-sampling-${scale} COMMAND GuidanceProbes ${scale})
     set_tests_properties(image-sampling-${scale} PROPERTIES
       ENVIRONMENT "${test_env};GUIDANCE_PROBE=image-sampling-probe")

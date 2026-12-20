@@ -64,6 +64,27 @@ int run(int argc, char **argv) {
     if (!MdStore::readBytes(shared, bytes) || (bytes != a && bytes != b))
       qFatal("concurrent renders must leave one complete file");
   }
+  // Background results must never be mistaken for the foreground request.
+  QList<Formula::RenderTask> warm;
+  for (int i = 0; i < 24; ++i)
+    warm.append({QString("a_{%1}+b").arg(i), false});
+  auto &pool = Formula::mathjaxPool();
+  pool.anticipate(warm);
+  const auto foreground = pool.renderOne("z+17", false);
+  if (foreground.isEmpty() || foreground != pool.renderOne("z+17", false))
+    qFatal("foreground formula mixed with speculative work");
+  QString preview;
+  QElapsedTimer wait;
+  wait.start();
+  while (preview.isEmpty() && wait.elapsed() < 10000) {
+    preview = pool.take("I\na_{0}+b");
+    if (preview.isEmpty())
+      QThread::msleep(5);
+  }
+  pool.anticipate({});
+  if (preview.isEmpty() || preview != pool.renderOne("a_{0}+b", false) ||
+      root.exists(Formula::cacheName("a_{0}+b", false)))
+    qFatal("speculative result must match and stay in memory");
   const auto format = Formula::makeFormat("x+1", false, 12, 1);
   Formula::flushAssets();
   const auto path = Formula::cachePath(Formula::cacheName("x+1", false));

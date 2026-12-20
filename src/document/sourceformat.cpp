@@ -1,209 +1,9 @@
 #include "document/sourceformat.h"
-#include "document/rawcode.h"
-#include <QVarLengthArray>
 #include <algorithm>
 #include "editor/monometrics.h"
 #include <QRegularExpression>
 
 namespace SourceFormat {
-// CommonMark punctuation flanking fails for e.g. **设备（LUT）**保存.
-// Scan delimiter runs once. Only the display copy quotes unmatched marks;
-// the saved source receives only unambiguous paired corrections.
-QString repairEmphasis(const QString &source, bool display, QList<int> *spaces,
-                       QList<EmphasisPair> *pairs, bool clipboard, const QString &literalToken) {
-  if (!source.contains('*') && !source.contains('~') && !source.contains('_'))
-    return source;
-  const QStringView text(source);
-  QString result, fence;
-  int copied = 0;
-  auto insert = [&](int at, QChar ch) {
-    if (result.isNull())
-      result.reserve(source.size());
-    result += text.mid(copied, at - copied);
-    result += ch;
-    copied = at;
-    if (spaces && ch == ' ')
-      spaces->append(at);
-  };
-  struct Mark {
-    int at, width;
-    bool paired = false, spaceBefore = false, spaceAfter = false, literal = false;
-  };
-  QVarLengthArray<Mark, 32> marks;
-  QStringView protectedEnd;
-  for (int base = 0, next; base < text.size(); base = next) {
-    int end = text.indexOf('\n', base);
-    if (end < 0)
-      end = text.size();
-    next = end + 1;
-    const auto line = text.mid(base, end - base);
-    auto trimmed = line.trimmed();
-    while (trimmed.startsWith('>'))
-      trimmed = trimmed.mid(1).trimmed();
-    if (protectedEnd.isEmpty() && RawCode::fencedLine(trimmed, fence))
-      continue;
-    if (protectedEnd.isEmpty() && (line.startsWith(u"    ") || line.startsWith('\t')))
-      continue;
-    if (trimmed.isEmpty())
-      continue;
-    if (protectedEnd.isEmpty() && !line.contains('*') && !line.contains('_') &&
-        !line.contains('~') && !line.contains(u"$$") && !line.contains('<'))
-      continue;
-    if ((trimmed.front() == '*' || trimmed.front() == '_') && trimmed.size() >= 3 &&
-        std::all_of(trimmed.begin(), trimmed.end(), [&](QChar c) { return c == trimmed.front() || c.isSpace(); }))
-      continue; // thematic break
-    marks.clear();
-    int pending[3][4] = {};
-    auto flushMarks = [&](int count) {
-      for (int n = 0; n < count; ++n) {
-        const auto &m = marks[n];
-        if (m.literal) {
-          if (result.isNull())
-            result.reserve(source.size());
-          result += text.mid(copied, base + m.at - copied);
-          result += literalToken;
-          result += QChar('0' + (line[m.at + 1] == '*' ? 0 : line[m.at + 1] == '~' ? 1 : 2));
-          copied = base + m.at + 2;
-          continue;
-        }
-        if (m.spaceBefore)
-          insert(base + m.at, ' ');
-        if (m.spaceAfter)
-          insert(base + m.at + m.width, ' ');
-        if (display && !m.paired)
-          for (int k = 0; k < m.width; ++k)
-            insert(base + m.at + k, '\\');
-      }
-    };
-    auto at = [&](int i) -> QChar { return i < 0 || i >= line.size() ? QChar(' ') : line[i]; };
-    auto punctuation = [](QChar c) { return c.isPunct() || c.isSymbol(); };
-    auto han = [](QChar c) { return c.script() == QChar::Script_Han; };
-    for (int i = 0; i < line.size();) {
-      const auto ch = line[i];
-      if (!protectedEnd.isEmpty()) {
-        const int close = line.indexOf(protectedEnd, i, Qt::CaseInsensitive);
-        if (close < 0)
-          break;
-        i = close + protectedEnd.size();
-        protectedEnd = {};
-        continue;
-      }
-      if (marks.size() >= 256) {
-        constexpr int batch = 128;
-        flushMarks(batch);
-        marks.remove(0, batch);
-        for (auto &group : pending)
-          for (auto &index : group)
-            index = qMax(0, index - batch);
-      }
-      if (ch == '\\') {
-        // Preserve authors' escapes across a second Markdown export. The
-        // backslashes introduced solely for display never get this token.
-        if (!literalToken.isEmpty() && (at(i + 1) == '*' || at(i + 1) == '~' || at(i + 1) == '_'))
-          marks.append({i, 2, false, false, false, true});
-        i += 2;
-        continue;
-      }
-      if (ch == '<') {
-        if (line.mid(i).startsWith(u"<!--")) {
-          protectedEnd = u"-->";
-          i += 4;
-          continue;
-        }
-        if (line.mid(i).startsWith(u"<pre", Qt::CaseInsensitive))
-          protectedEnd = u"</pre>";
-        else if (line.mid(i).startsWith(u"<code", Qt::CaseInsensitive))
-          protectedEnd = u"</code>";
-        const int close = line.indexOf('>', i + 1);
-        if (close < 0)
-          break;
-        i = close + 1;
-        continue;
-      }
-      if (ch == ']' && at(i + 1) == '(') {
-        int depth = 1;
-        i += 2;
-        while (i < line.size() && depth) {
-          const auto c = line[i++];
-          if (c == '\\') ++i;
-          else if (c == '(') ++depth;
-          else if (c == ')') --depth;
-        }
-        continue;
-      }
-      if (ch == ':' && line.mid(i).startsWith(u"://")) {
-        while (i < line.size() && !line[i].isSpace()) ++i;
-        continue;
-      }
-      if (ch == '$' && at(i + 1) == '$') {
-        protectedEnd = u"$$";
-        i += 2;
-        continue;
-      }
-      if (ch == '$' || ch == QChar(0x60)) {
-        const int start = i++;
-        while (at(i) == ch) ++i;
-        const int length = i - start;
-        while (i < line.size()) {
-          if (ch == '$' && line[i] == '\\') {
-            i += 2;
-            continue;
-          }
-          if (line[i] != ch) {
-            ++i;
-            continue;
-          }
-          const int close = i++;
-          while (at(i) == ch) ++i;
-          if (i - close == length)
-            break;
-        }
-        continue;
-      }
-      if (ch != '*' && ch != '~' && ch != '_') {
-        ++i;
-        continue;
-      }
-      const int start = i++;
-      while (at(i) == ch) ++i;
-      const int width = i - start;
-      const auto before = at(start - 1), after = at(i);
-      if (width > (ch == '~' ? 2 : 3) ||
-          (ch == '*' && width == 1 && after.isSpace() && line.data() + start == trimmed.data()))
-        continue;
-      if (ch == '_' && before.isLetterOrNumber() && after.isLetterOrNumber() && !han(before) && !han(after))
-        continue; // identifiers
-      auto &slot = pending[ch == '*' ? 0 : ch == '_' ? 1 : 2][width];
-      marks.append({start, width});
-      if (ch == '~' && before.isDigit() && after.isDigit())
-        continue;
-      if (slot && !before.isSpace()) {
-        auto &open = marks[slot - 1];
-        const auto inside = line.mid(open.at + width, start - open.at - width);
-        if (!inside.isEmpty() && inside.size() <= MaxEmphasisLength) {
-          const auto left = at(open.at - 1);
-          const bool cjk = han(left) || han(after) || han(inside.front()) || han(inside.back());
-          open.paired = marks.last().paired = true;
-          if (cjk) {
-            open.spaceBefore = left.isLetterOrNumber() && (punctuation(inside.front()) || ch == '_');
-            marks.last().spaceAfter = after.isLetterOrNumber() && (punctuation(inside.back()) || ch == '_');
-          }
-          if (pairs && (open.spaceBefore || marks.last().spaceAfter || (clipboard && cjk)))
-            pairs->append({base + open.at, base + i, width, open.spaceBefore, marks.last().spaceAfter});
-          slot = 0;
-          continue;
-        }
-      }
-      slot = after.isSpace() ? 0 : int(marks.size());
-    }
-    flushMarks(marks.size());
-  }
-  if (result.isNull())
-    return source;
-  result += text.mid(copied);
-  return result;
-}
-
 void Origins::reset(const QString &source, const QString &html) {
   *this = {};
   if (html.isEmpty() && !source.contains("<!--guidance-"))
@@ -609,7 +409,7 @@ QString withoutProperty(const QString &css, const QString &property) {
 }
 
 // Keep declarations the Markdown writer does not generate.
-static QString extraCss(QString &tag) {
+static QString extraCss(QString &tag, bool preserveSpaces) {
   static const QRegularExpression attribute(R"rx(\sstyle\s*=\s*(["'])(.*?)\1)rx",
                                             QRegularExpression::CaseInsensitiveOption);
   const auto attr = attribute.match(tag);
@@ -628,7 +428,16 @@ static QString extraCss(QString &tag) {
     if (variable || !native.match(rule).hasMatch())
       keep << rule;
   }
-  if (!keep.isEmpty())
+  // Only the parser copy gets this rule. Qt would otherwise drop a
+  // leading space and collapse repeated spaces inside each HTML fragment.
+  if (preserveSpaces) {
+    if (!attr.hasMatch()) {
+      tag.insert(tag.size() - 1, " style=\"white-space:pre-wrap\"");
+      return {};
+    }
+    render << "white-space:pre-wrap";
+  }
+  if (preserveSpaces || !keep.isEmpty())
     tag.replace(attr.capturedStart(2), attr.capturedLength(2),
                 render.join(';').toHtmlEscaped().replace('\'', "&#39;"));
   return keep.join(';');
@@ -648,7 +457,7 @@ QString anchorId(const QString &tag) {
 // swallow the rest of the document. Balance each physical line for Qt
 // only; leave the editable source and code samples untouched.
 QString splitStyles(const QString &text, const QString &marker, QStringList *extra, QStringList *anchors,
-                    const QString &tab) {
+                    const QString &tab, QStringList *paragraphs) {
   if (!text.contains("style", Qt::CaseInsensitive) && !text.contains("</span", Qt::CaseInsensitive) &&
       !text.contains("</a>", Qt::CaseInsensitive))
     return text;
@@ -691,6 +500,13 @@ QString splitStyles(const QString &text, const QString &marker, QStringList *ext
     // Qt drops empty HTML anchors. Pass their IDs through the Markdown
     // importer without interpreting code samples as destinations.
     if (anchors && open.capturedEnd() == m.capturedStart()) {
+      if (paragraphs && open.captured().startsWith("<span data-guidance-block style=\"")) {
+        const auto css = open.captured().section('"', 1, 1);
+        edits.append({int(open.capturedStart()), int(m.capturedEnd() - open.capturedStart()),
+                      marker + "p" + QString::number(paragraphs->size()) + marker});
+        paragraphs->append(css);
+        continue;
+      }
       const auto id = anchorId(open.captured());
       if (!id.isEmpty()) {
         edits.append({int(open.capturedStart()), int(m.capturedEnd() - open.capturedStart()),
@@ -702,11 +518,12 @@ QString splitStyles(const QString &text, const QString &marker, QStringList *ext
     const auto body = text.mid(open.capturedEnd(), m.capturedStart() - open.capturedEnd());
     // Qt's inline HTML importer collapses tabs to spaces, including inside links.
     const bool protectTabs = !tab.isEmpty() && body.contains('\t');
-    if (!protectTabs && !style.match(open.captured()).hasMatch())
+    const bool protectSpaces = extra && (body.startsWith(' ') || body.contains("  ") || body.contains("\n "));
+    if (!protectSpaces && !protectTabs && !style.match(open.captured()).hasMatch())
       continue;
     auto tag = open.captured();
-    const auto css = extra ? extraCss(tag) : QString();
-    if ((!protectTabs && css.isEmpty() && !body.isEmpty() && !body.contains('\n')) || body.contains('<'))
+    const auto css = extra ? extraCss(tag, protectSpaces) : QString();
+    if ((!protectSpaces && !protectTabs && css.isEmpty() && !body.isEmpty() && !body.contains('\n')) || body.contains('<'))
       continue;
     auto lines = body.split('\n');
     for (auto &line : lines) {

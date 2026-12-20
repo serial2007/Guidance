@@ -90,7 +90,7 @@ int run(int argc, char **argv) {
   shot(bar, "table-actions");
   mode->click();
   app.processEvents();
-  check(src->toPlainText().startsWith(canonical), "automatic source formatting");
+  check(src->toPlainText() == raw, "source view preserves original spacing");
   auto *wrap = d.findChild<QToolButton *>("sourceWrap");
   auto *ending = d.findChild<QComboBox *>("sourceLineEnding");
   check(wrap && wrap->isVisible() && wrap->x() < ending->x(), "wrap before LF");
@@ -105,12 +105,14 @@ int run(int argc, char **argv) {
         codeMode == codeWrapMode(), "Alt+Z toggles only source wrapping");
   QTest::keyClick(src, Qt::Key_Z, Qt::AltModifier);
   check(wrap->isChecked() && src->lineWrapMode() == QPlainTextEdit::WidgetWidth &&
-        src->toPlainText().startsWith(canonical), "Alt+Z restores source wrapping");
+        src->toPlainText() == raw, "Alt+Z restores source wrapping");
   auto *numbers = src->findChild<LineNumArea *>();
   check(numbers && numbers->isVisible(), "source numbers default on");
   action("源码行号")->trigger();
   check(!numbers->isVisible(), "hide numbers");
   action("源码行号")->trigger();
+  app.processEvents();
+  action("格式化全部")->trigger();
   app.processEvents();
   shot(src, "aligned-source");
   qreal separator = -1;
@@ -135,7 +137,7 @@ int run(int argc, char **argv) {
   src->selectAll();
   app.clipboard()->setText(dates);
   src->paste();
-  check(src->toPlainText() == canonical, "paste aligns Markdown table");
+  check(src->toPlainText() == dates, "source paste keeps original table spacing");
   mode->click();
   check(!wrap->isVisible(), "wrap hidden in visual mode");
   t = getTable();

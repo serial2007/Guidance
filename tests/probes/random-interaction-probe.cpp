@@ -111,6 +111,8 @@ int run(int argc, char **argv) {
   using Marker = QTextBlockFormat::MarkerType;
   bool checked = false;
   auto verify = [&] {
+    if (page->toPlainText() != original)
+      qWarning() << "expected" << original.left(180) << "got" << page->toPlainText().left(180);
     check(page->toPlainText() == original, "text changed unexpectedly");
     check(page->document()->find("任务").blockFormat().marker() ==
               (checked ? Marker::Checked : Marker::Unchecked), "task state diverged");

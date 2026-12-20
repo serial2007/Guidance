@@ -123,6 +123,54 @@ int run(int argc, char **argv) {
   }
   if (!checked)
     return 5;
+  // Even less than 1/64 px per gap adds up across a long line. Compare
+  // actual cursor and glyph positions, including the residual at the edge.
+  for (int pixels : {16, 23, 36}) {
+    QTextDocument doc;
+    QFont font = page->document()->defaultFont();
+    font.setPixelSize(pixels);
+    doc.setDefaultFont(font);
+    doc.setDocumentMargin(0);
+    doc.setPlainText(QString(120, QChar(0x4e2d)));
+    const auto block = doc.begin();
+    QTextBlockFormat format;
+    format.setAlignment(Qt::AlignJustify);
+    QTextCursor(block).setBlockFormat(format);
+    doc.size();
+    const auto natural = block.layout()->lineAt(0);
+    const auto advance = natural.cursorToX(1) - natural.cursorToX(0);
+    constexpr int count = 73;
+    const auto width = natural.cursorToX(count) - natural.cursorToX(0);
+    const auto revision = doc.revision();
+    for (qreal spare : {0.625, 3.25, 7.75}) {
+      Justify::clear(block);
+      doc.setTextWidth(width + spare);
+      doc.size();
+      if (Justify::distribute(block))
+        doc.markContentsDirty(0, doc.characterCount());
+      doc.size();
+      Justify::finish(block);
+      const auto line = block.layout()->lineAt(0);
+      if (line.textLength() != count || doc.revision() != revision ||
+          qAbs(line.horizontalAdvance() - line.width()) > 1. / 64)
+        qFatal("fractional justification changed wrap or left slack: %g / %g", line.horizontalAdvance(), line.width());
+      for (int i = 0; i < count; ++i) {
+        const auto expected = i * (advance + spare / (count - 1));
+        if (qAbs(line.cursorToX(i) - line.x() - expected) > 1. / 64)
+          qFatal("uneven fractional spacing at glyph %d", i);
+      }
+      int glyphs = 0;
+      for (const auto &run : line.glyphRuns())
+        for (const auto &point : run.positions()) {
+          const auto index = qRound((point.x() - line.x()) / (advance + spare / (count - 1)));
+          if (qAbs(point.x() - line.cursorToX(index)) > 1. / 64)
+            qFatal("glyph and caret diverged at %d", index);
+          ++glyphs;
+        }
+      if (glyphs != count)
+        qFatal("expected one glyph per Han character");
+    }
+  }
   for (const auto &token : QStringList{".0、.32、.64、.96", "202.116.11.0/24", "IPv6", "1–30",
                                         "l’été", "E-Mail", "Grüße", "Δοκιμή", "Привет", "wait()",
                                         "Árvíz", "ქართული", "שלום", "العربية", "हिन्दी", "ภาษาไทย",

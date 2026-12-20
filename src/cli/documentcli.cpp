@@ -77,7 +77,8 @@ QJsonObject editBody(const QJsonObject &r, QString &body, QString &rich, const C
 void describeStyle(QJsonObject &result, const QString &file, const MdStore::FileStyle &style) {
   const bool present = !style.revision.isEmpty() || !style.problem.isEmpty();
   result["absolutePath"] = file;
-  result["htmlPath"] = MdStore::richFile(file);
+  if (present)
+    result["htmlPath"] = MdStore::richFile(file);
   result["hasHtml"] = present;
   result["htmlStatus"] = !present ? "none" : style.problem.isEmpty() ? "valid" : "disabled";
   if (!present)
@@ -85,7 +86,7 @@ void describeStyle(QJsonObject &result, const QString &file, const MdStore::File
   result["htmlVersion"] = style.version;
   result["htmlRevision"] = QString::fromLatin1(style.revision);
   if (style.problem.isEmpty())
-    result["warning"] = "存在配套 HTML。直接修改 Markdown 会使排版签名失效；请同步修改排版。";
+    result["warning"] = "存在旧版配套 HTML。新排版保存在 Markdown 正文中。";
   else {
     result["warning"] = style.problem + "，已停用 HTML 和自动保存。请保留原文件，检查正文与排版。";
     result["autoSave"] = false;
@@ -166,7 +167,7 @@ QJsonObject document(const QString &file, const QJsonObject &r, const Cache &cac
       if (bytes.startsWith("\xef\xbb\xbf") && !next.startsWith("\xef\xbb\xbf"))
         next.prepend("\xef\xbb\xbf");
     }
-    const auto nextRev = MdStore::hash(next);
+    auto nextRev = MdStore::hash(next);
     if (html || pair) {
       QByteArray data = r["text"].toString().toUtf8();
       if (pair && !MdStore::readBytes(r["html-input"].toString(), data))
@@ -187,8 +188,18 @@ QJsonObject document(const QString &file, const QJsonObject &r, const Cache &cac
       batch.setNotebook(QDir(r["notebook"].toString()));
     QString reason;
     const auto previous = style.revision;
+    if (!r["raw"].toBool() && !style.html.isEmpty()) {
+      auto merged = QString::fromUtf8(next);
+      if (!MdStore::mergeLegacy(merged, style.html, reason))
+        return warning(reason);
+      const bool bom = next.startsWith("\xef\xbb\xbf");
+      next = merged.toUtf8();
+      if (bom)
+        next.prepend("\xef\xbb\xbf");
+      nextRev = MdStore::hash(next);
+    }
     if (!batch.stage(file, next, reason, &rev) ||
-        (!r["raw"].toBool() && !batch.stageFileStyle(file, nextRev, style, reason)) ||
+        (!r["raw"].toBool() && !batch.retireStyle(file, style, reason)) ||
         !batch.commit(reason))
       return warning(reason);
     style = MdStore::readFileStyle(file, nextRev);
@@ -197,7 +208,7 @@ QJsonObject document(const QString &file, const QJsonObject &r, const Cache &cac
   }
   if (!edit)
     result["markdownRevision"] = QString::fromLatin1(rev);
-  result["revision"] = html ? QString::fromLatin1(style.revision) : result.value("markdownRevision");
+  result["revision"] = html && !edit ? QString::fromLatin1(style.revision) : result.value("markdownRevision");
   describeStyle(result, file, style);
   return result;
 }

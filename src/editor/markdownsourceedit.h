@@ -208,15 +208,6 @@ private:
     }
     const auto text = RawCode::normalized(markdown ? QString::fromUtf8(mime->data("text/markdown"))
                                                    : mime->text());
-    if (!text.contains('|') || !text.contains('\n')) {
-      insertPlainText(text);
-      return;
-    }
-    auto c = textCursor();
-    const auto start = document()->findBlock(c.selectionStart()).blockNumber();
-    const auto prefix = toPlainText().left(c.selectionStart());
-    const auto formatted = SourceFormat::format(prefix + text, false, {}, start);
-    c.insertText(formatted.mid(prefix.size()));
-    setTextCursor(c);
+    insertPlainText(text);
   }
 };

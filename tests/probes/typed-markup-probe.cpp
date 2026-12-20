@@ -170,11 +170,21 @@ int run(int argc, char **argv) {
             tail.fontWeight() < QFont::Bold, "redo does not extend emphasis");
     }
   }
-  load("");
-  type("*");
-  commit(QString("远").repeated(SourceFormat::MaxEmphasisLength + 1));
-  type("*");
-  check(page->toPlainText().count('*') == 2, "do not autoformat distant typed stars");
+  const auto longText = QString("远").repeated(1200);
+  for (bool paste : {false, true}) {
+    load("");
+    if (paste) {
+      QMimeData mime;
+      mime.setText("*" + longText + "*");
+      page->pasteMime(&mime, WritingPage::Paste::Rich);
+    } else {
+      type("*");
+      commit(longText);
+      type("*");
+    }
+    check(page->toPlainText() == longText && page->document()->find("远").charFormat().fontItalic(),
+          "long same-line emphasis from typing and paste");
+  }
   load("");
   commit("**中文**和*日文*");
   check(page->toPlainText() == "中文和日文" &&

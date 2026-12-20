@@ -28,6 +28,7 @@ int run(int argc,char**argv){
  // normal mode source has spans/CSS
  mode->click();app.processEvents();
  std::cerr<<"normal source=["<<src->toPlainText().toStdString()<<"]\n";
+ const auto fullSource = src->toPlainText();
  req(src->toPlainText().contains("<span"),"normal mode uses span");
  mode->click();app.processEvents();
  QTest::mouseClick(mdBtn,Qt::RightButton);app.processEvents();
@@ -43,7 +44,12 @@ int run(int argc,char**argv){
  mode->click();app.processEvents();
  QString pureSrc=src->toPlainText();
  std::cerr<<"pure source=["<<pureSrc.toStdString()<<"]\n";
- req(!pureSrc.contains("<span")&&!pureSrc.contains("style=")&&!pureSrc.contains("<!--guidance-"),"no css/html tags");
+ req(pureSrc==fullSource,"Markdown mode exposes original source");
+ src->selectAll();
+ auto before=src->textCursor();
+ mdBtn->click();mdBtn->click();app.processEvents();
+ req(src->toPlainText()==fullSource && src->textCursor().position()==before.position() &&
+     src->textCursor().anchor()==before.anchor(),"switch preserves raw selection");
   req(pureSrc.contains("**bold**")||pureSrc.contains("*italic*")||pureSrc.contains("bold")||pureSrc.contains("italic"),"keeps markdown text");
   mode->click();app.processEvents();
   auto paste=[&](QString plain,QString html){

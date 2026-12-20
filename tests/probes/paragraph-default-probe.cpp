@@ -168,7 +168,7 @@ int run(int argc, char **argv) {
     page->setTextCursor(page->document()->find("beta"));
     setParagraph(d, "选中段落", compact);
     action(d, "保存")->trigger();
-    check(QFile::exists(path + ".html"), "explicit spacing gets a companion");
+    check(!QFile::exists(path + ".html"), "explicit spacing stays inline");
     check(d.close(), "close styled file");
   }
   {

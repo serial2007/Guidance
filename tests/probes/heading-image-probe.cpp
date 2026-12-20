@@ -19,7 +19,7 @@ int run(int argc, char **argv) {
   const auto path = Formatting::saveAsset(image, QUrl::fromLocalFile(dir.path() + "/"));
   const auto picture = "![|201x214](" + path + ")";
   const QString url = "https://en.wikipedia.org/wiki/Loneliness#cite_note-Bahrampour2021-15";
-  const QString citation = "[[](" + url + ") [15](" + url + ") []](" + url + ")";
+  const QString citation = "[[15]](" + url + ")";
   const auto text =
       "孤<span style=\"font-family:inherit;font-size:12pt\">独长期以来一直是文学中的一个主题， "
       "</span>" +
@@ -63,6 +63,10 @@ int run(int argc, char **argv) {
               shot.pixelColor(top + QPoint(100, 107)) == Qt::cyan,
           "paint below heading and above body");
   };
+  const auto separate = "[[](" + url + ") [15](" + url + ") []](" + url + ")";
+  editor.load(separate, {});
+  check(editor.currentMarkdown() == separate && page->toPlainText() != "[15]",
+        "opening does not combine separate citation links");
   editor.load(text, {});
   verify();
   const auto saved = Markdown::write(page->document());

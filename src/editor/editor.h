@@ -76,18 +76,28 @@ private:
   QAction *formatAll = new QAction("格式化全部", this);
   QAction *formatSelection = new QAction("格式化选中", this);
   QAction *convertAll = new QAction("全文格式化为 Markdown", this);
-  QString portableMarkdown(const QString &text) {
+  static bool hasStyles(const QString &text) {
     static const QRegularExpression styled(
         R"(<(?:span|font|u|sub|sup|table|style)\b|<[a-z][^>\n]*\sstyle\s*=|<!--guidance-(?:tables|formulas):)",
         QRegularExpression::CaseInsensitiveOption);
-    if (!text.contains('<') || !styled.match(text).hasMatch())
+    return text.contains('<') && styled.match(text).hasMatch();
+  }
+  QString portableMarkdown(const QString &text, QString *hidden = nullptr) {
+    if (!hasStyles(text))
       return text;
     QTextDocument doc;
     doc.setLayoutEnabled(false);
     doc.setUndoRedoEnabled(false);
     doc.setBaseUrl(page->document()->baseUrl());
     parseSource(&doc, text);
-    return Markdown::write(&doc, true);
+    const auto plain = Markdown::write(&doc, true);
+    // Keep the same parsed document for the edit baseline. Reimporting it
+    // here would also repeat table and formula processing on every visit.
+    if (hidden && plain != text) {
+      spaceParagraphs(&doc);
+      *hidden = RichDocument::write(&doc);
+    }
+    return plain;
   }
   QString viewMarkdown() {
     return page->pureMarkdown && !page->linkPage ? portableMarkdown(markdown) : markdown;
@@ -180,7 +190,6 @@ private:
   QPointer<QWidget> folderPane;
   bool automaticSource = false;
   bool contentDirty = false;
-  bool cacheRepaired = false;
   bool sourceChanged = false;
   bool bodyLoaded = false, sourceLoaded = false;
   QString sourceBaseline, baselineMarkdown, baselineHtml;
@@ -236,7 +245,7 @@ private:
     sourceBaseline = text;
     baselineMarkdown = markdown;
     baselineHtml = html;
-    sourceHistory.origins.reset(text, hiddenStyles(text));
+    sourceHistory.origins.reset(text, hasStyles(text) ? QString() : html);
     sourceChanged = false;
   }
   ZoomPercentEdit *scale = new ZoomPercentEdit;
@@ -324,13 +333,20 @@ private:
     if (blockCaret && width) {
       auto bounds = edit->cursorRect();
       if constexpr (std::is_same_v<Edit, WritingPage>)
-        bounds |= edit->blockCaretRect();
+        bounds |= edit->blockCaretRect() | edit->justifiedRow(edit->textCursor());
       current = bounds.adjusted(-1, -1, 1, 1);
     } else if constexpr (std::is_same_v<Edit, WritingPage>) {
       current = edit->selectionEdges();
     }
-    if (current == previous)
+    // Two caret positions can share a justified row. Moving within that
+    // row still needs a repaint, even when its bounding box is unchanged.
+    if (current == previous) {
+      if constexpr (std::is_same_v<Edit, WritingPage>) {
+        if (!current.isEmpty() && !edit->justifiedRow(edit->textCursor()).isEmpty())
+          edit->viewport()->update(current);
+      }
       return;
+    }
     const auto dirty = previous | current;
     previous = current;
     edit->viewport()->update(dirty);
@@ -1206,6 +1222,12 @@ private:
   void applyGlobal() {
     QScopedValueRollback<bool> guard(loading, true);
     QFont font = QApplication::font();
+#ifdef Q_OS_WIN
+    // At 100% Qt can use GDI and snap every glyph to a whole pixel.
+    // Request fractional horizontal positions before measuring body text.
+    if (qFuzzyCompare(qApp->devicePixelRatio(), 1.0))
+      font.setHintingPreference(QFont::PreferVerticalHinting);
+#endif
     QStringList queue = preferences().value("fontQueue").toStringList();
     if (queue.isEmpty() && preferences().contains("font"))
       queue << preferences().value("font").toString();
@@ -1322,6 +1344,8 @@ private:
     for (auto b = doc->begin(); b.isValid(); b = b.next()) {
       QTextCursor cursor(b);
       auto format = b.blockFormat();
+      if (format.hasProperty(LayoutMeta::ParagraphDefault))
+        continue;
       const QTextBlock nextBlock = b.next();
       const bool sameList =
           b.textList() && nextBlock.isValid() &&
@@ -2044,9 +2068,13 @@ private:
       }
     }
   }
-  bool importBody(QTextDocument *fresh, const QString &body, const QString &companion, bool preview = false) {
+  bool importBody(QTextDocument *fresh, const QString &body, const QString &companion,
+                  bool preview = false, SourceFormat::Origins *baseline = nullptr) {
     const bool pure = page->pureMarkdown && !page->linkPage;
-    const auto markdown = pure ? portableMarkdown(body) : body;
+    QString hidden = companion;
+    const auto markdown = pure ? portableMarkdown(body, baseline && hidden.isEmpty() ? &hidden : nullptr) : body;
+    if (pure && baseline && !hidden.isEmpty())
+      baseline->reset(markdown, hidden);
     const auto html = pure ? QString() : companion;
     const auto inheritedFont = page->document()->defaultFont();
     fresh->setUndoRedoEnabled(false);
@@ -2123,12 +2151,8 @@ private:
     page->noteDocumentReloaded();
     page->clearImageSelection();
     auto fresh = std::make_unique<QTextDocument>();
-    const bool rich = importBody(fresh.get(), markdown, html);
-    if (rich && (html.contains('*') || html.contains('~') || html.contains('_')) &&
-        RichDocument::repairCachedEmphasis(fresh.get(), markdown)) {
-      html = RichDocument::write(fresh.get());
-      cacheRepaired = true;
-    }
+    SourceFormat::Origins baseline;
+    const bool rich = importBody(fresh.get(), markdown, html, false, &baseline);
     installFormulaPlaceholders(fresh.get());
     {
       // setDocument may synchronously resize the viewport (scrollbars).
@@ -2153,14 +2177,9 @@ private:
     if (rich && markdown.isEmpty())
       markdown = Markdown::write(page->document(), page->pureMarkdown);
     wirePageDocument();
-    if (page->pureMarkdown && !page->linkPage) {
-      const auto plain = viewMarkdown();
-      const auto hidden = hiddenStyles(plain);
-      if (!hidden.isEmpty()) {
-        auto &origins = page->history.origins;
-        origins.reset(plain, hidden);
-        origins.runs = {{0, 0, page->document()->characterCount() - 1}};
-      }
+    if (!baseline.rich.isEmpty()) {
+      baseline.runs = {{0, 0, page->document()->characterCount() - 1}};
+      page->history.origins = std::move(baseline);
     }
     updateContext();
     if (!inSource())
@@ -3634,15 +3653,10 @@ private:
   }
   bool typeEmphasis(QTextCursor c, QChar ch) {
     const auto block = c.block();
-    // Examine only the nearby prefix, including enough context to reject a
-    // longer delimiter run. A pasted single-line document can be very long.
-    const int offset = qMax(0, c.positionInBlock() - SourceFormat::MaxEmphasisLength - 8);
-    auto range = c;
-    range.setPosition(block.position() + offset, QTextCursor::KeepAnchor);
-    const auto text = range.selectedText();
-    const int pos = text.size();
+    const auto text = block.text();
+    const int pos = c.positionInBlock();
     int close = pos;
-    while (close && text[close - 1] == ch && !literalMarkup(block, offset + close - 1)) {
+    while (close && text[close - 1] == ch && !literalMarkup(block, close - 1)) {
       if (pos - close >= 2)
         return false;
       --close;
@@ -3653,13 +3667,12 @@ private:
     // A single closing star cannot consume one half of a double opener.
     // Skip completed inner pairs and never use a literal or code delimiter.
     int open = close;
-    const int limit = qMax(0, close - SourceFormat::MaxEmphasisLength - width);
-    while (open > limit) {
-      const int end = limit + QStringView(text).sliced(limit, open - limit).lastIndexOf(ch) + 1;
-      if (end <= limit || close - end > SourceFormat::MaxEmphasisLength)
+    while (open > 0) {
+      const int end = QStringView(text).left(open).lastIndexOf(ch) + 1;
+      if (!end)
         return false;
       open = end;
-      while (open && text[open - 1] == ch && !literalMarkup(block, offset + open - 1)) {
+      while (open && text[open - 1] == ch && !literalMarkup(block, open - 1)) {
         if (end - open >= width)
           return false;
         --open;
@@ -3674,8 +3687,8 @@ private:
         return false;
       if (ch == '_' && open && text[open - 1].isLetterOrNumber())
         return false;
-      const int start = block.position() + offset + open;
-      const int finish = block.position() + offset + close;
+      const int start = block.position() + open;
+      const int finish = block.position() + close;
       // The IME leaves the insertion font on the last CJK character. Record
       // the closing glyph with its opener's style before the undo checkpoint.
       auto opener = c;
@@ -4464,12 +4477,10 @@ public:
     QTextDocument preview;
     preview.setLayoutEnabled(false);
     if (inSource()) {
-      if (page->pureMarkdown)
-        normalized = portableMarkdown(normalized);
-      else if (!rich.isEmpty() && normalized.isEmpty() &&
+      if (!rich.isEmpty() && normalized.isEmpty() &&
           importBody(&preview, normalized, rich, true))
-        normalized = Markdown::write(&preview, page->pureMarkdown);
-      preview.setPlainText(longText(normalized) ? normalized : SourceFormat::format(normalized));
+        normalized = Markdown::write(&preview, false);
+      preview.setPlainText(normalized);
     } else {
       importBody(&preview, normalized, rich, true);
     }
@@ -5180,8 +5191,7 @@ public:
       if (raw && !replacing) {
         const QString richPlain = page->document()->toPlainText();
         const int richPos = page->textCursor().position();
-        const auto visible = viewMarkdown();
-        const QString sourceText = longText(visible) ? visible : SourceFormat::format(visible);
+        const QString sourceText = markdown;
         showSourceText(sourceText);
         const MarkdownCursorMap map = buildMarkdownCursorMap(sourceText);
         const int plainPos =
@@ -5443,32 +5453,9 @@ public:
       if (loading || page->linkPage)
         return;
       QScopedValueRollback<bool> guard(loading, true);
-      if (pages->currentWidget() == source) {
-        const QString oldText = source->toPlainText();
-        const int oldPos = source->textCursor().position();
-        const MarkdownCursorMap oldMap = buildMarkdownCursorMap(oldText);
-        const int plainPos = plainOffsetForSource(oldMap, oldPos);
-        const QString newText = viewMarkdown();
-        const MarkdownCursorMap newMap = buildMarkdownCursorMap(newText);
-        const int newPlain =
-            mapPlainOffsetBetween(oldMap.plain, plainPos, newMap.plain);
-        const int newPos =
-            sourcePositionForPlain(newMap, newPlain, newText.size());
-        // Commit the source session once before replacing its baseline.
-        // A view change by itself must not add an undo step.
-        if (bodyLoaded && (sourceChanged || !html.isEmpty() || markdown.contains('<'))) {
-          const auto cursor = page->textCursor();
-          if (sourceChanged)
-            page->history.checkpoint({baselineMarkdown, baselineHtml}, cursor);
-          refreshBody(cursor.anchor(), cursor.position());
-        }
-        showSourceText(newText);
-        QTextCursor cursor(source->document());
-        cursor.setPosition(qBound(
-            0, newPos, qMax(0, source->document()->characterCount() - 1)));
-        source->setTextCursor(cursor);
-        source->ensureCursorVisible();
-      } else if (bodyLoaded && (!html.isEmpty() || markdown.contains('<')))
+      // The source widget owns its selection and undo stack. A display
+      // preference must never replace its text or reset its baseline.
+      if (bodyLoaded && (!html.isEmpty() || markdown.contains('<')))
         refreshBody(page->textCursor().anchor(), page->textCursor().position());
     };
     office->build(layout, sourceControls, tools, extra, tableTools, codeTools, inlineTools,
@@ -5479,7 +5466,7 @@ public:
     formulaPanel->input->installEventFilter(this);
     formulaPanel->input->viewport()->installEventFilter(this);
     connect(page, &QTextEdit::cursorPositionChanged, this, [this] {
-      if (blockCaret)
+      if (blockCaret || !loading)
         updateCaret(page);
     });
     connect(page, &QTextEdit::selectionChanged, this, [this] { updateCaret(page); });
@@ -5539,74 +5526,6 @@ public:
     updateOutline();
   }
   bool isPureMarkdown() const { return page->pureMarkdown; }
-  // Keep standalone text portable. Only rendered styles that Markdown cannot
-  // express need an HTML companion. Never serialize a stale hidden preview.
-  QString standaloneText(QString &rich) {
-    rich.clear();
-    if (page->pureMarkdown) {
-      flushContent();
-      rich = html;
-      return serializedText(html.isEmpty() ? markdown : viewMarkdown());
-    }
-    QTextDocument parsed;
-    auto *doc = page->document();
-    if (sourceChanged || !bodyLoaded) {
-      parsed.setBaseUrl(doc->baseUrl());
-      parsed.setDefaultFont(doc->defaultFont());
-      if (!RichDocument::read(&parsed, html)) {
-        if (!markdown.contains("<span ", Qt::CaseInsensitive) &&
-            !markdown.contains("<a ", Qt::CaseInsensitive) &&
-            !markdown.contains("<!--guidance-"))
-          return currentMarkdown();
-        parseSource(&parsed, markdown);
-      }
-      doc = &parsed;
-    }
-    const QFont font = doc->defaultFont();
-    bool styled = false;
-    for (auto b = doc->begin(); b.isValid() && !styled; b = b.next()) {
-      const auto bf = Markdown::withoutParagraphDefault(b.blockFormat(), doc);
-      if (bf.doubleProperty(LayoutMeta::LineSpacing) > 0)
-        styled = true;
-      else if (Markdown::bodyLine(b) &&
-          (bf.hasProperty(QTextFormat::BlockAlignment) ||
-           bf.hasProperty(LayoutMeta::ParagraphDefault) ||
-           bf.textIndent() || bf.indent() || bf.doubleProperty(LayoutMeta::BaseLeft) ||
-           bf.doubleProperty(LayoutMeta::BaseRight) ||
-           !Markdown::defaultLineHeight(bf)))
-        styled = true;
-      for (auto it = b.begin(); !it.atEnd() && !styled; ++it) {
-        const auto frag = it.fragment();
-        const auto cf = frag.charFormat();
-        if (FormulaMeta::isFormula(cf)) {
-          const double size = FormulaMeta::effectiveFontSize(cf, ZoomMeta::factor(doc));
-          styled = cf.foreground().style() != Qt::NoBrush || cf.background().style() != Qt::NoBrush ||
-                   qAbs(size - headingSize(bf.headingLevel())) > 0.05;
-        } else if (cf.isImageFormat()) {
-          styled = cf.hasProperty(ImageMeta::WantedWidth) || cf.hasProperty(ImageMeta::Rotation);
-        } else if (!Markdown::code(b)) {
-          styled = WebMeta::localColors(cf) || cf.hasProperty(FontMeta::Queue) || cf.hasProperty(InlineMeta::PointSize) ||
-                   cf.boolProperty(InlineMeta::FamilySet) ||
-                   (!cf.fontFixedPitch() && (cf.fontOverline() || cf.fontLetterSpacing() != 0 ||
-                                            cf.fontWordSpacing() != 0 || cf.fontCapitalization() != QFont::MixedCase)) ||
-                   !Markdown::span(frag, bf.headingLevel() > 0, &font).isEmpty();
-        }
-      }
-    }
-    for (auto *table : Markdown::tables(doc)) {
-      if (!Markdown::tableOptions(table).isEmpty())
-        styled = true;
-      for (int row = 0; !styled && row < table->rows(); ++row)
-        for (int col = 0; !styled && col < table->columns(); ++col)
-          styled = table->cellAt(row, col).format().background().style() != Qt::NoBrush;
-    }
-    if (styled)
-      rich = RichDocument::write(doc);
-    else if (!markdown.contains("<!--guidance-") && !markdown.contains("<span ", Qt::CaseInsensitive) &&
-             !markdown.contains("<a ", Qt::CaseInsensitive))
-      return currentMarkdown();
-    return serializedText(SourceFormat::repairEmphasis(Markdown::write(doc, true)));
-  }
   QString currentMarkdown() {
     if (contentDirty)
       flushContent();
@@ -5630,18 +5549,6 @@ public:
     return true;
   }
 private:
-  // Keep the rich version as an edit baseline, never as the Markdown view.
-  QString hiddenStyles(const QString &visible) {
-    if (!html.isEmpty() || !page->pureMarkdown || !markdown.contains('<') ||
-        visible == markdown || portableMarkdown(markdown) == markdown)
-      return html;
-    QTextDocument styled;
-    styled.setLayoutEnabled(false);
-    styled.setBaseUrl(page->document()->baseUrl());
-    parseSource(&styled, markdown);
-    spaceParagraphs(&styled);
-    return RichDocument::write(&styled);
-  }
   QString retainedStyles() {
     const auto &origins = page->history.origins;
     if (origins.rich.isEmpty() || origins.runs.isEmpty())
@@ -5669,7 +5576,10 @@ private:
         return SourceStyles::Position{};
       return SourceStyles::Position{previous, previous};
     });
-    return restored ? RichDocument::write(&current) : QString();
+    if (!restored)
+      return {};
+    markdown = Markdown::write(&current, false);
+    return RichDocument::write(&current);
   }
   void refreshBody(int anchor, int position) {
     QScopedValueRollback<bool> guard(loading, true);
@@ -5689,7 +5599,7 @@ private:
   void replaceBody(const UndoHistory::Version &version, int anchor, int position) {
     markdown = version.markdown;
     html = version.html;
-    cacheRepaired = contentDirty = sourceChanged = false;
+    contentDirty = sourceChanged = false;
     refreshBody(anchor, position);
     if (edited)
       edited(serializedText(markdown), html);
@@ -5711,7 +5621,9 @@ private:
       auto font = page->document()->defaultFont();
       font.setPointSizeF(headingSize(0));
       styled.setDefaultFont(font);
-      const auto rich = page->pureMarkdown ? hiddenStyles(viewMarkdown()) : RichDocument::write(page->document());
+      auto rich = page->pureMarkdown ? html : RichDocument::write(page->document());
+      if (page->pureMarkdown && !page->linkPage && rich.isEmpty())
+        portableMarkdown(markdown, &rich);
       if (rich.isEmpty() || !RichDocument::read(&styled, rich) ||
           styled.toRawText() != page->document()->toRawText())
         return;
@@ -5719,7 +5631,7 @@ private:
       range.setPosition(cursor.anchor());
       range.setPosition(cursor.position(), QTextCursor::KeepAnchor);
       Formatting::stripLayout(range);
-      next.markdown = Markdown::write(&styled, page->pureMarkdown);
+      next.markdown = Markdown::write(&styled, false);
       next.html = RichDocument::write(&styled);
     }
     if (next.markdown == markdown && next.html == html)
@@ -5754,49 +5666,6 @@ public:
       return {};
     return RichDocument::write(&parsed);
   }
-  bool flushForSave(bool repair) {
-    if (!repair || isReadOnly())
-      return flushContent();
-    if (inSource()) {
-      const auto before = source->toPlainText();
-      QList<int> edits;
-      const auto after = SourceFormat::repairEmphasis(before, false, &edits);
-      if (!edits.isEmpty()) {
-        QTextCursor c(source->document());
-        c.beginEditBlock();
-        if (edits.size() <= 128) {
-          for (auto it = edits.crbegin(); it != edits.crend(); ++it) {
-            c.setPosition(*it);
-            c.insertText(" ");
-          }
-        } else {
-          // Batch large pastes into one document change, preserving selection.
-          const auto previous = source->textCursor();
-          auto mapped = [&](int pos) {
-            return pos + int(std::lower_bound(edits.cbegin(), edits.cend(), pos) - edits.cbegin());
-          };
-          const int anchor = mapped(previous.anchor()), position = mapped(previous.position());
-          c.select(QTextCursor::Document);
-          c.insertText(after);
-          c.setPosition(anchor);
-          c.setPosition(position, QTextCursor::KeepAnchor);
-          source->setTextCursor(c);
-        }
-        c.endEditBlock();
-      }
-      return flushContent();
-    }
-    if (!flushContent())
-      return false;
-    const auto repaired = SourceFormat::repairEmphasis(markdown);
-    if (repaired != markdown || cacheRepaired) {
-      cacheRepaired = false;
-      markdown = repaired;
-      if (edited)
-        edited(serializedText(markdown), html);
-    }
-    return true;
-  }
   bool flushContent(bool commitFormula = true) {
     if (commitFormula && !finishFormula(true, false, false))
       return false;
@@ -5806,8 +5675,9 @@ public:
     if (inSource()) {
       const auto current = source->toPlainText();
       const auto &origins = sourceHistory.origins;
-      sourceChanged = current != sourceBaseline || !origins.intact() || origins.rich != baselineHtml;
+      sourceChanged = current != sourceBaseline || !origins.intact() || (!hasStyles(sourceBaseline) && origins.rich != baselineHtml);
       markdown = sourceChanged ? SourceStyles::remapObjects(current, origins) : baselineMarkdown;
+      // Inline CSS is authoritative, including a deliberate deletion.
       html = sourceChanged ? sourceCache(markdown, origins) : baselineHtml;
     } else {
       markdown = Markdown::write(page->document(), page->pureMarkdown);
@@ -5978,7 +5848,7 @@ public:
     // The old document has already been saved or discarded by the caller.
     // Do not render it when changing the initial view of a different file.
     loading = true;
-    setPureMarkdownMode(rich.isEmpty());
+    setPureMarkdownMode(rich.isEmpty() && !hasStyles(body));
     const bool quick = rich.isEmpty() && longText(body);
     if (automaticSource || (quick && !inSource())) {
       automaticSource = quick;
@@ -5992,7 +5862,7 @@ public:
     const auto before = contents();
     if (file) {
       loading = true;
-      setPureMarkdownMode(rich.isEmpty());
+      setPureMarkdownMode(rich.isEmpty() && !hasStyles(body));
     }
     load(body, rich, ending);
     // Raw text preserves the document's UTF-16 offsets, including objects and table cells.
@@ -6050,7 +5920,6 @@ public:
     lineEndings->setCurrentIndex(crlf ? 1 : 0);
     markdown = RawCode::normalized(body);
     html = rich;
-    cacheRepaired = false;
     sourceLoaded = bodyLoaded = sourceChanged = false;
     sourceBaseline.clear();
     sourceTitles.clear();
@@ -6060,8 +5929,6 @@ public:
     const bool raw = pages->currentWidget() == source;
     if (!raw || (saved && !saved->body.empty()) || !rich.isEmpty()) {
       render();
-      if (!rich.isEmpty() && !page->pureMarkdown && standaloneFile)
-        markdown = Markdown::write(page->document(), false);
       if (saved)
         page->history.resume(page, std::move(saved->body));
     }
@@ -6070,8 +5937,7 @@ public:
       sourceHistory.resume(source, std::move(saved->source));
     }
     if (raw) {
-      const auto visible = viewMarkdown();
-      showSourceText(longText(visible) ? visible : SourceFormat::format(visible));
+      showSourceText(markdown);
       updateOutline();
     }
     applyCursorOptions();

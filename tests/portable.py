@@ -1,5 +1,4 @@
 """Move a portable export away from its mounted atlas in an isolated profile."""
-import base64
 import hashlib
 import json
 import os
@@ -54,11 +53,11 @@ def test(exe, home):
           "[outside](../../../outside.txt)\r\n"
           "`![example](assets/missing.png)`\r\n~~~\r\n![example](assets/missing.png)\r\n~~~\r\n").encode()
     (local / "README.md").write_bytes(md)
-    tags = json.dumps([dict(block=0, images=[[0, link, 90]])]).encode()
-    style = local / "README.md.html"
-    style.write_bytes((f'<!-- Guidance file version="{version}" sha256="{hashlib.sha256(md).hexdigest()}" -->\n'
-                       f'<html><body><img src="{link}"><a href="../../../same/folder/child.md#one">test</a>'
-                       f'</body></html>\n<!--Guidance:{base64.b64encode(tags).decode()}-->').encode())
+    style = mount / "folder/child.md.html"
+    child = (mount / "folder/child.md").read_bytes()
+    style.write_bytes((f'<!-- Guidance file version="{version}" sha256="{hashlib.sha256(child).hexdigest()}" -->\n'
+                       '<html><body><p align="right"><a href="../../book/main/same/README.md">home</a></p>'
+                       '</body></html>\n<!--Guidance:W10=-->').encode())
     dest = home / "copy"
     dest.mkdir()
     report = export(dest)
@@ -102,16 +101,13 @@ def test(exe, home):
     assert refs[1] == dict(directory="main/same-2", parent="a")
     atlas = moved / refs[1]["directory"]
     assert json.loads((atlas / "atlas.json").read_bytes())["readOnly"]
-    assert (atlas / "folder/child.md").read_bytes() == b"[home](../../same/README.md)\n"
+    styled = (atlas / "folder/child.md").read_bytes()
+    assert b"text-align:right" in styled and b"../../same/README.md" in styled
+    assert not list(moved.rglob("*.md.html"))
     assert (atlas / "assets/a b.png").read_bytes() == b"image"
     assert (atlas / "assets/paper.pdf").read_bytes() == b"pdf"
     body = (moved / "main/same/README.md").read_bytes()
     assert body == md.replace(b"../../../same/", b"../same-2/"), body
-    rich = (moved / "main/same/README.md.html").read_bytes()
-    assert hashlib.sha256(body).hexdigest().encode() in rich
-    assert b'src="../same-2/assets/a%20b.png"' in rich and b'href="../same-2/folder/child.md#one"' in rich
-    tail = json.loads(base64.b64decode(rich.split(b"<!--Guidance:")[1][:-3]))
-    assert tail[0]["images"][0] == [0, "../same-2/assets/a%20b.png", 90]
 
 
 if __name__ == "__main__":

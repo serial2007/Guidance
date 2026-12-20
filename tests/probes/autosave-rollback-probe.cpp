@@ -97,10 +97,10 @@ int run(int argc,char**argv){
    qobject_cast<QMessageBox*>(w)->button(QMessageBox::Yes)->click();
  });
  rollAct->trigger();app.processEvents();
- req(readMd(dir+"/main/Root/README.md")=="hello assets/a.bin","rollback restored disk root");
+ req(readMd(dir+"/main/Root/README.md")=="**hello** assets/a.bin","rollback restored disk root");
  req(readMd(dir+"/main/Root/Child.md")=="child body","rollback restored disk child");
  req(page->toPlainText()=="hello assets/a.bin","rollback reloaded editor");
- req(readMd(style).toUtf8()==initialHtml && page->document()->find("hello").charFormat().fontWeight()>=QFont::Bold,
+ req(!QFile::exists(style) && page->document()->find("hello").charFormat().fontWeight()>=QFont::Bold,
      "rollback restored formatting");
  req(QFile::exists(dir+"/main/Root/assets/a.bin"),"asset kept after rollback");
  req(tree->entryAt(0)->data(0,Dirty).toBool()==false,"dirty cleared after rollback");
@@ -122,7 +122,7 @@ int run(int argc,char**argv){
  });
  closed=d.close();app.processEvents();req(closed,"close discard succeeds");
  req(!QFileInfo::exists(snap) && !QFileInfo::exists(snap+".lock"),"session removed");
- req(readMd(dir+"/main/Root/README.md")=="hello assets/a.bin","discard did not save");
+ req(readMd(dir+"/main/Root/README.md")=="**hello** assets/a.bin","discard did not save");
  std::cerr<<"ok\n";return 0;
 }
 } // namespace autosave_rollback_probe
