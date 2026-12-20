@@ -69,6 +69,7 @@ inline void addSelection(QRegion &area, const QTextBlock &block, QPointF start,
   const auto first = layout->lineAt(0);
   const auto origin = start - QPointF(first.cursorToX(0), first.y());
   const int step = LayoutMeta::bodyStep(block);
+  const auto grid = Ruby::rows(block.blockFormat());
   const int stop = onlyLine < 0 ? layout->lineCount() : onlyLine + 1;
   for (int i = qMax(0, onlyLine); i < stop; ++i) {
     const auto line = layout->lineAt(i);
@@ -80,8 +81,9 @@ inline void addSelection(QRegion &area, const QTextBlock &block, QPointF start,
     const int x = qRound(origin.x() + line.cursorToX(left));
     const int end = qRound(origin.x() + line.cursorToX(right));
     const int space = newline ? qMax(1, qRound(line.height() / 4)) : 0;
-    const int y = qRound(origin.y() + (step ? i * step : line.y()));
-    area += QRect(qMin(x, end), y, qAbs(end - x) + space, step ? step : qCeil(line.height()));
+    const auto row = grid.value(i, {i * step, step});
+    const int y = qRound(origin.y() + (step ? row.top : line.y()));
+    area += QRect(qMin(x, end), y, qAbs(end - x) + space, step ? row.height : qCeil(line.height()));
   }
 }
 

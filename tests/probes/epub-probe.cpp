@@ -42,6 +42,8 @@ static void fixture(const QString &path, bool toc) {
         "<content src='../A%20B.xhtml#section'/></navPoint></navPoint></navMap></ncx>");
   add("OPS/A B.xhtml",
       "<html><head><title>章节</title></head><body><h1 id='first'>甲</h1><p>第一段</p>"
+      "<p>前<ruby>競合<rp>（</rp><rt>きょうごう</rt><rp>）</rp></ruby>後</p>"
+      "<p><ruby>\n<rb>東</rb>\n<rb>京</rb><rt>とう</rt>\n<rt><span>きょう</span></rt></ruby></p>"
       "<h2 id='section'>乙</h2><p>第二段</p></body></html>");
   add("OPS/last.htm", "<p>续页</p>");
   check(archive_write_close(zip) == ARCHIVE_OK, "close fixture");
@@ -169,6 +171,9 @@ int run(int argc, char **argv) {
               book.chapters.first().body.contains("第一段") &&
               book.chapters.last().body.contains("续页"),
           "EPUB 2 reading order");
+    check(book.chapters.first().body.contains("前<ruby>競合<rt>きょうごう</rt></ruby>後") &&
+          book.chapters.first().body.contains("<ruby>東<rt>とう</rt></ruby><ruby>京<rt>きょう</rt></ruby>"),
+          "preserve EPUB readings without fallback parentheses");
     if (toc)
       check(book.chapters.last().parent == 0 && book.chapters.last().title == "小节" &&
                 book.chapters.last().body.contains("第二段") &&

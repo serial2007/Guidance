@@ -1,0 +1,22 @@
+Guidance offline pronunciation data
+
+ja.z is an adaptation of Doublevil's JmdictFurigana 2.3.1 (2026-11-25),
+https://github.com/Doublevil/JmdictFurigana/releases/tag/2.3.1%2B2026-11-25
+using the Japanese component of JMdict, copyright Electronic Dictionary
+Research and Development Group (EDRDG).
+https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project
+https://www.edrdg.org/edrdg/licence.html
+This adapted Japanese dictionary is licensed under CC BY-SA 4.0.
+https://creativecommons.org/licenses/by-sa/4.0/
+It retains Japanese spellings and readings, normalizes katakana, chooses
+one reading per spelling, adds stems and splits supported kanji readings.
+
+zh.z includes phrase-pinyin-data v0.20.1, copyright (c) 2017 mozillazg.
+https://github.com/mozillazg/phrase-pinyin-data/tree/v0.20.1
+See LICENSE-pinyin for the MIT license.
+
+Both tables, variants.txt and simplified.txt use data from Unicode 17.0 Unihan.
+https://www.unicode.org/Public/17.0.0/ucd/Unihan.zip
+See LICENSE-unicode for the Unicode License v3.
+
+Run python3 third_party/readings/build.py <download-directory> to regenerate.

@@ -94,6 +94,7 @@ Format difference(const Format &cached, const Format &original, const Format &cu
         key == QTextFormat::IsAnchor || key == QTextFormat::AnchorHref ||
         key == QTextFormat::AnchorName || key == QTextFormat::TextToolTip ||
         key == QTextFormat::TableCellRowSpan || key == QTextFormat::TableCellColumnSpan ||
+        key == Ruby::Group || key == Ruby::Reading || key == Ruby::Generated ||
         key == BlockMeta::HardBreak || key == QTextFormat::BlockMarker)
       continue;
     if (original.property(key) != it.value() && current.property(key) == original.property(key))

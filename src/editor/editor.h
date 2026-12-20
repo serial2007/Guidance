@@ -2,6 +2,7 @@
 #include "editor/formulapanel.h"
 #include "editor/formattoolbar.h"
 #include "editor/markdownsourceedit.h"
+#include "editor/readingedit.h"
 #include "document/sourceedit.h"
 
 class Editor : public QFrame {
@@ -39,6 +40,9 @@ private:
   Office *office = new Office(page, &formatting);
   MarkdownSourceEdit *source = new MarkdownSourceEdit;
   QString pressedLink;
+  QTextCursor pressedReading;
+  ReadingEdit *readingEdit = new ReadingEdit(page);
+  bool manualReadOnly = false;
   MarkdownSourceEdit::Link controlLink;
   QString sourceImageFile(const QString &name) const {
     const auto path = ImageFiles::localPath(page->document()->baseUrl(), name);
@@ -79,7 +83,7 @@ private:
   QAction *convertAll = new QAction("全文格式化为 Markdown", this);
   static bool hasStyles(const QString &text) {
     static const QRegularExpression styled(
-        R"(<(?:span|font|u|sub|sup|table|style)\b|<[a-z][^>\n]*\sstyle\s*=|<!--guidance-(?:tables|formulas):)",
+        R"(<(?:span|font|u|sub|sup|ruby|table|style)\b|<[a-z][^>\n]*\sstyle\s*=|<!--guidance-(?:tables|formulas):)",
         QRegularExpression::CaseInsensitiveOption);
     return text.contains('<') && styled.match(text).hasMatch();
   }
@@ -1755,6 +1759,15 @@ private:
             ++j;
           }
           if (j > i + 1 && md[j - 1] == '>') {
+            // Ruby readings don't occupy positions in the editable base text.
+            if (j >= i + 4 && (md[i + 3] == '>' || md[i + 3].isSpace()) &&
+                (QStringView(md).mid(i, 3).compare(u"<rt", Qt::CaseInsensitive) == 0 ||
+                 QStringView(md).mid(i, 3).compare(u"<rp", Qt::CaseInsensitive) == 0)) {
+              const auto close = "</" + md.mid(i + 1, 2) + ">";
+              const int end = md.indexOf(close, j, Qt::CaseInsensitive);
+              if (end >= 0)
+                j = end + close.size();
+            }
             if (j >= i + 7 && QStringView(md).mid(i, 6).compare(u"<style", Qt::CaseInsensitive) == 0 &&
                 (md[i + 6] == '>' || md[i + 6].isSpace())) {
               const int end = md.indexOf("</style>", j, Qt::CaseInsensitive);
@@ -3150,6 +3163,14 @@ private:
     connect(page, &QTextEdit::selectionChanged, this, &Editor::updateContext);
   }
   void syncTools() {
+    if (readingEdit->active()) {
+      const auto font = readingEdit->font();
+      bold->setChecked(font.bold());
+      italic->setChecked(font.italic());
+      underline->setChecked(font.underline());
+      strike->setChecked(font.strikeOut());
+      return;
+    }
     bool sampled = false, heavy = true, slanted = true, underlined = true, struck = true;
     auto sample = [&](const QTextCharFormat &f) {
       sampled = true;
@@ -3310,7 +3331,20 @@ private:
     auto *action = (bar ? bar : tools)->addAction(name);
     action->setShortcut(key);
     action->setCheckable(true);
-    connect(action, &QAction::triggered, this, [this, change](bool on) {
+    connect(action, &QAction::triggered, this, [this, change, action](bool on) {
+      if (readingEdit->active()) {
+        if (action == bold)
+          office->setReadingStyle("font-weight", on ? "700" : "normal");
+        else if (action == italic)
+          office->setReadingStyle("font-style", on ? "italic" : "normal");
+        else {
+          QStringList decorations;
+          if (underline->isChecked()) decorations << "underline";
+          if (strike->isChecked()) decorations << "line-through";
+          office->setReadingStyle("text-decoration", decorations.join(' '));
+        }
+        return;
+      }
       const auto c = page->textCursor();
       const auto revision = c.document()->revision();
       formatting.changeText([&](auto &f) { change(f, on); });
@@ -3978,6 +4012,55 @@ private:
       return text == "$" && formulaPanel->input->closeDelimiter();
     return typeDelimiter(text);
   }
+  void startReadings(const QTextCursor &selection, Readings::Action action) {
+    if (!office->readingAction->isEnabled() || editingFormula() || !selection.hasSelection())
+      return;
+    readingEdit->finish();
+    const auto previous = page->textCursor();
+    const auto categories = preferences().value("ruby/categories", int(Readings::Han)).toInt();
+    if (!Readings::annotate(selection, WritingPage::readingLanguage(), action, categories))
+      return;
+    page->history.setUndoSelection(previous.anchor(), previous.position());
+    page->finishLayout();
+    page->viewport()->update();
+    page->setFocus();
+  }
+  void setupReadings() {
+    office->readingInput = readingEdit;
+    office->readingFace = [this]() -> const Ruby::ReadingFace & { return readingEdit->readingFace(); };
+    office->readingStyle = [this] { return readingEdit->styleText(); };
+    office->setReadingStyle = [this](const QString &name, const QString &value) {
+      readingEdit->setStyleValue(name, value);
+      office->sync();
+      syncTools();
+    };
+    connect(office->readingAction, &QAction::triggered, this, [this] {
+      startReadings(page->textCursor(), Readings::Action::Add);
+    });
+    connect(office->autoReadingAction, &QAction::changed, this, [this] {
+      page->automaticReading = office->autoReadingAction->isEnabled() && office->autoReadingAction->isChecked();
+    });
+    connect(office->autoReadingAction, &QAction::triggered, this, [this](bool enabled) {
+      if (enabled && !readingEdit->active())
+        page->setFocus();
+    });
+    page->readingMenu = [this](QMenu &menu, QPoint pos) {
+      auto range = page->textCursor();
+      if (!range.hasSelection())
+        range = page->readingAt(pos);
+      if (!range.hasSelection() || range.hasComplexSelection())
+        return;
+      auto *ruby = menu.addMenu(office->readingAction->icon(), "注音");
+      ruby->addAction("自动创建注音", this, [this, range] {
+        startReadings(range, Readings::Action::Replace);
+      });
+      ruby->addAction("清除注音", this, [this, range] {
+        startReadings(range, Readings::Action::Clear);
+      });
+      ruby->addSeparator();
+      ruby->addMenu(office->readingLanguage);
+    };
+  }
   bool followPressedLink(QMouseEvent *mouse) {
     const auto pressed = std::exchange(pressedLink, {});
     if (pressed.isEmpty() || mouse->modifiers() != Qt::NoModifier || page->textCursor().hasSelection() ||
@@ -4003,6 +4086,7 @@ private:
         const auto *mouse = static_cast<QMouseEvent *>(event);
         mouseOrigin.reset();
         clickPoint.reset();
+        pressedReading = {};
         if (event->type() == QEvent::MouseButtonPress && mouse->button() == Qt::LeftButton &&
             !(mouse->modifiers() & ~Qt::ShiftModifier)) {
           mouseOrigin = viewPosition();
@@ -4024,6 +4108,11 @@ private:
             (!clickPoint || (mouse->globalPosition() - *clickPoint).manhattanLength() >= 3)) {
           pressedLink.clear();
           source->cancelLinkPress();
+          if (!pressedReading.isNull()) {
+            pressedReading = {};
+            clickPoint.reset();
+            return true;
+          }
           if (!controlLink.href.isEmpty()) {
             controlLink = {};
             clickPoint.reset();
@@ -4031,6 +4120,14 @@ private:
           }
         }
         clickPoint.reset();
+      }
+      if (!pressedReading.isNull()) {
+        if (event->type() == QEvent::MouseMove)
+          return true;
+        if (event->type() == QEvent::Wheel || event->type() == QEvent::Leave)
+          clickPoint.reset();
+        if (event->type() == QEvent::Hide || event->type() == QEvent::UngrabMouse)
+          pressedReading = {};
       }
       // Qt replaces the second press with a double-click. Keep link activation
       // on release, including the normal drag and modifier checks.
@@ -4041,8 +4138,10 @@ private:
         const bool follow = mouse->modifiers().testFlag(Qt::ControlModifier) ||
             (mouse->modifiers() == Qt::NoModifier &&
              (rich ? page->linkPage || !linksRequireCtrl() : source->singleClickLinks()));
-        if (mouse->button() == Qt::LeftButton && follow &&
-            !(rich ? page->anchorAt(pos) : source->linkAt(pos).href).isEmpty()) {
+        const bool reading = rich && mouse->modifiers() == Qt::NoModifier &&
+                             !page->readingAt(mouse->position()).isNull();
+        if (mouse->button() == Qt::LeftButton && (reading || (follow &&
+            !(rich ? page->anchorAt(pos) : source->linkAt(pos).href).isEmpty()))) {
           QMouseEvent press(QEvent::MouseButtonPress, mouse->position(), mouse->scenePosition(),
                             mouse->globalPosition(), mouse->button(), mouse->buttons(),
                             mouse->modifiers(), mouse->pointingDevice());
@@ -4123,9 +4222,23 @@ private:
           object == page || object == page->viewport() ||
           object == source || object == source->viewport();
       const auto mods = key->modifiers() & ~Qt::KeypadModifier;
-      if (target && mods == Qt::NoModifier && key->key() == Qt::Key_Escape &&
-          !office->paintingSelection() && office->closeSearch())
+      if (target && mods == Qt::NoModifier && key->key() == Qt::Key_Escape) {
+        if (key->isAutoRepeat())
+          return true;
+        if (readingEdit->active())
+          readingEdit->finish(true);
+        else if (office->paintingSelection())
+          office->setPainter(nullptr);
+        else if (page->automaticReading)
+          office->autoReadingAction->setChecked(false);
+        else if (office->closeSearch())
+          return true;
+        else if (manualReadOnly && page->isReadOnly() && office->files.readOnly->isEnabled())
+          office->files.readOnly->trigger();
+        else
+          return false;
         return true;
+      }
       if ((target || (formulaPanel && object == formulaPanel->input)) &&
           mods == Qt::AltModifier && key->key() == Qt::Key_Z) {
         office->wrapAction->trigger();
@@ -4228,12 +4341,30 @@ private:
           return rich ? MarkdownSourceEdit::Link{page->anchorAt(pos)} : source->linkAt(pos);
         };
         if (event->type() == QEvent::MouseButtonPress) {
+          // Capture only the reading. The base remains ordinary editable text.
+          if (rich && mouse->modifiers() == Qt::NoModifier)
+            pressedReading = page->readingAt(mouse->position());
+          if (!pressedReading.isNull()) {
+            mouseOrigin.reset();
+            pressedLink.clear();
+            controlLink = {};
+            return true;
+          }
           pressedLink = rich && mouse->modifiers() == Qt::NoModifier && (page->linkPage || !linksRequireCtrl())
                             ? page->anchorAt(pos) : QString();
           controlLink = control ? target() : MarkdownSourceEdit::Link{};
           if (!controlLink.href.isEmpty())
             clickPoint = mouse->globalPosition();
           return !controlLink.href.isEmpty();
+        }
+        if (!pressedReading.isNull()) {
+          auto pressed = std::exchange(pressedReading, {});
+          if (rich && mouse->modifiers() == Qt::NoModifier &&
+              pressed == page->readingAt(mouse->position())) {
+            page->viewport()->setCursor(Qt::IBeamCursor);
+            readingEdit->start(pressed, mouse->position() + page->documentOffset());
+          }
+          return true;
         }
         // A captured press owns its release even when Ctrl was released
         // early or the pointer left the link. Never rebrush the old selection.
@@ -4346,9 +4477,12 @@ private:
 
 public:
   bool isReadOnly() const { return page->isReadOnly(); }
-  void setReadOnly(bool on) {
+  void setReadOnly(bool on, bool manual = false) {
+    manualReadOnly = on && manual;
     if (isReadOnly() == on)
       return;
+    if (on)
+      readingEdit->finish();
     page->setReadOnly(on);
     source->setReadOnly(on);
     if (on) {
@@ -4384,6 +4518,20 @@ public:
       button->hide();
       layout->addWidget(button);
       return button;
+    };
+    auto *reading = add("注音模式");
+    auto *automatic = add("自动注音");
+    reading->setObjectName("readingMode");
+    automatic->setObjectName("automaticReadingMode");
+    connect(reading, &QToolButton::clicked, this, [this] { readingEdit->finish(true); });
+    connect(automatic, &QToolButton::clicked, this, [this] { office->autoReadingAction->setChecked(false); });
+    connect(office->autoReadingAction, &QAction::changed, automatic, [this, automatic] {
+      automatic->setVisible(page->automaticReading);
+    });
+    readingEdit->modeChanged = [this, reading](bool active) {
+      reading->setVisible(active);
+      office->sync();
+      syncTools();
     };
     auto *raw = add("源码");
     connect(raw, &QToolButton::clicked, this, [this] { showSource(false); });
@@ -5043,6 +5191,8 @@ public:
     tools->addSeparator();
     auto *undo = tools->addAction(
         icon("M4 11l5-5M4 11l5 5M4 11h11q6 0 6 7"), "撤销", this, [this] {
+          if (readingEdit->stepHistory(false))
+            return;
           if (editingFormula())
             formulaPanel->input->undo();
           else if (pages->currentWidget() == source)
@@ -5052,6 +5202,8 @@ public:
         });
     auto *redo = tools->addAction(
         icon("M20 11l-5-5M20 11l-5 5M20 11H9q-6 0-6 7"), "重做", this, [this] {
+          if (readingEdit->stepHistory(true))
+            return;
           if (editingFormula())
             formulaPanel->input->redo();
           else if (pages->currentWidget() == source)
@@ -5066,9 +5218,13 @@ public:
         return;
       }
       const auto &active = pages->currentWidget() == source ? sourceHistory : page->history;
-      undo->setEnabled(!isReadOnly() && active.canUndo());
-      redo->setEnabled(!isReadOnly() && active.canRedo());
+      undo->setEnabled(!isReadOnly() && (active.canUndo() ||
+          (readingEdit->active() && readingEdit->document()->isUndoAvailable())));
+      redo->setEnabled(!isReadOnly() && (active.canRedo() ||
+          (readingEdit->active() && readingEdit->document()->isRedoAvailable())));
     };
+    connect(readingEdit, &QTextEdit::undoAvailable, this, syncHistory);
+    connect(readingEdit, &QTextEdit::redoAvailable, this, syncHistory);
     // Navigation panes keep keyboard focus after selecting an entry. Text
     // fields still take precedence through Qt's ShortcutOverride event.
     undo->setShortcut(QKeySequence("Ctrl+Z"));
@@ -5272,6 +5428,7 @@ public:
       applyGlobal();
       applyCodeFont();
       page->reflowLayout();
+      readingEdit->refreshFont();
     };
     office->paragraphDefaultsChanged = [this] {
       page->paragraphDefault = office->paragraphDefault();
@@ -5293,18 +5450,21 @@ public:
         newMarkdown();
     };
     office->cutSelection = [this] {
-      if (inSource()) source->cutSource();
+      if (readingEdit->active()) readingEdit->cut();
+      else if (inSource()) source->cutSource();
       else if (auto *edit = plainEditor()) edit->cut();
       else page->cut();
     };
     office->copySelection = [this](bool rich) {
-      if (inSource()) source->copySelection(rich);
+      if (readingEdit->active()) readingEdit->copy();
+      else if (inSource()) source->copySelection(rich);
       else if (auto *edit = plainEditor()) edit->copy();
       else if (rich) page->copyRich();
       else page->copyPlain();
     };
     office->pasteSelection = [this](PasteMode mode) {
-      if (inSource()) source->pasteSelection(mode != PasteMode::Plain);
+      if (readingEdit->active()) readingEdit->paste();
+      else if (inSource()) source->pasteSelection(mode != PasteMode::Plain);
       else if (auto *edit = plainEditor()) edit->paste();
       else page->pasteMime(QApplication::clipboard()->mimeData(), mode);
     };
@@ -5438,6 +5598,7 @@ public:
     office->build(layout, sourceControls, tools, extra, tableTools, codeTools, inlineTools,
                   mode, bar, [this](int level) { heading(level); });
     formulaPanel = new FormulaPanel(page, office->formulaToolbar());
+    setupReadings();
     for (auto *group : {tableTools, codeTools, inlineTools, office->formulaToolbar()})
       group->attach(tools);
     formulaPanel->input->installEventFilter(this);
@@ -5515,6 +5676,8 @@ public:
   bool stepHistory(bool redo) {
     if (isReadOnly() || editingFormula())
       return false;
+    if (readingEdit->stepHistory(redo))
+      return true;
     if (inSource())
       return sourceHistory.step(source, redo);
     if (redo ? !page->history.canRedo() : !page->history.canUndo())
@@ -5561,7 +5724,9 @@ private:
                f.foreground() != g.foreground() || f.background() != g.background())))
             return false;
         }
-        if (f.isImageFormat() != g.isImageFormat() || f.anchorHref() != g.anchorHref() ||
+        if (f.stringProperty(Ruby::Reading) != g.stringProperty(Ruby::Reading) ||
+            f.stringProperty(Ruby::Style) != g.stringProperty(Ruby::Style) ||
+            f.isImageFormat() != g.isImageFormat() || f.anchorHref() != g.anchorHref() ||
             (!Markdown::code(b) && !f.isImageFormat() &&
              ((f.fontWeight() >= QFont::Bold) != (g.fontWeight() >= QFont::Bold) ||
               f.fontItalic() != g.fontItalic() || f.fontStrikeOut() != g.fontStrikeOut() ||
@@ -5705,6 +5870,8 @@ public:
     return RichDocument::write(&parsed);
   }
   bool flushContent(bool commitFormula = true) {
+    if (readingEdit->active())
+      readingEdit->finish();
     if (commitFormula && !finishFormula(true, false, false))
       return false;
     if (!contentDirty)
@@ -5950,6 +6117,8 @@ public:
       office->resetGrammarCheck();
     mouseOrigin.reset();
     keyOrigin.reset();
+    pressedReading = {};
+    readingEdit->finish();
     clearZoomAnchor();
     sourceHighlightTimer.stop();
     outlineTimer.stop();

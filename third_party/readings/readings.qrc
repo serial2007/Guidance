@@ -1,0 +1,8 @@
+<RCC>
+  <qresource prefix="/readings">
+    <file compression-algorithm="none">zh.z</file>
+    <file compression-algorithm="none">ja.z</file>
+    <file>variants.txt</file>
+    <file>simplified.txt</file>
+  </qresource>
+</RCC>

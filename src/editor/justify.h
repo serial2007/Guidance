@@ -1,4 +1,5 @@
 #pragma once
+#include "document/ruby.h"
 #include <QAbstractTextDocumentLayout>
 #include <QBitArray>
 #include <QTextBlock>
@@ -70,7 +71,7 @@ inline QBitArray fixedColumns(const QTextBlock &block) {
   for (auto it = block.begin(); !it.atEnd(); ++it) {
     const auto fragment = it.fragment();
     const auto f = fragment.charFormat();
-    if (!f.fontFixedPitch() && !f.hasProperty(QTextFormat::FontLetterSpacing) &&
+    if (!f.hasProperty(Ruby::Reading) && !f.fontFixedPitch() && !f.hasProperty(QTextFormat::FontLetterSpacing) &&
         !f.hasProperty(QTextFormat::FontWordSpacing))
       continue;
     if (fixed.isEmpty())

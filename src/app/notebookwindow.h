@@ -2230,7 +2230,7 @@ class NotebookWindow : public QMainWindow {
     const bool readOnly = manualReadOnly || protectedEntry || missingLock;
     if (readOnly != text->isReadOnly())
       bodyStamp = {};
-    text->setReadOnly(readOnly);
+    text->setReadOnly(readOnly, manualReadOnly);
     text->fileActions().newMarkdown->setEnabled(markdownFileMode || active == recentPage || !readOnly);
     readOnlyAction->setChecked(readOnly);
     readOnlyIndicator->setVisible(readOnly);

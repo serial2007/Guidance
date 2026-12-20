@@ -27,6 +27,7 @@ else()
 endif()
 
 foreach(notice IN ITEMS LICENSE third_party/mathjax/LICENSE third_party/prismjs/LICENSE
+        third_party/readings/NOTICE third_party/readings/LICENSE-pinyin third_party/readings/LICENSE-unicode
         third_party/qmarkdowntextedit/LICENSE third_party/qmarkdowntextedit/media/NOTICE
         resources/icons/breeze/COPYING-ICONS resources/icons/oxygen/COPYING)
   get_filename_component(subdir "${notice}" DIRECTORY)

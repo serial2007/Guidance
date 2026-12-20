@@ -233,6 +233,7 @@ class WritingPage : public QTextEdit {
   int selectedImage = -1;
   bool forceFullRelayout = true;
   bool mayHaveObjects = false;
+  bool hasRuby = false;
   bool centerObjects = true;
   int lastFormulaRevision = -1;
   qreal lastFormulaDpr = -1.0;
@@ -828,6 +829,22 @@ public:
   std::function<void()> formatAsMarkdown;
   std::function<void(QMenu &, int)> grammarMenu;
   std::function<void(QMenu &, int, const QString &)> linkMenu;
+  std::function<void(QMenu &, const QPoint &)> readingMenu;
+  bool automaticReading = false;
+  static Readings::Language readingLanguage() {
+    const auto language = preferences().value("ruby/language").toString();
+    return language == "ja" ? Readings::Language::Japanese :
+           language == "zh" ? Readings::Language::Chinese : Readings::Language::Auto;
+  }
+  void annotateCommit(const QString &text) {
+    auto inserted = textCursor();
+    const int start = inserted.position() - text.size();
+    if (start < 0 || inserted.hasSelection())
+      return;
+    inserted.setPosition(start, QTextCursor::KeepAnchor);
+    if (inserted.selectedText() == text)
+      Readings::annotate(inserted, readingLanguage(), Readings::Action::Typed);
+  }
   std::function<void(const QTextBlock &)> afterInput;
   std::function<void()> enforceListMarkerFonts;
   std::function<void()> afterUndoRedo;
@@ -882,6 +899,8 @@ public:
     };
     connect(this, &QTextEdit::currentCharFormatChanged, this, updateInputFont);
     connect(this, &QTextEdit::cursorPositionChanged, this, updateInputFont);
+    connect(this, &QTextEdit::cursorPositionChanged, this, &WritingPage::updateRubyBoundary);
+    connect(this, &QTextEdit::selectionChanged, this, &WritingPage::updateRubyBoundary);
     connect(this, &QTextEdit::cursorPositionChanged, this, [this] {
       if (!tabCaret.isEmpty())
         viewport()->update(std::exchange(tabCaret, QRect()).adjusted(-2, -2, 2, 2));
@@ -1258,8 +1277,10 @@ public:
     if (step > 0) {
       const auto line = c.block().layout()->lineForTextPosition(c.positionInBlock());
       if (line.isValid()) {
-        rect.translate(0, qRound(line.lineNumber() * step - line.y()));
-        rect.setHeight(step);
+        const auto rows = Ruby::rows(c.blockFormat());
+        const auto row = rows.value(line.lineNumber(), {line.lineNumber() * step, step});
+        rect.translate(0, qRound(row.top - line.y()));
+        rect.setHeight(row.height);
       }
     }
     return rect;
@@ -1276,8 +1297,10 @@ public:
       return {};
     const int step = LayoutMeta::bodyStep(b);
     if (step > 0) {
-      const int top = rect.top() + qRound(line.lineNumber() * step - line.y());
-      rect |= QRect(rect.left(), top, 1, step);
+      const auto rows = Ruby::rows(b.blockFormat());
+      const auto row = rows.value(line.lineNumber(), {line.lineNumber() * step, step});
+      const int top = rect.top() + qRound(row.top - line.y());
+      rect |= QRect(rect.left(), top, 1, row.height);
     }
     rect.setLeft(0);
     rect.setRight(viewport()->width() - 1);
@@ -1358,12 +1381,14 @@ public:
     // baseline. A fallback glyph or a bold run can change it mid-paragraph.
     // Additional leading belongs between rows, not above the first glyph.
     const auto percent = block.blockFormat().doubleProperty(LayoutMeta::BodyLeading);
+    const auto grid = Ruby::rows(block.blockFormat());
     const int natural = percent > 100 ? qFloor(step * 100.0 / percent) : step;
     const int baseline = qRound(natural * 0.8);
     const auto *layout = block.layout();
     for (int i = 0; i < layout->lineCount(); ++i) {
       auto line = layout->lineAt(i);
-      line.setPosition({line.x(), i * step + baseline - line.ascent()});
+      const int y = grid.size() == layout->lineCount() ? grid.at(i).baseline : i * step + baseline;
+      line.setPosition({line.x(), y - line.ascent()});
     }
   }
   void alignEditedLines(int start, int end) {
@@ -1587,30 +1612,14 @@ public:
     if (!local) {
       first = doc->begin();
       widthDependentBlocks = false;
+      hasRuby = false;
     }
     const auto base = doc->defaultFont();
     const auto defaults = ScriptFonts::defaults(base);
-    QHash<QFont, int> heights;
+    FontGrid metrics{viewport()};
     QHash<int, int> formatHeights;
-    // Qt normally measures only the fonts actually used to shape the text.
-    // Measure every family in the effective queue at the displayed size.
     auto compositeHeight = [&](const QTextCharFormat &cf) {
-      const auto families = defaults.metricFamilies(cf);
-      auto font = cf.font().resolve(base);
-      // Emphasis changes the ink, not the paragraph's line grid.
-      font.setWeight(QFont::Normal);
-      font.setItalic(false);
-      int height = 0;
-      for (const auto &family : families) {
-        font.setFamilies({family});
-        auto it = heights.constFind(font);
-        if (it == heights.cend()) {
-          const QFontMetricsF metrics(font, viewport());
-          it = heights.insert(font, qCeil(qMax(metrics.height(), metrics.lineSpacing())));
-        }
-        height = qMax(height, it.value());
-      }
-      return height;
+      return metrics.measure(cf.font().resolve(base), defaults.metricFamilies(cf)).height;
     };
     QList<QPair<int, QTextBlockFormat>> changes;
     const int gap = Markdown::paragraphGap(doc);
@@ -1669,15 +1678,26 @@ public:
       }
       // A line consisting entirely of inline code has the same fixed
       // columns as a fenced block. Mixed prose still follows the body setting.
-      bool monoLine = false;
+      bool monoLine = false, hasProse = false;
+      bool reading = false;
       for (auto it = b.begin(); !it.atEnd(); ++it) {
         const auto fragment = it.fragment();
-        if (fragment.charFormat().fontFixedPitch())
+        const auto cf = fragment.charFormat();
+        reading |= cf.hasProperty(Ruby::Reading) && !Markdown::code(b);
+        if (cf.fontFixedPitch())
           monoLine = true;
-        else if (!fragment.text().trimmed().isEmpty()) {
-          monoLine = false;
-          break;
-        }
+        else if (!hasProse && !fragment.text().trimmed().isEmpty())
+          hasProse = true;
+      }
+      monoLine &= !hasProse;
+      // Undo restores the document format, but Qt keeps display ranges on
+      // the layout. Clear obsolete tracking even after the last ruby is gone.
+      if ((reading || !b.layout()->formats().isEmpty()) && Ruby::space(b))
+        doc->markContentsDirty(b.position(), b.length());
+      if (reading) {
+        hasRuby = true;
+        widthDependentBlocks = true;
+        logical.setProperty(Ruby::Rows, QVariant::fromValue(QList<Ruby::Row>()));
       }
       if (prose && !monoLine && justify && !logical.hasProperty(QTextFormat::BlockAlignment) && !objectOnly) {
         logical.setProperty(LayoutMeta::ViewAlignment, 0);
@@ -1753,6 +1773,8 @@ public:
     if (!local)
       finishDeferredLayout();
     spaceBodyLines(first, stop);
+    if (hasRuby)
+      Ruby::arrange(doc, first, stop);
     for (auto b = first; b.isValid() && b != stop; b = b.next()) {
       const auto format = b.blockFormat();
       if (!format.hasProperty(LayoutMeta::BodyLeading) && !format.alignment().testFlag(Qt::AlignJustify) &&
@@ -3268,7 +3290,7 @@ public:
       fc.setCharFormat(format);
     }
     fc.endEditBlock();
-    auto html = QTextDocumentFragment(&fragmentDoc).toHtml();
+    auto html = Ruby::toHtml(&fragmentDoc, true);
     // Office consumers may import only the marked fragment. Qt places the
     // markers inside the first and last paragraph, losing list/table wrappers.
     html.remove("<!--StartFragment-->").remove("<!--EndFragment-->");
@@ -3557,6 +3579,26 @@ public:
   void pasteMime(const QMimeData *mime, Paste mode, const QUrl &origin = {}) {
     if (!mime || isReadOnly())
       return;
+    if (!automaticReading || Markdown::code(textCursor().block()) || currentCharFormat().fontFixedPitch())
+      return insertClipboard(mime, mode, origin);
+    // Track what was actually inserted after parsing Markdown or rich text.
+    // A replacement, its generated readings and context updates undo together.
+    auto edit = textCursor();
+    const int anchor = edit.anchor(), position = edit.position(), start = edit.selectionStart();
+    edit.beginEditBlock();
+    insertClipboard(mime, mode, origin);
+    auto pasted = textCursor();
+    const bool inserted = !pasted.hasSelection() && pasted.position() > start;
+    if (inserted) {
+      pasted.setPosition(start, QTextCursor::KeepAnchor);
+      Readings::annotate(pasted, readingLanguage(), Readings::Action::Typed);
+    }
+    edit.endEditBlock();
+    if (inserted)
+      history.setUndoSelection(anchor, position);
+    finishLayout();
+  }
+  void insertClipboard(const QMimeData *mime, Paste mode, const QUrl &origin) {
     const auto target = textCursor();
     if (Markdown::code(target.block()) || currentCharFormat().fontFixedPitch()) {
       // Protect code before handling internal fragments, CSS or image URLs.
@@ -4444,6 +4486,18 @@ public:
         event->text().at(0).isPrint() &&
         !(textMods & (Qt::ControlModifier | Qt::AltModifier |
                       Qt::MetaModifier))) {
+      if (automaticReading && Readings::affectsReading(event->text()) && !Markdown::code(textCursor().block())) {
+        auto edit = textCursor();
+        const int anchor = edit.anchor(), position = edit.position();
+        edit.beginEditBlock();
+        if (!insertTextWithScriptFonts(event->text()))
+          QTextEdit::keyPressEvent(event);
+        annotateCommit(event->text());
+        edit.endEditBlock();
+        history.setUndoSelection(anchor, position);
+        event->accept();
+        return;
+      }
       if (insertTextWithScriptFonts(event->text())) {
         if (!textCursor().block().layout()->formats().isEmpty())
           applyMonoMetrics(textCursor().block());
@@ -4587,12 +4641,20 @@ public:
       return answer;
     return format.font().resolve(answer.value<QFont>());
   }
+  void updateRubyBoundary() {
+    if (!textCursor().hasSelection() && currentCharFormat().hasProperty(Ruby::Reading)) {
+      const auto input = Formatting::textInputFormat(this);
+      if (!input.hasProperty(Ruby::Reading))
+        setCurrentCharFormat(input);
+    }
+  }
   void inputMethodEvent(QInputMethodEvent *event) override {
     if (isReadOnly())
       return;
     // Qt can delete the selection on the first preedit, before any commit.
     // Join first, in the same undo transaction as the native IME edit.
     auto replacement = textCursor();
+    updateRubyBoundary();
     if (!replacement.hasSelection() && currentCharFormat().isImageFormat() &&
         (!event->preeditString().isEmpty() || !event->commitString().isEmpty()))
       setCurrentCharFormat(Formatting::textInputFormat(this));
@@ -4603,8 +4665,12 @@ public:
     QScopedValueRollback<bool> preedit(history.automatic, history.automatic || preeditOnly);
     const bool join = (!event->commitString().isEmpty() || !event->preeditString().isEmpty() ||
                        event->replacementLength() > 0) && selectedBodyLines(replacement);
-    if (join) {
+    const bool annotate = automaticReading && Readings::affectsReading(event->commitString()) &&
+                          !Markdown::code(replacement.block());
+    const int anchor = replacement.anchor(), position = replacement.position();
+    if (join || annotate)
       replacement.beginEditBlock();
+    if (join) {
       joinBodyLines(replacement);
       setTextCursor(replacement);
     }
@@ -4631,14 +4697,22 @@ public:
       QTextEdit::inputMethodEvent(&composition);
       event->setAccepted(composition.isAccepted());
     }
-    if (join)
+    if (annotate)
+      annotateCommit(event->commitString());
+    if (join || annotate)
       replacement.endEditBlock();
+    if (annotate)
+      history.setUndoSelection(anchor, position);
     if (!event->commitString().isEmpty() && afterInput)
       afterInput(textCursor().block());
     applyMonoMetrics(textCursor().block());
     // Qt's preedit range includes the paragraph separator, so its inclusive
     // layout end also resets the next block's baseline before the first paint.
     const auto block = textCursor().block();
+    // QTextEdit replaces all layout formats on each composition update,
+    // including cancellation. Rebuild display tracking around the preedit.
+    if (block.blockFormat().hasProperty(Ruby::Rows) && Ruby::space(block))
+      document()->markContentsDirty(block.position(), block.length());
     alignEditedLines(block.position(), block.next().isValid() ? block.next().position() : block.position());
   }
   void openImageFile(const QString &path) {
@@ -4692,6 +4766,8 @@ public:
     menu.addAction("粘贴为 Markdown", this, [this] { pasteMarkdown(); })->setEnabled(!isReadOnly());
     menu.addAction("粘贴为纯文本", this, [this] { pastePlain(); })->setEnabled(!isReadOnly());
     menu.addSeparator();
+    if (readingMenu && !isReadOnly() && !pureMarkdown)
+      readingMenu(menu, event->pos());
     menu.addAction("格式化为 Markdown", this, [this] { formatAsMarkdown(); })
         ->setEnabled(hasSelection && !isReadOnly() && bool(formatAsMarkdown));
     int imagePos = -1;
@@ -4982,6 +5058,15 @@ public:
                  Qt::AlignRight | Qt::AlignVCenter, QString::number(n));
     }
   }
+  QPoint documentOffset() const {
+    const auto *bar = horizontalScrollBar();
+    return {isRightToLeft() ? bar->maximum() - bar->value() : bar->value(), verticalScrollBar()->value()};
+  }
+  QTextCursor readingAt(const QPointF &pos) const {
+    if (!hasRuby || isReadOnly() || pureMarkdown || !viewport()->rect().contains(pos.toPoint()))
+      return {};
+    return Ruby::hitTest(document(), pos + documentOffset());
+  }
   void paintEvent(QPaintEvent *event) override {
     if (!reflowing && spacedAt != verticalScrollBar()->value())
       layoutVisibleLines();
@@ -5024,6 +5109,12 @@ public:
         this, cursorForPosition(event->rect().topLeft()).block(),
         event->rect(), centered && centeredCursorOn);
     drawCodeNumbers();
+    if (hasRuby) {
+      QPainter painter(viewport());
+      const QPoint offset = documentOffset();
+      painter.translate(-offset);
+      Ruby::draw(painter, document(), event->rect().translated(offset));
+    }
     if (mayHaveObjects)
       drawFormulaVectorOverlay(event->region());
     drawGrammarWaves(event->rect());
@@ -5248,7 +5339,7 @@ public:
       return;
     }
     if (!event->buttons() && event->modifiers() == Qt::NoModifier &&
-        hitsTaskMarker(cursorForPosition(pos).block(), pos)) {
+        (!readingAt(event->position()).isNull() || hitsTaskMarker(cursorForPosition(pos).block(), pos))) {
       viewport()->setCursor(Qt::PointingHandCursor);
       event->accept();
       return;

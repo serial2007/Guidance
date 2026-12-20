@@ -1,0 +1,597 @@
+#include "document/ruby.h"
+#include "document/markdown.h"
+#include "editor/formatting.h"
+#include <atomic>
+
+namespace Ruby {
+static QString styleOf(const QString &attributes) {
+  static const QRegularExpression css(R"rx(\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)'))rx",
+                                       QRegularExpression::CaseInsensitiveOption);
+  const auto m = css.match(attributes);
+  return m.captured(1) + m.captured(2);
+}
+
+// Protect inline ruby before Qt's HTML reader flattens <rt> into body text.
+// Leave the base in the normal Markdown pipeline for links, styles and fonts.
+QList<Annotation> prepare(QString &source, const QString &marker) {
+  QList<Annotation> notes;
+  if (!source.contains("<ruby", Qt::CaseInsensitive))
+    return notes;
+  static const QRegularExpression token(
+      R"rx(\\.|`+([^`\n]*)`+|<!--.*?-->|<ruby\b([^>\n]*)>((?:(?!<ruby\b).)+?)</ruby\s*>|<[^<>\n]*>)rx",
+      QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression pair(
+      R"rx((?:<rb\s*>)?((?:[^<]|</?span\b[^>]*>)+?)(?:</rb\s*>)?(?:<rp>[^<]*</rp>)?<rt\b([^>]*)>([^<]*)</rt\s*>(?:<rp>[^<]*</rp>)?)rx",
+      QRegularExpression::CaseInsensitiveOption);
+  QString output, fence;
+  qsizetype copied = 0;
+  for (auto line : QStringView(source).tokenize(u'\n')) {
+    if (RawCode::fencedLine(line.trimmed(), fence) || line.startsWith(u"    ") ||
+        line.startsWith(u'\t') || !line.contains(u"<ruby", Qt::CaseInsensitive))
+      continue;
+    for (const auto &tag : token.globalMatch(line.toString())) {
+      if (!tag.hasCaptured(3))
+        continue;
+      const auto body = tag.captured(3);
+      const auto css = styleOf(tag.captured(2));
+      const auto first = notes.size();
+      QString replacement;
+      qsizetype pos = 0;
+      while (pos < body.size()) {
+        const auto m = pair.match(body, pos, QRegularExpression::NormalMatch,
+                                  QRegularExpression::AnchorAtOffsetMatchOption);
+        if (!m.hasMatch())
+          break;
+        const auto text = QTextDocumentFragment::fromHtml(m.captured(3)).toPlainText();
+        QString key;
+        if (!text.trimmed().isEmpty()) {
+          key = marker + QString::number(notes.size()) + marker;
+          notes.append({text, styleOf(m.captured(2))});
+        }
+        auto base = m.captured(1);
+        if (!css.isEmpty())
+          base = "<span style=\"" + css.toHtmlEscaped() + "\">" + base + "</span>";
+        replacement += key + base + key;
+        pos = m.capturedEnd();
+      }
+      if (pos != body.size()) {
+        notes.resize(first);
+        continue;
+      }
+      const auto at = line.data() - source.constData() + tag.capturedStart();
+      output += QStringView(source).mid(copied, at - copied);
+      output += replacement;
+      copied = at + tag.capturedLength();
+    }
+  }
+  if (copied)
+    source = output + source.mid(copied);
+  return notes;
+}
+
+void clear(QTextCharFormat &f) {
+  f.clearProperty(Reading);
+  f.clearProperty(Style);
+  f.clearProperty(Group);
+  f.clearProperty(Generated);
+}
+
+void apply(QTextCursor &range, const Annotation &note, bool generated) {
+  static std::atomic<quint64> sequence{0};
+  QTextCharFormat f;
+  f.setProperty(Reading, note.text);
+  f.setProperty(Group, ++sequence);
+  if (generated)
+    f.setProperty(Generated, true);
+  if (!note.style.isEmpty())
+    f.setProperty(Style, note.style);
+  range.mergeCharFormat(f);
+}
+
+void restore(QTextDocument *doc, const QString &marker, const QList<Annotation> &notes) {
+  if (notes.isEmpty())
+    return;
+  const QRegularExpression token(marker + "(\\d+)" + marker);
+  QTextCursor run(doc), edit(doc);
+  edit.beginEditBlock();
+  while (!(run = doc->find(token, run)).isNull()) {
+    const auto key = run.selectedText();
+    const auto index = key.mid(marker.size()).chopped(marker.size()).toInt();
+    run.removeSelectedText();
+    auto end = doc->find(key, run);
+    if (end.isNull() || end.block() != run.block())
+      continue;
+    end.removeSelectedText();
+    run.setPosition(end.position(), QTextCursor::KeepAnchor);
+    if (run.hasSelection() && index >= 0 && index < notes.size())
+      apply(run, notes.at(index));
+  }
+  edit.endEditBlock();
+}
+
+QString markup(QTextBlock::iterator &it, bool heading, bool pure) {
+  const auto format = it.fragment().charFormat();
+  const auto id = format.property(Group);
+  QString label;
+  for (auto next = it; !next.atEnd() && next.fragment().charFormat().property(Group) == id; ++next) {
+    const auto part = next.fragment();
+    const auto cf = part.charFormat();
+    const auto styled = Markdown::span(part, heading, {}, cf.fontItalic() || cf.fontStrikeOut() ||
+                                        (!heading && cf.fontWeight() >= QFont::Bold));
+    label += styled.isEmpty() ? part.text().toHtmlEscaped().replace('|', "&#124;") : styled;
+    it = next;
+  }
+  const auto css = format.stringProperty(Style);
+  const auto attr = pure || css.isEmpty() ? QString() : " style=\"" + css.toHtmlEscaped() + "\"";
+  return "<ruby>" + label + "<rt" + attr + ">" +
+         format.stringProperty(Reading).toHtmlEscaped().replace('|', "&#124;") + "</rt></ruby>";
+}
+
+// Let Qt write the rest of the document, including tables and lists. Only
+// the temporary export copy contains tokens instead of annotated words.
+QString toHtml(const QTextDocument *doc, bool fragment) {
+  struct Replacement { int start, end; QString html; };
+  QList<Replacement> replacements;
+  for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+    for (auto it = b.begin(); !it.atEnd(); ++it) {
+      const auto first = it.fragment();
+      if (!first.charFormat().hasProperty(Reading))
+        continue;
+      auto html = markup(it, b.blockFormat().headingLevel() > 0, false);
+      replacements.append({first.position(), it.fragment().position() + it.fragment().length(), html});
+    }
+  }
+  auto exportHtml = [fragment](const QTextDocument *d) {
+    return fragment ? QTextDocumentFragment(d).toHtml() : d->toHtml();
+  };
+  if (replacements.isEmpty())
+    return exportHtml(doc);
+  auto copy = Markdown::cloneDocument(doc);
+  QTextCursor cursor(copy.get());
+  QString marker = QChar(0xe003);
+  const auto raw = doc->toRawText();
+  while (raw.contains(marker))
+    marker += QChar(0xe004);
+  for (auto i = replacements.size(); i-- > 0;) {
+    const auto &change = replacements.at(i);
+    cursor.setPosition(change.start);
+    cursor.setPosition(change.end, QTextCursor::KeepAnchor);
+    cursor.insertText(marker + QString::number(i) + marker, QTextCharFormat());
+  }
+  const QString html = exportHtml(copy.get());
+  const QRegularExpression token(marker + "(\\d+)" + marker);
+  QString result;
+  qsizetype copied = 0;
+  for (const auto &m : token.globalMatch(html)) {
+    result += QStringView(html).mid(copied, m.capturedStart() - copied);
+    const int index = m.captured(1).toInt();
+    result += index >= 0 && index < replacements.size() ? replacements.at(index).html : m.captured();
+    copied = m.capturedEnd();
+  }
+  return result + html.mid(copied);
+}
+
+ReadingFace readingFace(const QTextCharFormat &format, const QTextDocument *doc) {
+  ReadingFace result;
+  auto &font = result.font;
+  font = format.font().resolve(doc->defaultFont());
+  // Resolve the logical choice before looking at the reading's own script.
+  // The physical family used for a Han base says nothing about Latin ruby.
+  ScriptFonts fonts{font.families(), {}};
+  if (FontMeta::hasQueue(format) || FontMeta::usesFallback(format))
+    fonts = ScriptFonts::defaults(doc->defaultFont()).forFormat(format);
+  const auto base = font.pointSizeF() > 0 ? font.pointSizeF() : QFontInfo(font).pointSizeF();
+  double points = base * .5;
+  font.setUnderline(false);
+  font.setStrikeOut(false);
+  font.setOverline(false);
+  if (format.hasProperty(Style)) {
+    for (const auto &rule : format.stringProperty(Style).split(';')) {
+      const auto name = rule.section(':', 0, 0).trimmed().toLower();
+      const auto value = rule.section(':', 1).trimmed();
+      if (name == "font-weight") {
+        font.setBold(value == "bold" || value.toInt() >= 600);
+      } else if (name == "font-style") {
+        font.setItalic(value == "italic");
+      } else if (name == "text-decoration") {
+        font.setUnderline(value.contains("underline"));
+        font.setStrikeOut(value.contains("line-through"));
+      } else if (name == "font-family" && !value.isEmpty() && value != "inherit") {
+        QStringList families;
+        for (auto family : value.split(',', Qt::SkipEmptyParts))
+          families << family.trimmed().remove('"').remove('\'');
+        if (!families.isEmpty()) {
+          fonts = {families, {}};
+          result.inherited = false;
+        }
+      } else if (name == "font-size") {
+        if (value.endsWith('%'))
+          points = value.chopped(1).toDouble() * base / 100;
+        else if (value.endsWith("em"))
+          points = value.chopped(2).toDouble() * base;
+        else if (value.endsWith("pt") || value.endsWith("px"))
+          points = value.chopped(2).toDouble() * ZoomMeta::factor(doc) * (value.endsWith("px") ? .75 : 1.);
+      }
+    }
+  }
+  font.setPointSizeF(points > 0 && std::isfinite(points) && points <= 4096 ? points : base * .5);
+  result.displayName = fonts.displayName();
+  const auto text = format.stringProperty(Reading);
+  font.setFamilies(fonts.families(!text.isEmpty() && Formatting::isWesternCharacter(text.front())));
+  if (!fonts.english.isEmpty()) {
+    Formatting::scriptRuns(text, 0, text.size(), [&](int start, int end, bool western) {
+      const auto names = fonts.families(western);
+      if (names != font.families()) {
+        QTextCharFormat cf;
+        cf.setFontFamilies(names);
+        result.runs.append({start, end - start, cf});
+      }
+    });
+  }
+  return result;
+}
+
+static QColor cssColor(const QTextCharFormat &format, const QString &key, QColor fallback) {
+  for (const auto &rule : format.stringProperty(Style).split(';')) {
+    if (rule.section(':', 0, 0).trimmed() != key)
+      continue;
+    const QColor value(rule.section(':', 1).trimmed());
+    if (value.isValid())
+      fallback = value;
+  }
+  return fallback;
+}
+
+QColor ink(const QTextCharFormat &f) {
+  return cssColor(f, "color", f.foreground().style() == Qt::NoBrush ?
+                               Markdown::paperPalette().text().color() : f.foreground().color());
+}
+QColor background(const QTextCharFormat &f) {
+  return cssColor(f, "background-color", Qt::transparent);
+}
+
+// A single, document-local override for the live editing preview. Serializers
+// and undo always see the committed ruby, never the provisional editor text.
+static constexpr auto draftKey = "guidanceReadingDraft";
+void preview(QTextDocument *doc, const QTextCharFormat &format) {
+  doc->setProperty(draftKey, format.hasProperty(Group) ? QVariant::fromValue(format) : QVariant());
+}
+static QTextCharFormat effective(const QTextDocument *doc, QTextCharFormat f) {
+  const auto draft = doc->property(draftKey).value<QTextCharFormat>();
+  if (draft.hasProperty(Group) && f.property(Group) == draft.property(Group)) {
+    f.setProperty(Reading, draft.stringProperty(Reading));
+    f.setProperty(Style, draft.stringProperty(Style));
+  }
+  return f;
+}
+
+bool change(const QTextCursor &range, const Annotation &note) {
+  if (!range.hasSelection() || range.hasComplexSelection())
+    return false;
+  const auto group = range.charFormat().property(Group);
+  if (!group.isValid() || (range.charFormat().stringProperty(Reading) == note.text &&
+                           range.charFormat().stringProperty(Style) == note.style))
+    return false;
+  QList<Markdown::FormatChange> changes;
+  for (auto it = range.block().begin(); !it.atEnd(); ++it) {
+    const auto frag = it.fragment();
+    const int start = frag.position(), end = start + frag.length();
+    if (end <= range.selectionStart() || start >= range.selectionEnd())
+      continue;
+    auto f = frag.charFormat();
+    if (f.property(Group) != group || start < range.selectionStart() || end > range.selectionEnd())
+      return false;
+    if (note.text.isEmpty()) {
+      clear(f);
+    } else {
+      f.clearProperty(Generated);
+      f.setProperty(Reading, note.text);
+      if (note.style.isEmpty())
+        f.clearProperty(Style);
+      else
+        f.setProperty(Style, note.style);
+    }
+    changes.append({start, end, f});
+  }
+  Markdown::applyFormats(range, changes);
+  return !changes.isEmpty();
+}
+
+struct Run {
+  int start;
+  int length;
+  QTextCharFormat format;
+};
+static QList<Run> runs(const QTextBlock &block) {
+  QList<Run> result;
+  for (auto it = block.begin(); !it.atEnd(); ++it) {
+    const auto frag = it.fragment();
+    const auto f = frag.charFormat();
+    if (!f.hasProperty(Reading))
+      continue;
+    const int start = frag.position() - block.position();
+    if (!result.isEmpty() && result.last().start + result.last().length == start &&
+        result.last().format.property(Group) == f.property(Group))
+      result.last().length += frag.length();
+    else
+      result.append({start, frag.length(), effective(block.document(), f)});
+  }
+  return result;
+}
+
+QList<QTextCursor> ranges(const QTextCursor &selection) {
+  QList<QTextCursor> result;
+  const int from = selection.selectionStart(), to = selection.selectionEnd();
+  for (auto b = selection.document()->findBlock(from); b.isValid() && b.position() < to; b = b.next()) {
+    for (const auto &run : runs(b)) {
+      const int pos = b.position() + run.start;
+      if (pos < from || pos + run.length > to)
+        continue;
+      QTextCursor cursor(b);
+      cursor.setPosition(pos);
+      cursor.setPosition(pos + run.length, QTextCursor::KeepAnchor);
+      result.append(cursor);
+    }
+  }
+  return result;
+}
+
+// Keep shaping, width, the hit rectangle and the editor on the same runs.
+struct ReadingLine {
+  QTextLayout layout;
+  QTextLine line;
+  ReadingLine(const ReadingFace &face, const QString &text, QPaintDevice *device, int offset = 0)
+      : layout(text, face.font, device) {
+    if (!face.runs.isEmpty()) {
+      QList<QTextLayout::FormatRange> ranges;
+      for (const auto &run : face.runs) {
+        const int start = qMax(0, run.start - offset);
+        const int end = qMin<int>(text.size(), run.start + run.length - offset);
+        if (start < end)
+          ranges.append({start, end - start, run.format});
+      }
+      layout.setFormats(ranges);
+    }
+    layout.beginLayout();
+    line = layout.createLine();
+    if (line.isValid())
+      line.setNumColumns(text.size());
+    layout.endLayout();
+  }
+};
+
+// Give the base the reading's full advance. Layout-only tracking moves the
+// following text, wrapping positions and hit boxes together, without writing
+// spacing into the user's character formats.
+bool space(const QTextBlock &block) {
+  auto *layout = block.layout();
+  auto ranges = layout->formats();
+  const auto previous = ranges;
+  ranges.removeIf([](const auto &r) { return r.format.hasProperty(Padding); });
+  const auto *doc = block.document();
+  auto *device = doc->documentLayout()->paintDevice();
+  const auto text = block.text();
+  for (const auto &run : runs(block)) {
+    const auto &f = run.format;
+    const auto base = text.mid(run.start, run.length);
+    const auto font = f.font().resolve(doc->defaultFont());
+    const QFontMetricsF metrics(font, device);
+    ReadingLine rt(readingFace(f, doc), f.stringProperty(Reading), device);
+    const auto extra = rt.line.horizontalAdvance() - metrics.horizontalAdvance(base);
+    if (extra <= 0)
+      continue;
+    QTextBoundaryFinder glyphs(QTextBoundaryFinder::Grapheme, base);
+    int count = 0;
+    while (glyphs.toNextBoundary() >= 0)
+      ++count;
+    const double padding = qCeil(extra * 64 / qMax(1, count)) / 64.;
+    QTextCharFormat spacing;
+    spacing.setProperty(Padding, padding);
+    spacing.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+    spacing.setFontLetterSpacing(padding + (font.letterSpacingType() == QFont::AbsoluteSpacing ?
+                                            font.letterSpacing() : 0));
+    // Qt places tracking after the glyph. Repaint the ink at half that
+    // offset to keep it centred in its enlarged cell.
+    spacing.setForeground(Qt::transparent);
+    // Layout positions include the IME's provisional characters. They
+    // never receive the base's transparent ink or its extra tracking.
+    const int composing = layout->preeditAreaText().size();
+    const int before = composing ? qBound(0, layout->preeditAreaPosition() - run.start, run.length) : run.length;
+    if (before)
+      ranges.append({run.start, before, spacing});
+    if (before < run.length)
+      ranges.append({run.start + before + composing, run.length - before, spacing});
+  }
+  if (ranges == previous)
+    return false;
+  layout->setFormats(ranges);
+  return true;
+}
+
+// A reading sits above its own base. Only the maximum combined height
+// contributes to the row, even when two adjacent pairs use different sizes.
+void arrange(QTextDocument *doc, QTextBlock first, QTextBlock stop) {
+  const auto base = doc->defaultFont();
+  const auto defaults = ScriptFonts::defaults(base);
+  auto *dl = doc->documentLayout();
+  FontGrid metrics{dl->paintDevice()};
+  QList<QPair<int, QTextBlockFormat>> changes;
+  for (auto b = first; b.isValid() && b != stop; b = b.next()) {
+    auto f = b.blockFormat();
+    if (!f.hasProperty(Rows) || !LayoutMeta::bodyStep(b))
+      continue;
+    dl->blockBoundingRect(b);
+    const auto *layout = b.layout();
+    const int count = layout->lineCount();
+    if (!count)
+      continue;
+    QList<Row> grid(count);
+    for (auto it = b.begin(); !it.atEnd(); ++it) {
+      const auto frag = it.fragment();
+      const int from = frag.position() - b.position(), to = from + frag.length();
+      const auto initial = layout->lineForTextPosition(from);
+      if (!initial.isValid())
+        continue;
+      const auto cf = frag.charFormat();
+      auto families = defaults.metricFamilies(cf);
+      const auto body = metrics.measure(cf.font().resolve(base), families);
+      FontGrid::Box rt;
+      if (cf.hasProperty(Reading)) {
+        const auto face = readingFace(effective(doc, cf), doc);
+        rt = metrics.measure(face.font, face.inherited ? families : face.font.families());
+      }
+      const int extra = rt.height ? rt.height + 1 : 0;
+      for (int i = initial.lineNumber(); i < count && layout->lineAt(i).textStart() < to; ++i) {
+        auto &row = grid[i];
+        row.height = qMax(row.height, body.height + extra);
+        row.baseline = qMax(row.baseline, body.ascent + extra);
+        if (extra) {
+          auto &rise = row.readingOffsets[cf.property(Group).toULongLong()];
+          rise = qMax(rise, body.ascent + extra - rt.ascent);
+        }
+      }
+    }
+    int y = 0;
+    for (auto &row : grid) {
+      const int h = qMax(1, row.height);
+      row.height = qCeil(h * f.doubleProperty(LayoutMeta::BodyLeading) / 100.);
+      row.top = y;
+      row.baseline = y + (row.readingOffsets.isEmpty() ? qRound(qMin(h, row.height) * .8) : row.baseline);
+      y += row.height;
+    }
+    // Qt reserves a single fixed advance per paragraph. Preserve the exact
+    // total extent, then place each line at its own baseline in that space.
+    f.setLineHeight(qCeil(y * 64. / count) / 64., QTextBlockFormat::FixedHeight);
+    f.setProperty(Rows, QVariant::fromValue(grid));
+    if (f != b.blockFormat())
+      changes.append({b.position(), f});
+  }
+  if (changes.isEmpty())
+    return;
+  QTextCursor edit(doc);
+  edit.beginEditBlock();
+  for (const auto &change : changes) {
+    edit.setPosition(change.first);
+    edit.setBlockFormat(change.second);
+  }
+  edit.endEditBlock();
+}
+
+struct Piece {
+  QTextLine line;
+  int start, length;
+  QString text;
+  QPointF baseline;
+  QRectF bounds;
+};
+
+// Painting and mouse hit testing use exactly the same per-line glyph advances.
+template<class Visit>
+static void visitReadings(const QTextBlock &b, const QPointF &origin, Visit visit) {
+  const auto *doc = b.document();
+  const auto *layout = b.layout();
+  const auto grid = rows(b.blockFormat());
+  auto *device = doc->documentLayout()->paintDevice();
+  for (const auto &run : runs(b)) {
+    const auto &f = run.format;
+    const int start = run.start, end = start + run.length;
+    const auto reading = f.stringProperty(Reading);
+    const auto face = readingFace(f, doc);
+    const int preedit = layout->preeditAreaPosition();
+    const int offset = preedit >= 0 && preedit <= start ? layout->preeditAreaText().size() : 0;
+    for (int at = start; at < end;) {
+      const auto line = layout->lineForTextPosition(at + offset);
+      if (!line.isValid())
+        break;
+      const int last = qMin(end, line.textStart() + line.textLength() - offset);
+      if (last <= at)
+        break;
+      auto boundary = [&](int pos) {
+        int i = qRound(double(pos - start) * reading.size() / (end - start));
+        if (i < reading.size() && reading.at(i).isLowSurrogate())
+          ++i;
+        return i;
+      };
+      const auto part = reading.mid(boundary(at), boundary(last) - boundary(at));
+      const auto a = line.cursorToX(at + offset), z = line.cursorToX(last + offset);
+      ReadingLine rt(face, part, device, boundary(at));
+      const auto width = rt.line.horizontalAdvance();
+      const int row = line.lineNumber();
+      const auto rise = row < grid.size() ? grid[row].readingOffsets.value(f.property(Group).toULongLong()) :
+          QFontMetricsF(f.font().resolve(doc->defaultFont()), device).ascent() + 1 + rt.line.descent();
+      const auto baseline = origin + QPointF((a + z - width) / 2, line.y() + line.ascent() - rise);
+      const QRectF bounds(baseline - QPointF(0, rt.line.ascent()), QSizeF(width, rt.line.height()));
+      visit(run, rt.line, Piece{line, at + offset, last - at, part, baseline, bounds});
+      at = last;
+    }
+  }
+}
+
+QRectF bounds(const QTextCursor &range, QPointF near) {
+  if (!range.hasSelection())
+    return {};
+  const auto block = range.block();
+  const auto origin = range.document()->documentLayout()->blockBoundingRect(block).topLeft();
+  QRectF result;
+  visitReadings(block, origin, [&](const Run &run, const QTextLine &, const Piece &part) {
+    if (block.position() + run.start == range.selectionStart() &&
+        (result.isEmpty() || part.bounds.contains(near)))
+      result = part.bounds;
+  });
+  return result;
+}
+
+QTextCursor hitTest(QTextDocument *doc, const QPointF &point) {
+  auto *dl = doc->documentLayout();
+  const auto b = doc->findBlock(dl->hitTest(point, Qt::FuzzyHit));
+  if (!b.isValid() || !b.blockFormat().hasProperty(Rows))
+    return {};
+  QTextCursor result;
+  visitReadings(b, dl->blockBoundingRect(b).topLeft(), [&](const Run &run, const QTextLine &, const Piece &part) {
+    if (!part.text.isEmpty() && part.bounds.contains(point)) {
+      result = QTextCursor(b);
+      result.setPosition(b.position() + run.start);
+      result.setPosition(result.position() + run.length, QTextCursor::KeepAnchor);
+    }
+  });
+  return result;
+}
+
+void draw(QPainter &painter, QTextDocument *doc, const QRectF &clip) {
+  auto *dl = doc->documentLayout();
+  const auto editing = doc->property(draftKey).value<QTextCharFormat>().property(Group);
+  painter.save();
+  const bool linear = doc->rootFrame()->childFrames().isEmpty();
+  const int startPos = linear ? dl->hitTest(clip.topLeft(), Qt::FuzzyHit) : 0;
+  for (auto b = doc->findBlock(qMax(0, startPos)); b.isValid(); b = b.next()) {
+    const auto rect = dl->blockBoundingRect(b);
+    if (linear && rect.top() > clip.bottom())
+      break;
+    if (!rect.intersects(clip) || !b.blockFormat().hasProperty(Rows))
+      continue;
+    const auto ranges = b.layout()->formats();
+    visitReadings(b, rect.topLeft(), [&](const Run &run, const QTextLine &rt, const Piece &part) {
+      const auto &f = run.format;
+      painter.setPen(f.foreground().style() == Qt::NoBrush ? Markdown::paperPalette().text().color() :
+                                                             f.foreground().color());
+      for (const auto &range : ranges) {
+        const int from = qMax(range.start, part.start);
+        const int end = qMin(range.start + range.length, part.start + part.length);
+        if (from >= end || !range.format.hasProperty(Padding))
+          continue;
+        const auto pad = range.format.doubleProperty(Padding);
+        for (const auto &glyphs : part.line.glyphRuns(from, end - from))
+          painter.drawGlyphRun(rect.topLeft() + QPointF(pad / 2, 0), glyphs);
+      }
+      if (f.property(Group) != editing) {
+        const auto fill = background(f);
+        if (fill.alpha())
+          painter.fillRect(part.bounds, fill);
+        painter.setPen(ink(f));
+        rt.draw(&painter, part.bounds.topLeft());
+      }
+    });
+  }
+  painter.restore();
+}
+} // namespace Ruby

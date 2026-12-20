@@ -17,6 +17,8 @@
   <file alias="breeze/edit-table-cell-split.svg">icons/breeze/edit-table-cell-split.svg</file>
   <file alias="breeze/edit-undo.svg">icons/breeze/edit-undo.svg</file>
   <file alias="breeze/format-list-ordered.svg">icons/breeze/format-list-ordered.svg</file>
+  <file alias="breeze/format-ruby.svg">icons/format-ruby.svg</file>
+  <file alias="breeze/format-ruby-auto.svg">icons/format-ruby-auto.svg</file>
   <file alias="breeze/format-list-unordered.svg">icons/breeze/format-list-unordered.svg</file>
   <file alias="breeze/insert-horizontal-rule.svg">icons/breeze/insert-horizontal-rule.svg</file>
   <file alias="breeze/insert-image.svg">icons/breeze/insert-image.svg</file>

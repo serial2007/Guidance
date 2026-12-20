@@ -1,5 +1,6 @@
 #pragma once
 #include "editor/formattoolbar.h"
+#include "document/readings.h"
 #include "editor/exportlayout.h"
 #include "editor/officecontrols.h"
 #include "editor/grammarcheck.h"
@@ -229,6 +230,10 @@ private:
         if (action == paintAction)
           paintIndicator->setIcon(action->icon());
       }
+      if (editingReading()) {
+        setReadingStyle(highlight ? "background-color" : "color", color.isValid() ? color.name() : QString());
+        return;
+      }
       formatting->applyColor(highlight, color);
       sync();
       page->setFocus();
@@ -385,6 +390,16 @@ private:
   void changeFont(bool changeSize, const QString &chosen = QString()) {
     if (plainEditing)
       return;
+    if (editingReading()) {
+      const auto value = chosen.trimmed();
+      if (value == "<默认>")
+        setReadingStyle(changeSize ? "font-size" : "font-family", {});
+      else if (changeSize && value.toDouble() >= 5 && value.toDouble() <= 200)
+        setReadingStyle("font-size", value + "pt");
+      else if (!changeSize && QFontDatabase::hasFamily(value))
+        setReadingStyle("font-family", value);
+      return;
+    }
     if (useDefaults()) {
       const auto value = (chosen.isEmpty() ? (changeSize ? size : family)->currentText() : chosen).trimmed();
       if (changeSize) {
@@ -970,6 +985,7 @@ public:
       ctx.clip = view.adjusted(0, 0, 0, -1. / 64);
       painter.setClipRect(view);
       layout->draw(&painter, ctx);
+      Ruby::draw(painter, copy.get(), view);
       painter.restore();
       painter.setFont(copy->defaultFont());
       painter.drawText(QRectF(margin, pageH - margin, pageW - 2 * margin, margin),
@@ -1033,7 +1049,7 @@ public:
       QTextDocumentWriter writer(&buffer, "ODF");
       ok = writer.write(doc) && file.write(data) == data.size();
     } else if (ok) {
-      QString result = type == "html" ? doc->toHtml() : exportText(type == "md");
+      QString result = type == "html" ? Ruby::toHtml(doc) : exportText(type == "md");
       if (type == "html") {
         result.replace("</head>", "<style>" + ImageMeta::exportCss + "</style></head>");
         QMimeDatabase mimeDb;
@@ -1450,7 +1466,7 @@ public:
     // Temporary loss of formatting access suspends a locked tool. Its lifetime
     // belongs to this window, not to the selection or the current view.
     const bool active = paintingSelection();
-    cancelPaint->setEnabled(active);
+    cancelPaint->setEnabled(active && !editingReading());
     paintIndicator->setVisible(active);
     painter->setChecked(active && paintAction == painter);
     for (auto *button : painterButtons) {
@@ -1601,6 +1617,18 @@ public:
     size->setToolTip(global ? "字号（全局默认值）" : "字号");
     family->setEnabled(allowFont);
     size->setEnabled(allowFont);
+    if (editingReading()) {
+      const auto css = readingStyle();
+      const auto font = readingInput->font();
+      const auto &face = readingFace();
+      family->present(face.displayName, face.inherited);
+      size->present(formatFontSizeValue(font.pointSizeF() / ZoomMeta::factor(page->document())),
+                    !css.contains("font-size", Qt::CaseInsensitive));
+      family->setToolTip("注音字体");
+      size->setToolTip("注音字号");
+      lineSpacing->setEnabled(false);
+      return;
+    }
     auto c = page->textCursor();
     const bool globalSpacing = global || pure;
     const bool spacingEnabled = !plainEditing && !c.isNull() &&
@@ -1854,6 +1882,13 @@ public:
   std::function<void(PasteMode)> pasteSelection;
   std::function<bool(const QString &)> chooseDataLocation;
   std::function<void(bool)> blockCursor;
+  QAction *readingAction = nullptr, *autoReadingAction = nullptr;
+  QMenu *readingLanguage = nullptr;
+  QWidget *readingInput = nullptr;
+  std::function<const Ruby::ReadingFace &()> readingFace;
+  std::function<QString()> readingStyle;
+  std::function<void(const QString &, const QString &)> setReadingStyle;
+  bool editingReading() const { return readingInput && !readingInput->isHidden(); }
   QAction *navAction = nullptr;
   QAction *convertAll = nullptr;
   QAction *wrapAction = nullptr;
@@ -2239,6 +2274,7 @@ public:
     paintIndicator->setFocusPolicy(Qt::NoFocus);
     paintIndicator->hide();
     cancelPaint = new QShortcut(QKeySequence(Qt::Key_Escape), page);
+    cancelPaint->setAutoRepeat(false);
     cancelPaint->setEnabled(false);
     auto stopPainter = [this] { setPainter(nullptr); };
     connect(cancelPaint, &QShortcut::activated, this, stopPainter);
@@ -2264,6 +2300,68 @@ public:
                                 : "insert-link");
       standard->addAction(a);
     }
+    standard->addSeparator();
+    readingAction = standard->addAction(image("format-ruby"), "注音");
+    autoReadingAction = standard->addAction(image("format-ruby-auto"), "自动注音");
+    autoReadingAction->setCheckable(true);
+    readingAction->setObjectName("createReading");
+    autoReadingAction->setObjectName("automaticReading");
+    readingAction->setToolTip("给选中文字注音，点击读音编辑，Tab 切换，Esc 退出");
+    autoReadingAction->setToolTip("自动为新输入的汉字注音，Esc 退出");
+    auto *scope = new QMenu("注音", this);
+    scope->setObjectName("readingOptions");
+    auto *categories = scope->addMenu("包含的文字");
+    readingLanguage = scope->addMenu("注音语言");
+    auto *languages = new QActionGroup(readingLanguage);
+    for (const auto &choice : QList<QPair<QString,QString>>{
+             {"自动识别", "auto"}, {"中文", "zh"}, {"日语", "ja"}}) {
+      auto *a = readingLanguage->addAction(choice.first);
+      a->setData(choice.second);
+      a->setCheckable(true);
+      languages->addAction(a);
+      connect(a, &QAction::triggered, this, [a] {
+        preferences().setValue("ruby/language", a->data().toString());
+        preferences().sync();
+      });
+    }
+    auto syncLanguage = [this] {
+      const auto current = preferences().value("ruby/language", "auto").toString();
+      for (auto *a : readingLanguage->actions())
+        a->setChecked(a->data().toString() == current);
+    };
+    syncLanguage();
+    connect(readingLanguage, &QMenu::aboutToShow, this, syncLanguage);
+    for (const auto &item : QList<QPair<QString,int>>{
+             {"汉字", Readings::Han}, {"英文", Readings::Latin}, {"数字", Readings::Digit},
+             {"符号", Readings::Symbol}, {"平假名", Readings::Hiragana},
+             {"片假名", Readings::Katakana}, {"其他文字", Readings::Other}}) {
+      auto *a = categories->addAction(item.first);
+      a->setCheckable(true);
+      auto refresh = [a, bit = item.second] {
+        a->setChecked(preferences().value("ruby/categories", int(Readings::Han)).toInt() & bit);
+      };
+      refresh();
+      connect(categories, &QMenu::aboutToShow, a, refresh);
+      connect(a, &QAction::triggered, this, [bit = item.second](bool on) {
+        const int mask = preferences().value("ruby/categories", int(Readings::Han)).toInt();
+        preferences().setValue("ruby/categories", on ? mask | bit : mask & ~bit);
+        preferences().sync();
+      });
+    }
+    auto *readingButton = qobject_cast<QToolButton *>(standard->widgetForAction(readingAction));
+    readingButton->setMenu(scope);
+    readingButton->setPopupMode(QToolButton::MenuButtonPopup);
+    readingButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    readingButton->setFocusPolicy(Qt::NoFocus);
+    auto *autoButton = qobject_cast<QToolButton *>(standard->widgetForAction(autoReadingAction));
+    autoButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    autoButton->setFocusPolicy(Qt::NoFocus);
+    fmt->addSeparator();
+    fmt->addAction(readingAction);
+    fmt->addAction(autoReadingAction);
+    scope->setTitle("注音选项");
+    fmt->addMenu(scope);
+    pureDisabledActions << readingAction << autoReadingAction << scope->menuAction();
     buildSearch();
     layout->insertWidget(layout->count() - 1, search);
     options->addSeparator();
@@ -2348,7 +2446,10 @@ public:
         } else {
           changeFont(combo == size, chosen);
         }
-        page->setFocus();
+        if (editingReading())
+          readingInput->setFocus();
+        else
+          page->setFocus();
         sync();
       };
       connect(combo, &QComboBox::activated, this, [combo, choose](int index) {
@@ -2585,8 +2686,10 @@ public:
         }
         return next;
       };
-      if (useDefaults()) {
-        changeFont(true, formatFontSizeValue(qBound(5.0, nextFor(defaultPointSize(), up), 200.0)));
+      if (editingReading() || useDefaults()) {
+        const double current = editingReading() ? readingInput->font().pointSizeF() /
+            ZoomMeta::factor(page->document()) : defaultPointSize();
+        changeFont(true, formatFontSizeValue(qBound(5.0, nextFor(current, up), 200.0)));
         return;
       }
       const double zoom = ZoomMeta::factor(page->document());

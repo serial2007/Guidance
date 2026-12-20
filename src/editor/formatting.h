@@ -8,13 +8,8 @@ inline double guidanceHeadingScale(int level) {
 }
 
 inline QSettings &preferences() {
-#ifdef GUIDANCE_TEST
-  static QTemporaryDir config;
-  static QSettings prefs(config.filePath("preferences.ini"), QSettings::IniFormat);
-#else
   static QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Guidance",
                          "preferences");
-#endif
   return prefs;
 }
 
@@ -88,6 +83,30 @@ struct ScriptFonts {
       f.clearProperty(FontMeta::AutoFamily);
     else
       f.setProperty(FontMeta::AutoFamily, true);
+  }
+};
+
+// Body text and annotations measure the same composite font. Cache the
+// metrics for the duration of a layout pass, never in the authored style.
+struct FontGrid {
+  struct Box { int height = 0, ascent = 0; };
+  QPaintDevice *device;
+  QHash<QFont, Box> cache;
+  Box measure(QFont font, const QStringList &families) {
+    font.setWeight(QFont::Normal);
+    font.setItalic(false);
+    Box result;
+    for (const auto &family : families) {
+      font.setFamilies({family});
+      auto it = cache.constFind(font);
+      if (it == cache.cend()) {
+        const QFontMetricsF metrics(font, device);
+        it = cache.insert(font, {qCeil(qMax(metrics.height(), metrics.lineSpacing())), qCeil(metrics.ascent())});
+      }
+      result.height = qMax(result.height, it->height);
+      result.ascent = qMax(result.ascent, it->ascent);
+    }
+    return result;
   }
 };
 
@@ -407,6 +426,13 @@ public:
   }
   static QTextCharFormat textInputFormat(const QTextEdit *page) {
     auto f = Markdown::textFormat(page->currentCharFormat());
+    if (f.hasProperty(Ruby::Reading)) {
+      auto cursor = page->textCursor();
+      if (cursor.hasSelection() || cursor.atBlockStart() || cursor.atBlockEnd() ||
+          !cursor.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor) ||
+          cursor.charFormat().property(Ruby::Group) != f.property(Ruby::Group))
+        Ruby::clear(f);
+    }
     return f.objectType() == QTextFormat::NoObject ? f : resumeProse(page->textCursor(), f);
   }
   void changeText(std::function<void(QTextCharFormat &)> update, bool includeFormulas = false) {

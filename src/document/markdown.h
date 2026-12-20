@@ -4,6 +4,7 @@
 #include "document/listmarkers.h"
 #include "document/sourceformat.h"
 #include "document/tablecss.h"
+#include "document/ruby.h"
 #include <QtWidgets>
 
 namespace MonoMeta {
@@ -232,6 +233,7 @@ inline int bodyStep(const QTextBlock &block) {
 // The extra pixels belong to the screen layout, never to paragraph styles.
 inline QTextBlockFormat logicalSpacing(QTextBlockFormat f) {
   f = logicalAlignment(f);
+  f.clearProperty(Ruby::Rows);
   if (f.hasProperty(ListMargins)) {
     const auto margins = f.property(ListMargins).toList();
     f.setProperty(QTextFormat::BlockTopMargin, margins.value(0));
@@ -1134,6 +1136,8 @@ inline void read(QTextDocument *doc, QString source) {
   QString marker = QChar(0xe003);
   while (source.contains(marker))
     marker += QChar(0xe004);
+  const auto rubyMarker = marker + "ruby";
+  const auto rubyNotes = Ruby::prepare(source, rubyMarker);
   QStringList labels;
   static const QRegularExpression imageLabel(R"(!\[([^\]\n]*)\]\()");
   auto matches = imageLabel.globalMatch(source);
@@ -1298,6 +1302,7 @@ inline void read(QTextDocument *doc, QString source) {
       }
     }
   }
+  Ruby::restore(doc, rubyMarker, rubyNotes);
   if (preparedSource.contains(tabToken)) {
     QTextCursor tab(doc);
     while (!(tab = doc->find(tabToken, tab)).isNull())
@@ -1752,7 +1757,11 @@ inline QString write(QTextDocument *doc, bool pure = false) {
       QStringList css;
       bool linkLabel = false;
       int length = frag.length();
-      if (f.boolProperty(InlineMeta::Escaped) && !special(f)) {
+      if (f.hasProperty(Ruby::Reading)) {
+        value = Ruby::markup(it, b.blockFormat().headingLevel() > 0, pure);
+        length = it.fragment().position() + it.fragment().length() - frag.position();
+        linkLabel = f.isAnchor();
+      } else if (f.boolProperty(InlineMeta::Escaped) && !special(f)) {
         for (const auto ch : frag.text()) {
           // A literal closing bracket must not complete a display formula.
           if (ch == ']')
@@ -1814,7 +1823,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
             const int style = (!heading && cf.fontWeight() >= QFont::Bold ? EmphasisRun::Bold : 0) |
                               (cf.fontItalic() ? EmphasisRun::Italic : 0) |
                               (cf.fontStrikeOut() ? EmphasisRun::Strike : 0);
-            if (!style || !supportsScriptFont(cf) || cf.isAnchor() != f.isAnchor() ||
+            if (!style || cf.hasProperty(Ruby::Reading) || !supportsScriptFont(cf) || cf.isAnchor() != f.isAnchor() ||
                 (cf.isAnchor() && (cf.anchorHref() != f.anchorHref() || cf.toolTip() != f.toolTip())))
               break;
             if (runs.isEmpty() || runs.last().style != style)
@@ -1852,6 +1861,8 @@ inline QString write(QTextDocument *doc, bool pure = false) {
           // no separate CSS, link, object or literal escape to preserve.
           auto sameRun = [&](const QTextFragment &other) {
             const auto cf = other.charFormat();
+            if (cf.hasProperty(Ruby::Reading))
+              return false;
             if (logical(cf) == original)
               return true;
             return emphasized && !special(f) && !special(cf) && !cf.boolProperty(InlineMeta::Escaped) &&

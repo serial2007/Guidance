@@ -1,0 +1,346 @@
+#include "tests/probe.h"
+#include "tests/testfonts.h"
+#include <QtTest/QTest>
+
+namespace reading_mode_probe {
+static void check(bool ok, const char *message) {
+  if (!ok)
+    qFatal("reading mode: %s", message);
+}
+int run(int argc, char **argv) {
+  QApplication app(argc, argv);
+  QTemporaryDir tmp;
+  dataDirectory() = tmp.path();
+  initializePreferences(preferences());
+  TestFonts fonts;
+  fonts.apply();
+  preferences().setValue("pureMarkdown", false);
+  NotebookWindow w(tmp.path());
+  check(w.start(), "open");
+  w.resize(1380, 860);
+  w.show();
+  app.processEvents();
+  Editor *ed = nullptr;
+  for (auto *widget : w.findChildren<QWidget *>())
+    if ((ed = dynamic_cast<Editor *>(widget))) break;
+  auto *page = dynamic_cast<WritingPage *>(w.findChild<QTextEdit *>());
+  auto *input = w.findChild<QTextEdit *>("readingEdit");
+  auto *manual = w.findChild<QAction *>("createReading");
+  auto *automatic = w.findChild<QAction *>("automaticReading");
+  auto *mode = w.findChild<QToolButton *>("readingMode");
+  auto *autoMode = w.findChild<QToolButton *>("automaticReadingMode");
+  auto *size = w.findChild<QComboBox *>("fontSize");
+  auto *family = w.findChild<QComboBox *>("fontFamily");
+  auto *options = w.findChild<QMenu *>("readingOptions");
+  check(page && input && manual && automatic && mode && autoMode && options && size && family, "controls");
+  check(options->actions().size() == 2 && options->actions().first()->menu() &&
+        options->actions().last()->menu() && !options->actions().contains(automatic), "independent automatic action");
+  auto read = [&](QString word) {
+    auto c = page->document()->find(word);
+    check(!c.isNull(), "base text missing");
+    return c.charFormat().stringProperty(Ruby::Reading);
+  };
+  auto load = [&](QString text) {
+    if (automatic->isChecked()) automatic->trigger();
+    ed->load(text, {});
+    page->moveCursor(QTextCursor::End);
+    page->setFocus();
+    app.processEvents();
+  };
+  auto commit = [&](const QString &text) {
+    QInputMethodEvent ime;
+    ime.setCommitString(text);
+    QApplication::sendEvent(page, &ime);
+    app.processEvents();
+  };
+  auto select = [&](QString word) {
+    auto found = page->document()->find(word);
+    const int start = found.selectionStart(), end = found.selectionEnd();
+    found.setPosition(end);
+    found.setPosition(start, QTextCursor::KeepAnchor);
+    page->setTextCursor(found);
+    manual->trigger();
+    app.processEvents();
+    check(page->textCursor().anchor() == end && page->textCursor().position() == start &&
+          page->hasFocus() && !input->isVisible() && !mode->isVisible(), "creation changed body selection or focus");
+  };
+  auto finish = [&] {
+    QTest::keyClick(input, Qt::Key_Escape);
+    app.processEvents();
+    check(!input->isVisible() && !mode->isVisible(), "escape");
+  };
+  auto clickReading = [&](QString word) {
+    const auto range = page->document()->find(word);
+    const auto point = Ruby::bounds(range).center() - page->documentOffset();
+    QTest::mouseClick(page->viewport(), Qt::LeftButton, {}, point.toPoint());
+    app.processEvents();
+    check(input->isVisible() && mode->isVisible(), "click existing reading");
+  };
+  load("日本語を競合と学校で ABC123");
+  select(page->toPlainText());
+  clickReading("日");
+  check(input->isVisible() && mode->isVisible() && input->toPlainText() == "に", "per-kanji first editor");
+  check(input->font().families().first() == fonts.primary, "kana inherits primary");
+  check(read("本") == "ほん" && read("語") == "ご" && read("競") == "きょう" && read("合") == "ごう" &&
+        read("学") == "がっ" && read("校") == "こう", "Japanese dictionary");
+  check(read("を").isEmpty() && read("ABC").isEmpty() && read("123").isEmpty(), "default Han filter");
+  QTest::keyClick(input, Qt::Key_Tab);
+  check(input->toPlainText() == "ほん", "tab to next syllable");
+  const auto before = page->cursorRect(page->document()->find("校")).x();
+  input->selectAll();
+  QTest::keyClicks(input, "longlonglonglong");
+  check(page->cursorRect(page->document()->find("校")).x() > before, "live width");
+  size->activated(size->findText("24"));
+  check(qAbs(input->font().pointSizeF() - 24) < .01, "live toolbar size");
+  finish();
+  const auto md = ed->currentMarkdown();
+  if (!md.contains("font-size:24pt") || !md.contains("longlonglonglong"))
+    qFatal("not saved: %s", qPrintable(md));
+  load("银行");
+  preferences().setValue("ruby/language","zh");
+  select("行");
+  check(read("行") == "háng" && read("银").isEmpty(), "outside context");
+  clickReading("行");
+  const auto inherited = fonts.primary + "+" + fonts.latin;
+  check(input->font().families().first() == fonts.latin && family->currentText() == inherited,
+        "pinyin uses Latin override and toolbar reports full choice");
+  family->setFocus();
+  app.processEvents();
+  check(family->currentText() == "<默认>", "reading font source");
+  input->setFocus();
+  app.processEvents();
+  check(input->isVisible() && family->currentText() == inherited, "inspecting font must not end editing");
+  finish();
+  const auto saved = ed->currentMarkdown();
+  check(saved.contains("<rt>háng</rt>") && !saved.contains("font-family"), "inherited family serialized");
+  load(saved);
+  auto face = [&] { return Ruby::readingFace(page->document()->find("行").charFormat(), page->document()); };
+  check(face().font.families().first() == fonts.latin && face().inherited, "pinyin on reopen");
+  clickReading("行");
+  input->setPlainText("行hángが");
+  check(!input->document()->begin().layout()->formats().isEmpty(), "mixed script live runs");
+  finish();
+  check(face().runs.size() == 1 && face().runs.first().start == 1 && face().runs.first().length == 4 &&
+        face().runs.first().format.fontFamilies().toStringList().first() == fonts.latin, "mixed script reading");
+  clickReading("行");
+  input->setPlainText("háng");
+  family->activated(family->findText(fonts.latin));
+  finish();
+  check(!face().inherited, "explicit family equal to resolved family");
+  preferences().setValue("englishFontOverride", fonts.otherLatin);
+  check(face().font.families().first() == fonts.latin, "explicit family changed with preference");
+  clickReading("行");
+  family->activated(0);
+  finish();
+  check(face().inherited && face().font.families().first() == fonts.otherLatin, "reset restores inheritance");
+  fonts.apply();
+  const QString original = "前<ruby>重<rt>旧音</rt></ruby>庆银行后";
+  load(original);
+  auto region = page->document()->find("重庆银行");
+  page->setTextCursor(region);
+  QMenu context;
+  page->readingMenu(context, {});
+  auto *submenu = context.actions().value(0) ? context.actions().first()->menu() : nullptr;
+  check(submenu && submenu->title() == "注音", "reading context submenu");
+  submenu->actions().first()->trigger();
+  app.processEvents();
+  check(!input->isVisible() && page->hasFocus() && page->textCursor() == region &&
+        read("重") == "chóng" && read("行") == "háng", "regeneration moved cursor");
+  QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
+  app.processEvents();
+  check(!input->isVisible() && !mode->isVisible() && !page->history.canUndo() &&
+        ed->currentMarkdown() == original && page->textCursor().selectedText() == "重庆银行",
+        "undo generation restores old reading and selection");
+  QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+  check(read("重") == "chóng" && read("行") == "háng" && !input->isVisible(), "redo generation");
+  clickReading("行");
+  input->selectAll();
+  QTest::keyClicks(input, "manual");
+  QTest::keyClick(input, Qt::Key_Z, Qt::ControlModifier);
+  check(input->isVisible() && input->toPlainText() == "háng" && read("重") == "chóng", "local draft undo");
+  finish();
+  options->actions().last()->menu()->actions().first()->trigger();
+  load("「自动注音」");
+  select("自动注音");
+  check(read("自") == "zì" && read("动") == "dòng" && read("注") == "zhù" && read("音") == "yīn",
+        "unchanged variants must not switch Chinese to Japanese");
+  QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
+  app.processEvents();
+  auto verifyPlain = [&] {
+    check(page->toPlainText() == "「自动注音」" && read("动").isEmpty() && !input->isVisible(),
+          "undo generated readings leaves base");
+    for (const auto &range : page->document()->begin().layout()->formats())
+      check(!range.format.hasProperty(Ruby::Padding), "invisible tracked glyph after undo");
+  };
+  verifyPlain();
+  QTest::keyClick(page, Qt::Key_Y, Qt::ControlModifier);
+  check(read("动") == "dòng", "redo auto reading");
+  QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
+  verifyPlain();
+  load("競合");
+  select("競合");
+  check(read("競") == "きょう" && read("合") == "ごう", "Japanese orthographic hint");
+  load("日本語の银行で競合");
+  select(page->toPlainText());
+  check(read("本") == "ほん" && read("银") == "yín" && read("行") == "háng" &&
+        read("競") == "きょう" && read("合") == "ごう", "word-level language in a mixed sentence");
+  load("東京重庆银行競合");
+  select(page->toPlainText());
+  check(read("東") == "とう" && read("重") == "chóng" && read("庆") == "qìng" &&
+        read("行") == "háng" && read("競") == "きょう", "adjacent Chinese and Japanese words");
+  load("日本語の银行で");
+  select("行");
+  check(read("行") == "háng" && read("银").isEmpty(), "word evidence outside selection");
+  load("日本語の");
+  automatic->trigger();
+  commit("重");
+  commit("庆");
+  check(read("重") == "chóng" && read("庆") == "qìng", "typed simplified character revises whole word");
+  load("今日は");
+  automatic->trigger();
+  QMimeData mixed;
+  mixed.setText("重庆银行で競合");
+  page->pasteMime(&mixed, PasteMode::Plain);
+  check(read("重") == "chóng" && read("行") == "háng" && read("競") == "きょう",
+        "pasted mixed language words");
+  load("日本語の学校　");
+  select("学校");
+  check(read("学") == "がっ" && read("校") == "こう" && read("本").isEmpty(),
+        "shared characters follow Japanese context outside selection");
+  options->actions().last()->menu()->actions().at(1)->trigger();
+  load("日本語の学校");
+  select("学校");
+  check(read("学") == "xué" && read("校") == "xiào", "explicit language overrides context");
+  load("ABC123あア！");
+  for (auto *a : options->actions().first()->menu()->actions())
+    if (a->isCheckable() && !a->isChecked()) a->trigger();
+  select(page->toPlainText());
+  clickReading("ABC");
+  check(input->isVisible() && read("ABC") == "ABC" && read("123") == "123" && read("あ") == "あ" &&
+        read("ア") == "ア" && read("！") == "！", "manual literal slots");
+  finish();
+  load("");
+  automatic->trigger();
+  check(autoMode->isVisible() && !autoMode->isCheckable(), "automatic mode indicator");
+  QInputMethodEvent preedit("zhong", {});
+  QApplication::sendEvent(page, &preedit);
+  check(page->toPlainText().isEmpty() && !page->history.canUndo(), "preedit");
+  commit("重");
+  check(read("重") == "zhòng", "automatic initial reading");
+  clickReading("重");
+  finish();
+  check(autoMode->isVisible() && automatic->isChecked() && page->automaticReading, "automatic mode lost after editing");
+  page->moveCursor(QTextCursor::End);
+  commit("庆ABC123あア");
+  check(read("重") == "chóng" && read("庆") == "qìng" && read("ABC").isEmpty() &&
+        read("123").isEmpty() && read("あ").isEmpty() && read("ア").isEmpty(), "revise only generated Han");
+  page->undoWithCursor();
+  check(page->toPlainText() == "重" && read("重") == "zhòng", "one undo per IME commit");
+  page->redoWithCursor();
+  check(read("重") == "chóng", "redo contextual reading");
+  QTest::keyClick(page, Qt::Key_Escape);
+  check(!autoMode->isVisible() && !page->automaticReading, "exit automatic mode");
+  load("<ruby>重<rt>original</rt></ruby>");
+  automatic->trigger();
+  commit("庆");
+  check(read("重") == "original", "reopened reading changed");
+  load("重");
+  select("重");
+  page->moveCursor(QTextCursor::End);
+  automatic->trigger();
+  commit("庆");
+  check(read("重") == "zhòng", "manual reading changed");
+  load("重");
+  automatic->trigger();
+  select("重");
+  clickReading("重");
+  check(automatic->isChecked() && mode->isVisible(), "manual activation stopped automatic");
+  auto *paintMode = w.findChild<QToolButton *>("paintMode");
+  for (auto *a : w.findChildren<QAction *>())
+    if (a->text() == "格式刷") { a->trigger(); break; }
+  check(paintMode && paintMode->isVisible(), "format painter active");
+  QTest::keyClick(page, Qt::Key_Escape);
+  check(!mode->isVisible() && paintMode->isVisible() && autoMode->isVisible(), "escape reading edit first");
+  QTest::keyClick(page, Qt::Key_Escape);
+  check(!paintMode->isVisible() && autoMode->isVisible(), "escape painter second");
+  QTest::keyClick(page, Qt::Key_Escape);
+  check(!autoMode->isVisible(), "escape automatic third");
+  for (auto paste : {PasteMode::Plain, PasteMode::Rich, PasteMode::Markdown}) {
+    load("前替后");
+    automatic->trigger();
+    page->setTextCursor(page->document()->find("替"));
+    QMimeData mime;
+    mime.setText("银行AB12かな");
+    if (paste == PasteMode::Rich)
+      mime.setHtml("<b>银行</b>AB12かな");
+    if (paste == PasteMode::Markdown)
+      mime.setData("text/markdown", QString("**银行**AB12かな\n\n<ruby>重<rt>保留</rt></ruby>庆 `示例`").toUtf8());
+    page->pasteMime(&mime, paste);
+    app.processEvents();
+    check(read("行") == "háng" && read("银") == "yín" && read("AB").isEmpty() && read("12").isEmpty() &&
+          read("かな").isEmpty() && read("前").isEmpty() && read("后").isEmpty(), "paste selection scope");
+    if (paste == PasteMode::Markdown)
+      check(read("重") == "保留" && read("庆") == "qìng" && read("示例").isEmpty(), "paste protects ruby and code");
+    page->undoWithCursor();
+    check(page->toPlainText() == "前替后" && !page->history.canUndo(), "paste and readings undo together");
+  }
+  ed->setPureMarkdownMode(true);
+  check(!automatic->isEnabled() && !manual->isEnabled() && !page->automaticReading, "Markdown disabled");
+  ed->setPureMarkdownMode(false);
+  ed->setReadOnly(true);
+  check(!automatic->isEnabled() && !manual->isEnabled() && !page->automaticReading, "read-only disabled");
+  QTest::keyClick(page, Qt::Key_Escape);
+  check(page->isReadOnly(), "escape must not bypass protected read-only");
+  ed->setReadOnly(false);
+  check(automatic->isEnabled() && manual->isEnabled() && page->automaticReading, "resume on writable rich view");
+  const QString example = "ご<ruby>殿<rt>しんがり</rt></ruby>";
+  for (const int pos : {2, 1, 0}) {
+    load(example);
+    QTextCursor here(page->document());
+    here.setPosition(pos);
+    page->setTextCursor(here);
+    const auto word = page->document()->find("殿");
+    const auto box = Ruby::bounds(word);
+    auto checkWidth = [&] {
+      auto *layout = word.block().layout();
+      const int offset = pos <= 1 ? layout->preeditAreaText().size() : 0;
+      const auto row = layout->lineForTextPosition(1 + offset);
+      check(row.isValid() && row.cursorToX(2 + offset) - row.cursorToX(1 + offset) + .1 >= box.width(),
+            "composition dropped ruby spacing");
+      const auto current = Ruby::bounds(word);
+      check(qAbs(current.center().x() - word.document()->documentLayout()->blockBoundingRect(word.block()).left()
+                   - (row.cursorToX(1 + offset) + row.cursorToX(2 + offset)) / 2) < .1, "composition shifted reading");
+    };
+    checkWidth();
+    for (const auto &value : QStringList{"、", "にほん", "日本", "", "、", ""}) {
+      QTextCharFormat underline;
+      underline.setUnderlineStyle(QTextCharFormat::SingleUnderline);
+      QInputMethodEvent update(value, {{QInputMethodEvent::TextFormat, 0, int(value.size()), underline}});
+      QApplication::sendEvent(page, &update);
+      checkWidth();
+      app.processEvents();
+      checkWidth();
+      check(page->toPlainText() == "ご殿" && !page->history.canUndo(), "preedit changed body");
+    }
+    check(ed->currentMarkdown() == example, "cancel changed source");
+    commit("、");
+    check(page->toPlainText() == QString("ご殿").insert(pos, "、") && read("殿") == "しんがり" &&
+          read("、").isEmpty(), "punctuation commit changed reading");
+    page->undoWithCursor();
+    check(ed->currentMarkdown() == example, "undo composition");
+  }
+  const auto path = tmp.filePath("read-only.md");
+  check(MdStore::writeBytes(path, example.toUtf8()), "create mode fixture");
+  NotebookWindow file(tmp.path(), path);
+  check(file.start(), "open mode fixture");
+  file.show();
+  app.processEvents();
+  auto *body = file.findChild<QTextEdit *>();
+  for (auto *a : file.findChildren<QAction *>())
+    if (a->text() == "只读模式") { a->trigger(); break; }
+  check(body->isReadOnly(), "enable manual read-only");
+  QTest::keyClick(body, Qt::Key_Escape);
+  check(!body->isReadOnly(), "escape exits manual read-only");
+  return 0;
+}
+} // namespace reading_mode_probe

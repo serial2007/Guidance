@@ -1,8 +1,16 @@
 #include <QByteArray>
+#include <QSettings>
+#include <QTemporaryDir>
 #include <cstdio>
 
 @probe_declarations@
 int main(int argc, char **argv) {
+  // Both the editor and the shared layout library read the same preferences.
+  // Redirect them before creating either, with a fresh profile per CTest case.
+  QTemporaryDir profile;
+  if (!profile.isValid())
+    return 2;
+  QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, profile.path());
   static const struct {
     const char *name;
     int (*run)(int, char **);

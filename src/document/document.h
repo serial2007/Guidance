@@ -73,12 +73,27 @@ inline QString write(QTextDocument *doc) {
       meta["anchors"] = QJsonArray::fromStringList(f.property(BlockMeta::Anchors).toStringList());
     if (f.intProperty(BlockMeta::ChineseIndent))
       meta["zhIndent"] = f.intProperty(BlockMeta::ChineseIndent);
-    QJsonArray inlineCode, escaped, css, matchingSizes, linkTitles;
+    QJsonArray inlineCode, escaped, css, matchingSizes, linkTitles, ruby;
+    QVariant previousRuby;
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       auto frag = it.fragment();
       // Qt factors sizes equal to its export font into <body>. That
       // wrapper is discarded so inherited text can adopt the reader's font.
       const auto format = frag.charFormat();
+      if (format.hasProperty(Ruby::Reading)) {
+        const auto group = format.property(Ruby::Group);
+        if (group == previousRuby && !ruby.isEmpty()) {
+          auto run = ruby.takeAt(ruby.size() - 1).toArray();
+          run[1] = run.at(1).toInt() + frag.length();
+          ruby.append(run);
+        } else {
+          ruby.append(QJsonArray{frag.position() - b.position(), frag.length(),
+                                 format.stringProperty(Ruby::Reading), format.stringProperty(Ruby::Style)});
+        }
+        previousRuby = group;
+      } else {
+        previousRuby.clear();
+      }
       // Qt writes the href to HTML but omits the Markdown link title.
       if (format.isAnchor() && !format.anchorHref().isEmpty() && !format.toolTip().isEmpty())
         linkTitles.append(QJsonArray{frag.position() - b.position(), frag.length(), format.toolTip()});
@@ -115,6 +130,8 @@ inline QString write(QTextDocument *doc) {
         inlineCode.append(run);
       }
     }
+    if (!ruby.isEmpty())
+      meta["ruby"] = ruby;
     if (!linkTitles.isEmpty())
       meta["linkTitles"] = linkTitles;
     if (!inlineCode.isEmpty())
@@ -570,6 +587,15 @@ inline bool read(QTextDocument *doc, const QString &html) {
       c.setPosition(b.position() + start);
       c.setPosition(c.position() + length, QTextCursor::KeepAnchor);
       c.mergeCharFormat(style);
+    }
+    for (auto run : meta["ruby"].toArray()) {
+      const auto range = run.toArray();
+      const int start = range.at(0).toInt(), length = range.at(1).toInt();
+      if (start < 0 || length < 1 || start > b.length() - 1 - length || range.at(2).toString().isEmpty())
+        continue;
+      c.setPosition(b.position() + start);
+      c.setPosition(c.position() + length, QTextCursor::KeepAnchor);
+      Ruby::apply(c, {range.at(2).toString(), range.at(3).toString()});
     }
     for (auto run : meta["escaped"].toArray()) {
       const auto range = run.toArray();

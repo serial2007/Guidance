@@ -1,0 +1,221 @@
+#pragma once
+#include "editor/writingpage.h"
+
+// A native one-line editor owns the caret, IME composition, clipboard and
+// selection. No provisional text is inserted in the base document.
+class ReadingEdit final : public QTextEdit {
+  WritingPage *page;
+  QList<QTextCursor> targets;
+  int index = 0;
+  QPointF clicked;
+
+  QString css;
+  Ruby::ReadingFace face;
+  bool updating = false;
+
+  void refresh() {
+    if (!active() || updating)
+      return;
+    QScopedValueRollback<bool> guard(updating, true);
+    const auto &range = targets.at(index);
+    if (range.isNull() || range.document() != page->document())
+      return;
+    auto f = range.charFormat();
+    f.setProperty(Ruby::Reading, toPlainText());
+    f.setProperty(Ruby::Style, css);
+    auto *doc = page->document();
+    Ruby::preview(doc, f);
+    face = Ruby::readingFace(f, doc);
+    setFont(face.font);
+    auto *layout = document()->begin().layout();
+    if (layout->formats() != face.runs) {
+      layout->setFormats(face.runs);
+      document()->markContentsDirty(0, document()->characterCount());
+    }
+    auto colors = palette();
+    colors.setColor(QPalette::Text, Ruby::ink(f));
+    colors.setColor(QPalette::Base, Ruby::background(f));
+    setPalette(colors);
+    if (range.currentTable())
+      page->reflowLayout();
+    else {
+      QScopedValueRollback<bool> automatic(page->history.automatic, true);
+      page->stabilizeBodyLines(range.block(), range.block().next());
+    }
+    place();
+    page->viewport()->update();
+  }
+
+  void commit() {
+    const auto &range = targets.at(index);
+    if (range.isNull() || range.document() != page->document())
+      return;
+    Ruby::preview(page->document());
+    const auto cursor = page->textCursor();
+    if (!page->isReadOnly() && Ruby::change(range, {toPlainText().trimmed(), css}))
+      page->history.setUndoSelection(cursor.anchor(), cursor.position());
+    page->finishLayout();
+  }
+
+  void activate(int which) {
+    index = which;
+    const auto &range = targets.at(index);
+    const auto f = range.charFormat();
+    css = f.stringProperty(Ruby::Style);
+    {
+      QSignalBlocker block(this);
+      setPlainText(f.stringProperty(Ruby::Reading));
+    }
+    refresh();
+    show();
+    raise();
+    setFocus(Qt::OtherFocusReason);
+    if (clicked.isNull())
+      selectAll();
+    else
+      setTextCursor(cursorForPosition(mapFromParent((clicked - page->documentOffset()).toPoint())));
+    page->viewport()->update();
+  }
+
+public:
+  std::function<void(bool)> modeChanged;
+  explicit ReadingEdit(WritingPage *view) : QTextEdit(view->viewport()), page(view) {
+    setObjectName("readingEdit");
+    setAccessibleName("注音");
+    setFrameShape(QFrame::NoFrame);
+    setAcceptRichText(false);
+    setLineWrapMode(QTextEdit::NoWrap);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    document()->setDocumentMargin(0);
+    document()->setDefaultTextOption(QTextOption(Qt::AlignHCenter));
+    viewport()->setAutoFillBackground(false);
+    hide();
+    connect(this, &QTextEdit::textChanged, this, [this] { refresh(); });
+    for (auto *bar : {page->verticalScrollBar(), page->horizontalScrollBar()})
+      connect(bar, &QScrollBar::valueChanged, this, [this] { place(); });
+  }
+  bool active() const { return !targets.isEmpty(); }
+  bool stepHistory(bool redoStep) {
+    if (!active())
+      return false;
+    if (redoStep ? document()->isRedoAvailable() : document()->isUndoAvailable()) {
+      if (redoStep)
+        redo();
+      else
+        undo();
+      return true;
+    }
+    // Never leave a draft or a live range pointing at a restored paragraph.
+    finish(true);
+    return false;
+  }
+  void start(const QTextCursor &pressed, QPointF at) {
+    if (!pressed.hasSelection() || page->isReadOnly())
+      return;
+    finish();
+    const auto selected = page->textCursor();
+    if (selected.hasSelection() && !selected.hasComplexSelection() &&
+        selected.selectionStart() <= pressed.selectionStart() && selected.selectionEnd() >= pressed.selectionEnd())
+      targets = Ruby::ranges(selected);
+    int which = targets.indexOf(pressed);
+    if (which < 0) {
+      targets = {pressed};
+      which = 0;
+    }
+    clicked = at;
+    activate(which);
+    if (modeChanged)
+      modeChanged(true);
+  }
+  void place() {
+    if (!active() || targets.at(index).document() != page->document())
+      return;
+    const auto bounds = Ruby::bounds(targets.at(index), clicked).translated(-page->documentOffset());
+    if (bounds.height() <= 0)
+      return;
+    // Keep the hit area on this reading. The only extra column is the
+    // insertion caret after the final glyph, never a frame or text margin.
+    int w = qMax(qCeil(bounds.width()), qCeil(document()->idealWidth())) + cursorWidth();
+    w = qMin(w, page->viewport()->width());
+    const int x = qBound(0, qRound(bounds.center().x() - w / 2.), page->viewport()->width() - w);
+    setGeometry(x, qRound(bounds.top()), w, qCeil(bounds.height()) + 1);
+  }
+  const Ruby::ReadingFace &readingFace() const { return face; }
+  void refreshFont() { refresh(); }
+  const QString &styleText() const { return css; }
+  void setStyleValue(const QString &name, const QString &value) {
+    if (!active())
+      return;
+    css = SourceFormat::withoutProperty(css, name);
+    if (!value.isEmpty()) {
+      if (!css.isEmpty())
+        css += ';';
+      css += name + ":" + value;
+    }
+    refresh();
+    setFocus();
+  }
+  void finish(bool focus = false) {
+    if (!active())
+      return;
+    commit();
+    targets.clear();
+    hide();
+    if (modeChanged)
+      modeChanged(false);
+    if (focus)
+      page->setFocus();
+    page->viewport()->update();
+  }
+
+protected:
+  void insertFromMimeData(const QMimeData *data) override {
+    insertPlainText(data->text().replace(QRegularExpression("[\\r\\n\\x{2028}\\x{2029}]+"), " "));
+  }
+  void focusOutEvent(QFocusEvent *event) override {
+    QTextEdit::focusOutEvent(event);
+    if (event->reason() != Qt::PopupFocusReason)
+      QTimer::singleShot(0, this, [this] {
+        auto *w = QApplication::focusWidget();
+        if (active() && !hasFocus() && (!w || (!qobject_cast<QComboBox *>(w) &&
+            !qobject_cast<QComboBox *>(w->parentWidget()) && !qobject_cast<QToolButton *>(w))))
+          finish();
+      });
+  }
+  bool event(QEvent *event) override {
+    if (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress) {
+      auto *key = static_cast<QKeyEvent *>(event);
+      const auto k = key->key();
+      const bool undoKey = key->matches(QKeySequence::Undo);
+      const bool redoKey = key->matches(QKeySequence::Redo) ||
+          (k == Qt::Key_Y && key->modifiers() == Qt::ControlModifier);
+      if (undoKey || redoKey) {
+        event->accept();
+        if (event->type() == QEvent::KeyPress && !stepHistory(redoKey)) {
+          if (redoKey)
+            page->redoWithCursor();
+          else
+            page->undoWithCursor();
+        }
+        return true;
+      }
+      const bool tab = k == Qt::Key_Tab || k == Qt::Key_Backtab;
+      if (tab || k == Qt::Key_Escape || k == Qt::Key_Return || k == Qt::Key_Enter) {
+        event->accept();
+        if (event->type() == QEvent::ShortcutOverride)
+          return true;
+        const int next = index + (k == Qt::Key_Backtab || key->modifiers().testFlag(Qt::ShiftModifier) ? -1 : 1);
+        if (tab && next >= 0 && next < targets.size()) {
+          commit();
+          clicked = {};
+          activate(next);
+        } else {
+          finish(true);
+        }
+        return true;
+      }
+    }
+    return QTextEdit::event(event);
+  }
+};

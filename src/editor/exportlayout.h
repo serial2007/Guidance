@@ -57,7 +57,7 @@ inline void resetCanvas(QTextDocument *doc) {
   QList<QPair<QTextBlock, QPair<qreal, qreal>>> body;
   for (auto b = doc->begin(); b.isValid(); b = b.next()) {
     auto f = b.blockFormat();
-    if (LayoutMeta::bodyStep(b) && !f.headingLevel() && !Markdown::code(b)) {
+    if (LayoutMeta::bodyStep(b) && !f.hasProperty(Ruby::Rows) && !f.headingLevel() && !Markdown::code(b)) {
       qreal points = 0;
       for (auto it = b.begin(); !it.atEnd(); ++it) {
         const auto cf = it.fragment().charFormat();
@@ -70,6 +70,8 @@ inline void resetCanvas(QTextDocument *doc) {
         body.append(qMakePair(b, key));
       }
     }
+    if (f.hasProperty(Ruby::Rows))
+      Ruby::space(b);
     f.setLeftMargin(LayoutMeta::baseLeft(f));
     f.setRightMargin(LayoutMeta::baseRight(f));
     if (f.hasProperty(LayoutMeta::ScrollGap))
@@ -80,8 +82,9 @@ inline void resetCanvas(QTextDocument *doc) {
   }
   for (const auto &[block, key] : std::as_const(body)) {
     auto f = block.blockFormat();
-    if (f.lineHeight() != steps.value(key)) {
-      f.setLineHeight(steps.value(key), QTextBlockFormat::FixedHeight);
+    const auto height = steps.value(key);
+    if (f.lineHeight() != height) {
+      f.setLineHeight(height, QTextBlockFormat::FixedHeight);
       QTextCursor(block).setBlockFormat(f);
     }
   }
@@ -179,6 +182,8 @@ inline void paginate(QTextDocument *doc, const QSizeF &page) {
   if (changed)
     doc->markContentsDirty(0, doc->characterCount());
   doc->size();
+  Ruby::arrange(doc, doc->begin(), {});
+  doc->size();
   for (auto b = doc->begin(); b.isValid(); b = b.next()) {
     Justify::finish(b);
     if (LayoutMeta::bodyStep(b) <= 0)
@@ -186,9 +191,13 @@ inline void paginate(QTextDocument *doc, const QSizeF &page) {
     // Qt subtracts each line's leading from the fixed baseline. Compensate
     // in place so a page break inside a paragraph keeps its original offset.
     auto *layout = b.layout();
+    const auto grid = Ruby::rows(b.blockFormat());
     for (int i = 0; i < layout->lineCount(); ++i) {
       auto line = layout->lineAt(i);
-      line.setPosition(line.position() + QPointF(0, qMax(0., line.leading())));
+      if (grid.size() == layout->lineCount())
+        line.setPosition({line.x(), grid.at(i).baseline - line.ascent()});
+      else
+        line.setPosition(line.position() + QPointF(0, qMax(0., line.leading())));
     }
   }
 }

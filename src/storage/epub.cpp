@@ -127,6 +127,68 @@ class ChapterDocument : public QTextDocument {
   QVariant loadResource(int, const QUrl &) override { return {}; }
 };
 
+// Qt's HTML reader flattens ruby into the surrounding text. Extract the
+// associations first, including XHTML with separate rb and rt sequences.
+void readChapter(ChapterDocument &doc, QString html) {
+  if (!html.contains("<ruby", Qt::CaseInsensitive)) {
+    doc.setHtml(html);
+    return;
+  }
+  QString marker = QChar(0xe003);
+  while (html.contains(marker))
+    marker += QChar(0xe004);
+  marker += "ruby";
+  QList<Ruby::Annotation> notes;
+  static const QRegularExpression tags(
+      R"rx(<ruby\b[^>]*>(?:(?!<ruby\b).)*?</ruby\s*>)rx",
+      QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+  QString masked;
+  qsizetype copied = 0;
+  for (const auto &match : tags.globalMatch(html)) {
+    const auto ruby = xml(match.captured().toUtf8());
+    if (ruby.isNull())
+      continue;
+    QStringList bases;
+    QList<Ruby::Annotation> readings;
+    QString pending;
+    auto flush = [&] {
+      if (!pending.trimmed().isEmpty())
+        bases.append(pending.trimmed());
+      pending.clear();
+    };
+    for (auto node = ruby.firstChild(); !node.isNull(); node = node.nextSibling()) {
+      const auto elem = node.toElement();
+      const auto tag = elem.tagName().toLower();
+      if (tag == "rt") {
+        flush();
+        readings.append({elem.text().trimmed(), elem.attribute("style")});
+      } else if (tag == "rb") {
+        flush();
+        bases.append(elem.text().trimmed());
+      } else if (tag != "rp" && tag != "rtc") {
+        pending += node.isText() ? node.nodeValue() : elem.text();
+      }
+    }
+    flush();
+    if (readings.size() == 1 && bases.size() > 1)
+      bases = {bases.join(QString())};
+    if (bases.isEmpty() || bases.size() != readings.size())
+      continue;
+    masked += QStringView(html).mid(copied, match.capturedStart() - copied);
+    for (int i = 0; i < bases.size(); ++i) {
+      QString key;
+      if (!readings[i].text.isEmpty() && !bases[i].isEmpty()) {
+        key = marker + QString::number(notes.size()) + marker;
+        notes.append(readings[i]);
+      }
+      masked += key + bases[i].toHtmlEscaped() + key;
+    }
+    copied = match.capturedEnd();
+  }
+  doc.setHtml(masked + html.mid(copied));
+  Ruby::restore(&doc, marker, notes);
+}
+
 void appendText(QString &body, const QString &part) {
   if (!part.isEmpty()) {
     if (!body.isEmpty())
@@ -218,7 +280,7 @@ bool read(const QString &file, const QDir &data, Book &book, QString &error) {
     auto decoder = QStringDecoder::decoderForHtml(bytes);
     QString html = decoder.isValid() ? QString(decoder(bytes)) : QString::fromUtf8(bytes);
     html.replace(svgImage, "<img src=\"\\1\"/>");
-    doc.setHtml(html);
+    readChapter(doc, html);
     QHash<QString, int> anchors;
     struct Run {
       int from, length;
@@ -468,7 +530,7 @@ bool write(const QString &file, const QDir &data, const Book &book, QString &err
         return Formula::makeFormat(source, display, size, 1);
       });
     Formula::embedForExport(&doc, true);
-    auto html = doc.toHtml();
+    auto html = Ruby::toHtml(&doc);
     auto body =
         xml(html.mid(html.indexOf("<body")).section("</body>", 0, 0).append("</body>").toUtf8());
     if (body.isNull())

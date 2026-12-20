@@ -1,5 +1,14 @@
 #include "app/notebookwindow.h"
 
+static void configureFontRendering() {
+#ifdef Q_OS_LINUX
+  // Qt's FreeType engine otherwise stops synthesizing bold at 64 px.
+  // Keep the same weight across zoom levels for families without a bold face.
+  if (!qEnvironmentVariableIsSet("QT_NO_SYNTHESIZED_BOLD_LIMIT"))
+    qputenv("QT_NO_SYNTHESIZED_BOLD_LIMIT", "1");
+#endif
+}
+
 static QString resolveDataDirectory() {
   const QString key = preferences().value("dataLocation", "home").toString();
   return QDir::cleanPath(dataDirForLocationKey(key));
@@ -26,6 +35,7 @@ int main(int argc, char **argv) {
   if (cli)
     qputenv("QT_QPA_PLATFORM", "offscreen");
 #endif
+  configureFontRendering();
   int qtArgc = cli ? 1 : argc;
   QApplication app(qtArgc, argv);
   app.setApplicationName("Guidance");
