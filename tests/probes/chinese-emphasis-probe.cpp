@@ -24,6 +24,11 @@ int run(int argc, char **argv) {
             doc.find("加粗").charFormat().fontWeight() >= QFont::Bold &&
             doc.find("后").charFormat().fontWeight() < QFont::Bold, "CJK emphasis boundaries");
     }
+    Markdown::read(&doc, "前~单线~后，前~~双线~~后，_下划线_，`~~原样~~`");
+    check(doc.toPlainText() == "前单线后，前双线后，下划线，~~原样~~" &&
+          doc.find("单线").charFormat().fontStrikeOut() && doc.find("双线").charFormat().fontStrikeOut() &&
+          !doc.find("后").charFormat().fontStrikeOut() && doc.find("下划线").charFormat().fontUnderline() &&
+          !doc.find("原样").charFormat().fontStrikeOut(), "CJK strikethrough without punctuation");
     const auto longLabel = QString("调度").repeated(700) + "（FCFS）";
     Markdown::read(&doc, "**" + longLabel + "**按进入");
     check(doc.find(longLabel).charFormat().fontWeight() >= QFont::Bold && doc.toPlainText() == longLabel + "按进入",

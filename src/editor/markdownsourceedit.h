@@ -9,6 +9,7 @@ public:
   };
 private:
   Link pressedLink;
+  ResizeAnchor resizeAnchor;
 public:
   bool linkPage = false;
   bool singleClickLinks() const { return linkPage || !linksRequireCtrl(); }
@@ -104,7 +105,26 @@ public:
     if (!removeStyledText(true))
       cut();
   }
+  QPoint contentOrigin() const {
+    // At y=0 Qt can hit the bottom edge of the preceding wrapped line.
+    return {qRound(document()->documentMargin()), fontMetrics().height() / 2};
+  }
+  void alignToViewportTop(const QTextCursor &cursor) {
+    // QPlainTextEdit scrolls by visual lines, not pixels.
+    const auto block = cursor.block();
+    document()->documentLayout()->blockBoundingRect(block);
+    const auto line = block.layout()->lineForTextPosition(cursor.positionInBlock());
+    verticalScrollBar()->setValue(block.firstLineNumber() + (line.isValid() ? line.lineNumber() : 0));
+  }
 protected:
+  void resizeEvent(QResizeEvent *event) override {
+    const bool rewrap = lineWrapMode() == WidgetWidth && event->oldSize().width() != event->size().width();
+    if (rewrap)
+      resizeAnchor.capture(this, contentOrigin());
+    QMarkdownTextEdit::resizeEvent(event);
+    if (rewrap && !resizeAnchor.cursor.isNull())
+      alignToViewportTop(resizeAnchor.cursor);
+  }
   bool eventFilter(QObject *object, QEvent *event) override {
     // The Markdown widget implements its own indentation, line moves and cut.
     if (isReadOnly() && event->type() == QEvent::KeyPress)

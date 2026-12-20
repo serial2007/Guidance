@@ -206,6 +206,27 @@ inline int guidanceBlockSpacingGap(const QTextDocument *doc) {
   return qMax(Markdown::paragraphGap(doc) + 2, qRound(bodyHeight * 0.65));
 }
 
+// Reuse one character during a drag. Taking the new line start on every
+// resize would drift backwards whenever the paragraph wraps differently.
+struct ResizeAnchor {
+  QTextCursor cursor;
+  int y = 0;
+  QElapsedTimer lastResize;
+
+  template <class View>
+  void capture(View *view, QPoint origin) {
+    // Wrapped source rows can differ by a pixel or two in font leading.
+    if (!view->verticalScrollBar()->value()) {
+      cursor = {};
+    } else if (cursor.isNull() || cursor.document() != view->document() ||
+               lastResize.hasExpired(400) || qAbs(view->cursorRect(cursor).top() - y) > 2) {
+      cursor = view->cursorForPosition(origin);
+      y = view->cursorRect(cursor).top();
+    }
+    lastResize.start();
+  }
+};
+
 class WritingPage : public QTextEdit {
   enum DragMode { None, ImageResize, TableResize };
   DragMode dragMode = None;
@@ -233,6 +254,7 @@ class WritingPage : public QTextEdit {
   int minSideMargin = 16;
   bool fittingImages = false;
   bool resizing = false;
+  ResizeAnchor resizeAnchor;
   bool widthDependentBlocks = false;
   int minObjectWidth = 0;
   int scrollHeight = 0;
@@ -885,6 +907,16 @@ public:
   QPoint contentOrigin() const {
     return {qBound(0, textColumn().left(), qMax(0, viewport()->width() - 1)), 0};
   }
+  void alignToViewportTop(const QTextCursor &cursor, int y) {
+    auto *bar = verticalScrollBar();
+    // A restored anchor can be outside the rows wrapped for the viewport.
+    document()->documentLayout()->blockBoundingRect(cursor.block());
+    alignBodyBaselines(cursor.block());
+    const int target = bar->value() + cursorRect(cursor).top() - y;
+    if (target > bar->maximum())
+      bar->setMaximum(target);
+    bar->setValue(target);
+  }
   void updateChineseIndents() {
     auto *doc = document();
     if (!doc)
@@ -1469,8 +1501,14 @@ public:
           end = b.position() + b.length();
         }
       }
-      if (start >= 0)
+      if (start >= 0) {
+        // Qt wraps long documents in chunks. Invalidating just the visible
+        // rows during a width change can leave the remaining blocks with
+        // zero lines. Keep the tail pending for incremental layout.
+        if (!reset && (resizing || !doc->lastBlock().layout()->lineCount()))
+          end = doc->characterCount();
         doc->markContentsDirty(start, end - start);
+      }
     }
   }
   void layoutVisibleLines() {
@@ -2462,7 +2500,9 @@ public:
     }
     const int oldCanvasLeft = canvasLeft;
     canvasLeft = L;
-    if (doc->isLayoutEnabled() && (layoutWidthChanged || forceFullRelayout)) {
+    // On resize QTextEdit may already have set the new width, but only
+    // wrapped its first chunk. Finish it before adjusting line spacing.
+    if (doc->isLayoutEnabled() && (layoutWidthChanged || forceFullRelayout || resizing)) {
       doc->markContentsDirty(0, doc->characterCount());
       doc->documentLayout()->documentSize();
     }
@@ -5313,8 +5353,11 @@ public:
     const auto previous = event->oldSize();
     const int scroll = verticalScrollBar()->value();
     auto *doc = document();
-    if (!reflowing && previous.width() != event->size().width() &&
-        doc->isLayoutEnabled() && doc->textWidth() != event->size().width()) {
+    const bool rewrap = !reflowing && previous.width() != event->size().width() &&
+                        doc->isLayoutEnabled();
+    if (rewrap)
+      resizeAnchor.capture(this, contentOrigin());
+    if (rewrap && doc->textWidth() != event->size().width()) {
       // Drop old line-local spacing before Qt wraps at the next width.
       for (auto b = doc->begin(); b.isValid(); b = b.next())
         Justify::clear(b);
@@ -5325,18 +5368,22 @@ public:
     verticalScrollBar()->setValue(scroll);
     if (previous.height() != size.height())
       spacedAt = -1;
-    if (reflowing || previous.width() == size.width())
+    if (!rewrap || previous.width() == size.width())
       return;
-    // QTextEdit has already wrapped the text at this exact width. Font
-    // metrics, paragraph styles and fixed line heights haven't changed.
+    // Font metrics, paragraph styles and fixed line heights are unchanged
+    // for ordinary prose. Only space the lines around the restored anchor.
     if (forceFullRelayout || widthDependentBlocks || canvasLeft ||
         qMin(previous.width(), size.width()) - 2 * currentSide < minObjectWidth ||
         desiredSideMargin(size.width()) != currentSide || !doc->rootFrame()->childFrames().isEmpty() ||
         layoutTimer.isActive() || codeCheckTimer.isActive()) {
       reflowLayout();
-      return;
+    } else {
+      if (!resizeAnchor.cursor.isNull())
+        alignToViewportTop(resizeAnchor.cursor, resizeAnchor.y);
+      layoutVisibleLines();
     }
-    layoutVisibleLines();
+    if (!resizeAnchor.cursor.isNull())
+      alignToViewportTop(resizeAnchor.cursor, resizeAnchor.y);
   }
   void showEvent(QShowEvent *event) override {
     QTextEdit::showEvent(event);

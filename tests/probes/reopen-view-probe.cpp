@@ -128,6 +128,32 @@ int run(int argc, char **argv) {
     verify(editor, parent, "reopen rendered");
     check(window.close(), "close");
   }
+  // Opening the outline changes the width again after the page is shown.
+  // Restore a paragraph beyond Qt's first layout chunk, without zooming or
+  // requesting documentSize() from the test to complete the layout.
+  {
+    NotebookWindow window(root.path(), file);
+    auto *editor = open(window, 1250);
+    auto *page = widget<WritingPage>(window);
+    const auto anchor = page->document()->findBlockByNumber(95);
+    editor->restoreView({false, 0, 0, 1, 0, anchor.position(), 0});
+    check(window.close(), "save deep reading position");
+  }
+  {
+    NotebookWindow window(root.path(), file);
+    open(window, 1600);
+    auto *page = widget<WritingPage>(window);
+    const auto anchor = page->document()->findBlockByNumber(95);
+    check(anchor.layout()->lineCount() > 0, "restored paragraph has no lines");
+    check(page->cursorRect(QTextCursor(anchor)).top() == 0, "restored paragraph moved");
+    const auto image = page->viewport()->grab().toImage();
+    int ink = 0;
+    for (int y = 0; y < image.height(); ++y)
+      for (int x = 0; x < image.width(); ++x)
+        ink += qGray(image.pixel(x, y)) < 150;
+    check(ink > 100, "blank body after reopening");
+    check(window.close(), "close after deep restore");
+  }
   return 0;
 }
 } // namespace reopen_view_probe

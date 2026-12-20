@@ -1445,7 +1445,7 @@ private:
     return result;
   }
   QTextCursor viewportStart() const {
-    return inSource() ? source->cursorForPosition({qRound(source->document()->documentMargin()), 0})
+    return inSource() ? source->cursorForPosition(source->contentOrigin())
                       : page->cursorForPosition(page->contentOrigin());
   }
   void syncOutlineSelection() {
@@ -1544,22 +1544,10 @@ private:
     outlineSelectionTimer.start();
   }
   void alignToViewportTop(const QTextCursor &cursor, int y = 0) {
-    if (inSource()) {
-      // QPlainTextEdit scrolls by visual lines, not pixels.
-      const auto block = cursor.block();
-      source->document()->documentLayout()->blockBoundingRect(block);
-      const auto line = block.layout()->lineForTextPosition(cursor.positionInBlock());
-      source->verticalScrollBar()->setValue(block.firstLineNumber() + (line.isValid() ? line.lineNumber() : 0));
-    } else {
-      auto *bar = page->verticalScrollBar();
-      // A restored anchor can be outside the rows wrapped for the viewport.
-      page->document()->documentLayout()->blockBoundingRect(cursor.block());
-      WritingPage::alignBodyBaselines(cursor.block());
-      const int target = bar->value() + page->cursorRect(cursor).top() - y;
-      if (target > bar->maximum())
-        bar->setMaximum(target);
-      bar->setValue(target);
-    }
+    if (inSource())
+      source->alignToViewportTop(cursor);
+    else
+      page->alignToViewportTop(cursor, y);
   }
   void goToHeading(QTreeWidgetItem *item) {
     if (!item || !(item->flags() & Qt::ItemIsEnabled))

@@ -970,10 +970,10 @@ inline void applyParagraphStyle(QTextCursor &run, const QString &css) {
 // inline comment gives the importer a punctuation boundary without adding
 // a character, format or offset to the document. Only the parser sees it.
 inline QString cjkInlineBoundaries(const QString &source) {
-  if (!source.contains('*') && !source.contains('_'))
+  if (!source.contains('*') && !source.contains('_') && !source.contains('~'))
     return source;
   static const QRegularExpression token(
-      R"rx(\\.|(`++).*?\1|<[^>\n]*>|!\[[^\]\n]*(?=\])|\]\((?:[^()\n]++|\([^()\n]*\))*\)|(?:https?://|www\.)\S+|(\*++|_++))rx");
+      R"rx(\\.|(`++).*?\1|<[^>\n]*>|!\[[^\]\n]*(?=\])|\]\((?:[^()\n]++|\([^()\n]*\))*\)|(?:https?://|www\.)\S+|(\*++|_++|~++))rx");
   QString parsed, fence;
   qsizetype copied = 0;
   for (auto line : QStringView(source).tokenize(u'\n')) {
@@ -981,9 +981,9 @@ inline QString cjkInlineBoundaries(const QString &source) {
     while (body.startsWith('>'))
       body = body.mid(1).trimmed();
     if (RawCode::fencedLine(body, fence) || line.startsWith(u"    ") || line.startsWith('\t') ||
-        (!line.contains('*') && !line.contains('_')))
+        (!line.contains('*') && !line.contains('_') && !line.contains('~')))
       continue;
-    qsizetype opening[2][4]{};
+    qsizetype opening[3][4]{};
     QList<qsizetype> boundaries;
     auto at = [&](qsizetype i) { return i < 0 || i >= line.size() ? QChar(' ') : line.at(i); };
     auto han = [](QChar c) { return c.script() == QChar::Script_Han; };
@@ -991,18 +991,22 @@ inline QString cjkInlineBoundaries(const QString &source) {
       const auto mark = m.capturedView(2);
       if (mark.isEmpty() || mark.size() > 3)
         continue;
-      const bool underline = mark.front() == '_';
-      auto &open = opening[underline][mark.size()];
+      // Qt requires a word boundary for intraword underline and strike,
+      // even when the enclosed text has no punctuation.
+      if (mark.front() == '~' && mark.size() > 2)
+        continue;
+      const bool wordBoundary = mark.front() != '*';
+      auto &open = opening[QStringView(u"*_~").indexOf(mark.front())][mark.size()];
       const auto start = m.capturedStart(), end = m.capturedEnd();
       const auto prev = at(start - 1), next = at(end);
       if (open && !prev.isSpace() && start > open - 1 + mark.size()) {
         const auto left = at(open - 2), first = at(open - 1 + mark.size());
-        if (han(left) && (first.isPunct() || first.isSymbol() || underline))
+        if (han(left) && (first.isPunct() || first.isSymbol() || wordBoundary))
           boundaries << open - 1;
-        if (han(next) && (prev.isPunct() || prev.isSymbol() || underline))
+        if (han(next) && (prev.isPunct() || prev.isSymbol() || wordBoundary))
           boundaries << end;
         open = 0;
-      } else if (!next.isSpace() && (!underline || !prev.isLetterOrNumber() || han(prev))) {
+      } else if (!next.isSpace() && (!wordBoundary || !prev.isLetterOrNumber() || han(prev))) {
         open = start + 1;
       }
     }

@@ -123,6 +123,50 @@ int run(int argc, char **argv) {
   }
   if (!checked)
     return 5;
+  // The first visible row can be partway through a paragraph, far from
+  // the selection. Continuous resizing must not walk back one wrap at a time.
+  auto checkAnchor = [&](int top) {
+    page->verticalScrollBar()->setValue(top);
+    app.processEvents();
+    auto edge = page->cursorForPosition(page->contentOrigin());
+    const auto y = page->cursorRect(edge).top();
+    const auto caret = page->textCursor();
+    if (edge.blockNumber() < 10 || qAbs(y) > 40)
+      qFatal("expected a scrolled paragraph");
+    for (int width : {1030, 860, 910, 960, 1010, 1220, 1510, 1080}) {
+      window.resize(width, window.height());
+      app.processEvents();
+      const int now = page->cursorRect(edge).top();
+      if (qAbs(now - y) > 1 || page->textCursor() != caret)
+        qFatal("width %d moved text at %d from y=%d to %d", width, edge.position(), y, now);
+    }
+  };
+  checkAnchor(3729);
+  page->setSideLayout(680, 40);
+  checkAnchor(2354);
+  page->verticalScrollBar()->setValue(0);
+  window.resize(980, window.height());
+  app.processEvents();
+  if (page->verticalScrollBar()->value() || page->history.canUndo())
+    qFatal("resize moved the document start or made an edit");
+  {
+    MarkdownSourceEdit source;
+    source.setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    source.setPlainText((text.repeated(4) + "\n").repeated(50));
+    source.resize(950, 400);
+    source.show();
+    app.processEvents();
+    source.verticalScrollBar()->setValue(34);
+    app.processEvents();
+    const auto edge = source.cursorForPosition(source.contentOrigin());
+    const int y = source.cursorRect(edge).top();
+    for (int width : {640, 700, 810, 1120, 950}) {
+      source.resize(width, 400);
+      app.processEvents();
+      if (qAbs(source.cursorRect(edge).top() - y) > 1)
+        qFatal("width %d moved wrapped source from y=%d to %d", width, y, source.cursorRect(edge).top());
+    }
+  }
   // Even less than 1/64 px per gap adds up across a long line. Compare
   // actual cursor and glyph positions, including the residual at the edge.
   for (int pixels : {16, 23, 36}) {
