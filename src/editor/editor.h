@@ -4300,7 +4300,6 @@ public:
   }
   void setFileLayout(bool standalone) {
     standaloneFile = standalone;
-    layout()->setContentsMargins(standalone ? QMargins(10, 8, 10, 10) : QMargins());
     // palette(base) in a stylesheet reads the desktop, not the paper.
     page->setStyleSheet(standalone ? "QTextEdit { border: 1px solid #b4b4b4; }" : "");
     source->setStyleSheet(standalone ? "QPlainTextEdit { border: 1px solid #b4b4b4; }" : "");
