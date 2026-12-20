@@ -194,6 +194,15 @@ private:
   // The source is authoritative. The export of the same unedited view
   // is a comparison baseline only, never a replacement for the source.
   SourceEdit::Baseline bodyBaseline;
+  std::shared_ptr<QTextDocument> uneditedBody;
+  SourceFormat::Origins uneditedOrigins;
+  void deferBodyExport() {
+    // Reading and zooming do not need a Markdown round trip. Keep the
+    // existing undo mirror until a real edit needs comparison on save.
+    uneditedBody = page->history.beforeEdit();
+    uneditedOrigins = page->history.origins;
+    bodyBaseline.reset(page->toPlainText(), {});
+  }
   bool sourceChanged = false;
   bool bodyLoaded = false, sourceLoaded = false;
   QString sourceBaseline, baselineMarkdown, baselineHtml;
@@ -262,6 +271,16 @@ private:
   double sourceBaseSize = 0;
   double sourceZoom = 1;
   quint64 zoomRevision = 0;
+  struct ZoomAnchor {
+    QTextCursor cursor;
+    QRect original;
+    bool atTop;
+  };
+  std::optional<ZoomAnchor> zoomAnchor;
+  void clearZoomAnchor() {
+    zoomAnchor.reset();
+    ++zoomRevision;
+  }
   int wheelDelta = 0;
   qreal pinchAccumulator = 0.0;
   QPointer<QWidget> middleZoomView;
@@ -968,10 +987,28 @@ private:
     const double next = qBound(qMin(0.0, 6.0 - base), steps, base * (MaxZoomFactor - 1));
     const bool sourceActive = pages->currentWidget() == source;
     const auto revision = ++zoomRevision;
-    const auto anchor = viewportStart();
-    const auto original = sourceActive ? source->cursorRect(anchor) : page->cursorRect(anchor);
-    const bool atTop = (sourceActive ? source->verticalScrollBar()
-                                    : page->verticalScrollBar())->value() == 0;
+    auto *view = sourceActive ? static_cast<QAbstractScrollArea *>(source) : page;
+    auto stillAtAnchor = [&] {
+      if (!zoomAnchor || zoomAnchor->cursor.isNull() ||
+          zoomAnchor->cursor.document() != (sourceActive ? source->document() : page->document()))
+        return false;
+      const auto &[cursor, original, atTop] = *zoomAnchor;
+      const auto rect = sourceActive ? source->cursorRect(cursor) : page->cursorRect(cursor);
+      if (sourceActive && source->lineWrapMode() == QPlainTextEdit::NoWrap &&
+          qAbs(rect.left() - original.left()) > 2)
+        return false;
+      if (atTop)
+        return view->verticalScrollBar()->value() == 0;
+      const int y = qRound(double(original.top()) * rect.height() / qMax(1, original.height()));
+      return qAbs(rect.top() - y) <= 2;
+    };
+    // Rewrapping moves the first character of a visual line. Keep one
+    // anchor across zoom commands and gestures until the reader moves.
+    if (!stillAtAnchor()) {
+      const auto edge = viewportStart();
+      zoomAnchor = ZoomAnchor{edge, sourceActive ? source->cursorRect(edge) : page->cursorRect(edge),
+                              view->verticalScrollBar()->value() == 0};
+    }
     QScopedValueRollback<bool> guard(loading, true);
     if (sourceActive) {
       sourceZoom = (base + next) / base;
@@ -983,19 +1020,24 @@ private:
     }
     applyCursorOptions();
     updateZoomLabel();
-    auto restoreZoomAnchor = [this, revision, anchor, original, sourceActive, atTop] {
-      if (revision != zoomRevision || anchor.isNull() ||
+    auto restoreZoomAnchor = [this, revision, sourceActive] {
+      if (revision != zoomRevision || !zoomAnchor)
+        return;
+      const auto [anchor, original, atTop] = *zoomAnchor;
+      if (anchor.isNull() ||
           sourceActive != (pages->currentWidget() == source) ||
           anchor.document() != (sourceActive ? source->document() : page->document()))
         return;
+      QScopedValueRollback<bool> restoring(loading, true);
       const auto rect = sourceActive ? source->cursorRect(anchor) : page->cursorRect(anchor);
       auto *vertical = sourceActive ? source->verticalScrollBar() : page->verticalScrollBar();
       auto *horizontal = sourceActive ? source->horizontalScrollBar() : page->horizontalScrollBar();
       // The first line can start below the viewport edge in a paragraph gap.
       const int y = qRound(double(original.top()) * rect.height() / qMax(1, original.height()));
-      const int dy = rect.top() - y;
-      const int steps = sourceActive ? qRound(double(dy) / qMax(1, rect.height())) : dy;
-      vertical->setValue(atTop ? 0 : vertical->value() + steps);
+      if (atTop)
+        vertical->setValue(0);
+      else
+        alignToViewportTop(anchor, y);
       horizontal->setValue(horizontal->value() + rect.left() - original.left());
       if (editingFormula())
         formulaPanel->place();
@@ -2164,7 +2206,6 @@ private:
       normalizeHeadings(page->document(), headingSize(0), 1.0, page->pureMarkdown);
       applyDefaultScriptFonts();
       applyCodeFont();
-      splitMixedImageBlocks();
       normalizeBlockBackgrounds();
       applyDocumentZoom(currentZoomFactor());
       page->updateChineseIndents();
@@ -2181,77 +2222,10 @@ private:
       baseline.runs = {{0, 0, page->document()->characterCount() - 1}};
       page->history.origins = std::move(baseline);
     }
-    bodyBaseline.reset(page->toPlainText(), exportBody());
+    deferBodyExport();
     updateContext();
     if (!inSource())
       updateOutline();
-  }
-  void splitMixedImageBlocks() {
-    auto *doc = page->document();
-    if (!doc)
-      return;
-    QList<int> positions;
-    for (auto b = doc->begin(); b.isValid(); b = b.next()) {
-      if (Markdown::code(b) || QTextCursor(b).currentTable())
-        continue;
-      int lastImageEnd = -1;
-      double maxImageW = 0;
-      for (auto it = b.begin(); !it.atEnd(); ++it) {
-        const auto frag = it.fragment();
-        const auto cf = frag.charFormat();
-        if (!cf.isImageFormat())
-          continue;
-        if (FormulaMeta::isFormula(cf))
-          continue;
-        const auto img = cf.toImageFormat();
-        const double w = img.width() > 0 ? img.width()
-                                         : ZoomMeta::baseImageWidth(cf);
-        maxImageW = qMax(maxImageW, w);
-        lastImageEnd = frag.position() + frag.length();
-      }
-      if (maxImageW < 64.0 || lastImageEnd < 0)
-        continue;
-      const int blockEnd = b.position() + b.length() - 1;
-      if (lastImageEnd >= blockEnd)
-        continue;
-      const QString trailing = doc->toPlainText().mid(
-          lastImageEnd, blockEnd - lastImageEnd);
-      if (trailing.trimmed().isEmpty())
-        continue;
-      positions.append(b.position());
-    }
-    if (positions.isEmpty())
-      return;
-    for (int i = positions.size() - 1; i >= 0; --i) {
-      QTextBlock b = doc->findBlock(positions.at(i));
-      if (!b.isValid() || Markdown::code(b))
-        continue;
-      int lastImageEnd = -1;
-      for (auto it = b.begin(); !it.atEnd(); ++it) {
-        const auto frag = it.fragment();
-        const auto cf = frag.charFormat();
-        if (!cf.isImageFormat())
-          continue;
-        if (FormulaMeta::isFormula(cf))
-          continue;
-        lastImageEnd = frag.position() + frag.length();
-      }
-      const int blockEnd = b.position() + b.length() - 1;
-      if (lastImageEnd < 0 || lastImageEnd >= blockEnd)
-        continue;
-      QTextCursor cut(doc);
-      cut.setPosition(lastImageEnd);
-      cut.setPosition(blockEnd, QTextCursor::KeepAnchor);
-      const QTextDocumentFragment trailing(cut);
-      cut.removeSelectedText();
-      QTextBlock imageBlock = doc->findBlock(b.position());
-      auto bf = imageBlock.blockFormat();
-      QTextCursor insert(doc);
-      insert.setPosition(imageBlock.position() + imageBlock.length() - 1);
-      insert.insertBlock(bf, QTextCharFormat());
-      insert.insertFragment(trailing);
-    }
-    doc->clearUndoRedoStacks();
   }
   void normalizeBlockBackgrounds() {
     auto *doc = page->document();
@@ -2537,9 +2511,10 @@ private:
       tableLayoutActions[1]->setChecked(!fit && (f.hasProperty(TableMeta::PercentInfo) ||
                                           f.width().type() == QTextLength::PercentageLength));
       tableLayoutActions[2]->setChecked(fit);
-      tableLayoutActions[3]->setChecked(f.alignment().testFlag(Qt::AlignLeft));
-      tableLayoutActions[4]->setChecked(f.alignment().testFlag(Qt::AlignHCenter));
-      tableLayoutActions[5]->setChecked(f.alignment().testFlag(Qt::AlignRight));
+      const auto alignment = page->centerTable(table) ? Qt::Alignment(Qt::AlignHCenter) : f.alignment();
+      tableLayoutActions[3]->setChecked(!alignment || alignment.testFlag(Qt::AlignLeft));
+      tableLayoutActions[4]->setChecked(alignment.testFlag(Qt::AlignHCenter));
+      tableLayoutActions[5]->setChecked(alignment.testFlag(Qt::AlignRight));
     }
     for (auto *a : inlineTools->actions())
       a->setEnabled(inlineActive && !page->isReadOnly());
@@ -5042,8 +5017,10 @@ public:
     source->installEventFilter(this);
     source->viewport()->installEventFilter(this);
     for (auto *bar : {page->verticalScrollBar(), page->horizontalScrollBar(),
-                      source->verticalScrollBar(), source->horizontalScrollBar()})
+                      source->verticalScrollBar(), source->horizontalScrollBar()}) {
       connect(bar, &QScrollBar::valueChanged, this, [this] { office->showLinkLocation({}); });
+      connect(bar, &QScrollBar::actionTriggered, this, [this] { clearZoomAnchor(); });
+    }
     for (QWidget *target :
          {static_cast<QWidget *>(page), page->viewport(),
           static_cast<QWidget *>(source), source->viewport()})
@@ -5142,7 +5119,7 @@ public:
         return;
       contentDirty = false;
       if (!inSource())
-        bodyBaseline.reset(page->toPlainText(), exportBody());
+        deferBodyExport();
       if (saved.markdown == markdown && saved.html == html) {
         if (reverted)
           reverted();
@@ -5171,6 +5148,7 @@ public:
         return;
       // Saving, switching entries and entering source mode all flush
       // explicitly. Do not serialize the entire document on typing pauses.
+      clearZoomAnchor();
       if (!contentDirty && touched)
         touched();
       contentDirty = true;
@@ -5192,6 +5170,7 @@ public:
         return;
       if (!removed && !added)
         return;
+      clearZoomAnchor();
       if (!contentDirty && touched)
         touched();
       contentDirty = true;
@@ -5252,7 +5231,7 @@ public:
       applyCursorOptions();
       if (!replacing)
         updateOutline();
-      ++zoomRevision;
+      clearZoomAnchor();
       wheelDelta = 0;
       pinchAccumulator = 0;
       updateZoomLabel();
@@ -5325,7 +5304,10 @@ public:
     };
     office->editMarginPresets = [this] { customizeMarginPresets(); };
     office->setFitLargeImages = [this](bool on) { page->setFitLargeImages(on); };
-    office->reflowPage = [this] { page->reflowLayout(); };
+    office->reflowPage = [this] {
+      page->reflowLayout();
+      updateContext();
+    };
     office->fontDefaultsChanged = [this] {
       applyGlobal();
       applyCodeFont();
@@ -5488,8 +5470,10 @@ public:
       // preference must never replace its text or reset its baseline.
       if (bodyLoaded && (!html.isEmpty() || markdown.contains('<')))
         refreshBody(page->textCursor().anchor(), page->textCursor().position());
-      else if (bodyLoaded)
-        bodyBaseline.reset(page->toPlainText(), exportBody());
+      else if (bodyLoaded) {
+        page->reflowLayout();
+        deferBodyExport();
+      }
     };
     office->build(layout, sourceControls, tools, extra, tableTools, codeTools, inlineTools,
                   mode, bar, [this](int level) { heading(level); });
@@ -5589,6 +5573,14 @@ private:
     const auto *live = page->document();
     if (parsed.toRawText() != live->toRawText())
       return false;
+    const auto grids = Markdown::tables(page->document());
+    const auto restored = Markdown::tables(&parsed);
+    if (grids.size() != restored.size())
+      return false;
+    for (int i = 0; i < grids.size(); ++i)
+      if (Markdown::columnAlignment(grids[i]) != Markdown::columnAlignment(restored[i]) ||
+          (!page->pureMarkdown && grids[i]->format().alignment() != restored[i]->format().alignment()))
+        return false;
     for (auto b = live->begin(), other = parsed.begin(); b.isValid(); b = b.next(), other = other.next()) {
       if (!other.isValid() || Markdown::code(b) != Markdown::code(other) ||
           bool(b.textList()) != bool(other.textList()) ||
@@ -5618,19 +5610,18 @@ private:
     }
     return true;
   }
-  QString exportBody(QString *rich = nullptr) {
-    auto value = Markdown::write(page->document(), page->pureMarkdown);
+  QString exportBody(QTextDocument *doc, const SourceFormat::Origins &origins, QString *rich = nullptr) {
+    auto value = Markdown::write(doc, page->pureMarkdown);
     if (page->pureMarkdown && !page->linkPage) {
-      const auto restored = retainedStyles(value);
+      const auto restored = retainedStyles(value, origins);
       if (rich)
         *rich = restored;
     } else if (rich) {
-      *rich = RichDocument::write(page->document());
+      *rich = RichDocument::write(doc);
     }
     return value;
   }
-  QString retainedStyles(QString &value) {
-    const auto &origins = page->history.origins;
+  QString retainedStyles(QString &value, const SourceFormat::Origins &origins) {
     if (origins.rich.isEmpty() || origins.runs.isEmpty())
       return {};
     QTextDocument old, original, current;
@@ -5760,11 +5751,20 @@ public:
       // Inline CSS is authoritative, including a deliberate deletion.
       html = sourceChanged ? sourceCache(markdown, origins) : baselineHtml;
     } else {
-      const auto exported = exportBody(&html);
+      if (uneditedBody) {
+        bodyBaseline.exported = exportBody(uneditedBody.get(), uneditedOrigins);
+        uneditedBody.reset();
+        uneditedOrigins = {};
+      }
+      const auto exported = exportBody(page->document(), page->history.origins, &html);
       const auto text = page->toPlainText();
       markdown = bodyBaseline.apply(markdown, text, exported,
           [](const QString &md) { return buildMarkdownCursorMap(md, true); },
           [this](const QString &candidate) { return rendersAsEdited(candidate); });
+      // If source-preserving edits retained tags or layout comments that
+      // differ from the export, its HTML cache no longer describes the file.
+      if (markdown != exported && hasStyles(markdown))
+        html.clear();
       bodyBaseline.reset(text, exported);
     }
     (inSource() ? sourceHistory : page->history).markSerialized({markdown, html});
@@ -5982,7 +5982,7 @@ public:
       office->resetGrammarCheck();
     mouseOrigin.reset();
     keyOrigin.reset();
-    ++zoomRevision;
+    clearZoomAnchor();
     sourceHighlightTimer.stop();
     outlineTimer.stop();
     outline->clear();
@@ -5993,6 +5993,8 @@ public:
     if (!formulaPanel->isHidden())
       formulaPanel->dismiss();
     page->clearImageSelection();
+    uneditedBody.reset();
+    uneditedOrigins = {};
     contentDirty = false;
     loading = true;
     page->paragraphDefault = office->paragraphDefault();

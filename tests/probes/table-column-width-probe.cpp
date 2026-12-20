@@ -22,7 +22,7 @@ int run(int argc,char**argv){
  Markdown::layoutTable(t,{380,380,380},10);page->reflowLayout();app.processEvents();
  auto original=Markdown::widths(t);int originalW=tableWidth(t);
  std::cerr<<"orig widths=";for(int w:original)std::cerr<<w<<",";std::cerr<<" total="<<originalW<<" max="<<page->viewport()->width()<<"\n";
- req(t->format().alignment()==Qt::AlignLeft,"table left aligned");
+ req(!t->format().hasProperty(QTextFormat::BlockAlignment),"no authored table alignment");
  auto*insertRight=findAction(&d,"右侧插列");auto*deleteCol=findAction(&d,"删列");req(insertRight&&deleteCol,"column actions");
  page->setTextCursor(t->cellAt(0,0).firstCursorPosition());app.processEvents();
  insertRight->trigger();app.processEvents();page->reflowLayout();app.processEvents();
@@ -35,7 +35,7 @@ int run(int argc,char**argv){
  std::cerr<<"after delete widths=";for(int w:restored)std::cerr<<w<<",";std::cerr<<" total="<<restoredW<<"\n";
  req(qAbs(restoredW-originalW)<=2,"table width restored after insert/delete");
  for(int i=0;i<original.size()&&i<restored.size();++i)req(qAbs(restored[i]-original[i])<=2,"column width restored after insert/delete");
- req(t->format().alignment()==Qt::AlignLeft,"table remains left aligned");
+ req(!t->format().hasProperty(QTextFormat::BlockAlignment),"no alignment saved by resizing");
  // Repeat sequence, still stable
  page->setTextCursor(t->cellAt(0,2).firstCursorPosition());app.processEvents();insertRight->trigger();app.processEvents();page->reflowLayout();app.processEvents();
  t=Markdown::tables(page->document()).first();page->setTextCursor(t->cellAt(0,3).firstCursorPosition());app.processEvents();deleteCol->trigger();app.processEvents();page->reflowLayout();app.processEvents();
@@ -54,14 +54,14 @@ int run(int argc,char**argv){
      t=Markdown::tables(page->document()).first();req(t&&t->columns()==3,"column deleted in loop");
      auto cur=Markdown::widths(t);req(qAbs(tableWidth(t)-originalW)<=2,QString("loop width restored side=%1 col=%2").arg(side).arg(col));
      for(int i=0;i<original.size()&&i<cur.size();++i)req(qAbs(cur[i]-original[i])<=2,"loop column width restored");
-     req(t->format().alignment()==Qt::AlignLeft,"left aligned after loop");
+     req(!t->format().hasProperty(QTextFormat::BlockAlignment),"no alignment saved after loop");
    }
  }
  // Width metadata must also survive a Markdown save/reload.
  QString md=Markdown::write(page->document());ed->load(md,"");page->reflowLayout();app.processEvents();
  t=Markdown::tables(page->document()).first();req(t&&t->columns()==3,"table after markdown roundtrip");
  for(int i=0;i<original.size();++i)req(qAbs(Markdown::widths(t).value(i)-original.value(i))<=4,"width preserved after markdown roundtrip");
-  req(t->format().alignment()==Qt::AlignLeft,"left aligned after markdown roundtrip");
+  req(!t->format().hasProperty(QTextFormat::BlockAlignment),"implicit alignment after markdown roundtrip");
   d.resize(1400,720);
   ed->load("| A | B | C |\n|---|---|---|\n| a | Medium width | c |\n| d | e | f |","");
   auto select=[&]{
@@ -107,6 +107,7 @@ int run(int argc,char**argv){
     QTest::mouseRelease(view,Qt::LeftButton,Qt::NoModifier,pos+delta);
     app.processEvents();
   };
+  left->trigger(); // Keep the near edge fixed for this drag sequence.
   fill->trigger();
   const auto full=grid();
   req(full.first.last()-full.first.first()>=view->width()-118,"fill text width");
@@ -174,7 +175,10 @@ int run(int argc,char**argv){
     req(resized.first[1]==pasted.first[1]+23 && resized.first.last()==pasted.first.last(),
         "drag painted divider of pasted HTML table"+attrs);
     drag({resized.first.last(),mid},{-31,0});
-    req(grid().first.last()==resized.first.last()-31,"drag pasted table right edge"+attrs);
+    const auto narrower=grid();
+    req(narrower.first.last()-narrower.first.first()==resized.first.last()-resized.first.first()-31 &&
+        qAbs(narrower.first.first()+narrower.first.last()-view->width())<=4,
+        "shrink pasted table around the center"+attrs);
     drag({resized.first[1]+10,resized.second[1]},{0,18});
     req(grid().second[1]==resized.second[1]+18,"drag pasted table row"+attrs);
   }

@@ -130,7 +130,9 @@ struct Baseline {
     // Formatting and structural edits also change the markup. Compare
     // exports in the same representation and validate before using a merge.
     const auto merged = project(source, exported, output, TextDiff::changes(exported, output));
-    return merged != output && verify(merged) ? merged : output;
+    // The importer tolerates orphan tags for display. Do not mistake
+    // that recovery for a valid source edit when merging formatting.
+    return merged != output && SourceFormat::balancedStyles(merged) && verify(merged) ? merged : output;
   }
 };
 } // namespace SourceEdit

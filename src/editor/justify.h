@@ -37,6 +37,9 @@ inline bool fullWidthMark(QChar ch) {
 // wrapping after a hyphen or slash inside a word, URL or numeric range.
 inline bool gap(const QString &text, int at, QTextBoundaryFinder &breaks) {
   const auto left = text.at(at - 1), right = text.at(at);
+  // Most adjacent Latin letters and digits can never receive spacing.
+  if (left.unicode() < 128 && left != ' ')
+    return false;
   // Full-width punctuation occupies one cell in Chinese prose. Its
   // no-break side still needs the same tracking as the surrounding Han.
   // These are display offsets, not new line-break opportunities.
@@ -47,6 +50,8 @@ inline bool gap(const QString &text, int at, QTextBoundaryFinder &breaks) {
     return false;
   if (left != ' ' && left.script() != QChar::Script_Han && !fullWidthMark(left))
     return false;
+  if (!breaks.isValid())
+    breaks = QTextBoundaryFinder(QTextBoundaryFinder::Line, text);
   breaks.setPosition(at);
   return breaks.isAtBoundary();
 }
@@ -155,8 +160,6 @@ inline void keepPunctuation(QTextDocument *doc, const QTextBlock &block) {
     end = layout->previousCursorPosition(end);
     if (end <= start)
       continue;
-    if (!breaks.isValid())
-      breaks = QTextBoundaryFinder(QTextBoundaryFinder::Line, text);
     auto ranges = layout->formats();
     const auto original = ranges.size();
     int count = 0;
@@ -206,12 +209,14 @@ inline bool distribute(const QTextBlock &block) {
   const int original = ranges.size();
   const auto fixed = fixedColumns(block);
   auto adjustable = [&](int at) { return fixed.isEmpty() || !fixed.testBit(at); };
-  QTextBoundaryFinder breaks(QTextBoundaryFinder::Line, text);
+  QTextBoundaryFinder breaks;
+  bool slack = false;
   QVarLengthArray<int, 128> gaps;
   // With no word spaces Qt stretches every letter and digit. Allocate
   // the spare width explicitly, only at safe boundaries.
   for (int i = 0; i + 1 < layout->lineCount(); ++i) {
     const auto line = layout->lineAt(i);
+    slack |= line.horizontalAdvance() != line.width();
     const int start = fieldStart(text, line);
     int end = line.textStart() + line.textLength();
     if (end <= start || end > text.size() || text.at(end - 1) == QChar::LineSeparator)
@@ -294,11 +299,13 @@ inline bool distribute(const QTextBlock &block) {
       previous = extra;
     }
   }
-  if (ranges.size() != original)
+  if (ranges.size() != original) {
     layout->setFormats(ranges);
+    return true;
+  }
   // Even lines without a single gap may already have cached Qt expansion
-  // from a hit test. Request a fresh layout before setting the final alignment.
-  return true;
+  // from a hit test. Exactly full rows have no expansion to discard.
+  return slack;
 }
 
 // Keep the paragraph's alignment and line breaks. Only the display layout

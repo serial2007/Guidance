@@ -684,8 +684,6 @@ inline void normalizeTable(QTextTable *table) {
   f.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
   f.setBorderBrush(Qt::black);
   f.setCellSpacing(0);
-  if (!f.hasProperty(QTextFormat::BlockAlignment))
-    f.setAlignment(Qt::AlignLeft);
   if (table->format() != f)
     table->setFormat(f);
   for (int r = 0; r < table->rows(); ++r)
@@ -840,6 +838,8 @@ inline QJsonObject tableOptions(QTextTable *table, bool includeCells = false) {
     options["align"] = "right";
   else if (f.alignment().testFlag(Qt::AlignHCenter))
     options["align"] = "center";
+  else if (f.alignment().testFlag(Qt::AlignLeft))
+    options["align"] = "left";
   QJsonObject spacing;
   for (int r = 0; r < table->rows(); ++r)
     if (const double extra = rowExtra(table, r); extra > 0)
@@ -873,7 +873,8 @@ inline void restoreTableOptions(QTextTable *table, const QJsonObject &options) {
   if (options["fit"].toBool())
     f.setProperty(TableMeta::ContentFit, true);
   const auto align = options["align"].toString();
-  f.setAlignment(align == "right" ? Qt::AlignRight : align == "center" ? Qt::AlignHCenter : Qt::AlignLeft);
+  if (align == "right" || align == "center" || align == "left")
+    f.setAlignment(align == "right" ? Qt::AlignRight : align == "center" ? Qt::AlignHCenter : Qt::AlignLeft);
   table->setFormat(f);
   for (const auto &value : options["cells"].toArray()) {
     const auto data = value.toArray();

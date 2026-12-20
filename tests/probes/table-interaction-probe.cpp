@@ -77,7 +77,7 @@ int run(int argc,char**argv){
     if(auto*l=b.layout()){for(int i=0;i<l->lineCount();++i){req(std::isfinite(l->lineAt(i).height())&&l->lineAt(i).height()>0,tag+" line height");}}
   }
   for(auto*t:Markdown::tables(doc)){
-    req(t->format().alignment()==Qt::AlignLeft,tag+" table left align");
+    req(!t->format().hasProperty(QTextFormat::BlockAlignment),tag+" table has no explicit alignment");
     const QRectF fr=doc->documentLayout()->frameBoundingRect(t);
     req(std::isfinite(fr.width())&&std::isfinite(fr.height())&&fr.width()>10&&fr.height()>10,tag+" table frame bounds");
   }

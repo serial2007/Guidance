@@ -45,7 +45,7 @@ static QImage verify(WritingPage *page, const QImage &photo, int pass) {
   auto *table = tables.first();
   check(table->rows() == 6 && table->columns() == 2, "table shape");
   const auto f = table->format();
-  check(f.alignment() == Qt::AlignLeft && f.borderCollapse() && f.cellSpacing() == 0 &&
+  check(!f.hasProperty(QTextFormat::BlockAlignment) && f.borderCollapse() && f.cellSpacing() == 0 &&
             f.borderBrush().color() == Qt::black && f.borderStyle() == QTextFrameFormat::BorderStyle_Solid,
         "solid collapsed grid");
   for (int i = 0; i < dates.size(); ++i)
@@ -76,6 +76,7 @@ static QImage verify(WritingPage *page, const QImage &photo, int pass) {
       xs << x;
   }
   check(xs.size() == 3, "three single black vertical lines");
+  check(qAbs(xs.first() + xs.last() - shot.width()) <= 4, "grid centered without altering cell formats");
   for (int x : xs)
     for (int y = ys.first(); y <= ys.last(); ++y)
       check(shot.pixel(x, y) == qRgb(0, 0, 0), "continuous vertical borders");

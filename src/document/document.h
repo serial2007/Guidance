@@ -402,7 +402,8 @@ inline QString write(QTextDocument *doc) {
     f.setRightMargin(0);
     f.setTopMargin(0);
     f.setBottomMargin(0);
-    f.setAlignment(Qt::AlignLeft);
+    // The table options above own explicit alignment, including left.
+    f.clearProperty(QTextFormat::BlockAlignment);
     table->setFormat(f);
   }
   batch.endEditBlock();
@@ -424,8 +425,16 @@ inline bool read(QTextDocument *doc, const QString &html) {
           .array();
   doc->setHtml(html.left(pos));
   const auto tables = Markdown::tables(doc);
-  for (auto *table : tables)
+  for (auto *table : tables) {
+    // Qt can copy the HTML root's implicit left alignment onto each
+    // grid. The table options below restore authored alignment.
+    auto f = table->format();
+    if (f.alignment() == Qt::AlignLeft) {
+      f.clearProperty(QTextFormat::BlockAlignment);
+      table->setFormat(f);
+    }
     Markdown::normalizeTable(table);
+  }
   QHash<QString, QList<int>> blocksByHash;
   // Qt's root-frame HTML wrapper gives every unaligned paragraph in it
   // a synthetic AlignLeft. Explicit HTML align="left" includes AlignAbsolute,

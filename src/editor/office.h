@@ -142,6 +142,7 @@ private:
   QAction *painter = nullptr;
   QAction *zhIndent = nullptr;
   QAction *markdownModeAction = nullptr;
+  QAction *centerObjects = nullptr;
   QToolButton *markdownModeButton = nullptr;
   QList<QAction *> pureDisabledActions, viewFormatActions;
   // A repeating tool and the sampled format brush share one selection mode.
@@ -2917,6 +2918,21 @@ public:
     marginMenu->addAction("自定义档位…", this, [this] {
       if (editMarginPresets)
         editMarginPresets();
+    });
+    centerObjects = view->addAction("独占一行的表格和图片居中");
+    centerObjects->setObjectName("centerStandaloneObjects");
+    centerObjects->setCheckable(true);
+    centerObjects->setChecked(preferences().value("centerStandaloneObjects", true).toBool());
+    connect(centerObjects, &QAction::triggered, this, [](bool on) {
+      preferences().setValue("centerStandaloneObjects", on);
+      preferences().sync();
+      for (auto *widget : QApplication::allWidgets()) {
+        auto *office = dynamic_cast<Office *>(widget);
+        if (office && office->centerObjects && office->reflowPage) {
+          office->centerObjects->setChecked(on);
+          office->reflowPage();
+        }
+      }
     });
     auto *fitImages = view->addAction("缩小超大图片");
     fitImages->setCheckable(true);

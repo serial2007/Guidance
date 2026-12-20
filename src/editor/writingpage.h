@@ -234,6 +234,7 @@ class WritingPage : public QTextEdit {
   int selectedImage = -1;
   bool forceFullRelayout = true;
   bool mayHaveObjects = false;
+  bool centerObjects = true;
   int lastFormulaRevision = -1;
   qreal lastFormulaDpr = -1.0;
   int lastFormulaScroll = -1, lastFormulaHeight = 0;
@@ -1308,7 +1309,46 @@ public:
     add(c.selectionEnd() - 1);
     return area.intersected(viewport()->rect());
   }
-  static void alignBodyBaselines(const QTextBlock &block) {
+  bool centerImage(const QTextBlock &b) const {
+    if (!centerObjects || !mayHaveObjects || b.length() < 2 || Markdown::code(b) ||
+        !b.text().contains(QChar::ObjectReplacementCharacter) || QTextCursor(b).currentTable() ||
+        (!pureMarkdown && LayoutMeta::logicalAlignment(b.blockFormat()).hasProperty(QTextFormat::BlockAlignment)))
+      return false;
+    bool image = false;
+    for (auto it = b.begin(); !it.atEnd(); ++it) {
+      const auto frag = it.fragment();
+      const auto f = frag.charFormat();
+      if (f.isImageFormat()) {
+        if (image || frag.length() != 1 || FormulaMeta::isFormula(f))
+          return false;
+        image = true;
+      } else if (!frag.text().trimmed().isEmpty()) {
+        return false;
+      }
+    }
+    return image;
+  }
+  // Qt attaches the previous paragraph to the opening frame marker
+  // when importing a Markdown table. A new inline insertion, in contrast,
+  // can share its logical line with content on either side.
+  bool centerTable(QTextTable *table) const {
+    if (!centerObjects || table->format().position() != QTextFrameFormat::InFlow ||
+        (!pureMarkdown && table->format().hasProperty(QTextFormat::BlockAlignment)))
+      return false;
+    const auto before = document()->findBlock(table->firstPosition() - 1);
+    const auto after = document()->findBlock(table->lastPosition() + 1);
+    return (table->property("guidanceParagraphBefore").toBool() || before.text().trimmed().isEmpty()) &&
+           after.text().trimmed().isEmpty();
+  }
+  void alignBodyBaselines(const QTextBlock &block) const {
+    if (centerImage(block)) {
+      // Like justification, this affects only glyph positions and hit tests.
+      // Never put a display alignment on the block or the following paragraph.
+      auto *layout = block.layout();
+      auto option = layout->textOption();
+      option.setAlignment(Qt::AlignHCenter);
+      layout->setTextOption(option);
+    }
     const int step = LayoutMeta::bodyStep(block);
     if (step <= 0)
       return;
@@ -1697,13 +1737,36 @@ public:
       }
       cursor.endEditBlock();
     }
-    // On import and zoom, install the margins and line grid before shaping.
+    // A width change invalidates old line-local spacing. Drop it before
+    // shaping at the new font size to avoid wrapping the whole document twice.
+    const bool visibleOnly = !local && !mayHaveObjects && !widthDependentBlocks &&
+        doc->rootFrame()->childFrames().isEmpty() &&
+        qint64(doc->blockCount()) * QFontMetrics(base).height() > 2 * viewport()->height();
+    if (visibleOnly) {
+      bool cleared = false;
+      for (auto b = first; b.isValid(); b = b.next())
+        cleared |= Justify::clear(b);
+      if (!doc->isLayoutEnabled()) {
+        finishDeferredLayout();
+      } else {
+        if (cleared)
+          doc->markContentsDirty(0, doc->characterCount());
+        doc->documentLayout()->documentSize();
+      }
+      // Keep the entire line grid ready for caret and navigation queries.
+      // Scrolling already calls layoutVisibleLines before each new view.
+      for (auto b = first; b.isValid(); b = b.next())
+        alignBodyBaselines(b);
+      layoutVisibleLines();
+      return;
+    }
     if (!local)
       finishDeferredLayout();
     spaceBodyLines(first, stop);
     for (auto b = first; b.isValid() && b != stop; b = b.next()) {
       const auto format = b.blockFormat();
-      if (!format.hasProperty(LayoutMeta::BodyLeading) && !format.alignment().testFlag(Qt::AlignJustify))
+      if (!format.hasProperty(LayoutMeta::BodyLeading) && !format.alignment().testFlag(Qt::AlignJustify) &&
+          !centerImage(b))
         continue;
       doc->documentLayout()->blockBoundingRect(b);
       Justify::finish(b);
@@ -1763,6 +1826,11 @@ public:
     if (!doc)
       return;
     reflowing = true;
+    const bool center = !linkPage && preferences().value("centerStandaloneObjects", true).toBool();
+    if (center != centerObjects) {
+      centerObjects = center;
+      forceFullRelayout = true;
+    }
     layoutTimer.stop();
     dirtyFirst = dirtyLast = {};
     codeCheckTimer.stop();
@@ -2083,7 +2151,7 @@ public:
     const bool fitTables = preferences().value("fitLargeTables", true).toBool();
     const auto tables = Markdown::tables(doc);
     minObjectWidth = 0;
-    QHash<QTextTable *, int> wideTableOrigins;
+    QHash<QTextTable *, int> tableOrigins;
     double leftOverflow = 0.0;
     for (auto *table : tables) {
       if (!table || table->columns() < 1)
@@ -2226,11 +2294,13 @@ public:
         }
         Markdown::setColumnSizes(nf, widths);
         const int grid = std::accumulate(widths.cbegin(), widths.cend(), 4);
-        if (!fitTables && grid > vpW - 2 * side) {
-          const int x = nf.alignment().testFlag(Qt::AlignRight) ? vpW - side - grid
-                      : nf.alignment().testFlag(Qt::AlignHCenter) ? qFloor((vpW - grid) / 2.0)
-                                                                  : side;
-          wideTableOrigins.insert(table, x);
+        // Move the grid with viewport margins, never by assigning a table
+        // alignment or changing the formats of its cells.
+        const bool centered = centerTable(table);
+        if (centered || (!fitTables && grid > vpW - 2 * side)) {
+          const int x = (centered || nf.alignment().testFlag(Qt::AlignHCenter)) ? qFloor((vpW - grid) / 2.0)
+                      : nf.alignment().testFlag(Qt::AlignRight) ? vpW - side - grid : side;
+          tableOrigins.insert(table, x);
           leftOverflow = qMax(leftOverflow, double(-x));
         }
       }
@@ -2332,7 +2402,8 @@ public:
         }
       }
       if (info.padded) {
-        info.align = Markdown::code(b) ? Qt::Alignment(Qt::AlignLeft) : alignmentOf(bf.alignment());
+        info.align = centerImage(b) ? Qt::Alignment(Qt::AlignHCenter) :
+                     Markdown::code(b) ? Qt::Alignment(Qt::AlignLeft) : alignmentOf(bf.alignment());
         info.baseL = LayoutMeta::baseLeft(bf);
         info.baseR = LayoutMeta::baseRight(bf);
         const double leftEdge = side + info.baseL;
@@ -2493,8 +2564,8 @@ public:
       const int bottom = sharedBelow ? 3 : (after.length() > 1 ? gap : 0);
       // Qt stops aligning a frame wider than its parent. Position its grid
       // explicitly on the same overflow canvas used by images and code.
-      const int left = L + wideTableOrigins.value(table, side);
-      const int right = wideTableOrigins.contains(table)
+      const int left = L + tableOrigins.value(table, side);
+      const int right = tableOrigins.contains(table)
           ? qMax(0, L + vpW - left - qRound(tf.width().rawValue()) - 4) : side;
       if (tf.leftMargin() != left || tf.rightMargin() != right ||
           tf.topMargin() != top || tf.bottomMargin() != bottom) {
@@ -2590,11 +2661,10 @@ public:
       }
       const auto old = history.previousBlock(pos);
       const auto last = document()->findBlock(pos + added);
-      if (old.isValid() && last.isValid() &&
-          (old.length() != b.length() || old.document()->blockCount() != document()->blockCount()) &&
-          (b.length() == 1 || old.length() == 1 || b != last) &&
-          ((b.previous().isValid() && QTextCursor(b.previous()).currentTable()) ||
-           (last.next().isValid() && QTextCursor(last.next()).currentTable()))) {
+      if ((mayHaveObjects && (b.text().contains(QChar::ObjectReplacementCharacter) ||
+                              (old.isValid() && old.text().contains(QChar::ObjectReplacementCharacter)))) ||
+          (b.previous().isValid() && QTextCursor(b.previous()).currentTable()) ||
+          (last.next().isValid() && QTextCursor(last.next()).currentTable())) {
         dirtyFirst = dirtyLast = {};
         layoutTimer.start(0);
         return;
@@ -2686,6 +2756,11 @@ public:
       old->deleteLater();
     newDocument->setParent(this);
     newDocument->setDocumentMargin(0);
+    for (auto *table : Markdown::tables(newDocument)) {
+      const auto before = newDocument->findBlock(table->firstPosition() - 1);
+      if (before.length() > 1)
+        table->setProperty("guidanceParagraphBefore", true);
+    }
     setDocument(newDocument);
     // QTextEdit keeps the previous insertion format when the next document
     // is empty. Start from this document's own block/character properties.

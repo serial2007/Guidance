@@ -464,10 +464,10 @@ QString anchorId(const QString &tag) {
 // inside that buffer moves ahead of the text, and an orphan opener can
 // swallow the rest of the document. Balance each physical line for Qt
 // only; leave the editable source and code samples untouched.
-QString splitStyles(const QString &text, const QString &marker, QStringList *extra, QStringList *anchors,
-                    const QString &tab, QStringList *paragraphs) {
-  if (!text.contains("style", Qt::CaseInsensitive) && !text.contains("</span", Qt::CaseInsensitive) &&
-      !text.contains("</a>", Qt::CaseInsensitive))
+static QString processStyles(const QString &text, const QString &marker, QStringList *extra, QStringList *anchors,
+                             const QString &tab, QStringList *paragraphs, bool *balanced) {
+  if (!text.contains('<') || (!balanced && !text.contains("style", Qt::CaseInsensitive) &&
+      !text.contains("</span", Qt::CaseInsensitive) && !text.contains("</a>", Qt::CaseInsensitive)))
     return text;
   static const QRegularExpression token(
       R"rx((^ {0,3}(`{3,}|~{3,})[^\n]*)|\\.|(`+)[^\n]*?\3|<(/?)(span|a)\b(?:[^>"'\n]|"[^"\n]*"|'[^'\n]*')*>)rx",
@@ -478,6 +478,11 @@ QString splitStyles(const QString &text, const QString &marker, QStringList *ext
   struct Edit { int start, length; QString replacement; };
   QList<Edit> edits;
   auto discardOpeners = [&] {
+    if (balanced) {
+      *balanced &= stack.isEmpty();
+      stack.clear();
+      return;
+    }
     for (const auto &open : std::as_const(stack))
       if (style.match(open.captured()).hasMatch())
         edits.append(Edit{int(open.capturedStart()), int(open.capturedLength()), {}});
@@ -498,13 +503,18 @@ QString splitStyles(const QString &text, const QString &marker, QStringList *ext
       stack.append(m);
       continue;
     }
-    if (stack.isEmpty()) {
-      edits.append(Edit{int(m.capturedStart()), int(m.capturedLength()), {}});
+    if (stack.isEmpty() || stack.last().captured(5).compare(m.captured(5), Qt::CaseInsensitive)) {
+      if (balanced) {
+        *balanced = false;
+        return text;
+      }
+      if (stack.isEmpty())
+        edits.append(Edit{int(m.capturedStart()), int(m.capturedLength()), {}});
       continue;
     }
-    if (stack.last().captured(5).compare(m.captured(5), Qt::CaseInsensitive))
-      continue;
     const auto open = stack.takeLast();
+    if (balanced)
+      continue;
     // Qt drops empty HTML anchors. Pass their IDs through the Markdown
     // importer without interpreting code samples as destinations.
     if (anchors && open.capturedEnd() == m.capturedStart()) {
@@ -554,6 +564,17 @@ QString splitStyles(const QString &text, const QString &marker, QStringList *ext
   for (const auto &edit : std::as_const(edits))
     result.replace(edit.start, edit.length, edit.replacement);
   return result;
+}
+
+QString splitStyles(const QString &text, const QString &marker, QStringList *extra, QStringList *anchors,
+                    const QString &tab, QStringList *paragraphs) {
+  return processStyles(text, marker, extra, anchors, tab, paragraphs, nullptr);
+}
+
+bool balancedStyles(const QString &text) {
+  bool balanced = true;
+  processStyles(text, {}, nullptr, nullptr, {}, nullptr, &balanced);
+  return balanced;
 }
 
 QString format(const QString &text, bool formulas, const Columns &alignments,

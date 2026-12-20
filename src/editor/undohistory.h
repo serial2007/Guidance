@@ -84,7 +84,7 @@ private:
   // travels with its own history state, independent of stack depth.
   std::optional<Version> serialized;
   QPointer<QTextDocument> doc;
-  std::unique_ptr<QTextDocument> mirror;
+  std::shared_ptr<QTextDocument> mirror;
   QStringList sourceLines;
   QList<State> past, future;
   int undoLimit = 50, redoLimit = 50;
@@ -97,6 +97,7 @@ private:
       return;
     }
     mirror = Markdown::cloneDocument(doc);
+    mirror->setProperty("guidanceZoomFactor", doc->property("guidanceZoomFactor"));
   }
   void syncSource(int block, int before, int after) {
     if (before > after)
@@ -172,7 +173,7 @@ private:
       origins.replace(pos, removed, added);
     if (local && source)
       syncSource(block, oldCount, newCount);
-    else if (local)
+    else if (local && mirror.use_count() == 1)
       State::capture(doc, block, 0, 0, newCount, oldCount).restore(mirror.get());
     else
       sync();
@@ -229,6 +230,9 @@ public:
       edit->setTextCursor(c);
     }
   }
+  // While the editor retains this snapshot, sync() builds a fresh mirror
+  // instead of overwriting the original paragraphs with a local edit.
+  std::shared_ptr<QTextDocument> beforeEdit() const { return mirror; }
   bool automatic = false;
   // The view's contentsChange handler runs before record() updates the mirror.
   QTextBlock previousBlock(int pos) const {
@@ -359,7 +363,7 @@ public:
     if (to.size() > (redo ? undoLimit : redoLimit))
       to.removeFirst();
     state.restore(doc);
-    if (state.block < 0)
+    if (state.block < 0 || mirror.use_count() > 1)
       sync();
     else if (!sourceLines.isEmpty())
       syncSource(state.block, state.replaceCount, state.count);
