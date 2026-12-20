@@ -2,6 +2,7 @@
 #include "document/document.h"
 #include "editor/monopaint.h"
 #include "editor/codescroll.h"
+#include "editor/justify.h"
 #include "editor/office.h"
 #include "editor/undohistory.h"
 #include <cmath>
@@ -231,8 +232,11 @@ class WritingPage : public QTextEdit {
   int maxContentWidth = 0;
   int minSideMargin = 16;
   bool fittingImages = false;
-  bool syncingLayout = false;
-  bool adjustingScrollMargin = false;
+  bool resizing = false;
+  bool widthDependentBlocks = false;
+  int minObjectWidth = 0;
+  int scrollHeight = 0;
+  int spacedAt = -1;
   bool reflowing = false;
   bool applyingMonoMetrics = false;
   // Interior edits move the endpoints with the document. Only a change of
@@ -1435,12 +1439,48 @@ public:
       }
     }
   }
+  void spaceBodyLines(QTextBlock first, QTextBlock stop, bool reset = true) {
+    auto *doc = document();
+    // Invalidate a single span, not the whole tail once per paragraph.
+    for (auto adjust : {Justify::clear, Justify::distribute}) {
+      if (!reset && adjust == Justify::clear)
+        continue;
+      int start = -1, end = 0;
+      for (auto b = first; b.isValid() && b != stop; b = b.next()) {
+        if (adjust == Justify::distribute && b.blockFormat().alignment().testFlag(Qt::AlignJustify))
+          doc->documentLayout()->blockBoundingRect(b);
+        if (adjust(b)) {
+          if (start < 0)
+            start = b.position();
+          end = b.position() + b.length();
+        }
+      }
+      if (start >= 0)
+        doc->markContentsDirty(start, end - start);
+    }
+  }
+  void layoutVisibleLines() {
+    // Leave the offscreen tail to QTextDocument's incremental layout.
+    const auto first = cursorForPosition({0, 0}).block();
+    const auto last = cursorForPosition(viewport()->rect().bottomRight()).block();
+    if (!first.isValid() || !last.isValid())
+      return;
+    spacedAt = verticalScrollBar()->value();
+    const auto stop = last.next();
+    spaceBodyLines(first, stop, false);
+    for (auto b = first; b.isValid() && b != stop; b = b.next()) {
+      document()->documentLayout()->blockBoundingRect(b);
+      alignBodyBaselines(b);
+    }
+  }
   void stabilizeBodyLines(QTextBlock first = {}, QTextBlock stop = {}) {
     auto *doc = document();
     const bool justify = preferences().value("paragraph/justify", true).toBool();
     const bool local = first.isValid();
-    if (!local)
+    if (!local) {
       first = doc->begin();
+      widthDependentBlocks = false;
+    }
     const auto base = doc->defaultFont();
     const auto english = preferences().value("englishFontOverride").toString();
     QHash<QFont, int> heights;
@@ -1556,6 +1596,7 @@ public:
         logical.setAlignment(Qt::AlignLeft);
       }
       setTabGrid(b, logical);
+      widthDependentBlocks |= Markdown::code(b) || logical.hasProperty(LayoutMeta::TabGrid);
       // Scale every dialog percentage from the same font queue height.
       // Qt's proportional height alone measures only glyphs on each line.
       const auto percent = logical.lineHeight();
@@ -1598,6 +1639,7 @@ public:
     // On import and zoom, install the margins and line grid before shaping.
     if (!local)
       finishDeferredLayout();
+    spaceBodyLines(first, stop);
     for (auto b = first; b.isValid() && b != stop; b = b.next()) {
       if (!b.blockFormat().hasProperty(LayoutMeta::BodyLeading))
         continue;
@@ -1977,6 +2019,7 @@ public:
     // Derive display widths from the logical columns, never from a previous fit.
     const bool fitTables = preferences().value("fitLargeTables", true).toBool();
     const auto tables = Markdown::tables(doc);
+    minObjectWidth = 0;
     QHash<QTextTable *, int> wideTableOrigins;
     double leftOverflow = 0.0;
     for (auto *table : tables) {
@@ -2170,6 +2213,7 @@ public:
         bool hasDisplayFormula = false;
         bool hasInlineFormula = false;
         bool hasText = false;
+        int inlineCount = 0;
         for (auto it = b.begin(); !it.atEnd(); ++it) {
           const auto frag = it.fragment();
           const auto cf = frag.charFormat();
@@ -2179,6 +2223,9 @@ public:
             continue;
           }
           const auto img = cf.toImageFormat();
+          // Once an image is scaled down, widening must also recompute it.
+          if (img.hasProperty(ImageMeta::WantedWidth))
+            minObjectWidth = INT_MAX;
           const double w = img.width() > 0 ? img.width()
                                            : ZoomMeta::baseImageWidth(cf);
           if (FormulaMeta::isFormula(cf)) {
@@ -2187,6 +2234,7 @@ public:
               maxDisplayFormulaW = qMax(maxDisplayFormulaW, w);
             } else {
               hasInlineFormula = true;
+              ++inlineCount;
               maxInlineFormulaW = qMax(maxInlineFormulaW, w);
             }
           } else {
@@ -2196,6 +2244,11 @@ public:
         }
         const qreal baseL = LayoutMeta::baseLeft(bf);
         const qreal baseR = LayoutMeta::baseRight(bf);
+        if (inlineCount > 1)
+          minObjectWidth = INT_MAX; // formula baselines depend on visual line groups
+        const qreal widest = qMax(maxImageW, qMax(maxDisplayFormulaW, maxInlineFormulaW));
+        if (widest > 0)
+          minObjectWidth = qMax(minObjectWidth, qCeil(widest + baseL + baseR + qMax(0.0, bf.textIndent())));
         const double fitLimit =
             vpW - 2.0 * side - baseL - baseR - qMax(0.0, bf.textIndent());
         bool visual = hasImage && maxImageW > fitLimit + 0.01;
@@ -2400,8 +2453,15 @@ public:
       alignFormulas();
     }
     stabilizeBodyLines();
+    spacedAt = verticalScrollBar()->value();
     if (wrapMode == CodeWrap::Scroll)
       codeScroll.rebuild(true);
+    // Qt queues the final size notification after a long reflow. Publish
+    // the complete range before zoom or navigation restores its anchor.
+    if (!resizing) {
+      scrollHeight = qRound(doc->documentLayout()->documentSize().height());
+      updateScrollRange();
+    }
     // Recompute clipping if the viewport was resized during guarded reflow.
     forceFullRelayout = vpW != qMax(1, viewport()->width());
     if (forceFullRelayout)
@@ -2420,6 +2480,14 @@ public:
   void bindDocumentSignals() {
     mayHaveObjects = document()->toRawText().contains(QChar::ObjectReplacementCharacter);
     new DocumentImages(document()->documentLayout());
+    scrollHeight = 0;
+    connect(document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged,
+            this, [this, doc = document()](QSizeF size) {
+      if (doc != document())
+        return;
+      scrollHeight = qRound(size.height());
+      updateScrollRange();
+    });
     // A split or join can copy an oversized block's display margins to a
     // normal paragraph. Recompute from the logical margins once per edit.
     connect(document(), &QTextDocument::blockCountChanged, this, [this] {
@@ -4740,6 +4808,8 @@ public:
     }
   }
   void paintEvent(QPaintEvent *event) override {
+    if (!reflowing && spacedAt != verticalScrollBar()->value())
+      layoutVisibleLines();
     if (mayHaveObjects)
       refreshFormulaResources();
     auto c = textCursor();
@@ -5041,14 +5111,6 @@ public:
     QTextEdit::mouseMoveEvent(event);
   }
   bool eventFilter(QObject *watched, QEvent *event) override {
-    if (watched == viewport() && event->type() == QEvent::Resize &&
-        !syncingLayout) {
-      forceFullRelayout = true;
-      syncingLayout = true;
-      updateScrollPastEnd();
-      reflowLayout();
-      syncingLayout = false;
-    }
     if (watched == viewport() && event->type() == QEvent::Leave &&
         dragMode == None)
       viewport()->setCursor(Qt::IBeamCursor);
@@ -5136,32 +5198,67 @@ public:
     if (event->button() == Qt::LeftButton && selectionFinished)
       selectionFinished(event);
   }
-  void updateScrollPastEnd() {
-    if (adjustingScrollMargin)
+  void updateScrollRange() {
+    if (!scrollHeight)
       return;
-    auto format = document()->rootFrame()->frameFormat();
-    // Leave room to scroll even the last heading to the top.
+    // The last line can scroll to the top. Changing the root frame's bottom
+    // margin on every resize would mark the entire document as edited.
     const int line = QFontMetrics(document()->defaultFont()).lineSpacing();
-    const qreal extra = qMax(0, viewport()->height() - line);
+    const auto bottom = document()->rootFrame()->frameFormat().bottomMargin();
+    verticalScrollBar()->setMaximum(qMax(0, scrollHeight - qRound(bottom) - qMin(line, viewport()->height())));
+  }
+  void updateScrollPastEnd() {
+    auto format = document()->rootFrame()->frameFormat();
+    const int line = QFontMetrics(document()->defaultFont()).lineSpacing();
+    const int extra = qMax(0, viewport()->height() - line);
     // Document padding scrolls away with the first line.
     const int top = qBound(4, qRound(line * 0.5), 20);
-    if (qAbs(format.bottomMargin() - extra) <= 0.5 && format.topMargin() == top)
+    if (format.bottomMargin() == extra && format.topMargin() == top)
       return;
     format.setTopMargin(top);
     format.setBottomMargin(extra);
-    adjustingScrollMargin = true;
     QScopedValueRollback<bool> layout(history.automatic, true);
     document()->rootFrame()->setFrameFormat(format);
-    adjustingScrollMargin = false;
   }
   void resizeEvent(QResizeEvent *event) override {
+    if (resizing)
+      return;
+    QScopedValueRollback<bool> guard(resizing, true);
+    const auto previous = event->oldSize();
+    const int scroll = verticalScrollBar()->value();
+    auto *doc = document();
+    if (!reflowing && previous.width() != event->size().width() &&
+        doc->isLayoutEnabled() && doc->textWidth() != event->size().width()) {
+      // Drop old line-local spacing before Qt wraps at the next width.
+      for (auto b = doc->begin(); b.isValid(); b = b.next())
+        Justify::clear(b);
+    }
     QTextEdit::resizeEvent(event);
-    forceFullRelayout = true;
-    if (!syncingLayout) {
-      syncingLayout = true;
-      updateScrollPastEnd();
+    const auto size = viewport()->size();
+    updateScrollRange();
+    verticalScrollBar()->setValue(scroll);
+    if (previous.height() != size.height())
+      spacedAt = -1;
+    if (reflowing || previous.width() == size.width())
+      return;
+    // QTextEdit has already wrapped the text at this exact width. Font
+    // metrics, paragraph styles and fixed line heights haven't changed.
+    if (forceFullRelayout || widthDependentBlocks || canvasLeft ||
+        qMin(previous.width(), size.width()) - 2 * currentSide < minObjectWidth ||
+        desiredSideMargin(size.width()) != currentSide || !doc->rootFrame()->childFrames().isEmpty() ||
+        layoutTimer.isActive() || codeCheckTimer.isActive()) {
       reflowLayout();
-      syncingLayout = false;
+      return;
+    }
+    layoutVisibleLines();
+  }
+  void showEvent(QShowEvent *event) override {
+    QTextEdit::showEvent(event);
+    // A hidden preview can have a provisional width. Finish its line map
+    // before the notebook restores a reading position or switches from source.
+    if (!reflowing && !event->spontaneous()) {
+      forceFullRelayout = true;
+      reflowLayout();
     }
   }
 };

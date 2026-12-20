@@ -152,12 +152,18 @@ int run(int argc, char **argv) {
   check(Markdown::columnAlignment(t).endsWith('R'), "right alignment reopens");
   page->setTextCursor(t->cellAt(1, 0).firstCursorPosition());
   action("Markdown")->setChecked(true);
-  check(action("居中")->isEnabled() && !action("两端对齐")->isEnabled(), "Markdown alignments");
+  check(action("居中")->isEnabled() && action("两端对齐")->isEnabled(), "Markdown alignments");
   action("居中")->trigger();
   check(Markdown::columnAlignment(t) == "CR", "single cell applies whole Markdown column");
   action("下方插行")->trigger();
   check(Markdown::columnAlignment(t) == "CR", "new row follows columns");
   action("左对齐")->trigger();
+  check(Markdown::columnAlignment(t) == "CR" && !preferences().value("paragraph/justify", true).toBool(),
+        "Markdown default left preserves table");
+  action("两端对齐")->trigger();
+  check(Markdown::columnAlignment(t) == "CR" && preferences().value("paragraph/justify").toBool(),
+        "Markdown default justify preserves table");
+  action("列左对齐")->trigger();
   check(Markdown::columnAlignment(t) == "LR", "left column");
   ed->load("|正常 **强调**|B|\n|:---:|---:|\n|内容|xx|\n", "");
   t = getTable();

@@ -1502,7 +1502,13 @@ private:
       source->verticalScrollBar()->setValue(block.firstLineNumber() + (line.isValid() ? line.lineNumber() : 0));
     } else {
       auto *bar = page->verticalScrollBar();
-      bar->setValue(bar->value() + page->cursorRect(cursor).top() - y);
+      // A restored anchor can be outside the rows wrapped for the viewport.
+      page->document()->documentLayout()->blockBoundingRect(cursor.block());
+      WritingPage::alignBodyBaselines(cursor.block());
+      const int target = bar->value() + page->cursorRect(cursor).top() - y;
+      if (target > bar->maximum())
+        bar->setMaximum(target);
+      bar->setValue(target);
     }
   }
   void goToHeading(QTreeWidgetItem *item) {
@@ -4394,7 +4400,12 @@ public:
       return false;
     }
     auto *bar = inSource() ? source->verticalScrollBar() : page->verticalScrollBar();
-    bar->triggerAction(action);
+    // QPlainTextEdit intercepts page actions to move by a rounded number
+    // of rows. Viewport navigation advances by the scrollbar's page step.
+    if (action == QAbstractSlider::SliderPageStepAdd || action == QAbstractSlider::SliderPageStepSub)
+      bar->setValue(bar->value() + (action == QAbstractSlider::SliderPageStepAdd ? 1 : -1) * bar->pageStep());
+    else
+      bar->triggerAction(action);
     return true;
   }
   bool importWebPage(QUrl url, QString &error) {

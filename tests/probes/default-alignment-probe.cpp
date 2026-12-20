@@ -42,6 +42,9 @@ int run(int argc, char **argv) {
     auto *justify = action(window, "defaultBodyJustify");
     auto *left = action(window, "defaultBodyLeft");
     check(justify->isChecked() && !left->isChecked(), "default setting");
+    auto *defaults = qobject_cast<QMenu *>(left->parent());
+    auto *view = action(window, "视图(&V)")->menu();
+    check(defaults && view && view->actions().contains(defaults->menuAction()), "view menu defaults");
     page->setTextCursor(paragraph);
     const auto title = window.windowTitle();
     const auto unstyled = RichDocument::write(doc);
@@ -78,6 +81,31 @@ int run(int argc, char **argv) {
     check(page->document()->begin().blockFormat().alignment() == Qt::AlignLeft, "persisted preference");
     action(window, "defaultBodyJustify")->trigger();
     action(window, "Markdown")->trigger();
+    page->setTextCursor(page->document()->find("inherit"));
+    const auto unstyled = RichDocument::write(page->document());
+    for (auto name : {"居中", "右对齐", "左对齐", "两端对齐"}) {
+      auto *a = action(window, name);
+      QToolButton *button = nullptr;
+      for (auto *b : window.findChildren<QToolButton *>())
+        if (b->defaultAction() == a)
+          button = b;
+      check(button, "alignment tool button");
+      const bool eligible = a->data() == int(Qt::AlignLeft) || a->data() == int(Qt::AlignJustify);
+      check((button->contextMenuPolicy() == Qt::CustomContextMenu) == eligible, "only body defaults");
+      if (!eligible)
+        continue;
+      const auto pos = button->rect().center();
+      QContextMenuEvent event(QContextMenuEvent::Mouse, pos, button->mapToGlobal(pos));
+      QApplication::sendEvent(button, &event);
+      auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+      check(menu && menu->actions().size() == 1 && menu->actions().first()->text() == "设置为默认",
+            "default popup");
+      menu->actions().first()->trigger();
+      menu->close();
+      check(page->document()->begin().blockFormat().alignment() == Qt::Alignment(a->data().toInt()) &&
+            RichDocument::write(page->document()) == unstyled && !page->history.canUndo(),
+            "default applies without formatting selection");
+    }
     for (auto pair : {qMakePair("left", "左对齐"), qMakePair("right", "右对齐"), qMakePair("justify", "两端对齐")}) {
       page->setTextCursor(page->document()->find(pair.first));
       action(window, pair.second)->trigger();

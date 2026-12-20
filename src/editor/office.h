@@ -52,6 +52,26 @@ public:
   }
 
 private:
+  void setDefaultAlignment(bool justify) {
+    preferences().setValue("paragraph/justify", justify);
+    refreshParagraphDefaults();
+  }
+  void alignColumns(Qt::Alignment alignment) {
+    const auto c = page->textCursor();
+    auto *table = c.currentTable();
+    if (!table || !canFormatBody())
+      return;
+    int row, rows, col, cols;
+    c.selectedTableCells(&row, &rows, &col, &cols);
+    if (cols < 1) {
+      const auto cell = table->cellAt(c);
+      col = cell.column();
+      cols = cell.columnSpan();
+    }
+    Markdown::alignCells(table, col, cols, alignment);
+    if (reflowPage)
+      reflowPage();
+  }
   void saveParagraphDefault(const QVariantList &values) {
     if (values.isEmpty())
       preferences().remove("paragraph/global");
@@ -1478,22 +1498,22 @@ public:
       reflowPage();
   }
   bool canFormatBody() const { return !plainEditing && !page->isReadOnly(); }
-  void updateAlignments(bool pure, bool code) {
+  void updateAlignments(bool pure) {
     const bool inTable = page->textCursor().currentTable() != nullptr;
-    const bool global = !plainEditing && !inTable && (pure || page->isReadOnly());
+    const bool global = !plainEditing && (pure || page->isReadOnly());
     for (auto *a : alignments->actions()) {
       const auto alignment = a->data().toInt();
       const bool bodyChoice = alignment == Qt::AlignLeft || alignment == Qt::AlignJustify;
-      a->setEnabled(global ? bodyChoice && !code
-                           : canFormatBody() && (!pure || (inTable && alignment != Qt::AlignJustify)));
-      a->setToolTip(global && bodyChoice ? a->text() + "（正文全局默认）" : a->text());
+      a->setEnabled((global && bodyChoice) || (canFormatBody() && (!pure || inTable)));
+      a->setToolTip(!bodyChoice ? a->text() : a->text() +
+                    (global ? "（设置正文默认对齐）" : "（右键设置为默认）"));
     }
   }
   void sync() {
     syncPainter();
     const bool pure = markdownModeAction && markdownModeAction->isChecked();
     const bool code = formatting->codeOnly();
-    updateAlignments(pure, code);
+    updateAlignments(pure);
     const bool global = page->isReadOnly() && !plainEditing;
     if (showingCodeFonts != (!page->isReadOnly() && code))
       fillFonts();
@@ -2084,8 +2104,7 @@ public:
       update();
       connect(defaultAlignment, &QMenu::aboutToShow, choice, update);
       connect(choice, &QAction::triggered, this, [this, justify] {
-        preferences().setValue("paragraph/justify", justify);
-        refreshParagraphDefaults();
+        setDefaultAlignment(justify);
       });
     }
     auto *ctrlLinks = options->addAction("按住 Ctrl 单击打开超链接");
@@ -2303,18 +2322,13 @@ public:
             int row = -1, rows = -1, col = -1, cols = -1;
             c.selectedTableCells(&row, &rows, &col, &cols);
             const bool pure = markdownModeAction->isChecked();
-            if (!table && (pure || page->isReadOnly())) {
-              preferences().setValue("paragraph/justify", pair.second == Qt::AlignJustify);
-              refreshParagraphDefaults();
+            if ((pure || page->isReadOnly()) &&
+                (pair.second == Qt::AlignLeft || pair.second == Qt::AlignJustify)) {
+              setDefaultAlignment(pair.second == Qt::AlignJustify);
               return;
             }
-            if (table && pure && cols < 1) {
-              const auto cell = table->cellAt(c);
-              col = cell.column();
-              cols = cell.columnSpan();
-            }
-            if (table && cols > 0 && (pure || (row == 0 && rows == table->rows())))
-              Markdown::alignCells(table, col, cols, pair.second);
+            if (table && (pure || (cols > 0 && row == 0 && rows == table->rows())))
+              return alignColumns(pair.second);
             else if (table || c.hasComplexSelection())
               page->setAlignment(pair.second);
             else {
@@ -2350,6 +2364,17 @@ public:
         a->setShortcut(QKeySequence("Ctrl+J"));
       alignments->addAction(a);
       alignment->addAction(a);
+      if (pair.second == Qt::AlignLeft || pair.second == Qt::AlignJustify) {
+        auto *button = format->widgetForAction(a);
+        auto *menu = new QMenu(button);
+        menu->addAction("设置为默认", this, [this, justify = pair.second == Qt::AlignJustify] {
+          setDefaultAlignment(justify);
+        });
+        button->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(button, &QWidget::customContextMenuRequested, menu, [button, menu](QPoint pos) {
+          menu->popup(button->mapToGlobal(pos));
+        });
+      }
     }
     auto *indentation = fmt->addMenu("缩进");
     for (int delta : {-1, 1}) {
@@ -2571,6 +2596,13 @@ public:
     table->addActions({commands["上方插行"], commands["下方插行"], commands["删行"]});
     table->addSeparator();
     table->addActions({commands["左侧插列"], commands["右侧插列"], commands["删列"]});
+    auto *columns = table->addMenu("列对齐");
+    columns->addAction("列左对齐", this, [this] { alignColumns(Qt::AlignLeft); });
+    columns->addAction("列居中", this, [this] { alignColumns(Qt::AlignHCenter); });
+    columns->addAction("列右对齐", this, [this] { alignColumns(Qt::AlignRight); });
+    connect(table, &QMenu::aboutToShow, columns, [this, columns] {
+      columns->setEnabled(canFormatBody() && page->textCursor().currentTable());
+    });
     table->addSeparator();
     table->addAction(
         image("edit-table-cell-merge"), "合并选中单元格", this, [this] {
@@ -2682,6 +2714,7 @@ public:
     raw->setCheckable(true);
     connect(mode, &QToolButton::toggled, raw, [mode, raw] { raw->setChecked(mode->isChecked()); });
     markdownModeAction = view->addAction("Markdown");
+    view->addMenu(defaultAlignment);
     view->addSeparator();
     auto *fullScreen = view->addAction("全屏", QKeySequence(Qt::Key_F11), this, [this, maximized = false]() mutable {
       auto *w = window();
