@@ -6,6 +6,8 @@ Guidance 是一个使用 C++ / Qt 6 编写的离线交互式词典兼日记软�
 
 ## 主要功能
 
+- F1 切换图鉴栏，F2 切换词条栏（文件夹模式下为文件栏），F12 切换大纲。快捷键只作用于当前窗口。
+
 - 左栏「图鉴」按拼音排序，支持 A–Z 快速索引；右栏「词条」按手动顺序排列。两栏均可嵌套。
 - 图鉴树第一行「关于 最近的文件……」和「文件 → 最近的文件」打开同一临时页面，保留当前 Markdown 开关状态。该行随树滚动，不参与拼音排序、保存或打包。Windows 显示完整文件路径，Linux 将主目录显示为 `~`。单击或按住 Ctrl 单击链接可打开、固定或移除记录。最多保留 100 项，私密词条及后代、私密图鉴分支下的词条均不记录。
 - 最近页面可编辑、切换源码；已保存词条、文件和日记本的打开链接优先用相对于日记本根目录的路径。保存会提示另存到其他位置。退出时停在此页或私密范围内的词条，下次启动均打开「关于 最近的文件……」。私密词条的路径不会保存为启动位置。从独立文件进入时，点「返回到当前文件」可继续编辑原稿。
@@ -19,7 +21,10 @@ Guidance 是一个使用 C++ / Qt 6 编写的离线交互式词典兼日记软�
 - 切换或关闭后重开词条、独立文件时，恢复排版或源码视图、光标、选区和滚动位置。窗口宽度变化时，按原来顶部的文字定位。链接指定的段落优先。跨文件查找期间切换词条沿用当前查找视图。阅读位置只保存在本机，跳过私密词条、未命名文档和最近页面。
 - 左右箭头左侧显示当前启用的只读模式、源码、改写模式、格式刷或连续格式。点击相应文字退出该模式。私密视图仅在「文件」菜单中显示开关状态。
 - 本地 PDF 可用 `[第 16 页](课件.pdf#page=16)` 跳到指定页，从 1 开始计数。Windows 优先使用已关联的 SumatraPDF、Adobe Reader/Acrobat 或支持页码的浏览器，其他关联优先转给已注册的 Edge、Chrome 或 Firefox；没有可用程序时按普通链接打开。
-- 新建 Markdown 直接进入“未命名”文档，首次保存时选择位置。保存前粘贴的图片随文档写到同目录的 `assets/`。
+- 工具栏「打开」左侧的「新建 Markdown」在所选图鉴下新建词条，在所选词条下新建子词条。独立文档、文件夹或「最近的文件」中会另开空白窗口。「文件 → 在当前窗口新建独立草稿」保留原有草稿流程，首次保存时选择位置。
+- 普通正文默认两端对齐，可在「编辑 → 编辑选项 → 正文默认对齐」改为左对齐。在 Markdown 和只读视图，工具栏的「两端对齐」「左对齐」也能切换全局默认值，不写回文件。已明确设置的段落对齐优先，源码与代码块固定左对齐。
+- 中文紧邻强调标记且括号、引号等标点让 Markdown 无法配对时，排版视图会先修正显示。保存 Markdown 时只在需要的边界补空格，例如 `**逻辑设备表（LUT）**保存` 会保存为 `**逻辑设备表（LUT）** 保存`。星号、下划线和波浪线只在同一行内配对，最远 96 个字符。单独出现、转义、跨行或距离过远的标记保留为符号，代码和公式不参与修复。
+- 行首的 Tab 缩进会随回车延续，再次在空缩进行按回车退出。列表按钮的下拉菜单可选标记样式。输入 `-`、`*`、`+` 后加空格分别创建实心圆、空心圆、方块列表。支持 `1.`、`1)`、`(1)`、`1、`、`1）`、`（1）` 和单个英文字母加句点或右括号。非标准 Markdown 编号在其他软件中可能按普通文本显示。
 - 右侧正文支持所见即所得编辑与 Markdown 源码切换，支持富文本和 Markdown 导出。
 - 在源码中增删行，样式随原文移动。复制粘贴只带源码里写明的格式，删除文字也删除对应的缓存样式。工具栏未列出的字距、上划线等也会保留；Qt 无法显示的行内 CSS 声明随源码保存。
 - 普通正文按回车分段，默认段后留出约半行间距，自动折行不额外留白。一次回车只写一个换行符，行尾不加空格，重开后保留单换行。粘贴的正文只指定行距时，仍使用默认段距。要恢复某处段距，将光标放在前一段，在「格式 → 段落和行距…」中选择「当前段落」，勾选「使用默认值」。
@@ -39,6 +44,8 @@ Guidance 是一个使用 C++ / Qt 6 编写的离线交互式词典兼日记软�
 - 高亮和文字颜色：未选中文字时，点击只切换后续输入的格式；有选区时只修改选中文字。图标下方的横线显示选用的颜色，点右侧小三角可选色或清除颜色。
 - 正文跨段切换高亮、文字颜色、加粗、斜体、下划线或删除线时，各段文字从首帧起就按原有行距对齐。
 - 「清除选中格式」作用于选区；没有选区时只清除后续输入的格式。
+- `Ctrl+Shift+F` 打开笔记本搜索侧栏，按回车查询，按文件分组显示前 1000 条匹配。单击命中行进入源码。搜索栏位于大纲右侧。在输入框下的「范围」选择整个笔记本、当前图鉴及子项、当前词条及子项或当前文件。选定的起点在跳转搜索结果时保持不变，重新选择可更换起点。「⋯」可设置简繁通用、分词匹配、仅搜标题、区分大小写和私密范围。搜索会包含当前窗口尚未保存的正文。
+- 「更新全文索引」只重新索引变动文件。索引位于本机缓存，打开笔记本、打开侧栏或输入关键词时不会自动建库。未建索引、文件已变化或缓存不可用时直接核对正文。默认跳过私密分支，打开私密视图后可单独勾选「索引私密词条」。取消勾选会清理私密索引。「搜索私密词条」独立控制结果范围。
 - `Ctrl+F` 查找，`Ctrl+H` 替换。再按同一快捷键收起搜索栏，按另一个快捷键切换查找和替换。默认范围为「当前文件」。要限定一段文字，先选中文字，再把「范围」改为「选区」。命中后选区范围仍然有效。排版模式查正文，源码模式查 Markdown。
 - 「简繁通用」默认勾选，输入「档案」或「檔案」都能找到两种写法。「区分大小写」默认不勾选。两个开关独立生效，替换内容按输入的字形和大小写原样写入。
 - 勾选「跨文件」后可查整个日记本，或按起点选择「当前图鉴及其子项」「当前词条及子词条」。输入新关键词，点击「查找」或按回车，优先定位图鉴名和词条名。「上一个」「下一个」按目录顺序查找名称和正文。替换只改正文。
@@ -89,9 +96,11 @@ Guidance 是一个使用 C++ / Qt 6 编写的离线交互式词典兼日记软�
 - 正文、索引和导出文件的写锁位于本机系统缓存的 `locks/`，按文件规范路径区分，不随笔记本同步。普通正文保存只写修改过的文件。提交目录变更时短暂锁定索引，按稳定词条 ID 合并不同窗口的改动，冲突时保留当前编辑。其他窗口在本地更改保存后同步目录。
 - `notebook.json` 只记图鉴位置、顺序和父子关系。每个图鉴目录含首页 `README.md`、元数据 `atlas.json`、词条正文和 `assets/`。例如 `main/课程/第一章.md` 的子词条是 `main/课程/第一章/小节.md`。排版文件紧邻正文。旧版请[手动迁移](MIGRATE.md)。
 - `create 标题 --mount 目录` 直接关联外部目录，已有图鉴沿用其首页、ID 和词条。`mount 图鉴ID 目录` 可将无词条图鉴的首页移入目标。`unmount 图鉴ID` 移除引用，保留外部文件。结构操作锁定日记本索引、图鉴元数据和涉及的文件，冲突时停止。
-- 词条栏只监听当前显示的图鉴根目录，新增、改名或删除 `.md` 会刷新，切回时重新检查。只扫描本层，子词条按元数据登记的路径读取。独立文件夹也只显示本层文件，不展开子目录或跟随系统链接。
+- 词条栏和独立文件夹的文件栏会跟随当前目录内的新增、改名和删除更新。两栏都显示 .md、.markdown、.mdown、.mkd、.mkdn、.mdwn、.txt、.text、.log 和无扩展名的 README，仅 .md 隐藏扩展名。图鉴首页 README.md 由图鉴本身打开。只扫描当前层，不跟随系统链接，子词条按元数据登记的路径读取。
 - 「帮助 → 关于 Guidance」、新写入的 `notebook.json`、`atlas.json` 和排版 HTML 首行共用 `CMakeLists.txt` 中的 `GUIDANCE_FORMAT_VERSION`（当前为 `2026122001`）。已有数字版本不同不影响加载。若配套 HTML 损坏、尾注无效或正文原始字节的 SHA-256 不符，窗口会持续提示、停用该文档的 HTML 并关闭本窗口自动保存。手动保存只写正文，保留问题文件。
-- 公式渲染和启动快照使用系统缓存目录（Linux 默认为 `~/.cache/Guidance/`）。`formulas/` 按生成时间保留最近 30 天、最多 4096 个文件、合计最多 64 MiB，缺失时从公式源码重建。`rollback/` 每个窗口保留一份启动快照，保存不更新快照。关闭窗口时删除，异常退出后下次打开笔记本时回收。
+- 公式渲染和启动快照使用系统缓存目录（Linux 默认为 `~/.cache/Guidance/`）。`formulas/` 按生成时间保留最近 30 天、最多 4096 个文件、合计最多 64 MiB，缺失时从公式源码重建。超过容量或文件数上限时，按生成时间清理旧文件，给超限的那一项留出约 25% 空间。`rollback/` 每个窗口保留一份启动快照。超过 512 项的笔记本先载入目录，按需读取正文，首次写入前保存原文件的回滚副本。关闭窗口时删除，异常退出后下次打开笔记本时回收。
+- 全文索引在本机的 `fulltext/` 目录下，所有笔记本的公开和私密索引共用 256 MiB、8192 个文件的预算。更新索引时检查用量，超限后优先清理其他笔记本的旧索引，目标为超限项的 75%。跳过正在写入的笔记本。被清理的部分直接搜索原文，下次更新索引时补建。
+- 同一应用内的多个窗口按笔记本排队更新索引，搜索独立执行。公式源 SVG、矢量图、显示位图、渲染器分别按 16、8、16、16 MiB 的内存预算淘汰最近较少使用的项。渲染器用量为估算值，最多缓存 256 个。公开索引的内存缓存预算为 64 MiB。这些限额不包含正在使用的文档、未保存内容、历史版本或回滚快照。
 - 重命名词条时，同名文件会自动避让。若原文件已被外部编辑器修改，旧文件保留在原处，词典指向新文件。保存或回滚遇到外部改动时会阻止覆盖。
 - 「正文」左侧的三个图标依次控制图鉴、词条和大纲，只读和源码模式下也可开关。栏打开时图标按下，点栏右上角的 × 可关闭。窗口变窄时从左到右收起，拉宽后按相反顺序恢复，手动隐藏的栏保持隐藏。独立打开 MD/TXT 时只显示大纲按钮，单独记住大纲的显隐和宽度。「最近的文件」与普通模式共用左栏设置。
 - 「文件 → 私密视图」启动时默认关闭，同一进程的所有窗口同步切换。关闭时，私密图鉴、词条及其后代都隐藏，不能通过链接、历史或查找进入。正在查看的私密页面会切回「最近的文件」，保留编辑内容。
@@ -124,6 +133,12 @@ Guidance 是一个使用 C++ / Qt 6 编写的离线交互式词典兼日记软�
 - 保存当前界面 `Ctrl+S`，全部保存 `Ctrl+Alt+S`；新建图鉴：`Ctrl+N`；新建词条：`Ctrl+Alt+N`
 - 缩放：按住滚轮中键向上拖动放大、向下拖动缩小，松开停止。也可用 `Ctrl+滚轮` 或 `Ctrl++` / `Ctrl+-`；恢复缩放：`Ctrl+0`
 - Markdown 源码：`Ctrl+Alt+M`。仅在源码模式显示 `LF` / `CRLF` 选择框，转换后按 `Ctrl+S` 写入。保留 UTF-8 BOM；混用换行符时默认选多数，数量相同取首次出现的格式。
+
+## 保存、版本和搬迁
+
+- 已开始提交的保存如果中途被打断，再次在本机打开时会检查恢复日志并回退未完成的更改。遇到外部修改会停止恢复并报告冲突。尚未触发保存的输入不在日志中。
+- 「文件 → 保存与恢复」可以检查笔记本完整性或还原当前界面的历史版本。历史按物理路径保留最近 20 份，合计最多 128 MiB。改名后旧历史仍属于原路径。私密视图用于控制显示，历史副本没有加密。历史和日志在应用本机数据目录的 `durability/` 下，不随笔记本迁移。
+- 「文件 → 导出为 → 便携笔记本文件夹」将已保存的图鉴、挂载数据与引用的资源复制到空目录。导出前请确认私密范围，导出后检查指向外部的链接。详见 [MIGRATE.md](MIGRATE.md)。
 
 ## 词条与压缩包
 
@@ -158,6 +173,20 @@ Guidance --cli read --path main/第一章/README.md --start 1 --end 20 --noteboo
 Guidance --cli search:context 关键词 --notebook ./笔记
 Guidance --cli tasks --todo --notebook ./笔记
 Guidance --cli batch --notebook ./笔记 --text '[["info"],["list","--limit","5"]]'
+```
+
+常用的索引、恢复和迁移命令如下。可追加 `--notebook 目录` 指定笔记本。
+
+```sh
+Guidance --cli index
+Guidance --cli index --rebuild --private
+Guidance --cli index --clear-private
+Guidance --cli search "文件 系统" --words
+Guidance --cli search:context "磁盘" --limit 20
+Guidance --cli history --file 日记
+Guidance --cli restore --file 日记 版本ID --if-match 当前正文版本
+Guidance --cli check
+Guidance --cli portable ./笔记本副本
 ```
 
 `notebooks` 列出默认和最近的日记本，`info` 返回索引、图片目录、版本、可见词条数与正文大小。`locate` 返回正文和排版的绝对路径、层级、锁和版本。离线命令的词条 ID 可换成 `--file 唯一标题或文件名`、`--path 相对或绝对路径`；重名时返回 `candidates`。`--notebook` 可传目录或 `notebook.json`。
@@ -201,9 +230,21 @@ Guidance --cli save --window 窗口ID
 
 默认跳过私密词条和后代。`--private` 只对本次命令生效，访问窗口内的私密内容还需该窗口已开启私密视图。新建私密词条用 `--private --secret`。
 
+## 下载安装与卸载
+
+Windows 安装包和 Linux 桌面软件包会把 Guidance 注册到 Markdown（.md、.markdown、.mdown、.mkd、.mkdn、.mdwn）、纯文本（.txt、.text）和日志（.log）的“打开方式”中。安装时保留原有默认应用。要设为默认，请在系统的“打开方式”中选择 Guidance 并设为始终使用。Windows 便携版不写入文件关联。
+
+[下载发布版本](https://github.com/serial2007/Guidance/releases/latest)时请查看该版本的附件。Windows x64 安装包名为 `Guidance-Setup-x64.exe`，可用 `Get-FileHash .\Guidance-Setup-x64.exe` 和同名 `.sha256` 文件核对。Windows 内的「帮助 → 下载更新…」仅在点击时打开发布页，平时不会联网检查。
+
+- Windows 默认安装到 `%LOCALAPPDATA%\Programs\Guidance`，仅当前用户可用。安装程序生成开始菜单入口，可选桌面快捷方式。再次运行新版安装程序可原位升级。在“设置 → 应用 → 已安装的应用”中卸载。便携版独立运行，卸载器不会删除外部笔记本、个人设置或便携版。
+- Debian / Ubuntu 使用 `sudo apt install ./guidance_*.deb`，卸载用 `sudo apt remove guidance`。Fedora 使用 `sudo dnf install ./guidance-*.rpm`，卸载用 `sudo dnf remove guidance`。
+- Arch Linux 在源码目录执行 `cd packaging/arch && makepkg -si`。已有软件包可用 `sudo pacman -U ./guidance-*.pkg.tar.zst`，卸载用 `sudo pacman -R guidance`。三种 Linux 安装方式都提供 `Guidance` 命令、桌面菜单和应用图标。
+
+Linux 系统安装默认将程序放在 `/usr/bin/Guidance`，应用菜单入口放在 `/usr/share/applications/Guidance.desktop`，图标放在 `/usr/share/icons/hicolor/scalable/apps/Guidance.svg`。补充的文件类型映射位于 `/usr/share/mime/packages/guidance-mime.xml`。从源码安装时可以用 `cmake --install build --prefix 目录` 自行指定前缀。
+
 ## 构建与运行
 
-需要 Qt 6.5 以上（Widgets、Svg、PrintSupport、Network、Qml、Xml，Linux 另需 DBus）、ICU、libarchive、zlib 和 CMake 3.17 以上。在项目根目录执行：
+需要 Qt 6.5 以上（Widgets、Svg、PrintSupport、Network、Qml、Xml、Concurrent，Linux 另需 DBus）、ICU、libarchive、zlib 和 CMake 3.17 以上。在项目根目录执行：
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -214,6 +255,12 @@ cmake --build build
 GCC 和 Clang 的 Release 构建默认启用 `-O3`。
 
 Windows 使用与 Qt、ICU、libarchive 和 zlib 匹配的工具链，默认无控制台。调试时可加 `-DGUIDANCE_WINDOWS_CONSOLE=ON`。构建时默认用 `windeployqt` 部署 Qt 和插件，并将 ICU、libarchive、zlib 等运行库复制到 `Guidance.exe` 旁。非标准目录的 DLL 可在构建前将所在目录加入 `PATH`。如需自行部署可用 `-DGUIDANCE_DEPLOY_WINDOWS=OFF`。
+
+### 生成安装包
+
+Windows x64 在 MSVC Release 构建中使用 Inno Setup 6.7 或更高版本。将 `ISCC.exe` 加入 PATH 或在配置时指定 `-DGUIDANCE_ISCC="C:/Program Files (x86)/Inno Setup 6/ISCC.exe"`。执行 `cmake --build build --config Release --target windows-installer -j16` 后，从 `build/dist/` 取安装程序和 SHA-256 文件。发布前在干净的 Windows 用户环境里验证首次安装、覆盖升级和卸载，再把两份文件放到同一版 Release。发布版本由 `project(Guidance VERSION …)` 指定，数据格式单独使用 `GUIDANCE_FORMAT_VERSION`。
+
+Linux 在对应发行版的原生 Qt 环境完成上面的 Release 构建后，Debian 系运行 `cpack --config build/CPackConfig.cmake -G DEB`（需要 `dpkg-dev`），Fedora 系运行 `cpack --config build/CPackConfig.cmake -G RPM`（需要 `rpm-build`）。Arch 在仓库的 `packaging/arch/` 下运行 `makepkg -s`，直接使用当前源码。发版时同步更新 PKGBUILD 的 `pkgver`。桌面入口和图标走同一套 CMake 安装规则。
 
 Windows 可执行文件的图标由 KDE Breeze 的 [KWrite 图标](https://invent.kde.org/frameworks/breeze-icons/-/blob/master/icons/apps/48/kwrite.svg) 转为多尺寸 ICO，授权见 [COPYING-ICONS](resources/icons/breeze/COPYING-ICONS)。
 

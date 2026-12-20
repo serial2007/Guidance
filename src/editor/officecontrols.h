@@ -7,6 +7,34 @@
 #include <QSvgRenderer>
 #include <QtPrintSupport>
 
+class GuidanceMenuBar final : public QMenuBar {
+  void paintEvent(QPaintEvent *event) override {
+    QMenuBar::paintEvent(event);
+    if (style()->objectName() != "fusion")
+      return;
+    // Fusion draws a separator at the bottom of each item. When the corner
+    // controls are taller, use the bar's own background and edge there too.
+    QRegion seams;
+    for (auto *action : actions()) {
+      const auto item = actionGeometry(action);
+      if (item.isEmpty() || item.bottom() >= rect().bottom() ||
+          (action == activeAction() && action->menu() && action->menu()->isVisible()))
+        continue;
+      seams += QRect(item.left(), item.bottom() - 1, item.width(), 2);
+    }
+    seams &= event->region();
+    if (seams.isEmpty())
+      return;
+    QPainter painter(this);
+    painter.setClipRegion(seams);
+    QStyleOptionMenuItem background;
+    background.initFrom(this);
+    background.menuItemType = QStyleOptionMenuItem::EmptyArea;
+    background.menuRect = rect();
+    style()->drawControl(QStyle::CE_MenuBarEmptyArea, &background, &painter, this);
+  }
+};
+
 // Actions are shared by menus, toolbars and floating panels. Resolve the
 // current desktop colors when painting, even for an already copied QIcon.
 class InterfaceIcon final : public QIconEngine {

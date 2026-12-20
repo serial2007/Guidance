@@ -3,6 +3,8 @@
 #include <optional>
 
 namespace MdStore {
+// Size of an entire library, independent of the limits on a single import or CLI page.
+inline constexpr int MaxLibraryNodes = 1'100'000;
 constexpr qint64 MaxBytes = 64LL << 20;
 QRegularExpressionMatchIterator imageLinks(const QString &body);
 QByteArray hash(const QByteArray &bytes);
@@ -18,9 +20,16 @@ using WriteLock = std::shared_ptr<QLockFile>;
 WriteLock tryWriteLock(const QString &path);
 WriteLock tryIndexLock(const QDir &dir);
 QString richFile(const QString &file);
+const QStringList &documentFilters();
+bool supportedDocument(const QString &path);
+inline bool markdownDocument(const QString &path) {
+  const auto suffix = QFileInfo(path).suffix().toLower();
+  return suffix.isEmpty() || (suffix != "txt" && suffix != "text" && suffix != "log" && supportedDocument(path));
+}
+QString documentTitle(const QString &path);
 QString entryBaseName(const QString &title);
 QString allocateEntryFile(const QString &base, const QSet<QString> &used,
-                          const QString &folder = QStringLiteral("main"));
+                          const QString &folder = QStringLiteral("main"), const QString &original = {});
 QString childFolder(const QString &parentFile, bool atlasParent);
 QString notebookForFile(const QString &file, const QString &current = {});
 bool prepareFolder(const QDir &dir, const QString &folder);
@@ -49,9 +58,11 @@ class SaveBatch {
   QList<Change> changes;
   QList<WriteLock> metadataLocks;
   QStringList createdFolders;
+  QString notebook;
 
 public:
   ~SaveBatch();
+  void setNotebook(const QDir &book) { notebook = book.absolutePath(); }
   bool prepareDirectory(const QDir &dir, const QString &folder);
   bool stageIndex(const QDir &dir, const QJsonArray &items, const QByteArray &expected,
                   QString &error, QByteArray *next = nullptr);
@@ -68,7 +79,7 @@ bool writeBytes(const QString &path, const QByteArray &data,
                 QString *error = nullptr);
 bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
               QString &error,
-              const QHash<QString, QByteArray> *expected = nullptr);
+              const QHash<QString, QByteArray> *expected = nullptr, bool append = false);
 void removeEntry(const QDir &dir, const QString &file,
                  const QByteArray &revision);
 bool validPath(const QString &file);

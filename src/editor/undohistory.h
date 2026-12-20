@@ -1,6 +1,8 @@
 #pragma once
 #include "document/markdown.h"
 #include <QtWidgets>
+#include <optional>
+#include <type_traits>
 
 // contentsChange reports the affected range after the edit. Keep its previous
 // contents in a mirror, so normal typing copies only the affected paragraph.
@@ -14,6 +16,8 @@ class UndoHistory : public QObject {
     int anchor, position;
     Markdown::LeadingList leadingList;
     SourceFormat::Origins origins;
+    std::optional<QTextCharFormat> typingFormat;
+    int literalStart = -1, delimiterWidth = 0;
 
     static QTextCursor range(QTextDocument *doc, int block, int count) {
       QTextCursor c(doc);
@@ -49,6 +53,23 @@ class UndoHistory : public QObject {
       leadingList.restore(doc);
       if (!first.currentTable())
         first.setBlockCharFormat(initial);
+      // Undoing automatic conversion means the user chose literal syntax.
+      // Mark only the restored delimiters, leaving the enclosed runs intact.
+      if (literalStart >= 0 && position > literalStart && position < doc->characterCount()) {
+        QTextCharFormat literal;
+        literal.setProperty(InlineMeta::Escaped, true);
+        auto escape = [&](int from, int to) {
+          c.setPosition(from);
+          c.setPosition(to, QTextCursor::KeepAnchor);
+          c.mergeCharFormat(literal);
+        };
+        if (delimiterWidth) {
+          escape(literalStart, literalStart + delimiterWidth);
+          escape(position - delimiterWidth, position);
+        } else {
+          escape(literalStart, position);
+        }
+      }
       c.endEditBlock();
     }
   };
@@ -253,6 +274,13 @@ public:
       past.last().position = pos;
     }
   }
+  void setUndoMarkup(int start, int end, int width = 0) {
+    if (past.isEmpty())
+      return;
+    setUndoSelection(end, end);
+    past.last().literalStart = start;
+    past.last().delimiterWidth = width;
+  }
   template<class Edit> bool step(Edit *edit, bool redo) {
     auto &from = redo ? future : past;
     auto &to = redo ? past : future;
@@ -266,6 +294,16 @@ public:
     to.append(State::capture(doc, state.block, cursor.anchor(), cursor.position(),
                              state.replaceCount, state.count));
     to.last().origins = origins;
+    // A collapsed cursor may have left a styled run without typing the
+    // next character yet. Redo must restore that insertion style as well.
+    if constexpr (std::is_base_of_v<QTextEdit, Edit>) {
+      if (!cursor.hasSelection()) {
+        QTextCursor adjacent(doc);
+        adjacent.setPosition(cursor.position());
+        if (edit->currentCharFormat() != adjacent.charFormat())
+          to.last().typingFormat = edit->currentCharFormat();
+      }
+    }
     origins = state.origins;
     if (to.size() > (redo ? undoLimit : redoLimit))
       to.removeFirst();
@@ -282,6 +320,13 @@ public:
     c.setPosition(qBound(0, state.anchor, last));
     c.setPosition(qBound(0, state.position, last), QTextCursor::KeepAnchor);
     edit->setTextCursor(c);
+    if constexpr (std::is_base_of_v<QTextEdit, Edit>) {
+      if (!c.hasSelection() && (state.typingFormat || state.literalStart >= 0)) {
+        auto typing = state.typingFormat.value_or(c.charFormat());
+        typing.clearProperty(InlineMeta::Escaped);
+        edit->setCurrentCharFormat(typing);
+      }
+    }
     edit->ensureCursorVisible();
     notify();
     return true;

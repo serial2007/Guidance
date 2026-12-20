@@ -59,7 +59,7 @@ QJsonObject execute(const QStringList &args, const QString &defaultDir, const Ha
                           "standalone","html-input","if-html-match","mount"})
     parser.addOption(QCommandLineOption(key, {}, "value"));
   for (const auto &key : {"private","secret","top","mkdir","stdin","all","titles","exact","case-sensitive",
-                          "done","todo","toggle","recursive","html","raw"})
+                          "done","todo","toggle","recursive","html","raw","words","rebuild","clear-private"})
     parser.addOption(QCommandLineOption(key));
   if (!parser.parse(args))
     return fail("参数无效或缺少参数值，请查看 Guidance --cli help。", 2);

@@ -64,7 +64,7 @@ bool readAtlas(const QDir &dir, const QJsonObject &ref, QJsonArray &items, QSet<
   const auto entries = atlas.take("items");
   const auto id = atlas["id"].toString();
   if (!numeric(atlas.take("version")) || !entries.isArray() || id.isEmpty() ||
-      !atlas["title"].isString() || ids.contains(id) || items.size() >= 100000 ||
+      !atlas["title"].isString() || ids.contains(id) || items.size() >= MaxLibraryNodes ||
       atlas.contains("mount") || atlas.contains("owner") || atlas.contains("parent") ||
       (atlas.contains("private") && !atlas["private"].isBool()) ||
       (atlas.contains("readOnly") && !atlas["readOnly"].isBool()))
@@ -132,7 +132,7 @@ bool readIndex(const QString &path, QJsonArray &items, QByteArray *rev, QString 
       const auto rows = cached.value(file);
       for (const auto &row : rows) {
         const auto id = row.toObject()["id"].toString();
-        if (ids.contains(id) || items.size() >= 100000)
+        if (ids.contains(id) || items.size() >= MaxLibraryNodes)
           return false;
         ids.insert(id);
         items.append(row);

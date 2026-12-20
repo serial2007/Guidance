@@ -122,7 +122,7 @@ int run(int argc,char**argv){
         req(qAbs(center-box.left()-box.width()/2.)<1,"centered formula uses geometric center");
       };
       compact();
-      const auto small=dlg->size();
+      const auto compactSize=dlg->size();
       setText(QString(2000,'x'));
       req(edit->document()->begin().layout()->lineCount()>1 && vertical->isVisible(),
           "long single line wraps within viewport");
@@ -133,10 +133,10 @@ int run(int argc,char**argv){
       req(vertical->isVisible() && !horizontal->isVisible(),"oversized input scrolls vertically only");
       setText(sample);
       compact();
-      req(dlg->size()==small,"shrinks back after long input");
+      req(dlg->size()==compactSize,"shrinks back after long input");
       edit->setPlainText("a+b");
       app.processEvents();
-      req(!horizontal->isVisible() && !vertical->isVisible() && dlg->height()<small.height(),
+      req(!horizontal->isVisible() && !vertical->isVisible() && dlg->height()<compactSize.height(),
           "short input has no scrollbars");
       QTest::keyClick(edit,Qt::Key_0,Qt::ControlModifier);
       req(zoomLabel->text()=="100%" && qAbs(edit->font().pointSizeF()-baseSize)<0.01,

@@ -29,6 +29,41 @@ int run(int argc, char **argv) {
   AppCache::trimFormulas(root, 8, 1);
   if (root.exists(oldest) || !root.exists(recent) || !root.exists(other))
     qFatal("cache count or unrelated file");
+  for (int i = 5; i <= 8; ++i)
+    put(i, i, 4);
+  const auto usage = AppCache::trimFormulas(root, 16, 12);
+  if (usage.bytes != 12 || usage.files != 3 || !root.exists(recent) || !root.exists(other))
+    qFatal("trim to low watermark and keep recent renders");
+  QCache<QString, QString> ram(16);
+  for (const auto &key : QStringList{"A", "B", "C", "D"})
+    AppCache::retain(ram, key, new QString(key), 4);
+  if (!ram.object("A"))
+    qFatal("premature eviction");
+  AppCache::retain(ram, "E", new QString("E"), 4);
+  AppCache::retain(ram, "oversize", new QString("large"), 17);
+  if (ram.totalCost() != 12 || !ram.contains("A") || !ram.contains("D") ||
+      !ram.contains("E") || ram.contains("oversize") || ram.maxCost() != 16)
+    qFatal("memory pressure should evict the coldest values only");
+  {
+    QLockFile cleanup(root.filePath(".trim.lock"));
+    if (!cleanup.tryLock())
+      qFatal("concurrent cleanup fixture");
+    AppCache::trimFormulas(root, 1, 1);
+    if (!root.exists(recent))
+      qFatal("another process owns the sweep");
+  }
+  {
+    Formula::AssetWriter writer1, writer2;
+    const auto shared = root.filePath(Formula::cacheName("concurrent", false));
+    const QByteArray a(32768, 'a'), b(16384, 'b');
+    writer1.submit(shared, a);
+    writer2.submit(shared, b);
+    writer1.flush();
+    writer2.flush();
+    QByteArray bytes;
+    if (!MdStore::readBytes(shared, bytes) || (bytes != a && bytes != b))
+      qFatal("concurrent renders must leave one complete file");
+  }
   const auto format = Formula::makeFormat("x+1", false, 12, 1);
   Formula::flushAssets();
   const auto path = Formula::cachePath(Formula::cacheName("x+1", false));

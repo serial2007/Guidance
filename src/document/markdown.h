@@ -1,6 +1,7 @@
 #pragma once
 #include "editor/monometrics.h"
 #include "document/rawcode.h"
+#include "document/listmarkers.h"
 #include "document/sourceformat.h"
 #include <QtWidgets>
 
@@ -150,6 +151,21 @@ constexpr int LineSpacing = QTextFormat::UserProperty + 121;
 // Original percentage before applying the shared line height to a block
 // whose margins (list, table, code, imported text) are managed separately.
 constexpr int BaseLineHeight = QTextFormat::UserProperty + 122;
+// A screen-only alignment. Zero means an ordinary paragraph inherited
+// justification. A nonzero value preserves a code block's original alignment.
+constexpr int ViewAlignment = QTextFormat::UserProperty + 123;
+
+inline QTextBlockFormat logicalAlignment(QTextBlockFormat f) {
+  if (f.hasProperty(ViewAlignment)) {
+    const auto saved = f.intProperty(ViewAlignment);
+    if (!saved && f.alignment() == Qt::AlignJustify)
+      f.clearProperty(QTextFormat::BlockAlignment);
+    else if (saved && f.alignment() == Qt::AlignLeft)
+      f.setAlignment(Qt::Alignment(saved));
+    f.clearProperty(ViewAlignment);
+  }
+  return f;
+}
 
 inline qreal baseLeft(const QTextBlockFormat &f) {
   return f.hasProperty(BaseLeft) ? f.property(BaseLeft).toDouble() : f.leftMargin();
@@ -166,6 +182,7 @@ inline int bodyStep(const QTextBlock &block) {
 
 // The extra pixels belong to the screen layout, never to paragraph styles.
 inline QTextBlockFormat logicalSpacing(QTextBlockFormat f) {
+  f = logicalAlignment(f);
   if (f.hasProperty(TabGrid)) {
     f.clearProperty(TabGrid);
     if (!f.boolProperty(ScrollTabs))
@@ -859,8 +876,32 @@ inline void read(QTextDocument *doc, QString source) {
   QStringList extra, anchors;
   const auto tabToken = SourceFormat::tabToken(header);
   source = SourceFormat::splitStyles(source, cssToken, &extra, &anchors, tabToken);
+  const auto listToken = marker + "list" + marker;
+  const auto listStyles = ListMarkers::prepare(source, listToken);
+  const auto literalToken = marker + "literal";
+  source = SourceFormat::repairEmphasis(source, true, nullptr, nullptr, false, literalToken);
   const auto preparedSource = SourceFormat::prepareTables(source, header, lineBreak);
   doc->setMarkdown(preparedSource);
+  if (preparedSource.contains(literalToken)) {
+    QTextCursor literal(doc);
+    literal.beginEditBlock();
+    for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+      const auto line = b.text();
+      int pos = line.size();
+      while (pos > 0 && (pos = line.lastIndexOf(literalToken, pos - 1)) >= 0) {
+        const int end = pos + literalToken.size();
+        if (end >= line.size() || line.at(end) < '0' || line.at(end) > '2')
+          continue;
+        literal.setPosition(b.position() + pos);
+        literal.setPosition(b.position() + end + 1, QTextCursor::KeepAnchor);
+        auto f = literal.charFormat();
+        f.setProperty(InlineMeta::Escaped, true);
+        literal.insertText(QString(QStringLiteral("*~_").at(line.at(end).digitValue())), f);
+      }
+    }
+    literal.endEditBlock();
+  }
+  ListMarkers::restore(doc, listToken, listStyles);
   // Qt embeds the application link brush during Markdown import. Replace
   // only its default, before restoring any authored colors.
   const auto systemLink = QApplication::palette().link();
@@ -1165,6 +1206,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
     bool prose = false;
     bool linkLabel = false;
     int listTabs = 0;
+    QString listMarker;
   };
   QList<Replacement> replacements;
   QList<QTextFragment> linkFonts;
@@ -1205,11 +1247,14 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         replacements << Replacement{b.position(), 0, QString()};
       continue;
     }
-    if (auto *list = b.textList(); list && list->format().indent() > 1 && !QTextCursor(b).currentTable()) {
+    if (auto *list = b.textList(); list && !QTextCursor(b).currentTable() &&
+        (list->format().indent() > 1 || ListMarkers::extended(list->format()))) {
       // Mark the content start so only this list's prefix is rewritten,
       // never a similar-looking line in a fence, formula or table.
       Replacement prefix{b.position(), 0, {}};
       prefix.listTabs = list->format().indent() - 1;
+      if (ListMarkers::extended(list->format()))
+        prefix.listMarker = list->itemText(b);
       replacements << prefix;
     }
     const bool body = bodyLine(b);
@@ -1515,6 +1560,16 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         while (end < part.size() && part.at(end) == ' ')
           ++end;
         part.replace(start, end - start, QString(r.listTabs, '\t'));
+      }
+      if (!r.listMarker.isEmpty()) {
+        const auto start = part.lastIndexOf('\n') + 1;
+        auto from = start;
+        while (from < part.size() && part.at(from).isSpace())
+          ++from;
+        auto end = from;
+        while (end < part.size() && !part.at(end).isSpace())
+          ++end;
+        part.replace(from, end - from, r.listMarker);
       }
       if (r.lineEnd || r.prose) {
         const auto split = part.lastIndexOf("\n\n");

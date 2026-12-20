@@ -1,6 +1,10 @@
 # Build output
 /build/
 /cmake-build-*/
+/packaging/arch/pkg/
+/packaging/arch/src/
+/packaging/arch/*.pkg.tar.*
+/packaging/arch/*.log
 CMakeFiles/
 CMakeCache.txt
 cmake_install.cmake

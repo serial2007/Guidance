@@ -39,6 +39,16 @@ static const QHash<char32_t, QString> &hanClasses() {
   return classes;
 }
 
+char32_t SearchPattern::foldHan(char32_t ch) {
+  const auto &classes = hanClasses();
+  const auto it = classes.constFind(ch);
+  if (it == classes.cend())
+    return ch;
+  const auto &group = it.value();
+  return group.at(0).isHighSurrogate() ? QChar::surrogateToUcs4(group.at(0), group.at(1))
+                                       : group.at(0).unicode();
+}
+
 void SearchPattern::set(const QString &text, bool chineseVariants, bool caseSensitive) {
   if (literal == text && variants == chineseVariants &&
       flags.testFlag(QTextDocument::FindCaseSensitively) == caseSensitive)

@@ -2,6 +2,14 @@
 #include <QStringList>
 
 namespace SourceFormat {
+inline constexpr int MaxEmphasisLength = 96;
+struct EmphasisPair {
+  int start, end, width;
+  bool before, after;
+};
+QString repairEmphasis(const QString &source, bool display = false, QList<int> *spaces = nullptr,
+                       QList<EmphasisPair> *pairs = nullptr, bool clipboard = false,
+                       const QString &literalToken = {});
 // Only surviving source ranges own cached formatting. Inserted text, even
 // another copy of the same line, never acquires an old range by equality.
 struct Origins {

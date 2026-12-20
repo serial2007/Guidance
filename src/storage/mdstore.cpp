@@ -22,7 +22,11 @@ bool readBytes(const QString &path, QByteArray &bytes) {
 #ifdef Q_OS_WIN
   // A reader must not prevent QSaveFile/other editors from replacing the
   // original, even for the short time it takes to read a large document.
-  const auto native = QDir::toNativeSeparators(info.absoluteFilePath());
+  auto native = QDir::toNativeSeparators(info.absoluteFilePath());
+  // Content-addressed local backups and nested atlas paths can exceed
+  // MAX_PATH even when the original file name is short.
+  if (native.size() >= MAX_PATH && !native.startsWith("\\\\?\\") && !native.startsWith("\\\\.\\"))
+    native = native.startsWith("\\\\") ? "\\\\?\\UNC\\" + native.mid(2) : "\\\\?\\" + native;
   HANDLE file = CreateFileW(reinterpret_cast<LPCWSTR>(native.utf16()), GENERIC_READ,
                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                             nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -78,13 +82,38 @@ QString entryBaseName(const QString &title) {
     name.prepend('_');
   return name.isEmpty() ? QStringLiteral("未命名") : name;
 }
-QString childFolder(const QString &parentFile, bool atlasParent) {
-  return atlasParent ? QFileInfo(parentFile).path() : parentFile.chopped(3);
+const QStringList &documentFilters() {
+  static const QStringList filters{"*.md", "*.markdown", "*.mdown", "*.mkd", "*.mkdn", "*.mdwn",
+                                   "*.txt", "*.text", "*.log", "README"};
+  return filters;
 }
-QString allocateEntryFile(const QString &base, const QSet<QString> &used, const QString &folder) {
+bool supportedDocument(const QString &path) {
+  const auto name = QStringView(path).mid(path.lastIndexOf('/') + 1);
+  for (const auto &filter : documentFilters()) {
+    if (filter.startsWith('*') ? name.endsWith(QStringView(filter).mid(1), Qt::CaseInsensitive)
+                               : name.compare(filter, Qt::CaseInsensitive) == 0)
+      return true;
+  }
+  return false;
+}
+QString documentTitle(const QString &path) {
+  const auto name = QFileInfo(path).fileName();
+  return name.endsWith(".md", Qt::CaseInsensitive) ? name.chopped(3) : name;
+}
+QString childFolder(const QString &parentFile, bool atlasParent) {
+  return atlasParent ? QFileInfo(parentFile).path() : QFileInfo(parentFile).path() + "/" + documentTitle(parentFile);
+}
+QString allocateEntryFile(const QString &base, const QSet<QString> &used, const QString &folder,
+                          const QString &original) {
+  const auto suffix = QFileInfo(original).suffix();
+  const auto ext = suffix.isEmpty() ? QStringLiteral(".md") : "." + suffix;
+  const auto name = ext.compare(".md", Qt::CaseInsensitive) && base.endsWith(ext, Qt::CaseInsensitive)
+                        ? base.chopped(ext.size()) : base;
   for (int n = 1;; ++n) {
-    const QString stem = n == 1 ? base : base + "-" + QString::number(n);
-    const auto rel = folder + "/" + stem + ".md";
+    const QString stem = n == 1 ? name : name + "-" + QString::number(n);
+    const auto rel = folder + "/" + stem +
+                     (suffix.isEmpty() && !original.isEmpty() && stem.compare("README", Qt::CaseInsensitive) == 0
+                          ? QString() : ext);
     if (!used.contains(rel.toCaseFolded()) && !used.contains(richFile(rel).toCaseFolded()))
       return rel;
   }
@@ -216,7 +245,7 @@ bool mergeIndex(const QJsonArray &base, QJsonArray &local, const QJsonArray &dis
 
 bool validPath(const QString &file) {
   if (!(file.startsWith("main/") || file.startsWith("sub/")) ||
-      !file.endsWith(".md", Qt::CaseInsensitive) || file.contains('\\') ||
+      !supportedDocument(file) || file.contains('\\') ||
       file.contains(':') || file.contains(QChar::Null))
     return false;
   for (const auto &part : file.split('/'))
@@ -254,7 +283,7 @@ bool safeParents(const QDir &dir, const QString &file) {
   // Only atlas discovery expands validated, owner-relative paths into absolute
   // external names. Recheck the directories in case they changed since load.
   if (QDir::isAbsolutePath(file)) {
-    if (QDir::cleanPath(file) != file || !file.endsWith(".md", Qt::CaseInsensitive))
+    if (QDir::cleanPath(file) != file || !supportedDocument(file))
       return false;
     auto path = QFileInfo(file).absolutePath();
     while (!QDir(path).isRoot()) {
@@ -463,56 +492,13 @@ bool SaveBatch::stage(const QString &path, std::optional<QByteArray> bytes,
     error = "文件过大：" + path;
     return false;
   }
-  if (bytes != old)
-    changes.append(Change{path, std::move(old), std::move(bytes)});
-  return true;
-}
-
-bool SaveBatch::commit(QString &error) {
-  // Validate the whole batch before touching the first file. The caller
-  // stages the index last, and publishes new item paths only on success.
-  auto apply = [](const QString &path,
-                  const std::optional<QByteArray> &expected,
-                  const std::optional<QByteArray> &bytes, QString &message) {
-    QByteArray current;
-    if (!expected) {
-      // Publish a new name without replacing a file created since staging.
-      QTemporaryFile output(QFileInfo(path).absolutePath() + "/.save-XXXXXX");
-      if (!output.open() || output.write(*bytes) != bytes->size() ||
-          !output.flush() || !output.rename(path)) {
-        message = output.errorString();
-        return false;
-      }
-      output.setAutoRemove(false);
-      return true;
-    }
-    if (!readBytes(path, current) || current != *expected) {
-      message = "文件已被外部修改";
-      return false;
-    }
-    if (bytes)
-      return writeBytes(path, *bytes, &message);
-    QFile f(path);
-    if (f.remove())
-      return true;
-    message = f.errorString();
-    return false;
-  };
-  for (qsizetype i = 0; i < changes.size(); ++i) {
-    const auto &change = changes.at(i);
-    if (apply(change.path, change.before, change.after, error))
-      continue;
-    error.prepend(change.path + "\n");
-    while (i > 0) {
-      const auto &undo = changes.at(--i);
-      QString reason;
-      if (!apply(undo.path, undo.after, undo.before, reason))
-        error += "\n恢复失败：" + undo.path + "\n" + reason;
-    }
-    return false;
+  if (bytes != old || expected) {
+    // Freeze the physical parent now. A redirected folder must not turn a
+    // staged creation into a write at a new location before commit.
+    const auto parent = info.absoluteDir().canonicalPath();
+    const auto target = parent.isEmpty() ? info.absoluteFilePath() : QDir(parent).filePath(info.fileName());
+    changes.append(Change{target, std::move(old), std::move(bytes)});
   }
-  changes.clear();
-  createdFolders.clear();
   return true;
 }
 
@@ -566,8 +552,10 @@ QString snapshotName(const QString &file) {
   return "sub/" + QString::fromLatin1(hash(file.toUtf8())) + ".md";
 }
 bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
-              QString &error, const QHash<QString, QByteArray> *expected) {
+              QString &error, const QHash<QString, QByteArray> *expected, bool append) {
   SaveBatch batch;
+  if (expected)
+    batch.setNotebook(to);
   auto copy = [&](const QString &name, const QString &cached) {
     const auto source = from.filePath(expected ? cached : name);
     const auto target = to.filePath(expected ? name : cached);
@@ -616,6 +604,6 @@ bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
           !batch.stage(to.filePath(it.key()), std::nullopt, error, &it.value()))
         return false;
   }
-  return copy("notebook.json", "notebook.json") && batch.commit(error);
+  return (append || copy("notebook.json", "notebook.json")) && batch.commit(error);
 }
 } // namespace MdStore

@@ -407,6 +407,43 @@ int run(int argc, char **argv) {
     app.processEvents();
     check(QRegion(cell).subtracted(edits.painted).isEmpty(), "style toggle updates middle of selection");
   }
+  // A wrapped, justified tab changes x after the line has been shaped.
+  // Count both the painted caret and the incremental erase on the next row.
+  if (block->isChecked())
+    block->trigger();
+  editor->load("测试" + QString("顶").repeated(12) + "\t" + QString("顶").repeated(28) +
+               "\t" + QString("顶").repeated(12), {});
+  body->setFocus();
+  app.processEvents();
+  auto caret = body->textCursor();
+  const auto paragraph = caret.block();
+  check(paragraph.blockFormat().alignment() == Qt::AlignJustify &&
+        paragraph.layout()->lineCount() > 1, "wrapped justified paragraph");
+  caret.setPosition(paragraph.text().indexOf('\t') + 1);
+  body->setTextCursor(caret);
+  app.processEvents();
+  const auto previousCaret = body->cursorRect();
+  edits.painted = {};
+  caret.setPosition(paragraph.text().lastIndexOf('\t') + 1);
+  body->setTextCursor(caret);
+  app.processEvents();
+  check(QRegion(previousCaret).subtracted(edits.painted).isEmpty(), "erase previous tab caret");
+  const auto after = body->cursorRect();
+  const auto withCaret = vp->grab().toImage();
+  body->clearFocus();
+  app.processEvents();
+  const auto withoutCaret = vp->grab().toImage();
+  int ink = 0;
+  for (int y = 0; y < withCaret.height(); ++y)
+    for (int x = 0; x < withCaret.width(); ++x)
+      if (withCaret.pixel(x, y) != withoutCaret.pixel(x, y)) {
+        check(after.adjusted(-1,-1,1,1).contains(QPointF(x, y).toPoint() / vp->devicePixelRatioF()),
+              "no second caret at another tab stop");
+        ++ink;
+      }
+  check(ink > 0, "visible insertion caret");
+  body->setFocus();
+  block->trigger();
   vp->removeEventFilter(&edits);
   auto latin = body->document()->defaultFont();
   latin.setFamily(preferences().value("englishFontOverride").toString());

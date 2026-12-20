@@ -2,7 +2,9 @@
 #include "cli/query.h"
 #include "cli/documentcli.h"
 #include "storage/mdstore.h"
-#include "editor/searchpattern.h"
+#include "storage/fulltext.h"
+#include "storage/durability.h"
+#include "storage/portable.h"
 #include "app/tree.h"
 
 namespace Cli {
@@ -20,7 +22,7 @@ struct Index {
   }
   bool build(const QJsonArray &items) {
     rows = items;
-    if (rows.size() > MaxNodes)
+    if (rows.size() > MdStore::MaxLibraryNodes)
       return false;
     for (int i = 0; i < rows.size(); ++i) {
       const auto obj = rows.at(i).toObject();
@@ -169,9 +171,15 @@ QJsonObject listing(const QDir &dir, const Index &index, const QJsonObject &r) {
   const int offset = r["offset"].toString("0").toInt(&ok);
   if (!ok || offset < 0)
     return fail("offset 必须是非负整数。", 2);
-  SearchPattern pattern;
-  if (search)
-    pattern.set(r["arg"].toString(), !r["exact"].toBool(), r["case-sensitive"].toBool());
+  FullText::Matcher pattern;
+  std::unique_ptr<FullText::Reader> reader;
+  if (search) {
+    const auto needle = r["arg"].toString();
+    const bool words = r["words"].toBool();
+    pattern.set(needle, !r["exact"].toBool(), r["case-sensitive"].toBool(), words);
+    if (!r["titles"].toBool())
+      reader = std::make_unique<FullText::Reader>(dir, needle, words, privacy);
+  }
   QJsonArray results;
   int skipped = 0;
   for (const auto &id : index.subtree(root, privacy)) {
@@ -179,7 +187,7 @@ QJsonObject listing(const QDir &dir, const Index &index, const QJsonObject &r) {
     QString snippet;
     int line = 0;
     if (search && !pattern.contains(row["title"].toString())) {
-      if (r["titles"].toBool())
+      if (!reader || !reader->mayContain(row))
         continue;
       QString body, rich;
       QByteArray rev;
@@ -243,6 +251,7 @@ QJsonObject changeMount(const QDir &dir, const Index &index, QJsonObject atlas,
       return fail("图鉴或词条私密、只读或正在使用。", 4);
   }
   MdStore::SaveBatch batch;
+  batch.setNotebook(dir);
   QString error;
   QByteArray rev;
   if (!detach) {
@@ -334,6 +343,7 @@ QJsonObject removeEntries(const QDir &dir, const Index &index, const QString &id
   QSet<QString> removed(ids.begin(), ids.end());
   QList<MdStore::WriteLock> locks;
   MdStore::SaveBatch batch;
+  batch.setNotebook(dir);
   QString error;
   QJsonArray keep;
   for (auto v : index.rows) {
@@ -378,8 +388,13 @@ QJsonObject removeEntries(const QDir &dir, const Index &index, const QString &id
 } // namespace
 
 QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exportBook) {
-  if (r.contains("standalone"))
-    return document(r["standalone"].toString(), r, cache);
+  if (r.contains("standalone")) {
+    QString error;
+    const auto file = r["standalone"].toString();
+    if (!MdStore::recover(QFileInfo(file).absoluteDir(), error))
+      return fail(error, 4);
+    return document(file, r, cache);
+  }
   const QDir dir(r["notebook"].toString());
   const auto path = dir.filePath("notebook.json");
   const auto cmd = r["command"].toString(), arg = r["arg"].toString();
@@ -391,11 +406,15 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
     return fail("无法创建日记本目录。");
   if (!dir.exists())
     return fail("日记本目录不存在。", 3);
+  QString recoveryError;
+  if (!MdStore::recover(dir, recoveryError))
+    return fail(recoveryError, 4);
   const auto lock = changeIndex ? MdStore::tryIndexLock(dir) : nullptr;
   if (changeIndex && !lock)
     return fail("日记本目录正在写入。", 4);
   QString error;
   MdStore::SaveBatch batch;
+  batch.setNotebook(dir);
   QByteArray indexRevision;
   if (cmd == "init") {
     if (QFileInfo::exists(path))
@@ -412,6 +431,24 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
   QString version;
   if (!MdStore::readIndex(path, rows, &indexRevision, &version) || !index.build(rows))
     return fail("无法读取笔记本索引或词条目录。");
+  if (cmd == "index") {
+    if (r["clear-private"].toBool()) {
+      if (privacy || r["rebuild"].toBool())
+        return fail("清理私密索引不能与索引更新同时使用。", 2);
+      return FullText::clearPrivate(dir, error) ? success() : fail(error);
+    }
+    const auto result = FullText::lookup(dir, rows, index.hidden, {}, false, r["rebuild"].toBool(), privacy);
+    if (!result.ready)
+      return fail(result.error);
+    return success({{"indexed",result.indexed},{"updated",result.updated},
+                    {"removed",result.removed},{"skipped",result.skipped}});
+  }
+  if (cmd == "portable") {
+    QJsonObject report;
+    if (!MdStore::exportPortable(dir, QFileInfo(arg).absoluteFilePath(), privacy, error, &report))
+      return fail(error);
+    return success(report);
+  }
   if (cmd == "info")
     return bookInfo(dir, index, privacy, version);
   if (cmd == "list" || cmd == "search")
@@ -446,6 +483,10 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
   }
   if (cmd == "delete")
     return removeEntries(dir, index, id, r, indexRevision);
+  if (cmd == "history") {
+    const auto entries = MdStore::history(dir, dir.absoluteFilePath(index.get(id)["file"].toString()), error);
+    return error.isEmpty() ? success({{"id",id},{"versions",entries}}) : fail(error);
+  }
   const bool protectedEntry = !create && index.readOnly.contains(id);
   if (protectedEntry && cmd != "unmount" && !copy && cmd != "read" && cmd != "locate" && cmd != "wordcount")
     return fail("词条已设为只读。", 4);
@@ -462,6 +503,21 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
     reply["entry"] = index.describe(id);
     reply["id"] = id;
     return reply;
+  }
+  if (cmd == "restore") {
+    auto guard = MdStore::tryWriteLock(target);
+    if (!guard)
+      return fail("词条正在使用或只读。", 4);
+    QByteArray bytes;
+    if (!MdStore::readBytes(target, bytes))
+      return fail("无法读取当前版本。");
+    const auto current = MdStore::hash(bytes);
+    if (r.contains("if-match") && r["if-match"].toString() != QString::fromLatin1(current))
+      return fail("正文版本已改变。", 4);
+    const auto style = MdStore::readFileStyle(target, current);
+    if (!MdStore::restoreVersion(dir, target, r["second"].toString(), current, style.revision, error))
+      return fail(error);
+    return success({{"id",id},{"restored",r["second"]}});
   }
   if (!changeIndex && cmd != "append" && cmd != "prepend" && cmd != "replace" && cmd != "task")
     return fail("未知的词条操作。", 2);
@@ -581,7 +637,7 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
         for (const auto &name : QDir(dir.filePath(folder)).entryList(QDir::AllEntries | QDir::Hidden))
           used.insert((folder + "/" + name).toCaseFolded());
       }
-      const auto next = first ? home : MdStore::allocateEntryFile(stem, used, folder);
+      const auto next = first ? home : MdStore::allocateEntryFile(stem, used, folder, before);
       used.insert(next.toCaseFolded());
       auto guard = MdStore::tryWriteLock(dir.filePath(next));
       if (!guard)

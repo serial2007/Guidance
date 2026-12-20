@@ -51,17 +51,22 @@ bool discoverEntries(const QDir &dir, const QJsonObject &atlas, const QJsonArray
   const auto folder = QFileInfo(atlas["file"].toString()).path();
   const QDir root(dir.filePath(folder));
   QHash<QString, QString> byPath;
+  QSet<QString> checkedFolders;
   const auto start = items.size();
   auto add = [&](const QString &rel, QJsonObject row) {
     const auto key = rel.toCaseFolded();
     const auto file = folder + "/" + rel;
     const QFileInfo info(root, rel);
-    if (!validPath("sub/" + rel) || !safeParents(dir, file) || byPath.contains(key) || items.size() >= 100000 ||
+    const auto parent = info.path();
+    if (!validPath("sub/" + rel) ||
+        (!checkedFolders.contains(parent) && !safeParents(dir, file)) ||
+        byPath.contains(key) || items.size() >= MaxLibraryNodes ||
         rel.count('/') >= 64 || info.isSymLink() || info.isJunction() ||
         (info.exists() && !info.isFile()) ||
         (row.contains("readOnly") && !row["readOnly"].isBool()) ||
         (row.contains("private") && !row["private"].isBool()))
       return false;
+    checkedFolders.insert(parent);
     auto id = row["id"].toString();
     if (id.isEmpty())
       id = QString::fromLatin1(hash((owner + "/" + rel).toUtf8()).left(32));
@@ -74,7 +79,7 @@ bool discoverEntries(const QDir &dir, const QJsonObject &atlas, const QJsonArray
     row["owner"] = owner;
     row["file"] = file;
     if (!row.contains("title"))
-      row["title"] = info.completeBaseName();
+      row["title"] = documentTitle(rel);
     if (!info.exists())
       row["implicit"] = true;
     else
@@ -88,13 +93,13 @@ bool discoverEntries(const QDir &dir, const QJsonObject &atlas, const QJsonArray
     if (row.contains("mount") || row.contains("owner") || row.contains("kind") ||
         !validPath("sub/" + rel) || rel.compare("README.md", Qt::CaseInsensitive) == 0)
       return false;
-    if (!root.exists(rel) && !QFileInfo(root, rel.chopped(3)).isDir())
+    if (!root.exists(rel) && !(rel.endsWith(".md", Qt::CaseInsensitive) && QFileInfo(root, rel.chopped(3)).isDir()))
       continue;
     if (!add(rel, row))
       return false;
   }
   // Never traverse a workspace. Only indexed entries can live below its root.
-  const auto files = root.entryList(QDir::Files | QDir::NoSymLinks, QDir::Name);
+  const auto files = root.entryList(documentFilters(), QDir::Files | QDir::NoSymLinks, QDir::Name);
   for (const auto &rel : files) {
     if (rel.compare("README.md", Qt::CaseInsensitive) == 0) {
       if (rel != "README.md")
@@ -109,7 +114,7 @@ bool discoverEntries(const QDir &dir, const QJsonObject &atlas, const QJsonArray
     const auto parentFolder = QFileInfo(row["file"].toString().mid(folder.size() + 1)).path();
     QString parent;
     if (parentFolder != ".") {
-      const auto rel = parentFolder + ".md";
+      const auto rel = byPath.contains(parentFolder.toCaseFolded()) ? parentFolder : parentFolder + ".md";
       if (rel.compare("README.md", Qt::CaseInsensitive) == 0)
         return false;
       if (!byPath.contains(rel.toCaseFolded()) && !add(rel, {}))

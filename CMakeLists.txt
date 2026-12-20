@@ -1,12 +1,16 @@
 cmake_minimum_required(VERSION 3.17)
-project(Guidance LANGUAGES CXX)
+project(Guidance VERSION 2026.12.20 LANGUAGES CXX)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT
+   AND CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+  set(CMAKE_INSTALL_PREFIX "/usr" CACHE PATH "Linux system installation prefix" FORCE)
+endif()
 if(NOT DEFINED GUIDANCE_FORMAT_VERSION)
   set(GUIDANCE_FORMAT_VERSION "2026122001")
 endif()
 if(NOT GUIDANCE_FORMAT_VERSION MATCHES "^[0-9]+$")
   message(FATAL_ERROR "GUIDANCE_FORMAT_VERSION must contain only digits")
 endif()
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Svg PrintSupport Network Qml Xml)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Svg PrintSupport Network Qml Xml Concurrent)
 find_package(ZLIB REQUIRED)
 find_package(ICU REQUIRED COMPONENTS i18n uc)
 find_package(LibArchive REQUIRED)
@@ -37,6 +41,7 @@ endif()
 set(md third_party/qmarkdowntextedit)
 add_library(GuidanceSupport OBJECT
     resources/resources.qrc
+    src/app/librarysearch.cpp
     src/cli/cli.cpp
     src/cli/commands.cpp
     src/cli/documentcli.cpp
@@ -50,6 +55,9 @@ add_library(GuidanceSupport OBJECT
     src/storage/epub.cpp
     src/storage/imagefiles.cpp
     src/storage/mdstore.cpp
+    src/storage/durability.cpp
+    src/storage/portable.cpp
+    src/storage/fulltext.cpp
     src/storage/atlas.cpp
     src/storage/mount.cpp
     ${md}/qmarkdowntextedit.cpp
@@ -62,7 +70,7 @@ add_library(GuidanceSupport OBJECT
 set_target_properties(GuidanceSupport PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON)
 target_include_directories(GuidanceSupport PUBLIC ${md} src)
 target_compile_definitions(GuidanceSupport PUBLIC GUIDANCE_FORMAT_VERSION="${GUIDANCE_FORMAT_VERSION}")
-target_link_libraries(GuidanceSupport PUBLIC GuidanceMathJax Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Network Qt6::Qml Qt6::Xml ICU::i18n ICU::uc Threads::Threads LibArchive::LibArchive ZLIB::ZLIB)
+target_link_libraries(GuidanceSupport PUBLIC GuidanceMathJax Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Network Qt6::Qml Qt6::Xml Qt6::Concurrent ICU::i18n ICU::uc Threads::Threads LibArchive::LibArchive ZLIB::ZLIB)
 if(WIN32)
   target_link_libraries(GuidanceSupport PUBLIC shell32 shlwapi)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -76,6 +84,9 @@ if(WIN32)
   enable_language(RC)
   target_include_directories(Guidance PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_sources(Guidance PRIVATE resources/guidance.rc)
+  target_compile_definitions(Guidance PRIVATE
+    GUIDANCE_RELEASE_MAJOR=${PROJECT_VERSION_MAJOR} GUIDANCE_RELEASE_MINOR=${PROJECT_VERSION_MINOR}
+    GUIDANCE_RELEASE_PATCH=${PROJECT_VERSION_PATCH} GUIDANCE_RELEASE_TEXT="${PROJECT_VERSION}")
   set_property(SOURCE resources/guidance.rc APPEND PROPERTY OBJECT_DEPENDS
                "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/breeze/kwrite.ico")
 endif()
@@ -111,6 +122,9 @@ if(GUIDANCE_BUILD_TESTS)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   add_test(NAME cli COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli.py"
            "$<TARGET_FILE:Guidance>")
+  foreach(case IN ITEMS portable library)
+    add_test(NAME ${case} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${case}.py" "$<TARGET_FILE:Guidance>")
+  endforeach()
   if(WIN32)
     add_test(NAME windows-icon COMMAND "${Python3_EXECUTABLE}"
              "${CMAKE_CURRENT_SOURCE_DIR}/tests/windows_icon.py"
@@ -165,3 +179,5 @@ if(GUIDANCE_BUILD_TESTS)
       ENVIRONMENT "${test_env};GUIDANCE_PROBE=image-sampling-probe")
   endforeach()
 endif()
+
+include(cmake/Packaging.cmake)

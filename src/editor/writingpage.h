@@ -26,6 +26,29 @@
 #include "editor/codesyntax.h"
 #include "storage/filelink.h"
 
+// Leading tabs are literal Markdown text. Ignore alignment tabs inside a
+// sentence, and never duplicate whitespace to the right of a split.
+inline QString paragraphTabIndent(const QTextCursor &cursor) {
+  if (cursor.hasSelection() || cursor.atBlockStart())
+    return {};
+  const auto text = cursor.block().text();
+  int length = 0;
+  while (length < cursor.positionInBlock() && (text.at(length) == '\t' || text.at(length) == ' '))
+    ++length;
+  const auto prefix = text.left(length);
+  return prefix.contains('\t') ? prefix : QString();
+}
+
+inline bool exitEmptyTabLine(QTextCursor &cursor, const QString &indent) {
+  if (indent.isEmpty() || !cursor.atBlockEnd() || cursor.positionInBlock() != indent.size())
+    return false;
+  cursor.beginEditBlock();
+  cursor.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
+  cursor.removeSelectedText();
+  cursor.endEditBlock();
+  return true;
+}
+
 // Qt scrolls to expose the whole caret when placing it or setting a range.
 // Restore synchronously, before the next pointer event is hit-tested.
 inline auto keepTextView(QAbstractScrollArea *edit) {
@@ -191,7 +214,7 @@ class WritingPage : public QTextEdit {
   bool mayHaveObjects = false;
   int lastFormulaRevision = -1;
   qreal lastFormulaDpr = -1.0;
-  int lastFormulaScroll = -1;
+  int lastFormulaScroll = -1, lastFormulaHeight = 0;
   int dragImagePos = -1;
   int dragHandle = 0;
   QPoint dragStartPos;
@@ -220,6 +243,7 @@ class WritingPage : public QTextEdit {
   QTextBlock dirtyFirst, dirtyLast;
   int baselineStart = -1, baselineEnd = 0;
   QTimer centeredCursorTimer;
+  QRect tabCaret;
   bool centeredCursorOn = true;
   QTextBlock changedCodeLine, changedCodeEnd;
   bool renumberCode = false;
@@ -830,12 +854,14 @@ public:
     connect(this, &QTextEdit::currentCharFormatChanged, this, updateInputFont);
     connect(this, &QTextEdit::cursorPositionChanged, this, updateInputFont);
     connect(this, &QTextEdit::cursorPositionChanged, this, [this] {
+      if (!tabCaret.isEmpty())
+        viewport()->update(std::exchange(tabCaret, QRect()).adjusted(-2, -2, 2, 2));
       centeredCursorTimer.stop();
       centeredCursorOn = true;
     });
     connect(&centeredCursorTimer, &QTimer::timeout, this, [this] {
       centeredCursorOn = !centeredCursorOn;
-      viewport()->update(blockCaretRect());
+      viewport()->update(tabCaret.isEmpty() ? blockCaretRect() : tabCaret);
     });
     document()->setBaseUrl(QUrl::fromLocalFile(dataDirectory() + "/"));
     document()->setDocumentMargin(0);
@@ -1411,6 +1437,7 @@ public:
   }
   void stabilizeBodyLines(QTextBlock first = {}, QTextBlock stop = {}) {
     auto *doc = document();
+    const bool justify = preferences().value("paragraph/justify", true).toBool();
     const bool local = first.isValid();
     if (!local)
       first = doc->begin();
@@ -1514,6 +1541,19 @@ public:
                  !(b.length() == 2 && b.begin().fragment().charFormat().isImageFormat())) {
         logical.setProperty(LayoutMeta::BaseLineHeight, logical.lineHeight());
         logical.setLineHeight(defaultHeight, QTextBlockFormat::ProportionalHeight);
+      }
+      // A line consisting entirely of inline code has the same fixed
+      // columns as a fenced block. Mixed prose still follows the body setting.
+      bool monoLine = body && b.length() > 1;
+      for (auto it = b.begin(); monoLine && !it.atEnd(); ++it)
+        monoLine = it.fragment().charFormat().fontFixedPitch();
+      if (body && !monoLine && justify && !logical.hasProperty(QTextFormat::BlockAlignment) &&
+          !(b.length() == 2 && b.begin().fragment().charFormat().isImageFormat())) {
+        logical.setProperty(LayoutMeta::ViewAlignment, 0);
+        logical.setAlignment(Qt::AlignJustify);
+      } else if ((Markdown::code(b) || monoLine) && logical.alignment() != Qt::AlignLeft) {
+        logical.setProperty(LayoutMeta::ViewAlignment, int(logical.alignment()));
+        logical.setAlignment(Qt::AlignLeft);
       }
       setTabGrid(b, logical);
       // Scale every dialog percentage from the same font queue height.
@@ -2176,7 +2216,7 @@ public:
         }
       }
       if (info.padded) {
-        info.align = alignmentOf(bf.alignment());
+        info.align = Markdown::code(b) ? Qt::Alignment(Qt::AlignLeft) : alignmentOf(bf.alignment());
         info.baseL = LayoutMeta::baseLeft(bf);
         info.baseR = LayoutMeta::baseRight(bf);
         const double leftEdge = side + info.baseL;
@@ -3083,7 +3123,26 @@ public:
         QStringLiteral("\\*\\*[^*\\n]+\\*\\*|__[^_\\n]+__|"
                        "~~[^~\\n]+~~|`[^`\\n]+`|"
                        "!?\\[[^\\]\\n]*\\]\\([^)\\n]+\\)"));
-    return inlineSyntax.match(text).hasMatch();
+    if (inlineSyntax.match(text).hasMatch())
+      return true;
+    // A clipboard containing just one italic or strike span also needs
+    // Markdown import. Limit lookahead to the same budget as live typing.
+    static const QRegularExpression single(
+        QStringLiteral(R"(([~*_])(?=\S)[^\r\n]{1,%1}(?<!\s)\1)").arg(SourceFormat::MaxEmphasisLength));
+    return single.match(text).hasMatch();
+  }
+  static void normalizeWebBody(QTextDocument &fragment, const QString &plain) {
+    // Browser defaults such as text-align:left should not override the
+    // notebook's paragraph preference. Keep deliberate right/center alignment.
+    for (auto b = fragment.begin(); b.isValid(); b = b.next()) {
+      auto f = b.blockFormat();
+      if (f.hasProperty(QTextFormat::BlockAlignment) && f.alignment().testFlag(Qt::AlignLeft) &&
+          Markdown::bodyLine(b)) {
+        f.clearProperty(QTextFormat::BlockAlignment);
+        QTextCursor(b).setBlockFormat(f);
+      }
+    }
+    RichDocument::repairCachedEmphasis(&fragment, plain.isEmpty() ? fragment.toPlainText() : plain, true);
   }
   void finishPaste() {
     if (dirtyFirst.isValid() && dirtyLast.isValid() && afterInput) {
@@ -3423,6 +3482,7 @@ public:
             R"rx(<style\b[^>]*>[\s\S]*?</style\s*>|(<[a-z][^<>]*?)\sstyle\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))rx",
             QRegularExpression::CaseInsensitiveOption);
         fragment.setHtml(QString(html).replace(styles, "\\1"));
+        normalizeWebBody(fragment, plain);
         normalizeWebLinks(fragment, !origin.isEmpty() || !fragment.baseUrl().isLocalFile());
         preparePastedImages(fragment, image);
         splitHeadingImages(&fragment);
@@ -3430,6 +3490,7 @@ public:
         return;
       }
       fragment.setHtml(normalizeClipboardHtml(html));
+      normalizeWebBody(fragment, plain);
       normalizeWebLinks(fragment, !origin.isEmpty() || !fragment.baseUrl().isLocalFile());
       WebMeta::importColors(&fragment);
       for (auto *table : Markdown::tables(&fragment))
@@ -4255,6 +4316,15 @@ public:
     if (splitBody) {
       auto c = textCursor();
       const int anchor = c.anchor(), position = c.position();
+      const auto indent = lineMods == Qt::NoModifier ? paragraphTabIndent(c) : QString();
+      if (exitEmptyTabLine(c, indent)) {
+        history.setUndoSelection(anchor, position);
+        setTextCursor(c);
+        finishLayout();
+        event->accept();
+        return;
+      }
+      const auto indentFormat = indent.isEmpty() ? QTextCharFormat() : QTextCursor(c.block()).charFormat();
       c.beginEditBlock();
       if (c.hasSelection() && !joinBodyLines(c))
         c.removeSelectedText();
@@ -4273,6 +4343,8 @@ public:
         input = QTextCharFormat();
       c.setBlockFormat(current);
       c.insertBlock(next, input);
+      if (!indent.isEmpty())
+        c.insertText(indent, indentFormat);
       c.endEditBlock();
       history.setUndoSelection(anchor, position);
       setTextCursor(c);
@@ -4524,16 +4596,17 @@ public:
     const int scrollValue = verticalScrollBar() ? verticalScrollBar()->value() : 0;
     const bool exportDirty =
         doc->property("guidanceFormulaResourcesDirty").toBool();
+    const int viewportH = qMax(1, viewport()->height());
     if (!exportDirty && doc->revision() == lastFormulaRevision &&
-        qAbs(dpr - lastFormulaDpr) < 0.01 &&
-        scrollValue == lastFormulaScroll)
+        qAbs(dpr - lastFormulaDpr) < 0.01 && viewportH == lastFormulaHeight &&
+        qAbs(scrollValue - lastFormulaScroll) <= viewportH / 2)
       return;
     lastFormulaRevision = doc->revision();
     lastFormulaDpr = dpr;
     lastFormulaScroll = scrollValue;
+    lastFormulaHeight = viewportH;
     if (exportDirty)
       doc->setProperty("guidanceFormulaResourcesDirty", false);
-    const int viewportH = qMax(1, viewport()->height());
     const int visibleTop = scrollValue - viewportH;
     const int visibleBottom = scrollValue + viewportH * 2;
     bool changed = false;
@@ -4607,18 +4680,18 @@ public:
     }
     return frame;
   }
-  void drawFormulaVectorOverlay() {
+  void drawFormulaVectorOverlay(const QRegion &dirty) {
     auto *doc = document();
     if (!doc)
       return;
     QPainter painter(viewport());
     const int scrollValue =
         verticalScrollBar() ? verticalScrollBar()->value() : 0;
-    const int viewportH = qMax(1, viewport()->height());
-    const int visibleTop = scrollValue - 64;
-    const int visibleBottom = scrollValue + viewportH + 64;
+    const auto bounds = dirty.boundingRect();
+    const int visibleTop = scrollValue + bounds.top() - 2;
+    const int visibleBottom = scrollValue + bounds.bottom() + 2;
     const bool linear = doc->rootFrame()->childFrames().isEmpty();
-    const auto first = linear ? cursorForPosition(QPoint(0, -64)).block() : doc->begin();
+    const auto first = linear ? cursorForPosition(QPoint(0, bounds.top() - 2)).block() : doc->begin();
     for (auto b = first; b.isValid(); b = b.next()) {
       const QRectF blockRect = doc->documentLayout()->blockBoundingRect(b);
       if (linear && blockRect.top() > visibleBottom)
@@ -4634,7 +4707,7 @@ public:
         const auto img = cf.toImageFormat();
         for (int pos = frag.position(); pos < frag.position() + frag.length(); ++pos) {
           const auto frame = formulaFrame(pos, img);
-          if (!viewport()->rect().intersects(frame.toAlignedRect()))
+          if (!dirty.intersects(frame.toAlignedRect()))
             continue;
           Formula::paintFormulaVector(doc, cf, &painter, frame, Formula::inkColor(cf, palette()));
         }
@@ -4673,7 +4746,21 @@ public:
     const bool block = cursorWidth() > 1 && hasFocus() && !isReadOnly() &&
                        !c.hasSelection() && c.block().layout()->preeditAreaText().isEmpty();
     const bool body = block && LayoutMeta::bodyStep(c.block()) > 0;
-    if (body || c.hasSelection())
+    // Justification can move a tab across a wrap after Qt has invalidated
+    // the old cursor. Paint one caret at the final layout position and keep
+    // its actual bounds for the next incremental repaint.
+    const auto format = c.blockFormat();
+    const bool tabbed = cursorWidth() == 1 && hasFocus() && !isReadOnly() &&
+        !c.hasSelection() && format.alignment().testFlag(Qt::AlignJustify) &&
+        format.hasProperty(LayoutMeta::TabGrid) && c.block().layout()->preeditAreaText().isEmpty();
+    const auto nextCaret = tabbed ? cursorRect(c) : QRect();
+    if (nextCaret != tabCaret) {
+      const auto dirty = (QRegion(tabCaret) | nextCaret).subtracted(event->region());
+      tabCaret = nextCaret;
+      if (!dirty.isEmpty())
+        viewport()->update(dirty);
+    }
+    if (body || tabbed || c.hasSelection())
       MonoMetrics::drawRichText(this, event->rect());
     else
       QTextEdit::paintEvent(event);
@@ -4682,7 +4769,7 @@ public:
         c.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor) &&
         c.charFormat().boolProperty(MonoMeta::Cjk) && c.charFormat().fontLetterSpacing() >= 1;
     const int interval = QApplication::cursorFlashTime() / 2;
-    if ((!body && !centered) || interval <= 0) {
+    if ((!body && !centered && !tabbed) || interval <= 0) {
       centeredCursorTimer.stop();
       centeredCursorOn = true;
     } else if (!centeredCursorTimer.isActive() || centeredCursorTimer.interval() != interval) {
@@ -4693,7 +4780,11 @@ public:
         event->rect(), centered && centeredCursorOn);
     drawCodeNumbers();
     if (mayHaveObjects)
-      drawFormulaVectorOverlay();
+      drawFormulaVectorOverlay(event->region());
+    if (tabbed && centeredCursorOn) {
+      QPainter painter(viewport());
+      painter.fillRect(tabCaret, palette().text());
+    }
     if (body && centeredCursorOn)
       inverse += blockCaretRect();
     MonoMetrics::invertSelection(viewport(), inverse);

@@ -1,0 +1,20 @@
+# Build from the checked-out source: cd packaging/arch && makepkg
+pkgname=guidance
+pkgver=2026.12.20
+pkgrel=1
+pkgdesc='Offline Markdown notebook, dictionary and diary'
+arch=('x86_64' 'aarch64')
+url='https://github.com/serial2007/Guidance'
+license=('MIT' 'Apache-2.0' 'LGPL-3.0-or-later')
+depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'icu' 'libarchive' 'zlib' 'gcc-libs' 'glibc' 'shared-mime-info' 'desktop-file-utils')
+makedepends=('cmake' 'ninja')
+
+build() {
+  cmake -S "$startdir/../.." -B "$srcdir/build" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib
+  cmake --build "$srcdir/build"
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install "$srcdir/build" --component Runtime
+}

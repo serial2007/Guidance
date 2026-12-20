@@ -35,7 +35,40 @@ int run(int argc, char **argv) {
       }
     check(false, "action missing");
   };
+  Tree *tree = nullptr;
+  Branch *branch = nullptr;
+  for (auto *view : notebook.findChildren<QTreeWidget *>()) {
+    if (auto *t = dynamic_cast<Tree *>(view))
+      tree = t;
+    if (auto *b = dynamic_cast<Branch *>(view))
+      branch = b;
+  }
+  check(tree && branch, "notebook panes");
+  auto nameItem = [&](QTreeWidget *view, const QString &title) {
+    for (auto *input : view->viewport()->findChildren<QLineEdit *>()) {
+      if (!input->isVisible())
+        continue;
+      input->setText(title);
+      QTest::keyClick(input, Qt::Key_Return);
+      app.processEvents();
+      return;
+    }
+    check(false, "new item title editor");
+  };
+  trigger("新建图鉴");
+  nameItem(tree, "Shelf");
   trigger("新建 Markdown");
+  nameItem(branch, "Chapter");
+  auto *chapter = branch->current();
+  check(chapter && branch->owner() == tree->currentItem() && !chapter->parent(),
+        "new Markdown under selected atlas");
+  trigger("新建 Markdown");
+  nameItem(branch, "Section");
+  check(branch->current() && branch->current()->parent() == chapter,
+        "new Markdown under selected entry");
+  trigger("全部保存");
+  check(!Formula::mathjaxPoolPtr(), "plain notebook needs no MathJax engine");
+  trigger("在当前窗口新建独立草稿");
   auto *page = dynamic_cast<WritingPage *>(notebook.findChild<QTextEdit *>());
   check(notebook.windowTitle().startsWith("未命名 -") && page && page->toPlainText().isEmpty(),
         "untitled without file prompt");
@@ -109,9 +142,19 @@ int run(int argc, char **argv) {
   trigger("保存");
   check(file.open(QIODevice::ReadOnly) && file.readAll().contains("more"), "save reuses target");
   file.close();
-  trigger("新建 Markdown");
+  trigger("在当前窗口新建独立草稿");
   check(notebook.windowTitle().startsWith("未命名 -") && page->toPlainText().isEmpty(),
         "next document is a new clean draft");
+  auto *bar = notebook.findChild<QToolBar *>("standardToolbar");
+  check(bar && bar->actions().first()->text() == "新建 Markdown" &&
+        bar->actions().at(1)->text() == "打开…", "new Markdown precedes open");
+  trigger("新建 Markdown");
+  NotebookWindow *fresh = nullptr;
+  for (auto *top : app.topLevelWidgets())
+    if (top != &notebook && top->isVisible() && dynamic_cast<NotebookWindow *>(top))
+      fresh = static_cast<NotebookWindow *>(top);
+  check(fresh && fresh->windowTitle().startsWith("未命名 -") && fresh->close(),
+        "new Markdown opens a separate clean draft");
   check(notebook.close(), "clean draft closes without prompt");
   NotebookWindow reopened(dataDirectory(), path);
   check(reopened.start(), "reopen saved draft");

@@ -1,5 +1,6 @@
 #pragma once
 #include "editor/formulapanel.h"
+#include "editor/formattoolbar.h"
 #include "editor/markdownsourceedit.h"
 
 class Editor : public QFrame {
@@ -52,7 +53,7 @@ private:
       return formulaPanel->input;
     return pages->currentWidget() == source ? source : nullptr;
   }
-  QToolBar *tools = new QToolBar;
+  QToolBar *tools = new FormatToolBar;
   QToolBar *tableTools = new QToolBar;
   QList<QAction *> tableLayoutActions;
   QToolBar *codeTools = new QToolBar;
@@ -147,8 +148,10 @@ private:
     return value;
   }
   bool standaloneFile = false;
+  QPointer<QWidget> folderPane;
   bool automaticSource = false;
   bool contentDirty = false;
+  bool cacheRepaired = false;
   bool sourceChanged = false;
   bool bodyLoaded = false, sourceLoaded = false;
   QString sourceBaseline, baselineMarkdown, baselineHtml;
@@ -222,6 +225,8 @@ private:
   QCursor beforeMiddleZoom;
   qreal middleZoomY = 0;
   QWidget *navPane = new QWidget;
+  QWidget *searchPane = nullptr;
+  int searchWidth = 260;
   QSplitter *outlineSplit = nullptr;
   bool fileOutline = false;
   bool outlineRequested = false;
@@ -379,7 +384,7 @@ private:
       while (b.isValid() && b.textList() && b.textList()->format().indent() > depth)
         b = before ? b.previous() : b.next();
       auto *other = b.isValid() ? b.textList() : nullptr;
-      if (other && other->format().indent() == depth && other->format().style() == format.style()) {
+      if (other && ListMarkers::sameStyle(other->format(), format)) {
         other->add(block);
         return;
       }
@@ -2045,6 +2050,11 @@ private:
     page->clearImageSelection();
     auto fresh = std::make_unique<QTextDocument>();
     const bool rich = importBody(fresh.get(), markdown, html);
+    if (rich && (html.contains('*') || html.contains('~') || html.contains('_')) &&
+        RichDocument::repairCachedEmphasis(fresh.get(), markdown)) {
+      html = RichDocument::write(fresh.get());
+      cacheRepaired = true;
+    }
     installFormulaPlaceholders(fresh.get());
     {
       // setDocument may synchronously resize the viewport (scrollbars).
@@ -2495,9 +2505,10 @@ private:
           f.setProperty(QTextFormat::BlockCodeLanguage, lang);
           f.setProperty(QTextFormat::BlockCodeFence, QString("`"));
         } else {
-          const Qt::Alignment alignment = f.alignment();
+          const auto original = f;
           f = Markdown::standardParagraphFormat(page->document());
-          f.setAlignment(alignment);
+          if (original.hasProperty(QTextFormat::BlockAlignment))
+            f.setAlignment(original.alignment());
         }
         QTextCharFormat cf;
         if (turnOn) {
@@ -2897,7 +2908,7 @@ private:
           c.removeSelectedText();
         const auto plain = Markdown::standardParagraphFormat(page->document());
         if (display) {
-          const auto f = c.blockFormat();
+          const auto f = LayoutMeta::logicalAlignment(c.blockFormat());
           if (!c.atBlockStart())
             c.insertBlock(plain, QTextCharFormat());
           if (!c.atBlockEnd()) {
@@ -3205,7 +3216,9 @@ private:
     orderedList->setChecked(kind == QTextListFormat::ListDecimal);
     taskList->setChecked(visual && selectionTaskMarker(c) != QTextBlockFormat::MarkerType::NoMarker);
   }
-  void list(QTextListFormat::Style type) {
+  void list(const QString &marker, bool toggle = true) {
+    const auto selected = ListMarkers::format(marker);
+    const auto type = marker.size() == 1 ? QTextListFormat::ListDisc : QTextListFormat::ListDecimal;
     auto c = page->textCursor();
     if (Formatting::protectedBlocks(c)) {
       syncListButtons();
@@ -3213,7 +3226,7 @@ private:
     }
     const auto first = c.document()->findBlock(c.selectionStart());
     const auto last = c.document()->findBlock(qMax(c.selectionStart(), c.selectionEnd() - 1));
-    const bool remove = selectionListKind(c) == type && !first.text().startsWith('\t');
+    const bool remove = toggle && selectionListKind(c) == type && !first.text().startsWith('\t');
     const int anchor = c.anchor(), position = c.position();
     c.beginEditBlock();
     if (remove) {
@@ -3245,8 +3258,7 @@ private:
         if (auto *list = levels.value(depth)) {
           list->add(b);
         } else {
-          QTextListFormat format;
-          format.setStyle(type);
+          auto format = selected;
           format.setIndent(depth);
           levels.insert(depth, line.createList(format));
         }
@@ -3391,24 +3403,36 @@ private:
   }
   bool typeEmphasis(QTextCursor c, QChar ch) {
     const auto block = c.block();
-    const auto text = block.text();
-    const int pos = c.positionInBlock();
+    // Examine only the nearby prefix, including enough context to reject a
+    // longer delimiter run. A pasted single-line document can be very long.
+    const int offset = qMax(0, c.positionInBlock() - SourceFormat::MaxEmphasisLength - 8);
+    auto range = c;
+    range.setPosition(block.position() + offset, QTextCursor::KeepAnchor);
+    const auto text = range.selectedText();
+    const int pos = text.size();
     int close = pos;
-    while (close && text[close - 1] == ch && !literalMarkup(block, close - 1))
+    while (close && text[close - 1] == ch && !literalMarkup(block, offset + close - 1)) {
+      if (pos - close >= 2)
+        return false;
       --close;
+    }
     const int width = pos - close + 1;
     if (!close || text[close - 1].isSpace() || width > (ch == '*' ? 3 : 2))
       return false;
     // A single closing star cannot consume one half of a double opener.
     // Skip completed inner pairs and never use a literal or code delimiter.
     int open = close;
-    while (open > 0) {
-      const int end = text.lastIndexOf(ch, open - 1) + 1;
-      if (!end)
+    const int limit = qMax(0, close - SourceFormat::MaxEmphasisLength - width);
+    while (open > limit) {
+      const int end = limit + QStringView(text).sliced(limit, open - limit).lastIndexOf(ch) + 1;
+      if (end <= limit || close - end > SourceFormat::MaxEmphasisLength)
         return false;
       open = end;
-      while (open && text[open - 1] == ch && !literalMarkup(block, open - 1))
+      while (open && text[open - 1] == ch && !literalMarkup(block, offset + open - 1)) {
+        if (end - open >= width)
+          return false;
         --open;
+      }
       if (open == end) {
         --open;
         continue;
@@ -3419,16 +3443,19 @@ private:
         return false;
       if (ch == '_' && open && text[open - 1].isLetterOrNumber())
         return false;
-      const int start = block.position() + open;
-      const int finish = block.position() + close;
-      const auto input = page->currentCharFormat();
-      c.insertText(QString(ch), input);
+      const int start = block.position() + offset + open;
+      const int finish = block.position() + offset + close;
+      // The IME leaves the insertion font on the last CJK character. Record
+      // the closing glyph with its opener's style before the undo checkpoint.
+      auto opener = c;
+      opener.setPosition(start + width);
+      const auto outside = opener.charFormat();
+      c.insertText(QString(ch), outside);
       const int undoPos = c.position();
       c.beginEditBlock();
       c.setPosition(finish, QTextCursor::KeepAnchor);
       c.removeSelectedText();
       c.setPosition(start + width);
-      const auto outside = c.charFormat();
       c.setPosition(start, QTextCursor::KeepAnchor);
       c.removeSelectedText();
       c.setPosition(finish - width, QTextCursor::KeepAnchor);
@@ -3455,7 +3482,7 @@ private:
       }
       c.clearSelection();
       c.endEditBlock();
-      page->history.setUndoSelection(undoPos, undoPos);
+      page->history.setUndoMarkup(start, undoPos, width);
       page->setTextCursor(c);
       page->setCurrentCharFormat(outside);
       page->ensureCursorVisible();
@@ -3465,50 +3492,32 @@ private:
   }
   static QRegularExpressionMatch blockPrefix(const QString &prefix) {
     static const QRegularExpression marker(
-        R"(^(?:#{1,6}|>|---|(?:```|~~~)(?<language>[\w+#.-]*)|(?<tabs>\t*)(?:[-+*]|(?<number>[0-9]{1,9})[.)]))$)");
+        QStringLiteral(R"(^(?:#{1,6}|>|---|(?:\x60{3}|~~~)(?<language>[\w+#.-]*)|(?<tabs>\t*)(?<mark>[-+*•●○◦▪■]|)") +
+        ListMarkers::orderedPattern() + "))$");
     return marker.match(prefix);
   }
   static void applyListPrefix(QTextCursor &c, const QRegularExpressionMatch &match) {
-    const int tabs = match.capturedLength("tabs");
-    const bool ordered = match.hasCaptured("number");
-    const auto style = ordered ? QTextListFormat::ListDecimal : QTextListFormat::ListDisc;
-    const int start = match.captured("number").toInt();
-    const bool paren = ordered && match.captured().endsWith(')');
+    const auto marker = match.captured("mark");
+    const auto format = ListMarkers::format(marker, match.capturedLength("tabs") + 1);
     const auto previous = c.block().previous();
     auto *list = previous.isValid() ? previous.textList() : nullptr;
-    if (list && (list->format().indent() != tabs + 1 || list->format().style() != style ||
-                 previous.blockFormat().marker() != QTextBlockFormat::MarkerType::NoMarker))
-      list = nullptr;
-    if (ordered && list) {
-      int first = 1;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
-      first = list->format().start();
-#endif
-      if (start != first + list->itemNumber(previous) + 1 || paren != (list->format().numberSuffix() == ")"))
-        list = nullptr;
-    }
-    if (list) {
+    if (list && ListMarkers::sameStyle(list->format(), format) &&
+        previous.blockFormat().marker() == QTextBlockFormat::MarkerType::NoMarker &&
+        (marker.size() == 1 || ListMarkers::start(format) ==
+         ListMarkers::start(list->format()) + list->itemNumber(previous) + 1))
       list->add(c.block());
-    } else {
-      QTextListFormat format;
-      format.setStyle(style);
-      format.setIndent(tabs + 1);
-      if (paren)
-        format.setNumberSuffix(")");
-#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
-      if (ordered)
-        format.setStart(start);
-#endif
+    else
       c.createList(format);
-    }
   }
   bool typeBlockPrefix(QTextCursor c) {
     if (page->isReadOnly() || c.hasSelection() || !c.positionInBlock())
       return false;
     const auto first = c.document()->characterAt(c.block().position());
-    if (!first.isDigit() && !QStringLiteral("#>-+*`~\t").contains(first))
+    if (!first.isLetterOrNumber() && !QStringLiteral("#>-+*`~\t(（•●○◦▪■").contains(first))
       return false;
     // The text to the right of the caret is the content, not part of the marker.
+    if (first.isLetter() && (first.unicode() > 127 || c.positionInBlock() != 2))
+      return false;
     const auto prefix = c.block().text().left(c.positionInBlock());
     const auto match = blockPrefix(prefix);
     if (!match.hasMatch() || !Markdown::bodyLine(c.block()) || Formatting::protectedBlocks(c))
@@ -3527,6 +3536,9 @@ private:
     c.removeSelectedText();
     if (match.hasCaptured("tabs")) {
       applyListPrefix(c, match);
+      // setTextCursor asks Qt for cursorToX. Justified lines still refer to
+      // the old glyphs until endEditBlock has invalidated the layout.
+      c.endEditBlock();
       page->setTextCursor(c);
       syncListButtons();
     } else {
@@ -3540,9 +3552,9 @@ private:
         heading(prefix.size());
       else
         blockStyle(fence, match.captured("language"));
+      c.endEditBlock();
     }
-    c.endEditBlock();
-    page->history.setUndoSelection(undoPos, undoPos);
+    page->history.setUndoMarkup(undoPos - prefix.size(), undoPos);
     if (match.hasCaptured("tabs") || prefix.startsWith('#'))
       page->reflowLayout();
     return true;
@@ -3556,6 +3568,7 @@ private:
       if (literalMarkup(c.block(), i))
         return false;
     using Mark = QTextBlockFormat::MarkerType;
+    const int undoStart = c.block().position();
     c.insertText("]");
     const int undoPos = c.position();
     c.beginEditBlock();
@@ -3571,7 +3584,7 @@ private:
     format.setMarker(m.captured(2) == " " ? Mark::Unchecked : Mark::Checked);
     c.setBlockFormat(format);
     c.endEditBlock();
-    page->history.setUndoSelection(undoPos, undoPos);
+    page->history.setUndoMarkup(undoStart, undoPos);
     page->setTextCursor(c);
     applyListMarkerFonts(c.block());
     taskSeparatorPending = true;
@@ -3627,7 +3640,7 @@ private:
     c.setBlockFormat(rule);
     c.insertBlock(body, QTextCharFormat());
     c.endEditBlock();
-    page->history.setUndoSelection(end, end);
+    page->history.setUndoMarkup(end - 3, end);
     page->setTextCursor(c);
     page->reflowLayout();
     page->ensureCursorVisible();
@@ -3796,6 +3809,9 @@ private:
     return true;
   }
   bool eventFilter(QObject *object, QEvent *event) override {
+    if (object == folderPane &&
+        (event->type() == QEvent::ShowToParent || event->type() == QEvent::HideToParent))
+      updateDocumentFrame();
     if ((object == page->viewport() || object == source->viewport() ||
          (formulaPanel && object == formulaPanel->input->viewport())) &&
         middleZoom(static_cast<QWidget *>(object), event))
@@ -4258,23 +4274,66 @@ public:
     close->setAccessibleName(closeTip);
     header->addWidget(close);
     connect(close, &QToolButton::clicked, this, onClose);
-    panel->addLayout(header);
+    panel->insertLayout(0, header);
     return bar;
+  }
+  static void addSidebarTitle(QToolBar *bar, const QString &title) {
+    auto *label = new QToolButton;
+    label->setText(title);
+    label->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    label->setAutoRaise(true);
+    label->setFocusPolicy(Qt::NoFocus);
+    label->setAttribute(Qt::WA_TransparentForMouseEvents);
+    bar->addWidget(label);
+  }
+  static void addSidebarOptions(QToolBar *bar, QMenu *menu, const QString &name) {
+    auto *more = new QToolButton;
+    more->setText("⋯");
+    more->setFixedSize(sidebarButtonSize);
+    more->setAccessibleName(name);
+    more->setToolTip(name);
+    more->setAutoRaise(true);
+    connect(more, &QToolButton::clicked, menu, [menu, more] {
+      menu->popup(more->mapToGlobal(QPoint(0, more->height())));
+    });
+    bar->addWidget(more);
+  }
+  void attachSearch(QWidget *pane, QMenu *options) {
+    searchPane = pane;
+    auto *bar = addSidebarHeader(qobject_cast<QVBoxLayout *>(pane->layout()), "关闭搜索",
+                                 [pane] { pane->hide(); });
+    addSidebarTitle(bar, "搜索");
+    addSidebarOptions(bar, options, "搜索与索引选项");
+    outlineSplit->insertWidget(1, pane);
+    outlineSplit->setStretchFactor(1, 0);
+    outlineSplit->setStretchFactor(2, 1);
+  }
+  int requestedSearchWidth() const {
+    return searchPane && !searchPane->isHidden() ? searchWidth + 4 : 0;
+  }
+  void syncSearchLayout() {
+    outlineSplit->setHandleWidth(outlineVisible() || requestedSearchWidth() ? 4 : 0);
+    outlineWidthTimer.start(0);
   }
   std::function<void(bool)> outlineToggled;
   int requestedOutlineWidth() const {
     return outlineRequested ? qMax(navPane->minimumWidth(), savedOutlineWidth) + 4 : 0;
   }
   void applyOutlineWidth() {
-    if (!outlineSplit || !navPane || !navPane->isVisible())
+    if (!outlineSplit || (!outlineVisible() && !requestedSearchWidth()))
       return;
     int total = outlineSplit->width();
     if (total <= 10)
       total = navPane->width() + pages->width();
     if (total <= 10)
       total = 1000;
-    const int width = qBound(80, savedOutlineWidth, qMax(80, total - 160));
-    outlineSplit->setSizes({width, qMax(100, total - width)});
+    const int search = requestedSearchWidth() ? qMin(searchWidth, qMax(170, total - 180)) : 0;
+    const int width = outlineVisible() ? qBound(80, savedOutlineWidth, qMax(80, total - search - 160)) : 0;
+    QList<int> widths{width};
+    if (searchPane)
+      widths << search;
+    widths << qMax(100, total - width - search);
+    outlineSplit->setSizes(widths);
     outlineSelectionTimer.start();
   }
   void restoreOutline(bool fileMode) {
@@ -4298,12 +4357,22 @@ public:
     if (!on && page->viewport()->cursor().shape() == Qt::PointingHandCursor)
       page->viewport()->setCursor(Qt::IBeamCursor);
   }
+  void watchFolderPane(QWidget *pane) {
+    folderPane = pane;
+    pane->installEventFilter(this);
+  }
+  void updateDocumentFrame() {
+    // The splitter already draws the one separator next to a visible sidebar.
+    const bool framed = standaloneFile && !outlineVisible() && (!folderPane || folderPane->isHidden());
+    const int style = framed ? int(QFrame::StyledPanel) | QFrame::Sunken : QFrame::NoFrame;
+    page->setStyleSheet(framed ? "QTextEdit { border: 1px solid #b4b4b4; }" : "");
+    source->setStyleSheet(framed ? "QPlainTextEdit { border: 1px solid #b4b4b4; }" : "");
+    page->setFrameStyle(style);
+    source->setFrameStyle(style);
+  }
   void setFileLayout(bool standalone) {
     standaloneFile = standalone;
-    // palette(base) in a stylesheet reads the desktop, not the paper.
-    page->setStyleSheet(standalone ? "QTextEdit { border: 1px solid #b4b4b4; }" : "");
-    source->setStyleSheet(standalone ? "QPlainTextEdit { border: 1px solid #b4b4b4; }" : "");
-    page->setFrameStyle(standalone ? int(QFrame::StyledPanel) | QFrame::Sunken : QFrame::NoFrame);
+    updateDocumentFrame();
   }
   bool inSource() const { return pages->currentWidget() == source; }
   bool scrollDocument(QKeyEvent *event) {
@@ -4414,9 +4483,10 @@ public:
     office->navAction->setChecked(visible);
     office->navAction->setToolTip(visible ? "隐藏大纲窗口 (F12)" : "显示大纲窗口 (F12)");
     navPane->setVisible(visible);
+    updateDocumentFrame();
     if (outlineSplit)
-      outlineSplit->setHandleWidth(visible ? 4 : 0);
-    if (visible)
+      outlineSplit->setHandleWidth(visible || requestedSearchWidth() ? 4 : 0);
+    if (visible || requestedSearchWidth())
       outlineWidthTimer.start(0);
     else
       outlineWidthTimer.stop();
@@ -4439,6 +4509,7 @@ public:
     codeFont.setFixedPitch(true);
     codeFont.setStyleHint(QFont::Monospace);
     source->setFont(codeFont);
+    source->setFrameShape(QFrame::NoFrame);
     source->document()->setDefaultFont(codeFont);
     source->setLineNumbersCurrentLineColor(QColor("#245da4"));
     source->highlighter()->setSourceContrast(true);
@@ -4606,18 +4677,12 @@ public:
     page->enforceListMarkerFonts = [this] { applyListMarkerFonts(); };
     applyGlobal();
     auto *navLayout = new QVBoxLayout(navPane);
-    navLayout->setContentsMargins(4, 0, 4, 4);
+    navLayout->setContentsMargins(0, 0, 0, 0);
     navLayout->setSpacing(0);
     auto *navBar = addSidebarHeader(navLayout, "关闭大纲", [this] { outlineAction()->trigger(); });
-    // Match the entry toolbar's text metrics without making the title clickable.
-    auto *navTitle = new QToolButton;
-    navTitle->setText("大纲");
-    navTitle->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    navTitle->setAutoRaise(true);
-    navTitle->setFocusPolicy(Qt::NoFocus);
-    navTitle->setAttribute(Qt::WA_TransparentForMouseEvents);
-    navBar->addWidget(navTitle);
+    addSidebarTitle(navBar, "大纲");
     outline->setObjectName("headingOutline");
+    outline->setFrameShape(QFrame::NoFrame);
     outline->installEventFilter(this);
     outline->setHeaderHidden(true);
     outline->setIndentation(16);
@@ -4649,15 +4714,7 @@ public:
           outline->collapseAll();
       });
     }
-    auto *more = new QToolButton;
-    more->setText("⋯");
-    more->setFixedSize(sidebarButtonSize);
-    more->setAccessibleName("大纲选项");
-    more->setToolTip("大纲选项");
-    more->setAutoRaise(true);
-    more->setMenu(options);
-    more->setPopupMode(QToolButton::InstantPopup);
-    navBar->addWidget(more);
+    addSidebarOptions(navBar, options, "大纲选项");
     outline->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(outline, &QTreeWidget::customContextMenuRequested, options, [this, options](QPoint pos) {
       options->popup(outline->viewport()->mapToGlobal(pos));
@@ -4667,17 +4724,26 @@ public:
     outlineSplit = new QSplitter(Qt::Horizontal);
     outlineSplit->setObjectName("outlineSplit");
     outlineSplit->setStyleSheet(
-        "QSplitter#outlineSplit::handle:horizontal { background: palette(window); "
-        "border-right: 1px solid #b4b4b4; }");
+        "QSplitter#outlineSplit::handle:horizontal { background: palette(window); }");
     outlineSplit->setChildrenCollapsible(false);
     outlineSplit->setHandleWidth(4);
     outlineSplit->addWidget(navPane);
     outlineSplit->addWidget(pages);
+    // The handle belongs to pages, so it follows the document when a panel is inserted.
+    auto *edge = new QHBoxLayout(outlineSplit->handle(1));
+    edge->setContentsMargins(0, 0, 0, 0);
+    auto *rule = new QWidget;
+    rule->setFixedWidth(1);
+    rule->setStyleSheet("background: #b4b4b4;");
+    rule->setAttribute(Qt::WA_TransparentForMouseEvents);
+    edge->addWidget(rule, 0, Qt::AlignRight);
     outlineSplit->setStretchFactor(1, 1);
     outlineSplit->setSizes({180, 820});
     // Persist the user's drag, not a temporary constraint in a narrow window.
     connect(outlineSplit, &QSplitter::splitterMoved, this,
             [this](int, int) {
+              if (requestedSearchWidth())
+                searchWidth = qBound(170, searchPane->width(), 1200);
               if (navPane && navPane->isVisible() &&
                   navPane->width() >= 80) {
                 savedOutlineWidth = navPane->width();
@@ -4718,12 +4784,42 @@ public:
     tools->addSeparator();
     unorderedList = tools->addAction(
         icon("M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1"), "无序列表",
-        this, [this] { list(QTextListFormat::ListDisc); });
+        this, [this] { list(preferences().value("list/bullet", "-").toString()); });
     orderedList = tools->addAction(
         icon("M10 6h11M10 17h11M3 4l2-1v6M3 15c1-3 6-1 3 2l-3 3h4"), "有序列表",
-        this, [this] { list(QTextListFormat::ListDecimal); });
+        this, [this] { list(preferences().value("list/number", "1.").toString()); });
     unorderedList->setCheckable(true);
     orderedList->setCheckable(true);
+    auto listMenu = [this](QAction *action, const QString &key, const QStringList &choices) {
+      auto *button = qobject_cast<QToolButton *>(tools->widgetForAction(action));
+      auto *menu = new QMenu(button);
+      auto *group = new QActionGroup(menu);
+      for (const auto &choice : choices) {
+        const auto marker = choice.section(' ', 0, 0);
+        auto *option = menu->addAction(choice);
+        option->setData(marker);
+        option->setCheckable(true);
+        group->addAction(option);
+        connect(option, &QAction::triggered, this, [this, key, marker] {
+          preferences().setValue(key, marker);
+          list(marker, false);
+        });
+      }
+      connect(menu, &QMenu::aboutToShow, menu, [this, group, key, choices] {
+        const auto *current = page->textCursor().currentList();
+        const auto fallback = preferences().value(key, choices.first().section(' ', 0, 0));
+        for (auto *option : group->actions()) {
+          const auto f = ListMarkers::format(option->data().toString(), current ? current->format().indent() : 1);
+          option->setChecked(current ? ListMarkers::sameStyle(current->format(), f) : option->data() == fallback);
+        }
+      });
+      button->setMenu(menu);
+      button->setPopupMode(QToolButton::MenuButtonPopup);
+    };
+    listMenu(unorderedList, "list/bullet", {"-    ●  实心圆", "*    ○  空心圆", "+    ▪  方块"});
+    listMenu(orderedList, "list/number", {"1.    2.    3.", "1)    2)    3)", "(1)    (2)    (3)",
+        "1、  2、  3、", "1）  2）  3）", "（1） （2） （3）", "a.    b.    c.", "A.    B.    C.",
+        "a)    b)    c)", "A)    B)    C)" });
     connect(page, &QTextEdit::textChanged, this, &Editor::syncListButtons);
     tools->addSeparator();
     auto *undo = tools->addAction(
@@ -5188,7 +5284,7 @@ public:
       if (bf.doubleProperty(LayoutMeta::LineSpacing) > 0)
         styled = true;
       else if (Markdown::bodyLine(b) &&
-          (bf.alignment() & (Qt::AlignHCenter | Qt::AlignRight | Qt::AlignJustify) ||
+          (bf.hasProperty(QTextFormat::BlockAlignment) ||
            bf.hasProperty(LayoutMeta::ParagraphDefault) ||
            bf.textIndent() || bf.indent() || bf.doubleProperty(LayoutMeta::BaseLeft) ||
            bf.doubleProperty(LayoutMeta::BaseRight) ||
@@ -5224,7 +5320,7 @@ public:
     else if (!markdown.contains("<!--guidance-") && !markdown.contains("<span ", Qt::CaseInsensitive) &&
              !markdown.contains("<a ", Qt::CaseInsensitive))
       return currentMarkdown();
-    return serializedText(Markdown::write(doc, true));
+    return serializedText(SourceFormat::repairEmphasis(Markdown::write(doc, true)));
   }
   QString currentMarkdown() {
     if (contentDirty)
@@ -5275,6 +5371,49 @@ public:
                                buildMarkdownCursorMap(origins.text, true), &original))
       return {};
     return RichDocument::write(&parsed);
+  }
+  bool flushForSave(bool repair) {
+    if (!repair || isReadOnly())
+      return flushContent();
+    if (inSource()) {
+      const auto before = source->toPlainText();
+      QList<int> edits;
+      const auto after = SourceFormat::repairEmphasis(before, false, &edits);
+      if (!edits.isEmpty()) {
+        QTextCursor c(source->document());
+        c.beginEditBlock();
+        if (edits.size() <= 128) {
+          for (auto it = edits.crbegin(); it != edits.crend(); ++it) {
+            c.setPosition(*it);
+            c.insertText(" ");
+          }
+        } else {
+          // Batch large pastes into one document change, preserving selection.
+          const auto previous = source->textCursor();
+          auto mapped = [&](int pos) {
+            return pos + int(std::lower_bound(edits.cbegin(), edits.cend(), pos) - edits.cbegin());
+          };
+          const int anchor = mapped(previous.anchor()), position = mapped(previous.position());
+          c.select(QTextCursor::Document);
+          c.insertText(after);
+          c.setPosition(anchor);
+          c.setPosition(position, QTextCursor::KeepAnchor);
+          source->setTextCursor(c);
+        }
+        c.endEditBlock();
+      }
+      return flushContent();
+    }
+    if (!flushContent())
+      return false;
+    const auto repaired = SourceFormat::repairEmphasis(markdown);
+    if (repaired != markdown || cacheRepaired) {
+      cacheRepaired = false;
+      markdown = repaired;
+      if (edited)
+        edited(serializedText(markdown), html);
+    }
+    return true;
   }
   bool flushContent(bool commitFormula = true) {
     if (commitFormula && !finishFormula(true, false, false))
@@ -5528,6 +5667,7 @@ public:
     lineEndings->setCurrentIndex(crlf ? 1 : 0);
     markdown = RawCode::normalized(body);
     html = rich;
+    cacheRepaired = false;
     sourceLoaded = bodyLoaded = sourceChanged = false;
     sourceBaseline.clear();
     sourceTitles.clear();

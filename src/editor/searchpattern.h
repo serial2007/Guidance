@@ -12,6 +12,8 @@ class SearchPattern {
   QStringList requiredHan;
 
 public:
+  static char32_t foldHan(char32_t ch);
+  QString needle() const { return literal; }
   void set(const QString &text, bool chineseVariants, bool caseSensitive);
   QTextCursor find(QTextDocument *doc, int from, bool backwards = false) const;
   bool contains(const QString &text) const;

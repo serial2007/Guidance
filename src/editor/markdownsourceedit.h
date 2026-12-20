@@ -109,6 +109,21 @@ protected:
     // The Markdown widget implements its own indentation, line moves and cut.
     if (isReadOnly() && event->type() == QEvent::KeyPress)
       return QPlainTextEdit::eventFilter(object, event);
+    // QMarkdownTextEdit already continues indentation on Return. On a blank
+    // indented paragraph, exit instead of repeatedly creating empty tab lines.
+    if (object == this && event->type() == QEvent::KeyPress) {
+      const auto *key = static_cast<QKeyEvent *>(event);
+      if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
+          (key->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier) {
+        auto cursor = textCursor();
+        if (!MarkdownHighlighter::isCodeBlock(cursor.block().userState()) &&
+            exitEmptyTabLine(cursor, paragraphTabIndent(cursor))) {
+          setTextCursor(cursor);
+          ensureCursorVisible();
+          return true;
+        }
+      }
+    }
     // Editor owns Ctrl-clicks. The upstream filter also opens links when
     // Ctrl was only pressed at the end of an ordinary selection drag.
     if (object == viewport() && event->type() == QEvent::MouseButtonRelease &&

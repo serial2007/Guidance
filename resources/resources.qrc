@@ -1,4 +1,5 @@
 <!DOCTYPE RCC><RCC version="1.0"><qresource prefix="/icons">
+  <file alias="breeze/kwrite.svg">icons/breeze/kwrite.svg</file>
   <file alias="breeze/document-new.svg">icons/breeze/document-new.svg</file>
   <file alias="breeze/document-open.svg">icons/breeze/document-open.svg</file>
   <file alias="breeze/document-print-preview.svg">icons/breeze/document-print-preview.svg</file>

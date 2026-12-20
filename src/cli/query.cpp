@@ -1,4 +1,5 @@
 #include "cli/query.h"
+#include "storage/durability.h"
 #include "cli/cli.h"
 #include "document/rawcode.h"
 #include "storage/filelink.h"
@@ -56,8 +57,12 @@ QJsonObject readLines(const QJsonObject &r, const QString &body) {
 Query::Query(const QDir &directory, const QJsonObject &r, const QString &file)
     : dir(directory), request(r), command(r["command"].toString()), target(file),
       offset(r["offset"].toString("0").toInt()), limit(r["limit"].toString("100").toInt()) {
-  if (command == "search:context")
-    pattern.set(r["arg"].toString(), !r["exact"].toBool(), r["case-sensitive"].toBool());
+  if (command == "search:context") {
+    const auto needle = r["arg"].toString();
+    const bool words = r["words"].toBool();
+    pattern.set(needle, !r["exact"].toBool(), r["case-sensitive"].toBool(), words);
+    reader = std::make_unique<FullText::Reader>(dir, needle, words, r["private"].toBool());
+  }
 }
 
 bool Query::add(QJsonObject row) {
@@ -70,6 +75,8 @@ bool Query::add(QJsonObject row) {
 }
 
 bool Query::scan(const QJsonObject &entry) {
+  if (reader && !reader->mayContain(entry))
+    return true;
   const auto id = entry["id"].toString(), file = entry["file"].toString();
   const auto path = dir.absoluteFilePath(file);
   QString body, rich;
@@ -83,6 +90,16 @@ bool Query::scan(const QJsonObject &entry) {
     }
     error = fail("无法读取词条：" + id);
     return false;
+  }
+  if (command == "check" && !rev.isEmpty()) {
+    QString warning;
+    if (!MdStore::verifyFile(dir, path, warning, rev)) {
+      auto issue = source;
+      issue["issue"] = "integrity";
+      issue["warning"] = warning;
+      if (!add(issue))
+        return false;
+    }
   }
   if (command == "check" && QFileInfo::exists(MdStore::richFile(path)) && rich.isEmpty()) {
     auto issue = source;

@@ -57,6 +57,9 @@ private:
       preferences().remove("paragraph/global");
     else
       preferences().setValue("paragraph/global", values);
+    refreshParagraphDefaults();
+  }
+  void refreshParagraphDefaults() {
     preferences().sync();
     for (auto *widget : QApplication::allWidgets())
       if (auto *office = dynamic_cast<Office *>(widget); office && office->paragraphDefaultsChanged) {
@@ -66,7 +69,7 @@ private:
   }
   QTextEdit *page;
   Formatting *formatting;
-  QMenuBar *menus = new QMenuBar;
+  QMenuBar *menus = new GuidanceMenuBar;
   QToolBar *standard = new QToolBar("常用");
   QToolBar *formatBar = nullptr, *extraBar = nullptr, *tableBar = nullptr,
            *codeBar = nullptr, *inlineBar = nullptr, *zoomBar = nullptr;
@@ -1475,17 +1478,24 @@ public:
       reflowPage();
   }
   bool canFormatBody() const { return !plainEditing && !page->isReadOnly(); }
-  void updateAlignments(bool pure) {
+  void updateAlignments(bool pure, bool code) {
     const bool inTable = page->textCursor().currentTable() != nullptr;
-    for (auto *a : alignments->actions())
-      a->setEnabled(canFormatBody() && (!pure || (inTable && a->data().toInt() != Qt::AlignJustify)));
+    const bool global = !plainEditing && !inTable && (pure || page->isReadOnly());
+    for (auto *a : alignments->actions()) {
+      const auto alignment = a->data().toInt();
+      const bool bodyChoice = alignment == Qt::AlignLeft || alignment == Qt::AlignJustify;
+      a->setEnabled(global ? bodyChoice && !code
+                           : canFormatBody() && (!pure || (inTable && alignment != Qt::AlignJustify)));
+      a->setToolTip(global && bodyChoice ? a->text() + "（正文全局默认）" : a->text());
+    }
   }
   void sync() {
     syncPainter();
     const bool pure = markdownModeAction && markdownModeAction->isChecked();
-    updateAlignments(pure);
+    const bool code = formatting->codeOnly();
+    updateAlignments(pure, code);
     const bool global = page->isReadOnly() && !plainEditing;
-    if (showingCodeFonts != (!page->isReadOnly() && formatting->codeOnly()))
+    if (showingCodeFonts != (!page->isReadOnly() && code))
       fillFonts();
     const bool allowFont = global || (canFormatBody() && (!pure || showingCodeFonts));
     family->setToolTip(global ? "字体（全局默认值）" : "字体");
@@ -1682,10 +1692,10 @@ public:
   }
   // The window supplies notebook operations; the menu owns their order.
   struct FileActions {
-    QAction *newEntry, *openFolder, *recent, *save, *saveAll, *saveAs, *readOnly, *privateView;
+    QAction *newMarkdown, *newDraft, *newEntry, *openFolder, *recent, *save, *saveAll, *saveAs, *readOnly, *privateView;
     QAction *recovery, *autoSave, *interval, *rollback;
     QAction *importHtml, *importUrl, *importEpub, *importArchive;
-    QAction *exportEpub, *exportArchive;
+    QAction *exportEpub, *exportArchive, *portable, *history, *batchSearch, *verify;
   } files{};
   std::function<void()> openMarkdownFile, newMarkdownFile, resetLayout, reflowPage;
   std::function<bool(const QString &)> canOpenDocument;
@@ -1871,11 +1881,11 @@ public:
       return act;
     };
     files.newEntry = file->addAction(InterfaceIcon::atlas(), "新建图鉴");
-    standard->addAction(files.newEntry);
-    file->addAction(image("document-new"), "新建 Markdown", this, [this] {
+    files.newMarkdown = standardAction(file, "新建 Markdown", "document-new", [this] {
       if (newMarkdownFile)
         newMarkdownFile();
     });
+    files.newDraft = file->addAction("在当前窗口新建独立草稿");
     file->addSeparator();
     auto *openMdAction =
         standardAction(file, "打开…", "document-open", [this] {
@@ -1907,7 +1917,9 @@ public:
     files.autoSave->setCheckable(true);
     files.interval = recovery->addAction("自动保存间隔…");
     recovery->addSeparator();
+    files.history = recovery->addAction("当前界面历史版本…");
     files.rollback = recovery->addAction("回滚到启动版本");
+    files.verify = recovery->addAction("检查笔记本完整性…");
     file->addSeparator();
     auto *imports = file->addMenu("导入");
     writeActions << imports->addAction(image("document-open"), "插入文档…", this, [this] { openFile(); });
@@ -1932,6 +1944,7 @@ public:
     files.exportEpub = exportMenu->addAction("EPUB…");
     exportMenu->addSeparator();
     files.exportArchive = exportMenu->addAction("导出总词典压缩包…");
+    files.portable = exportMenu->addAction("便携笔记本文件夹…");
     file->addSeparator();
     file->addAction("页面设置…", this,
                     [this] { QPageSetupDialog(&printer(), this).exec(); });
@@ -2058,6 +2071,23 @@ public:
       preferences().sync();
     });
     options->addSeparator();
+    auto *defaultAlignment = options->addMenu("正文默认对齐");
+    auto *alignmentGroup = new QActionGroup(defaultAlignment);
+    for (bool justify : {true, false}) {
+      auto *choice = defaultAlignment->addAction(justify ? "两端对齐(&J)" : "左对齐(&L)");
+      choice->setObjectName(justify ? "defaultBodyJustify" : "defaultBodyLeft");
+      choice->setCheckable(true);
+      alignmentGroup->addAction(choice);
+      auto update = [choice, justify] {
+        choice->setChecked(preferences().value("paragraph/justify", true).toBool() == justify);
+      };
+      update();
+      connect(defaultAlignment, &QMenu::aboutToShow, choice, update);
+      connect(choice, &QAction::triggered, this, [this, justify] {
+        preferences().setValue("paragraph/justify", justify);
+        refreshParagraphDefaults();
+      });
+    }
     auto *ctrlLinks = options->addAction("按住 Ctrl 单击打开超链接");
     ctrlLinks->setToolTip("同时适用于正文和源码中的超链接，以及源码中的图片引用");
     ctrlLinks->setCheckable(true);
@@ -2134,6 +2164,7 @@ public:
     });
     findAction->setShortcut(QKeySequence::Find);
     findAction->setAutoRepeat(false);
+    files.batchSearch = edit->addAction("在文件中搜索…", QKeySequence("Ctrl+Shift+F"));
     for (bool backwards : {false, true}) {
       edit->addAction(backwards ? "查找上一个" : "查找下一个",
                       QKeySequence(backwards ? "Shift+F3" : "F3"), this, [this, backwards] {
@@ -2272,6 +2303,11 @@ public:
             int row = -1, rows = -1, col = -1, cols = -1;
             c.selectedTableCells(&row, &rows, &col, &cols);
             const bool pure = markdownModeAction->isChecked();
+            if (!table && (pure || page->isReadOnly())) {
+              preferences().setValue("paragraph/justify", pair.second == Qt::AlignJustify);
+              refreshParagraphDefaults();
+              return;
+            }
             if (table && pure && cols < 1) {
               const auto cell = table->cellAt(c);
               col = cell.column();
@@ -2279,8 +2315,26 @@ public:
             }
             if (table && cols > 0 && (pure || (row == 0 && rows == table->rows())))
               Markdown::alignCells(table, col, cols, pair.second);
-            else
+            else if (table || c.hasComplexSelection())
               page->setAlignment(pair.second);
+            else {
+              // An explicit choice can match the current display default.
+              // Keep its intent even after the global preference changes.
+              auto edit = c;
+              edit.beginEditBlock();
+              const int end = qMax(c.selectionStart(), c.selectionEnd() - 1);
+              for (auto b = c.document()->findBlock(c.selectionStart()); b.isValid() && b.position() <= end;
+                   b = b.next()) {
+                if (Markdown::code(b))
+                  continue;
+                auto f = b.blockFormat();
+                f.clearProperty(LayoutMeta::ViewAlignment);
+                f.setAlignment(pair.second);
+                edit.setPosition(b.position());
+                edit.setBlockFormat(f);
+              }
+              edit.endEditBlock();
+            }
             if (reflowPage)
               reflowPage();
           });
@@ -2866,9 +2920,16 @@ public:
           "翻页：PageUp / PageDown　到顶部或底部：Home / End\n"
           "按词删除：Ctrl+Backspace / Ctrl+Delete　删除整行：Ctrl+Shift+K\n"
           "查找下一个或上一个：F3 / Shift+F3　关闭查找：Esc\n"
-          "退出格式刷或连续格式：Esc\n上一个界面：Alt+←\n下一个界面：Alt+→\n全屏：F11\n大纲：F12");
+          "退出格式刷或连续格式：Esc\n上一个界面：Alt+←\n下一个界面：Alt+→\n全屏：F11\n图鉴：F1　词条或文件：F2　大纲：F12");
     });
     help->addSeparator();
+#ifdef Q_OS_WIN
+    help->addAction("下载更新…", this, [this] {
+      const QUrl releases("https://github.com/serial2007/Guidance/releases/latest");
+      if (!QDesktopServices::openUrl(releases))
+        QMessageBox::information(this, "下载更新", releases.toString());
+    });
+#endif
     help->addAction("关于 Guidance", this, [this] {
       QMessageBox::about(this, "关于 Guidance",
           QStringLiteral("<h2>Guidance</h2>"

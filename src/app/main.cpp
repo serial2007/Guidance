@@ -75,9 +75,12 @@ int main(int argc, char **argv) {
   AppCache::reapLocks();
   const auto formulas = AppCache::directory("formulas");
   if (!formulas.isEmpty())
-    QThreadPool::globalInstance()->start([formulas] { AppCache::trimFormulas(QDir(formulas)); });
+    QThreadPool::globalInstance()->start([formulas] { AppCache::accountFormula(QDir(formulas), 0); });
 #ifdef Q_OS_WIN
   app.setWindowIcon(QFileIconProvider().icon(QFileInfo(app.applicationFilePath())));
+#elif defined(Q_OS_LINUX)
+  app.setDesktopFileName("Guidance");
+  app.setWindowIcon(QIcon(":/icons/breeze/kwrite.svg"));
 #endif
   initializePreferences(preferences());
   applyInterfaceStyle(preferences().value("style", "Fusion").toString());
@@ -91,7 +94,6 @@ int main(int argc, char **argv) {
   }
   if (!NotebookWindow::openWindow(dir, argument))
     return 1;
-  Formula::prewarm();
   const int result = app.exec();
   Formula::shutdown();
   return result;

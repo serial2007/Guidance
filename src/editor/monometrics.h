@@ -3,7 +3,7 @@
 #include <QFont>
 #include <QFontDatabase>
 #include <QFontMetricsF>
-#include <QHash>
+#include <QCache>
 #include <QList>
 #include <QString>
 #include <QTextCharFormat>
@@ -168,17 +168,16 @@ inline const QStringList &serifCandidateFamilies() {
 }
 
 inline Metrics get(const QString &monoFamily, double pointSize) {
-  static QHash<QString, Metrics> cache;
+  static QCache<QString, Metrics> cache(256);
   const QString key = monoFamily + QLatin1Char('|') +
                       QString::number(pointSize, 'f', 3);
-  const auto cached = cache.constFind(key);
-  if (cached != cache.constEnd())
-    return cached.value();
+  if (const auto *cached = cache.object(key))
+    return *cached;
   Metrics result;
   result.monoFamily = monoFamily;
   result.pointSize = pointSize;
   if (monoFamily.isEmpty() || pointSize <= 0.01) {
-    cache.insert(key, result);
+    cache.insert(key, new Metrics(result));
     return result;
   }
   const QFont mono = makeFont(monoFamily, pointSize);
@@ -187,7 +186,7 @@ inline Metrics get(const QString &monoFamily, double pointSize) {
   if (result.cell <= 0.01)
     result.cell = monoMetrics.horizontalAdvance(QLatin1Char('M'));
   if (result.cell <= 0.01) {
-    cache.insert(key, result);
+    cache.insert(key, new Metrics(result));
     return result;
   }
   static const QStringList installed = QFontDatabase::families();
@@ -232,7 +231,7 @@ inline Metrics get(const QString &monoFamily, double pointSize) {
     }
   }
   if (bestFamily.isEmpty()) {
-    cache.insert(key, result);
+    cache.insert(key, new Metrics(result));
     return result;
   }
   const QFont cjk = makeFont(bestFamily, pointSize * bestScale);
@@ -242,7 +241,7 @@ inline Metrics get(const QString &monoFamily, double pointSize) {
   result.cjkPointSize = pointSize * bestScale;
   result.cjkAdvance = QFontMetricsF(cjk).horizontalAdvance(QStringLiteral("中"));
   result.letterSpacing = 2.0 * result.cell - result.cjkAdvance;
-  cache.insert(key, result);
+  cache.insert(key, new Metrics(result));
   return result;
 }
 

@@ -56,7 +56,7 @@ int run(int argc, char **argv) {
     const auto cf = block.begin().fragment().charFormat();
     check(color.isValid() ? cf.foreground().color() == color && WebMeta::localColors(cf)
                           : cf.foreground().style() == Qt::NoBrush, "character color follows original text");
-    check(block.blockFormat().alignment().testFlag(align), "paragraph alignment");
+    check(LayoutMeta::logicalAlignment(block.blockFormat()).alignment().testFlag(align), "paragraph alignment");
   };
   load();
   src->setTextCursor(src->document()->find("相同"));

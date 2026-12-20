@@ -1,0 +1,51 @@
+#pragma once
+#include <QtWidgets>
+#include <atomic>
+#include <optional>
+
+// Only immutable values cross the thread boundary. A search never owns a tree
+// item, editor or lock, and results are resolved by ID again on activation.
+class LibrarySearch : public QWidget {
+public:
+  struct Page {
+    QString id, file, title;
+    bool hidden, implicit;
+    std::optional<QString> draft;
+  };
+  struct Hit {
+    QString id, title, preview;
+    int line, column, length;
+  };
+  using Pages = QList<Page>;
+  enum Scope { Notebook, Atlas, Subtree, Current };
+  std::function<QPair<QString, QString>(Scope)> scopeTarget;
+  std::function<bool(Pages &, const QString &, bool)> snapshot;
+  std::function<void()> visibilityChanged;
+  QMenu *options = new QMenu(this);
+  std::function<void(const Hit &)> navigate;
+  explicit LibrarySearch(QMainWindow *parent);
+  ~LibrarySearch() override;
+  void openBook(const QDir &book, bool privateView, bool privateIndex);
+  void invalidate();
+  void resetResults();
+  std::function<void(bool)> privateChanged;
+
+private:
+  void hideEvent(QHideEvent *event) override;
+  void chooseScope(int index);
+  QComboBox *scope = new QComboBox;
+  QString rootId;
+  QDir book;
+  QLineEdit *input = new QLineEdit;
+  QTreeWidget *results = new QTreeWidget;
+  QLabel *status = new QLabel;
+  QAction *includePrivate, *indexPrivate, *caseSensitive, *variants, *words, *titles;
+  Pages catalog;
+  std::shared_ptr<std::atomic_bool> cancelled;
+  std::shared_ptr<std::atomic_bool> indexStop;
+  bool indexing = false;
+  void clearMatches();
+  void search();
+  void updateIndex(bool rebuild, bool purge = false);
+  void activate(QTreeWidgetItem *item);
+};

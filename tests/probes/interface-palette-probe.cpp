@@ -87,10 +87,37 @@ int run(int argc, char **argv) {
     }
     check(icons >= 25, "toolbar and menu icons");
   };
+  auto checkMenuEdge = [&] {
+    // A larger navigation corner leaves the menu actions shorter than the bar.
+    const int previous = bar->minimumHeight();
+    bar->setMinimumHeight(bar->sizeHint().height() + 5);
+    app.processEvents();
+    const auto first = bar->actionGeometry(bar->actions().first());
+    const auto end = bar->actionGeometry(bar->actions().last()).right() + 20;
+    check(first.bottom() + 1 < bar->height() && end < bar->width(), "tall Fusion menu fixture");
+    const auto image = bar->grab().toImage();
+    const auto scale = image.devicePixelRatio();
+    if (!shots.isEmpty())
+      image.save(shots + "/fusion-menu.png");
+    const int blank = qRound(end * scale);
+    const auto background = image.pixelColor(blank, image.height() / 2);
+    bool separator = false;
+    for (int y = qFloor((first.bottom() - 1) * scale); y < image.height(); ++y) {
+      const auto color = image.pixelColor(blank, y);
+      separator |= color != background;
+      for (int x = 1; x < blank; ++x)
+        check(image.pixelColor(x, y) == color, "Fusion menu draws a second line below individual labels");
+    }
+    check(separator, "Fusion menu retains a continuous bottom separator");
+    bar->setMinimumHeight(previous);
+    app.processEvents();
+  };
   inspect(true);
+  checkMenuEdge();
   const auto paper = page->viewport()->grab().toImage();
   desktop(false);
   inspect(false);
+  checkMenuEdge();
   check(paper == page->viewport()->grab().toImage(), "same document pixels on light desktop");
   desktop(true);
   inspect(true);

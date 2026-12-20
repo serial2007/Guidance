@@ -103,13 +103,16 @@ public:
     if (thread_.joinable())
       thread_.join();
   }
-  QString render(const QString &source, bool display) {
-    std::unique_lock<std::mutex> lock(mutex_);
+  void submit(const QString &source, bool display) {
+    std::lock_guard<std::mutex> lock(mutex_);
     requestSource_ = source;
     requestDisplay_ = display;
     hasRequest_ = true;
     hasResponse_ = false;
     cv_.notify_all();
+  }
+  QString result() {
+    std::unique_lock<std::mutex> lock(mutex_);
     cv_.wait(lock, [this] { return hasResponse_; });
     return response_;
   }
@@ -179,50 +182,46 @@ inline QCache<QString, QString> &formulaSvgCache() {
 }
 
 inline void rememberSvg(const QString &key, const QString &svg) {
-  formulaSvgCache().insert(key, new QString(svg), 128 + 2 * (key.size() + svg.size()));
+  AppCache::retain(formulaSvgCache(), key, new QString(svg), 128 + 2 * (key.size() + svg.size()));
 }
 
 class MathJaxPool {
 public:
   MathJaxPool() {
     initMathJaxCache();
-    const int count = qBound(2, QThread::idealThreadCount(), 4);
-    workers_.reserve(count);
-    for (int i = 0; i < count; ++i)
-      workers_.push_back(std::make_unique<MathJaxWorker>());
+    workers_.push_back(std::make_unique<MathJaxWorker>());
   }
   QString renderOne(const QString &source, bool display) {
-    const size_t index = next_.fetch_add(1) % workers_.size();
-    return workers_[index]->render(source, display);
+    workers_.front()->submit(source, display);
+    return workers_.front()->result();
   }
-  QVector<QString> renderBatch(
-      const QList<QPair<QString, bool>> &tasks) {
+  QVector<QString> renderBatch(const QList<QPair<QString, bool>> &tasks) {
+    // The persistent engines already have their own sleeping worker threads.
+    // Only start a second engine for a substantial batch of uncached formulas.
     QVector<QString> results(tasks.size());
-    const int n = int(workers_.size());
-    std::vector<std::thread> threads;
-    threads.reserve(n);
-    for (int workerIndex = 0; workerIndex < n; ++workerIndex) {
-      threads.emplace_back([this, workerIndex, n, &tasks, &results] {
-        for (int k = workerIndex; k < tasks.size(); k += n)
-          results[k] =
-              workers_[workerIndex]->render(tasks.at(k).first, tasks.at(k).second);
-      });
+    const int n = tasks.size() >= 16 && QThread::idealThreadCount() > 1 ? 2 : 1;
+    if (n == 2 && workers_.size() < 2)
+      workers_.push_back(std::make_unique<MathJaxWorker>());
+    for (qsizetype i = 0; i < tasks.size(); i += n) {
+      const auto count = qMin<qsizetype>(n, tasks.size() - i);
+      for (int j = 0; j < count; ++j)
+        workers_[j]->submit(tasks.at(i + j).first, tasks.at(i + j).second);
+      for (int j = 0; j < count; ++j)
+        results[i + j] = workers_[j]->result();
     }
-    for (auto &thread : threads)
-      thread.join();
     return results;
   }
-
 private:
   std::vector<std::unique_ptr<MathJaxWorker>> workers_;
-  std::atomic<size_t> next_{0};
 };
 
 inline MathJaxPool *&mathjaxPoolPtr() {
   static MathJaxPool *pool = nullptr;
   return pool;
 }
+inline void registerFormulaCleanup();
 inline MathJaxPool &mathjaxPool() {
+  registerFormulaCleanup();
   if (!mathjaxPoolPtr())
     mathjaxPoolPtr() = new MathJaxPool;
   return *mathjaxPoolPtr();
@@ -330,8 +329,6 @@ public:
 
 private:
   void run() {
-    int written = 0;
-    qint64 bytes = 0;
     for (;;) {
       AssetTask task;
       {
@@ -349,18 +346,10 @@ private:
           file.setPermissions(QFileDevice::ReadOwner |
                               QFileDevice::WriteOwner) &&
           file.write(task.bytes) == task.bytes.size() && file.commit()) {
-        ++written;
-        bytes += task.bytes.size();
+        AppCache::accountFormula(QFileInfo(task.path).absoluteDir(), task.bytes.size());
       }
       {
-        std::unique_lock<std::mutex> lock(mutex_);
-        if (written && (pending_.isEmpty() || written >= 128 || bytes >= (4 << 20))) {
-          lock.unlock();
-          AppCache::trimFormulas(QFileInfo(task.path).absoluteDir());
-          written = 0;
-          bytes = 0;
-          lock.lock();
-        }
+        std::lock_guard<std::mutex> lock(mutex_);
         busy_ = false;
       }
       done_.notify_all();
@@ -504,17 +493,14 @@ inline double formulaDescentFraction(QTextDocument *doc,
   const QString key = asset.isEmpty()
                           ? QString(display ? "D\n" : "I\n") + source
                           : asset;
-  static QHash<QString, double> cache;
-  const auto cached = cache.constFind(key);
-  if (cached != cache.constEnd())
-    return cached.value();
+  static QCache<QString, double> cache(128 << 10);
+  if (const auto *cached = cache.object(key))
+    return *cached;
   const auto svg = loadSvg(doc, asset, source, display);
   double descent = 0.0;
   if (!svg.isEmpty())
     svgViewBoxInfo(svg, nullptr, nullptr, &descent);
-  if (cache.size() > 512)
-    cache.clear();
-  cache.insert(key, descent);
+  AppCache::retain(cache, key, new double(descent), 128 + 2 * key.size());
   return descent;
 }
 
@@ -557,7 +543,7 @@ inline QImage displayImage(QTextDocument *doc, const QTextCharFormat &cf,
       contentFrac = QRectF(0, padTopFrac, 1.0, contentHFrac);
     const QImage image = renderSvgImage(svg, target, color, contentFrac);
     if (!image.isNull()) {
-      displayCache.insert(displayKey, new QImage(image), image.sizeInBytes() + 2 * displayKey.size() + 128);
+      AppCache::retain(displayCache, displayKey, new QImage(image), image.sizeInBytes() + 2 * displayKey.size() + 128);
       return image;
     }
   }
@@ -606,14 +592,11 @@ inline QString formulaSvgForVector(QTextDocument *doc,
   const QString key = asset.isEmpty()
                           ? QString(display ? "D\n" : "I\n") + source
                           : asset;
-  static QHash<QString, QString> cache;
-  const auto cached = cache.constFind(key);
-  if (cached != cache.constEnd())
-    return cached.value();
+  static QCache<QString, QString> cache(8 << 20);
+  if (const auto *cached = cache.object(key))
+    return *cached;
   const auto svg = flattenExtenders(loadSvg(doc, asset, source, display));
-  if (cache.size() > 512)
-    cache.clear();
-  cache.insert(key, svg);
+  AppCache::retain(cache, key, new QString(svg), 128 + 2 * (key.size() + svg.size()));
   return svg;
 }
 
@@ -622,24 +605,28 @@ inline bool paintFormulaVector(QTextDocument *doc, const QTextCharFormat &cf,
                                const QColor &color) {
   if (!painter || !FormulaMeta::isFormula(cf) || frame.isEmpty())
     return false;
-  const QString svg = formulaSvgForVector(doc, cf);
-  if (svg.isEmpty())
-    return false;
   const QString asset = cf.toImageFormat().name();
   const QString source = cf.property(FormulaMeta::Source).toString().trimmed();
-  const QString key = (asset.isEmpty() ? QStringLiteral("S:") + source : asset) +
+  const QString key = (asset.isEmpty() ? (cf.boolProperty(FormulaMeta::Display) ?
+                       QStringLiteral("D:") : QStringLiteral("I:")) + source : asset) +
                       QLatin1Char('|') + color.name();
-  static QHash<QString, std::shared_ptr<QSvgRenderer>> renderers;
-  auto it = renderers.find(key);
-  if (it == renderers.end()) {
-    QString colored = svg;
+  // Qt does not expose parsed SVG memory. Charge an estimate for the
+  // parsed paths and a minimum of 64 KiB (at most 256 live cache entries).
+  static QCache<QString, QSvgRenderer> renderers(16 << 20);
+  auto *renderer = renderers.object(key);
+  std::unique_ptr<QSvgRenderer> transient;
+  if (!renderer) {
+    QString colored = formulaSvgForVector(doc, cf);
+    if (colored.isEmpty())
+      return false;
     colored.replace(QLatin1String("currentColor"), color.name());
-    auto renderer = std::make_shared<QSvgRenderer>(colored.toUtf8());
+    transient = std::make_unique<QSvgRenderer>(colored.toUtf8());
+    renderer = transient.get();
     if (!renderer->isValid())
       return false;
-    if (renderers.size() > 512)
-      renderers.clear();
-    it = renderers.insert(key, std::move(renderer));
+    const auto cost = qMax<qsizetype>(64 << 10, 8 * colored.size() + 2 * key.size());
+    if (cost <= renderers.maxCost())
+      AppCache::retain(renderers, key, transient.release(), cost);
   }
   const double h10 = cf.property(FormulaMeta::HeightAt10).toDouble();
   const double padTop =
@@ -655,7 +642,7 @@ inline bool paintFormulaVector(QTextDocument *doc, const QTextCharFormat &cf,
   painter->save();
   painter->setRenderHint(QPainter::Antialiasing, true);
   painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
-  it.value()->render(painter, dest);
+  renderer->render(painter, dest);
   painter->restore();
   return true;
 }
@@ -704,7 +691,7 @@ inline RenderResult renderAsset(const QString &source, bool display) {
   const auto path = cachePath(png);
   if (path.isEmpty() || bytes.size() > (8 << 20) || !MdStore::writeBytes(path, bytes))
     return {};
-  AppCache::trimFormulas(QFileInfo(path).absoluteDir());
+  AppCache::accountFormula(QFileInfo(path).absoluteDir(), bytes.size());
   result.asset = "guidance-formula:" + png;
   return result;
 }
@@ -786,6 +773,19 @@ inline void prefetchMarkdownFormulas(const QList<MarkdownSource> &items) {
   auto &cache = formulaSvgCache();
   QList<QPair<QString, bool>> tasks;
   QSet<QString> pendingKeys;
+  // Release each batch of generated SVGs before rendering the next one.
+  const auto flush = [&] {
+    if (tasks.isEmpty())
+      return;
+    const auto results = mathjaxPool().renderBatch(tasks);
+    for (int i = 0; i < tasks.size(); ++i) {
+      const auto &[source, display] = tasks.at(i);
+      rememberSvg(QString(display ? "D\n" : "I\n") + source, results.at(i));
+      storeSvg(cacheName(source, display), results.at(i));
+    }
+    tasks.clear();
+    pendingKeys.clear();
+  };
   for (const auto &item : items) {
     const QString key = QString(item.display ? "D\n" : "I\n") + item.source;
     if (cache.contains(key) || pendingKeys.contains(key))
@@ -797,15 +797,10 @@ inline void prefetchMarkdownFormulas(const QList<MarkdownSource> &items) {
     }
     pendingKeys.insert(key);
     tasks.append({item.source, item.display});
+    if (tasks.size() == 32)
+      flush();
   }
-  if (tasks.isEmpty())
-    return;
-  const auto results = mathjaxPool().renderBatch(tasks);
-  for (int i = 0; i < tasks.size(); ++i) {
-    const auto &[source, display] = tasks.at(i);
-    rememberSvg(QString(display ? "D\n" : "I\n") + source, results.at(i));
-    storeSvg(cacheName(source, display), results.at(i));
-  }
+  flush();
 }
 
 inline int findUnescapedDollar(const QString &text, int from, bool doubleDollar) {
@@ -1136,7 +1131,7 @@ inline bool readMarkdown(
     }
     if (!hasDisplayFormula || hasOtherContent)
       continue;
-    auto bf = b.blockFormat();
+    auto bf = LayoutMeta::logicalAlignment(b.blockFormat());
     if (bf.hasProperty(QTextFormat::BlockAlignment))
       continue;
     bf.setAlignment(Qt::AlignHCenter);

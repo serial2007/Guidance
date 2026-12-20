@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Guidance
+GenericName=Markdown notebook
+GenericName[zh_CN]=Markdown 笔记本
+Comment=Read and edit local notes, dictionaries and diaries
+Comment[zh_CN]=阅读和编辑本地笔记、词典和日记
+Exec=Guidance %f
+TryExec=Guidance
+Icon=Guidance
+StartupWMClass=Guidance
+Terminal=false
+Categories=Office;TextEditor;
+MimeType=text/markdown;text/x-markdown;text/plain;text/x-log;

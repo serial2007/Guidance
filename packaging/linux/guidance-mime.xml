@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <!-- Extend the system types without replacing existing globs or defaults. -->
+  <mime-type type="text/markdown">
+    <glob pattern="*.mdown" weight="40"/>
+    <glob pattern="*.mkdn" weight="40"/>
+    <glob pattern="*.mdwn" weight="40"/>
+    <glob pattern="*.mkd" weight="40"/>
+    <glob pattern="*.markdown" weight="40"/>
+    <glob pattern="*.md" weight="40"/>
+  </mime-type>
+  <mime-type type="text/plain">
+    <glob pattern="*.text" weight="40"/>
+  </mime-type>
+</mime-info>

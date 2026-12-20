@@ -561,7 +561,7 @@ int run(int argc, char **argv) {
 
   // Choose two installed faces by metrics, not by platform-specific names.
   int shortest = INT_MAX, tallest = 0;
-  QString small, large;
+  QString smallFamily, large;
   for (const auto &family : QFontDatabase::families()) {
     if (!QFontDatabase::isScalable(family))
       continue;
@@ -572,7 +572,7 @@ int run(int argc, char **argv) {
     const int h = qCeil(qMax(metrics.lineSpacing(), metrics.height()));
     if (h < shortest) {
       shortest = h;
-      small = family;
+      smallFamily = family;
     }
     if (h > tallest) {
       tallest = h;
@@ -595,9 +595,9 @@ int run(int argc, char **argv) {
       if (auto *table = c.currentTable())
         Markdown::layoutTable(table, {320, 100}, 4);
       auto format = c.charFormat();
-      format.setFontFamilies({small});
+      format.setFontFamilies({smallFamily});
       ZoomMeta::setDisplayPointSize(format, 18, ZoomMeta::factor(document));
-      format.setProperty(FontMeta::Queue, QStringList{small, large});
+      format.setProperty(FontMeta::Queue, QStringList{smallFamily, large});
       format.setProperty(FontMeta::English, large);
       c.setCharFormat(format);
       c.setPosition(c.selectionStart() + 2);
@@ -635,10 +635,10 @@ int run(int argc, char **argv) {
       QTextCursor range(document->begin());
       range.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
       QTextCharFormat format;
-      format.setFontFamilies({small});
+      format.setFontFamilies({smallFamily});
       format.setFontPointSize(18);
-      format.setProperty(FontMeta::Queue, overrideEnglish ? QStringList{large} : QStringList{small, large});
-      format.setProperty(FontMeta::English, overrideEnglish ? small : QString());
+      format.setProperty(FontMeta::Queue, overrideEnglish ? QStringList{large} : QStringList{smallFamily, large});
+      format.setProperty(FontMeta::English, overrideEnglish ? smallFamily : QString());
       range.setCharFormat(format);
       page->reflowLayout();
       document->documentLayout()->documentSize();

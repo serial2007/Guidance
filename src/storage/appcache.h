@@ -22,21 +22,84 @@ inline bool legacyFormula(const QString &name) {
 inline constexpr qint64 FormulaBytes = 64LL << 20;
 inline constexpr int FormulaFiles = 4096;
 
-// Keep the newest renders. Other files (including in-progress atomic writes)
-// are never candidates, even when the directory exceeds the budget.
-inline void trimFormulas(const QDir &root, qint64 bytes = FormulaBytes, int files = FormulaFiles) {
+// Evict cold entries in batches. Rejecting an oversized value must never
+// flush a useful working set. QCache owns (and deletes) rejected pointers.
+template<class T>
+inline void retain(QCache<QString, T> &cache, const QString &key, T *value, qsizetype cost) {
+  const auto high = cache.maxCost();
+  if (cost <= high && cache.totalCost() + cost > high) {
+    cache.remove(key);
+    cache.setMaxCost(qMax<qsizetype>(0, high * 3 / 4 - cost));
+    cache.setMaxCost(high);
+  }
+  cache.insert(key, value, cost);
+}
+
+struct Usage {
+  qint64 bytes = 0;
+  int files = 0;
+};
+
+// Only discard generated files. In-progress writes, symlinks and unrelated
+// files in the same directory must survive even when over budget.
+inline Usage trimFormulas(const QDir &root, qint64 bytes = FormulaBytes, int files = FormulaFiles) {
+  QLockFile cleanup(root.filePath(".trim.lock"));
+  cleanup.setStaleLockTime(0);
+  if (!cleanup.tryLock())
+    return {bytes, files}; // A different process is reconciling this directory.
   const auto cutoff = QDateTime::currentDateTimeUtc().addDays(-30);
-  const auto entries = root.entryInfoList({"formula-*.svg", "formula-*.png"},
-                                           QDir::Files | QDir::NoSymLinks, QDir::Time);
-  for (const auto &entry : entries) {
+  const auto removeUnchanged = [](const QFileInfo &file) {
+    const QFileInfo now(file.filePath());
+    return !now.isSymLink() && now.size() == file.size() && now.lastModified() == file.lastModified() &&
+           QFile::remove(file.filePath());
+  };
+  auto entries = root.entryInfoList({"formula-*.svg", "formula-*.png"},
+                                    QDir::Files | QDir::NoSymLinks, QDir::Unsorted);
+  Usage usage;
+  entries.removeIf([&](const QFileInfo &entry) {
     if (!legacyFormula("assets/" + entry.fileName()))
-      continue;
-    if (entry.lastModified() < cutoff || files <= 0 || entry.size() > bytes) {
-      QFile::remove(entry.absoluteFilePath());
-      continue;
+      return true;
+    if ((entry.lastModified() < cutoff || entry.size() > bytes) && removeUnchanged(entry))
+      return true;
+    usage.bytes += entry.size();
+    ++usage.files;
+    return false;
+  });
+  if (usage.bytes > bytes || usage.files > files) {
+    const auto targetBytes = usage.bytes > bytes ? bytes * 3 / 4 : bytes;
+    const auto targetFiles = usage.files > files ? qMax(1, files * 3 / 4) : files;
+    std::sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) {
+      return a.lastModified() < b.lastModified();
+    });
+    for (const auto &entry : std::as_const(entries)) {
+      if (usage.bytes <= targetBytes && usage.files <= targetFiles)
+        break;
+      if (removeUnchanged(entry)) {
+        usage.bytes -= entry.size();
+        --usage.files;
+      }
     }
-    bytes -= entry.size();
-    --files;
+  }
+  return usage;
+}
+
+// Count committed writes, not queue wakeups. A replacement only overestimates
+// usage, so the next threshold check will simply reconcile it with disk.
+inline void accountFormula(const QDir &root, qint64 written) {
+  static QMutex mutex;
+  static QString previous;
+  static Usage usage, delta;
+  QMutexLocker guard(&mutex);
+  delta.bytes += written;
+  ++delta.files;
+  usage.bytes += written;
+  ++usage.files;
+  if (!written || previous != root.absolutePath() ||
+      usage.bytes > FormulaBytes || usage.files > FormulaFiles ||
+      delta.files >= 512 || delta.bytes >= (8 << 20)) {
+    previous = root.absolutePath();
+    usage = trimFormulas(root);
+    delta = {};
   }
 }
 

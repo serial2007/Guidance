@@ -183,6 +183,8 @@ QJsonObject document(const QString &file, const QJsonObject &r, const Cache &cac
       style.html = QString::fromUtf8(data);
     }
     MdStore::SaveBatch batch;
+    if (r.contains("notebook") && !r.contains("standalone"))
+      batch.setNotebook(QDir(r["notebook"].toString()));
     QString reason;
     const auto previous = style.revision;
     if (!batch.stage(file, next, reason, &rev) ||

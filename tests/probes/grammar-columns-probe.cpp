@@ -60,6 +60,10 @@ int run(int argc, char **argv) {
           return a;
       return nullptr;
     };
+    auto *standard = notebook.findChild<QToolBar *>("standardToolbar");
+    auto *newAtlas = action("新建图鉴");
+    check(standard && newAtlas && !standard->actions().contains(newAtlas),
+          "keep new atlas in the menu but not on the standard toolbar");
     auto *toggle = action("语法检查");
     check(mode && status && page && toggle && !toggle->isChecked(), "controls");
     page->insertPlainText("我的的书。 He are here. ですです");
@@ -183,8 +187,28 @@ int run(int argc, char **argv) {
     check(QTest::qWaitFor([&] { return page->hasFocus(); }), "focus editor for window shortcuts");
     QTest::keyClick(page, Qt::Key_F12);
     layout(1200, true, true, true);
+    check(first->toolTip().contains("F1") && second->toolTip().contains("F2"), "column key hints");
+    QTest::keyClick(page, Qt::Key_F1);
+    layout(1200, false, true, true);
+    QTest::keyClick(page, Qt::Key_F2);
+    layout(1200, false, false, true);
+    QTest::keyClick(page, Qt::Key_F1);
+    layout(1200, true, false, true);
+    QTest::keyClick(page, Qt::Key_F2);
+    layout(1200, true, true, true);
     auto *entries = split->widget(1)->findChild<QToolBar *>();
     auto *headings = inner->widget(0)->findChild<QToolBar *>();
+    auto *atlasTree = split->widget(0)->findChild<QTreeWidget *>();
+    auto *entryTree = split->widget(1)->findChild<QTreeWidget *>();
+    auto gap = [split](QWidget *left, QWidget *right) {
+      return right->mapTo(split, QPoint()).x() - left->mapTo(split, QPoint()).x() - left->width();
+    };
+    check(atlasTree && entryTree && gap(atlasTree, entryTree) == gap(entryTree, pane),
+          "atlas, entries and outline have equal gaps");
+    for (auto *tree : {atlasTree, entryTree, pane})
+      check(tree->frameShape() == QFrame::NoFrame && tree->frameWidth() == 0,
+            "sidebar trees have no frame");
+    check(page->frameWidth() == 0, "the splitter alone borders the document");
     auto title = [](QToolBar *bar) { return bar->widgetForAction(bar->actions().first()); };
     check(title(entries)->font() == title(headings)->font() &&
           title(entries)->height() == title(headings)->height() &&
@@ -255,13 +279,45 @@ int run(int argc, char **argv) {
     check(!notebook.findChild<QToolButton *>(name)->isVisible(),
           "hide entry controls in standalone");
   auto *outline = notebook.findChild<QToolButton *>("outlineVisible");
+  auto *filePage = notebook.findChild<QTextEdit *>();
+  auto *formats = notebook.findChild<QToolBar *>("formatToolbar");
+  auto checkRows = [&](int expected) {
+    app.processEvents();
+    app.processEvents();
+    QList<QRect> rows;
+    for (auto *action : formats->actions()) {
+      auto *w = formats->widgetForAction(action);
+      if (!w || w->isHidden() || action->isSeparator())
+        continue;
+      const auto rect = w->geometry();
+      check(formats->rect().contains(rect), "format control inside toolbar");
+      bool found = false;
+      for (auto &row : rows)
+        if (row.top() <= rect.center().y() && row.bottom() >= rect.center().y()) {
+          check(!row.intersects(rect), "no overlapping format controls");
+          row |= rect;
+          found = true;
+          break;
+        }
+      if (!found)
+        rows.append(rect);
+    }
+    if (rows.size() != expected)
+      qWarning() << "format rows" << rows << formats->size() << formats->sizeHint();
+    check(rows.size() == expected, "one wide or two narrow format rows");
+  };
   notebook.resize(560, 600);
+  checkRows(2);
   app.processEvents();
   check(outline->isVisible() && !outline->isChecked(), "standalone keeps outline control when narrow");
+  check(filePage && filePage->frameWidth() > 0, "standalone retains frame without sidebars");
   notebook.resize(1000, 600);
   app.processEvents();
   check(outline->isChecked() && notebook.findChild<QTreeWidget *>("headingOutline")->isVisible(),
         "standalone restores outline");
+  check(filePage->frameWidth() == 0, "standalone outline replaces the document frame");
+  notebook.resize(1760, 640);
+  checkRows(1);
   check(notebook.close(), "close markdown");
   return 0;
 }

@@ -115,6 +115,66 @@ int run(int argc, char **argv) {
     check(!after.fontItalic() && after.fontWeight() < QFont::Bold && !after.fontStrikeOut() &&
           !after.fontUnderline(), "closing delimiter ends the style");
   }
+  for (const auto &mark : QStringList{"*", "**", "***", "~", "~~", "_"}) {
+    for (bool ime : {false, true}) {
+      load("");
+      const auto literal = mark + "大三大四" + mark;
+      if (ime) {
+        commit(literal);
+      } else {
+        type(mark);
+        commit("大三大四");
+        type(mark);
+      }
+      check(page->toPlainText() == "大三大四", "convert CJK emphasis");
+      page->undoWithCursor();
+      app.processEvents();
+      check(page->toPlainText() == literal && page->textCursor().position() == literal.size(),
+            "undo restores both markers and caret");
+      const auto escapedMark = (QString("\\") + mark.front()).repeated(mark.size());
+      const auto source = Markdown::write(page->document(), true);
+      check(source == escapedMark + "大三大四" + escapedMark, "undo escapes both delimiters in source");
+      QTextDocument reopened;
+      Markdown::read(&reopened, source);
+      if (ime) {
+        ed->showSource(true);
+        app.processEvents();
+        auto *raw = d.findChild<QMarkdownTextEdit *>();
+        check(raw && raw->toPlainText() == source, "source view shows literal escapes");
+        ed->showSource(false);
+        app.processEvents();
+      }
+      check(reopened.toPlainText() == literal && !reopened.find("大三大四").charFormat().fontItalic(),
+            "literal delimiters survive reopen");
+      const auto again = Markdown::write(&reopened, true);
+      if (again != source)
+        qWarning() << "re-exported literal" << again << source;
+      check(again == source, "literal delimiters remain escaped on second export");
+      QTextCursor probe(page->document());
+      probe.setPosition(1);
+      const auto first = probe.charFormat().font().resolve(page->document()->defaultFont());
+      for (int i = 0; i < literal.size(); ++i) {
+        if (literal.at(i) != mark.front())
+          continue;
+        probe.setPosition(i + 1);
+        const auto font = probe.charFormat().font().resolve(page->document()->defaultFont());
+        if (font != first)
+          qWarning() << "delimiter mismatch" << mark << ime << first << font;
+        check(font == first, "matching glyphs after undo");
+      }
+      page->redoWithCursor();
+      check(page->toPlainText() == "大三大四", "redo CJK emphasis");
+      type("!");
+      const auto tail = page->document()->find("!").charFormat();
+      check(!tail.fontItalic() && !tail.fontStrikeOut() && !tail.fontUnderline() &&
+            tail.fontWeight() < QFont::Bold, "redo does not extend emphasis");
+    }
+  }
+  load("");
+  type("*");
+  commit(QString("远").repeated(SourceFormat::MaxEmphasisLength + 1));
+  type("*");
+  check(page->toPlainText().count('*') == 2, "do not autoformat distant typed stars");
   load("");
   commit("**中文**和*日文*");
   check(page->toPlainText() == "中文和日文" &&
@@ -253,6 +313,18 @@ int run(int argc, char **argv) {
     type(mark);
     check(Formatting::listKind(page->textCursor().block()) == QTextListFormat::ListDisc &&
           page->toPlainText() == "已输入", "bullet before existing text");
+  }
+  for (const auto &mark : QStringList{"-", "*", "+", "1.", "1)", "(1)", "1、", "1）", "（1）", "A.", "a)"}) {
+    load("条目");
+    commit(mark + " ");
+    auto *list = page->textCursor().currentList();
+    check(list && ListMarkers::sameStyle(list->format(), ListMarkers::format(mark)), "typed list style");
+    const auto md = Markdown::write(page->document(), true);
+    check(md.startsWith(mark + " "), qPrintable("source prefix: " + md));
+    load(md);
+    auto *reopened = page->document()->begin().textList();
+    check(reopened && ListMarkers::sameStyle(reopened->format(), ListMarkers::format(mark)) &&
+          page->document()->begin().text() == "条目", qPrintable("list round trip: " + md));
   }
   load("条目");
   type("1) ");

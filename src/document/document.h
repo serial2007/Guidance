@@ -27,8 +27,12 @@ inline QString write(QTextDocument *doc) {
   QJsonArray blocks;
   const double exportSize = doc->defaultFont().pointSizeF();
   for (auto b = doc->begin(); b.isValid(); b = b.next()) {
-    auto f = b.blockFormat();
+    auto f = LayoutMeta::logicalAlignment(b.blockFormat());
     QJsonObject meta;
+    // Qt omits align="left" on export. An explicit left alignment must
+    // survive even when another reader defaults to justified paragraphs.
+    if (f.hasProperty(QTextFormat::BlockAlignment) && f.alignment().testFlag(Qt::AlignLeft) && Markdown::bodyLine(b))
+      meta["leftAligned"] = true;
     if (f.hasProperty(LayoutMeta::LineSpacing))
       meta["lineSpacing"] = f.doubleProperty(LayoutMeta::LineSpacing);
     if (f.hasProperty(LayoutMeta::ParagraphDefault)) {
@@ -400,6 +404,61 @@ inline QString write(QTextDocument *doc) {
          QJsonDocument(blocks).toJson(QJsonDocument::Compact).toBase64() +
          "-->";
 }
+// A cache created by an older parser can still contain literal delimiters.
+// Touch only exact damaged spans also found in the Markdown. Keep the other
+// character and paragraph properties (including explicit alignment) intact.
+inline bool repairCachedEmphasis(QTextDocument *doc, const QString &markdown, bool clipboard = false) {
+  QList<SourceFormat::EmphasisPair> pairs;
+  SourceFormat::repairEmphasis(markdown, false, nullptr, &pairs, clipboard);
+  if (pairs.isEmpty())
+    return false;
+  QSet<QStringView> damaged;
+  for (const auto &pair : std::as_const(pairs))
+    damaged.insert(QStringView(markdown).mid(pair.start, pair.end - pair.start));
+  QTextCursor cursor(doc);
+  bool changed = false;
+  cursor.beginEditBlock();
+  for (auto block = doc->begin(); block.isValid(); block = block.next()) {
+    if (Markdown::code(block))
+      continue;
+    const auto line = block.text();
+    pairs.clear();
+    SourceFormat::repairEmphasis(line, false, nullptr, &pairs, clipboard);
+    int right = line.size();
+    for (auto it = pairs.crbegin(); it != pairs.crend(); ++it) {
+      if (it->end > right || !damaged.contains(QStringView(line).mid(it->start, it->end - it->start)))
+        continue;
+      const int start = block.position() + it->start, end = block.position() + it->end;
+      cursor.setPosition(start + it->width);
+      if (cursor.charFormat().fontFixedPitch())
+        continue;
+      const auto mark = line.at(it->start);
+      QTextCharFormat style;
+      if (mark == '~')
+        style.setFontStrikeOut(true);
+      else if (mark == '_' && it->width == 1)
+        style.setFontUnderline(true);
+      else {
+        if (it->width > 1)
+          style.setFontWeight(QFont::Bold);
+        if (it->width != 2)
+          style.setFontItalic(true);
+      }
+      cursor.setPosition(end - it->width, QTextCursor::KeepAnchor);
+      cursor.mergeCharFormat(style);
+      cursor.setPosition(end - it->width);
+      cursor.setPosition(end, QTextCursor::KeepAnchor);
+      cursor.insertText(it->after ? " " : "", cursor.charFormat());
+      cursor.setPosition(start);
+      cursor.setPosition(start + it->width, QTextCursor::KeepAnchor);
+      cursor.insertText(it->before ? " " : "", cursor.charFormat());
+      right = it->start;
+      changed = true;
+    }
+  }
+  cursor.endEditBlock();
+  return changed;
+}
 inline bool read(QTextDocument *doc, const QString &html) {
   int pos = html.lastIndexOf("\n<!--Guidance:");
   if (pos < 0)
@@ -413,8 +472,18 @@ inline bool read(QTextDocument *doc, const QString &html) {
   for (auto *table : tables)
     Markdown::normalizeTable(table);
   QHash<QString, QList<int>> blocksByHash;
-  for (auto b = doc->begin(); b.isValid(); b = b.next())
+  // Qt's root-frame HTML wrapper gives every unaligned paragraph in it
+  // a synthetic AlignLeft. Explicit HTML align="left" includes AlignAbsolute,
+  // and Guidance's explicit left choices are reapplied from metadata below.
+  for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+    if (b.blockFormat().alignment() == Qt::AlignLeft &&
+        b.blockFormat().hasProperty(QTextFormat::BlockAlignment) && Markdown::bodyLine(b)) {
+      auto f = b.blockFormat();
+      f.clearProperty(QTextFormat::BlockAlignment);
+      QTextCursor(b).setBlockFormat(f);
+    }
     blocksByHash[blockTextHash(b)].append(b.blockNumber());
+  }
   QSet<int> usedBlocks;
   for (const auto &entry : blocks) {
     auto meta = entry.toObject();
@@ -481,6 +550,8 @@ inline bool read(QTextDocument *doc, const QString &html) {
       f.setProperty(BlockMeta::Anchors, meta["anchors"].toVariant().toStringList());
     if (meta.contains("zhIndent"))
       f.setProperty(BlockMeta::ChineseIndent, meta["zhIndent"].toInt());
+    if (meta["leftAligned"].toBool())
+      f.setAlignment(Qt::AlignLeft);
     if (meta.contains("lineSpacing")) {
       const auto percent = meta["lineSpacing"].toDouble();
       f.setProperty(LayoutMeta::LineSpacing, percent);

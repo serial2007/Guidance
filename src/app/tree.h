@@ -67,11 +67,13 @@ class Entry : public Item {
 
 public:
   std::unique_ptr<EntryHistory> history;
-  QString id = QUuid::createUuid().toString(QUuid::Id128);
+  QString id;
   bool bodyDirty = false;
   QString recentKey;
   enum { RecentPage = Item::UserType };
-  Entry(Item *parent, const QString &title, int type = Item::Type) : Item(parent, type) {
+  Entry(Item *parent, const QString &title, int type = Item::Type,
+        const QString &savedId = {}) : Item(parent, type),
+      id(savedId.isEmpty() ? QUuid::createUuid().toString(QUuid::Id128) : savedId) {
     setText(0, title);
     setFlags(type == RecentPage ? Qt::ItemIsEnabled | Qt::ItemIsSelectable : flags() | Qt::ItemIsEditable);
   }
@@ -299,8 +301,7 @@ public:
   void removeOwner(Item *owner) { qDeleteAll(takeEntries(owner)); }
   void clearAll() {
     QSignalBlocker block(this);
-    while (topLevelItemCount() > 0)
-      takeTopLevelItem(0);
+    invisibleRootItem()->takeChildren();
     for (auto it = storedEntries.begin(); it != storedEntries.end(); ++it)
       qDeleteAll(it.value());
     storedEntries.clear();
@@ -328,13 +329,10 @@ public:
   }
   void showOwner(Item *item) {
     QSignalBlocker block(this);
-    while (topLevelItemCount() > 0)
-      takeTopLevelItem(0);
+    invisibleRootItem()->takeChildren();
     shownOwner = item;
-    if (item) {
-      for (Item *entry : storedEntries.value(item))
-        addTopLevelItem(entry);
-    }
+    if (item)
+      addTopLevelItems(storedEntries.value(item));
     clearSelection();
     setCurrentItem(nullptr);
     setEnabled(item != nullptr);

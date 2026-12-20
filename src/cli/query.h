@@ -1,6 +1,6 @@
 #pragma once
 #include <QtCore>
-#include "editor/searchpattern.h"
+#include "storage/fulltext.h"
 
 namespace Cli {
 // Results are paged by occurrence, not by source file.
@@ -14,7 +14,8 @@ private:
   QDir dir;
   QJsonObject request;
   QString command, target;
-  SearchPattern pattern;
+  FullText::Matcher pattern;
+  std::unique_ptr<FullText::Reader> reader;
   QMap<QString, int> tags;
   QJsonArray items;
   QJsonObject error;
