@@ -192,7 +192,7 @@ int run(int argc, char **argv) {
   check(branch->current() == secondCard && notice->text().contains("匹配词条名"), "opt in from public entry");
   tree->setCurrentItem(other);
   tree->setCurrentItem(secret);
-  scope->setCurrentText("当前词条及子词条");
+  scope->setCurrentText("当前图鉴及其子项");
   needle->setText("象徵");
   next();
   next();
@@ -207,7 +207,7 @@ int run(int argc, char **argv) {
   check(tree->currentItem() == tree->recentPage && !page->toPlainText().contains("含义"),
         "exit hides active private result");
   tree->setCurrentItem(root);
-  check(cross->isChecked() && scope->currentText() == "当前词条及子词条" &&
+  check(cross->isChecked() && scope->currentText() == "当前图鉴及其子项" &&
         includePrivate->isVisible() && includePrivate->isChecked() && !includePrivate->isEnabled(),
         "return from recent restores disabled private preference and subtree scope");
   scope->setCurrentText("整个日记本");
@@ -234,7 +234,7 @@ int run(int argc, char **argv) {
   check(!includePrivate->isChecked(), "explicit exclusion wins over private entry default");
   tree->setCurrentItem(root);
   needle->setText("key");
-  scope->setCurrentText("当前词条及子词条");
+  scope->setCurrentText("当前图鉴及其子项");
   matchCase->click();
   page->moveCursor(QTextCursor::End);
   next();
@@ -402,7 +402,7 @@ int run(int argc, char **argv) {
         !named<QCheckBox>(reopened, "简繁通用")->isChecked() &&
         named<QCheckBox>(reopened, "跨文件")->isChecked() &&
         remembered->isChecked() && !remembered->isEnabled() &&
-        reopened.findChild<QComboBox *>("searchScope")->currentText() == "当前词条及子词条",
+        reopened.findChild<QComboBox *>("searchScope")->currentText() == "当前图鉴及其子项",
         "new notebook restores preferences without enabling private search");
   return 0;
 }

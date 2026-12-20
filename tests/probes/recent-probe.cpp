@@ -246,7 +246,7 @@ int run(int argc,char **argv) {
     for (auto label:{"LongName中文","删除","固定"}) {
       const auto pos=point(page,label);
       check(page->viewport()->rect().contains(pos) && (QString(label) == "LongName中文"
-            ? page->anchorAt(pos).startsWith("sub/") : page->anchorAt(pos).startsWith("guidance:")),
+            ? page->anchorAt(pos).startsWith("main/") : page->anchorAt(pos).startsWith("guidance:")),
             "recent target in view");
       auto *view=page->viewport();
       QMouseEvent hover(QEvent::MouseMove,pos,view->mapToGlobal(pos),Qt::NoButton,Qt::NoButton,{});
@@ -257,8 +257,8 @@ int run(int argc,char **argv) {
             status.contains("公开/LongName中文") == (QString(label) == "LongName中文"),
             "hover shows public location only for open links");
     }
-    check(!action(d,"二级词条")->isEnabled() && tree->currentItem()==tree->recentPage &&
-          !branch->owner() && !action(*tree,"删除词条")->isEnabled(), "temporary row has no children or delete");
+    check(!action(d,"词条")->isEnabled() && tree->currentItem()==tree->recentPage &&
+          !branch->owner() && !action(*tree,"删除图鉴")->isEnabled(), "temporary row has no children or delete");
     check(!action(d,"Markdown")->isChecked() && !preferences().value("pureMarkdown").toBool(),
           "recent does not enable Markdown");
     auto table=Markdown::tables(page->document()).value(0);
@@ -292,7 +292,7 @@ int run(int argc,char **argv) {
     action(d,"源码")->trigger();
     auto *source=d.findChild<QMarkdownTextEdit *>();
     check(source->isVisible() && source->toPlainText().contains("guidance:pin/") &&
-          source->toPlainText().contains("](sub/公开/Renamed.md)") &&
+          source->toPlainText().contains("](main/公开/Renamed.md)") &&
           !source->toPlainText().contains("guidance:open/"),"portable page link in editable source");
     source->moveCursor(QTextCursor::End);
     source->insertPlainText("\n\nmanual edits");
@@ -525,7 +525,7 @@ int run(int argc,char **argv) {
         !list.contains("test10.md") && list.contains("test109.md"),"100 total with pins retained");
   recent.activate(pin);
   check(!recent.markdown({}).contains("取消固定"),"unpin");
-  const auto managed=root.filePath("sub/公开/Renamed.md");
+  const auto managed=root.filePath("main/公开/Renamed.md");
   check(QFileInfo::exists(managed),"private entry file");
   recent.visitFile(managed,root.filePath("notebook.json"));
   check(!recent.markdown({}).contains("Renamed.md"),"opening private file directly doesn't leak path");

@@ -92,16 +92,17 @@ void describeStyle(QJsonObject &result, const QString &file, const MdStore::File
   }
 }
 
-QJsonObject document(const QString &file, const QJsonObject &r, const Cache &cache) {
+QJsonObject document(const QString &file, const QJsonObject &r, const Cache &cache, bool implicit) {
   const auto cmd = r["command"].toString();
   const bool edit = cmd == "write", html = r["html"].toBool();
   auto lock = edit ? MdStore::tryWriteLock(file) : nullptr;
   if (edit && !lock)
     return fail("文件已被占用或只读。", 4);
   QByteArray bytes;
-  if (!MdStore::readBytes(file, bytes) || !bytes.isValidUtf8() || bytes.contains('\0'))
+  const bool inferred = implicit && !QFileInfo::exists(file);
+  if (!inferred && (!MdStore::readBytes(file, bytes) || !bytes.isValidUtf8() || bytes.contains('\0')))
     return fail("无法读取 UTF-8 正文。");
-  const auto rev = MdStore::hash(bytes);
+  const auto rev = inferred ? QByteArray() : MdStore::hash(bytes);
   auto style = MdStore::readFileStyle(file, rev);
   const auto selected = html ? style.revision : rev;
   const auto body = QString::fromUtf8(bytes);
@@ -189,7 +190,7 @@ QJsonObject document(const QString &file, const QJsonObject &r, const Cache &cac
         !batch.commit(reason))
       return warning(reason);
     style = MdStore::readFileStyle(file, nextRev);
-    result["changed"] = next != bytes || previous != style.revision;
+    result["changed"] = inferred || next != bytes || previous != style.revision;
     result["markdownRevision"] = QString::fromLatin1(nextRev);
   }
   if (!edit)

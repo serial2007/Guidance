@@ -144,7 +144,7 @@ QJsonObject bookInfo(const QDir &dir, const Index &index, bool privacy, const QS
     if (!index.visible(row["id"].toString(), privacy))
       continue;
     row["kind"] == "first" ? ++first : ++second;
-    const QFileInfo file(MdStore::contentPath(dir, row));
+    const QFileInfo file(dir.absoluteFilePath(row["file"].toString()));
     if (file.isFile() && !file.isSymLink())
       bytes += file.size();
     else if (!file.isDir() && !row["implicit"].toBool())
@@ -153,7 +153,7 @@ QJsonObject bookInfo(const QDir &dir, const Index &index, bool privacy, const QS
   }
   return success({{"name",dir.dirName()},{"notebook",dir.absolutePath()},{"version",version},
                   {"index",dir.absoluteFilePath("notebook.json")},{"main",dir.absoluteFilePath("main")},
-                  {"sub",dir.absoluteFilePath("sub")},{"count",first+second},{"first",first},
+                  {"count",first+second},{"first",first},
                   {"second",second},{"styled",styled},{"missing",absent},{"markdownBytes",bytes}});
 }
 
@@ -197,7 +197,7 @@ QJsonObject listing(const QDir &dir, const Index &index, const QJsonObject &r) {
     if (results.size() == limit)
       return success({{"items", results}, {"next", offset + limit}});
     auto item = index.describe(id);
-    item["absolutePath"] = MdStore::contentPath(dir, row);
+    item["absolutePath"] = dir.absoluteFilePath(row["file"].toString());
     if (search) {
       item["match"] = snippet.isEmpty() ? "title" : "body";
       if (!snippet.isEmpty()) {
@@ -208,6 +208,122 @@ QJsonObject listing(const QDir &dir, const Index &index, const QJsonObject &r) {
     results.append(item);
   }
   return success({{"items", results}, {"next", QJsonValue::Null}});
+}
+
+QJsonObject changeMount(const QDir &dir, const Index &index, QJsonObject atlas,
+                        const QJsonObject &r, const QByteArray &revision) {
+  const bool create = r["command"] == "create", detach = r["command"] == "unmount";
+  if (atlas["kind"] != "first" || atlas.contains("mount") != detach)
+    return fail("请选择挂载状态相符的图鉴。", 4);
+  const auto id = atlas["id"].toString();
+  QList<MdStore::WriteLock> locks;
+  auto lock = [&](const QString &file) {
+    auto guard = MdStore::tryWriteLock(dir.filePath(file));
+    if (!guard)
+      return false;
+    locks.append(guard);
+    return true;
+  };
+  QJsonArray rows;
+  QSet<QString> ids;
+  for (const auto &v : index.rows) {
+    const auto row = v.toObject();
+    const auto key = row["id"].toString();
+    if (key != id && row["owner"] != id) {
+      if (detach && row["parent"] == id)
+        return fail("请先移出子图鉴。", 4);
+      rows.append(row);
+      ids.insert(key);
+      continue;
+    }
+    if (!detach && row["owner"] == id)
+      return fail("图鉴已有词条，请先移出。", 4);
+    if (!index.visible(key, r["private"].toBool()) ||
+        (!row["implicit"].toBool() && !lock(row["file"].toString())))
+      return fail("图鉴或词条私密、只读或正在使用。", 4);
+  }
+  MdStore::SaveBatch batch;
+  QString error;
+  QByteArray rev;
+  if (!detach) {
+    const auto destination = r[create ? "mount" : "second"].toString();
+    if (!MdStore::setMount(dir, atlas, destination, r["mkdir"].toBool(), error))
+      return fail(error, 4);
+    const auto folder = MdStore::mountPath(dir, atlas["mount"].toString());
+    const auto file = folder + "/README.md";
+    if (!lock(file))
+      return fail("图鉴首页正在使用或不可写。", 4);
+    if (dir.exists(MdStore::atlasMetadata(file))) {
+      if (!create || r.contains("text") || r.contains("secret"))
+        return fail("已有独立图鉴，请用 create 标题 --mount 目录直接链接。", 4);
+      const auto first = rows.size();
+      const QJsonObject ref{{"mount",atlas["mount"]},{"parent",atlas["parent"]}};
+      if (!MdStore::readAtlas(dir, ref, rows, ids))
+        return fail("无法加载图鉴或 ID 冲突。", 4);
+      atlas = rows.at(first).toObject();
+      if (atlas["private"].toBool() && !r["private"].toBool())
+        return missing();
+    } else {
+      const auto old = atlas["file"].toString();
+      QString body = r["text"].toString(), rich;
+      bool bom = false;
+      if (!create) {
+        QByteArray oldRev;
+        if (!MdStore::readContent(dir, atlas, body, rich, bom, oldRev))
+          return fail("无法读取图鉴首页。", 4);
+        const auto source = dir.filePath(old);
+        const auto style = MdStore::readFileStyle(source, oldRev);
+        if (!style.problem.isEmpty()) {
+          auto reply = fail(style.problem, 4);
+          describeStyle(reply, source, style);
+          return reply;
+        }
+        if (!batch.stage(source, std::nullopt, error, &oldRev) ||
+            !batch.stage(MdStore::richFile(source), std::nullopt, error, &style.revision))
+          return fail(error, 4);
+        if (!body.isEmpty() || !rich.isEmpty()) {
+          if (dir.exists(file))
+            return fail("目标目录已有 README.md，未覆盖。", 4);
+          const auto from = QFileInfo(source).absoluteDir();
+          if (!MdStore::copyAssets(from, QDir(folder), body, error))
+            return fail(error, 4);
+          MdStore::rebaseLinks(body, from, QDir(folder));
+          MdStore::rebaseLinks(rich, from, QDir(folder), true);
+        }
+      }
+      if (dir.exists(file)) {
+        if (r.contains("text"))
+          return fail("目标目录已有 README.md，未覆盖。", 4);
+      } else if (dir.exists(MdStore::richFile(file)) ||
+                 !batch.stageEntry(dir, file, body, rich, bom, rev, error)) {
+        return fail(error.isEmpty() ? "目标目录已有排版文件。" : error, 4);
+      }
+      atlas["file"] = file;
+      rows.append(atlas);
+      ids.insert(id);
+      if (!MdStore::discoverEntries(dir, atlas, {}, rows, ids))
+        return fail("目录不可读或词条层级无效。", 4);
+    }
+    if (rev.isEmpty()) {
+      QByteArray bytes;
+      if (!MdStore::readBytes(file, bytes) || !bytes.isValidUtf8())
+        return fail("无法读取 README.md。", 4);
+      rev = MdStore::hash(bytes);
+    }
+  }
+  Index checked;
+  if (!checked.build(rows))
+    return fail("图鉴层级或 ID 冲突。", 4);
+  if (!batch.stageIndex(dir, rows, revision, error) || !batch.commit(error))
+    return fail(error, 4);
+  auto result = success({{"id",atlas["id"]}});
+  if (!detach) {
+    const auto file = atlas["file"].toString();
+    result["entry"] = checked.describe(atlas["id"].toString());
+    result["revision"] = QString::fromLatin1(rev);
+    describeStyle(result, file, MdStore::readFileStyle(file, rev));
+  }
+  return result;
 }
 
 QJsonObject removeEntries(const QDir &dir, const Index &index, const QString &id,
@@ -231,6 +347,10 @@ QJsonObject removeEntries(const QDir &dir, const Index &index, const QString &id
       return fail("操作包含不可见词条。", 4);
     if (index.readOnly.contains(key))
       return fail("操作包含只读词条。", 4);
+    if (row.contains("mount"))
+      return fail("请先解除图鉴的目录挂载。", 4);
+    if (row["implicit"].toBool())
+      continue;
     const auto file = dir.absoluteFilePath(row["file"].toString());
     auto lock = MdStore::tryWriteLock(file);
     QByteArray bytes;
@@ -250,7 +370,7 @@ QJsonObject removeEntries(const QDir &dir, const Index &index, const QString &id
         !batch.stage(MdStore::richFile(file), std::nullopt, error, &style.revision))
       return fail(error, 4);
   }
-  if (!batch.stage(dir.filePath("notebook.json"), MdStore::indexText(keep), error, &indexRevision) ||
+  if (!batch.stageIndex(dir, keep, indexRevision, error) ||
       !batch.commit(error))
     return fail(error, 4);
   return success({{"deleted",QJsonArray::fromStringList(ids)}});
@@ -265,7 +385,7 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
   const auto cmd = r["command"].toString(), arg = r["arg"].toString();
   const bool privacy = r["private"].toBool(), create = cmd == "create", rename = cmd == "rename";
   const bool copy = cmd == "copy";
-  const bool mount = cmd == "mount" || cmd == "unmount" || cmd == "convert-link";
+  const bool mount = cmd == "mount" || cmd == "unmount";
   const bool changeIndex = mount || create || copy || rename || cmd == "move" || cmd == "init" || cmd == "delete";
   if (cmd == "init" && !dir.mkpath("."))
     return fail("无法创建日记本目录。");
@@ -281,9 +401,9 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
     if (QFileInfo::exists(path))
       return fail("日记本已存在。", 4);
     QJsonArray discovered;
-    if (!MdStore::prepareFolder(dir, "main") || !MdStore::prepareFolder(dir, "sub") ||
+    if (!MdStore::prepareFolder(dir, "main") ||
         !MdStore::discover(dir, discovered) ||
-        !batch.stage(path, MdStore::indexText(discovered), error, &indexRevision) || !batch.commit(error))
+        !batch.stageIndex(dir, discovered, indexRevision, error) || !batch.commit(error))
       return fail(error.isEmpty() ? "无法创建日记本。" : error);
     return success({{"notebook", dir.absolutePath()}});
   }
@@ -327,72 +447,15 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
   if (cmd == "delete")
     return removeEntries(dir, index, id, r, indexRevision);
   const bool protectedEntry = !create && index.readOnly.contains(id);
-  if (protectedEntry && !copy && cmd != "read" && cmd != "locate" && cmd != "wordcount")
+  if (protectedEntry && cmd != "unmount" && !copy && cmd != "read" && cmd != "locate" && cmd != "wordcount")
     return fail("词条已设为只读。", 4);
   auto item = index.get(id);
   const auto oldFile = item["file"].toString();
-  if (mount) {
-    const auto keys = r["recursive"].toBool() ? index.subtree(id, true) : QStringList{id};
-    QHash<QString, QString> targets;
-    QList<MdStore::WriteLock> locks;
-    for (const auto &key : keys) {
-      if (!index.visible(key, privacy) || index.readOnly.contains(key))
-        return fail("包含私密或只读词条。", 4);
-      auto row = index.get(key);
-      const auto source = dir.filePath(row["file"].toString());
-      auto guard = MdStore::tryWriteLock(source);
-      if (!guard)
-        return fail("词条正在使用。", 4);
-      locks.append(guard);
-      if (cmd == "unmount") {
-        row.remove("mount");
-      } else {
-        const bool convert = cmd == "convert-link";
-        if (convert && row.contains("mount"))
-          return fail("请先解除已有挂载。", 4);
-        auto dest = r["second"].toString();
-        if (key != id) {
-          auto parent = row["parent"].toString();
-          if (parent.isEmpty())
-            parent = row["owner"].toString();
-          const QFileInfo base(targets.value(parent));
-          auto folder = base.absoluteDir().filePath(base.completeBaseName());
-          if (row["kind"] == "second" && index.get(parent)["kind"] == "first")
-            folder += "/sub";
-          dest = QDir(folder).filePath(QFileInfo(source).fileName());
-        }
-        if (!MdStore::planMount(dir, row, dest, r["mkdir"].toBool(), r["new-file"].toBool(),
-                                convert, batch, error))
-          return fail(error, 4);
-        targets[key] = dest;
-      }
-      rows[index.position.value(key)] = row;
-    }
-    if (!batch.stage(path, MdStore::indexText(rows), error, &indexRevision) || !batch.commit(error))
-      return fail(error, 4);
-    return success({{"id",id},{"entry",rows.at(index.position.value(id))},{"count",keys.size()}});
-  }
-  const auto target = MdStore::contentPath(dir, item);
-  const bool linked = item.contains("mount") && !changeIndex;
-  if (!changeIndex && !linked && item.value("implicit").toBool() && !QFileInfo::exists(target) &&
-      (cmd == "read" || cmd == "locate"))
-    return success({{"id", id}, {"entry", index.describe(id)}, {"absolutePath", target},
-                    {"locked", protectedEntry}, {"markdown", ""}, {"revision", ""}});
-  if (linked) {
-    QString body, rich;
-    bool bom;
-    QByteArray rev;
-    if (!MdStore::readContent(dir, item, body, rich, bom, rev))
-      return fail("挂载目标不可用。", 4);
-    if (QFileInfo(target).isDir()) {
-      if (cmd != "read" && cmd != "locate")
-        return fail("目录页面只读。", 4);
-      return success({{"id", id}, {"entry",index.describe(id)}, {"absolutePath",target},
-                      {"directory",true}, {"locked",true}, {"markdown",body}});
-    }
-  }
+  if (mount)
+    return changeMount(dir, index, item, r, indexRevision);
+  const auto target = dir.absoluteFilePath(oldFile);
   if (cmd == "read" || cmd == "locate" || cmd == "wordcount" || cmd == "write") {
-    auto reply = document(target, r, cache);
+    auto reply = document(target, r, cache, item["implicit"].toBool());
     reply["notebook"] = dir.absolutePath();
     if (protectedEntry && cmd == "locate")
       reply["locked"] = true;
@@ -408,16 +471,15 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
   MdStore::WriteLock writeLock;
   if (!create) {
     if (!copy) {
-      writeLock = MdStore::tryWriteLock(linked ? target : dir.filePath(oldFile));
+      writeLock = MdStore::tryWriteLock(target);
       if (!writeLock)
         return fail("词条已被占用或只读。可用 windows 查看已打开的窗口。", 4);
     }
-    if (!(linked ? MdStore::readContent(dir, item, body, rich, bom, revision) :
-                   MdStore::readEntry(dir, oldFile, body, rich, bom, revision)))
+    if (!MdStore::readContent(dir, item, body, rich, bom, revision))
       return fail("无法读取词条。");
     if (r.contains("if-match") && r["if-match"].toString() != QString::fromLatin1(revision))
       return fail("正文版本已改变。", 4);
-    const auto full = linked ? target : dir.absoluteFilePath(oldFile);
+    const auto full = target;
     const auto style = MdStore::readFileStyle(full, revision);
     if (!style.problem.isEmpty()) {
       auto reply = fail(style.problem + "，已停止修改。", 4);
@@ -427,6 +489,8 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
   }
   QJsonObject result = success();
   if (copy || create) {
+    item.remove("mount");
+    item.remove("implicit");
     if (copy && index.hidden.contains(id))
       item["private"] = true;
     id = QUuid::createUuid().toString(QUuid::Id128);
@@ -435,11 +499,6 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
   if (create) {
     body = r["text"].toString();
     item = {{"id",id},{"eol",body.contains("\r\n") ? "CRLF" : "LF"}};
-    if (r.contains("mount") && !MdStore::planMount(dir, item, r["mount"].toString(),
-        r["mkdir"].toBool(), r["new-file"].toBool(), false, batch, error))
-      return fail(error, 4);
-    if (!r.contains("mount") && (r.contains("mkdir") || r.contains("new-file")))
-      return fail("请使用 --mount 指定路径。", 2);
     if (r["secret"].toBool())
       item["private"] = true;
   }
@@ -457,7 +516,7 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
       return fail("目标词条已设为只读。", 4);
     const QString kind = owner.isEmpty() ? "first" : "second";
     if (!create && item["kind"] != kind)
-      return fail("移动仅支持同栏，请指定同栏父词条或二级词条所属的一级词条。", 2);
+      return fail("移动仅支持同栏，请指定同栏父项或词条所属的图鉴。", 2);
     item["parent"] = parent;
     item["kind"] = kind;
     if (!owner.isEmpty()) {
@@ -483,6 +542,10 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
     item["title"] = title;
   }
   QString file = oldFile;
+  if (create && r.contains("mount"))
+    return changeMount(dir, index, item, r, indexRevision);
+  if (create && r.contains("mkdir") && !r.contains("mount"))
+    return fail("--mkdir 需配合 --mount。", 2);
   QList<MdStore::WriteLock> held;
   if (changeIndex) {
     if (!create && !copy)
@@ -501,19 +564,24 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
       auto row = updated.get(key);
       const auto parent = row.value("parent").toString().isEmpty() ? row.value("owner").toString() : row.value("parent").toString();
       const auto base = parent.isEmpty() ? QString() : rows.at(updated.position.value(parent)).toObject()["file"].toString();
-      const auto folder = MdStore::childFolder(base, row["kind"] == "second");
+      const bool first = row["kind"] == "first";
       const auto before = row["file"].toString();
-      if (QFileInfo(before).path() == folder && (key != id || cmd == "move"))
+      if (first && !(key == id && (create || copy || (rename && !row.contains("mount")))))
+        continue;
+      const auto stem = key == id ? MdStore::entryBaseName(row["title"].toString()) : QFileInfo(before).completeBaseName();
+      const auto home = first ? MdStore::allocateAtlas(dir, stem, used) : QString();
+      const auto folder = first ? QFileInfo(home).path() :
+          MdStore::childFolder(base, row["parent"].toString().isEmpty());
+      if (!first && QFileInfo(before).path() == folder && (key != id || cmd == "move"))
         continue;
       if (!scanned.contains(folder)) {
-        if (!MdStore::prepareFolder(dir, folder))
+        if (!batch.prepareDirectory(dir, folder))
           return fail("无法创建目录。", 4);
         scanned.insert(folder);
         for (const auto &name : QDir(dir.filePath(folder)).entryList(QDir::AllEntries | QDir::Hidden))
           used.insert((folder + "/" + name).toCaseFolded());
       }
-      const auto stem = key == id ? MdStore::entryBaseName(row["title"].toString()) : QFileInfo(before).completeBaseName();
-      const auto next = MdStore::allocateEntryFile(stem, used, folder);
+      const auto next = first ? home : MdStore::allocateEntryFile(stem, used, folder);
       used.insert(next.toCaseFolded());
       auto guard = MdStore::tryWriteLock(dir.filePath(next));
       if (!guard)
@@ -526,11 +594,11 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
         if (!index.visible(key, privacy) || index.readOnly.contains(key))
           return fail("下级词条受保护。", 4);
         auto old = MdStore::tryWriteLock(dir.filePath(before));
-        if (!old || !MdStore::readEntry(dir, before, md, html, marker, rev))
+        if (!old || !MdStore::readContent(dir, row, md, html, marker, rev))
           return fail("下级词条被占用或不可读。", 4);
         held.append(old);
       }
-      if (!before.isEmpty()) {
+      if (!before.isEmpty() && !row["implicit"].toBool()) {
         const auto from = QFileInfo(dir, before).absoluteDir(), to = QFileInfo(dir, next).absoluteDir();
         if (!MdStore::copyAssets(from, to, md, error))
           return fail(error, 4);
@@ -545,7 +613,7 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
         }
       }
       rev.clear();
-      if (!batch.stageEntry(dir, next, md, html, marker, rev, error))
+      if (!row["implicit"].toBool() && !batch.stageEntry(dir, next, md, html, marker, rev, error))
         return fail(error, 4);
       row["file"] = next;
       rows[updated.position.value(key)] = row;
@@ -562,26 +630,16 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
       return result;
   }
   if (!changeIndex && result["changed"].toBool()) {
-    if (linked) {
-      auto style = MdStore::readFileStyle(target, revision);
-      style.html = rich;
-      auto bytes = body.toUtf8();
-      if (bom)
-        bytes.prepend("\xef\xbb\xbf");
-      if (!batch.stage(target, bytes, error, &revision) ||
-          !batch.stageFileStyle(target, MdStore::hash(bytes), style, error))
-        return fail(error, 4);
-      revision = MdStore::hash(bytes);
-    } else if (!batch.stageEntry(dir, file, body, rich, bom, revision, error))
+    if (!batch.stageEntry(dir, file, body, rich, bom, revision, error))
       return fail(error, 4);
   }
-  if (changeIndex && !batch.stage(path, MdStore::indexText(rows), error, &indexRevision))
+  if (changeIndex && !batch.stageIndex(dir, rows, indexRevision, error))
     return fail(error, 4);
   if (!batch.commit(error))
     return fail(error, 4);
   result["id"] = id;
   result["revision"] = QString::fromLatin1(revision);
-  const auto finalPath = linked ? target : dir.absoluteFilePath(file);
+  const auto finalPath = dir.absoluteFilePath(file);
   describeStyle(result, finalPath, MdStore::readFileStyle(finalPath, revision));
   return result;
 }

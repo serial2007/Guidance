@@ -11,19 +11,19 @@ static QString readMd(const QString&p){QFile f(p);req(f.open(QIODevice::ReadOnly
 int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  preferences().setValue("autoSave",true);
- QString dir=data.path()+"/store";QDir().mkpath(dir+"/main");
- req(MdStore::writeBytes(dir+"/main/Root.md","hello"),"root");
- writeJsonFile(dir+"/notebook.json",QJsonObject{{"version",MdStore::Version},{"items",QJsonArray{QJsonObject{{"title","Root"},{"file","main/Root.md"},{"kind","first"},{"id","f0"},{"parent",""}}}}});
+ QString dir=data.path()+"/store";QDir().mkpath(dir+"/main/Root");
+ req(MdStore::writeBytes(dir+"/main/Root/README.md","hello"),"root");
+ createTestIndex(QDir(dir),QJsonArray{QJsonObject{{"title","Root"},{"file","main/Root/README.md"},{"kind","first"},{"id","f0"},{"parent",""}}});
  NotebookWindow d(dir);req(d.start(),"start");d.resize(900,500);d.show();app.processEvents();
  bool foundTimer=false;for(auto*t:d.findChildren<QTimer*>())if(t->interval()==5*60*1000&&!t->isSingleShot()&&t->isActive())foundTimer=true;
  req(foundTimer,"5 minute periodic timer active");
  QAction*intervalAct=nullptr;for(auto*a:d.findChildren<QAction*>())if(a->text()=="自动保存间隔…")intervalAct=a;req(intervalAct!=nullptr,"interval menu action");
  auto*page=static_cast<WritingPage*>(d.findChild<QTextEdit*>());QTest::keyClicks(page,"X");app.processEvents();
  wait(600);
- req(readMd(dir+"/main/Root.md")=="hello","no immediate disk write on edit");
+ req(readMd(dir+"/main/Root/README.md")=="hello","no immediate disk write on edit");
  // close saves automatically even without timer elapsed
  d.close();app.processEvents();
- req(readMd(dir+"/main/Root.md").contains("X"),"close saves auto-save changes");
+ req(readMd(dir+"/main/Root/README.md").contains("X"),"close saves auto-save changes");
  std::cerr<<"ok\n";return 0;
 }
 } // namespace autosave_interval_probe

@@ -18,7 +18,7 @@ public:
     int replacements = 0, files = 0, skipped = 0;
   };
   std::function<QString()> currentEntryId, currentEntryName;
-  std::function<bool()> currentEntryPrivate;
+  std::function<bool()> currentIsAtlas, currentEntryPrivate;
   std::function<FileResult(const FileSearch &)> searchFiles;
   std::function<SourceFormat::Origins *()> sourceOrigins;
   std::function<void()> paragraphDefaultsChanged, fontDefaultsChanged;
@@ -981,7 +981,7 @@ public:
     includePrivate->setEnabled(on);
     restorePrivateSearch();
     resetSearchHit();
-    includePrivate->setToolTip(on ? "在所选范围内查找和替换时包含私密词条及其子词条。"
+    includePrivate->setToolTip(on ? "在所选范围内查找和替换时包含私密图鉴、词条及其子项。"
                                   : "请先开启「文件 → 私密视图」。");
     if (!on) {
       // Clear the line edits' undo stacks as well as the last matching path.
@@ -1035,7 +1035,7 @@ public:
     }
     if (crossFiles->isChecked() && (!currentEntryId || currentEntryId().isEmpty() ||
                                     (searchScope->currentIndex() == 1 && scopeRoot.isEmpty()))) {
-      searchNotice->setText("请先选择日记本词条");
+      searchNotice->setText("请先选择图鉴或词条");
       return false;
     }
     searchPattern.set(findText->text(), chineseVariants->isChecked(), matchCase->isChecked());
@@ -1085,7 +1085,9 @@ public:
     auto showTitle = [&](const QString &title, QStringList notice, bool changed) {
       atTitle = true;
       setActiveCursor(QTextCursor(activeDocument()));
-      notice << (changed ? "已切换到：" : "当前词条：") + title << "匹配词条名";
+      const bool atlas = currentIsAtlas && currentIsAtlas();
+      notice << (changed ? "已切换到：" : atlas ? "当前图鉴：" : "当前词条：") + title
+             << (atlas ? "匹配图鉴名" : "匹配词条名");
       searchNotice->setText(notice.join(" · "));
     };
     // A new query can locate an entry without opening every file that
@@ -1181,13 +1183,16 @@ public:
   QString searchScopeKey() const {
     return crossFiles->isChecked() ? "search/notebookScope" : "search/localScope";
   }
+  QString subtreeScope() const {
+    return currentIsAtlas && currentIsAtlas() ? "当前图鉴及其子项" : "当前词条及子词条";
+  }
   void restoreSearchScope() {
     const bool cross = crossFiles->isChecked();
     includePrivate->setVisible(cross);
     restorePrivateSearch();
     const QSignalBlocker block(searchScope);
     searchScope->clear();
-    searchScope->addItems(cross ? QStringList{"整个日记本", "当前词条及子词条"}
+    searchScope->addItems(cross ? QStringList{"整个日记本", subtreeScope()}
                                 : QStringList{"当前文件", "选区"});
     searchScope->setCurrentIndex(preferences().value(searchScopeKey()).toInt() == 1 ? 1 : 0);
   }
@@ -1206,7 +1211,7 @@ public:
     options->addWidget(matchCase);
     chineseVariants->setToolTip("简体字和繁体字都能匹配，替换内容按输入原样写入。");
     options->addWidget(chineseVariants);
-    crossFiles->setToolTip("查找词条名和正文，替换仅作用于正文。全部替换会跳过只读文件。");
+    crossFiles->setToolTip("查找图鉴名、词条名和正文，替换仅作用于正文。全部替换会跳过只读文件。");
     options->addWidget(crossFiles);
     options->addWidget(includePrivate);
     options->addWidget(new QLabel("范围："));
@@ -1252,7 +1257,7 @@ public:
     auto *dismiss = new QShortcut(QKeySequence(Qt::Key_Escape), search);
     dismiss->setContext(Qt::WidgetWithChildrenShortcut);
     connect(dismiss, &QShortcut::activated, this, &Office::closeSearch);
-    button("查找", searchNow)->setToolTip("跨文件时优先查找词条名（回车）");
+    button("查找", searchNow)->setToolTip("跨文件时优先查找图鉴名和词条名（回车）");
     button("上一个", [this] { find(true); });
     button("下一个", [this] { find(); });
     replaceControls << replacement << button("替换", [this] { find(false, true); })
@@ -1286,6 +1291,7 @@ public:
       crossFiles->setChecked(available && preferences().value("search/crossFiles", false).toBool());
       restoreSearchScope();
     } else if (newFile && crossFiles->isChecked()) {
+      searchScope->setItemText(1, subtreeScope());
       restorePrivateSearch();
     }
     if (newFile || changed || !crossFiles->isChecked())
@@ -1864,7 +1870,7 @@ public:
       standard->addAction(act);
       return act;
     };
-    files.newEntry = file->addAction(image("document-new"), "新建词条");
+    files.newEntry = file->addAction(InterfaceIcon::atlas(), "新建图鉴");
     standard->addAction(files.newEntry);
     file->addAction(image("document-new"), "新建 Markdown", this, [this] {
       if (newMarkdownFile)
@@ -1887,7 +1893,7 @@ public:
     files.recent = file->addAction("最近的文件");
     files.privateView = file->addAction("私密视图");
     files.privateView->setCheckable(true);
-    files.privateView->setToolTip("在所有窗口显示私密词条及其子词条，允许查找和导出私密内容。");
+    files.privateView->setToolTip("在所有窗口显示私密图鉴、词条及其子项，允许查找和导出私密内容。");
     file->addSeparator();
     files.save = file->addAction(image("document-save"), "保存");
     standard->addAction(files.save);
@@ -2850,7 +2856,7 @@ public:
     help->addAction("快捷键", this, [this] {
       QMessageBox::information(
           this, "Guidance",
-          "新建词条：Ctrl+N\n新建二级词条：Ctrl+Alt+N\n加粗/斜体/下划线："
+          "新建图鉴：Ctrl+N\n新建词条：Ctrl+Alt+N\n加粗/斜体/下划线："
           "Ctrl+B / Ctrl+I / Ctrl+U\n对齐：Ctrl+L / Ctrl+E / Ctrl+R / "
           "Ctrl+J\n行距：Ctrl+1 / Ctrl+5 / Ctrl+2\n缩进：Ctrl+M / "
           "Ctrl+Shift+M\n字体：Ctrl+D\n复制/粘贴格式：Ctrl+Shift+C / "

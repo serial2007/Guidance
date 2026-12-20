@@ -24,7 +24,7 @@ int run(int argc,char**argv){
  {
    NotebookWindow d(dir);req(d.start(),"start1");d.resize(1100,700);d.show();QApplication::processEvents();
    Tree*tree=findTree(&d);Branch*branch=findBranch(&d);req(tree&&branch,"widgets");
-   auto*add=findAction(&d,"词条");auto*addSecond=findAction(&d,"二级词条");req(add&&addSecond,"actions");
+   auto*add=findAction(&d,"图鉴");auto*addSecond=findAction(&d,"词条");req(add&&addSecond,"actions");
    add->trigger();commitTitle(tree,"Alpha");
    add->trigger();commitTitle(tree,"Beta");
    Item*alpha=nullptr,*beta=nullptr;for(int i=0;i<tree->topLevelItemCount();++i){auto*it=tree->topLevelItem(i);if(it->text(0)=="Alpha")alpha=it;if(it->text(0)=="Beta")beta=it;}

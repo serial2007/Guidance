@@ -4192,10 +4192,11 @@ public:
   void setPrivateView(bool on) { office->setPrivateView(on); }
   bool crossFileSearchOpen() const { return office->crossFileSearchOpen(); }
   void setupFileSearch(std::function<QString()> entryId, std::function<QString()> entryName,
-                       std::function<bool()> entryPrivate,
+                       std::function<bool()> isAtlas, std::function<bool()> entryPrivate,
                        std::function<Office::FileResult(const Office::FileSearch &)> scan) {
     office->currentEntryId = [this, entryId] { return editingFormula() ? QString() : entryId(); };
     office->currentEntryName = std::move(entryName);
+    office->currentIsAtlas = std::move(isAtlas);
     office->currentEntryPrivate = std::move(entryPrivate);
     office->searchFiles = std::move(scan);
   }

@@ -58,7 +58,7 @@ QJsonObject execute(const QStringList &args, const QString &defaultDir, const Ha
                           "text","input","if-match","anchor","file","path","line","start","end",
                           "standalone","html-input","if-html-match","mount"})
     parser.addOption(QCommandLineOption(key, {}, "value"));
-  for (const auto &key : {"private","secret","top","mkdir","new-file","stdin","all","titles","exact","case-sensitive",
+  for (const auto &key : {"private","secret","top","mkdir","stdin","all","titles","exact","case-sensitive",
                           "done","todo","toggle","recursive","html","raw"})
     parser.addOption(QCommandLineOption(key));
   if (!parser.parse(args))
@@ -206,7 +206,7 @@ QJsonObject execute(const QStringList &args, const QString &defaultDir, const Ha
         !QStringList{"md","txt","markdown"}.contains(info.suffix().toLower()))
       return fail("请指定现有的独立 Markdown 或 TXT 文件。", 3);
     request["standalone"] = info.canonicalFilePath();
-    const auto book = MdStore::notebookForFile(info.canonicalFilePath());
+    const auto book = MdStore::notebookForFile(info.canonicalFilePath(), request["notebook"].toString());
     if (!book.isEmpty()) {
       request["notebook"] = book;
       request["path"] = request.take("standalone");

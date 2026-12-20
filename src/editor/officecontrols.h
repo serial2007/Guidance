@@ -19,6 +19,20 @@ public:
   static QIcon pair(const QIcon &light, const QIcon &dark) {
     return QIcon(new InterfaceIcon(light, dark));
   }
+  static QIcon atlas() {
+    return svg(R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+      <path d="M4 19V5a3 3 0 0 1 3-3h13v16H7a2 2 0 0 0 0 4h13v-4M8 2v16"
+        fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>
+      <path fill="#4299ef" d="M12 2h5v9l-2.5-2-2.5 2z"/>
+    </svg>)", 24);
+  }
+  static QIcon entry() {
+    return svg(R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+      <path d="M5 2h9l6 6v14H5zM14 2v6h6M9 17h5"
+        fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+      <path stroke="#16ad99" stroke-width="2.4" stroke-linecap="round" d="M9 12h7"/>
+    </svg>)", 24);
+  }
   static QIcon svg(const QByteArray &source, int size, QIcon light = {}) {
     auto render = [&](const char *ink) {
       QSvgRenderer renderer(QByteArray(source).replace("currentColor", ink));

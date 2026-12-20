@@ -36,7 +36,8 @@ int run(int argc, char **argv) {
   branch->appendEntry(owner, note, folder);
   page->insertPlainText("public body");
   editor->fileActions().save->trigger();
-  const auto rel = note->data(0, EntryFile).toString();
+  const auto file = note->data(0, EntryFile).toString();
+  const auto rel = QDir(editor->assetDirectory()).relativeFilePath(dir.filePath(file));
   check(!rel.isEmpty() && folder->isHidden() && note->isHidden(), "hide second-column subtree");
   tree->setCurrentItem(other);
   tree->setCurrentItem(owner);
@@ -46,7 +47,7 @@ int run(int argc, char **argv) {
   editor->activateLink(rel + "#intro");
   check(!branch->current() && editor->linkLocation(rel).isEmpty(), "blocked link and hover path");
   {
-    NotebookWindow direct(dir.path(), dir.filePath(rel));
+    NotebookWindow direct(dir.path(), dir.filePath(file));
     check(!direct.start(), "direct file open checks inherited privacy even before notebook load");
   }
   privacy->trigger();
@@ -79,7 +80,7 @@ int run(int argc, char **argv) {
   readerEditor->activateLink(rel);
   check(readerPage->toPlainText() == "private body pending", "private edits survive hiding");
   check(reader.close(), "save pending private edit");
-  NotebookWindow direct(dir.path(), dir.filePath(rel));
+  NotebookWindow direct(dir.path(), dir.filePath(file));
   check(direct.start() && view<WritingPage>(direct)->toPlainText().contains("pending"), "private file while enabled");
   direct.show();
   privacy->trigger();

@@ -360,7 +360,7 @@ int run(int argc, char **argv) {
   auto removeCurrent = [&](QTreeWidget *view) {
     view->setFocus();
     for (auto *action : view->actions()) {
-      if (action->text() != "删除词条")
+      if (action->text() != (view == tree ? "删除图鉴" : "删除词条"))
         continue;
       QTimer::singleShot(0, [view, tree] {
         auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());

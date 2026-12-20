@@ -15,7 +15,7 @@ const QString usageNotes = QStringLiteral(
     "分页：--offset 从 0 开始，--limit 默认 100；用 next 继续，null 表示结束。行号从 1 开始。\n"
     "正文：--text 文本、--stdin、--input UTF-8文件 三选一；--if-match 使用 read 返回的 revision。\n"
     "排版：先查 locate。htmlStatus 为 disabled 表示配套 HTML 异常，已停用排版和自动保存。版本号不同不影响加载。\n"
-    "层级：--parent 同栏父词条，--owner 二级所属一级词条，--top 一级根目录。\n"
+    "层级：--parent 同栏父项，--owner 词条所属图鉴，--top 图鉴根目录。\n"
     "私密：默认排除私密词条和后代。--private 显式包含；窗口还须已开启私密视图。\n"
     "结果：一行 UTF-8 JSON。退出码 0 成功，1 操作失败，2 参数错误，3 未找到，4 冲突或只读。");
 }
@@ -33,8 +33,8 @@ const QList<Command> &commands() {
     {"笔记本","list","",page,"按目录层级列出词条、ID 和路径","list --limit 20"},
     {"笔记本","locate","ID","standalone","定位正文、配套 HTML、图片目录和词条层级；独立文件用 --standalone 路径","locate --file 读书笔记"},
     {"笔记本","check","",page,"检查缺失正文、排版签名和图片引用，按问题分页","check"},
-    {"笔记本","export","文件","","导出 ZIP；导出 EPUB 时用 --root 指定一级词条","export 笔记.zip"},
-    {"查询","read","ID","start end html standalone","读取 Markdown 和版本，可按起止行截取（含首尾）。--html 读取配套 HTML 原文；--standalone 路径读取独立文件","read --path main/读书笔记.md --start 1 --end 20"},
+    {"笔记本","export","文件","","导出 ZIP；导出 EPUB 时用 --root 指定图鉴","export 笔记.zip"},
+    {"查询","read","ID","start end html standalone","读取 Markdown 和版本，可按起止行截取（含首尾）。--html 读取配套 HTML 原文；--standalone 路径读取独立文件","read --path main/读书笔记/README.md --start 1 --end 20"},
     {"查询","search","关键词",page+" titles "+search,"查标题和正文，返回片段与行号；--titles 只查标题，--exact 关闭简繁通用","search 复习 --limit 10"},
     {"查询","search:context","关键词",page+" "+search,"逐行查正文，返回文件、行号和行文本","search:context 复习"},
     {"查询","outline","ID","offset limit","提取 Markdown 标题、层级和行号","outline --file 读书笔记"},
@@ -45,17 +45,16 @@ const QList<Command> &commands() {
     {"查询","backlinks","ID",page,"找出链接到指定词条的来源和行号","backlinks --file 读书笔记"},
     {"查询","unresolved","",page,"查找目标不存在的本地链接和图片","unresolved"},
     {"查询","assets","",page,"列出正文引用的图片、实际位置和来源行","assets"},
-    {"编辑","create","标题",targets+" secret mount mkdir new-file "+input,"创建词条；--secret 与 --private 同用时创建私密词条","create 读书笔记 --text \"# 书单\""},
-    {"编辑","mount","ID 路径","mkdir new-file","将文件或目录挂到词条，保留本地正文。--mkdir 新建目录，--new-file 新建文件","mount ID ../资料"},
-    {"编辑","convert-link","ID 路径","recursive","将页面保存到新文件并链接，--recursive 同时转换所有下级页面","convert-link ID ../读书.md"},
-    {"编辑","unmount","ID","recursive","解除挂载，恢复本地正文","unmount ID"},
+    {"编辑","create","标题",targets+" secret mount mkdir "+input,"默认新建图鉴，--owner 图鉴ID 新建词条；--mount 目录 直接关联目录内的 README.md 和 atlas.json，只识别本层未登记的 Markdown；--secret 与 --private 同用","create 读书笔记 --text \"# 书单\""},
+    {"编辑","mount","ID 路径","mkdir","把没有词条的图鉴移入目录，首页为 README.md。已有图鉴用 create 标题 --mount 目录 关联。--mkdir 新建目录","mount 图鉴ID ../资料"},
+    {"编辑","unmount","ID","","解除图鉴挂载，保留外部目录和文件","unmount 图鉴ID"},
     {"编辑","write","ID",edit+" html html-input if-html-match raw standalone","默认保留未变排版。--html 单改排版；--html-input 文件 同时提交两份；--raw 只写正文，原排版可能失效。独立文件用 --standalone 路径","write --file 读书笔记 --input 草稿.md --html-input 草稿.md.html"},
     {"编辑","append","ID",edit,"在正文末尾追加，不自动换行","append --file 读书笔记 --stdin"},
     {"编辑","prepend","ID",edit,"在正文开头插入，不自动换行","prepend --file 读书笔记 --stdin"},
     {"编辑","replace","ID 原文",edit+" all","精确替换唯一片段；--all 替换全部","replace --file 读书笔记 书单 --text 阅读计划"},
     {"编辑","task","ID","line done todo toggle if-match","按行完成、取消或反转一个 Markdown 任务","task --file 读书笔记 --line 3 --done"},
     {"编辑","rename","ID 新标题","if-match","修改标题并重命名正文和排版文件","rename --file 读书笔记 阅读计划"},
-    {"编辑","move","ID",targets+" if-match","移动到同栏父词条、一级根目录或另一所属词条","move --file 读书笔记 --top"},
+    {"编辑","move","ID",targets+" if-match","移动到同栏父项、图鉴根目录或另一图鉴","move --file 读书笔记 --top"},
     {"编辑","copy","ID 新标题",targets+" if-match","复制单个词条及排版，默认放在原词条旁","copy --file 读书笔记 阅读副本"},
     {"编辑","delete","ID","if-match recursive","删除正文和排版。含子项时须指定 --recursive，图片保留","delete --file 阅读副本"},
     {"窗口","status","","","查看当前窗口、文件路径和未保存状态","status --window 窗口ID"},

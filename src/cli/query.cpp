@@ -71,7 +71,7 @@ bool Query::add(QJsonObject row) {
 
 bool Query::scan(const QJsonObject &entry) {
   const auto id = entry["id"].toString(), file = entry["file"].toString();
-  const auto path = MdStore::contentPath(dir, entry);
+  const auto path = dir.absoluteFilePath(file);
   QString body, rich;
   QByteArray rev;
   bool bom;

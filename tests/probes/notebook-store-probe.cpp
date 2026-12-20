@@ -26,7 +26,7 @@ int run(int argc, char **argv) {
     return f.readAll();
   };
   const QString title = "中 [ab] (1) & 2";
-  const auto first = MdStore::allocateEntryFile(title, {("main/" + title + ".md").toCaseFolded()});
+  const auto first = MdStore::allocateAtlas(dir, title, {("main/" + title + "/README.md").toCaseFolded()});
   const auto folder = MdStore::childFolder(first, true);
   check(dir.mkpath(folder), "create nested folder");
   const auto b = MdStore::allocateEntryFile(MdStore::entryBaseName("NUL"), {}, folder);
@@ -40,21 +40,16 @@ int run(int argc, char **argv) {
                                {"kind", "second"},
                                {"id", "s0"},
                                {"owner", "f0"}}};
-  const auto old = MdStore::indexText(items);
+  createTestIndex(dir, items);
+  const auto old = read("notebook.json");
   const QString body =
       "第一行\r\n\r\n![](assets/a.png)\r\n\r\n`![](assets/example.png)`";
-  write("notebook.json", old);
   write(first, body.toUtf8());
   write("main/" + title + ".md", "external");
   {
-    NotebookWindow d(temp.path());
-    QTimer::singleShot(0, [] {
-      if (auto *box =
-              qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
-        box->accept();
-    });
-    check(!d.start() && read("notebook.json") == old &&
-              dir.exists(first), "missing entry aborts open before changing files");
+    QJsonArray current;
+    check(MdStore::readIndex(dir.filePath("notebook.json"), current) && current.size() == 1 &&
+          read("notebook.json") == old && dir.exists(first), "deleted files disappear without rewriting metadata");
   }
   QTextDocument doc;
   doc.setHtml("<b>原始</b>");
@@ -98,7 +93,8 @@ int run(int argc, char **argv) {
     NotebookWindow d(temp.path());
     check(d.start(), "open");
     const auto index = QJsonDocument::fromJson(read("notebook.json")).object();
-    const auto records = index["items"].toArray();
+    QJsonArray records;
+    check(MdStore::readIndex(dir.filePath("notebook.json"), records), "read atlas metadata");
     check(index["version"].toString() == MdStore::Version && records.size() == 2 &&
               records.first().toObject()["private"].toBool() &&
               records.last().toObject()["owner"] == "f0" &&
@@ -110,7 +106,7 @@ int run(int argc, char **argv) {
     check(read(b + ".html").startsWith("<!-- Guidance file version=\"" +
               index["version"].toString().toUtf8() + "\" sha256=\"" + MdStore::hash(read(b)) + "\" -->\n"),
           "entry HTML shares the notebook version and hashes the Markdown bytes");
-    check(read("main/" + title + ".md") == "external" && a.endsWith("-2.md"),
+    check(read("main/" + title + ".md") == "external" && a.endsWith("-2/README.md"),
           "do not overwrite user markdown");
     check(read(a) == body.toUtf8(),
           "relative image path, literal code, CRLF");
@@ -201,7 +197,7 @@ int run(int argc, char **argv) {
     auto *page = d.findChild<QTextEdit *>();
     auto *tree =
         d.findChild<QSplitter *>()->widget(0)->findChild<QTreeWidget *>();
-    check(tree && tree->topLevelItemCount() == 4, "recent, indexed and two discovered pages");
+    check(tree && tree->topLevelItemCount() == 2, "loose files outside atlas directories are not atlases");
     auto *root = tree->currentItem();
     const auto before = read("notebook.json");
     const auto firstFile = root->data(0, EntryFile).toString();
@@ -218,14 +214,14 @@ int run(int argc, char **argv) {
       }
     });
     check(!d.close() && conflict && read(b) == "external edit" &&
-              read("notebook.json") == before && !dir.exists("main/改名.md") &&
+              read("notebook.json") == before && !dir.exists("main/改名/README.md") &&
               root->data(0, EntryFile).toString() == firstFile,
           "conflict prevents partial rename and preserves external edit");
     write(b, original);
     check(MdStore::writeBytes(dir.filePath(firstFile), "another external edit"),
           "external editor replaces file by atomic rename");
     check(d.close() && read(firstFile) == "another external edit" &&
-              dir.exists("main/改名.md") && read("sub/改名/_NUL.md").contains("未保存"),
+              dir.exists("main/改名/README.md") && read("main/改名/_NUL.md").contains("未保存"),
           "retry saves edits without deleting externally changed old path");
   }
   {
@@ -236,9 +232,10 @@ int run(int argc, char **argv) {
         d.findChild<QSplitter *>()->widget(0)->findChild<QTreeWidget *>();
     auto *root = tree->currentItem();
     check(root->text(0) == "改名" &&
-              root->data(0, EntryFile) == "main/改名.md",
+              root->data(0, EntryFile) == "main/改名/README.md",
           "index follows renamed body");
-    write("main/目标.md", "occupied");
+    dir.mkpath("main/目标");
+    write("main/目标/README.md", "occupied");
     root->setText(0, "目标");
     QAction *save = nullptr, *rollback = nullptr;
     for (auto *a : d.findChildren<QAction *>()) {
@@ -249,11 +246,11 @@ int run(int argc, char **argv) {
     }
     check(save && rollback, "actions");
     save->trigger();
-    check(read("main/目标.md") == "occupied" &&
-              dir.exists("main/目标-2.md") && !dir.exists("main/改名.md"),
+    check(read("main/目标/README.md") == "occupied" &&
+              dir.exists("main/目标-2/README.md") && !dir.exists("main/改名/README.md"),
           "rename clears only unchanged old file");
     const auto saved = read("notebook.json");
-    write("main/改名.md", "external replacement");
+    write("main/改名/README.md", "external replacement");
     bool refused = false;
     QTimer::singleShot(0, [&] {
       auto *box =
@@ -269,8 +266,8 @@ int run(int argc, char **argv) {
       });
     });
     rollback->trigger();
-    check(refused && read("main/改名.md") == "external replacement" &&
-              read("notebook.json") == saved && dir.exists("main/目标-2.md"),
+    check(refused && read("main/改名/README.md") == "external replacement" &&
+              read("notebook.json") == saved && dir.exists("main/目标-2/README.md"),
           "rollback cannot overwrite a replacement at the old path");
     check(d.close(), "close after rejected rollback");
   }

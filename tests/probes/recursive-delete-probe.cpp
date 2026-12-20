@@ -19,7 +19,7 @@ static void removeTree(QTreeWidget *view, int answers, int first, int second) {
     auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
     check(box && count < 2 && box->defaultButton() == box->button(QMessageBox::No), "safe default");
     if (count == 0)
-      check(box->text().contains(QString("%1 个一级词条、%2 个二级词条").arg(first).arg(second)),
+      check(box->text().contains(QString("%1 个图鉴、%2 个词条").arg(first).arg(second)),
             "scope includes detached entries");
     else
       check(box->windowTitle() == "再次确认删除", "second confirmation");

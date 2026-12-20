@@ -116,7 +116,7 @@ int run(int argc, char **argv) {
   forward->click();
   key(Qt::Key_Right);
   check(page->textCursor().position() == 7 && !forward->isEnabled(), "forward through child positions");
-  ed->activateLink("first.md");
+  ed->activateLink(QDir(ed->assetDirectory()).relativeFilePath(root.filePath("first.md")));
   app.processEvents();
   key(Qt::Key_Left);
   check(branch->current() == child && page->toPlainText() == "Child text", "file back to notebook entry");

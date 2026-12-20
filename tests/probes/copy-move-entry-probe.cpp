@@ -54,7 +54,7 @@ int run(int argc,char**argv){
  {
  NotebookWindow d(dir);req(d.start(),"start");d.resize(1100,700);d.show();app.processEvents();
  Tree*tree=findTree(&d);Branch*branch=findBranch(&d);auto*page=findPage(&d);req(tree&&branch&&page,"widgets");
- auto*add=findAction(&d,"词条");auto*addSecond=findAction(&d,"二级词条");req(add&&addSecond,"actions");
+ auto*add=findAction(&d,"图鉴");auto*addSecond=findAction(&d,"词条");req(add&&addSecond,"actions");
  add->trigger();commitTitle(tree,"Alpha");
  add->trigger();commitTitle(tree,"Beta");
   Item*alpha=nullptr,*beta=nullptr;for(int i=0;i<tree->topLevelItemCount();++i){auto*it=tree->topLevelItem(i);if(it->text(0)=="Alpha")alpha=it;if(it->text(0)=="Beta")beta=it;}
@@ -132,9 +132,9 @@ int run(int argc,char**argv){
     QTest::keyClick(p,Qt::Key_V,Qt::ControlModifier);
     auto before=p->toPlainText();
     req(before.contains(QChar::ObjectReplacementCharacter),"image before level change");
-    req(runContextAction(t,item,"降低为二级词条","",{"Topic","Nested","Note"}),"cancel lower");
+    req(runContextAction(t,item,"降低为词条","",{"Topic","Nested","Note"}),"cancel lower");
     req(t->currentItem()==item&&b->entries(item).size()==2,"cancel preserves both trees");
-    req(runContextAction(t,item,"降低为二级词条","Beta（顶层）",{"Topic","Nested","Note"}),"lower");
+    req(runContextAction(t,item,"降低为词条","Beta（顶层）",{"Topic","Nested","Note"}),"lower");
     auto *beta=t->currentItem();
     req(beta->text(0)=="Beta"&&b->current()==item&&itemOwner(item)==beta,"lower selected");
     req(item->childCount()==3&&nested->parent()==item&&note->parent()==nested&&sub->parent()==note,
@@ -153,14 +153,14 @@ int run(int argc,char**argv){
     NotebookWindow d(dir);req(d.start(),"restart after lower");d.show();app.processEvents();
     auto *t=findTree(&d);auto *b=findBranch(&d);auto *p=findPage(&d);
     auto *item=b->current();
-    req(item&&item->text(0)=="Topic"&&item->data(0,EntryFile).toString()=="sub/Beta/Topic.md","lower persisted");
+    req(item&&item->text(0)=="Topic"&&item->data(0,EntryFile).toString()=="main/Beta/Topic.md","lower persisted");
     auto *beta=itemOwner(item);
     req(item->childCount()==3&&Tree::isPrivate(item->child(0)),"private nested child persisted");
     req(p->toPlainText().contains("unsaved")&&p->toPlainText().contains(QChar::ObjectReplacementCharacter),"content persisted");
     auto *nested=item->child(0);
     p->moveCursor(QTextCursor::End);
     p->insertPlainText("promotion");
-    req(runContextAction(b,item,"提升为一级词条","根目录"),"promote");
+    req(runContextAction(b,item,"提升为图鉴","根目录"),"promote");
     QTest::keyClick(p,Qt::Key_Z,Qt::ControlModifier);
     req(!p->toPlainText().contains("promotion") && p->toPlainText().contains("unsaved"),
         "undo after promotion");
@@ -173,13 +173,13 @@ int run(int argc,char**argv){
     NotebookWindow d(dir);req(d.start(),"restart after promote");d.show();app.processEvents();
     auto *t=findTree(&d);auto *b=findBranch(&d);
     auto *item=t->currentItem();
-    req(item&&item->text(0)=="Topic"&&item->data(0,EntryFile).toString()==entryFile,"promotion persisted");
+    req(item&&item->text(0)=="Topic"&&item->data(0,EntryFile).toString().endsWith("/README.md"),"promotion persisted");
     auto *nested=b->entries(item).value(0);
     req(nested&&nested->childCount()&&nested->child(0)->data(0,Body).toString()=="nested note","child body persisted");
     req(nested->isHidden() && nested->child(0)->isHidden(), "private branch hidden after level changes");
     findAction(&d,"私密视图")->trigger();
     b->expandItem(nested);app.processEvents();
-    req(runContextAction(b,nested->child(0),"提升为一级词条","Beta"),"promote nested entry");
+    req(runContextAction(b,nested->child(0),"提升为图鉴","Beta"),"promote nested entry");
     req(t->currentItem()->parent()&&t->currentItem()->parent()->text(0)=="Beta"&&
         b->entries(t->currentItem()).size()==1,"promote under another parent");
     req(d.close(),"save nested promotion");

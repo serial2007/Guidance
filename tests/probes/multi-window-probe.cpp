@@ -64,7 +64,7 @@ int run(int argc, char **argv) {
         "second open is read only");
   check(!other->findChild<QTextEdit *>()->isReadOnly() && !second->current() &&
         view<Branch>(*other)->current()->text(0) == "Chapter", "right click keeps original selection");
-  for (const auto &name : {"保存", "剪切", "粘贴", "加粗", "替换", "撤销", "重命名", "词条", "格式化全部"})
+  for (const auto &name : {"保存", "剪切", "粘贴", "加粗", "替换", "撤销", "重命名", "图鉴", "格式化全部"})
     check(!action(*reader, name)->isEnabled(), qPrintable(name));
   auto checkBrowsing = [](NotebookWindow &window) {
     auto *split = qobject_cast<QSplitter *>(window.centralWidget());
@@ -163,9 +163,9 @@ int run(int argc, char **argv) {
     return selected && selected->text(0) == "Renamed";
   }, 4000), "read-only selection follows rename by ID");
   check(source->isReadOnly() && !page->isReadOnly() &&
-        !MdStore::tryWriteLock(data.filePath("main/Renamed.md")), "writer owns renamed file");
+        !MdStore::tryWriteLock(data.filePath("main/Renamed/README.md")), "writer owns renamed file");
   check(QTest::qWaitFor([&] {
-    return view<Branch>(*other)->current()->data(0, EntryFile).toString() == "sub/Renamed/Chapter.md";
+    return view<Branch>(*other)->current()->data(0, EntryFile).toString() == "main/Renamed/Chapter.md";
   }, 4000), "chapter follows renamed folder");
   action(*other, "只读模式")->trigger();
   auto *del = action(*first, "递归删除…");
@@ -189,7 +189,7 @@ int run(int argc, char **argv) {
   reader->close();
   other->close();
   check(a.close(), "close writer");
-  const auto path = data.filePath("sub/Renamed/Chapter.md");
+  const auto path = data.filePath("main/Renamed/Chapter.md");
   NotebookWindow x(data.path(), path), y(data.path(), path);
   check(x.start() && y.start(), "standalone opens");
   auto *p = y.findChild<QTextEdit *>();

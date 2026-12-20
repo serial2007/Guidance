@@ -106,12 +106,12 @@ int run(int argc,char**argv){
  Tree*tree=nullptr;Branch*branch=nullptr;for(auto*w:d.findChildren<QTreeWidget*>()){if(auto*t=dynamic_cast<Tree*>(w))tree=t;if(auto*b=dynamic_cast<Branch*>(w))branch=b;}
  req(tree&&branch,"views exist");req(!tree->isVisible()&&!branch->isVisible(),"entry columns hidden");
  bool newHidden=true,newDisabled=true,autoHidden=true;for(auto*a:d.findChildren<QAction*>()){
-  if(a->text()=="新建词条"){newHidden=a->isVisible()==false;newDisabled=a->isEnabled()==false;}
+  if(a->text()=="新建图鉴"){newHidden=a->isVisible()==false;newDisabled=a->isEnabled()==false;}
   if(a->text()=="自动保存")autoHidden=a->isVisible()==false;
  }
  req(newHidden&&newDisabled,"new entry action hidden disabled");
  req(autoHidden,"autosave action hidden");
- bool toolbtnNewVisible=false;for(auto*b:d.findChildren<QToolButton*>())if(b->text().contains("新建词条")&&b->isVisible())toolbtnNewVisible=true;
+ bool toolbtnNewVisible=false;for(auto*b:d.findChildren<QToolButton*>())if(b->text().contains("新建图鉴")&&b->isVisible())toolbtnNewVisible=true;
  std::cerr<<"toolbtnNewVisible="<<toolbtnNewVisible<<"\n";
  auto*page=static_cast<WritingPage*>(d.findChild<QTextEdit*>());
  QTextCursor c(page->document());c.movePosition(QTextCursor::End);page->setTextCursor(c);QTest::keyClicks(page,"EDITED");app.processEvents();

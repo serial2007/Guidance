@@ -78,13 +78,8 @@ QString entryBaseName(const QString &title) {
     name.prepend('_');
   return name.isEmpty() ? QStringLiteral("未命名") : name;
 }
-QString childFolder(const QString &parentFile, bool second) {
-  if (parentFile.isEmpty())
-    return second ? "sub" : "main";
-  auto stem = parentFile.chopped(3);
-  if (second && stem.startsWith("main/"))
-    stem.replace(0, 5, "sub/");
-  return stem;
+QString childFolder(const QString &parentFile, bool atlasParent) {
+  return atlasParent ? QFileInfo(parentFile).path() : parentFile.chopped(3);
 }
 QString allocateEntryFile(const QString &base, const QSet<QString> &used, const QString &folder) {
   for (int n = 1;; ++n) {
@@ -229,15 +224,50 @@ bool validPath(const QString &file) {
       return false;
   return true;
 }
-QString notebookForFile(const QString &file) {
+QString notebookForFile(const QString &file, const QString &current) {
   auto root = QFileInfo(file).absoluteDir();
+  QStringList candidates;
+  if (!current.isEmpty())
+    candidates.append(current);
   while (root.cdUp()) {
     if (root.exists("notebook.json") && validPath(root.relativeFilePath(file)))
       return root.absolutePath();
+    if (root.exists(".Guidance/notebook.json"))
+      candidates.append(root.filePath(".Guidance"));
+  }
+  candidates.removeDuplicates();
+  for (const auto &book : std::as_const(candidates)) {
+    const QDir dir(book);
+    QByteArray bytes;
+    if (!readBytes(dir.filePath("notebook.json"), bytes))
+      continue;
+    const auto rows = QJsonDocument::fromJson(bytes).object()["atlases"].toArray();
+    for (const auto &v : rows) {
+      const auto path = mountPath(dir, v.toObject()["mount"].toString());
+      if (!path.isEmpty() && validPath("sub/" + QDir(path).relativeFilePath(file)))
+        return book;
+    }
   }
   return {};
 }
-static bool safeParents(const QDir &dir, const QString &file) {
+bool safeParents(const QDir &dir, const QString &file) {
+  // Only atlas discovery expands validated, owner-relative paths into absolute
+  // external names. Recheck the directories in case they changed since load.
+  if (QDir::isAbsolutePath(file)) {
+    if (QDir::cleanPath(file) != file || !file.endsWith(".md", Qt::CaseInsensitive))
+      return false;
+    auto path = QFileInfo(file).absolutePath();
+    while (!QDir(path).isRoot()) {
+      const QFileInfo info(path);
+      if (info.isSymLink() || info.isJunction())
+        return false;
+      const auto parent = info.absolutePath();
+      if (parent == path)
+        return false;
+      path = parent;
+    }
+    return true;
+  }
   if (!validPath(file))
     return false;
   QString path;
@@ -287,100 +317,6 @@ bool copyAssets(const QDir &from, const QDir &to, const QString &body, QString &
   return true;
 }
 
-// Only regular Markdown files participate. Reconstruct missing ancestors in
-// memory, using stable IDs so that reopening a folder doesn't reorder pages.
-bool discover(const QDir &dir, QJsonArray &items) {
-  QHash<QString, int> positions;
-  QHash<QString, QString> ids;
-  QSet<QString> seen;
-  auto add = [&](QJsonObject row) {
-    const auto file = row["file"].toString();
-    const auto key = file.toCaseFolded();
-    if (!safeParents(dir, file) || positions.contains(key) || items.size() >= 100000 ||
-        (row.contains("readOnly") && !row["readOnly"].isBool()) ||
-        (row.contains("mount") && !row["mount"].isString()))
-      return false;
-    if (row["id"].toString().isEmpty())
-      row["id"] = QString::fromLatin1(hash(file.toUtf8()).left(32));
-    const auto id = row["id"].toString();
-    if (seen.contains(id))
-      return false;
-    seen.insert(id);
-    if (!row["title"].isString())
-      row["title"] = QFileInfo(file).completeBaseName();
-    if (!row.contains("kind"))
-      row["kind"] = file.startsWith("main/") ? "first" : "second";
-    if (row["kind"] != (file.startsWith("main/") ? "first" : "second"))
-      return false;
-    ids.insert(key, id);
-    positions.insert(key, items.size());
-    items.append(row);
-    return true;
-  };
-  const auto original = items;
-  items = {};
-  for (const auto &v : original)
-    if (!add(v.toObject()))
-      return false;
-  auto ensure = [&](const QString &file) {
-    if (positions.contains(file.toCaseFolded()))
-      return true;
-    QJsonObject row{{"file", file}};
-    if (!dir.exists(file))
-      row["implicit"] = true;
-    return add(row);
-  };
-  for (const auto &root : {"main", "sub"}) {
-    if (!safeDir(dir, root))
-      return false;
-    QDirIterator it(dir.filePath(root), QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
-    while (it.hasNext()) {
-      const auto file = dir.relativeFilePath(it.next());
-      if (validPath(file) && !ensure(file))
-        return false;
-    }
-  }
-  for (int i = 0; i < items.size(); ++i) {
-    auto row = items.at(i).toObject();
-    const auto file = row["file"].toString();
-    auto folder = QFileInfo(file).path();
-    const bool second = row["kind"] == "second";
-    QString owner, parent;
-    if (second) {
-      auto probe = folder;
-      while (probe != "sub") {
-        owner = ids.value(("main/" + probe.mid(4) + ".md").toCaseFolded());
-        if (!owner.isEmpty())
-          break;
-        probe = QFileInfo(probe).path();
-      }
-      if (owner.isEmpty()) {
-        const auto fallback = QString("main/") + (folder == "sub" ? "Unfiled" : folder.section('/', 1, 1)) + ".md";
-        if (!ensure(fallback))
-          return false;
-        owner = ids.value(fallback.toCaseFolded());
-        probe = folder == "sub" ? folder : folder.section('/', 0, 1);
-      }
-      if (!seen.contains(row["owner"].toString()))
-        row["owner"] = owner;
-      if (folder != probe)
-        parent = folder + ".md";
-    } else if (folder != "main") {
-      parent = folder + ".md";
-    }
-    if (!seen.contains(row["parent"].toString()))
-      row.remove("parent");
-    if (!parent.isEmpty() && !row.contains("parent")) {
-      if (!ensure(parent))
-        return false;
-      row["parent"] = ids.value(parent.toCaseFolded());
-    }
-    if (!row.contains("parent"))
-      row["parent"] = "";
-    items[i] = row;
-  }
-  return true;
-}
 bool writeBytes(const QString &path, const QByteArray &data, QString *error) {
   QSaveFile file(path);
   if (data.size() > MaxBytes || QFileInfo(path).isSymLink() ||
@@ -395,27 +331,6 @@ bool writeBytes(const QString &path, const QByteArray &data, QString *error) {
     return false;
   }
   return true;
-}
-
-QByteArray indexText(const QJsonArray &items) {
-  return QJsonDocument(QJsonObject{{"version", Version}, {"items", items}}).toJson();
-}
-
-bool readIndex(const QString &path, QJsonArray &items, QByteArray *revision, QString *version) {
-  QByteArray bytes;
-  if (!readBytes(path, bytes))
-    return false;
-  const auto obj = QJsonDocument::fromJson(bytes).object();
-  static const QRegularExpression validVersion(R"(^[0-9]+$)");
-  const auto format = obj["version"].toString();
-  if (!obj["items"].isArray() || !validVersion.match(format).hasMatch())
-    return false;
-  if (version)
-    *version = format;
-  if (revision)
-    *revision = hash(bytes);
-  items = obj["items"].toArray();
-  return discover(QFileInfo(path).absoluteDir(), items);
 }
 
 bool readEntry(const QDir &dir, const QString &file, QString &body,
@@ -510,6 +425,27 @@ bool SaveBatch::stageFileStyle(const QString &file, const QByteArray &textRevisi
   return true;
 }
 
+SaveBatch::~SaveBatch() {
+  // A failed rename must not reserve its intended name on the next attempt.
+  for (auto it = createdFolders.crbegin(); it != createdFolders.crend(); ++it)
+    QDir().rmdir(*it);
+}
+
+bool SaveBatch::prepareDirectory(const QDir &dir, const QString &folder) {
+  if (!safeParents(dir, folder + "/page.md"))
+    return false;
+  const auto target = dir.absoluteFilePath(folder);
+  if (QFileInfo(target).isDir())
+    return true;
+  const auto parent = QFileInfo(target).absolutePath();
+  if (!QFileInfo(parent).isDir() && (parent == target || !prepareDirectory(dir, parent)))
+    return false;
+  if (!QDir().mkdir(target))
+    return false;
+  createdFolders.append(target);
+  return true;
+}
+
 bool SaveBatch::stage(const QString &path, std::optional<QByteArray> bytes,
                       QString &error, const QByteArray *expected) {
   const QFileInfo info(path);
@@ -576,6 +512,7 @@ bool SaveBatch::commit(QString &error) {
     return false;
   }
   changes.clear();
+  createdFolders.clear();
   return true;
 }
 
@@ -623,19 +560,26 @@ void removeEntry(const QDir &dir, const QString &file,
   if (!QFileInfo::exists(path) && !readFileStyle(path, revision).html.isEmpty())
     QFile::remove(dir.filePath(richFile(file)));
 }
+QString snapshotName(const QString &file) {
+  if (QDir::isRelativePath(file))
+    return file;
+  return "sub/" + QString::fromLatin1(hash(file.toUtf8())) + ".md";
+}
 bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
               QString &error, const QHash<QString, QByteArray> *expected) {
   SaveBatch batch;
-  auto copy = [&](const QString &name) {
+  auto copy = [&](const QString &name, const QString &cached) {
+    const auto source = from.filePath(expected ? cached : name);
+    const auto target = to.filePath(expected ? name : cached);
     QByteArray bytes;
-    if (!readBytes(from.filePath(name), bytes)) {
-      error = "无法读取：" + from.filePath(name);
+    if (!readBytes(source, bytes)) {
+      error = "无法读取：" + source;
       return false;
     }
     // The session-only snapshot is published only after the entire copy
     // succeeds. Avoid a synchronous disk commit for every temporary file.
     if (!expected) {
-      QFile file(to.filePath(name));
+      QFile file(target);
       if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly,
                      QFileDevice::ReadOwner | QFileDevice::WriteOwner) ||
           file.write(bytes) != bytes.size() || !file.flush()) {
@@ -645,14 +589,20 @@ bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
       return true;
     }
     const auto revision = expected->value(name);
-    return batch.stage(to.filePath(name), std::move(bytes), error, &revision);
+    return batch.stage(target, std::move(bytes), error, &revision);
   };
   for (const auto &file : files) {
-    if (!safeParents(from, file) || !prepareFolder(to, QFileInfo(file).path()) || !copy(file))
+    const auto cached = snapshotName(file);
+    const bool meta = file.endsWith("/atlas.json");
+    const auto source = expected ? cached : file;
+    if (!safeParents(from, meta ? QFileInfo(source).path() + "/README.md" : source) ||
+        !prepareFolder(to, QFileInfo(expected ? file : cached).path()) || !copy(file, cached))
       return false;
+    if (meta)
+      continue;
     const auto cache = richFile(file);
-    if (QFileInfo::exists(from.filePath(cache))) {
-      if (!copy(cache))
+    if (QFileInfo::exists(from.filePath(expected ? richFile(cached) : cache))) {
+      if (!copy(cache, richFile(cached)))
         return false;
     } else if (expected) {
       const auto revision = expected->value(cache);
@@ -660,6 +610,12 @@ bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
         return false;
     }
   }
-  return copy("notebook.json") && batch.commit(error);
+  if (expected) {
+    for (auto it = expected->cbegin(); it != expected->cend(); ++it)
+      if (it.key().endsWith("/atlas.json") && !files.contains(it.key()) &&
+          !batch.stage(to.filePath(it.key()), std::nullopt, error, &it.value()))
+        return false;
+  }
+  return copy("notebook.json", "notebook.json") && batch.commit(error);
 }
 } // namespace MdStore

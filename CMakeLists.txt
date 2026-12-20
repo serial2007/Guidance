@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.17)
 project(Guidance LANGUAGES CXX)
 if(NOT DEFINED GUIDANCE_FORMAT_VERSION)
-  set(GUIDANCE_FORMAT_VERSION "20261220")
+  set(GUIDANCE_FORMAT_VERSION "2026122001")
 endif()
 if(NOT GUIDANCE_FORMAT_VERSION MATCHES "^[0-9]+$")
   message(FATAL_ERROR "GUIDANCE_FORMAT_VERSION must contain only digits")
@@ -50,6 +50,7 @@ add_library(GuidanceSupport OBJECT
     src/storage/epub.cpp
     src/storage/imagefiles.cpp
     src/storage/mdstore.cpp
+    src/storage/atlas.cpp
     src/storage/mount.cpp
     ${md}/qmarkdowntextedit.cpp
     ${md}/markdownhighlighter.cpp

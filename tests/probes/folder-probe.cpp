@@ -9,8 +9,9 @@ int run(int argc, char **argv) {
   dataDirectory() = temp.path();
   initializePreferences(preferences());
   auto check = [](bool ok, const char *message) { if (!ok) qFatal("%s", message); };
-  const auto file = dir.filePath("目录/正文.md");
-  check(dir.mkpath("目录") && MdStore::writeBytes(file, "text"), "fixture");
+  const auto file = dir.filePath("正文.md");
+  check(dir.mkpath("目录") && MdStore::writeBytes(dir.filePath("目录/隐藏.md"), "nested") &&
+        MdStore::writeBytes(file, "text"), "fixture");
   NotebookWindow window(temp.path(), temp.path());
   check(window.start(), "open folder");
   window.show();
@@ -19,8 +20,9 @@ int run(int argc, char **argv) {
   check(window.findChild<QToolButton *>("firstColumnVisible")->isHidden(), "hide first column");
   auto *model = qobject_cast<QFileSystemModel *>(view->model());
   check(model && QTest::qWaitFor([&] { return model->rowCount(view->rootIndex()) == 1; }), "directory");
-  view->expand(model->index(dir.filePath("目录")));
-  check(QTest::qWaitFor([&] { return view->visualRect(model->index(file)).isValid(); }), "nested file");
+  check(!view->itemsExpandable() && QTest::qWaitFor([&] {
+    return view->visualRect(model->index(file)).isValid();
+  }), "only direct files");
   QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->visualRect(model->index(file)).center());
   auto *page = window.findChild<QTextEdit *>();
   check(page->toPlainText() == "text", "open file");

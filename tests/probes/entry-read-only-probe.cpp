@@ -22,6 +22,7 @@ static void toggle(QTreeWidget *view, Item *item, bool checked) {
       }
     check(canReveal, "reveal must target the clicked entry even under inherited protection");
     for (auto *action : menu->actions()) {
+      check(action->text() != "软链接", "unexpected mount menu");
       if (!action->text().startsWith("只读"))
         continue;
       check(action->isEnabled() && action->isChecked() == checked, "wrong local protection state");
@@ -47,10 +48,10 @@ int run(int argc, char **argv) {
   QJsonArray rows;
   const QByteArray body = "## Title\n\nProtected text\n";
   auto add = [&](QString id, QString parent = {}, QString owner = {}) {
-    const QString folder = id == "section" ? "sub/book/part/chapter" :
-                           id == "chapter" ? "sub/book/part" : id == "part" ? "main/book" : "main";
+    const QString folder = id == "section" ? "main/part/chapter" :
+                           id == "chapter" ? "main/part" : "main/" + id;
     dir.mkpath(folder);
-    const auto file = folder + "/" + id + ".md";
+    const auto file = folder + "/" + (owner.isEmpty() ? "README" : id) + ".md";
     check(MdStore::writeBytes(dir.filePath(file), body), "create fixture");
     rows.append(QJsonObject{{"id", id}, {"title", id}, {"parent", parent}, {"owner", owner},
                             {"kind", owner.isEmpty() ? "first" : "second"}, {"file", file}});
@@ -60,8 +61,8 @@ int run(int argc, char **argv) {
   add("chapter", {}, "part");
   add("section", "chapter", "part");
   add("other");
-  check(MdStore::writeBytes(dir.filePath("notebook.json"), MdStore::indexText(rows)), "create index");
-  const auto file = dir.filePath("sub/book/part/chapter/section.md");
+  createTestIndex(dir, rows);
+  const auto file = dir.filePath("main/part/chapter/section.md");
   {
     NotebookWindow window(root.path());
     check(window.start("section"), "open section");
@@ -139,22 +140,44 @@ int run(int argc, char **argv) {
     check(window.close(), "close fixture");
   }
   {
-    QJsonArray saved;
-    const auto index = dir.filePath("notebook.json");
-    check(MdStore::readIndex(index, saved), "read index");
-    const auto target = dir.filePath("external.md");
+    check(dir.mkpath("external"), "create external directory");
+    const auto target = dir.filePath("external/page.md");
     check(MdStore::writeBytes(target, "Mounted page"), "write target");
-    for (int i = 0; i < saved.size(); ++i) {
-      auto row = saved.at(i).toObject();
-      if (row["id"] == "other") {
-        row["mount"] = "external.md";
-        saved[i] = row;
-      }
-    }
-    check(MdStore::writeBytes(index, MdStore::indexText(saved)), "mount page");
+    const QJsonObject request{{"notebook",root.path()},{"command","mount"},{"arg","other"},{"second","external"}};
+    check(Cli::notebook(request, {}, {})["ok"].toBool(), "mount directory");
     NotebookWindow linked(root.path());
-    check(linked.start("other"), "start mounted page");
+    check(linked.start("other"), "start mounted album");
+    linked.resize(1450, 900);
+    linked.show();
+    app.processEvents();
     auto *page = linked.findChild<QTextEdit *>();
+    check(page->toPlainText().contains("Protected text"), "album retains local body");
+    Branch *branch = nullptr;
+    for (auto *widget : linked.findChildren<QWidget *>())
+      if (auto *b = dynamic_cast<Branch *>(widget))
+        branch = b;
+    check(branch && branch->topLevelItemCount() == 1, "ordinary entry tree");
+    check(dir.mkpath("external/skip") && MdStore::writeBytes(dir.filePath("external/skip/hidden.md"), "hidden") &&
+          MdStore::writeBytes(dir.filePath("main/book/deferred.md"), "inactive") &&
+          MdStore::writeBytes(dir.filePath("external/added.md"), "added"), "external change");
+    check(QTest::qWaitFor([&] {
+      return branch->topLevelItemCount() == 2 && !branch->findItems("added", Qt::MatchExactly).isEmpty();
+    }), "detect new file without descending into folders");
+    check(dir.rename("external/added.md", "external/moved.md") && QTest::qWaitFor([&] {
+      return branch->topLevelItemCount() == 2 && !branch->findItems("moved", Qt::MatchExactly).isEmpty();
+    }), "detect external rename");
+    check(dir.remove("external/moved.md") && QTest::qWaitFor([&] {
+      return branch->topLevelItemCount() == 1;
+    }), "detect removal");
+    auto *book = branch->owner()->treeWidget()->findItems("book", Qt::MatchExactly).value(0);
+    check(book && branch->entries(book).isEmpty(), "inactive atlas is not scanned");
+    auto *tree = book->treeWidget();
+    tree->setCurrentItem(book);
+    check(QTest::qWaitFor([&] {
+      return !branch->findItems("deferred", Qt::MatchExactly).isEmpty();
+    }), "discover on selection");
+    tree->setCurrentItem(tree->findItems("other", Qt::MatchExactly).value(0));
+    branch->setCurrentItem(branch->topLevelItem(0));
     check(!page->isReadOnly() && page->toPlainText() == "Mounted page", "load mounted content");
     check(!MdStore::tryWriteLock(target), "lock physical target");
     page->insertPlainText("edited ");
@@ -163,8 +186,14 @@ int run(int argc, char **argv) {
         a->trigger();
     QByteArray raw;
     check(MdStore::readBytes(target, raw) && raw.contains("edited"), "write linked content");
-    check(MdStore::readBytes(dir.filePath("main/other.md"), raw) && raw == body, "preserve local page");
-    check(linked.close() && MdStore::tryWriteLock(target), "release mount");
+    branch->current()->setText(0, "renamed");
+    for (auto *a : linked.findChildren<QAction *>())
+      if (a->text() == "保存")
+        a->trigger();
+    check(!dir.exists("external/sub") && !dir.exists(target) && dir.exists("external/renamed.md"),
+          "rename directly in the external directory");
+    check(MdStore::readBytes(dir.filePath("external/README.md"), raw) && raw == body, "preserve local page");
+    check(linked.close() && MdStore::tryWriteLock(dir.filePath("external/renamed.md")), "release mount");
   }
   NotebookWindow reopened(root.path());
   check(reopened.start("section") && reopened.findChild<QTextEdit *>()->isReadOnly(), "protection lost on reopen");

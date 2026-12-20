@@ -39,10 +39,10 @@ int run(int argc, char **argv) {
         }
       check(false, "missing close button");
     };
-    closePane("关闭词条");
+    closePane("关闭图鉴");
     check(!first->isChecked() && split->widget(0)->isHidden() && !split->widget(1)->isHidden(),
           "hide first");
-    closePane("关闭二级词条");
+    closePane("关闭词条");
     check(!second->isChecked() && split->widget(1)->isHidden() && split->widget(2)->isVisible(),
           "hide both");
     first->click();

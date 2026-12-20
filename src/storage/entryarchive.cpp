@@ -217,7 +217,7 @@ bool write(const QString &file, const QDir &data, Tree *tree, Branch *branch,
         QSet<QString> refs;
         references(body, rich, refs);
         const auto path = item->data(0, EntryFile).toString();
-        const auto base = path.isEmpty() ? data : QFileInfo(data, "../" + path).absoluteDir();
+        const auto base = path.isEmpty() ? data : QFileInfo(QDir(data.filePath("..")), path).absoluteDir();
         for (const auto &ref : refs) {
           if (sources.contains(ref) && sources.value(ref) != base) {
             QByteArray a, b;
@@ -330,12 +330,12 @@ bool read(const QString &file, const QDir &data, Tree *tree, Branch *branch,
             : destination ? destination
                           : tree->currentEntry();
     if (!owner) {
-      error = "请先选择接收二级词条的一级词条。";
+      error = "请先选择接收词条的图鉴。";
       return false;
     }
   } else if (scope == "first") {
     if (isSecondLevel(destination)) {
-      error = "请选择一级词条，或从文件菜单加载到根目录。";
+      error = "请选择图鉴，或从文件菜单加载到根目录。";
       return false;
     }
     parent = destination;

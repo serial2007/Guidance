@@ -51,7 +51,7 @@ static void captionClicks(const QTemporaryDir &root) {
   const auto dir = root.filePath("资料/词库");
   check(QDir().mkpath(dir), "create notebook root");
   const QString title = "服务原语的执行次序 · 第 26 页";
-  const QString href = "../../../class/大三上/计算机网络原理/第2章%20网络体系结构.pdf#page=26";
+  const QString href = "../../../../class/大三上/计算机网络原理/第2章%20网络体系结构.pdf#page=26";
   const auto file = root.filePath("class/大三上/计算机网络原理/第2章 网络体系结构.pdf");
   check(QDir().mkpath(QFileInfo(file).absolutePath()) && MdStore::writeBytes(file, "test"), "create slide");
   NotebookWindow window(dir);
@@ -350,33 +350,33 @@ int run(int argc, char **argv) {
   page = dynamic_cast<WritingPage *>(library.findChild<QTextEdit *>());
   check(editor && page, "library editor");
   page->insertPlainText("original entry");
-  editor->activateLink("../index.md");
+  editor->activateLink(QDir(editor->assetDirectory()).relativeFilePath(root.filePath("index.md")));
   check(windows() == QSet<NotebookWindow *>{&library} && library.windowTitle().contains("index.md"),
         "open notebook file in place");
   editor->activateLink("子%20dir/child.md#target");
   check(windows() == QSet<NotebookWindow *>{&library} && library.windowTitle().contains("child.md") &&
         page->textCursor().block().text() == "Target", "navigate within notebook in place");
-  editor->activateLink("../main/今天.md");
+  editor->activateLink("../main/今天/README.md");
   check(windows() == QSet<NotebookWindow *>{&library} && page->toPlainText() == "original entry" &&
         !page->pureMarkdown, "managed entry returns to library editor");
   auto *readOnly = editor->fileActions().readOnly;
   readOnly->trigger();
-  editor->activateLink("../index.md");
+  editor->activateLink(QDir(editor->assetDirectory()).relativeFilePath(root.filePath("index.md")));
   check(readOnly->isChecked() && page->isReadOnly() && MdStore::tryWriteLock(first),
         "manual read-only follows entry to file without holding its lock");
   auto occupied = MdStore::tryWriteLock(child);
   check(bool(occupied), "lock second document");
   editor->activateLink("子%20dir/child.md");
-  editor->activateLink("../main/今天.md");
+  editor->activateLink("../main/今天/README.md");
   check(page->isReadOnly() && page->toPlainText() == "original entry" &&
-        MdStore::tryWriteLock(root.filePath("main/今天.md")), "manual mode survives locked file");
+        MdStore::tryWriteLock(root.filePath("main/今天/README.md")), "manual mode survives locked file");
   readOnly->trigger();
   check(!page->isReadOnly(), "manual mode clears on request");
-  editor->activateLink("../子%20dir/child.md");
+  editor->activateLink("../../子%20dir/child.md");
   check(page->isReadOnly(), "lock conflict restricts file");
-  editor->activateLink("../index.md");
+  editor->activateLink(QDir(editor->assetDirectory()).relativeFilePath(root.filePath("index.md")));
   check(!page->isReadOnly() && !readOnly->isChecked(), "temporary read-only ends on navigation");
-  editor->activateLink("main/今天.md");
+  editor->activateLink("main/今天/README.md");
   occupied.reset();
   auto insert = [&](int kind, const QString &fragment = {}) {
     QTimer::singleShot(0, &library, [&] {
@@ -411,7 +411,7 @@ int run(int argc, char **argv) {
   check(!preferences().value("relativeFileLinks", true).toBool() &&
         hrefAt(QFileInfo(special).fileName()).startsWith("file:"), "disable relative links");
   insert(2, "#^intro");
-  check(hrefAt("今天") == "今天.md#^intro",
+  check(hrefAt("今天") == "README.md#^intro",
         "page links keep a relative path and separate block fragment");
   return 0;
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "storage/filelink.h"
+#include "storage/mdstore.h"
 #include "app/tree.h"
 #include <chrono>
 
@@ -163,8 +164,7 @@ public:
     if (file.isEmpty())
       return;
     // A managed entry must never bypass its privacy flag via File > Open.
-    const auto relative = QFileInfo(index).absoluteDir().relativeFilePath(file);
-    if (!relative.startsWith("main/") && !relative.startsWith("sub/"))
+    if (MdStore::notebookForFile(file, QFileInfo(index).absolutePath()).isEmpty())
       visit("file:" + file);
   }
   void reconcile(const QHash<QString, Item *> &visible, const QHash<QString, QString> &renamed = {}) {

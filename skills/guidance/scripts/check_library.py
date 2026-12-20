@@ -28,13 +28,68 @@ def read(path):
     return path.read_bytes()
 
 
+def mount_root(root, link):
+    uri = urlsplit(link)
+    require(uri.scheme in ("", "file") and not uri.netloc, "挂载路径无效")
+    path = unquote(uri.path)
+    if os.name == "nt" and re.match(r"^/[A-Za-z]:/", path):
+        path = path[1:]
+    target = Path(os.path.abspath(root / path))
+    require(target.is_dir() and not any(redirected(p) for p in [target, *target.parents]),
+            "挂载目录缺失或为链接")
+    return target
+
+
 def index(root):
+    root = root.absolute()
     doc = json.loads(read(root / "notebook.json").decode("utf-8-sig"))
     require(isinstance(doc, dict) and isinstance(doc.get("version"), str)
             and re.fullmatch("[0-9]+", doc["version"]), "笔记本版本字段无效")
-    rows = doc.get("items")
-    require(isinstance(rows, list) and len(rows) <= 100000, "items 类型或数量错误")
-    items, paths = {}, set()
+    refs = doc.get("atlases")
+    require(isinstance(refs, list) and len(refs) <= 100000, "缺少 atlases，请先按 MIGRATE.md 手动迁移")
+    rows, items, paths = [], {}, set()
+    for ref in refs:
+        require(isinstance(ref, dict) and ("directory" in ref) != ("mount" in ref), "图鉴引用无效")
+        if "mount" in ref:
+            require(isinstance(ref["mount"], str) and ref["mount"], "挂载路径无效")
+            base = mount_root(root, ref["mount"])
+        else:
+            name = ref["directory"]
+            require(isinstance(name, str) and re.fullmatch(r"main/[^./\\:][^/\\:]*", name), "图鉴目录无效")
+            base = root / name
+            require(not redirected(base) and not redirected(base.parent), "图鉴目录为链接")
+        data = json.loads(read(base / "atlas.json").decode("utf-8-sig"))
+        require(isinstance(data, dict) and isinstance(data.get("items"), list)
+                and isinstance(data.get("version"), str) and data["version"].isdigit(), "图鉴元数据无效")
+        require(not {"mount", "owner", "parent"}.intersection(data), "图鉴属性不应包含日记本引用")
+        entries = data.pop("items")
+        rows.append(dict(data, kind="first", parent=ref.get("parent", ""), file="README.md", base=base))
+        known = {"readme.md"}
+        for row in entries:
+            require(isinstance(row, dict) and isinstance(row.get("file"), str)
+                    and not {"kind", "owner", "mount"}.intersection(row), "词条记录无效")
+            name = row["file"]
+            require(name.casefold() not in known and name.lower().endswith(".md")
+                    and all(part and not part.startswith(".") and part.lower() != "assets"
+                            and not re.search(r"[\\:\x00]", part) for part in name.split("/")),
+                    "词条路径无效或重复")
+            known.add(name.casefold())
+            target = base / name
+            for parent in Path(name).parents:
+                require(not redirected(base / parent), "词条目录为链接或联接")
+            require(not redirected(target), "词条文件为链接或联接")
+            if target.exists():
+                rows.append(dict(row, kind="second", owner=data.get("id"), base=base))
+            elif target.with_suffix("").is_dir():
+                rows.append(dict(row, kind="second", owner=data.get("id"), base=base, implicit=True))
+        for file in base.iterdir():
+            if (file.suffix.lower() != ".md" or file.name.startswith(".") or redirected(file)
+                    or not file.is_file() or file.name.casefold() in known):
+                continue
+            key = hashlib.sha256(f"{data.get('id')}/{file.name}".encode()).hexdigest()[:32]
+            rows.append(dict(kind="second", owner=data.get("id"), base=base, id=key,
+                             title=file.stem, file=file.name))
+        require(len(rows) <= 100000, "词条过多")
     for n, row in enumerate(rows):
         require(isinstance(row, dict), f"items[{n}] 不是对象")
         for key in ("id", "title", "file", "kind", "parent", "owner"):
@@ -42,20 +97,21 @@ def index(root):
         uid, name = row.get("id"), row.get("file", "")
         require(uid and uid not in items and "title" in row, f"items[{n}] ID 重复或缺少字段")
         require(row.get("kind") in ("first", "second"), f"{uid} 类型无效")
-        prefix = "main" if row["kind"] == "first" else "sub"
-        require(name.startswith(prefix + "/") and name.lower().endswith(".md")
+        base = row["base"]
+        require(name.lower().endswith(".md")
                 and all(part and not part.startswith(".") and part.lower() != "assets"
                         and not re.search(r"[\\:\x00]", part) for part in name.split("/")),
                 f"{uid} 路径无效")
         require(isinstance(row.get("readOnly", False), bool) and isinstance(row.get("mount", ""), str),
                 f"{uid} 只读或链接字段无效")
-        require(name.casefold() not in paths, f"{uid} 文件路径冲突")
-        paths.add(name.casefold())
+        key = str(base / name).casefold()
+        require(key not in paths, f"{uid} 文件路径冲突")
+        paths.add(key)
         items[uid] = row
     for uid, row in items.items():
         owner = row.get("owner", "")
         if row["kind"] == "first":
-            require(not owner, f"{uid} 一级词条含 owner")
+            require(not owner, f"{uid} 图鉴含 owner")
         else:
             require(items.get(owner, {}).get("kind") == "first", f"{uid} owner 无效")
         seen = {uid}
@@ -132,19 +188,22 @@ def main():
         items = index(root)
         selected = list(dict.fromkeys(args.id)) if args.id else list(items)
         require(all(uid in items for uid in selected), "指定的 ID 不在索引中")
-        for path in (root / "main", root / "sub"):
-            require(not redirected(path), "条目目录为链接或联接，跳过读取")
     except (OSError, ValueError) as exc:
         print(f"索引检查失败：{exc}")
         return 2
     errors = 0
     for uid in selected:
-        path = root / items[uid]["file"]
         try:
+            row = items[uid]
+            base = row["base"]
+            path = base / row["file"]
             parent = path.parent
-            while parent != root:
+            while parent != base:
                 require(not redirected(parent), "条目目录为链接或联接")
                 parent = parent.parent
+            if row.get("implicit") and not path.exists() and path.with_suffix("").is_dir():
+                print(f"{uid} implicit")
+                continue
             raw = read(path)
             body = raw.decode("utf-8-sig")
             status = cache_status(path.with_name(path.name + ".html"), raw)

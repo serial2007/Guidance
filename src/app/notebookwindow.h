@@ -117,13 +117,6 @@ class NotebookWindow : public QMainWindow {
   QJsonArray baseIndex;
   QHash<QString, MdStore::WriteLock> entryLocks;
   MdStore::WriteLock fileLock;
-  struct MountedPage {
-    QString file, body, rich;
-    QByteArray revision, styleRevision;
-    bool bom = false, dirty = false;
-    MdStore::WriteLock lock;
-  };
-  QHash<QString, MountedPage> mounts;
   bool manualReadOnly = false;
   inline static bool privateView = false;
   bool restoringSelection = false;
@@ -147,7 +140,41 @@ class NotebookWindow : public QMainWindow {
       *this = {name, info.size(), info.lastModified(), info.metadataChangeTime()};
       return true;
     }
-  } indexStamp, bodyStamp, styleStamp, fileIndexStamp;
+  } indexStamp, bodyStamp, styleStamp, directoryStamp;
+  QHash<QString, FileStamp> atlasStamps;
+  QFileSystemWatcher atlasWatcher;
+  bool directoryChanged = false;
+  void watchVisibleDirectory() {
+    QString folder;
+    if (libraryLoaded && !markdownFileMode && branch->owner() && !split->widget(1)->isHidden()) {
+      const auto file = branch->owner()->data(0, EntryFile).toString();
+      if (!file.isEmpty())
+        folder = QFileInfo(QFileInfo(path).absoluteDir(), file).absolutePath();
+    }
+    const auto current = atlasWatcher.directories();
+    for (const auto &name : current)
+      if (name != folder)
+        atlasWatcher.removePath(name);
+    if (folder.isEmpty()) {
+      directoryStamp = {};
+      directoryChanged = false;
+    } else {
+      if (!current.contains(folder))
+        atlasWatcher.addPath(folder);
+      directoryChanged |= directoryStamp.update(folder);
+    }
+  }
+  bool structureChanged() {
+    bool changed = indexStamp.update(path);
+    changed |= std::exchange(directoryChanged, false);
+    const auto dir = QFileInfo(path).absoluteDir();
+    // The selected atlas inherits access flags from its ancestors.
+    for (auto *owner = branch->owner(); owner; owner = owner->parent()) {
+      const auto file = dir.filePath(MdStore::atlasMetadata(owner->data(0, EntryFile).toString()));
+      changed |= atlasStamps[file].update(file);
+    }
+    return changed;
+  }
   bool dirty = false;
   bool structureDirty = false;
   bool autoSave = true;
@@ -183,14 +210,15 @@ class NotebookWindow : public QMainWindow {
     auto *create = bar->addAction(text->icon("M4 12h16M12 4v16"), "新建文件", this,
                                   [this] { newMarkdownFromDialog(); });
     create->setToolTip("新建文件");
-    bar->addAction("折叠", folderView, &QTreeView::collapseAll);
+    folderView->setRootIsDecorated(false);
+    folderView->setItemsExpandable(false);
     folderView->setObjectName("folderFiles");
     folderView->setAccessibleName("文件");
     folderView->setHeaderHidden(true);
     folderView->setEditTriggers(QAbstractItemView::NoEditTriggers);
     folderView->setUniformRowHeights(true);
     folderModel = new QFileSystemModel(folderView);
-    folderModel->setFilter(QDir::AllDirs | QDir::Files | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+    folderModel->setFilter(QDir::Files | QDir::NoDotAndDotDot | QDir::NoSymLinks);
     folderModel->setNameFilterDisables(false);
     folderModel->setNameFilters({"*.md", "*.markdown", "*.mdown", "*.mkd", "*.mkdn", "*.mdwn",
                                  "*.txt", "*.text", "*.log", "README"});
@@ -267,10 +295,10 @@ class NotebookWindow : public QMainWindow {
     if (rollbackAction)
       rollbackAction->setEnabled(false);
   }
-  void rememberCache(const QDir &dir, const QString &file) {
+  void rememberCache(const QDir &dir, const QString &file, bool fromSnapshot = false) {
     const auto name = MdStore::richFile(file);
     QByteArray bytes;
-    if (MdStore::readBytes(dir.filePath(name), bytes))
+    if (MdStore::readBytes(dir.filePath(fromSnapshot ? MdStore::richFile(MdStore::snapshotName(file)) : name), bytes))
       cacheRevisions.insert(name, MdStore::hash(bytes));
     else
       cacheRevisions.remove(name);
@@ -292,13 +320,16 @@ class NotebookWindow : public QMainWindow {
     for (auto it = revisions.cbegin(); it != revisions.cend(); ++it)
       if (it.value().isEmpty())
         snapshotFiles.remove(it.key());
+    for (const auto &v : std::as_const(baseIndex))
+      if (v.toObject()["kind"] == "first")
+        snapshotFiles.insert(MdStore::atlasMetadata(v.toObject()["file"].toString()));
     if (!MdStore::snapshot(QFileInfo(path).absoluteDir(), QDir(snap), snapshotFiles, error)) {
       removeSnapshot();
       return false;
     }
     snapshotValid = true;
     for (const auto &file : std::as_const(snapshotFiles))
-      rememberCache(QDir(snap), file);
+      rememberCache(QDir(snap), file, true);
     if (rollbackAction)
       rollbackAction->setEnabled(true);
     return true;
@@ -368,9 +399,17 @@ class NotebookWindow : public QMainWindow {
     const QString storedFile = item->data(0, EntryFile).toString();
     const QString storedTitle = item->data(0, EntryTitle).toString();
     auto *parent = item->parent() ? item->parent() : itemOwner(item);
-    const auto folder = MdStore::childFolder(pending.files.value(parent), isSecondLevel(item));
+    const bool atlas = !isSecondLevel(item);
+    QString home;
+    if (atlas) {
+      const bool keep = storedFile.endsWith("/README.md") &&
+                        (storedTitle == title || !item->data(0, Mount).toString().isEmpty());
+      home = keep ? storedFile : MdStore::allocateAtlas(QDir(dir), entryBaseName(title), pending.used);
+    }
+    const auto folder = atlas ? QFileInfo(home).path()
+                              : MdStore::childFolder(pending.files.value(parent), !item->parent());
     if (!pending.folders.contains(folder)) {
-      if (!MdStore::prepareFolder(QDir(dir), folder)) {
+      if (!pending.batch.prepareDirectory(QDir(dir), folder)) {
         pending.error = "无法创建目录：" + folder;
         ok = false;
         return {};
@@ -380,7 +419,7 @@ class NotebookWindow : public QMainWindow {
         pending.used.insert((folder + "/" + name).toCaseFolded());
     }
     const bool same = storedTitle == title && QFileInfo(storedFile).path() == folder;
-    const auto rel = same ? storedFile : allocateEntryFile(entryBaseName(title), pending.used, folder);
+    const auto rel = atlas ? home : same ? storedFile : allocateEntryFile(entryBaseName(title), pending.used, folder);
     pending.used.insert(rel.toCaseFolded());
     const QString absolute = QDir(dir).filePath(rel);
     auto revision = revisions.value(rel);
@@ -388,7 +427,10 @@ class NotebookWindow : public QMainWindow {
     const bool defer = pending.currentOnly && item != active && static_cast<Entry *>(item)->bodyDirty;
     if (defer)
       pending.deferred.insert(item);
-    const bool write = storedFile != rel || revision.isEmpty() || (!defer && static_cast<Entry *>(item)->bodyDirty);
+    const bool implicit = !atlas && !storedFile.isEmpty() && revisions.value(storedFile).isEmpty() &&
+                          !static_cast<Entry *>(item)->bodyDirty;
+    const bool write = !implicit && (storedFile != rel || revision.isEmpty() ||
+                                     (!defer && static_cast<Entry *>(item)->bodyDirty));
     QString body = item->data(0, Body).toString(), rich = item->data(0, Rich).toString();
     bool bom = item->data(0, EntryBom).toBool();
     if (defer && write) {
@@ -447,6 +489,8 @@ class NotebookWindow : public QMainWindow {
     pending.revisions.insert(rel, revision);
     QJsonObject record{{"title", title}, {"file", rel},
                        {"eol", item->data(0, LineEnding).toString()}};
+    if (implicit)
+      record["implicit"] = true;
     if (item->data(0, EntryReadOnly).toBool())
       record["readOnly"] = true;
     if (!item->data(0, Mount).toString().isEmpty())
@@ -699,11 +743,12 @@ class NotebookWindow : public QMainWindow {
     const QFileInfo info(canonical.isEmpty() ? file : canonical);
     const bool cache = info.fileName().endsWith(".md.html", Qt::CaseInsensitive);
     const auto body = cache ? info.absoluteFilePath().chopped(5) : info.absoluteFilePath();
-    const auto book = MdStore::notebookForFile(body);
+    const auto book = MdStore::notebookForFile(body, QFileInfo(path).absolutePath());
     if (book.isEmpty())
       return false;
     const QDir dir(book);
-    const auto rel = dir.relativeFilePath(body);
+    const auto local = dir.relativeFilePath(body);
+    const auto rel = MdStore::validPath(local) ? local : body;
     if (role == Private && libraryLoaded && dir == QFileInfo(path).absoluteDir()) {
       if (auto *entry = entryForFile(rel))
         return Tree::privateRoot(entry);
@@ -934,27 +979,20 @@ class NotebookWindow : public QMainWindow {
       QMessageBox::warning(this, "打开失败", "文件不存在：\n" + file.absoluteFilePath());
       return;
     }
-    if (auto *page = mountedPage(); page && QFileInfo(page->file).isDir() && url.isLocalFile()) {
-      if (file.isDir()) {
-        const QDir base(page->file);
-        const auto rel = base.relativeFilePath(file.absoluteFilePath());
-        if (!rel.startsWith("../") && !QDir::isAbsolutePath(rel)) {
-          auto body = MdStore::folderPage(QDir(file.absoluteFilePath()));
-          if (rel != ".")
-            body.prepend("[返回上级](../)\n\n");
-          text->setAssetDirectory(file.absoluteFilePath());
-          text->load(body, {});
-          return;
-        }
-      } else if (internalDocument(file)) {
-        openWindow(QFileInfo(path).absolutePath(), file.absoluteFilePath(), fragment, {}, manualReadOnly || entryProtected());
-        return;
-      }
-    }
     if (url.isLocalFile() && internalDocument(file)) {
       const QDir root(QFileInfo(path).absoluteDir().canonicalPath());
       const auto target = file.canonicalFilePath();
       const auto rel = root.relativeFilePath(target);
+      if (!folderView && libraryLoaded && entryForFile(target)) {
+        if (returnToLibrary()) {
+          if (auto *entry = entryForFile(target); entry && !hiddenEntry(entry)) {
+            revealEntry(entry);
+            if (active == entry)
+              text->jumpToFragment(fragment);
+          }
+        }
+        return;
+      }
       if (!QFileInfo(path).absoluteDir().exists() || target.isEmpty() ||
           rel.startsWith("../") || QDir::isAbsolutePath(rel)) {
         openWindow(QFileInfo(path).absolutePath(), file.absoluteFilePath(), fragment, {}, manualReadOnly);
@@ -1031,7 +1069,7 @@ class NotebookWindow : public QMainWindow {
     const auto target = draft ? QString() : QFileInfo(filePath).canonicalFilePath();
     MdStore::WriteLock next;
     if (!draft && !manualReadOnly && !documentFlag(target, EntryReadOnly)) {
-      const auto rel = QFileInfo(path).absoluteDir().relativeFilePath(target);
+      const auto rel = entryLocks.contains(target) ? target : QFileInfo(path).absoluteDir().relativeFilePath(target);
       next = fileLock && target == markdownFilePath ? fileLock : entryLocks.value(rel);
       if (!next)
         next = MdStore::tryWriteLock(filePath);
@@ -1066,8 +1104,8 @@ class NotebookWindow : public QMainWindow {
     if (!markdownUiConfigured) {
       restoreSidebars(true);
       static const QSet<QString> entryActions{
-          "词条", "二级词条", "新建二级词条", "新建子词条",
-          "新建一级子词条", "删除词条", "重命名", "递归删除…"};
+          "图鉴", "词条", "新建词条", "新建子词条",
+          "新建子图鉴", "删除图鉴", "删除词条", "重命名", "递归删除…"};
       const auto &files = text->fileActions();
       libraryActions = {files.newEntry, files.recovery, files.autoSave, files.interval,
                         files.rollback, files.importArchive, files.importEpub, files.exportArchive};
@@ -1134,74 +1172,6 @@ class NotebookWindow : public QMainWindow {
     if (autoSave)
       timer.start();
   }
-  QString mountKey(const Item *item) const {
-    return item && !item->data(0, Mount).toString().isEmpty() ? static_cast<const Entry *>(item)->id : QString();
-  }
-  MountedPage *mountedPage() {
-    auto it = mounts.find(mountKey(active));
-    return it == mounts.end() ? nullptr : &it.value();
-  }
-  void loadMount(Item *item) {
-    const auto key = mountKey(item);
-    if (key.isEmpty())
-      return;
-    auto &page = mounts[key];
-    const auto link = item->data(0, Mount).toString();
-    if (!page.dirty) {
-      const auto dir = QFileInfo(path).absoluteDir();
-      page = {};
-      page.file = MdStore::mountPath(dir, link);
-      const QFileInfo info(page.file);
-      if (info.isFile() && !manualReadOnly && !Tree::readOnlyRoot(item))
-        page.lock = MdStore::tryWriteLock(page.file);
-      if (!MdStore::readContent(dir, {{"mount",link}}, page.body, page.rich, page.bom, page.revision)) {
-        page.body = "挂载目标不可用。请右键解除挂载，或重新选择目标。";
-        page.lock.reset();
-      } else if (info.isFile()) {
-        const auto style = MdStore::readFileStyle(page.file, page.revision);
-        page.styleRevision = style.revision;
-        if (!style.problem.isEmpty())
-          page.lock.reset();
-      }
-    }
-    const QFileInfo info(page.file);
-    text->setAssetDirectory(info.isDir() ? page.file : info.absolutePath());
-  }
-  bool saveMounts(bool currentOnly, QString &error) {
-    MdStore::SaveBatch batch;
-    QHash<QString, QByteArray> written;
-    for (auto it = mounts.begin(); it != mounts.end(); ++it) {
-      auto &page = it.value();
-      if (!page.dirty || (currentOnly && it.key() != mountKey(active)))
-        continue;
-      if (!page.lock) {
-        error = "挂载文件已锁定：" + page.file;
-        return false;
-      }
-      auto bytes = page.body.toUtf8();
-      if (page.bom)
-        bytes.prepend("\xef\xbb\xbf");
-      const auto rev = MdStore::hash(bytes);
-      MdStore::FileStyle style;
-      style.revision = page.styleRevision;
-      style.html = page.rich;
-      if (!batch.stage(page.file, bytes, error, &page.revision) ||
-          !batch.stageFileStyle(page.file, rev, style, error))
-        return false;
-      written.insert(it.key(), rev);
-    }
-    if (!batch.commit(error))
-      return false;
-    for (auto it = written.cbegin(); it != written.cend(); ++it) {
-      auto &page = mounts[it.key()];
-      page.dirty = false;
-      page.revision = it.value();
-      page.styleRevision = MdStore::readFileStyle(page.file, page.revision).revision;
-      if (it.key() != mountKey(active))
-        page.lock.reset();
-    }
-    return true;
-  }
   bool save(QString *failure = nullptr, bool currentOnly = false) {
     if (markdownFileMode)
       return saveMarkdownFile(false, failure);
@@ -1212,7 +1182,7 @@ class NotebookWindow : public QMainWindow {
     QScopedValueRollback<bool> guard(busy, true);
     Formula::flushAssets();
     QString error;
-    if (saveMounts(currentOnly, error) && saveLibrary(error, currentOnly))
+    if (saveLibrary(error, currentOnly))
       return true;
     // No dialog or nested event loop while the short-lived commit lock is held.
     if (failure)
@@ -1225,7 +1195,7 @@ class NotebookWindow : public QMainWindow {
     dirty = structureDirty;
     clearDirtyMarks();
     auto check = [&](Item *item) {
-      if (static_cast<Entry *>(item)->bodyDirty || mounts.value(mountKey(item)).dirty) {
+      if (static_cast<Entry *>(item)->bodyDirty) {
         dirty = true;
         markDirtyItem(item);
       }
@@ -1298,7 +1268,7 @@ class NotebookWindow : public QMainWindow {
       dirty = false;
       return true;
     }
-    if (!MdStore::prepareFolder(QDir(dir), "main") || !MdStore::prepareFolder(QDir(dir), "sub")) {
+    if (!MdStore::prepareFolder(QDir(dir), "main")) {
       error = "无法创建目录：\n" + dir;
       return false;
     }
@@ -1409,8 +1379,8 @@ class NotebookWindow : public QMainWindow {
       for (const auto &value : std::as_const(items))
         removed.remove(value.toObject()["file"].toString());
     }
-    const auto index = MdStore::indexText(items);
-    if (!pending.batch.stage(path, index, error, &diskRevision) ||
+    QByteArray nextRevision;
+    if (!pending.batch.stageIndex(QDir(dir), items, diskRevision, error, &nextRevision) ||
         !pending.batch.commit(error))
       return false;
     QHash<QString, QString> renamed;
@@ -1457,16 +1427,17 @@ class NotebookWindow : public QMainWindow {
     revisions = std::move(pending.revisions);
     structureDirty = false;
     updateDirtyMarks();
-    if (active && !current.isEmpty() && !mountedPage())
+    if (active && !current.isEmpty())
       text->setAssetDirectory(QFileInfo(QDir(dir), current).absolutePath(), true);
-    if (active && pending.relocated.contains(active) && !mountedPage())
+    if (active && pending.relocated.contains(active))
       text->reloadView(active->data(0, Body).toString(), active->data(0, Rich).toString(),
                        active->data(0, LineEnding).toString());
     if (concurrent) {
-      refreshIndex(items, MdStore::hash(index));
+      refreshIndex(items, nextRevision);
     } else {
-      indexRevision = MdStore::hash(index);
+      indexRevision = nextRevision;
       baseIndex = items;
+      watchVisibleDirectory();
     }
     recent.reconcile(publicEntries(), renamed);
     updateAccess();
@@ -1733,6 +1704,7 @@ class NotebookWindow : public QMainWindow {
   }
   void showBranch(Item *owner) {
     branch->showOwner(owner);
+    watchVisibleDirectory();
     if (owner)
       restoreExpansion(branch);
   }
@@ -1948,7 +1920,8 @@ class NotebookWindow : public QMainWindow {
       return QFileInfo(root, file).absolutePath();
     auto base = item->data(0, OriginDirectory).toString();
     if (base.isEmpty()) {
-      base = root.filePath("main");
+      auto *owner = itemOwner(item);
+      base = owner ? entryBase(owner) : root.filePath("main");
       QSignalBlocker block(item->treeWidget());
       item->setData(0, OriginDirectory, base);
     }
@@ -1997,10 +1970,6 @@ class NotebookWindow : public QMainWindow {
     text->fileActions().autoSave->setEnabled(!disabled && !markdownFileMode);
   }
   void checkActiveStyle() {
-    if (auto *page = mountedPage()) {
-      checkStyle(page->file, page->revision);
-      return;
-    }
     const auto rel = activeFile();
     if (markdownFileMode && active != recentPage)
       checkStyle(markdownFilePath, markdownRevision);
@@ -2010,89 +1979,6 @@ class NotebookWindow : public QMainWindow {
   bool entryProtected() const {
     return active != recentPage && (markdownFileMode ? documentFlag(markdownFilePath, EntryReadOnly)
                                                      : Tree::readOnlyRoot(active) != nullptr);
-  }
-  void editMount(Item *item, const QString &command, bool create, bool second, bool folder,
-                 bool recursive = false, bool fresh = false) {
-    const auto id = item ? static_cast<Entry *>(item)->id : QString();
-    const auto owner = tree->currentEntry();
-    const auto ownerId = owner ? static_cast<Entry *>(owner)->id : QString();
-    const auto dir = QFileInfo(path).absoluteDir();
-    QJsonObject request{{"notebook",dir.absolutePath()}, {"private",privateView},
-                        {"command",command}, {"arg",id}, {"recursive",recursive}};
-    if (command != "unmount") {
-      const bool convert = command == "convert-link";
-      QString target;
-      if (folder)
-        target = QFileDialog::getExistingDirectory(this, "选择或新建要挂载的文件夹", dir.absolutePath());
-      else if (convert || fresh)
-        target = QFileDialog::getSaveFileName(this, convert ? "转为链接" : "新建链接文件",
-            dir.filePath(item ? entryBaseName(item->text(0)) + ".md" : "新页面.md"), "Markdown (*.md)");
-      else
-        target = QFileDialog::getOpenFileName(this, "选择挂载文件", dir.absolutePath(), "文本 (*.md *.markdown *.txt)");
-      if (target.isEmpty())
-        return;
-      if (create) {
-        request["arg"] = folder ? QFileInfo(target).fileName() : QFileInfo(target).completeBaseName();
-        request["mount"] = target;
-        if (item)
-          request["parent"] = id;
-        else if (second)
-          request["owner"] = ownerId;
-      } else {
-        request["second"] = target;
-      }
-      if (fresh)
-        request["new-file"] = true;
-    }
-    if (!save())
-      return;
-    const auto current = activeFile();
-    entryLocks.remove(current);
-    const auto result = Cli::notebook(request, {}, {});
-    QJsonArray rows;
-    QByteArray revision;
-    if (!result["ok"].toBool() || !MdStore::readIndex(path, rows, &revision)) {
-      acquireEntryLock();
-      updateAccess();
-      QMessageBox::warning(this, "链接", result["error"].toString("无法读取目录"));
-      return;
-    }
-    refreshIndex(rows, revision);
-    if (auto *node = entryById(result["id"].toString()))
-      revealEntry(node);
-    acquireEntryLock();
-    updateAccess();
-  }
-  void addMountMenu(QMenu &menu, Item *item, bool second) {
-    auto *links = menu.addMenu("软链接");
-    links->setEnabled(!manualReadOnly && !Tree::readOnlyRoot(item) && (!second || tree->currentEntry()));
-    auto add = [&](const QString &label, bool create, bool folder, bool fresh) {
-      links->addAction(label, this, [this, item, create, second, folder, fresh] {
-        editMount(item, create ? "create" : "mount", create, second, folder, false, fresh);
-      });
-    };
-    add("新建文件链接…", true, false, false);
-    add("新建文件并链接…", true, false, true);
-    add("新建文件夹链接…", true, true, false);
-    if (!item)
-      return;
-    links->addSeparator();
-    add("挂载文件到当前页…", false, false, false);
-    add("挂载新文件到当前页…", false, false, true);
-    add("挂载文件夹到当前页…", false, true, false);
-    if (!mountKey(item).isEmpty()) {
-      links->addAction("解除挂载", this, [this, item] { editMount(item, "unmount", false, false, false); });
-      links->addAction("解除整棵子树的挂载", this, [this, item] {
-        editMount(item, "unmount", false, false, false, true);
-      });
-    } else {
-      links->addAction("当前页转为链接…", this, [this, item] {
-        editMount(item, "convert-link", false, false, false);
-      });
-      links->addAction("连同子词条转为链接…", this, [this, item] {
-        editMount(item, "convert-link", false, false, false, true);
-      });
-    }
   }
   void toggleEntryReadOnly(Item *item) {
     if (!item || item == recentPage || markdownFileMode || manualReadOnly)
@@ -2124,10 +2010,6 @@ class NotebookWindow : public QMainWindow {
     }
     if (wasProtected && !entryProtected()) {
       acquireEntryLock(true);
-      if (mountedPage()) {
-        loadMount(active);
-        text->reloadView(mountedPage()->body, mountedPage()->rich, {});
-      }
     }
     updateAccess();
   }
@@ -2153,10 +2035,7 @@ class NotebookWindow : public QMainWindow {
     }
     const bool missingLock = standalone ? !markdownFilePath.isEmpty() && !fileLock
                                         : !file.isEmpty() && !entryLocks.contains(file);
-    auto *linked = mountedPage();
-    if (linked && (protectedEntry || manualReadOnly))
-      linked->lock.reset();
-    const bool readOnly = manualReadOnly || protectedEntry || missingLock || (linked && !linked->lock);
+    const bool readOnly = manualReadOnly || protectedEntry || missingLock;
     if (readOnly != text->isReadOnly())
       bodyStamp = {};
     text->setReadOnly(readOnly);
@@ -2244,14 +2123,6 @@ class NotebookWindow : public QMainWindow {
         updateAccess();
         return;
       }
-      if (mountedPage()) {
-        acquireEntryLock();
-        loadMount(active);
-        auto *page = mountedPage();
-        text->reloadView(page->body, page->rich, {});
-        updateAccess();
-        return;
-      }
       const auto target = markdownFileMode ? markdownFilePath : QFileInfo(path).absoluteDir().filePath(file);
       auto handle = MdStore::tryWriteLock(target);
       if (handle && refreshReadOnly()) {
@@ -2274,8 +2145,6 @@ class NotebookWindow : public QMainWindow {
     const auto ending = active ? active->data(0, LineEnding).toString() : QString();
     QSignalBlocker blockTree(tree), blockBranch(branch);
     const bool wasProtected = entryProtected();
-    const bool hadMount = mountedPage();
-    mounts.clear();
     auto locks = entryLocks;
     if (!loadItems(items, QFileInfo(path).absolutePath(), LibraryRead::Full, [this] {
           active = nullptr;
@@ -2314,10 +2183,7 @@ class NotebookWindow : public QMainWindow {
             acquireEntryLock();
         }
         text->setAssetDirectory(entryBase(active));
-        loadMount(active);
-        if (auto *page = mountedPage())
-          text->reloadView(page->body, page->rich, {});
-        else if (hadMount || file != activeFile() || before != revisions.value(file) || rich != active->data(0, Rich).toString() ||
+        if (file != activeFile() || before != revisions.value(file) || rich != active->data(0, Rich).toString() ||
             ending != active->data(0, LineEnding).toString())
           text->reloadView(active->data(0, Body).toString(), active->data(0, Rich).toString(),
                            active->data(0, LineEnding).toString());
@@ -2337,17 +2203,26 @@ class NotebookWindow : public QMainWindow {
         tree->findChild<QLineEdit *>() || branch->findChild<QLineEdit *>())
       return;
     QScopedValueRollback<bool> guard(busy, true);
+    watchVisibleDirectory();
     if (markdownFileMode && active != recentPage && !markdownFileDirty && !markdownFilePath.isEmpty()) {
-      const auto book = MdStore::notebookForFile(markdownFilePath);
-      if (!book.isEmpty() && fileIndexStamp.update(QDir(book).filePath("notebook.json")))
+      const auto book = MdStore::notebookForFile(markdownFilePath, QFileInfo(path).absolutePath());
+      if (!book.isEmpty())
         updateAccess();
     }
-    if (libraryLoaded && !markdownFileMode && !dirty && indexStamp.update(path)) {
+    if (libraryLoaded && !markdownFileMode && !dirty && structureChanged()) {
       QJsonArray items;
-      QByteArray revision;
-      if (!MdStore::readIndex(path, items, &revision))
+      QByteArray revision = indexRevision;
+      if (!MdStore::readIndex(path, items, &revision, nullptr, &baseIndex, directoryStamp.path))
         indexStamp = {};
-      else if (revision != indexRevision) {
+      else if (revision != indexRevision || items.size() != baseIndex.size() || [&] {
+        QSet<QString> known;
+        for (const auto &v : std::as_const(baseIndex))
+          known.insert(v.toObject()["file"].toString());
+        for (const auto &v : std::as_const(items))
+          if (!known.contains(v.toObject()["file"].toString()))
+            return true;
+        return false;
+      }()) {
         refreshIndex(items, revision);
         if (revision != indexRevision)
           indexStamp = {};
@@ -2356,20 +2231,18 @@ class NotebookWindow : public QMainWindow {
     if (active == recentPage || (markdownFileMode ? markdownFilePath : activeFile()).isEmpty())
       return;
     const auto dir = QFileInfo(path).absoluteDir();
-    if (auto *page = mountedPage()) {
-      if (!page->dirty && !page->lock && (bodyStamp.update(page->file) || styleStamp.update(MdStore::richFile(page->file)))) {
-        loadMount(active);
-        updateAccess();
-        text->reloadView(page->body, page->rich, {});
-      }
-      return;
-    }
     const auto body = markdownFileMode ? markdownFilePath : dir.filePath(activeFile());
     const auto style = MdStore::richFile(body);
     const bool bodyChanged = bodyStamp.update(body);
     if (styleStamp.update(style) || bodyChanged) {
       if (text->isReadOnly() && !refreshReadOnly())
         bodyStamp = {};
+      else if (!markdownFileMode && active && !dirty && !text->isReadOnly()) {
+        bool changed = false;
+        if (refreshEntry(active, &changed) && changed)
+          text->reloadView(active->data(0, Body).toString(), active->data(0, Rich).toString(),
+                           active->data(0, LineEnding).toString());
+      }
       checkActiveStyle();
     }
   }
@@ -2394,10 +2267,6 @@ class NotebookWindow : public QMainWindow {
         rememberView();
       if (auto *entry = dynamic_cast<Entry *>(active)) {
         entry->history = text->takeHistory();
-        if (auto *page = mountedPage(); page && !page->dirty) {
-          mounts.remove(mountKey(active));
-          entry->history.reset();
-        }
         if (active != batchOrigin && !entry->bodyDirty && entry->text(0) == entry->data(0, EntryTitle).toString())
           entryLocks.remove(activeFile());
       }
@@ -2412,17 +2281,13 @@ class NotebookWindow : public QMainWindow {
       if (item && !temporary)
         text->setAssetDirectory(entryBase(item));
       acquireEntryLock();
-      loadMount(item);
       updateAccess();
       if (!batchOrigin && !temporary && RecentFiles::allowed(item))
         recent.visit(RecentFiles::entryKey(item, true));
       text->setLinkPage(temporary);
       text->setEnabled(item != nullptr);
       auto *entry = dynamic_cast<Entry *>(item);
-      if (auto *page = mountedPage())
-        text->load(page->body, page->rich, {}, std::move(entry->history));
-      else
-        text->load(item ? item->data(0, Body).toString() : QString(),
+      text->load(item ? item->data(0, Body).toString() : QString(),
                  item ? item->data(0, Rich).toString() : QString(),
                  item ? item->data(0, LineEnding).toString() : QString(),
                  entry ? std::move(entry->history) : nullptr);
@@ -2502,21 +2367,6 @@ class NotebookWindow : public QMainWindow {
         continue;
       }
       auto markdown = item->data(0, Body).toString(), rich = item->data(0, Rich).toString();
-      if (const auto key = mountKey(item); !key.isEmpty()) {
-        const auto mounted = mounts.constFind(key);
-        if (mounted != mounts.cend()) {
-          markdown = mounted->body;
-          rich = mounted->rich;
-        } else {
-          bool bom;
-          QByteArray revision;
-          if (!MdStore::readContent(QFileInfo(path).absoluteDir(), {{"mount", item->data(0, Mount).toString()}},
-                                    markdown, rich, bom, revision)) {
-            ++result.skipped;
-            continue;
-          }
-        }
-      }
       const bool body = (!title || backwards) && text->containsMatch(markdown, rich, query);
       if (!body && !title)
         continue;
@@ -2621,6 +2471,10 @@ class NotebookWindow : public QMainWindow {
     int entries = 0;
     while (!pending.isEmpty()) {
       auto *node = pending.takeLast();
+      if (!node->data(0, Mount).toString().isEmpty()) {
+        statusBar()->showMessage("请先解除图鉴的目录挂载。", 4000);
+        return;
+      }
       if (Tree::readOnlyRoot(node)) {
         statusBar()->showMessage("请先解除词条的只读保护，再删除。", 4000);
         return;
@@ -2644,19 +2498,19 @@ class NotebookWindow : public QMainWindow {
         pending.append(node->child(i));
     }
     const bool confirmTwice = recursive || owners.size() + entries > 1;
-    QString prompt = second ? "删除当前二级词条？" : "删除当前词条？子词条将移到上一级。";
+    QString prompt = second ? "删除当前词条？" : "删除当前图鉴？子图鉴将移到上一级。";
     if (confirmTwice) {
-      prompt = QString("将删除「%1」及其下属词条，共 %2 个一级词条、%3 个二级词条。")
+      prompt = QString("将删除「%1」及其下属词条，共 %2 个图鉴、%3 个词条。")
                    .arg(item->text(0).toHtmlEscaped()).arg(owners.size()).arg(entries);
       if (!recursive && !second)
-        prompt += "\n一级子词条将移到上一级。";
+        prompt += "\n子图鉴将移到上一级。";
     }
-    if (QMessageBox::question(this, recursive ? "递归删除" : "删除词条", prompt,
+    if (QMessageBox::question(this, recursive ? "递归删除" : second ? "删除词条" : "删除图鉴", prompt,
                               QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
       return;
     if (confirmTwice &&
         QMessageBox::warning(this, "再次确认删除",
-                             QString("确定删除以上 %1 个词条及其正文？此操作无法用撤销恢复。")
+                             QString("确定删除以上 %1 项及其正文？此操作无法用撤销恢复。")
                                  .arg(owners.size() + entries),
                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
       return;
@@ -2775,8 +2629,10 @@ class NotebookWindow : public QMainWindow {
     QSignalBlocker block(columnToggles[i]);
     columnToggles[i]->setChecked(visible);
     split->widget(i)->setVisible(visible);
+    if (i == 1)
+      watchVisibleDirectory();
     const auto label = QString(visible ? "隐藏" : "显示") +
-                       (folderView ? "文件窗口" : i == 0 ? "一级词条窗口" : "二级词条窗口");
+                       (folderView ? "文件窗口" : i == 0 ? "图鉴窗口" : "词条窗口");
     columnToggles[i]->setToolTip(label);
     columnToggles[i]->setAccessibleName(label);
   }
@@ -3050,11 +2906,14 @@ class NotebookWindow : public QMainWindow {
   void clearLibraryItems() {
     QSignalBlocker blockTree(tree);
     QSignalBlocker blockBranch(branch);
-    mounts.clear();
     branch->clearAll();
     tree->clearEntries();
     revisions.clear();
     indexRevision.clear();
+    atlasStamps.clear();
+    directoryStamp = {};
+    if (!atlasWatcher.directories().isEmpty())
+      atlasWatcher.removePaths(atlasWatcher.directories());
     baseIndex = {};
     entryLocks.clear();
     libraryLoaded = false;
@@ -3099,18 +2958,35 @@ class NotebookWindow : public QMainWindow {
     QString error;
     auto expected = revisions;
     expected.insert(cacheRevisions);
-    expected.insert("notebook.json", indexRevision);
+    expected.insert("notebook.json", indexRevision.left(64));
     auto commitLock = MdStore::tryIndexLock(QDir(dir));
     if (!commitLock)
       error = "暂时无法写入目录，请重试。";
     PendingSave pending;
     auto affected = snapshotFiles;
     affected.unite(QSet<QString>(revisions.keyBegin(), revisions.keyEnd()));
+    for (const auto &v : std::as_const(baseIndex)) {
+      const auto row = v.toObject();
+      if (row["kind"] == "first")
+        affected.insert(MdStore::atlasMetadata(row["file"].toString()));
+    }
     for (const auto &file : std::as_const(affected))
       if (!reserveFile(pending, file)) {
         error = "文件正在使用或不可写：" + file;
         break;
       }
+    QJsonArray disk;
+    QByteArray current;
+    if (commitLock && error.isEmpty() &&
+        (!MdStore::readIndex(path, disk, &current) || current != indexRevision))
+      error = "图鉴已被其他窗口修改。";
+    for (const auto &name : std::as_const(affected)) {
+      if (!name.endsWith("/atlas.json"))
+        continue;
+      QByteArray bytes;
+      if (MdStore::readBytes(QDir(dir).filePath(name), bytes))
+        expected.insert(name, MdStore::hash(bytes));
+    }
     if (!commitLock || !error.isEmpty() ||
         !MdStore::snapshot(QDir(snap), QDir(dir), snapshotFiles, error, &expected)) {
       commitLock.reset();
@@ -3131,7 +3007,7 @@ class NotebookWindow : public QMainWindow {
     }
     cacheRevisions.clear();
     for (const auto &file : std::as_const(snapshotFiles))
-      rememberCache(QDir(snap), file);
+      rememberCache(QDir(snap), file, true);
     if (autoSave)
       timer.start();
     return true;
@@ -3181,7 +3057,6 @@ class NotebookWindow : public QMainWindow {
     preferences().sync();
     removeSnapshot();
     entryLocks.clear();
-    mounts.clear();
     refreshTimer.stop();
     Formula::flushAssets();
     // Images whose reference count has dropped to zero are kept for the
@@ -3299,7 +3174,7 @@ public:
       auto *layout = new QVBoxLayout(panel);
       layout->setContentsMargins(0, 0, 0, 0);
       layout->setSpacing(0);
-      auto *bar = text->addSidebarHeader(layout, index == 0 ? "关闭词条" : folderView ? "关闭文件" : "关闭二级词条",
+      auto *bar = text->addSidebarHeader(layout, index == 0 ? "关闭图鉴" : folderView ? "关闭文件" : "关闭词条",
                                          [this, index] { columnToggles[index]->setChecked(false); });
       layout->addWidget(content, 1);
       split->addWidget(panel);
@@ -3373,9 +3248,8 @@ public:
       button->setAutoRaise(true);
       button->setCheckable(true);
       button->setIconSize({16, 16});
-      button->setIcon(text->icon(i == 0
-          ? "M3 4h18v16H3zM9 4v16M6 8v8"
-          : "M3 4h18v16H3zM8 4v16M14 4v16M11 8v8"));
+      button->setIcon(folderView ? text->icon("M2 6V4h7l3 3h10v13H2z") :
+                      i == 0 ? InterfaceIcon::atlas() : InterfaceIcon::entry());
       const QString key = i == 0 ? "firstColumnVisible" : "secondColumnVisible";
       button->setObjectName(key);
       connect(button, &QToolButton::toggled, this, [this, i, key](bool visible) {
@@ -3449,6 +3323,8 @@ public:
       }
     });
     connect(&refreshTimer, &QTimer::timeout, this, &NotebookWindow::refreshFromDisk);
+    connect(&atlasWatcher, &QFileSystemWatcher::directoryChanged, this,
+            [this] { directoryChanged = true; });
     for (auto *view : QList<QTreeWidget *>{tree, branch}) {
       connect(view, &QTreeWidget::itemExpanded, this, [this](Item *item) { rememberExpansion(item, true); });
       connect(view, &QTreeWidget::itemCollapsed, this, [this](Item *item) { rememberExpansion(item, false); });
@@ -3504,6 +3380,7 @@ public:
       return !markdownFileMode && active && active != recentPage
                  ? static_cast<Entry *>(active)->id : QString();
     }, [this] { return active ? active->text(0) : QString(); },
+    [this] { return active && !isSecondLevel(active); },
     [this] { return Tree::privateRoot(active) != nullptr; },
     [this](const Office::FileSearch &query) { return searchFiles(query); });
     applyPrivateView();
@@ -3530,14 +3407,6 @@ public:
         updateMarkdownFileTitle();
         return;
       }
-      if (auto *page = mountedPage()) {
-        page->dirty = true;
-        page->body = body;
-        page->rich = rich;
-        markDirtyItem(active);
-        changed(false);
-        return;
-      }
       if (active) {
         QSignalBlocker blockTree(tree), blockBranch(branch);
         const auto ending = text->lineEndingName();
@@ -3554,8 +3423,8 @@ public:
       markDirtyItem(active);
       changed(false);
     };
-    auto *root = addAction("词条", QKeySequence::New, this, [this] { addFirst(nullptr); });
-    root->setToolTip("新建词条");
+    auto *root = addAction("图鉴", QKeySequence::New, this, [this] { addFirst(nullptr); });
+    root->setToolTip("新建图鉴");
     writeActions << root;
     text->activateLink = [this](const QString &href) { visit([&] { followLink(href); }); };
     text->cursorJumped = [this](const Editor::ViewPosition &view) {
@@ -3615,22 +3484,22 @@ public:
                             [this](const QString &name) { return canOpenDocument(name); });
     text->setupNewMarkdown([this] { newMarkdownFromDialog(); });
     auto *child =
-        addAction("二级词条", QKeySequence("Ctrl+Alt+N"), this, [this] {
+        addAction("词条", QKeySequence("Ctrl+Alt+N"), this, [this] {
           if (tree->currentItem())
             addSecond(tree->currentItem());
         });
-    child->setToolTip("新建二级词条");
-    auto *leftChild = addAction("新建子词条", this, [this] {
+    child->setToolTip("新建词条");
+    auto *leftChild = addAction("新建子图鉴", this, [this] {
       if (tree->currentItem())
         addFirst(tree->currentItem());
     });
-    leftChild->setToolTip("新建一级子词条");
+    leftChild->setToolTip("新建子图鉴");
     auto *nested = addAction("新建子词条", this, [this] {
       if (Item *owner = branch->owner())
         addSecond(owner, branch->current());
     });
-    root->setIcon(text->icon("M4 12h16M12 4v16"));
-    child->setIcon(root->icon());
+    root->setIcon(InterfaceIcon::atlas());
+    child->setIcon(InterfaceIcon::entry());
     leftChild->setIcon(text->icon("M5 3v11h8M16 10v9M11 14.5h10"));
     nested->setIcon(leftChild->icon());
     refreshActions = [this, child, leftChild, nested] {
@@ -3651,14 +3520,13 @@ public:
       bar->addAction(createAction);
       auto *button =
           qobject_cast<QToolButton *>(bar->widgetForAction(createAction));
-      button->setToolButtonStyle(view == tree ? Qt::ToolButtonTextBesideIcon
-                                              : Qt::ToolButtonTextOnly);
+      button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
       auto *childAction = view == tree ? leftChild : nested;
       bar->addAction(childAction);
       auto *childButton = bar->widgetForAction(childAction);
       childButton->setFixedSize(Editor::sidebarButtonSize);
       if (view == tree)
-        childButton->setToolTip("新建一级子词条");
+        childButton->setToolTip("新建子图鉴");
       auto *rename =
           bar->addAction(text->icon("M4 16L16 4l4 4L8 20l-5 1zM13 7l4 4"),
                           "重命名", view, [this, view] {
@@ -3671,7 +3539,7 @@ public:
                          });
       bar->widgetForAction(rename)->setFixedSize(Editor::sidebarButtonSize);
       auto *del =
-          view->addAction("删除词条", QKeySequence::Delete, this, [this, view] {
+          view->addAction(view == tree ? "删除图鉴" : "删除词条", QKeySequence::Delete, this, [this, view] {
             Item *item =
                 view == tree
                     ? tree->itemFromIndex(view->currentIndex())
@@ -3783,17 +3651,16 @@ public:
                   connect(protect, &QAction::triggered, this, [this, clicked] { toggleEntryReadOnly(clicked); });
                   menu.addSeparator();
                 }
-                addMountMenu(menu, clicked, view == branch);
                 const auto browse = menu.actions();
                 const auto owner = view == tree ? clicked : tree->currentItem();
                 if (view == tree) {
-                  menu.addAction("新建词条", this,
+                  menu.addAction(InterfaceIcon::atlas(), "新建图鉴", this,
                                  [this] { addFirst(nullptr); });
                   if (owner) {
-                    menu.addAction("新建一级子词条", this, [this, owner] {
+                    menu.addAction("新建子图鉴", this, [this, owner] {
                       addFirst(owner);
                     });
-                    menu.addAction("新建二级词条", this, [this, owner] {
+                    menu.addAction(InterfaceIcon::entry(), "新建词条", this, [this, owner] {
                       tree->setCurrentItem(owner);
                       if (!text->isReadOnly())
                         addSecond(owner);
@@ -3801,7 +3668,7 @@ public:
                   }
                 } else {
                   if (tree->currentItem())
-                    menu.addAction("新建二级词条", this, [this] {
+                    menu.addAction(InterfaceIcon::entry(), "新建词条", this, [this] {
                       if (tree->currentItem())
                         addSecond(tree->currentItem());
                     });
@@ -3835,7 +3702,7 @@ public:
                                      [this, clicked] { copyFirstEntryTo(clicked); });
                       menu.addAction("移动到……", this,
                                      [this, clicked] { moveFirstEntryTo(clicked); });
-                      auto *lower = menu.addAction("降低为二级词条", this,
+                      auto *lower = menu.addAction("降低为词条", this,
                                      [this, clicked] { changeEntryLevel(clicked); });
                       lower->setEnabled(clicked->parent() || tree->entryCount() > 1);
                     } else {
@@ -3843,7 +3710,7 @@ public:
                                      [this, clicked] { copySecondEntryTo(clicked); });
                       menu.addAction("移动到……", this,
                                      [this, clicked] { moveSecondEntryTo(clicked); });
-                      menu.addAction("提升为一级词条", this,
+                      menu.addAction("提升为图鉴", this,
                                      [this, clicked] { changeEntryLevel(clicked); });
                     }
                   }
@@ -3922,7 +3789,7 @@ public:
                     text->currentMarkdown(), {}};
     } else {
       if (!isTreeOwner(owner) || hiddenEntry(owner)) {
-        error = "请先选择一级词条。";
+        error = "请先选择图鉴。";
         return false;
       }
       auto section = [this](Item *node, int parent) {
@@ -4052,7 +3919,6 @@ public:
     copy->setData(0, LineEnding, source->data(0, LineEnding));
     copy->setData(0, EntryBom, source->data(0, EntryBom));
     copy->setData(0, OriginDirectory, entryBase(source));
-    copy->setData(0, Mount, source->data(0, Mount));
     const QString rich = source->data(0, Rich).toString();
     if (!rich.isEmpty())
       copy->setData(0, Rich, rich);
@@ -4104,7 +3970,7 @@ public:
     QDialog dialog(this);
     const bool changingLevel = firstLevel == isSecondLevel(source);
     const QString operation = changingLevel
-        ? (firstLevel ? QStringLiteral("提升为一级词条") : QStringLiteral("降低为二级词条"))
+        ? (firstLevel ? QStringLiteral("提升为图鉴") : QStringLiteral("降低为词条"))
         : (copy ? QStringLiteral("复制到……") : QStringLiteral("移动到……"));
     dialog.setWindowTitle(operation);
     dialog.resize(440, 380);
@@ -4229,6 +4095,18 @@ public:
   }
   void changeEntryLevel(Item *item) {
     const bool promote = isSecondLevel(item);
+    if (!promote) {
+      QList<Item *> pending{item};
+      while (!pending.isEmpty()) {
+        const auto *node = pending.takeLast();
+        if (!node->data(0, Mount).toString().isEmpty()) {
+          statusBar()->showMessage("请先解除图鉴的目录挂载。", 4000);
+          return;
+        }
+        for (int i = 0; i < node->childCount(); ++i)
+          pending.append(node->child(i));
+      }
+    }
     EntryDestination dest;
     if (!chooseEntryDestination(promote, item, false, &dest))
       return;
@@ -4458,7 +4336,7 @@ public:
     const auto id = request["root"].toString();
     const bool epub = file.endsWith(".epub", Qt::CaseInsensitive);
     if ((!epub && !file.endsWith(".zip", Qt::CaseInsensitive)) || (epub && id.isEmpty()))
-      return Cli::fail("请指定 ZIP 文件，或指定 EPUB 文件和 --root 一级词条ID。", 2);
+      return Cli::fail("请指定 ZIP 文件，或指定 EPUB 文件和 --root 图鉴ID。", 2);
     QScopedValueRollback<bool> view(privateView, request["private"].toBool());
     NotebookWindow book(dir);
     if (!book.loadItems(rows, dir))
@@ -4468,7 +4346,7 @@ public:
     if (!id.isEmpty() && (!root || hiddenEntry(root)))
       return Cli::missing();
     if (epub && isSecondLevel(root))
-      return Cli::fail("EPUB 需要一级词条。", 2);
+      return Cli::fail("EPUB 需要图鉴。", 2);
     QString error;
     if (!(epub ? book.exportEpub(file, root, error) : book.exportArchive(file, root, error)))
       return Cli::fail(error);
@@ -4492,12 +4370,10 @@ public:
         if (!activeFile().isEmpty())
           result["file"] = QFileInfo(path).absoluteDir().filePath(activeFile());
       }
-      if (auto *page = mountedPage())
-        result["file"] = page->file;
       result["autoSave"] = !markdownFileMode && autoSave;
       const auto file = result.value("file").toString();
       if (!file.isEmpty() && active != recentPage) {
-        const auto revision = markdownFileMode ? markdownRevision : mountedPage() ? mountedPage()->revision : revisions.value(activeFile());
+        const auto revision = markdownFileMode ? markdownRevision : revisions.value(activeFile());
         Cli::describeStyle(result, file, MdStore::readFileStyle(file, revision));
         result["html"] = result.value("htmlPath");
       }

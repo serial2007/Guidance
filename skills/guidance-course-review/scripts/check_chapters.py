@@ -1,14 +1,18 @@
 """Validate generated Guidance chapter notes. Read only; no GUI."""
 import argparse
 from functools import lru_cache
-import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 from urllib.parse import unquote, urlsplit
 
 from PIL import Image
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "guidance/scripts"))
+from check_library import index
 
 
 @lru_cache(maxsize=None)
@@ -25,7 +29,7 @@ def check(root, source, entry):
         raise ValueError("章名含多余后缀")
     note = root / entry["file"]
     relative = Path(entry["file"])
-    if (not relative.parts or relative.parts[0] not in ("main", "sub")
+    if (not relative.parts or relative.is_absolute()
             or ".." in relative.parts or note.is_symlink()
             or any((root / folder).is_symlink() for folder in relative.parents)
             or not note.resolve().is_relative_to(root.resolve())):
@@ -90,12 +94,13 @@ def main():
     parser.add_argument("ids", nargs="+")
     parser.add_argument("--source-root", type=Path)
     args = parser.parse_args()
-    doc = json.loads((args.root / "notebook.json").read_text(encoding="utf-8-sig"))
-    index = {row["id"]: row for row in doc["items"]}
+    entries = index(args.root.resolve())
+    sources = index(args.source_root.resolve()) if args.source_root else entries
     totals = [0, 0]
     for uid in args.ids:
         try:
-            counts = check(args.root, args.source_root or args.root, index[uid])
+            entry = entries[uid]
+            counts = check(entry["base"], sources[uid]["base"], entry)
         except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
             raise SystemExit(f"{uid}: {error}") from error
         totals = [a + b for a, b in zip(totals, counts)]
