@@ -156,7 +156,7 @@ inline QString write(QTextDocument *doc) {
       auto cf = frag.charFormat();
       if (!FormulaMeta::isFormula(cf))
         continue;
-      const double font = FormulaMeta::storedFontSize(cf, ZoomMeta::factor(doc));
+      const double font = Markdown::authoredPointSize(cf);
       QJsonArray run{frag.position() - b.position(),
                      cf.property(FormulaMeta::Source).toString(),
                      cf.property(FormulaMeta::Display).toBool(),
@@ -188,9 +188,11 @@ inline QString write(QTextDocument *doc) {
       if (!cf.hasProperty(FontMeta::Queue) && !cf.hasProperty(FontMeta::English))
         continue;
       QJsonArray run{frag.position() - b.position(), frag.length()};
-      run.append(QJsonArray::fromStringList(
-          cf.property(FontMeta::Queue).toStringList()));
-      run.append(cf.property(FontMeta::English).toString());
+      // Preserve absence separately from an explicit empty override.
+      run.append(cf.hasProperty(FontMeta::Queue) ?
+          QJsonValue(QJsonArray::fromStringList(cf.property(FontMeta::Queue).toStringList())) : QJsonValue::Null);
+      run.append(cf.hasProperty(FontMeta::English) ?
+          QJsonValue(cf.stringProperty(FontMeta::English)) : QJsonValue::Null);
       fontQueues.append(run);
     }
     if (!fontQueues.isEmpty())
@@ -687,8 +689,10 @@ inline bool read(QTextDocument *doc, const QString &html) {
       QStringList queue;
       for (const auto &value : range.at(2).toArray())
         queue << value.toString();
-      format.setProperty(FontMeta::Queue, queue);
-      format.setProperty(FontMeta::English, range.at(3).toString());
+      if (range.at(2).isArray())
+        format.setProperty(FontMeta::Queue, queue);
+      if (range.at(3).isString())
+        format.setProperty(FontMeta::English, range.at(3).toString());
       c.mergeCharFormat(format);
     }
   }

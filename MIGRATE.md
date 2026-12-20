@@ -1,6 +1,6 @@
 # 单文件正文
 
-新保存的词条和独立文件把 Markdown、行内 CSS 和排版注释放在同一文件中。正文没有版本头。`notebook.json` 和 `atlas.json` 继续记录索引版本。
+新保存的词条和独立文件把 Markdown、行内 CSS 和表格样式表放在同一文件中。公式默认继承所在段落的字号。仍可读取历史公式和表格排版注释，打开、浏览、切换视图不会迁移文件。正文没有版本头。`notebook.json` 和 `atlas.json` 继续记录索引版本。
 
 迁移旧文件前，先在同步目录外备份正文、配套 HTML 和索引。只处理签名与原始字节匹配的文件。以 Markdown 为准，核对文字、链接、公式、图片尺寸、图注和任务状态。用 `Guidance --cli write --standalone ./笔记.md --html-input ./笔记.md.html --input ./笔记.md --if-match 正文版本 --if-html-match 排版版本` 可显式导入匹配的旧排版，版本取自 `read`。不能确认内容一致时保留原件。查看和切换模式不执行迁移。
 

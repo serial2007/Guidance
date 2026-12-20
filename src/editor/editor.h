@@ -1043,19 +1043,13 @@ private:
     restoreZoomAnchor();
     QTimer::singleShot(0, this, restoreZoomAnchor);
   }
-  QPair<QStringList, QString> defaultScriptFonts() const {
-    QStringList primary = preferences().value("fontQueue").toStringList();
-    if (primary.isEmpty() && preferences().contains("font"))
-      primary << preferences().value("font").toString();
-    if (primary.isEmpty())
-      primary = page->document()->defaultFont().families();
-    const QString english =
-        preferences().value("englishFontOverride").toString();
+  ScriptFonts defaultScriptFonts() const {
+    const auto fonts = ScriptFonts::defaults(page->document()->defaultFont());
     if (qApp) {
-      qApp->setProperty("guidanceFontQueue", primary);
-      qApp->setProperty("guidanceEnglishFont", english);
+      qApp->setProperty("guidanceFontQueue", fonts.primary);
+      qApp->setProperty("guidanceEnglishFont", fonts.english);
     }
-    return {primary, english};
+    return fonts;
   }
   void applyListMarkerFonts(const QTextBlock &onlyBlock = QTextBlock()) {
     auto *doc = page->document();
@@ -1114,9 +1108,7 @@ private:
       return;
     auto *doc = page->document();
     const auto fonts = defaultScriptFonts();
-    const auto &primary = fonts.first;
-    const auto &english = fonts.second;
-    if (primary.isEmpty() && english.isEmpty())
+    if (fonts.primary.isEmpty() && fonts.english.isEmpty())
       return;
     // An explicit family may equal today's default. Only inherited runs
     // and local script queues should be resolved again on a settings change.
@@ -1137,43 +1129,17 @@ private:
           FontMeta::useFallbackIfMissing(f);
         if (!recentLink && !matchesAuto(f))
           continue;
-        const bool explicitQueue = FontMeta::hasQueue(f);
-        QStringList effectivePrimary =
-            explicitQueue ? f.property(FontMeta::Queue).toStringList()
-                          : primary;
-        if (effectivePrimary.isEmpty())
-          effectivePrimary = primary;
-        const QString effectiveEnglish =
-            explicitQueue ? f.property(FontMeta::English).toString() : english;
-        const QString text = frag.text();
-        int i = 0;
-        while (i < text.size()) {
-          const bool western = Formatting::isWesternCharacter(text.at(i));
-          int j = i + 1;
-          while (j < text.size() &&
-                 Formatting::isWesternCharacter(text.at(j)) == western)
-            ++j;
+        const auto effective = fonts.forFormat(f);
+        const auto text = frag.text();
+        Formatting::scriptRuns(text, 0, text.size(), [&](int i, int j, bool western) {
           QTextCharFormat nf = f;
           if (recentLink && !f.anchorHref().startsWith("guidance:delete/") &&
               !f.anchorHref().startsWith("guidance:pin/"))
             nf.setForeground(Qt::black);
-          if (western && !effectiveEnglish.isEmpty())
-            nf.setFontFamilies({effectiveEnglish});
-          else if (!effectivePrimary.isEmpty())
-            nf.setFontFamilies(effectivePrimary);
-          else
-            nf.clearProperty(QTextFormat::FontFamilies);
-          if (!explicitQueue) {
-            nf.clearProperty(FontMeta::Queue);
-            nf.clearProperty(FontMeta::English);
-            nf.setProperty(FontMeta::AutoFamily, true);
-          } else {
-            nf.clearProperty(FontMeta::AutoFamily);
-          }
+          effective.apply(nf, western);
           if (nf != frag.charFormat())
             changes.append({frag.position() + i, frag.position() + j, nf});
-          i = j;
-        }
+        });
       }
     }
     if (changes.isEmpty()) {
@@ -1789,7 +1755,7 @@ private:
             ++j;
           }
           if (j > i + 1 && md[j - 1] == '>') {
-            if (search && QStringView(md).mid(i, 6).compare(u"<style", Qt::CaseInsensitive) == 0 &&
+            if (j >= i + 7 && QStringView(md).mid(i, 6).compare(u"<style", Qt::CaseInsensitive) == 0 &&
                 (md[i + 6] == '>' || md[i + 6].isSpace())) {
               const int end = md.indexOf("</style>", j, Qt::CaseInsensitive);
               j = end < 0 ? n : end + 8;
@@ -2084,7 +2050,8 @@ private:
     }
   }
   bool importBody(QTextDocument *fresh, const QString &body, const QString &companion,
-                  bool preview = false, SourceFormat::Origins *baseline = nullptr) {
+                  bool preview = false, SourceFormat::Origins *baseline = nullptr,
+                  const std::function<void()> &formulasReady = {}) {
     const bool pure = page->pureMarkdown && !page->linkPage;
     QString hidden = companion;
     const auto markdown = pure ? portableMarkdown(body, baseline && hidden.isEmpty() ? &hidden : nullptr) : body;
@@ -2116,11 +2083,10 @@ private:
         const double baseFont = baseSize > 0.1 ? baseSize : 11.0;
         Formula::readMarkdown(
             fresh, markdown,
-            [baseFont, zoom](const QString &source, bool display, double storedFont) {
-              const double font =
-                  storedFont > 0.1 ? storedFont : baseFont;
-              return Formula::makeFormat(source, display, font, zoom);
-            });
+            [baseFont, zoom, fresh](const QString &source, bool display, double storedFont) {
+              const double font = storedFont > 0.1 ? storedFont : baseFont;
+              return Formula::makeFormat(source, display, font, zoom, fresh);
+            }, formulasReady);
       } else {
         Markdown::read(fresh, markdown);
       }
@@ -2152,7 +2118,7 @@ private:
     splitHeadingImages(fresh);
     return rich;
   }
-  void render() {
+  void render(bool interactive = false) {
     // QTextEdit keeps extra selections across setDocument(). Release their
     // cursors while the old document is still alive, before deleteLater().
     clearGrammarSelections();
@@ -2167,7 +2133,20 @@ private:
     page->clearImageSelection();
     auto fresh = std::make_unique<QTextDocument>();
     SourceFormat::Origins baseline;
-    const bool rich = importBody(fresh.get(), markdown, html, false, &baseline);
+    std::function<void()> formulasReady;
+    if (interactive) {
+      formulasReady = [this, doc = fresh.get()] {
+        if (page->document() != doc)
+          return;
+        QScopedValueRollback<bool> guard(loading, true);
+        ResizeAnchor anchor;
+        anchor.capture(page, page->contentOrigin());
+        page->reflowLayout();
+        if (!anchor.cursor.isNull())
+          page->alignToViewportTop(anchor.cursor, anchor.y);
+      };
+    }
+    const bool rich = importBody(fresh.get(), markdown, html, false, &baseline, formulasReady);
     installFormulaPlaceholders(fresh.get());
     {
       // setDocument may synchronously resize the viewport (scrollbars).
@@ -2537,6 +2516,7 @@ private:
       return;
     if (code && Markdown::code(c.block()))
       c = codeRange();
+    const auto input = Formatting::textInputFormat(page);
     c.beginEditBlock();
     if (code && !c.hasSelection() && !Markdown::code(c.block()) &&
         !c.block().text().isEmpty()) {
@@ -2558,6 +2538,7 @@ private:
           codeAppearance(f);
           f.setProperty(QTextFormat::BlockCodeLanguage, lang);
           f.setProperty(QTextFormat::BlockCodeFence, QString("`"));
+          Formatting::rememberProseFont(f, c.hasSelection() ? line.charFormat() : input, b);
         } else {
           const auto original = f;
           f = Markdown::standardParagraphFormat(page->document());
@@ -2569,6 +2550,8 @@ private:
           cf.setFontFamilies(
               {codeFontFamily()});
           cf.setFontFixedPitch(true);
+        } else if (line.blockFormat().hasProperty(Formatting::ProseFont)) {
+          cf = Formatting::storedProseFont(line.blockFormat());
         }
         line.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
         line.setCharFormat(cf);
@@ -2753,7 +2736,7 @@ private:
     };
     if (!original.hasSelection()) {
       if (enable) {
-        auto f = original.charFormat();
+        auto f = Formatting::textInputFormat(page);
         rememberInlineBase(f);
         f.setFontFixedPitch(true);
         f.setFontFamilies({fixedFamily});
@@ -2840,7 +2823,7 @@ private:
       return;
     if (hasInlineCode())
       exitInlineCode();
-    else if (page->textCursor().hasSelection() || Markdown::supportsScriptFont(page->currentCharFormat()))
+    else if (page->textCursor().hasSelection() || Markdown::supportsScriptFont(Formatting::textInputFormat(page)))
       setInlineCode(true);
   }
   void insertFormula(bool display, const QString &initial = {}) {
@@ -2930,17 +2913,19 @@ private:
       formulaPanel->dismiss();
       return true;
     }
-    const auto old = c.charFormat();
+    const auto old = create && !c.hasSelection() ? Formatting::textInputFormat(page) : c.charFormat();
+    const auto input = create ? old : Formatting::resumeProse(c, old);
     const bool wasDisplay = !create && old.boolProperty(FormulaMeta::Display);
     const bool changed = accept && !src.isEmpty() && (create || display != wasDisplay ||
                          src != old.stringProperty(FormulaMeta::Source));
     QTextImageFormat next;
     if (changed) {
       const double zoom = currentZoomFactor();
-      double size = create ? ZoomMeta::basePointSize(old) : FormulaMeta::effectiveFontSize(old, zoom);
+      double size = create ? ZoomMeta::basePointSize(old) : old.doubleProperty(FormulaMeta::FontSize);
       if (size <= 0.1)
         size = baseSize > 0.1 ? baseSize : 11.0;
       next = Formula::makeFormat(src, display, size, zoom);
+      Formatting::rememberProseFont(next, input, c.block());
       if (old.boolProperty(FontMeta::AutoSize) || (create && ZoomMeta::basePointSize(old) <= 0))
         next.setProperty(FontMeta::AutoSize, true);
       if (!page->pureMarkdown && (!create || !Markdown::special(old))) {
@@ -2979,7 +2964,7 @@ private:
         c.insertImage(next);
         right = c.position();
         if (display && !c.block().next().isValid()) {
-          c.insertBlock(plain, QTextCharFormat());
+          c.insertBlock(plain, Formatting::proseFont(input, c.block()));
           right = c.position();
         }
       } else {
@@ -2993,8 +2978,8 @@ private:
     if (!create || changed) {
       c.setPosition(before ? left : right);
       page->setTextCursor(c);
-      if (Markdown::special(page->currentCharFormat()))
-        page->setCurrentCharFormat(QTextCharFormat());
+      if (!before || Markdown::special(page->currentCharFormat()))
+        page->setCurrentCharFormat(Formatting::resumeProse(c, input));
     } else if (c.hasSelection()) {
       page->setTextCursor(c);
     }
@@ -3149,13 +3134,12 @@ private:
     }
     page->leaveInline = [this] {
       auto f = page->currentCharFormat();
+      const auto c = page->textCursor();
+      const auto code = f;
       f.clearProperty(QTextFormat::FontFixedPitch);
-      if (!restoreInlineBase(f, page->textCursor().block())) {
-        f = Markdown::textFormat(page->textCursor().blockCharFormat());
-        if (Markdown::special(f))
-          f = QTextCharFormat();
-      }
-      page->setCurrentCharFormat(f);
+      if (!restoreInlineBase(f, c.block()))
+        f = code;
+      page->setCurrentCharFormat(Formatting::resumeProse(c, f));
       updateContext();
     };
     inlineTools->addAction("退出行内代码", this, &Editor::exitInlineCode);
@@ -5555,7 +5539,7 @@ private:
       return false;
     for (int i = 0; i < grids.size(); ++i)
       if (Markdown::columnAlignment(grids[i]) != Markdown::columnAlignment(restored[i]) ||
-          (!page->pureMarkdown && grids[i]->format().alignment() != restored[i]->format().alignment()))
+          (!page->pureMarkdown && !TableCss::sameLayout(grids[i], restored[i])))
         return false;
     for (auto b = live->begin(), other = parsed.begin(); b.isValid(); b = b.next(), other = other.next()) {
       if (!other.isValid() || Markdown::code(b) != Markdown::code(other) ||
@@ -5570,6 +5554,13 @@ private:
       while (!it.atEnd() && !jt.atEnd()) {
         const auto a = it.fragment(), d = jt.fragment();
         const auto f = a.charFormat(), g = d.charFormat();
+        if (FormulaMeta::isFormula(f) || FormulaMeta::isFormula(g)) {
+          if (f.stringProperty(FormulaMeta::Source) != g.stringProperty(FormulaMeta::Source) ||
+              f.boolProperty(FormulaMeta::Display) != g.boolProperty(FormulaMeta::Display) ||
+              (!page->pureMarkdown && (Markdown::authoredPointSize(f) != Markdown::authoredPointSize(g) ||
+               f.foreground() != g.foreground() || f.background() != g.background())))
+            return false;
+        }
         if (f.isImageFormat() != g.isImageFormat() || f.anchorHref() != g.anchorHref() ||
             (!Markdown::code(b) && !f.isImageFormat() &&
              ((f.fontWeight() >= QFont::Bold) != (g.fontWeight() >= QFont::Bold) ||
@@ -5723,7 +5714,8 @@ public:
       const auto current = source->toPlainText();
       const auto &origins = sourceHistory.origins;
       sourceChanged = current != sourceBaseline || !origins.intact() || (!hasStyles(sourceBaseline) && origins.rich != baselineHtml);
-      markdown = sourceChanged ? SourceStyles::remapObjects(current, origins) : baselineMarkdown;
+      markdown = sourceChanged ? Formula::inlineStyles(SourceStyles::remapLegacyTables(current, origins))
+                               : baselineMarkdown;
       // Inline CSS is authoritative, including a deliberate deletion.
       html = sourceChanged ? sourceCache(markdown, origins) : baselineHtml;
     } else {
@@ -5981,7 +5973,7 @@ public:
                                                && body.indexOf('\r') >= 0
                                          : pairs > singles;
     lineEndings->setCurrentIndex(crlf ? 1 : 0);
-    markdown = RawCode::normalized(body);
+    markdown = Formula::inlineStyles(RawCode::normalized(body));
     html = rich;
     sourceLoaded = bodyLoaded = sourceChanged = false;
     sourceBaseline.clear();
@@ -5991,7 +5983,7 @@ public:
     baselineHtml.clear();
     const bool raw = pages->currentWidget() == source;
     if (!raw || (saved && !saved->body.empty()) || !rich.isEmpty()) {
-      render();
+      render(!raw && isVisible());
       if (saved)
         page->history.resume(page, std::move(saved->body));
     }

@@ -4,57 +4,34 @@
 
 namespace SourceStyles {
 
-// Layout comments are positional arrays. Editing an earlier object must
-// not transfer its size or colors to the next one. Explicit edits to the
-// comment itself take precedence.
-inline QString remapObjects(QString text, const SourceFormat::Origins &origins) {
-  if (!origins.text.contains("<!--guidance-"))
+// Keep legacy table geometry on the surviving table during source edits.
+inline QString remapLegacyTables(QString text, const SourceFormat::Origins &origins) {
+  if (!origins.text.contains("<!--guidance-tables:"))
     return text;
-  static const QRegularExpression meta(R"(<!--guidance-(tables|formulas):(\[[^\n]*\])-->)");
-  auto starts = [](const QString &source, bool tables) {
-    if (tables)
-      return SourceFormat::tableStarts(source);
-    QList<Formula::MarkdownSource> items;
-    QString masked;
-    Formula::maskMarkdown(source, items, masked);
-    QList<int> positions;
-    for (const auto &item : std::as_const(items))
-      positions.append(item.start);
-    return positions;
-  };
-  const auto current = text;
-  QList<QRegularExpressionMatch> comments;
-  // Only Guidance's footer owns layout. Identical snippets inside code
-  // or prose are editable examples.
-  int end = current.size();
-  for (const auto &m : meta.globalMatch(current))
-    comments.prepend(m);
-  for (const auto &m : std::as_const(comments)) {
-    if (!QStringView(current).mid(m.capturedEnd(), end - m.capturedEnd()).trimmed().isEmpty())
-      break;
-    end = m.capturedStart();
-    const int original = origins.original(m.capturedStart());
-    if (original < 0 || QStringView(origins.text).mid(original, m.capturedLength()) != m.capturedView())
-      continue;
-    const auto old = QJsonDocument::fromJson(m.captured(2).toUtf8()).array();
-    const bool tables = m.captured(1) == "tables";
-    const auto before = starts(origins.text, tables);
-    if (old.size() != before.size())
-      continue;
-    QHash<int, QJsonValue> styles;
-    for (int i = 0; i < before.size(); ++i)
-      styles.insert(before[i], old.at(i));
-    QJsonArray next;
-    for (const int pos : starts(current, tables))
-      next.append(styles.value(origins.original(pos)));
-    if (next == old)
-      continue;
-    if (next.isEmpty())
-      text.remove(m.capturedStart(), m.capturedLength());
-    else
-      text.replace(m.capturedStart(2), m.capturedLength(2),
-                   QString::fromUtf8(QJsonDocument(next).toJson(QJsonDocument::Compact)));
-  }
+  static const QRegularExpression footer(R"(<!--guidance-tables:(\[[^\n]*\])-->\s*$)");
+  const auto m = footer.match(text);
+  if (!m.hasMatch())
+    return text;
+  const int original = origins.original(m.capturedStart());
+  if (original < 0 || QStringView(origins.text).mid(original, m.capturedLength()) != m.capturedView())
+    return text;
+  const auto old = QJsonDocument::fromJson(m.captured(1).toUtf8()).array();
+  const auto before = SourceFormat::tableStarts(origins.text);
+  if (old.size() != before.size())
+    return text;
+  QHash<int, QJsonValue> styles;
+  for (int i = 0; i < before.size(); ++i)
+    styles.insert(before[i], old.at(i));
+  QJsonArray next;
+  for (const int pos : SourceFormat::tableStarts(text))
+    next.append(styles.value(origins.original(pos)));
+  if (next == old)
+    return text;
+  if (next.isEmpty())
+    text.remove(m.capturedStart(), m.capturedLength());
+  else
+    text.replace(m.capturedStart(1), m.capturedLength(1),
+                 QString::fromUtf8(QJsonDocument(next).toJson(QJsonDocument::Compact)));
   return text;
 }
 

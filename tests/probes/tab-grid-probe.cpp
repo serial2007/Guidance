@@ -321,6 +321,53 @@ int run(int argc, char **argv) {
               line.cursorToX(k) <= right + 0.1, "tab entered margin");
     }
   }
+  // Editing a later visual row must not expose Qt's temporary letter
+  // expansion on the unmodified rows, even before the layout timer fires.
+  editor->setPureMarkdownMode(false);
+  page->setSideLayout(660, 24);
+  const auto face = QFontDatabase::hasFamily("Yu Mincho") ? QStringLiteral("Yu Mincho") : fonts.latin;
+  for (const auto &prefix : {QString("本\t\t物xxxxxxxx\t\txxx\t\txxxxxxxxxxxx\t\t"),
+                             QString("word\tword\t\t")}) {
+    const auto body = prefix + QString(22, 'x') + QString(6, '\t') + QString(240, 'x') + "だ";
+    load("<span data-guidance-block style=\"text-align:justify\"></span><span style=\"font-family:" +
+         face + "\">" + body + "</span>");
+    const auto b = page->document()->begin();
+    QTextCursor c(b);
+    c.setPosition(body.indexOf(QString(140, 'x')) + 100);
+    page->setTextCursor(c);
+    app.processEvents();
+    auto positions = [&] {
+      QList<QPointF> result;
+      const auto *layout = b.layout();
+      check(layout->lineCount() >= 3 && layout->lineForTextPosition(c.position()).lineNumber() >= 2,
+            "need two untouched rows above the edit");
+      for (int i = 0; i < 2; ++i) {
+        const auto line = layout->lineAt(i);
+        for (const auto &run : line.glyphRuns())
+          result.append(run.positions());
+      }
+      return result;
+    };
+    const auto unchanged = positions();
+    check(!unchanged.isEmpty(), "empty glyph run");
+    for (int n = 0; n < 32; ++n) {
+      if (n % 2) {
+        QInputMethodEvent preedit("x", {});
+        QApplication::sendEvent(page, &preedit);
+        check(positions() == unchanged, "IME preedit shifted an earlier row");
+        QInputMethodEvent commit;
+        commit.setCommitString("x");
+        QApplication::sendEvent(page, &commit);
+      } else {
+        QTest::keyClick(page, Qt::Key_X);
+      }
+      check(positions() == unchanged, "first frame shifted an earlier row");
+      app.processEvents();
+      check(positions() == unchanged, "settled frame shifted an earlier row");
+    }
+    check(page->toPlainText() == QString(body).insert(body.indexOf(QString(140, 'x')) + 100, QString(32, 'x')),
+          "reflow changed text or tab stops");
+  }
   return 0;
 }
 } // namespace tab_grid_probe

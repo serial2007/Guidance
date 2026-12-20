@@ -1366,7 +1366,7 @@ public:
       line.setPosition({line.x(), i * step + baseline - line.ascent()});
     }
   }
-  void alignEditedLines(int start, int end) const {
+  void alignEditedLines(int start, int end) {
     auto *doc = document();
     auto first = doc->findBlock(start);
     auto last = doc->findBlock(end);
@@ -1381,8 +1381,20 @@ public:
     if (auto *table = QTextCursor(last).currentTable())
       last = table->lastCursorPosition().block();
     const auto stop = last.next();
-    for (auto b = first; b.isValid() && b != stop; b = b.next())
+    for (auto b = first; b.isValid() && b != stop; b = b.next()) {
+      // Qt restores native justification when it reshapes a paragraph.
+      // Finish the same display layout used by reflow before the first paint,
+      // including cursor hit testing in earlier rows of the edited block.
+      auto *layout = b.layout();
+      if (layout->lineCount() > 1 && layout->textOption().alignment().testFlag(Qt::AlignJustify)) {
+        if (layout->preeditAreaText().isEmpty()) {
+          spaceBodyLines(b, b.next());
+          doc->documentLayout()->blockBoundingRect(b);
+        }
+        Justify::finish(b);
+      }
       alignBodyBaselines(b);
+    }
     alignTabGroups(first, stop);
   }
   qreal tabGrid(const QTextCharFormat &format, bool code) const {
@@ -1577,21 +1589,13 @@ public:
       widthDependentBlocks = false;
     }
     const auto base = doc->defaultFont();
-    const auto english = preferences().value("englishFontOverride").toString();
+    const auto defaults = ScriptFonts::defaults(base);
     QHash<QFont, int> heights;
     QHash<int, int> formatHeights;
     // Qt normally measures only the fonts actually used to shape the text.
     // Measure every family in the effective queue at the displayed size.
     auto compositeHeight = [&](const QTextCharFormat &cf) {
-      const bool local = FontMeta::hasQueue(cf);
-      QStringList families = local ? cf.property(FontMeta::Queue).toStringList() : base.families();
-      if (families.isEmpty())
-        families = base.families();
-      const QString latin = local ? cf.stringProperty(FontMeta::English) : english;
-      if (!local && !FontMeta::usesFallback(cf))
-        families = cf.fontFamilies().toStringList();
-      else if (!latin.isEmpty() && !families.contains(latin))
-        families.append(latin);
+      const auto families = defaults.metricFamilies(cf);
       auto font = cf.font().resolve(base);
       // Emphasis changes the ink, not the paragraph's line grid.
       font.setWeight(QFont::Normal);
@@ -1884,11 +1888,8 @@ public:
           if (!hasText) {
             // Use the same font a Latin character typed beside the formula
             // would get. No dummy character belongs in the document.
-            const bool local = FontMeta::hasQueue(blockFormat);
-            const auto latin = local ? blockFormat.stringProperty(FontMeta::English) :
-                                       preferences().value("englishFontOverride").toString();
-            if (!latin.isEmpty() && (local || FontMeta::usesFallback(blockFormat)))
-              baseFont.setFamilies({latin});
+            if (FontMeta::hasQueue(blockFormat) || FontMeta::usesFallback(blockFormat))
+              baseFont.setFamilies(ScriptFonts::defaults(baseFont).forFormat(blockFormat).families(true));
             const QFontMetricsF metrics(baseFont, viewport());
             blockAscent = metrics.ascent();
             blockDescent = metrics.descent();
@@ -3763,55 +3764,20 @@ public:
   bool insertTextWithScriptFonts(const QString &text) {
     if (text.isEmpty())
       return false;
-    QTextCursor c = textCursor();
-    const auto f = Markdown::textFormat(currentCharFormat());
+    auto c = textCursor();
+    const auto f = Formatting::textInputFormat(this);
     if (Markdown::code(c.block()) || f.fontFixedPitch() ||
-        f.objectType() != QTextFormat::NoObject)
+        (!FontMeta::hasQueue(f) && !FontMeta::usesFallback(f)))
       return false;
-    QStringList primary;
-    QString english;
-    bool explicitQueue = false;
-    if (FontMeta::hasQueue(f)) {
-      explicitQueue = true;
-      primary = f.property(FontMeta::Queue).toStringList();
-      english = f.property(FontMeta::English).toString();
-    } else if (FontMeta::usesFallback(f)) {
-      primary = preferences().value("fontQueue").toStringList();
-      if (primary.isEmpty())
-        primary = document()->defaultFont().families();
-      english = preferences().value("englishFontOverride").toString();
-    } else {
-      return false;
-    }
-    if (primary.isEmpty() && english.isEmpty())
-      return false;
+    const auto fonts = ScriptFonts::defaults(document()->defaultFont()).forFormat(f);
     c.beginEditBlock();
     if (c.hasSelection() && !joinBodyLines(c))
       c.removeSelectedText();
-    int i = 0;
-    while (i < text.size()) {
-      const bool western = Formatting::isWesternCharacter(text.at(i));
-      int j = i + 1;
-      while (j < text.size() &&
-             Formatting::isWesternCharacter(text.at(j)) == western)
-        ++j;
-      QTextCharFormat nf = f;
-      if (western && !english.isEmpty())
-        nf.setFontFamilies({english});
-      else if (!primary.isEmpty())
-        nf.setFontFamilies(primary);
-      if (explicitQueue) {
-        nf.setProperty(FontMeta::Queue, primary);
-        nf.setProperty(FontMeta::English, english);
-        nf.clearProperty(FontMeta::AutoFamily);
-      } else {
-        nf.setProperty(FontMeta::AutoFamily, true);
-        nf.clearProperty(FontMeta::Queue);
-        nf.clearProperty(FontMeta::English);
-      }
-      c.insertText(text.mid(i, j - i), nf);
-      i = j;
-    }
+    Formatting::scriptRuns(text, 0, text.size(), [&](int i, int j, bool western) {
+      auto next = f;
+      fonts.apply(next, western);
+      c.insertText(text.mid(i, j - i), next);
+    });
     c.endEditBlock();
     setTextCursor(c);
     ensureCursorVisible();
@@ -4115,6 +4081,7 @@ public:
     while (Markdown::sameCodeBlock(edge, adjacent()))
       edge = adjacent();
     const auto outside = adjacent();
+    const auto input = Formatting::storedProseFont(edge.blockFormat());
     auto *table = QTextCursor(edge).currentTable();
     const bool sameContainer = outside.isValid() && QTextCursor(outside).currentTable() == table &&
         (!table || table->cellAt(edge.position()) == table->cellAt(outside.position()));
@@ -4138,17 +4105,17 @@ public:
         target.movePosition(QTextCursor::PreviousBlock);
         target.setBlockFormat(plain);
         if (!table)
-          target.setBlockCharFormat(QTextCharFormat());
+          target.setBlockCharFormat(input);
       } else {
         target.movePosition(QTextCursor::EndOfBlock);
-        target.insertBlock(plain, QTextCharFormat());
+        target.insertBlock(plain, input);
       }
       target.endEditBlock();
       reflowLayout();
     }
     setTextCursor(target);
     if (target.block().text().isEmpty() || Markdown::special(target.charFormat()))
-      setCurrentCharFormat(QTextCharFormat());
+      setCurrentCharFormat(Formatting::resumeProse(target, input));
     ensureCursorVisible();
   }
   bool leaveCodeAtEdge(bool before) {
@@ -4456,6 +4423,9 @@ public:
     }
     const bool lineBreak = event->key() == Qt::Key_Return ||
                            event->key() == Qt::Key_Enter;
+    if (!textCursor().hasSelection() && currentCharFormat().isImageFormat() &&
+        (lineBreak || !event->text().isEmpty()))
+      setCurrentCharFormat(Formatting::textInputFormat(this));
     const auto handleMods = event->modifiers();
     if (Markdown::code(textCursor().block()) &&
         !(handleMods & (Qt::ControlModifier | Qt::AltModifier |
@@ -4540,8 +4510,15 @@ public:
       c.endEditBlock();
       setTextCursor(c);
       event->accept();
-    } else
+    } else {
+      const auto previous = textCursor().block();
+      const bool deleting = event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete;
+      const bool keepFont = deleting && previous.length() > 1 && Markdown::bodyLine(previous);
+      const auto input = keepFont ? Formatting::textInputFormat(this) : QTextCharFormat();
       QTextEdit::keyPressEvent(event);
+      if (keepFont && previous == textCursor().block() && previous.length() == 1)
+        setCurrentCharFormat(Formatting::proseFont(input, previous));
+    }
     if (exitInline && currentCharFormat().fontFixedPitch())
       leaveInline();
     if (lineBreak && !Markdown::code(textCursor().block())) {
@@ -4581,8 +4558,8 @@ public:
     else if (lineBreak)
       layoutTimer.start(0);
   }
-  QTextCharFormat inputFontFormat() const {
-    const auto f = Markdown::textFormat(currentCharFormat());
+  QTextCharFormat inputFontFormat(bool western = true) const {
+    const auto f = Formatting::textInputFormat(this);
     QTextCharFormat font;
     if (f.boolProperty(MonoMeta::Cjk)) {
       // A Latin composition after a Chinese character must not inherit its
@@ -4592,13 +4569,12 @@ public:
       font.setFontLetterSpacingType(QFont::AbsoluteSpacing);
       font.setFontLetterSpacing(0);
     } else if (!Markdown::code(textCursor().block()) && Markdown::supportsScriptFont(f)) {
-      QString english;
-      if (FontMeta::hasQueue(f))
-        english = f.stringProperty(FontMeta::English);
-      else if (FontMeta::usesFallback(f))
-        english = preferences().value("englishFontOverride").toString();
-      if (!english.isEmpty())
-        font.setFontFamilies({english});
+      if (FontMeta::hasQueue(f) || FontMeta::usesFallback(f)) {
+        const auto fonts = ScriptFonts::defaults(document()->defaultFont()).forFormat(f);
+        const auto families = fonts.families(western);
+        if (!families.isEmpty())
+          font.setFontFamilies(families);
+      }
     }
     return font;
   }
@@ -4617,6 +4593,9 @@ public:
     // Qt can delete the selection on the first preedit, before any commit.
     // Join first, in the same undo transaction as the native IME edit.
     auto replacement = textCursor();
+    if (!replacement.hasSelection() && currentCharFormat().isImageFormat() &&
+        (!event->preeditString().isEmpty() || !event->commitString().isEmpty()))
+      setCurrentCharFormat(Formatting::textInputFormat(this));
     // Updating a composition marks the entire block dirty in Qt even
     // though no document text or line-height preference has changed.
     const bool preeditOnly = event->commitString().isEmpty() && !event->replacementLength() &&
@@ -4629,14 +4608,23 @@ public:
       joinBodyLines(replacement);
       setTextCursor(replacement);
     }
-    const auto font = event->preeditString().isEmpty() ? QTextCharFormat() : inputFontFormat();
-    if (!font.hasProperty(QTextFormat::FontFamilies)) {
+    const auto preeditText = event->preeditString();
+    QList<QInputMethodEvent::Attribute> attrs;
+    if (!preeditText.isEmpty()) {
+      // Native composition attributes (underline, selection and cursor)
+      // stay intact. Only the display font is resolved per script.
+      const auto latin = inputFontFormat(true);
+      const auto primary = inputFontFormat(false);
+      Formatting::scriptRuns(preeditText, 0, preeditText.size(), [&](int i, int j, bool western) {
+        const auto &font = western ? latin : primary;
+        if (font.hasProperty(QTextFormat::FontFamilies))
+          attrs.append({QInputMethodEvent::TextFormat, i, j - i, font});
+      });
+    }
+    if (attrs.isEmpty()) {
       QTextEdit::inputMethodEvent(event);
     } else {
-      // The platform candidate window queries ImFont. Qt draws the inline
-      // preedit separately, using the preceding character unless overridden.
-      auto attrs = event->attributes();
-      attrs.prepend({QInputMethodEvent::TextFormat, 0, int(event->preeditString().size()), font});
+      attrs.append(event->attributes());
       QInputMethodEvent composition(event->preeditString(), attrs);
       composition.setCommitString(event->commitString(), event->replacementStart(),
                                   event->replacementLength());
@@ -4651,13 +4639,6 @@ public:
     // Qt's preedit range includes the paragraph separator, so its inclusive
     // layout end also resets the next block's baseline before the first paint.
     const auto block = textCursor().block();
-    // Cancelling preedit resets Qt's layout without committing a text edit.
-    if (preeditOnly && event->preeditString().isEmpty() && !reflowing &&
-        block.blockFormat().alignment().testFlag(Qt::AlignJustify)) {
-      spaceBodyLines(block, block.next());
-      document()->documentLayout()->blockBoundingRect(block);
-      Justify::finish(block);
-    }
     alignEditedLines(block.position(), block.next().isValid() ? block.next().position() : block.position());
   }
   void openImageFile(const QString &path) {
@@ -4907,7 +4888,19 @@ public:
           const auto frame = formulaFrame(pos, img);
           if (!dirty.intersects(frame.toAlignedRect()))
             continue;
-          Formula::paintFormulaVector(doc, cf, &painter, frame, Formula::inkColor(cf, palette()));
+          const auto tex = cf.stringProperty(FormulaMeta::Source);
+          const auto ink = Formula::inkColor(cf, palette());
+          if (Formula::pending(doc, tex, cf.boolProperty(FormulaMeta::Display))) {
+            painter.save();
+            auto font = doc->defaultFont();
+            font.setPointSizeF(FormulaMeta::displayFontSize(cf, ZoomMeta::factor(doc)));
+            painter.setFont(font);
+            painter.setPen(ink);
+            painter.drawText(frame, Qt::AlignVCenter | Qt::TextSingleLine, tex);
+            painter.restore();
+          } else {
+            Formula::paintFormulaVector(doc, cf, &painter, frame, ink);
+          }
         }
       }
     }

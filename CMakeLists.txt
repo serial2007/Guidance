@@ -48,6 +48,7 @@ add_library(GuidanceSupport OBJECT
     src/cli/query.cpp
     src/cli/notebookcli.cpp
     src/document/sourceformat.cpp
+    src/document/tablecss.cpp
     src/editor/codescroll.cpp
     src/editor/codesyntax.cpp
     src/editor/grammarcheck.cpp

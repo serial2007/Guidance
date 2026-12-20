@@ -1887,7 +1887,7 @@ class NotebookWindow : public QMainWindow {
       for (const auto &item : std::as_const(items)) {
         if (tasks.size() == 32)
           break;
-        const auto key = QString(item.display ? "D\n" : "I\n") + item.source;
+        const auto key = Formula::renderKey(item.source, item.display);
         if (item.source.size() <= 1024 && !keys.contains(key) && !Formula::formulaSvgCache().contains(key)) {
           keys.insert(key);
           tasks.append({item.source, item.display});

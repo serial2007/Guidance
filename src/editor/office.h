@@ -330,6 +330,12 @@ private:
     recent.prepend(value);
     preferences().setValue("recentFonts", recent.mid(0, 10));
     preferences().sync();
+    // The selection or even the active document may have changed before
+    // the popup closes. Refresh the choices, then query the live cursor.
+    QTimer::singleShot(0, this, [this] {
+      fillFonts();
+      sync();
+    });
   }
   bool showingCodeFonts = false;
   bool pendingCodeFonts = false;
@@ -375,15 +381,6 @@ private:
   }
   double defaultPointSize() const {
     return preferences().value("fontSize", QFontInfo(QApplication::font()).pointSizeF()).toDouble();
-  }
-  QString defaultFamilyName() const {
-    auto queue = preferences().value("fontQueue").toStringList();
-    if (queue.isEmpty() && preferences().contains("font"))
-      queue << preferences().value("font").toString();
-    const auto english = preferences().value("englishFontOverride").toString();
-    if (queue.isEmpty())
-      queue = defaultFont().families();
-    return queue.join(",") + (english.isEmpty() ? QString() : "+" + english);
   }
   void changeFont(bool changeSize, const QString &chosen = QString()) {
     if (plainEditing)
@@ -451,16 +448,13 @@ private:
       QStringList primary;
       QString english;
       if (parseScriptFont(name, primary, english)) {
-        const QString composite =
-            primary.join(",") +
-            (english.isEmpty() ? QString() : QStringLiteral("+") + english);
-        rememberRecentFont(composite);
+        rememberRecentFont(ScriptFonts{primary, english}.displayName());
         if (c.hasSelection()) {
           formatting->applyFontConfig(primary, english);
         } else if (!Markdown::code(c.block()) &&
                    !formatting->cursorInInlineCode(c) &&
-                   Markdown::supportsScriptFont(c.charFormat())) {
-          QTextCharFormat f = c.charFormat();
+                   Markdown::supportsScriptFont(Formatting::textInputFormat(page))) {
+          auto f = Formatting::textInputFormat(page);
           f.setFontFamilies(primary);
           f.setProperty(FontMeta::Queue, primary);
           f.setProperty(FontMeta::English, english);
@@ -468,18 +462,6 @@ private:
           f.clearProperty(FontMeta::MissingFamilies);
           page->setCurrentCharFormat(f);
         }
-        family->setCurrentText(composite);
-        family->lineEdit()->setCursorPosition(0);
-        family->lineEdit()->deselect();
-        const QString shown = composite;
-        QTimer::singleShot(0, this, [this, shown] {
-          fillFonts();
-          family->setCurrentText(shown);
-          if (family->lineEdit()) {
-            family->lineEdit()->setCursorPosition(0);
-            family->lineEdit()->deselect();
-          }
-        });
         page->viewport()->update();
         page->setFocus();
         return;
@@ -499,7 +481,7 @@ private:
     }
     if (changeSize)
       formatting->applyTextSize(points);
-    else if (c.hasSelection() || Markdown::supportsScriptFont(c.charFormat()))
+    else
       formatting->changeText([&](QTextCharFormat &f) {
         f.setFontFamilies({name});
         f.clearProperty(FontMeta::AutoFamily);
@@ -507,19 +489,7 @@ private:
         f.clearProperty(FontMeta::Queue);
         f.clearProperty(FontMeta::English);
       });
-    if (!changeSize) {
-      family->setCurrentText(name);
-      family->lineEdit()->setCursorPosition(0);
-      family->lineEdit()->deselect();
-      QTimer::singleShot(0, this, [this, name] {
-        fillFonts();
-        family->setCurrentText(name);
-        if (family->lineEdit()) {
-          family->lineEdit()->setCursorPosition(0);
-          family->lineEdit()->deselect();
-        }
-      });
-    } else {
+    if (changeSize) {
       if (!resetSize)
         size->setCurrentText(formatFontSizeValue(points));
       if (size->lineEdit()) {
@@ -1662,16 +1632,8 @@ public:
         return MonoMeta::family(format, codeFontFamily());
       if (format.hasProperty(FontMeta::MissingFamilies))
         return format.property(FontMeta::MissingFamilies).toStringList().join(",");
-      if (FontMeta::hasQueue(format)) {
-        QString display = format.property(FontMeta::Queue)
-                              .toStringList()
-                              .join(",");
-        const QString english =
-            format.property(FontMeta::English).toString();
-        if (!english.isEmpty())
-          display += "+" + english;
-        return display;
-      }
+      if (FontMeta::hasQueue(format) || FontMeta::inheritedFamily(format))
+        return ScriptFonts::defaults(defaultFont()).forFormat(format).displayName();
       const QStringList families = format.fontFamilies().toStringList();
       return families.isEmpty() ? defaultFont().families().join(",") : families.join(",");
     };
@@ -1699,7 +1661,6 @@ public:
     };
     QStringList familySignatures;
     QVector<QPair<QString, QTextCharFormat>> familySamples;
-    bool mixedScripts = false;
     bool allSizesInherited = true;
     QSet<qint64> sizeKeys;
     double minSelectedSize = 0.0;
@@ -1727,9 +1688,6 @@ public:
           }
           if (!format.isImageFormat()) {
             const QString signature = familySignature(format);
-            if (signature == "A" && !familySamples.isEmpty() &&
-                format.fontFamilies() != familySamples.first().second.fontFamilies())
-              mixedScripts = true;
             if (!familySignatures.contains(signature)) {
               familySignatures.append(signature);
               familySamples.append({signature, format});
@@ -1742,9 +1700,10 @@ public:
     fontColorAction->setChecked(colorAllowed && colored);
     highlightAction->setChecked(colorAllowed && highlighted);
     if (!family->hasFocus()) {
-      const auto *sample = !c.hasSelection() ? &f :
+      const auto input = f.isImageFormat() && !c.hasSelection() ? Formatting::textInputFormat(page) : f;
+      const auto *sample = !c.hasSelection() ? &input :
           familySamples.size() == 1 ? &familySamples.first().second : nullptr;
-      const auto display = global || (sample && mixedScripts) ? defaultFamilyName() :
+      const auto display = global ? ScriptFonts::defaults(defaultFont()).displayName() :
                            sample ? familyDisplay(*sample) : QString();
       auto *field = static_cast<ElidedLineEdit *>(family->lineEdit());
       field->missingFamily = !global && sample && sample->hasProperty(FontMeta::MissingFamilies) ? display : QString();

@@ -93,9 +93,26 @@ inline QString flattenExtenders(const QString &svg) {
 
 using RenderTask = QPair<QString, bool>;
 
+inline QString renderKey(const QString &source, bool display) {
+  return (display ? QStringLiteral("D\n") : QStringLiteral("I\n")) + source;
+}
+
+// Workers only see TeX and finished SVGs. The document owns the queue and
+// dropping it cancels any work which has not started yet.
+struct RenderQueue {
+  std::mutex mutex;
+  QList<RenderTask> waiting;
+  QList<QPair<RenderTask, QString>> ready;
+};
+
 class MathJaxWorker {
 public:
   MathJaxWorker() : thread_([this] { run(); }) {}
+  void enqueue(const std::shared_ptr<RenderQueue> &queue) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    queues_.append(queue);
+    cv_.notify_all();
+  }
   void anticipate(QList<RenderTask> tasks) {
     std::lock_guard<std::mutex> lock(mutex_);
     upcoming_ = std::move(tasks);
@@ -150,18 +167,40 @@ private:
     ready_ = fn.isCallable();
     cv_.notify_all();
     for (;;) {
-      cv_.wait(lock, [this] { return hasRequest_ || stop_ || !upcoming_.isEmpty(); });
+      cv_.wait(lock, [this] { return hasRequest_ || stop_ || !queues_.isEmpty() || !upcoming_.isEmpty(); });
       if (stop_ && !hasRequest_)
         return;
-      const bool background = !hasRequest_;
-      const auto task = background ? upcoming_.takeFirst() : RenderTask{requestSource_, requestDisplay_};
+      // Synchronous editing and exports take priority over visible documents,
+      // which in turn take priority over speculative shelf rendering.
+      const bool foreground = hasRequest_;
+      const bool document = !foreground && !queues_.isEmpty();
+      std::weak_ptr<RenderQueue> job;
+      RenderTask task;
+      if (hasRequest_) {
+        task = {requestSource_, requestDisplay_};
+        hasRequest_ = false;
+      } else if (document) {
+        job = queues_.takeFirst();
+        // Do not keep a page alive across the JS call. Two busy workers
+        // could otherwise keep each other's abandoned queue alive.
+        auto queue = job.lock();
+        if (!queue)
+          continue;
+        std::lock_guard<std::mutex> guard(queue->mutex);
+        if (queue->waiting.isEmpty())
+          continue;
+        task = queue->waiting.takeFirst();
+        if (!queue->waiting.isEmpty())
+          queues_.append(queue);
+      } else {
+        task = upcoming_.takeFirst();
+      }
       const auto &[source, display] = task;
-      hasRequest_ = false;
       lock.unlock();
       // Never queue a foreground request behind a whole shelf. At most
       // the one expression already in progress can precede it.
       QString svg;
-      if (background && QFileInfo::exists(cachePath(cacheName(source, display)))) {
+      if (!foreground && !document && QFileInfo::exists(cachePath(cacheName(source, display)))) {
         lock.lock();
         continue;
       }
@@ -181,10 +220,16 @@ private:
           }
         }
       }
+      if (auto queue = job.lock()) {
+        std::lock_guard<std::mutex> guard(queue->mutex);
+        queue->ready.append({task, std::move(svg)});
+      }
       lock.lock();
-      if (background) {
+      if (document)
+        continue;
+      if (!foreground) {
         if (!svg.isEmpty()) {
-          const auto key = QString(display ? "D\n" : "I\n") + source;
+          const auto key = renderKey(source, display);
           upcomingSvg_.insert(key, new QString(svg), 128 + 2 * (key.size() + svg.size()));
         }
         continue;
@@ -203,6 +248,7 @@ private:
   QString requestSource_;
   bool requestDisplay_ = false;
   QString response_;
+  QList<std::weak_ptr<RenderQueue>> queues_;
   QList<RenderTask> upcoming_;
   QCache<QString, QString> upcomingSvg_{4 << 20};
   std::thread thread_;
@@ -224,6 +270,11 @@ public:
     workers_.push_back(std::make_unique<MathJaxWorker>());
   }
   static constexpr int ParallelThreshold = 16;
+  void enqueue(const std::shared_ptr<RenderQueue> &queue) {
+    ensureWorkers(queue->waiting.size());
+    for (auto &worker : workers_)
+      worker->enqueue(queue);
+  }
   void anticipate(const QList<RenderTask> &tasks) {
     ensureWorkers(tasks.size());
     QList<RenderTask> queues[2];
@@ -297,7 +348,7 @@ inline void prewarm() {
 
 inline QString mathjaxSvg(const QString &source, bool display) {
   auto &cache = formulaSvgCache();
-  const QString key = QString(display ? "D\n" : "I\n") + source;
+  const QString key = renderKey(source, display);
   if (const auto *svg = cache.object(key))
     return *svg;
   const QString svg = mathjaxPool().renderOne(source, display);
@@ -454,8 +505,8 @@ inline bool svgViewBoxInfo(const QString &svgText, double *w10, double *h10,
   const auto match = viewBoxRe.match(svgText);
   if (!match.hasMatch())
     return false;
-  const QStringList parts = match.captured(1).trimmed().split(
-      QRegularExpression(QStringLiteral("\\s+")));
+  static const QRegularExpression whitespace(QStringLiteral("\\s+"));
+  const QStringList parts = match.captured(1).trimmed().split(whitespace);
   if (parts.size() != 4)
     return false;
   const double boxW = parts.at(2).toDouble();
@@ -494,7 +545,7 @@ inline void storeSvg(const QString &name, const QString &svg) {
 }
 
 inline QString documentSvg(const QString &source, bool display) {
-  const QString key = QString(display ? "D\n" : "I\n") + source;
+  const QString key = renderKey(source, display);
   if (const auto *svg = formulaSvgCache().object(key))
     return *svg;
   const auto name = cacheName(source, display);
@@ -546,7 +597,7 @@ inline double formulaDescentFraction(QTextDocument *doc,
   const bool display = cf.property(FormulaMeta::Display).toBool();
   const QString asset = cf.toImageFormat().name();
   const QString key = asset.isEmpty()
-                          ? QString(display ? "D\n" : "I\n") + source
+                          ? renderKey(source, display)
                           : asset;
   static QCache<QString, double> cache(128 << 10);
   if (const auto *cached = cache.object(key))
@@ -645,7 +696,7 @@ inline QString formulaSvgForVector(QTextDocument *doc,
   const bool display = cf.property(FormulaMeta::Display).toBool();
   const QString asset = cf.toImageFormat().name();
   const QString key = asset.isEmpty()
-                          ? QString(display ? "D\n" : "I\n") + source
+                          ? renderKey(source, display)
                           : asset;
   static QCache<QString, QString> cache(8 << 20);
   if (const auto *cached = cache.object(key))
@@ -749,6 +800,13 @@ inline RenderResult renderAsset(const QString &source, bool display) {
   return result;
 }
 
+inline bool pending(const QTextDocument *doc, const QString &source, bool display) {
+  if (!doc)
+    return false;
+  const auto keys = doc->property("guidancePendingFormulas");
+  return keys.isValid() && keys.value<QSet<QString>>().contains(renderKey(source, display));
+}
+
 inline QTextCharFormat normalizedFormat(QTextDocument *doc,
                                         const QTextCharFormat &cf,
                                         double zoomFactor,
@@ -765,7 +823,7 @@ inline QTextCharFormat normalizedFormat(QTextDocument *doc,
       cf.property(FormulaMeta::Source).toString().trimmed();
   const bool display = cf.property(FormulaMeta::Display).toBool();
   bool intrinsic = false;
-  if (!source.isEmpty()) {
+  if (!source.isEmpty() && !pending(doc, source, display)) {
     const RenderResult rendered = renderAsset(source, display);
     if (rendered.widthAt10 > 0 && rendered.heightAt10 > 0) {
       w10 = rendered.widthAt10;
@@ -797,9 +855,23 @@ inline QTextCharFormat normalizedFormat(QTextDocument *doc,
 }
 
 inline QTextImageFormat makeFormat(const QString &source, bool display,
-                                   double baseFontSize, double zoomFactor) {
+                                   double baseFontSize, double zoomFactor,
+                                   const QTextDocument *doc = nullptr) {
   const QString trimmedSource = source.trimmed();
-  const RenderResult rendered = renderAsset(trimmedSource, display);
+  RenderResult rendered;
+  if (pending(doc, trimmedSource, display)) {
+    // Reserve space for readable TeX until the exact vector metrics arrive.
+    // Never cache these estimates or substitute text for the formula object.
+    auto font = doc->defaultFont();
+    font.setPointSizeF(10);
+    const QFontMetricsF metrics(font);
+    rendered.asset = "guidance-formula:" + formulaId(trimmedSource, display);
+    rendered.widthAt10 = qBound(1., metrics.horizontalAdvance(trimmedSource), 24 * metrics.height());
+    rendered.heightAt10 = qMax(1., metrics.height());
+    rendered.descentFraction = metrics.descent() / rendered.heightAt10;
+  } else {
+    rendered = renderAsset(trimmedSource, display);
+  }
   if (rendered.asset.isEmpty())
     return {};
   QTextImageFormat format;
@@ -819,10 +891,11 @@ inline QTextImageFormat makeFormat(const QString &source, bool display,
 struct MarkdownSource {
   QString source;
   bool display = false;
-  int start = 0;
+  int start = 0, end = 0;
 };
 
-inline void prefetchMarkdownFormulas(const QList<MarkdownSource> &items) {
+inline void prefetchMarkdownFormulas(const QList<MarkdownSource> &items, QTextDocument *doc = nullptr,
+                                     const std::function<void()> &reflow = {}) {
   auto &cache = formulaSvgCache();
   QList<QPair<QString, bool>> tasks;
   QSet<QString> pendingKeys;
@@ -833,14 +906,14 @@ inline void prefetchMarkdownFormulas(const QList<MarkdownSource> &items) {
     const auto results = mathjaxPool().renderBatch(tasks);
     for (int i = 0; i < tasks.size(); ++i) {
       const auto &[source, display] = tasks.at(i);
-      rememberSvg(QString(display ? "D\n" : "I\n") + source, results.at(i));
+      rememberSvg(renderKey(source, display), results.at(i));
       storeSvg(cacheName(source, display), results.at(i));
     }
     tasks.clear();
     pendingKeys.clear();
   };
   for (const auto &item : items) {
-    const QString key = QString(item.display ? "D\n" : "I\n") + item.source;
+    const QString key = renderKey(item.source, item.display);
     if (cache.contains(key) || pendingKeys.contains(key))
       continue;
     if (auto *pool = mathjaxPoolPtr()) {
@@ -858,10 +931,46 @@ inline void prefetchMarkdownFormulas(const QList<MarkdownSource> &items) {
     }
     pendingKeys.insert(key);
     tasks.append({item.source, item.display});
-    if (tasks.size() == 32)
+    if (!reflow && tasks.size() == 32)
       flush();
   }
-  flush();
+  if (!doc || !reflow || tasks.size() < MathJaxPool::ParallelThreshold) {
+    flush();
+    return;
+  }
+  auto queue = std::make_shared<RenderQueue>();
+  queue->waiting = std::move(tasks);
+  doc->setProperty("guidancePendingFormulas", QVariant::fromValue(pendingKeys));
+  mathjaxPool().enqueue(queue);
+  // Coalesce completions. The timer belongs to this document, not the
+  // window, so late results can never replace a different page's content.
+  auto *timer = new QTimer(doc);
+  QObject::connect(timer, &QTimer::timeout, doc, [doc, timer, queue, reflow] {
+    QList<QPair<RenderTask, QString>> ready;
+    {
+      std::lock_guard<std::mutex> guard(queue->mutex);
+      ready.swap(queue->ready);
+    }
+    if (ready.isEmpty())
+      return;
+    auto pending = doc->property("guidancePendingFormulas").value<QSet<QString>>();
+    for (const auto &[task, svg] : ready) {
+      const auto &[source, display] = task;
+      const auto key = renderKey(source, display);
+      pending.remove(key);
+      rememberSvg(key, svg);
+      storeSvg(cacheName(source, display), svg);
+    }
+    if (pending.isEmpty()) {
+      timer->stop();
+      timer->deleteLater();
+      doc->setProperty("guidancePendingFormulas", {});
+    } else {
+      doc->setProperty("guidancePendingFormulas", QVariant::fromValue(pending));
+    }
+    reflow();
+  });
+  timer->start(100);
 }
 
 inline int findUnescapedDollar(const QString &text, int from, bool doubleDollar) {
@@ -980,7 +1089,7 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
           const QString src = source.mid(i + 2, close - (i + 2)).trimmed();
           if (!src.isEmpty()) {
             const int index = items.size();
-            items.append({src, display, i});
+            items.append({src, display, i, close + 2});
             if (display) {
               const int afterClose = close + 2;
               int lineStart = source.lastIndexOf('\n', i);
@@ -1038,7 +1147,7 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
           const QString src = source.mid(i + 2, close - (i + 2)).trimmed();
           if (!src.isEmpty()) {
             const int index = items.size();
-            items.append({src, true, i});
+            items.append({src, true, i, close + 2});
             int lineStart = source.lastIndexOf('\n', i);
             lineStart = lineStart < 0 ? 0 : lineStart + 1;
             const int afterClose = close + 2;
@@ -1070,7 +1179,7 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
           const QString src = source.mid(i + 1, close - (i + 1)).trimmed();
           if (!src.isEmpty()) {
             const int index = items.size();
-            items.append({src, false, i});
+            items.append({src, false, i, close + 1});
             out += formulaPlaceholder(index, tokenPrefix);
             i = close + 1;
             continue;
@@ -1096,19 +1205,47 @@ inline bool containsFormula(const QString &source) {
   return maskMarkdown(source, items, masked);
 }
 
+// Read old documents once at the boundary. Preserve each original
+// delimiter, TeX spelling and all non-formula text. A zero adds no markup.
+inline QString inlineStyles(QString text) {
+  if (!text.contains("<!--guidance-formulas:"))
+    return text;
+  static const QRegularExpression footer(
+      R"(\r?\n<!--guidance-formulas:(\[[^\r\n]*\])-->[ \t]*(?:\r?\n)?\z)");
+  const auto match = footer.match(text);
+  if (!match.hasMatch())
+    return text;
+  const auto data = QJsonDocument::fromJson(match.captured(1).toUtf8());
+  if (!data.isArray())
+    return text;
+  QList<MarkdownSource> items;
+  QString masked;
+  const auto body = text.left(match.capturedStart());
+  if (!maskMarkdown(body, items, masked))
+    return text;
+  const auto styles = data.array();
+  QString result;
+  int copied = 0;
+  for (int i = 0; i < items.size() && i < styles.size(); ++i) {
+    const auto &item = items.at(i);
+    const auto style = styles.at(i).toArray();
+    const double points = style.isEmpty() ? styles.at(i).toDouble() : style.first().toDouble();
+    QTextCharFormat format;
+    if (points > 0)
+      format.setFontPointSize(points);
+    FormulaMeta::readColors(format, style, 1);
+    result += QStringView(body).mid(copied, item.start - copied);
+    result += Markdown::styleSpan(Markdown::formulaCss(format), body.mid(item.start, item.end - item.start));
+    copied = item.end;
+  }
+  return result + body.mid(copied);
+}
+
 inline bool readMarkdown(
     QTextDocument *doc, const QString &source,
-    const std::function<QTextCharFormat(const QString &, bool, double)> &factory) {
-  QString text = source;
-  QJsonArray formulaSizes;
-  static const QRegularExpression metaRe(
-      QStringLiteral("\\n*<!--guidance-formulas:(\\[[^\\n]*\\])-->\\s*$"));
-  const auto metaMatch = metaRe.match(text);
-  if (metaMatch.hasMatch()) {
-    formulaSizes =
-        QJsonDocument::fromJson(metaMatch.captured(1).toUtf8()).array();
-    text.truncate(metaMatch.capturedStart());
-  }
+    const std::function<QTextCharFormat(const QString &, bool, double)> &factory,
+    const std::function<void()> &reflow = {}) {
+  const auto text = inlineStyles(source);
   QList<MarkdownSource> items;
   QString masked;
   QString tokenPrefix;
@@ -1124,7 +1261,7 @@ inline bool readMarkdown(
     Markdown::read(doc, masked.replace(placeholderRe, QString(QChar::ObjectReplacementCharacter)));
     return true;
   }
-  prefetchMarkdownFormulas(items);
+  prefetchMarkdownFormulas(items, doc, reflow);
   Markdown::read(doc, masked);
   struct Change {
     int from, to;
@@ -1141,14 +1278,19 @@ inline bool readMarkdown(
       const int index = match.captured(1).toInt();
       if (index < 0 || index >= items.size())
         continue;
-      const auto entry = formulaSizes.at(index);
-      const auto style = entry.toArray();
-      const double size = style.isEmpty() ? entry.toDouble() : style.first().toDouble();
+      // The marker was parsed as ordinary inline text. Read only its
+      // authored CSS, never a measured glyph height or a zoomed default.
+      QTextCursor run(b);
+      run.setPosition(b.position() + match.capturedStart() + 1);
+      const auto inherited = run.charFormat();
+      const double size = Markdown::authoredPointSize(inherited);
       QTextCharFormat next = factory(items.at(index).source, items.at(index).display, size);
-      // An omitted size and an explicit reset both follow the enclosing style.
       if (size <= 0)
         next.setProperty(FontMeta::AutoSize, true);
-      FormulaMeta::readColors(next, style, 1);
+      if (inherited.hasProperty(QTextFormat::ForegroundBrush))
+        next.setForeground(inherited.foreground());
+      if (inherited.hasProperty(QTextFormat::BackgroundBrush))
+        next.setBackground(inherited.background());
       if (!next.isImageFormat() || next.toImageFormat().name().isEmpty())
         continue;
       changes.append({b.position() + int(match.capturedStart()),

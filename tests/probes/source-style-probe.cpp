@@ -225,7 +225,8 @@ int run(int argc, char **argv) {
   src->setTextCursor(src->document()->find("$a$"));
   QTest::keyClick(src, Qt::Key_Delete);
   const auto result = editor->currentMarkdown();
-  check(result.contains("formulas:[[26,\"#0000ff\",\"\"]]") && !result.contains("#ff0000"),
+  check(result.contains("font-size:26pt;color:#0000ff") && !result.contains("#ff0000") &&
+        !result.contains("guidance-formulas"),
         "deleted formula removes its own CSS");
   editor->showSource(false);
   const auto formula = page->document()->find(QString(QChar::ObjectReplacementCharacter)).charFormat();

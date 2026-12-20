@@ -38,6 +38,59 @@ inline void initializePreferences(QSettings &settings) {
     settings.setValue(it.key(), it.value());
 }
 
+// A font choice can cover multiple scripts. The family used to draw a
+// particular run is never the source of an inherited choice.
+struct ScriptFonts {
+  QStringList primary;
+  QString english;
+
+  static ScriptFonts defaults(const QFont &fallback) {
+    auto primary = preferences().value("fontQueue").toStringList();
+    if (primary.isEmpty() && preferences().contains("font"))
+      primary << preferences().value("font").toString();
+    primary.removeAll(QString());
+    if (primary.isEmpty())
+      primary = fallback.families();
+    if (primary.isEmpty())
+      primary.append(QFontInfo(fallback).family());
+    return {primary, preferences().value("englishFontOverride").toString()};
+  }
+  ScriptFonts forFormat(const QTextCharFormat &f) const {
+    if (!FontMeta::hasQueue(f))
+      return *this;
+    const auto local = f.property(FontMeta::Queue).toStringList();
+    // An explicitly empty English override disables it. A missing property
+    // inherits it independently of the primary queue.
+    return {local.isEmpty() ? primary : local,
+            f.hasProperty(FontMeta::English) ? f.stringProperty(FontMeta::English) : english};
+  }
+  QStringList metricFamilies(const QTextCharFormat &f) const {
+    if (!FontMeta::hasQueue(f) && !FontMeta::usesFallback(f))
+      return f.fontFamilies().toStringList();
+    auto resolved = forFormat(f);
+    if (!resolved.english.isEmpty() && !resolved.primary.contains(resolved.english))
+      resolved.primary.append(resolved.english);
+    return resolved.primary;
+  }
+  QString displayName() const {
+    return primary.join(',') + (english.isEmpty() ? QString() : "+" + english);
+  }
+  QStringList families(bool western) const {
+    return western && !english.isEmpty() ? QStringList{english} : primary;
+  }
+  void apply(QTextCharFormat &f, bool western) const {
+    const auto names = families(western);
+    if (names.isEmpty())
+      f.clearProperty(QTextFormat::FontFamilies);
+    else
+      f.setFontFamilies(names);
+    if (FontMeta::hasQueue(f))
+      f.clearProperty(FontMeta::AutoFamily);
+    else
+      f.setProperty(FontMeta::AutoFamily, true);
+  }
+};
+
 enum class PasteMode { Rich, Markdown, Plain };
 inline PasteMode defaultPasteMode() {
   const auto mode = preferences().value("pasteMode").toString();
@@ -294,11 +347,73 @@ public:
         format.clearProperty(key);
     }
   }
+  // Local to the embedded object or code block. Never persist a global
+  // "last font": moving to another paragraph or document must not pick it up.
+  static constexpr int ProseFont = QTextFormat::UserProperty + 133;
+  static QTextCharFormat proseFont(QTextCharFormat source, const QTextBlock &block) {
+    QTextCharFormat result;
+    FontMeta::restoreFamilies(source);
+    if (Markdown::supportsScriptFont(source)) {
+      for (int key : {FontMeta::Queue, FontMeta::English})
+        if (source.hasProperty(key))
+          result.setProperty(key, source.property(key));
+      if (!FontMeta::usesFallback(source) && !FontMeta::hasQueue(source))
+        result.setFontFamilies(source.fontFamilies().toStringList());
+      const auto points = Markdown::authoredPointSize(source);
+      const auto zoom = ZoomMeta::factor(block.document());
+      if (points > 0)
+        ZoomMeta::setDisplayPointSize(result, points * zoom, zoom);
+    }
+    const int level = block.blockFormat().headingLevel();
+    if (level > 0) {
+      if (!result.hasProperty(QTextFormat::FontPointSize))
+        defaultTextSize(result, block.document(), level);
+      result.setFontWeight(QFont::Bold);
+    }
+    return result;
+  }
+  static void rememberProseFont(QTextFormat &object, const QTextCharFormat &input, const QTextBlock &block) {
+    object.setProperty(ProseFont, QVariant::fromValue(QTextFormat(proseFont(input, block))));
+  }
+  static QTextCharFormat storedProseFont(const QTextFormat &object) {
+    return object.property(ProseFont).value<QTextFormat>().toCharFormat();
+  }
+  static QTextCharFormat resumeProse(QTextCursor cursor, const QTextCharFormat &previous) {
+    // The text to the right owns the insertion point, including when it
+    // inherits defaults. Never cross a paragraph or table cell boundary.
+    if (cursor.hasSelection())
+      cursor.setPosition(cursor.selectionEnd());
+    const auto block = cursor.block();
+    if (!cursor.atBlockEnd()) {
+      auto next = cursor;
+      next.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+      if (Markdown::supportsScriptFont(next.charFormat()))
+        return proseFont(next.charFormat(), block);
+    }
+    if (previous.hasProperty(ProseFont))
+      return proseFont(storedProseFont(previous), block);
+    if (Markdown::supportsScriptFont(previous))
+      return proseFont(previous, block);
+    // A document loaded from Markdown has no live insertion context.
+    auto prior = Markdown::textFormat(cursor.blockCharFormat());
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+      const auto fragment = it.fragment();
+      if (fragment.position() >= cursor.position())
+        break;
+      if (Markdown::supportsScriptFont(fragment.charFormat()))
+        prior = fragment.charFormat();
+    }
+    return proseFont(prior, block);
+  }
+  static QTextCharFormat textInputFormat(const QTextEdit *page) {
+    auto f = Markdown::textFormat(page->currentCharFormat());
+    return f.objectType() == QTextFormat::NoObject ? f : resumeProse(page->textCursor(), f);
+  }
   void changeText(std::function<void(QTextCharFormat &)> update, bool includeFormulas = false) {
     const auto c = page->textCursor();
     if (c.hasSelection())
       return changeSelection(update, includeFormulas);
-    auto f = Markdown::textFormat(page->currentCharFormat());
+    auto f = textInputFormat(page);
     if (page->isReadOnly() || Markdown::code(c.block()) || !Markdown::supportsScriptFont(f))
       return;
     const auto before = f;
@@ -769,6 +884,17 @@ public:
       return true;
     return u >= 0x1E00 && u <= 0x1EFF;
   }
+  template<class Visit>
+  static void scriptRuns(const QString &text, int start, int end, Visit visit) {
+    while (start < end) {
+      const bool western = isWesternCharacter(text.at(start));
+      int next = start + 1;
+      while (next < end && isWesternCharacter(text.at(next)) == western)
+        ++next;
+      visit(start, next, western);
+      start = next;
+    }
+  }
   static QTextListFormat::Style listKind(const QTextBlock &block) {
     const auto *list = block.textList();
     if (!list)
@@ -846,15 +972,7 @@ public:
     auto *doc = page->document();
     if (!doc)
       return;
-    QStringList primary = preferences().value("fontQueue").toStringList();
-    if (primary.isEmpty() && preferences().contains("font"))
-      primary << preferences().value("font").toString();
-    if (primary.isEmpty())
-      primary = doc->defaultFont().families();
-    if (primary.isEmpty() && !doc->defaultFont().family().isEmpty())
-      primary << doc->defaultFont().family();
-    const QString english =
-        preferences().value("englishFontOverride").toString();
+    const auto fonts = ScriptFonts::defaults(doc->defaultFont());
     auto makeDefault = [&](QTextCharFormat f, bool western) {
       f = Markdown::textFormat(f);
       if (markdownOnly) {
@@ -862,23 +980,17 @@ public:
         if (f.isAnchor())
           f.setForeground(page->palette().link());
       }
-      if (western && !english.isEmpty())
-        f.setFontFamilies({english});
-      else if (!primary.isEmpty())
-        f.setFontFamilies(primary);
-      else
-        f.clearProperty(QTextFormat::FontFamilies);
       f.clearProperty(FontMeta::Queue);
       f.clearProperty(FontMeta::English);
       f.clearProperty(FontMeta::MissingFamilies);
-      f.setProperty(FontMeta::AutoFamily, true);
+      fonts.apply(f, western);
       return f;
     };
     auto original = page->textCursor();
     if (!original.hasSelection()) {
       if (markdownOnly || Markdown::code(original.block()))
         return;
-      auto f = original.charFormat();
+      auto f = textInputFormat(page);
       if (!Markdown::supportsScriptFont(f))
         return;
       f = makeDefault(f, false);
@@ -907,14 +1019,7 @@ public:
           continue;
         const QString text = frag.text();
         const int base = frag.position();
-        int i = from - base;
-        const int stop = to - base;
-        while (i < stop) {
-          const bool western = isWesternCharacter(text.at(i));
-          int j = i + 1;
-          while (j < stop &&
-                 isWesternCharacter(text.at(j)) == western)
-            ++j;
+        scriptRuns(text, from - base, to - base, [&](int i, int j, bool western) {
           auto next = makeDefault(f, western);
           if (markdownOnly && b.blockFormat().headingLevel() > 0) {
             const auto zoom = ZoomMeta::factor(doc);
@@ -923,8 +1028,7 @@ public:
           }
           if (next != f)
             changes.append({base + i, base + j, next});
-          i = j;
-        }
+        });
       }
     }
     if (changes.isEmpty() && items.isEmpty())
@@ -946,6 +1050,9 @@ public:
     auto original = page->textCursor();
     if (!original.hasSelection())
       return;
+    if (primary.isEmpty() && english.isEmpty())
+      return applyDefaultFont();
+    const ScriptFonts fonts{primary, english};
     QList<Markdown::FormatChange> changes;
     auto *doc = page->document();
     const int start = original.selectionStart(), end = original.selectionEnd();
@@ -963,32 +1070,14 @@ public:
           continue;
         const QString text = frag.text();
         const int base = frag.position();
-        int i = from - base;
-        const int stop = to - base;
-        while (i < stop) {
-          const bool western = isWesternCharacter(text.at(i));
-          int j = i + 1;
-          while (j < stop && isWesternCharacter(text.at(j)) == western)
-            ++j;
+        scriptRuns(text, from - base, to - base, [&](int i, int j, bool western) {
           auto f = frag.charFormat();
-          if (western && !english.isEmpty())
-            f.setFontFamilies({english});
-          else if (!primary.isEmpty())
-            f.setFontFamilies(primary);
-          else
-            f.clearProperty(QTextFormat::FontFamilies);
-          f.clearProperty(FontMeta::AutoFamily);
           f.clearProperty(FontMeta::MissingFamilies);
-          if (!primary.isEmpty() || !english.isEmpty()) {
-            f.setProperty(FontMeta::Queue, primary);
-            f.setProperty(FontMeta::English, english);
-          } else {
-            f.clearProperty(FontMeta::Queue);
-            f.clearProperty(FontMeta::English);
-          }
+          f.setProperty(FontMeta::Queue, primary);
+          f.setProperty(FontMeta::English, english);
+          fonts.apply(f, western);
           changes.append({base + i, base + j, f});
-          i = j;
-        }
+        });
       }
     }
     Markdown::applyFormats(QTextCursor(doc), changes);
@@ -1061,8 +1150,9 @@ public:
     const bool explicitQueue = FontMeta::hasQueue(currentFormat);
     const bool localFamily = selected && !FontMeta::inheritedFamily(currentFormat);
     if (explicitQueue) {
-      queue = currentFormat.property(FontMeta::Queue).toStringList();
-      english = currentFormat.property(FontMeta::English).toString();
+      const auto resolved = ScriptFonts::defaults(page->document()->defaultFont()).forFormat(currentFormat);
+      queue = resolved.primary;
+      english = resolved.english;
     } else if (localFamily) {
       queue = currentFormat.fontFamilies().toStringList();
     } else {

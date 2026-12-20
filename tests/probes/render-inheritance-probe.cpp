@@ -233,21 +233,188 @@ int run(int argc, char **argv) {
         selection.position() != page->textCursor().position())
       qFatal("opening the control committed an edit or changed the selection");
   };
+  // Object formats must never become the input style of the first letter.
+  const auto composite = fonts.primary + "+" + fonts.latin;
+  QImage image(10, 10, QImage::Format_RGB32);
+  image.fill(Qt::black);
+  const auto imagePath = root.filePath("inline.png");
+  if (!image.save(imagePath))
+    qFatal("write inline image");
+  for (const auto &prefix : {QStringLiteral("$x_i$"), QString("![inline](%1)").arg(imagePath)}) {
+    for (bool ime : {false, true}) {
+      editor->load(prefix, {});
+      page->setFocus();
+      page->moveCursor(QTextCursor::EndOfBlock);
+      if (!page->textCursor().charFormat().isImageFormat())
+        qFatal("not at an embedded object");
+      if (ime) {
+        QInputMethodEvent preedit("s中", {});
+        QApplication::sendEvent(page, &preedit);
+        QStringList preview;
+        for (const auto &r : page->textCursor().block().layout()->formats())
+          preview.append(r.format.fontFamilies().toStringList());
+        if (!preview.contains(fonts.primary) || !preview.contains(fonts.latin))
+          qFatal("composition did not use both script fonts");
+        QInputMethodEvent cancel;
+        QApplication::sendEvent(page, &cancel);
+        if (editor->currentMarkdown() != prefix || page->history.canUndo())
+          qFatal("cancelled preedit left a document edit");
+        QInputMethodEvent commit;
+        commit.setCommitString("s");
+        QApplication::sendEvent(page, &commit);
+      } else {
+        QTest::keyClick(page, Qt::Key_S);
+      }
+      auto checkLatin = [&](const QString &text) {
+        auto hit = page->document()->find(text);
+        const auto first = page->document()->find("s");
+        const auto f = first.charFormat();
+        if (hit.isNull() || f.isImageFormat() || !f.boolProperty(FontMeta::AutoFamily) ||
+            f.fontFamilies().toStringList() != QStringList{fonts.latin})
+          qFatal("first letter next to an object lost its inherited Latin font");
+        const auto b = first.block();
+        page->document()->documentLayout()->blockBoundingRect(b);
+        const auto runs = b.layout()->glyphRuns(first.selectionStart() - b.position(), text.size());
+        if (runs.isEmpty())
+          qFatal("missing Latin glyphs");
+        for (const auto &run : runs)
+          if (run.rawFont().familyName() != QRawFont::fromFont(QFont(fonts.latin)).familyName())
+            qFatal("wrong typeface painted after an object");
+        editor->refreshContext();
+        if (family->currentText() != composite)
+          qFatal("toolbar reports a single resolved script family");
+      };
+      checkLatin("s");
+      QTest::keyClicks(page, "sssss");
+      checkLatin("ssssss");
+      QInputMethodEvent cjk;
+      cjk.setCommitString("中文");
+      QApplication::sendEvent(page, &cjk);
+      app.processEvents();
+      if (family->currentText() != composite || editor->currentMarkdown().contains("font-family:"))
+        qFatal("switching scripts changed the logical font setting");
+    }
+  }
+  editor->load("$x_i$", {});
+  page->moveCursor(QTextCursor::EndOfBlock);
+  family->activated(family->findText(fonts.otherLatin));
+  QTest::keyClick(page, Qt::Key_S);
+  const auto chosen = page->document()->find("s").charFormat();
+  if (chosen.boolProperty(FontMeta::AutoFamily) ||
+      chosen.fontFamilies().toStringList() != QStringList{fonts.otherLatin})
+    qFatal("explicit font at the insertion point lost to the preceding object");
+  // The same insertion policy applies after formulas and code. The
+  // following text wins, even if it deliberately uses the default queue.
+  const auto explicitFace = QFontDatabase::hasFamily("Yu Mincho") ? QStringLiteral("Yu Mincho") : fonts.otherLatin;
+  const auto chooseFace = [&](const QString &name) {
+    const int index = family->findText(name);
+    if (index < 0)
+      qFatal("missing typeface %s", qPrintable(name));
+    family->activated(index);
+    app.processEvents();
+  };
+  const auto commit = [&](QString text) {
+    QInputMethodEvent preedit("kana", {});
+    QApplication::sendEvent(page, &preedit);
+    QInputMethodEvent input;
+    input.setCommitString(text);
+    QApplication::sendEvent(page, &input);
+    app.processEvents();
+  };
+  const auto expectFont = [&](const QString &label, const QString &expected) {
+    const auto f = page->currentCharFormat();
+    if (f.isImageFormat() || f.fontFixedPitch() ||
+        FontMeta::inheritedFamily(f) != (expected == composite) || family->currentText() != expected)
+      qFatal("%s: expected %s, got %s", qPrintable(label), qPrintable(expected), qPrintable(family->currentText()));
+  };
+  editor->load({}, {});
+  page->setFocus();
+  chooseFace(explicitFace);
+  for (int n = 0; n < 8; ++n) {
+    commit("物");
+    QTest::keyClick(page, Qt::Key_Backspace);
+    commit("見分ける");
+    QTest::keyClicks(page, "abc");
+    expectFont("typed after deletion", explicitFace);
+    QTest::keyClick(page, Qt::Key_Return);
+    app.processEvents();
+    expectFont("repeated Return", explicitFace);
+  }
+  for (const QString kind : {"行内公式", "行内代码", "行外公式", "代码块"}) {
+    for (const auto &right : {QString(), fonts.latin, composite}) {
+      if (!right.isEmpty() && !kind.startsWith("行内"))
+        continue;
+      const auto tail = right.isEmpty() ? QString() : right == composite ? QStringLiteral("tail") :
+                        QString("<span style=\"font-family:%1\">tail</span>").arg(right);
+      editor->load(QString("<span style=\"font-family:%1\">前文</span>").arg(explicitFace) + tail, {});
+      auto point = page->document()->find("前文");
+      point.clearSelection();
+      page->setTextCursor(point);
+      page->setFocus();
+      trigger(kind);
+      if (kind.endsWith("公式")) {
+        auto *input = page->findChild<QPlainTextEdit *>("formulaSource");
+        if (!input || !input->isVisible())
+          qFatal("open formula editor");
+        input->setPlainText("x_i");
+        QTest::keyClick(input, Qt::Key_Return, Qt::ControlModifier);
+      } else {
+        QTest::keyClicks(page, "abc");
+        if (kind == "代码块")
+          QTest::keyClick(page, Qt::Key_Return, Qt::ControlModifier);
+        else
+          trigger("退出行内代码");
+      }
+      app.processEvents();
+      const auto expected = right.isEmpty() ? explicitFace : right;
+      expectFont(kind + " exit", expected);
+      commit("日本語");
+      QTest::keyClicks(page, "ss");
+      expectFont(kind + " input", expected);
+      if (right.isEmpty()) {
+        QTest::keyClick(page, Qt::Key_Return);
+        commit("次の行");
+        expectFont(kind + " next paragraph", explicitFace);
+      } else if (!page->toPlainText().endsWith("日本語sstail")) {
+        qFatal("lost following text");
+      }
+    }
+  }
   const QString same = QString("<span data-guidance-block style=\"line-height:160%\"></span>"
                                "<span style=\"font-family:%1;font-size:12pt\">fixed</span>\nplain").arg(fonts.latin);
   editor->load(same, {});
   for (bool inherited : {true, false}) {
     page->setTextCursor(page->document()->find(inherited ? "plain" : "fixed"));
-    inspect(family, fonts.latin, inherited);
+    inspect(family, inherited ? fonts.primary + "+" + fonts.latin : fonts.latin, inherited);
     inspect(size, "12", inherited);
     inspect(spacing, "160%", inherited);
   }
   if (page->history.canUndo() || editor->currentMarkdown() != same)
     qFatal("format controls changed clean history");
 
-  const QString mixed = "## heading $t$ $u$\n\nplain **heavy** `mono` `中文` [link](a.md) $x$ $y$ "
+  // Missing and explicitly disabled English overrides are different,
+  // including when the selection goes through the rich clipboard format.
+  const auto encoded = QString::fromLatin1(QUrl::toPercentEncoding(fonts.otherLatin));
+  const auto partial = QString("<span style=\"--guidance-font-queue:%1\">inherit</span> "
+                               "<span style=\"--guidance-font-queue:%1;--guidance-english:\">disabled</span> "
+                               "<span style=\"--guidance-english:%1\">指定</span>").arg(encoded);
+  editor->load(partial, {});
+  for (int pass = 0; pass < 2; ++pass) {
+    auto *doc = page->document();
+    const auto automatic = doc->find("inherit").charFormat();
+    const auto disabled = doc->find("disabled").charFormat();
+    const auto englishOnly = doc->find("指定").charFormat();
+    if (automatic.hasProperty(FontMeta::English) || automatic.fontFamilies().toStringList() != QStringList{fonts.latin} ||
+        !disabled.hasProperty(FontMeta::English) || disabled.fontFamilies().toStringList() != QStringList{fonts.otherLatin} ||
+        englishOnly.hasProperty(FontMeta::Queue) || englishOnly.fontFamilies().toStringList() != QStringList{fonts.primary})
+      qFatal("partial font queue changed after import, pass %d", pass);
+    if (!pass)
+      editor->load(partial, RichDocument::write(doc));
+  }
+
+  const QString mixed = "## heading <span style=\"font-size:12pt\">$t$</span> $u$\n\nplain **heavy** `mono` `中文` [link](a.md) <span style=\"font-size:12pt\">$x$</span> $y$ "
                         "<span style=\"font-size:12pt\">pinned</span>\n\n- item\n\n> quote\n\n"
-                        "| head |\n|---|\n| cell |\n\n```txt\ncode\n```\n\n<!--guidance-formulas:[12,0,12]-->";
+                        "| head |\n|---|\n| cell |\n\n```txt\ncode\n```";
   editor->load(mixed, {});
   for (int points : {12, 16, 12}) {
     preferences().setValue("fontSize", points);

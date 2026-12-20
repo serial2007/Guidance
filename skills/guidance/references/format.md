@@ -36,7 +36,7 @@
 独立文档和词条各自只有一份正文。保留 BOM、原换行和已有转义，不添加版本头、完整 HTML 副本或 `.md.html`。旧文件仅在签名及内容核对成功后合并。
 
 1. 文字样式用 `<span style="color:#c01234">文字</span>`，链接样式直接写在 `<a>` 上。段落对齐用段首 `<span data-guidance-block style="text-align:center"></span>`。图片和图注需要各自设置。
-2. 图片保存到当前页面目录的 `assets/`，尺寸写成 `![图名|360x210](assets/图.png)`。公式保留 LaTeX，公式样式和表格布局使用 `guidance-formulas` 与 `guidance-tables` 注释，保留未修改对象的元数据。
+2. 图片保存到当前页面目录的 `assets/`，尺寸写成 `![图名|360x210](assets/图.png)`。公式保留 LaTeX 并默认继承字号，显式字号和颜色使用行内 CSS。表格保留 Markdown 竖线，显式布局在表前独立的 `<style>` 块中使用标准 CSS。保留未修改内容的原始写法。
 3. `RichDocument` 供内存快照及旧版兼容使用。编辑或粘贴源码时不要重排未涉及的源文，不得仅凭连续星号或空格推断原意。
 
 ### 表格与任务状态

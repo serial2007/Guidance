@@ -312,8 +312,7 @@ inline bool distribute(const QTextBlock &block) {
 // needs to stop Qt from spreading residual slack across letters and digits.
 inline void finish(const QTextBlock &block) {
   auto *layout = block.layout();
-  if (layout->lineCount() < 2 || !layout->textOption().alignment().testFlag(Qt::AlignJustify) ||
-      !layout->preeditAreaText().isEmpty())
+  if (layout->lineCount() < 2 || !layout->textOption().alignment().testFlag(Qt::AlignJustify))
     return;
   auto option = layout->textOption();
   option.setAlignment(option.textDirection() == Qt::RightToLeft ? Qt::AlignRight : Qt::AlignLeft);

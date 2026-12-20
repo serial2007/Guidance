@@ -47,6 +47,7 @@ int run(int argc, char **argv) {
   editor->setPureMarkdownMode(false);
   editor->load("text $x$ and $x$\n\n$$\ny+z\n$$", "");
   const auto original = Markdown::write(page->document(), true);
+  check(Markdown::write(page->document()) == original, "inherited formulas must stay plain TeX");
   select(0);
   color->trigger();
   highlight->trigger();
@@ -62,6 +63,9 @@ int run(int argc, char **argv) {
   check(select(2).foreground().style() == Qt::NoBrush, "undo color");
   color->trigger();
   const auto source = Markdown::write(page->document());
+  check(!source.contains("guidance-formulas") && !source.contains("font-size:") &&
+        source.contains("color:#c01234") && source.contains("background-color:#ffee00"),
+        "only authored color CSS should be stored");
   editor->load(source, "");
   check(select(0).foreground().color() == red && select(0).background().color() == yellow &&
         select(2).foreground().color() == red, "formatted source round trip");
@@ -93,6 +97,55 @@ int run(int argc, char **argv) {
   check(select(0).foreground().style() == Qt::NoBrush, "toggle off");
   clear->trigger();
   check(select(0).background().style() == Qt::NoBrush, "clear without losing formula");
+  editor->load("text <span style=\"font-size:16pt\">$x$</span> and $y$", {});
+  check(select(0).doubleProperty(FormulaMeta::FontSize) == 16 &&
+        !select(0).boolProperty(FontMeta::AutoSize) && select(1).boolProperty(FontMeta::AutoSize),
+        "local formula size is independent of inherited size");
+  const auto saved = Markdown::write(page->document());
+  check(saved.count("font-size:16pt") == 1 && !saved.contains("guidance-formulas"), "no numeric footer");
+  editor->load(saved, {});
+  check(select(0).doubleProperty(FormulaMeta::FontSize) == 16 && select(1).boolProperty(FontMeta::AutoSize),
+        "formula size CSS survives reopening");
+  const auto plain = QStringLiteral("$s$");
+  const auto old = plain + "\n<!--guidance-formulas:[0]-->";
+  editor->load(old, {});
+  check(editor->currentMarkdown() == plain && Markdown::write(page->document()) == plain &&
+        select(0).boolProperty(FontMeta::AutoSize), "zero entry must become a bare formula");
+  editor->showSource(true);
+  check(window.findChild<QMarkdownTextEdit *>()->toPlainText() == plain, "source contains old formula footer");
+  editor->showSource(false);
+  auto *size = window.findChild<QComboBox *>("fontSize");
+  select(0);
+  size->activated(size->findText("12"));
+  const QString explicitSize = "<span style=\"font-size:12pt\">$s$</span>";
+  check(editor->currentMarkdown() == explicitSize, "formula and text must store size the same way");
+  select(0);
+  size->activated(0);
+  check(editor->currentMarkdown() == plain, "reset must remove the span and leave no metadata");
+  // A formula is an inline run. It shares authored CSS with contiguous
+  // text without escaping TeX or crossing an inherited or differently styled run.
+  const QString body = "电压 A $V_{out}$ 和 $s$ 完成";
+  const QString shared = "<span style=\"font-size:12pt\">" + body + "</span>";
+  editor->load(body, {});
+  page->selectAll();
+  size->activated(size->findText("12"));
+  check(editor->currentMarkdown() == shared, "one shared span for text and formulas");
+  editor->load(shared, {});
+  check(Markdown::write(page->document()) == shared && select(0).doubleProperty(FormulaMeta::FontSize) == 12 &&
+        select(1).doubleProperty(FormulaMeta::FontSize) == 12, "shared span round trip");
+  size->activated(0);
+  const auto separated = Markdown::write(page->document());
+  check(separated.contains("</span>$s$<span") && !separated.contains("guidance-formulas"),
+        "inherited formula must not absorb explicit size");
+  const QString colored = "<span style=\"font-size:16pt;color:#c01234\">a$s$b</span>";
+  editor->load(colored + " [link](a.md) " + colored, {});
+  const auto split = Markdown::write(page->document());
+  check(split.count(colored) == 2 && split.contains("[link](a.md)"), "link separates matching styled runs");
+  editor->load(split, {});
+  check(select(0).foreground().color() == red && select(1).foreground().color() == red,
+        "shared color applied to both formulas");
+  check(Formula::inlineStyles("~~~md\n" + old + "\n~~~") == "~~~md\n" + old + "\n~~~",
+        "fenced example changed");
   editor->setPureMarkdownMode(true);
   check(!color->isEnabled() && !highlight->isEnabled(), "pure Markdown");
   return 0;

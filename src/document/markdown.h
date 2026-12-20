@@ -3,6 +3,7 @@
 #include "document/rawcode.h"
 #include "document/listmarkers.h"
 #include "document/sourceformat.h"
+#include "document/tablecss.h"
 #include <QtWidgets>
 
 namespace MonoMeta {
@@ -281,6 +282,8 @@ constexpr int BaseWidths = QTextFormat::UserProperty + 90;
 constexpr int PercentInfo = QTextFormat::UserProperty + 95;
 constexpr int BasePadding = QTextFormat::UserProperty + 96;
 constexpr int ContentFit = QTextFormat::UserProperty + 116;
+constexpr int ExplicitPadding = QTextFormat::UserProperty + 132;
+constexpr int DefaultPadding = 5;
 }
 
 namespace ZoomMeta {
@@ -455,16 +458,35 @@ inline double effectiveFontSize(const QTextCharFormat &f, double zoomFactor,
     *scaleOut = scale;
   return font * scale;
 }
-// Zero is the reader's fallback to the enclosing style, not a physical size.
-inline double storedFontSize(const QTextCharFormat &f, double zoom) {
-  if (f.boolProperty(FontMeta::AutoSize))
-    return 0;
-  const double size = effectiveFontSize(f, zoom);
-  return size > 0.1 ? size : f.doubleProperty(FontSize);
-}
 }
 
 namespace Markdown {
+// Text and math share one authored point size, independent of the current
+// zoom, SVG bounds, fallback font or heading scale.
+inline double authoredPointSize(const QTextCharFormat &f) {
+  if (f.boolProperty(FontMeta::AutoSize))
+    return 0;
+  return FormulaMeta::isFormula(f) ? f.doubleProperty(FormulaMeta::FontSize) : ZoomMeta::basePointSize(f);
+}
+inline void appendPointSize(QStringList &css, const QTextCharFormat &f) {
+  if (const double size = authoredPointSize(f); size > 0 && std::isfinite(size))
+    css << "font-size:" + QString::number(size, 'f', QLocale::FloatingPointShortest) + "pt";
+}
+inline void appendColors(QStringList &css, const QTextCharFormat &f) {
+  if (f.background().style() != Qt::NoBrush)
+    css << "background-color:" + f.background().color().name();
+  if (f.foreground().style() != Qt::NoBrush)
+    css << "color:" + f.foreground().color().name();
+}
+inline QString styleSpan(const QStringList &css, const QString &content) {
+  return css.isEmpty() ? content : "<span style=\"" + css.join(';') + "\">" + content + "</span>";
+}
+inline QStringList formulaCss(const QTextCharFormat &f) {
+  QStringList css;
+  appendPointSize(css, f);
+  appendColors(css, f);
+  return css;
+}
 inline QString headingTitle(const QTextBlock &block) {
   QString title;
   for (auto it = block.begin(); !it.atEnd(); ++it) {
@@ -816,7 +838,7 @@ inline void setColumnSizes(QTextTableFormat &f, const QList<int> &widths) {
                    : QTextLength(QTextLength::PercentageLength, 100));
   f.setColumnWidthConstraints(sizes);
 }
-inline void layoutTable(QTextTable *table, QList<int> widths, int padding) {
+inline void layoutTable(QTextTable *table, QList<int> widths, int padding, bool explicitPadding = true) {
   QTextCursor edit(table->firstCursorPosition());
   edit.beginEditBlock();
   auto f = table->format();
@@ -824,6 +846,7 @@ inline void layoutTable(QTextTable *table, QList<int> widths, int padding) {
   f.clearProperty(TableMeta::BasePadding);
   f.clearProperty(TableMeta::PercentInfo);
   f.setCellPadding(padding);
+  f.setProperty(TableMeta::ExplicitPadding, explicitPadding);
   widths.resize(table->columns());
   setColumnSizes(f, widths);
   if (table->format() != f)
@@ -885,9 +908,8 @@ inline void setRowExtra(QTextTable *table, int row, double extra) {
       cell.setFormat(f);
   }
 }
-// A GFM grid stores merged content in the top-left cell. Keep only
-// geometry and cell backgrounds in the existing table layout comment.
-inline QJsonObject tableOptions(QTextTable *table, bool includeCells = false) {
+// Layout metadata used by internal rich-text fragments.
+inline QJsonObject tableOptions(QTextTable *table) {
   const auto f = table->format();
   QJsonObject options;
   if (f.boolProperty(TableMeta::ContentFit))
@@ -904,30 +926,16 @@ inline QJsonObject tableOptions(QTextTable *table, bool includeCells = false) {
       spacing[QString::number(r)] = extra;
   if (!spacing.isEmpty())
     options["rows"] = spacing;
-  if (includeCells) {
-    QJsonArray cells;
-    for (int r = 0; r < table->rows(); ++r)
-      for (int col = 0; col < table->columns(); ++col) {
-        const auto cell = table->cellAt(r, col);
-        if (cell.row() != r || cell.column() != col)
-          continue;
-        const auto bg = cell.format().background();
-        if (cell.rowSpan() == 1 && cell.columnSpan() == 1 && bg.style() == Qt::NoBrush)
-          continue;
-        QJsonArray item{r, col, cell.rowSpan(), cell.columnSpan()};
-        if (bg.style() != Qt::NoBrush)
-          item.append(bg.color().name(QColor::HexArgb));
-        cells.append(item);
-      }
-    if (!cells.isEmpty())
-      options["cells"] = cells;
-  }
+  if (f.boolProperty(TableMeta::ExplicitPadding))
+    options["explicitPadding"] = true;
   return options;
 }
 inline void restoreTableOptions(QTextTable *table, const QJsonObject &options) {
   if (options.isEmpty())
     return;
   auto f = table->format();
+  if (options["explicitPadding"].toBool())
+    f.setProperty(TableMeta::ExplicitPadding, true);
   if (options["fit"].toBool())
     f.setProperty(TableMeta::ContentFit, true);
   const auto align = options["align"].toString();
@@ -1107,7 +1115,7 @@ inline QString cjkInlineBoundaries(const QString &source) {
 }
 
 inline void read(QTextDocument *doc, QString source) {
-  // Table layout is an optional comment; the table itself stays ordinary GFM.
+  // Read historical footers without emitting new ones.
   static const QRegularExpression layout(
       R"(\n*<!--guidance-tables:(\[[^\n]*\])-->\s*$)");
   auto match = layout.match(source);
@@ -1116,6 +1124,7 @@ inline void read(QTextDocument *doc, QString source) {
     sizes = QJsonDocument::fromJson(match.captured(1).toUtf8()).array();
     source.truncate(match.capturedStart());
   }
+  const auto styles = TableCss::extract(source);
   // Qt skips empty fences entirely. Preserve their insertion point.
   static const QRegularExpression emptyFence(
       "(?m)^(```[^\\n`]*)\\n(?:\\n)?```[ \\t]*$");
@@ -1367,12 +1376,17 @@ inline void read(QTextDocument *doc, QString source) {
   }
   int n = 0;
   for (auto *table : tables(doc)) {
-    auto values = sizes.at(n++).toArray();
-    QList<int> w;
-    for (int i = 1; i < values.size() && i <= table->columns(); ++i)
-      w << qBound(0, values.at(i).toInt(), 4000);
-    layoutTable(table, w, qBound(0, values.at(0).toInt(5), 60));
-    restoreTableOptions(table, values.at(table->columns() + 1).toObject());
+    const auto legacy = sizes.at(n).toArray();
+    if (legacy.isEmpty() || styles.contains(n)) {
+      TableCss::apply(table, styles.value(n));
+    } else {
+      QList<int> widths;
+      for (int i = 1; i < legacy.size() && i <= table->columns(); ++i)
+        widths << qBound(0, legacy.at(i).toInt(), 4000);
+      layoutTable(table, widths, qBound(0, legacy.at(0).toInt(TableMeta::DefaultPadding), 60));
+      restoreTableOptions(table, legacy.at(table->columns() + 1).toObject());
+    }
+    ++n;
     // Qt treats a task marker inside a pipe table as ordinary text.
     // Restore the actual list block so it can be clicked and toggled.
     static const QRegularExpression task(R"(^(?:- )?\[([ xX])\](?: |$))");
@@ -1477,13 +1491,14 @@ inline QTextCharFormat withoutCss(QTextCharFormat f) {
   return f;
 }
 
-inline QString span(const QTextFragment &frag, bool inHeading = false,
-                    const QString &combined = {}, bool explicitStyle = false) {
+// Keep CSS separate from the content until adjacent document runs have
+// been grouped. Text is escaped here, while math keeps its TeX delimiters.
+inline QString spanContent(const QTextFragment &frag, bool inHeading,
+                           const QString &combined, bool explicitStyle, QStringList &css) {
   auto f = frag.charFormat();
   if (!supportsScriptFont(f))
     return {};
   FontMeta::restoreFamilies(f);
-  QStringList css;
   if (f.hasProperty(InlineMeta::ExtraCss))
     css << f.stringProperty(InlineMeta::ExtraCss).toHtmlEscaped();
   if (f.hasProperty(FontMeta::Queue)) {
@@ -1499,9 +1514,7 @@ inline QString span(const QTextFragment &frag, bool inHeading = false,
     if (!family.isEmpty())
       css << "font-family:" + family.toHtmlEscaped();
   }
-  const double basePoints = ZoomMeta::basePointSize(f);
-  if (basePoints > 0 && !f.boolProperty(FontMeta::AutoSize))
-    css << "font-size:" + QString::number(basePoints) + "pt";
+  appendPointSize(css, f);
   if (f.fontUnderline())
     css << "text-decoration:underline";
   if (f.fontOverline() && !css.join(';').contains("overline"))
@@ -1511,10 +1524,8 @@ inline QString span(const QTextFragment &frag, bool inHeading = false,
     css << "letter-spacing:" + QString::number(f.fontLetterSpacing()) + "px";
   if (f.fontWordSpacing() && !css.join(';').contains("word-spacing", Qt::CaseInsensitive))
     css << "word-spacing:" + QString::number(f.fontWordSpacing()) + "px";
-  if (!f.isAnchor() && f.hasProperty(QTextFormat::BackgroundBrush))
-    css << "background-color:" + f.background().color().name();
-  if (!f.isAnchor() && f.hasProperty(QTextFormat::ForegroundBrush))
-    css << "color:" + f.foreground().color().name();
+  if (!f.isAnchor())
+    appendColors(css, f);
   if (f.verticalAlignment() == QTextCharFormat::AlignSuperScript)
     css << "vertical-align:super";
   if (f.verticalAlignment() == QTextCharFormat::AlignSubScript)
@@ -1539,9 +1550,18 @@ inline QString span(const QTextFragment &frag, bool inHeading = false,
     auto tag = "<a href=\"" + f.anchorHref().toHtmlEscaped() + "\"";
     if (!f.toolTip().isEmpty())
       tag += " title=\"" + f.toolTip().toHtmlEscaped() + "\"";
-    return tag + " style=\"" + css.join(';') + "\">" + text + "</a>";
+    tag += " style=\"" + css.join(';') + "\">" + text + "</a>";
+    css.clear();
+    return tag;
   }
-  return "<span style=\"" + css.join(';') + "\">" + text + "</span>";
+  return text;
+}
+
+inline QString span(const QTextFragment &frag, bool inHeading = false,
+                    const QString &combined = {}, bool explicitStyle = false) {
+  QStringList css;
+  const auto content = spanContent(frag, inHeading, combined, explicitStyle, css);
+  return styleSpan(css, content);
 }
 
 // A typed space can inherit the preceding character's style. CommonMark
@@ -1628,6 +1648,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
     int listTabs = 0;
     QString listMarker;
     bool unwrapped = false;
+    QStringList css;
   };
   QList<Replacement> replacements;
   QList<QTextFragment> linkFonts;
@@ -1728,6 +1749,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
       }
       QString value;
       QString combined;
+      QStringList css;
       bool linkLabel = false;
       int length = frag.length();
       if (f.boolProperty(InlineMeta::Escaped) && !special(f)) {
@@ -1747,6 +1769,8 @@ inline QString write(QTextDocument *doc, bool pure = false) {
                                                 : "$$\n" + source + "\n$$";
         else
           value = "$" + source + "$";
+        if (!pure)
+          css = formulaCss(f);
         value = value.repeated(frag.length());
       } else if (f.isImageFormat()) {
         auto img = f.toImageFormat();
@@ -1860,8 +1884,8 @@ inline QString write(QTextDocument *doc, bool pure = false) {
             return !special(other) && ((!heading && other.fontWeight() >= QFont::Bold) ||
                                        other.fontItalic() || other.fontStrikeOut());
           };
-          value = span(frag, heading, combined,
-                       adjacent(frag.position() - 1) || adjacent(frag.position() + length));
+          value = spanContent(frag, heading, combined,
+                              adjacent(frag.position() - 1) || adjacent(frag.position() + length), css);
         }
         // The Qt writer can absorb an adjacent link or a styled space into
         // a code span. Export the complete run, including its script changes.
@@ -1946,9 +1970,18 @@ inline QString write(QTextDocument *doc, bool pure = false) {
           }
         }
       }
-      if (!value.isEmpty())
+      if (!value.isEmpty()) {
+        if (!css.isEmpty() && !replacements.isEmpty()) {
+          auto &previous = replacements.last();
+          if (previous.pos + previous.length == frag.position() && previous.css == css) {
+            previous.text += value;
+            previous.length += length;
+            continue;
+          }
+        }
         replacements << Replacement{frag.position(), length, value, false, false, false, body, linkLabel};
-      else if (length >= 128 && !special(f) && !f.fontItalic() &&
+        replacements.last().css = std::move(css);
+      } else if (length >= 128 && !special(f) && !f.fontItalic() &&
                f.fontWeight() < QFont::Bold && !f.fontStrikeOut() && !QTextCursor(b).currentTable()) {
         // Qt's 80-column wrapper repeatedly scans long runs of spaces
         // in imported pages. Preserve interior whitespace verbatim; leave
@@ -1969,23 +2002,6 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         replacements << Replacement{b.position() + b.length() - 1, 0, {}, false, true, hard};
     }
   }
-  QJsonArray formulaSizes;
-  for (auto b = sourceDoc->begin(); b.isValid(); b = b.next()) {
-    if (code(b))
-      continue;
-    for (auto it = b.begin(); !it.atEnd(); ++it) {
-      const auto cf = it.fragment().charFormat();
-      if (!FormulaMeta::isFormula(cf))
-        continue;
-      const double font = FormulaMeta::storedFontSize(cf, ZoomMeta::factor(sourceDoc));
-      QJsonArray style{font};
-      FormulaMeta::appendColors(style, cf);
-      // Keep the original numeric entry for uncolored formulas.
-      for (int n = 0; n < it.fragment().length(); ++n)
-        formulaSizes.append(style.size() == 1 ? QJsonValue(font) : QJsonValue(style));
-    }
-  }
-  QJsonArray sizes;
   SourceFormat::Columns alignments;
   for (auto *table : tables(sourceDoc)) {
     int blanks = 0;
@@ -1994,13 +2010,6 @@ inline QString write(QTextDocument *doc, bool pure = false) {
          !QTextCursor(b.previous()).currentTable() && !code(b); b = b.previous())
       ++blanks;
     alignments.append({columnAlignment(table), blanks});
-    QJsonArray row{basePadding(table)};
-    for (int w : baseWidths(table))
-      row.append(w);
-    if (!pure)
-      if (auto options = tableOptions(table, true); !options.isEmpty())
-        row.append(options);
-    sizes.append(row);
   }
   QString result;
   const auto separateFences = [](QTextDocument *copy) {
@@ -2012,7 +2021,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         before.insertBlock(QTextBlockFormat(), QTextCharFormat());
     }
   };
-  if (replacements.isEmpty() && sizes.isEmpty() && linkFonts.isEmpty())
+  if (replacements.isEmpty() && alignments.isEmpty() && linkFonts.isEmpty())
     result = sourceDoc->toMarkdown();
   else {
     auto copy = cloneDocument(sourceDoc);
@@ -2122,7 +2131,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         part = part.left(from) + prose.replace('\n', ' ');
       }
       expanded += part;
-      expanded += r.text;
+      expanded += styleSpan(r.css, r.text);
       copied = match.capturedEnd();
       if (r.lineEnd && QStringView(result).mid(copied, 2) == u"\n\n") {
         copied += 2;
@@ -2132,18 +2141,13 @@ inline QString write(QTextDocument *doc, bool pure = false) {
     result = expanded + result.mid(copied);
   }
   const auto last = sourceDoc->lastBlock();
-  if (bodyLine(last) && last.length() > 1 && result.endsWith("\n\n"))
+  if ((bodyLine(last) || standaloneFormula(last)) && last.length() > 1 && result.endsWith("\n\n"))
     result.chop(2);
-  if (!sizes.isEmpty()) {
+  if (!alignments.isEmpty()) {
     result = SourceFormat::format(result, false, alignments);
     if (!pure)
-      result += "\n<!--guidance-tables:" +
-                QJsonDocument(sizes).toJson(QJsonDocument::Compact) + "-->\n";
+      TableCss::insert(result, tables(sourceDoc));
   }
-  if (!pure && !formulaSizes.isEmpty())
-    result += "\n<!--guidance-formulas:" +
-              QJsonDocument(formulaSizes).toJson(QJsonDocument::Compact) +
-              "-->\n";
   return result;
 }
 } // namespace Markdown

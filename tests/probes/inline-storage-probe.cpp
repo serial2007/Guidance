@@ -26,13 +26,20 @@ int run(int argc, char **argv) {
   Markdown::read(&doc, "| A | B | C |\n|---|---|---|\n| left | | - [x] |\n| 1 | 2 | [ ] |");
   auto *table = Markdown::tables(&doc).value(0);
   check(table && table->columns() == 3, "grid");
+  const auto plainGrid = Markdown::write(&doc);
+  check(!plainGrid.contains("<style") && !plainGrid.contains("guidance-tables"),
+        "an unstyled table is only Markdown");
   table->mergeCells(1, 0, 1, 2);
   auto cell = table->cellAt(1, 0);
   auto cf = cell.format();
   cf.setBackground(QColor("#ffe0b2"));
   cell.setFormat(cf);
   for (int i = 0; i < 2; ++i) {
-    Markdown::read(&reopened, Markdown::write(i ? &reopened : &doc));
+    const auto styled = Markdown::write(i ? &reopened : &doc);
+    check(styled.contains("<style") && styled.contains("background-color: #ffe0b2") &&
+          styled.contains("grid-column: 1 / span 2") && !styled.contains("guidance-tables"),
+          "cell CSS is beside the GFM table");
+    Markdown::read(&reopened, styled);
     auto *grid = Markdown::tables(&reopened).value(0);
     check(grid && grid->rows() == 3 && grid->columns() == 3 &&
           grid->cellAt(1, 0).columnSpan() == 2 &&
@@ -44,6 +51,30 @@ int run(int argc, char **argv) {
             "clickable table task");
     }
   }
+
+  const QString gridText = "| one | two |\n|---|---|\n| A | B |";
+  Markdown::read(&doc, gridText + "\n\nbetween\n\n" + gridText);
+  auto grids = Markdown::tables(&doc);
+  check(grids.size() == 2, "two grids");
+  Markdown::layoutTable(grids[0], {100, 110}, 5);
+  Markdown::layoutTable(grids[1], {90, 180}, 0);
+  Markdown::setRowExtra(grids[1], 1, 13.5);
+  auto right = grids[1]->format();
+  right.setAlignment(Qt::AlignRight);
+  grids[1]->setFormat(right);
+  const auto pair = Markdown::write(&doc);
+  check(pair.count("<style") == 2 && pair.contains("padding: 5px") && pair.contains("padding: 0px") &&
+        pair.contains("margin-left: auto") && pair.contains("width: 180px") &&
+        pair.contains("padding-block: 6.75px") && !pair.contains("<!--guidance-"), "standard table rules");
+  Markdown::read(&reopened, pair.mid(pair.lastIndexOf("<style")));
+  grids = Markdown::tables(&reopened);
+  check(grids.size() == 1 && Markdown::baseWidths(grids.first()) == QList<int>{90, 180} &&
+        Markdown::basePadding(grids.first()) == 0 && Markdown::rowExtra(grids.first(), 1) == 13.5 &&
+        grids.first()->format().alignment() == Qt::AlignRight, "independent stylesheet moves with table");
+  check(!Markdown::write(&reopened, true).contains("<style"), "pure tables have no stylesheet");
+  Markdown::read(&reopened, "~~~~md\n" + pair + "\n~~~~");
+  check(Markdown::tables(&reopened).isEmpty() && reopened.toPlainText().contains("padding-block: 6.75px"),
+        "fenced CSS example remains literal");
 
   doc.setPlainText("中英 English");
   QTextCharFormat font;
