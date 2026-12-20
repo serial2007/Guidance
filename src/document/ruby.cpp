@@ -242,9 +242,11 @@ static QColor cssColor(const QTextCharFormat &format, const QString &key, QColor
   return fallback;
 }
 
+static QColor baseInk(const QTextCharFormat &f) {
+  return f.foreground().style() == Qt::NoBrush ? Markdown::paperPalette().text().color() : f.foreground().color();
+}
 QColor ink(const QTextCharFormat &f) {
-  return cssColor(f, "color", f.foreground().style() == Qt::NoBrush ?
-                               Markdown::paperPalette().text().color() : f.foreground().color());
+  return cssColor(f, "color", baseInk(f));
 }
 QColor background(const QTextCharFormat &f) {
   return cssColor(f, "background-color", Qt::transparent);
@@ -390,8 +392,10 @@ bool space(const QTextBlock &block) {
     spacing.setFontLetterSpacingType(QFont::AbsoluteSpacing);
     spacing.setFontLetterSpacing(padding + (font.letterSpacingType() == QFont::AbsoluteSpacing ?
                                             font.letterSpacing() : 0));
-    // Qt places tracking after the glyph. Repaint the ink at half that
-    // offset to keep it centred in its enlarged cell.
+    // Hide only the glyph. Qt paints all three text decorations with the
+    // underline pen, across the full advance at the original line position.
+    if (!f.underlineColor().isValid())
+      spacing.setUnderlineColor(baseInk(f));
     spacing.setForeground(Qt::transparent);
     // Layout positions include the IME's provisional characters. They
     // never receive the base's transparent ink or its extra tracking.
@@ -572,16 +576,19 @@ void draw(QPainter &painter, QTextDocument *doc, const QRectF &clip) {
     const auto ranges = b.layout()->formats();
     visitReadings(b, rect.topLeft(), [&](const Run &run, const QTextLine &rt, const Piece &part) {
       const auto &f = run.format;
-      painter.setPen(f.foreground().style() == Qt::NoBrush ? Markdown::paperPalette().text().color() :
-                                                             f.foreground().color());
+      painter.setPen(baseInk(f));
       for (const auto &range : ranges) {
         const int from = qMax(range.start, part.start);
         const int end = qMin(range.start + range.length, part.start + part.length);
         if (from >= end || !range.format.hasProperty(Padding))
           continue;
         const auto pad = range.format.doubleProperty(Padding);
-        for (const auto &glyphs : part.line.glyphRuns(from, end - from))
+        for (auto glyphs : part.line.glyphRuns(from, end - from)) {
+          // drawGlyphRun anchors decorations at the painter origin, not at
+          // the positioned glyphs. Only the glyph ink needs centering.
+          glyphs.setFlags(glyphs.flags() & ~(QGlyphRun::Underline | QGlyphRun::Overline | QGlyphRun::StrikeOut));
           painter.drawGlyphRun(rect.topLeft() + QPointF(pad / 2, 0), glyphs);
+        }
       }
       if (f.property(Group) != editing) {
         const auto fill = background(f);

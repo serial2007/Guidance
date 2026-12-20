@@ -211,6 +211,64 @@ int run(int argc, char **argv) {
   load("日本語の学校");
   select("学校");
   check(read("学") == "xué" && read("校") == "xiào", "explicit language overrides context");
+  // A long reading expands the cell. The body decoration must cover that
+  // entire advance, even when the glyph is painted separately from the line.
+  auto checkRule = [&](const QString &word) {
+    const auto image = page->viewport()->grab().toImage();
+    const auto c = page->document()->find(word);
+    check(!c.isNull(), "decorated base missing");
+    const auto b = c.block();
+    const auto origin = page->document()->documentLayout()->blockBoundingRect(b).topLeft() - page->documentOffset();
+    const int start = c.selectionStart() - b.position();
+    const auto line = b.layout()->lineForTextPosition(start);
+    const auto scale = image.devicePixelRatio();
+    const int margin = qFloor((origin.x() + line.cursorToX(0)) * scale);
+    const int left = qRound((origin.x() + line.cursorToX(start)) * scale);
+    const int right = qRound((origin.x() + line.cursorToX(start + word.size())) * scale);
+    const int top = qRound((origin.y() + line.y()) * scale);
+    const int bottom = qRound((origin.y() + line.y() + line.height()) * scale);
+    check(left >= 0 && right > left && right <= image.width() && top >= 0 && bottom <= image.height(),
+          "decoration outside viewport");
+    int longest = 0;
+    for (int y = top; y < bottom; ++y) {
+      for (int x = 0; x < margin - 2; ++x)
+        check(qGray(image.pixel(x, y)) >= 160, "stray decoration in the left margin");
+      int ink = 0;
+      for (int x = left; x < right; ++x)
+        ink += qGray(image.pixel(x, y)) < 160;
+      longest = qMax(longest, ink);
+    }
+    check(longest >= right - left - 2, "broken decoration across a padded reading");
+  };
+  load("");
+  automatic->trigger();
+  page->setFontPointSize(32);
+  page->setFontWeight(QFont::Bold);
+  page->setFontItalic(true);
+  page->setFontUnderline(true);
+  for (const auto &part : QStringList{"日差", "しは", "強", "いは"})
+    commit(part);
+  check(read("強") == "qiáng" && page->document()->find("強").charFormat().fontUnderline(),
+        "automatic reading changed the typed underline");
+  checkRule("強");
+  for (const auto &rule : QStringList{"underline", "line-through", "overline"}) {
+    const auto body = QString("<span data-guidance-block style=\"text-align:center\"></span>"
+                              "<span style=\"font-size:24pt;text-decoration:%1\">"
+                              "前<ruby>字<rt>long reading</rt></ruby>後</span>").arg(rule);
+    load(body);
+    for (int delta : {6, -8, 2}) {
+      auto *view = page->viewport();
+      const auto pos = view->rect().center();
+      QWheelEvent wheel(pos, view->mapToGlobal(pos), {}, QPoint(0, delta * 120),
+                        Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false);
+      const auto zoom = ZoomMeta::factor(page->document());
+      QApplication::sendEvent(view, &wheel);
+      app.processEvents();
+      check(ZoomMeta::factor(page->document()) != zoom, "zoom ignored");
+      checkRule("字");
+    }
+    check(ed->currentMarkdown() == body && !page->history.canUndo(), "painting rewrote decorated text");
+  }
   load("ABC123あア！");
   for (auto *a : options->actions().first()->menu()->actions())
     if (a->isCheckable() && !a->isChecked()) a->trigger();
