@@ -44,12 +44,21 @@ int run(int argc,char**argv){
 
  fonts.apply();
  ed->load("中文 English 测试\n","");page->reflowLayout();app.processEvents();
- QComboBox*family=nullptr,*size=nullptr;
- for(auto*c:d.findChildren<QComboBox*>()){
-   if(c->isEditable()&&c->findText("字体选项…")>=0)family=c;
-   if(c->isEditable()&&c->findText("24")>=0&&c->findText("字体选项…")<0)size=c;
- }
+ auto *family=d.findChild<QComboBox *>("fontFamily");
+ auto *size=d.findChild<QComboBox *>("fontSize");
  req(family&&size,"combos");
+ for(auto *combo:{family,size}){
+   req(combo->itemText(0)=="<默认>" && combo->itemText(1)=="字体选项…","default and font options first");
+   bool opened=false;
+   QTimer::singleShot(0, &d, [&]{
+     auto *dialog=qobject_cast<QDialog *>(app.activeModalWidget());
+     req(dialog && dialog->windowTitle()=="字体选项","shared font options dialog");
+     opened=true;
+     dialog->reject();
+   });
+   combo->activated(1);
+   req(opened,"font options unavailable");
+ }
  const QString mono=fonts.otherMono;
  req(family->findText(mono)>=0,"user font in ordinary font list");
  req(isMonospaceFamily(mono)&&!isMonospaceFamily(fonts.latin),"actual character widths");
@@ -94,7 +103,7 @@ int run(int argc,char**argv){
  QTextCursor all(page->document());all.select(QTextCursor::Document);page->setTextCursor(all);app.processEvents();
  ed->refreshContext();
  std::cerr<<"uniform default family=["<<family->currentText().toStdString()<<"] size=["<<size->currentText().toStdString()<<"]\n";
- req(family->currentText()=="<默认>","default family shown");
+ req(family->currentText()==fonts.primary+"+"+fonts.latin,"default family shown");
  req(size->currentText()=="11","uniform size shown");
  family->setCurrentText(mono);QTest::keyClick(family->lineEdit(),Qt::Key_Return);app.processEvents();
  QString md=Markdown::write(page->document());
@@ -106,7 +115,7 @@ int run(int argc,char**argv){
  md=Markdown::write(page->document());
  std::cerr<<"after default md=["<<md.toStdString()<<"] family=["<<family->currentText().toStdString()<<"]\n";
  req(!md.contains("<span")&&!md.contains("style="),"default format clears css");
- req(family->currentText()=="<默认>","combo shows default");
+ req(family->currentText()==fonts.primary+"+"+fonts.latin,"combo shows default");
  bool anyAuto=false;for(auto b=page->document()->begin();b.isValid();b=b.next())for(auto it=b.begin();!it.atEnd();++it){if(it.fragment().charFormat().property(FontMeta::AutoFamily).toBool())anyAuto=true;}
  req(anyAuto,"default format marked");
  // Mixed fonts: custom on first part, default on second
@@ -129,18 +138,47 @@ int run(int argc,char**argv){
  std::cerr<<"after apply 11 size=["<<size->currentText().toStdString()<<"]\n";
  req(size->currentText()=="11","uniform size after apply");
  for(auto b=page->document()->begin();b.isValid();b=b.next())for(auto it=b.begin();!it.atEnd();++it){double pts=it.fragment().charFormat().fontPointSize();if(pts>0.1)req(qAbs(pts-11)<0.05,"all fragments 11");}
- // Default format with mixed sizes stays no css
+ // Resetting a family must not reset an explicitly chosen size.
  all=QTextCursor(page->document());all.select(QTextCursor::Document);page->setTextCursor(all);app.processEvents();
  family->setCurrentText("<默认>");QTest::keyClick(family->lineEdit(),Qt::Key_Return);app.processEvents();
  md=Markdown::write(page->document());
  std::cerr<<"final md=["<<md.toStdString()<<"]\n";
- req(!md.contains("style="),"default still no css");
+ req(!md.contains("font-family:") && md.contains("font-size:11pt"),"family reset preserves explicit size");
+ page->selectAll();
+ size->setCurrentText("<默认>");QTest::keyClick(size->lineEdit(),Qt::Key_Return);app.processEvents();
+ req(!Markdown::write(page->document()).contains("style="),"resetting both fields clears CSS");
  preferences().setValue("codeFont",fonts.mono);
  auto choose=[&](const QString &name){
    family->setCurrentText(name);
    QTest::keyClick(family->lineEdit(),Qt::Key_Return);
    app.processEvents();
  };
+ {
+  ed->setPureMarkdownMode(false);
+  ed->load("fixed automatic", {});
+  page->setTextCursor(page->document()->find("fixed"));
+  choose(fonts.latin);
+  const auto styled = ed->currentMarkdown();
+  req(styled.contains("font-family:" + fonts.latin), "explicit matching family serialized");
+  auto setLatin = [&](const QString &name) {
+    preferences().setValue("englishFontOverride", name);
+    for (auto *w : QApplication::allWidgets())
+      if (auto *office = dynamic_cast<Office *>(w))
+        office->refreshDefaultFonts();
+    app.processEvents();
+  };
+  auto face = [&](const QString &word) { return page->document()->find(word).charFormat().fontFamilies().toStringList().first(); };
+  setLatin(fonts.otherLatin);
+  req(face("fixed")==fonts.latin && face("automatic")==fonts.otherLatin, "equal family stays pinned");
+  ed->load(styled, {});
+  req(face("fixed")==fonts.latin && face("automatic")==fonts.otherLatin, "reopened family still pinned");
+  page->setTextCursor(page->document()->find("fixed"));
+  choose("<默认>");
+  req(face("fixed")==fonts.otherLatin && !ed->currentMarkdown().contains("font-family:"),
+      "default item alone resumes inheritance");
+  setLatin(fonts.latin);
+  req(face("fixed")==fonts.latin && face("automatic")==fonts.latin, "cleared font tracks next change");
+ }
  {
   ed->setPureMarkdownMode(false);
   ed->load("", "");

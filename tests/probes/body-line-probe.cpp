@@ -92,6 +92,7 @@ int run(int argc, char **argv) {
   app.processEvents();
   verify();
   QTextBlockFormat compact;
+  LayoutMeta::setParagraphFields(compact, LayoutMeta::After);
   compact.setBottomMargin(0);
   QTextCursor(page->document()->begin()).mergeBlockFormat(compact);
   ed->load(md, RichDocument::write(page->document()));

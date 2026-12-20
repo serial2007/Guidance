@@ -158,6 +158,24 @@ int run(int argc, char **argv) {
   applyInterfaceStyle("Fusion");
   QTemporaryDir root;
   dataDirectory() = root.path();
+  {
+    MarkdownSourceEdit source;
+    const QString tags = R"tag(<span data-guidance-block style="text-align:left;line-height:112.5%"></span><span style="font-family:Yu Mincho">割に　利口</span><i title="x > y" style="background:url(https://img.test/a.png)">样式</i>)tag";
+    const QString line = tags + " <https://example.org> [真实](page.md) <user@example.org> "
+                                "<a href=\"next.md\">下一页</a> https://example.org/a</span>";
+    source.setPlainText(line);
+    source.highlighter()->rehighlight();
+    for (int i = 0; i < tags.size(); ++i)
+      check(source.getMarkdownUrlAtPosition(line, i).isEmpty() &&
+            !source.highlighter()->isPosInALink(0, i), "HTML/CSS became a source link");
+    for (const auto &[label, url] : QList<QPair<QString, QString>>{
+             {"<https", "https://example.org"}, {"真实", "page.md"}, {"user@", "user@example.org"},
+             {"下一页", "next.md"}, {"org/a", "https://example.org/a"}})
+      if (const auto hit = source.getMarkdownUrlAtPosition(line, line.indexOf(label) + 1); hit != url)
+        qFatal("link next to CSS: %s returned %s instead of %s", qPrintable(label), qPrintable(hit), qPrintable(url));
+    check(source.getMarkdownUrlAtPosition(line, line.lastIndexOf("</span>") + 2).isEmpty(),
+          "bare link swallowed closing tag");
+  }
   captionClicks(root);
   check(QDir().mkpath(root.filePath("子 dir")), "mkdir");
   const auto first = root.filePath("index.md");

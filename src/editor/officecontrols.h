@@ -113,13 +113,23 @@ inline const MarginPreset &currentMarginPreset() {
 class ElidedLineEdit : public QLineEdit {
 public:
   using QLineEdit::QLineEdit;
-  QString missingFamily;
+  QString missingFamily, prefix;
   QString displayLabel() const {
-    return !hasFocus() && !missingFamily.isEmpty() && text() == missingFamily
-               ? QStringLiteral("（无效）") + text() : text();
+    if (hasFocus())
+      return text();
+    if (!missingFamily.isEmpty() && text() == missingFamily)
+      return QStringLiteral("（无效）") + text();
+    return prefix + text();
   }
 
 protected:
+  void keyPressEvent(QKeyEvent *event) override {
+    QLineEdit::keyPressEvent(event);
+    // QLineEdit leaves Return unaccepted for a dialog's default button.
+    // A parent combo would send it straight back with the refreshed text.
+    if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)
+      event->accept();
+  }
   void paintEvent(QPaintEvent *event) override {
     if (hasFocus()) {
       QLineEdit::paintEvent(event);
@@ -135,17 +145,111 @@ protected:
     const QMargins margins = textMargins();
     content.adjust(margins.left(), margins.top(), -margins.right(),
                    -margins.bottom());
-    const QString shown = fontMetrics().elidedText(
-        displayLabel(), Qt::ElideRight, qMax(0, content.width()));
-    painter.setPen(palette().color(isEnabled() ? QPalette::Active
-                                                : QPalette::Disabled,
-                                   QPalette::Text));
-    // Center the primary font's line box. Centering each shaped string
-    // separately lets a fallback CJK prefix move the adjacent digits.
+    drawLabel(painter, content, displayLabel(), *this);
+  }
+public:
+  static void drawLabel(QPainter &painter, const QRect &content, const QString &text, const QWidget &field) {
+    const auto shown = painter.fontMetrics().elidedText(text, Qt::ElideRight, qMax(0, content.width()));
+    painter.setPen(field.palette().color(field.isEnabled() ? QPalette::Active : QPalette::Disabled, QPalette::Text));
     const QFontMetricsF metrics(painter.font(), painter.device());
     const auto baseline = content.top() + (content.height() + metrics.ascent() - metrics.descent()) / 2;
     painter.setClipRect(content);
     painter.drawText(QPointF(content.left(), qRound(baseline)), shown);
+  }
+};
+
+// Give all four format controls the same closed frame and text baseline.
+// The heading picker keeps its native, non-editable list and keyboard handling.
+class ToolbarComboBox : public QComboBox {
+protected:
+  void paintEvent(QPaintEvent *) override {
+    QStyleOptionComboBox option;
+    initStyleOption(&option);
+    option.editable = true;
+    QStylePainter painter(this);
+    painter.drawComplexControl(QStyle::CC_ComboBox, option);
+    if (!isEditable()) {
+      const auto field = style()->subControlRect(QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxEditField, this);
+      ElidedLineEdit::drawLabel(painter, field, currentText(), *this);
+    }
+  }
+};
+
+// The closed field reports the effective value. Only a user activation
+// commits a choice, so inspecting the source of that value is reversible.
+class FormatComboBox : public ToolbarComboBox {
+  QString effective;
+  bool inherited = false;
+  bool popup = false;
+
+  void showChoice() {
+    const QSignalBlocker block(this);
+    const int index = inherited ? 0 : findText(effective);
+    setCurrentIndex(index);
+    setEditText(index < 0 ? effective : itemText(index));
+    lineEdit()->selectAll();
+  }
+  void showEffective() {
+    const QSignalBlocker block(this);
+    // Keep the combo's index in sync. Otherwise Qt's editingFinished
+    // handler can activate the refreshed display value after Return.
+    if (currentIndex() < 0 || itemText(currentIndex()) != effective)
+      setCurrentIndex(findText(effective));
+    if (currentText() != effective)
+      setEditText(effective);
+    lineEdit()->setCursorPosition(0);
+    lineEdit()->deselect();
+  }
+public:
+  explicit FormatComboBox(const QString &prefix = {}) {
+    setEditable(true);
+    auto *field = new ElidedLineEdit(this);
+    field->prefix = prefix;
+    setLineEdit(field);
+    setInsertPolicy(NoInsert);
+    lineEdit()->installEventFilter(this);
+  }
+  void present(const QString &value, bool automatic) {
+    effective = value;
+    inherited = automatic;
+    if (!hasFocus() && !popup)
+      showEffective();
+  }
+  void showPopup() override {
+    popup = true;
+    view()->window()->installEventFilter(this);
+    showChoice();
+    QComboBox::showPopup();
+  }
+protected:
+  bool eventFilter(QObject *object, QEvent *event) override {
+    // Escape and outside clicks can hide Qt's popup directly.
+    if (popup && event->type() == QEvent::Hide && object == view()->window()) {
+      popup = false;
+      showEffective();
+    } else if (object == lineEdit() && event->type() == QEvent::MouseButtonPress &&
+               inherited && currentText() == effective) {
+      showChoice();
+    }
+    return QComboBox::eventFilter(object, event);
+  }
+  void focusInEvent(QFocusEvent *event) override {
+    QComboBox::focusInEvent(event);
+    if (!popup && event->reason() != Qt::PopupFocusReason)
+      showChoice();
+  }
+  void focusOutEvent(QFocusEvent *event) override {
+    QComboBox::focusOutEvent(event);
+    if (!popup)
+      showEffective();
+  }
+  void keyPressEvent(QKeyEvent *event) override {
+    if (event->key() == Qt::Key_Escape && !popup) {
+      showEffective();
+      event->accept();
+      return;
+    }
+    QComboBox::keyPressEvent(event);
   }
 };
 
@@ -253,52 +357,35 @@ inline QString formatFontSizeValue(double value) {
   return QString::number(qRound(value * 10.0) / 10.0);
 }
 
-class FontSizeValidator : public QDoubleValidator {
+class FormatNumberValidator : public QDoubleValidator {
+  bool percent;
 public:
-  using QDoubleValidator::QDoubleValidator;
+  FormatNumberValidator(double low, double high, QObject *parent, bool percent = false)
+      : QDoubleValidator(low, high, percent ? -1 : 1, parent), percent(percent) {
+    setNotation(StandardNotation);
+    setLocale(QLocale::c());
+  }
   State validate(QString &text, int &pos) const override {
     if (text == "<默认>")
       return Acceptable;
     if (QStringLiteral("<默认>").startsWith(text))
       return Intermediate;
-    return QDoubleValidator::validate(text, pos);
+    auto number = percent && text.endsWith('%') ? text.chopped(1) : text;
+    return QDoubleValidator::validate(number, pos);
   }
 };
 
 class LineSpacingBox : public QDoubleSpinBox {
-  QPointer<QComboBox> sizeBox;
 public:
-  explicit LineSpacingBox(QComboBox *size = nullptr) : sizeBox(size) {
-    if (sizeBox)
-      setLineEdit(new ElidedLineEdit(this));
+  LineSpacingBox() {
     setLocale(QLocale::c());
-    setDecimals(1);
-    setRange(70, 400);
+    setDecimals(std::numeric_limits<double>::max_digits10);
+    setRange(Markdown::MinLineHeight, Markdown::MaxLineHeight);
     setSingleStep(12.5);
     setKeyboardTracking(false);
   }
   QString textFromValue(double value) const override {
-    return QString::number(value, 'f', value == qRound(value) ? 0 : 1);
-  }
-  QSize sizeHint() const override {
-    auto hint = QDoubleSpinBox::sizeHint();
-    if (!sizeBox)
-      return hint;
-    // Match the editable area of the font controls. The native spin box
-    // and combo box can reserve different amounts of space for their frames.
-    QStyleOptionComboBox combo;
-    combo.initFrom(sizeBox);
-    combo.editable = true;
-    combo.rect.setSize(sizeBox->sizeHint());
-    QStyleOptionSpinBox spin;
-    initStyleOption(&spin);
-    spin.rect.setSize(hint);
-    const auto field = sizeBox->style()->subControlRect(
-        QStyle::CC_ComboBox, &combo, QStyle::SC_ComboBoxEditField, sizeBox);
-    const auto editor = style()->subControlRect(
-        QStyle::CC_SpinBox, &spin, QStyle::SC_SpinBoxEditField, this);
-    hint.setHeight(qMax(combo.rect.height(), field.height() + hint.height() - editor.height()));
-    return hint;
+    return Markdown::lineHeightText(value);
   }
 };
 

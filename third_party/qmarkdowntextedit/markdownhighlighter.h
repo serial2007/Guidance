@@ -117,6 +117,8 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
     QPair<int, int> findPositionInRanges(MarkdownHighlighter::RangeType type,
                                          int blockNum, int pos) const;
     bool isPosInACodeSpan(int blockNumber, int position) const;
+    static bool isAutoLink(const QString &content);
+    static int htmlTagEnd(const QString &text, int start);
     bool isPosInALink(int blockNumber, int position) const;
     QPair<int, int> getSpanRange(RangeType rangeType, int blockNumber,
                                  int position) const;

@@ -263,8 +263,6 @@ private:
     sourceChanged = false;
   }
   ZoomPercentEdit *scale = new ZoomPercentEdit;
-  QStringList appliedDefaultQueue;
-  QString appliedEnglishOverride;
   bool applyingScriptFonts = false;
   qreal baseSize = QFontInfo(page->font()).pointSizeF();
   double zoomSteps = 0;
@@ -1091,8 +1089,7 @@ private:
           Markdown::listMarkerStyle(cf, first);
       }
       const auto families = cf.fontFamilies().toStringList();
-      if (cf.boolProperty(FontMeta::AutoFamily) || families.isEmpty() || families == primary ||
-          (!english.isEmpty() && families == QStringList{english})) {
+      if (cf.boolProperty(FontMeta::AutoFamily) || families.isEmpty()) {
         cf.setFontFamilies(wanted);
         cf.setProperty(FontMeta::AutoFamily, true);
       }
@@ -1121,25 +1118,11 @@ private:
     const auto &english = fonts.second;
     if (primary.isEmpty() && english.isEmpty())
       return;
-    auto matchesAuto = [&](const QTextCharFormat &f) {
-      if (!Markdown::supportsScriptFont(f))
-        return false;
-      if (f.hasProperty(FontMeta::Queue) || f.hasProperty(FontMeta::English))
-        return true;
-      if (!f.hasProperty(QTextFormat::FontFamilies) ||
-          f.property(FontMeta::AutoFamily).toBool())
-        return true;
-      const QStringList families = f.fontFamilies().toStringList();
-      if (!primary.isEmpty() && families == primary)
-        return true;
-      if (!english.isEmpty() && families == QStringList{english})
-        return true;
-      if (!appliedDefaultQueue.isEmpty() && families == appliedDefaultQueue)
-        return true;
-      if (!appliedEnglishOverride.isEmpty() &&
-          families == QStringList{appliedEnglishOverride})
-        return true;
-      return false;
+    // An explicit family may equal today's default. Only inherited runs
+    // and local script queues should be resolved again on a settings change.
+    auto matchesAuto = [](const QTextCharFormat &f) {
+      return Markdown::supportsScriptFont(f) &&
+             (FontMeta::hasQueue(f) || FontMeta::usesFallback(f));
     };
     QList<Markdown::FormatChange> changes;
     for (auto b = onlyBlock.isValid() ? onlyBlock : doc->begin();
@@ -1154,8 +1137,7 @@ private:
           FontMeta::useFallbackIfMissing(f);
         if (!recentLink && !matchesAuto(f))
           continue;
-        const bool explicitQueue =
-            f.hasProperty(FontMeta::Queue) || f.hasProperty(FontMeta::English);
+        const bool explicitQueue = FontMeta::hasQueue(f);
         QStringList effectivePrimary =
             explicitQueue ? f.property(FontMeta::Queue).toStringList()
                           : primary;
@@ -1195,8 +1177,6 @@ private:
       }
     }
     if (changes.isEmpty()) {
-      appliedDefaultQueue = primary;
-      appliedEnglishOverride = english;
       applyListMarkerFonts(onlyBlock);
       return;
     }
@@ -1205,8 +1185,6 @@ private:
     Markdown::applyFormats(QTextCursor(doc), changes);
     if (clearUndo)
       doc->clearUndoRedoStacks();
-    appliedDefaultQueue = primary;
-    appliedEnglishOverride = english;
     applyingScriptFonts = false;
     applyListMarkerFonts(onlyBlock);
   }
@@ -1398,16 +1376,12 @@ private:
       auto format = b.blockFormat();
       if (format.hasProperty(LayoutMeta::ParagraphDefault))
         continue;
-      const QTextBlock nextBlock = b.next();
-      const bool sameList =
-          b.textList() && nextBlock.isValid() &&
-          nextBlock.textList() == b.textList();
       const int headingLevel = format.headingLevel();
       format.setTopMargin(0);
       const int height = headingLevel || Markdown::bodyLine(b) ? Markdown::DefaultLineHeight : 100;
       format.setLineHeight(height != 100 && hasBlockImage(b) ? 100 : height,
                            QTextBlockFormat::ProportionalHeight);
-      format.setBottomMargin(sameList ? 2 : (headingLevel ? paragraphGap + 2 : paragraphGap));
+      format.setBottomMargin(headingLevel ? paragraphGap + 2 : paragraphGap);
       if (headingLevel > 0)
         guidanceApplyHeadingSpacing(format, headingLevel, doc);
       if (Markdown::standaloneFormula(b)) {
@@ -2967,6 +2941,8 @@ private:
       if (size <= 0.1)
         size = baseSize > 0.1 ? baseSize : 11.0;
       next = Formula::makeFormat(src, display, size, zoom);
+      if (old.boolProperty(FontMeta::AutoSize) || (create && ZoomMeta::basePointSize(old) <= 0))
+        next.setProperty(FontMeta::AutoSize, true);
       if (!page->pureMarkdown && (!create || !Markdown::special(old))) {
         if (old.foreground().style() != Qt::NoBrush)
           next.setForeground(old.foreground());
@@ -3245,7 +3221,7 @@ private:
         auto frag = it.fragment();
         auto f = frag.charFormat();
         if (FormulaMeta::isFormula(f)) {
-          FormulaMeta::setBaseFontSize(f, preset / zoom, zoom);
+          FormulaMeta::setBaseFontSize(f, preset / zoom, zoom, true);
         } else {
           if (!Markdown::supportsScriptFont(f))
             continue;

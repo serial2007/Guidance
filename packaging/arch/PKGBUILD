@@ -1,7 +1,7 @@
 # Build from the checked-out source: cd packaging/arch && makepkg
 pkgname=guidance
 pkgver=2026.12.21
-pkgrel=2
+pkgrel=4
 pkgdesc='Offline Markdown notebook, dictionary and diary'
 arch=('x86_64' 'aarch64')
 url='https://github.com/serial2007/Guidance'

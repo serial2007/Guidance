@@ -48,10 +48,7 @@ int run(int argc, char **argv) {
     if ((editor = dynamic_cast<Editor *>(w)))
       break;
   auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
-  QComboBox *size = nullptr;
-  for (auto *combo : window.findChildren<QComboBox *>())
-    if (combo->isEditable() && combo->findText("24") >= 0 && combo->findText("字体选项…") < 0)
-      size = combo;
+  auto *size = window.findChild<QComboBox *>("fontSize");
   check(editor && page && size, "editor");
   auto trigger = [&](const QString &name) {
     for (auto *action : window.findChildren<QAction *>())

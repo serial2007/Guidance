@@ -174,10 +174,9 @@ inline void normalizeHeadings(QTextDocument *doc, double body, double zoom, bool
       const auto frag = it.fragment();
       auto f = frag.charFormat();
       if (FormulaMeta::isFormula(f)) {
-        const double stored = f.doubleProperty(FormulaMeta::FontSize);
-        if (!pure && stored > 0 && qAbs(stored - body) > 0.01)
+        if (!pure && !f.boolProperty(FontMeta::AutoSize))
           continue;
-        FormulaMeta::setBaseFontSize(f, points, zoom, f.boolProperty(FontMeta::AutoSize));
+        FormulaMeta::setBaseFontSize(f, points, zoom, true);
       } else if (Markdown::supportsScriptFont(f) || (f.fontFixedPitch() && !f.isImageFormat())) {
         // Inline HTML in a Markdown heading loses Qt's inherited size and weight.
         const auto original = f;
@@ -1216,6 +1215,9 @@ public:
         for (const auto &run : runList) {
           QTextCharFormat nf = hadMeta ? monoBaseFormat(cf, base) : cf;
           if (MonoMetrics::fitRun(nf, metrics, run.wide)) {
+            if (!hadMeta && !cf.hasProperty(QTextFormat::FontPointSize) &&
+                !cf.hasProperty(QTextFormat::FontPixelSize) && !cf.hasProperty(ZoomMeta::PointSize))
+              nf.setProperty(FontMeta::AutoSize, true);
             nf.setFontFixedPitch(true);
             if (run.wide)
               nf.setProperty(MonoMeta::Cjk, true);
@@ -1581,12 +1583,12 @@ public:
     // Qt normally measures only the fonts actually used to shape the text.
     // Measure every family in the effective queue at the displayed size.
     auto compositeHeight = [&](const QTextCharFormat &cf) {
-      const bool local = cf.hasProperty(FontMeta::Queue) || cf.hasProperty(FontMeta::English);
+      const bool local = FontMeta::hasQueue(cf);
       QStringList families = local ? cf.property(FontMeta::Queue).toStringList() : base.families();
       if (families.isEmpty())
         families = base.families();
       const QString latin = local ? cf.stringProperty(FontMeta::English) : english;
-      if (!local && !cf.boolProperty(FontMeta::AutoFamily) && cf.hasProperty(QTextFormat::FontFamilies))
+      if (!local && !FontMeta::usesFallback(cf))
         families = cf.fontFamilies().toStringList();
       else if (!latin.isEmpty() && !families.contains(latin))
         families.append(latin);
@@ -1608,8 +1610,8 @@ public:
     };
     QList<QPair<int, QTextBlockFormat>> changes;
     const int gap = Markdown::paragraphGap(doc);
-    const qreal defaultHeight = paragraphDefault.isEmpty() ? Markdown::DefaultLineHeight
-                                                          : paragraphDefault.lineHeight();
+    const QTextBlockFormat standard;
+    const qreal defaultHeight = Markdown::lineHeightOrDefault(paragraphDefault.lineHeight());
     for (auto b = first; b.isValid() && b != stop; b = b.next()) {
       const auto f = b.blockFormat();
       auto logical = LayoutMeta::storedSpacing(f);
@@ -1628,53 +1630,38 @@ public:
                f.background().style() == Qt::NoBrush)
         logical.clearBackground();
       const bool prose = Markdown::proseBlock(b);
-      if (Markdown::bodyLine(b)) {
-        const bool inherited = f.boolProperty(LayoutMeta::ParagraphDefault);
-        const bool useDefault = Markdown::inheritsParagraph(logical, gap) &&
-                                !(b.length() == 2 && b.begin().fragment().charFormat().isImageFormat());
-        const bool preset = useDefault && !paragraphDefault.isEmpty();
-        if (inherited && (!preset || !paragraphDefault.hasProperty(QTextFormat::BlockBottomMargin)))
-          logical = Markdown::withoutParagraphDefault(logical, doc);
-        if (preset)
-          logical.merge(paragraphDefault);
-        if (local || inherited || preset) {
-          // New paragraphs from the clipboard have logical margins only.
-          const auto left = logical.hasProperty(LayoutMeta::BaseLeft) ?
-              logical.doubleProperty(LayoutMeta::BaseLeft) : logical.leftMargin();
-          const auto right = logical.hasProperty(LayoutMeta::BaseRight) ?
-              logical.doubleProperty(LayoutMeta::BaseRight) : logical.rightMargin();
-          logical.setProperty(LayoutMeta::BaseLeft, left);
-          logical.setProperty(LayoutMeta::BaseRight, right);
-          logical.setLeftMargin(canvasLeft + currentSide + left);
-          logical.setRightMargin(currentSide + right);
-          if (qAbs(logical.lineHeight()) < 0.01) {
-            logical.setTopMargin(0);
-            logical.setBottomMargin(gap);
-            logical.setLineHeight(Markdown::DefaultLineHeight, QTextBlockFormat::ProportionalHeight);
-          }
+      const bool objectOnly = b.length() == 2 && b.begin().fragment().charFormat().isImageFormat();
+      const bool body = Markdown::bodyLine(b);
+      if (body) {
+        // Screen padding is computed separately, including overflow for wide objects.
+        // Only authored fields survive a change of the paragraph preset or zoom.
+        const qreal left = local ? canvasLeft + currentSide : logical.leftMargin() - LayoutMeta::baseLeft(logical);
+        const qreal right = local ? currentSide : logical.rightMargin() - LayoutMeta::baseRight(logical);
+        const bool preset = !objectOnly && !paragraphDefault.isEmpty();
+        if (!LayoutMeta::paragraphFields(logical)) {
+          if (preset)
+            logical.setProperty(LayoutMeta::ParagraphDefault, true);
+          else
+            logical.clearProperty(LayoutMeta::ParagraphDefault);
         }
-        // Remember the last automatic gap. A custom value must not start
-        // scaling just because a later zoom step happens to match it.
-        const int previous = logical.hasProperty(LayoutMeta::BodyGap) ? logical.intProperty(LayoutMeta::BodyGap) : gap;
-        // Imported paragraphs can specify a line height without a margin.
-        // Qt reports 0 for an absent margin, even when the default is nonzero.
-        const bool automatic = !logical.hasProperty(QTextFormat::BlockBottomMargin) ||
-                               (previous > 0 && logical.bottomMargin() == previous);
-        if (automatic)
-          logical.setBottomMargin(gap);
-        logical.setProperty(LayoutMeta::BodyGap, automatic ? gap : 0);
+        Markdown::inheritMargins(logical, preset ? paragraphDefault : standard, gap);
+        logical.setLeftMargin(left + LayoutMeta::baseLeft(logical));
+        logical.setRightMargin(right + LayoutMeta::baseRight(logical));
+      } else if (b.textList() && prose) {
+        const auto previous = b.previous(), next = b.next();
+        const int outer = guidanceBlockSpacingGap(doc);
+        logical.setProperty(LayoutMeta::ListMargins, QVariantList{
+            logical.property(QTextFormat::BlockTopMargin), logical.property(QTextFormat::BlockBottomMargin)});
+        logical.setTopMargin(previous.isValid() && !previous.textList() ? outer : 0);
+        logical.setBottomMargin(next.isValid() && !next.textList() ? outer : 2);
       }
-      // Line spacing inherits independently of margins and paragraph kind.
-      // In particular an old bottom margin must not pin the old line height.
-      if (logical.hasProperty(LayoutMeta::LineSpacing)) {
-        const auto spacing = logical.doubleProperty(LayoutMeta::LineSpacing);
-        logical.setLineHeight(spacing > 0 ? spacing : defaultHeight, QTextBlockFormat::ProportionalHeight);
-      } else if (!logical.hasProperty(LayoutMeta::ParagraphDefault) &&
-                 Markdown::defaultLineHeight(logical) && logical.lineHeight() != defaultHeight &&
-                 !Markdown::horizontalRule(b) && !Markdown::standaloneFormula(b) &&
-                 !(b.length() == 2 && b.begin().fragment().charFormat().isImageFormat())) {
-        logical.setProperty(LayoutMeta::BaseLineHeight, logical.lineHeight());
-        logical.setLineHeight(defaultHeight, QTextBlockFormat::ProportionalHeight);
+      // The layout's proportional or fixed height is an output. Only the
+      // authored line-spacing property can override the current default.
+      const double spacing = LayoutMeta::localLineSpacing(logical);
+      if (spacing || (!objectOnly && !Markdown::horizontalRule(b) && !Markdown::standaloneFormula(b))) {
+        if (!spacing && !body && logical.lineHeightType() == QTextBlockFormat::ProportionalHeight)
+          logical.setProperty(LayoutMeta::BaseLineHeight, logical.lineHeight());
+        logical.setLineHeight(spacing ? spacing : defaultHeight, QTextBlockFormat::ProportionalHeight);
       }
       // A line consisting entirely of inline code has the same fixed
       // columns as a fenced block. Mixed prose still follows the body setting.
@@ -1688,8 +1675,7 @@ public:
           break;
         }
       }
-      if (prose && !monoLine && justify && !logical.hasProperty(QTextFormat::BlockAlignment) &&
-          !(b.length() == 2 && b.begin().fragment().charFormat().isImageFormat())) {
+      if (prose && !monoLine && justify && !logical.hasProperty(QTextFormat::BlockAlignment) && !objectOnly) {
         logical.setProperty(LayoutMeta::ViewAlignment, 0);
         logical.setAlignment(Qt::AlignJustify);
       } else if ((Markdown::code(b) || monoLine) && logical.alignment() != Qt::AlignLeft) {
@@ -1703,7 +1689,7 @@ public:
       const auto percent = logical.lineHeight();
       bool ordinary = !Markdown::code(b) && !Markdown::horizontalRule(b) &&
                       logical.lineHeightType() == QTextBlockFormat::ProportionalHeight &&
-                      percent >= 70 && percent <= 400;
+                      Markdown::validLineHeight(percent);
       int height = 0;
       if (ordinary && b.begin().atEnd())
         height = compositeHeight(QTextCursor(b).blockCharFormat());
@@ -1898,12 +1884,10 @@ public:
           if (!hasText) {
             // Use the same font a Latin character typed beside the formula
             // would get. No dummy character belongs in the document.
-            const bool local = blockFormat.hasProperty(FontMeta::Queue) ||
-                               blockFormat.hasProperty(FontMeta::English);
+            const bool local = FontMeta::hasQueue(blockFormat);
             const auto latin = local ? blockFormat.stringProperty(FontMeta::English) :
                                        preferences().value("englishFontOverride").toString();
-            if (!latin.isEmpty() && (local || blockFormat.boolProperty(FontMeta::AutoFamily) ||
-                                     !blockFormat.hasProperty(QTextFormat::FontFamilies)))
+            if (!latin.isEmpty() && (local || FontMeta::usesFallback(blockFormat)))
               baseFont.setFamilies({latin});
             const QFontMetricsF metrics(baseFont, viewport());
             blockAscent = metrics.ascent();
@@ -2479,17 +2463,6 @@ public:
           }
         }
       } else if (b.textList() && !info.inTable && !headingLevel) {
-        // A list is a single group. Pasting and leaving a list can give
-        // both neighbours its compact item spacing, even across blank lines.
-        const auto previous = b.previous(), next = b.next();
-        const int gap = guidanceBlockSpacingGap(doc);
-        const int top = previous.isValid() && !previous.textList() ? gap : 0;
-        const int bottom = next.isValid() && !next.textList() ? gap : 2;
-        if (f.topMargin() != top || f.bottomMargin() != bottom) {
-          f.setTopMargin(top);
-          f.setBottomMargin(bottom);
-          spacingChanged = true;
-        }
         if (qAbs(f.lineHeight()) < 0.01) {
           f.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
           spacingChanged = true;
@@ -2509,8 +2482,11 @@ public:
              f.lineHeightType() != oldLineHeightType))
           spacingChanged = true;
       } else if (!Markdown::code(b) && qAbs(f.lineHeight()) < 0.01) {
-        f.setTopMargin(0);
-        f.setBottomMargin(Markdown::paragraphGap(doc));
+        const int fields = LayoutMeta::paragraphFields(f);
+        if (!(fields & LayoutMeta::Before))
+          f.setTopMargin(0);
+        if (!(fields & LayoutMeta::After))
+          f.setBottomMargin(Markdown::paragraphGap(doc));
         f.setLineHeight(Markdown::bodyLine(b) ? Markdown::DefaultLineHeight : 100,
                         QTextBlockFormat::ProportionalHeight);
         spacingChanged = true;
@@ -3344,10 +3320,14 @@ public:
     for (auto b = fragment.begin(); b.isValid(); b = b.next()) {
       auto f = b.blockFormat();
       if (f.hasProperty(QTextFormat::BlockAlignment) && f.alignment().testFlag(Qt::AlignLeft) &&
-          Markdown::proseBlock(b)) {
+          Markdown::proseBlock(b))
         f.clearProperty(QTextFormat::BlockAlignment);
+      // The HTML importer supplies a proportional height for an authored
+      // percentage. Record it before the editor installs a fixed line grid.
+      if (f.lineHeightType() == QTextBlockFormat::ProportionalHeight)
+        LayoutMeta::setLineSpacing(f, f.lineHeight());
+      if (f != b.blockFormat())
         QTextCursor(b).setBlockFormat(f);
-      }
     }
   }
   void finishPaste() {
@@ -3791,16 +3771,11 @@ public:
     QStringList primary;
     QString english;
     bool explicitQueue = false;
-    const bool hasQueue = f.hasProperty(FontMeta::Queue) ||
-                          f.hasProperty(FontMeta::English);
-    const bool autoFamily =
-        f.property(FontMeta::AutoFamily).toBool() ||
-        !f.hasProperty(QTextFormat::FontFamilies);
-    if (hasQueue) {
+    if (FontMeta::hasQueue(f)) {
       explicitQueue = true;
       primary = f.property(FontMeta::Queue).toStringList();
       english = f.property(FontMeta::English).toString();
-    } else if (autoFamily) {
+    } else if (FontMeta::usesFallback(f)) {
       primary = preferences().value("fontQueue").toStringList();
       if (primary.isEmpty())
         primary = document()->defaultFont().families();
@@ -4259,6 +4234,10 @@ public:
   // A paragraph separator belongs to the text after the replaced range.
   // Preserve it independently of the first line's font, alignment and indent.
   static void copySeparator(QTextBlockFormat &target, const QTextBlockFormat &source) {
+    const int fields = LayoutMeta::paragraphFields(target);
+    const int after = LayoutMeta::paragraphFields(source) & LayoutMeta::After;
+    if ((fields & LayoutMeta::After) != after)
+      LayoutMeta::setParagraphFields(target, (fields & ~LayoutMeta::After) | after);
     if (source.boolProperty(BlockMeta::HardBreak))
       target.setProperty(BlockMeta::HardBreak, true);
     else
@@ -4267,10 +4246,6 @@ public:
       target.setBottomMargin(source.bottomMargin());
     else
       target.clearProperty(QTextFormat::BlockBottomMargin);
-    if (source.hasProperty(LayoutMeta::BodyGap))
-      target.setProperty(LayoutMeta::BodyGap, source.intProperty(LayoutMeta::BodyGap));
-    else
-      target.clearProperty(LayoutMeta::BodyGap);
   }
   bool joinBodyLines(QTextCursor &c) {
     if (!selectedBodyLines(c))
@@ -4618,9 +4593,9 @@ public:
       font.setFontLetterSpacing(0);
     } else if (!Markdown::code(textCursor().block()) && Markdown::supportsScriptFont(f)) {
       QString english;
-      if (f.hasProperty(FontMeta::English) || f.hasProperty(FontMeta::Queue))
+      if (FontMeta::hasQueue(f))
         english = f.stringProperty(FontMeta::English);
-      else if (f.boolProperty(FontMeta::AutoFamily) || !f.hasProperty(QTextFormat::FontFamilies))
+      else if (FontMeta::usesFallback(f))
         english = preferences().value("englishFontOverride").toString();
       if (!english.isEmpty())
         font.setFontFamilies({english});

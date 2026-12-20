@@ -45,6 +45,19 @@ constexpr int MissingFamilies = QTextFormat::UserProperty + 73;
 // even when they inherit it from the enclosing style.
 constexpr int AutoSize = QTextFormat::UserProperty + 75;
 
+inline bool hasQueue(const QTextCharFormat &f) {
+  return f.hasProperty(Queue) || f.hasProperty(English);
+}
+// A missing user font uses the default for rendering but remains explicit.
+inline bool usesFallback(const QTextCharFormat &f) {
+  return f.boolProperty(AutoFamily) || !f.hasProperty(QTextFormat::FontFamilies);
+}
+inline bool inheritedFamily(const QTextCharFormat &f) {
+  if (f.fontFixedPitch())
+    return f.stringProperty(MonoMeta::Family).isEmpty();
+  return !f.hasProperty(MissingFamilies) && !hasQueue(f) && usesFallback(f);
+}
+
 // Fallback is a display choice, not a replacement for the imported font.
 inline void restoreFamilies(QTextCharFormat &f) {
   if (!f.hasProperty(MissingFamilies))
@@ -54,7 +67,7 @@ inline void restoreFamilies(QTextCharFormat &f) {
   f.clearProperty(AutoFamily);
 }
 inline void useFallbackIfMissing(QTextCharFormat &f) {
-  if (f.hasProperty(Queue) || f.hasProperty(English) || f.boolProperty(AutoFamily))
+  if (hasQueue(f) || f.boolProperty(AutoFamily))
     return;
   const auto families = f.fontFamilies().toStringList();
   if (families.size() == 1 && !families.first().compare("inherit", Qt::CaseInsensitive)) {
@@ -138,6 +151,17 @@ constexpr int HardBreak = QTextFormat::UserProperty + 113;
 
 namespace Markdown {
 constexpr int DefaultLineHeight = 125;
+constexpr double MinLineHeight = 0.05;
+constexpr int MaxLineHeight = 1000;
+inline bool validLineHeight(double percent) {
+  return percent >= MinLineHeight && percent <= MaxLineHeight;
+}
+inline double lineHeightOrDefault(double percent) {
+  return validLineHeight(percent) ? percent : DefaultLineHeight;
+}
+inline QString lineHeightText(double percent) {
+  return QString::number(percent, 'f', QLocale::FloatingPointShortest);
+}
 }
 
 namespace LayoutMeta {
@@ -147,9 +171,8 @@ constexpr int ScrollGap = QTextFormat::UserProperty + 97;
 constexpr int CodeDecoration = QTextFormat::UserProperty + 98;
 constexpr int ScrollTabs = QTextFormat::UserProperty + 99;
 constexpr int BodyLeading = QTextFormat::UserProperty + 114;
-constexpr int BodyGap = QTextFormat::UserProperty + 115;
-// True for a view-only paragraph preset, false for an explicit paragraph edit.
-// Older documents have neither and are classified by their logical spacing.
+// True for a view-only preset, false for an explicit margin edit.
+// An unmarked block has no local overrides. Qt's layout numbers are not CSS.
 constexpr int ParagraphDefault = QTextFormat::UserProperty + 118;
 constexpr int TabGrid = QTextFormat::UserProperty + 120;
 // Independent of the indent/margin preset: positive = local %, zero = follow default.
@@ -160,6 +183,25 @@ constexpr int BaseLineHeight = QTextFormat::UserProperty + 122;
 // A screen-only alignment. Zero means an ordinary paragraph inherited
 // justification. A nonzero value preserves a code block's original alignment.
 constexpr int ViewAlignment = QTextFormat::UserProperty + 123;
+// Compact list spacing is only for display. Keep both original margins,
+// including the distinction between an absent margin and an explicit zero.
+constexpr int ListMargins = QTextFormat::UserProperty + 127;
+// Legacy paragraph edits own the entire dialog. Inline CSS can own any
+// subset, including zero values that coincide with the current default.
+constexpr int ParagraphFields = QTextFormat::UserProperty + 128;
+enum ParagraphField { Left = 1, Right = 2, Indent = 4, Before = 8, After = 16, All = 31 };
+inline int paragraphFields(const QTextBlockFormat &f) {
+  if (f.hasProperty(ParagraphFields))
+    return f.intProperty(ParagraphFields);
+  return f.hasProperty(ParagraphDefault) && !f.boolProperty(ParagraphDefault) ? All : 0;
+}
+inline void setParagraphFields(QTextBlockFormat &f, int fields) {
+  f.setProperty(ParagraphDefault, !fields);
+  if (fields && fields != All)
+    f.setProperty(ParagraphFields, fields);
+  else
+    f.clearProperty(ParagraphFields);
+}
 
 inline QTextBlockFormat logicalAlignment(QTextBlockFormat f) {
   if (f.hasProperty(ViewAlignment)) {
@@ -189,6 +231,12 @@ inline int bodyStep(const QTextBlock &block) {
 // The extra pixels belong to the screen layout, never to paragraph styles.
 inline QTextBlockFormat logicalSpacing(QTextBlockFormat f) {
   f = logicalAlignment(f);
+  if (f.hasProperty(ListMargins)) {
+    const auto margins = f.property(ListMargins).toList();
+    f.setProperty(QTextFormat::BlockTopMargin, margins.value(0));
+    f.setProperty(QTextFormat::BlockBottomMargin, margins.value(1));
+    f.clearProperty(ListMargins);
+  }
   if (f.hasProperty(TabGrid)) {
     f.clearProperty(TabGrid);
     if (!f.boolProperty(ScrollTabs))
@@ -199,7 +247,7 @@ inline QTextBlockFormat logicalSpacing(QTextBlockFormat f) {
     f.clearProperty(BodyLeading);
     if (f.lineHeightType() == QTextBlockFormat::LineDistanceHeight ||
         f.lineHeightType() == QTextBlockFormat::FixedHeight)
-      f.setLineHeight(percent >= 70 && percent <= 400 ? percent : 100,
+      f.setLineHeight(Markdown::lineHeightOrDefault(percent),
                       QTextBlockFormat::ProportionalHeight);
   }
   // SingleHeight without a value is Qt's implicit default. Explicit zero
@@ -208,6 +256,15 @@ inline QTextBlockFormat logicalSpacing(QTextBlockFormat f) {
       (!std::isfinite(f.lineHeight()) || f.lineHeight() <= 0))
     f.setLineHeight(f.headingLevel() ? Markdown::DefaultLineHeight : 100, QTextBlockFormat::ProportionalHeight);
   return f;
+}
+inline double localLineSpacing(const QTextBlockFormat &f) {
+  const double percent = f.doubleProperty(LineSpacing);
+  return Markdown::validLineHeight(percent) ? percent : 0;
+}
+inline void setLineSpacing(QTextBlockFormat &f, double percent) {
+  const double local = Markdown::validLineHeight(percent) ? percent : 0;
+  f.setProperty(LineSpacing, local);
+  f.setLineHeight(local ? local : Markdown::DefaultLineHeight, QTextBlockFormat::ProportionalHeight);
 }
 inline QTextBlockFormat storedSpacing(QTextBlockFormat f) {
   f = logicalSpacing(f);
@@ -519,32 +576,33 @@ inline QTextBlockFormat paragraphFormat(int left, int right, int first, int befo
   f.setTopMargin(before);
   f.setBottomMargin(after);
   f.setLineHeight(height, QTextBlockFormat::ProportionalHeight);
-  f.setProperty(LayoutMeta::BodyGap, 0);
   return f;
 }
-inline bool defaultLineHeight(const QTextBlockFormat &f) {
-  // Older unstyled paragraphs used 100% or 115%. Explicit edits have their own metadata.
-  return !f.lineHeight() || (f.lineHeightType() == QTextBlockFormat::ProportionalHeight &&
-                             (f.lineHeight() == 100 || f.lineHeight() == 115 || f.lineHeight() == DefaultLineHeight));
-}
-inline bool inheritsParagraph(const QTextBlockFormat &f, int gap) {
-  if (f.hasProperty(LayoutMeta::ParagraphDefault))
-    return f.boolProperty(LayoutMeta::ParagraphDefault);
-  const auto left = f.hasProperty(LayoutMeta::BaseLeft) ? f.doubleProperty(LayoutMeta::BaseLeft) : f.leftMargin();
-  const auto right = f.hasProperty(LayoutMeta::BaseRight) ? f.doubleProperty(LayoutMeta::BaseRight) : f.rightMargin();
-  const int previous = f.intProperty(LayoutMeta::BodyGap);
-  const bool standardGap = !f.hasProperty(QTextFormat::BlockBottomMargin) ||
-                           f.bottomMargin() == gap || (previous > 0 && f.bottomMargin() == previous);
-  return !left && !right && !f.textIndent() && !f.intProperty(BlockMeta::ChineseIndent) &&
-         !f.topMargin() && standardGap && (f.hasProperty(LayoutMeta::LineSpacing) || defaultLineHeight(f));
+inline void inheritMargins(QTextBlockFormat &f, const QTextBlockFormat &defaults, int gap) {
+  const int fields = LayoutMeta::paragraphFields(f);
+  if (!(fields & LayoutMeta::Left)) {
+    f.setLeftMargin(defaults.leftMargin());
+    f.setProperty(LayoutMeta::BaseLeft, defaults.leftMargin());
+  }
+  if (!(fields & LayoutMeta::Right)) {
+    f.setRightMargin(defaults.rightMargin());
+    f.setProperty(LayoutMeta::BaseRight, defaults.rightMargin());
+  }
+  if (!(fields & LayoutMeta::Indent))
+    f.setTextIndent(defaults.textIndent());
+  if (!(fields & LayoutMeta::Before))
+    f.setTopMargin(defaults.topMargin());
+  if (!(fields & LayoutMeta::After))
+    f.setBottomMargin(defaults.hasProperty(QTextFormat::BlockBottomMargin) ? defaults.bottomMargin() : gap);
 }
 inline QTextBlockFormat withoutParagraphDefault(QTextBlockFormat f, const QTextDocument *doc) {
   f = LayoutMeta::storedSpacing(f);
+  if (f.hasProperty(LayoutMeta::ParagraphFields))
+    inheritMargins(f, {}, paragraphGap(doc));
   if (f.boolProperty(LayoutMeta::ParagraphDefault)) {
     const int gap = paragraphGap(doc);
     const auto spacing = f.doubleProperty(LayoutMeta::LineSpacing);
     f.merge(paragraphFormat(0, 0, 0, 0, gap, spacing > 0 ? spacing : DefaultLineHeight));
-    f.setProperty(LayoutMeta::BodyGap, gap);
     f.clearProperty(LayoutMeta::ParagraphDefault);
   }
   return f;
@@ -915,17 +973,19 @@ inline QString paragraphStyle(const QTextBlock &block) {
         a.testFlag(Qt::AlignRight) ? "right" : a.testFlag(Qt::AlignJustify) ? "justify" : "left");
   }
   if (f.hasProperty(LayoutMeta::ParagraphDefault) && bodyLine(block)) {
-    auto px = [&](const QString &name, double value) { css << name + ":" + QString::number(value) + "px"; };
-    px("margin-left", LayoutMeta::baseLeft(f));
-    px("margin-right", LayoutMeta::baseRight(f));
-    px("text-indent", f.textIndent());
-    px("margin-top", f.topMargin());
-    px("margin-bottom", f.bottomMargin());
+    const int fields = LayoutMeta::paragraphFields(f);
+    auto px = [&](int field, const QString &name, double value) {
+      if (fields & field)
+        css << name + ":" + QString::number(value) + "px";
+    };
+    px(LayoutMeta::Left, "margin-left", LayoutMeta::baseLeft(f));
+    px(LayoutMeta::Right, "margin-right", LayoutMeta::baseRight(f));
+    px(LayoutMeta::Indent, "text-indent", f.textIndent());
+    px(LayoutMeta::Before, "margin-top", f.topMargin());
+    px(LayoutMeta::After, "margin-bottom", f.bottomMargin());
   }
-  const double spacing = f.doubleProperty(LayoutMeta::LineSpacing);
-  if (spacing > 0 || (!f.hasProperty(LayoutMeta::LineSpacing) &&
-                      f.hasProperty(LayoutMeta::ParagraphDefault) && f.lineHeight() > 0))
-    css << "line-height:" + QString::number(spacing > 0 ? spacing : f.lineHeight()) + "%";
+  if (const double spacing = LayoutMeta::localLineSpacing(f); spacing > 0)
+    css << "line-height:" + lineHeightText(spacing) + "%";
   if (const int indent = f.intProperty(BlockMeta::ChineseIndent))
     css << "--guidance-indent:" + QString::number(indent);
   return css.isEmpty() ? QString() : "<span data-guidance-block style=\"" + css.join(';') + "\"></span>";
@@ -933,6 +993,7 @@ inline QString paragraphStyle(const QTextBlock &block) {
 
 inline void applyParagraphStyle(QTextCursor &run, const QString &css) {
   auto f = run.blockFormat();
+  int fields = LayoutMeta::paragraphFields(f);
   for (const auto &rule : css.split(';')) {
     const auto key = rule.section(':', 0, 0).trimmed();
     auto value = rule.section(':', 1).trimmed();
@@ -943,35 +1004,38 @@ inline void applyParagraphStyle(QTextCursor &run, const QString &css) {
       else if (value == "left") f.setAlignment(Qt::AlignLeft);
     } else if (key == "line-height" && value.endsWith('%')) {
       const double percent = value.chopped(1).toDouble();
-      if (percent >= 70 && percent <= 400) {
-        f.setProperty(LayoutMeta::LineSpacing, percent);
-        f.setLineHeight(percent, QTextBlockFormat::ProportionalHeight);
-      }
+      if (validLineHeight(percent))
+        LayoutMeta::setLineSpacing(f, percent);
     } else if (key == "--guidance-indent") {
       f.setProperty(BlockMeta::ChineseIndent, qBound(0, value.toInt(), 100));
+      fields |= LayoutMeta::Indent;
     } else if (value.endsWith("px")) {
       bool ok;
       const double n = value.chopped(2).toDouble(&ok);
       if (!ok || !std::isfinite(n) || qAbs(n) > 8192)
         continue;
       if (key == "margin-left") {
+        fields |= LayoutMeta::Left;
         f.setProperty(LayoutMeta::BaseLeft, n);
         f.setLeftMargin(n);
       } else if (key == "margin-right") {
+        fields |= LayoutMeta::Right;
         f.setProperty(LayoutMeta::BaseRight, n);
         f.setRightMargin(n);
-      } else if (key == "text-indent") f.setTextIndent(n);
-      else if (key == "margin-top") f.setTopMargin(n);
-      else if (key == "margin-bottom") f.setBottomMargin(n);
-      else continue;
-      f.setProperty(LayoutMeta::ParagraphDefault, false);
-      f.setProperty(LayoutMeta::BodyGap, 0);
+      } else if (key == "text-indent") {
+        fields |= LayoutMeta::Indent;
+        f.setTextIndent(n);
+      } else if (key == "margin-top") {
+        fields |= LayoutMeta::Before;
+        f.setTopMargin(n);
+      } else if (key == "margin-bottom") {
+        fields |= LayoutMeta::After;
+        f.setBottomMargin(n);
+      }
     }
   }
-  if (f.hasProperty(LayoutMeta::ParagraphDefault) && !f.hasProperty(LayoutMeta::LineSpacing)) {
-    f.setProperty(LayoutMeta::LineSpacing, 0.0);
-    f.setLineHeight(DefaultLineHeight, QTextBlockFormat::ProportionalHeight);
-  }
+  if (fields)
+    LayoutMeta::setParagraphFields(f, fields);
   run.setBlockFormat(f);
 }
 
@@ -1414,7 +1478,7 @@ inline QTextCharFormat withoutCss(QTextCharFormat f) {
 }
 
 inline QString span(const QTextFragment &frag, bool inHeading = false,
-                    const QFont *defaultFont = nullptr, const QString &combined = {}, bool explicitStyle = false) {
+                    const QString &combined = {}, bool explicitStyle = false) {
   auto f = frag.charFormat();
   if (!supportsScriptFont(f))
     return {};
@@ -1430,34 +1494,14 @@ inline QString span(const QTextFragment &frag, bool inHeading = false,
   }
   if (f.hasProperty(FontMeta::English))
     css << "--guidance-english:" + QString::fromLatin1(QUrl::toPercentEncoding(f.stringProperty(FontMeta::English)));
-  if (f.hasProperty(QTextFormat::FontFamilies) &&
-      !f.property(FontMeta::AutoFamily).toBool()) {
-    const QStringList families = f.fontFamilies().toStringList();
-    const QStringList docFamilies =
-        defaultFont ? defaultFont->families() : QStringList();
-    const QStringList queue =
-        qApp ? qApp->property("guidanceFontQueue").toStringList()
-             : QStringList();
-    const QString english =
-        qApp ? qApp->property("guidanceEnglishFont").toString() : QString();
-    const bool isDefault =
-        families == docFamilies ||
-        (!queue.isEmpty() && families == queue) ||
-        (!english.isEmpty() && families == QStringList{english});
-    if (!isDefault || frag.charFormat().hasProperty(FontMeta::MissingFamilies)) {
-      const QString family = families.value(0);
-      if (!family.isEmpty())
-        css << "font-family:" + family.toHtmlEscaped();
-    }
+  if (!FontMeta::usesFallback(f) && !FontMeta::hasQueue(f)) {
+    const QString family = f.fontFamilies().toStringList().value(0);
+    if (!family.isEmpty())
+      css << "font-family:" + family.toHtmlEscaped();
   }
   const double basePoints = ZoomMeta::basePointSize(f);
-  if (basePoints > 0 && !inHeading && !f.boolProperty(FontMeta::AutoSize)) {
-    const double displayedPoints =
-        f.fontPointSize() > 0 ? f.fontPointSize() : basePoints;
-    const double docPoints = defaultFont ? defaultFont->pointSizeF() : 0.0;
-    if (docPoints <= 0.1 || qAbs(displayedPoints - docPoints) > 0.05)
-      css << "font-size:" + QString::number(basePoints) + "pt";
-  }
+  if (basePoints > 0 && !f.boolProperty(FontMeta::AutoSize))
+    css << "font-size:" + QString::number(basePoints) + "pt";
   if (f.fontUnderline())
     css << "text-decoration:underline";
   if (f.fontOverline() && !css.join(';').contains("overline"))
@@ -1573,7 +1617,6 @@ inline QString write(QTextDocument *doc, bool pure = false) {
     applyFormats(QTextCursor(pureDoc.get()), changes);
   }
   QTextDocument *sourceDoc = pure ? pureDoc.get() : doc;
-  const QFont defaultFont = doc->defaultFont();
   struct Replacement {
     int pos, length;
     QString text;
@@ -1790,8 +1833,8 @@ inline QString write(QTextDocument *doc, bool pure = false) {
             return emphasized && !special(f) && !special(cf) && !cf.boolProperty(InlineMeta::Escaped) &&
                    bold == (!heading && cf.fontWeight() >= QFont::Bold) &&
                    f.fontItalic() == cf.fontItalic() && f.fontStrikeOut() == cf.fontStrikeOut() &&
-                   (pure || (span(frag, heading, &defaultFont).isEmpty() &&
-                             span(other, heading, &defaultFont).isEmpty()));
+                   (pure || (span(frag, heading).isEmpty() &&
+                             span(other, heading).isEmpty()));
           };
           auto next = it;
           while (!(++next).atEnd() && sameRun(next.fragment())) {
@@ -1817,7 +1860,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
             return !special(other) && ((!heading && other.fontWeight() >= QFont::Bold) ||
                                        other.fontItalic() || other.fontStrikeOut());
           };
-          value = span(frag, heading, &defaultFont, combined,
+          value = span(frag, heading, combined,
                        adjacent(frag.position() - 1) || adjacent(frag.position() + length));
         }
         // The Qt writer can absorb an adjacent link or a styled space into

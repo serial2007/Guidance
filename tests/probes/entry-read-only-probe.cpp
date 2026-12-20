@@ -78,6 +78,14 @@ int run(int argc, char **argv) {
       if (auto *e = dynamic_cast<Editor *>(widget)) editor = e;
     }
     check(tree && branch && editor && !editor->isReadOnly(), "start writable");
+    for (auto *view : {static_cast<QTreeWidget *>(branch), static_cast<QTreeWidget *>(tree)}) {
+      view->setFocus();
+      QTest::keyClick(view, Qt::Key_F2);
+      auto *rename = view->findChild<QLineEdit *>();
+      check(rename && rename->isVisible() && branch->isVisible(), "F2 must rename without hiding the entries");
+      QTest::keyClick(rename, Qt::Key_Escape);
+      app.processEvents();
+    }
     auto *page = window.findChild<QTextEdit *>();
     auto *book = tree->currentItem()->parent();
     auto *section = branch->current();
@@ -90,16 +98,13 @@ int run(int argc, char **argv) {
           "inherited protection must release the writer and prevent retries");
     page->selectAll();
     auto *bar = window.findChild<QToolBar *>("formatToolbar");
-    auto *spacing = bar->findChild<QDoubleSpinBox *>("lineSpacingPercent");
-    QComboBox *family = nullptr, *size = nullptr;
-    for (auto *box : bar->findChildren<QComboBox *>()) {
-      if (box->findText("字体选项…") >= 0) family = box;
-      if (box->findText("10.5") >= 0) size = box;
-    }
+    auto *spacing = bar->findChild<QComboBox *>("lineSpacingPercent");
+    auto *family = bar->findChild<QComboBox *>("fontFamily");
+    auto *size = bar->findChild<QComboBox *>("fontSize");
     check(family && size && spacing && family->isEnabled() && size->isEnabled() && spacing->isEnabled(),
           "read-only view controls disabled");
     check(size->currentText() == "11", "selection size leaked into defaults");
-    spacing->setValue(137.5);
+    spacing->activated(spacing->findText("137.5%"));
     size->activated(size->findText("16"));
     const auto font = QFontDatabase::families().first();
     family->setEditText(font);

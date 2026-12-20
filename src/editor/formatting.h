@@ -1058,10 +1058,13 @@ public:
     const auto currentFormat = defaultsOnly ? QTextCharFormat{} : cursor.charFormat();
     QStringList queue;
     QString english;
-    if (currentFormat.hasProperty(FontMeta::Queue) ||
-        currentFormat.hasProperty(FontMeta::English)) {
+    const bool explicitQueue = FontMeta::hasQueue(currentFormat);
+    const bool localFamily = selected && !FontMeta::inheritedFamily(currentFormat);
+    if (explicitQueue) {
       queue = currentFormat.property(FontMeta::Queue).toStringList();
       english = currentFormat.property(FontMeta::English).toString();
+    } else if (localFamily) {
+      queue = currentFormat.fontFamilies().toStringList();
     } else {
       queue = preferences().value("fontQueue").toStringList();
       english = preferences().value("englishFontOverride").toString();
@@ -1230,13 +1233,9 @@ public:
         result << queueList->item(i)->text();
       return result;
     };
-    const bool usingDefault =
-        !currentFormat.hasProperty(FontMeta::Queue) &&
-        !currentFormat.hasProperty(FontMeta::English) &&
-        !preferences().contains("fontQueue") &&
-        !preferences().contains("font") &&
-        !preferences().contains("englishFontOverride") &&
-        currentFormat.fontFamilies().toStringList().isEmpty();
+    const bool usingDefault = selected ? !explicitQueue && !localFamily :
+        !preferences().contains("fontQueue") && !preferences().contains("font") &&
+        !preferences().contains("englishFontOverride");
     useDefaultFont->setChecked(usingDefault);
     auto refreshModes = [&] {
       const bool defaultMode = useDefaultFont->isChecked();
@@ -1362,7 +1361,9 @@ public:
           useQueue->isChecked() != savedQueueMode || englishCombo->currentIndex() != initialEnglish ||
           (useQueue->isChecked() ? currentQueue() != queue : singleFont->currentText() != queue.first());
       cursor.beginEditBlock();
-      if (familyChanged)
+      if (familyChanged && defaultFontMode)
+        applyDefaultFont();
+      else if (familyChanged)
         applyFontConfig(finalQueue, finalEnglish);
       if (resetSize && resetSize->isChecked())
         applyTextSize(0);

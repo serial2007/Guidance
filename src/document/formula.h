@@ -1145,7 +1145,8 @@ inline bool readMarkdown(
       const auto style = entry.toArray();
       const double size = style.isEmpty() ? entry.toDouble() : style.first().toDouble();
       QTextCharFormat next = factory(items.at(index).source, items.at(index).display, size);
-      if (!entry.isUndefined() && size == 0)
+      // An omitted size and an explicit reset both follow the enclosing style.
+      if (size <= 0)
         next.setProperty(FontMeta::AutoSize, true);
       FormulaMeta::readColors(next, style, 1);
       if (!next.isImageFormat() || next.toImageFormat().name().isEmpty())

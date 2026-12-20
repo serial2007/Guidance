@@ -20,10 +20,48 @@ int run(int argc, char **argv) {
     if ((editor = dynamic_cast<Editor *>(w)))
       break;
   auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
-  auto *spin = window.findChild<QDoubleSpinBox *>("lineSpacingPercent");
-  auto *menu = window.findChild<QToolButton *>("lineSpacingMenu");
-  if (!editor || !page || !spin || !menu)
-    qFatal("missing spacing control");
+  auto *spacing = window.findChild<QComboBox *>("lineSpacingPercent");
+  if (!editor || !page || !spacing || !spacing->isEditable() ||
+      spacing->itemText(0) != "<默认>" || spacing->itemText(1) != "行距选项…")
+    qFatal("missing editable spacing menu");
+  auto choose = [&](const QString &text) {
+    const int i = spacing->findText(text);
+    if (i < 0)
+      qFatal("missing preset %s", qPrintable(text));
+    spacing->setCurrentIndex(i);
+    spacing->activated(i);
+    app.processEvents();
+  };
+  auto options = [&](const QString &button, double percent, bool checked) {
+    bool opened = false;
+    QTimer::singleShot(0, spacing, [&] {
+      auto *dialog = qobject_cast<QDialog *>(app.activeModalWidget());
+      if (!dialog || dialog->windowTitle() != "行距选项")
+        qFatal("expected standalone spacing dialog");
+      auto *inherit = dialog->findChild<QCheckBox *>();
+      auto *value = dialog->findChild<QDoubleSpinBox *>();
+      if (!inherit || inherit->text() != "使用默认行距" || !value ||
+          inherit->isChecked() != checked || value->isEnabled() == checked)
+        qFatal("incorrect inheritance state");
+      opened = true;
+      if (button.isEmpty()) {
+        dialog->reject();
+        return;
+      }
+      inherit->setChecked(!percent);
+      if (percent)
+        value->setValue(percent);
+      for (auto *b : dialog->findChildren<QPushButton *>())
+        if (b->text() == button && b->isEnabled()) {
+          b->click();
+          return;
+        }
+      qFatal("missing dialog action %s", qPrintable(button));
+    });
+    choose("行距选项…");
+    if (!opened)
+      qFatal("spacing options not opened");
+  };
   const QString text = QString("中文 English ").repeated(30);
   const QString md = "sample\n\nbody " + text + "\n\nexisting " + text +
       "\n\nindented " + text + "\n\n- bullet " + text +
@@ -31,6 +69,36 @@ int run(int argc, char **argv) {
       "\n\n| head | value |\n|---|---|\n| cell " + text + " | 1 |\n\n```cpp\n"
       "firstCode\nsecondCode\n" + QString("longCode ").repeated(50) + "\n```\n\nend";
   editor->setPureMarkdownMode(false);
+  if (spacing->itemText(3) != "50%" || spacing->itemText(spacing->count() - 1) != "300%" ||
+      spacing->findText("75%") < 0)
+    qFatal("preset range must be independent of manual input");
+  for (const auto *number : {"0.05", "50", "69.875", "70", "301", "400.25", "999.99", "1000"}) {
+    editor->load("first\nsecond", {});
+    const auto value = QString(number).toDouble();
+    spacing->setFocus();
+    spacing->lineEdit()->selectAll();
+    QTest::keyClicks(spacing, number);
+    QTest::keyClick(spacing, Qt::Key_Return);
+    app.processEvents();
+    const auto saved = editor->currentMarkdown();
+    if (!saved.contains(QString("line-height:%1%").arg(number)))
+      qFatal("manual spacing %s lost: %s", number, qPrintable(saved));
+    editor->load(saved, {});
+    auto b = page->document()->begin();
+    if (LayoutMeta::logicalSpacing(b.blockFormat()).lineHeight() != value ||
+        LayoutMeta::bodyStep(b) < 1 || spacing->currentText() != QString(number) + "%" ||
+        !Markdown::paragraphStyle(b.next()).isEmpty())
+      qFatal("reopened manual spacing %s changed", number);
+  }
+  for (const auto *invalid : {"0", "0%", "-1", "0.0499%", "0.01", "1000.001", "1001%"}) {
+    spacing->setEditText(invalid);
+    if (spacing->lineEdit()->hasAcceptableInput())
+      qFatal("accepted invalid spacing %s", invalid);
+  }
+  editor->load("manual", {});
+  options("保存", 50.125, true);
+  if (spacing->currentText() != "50.125%")
+    qFatal("dialog rounded manual spacing");
   editor->load(md, {});
   page->setSideLayout(520, 24);
   auto *doc = page->document();
@@ -41,7 +109,6 @@ int run(int argc, char **argv) {
   auto saved = LayoutMeta::logicalSpacing(existing.blockFormat());
   saved.setLineHeight(115, QTextBlockFormat::ProportionalHeight);
   saved.setBottomMargin(18);
-  saved.clearProperty(LayoutMeta::BodyGap);
   existing.setBlockFormat(saved);
   page->setTextCursor(doc->find("indented"));
   for (auto *a : window.findChildren<QAction *>())
@@ -50,7 +117,7 @@ int run(int argc, char **argv) {
   if (!doc->find("indented").blockFormat().textIndent())
     qFatal("missing first-line indent");
   page->reflowLayout();
-  if (spin->value() != 125 || LayoutMeta::logicalSpacing(existing.blockFormat()).lineHeight() != 125)
+  if (spacing->currentText() != "125%" || LayoutMeta::logicalSpacing(existing.blockFormat()).lineHeight() != 125)
     qFatal("new and legacy paragraphs must use the built-in 125%% spacing");
   auto baseline = [&](QTextBlock b, int index) {
     const auto rect = doc->documentLayout()->blockBoundingRect(b);
@@ -73,8 +140,8 @@ int run(int argc, char **argv) {
   };
   auto setDefault = [&](double value) {
     page->setTextCursor(doc->find("sample"));
-    spin->setValue(value);
-    menu->menu()->actions().first()->trigger();
+    choose(formatFontSizeValue(value) + "%");
+    options("设置为默认", value, false);
     return measure();
   };
   const auto single = setDefault(100);
@@ -87,17 +154,21 @@ int run(int argc, char **argv) {
       qFatal("default did not scale %s", qPrintable(it.key()));
   if (setDefault(100) != single)
     qFatal("default got baked into document formatting");
-  spin->stepUp();
-  if (spin->value() != 112.5)
-    qFatal("plus did not add 12.5 points");
-  menu->menu()->actions().first()->trigger();
+  options({}, 0, true);
+  options("保存", 70, true);
+  if (spacing->currentText() != "70%" || !Markdown::paragraphStyle(page->textCursor().block()).contains("line-height:70%"))
+    qFatal("local spacing not saved");
+  options("保存", 0, false);
+  if (spacing->currentText() != "100%" || Markdown::paragraphStyle(page->textCursor().block()).contains("line-height"))
+    qFatal("checkbox did not restore inheritance");
+  options("设置为默认", 112.5, true);
   const auto fractional = measure();
   for (auto it = single.begin(); it != single.end(); ++it)
     if (qAbs(fractional[it.key()] - 1.125 * it.value()) > 1)
       qFatal("fractional spacing lost for %s", qPrintable(it.key()));
   for (const auto *name : {"sample", "bullet", "cell", "firstCode", "longCode"}) {
     page->setTextCursor(doc->find(name));
-    if (spin->value() != 112.5)
+    if (spacing->currentText() != "112.5%" || LayoutMeta::logicalSpacing(page->textCursor().blockFormat()).lineHeight() != 112.5)
       qFatal("incorrect toolbar height for %s", name);
   }
   const auto rich = RichDocument::write(doc);
@@ -113,11 +184,11 @@ int run(int argc, char **argv) {
   for (auto *size : bar->findChildren<QComboBox *>()) {
     if (size->findText("10.5") < 0)
       continue;
-    spin->setValue(112.5);
+    choose("112.5%");
     page->setFocus();
     app.processEvents();
     size->setEditText("23.9");
-    auto *spacingEdit = spin->findChild<QLineEdit *>();
+    auto *spacingEdit = spacing->lineEdit();
     if (size->lineEdit()->height() != spacingEdit->height() ||
         size->lineEdit()->mapTo(bar, QPoint()).y() != spacingEdit->mapTo(bar, QPoint()).y())
       qFatal("font and spacing text fields are not aligned");
@@ -129,7 +200,7 @@ int run(int argc, char **argv) {
       image.save(QDir(shots).filePath("line-spacing.png"));
     // Compare the ink of the same digit, excluding the Chinese prefix and frame.
     auto digitBottom = [&](QLineEdit *field) {
-      const auto text = field->text();
+      const auto text = static_cast<ElidedLineEdit *>(field)->displayLabel();
       const int index = text.indexOf('2');
       if (index < 0)
         qFatal("missing digit in %s", qPrintable(text));

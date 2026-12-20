@@ -1648,15 +1648,13 @@ QMap<QString, QString> QMarkdownTextEdit::parseMarkdownUrlsFromText(
         urlMap[footnote] = QStringLiteral("#qon-footnote-") + match.captured(1);
     }
 
-    // match urls like this: <http://mylink>
-    //    re = QRegularExpression("(<(.+?:\\/\\/.+?)>)");
-    static QRegularExpression regex1(QStringLiteral("(<(.+?)>)"));
-    iterator = regex1.globalMatch(text);
+    static const QRegularExpression autoLink(QStringLiteral(R"rx(<([^<>\s"]+)>)rx"));
+    iterator = autoLink.globalMatch(text);
     while (iterator.hasNext()) {
-        QRegularExpressionMatch match = iterator.next();
-        QString linkText = match.captured(1);
-        QString url = match.captured(2);
-        urlMap[linkText] = url;
+        const auto match = iterator.next();
+        const auto target = match.captured(1);
+        if (MarkdownHighlighter::isAutoLink(target))
+            urlMap[match.captured(0)] = target;
     }
 
     // match urls like this: [this url](http://mylink)
@@ -1671,7 +1669,7 @@ QMap<QString, QString> QMarkdownTextEdit::parseMarkdownUrlsFromText(
     }
 
     // match urls like this: http://mylink
-    static QRegularExpression regex3(R"(\b\w+?:\/\/[^\s]+)");
+    static QRegularExpression regex3(R"rx(\b\w+?:\/\/[^\s<>"]+)rx");
     iterator = regex3.globalMatch(text);
     while (iterator.hasNext()) {
         QRegularExpressionMatch match = iterator.next();
@@ -1680,7 +1678,7 @@ QMap<QString, QString> QMarkdownTextEdit::parseMarkdownUrlsFromText(
     }
 
     // match urls like this: www.github.com
-    static QRegularExpression regex4(R"(\bwww\.[^\s]+\.[^\s]+\b)");
+    static QRegularExpression regex4(R"rx(\bwww\.[^\s<>"]+\.[^\s<>"]+\b)rx");
     iterator = regex4.globalMatch(text);
     while (iterator.hasNext()) {
         QRegularExpressionMatch match = iterator.next();
@@ -1747,9 +1745,19 @@ QString QMarkdownTextEdit::getMarkdownUrlAtPosition(const QString &text,
                                         .replace("&gt;", ">").replace("&amp;", "&");
         }
     }
+    for (int i = text.indexOf(QLatin1Char('<')); i >= 0 && i <= position;
+         i = text.indexOf(QLatin1Char('<'), i + 1)) {
+        const int end = MarkdownHighlighter::htmlTagEnd(text, i);
+        if (end > position)
+            return {};
+        if (end > i)
+            i = end - 1;
+    }
     QString url;
 
-    // get a map of parsed Markdown urls with their link texts as key
+    // Several destinations on one line may share a prefix. Prefer the
+    // complete hit over a shorter URL parsed elsewhere on the line.
+    int longest = 0;
     const QMap<QString, QString> urlMap = parseMarkdownUrlsFromText(text);
     QMap<QString, QString>::const_iterator i = urlMap.constBegin();
     for (; i != urlMap.constEnd(); ++i) {
@@ -1757,9 +1765,9 @@ QString QMarkdownTextEdit::getMarkdownUrlAtPosition(const QString &text,
         const QString &urlString = i.value();
 
         const int start = text.lastIndexOf(linkText, position);
-        if (start >= 0 && position < start + linkText.size()) {
+        if (start >= 0 && position < start + linkText.size() && linkText.size() > longest) {
             url = urlString;
-            break;
+            longest = linkText.size();
         }
     }
 

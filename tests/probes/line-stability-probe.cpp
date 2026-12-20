@@ -474,7 +474,7 @@ int run(int argc, char **argv) {
   verify();
   QTextCursor c(page->document()->findBlockByNumber(1));
   QTextBlockFormat custom;
-  custom.setLineHeight(150, QTextBlockFormat::ProportionalHeight);
+  LayoutMeta::setLineSpacing(custom, 150);
   c.mergeBlockFormat(custom);
   page->reflowLayout();
   if (LayoutMeta::logicalSpacing(c.blockFormat()).lineHeight() != 150)

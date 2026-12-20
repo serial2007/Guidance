@@ -37,15 +37,15 @@ inline QString write(QTextDocument *doc) {
       meta["lineSpacing"] = f.doubleProperty(LayoutMeta::LineSpacing);
     if (f.hasProperty(LayoutMeta::ParagraphDefault)) {
       meta["paragraphDefault"] = f.boolProperty(LayoutMeta::ParagraphDefault);
+      if (f.hasProperty(LayoutMeta::ParagraphFields))
+        meta["paragraphFields"] = LayoutMeta::paragraphFields(f);
       f = Markdown::withoutParagraphDefault(f, doc);
-    } else if (Markdown::bodyLine(b) && Markdown::inheritsParagraph(f, Markdown::paragraphGap(doc))) {
-      // A freshly parsed style cache uses the unzoomed paragraph gap.
-      // Recompute it when that cache is displayed at another zoom.
+    } else if (Markdown::bodyLine(b)) {
       meta["paragraphDefault"] = true;
     }
     if (f.boolProperty(BlockMeta::HardBreak)) {
       meta["hardBreak"] = true;
-      if (f.hasProperty(QTextFormat::BlockBottomMargin) && f.bottomMargin() == 0)
+      if ((LayoutMeta::paragraphFields(f) & LayoutMeta::After) && !f.bottomMargin())
         meta["noGap"] = true;
     }
     if (Markdown::code(b)) {
@@ -497,15 +497,8 @@ inline bool read(QTextDocument *doc, const QString &html) {
     }
     if (meta.contains("task"))
       f.setMarker(QTextBlockFormat::MarkerType(meta["task"].toInt()));
-    if (meta["hardBreak"].toBool()) {
+    if (meta["hardBreak"].toBool())
       f.setProperty(BlockMeta::HardBreak, true);
-      // Older versions forced every single LF to zero margin. Preserve
-      // explicit zero spacing chosen in the paragraph dialog since then.
-      if (meta["noGap"].toBool())
-        f.setBottomMargin(0);
-      else if (f.bottomMargin() == 0 && Markdown::bodyLine(b))
-        f.setBottomMargin(Markdown::paragraphGap(doc));
-    }
     if (meta.contains("quote"))
       f.setProperty(QTextFormat::BlockQuoteLevel, meta["quote"].toInt());
     if (meta.contains("heading"))
@@ -516,24 +509,22 @@ inline bool read(QTextDocument *doc, const QString &html) {
       f.setProperty(BlockMeta::ChineseIndent, meta["zhIndent"].toInt());
     if (meta["leftAligned"].toBool())
       f.setAlignment(Qt::AlignLeft);
-    if (meta.contains("lineSpacing")) {
-      const auto percent = meta["lineSpacing"].toDouble();
-      f.setProperty(LayoutMeta::LineSpacing, percent);
-      // A cleared CSS height must not make the importer reset explicit margins.
-      if (!percent)
-        f.setLineHeight(Markdown::DefaultLineHeight, QTextBlockFormat::ProportionalHeight);
-    }
+    if (meta.contains("lineSpacing"))
+      LayoutMeta::setLineSpacing(f, meta["lineSpacing"].toDouble());
     if (meta.contains("paragraphDefault")) {
       if (meta["paragraphDefault"].toBool())
         f.setBottomMargin(Markdown::paragraphGap(doc));
       else {
-        f.setProperty(LayoutMeta::ParagraphDefault, false);
-        f.setProperty(LayoutMeta::BodyGap, 0);
+        LayoutMeta::setParagraphFields(f, meta["paragraphFields"].toInt(LayoutMeta::All) & LayoutMeta::All);
         // Qt omits zero margins on HTML import. An explicit paragraph
         // override still owns that zero, even without a single-LF marker.
         if (!f.hasProperty(QTextFormat::BlockBottomMargin))
           f.setBottomMargin(0);
       }
+    }
+    if (meta["noGap"].toBool()) {
+      LayoutMeta::setParagraphFields(f, LayoutMeta::paragraphFields(f) | LayoutMeta::After);
+      f.setBottomMargin(0);
     }
     c.setBlockFormat(f);
     if (b.textList() && meta.contains("markerFonts")) {

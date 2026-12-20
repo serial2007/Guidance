@@ -27,13 +27,17 @@ int run(int argc,char**argv){
  size->setCurrentText("11");QTest::keyClick(size->lineEdit(),Qt::Key_Return);app.processEvents();page->reflowLayout();app.processEvents();
  dump("after set11");
  QString out=Markdown::write(page->document());std::cerr<<"md=["<<out.toStdString()<<"]\n";
- req(!out.contains("style="),"no css after set 11");
- all=QTextCursor(page->document());all.select(QTextCursor::Document);page->setTextCursor(all);app.processEvents();QMetaObject::invokeMethod(ed,"refreshContext");
+ req(out.contains("font-size:11pt") && !out.contains("font-size:24pt"),"explicit 11 kept even at default size");
+ page->selectAll();
+ size->setCurrentText("<默认>");QTest::keyClick(size->lineEdit(),Qt::Key_Return);app.processEvents();
+ const auto reset = Markdown::write(page->document());
+ if(reset.contains("style=")) qFatal("unexpected CSS after size reset: %s",qPrintable(reset));
+ all=QTextCursor(page->document());all.select(QTextCursor::Document);page->setTextCursor(all);app.processEvents();ed->refreshContext();
  req(size->currentText()=="11","uniform 11 display");
  // Make first text 24 only but keep formula 11 -> mixed displays 11+
  QTextCursor first(page->document());first.setPosition(3);first.setPosition(5,QTextCursor::KeepAnchor);page->setTextCursor(first);app.processEvents();
  size->setCurrentText("24");QTest::keyClick(size->lineEdit(),Qt::Key_Return);app.processEvents();
- all=QTextCursor(page->document());all.select(QTextCursor::Document);page->setTextCursor(all);app.processEvents();QMetaObject::invokeMethod(ed,"refreshContext");
+ all=QTextCursor(page->document());all.select(QTextCursor::Document);page->setTextCursor(all);app.processEvents();ed->refreshContext();
  std::cerr<<"mixed size=["<<size->currentText().toStdString()<<"]\n";req(size->currentText()=="11+","mixed shows 11+");
  std::cerr<<"ok\n";return 0;
 }

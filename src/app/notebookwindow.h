@@ -1207,7 +1207,7 @@ class NotebookWindow : public QMainWindow {
           "图鉴", "词条", "新建词条", "新建子词条",
           "新建子图鉴", "删除图鉴", "删除词条", "重命名", "递归删除…"};
       const auto &files = text->fileActions();
-      libraryActions = {files.newEntry, files.recovery, files.autoSave, files.interval,
+      libraryActions = {files.newEntry, files.mounts->menuAction(), files.recovery, files.autoSave, files.interval,
                         files.rollback, files.importArchive, files.importEpub, files.exportArchive,
                         files.batchSearch, files.portable, files.history, files.verify};
       if (librarySearch)
@@ -2361,7 +2361,7 @@ class NotebookWindow : public QMainWindow {
     }
     updateAccess();
   }
-  void refreshIndex(const QJsonArray &items, const QByteArray &revision) {
+  bool refreshIndex(const QJsonArray &items, const QByteArray &revision) {
     const auto file = activeFile();
     const auto id = active ? static_cast<Entry *>(active)->id : QString();
     const bool recentVisible = active == recentPage;
@@ -2375,7 +2375,7 @@ class NotebookWindow : public QMainWindow {
           active = nullptr;
           clearLibraryItems();
         }))
-      return;
+      return false;
     invalidateSnapshot();
     libraryLoaded = true;
     indexRevision = revision;
@@ -2421,6 +2421,7 @@ class NotebookWindow : public QMainWindow {
     restoreExpansion(tree);
     restoreExpansion(branch);
     updateAccess();
+    return true;
   }
   // A file added by another editor should not force a reload of the document,
   // other atlases, or their undo histories. Only reconcile this directory.
@@ -2778,6 +2779,114 @@ class NotebookWindow : public QMainWindow {
     if (librarySearch)
       librarySearch->invalidate();
   }
+  enum class MountAction { Create, Attach, Detach };
+  void changeMount(MountAction action, const QString &id) {
+    if (markdownFileMode || !libraryLoaded || manualReadOnly || busy || text->editingFormula())
+      return;
+    QScopedValueRollback<bool> guard(busy, true);
+    const auto dir = QFileInfo(path).absoluteDir();
+    const bool create = action == MountAction::Create, detach = action == MountAction::Detach;
+    auto *owner = id.isEmpty() ? nullptr : entryById(id);
+    if ((!owner && (!id.isEmpty() || !create)) || hiddenEntry(owner) ||
+        (owner && isSecondLevel(owner)) || (!detach && Tree::readOnlyRoot(owner)))
+      return;
+    const auto title = owner ? owner->text(0) : QString();
+    const auto mount = owner ? owner->data(0, Mount).toString() : QString();
+    QJsonObject request{{"notebook", dir.absolutePath()}, {"private", privateView}, {"arg", id}};
+    if (detach) {
+      if (QMessageBox::question(this, "解除挂载",
+              QString("从日记本移除图鉴「%1」及其词条？\n保留外部目录和所有文件。\n%2")
+                  .arg(title, MdStore::mountPath(dir, mount)),
+              QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+        return;
+      request["command"] = "unmount";
+    } else {
+      const auto folder = QFileDialog::getExistingDirectory(this, "选择或新建挂载目录", dir.absolutePath());
+      if (folder.isEmpty())
+        return;
+      if (create) {
+        request["command"] = "create";
+        request["arg"] = QFileInfo(folder).fileName();
+        request["mount"] = folder;
+        if (!id.isEmpty())
+          request["parent"] = id;
+      } else {
+        if (QMessageBox::question(this, "挂载当前图鉴",
+                QString("将图鉴「%1」的首页移到以下目录并关联其中的词条？\n%2").arg(title, folder),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+          return;
+        request["command"] = "mount";
+        request["second"] = folder;
+      }
+    }
+    if (!save())
+      return;
+    // Saving may rebuild both trees. Only release our own lock when the
+    // transaction needs that exact atlas or one of its pages.
+    owner = id.isEmpty() ? nullptr : entryById(id);
+    if (!id.isEmpty() && (!owner || hiddenEntry(owner) || owner->data(0, Mount).toString() != mount))
+      return;
+    const bool affected = !create && (active == owner || (isSecondLevel(active) && itemOwner(active) == owner));
+    if (affected)
+      entryLocks.remove(activeFile());
+    const auto result = Cli::notebook(request, {}, {});
+    if (!result["ok"].toBool()) {
+      if (affected) {
+        acquireEntryLock(true);
+        updateAccess();
+      }
+      QMessageBox::warning(this, "挂载", result["error"].toString());
+      return;
+    }
+    QJsonArray rows;
+    QByteArray revision;
+    if (!MdStore::readIndex(path, rows, &revision) || !refreshIndex(rows, revision)) {
+      invalidateSnapshot();
+      indexStamp = {};
+      updateAccess();
+      QMessageBox::warning(this, "挂载", "目录已更新，但无法重新读取。请重新打开日记本。");
+      return;
+    }
+    if (!detach) {
+      if (auto *node = entryById(result["id"].toString()))
+        revealEntry(node);
+      acquireEntryLock(true);
+      updateAccess();
+    } else if (!active) {
+      showRecent();
+    }
+    watchVisibleDirectory();
+    recent.reconcile(publicEntries());
+    statusBar()->showMessage(detach ? "已解除挂载，外部文件已保留。" : "已挂载目录。", 4000);
+  }
+  void populateMountMenu(QMenu *menu, Item *owner) {
+    menu->clear();
+    const auto id = owner ? static_cast<Entry *>(owner)->id : QString();
+    auto add = [this, menu](const QString &title, MountAction action, const QString &target, bool enabled) {
+      auto *item = menu->addAction(title, this, [this, action, target] { changeMount(action, target); });
+      item->setEnabled(enabled && !manualReadOnly && !markdownFileMode);
+      return item;
+    };
+    add("挂载目录为新图鉴…", MountAction::Create, {}, true);
+    if (!owner)
+      return;
+    const bool writable = !Tree::readOnlyRoot(owner);
+    add("挂载目录为子图鉴…", MountAction::Create, id, writable && ancestorDepth(owner) < MaxTreeDepth);
+    menu->addSeparator();
+    const auto mount = owner->data(0, Mount).toString();
+    if (mount.isEmpty()) {
+      const bool empty = branch->entries(owner).isEmpty();
+      auto *attach = add("挂载当前图鉴到目录…", MountAction::Attach, id, writable && empty);
+      if (!empty)
+        attach->setToolTip("请先移出当前图鉴的词条。");
+    } else {
+      const auto folder = MdStore::mountPath(QFileInfo(path).absoluteDir(), mount);
+      FileManager::addRevealAction(*menu, this, folder);
+      auto *detach = add("解除挂载…", MountAction::Detach, id, !owner->childCount());
+      detach->setToolTip(owner->childCount() ? "请先移出子图鉴。" : folder);
+    }
+    menu->setToolTipsVisible(true);
+  }
   void libraryOperation(bool portable) {
     if (markdownFileMode || !libraryLoaded)
       return;
@@ -3127,7 +3236,7 @@ class NotebookWindow : public QMainWindow {
       watchVisibleDirectory();
     const auto label = QString(visible ? "隐藏" : "显示") +
                        (folderView ? "文件窗口" : i == 0 ? "图鉴窗口" : "词条窗口");
-    columnToggles[i]->setToolTip(label + (i == 0 ? " (F1)" : " (F2)"));
+    columnToggles[i]->setToolTip(label + (i == 0 ? " (F1)" : " (F4)"));
     columnToggles[i]->setAccessibleName(label);
   }
   void rememberColumnWidths() {
@@ -3622,6 +3731,9 @@ public:
       connect(files.recent, &QAction::triggered, this, [this] { visit([&] { showRecent(); }); });
       connect(files.privateView, &QAction::toggled, this, &NotebookWindow::setPrivateView);
       connect(files.newEntry, &QAction::triggered, this, [this] { addFirst(nullptr); });
+      connect(files.mounts, &QMenu::aboutToShow, this, [this, menu = files.mounts] {
+        populateMountMenu(menu, tree->currentEntry());
+      });
       connect(files.save, &QAction::triggered, this, [this] {
         if (text->isReadOnly())
           return;
@@ -3800,7 +3912,7 @@ public:
                       i == 0 ? InterfaceIcon::atlas() : InterfaceIcon::entry());
       const QString key = i == 0 ? "firstColumnVisible" : "secondColumnVisible";
       button->setObjectName(key);
-      auto *toggle = new QShortcut(QKeySequence(i == 0 ? Qt::Key_F1 : Qt::Key_F2), this);
+      auto *toggle = new QShortcut(QKeySequence(i == 0 ? Qt::Key_F1 : Qt::Key_F4), this);
       toggle->setAutoRepeat(false);
       connect(toggle, &QShortcut::activated, button, [button] {
         // A hidden toolbar still has usable commands. Standalone documents
@@ -4164,6 +4276,8 @@ public:
       optionsButton->setFixedSize(Editor::sidebarButtonSize);
       optionsButton->setToolTip(view == tree ? "图鉴选项" : "词条选项");
       auto *optionsMenu = new QMenu(optionsButton);
+      if (view == tree)
+        optionsMenu->addMenu(text->fileActions().mounts);
       text->addExpansionOptions(optionsMenu, expansionSetting(view), view == tree, [this, view](bool open) {
         if (!open)
           view->collapseAll();
@@ -4244,6 +4358,8 @@ public:
                   connect(protect, &QAction::triggered, this, [this, clicked] { toggleEntryReadOnly(clicked); });
                   menu.addSeparator();
                 }
+                if (view == tree)
+                  populateMountMenu(menu.addMenu("挂载"), clicked);
                 const auto browse = menu.actions();
                 const auto owner = view == tree ? clicked : tree->currentItem();
                 if (view == tree) {
@@ -4319,7 +4435,9 @@ public:
                     if (!browse.contains(action) && !action->text().startsWith("导出"))
                       action->setEnabled(false);
                 menu.addSeparator();
-                menu.addActions(optionsMenu->actions());
+                auto options = optionsMenu->actions();
+                options.removeOne(text->fileActions().mounts->menuAction());
+                menu.addActions(options);
                 menu.exec(view->viewport()->mapToGlobal(p));
               });
     }

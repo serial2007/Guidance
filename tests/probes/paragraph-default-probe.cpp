@@ -81,19 +81,18 @@ int run(int argc, char **argv) {
     const auto initial = style(alpha.block());
     check(initial.last() == 125, "unconfigured body line spacing");
     check(page->pureMarkdown, "pure Markdown");
-    auto *spin = d.findChild<QDoubleSpinBox *>("lineSpacingPercent");
-    auto *menu = d.findChild<QToolButton *>("lineSpacingMenu");
-    check(spin && menu && spin->isVisible() && menu->isVisible() && spin->value() == 125,
+    auto *spacing = d.findChild<QComboBox *>("lineSpacingPercent");
+    check(spacing && spacing->isVisible() && spacing->currentText() == "125%",
           "spacing control on the format toolbar");
-    spin->stepUp();
+    spacing->activated(spacing->findText("137.5%"));
     check(LayoutMeta::logicalSpacing(alpha.blockFormat()).lineHeight() == 137.5 &&
           LayoutMeta::logicalSpacing(doc->find("beta").blockFormat()).lineHeight() == 137.5,
           "Markdown spacing is a global preference");
-    spin->stepDown();
-    check(style(alpha.block()) == initial, "minus button");
-    spin->stepUp();
-    action(d, "恢复为默认")->trigger();
-    check(spin->value() == 125 && style(alpha.block()) == initial, "restore built-in global line spacing");
+    spacing->activated(spacing->findText("125%"));
+    check(style(alpha.block()) == initial, "choose 125%");
+    spacing->activated(spacing->findText("137.5%"));
+    spacing->activated(0);
+    check(spacing->currentText() == "125%" && style(alpha.block()) == initial, "restore built-in global line spacing");
     setParagraph(d, global, shared, true);
     check(style(alpha.block()) == initial, "cancel");
     setParagraph(d, global, shared);
@@ -111,7 +110,7 @@ int run(int argc, char **argv) {
     check(ed, "editor");
     ed->showSource(true);
     app.processEvents();
-    check(!spin->isEnabled(), "no paragraph formatting in source");
+    check(!spacing->isEnabled(), "no paragraph formatting in source");
     check(ed->inSource() && ed->currentMarkdown() == body, "default does not rewrite source");
     ed->showSource(false);
     app.processEvents();
@@ -120,7 +119,7 @@ int run(int argc, char **argv) {
     QTest::keyClick(page, Qt::Key_Return);
     QTest::keyClicks(page, "new");
     check(style(page->textCursor().block()) == shared, "new paragraph");
-    spin->stepUp();
+    spacing->activated(spacing->findText("137.5%"));
     action(d, "保存")->trigger();
     QFile saved(path);
     check(saved.open(QIODevice::ReadOnly) && saved.readAll() == body + "\nnew" &&
@@ -221,17 +220,17 @@ int run(int argc, char **argv) {
     auto *page = open(d);
     action(d, "Markdown")->trigger();
     auto *doc = page->document();
-    auto *spin = d.findChild<QDoubleSpinBox *>("lineSpacingPercent");
+    auto *spacing = d.findChild<QComboBox *>("lineSpacingPercent");
     auto alpha = doc->find("alpha");
     page->setTextCursor(alpha);
     setParagraph(d, "选中段落", custom);
     auto range = alpha;
     range.setPosition(doc->find("gamma").block().position(), QTextCursor::KeepAnchor);
     page->setTextCursor(range);
-    spin->setFocus();
-    spin->selectAll();
-    QTest::keyClicks(spin, "137");
-    QTest::keyClick(spin, Qt::Key_Return);
+    spacing->setFocus();
+    spacing->lineEdit()->selectAll();
+    QTest::keyClicks(spacing, "137");
+    QTest::keyClick(spacing, Qt::Key_Return);
     app.processEvents();
     check(style(alpha.block()).last() == 137 && style(doc->find("beta").block()).last() == 137 &&
           style(doc->find("gamma").block()) == shared, "numeric entry respects selection boundary");
@@ -240,18 +239,28 @@ int run(int argc, char **argv) {
           "undo as one edit");
     page->redoWithCursor();
     page->setTextCursor(doc->find("beta"));
-    check(spin->value() == 137, "toolbar follows cursor");
-    action(d, "设置为默认")->trigger();
+    check(spacing->currentText() == "137%", "toolbar follows cursor");
+    QTimer::singleShot(0, spacing, [&] {
+      auto *dialog = qobject_cast<QDialog *>(app.activeModalWidget());
+      check(dialog && dialog->windowTitle() == "行距选项", "spacing dialog");
+      for (auto *button : dialog->findChildren<QPushButton *>())
+        if (button->text() == "设置为默认") {
+          button->click();
+          return;
+        }
+      qFatal("missing default action");
+    });
+    spacing->activated(1);
     check(style(doc->find("gamma").block()) == QList<int>{8, 4, 23, 1, 18, 137},
           "global line spacing preserves global margins");
     setParagraph(d, global, shared);
     check(style(doc->find("beta").block()) == shared && style(doc->find("alpha").block()).last() == 137,
           "making default clears only the selected paragraph override");
-    spin->setValue(137.5);
+    spacing->activated(spacing->findText("137.5%"));
     alpha = doc->find("alpha");
     page->setTextCursor(alpha);
-    action(d, "恢复为默认")->trigger();
-    check(style(alpha.block()) == QList<int>{0, 0, 0, 0, 3, 125} && spin->value() == 125,
+    spacing->activated(0);
+    check(style(alpha.block()) == QList<int>{0, 0, 0, 0, 3, 125} && spacing->currentText() == "125%",
           "reset only line spacing");
     const auto html = RichDocument::write(doc);
     check(!html.left(html.indexOf("alpha")).contains("line-height:") && html.contains("line-height:137.5%"),

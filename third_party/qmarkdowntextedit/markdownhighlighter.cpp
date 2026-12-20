@@ -2555,10 +2555,15 @@ int isInLinkRange(int pos, QVector<QPair<int, int>> &range) {
     return -1;
 }
 
-/**
- * @brief highlight inline rules aka Emphasis, bolds, inline code spans,
- * underlines, strikethrough, links, and images.
- */
+// Shared by syntax highlighting and hit testing. A quoted attribute can
+// contain both '>' and a URL without making the tag itself a link.
+int MarkdownHighlighter::htmlTagEnd(const QString &text, int start) {
+    static const QRegularExpression tag(QStringLiteral(
+        R"rx(<(?:/?[a-zA-Z][a-zA-Z0-9-]*(?=[\s/>])|[!?])(?:[^<>"']++|"[^"]*"|'[^']*')*>)rx"));
+    return tag.match(text, start, QRegularExpression::NormalMatch,
+                     QRegularExpression::AnchorAtOffsetMatchOption).capturedEnd();
+}
+
 void MarkdownHighlighter::highlightHtmlTags(const QString &text) {
     int i = 0;
     while (i < text.length()) {
@@ -2575,35 +2580,14 @@ void MarkdownHighlighter::highlightHtmlTags(const QString &text) {
             i = end + run;
             continue;
         }
-        if (text.at(i) == QLatin1Char('<') && i + 1 < text.length()) {
-            const QChar next = text.at(i + 1);
-            if (next.isLetter() || next == QLatin1Char('/') ||
-                next == QLatin1Char('!') || next == QLatin1Char('?')) {
-                int j = i + 1;
-                bool quoted = false;
-                QChar quote;
-                while (j < text.length()) {
-                    const QChar ch = text.at(j);
-                    if (quoted) {
-                        if (ch == quote)
-                            quoted = false;
-                    } else if (ch == QLatin1Char('"') ||
-                               ch == QLatin1Char('\'')) {
-                        quoted = true;
-                        quote = ch;
-                    } else if (ch == QLatin1Char('>')) {
-                        ++j;
-                        break;
-                    }
-                    ++j;
-                }
-                if (j > i + 1 && text.at(j - 1) == QLatin1Char('>')) {
-                    QTextCharFormat fmt = QSyntaxHighlighter::format(i);
-                    fmt.setForeground(_formats[MaskedSyntax].foreground());
-                    setFormat(i, j - i, fmt);
-                    i = j;
-                    continue;
-                }
+        if (text.at(i) == QLatin1Char('<')) {
+            const int end = htmlTagEnd(text, i);
+            if (end > i) {
+                QTextCharFormat fmt = QSyntaxHighlighter::format(i);
+                fmt.setForeground(_formats[MaskedSyntax].foreground());
+                setFormat(i, end - i, fmt);
+                i = end;
+                continue;
             }
         }
         ++i;
@@ -2723,7 +2707,7 @@ static bool isBareLinkStart(const QString &text, int startIndex) {
 }
 
 // Helper function for MarkdownHighlighter::highlightLinkOrImage
-bool isLink(const QString &text) {
+static bool isLink(QStringView text) {
     static const QLatin1String supportedSchemes[] = {
         QLatin1String("http://"),  QLatin1String("https://"),
         QLatin1String("file://"),  QLatin1String("www."),
@@ -2745,25 +2729,12 @@ bool isLink(const QString &text) {
     return false;
 }
 
-bool isValidEmail(const QString &email) {
-    // Check for a single '@' character
-    int atIndex = email.indexOf('@');
-    if (atIndex == -1) return false;
-
-    // Check for at least one character before and after '@'
-    if (atIndex == 0 || atIndex == email.length() - 1) return false;
-
-    // Split email into local part and domain
-    QString localPart = email.left(atIndex);
-    QString domain = email.mid(atIndex + 1);
-
-    // Check local part for validity (e.g., no consecutive dots)
-    if (localPart.isEmpty() || localPart.contains("..")) return false;
-
-    // Check domain for validity (e.g., at least one dot)
-    if (domain.isEmpty() || domain.indexOf('.') == -1) return false;
-
-    return true;
+bool MarkdownHighlighter::isAutoLink(const QString &content) {
+    static const QRegularExpression invalid(QStringLiteral(R"rx([\s<>"])rx"));
+    static const QRegularExpression email(QStringLiteral(
+        R"rx(^[^@]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$)rx"));
+    return !content.contains(invalid) &&
+           (isLink(content) || (!content.contains("..") && email.match(content).hasMatch()));
 }
 
 void MarkdownHighlighter::formatAndMaskRemaining(
@@ -2873,6 +2844,13 @@ int MarkdownHighlighter::highlightLinkOrImage(const QString &text,
     // If it starts with '<', it indicates a link, or an email
     // enclosed in angle brackets
     if (startChar == QLatin1Char('<')) {
+        const int tagEnd = htmlTagEnd(text, startIndex);
+        if (tagEnd > startIndex) {
+            // Keep the existing href highlighting on real HTML anchors.
+            if (MH_SUBSTR(startIndex, 3) == QLatin1String("<a "))
+                return startIndex;
+            return tagEnd - 1;
+        }
         // Find the closing '>' character to identify the end of the link
         int closingChar = text.indexOf(QLatin1Char('>'), startIndex);
         if (closingChar == -1) return startIndex;
@@ -2882,8 +2860,7 @@ int MarkdownHighlighter::highlightLinkOrImage(const QString &text,
             text.mid(startIndex + 1, closingChar - startIndex - 1);
 
         // Check if it's a valid link or email
-        if (!isLink(linkContent) && !isValidEmail(linkContent) &&
-            !linkContent.contains(QLatin1Char('.')))
+        if (!isAutoLink(linkContent))
             return startIndex;
 
         // Apply formatting to highlight the link
@@ -2894,13 +2871,10 @@ int MarkdownHighlighter::highlightLinkOrImage(const QString &text,
     }
     // Highlight bare links and HTML href attributes
     else if (startChar != QLatin1Char('[')) {
-        int space = text.indexOf(QLatin1Char(' '), startIndex);
-        if (space == -1) space = text.length();
-
         // Allow to highlight the href in HTML tags
         if (MH_SUBSTR(startIndex, 6) == QLatin1String("href=\"")) {
             int hrefEnd = text.indexOf(QLatin1Char('"'), startIndex + 6);
-            if (hrefEnd == -1) return space;
+            if (hrefEnd == -1) return startIndex;
 
             _ranges[currentBlock().blockNumber()].append(
                 InlineRange(startIndex + 6, hrefEnd, RangeType::Link));
@@ -2908,14 +2882,16 @@ int MarkdownHighlighter::highlightLinkOrImage(const QString &text,
             return hrefEnd;
         }
 
-        // Extract the raw URL text up to the space (or end of line)
+        if (!isBareLinkStart(text, startIndex) || !isLink(QStringView(text).mid(startIndex)))
+            return startIndex;
+
+        static const QRegularExpression delimiter(QStringLiteral(R"rx([\s<>"])rx"));
+        int space = text.indexOf(delimiter, startIndex);
+        if (space == -1) space = text.length();
         QString link = text.mid(startIndex, space - startIndex);
 
         // Strip trailing unbalanced brackets from the URL
         link = stripTrailingBrackets(link);
-
-        if (!isLink(link) || !isBareLinkStart(text, startIndex))
-            return startIndex;
 
         auto linkLength = link.length();
 

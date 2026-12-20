@@ -40,7 +40,7 @@ public:
     // A spacing-only preference leaves the automatic margins zoom-dependent.
     if (values.size() == 1) {
       QTextBlockFormat f;
-      f.setLineHeight(qBound(70.0, values.first().toDouble(), 400.0), QTextBlockFormat::ProportionalHeight);
+      f.setLineHeight(Markdown::lineHeightOrDefault(values.first().toDouble()), QTextBlockFormat::ProportionalHeight);
       f.setProperty(LayoutMeta::ParagraphDefault, true);
       return f;
     }
@@ -51,7 +51,7 @@ public:
                                        qBound(-200, values[2].toInt(), 500),
                                        qBound(0, values[3].toInt(), 500),
                                        qBound(0, values[4].toInt(), 500),
-                                        qBound(70.0, values[5].toDouble(), 400.0));
+                                        Markdown::lineHeightOrDefault(values[5].toDouble()));
     f.setProperty(LayoutMeta::ParagraphDefault, true);
     return f;
   }
@@ -100,10 +100,9 @@ private:
   QToolBar *tableBar = nullptr, *codeBar = nullptr, *inlineBar = nullptr;
   ContextToolBar *formulaBar = new ContextToolBar;
   QHash<QToolBar *, QAction *> visibilityChecks;
-  QComboBox *family = new QComboBox, *size = new QComboBox,
-            *styles = new QComboBox;
-  LineSpacingBox *lineSpacing = new LineSpacingBox(size);
-  QToolButton *spacingMenu = new QToolButton;
+  FormatComboBox *family = new FormatComboBox, *size = new FormatComboBox;
+  FormatComboBox *lineSpacing = new FormatComboBox("行距 ");
+  ToolbarComboBox *styles = new ToolbarComboBox;
   QLabel *status = new EditorStatusLabel;
   QAction *wordCountAction = nullptr;
   int countStart = 0, countEnd = 0;
@@ -382,7 +381,9 @@ private:
     if (queue.isEmpty() && preferences().contains("font"))
       queue << preferences().value("font").toString();
     const auto english = preferences().value("englishFontOverride").toString();
-    return queue.isEmpty() ? QStringLiteral("<默认>") : queue.join(",") + (english.isEmpty() ? QString() : "+" + english);
+    if (queue.isEmpty())
+      queue = defaultFont().families();
+    return queue.join(",") + (english.isEmpty() ? QString() : "+" + english);
   }
   void changeFont(bool changeSize, const QString &chosen = QString()) {
     if (plainEditing)
@@ -420,7 +421,7 @@ private:
       if (index >= 0 || input == "<默认>") {
         const auto name = fonts.value(index);
         const auto old = c.charFormat().stringProperty(MonoMeta::Family);
-        if (c.hasSelection() || (old != name && !(old.isEmpty() && name == codeFontFamily()))) {
+        if (c.hasSelection() || old != name) {
           formatting->changeCodeFamily(name);
           if (reflowPage)
             reflowPage();
@@ -519,7 +520,8 @@ private:
         }
       });
     } else {
-      size->setCurrentText(resetSize ? "<默认>" : formatFontSizeValue(points));
+      if (!resetSize)
+        size->setCurrentText(formatFontSizeValue(points));
       if (size->lineEdit()) {
         size->lineEdit()->setCursorPosition(0);
         size->lineEdit()->deselect();
@@ -555,9 +557,7 @@ private:
       if (Markdown::standaloneFormula(b) || Markdown::horizontalRule(b))
         continue;
       auto f = LayoutMeta::storedSpacing(b.blockFormat());
-      f.setProperty(LayoutMeta::LineSpacing, percent);
-      if (percent)
-        f.setLineHeight(percent, QTextBlockFormat::ProportionalHeight);
+      LayoutMeta::setLineSpacing(f, percent);
       QTextCursor(b).setBlockFormat(f);
       for (auto it = b.begin(); !it.atEnd(); ++it) {
         const auto frag = it.fragment();
@@ -579,38 +579,81 @@ private:
       reflowPage();
     sync();
   }
-  void buildLineSpacing(QAction *before) {
-    auto *box = new QWidget;
-    auto *row = new QHBoxLayout(box);
-    row->setContentsMargins(0, 0, 0, 0);
-    row->setSpacing(0);
+  double defaultLineSpacing() const {
+    const auto value = paragraphDefault().lineHeight();
+    return value > 0 ? value : Markdown::DefaultLineHeight;
+  }
+  void lineSpacingOptions() {
+    const bool global = useDefaults();
+    const auto c = page->textCursor();
+    const auto current = LayoutMeta::localLineSpacing(c.document()->findBlock(c.selectionStart()).blockFormat());
+    const auto base = defaultLineSpacing();
+    QDialog dialog(this);
+    dialog.setWindowTitle("行距选项");
+    QFormLayout form(&dialog);
+    auto *inherit = new QCheckBox("使用默认行距");
+    auto *value = new LineSpacingBox;
+    value->setSuffix("%");
+    value->setValue(global || !current ? base : current);
+    form.addRow("行距", inherit);
+    form.addRow("", value);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
+    auto *save = buttons->addButton("保存", QDialogButtonBox::AcceptRole);
+    auto *makeDefault = buttons->addButton("设置为默认", QDialogButtonBox::ActionRole);
+    form.addRow(buttons);
+    save->setDefault(true);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(save, &QPushButton::clicked, &dialog, &QDialog::accept);
+    connect(makeDefault, &QPushButton::clicked, &dialog, [&] { dialog.done(2); });
+    double custom = value->value();
+    connect(inherit, &QCheckBox::toggled, &dialog, [&](bool checked) {
+      if (checked)
+        custom = value->value();
+      value->setValue(checked ? (global ? Markdown::DefaultLineHeight : base) : custom);
+      value->setDisabled(checked);
+      makeDefault->setDisabled(checked);
+    });
+    inherit->setChecked(!global && !current);
+    const int result = dialog.exec();
+    if (!result)
+      return;
+    if (result == 2 && !global) {
+      saveLineSpacing(value->value());
+      applyLineSpacing(0);
+    } else {
+      applyLineSpacing(inherit->isChecked() ? 0 : value->value());
+    }
+  }
+  void buildLineSpacing() {
     lineSpacing->setObjectName("lineSpacingPercent");
     lineSpacing->setAccessibleName("行距");
-    lineSpacing->setSuffix("%");
-    lineSpacing->setPrefix("行距 ");
-    lineSpacing->setButtonSymbols(QAbstractSpinBox::PlusMinus);
-    lineSpacing->setFixedWidth(lineSpacing->sizeHint().width() + lineSpacing->fontMetrics().horizontalAdvance(".5"));
-    spacingMenu->setObjectName("lineSpacingMenu");
-    spacingMenu->setToolTip("行距默认值");
-    spacingMenu->setAutoRaise(true);
-    spacingMenu->setPopupMode(QToolButton::InstantPopup);
-    spacingMenu->setArrowType(Qt::DownArrow);
-    spacingMenu->setStyleSheet("QToolButton#lineSpacingMenu::menu-indicator { image: none; }");
-    auto *menu = new QMenu(spacingMenu);
-    auto *makeDefault = menu->addAction("设置为默认", this, [this] {
-      saveLineSpacing(lineSpacing->value());
-      applyLineSpacing(0);
+    lineSpacing->setCompleter(nullptr);
+    lineSpacing->setValidator(new FormatNumberValidator(Markdown::MinLineHeight, Markdown::MaxLineHeight, lineSpacing, true));
+    lineSpacing->addItems({"<默认>", "行距选项…"});
+    lineSpacing->insertSeparator(lineSpacing->count());
+    lineSpacing->addItems({"50%", "62.5%", "75%", "87.5%", "100%", "112.5%", "125%",
+                           "137.5%", "150%", "175%", "200%", "250%", "300%"});
+    auto choose = [this](QString text) {
+      if (text == "行距选项…") {
+        lineSpacingOptions();
+      } else if (text == "<默认>") {
+        applyLineSpacing(0);
+      } else {
+        if (text.endsWith('%'))
+          text.chop(1);
+        const double value = text.toDouble();
+        if (Markdown::validLineHeight(value))
+          applyLineSpacing(value);
+      }
+      page->setFocus();
+      sync();
+    };
+    connect(lineSpacing, &QComboBox::activated, this, [this, choose](int index) {
+      choose(lineSpacing->itemText(index));
     });
-    connect(menu, &QMenu::aboutToShow, this, [this, makeDefault] {
-      makeDefault->setEnabled(canFormatBody() && !markdownModeAction->isChecked());
+    connect(lineSpacing->lineEdit(), &QLineEdit::returnPressed, this, [this, choose] {
+      choose(lineSpacing->currentText());
     });
-    menu->addAction("恢复为默认", this, [this] { applyLineSpacing(0); });
-    spacingMenu->setMenu(menu);
-    row->addWidget(lineSpacing);
-    row->addWidget(spacingMenu);
-    viewFormatActions << formatBar->insertWidget(before, box);
-    connect(lineSpacing, &QDoubleSpinBox::valueChanged, this, &Office::applyLineSpacing);
-    connect(lineSpacing->findChild<QLineEdit *>(), &QLineEdit::returnPressed, page, [this] { page->setFocus(); });
   }
   void paragraph() {
     if (page->isReadOnly() || plainEditing)
@@ -700,7 +743,8 @@ private:
     }
     auto style = Markdown::paragraphFormat(left->value(), right->value(), first->value(),
                                             before->value(), after->value(), height->value());
-    style.setProperty(LayoutMeta::ParagraphDefault, reset.isChecked());
+    LayoutMeta::setParagraphFields(style, reset.isChecked() ? 0 : LayoutMeta::All);
+    LayoutMeta::setLineSpacing(style, reset.isChecked() ? 0 : height->value());
     QTextCursor edit(page->document());
     edit.beginEditBlock();
     const int end = qMax(cursor.selectionStart(), cursor.selectionEnd() - 1);
@@ -709,6 +753,7 @@ private:
       auto f = LayoutMeta::storedSpacing(b.blockFormat());
       f.clearProperty(BlockMeta::ChineseIndent);
       f.clearProperty(LayoutMeta::LineSpacing);
+      f.clearProperty(LayoutMeta::ParagraphFields);
       f.merge(style);
       if (reset.isChecked())
         f = Markdown::withoutParagraphDefault(f, page->document());
@@ -1592,14 +1637,12 @@ public:
         (globalSpacing || c.hasSelection() || (!Markdown::standaloneFormula(c.block()) &&
                                               !Markdown::horizontalRule(c.block())));
     lineSpacing->setEnabled(spacingEnabled);
-    spacingMenu->setEnabled(spacingEnabled);
     lineSpacing->setToolTip(globalSpacing ? "行距（全局默认值）" : "行距（当前段落或选中段落）");
     if (spacingEnabled) {
-      const QSignalBlocker block(lineSpacing);
       const auto b = page->document()->findBlock(c.selectionStart());
-      const auto spacing = globalSpacing ? paragraphDefault().lineHeight()
-                                         : LayoutMeta::logicalSpacing(b.blockFormat()).lineHeight();
-      lineSpacing->setValue(spacing > 0 ? spacing : Markdown::DefaultLineHeight);
+      const double spacing = globalSpacing ? defaultLineSpacing() : LayoutMeta::logicalSpacing(b.blockFormat()).lineHeight();
+      const bool inherit = globalSpacing ? paragraphDefault().isEmpty() : !LayoutMeta::localLineSpacing(b.blockFormat());
+      lineSpacing->present(Markdown::lineHeightText(spacing > 0 ? spacing : defaultLineSpacing()) + "%", inherit);
     }
     auto f = page->currentCharFormat();
     auto *doc = page->document();
@@ -1619,8 +1662,7 @@ public:
         return MonoMeta::family(format, codeFontFamily());
       if (format.hasProperty(FontMeta::MissingFamilies))
         return format.property(FontMeta::MissingFamilies).toStringList().join(",");
-      if (format.hasProperty(FontMeta::Queue) ||
-          format.hasProperty(FontMeta::English)) {
+      if (FontMeta::hasQueue(format)) {
         QString display = format.property(FontMeta::Queue)
                               .toStringList()
                               .join(",");
@@ -1630,19 +1672,20 @@ public:
           display += "+" + english;
         return display;
       }
-      if (format.property(FontMeta::AutoFamily).toBool())
-        return QStringLiteral("<默认>");
       const QStringList families = format.fontFamilies().toStringList();
-      return families.isEmpty() ? QStringLiteral("<默认>")
-                                : families.join(",");
+      return families.isEmpty() ? defaultFont().families().join(",") : families.join(",");
+    };
+    auto inheritedSize = [](const QTextCharFormat &format) {
+      return format.boolProperty(FontMeta::AutoSize) || (!FormulaMeta::isFormula(format) &&
+             !format.hasProperty(MonoMeta::BasePointSize) && !format.hasProperty(QTextFormat::FontPixelSize) &&
+             ZoomMeta::basePointSize(format) <= 0);
     };
     auto familySignature = [&](const QTextCharFormat &format) {
       if (format.fontFixedPitch())
-        return QStringLiteral("F:") + MonoMeta::family(format, codeFontFamily());
+        return QStringLiteral("F:") + familyDisplay(format);
       if (format.hasProperty(FontMeta::MissingFamilies))
         return QStringLiteral("M:") + familyDisplay(format);
-      if (format.hasProperty(FontMeta::Queue) ||
-          format.hasProperty(FontMeta::English)) {
+      if (FontMeta::hasQueue(format)) {
         return QStringLiteral("Q:") +
                format.property(FontMeta::Queue).toStringList().join(",") +
                QLatin1Char('|') +
@@ -1656,6 +1699,8 @@ public:
     };
     QStringList familySignatures;
     QVector<QPair<QString, QTextCharFormat>> familySamples;
+    bool mixedScripts = false;
+    bool allSizesInherited = true;
     QSet<qint64> sizeKeys;
     double minSelectedSize = 0.0;
     if (!global && c.hasSelection() && doc) {
@@ -1674,6 +1719,7 @@ public:
           if (format.isImageFormat() && !FormulaMeta::isFormula(format))
             continue;
           const double size = formatting->logicalSize(format);
+          allSizesInherited &= inheritedSize(format);
           if (size > 0.1) {
             sizeKeys.insert(qRound64(size * 10.0));
             if (minSelectedSize <= 0.0 || size < minSelectedSize)
@@ -1681,6 +1727,9 @@ public:
           }
           if (!format.isImageFormat()) {
             const QString signature = familySignature(format);
+            if (signature == "A" && !familySamples.isEmpty() &&
+                format.fontFamilies() != familySamples.first().second.fontFamilies())
+              mixedScripts = true;
             if (!familySignatures.contains(signature)) {
               familySignatures.append(signature);
               familySamples.append({signature, format});
@@ -1695,18 +1744,18 @@ public:
     if (!family->hasFocus()) {
       const auto *sample = !c.hasSelection() ? &f :
           familySamples.size() == 1 ? &familySamples.first().second : nullptr;
-      const auto display = global ? defaultFamilyName() : sample ? familyDisplay(*sample) : QString();
+      const auto display = global || (sample && mixedScripts) ? defaultFamilyName() :
+                           sample ? familyDisplay(*sample) : QString();
       auto *field = static_cast<ElidedLineEdit *>(family->lineEdit());
       field->missingFamily = !global && sample && sample->hasProperty(FontMeta::MissingFamilies) ? display : QString();
-      family->setCurrentText(display);
-      family->lineEdit()->setCursorPosition(0);
-      family->lineEdit()->deselect();
+      family->present(display, global ? !preferences().contains("fontQueue") && !preferences().contains("font") :
+                                      sample && FontMeta::inheritedFamily(*sample));
     }
     if (!size->hasFocus()) {
       if (global) {
-        size->setCurrentText(formatFontSizeValue(defaultPointSize()));
+        size->present(formatFontSizeValue(defaultPointSize()), !preferences().contains("fontSize"));
       } else if (c.hasSelection() && sizeKeys.size() > 1) {
-        size->setCurrentText(formatFontSizeValue(minSelectedSize) + "+");
+        size->present(formatFontSizeValue(minSelectedSize) + "+", false);
       } else {
         double shownSize =
             c.hasSelection() && !sizeKeys.isEmpty()
@@ -1714,7 +1763,7 @@ public:
                 : formatting->logicalSize(f);
         if (shownSize <= 0.1)
           shownSize = defaultPointSize();
-        size->setCurrentText(formatFontSizeValue(shownSize));
+        size->present(formatFontSizeValue(shownSize), c.hasSelection() ? allSizesInherited : inheritedSize(f));
       }
     }
     styles->setCurrentIndex(c.blockFormat().headingLevel());
@@ -1796,6 +1845,7 @@ public:
   }
   // The window supplies notebook operations; the menu owns their order.
   struct FileActions {
+    QMenu *mounts;
     QAction *newMarkdown, *newDraft, *newEntry, *openFolder, *recent, *save, *saveAll, *saveAs, *readOnly, *privateView;
     QAction *recovery, *autoSave, *interval, *rollback;
     QAction *importHtml, *importUrl, *importEpub, *importArchive;
@@ -1882,8 +1932,6 @@ public:
     }
   }
   explicit Office(QTextEdit *p, Formatting *f) : page(p), formatting(f) {
-    family->setLineEdit(new ElidedLineEdit(family));
-    size->setLineEdit(new ElidedLineEdit(size));
     family->installEventFilter(this);
   }
   bool eventFilter(QObject *watched, QEvent *event) override {
@@ -2019,6 +2067,7 @@ public:
       return act;
     };
     files.newEntry = file->addAction(InterfaceIcon::atlas(), "新建图鉴");
+    files.mounts = file->addMenu("挂载");
     files.newMarkdown = standardAction(file, "新建 Markdown", "document-new", [this] {
       if (newMarkdownFile)
         newMarkdownFile();
@@ -2296,57 +2345,60 @@ public:
     overwriteAction->setAutoRepeat(false);
     edit->addMenu(options);
     auto *before = format->actions().first();
+    styles->setObjectName("paragraphStyle");
     styles->addItems(
         {"正文", "标题 1", "标题 2", "标题 3", "标题 4", "标题 5", "标题 6"});
-    styles->setFixedWidth(96);
     connect(styles, &QComboBox::activated, this, heading);
-    family->setEditable(true);
-    family->setFixedWidth(180);
-    family->setInsertPolicy(QComboBox::NoInsert);
+    family->setObjectName("fontFamily");
+    size->setObjectName("fontSize");
     fillFonts();
     connect(qApp, &QGuiApplication::fontDatabaseChanged, this, [this] { fillFonts(); },
             Qt::QueuedConnection);
     family->completer()->setFilterMode(Qt::MatchContains);
     family->completer()->setCompletionMode(QCompleter::PopupCompletion);
-    size->setEditable(true);
-    size->setFixedWidth(qMax(68, size->fontMetrics().horizontalAdvance("<默认>") + 31));
-    size->setInsertPolicy(QComboBox::NoInsert);
-    size->addItems({"<默认>", "8", "9", "10", "10.5", "11", "12", "14", "16", "18", "20",
+    size->addItems({"<默认>", "字体选项…"});
+    size->insertSeparator(size->count());
+    size->addItems({"8", "9", "10", "10.5", "11", "12", "14", "16", "18", "20",
                     "22", "24", "26", "28", "32", "36", "48", "56", "72"});
-    auto *sizeValidator = new FontSizeValidator(5, 200, 1, size);
-    sizeValidator->setNotation(QDoubleValidator::StandardNotation);
-    sizeValidator->setLocale(QLocale::c());
-    size->setValidator(sizeValidator);
-    format->insertWidget(before, styles);
-    for (auto *combo : {family, size})
-      viewFormatActions << format->insertWidget(before, combo);
-    buildLineSpacing(before);
-    auto fontFamilyActivated = [this](const QString &chosen) {
-      if (chosen == "字体选项…") {
-        if (openFontOptions)
-          openFontOptions();
-        sync();
-        return;
-      }
-      changeFont(false, chosen);
+    size->setValidator(new FormatNumberValidator(5, 200, size));
+    buildLineSpacing();
+    // Keep independent toolbar actions so the four fields can still wrap.
+    constexpr int fieldSpacing = 2;
+    const int nativeGap = format->style()->pixelMetric(QStyle::PM_ToolBarItemSpacing, nullptr, format);
+    const int padding = qMax(0, fieldSpacing - nativeGap);
+    const int fieldHeight = std::max({styles->sizeHint().height(), family->sizeHint().height(),
+                                      size->sizeHint().height(), lineSpacing->sizeHint().height()});
+    auto addField = [&](ToolbarComboBox *combo, int width) {
+      combo->setFixedSize(width, fieldHeight);
+      auto *slot = new QWidget;
+      auto *row = new QHBoxLayout(slot);
+      row->setContentsMargins(padding / 2, 0, padding - padding / 2, 0);
+      row->setSizeConstraint(QLayout::SetFixedSize);
+      row->addWidget(combo);
+      return format->insertWidget(before, slot);
     };
-    connect(family, QOverload<int>::of(&QComboBox::activated), this,
-            [this, fontFamilyActivated](int index) {
-              const QString chosen = family->itemText(index);
-              fontFamilyActivated(chosen.isEmpty() ? family->currentText()
-                                                   : chosen);
-            });
-    connect(family->lineEdit(), &QLineEdit::returnPressed, this,
-            [this, fontFamilyActivated] {
-              fontFamilyActivated(family->currentText());
-            });
-    connect(size, QOverload<int>::of(&QComboBox::activated), this,
-            [this](int index) {
-              const QString value = size->itemText(index);
-              changeFont(true, value.isEmpty() ? size->currentText() : value);
-            });
-    connect(size->lineEdit(), &QLineEdit::returnPressed, this,
-            [this] { changeFont(true); });
+    addField(styles, 100);
+    viewFormatActions << addField(family, 180)
+                      << addField(size, qMax(80, size->fontMetrics().horizontalAdvance("<默认>") + 31))
+                      << addField(lineSpacing, qMax(120, lineSpacing->fontMetrics().horizontalAdvance("行距 1000%") + 31));
+    for (auto *combo : {family, size}) {
+      auto choose = [this, combo](const QString &chosen) {
+        if (chosen == "字体选项…") {
+          if (openFontOptions)
+            openFontOptions();
+        } else {
+          changeFont(combo == size, chosen);
+        }
+        page->setFocus();
+        sync();
+      };
+      connect(combo, &QComboBox::activated, this, [combo, choose](int index) {
+        choose(combo->itemText(index));
+      });
+      connect(combo->lineEdit(), &QLineEdit::returnPressed, this, [combo, choose] {
+        choose(combo->currentText());
+      });
+    }
     for (auto pair :
          QList<QPair<QString, QString>>{{"加粗", "format-text-bold"},
                                         {"斜体", "format-text-italic"},
@@ -2505,11 +2557,7 @@ public:
       for (const auto &b : blocks) {
         QTextCursor bc(b);
         auto f = b.blockFormat();
-        if (!f.hasProperty(LayoutMeta::LineSpacing) &&
-            (f.boolProperty(LayoutMeta::ParagraphDefault) ||
-             (!f.hasProperty(LayoutMeta::ParagraphDefault) && Markdown::defaultLineHeight(LayoutMeta::storedSpacing(f)))))
-          f.setProperty(LayoutMeta::LineSpacing, 0.0);
-        f.setProperty(LayoutMeta::ParagraphDefault, false);
+        LayoutMeta::setParagraphFields(f, LayoutMeta::paragraphFields(f) | LayoutMeta::Indent);
         if (all) {
           f.clearProperty(BlockMeta::ChineseIndent);
           f.setTextIndent(0);
@@ -3103,7 +3151,7 @@ public:
           "翻页：PageUp / PageDown　到顶部或底部：Home / End\n"
           "按词删除：Ctrl+Backspace / Ctrl+Delete　删除整行：Ctrl+Shift+K\n"
           "查找下一个或上一个：F3 / Shift+F3　关闭查找：Esc\n"
-          "退出格式刷或连续格式：Esc\n上一个界面：Alt+←\n下一个界面：Alt+→\n全屏：F11\n图鉴：F1　词条或文件：F2　大纲：F12");
+          "退出格式刷或连续格式：Esc\n上一个界面：Alt+←\n下一个界面：Alt+→\n全屏：F11\n图鉴：F1　重命名：F2　词条或文件：F4　大纲：F12");
     });
     help->addSeparator();
 #ifdef Q_OS_WIN
