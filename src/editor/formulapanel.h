@@ -147,7 +147,7 @@ public:
   FormulaSourceEdit *input = new FormulaSourceEdit;
   QComboBox *mode = new QComboBox;
   QDoubleSpinBox *scale = new QDoubleSpinBox;
-  QPushButton *download = new QPushButton("下载图片");
+  QToolButton *download = new QToolButton;
   QTextCursor target;
   bool inserting = false;
   FormulaPanel(WritingPage *view, ContextToolBar *bar)
@@ -155,13 +155,18 @@ public:
     hide();
     setObjectName("formulaPanel");
     setCursor(Qt::ArrowCursor);
+    download->setText("下载图片");
+    download->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    download->setAutoRaise(true);
     download->setCursor(Qt::PointingHandCursor);
     mode->setCursor(Qt::PointingHandCursor);
     setAutoFillBackground(true);
     setFrameShape(QFrame::StyledPanel);
     auto *options = new QWidget;
     options->setObjectName("formulaOptions");
-    options->setFixedHeight(22);
+    // Let the text tool button set the same row height as the format painter.
+    mode->setSizePolicy(mode->sizePolicy().horizontalPolicy(), QSizePolicy::Ignored);
+    scale->setSizePolicy(scale->sizePolicy().horizontalPolicy(), QSizePolicy::Ignored);
     auto *top = new QHBoxLayout(options);
     top->setContentsMargins(4, 0, 0, 0);
     mode->addItems({"行内", "行间"});
@@ -342,6 +347,9 @@ public:
     place();
     input->setFocus();
     syncHistory();
+    // A toolbar wrap can resize the viewport and reset the scroll range
+    // after the first placement. Reveal the panel in the settled layout.
+    QTimer::singleShot(0, this, [this] { place(); });
   }
   void dismiss() {
     preferences().setValue("formulaEditorFontSize", input->font().pointSizeF());

@@ -62,8 +62,6 @@ int run(int argc,char**argv){
    {QStringLiteral("光标闪烁"),"cursorBlink"},
    {QStringLiteral("实心块光标"),"blockCursor"},
    {QStringLiteral("大纲"),"navigation"},
-   {QStringLiteral("复制默认保留格式"),"copyRichByDefault"},
-   {QStringLiteral("粘贴默认保留格式"),"pasteRichByDefault"},
    {QStringLiteral("以源码形式插入"),"insertAsSource"}
  };
  if(!GrammarCheck::command().isEmpty())
@@ -76,6 +74,39 @@ int run(int argc,char**argv){
    a->trigger();app.processEvents();
    req(a->isChecked()==before&&preferences().value(tc.key).toBool()==before,"toggle preference restored");
  }
+  {
+    auto *clipboard = findAction(&d, "复制与粘贴方式")->menu();
+    auto *copy = findAction(clipboard, "默认复制方式")->menu();
+    auto *paste = findAction(clipboard, "默认粘贴方式")->menu();
+    req(copy && paste && copy->actions().size() == 2 && paste->actions().size() == 3, "clipboard defaults");
+    preferences().setValue("pasteRichByDefault", false);
+    req(defaultPasteMode() == PasteMode::Plain, "legacy plain paste");
+    findAction(paste, "Markdown 格式")->trigger();
+    auto *data = new QMimeData;
+    data->setText("- item");
+    data->setHtml("<ul><li><b>web</b></li></ul>");
+    app.clipboard()->setMimeData(data);
+    ed->load("", {});
+    QTest::keyClick(page, Qt::Key_V, Qt::ControlModifier);
+    req(page->document()->find("item").currentList() && page->toPlainText() == "item", "default Markdown shortcut");
+    ed->load("", {});
+    findAction(clipboard, "粘贴（保留格式）")->trigger();
+    req(page->toPlainText().contains("web") && defaultPasteMode() == PasteMode::Markdown,
+        "one-off rich paste keeps Markdown default");
+    ed->load("", {});
+    findAction(paste, "纯文本")->trigger();
+    findAction(&d, "粘贴")->trigger();
+    req(page->toPlainText() == "- item" && !page->document()->begin().textList(), "plain menu paste");
+    findAction(paste, "保留格式")->trigger();
+    req(defaultPasteMode() == PasteMode::Rich && !findAction(paste, "纯文本")->isChecked(), "exclusive paste choice");
+    page->selectAll();
+    findAction(copy, "纯文本")->trigger();
+    QTest::keyClick(page, Qt::Key_C, Qt::ControlModifier);
+    req(app.clipboard()->text() == "- item" && !app.clipboard()->mimeData()->hasHtml(), "default plain copy");
+    findAction(copy, "保留格式")->trigger();
+    findAction(&d, "复制")->trigger();
+    req(app.clipboard()->mimeData()->hasHtml() && defaultPasteMode() == PasteMode::Rich, "default rich copy");
+  }
   auto *blink=findAction(&d,"光标闪烁");
   blink->trigger();
   req(QApplication::cursorFlashTime()==0,"disable cursor blinking");

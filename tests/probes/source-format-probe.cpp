@@ -75,7 +75,7 @@ int run(int argc, char **argv) {
             t->cellAt(0, 0).firstCursorPosition().block().begin().fragment()
                 .charFormat().fontWeight() < QFont::Bold, "ordinary first row");
   page->setTextCursor(t->cellAt(0, 1).firstCursorPosition());
-  auto *bar = d.findChild<QToolBar *>("tableToolbar");
+  auto *bar = d.findChild<QToolBar *>("tableToolGroup");
   check(bar && bar->toolButtonStyle() == Qt::ToolButtonIconOnly,
         "compact table toolbar");
   int commands = 0;

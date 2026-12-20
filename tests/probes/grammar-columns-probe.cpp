@@ -199,6 +199,30 @@ int run(int argc, char **argv) {
     action("管理语法屏蔽…")->trigger();
     check(page->extraSelections().size() == 3 && preferences().value("grammar/disabledRules").toMap().isEmpty(),
           "restore without rechecking");
+    const auto japanese = page->document()->find("これわ本です。");
+    page->setTextCursor(japanese);
+    QTest::keyClick(page, Qt::Key_Delete);
+    check(page->extraSelections().size() == 2 && status->text() == "语法检查：2 处" &&
+          page->extraSelections().last().cursor.selectedText() == "are",
+          "deleting the last line keeps both preceding diagnostics immediately");
+    QTest::keyClick(page, Qt::Key_Backspace);
+    check(page->extraSelections().size() == 2 && status->text() == "语法检查：2 处",
+          "removing the empty paragraph preserves the preceding one");
+    page->moveCursor(QTextCursor::Start);
+    page->insertPlainText("今天");
+    check(page->extraSelections().size() == 1 && page->extraSelections().first().cursor.selectedText() == "are",
+          "untouched diagnostic follows the edit above it");
+    page->moveCursor(QTextCursor::End);
+    QTest::keyClick(page, Qt::Key_Return);
+    page->insertPlainText("これわ本です。");
+    check(page->extraSelections().size() == 1 && page->extraSelections().first().cursor.selectedText() == "are",
+          "disjoint pending edits leave the middle paragraph visible");
+    check(QTest::qWaitFor([&] { return page->extraSelections().size() == 3; }, 60000),
+          "merge both pending paragraphs with the unchanged middle");
+    for (const auto &word : {"消毁", "are", "これわ"}) {
+      status->click();
+      check(page->textCursor().selectedText() == word, "updated offsets in document order");
+    }
     Editor *editor = nullptr;
     for (auto *w : notebook.findChildren<QWidget *>())
       if ((editor = dynamic_cast<Editor *>(w)))
@@ -230,7 +254,7 @@ int run(int argc, char **argv) {
                           30000),
           "restart in visual mode, skip code");
     check(page->extraSelections().first().cursor.selectedText() == "is" &&
-          page->extraSelections().first().format.underlineStyle() == QTextCharFormat::WaveUnderline,
+          page->extraSelections().first().format.hasProperty(WritingPage::GrammarWave),
           "prose only");
     const auto errorCursor = page->document()->find("They is");
     auto point = page->cursorRect(errorCursor).center() - QPoint(2, 0);

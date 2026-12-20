@@ -8,6 +8,10 @@ public:
   void attach(QToolBar *bar) {
     setMovable(false);
     setFloatable(false);
+    // The format row already supplies the frame and padding. A second
+    // toolbar frame would move the document whenever this group appears.
+    setStyleSheet("QToolBar { border: none; margin: 0; padding: 0; }");
+    setIconSize(bar->iconSize());
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     slot = bar->addWidget(this);
     slot->setVisible(false);

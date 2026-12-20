@@ -54,6 +54,7 @@ add_library(GuidanceSupport OBJECT
     src/editor/searchpattern.cpp
     src/storage/entryarchive.cpp
     src/storage/epub.cpp
+    src/storage/pdfoutline.cpp
     src/storage/imagefiles.cpp
     src/storage/mdstore.cpp
     src/storage/durability.cpp

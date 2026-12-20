@@ -103,6 +103,10 @@ QList<Bookmark> bookmarks(const Files &files, const QString &path, bool ncx) {
       return;
     for (auto li = list.firstChildElement(tag); !li.isNull() && items.size() < MaxNodes;
          li = li.nextSiblingElement(tag)) {
+      // In a Guidance atlas, section headings belong to the entry body.
+      // Reimporting the reader's shortcuts must not split that entry.
+      if (!ncx && li.attribute("data-guidance-heading") == "true")
+        continue;
       auto label = li.firstChildElement(ncx ? "navLabel" : "a");
       if (label.isNull() && !ncx)
         label = li.firstChildElement("span");
@@ -395,12 +399,12 @@ QByteArray xhtml(const QString &title, const QString &body) {
           "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\""
           " xml:lang=\"zh\"><head><title>" +
           title.toHtmlEscaped() +
-          "</title><style>img{max-width:100%;height:auto}pre{white-space:pre-wrap}</style></head>" +
+          "</title><style>" + ImageMeta::exportCss + "</style></head>" +
           body + "</html>")
       .toUtf8();
 }
 
-void cleanXhtml(QDomElement element) {
+void cleanXhtml(QDomElement element, QList<QDomElement> &headings, QSet<QString> &ids) {
   // QTextDocument exports HTML 4 presentation attributes, not XHTML 5.
   for (const auto *key : {"cellspacing", "cellpadding", "border", "bgcolor", "valign"})
     element.removeAttribute(key);
@@ -417,9 +421,14 @@ void cleanXhtml(QDomElement element) {
     element.setAttribute("id", element.attribute("name"));
     element.removeAttribute("name");
   }
+  if (element.hasAttribute("id"))
+    ids.insert(element.attribute("id"));
+  const auto tag = element.tagName();
+  if (tag.size() == 2 && tag[0] == 'h' && tag[1] >= '1' && tag[1] <= '6')
+    headings.append(element);
   for (auto child = element.firstChildElement(); !child.isNull();
        child = child.nextSiblingElement())
-    cleanXhtml(child);
+    cleanXhtml(child, headings, ids);
 }
 } // namespace
 
@@ -441,7 +450,16 @@ bool write(const QString &file, const QDir &data, const Book &book, QString &err
                      "<item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>";
   QString spine;
   QHash<QString, QString> images;
-  auto chapter = [&](const Section &section, const QString &id) {
+  struct Link { QString label, href; bool heading; };
+  QList<Link> links;
+  QHash<int, QList<int>> children;
+  auto addLink = [&](int parent, const QString &label, const QString &href, bool heading) {
+    const int index = links.size();
+    links.append({label.isEmpty() ? QStringLiteral("未命名") : label, href, heading});
+    children[parent].append(index);
+    return index;
+  };
+  auto chapter = [&](const Section &section, const QString &id, int parent) {
     ChapterDocument doc;
     const auto base = section.directory.isEmpty() ? data : QDir(section.directory);
     doc.setBaseUrl(QUrl::fromLocalFile(base.absolutePath() + "/"));
@@ -464,7 +482,27 @@ bool write(const QString &file, const QDir &data, const Book &book, QString &err
         body.insertBefore(cell.firstChild(), root);
       body.removeChild(root);
     }
-    cleanXhtml(body);
+    QList<QDomElement> tagsByHeading;
+    QSet<QString> ids;
+    cleanXhtml(body, tagsByHeading, ids);
+    const auto href = id + ".xhtml";
+    const auto headings = Markdown::headings(&doc);
+    const int first = links.size();
+    int serial = 0;
+    for (int i = 0; i < tagsByHeading.size() && i < headings.size(); ++i) {
+      auto tag = tagsByHeading.at(i);
+      QString anchor = tag.attribute("id");
+      if (anchor.isEmpty()) {
+        do {
+          anchor = "heading-" + QString::number(++serial);
+        } while (ids.contains(anchor));
+        tag.setAttribute("id", anchor);
+      }
+      const auto &h = headings.at(i);
+      addLink(h.parent < 0 ? parent : first + h.parent, h.title, href + "#" + anchor, true);
+    }
+    if (book.chapters.isEmpty() && links.isEmpty())
+      addLink(-1, title, href, false);
     const auto tags = body.elementsByTagName("img");
     bool remote = false;
     for (int j = 0; j < tags.size(); ++j) {
@@ -503,7 +541,6 @@ bool write(const QString &file, const QDir &data, const Book &book, QString &err
       }
       tag.setAttribute("src", images.value(imageKey));
     }
-    const auto href = id + ".xhtml";
     manifest += "<item id=\"" + id + "\" href=\"" + href +
                 "\" media-type=\"application/xhtml+xml\"" +
                 (remote ? " properties=\"remote-resources\"" : "") + "/>";
@@ -515,25 +552,28 @@ bool write(const QString &file, const QDir &data, const Book &book, QString &err
     return zip.add("EPUB/" + href, xhtml(section.title, content));
   };
   if ((!book.front.body.isEmpty() || !book.front.rich.isEmpty() || book.chapters.isEmpty()) &&
-      !chapter(book.front, "front"))
+      !chapter(book.front, "front", -1))
     return false;
-  QHash<int, QList<int>> children;
+  QList<int> sections;
   for (int i = 0; i < book.chapters.size(); ++i) {
     const auto &section = book.chapters.at(i);
-    if (section.parent < -1 || section.parent >= i || !chapter(section, "c" + QString::number(i)))
+    if (section.parent < -1 || section.parent >= i)
       return false;
-    children[section.parent].append(i);
+    const auto id = "c" + QString::number(i);
+    const int parent = section.parent < 0 ? -1 : sections.at(section.parent);
+    sections.append(addLink(parent, section.title, id + ".xhtml", false));
+    if (!chapter(section, id, sections.last()))
+      return false;
   }
   QString nav, ncx;
   std::function<void(int)> entry = [&](int i) {
-    const QString id = i < 0 ? QStringLiteral("front") : "c" + QString::number(i);
-    auto label = (i < 0 ? title : book.chapters.at(i).title).toHtmlEscaped();
-    if (label.isEmpty())
-      label = "未命名";
-    nav += "<li><a href=\"" + id + ".xhtml\">" + label + "</a>";
-    ncx += "<navPoint id=\"" + id + "\"><navLabel><text>" + label +
-           "</text></navLabel><content src=\"" + id + ".xhtml\"/>";
-    if (i >= 0 && children.contains(i)) {
+    const auto &link = links.at(i);
+    const auto label = link.label.toHtmlEscaped(), href = link.href.toHtmlEscaped();
+    nav += link.heading && !book.chapters.isEmpty() ? "<li data-guidance-heading=\"true\">" : "<li>";
+    nav += "<a href=\"" + href + "\">" + label + "</a>";
+    ncx += "<navPoint id=\"n" + QString::number(i) + "\"><navLabel><text>" + label +
+           "</text></navLabel><content src=\"" + href + "\"/>";
+    if (children.contains(i)) {
       nav += "<ol>";
       for (int n : children.value(i))
         entry(n);
@@ -542,8 +582,6 @@ bool write(const QString &file, const QDir &data, const Book &book, QString &err
     nav += "</li>";
     ncx += "</navPoint>";
   };
-  if (book.chapters.isEmpty())
-    entry(-1);
   for (int n : children.value(-1))
     entry(n);
   const auto navigation =

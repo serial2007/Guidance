@@ -16,7 +16,7 @@ int run(int argc,char**argv){
  ed->load("| 介质 | 来源 | 靶点 |\n|---|---|---|\n| 缓激肽 | 血浆激肽原 | B2R |\n","");app.processEvents();
  auto tables=Markdown::tables(page->document());req(tables.size()==1,"table exists");QTextTable*t=tables.first();
  auto *left=findAction(&d,"表格左对齐"), *center=findAction(&d,"表格居中"), *right=findAction(&d,"表格右对齐");
- auto *bar=d.findChild<QToolBar*>("tableToolbar");
+  auto *bar=d.findChild<QToolBar*>("tableToolGroup");
  auto *fill=findAction(bar,"铺满"), *fit=findAction(bar,"自适应");
  req(left && center && right && fill && fit,"table layout commands");
  Markdown::layoutTable(t,{380,380,380},10);page->reflowLayout();app.processEvents();

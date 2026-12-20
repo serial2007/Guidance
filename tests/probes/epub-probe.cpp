@@ -56,6 +56,20 @@ int run(int argc, char **argv) {
   QDir().mkpath(to);
   const auto file = temp.filePath("测试.epub");
   QString error;
+  {
+    Epub::Book single, imported;
+    single.front = {"独立文件", "# 开篇 & **导读**\n\n甲\n\n### 小节\n\n乙\n\n"
+                                "## 小节\n\n丙\n\n# 结尾\n\n```\n# 代码\n```", {}};
+    check(Epub::write(file, QDir(from), single, error), error);
+    if (qEnvironmentVariableIsSet("GUIDANCE_GRID_SHOTS"))
+      QFile::copy(file, qEnvironmentVariable("GUIDANCE_GRID_SHOTS") + "/headings.epub");
+    check(Epub::read(file, QDir(to), imported, error), error);
+    const auto &parts = imported.chapters;
+    check(parts.size() == 4 && parts[0].title == "开篇 & 导读" &&
+          parts[1].parent == 0 && parts[2].parent == 0 && parts[3].parent == -1 &&
+          parts[1].body.contains("乙") && !parts[1].body.contains("丙") &&
+          parts[2].body.contains("丙"), "heading links distinguish duplicate titles and skipped levels");
+  }
   auto trees = [](NotebookWindow &d, Tree *&tree, Branch *&branch) {
     for (auto *w : d.findChildren<QTreeWidget *>()) {
       if (auto *t = dynamic_cast<Tree *>(w))

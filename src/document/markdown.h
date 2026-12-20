@@ -24,6 +24,10 @@ constexpr int ExtraCss = QTextFormat::UserProperty + 54;
 }
 
 namespace ImageMeta {
+inline const auto exportCss = QStringLiteral(
+    "img{max-width:100%;max-height:95vh;height:auto;object-fit:contain;break-inside:avoid}"
+    "table{max-width:100%;table-layout:fixed}td,th{overflow-wrap:anywhere}"
+    "pre{white-space:pre-wrap}body{line-height:1.4}code,span{line-height:inherit}");
 constexpr int Original = QTextFormat::UserProperty + 60;
 constexpr int Rotation = QTextFormat::UserProperty + 61;
 constexpr int WantedWidth = QTextFormat::UserProperty + 62;
@@ -404,6 +408,49 @@ inline double storedFontSize(const QTextCharFormat &f, double zoom) {
 }
 
 namespace Markdown {
+inline QString headingTitle(const QTextBlock &block) {
+  QString title;
+  for (auto it = block.begin(); !it.atEnd(); ++it) {
+    const auto fragment = it.fragment();
+    const auto format = fragment.charFormat();
+    if (FormulaMeta::isFormula(format))
+      title += format.stringProperty(FormulaMeta::Source);
+    else if (format.isImageFormat())
+      title += format.stringProperty(QTextFormat::ImageAltText);
+    else
+      title += fragment.text();
+  }
+  return title;
+}
+
+struct Heading {
+  QTextBlock block;
+  int level;
+  QString title;
+  int parent = -1;
+};
+
+inline void arrangeHeadings(QList<Heading> &items) {
+  for (int i = 0; i < items.size(); ++i) {
+    auto &h = items[i];
+    h.title = h.title.replace(QChar::LineSeparator, ' ').replace('\n', ' ').trimmed();
+    if (h.title.isEmpty())
+      h.title = QStringLiteral("（空标题）");
+    h.parent = i - 1;
+    while (h.parent >= 0 && items.at(h.parent).level >= h.level)
+      h.parent = items.at(h.parent).parent;
+  }
+}
+
+inline QList<Heading> headings(const QTextDocument *doc) {
+  QList<Heading> result;
+  for (auto b = doc->begin(); b.isValid(); b = b.next())
+    if (const int level = b.blockFormat().headingLevel(); level > 0)
+      result.append({b, level, headingTitle(b)});
+  arrangeHeadings(result);
+  return result;
+}
+
 // Keep the paper independent of the desktop, including roles that Qt's
 // single-color QPalette constructor otherwise inherits on a theme change.
 inline const QPalette &paperPalette() {

@@ -834,6 +834,11 @@ class NotebookWindow : public QMainWindow {
   bool canOpenDocument(const QString &file) const {
     return privateView || !privateDocument(file);
   }
+  QString currentDocumentTitle() const {
+    if (markdownFileMode && active != recentPage)
+      return QFileInfo(markdownFilePath).completeBaseName();
+    return active ? active->text(0) : QString();
+  }
   QString documentIdentity() const {
     if (active == recentPage)
       return {};
@@ -2173,6 +2178,8 @@ class NotebookWindow : public QMainWindow {
     readOnlyAction->setToolTip(manualReadOnly ? "退出手动只读模式" :
                                protectedEntry ? "词条受只读保护，请在设置只读的词条上右键取消" :
                                missingLock ? "当前文件只读，点击重新获取写锁" : "保存并开启只读模式");
+    readOnlyIndicator->setEnabled(readOnlyAction->isEnabled());
+    readOnlyIndicator->setToolTip(readOnlyAction->toolTip());
     if (standalone)
       updateMarkdownFileTitle();
     else
@@ -3673,7 +3680,8 @@ public:
     navigation->addWidget(backToFile);
     connect(backToFile, &QToolButton::clicked, this, [this] { visit([&] { returnToFile(); }); });
     readOnlyIndicator = new QToolButton(corner);
-    readOnlyIndicator->setDefaultAction(readOnlyAction);
+    readOnlyIndicator->setText(readOnlyAction->text());
+    connect(readOnlyIndicator, &QToolButton::clicked, readOnlyAction, &QAction::trigger);
     readOnlyIndicator->setToolButtonStyle(Qt::ToolButtonTextOnly);
     readOnlyIndicator->setFocusPolicy(Qt::NoFocus);
     readOnlyIndicator->setAutoRaise(true);
@@ -3888,7 +3896,7 @@ public:
     text->setupFileSearch([this] {
       return !markdownFileMode && active && active != recentPage
                  ? static_cast<Entry *>(active)->id : QString();
-    }, [this] { return active ? active->text(0) : QString(); },
+    }, [this] { return currentDocumentTitle(); },
     [this] { return active && !isSecondLevel(active); },
     [this] { return Tree::privateRoot(active) != nullptr; },
     [this](const Office::FileSearch &query) { return searchFiles(query); });
@@ -4285,8 +4293,7 @@ public:
     auto data = entryDirectory();
     if (markdownFileMode || active == recentPage) {
       data = QDir(text->assetDirectory());
-      book.front = {active == recentPage ? "最近的文件" : QFileInfo(markdownFilePath).completeBaseName(),
-                    text->currentMarkdown(), {}};
+      book.front = {currentDocumentTitle(), text->currentMarkdown(), {}};
     } else {
       if (!isTreeOwner(owner) || hiddenEntry(owner)) {
         error = "请先选择图鉴。";
@@ -4320,8 +4327,8 @@ public:
   void exportEpubDialog(Item *owner = nullptr) {
     if (!owner && !markdownFileMode && active != recentPage)
       owner = tree->currentItem();
-    auto name = owner ? owner->text(0) : QFileInfo(markdownFilePath).completeBaseName();
-    auto file = QFileDialog::getSaveFileName(this, "导出为 EPUB", entryBaseName(name) + ".epub",
+    const auto name = owner ? owner->text(0) : currentDocumentTitle();
+    auto file = QFileDialog::getSaveFileName(this, "导出为 EPUB", MdStore::exportBaseName(name) + ".epub",
                                              "EPUB 电子书 (*.epub)");
     if (file.isEmpty())
       return;

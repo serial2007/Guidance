@@ -190,7 +190,7 @@ protected:
                     QMarkdownTextEdit::canInsertFromMimeData(mime));
   }
   void insertFromMimeData(const QMimeData *mime) override {
-    insertSource(mime, preferences().value("pasteRichByDefault", true).toBool());
+    insertSource(mime, defaultPasteMode() != PasteMode::Plain);
   }
 private:
   void insertSource(const QMimeData *mime, bool preferMarkdown) {

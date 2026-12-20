@@ -29,12 +29,25 @@ inline void initializePreferences(QSettings &settings) {
       {"fontQueue", QStringList{QStringLiteral("宋体")}}, {"useFontQueue", false},
       {"englishFontOverride", "Times New Roman"}, {"codeFont", "Courier New"},
       {"bodyZoomFactor", 1.0}, {"sourceZoomFactor", 1.0},
+      {"pasteMode", "markdown"},
       {"codeWrap", "scroll"}, {"sourceWrap", false}, {"codeLineNumbers", true},
       {"codeBlockShading", true}, {"codeShading", false},
       {"firstColumnVisible", true}, {"secondColumnVisible", true},
       {"outlineWidth", 180}, {"markdownOutlineWidth", 253}};
   for (auto it = defaults.cbegin(); it != defaults.cend(); ++it)
     settings.setValue(it.key(), it.value());
+}
+
+enum class PasteMode { Rich, Markdown, Plain };
+inline PasteMode defaultPasteMode() {
+  const auto mode = preferences().value("pasteMode").toString();
+  if (mode == "markdown")
+    return PasteMode::Markdown;
+  if (mode == "plain")
+    return PasteMode::Plain;
+  if (mode == "rich")
+    return PasteMode::Rich;
+  return preferences().value("pasteRichByDefault", true).toBool() ? PasteMode::Rich : PasteMode::Plain;
 }
 
 inline void applyCursorBlink(bool enabled) {
@@ -511,6 +524,17 @@ public:
     ZoomMeta::setDisplayPointSize(f, points, ZoomMeta::factor(doc), computed);
   }
 
+  // Font controls use document points. Only the layout uses zoomed points.
+  double logicalSize(const QTextCharFormat &f) const {
+    if (FormulaMeta::isFormula(f) && f.doubleProperty(FormulaMeta::FontSize) > 0)
+      return f.doubleProperty(FormulaMeta::FontSize);
+    if (f.doubleProperty(MonoMeta::BasePointSize) > 0)
+      return f.doubleProperty(MonoMeta::BasePointSize);
+    const auto *doc = page->document();
+    const auto size = f.fontPointSize() > 0 ? f.fontPointSize() : doc->defaultFont().pointSizeF();
+    return size / ZoomMeta::factor(doc);
+  }
+
   void applyTextSize(double points) {
     auto cursor = page->textCursor();
     if (page->isReadOnly())
@@ -521,7 +545,8 @@ public:
     if (points > 0) {
       if (cursor.hasSelection() || !cursorInInlineCode(cursor))
         changeText([&](QTextCharFormat &f) {
-          ZoomMeta::setDisplayPointSize(f, points, ZoomMeta::factor(doc));
+          const auto zoom = ZoomMeta::factor(doc);
+          ZoomMeta::setDisplayPointSize(f, points * zoom, zoom);
           f.clearProperty(QTextFormat::FontSizeAdjustment);
         });
     } else if (cursor.hasSelection()) {
@@ -568,9 +593,9 @@ public:
       defaultDisplay = QFontInfo(page->font()).pointSizeF();
     auto targetFor = [&](double current) -> double {
       if (absolutePoints > 0)
-        return absolutePoints;
+        return absolutePoints * factor;
       const double base = current > 0.01 ? current : defaultDisplay;
-      const double next = nextSize(base);
+      const double next = nextSize(base / factor) * factor;
       return next > 0.01 ? next : base;
     };
     QList<Markdown::FormatChange> changes;
@@ -1007,9 +1032,7 @@ public:
       form.addRow("等宽字体", &family);
       QDoubleSpinBox points;
       points.setRange(5, 200);
-      const auto base = f.doubleProperty(MonoMeta::BasePointSize);
-      points.setValue(base > 0 ? base * ZoomMeta::factor(page->document()) :
-                      f.fontPointSize() > 0 ? f.fontPointSize() : page->document()->defaultFont().pointSizeF());
+      points.setValue(logicalSize(f));
       const double initial = points.value();
       auto *reset = sizeRow(&form, &points);
       QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
@@ -1064,15 +1087,8 @@ public:
         preferences()
             .value("fontSize", QFontInfo(QApplication::font()).pointSizeF())
             .toDouble();
-    if (selected && currentFormat.fontPointSize() > 0)
-      initialSize = currentFormat.fontPointSize();
-    if (selected && FormulaMeta::isFormula(currentFormat)) {
-      const double formulaSize =
-          FormulaMeta::displayFontSize(currentFormat,
-                                       ZoomMeta::factor(page->document()));
-      if (formulaSize > 0.01)
-        initialSize = formulaSize;
-    }
+    if (selected)
+      initialSize = logicalSize(currentFormat);
 
     QDialog dialog(page);
     dialog.setWindowTitle("字体选项");

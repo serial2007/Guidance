@@ -64,6 +64,10 @@ QString richFile(const QString &file) {
 QString entryBaseName(const QString &title) {
   QString name = title.trimmed();
   name.remove(QRegularExpression(QStringLiteral("^关于\\s*")));
+  return exportBaseName(name);
+}
+QString exportBaseName(const QString &title) {
+  QString name = title.trimmed();
   name.replace(QRegularExpression(QStringLiteral(R"([/\\:*?"<>|\x00-\x1f])")), "_");
   name.remove(QRegularExpression(QStringLiteral(R"(\.+$)")));
   name = name.trimmed();

@@ -20,6 +20,7 @@ int run(int argc, char **argv) {
   check(existing.allKeys().isEmpty(), "do not seed an existing empty profile");
   auto &settings = preferences();
   initializePreferences(settings);
+  check(defaultPasteMode() == PasteMode::Markdown, "new profile pastes Markdown");
   check(settings.value("cursorBlink").toBool(), "cursor blink enabled in a new profile");
   check(settings.value("fontSize").toDouble() == 12 &&
         settings.value("fontQueue").toStringList() == QStringList{"宋体"} &&

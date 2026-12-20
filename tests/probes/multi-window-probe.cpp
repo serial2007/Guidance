@@ -85,15 +85,45 @@ int run(int argc, char **argv) {
           "navigation does not enable editing");
   };
   checkBrowsing(*reader);
+  auto *markdown = action(*reader, "Markdown");
+  auto *mode = reader->findChild<QToolButton *>("markdownModeButton");
+  const bool originalMode = markdown->isChecked();
+  auto selectByKeyboard = [](auto *edit) {
+    auto cursor = edit->textCursor();
+    cursor.setPosition(3);
+    edit->setTextCursor(cursor);
+    QTest::keyClick(edit, Qt::Key_Left, Qt::ShiftModifier);
+    QTest::keyClick(edit, Qt::Key_Left, Qt::ShiftModifier);
+    check(edit->textCursor().anchor() == 3 && edit->textCursor().selectedText() == "ri",
+          "Shift+Left extends a read-only selection");
+    for (int i = 0; i < 4; ++i)
+      QTest::keyClick(edit, Qt::Key_Right, Qt::ShiftModifier);
+    check(edit->textCursor().anchor() == 3 && edit->textCursor().selectedText() == "gi",
+          "Shift+Right crosses the anchor and extends the other end");
+  };
+  auto switchView = [&] {
+    check(markdown->isEnabled() && mode && mode->isEnabled(), "readers can switch Markdown views");
+    mode->click();
+    check(markdown->isChecked() != originalMode &&
+          static_cast<WritingPage *>(preview)->pureMarkdown == !originalMode, "status button changes view");
+    markdown->trigger();
+    check(markdown->isChecked() == originalMode && preview->isReadOnly() && source->isReadOnly() &&
+          !action(*reader, "保存")->isEnabled() && !action(*reader, "加粗")->isEnabled(),
+          "switching back preserves read-only access");
+  };
+  switchView();
+  selectByKeyboard(preview);
   preview->selectAll();
   QTest::keyClicks(preview, "write");
   QTest::keyClick(preview, Qt::Key_Delete);
   check(preview->toPlainText() == "original", "no rich mutations");
   action(*reader, "源码")->trigger();
+  switchView();
   checkBrowsing(*reader);
   reader->activateWindow();
   source->setFocus();
   check(QTest::qWaitFor([&] { return source->hasFocus(); }), "source has focus");
+  selectByKeyboard(source);
   source->selectAll();
   QTest::keyClick(source, Qt::Key_Tab);
   QTest::keyClick(source, Qt::Key_X, Qt::ControlModifier);
@@ -102,8 +132,12 @@ int run(int argc, char **argv) {
   auto indicatorVisible = [](NotebookWindow &window) {
     auto *toggle = action(window, "只读模式");
     for (auto *button : window.menuBar()->cornerWidget()->findChildren<QToolButton *>())
-      if (button->defaultAction() == toggle)
+      if (button->text() == toggle->text()) {
+        check(!button->isCheckable() && !button->isDown(), "read-only label stays flat");
+        check(button->isEnabled() == toggle->isEnabled() && button->toolTip() == toggle->toolTip(),
+              "read-only label reflects access permissions");
         return button->isVisible();
+      }
     return false;
   };
   reader->resize(1800, 800);
@@ -111,6 +145,9 @@ int run(int argc, char **argv) {
   app.processEvents();
   check(!indicatorVisible(a) && action(a,"只读模式")->isVisible() && indicatorVisible(*reader),
          "only readers show the corner button, writable window keeps the menu action");
+  const auto shots = qEnvironmentVariable("GUIDANCE_GRID_SHOTS");
+  if (!shots.isEmpty())
+    reader->menuBar()->cornerWidget()->grab().save(QDir(shots).filePath("read-only-source.png"));
   toggle->trigger();
   check(toggle->isChecked() && source->isReadOnly(), "cannot steal lock");
   other->findChild<QTextEdit *>()->insertPlainText("independent");

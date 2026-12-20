@@ -9,11 +9,13 @@
 
 // Keep Qt's image sizing, missing-image handling and document resources.
 // Resample only for painting, at the actual output device's resolution.
-class DocumentImages final : public QObject, public QTextObjectInterface {
+class DocumentImages : public QObject, public QTextObjectInterface {
   Q_OBJECT
   Q_INTERFACES(QTextObjectInterface)
-  QTextObjectInterface *native;
   QCache<QString, QImage> scaled{16 * 1024}; // KiB per document
+
+protected:
+  QTextObjectInterface *native;
 
 public:
   explicit DocumentImages(QAbstractTextDocumentLayout *layout);

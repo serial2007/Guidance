@@ -27,6 +27,7 @@ inline bool markdownDocument(const QString &path) {
   return suffix.isEmpty() || (suffix != "txt" && suffix != "text" && suffix != "log" && supportedDocument(path));
 }
 QString documentTitle(const QString &path);
+QString exportBaseName(const QString &title);
 QString entryBaseName(const QString &title);
 QString allocateEntryFile(const QString &base, const QSet<QString> &used,
                           const QString &folder = QStringLiteral("main"), const QString &original = {});

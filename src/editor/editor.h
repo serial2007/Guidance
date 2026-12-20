@@ -67,7 +67,7 @@ private:
   bool grammarCheck = false;
   GrammarCheck::Engine grammarEngine;
   GrammarCheck::Exclusions exclusions{preferences()};
-  QList<GrammarCheck::Issue> grammarIssues, allGrammarIssues;
+  QList<GrammarCheck::Issue> grammarIssues;
   QTimer grammarTimer, grammarViewportTimer;
   bool applyingCodeHighlight = false;
   QString markdown, html;
@@ -577,6 +577,34 @@ private:
           edit->ensureCursorVisible();
           return true;
         }
+      }
+      // Qt offers word, line and page selection, but not all platforms
+      // bind paragraph and viewport boundaries in read-only editors.
+      if (documentView && edit->isReadOnly() && mods == (Qt::ControlModifier | Qt::ShiftModifier)) {
+        auto cursor = edit->textCursor();
+        switch (key->key()) {
+        case Qt::Key_Up:
+          cursor.movePosition(cursor.atBlockStart() ? QTextCursor::PreviousBlock : QTextCursor::StartOfBlock,
+                              QTextCursor::KeepAnchor);
+          break;
+        case Qt::Key_Down:
+          if (cursor.atBlockEnd())
+            cursor.movePosition(QTextCursor::NextBlock, QTextCursor::KeepAnchor);
+          cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+          break;
+        case Qt::Key_PageUp:
+        case Qt::Key_PageDown: {
+          const auto rect = edit->viewport()->rect();
+          const auto corner = key->key() == Qt::Key_PageUp ? rect.topLeft() : rect.bottomRight();
+          cursor.setPosition(edit->cursorForPosition(corner).position(), QTextCursor::KeepAnchor);
+          break;
+        }
+        default:
+          return false;
+        }
+        edit->setTextCursor(cursor);
+        edit->ensureCursorVisible();
+        return true;
       }
       if (key->key() == Qt::Key_Insert && mods == Qt::NoModifier) {
         if (!key->isAutoRepeat())
@@ -1326,21 +1354,7 @@ private:
       body = QFontInfo(page->font()).pointSizeF();
     return body * guidanceHeadingScale(level);
   }
-  static QString headingTitle(const QTextBlock &block) {
-    QString title;
-    for (auto it = block.begin(); !it.atEnd(); ++it) {
-      const auto fragment = it.fragment();
-      const auto format = fragment.charFormat();
-      if (FormulaMeta::isFormula(format))
-        title += format.stringProperty(FormulaMeta::Source);
-      else if (format.isImageFormat())
-        title += format.stringProperty(QTextFormat::ImageAltText);
-      else
-        title += fragment.text();
-    }
-    return title;
-  }
-  struct Heading { QTextBlock block; int level; QString title; };
+  using Heading = Markdown::Heading;
   QHash<QString, QString> sourceTitles;
   QString sourceReferences;
   QString sourceHeadingTitle(const QString &line) const {
@@ -1356,7 +1370,7 @@ private:
     Markdown::read(&parsed, masked + (line.contains('[') ? sourceReferences : QString()));
     if (line.contains("!["))
       splitHeadingImages(&parsed);
-    auto title = headingTitle(parsed.begin());
+    auto title = Markdown::headingTitle(parsed.begin());
     for (int i = 0; i < formulas.size(); ++i)
       title.replace(Formula::formulaPlaceholder(i, prefix), formulas[i].source);
     return title;
@@ -1403,6 +1417,7 @@ private:
       titles.insert(line, h.title);
     }
     sourceTitles = std::move(titles);
+    Markdown::arrangeHeadings(result);
     return result;
   }
   QTextCursor viewportStart() const {
@@ -1446,21 +1461,7 @@ private:
     outlineTimer.stop();
     const bool raw = inSource();
     auto *doc = raw ? source->document() : page->document();
-    QList<Heading> headings;
-    if (raw) {
-      headings = sourceHeadings(doc);
-    } else {
-      for (auto b = doc->begin(); b.isValid(); b = b.next()) {
-        const int level = b.blockFormat().headingLevel();
-        if (level > 0)
-          headings.append({b, level, headingTitle(b)});
-      }
-    }
-    for (auto &h : headings) {
-      h.title = h.title.replace(QChar::LineSeparator, ' ').replace('\n', ' ').trimmed();
-      if (h.title.isEmpty())
-        h.title = QStringLiteral("（空标题）");
-    }
+    const auto headings = raw ? sourceHeadings(doc) : Markdown::headings(doc);
 
     // Cursors follow their headings when text is inserted before them.
     // Preserve each branch independently, including duplicate titles.
@@ -1501,23 +1502,19 @@ private:
       empty->setFlags(Qt::NoItemFlags);
       return;
     }
-    QList<QTreeWidgetItem *> parents;
-    int index = 0;
+    QList<QTreeWidgetItem *> items;
     for (const auto &h : headings) {
-      while (!parents.isEmpty() && parents.last()->data(0, Qt::UserRole + 1).toInt() >= h.level)
-        parents.removeLast();
-      auto *parent = parents.isEmpty() ? outline->invisibleRootItem() : parents.last();
+      auto *parent = h.parent < 0 ? outline->invisibleRootItem() : items.at(h.parent);
       auto *item = new QTreeWidgetItem(parent, {h.title});
       item->setData(0, Qt::UserRole, QVariant::fromValue(QTextCursor(h.block)));
       item->setData(0, Qt::UserRole + 1, h.level);
       item->setToolTip(0, h.title);
       const int number = h.block.blockNumber();
-      item->setExpanded(expanded.isEmpty() ? previous.value(index, defaultOpen)
+      item->setExpanded(expanded.isEmpty() ? previous.value(items.size(), defaultOpen)
                                            : expanded.value(number, defaultOpen));
       if (number == current)
         outline->setCurrentItem(item);
-      parents.append(item);
-      ++index;
+      items.append(item);
     }
     outline->verticalScrollBar()->setValue(scroll);
     outlineSelectionTimer.start();
@@ -1950,7 +1947,6 @@ private:
       office->showGrammarCount(0, "语法检查：--");
     else
       office->showGrammarCount(-1);
-    allGrammarIssues.clear();
     grammarIssues.clear();
     page->setExtraSelections({});
   }
@@ -1960,17 +1956,19 @@ private:
       return;
     }
     grammarTimer.stop();
-    allGrammarIssues.clear();
-    grammarIssues.clear();
-    page->setExtraSelections({});
-    office->showGrammarCount(0, "语法检查：--");
     const bool privateEntry = office->currentEntryPrivate && office->currentEntryPrivate();
     grammarEngine.check(page->document(), preferences().value("grammarLanguage", "auto").toString(),
                         !privateEntry && !page->linkPage, force);
+    if (grammarEngine.issues().isEmpty() && grammarEngine.pending()) {
+      grammarIssues.clear();
+      page->setExtraSelections({});
+      office->showGrammarCount(0, "语法检查：--");
+    }
   }
   void refreshGrammarIssues() {
-    grammarIssues = exclusions.filter(allGrammarIssues);
-    office->showGrammarCount(grammarIssues.size());
+    grammarIssues = exclusions.filter(grammarEngine.issues());
+    office->showGrammarCount(grammarIssues.size(), grammarIssues.isEmpty() && grammarEngine.pending()
+                                                     ? QStringLiteral("语法检查：--") : QString());
     if (grammarIssues.isEmpty())
       page->setExtraSelections({});
     else
@@ -1998,17 +1996,23 @@ private:
       sel.cursor = QTextCursor(doc);
       sel.cursor.setPosition(issue.start);
       sel.cursor.setPosition(issue.end, QTextCursor::KeepAnchor);
-      sel.format.setUnderlineStyle(QTextCharFormat::WaveUnderline);
-      sel.format.setUnderlineColor(QColor("#e53935"));
+      sel.format.setProperty(WritingPage::GrammarWave, QColor("#e53935"));
       selections.append(sel);
     }
     page->setExtraSelections(selections);
   }
 
   void wirePageDocument() {
-    connect(page->document(), &QTextDocument::contentsChange, this, [this](int pos, int, int added) {
+    connect(page->document(), &QTextDocument::contentsChange, this, [this](int pos, int removed, int added) {
       if (loading || page->history.automatic)
         return;
+      if (grammarCheck && !isReadOnly() && pages->currentWidget() == page && (removed || added)) {
+        grammarEngine.edited(page->document(), pos, removed, added, page->history.previousBlock(pos));
+        if (grammarEngine.pending())
+          grammarTimer.start();
+        else
+          grammarTimer.stop();
+      }
       localCodeEdit = longFences.changed(page->document(), pos, added);
       if (!localCodeEdit)
         longFences.reset();
@@ -4343,7 +4347,7 @@ private:
           source->removeStyledText(false, key->key() == Qt::Key_Backspace))
         return true;
       if (key->key() == Qt::Key_V && mods == Qt::ControlModifier) {
-        source->pasteSelection(preferences().value("pasteRichByDefault", true).toBool());
+        source->pasteSelection(defaultPasteMode() != PasteMode::Plain);
         return true;
       }
       if ((key->key() == Qt::Key_Z || key->key() == Qt::Key_Y) &&
@@ -4398,6 +4402,11 @@ public:
       return;
     page->setReadOnly(on);
     source->setReadOnly(on);
+    if (on) {
+      // Qt's read-only preset only enables mouse selection.
+      page->setTextInteractionFlags(page->textInteractionFlags() | Qt::TextSelectableByKeyboard);
+      source->setTextInteractionFlags(source->textInteractionFlags() | Qt::TextSelectableByKeyboard);
+    }
     office->resetGrammarCheck();
     lineEndings->setEnabled(!on);
     formatButton->setEnabled(!on);
@@ -5135,16 +5144,8 @@ public:
         ++highlightGeneration;
         codeHighlightTimer.start(10);
       }
-      if (grammarCheck) {
-        if (!grammarTimer.isActive()) {
-          grammarEngine.stop(false);
-          allGrammarIssues.clear();
-          grammarIssues.clear();
-          page->setExtraSelections({});
-          office->showGrammarCount(0, "语法检查：--");
-        }
-        grammarTimer.start();
-      }
+      if (grammarCheck)
+        refreshGrammarIssues();
     });
     connect(source, &QMarkdownTextEdit::urlClicked, this, [this](const QString &href) {
       if (activateLink)
@@ -5313,35 +5314,16 @@ public:
       else if (auto *edit = plainEditor()) edit->cut();
       else page->cut();
     };
-    office->copyRich = [this] {
-      if (inSource()) source->copySelection(true);
+    office->copySelection = [this](bool rich) {
+      if (inSource()) source->copySelection(rich);
       else if (auto *edit = plainEditor()) edit->copy();
-      else page->copyRich();
-    };
-    office->copyPlain = [this] {
-      if (inSource()) source->copySelection(false);
-      else if (auto *edit = plainEditor()) edit->copy();
+      else if (rich) page->copyRich();
       else page->copyPlain();
     };
-    office->pasteRich = [this] {
-      if (inSource()) source->pasteSelection(true);
+    office->pasteSelection = [this](PasteMode mode) {
+      if (inSource()) source->pasteSelection(mode != PasteMode::Plain);
       else if (auto *edit = plainEditor()) edit->paste();
-      else page->pasteRich();
-    };
-    office->pasteMarkdown = [this] {
-      if (inSource()) {
-        source->pasteSelection(true);
-      } else if (auto *edit = plainEditor()) {
-        if (auto *mime = QApplication::clipboard()->mimeData())
-          edit->insertPlainText(mime->text());
-      } else {
-        page->pasteMarkdown();
-      }
-    };
-    office->pastePlain = [this] {
-      if (inSource()) source->pasteSelection(false);
-      else if (auto *edit = plainEditor()) edit->paste();
-      else page->pastePlain();
+      else page->pasteMime(QApplication::clipboard()->mimeData(), mode);
     };
     office->blockCursor = [this](bool on) {
       preferences().setValue("blockCursor", on);
@@ -5393,8 +5375,7 @@ public:
       if (!grammarIssues.isEmpty())
         grammarViewportTimer.start();
     });
-    grammarEngine.finished = [this](const auto &found, const auto &error) {
-      allGrammarIssues = found;
+    grammarEngine.finished = [this](const auto &error) {
       if (error.isEmpty())
         refreshGrammarIssues();
       else
@@ -5403,7 +5384,7 @@ public:
     exclusions.changed = [] {
       QToolTip::hideText();
       for (auto *widget : QApplication::allWidgets())
-        if (auto *editor = dynamic_cast<Editor *>(widget); editor && !editor->allGrammarIssues.isEmpty())
+        if (auto *editor = dynamic_cast<Editor *>(widget); editor && !editor->grammarEngine.issues().isEmpty())
           editor->refreshGrammarIssues();
     };
     page->grammarMenu = [this](QMenu &menu, int pos) {
@@ -5532,7 +5513,7 @@ public:
     formulaPanel->input->finish = [this](bool accept, bool before) {
       finishFormula(accept, before);
     };
-    connect(formulaPanel->download, &QPushButton::clicked, this, &Editor::downloadFormula);
+    connect(formulaPanel->download, &QToolButton::clicked, this, &Editor::downloadFormula);
     connect(page, &QTextEdit::cursorPositionChanged, this, [this] {
       taskSeparatorPending = false;
       if (page->textCursor().position() == delimiterEnd && !page->textCursor().hasSelection())

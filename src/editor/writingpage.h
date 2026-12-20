@@ -1456,6 +1456,7 @@ public:
     spaceBodyLines(first, stop, false);
     for (auto b = first; b.isValid() && b != stop; b = b.next()) {
       document()->documentLayout()->blockBoundingRect(b);
+      Justify::finish(b);
       alignBodyBaselines(b);
     }
   }
@@ -1628,9 +1629,11 @@ public:
       finishDeferredLayout();
     spaceBodyLines(first, stop);
     for (auto b = first; b.isValid() && b != stop; b = b.next()) {
-      if (!b.blockFormat().hasProperty(LayoutMeta::BodyLeading))
+      const auto format = b.blockFormat();
+      if (!format.hasProperty(LayoutMeta::BodyLeading) && !format.alignment().testFlag(Qt::AlignJustify))
         continue;
       doc->documentLayout()->blockBoundingRect(b);
+      Justify::finish(b);
       alignBodyBaselines(b);
     }
     if (stop.isValid())
@@ -3341,7 +3344,7 @@ public:
     splitHeadingImages(&fragment);
     return Markdown::write(&fragment, true).trimmed();
   }
-  enum class Paste { Rich, Markdown, Plain };
+  using Paste = PasteMode;
   void pasteRich() { pasteMime(QApplication::clipboard()->mimeData(), Paste::Rich); }
   void pasteMarkdown() { pasteMime(QApplication::clipboard()->mimeData(), Paste::Markdown); }
   void pastePlain() { pasteMime(QApplication::clipboard()->mimeData(), Paste::Plain); }
@@ -4322,10 +4325,7 @@ public:
       return;
     }
     if (ctrlOnly && event->key() == Qt::Key_V) {
-      if (preferences().value("pasteRichByDefault", true).toBool())
-        pasteRich();
-      else
-        pastePlain();
+      pasteMime(QApplication::clipboard()->mimeData(), defaultPasteMode());
       return;
     }
     if (event->matches(QKeySequence::Cut)) {
@@ -4624,8 +4624,7 @@ public:
            QTextEdit::canInsertFromMimeData(data);
   }
   void insertFromMimeData(const QMimeData *data) override {
-    pasteMime(data, preferences().value("pasteRichByDefault", true).toBool()
-                        ? Paste::Rich : Paste::Plain);
+    pasteMime(data, defaultPasteMode());
   }
   bool pasteImageFiles(const QList<QUrl> &urls) {
     auto c = textCursor();
@@ -4784,6 +4783,58 @@ public:
       }
     }
   }
+  static constexpr int GrammarWave = QTextFormat::UserProperty + 126;
+
+  void drawGrammarWaves(const QRect &dirty) {
+    const auto selections = extraSelections();
+    if (selections.isEmpty())
+      return;
+    auto *bar = horizontalScrollBar();
+    const QPoint scroll(isRightToLeft() ? bar->maximum() - bar->value() : bar->value(),
+                        verticalScrollBar()->value());
+    QPainter painter(viewport());
+    painter.setRenderHint(QPainter::Antialiasing);
+    // Qt tiles a 1x pixmap for WaveUnderline. Trace the curve directly on
+    // the viewport at its native DPR, retaining the font's baseline offset.
+    for (const auto &sel : selections) {
+      if (!sel.format.hasProperty(GrammarWave) || !sel.cursor.hasSelection())
+        continue;
+      const int start = sel.cursor.selectionStart(), end = sel.cursor.selectionEnd();
+      const auto color = sel.format.property(GrammarWave).value<QColor>();
+      for (auto b = document()->findBlock(start); b.isValid() && b.position() < end; b = b.next()) {
+        const auto box = document()->documentLayout()->blockBoundingRect(b).translated(-scroll);
+        if (!box.intersects(dirty) || !b.layout()->preeditAreaText().isEmpty())
+          continue;
+        const int from = qMax(0, start - b.position());
+        const int to = qMin(b.length() - 1, end - b.position());
+        if (to <= from)
+          continue;
+        for (const auto &run : b.layout()->glyphRuns(from, to - from)) {
+          const auto bounds = run.boundingRect().translated(box.topLeft());
+          if (!bounds.intersects(dirty) || run.positions().isEmpty())
+            continue;
+          const auto font = run.rawFont();
+          const auto radius = qMax(1., qMin(qMax(font.underlinePosition(), font.lineThickness()),
+                                             (font.descent() - 1) / 2));
+          const auto half = qMax(2., radius * 1.618);
+          const auto y = box.top() + run.positions().first().y() + 1 + radius;
+          const auto pen = qMax(1. / painter.device()->devicePixelRatioF(),
+                                qMin(font.lineThickness(), .8 * radius));
+          painter.setPen(QPen(color, pen, Qt::SolidLine, Qt::FlatCap));
+          painter.save();
+          painter.setClipRect(QRectF(bounds.left(), y - radius - pen, bounds.width(), 2 * (radius + pen)));
+          const auto left = qMax(bounds.left(), qreal(dirty.left()) - pen);
+          const auto right = qMin(bounds.right(), qreal(dirty.right() + 1) + pen);
+          qreal x = bounds.left() + qFloor((left - bounds.left()) / (2 * half)) * 2 * half;
+          QPainterPath wave(QPointF(x, y));
+          for (qreal dy = -radius; x < right; x += half, dy = -dy)
+            wave.quadTo(x + half / 2, y + dy, x + half, y);
+          painter.drawPath(wave);
+          painter.restore();
+        }
+      }
+    }
+  }
   void drawCodeNumbers() {
     if (!codeGutter)
       return;
@@ -4853,6 +4904,7 @@ public:
     drawCodeNumbers();
     if (mayHaveObjects)
       drawFormulaVectorOverlay(event->region());
+    drawGrammarWaves(event->rect());
     if (tabbed && centeredCursorOn) {
       QPainter painter(viewport());
       painter.fillRect(tabCaret, palette().text());

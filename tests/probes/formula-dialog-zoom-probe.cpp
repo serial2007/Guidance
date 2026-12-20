@@ -26,7 +26,7 @@ int run(int argc,char**argv){
     auto*edit=dlg->findChild<QPlainTextEdit*>("formulaSource");req(edit,"source");
     auto *options=d.findChild<QWidget*>("formulaOptions");
     req(options && !dlg->isAncestorOf(options),"options in toolbar");
-    auto *formulaBar=d.findChild<QToolBar*>("formulaToolbar");
+    auto *formulaBar=d.findChild<QToolBar*>("formulaToolGroup");
     auto *formatBar=d.findChild<QToolBar*>("formatToolbar");
     req(formulaBar && formulaBar->isAncestorOf(options) && options->isVisible() &&
         options->isEnabled(),"formula controls in active context toolbar");

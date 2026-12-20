@@ -38,21 +38,32 @@ QStringList command();
 void loadLanguages(QMenu *menu, const QString &selected, std::function<void(QString)> changed);
 
 class Worker;
+struct Passage {
+  int start, end; // Document offsets, including the last paragraph separator.
+  QString text;
+};
 class Engine : public QObject {
   QThread thread;
   Worker *worker = nullptr;
   quint64 generation = 0;
   QTimer snapshotTimer;
-  QString prose, language;
-  bool useDisk = false, rebuild = false;
+  QString language;
+  bool useDisk = false, rebuild = false, full = true, running = false;
+  QList<Passage> dirty;
+  QList<Issue> results;
+  qsizetype passage = 0;
   QTextBlock block;
   void snapshot();
-  void submit(const QString &text, const QString &language);
+  void submit();
+  void cancel(bool clearCache = false);
 public:
   Engine();
   ~Engine() override;
-  std::function<void(const QList<Issue> &, const QString &)> finished;
+  std::function<void(const QString &)> finished;
+  const QList<Issue> &issues() const { return results; }
+  bool pending() const { return full || !dirty.isEmpty(); }
+  void edited(QTextDocument *doc, int pos, int removed, int added, const QTextBlock &old);
   void check(QTextDocument *doc, const QString &language, bool disk = false, bool force = false);
-  void stop(bool clearCache = true);
+  void stop();
 };
 } // namespace GrammarCheck

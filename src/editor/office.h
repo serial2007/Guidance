@@ -1,7 +1,10 @@
 #pragma once
 #include "editor/formattoolbar.h"
+#include "editor/exportlayout.h"
 #include "editor/officecontrols.h"
 #include "editor/grammarcheck.h"
+#include "storage/pdfoutline.h"
+#include <QPdfWriter>
 
 class Office : public QWidget {
 public:
@@ -139,7 +142,6 @@ private:
   QAction *painter = nullptr;
   QAction *zhIndent = nullptr;
   QAction *markdownModeAction = nullptr;
-  bool styleDisabled = false;
   QToolButton *markdownModeButton = nullptr;
   QList<QAction *> pureDisabledActions, viewFormatActions;
   // A repeating tool and the sampled format brush share one selection mode.
@@ -830,7 +832,8 @@ public:
     preferences().sync();
     return true;
   }
-  static void prepareExportResources(QTextDocument *doc) {
+  enum class ExportTarget { Odt, Html, Pdf };
+  static void prepareExportResources(QTextDocument *doc, ExportTarget target = ExportTarget::Odt) {
     if (!doc)
       return;
     Formula::flushAssets();
@@ -846,6 +849,8 @@ public:
         const QUrl resolved =
             url.isRelative() ? doc->baseUrl().resolved(url) : url;
         if (FormulaMeta::isFormula(format)) {
+          if (target == ExportTarget::Pdf)
+            continue;
           const auto imgFmt = format.toImageFormat();
           const QSize target(qMax(1, qRound(imgFmt.width() * 4)),
                              qMax(1, qRound(imgFmt.height() * 4)));
@@ -880,21 +885,22 @@ public:
       return src;
     return {};
   }
-  static std::unique_ptr<QTextDocument> exportDocument(QTextDocument *doc, bool embedAll = false) {
+  static std::unique_ptr<QTextDocument> exportDocument(QTextDocument *doc, ExportTarget target = ExportTarget::Odt) {
     auto copy = Markdown::cloneDocument(doc, true);
     copy->setBaseUrl(doc->baseUrl());
-    Formula::embedForExport(copy.get(), embedAll);
-    prepareExportResources(copy.get());
+    ExportLayout::resetCanvas(copy.get());
+    if (target == ExportTarget::Pdf)
+      new ExportLayout::PdfImages(copy->documentLayout());
+    else
+      Formula::embedForExport(copy.get(), target == ExportTarget::Html);
+    prepareExportResources(copy.get(), target);
     return copy;
   }
-  static void printPdfScaled(QTextDocument *doc, QPrinter &pdf,
-                             double scale) {
-    auto copy = exportDocument(doc);
-    if (qAbs(scale - 1.0) < 0.005) {
-      copy->print(&pdf);
-      return;
-    }
-    const QRectF pagePixels = pdf.pageLayout().paintRectPixels(pdf.resolution());
+  static bool printPdfScaled(QTextDocument *doc, QPagedPaintDevice &pdf, double scale,
+                             QList<PdfOutline::Mark> *marks = nullptr) {
+    auto copy = exportDocument(doc, ExportTarget::Pdf);
+    const int dpi = pdf.logicalDpiY();
+    const QRectF pagePixels = pdf.pageLayout().paintRectPixels(dpi);
     const qreal pageW = qMax(1.0, pagePixels.width());
     const qreal pageH = qMax(1.0, pagePixels.height());
     auto *layout = copy->documentLayout();
@@ -905,26 +911,72 @@ public:
         sourceDevice ? qMax(1, sourceDevice->logicalDpiY()) : 96;
     const qreal combinedX = (pdf.logicalDpiX() / sourceDpiX) * scale;
     const qreal combinedY = (pdf.logicalDpiY() / sourceDpiY) * scale;
-    const QSizeF pageDoc(pageW / combinedX, pageH / combinedY);
-    copy->setPageSize(pageDoc);
+    // Keep QTextDocument::print's 2 cm inner margins and page numbers.
+    // Paginate once at the requested scale, before drawing any pages.
+    const auto margin = std::min({dpi * 20. / 25.4, pageW / 5, pageH / 5});
+    // Qt paginates on a 1/64-pixel grid. Use that exact height for clipping
+    // too, or the top scanline of the next page can leak onto this page.
+    const QSizeF pageDoc((pageW - 2 * margin) / combinedX,
+                         qFloor((pageH - 2 * margin) / combinedY * 64) / 64.);
+    ExportLayout::paginate(copy.get(), pageDoc);
+    const int pageCount = copy->pageCount();
+    if (marks) {
+      const auto headings = Markdown::headings(copy.get());
+      const auto height = pdf.pageLayout().fullRectPoints().height();
+      for (const auto &h : headings) {
+        const auto *lines = h.block.layout();
+        const auto y = layout->blockBoundingRect(h.block).top() +
+                       (lines->lineCount() ? lines->lineAt(0).y() : 0.);
+        const int index = qBound(0, qFloor(y / pageDoc.height()), pageCount - 1);
+        const auto offset = (y - index * pageDoc.height()) * combinedY;
+        const auto top = height - (pagePixels.top() + margin + offset) * 72. / dpi;
+        marks->append({h.title, h.parent, index, qBound(0., top, qreal(height))});
+      }
+    }
     QPainter painter;
     if (!painter.begin(&pdf))
-      return;
-    const qreal totalHeight = copy->size().height();
-    const int pageCount =
-        qMax(1, int(std::ceil(totalHeight / qMax(1.0, pageDoc.height()))));
+      return false;
+    const auto ranges = pdf.pageRanges();
+    bool first = true;
     QAbstractTextDocumentLayout::PaintContext ctx;
+    ctx.palette.setColor(QPalette::Text, Qt::black);
     for (int i = 0; i < pageCount; ++i) {
-      if (i > 0)
-        pdf.newPage();
+      if (!ranges.isEmpty() && !ranges.contains(i + 1))
+        continue;
+      if (!first && !pdf.newPage())
+        return false;
+      first = false;
       painter.save();
-      painter.setClipRect(QRectF(0, 0, pageW, pageH));
-      painter.translate(0, -i * pageDoc.height() * combinedY);
+      painter.translate(margin, margin);
       painter.scale(combinedX, combinedY);
+      painter.translate(0, -i * pageDoc.height());
+      const QRectF view(QPointF(0, i * pageDoc.height()), pageDoc);
+      ctx.clip = view.adjusted(0, 0, 0, -1. / 64);
+      painter.setClipRect(view);
       layout->draw(&painter, ctx);
       painter.restore();
+      painter.setFont(copy->defaultFont());
+      painter.drawText(QRectF(margin, pageH - margin, pageW - 2 * margin, margin),
+                       Qt::AlignRight | Qt::AlignVCenter, QString::number(i + 1));
     }
-    painter.end();
+    return painter.end();
+  }
+  static bool exportPdf(QTextDocument *doc, const QString &name, const QPageLayout &layout,
+                        double scale, const QString &title) {
+    QTemporaryFile temp;
+    if (!temp.open())
+      return false;
+    QList<PdfOutline::Mark> marks;
+    {
+      QPdfWriter pdf(&temp);
+      pdf.setPageLayout(layout);
+      pdf.setTitle(title);
+      if (!printPdfScaled(doc, pdf, scale, &marks))
+        return false;
+      if (marks.isEmpty())
+        marks.append({title, -1, 0, qreal(layout.fullRectPoints().height())});
+    }
+    return PdfOutline::save(temp, name, marks);
   }
   void exportFile(QString type) {
     double pdfScale = 1.0;
@@ -932,8 +984,8 @@ public:
       if (!askScaleDialog("导出 PDF", "pdfExportScale", pdfScale))
         return;
     }
-    auto name = QFileDialog::getSaveFileName(this, "导出当前词条",
-                                             "日记." + type, "*." + type);
+    const auto stem = MdStore::exportBaseName(currentEntryName ? currentEntryName() : QString());
+    auto name = QFileDialog::getSaveFileName(this, "导出当前词条", stem + "." + type, "*." + type);
     if (name.isEmpty())
       return;
     if (!name.endsWith("." + type, Qt::CaseInsensitive))
@@ -946,22 +998,20 @@ public:
     auto *doc = page->document();
     std::unique_ptr<QTextDocument> copy;
     if (type == "html" || type == "odt") {
-      copy = exportDocument(doc, type == "html");
+      copy = exportDocument(doc, type == "html" ? ExportTarget::Html : ExportTarget::Odt);
       doc = copy.get();
     }
     if (type == "pdf") {
-      QPrinter pdf(QPrinter::HighResolution);
-      pdf.setOutputFormat(QPrinter::PdfFormat);
-      pdf.setPageLayout(printer().pageLayout());
-      pdf.setOutputFileName(name);
-      printPdfScaled(doc, pdf, pdfScale);
-      if (pdf.printerState() == QPrinter::Error || !QFileInfo::exists(name))
+      if (!exportPdf(doc, name, printer().pageLayout(), pdfScale, stem))
         QMessageBox::warning(this, "导出失败", name);
       return;
     }
     QSaveFile file(name);
     bool ok = file.open(QIODevice::WriteOnly);
     if (ok && type == "odt") {
+      // Qt's ODF writer converts pixels at 96 dpi and emits fixed image frames.
+      const auto mm = printer().pageLayout().paintRect(QPageLayout::Millimeter).size();
+      ExportLayout::fitImages(doc, (mm - QSizeF(40, 40)) * (96. / 25.4));
       QByteArray data;
       QBuffer buffer(&data);
       QTextDocumentWriter writer(&buffer, "ODF");
@@ -969,6 +1019,7 @@ public:
     } else if (ok) {
       QString result = type == "html" ? doc->toHtml() : exportText(type == "md");
       if (type == "html") {
+        result.replace("</head>", "<style>" + ImageMeta::exportCss + "</style></head>");
         QMimeDatabase mimeDb;
         for (auto b = doc->begin(); b.isValid(); b = b.next())
           for (auto i = b.begin(); !i.atEnd(); ++i) {
@@ -1502,7 +1553,7 @@ public:
     edit.beginEditBlock();
     if (edit.hasSelection() || Markdown::code(edit.block()) ||
         edit.charFormat().fontFixedPitch() || FormulaMeta::isFormula(edit.charFormat()))
-      formatting->changeCodeFontSizes([](double) { return 0.0; }, points);
+      formatting->changeCodeFontSizes({}, brushPoints);
     if (edit.hasSelection() || canCopyFormat())
       formatting->changeText([&](auto &f) { f = style; });
     edit.endEditBlock();
@@ -1602,28 +1653,6 @@ public:
       return families.isEmpty() ? QStringLiteral("A")
                                 : QStringLiteral("F:") + families.join(",");
     };
-    auto displaySize = [&](const QTextCharFormat &format) {
-      if (FormulaMeta::isFormula(format)) {
-        const double value = FormulaMeta::displayFontSize(
-            format, ZoomMeta::factor(doc));
-        if (value > 0.1)
-          return value;
-      } else if (format.hasProperty(MonoMeta::BasePointSize) &&
-                 format.property(MonoMeta::BasePointSize).toDouble() >
-                     0.1) {
-        const double value =
-            format.property(MonoMeta::BasePointSize).toDouble() *
-            ZoomMeta::factor(doc);
-        if (value > 0.1)
-          return value;
-      } else if (format.fontPointSize() > 0.1) {
-        return format.fontPointSize();
-      }
-      double fallback = defaultFont().pointSizeF();
-      if (fallback <= 0.1)
-        fallback = defaultPointSize();
-      return fallback;
-    };
     QStringList familySignatures;
     QVector<QPair<QString, QTextCharFormat>> familySamples;
     QSet<qint64> sizeKeys;
@@ -1643,7 +1672,7 @@ public:
             sampleColors(format);
           if (format.isImageFormat() && !FormulaMeta::isFormula(format))
             continue;
-          const double size = displaySize(format);
+          const double size = formatting->logicalSize(format);
           if (size > 0.1) {
             sizeKeys.insert(qRound64(size * 10.0));
             if (minSelectedSize <= 0.0 || size < minSelectedSize)
@@ -1681,7 +1710,7 @@ public:
         double shownSize =
             c.hasSelection() && !sizeKeys.isEmpty()
                 ? minSelectedSize
-                : displaySize(f);
+                : formatting->logicalSize(f);
         if (shownSize <= 0.1)
           shownSize = defaultPointSize();
         size->setCurrentText(formatFontSizeValue(shownSize));
@@ -1806,8 +1835,9 @@ public:
   std::function<void(const QString &, const QString &)> insertCodeBlock;
   std::function<void(bool)> setFitLargeImages, setFitLargeTables, setSourceNumbers;
   std::function<void()> toggleSourceWrap;
-  std::function<void()> cutSelection, copyRich, copyPlain, pasteRich, pasteMarkdown,
-      pastePlain;
+  std::function<void()> cutSelection;
+  std::function<void(bool)> copySelection;
+  std::function<void(PasteMode)> pasteSelection;
   std::function<bool(const QString &)> chooseDataLocation;
   std::function<void(bool)> blockCursor;
   QAction *navAction = nullptr;
@@ -1820,10 +1850,8 @@ public:
   QToolButton *painterModeButton() const { return paintIndicator; }
   QMenuBar *menuWidget() const { return menus; }
   void disableHtml(bool disabled) {
-    styleDisabled = disabled;
-    const bool enabled = !disabled && !page->isReadOnly();
-    markdownModeAction->setEnabled(enabled);
-    markdownModeButton->setEnabled(enabled);
+    markdownModeAction->setEnabled(!disabled);
+    markdownModeButton->setEnabled(!disabled);
   }
   void setPureMarkdownMode(bool on) {
     if (markdownModeAction) {
@@ -1930,7 +1958,6 @@ public:
       action->setEnabled(writable);
     for (auto *control : replaceControls)
       control->setEnabled(writable);
-    disableHtml(styleDisabled);
     setPlainEditing(plainEditing);
   }
   void build(QVBoxLayout *layout, QWidget *sourceControls, FlowToolBar *format, FlowToolBar *extra,
@@ -1961,10 +1988,12 @@ public:
     extra->setObjectName("insertToolbar");
     zoom->setObjectName("zoomToolbar");
     format->setObjectName("formatToolbar");
-    tables->setObjectName("tableToolbar");
-    code->setObjectName("codeToolbar");
-    inlineTools->setObjectName("inlineToolbar");
-    formulaBar->setObjectName("formulaToolbar");
+    // restoreState searches nested toolbars too. Reusing former dock names
+    // would reserve an independent slot as soon as a group becomes visible.
+    tables->setObjectName("tableToolGroup");
+    code->setObjectName("codeToolGroup");
+    inlineTools->setObjectName("inlineToolGroup");
+    formulaBar->setObjectName("formulaToolGroup");
     formulaBar->setWindowTitle("公式操作");
     formulaBar->hide();
     zoom->setWindowTitle("缩放");
@@ -2062,10 +2091,9 @@ public:
       printPdfScaled(page->document(), printer(), scale);
     })->setShortcut(QKeySequence::Print);
     standardAction(file, "打印预览", "document-print-preview", [this] {
-      auto copy = exportDocument(page->document());
       QPrintPreviewDialog preview(&printer(), this);
       connect(&preview, &QPrintPreviewDialog::paintRequested, &preview,
-              [&](QPrinter *device) { copy->print(device); });
+              [this](QPrinter *device) { printPdfScaled(page->document(), *device, 1.0); });
       preview.exec();
       page->viewport()->update();
     });
@@ -2077,70 +2105,56 @@ public:
     writeActions << standardAction(edit, "剪切", "edit-cut", [this] {
       cutSelection ? cutSelection() : page->cut();
     });
-    auto copyDefault = [this] {
-      if (preferences().value("copyRichByDefault", true).toBool()) {
-        if (copyRich)
-          copyRich();
-        else
-          page->copy();
-      } else if (copyPlain) {
-        copyPlain();
-      } else {
-        QApplication::clipboard()->setText(
-            page->textCursor().selectedText().replace(QChar::ParagraphSeparator,
-                                                      '\n'));
-      }
-    };
-    auto pasteDefault = [this] {
-      if (preferences().value("pasteRichByDefault", true).toBool()) {
-        if (pasteRich)
-          pasteRich();
-        else
-          page->paste();
-      } else if (pastePlain) {
-        pastePlain();
-      } else {
-        page->insertPlainText(QApplication::clipboard()->text());
-      }
-    };
-    standardAction(edit, "复制", "edit-copy", copyDefault);
-    writeActions << standardAction(edit, "粘贴", "edit-paste", pasteDefault);
+    standardAction(edit, "复制", "edit-copy", [this] {
+      copySelection(preferences().value("copyRichByDefault", true).toBool());
+    });
+    writeActions << standardAction(edit, "粘贴", "edit-paste", [this] {
+      pasteSelection(defaultPasteMode());
+    });
     auto *clipboard = edit->addMenu("复制与粘贴方式");
-    clipboard->addAction("复制（保留格式）", this, [this] {
-      if (copyRich)
-        copyRich();
-      else
-        page->copy();
-    });
-    clipboard->addAction("复制为纯文本", this, [this] {
-      if (copyPlain)
-        copyPlain();
-      else
-        QApplication::clipboard()->setText(
-            page->textCursor().selectedText().replace(QChar::ParagraphSeparator,
-                                                      '\n'));
-    });
+    clipboard->addAction("复制（保留格式）", this, [this] { copySelection(true); });
+    clipboard->addAction("复制为纯文本", this, [this] { copySelection(false); });
     clipboard->addSeparator();
     writeActions << clipboard->addAction("粘贴（保留格式）", this, [this] {
-      if (pasteRich)
-        pasteRich();
-      else
-        page->paste();
+      pasteSelection(PasteMode::Rich);
     });
     writeActions << clipboard->addAction("粘贴为 Markdown", this, [this] {
-      if (pasteMarkdown)
-        pasteMarkdown();
-      else if (pasteRich)
-        pasteRich();
-      else
-        page->insertPlainText(QApplication::clipboard()->text());
+      pasteSelection(PasteMode::Markdown);
     });
     writeActions << clipboard->addAction("粘贴为纯文本", this, [this] {
-      if (pastePlain)
-        pastePlain();
-      else
-        page->insertPlainText(QApplication::clipboard()->text());
+      pasteSelection(PasteMode::Plain);
     });
+    clipboard->addSeparator();
+    auto addDefaultMenu = [clipboard](bool copy) {
+      auto *menu = clipboard->addMenu(copy ? "默认复制方式" : "默认粘贴方式");
+      auto *group = new QActionGroup(menu);
+      for (auto mode : {PasteMode::Rich, PasteMode::Markdown, PasteMode::Plain}) {
+        if (copy && mode == PasteMode::Markdown)
+          continue;
+        auto *choice = menu->addAction(mode == PasteMode::Rich ? "保留格式" :
+                                       mode == PasteMode::Markdown ? "Markdown 格式" : "纯文本");
+        choice->setCheckable(true);
+        group->addAction(choice);
+        auto update = [choice, copy, mode] {
+          choice->setChecked(copy ? preferences().value("copyRichByDefault", true).toBool() ==
+                                        (mode == PasteMode::Rich)
+                                  : defaultPasteMode() == mode);
+        };
+        update();
+        connect(menu, &QMenu::aboutToShow, choice, update);
+        connect(choice, &QAction::triggered, menu, [copy, mode] {
+          if (copy)
+            preferences().setValue("copyRichByDefault", mode == PasteMode::Rich);
+          else
+            preferences().setValue("pasteMode", mode == PasteMode::Rich ? "rich" :
+                                                mode == PasteMode::Markdown ? "markdown" : "plain");
+          preferences().sync();
+        });
+      }
+      return menu;
+    };
+    auto *copyDefault = addDefaultMenu(true);
+    auto *pasteDefault = addDefaultMenu(false);
     edit->addAction("全选", this, [this] {
       selectAllActive();
       focusActive();
@@ -2151,22 +2165,8 @@ public:
     writeActions << edit->addAction("粘贴格式", QKeySequence("Ctrl+Shift+V"), this, &Office::applyBrush);
     edit->addSeparator();
     auto *options = new QMenu("编辑选项", edit);
-    auto *copyRichDefault = options->addAction("复制默认保留格式");
-    copyRichDefault->setCheckable(true);
-    copyRichDefault->setChecked(
-        preferences().value("copyRichByDefault", true).toBool());
-    connect(copyRichDefault, &QAction::toggled, this, [](bool on) {
-      preferences().setValue("copyRichByDefault", on);
-      preferences().sync();
-    });
-    auto *pasteRichDefault = options->addAction("粘贴默认保留格式");
-    pasteRichDefault->setCheckable(true);
-    pasteRichDefault->setChecked(
-        preferences().value("pasteRichByDefault", true).toBool());
-    connect(pasteRichDefault, &QAction::toggled, this, [](bool on) {
-      preferences().setValue("pasteRichByDefault", on);
-      preferences().sync();
-    });
+    options->addMenu(copyDefault);
+    options->addMenu(pasteDefault);
     auto *copyPasted = options->addAction("粘贴图片复制到素材目录");
     copyPasted->setCheckable(true);
     copyPasted->setChecked(preferences().value("copyPastedImages", true).toBool());
@@ -2577,22 +2577,17 @@ public:
         changeFont(true, formatFontSizeValue(qBound(5.0, nextFor(defaultPointSize(), up), 200.0)));
         return;
       }
-      double fallback = page->document()->defaultFont().pointSizeF();
-      if (fallback <= 0)
-        fallback = preferences().value("fontSize", 11.0).toDouble();
       const double zoom = ZoomMeta::factor(page->document());
       auto c = page->textCursor();
       const auto resize = [&](double current) { return nextFor(current, up); };
+      const auto resizeText = [&](QTextCharFormat &f) {
+        ZoomMeta::setDisplayPointSize(f, resize(formatting->logicalSize(f)) * zoom, zoom);
+        f.clearProperty(QTextFormat::FontSizeAdjustment);
+      };
       if (c.hasSelection()) {
         c.beginEditBlock();
         formatting->changeCodeFontSizes(resize);
-        formatting->changeSelection(
-            [&](QTextCharFormat &f) {
-              const double current =
-                  f.fontPointSize() > 0 ? f.fontPointSize() : fallback;
-              ZoomMeta::setDisplayPointSize(f, nextFor(current, up), zoom);
-              f.clearProperty(QTextFormat::FontSizeAdjustment);
-            });
+        formatting->changeSelection(resizeText);
         c.endEditBlock();
       } else if (Markdown::code(c.block()) ||
                  formatting->cursorInInlineCode(c) ||
@@ -2600,9 +2595,7 @@ public:
         formatting->changeCodeFontSizes(resize);
       } else if (Markdown::supportsScriptFont(c.charFormat())) {
         QTextCharFormat f = c.charFormat();
-        const double current = f.fontPointSize() > 0 ? f.fontPointSize() : fallback;
-        ZoomMeta::setDisplayPointSize(f, nextFor(current, up), zoom);
-        f.clearProperty(QTextFormat::FontSizeAdjustment);
+        resizeText(f);
         page->setCurrentCharFormat(f);
       }
       if (reflowPage)
@@ -3050,7 +3043,7 @@ public:
         }
       });
     }
-    writeActions << markdownModeAction << overwriteAction;
+    writeActions << overwriteAction;
     // Capture only the editor commands. NotebookWindow adds the navigation buttons
     // to the same toolbar after build(), and they never require write access.
     QList<QAction *> bodyActions;

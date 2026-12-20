@@ -15,6 +15,21 @@ int run(int argc, char **argv) {
   QTemporaryDir tmp;
   dataDirectory() = tmp.path();
   preferences().setValue("fontSize", 14);
+  {
+    QMainWindow legacy;
+    for (auto name : {"standardToolbar", "insertToolbar", "zoomToolbar", "formatToolbar",
+                      "tableToolbar", "codeToolbar", "inlineToolbar", "formulaToolbar"}) {
+      if (QString(name) == "formatToolbar")
+        legacy.addToolBarBreak();
+      auto *bar = legacy.addToolBar(name);
+      bar->setObjectName(name);
+      bar->addAction("command");
+    }
+    legacy.resize(1250, 760);
+    legacy.show();
+    app.processEvents();
+    preferences().setValue("toolbars", legacy.saveState());
+  }
   NotebookWindow notebook(tmp.path());
   check(notebook.start(), "startup");
   notebook.resize(1250, 760);
@@ -25,7 +40,7 @@ int run(int argc, char **argv) {
     if ((ed = dynamic_cast<Editor *>(w)))
       break;
   auto *page = dynamic_cast<WritingPage *>(notebook.findChild<QTextEdit *>());
-  auto *toolbar = notebook.findChild<QToolBar *>("inlineToolbar");
+  auto *toolbar = notebook.findChild<QToolBar *>("inlineToolGroup");
   check(page && toolbar && ed, "controls");
   auto trigger = [&](const QString &name) {
     const auto actions = name == "转为正文" ? toolbar->actions() : notebook.findChildren<QAction *>();
@@ -42,6 +57,66 @@ int run(int argc, char **argv) {
     ed->load(source, "");
     app.processEvents();
   };
+  load("执行 `count++`，再执行 `count--`。");
+  page->selectAll();
+  app.processEvents();
+  auto *formats = notebook.findChild<QToolBar *>("formatToolbar");
+  check(formats && toolbar->isVisible() && formats->width() == notebook.width(),
+        "selecting inline code keeps the full format row after restoring an old layout");
+  for (auto *group : formats->findChildren<QToolBar *>())
+    check(notebook.toolBarArea(group) == Qt::NoToolBarArea, "embedded controls never dock independently");
+  load("正文");
+  notebook.resize(2200, 760);
+  auto settle = [&] {
+    app.processEvents();
+    app.processEvents();
+  };
+  settle();
+  const auto row = formats->geometry();
+  const auto top = page->viewport()->mapTo(&notebook, QPoint()).y();
+  QToolButton *brush = nullptr;
+  for (auto *button : formats->findChildren<QToolButton *>(Qt::FindDirectChildrenOnly))
+    if (button->text() == "格式刷")
+      brush = button;
+  check(brush && brush->isVisible(), "format painter visible");
+  auto checkLabel = [&](QWidget *label) {
+    const auto center = [formats](QWidget *w) {
+      return w->mapTo(formats, QPoint(0, w->height() / 2)).y();
+    };
+    if (center(label) != center(brush) || label->fontMetrics().ascent() != brush->fontMetrics().ascent())
+      qFatal("context text misaligned: center %d vs brush %d, ascent %d vs %d",
+             center(label), center(brush), label->fontMetrics().ascent(), brush->fontMetrics().ascent());
+  };
+  for (auto name : {"inlineToolGroup", "codeToolGroup", "tableToolGroup", "formulaToolGroup"}) {
+    auto *group = dynamic_cast<ContextToolBar *>(formats->findChild<QToolBar *>(name));
+    check(group && !group->isVisible(), "context initially hidden");
+    for (bool active : {true, false}) {
+      group->setActive(active);
+      settle();
+      check(group->isVisible() == active, "context visibility");
+      if (formats->geometry() != row || page->viewport()->mapTo(&notebook, QPoint()).y() != top)
+        qFatal("%s moved the page: toolbar height %d -> %d", name, row.height(), formats->height());
+      if (active) {
+        const auto shots = qEnvironmentVariable("GUIDANCE_GRID_SHOTS");
+        if (!shots.isEmpty())
+          formats->grab().save(QDir(shots).filePath(QString("%1-%2.png").arg(name).arg(formats->devicePixelRatioF())));
+        for (auto *action : group->actions()) {
+          auto *control = group->widgetForAction(action);
+          check(control && control->isVisible() && group->rect().contains(control->geometry()),
+                "context controls fit the original row");
+          if (auto *button = qobject_cast<QToolButton *>(control)) {
+            if (button->toolButtonStyle() == Qt::ToolButtonTextOnly)
+              checkLabel(button);
+          } else if (control->objectName() == "formulaOptions") {
+            for (auto *field : control->findChildren<QWidget *>(Qt::FindDirectChildrenOnly))
+              checkLabel(field);
+          }
+        }
+      }
+    }
+  }
+  notebook.resize(1250, 760);
+  settle();
   auto typeBody = [&] {
     QInputMethodEvent ime;
     ime.setCommitString("正文");
@@ -100,13 +175,14 @@ int run(int argc, char **argv) {
     page->clearFocus();
     app.processEvents();
     auto shot = page->viewport()->grab().toImage();
+    const auto dpr = shot.devicePixelRatio();
     for (auto b : {first, block}) {
       const auto box = page->cursorRect(QTextCursor(b));
       int pixels = 0;
-      for (int y = box.top(); y <= box.bottom(); ++y)
-        for (int x = box.left(); x < box.left() + 25; ++x)
+      for (int y = qRound(box.top() * dpr); y < qRound((box.bottom() + 1) * dpr); ++y)
+        for (int x = qRound(box.left() * dpr); x < qRound((box.left() + 25) * dpr); ++x)
           pixels += shot.pixelColor(x, y) == QColor("#edf1f6");
-      check((pixels > 40) == (b == first ? inlineOn : blockOn), "independent shading pixels");
+      check((pixels > 40 * dpr * dpr) == (b == first ? inlineOn : blockOn), "independent shading pixels");
     }
     const auto dir = qEnvironmentVariable("GUIDANCE_GRID_SHOTS");
     if (!dir.isEmpty())

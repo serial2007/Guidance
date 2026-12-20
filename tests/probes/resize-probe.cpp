@@ -123,6 +123,79 @@ int run(int argc, char **argv) {
   }
   if (!checked)
     return 5;
+  for (const auto &token : QStringList{".0、.32、.64、.96", "202.116.11.0/24", "IPv6", "1–30",
+                                        "l’été", "E-Mail", "Grüße", "Δοκιμή", "Привет", "wait()",
+                                        "Árvíz", "ქართული", "שלום", "العربية", "हिन्दी", "ภาษาไทย",
+                                        "한글", "カタカナ", "https://example.org/a-b?q=1.2"}) {
+    const QString sample = "网络号" + token + "，可用范围依次为以下各段。请写出每个子网的地址范围。";
+    QTextDocument doc;
+    doc.setDocumentMargin(0);
+    doc.setPlainText(sample);
+    auto block = doc.begin();
+    QTextBlockFormat format;
+    format.setAlignment(Qt::AlignJustify);
+    QTextCursor(block).setBlockFormat(format);
+    QTextDocument reference;
+    reference.setPlainText(sample);
+    reference.size();
+    const auto natural = reference.begin().layout()->lineAt(0);
+    const int start = sample.indexOf(token);
+    for (int room : {3, 7, 11}) {
+      Justify::clear(block);
+      doc.setTextWidth(natural.cursorToX(start + token.size() + 4) + room);
+      doc.size();
+      Justify::keepPunctuation(&doc, block);
+      if (Justify::distribute(block))
+        doc.markContentsDirty(0, doc.characterCount());
+      doc.size();
+      Justify::finish(block);
+      const auto line = block.layout()->lineAt(0);
+      if (line.textLength() < start + token.size() || doc.toPlainText() != sample)
+        qFatal("unexpected split: %s", qPrintable(token));
+      for (int pos = start + 1; pos < start + token.size(); ++pos) {
+        const auto distance = line.cursorToX(pos) - line.cursorToX(start);
+        const auto expected = natural.cursorToX(pos) - natural.cursorToX(start);
+        if (qAbs(distance - expected) > .25)
+          qFatal("stretched %s at %d by %g", qPrintable(token), pos, distance - expected);
+      }
+    }
+  }
+  {
+    QTextDocument doc;
+    doc.setDocumentMargin(0);
+    QTextCursor c(&doc);
+    QTextBlockFormat format;
+    format.setAlignment(Qt::AlignJustify);
+    c.setBlockFormat(format);
+    c.insertText("为使 n 个进程有限等待，进程 i 先置 ");
+    QTextCharFormat code;
+    code.setFontFixedPitch(true);
+    code.setFontFamilies({codeFontFamily()});
+    c.insertText("waiting[i]", code);
+    c.insertText(" 和 ", QTextCharFormat());
+    c.insertText("key", code);
+    c.insertText(" 为真，在两者都为真时执行 ", QTextCharFormat());
+    const int end = c.position();
+    c.insertText("TestAndSet()", code);
+    doc.size();
+    const auto block = doc.begin();
+    const auto text = block.text();
+    const auto natural = block.layout()->lineAt(0);
+    auto advance = [](QTextLine line, int i) { return line.cursorToX(i + 1) - line.cursorToX(i); };
+    const int pos = text.indexOf("waiting");
+    const auto han = advance(natural, 0), space = advance(natural, 4), letter = advance(natural, pos);
+    doc.setTextWidth(natural.cursorToX(end) + han * 2);
+    doc.size();
+    if (Justify::distribute(block))
+      doc.markContentsDirty(0, doc.characterCount());
+    doc.size();
+    Justify::finish(block);
+    const auto line = block.layout()->lineAt(0);
+    if (line.textLength() != end || advance(line, 0) <= han ||
+        qAbs(advance(line, 4) - space - (advance(line, 0) - han)) > .1 ||
+        qAbs(advance(line, pos) - letter) > .1)
+      qFatal("inline code: extra width must be shared with Han gaps, not letters");
+  }
   for (const QString &prefix : QStringList{"甲乙丙丁 ", "ABCDEFG", "甲乙丙丁\ufffc"}) {
     for (const auto mark : QString("，。！？”,.!?)]")) {
       QTextDocument doc;

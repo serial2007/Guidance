@@ -39,5 +39,59 @@ int run(int argc,char**argv){
  {QTextCursor cc(page->document());int p=page->toPlainText().indexOf(QStringLiteral("均"));cc.setPosition(p);page->setTextCursor(cc);app.processEvents();QMetaObject::invokeMethod(ed,"refreshContext");std::cerr<<"cursor code cjk sizeCombo=["<<size->currentText().toStdString()<<"]\n";req(size->currentText()=="11","code cjk logical size 11");}
  {QTextCursor f(page->document());for(auto b=page->document()->begin();b.isValid();b=b.next())for(auto it=b.begin();!it.atEnd();++it){auto cf=it.fragment().charFormat();if(FormulaMeta::isFormula(cf)){f.setPosition(it.fragment().position());break;}}page->setTextCursor(f);app.processEvents();QMetaObject::invokeMethod(ed,"refreshContext");std::cerr<<"cursor formula sizeCombo=["<<size->currentText().toStdString()<<"]\n";req(size->currentText()=="11","formula logical size 11");}
  QImage img2(page->viewport()->size(),QImage::Format_ARGB32);img2.fill(Qt::white);QPainter p2(&img2);page->viewport()->render(&p2);p2.end();img2.save("build/tmp/zoom-cjk-formula-probe-size11.png");
- return 0;}
+  ed->load("文字 Alpha 和 `waiting[i]`", {});
+  auto *doc = page->document();
+  page->setTextCursor(doc->find("Alpha"));
+  size->setCurrentText("14");
+  QTest::keyClick(size->lineEdit(), Qt::Key_Return);
+  app.processEvents();
+  const auto before = Markdown::write(doc);
+  const auto initialZoom = ZoomMeta::factor(doc);
+  req(qAbs(ZoomMeta::basePointSize(doc->find("Alpha").charFormat()) - 14) < .01, "typed logical size");
+  QNativeGestureEvent pinch(Qt::ZoomNativeGesture, QPointingDevice::primaryPointingDevice(),
+                            2, {}, {}, {}, .17, {});
+  QApplication::sendEvent(page->viewport(), &pinch);
+  app.processEvents();
+  const auto after = ZoomMeta::factor(doc);
+  req(after > initialZoom && Markdown::write(doc) == before, "pinch changes view only");
+  req(qAbs(doc->find("Alpha").charFormat().fontPointSize() - 14 * after) < .01 &&
+      size->currentText() == "14", "zoom independent size field");
+  page->setTextCursor(doc->find("waiting"));
+  req(size->currentText() == "11", "inline code logical size after pinch");
+  page->setTextCursor(doc->find("文字"));
+  req(size->currentText() == "11", "inherited logical size after pinch");
+  {
+    WritingPage view;
+    view.resize(680, 540);
+    QFont font("宋体", 72);
+    view.document()->setDefaultFont(font);
+    view.setPlainText("これわ\ndsds");
+    view.show();
+    app.processEvents();
+    QTextEdit::ExtraSelection issue;
+    issue.cursor = view.document()->find("これわ");
+    issue.format.setProperty(WritingPage::GrammarWave, QColor("#e53935"));
+    auto second = issue;
+    second.cursor = view.document()->find("dsds");
+    view.setExtraSelections({issue, second});
+    const auto shot = view.viewport()->grab().toImage();
+    if (qEnvironmentVariableIsSet("GUIDANCE_GRID_SHOTS"))
+      shot.save(qEnvironmentVariable("GUIDANCE_GRID_SHOTS") + QString("/wave-%1.png").arg(shot.devicePixelRatio()));
+    int bands = 0;
+    bool last = false;
+    for (int y = 0; y < shot.height(); ++y) {
+      bool ink = false;
+      for (int x = 0; x < shot.width(); ++x) {
+        const auto pixel = shot.pixel(x, y);
+        if (qRed(pixel) - qGreen(pixel) > 75) {
+          ink = true;
+          break;
+        }
+      }
+      bands += ink && !last;
+      last = ink;
+    }
+    req(bands == 2, "both grammar waves painted");
+  }
+  return 0;}
 } // namespace zoom_cjk_formula_probe

@@ -166,9 +166,55 @@ int run(int argc, char **argv) {
   }
   window.activateWindow();
 
-  editor->load(QString("abc def ghi\n\n").repeated(120), {});
+  editor->load(QString("abc def ghi 中文 测试\n\n").repeated(120), {});
   app.processEvents();
   scrollKeys(page);
+  auto readOnlyKeys = [&](auto *edit) {
+    edit->setFocus();
+    app.processEvents();
+    auto *doc = edit->document();
+    const auto text = edit->toPlainText();
+    const auto match = doc->find("def", doc->characterCount() / 2);
+    const int start = match.selectionStart() + 1;
+    const auto ctrlShift = Qt::ControlModifier | Qt::ShiftModifier;
+    auto extend = [&](Qt::Key key, Qt::KeyboardModifiers mods, int expected = -1) {
+      QTextCursor c(doc);
+      c.setPosition(start);
+      edit->setTextCursor(c);
+      QTest::keyClick(edit, key, mods);
+      const auto result = edit->textCursor();
+      if (result.anchor() != start || !result.hasSelection() ||
+          (expected >= 0 && result.position() != expected))
+        qFatal("selection %s started at %d, got %d -> %d, expected %d",
+               qPrintable(QKeySequence(mods | key).toString()), start, result.anchor(), result.position(), expected);
+    };
+    extend(Qt::Key_Left, ctrlShift, start - 1);
+    extend(Qt::Key_Right, ctrlShift, start + 3);
+    for (auto key : {Qt::Key_Up, Qt::Key_Down, Qt::Key_PageUp, Qt::Key_PageDown}) {
+      extend(key, Qt::ShiftModifier);
+      extend(key, ctrlShift);
+    }
+    extend(Qt::Key_Home, Qt::ShiftModifier, match.block().position());
+    extend(Qt::Key_End, Qt::ShiftModifier, match.block().position() + match.block().length() - 1);
+    extend(Qt::Key_Home, ctrlShift, 0);
+    extend(Qt::Key_End, ctrlShift, doc->characterCount() - 1);
+    const auto chinese = doc->find("中文");
+    auto c = chinese;
+    c.clearSelection();
+    edit->setTextCursor(c);
+    QTest::keyClick(edit, Qt::Key_Left, ctrlShift);
+    check(edit->textCursor().selectedText() == "中文", "extend by Chinese word");
+    QTest::keyClick(edit, Qt::Key_Right, ctrlShift);
+    check(edit->textCursor().anchor() == chinese.selectionEnd() &&
+          edit->textCursor().selectedText().trimmed().isEmpty(), "reverse word selection");
+    check(edit->isReadOnly() && edit->toPlainText() == text, "keyboard selection never edits");
+  };
+  editor->setReadOnly(true);
+  readOnlyKeys(page);
+  editor->showSource(true);
+  readOnlyKeys(source);
+  editor->showSource(false);
+  editor->setReadOnly(false);
   const auto filler = QString("alpha beta gamma delta\n\n").repeated(120);
   editor->load(filler, "");
   page->setFocus();

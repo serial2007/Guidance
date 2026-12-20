@@ -600,6 +600,15 @@ inline QString formulaSvgForVector(QTextDocument *doc,
   return svg;
 }
 
+inline QRectF inkRect(const QTextCharFormat &cf, const QRectF &frame) {
+  const auto h = cf.doubleProperty(FormulaMeta::HeightAt10);
+  const auto total = FormulaMeta::totalHeightAt10(cf, h);
+  if (h <= 0 || total <= h)
+    return frame;
+  const auto top = qMax(0., cf.doubleProperty(FormulaMeta::InlinePadTop));
+  return {frame.left(), frame.top() + frame.height() * top / total, frame.width(), frame.height() * h / total};
+}
+
 inline bool paintFormulaVector(QTextDocument *doc, const QTextCharFormat &cf,
                                QPainter *painter, const QRectF &frame,
                                const QColor &color) {
@@ -628,21 +637,10 @@ inline bool paintFormulaVector(QTextDocument *doc, const QTextCharFormat &cf,
     if (cost <= renderers.maxCost())
       AppCache::retain(renderers, key, transient.release(), cost);
   }
-  const double h10 = cf.property(FormulaMeta::HeightAt10).toDouble();
-  const double padTop =
-      qMax(0.0, cf.property(FormulaMeta::InlinePadTop).toDouble());
-  const double padBottom =
-      qMax(0.0, cf.property(FormulaMeta::InlinePadBottom).toDouble());
-  const double totalH = h10 + padTop + padBottom;
-  QRectF dest = frame;
-  if (totalH > 0.01 && (padTop > 0.001 || padBottom > 0.001)) {
-    dest = QRectF(frame.left(), frame.top() + frame.height() * padTop / totalH,
-                  frame.width(), frame.height() * h10 / totalH);
-  }
   painter->save();
   painter->setRenderHint(QPainter::Antialiasing, true);
   painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
-  renderer->render(painter, dest);
+  renderer->render(painter, inkRect(cf, frame));
   painter->restore();
   return true;
 }
