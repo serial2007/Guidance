@@ -1203,7 +1203,11 @@ inline QString wrapEmphasis(const QString &text, bool bold, bool italic, bool st
   const auto start = inner.data() - text.constData();
   const QString stars((bold ? 2 : 0) + int(italic), '*');
   const QString deletion = strike ? "~~" : "";
-  return text.left(start) + deletion + stars + inner + stars + deletion + text.mid(start + inner.size());
+  QString result;
+  result.reserve(text.size() + 2 * (deletion.size() + stars.size()));
+  result.append(QStringView(text).left(start)).append(deletion).append(stars).append(inner);
+  result.append(stars).append(deletion).append(QStringView(text).mid(start + inner.size()));
+  return result;
 }
 
 // Let Qt write the Markdown structure. Replace only runs its writer cannot

@@ -39,6 +39,17 @@ public:
   int maximumRows() const { return rowLimit; }
 
 private:
+  void reserveExtensionSpace() {
+    // Qt can drop just the last item to fit the overflow button. A narrower
+    // separator would leave too little room for the fixed-width controls.
+    QStyleOptionToolBar option;
+    initStyleOption(&option);
+    const int extent = style()->pixelMetric(QStyle::PM_ToolBarExtensionExtent, &option, this);
+    for (auto *action : actions())
+      if (action->isSeparator())
+        if (auto *separator = widgetForAction(action))
+          separator->setMinimumSize(extent, extent);
+  }
 
   void arrange() {
     if (arranging || !isVisible())
@@ -130,6 +141,8 @@ private:
   }
   bool event(QEvent *e) override {
     const bool handled = QToolBar::event(e);
+    if (e->type() == QEvent::Show || e->type() == QEvent::StyleChange)
+      reserveExtensionSpace();
     if (e->type() == QEvent::Resize || e->type() == QEvent::Show || e->type() == QEvent::ActionChanged ||
         e->type() == QEvent::LayoutRequest || e->type() == QEvent::StyleChange)
       arrange();

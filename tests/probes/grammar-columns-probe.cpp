@@ -447,7 +447,7 @@ int run(int argc, char **argv) {
     }
     if (rows.size() != expected)
       qWarning() << "format rows" << rows << formats->size() << formats->sizeHint();
-    check(rows.size() == expected, "one wide or two narrow format rows");
+    check(rows.size() == expected, "format toolbar row count");
   };
   notebook.resize(560, 600);
   checkRows(2);
@@ -470,6 +470,14 @@ int run(int argc, char **argv) {
     check(false, "row limit menu");
   };
   chooseRows(formats,1);
+  // The overflow threshold varies with the platform style and font metrics.
+  // Check every pixel around the spacing control, including 559–560 on
+  // Fusion and 567–572 on Windows 11.
+  for (int width = 510; width <= 600; ++width) {
+    notebook.resize(width, 600);
+    checkRows(1);
+  }
+  notebook.resize(560, 600);
   checkRows(1);
   chooseRows(formats,3);
   checkRows(3);
