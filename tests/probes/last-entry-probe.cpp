@@ -85,8 +85,9 @@ int run(int argc,char**argv){
     auto *branch = findBranch(&d);
     req(tree->currentItem()->text(0) == "Alpha" && !tree->currentItem()->isExpanded(),
         "first column remembers collapse");
+    auto *folded = branch->findItems("Folded", Qt::MatchExactly).value(0);
     req(branch->current() && branch->current()->text(0) == "Renamed child" &&
-        branch->current()->isExpanded() && !branch->topLevelItem(1)->isExpanded(),
+        branch->current()->isExpanded() && folded && !folded->isExpanded(),
         "second column restores only expanded nodes");
     branch->collapseAll();
     tree->setCurrentItem(tree->recentPage);

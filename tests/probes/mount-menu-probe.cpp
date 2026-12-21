@@ -67,10 +67,10 @@ int run(int argc, char **argv) {
   const auto target = root.filePath("外部 #1/page.md");
   check(MdStore::writeBytes(source, "local") && MdStore::writeBytes(target, "page") &&
         MdStore::writeBytes(root.filePath("conflict/README.md"), "untouched"), "write fixture");
-  createTestIndex(QDir(book), {QJsonObject{{"kind","first"},{"title","home"},{"id","atlas"},
+  createTestIndex(QDir(book), {QJsonObject{{"kind","first"},{"title","home"},{"sourcePath","atlas"},
                                          {"file","main/home/README.md"}}});
   NotebookWindow window(book);
-  check(window.start("atlas"), "open notebook");
+  check(window.start("main/home/README.md"), "open notebook");
   window.resize(1350, 800);
   window.show();
   app.processEvents();
@@ -103,7 +103,6 @@ int run(int argc, char **argv) {
         branch->topLevelItemCount() == 1, "mounted page unavailable");
   branch->setCurrentItem(branch->topLevelItem(0));
   check(page->toPlainText() == "page" && !MdStore::tryWriteLock(target), "page of mounted atlas");
-  const auto pageId = static_cast<Entry *>(branch->current())->id;
   const auto destination = root.filePath("移动 #2");
   const auto moved = destination + "/page.md";
   const auto local = root.filePath("book/main/home/page.md");
@@ -120,7 +119,7 @@ int run(int argc, char **argv) {
           "failed move lost page or active lock");
   }
   auto currentPage = [&](const QString &file) {
-    check(branch->current() && static_cast<Entry *>(branch->current())->id == pageId &&
+    check(branch->current() && QDir(book).absoluteFilePath(branch->current()->data(0, EntryFile).toString()) == file &&
           !page->isReadOnly() && !MdStore::tryWriteLock(file) &&
           page->toPlainText() == "page!" && MdStore::readBytes(file, bytes) && bytes == "page!",
           "move lost active page, content or lock");
@@ -148,7 +147,7 @@ int run(int argc, char **argv) {
         MdStore::readBytes(newRoot + "/page.md", bytes) && bytes == "page!" &&
         MdStore::readBytes(newRoot + "/README.md", bytes) && bytes == "local edited", "external files lost");
   invoke(command("挂载目录为新图鉴…"), newRoot);
-  check(tree->entryCount() == 1 && static_cast<Entry *>(tree->currentEntry())->id == "atlas" &&
+  check(tree->entryCount() == 1 && static_cast<Entry *>(tree->currentEntry())->sourcePath == newRoot + "/README.md" &&
         branch->topLevelItemCount() == 1, "relink must retain identity");
   auto *parent = tree->currentEntry();
   QTimer::singleShot(0, tree, [&] {
@@ -162,12 +161,12 @@ int run(int argc, char **argv) {
   });
   tree->customContextMenuRequested(tree->visualItemRect(parent).center());
   check(tree->entryCount() == 1 && tree->currentEntry()->parent() &&
-        static_cast<Entry *>(tree->currentEntry()->parent())->id == "atlas", "wrong parent");
+        static_cast<Entry *>(tree->currentEntry()->parent())->sourcePath == newRoot + "/README.md", "wrong parent");
   tree->setCurrentItem(tree->currentEntry()->parent());
   check(!command("解除挂载…")->isEnabled(), "detach would orphan a child atlas");
   check(window.close(), "close notebook");
   NotebookWindow reopened(book);
-  check(reopened.start("atlas") && reopened.findChild<QTextEdit *>()->toPlainText() == "local edited",
+  check(reopened.start(newRoot + "/README.md") && reopened.findChild<QTextEdit *>()->toPlainText() == "local edited",
         "mounted atlas survives reopen");
   return 0;
 }

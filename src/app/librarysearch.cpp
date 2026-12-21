@@ -52,7 +52,7 @@ Matches scan(const QDir &dir, const LibrarySearch::Pages &pages, const Options &
     if (page.draft) {
       body = *page.draft;
     } else {
-      QJsonObject row{{"id", page.id}, {"file", page.file}, {"private", page.hidden}};
+      QJsonObject row{{"sourcePath", page.id}, {"file", page.file}, {"private", page.hidden}};
       if (!reader.mayContain(row, true))
         continue;
       if (page.implicit)
@@ -362,7 +362,7 @@ void LibrarySearch::updateIndex(bool rebuild, bool purge) {
       if (*stop)
         return r;
       if (!page.file.isEmpty() && !page.implicit)
-        rows.append(QJsonObject{{"id",page.id},{"file",page.file},{"private",page.hidden}});
+        rows.append(QJsonObject{{"sourcePath",page.id},{"file",page.file},{"private",page.hidden}});
     }
     return FullText::lookup(dir, rows, {}, {}, false, rebuild, secret, stop.get());
   };

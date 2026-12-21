@@ -47,11 +47,11 @@ bool setMount(const QDir &dir, QJsonObject &row, const QString &destination,
   return true;
 }
 
-// Files in atlas.json are always relative to the atlas, including when the
+// Entry paths are always relative to the atlas, including when the
 // entire folder is moved to another notebook.
 bool discoverEntries(const QDir &dir, const QJsonObject &atlas, const QJsonArray &saved,
                      QJsonArray &items, QSet<QString> &ids) {
-  const auto owner = atlas["id"].toString();
+  const auto owner = atlas["sourcePath"].toString();
   const auto folder = QFileInfo(atlas["file"].toString()).path();
   const QDir root(dir.filePath(folder));
   QHash<QString, QString> byPath;
@@ -71,14 +71,12 @@ bool discoverEntries(const QDir &dir, const QJsonObject &atlas, const QJsonArray
         (row.contains("private") && !row["private"].isBool()))
       return false;
     checkedFolders.insert(parent);
-    auto id = row["id"].toString();
-    if (id.isEmpty())
-      id = QString::fromLatin1(hash((owner + "/" + rel).toUtf8()).left(32));
+    const auto id = file;
     if (ids.contains(id))
       return false;
     ids.insert(id);
     byPath.insert(key, id);
-    row["id"] = id;
+    row["sourcePath"] = id;
     row["kind"] = "second";
     row["owner"] = owner;
     row["file"] = file;
@@ -102,19 +100,37 @@ bool discoverEntries(const QDir &dir, const QJsonObject &atlas, const QJsonArray
     if (!add(rel, row))
       return false;
   }
-  // Never traverse a workspace. Only indexed entries can live below its root.
-  const auto files = root.entryList(documentFilters(), QDir::Files | QDir::NoSymLinks, QDir::Name);
-  for (const auto &rel : files) {
-    if (rel.compare("README.md", Qt::CaseInsensitive) == 0) {
-      if (rel != "README.md")
+  // Descend only through a document's matching child directory, never a
+  // recursive scan of an arbitrary mounted workspace.
+  auto scan = [&](const QString &prefix) {
+    const QDir level(root.filePath(prefix));
+    const auto files = level.entryList(documentFilters(), QDir::Files | QDir::NoSymLinks, QDir::Name);
+    for (const auto &name : files) {
+      const auto rel = prefix + name;
+      if (rel.compare("README.md", Qt::CaseInsensitive) == 0) {
+        if (rel != "README.md")
+          return false;
+        continue;
+      }
+      if (validPath("sub/" + rel) && !byPath.contains(rel.toCaseFolded()) && !add(rel, {}))
         return false;
-      continue;
     }
-    if (validPath("sub/" + rel) && !byPath.contains(rel.toCaseFolded()) && !add(rel, {}))
-      return false;
-  }
+    return true;
+  };
+  if (!scan({}))
+    return false;
+  QSet<QString> visited;
   for (auto i = start; i < items.size(); ++i) {
     auto row = items.at(i).toObject();
+    const auto sub = childFolder(row["file"].toString(), false);
+    const auto child = sub.mid(folder.size() + 1) + "/";
+    const QFileInfo subdir(dir, sub);
+    if (!visited.contains(child) && subdir.isDir() && !subdir.isSymLink() && !subdir.isJunction() &&
+        safeParents(dir, sub + "/page.md")) {
+      visited.insert(child);
+      if (!scan(child))
+        return false;
+    }
     const auto parentFolder = QFileInfo(row["file"].toString().mid(folder.size() + 1)).path();
     QString parent;
     if (parentFolder != ".") {

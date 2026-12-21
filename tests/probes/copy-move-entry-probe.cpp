@@ -107,7 +107,7 @@ int run(int argc,char**argv){
  {NotebookWindow d2(dir);req(d2.start(),"restart");d2.show();app.processEvents();Tree*t2=findTree(&d2);Branch*b2=findBranch(&d2);
   QStringList titles;for(int i=0;i<t2->topLevelItemCount();++i)titles<<t2->topLevelItem(i)->text(0);
   std::cerr<<"restart top titles="<<titles.join(",").toStdString()<<"\n";
-  req(titles.count("Alpha")==2,"copied/moved first persisted");
+  req(titles.count("Alpha")==1 && titles.count("Alpha 2")==1,"copied/moved first has a unique name");
   int childBodies=0;for(int i=0;i<t2->topLevelItemCount();++i){auto*it=t2->topLevelItem(i);for(auto*e:b2->entries(it))if(e->data(0,Body).toString().contains("child body"))childBodies++;}
   std::cerr<<"restart child bodies="<<childBodies<<"\n";
   req(childBodies==4,"second-level copies persisted");
@@ -155,9 +155,10 @@ int run(int argc,char**argv){
     auto *item=b->current();
     req(item&&item->text(0)=="Topic"&&item->data(0,EntryFile).toString()=="main/Beta/Topic.md","lower persisted");
     auto *beta=itemOwner(item);
-    req(item->childCount()==3&&Tree::isPrivate(item->child(0)),"private nested child persisted");
+    auto *nested = b->findItems("Nested", Qt::MatchExactly | Qt::MatchRecursive).value(0);
+    req(item->childCount()==3 && nested && nested->parent()==item && Tree::isPrivate(nested),
+        "private nested child persisted");
     req(p->toPlainText().contains("unsaved")&&p->toPlainText().contains(QChar::ObjectReplacementCharacter),"content persisted");
-    auto *nested=item->child(0);
     p->moveCursor(QTextCursor::End);
     p->insertPlainText("promotion");
     req(runContextAction(b,item,"提升为图鉴","根目录"),"promote");
@@ -174,7 +175,7 @@ int run(int argc,char**argv){
     auto *t=findTree(&d);auto *b=findBranch(&d);
     auto *item=t->currentItem();
     req(item&&item->text(0)=="Topic"&&item->data(0,EntryFile).toString().endsWith("/README.md"),"promotion persisted");
-    auto *nested=b->entries(item).value(0);
+    auto *nested=b->findItems("Nested", Qt::MatchExactly).value(0);
     req(nested&&nested->childCount()&&nested->child(0)->data(0,Body).toString()=="nested note","child body persisted");
     req(nested->isHidden() && nested->child(0)->isHidden(), "private branch hidden after level changes");
     findAction(&d,"私密视图")->trigger();

@@ -13,9 +13,15 @@ inline constexpr auto Version = GUIDANCE_FORMAT_VERSION;
 bool readIndex(const QString &path, QJsonArray &items, QByteArray *revision = nullptr,
                QString *version = nullptr, const QJsonArray *previous = nullptr,
                const QString &visibleDirectory = {});
-QString atlasMetadata(const QString &file);
+inline constexpr auto MetadataDir = "assets/guidance";
+bool hasAtlas(const QDir &dir, const QString &file);
+bool isMetadata(const QString &name);
+QSet<QString> metadataFiles(const QDir &dir, const QJsonArray &items);
+QJsonArray mountReferences(const QDir &dir, const QJsonObject &index);
+bool readAtlasMetadata(const QDir &dir, const QString &file, QJsonObject &atlas, QJsonArray &pages);
 QString allocateAtlas(const QDir &book, const QString &base, const QSet<QString> &used);
 bool mergeIndex(const QJsonArray &base, QJsonArray &local, const QJsonArray &disk);
+void resolvePaths(QJsonArray &items);
 using WriteLock = std::shared_ptr<QLockFile>;
 WriteLock tryWriteLock(const QString &path);
 WriteLock tryIndexLock(const QDir &dir);
@@ -27,6 +33,16 @@ inline bool markdownDocument(const QString &path) {
   return suffix.isEmpty() || (suffix != "txt" && suffix != "text" && suffix != "log" && supportedDocument(path));
 }
 QString documentTitle(const QString &path);
+inline QString titleKey(const QString &title) {
+  return title.trimmed().normalized(QString::NormalizationForm_C).toCaseFolded();
+}
+inline QString availableTitle(const QString &title, const QSet<QString> &used) {
+  const QString base = title.trimmed().isEmpty() ? QStringLiteral("未命名") : title.trimmed();
+  QString candidate = base;
+  for (int i = 2; used.contains(titleKey(candidate)); ++i)
+    candidate = base + " " + QString::number(i);
+  return candidate;
+}
 QString exportBaseName(const QString &title);
 QString entryBaseName(const QString &title);
 QString allocateEntryFile(const QString &base, const QSet<QString> &used,
@@ -66,7 +82,7 @@ public:
   void setNotebook(const QDir &book) { notebook = book.absolutePath(); }
   bool prepareDirectory(const QDir &dir, const QString &folder);
   bool stageIndex(const QDir &dir, const QJsonArray &items, const QByteArray &expected,
-                  QString &error, QByteArray *next = nullptr);
+                  QString &error, QByteArray *next = nullptr, const QSet<QString> &moved = {});
   bool stage(const QString &path, std::optional<QByteArray> bytes,
              QString &error, const QByteArray *expected = nullptr);
   bool retireStyle(const QString &file, const FileStyle &style, QString &error);

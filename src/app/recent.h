@@ -190,7 +190,7 @@ public:
     QHash<QString, QString> byKey;
     for (const auto &value : index) {
       const auto obj = value.toObject();
-      const auto id = obj["id"].toString();
+      const auto id = obj["sourcePath"].toString();
       byId.insert(id, obj);
       byKey.insert("entry:" + hash(obj["file"].toString()), id);
     }

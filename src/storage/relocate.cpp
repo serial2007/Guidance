@@ -66,7 +66,7 @@ struct FolderMove {
             (!info.isFile() && !info.isDir()))
           return fail("无法安全合并链接、特殊文件或仅大小写不同的路径：" + path);
         if (info.isDir() && (QFileInfo::exists(path + "/notebook.json") ||
-                             QFileInfo::exists(path + "/atlas.json")))
+                             hasAtlas(root, path + "/README.md")))
           return fail("目录内还有独立的日记本或图鉴：" + path);
         seen.insert(name);
         reserved.insert(name);
@@ -198,7 +198,7 @@ struct FolderMove {
       }
       for (const auto &path : std::as_const(files)) {
         const auto next = mapped.value(path);
-        if (path == source.filePath("atlas.json") || !QFileInfo(next).isFile() || mapped.contains(next))
+        if (isMetadata(path) || !QFileInfo(next).isFile() || mapped.contains(next))
           continue;
         bool same;
         if (attachment(path)) {
@@ -273,7 +273,7 @@ struct FolderMove {
   }
 
   bool run(const QJsonObject &atlas, QJsonArray items, const QByteArray &revision, bool restore) {
-    const auto id = atlas["id"].toString();
+    const auto id = atlas["sourcePath"].toString();
     const auto home = atlas["file"].toString();
     const auto dest = target.absolutePath();
     batch.setNotebook(book);
@@ -291,7 +291,7 @@ struct FolderMove {
     }
     for (const auto &v : std::as_const(items)) {
       const auto row = v.toObject();
-      if (row["kind"] != "first" || row["id"] == id)
+      if (row["kind"] != "first" || row["sourcePath"] == id)
         continue;
       const QDir other = QFileInfo(book, row["file"].toString()).absoluteDir();
       if (contains(other, dest) || contains(target, other.absolutePath()))
@@ -299,7 +299,7 @@ struct FolderMove {
     }
     if (!scan(source, true) || !scan(target, false))
       return false;
-    if (existing.contains("atlas.json") || existing.contains("notebook.json"))
+    if (hasAtlas(target, target.filePath("README.md")) || existing.contains("notebook.json"))
       return fail("目标已有图鉴或日记本索引，无法合并两个独立索引。");
     if (!plan())
       return false;
@@ -311,18 +311,16 @@ struct FolderMove {
     for (const auto &path : std::as_const(residents))
       if (!stageFile(path, false))
         return false;
-    const auto metadata = source.filePath("atlas.json");
     for (const auto &path : std::as_const(files))
-      if (path != metadata && !stageFile(path, true))
+      if (!isMetadata(path) && !stageFile(path, true))
         return false;
 
-    // Keep entry IDs, tree order and parent IDs. stageIndex owns both
-    // metadata locks and verifies the original notebook revision.
+    // Carry old and new paths together until all references have been rebased.
     const auto root = restore ? book.relativeFilePath(dest) : dest;
     QSet<QString> indexed;
     for (int i = 0; i < items.size(); ++i) {
       auto row = items.at(i).toObject();
-      if (row["id"] == id) {
+      if (row["sourcePath"] == id) {
         row.remove("mount");
         if (!restore && !setMount(book, row, dest, false, error))
           return false;
@@ -339,9 +337,7 @@ struct FolderMove {
       indexed.insert(key(row["file"].toString()));
       items[i] = row;
     }
-    // Discovery hashes the original relative path. After a collision that
-    // ID may already belong to the renamed incoming page, so register the
-    // resident pages explicitly, including the displaced target README.
+    // Include the resident pages explicitly, including the displaced target README.
     for (const auto &path : std::as_const(residents)) {
       const auto next = destination(path);
       const auto name = target.relativeFilePath(next);
@@ -350,14 +346,10 @@ struct FolderMove {
         continue;
       if (items.size() >= MaxLibraryNodes)
         return fail("合并后词条数量超出限制。");
-      items.append(QJsonObject{{"id", QUuid::createUuid().toString(QUuid::Id128)},
+      items.append(QJsonObject{{"sourcePath", full},
                                {"owner", id}, {"parent", ""}, {"kind", "second"},
                                {"title", documentTitle(name)}, {"file", full}});
     }
-    // Removing a mount normally leaves its metadata in place. A move
-    // transfers the metadata as well, including moves between two mounts.
-    if (atlas.contains("mount") && !batch.stage(metadata, std::nullopt, error))
-      return false;
     if (!batch.stageIndex(book, items, revision, error) || !batch.commit(error))
       return false;
     rollback.dismiss();

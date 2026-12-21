@@ -77,12 +77,12 @@ bool Query::add(QJsonObject row) {
 bool Query::scan(const QJsonObject &entry) {
   if (reader && !reader->mayContain(entry))
     return true;
-  const auto id = entry["id"].toString(), file = entry["file"].toString();
+  const auto id = entry["sourcePath"].toString(), file = entry["file"].toString();
   const auto path = dir.absoluteFilePath(file);
   QString body, rich;
   QByteArray rev;
   bool bom;
-  QJsonObject source{{"id",id},{"file",file},{"absolutePath",path}};
+  QJsonObject source{{"file",file},{"absolutePath",path}};
   if (!MdStore::readContent(dir, entry, body, rich, bom, rev)) {
     if (command == "check") {
       source["issue"] = "unreadable";

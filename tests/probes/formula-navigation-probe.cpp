@@ -19,7 +19,7 @@ int run(int argc, char **argv) {
     const auto file = "main/course/" + id + ".md";
     if (!MdStore::writeBytes(book.filePath(file), body.toUtf8()))
       qFatal("fixture write");
-    entries.append(QJsonObject{{"id", id}, {"title", id}, {"file", file},
+    entries.append(QJsonObject{{"sourcePath", id}, {"title", id}, {"file", file},
                                {"kind", atlas ? "first" : "second"}, {"owner", atlas ? "" : "README"}});
   };
   auto chapter = [](const QString &prefix) {
@@ -34,7 +34,7 @@ int run(int argc, char **argv) {
   write("second", second, false);
   createTestIndex(book, entries);
   NotebookWindow window(book.path());
-  if (!window.start("README"))
+  if (!window.start("main/course/README.md"))
     qFatal("open index");
   window.resize(1320, 850);
   window.show();

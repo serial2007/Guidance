@@ -241,9 +241,9 @@ public:
     QScopedValueRollback<bool> guard(placing, true);
     auto bounds = page->viewport()->rect();
     const auto screen = page->screen()->availableGeometry();
-    // An existing inline object stays visible even while changing its draft mode.
-    const bool below = !input->display() || (!inserting && !target.charFormat().boolProperty(FormulaMeta::Display));
-    if (below) {
+    const bool alignToColumn = !input->display() ||
+        (!inserting && !target.charFormat().boolProperty(FormulaMeta::Display));
+    if (alignToColumn) {
       const QRect visible(page->viewport()->mapFromGlobal(screen.topLeft()), screen.size());
       const auto area = page->textColumn().intersected(bounds).intersected(visible);
       if (!area.isEmpty())
@@ -262,7 +262,10 @@ public:
                        : page->formulaFrame(anchor.position(), target.charFormat().toImageFormat());
     };
     const auto original = frame();
-    const int reserve = below ? qCeil(original.bottom()) - qFloor(original.top()) + 2 : 0;
+    // Both modes share the same vertical anchor. Reserve the rendered
+    // formula (or insertion line) before sizing the editable draft.
+    constexpr int gap = 2;
+    const int reserve = qCeil(original.bottom()) - qFloor(original.top()) + gap;
     const int maxHeight = qMin(bounds.height(), qMax(minimum.height(),
         qMin(screen.height() / 3, bounds.height() - reserve)));
     // Measure against the available column, never against the previous panel width.
@@ -306,24 +309,21 @@ public:
       textWidth += input->verticalScrollBar()->sizeHint().width();
     const int width = qMin(bounds.width(), qMax(minimum.width(), textWidth + sides + padding));
     const int height = qMin(maxHeight, qMax(minimum.height(), textHeight + footer));
-    if (below) {
-      if (ensureVisible) {
-        const int extent = qMin(bounds.height(), reserve + height);
-        reveal(qCeil(original.bottom()) + 2 + height - extent - bounds.top(), extent, bounds.height());
-      }
-      setGeometry(bounds.left(), qCeil(frame().bottom()) + 2, width, height);
-      return;
+    if (ensureVisible) {
+      const int extent = qMin(bounds.height(), reserve + height);
+      reveal(qCeil(original.bottom()) + gap + height - extent - bounds.top(), extent, bounds.height());
     }
-    if (ensureVisible)
-      reveal(qRound(frame().top()), height, bounds.height());
     const auto rect = frame();
     const auto alignment = anchor.blockFormat().alignment();
     qreal left = rect.left();
-    if (alignment.testFlag(Qt::AlignHCenter))
+    if (alignToColumn)
+      left = bounds.left();
+    else if (alignment.testFlag(Qt::AlignHCenter))
       left = rect.center().x() - width / 2.0;
     else if (alignment.testFlag(Qt::AlignRight))
       left = rect.right() - width;
-    setGeometry(qBound(0, qRound(left), bounds.width()-width), qRound(rect.top()), width, height);
+    setGeometry(qBound(bounds.left(), qRound(left), bounds.right() + 1 - width),
+                qCeil(rect.bottom()) + gap, width, height);
   }
   void open(const QTextCursor &cursor, bool create, bool display, const QString &text,
             bool select, bool fromRight) {

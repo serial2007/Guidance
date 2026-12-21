@@ -235,7 +235,6 @@ bool write(const QString &file, const QDir &data, Tree *tree, Branch *branch,
             return false;
         out.append(QJsonObject{{"title", item->text(0)},
                                {"body", body},
-                               {"eol", item->data(0, LineEnding).toString()},
                                {"bom", item->data(0, EntryBom).toBool()},
                                {"private", Tree::isPrivate(item)},
                                {"readOnly", item->data(0, EntryReadOnly).toBool()},
@@ -376,15 +375,17 @@ bool read(const QString &file, const QDir &data, Tree *tree, Branch *branch,
           const auto obj = node.toObject();
           auto *item = new Entry(nullptr, obj["title"].toString());
           item->setData(0, Body, obj["body"].toString());
-          item->setData(0, LineEnding, obj["eol"].toString());
           item->setData(0, EntryBom, obj["bom"].toBool());
           item->setData(0, Private, obj["private"].toBool());
           item->setData(0, EntryReadOnly, obj["readOnly"].toBool());
           item->setData(0, Dirty, true);
           if (owner)
-            branch->appendEntry(owner, item, parent);
-          else
-            (parent ? parent : tree->invisibleRootItem())->addChild(item);
+            branch->appendNew(owner, item, parent);
+          else {
+            auto *target = parent ? parent : tree->invisibleRootItem();
+            item->setText(0, childTitle(target, item->text(0)));
+            target->addChild(item);
+          }
           if (!selected)
             selected = item;
           attach(obj["children"].toArray(), owner, item);

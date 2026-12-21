@@ -13,7 +13,7 @@ int run(int argc,char**argv){
  preferences().setValue("autoSave",true);
  QString dir=data.path()+"/store";QDir().mkpath(dir+"/main/Root");
  req(MdStore::writeBytes(dir+"/main/Root/README.md","hello"),"root");
- createTestIndex(QDir(dir),QJsonArray{QJsonObject{{"title","Root"},{"file","main/Root/README.md"},{"kind","first"},{"id","f0"},{"parent",""}}});
+ createTestIndex(QDir(dir),QJsonArray{QJsonObject{{"title","Root"},{"file","main/Root/README.md"},{"kind","first"},{"sourcePath","f0"},{"parent",""}}});
  NotebookWindow d(dir);req(d.start(),"start");d.resize(900,500);d.show();app.processEvents();
  bool foundTimer=false;for(auto*t:d.findChildren<QTimer*>())if(t->interval()==5*60*1000&&!t->isSingleShot()&&t->isActive())foundTimer=true;
  req(foundTimer,"5 minute periodic timer active");

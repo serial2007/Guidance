@@ -14,7 +14,7 @@ int run(int argc,char**argv){
    const QString file = "main/"+title+"/README.md";
    QDir(dir).mkpath("main/"+title);
    req(MdStore::writeBytes(dir+"/"+file,title.toUtf8()),"write entry");
-   QJsonObject o{{"title",title},{"file",file},{"kind","first"},{"id",id},{"parent",parent}};
+   QJsonObject o{{"title",title},{"file",file},{"kind","first"},{"sourcePath",id},{"parent",parent}};
    if(priv)o["private"]=true;return o;
  };
  QJsonArray items{rec("Alpha","f0","",true),rec("AlphaChild","f1","f0"),

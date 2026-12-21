@@ -23,6 +23,24 @@ int run(int argc, char **argv) {
     check(f.open(QIODevice::ReadOnly), "read");
     return f.readAll();
   };
+  check(MdStore::writeBytes(file, "one line"), "single-line fixture");
+  for (const auto &expected : QStringList{"LF", "CRLF", "LF"}) {
+    NotebookWindow window(temp.path(), file);
+    check(window.start(), "single-line open");
+    auto *ending = window.findChild<QComboBox *>("sourceLineEnding");
+    check(ending && ending->currentText() == expected, "cross-platform default and local preference");
+    for (auto *b : window.findChildren<QToolButton *>())
+      if (b->toolTip() == "源码" && b->isCheckable() && !b->isChecked())
+        b->click();
+    const auto cached = AppCache::endingFile(file);
+    ending->setCurrentText(expected == "LF" ? "CRLF" : "LF");
+    for (auto *a : window.findChildren<QAction *>())
+      if (a->text() == "保存")
+        a->trigger();
+    check(disk() == "one line" && QFileInfo::exists(cached) == (expected == "LF") &&
+          !QDir(temp.path()).exists("assets"), "single-line setting must only change local cache");
+    check(window.close(), "single-line close");
+  }
   for (bool crlf : {true, false}) {
     const auto encode = [&](QByteArray input, bool windows) {
       if (windows)

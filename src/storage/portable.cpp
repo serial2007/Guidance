@@ -5,12 +5,6 @@
 
 namespace MdStore {
 namespace {
-// Both releases use the same atlas index schema. A mounted atlas keeps
-// its own version when reattached, so check each index independently.
-bool supportedIndexVersion(const QString &version) {
-  return version == Version || version == "2026122001";
-}
-
 bool within(const QDir &root, const QString &path) {
   const auto rel = root.relativeFilePath(path);
   return !QDir::isAbsolutePath(rel) && rel != ".." && !rel.startsWith("../");
@@ -50,10 +44,11 @@ struct Export {
     QSet<QString> discovered;
     for (const auto &v : rows) {
       const auto row = v.toObject();
-      records.insert(row["id"].toString(), row);
+      records.insert(row["sourcePath"].toString(), row);
       discovered.insert(row["file"].toString());
     }
     QSet<QString> names;
+    QHash<QString, QString> order;
     QString source, folder;
     for (const auto &v : rows) {
       auto row = v.toObject();
@@ -86,17 +81,17 @@ struct Export {
       if (first) {
         // Discovery ignores stale references to removed files. Do not silently
         // drop them from a migration, particularly if a mount is only half synced.
-        QByteArray bytes;
-        const auto metadata = atlasMetadata(row["file"].toString());
-        if (!readBytes(book.filePath(metadata), bytes))
+        const auto metadata = row["file"].toString();
+        QJsonObject saved;
+        QJsonArray pages;
+        if (!readAtlasMetadata(book, metadata, saved, pages))
           return fail("无法读取图鉴：" + metadata);
-        const auto saved = QJsonDocument::fromJson(bytes).object();
-        if (!supportedIndexVersion(saved["version"].toString()))
-          return fail("请先核对图鉴版本：" + metadata);
-        for (const auto &page : saved["items"].toArray()) {
+        for (const auto &page : std::as_const(pages)) {
           const auto original = QFileInfo(metadata).path() + "/" + page.toObject()["file"].toString();
           if (!discovered.contains(original))
             return fail("图鉴登记的文件缺失：" + original);
+          if (page.toObject().contains("order"))
+            order.insert(original, page.toObject()["order"].toString());
         }
         const auto file = allocateAtlas(stage, entryBaseName(QDir(source).dirName()), names);
         names.insert(file.toCaseFolded());
@@ -108,6 +103,8 @@ struct Export {
         }
       }
       const auto rel = folder + "/" + QDir(source).relativeFilePath(path);
+      if (order.contains(row.value("file").toString()))
+        row["order"] = order.value(row.value("file").toString());
       if (!portablePath(rel) || !safeParents(book, row["file"].toString()))
         return fail("路径不能跨平台使用：" + path);
       pages.insert(key(path), rel);
@@ -160,7 +157,7 @@ struct Export {
       return stage.exists(rel) ? rel : QString();
     if (name.endsWith(".md", Qt::CaseInsensitive) ||
         name.endsWith(".md.html", Qt::CaseInsensitive) ||
-        name.compare("atlas.json", Qt::CaseInsensitive) == 0)
+        name.compare("atlas.json", Qt::CaseInsensitive) == 0 || isMetadata(name))
       return {};
     if (!info.exists() && !name.split('/').contains("assets"))
       return {};
@@ -248,7 +245,7 @@ struct Export {
     QJsonArray rows;
     QByteArray before;
     QString version;
-    if (!readIndex(index, rows, &before, &version) || !supportedIndexVersion(version))
+    if (!readIndex(index, rows, &before, &version) || version != Version)
       return fail("无法读取当前版本的日记本。");
     if (!plan(rows, includePrivate))
       return false;
@@ -265,7 +262,18 @@ struct Export {
     if (!batch.stageIndex(stage, items, {}, error) || !batch.commit(error))
       return false;
     QJsonArray check;
-    if (!readIndex(stage.filePath("notebook.json"), check) || check != items)
+    resolvePaths(items);
+    auto contents = [](const QJsonArray &rows) {
+      QMap<QString, QJsonObject> byPath;
+      for (const auto &value : rows) {
+        auto row = value.toObject();
+        row.remove("order");
+        byPath.insert(row.value("file").toString(), row);
+      }
+      return byPath;
+    };
+    if (!readIndex(stage.filePath("notebook.json"), check) || check.size() != items.size() ||
+        contents(check) != contents(items))
       return fail("副本的图鉴或词条校验失败。");
     for (auto it = revisions.cbegin(); it != revisions.cend(); ++it)
       if (it.value().isEmpty() ? QFileInfo::exists(it.key()) : fileDigest(it.key()) != it.value())

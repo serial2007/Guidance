@@ -2,6 +2,7 @@
 import json
 import hashlib
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -27,6 +28,9 @@ def test(exe, home):
     def disk(*args, **kwargs):
         return run(*args, "--notebook", book, **kwargs)
 
+    def records(folder, kind):
+        return sorted((folder / "assets/guidance").glob(f"*.{kind}.json"))
+
     version = run("--version")["version"]
     text = subprocess.check_output([exe, "--version"], cwd=home, env=env, timeout=5)
     assert text == (version + "\n").encode() and not book.exists()
@@ -37,17 +41,28 @@ def test(exe, home):
     assert b"--html" in subprocess.check_output([exe, "--cli", "help", "read"], env=env)
     assert run("info", "--notebook", book / "notebook.json")["count"] == 0
     disk("init", code=4)
+    fresh = [disk("create", "未命名") for _ in range(3)]
+    assert [r["entry"]["title"] for r in fresh] == ["未命名", "未命名 2", "未命名 3"]
+    disk("rename", fresh[-1]["file"], "未命名", code=4)
+    for item in fresh:
+        assert not (book / item["file"]).parent.joinpath("assets").exists()
+        disk("delete", item["file"])
     disk("list", "--limit", "-1", code=2)
     disk("create", "空", "--text", "a", "--stdin", code=2)
     disk("create", "空", "--stdin", stdin=b"\xff", code=2)
-    a = disk("create", "第一章")["id"]
-    b = disk("create", "第二章")["id"]
+    a = disk("create", "第一章")["file"]
+    b = disk("create", "第二章")["file"]
     source = "# 题目\r\n\r\n象征 abc abc\r\n"
     entry = disk("create", "章节", "--owner", a, "--stdin", stdin=source.encode())
-    c = entry["id"]
-    d = disk("create", "小节", "--parent", c)["id"]
+    c = entry["file"]
+    d = disk("create", "小节", "--parent", c)["file"]
     index_path = book / "notebook.json"
-    meta = book / "main/第一章/atlas.json"
+    meta = book / "main/第一章/assets/guidance/README.md.json"
+    assert not meta.parent.exists() and not (book / "main/第二章/assets").exists()
+    assert "id" not in entry and "sourcePath" not in entry
+    meta.parent.mkdir(parents=True)
+    meta.write_text(json.dumps({"version": version}), encoding="utf8")
+    assert "atlases" not in json.loads(index_path.read_bytes())
     original = meta.read_bytes()
     protected = json.loads(original)
     protected["readOnly"] = True
@@ -61,8 +76,8 @@ def test(exe, home):
     disk("delete", a, "--recursive", code=4)
     assert disk("read", c)["markdown"] == source
     meta.write_bytes(original)
-    secret = disk("create", "私密", "--private", "--secret", "--parent", a)["id"]
-    child = disk("create", "隐藏", "--owner", secret, "--private", "--text", "象征")["id"]
+    secret = disk("create", "私密", "--private", "--secret", "--parent", a)["file"]
+    child = disk("create", "隐藏", "--owner", secret, "--private", "--text", "象征")["file"]
     disk("read", child, code=3)
     disk("append", child, "--text", "x", code=3)
     disk("create", "越界", "--parent", secret, code=3)
@@ -72,11 +87,11 @@ def test(exe, home):
     disk("read", "--path", hidden["absolutePath"], code=3)
     run("read", "--standalone", hidden["absolutePath"], code=3)
     disk("delete", a, "--recursive", code=4)
-    assert disk("read", a)["entry"]["id"] == a
+    assert disk("read", a)["entry"]["file"] == a
     assert len(disk("search", "象徵", "--private")["items"]) == 2
-    assert [v["id"] for v in disk("search", "象徵")["items"]] == [c]
+    assert [v["file"] for v in disk("search", "象徵")["items"]] == [c]
     assert disk("search", "象徵", "--exact")["items"] == []
-    assert disk("search", "ABC")["items"][0]["id"] == c
+    assert disk("search", "ABC")["items"][0]["file"] == c
     assert not disk("search", "ABC", "--case-sensitive")["items"]
     assert disk("list", "--limit", "1", "--offset", "1")["next"] == 2
     assert disk("read", c)["markdown"] == source
@@ -89,20 +104,21 @@ def test(exe, home):
     disk("append", c, "--input", fragment)
     assert disk("read", c)["markdown"].endswith("新 新\r\n新增说明")
     disk("move", c, "--parent", d, code=2)
-    disk("move", c, "--owner", b)
-    disk("rename", c, "章节二")
+    c = disk("move", c, "--owner", b)["file"]
+    c = disk("rename", c, "章节二")["file"]
+    d = "main/第二章/章节二/小节.md"
     assert disk("read", d)["entry"]["path"] == ["第二章", "章节二", "小节"]
     found = disk("locate", "--file", "第二章/章节二")
-    assert found["id"] == c and Path(found["absolutePath"]).is_file()
+    assert found["file"] == c and Path(found["absolutePath"]).is_file()
     assert disk("read", "--path", found["absolutePath"], "--start", "1", "--end", "1")["markdown"] == "# 题目\r\n"
     assert disk("search:context", "象徵")["items"][0]["line"] == 3
     note = ("# 测试\n- [ ] 一项 #项目/进行中\n```md\n- [ ] 忽略 #隐藏\n```\n"
             "[引用](../第二章/章节二.md#题目) ![图](assets/缺图.png)\n")
-    sample = disk("create", "样例", "--text", note)["id"]
+    sample = disk("create", "样例", "--text", note)["file"]
     assert disk("tags")["items"] == [{"tag": "项目/进行中", "count": 1}]
     assert disk("outline", sample)["items"][0]["text"] == "测试"
     assert disk("wordcount", sample)["lines"] == 6
-    assert disk("backlinks", c)["items"][0]["id"] == sample
+    assert disk("backlinks", c)["items"][0]["file"] == sample
     assert disk("links", sample)["items"][0]["anchor"] == "题目"
     assert Path(disk("unresolved")["items"][0]["target"]) == book / "main/样例/assets/缺图.png"
     assert disk("check")["items"][0]["issue"] == "missingImage"
@@ -112,8 +128,11 @@ def test(exe, home):
     disk("task", sample, "--line", "2", "--done", "--if-match", tasks[0]["revision"])
     assert disk("tasks", "--done")["items"][0]["done"]
     disk("task", sample, "--line", "2", "--toggle", "--if-match", tasks[0]["revision"], code=4)
-    twin = disk("copy", sample, "样例")["id"]
-    assert len(disk("locate", "--file", "样例", code=4)["candidates"]) == 2
+    twin = disk("copy", sample, "样例")["file"]
+    assert disk("locate", "--file", "样例")["file"] == sample
+    assert disk("locate", "--file", "样例 2")["file"] == twin
+    disk("rename", twin, "样例", code=4)
+    disk("create", "样例", code=4)
     batch = [["prepend", twin, "--text", "前言\n"], ["read", twin], ["read", child], ["delete", twin]]
     result = disk("batch", "--stdin", stdin=json.dumps(batch).encode(), code=3)
     assert result["failed"] == 2 and result["results"][1]["markdown"].startswith("前言")
@@ -127,36 +146,39 @@ def test(exe, home):
     (external / "章/未登记.md").write_bytes(b"ignored")
     (external / "assets").mkdir()
     (external / "assets/ignore.md").write_bytes(b"ignored")
-    album = disk("create", "书", "--text", "前言")["id"]
+    album = disk("create", "书", "--text", "前言")["file"]
     disk("mount", c, external, code=4)
     disk("mount", b, external, code=4)
     disk("mount", album, external / "章.md", code=4)
-    disk("mount", album, external)
+    album = disk("mount", album, external)["file"]
     assert disk("read", album)["markdown"] == "前言"
-    atlas, chapter = disk("list", "--root", album)["items"]
-    section = disk("create", "节", "--parent", chapter["id"], "--text", "section")["entry"]
-    assert chapter["owner"] == album and section["parent"] == chapter["id"]
-    disk("append", section["id"], "--text", "!")
+    atlas, chapter, existing_child = disk("list", "--root", album)["items"]
+    assert existing_child["parent"] == chapter["file"] and existing_child["title"] == "未登记"
+    section = disk("create", "节", "--parent", chapter["file"], "--text", "section")["entry"]
+    assert chapter["owner"] == album and section["parent"] == chapter["file"]
+    disk("append", section["file"], "--text", "!")
     assert (external / "章/节.md").read_bytes() == b"section!"
-    note = disk("create", "新页", "--owner", album)["id"]
+    note = disk("create", "新页", "--owner", album)["file"]
     assert (external / "新页.md").exists() and not (external / "sub").exists()
     (external / "资料").mkdir()
     (external / "资料/补遗.md").write_bytes(b"more")
     disk("locate", "--path", external / "资料/补遗.md", code=3)
     disk("locate", "--path", external / "资料.md", code=3)
     assert not (book / "sub/书").exists()
-    disk("rename", chapter["id"], "改名")
-    assert disk("read", "--path", external / "改名/节.md")["id"] == section["id"]
-    refs = json.loads(index_path.read_bytes())["atlases"]
+    disk("rename", chapter["file"], "改名")
+    assert Path(disk("read", "--path", external / "改名/节.md")["file"]) == external / "改名/节.md"
+    refs = [json.loads(p.read_bytes()) for p in records(book, "mount")]
     assert len([ref for ref in refs if "mount" in ref]) == 1
     assert (external / "README.md").read_text(encoding="utf8") == "前言"
-    meta = external / "atlas.json"
+    meta = external / "assets/guidance/README.md.json"
     original = meta.read_bytes()
     atlas = json.loads(original)
-    assert atlas["id"] == album and next(row["file"] for row in atlas["items"] if row["id"] == note) == "新页.md"
+    assert atlas == {"version": version, "title":"书"}
+    assert note == (external / "新页.md").as_posix()
+    assert list(meta.parent.glob("*.json")) == [meta]
     if sys.platform.startswith("linux"):
         # QLockFile owned by this still-running process, outside the workspace.
-        key = hashlib.sha256(str(meta.resolve()).encode()).hexdigest()
+        key = hashlib.sha256(str(Path(note).resolve()).encode()).hexdigest()
         lock = home / "cache/Guidance/locks" / (key + ".lock")
         with lock.open("x") as guard:
             guard.write(f"{os.getpid()}\n{Path('/proc/self/exe').resolve().name}\n{os.uname().nodename}\n")
@@ -177,10 +199,10 @@ def test(exe, home):
     assert (external / "改名/节.md").exists() and meta.read_bytes() == original
     disk("read", note, code=3)
     disk("read", album, code=3)
-    assert disk("create", "书", "--mount", external)["id"] == album
+    assert disk("create", "书", "--mount", external)["file"] == album
     assert disk("read", note)["entry"]["owner"] == album
     disk("unmount", album)
-    folder = disk("create", "资料", "--mount", home / "目录", "--mkdir")["id"]
+    folder = disk("create", "资料", "--mount", home / "目录", "--mkdir")["file"]
     disk("write", folder, "--text", "x")
     disk("unmount", folder)
     assert (home / "目录").is_dir()
@@ -188,22 +210,22 @@ def test(exe, home):
     project.mkdir()
     (project / "README.md").write_bytes(b"home")
     (project / "note.md").write_bytes(b"note")
-    linked = disk("create", "项目", "--parent", b, "--mount", project)["id"]
+    linked = disk("create", "项目", "--parent", b, "--mount", project)["file"]
     assert disk("read", linked)["markdown"] == "home"
     assert disk("locate", "--path", project / "note.md")["entry"]["path"] == ["第二章", "项目", "note"]
     disk("unmount", linked)
-    album = disk("create", "移动测试")["id"]
-    child_atlas = disk("create", "独立子图鉴", "--parent", album)["id"]
+    album = disk("create", "移动测试")["file"]
+    child_atlas = disk("create", "独立子图鉴", "--parent", album)["file"]
     child_file = Path(disk("locate", child_atlas)["absolutePath"])
-    chapter = disk("create", "章节", "--owner", album)["id"]
-    section = disk("create", "小节", "--parent", chapter)["id"]
+    chapter = disk("create", "章节", "--owner", album)["file"]
+    section = disk("create", "小节", "--parent", chapter)["file"]
     source = book / "main/移动测试"
-    (source / "assets").mkdir()
+    (source / "assets").mkdir(exist_ok=True)
     (source / "assets/a.png").write_bytes(b"\0picture")
     (source / "assets/same.png").write_bytes(b"identical")
     (source / ".hidden").write_bytes(b"unindexed")
     (source / "自动发现.md").write_bytes(b"source")
-    discovered = disk("locate", "--path", source / "自动发现.md")["id"]
+    discovered = disk("locate", "--path", source / "自动发现.md")["file"]
     raw = b"\xef\xbb\xbf![pic](assets/a.png)\r\n[section](./%E7%AB%A0%E8%8A%82.md)\r\n"
     (source / "README.md").write_bytes(raw)
     dest = home / "新位置 #2"
@@ -228,7 +250,12 @@ def test(exe, home):
     (dest / "章节-2.md").write_bytes(b"taken")
     (dest / "章节").mkdir()
     (dest / "章节/小节.md").write_bytes(b"untracked")
-    assert Path(disk("move-folder", album, dest)["directory"]) == dest
+    result = disk("move-folder", album, dest)
+    assert Path(result["directory"]) == dest
+    album = result["file"]
+    chapter = (dest / "章节-3.md").as_posix()
+    section = (dest / "章节-3/小节.md").as_posix()
+    discovered = (dest / "自动发现-2.md").as_posix()
     assert not source.exists() and (dest / "README-2.md").read_bytes() == raw
     assert (dest / "README.md").read_bytes().startswith(b"\xef\xbb\xbf![pic](assets/a-3.png)\r\n")
     assert (dest / "assets/a.png").read_bytes() == b"original"
@@ -247,7 +274,10 @@ def test(exe, home):
     assert Path(disk("links", album)["items"][1]["target"]) == dest / "章节-3.md"
     assert Path(disk("locate", child_atlas)["absolutePath"]) == child_file
     disk("append", section, "--text", "moved")
-    assert Path(disk("restore-folder", album)["directory"]) == source
+    result = disk("restore-folder", album)
+    assert Path(result["directory"]) == source
+    album = result["file"]
+    section = "main/移动测试/章节-3/小节.md"
     assert not dest.exists() and (source / "assets/a-3.png").read_bytes() == b"\0picture"
     assert (source / "README-2.md").read_bytes() == raw
     assert not disk("check", "--root", album)["items"]
@@ -259,6 +289,7 @@ def test(exe, home):
     assert disk("read", "--path", third)["markdown"] == "external"
     third.unlink()
     test_companions(run, disk, home, version)
+    test_partial_sync(run, home)
     disk("export", "all.zip")
     with zipfile.ZipFile(home / "all.zip") as archive:
         content = archive.read("guidance.json").decode()
@@ -343,8 +374,39 @@ def test(exe, home):
             proc.wait(timeout=5)
 
 
+def test_partial_sync(run, home):
+    first, second = home / "设备甲", home / "设备乙"
+
+    def files(directory):
+        return {p.relative_to(directory): p.read_bytes() for p in directory.rglob("*") if p.is_file()}
+
+    run("init", "--notebook", first)
+    shelf = run("create", "课程", "--notebook", first, "--text", "课程\r\n")["file"]
+    before = files(first)
+    assert set(before) == {Path("notebook.json"), Path(shelf)}
+    shutil.copytree(first, second)
+    for device, title in ((first, "甲"), (second, "乙")):
+        run("create", title, "--notebook", device, "--owner", shelf, "--private", "--secret", "--text", title)
+        after = files(device)
+        assert all(after[p] == data for p, data in before.items())
+        assert after.keys() - before.keys() == {
+            Path(f"main/课程/{title}.md"), Path(f"main/课程/assets/guidance/{title}.md.json")}
+    for source, target in ((first, second), (second, first)):
+        incoming = files(source).keys() - files(target).keys()
+        for rel in sorted(incoming, key=lambda p: p.suffix != ".json"):
+            shutil.copy2(source / rel, target / rel)
+            if rel.suffix == ".json":
+                partial = files(target)
+                run("create", "同步中", "--owner", shelf, "--notebook", target, code=4)
+                assert files(target) == partial
+    assert files(first) == files(second)
+    for device in (first, second):
+        assert len(run("list", "--notebook", device, "--private")["items"]) == 3
+        assert len(run("list", "--notebook", device)["items"]) == 1
+
+
 def test_companions(run, disk, home, version):
-    entry = disk("create", "带排版", "--text", "你好")["id"]
+    entry = disk("create", "带排版", "--text", "你好")["file"]
     file = Path(disk("locate", entry)["absolutePath"])
     html = Path(str(file) + ".html")
     raw = "<html><body><b>你好</b></body></html>\n<!--Guidance:W10=-->"

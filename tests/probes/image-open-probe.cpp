@@ -112,6 +112,47 @@ int run(int argc, char **argv) {
   rotated.setProperty(ImageMeta::Rotation, 90.);
   rotated.setWidth(40);
   rotated.setHeight(80);
+  {
+    Editor editor;
+    editor.setAssetDirectory(base.toLocalFile());
+    editor.resize(940, 600);
+    editor.load("", {});
+    editor.show();
+    auto *body = dynamic_cast<WritingPage *>(editor.findChild<QTextEdit *>());
+    check(body, "writing page");
+    QTextCursor cursor(body->document());
+    cursor.insertImage(normal);
+    cursor.insertImage(rotated);
+    body->reflowLayout();
+    app.processEvents();
+    auto center = [&](int index) {
+      auto c = selected(body->document(), index);
+      auto left = c;
+      left.setPosition(index);
+      return (body->cursorRect(left).center() + body->cursorRect(c).center()) / 2;
+    };
+    QTextBrowser receiver;
+    QList<QUrl> opened;
+    QObject::connect(&receiver, &QTextBrowser::anchorClicked, [&](const QUrl &url) { opened << url; });
+    QDesktopServices::setUrlHandler("file", &receiver, "anchorClicked");
+    QTimer modal;
+    QObject::connect(&modal, &QTimer::timeout, [&] {
+      check(!app.activeModalWidget(), "double click must not open the properties dialog");
+    });
+    modal.start(50);
+    QTest::mouseClick(body->viewport(), Qt::LeftButton, {}, center(1));
+    check(opened.isEmpty(), "single click only selects picture");
+    QTest::mouseDClick(body->viewport(), Qt::LeftButton, {}, center(1));
+    check(opened == QList<QUrl>{QUrl::fromLocalFile(path)} && body->imageFiles.wasOpened(path),
+          "double click opens original once and watches for edits");
+    editor.setReadOnly(true);
+    QTest::mouseDClick(body->viewport(), Qt::LeftButton, {}, center(0));
+    check(opened.size() == 2 && opened.last() == QUrl::fromLocalFile(path), "read-only image can be viewed");
+    QTest::mouseDClick(body->viewport(), Qt::LeftButton, Qt::ShiftModifier, center(1));
+    QTest::mouseDClick(body->viewport(), Qt::LeftButton, {}, center(1) + QPoint(80, 0));
+    check(opened.size() == 2, "modifiers and whitespace do not open images");
+    QDesktopServices::unsetUrlHandler("file");
+  }
   QTextCursor insert(doc);
   insert.insertImage(normal);
   insert.insertImage(rotated);

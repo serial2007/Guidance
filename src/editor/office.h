@@ -3209,7 +3209,7 @@ public:
           "Ctrl+J\n行距：Ctrl+1 / Ctrl+5 / Ctrl+2\n缩进：Ctrl+M / "
           "Ctrl+Shift+M\n字体：Ctrl+D\n复制/粘贴格式：Ctrl+Shift+C / "
           "Ctrl+Shift+V\n标题 1-3：Ctrl+Alt+1/2/3\n正文：Ctrl+Shift+N\n"
-          "代码块：Ctrl+Alt+C\n退出代码块：Ctrl+Enter\n切换自动换行：Alt+Z\n编辑图片：双击图片\n"
+          "代码块：Ctrl+Alt+C\n退出代码块：Ctrl+Enter\n切换自动换行：Alt+Z\n打开图片：双击图片\n编辑图片：右键 → 编辑图片\n"
           "缩放：Ctrl+滚轮\n恢复缩放：Ctrl+0\n切换源码：Ctrl+Alt+M\n改写模式：Insert\n"
           "翻页：PageUp / PageDown　到顶部或底部：Home / End\n"
           "按词删除：Ctrl+Backspace / Ctrl+Delete　删除整行：Ctrl+Shift+K\n"

@@ -188,7 +188,7 @@ QByteArray digest(QByteArrayView input) {
 }
 
 QByteArray keyFor(const QJsonObject &row) {
-  return digest(row["id"].toString().toUtf8() + '\0' + row["file"].toString().toUtf8());
+  return digest(row["sourcePath"].toString().toUtf8() + '\0' + row["file"].toString().toUtf8());
 }
 
 QString shardPath(const QString &root, int bucket) {
@@ -434,7 +434,7 @@ Result lookup(const QDir &dir, const QJsonArray &rows, const QSet<QString> &hidd
       return result;
     }
     const auto row = rows.at(i).toObject();
-    const bool secret = row["private"].toBool() || hidden.contains(row["id"].toString());
+    const bool secret = row["private"].toBool() || hidden.contains(row["sourcePath"].toString());
     if (secret && !includePrivate)
       continue;
     const auto key = keyFor(row);
@@ -481,7 +481,7 @@ Result lookup(const QDir &dir, const QJsonArray &rows, const QSet<QString> &hidd
         ++result.updated;
       }
       if (!record.maybe(query.raw))
-        result.misses.insert(row["id"].toString());
+        result.misses.insert(row["sourcePath"].toString());
       next.insert(key, record);
       ++result.indexed;
     }

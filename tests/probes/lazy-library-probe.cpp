@@ -17,7 +17,7 @@ int run(int argc, char **argv) {
   const QDir root(book.filePath("main/Shelf"));
   check(book.mkpath("main/Shelf") && MdStore::writeBytes(root.filePath("README.md"), "shelf"),
         "create atlas");
-  createTestIndex(book, {QJsonObject{{"kind", "first"}, {"id", "shelf"}, {"title", "Shelf"},
+  createTestIndex(book, {QJsonObject{{"kind", "first"}, {"sourcePath", "shelf"}, {"title", "Shelf"},
                                     {"file", "main/Shelf/README.md"}, {"parent", ""}}});
   auto name = [](int i) { return QString("page%1").arg(i, 3, 10, QChar('0')); };
   auto path = [&](int i) { return root.filePath(name(i) + ".md"); };
@@ -63,7 +63,7 @@ int run(int argc, char **argv) {
   QByteArray saved;
   {
     NotebookWindow window(data.path());
-    check(window.start("shelf"), "open atlas");
+    check(window.start("main/Shelf/README.md"), "open atlas");
     window.show();
     app.processEvents();
     Branch *branch = nullptr;
@@ -75,7 +75,7 @@ int run(int argc, char **argv) {
     auto *item = branch->findItems(name(count - 1), Qt::MatchExactly).value(0);
     check(untouched && item && !untouched->data(0, Body).isValid() &&
           !item->data(0, Body).isValid(), "defer contents until selection");
-    selected = static_cast<Entry *>(item)->id;
+    selected = static_cast<Entry *>(item)->sourcePath;
     branch->setCurrentItem(item);
     app.processEvents();
     check(window.findChild<QTextEdit *>()->toPlainText() == QString::fromUtf8(original(count - 1)),

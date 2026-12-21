@@ -17,7 +17,7 @@ int run(int argc, char **argv) {
   const QDir dir(temp.filePath("book"));
   check(dir.mkpath("main"), "fixture directory");
   auto row = [](const QString &id) {
-    return QJsonObject{{"id", id}, {"file", "main/" + id + ".md"}};
+    return QJsonObject{{"sourcePath", id}, {"file", "main/" + id + ".md"}};
   };
   auto put = [&](const QJsonObject &item, const QString &body) {
     QSaveFile file(dir.filePath(item["file"].toString()));

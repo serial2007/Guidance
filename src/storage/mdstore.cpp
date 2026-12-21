@@ -154,14 +154,14 @@ WriteLock tryWriteLock(const QString &path) {
 }
 
 bool mergeIndex(const QJsonArray &base, QJsonArray &local, const QJsonArray &disk) {
-  // IDs survive sorting, renames and moves. Array order is significant only
-  // among second-level siblings. Merge their order independently of metadata.
+  // Resolve edits against the paths that were opened, before a pending
+  // rename or move changes them. Merge sibling order independently.
   using Records = QHash<QString, QJsonObject>;
   auto records = [](const QJsonArray &rows) {
     Records result;
     for (const auto &value : rows) {
       auto row = value.toObject();
-      result.insert(row["id"].toString(), row);
+      result.insert(row["sourcePath"].toString(), row);
     }
     return result;
   };
@@ -184,7 +184,7 @@ bool mergeIndex(const QJsonArray &base, QJsonArray &local, const QJsonArray &dis
     if (left.isEmpty() || right.isEmpty())
       return false;
     auto row = right;
-    for (const auto &key : {"title", "file", "kind", "parent", "owner", "private", "readOnly", "mount", "eol"}) {
+    for (const auto &key : {"title", "file", "kind", "parent", "owner", "private", "readOnly", "mount"}) {
       if (left[key] == before[key])
         continue;
       if (right[key] != before[key] && right[key] != left[key])
@@ -204,7 +204,7 @@ bool mergeIndex(const QJsonArray &base, QJsonArray &local, const QJsonArray &dis
     QMap<Group, QStringList> lists;
     for (const auto &v : rows) {
       const auto row = v.toObject();
-      const auto id = row["id"].toString();
+      const auto id = row["sourcePath"].toString();
       const auto final = merged.value(id);
       if (final.isEmpty() || row["parent"] != final["parent"] || row["owner"] != final["owner"])
         continue;
@@ -284,7 +284,7 @@ QString notebookForFile(const QString &file, const QString &current) {
     QByteArray bytes;
     if (!readBytes(dir.filePath("notebook.json"), bytes))
       continue;
-    const auto rows = QJsonDocument::fromJson(bytes).object()["atlases"].toArray();
+    const auto rows = mountReferences(dir, QJsonDocument::fromJson(bytes).object());
     for (const auto &v : rows) {
       const auto path = mountPath(dir, v.toObject()["mount"].toString());
       if (!path.isEmpty() && validPath("sub/" + QDir(path).relativeFilePath(file)))
@@ -616,10 +616,12 @@ bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
   };
   for (const auto &file : files) {
     const auto cached = snapshotName(file);
-    const bool meta = file.endsWith("/atlas.json");
+    const bool meta = isMetadata(file);
     const auto source = expected ? cached : file;
-    if (!safeParents(from, meta ? QFileInfo(source).path() + "/README.md" : source) ||
-        !prepareFolder(to, QFileInfo(expected ? file : cached).path()) || !copy(file, cached))
+    const auto sourceFolder = QFileInfo(from, source).absolutePath();
+    const auto destinationFolder = QFileInfo(to, expected ? file : cached).absolutePath();
+    if (!safeParents(from, meta ? sourceFolder + "/README.md" : source) ||
+        !prepareFolder(to, destinationFolder) || !copy(file, cached))
       return false;
     if (meta)
       continue;
@@ -635,7 +637,7 @@ bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
   }
   if (expected) {
     for (auto it = expected->cbegin(); it != expected->cend(); ++it)
-      if (it.key().endsWith("/atlas.json") && !files.contains(it.key()) &&
+      if (isMetadata(it.key()) && !files.contains(it.key()) &&
           !batch.stage(to.filePath(it.key()), std::nullopt, error, &it.value()))
         return false;
   }

@@ -123,6 +123,38 @@ inline QString pathId(QString path) {
   return QString::fromLatin1(QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256).toHex());
 }
 
+// A single line has no newline bytes from which to infer a preference.
+// Only an explicit CRLF preference needs a local file. Bind it to the
+// current content so reusing a path does not affect another document.
+inline QString endingFile(const QString &path) {
+  const auto base = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+  if (path.isEmpty() || base.isEmpty())
+    return {};
+  return QDir(base).filePath("line-endings/" + pathId(QFileInfo(path).absoluteFilePath()) + ".crlf");
+}
+inline QString ending(const QString &path, const QByteArray &revision) {
+  QFile file(endingFile(path));
+  if (!revision.isEmpty() && !file.fileName().isEmpty() && !QFileInfo(file).isSymLink() &&
+      file.open(QIODevice::ReadOnly) && file.read(65) == revision)
+    return QStringLiteral("CRLF");
+  return {};
+}
+inline void rememberEnding(const QString &path, const QByteArray &revision, const QString &body,
+                           const QString &ending) {
+  const auto name = endingFile(path);
+  if (name.isEmpty() || revision.isEmpty() || QFileInfo(name).isSymLink())
+    return;
+  if (ending != "CRLF" || body.contains('\n') || body.contains('\r')) {
+    QFile::remove(name);
+    return;
+  }
+  if (directory("line-endings").isEmpty())
+    return;
+  QSaveFile file(name);
+  if (file.open(QIODevice::WriteOnly) && file.write(revision) == revision.size())
+    file.commit();
+}
+
 inline QString lockPath(const QString &target) {
   const QFileInfo file(target);
   const auto parent = file.absoluteDir().canonicalPath();

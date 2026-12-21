@@ -33,12 +33,12 @@ int run(int argc, char **argv) {
   QJsonArray items{QJsonObject{{"title", title},
                                {"file", first},
                                {"kind", "first"},
-                               {"id", "f0"},
+                               {"sourcePath", "f0"},
                                {"private", true}},
                    QJsonObject{{"title", "NUL"},
-                               {"file", b}, {"eol", "CRLF"},
+                               {"file", b},
                                {"kind", "second"},
-                               {"id", "s0"},
+                               {"sourcePath", "s0"},
                                {"owner", "f0"}}};
   createTestIndex(dir, items);
   const auto old = read("notebook.json");
@@ -97,7 +97,7 @@ int run(int argc, char **argv) {
     check(MdStore::readIndex(dir.filePath("notebook.json"), records), "read atlas metadata");
     check(index["version"].toString() == MdStore::Version && records.size() == 2 &&
               records.first().toObject()["private"].toBool() &&
-              records.last().toObject()["owner"] == "f0" &&
+              records.last().toObject()["owner"] == first &&
               !dir.exists("notebook.md"),
           "JSON still manages structure");
     const auto a = records.first().toObject()["file"].toString();
@@ -111,6 +111,21 @@ int run(int argc, char **argv) {
     openPrivateChild(d);
     check(d.findChild<QTextEdit *>()->toPlainText() == "原始",
           "manual selection");
+    Editor *editor = nullptr;
+    for (auto *widget : d.findChildren<QWidget *>())
+      if ((editor = dynamic_cast<Editor *>(widget))) break;
+    check(editor, "editor");
+    const auto overrides = MdStore::metadataFiles(dir, records);
+    QMap<QString, QByteArray> before;
+    for (const auto &file : overrides) before.insert(file, read(file));
+    editor->showSource(true);
+    d.findChild<QComboBox *>("sourceLineEnding")->setCurrentText("CRLF");
+    editor->fileActions().save->trigger();
+    check(read(b) == "**原始**" && MdStore::metadataFiles(dir, records) == overrides &&
+          QFileInfo::exists(AppCache::endingFile(dir.filePath(b))), "single line preference in local cache only");
+    for (const auto &file : overrides)
+      check(read(file) == before.value(file), "line ending preference modified metadata");
+    editor->showSource(false);
     d.close();
   }
   {
@@ -237,7 +252,7 @@ int run(int argc, char **argv) {
               root->data(0, EntryFile) == "main/改名/README.md",
           "index follows renamed body");
     dir.mkpath("main/目标");
-    write("main/目标/README.md", "occupied");
+    write("main/目标/留存.txt", "occupied");
     root->setText(0, "目标");
     QAction *save = nullptr, *rollback = nullptr;
     for (auto *a : d.findChildren<QAction *>()) {
@@ -248,7 +263,7 @@ int run(int argc, char **argv) {
     }
     check(save && rollback, "actions");
     save->trigger();
-    check(read("main/目标/README.md") == "occupied" &&
+    check(read("main/目标/留存.txt") == "occupied" &&
               dir.exists("main/目标-2/README.md") && !dir.exists("main/改名/README.md"),
           "rename clears only unchanged old file");
     const auto saved = read("notebook.json");
@@ -291,10 +306,10 @@ int run(int argc, char **argv) {
           MdStore::writeBytes(book.filePath(MdStore::richFile(from)), cache) &&
           MdStore::writeBytes(book.filePath(occupied), "user HTML"), "prepare sibling rename");
     createTestIndex(book, QJsonArray{
-        QJsonObject{{"title","Root"},{"file",home},{"kind","first"},{"id","f0"},{"parent",""}},
-        QJsonObject{{"title","Old"},{"file",from},{"kind","second"},{"id","s0"},{"owner","f0"}}});
+        QJsonObject{{"title","Root"},{"file",home},{"kind","first"},{"sourcePath","f0"},{"parent",""}},
+        QJsonObject{{"title","Old"},{"file",from},{"kind","second"},{"sourcePath","s0"},{"owner","f0"}}});
     NotebookWindow window(root.path());
-    check(window.start("s0"), "open sibling");
+    check(window.start(from), "open sibling");
     Branch *branch = nullptr;
     for (auto *view : window.findChildren<QTreeWidget *>())
       if ((branch = dynamic_cast<Branch *>(view)))

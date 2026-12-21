@@ -24,8 +24,8 @@ int run(int argc,char**argv){
  QDir().mkpath(dir+"/main/Root");
  req(MdStore::writeBytes(dir+"/main/Root/Child.md", "child body"),"child");
  QJsonArray items;
- items.append(QJsonObject{{"title","Root"},{"file","main/Root/README.md"},{"kind","first"},{"id","f0"},{"parent",""}});
- items.append(QJsonObject{{"title","Child"},{"file","main/Root/Child.md"},{"kind","second"},{"id","s0"},{"owner","f0"},{"parent",""}});
+ items.append(QJsonObject{{"title","Root"},{"file","main/Root/README.md"},{"kind","first"},{"sourcePath","f0"},{"parent",""}});
+ items.append(QJsonObject{{"title","Child"},{"file","main/Root/Child.md"},{"kind","second"},{"sourcePath","s0"},{"owner","f0"},{"parent",""}});
  createTestIndex(QDir(dir),items);
  NotebookWindow d(dir);req(d.start(),"start");d.resize(1100,700);d.show();app.processEvents();wait(50);
  Tree*tree=nullptr;Branch*branch=nullptr;for(auto*w:d.findChildren<QTreeWidget*>()){if(auto*t=dynamic_cast<Tree*>(w))tree=t;if(auto*b=dynamic_cast<Branch*>(w))branch=b;}req(tree&&branch,"views");

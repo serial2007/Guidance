@@ -824,6 +824,7 @@ public:
       afterUndoRedo();
   }
   std::function<void(QImage)> insertPicture;
+  std::function<void(const QTextCursor &)> editPicture;
   std::function<void(QTextDocument *)> zoomFragment;
   std::function<void()> afterPaste;
   std::function<void()> formatAsMarkdown;
@@ -4800,9 +4801,13 @@ public:
           setTextCursor(c);
           QApplication::clipboard()->setMimeData(selectionMime(true, true));
         });
-        const auto filePath = ImageFiles::localPath(document()->baseUrl(), name);
-        if (!FormulaMeta::isFormula(ic.charFormat()) && QFileInfo(filePath).isFile())
-          addImageFileActions(menu, filePath);
+        if (!FormulaMeta::isFormula(ic.charFormat())) {
+          if (!isReadOnly() && editPicture)
+            menu.addAction("编辑图片", this, [this, ic] { editPicture(ic); });
+          const auto filePath = ImageFiles::localPath(document()->baseUrl(), name);
+          if (QFileInfo(filePath).isFile())
+            addImageFileActions(menu, filePath);
+        }
       }
     }
     menu.addSeparator();

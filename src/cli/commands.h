@@ -8,7 +8,7 @@ struct Command {
   QString group, name, arguments, options, description, example;
   bool window() const { return group == "窗口"; }
   bool book() const { return !window() && group != "通用"; }
-  bool target() const { return arguments.startsWith("ID") && !window(); }
+  bool target() const { return arguments.startsWith("路径") && !window(); }
   QStringList flags() const;
   QString usage() const;
 };

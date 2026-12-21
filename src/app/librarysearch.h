@@ -5,7 +5,7 @@
 #include <optional>
 
 // Only immutable values cross the thread boundary. A search never owns a tree
-// item, editor or lock, and results are resolved by ID again on activation.
+// item, editor or lock, and results are resolved by path again on activation.
 class LibrarySearch : public QWidget {
 public:
   struct Page {

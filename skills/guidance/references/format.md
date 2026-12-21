@@ -12,23 +12,11 @@
 | portable | 软件启动时的工作目录下的 `.Guidance` |
 | custom | `customDataLocation` 指向的目录本身 |
 
-`src/storage/atlas.cpp` 读写日记本和图鉴。`notebook.json` 只存有序的图鉴引用与父图鉴 ID：
+以 `src/storage/atlas.cpp` 为准。根标记为 `{"version":"20261221","layout":"paths"}`。旧版集中索引应按仓库 MIGRATE.md 在独立副本上转换。
 
-```json
-{"version":"20261221","atlases":[{"directory":"main/资料","parent":""}]}
-```
-
-首页是 `main/资料/README.md`，同目录 `atlas.json` 如下：
-
-```json
-{"version":"20261221","id":"f0","title":"资料","items":[
-  {"id":"s0","parent":"","title":"专题","file":"专题.md","eol":"LF"},
-  {"id":"s1","parent":"s0","title":"小节","file":"专题/小节.md"}
-]}
-```
-
-- ID 在日记本内唯一。保留顺序、ID、`private`、`readOnly`、`eol` 和未知字段。词条由所在图鉴确定 `owner`。CLI 的 `kind` 和 `owner` 不写入 `atlas.json`。同一图鉴的词条可嵌套，父链不得成环，最多 64 层，总节点上限 100000。
-- `file` 相对图鉴目录，正斜杠分隔，文件名不以点开头，忽略大小写后唯一。`README.md` 保留给首页。只发现本层普通 Markdown，子目录内仅按登记的明确路径读取，不跟随符号链接或联接。结构修改先锁索引、图鉴元数据及相关文件，复核版本后最后发布索引。
+- 图鉴用 `main/资料/README.md` 或外部目录的首页定位。文档与同名子目录决定层级。CLI 使用返回的 `file` 路径，移动后重新定位。
+- 仅为非默认项创建 `assets/guidance/正文相对路径.json`。例如 `assets/guidance/专题/小节.md.json` 可以只包含 `{"version":"20261221","readOnly":true}`。清除最后一项时删除文件。禁止保存额外身份字段或顺序列表。
+- 默认按路径自然排序。仅手动移动项记录 `order`。同级名称唯一。跨平台默认换行为 LF，单行正文的 CRLF 偏好只记在本机缓存。
 - 文本为 UTF-8，保留已有 BOM 和换行，单个索引、正文或排版文件上限 64 MiB。Qt `CacheLocation` 下的 `formulas/`、`rollback/`、`locks/` 分别保存公式缓存、活动窗口的启动快照和本机写锁。写锁文件名是规范绝对路径（正斜杠，Windows 先 casefold）的 UTF-8 SHA-256 小写十六进制加 `.lock`，索引用 `notebook.json` 的路径。不要手删活动窗口的快照或锁。
 
 ## 正文与排版
@@ -49,7 +37,7 @@
 
 - `Ctrl+K` 可插入网址、文件链接或日记本内已保存的公开页面。默认单击打开；启用「按住 Ctrl 单击打开超链接」后用 Ctrl 加单击。文内标题用 `#标题`。同一日记本内的页面和文档在当前窗口跳转。
 - `filelink.h` 的 `encodeFileLink` 默认在同一挂载点（Windows 同一盘符）使用相对路径。文件链接开关为 `relativeFileLinks`，默认开启；页面和最近记录中的已保存目标独立优先使用相对路径。跨挂载点、跨盘或关闭文件相对路径时，文件链接写成 `file:///` URI。
-- `documentLink` 按当前页面目录解析。外部图鉴引用用 `{"mount":"../资料","parent":""}`，相对日记本根目录解析。首页为 `../资料/README.md`，元数据为 `../资料/atlas.json`，词条路径与本地图鉴相同。用 CLI 的 `absolutePath` 核对实际位置。
+- `documentLink` 按当前页面目录解析。外部图鉴引用用 `{"version":"20261221","mount":"../资料"}`，相对日记本根目录解析。首页为 `../资料/README.md`，元数据为 `../资料/assets/guidance/`，词条路径与本地图鉴相同。用 CLI 的 `absolutePath` 核对实际位置。
 - 中文目录和文件名直接写 UTF-8 原文，不对整条路径调用 `quote()` 或 `as_uri()`。只转义会干扰解析的字符，例如文件名中的空格、`#`、`?`、`%` 分别写 `%20`、`%23`、`%3F`、`%25`，Markdown 目标中的括号可写 `%28`、`%29`。先分离查询和片段，不要转义 `#page=3` 中作为分隔符的 `#`。转换旧链接后核对解析结果与原目标一致。
 - 只读脚本的 `--links` 核对常见行内 `file:///` 地址，跳过远程主机。相对路径、引用式链接、复杂转义、代码示例和特殊图片写法需要另按原文检查。含素材图片且签名无法确定时，核对 `mdstore.cpp` 的匹配规则再判断缓存是否过时。
 - `entryarchive.cpp` 的原生 ZIP 根部为 `guidance.json`，包含 `format` 为 `Guidance-1`、`scope`、`roots` 和 `assets`。范围可为 `dictionary`、`first` 或 `second`，后两者只有一个根。每个节点保留 `title`、`body`、`eol`、`bom`、`private`、`children` 和 `entries`。同类子项在 children，图鉴拥有的根词条在 entries。body 包含行内样式并使用内部素材路径。旧包中单独的 rich 字段只在导入时读取。

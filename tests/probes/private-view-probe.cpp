@@ -56,7 +56,7 @@ int run(int argc, char **argv) {
   check(branch->current() == note && page->toPlainText() == "private body", "private link enabled");
   tree->setCurrentItem(other);
   NotebookWindow reader(dir.path());
-  check(reader.start(static_cast<Entry *>(note)->id), "private view inherited by new window");
+  check(reader.start(static_cast<Entry *>(note)->sourcePath), "private view inherited by new window");
   reader.show();
   auto *readerEditor = view<Editor>(reader);
   auto *readerPage = view<WritingPage>(reader);

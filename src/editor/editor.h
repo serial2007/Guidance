@@ -44,11 +44,18 @@ private:
   ReadingEdit *readingEdit = new ReadingEdit(page);
   bool manualReadOnly = false;
   MarkdownSourceEdit::Link controlLink;
-  QString sourceImageFile(const QString &name) const {
+  QString imageFile(const QString &name) const {
     const auto path = ImageFiles::localPath(page->document()->baseUrl(), name);
     if (path.isEmpty() || !QFileInfo(path).isFile() || QImageReader::imageFormat(path).isEmpty())
       return {};
     return path;
+  }
+  void openImage(const QString &name) {
+    const auto path = imageFile(name);
+    if (!path.isEmpty())
+      page->openImageFile(path);
+    else if (const auto url = QUrl(name); url.scheme() == "https" || url.scheme() == "http")
+      QDesktopServices::openUrl(url);
   }
   UndoHistory sourceHistory;
   QStackedWidget *pages = new QStackedWidget;
@@ -3059,7 +3066,7 @@ private:
     auto *image =
         bar->addAction(icon("M3 4h18v16H3zM3 17l5-5 4 4 4-6 5 6M8 8h1"), "图片",
                        this, [this] { formatting.picture(); page->reflowLayout(); });
-    image->setToolTip("插入图片（双击图片编辑尺寸）");
+    image->setToolTip("插入图片（双击打开，右键编辑尺寸和旋转）");
     auto *table =
         bar->addAction(icon("M3 4h18v16H3zM3 10h18M3 15h18M9 4v16M15 4v16"),
                        "表格", this, [this] { formatting.table(page->pureMarkdown); page->reflowLayout(); });
@@ -4263,7 +4270,7 @@ private:
       QToolTip::hideText();
       return true;
     }
-    if (object == page->viewport() && !page->isReadOnly() && !office->paintingSelection() &&
+    if (object == page->viewport() && !office->paintingSelection() &&
         event->type() == QEvent::MouseButtonDblClick) {
       auto *mouse = static_cast<QMouseEvent *>(event);
       if (mouse->button() != Qt::LeftButton || mouse->modifiers() != Qt::NoModifier)
@@ -4271,11 +4278,12 @@ private:
       auto c = page->objectAt(mouse->position().toPoint());
       if (!c.isNull()) {
         if (FormulaMeta::isFormula(c.charFormat())) {
+          if (page->isReadOnly())
+            return false;
           editFormula(c);
-          return true;
+        } else {
+          openImage(ImageFiles::original(c.charFormat().toImageFormat()));
         }
-        formatting.picture({}, c);
-        page->reflowLayout();
         return true;
       }
     }
@@ -4398,7 +4406,7 @@ private:
       menu.addAction("粘贴", source, &QPlainTextEdit::paste)->setEnabled(paste);
       menu.addAction("粘贴为纯文本", source, [this] { source->pasteSelection(false); })->setEnabled(paste);
       menu.addAction("全选", source, &QPlainTextEdit::selectAll);
-      const auto image = sourceImageFile(source->imageAt(contextEvent->pos()));
+      const auto image = imageFile(source->imageAt(contextEvent->pos()));
       if (!image.isEmpty()) {
         menu.addSeparator();
         menu.addAction("复制图片", this, [image] {
@@ -5008,13 +5016,7 @@ public:
                                                        : Qt::ToolButtonTextOnly);
       context->hide();
     }
-    source->openImage = [this](const QString &name) {
-      const auto path = sourceImageFile(name);
-      if (!path.isEmpty())
-        page->openImageFile(path);
-      else if (const auto url = QUrl(name); url.scheme() == "https" || url.scheme() == "http")
-        QDesktopServices::openUrl(url);
-    };
+    source->openImage = [this](const QString &name) { openImage(name); };
     source->clipboardMarkdown = [this](const QMimeData *mime) {
       return page->sourceClipboardMarkdown(mime);
     };
@@ -5023,6 +5025,10 @@ public:
     };
     page->insertPicture = [this](QImage image) {
       formatting.insertPastedImage(image);
+      page->reflowLayout();
+    };
+    page->editPicture = [this](const QTextCursor &target) {
+      formatting.picture({}, target);
       page->reflowLayout();
     };
     page->afterInput = [this](const QTextBlock &block) {
@@ -6065,7 +6071,7 @@ public:
       return {};
     return saved;
   }
-  void loadFile(const QString &body, const QString &rich) {
+  void loadFile(const QString &body, const QString &rich, const QString &ending = {}) {
     // The old document has already been saved or discarded by the caller.
     // Do not render it when changing the initial view of a different file.
     loading = true;
@@ -6075,7 +6081,7 @@ public:
       automaticSource = quick;
       showSource(quick);
     }
-    load(body, rich);
+    load(body, rich, ending);
   }
   void reloadView(const QString &body, const QString &rich, const QString &ending, bool file = false) {
     auto saved = viewPosition();

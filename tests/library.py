@@ -20,14 +20,14 @@ def test(exe, home):
         return json.loads(p.stdout)
 
     run("init")
-    page = run("create", "公开", "--text", "网络\n计算机 网络 原理")["id"]
-    hidden = run("create", "保密", "--secret", "--private")["id"]
-    child = run("create", "后代", "--owner", hidden, "--private", "--text", "计算机 网络")["id"]
+    page = run("create", "公开", "--text", "网络\n计算机 网络 原理")["file"]
+    hidden = run("create", "保密", "--secret", "--private")["file"]
+    child = run("create", "后代", "--owner", hidden, "--private", "--text", "计算机 网络")["file"]
     assert run("index", "--rebuild")["indexed"] == 1
     assert run("index")["updated"] == 0
     assert run("index", "--private")["indexed"] == 3
     assert run("index", "--private")["updated"] == 0
-    assert run("search", "网络 计算机", "--words")["items"][0]["id"] == page
+    assert run("search", "网络 计算机", "--words")["items"][0]["file"] == page
     assert run("search:context", "网络 计算机", "--words")["items"][0]["line"] == 2
     assert len(run("search:context", "网络")["items"]) == 2
     assert len(run("search", "计算机", "--private")["items"]) == 2
@@ -37,7 +37,7 @@ def test(exe, home):
     assert run("index", "--private")["updated"] == 2
     run("index", "--clear-private", "--private", code=2)
     run("write", page, "--text", "第二版")
-    assert run("search", "第二版")["items"][0]["id"] == page
+    assert run("search", "第二版")["items"][0]["file"] == page
     assert run("index")["updated"] == 1
     versions = run("history", page)["versions"]
     assert len(versions) == 1
@@ -48,7 +48,7 @@ def test(exe, home):
     assert not run("check")["items"]
     original = book / "main/公开/README.md"
     original.write_text("外部修改", encoding="utf-8")
-    assert run("search", "外部修改")["items"][0]["id"] == page
+    assert run("search", "外部修改")["items"][0]["file"] == page
     assert run("check")["items"][0]["issue"] == "integrity"
 
 

@@ -143,8 +143,10 @@ int run(int argc, char **argv) {
     check(d.start(), "restart");
     auto *t = firstTree(d);
     check(t->entryCount() == 4 &&
-              t->findItems("主题", Qt::MatchExactly).size() == 3,
-          "duplicates persisted");
+              t->findItems("主题", Qt::MatchExactly).size() == 1 &&
+              t->findItems("主题 2", Qt::MatchExactly).size() == 1 &&
+              t->findItems("主题 3", Qt::MatchExactly).size() == 1,
+          "distinct import names persisted");
     QSet<QString> files;
     for (int i = 0; i < t->entryCount(); ++i)
       files.insert(t->entryAt(i)->data(0, EntryFile).toString());

@@ -1,5 +1,6 @@
 #pragma once
 #include "editor/undohistory.h"
+#include "storage/mdstore.h"
 #include <QtWidgets>
 #include <memory>
 #include <unicode/translit.h>
@@ -39,6 +40,14 @@ inline bool isSecondLevel(const Item *item) {
   return item && item->data(0, Owner).isValid();
 }
 
+inline QString childTitle(Item *parent, const QString &title, const Item *except = nullptr) {
+  QSet<QString> used;
+  for (int i = 0; i < parent->childCount(); ++i)
+    if (parent->child(i) != except)
+      used.insert(MdStore::titleKey(parent->child(i)->text(0)));
+  return MdStore::availableTitle(title, used);
+}
+
 inline const icu::Transliterator &pinyinConverter() {
   static const auto converter = [] {
     UErrorCode status = U_ZERO_ERROR;
@@ -67,19 +76,33 @@ class Entry : public Item {
 
 public:
   std::unique_ptr<EntryHistory> history;
-  QString id;
+  QString sourcePath;
   bool bodyDirty = false;
   QString recentKey;
   enum { RecentPage = Item::UserType };
   Entry(Item *parent, const QString &title, int type = Item::Type,
-        const QString &savedId = {}) : Item(parent, type),
-      id(savedId.isEmpty() ? QUuid::createUuid().toString(QUuid::Id128) : savedId) {
+        const QString &savedPath = {}) : Item(parent, type),
+      sourcePath(savedPath) {
     setText(0, title);
     setFlags(type == RecentPage ? Qt::ItemIsEnabled | Qt::ItemIsSelectable : flags() | Qt::ItemIsEditable);
   }
   void setData(int column, int role, const QVariant &value) override {
-    if (role == Qt::EditRole || role == Qt::DisplayRole)
+    if (column == 0 && (role == Qt::EditRole || role == Qt::DisplayRole)) {
+      if (treeWidget() && type() != RecentPage) {
+        auto *root = parent() ? parent() : treeWidget()->invisibleRootItem();
+        const auto proposed = value.toString().trimmed();
+        const auto name = childTitle(root, proposed, this);
+        if (!proposed.isEmpty() && proposed != name && !text(0).isEmpty()) {
+          QToolTip::showText(treeWidget()->mapToGlobal(treeWidget()->visualItemRect(this).center()),
+                             "同一层级已有此名称，请换一个名字。", treeWidget());
+          return;
+        }
+        sortKey.clear();
+        Item::setData(column, role, name);
+        return;
+      }
       sortKey.clear();
+    }
     Item::setData(column, role, value);
   }
   QVariant data(int column, int role) const override {
@@ -252,6 +275,17 @@ public:
   Item *current() const { return static_cast<Item *>(currentItem()); }
   Item *owner() const { return shownOwner; }
   QList<Item *> entries(Item *owner) const { return storedEntries.value(owner); }
+  void appendNew(Item *owner, Item *entry, Item *parentEntry = nullptr) {
+    if (parentEntry)
+      entry->setText(0, childTitle(parentEntry, entry->text(0)));
+    else {
+      QSet<QString> used;
+      for (auto *item : entries(owner))
+        used.insert(MdStore::titleKey(item->text(0)));
+      entry->setText(0, MdStore::availableTitle(entry->text(0), used));
+    }
+    appendEntry(owner, entry, parentEntry);
+  }
   void appendEntry(Item *owner, Item *entry, Item *parentEntry = nullptr) {
     if (!owner || !entry)
       return;
@@ -390,6 +424,16 @@ protected:
         oldParent ? oldParent->indexOfChild(item) : indexOfTopLevelItem(item);
     if (oldParent == parentItem && oldIndex < row)
       --row;
+    if (oldParent == parentItem && row == oldIndex) {
+      event->ignore();
+      return;
+    }
+    if (oldParent != parentItem &&
+        childTitle(parentItem ? parentItem : invisibleRootItem(), item->text(0)) != item->text(0)) {
+      QToolTip::showText(viewport()->mapToGlobal(pos), "目标已有同名词条，请先重命名。", this);
+      event->ignore();
+      return;
+    }
     QSignalBlocker block(this);
     if (oldParent)
       oldParent->takeChild(oldIndex);

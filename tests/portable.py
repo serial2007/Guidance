@@ -18,11 +18,11 @@ def test(exe, home):
     (mount / "assets").mkdir(parents=True)
     (mount / "folder").mkdir()
     (mount / "secret").mkdir()
-    # Start from the previous release, including its signed HTML companion.
+    # The index uses the current schema. The body fixture also has a signed style companion.
     version = "2026122001"
     current = subprocess.check_output([exe, "--version"], cwd=home, env=env, text=True).strip()
 
-    def write(path, version=version, **meta):
+    def write(path, version=current, **meta):
         path.write_text(json.dumps(dict(meta, version=version)), encoding="utf-8")
 
     def export(path, *args, ok=True):
@@ -34,12 +34,19 @@ def test(exe, home):
         assert not list(home.glob(".guidance-portable-*"))
         return report
 
-    write(book / "notebook.json", atlases=[dict(directory="main/same"), dict(mount="../same", parent="a")])
-    write(local / "atlas.json", id="a", title="Shelf", items=[])
-    write(mount / "atlas.json", id="b", title="外部图鉴", readOnly=True, items=[
-        dict(file="folder/child.md", id="c", title="Child"),
-        dict(file="secret.md", id="s", title="Secret", private=True),
-        dict(file="secret/page.md", id="p", title="Private child")])
+    def record(folder, name, **data):
+        path = folder / "assets/guidance" / (name + ".json")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write(path, **data)
+        return path
+
+    write(book / "notebook.json", layout="paths")
+    binding = record(book, "same.mount", mount="../same", parent="main/same/README.md")
+    header = record(local, "README.md", title="Shelf")
+    mounted = record(mount, "README.md", title="外部图鉴", readOnly=True)
+    item = record(mount, "folder/child.md", title="Child")
+    record(mount, "secret.md", title="Secret", private=True)
+    record(mount, "secret/page.md", title="Private child")
     (mount / "README.md").write_bytes(b'![same file](assets/a b.png "image")\n')
     (mount / "folder/child.md").write_bytes(b"[home](../../book/main/same/README.md)\n")
     (mount / "secret.md").write_bytes(b"private")
@@ -71,17 +78,19 @@ def test(exe, home):
     export(book / "copy", ok=False)
     export(mount / "copy", ok=False)
     assert not (mount / "copy").exists()
-    # A newly saved root may still refer to an older mounted atlas.
-    for index in (book / "notebook.json", local / "atlas.json", mount / "atlas.json"):
-        metadata = json.loads(index.read_bytes())
+    # Never publish a partially synchronized mixture of incompatible versions.
+    for index in (book / "notebook.json", binding, header, mounted, item):
+        before = index.read_bytes()
+        metadata = json.loads(before)
         write(index, **dict(metadata, version="99999999"))
         export(home / "unsupported", ok=False)
         assert not (home / "unsupported").exists()
-        write(index, **dict(metadata, version=current))
-        if index == local / "atlas.json":
-            before = (mount / "atlas.json").read_bytes()
-            export(home / "mixed")
-            assert (mount / "atlas.json").read_bytes() == before
+        index.write_bytes(before)
+    legacy = local / "atlas.json"
+    write(legacy, id="a", title="Shelf", items=[])
+    export(home / "mixed", ok=False)
+    assert not (home / "mixed").exists()
+    legacy.unlink()
     full = home / "full"
     export(full, "--private")
     assert (full / "main/same-2/secret/page.md").read_bytes() == b"private child"
@@ -112,12 +121,13 @@ def test(exe, home):
     dest.rename(moved)
     index = json.loads((moved / "notebook.json").read_bytes())
     assert index["version"] == current
-    refs = index["atlases"]
-    for ref in refs:
-        assert json.loads((moved / ref["directory"] / "atlas.json").read_bytes())["version"] == current
-    assert refs[1] == dict(directory="main/same-2", parent="a")
-    atlas = moved / refs[1]["directory"]
-    assert json.loads((atlas / "atlas.json").read_bytes())["readOnly"]
+    assert "atlases" not in index and not list(moved.rglob("*.mount.json"))
+    atlas = moved / "main/same-2"
+    for folder in (moved / "main/same", atlas):
+        header = folder / "assets/guidance/README.md.json"
+        record = json.loads(header.read_bytes())
+        assert record["version"] == current and "items" not in record
+    assert record["parent"] == "main/same/README.md" and record["readOnly"]
     styled = (atlas / "folder/child.md").read_bytes()
     assert b"text-align:right" in styled and b"../../same/README.md" in styled
     assert not list(moved.rglob("*.md.html"))

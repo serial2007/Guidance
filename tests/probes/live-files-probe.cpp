@@ -9,10 +9,10 @@ int run(int argc, char **argv) {
   auto check = [](bool ok, const char *reason) { if (!ok) qFatal("live files: %s", reason); };
   QDir book(data.path()), root(book.filePath("main/Book"));
   check(book.mkpath("main/Book") && MdStore::writeBytes(root.filePath("README.md"), "home"), "home");
-  createTestIndex(book, {QJsonObject{{"kind", "first"}, {"id", "book"}, {"title", "Book"},
+  createTestIndex(book, {QJsonObject{{"kind", "first"}, {"sourcePath", "book"}, {"title", "Book"},
                                      {"file", "main/Book/README.md"}, {"parent", ""}}});
   NotebookWindow window(book.path());
-  check(window.start("book"), "open");
+  check(window.start("main/Book/README.md"), "open");
   window.show();
   app.processEvents();
   Branch *branch = nullptr;

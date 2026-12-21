@@ -20,11 +20,11 @@ int run(int argc, char **argv) {
   save("README", "index");
   save("One", "# introduction\n\n<span style=\"color:red\" title=\"hit\">hit</span> here hit\n\nsecond **hit**");
   save("Two", "private hit");
-  createTestIndex(book, {QJsonObject{{"kind","first"},{"id","a"},{"title","A"},{"file","main/A/README.md"}},
-      QJsonObject{{"kind","second"},{"owner","a"},{"id","one"},{"title","One"},{"file","main/A/One.md"}},
-      QJsonObject{{"kind","second"},{"owner","a"},{"id","two"},{"title","Two"},{"file","main/A/Two.md"},{"private",true}}});
+  createTestIndex(book, {QJsonObject{{"kind","first"},{"sourcePath","a"},{"title","A"},{"file","main/A/README.md"}},
+      QJsonObject{{"kind","second"},{"owner","a"},{"sourcePath","one"},{"title","One"},{"file","main/A/One.md"}},
+      QJsonObject{{"kind","second"},{"owner","a"},{"sourcePath","two"},{"title","Two"},{"file","main/A/Two.md"},{"private",true}}});
   NotebookWindow window(data.path());
-  check(window.start("a"), "start");
+  check(window.start("main/A/README.md"), "start");
   window.resize(1650, 820);
   window.show();
   app.processEvents();
@@ -71,19 +71,19 @@ int run(int argc, char **argv) {
   tree->itemActivated(group->child(0), 0);
   app.processEvents();
   const auto read = window.windowCommand({{"command","read"}});
-  check(read["id"] == "one" && read["selection"] == "hit" && read["source"] == false,
+  check(read["file"].toString() == book.filePath("main/A/One.md") && read["selection"] == "hit" && read["source"] == false,
         "activate matching rendered range");
   tree->itemActivated(group->child(1), 0);
   const auto second = window.windowCommand({{"command","read"}});
   check(second["selection"] == "hit" && second["start"].toInt() > read["end"].toInt() + 8,
         "repeated hits on previous line count separately");
-  window.windowCommand({{"command","open"},{"arg","a"}});
+  window.windowCommand({{"command","open"},{"arg","main/A/README.md"}});
   window.windowCommand({{"command","source"}});
   tree->itemActivated(group->child(0), 0);
   const auto raw = window.windowCommand({{"command","read"}});
-  check(raw["id"] == "one" && raw["source"] == true && raw["selection"] == "hit" &&
+  check(raw["file"].toString() == book.filePath("main/A/One.md") && raw["source"] == true && raw["selection"] == "hit" &&
         raw["start"].toInt() > 40, "source stays active and skips attribute matches");
-  window.windowCommand({{"command","open"},{"arg","a"}});
+  window.windowCommand({{"command","open"},{"arg","main/A/README.md"}});
   window.windowCommand({{"command","render"}});
   tree->itemActivated(group->child(1), 0);
   const auto again = window.windowCommand({{"command","read"}});
@@ -92,7 +92,7 @@ int run(int argc, char **argv) {
   action("私密视图")->trigger();
   check(secret->isEnabled(), "private option enabled");
   NotebookWindow peer(data.path());
-  check(peer.start("a"), "open same notebook in another window");
+  check(peer.start("main/A/README.md"), "open same notebook in another window");
   peer.show();
   app.processEvents();
   for (auto *a : peer.findChildren<QAction *>())

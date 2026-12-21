@@ -22,6 +22,12 @@ int run(int argc,char**argv){
   {
     auto*dlg=page->viewport()->findChild<QFrame*>("formulaPanel");
     req(dlg && dlg->isVisible() && !QApplication::activeModalWidget(),"non-modal panel");
+    auto checkPlacement = [&] {
+      const auto frame = page->formulaFrame(fc.selectionStart(), fc.charFormat().toImageFormat());
+      req(dlg->y() >= qCeil(frame.bottom()) && page->viewport()->rect().contains(dlg->geometry()),
+          "display editor below the rendered formula and inside the viewport");
+    };
+    checkPlacement();
     seen=true;
     auto*edit=dlg->findChild<QPlainTextEdit*>("formulaSource");req(edit,"source");
     auto *options=d.findChild<QWidget*>("formulaOptions");
@@ -66,6 +72,7 @@ int run(int argc,char**argv){
         req(dlg->isVisible() && zoomLabel->isReadOnly(),"return and escape keep formula dialog open");
       };
       enterPercent("164",Qt::Key_Return);
+      checkPlacement();
       req(zoomLabel->text()=="164%" && qAbs(edit->font().pointSizeF()-baseSize*1.64)<0.01,"typed percent");
       enterPercent("75",Qt::Key_Escape);
       req(zoomLabel->text()=="164%","escape cancels");
@@ -98,7 +105,7 @@ int run(int argc,char**argv){
       auto setText=[&](const QString &text) {
         edit->setPlainText(text);
         app.processEvents();
-        req(page->viewport()->rect().contains(dlg->geometry()),"formula fits viewport");
+        checkPlacement();
         const int limit=page->screen()->availableGeometry().height()/3;
         req(dlg->height()<=qMax(limit,dlg->minimumSizeHint().height()),"one third screen height");
         req(!page->horizontalScrollBar()->isVisible() && !edit->horizontalScrollBar()->isVisible(),
@@ -157,6 +164,42 @@ int run(int argc,char**argv){
  }
  double savedFont=preferences().value("formulaEditorFontSize").toDouble();
  req(qAbs(savedFont-firstFont)<0.01,"font preference saved");
+ const QString body = QString("paragraph\n\n").repeated(50) +
+     R"($$
+C=H\log_2\left(1+\frac{S}{N}\right)
+$$)";
+ d.resize(980, 560);
+ ed->load(body, {});
+ page->moveCursor(QTextCursor::End);
+ page->ensureCursorVisible();
+ app.processEvents();
+ auto last = formulaCursor(page->document());
+ req(last.hasSelection(), "last display formula");
+ auto frame = [&] { return page->formulaFrame(last.selectionStart(), last.charFormat().toImageFormat()); };
+ auto *scroll = page->verticalScrollBar();
+ const auto size = page->document()->size();
+ QTest::mouseDClick(page->viewport(),Qt::LeftButton,{},frame().center().toPoint());
+ auto *panel = page->findChild<QFrame *>("formulaPanel");
+ auto *edit = panel->findChild<QPlainTextEdit *>("formulaSource");
+ auto visible = [&] {
+   app.processEvents();
+   req(panel->isVisible() && page->viewport()->rect().contains(panel->geometry()) &&
+       frame().top() >= 0 && panel->y() >= qCeil(frame().bottom()), "last display formula stays above editor");
+ };
+ visible();
+ edit->setPlainText(QString("x=1\n").repeated(20));
+ visible();
+ d.resize(820, 490);
+ visible();
+ d.resize(980, 560);
+ visible();
+ QTest::keyClick(edit, Qt::Key_Escape);
+ app.processEvents();
+ req(!panel->isVisible() && ed->currentMarkdown() == body && !page->history.canUndo(),
+     "cancel leaves formula source and history intact");
+ req(page->document()->size() == size &&
+     scroll->maximum() == qMax(0, size.toSize().height() - page->viewport()->height()),
+     "cancel removes temporary scroll extent after the toolbar rewraps");
  std::cerr<<"ok\n";return 0;
 }
 } // namespace formula_dialog_zoom_probe

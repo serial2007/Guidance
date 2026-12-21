@@ -53,7 +53,7 @@ int run(int argc, char **argv) {
     dir.mkpath(folder);
     const auto file = folder + "/" + (owner.isEmpty() ? "README" : id) + ".md";
     check(MdStore::writeBytes(dir.filePath(file), body), "create fixture");
-    rows.append(QJsonObject{{"id", id}, {"title", id}, {"parent", parent}, {"owner", owner},
+    rows.append(QJsonObject{{"sourcePath", id}, {"title", id}, {"parent", parent}, {"owner", owner},
                             {"kind", owner.isEmpty() ? "first" : "second"}, {"file", file}});
   };
   add("book");
@@ -65,7 +65,7 @@ int run(int argc, char **argv) {
   const auto file = dir.filePath("main/part/chapter/section.md");
   {
     NotebookWindow window(root.path());
-    check(window.start("section"), "open section");
+    check(window.start("main/part/chapter/section.md"), "open section");
     window.resize(1450, 900);
     window.show();
     app.processEvents();
@@ -148,10 +148,10 @@ int run(int argc, char **argv) {
     check(dir.mkpath("external"), "create external directory");
     const auto target = dir.filePath("external/page.md");
     check(MdStore::writeBytes(target, "Mounted page"), "write target");
-    const QJsonObject request{{"notebook",root.path()},{"command","mount"},{"arg","other"},{"second","external"}};
+    const QJsonObject request{{"notebook",root.path()},{"command","mount"},{"arg","main/other/README.md"},{"second","external"}};
     check(Cli::notebook(request, {}, {})["ok"].toBool(), "mount directory");
     NotebookWindow linked(root.path());
-    check(linked.start("other"), "start mounted album");
+    check(linked.start(dir.filePath("external/README.md")), "start mounted album");
     linked.resize(1450, 900);
     linked.show();
     app.processEvents();
@@ -201,7 +201,7 @@ int run(int argc, char **argv) {
     check(linked.close() && MdStore::tryWriteLock(dir.filePath("external/renamed.md")), "release mount");
   }
   NotebookWindow reopened(root.path());
-  check(reopened.start("section") && reopened.findChild<QTextEdit *>()->isReadOnly(), "protection lost on reopen");
+  check(reopened.start("main/part/chapter/section.md") && reopened.findChild<QTextEdit *>()->isReadOnly(), "protection lost on reopen");
   NotebookWindow direct(root.path(), file);
   check(direct.start() && direct.findChild<QTextEdit *>()->isReadOnly(), "direct file bypassed protection");
   QByteArray after;

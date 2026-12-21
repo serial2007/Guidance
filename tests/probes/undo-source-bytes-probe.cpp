@@ -24,12 +24,12 @@ int run(int argc, char **argv) {
   const auto legacy = QByteArray("<!-- Guidance file version=\"") + MdStore::Version +
       "\" sha256=\"" + MdStore::hash(original) + "\" -->\n" + RichDocument::write(&doc).toUtf8();
   check(QDir(root.path()).mkpath("main/Root"), "create fixture");
-  createTestIndex(QDir(root.path()), QJsonArray{QJsonObject{{"title", "Root"}, {"id", "f0"},
+  createTestIndex(QDir(root.path()), QJsonArray{QJsonObject{{"title", "Root"}, {"sourcePath", "f0"},
       {"kind", "first"}, {"file", "main/Root/README.md"}}});
   for (bool standalone : {true, false}) {
     check(MdStore::writeBytes(path, original) && MdStore::writeBytes(cache, legacy), "fixture");
     NotebookWindow window(root.path(), standalone ? path : QString());
-    check(window.start(standalone ? QString() : QStringLiteral("f0")), "open");
+    check(window.start(standalone ? QString() : QStringLiteral("main/Root/README.md")), "open");
     window.show();
     app.processEvents();
     Editor *editor = nullptr;
