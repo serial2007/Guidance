@@ -51,6 +51,8 @@ const QList<Command> &commands() {
     {"查询","assets","",page,"列出正文引用的图片、实际位置和来源行","assets"},
     {"编辑","create","标题",targets+" secret mount mkdir "+input,"默认新建图鉴，--owner 图鉴ID 新建词条；--mount 目录 直接关联目录内的 README.md 和 atlas.json，只识别本层未登记的 Markdown；--secret 与 --private 同用","create 读书笔记 --text \"# 书单\""},
     {"编辑","mount","ID 路径","mkdir","把没有词条的图鉴移入目录，首页为 README.md。已有图鉴用 create 标题 --mount 目录 关联。--mkdir 新建目录","mount 图鉴ID ../资料"},
+    {"编辑","move-folder","ID 目录","","将整个图鉴移入指定目录，合并已有文件。冲突时移入文件改名，首页优先保留移入版本的原名","move-folder 图鉴ID ../资料"},
+    {"编辑","restore-folder","ID","","将挂载的整个图鉴文件夹移回日记本的 main 目录","restore-folder 图鉴ID"},
     {"编辑","unmount","ID","","解除图鉴挂载，保留外部目录和文件","unmount 图鉴ID"},
     {"编辑","write","ID",edit+" html html-input if-html-match raw standalone","正文和样式写入同一文件。--html 或 --html-input 文件 导入旧排版。--raw 仅更新正文。独立文件用 --standalone 路径","write --file 读书笔记 --input 草稿.md"},
     {"编辑","append","ID",edit,"在正文末尾追加，不自动换行","append --file 读书笔记 --stdin"},

@@ -66,6 +66,7 @@ add_library(GuidanceSupport OBJECT
     src/storage/fulltext.cpp
     src/storage/atlas.cpp
     src/storage/mount.cpp
+    src/storage/relocate.cpp
     ${md}/qmarkdowntextedit.cpp
     ${md}/markdownhighlighter.cpp
     ${md}/qownlanguagedata.cpp

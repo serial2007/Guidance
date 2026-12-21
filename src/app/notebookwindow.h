@@ -2779,13 +2779,15 @@ class NotebookWindow : public QMainWindow {
     if (librarySearch)
       librarySearch->invalidate();
   }
-  enum class MountAction { Create, Attach, Detach };
+  enum class MountAction { Create, Attach, Detach, Move, Restore };
   void changeMount(MountAction action, const QString &id) {
     if (markdownFileMode || !libraryLoaded || manualReadOnly || busy || text->editingFormula())
       return;
     QScopedValueRollback<bool> guard(busy, true);
     const auto dir = QFileInfo(path).absoluteDir();
     const bool create = action == MountAction::Create, detach = action == MountAction::Detach;
+    const bool restore = action == MountAction::Restore;
+    const bool relocate = restore || action == MountAction::Move;
     auto *owner = id.isEmpty() ? nullptr : entryById(id);
     if ((!owner && (!id.isEmpty() || !create)) || hiddenEntry(owner) ||
         (owner && isSecondLevel(owner)) || (!detach && Tree::readOnlyRoot(owner)))
@@ -2793,7 +2795,27 @@ class NotebookWindow : public QMainWindow {
     const auto title = owner ? owner->text(0) : QString();
     const auto mount = owner ? owner->data(0, Mount).toString() : QString();
     QJsonObject request{{"notebook", dir.absolutePath()}, {"private", privateView}, {"arg", id}};
-    if (detach) {
+    if (relocate) {
+      const auto home = owner->data(0, EntryFile).toString();
+      if (home.isEmpty() || (restore && mount.isEmpty()))
+        return;
+      const auto source = QFileInfo(dir, home).absolutePath();
+      const auto target = restore ? MdStore::defaultAtlasFolder(dir, title)
+                                  : QFileDialog::getExistingDirectory(this, "选择图鉴根目录", QFileInfo(source).absolutePath());
+      if (target.isEmpty())
+        return;
+      if (QMessageBox::question(this, restore ? "恢复为默认位置" : "移动文件夹位置",
+              QString("移动图鉴「%1」的整个文件夹？\n\n原位置：%2\n目标位置：%3\n\n"
+                      "包括未收录文件。目标已有文件将合并，冲突时移入文件改名，首页则保留移入版本的原名。\n"
+                      "两边的相关链接将同步更新。子图鉴目录保持原位。")
+                  .arg(title, QDir::toNativeSeparators(source), QDir::toNativeSeparators(target)),
+              QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+        return;
+      request["command"] = restore ? "restore-folder" : "move-folder";
+      request["second"] = target;
+      request["sourceFolder"] = source;
+      request["targetFolder"] = target;
+    } else if (detach) {
       if (QMessageBox::question(this, "解除挂载",
               QString("从日记本移除图鉴「%1」及其词条？\n保留外部目录和所有文件。\n%2")
                   .arg(title, MdStore::mountPath(dir, mount)),
@@ -2848,8 +2870,10 @@ class NotebookWindow : public QMainWindow {
       return;
     }
     if (!detach) {
-      if (auto *node = entryById(result["id"].toString()))
-        revealEntry(node);
+      if (!relocate) {
+        if (auto *node = entryById(result["id"].toString()))
+          revealEntry(node);
+      }
       acquireEntryLock(true);
       updateAccess();
     } else if (!active) {
@@ -2857,7 +2881,10 @@ class NotebookWindow : public QMainWindow {
     }
     watchVisibleDirectory();
     recent.reconcile(publicEntries());
-    statusBar()->showMessage(detach ? "已解除挂载，外部文件已保留。" : "已挂载目录。", 4000);
+    if (relocate)
+      statusBar()->showMessage("图鉴位置已更新：" + result["directory"].toString(), 5000);
+    else
+      statusBar()->showMessage(detach ? "已解除挂载，外部文件已保留。" : "已挂载目录。", 4000);
   }
   void populateMountMenu(QMenu *menu, Item *owner) {
     menu->clear();
@@ -2874,6 +2901,15 @@ class NotebookWindow : public QMainWindow {
     add("挂载目录为子图鉴…", MountAction::Create, id, writable && ancestorDepth(owner) < MaxTreeDepth);
     menu->addSeparator();
     const auto mount = owner->data(0, Mount).toString();
+    const auto home = owner->data(0, EntryFile).toString();
+    const auto book = QFileInfo(path).absoluteDir();
+    const bool movable = writable && !home.isEmpty();
+    add("移动文件夹位置到…", MountAction::Move, id, movable)
+        ->setToolTip(home.isEmpty() ? "请先保存图鉴。" : QFileInfo(book, home).absolutePath());
+    add("恢复为默认位置…", MountAction::Restore, id, movable && !mount.isEmpty())
+        ->setToolTip(mount.isEmpty() ? "图鉴已在默认位置。" :
+                     MdStore::defaultAtlasFolder(book, owner->text(0)));
+    menu->addSeparator();
     if (mount.isEmpty()) {
       const bool empty = branch->entries(owner).isEmpty();
       auto *attach = add("挂载当前图鉴到目录…", MountAction::Attach, id, writable && empty);

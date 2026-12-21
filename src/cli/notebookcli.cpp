@@ -401,7 +401,8 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
   const bool privacy = r["private"].toBool(), create = cmd == "create", rename = cmd == "rename";
   const bool copy = cmd == "copy";
   const bool mount = cmd == "mount" || cmd == "unmount";
-  const bool changeIndex = mount || create || copy || rename || cmd == "move" || cmd == "init" || cmd == "delete";
+  const bool relocate = cmd == "move-folder" || cmd == "restore-folder";
+  const bool changeIndex = mount || relocate || create || copy || rename || cmd == "move" || cmd == "init" || cmd == "delete";
   if (cmd == "init" && !dir.mkpath("."))
     return fail("无法创建日记本目录。");
   if (!dir.exists())
@@ -494,6 +495,26 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
   const auto oldFile = item["file"].toString();
   if (mount)
     return changeMount(dir, index, item, r, indexRevision);
+  if (relocate) {
+    const bool restore = cmd == "restore-folder";
+    const auto folder = r["second"].toString();
+    if (item["kind"] != "first" || (restore ? !item.contains("mount") : folder.isEmpty()))
+      return fail(restore ? "请选择已挂载的图鉴。" : "请选择图鉴和目标目录。", 4);
+    const auto destination = restore ? MdStore::defaultAtlasFolder(dir, item["title"].toString())
+                                     : QDir(folder).absolutePath();
+    if (r.contains("sourceFolder") &&
+        (r["sourceFolder"] != QFileInfo(dir, oldFile).absolutePath() || r["targetFolder"] != destination))
+      return fail("图鉴位置已变化，请重新确认。", 4);
+    for (const auto &v : rows) {
+      const auto row = v.toObject();
+      const auto key = row["id"].toString();
+      if (row["owner"] == id && (!index.visible(key, privacy) || index.readOnly.contains(key)))
+        return fail("图鉴含有不可见或只读词条。", 4);
+    }
+    if (!MdStore::relocateAtlas(dir, item, rows, indexRevision, destination, restore, error))
+      return fail(error, 4);
+    return success({{"id", id}, {"directory", destination}});
+  }
   const auto target = dir.absoluteFilePath(oldFile);
   if (cmd == "read" || cmd == "locate" || cmd == "wordcount" || cmd == "write") {
     auto reply = document(target, r, cache, item["implicit"].toBool());

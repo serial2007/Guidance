@@ -118,19 +118,6 @@ struct Export {
     return true;
   }
 
-  // Assets can be much larger than Markdown documents. Verify streamed copies
-  // without caching their contents in memory or opening devices and pipes.
-  QByteArray digest(const QString &path) {
-    QFile input(path);
-    const QFileInfo info(input);
-    QCryptographicHash sha(QCryptographicHash::Sha256);
-    if (!info.isFile() || info.isSymLink() || info.isJunction() ||
-        !input.open(QIODevice::ReadOnly) || !sha.addData(&input) ||
-        input.error() != QFile::NoError || input.pos() != info.size())
-      return {};
-    return sha.result().toHex();
-  }
-
   bool copyAsset(const QString &path, const QString &rel) {
     const auto id = rel.normalized(QString::NormalizationForm_C).toCaseFolded();
     if (copies.contains(id))
@@ -141,7 +128,7 @@ struct Export {
         info.isSymLink() || info.isJunction() || !info.isFile() ||
         !stage.mkpath(QFileInfo(rel).path()) || !QFile::copy(path, target))
       return fail("附件缺失、路径不安全或无法复制：" + path);
-    const auto revision = digest(target);
+    const auto revision = fileDigest(target);
     if (revision.isEmpty())
       return fail("无法校验附件：" + rel);
     revisions.insert(path, revision);
@@ -207,33 +194,11 @@ struct Export {
   }
 
   void rewrite(QString &text, const QString &from, const QString &to) {
-    static const QRegularExpression links(
-        R"rx((?im)^[ \t]*(\x60{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*\1[ \t]*\r?$|\z)|(\x60+)[^\n]*?\2|)rx"
-        R"rx(\[[^\]\n]*\]\([ \t]*(?:<([^>\r\n]+)>|((?:[^<>()\r\n]|\([^()\n]*\))+?))(?:[ \t]+["'][^"'\r\n]*["'])?[ \t]*\)|)rx"
-        R"rx(^[ \t]*\[[^\]\n]+\]:[ \t]*<?([^\s>]+)|<(?:a|img)\b[^>]*?\b(?:href|src)\s*=\s*["']([^"']+)["'])rx");
-    auto matches = links.globalMatch(text);
-    QString result;
-    qsizetype offset = 0;
-    while (matches.hasNext() && error.isEmpty()) {
-      const auto match = matches.next();
-      const int group = match.lastCapturedIndex();
-      if (group < 3)
-        continue;
-      auto href = match.captured(group);
-      if (group == 6)
-        href.replace("&amp;", "&");
-      if (group == 6 && AppCache::legacyFormula(href) && !QFileInfo::exists(QDir(from).filePath(href)))
-        continue;
-      auto next = relocate(href, from, to);
-      if (next == href)
-        continue;
-      if (group == 6)
-        next = next.toHtmlEscaped();
-      result += text.mid(offset, match.capturedStart(group) - offset) + next;
-      offset = match.capturedEnd(group);
-    }
-    if (offset)
-      text = result + text.mid(offset);
+    rewriteFileLinks(text, [&](const QString &href, bool html) {
+      if (!error.isEmpty() || (html && AppCache::legacyFormula(href) && !QFileInfo::exists(QDir(from).filePath(href))))
+        return href;
+      return relocate(href, from, to);
+    });
   }
 
   bool document(const QJsonObject &row) {
@@ -273,7 +238,7 @@ struct Export {
       bytes.prepend("\xef\xbb\xbf");
     if (!error.isEmpty() || !writeBytes(target, bytes, &error))
       return false;
-    if (digest(target) != hash(bytes))
+    if (fileDigest(target) != hash(bytes))
       return fail("正文校验失败：" + rel);
     return true;
   }
@@ -303,7 +268,7 @@ struct Export {
     if (!readIndex(stage.filePath("notebook.json"), check) || check != items)
       return fail("副本的图鉴或词条校验失败。");
     for (auto it = revisions.cbegin(); it != revisions.cend(); ++it)
-      if (it.value().isEmpty() ? QFileInfo::exists(it.key()) : digest(it.key()) != it.value())
+      if (it.value().isEmpty() ? QFileInfo::exists(it.key()) : fileDigest(it.key()) != it.value())
         return fail("导出期间文件已变化：" + it.key());
     QByteArray after;
     if (!readIndex(index, check, &after) || before != after || rows != check)

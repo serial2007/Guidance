@@ -47,7 +47,7 @@ static void invoke(QAction *action, const QString &folder = {}, bool confirm = t
   action->trigger();
   timer.stop();
   check(picked == !folder.isEmpty() && warned == error, "dialog flow");
-  if (folder.isEmpty() || action->text().contains("当前图鉴"))
+  if (folder.isEmpty() || action->text().contains("当前图鉴") || action->text().startsWith("移动"))
     check(answered, "missing confirmation");
   QApplication::processEvents();
 }
@@ -89,6 +89,7 @@ int run(int argc, char **argv) {
     return find(menu, label);
   };
   auto *page = window.findChild<QTextEdit *>();
+  check(!command("恢复为默认位置…")->isEnabled(), "local atlas already at default");
   page->moveCursor(QTextCursor::End);
   page->insertPlainText(" edited");
   invoke(command("挂载当前图鉴到目录…"), root.filePath("conflict"), true, true);
@@ -102,12 +103,51 @@ int run(int argc, char **argv) {
         branch->topLevelItemCount() == 1, "mounted page unavailable");
   branch->setCurrentItem(branch->topLevelItem(0));
   check(page->toPlainText() == "page" && !MdStore::tryWriteLock(target), "page of mounted atlas");
+  const auto pageId = static_cast<Entry *>(branch->current())->id;
+  const auto destination = root.filePath("移动 #2");
+  const auto moved = destination + "/page.md";
+  const auto local = root.filePath("book/main/home/page.md");
+  check(root.mkpath(destination) && root.mkpath(folder + "/assets") &&
+        MdStore::writeBytes(folder + "/assets/picture.png", "picture"), "create attachment");
+  invoke(command("移动文件夹位置到…"), destination, false);
+  check(QFile::exists(target) && !QFile::exists(moved) && !MdStore::tryWriteLock(target),
+        "cancel must leave source and lock intact");
+  {
+    const auto otherLock = MdStore::tryWriteLock(homepage);
+    check(bool(otherLock), "lock homepage in another editor");
+    invoke(command("移动文件夹位置到…"), destination, true, true);
+    check(QFile::exists(target) && !QFile::exists(moved) && !MdStore::tryWriteLock(target),
+          "failed move lost page or active lock");
+  }
+  auto currentPage = [&](const QString &file) {
+    check(branch->current() && static_cast<Entry *>(branch->current())->id == pageId &&
+          !page->isReadOnly() && !MdStore::tryWriteLock(file) &&
+          page->toPlainText() == "page!" && MdStore::readBytes(file, bytes) && bytes == "page!",
+          "move lost active page, content or lock");
+    check(MdStore::readBytes(QFileInfo(file).absolutePath() + "/assets/picture.png", bytes) &&
+          bytes == "picture", "attachment missing");
+  };
+  page->moveCursor(QTextCursor::End);
+  page->insertPlainText("!");
+  invoke(command("移动文件夹位置到…"), destination);
+  check(!QDir(folder).exists(), "old folder left behind");
+  currentPage(moved);
+  invoke(command("恢复为默认位置…"), {}, false);
+  currentPage(moved);
+  invoke(command("恢复为默认位置…"));
+  currentPage(local);
+  check(!command("恢复为默认位置…")->isEnabled() && !QFile::exists(moved), "default still mounted");
+  check(root.mkpath(destination), "recreate destination");
+  invoke(command("移动文件夹位置到…"), destination);
+  currentPage(moved);
+  const auto newRoot = destination;
   invoke(command("解除挂载…"), {}, false);
-  check(page->toPlainText() == "page" && !MdStore::tryWriteLock(target), "cancelled detach changed active page");
+  currentPage(newRoot + "/page.md");
   invoke(command("解除挂载…"));
-  check(tree->entryCount() == 0 && MdStore::tryWriteLock(target) && MdStore::readBytes(target, bytes) &&
-        bytes == "page" && MdStore::readBytes(homepage, bytes) && bytes == "local edited", "external files lost");
-  invoke(command("挂载目录为新图鉴…"), folder);
+  check(tree->entryCount() == 0 && MdStore::tryWriteLock(newRoot + "/page.md") &&
+        MdStore::readBytes(newRoot + "/page.md", bytes) && bytes == "page!" &&
+        MdStore::readBytes(newRoot + "/README.md", bytes) && bytes == "local edited", "external files lost");
+  invoke(command("挂载目录为新图鉴…"), newRoot);
   check(tree->entryCount() == 1 && static_cast<Entry *>(tree->currentEntry())->id == "atlas" &&
         branch->topLevelItemCount() == 1, "relink must retain identity");
   auto *parent = tree->currentEntry();
@@ -115,6 +155,8 @@ int run(int argc, char **argv) {
     auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
     check(popup, "missing tree popup");
     auto *links = find(popup, "挂载")->menu();
+    check(find(links, "移动文件夹位置到…")->isEnabled() &&
+          find(links, "恢复为默认位置…")->isEnabled(), "missing folder actions on tree");
     popup->close();
     invoke(find(links, "挂载目录为子图鉴…"), root.filePath("child"));
   });

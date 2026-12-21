@@ -3668,7 +3668,11 @@ public:
         return;
       }
     }
+    const QString html = webImages(officeLists(mime->html()));
+    const bool htmlImage = html.contains("<img", Qt::CaseInsensitive);
+    const bool imageOnly = htmlVisibleText(html).isEmpty();
     if (mode != Paste::Plain && mime->hasFormat("text/markdown") &&
+        !(htmlImage && imageOnly) &&
         !mime->hasFormat("application/x-guidance-rich")) {
       const auto md = QString::fromUtf8(mime->data("text/markdown"));
       if (!md.isEmpty()) {
@@ -3676,13 +3680,10 @@ public:
         return;
       }
     }
-    const QString html = webImages(officeLists(mime->html()));
     const QString plain = RawCode::normalized(mime->text());
     const QImage image = clipboardImageFromMime(mime);
-    const bool imageOnly = htmlVisibleText(html).isEmpty();
     const bool formulaSource = (mode != Paste::Rich || markdownDefault) &&
                                Formula::containsFormula(plain);
-    const bool htmlImage = html.contains("<img", Qt::CaseInsensitive);
     if (mime->hasUrls() && imageOnly && pasteImageFiles(mime->urls()))
       return;
     if (!image.isNull() && imageOnly && !formulaSource && !htmlImage &&
@@ -3712,8 +3713,10 @@ public:
         insertPlainText(plain);
       return;
     }
+    // The text flavor of a browser selection often contains only the
+    // caption. Import images from HTML even in the default Markdown mode.
     if (!html.isEmpty() && (mode == Paste::Rich ||
-                            (imageOnly && !formulaSource && htmlImage))) {
+                            ((imageOnly || mode == Paste::Markdown) && !formulaSource && htmlImage))) {
       if (!plain.isEmpty() && !htmlHasStructuredContent(html) &&
           (!RawCode::detect(plain).isEmpty() || looksLikeMarkdown(plain))) {
         insertTextAsMarkdown(plain, false);
@@ -3722,7 +3725,7 @@ public:
       QTextDocument fragment;
       fragment.setBaseUrl(clipboardBase(html, mime, origin));
       fragment.setDefaultFont(document()->defaultFont());
-      if (markdownDefault && !imageOnly) {
+      if ((markdownDefault || mode == Paste::Markdown) && !imageOnly) {
         // Strip web styles before Qt turns CSS into semantic emphasis.
         static const QRegularExpression styles(
             R"rx(<style\b[^>]*>[\s\S]*?</style\s*>|(<[a-z][^<>]*?)\sstyle\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))rx",

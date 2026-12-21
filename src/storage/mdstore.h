@@ -92,5 +92,8 @@ bool validRoot(const QDir &book, const QString &path);
 bool setMount(const QDir &dir, QJsonObject &row, const QString &destination, bool create, QString &error);
 bool readContent(const QDir &dir, const QJsonObject &item, QString &body, QString &rich,
                  bool &bom, QByteArray &revision);
+QString defaultAtlasFolder(const QDir &book, const QString &title);
+bool relocateAtlas(const QDir &book, const QJsonObject &atlas, const QJsonArray &items,
+                   const QByteArray &revision, const QString &target, bool restore, QString &error);
 void rebaseLinks(QString &text, const QDir &from, const QDir &to, bool html = false);
 } // namespace MdStore

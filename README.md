@@ -109,6 +109,8 @@ Guidance 是一个使用 C++ / Qt 6 编写的离线交互式词典兼日记软�
 - 正文、索引和导出文件的写锁位于本机系统缓存的 `locks/`，按文件规范路径区分，不随笔记本同步。普通正文保存只写修改过的文件。提交目录变更时短暂锁定索引，按稳定词条 ID 合并不同窗口的改动，冲突时保留当前编辑。其他窗口在本地更改保存后同步目录。
 - `notebook.json` 只记图鉴位置、顺序和父子关系。每个图鉴目录含首页 `README.md`、元数据 `atlas.json`、词条正文和 `assets/`。例如 `main/课程/第一章.md` 的子词条是 `main/课程/第一章/小节.md`。样式随正文保存。旧版请[手动迁移](MIGRATE.md)。
 - 在日记本中，打开「文件 → 挂载」、图鉴栏的「图鉴选项 → 挂载」或右键图鉴选择「挂载」。选择目录可关联为新图鉴或子图鉴，已有图鉴沿用原来的 ID。无词条图鉴可把首页移到外部目录。解除挂载前需移出子图鉴，解除后外部目录及其中所有文件都保留。
+- 「移动文件夹位置到…」将当前图鉴的整个目录内容移入所选目录，包含未收录文件。选「资料」后首页位于 `资料/README.md`。「恢复为默认位置…」移回日记本的 `main/图鉴名`。确认框显示原位置和目标位置。子图鉴有独立目录，保持原位。
+- 目标可以非空。同名文件内容和引用都相同时共用一份。内容或引用不同时，移入文件依次加 `-2`、`-3` 等后缀，已有的同名首页改名让出 `README.md`。源和目标目录内的 Markdown 链接按移动前的实际路径更新。其他目录的文件不改。已有独立图鉴索引、目录重叠、系统链接、私密或只读限制、锁冲突会阻止移动。
 - `create 标题 --mount 目录` 直接关联外部目录，已有图鉴沿用其首页、ID 和词条。`mount 图鉴ID 目录` 可将无词条图鉴的首页移入目标。`unmount 图鉴ID` 移除引用，保留外部文件。结构操作锁定日记本索引、图鉴元数据和涉及的文件，冲突时停止。
 - 词条栏和独立文件夹的文件栏会跟随当前目录内的新增、改名和删除更新。两栏都显示 .md、.markdown、.mdown、.mkd、.mkdn、.mdwn、.txt、.text、.log 和无扩展名的 README，仅 .md 隐藏扩展名。图鉴首页 README.md 由图鉴本身打开。只扫描当前层，不跟随系统链接，子词条按元数据登记的路径读取。
 - 「帮助 → 关于 Guidance」、新写入的 `notebook.json` 和 `atlas.json` 共用 `CMakeLists.txt` 中的 `GUIDANCE_FORMAT_VERSION`（当前为 `20261221`）。正文不写版本标签。已有数字版本不同不影响加载。若旧版配套 HTML 损坏、尾注无效或正文原始字节的 SHA-256 不符，窗口会持续提示、停用该文档的 HTML 并关闭本窗口自动保存。手动保存只写正文，保留问题文件。
@@ -188,6 +190,8 @@ Guidance --cli locate --file 第一章 --notebook ./笔记
 Guidance --cli create 资料 --mount ../资料 --mkdir --notebook ./笔记
 Guidance --cli mount 图鉴ID ../已有目录 --notebook ./笔记
 Guidance --cli unmount 图鉴ID --notebook ./笔记
+Guidance --cli move-folder 图鉴ID ../资料 --notebook ./笔记
+Guidance --cli restore-folder 图鉴ID --notebook ./笔记
 Guidance --cli save --window 窗口ID
 Guidance --cli save-all --window 窗口ID
 Guidance --cli read --path main/第一章/README.md --start 1 --end 20 --notebook ./笔记

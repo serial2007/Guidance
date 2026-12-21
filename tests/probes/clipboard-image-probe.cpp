@@ -197,6 +197,28 @@ int run(int argc,char**argv){
   action("粘贴")->trigger();app.processEvents();
   req(storedImage()==shot,"web image pixels");
  }
+ // Browser clipboard text can be just a caption or an inaccessible blob
+ // URL. The HTML and the PNG are other representations of the same item.
+ {
+   const auto oldMode=preferences().value("pasteMode");
+   preferences().setValue("pasteMode","markdown");
+   for(bool pixels:{false,true}) {
+     ed->load("","");
+     auto *data=new QMimeData;
+     const auto ref=pixels ? QString("blob:https://example.invalid/temporary") :
+                             "data:image/png;base64,"+QString::fromLatin1(png.toBase64());
+     data->setHtml("<figure><img src='"+ref+"'><figcaption>说明</figcaption></figure>");
+     data->setText("说明");
+     if(pixels)data->setData("image/png",png);
+     app.clipboard()->setMimeData(data);
+     key(Qt::Key_V);
+     req(storedImage()==shot && page->toPlainText().count("说明")==1,"Markdown paste lost image or caption");
+     key(Qt::Key_Z);
+     req(page->document()->isEmpty(),"image and caption undo together");
+   }
+   if(oldMode.isValid())preferences().setValue("pasteMode",oldMode);
+   else preferences().remove("pasteMode");
+ }
  // 4) local file URL image paste
  {
   ed->load("","");page->setTextCursor(QTextCursor(page->document()));app.processEvents();

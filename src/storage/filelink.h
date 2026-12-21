@@ -1,7 +1,10 @@
 #pragma once
+#include <QCryptographicHash>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QStorageInfo>
+#include <QRegularExpression>
 #include <QUrl>
 
 inline QUrl documentLink(QString href, const QString &directory) {
@@ -29,7 +32,17 @@ inline QString encodeFileLink(const QString &directory, const QString &file, boo
   bool sameRoot = !QDir::isAbsolutePath(path);
 #ifndef Q_OS_WIN
   if (relative && sameRoot) {
-    const QStorageInfo base(directory), destination(target);
+    // Newly allocated names need a link before the transaction creates them.
+    auto volume = [](QString name) {
+      while (!QFileInfo::exists(name)) {
+        const auto parent = QFileInfo(name).absolutePath();
+        if (parent == name)
+          break;
+        name = parent;
+      }
+      return QStorageInfo(name);
+    };
+    const auto base = volume(directory), destination = volume(target);
     sameRoot = base.isValid() && destination.isValid() && base.rootPath() == destination.rootPath();
   }
 #endif
@@ -42,3 +55,48 @@ inline QString encodeFileLink(const QString &directory, const QString &file, boo
   return url.toString(QUrl::EncodeSpaces | QUrl::EncodeDelimiters | QUrl::EncodeReserved)
       .replace('(', "%28").replace(')', "%29");
 }
+
+// Only replace destinations. Leave titles, code examples and other source bytes alone.
+template<typename Map>
+inline void rewriteFileLinks(QString &text, Map map) {
+  static const QRegularExpression links(
+      R"rx((?im)^[ \t]*(\x60{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*\1[ \t]*\r?$|\z)|(\x60+)[^\n]*?\2|)rx"
+      R"rx(\[[^\]\n]*\]\([ \t]*(?:<([^>\r\n]+)>|((?:[^<>()\r\n]|\([^()\n]*\))+?))(?:[ \t]+["'][^"'\r\n]*["'])?[ \t]*\)|)rx"
+      R"rx(^[ \t]*\[[^\]\n]+\]:[ \t]*<?([^\s>]+)|<(?:a|img)\b[^>]*?\b(?:href|src)\s*=\s*["']([^"']+)["'])rx");
+  auto matches = links.globalMatch(text);
+  QString result;
+  qsizetype offset = 0;
+  while (matches.hasNext()) {
+    const auto match = matches.next();
+    const int group = match.lastCapturedIndex();
+    if (group < 3)
+      continue;
+    auto href = match.captured(group);
+    if (group == 6)
+      href.replace("&amp;", "&");
+    auto next = map(href, group == 6);
+    if (next == href)
+      continue;
+    if (group == 6)
+      next = next.toHtmlEscaped();
+    result += text.mid(offset, match.capturedStart(group) - offset) + next;
+    offset = match.capturedEnd(group);
+  }
+  if (offset)
+    text = result + text.mid(offset);
+}
+
+namespace MdStore {
+// Assets can be much larger than Markdown documents. Verify streamed copies
+// without caching their contents in memory or opening devices and pipes.
+inline QByteArray fileDigest(const QString &path) {
+  QFile input(path);
+  const QFileInfo info(input);
+  QCryptographicHash sha(QCryptographicHash::Sha256);
+  if (!info.isFile() || info.isSymLink() || info.isJunction() ||
+      !input.open(QIODevice::ReadOnly) || !sha.addData(&input) ||
+      input.error() != QFile::NoError || input.pos() != info.size())
+    return {};
+  return sha.result().toHex();
+}
+} // namespace MdStore

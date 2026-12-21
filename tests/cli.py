@@ -192,6 +192,68 @@ def test(exe, home):
     assert disk("read", linked)["markdown"] == "home"
     assert disk("locate", "--path", project / "note.md")["entry"]["path"] == ["第二章", "项目", "note"]
     disk("unmount", linked)
+    album = disk("create", "移动测试")["id"]
+    child_atlas = disk("create", "独立子图鉴", "--parent", album)["id"]
+    child_file = Path(disk("locate", child_atlas)["absolutePath"])
+    chapter = disk("create", "章节", "--owner", album)["id"]
+    section = disk("create", "小节", "--parent", chapter)["id"]
+    source = book / "main/移动测试"
+    (source / "assets").mkdir()
+    (source / "assets/a.png").write_bytes(b"\0picture")
+    (source / "assets/same.png").write_bytes(b"identical")
+    (source / ".hidden").write_bytes(b"unindexed")
+    (source / "自动发现.md").write_bytes(b"source")
+    discovered = disk("locate", "--path", source / "自动发现.md")["id"]
+    raw = b"\xef\xbb\xbf![pic](assets/a.png)\r\n[section](./%E7%AB%A0%E8%8A%82.md)\r\n"
+    (source / "README.md").write_bytes(raw)
+    dest = home / "新位置 #2"
+    dest.mkdir(parents=True)
+    (dest / ".hidden").write_bytes(b"keep")
+    (dest / "自动发现.md").write_bytes(b"target")
+    before = index_path.read_bytes()
+    disk("restore-folder", album, code=4)
+    disk("move-folder", section, dest, code=4)
+    disk("move-folder", album, source / "assets", code=4)
+    disk("move-folder", album, book, code=4)
+    assert index_path.read_bytes() == before and (dest / ".hidden").read_bytes() == b"keep"
+    (dest / "assets").mkdir()
+    (dest / "assets/a.png").write_bytes(b"original")
+    (dest / "assets/a-2.png").write_bytes(b"taken")
+    (dest / "assets/same.png").write_bytes(b"identical")
+    (source / "参考.md").write_bytes(b"[id]: assets/a.png#id\n`![skip](assets/a.png)`\n"
+                                   b'<img src="assets/a.png">\n![img](assets/a.png?q=1#p)\n')
+    (dest / "README.md").write_bytes(raw)
+    (dest / "index.md").write_text("[old](README.md#here) ![pic](assets/a.png)",encoding="utf8")
+    (dest / "章节.md").write_bytes(b"existing")
+    (dest / "章节-2.md").write_bytes(b"taken")
+    (dest / "章节").mkdir()
+    (dest / "章节/小节.md").write_bytes(b"untracked")
+    assert Path(disk("move-folder", album, dest)["directory"]) == dest
+    assert not source.exists() and (dest / "README-2.md").read_bytes() == raw
+    assert (dest / "README.md").read_bytes().startswith(b"\xef\xbb\xbf![pic](assets/a-3.png)\r\n")
+    assert (dest / "assets/a.png").read_bytes() == b"original"
+    assert (dest / "assets/a-3.png").read_bytes() == b"\0picture"
+    assert (dest / "assets/same.png").read_bytes() == b"identical" and not (dest / "assets/same-2.png").exists()
+    assert (dest / "参考.md").read_bytes() == (b"[id]: assets/a-3.png#id\n`![skip](assets/a.png)`\n"
+                                            b'<img src="assets/a-3.png">\n![img](assets/a-3.png?q=1#p)\n')
+    assert (dest / ".hidden").read_bytes() == b"keep"
+    assert (dest / ".hidden-2").read_bytes() == b"unindexed"
+    assert disk("read", discovered)["markdown"] == "source"
+    assert disk("read", "--path", dest / "自动发现.md")["markdown"] == "target"
+    assert (dest / "index.md").read_text(encoding="utf8") == "[old](README-2.md#here) ![pic](assets/a.png)"
+    assert Path(disk("locate", chapter)["absolutePath"]) == dest / "章节-3.md"
+    assert Path(disk("locate", section)["absolutePath"]) == dest / "章节-3/小节.md"
+    assert (dest / "章节/小节.md").read_bytes() == b"untracked"
+    assert Path(disk("links", album)["items"][1]["target"]) == dest / "章节-3.md"
+    assert Path(disk("locate", child_atlas)["absolutePath"]) == child_file
+    disk("append", section, "--text", "moved")
+    assert Path(disk("restore-folder", album)["directory"]) == source
+    assert not dest.exists() and (source / "assets/a-3.png").read_bytes() == b"\0picture"
+    assert (source / "README-2.md").read_bytes() == raw
+    assert not disk("check", "--root", album)["items"]
+    assert disk("read", section)["markdown"] == "moved"
+    assert disk("locate", child_atlas)["entry"]["parent"] == album
+    disk("delete", album, "--recursive")
     third = book / "main/第二章/外部.md"
     third.write_bytes(b"external")
     assert disk("read", "--path", third)["markdown"] == "external"

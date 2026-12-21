@@ -14,6 +14,10 @@ static bool containsPath(const QDir &root, const QString &path) {
   return !QDir::isAbsolutePath(rel) && rel != ".." && !rel.startsWith("../");
 }
 
+QString defaultAtlasFolder(const QDir &book, const QString &title) {
+  return book.absoluteFilePath("main/" + entryBaseName(title));
+}
+
 bool validRoot(const QDir &book, const QString &path) {
   const QFileInfo info(path);
   if (path.isEmpty() || !info.isDir() || !info.isReadable() || info.isSymLink() ||
