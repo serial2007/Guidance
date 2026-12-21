@@ -5455,11 +5455,12 @@ public:
       else if (auto *edit = plainEditor()) edit->cut();
       else page->cut();
     };
-    office->copySelection = [this](bool rich) {
+    office->copySelection = [this](std::optional<bool> rich) {
       if (readingEdit->active()) readingEdit->copy();
-      else if (inSource()) source->copySelection(rich);
+      else if (inSource()) source->copySelection(rich.value_or(preferences().value("copyRichByDefault", true).toBool()));
       else if (auto *edit = plainEditor()) edit->copy();
-      else if (rich) page->copyRich();
+      else if (!rich) page->copy();
+      else if (*rich) page->copyRich();
       else page->copyPlain();
     };
     office->pasteSelection = [this](PasteMode mode) {

@@ -21,6 +21,12 @@ int run(int argc,char**argv){
    for(auto*a:d.findChildren<QAction*>())if(a->text()==name&&!a->menu())return a;
    req(false,"missing "+name);return static_cast<QAction*>(nullptr);
  };
+ auto expectImageFile=[&]{
+   const auto *mime=app.clipboard()->mimeData();
+   req(mime && mime->hasImage() && !mime->data("image/png").isEmpty() &&
+       !mime->hasText() && !mime->hasHtml() && !mime->hasFormat("text/markdown"),
+       "single image must not advertise competing text formats");
+ };
  auto storedImage=[&]{
    auto imgs=imagesIn(page->document());req(imgs.size()==1,"one image required");
    auto name=imgs.first().cf.toImageFormat().name();
@@ -53,6 +59,7 @@ int run(int argc,char**argv){
     key(Qt::Key_V);
     req(storedImage()==shot,"Windows named PNG MIME");
     page->selectAll();action("复制")->trigger();
+    expectImageFile();
     req(QApplication::clipboard()->image().convertToFormat(shot.format())==shot,"toolbar copy");
     ed->load("","");
     auto *web=new QMimeData;
@@ -224,6 +231,7 @@ int run(int argc,char**argv){
    key(Qt::Key_V);req(storedImage()==shot,"default paste image pixels");
    page->selectAll();key(Qt::Key_C);
    req(QImage::fromData(QApplication::clipboard()->mimeData()->data("image/png")).convertToFormat(shot.format())==shot,"key copy PNG pixels");
+   expectImageFile();
    page->moveCursor(QTextCursor::End);key(Qt::Key_V);
    req(page->toPlainText().count(QChar::ObjectReplacementCharacter)==2,"internal roundtrip");
    key(Qt::Key_Z);req(storedImage()==shot,"undo paste");
@@ -302,6 +310,8 @@ int run(int argc,char**argv){
   QTextCursor all(page->document());all.select(QTextCursor::Document);page->setTextCursor(all);page->copyRich();app.processEvents();
   auto*out=QApplication::clipboard()->mimeData();req(out,"mixed image copy mime");
   req(out->html().contains("data:image/png;base64,"),"mixed image html embedded");
+  req(QImage::fromData(out->data("image/png")).convertToFormat(shot.format())==shot &&
+      out->hasImage() && out->hasFormat("text/markdown"),"mixed selection exposes an image file and rich text");
   req(!out->text().contains(QChar::ObjectReplacementCharacter),"mixed image plain no object char");
    req(out->text().contains(QString::fromUtf8("说明文字")),"mixed image plain text preserved");
    QTemporaryDir other;
@@ -343,6 +353,7 @@ int run(int argc,char**argv){
                             page->viewport()->mapToGlobal(rect.center()));
     QApplication::sendEvent(page->viewport(),&event);
     req(QApplication::clipboard()->image().convertToFormat(shot.format())==shot,"context copy original pixels");
+    expectImageFile();
     const QPoint edge=rect.bottomRight()-QPoint(1,0);
     QTest::mousePress(page->viewport(),Qt::LeftButton,Qt::NoModifier,edge);
     for(int dx:{15,30,45})QTest::mouseMove(page->viewport(),edge+QPoint(dx,0));

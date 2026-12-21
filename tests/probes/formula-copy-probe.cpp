@@ -25,6 +25,17 @@ int run(int argc,char**argv){
  QImage clipImg=qvariant_cast<QImage>(mime->imageData());req(!clipImg.isNull()&&clipImg.width()>40,"clipboard image nonempty");
  QTextDocument external;external.setHtml(html);QImage embedded;for(auto b=external.begin();b.isValid();b=b.next())for(auto it=b.begin();!it.atEnd();++it){auto cf=it.fragment().charFormat();if(cf.isImageFormat())embedded=qvariant_cast<QImage>(external.resource(QTextDocument::ImageResource,QUrl(cf.toImageFormat().name())));}
   req(!embedded.isNull(),"external html image resolves");
+  page->setFocus();
+  for (bool readOnly : {true, false}) {
+    page->setReadOnly(readOnly);
+    app.clipboard()->setText("before copy");
+    QTest::keySequence(page, QKeySequence(QKeySequence::Copy));
+    mime=app.clipboard()->mimeData();
+    req(mime->hasImage() && !mime->hasText() && !mime->hasHtml() &&
+        QImage::fromData(mime->data("image/png")).size()==clipImg.size(),
+        "standard copy gives browsers a formula image");
+    req(mime->hasFormat("application/x-guidance-rich"),"editable formula payload");
+  }
   page->copyPlain();
   mime=QApplication::clipboard()->mimeData();
   req(mime->text()==txt && !mime->hasImage() && !mime->hasHtml(),

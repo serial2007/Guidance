@@ -2986,6 +2986,8 @@ public:
         image = pixels;
       if (image.isNull() && url.isLocalFile())
         image.load(url.toLocalFile());
+      if (image.isNull() && native && runs.size() == 1 && native->hasImage())
+        image = clipboardImageFromMime(native);
       if (image.isNull() && url.scheme() == "data")
         image = imageForFormat(run.format);
       if (image.isNull() && remote)
@@ -3177,12 +3179,16 @@ public:
     }
     return result;
   }
-  QMimeData *selectionMime(bool rich) const {
+  QMimeData *selectionMime(bool rich, bool preferImage = false) const {
     const auto c = textCursor();
     auto *doc = document();
     auto *mime = new QMimeData;
     const auto plain = selectionPlainText(c);
-    const bool oneImage = c.selectedText().trimmed() == QString(QChar::ObjectReplacementCharacter);
+    const auto selected = c.selectedText();
+    const bool oneImage = selected.trimmed() == QString(QChar::ObjectReplacementCharacter);
+    // A browser exposes a PNG file separately from the HTML. A single
+    // embedded image can serve both consumers without losing the text.
+    const bool singleObject = selected.count(QChar::ObjectReplacementCharacter) == 1;
     if (!rich && (!oneImage || FormulaMeta::isFormula(c.charFormat()))) {
       mime->setText(plain);
       return mime;
@@ -3201,6 +3207,12 @@ public:
     // Keep editable objects and relative asset references for Guidance.
     // External applications receive a self-contained HTML fragment below.
     const auto internal = rich ? RichDocument::write(&fragmentDoc).toUtf8() : QByteArray();
+    auto addNative = [&] {
+      if (rich) {
+        mime->setData("application/x-guidance-base", doc->baseUrl().toEncoded());
+        mime->setData("application/x-guidance-rich", internal);
+      }
+    };
     const auto markdown = rich ? Markdown::write(&fragmentDoc, true).toUtf8() : QByteArray();
     const auto zoom = qMax(0.01, ZoomMeta::factor(doc));
     auto baseFont = fragmentDoc.defaultFont();
@@ -3268,9 +3280,16 @@ public:
         buffer.open(QIODevice::WriteOnly);
         if (!image.save(&buffer, "PNG"))
           continue;
-        if (oneImage) {
+        if (singleObject) {
           mime->setData("image/png", bytes);
           mime->setImageData(image);
+          // Web editors may consume HTML or even empty text instead of the
+          // file. Keep the editable native fragment, but expose only pixels
+          // to external clients for a single copied object.
+          if (oneImage && preferImage) {
+            addNative();
+            return mime;
+          }
         }
         auto nf = cf.toImageFormat();
         if (nf.width() > 0)
@@ -3297,16 +3316,14 @@ public:
     html.replace("<body>", "<body><!--StartFragment-->");
     html.replace("</body>", "<!--EndFragment--></body>");
     mime->setHtml(html);
-    if (rich) {
+    if (rich)
       mime->setData("text/markdown", markdown);
-      mime->setData("application/x-guidance-base", doc->baseUrl().toEncoded());
-      mime->setData("application/x-guidance-rich", internal);
-    }
+    addNative();
     mime->setText(plain);
     return mime;
   }
   QMimeData *createMimeDataFromSelection() const override {
-    return selectionMime(preferences().value("copyRichByDefault", true).toBool());
+    return selectionMime(preferences().value("copyRichByDefault", true).toBool(), true);
   }
   void copyPlain() {
     if (textCursor().hasSelection())
@@ -3447,8 +3464,8 @@ public:
     if (mime->hasFormat("application/x-guidance-rich")) {
       const auto base = QUrl::fromEncoded(mime->data("application/x-guidance-base"));
       const bool relocate = base.isLocalFile() && base != document()->baseUrl() &&
-                            mime->data("text/markdown").contains("![");
-      if (!relocate && pureMarkdown)
+                            (mime->hasImage() || mime->data("text/markdown").contains("!["));
+      if (!relocate && pureMarkdown && mime->hasFormat("text/markdown"))
         return {};
       QTextDocument fragment;
       fragment.setBaseUrl(base);
@@ -4379,18 +4396,16 @@ public:
       event->accept();
       return;
     }
-    const auto lineMods = event->modifiers() & ~Qt::KeypadModifier;
-    if (isReadOnly()) {
-      if (event->matches(QKeySequence::Copy)) {
-        if (preferences().value("copyRichByDefault", true).toBool())
-          copyRich();
-        else
-          copyPlain();
-      } else {
-        QTextEdit::keyPressEvent(event);
-      }
+    if (event->matches(QKeySequence::Copy)) {
+      copy();
+      event->accept();
       return;
     }
+    if (isReadOnly()) {
+      QTextEdit::keyPressEvent(event);
+      return;
+    }
+    const auto lineMods = event->modifiers() & ~Qt::KeypadModifier;
     if (lineMods == Qt::NoModifier &&
         (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right) &&
         leaveCodeAtEdge(event->key() == Qt::Key_Left)) {
@@ -4446,13 +4461,6 @@ public:
         event->key() == Qt::Key_Z) {
       redoWithCursor();
       event->accept();
-      return;
-    }
-    if (ctrlOnly && event->key() == Qt::Key_C) {
-      if (preferences().value("copyRichByDefault", true).toBool())
-        copyRich();
-      else
-        copyPlain();
       return;
     }
     if (ctrlOnly && event->key() == Qt::Key_V) {
@@ -4787,7 +4795,7 @@ public:
           c.setPosition(imagePos);
           c.setPosition(imagePos + 1, QTextCursor::KeepAnchor);
           setTextCursor(c);
-          copyRich();
+          QApplication::clipboard()->setMimeData(selectionMime(true, true));
         });
         const auto filePath = ImageFiles::localPath(document()->baseUrl(), name);
         if (!FormulaMeta::isFormula(ic.charFormat()) && QFileInfo(filePath).isFile())

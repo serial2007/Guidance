@@ -6,6 +6,7 @@
 #include "editor/grammarcheck.h"
 #include "storage/pdfoutline.h"
 #include <QPdfWriter>
+#include <optional>
 
 class Office : public QWidget {
 public:
@@ -1878,7 +1879,7 @@ public:
   std::function<void(bool)> setFitLargeImages, setFitLargeTables, setSourceNumbers;
   std::function<void()> toggleSourceWrap;
   std::function<void()> cutSelection;
-  std::function<void(bool)> copySelection;
+  std::function<void(std::optional<bool>)> copySelection;
   std::function<void(PasteMode)> pasteSelection;
   std::function<bool(const QString &)> chooseDataLocation;
   std::function<void(bool)> blockCursor;
@@ -2154,7 +2155,7 @@ public:
       cutSelection ? cutSelection() : page->cut();
     });
     standardAction(edit, "复制", "edit-copy", [this] {
-      copySelection(preferences().value("copyRichByDefault", true).toBool());
+      copySelection(std::nullopt);
     });
     writeActions << standardAction(edit, "粘贴", "edit-paste", [this] {
       pasteSelection(defaultPasteMode());
