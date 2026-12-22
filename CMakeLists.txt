@@ -180,6 +180,17 @@ if(GUIDANCE_BUILD_TESTS)
       WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 240
       ENVIRONMENT "${test_env};GUIDANCE_PROBE=${name}")
   endforeach()
+  # Replay disjoint and adjacent formatting edits before saving or switching views.
+  function(add_format_replay seed scale)
+    set(name format-switch-${seed})
+    add_test(NAME ${name} COMMAND GuidanceProbes)
+    set_tests_properties(${name} PROPERTIES
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 240
+      ENVIRONMENT "${test_env};GUIDANCE_PROBE=random-interaction-probe;GUIDANCE_SEED=${seed};GUIDANCE_STEPS=150;QT_SCALE_FACTOR=${scale}")
+  endfunction()
+  add_format_replay(1426875886 1.25)
+  add_format_replay(1426875889 2)
+  add_format_replay(1426875890 1)
   set_tests_properties(corpus-render-probe PROPERTIES FIXTURES_REQUIRED corpus)
   if(WIN32)
     # Exercise native font shaping (notably the Times New Roman "A " pair).

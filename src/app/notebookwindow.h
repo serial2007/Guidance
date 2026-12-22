@@ -677,9 +677,17 @@ class NotebookWindow : public QMainWindow {
     tree->viewport()->update();
     branch->viewport()->update();
   }
-  void updateMarkdownFileTitle() {
-    if (!markdownFileMode)
+  void updateContentTitle() {
+    if (active == recentPage) {
+      setWindowTitle("最近的文件 - Guidance");
       return;
+    }
+    if (!markdownFileMode) {
+      const auto title = currentDocumentTitle();
+      setWindowTitle(!active ? QStringLiteral("Guidance") :
+                     (title.isEmpty() ? QStringLiteral("未命名") : title) + " - Guidance");
+      return;
+    }
     QString title = QFileInfo(markdownFilePath).fileName();
     if (title.isEmpty())
       title = "未命名";
@@ -825,7 +833,7 @@ class NotebookWindow : public QMainWindow {
     markdownFileRich.clear();
     markdownFileDirty = false;
     updateAccess();
-    updateMarkdownFileTitle();
+    updateContentTitle();
     return true;
   }
   bool confirmLeaveCurrentForOpen() {
@@ -1261,7 +1269,7 @@ class NotebookWindow : public QMainWindow {
     text->loadFile(markdownFileContent, markdownFileRich, AppCache::ending(markdownFilePath, markdownRevision));
     updateAccess();
     text->refreshContext();
-    updateMarkdownFileTitle();
+    updateContentTitle();
     restoreReadingView();
     return true;
   }
@@ -2080,7 +2088,7 @@ class NotebookWindow : public QMainWindow {
     text->restoreView(fileView);
     refreshReadOnly();
     recentDraft.reset();
-    updateMarkdownFileTitle();
+    updateContentTitle();
     text->setFocus();
     return true;
   }
@@ -2313,10 +2321,7 @@ class NotebookWindow : public QMainWindow {
                                missingLock ? "当前文件只读，点击重新获取写锁" : "保存并开启只读模式");
     readOnlyIndicator->setEnabled(readOnlyAction->isEnabled());
     readOnlyIndicator->setToolTip(readOnlyAction->toolTip());
-    if (standalone)
-      updateMarkdownFileTitle();
-    else
-      setWindowTitle(active == recentPage ? "最近的文件 - Guidance" : "Guidance");
+    updateContentTitle();
     for (auto *action : writeActions)
       action->setEnabled(!readOnly);
     const auto triggers = readOnly || markdownFileMode ? QAbstractItemView::NoEditTriggers :
@@ -4169,6 +4174,8 @@ public:
             [this](Item *item, int) {
               if (updatingDirtyMarkers || item == recentPage)
                 return;
+              if (item == active)
+                updateContentTitle();
               markDirtyItem(item);
               changed();
             });
@@ -4176,6 +4183,8 @@ public:
             [this](Item *item, int) {
               if (updatingDirtyMarkers)
                 return;
+              if (item == active)
+                updateContentTitle();
               markDirtyItem(item);
               changed();
             });
@@ -4192,7 +4201,7 @@ public:
         return;
       if (markdownFileMode) {
         markdownFileDirty = dirtyBeforeInput;
-        updateMarkdownFileTitle();
+        updateContentTitle();
       } else {
         updateDirtyMarks();
       }
@@ -4204,7 +4213,7 @@ public:
         dirtyBeforeInput = markdownFileDirty;
         markdownFileDirty = true;
         timer.stop();
-        updateMarkdownFileTitle();
+        updateContentTitle();
       } else {
         markDirtyItem(active);
         changed(false);
@@ -4218,7 +4227,7 @@ public:
         markdownFileRich = styleWarning.isEmpty() ? rich : QString();
         markdownFileDirty = true;
         timer.stop();
-        updateMarkdownFileTitle();
+        updateContentTitle();
         return;
       }
       if (active) {

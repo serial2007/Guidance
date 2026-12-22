@@ -27,9 +27,11 @@ int run(int argc,char**argv){
    auto*add=findAction(&d,"图鉴");auto*addSecond=findAction(&d,"词条");req(add&&addSecond,"actions");
    add->trigger();commitTitle(tree,"Alpha");
    add->trigger();commitTitle(tree,"Beta");
+   req(d.windowTitle()=="Beta - Guidance","new atlas title");
    Item*alpha=nullptr,*beta=nullptr;for(int i=0;i<tree->topLevelItemCount();++i){auto*it=tree->topLevelItem(i);if(it->text(0)=="Alpha")alpha=it;if(it->text(0)=="Beta")beta=it;}
    req(alpha&&beta,"created first items");
    tree->setCurrentItem(alpha);QApplication::processEvents();
+   req(d.windowTitle()=="Alpha - Guidance","switch atlas title");
     addSecond->trigger();commitTitle(branch,"Child");
    Item*child=branch->current();req(child&&child->text(0)=="Child","created second item");
    auto*page=findPage(&d);req(page,"page");page->setFocus();QApplication::processEvents();page->insertPlainText("child body");QApplication::processEvents();
@@ -45,6 +47,7 @@ int run(int argc,char**argv){
    req(tree->currentItem()&&tree->currentItem()->text(0)=="Alpha","restored owner tree selection");
    req(branch->current()&&branch->current()->text(0)=="Child","restored second-level selection");
    req(page->toPlainText().contains("child body"),"restored last entry content");
+   req(d.windowTitle()=="Child - Guidance","restored child title");
    d.close();QApplication::processEvents();
  }
  {
@@ -67,6 +70,10 @@ int run(int argc,char**argv){
     branch->appendEntry(owner, folded);
     branch->appendEntry(owner, new Entry(nullptr, "Hidden leaf"), folded);
     group->setText(0, "Renamed child");
+    req(d.windowTitle()=="Renamed child - Guidance","active entry renamed");
+    owner->setText(0, "Other name");
+    req(d.windowTitle()=="Renamed child - Guidance","inactive rename keeps active title");
+    owner->setText(0, "Alpha");
     findAction(&d, "保存")->trigger();
     owner->setExpanded(true);
     owner->setExpanded(false);

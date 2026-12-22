@@ -169,21 +169,6 @@ inline CodeWrap codeWrapMode() {
   return value.toBool() ? CodeWrap::Wrap : CodeWrap::Overflow;
 }
 
-inline QString codeFontFamily() {
-  const QString chosen = preferences().value("codeFont").toString().trimmed();
-  if (!chosen.isEmpty() && QFontDatabase::hasFamily(chosen))
-    return chosen;
-  return QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
-}
-
-inline QFont codeFont() {
-  QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-  font.setFamily(codeFontFamily());
-  font.setFixedPitch(true);
-  font.setStyleHint(QFont::Monospace);
-  return font;
-}
-
 inline bool isMonospaceFamily(const QString &family) {
   if (family.trimmed().isEmpty())
     return false;
@@ -212,6 +197,33 @@ inline const QStringList &monospaceFamilies(bool cachedOnly = false) {
       if (isMonospaceFamily(family))
         families.append(family);
   return families;
+}
+
+inline QString codeFontFamily() {
+  const QString chosen = preferences().value("codeFont").toString().trimmed();
+  if (!chosen.isEmpty() && QFontDatabase::hasFamily(chosen))
+    return chosen;
+  const auto system = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+  if (QFontDatabase::hasFamily(system.family()))
+    return system.family();
+  // Some backends return a generic alias with no installed face. Bind
+  // measuring and painting to the same verified fixed-pitch family.
+  const auto &available = monospaceFamilies();
+  const auto resolved = QFontInfo(system).family();
+  if (available.isEmpty() || available.contains(resolved))
+    return resolved;
+  for (const auto &family : available)
+    if (QFontDatabase::isFixedPitch(family))
+      return family;
+  return available.first();
+}
+
+inline QFont codeFont() {
+  QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+  font.setFamily(codeFontFamily());
+  font.setFixedPitch(true);
+  font.setStyleHint(QFont::Monospace);
+  return font;
 }
 
 inline QString &systemStyleName() {

@@ -11,6 +11,29 @@ static void check(bool ok, const char *what) {
 
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
+  // Repeated wrappers must never authorize changes to the intervening
+  // characters or either outside boundary, even with identical labels.
+  {
+    SourceEdit::Document doc;
+    const QString raw = "preXXsameXXpost";
+    SourceEdit::Edit::load(doc, raw, "cache");
+    SourceFormat::Origins origins;
+    origins.reset(raw, "cache");
+    origins.replace(9, 2, 2);
+    origins.replace(3, 2, 2);
+    SourceFormat::CursorMap map;
+    map.plain = raw;
+    for (int i = 0; i < raw.size(); ++i)
+      map.sourceStart.append(i);
+    for (auto bad : {"PreYYsameYYpost", "preYYsamEYYpost", "preYYsameYYposT"}) {
+      auto rejected = SourceEdit::Edit::begin(doc, origins, raw.size(), &map);
+      check(!rejected.stage(bad) && !std::move(rejected).commit({}) &&
+            doc.text() == raw && doc.rich() == "cache", "reject changes outside disjoint selections");
+    }
+    auto allowed = SourceEdit::Edit::begin(doc, origins, raw.size(), &map);
+    check(allowed.stage("preYYsameYYpost") && std::move(allowed).commit({}) &&
+          doc.text() == "preYYsameYYpost", "preserve exact middle of disjoint selections");
+  }
   QTemporaryDir data;
   dataDirectory() = data.path();
   initializePreferences(preferences());

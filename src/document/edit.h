@@ -290,6 +290,7 @@ static_assert(!std::is_assignable_v<Document &, Document> &&
               std::is_same_v<decltype(std::declval<Document &>().rich()), const QString &>,
               "Only Edit can write the document");
 
+/* 禁止扩大底层class: class Edit的权利，如果你遇到一个bug，应当和用户讨论并在高层的函数中修复 */
 class Edit final : private SourceAccess::ReadOnly<QString> {
   Document &target;
   const quint64 revision;

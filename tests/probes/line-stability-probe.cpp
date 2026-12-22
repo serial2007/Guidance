@@ -565,7 +565,12 @@ int run(int argc, char **argv) {
   for (const auto &family : QFontDatabase::families()) {
     if (!QFontDatabase::isScalable(family))
       continue;
-    QFont font(family, 18);
+    // Use the same device and inherited hinting as the rendered paragraph.
+    QFont font = page->document()->defaultFont();
+    font.setFamilies({family});
+    font.setPointSize(18);
+    font.setWeight(QFont::Normal);
+    font.setItalic(false);
     const QFontMetricsF metrics(font, page->viewport());
     if (!metrics.inFont('a') || metrics.height() > 48)
       continue;

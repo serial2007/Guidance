@@ -5,6 +5,7 @@
 namespace Rendering {
 // An owning, implicitly shared value. Renderers receive no editor handle,
 // transaction, writable source reference or callback to publish changes.
+/* 禁止扩大底层class: class Render的权利，如果你遇到一个bug，应当和用户讨论并在高层的函数中修复 */
 class Render final : private SourceAccess::ReadOnly<QString> {
 public:
   explicit Render(const QString &text) : SourceAccess::ReadOnly<QString>(text) {}

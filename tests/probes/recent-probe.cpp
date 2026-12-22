@@ -507,7 +507,11 @@ int run(int argc,char **argv) {
           "locked startup exposes shared notebook links and picker");
     const auto first = Markdown::tables(page->document()).first()->cellAt(0, 0).firstCursorPosition();
     const auto row = page->cursorRect(first);
-    check(row.top() >= 0 && row.top() < row.height(), "no empty row above recent files");
+    // The caret can be shorter than the cell's line box. Check the
+    // frame itself for a preceding blank row, independent of glyph ascent.
+    const auto frame = page->document()->documentLayout()->frameBoundingRect(first.currentTable());
+    check(row.top() >= 0 && frame.top() < page->document()->begin().layout()->lineAt(0).height(),
+          "no empty row above recent files");
     click(page,link);
     check(launcher.isVisible() && page->toPlainText()=="second notebook" && busy.isLocked(),
           "switch notebook in the locked startup window");

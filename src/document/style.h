@@ -5,6 +5,7 @@
 
 namespace Prose {
 // A style owns a logical format, never a cursor, document or edit capability.
+/* 禁止扩大底层class: class Style的权利，如果你遇到一个bug，应当和用户讨论并在高层的函数中修复 */
 class Style final : private SourceAccess::ReadOnly<QTextCharFormat> {
   // Ordinary properties pass through by default, including new ones.
   static inline constexpr int transient[] = {

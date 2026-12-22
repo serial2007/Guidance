@@ -4390,6 +4390,11 @@ private:
           return rich ? MarkdownSourceEdit::Link{page->anchorAt(pos)} : source->linkAt(pos);
         };
         if (event->type() == QEvent::MouseButtonPress) {
+          // A task marker changes block structure independently of a
+          // pending brush stroke. Keep both operations separately anchored.
+          if (rich && contentDirty && office->paintingSelection() &&
+              page->cursorForPosition(pos).blockFormat().marker() != QTextBlockFormat::MarkerType::NoMarker)
+            flushContent();
           // Capture only the reading. The base remains ordinary editable text.
           if (rich && mouse->modifiers() == Qt::NoModifier)
             pressedReading = page->readingAt(mouse->position());
@@ -5450,6 +5455,18 @@ public:
       finishCursorMove(mouseOrigin);
       // Checkbox clicks and resize handles consume their own releases.
       // Only a completed editor selection can apply the current brush.
+      // Keep overlapping brush strokes together. A disjoint stroke gets
+      // its own serialization boundary so repeated tags cannot cause the
+      // diff to jump across untouched characters between selections.
+      const auto selection = page->textCursor();
+      if (contentDirty && office->paintingSelection() && selection.hasSelection()) {
+        const int start = selection.selectionStart(), end = selection.selectionEnd();
+        const auto &runs = bodyBaseline.visible.runs;
+        if (std::any_of(runs.cbegin(), runs.cend(), [&](const auto &run) {
+              return start >= run.start && end <= run.start + run.length;
+            }))
+          flushContent();
+      }
       office->applyPainterSelection();
     };
     source->selectionFinished = [this] { finishCursorMove(mouseOrigin); };
@@ -5749,6 +5766,101 @@ public:
     return true;
   }
 private:
+  // Splitting a styled run must leave both outside fragments intact.
+  // Close the left wrapper and reopen the right wrapper inside the edit.
+  std::optional<QString> inlineReplacement(qsizetype begin, qsizetype end, int first, int last) const {
+    const auto block = page->document()->findBlock(first);
+    if (!block.isValid() || first >= last ||
+        last >= block.position() + block.length() || Markdown::code(block))
+      return {};
+    const auto start = begin ? markdown.lastIndexOf('\n', begin - 1) + 1 : 0;
+    const auto line = QStringView(markdown).sliced(start, end - start);
+    if (line.contains('\n'))
+      return {};
+    static const QRegularExpression tokens(R"rx(\\.|</?span\b[^>]*>|<|[*_~]+)rx",
+                                            QRegularExpression::CaseInsensitiveOption);
+    QString open, close, left;
+    auto matches = tokens.globalMatchView(line);
+    while (matches.hasNext()) {
+      const auto match = matches.next();
+      const auto token = match.captured();
+      if (token.startsWith('\\'))
+        continue;
+      if (token == "<")
+        return {};
+      if (token.compare(close, Qt::CaseInsensitive) == 0) {
+        open.clear();
+        close.clear();
+      } else if (!open.isEmpty() || token.startsWith("</")) {
+        return {};
+      } else {
+        open = token;
+        close = token.startsWith('<') ? QStringLiteral("</span>") : token;
+      }
+      if (start + match.capturedEnd() <= begin)
+        left = close;
+    }
+    QString result = left;
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+      const auto part = it.fragment();
+      const int from = qMax<int>(first, part.position());
+      const int to = qMin<int>(last, part.position() + part.length());
+      if (from >= to)
+        continue;
+      const auto f = part.charFormat();
+      if (Markdown::special(f) || f.hasProperty(Ruby::Reading))
+        return {};
+      const auto span = Markdown::span(part, block.blockFormat().headingLevel() > 0,
+                                       part.text().mid(from - part.position(), to - from), true);
+      if (span.isEmpty())
+        return {};
+      result += span;
+    }
+    return result + open;
+  }
+
+  // Construct a proposal from aligned visible characters only. This path
+  // has no document write access. Edit independently validates the result.
+  std::optional<QString> formattedSource(const MarkdownCursorMap &map) const {
+    const auto &before = bodyBaseline.visible;
+    const auto changes = TextDiff::changes(before.text, map.plain);
+    auto gap = changes.cbegin();
+    int offset = 0;
+    auto sourcePos = [&](int pos) {
+      while (gap != changes.cend() && gap->before + gap->removed <= pos) {
+        offset = gap->after + gap->added - gap->before - gap->removed;
+        ++gap;
+      }
+      return gap != changes.cend() && gap->before <= pos ? -1 : map.sourceStart.value(pos + offset, -1);
+    };
+    SourceEdit::RangeBuilder<> result(markdown);
+    int first = 0;
+    auto append = [&](int last) {
+      if (first >= last)
+        return true;
+      const int left = first ? sourcePos(first - 1) : -1;
+      const int right = last < before.text.size() ? sourcePos(last) : int(markdown.size());
+      if ((first && left < 0) || right <= left || right > markdown.size())
+        return false;
+      int from = left + 1;
+      while (from < right && markdown.at(from) == '\n')
+        ++from;
+      const auto replacement = inlineReplacement(from, right, first, last);
+      return !replacement || result.replace(from, right - from, *replacement);
+    };
+    for (const auto &run : before.runs) {
+      if (run.start != run.original || !append(run.start))
+        return {};
+      first = run.start + run.length;
+    }
+    if (!append(before.text.size()))
+      return {};
+    auto local = std::move(result).commit();
+    if (!local || *local == markdown)
+      return {};
+    return local;
+  }
+
   bool rendersAsEdited(const QString &candidate, const QString &exported) {
     QTextDocument parsed;
     parsed.setLayoutEnabled(false);
@@ -6011,18 +6123,41 @@ public:
               return !retainedStyles(styled, previous).isEmpty() && rendersAsEdited(styled, exported);
             });
       });
-      if (!next || !edit.stage(*next)) {
+      auto saveBody = [&]() {
+        if (next && edit.stage(*next)) {
+          if (*next != exported && hasStyles(*next))
+            nextHtml.clear();
+          return std::move(edit).commit(std::move(nextHtml));
+        }
+        if (text != bodyBaseline.visible.text || page->pureMarkdown)
+          return false;
+        // A prior local split can leave different source and export
+        // spellings. Accept the new spelling only if it fits the original
+        // grants exactly and the resulting document still round-trips.
+        if (!next && bodyBaseline.exported != markdown) {
+          auto aligned = SourceEdit::Edit::begin(committed, bodyBaseline.visible, text.size(), &map);
+          if (aligned.stage(exported) && SourceFormat::balancedStyles(exported) &&
+              rendersAsEdited(exported, exported))
+            return std::move(aligned).commit(std::move(nextHtml));
+        }
+        // Adjacent emphasis can switch between Markdown and CSS when
+        // a neighbouring format changes. Never rewrite its untouched owner.
+        auto retry = SourceEdit::Edit::begin(committed, bodyBaseline.visible, text.size(), &map);
+        auto local = formattedSource(map);
+        if (local) {
+          // Project simultaneous structural edits against the same representation.
+          QTextDocument parsed;
+          parsed.setLayoutEnabled(false);
+          importBody(&parsed, Rendering::Render(*local), {});
+          local = SourceEdit::project(*local, Markdown::write(&parsed), exported);
+        }
+        return local && *local != markdown && SourceFormat::balancedStyles(*local) &&
+               rendersAsEdited(*local, exported) && retry.stage(*local) && std::move(retry).commit({});
+      };
+      if (!saveBody()) {
         contentDirty = true;
         QToolTip::showText(page->mapToGlobal(page->rect().center()),
                            tr("无法保留未编辑的源码，已停止保存。请复制修改内容后再撤销。"), page);
-        return false;
-      }
-      // If source-preserving edits retained tags or layout comments that
-      // differ from the export, its HTML cache no longer describes the file.
-      if (*next != exported && hasStyles(*next))
-        nextHtml.clear();
-      if (!std::move(edit).commit(std::move(nextHtml))) {
-        contentDirty = true;
         return false;
       }
       bodyBaseline.reset(text, exported);

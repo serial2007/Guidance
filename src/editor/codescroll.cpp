@@ -73,37 +73,38 @@ void clipLine(const QTextBlock &block, const QTextLayout &full, int offset, int 
     setClip(block, {});
     return;
   }
+  int clusterEnd = 0;
   for (auto it = block.begin(); !it.atEnd(); ++it) {
     const auto fragment = it.fragment();
     const int start = fragment.position() - block.position();
     const int stop = start + fragment.length();
     if (start >= first && stop <= last)
       continue;
-    QFont font = fragment.charFormat().font().resolve(block.document()->defaultFont());
-    font.setLetterSpacing(QFont::AbsoluteSpacing, 0);
-    const QFontMetricsF metrics(font);
     const auto text = fragment.text();
+    const auto format = fragment.charFormat();
+    const qreal padding = format.fontLetterSpacingType() == QFont::AbsoluteSpacing
+                              ? format.fontLetterSpacing() : 0;
+    // Script runs may split a grapheme. Its inset belongs to the whole
+    // cluster and must not be applied to a combining mark a second time.
     qreal ascii[128] = {};
-    for (int i = start; i < stop;) {
+    for (int i = qMax(start, clusterEnd); i < stop;) {
       if (i >= first && i < last) {
         i = last;
         continue;
       }
-      const int next = qMin(stop, full.nextCursorPosition(i));
-      const int count = qMax(1, next - i);
+      clusterEnd = qMax(i + 1, full.nextCursorPosition(i));
+      const int count = clusterEnd - i;
       // Fallback fonts (especially emoji) need the shaped cluster advance
       // without the extra cell padding.
       const auto ch = text.at(i - start);
-      qreal advance;
-      if (count == 1 && ch.unicode() < 128) {
-        auto &cached = ascii[ch.unicode()];
-        if (!cached)
-          cached = metrics.horizontalAdvance(ch);
-        advance = cached;
-      } else {
-        advance = line.cursorToX(i + count) - line.cursorToX(i) -
-                  (fragment.charFormat().fontLetterSpacingType() == QFont::AbsoluteSpacing
-                       ? fragment.charFormat().fontLetterSpacing() : 0.0);
+      // Use the actual shaped advance even for ASCII. A generic fixed
+      // face can resolve differently in QFontMetrics and the text layout.
+      const bool cache = count == 1 && ch.unicode() < 128 && ch != '\t';
+      qreal advance = cache ? ascii[ch.unicode()] : 0;
+      if (!advance) {
+        advance = line.cursorToX(clusterEnd) - line.cursorToX(i) - padding;
+        if (cache)
+          ascii[ch.unicode()] = advance;
       }
       // Leave the visible tail of the clipped cluster as transparent space.
       // Tabs use their explicit stop above instead of font letter spacing.
