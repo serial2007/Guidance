@@ -36,14 +36,32 @@ int run(int argc, char **argv) {
   auto *brush = action("格式刷");
   auto *copy = action("复制格式");
   auto *paste = action("粘贴格式");
-  ed->load("source\n\n```cpp\nint x;\nint y;\n```\n\n`inline` body $a+b$ ![test](photo.png)\n", "");
-  auto *doc = page->document();
+  QTextDocument *doc = nullptr;
   auto select = [&](const QString &name) {
     auto c = doc->find(name);
     check(!c.isNull(), "find text");
     page->setTextCursor(c);
     app.processEvents();
   };
+  const QString span = "<span style=\"font-family:Yu Mincho;text-decoration:underline;font-weight:700\">";
+  const QString old = "<ruby>" + span + "今日</span><rt style=\"font-size:8pt\">きょう</rt></ruby>" +
+                      span + "の</span><ruby>" + span + "外</span><rt>がい</rt></ruby><ruby>" +
+                      span + "勤</span><rt>きん</rt></ruby>" + span + " 　後</span>";
+  ed->load(old, "");
+  check(ed->currentMarkdown() == old, "opening keeps original markup");
+  doc = page->document();
+  const auto compact = Markdown::write(doc);
+  check(compact.size() < old.size() / 2 && compact.count("font-family:Yu Mincho") == 1 && compact.count("<ruby>") == 3, "shared ruby style");
+  ed->load(compact, "");
+  doc = page->document();
+  const auto today = doc->find("今日").charFormat();
+  check(doc->toPlainText().trimmed() == "今日の外勤 　後" && today.fontUnderline() &&
+        today.stringProperty(Ruby::Reading) == "きょう" && today.stringProperty(Ruby::Style).contains("8pt") &&
+        doc->find("勤").charFormat().stringProperty(Ruby::Reading) == "きん" &&
+        doc->find("の").charFormat().fontWeight() >= QFont::Bold &&
+        Markdown::write(doc) == compact, "compact ruby round trip");
+  ed->load("source\n\n```cpp\nint x;\nint y;\n```\n\n`inline` body $a+b$ ![test](photo.png)\n\n" + compact, "");
+  doc = page->document();
   select("source");
   QTextCharFormat style;
   style.setFontFamilies({fonts.latin});
@@ -104,6 +122,19 @@ int run(int argc, char **argv) {
   const auto code = doc->find("inline").charFormat();
   check(!brush->isChecked() && code.fontFixedPitch() && code.fontPointSize() == 18 &&
             code.background().color() != Qt::yellow, "mouse painter protects inline code");
+  select("source");
+  brush->trigger();
+  select("今日の外勤");
+  const auto group = doc->find("今日").charFormat().property(Ruby::Group);
+  QTest::mouseRelease(page->viewport(), Qt::LeftButton, Qt::NoModifier, page->cursorRect().center());
+  app.processEvents();
+  const auto painted = doc->find("今日").charFormat();
+  check(painted.background().color() == Qt::yellow && painted.property(Ruby::Group) == group &&
+        painted.stringProperty(Ruby::Reading) == "きょう" && painted.stringProperty(Ruby::Style).contains("8pt") &&
+        !doc->find("の").charFormat().hasProperty(Ruby::Reading) &&
+        doc->find("外").charFormat().stringProperty(Ruby::Reading) == "がい", "paint keeps target ruby");
+  page->undoWithCursor();
+  check(doc->find("今日").charFormat().fontUnderline(), "undo painted ruby");
   select("body");
   paste->trigger();
   check(doc->find("body").charFormat().background().color() == Qt::yellow, "ordinary target");

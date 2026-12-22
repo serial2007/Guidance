@@ -40,7 +40,7 @@ void clear(QTextCharFormat &format);
 void apply(QTextCursor &range, const Annotation &note, bool generated = false);
 QRectF bounds(const QTextCursor &range, QPointF near = {});
 QList<QTextCursor> ranges(const QTextCursor &selection);
-QString markup(QTextBlock::iterator &it, bool heading, bool pure);
+QString markup(QTextBlock::iterator &it, bool heading, bool pure, QStringList *outerCss = nullptr);
 QString toHtml(const QTextDocument *doc, bool fragment = false);
 struct ReadingFace {
   QFont font;

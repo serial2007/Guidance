@@ -1588,7 +1588,13 @@ public:
         edit.charFormat().fontFixedPitch() || FormulaMeta::isFormula(edit.charFormat()))
       formatting->changeCodeFontSizes({}, brushPoints);
     if (edit.hasSelection() || canCopyFormat())
-      formatting->changeText([&](auto &f) { f = style; });
+      formatting->changeText([&](QTextCharFormat &f) {
+        auto painted = style;
+        for (int key : {Ruby::Reading, Ruby::Group, Ruby::Style, Ruby::Generated})
+          if (f.hasProperty(key))
+            painted.setProperty(key, f.property(key));
+        f = painted;
+      });
     edit.endEditBlock();
     if (reflowPage)
       reflowPage();

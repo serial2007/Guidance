@@ -1764,7 +1764,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
       bool linkLabel = false;
       int length = frag.length();
       if (f.hasProperty(Ruby::Reading)) {
-        value = Ruby::markup(it, b.blockFormat().headingLevel() > 0, pure);
+        value = Ruby::markup(it, b.blockFormat().headingLevel() > 0, pure, &css);
         length = it.fragment().position() + it.fragment().length() - frag.position();
         linkLabel = f.isAnchor();
       } else if (f.boolProperty(InlineMeta::Escaped) && !special(f)) {

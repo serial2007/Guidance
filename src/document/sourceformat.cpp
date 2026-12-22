@@ -536,7 +536,10 @@ static QString processStyles(const QString &text, const QString &marker, QString
     const auto body = text.mid(open.capturedEnd(), m.capturedStart() - open.capturedEnd());
     // Qt's inline HTML importer collapses tabs to spaces, including inside links.
     const bool protectTabs = !tab.isEmpty() && body.contains('\t');
-    const bool protectSpaces = extra && (body.startsWith(' ') || body.contains("  ") || body.contains("\n "));
+    // A shared style can move full-width spaces from the start of a
+    // span into its interior. Qt collapses them there as well.
+    const bool protectSpaces = extra && (body.startsWith(' ') || body.contains("  ") ||
+                                         body.contains("\n ") || body.contains(u'\u3000'));
     if (!protectSpaces && !protectTabs && !style.match(open.captured()).hasMatch())
       continue;
     auto tag = open.captured();

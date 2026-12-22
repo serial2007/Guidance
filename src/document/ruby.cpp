@@ -109,18 +109,33 @@ void restore(QTextDocument *doc, const QString &marker, const QList<Annotation> 
   edit.endEditBlock();
 }
 
-QString markup(QTextBlock::iterator &it, bool heading, bool pure) {
+QString markup(QTextBlock::iterator &it, bool heading, bool pure, QStringList *outerCss) {
   const auto format = it.fragment().charFormat();
   const auto id = format.property(Group);
   QString label;
+  // Share the writer's outer span with neighbouring text and readings.
+  // Mixed styles within a single reading must stay inside its base.
+  QString plain;
+  bool uniform = outerCss && !pure && !format.isAnchor();
   for (auto next = it; !next.atEnd() && next.fragment().charFormat().property(Group) == id; ++next) {
     const auto part = next.fragment();
     const auto cf = part.charFormat();
-    const auto styled = Markdown::span(part, heading, {}, cf.fontItalic() || cf.fontStrikeOut() ||
-                                        (!heading && cf.fontWeight() >= QFont::Bold));
-    label += styled.isEmpty() ? part.text().toHtmlEscaped().replace('|', "&#124;") : styled;
+    QStringList css;
+    auto text = Markdown::spanContent(part, heading, {}, cf.fontItalic() || cf.fontStrikeOut() ||
+                                       (!heading && cf.fontWeight() >= QFont::Bold), css);
+    if (text.isEmpty())
+      text = part.text().toHtmlEscaped().replace('|', "&#124;");
+    if (uniform && label.isEmpty())
+      *outerCss = css;
+    uniform = uniform && !css.isEmpty() && css == *outerCss && !cf.isAnchor();
+    label += Markdown::styleSpan(css, text);
+    plain += text;
     it = next;
   }
+  if (uniform)
+    label = plain;
+  else if (outerCss)
+    outerCss->clear();
   const auto css = format.stringProperty(Style);
   const auto attr = pure || css.isEmpty() ? QString() : " style=\"" + css.toHtmlEscaped() + "\"";
   return "<ruby>" + label + "<rt" + attr + ">" +
