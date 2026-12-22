@@ -1204,8 +1204,13 @@ public:
         const bool hadMeta =
             cf.hasProperty(MonoMeta::Cjk) ||
             cf.hasProperty(MonoMeta::BasePointSize);
+        // Measure and paint code with the same hinting. Rich text does not
+        // carry Qt's hinting property and would otherwise inherit the body's
+        // fractional advances while the CJK grid uses the fixed font's metrics.
+        const bool syncHinting = !cf.hasProperty(QTextFormat::FontHintingPreference) &&
+                                 doc->defaultFont().hintingPreference() != QFont::PreferDefaultHinting;
         const bool styled = MonoMetrics::styled(cf);
-        if (blockCode && !hadMeta && !styled && std::none_of(text.cbegin(), text.cend(),
+        if (blockCode && !syncHinting && !hadMeta && !styled && std::none_of(text.cbegin(), text.cend(),
               [](QChar ch) { return ch.unicode() >= 0x1100; }))
           continue;
         const QList<MonoMetrics::TextRun> runList =
@@ -1227,13 +1232,15 @@ public:
           }
         }
         const double base = blockCode ? blockBase : inlineBase;
-        if (!styled && !hadMeta && runList.size() == 1 && !runList.first().wide)
+        if (!syncHinting && !styled && !hadMeta && runList.size() == 1 && !runList.first().wide)
           continue;
         const double display = base * zoom;
         const MonoMetrics::Metrics metrics =
             MonoMetrics::get(MonoMeta::family(cf, codeFamily), display);
         for (const auto &run : runList) {
           QTextCharFormat nf = hadMeta ? monoBaseFormat(cf, base) : cf;
+          if (syncHinting)
+            nf.setFontHintingPreference(QFont::PreferDefaultHinting);
           if (MonoMetrics::fitRun(nf, metrics, run.wide)) {
             if (!hadMeta && !cf.hasProperty(QTextFormat::FontPointSize) &&
                 !cf.hasProperty(QTextFormat::FontPixelSize) && !cf.hasProperty(ZoomMeta::PointSize))

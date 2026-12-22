@@ -81,7 +81,7 @@ int run(int argc, char **argv) {
     }
     checkGrid(125);
     for (const auto *list : {"无序列表", "有序列表"}) {
-      for (auto range : {QPair{0, 4}, QPair{2, 6}, QPair{4, 8}}) {
+      for (auto range : {QPair<int, int>{0, 4}, QPair<int, int>{2, 6}, QPair<int, int>{4, 8}}) {
         auto *doc = page->document();
         auto select = [&] {
           QTextCursor c(doc->findBlockByNumber(range.second - 1));

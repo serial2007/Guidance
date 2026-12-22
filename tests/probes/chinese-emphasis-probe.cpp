@@ -47,6 +47,12 @@ int run(int argc, char **argv) {
           doc.find("BC").charFormat().fontStrikeOut() && doc.find("23").charFormat().fontStrikeOut() &&
           doc.find("讲义（ABC）").charFormat().fontWeight() >= QFont::Bold,
           "intraword strikes preserve ranges and identifiers");
+    const QString ranges = "1~2，3~4，~~删除~~，5~6，[7~8](a.md) 和 `9~10`";
+    Markdown::read(&doc, ranges);
+    check(doc.toPlainText() == "1~2，3~4，删除，5~6，7~8 和 9~10" &&
+          !doc.find("2，3").charFormat().fontStrikeOut() && doc.find("删除").charFormat().fontStrikeOut() &&
+          doc.find("7~8").charFormat().anchorHref() == "a.md" && doc.find("9~10").charFormat().fontFixedPitch() &&
+          Markdown::write(&doc) == ranges, "numeric ranges next to strike, link and literal code");
     const auto label = QStringLiteral("CSMA/CD（带冲突检测的载波监听多路访问）");
     for (const auto &tail : {"协议", "2", "TCP/IP"}) {
       const auto source = "**" + label + "**" + tail;

@@ -225,7 +225,15 @@ int run(int argc, char **argv) {
     const int margin = qFloor((origin.x() + line.cursorToX(0)) * scale);
     const int left = qRound((origin.x() + line.cursorToX(start)) * scale);
     const int right = qRound((origin.x() + line.cursorToX(start + word.size())) * scale);
-    const int top = qRound((origin.y() + line.y()) * scale);
+    int top = qRound((origin.y() + line.y()) * scale);
+    // An overline can sit above the ascent. Include the actual stroke
+    // in the scan without counting ink from an unrelated annotation.
+    const auto format = c.charFormat();
+    if (format.fontOverline()) {
+      const QFontMetricsF metrics(format.font().resolve(page->document()->defaultFont()), page->viewport());
+      const auto baseline = origin.y() + line.y() + line.ascent();
+      top = qMin(top, qFloor((baseline - metrics.overlinePos() - metrics.lineWidth() / 2) * scale));
+    }
     const int bottom = qRound((origin.y() + line.y() + line.height()) * scale);
     check(left >= 0 && right > left && right <= image.width() && top >= 0 && bottom <= image.height(),
           "decoration outside viewport");

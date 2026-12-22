@@ -1067,7 +1067,7 @@ inline QString cjkInlineBoundaries(const QString &source) {
         (!line.contains('*') && !line.contains('_') && !line.contains('~')))
       continue;
     qsizetype opening[3][4]{};
-    QList<qsizetype> boundaries;
+    QList<QPair<qsizetype, QLatin1StringView>> boundaries;
     auto at = [&](qsizetype i) { return i < 0 || i >= line.size() ? QChar(' ') : line.at(i); };
     auto han = [](QChar c) { return c.script() == QChar::Script_Han; };
     for (const auto &m : token.globalMatchView(line)) {
@@ -1086,6 +1086,12 @@ inline QString cjkInlineBoundaries(const QString &source) {
       auto &open = opening[QStringView(u"*_~").indexOf(mark.front())][mark.size()];
       const auto start = m.capturedStart(), end = m.capturedEnd();
       const auto prev = at(start - 1), next = at(end);
+      // Qt 6.8 pairs the tildes of separate numeric ranges as a
+      // strikethrough. Escape just the parser input, not the stored text.
+      if (mark == u"~" && prev.isDigit() && next.isDigit()) {
+        boundaries.append({start, QLatin1StringView("\\")});
+        continue;
+      }
       if (open && !prev.isSpace() && start > open - 1 + mark.size()) {
         const auto left = at(open - 2), first = at(open - 1 + mark.size());
         // A bilingual label can start with a Latin acronym, end in a
@@ -1095,9 +1101,9 @@ inline QString cjkInlineBoundaries(const QString &source) {
                            std::any_of(content.begin(), content.end(), han)));
         auto adjacent = [&](QChar ch) { return han(ch) || (mixed && ch.isLetterOrNumber()); };
         if (adjacent(left) && (first.isPunct() || first.isSymbol() || wordBoundary))
-          boundaries << open - 1;
+          boundaries.append({open - 1, QLatin1StringView("<!---->")});
         if (adjacent(next) && (prev.isPunct() || prev.isSymbol() || wordBoundary))
-          boundaries << end;
+          boundaries.append({end, QLatin1StringView("<!---->")});
         open = 0;
       } else if (!next.isSpace() && (!wordBoundary || strike || !prev.isLetterOrNumber() || han(prev))) {
         open = start + 1;
@@ -1106,10 +1112,10 @@ inline QString cjkInlineBoundaries(const QString &source) {
     if (boundaries.isEmpty())
       continue;
     std::sort(boundaries.begin(), boundaries.end());
-    for (const auto pos : std::as_const(boundaries)) {
+    for (const auto &[pos, insertion] : std::as_const(boundaries)) {
       const auto cut = line.data() - source.constData() + pos;
       parsed += QStringView(source).mid(copied, cut - copied);
-      parsed += "<!---->";
+      parsed += insertion;
       copied = cut;
     }
   }
@@ -1417,21 +1423,21 @@ inline void read(QTextDocument *doc, QString source) {
   }
   static const QRegularExpression dimensions(R"((?:\||;size=)(\d{1,5})(?:x(\d{1,5}))?$)");
   for (auto b = doc->begin(); b.isValid(); b = b.next()) {
-    // Qt assigns backtick spans the import font's body size even in a
-    // heading. Leave that size inherited for heading normalization and zoom.
-    if (b.blockFormat().headingLevel() > 0) {
-      QList<FormatChange> inherited;
-      for (auto it = b.begin(); !it.atEnd(); ++it) {
-        const auto frag = it.fragment();
-        auto f = frag.charFormat();
-        if (f.fontFixedPitch() && !f.isImageFormat() && !f.hasProperty(InlineMeta::ExtraCss) &&
-            qFuzzyCompare(f.fontPointSize(), doc->defaultFont().pointSizeF())) {
-          f.clearProperty(QTextFormat::FontPointSize);
-          inherited.append({frag.position(), frag.position() + frag.length(), f});
-        }
+    // Qt 6.8 stamps the import font's point size on Markdown code.
+    // Backticks and fences specify no size. Drop that synthetic property
+    // before layout so a later default or heading change reaches the code.
+    const bool fenced = code(b);
+    QList<FormatChange> inherited;
+    for (auto it = b.begin(); !it.atEnd(); ++it) {
+      const auto frag = it.fragment();
+      auto f = frag.charFormat();
+      if ((fenced || f.fontFixedPitch()) && f.hasProperty(QTextFormat::FontPointSize) &&
+          !f.isImageFormat() && !f.hasProperty(InlineMeta::ExtraCss)) {
+        f.clearProperty(QTextFormat::FontPointSize);
+        inherited.append({frag.position(), frag.position() + frag.length(), f});
       }
-      applyFormats(QTextCursor(b), inherited);
     }
+    applyFormats(QTextCursor(b), inherited);
     if (code(b) && b.text() == "\u200b") {
       QTextCursor empty(b);
       empty.deleteChar();
