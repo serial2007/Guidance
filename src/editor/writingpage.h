@@ -3933,6 +3933,7 @@ public:
     auto *doc = document();
     if (!doc || !Markdown::code(c.block()))
       return false;
+    const auto codeKeyIntent = inputRange.bind(c);
     const auto mods = event->modifiers() & ~Qt::KeypadModifier;
     if (mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
       return false;
@@ -4264,6 +4265,7 @@ public:
   bool removeWholeInline(QTextCursor c) {
     if (!c.hasSelection() || c.hasComplexSelection() || !leaveInline || isReadOnly())
       return false;
+    const auto inlineIntent = inputRange.bind(c);
     for (const auto &range : Formatting::inlineCodeRanges(c.block())) {
       if (range.first != c.selectionStart() || range.second != c.selectionEnd())
         continue;
@@ -4291,6 +4293,7 @@ public:
     auto paragraph = Markdown::standardParagraphFormat(document());
     if (c.currentTable())
       paragraph.setAlignment(first.blockFormat().alignment());
+    const auto codeIntent = inputRange.bind(c);
     c.beginEditBlock();
     c.removeSelectedText();
     c.setBlockFormat(paragraph);
@@ -4389,6 +4392,7 @@ public:
   enum class TableRemoval { Selection, Rows, Columns, Table };
   bool removeTablePart(TableRemoval target) {
     auto c = textCursor();
+    const auto tableIntent = inputRange.bind(c);
     auto *table = c.currentTable();
     if (!table || isReadOnly())
       return false;
@@ -4602,6 +4606,7 @@ public:
              document()->findBlock(textCursor().selectionEnd()) || selectedBodyLines(textCursor()));
     if (splitBody) {
       auto c = textCursor();
+      const auto splitIntent = inputRange.bind(c);
       const int anchor = c.anchor(), position = c.position();
       const auto indent = lineMods == Qt::NoModifier ? paragraphTabIndent(c) : QString();
       if (exitEmptyTabLine(c, indent)) {
@@ -4935,6 +4940,7 @@ public:
     if (Markdown::code(c.block()))
       return false;
     bool handled = false;
+    const auto imageIntent = inputRange.bind(c);
     c.beginEditBlock();
     for (const auto &url : urls) {
       if (!url.isLocalFile())
@@ -5556,10 +5562,13 @@ public:
       if (!isReadOnly() && event->modifiers() == Qt::NoModifier && cursorForPosition(pos).block() == block &&
           hitsTaskMarker(block, pos)) {
         using Mark = QTextBlockFormat::MarkerType;
+        QTextCursor taskCursor(block);
+        taskCursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        const auto taskIntent = inputRange.bind(taskCursor);
         QTextBlockFormat change;
         change.setMarker(block.blockFormat().marker() == Mark::Checked ? Mark::Unchecked
                                                                       : Mark::Checked);
-        QTextCursor(block).mergeBlockFormat(change);
+        taskCursor.mergeBlockFormat(change);
       }
       event->accept();
       return;

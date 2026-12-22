@@ -160,12 +160,30 @@ static_assert([] {
 // the grant, including when a replacement is reported as delete + insert.
 class InputRange final {
   std::optional<Grant> active;
+  // A non-copyable, non-movable capability token. Keeping the returned
+  // Binding alive is the only way an edit can publish an authorized range
+  // to record(); it restores the previous grant on scope exit.
+  class Binding final {
+    InputRange *owner;
+    std::optional<Grant> previous;
+    Binding(InputRange *owner, std::optional<Grant> previous)
+        : owner(owner), previous(previous) {}
+    friend class InputRange;
+  public:
+    Binding(const Binding &) = delete;
+    Binding &operator=(const Binding &) = delete;
+    Binding(Binding &&) = delete;
+    Binding &operator=(Binding &&) = delete;
+    ~Binding() { owner->active = previous; }
+  };
 public:
-  auto bind(const QTextCursor &cursor, bool enabled = true) {
-    return QScopedValueRollback<std::optional<Grant>>(active,
-        enabled && !cursor.hasComplexSelection()
-            ? std::optional<Grant>{{cursor.selectionStart(), cursor.selectionEnd()}} : active);
+  [[nodiscard]] Binding bind(const QTextCursor &cursor, bool enabled = true) {
+    auto previous = active;
+    if (enabled && !cursor.hasComplexSelection())
+      active = Grant{cursor.selectionStart(), cursor.selectionEnd()};
+    return Binding(this, previous);
   }
+  bool bound() const { return active.has_value(); }
   static constexpr bool restrictChange(Grant &range, int &pos, int &removed, int &added) {
     if (!range.permits(pos, removed)) {
       if (pos > range.first || pos + qsizetype(removed) < range.last)
@@ -184,6 +202,10 @@ public:
     if (!active || restrictChange(*active, pos, removed, added))
       origins.replace(pos, removed, added);
   }
+  static_assert(!std::is_copy_constructible_v<Binding> &&
+                !std::is_move_constructible_v<Binding> &&
+                !std::is_default_constructible_v<Binding>,
+                "Structural edits must hold the InputRange binding capability");
 };
 static_assert([] {
   Grant selection{3, 5};

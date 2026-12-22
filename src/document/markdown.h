@@ -1767,14 +1767,37 @@ inline QString write(QTextDocument *doc, bool pure = false) {
     // the prose run whose soft wraps are removed during token expansion.
     if (body && b.length() > 1 && code(b.previous()) && !QTextCursor(b.previous()).currentTable())
       replacements << Replacement{b.position(), 0, "\n"};
-    if (!pure) {
-      // Between two hard breaks an empty paragraph would serialize as
-      // the ordinary two-LF separator and disappear on the next read.
-      auto style = paragraphStyle(b);
+    {
+      // An empty paragraph between body paragraphs would serialize as an
+      // ordinary two-LF separator and disappear on the next read unless it
+      // is carried explicitly. Runs of two or more hard-break empty lines
+      // already have an unambiguous LF spelling in pure Markdown.
+      auto style = pure ? QString() : paragraphStyle(b);
       if (b.length() == 1 && body && bodyLine(b.previous()) && bodyLine(b.next()) &&
-          b.blockFormat().boolProperty(BlockMeta::HardBreak) &&
-          b.previous().blockFormat().boolProperty(BlockMeta::HardBreak))
-        style = "<span data-guidance-block style=\"\"></span>";
+          b.blockFormat().boolProperty(BlockMeta::HardBreak)) {
+        QTextBlock before = b.previous();
+        while (before.isValid() && before.length() == 1 && bodyLine(before))
+          before = before.previous();
+        QTextBlock after = b.next();
+        while (after.isValid() && after.length() == 1 && bodyLine(after))
+          after = after.next();
+        if (before.isValid() && after.isValid() &&
+            before.length() > 1 && after.length() > 1) {
+          bool hardRun = false;
+          if (pure) {
+            int count = 0;
+            bool allHard = true;
+            for (auto x = before.next(); x.isValid() && x != after; x = x.next()) {
+              ++count;
+              allHard &= x.blockFormat().boolProperty(BlockMeta::HardBreak);
+            }
+            hardRun = count >= 2 && allHard &&
+                      before.blockFormat().boolProperty(BlockMeta::HardBreak);
+          }
+          if (!pure || !hardRun)
+            style = "<span data-guidance-block style=\"\"></span>";
+        }
+      }
       if (!style.isEmpty())
         replacements << Replacement{b.position(), 0, style};
     }
