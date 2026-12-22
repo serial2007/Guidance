@@ -67,7 +67,6 @@ int main(int argc, char **argv) {
         return Cli::success({{"notebooks",books}});
       }
       const auto result = Cli::notebook(request, [](QString &body, const SourceFormat::Origins &origins) {
-        body = SourceStyles::remapLegacyTables(Formula::inlineStyles(body), origins);
         if (origins.rich.isEmpty() || origins.runs.isEmpty())
           return QString();
         Editor editor;

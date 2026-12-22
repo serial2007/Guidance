@@ -7,14 +7,24 @@
 #include <QList>
 #include <QString>
 #include <QTextCharFormat>
+#include <limits>
 
 namespace MonoMetrics {
 
+constexpr bool validMetric(double value) {
+  return value > 0.01 && value <= std::numeric_limits<int>::max() / 4.;
+}
+constexpr qreal tabAdvance(qreal cell) {
+  return validMetric(cell) && cell > .25 ? 4 * cell : 1.;
+}
+static_assert(!validMetric(-1) && !validMetric(0) && validMetric(7.125) &&
+              !validMetric(std::numeric_limits<double>::quiet_NaN()) &&
+              !validMetric(std::numeric_limits<double>::infinity()));
 inline qreal tabWidth(const QFont &font, const QPaintDevice *device) {
-  return qMax(1.0, 4 * QFontMetricsF(font, device).horizontalAdvance(u'0'));
+  return tabAdvance(QFontMetricsF(font, device).horizontalAdvance(u'0'));
 }
 
-inline bool isWideCodePoint(uint cp) {
+constexpr bool isWideCodePoint(uint cp) {
   if (cp < 0x1100)
     return false;
   if (cp >= 0x1100 && cp <= 0x115F)
@@ -46,6 +56,12 @@ inline bool isWideCodePoint(uint cp) {
     return true;
   return false;
 }
+
+static_assert(tabAdvance(7.25) == 29 && tabAdvance(0) == 1);
+static_assert(isWideCodePoint(U'中') && isWideCodePoint(U'あ') && isWideCodePoint(U'Ａ') &&
+              isWideCodePoint(0x20000) && !isWideCodePoint(0x3099) && !isWideCodePoint(0x309a) &&
+              !isWideCodePoint(U'A') && !isWideCodePoint(0xff76),
+              "CJK, combining kana marks and half-width characters occupy different columns");
 
 struct TextRun {
   int start = 0;
@@ -176,16 +192,16 @@ inline Metrics get(const QString &monoFamily, double pointSize) {
   Metrics result;
   result.monoFamily = monoFamily;
   result.pointSize = pointSize;
-  if (monoFamily.isEmpty() || pointSize <= 0.01) {
+  if (monoFamily.isEmpty() || !validMetric(pointSize)) {
     cache.insert(key, new Metrics(result));
     return result;
   }
   const QFont mono = makeFont(monoFamily, pointSize);
   const QFontMetricsF monoMetrics(mono);
   result.cell = monoMetrics.horizontalAdvance(QLatin1Char('0'));
-  if (result.cell <= 0.01)
+  if (!validMetric(result.cell))
     result.cell = monoMetrics.horizontalAdvance(QLatin1Char('M'));
-  if (result.cell <= 0.01) {
+  if (!validMetric(result.cell)) {
     cache.insert(key, new Metrics(result));
     return result;
   }
@@ -235,12 +251,13 @@ inline Metrics get(const QString &monoFamily, double pointSize) {
     return result;
   }
   const QFont cjk = makeFont(bestFamily, pointSize * bestScale);
-  result.valid = true;
   result.cjkFamily = bestFamily;
   result.scale = bestScale;
   result.cjkPointSize = pointSize * bestScale;
   result.cjkAdvance = QFontMetricsF(cjk).horizontalAdvance(QStringLiteral("中"));
-  result.letterSpacing = 2.0 * result.cell - result.cjkAdvance;
+  result.valid = validMetric(result.cjkAdvance) && validMetric(result.cjkPointSize);
+  if (result.valid)
+    result.letterSpacing = 2.0 * result.cell - result.cjkAdvance;
   cache.insert(key, new Metrics(result));
   return result;
 }
@@ -252,7 +269,7 @@ inline bool styled(const QTextCharFormat &format) {
 // Some fixed-pitch faces change ascent, leading or advance when emphasized.
 // Fit the actual face to the regular grid, keeping the ink and syntax colors.
 inline bool fitRun(QTextCharFormat &format, const Metrics &metrics, bool wide) {
-  if (metrics.cell <= 0 || (wide && !metrics.valid))
+  if (!validMetric(metrics.cell) || (wide && !metrics.valid))
     return false;
   double size = wide ? metrics.cjkPointSize : metrics.pointSize;
   double spacing = wide ? metrics.letterSpacing : 0;
@@ -274,6 +291,8 @@ inline bool fitRun(QTextCharFormat &format, const Metrics &metrics, bool wide) {
       if (scale > 0)
         font.setPointSizeF(size * scale);
       const auto advance = QFontMetricsF(font).horizontalAdvance(wide ? u'中' : u'0');
+      if (!validMetric(advance))
+        return false;
       fit = new Fit{font.pointSizeF(), (wide ? 2 : 1) * metrics.cell - advance};
       cache.insert(key, fit);
     }

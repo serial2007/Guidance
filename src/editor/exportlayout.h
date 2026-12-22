@@ -1,5 +1,6 @@
 #pragma once
 #include "document/formula.h"
+#include "document/render.h"
 #include "editor/formatting.h"
 #include "editor/justify.h"
 #include <numeric>
@@ -13,7 +14,7 @@ public:
   void drawObject(QPainter *p, const QRectF &rect, QTextDocument *doc,
                   int pos, const QTextFormat &format) override {
     const auto f = format.toImageFormat();
-    if (!FormulaMeta::isFormula(f) || rect.isEmpty()) {
+    if (!FormulaMeta::isFormula(f) || !Rendering::Render::ready(rect.width(), rect.height())) {
       native->drawObject(p, rect, doc, pos, format);
       return;
     }

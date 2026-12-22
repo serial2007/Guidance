@@ -4,37 +4,6 @@
 
 namespace SourceStyles {
 
-// Keep legacy table geometry on the surviving table during source edits.
-inline QString remapLegacyTables(QString text, const SourceFormat::Origins &origins) {
-  if (!origins.text.contains("<!--guidance-tables:"))
-    return text;
-  static const QRegularExpression footer(R"(<!--guidance-tables:(\[[^\n]*\])-->\s*$)");
-  const auto m = footer.match(text);
-  if (!m.hasMatch())
-    return text;
-  const int original = origins.original(m.capturedStart());
-  if (original < 0 || QStringView(origins.text).mid(original, m.capturedLength()) != m.capturedView())
-    return text;
-  const auto old = QJsonDocument::fromJson(m.captured(1).toUtf8()).array();
-  const auto before = SourceFormat::tableStarts(origins.text);
-  if (old.size() != before.size())
-    return text;
-  QHash<int, QJsonValue> styles;
-  for (int i = 0; i < before.size(); ++i)
-    styles.insert(before[i], old.at(i));
-  QJsonArray next;
-  for (const int pos : SourceFormat::tableStarts(text))
-    next.append(styles.value(origins.original(pos)));
-  if (next == old)
-    return text;
-  if (next.isEmpty())
-    text.remove(m.capturedStart(), m.capturedLength());
-  else
-    text.replace(m.capturedStart(1), m.capturedLength(1),
-                 QString::fromUtf8(QJsonDocument(next).toJson(QJsonDocument::Compact)));
-  return text;
-}
-
 // Map rendered characters back to their source. Match blocks in order,
 // skipping Markdown delimiters, blank lines and table separators. Never
 // use a nearest line number as a fallback for an unmatched passage.

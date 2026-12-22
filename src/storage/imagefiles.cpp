@@ -1,5 +1,6 @@
 #include "storage/imagefiles.h"
 #include "document/markdown.h"
+#include "document/render.h"
 #include <QPainter>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -21,7 +22,7 @@ QSizeF DocumentImages::intrinsicSize(QTextDocument *doc, int pos, const QTextFor
 void DocumentImages::drawObject(QPainter *p, const QRectF &rect, QTextDocument *doc,
                                 int pos, const QTextFormat &format) {
   const auto f = format.toImageFormat();
-  if (FormulaMeta::isFormula(f) || rect.isEmpty()) {
+  if (FormulaMeta::isFormula(f) || !Rendering::Render::ready(rect.width(), rect.height())) {
     native->drawObject(p, rect, doc, pos, format);
     return;
   }
@@ -31,8 +32,7 @@ void DocumentImages::drawObject(QPainter *p, const QRectF &rect, QTextDocument *
   if (image.isNull()) {
     p->setRenderHint(QPainter::SmoothPixmapTransform);
     native->drawObject(p, rect, doc, pos, format);
-  } else if (!pixels.isEmpty() && pixels.width() < image.width() &&
-             pixels.height() < image.height()) {
+  } else if (Rendering::Render::downsample(pixels.width(), pixels.height(), image.width(), image.height())) {
     // Bilinear sampling alone misses thin strokes on large reductions.
     const auto key = QStringLiteral("%1:%2:%3").arg(image.cacheKey())
                          .arg(pixels.width()).arg(pixels.height());
@@ -90,6 +90,18 @@ QImage ImageFiles::read(const QString &path) {
   file.close();
 #endif
   return QImage::fromData(bytes);
+}
+
+void ImageFiles::openDefault(const QString &path) {
+  watch(path);
+#ifdef Q_OS_LINUX
+  // Qt can route local files through a portal that prompts even when a
+  // MIME default exists. Let the desktop resolve its own current default.
+  const auto opener = QStandardPaths::findExecutable("xdg-open");
+  if (!opener.isEmpty() && QProcess::startDetached(opener, {QFileInfo(path).absoluteFilePath()}))
+    return;
+#endif
+  QDesktopServices::openUrl(QUrl::fromLocalFile(path));
 }
 
 void ImageFiles::chooseProgram(QWidget *parent, const QString &path) {

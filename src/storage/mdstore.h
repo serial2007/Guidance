@@ -1,5 +1,6 @@
 #pragma once
 #include <QtCore>
+#include "document/editversion.h"
 #include <optional>
 
 namespace MdStore {
@@ -76,6 +77,12 @@ class SaveBatch {
   QList<WriteLock> metadataLocks;
   QStringList createdFolders;
   QString notebook;
+  friend struct FolderMove;
+  friend bool snapshot(const QDir &, const QDir &, const QSet<QString> &, QString &,
+                       const QHash<QString, QByteArray> *, bool);
+  friend bool restoreVersion(const QDir &, const QString &, const QString &,
+                             const QByteArray &, const QByteArray &, QString &);
+  bool stageRaw(const QString &, std::optional<QByteArray>, QString &, const QByteArray *);
 
 public:
   ~SaveBatch();
@@ -83,14 +90,25 @@ public:
   bool prepareDirectory(const QDir &dir, const QString &folder);
   bool stageIndex(const QDir &dir, const QJsonArray &items, const QByteArray &expected,
                   QString &error, QByteArray *next = nullptr, const QSet<QString> &moved = {});
-  bool stage(const QString &path, std::optional<QByteArray> bytes,
-             QString &error, const QByteArray *expected = nullptr);
+  bool stage(const QString &path, const SourceEdit::Encoded &payload,
+             QString &error, const QByteArray *expected = nullptr) {
+    return stageRaw(path, payload.bytes(), error, expected);
+  }
+  bool remove(const QString &path, std::nullopt_t, QString &error, const QByteArray *expected = nullptr) {
+    return stageRaw(path, std::nullopt, error, expected);
+  }
+  bool stageAuxiliary(const QString &, std::optional<QByteArray>, QString &, const QByteArray * = nullptr);
   bool retireStyle(const QString &file, const FileStyle &style, QString &error);
-  bool stageEntry(const QDir &dir, const QString &file, const QString &body,
+  bool stageEntry(const QDir &dir, const QString &file, const SourceEdit::Version &body,
                   bool bom, QByteArray &revision,
                   QString &error);
   bool commit(QString &error);
 };
+static_assert(!std::is_invocable_v<decltype(&SaveBatch::stage), SaveBatch &, const QString &,
+                                   QByteArray, QString &, const QByteArray *> &&
+              !std::is_invocable_v<decltype(&SaveBatch::stageEntry), SaveBatch &, const QDir &,
+                                   const QString &, QString, bool, QByteArray &, QString &>,
+              "Document saves require a published version, never caller-supplied bytes");
 bool writeBytes(const QString &path, const QByteArray &data,
                 QString *error = nullptr);
 bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,

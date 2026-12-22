@@ -6,6 +6,7 @@
 #include "document/tablecss.h"
 #include "document/ruby.h"
 #include <QtWidgets>
+#include <limits>
 
 namespace MonoMeta {
 constexpr int Cjk = QTextFormat::UserProperty + 110;
@@ -155,12 +156,38 @@ namespace Markdown {
 constexpr int DefaultLineHeight = 125;
 constexpr double MinLineHeight = 0.05;
 constexpr int MaxLineHeight = 1000;
-inline bool validLineHeight(double percent) {
+constexpr bool validLineHeight(double percent) {
   return percent >= MinLineHeight && percent <= MaxLineHeight;
 }
-inline double lineHeightOrDefault(double percent) {
+constexpr double lineHeightOrDefault(double percent) {
   return validLineHeight(percent) ? percent : DefaultLineHeight;
 }
+constexpr int lineAdvance(int height, double percent) {
+  const auto pixels = (height > 0 ? height : 1) * lineHeightOrDefault(percent) / 100.;
+  if (pixels >= std::numeric_limits<int>::max())
+    return std::numeric_limits<int>::max();
+  const auto whole = static_cast<int>(pixels);
+  return whole + (pixels > whole);
+}
+constexpr bool autoCenter(bool enabled, bool markdown, bool hasAlignment) {
+  return enabled && (markdown || !hasAlignment);
+}
+static_assert([] {
+  for (bool markdown : {false, true})
+    for (bool local : {false, true}) {
+      if (autoCenter(false, markdown, local)) return false;
+      if (autoCenter(true, markdown, local) == (local && !markdown)) return false;
+    }
+  return true;
+}(), "Object centering respects explicit alignment outside Markdown view");
+static_assert(lineAdvance(1, .05) == 1 && lineAdvance(17, 125) == 22 &&
+              lineAdvance(18, 50) == 9 && lineAdvance(0, 100) == 1 &&
+              lineAdvance(16, std::numeric_limits<double>::quiet_NaN()) == 20 &&
+              lineAdvance(16, std::numeric_limits<double>::infinity()) == 20 &&
+              lineAdvance(std::numeric_limits<int>::max(), 1000) == std::numeric_limits<int>::max());
+static_assert(validLineHeight(0.05) && validLineHeight(1000) && !validLineHeight(0.049) &&
+              !validLineHeight(1000.01) && lineHeightOrDefault(0) == 125 &&
+              lineHeightOrDefault(-1) == DefaultLineHeight && validLineHeight(DefaultLineHeight));
 inline QString lineHeightText(double percent) {
   return QString::number(percent, 'f', QLocale::FloatingPointShortest);
 }
@@ -192,6 +219,21 @@ constexpr int ListMargins = QTextFormat::UserProperty + 127;
 // subset, including zero values that coincide with the current default.
 constexpr int ParagraphFields = QTextFormat::UserProperty + 128;
 enum ParagraphField { Left = 1, Right = 2, Indent = 4, Before = 8, After = 16, All = 31 };
+static_assert((Left | Right | Indent | Before | After) == All &&
+              Left + Right + Indent + Before + After == All && All == 0b11111,
+              "Each paragraph override must own a distinct bit");
+constexpr int withTailSpacing(int first, int last) {
+  return (first & ~After) | (last & After);
+}
+static_assert([] {
+  for (int first = 0; first <= All; ++first)
+    for (int last = 0; last <= All; ++last) {
+      const int joined = withTailSpacing(first, last);
+      if ((joined & ~After) != (first & ~After) || (joined & After) != (last & After))
+        return false;
+    }
+  return true;
+}(), "Joining paragraphs must retain every independent override");
 inline int paragraphFields(const QTextBlockFormat &f) {
   if (f.hasProperty(ParagraphFields))
     return f.intProperty(ParagraphFields);
@@ -208,10 +250,15 @@ inline void setParagraphFields(QTextBlockFormat &f, int fields) {
 inline QTextBlockFormat logicalAlignment(QTextBlockFormat f) {
   if (f.hasProperty(ViewAlignment)) {
     const auto saved = f.intProperty(ViewAlignment);
-    if (!saved && f.alignment() == Qt::AlignJustify)
-      f.clearProperty(QTextFormat::BlockAlignment);
-    else if (saved && f.alignment() == Qt::AlignLeft)
-      f.setAlignment(Qt::Alignment(saved));
+    // Only undo the exact temporary property installed by Render. An
+    // explicit logical property written since then takes precedence.
+    const int overlay = saved ? int(Qt::AlignLeft) : int(Qt::AlignJustify);
+    if (f.intProperty(QTextFormat::BlockAlignment) == overlay) {
+      if (saved)
+        f.setAlignment(Qt::Alignment(saved));
+      else
+        f.clearProperty(QTextFormat::BlockAlignment);
+    }
     f.clearProperty(ViewAlignment);
   }
   return f;
@@ -289,6 +336,12 @@ constexpr int DefaultPadding = 5;
 }
 
 namespace ZoomMeta {
+constexpr double usableFactor(double value) {
+  return value > 0.01 && value <= std::numeric_limits<double>::max() ? value : 1.0;
+}
+static_assert(usableFactor(0) == 1 && usableFactor(-1) == 1 && usableFactor(.7) == .7 &&
+              usableFactor(std::numeric_limits<double>::infinity()) == 1 &&
+              usableFactor(std::numeric_limits<double>::quiet_NaN()) == 1);
 constexpr int PointSize = QTextFormat::UserProperty + 80;
 constexpr int ImageWidth = QTextFormat::UserProperty + 81;
 constexpr int ImageHeight = QTextFormat::UserProperty + 82;
@@ -296,7 +349,7 @@ inline double factor(const QTextDocument *doc) {
   if (!doc)
     return 1.0;
   const double value = doc->property("guidanceZoomFactor").toDouble();
-  return value > 0.01 ? value : 1.0;
+  return usableFactor(value);
 }
 inline double basePointSize(const QTextCharFormat &f) {
   if (f.hasProperty(PointSize)) {
@@ -308,12 +361,13 @@ inline double basePointSize(const QTextCharFormat &f) {
 }
 inline void setDisplayPointSize(QTextCharFormat &f, double points,
                                 double factor, bool automatic = false) {
+  factor = usableFactor(factor);
   if (automatic)
     f.setProperty(FontMeta::AutoSize, true);
   else
     f.clearProperty(FontMeta::AutoSize);
   f.clearProperty(QTextFormat::FontPixelSize);
-  if (points <= 0) {
+  if (!std::isfinite(points) || points <= 0) {
     f.clearProperty(QTextFormat::FontPointSize);
     f.clearProperty(PointSize);
     return;
@@ -336,6 +390,7 @@ inline double baseImageHeight(const QTextCharFormat &f) {
 }
 inline void setDisplayImageSize(QTextCharFormat &f, double width, double height,
                                 double factor) {
+  factor = usableFactor(factor);
   auto img = f.toImageFormat();
   img.setWidth(width);
   img.setHeight(height);
@@ -366,7 +421,7 @@ inline double totalHeightAt10(const QTextCharFormat &f, double h10) {
 }
 inline QSizeF expectedDisplaySize(double w10, double h10, double baseFont,
                                   double zoomFactor) {
-  const double zoom = zoomFactor > 0.01 ? zoomFactor : 1.0;
+  const double zoom = ZoomMeta::usableFactor(zoomFactor);
   return QSizeF(w10 * baseFont / 10.0 * zoom,
                 h10 * baseFont / 10.0 * zoom);
 }
@@ -415,51 +470,7 @@ inline double displayFontSize(const QTextCharFormat &f, double zoomFactor) {
   const double zoom = zoomFactor > 0.01 ? zoomFactor : 1.0;
   return base > 0 ? base * zoom : 0.0;
 }
-inline double effectiveFontSize(const QTextCharFormat &f, double zoomFactor,
-                                double *scaleOut = nullptr) {
-  if (scaleOut)
-    *scaleOut = 1.0;
-  if (!isFormula(f))
-    return f.property(FontSize).toDouble();
-  double font = f.property(FontSize).toDouble();
-  if (font <= 0.01)
-    font = 11.0;
-  const double w10 = f.property(WidthAt10).toDouble();
-  const double h10 = f.property(HeightAt10).toDouble();
-  if (w10 <= 0 || h10 <= 0)
-    return font;
-  const double zoom = zoomFactor > 0.01 ? zoomFactor : 1.0;
-  const auto img = f.toImageFormat();
-  const double totalH10 = totalHeightAt10(f, h10);
-  const QSizeF expected(w10 * font / 10.0 * zoom,
-                        totalH10 * font / 10.0 * zoom);
-  double w = img.width();
-  double h = img.height();
-  if (img.hasProperty(ImageMeta::WantedWidth) &&
-      img.hasProperty(ImageMeta::WantedHeight)) {
-    const double ww = img.property(ImageMeta::WantedWidth).toDouble();
-    const double wh = img.property(ImageMeta::WantedHeight).toDouble();
-    if (ww > 0.01 && wh > 0.01) {
-      w = ww * zoom;
-      h = wh * zoom;
-    }
-  }
-  if (qAbs(w - expected.width()) <= 0.05 &&
-      qAbs(h - expected.height()) <= 0.05)
-    return font;
-  const double naturalW = w10 * font / 10.0 * zoom;
-  const double naturalH = totalH10 * font / 10.0 * zoom;
-  if (naturalW <= 0.01 || naturalH <= 0.01 || w <= 0.01 || h <= 0.01)
-    return font;
-  const double sx = w / naturalW;
-  const double sy = h / naturalH;
-  if (sx <= 0.01 || sy <= 0.01)
-    return font;
-  const double scale = std::sqrt(sx * sy);
-  if (scaleOut)
-    *scaleOut = scale;
-  return font * scale;
-}
+double effectiveFontSize(const QTextCharFormat &, double, double * = nullptr) = delete;
 }
 
 namespace Markdown {
@@ -1052,6 +1063,25 @@ inline void applyParagraphStyle(QTextCursor &run, const QString &css) {
 // Qt applies CommonMark's punctuation rule to CJK prose too. An empty
 // inline comment gives the importer a punctuation boundary without adding
 // a character, format or offset to the document. Only the parser sees it.
+constexpr bool numericRange(QStringView mark, bool leftDigit, bool rightDigit) {
+  return mark.size() == 1 && mark.front() == u'~' && leftDigit && rightDigit;
+}
+static_assert(numericRange(u"~", true, true) && !numericRange(u"~~", true, true) &&
+              !numericRange(u"~", false, true) && !numericRange(u"~", true, false) &&
+              !numericRange(u"_", true, true), "Numeric ranges must not become strikethrough");
+
+constexpr bool syntheticCodeSize(bool fence, bool fixed, bool hasSize, bool image, bool hasCss) {
+  return (fence || fixed) && hasSize && !image && !hasCss;
+}
+static_assert([] {
+  for (unsigned flags = 0; flags < 32; ++flags) {
+    const bool drop = syntheticCodeSize(flags & 1, flags & 2, flags & 4, flags & 8, flags & 16);
+    // Only bare inline code, fenced code, and their intersection can lose a size.
+    if (drop != (flags == 5 || flags == 6 || flags == 7)) return false;
+  }
+  return true;
+}(), "Never discard a user font size or an image dimension during import");
+
 inline QString cjkInlineBoundaries(const QString &source) {
   if (!source.contains('*') && !source.contains('_') && !source.contains('~'))
     return source;
@@ -1088,7 +1118,7 @@ inline QString cjkInlineBoundaries(const QString &source) {
       const auto prev = at(start - 1), next = at(end);
       // Qt 6.8 pairs the tildes of separate numeric ranges as a
       // strikethrough. Escape just the parser input, not the stored text.
-      if (mark == u"~" && prev.isDigit() && next.isDigit()) {
+      if (numericRange(mark, prev.isDigit(), next.isDigit())) {
         boundaries.append({start, QLatin1StringView("\\")});
         continue;
       }
@@ -1431,8 +1461,8 @@ inline void read(QTextDocument *doc, QString source) {
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       const auto frag = it.fragment();
       auto f = frag.charFormat();
-      if ((fenced || f.fontFixedPitch()) && f.hasProperty(QTextFormat::FontPointSize) &&
-          !f.isImageFormat() && !f.hasProperty(InlineMeta::ExtraCss)) {
+      if (syntheticCodeSize(fenced, f.fontFixedPitch(), f.hasProperty(QTextFormat::FontPointSize),
+                            f.isImageFormat(), f.hasProperty(InlineMeta::ExtraCss))) {
         f.clearProperty(QTextFormat::FontPointSize);
         inherited.append({frag.position(), frag.position() + frag.length(), f});
       }

@@ -1,6 +1,7 @@
 #include "cli/documentcli.h"
 #include "cli/query.h"
 #include "document/rawcode.h"
+#include "document/sourceedit.h"
 #include "storage/appcache.h"
 
 namespace Cli {
@@ -8,7 +9,9 @@ QJsonObject editBody(const QJsonObject &r, QString &body, QString &rich, const C
   auto input = RawCode::normalized(r["text"].toString());
   const auto old = RawCode::normalized(body);
   SourceFormat::Origins origins;
-  origins.reset(old, rich);
+  origins.text = old;
+  origins.rich = rich;
+  origins.runs = {{0, 0, int(old.size())}};
   QString next;
   int count = 0;
   QJsonObject result = success();
@@ -20,6 +23,8 @@ QJsonObject editBody(const QJsonObject &r, QString &body, QString &rich, const C
   }
   if (r["command"] == "replace") {
     const auto needle = RawCode::normalized(r["second"].toString());
+    if (needle.isEmpty())
+      return fail("替换原文不能为空。");
     int from = 0;
     const bool all = r["all"].toBool();
     // Build surviving ranges in one pass, including for many replacements.
@@ -63,13 +68,16 @@ QJsonObject editBody(const QJsonObject &r, QString &body, QString &rich, const C
   result["changed"] = next != old;
   result["replacements"] = count;
   if (next != old) {
-    if (!origins.text.isEmpty())
-      rich = cache(next, origins);
-    else
-      rich.clear();
-    if (body.contains("\r\n"))
-      next.replace("\n", "\r\n");
-    body = next;
+    SourceEdit::Document document;
+    SourceEdit::Edit::load(document, old, rich);
+    auto edit = SourceEdit::Edit::begin(document, origins, next.size(), nullptr);
+    QString nextRich;
+    if (!rich.isEmpty() && cache)
+      nextRich = cache(next, origins);
+    if (!edit.stage(next) || !std::move(edit).commit(std::move(nextRich)))
+      return fail("修改超出授权范围。");
+    rich = document.rich();
+    body = SourceEdit::preserveEndings(body, old, document.text(), body.contains("\r\n"));
   }
   return result;
 }
@@ -198,7 +206,11 @@ QJsonObject document(const QString &file, const QJsonObject &r, const Cache &cac
         next.prepend("\xef\xbb\xbf");
       nextRev = MdStore::hash(next);
     }
-    if (!batch.stage(file, next, reason, &rev) ||
+    const auto payload = SourceEdit::Edit::imported(QString::fromUtf8(next))
+                             .encode(QStringConverter::Utf8, next.startsWith("\xef\xbb\xbf"));
+    if (!payload || payload->bytes() != next)
+      return warning("正文编码与已提交内容不符。");
+    if (!batch.stage(file, *payload, reason, &rev) ||
         (!r["raw"].toBool() && !batch.retireStyle(file, style, reason)) ||
         !batch.commit(reason))
       return warning(reason);

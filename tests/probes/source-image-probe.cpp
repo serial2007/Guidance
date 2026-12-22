@@ -59,6 +59,11 @@ int run(int argc, char **argv) {
   QList<QUrl> opened;
   QObject::connect(&receiver,&QTextBrowser::anchorClicked,[&](const QUrl &url) { opened<<url; });
   QDesktopServices::setUrlHandler("file",&receiver,"anchorClicked");
+#ifdef Q_OS_LINUX
+  // Keep the source link checks on the Qt fallback, with no host launcher.
+  const auto savedPath = qgetenv("PATH");
+  qputenv("PATH", dir.path().toLocal8Bit());
+#endif
   const auto pos=position(11);
   src->setFocus();
   QTest::mouseMove(src->viewport(),pos);
@@ -145,6 +150,9 @@ int run(int argc, char **argv) {
     check(opened.size()==i+2 && opened.last().toLocalFile()==other,"spaced or escaped destination");
   }
   QDesktopServices::unsetUrlHandler("file");
+#ifdef Q_OS_LINUX
+  qputenv("PATH", savedPath);
+#endif
   return 0;
 }
 } // namespace source_image_probe

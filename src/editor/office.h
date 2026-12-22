@@ -1,4 +1,5 @@
 #pragma once
+#include "editor/choicebox.h"
 #include "editor/formattoolbar.h"
 #include "document/readings.h"
 #include "editor/exportlayout.h"
@@ -121,7 +122,7 @@ private:
   SearchPattern searchPattern;
   QCheckBox *crossFiles = new QCheckBox("跨文件");
   QCheckBox *includePrivate = new QCheckBox("包含私密词条");
-  QComboBox *searchScope = new QComboBox;
+  ChoiceBox *searchScope = new ChoiceBox;
   QLabel *searchNotice = new QLabel;
   QTextCursor rangeStart, rangeEnd;
   QString scopeRoot;
@@ -336,19 +337,21 @@ private:
     recent.prepend(value);
     preferences().setValue("recentFonts", recent.mid(0, 10));
     preferences().sync();
-    // The selection or even the active document may have changed before
-    // the popup closes. Refresh the choices, then query the live cursor.
-    QTimer::singleShot(0, this, [this] {
-      fillFonts();
-      sync();
-    });
+    // Never replace a live popup model from a delayed activation.
+    recentFontsChanged = true;
   }
+  bool recentFontsChanged = false;
   bool showingCodeFonts = false;
   bool pendingCodeFonts = false;
   bool useDefaults() const {
     return page->isReadOnly() || (markdownModeAction && markdownModeAction->isChecked());
   }
   void fillFonts(bool expand = false) {
+    if (family->selecting() && !expand) {
+      recentFontsChanged = true;
+      return;
+    }
+    recentFontsChanged = false;
     QSignalBlocker block(family);
     auto value = family->currentText();
     auto recent = preferences().value("recentFonts").toStringList();
@@ -389,7 +392,7 @@ private:
     return preferences().value("fontSize", QFontInfo(QApplication::font()).pointSizeF()).toDouble();
   }
   void changeFont(bool changeSize, const QString &chosen = QString()) {
-    if (plainEditing)
+    if (plainEditing || !acceptFormatChoice(page->isReadOnly(), chosen.trimmed() == "<默认>"))
       return;
     if (editingReading()) {
       const auto value = chosen.trimmed();
@@ -513,7 +516,7 @@ private:
         size->lineEdit()->deselect();
       }
     }
-    if (changeSize && reflowPage)
+    if (reflowPage && (changeSize || c.hasSelection()))
       reflowPage();
     page->viewport()->update();
     page->setFocus();
@@ -528,7 +531,7 @@ private:
   }
   void applyLineSpacing(double percent) {
     const auto c = page->textCursor();
-    if (plainEditing || c.isNull())
+    if (plainEditing || c.isNull() || !acceptFormatChoice(page->isReadOnly(), percent == 0))
       return;
     if (useDefaults()) {
       saveLineSpacing(percent);
@@ -634,12 +637,7 @@ private:
       page->setFocus();
       sync();
     };
-    connect(lineSpacing, &QComboBox::activated, this, [this, choose](int index) {
-      choose(lineSpacing->itemText(index));
-    });
-    connect(lineSpacing->lineEdit(), &QLineEdit::returnPressed, this, [this, choose] {
-      choose(lineSpacing->currentText());
-    });
+    lineSpacing->onChoice(choose);
   }
   void paragraph() {
     if (page->isReadOnly() || plainEditing)
@@ -649,7 +647,7 @@ private:
     dialog.setWindowTitle("段落");
     QFormLayout layout(&dialog);
     enum Scope { Selection, Global };
-    QComboBox scope;
+    ChoiceBox scope;
     if (!markdownModeAction->isChecked() && !Formatting::protectedBlocks(cursor))
       scope.addItem(cursor.hasSelection() ? "选中段落" : "当前段落", Selection);
     scope.addItem("设为全局默认值", Global);
@@ -1175,7 +1173,11 @@ public:
     int count = 0;
     do {
       const int start = c.selectionStart(), length = c.selectionEnd() - start;
-      c.insertText(value);
+      const auto format = c.document() == page->document() ? Formatting::replacementFormat(c) : std::nullopt;
+      if (format)
+        c.insertText(value, *format);
+      else
+        c.insertText(value);
       const int added = c.position() - start;
       if (origins)
         mapped.replace(start, length, added);
@@ -1533,9 +1535,7 @@ public:
       brush.clearProperty(QTextFormat::TextUnderlineColor);
       brush.clearProperty(WebMeta::LocalColors);
     }
-    const auto zoom = ZoomMeta::factor(page->document());
-    brushPoints = source.fontPointSize() > 0 ? source.fontPointSize() / zoom
-                                             : defaultFont().pointSizeF() / zoom;
+    brushPoints = Prose::Style(source).points(0);
     return true;
   }
   void applyMarkdownBrush(QTextCursor edit) {
@@ -1582,7 +1582,10 @@ public:
     const auto zoom = ZoomMeta::factor(page->document());
     const auto points = brushPoints * zoom;
     auto style = brush;
-    ZoomMeta::setDisplayPointSize(style, points, zoom);
+    if (brushPoints > 0)
+      ZoomMeta::setDisplayPointSize(style, points, zoom);
+    else
+      Formatting::defaultTextSize(style, page->document(), edit.blockFormat().headingLevel());
     edit.beginEditBlock();
     if (edit.hasSelection() || Markdown::code(edit.block()) ||
         edit.charFormat().fontFixedPitch() || FormulaMeta::isFormula(edit.charFormat()))
@@ -1760,7 +1763,8 @@ public:
         size->present(formatFontSizeValue(shownSize), c.hasSelection() ? allSizesInherited : inheritedSize(f));
       }
     }
-    styles->setCurrentIndex(c.blockFormat().headingLevel());
+    if (!styles->selecting())
+      styles->setCurrentIndex(c.blockFormat().headingLevel());
     if (zhIndent)
       zhIndent->setChecked(
           !Markdown::code(c.block()) &&
@@ -1934,6 +1938,10 @@ public:
   }
   explicit Office(QTextEdit *p, Formatting *f) : page(p), formatting(f) {
     family->installEventFilter(this);
+    family->beforeOpen = [this] {
+      if (recentFontsChanged || pendingCodeFonts)
+        fillFonts(true);
+    };
   }
   bool eventFilter(QObject *watched, QEvent *event) override {
     if (watched == family && pendingCodeFonts &&
@@ -2446,7 +2454,11 @@ public:
                       << addField(size, qMax(80, size->fontMetrics().horizontalAdvance("<默认>") + 31))
                       << addField(lineSpacing, qMax(120, lineSpacing->fontMetrics().horizontalAdvance("行距 1000%") + 31));
     for (auto *combo : {family, size}) {
-      auto choose = [this, combo](const QString &chosen) {
+      auto choose = [this, combo](QString chosen) {
+        // Finish the editable field before applying the captured row. A
+        // focus transition can otherwise restore an older insertion style.
+        if (!editingReading())
+          page->setFocus();
         if (chosen == "字体选项…") {
           if (openFontOptions)
             openFontOptions();
@@ -2459,12 +2471,7 @@ public:
           page->setFocus();
         sync();
       };
-      connect(combo, &QComboBox::activated, this, [combo, choose](int index) {
-        choose(combo->itemText(index));
-      });
-      connect(combo->lineEdit(), &QLineEdit::returnPressed, this, [combo, choose] {
-        choose(combo->currentText());
-      });
+      combo->onChoice(choose);
     }
     for (auto pair :
          QList<QPair<QString, QString>>{{"加粗", "format-text-bold"},

@@ -297,6 +297,9 @@ class NotebookWindow : public QMainWindow {
   std::unique_ptr<QTemporaryDir> markdownDraft;
   std::unique_ptr<QTemporaryDir> recentDraft;
   QString markdownFileContent, markdownFileRich;
+  // A view cache can change before Save. Keep the actual disk snapshot separate.
+  QString savedSource;
+  QByteArray savedBytes;
   MdStore::FileStyle fileStyle;
   bool filePure = true;
   bool markdownBom = false;
@@ -556,7 +559,15 @@ class NotebookWindow : public QMainWindow {
     }
     if (write)
       snapshotBeforeWrite(rel);
-    if (write && !pending.batch.stageEntry(QDir(dir), rel, body, bom,
+    const auto &published = static_cast<Entry *>(item)->pendingVersion;
+    if (write && !defer && storedFile == rel && static_cast<Entry *>(item)->bodyDirty &&
+        (!published || published->text() != body)) {
+      pending.error = "正文与提交版本不一致：" + absolute;
+      ok = false;
+      return {};
+    }
+    if (write && !pending.batch.stageEntry(QDir(dir), rel,
+                             published && published->text() == body ? *published : SourceEdit::Edit::imported(body), bom,
                              revision, error)) {
       pending.error = absolute + "\n" + error;
       ok = false;
@@ -585,7 +596,7 @@ class NotebookWindow : public QMainWindow {
         ok = false;
         return {};
       }
-      if (!pending.batch.stage(MdStore::richFile(absolute), valid ? std::optional<QByteArray>(bytes) : std::nullopt,
+      if (!pending.batch.stageAuxiliary(MdStore::richFile(absolute), valid ? std::optional<QByteArray>(bytes) : std::nullopt,
                                pending.error, &absent)) {
         ok = false;
         return {};
@@ -722,7 +733,10 @@ class NotebookWindow : public QMainWindow {
       QMessageBox::warning(this, "另存为", "请选择当前文件以外的位置。");
       return false;
     }
-    auto content = text->currentMarkdown();
+    auto version = text->fileVersion();
+    if (!version)
+      return fail("无法取得已提交的正文版本。");
+    auto content = version->text();
     if (savingFile && !fileStyle.html.isEmpty() && (!markdownFileDirty || text->inSource())) {
       QString reason;
       if (!MdStore::mergeLegacy(content, markdownFileRich, reason))
@@ -731,17 +745,13 @@ class NotebookWindow : public QMainWindow {
     Formula::flushAssets();
     const bool bom = savingFile ? markdownBom : active && active->data(0, EntryBom).toBool();
     const auto encoding = savingFile ? fileEncoding : QStringConverter::Utf8;
-    auto flags = QStringConverter::Flags(QStringConverter::Flag::Stateless);
-    if (bom && encoding != QStringConverter::Utf8)
-      flags |= QStringConverter::Flag::WriteBom;
-    QStringEncoder encoder(encoding, flags);
-    QByteArray data = encoder.encode(content);
-    // Qt's stateless UTF-8 encoder can ignore WriteBom. Reproduce the
-    // original signature explicitly, including for an otherwise empty file.
-    if (bom && encoding == QStringConverter::Utf8)
-      data.prepend("\xef\xbb\xbf", 3);
-    if (encoder.hasError() || data.size() > MdStore::MaxBytes)
-      return fail(encoder.hasError() ? "文本编码失败。" : "文件过大。");
+    if (content != version->text())
+      version = SourceEdit::Edit::imported(content); // Explicit legacy format migration.
+    const auto payload = version->encode(encoding, bom,
+        savingFile && content == savedSource ? &savedBytes : nullptr);
+    if (!payload || payload->bytes().size() > MdStore::MaxBytes)
+      return fail(!payload ? "文本编码失败。" : "文件过大。");
+    const auto &data = payload->bytes();
     MdStore::SaveBatch batch;
     QString error;
     const bool newTarget = markdownFilePath.isEmpty() || QFileInfo(target) != QFileInfo(markdownFilePath);
@@ -778,7 +788,7 @@ class NotebookWindow : public QMainWindow {
         const auto bytes = image.readAll();
         const auto path = destination.filePath(name);
         const auto expected = QFileInfo::exists(path) ? MdStore::hash(bytes) : QByteArray();
-        if (image.error() != QFile::NoError || !batch.stage(path, bytes, error, &expected)) {
+        if (image.error() != QFile::NoError || !batch.stageAuxiliary(path, bytes, error, &expected)) {
           QMessageBox::critical(this, "保存失败", error.isEmpty() ? image.errorString() : error);
           return false;
         }
@@ -791,7 +801,7 @@ class NotebookWindow : public QMainWindow {
       if (MdStore::readBytes(target, old))
         prior = MdStore::readFileStyle(target, MdStore::hash(old));
     }
-    if (!batch.stage(target, data, error, newTarget ? nullptr : &markdownRevision) ||
+    if (!batch.stage(target, *payload, error, newTarget ? nullptr : &markdownRevision) ||
         (savingFile && !batch.retireStyle(target, prior, error)) ||
         !batch.commit(error))
       return fail(error);
@@ -808,6 +818,8 @@ class NotebookWindow : public QMainWindow {
       markdownDraft.reset();
     }
     markdownRevision = revision;
+    savedSource = content;
+    savedBytes = data;
     fileStyle = prior.problem.isEmpty() ? MdStore::FileStyle{} : prior;
     markdownFileContent = content;
     markdownFileRich.clear();
@@ -1167,6 +1179,8 @@ class NotebookWindow : public QMainWindow {
     markdownBom = encoding.has_value();
     fileEncoding = encoding.value_or(QStringConverter::Utf8);
     markdownRevision = revision;
+    savedSource = content;
+    savedBytes = bytes;
     markdownFileContent = content;
     fileStyle = style;
     markdownFileRich = style.html;
@@ -1339,8 +1353,9 @@ class NotebookWindow : public QMainWindow {
           return;
         const auto rel = entry->data(0, EntryFile).toString();
         auto revision = revisions.value(rel);
-        if (!entryLocks.contains(rel) ||
-            !batch.stageEntry(QDir(dir), rel, entry->data(0, Body).toString(),
+        if (!entryLocks.contains(rel) || !entry->pendingVersion ||
+            entry->pendingVersion->text() != entry->data(0, Body).toString() ||
+            !batch.stageEntry(QDir(dir), rel, *entry->pendingVersion,
                               entry->data(0, EntryBom).toBool(),
                               revision, error)) {
           if (error.isEmpty())
@@ -1361,6 +1376,7 @@ class NotebookWindow : public QMainWindow {
         return false;
       for (auto it = written.cbegin(); it != written.cend(); ++it) {
         it.key()->bodyDirty = false;
+        it.key()->pendingVersion.reset();
         const auto rel = it.key()->data(0, EntryFile).toString();
         revisions.insert(rel, it.value());
         AppCache::rememberEnding(QDir(dir).filePath(rel), it.value(), it.key()->data(0, Body).toString(),
@@ -1542,9 +1558,9 @@ class NotebookWindow : public QMainWindow {
         error = "配套 HTML 已被外部修改：" + file;
         return false;
       }
-      if (!pending.batch.stage(full, std::nullopt, error, &revision) ||
+      if (!pending.batch.remove(full, std::nullopt, error, &revision) ||
           (style.problem.isEmpty() &&
-           !pending.batch.stage(MdStore::richFile(full), std::nullopt, error, &style.revision)))
+           !pending.batch.remove(MdStore::richFile(full), std::nullopt, error, &style.revision)))
         return false;
     }
     QByteArray nextRevision;
@@ -1585,7 +1601,11 @@ class NotebookWindow : public QMainWindow {
         rememberExpansion(saved, saved->isExpanded());
       it.key()->setData(0, EntryFile, it.value());
       it.key()->setData(0, EntryTitle, it.key()->text(0));
-      static_cast<Entry *>(it.key())->bodyDirty = pending.deferred.contains(it.key());
+      saved->bodyDirty = pending.deferred.contains(it.key());
+      if (!saved->bodyDirty)
+        saved->pendingVersion.reset();
+      else if (pending.relocated.contains(saved))
+        saved->pendingVersion = SourceEdit::Edit::imported(saved->data(0, Body).toString());
       const auto after = RecentFiles::entryKey(it.key());
       if (!before.isEmpty() && before != after)
         renamed.insert(before, after);
@@ -2021,6 +2041,8 @@ class NotebookWindow : public QMainWindow {
   void restoreLibraryUi() {
     markdownFileMode = markdownUiConfigured = markdownFileDirty = false;
     markdownFilePath.clear();
+    savedSource.clear();
+    savedBytes.clear();
     markdownDraft.reset();
     text->setNotebookDirectory(QFileInfo(path).absolutePath());
     text->setPureMarkdownMode(preferences().value("pureMarkdown", false).toBool());
@@ -4204,6 +4226,7 @@ public:
         const auto ending = text->lineEndingName();
         if (active != recentPage && activeFile().isEmpty())
           structureDirty = true;
+        static_cast<Entry *>(active)->pendingVersion = text->fileVersion();
         static_cast<Entry *>(active)->bodyDirty = true;
         active->setData(0, Body, body);
         active->setData(0, Rich, styleWarning.isEmpty() ? rich : QString());

@@ -1,3 +1,4 @@
+#include "document/sourceedit.h"
 #include "cli/cli.h"
 #include "cli/query.h"
 #include "cli/documentcli.h"
@@ -288,8 +289,8 @@ QJsonObject changeMount(const QDir &dir, const Index &index, QJsonObject atlas,
           describeStyle(reply, source, style);
           return reply;
         }
-        if (!batch.stage(source, std::nullopt, error, &oldRev) ||
-            !batch.stage(MdStore::richFile(source), std::nullopt, error, &style.revision))
+        if (!batch.remove(source, std::nullopt, error, &oldRev) ||
+            !batch.remove(MdStore::richFile(source), std::nullopt, error, &style.revision))
           return fail(error, 4);
         if (!body.isEmpty() || !rich.isEmpty()) {
           if (dir.exists(file))
@@ -305,7 +306,7 @@ QJsonObject changeMount(const QDir &dir, const Index &index, QJsonObject atlas,
         if (r.contains("text"))
           return fail("目标目录已有 README.md，未覆盖。", 4);
       } else if (dir.exists(MdStore::richFile(file)) ||
-                 !batch.stageEntry(dir, file, body, bom, rev, error)) {
+                 !batch.stageEntry(dir, file, SourceEdit::Edit::imported(body), bom, rev, error)) {
         return fail(error.isEmpty() ? "目标目录已有排版文件。" : error, 4);
       }
       atlas["file"] = file;
@@ -378,8 +379,8 @@ QJsonObject removeEntries(const QDir &dir, const Index &index, const QString &id
       describeStyle(error, file, style);
       return error;
     }
-    if (!batch.stage(file, std::nullopt, error, &rev) ||
-        !batch.stage(MdStore::richFile(file), std::nullopt, error, &style.revision))
+    if (!batch.remove(file, std::nullopt, error, &rev) ||
+        !batch.remove(MdStore::richFile(file), std::nullopt, error, &style.revision))
       return fail(error, 4);
   }
   if (!batch.stageIndex(dir, keep, indexRevision, error) ||
@@ -703,13 +704,13 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
         if (!copy) {
           const auto full = dir.filePath(before);
           const auto style = MdStore::readFileStyle(full, rev);
-          if (!style.problem.isEmpty() || !batch.stage(full, std::nullopt, error, &rev) ||
-              !batch.stage(MdStore::richFile(full), std::nullopt, error, &style.revision))
+          if (!style.problem.isEmpty() || !batch.remove(full, std::nullopt, error, &rev) ||
+              !batch.remove(MdStore::richFile(full), std::nullopt, error, &style.revision))
             return fail(style.problem.isEmpty() ? error : style.problem, 4);
         }
       }
       rev.clear();
-      if (!row["implicit"].toBool() && !batch.stageEntry(dir, next, md, marker, rev, error))
+      if (!row["implicit"].toBool() && !batch.stageEntry(dir, next, SourceEdit::Edit::imported(md), marker, rev, error))
         return fail(error, 4);
       row["file"] = next;
       rows[updated.position.value(key)] = row;
@@ -730,7 +731,7 @@ QJsonObject notebook(const QJsonObject &r, const Cache &cache, const Export &exp
       return result;
   }
   if (!changeIndex && result["changed"].toBool()) {
-    if (!batch.stageEntry(dir, file, body, bom, revision, error))
+    if (!batch.stageEntry(dir, file, SourceEdit::Edit::imported(body), bom, revision, error))
       return fail(error, 4);
   }
   if (changeIndex && !batch.stageIndex(dir, rows, indexRevision, error))

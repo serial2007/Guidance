@@ -1,15 +1,67 @@
 #pragma once
 #include "document/markdown.h"
+#include "document/editversion.h"
 #include <QtWidgets>
 #include <optional>
 #include <type_traits>
+
+namespace EditHistory {
+// Prepare the complete inverse before moving either stack. Both directions
+// use this operation, including edits which changed only the hidden cache.
+template<class Stack, class Prepare>
+constexpr bool transfer(Stack &from, Stack &to, Prepare prepare) {
+  if (from.isEmpty() || &from == &to)
+    return false;
+  const auto target = from.constLast();
+  typename Stack::value_type inverse{};
+  if (!prepare(target, inverse))
+    return false;
+  from.removeLast();
+  to.append(std::move(inverse));
+  return true;
+}
+
+static_assert([] {
+  struct Stack {
+    using value_type = const int *;
+    value_type frames[3]{};
+    int count = 0;
+    constexpr bool isEmpty() const { return !count; }
+    constexpr value_type constLast() const { return frames[count - 1]; }
+    constexpr void removeLast() { --count; }
+    constexpr void append(value_type frame) { frames[count++] = frame; }
+  };
+  // Distinct identities even when two versions have equal visible text.
+  int versions[3]{};
+  Stack past{{versions, versions + 1}, 2}, future{};
+  const int *live = versions + 2;
+  auto step = [&](const int *target, const int *&inverse) {
+    inverse = live;
+    live = target;
+    return true;
+  };
+  if (transfer(future, past, step) ||
+      transfer(past, future, [](auto, auto &) { return false; }) ||
+      past.count != 2 || future.count || past.constLast() != versions + 1)
+    return false;
+  for (int i = 1; i >= 0; --i)
+    if (!transfer(past, future, step) || live != versions + i ||
+        past.count != i || future.count != 2 - i || future.constLast() != versions + i + 1)
+      return false;
+  for (int i = 1; i <= 2; ++i)
+    if (!transfer(future, past, step) || live != versions + i ||
+        past.count != i || future.count != 2 - i || past.constLast() != versions + i - 1)
+      return false;
+  return true;
+}(), "Undo and redo must move exactly one complete edit and invert each other");
+} // namespace EditHistory
 
 // contentsChange reports the affected range after the edit. Keep its previous
 // contents in a mirror, so normal typing copies only the affected paragraph.
 class UndoHistory : public QObject {
 public:
-  struct Version { QString markdown, html; };
-  std::function<Version(const Version &, int, int)> swapVersion;
+  using Version = SourceEdit::Version;
+  std::function<std::optional<Version>(const Version &, int, int)> swapVersion;
 private:
   struct State {
     int block; // -1 for a whole document (frames, lists, checkpoints)
@@ -332,22 +384,27 @@ public:
     if (from.last().block >= 0 && from.last().block + from.last().replaceCount > doc->blockCount())
       return false;
     QScopedValueRollback<bool> guard(restoring, true);
-    const auto state = from.takeLast();
+    const auto state = from.constLast();
     const auto cursor = edit->textCursor();
+    if (!EditHistory::transfer(from, to, [&](const State &target, State &inverse) {
+      if (target.version) {
+        inverse.block = -1;
+        inverse.anchor = cursor.anchor();
+        inverse.position = cursor.position();
+        inverse.version = swapVersion(*target.version, target.anchor, target.position);
+        return inverse.version.has_value();
+      }
+      inverse = State::capture(doc, target.block, cursor.anchor(), cursor.position(),
+                               target.replaceCount, target.count);
+      inverse.origins = origins;
+      inverse.serialized = serialized;
+      return true;
+    }))
+      return false;
     if (state.version) {
-      State inverse{};
-      inverse.block = -1;
-      inverse.anchor = cursor.anchor();
-      inverse.position = cursor.position();
-      inverse.version = swapVersion(*state.version, state.anchor, state.position);
-      to.append(std::move(inverse));
       setLimits(undoLimit, redoLimit);
       return true;
     }
-    to.append(State::capture(doc, state.block, cursor.anchor(), cursor.position(),
-                             state.replaceCount, state.count));
-    to.last().origins = origins;
-    to.last().serialized = serialized;
     serialized = state.serialized;
     // A collapsed cursor may have left a styled run without typing the
     // next character yet. Redo must restore that insertion style as well.

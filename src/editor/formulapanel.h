@@ -1,4 +1,5 @@
 #pragma once
+#include "editor/choicebox.h"
 #include "editor/writingpage.h"
 #include "editor/zoomedit.h"
 
@@ -145,7 +146,7 @@ public:
   void zoomBy(double ratio) { setPoints(input->font().pointSizeF() * ratio); }
   std::function<void()> syncHistory;
   FormulaSourceEdit *input = new FormulaSourceEdit;
-  QComboBox *mode = new QComboBox;
+  ChoiceBox *mode = new ChoiceBox;
   QDoubleSpinBox *scale = new QDoubleSpinBox;
   QToolButton *download = new QToolButton;
   QTextCursor target;

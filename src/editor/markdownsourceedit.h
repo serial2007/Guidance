@@ -11,6 +11,7 @@ private:
   Link pressedLink;
   ResizeAnchor resizeAnchor;
 public:
+  SourceEdit::InputRange inputRange;
   bool linkPage = false;
   bool singleClickLinks() const { return linkPage || !linksRequireCtrl(); }
   void cancelLinkPress() { pressedLink = {}; }
@@ -97,6 +98,7 @@ public:
       copy();
     c.setPosition(b.position() + open.capturedStart());
     c.setPosition(b.position() + last + 7, QTextCursor::KeepAnchor);
+    const auto intent = inputRange.bind(c);
     c.removeSelectedText();
     setTextCursor(c);
     return true;
@@ -216,6 +218,7 @@ private:
   void insertSource(const QMimeData *mime, bool preferMarkdown) {
     if (!mime || isReadOnly())
       return;
+    const auto intent = inputRange.bind(textCursor());
     const bool markdown = mime->hasFormat("text/markdown") && preferMarkdown;
     if ((!markdown || mime->hasFormat("application/x-guidance-rich")) &&
         clipboardMarkdown && (preferMarkdown || !mime->hasText()) &&

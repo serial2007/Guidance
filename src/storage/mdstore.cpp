@@ -1,4 +1,5 @@
 #include "storage/mdstore.h"
+#include "document/edit.h"
 #include "storage/appcache.h"
 #include "document/document.h"
 #ifdef Q_OS_WIN
@@ -153,6 +154,30 @@ WriteLock tryWriteLock(const QString &path) {
   return tryLock(path, 0);
 }
 
+namespace {
+enum class MergeChoice { KeepDisk, ApplyLocal, Conflict };
+template<class Value> constexpr MergeChoice mergeProperty(const Value &base, const Value &local, const Value &disk) {
+  if (local == base || local == disk) return MergeChoice::KeepDisk;
+  if (disk == base) return MergeChoice::ApplyLocal;
+  return MergeChoice::Conflict;
+}
+static_assert([] {
+  // Three distinct states cover absence, explicit false and explicit true.
+  for (int base = 0; base < 3; ++base)
+    for (int local = 0; local < 3; ++local)
+      for (int disk = 0; disk < 3; ++disk) {
+        const auto choice = mergeProperty(base, local, disk);
+        if (choice == MergeChoice::Conflict) {
+          if (base == local || base == disk || local == disk) return false;
+        } else {
+          const int merged = choice == MergeChoice::ApplyLocal ? local : disk;
+          if ((local != base && merged != local) || (disk != base && merged != disk)) return false;
+        }
+      }
+  return true;
+}(), "A metadata merge must preserve every change or report a conflict");
+}
+
 bool mergeIndex(const QJsonArray &base, QJsonArray &local, const QJsonArray &disk) {
   // Resolve edits against the paths that were opened, before a pending
   // rename or move changes them. Merge sibling order independently.
@@ -185,11 +210,11 @@ bool mergeIndex(const QJsonArray &base, QJsonArray &local, const QJsonArray &dis
       return false;
     auto row = right;
     for (const auto &key : {"title", "file", "kind", "parent", "owner", "private", "readOnly", "mount"}) {
-      if (left[key] == before[key])
-        continue;
-      if (right[key] != before[key] && right[key] != left[key])
-        return false;
-      row.insert(key, left[key]);
+      switch (mergeProperty(before[key], left[key], right[key])) {
+      case MergeChoice::KeepDisk: break;
+      case MergeChoice::ApplyLocal: row.insert(key, left[key]); break;
+      case MergeChoice::Conflict: return false;
+      }
     }
     merged.insert(id, row);
   }
@@ -479,7 +504,7 @@ bool SaveBatch::retireStyle(const QString &file, const FileStyle &style, QString
   // Only detach a validated companion in the same transaction as its body.
   // A damaged or unrelated .html belongs to the user.
   return !style.problem.isEmpty() || style.revision.isEmpty() ||
-         stage(richFile(file), std::nullopt, error, &style.revision);
+         stageRaw(richFile(file), std::nullopt, error, &style.revision);
 }
 
 SaveBatch::~SaveBatch() {
@@ -503,7 +528,16 @@ bool SaveBatch::prepareDirectory(const QDir &dir, const QString &folder) {
   return true;
 }
 
-bool SaveBatch::stage(const QString &path, std::optional<QByteArray> bytes,
+bool SaveBatch::stageAuxiliary(const QString &path, std::optional<QByteArray> bytes,
+                               QString &error, const QByteArray *expected) {
+  if (supportedDocument(path)) {
+    error = "正文必须通过已提交版本保存：" + path;
+    return false;
+  }
+  return stageRaw(path, std::move(bytes), error, expected);
+}
+
+bool SaveBatch::stageRaw(const QString &path, std::optional<QByteArray> bytes,
                       QString &error, const QByteArray *expected) {
   const QFileInfo info(path);
   std::optional<QByteArray> old;
@@ -531,19 +565,27 @@ bool SaveBatch::stage(const QString &path, std::optional<QByteArray> bytes,
 }
 
 bool SaveBatch::stageEntry(const QDir &dir, const QString &file,
-                           const QString &body, bool bom,
+                           const SourceEdit::Version &body, bool bom,
                            QByteArray &revision, QString &error) {
   if (!safeParents(dir, file) || !dir.mkpath(QFileInfo(file).path()))
     return false;
   const auto path = dir.filePath(file);
-  auto bytes = body.toUtf8();
-  if (bom)
-    bytes.prepend("\xef\xbb\xbf");
-  if (!stage(path, bytes, error, &revision))
+  const auto prior = revision.isEmpty() ? FileStyle{} : readFileStyle(path, revision);
+  auto payload = body.encode(QStringConverter::Utf8, bom);
+  // Never detach an authenticated legacy companion while it is the only
+  // representation of surviving formatting. Do not migrate ordinary files.
+  if (!prior.html.isEmpty() && !body.rich().isEmpty()) {
+    auto merged = body.text();
+    if (!mergeLegacy(merged, body.rich(), error))
+      return false;
+    if (merged != body.text())
+      payload = SourceEdit::Edit::imported(merged).encode(QStringConverter::Utf8, bom);
+  }
+  if (!payload || !stage(path, *payload, error, &revision))
     return false;
-  if (!revision.isEmpty() && !retireStyle(path, readFileStyle(path, revision), error))
+  if (!revision.isEmpty() && !retireStyle(path, prior, error))
     return false;
-  revision = hash(bytes);
+  revision = hash(payload->bytes());
   return true;
 }
 void removeEntry(const QDir &dir, const QString &file,
@@ -612,7 +654,7 @@ bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
       }
     }
     const auto revision = expected->value(name);
-    return batch.stage(target, std::move(bytes), error, &revision);
+    return batch.stageRaw(target, std::move(bytes), error, &revision);
   };
   for (const auto &file : files) {
     const auto cached = snapshotName(file);
@@ -631,14 +673,14 @@ bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
         return false;
     } else if (expected) {
       const auto revision = expected->value(cache);
-      if (!batch.stage(to.filePath(cache), std::nullopt, error, &revision))
+      if (!batch.stageRaw(to.filePath(cache), std::nullopt, error, &revision))
         return false;
     }
   }
   if (expected) {
     for (auto it = expected->cbegin(); it != expected->cend(); ++it)
       if (isMetadata(it.key()) && !files.contains(it.key()) &&
-          !batch.stage(to.filePath(it.key()), std::nullopt, error, &it.value()))
+          !batch.stageRaw(to.filePath(it.key()), std::nullopt, error, &it.value()))
         return false;
   }
   return (append || copy("notebook.json", "notebook.json")) && batch.commit(error);

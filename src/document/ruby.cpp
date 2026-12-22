@@ -229,7 +229,7 @@ ReadingFace readingFace(const QTextCharFormat &format, const QTextDocument *doc)
       }
     }
   }
-  font.setPointSizeF(points > 0 && std::isfinite(points) && points <= 4096 ? points : base * .5);
+  font.setPointSizeF(Prose::Style::readingPoints(points, base));
   result.displayName = fonts.displayName();
   const auto text = format.stringProperty(Reading);
   font.setFamilies(fonts.families(!text.isEmpty() && Formatting::isWesternCharacter(text.front())));
@@ -427,6 +427,23 @@ bool space(const QTextBlock &block) {
   return true;
 }
 
+struct PairMetrics {
+  int height, baseline, rise;
+  constexpr PairMetrics(FontGrid::Box body, FontGrid::Box reading)
+      : height(body.height), baseline(body.ascent), rise(0) {
+    if (reading.height > 0) {
+      height += reading.height + 1;
+      baseline += reading.height + 1;
+      rise = baseline - reading.ascent;
+    }
+  }
+};
+static_assert([] {
+  constexpr PairMetrics plain({24, 19}, {}), tall({36, 30}, {9, 7}), small({18, 14}, {20, 16});
+  return plain.height == 24 && plain.rise == 0 && tall.rise == 33 && small.rise == 19 &&
+         qMax(tall.height, small.height) == 46;
+}(), "Ruby must rise from its own base and reserve only the tallest complete pair");
+
 // A reading sits above its own base. Only the maximum combined height
 // contributes to the row, even when two adjacent pairs use different sizes.
 void arrange(QTextDocument *doc, QTextBlock first, QTextBlock stop) {
@@ -459,21 +476,21 @@ void arrange(QTextDocument *doc, QTextBlock first, QTextBlock stop) {
         const auto face = readingFace(effective(doc, cf), doc);
         rt = metrics.measure(face.font, face.inherited ? families : face.font.families());
       }
-      const int extra = rt.height ? rt.height + 1 : 0;
+      const PairMetrics pair(body, rt);
       for (int i = initial.lineNumber(); i < count && layout->lineAt(i).textStart() < to; ++i) {
         auto &row = grid[i];
-        row.height = qMax(row.height, body.height + extra);
-        row.baseline = qMax(row.baseline, body.ascent + extra);
-        if (extra) {
+        row.height = qMax(row.height, pair.height);
+        row.baseline = qMax(row.baseline, pair.baseline);
+        if (rt.height) {
           auto &rise = row.readingOffsets[cf.property(Group).toULongLong()];
-          rise = qMax(rise, body.ascent + extra - rt.ascent);
+          rise = qMax(rise, pair.rise);
         }
       }
     }
     int y = 0;
     for (auto &row : grid) {
       const int h = qMax(1, row.height);
-      row.height = qCeil(h * f.doubleProperty(LayoutMeta::BodyLeading) / 100.);
+      row.height = Markdown::lineAdvance(h, f.doubleProperty(LayoutMeta::BodyLeading));
       row.top = y;
       row.baseline = y + (row.readingOffsets.isEmpty() ? qRound(qMin(h, row.height) * .8) : row.baseline);
       y += row.height;

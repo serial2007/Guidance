@@ -160,7 +160,7 @@ public:
 
 // Give all four format controls the same closed frame and text baseline.
 // The heading picker keeps its native, non-editable list and keyboard handling.
-class ToolbarComboBox : public QComboBox {
+class ToolbarComboBox : public ChoiceBox {
 protected:
   void paintEvent(QPaintEvent *) override {
     QStyleOptionComboBox option;
@@ -175,12 +175,19 @@ protected:
   }
 };
 
+constexpr bool acceptFormatChoice(bool readOnly, bool reset) {
+  return !(readOnly && reset);
+}
+static_assert(!acceptFormatChoice(true, true) && acceptFormatChoice(false, true) &&
+              acceptFormatChoice(true, false) && acceptFormatChoice(false, false),
+              "Read-only reset cannot clear global preferences");
+
 // The closed field reports the effective value. Only a user activation
 // commits a choice, so inspecting the source of that value is reversible.
 class FormatComboBox : public ToolbarComboBox {
   QString effective;
   bool inherited = false;
-  bool popup = false;
+
 
   void showChoice() {
     const QSignalBlocker block(this);
@@ -212,39 +219,31 @@ public:
   void present(const QString &value, bool automatic) {
     effective = value;
     inherited = automatic;
-    if (!hasFocus() && !popup)
+    if (!hasFocus() && popup.idle())
       showEffective();
-  }
-  void showPopup() override {
-    popup = true;
-    view()->window()->installEventFilter(this);
-    showChoice();
-    QComboBox::showPopup();
   }
 protected:
+  void opening() override { showChoice(); }
+  void closed() override { showEffective(); }
   bool eventFilter(QObject *object, QEvent *event) override {
-    // Escape and outside clicks can hide Qt's popup directly.
-    if (popup && event->type() == QEvent::Hide && object == view()->window()) {
-      popup = false;
-      showEffective();
-    } else if (object == lineEdit() && event->type() == QEvent::MouseButtonPress &&
+    if (object == lineEdit() && event->type() == QEvent::MouseButtonPress &&
                inherited && currentText() == effective) {
       showChoice();
     }
-    return QComboBox::eventFilter(object, event);
+    return ChoiceBox::eventFilter(object, event);
   }
   void focusInEvent(QFocusEvent *event) override {
     QComboBox::focusInEvent(event);
-    if (!popup && event->reason() != Qt::PopupFocusReason)
+    if (popup.idle() && event->reason() != Qt::PopupFocusReason)
       showChoice();
   }
   void focusOutEvent(QFocusEvent *event) override {
     QComboBox::focusOutEvent(event);
-    if (!popup)
+    if (popup.idle())
       showEffective();
   }
   void keyPressEvent(QKeyEvent *event) override {
-    if (event->key() == Qt::Key_Escape && !popup) {
+    if (event->key() == Qt::Key_Escape && popup.idle()) {
       showEffective();
       event->accept();
       return;

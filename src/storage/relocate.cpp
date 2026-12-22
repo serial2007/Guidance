@@ -14,6 +14,7 @@ bool contains(const QDir &root, const QString &path) {
 
 // Resolve every old address before writing either tree. In particular, two
 // identical Markdown files can refer to two different colliding attachments.
+} // namespace
 struct FolderMove {
   QDir book, source, target;
   QString &error;
@@ -262,11 +263,11 @@ struct FolderMove {
     // The old target homepage has already been staged at its new name.
     // Identical files share one destination, with both revisions checked.
     const auto expected = digests.value(next);
-    if (!batch.stage(next, result, error, &expected))
+    if (!batch.stageRaw(next, result, error, &expected))
       return false;
     if (incoming) {
       const auto old = digests.value(path);
-      if (!batch.stage(path, std::nullopt, error, &old))
+      if (!batch.stageRaw(path, std::nullopt, error, &old))
         return false;
     }
     return true;
@@ -359,7 +360,6 @@ struct FolderMove {
     return true;
   }
 };
-} // namespace
 
 bool relocateAtlas(const QDir &book, const QJsonObject &atlas, const QJsonArray &items,
                    const QByteArray &revision, const QString &target, bool restore, QString &error) {

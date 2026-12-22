@@ -507,7 +507,7 @@ bool SaveBatch::stageIndex(const QDir &dir, const QJsonArray &items, const QByte
     }
     metadataLocks.append(lock);
     const auto digest = old.files.contains(name) ? hash(old.files.value(name)) : QByteArray();
-    return stage(target, bytes, error, &digest);
+    return stageRaw(target, bytes, error, &digest);
   };
   for (auto it = after.files.begin(); it != after.files.end(); ++it) {
     const auto prior = old.files.value(it.key());
@@ -543,7 +543,7 @@ bool SaveBatch::stageIndex(const QDir &dir, const QJsonArray &items, const QByte
   if (after.marker.isEmpty()) {
     after.marker = QJsonDocument(QJsonObject{{"version", Version}, {"layout", Layout}}).toJson();
     const QByteArray absent;
-    if (!stage(dir.filePath("notebook.json"), after.marker, error, &absent))
+    if (!stageRaw(dir.filePath("notebook.json"), after.marker, error, &absent))
       return false;
   }
   if (next)

@@ -19,6 +19,20 @@ struct Matches {
   bool truncated = false;
 };
 constexpr int MaxHits = 1000;
+struct SearchAccess {
+  bool includeHidden, usePrivateIndex;
+  constexpr bool visible(bool hidden) const { return !hidden || includeHidden; }
+  constexpr bool readIndex() const { return includeHidden && usePrivateIndex; }
+};
+static_assert([] {
+  for (bool enabled : {false, true})
+    for (bool indexed : {false, true}) {
+      const SearchAccess access{enabled, indexed};
+      if (!access.visible(false) || access.visible(true) != enabled ||
+          access.readIndex() != (indexed && access.visible(true))) return false;
+    }
+  return true;
+}(), "A private index cannot grant visibility to a hidden entry");
 struct Options {
   QString needle;
   bool variants, matchCase, words, titles, privacy, usePrivate;
@@ -29,11 +43,12 @@ Matches scan(const QDir &dir, const LibrarySearch::Pages &pages, const Options &
   Matches out;
   FullText::Matcher matcher;
   matcher.set(o.needle, o.variants, o.matchCase, o.words);
-  FullText::Reader reader(dir, o.needle, o.words, o.usePrivate && o.privacy);
+  const SearchAccess access{o.privacy, o.usePrivate};
+  FullText::Reader reader(dir, o.needle, o.words, access.readIndex());
   for (const auto &page : pages) {
     if (stop->load() || out.truncated)
       break;
-    if (page.hidden && !o.privacy)
+    if (!access.visible(page.hidden))
       continue;
     auto add = [&](const QString &s, int line, int column, const QString &match = {}, int occurrence = 0) {
       if (out.hits.size() == MaxHits) {

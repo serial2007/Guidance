@@ -1,37 +1,119 @@
 #pragma once
+#include "document/edit.h"
+#include "document/editversion.h"
 #include "document/sourceformat.h"
 #include "document/textdiff.h"
 #include <optional>
+#include <type_traits>
+#include <string_view>
 
 namespace SourceEdit {
-// A view and its original source can spell the same content differently.
-// Carry each unchanged span of the original across edits to that view.
-// All offsets are measured from the same pre-edit string.
-inline QString project(const QString &source, const QString &before, const QString &after,
-                       const QList<TextDiff::Change> &edits) {
+// Only an actual difference in the edited representation can reach the
+// serializer. The unchanged path returns the original spelling verbatim.
+template<class Original, class View, class Rewrite>
+constexpr std::optional<Original> onChange(const Original &original, const View &before,
+                                           const View &after, Rewrite rewrite) {
+  if (before == after)
+    return original;
+  return rewrite();
+}
+static_assert([] {
+  // No character API, constructor from text, or conversion from the view.
+  // Identity of the selected object covers arbitrary payloads, including NULs.
+  struct Opaque {};
+  Opaque original, edited;
+  int writes = 0;
+  auto rewrite = [&] { ++writes; return &edited; };
+  if (onChange(&original, 0, 0, rewrite) != &original || writes != 0)
+    return false;
+  return onChange(&original, 0, 1, rewrite) == &edited && writes == 1 &&
+         !onChange(&original, 0, 1, [] { return std::nullopt; });
+}(), "An unchanged view must never invoke a source rewrite");
+
+// Map normalized offsets back to raw offsets once, in increasing order.
+class RawOffsets {
+  QStringView raw;
+  qsizetype pos = 0, normalized = 0;
+public:
+  constexpr explicit RawOffsets(QStringView text) : raw(text) {}
+  constexpr qsizetype advance(qsizetype target) {
+    while (normalized < target && pos < raw.size()) {
+      if (raw[pos++] == u'\r' && pos < raw.size() && raw[pos] == u'\n')
+        ++pos;
+      ++normalized;
+    }
+    return normalized == target ? pos : -1;
+  }
+};
+static_assert([] {
+  RawOffsets offsets(u"a\r\nb\rc\n");
+  return offsets.advance(1) == 1 && offsets.advance(2) == 3 &&
+         offsets.advance(4) == 5 && offsets.advance(6) == 7 && offsets.advance(7) == -1;
+}(), "Existing line breaks must retain their raw spans");
+
+inline QString preserveEndings(const QString &raw, const QString &before, const QString &after, bool crlf) {
+  if (before == after)
+    return raw;
+  RawOffsets offsets(raw);
+  RangeBuilder<> transaction(raw);
+  for (const auto &c : TextDiff::changes(before, after)) {
+    const auto start = offsets.advance(c.before);
+    const auto end = offsets.advance(c.before + c.removed);
+    auto inserted = after.mid(c.after, c.added);
+    if (crlf)
+      inserted.replace("\n", "\r\n");
+    transaction.replace(start, end - start, inserted);
+  }
+  return std::move(transaction).commit().value_or(after);
+}
+
+// Translate edit boundaries, never the contents. A boundary inside a
+// differently spelled run is ambiguous. Do not guess or expand the edit.
+template<class Iterator>
+class SourceOffsets {
+  Iterator next, end;
+  qsizetype shift = 0;
+public:
+  constexpr SourceOffsets(Iterator first, Iterator last) : next(first), end(last) {}
+  constexpr qsizetype locate(qsizetype pos, bool start) {
+    while (next != end) {
+      const auto &s = *next;
+      if (s.before > pos || (s.before == pos && (!start || s.removed)))
+        break;
+      if (s.removed > pos - s.before)
+        return -1;
+      shift = qsizetype(s.after) + s.added - s.before - s.removed;
+      ++next;
+    }
+    return pos + shift;
+  }
+};
+static_assert([] {
+  // Only offsets and lengths exist at this layer. No Markdown parser or
+  // formatter can decide two spellings are interchangeable here.
+  constexpr TextDiff::Change spans[] = {{1, 0, 1, 4}, {3, 3, 7, 2}};
+  SourceOffsets offsets(spans, spans + 2);
+  return offsets.locate(1, false) == 1 && offsets.locate(1, true) == 5 &&
+         offsets.locate(3, false) == 7 && offsets.locate(4, true) == -1 &&
+         offsets.locate(6, true) == 9 && offsets.locate(7, false) == 10;
+}(), "Preserve source-only runs outside each edit and reject ambiguous boundaries");
+
+inline std::optional<QString> project(const QString &source, const QString &before, const QString &after) {
   if (before == after)
     return source;
-  if (source == before || after.isEmpty())
-    return after;
   const auto spelling = TextDiff::changes(before, source);
-  QString result;
-  result.reserve(after.size());
-  auto edit = edits.cbegin();
-  int offset = 0, copied = 0;
-  for (const auto &span : spelling) {
-    while (edit != edits.cend() && edit->before + edit->removed <= span.before) {
-      offset = edit->after + edit->added - edit->before - edit->removed;
-      ++edit;
-    }
-    if (edit != edits.cend() && edit->before < span.before + span.removed)
-      continue;
-    const int start = span.before + offset;
-    result += QStringView(after).sliced(copied, start - copied);
-    result += QStringView(source).sliced(span.after, span.added);
-    copied = start + span.removed;
+  SourceOffsets offsets(spelling.cbegin(), spelling.cend());
+  RangeBuilder<> transaction(source);
+  for (const auto &edit : TextDiff::changes(before, after)) {
+    // At the end of a projection, keep source-only suffixes after the
+    // insertion. In particular a file terminator is not a visible line.
+    const auto start = offsets.locate(edit.before, edit.before != before.size());
+    const auto end = edit.removed ? offsets.locate(qsizetype(edit.before) + edit.removed, false) : start;
+    if (start < 0 || end < start ||
+        !transaction.replace(start, end - start, QStringView(after).sliced(edit.after, edit.added)))
+      return {};
   }
-  result += QStringView(after).sliced(copied);
-  return result;
+  return std::move(transaction).commit();
 }
 
 struct Baseline {
@@ -88,33 +170,44 @@ struct Baseline {
       }
       return gap != gaps.cend() && gap->before <= pos ? -1 : map.sourceStart.at(pos + offset);
     };
-    QString result;
-    result.reserve(source.size());
-    int copied = 0;
+    RangeBuilder<> transaction(source);
     for (const auto &c : delta) {
       const int left = locate(c.before - 1);
       const int next = locate(c.before);
       int start = next;
-      if (!c.removed && (next < 0 || (!right && left >= 0)))
-        start = left < 0 ? -1 : left + 1;
-      if (start < copied || (c.removed && (locate(c.before + c.removed - 1) != start + c.removed - 1 ||
+      if (!c.removed) {
+        // Both edges are valid insertion points, even with hidden markup
+        // before the first or after the last visible character.
+        if (!right)
+          start = c.before == 0 ? 0 : (left < 0 ? -1 : left + 1);
+        else if (c.before == visible.text.size())
+          start = source.size();
+      }
+      if (start < 0 || (c.removed && (locate(c.before + c.removed - 1) != start + c.removed - 1 ||
           QStringView(source).mid(start, c.removed) != QStringView(visible.text).mid(c.before, c.removed))))
         return {};
-      result += QStringView(source).sliced(copied, start - copied);
-      result += QStringView(text).sliced(c.after, c.added);
-      copied = start + c.removed;
+      if (!transaction.replace(start, c.removed, QStringView(text).sliced(c.after, c.added)))
+        return {};
     }
-    result += QStringView(source).sliced(copied);
-    return result;
+    return std::move(transaction).commit();
   }
 
   template<class Map, class Verify>
-  QString apply(const QString &source, const QString &text, const QString &output,
+  std::optional<QString> apply(const QString &source, const QString &text, const QString &output,
                 Map mapSource, Verify verify) const {
     if (output == exported)
       return source;
-    if (source == exported || output.isEmpty())
+    if (output.isEmpty()) {
+      RangeBuilder<> deletion(source);
+      deletion.replace(0, source.size(), {});
+      return std::move(deletion).commit();
+    }
+    // An explicit format operation covering every visible owner leaves
+    // no untouched run to which the old formatting can still belong.
+    if (visible.runs.isEmpty() && !text.isEmpty() && visible.text == text)
       return output;
+    if (source == exported)
+      return project(source, exported, output);
     // Text changes may span multiple disjoint runs, even within one word.
     // Replay them on the original only if the result renders as edited.
     if (visible.text != text) {
@@ -129,10 +222,26 @@ struct Baseline {
     }
     // Formatting and structural edits also change the markup. Compare
     // exports in the same representation and validate before using a merge.
-    const auto merged = project(source, exported, output, TextDiff::changes(exported, output));
+    const auto merged = project(source, exported, output);
     // The importer tolerates orphan tags for display. Do not mistake
     // that recovery for a valid source edit when merging formatting.
-    return merged != output && SourceFormat::balancedStyles(merged) && verify(merged) ? merged : output;
+    if (merged && (*merged == output || (SourceFormat::balancedStyles(*merged) && verify(*merged))))
+      return merged;
+    // A newly visible structural boundary may need additional markup.
+    // Permit only insertions, and still require Edit to authorize every
+    // position separately. No original code unit may be removed here.
+    if (visible.text == text || !SourceFormat::balancedStyles(output))
+      return {};
+    RangeBuilder<> additions(source);
+    for (const auto &change : TextDiff::changes(source, output)) {
+      if (change.removed || !additions.replace(change.before, 0,
+            QStringView(output).sliced(change.after, change.added)))
+        return {};
+    }
+    auto expanded = std::move(additions).commit();
+    if (!expanded || !verify(*expanded))
+      return {};
+    return expanded;
   }
 };
 } // namespace SourceEdit

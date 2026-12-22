@@ -1,3 +1,4 @@
+#include "document/edit.h"
 #include "tests/probe.h"
 #include <iostream>
 
@@ -11,6 +12,9 @@ static void check(bool ok, const char *message) {
 
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
+  auto encoded = [](const QByteArray &bytes) {
+    return SourceEdit::Edit::imported(QString::fromUtf8(bytes)).encode(QStringConverter::Utf8, false).value();
+  };
   QTemporaryDir temp;
   dataDirectory() = temp.path();
   const QDir dir(temp.path());
@@ -56,7 +60,7 @@ int run(int argc, char **argv) {
   MdStore::SaveBatch initial;
   QString reason;
   QByteArray rev;
-  check(initial.stageEntry(dir, b, "**原始**", false, rev, reason) &&
+  check(initial.stageEntry(dir, b, SourceEdit::Edit::imported("**原始**"), false, rev, reason) &&
         initial.commit(reason), "write styled entry");
   preferences().setValue("lastEntryFile", b);
   bool privateView = false;
@@ -185,9 +189,9 @@ int run(int argc, char **argv) {
     auto revision = MdStore::hash(original);
     MdStore::SaveBatch batch;
     QString error;
-    check(batch.stageEntry(dir, b, "新正文", false, revision,
+    check(batch.stageEntry(dir, b, SourceEdit::Edit::imported("新正文"), false, revision,
                            error) &&
-              batch.stage(dir.filePath("missing/notebook.json"), old, error),
+              batch.stageAuxiliary(dir.filePath("missing/notebook.json"), old, error),
           "stage changes");
     check(!batch.commit(error) && read(b) == original &&
               read(b + ".html") == cache,
@@ -199,8 +203,8 @@ int run(int argc, char **argv) {
     MdStore::SaveBatch batch;
     QString error;
     check(
-        batch.stage(dir.filePath(b), QByteArray("local edit"), error) &&
-            batch.stage(dir.filePath(occupied), QByteArray("new entry"), error),
+        batch.stage(dir.filePath(b), encoded(QByteArray("local edit")), error) &&
+            batch.stage(dir.filePath(occupied), encoded(QByteArray("new entry")), error),
         "prepare a new name");
     write(occupied, "created externally");
     check(!batch.commit(error) && read(occupied) == "created externally" &&

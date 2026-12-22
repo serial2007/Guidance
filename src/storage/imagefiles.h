@@ -30,6 +30,7 @@ public:
   static QString original(const QTextImageFormat &format);
   static QString localPath(const QUrl &base, const QString &name);
   static QImage read(const QString &path);
+  void openDefault(const QString &path);
   static void openWith(QWidget *parent, const QString &path);
   static void chooseProgram(QWidget *parent, const QString &path);
   void watch(const QString &path);

@@ -54,7 +54,9 @@ int x = 1; // **原样**
                                            "\n\t制表符\n\n| 甲 | 乙 |\n|---|---|\n| $x$ | **丙** |\n"}) {
     const auto file = root.filePath("check.md");
     const auto original = sample + suffix;
-    const auto bytes = QByteArray("\xef\xbb\xbf") + QString(original).replace("\n", "\r\n").toUtf8();
+    auto bytes = QByteArray("\xef\xbb\xbf") + QString(original).replace("\n", "\r\n").toUtf8();
+    if (suffix.isEmpty())
+      bytes.remove(bytes.indexOf("\r\n"), 1); // Mixed endings must survive a view-only round trip.
     check(MdStore::writeBytes(file, bytes), "write fixture");
     auto unchanged = [&](const char *stage) {
       QByteArray actual;

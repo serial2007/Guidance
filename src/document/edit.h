@@ -1,0 +1,482 @@
+#pragma once
+#include <limits>
+#include <QScopedValueRollback>
+#include <QTextCursor>
+#include <array>
+#include "document/readonlysource.h"
+#include "document/editversion.h"
+#include "document/sourceformat.h"
+#include "document/textdiff.h"
+#include <optional>
+#include <type_traits>
+#include <string_view>
+
+namespace SourceEdit {
+// Only the transaction owns the output. All positions refer to the immutable
+// original. A rejected edit poisons the entire transaction, including its prefix.
+template<class Output = QString>
+class RangeBuilder {
+  QStringView original;
+  Output result{};
+  qsizetype cursor = 0;
+
+  constexpr bool appendExact(QStringView span) {
+    if (span.isEmpty())
+      return true;
+    const auto start = result.size();
+    result += span;
+    if (result.size() - start != span.size()) {
+      cursor = -1;
+      return false;
+    }
+    // std::equal only became constexpr in C++20.
+    const auto *copied = result.utf16() + start;
+    for (qsizetype i = 0; i < span.size(); ++i) {
+      if (copied[i] != span.utf16()[i]) {
+        cursor = -1;
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static constexpr bool boundary(QStringView s, qsizetype i) {
+    return i == 0 || i == s.size() ||
+        !((s[i - 1].isHighSurrogate() && s[i].isLowSurrogate()) ||
+          (s[i - 1] == u'\r' && s[i] == u'\n'));
+  }
+
+public:
+  RangeBuilder(const RangeBuilder &) = delete;
+  RangeBuilder &operator=(const RangeBuilder &) = delete;
+  constexpr explicit RangeBuilder(QStringView source) : original(source) {}
+  constexpr bool replace(qsizetype start, qsizetype length, QStringView replacement) {
+    if (cursor < 0 || start < cursor || start > original.size() ||
+        length < 0 || length > original.size() - start ||
+        !boundary(original, start) || !boundary(original, start + length)) {
+      cursor = -1;
+      return false;
+    }
+    if (!appendExact(original.sliced(cursor, start - cursor)) || !appendExact(replacement))
+      return false;
+    cursor = start + length;
+    return true;
+  }
+  [[nodiscard]] constexpr std::optional<Output> commit() && {
+    if (cursor < 0 || !appendExact(original.sliced(cursor)))
+      return {};
+    cursor = -1;
+    return std::move(result);
+  }
+};
+
+static_assert(!std::is_copy_constructible_v<RangeBuilder<>> &&
+              !std::is_move_constructible_v<RangeBuilder<>>,
+              "A transaction must have exactly one owner");
+
+namespace detail {
+struct FixedText {
+  char16_t data[96]{};
+  qsizetype used = 0;
+  constexpr qsizetype size() const { return used; }
+  constexpr const char16_t *utf16() const { return data; }
+  constexpr void operator+=(QStringView s) {
+    for (qsizetype i = 0; i < s.size(); ++i)
+      data[used++] = s.utf16()[i];
+  }
+  constexpr bool equals(std::u16string_view s) const {
+    return std::u16string_view(data, used) == s;
+  }
+};
+static_assert([] {
+  RangeBuilder<FixedText> tx(u"abc");
+  if (!tx.replace(1, 1, u"x"))
+    return false;
+  const auto published = std::move(tx).commit();
+  return published && published->equals(u"axc") && !tx.replace(3, 0, u"y") &&
+         !std::move(tx).commit();
+}(), "Commit consumes the transaction exactly once");
+static_assert([] {
+  struct Corrupt : FixedText {
+    constexpr void operator+=(QStringView s) {
+      FixedText::operator+=(s);
+      data[used - 1] ^= 1;
+    }
+  };
+  return !RangeBuilder<Corrupt>(u"x").commit();
+}(), "Even a same-length substitution must invalidate the transaction");
+static_assert([] {
+  constexpr QStringView raw = u"\ufeff\\*<span style='x'>abc abc</span>  \r\n\n\r";
+  for (qsizetype i = 0; i <= raw.size(); ++i) {
+    RangeBuilder<FixedText> transaction(raw);
+    const bool valid = transaction.replace(i, 0, u"中");
+    const auto out = std::move(transaction).commit();
+    if (i == raw.size() - 3) {
+      if (valid || out) return false;
+      continue;
+    }
+    if (!valid || !out || out->size() != raw.size() + 1 || out->data[i] != u'中')
+      return false;
+    for (qsizetype j = 0; j < raw.size(); ++j)
+      if (out->data[j + (j >= i)] != raw.utf16()[j]) return false;
+  }
+  RangeBuilder<FixedText> p(u"abc abc abc");
+  p.replace(1, 1, u"");
+  p.replace(8, 3, u"字");
+  const auto out = std::move(p).commit();
+  return out && out->equals(u"ac abc 字");
+}(), "A transaction may change only its specified ranges");
+static_assert([] {
+  for (auto c : {TextDiff::Change{-1,0,0,0}, {0,-1,0,0}, {0,1,0,0},
+                 {2,0,0,0}, {1,1,0,0}, {4,1,0,0}, {5,0,0,0}}) {
+    RangeBuilder<FixedText> transaction(u"a\U0001f600b");
+    transaction.replace(0, 1, u"x");
+    if (transaction.replace(c.before, c.removed, u"!") || std::move(transaction).commit())
+      return false;
+  }
+  return true;
+}(), "Reject overlapping, invalid and split UTF-16 ranges atomically");
+} // namespace detail
+
+// Half-open original coordinates. An insertion has a zero-width grant.
+struct Grant {
+  qsizetype first, last;
+  constexpr bool permits(qsizetype pos, qsizetype count) const {
+    return first >= 0 && first <= pos && pos <= last && count >= 0 && count <= last - pos;
+  }
+};
+static_assert([] {
+  for (int first = 0; first <= 6; ++first)
+    for (int last = first; last <= 6; ++last)
+      for (int pos = -1; pos <= 7; ++pos)
+        for (int n = -1; n <= 7; ++n)
+          if (Grant{first,last}.permits(pos,n) != (pos >= first && n >= 0 && pos + n <= last))
+            return false;
+  return !Grant{0, 3}.permits(1, std::numeric_limits<qsizetype>::max());
+}(), "No replacement may cross its original grant");
+
+// A text operation declares the selection before Qt changes the view.
+// A notification may encompass a larger layout run. Keep that run out of
+// the grant, including when a replacement is reported as delete + insert.
+class InputRange final {
+  std::optional<Grant> active;
+public:
+  auto bind(const QTextCursor &cursor, bool enabled = true) {
+    return QScopedValueRollback<std::optional<Grant>>(active,
+        enabled && !cursor.hasComplexSelection()
+            ? std::optional<Grant>{{cursor.selectionStart(), cursor.selectionEnd()}} : active);
+  }
+  static constexpr bool restrictChange(Grant &range, int &pos, int &removed, int &added) {
+    if (!range.permits(pos, removed)) {
+      if (pos > range.first || pos + qsizetype(removed) < range.last)
+        return false;
+      const int outside = removed - int(range.last - range.first);
+      if (added < outside)
+        return false;
+      pos = int(range.first);
+      removed -= outside;
+      added -= outside;
+    }
+    range.last += added - removed;
+    return true;
+  }
+  void record(SourceFormat::Origins &origins, int pos, int removed, int added) {
+    if (!active || restrictChange(*active, pos, removed, added))
+      origins.replace(pos, removed, added);
+  }
+};
+static_assert([] {
+  Grant selection{3, 5};
+  int pos = 0, removed = 10, added = 8;
+  if (!InputRange::restrictChange(selection, pos, removed, added) ||
+      pos != 3 || removed != 2 || added != 0 || selection.last != 3)
+    return false;
+  removed = 0;
+  added = 4;
+  if (!InputRange::restrictChange(selection, pos, removed, added) || selection.last != 7)
+    return false;
+  pos = 8;
+  return !InputRange::restrictChange(selection, pos, removed, added);
+}(), "A view notification cannot expand a text operation to neighbouring characters");
+
+// Resolve a style by an original source anchor only. The new ordinal is
+// deliberately absent from the interface. Missing anchors have no owner.
+namespace Ownership {
+template<class Positions>
+constexpr int owner(const Positions &positions, int original) {
+  if (original < 0)
+    return -1;
+  int first = 0, end = int(positions.size());
+  while (first < end) {
+    const int mid = first + (end - first) / 2;
+    if (positions[mid] < original)
+      first = mid + 1;
+    else
+      end = mid;
+  }
+  return first < int(positions.size()) && positions[first] == original ? first : -1;
+}
+
+// Changes carry both old and new coordinates. A position inside an
+// insertion has no original even when its text matches the deleted object.
+template<class Changes>
+constexpr int original(const Changes &changes, int pos) {
+  int lo = 0, hi = int(changes.size());
+  while (lo < hi) {
+    const int mid = lo + (hi - lo) / 2;
+    if (changes[mid].after <= pos)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  if (!lo)
+    return pos;
+  const auto &c = changes[lo - 1];
+  const int tail = pos - c.after - c.added;
+  return tail < 0 ? -1 : c.before + c.removed + tail;
+}
+
+template<class Positions, class Values, class Changes, class Value>
+constexpr Value inherit(const Positions &positions, const Values &values, const Changes &changes,
+                        int pos, Value empty) {
+  const int index = owner(positions, original(changes, pos));
+  return index < 0 || positions.size() != values.size() ? empty : values[index];
+}
+
+static_assert([] {
+  constexpr std::array<int, 4> positions{2, 7, 13, 19};
+  constexpr std::array<int, 4> styles{31, 37, 41, 43};
+  // Delete any contiguous set of owners and insert zero or more new ones.
+  // Include replacements of equal width, whose ordinal and text may match.
+  for (int start = 0; start <= 20; ++start)
+    for (int end = start; end <= 20; ++end)
+      for (int added = 0; added <= 2; ++added) {
+        const std::array<TextDiff::Change, 1> edits{{{start, end - start, start, added}}};
+        for (int i = 0; i < added; ++i)
+          if (inherit(positions, styles, edits, start + i, 0) != 0)
+            return false;
+        for (int i = 0; i < 4; ++i) {
+          const int old = positions[i];
+          if (old >= start && old < end)
+            continue;
+          const int pos = old < start ? old : old - (end - start) + added;
+          if (inherit(positions, styles, edits, pos, 0) != styles[i])
+            return false;
+        }
+      }
+  constexpr std::array<TextDiff::Change, 2> disjoint{{{1, 3, 1, 0}, {12, 0, 9, 2}}};
+  return inherit(positions, styles, disjoint, 4, 0) == 37 &&
+         inherit(positions, styles, disjoint, 9, 0) == 0 &&
+         inherit(positions, styles, disjoint, 12, 0) == 41 &&
+         inherit(positions, std::array<int, 1>{99}, disjoint, 4, 0) == 0;
+}(), "Deletion, insertion or replacement must never transfer another owner's style");
+} // namespace Ownership
+
+// The owner has no public mutation API, including assignment. A revision
+// counter also rejects a stale edit after an undo back to identical text.
+class Document final {
+  friend class Edit;
+  QString content, cache;
+  quint64 revision = 0;
+public:
+  Document() = default;
+  Document(const Document &) = delete;
+  Document &operator=(const Document &) = delete;
+  const QString &text() const { return content; }
+  const QString &rich() const { return cache; }
+};
+static_assert(!std::is_assignable_v<Document &, Document> &&
+              std::is_same_v<decltype(std::declval<Document &>().text()), const QString &> &&
+              std::is_same_v<decltype(std::declval<Document &>().rich()), const QString &>,
+              "Only Edit can write the document");
+
+class Edit final : private SourceAccess::ReadOnly<QString> {
+  Document &target;
+  const quint64 revision;
+  QList<Grant> grants;
+  QList<TextDiff::Change> rawRanges;
+  QList<TextDiff::Change> applied;
+  qsizetype shift = 0;
+  QString reconcileOwners(QString result) const;
+  RangeBuilder<> builder;
+  bool valid = true, staged = false;
+  qsizetype index = 0;
+
+  explicit Edit(Document &document)
+      : ReadOnly(document.content), target(document), revision(document.revision), builder(read()) {}
+
+  // Only the editor can issue grants. No exported text enters this method.
+  Edit(Document &document, const SourceFormat::Origins &origins, int currentLength,
+       const SourceFormat::CursorMap *map) : Edit(document) {
+    const auto &source = read();
+    const auto &before = origins.text;
+    QList<TextDiff::Change> gaps;
+    if (map)
+      gaps = TextDiff::changes(before, map->plain);
+    auto gap = gaps.cbegin();
+    int offset = 0;
+    auto locate = [&](int pos) -> int {
+      if (!map)
+        return pos;
+      while (gap != gaps.cend() && gap->before + gap->removed <= pos) {
+        offset = gap->after + gap->added - gap->before - gap->removed;
+        ++gap;
+      }
+      if (gap != gaps.cend() && gap->before <= pos)
+        return -1;
+      return map->sourceStart.value(pos + offset, -1);
+    };
+    int x = 0, y = 0;
+    auto authorize = [&](int end, int newEnd) {
+      if (x == end && y == newEnd)
+        return;
+      if (end < x || newEnd < y || end > before.size()) {
+        valid = false;
+        return;
+      }
+      int left = x ? locate(x - 1) : -1;
+      int right = end < before.size() ? locate(end) : int(source.size());
+      // A leading/trailing frame has no visible character for locate().
+      // The document edge still permits an insertion, never a deletion.
+      if (map && x == end) {
+        if (!x && right < 0)
+          right = 0;
+        if (x == before.size() && left < 0 && x)
+          left = int(source.size()) - 1;
+        // Typing into an empty final block can require a delimiter to
+        // keep the preceding empty line. Protect the LF itself.
+        if (x == before.size() && before.endsWith('\n') && source.endsWith('\n') &&
+            left + 1 == source.size())
+          grants.append({left, left});
+      }
+      if ((x && left < 0) || right < left + 1 || right > source.size()) {
+        valid = false;
+        return;
+      }
+      grants.append({left + 1, right});
+      if (!map)
+        rawRanges.append({x, end - x, y, newEnd - y});
+    };
+    for (const auto &run : origins.runs) {
+      authorize(run.original, run.start);
+      x = run.original + run.length;
+      y = run.start + run.length;
+    }
+    authorize(before.size(), currentLength);
+  }
+
+  bool replace(qsizetype pos, qsizetype count, QStringView value) {
+    while (index < grants.size() && grants.at(index).last < pos)
+      ++index;
+    if (!valid || index >= grants.size() || !grants.at(index).permits(pos, count) ||
+        !builder.replace(pos, count, value))
+      return valid = false;
+    applied.append({int(pos), int(count), int(pos + shift), int(value.size())});
+    shift += value.size() - count;
+    return true;
+  }
+
+public:
+  static Edit begin(Document &document, const SourceFormat::Origins &origins,
+                    int size, const SourceFormat::CursorMap *map) {
+    return Edit(document, origins, size, map);
+  }
+  static void load(Document &document, QString body, QString rich) {
+    document.content.swap(body);
+    document.cache.swap(rich);
+    ++document.revision;
+  }
+  static Version version(const Document &document) {
+    return Version(document.content, document.cache);
+  }
+  // Imports create a fresh document. They never grant access to a live one.
+  static Version imported(const QString &initial) {
+    Document fresh;
+    load(fresh, initial, {});
+    return version(fresh);
+  }
+  static std::optional<Version> serialized(const Document &document, const QString &text) {
+    if (document.content != text) {
+      auto logical = text;
+      logical.replace("\r\n", "\n").replace('\r', '\n');
+      if (logical != document.content)
+        return {};
+    }
+    return Version(text, document.cache);
+  }
+
+  [[nodiscard]] static bool restore(Document &document, const Version &version) {
+    Edit edit(document);
+    edit.grants.append({0, document.content.size()});
+    return edit.stage(version.text()) && std::move(edit).commit(version.rich());
+  }
+  // An export proposes replacements. It never grants permission.
+  [[nodiscard]] bool stage(const QString &proposal) {
+    if (staged)
+      return valid = false;
+    staged = true;
+    if (proposal == read())
+      return valid;
+    if (!valid || grants.isEmpty())
+      return valid = false;
+    if (rawRanges.size() > 1) {
+      qsizetype copied = 0;
+      const QStringView old(read()), next(proposal);
+      for (const auto &c : std::as_const(rawRanges)) {
+        const auto keep = c.before - copied;
+        if (keep < 0 || c.after < keep || c.after > next.size() - c.added ||
+            c.before > old.size() - c.removed ||
+            old.sliced(copied, keep) != next.sliced(c.after - keep, keep) ||
+            !replace(c.before, c.removed, next.sliced(c.after, c.added)))
+          return valid = false;
+        copied = c.before + c.removed;
+      }
+      const auto &last = rawRanges.constLast();
+      return valid = old.sliced(copied) == next.sliced(last.after + last.added);
+    }
+    if (grants.size() == 1) {
+      const auto [first, last] = grants.front();
+      if (last > read().size())
+        return valid = false;
+      const auto tail = read().size() - last;
+      const QStringView old(read()), next(proposal);
+      if (next.size() < first + tail || old.first(first) != next.first(first) ||
+          old.last(tail) != next.last(tail))
+        return valid = false;
+      return replace(first, last - first, next.sliced(first, next.size() - first - tail));
+    }
+    for (const auto &c : TextDiff::changes(read(), proposal))
+      if (!replace(c.before, c.removed, QStringView(proposal).sliced(c.after, c.added)))
+        return false;
+    return true;
+  }
+private:
+  [[nodiscard]] std::optional<QString> assemble() && {
+    if (!valid || !staged)
+      return {};
+    auto result = std::move(builder).commit();
+    if (result && !applied.isEmpty() && read().contains("<!--guidance-"))
+      return reconcileOwners(std::move(*result));
+    return result;
+  }
+public:
+  [[nodiscard]] bool commit(QString rich) && {
+    if (target.revision != revision)
+      valid = false;
+    auto result = std::move(*this).assemble();
+    if (!result)
+      return false;
+    load(target, std::move(*result), std::move(rich));
+    return true;
+  }
+  Edit(const Edit &) = delete;
+  Edit &operator=(const Edit &) = delete;
+  using SourceAccess::ReadOnly<QString>::read;
+};
+static_assert(!std::is_invocable_v<decltype(&Edit::commit), Edit &&, QString, QString> &&
+              !std::is_invocable_v<decltype(&Edit::commit), Edit &, QString> &&
+              SourceAccess::isolatedReader<Edit, QString> &&
+              !std::is_constructible_v<Edit, const QString &> &&
+              !std::is_copy_constructible_v<Edit> && !SourceAccess::canCommit<Edit, QString>,
+              "Callers cannot mint edits or publish an arbitrary replacement");
+} // namespace SourceEdit

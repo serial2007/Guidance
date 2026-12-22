@@ -135,6 +135,13 @@ int run(int argc, char **argv) {
     QList<QUrl> opened;
     QObject::connect(&receiver, &QTextBrowser::anchorClicked, [&](const QUrl &url) { opened << url; });
     QDesktopServices::setUrlHandler("file", &receiver, "anchorClicked");
+#ifdef Q_OS_LINUX
+    // Exercise Qt fallback without launching anything on the host desktop.
+    QTemporaryDir tools;
+    check(tools.isValid(), "isolated launcher directory");
+    const auto savedPath = qgetenv("PATH");
+    qputenv("PATH", tools.path().toLocal8Bit());
+#endif
     QTimer modal;
     QObject::connect(&modal, &QTimer::timeout, [&] {
       check(!app.activeModalWidget(), "double click must not open the properties dialog");
@@ -151,6 +158,26 @@ int run(int argc, char **argv) {
     QTest::mouseDClick(body->viewport(), Qt::LeftButton, Qt::ShiftModifier, center(1));
     QTest::mouseDClick(body->viewport(), Qt::LeftButton, {}, center(1) + QPoint(80, 0));
     check(opened.size() == 2, "modifiers and whitespace do not open images");
+#ifdef Q_OS_LINUX
+    QFile launcher(tools.filePath("xdg-open"));
+    check(launcher.open(QIODevice::WriteOnly), "create default image launcher");
+    launcher.write("#!/bin/sh\nprintf '%s\\n' \"$#\" \"$1\" >> \"$0.log\"\n");
+    launcher.close();
+    check(launcher.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner), "launcher permissions");
+    const auto invoked = [&] {
+      QFile log(launcher.fileName() + ".log");
+      return log.open(QIODevice::ReadOnly) ? log.readAll() : QByteArray();
+    };
+    QByteArray expected;
+    for (bool readOnly : {false, true}) {
+      editor.setReadOnly(readOnly);
+      QTest::mouseDClick(body->viewport(), Qt::LeftButton, {}, center(1));
+      expected += "1\n" + QFile::encodeName(path) + "\n";
+      check(QTest::qWaitFor([&] { return invoked() == expected; }) && opened.size() == 2,
+            "every double click uses the desktop default once, passing the original as one argument");
+    }
+    qputenv("PATH", savedPath);
+#endif
     QDesktopServices::unsetUrlHandler("file");
   }
   QTextCursor insert(doc);

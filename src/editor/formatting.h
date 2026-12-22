@@ -1,11 +1,17 @@
 #pragma once
+#include "editor/choicebox.h"
 #include "storage/imagefiles.h"
 #include "document/markdown.h"
+#include "document/style.h"
+#include <optional>
 
-inline double guidanceHeadingScale(int level) {
-  static constexpr double scale[] = {2.0, 1.6, 1.35, 1.2, 1.1, 1.0};
+constexpr double guidanceHeadingScale(int level) {
+  constexpr double scale[] = {2.0, 1.6, 1.35, 1.2, 1.1, 1.0};
   return level > 0 ? scale[qMin(level, 6) - 1] : 1.0;
 }
+static_assert(guidanceHeadingScale(0) == 1 && guidanceHeadingScale(1) == 2 &&
+              guidanceHeadingScale(2) == 1.6 && guidanceHeadingScale(6) == 1 &&
+              guidanceHeadingScale(7) == guidanceHeadingScale(6));
 
 inline QSettings &preferences() {
   static QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Guidance",
@@ -57,7 +63,7 @@ struct ScriptFonts {
     // An explicitly empty English override disables it. A missing property
     // inherits it independently of the primary queue.
     return {local.isEmpty() ? primary : local,
-            f.hasProperty(FontMeta::English) ? f.stringProperty(FontMeta::English) : english};
+            Prose::Style(f).english(english)};
   }
   QStringList metricFamilies(const QTextCharFormat &f) const {
     if (!FontMeta::hasQueue(f) && !FontMeta::usesFallback(f))
@@ -70,10 +76,18 @@ struct ScriptFonts {
   QString displayName() const {
     return primary.join(',') + (english.isEmpty() ? QString() : "+" + english);
   }
+  static constexpr bool usesEnglish(bool western, bool hasOverride) {
+    return western && hasOverride;
+  }
   QStringList families(bool western) const {
-    return western && !english.isEmpty() ? QStringList{english} : primary;
+    return usesEnglish(western, !english.isEmpty()) ? QStringList{english} : primary;
   }
   void apply(QTextCharFormat &f, bool western) const {
+    if (!FontMeta::hasQueue(f) && !FontMeta::usesFallback(f))
+      return;
+#if !defined(QT_NO_DEBUG) || defined(QT_FORCE_ASSERTS)
+    const auto before = f;
+#endif
     const auto names = families(western);
     if (names.isEmpty())
       f.clearProperty(QTextFormat::FontFamilies);
@@ -83,8 +97,15 @@ struct ScriptFonts {
       f.clearProperty(FontMeta::AutoFamily);
     else
       f.setProperty(FontMeta::AutoFamily, true);
+#if !defined(QT_NO_DEBUG) || defined(QT_FORCE_ASSERTS)
+    Q_ASSERT_X(Prose::Style::scriptResolved(before, f, names), "ScriptFonts",
+               "script resolution changed an unrelated authored property");
+#endif
   }
 };
+
+static_assert(ScriptFonts::usesEnglish(true, true) && !ScriptFonts::usesEnglish(true, false) &&
+              !ScriptFonts::usesEnglish(false, true) && !ScriptFonts::usesEnglish(false, false));
 
 // Body text and annotations measure the same composite font. Cache the
 // metrics for the duration of a layout pass, never in the authored style.
@@ -96,16 +117,26 @@ struct FontGrid {
     font.setWeight(QFont::Normal);
     font.setItalic(false);
     Box result;
-    for (const auto &family : families) {
+    const auto queue = families.isEmpty() ? font.families() : families;
+    for (const auto &family : queue) {
       font.setFamilies({family});
       auto it = cache.constFind(font);
       if (it == cache.cend()) {
         const QFontMetricsF metrics(font, device);
-        it = cache.insert(font, {qCeil(qMax(metrics.height(), metrics.lineSpacing())), qCeil(metrics.ascent())});
+        const auto height = qMax(metrics.height(), metrics.lineSpacing());
+        if (!MonoMetrics::validMetric(height) || !MonoMetrics::validMetric(metrics.ascent()))
+          continue;
+        it = cache.insert(font, {qCeil(height), qCeil(metrics.ascent())});
       }
       result.height = qMax(result.height, it->height);
       result.ascent = qMax(result.ascent, it->ascent);
     }
+    if (result.height <= 0) {
+      const QFontMetricsF fallback(QApplication::font(), device);
+      result = {MonoMetrics::validMetric(fallback.height()) ? qCeil(fallback.height()) : 1,
+                MonoMetrics::validMetric(fallback.ascent()) ? qCeil(fallback.ascent()) : 1};
+    }
+    Q_ASSERT(result.height > 0 && result.ascent >= 0);
     return result;
   }
 };
@@ -370,14 +401,17 @@ public:
   // "last font": moving to another paragraph or document must not pick it up.
   static constexpr int ProseFont = QTextFormat::UserProperty + 133;
   static QTextCharFormat proseFont(QTextCharFormat source, const QTextBlock &block) {
-    QTextCharFormat result;
     FontMeta::restoreFamilies(source);
+    auto result = Prose::Style(Markdown::textFormat(source)).ordinary().value_or(QTextCharFormat{});
     if (Markdown::supportsScriptFont(source)) {
-      for (int key : {FontMeta::Queue, FontMeta::English})
-        if (source.hasProperty(key))
-          result.setProperty(key, source.property(key));
-      if (!FontMeta::usesFallback(source) && !FontMeta::hasQueue(source))
-        result.setFontFamilies(source.fontFamilies().toStringList());
+      // A link label may supply a font, never its target or decoration.
+      if (source.isAnchor()) {
+        for (int key : {FontMeta::Queue, FontMeta::English})
+          if (source.hasProperty(key))
+            result.setProperty(key, source.property(key));
+        if (!FontMeta::usesFallback(source) && !FontMeta::hasQueue(source))
+          result.setFontFamilies(source.fontFamilies().toStringList());
+      }
       const auto points = Markdown::authoredPointSize(source);
       const auto zoom = ZoomMeta::factor(block.document());
       if (points > 0)
@@ -424,7 +458,24 @@ public:
     }
     return proseFont(prior, block);
   }
+  // Capture the first replaced character before Qt collapses the selection.
+  // Preserve ordinary attributes together with their inheritance flags.
+  static std::optional<QTextCharFormat> replacementFormat(QTextCursor range) {
+    if (!range.hasSelection() || range.hasComplexSelection())
+      return {};
+    const int end = range.selectionEnd();
+    range.setPosition(range.selectionStart());
+    while (range.position() < end && range.atBlockEnd())
+      if (!range.movePosition(QTextCursor::NextBlock))
+        return {};
+    if (range.position() >= end || Markdown::code(range.block()))
+      return {};
+    range.setPosition(range.position() + 1, QTextCursor::KeepAnchor);
+    return Prose::Style(Markdown::textFormat(range.charFormat())).ordinary();
+  }
   static QTextCharFormat textInputFormat(const QTextEdit *page) {
+    if (auto selected = replacementFormat(page->textCursor()))
+      return *selected;
     auto f = Markdown::textFormat(page->currentCharFormat());
     if (f.hasProperty(Ruby::Reading)) {
       auto cursor = page->textCursor();
@@ -667,13 +718,8 @@ public:
 
   // Font controls use document points. Only the layout uses zoomed points.
   double logicalSize(const QTextCharFormat &f) const {
-    if (FormulaMeta::isFormula(f) && f.doubleProperty(FormulaMeta::FontSize) > 0)
-      return f.doubleProperty(FormulaMeta::FontSize);
-    if (f.doubleProperty(MonoMeta::BasePointSize) > 0)
-      return f.doubleProperty(MonoMeta::BasePointSize);
-    const auto *doc = page->document();
-    const auto size = f.fontPointSize() > 0 ? f.fontPointSize() : doc->defaultFont().pointSizeF();
-    return size / ZoomMeta::factor(doc);
+    const auto level = page->textCursor().blockFormat().headingLevel();
+    return Prose::Style(f).points(Prose::Style::defaultPoints(page->document()) * guidanceHeadingScale(level));
   }
 
   void applyTextSize(double points) {
@@ -729,15 +775,12 @@ public:
     const int selEnd = hasSelection ? original.selectionEnd()
                                     : original.position();
     const double factor = ZoomMeta::factor(doc);
-    double defaultDisplay = doc->defaultFont().pointSizeF();
-    if (defaultDisplay <= 0)
-      defaultDisplay = QFontInfo(page->font()).pointSizeF();
-    auto targetFor = [&](double current) -> double {
+    const auto basePoints = Prose::Style::defaultPoints(doc);
+    auto targetFor = [&](double current) {
       if (absolutePoints > 0)
-        return absolutePoints * factor;
-      const double base = current > 0.01 ? current : defaultDisplay;
-      const double next = nextSize(base / factor) * factor;
-      return next > 0.01 ? next : base;
+        return absolutePoints;
+      const auto next = nextSize(current);
+      return next > 0.01 ? next : current;
     };
     QList<Markdown::FormatChange> changes;
     QList<QPair<int, QTextCharFormat>> blockChanges;
@@ -750,16 +793,12 @@ public:
       const bool cjkMono =
           format.hasProperty(MonoMeta::BasePointSize) &&
           format.property(MonoMeta::BasePointSize).toDouble() > 0.1;
-      const double current =
-          cjkMono ? format.property(MonoMeta::BasePointSize).toDouble() * factor
-                  : (format.fontPointSize() > 0 ? format.fontPointSize()
-                                                : defaultDisplay);
-      const double target = targetFor(current);
+      const double target = targetFor(Prose::Style(format).points(basePoints * guidanceHeadingScale(level)));
       next.clearProperty(FontMeta::AutoSize);
       if (cjkMono)
-        next.setProperty(MonoMeta::BasePointSize, target / factor);
+        next.setProperty(MonoMeta::BasePointSize, target);
       else
-        ZoomMeta::setDisplayPointSize(next, target, factor);
+        ZoomMeta::setDisplayPointSize(next, target * factor, factor);
       next.clearProperty(QTextFormat::FontSizeAdjustment);
       return next;
     };
@@ -818,16 +857,12 @@ public:
         if (!touched || formulaPositions.contains(from))
           continue;
         formulaPositions.insert(from);
-        double baseFont = cf.property(FormulaMeta::FontSize).toDouble();
-        if (baseFont <= 0.01)
-          baseFont = defaultDisplay / factor;
-        const double target = absolutePoints == 0
-            ? defaultDisplay * guidanceHeadingScale(block.blockFormat().headingLevel())
-            : targetFor(baseFont * factor);
+        const double inherited = basePoints * guidanceHeadingScale(block.blockFormat().headingLevel());
+        const double target = absolutePoints == 0 ? inherited : targetFor(Prose::Style(cf).points(inherited));
         if (target <= 0)
           continue;
         QTextCharFormat next = cf;
-        FormulaMeta::setBaseFontSize(next, target / factor, factor, absolutePoints == 0);
+        FormulaMeta::setBaseFontSize(next, target, factor, absolutePoints == 0);
         if (next != cf)
           changes.append({from, to, next});
       }
@@ -904,7 +939,7 @@ public:
     return qMax(0, qRound(QFontMetricsF(font, page->viewport()).horizontalAdvance(QStringLiteral("中中"))));
   }
 
-  static bool isWesternCharacter(QChar ch) {
+  static constexpr bool isWesternCharacter(QChar ch) {
     const ushort u = ch.unicode();
     if (u < 0x0250)
       return true;
@@ -1009,6 +1044,7 @@ public:
       f.clearProperty(FontMeta::Queue);
       f.clearProperty(FontMeta::English);
       f.clearProperty(FontMeta::MissingFamilies);
+      f.clearProperty(QTextFormat::FontFamilies);
       fonts.apply(f, western);
       return f;
     };
@@ -1138,7 +1174,7 @@ public:
       QDialog dialog(page);
       dialog.setWindowTitle("代码字体和字号");
       QFormLayout form(&dialog);
-      QComboBox family;
+      ChoiceBox family;
       family.addItem("<默认>");
       family.addItems(monospaceFamilies());
       const auto f = page->textCursor().charFormat();
@@ -1224,7 +1260,7 @@ public:
     auto *useQueue = new QCheckBox("使用字体队列");
     fontFieldLayout->addWidget(useQueue);
 
-    auto *singleFont = new QComboBox;
+    auto *singleFont = new ChoiceBox;
     singleFont->setEditable(true);
     singleFont->setInsertPolicy(QComboBox::NoInsert);
     singleFont->addItems(all);
@@ -1243,7 +1279,7 @@ public:
       queueList->addItem(name);
 
     auto *row = new QHBoxLayout;
-    auto *addCombo = new QComboBox;
+    auto *addCombo = new ChoiceBox;
     addCombo->setEditable(true);
     addCombo->addItems(all);
     addCombo->completer()->setFilterMode(Qt::MatchContains);
@@ -1267,7 +1303,7 @@ public:
             : queue.size() > 1;
     useQueue->setChecked(savedQueueMode);
 
-    auto *englishCombo = new QComboBox;
+    auto *englishCombo = new ChoiceBox;
     englishCombo->addItem("<不设置>");
     englishCombo->addItems(all);
     if (!english.isEmpty()) {
@@ -1671,7 +1707,7 @@ public:
         ImageFiles::openWith(&dialog, originalPath);
       });
       menu->addAction("默认程序", &dialog, [&] {
-        QDesktopServices::openUrl(QUrl::fromLocalFile(originalPath));
+        imageFiles.openDefault(originalPath);
       });
       menu->addAction("选择程序…", &dialog, [&] {
         ImageFiles::chooseProgram(&dialog, originalPath);
@@ -1844,3 +1880,8 @@ public:
     page->setFocus();
   }
 };
+
+static_assert(Formatting::isWesternCharacter(u'A') && Formatting::isWesternCharacter(u'ǒ') &&
+              Formatting::isWesternCharacter(u'ế') && !Formatting::isWesternCharacter(u'字') &&
+              !Formatting::isWesternCharacter(u'が') && !Formatting::isWesternCharacter(u'Ａ'),
+              "Pinyin uses the Latin override; CJK, kana and full-width glyphs use the primary queue");

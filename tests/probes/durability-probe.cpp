@@ -1,3 +1,4 @@
+#include "document/edit.h"
 #include "storage/appcache.h"
 #include <QApplication>
 #include "storage/durability.h"
@@ -19,6 +20,9 @@ static QByteArray bytes(const QString &path) {
 
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
+  auto encoded = [](const QByteArray &bytes) {
+    return SourceEdit::Edit::imported(QString::fromUtf8(bytes)).encode(QStringConverter::Utf8, false).value();
+  };
   app.setApplicationName("Guidance-durability-probe");
   QStandardPaths::setTestModeEnabled(true);
   QString error;
@@ -29,10 +33,10 @@ int run(int argc, char **argv) {
     const QDir book(args[2]);
     SaveBatch batch;
     batch.setNotebook(book);
-    check(batch.stage(book.filePath("one.md"), "during", error), error);
-    check(batch.stage(book.filePath("deleted.md"), std::nullopt, error), error);
+    check(batch.stage(book.filePath("one.md"), encoded("during"), error), error);
+    check(batch.remove(book.filePath("deleted.md"), std::nullopt, error), error);
     for (int i = 0; i < 500; ++i)
-      check(batch.stage(book.filePath(QString::number(i) + ".txt"), "new", error), error);
+      check(batch.stage(book.filePath(QString::number(i) + ".txt"), encoded("new"), error), error);
     check(batch.commit(error), error);
     return 2;
   }
@@ -57,7 +61,7 @@ int run(int argc, char **argv) {
   {
     SaveBatch batch;
     batch.setNotebook(book);
-    check(batch.stage(style, std::nullopt, error) && batch.commit(error), error);
+    check(batch.remove(style, std::nullopt, error) && batch.commit(error), error);
     const auto versions = history(book, file, error);
     check(versions.size() == 1 && verifyFile(book, file, error), error);
     const auto id = versions.first().toObject()["id"].toString();
@@ -75,7 +79,7 @@ int run(int argc, char **argv) {
   {
     SaveBatch batch;
     batch.setNotebook(book);
-    check(batch.stage(file, "edit", error) && batch.stage(style, std::nullopt, error), error);
+    check(batch.stage(file, encoded("edit"), error) && batch.remove(style, std::nullopt, error), error);
     write(style, "external style");
     check(!batch.commit(error) && bytes(file) == original && bytes(style) == "external style",
           "no partial publication on conflict");
@@ -93,8 +97,8 @@ int run(int argc, char **argv) {
   for (int i = 0; i < 22; ++i) {
     SaveBatch batch;
     batch.setNotebook(book);
-    check(batch.stage(file, QByteArray::number(i), error) &&
-          batch.stage(style, std::nullopt, error) && batch.commit(error), error);
+    check(batch.stage(file, encoded(QByteArray::number(i)), error) &&
+          batch.remove(style, std::nullopt, error) && batch.commit(error), error);
   }
   check(history(book, file, error).size() == 20 && verifyFile(book, file, error), "bounded history");
   check(verifyFile(book, file, error, hash("21")) && !verifyFile(book, file, error, hash("20")),

@@ -50,6 +50,7 @@ add_library(GuidanceSupport OBJECT
     src/cli/notebookcli.cpp
     src/document/readings.cpp
     src/document/ruby.cpp
+    src/document/edit.cpp
     src/document/sourceformat.cpp
     src/document/tablecss.cpp
     src/editor/codescroll.cpp
@@ -160,6 +161,7 @@ if(GUIDANCE_BUILD_TESTS)
   set_target_properties(GuidanceProbes PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 0
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
   target_link_libraries(GuidanceProbes PRIVATE GuidanceSupport Qt6::Test)
+  target_compile_definitions(GuidanceProbes PRIVATE QT_FORCE_ASSERTS)
   if(MSVC)
     target_compile_options(GuidanceProbes PRIVATE /Od /we4715)
   elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

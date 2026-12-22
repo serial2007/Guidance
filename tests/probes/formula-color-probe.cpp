@@ -109,10 +109,10 @@ int run(int argc, char **argv) {
   const auto plain = QStringLiteral("$s$");
   const auto old = plain + "\n<!--guidance-formulas:[0]-->";
   editor->load(old, {});
-  check(editor->currentMarkdown() == plain && Markdown::write(page->document()) == plain &&
-        select(0).boolProperty(FontMeta::AutoSize), "zero entry must become a bare formula");
+  check(editor->currentMarkdown() == old && Markdown::write(page->document()) == plain &&
+        select(0).boolProperty(FontMeta::AutoSize), "render legacy formula without rewriting source");
   editor->showSource(true);
-  check(window.findChild<QMarkdownTextEdit *>()->toPlainText() == plain, "source contains old formula footer");
+  check(window.findChild<QMarkdownTextEdit *>()->toPlainText() == old, "source must retain the original footer");
   editor->showSource(false);
   auto *size = window.findChild<QComboBox *>("fontSize");
   select(0);

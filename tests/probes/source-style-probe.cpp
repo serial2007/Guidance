@@ -225,9 +225,10 @@ int run(int argc, char **argv) {
   src->setTextCursor(src->document()->find("$a$"));
   QTest::keyClick(src, Qt::Key_Delete);
   const auto result = editor->currentMarkdown();
-  check(result.contains("font-size:26pt;color:#0000ff") && !result.contains("#ff0000") &&
-        !result.contains("guidance-formulas"),
-        "deleted formula removes its own CSS");
+  // Deletion changes the positional style list, not the spelling of
+  // the surviving formula. Opening/saving is not a CSS migration.
+  check(result == " $b$\n<!--guidance-formulas:[[26,\"#0000ff\",\"\"]]-->\n",
+        "delete only the removed formula and its style record");
   editor->showSource(false);
   const auto formula = page->document()->find(QString(QChar::ObjectReplacementCharacter)).charFormat();
   check(formula.foreground().color() == Qt::blue, "remaining formula retained color");

@@ -1,3 +1,4 @@
+#include "storage/revisionguard.h"
 #include "storage/durability.h"
 #include "storage/appcache.h"
 #include "storage/mdstore.h"
@@ -73,26 +74,27 @@ bool privateDirectory(const QString &path, QString &error) {
   return true;
 }
 
-bool apply(const QString &path, const Bytes &expected, const Bytes &data, QString &error) {
+bool apply(const QString &path, const Bytes &expected, const Bytes &next, QString &error) {
+  RevisionGuard tx(expected);
   Bytes current;
-  if (physical(path) != path || !readOptional(path, current) || current != expected)
+  if (physical(path) != path || !readOptional(path, current) || current != tx.read())
     return fail(error, "文件已被外部修改：" + path);
-  if (current == data)
+  return std::move(tx).commit(current, next, [&](const Bytes &data) {
+    if (!data) {
+      if (QFile::remove(path))
+        return true;
+      return fail(error, "无法删除：" + path);
+    }
+    if (expected)
+      return writeBytes(path, *data, &error);
+    // Never replace a new name taken by another editor after the comparison.
+    QTemporaryFile output(QFileInfo(path).absolutePath() + "/.save-XXXXXX");
+    if (!output.open() || output.write(*data) != data->size() ||
+        !output.flush() || !output.rename(path))
+      return fail(error, "无法创建：" + path + "\n" + output.errorString());
+    output.setAutoRemove(false);
     return true;
-  if (!data) {
-    if (QFile::remove(path))
-      return true;
-    return fail(error, "无法删除：" + path);
-  }
-  if (expected)
-    return writeBytes(path, *data, &error);
-  // Never replace a new name taken by another editor after the comparison.
-  QTemporaryFile output(QFileInfo(path).absolutePath() + "/.save-XXXXXX");
-  if (!output.open() || output.write(*data) != data->size() ||
-      !output.flush() || !output.rename(path))
-    return fail(error, "无法创建：" + path + "\n" + output.errorString());
-  output.setAutoRemove(false);
-  return true;
+  });
 }
 
 QString document(const QString &path) {
@@ -592,7 +594,7 @@ bool restoreVersion(const QDir &book, const QString &absoluteFile, const QString
   }
   SaveBatch batch;
   batch.setNotebook(book);
-  return batch.stage(file, text, error, &expectedTextRevision) &&
-         batch.stage(richFile(file), std::nullopt, error, &expectedHtmlRevision) && batch.commit(error);
+  return batch.stageRaw(file, text, error, &expectedTextRevision) &&
+         batch.stageRaw(richFile(file), std::nullopt, error, &expectedHtmlRevision) && batch.commit(error);
 }
 } // namespace MdStore

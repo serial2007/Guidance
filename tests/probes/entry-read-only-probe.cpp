@@ -113,6 +113,16 @@ int run(int argc, char **argv) {
     check(preferences().value("paragraph/global").toList() == QVariantList{137.5}, "global spacing");
     check(preferences().value("fontSize").toDouble() == 16, "global size");
     check(preferences().value("fontQueue").toStringList() == QStringList{font}, "global family");
+    for (auto *choice : {family, size, spacing}) {
+      const auto reset = choice->findText("<默认>");
+      check(reset >= 0, "missing reset");
+      choice->activated(reset);
+    }
+    app.processEvents();
+    check(preferences().value("paragraph/global").toList() == QVariantList{137.5} &&
+          preferences().value("fontSize").toDouble() == 16 &&
+          preferences().value("fontQueue").toStringList() == QStringList{font},
+          "read-only reset must not clear defaults");
     check(editor->currentMarkdown().toUtf8() == body && page->textCursor().hasSelection(), "selection changed");
     for (auto *action : window.findChildren<QAction *>()) {
       if (action->text() == "增大字号") {

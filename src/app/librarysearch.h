@@ -1,4 +1,5 @@
 #pragma once
+#include "editor/choicebox.h"
 #include "document/sourceformat.h"
 #include <QtWidgets>
 #include <atomic>
@@ -37,7 +38,7 @@ private:
   const Project project;
   void hideEvent(QHideEvent *event) override;
   void chooseScope(int index);
-  QComboBox *scope = new QComboBox;
+  ChoiceBox *scope = new ChoiceBox;
   QString rootId;
   QDir book;
   QLineEdit *input = new QLineEdit;

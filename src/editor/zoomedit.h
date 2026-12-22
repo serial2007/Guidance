@@ -2,6 +2,18 @@
 #include <QtWidgets>
 
 constexpr double MaxZoomFactor = 40.0;
+constexpr double boundedZoomSteps(double base, double steps) {
+  return qBound(qMin(0.0, 6.0 - base), steps, base * (MaxZoomFactor - 1));
+}
+static_assert([] {
+  for (int base = 5; base <= 200; ++base) {
+    if (boundedZoomSteps(base, 0) != 0 ||
+        base + boundedZoomSteps(base, -10000) != qMin(base, 6) ||
+        base + boundedZoomSteps(base, 10000) != base * 40)
+      return false;
+  }
+  return true;
+}(), "Zoom must preserve 100% and keep the same limits after reopening");
 
 class ZoomPercentEdit : public QLineEdit {
   QString previous;

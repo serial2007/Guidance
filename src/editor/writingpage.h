@@ -1,5 +1,7 @@
 #pragma once
 #include "document/document.h"
+#include "document/render.h"
+#include "document/edit.h"
 #include "editor/monopaint.h"
 #include "editor/codescroll.h"
 #include "editor/justify.h"
@@ -242,6 +244,52 @@ class WritingPage : public QTextEdit {
   int dragHandle = 0;
   QPoint dragStartPos;
   QRect dragStartRect;
+  // Geometry is an input only during an explicit formula resize gesture.
+  static double formulaDragStart(const QTextCharFormat &f, double zoomFactor,
+                                  double *scaleOut = nullptr) {
+    if (scaleOut)
+      *scaleOut = 1.0;
+    if (!FormulaMeta::isFormula(f))
+      return f.property(FormulaMeta::FontSize).toDouble();
+    double font = f.property(FormulaMeta::FontSize).toDouble();
+    if (font <= 0.01)
+      font = 11.0;
+    const double w10 = f.property(FormulaMeta::WidthAt10).toDouble();
+    const double h10 = f.property(FormulaMeta::HeightAt10).toDouble();
+    if (w10 <= 0 || h10 <= 0)
+      return font;
+    const double zoom = zoomFactor > 0.01 ? zoomFactor : 1.0;
+    const auto img = f.toImageFormat();
+    const double totalH10 = FormulaMeta::totalHeightAt10(f, h10);
+    const QSizeF expected(w10 * font / 10.0 * zoom,
+                          totalH10 * font / 10.0 * zoom);
+    double w = img.width();
+    double h = img.height();
+    if (img.hasProperty(ImageMeta::WantedWidth) &&
+        img.hasProperty(ImageMeta::WantedHeight)) {
+      const double ww = img.property(ImageMeta::WantedWidth).toDouble();
+      const double wh = img.property(ImageMeta::WantedHeight).toDouble();
+      if (ww > 0.01 && wh > 0.01) {
+        w = ww * zoom;
+        h = wh * zoom;
+      }
+    }
+    if (qAbs(w - expected.width()) <= 0.05 &&
+        qAbs(h - expected.height()) <= 0.05)
+      return font;
+    const double naturalW = w10 * font / 10.0 * zoom;
+    const double naturalH = totalH10 * font / 10.0 * zoom;
+    if (naturalW <= 0.01 || naturalH <= 0.01 || w <= 0.01 || h <= 0.01)
+      return font;
+    const double sx = w / naturalW;
+    const double sy = h / naturalH;
+    if (sx <= 0.01 || sy <= 0.01)
+      return font;
+    const double scale = std::sqrt(sx * sy);
+    if (scaleOut)
+      *scaleOut = scale;
+    return font * scale;
+  }
   double dragStartFormulaFont = 0.0;
   double dragStartImageW = 0.0;
   double dragStartImageH = 0.0;
@@ -831,6 +879,7 @@ public:
   std::function<void(QMenu &, int)> grammarMenu;
   std::function<void(QMenu &, int, const QString &)> linkMenu;
   std::function<void(QMenu &, const QPoint &)> readingMenu;
+  SourceEdit::InputRange inputRange;
   bool automaticReading = false;
   static Readings::Language readingLanguage() {
     const auto language = preferences().value("ruby/language").toString();
@@ -1091,30 +1140,9 @@ public:
     const bool zoomed = qAbs(zoom - 1.0) > 1e-6;
     const QString codeFamily = codeFontFamily();
     const bool shading = preferences().value("codeShading", true).toBool();
-    double defaultBase = doc->defaultFont().pointSizeF();
-    if (defaultBase <= 0.1)
-      defaultBase = 11.0;
-    defaultBase /= zoom;
-    if (defaultBase <= 0.1)
-      defaultBase = 11.0;
-    auto baseFromFormat = [&](const QTextCharFormat &f,
-                              double fallbackBase) -> double {
-      if (f.boolProperty(FontMeta::AutoSize))
-        return fallbackBase;
-      if (f.hasProperty(MonoMeta::BasePointSize)) {
-        const double value =
-            f.property(MonoMeta::BasePointSize).toDouble();
-        if (value > 0.1)
-          return value;
-      }
-      if (f.hasProperty(ZoomMeta::PointSize)) {
-        const double value = f.property(ZoomMeta::PointSize).toDouble();
-        if (value > 0.1)
-          return value;
-      }
-      if (f.fontPointSize() > 0.1)
-        return f.fontPointSize() / zoom;
-      return fallbackBase;
+    const double defaultBase = Prose::Style::defaultPoints(doc);
+    auto baseFromFormat = [](const QTextCharFormat &f, double fallback) {
+      return Prose::Style(f).points(fallback);
     };
     auto monoBaseFormat = [&](const QTextCharFormat &in,
                               double base) -> QTextCharFormat {
@@ -1175,7 +1203,7 @@ public:
               cf.hasProperty(MonoMeta::BasePointSize))
             continue;
           if (cf.fontPointSize() > 0.1) {
-            blockBase = cf.fontPointSize() / zoom;
+            blockBase = baseFromFormat(cf, styleBase);
             break;
           }
         }
@@ -1250,7 +1278,7 @@ public:
               nf.setProperty(MonoMeta::Cjk, true);
             nf.setProperty(MonoMeta::BasePointSize, base);
             if (zoomed)
-              nf.setProperty(ZoomMeta::PointSize, nf.fontPointSize() / zoom);
+              nf.setProperty(ZoomMeta::PointSize, base);
             else
               nf.clearProperty(ZoomMeta::PointSize);
           }
@@ -1343,9 +1371,10 @@ public:
     return area.intersected(viewport()->rect());
   }
   bool centerImage(const QTextBlock &b) const {
-    if (!centerObjects || !mayHaveObjects || b.length() < 2 || Markdown::code(b) ||
+    if (!mayHaveObjects || b.length() < 2 || Markdown::code(b) ||
         !b.text().contains(QChar::ObjectReplacementCharacter) || QTextCursor(b).currentTable() ||
-        (!pureMarkdown && LayoutMeta::logicalAlignment(b.blockFormat()).hasProperty(QTextFormat::BlockAlignment)))
+        !Markdown::autoCenter(centerObjects, pureMarkdown,
+                              LayoutMeta::logicalAlignment(b.blockFormat()).hasProperty(QTextFormat::BlockAlignment)))
       return false;
     bool image = false;
     for (auto it = b.begin(); !it.atEnd(); ++it) {
@@ -1365,8 +1394,8 @@ public:
   // when importing a Markdown table. A new inline insertion, in contrast,
   // can share its logical line with content on either side.
   bool centerTable(QTextTable *table) const {
-    if (!centerObjects || table->format().position() != QTextFrameFormat::InFlow ||
-        (!pureMarkdown && table->format().hasProperty(QTextFormat::BlockAlignment)))
+    if (table->format().position() != QTextFrameFormat::InFlow ||
+        !Markdown::autoCenter(centerObjects, pureMarkdown, table->format().hasProperty(QTextFormat::BlockAlignment)))
       return false;
     const auto before = document()->findBlock(table->firstPosition() - 1);
     const auto after = document()->findBlock(table->lastPosition() + 1);
@@ -1389,6 +1418,7 @@ public:
     // baseline. A fallback glyph or a bold run can change it mid-paragraph.
     // Additional leading belongs between rows, not above the first glyph.
     const auto percent = block.blockFormat().doubleProperty(LayoutMeta::BodyLeading);
+    Q_ASSERT(Markdown::validLineHeight(percent));
     const auto grid = Ruby::rows(block.blockFormat());
     const int natural = percent > 100 ? qFloor(step * 100.0 / percent) : step;
     const int baseline = qRound(natural * 0.8);
@@ -1397,6 +1427,7 @@ public:
       auto line = layout->lineAt(i);
       const int y = grid.size() == layout->lineCount() ? grid.at(i).baseline : i * step + baseline;
       line.setPosition({line.x(), y - line.ascent()});
+      Q_ASSERT(std::isfinite(line.x()) && std::isfinite(line.y()) && std::isfinite(line.ascent()));
     }
   }
   void alignEditedLines(int start, int end) {
@@ -1682,7 +1713,7 @@ public:
       if (spacing || (!objectOnly && !Markdown::horizontalRule(b) && !Markdown::standaloneFormula(b))) {
         if (!spacing && !body && logical.lineHeightType() == QTextBlockFormat::ProportionalHeight)
           logical.setProperty(LayoutMeta::BaseLineHeight, logical.lineHeight());
-        logical.setLineHeight(spacing ? spacing : defaultHeight, QTextBlockFormat::ProportionalHeight);
+        logical.setLineHeight(Prose::Style::spacing(spacing, defaultHeight), QTextBlockFormat::ProportionalHeight);
       }
       // A line consisting entirely of inline code has the same fixed
       // columns as a fenced block. Mixed prose still follows the body setting.
@@ -1707,13 +1738,9 @@ public:
         widthDependentBlocks = true;
         logical.setProperty(Ruby::Rows, QVariant::fromValue(QList<Ruby::Row>()));
       }
-      if (prose && !monoLine && justify && !logical.hasProperty(QTextFormat::BlockAlignment) && !objectOnly) {
-        logical.setProperty(LayoutMeta::ViewAlignment, 0);
-        logical.setAlignment(Qt::AlignJustify);
-      } else if ((Markdown::code(b) || monoLine) && logical.alignment() != Qt::AlignLeft) {
-        logical.setProperty(LayoutMeta::ViewAlignment, int(logical.alignment()));
-        logical.setAlignment(Qt::AlignLeft);
-      }
+      logical = Rendering::Render::aligned(logical, Prose::Style::alignment(
+          Markdown::code(b) || monoLine, prose, objectOnly,
+          logical.hasProperty(QTextFormat::BlockAlignment), justify));
       setTabGrid(b, logical);
       widthDependentBlocks |= Markdown::code(b) || logical.hasProperty(LayoutMeta::TabGrid);
       // Scale every dialog percentage from the same font queue height.
@@ -1740,8 +1767,8 @@ public:
         height = qMax(height, found.value());
       }
       if (ordinary && height > 0) {
-        logical.setProperty(LayoutMeta::BodyLeading, percent);
-        logical.setLineHeight(qCeil(height * percent / 100), QTextBlockFormat::FixedHeight);
+        logical = Rendering::Render::lineGrid(logical, height, percent);
+        Q_ASSERT(logical.lineHeight() > 0 && std::isfinite(logical.lineHeight()));
       }
       if (logical != f)
         changes.append({b.position(), logical});
@@ -3225,7 +3252,7 @@ public:
     const auto zoom = qMax(0.01, ZoomMeta::factor(doc));
     auto baseFont = fragmentDoc.defaultFont();
     if (baseFont.pointSizeF() > 0)
-      baseFont.setPointSizeF(baseFont.pointSizeF() / zoom);
+      baseFont.setPointSizeF(Prose::Style::defaultPoints(doc));
     fragmentDoc.setDefaultFont(baseFont);
     struct Replacement { int position, length; QTextCharFormat format; };
     QList<Replacement> replacements;
@@ -3259,8 +3286,13 @@ public:
         if (!cf.isImageFormat()) {
           auto logical = cf;
           FontMeta::restoreFamilies(logical);
-          if (cf.fontPointSize() > 0 && zoom != 1.0)
-            logical.setFontPointSize(cf.fontPointSize() / zoom);
+          if (zoom != 1.0 && cf.hasProperty(QTextFormat::FontPointSize)) {
+            const auto points = Prose::Style(cf).points(0);
+            if (points > 0)
+              logical.setFontPointSize(points);
+            else
+              logical.clearProperty(QTextFormat::FontPointSize);
+          }
           if (logical != cf)
             replacements.append({frag.position(), frag.length(), logical});
           continue;
@@ -3301,9 +3333,9 @@ public:
         }
         auto nf = cf.toImageFormat();
         if (nf.width() > 0)
-          nf.setWidth(nf.width() / zoom);
+          nf.setWidth(ZoomMeta::baseImageWidth(cf));
         if (nf.height() > 0)
-          nf.setHeight(nf.height() / zoom);
+          nf.setHeight(ZoomMeta::baseImageHeight(cf));
         nf.setProperty(QTextFormat::ImageName,
                        QStringLiteral("data:image/png;base64,") +
                            QString::fromLatin1(bytes.toBase64()));
@@ -3604,6 +3636,7 @@ public:
   void pasteMime(const QMimeData *mime, Paste mode, const QUrl &origin = {}) {
     if (!mime || isReadOnly())
       return;
+    const auto intent = inputRange.bind(textCursor(), !automaticReading);
     if (!automaticReading || Markdown::code(textCursor().block()) || currentCharFormat().fontFixedPitch())
       return insertClipboard(mime, mode, origin);
     // Track what was actually inserted after parsing Markdown or rich text.
@@ -3836,19 +3869,28 @@ public:
       return false;
     auto c = textCursor();
     const auto f = Formatting::textInputFormat(this);
-    if (Markdown::code(c.block()) || f.fontFixedPitch() ||
-        (!FontMeta::hasQueue(f) && !FontMeta::usesFallback(f)))
+    const bool resolve = FontMeta::hasQueue(f) || FontMeta::usesFallback(f);
+    if (Markdown::code(c.block()) || f.fontFixedPitch() || (!resolve && !c.hasSelection()))
       return false;
-    const auto fonts = ScriptFonts::defaults(document()->defaultFont()).forFormat(f);
+    const auto anchor = c.anchor(), pos = c.position();
     c.beginEditBlock();
     if (c.hasSelection() && !joinBodyLines(c))
       c.removeSelectedText();
-    Formatting::scriptRuns(text, 0, text.size(), [&](int i, int j, bool western) {
-      auto next = f;
-      fonts.apply(next, western);
-      c.insertText(text.mid(i, j - i), next);
-    });
+    if (resolve) {
+      const auto fonts = ScriptFonts::defaults(document()->defaultFont()).forFormat(f);
+      Formatting::scriptRuns(text, 0, text.size(), [&](int i, int j, bool western) {
+        auto next = f;
+        fonts.apply(next, western);
+        c.insertText(text.mid(i, j - i), next);
+        Q_ASSERT(c.charFormat() == next);
+      });
+    } else {
+      c.insertText(text, f);
+      Q_ASSERT(c.charFormat() == f);
+    }
     c.endEditBlock();
+    if (anchor != pos)
+      history.setUndoSelection(anchor, pos);
     setTextCursor(c);
     ensureCursorVisible();
     return true;
@@ -4272,9 +4314,9 @@ public:
   // Preserve it independently of the first line's font, alignment and indent.
   static void copySeparator(QTextBlockFormat &target, const QTextBlockFormat &source) {
     const int fields = LayoutMeta::paragraphFields(target);
-    const int after = LayoutMeta::paragraphFields(source) & LayoutMeta::After;
-    if ((fields & LayoutMeta::After) != after)
-      LayoutMeta::setParagraphFields(target, (fields & ~LayoutMeta::After) | after);
+    const int joined = LayoutMeta::withTailSpacing(fields, LayoutMeta::paragraphFields(source));
+    if (fields != joined)
+      LayoutMeta::setParagraphFields(target, joined);
     if (source.boolProperty(BlockMeta::HardBreak))
       target.setProperty(BlockMeta::HardBreak, true);
     else
@@ -4387,6 +4429,22 @@ public:
     ensureCursorVisible();
     return true;
   }
+  void eraseText(QTextCursor c) {
+    const auto intent = inputRange.bind(c);
+    const auto original = textCursor();
+    const int anchor = original.anchor(), position = original.position();
+    const auto input = Formatting::replacementFormat(c);
+    c.beginEditBlock();
+    if (!joinBodyLines(c))
+      c.removeSelectedText();
+    c.endEditBlock();
+    history.setUndoSelection(anchor, position);
+    if (input && !c.hasSelection())
+      c.setCharFormat(*input);
+    setTextCursor(c);
+    Q_ASSERT(!input || c.hasSelection() || currentCharFormat() == *input);
+    ensureCursorVisible();
+  }
   void cut() {
     auto c = textCursor();
     if (!c.hasSelection() || isReadOnly())
@@ -4395,11 +4453,8 @@ public:
       copyRich();
     else
       copyPlain();
-    if (!removeCodeBlock(c) && !removeWholeInline(c)) {
-      if (!joinBodyLines(c))
-        c.removeSelectedText();
-      setTextCursor(c);
-    }
+    if (!removeCodeBlock(c) && !removeWholeInline(c))
+      eraseText(c);
   }
   void keyPressEvent(QKeyEvent *event) override {
     if (event->matches(QKeySequence::SelectAll) && textCursor().currentTable()) {
@@ -4434,14 +4489,11 @@ public:
         (event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete)) {
       auto c = textCursor();
       const bool back = event->key() == Qt::Key_Backspace;
-      const int anchor = c.anchor(), position = c.position();
       if (!c.hasSelection() && (back ? c.atBlockStart() : c.atBlockEnd()))
         c.movePosition(back ? QTextCursor::PreviousCharacter : QTextCursor::NextCharacter,
                        QTextCursor::KeepAnchor);
-      if (joinBodyLines(c)) {
-        // The format change covers whole blocks, not the user's selection.
-        history.setUndoSelection(anchor, position);
-        setTextCursor(c);
+      if (selectedBodyLines(c) || (textCursor().hasSelection() && Formatting::replacementFormat(c))) {
+        eraseText(c);
         finishLayout();
         ensureCursorVisible();
         event->accept();
@@ -4501,10 +4553,16 @@ public:
       }
     }
     const auto textMods = event->modifiers();
-    if (!lineBreak && !event->text().isEmpty() &&
-        event->text().at(0).isPrint() &&
-        !(textMods & (Qt::ControlModifier | Qt::AltModifier |
-                      Qt::MetaModifier))) {
+    const bool plainInput = !lineBreak && !event->text().isEmpty() && event->text().front().isPrint() &&
+        !(textMods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier));
+    auto selected = textCursor();
+    const bool erase = lineMods == Qt::NoModifier &&
+                       (event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete);
+    if (erase && !selected.hasSelection())
+      selected.movePosition(event->key() == Qt::Key_Backspace ? QTextCursor::PreviousCharacter :
+                            QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+    const auto intent = inputRange.bind(selected, (plainInput || erase) && !automaticReading);
+    if (plainInput) {
       if (automaticReading && Readings::affectsReading(event->text()) && !Markdown::code(textCursor().block())) {
         auto edit = textCursor();
         const int anchor = edit.anchor(), position = edit.position();
@@ -4571,26 +4629,17 @@ public:
       setTextCursor(c);
       setCurrentCharFormat(input);
       event->accept();
-    } else if (!event->text().isEmpty() && event->text().front().isPrint() &&
-               !(textMods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) &&
-               selectedBodyLines(textCursor())) {
-      // Explicit fonts bypass insertTextWithScriptFonts.
-      auto c = textCursor();
-      const auto input = currentCharFormat();
-      c.beginEditBlock();
-      joinBodyLines(c);
-      c.insertText(event->text(), input);
-      c.endEditBlock();
-      setTextCursor(c);
-      event->accept();
     } else {
       const auto previous = textCursor().block();
       const bool deleting = event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete;
-      const bool keepFont = deleting && previous.length() > 1 && Markdown::bodyLine(previous);
-      const auto input = keepFont ? Formatting::textInputFormat(this) : QTextCharFormat();
+      auto removed = textCursor();
+      if (deleting && !removed.hasSelection())
+        removed.movePosition(event->key() == Qt::Key_Backspace ? QTextCursor::PreviousCharacter :
+                             QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+      const auto input = deleting ? Formatting::replacementFormat(removed) : std::nullopt;
       QTextEdit::keyPressEvent(event);
-      if (keepFont && previous == textCursor().block() && previous.length() == 1)
-        setCurrentCharFormat(Formatting::proseFont(input, previous));
+      if (input && previous == textCursor().block() && previous.length() == 1 && !textCursor().hasSelection())
+        setCurrentCharFormat(*input);
     }
     if (exitInline && currentCharFormat().fontFixedPitch())
       leaveInline();
@@ -4667,31 +4716,73 @@ public:
         setCurrentCharFormat(input);
     }
   }
+  QTextCursor composingSelection;
   void inputMethodEvent(QInputMethodEvent *event) override {
     if (isReadOnly())
       return;
-    // Qt can delete the selection on the first preedit, before any commit.
-    // Join first, in the same undo transaction as the native IME edit.
     auto replacement = textCursor();
+    // Defer replacing selected prose until the IME actually commits.
+    // A cancelled composition restores the selection without an undo step.
+    const bool committing = !event->commitString().isEmpty() || event->replacementLength() > 0;
+    if (!composingSelection.isNull()) {
+      if (composingSelection.document() != document() || replacement.hasSelection() ||
+          replacement.position() != composingSelection.selectionStart() ||
+          replacement.block().layout()->preeditAreaText().isEmpty()) {
+        composingSelection = {};
+      } else if (committing) {
+        QInputMethodEvent clear;
+        QTextEdit::inputMethodEvent(&clear);
+        replacement = std::exchange(composingSelection, {});
+        setTextCursor(replacement);
+      } else if (event->preeditString().isEmpty()) {
+        QTextEdit::inputMethodEvent(event);
+        setTextCursor(std::exchange(composingSelection, {}));
+        return;
+      }
+    }
+    auto input = Formatting::replacementFormat(replacement);
+    if (input && !committing && !event->preeditString().isEmpty()) {
+      composingSelection = replacement;
+      replacement.setPosition(replacement.selectionStart());
+      replacement.setCharFormat(*input);
+      setTextCursor(replacement);
+    }
+    auto intended = replacement;
+    if (!replacement.hasSelection() && event->replacementLength() > 0) {
+      const int start = replacement.position() + event->replacementStart();
+      if (start >= 0 && start + event->replacementLength() < document()->characterCount()) {
+        auto range = replacement;
+        range.setPosition(start);
+        range.setPosition(start + event->replacementLength(), QTextCursor::KeepAnchor);
+        intended = range;
+        input = Formatting::replacementFormat(range);
+        if (input)
+          setCurrentCharFormat(*input);
+      }
+    }
     updateRubyBoundary();
     if (!replacement.hasSelection() && currentCharFormat().isImageFormat() &&
         (!event->preeditString().isEmpty() || !event->commitString().isEmpty()))
       setCurrentCharFormat(Formatting::textInputFormat(this));
     // Updating a composition marks the entire block dirty in Qt even
     // though no document text or line-height preference has changed.
-    const bool preeditOnly = event->commitString().isEmpty() && !event->replacementLength() &&
-                             !replacement.hasSelection() && LayoutMeta::bodyStep(replacement.block()) > 0;
+    const bool preeditOnly = !committing;
+    const auto intent = inputRange.bind(intended, committing && !automaticReading);
     QScopedValueRollback<bool> preedit(history.automatic, history.automatic || preeditOnly);
-    const bool join = (!event->commitString().isEmpty() || !event->preeditString().isEmpty() ||
-                       event->replacementLength() > 0) && selectedBodyLines(replacement);
+    const bool join = (committing || !event->preeditString().isEmpty()) &&
+        ((input && replacement.hasSelection()) || selectedBodyLines(replacement));
     const bool annotate = automaticReading && Readings::affectsReading(event->commitString()) &&
                           !Markdown::code(replacement.block());
     const int anchor = replacement.anchor(), position = replacement.position();
     if (join || annotate)
       replacement.beginEditBlock();
     if (join) {
-      joinBodyLines(replacement);
-      setTextCursor(replacement);
+      if (!joinBodyLines(replacement))
+        replacement.removeSelectedText();
+      // The live cursor follows the removed selection automatically. Calling
+      // setTextCursor here would scroll to a line Qt has not reshaped yet.
+      if (input && !textCursor().hasSelection())
+        setCurrentCharFormat(*input);
     }
     const auto preeditText = event->preeditString();
     QList<QInputMethodEvent::Attribute> attrs;
@@ -4720,7 +4811,7 @@ public:
       annotateCommit(event->commitString());
     if (join || annotate)
       replacement.endEditBlock();
-    if (annotate)
+    if (annotate || join)
       history.setUndoSelection(anchor, position);
     if (!event->commitString().isEmpty() && afterInput)
       afterInput(textCursor().block());
@@ -4734,12 +4825,8 @@ public:
       document()->markContentsDirty(block.position(), block.length());
     alignEditedLines(block.position(), block.next().isValid() ? block.next().position() : block.position());
   }
-  void openImageFile(const QString &path) {
-    imageFiles.watch(path);
-    QDesktopServices::openUrl(QUrl::fromLocalFile(path));
-  }
   void addImageFileActions(QMenu &menu, const QString &path) {
-    menu.addAction("打开图片", this, [this, path] { openImageFile(path); });
+    menu.addAction("打开图片", this, [this, path] { imageFiles.openDefault(path); });
     menu.addAction("打开方式", this, [this, path] {
       imageFiles.watch(path);
       ImageFiles::openWith(this, path);
@@ -5232,7 +5319,7 @@ public:
           const auto df = dc.charFormat();
           if (FormulaMeta::isFormula(df)) {
             const double zoom = ZoomMeta::factor(document());
-            dragStartFormulaFont = FormulaMeta::effectiveFontSize(df, zoom);
+            dragStartFormulaFont = formulaDragStart(df, zoom);
             const double w10 = df.property(FormulaMeta::WidthAt10).toDouble();
             const double h10 = df.property(FormulaMeta::HeightAt10).toDouble();
             const double font = dragStartFormulaFont > 0.1
