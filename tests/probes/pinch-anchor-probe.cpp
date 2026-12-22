@@ -139,8 +139,11 @@ int run(int argc, char **argv) {
         qAbs(view->cursorRect(anchor).top() - original.top()) > 2)
       ++bad;
   };
+  const auto mirror = page->history.beforeEdit();
   exercise(page, 1759, false);
   exercise(page, 3411, false);
+  if (!mirror || page->history.beforeEdit() != mirror || page->history.canUndo())
+    qFatal("zoom replaced the undo mirror or created an edit");
   editor->showSource(true);
   flush();
   exercise(source, 8, true);

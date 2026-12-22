@@ -47,6 +47,7 @@ int run(int argc,char**argv){
   app.processEvents();
   const auto before = Markdown::write(doc);
   const auto initialZoom = ZoomMeta::factor(doc);
+  const auto mirror = page->history.beforeEdit();
   req(qAbs(ZoomMeta::basePointSize(doc->find("Alpha").charFormat()) - 14) < .01, "typed logical size");
   QNativeGestureEvent pinch(Qt::ZoomNativeGesture, QPointingDevice::primaryPointingDevice(),
                             2, {}, {}, {}, .17, {});
@@ -56,6 +57,14 @@ int run(int argc,char**argv){
   req(after > initialZoom && Markdown::write(doc) == before, "pinch changes view only");
   req(qAbs(doc->find("Alpha").charFormat().fontPointSize() - 14 * after) < .01 &&
       size->currentText() == "14", "zoom independent size field");
+  req(page->history.beforeEdit() == mirror, "formatted zoom must not clone the undo mirror");
+  page->undoWithCursor();
+  req(Markdown::authoredPointSize(doc->find("Alpha").charFormat()) == 0 &&
+      ZoomMeta::factor(doc) == after, "undo crosses zoom without undoing zoom");
+  page->redoWithCursor();
+  req(Markdown::write(doc) == before &&
+      qAbs(doc->find("Alpha").charFormat().fontPointSize() - 14 * after) < .01,
+      "redo restores authored size at current zoom");
   page->setTextCursor(doc->find("waiting"));
   req(size->currentText() == "11", "inline code logical size after pinch");
   page->setTextCursor(doc->find("文字"));

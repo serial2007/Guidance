@@ -1059,6 +1059,7 @@ private:
       applySourceZoom();
       preferences().setValue("sourceZoomFactor", sourceZoom);
     } else {
+      auto scope = page->history.zoomScope();
       applyBodyZoom(next);
       preferences().setValue("bodyZoomFactor", currentZoomFactor());
     }

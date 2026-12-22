@@ -6,6 +6,13 @@
 #include <type_traits>
 
 namespace EditHistory {
+constexpr bool needsMirror(bool viewZoom, bool automatic, bool sameLength) {
+  return !viewZoom || !automatic || !sameLength;
+}
+static_assert(!needsMirror(true, true, true) && needsMirror(false, true, true) &&
+              needsMirror(true, false, true) && needsMirror(true, true, false),
+              "Only zoom geometry can skip history synchronization");
+
 // Prepare the complete inverse before moving either stack. Both directions
 // use this operation, including edits which changed only the hidden cache.
 template<class Stack, class Prepare>
@@ -142,6 +149,7 @@ private:
   int undoLimit = 50, redoLimit = 50;
   bool newCommand = true, restoring = false;
   bool resizing = false, resizeRecorded = false;
+  bool viewZoom = false;
 
   void sync() {
     if (!sourceLines.isEmpty()) {
@@ -163,6 +171,12 @@ private:
   void record(int pos, int removed, int added) {
     const bool source = !sourceLines.isEmpty();
     if (restoring || (!mirror && !source))
+      return;
+    // The mirror stores logical content. Replaying an old fragment already
+    // reapplies the current zoom in afterUndoRedo. Keep native cleanup live.
+    if (doc->availableUndoSteps() > 256 && !cleanup.isActive())
+      cleanup.start(0);
+    if (!EditHistory::needsMirror(viewZoom, automatic, removed == added))
       return;
     if (!doc->isUndoRedoEnabled() || (!automatic && !doc->isUndoAvailable())) {
       if (!automatic)
@@ -230,9 +244,6 @@ private:
     else
       sync();
     notify();
-    // Native commands supply grouping signals only; release them in batches.
-    if (doc->availableUndoSteps() > 256 && !cleanup.isActive())
-      cleanup.start(0);
   }
   QTimer cleanup;
   void notify() {
@@ -286,6 +297,8 @@ public:
   // instead of overwriting the original paragraphs with a local edit.
   std::shared_ptr<QTextDocument> beforeEdit() const { return mirror; }
   bool automatic = false;
+  [[nodiscard]] auto zoomScope() { return QScopedValueRollback<bool>(viewZoom, true); }
+  bool zooming() const { return viewZoom; }
   // The view's contentsChange handler runs before record() updates the mirror.
   QTextBlock previousBlock(int pos) const {
     return mirror && !restoring ? mirror->findBlock(pos) : QTextBlock();

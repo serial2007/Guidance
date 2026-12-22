@@ -1644,7 +1644,8 @@ public:
       alignBodyBaselines(b);
     }
   }
-  void stabilizeBodyLines(QTextBlock first = {}, QTextBlock stop = {}) {
+  void stabilizeBodyLines(QTextBlock first = {}, QTextBlock stop = {},
+                          const std::function<void()> &afterWrap = {}) {
     auto *doc = document();
     const bool justify = preferences().value("paragraph/justify", true).toBool();
     const bool local = first.isValid();
@@ -1784,10 +1785,13 @@ public:
     }
     // A width change invalidates old line-local spacing. Drop it before
     // shaping at the new font size to avoid wrapping the whole document twice.
-    const bool visibleOnly = !local && !mayHaveObjects && !widthDependentBlocks &&
+    const bool visibleOnly = !local && (!mayHaveObjects || history.zooming()) && !widthDependentBlocks &&
         doc->rootFrame()->childFrames().isEmpty() &&
         qint64(doc->blockCount()) * QFontMetrics(base).height() > 2 * viewport()->height();
-    if (visibleOnly) {
+    // Drop old justification before enabling Qt layout. Font changes,
+    // margins and the logical line grid now share a single wrapping pass.
+    const bool deferred = !local && !doc->isLayoutEnabled();
+    if (visibleOnly || deferred) {
       bool cleared = false;
       for (auto b = first; b.isValid(); b = b.next())
         cleared |= Justify::clear(b);
@@ -1798,6 +1802,10 @@ public:
           doc->markContentsDirty(0, doc->characterCount());
         doc->documentLayout()->documentSize();
       }
+    }
+    if (afterWrap)
+      afterWrap();
+    if (visibleOnly) {
       // Keep the entire line grid ready for caret and navigation queries.
       // Scrolling already calls layoutVisibleLines before each new view.
       for (auto b = first; b.isValid(); b = b.next())
@@ -1805,9 +1813,7 @@ public:
       layoutVisibleLines();
       return;
     }
-    if (!local)
-      finishDeferredLayout();
-    spaceBodyLines(first, stop);
+    spaceBodyLines(first, stop, !deferred);
     if (hasRuby)
       Ruby::arrange(doc, first, stop);
     for (auto b = first; b.isValid() && b != stop; b = b.next()) {
@@ -2619,11 +2625,13 @@ public:
       doc->documentLayout()->documentSize();
     }
     // Visual line groups depend on the final margins and column widths.
-    if (mayHaveObjects) {
-      finishDeferredLayout();
-      alignFormulas();
+    if (mayHaveObjects && !doc->isLayoutEnabled()) {
+      stabilizeBodyLines({}, {}, alignFormulas);
+    } else {
+      if (mayHaveObjects)
+        alignFormulas();
+      stabilizeBodyLines();
     }
-    stabilizeBodyLines();
     spacedAt = verticalScrollBar()->value();
     if (wrapMode == CodeWrap::Scroll)
       codeScroll.rebuild(true);
