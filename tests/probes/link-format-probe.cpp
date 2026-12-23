@@ -67,7 +67,7 @@ int run(int argc, char **argv) {
     app.processEvents();
   };
   auto format = [&](const QString &str) { return page->document()->find(str).charFormat(); };
-  const QString url = "https://zh.wikipedia.org/wiki/%E7%A4%BE%E4%BA%A4%E5%AD%A4%E7%AB%8B";
+  const QString url = "https://example.org/wiki/Demo";
   const QString simple = "[链接](paper.md \"note\")";
   QTextDocument older;
   Markdown::read(&older, simple);
@@ -81,33 +81,33 @@ int run(int argc, char **argv) {
     check(f.foreground() == page->palette().link() && f.anchorHref()=="paper.md" && f.toolTip()=="note",
           "consistent link brush and destination across views");
   }
-  const QString wiki = "<span style=\"font-size:11.6745pt;font-weight:700\">孤独</span>"
-                       "<span style=\"font-size:11.6745pt\">是对</span> [社交孤立](" +
-                       url + " \"社交孤立\") 的反应。";
+  const QString wiki = "<span style=\"font-size:11.6745pt;font-weight:700\">示例</span>"
+                       "<span style=\"font-size:11.6745pt\">链接</span> [目标文档](" +
+                       url + " \"目标文档\") 文本。";
   editor->load(wiki, {});
-  const auto link = format("社交孤立");
-  check(link.isAnchor() && link.toolTip() == "社交孤立", "original link");
+  const auto link = format("目标文档");
+  check(link.isAnchor() && link.toolTip() == "目标文档", "original link");
   convert(page, false);
   page->selectAll();
   trigger("增大字号");
-  check(format("社交孤立").fontPointSize() == 12 && format("孤独").fontPointSize() == 12,
+  check(format("目标文档").fontPointSize() == 12 && format("示例").fontPointSize() == 12,
         "grow includes link label");
   trigger("减小字号");
-  check(format("社交孤立").fontPointSize() == 11, "shrink link");
+  check(format("目标文档").fontPointSize() == 11, "shrink link");
   size->setCurrentText("24");
   QTest::keyClick(size->lineEdit(), Qt::Key_Return);
   app.processEvents();
-  check(format("社交孤立").fontPointSize() == 24 && format("是对").fontPointSize() == 24,
+  check(format("目标文档").fontPointSize() == 24 && format("链接").fontPointSize() == 24,
         "size combo includes link label");
   trigger("文字颜色");
-  check(format("社交孤立").foreground() == link.foreground() &&
-        format("是对").foreground().color() == QColor(Qt::red), "preserve only link color");
-  select("社交孤立");
+  check(format("目标文档").foreground() == link.foreground() &&
+        format("链接").foreground().color() == QColor(Qt::red), "preserve only link color");
+  select("目标文档");
   for (auto name : {"加粗", "斜体", "删除线", "上标", "下划线"})
     trigger(name);
   auto verify = [&] {
-    auto f = format("社交孤立");
-    check(f.isAnchor() && f.anchorHref() == url && f.toolTip() == "社交孤立", "URL and title");
+    auto f = format("目标文档");
+    check(f.isAnchor() && f.anchorHref() == url && f.toolTip() == "目标文档", "URL and title");
     check(f.fontWeight() >= QFont::Bold && f.fontItalic() && f.fontStrikeOut() &&
           f.fontUnderline() && f.fontPointSize() == 24 &&
           f.verticalAlignment() == QTextCharFormat::AlignSuperScript, "styled link");
@@ -119,13 +119,13 @@ int run(int argc, char **argv) {
   verify();
   editor->load(md, rich);
   verify();
-  select("社交孤立");
+  select("目标文档");
   convert(page);
   const auto clean = Markdown::write(page->document());
-  check(clean.contains("](" + url + " \"社交孤立\")") && !clean.contains("<a ") &&
-        format("社交孤立").fontWeight() >= QFont::Bold && format("社交孤立").fontItalic() &&
-        format("社交孤立").fontStrikeOut() && format("社交孤立").fontPointSize() <= 0 &&
-        format("是对").fontPointSize() == 24 && !editor->isPureMarkdown(), "only selected CSS removed");
+  check(clean.contains("](" + url + " \"目标文档\")") && !clean.contains("<a ") &&
+        format("目标文档").fontWeight() >= QFont::Bold && format("目标文档").fontItalic() &&
+        format("目标文档").fontStrikeOut() && format("目标文档").fontPointSize() <= 0 &&
+        format("链接").fontPointSize() == 24 && !editor->isPureMarkdown(), "only selected CSS removed");
   page->undoWithCursor();
   verify();
   editor->load("<span style=\"font-size:18pt;color:#006600;font-weight:700\">甲乙丙</span>", {});
@@ -184,7 +184,7 @@ int run(int argc, char **argv) {
   c.setPosition(end, QTextCursor::KeepAnchor);
   source->setTextCursor(c);
   convert(source);
-  check(source->toPlainText() == "**孤独**" + original.mid(end),
+  check(source->toPlainText() == "**示例**" + original.mid(end),
         "source selection preserves other CSS and links");
   QTest::keyClick(source, Qt::Key_Z, Qt::ControlModifier);
   check(source->toPlainText() == original, "undo conversion");

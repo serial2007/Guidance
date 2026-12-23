@@ -287,7 +287,7 @@ int run(int argc, char **argv) {
     check(Markdown::bodyLine(page->textCursor().block()) &&
           page->toPlainText() == QString(mark).remove('\\') + "已有正文", "invalid or escaped block prefix");
   }
-  load("**第一项**\n\n**永远给自己留**个后路，不要做得太绝！");
+  load("**第一项**\n\n**粗体片段**其余正文");
   type("1. ");
   page->moveCursor(QTextCursor::NextBlock);
   type("2. ");
@@ -295,16 +295,16 @@ int run(int argc, char **argv) {
     auto first = page->document()->begin(), second = first.next();
     auto *list = first.textList();
     check(list && second.textList() == list && list->itemText(second) == "2." &&
-          second.text() == "永远给自己留个后路，不要做得太绝！", "prefix joins preceding ordered list");
+          second.text() == "粗体片段其余正文", "prefix joins preceding ordered list");
     check(second.charFormat().fontWeight() >= QFont::Bold &&
-          page->document()->find("永远").charFormat().fontWeight() >= QFont::Bold &&
-          page->document()->find("后路").charFormat().fontWeight() < QFont::Bold,
+          page->document()->find("粗体").charFormat().fontWeight() >= QFont::Bold &&
+          page->document()->find("其余").charFormat().fontWeight() < QFont::Bold,
           "marker follows first character without making the whole item bold");
   };
   numbered();
   check(page->textCursor().atBlockStart(), "caret before existing item");
   page->undoWithCursor();
-  check(!page->textCursor().currentList() && page->textCursor().block().text().startsWith("2.永远"),
+  check(!page->textCursor().currentList() && page->textCursor().block().text().startsWith("2.粗体"),
         "undo restores typed prefix");
   page->redoWithCursor();
   numbered();
@@ -314,7 +314,7 @@ int run(int argc, char **argv) {
     ed->load(numberedMd, cache);
     numbered();
   }
-  page->setTextCursor(page->document()->find("永"));
+  page->setTextCursor(page->document()->find("粗"));
   QTest::keyClick(page, Qt::Key_B, Qt::ControlModifier);
   app.processEvents();
   check(page->document()->begin().next().charFormat().fontWeight() < QFont::Bold, "marker updates after editing");

@@ -4629,7 +4629,9 @@ public:
         current.clearProperty(BlockMeta::Anchors);
       else
         next.clearProperty(BlockMeta::Anchors);
-      current.setProperty(BlockMeta::HardBreak, true);
+      current.clearProperty(BlockMeta::HardBreak);
+      if (c.block().length() == 1)
+        current.setProperty(BlockMeta::EmptyParagraph, true);
       auto input = currentCharFormat();
       if (Markdown::special(input))
         input = QTextCharFormat();
@@ -4637,6 +4639,14 @@ public:
       c.insertBlock(next, input);
       if (!indent.isEmpty())
         c.insertText(indent, indentFormat);
+      for (auto emptyBlock : {c.block(), c.block().previous()}) {
+        if (emptyBlock.isValid() && emptyBlock.length() == 1 &&
+            Markdown::bodyLine(emptyBlock)) {
+          auto empty = emptyBlock.blockFormat();
+          empty.setProperty(BlockMeta::EmptyParagraph, true);
+          QTextCursor(emptyBlock).setBlockFormat(empty);
+        }
+      }
       c.endEditBlock();
       history.setUndoSelection(anchor, position);
       setTextCursor(c);

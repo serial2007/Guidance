@@ -31,7 +31,7 @@ int run(int argc, char **argv) {
       "<h2 id='cause'>成因</h2><span>[</span><a href='edit.html'>编辑</a><span>]</span>"
       "<figure><a href='file.html'>"
       "<img width='201' height='214' style='float:right' src='empty.gif' data-src='photo.png'></a>"
-      "<figcaption>托马斯·沃尔夫</figcaption></figure></body></html>";
+      "<figcaption>示例图注</figcaption></figure></body></html>";
   QTcpServer server;
   check(server.listen(QHostAddress::LocalHost), "local server");
   int photos = 0;
@@ -81,10 +81,10 @@ int run(int argc, char **argv) {
     const auto shot = page->viewport()->grab().toImage();
     check(shot.pixelColor(point) == Qt::magenta &&
               page->cursorRect(doc->find("编辑")).bottom() < page->cursorRect(start).top() &&
-              page->cursorRect(doc->find("托马斯")).top() > point.y(),
+              page->cursorRect(doc->find("示例图注")).top() > point.y(),
           "visible photo between editing controls and caption");
     check(doc->find("前文").charFormat().fontWeight() >= QFont::Bold &&
-              doc->toPlainText().contains("托马斯"),
+              doc->toPlainText().contains("示例图注"),
           "page content");
     const auto md = Markdown::write(doc);
     check(!doc->find("成").charFormat().isAnchor(), "heading id became link: " + md);
@@ -130,7 +130,7 @@ int run(int argc, char **argv) {
   preferences().setValue("copyPastedImages", true);
   auto *clip = new QMimeData;
   clip->setHtml(QString::fromUtf8(html).replace("../media/", host + "/media/"));
-  clip->setText("前文 相关\n成因\n托马斯·沃尔夫");
+  clip->setText("前文 相关\n成因\n示例图注");
   QImage placeholder(1, 1, QImage::Format_ARGB32);
   placeholder.fill(Qt::transparent);
   clip->setImageData(placeholder);

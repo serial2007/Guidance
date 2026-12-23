@@ -43,7 +43,8 @@ inline QString write(QTextDocument *doc) {
     } else if (Markdown::bodyLine(b)) {
       meta["paragraphDefault"] = true;
     }
-    if (f.boolProperty(BlockMeta::HardBreak)) {
+    if (f.boolProperty(BlockMeta::HardBreak) ||
+        (f.boolProperty(BlockMeta::EmptyParagraph) && b.length() == 1)) {
       meta["hardBreak"] = true;
       if ((LayoutMeta::paragraphFields(f) & LayoutMeta::After) && !f.bottomMargin())
         meta["noGap"] = true;

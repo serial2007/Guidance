@@ -150,6 +150,9 @@ constexpr int Anchors = QTextFormat::UserProperty + 119;
 constexpr int ChineseIndent = QTextFormat::UserProperty + 92;
 // Serialize one LF instead of a blank line. Both use normal paragraph spacing.
 constexpr int HardBreak = QTextFormat::UserProperty + 113;
+// An editor-created empty body paragraph. It keeps the newline count
+// representation even before HardBreak is assigned or after a split.
+constexpr int EmptyParagraph = QTextFormat::UserProperty + 133;
 }
 
 namespace Markdown {
@@ -1731,6 +1734,37 @@ inline QString write(QTextDocument *doc, bool pure = false) {
       continue;
     }
     const bool body = bodyLine(b);
+    // Empty body paragraphs are carried by the newline count between prose
+    // blocks: "\n\n\n" is one empty paragraph, "\n\n\n\n" is two, and so on.
+    bool emptyInRun = false;
+    bool beforeEmptyRun = false;
+    if (body) {
+      if (b.length() == 1) {
+        auto before = b.previous();
+        while (before.isValid() && before.length() == 1 && bodyLine(before))
+          before = before.previous();
+        auto after = b.next();
+        while (after.isValid() && after.length() == 1 && bodyLine(after))
+          after = after.next();
+        bool allEmpty = before.isValid() && after.isValid();
+        for (auto x = before.next(); allEmpty && x.isValid() && x != after; x = x.next())
+          allEmpty &= x.length() == 1 && bodyLine(x) &&
+                      (x.blockFormat().boolProperty(BlockMeta::HardBreak) ||
+                       x.blockFormat().boolProperty(BlockMeta::EmptyParagraph));
+        emptyInRun = allEmpty && before.length() > 1 && after.length() > 1;
+      } else {
+        auto after = b.next();
+        if (after.isValid() && after.length() == 1 && bodyLine(after)) {
+          bool allEmpty = true;
+          while (after.isValid() && after.length() == 1 && bodyLine(after)) {
+            allEmpty &= after.blockFormat().boolProperty(BlockMeta::HardBreak) ||
+                        after.blockFormat().boolProperty(BlockMeta::EmptyParagraph);
+            after = after.next();
+          }
+          beforeEmptyRun = allEmpty && after.isValid() && after.length() > 1 && bodyLine(after);
+        }
+      }
+    }
     // Qt's 80-column writer can wrap *between* script/font runs (without
     // consuming a space), or skip a character in a long unbroken word.
     // Use its unwrapped heading path on the export copy. A separate token
@@ -1767,37 +1801,8 @@ inline QString write(QTextDocument *doc, bool pure = false) {
     // the prose run whose soft wraps are removed during token expansion.
     if (body && b.length() > 1 && code(b.previous()) && !QTextCursor(b.previous()).currentTable())
       replacements << Replacement{b.position(), 0, "\n"};
-    {
-      // An empty paragraph between body paragraphs would serialize as an
-      // ordinary two-LF separator and disappear on the next read unless it
-      // is carried explicitly. Runs of two or more hard-break empty lines
-      // already have an unambiguous LF spelling in pure Markdown.
-      auto style = pure ? QString() : paragraphStyle(b);
-      if (b.length() == 1 && body && bodyLine(b.previous()) && bodyLine(b.next()) &&
-          b.blockFormat().boolProperty(BlockMeta::HardBreak)) {
-        QTextBlock before = b.previous();
-        while (before.isValid() && before.length() == 1 && bodyLine(before))
-          before = before.previous();
-        QTextBlock after = b.next();
-        while (after.isValid() && after.length() == 1 && bodyLine(after))
-          after = after.next();
-        if (before.isValid() && after.isValid() &&
-            before.length() > 1 && after.length() > 1) {
-          bool hardRun = false;
-          if (pure) {
-            int count = 0;
-            bool allHard = true;
-            for (auto x = before.next(); x.isValid() && x != after; x = x.next()) {
-              ++count;
-              allHard &= x.blockFormat().boolProperty(BlockMeta::HardBreak);
-            }
-            hardRun = count >= 2 && allHard &&
-                      before.blockFormat().boolProperty(BlockMeta::HardBreak);
-          }
-          if (!pure || !hardRun)
-            style = "<span data-guidance-block style=\"\"></span>";
-        }
-      }
+    if (!pure) {
+      const auto style = paragraphStyle(b);
       if (!style.isEmpty())
         replacements << Replacement{b.position(), 0, style};
     }
@@ -2067,8 +2072,12 @@ inline QString write(QTextDocument *doc, bool pure = false) {
       }
     }
     if (body) {
-      const bool hard = b.blockFormat().boolProperty(BlockMeta::HardBreak) && bodyLine(b.next());
-      if (hard || hasLink || b.length() > 60)
+      bool hard = b.blockFormat().boolProperty(BlockMeta::HardBreak) && bodyLine(b.next());
+      if (emptyInRun)
+        hard = true;
+      else if (beforeEmptyRun)
+        hard = false;
+      if (emptyInRun || beforeEmptyRun || hard || hasLink || b.length() > 60)
         replacements << Replacement{b.position() + b.length() - 1, 0, {}, false, true, hard};
     }
   }
@@ -2217,6 +2226,19 @@ inline QString write(QTextDocument *doc, bool pure = false) {
     result = SourceFormat::format(result, false, alignments);
     if (!pure)
       TableCss::insert(result, tables(sourceDoc));
+  }
+  // Trailing empty body paragraphs stay one LF each at EOF; Qt's Markdown
+  // writer would otherwise collapse them to a fixed paragraph separator.
+  int trailingEmpty = 0;
+  auto trailing = sourceDoc->lastBlock();
+  while (trailing.isValid() && trailing.length() == 1 && bodyLine(trailing)) {
+    ++trailingEmpty;
+    trailing = trailing.previous();
+  }
+  if (trailingEmpty && trailing.isValid() && trailing.length() > 1 && bodyLine(trailing)) {
+    while (result.endsWith('\n'))
+      result.chop(1);
+    result += QString(trailingEmpty, '\n');
   }
   return result;
 }

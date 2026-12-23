@@ -40,7 +40,7 @@ int run(int argc, char **argv) {
     QApplication::sendEvent(page, &query);
     return query.value(Qt::ImFont).value<QFont>().family();
   };
-  const QString a = "纯洁干净的Markdown", b = "无添加，无污染";
+  const QString a = "示例文本Markdown", b = "第二行正文";
   auto verify = [&] {
     auto *doc = page->document();
     check(doc->blockCount() == 2 && doc->begin().text() == a && doc->lastBlock().text() == b,
@@ -54,11 +54,11 @@ int run(int argc, char **argv) {
           "one paragraph gap after Return, including after reopening");
     const auto md = Markdown::write(doc, true);
     std::cerr << "body=[" << md.toStdString() << "]\n";
-    check(md == a + "\n" + b, "one bare newline without trailing spaces");
+    check(md == a + "\n\n" + b, "new paragraph uses a bare two-LF separator");
   };
   ed->load("", "");
   page->setFocus();
-  commit("纯洁干净的");
+  commit("示例文本");
   check(inputFont() == fonts.latin, "input font after Chinese");
   QInputMethodEvent preedit("mark", {});
   QApplication::sendEvent(page, &preedit);
@@ -74,7 +74,7 @@ int run(int argc, char **argv) {
   check(inputFont() == fonts.latin, "input font after second line");
   auto *doc = page->document();
   check(doc->find("Markdown").charFormat().fontFamilies().toStringList().contains(fonts.latin) &&
-            doc->find("纯洁").charFormat().fontFamilies().toStringList().contains(fonts.primary),
+            doc->find("示例").charFormat().fontFamilies().toStringList().contains(fonts.primary),
         "committed script fonts");
   const auto dir = qEnvironmentVariable("GUIDANCE_GRID_SHOTS");
   if (!dir.isEmpty())
@@ -137,7 +137,7 @@ int run(int argc, char **argv) {
   page->redoWithCursor();
   checkMiddleGap();
   const auto saved = Markdown::write(page->document());
-  check(saved.contains("。</span>\n<span"), "a single LF separates styled paragraphs");
+  check(saved.contains("。</span>\n\n<span"), "two LFs separate newly split styled paragraphs");
   ed->load(saved, RichDocument::write(page->document()));
   checkMiddleGap();
   const QString longLine = QString("the quick brown fox ").repeated(18).trimmed();
@@ -168,7 +168,7 @@ int run(int argc, char **argv) {
   ed->load("leftRIGHTend", "");
   page->setTextCursor(page->document()->find("RIGHT"));
   QTest::keyClick(page, Qt::Key_Return);
-  check(Markdown::write(page->document(), true) == "left\nend", "replace selection with one LF");
+  check(Markdown::write(page->document(), true) == "left\n\nend", "replace selection with two-LF paragraph split");
   page->undoWithCursor();
   check(page->toPlainText() == "leftRIGHTend", "undo line and selection together");
   ed->load("left", "");
@@ -178,7 +178,7 @@ int run(int argc, char **argv) {
     check(Markdown::write(page->document(), true) == "left" + QString(n, '\n'), "exact final LF count");
   }
   commit("right");
-  check(Markdown::write(page->document(), true) == "left\n\n\nright", "preserve empty lines");
+  check(Markdown::write(page->document(), true) == "left\n\n\n\nright", "preserve empty lines");
   ed->load("left\n\n\nright", "");
   check(Markdown::write(page->document(), true)=="left\n\n\nright", "reopen consecutive empty lines");
   const auto mixed = longLine + " $x$ " + longLine + " `code` last\nnext";

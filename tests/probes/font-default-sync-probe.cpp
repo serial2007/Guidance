@@ -184,10 +184,10 @@ int run(int argc,char**argv){
   ed->load("", "");
   auto *web = new QMimeData;
   web->setHtml("<div style=\"font-family:'Web Sans',sans-serif;font-size:18px\">"
-               "<h2>一、基本定義</h2><p>在<strong>人際互動</strong>中</p>"
-               "<ul><li><strong>正情緒價值</strong>：讓對方感到舒適</li>"
-               "<li>負情緒價值</li></ul><h2>二、核心特徵</h2>"
-               "<ol><li><strong>雙向性</strong>與互動性 ABC</li></ol></div>");
+               "<h2>一、基本定義</h2><p>在<strong>資料結構</strong>中</p>"
+               "<ul><li><strong>線性表</strong>：元素按順序排列</li>"
+               "<li>非線性結構</li></ul><h2>二、核心特徵</h2>"
+               "<ol><li><strong>有序性</strong>與關聯性 ABC</li></ol></div>");
   app.clipboard()->setMimeData(web);
   page->pasteRich();
   app.processEvents();
@@ -195,30 +195,30 @@ int run(int argc,char**argv){
     FontMeta::restoreFamilies(f);
     return f.fontFamilies().toStringList().contains("Web Sans");
   };
-  req(webFont(page->document()->find("雙向性").charFormat()), "rich paste imports web font");
-  page->setTextCursor(page->document()->find("雙向性"));
+  req(webFont(page->document()->find("有序性").charFormat()), "rich paste imports web font");
+  page->setTextCursor(page->document()->find("有序性"));
   choose("<默认>");
   ed->load(Markdown::write(page->document()), RichDocument::write(page->document()));
   app.processEvents();
-  auto item = page->document()->find("雙向性");
+  auto item = page->document()->find("有序性");
   req(item.charFormat().boolProperty(FontMeta::AutoFamily) && !webFont(item.charFormat()) &&
-      webFont(item.blockCharFormat()) && webFont(page->document()->find("互動性").charFormat()),
+      webFont(item.blockCharFormat()) && webFont(page->document()->find("關聯性").charFormat()),
       "partial reset preserves marker and unselected web font after reopening");
   page->setFocus();
   QTest::keyClick(page, Qt::Key_A, Qt::ControlModifier);
   choose("<默认>");
   auto verifyDefault = [&] {
     auto *doc = page->document();
-    for (const auto &word : {"基本定義", "人際互動", "正情緒價值", "舒適", "負情緒價值", "雙向性", "ABC"}) {
+    for (const auto &word : {"基本定義", "資料結構", "線性表", "排列", "非線性結構", "有序性", "ABC"}) {
       const auto hit = doc->find(word);
       const auto f = hit.charFormat();
       const auto expected = QString(word) == "ABC" ? fonts.latin : fonts.primary;
       req(!hit.isNull() && f.boolProperty(FontMeta::AutoFamily) &&
           f.fontFamilies().toStringList() == QStringList{expected}, word);
     }
-    req(doc->find("正情緒價值").charFormat().fontWeight() >= QFont::Bold &&
-        doc->find("雙向性").charFormat().fontWeight() >= QFont::Bold, "web emphasis preserved");
-    const auto bullet = doc->find("正情緒價值"), number = doc->find("雙向性");
+    req(doc->find("線性表").charFormat().fontWeight() >= QFont::Bold &&
+        doc->find("有序性").charFormat().fontWeight() >= QFont::Bold, "web emphasis preserved");
+    const auto bullet = doc->find("線性表"), number = doc->find("有序性");
     req(bullet.currentList() && number.currentList() &&
         bullet.blockCharFormat().fontFamilies().toStringList() == QStringList{fonts.primary} &&
         number.blockCharFormat().fontFamilies().toStringList() == QStringList{fonts.latin},
@@ -243,16 +243,16 @@ int run(int argc,char**argv){
   const QString missing = QFontDatabase::hasFamily("Google Sans Text")
       ? "Guidance Missing Web Typeface" : "Google Sans Text";
   QMimeData mime;
-  mime.setHtml(QString("<p>情<span style=\"font-family:'%1',sans-serif;background-color:#000000;"
-                       "color:#1f1f1f\">緒價值（Emotional Value）</span></p>").arg(missing));
+  mime.setHtml(QString("<p>架<span style=\"font-family:'%1',sans-serif;background-color:#000000;"
+                       "color:#1f1f1f\">構設計（Structured Design）</span></p>").arg(missing));
   page->pasteMime(&mime, WritingPage::Paste::Rich);
   app.processEvents();
   auto verifyWeb = [&] {
     d.activateWindow();
     app.processEvents();
     auto *doc = page->document();
-    const auto zh = doc->find("緒價值").charFormat();
-    const auto en = doc->find("Emotional").charFormat();
+    const auto zh = doc->find("構設計").charFormat();
+    const auto en = doc->find("Structured").charFormat();
     req(zh.fontFamilies().toStringList() == QStringList{primary} &&
         en.fontFamilies().toStringList() == QStringList{latin}, "local script fallback");
     req(zh.background().color() == QColor("#000000") && zh.background().style() != Qt::NoBrush &&
@@ -260,7 +260,7 @@ int run(int argc,char**argv){
     const auto md = Markdown::write(doc);
     req(md.count("font-family:" + missing) == 1 && md.contains("color:#1f1f1f") &&
         !md.contains("（无效）"), "logical web family with inline colors");
-    page->setTextCursor(doc->find("緒價值（Emotional Value）"));
+    page->setTextCursor(doc->find("構設計（Structured Design）"));
     page->setFocus();
     app.processEvents();
     auto *field = dynamic_cast<ElidedLineEdit *>(family->lineEdit());
@@ -281,7 +281,7 @@ int run(int argc,char**argv){
   auto copy = verifyWeb();
   ed->showSource(true);
   const auto source = ed->findChild<QMarkdownTextEdit *>()->toPlainText();
-  req(source.contains("color:#1f1f1f") && source.contains("緒價值（Emotional Value）"),
+  req(source.contains("color:#1f1f1f") && source.contains("構設計（Structured Design）"),
       "source includes web colors without script boundaries");
   ed->showSource(false);
   ed->load(Markdown::write(page->document()), RichDocument::write(page->document()));

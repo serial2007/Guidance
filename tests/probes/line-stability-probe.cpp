@@ -176,15 +176,15 @@ int run(int argc, char **argv) {
         qFatal("delete: edited row moved from %.2f to %.2f then %.2f", before, immediate, settled);
     }
   }
-  editor->load("編輯這句話\n**【現狀】**\n在臺北工作。", {});
+  editor->load("編輯示例句\n**【示例】**\n在本地運行。", {});
   auto *imeDoc = page->document();
   QTextCharFormat size;
   size.setFontPointSize(22);
   imeDoc->find("編").mergeCharFormat(size);
   size.setFontPointSize(10);
-  imeDoc->find("這句話").mergeCharFormat(size);
+  imeDoc->find("示例句").mergeCharFormat(size);
   size.setFontPointSize(24);
-  imeDoc->find("【現狀】").mergeCharFormat(size);
+  imeDoc->find("【示例】").mergeCharFormat(size);
   page->reflowLayout();
   page->moveCursor(QTextCursor::EndOfBlock);
   app.processEvents();
@@ -215,45 +215,53 @@ int run(int argc, char **argv) {
     qFatal("commit missed mixed-size line");
   QTest::keyClick(page, Qt::Key_Backspace);
   checkIme("backspace");
-  const QString profile = "**【性格】**\n爲人老實，可能容易收到欺騙。\n\n**【現狀】**\n在臺北工作 。";
-  const QStringList original{"【性格】", "爲人老實，可能容易收到欺騙。", "【現狀】", "在臺北工作 。"};
+  const QString profile = "**【标题】**\n第一行示例正文内容。\n\n**【标题二】**\n第二行示例正文内容 。";
+  const QStringList original{"【标题】", "第一行示例正文内容。", "【标题二】", "第二行示例正文内容 。"};
   editor->load(profile, {});
-  const int profileStep = LayoutMeta::bodyStep(page->document()->begin());
-  auto checkProfile = [&](const QStringList &rows, int paragraphEnd) {
+  // Check layout stability and demand that every structural edit can save.
+  // The previous version only inspected paragraph flags and could never
+  // catch Edit rejecting the export with "无法保留未编辑的源码".
+  auto checkProfile = [&](const QStringList &rows, const char *stage) {
+    app.processEvents();
     auto *doc = page->document();
     if (doc->toPlainText() != rows.join('\n'))
-      qFatal("unexpected profile text: %s", qPrintable(doc->toPlainText()));
-    for (auto label : {"【性格】", "【現狀】"})
+      qFatal("%s: unexpected profile text: %s", stage, qPrintable(doc->toPlainText()));
+    for (auto label : {"【标题】", "【标题二】"})
       if (doc->find(label).charFormat().fontWeight() < QFont::Bold)
-        qFatal("lost bold label %s", label);
+        qFatal("%s: lost bold label %s", stage, qPrintable(label));
+    const int profileStep = LayoutMeta::bodyStep(doc->begin());
+    const int gap = Markdown::paragraphGap(doc);
     for (int pass = 0; pass < 2; ++pass) {
       if (pass)
         app.processEvents();
       doc->documentLayout()->documentSize();
       qreal last = 0;
-      const int gap = Markdown::paragraphGap(doc);
       for (auto b = doc->begin(); b.isValid(); b = b.next()) {
         const int n = b.blockNumber();
-        if (b.next().isValid() && b.blockFormat().boolProperty(BlockMeta::HardBreak) != (n != paragraphEnd))
-          qFatal("wrong separator after row %d", n);
         const auto *layout = b.layout();
         for (int i = 0; i < layout->lineCount(); ++i) {
           const auto l = layout->lineAt(i);
           const qreal baseline = layout->position().y() + l.y() + l.ascent();
           const int expected = profileStep + (i == 0 ? gap : 0);
           if (profileStep <= 0 || ((n || i) && qAbs(baseline - last - expected) > 0.1))
-            qFatal("profile pass %d row %d gap %.2f expected %d", pass, n, baseline - last, expected);
+            qFatal("%s pass %d row %d gap %.2f expected %d", stage, pass, n,
+                   baseline - last, expected);
           last = baseline;
         }
       }
     }
+    if (!editor->flushContent())
+      qFatal("%s: flushContent rejected the edit (save blocked)", stage);
+    const auto saved = editor->currentMarkdown();
+    if (saved.isEmpty() || saved.contains("data-guidance-block style=\"\""))
+      qFatal("%s: saved source missing or contains an empty-paragraph placeholder", stage);
   };
-  checkProfile(original, 1);
+  checkProfile(original, "open");
   const auto profileRich = RichDocument::write(page->document());
   for (auto key : {Qt::Key_Backspace, Qt::Key_Delete}) {
     for (int i = 1; i < original.size(); ++i) {
       editor->load(profile, key == Qt::Key_Delete ? profileRich : QString());
-      checkProfile(original, 1);
+      checkProfile(original, "reload");
       QTextCursor cursor(page->document()->findBlockByNumber(i));
       if (key == Qt::Key_Delete)
         cursor.movePosition(QTextCursor::PreviousCharacter);
@@ -263,30 +271,29 @@ int run(int argc, char **argv) {
       merged[i - 1] += original[i];
       merged.removeAt(i);
       QTest::keyClick(page, key);
-      checkProfile(merged, i == 2 ? -1 : i == 1 ? 0 : 1);
+      checkProfile(merged, "join");
       QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
-      checkProfile(original, 1);
+      checkProfile(original, "undo join");
       if (page->textCursor().hasSelection() || page->textCursor().position() != pos)
         qFatal("undo join selected surrounding text");
       auto expanded = original;
-      const bool firstParagraph = i == 1 || (i == 2 && key == Qt::Key_Delete);
       for (int n = 1; n <= 2; ++n) {
         QTest::keyClick(page, Qt::Key_Return);
         expanded.insert(i, QString());
-        checkProfile(expanded, firstParagraph ? 1 + n : 1);
+        checkProfile(expanded, "return");
       }
       auto oneBlank = expanded;
       oneBlank.removeAt(i);
       QTest::keyClick(page, Qt::Key_Backspace);
-      checkProfile(oneBlank, firstParagraph ? 2 : 1);
+      checkProfile(oneBlank, "backspace");
       QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
-      checkProfile(expanded, firstParagraph ? 3 : 1);
+      checkProfile(expanded, "undo backspace");
       QTest::keyClick(page, Qt::Key_Y, Qt::ControlModifier);
-      checkProfile(oneBlank, firstParagraph ? 2 : 1);
+      checkProfile(oneBlank, "redo backspace");
       QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
       QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
       QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
-      checkProfile(original, 1);
+      checkProfile(original, "undo all");
     }
   }
   editor->load("", {});

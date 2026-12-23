@@ -254,7 +254,8 @@ int run(int argc, char **argv) {
     const auto top = view->cursorForPosition(edge);
     const auto line = top.block().text();
     const int y = view->cursorRect(top).top();
-    check(line.startsWith("paragraph ") && bar->value() > 0, "scrolled into document");
+    check((line.startsWith("paragraph ") || line.isEmpty()) && bar->value() > 0,
+          "scrolled into document");
     for (bool insert : {true, false}) {
       writer->setPlainText(insert ? "inserted above\nanother line\n" + lines : lines);
       action(x, "保存")->trigger();

@@ -18,15 +18,15 @@ int run(int argc, char **argv) {
   image.fill(Qt::cyan);
   const auto path = Formatting::saveAsset(image, QUrl::fromLocalFile(dir.path() + "/"));
   const auto picture = "![|201x214](" + path + ")";
-  const QString url = "https://en.wikipedia.org/wiki/Loneliness#cite_note-Bahrampour2021-15";
+  const QString url = "https://example.org/reference";
   const QString citation = "[[15]](" + url + ")";
   const auto text =
-      "孤<span style=\"font-family:inherit;font-size:12pt\">独长期以来一直是文学中的一个主题， "
+      "示<span style=\"font-family:inherit;font-size:12pt\">例标题文字说明， "
       "</span>" +
       citation +
-      " 其中包括美国前卫生局局长维韦克·穆尔蒂。\n\n"
+      " 正文引用说明。\n\n"
       "## 成<span style=\"font-family:Linux Libertine\">因</span>" +
-      picture + "\n\n\n托马斯·沃尔夫曾在一段常被引用的文字中写道。";
+      picture + "\n\n\n后续正文段落内容。";
   Editor editor;
   editor.resize(1000, 700);
   editor.setAssetDirectory(dir.path());
@@ -47,7 +47,7 @@ int run(int argc, char **argv) {
     auto illustration = heading.next();
     check(illustration.text() == QString(QChar::ObjectReplacementCharacter) &&
               !illustration.blockFormat().headingLevel() &&
-              illustration.next().text().startsWith("托马斯"),
+              illustration.next().text().startsWith("后续"),
           "one picture between heading and prose");
     const auto img = illustration.begin().fragment().charFormat().toImageFormat();
     check(img.name() == path && img.width() == 201 && img.height() == 214,

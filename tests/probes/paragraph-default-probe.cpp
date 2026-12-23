@@ -122,7 +122,7 @@ int run(int argc, char **argv) {
     spacing->activated(spacing->findText("137.5%"));
     action(d, "保存")->trigger();
     QFile saved(path);
-    check(saved.open(QIODevice::ReadOnly) && saved.readAll() == body + "\nnew" &&
+    check(saved.open(QIODevice::ReadOnly) && saved.readAll() == body + "\n\nnew" &&
           !QFile::exists(path + ".html"), "plain Markdown stays portable");
     check(d.close(), "close");
   }

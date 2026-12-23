@@ -296,9 +296,18 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
             !(next < last && lines[next].contains('|') &&
               !separator(row(lines[next+1]), false).isEmpty()))) {
           output << line + lineBreak + "  ";
-          for (++i; i < next; ++i)
-            output << (i == last ? lineBreak : lineBreak + "  ");
-          --i;
+          if (next > last) {
+            // At EOF every additional LF is one trailing empty paragraph.
+            for (++i; i < next; ++i)
+              output << (i == last ? lineBreak : lineBreak + "  ");
+            --i;
+          } else {
+            // Between prose paragraphs, "\n\n" is the ordinary separator
+            // and each extra LF is one empty paragraph.
+            for (int n = next - i - 2; n > 0; --n)
+              output << lineBreak + "  ";
+            i = next - 1;
+          }
           continue;
         }
       }

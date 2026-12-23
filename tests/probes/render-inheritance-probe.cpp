@@ -40,7 +40,7 @@ int run(int argc, char **argv) {
     qFatal("missing action %s", qPrintable(name));
   };
   editor->setPureMarkdownMode(false);
-  const QStringList rows{"割に　利口", "利口な立ち回って課長になる", "バック　メンバー",
+  const QStringList rows{"辞書　検索", "日本語の文章を表示する", "バック　メンバー",
                          "命令　登山（とざん）　面皰（にきび）", "バク", "cっっdf", "ｄｓっｄ", "っっっｄ"};
   auto checkGrid = [&](int percent) {
     auto *doc = page->document();

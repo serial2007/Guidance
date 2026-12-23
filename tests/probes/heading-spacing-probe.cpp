@@ -46,17 +46,17 @@ int run(int argc,char**argv){
  auto bf=page->document()->begin().blockFormat();req(bf.headingLevel()==0,"normal style resets level");
   req(bf.topMargin()<1,"normal style top margin reset");
   const QString original =
-    "**遇到的问题**\n\n"
-    "- 但 stream 同步时报 `507015`,日志显示 MTE DDR 地址越界\n"
-    "- 判断：问题在 kernel workspace 使用方式 \n\n"
-    "**解决方案**\n\n"
-    "- 参考官方 `ops-math` 中结构相近的 `math/add_lora`\n"
-    "- NTT kernel 使用了用户 workspace， tiling 阶段只包含用户 workspace 大小";
+    "**第一组**\n\n"
+    "- 示例条目 `A1` 说明\n"
+    "- 示例条目 `A2` 补充 \n\n"
+    "**第二组**\n\n"
+    "- 示例条目 `B1` 说明\n"
+    "- 示例条目 `B2` 补充";
   ed->setPureMarkdownMode(true);
   auto verify = [&] {
     app.processEvents();
     auto *doc = page->document();
-    auto c = doc->find("解决方案");
+    auto c = doc->find("第二组");
     auto b = c.block();
     req(!c.isNull() && c.charFormat().fontWeight()>=QFont::Bold &&
         !b.textList() && b.previous().textList() && b.next().textList(),
@@ -75,7 +75,7 @@ int run(int argc,char**argv){
         "visible separation before and after solution");
     req(qAbs(gap(b.previous().previous()) - 2) < 0.5 && qAbs(gap(b.next()) - 2) < 0.5,
         "compact inside lists");
-    req(Markdown::write(doc,true).contains("\n\n**解决方案**\n\n- "), "keep both source blank lines");
+    req(Markdown::write(doc,true).contains("\n\n**第二组**\n\n- "), "keep both source blank lines");
   };
   ed->load(original,"");
   verify();
@@ -86,7 +86,7 @@ int run(int argc,char**argv){
   verify();
   auto *raw=findAction(&d,"源码");
   raw->trigger();
-  req(ed->findChild<QMarkdownTextEdit*>()->toPlainText().contains("\n\n**解决方案**\n\n- "),
+  req(ed->findChild<QMarkdownTextEdit*>()->toPlainText().contains("\n\n**第二组**\n\n- "),
       "source view keeps both gaps");
   raw->trigger();
   verify();
