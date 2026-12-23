@@ -76,9 +76,9 @@ int run(int argc, char **argv) {
               doc.begin().next().text().isEmpty() &&
               doc.lastBlock().text() == "right",
           "legacy placeholder still parses as one empty paragraph");
-    check(Markdown::write(&doc, true) == "left\n\n\nright" &&
-              Markdown::write(&doc, false) == "left\n\n\nright",
-          "legacy placeholder writes as unified newlines");
+    check(Markdown::write(&doc, true) == legacy &&
+              Markdown::write(&doc, false) == legacy,
+          "legacy placeholder keeps its original spelling");
     check(dumpBlocks(doc).contains("h1 | '' h1"),
           "legacy placeholder retains empty paragraph boundary");
   }

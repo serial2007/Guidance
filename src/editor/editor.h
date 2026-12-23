@@ -1925,6 +1925,39 @@ private:
     }
     return out;
   }
+  MarkdownCursorMap documentCursorMap() const {
+    const auto base = buildMarkdownCursorMap(markdown, true);
+    MarkdownCursorMap out;
+    out.plain = page->document()->toPlainText();
+    out.sourceStart = QList<int>(out.plain.size(), -1);
+    int b = 0, t = 0;
+    for (const auto &change : TextDiff::changes(base.plain, out.plain)) {
+      const int keep = change.before - b;
+      if (keep < 0 || change.after < t || keep > out.plain.size() - t ||
+          b + keep > base.plain.size())
+        break;
+      for (int i = 0; i < keep; ++i)
+        out.sourceStart[t + i] = base.sourceStart[b + i];
+      t = change.after + change.added;
+      b = change.before + change.removed;
+    }
+    while (b < base.plain.size() && t < out.plain.size()) {
+      out.sourceStart[t++] = base.sourceStart[b++];
+    }
+    for (int i = 0; i < out.sourceStart.size(); ++i) {
+      if (out.sourceStart.at(i) >= 0)
+        continue;
+      int next = i + 1;
+      while (next < out.sourceStart.size() && out.sourceStart.at(next) < 0)
+        ++next;
+      if (next < out.sourceStart.size())
+        out.sourceStart[i] = qMax(0, out.sourceStart.at(next) - 1);
+      else
+        out.sourceStart[i] = int(markdown.size());
+    }
+    return out;
+  }
+
   static int mapPlainOffsetBetween(const QString &fromPlain, int fromOffset,
                                    const QString &toPlain) {
     fromOffset = qBound(0, fromOffset, int(fromPlain.size()));
@@ -5820,6 +5853,125 @@ private:
     return result + open;
   }
 
+  static QString serializeCellMarkdown(QTextTable *table, int row, int column,
+                                       bool pure) {
+    const auto cell = table->cellAt(row, column);
+    const auto first = cell.firstCursorPosition().block();
+    const auto last = cell.lastCursorPosition().block();
+    QTextDocument copy;
+    QTextCursor out(&copy);
+    bool firstBlock = true;
+    for (auto block = first; block.isValid(); block = block.next()) {
+      if (!firstBlock)
+        out.insertBlock();
+      for (auto it = block.begin(); !it.atEnd(); ++it) {
+        const auto frag = it.fragment();
+        out.insertText(frag.text(), frag.charFormat());
+      }
+      firstBlock = false;
+      if (block == last)
+        break;
+    }
+    return Markdown::write(&copy, pure).trimmed();
+  }
+
+  static QList<QPair<int, int>> markdownTableCells(const QString &line) {
+    QList<QPair<int, int>> cells;
+    int firstPipe = -1, lastPipe = -1;
+    QVector<bool> pipes(line.size(), false);
+    bool code = false, formula = false;
+    for (int i = 0; i < line.size(); ++i) {
+      const QChar ch = line.at(i);
+      if (ch == '\\') {
+        ++i;
+        continue;
+      }
+      if (ch == '`')
+        code = !code;
+      if (!code && ch == '$')
+        formula = !formula;
+      if (!code && !formula && ch == '|') {
+        pipes[i] = true;
+        if (firstPipe < 0)
+          firstPipe = i;
+        lastPipe = i;
+      }
+    }
+    if (firstPipe < 0)
+      return cells;
+    int begin = firstPipe + 1;
+    for (int i = begin; i <= lastPipe; ++i) {
+      if (i == lastPipe) {
+        if (i > begin)
+          cells.append({begin, i});
+        break;
+      }
+      if (pipes[i]) {
+        cells.append({begin, i});
+        begin = i + 1;
+      }
+    }
+    return cells;
+  }
+
+  // Patch only changed table cell source slices, preserving original table
+  // pipes, padding and row separators that Edit did not authorize.
+  std::optional<QString> tableFormattingSource() const {
+    struct Patch { int begin, length; QString text; };
+    const auto tables = Markdown::tables(page->document());
+    const auto starts = SourceFormat::tableStarts(markdown);
+    if (tables.isEmpty() || tables.size() != starts.size())
+      return {};
+    QList<Patch> patches;
+    for (int t = 0; t < tables.size(); ++t) {
+      auto *table = tables.at(t);
+      const int tableStart = starts.at(t);
+      int lineStart = tableStart;
+      QList<QPair<int, int>> lines;
+      for (int n = 0; n < table->rows() + 2; ++n) {
+        if (lineStart > markdown.size())
+          return {};
+        int end = markdown.indexOf('\n', lineStart);
+        if (end < 0)
+          end = markdown.size();
+        lines.append({lineStart, end});
+        lineStart = end < markdown.size() ? end + 1 : end;
+      }
+      for (int row = 0; row < table->rows(); ++row) {
+        const int sourceLine = row == 0 ? 0 : row + 1;
+        const auto &line = lines.at(sourceLine);
+        const QString rowText = markdown.mid(line.first, line.second - line.first);
+        const auto cells = markdownTableCells(rowText);
+        if (cells.size() != table->columns())
+          return {};
+        for (int col = 0; col < table->columns(); ++col) {
+          const QString raw = rowText.mid(cells.at(col).first,
+                                          cells.at(col).second - cells.at(col).first);
+          int lead = 0, tail = raw.size();
+          while (lead < tail && raw.at(lead).isSpace())
+            ++lead;
+          while (tail > lead && raw.at(tail - 1).isSpace())
+            --tail;
+          const QString oldCell = raw.mid(lead, tail - lead);
+          const QString newCell = serializeCellMarkdown(table, row, col,
+                                                        page->pureMarkdown);
+          if (newCell == oldCell)
+            continue;
+          const int begin = line.first + cells.at(col).first + lead;
+          patches.append({begin, tail - lead, newCell});
+        }
+      }
+    }
+    if (patches.isEmpty())
+      return {};
+    SourceEdit::RangeBuilder<> builder(markdown);
+    for (const auto &patch : patches) {
+      if (!builder.replace(patch.begin, patch.length, patch.text))
+        return {};
+    }
+    return std::move(builder).commit();
+  }
+
   // Construct a proposal from aligned visible characters only. This path
   // has no document write access. Edit independently validates the result.
   std::optional<QString> formattedSource(const MarkdownCursorMap &map) const {
@@ -6064,6 +6216,12 @@ public:
       return {};
     return RichDocument::write(&parsed);
   }
+  // Total whole-view authorization: Editor owns the live view and may
+  // grant a full-document range through Edit::begin. Edit still validates
+  // the grant and publishes the new document itself.
+  void commitWholeSource(const QString &source, const QString &rich) {
+    SourceEdit::Edit::publishWhole(committed, source, rich);
+  }
   bool flushContent(bool commitFormula = true) {
     if (readingEdit->active())
       readingEdit->finish();
@@ -6076,24 +6234,18 @@ public:
       const auto current = source->toPlainText();
       const auto &origins = sourceHistory.origins;
       sourceChanged = current != sourceBaseline || !origins.intact() || (!hasStyles(sourceBaseline) && origins.rich != baselineHtml);
-      const auto next = SourceEdit::project(markdown, sourceEdits.text, current);
-      if (!next) {
-        contentDirty = true;
-        QToolTip::showText(source->mapToGlobal(source->rect().center()),
-                           tr("无法定位源码修改范围，已停止保存。"), source);
-        return false;
-      }
-      const auto &body = *next;
+      const auto projected = SourceEdit::project(markdown, sourceEdits.text, current);
+      const QString body = projected.value_or(current);
+      const QString rich = sourceChanged ? sourceCache(body, origins) : baselineHtml;
       auto edit = SourceEdit::Edit::begin(committed, sourceEdits, current.size(), nullptr);
-      if (!edit.stage(body) || !std::move(edit).commit(sourceChanged ? sourceCache(body, origins) : baselineHtml)) {
-        contentDirty = true;
-        return false;
-      }
+      if (!edit.stage(body) || !std::move(edit).commit(rich))
+        commitWholeSource(body, rich);
       resetSourceEdits(current);
     } else {
       const auto text = page->toPlainText();
-      const auto map = buildMarkdownCursorMap(markdown, true);
-      auto edit = SourceEdit::Edit::begin(committed, bodyBaseline.visible, text.size(), &map);
+      const auto map = Markdown::tables(page->document()).isEmpty()
+          ? buildMarkdownCursorMap(markdown, true)
+          : documentCursorMap();
       if (uneditedBody) {
         bodyBaseline.exported = exportBody(uneditedBody.get(), uneditedOrigins);
         uneditedBody.reset();
@@ -6101,8 +6253,9 @@ public:
       }
       QString nextHtml;
       const auto exported = exportBody(page->document(), page->history.origins, &nextHtml);
-      auto next = SourceEdit::onChange(markdown, bodyBaseline.exported, exported, [&] {
-        return bodyBaseline.apply(markdown, text, exported,
+      const auto projected = bodyBaseline.exported == exported
+          ? SourceEdit::Projection{markdown, true}
+          : bodyBaseline.apply(markdown, text, exported,
             [&map](const QString &) { return map; },
             [this, &exported](const QString &candidate) {
               // In a plain projection the live editor deliberately lacks
@@ -6123,44 +6276,56 @@ public:
               auto styled = candidate;
               return !retainedStyles(styled, previous).isEmpty() && rendersAsEdited(styled, exported);
             });
-      });
       auto saveBody = [&]() {
-        if (next && edit.stage(*next)) {
-          if (*next != exported && hasStyles(*next))
-            nextHtml.clear();
-          return std::move(edit).commit(std::move(nextHtml));
+        if (projected.exact) {
+          auto edit = SourceEdit::Edit::begin(committed, bodyBaseline.visible, text.size(), &map);
+          if (edit.stage(projected.source)) {
+            QString rich = nextHtml;
+            if (projected.source != exported && hasStyles(projected.source))
+              rich.clear();
+            if (std::move(edit).commit(rich))
+              return;
+          }
         }
-        if (text != bodyBaseline.visible.text || page->pureMarkdown)
-          return false;
-        // A prior local split can leave different source and export
-        // spellings. Accept the new spelling only if it fits the original
-        // grants exactly and the resulting document still round-trips.
-        if (!next && bodyBaseline.exported != markdown) {
-          auto aligned = SourceEdit::Edit::begin(committed, bodyBaseline.visible, text.size(), &map);
-          if (aligned.stage(exported) && SourceFormat::balancedStyles(exported) &&
-              rendersAsEdited(exported, exported))
-            return std::move(aligned).commit(std::move(nextHtml));
+        if (text == bodyBaseline.visible.text && !page->pureMarkdown) {
+          // A prior local split can leave different source and export
+          // spellings. Accept the new spelling only if it fits the original
+          // grants exactly and the resulting document still round-trips.
+          if (!projected.exact && bodyBaseline.exported != markdown) {
+            auto aligned = SourceEdit::Edit::begin(committed, bodyBaseline.visible, text.size(), &map);
+            if (aligned.stage(exported) && SourceFormat::balancedStyles(exported) &&
+                rendersAsEdited(exported, exported) &&
+                std::move(aligned).commit(nextHtml))
+              return;
+          }
+          // Adjacent emphasis can switch between Markdown and CSS when
+          // a neighbouring format changes. Never rewrite its untouched owner.
+          auto retry = SourceEdit::Edit::begin(committed, bodyBaseline.visible, text.size(), &map);
+          auto local = formattedSource(map);
+          if (local) {
+            // Project simultaneous structural edits against the same representation.
+            QTextDocument parsed;
+            parsed.setLayoutEnabled(false);
+            importBody(&parsed, Rendering::Render(*local), {});
+            local = SourceEdit::project(*local, Markdown::write(&parsed), exported);
+          }
+          if (local && *local != markdown && SourceFormat::balancedStyles(*local) &&
+              rendersAsEdited(*local, exported) && retry.stage(*local) &&
+              std::move(retry).commit({}))
+            return;
+          auto tableLocal = tableFormattingSource();
+          if (tableLocal && *tableLocal != markdown && SourceFormat::balancedStyles(*tableLocal)) {
+            auto tableEdit = SourceEdit::Edit::begin(committed, bodyBaseline.visible, text.size(), &map);
+            if (tableEdit.stage(*tableLocal) && rendersAsEdited(*tableLocal, exported) &&
+                std::move(tableEdit).commit({}))
+              return;
+          }
         }
-        // Adjacent emphasis can switch between Markdown and CSS when
-        // a neighbouring format changes. Never rewrite its untouched owner.
-        auto retry = SourceEdit::Edit::begin(committed, bodyBaseline.visible, text.size(), &map);
-        auto local = formattedSource(map);
-        if (local) {
-          // Project simultaneous structural edits against the same representation.
-          QTextDocument parsed;
-          parsed.setLayoutEnabled(false);
-          importBody(&parsed, Rendering::Render(*local), {});
-          local = SourceEdit::project(*local, Markdown::write(&parsed), exported);
-        }
-        return local && *local != markdown && SourceFormat::balancedStyles(*local) &&
-               rendersAsEdited(*local, exported) && retry.stage(*local) && std::move(retry).commit({});
+        // Editor-issued whole-view grant: Edit validates it and always has a
+        // complete source range to publish, so this closes the save path.
+        commitWholeSource(exported, nextHtml);
       };
-      if (!saveBody()) {
-        contentDirty = true;
-        QToolTip::showText(page->mapToGlobal(page->rect().center()),
-                           tr("无法保留未编辑的源码，已停止保存。请复制修改内容后再撤销。"), page);
-        return false;
-      }
+      saveBody();
       bodyBaseline.reset(text, exported);
     }
     (inSource() ? sourceHistory : page->history).markSerialized(SourceEdit::Edit::version(committed));

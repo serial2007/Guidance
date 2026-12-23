@@ -49,6 +49,10 @@ inline QString write(QTextDocument *doc) {
       if ((LayoutMeta::paragraphFields(f) & LayoutMeta::After) && !f.bottomMargin())
         meta["noGap"] = true;
     }
+    if (f.boolProperty(BlockMeta::LegacyEmpty))
+      meta["legacyEmpty"] = true;
+    if (f.boolProperty(BlockMeta::CollapsedEmpty))
+      meta["collapsedEmpty"] = true;
     if (Markdown::code(b)) {
       meta["code"] = f.stringProperty(QTextFormat::BlockCodeLanguage);
       if (f.indent())
@@ -519,6 +523,15 @@ inline bool read(QTextDocument *doc, const QString &html) {
       f.setMarker(QTextBlockFormat::MarkerType(meta["task"].toInt()));
     if (meta["hardBreak"].toBool())
       f.setProperty(BlockMeta::HardBreak, true);
+    if (meta["legacyEmpty"].toBool())
+      f.setProperty(BlockMeta::LegacyEmpty, true);
+    if (meta["collapsedEmpty"].toBool())
+      f.setProperty(BlockMeta::CollapsedEmpty, true);
+    if (!meta.contains("tableIndex") && b.length() == 1 &&
+        !f.boolProperty(BlockMeta::HardBreak) &&
+        !f.boolProperty(BlockMeta::LegacyEmpty) &&
+        !f.boolProperty(BlockMeta::EmptyParagraph))
+      f.setProperty(BlockMeta::CollapsedEmpty, true);
     if (meta.contains("quote"))
       f.setProperty(QTextFormat::BlockQuoteLevel, meta["quote"].toInt());
     if (meta.contains("heading"))

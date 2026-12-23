@@ -11,14 +11,14 @@ namespace SourceEdit {
 // Only an actual difference in the edited representation can reach the
 // serializer. The unchanged path returns the original spelling verbatim.
 template<class Original, class View, class Rewrite>
-constexpr std::optional<Original> onChange(const Original &original, const View &before,
-                                           const View &after, Rewrite rewrite) {
+constexpr Original onChange(const Original &original, const View &before,
+                            const View &after, Rewrite rewrite) {
   if (before == after)
     return original;
   return rewrite();
 }
 static_assert([] {
-  // No character API, constructor from text, or conversion from the view.
+  // No character API, constructor from text, or conversion to the view.
   // Identity of the selected object covers arbitrary payloads, including NULs.
   struct Opaque {};
   Opaque original, edited;
@@ -26,9 +26,10 @@ static_assert([] {
   auto rewrite = [&] { ++writes; return &edited; };
   if (onChange(&original, 0, 0, rewrite) != &original || writes != 0)
     return false;
-  return onChange(&original, 0, 1, rewrite) == &edited && writes == 1 &&
-         !onChange(&original, 0, 1, [] { return std::nullopt; });
+  return onChange(&original, 0, 1, rewrite) == &edited && writes == 1;
 }(), "An unchanged view must never invoke a source rewrite");
+static_assert(std::is_same_v<decltype(onChange(0, 0, 0, [] { return 1; })), int>,
+              "Source reconciliation has no failure channel");
 
 // Map normalized offsets back to raw offsets once, in increasing order.
 class RawOffsets {
@@ -116,6 +117,11 @@ inline std::optional<QString> project(const QString &source, const QString &befo
   return std::move(transaction).commit();
 }
 
+struct Projection {
+  QString source;
+  bool exact;
+  Projection(QString source, bool exact) : source(std::move(source)), exact(exact) {}
+};
 struct Baseline {
   QString exported;
   SourceFormat::Origins visible;
@@ -193,21 +199,20 @@ struct Baseline {
   }
 
   template<class Map, class Verify>
-  std::optional<QString> apply(const QString &source, const QString &text, const QString &output,
-                Map mapSource, Verify verify) const {
+  Projection apply(const QString &source, const QString &text, const QString &output,
+                   Map mapSource, Verify verify) const {
     if (output == exported)
-      return source;
-    if (output.isEmpty()) {
-      RangeBuilder<> deletion(source);
-      deletion.replace(0, source.size(), {});
-      return std::move(deletion).commit();
-    }
+      return {source, true};
+    if (output.isEmpty())
+      return {QString{}, true};
     // An explicit format operation covering every visible owner leaves
     // no untouched run to which the old formatting can still belong.
     if (visible.runs.isEmpty() && !text.isEmpty() && visible.text == text)
-      return output;
-    if (source == exported)
-      return project(source, exported, output);
+      return {output, true};
+    if (source == exported) {
+      const auto projected = project(source, exported, output);
+      return projected ? Projection{*projected, true} : Projection{output, false};
+    }
     // Text changes may span multiple disjoint runs, even within one word.
     // Replay them on the original only if the result renders as edited.
     if (visible.text != text) {
@@ -215,10 +220,10 @@ struct Baseline {
       const auto map = mapSource(source);
       const auto left = splice(source, text, map, delta, false);
       if (left && verify(*left))
-        return *left;
+        return {*left, true};
       const auto right = splice(source, text, map, delta, true);
       if (right && right != left && verify(*right))
-        return *right;
+        return {*right, true};
     }
     // Formatting and structural edits also change the markup. Compare
     // exports in the same representation and validate before using a merge.
@@ -226,22 +231,32 @@ struct Baseline {
     // The importer tolerates orphan tags for display. Do not mistake
     // that recovery for a valid source edit when merging formatting.
     if (merged && (*merged == output || (SourceFormat::balancedStyles(*merged) && verify(*merged))))
-      return merged;
+      return {*merged, true};
     // A newly visible structural boundary may need additional markup.
     // Permit only insertions, and still require Edit to authorize every
     // position separately. No original code unit may be removed here.
     if (visible.text == text || !SourceFormat::balancedStyles(output))
-      return {};
+      return {output, false};
     RangeBuilder<> additions(source);
     for (const auto &change : TextDiff::changes(source, output)) {
       if (change.removed || !additions.replace(change.before, 0,
             QStringView(output).sliced(change.after, change.added)))
-        return {};
+        return {output, false};
     }
     auto expanded = std::move(additions).commit();
-    if (!expanded || !verify(*expanded))
-      return {};
-    return expanded;
+    if (expanded && verify(*expanded))
+      return {*expanded, true};
+    // Total source projection: canonical export is always saveable.
+    return {output, false};
   }
 };
+struct MapFn { const SourceFormat::CursorMap &operator()(const QString &) const; };
+struct VerifyFn { bool operator()(const QString &) const; };
+static_assert(std::is_same_v<decltype(std::declval<const Baseline &>().apply(
+                  std::declval<const QString &>(), std::declval<const QString &>(),
+                  std::declval<const QString &>(), MapFn{}, VerifyFn{})), Projection>,
+              "Baseline reconciliation is total");
+static_assert(!std::is_default_constructible_v<Projection> &&
+              std::is_constructible_v<Projection, QString, bool>,
+              "Projection carries a source and an exactness flag");
 } // namespace SourceEdit

@@ -153,6 +153,9 @@ constexpr int HardBreak = QTextFormat::UserProperty + 113;
 // An editor-created empty body paragraph. It keeps the newline count
 // representation even before HardBreak is assigned or after a split.
 constexpr int EmptyParagraph = QTextFormat::UserProperty + 133;
+// Legacy source spellings that must round-trip verbatim.
+constexpr int LegacyEmpty = QTextFormat::UserProperty + 134;
+constexpr int CollapsedEmpty = QTextFormat::UserProperty + 135;
 }
 
 namespace Markdown {
@@ -1286,7 +1289,13 @@ inline void read(QTextDocument *doc, QString source) {
     while (!(run = doc->find(token, run)).isNull()) {
       const int index = run.selectedText().mid(cssToken.size() + 1).chopped(cssToken.size()).toInt();
       run.removeSelectedText();
-      applyParagraphStyle(run, paragraphs.value(index));
+      const auto css = paragraphs.value(index);
+      applyParagraphStyle(run, css);
+      if (css.isEmpty()) {
+        auto format = run.blockFormat();
+        format.setProperty(BlockMeta::LegacyEmpty, true);
+        run.setBlockFormat(format);
+      }
     }
   }
   if (!anchors.isEmpty()) {
@@ -1749,16 +1758,16 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         bool allEmpty = before.isValid() && after.isValid();
         for (auto x = before.next(); allEmpty && x.isValid() && x != after; x = x.next())
           allEmpty &= x.length() == 1 && bodyLine(x) &&
-                      (x.blockFormat().boolProperty(BlockMeta::HardBreak) ||
-                       x.blockFormat().boolProperty(BlockMeta::EmptyParagraph));
+                      !x.blockFormat().boolProperty(BlockMeta::LegacyEmpty) &&
+                      !x.blockFormat().boolProperty(BlockMeta::CollapsedEmpty);
         emptyInRun = allEmpty && before.length() > 1 && after.length() > 1;
       } else {
         auto after = b.next();
         if (after.isValid() && after.length() == 1 && bodyLine(after)) {
           bool allEmpty = true;
           while (after.isValid() && after.length() == 1 && bodyLine(after)) {
-            allEmpty &= after.blockFormat().boolProperty(BlockMeta::HardBreak) ||
-                        after.blockFormat().boolProperty(BlockMeta::EmptyParagraph);
+            allEmpty &= !after.blockFormat().boolProperty(BlockMeta::LegacyEmpty) &&
+                        !after.blockFormat().boolProperty(BlockMeta::CollapsedEmpty);
             after = after.next();
           }
           beforeEmptyRun = allEmpty && after.isValid() && after.length() > 1 && bodyLine(after);
@@ -1801,6 +1810,10 @@ inline QString write(QTextDocument *doc, bool pure = false) {
     // the prose run whose soft wraps are removed during token expansion.
     if (body && b.length() > 1 && code(b.previous()) && !QTextCursor(b.previous()).currentTable())
       replacements << Replacement{b.position(), 0, "\n"};
+    if (body && b.length() == 1 &&
+        b.blockFormat().boolProperty(BlockMeta::LegacyEmpty))
+      replacements << Replacement{b.position(), 0,
+          "<span data-guidance-block style=\"\"></span>"};
     if (!pure) {
       const auto style = paragraphStyle(b);
       if (!style.isEmpty())
@@ -2077,7 +2090,10 @@ inline QString write(QTextDocument *doc, bool pure = false) {
         hard = true;
       else if (beforeEmptyRun)
         hard = false;
-      if (emptyInRun || beforeEmptyRun || hard || hasLink || b.length() > 60)
+      if (b.blockFormat().boolProperty(BlockMeta::LegacyEmpty))
+        hard = true;
+      if (emptyInRun || beforeEmptyRun || hard || hasLink || b.length() > 60 ||
+          b.blockFormat().boolProperty(BlockMeta::LegacyEmpty))
         replacements << Replacement{b.position() + b.length() - 1, 0, {}, false, true, hard};
     }
   }

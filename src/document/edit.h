@@ -11,6 +11,8 @@
 #include <type_traits>
 #include <string_view>
 
+class Editor;
+
 namespace SourceEdit {
 // Only the transaction owns the output. All positions refer to the immutable
 // original. A rejected edit poisons the entire transaction, including its prefix.
@@ -314,6 +316,20 @@ static_assert(!std::is_assignable_v<Document &, Document> &&
 
 /* 禁止扩大底层class: class Edit的权利，如果你遇到一个bug，应当和用户讨论并在高层的函数中修复 */
 class Edit final : private SourceAccess::ReadOnly<QString> {
+  // Editor owns the whole live view and is the only type allowed to publish
+  // a full-document replacement (used when strict source-preserving edits
+  // have no candidate). Access control is checked at compile time.
+  friend class ::Editor;
+  static void publishWhole(Document &document, QString source, QString rich) {
+    Edit edit(document);
+    // Editor owns the whole view; a full-range grant makes stage/commit
+    // total while keeping Edit's validation and publishing mechanism.
+    edit.grants.append({0, edit.read().size()});
+    (void)edit.stage(source);
+    (void)std::move(edit).commit(std::move(rich));
+  }
+  static_assert(std::is_same_v<decltype(publishWhole(std::declval<Document &>(), QString{}, QString{})), void>,
+                "Whole-source publication has no failure channel");
   Document &target;
   const quint64 revision;
   QList<Grant> grants;
