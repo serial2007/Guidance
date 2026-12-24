@@ -951,19 +951,51 @@ public:
     return qMax(0, qRound(QFontMetricsF(font, page->viewport()).horizontalAdvance(QStringLiteral("中中"))));
   }
 
+  static constexpr bool isEastAsianCodePoint(uint cp) {
+    return (cp >= 0x1100 && cp <= 0x11FF) ||   // Hangul Jamo
+           (cp >= 0x2E80 && cp <= 0xA4CF) ||   // CJK radicals, kana, CJK, Yi
+           (cp >= 0xA960 && cp <= 0xA97F) ||   // Hangul Jamo Extended-A
+           (cp >= 0xAC00 && cp <= 0xD7FF) ||   // Hangul syllables and jamo
+           (cp >= 0xF900 && cp <= 0xFAFF) ||   // CJK compatibility ideographs
+           (cp >= 0xFE10 && cp <= 0xFE1F) ||   // Vertical forms
+           (cp >= 0xFE30 && cp <= 0xFE6F) ||   // CJK compatibility forms
+           (cp >= 0xFF00 && cp <= 0xFFEF) ||   // Fullwidth and halfwidth forms
+           (cp >= 0x1AFF0 && cp <= 0x1B16F) || // Kana extensions
+           (cp >= 0x1F200 && cp <= 0x1F2FF) || // Enclosed ideographic supplement
+           (cp >= 0x20000 && cp <= 0x3FFFF);   // CJK extension planes
+  }
+  // Only East Asian scripts and their fullwidth forms keep the primary
+  // font. Latin, Greek, Cyrillic, other scripts, punctuation and symbols
+  // use the English font.
+  static constexpr bool isWesternCodePoint(uint cp) {
+    return !isEastAsianCodePoint(cp);
+  }
   static constexpr bool isWesternCharacter(QChar ch) {
-    const ushort u = ch.unicode();
-    if (u < 0x0250)
-      return true;
-    return u >= 0x1E00 && u <= 0x1EFF;
+    return isWesternCodePoint(ch.unicode());
   }
   template<class Visit>
   static void scriptRuns(const QString &text, int start, int end, Visit visit) {
+    auto classify = [&](int at, int *width) {
+      uint cp = text.at(at).unicode();
+      int count = 1;
+      if (text.at(at).isHighSurrogate() && at + 1 < end && text.at(at + 1).isLowSurrogate()) {
+        cp = QChar::surrogateToUcs4(text.at(at), text.at(at + 1));
+        count = 2;
+      }
+      if (width)
+        *width = count;
+      return isWesternCodePoint(cp);
+    };
     while (start < end) {
-      const bool western = isWesternCharacter(text.at(start));
-      int next = start + 1;
-      while (next < end && isWesternCharacter(text.at(next)) == western)
-        ++next;
+      int width = 1;
+      const bool western = classify(start, &width);
+      int next = start + width;
+      while (next < end) {
+        int nextWidth = 1;
+        if (classify(next, &nextWidth) != western)
+          break;
+        next += nextWidth;
+      }
       visit(start, next, western);
       start = next;
     }
@@ -1894,6 +1926,11 @@ public:
 };
 
 static_assert(Formatting::isWesternCharacter(u'A') && Formatting::isWesternCharacter(u'ǒ') &&
-              Formatting::isWesternCharacter(u'ế') && !Formatting::isWesternCharacter(u'字') &&
-              !Formatting::isWesternCharacter(u'が') && !Formatting::isWesternCharacter(u'Ａ'),
-              "Pinyin uses the Latin override; CJK, kana and full-width glyphs use the primary queue");
+              Formatting::isWesternCharacter(u'ế') && Formatting::isWesternCharacter(u'μ') &&
+              Formatting::isWesternCharacter(u'ξ') && Formatting::isWesternCharacter(u'±') &&
+              Formatting::isWesternCharacter(u'→') && Formatting::isWesternCharacter(QChar(0x0416)) &&
+              Formatting::isWesternCodePoint(0x1F600) &&
+              !Formatting::isWesternCharacter(u'字') && !Formatting::isWesternCharacter(u'が') &&
+              !Formatting::isWesternCharacter(u'Ａ') && !Formatting::isWesternCharacter(u'。') &&
+              !Formatting::isWesternCharacter(QChar(0xAC00)) && !Formatting::isWesternCodePoint(0x20000),
+              "Only East Asian text and fullwidth forms use the primary queue");

@@ -196,6 +196,35 @@ int run(int argc, char **argv) {
   commit("ABC中文");
   check(page->document()->find("ABC").charFormat().fontFamilies().toStringList().contains(fonts.otherLatin),
         "local English commit");
+  ed->load("", "");
+  page->setFocus();
+  QInputMethodEvent mixedPreedit("a中μξ±→", {});
+  QApplication::sendEvent(page, &mixedPreedit);
+  app.processEvents();
+  bool preeditLatin = false, preeditHan = false;
+  for (const auto &range : page->document()->begin().layout()->formats()) {
+    const auto families = range.format.fontFamilies().toStringList();
+    preeditLatin |= families.contains(fonts.latin);
+    preeditHan |= families.contains(fonts.primary);
+  }
+  check(preeditLatin && preeditHan, "preedit splits Latin and Han fonts");
+  QInputMethodEvent cancelMixed;
+  QApplication::sendEvent(page, &cancelMixed);
+  ed->load("", "");
+  page->setFocus();
+  QInputMethodEvent mixedCommit;
+  mixedCommit.setCommitString("甲Aμξ乙→");
+  QApplication::sendEvent(page, &mixedCommit);
+  app.processEvents();
+  check(page->toPlainText() == "甲Aμξ乙→", "mixed IME commit text");
+  const auto mixedDoc = page->document();
+  bool mixedLatin = true;
+  for (const auto &part : {"A", "μ", "ξ", "→"})
+    mixedLatin &= mixedDoc->find(part).charFormat().fontFamilies().toStringList().contains(fonts.latin);
+  bool mixedHan = true;
+  for (const auto &part : {"甲", "乙"})
+    mixedHan &= mixedDoc->find(part).charFormat().fontFamilies().toStringList().contains(fonts.primary);
+  check(mixedLatin && mixedHan, "mixed IME commit splits scripts, symbols and Han fonts");
   ed->load("```cpp\nfirst\nsecond\n```\n\n# Heading\n\n- one\n- two\n", "");
   check(inputFont() != fonts.latin, "code keeps monospace IME");
   check(Markdown::write(page->document(), true).contains("first\nsecond\n```"), "code intact");

@@ -26,8 +26,8 @@ int run(int argc, char **argv) {
   check(model->index(file).data().toString() == "正文", "hide only md extension");
   const auto added = dir.filePath("testing.MD"), renamed = dir.filePath("testing.txt");
   check(MdStore::writeBytes(added, "external") && QTest::qWaitFor([&] {
-    return model->rowCount(view->rootIndex()) == 2 && model->index(added).data().toString() == "testing";
-  }), "external creation");
+    return model->rowCount(view->rootIndex()) == 2 && model->index(added).data().toString() == "testing.MD";
+  }), "external creation keeps uppercase extension");
   check(QFile::rename(added, renamed) && QTest::qWaitFor([&] {
     return model->rowCount(view->rootIndex()) == 2 && model->index(renamed).data().toString() == "testing.txt";
   }), "external rename");

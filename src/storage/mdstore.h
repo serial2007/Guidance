@@ -29,6 +29,7 @@ WriteLock tryIndexLock(const QDir &dir);
 QString richFile(const QString &file);
 const QStringList &documentFilters();
 bool supportedDocument(const QString &path);
+QString documentName(const QString &name);
 inline bool markdownDocument(const QString &path) {
   const auto suffix = QFileInfo(path).suffix().toLower();
   return suffix.isEmpty() || (suffix != "txt" && suffix != "text" && suffix != "log" && supportedDocument(path));

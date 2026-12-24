@@ -481,7 +481,12 @@ class NotebookWindow : public QMainWindow {
         pending.used.insert((folder + "/" + name).toCaseFolded());
     }
     const bool same = storedTitle == title && QFileInfo(storedFile).path() == folder;
+    const bool ownPath = !atlas && QFileInfo(storedFile).path() == folder;
+    if (ownPath)
+      pending.used.remove(storedFile.toCaseFolded());
     const auto rel = atlas ? home : same ? storedFile : allocateEntryFile(entryBaseName(title), pending.used, folder, storedFile);
+    if (ownPath)
+      pending.used.insert(storedFile.toCaseFolded());
     pending.used.insert(rel.toCaseFolded());
     const QString absolute = QDir(dir).filePath(rel);
     if (storedFile != rel && !ensureLoaded(item)) {

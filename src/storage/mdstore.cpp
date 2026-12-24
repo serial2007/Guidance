@@ -111,24 +111,36 @@ bool supportedDocument(const QString &path) {
   }
   return false;
 }
+QString documentName(const QString &name) {
+  if (name.endsWith(".md")) {
+    const auto stem = name.chopped(3);
+    if (!stem.isEmpty() && !supportedDocument(stem))
+      return stem;
+  }
+  return name;
+}
 QString documentTitle(const QString &path) {
-  const auto name = QFileInfo(path).fileName();
-  return name.endsWith(".md", Qt::CaseInsensitive) ? name.chopped(3) : name;
+  return documentName(QFileInfo(path).fileName());
 }
 QString childFolder(const QString &parentFile, bool atlasParent) {
   return atlasParent ? QFileInfo(parentFile).path() : QFileInfo(parentFile).path() + "/" + documentTitle(parentFile);
 }
 QString allocateEntryFile(const QString &base, const QSet<QString> &used, const QString &folder,
                           const QString &original) {
-  const auto suffix = QFileInfo(original).suffix();
-  const auto ext = suffix.isEmpty() ? QStringLiteral(".md") : "." + suffix;
-  const auto name = ext.compare(".md", Qt::CaseInsensitive) && base.endsWith(ext, Qt::CaseInsensitive)
-                        ? base.chopped(ext.size()) : base;
+  Q_UNUSED(original);
+  QString name = base, ext;
+  if (supportedDocument(base)) {
+    const auto dot = base.lastIndexOf('.');
+    if (dot > 0) {
+      name = base.left(dot);
+      ext = base.mid(dot);
+    }
+  } else {
+    ext = QStringLiteral(".md");
+  }
   for (int n = 1;; ++n) {
     const QString stem = n == 1 ? name : name + "-" + QString::number(n);
-    const auto rel = folder + "/" + stem +
-                     (suffix.isEmpty() && !original.isEmpty() && stem.compare("README", Qt::CaseInsensitive) == 0
-                          ? QString() : ext);
+    const auto rel = folder + "/" + stem + ext;
     if (!used.contains(rel.toCaseFolded()) && !used.contains(richFile(rel).toCaseFolded()))
       return rel;
   }

@@ -91,7 +91,7 @@ public:
     if (column == 0 && (role == Qt::EditRole || role == Qt::DisplayRole)) {
       if (treeWidget() && type() != RecentPage) {
         auto *root = parent() ? parent() : treeWidget()->invisibleRootItem();
-        const auto proposed = value.toString().trimmed();
+        const auto proposed = MdStore::documentName(value.toString().trimmed());
         const auto name = childTitle(root, proposed, this);
         if (!proposed.isEmpty() && proposed != name && !text(0).isEmpty()) {
           QToolTip::showText(treeWidget()->mapToGlobal(treeWidget()->visualItemRect(this).center()),
@@ -103,6 +103,8 @@ public:
         return;
       }
       sortKey.clear();
+      Item::setData(column, role, MdStore::documentName(value.toString()));
+      return;
     }
     Item::setData(column, role, value);
   }

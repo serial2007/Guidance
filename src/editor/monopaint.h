@@ -291,13 +291,14 @@ inline void drawRule(QTextEdit *view, QPainter &painter, const QTextBlock &block
 }
 
 template <typename Edit>
-QRegion centerVisible(Edit *view, QTextBlock first, const QRect &dirty, bool cursorOn) {
+QRegion centerVisible(Edit *view, QTextBlock first, const QRect &dirty, bool cursorOn,
+                      const QRect &hiddenCursor = QRect()) {
   QPainter painter(view->viewport());
   QRegion area(dirty);
   QRegion inverse;
   const auto selection = view->textCursor();
   if (view->hasFocus() && view->cursorWidth() <= 1 && !view->textCursor().hasSelection())
-    area -= view->cursorRect();
+    area -= hiddenCursor.isEmpty() ? view->cursorRect() : hiddenCursor;
   painter.setClipRegion(area);
   for (auto b = first; b.isValid(); b = b.next()) {
     if (!b.isVisible())

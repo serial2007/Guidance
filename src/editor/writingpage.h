@@ -319,6 +319,8 @@ class WritingPage : public QTextEdit {
   int baselineStart = -1, baselineEnd = 0;
   QTimer centeredCursorTimer;
   QRect tabCaret;
+  QRect wrapCaret;
+  int upstreamCursorPosition = -1;
   bool centeredCursorOn = true;
   QTextBlock changedCodeLine, changedCodeEnd;
   bool renumberCode = false;
@@ -954,12 +956,18 @@ public:
     connect(this, &QTextEdit::cursorPositionChanged, this, [this] {
       if (!tabCaret.isEmpty())
         viewport()->update(std::exchange(tabCaret, QRect()).adjusted(-2, -2, 2, 2));
+      if (!wrapCaret.isEmpty())
+        viewport()->update(std::exchange(wrapCaret, QRect()).adjusted(-2, -2, 2, 2));
+      upstreamCursorPosition = -1;
       centeredCursorTimer.stop();
       centeredCursorOn = true;
     });
     connect(&centeredCursorTimer, &QTimer::timeout, this, [this] {
       centeredCursorOn = !centeredCursorOn;
-      viewport()->update(tabCaret.isEmpty() ? blockCaretRect() : tabCaret);
+      const QRect caret = !tabCaret.isEmpty() ? tabCaret
+                        : !wrapCaret.isEmpty() ? wrapCaret : blockCaretRect();
+      if (!caret.isEmpty())
+        viewport()->update(caret.adjusted(-1, -1, 1, 1));
     });
     document()->setBaseUrl(QUrl::fromLocalFile(dataDirectory() + "/"));
     document()->setDocumentMargin(0);
@@ -1320,6 +1328,78 @@ public:
       }
     }
     return rect;
+  }
+  // A soft-wrapped line boundary has two visual caret positions. When the
+  // cursor arrived from the previous line (clicking right margin, moving
+  // right), show it after the previous line's last glyph; typing still
+  // inserts at the logical boundary and wraps to the next line when full.
+  QRect wrapEndCaretRect(const QTextCursor &cursor) const {
+    if (!document() || cursor.isNull() || cursor.document() != document() || cursor.hasSelection())
+      return {};
+    const auto block = cursor.block();
+    const auto *layout = block.layout();
+    if (!layout || layout->lineCount() < 2 || !layout->preeditAreaText().isEmpty())
+      return {};
+    const int pos = cursor.positionInBlock();
+    auto line = layout->lineForTextPosition(pos);
+    if (!line.isValid())
+      return {};
+    int row = -1;
+    if (line.textStart() == pos && line.lineNumber() > 0)
+      row = line.lineNumber() - 1;
+    else if (line.textStart() + line.textLength() == pos &&
+             line.lineNumber() + 1 < layout->lineCount() &&
+             layout->lineAt(line.lineNumber() + 1).textStart() == pos)
+      row = line.lineNumber();
+    if (row < 0 || row + 1 >= layout->lineCount())
+      return {};
+    const auto previous = layout->lineAt(row);
+    const int start = previous.textStart();
+    const int end = start + previous.textLength();
+    if (end != pos || end <= start || layout->lineAt(row + 1).textStart() != pos)
+      return {};
+    QTextCursor last(block);
+    last.setPosition(block.position() + end - 1);
+    QRect rect = QTextEdit::cursorRect(last);
+    const qreal advance = previous.cursorToX(end) - previous.cursorToX(end - 1);
+    if (advance <= 0)
+      return {};
+    return QRect(qRound(rect.left() + advance), rect.top(), qMax(1, cursorWidth()), rect.height());
+  }
+  QRect activeWrapCaretRect(const QTextCursor &cursor) const {
+    if (upstreamCursorPosition < 0 || cursor.position() != upstreamCursorPosition ||
+        cursor.hasSelection() || cursorWidth() != 1 || isReadOnly() || !hasFocus())
+      return {};
+    if (!cursor.block().layout() || !cursor.block().layout()->preeditAreaText().isEmpty())
+      return {};
+    return wrapEndCaretRect(cursor);
+  }
+  QRect cursorRect(const QTextCursor &cursor) const {
+    const QRect wrapped = activeWrapCaretRect(cursor);
+    return wrapped.isEmpty() ? QTextEdit::cursorRect(cursor) : wrapped;
+  }
+  QRect cursorRect() const {
+    const QRect wrapped = activeWrapCaretRect(textCursor());
+    return wrapped.isEmpty() ? QTextEdit::cursorRect() : wrapped;
+  }
+  void setUpstreamCursor(int position) {
+    if (upstreamCursorPosition == position)
+      return;
+    if (upstreamCursorPosition >= 0 && document()) {
+      QTextCursor old(document());
+      old.setPosition(qBound(0, upstreamCursorPosition, document()->characterCount() - 1));
+      const QRect rect = wrapEndCaretRect(old);
+      if (!rect.isEmpty())
+        viewport()->update(rect.adjusted(-2, -2, 2, 2));
+    }
+    upstreamCursorPosition = position;
+    if (position >= 0 && document()) {
+      QTextCursor current(document());
+      current.setPosition(qBound(0, position, document()->characterCount() - 1));
+      const QRect rect = wrapEndCaretRect(current);
+      if (!rect.isEmpty())
+        viewport()->update(rect.adjusted(-2, -2, 2, 2));
+    }
   }
   // Justification changes glyph positions across the entire visual line.
   // Qt's native caret/selection damage only covers its own rounded advances.
@@ -4481,6 +4561,21 @@ public:
       QTextEdit::keyPressEvent(event);
       return;
     }
+    const QTextCursor keyStart = textCursor();
+    const int key = event->key();
+    const auto keyMods = event->modifiers() & ~Qt::KeypadModifier;
+    QScopeGuard finishKey([&] {
+      const auto after = textCursor();
+      if (keyMods == Qt::NoModifier && key == Qt::Key_Right &&
+          !after.hasSelection() && after.position() > keyStart.position() &&
+          !wrapEndCaretRect(after).isEmpty()) {
+        setUpstreamCursor(after.position());
+      } else if ((key != Qt::Key_Shift && key != Qt::Key_Control &&
+                  key != Qt::Key_Alt && key != Qt::Key_Meta && key != Qt::Key_AltGr) &&
+                 (after.hasSelection() || after.position() != upstreamCursorPosition)) {
+        setUpstreamCursor(-1);
+      }
+    });
     const auto lineMods = event->modifiers() & ~Qt::KeypadModifier;
     if (lineMods == Qt::NoModifier &&
         (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right) &&
@@ -5222,7 +5317,18 @@ public:
       if (!dirty.isEmpty())
         viewport()->update(dirty);
     }
-    if (body || tabbed || c.hasSelection())
+    const bool wrapEligible = hasFocus() && !isReadOnly() && cursorWidth() == 1 &&
+                              !c.hasSelection() &&
+                              c.block().layout()->preeditAreaText().isEmpty();
+    const QRect nextWrap = wrapEligible ? activeWrapCaretRect(c) : QRect();
+    if (nextWrap != wrapCaret) {
+      const auto dirty = (QRegion(wrapCaret) | nextWrap).subtracted(event->region());
+      wrapCaret = nextWrap;
+      if (!dirty.isEmpty())
+        viewport()->update(dirty);
+    }
+    const bool wrappedCaret = !wrapCaret.isEmpty();
+    if (body || tabbed || wrappedCaret || c.hasSelection())
       MonoMetrics::drawRichText(this, event->rect());
     else
       QTextEdit::paintEvent(event);
@@ -5231,7 +5337,7 @@ public:
         c.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor) &&
         c.charFormat().boolProperty(MonoMeta::Cjk) && c.charFormat().fontLetterSpacing() >= 1;
     const int interval = QApplication::cursorFlashTime() / 2;
-    if ((!body && !centered && !tabbed) || interval <= 0) {
+    if ((!body && !centered && !tabbed && !wrappedCaret) || interval <= 0) {
       centeredCursorTimer.stop();
       centeredCursorOn = true;
     } else if (!centeredCursorTimer.isActive() || centeredCursorTimer.interval() != interval) {
@@ -5239,7 +5345,7 @@ public:
     }
     auto inverse = MonoMetrics::centerVisible(
         this, cursorForPosition(event->rect().topLeft()).block(),
-        event->rect(), centered && centeredCursorOn);
+        event->rect(), centered && centeredCursorOn, wrappedCaret ? wrapCaret : QRect());
     drawCodeNumbers();
     if (hasRuby) {
       QPainter painter(viewport());
@@ -5253,6 +5359,10 @@ public:
     if (tabbed && centeredCursorOn) {
       QPainter painter(viewport());
       painter.fillRect(tabCaret, palette().text());
+    }
+    if (wrappedCaret && centeredCursorOn) {
+      QPainter painter(viewport());
+      painter.fillRect(wrapCaret, palette().text());
     }
     if (body && centeredCursorOn)
       inverse += blockCaretRect();
@@ -5335,6 +5445,8 @@ public:
   }
   void mouseDoubleClickEvent(QMouseEvent *event) override {
     // Qt delivers the second press of a rapid pair as a double-click.
+    if (event->button() == Qt::LeftButton)
+      setUpstreamCursor(-1);
     const auto pos = event->position().toPoint();
     if (event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier &&
         hitsTaskMarker(cursorForPosition(pos).block(), pos)) {
@@ -5359,6 +5471,8 @@ public:
     }
     if (event->button() == Qt::LeftButton)
       pressedTask = {};
+    if (event->button() == Qt::LeftButton)
+      setUpstreamCursor(-1);
     if (event->button() == Qt::LeftButton && event->modifiers().testFlag(Qt::ShiftModifier)) {
       clearImageSelection();
       QTextEdit::mousePressEvent(event);
@@ -5491,6 +5605,14 @@ public:
         }
       }
     }
+    auto settleWrapCaret = [&](const QPoint &point) {
+      const auto c = textCursor();
+      if (c.hasSelection())
+        return;
+      const QRect rect = wrapEndCaretRect(c);
+      if (!rect.isEmpty() && point.y() >= rect.top() && point.y() <= rect.bottom())
+        setUpstreamCursor(c.position());
+    };
     if (event->button() == Qt::LeftButton) {
       const QPoint adjusted = textHitPoint(event->position().toPoint());
       if (adjusted != event->position().toPoint()) {
@@ -5498,12 +5620,15 @@ public:
         restartTextSelection(this, &copy);
         const auto keep = keepTextView(this);
         QTextEdit::mousePressEvent(&copy);
+        settleWrapCaret(adjusted);
         return;
       }
     }
     restartTextSelection(this, event);
     const auto keep = keepTextView(this);
     QTextEdit::mousePressEvent(event);
+    if (event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier)
+      settleWrapCaret(event->position().toPoint());
   }
   bool linkCursor(const QPoint &pos, bool control) {
     const bool hand = viewport()->rect().contains(pos) && !anchorAt(pos).isEmpty() &&
