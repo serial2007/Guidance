@@ -5610,7 +5610,8 @@ public:
       if (c.hasSelection())
         return;
       const QRect rect = wrapEndCaretRect(c);
-      if (!rect.isEmpty() && point.y() >= rect.top() && point.y() <= rect.bottom())
+      if (!rect.isEmpty() && point.y() >= rect.top() && point.y() <= rect.bottom() &&
+          point.x() >= rect.left() - 2)
         setUpstreamCursor(c.position());
     };
     if (event->button() == Qt::LeftButton) {
