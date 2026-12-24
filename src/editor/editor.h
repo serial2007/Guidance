@@ -5606,6 +5606,7 @@ public:
         page->ensureCursorVisible();
       }
     };
+    office->centerActive = [this] { centerEditingCursor(); };
     office->selectAllActive = [this] {
       if (auto *edit = plainEditor())
         edit->selectAll();
@@ -5784,6 +5785,12 @@ public:
   bool editingFormula() const { return formulaPanel && !formulaPanel->isHidden(); }
   QTextCursor editingCursor() const { return office->activeCursor(); }
   void setEditingCursor(const QTextCursor &cursor) { office->setActiveCursor(cursor); }
+  void centerEditingCursor() {
+    if (inSource())
+      source->alignToViewportCenter(source->textCursor());
+    else
+      page->alignToViewportCenter(page->textCursor());
+  }
   bool stepHistory(bool redo) {
     if (isReadOnly() || editingFormula())
       return false;

@@ -1226,6 +1226,8 @@ public:
         searchPattern.matches(c.selectedText())) {
       replaceMatches(c, lastPosition(), false);
       setActiveCursor(c);
+      if (centerActive)
+        centerActive();
       replaced = true;
     }
     const auto boundary = [&] { return backwards ? lastPosition() : firstPosition(); };
@@ -1266,8 +1268,11 @@ public:
       if (hit.isNull())
         notice << "找不到：" + needle;
     }
-    if (!hit.isNull())
+    if (!hit.isNull()) {
       setActiveCursor(hit);
+      if (centerActive)
+        centerActive();
+    }
     searchNotice->setText(notice.join(" · "));
   }
   void replaceAll() {
@@ -1883,7 +1888,7 @@ public:
   std::function<QTextDocument *()> activeDocument;
   std::function<QTextCursor()> activeCursor;
   std::function<void(const QTextCursor &)> setActiveCursor;
-  std::function<void()> focusActive, selectAllActive;
+  std::function<void()> focusActive, selectAllActive, centerActive;
   std::function<void(bool)> setPlainEditing;
   std::function<void(const QString &, const QString &)> insertCodeBlock;
   std::function<void(bool)> setFitLargeImages, setFitLargeTables, setSourceNumbers;

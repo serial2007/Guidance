@@ -2806,8 +2806,10 @@ class NotebookWindow : public QMainWindow {
           if (active != entry || hit.line == 0)
             return;
           const auto cursor = librarySearch->locate(hit, text->editingCursor().document(), text->inSource());
-          if (!cursor.isNull())
+          if (!cursor.isNull()) {
             text->setEditingCursor(cursor);
+            text->centerEditingCursor();
+          }
         });
       };
     }

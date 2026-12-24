@@ -994,6 +994,18 @@ public:
       bar->setMaximum(target);
     bar->setValue(target);
   }
+  void alignToViewportCenter(const QTextCursor &cursor) {
+    if (cursor.isNull())
+      return;
+    const QRect rect = cursorRect(cursor);
+    const int y = qMax(0, (viewport()->height() - rect.height()) / 2);
+    alignToViewportTop(cursor, y);
+    auto *bar = horizontalScrollBar();
+    if (bar->maximum() > bar->minimum()) {
+      const int x = cursorRect(cursor).center().x();
+      bar->setValue(bar->value() + x - viewport()->width() / 2);
+    }
+  }
   void updateChineseIndents() {
     auto *doc = document();
     if (!doc)
@@ -1368,7 +1380,7 @@ public:
   }
   QRect activeWrapCaretRect(const QTextCursor &cursor) const {
     if (upstreamCursorPosition < 0 || cursor.position() != upstreamCursorPosition ||
-        cursor.hasSelection() || cursorWidth() != 1 || isReadOnly() || !hasFocus())
+        cursor.hasSelection() || cursorWidth() != 1 || !hasFocus())
       return {};
     if (!cursor.block().layout() || !cursor.block().layout()->preeditAreaText().isEmpty())
       return {};
@@ -4557,10 +4569,6 @@ public:
       event->accept();
       return;
     }
-    if (isReadOnly()) {
-      QTextEdit::keyPressEvent(event);
-      return;
-    }
     const QTextCursor keyStart = textCursor();
     const int key = event->key();
     const auto keyMods = event->modifiers() & ~Qt::KeypadModifier;
@@ -4576,6 +4584,10 @@ public:
         setUpstreamCursor(-1);
       }
     });
+    if (isReadOnly()) {
+      QTextEdit::keyPressEvent(event);
+      return;
+    }
     const auto lineMods = event->modifiers() & ~Qt::KeypadModifier;
     if (lineMods == Qt::NoModifier &&
         (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right) &&
@@ -5317,7 +5329,7 @@ public:
       if (!dirty.isEmpty())
         viewport()->update(dirty);
     }
-    const bool wrapEligible = hasFocus() && !isReadOnly() && cursorWidth() == 1 &&
+    const bool wrapEligible = hasFocus() && cursorWidth() == 1 &&
                               !c.hasSelection() &&
                               c.block().layout()->preeditAreaText().isEmpty();
     const QRect nextWrap = wrapEligible ? activeWrapCaretRect(c) : QRect();
@@ -5410,7 +5422,7 @@ public:
   // clicks just inside the line's last glyph so the line-end cursor affinity
   // is preserved.
   QPoint textHitPoint(const QPoint &pos) const {
-    if (isReadOnly() || pos.isNull())
+    if (pos.isNull())
       return pos;
     const auto hit = QTextEdit::cursorForPosition(pos);
     const auto block = hit.block();
@@ -5464,9 +5476,34 @@ public:
     QTextEdit::mouseDoubleClickEvent(event);
   }
   void mousePressEvent(QMouseEvent *event) override {
+    auto settleWrapCaret = [&](const QPoint &point) {
+      const auto c = textCursor();
+      if (c.hasSelection())
+        return;
+      const QRect rect = wrapEndCaretRect(c);
+      if (!rect.isEmpty() && point.y() >= rect.top() && point.y() <= rect.bottom() &&
+          point.x() >= rect.left() - 2)
+        setUpstreamCursor(c.position());
+    };
     if (isReadOnly()) {
+      if (event->button() == Qt::LeftButton)
+        setUpstreamCursor(-1);
+      if (event->button() == Qt::LeftButton && !event->modifiers().testFlag(Qt::ShiftModifier)) {
+        const QPoint adjusted = textHitPoint(event->position().toPoint());
+        if (adjusted != event->position().toPoint()) {
+          QMouseEvent copy = adjustedMouseEvent(*event, adjusted);
+          restartTextSelection(this, &copy);
+          const auto keep = keepTextView(this);
+          QTextEdit::mousePressEvent(&copy);
+          settleWrapCaret(adjusted);
+          return;
+        }
+      }
       restartTextSelection(this, event);
+      const auto keep = keepTextView(this);
       QTextEdit::mousePressEvent(event);
+      if (event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier)
+        settleWrapCaret(event->position().toPoint());
       return;
     }
     if (event->button() == Qt::LeftButton)
@@ -5605,15 +5642,6 @@ public:
         }
       }
     }
-    auto settleWrapCaret = [&](const QPoint &point) {
-      const auto c = textCursor();
-      if (c.hasSelection())
-        return;
-      const QRect rect = wrapEndCaretRect(c);
-      if (!rect.isEmpty() && point.y() >= rect.top() && point.y() <= rect.bottom() &&
-          point.x() >= rect.left() - 2)
-        setUpstreamCursor(c.position());
-    };
     if (event->button() == Qt::LeftButton) {
       const QPoint adjusted = textHitPoint(event->position().toPoint());
       if (adjusted != event->position().toPoint()) {

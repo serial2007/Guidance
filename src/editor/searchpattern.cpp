@@ -100,10 +100,24 @@ bool SearchPattern::contains(const QString &text) const {
   return indexIn(text) >= 0;
 }
 qsizetype SearchPattern::indexIn(const QString &text) const {
-  if (!expression.pattern().isEmpty())
-    return text.indexOf(expression);
-  return text.indexOf(literal, 0, flags.testFlag(QTextDocument::FindCaseSensitively)
-                                      ? Qt::CaseSensitive : Qt::CaseInsensitive);
+  return findIn(text, 0);
+}
+
+qsizetype SearchPattern::findIn(const QString &text, qsizetype from, int *length) const {
+  from = qBound<qsizetype>(0, from, text.size());
+  if (!expression.pattern().isEmpty()) {
+    const auto hit = expression.match(text, from);
+    if (!hit.hasMatch())
+      return -1;
+    if (length)
+      *length = hit.capturedLength();
+    return hit.capturedStart();
+  }
+  const auto pos = text.indexOf(literal, from, flags.testFlag(QTextDocument::FindCaseSensitively)
+                                                  ? Qt::CaseSensitive : Qt::CaseInsensitive);
+  if (pos >= 0 && length)
+    *length = int(literal.size());
+  return pos;
 }
 
 bool SearchPattern::matches(const QString &text) const {

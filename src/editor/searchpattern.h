@@ -18,6 +18,7 @@ public:
   QTextCursor find(QTextDocument *doc, int from, bool backwards = false) const;
   bool contains(const QString &text) const;
   qsizetype indexIn(const QString &text) const;
+  qsizetype findIn(const QString &text, qsizetype from, int *length = nullptr) const;
   bool matches(const QString &text) const;
   bool mayOccurIn(const QString &body, const QString &rich) const;
 };

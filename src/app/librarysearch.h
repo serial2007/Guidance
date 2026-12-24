@@ -49,6 +49,7 @@ private:
   std::shared_ptr<std::atomic_bool> cancelled;
   std::shared_ptr<std::atomic_bool> indexStop;
   bool indexing = false;
+  bool searchedVariants = true, searchedCase = false;
   void clearMatches();
   void search();
   void updateIndex(bool rebuild, bool purge = false);

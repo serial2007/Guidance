@@ -658,6 +658,29 @@ int run(int argc, char **argv) {
   app.processEvents();
   check(body->textCursor().position() - wrapped.position() == rowEnd &&
         !body->textCursor().hasSelection(), "margin click reaches line-end cursor");
+  // The same line-end and next-line-left alignment applies while read-only.
+  body->setReadOnly(true);
+  body->setFocus();
+  check(QTest::qWaitFor([&] { return body->hasFocus(); }), "read-only focus");
+  body->setTextCursor(lastChar);
+  app.processEvents();
+  QTest::mouseClick(vp, Qt::LeftButton, Qt::NoModifier, QPoint(marginX, lastRect.center().y()));
+  app.processEvents();
+  const QRect wrapRect = body->cursorRect();
+  check(body->textCursor().position() - wrapped.position() == rowEnd &&
+        !body->textCursor().hasSelection() &&
+        qAbs(wrapRect.left() - qRound(lastRect.left() + advance)) <= 1 &&
+        wrapRect.top() == lastRect.top(), "read-only margin click keeps line-end caret");
+  const auto secondRow = wrapped.layout()->lineAt(1);
+  QTextCursor secondChar(wrapped);
+  secondChar.setPosition(wrapped.position() + secondRow.textStart() + qMin(1, secondRow.textLength() - 1));
+  const int secondY = body->cursorRect(secondChar).center().y();
+  QTest::mouseClick(vp, Qt::LeftButton, Qt::NoModifier, QPoint(2, secondY));
+  app.processEvents();
+  check(body->textCursor().position() - wrapped.position() >= secondRow.textStart() &&
+        qAbs(body->cursorRect().center().y() - secondY) <= 2,
+        "read-only next-line left margin click stays on next line");
+  body->setReadOnly(false);
   return 0;
 }
 } // namespace block_cursor_probe

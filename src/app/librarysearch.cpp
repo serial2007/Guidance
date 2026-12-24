@@ -84,7 +84,11 @@ Matches scan(const QDir &dir, const LibrarySearch::Pages &pages, const Options &
     const auto visible = project(body);
     // A Markdown line may be joined to the preceding paragraph, or split
     // into table cells. Count visible occurrences, not document blocks.
-    struct Seen { int from = 0, count = 0; };
+    struct Seen {
+      SearchPattern pattern;
+      qsizetype from = 0;
+      int count = 0;
+    };
     QHash<QString, Seen> seen;
     int number = 1, scanned = 0, offset = 0;
     for (auto part : QStringView(visible.plain).tokenize(u'\n')) {
@@ -99,10 +103,22 @@ Matches scan(const QDir &dir, const LibrarySearch::Pages &pages, const Options &
         number += QStringView(body).mid(scanned, source - scanned).count(u'\n');
         scanned = source;
         const auto match = line.mid(column, length);
-        auto &prior = seen[match];
-        prior.count += QStringView(visible.plain).mid(prior.from, pos + match.size() - prior.from).count(match);
-        prior.from = pos + 1;
-        add(line, number, column, match, prior.count);
+        auto it = seen.find(match);
+        if (it == seen.end()) {
+          SearchPattern pattern;
+          pattern.set(match, o.variants, o.matchCase);
+          it = seen.insert(match, {pattern, 0, 0});
+        }
+        auto &state = it.value();
+        while (state.from <= pos && state.from < visible.plain.size()) {
+          int matchedLength = 0;
+          const qsizetype found = state.pattern.findIn(visible.plain, state.from, &matchedLength);
+          if (found < 0 || found > pos)
+            break;
+          ++state.count;
+          state.from = found + qMax(1, matchedLength);
+        }
+        add(line, number, column, match, state.count);
       }
       offset += part.size() + 1;
     }
@@ -275,6 +291,8 @@ void LibrarySearch::search() {
   const Options options{input->text(), variants->isChecked(), caseSensitive->isChecked(),
                         words->isChecked(), titles->isChecked(), includePrivate->isChecked(),
                         indexPrivate->isChecked()};
+  searchedVariants = options.variants;
+  searchedCase = options.matchCase;
   if ((scope->currentIndex() != Notebook && rootId.isEmpty()) ||
       (catalog.isEmpty() && !snapshot(catalog, rootId, scope->currentIndex() == Current))) {
     status->setText("请重新选择搜索范围。");
@@ -316,22 +334,40 @@ void LibrarySearch::search() {
 }
 
 QTextCursor LibrarySearch::locate(const Hit &hit, QTextDocument *document, bool source) const {
-  if (hit.match.isEmpty())
+  if (hit.match.isEmpty() || hit.occurrence <= 0)
     return {};
+  SearchPattern pattern;
+  pattern.set(hit.match, searchedVariants, searchedCase);
+  if (!source) {
+    QTextCursor found;
+    int from = 0;
+    for (int n = 0; n < hit.occurrence; ++n) {
+      found = pattern.find(document, from);
+      if (found.isNull())
+        return {};
+      from = found.selectionEnd();
+    }
+    return found;
+  }
   const auto text = document->toPlainText();
   // The source editor may have reformatted tables or hidden HTML since
   // the snapshot. Map its current text rather than using stale columns.
-  const auto map = source ? project(text) : SourceFormat::CursorMap{text, {}};
-  int pos = -1;
+  const auto map = project(text);
+  qsizetype pos = -1;
+  int length = 0;
+  qsizetype from = 0;
   for (int n = 0; n < hit.occurrence; ++n) {
-    pos = map.plain.indexOf(hit.match, pos + 1);
-    if (pos < 0)
+    pos = pattern.findIn(map.plain, from, &length);
+    if (pos < 0 || length <= 0)
       return {};
+    from = pos + length;
   }
-  const int last = pos + hit.match.size() - 1;
+  const int last = int(pos) + length - 1;
+  if (last >= map.sourceStart.size())
+    return {};
   QTextCursor cursor(document);
-  cursor.setPosition(source ? map.sourceStart.at(pos) : pos);
-  cursor.setPosition((source ? map.sourceStart.at(last) : last) + 1, QTextCursor::KeepAnchor);
+  cursor.setPosition(map.sourceStart.at(int(pos)));
+  cursor.setPosition(map.sourceStart.at(last) + 1, QTextCursor::KeepAnchor);
   return cursor;
 }
 

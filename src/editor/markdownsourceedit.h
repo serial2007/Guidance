@@ -118,6 +118,22 @@ public:
     const auto line = block.layout()->lineForTextPosition(cursor.positionInBlock());
     verticalScrollBar()->setValue(block.firstLineNumber() + (line.isValid() ? line.lineNumber() : 0));
   }
+  void alignToViewportCenter(const QTextCursor &cursor) {
+    if (cursor.isNull())
+      return;
+    const auto block = cursor.block();
+    document()->documentLayout()->blockBoundingRect(block);
+    const auto line = block.layout()->lineForTextPosition(cursor.positionInBlock());
+    const int row = block.firstLineNumber() + (line.isValid() ? line.lineNumber() : 0);
+    const int height = qMax(1, line.isValid() ? qCeil(line.height()) : fontMetrics().lineSpacing());
+    const int rows = qMax(1, viewport()->height() / height);
+    verticalScrollBar()->setValue(row - rows / 2);
+    auto *bar = horizontalScrollBar();
+    if (bar->maximum() > bar->minimum()) {
+      const QRect rect = cursorRect(cursor);
+      bar->setValue(bar->value() + rect.center().x() - viewport()->width() / 2);
+    }
+  }
 protected:
   void resizeEvent(QResizeEvent *event) override {
     const bool rewrap = lineWrapMode() == WidgetWidth && event->oldSize().width() != event->size().width();
