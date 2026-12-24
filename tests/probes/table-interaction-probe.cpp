@@ -314,8 +314,8 @@ int run(int argc,char**argv){
      "delete reverse row selection");
  QTest::keyClick(page,Qt::Key_Z,Qt::ControlModifier);
  t=Markdown::tables(page->document()).first();
- req(t->rows()==3&&page->textCursor().hasComplexSelection()&&page->toPlainText().contains("y"),
-     "undo restores row and selection");
+ req(t->rows()==3&&!page->textCursor().hasSelection()&&page->toPlainText().contains("y"),
+     "undo restores row without selecting text");
  selectCells(0,1,2,1);
  QTest::keyClick(page,Qt::Key_Backspace);
  req(t->columns()==2&&t->rows()==3&&t->cellAt(1,1).firstCursorPosition().block().text()=="z"&&
@@ -334,8 +334,10 @@ int run(int argc,char**argv){
  req(Markdown::tables(page->document()).isEmpty()&&page->toPlainText().contains("before")&&
      page->toPlainText().contains("after"),"delete selected table only");
  QTest::keyClick(page,Qt::Key_Z,Qt::ControlModifier);
- req(Markdown::tables(page->document()).size()==1&&page->textCursor().hasComplexSelection(),
-     "undo restores selected table");
+ req(Markdown::tables(page->document()).size()==1&&!page->textCursor().hasSelection(),
+     "undo restores table without selecting text");
+ findAction(&d,"全选")->trigger();
+ req(page->textCursor().hasComplexSelection(), "select all inside restored table");
  findAction(&d,"全选")->trigger();
  req(page->textCursor().selectionStart()==0&&page->textCursor().selectionEnd()==page->document()->characterCount()-1,
      "second select all includes surrounding document");

@@ -442,8 +442,7 @@ public:
     newCommand = true;
     QTextCursor c(doc);
     const int last = doc->characterCount() - 1;
-    c.setPosition(qBound(0, state.anchor, last));
-    c.setPosition(qBound(0, state.position, last), QTextCursor::KeepAnchor);
+    c.setPosition(qBound(0, qMin(state.anchor, state.position), last));
     edit->setTextCursor(c);
     if constexpr (std::is_base_of_v<QTextEdit, Edit>) {
       if (!c.hasSelection() && (state.typingFormat || state.literalStart >= 0)) {

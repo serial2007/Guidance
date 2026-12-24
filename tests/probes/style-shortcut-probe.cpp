@@ -118,12 +118,22 @@ int run(int argc, char **argv) {
       ++failed;
     }
     page->undoWithCursor();
+    if (page->textCursor().hasSelection()) {
+      fprintf(stderr, "FAIL %s kept undo selection\n", qPrintable(name));
+      ++failed;
+    }
+    page->selectAll();
     if (!uniform(true))
       ++failed;
     page->undoWithCursor();
     if (Markdown::write(page->document()) != mixed)
       ++failed;
     page->redoWithCursor();
+    if (page->textCursor().hasSelection()) {
+      fprintf(stderr, "FAIL %s kept redo selection\n", qPrintable(name));
+      ++failed;
+    }
+    page->selectAll();
     if (!uniform(true))
       ++failed;
     page->undoWithCursor();

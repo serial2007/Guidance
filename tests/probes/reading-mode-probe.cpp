@@ -149,8 +149,8 @@ int run(int argc, char **argv) {
   QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
   app.processEvents();
   check(!input->isVisible() && !mode->isVisible() && !page->history.canUndo() &&
-        ed->currentMarkdown() == original && page->textCursor().selectedText() == "重庆银行",
-        "undo generation restores old reading and selection");
+        ed->currentMarkdown() == original && !page->textCursor().hasSelection(),
+        "undo generation restores old reading without selection");
   QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
   check(read("重") == "chóng" && read("行") == "háng" && !input->isVisible(), "redo generation");
   clickReading("行");

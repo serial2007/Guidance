@@ -140,6 +140,8 @@ int run(int argc, char **argv) {
   QInputMethodEvent ime("pin", {});
   QApplication::sendEvent(page, &ime);
   flush();
+  check(!page->document()->begin().layout()->preeditAreaText().isEmpty(), "preedit active");
+  verify(false);
   QInputMethodEvent cancel;
   QApplication::sendEvent(page, &cancel);
   verify(false);

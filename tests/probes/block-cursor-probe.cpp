@@ -636,6 +636,28 @@ int run(int argc, char **argv) {
   move(4, QTextCursor::KeepAnchor);
   move(1, QTextCursor::MoveAnchor);
   vp->removeEventFilter(&rows);
+  // Clicking in the blank right margin of a wrapped line must target the
+  // line-end cursor, not fall back to the character before the last glyph.
+  editor->load(QString(9, QChar(0x7532)) +
+               QStringLiteral("某企业技术转让所得收益为1。").repeated(2) +
+               QStringLiteral("1以下。"), "");
+  body->setFocus();
+  app.processEvents();
+  const auto wrapped = body->document()->begin();
+  const auto firstRow = wrapped.layout()->lineAt(0);
+  const int rowEnd = firstRow.textStart() + firstRow.textLength();
+  check(firstRow.textLength() < wrapped.text().size(), "line must wrap");
+  QTextCursor lastChar(wrapped);
+  lastChar.setPosition(wrapped.position() + rowEnd - 1);
+  body->setTextCursor(lastChar);
+  app.processEvents();
+  const QRect lastRect = body->cursorRect(lastChar);
+  const qreal advance = firstRow.cursorToX(rowEnd) - firstRow.cursorToX(rowEnd - 1);
+  const int marginX = qMin(vp->width() - 2, qRound(lastRect.left() + advance + 8));
+  QTest::mouseClick(vp, Qt::LeftButton, Qt::NoModifier, QPoint(marginX, lastRect.center().y()));
+  app.processEvents();
+  check(body->textCursor().position() - wrapped.position() == rowEnd &&
+        !body->textCursor().hasSelection(), "margin click reaches line-end cursor");
   return 0;
 }
 } // namespace block_cursor_probe

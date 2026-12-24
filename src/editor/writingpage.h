@@ -1451,10 +1451,8 @@ public:
       // including cursor hit testing in earlier rows of the edited block.
       auto *layout = b.layout();
       if (layout->lineCount() > 1 && layout->textOption().alignment().testFlag(Qt::AlignJustify)) {
-        if (layout->preeditAreaText().isEmpty()) {
-          spaceBodyLines(b, b.next());
-          doc->documentLayout()->blockBoundingRect(b);
-        }
+        spaceBodyLines(b, b.next());
+        doc->documentLayout()->blockBoundingRect(b);
         Justify::finish(b);
       }
       alignBodyBaselines(b);
@@ -5297,12 +5295,58 @@ public:
     return x > 0 && x <= width && pos.y() >= first.top() - 2 &&
            pos.y() <= first.top() + qMin(first.height(), metrics.height() + 4) + 1;
   }
+  // Qt's hit test falls off a wrapped line into the previous character when
+  // the pointer is in the blank margin to the right of the glyphs. Pull such
+  // clicks just inside the line's last glyph so the line-end cursor affinity
+  // is preserved.
+  QPoint textHitPoint(const QPoint &pos) const {
+    if (isReadOnly() || pos.isNull())
+      return pos;
+    const auto hit = QTextEdit::cursorForPosition(pos);
+    const auto block = hit.block();
+    if (!block.isValid() || !block.layout() || block.layout()->lineCount() < 1 ||
+        block.textDirection() == Qt::RightToLeft)
+      return pos;
+    const auto line = block.layout()->lineForTextPosition(hit.positionInBlock());
+    if (!line.isValid())
+      return pos;
+    const int lineStart = line.textStart();
+    const int lineEnd = lineStart + line.textLength();
+    if (lineEnd <= lineStart)
+      return pos;
+    QTextCursor last(block);
+    last.setPosition(block.position() + lineEnd - 1);
+    const QRect lastRect = cursorRect(last);
+    if (pos.y() < lastRect.top() || pos.y() > lastRect.bottom())
+      return pos;
+    const qreal advance = line.cursorToX(lineEnd) - line.cursorToX(lineEnd - 1);
+    if (advance <= 0)
+      return pos;
+    const qreal right = lastRect.left() + advance;
+    if (pos.x() < right)
+      return pos;
+    const int target = qMax(lastRect.left() + 1, qCeil(right) - 1);
+    return QPoint(qMin(pos.x(), target), pos.y());
+  }
+  static QMouseEvent adjustedMouseEvent(const QMouseEvent &event, const QPoint &local) {
+    const QPoint delta = local - event.position().toPoint();
+    return QMouseEvent(event.type(), QPointF(local), event.globalPosition() + QPointF(delta),
+                       event.button(), event.buttons(), event.modifiers(), event.pointingDevice());
+  }
   void mouseDoubleClickEvent(QMouseEvent *event) override {
     // Qt delivers the second press of a rapid pair as a double-click.
     const auto pos = event->position().toPoint();
     if (event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier &&
         hitsTaskMarker(cursorForPosition(pos).block(), pos)) {
       mousePressEvent(event);
+      return;
+    }
+    const QPoint adjusted = event->button() == Qt::LeftButton
+                                ? textHitPoint(event->position().toPoint())
+                                : event->position().toPoint();
+    if (adjusted != event->position().toPoint()) {
+      QMouseEvent copy = adjustedMouseEvent(*event, adjusted);
+      QTextEdit::mouseDoubleClickEvent(&copy);
       return;
     }
     QTextEdit::mouseDoubleClickEvent(event);
@@ -5447,6 +5491,16 @@ public:
         }
       }
     }
+    if (event->button() == Qt::LeftButton) {
+      const QPoint adjusted = textHitPoint(event->position().toPoint());
+      if (adjusted != event->position().toPoint()) {
+        QMouseEvent copy = adjustedMouseEvent(*event, adjusted);
+        restartTextSelection(this, &copy);
+        const auto keep = keepTextView(this);
+        QTextEdit::mousePressEvent(&copy);
+        return;
+      }
+    }
     restartTextSelection(this, event);
     const auto keep = keepTextView(this);
     QTextEdit::mousePressEvent(event);
@@ -5509,6 +5563,14 @@ public:
     }
     if (viewport()->cursor().shape() != Qt::IBeamCursor)
       viewport()->setCursor(Qt::IBeamCursor);
+    if (event->buttons() & Qt::LeftButton) {
+      const QPoint adjusted = textHitPoint(pos);
+      if (adjusted != pos) {
+        QMouseEvent copy = adjustedMouseEvent(*event, adjusted);
+        QTextEdit::mouseMoveEvent(&copy);
+        return;
+      }
+    }
     QTextEdit::mouseMoveEvent(event);
   }
   bool eventFilter(QObject *watched, QEvent *event) override {

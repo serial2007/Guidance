@@ -64,22 +64,50 @@ inline int fieldStart(const QString &text, const QTextLine &line) {
   return line.textStart() + row.lastIndexOf(u'\t') + 1;
 }
 
+// Layout positions include the input method's provisional text. Map block
+// ranges onto that same coordinate space without mutating the document.
+inline QString layoutText(const QTextBlock &block, int *preeditPos, int *preeditLength) {
+  const auto *layout = block.layout();
+  const QString preedit = layout ? layout->preeditAreaText() : QString();
+  const int pos = layout ? qBound(0, layout->preeditAreaPosition(), int(block.text().size())) : 0;
+  if (preeditPos)
+    *preeditPos = preedit.isEmpty() ? -1 : pos;
+  if (preeditLength)
+    *preeditLength = preedit.size();
+  return preedit.isEmpty() ? block.text() : block.text().left(pos) + preedit + block.text().mid(pos);
+}
+
 // Inline code uses absolute letter spacing for its column grid. Even
 // the last character owns its full cell, including any trailing padding.
-inline QBitArray fixedColumns(const QTextBlock &block) {
-  QBitArray fixed;
+inline QBitArray fixedColumns(const QTextBlock &block, const QString &text,
+                              int preeditPos, int preeditLength) {
+  QBitArray base;
   for (auto it = block.begin(); !it.atEnd(); ++it) {
     const auto fragment = it.fragment();
     const auto f = fragment.charFormat();
     if (!f.hasProperty(Ruby::Reading) && !f.fontFixedPitch() && !f.hasProperty(QTextFormat::FontLetterSpacing) &&
         !f.hasProperty(QTextFormat::FontWordSpacing))
       continue;
-    if (fixed.isEmpty())
-      fixed.resize(block.length());
+    if (base.isEmpty())
+      base.resize(block.length());
     const int from = fragment.position() - block.position();
-    fixed.fill(true, from, from + fragment.length());
+    base.fill(true, from, from + fragment.length());
   }
+  if (!preeditLength)
+    return base;
+  QBitArray fixed(text.size() + 1);
+  for (int i = 0; !base.isEmpty() && i < block.length(); ++i) {
+    const int mapped = i + (i >= preeditPos ? preeditLength : 0);
+    if (base.testBit(i) && mapped < fixed.size())
+      fixed.setBit(mapped);
+  }
+  fixed.fill(true, preeditPos, preeditPos + preeditLength);
   return fixed;
+}
+
+inline bool touchesPreedit(int gapIndex, int preeditPos, int preeditLength) {
+  return preeditLength > 0 &&
+         gapIndex + 1 >= preeditPos && gapIndex < preeditPos + preeditLength;
 }
 
 // If a Han character and its stop miss the line by less than half a
@@ -134,13 +162,14 @@ inline bool fitClosingPair(QTextDocument *doc, const QTextBlock &block, int row,
 // after inline objects, spaces and words wider than the available line.
 inline void keepPunctuation(QTextDocument *doc, const QTextBlock &block) {
   auto *layout = block.layout();
-  if (layout->lineCount() < 2 || !layout->preeditAreaText().isEmpty())
+  if (layout->lineCount() < 2)
     return;
   for (const auto &range : layout->formats())
     if (range.format.boolProperty(BreakSpacing))
       return;
-  const auto text = block.text();
-  const auto fixed = fixedColumns(block);
+  int preeditPos = -1, preeditLength = 0;
+  const auto text = layoutText(block, &preeditPos, &preeditLength);
+  const auto fixed = fixedColumns(block, text, preeditPos, preeditLength);
   const bool justify = layout->textOption().alignment().testFlag(Qt::AlignJustify);
   QTextBoundaryFinder breaks;
   for (int i = 1; i < layout->lineCount(); ++i) {
@@ -165,7 +194,8 @@ inline void keepPunctuation(QTextDocument *doc, const QTextBlock &block) {
     const auto original = ranges.size();
     int count = 0;
     for (int j = start; j < end; ++j) {
-      if ((!fixed.isEmpty() && fixed.testBit(j)) || !gap(text, j + 1, breaks))
+      if ((!fixed.isEmpty() && fixed.testBit(j)) ||
+          touchesPreedit(j, preeditPos, preeditLength) || !gap(text, j + 1, breaks))
         continue;
       if (ranges.size() == original || ranges.last().start + ranges.last().length != j)
         ranges.append(QTextLayout::FormatRange{j, 0, {}});
@@ -197,18 +227,18 @@ inline void keepPunctuation(QTextDocument *doc, const QTextBlock &block) {
 
 inline bool distribute(const QTextBlock &block) {
   auto *layout = block.layout();
-  if (layout->lineCount() < 2 || !block.blockFormat().alignment().testFlag(Qt::AlignJustify) ||
-      !layout->preeditAreaText().isEmpty())
+  if (layout->lineCount() < 2 || !block.blockFormat().alignment().testFlag(Qt::AlignJustify))
     return false;
   if (!layout->textOption().alignment().testFlag(Qt::AlignJustify))
     return false;
-  const auto text = block.text();
+  int preeditPos = -1, preeditLength = 0;
+  const auto text = layoutText(block, &preeditPos, &preeditLength);
   auto ranges = layout->formats();
   for (const auto &range : std::as_const(ranges))
     if (range.format.boolProperty(Spacing))
       return false;
   const int original = ranges.size();
-  const auto fixed = fixedColumns(block);
+  const auto fixed = fixedColumns(block, text, preeditPos, preeditLength);
   auto adjustable = [&](int at) { return fixed.isEmpty() || !fixed.testBit(at); };
   QTextBoundaryFinder breaks;
   bool slack = false;
@@ -246,7 +276,8 @@ inline bool distribute(const QTextBlock &block) {
       continue;
     gaps.clear();
     for (int j = start; j + 1 < end; ++j)
-      if (adjustable(j) && gap(text, j + 1, breaks))
+      if (adjustable(j) && !touchesPreedit(j, preeditPos, preeditLength) &&
+          gap(text, j + 1, breaks))
         gaps.append(j);
     const int count = gaps.size();
     if (!count)

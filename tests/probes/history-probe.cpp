@@ -68,12 +68,11 @@ int run(int argc, char **argv) {
     auto selection = view->document()->find("second");
     selection.setPosition(view->document()->find("last").selectionStart(), QTextCursor::KeepAnchor);
     view->setTextCursor(selection);
-    const auto selected = selection.selectedText();
     QTest::keyClick(view, Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
     check(view->toPlainText() == "first\nlast", "delete only touched lines");
     QTest::keyClick(view, Qt::Key_Z, Qt::ControlModifier);
-    check(view->toPlainText() == "first\nsecond\nthird\nlast" && view->textCursor().selectedText() == selected,
-          "undo line deletion restores text and selection");
+    check(view->toPlainText() == "first\nsecond\nthird\nlast" && !view->textCursor().hasSelection(),
+          "undo line deletion restores text without selecting it");
     view->moveCursor(QTextCursor::End);
     QTest::keyClick(view, Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
     check(view->toPlainText() == "first\nsecond\nthird", "delete last line");
@@ -92,11 +91,19 @@ int run(int argc, char **argv) {
   QTest::keyClick(p, Qt::Key_Up, Qt::AltModifier);
   check(p->toPlainText().startsWith("second"), "line moved");
   key(Qt::Key_Z);
-  check(p->toPlainText()==before && p->textCursor().selectedText()=="second",
-        "undo line move and selection");
+  check(p->toPlainText()==before && !p->textCursor().hasSelection(),
+        "undo line move without selection");
   key(Qt::Key_Y);
-  check(p->toPlainText().startsWith("second") && p->textCursor().selectedText()=="second",
-        "redo line move and selection");
+  check(p->toPlainText().startsWith("second") && !p->textCursor().hasSelection(),
+        "redo line move without selection");
+  editor->load("leftRIGHTend", "");
+  auto typedSelection = p->document()->find("RIGHT");
+  p->setTextCursor(typedSelection);
+  QTest::keyClicks(p, "x");
+  check(p->toPlainText() == "leftxend", "replace selection");
+  key(Qt::Key_Z);
+  check(p->toPlainText() == "leftRIGHTend" && !p->textCursor().hasSelection(),
+        "undo replacement without selecting restored text");
   editor->load("head\n\none **bold**\ntwo\nthree\n\nend", "");
   const auto originalLines = Markdown::write(p->document(), true);
   auto span = p->document()->find("one");
