@@ -13,6 +13,88 @@ static QString sample(int size) {
   return source;
 }
 
+static bool compareWindow(WritingPage *page) {
+  const auto &view = page->viewpoint();
+  auto *doc = page->document();
+  auto *layout = doc->documentLayout();
+  const auto area = page->viewport()->rect();
+  const auto offset = view.offset();
+  auto anchor = view.hit({area.width()/2, 0});
+  const auto first = anchor.block();
+  const auto line = first.layout()->lineForTextPosition(anchor.positionInBlock());
+  const auto y = layout->blockBoundingRect(first).top() + line.y() - offset.y();
+  const auto *flow = view.project(anchor.position(), y, doc->textWidth(), {0., double(area.height())});
+  if (!flow || flow->residentCount() >= doc->blockCount()) {
+    qWarning() << "no isolated viewport" << first.blockNumber() << first.blockFormat().properties();
+    return false;
+  }
+  const auto visible = view.visibleBlocks();
+  for (auto b = doc->findBlockByNumber(visible.first);
+       b.isValid() && b.blockNumber() < visible.end; b = b.next()) {
+    auto box = layout->blockBoundingRect(b).translated(0, -offset.y());
+    if (box.bottom() <= 0 || box.top() >= area.height())
+      continue;
+    const auto projected = flow->row(b.blockNumber());
+    const auto *lines = b.layout();
+    if (!projected.lines || projected.box != box || projected.lines->lineCount() != lines->lineCount()) {
+      qWarning() << "isolated block" << b.blockNumber() << projected.box << box
+                 << (projected.lines ? projected.lines->lineCount() : -1) << lines->lineCount();
+      return false;
+    }
+    for (int i = 0; i < lines->lineCount(); ++i) {
+      const auto a = lines->lineAt(i), c = projected.lines->lineAt(i);
+      if (a.textStart() != c.textStart() || a.textLength() != c.textLength() ||
+          a.position() != c.position() || a.ascent() != c.ascent() || a.width() != c.width()) {
+        qWarning() << "isolated line" << b.blockNumber() << i << a.position() << c.position()
+                   << a.width() << c.width() << a.textLength() << c.textLength();
+        return false;
+      }
+      for (int k = a.textStart(); k < a.textStart()+a.textLength(); ++k)
+        if (a.cursorToX(k) != c.cursorToX(k)) {
+          qWarning() << "isolated caret" << b.blockNumber() << k << a.cursorToX(k) << c.cursorToX(k);
+          return false;
+        }
+      const auto point = box.topLeft() + QPointF(a.cursorToX(a.textStart()+a.textLength()/2), a.y()+a.ascent()/2);
+      if (area.contains(point.toPoint()) &&
+          flow->hit(point) != layout->hitTest(point + QPointF(0,offset.y()), Qt::FuzzyHit)) {
+        qWarning() << "isolated hit" << b.blockNumber() << i << point << flow->hit(point)
+                   << layout->hitTest(point + QPointF(0,offset.y()), Qt::FuzzyHit);
+        return false;
+      }
+    }
+  }
+  const int builds = flow->measuredCount();
+  const int offscreen = visible.first ? 0 : doc->blockCount()-1;
+  if (flow->row(offscreen).lines || flow->measuredCount() != builds) {
+    qWarning() << "passive offscreen lookup materialized text";
+    return false;
+  }
+  QImage native(area.size(), QImage::Format_ARGB32_Premultiplied);
+  native.fill(Qt::white);
+  QImage isolated = native;
+  {
+    QPainter p(&native);
+    p.translate(0, -offset.y());
+    QAbstractTextDocumentLayout::PaintContext context;
+    context.palette = page->palette();
+    context.clip = area.translated(0, offset.y());
+    layout->draw(&p, context);
+  }
+  {
+    QPainter p(&isolated);
+    flow->draw(&p, page->palette(), area);
+  }
+  if (native != isolated) {
+    for (int y = 0; y < native.height(); ++y)
+      for (int x = 0; x < native.width(); ++x)
+        if (native.pixel(x,y) != isolated.pixel(x,y)) {
+          qWarning() << "isolated paint mismatch" << x << y << visible.first << visible.end;
+          return false;
+        }
+  }
+  return true;
+}
+
 static bool compareIndex(WritingPage *page) {
   auto *doc = page->document();
   auto *layout = doc->documentLayout();
@@ -100,10 +182,14 @@ int run(int argc, char **argv) {
   frame("load", [&] { editor->loadFile(body, {}); });
   if (editor->inSource() || !page->document()->find("002.3").block().isValid())
     return 3;
-  if (!compareIndex(page))
+  if (!compareIndex(page) || !compareWindow(page))
     return 8;
   frame("jump", [&] { page->verticalScrollBar()->setValue(page->verticalScrollBar()->maximum()/2); });
+  if (!compareWindow(page))
+    return 18;
   frame("scroll", [&] { page->verticalScrollBar()->setValue(page->verticalScrollBar()->value()+72); });
+  if (!compareWindow(page))
+    return 19;
   frame("resize", [&] { window.resize(1030, 800); });
   for (auto label : {"放大", "缩小"}) {
     QAction *target = nullptr;
@@ -113,6 +199,8 @@ int run(int argc, char **argv) {
     if (!target)
       return 4;
     frame("zoom", [&] { target->trigger(); });
+    if (!compareWindow(page))
+      return 20;
   }
   if (!compareIndex(page) || editor->currentMarkdown() != body)
     return 5;

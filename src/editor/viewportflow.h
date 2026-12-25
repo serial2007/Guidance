@@ -1,0 +1,263 @@
+#pragma once
+#include "editor/justify.h"
+#include "editor/viewportpartition.h"
+#include <QAbstractTextDocumentLayout>
+#include <QPainter>
+#include <QTextList>
+#include <memory>
+
+namespace Rendering {
+// Qt subtracts each font's leading from fixed-height baselines. The same
+// grid must be applied to native paragraphs and isolated view fragments.
+inline void alignGrid(const QTextBlock &block) {
+  const int step = LayoutMeta::bodyStep(block);
+  if (step <= 0)
+    return;
+  const auto percent = block.blockFormat().doubleProperty(LayoutMeta::BodyLeading);
+  Q_ASSERT(Markdown::validLineHeight(percent));
+  const auto grid = Ruby::rows(block.blockFormat());
+  const int natural = percent > 100 ? qFloor(step * 100.0 / percent) : step;
+  const int baseline = qRound(natural * 0.8);
+  const auto *layout = block.layout();
+  for (int i = 0; i < layout->lineCount(); ++i) {
+    auto line = layout->lineAt(i);
+    const int y = grid.size() == layout->lineCount() ? grid.at(i).baseline : i * step + baseline;
+    line.setPosition({line.x(), y - line.ascent()});
+    Q_ASSERT(std::isfinite(line.x()) && std::isfinite(line.y()) && std::isfinite(line.ascent()));
+  }
+}
+
+// A projected leaf has no editing, history, serialization or source API.
+// Qt shapes only this complete structural unit. The final empty block, when
+// needed, contributes the following margin, never the following text.
+class FlowLeaf final {
+  QTextDocument paint;
+  BlockRange range{};
+  int start = 0, limit = 0;
+  qreal origin = 0, advance = 0;
+public:
+  bool build(const QTextDocument *doc, BlockRange blocks, qreal width) {
+    if (!doc || width <= 0 || blocks.first >= blocks.end)
+      return false;
+    range = blocks;
+    auto b = doc->findBlockByNumber(blocks.first);
+    if (!b.isValid())
+      return false;
+    start = b.position();
+    paint.setUndoRedoEnabled(false);
+    paint.setLayoutEnabled(false);
+    paint.setDefaultFont(doc->defaultFont());
+    paint.setDefaultTextOption(doc->defaultTextOption());
+    paint.setIndentWidth(doc->indentWidth());
+    paint.setDocumentMargin(doc->documentMargin());
+    paint.setTextWidth(width);
+    paint.documentLayout()->setPaintDevice(doc->documentLayout()->paintDevice());
+    paint.rootFrame()->setFrameFormat(doc->rootFrame()->frameFormat());
+    QTextCursor out(&paint);
+    QHash<const QTextList *, QTextList *> groups;
+    for (int n = blocks.first; n < blocks.end; ++n, b = b.next()) {
+      if (!b.isValid() || !b.isVisible() || QTextCursor(b).currentFrame() != doc->rootFrame() ||
+          Markdown::code(b) || b.blockFormat().hasProperty(Ruby::Rows) ||
+          b.blockFormat().hasProperty(LayoutMeta::TabGrid) ||
+          b.text().contains(QChar::ObjectReplacementCharacter))
+        return false;
+      auto format = b.blockFormat();
+      format.setObjectIndex(-1);
+      const auto initial = QTextCursor(b).blockCharFormat();
+      if (n == blocks.first) {
+        out.setBlockFormat(format);
+        out.setBlockCharFormat(initial);
+      } else {
+        out.insertBlock(format, initial);
+      }
+      if (auto *list = b.textList()) {
+        auto *&local = groups[list];
+        if (!local)
+          local = out.createList(list->format());
+        else
+          local->add(out.block());
+      }
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        auto frag = it.fragment();
+        out.insertText(frag.text(), frag.charFormat());
+      }
+    }
+    limit = out.position();
+    if (b.isValid()) {
+      QTextBlockFormat boundary;
+      boundary.setTopMargin(b.blockFormat().topMargin());
+      out.insertBlock(boundary);
+    }
+    paint.setLayoutEnabled(true);
+    auto *layout = paint.documentLayout();
+    const int count = range.end - range.first;
+    bool dirty = false;
+    for (auto projected = paint.begin(); projected.isValid() && projected.blockNumber() < count;
+         projected = projected.next()) {
+      layout->blockBoundingRect(projected);
+      Justify::keepPunctuation(&paint, projected);
+      dirty |= Justify::distribute(projected);
+    }
+    if (dirty)
+      paint.markContentsDirty(0, limit + 1);
+    layout->documentSize();
+    for (auto projected = paint.begin(); projected.isValid() && projected.blockNumber() < count;
+         projected = projected.next()) {
+      Justify::finish(projected);
+      alignGrid(projected);
+    }
+    origin = layout->blockBoundingRect(paint.begin()).top();
+    advance = (b.isValid() ? layout->blockBoundingRect(paint.lastBlock()).top()
+                           : layout->documentSize().height()) - origin;
+    return advance > 0 && std::isfinite(advance);
+  }
+  qreal height() const { return advance; }
+  qreal firstTop() const { return origin; }
+  BlockRange blocks() const { return range; }
+  int position() const { return start; }
+  QRectF bounds(int n) const {
+    if (!range.contains(n))
+      return {};
+    return paint.documentLayout()->blockBoundingRect(paint.findBlockByNumber(n-range.first))
+        .translated(0, -origin);
+  }
+  const QTextLayout *lines(int n) const {
+    return range.contains(n) ? paint.findBlockByNumber(n-range.first).layout() : nullptr;
+  }
+  int hit(QPointF point, Qt::HitTestAccuracy accuracy) const {
+    int p = paint.documentLayout()->hitTest(point + QPointF(0, origin), accuracy);
+    if (p < 0 || (p > limit && accuracy == Qt::ExactHit))
+      return -1;
+    return start + qMin(p, limit);
+  }
+  void draw(QPainter *p, const QPalette &palette, QPointF at, const QRectF &clip) const {
+    QAbstractTextDocumentLayout::PaintContext context;
+    const auto offset = at - QPointF(0, origin);
+    context.palette = palette;
+    context.clip = clip.translated(-offset);
+    p->save();
+    p->setClipRect(clip, Qt::IntersectClip);
+    p->translate(offset);
+    paint.documentLayout()->draw(p, context);
+    p->restore();
+  }
+};
+
+// Scalar heights live in the tree. Only the intersecting leaves retain
+// native glyphs and line objects. A generation change drops both together.
+class ViewportFlow final {
+  QPointer<const QTextDocument> source;
+  int revision = -1;
+  qreal width = 0;
+  ViewportIndex tree;
+  QHash<int, std::shared_ptr<FlowLeaf>> cache;
+  BlockRange visible{};
+  double top = 0;
+  int builds = 0;
+
+  const FlowLeaf *ensure(int i) {
+    if (auto it = cache.constFind(i); it != cache.cend())
+      return it.value().get();
+    const auto generation = tree.generation();
+    auto leaf = std::make_shared<FlowLeaf>();
+    if (!leaf->build(source, tree.blocks(i), width) || !current() ||
+        !tree.correct(i, leaf->height(), generation))
+      return nullptr;
+    cache.insert(i, leaf);
+    ++builds;
+    return leaf.get();
+  }
+
+public:
+  void bind(const QTextDocument *doc, qreal available) {
+    if (doc && doc == source && current() && width == available)
+      return;
+    width = available;
+    cache.clear();
+    visible = {};
+    builds = 0;
+    if (!doc) {
+      source.clear();
+      return;
+    }
+    const auto zoom = ZoomMeta::factor(doc);
+    if (doc != source || revision != doc->revision()) {
+      source = doc;
+      revision = doc->revision();
+      tree.reset(partition(doc, zoom), width, zoom);
+    } else {
+      tree.invalidate(width, zoom);
+    }
+  }
+  bool current() const { return source && revision == source->revision(); }
+  int measuredCount() const { return builds; }
+  int residentCount() const { return int(cache.size()); }
+  double estimatedHeight() const { return tree.total(); }
+  // The position is in the logical document. It pins the same visual line
+  // even when a new width moves that character to a different wrap.
+  bool cover(int position, qreal screenY, Band viewport) {
+    visible = {};
+    if (!current() || position < 0 || position >= source->characterCount() ||
+        !(viewport.bottom > viewport.top))
+      return false;
+    const auto block = source->findBlock(position);
+    const int n = block.blockNumber(), anchor = tree.forBlock(n);
+    if (anchor < 0)
+      return false;
+    const auto *pinned = ensure(anchor);
+    if (!pinned)
+      return false;
+    const auto line = pinned->lines(n)->lineForTextPosition(position - block.position());
+    if (!line.isValid())
+      return false;
+    const double within = pinned->bounds(n).top() + line.y();
+    const double anchorTop = screenY - within;
+    auto span = tree.cover(anchor, anchorTop, viewport, [&](int i, BlockRange) {
+      auto *piece = ensure(i);
+      return piece ? piece->height() : 0.;
+    });
+    if (span.first == span.end) {
+      cache.clear();
+      return false;
+    }
+    // A previously visited leaf may have a height but no longer have lines.
+    for (int i = span.first; i < span.end; ++i)
+      if (!ensure(i)) {
+        cache.clear();
+        return false;
+      }
+    cache.removeIf([&](auto it) { return !span.contains(it.key()); });
+    top = anchored(tree.prefix(anchor), within, screenY);
+    visible = span;
+    return true;
+  }
+  struct Row {
+    QRectF box;
+    const QTextLayout *lines;
+  };
+  // Never measure in response to a passive cursor or overlay query.
+  Row row(int number) const {
+    if (!current())
+      return {};
+    const int i = tree.forBlock(number);
+    if (!visible.contains(i))
+      return {};
+    const auto *leaf = cache.value(i).get();
+    return {leaf->bounds(number).translated(0, tree.prefix(i) - top), leaf->lines(number)};
+  }
+  int hit(QPointF point, Qt::HitTestAccuracy accuracy = Qt::FuzzyHit) const {
+    if (!current())
+      return -1;
+    const auto i = tree.locate(point.y() + top);
+    if (!visible.contains(i))
+      return -1;
+    return cache.value(i)->hit(point - QPointF(0, tree.prefix(i)-top), accuracy);
+  }
+  void draw(QPainter *p, const QPalette &palette, const QRectF &clip) const {
+    if (!current())
+      return;
+    for (int i = visible.first; i < visible.end; ++i)
+      cache.value(i)->draw(p, palette, {0, tree.prefix(i) - top}, clip);
+  }
+};
+} // namespace Rendering

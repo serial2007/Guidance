@@ -1518,24 +1518,7 @@ public:
       option.setAlignment(Qt::AlignHCenter);
       layout->setTextOption(option);
     }
-    const int step = LayoutMeta::bodyStep(block);
-    if (step <= 0)
-      return;
-    // Qt subtracts each line's positive font leading from the fixed-height
-    // baseline. A fallback glyph or a bold run can change it mid-paragraph.
-    // Additional leading belongs between rows, not above the first glyph.
-    const auto percent = block.blockFormat().doubleProperty(LayoutMeta::BodyLeading);
-    Q_ASSERT(Markdown::validLineHeight(percent));
-    const auto grid = Ruby::rows(block.blockFormat());
-    const int natural = percent > 100 ? qFloor(step * 100.0 / percent) : step;
-    const int baseline = qRound(natural * 0.8);
-    const auto *layout = block.layout();
-    for (int i = 0; i < layout->lineCount(); ++i) {
-      auto line = layout->lineAt(i);
-      const int y = grid.size() == layout->lineCount() ? grid.at(i).baseline : i * step + baseline;
-      line.setPosition({line.x(), y - line.ascent()});
-      Q_ASSERT(std::isfinite(line.x()) && std::isfinite(line.y()) && std::isfinite(line.ascent()));
-    }
+    Rendering::alignGrid(block);
   }
   void alignEditedLines(int start, int end) {
     auto *doc = document();

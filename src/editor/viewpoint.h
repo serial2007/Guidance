@@ -1,6 +1,6 @@
 #pragma once
 #include "document/logicalselection.h"
-#include "editor/viewportpartition.h"
+#include "editor/viewportflow.h"
 #include "storage/imagefiles.h"
 #include <QPlainTextEdit>
 #include <QScrollBar>
@@ -35,6 +35,7 @@ private:
   const QPlainTextEdit *source = nullptr;
   QPointer<const QTextDocument> bound;
   ViewportIndex heights;
+  mutable std::unique_ptr<ViewportFlow> candidate;
   Frame resident;
   mutable DocumentImages::Pixels pixels{16 * 1024}; // KiB per surface
   QSet<int> decorated;
@@ -95,9 +96,20 @@ public:
       decorated.clear();
     }
     pixels.clear();
+    candidate.reset();
     topology |= structural;
     revision = -1;
     resident = {};
+  }
+  // Separate from the published frame until native geometry and input
+  // agree. The ordinary paint path never builds a second set of glyphs.
+  const ViewportFlow *project(int position, qreal screenY, qreal width, Band band) const {
+    if (!body || width <= 0)
+      return nullptr;
+    if (!candidate)
+      candidate = std::make_unique<ViewportFlow>();
+    candidate->bind(document(), width);
+    return candidate->cover(position, screenY, band) ? candidate.get() : nullptr;
   }
   qsizetype pixelBytes() const { return pixels.totalCost() * 1024; }
 
