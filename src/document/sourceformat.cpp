@@ -10,44 +10,142 @@ void Origins::reset(const QString &source, const QString &html) {
     return;
   text = source;
   rich = html;
-  runs.append({0, 0, int(text.size())});
+  runs = {{0, 0, int(text.size())}};
 }
 
-void Origins::replace(int pos, int removed, int added) {
-  if (runs.isEmpty() || (!added && !removed))
-    return;
-  QList<Run> next;
-  auto append = [&](int start, int original, int length) {
-    if (length <= 0)
-      return;
-    if (!next.isEmpty() && next.last().start + next.last().length == start &&
-        next.last().original + next.last().length == original)
-      next.last().length += length;
-    else
-      next.append({start, original, length});
-  };
-  for (const auto &r : std::as_const(runs)) {
-    const int end = r.start + r.length;
-    append(r.start, r.original, qMin(end, pos) - r.start);
-    const int right = qMax(pos + removed, r.start);
-    append(right + added - removed, r.original + right - r.start, end - right);
+struct OriginRuns::Node {
+  Tree left, right;
+  Run value;
+  int height;
+};
+
+int OriginRuns::Tree::height() const { return node ? node->height : 0; }
+OriginRuns::Tree OriginRuns::Tree::left() const {
+  Tree t = node->left;
+  t.shift += shift;
+  return t;
+}
+OriginRuns::Tree OriginRuns::Tree::right() const {
+  Tree t = node->right;
+  t.shift += shift;
+  return t;
+}
+OriginRuns::Run OriginRuns::Tree::run() const {
+  auto result = node->value;
+  result.start += shift;
+  return result;
+}
+OriginRuns::Tree OriginRuns::make(Tree left, Run run, Tree right) {
+  const int height = 1 + qMax(left.height(), right.height());
+  return {std::make_shared<Node>(Node{std::move(left), std::move(right), run, height})};
+}
+OriginRuns::Tree OriginRuns::build(const Run *runs, qsizetype size) {
+  if (!size || (size == 1 && !runs->length))
+    return {};
+  const auto mid = size/2;
+  return make(build(runs, mid), runs[mid], build(runs+mid+1, size-mid-1));
+}
+OriginRuns::Tree OriginRuns::balanced(Tree a, Run r, Tree b) {
+  if (a.height() > b.height()+1) {
+    const auto inner = a.right();
+    if (inner.height() > a.left().height())
+      return make(make(a.left(), a.run(), inner.left()), inner.run(),
+                  make(inner.right(), r, b));
+    return make(a.left(), a.run(), make(inner, r, b));
   }
-  runs = std::move(next);
+  if (b.height() > a.height()+1) {
+    const auto inner = b.left();
+    if (inner.height() > b.right().height())
+      return make(make(a, r, inner.left()), inner.run(),
+                  make(inner.right(), b.run(), b.right()));
+    return make(make(a, r, inner), b.run(), b.right());
+  }
+  return make(a, r, b);
+}
+OriginRuns::Tree OriginRuns::join(Tree a, Run r, Tree b) {
+  if (a.height() > b.height()+1)
+    return balanced(a.left(), a.run(), join(a.right(), r, b));
+  if (b.height() > a.height()+1)
+    return balanced(join(a, r, b.left()), b.run(), b.right());
+  return make(a, r, b);
 }
 
+// Clip at the two boundaries independently. Entire surviving subtrees
+// retain their original source coordinates and formatting ownership.
+OriginRuns::Tree OriginRuns::prefix(Tree t, int end) {
+  if (!t.node) return {};
+  auto r = t.run();
+  if (r.start >= end) return prefix(t.left(), end);
+  if (r.start + r.length <= end)
+    return join(t.left(), r, prefix(t.right(), end));
+  r.length = end - r.start;
+  return join(t.left(), r, {});
+}
+OriginRuns::Tree OriginRuns::suffix(Tree t, int start) {
+  if (!t.node) return {};
+  auto r = t.run();
+  if (r.start + r.length <= start) return suffix(t.right(), start);
+  if (r.start >= start)
+    return join(suffix(t.left(), start), r, t.right());
+  const int cut = start-r.start;
+  r.start = start;
+  r.original += cut;
+  r.length -= cut;
+  return join({}, r, t.right());
+}
+OriginRuns::Run OriginRuns::edge(Tree t, bool last) {
+  while (true) {
+    auto next = last ? t.right() : t.left();
+    if (!next.node) return t.run();
+    t = std::move(next);
+  }
+}
+void OriginRuns::replace(int pos, int removed, int added) {
+  if (!root.node || (!removed && !added)) return;
+  auto a = prefix(root, pos);
+  auto b = suffix(root, pos + removed);
+  b.shift += added - removed;
+  if (!a.node || !b.node) {
+    root = a.node ? a : b;
+    return;
+  }
+  auto tail = edge(a, true);
+  const auto head = edge(b, false);
+  if (tail.start + tail.length == head.start && tail.original + tail.length == head.original) {
+    tail.length += head.length;
+    b = suffix(b, head.start + head.length);
+  }
+  root = join(prefix(a, tail.start), tail, b);
+}
+OriginRuns::Run OriginRuns::containing(int pos) const {
+  auto t = root;
+  while (t.node) {
+    const auto r = t.run();
+    if (pos < r.start) t = t.left();
+    else if (pos >= r.start + r.length) t = t.right();
+    else return r;
+  }
+  return {0, -1, 0};
+}
+bool OriginRuns::intact(int length) const {
+  if (!length) return true;
+  if (root.height() != 1) return false;
+  const auto r = root.run();
+  return !r.start && !r.original && r.length == length;
+}
+void OriginRuns::Iterator::descend(Tree t) {
+  while (t.node) {
+    path.append(t);
+    t = t.left();
+  }
+}
+
+void Origins::replace(int pos, int removed, int added) { runs.replace(pos, removed, added); }
 int Origins::original(int pos) const {
-  auto it = std::upper_bound(runs.cbegin(), runs.cend(), pos,
-                             [](int p, const Run &r) { return p < r.start; });
-  if (it == runs.cbegin())
-    return -1;
-  --it;
-  return pos < it->start + it->length ? it->original + pos - it->start : -1;
+  const auto r = runs.containing(pos);
+  return r.length ? r.original + pos - r.start : -1;
 }
-
-bool Origins::intact() const {
-  return text.isEmpty() || (runs.size() == 1 && runs.first().start == 0 &&
-                            runs.first().original == 0 && runs.first().length == text.size());
-}
+bool Origins::intact() const { return runs.intact(text.size()); }
 
 // Format All rewrites the whole selection as one Qt edit, even when
 // only formula whitespace and table padding/separators changed.

@@ -1,5 +1,6 @@
 #pragma once
 #include <QStringList>
+#include <memory>
 
 namespace SourceFormat {
 struct CursorMap {
@@ -7,14 +8,59 @@ struct CursorMap {
   QList<int> sourceStart;
 };
 
+// Immutable AVL subtrees are shared by the live draft, undo and redo.
+// A shift belongs to an edge. Moving a suffix never rewrites its runs.
+class OriginRuns {
+public:
+  struct Run { int start, original, length; };
+private:
+  struct Node;
+  struct Tree {
+    std::shared_ptr<const Node> node;
+    int shift = 0;
+    int height() const;
+    Tree left() const;
+    Tree right() const;
+    Run run() const;
+  };
+  Tree root;
+  static Tree make(Tree left, Run run, Tree right);
+  static Tree balanced(Tree left, Run run, Tree right);
+  static Tree join(Tree left, Run run, Tree right);
+  static Tree build(const Run *runs, qsizetype size);
+  static Tree prefix(Tree t, int end);
+  static Tree suffix(Tree t, int start);
+  static Run edge(Tree t, bool last);
+public:
+  OriginRuns() = default;
+  OriginRuns(std::initializer_list<Run> values) : root(build(values.begin(), values.size())) {}
+  OriginRuns(const QList<Run> &values) : root(build(values.constData(), values.size())) {}
+  bool isEmpty() const { return !root.node; }
+  void clear() { root = {}; }
+  void replace(int pos, int removed, int added);
+  Run containing(int pos) const;
+  bool intact(int length) const;
+
+  // Only serialization and explicit whole-selection operations enumerate.
+  class Iterator {
+    QVector<Tree> path;
+    void descend(Tree t);
+  public:
+    explicit Iterator(Tree tree) { descend(tree); }
+    Run operator*() const { return path.constLast().run(); }
+    Iterator &operator++() { descend(path.takeLast().right()); return *this; }
+    bool operator!=(std::nullptr_t) const { return !path.isEmpty(); }
+  };
+  Iterator begin() const { return Iterator(root); }
+  std::nullptr_t end() const { return nullptr; }
+};
+
 // Only surviving source ranges own cached formatting. Inserted text, even
 // another copy of the same line, never acquires an old range by equality.
 struct Origins {
-  struct Run {
-    int start, original, length;
-  };
+  using Run = OriginRuns::Run;
   QString text, rich;
-  QList<Run> runs;
+  OriginRuns runs;
   void reset(const QString &source, const QString &html);
   void replace(int pos, int removed, int added);
   void reformat(const QString &before, const QString &after);

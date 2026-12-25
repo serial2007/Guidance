@@ -5818,10 +5818,8 @@ public:
       const auto selection = page->textCursor();
       if (contentDirty && office->paintingSelection() && selection.hasSelection()) {
         const int start = selection.selectionStart(), end = selection.selectionEnd();
-        const auto &runs = bodyBaseline.visible.runs;
-        if (std::any_of(runs.cbegin(), runs.cend(), [&](const auto &run) {
-              return start >= run.start && end <= run.start + run.length;
-            }))
+        const auto run = bodyBaseline.visible.runs.containing(start);
+        if (run.length && end <= run.start + run.length)
           flushContent();
       }
       office->applyPainterSelection();

@@ -39,6 +39,71 @@ static void sourceSplices() {
   check(lines.text(0, lines.size()) == reference.join('\n'), "untouched source suffix");
 }
 
+static void originSplices() {
+  using Run = SourceFormat::Origins::Run;
+  SourceFormat::Origins live;
+  constexpr int length = 48000;
+  live.text = QString(length, 'x');
+  live.runs = {{0, 0, length}};
+  const auto pristine = live;
+  live.replace(3, 0, 17);
+  check(!live.intact() && live.original(3) == -1 && live.original(20) == 3, "new text has no owner");
+  live.replace(3, 17, 0);
+  check(live.intact(), "rejoin only contiguous surviving source");
+  QList<Run> reference{{0, 0, length}};
+  auto verify = [](const SourceFormat::Origins &actual, const QList<Run> &expected) {
+    int i = 0;
+    for (auto r : actual.runs) {
+      check(i < expected.size(), "unexpected original range");
+      const auto e = expected.at(i++);
+      check(r.start == e.start && r.original == e.original && r.length == e.length,
+            "persistent ranges match linear oracle");
+      check(actual.original(e.start) == e.original &&
+            actual.original(e.start+e.length-1) == e.original+e.length-1, "range lookup");
+    }
+    check(i == expected.size(), "missing original range");
+  };
+  int n = length;
+  QRandomGenerator random(407);
+  QList<SourceFormat::Origins> snapshots;
+  QList<QList<Run>> references;
+  for (int i = 0; i < 2400; ++i) {
+    const int pos = i%19 == 0 ? 0 : i%23 == 0 ? n : random.bounded(n+1);
+    const int removed = qMin(n-pos, i%101 == 0 ? 455 : random.bounded(6));
+    const int added = i%79 == 0 ? 2000 : random.bounded(10);
+    if (i%97 == 0) {
+      snapshots.append(live);
+      references.append(reference);
+    }
+    live.replace(pos, removed, added);
+    n += added-removed;
+    QList<Run> next;
+    auto append = [&](int start, int origin, int size) {
+      if (size <= 0) return;
+      if (!next.isEmpty() && next.last().start + next.last().length == start &&
+          next.last().original + next.last().length == origin)
+        next.last().length += size;
+      else
+        next.append({start, origin, size});
+    };
+    for (const auto &r : std::as_const(reference)) {
+      const int end = r.start + r.length;
+      append(r.start, r.original, qMin(end, pos) - r.start);
+      const int right = qMax(pos + removed, r.start);
+      append(right + added - removed, r.original + right - r.start, end - right);
+    }
+    reference = std::move(next);
+    verify(live, reference);
+    if (added) check(live.original(pos) == -1 && live.original(pos+added-1) == -1, "inserted gap");
+  }
+  for (int i = 0; i < snapshots.size(); ++i)
+    verify(snapshots.at(i), references.at(i));
+  live.runs = reference;
+  verify(live, reference);
+  live.replace(0, n, n);
+  check(live.runs.isEmpty() && !live.intact() && pristine.intact(), "full replacement and shared snapshot");
+}
+
 static void deferredEdits() {
   for (int depth : {0, 2, 50}) {
     QTextEdit view;
@@ -131,6 +196,7 @@ int run(int argc, char **argv) {
   qputenv("XDG_DATA_HOME", root.path().toUtf8());
   QApplication app(argc, argv);
   sourceSplices();
+  originSplices();
   deferredEdits();
   listHistory();
   preferences().setValue("undoLimit", 3);
