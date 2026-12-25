@@ -101,7 +101,7 @@ public:
   int measuredCount() const { return flow.measuredCount(); }
   BlockRange blocks() const { return current() ? installed : BlockRange{}; }
   bool pin(QSize size, int position, qreal y) {
-    return present(size, [&](Band band) { return flow.cover(position, y, band); });
+    return present(size, [&](Band band) { return flow.cover(position, y, band, true); });
   }
   bool seek(QSize size, int y) {
     const double margin = document()->rootFrame()->frameFormat().topMargin();

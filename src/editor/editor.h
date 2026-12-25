@@ -838,6 +838,9 @@ private:
     refreshSourceHighlightFormats();
   }
   void applyBodyZoom(double steps) {
+    const bool windowed = page->viewpoint().windowed();
+    if (windowed)
+      page->leaveReadWindow(false);
     auto *doc = page->document();
     auto font = doc->defaultFont();
     font.setPointSizeF(baseSize + steps);
@@ -857,6 +860,8 @@ private:
       page->updateChineseIndents();
     }
     page->reflowLayout();
+    if (windowed)
+      page->enterReadWindow();
     page->viewport()->update();
   }
   void applyDocumentZoom(double factor, QTextDocument *doc = nullptr) {
@@ -2275,6 +2280,8 @@ private:
                "Editor::render", "rendering modified the source");
     wirePageDocument();
     page->history.markSerialized(SourceEdit::Edit::version(committed));
+    if (page->isReadOnly() && qEnvironmentVariableIntValue("GUIDANCE_WINDOWED_READ") == 1)
+      page->enterReadWindow();
     if (!baseline.rich.isEmpty()) {
       baseline.runs = {{0, 0, page->document()->characterCount() - 1}};
       page->history.origins = std::move(baseline);
@@ -4619,12 +4626,15 @@ private:
 
 public:
   bool isReadOnly() const { return page->isReadOnly(); }
+  QString readWindowStatus() const { return inSource() ? QStringLiteral("source") : page->readWindowStatus(); }
   void setReadOnly(bool on, bool manual = false) {
     manualReadOnly = on && manual;
     if (isReadOnly() == on)
       return;
     if (on)
       readingEdit->finish();
+    if (!on)
+      page->leaveReadWindow();
     page->setReadOnly(on);
     source->setReadOnly(on);
     if (on) {
@@ -4632,6 +4642,8 @@ public:
       page->setTextInteractionFlags(page->textInteractionFlags() | Qt::TextSelectableByKeyboard);
       source->setTextInteractionFlags(source->textInteractionFlags() | Qt::TextSelectableByKeyboard);
     }
+    if (on && !inSource() && qEnvironmentVariableIntValue("GUIDANCE_WINDOWED_READ") == 1)
+      page->enterReadWindow();
     office->resetGrammarCheck();
     lineEndings->setEnabled(!on);
     formatButton->setEnabled(!on);

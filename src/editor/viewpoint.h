@@ -124,6 +124,7 @@ public:
     candidate->bind(document(), width);
     return candidate->cover(position, screenY, band) ? candidate.get() : nullptr;
   }
+  bool windowed() const { return readLayout() != nullptr; }
   bool pin(int position, qreal screenY) {
     return moveWindow([&](ViewportLayout &layout, QSize size) {
       return layout.pin(size, position, screenY);

@@ -262,7 +262,7 @@ private:
   int undoLimit = 50, redoLimit = 50;
   bool newCommand = true, restoring = false;
   bool resizing = false, resizeRecorded = false;
-  bool viewZoom = false;
+  bool viewZoom = false, swappingLayout = false;
 
   void sync() {
     LayoutTrace::Timer mirrorTime(&LayoutTrace::Sample::history);
@@ -284,7 +284,7 @@ private:
   }
   void record(int pos, int removed, int added) {
     const bool source = !sourceLines.isEmpty();
-    if (restoring || (!mirror && !source))
+    if (restoring || swappingLayout || (!mirror && !source))
       return;
     // The mirror stores logical content. Replaying an old fragment already
     // reapplies the current zoom in afterUndoRedo. Keep native cleanup live.
@@ -410,6 +410,9 @@ public:
   bool automatic = false;
   [[nodiscard]] auto zoomScope() { return QScopedValueRollback<bool>(viewZoom, true); }
   bool zooming() const { return viewZoom; }
+  // setDocumentLayout announces the existing contents to the new layout
+  // as a full insertion. No characters have been added to the document.
+  [[nodiscard]] auto layoutSwap() { return QScopedValueRollback<bool>(swappingLayout, true); }
   // The view's contentsChange handler runs before record() updates the mirror.
   QTextBlock previousBlock(int pos) const {
     return mirror && !restoring ? mirror->findBlock(pos) : QTextBlock();

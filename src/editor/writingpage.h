@@ -236,6 +236,19 @@ struct ResizeAnchor {
 
 class WritingPage : public QTextEdit {
   Rendering::viewpoint surface{*this};
+  bool changingWindow = false;
+  bool windowCheckPending = false;
+  void scheduleReadWindow() {
+    if (windowCheckPending || !isReadOnly() ||
+        qEnvironmentVariableIntValue("GUIDANCE_WINDOWED_READ") != 1)
+      return;
+    windowCheckPending = true;
+    QTimer::singleShot(0, this, [this] {
+      windowCheckPending = false;
+      if (isVisible() && isReadOnly() && !surface.windowed())
+        enterReadWindow();
+    });
+  }
   enum DragMode { None, ImageResize, TableResize };
   DragMode dragMode = None;
   QTextBlock pressedTask;
@@ -1977,6 +1990,8 @@ public:
     auto *doc = document();
     if (!doc)
       return;
+    if (surface.windowed())
+      leaveReadWindow(false);
     reflowing = true;
     const bool center = !linkPage && preferences().value("centerStandaloneObjects", true).toBool();
     if (center != centerObjects) {
@@ -2753,11 +2768,87 @@ public:
     }
     reflowing = false;
     viewport()->update();
+    scheduleReadWindow();
+  }
+  // Only eligible read-only surfaces can opt in while the new path is
+  // being compared. Unsupported input and geometry retain native layout.
+  QString readWindowStatus() const {
+    if (surface.windowed()) return "active";
+    if (!isVisible() || !isReadOnly()) return "inactive";
+    if (changingWindow || reflowing || layoutTimer.isActive() || codeCheckTimer.isActive()) return "pending";
+    if (mayHaveObjects || hasRuby || widthDependentBlocks || canvasLeft || linkPage ||
+        !document()->rootFrame()->childFrames().isEmpty()) return "complex";
+    return "native";
+  }
+  bool enterReadWindow() {
+    if (surface.windowed())
+      return true;
+    auto *doc = document();
+    if (!isVisible() || !isReadOnly() || changingWindow || reflowing || mayHaveObjects || hasRuby ||
+        widthDependentBlocks || canvasLeft || linkPage || !doc->rootFrame()->childFrames().isEmpty() ||
+        layoutTimer.isActive() || codeCheckTimer.isActive() || viewport()->size().isEmpty())
+      return false;
+    for (auto b = doc->begin(); b.isValid(); b = b.next())
+      if (!b.isVisible() || Markdown::code(b) || b.blockFormat().hasProperty(Ruby::Rows) ||
+          b.blockFormat().hasProperty(LayoutMeta::TabGrid))
+        return false;
+    const int scroll = verticalScrollBar()->value();
+    const auto cursor = surface.hit(contentOrigin());
+    const int y = surface.caret(cursor).top();
+    bool ok = false;
+    {
+      QScopedValueRollback<bool> switching(changingWindow, true);
+      QScopedValueRollback<bool> automatic(history.automatic, true);
+      auto guard = history.layoutSwap();
+      auto defer = deferReflow();
+      surface.invalidate(true);
+      doc->setDocumentLayout(new Rendering::ViewportLayout(doc));
+      ok = scroll ? surface.pin(cursor.position(), y) : surface.seek(0);
+    }
+    if (!ok)
+      leaveReadWindow();
+    viewport()->update();
+    return ok;
+  }
+  void leaveReadWindow(bool rewrap = true) {
+    if (!surface.windowed())
+      return;
+    const auto anchor = surface.hit(contentOrigin());
+    const auto y = surface.caret(anchor).top();
+    const bool atTop = !verticalScrollBar()->value();
+    {
+      QScopedValueRollback<bool> switching(changingWindow, true);
+      QScopedValueRollback<bool> automatic(history.automatic, true);
+      auto guard = history.layoutSwap();
+      auto defer = deferReflow();
+      surface.invalidate(true);
+      document()->setDocumentLayout(nullptr);
+      bindNativeLayout();
+      forceFullRelayout = true;
+    }
+    if (rewrap) {
+      if (desiredSideMargin(viewport()->width()) != currentSide) {
+        reflowLayout();
+      } else {
+        // Swapping the layout frees Qt's line objects, not the document's
+        // existing margins or font grid. Rebuilding its paragraph formats
+        // here would create a spurious document revision.
+        forceFullRelayout = false;
+        auto *doc = document();
+        doc->setTextWidth(viewport()->width());
+        scrollHeight = qRound(doc->documentLayout()->documentSize().height());
+        updateScrollRange();
+        for (auto b = doc->begin(); b.isValid(); b = b.next())
+          alignBodyBaselines(b);
+        layoutVisibleLines();
+      }
+      if (!atTop && !anchor.isNull())
+        alignToViewportTop(anchor, y);
+      viewport()->update();
+    }
   }
   void noteDocumentReloaded() { forceFullRelayout = true; }
-  void bindDocumentSignals() {
-    surface.invalidate(true);
-    mayHaveObjects = document()->toRawText().contains(QChar::ObjectReplacementCharacter);
+  void bindNativeLayout() {
     new DocumentImages(document()->documentLayout());
     scrollHeight = 0;
     connect(document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged,
@@ -2767,6 +2858,11 @@ public:
       scrollHeight = qRound(size.height());
       updateScrollRange();
     });
+  }
+  void bindDocumentSignals() {
+    surface.invalidate(true);
+    mayHaveObjects = document()->toRawText().contains(QChar::ObjectReplacementCharacter);
+    bindNativeLayout();
     // A split or join can copy an oversized block's display margins to a
     // normal paragraph. Recompute from the logical margins once per edit.
     connect(document(), &QTextDocument::blockCountChanged, this, [this] {
@@ -4629,6 +4725,13 @@ public:
       eraseText(c);
   }
   void keyPressEvent(QKeyEvent *event) override {
+    if (surface.windowed() && !event->matches(QKeySequence::SelectAll) &&
+        !event->matches(QKeySequence::Copy) &&
+        (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right ||
+         event->key() == Qt::Key_Up || event->key() == Qt::Key_Down ||
+         event->key() == Qt::Key_PageUp || event->key() == Qt::Key_PageDown ||
+         event->key() == Qt::Key_Home || event->key() == Qt::Key_End))
+      leaveReadWindow();
     if (event->matches(QKeySequence::SelectAll) && textCursor().currentTable()) {
       selectAllInContext();
       event->accept();
@@ -5392,8 +5495,18 @@ public:
   }
   void paintEvent(QPaintEvent *event) override {
     LayoutTrace::Timer paintTime(&LayoutTrace::Sample::paint);
-    if (!reflowing && spacedAt != verticalScrollBar()->value())
+    if (surface.windowed()) {
+      if (changingWindow)
+        return;
+      auto *layout = static_cast<Rendering::ViewportLayout *>(document()->documentLayout());
+      if (!layout->current() || layout->scroll() != verticalScrollBar()->value()) {
+        QScopedValueRollback<bool> guard(changingWindow, true);
+        if (!surface.seek(verticalScrollBar()->value()))
+          leaveReadWindow();
+      }
+    } else if (!reflowing && spacedAt != verticalScrollBar()->value()) {
       layoutVisibleLines();
+    }
     const auto frame = surface.prepare();
     if (mayHaveObjects)
       refreshFormulaResources(frame);
@@ -5938,10 +6051,33 @@ public:
     QScopedValueRollback<bool> layout(history.automatic, true);
     document()->rootFrame()->setFrameFormat(format);
   }
+  void scrollContentsBy(int dx, int dy) override {
+    QTextEdit::scrollContentsBy(dx, dy);
+    if (!surface.windowed() || changingWindow || resizing || reflowing)
+      return;
+    QScopedValueRollback<bool> guard(changingWindow, true);
+    if (!surface.seek(verticalScrollBar()->value()))
+      leaveReadWindow();
+    viewport()->update();
+  }
   void resizeEvent(QResizeEvent *event) override {
     if (resizing)
       return;
     QScopedValueRollback<bool> guard(resizing, true);
+    if (surface.windowed() && !changingWindow) {
+      QScopedValueRollback<bool> moving(changingWindow, true);
+      const bool atTop = !verticalScrollBar()->value();
+      const auto anchor = surface.hit(contentOrigin());
+      const auto y = surface.caret(anchor).top();
+      QTextEdit::resizeEvent(event);
+      if (desiredSideMargin(viewport()->width()) == currentSide &&
+          (atTop ? surface.seek(0) : surface.pin(anchor.position(), y))) {
+        viewport()->update();
+        return;
+      }
+      leaveReadWindow();
+      return;
+    }
     const auto previous = event->oldSize();
     const int scroll = verticalScrollBar()->value();
     auto *doc = document();

@@ -214,7 +214,7 @@ public:
   double estimatedHeight() const { return tree.total(); }
   // The position is in the logical document. It pins the same visual line
   // even when a new width moves that character to a different wrap.
-  bool cover(int position, qreal screenY, Band viewport) {
+  bool cover(int position, qreal screenY, Band viewport, bool pixelAnchor = false) {
     visible = {};
     if (!current() || position < 0 || position >= source->characterCount() ||
         !(viewport.bottom > viewport.top))
@@ -230,7 +230,9 @@ public:
     if (!line.isValid())
       return false;
     const double within = pinned->bounds(n).top() + line.y();
-    const double anchorTop = screenY - within;
+    // QTextEdit exposes an integer caret rectangle. Snap the displacement
+    // once, preserving the fractional glyph bearings inside the row.
+    const double anchorTop = screenY - (pixelAnchor ? qRound(within) : within);
     return fill(anchor, anchorTop, viewport);
   }
   // Use an estimate only to choose the first leaf. Resolve its local offset
@@ -247,7 +249,7 @@ public:
     const auto *leaf = ensure(anchor);
     if (!leaf)
       return false;
-    return fill(anchor, requested < 0 ? -requested : -fraction * leaf->height(), viewport);
+    return fill(anchor, requested < 0 ? -requested : -qRound(fraction * leaf->height()), viewport);
   }
   BlockRange blocks() const {
     if (!current() || visible.first == visible.end)

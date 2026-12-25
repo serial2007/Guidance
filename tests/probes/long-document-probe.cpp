@@ -204,6 +204,75 @@ int run(int argc, char **argv) {
   }
   if (!compareIndex(page) || editor->currentMarkdown() != body)
     return 5;
+  // Switch the real editor without replacing its text or history. Probe
+  // both the native control and the overlays, including a full selection
+  // whose endpoints are outside the resident range.
+  auto *original = page->document();
+  const auto allText = page->toPlainText();
+  const auto priorCursor = page->textCursor();
+  const auto revision = original->revision();
+  bool hadUndo = page->history.canUndo();
+  const auto nativePixels = page->viewport()->grab().toImage();
+  const auto oldAnchor = page->cursorForPosition(page->contentOrigin());
+  const auto boxBefore = page->cursorRect(oldAnchor);
+  qputenv("GUIDANCE_WINDOWED_READ", "1");
+  editor->setReadOnly(true);
+  qunsetenv("GUIDANCE_WINDOWED_READ");
+  app.processEvents();
+  auto checkWindow = [&] {
+    if (!page->viewpoint().windowed() || page->document() != original)
+      qFatal("lost windowed layout");
+    auto *layout = static_cast<Rendering::ViewportLayout *>(original->documentLayout());
+    if (!layout->current() || layout->blocks().first == layout->blocks().end ||
+        layout->blocks().end - layout->blocks().first >= original->blockCount() ||
+        layout->scroll() != page->verticalScrollBar()->value())
+      qFatal("invalid window geometry");
+    const auto sample = page->viewport()->grab().toImage();
+    int ink = 0;
+    for (int y = 0; y < sample.height(); y += 2)
+      for (int x = 0; x < sample.width(); x += 2)
+        ink += sample.pixelColor(x, y) != page->palette().base().color();
+    if (sample.isNull() || ink < 100)
+      qFatal("blank window");
+    return sample;
+  };
+  if (nativePixels != checkWindow() || page->cursorRect(oldAnchor) != boxBefore ||
+      original->revision() != revision)
+    qFatal("entering read window changed pixels, anchor or revision");
+  auto *scroll = page->verticalScrollBar();
+  for (auto fraction : {0., .37, .78, .5, .2}) {
+    frame("window-scroll", [&] { scroll->setValue(qRound(scroll->maximum()*fraction)); });
+    checkWindow();
+  }
+  const auto pinned = page->cursorForPosition(page->contentOrigin());
+  const auto y = page->cursorRect(pinned).top();
+  frame("window-resize", [&] { window.resize(1010, 800); });
+  checkWindow();
+  if (qAbs(page->cursorRect(pinned).top()-y) > 1)
+    qFatal("lost read anchor after rewrap");
+  page->setFocus();
+  QTest::keyClick(page, Qt::Key_A, Qt::ControlModifier);
+  auto selected = page->textCursor();
+  checkWindow();
+  if (selected.selectionStart() || selected.selectionEnd() != original->characterCount()-1)
+    qFatal("read-only select all");
+  editor->setReadOnly(false);
+  app.processEvents();
+  if (page->viewpoint().windowed() || original != page->document() ||
+      page->textCursor().selectionEnd() != selected.selectionEnd() ||
+      page->textCursor().anchor() != selected.anchor() || editor->currentMarkdown() != body ||
+      page->history.canUndo() != hadUndo || editor->hasPendingEdits() ||
+      original->revision() != revision || page->toPlainText() != allText)
+  {
+    qWarning() << "return window" << page->viewpoint().windowed() << (original==page->document())
+          << "cursor" << page->textCursor().selectionEnd() << selected.selectionEnd()
+          << page->textCursor().anchor() << selected.anchor()
+          << "markdown" << (editor->currentMarkdown()==body) << "undo" << hadUndo << page->history.canUndo()
+          << "dirty" << editor->hasPendingEdits() << "revision" << revision << original->revision()
+          << "text" << (page->toPlainText()==allText);
+    qFatal("return to editing must preserve the same document");
+  }
+  page->setTextCursor(priorCursor);
   page->setFocus();
   auto cursor = page->document()->find("共享", page->document()->characterCount()/2);
   if (cursor.isNull())
