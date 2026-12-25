@@ -11,9 +11,48 @@ https://creativecommons.org/licenses/by-sa/4.0/
 It retains Japanese spellings and readings, normalizes katakana, chooses
 one reading per spelling, adds stems and splits supported kanji readings.
 
+ja-morph.z includes word forms, kana, costs and connection classes from
+UniDic 2.1.2 (unidic-lite 1.0.8, https://pypi.org/project/unidic-lite/),
+copyright (c) 2011-2017 The UniDic Consortium, BSD 3-Clause license.
+See LICENSE-unidic. build_morphology.py filters the lexicon, quantizes the
+connection matrix and aligns readings with ja.z. The combined adaptation
+is distributed under CC BY-SA 4.0.
+
+ja-numbers.z indexes attested mixed numeral headwords from the two Japanese
+gloss tables below, using UniDic counter classes and JMdict ruby boundaries.
+It is distributed under CC BY-SA 4.0. Regenerate alongside ja-morph.z with
+build_morphology.py after generating the Japanese reading and gloss tables.
+
+ja-counts.z contains productive numeral components and counter readings
+generated with UniDic, JMdict and the Open JTalk front end and dictionary
+bundled with pyopenjtalk-plus 0.4.1.post11 (https://github.com/tsukumijima/pyopenjtalk-plus).
+See LICENSE-openjtalk for BSD notices. The combined adaptation is distributed
+under CC BY-SA 4.0. It is generated together with ja-numbers.z.
+
 zh.z includes phrase-pinyin-data v0.20.1, copyright (c) 2017 mozillazg.
 https://github.com/mozillazg/phrase-pinyin-data/tree/v0.20.1
 See LICENSE-pinyin for the MIT license.
+
+ja-zh.z is adapted from lxl66566/Japanese-Chinese-thesaurus
+(https://github.com/lxl66566/Japanese-Chinese-thesaurus, Unlicense),
+compiled from open Japanese-Chinese vocabulary sources, and supplemented
+with the ja→zh glosses from inakaegg/zh-ja-dict
+(https://github.com/inakaegg/zh-ja-dict, CC BY-SA 4.0, based on Jitendex/JMdict
+headwords under EDRDG CC BY-SA 4.0). It retains headword, reading, part of
+speech and Chinese glosses.
+
+ja-zh-extra.z is derived from the Simplified Chinese Yomitan release of
+Jitendex (greyindex/jitendex-yomitan-zh, v2026.08.11-zh.4,
+jitendex-yomitan-zh-full-review-dedup-20260927), itself based on Jitendex
+(Stephen Kraus, CC BY-SA 4.0) and JMdict (EDRDG, CC BY-SA 4.0), with
+Tatoeba example material omitted in this extraction. The extracted table
+keeps headword, reading, part of speech and Chinese glosses only.
+See LICENSE-jitendex-zh.txt and NOTICE-jitendex-zh.md.
+
+en-zh.z and en-forms.z are a compact subset of ECDICT
+(https://github.com/skywind3000/ECDICT, MIT License), retaining the 20,000
+most frequent English headwords with Chinese translations, phonetics and
+inflected-form redirects. See LICENSE-ecdict.txt.
 
 Both tables, variants.txt and simplified.txt use data from Unicode 17.0 Unihan.
 https://www.unicode.org/Public/17.0.0/ucd/Unihan.zip

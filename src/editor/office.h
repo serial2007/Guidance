@@ -1906,6 +1906,7 @@ public:
   std::function<void(const QString &, const QString &)> setReadingStyle;
   bool editingReading() const { return readingInput && !readingInput->isHidden(); }
   QAction *navAction = nullptr;
+  QAction *dictionaryAction = nullptr;
   QAction *convertAll = nullptr;
   QAction *wrapAction = nullptr;
   QAction *overwriteAction = nullptr;
@@ -2074,22 +2075,16 @@ public:
       for (auto *a : bar->actions())
         if (!a->text().isEmpty())
           commands[a->text()] = a;
-    auto standardAction = [this](QMenu *menu, QString name, QString id,
-                                 auto callback) {
-      auto *act = menu->addAction(image(id), name, this, callback);
-      standard->addAction(act);
-      return act;
-    };
     files.newEntry = file->addAction(InterfaceIcon::atlas(), "新建图鉴");
     files.mounts = file->addMenu("挂载");
-    files.newMarkdown = standardAction(file, "新建 Markdown", "document-new", [this] {
+    files.newMarkdown = file->addAction(image("document-new"), "新建 Markdown", this, [this] {
       if (newMarkdownFile)
         newMarkdownFile();
     });
     files.newDraft = file->addAction("在当前窗口新建独立草稿");
     file->addSeparator();
     auto *openMdAction =
-        standardAction(file, "打开…", "document-open", [this] {
+        file->addAction(image("document-open"), "打开…", this, [this] {
           if (openMarkdownFile)
             openMarkdownFile();
         });
@@ -2107,7 +2102,6 @@ public:
     files.privateView->setToolTip("在所有窗口显示私密图鉴、词条及其子项，允许查找和导出私密内容。");
     file->addSeparator();
     files.save = file->addAction(image("document-save"), "保存");
-    standard->addAction(files.save);
     files.saveAll = file->addAction("全部保存", QKeySequence("Ctrl+Alt+S"));
     files.saveAs = file->addAction("另存为…", QKeySequence::SaveAs);
     files.readOnly = file->addAction("只读模式");
@@ -2149,16 +2143,16 @@ public:
     file->addSeparator();
     file->addAction("页面设置…", this,
                     [this] { QPageSetupDialog(&printer(), this).exec(); });
-    standard->addSeparator();
-    standardAction(file, "打印…", "document-print", [this] {
+    auto *printAction = file->addAction(image("document-print"), "打印…", this, [this] {
       double scale = 1.0;
       if (QPrintDialog(&printer(), this).exec() != QDialog::Accepted)
         return;
       if (!askScaleDialog("打印比例", "printScale", scale))
         return;
       printPdfScaled(page->document(), printer(), scale);
-    })->setShortcut(QKeySequence::Print);
-    standardAction(file, "打印预览", "document-print-preview", [this] {
+    });
+    printAction->setShortcut(QKeySequence::Print);
+    auto *previewAction = file->addAction(image("document-print-preview"), "打印预览", this, [this] {
       QPrintPreviewDialog preview(&printer(), this);
       connect(&preview, &QPrintPreviewDialog::paintRequested, &preview,
               [this](QPrinter *device) { printPdfScaled(page->document(), *device, 1.0); });
@@ -2167,18 +2161,18 @@ public:
     });
     file->addSeparator();
     file->addAction("关闭", this, [this] { window()->close(); });
-    standard->addSeparator();
     edit->addActions({commands["撤销"], commands["重做"]});
     edit->addSeparator();
-    writeActions << standardAction(edit, "剪切", "edit-cut", [this] {
+    auto *cutAction = edit->addAction(image("edit-cut"), "剪切", this, [this] {
       cutSelection ? cutSelection() : page->cut();
     });
-    standardAction(edit, "复制", "edit-copy", [this] {
+    auto *copyAction = edit->addAction(image("edit-copy"), "复制", this, [this] {
       copySelection(std::nullopt);
     });
-    writeActions << standardAction(edit, "粘贴", "edit-paste", [this] {
+    auto *pasteAction = edit->addAction(image("edit-paste"), "粘贴", this, [this] {
       pasteSelection(defaultPasteMode());
     });
+    writeActions << cutAction << pasteAction;
     auto *clipboard = edit->addMenu("复制与粘贴方式");
     clipboard->addAction("复制（保留格式）", this, [this] { copySelection(true); });
     clipboard->addAction("复制为纯文本", this, [this] { copySelection(false); });
@@ -2277,14 +2271,10 @@ public:
     standardPainter->setIcon(image("draw-brush"));
     standardPainter->setCheckable(true);
     standardPainter->setToolTip(painter->text());
-    standard->addWidget(standardPainter);
     auto *formatPainter = new FormatPainterButton;
     formatPainter->setIcon(image("draw-brush"));
     formatPainter->setCheckable(true);
-    formatPainter->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    formatPainter->setText("格式刷");
     formatPainter->setToolTip(painter->text());
-    format->addWidget(formatPainter);
     painterButtons = {standardPainter, formatPainter};
     paintIndicator = new QToolButton(this);
     paintIndicator->setObjectName("paintMode");
@@ -2311,18 +2301,20 @@ public:
       button->singleClick = singlePainter;
       button->doubleClick = lockedPainter;
     }
-    standard->addSeparator();
     for (QString s : {"撤销", "重做", "链接"}) {
       auto *a = commands[s];
       format->removeAction(a);
       decorate(a, s == "撤销"   ? "edit-undo"
                   : s == "重做" ? "edit-redo"
                                 : "insert-link");
-      standard->addAction(a);
     }
+    standard->addActions({files.newMarkdown, openMdAction, files.save});
     standard->addSeparator();
-    readingAction = standard->addAction(image("format-ruby"), "注音");
-    autoReadingAction = standard->addAction(image("format-ruby-auto"), "自动注音");
+    standard->addActions({commands["撤销"], commands["重做"]});
+    standard->addSeparator();
+    fmt->addSeparator();
+    readingAction = fmt->addAction(image("format-ruby"), "注音");
+    autoReadingAction = fmt->addAction(image("format-ruby-auto"), "自动注音");
     autoReadingAction->setCheckable(true);
     readingAction->setObjectName("createReading");
     autoReadingAction->setObjectName("automaticReading");
@@ -2368,17 +2360,6 @@ public:
         preferences().sync();
       });
     }
-    auto *readingButton = qobject_cast<QToolButton *>(standard->widgetForAction(readingAction));
-    readingButton->setMenu(scope);
-    readingButton->setPopupMode(QToolButton::MenuButtonPopup);
-    readingButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    readingButton->setFocusPolicy(Qt::NoFocus);
-    auto *autoButton = qobject_cast<QToolButton *>(standard->widgetForAction(autoReadingAction));
-    autoButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    autoButton->setFocusPolicy(Qt::NoFocus);
-    fmt->addSeparator();
-    fmt->addAction(readingAction);
-    fmt->addAction(autoReadingAction);
     scope->setTitle("注音选项");
     fmt->addMenu(scope);
     pureDisabledActions << readingAction << autoReadingAction << scope->menuAction();
@@ -2393,7 +2374,7 @@ public:
       if (configureRedoLimit)
         configureRedoLimit();
     });
-    auto *findAction = standardAction(edit, "查找", "edit-find", [this] {
+    auto *findAction = edit->addAction(image("edit-find"), "查找", this, [this] {
       toggleSearch(false);
     });
     findAction->setShortcut(QKeySequence::Find);
@@ -2407,12 +2388,19 @@ public:
         find(backwards);
       });
     }
-    auto *replaceAction = standardAction(edit, "替换", "edit-find-replace", [this] {
+    auto *replaceAction = edit->addAction(image("edit-find-replace"), "替换", this, [this] {
       toggleSearch(true);
     });
     replaceAction->setShortcut(QKeySequence("Ctrl+H"));
     replaceAction->setAutoRepeat(false);
     writeActions << replaceAction;
+    standard->addActions({findAction, replaceAction});
+    standard->addSeparator();
+    standard->addActions({cutAction, copyAction, pasteAction});
+    standard->addWidget(standardPainter);
+    standard->addAction(commands["链接"]);
+    standard->addSeparator();
+    standard->addActions({printAction, previewAction});
     edit->addAction("定位到段落…", QKeySequence("Ctrl+G"), this, &Office::goToPosition);
     edit->addSeparator();
     overwriteAction = edit->addAction("改写模式");
@@ -2454,10 +2442,10 @@ public:
       row->addWidget(combo);
       return format->insertWidget(before, slot);
     };
-    addField(styles, 100);
+    addField(styles, qMax(80, styles->fontMetrics().horizontalAdvance("标题 6") + 31));
     viewFormatActions << addField(family, 180)
-                      << addField(size, qMax(80, size->fontMetrics().horizontalAdvance("<默认>") + 31))
-                      << addField(lineSpacing, qMax(120, lineSpacing->fontMetrics().horizontalAdvance("行距 1000%") + 31));
+                      << addField(size, qMax(64, size->fontMetrics().horizontalAdvance("<默认>") + 31))
+                      << addField(lineSpacing, qMax(100, lineSpacing->fontMetrics().horizontalAdvance("行距 1000%") + 31));
     for (auto *combo : {family, size}) {
       auto choose = [this, combo](QString chosen) {
         // Finish the editable field before applying the captured row. A
@@ -2493,10 +2481,13 @@ public:
     commands["清除选中格式"]->setShortcut(QKeySequence("Ctrl+Space"));
     extra->removeAction(commands["下划线"]);
     format->insertAction(commands["删除线"], commands["下划线"]);
-    for (const QString &name : {"字体和字号", "高亮", "文字颜色", "清除选中格式"}) {
+    auto *afterEmphasis = format->insertSeparator(commands["无序列表"]);
+    for (const QString &name : {"高亮", "文字颜色", "清除选中格式"}) {
       extra->removeAction(commands[name]);
-      format->insertAction(commands["加粗"], commands[name]);
+      format->insertAction(afterEmphasis, commands[name]);
     }
+    format->insertWidget(afterEmphasis, formatPainter);
+    extra->removeAction(commands["字体和字号"]);
     fmt->addAction(commands["字体和字号"]);
     pureDisabledActions << commands["下划线"]
                         << commands["高亮"] << commands["文字颜色"];
@@ -2743,8 +2734,8 @@ public:
     shrink->setShortcut(QKeySequence("Ctrl+["));
     shrink->setIcon(image("format-font-size-less"));
     viewFormatActions << grow << shrink << commands["字体和字号"];
-    format->insertAction(commands["字体和字号"], grow);
-    format->insertAction(commands["字体和字号"], shrink);
+    format->addSeparator();
+    format->addActions({grow, shrink, commands["字体和字号"]});
     effects->addSeparator();
     for (bool up : {true, false}) {
       const QString iconName = up ? "format-text-superscript" : "format-text-subscript";
@@ -2764,6 +2755,16 @@ public:
                         : QKeySequence("Ctrl+Alt+="));
       effects->addAction(a);
       pureDisabledActions << a;
+    }
+    extra->addSeparator();
+    extra->addActions({readingAction, autoReadingAction});
+    auto *readingButton = qobject_cast<QToolButton *>(extra->widgetForAction(readingAction));
+    readingButton->setMenu(scope);
+    readingButton->setPopupMode(QToolButton::MenuButtonPopup);
+    for (auto *action : {readingAction, autoReadingAction}) {
+      auto *button = qobject_cast<QToolButton *>(extra->widgetForAction(action));
+      button->setToolButtonStyle(Qt::ToolButtonIconOnly);
+      button->setFocusPolicy(Qt::NoFocus);
     }
     insert->addActions({commands["链接"], commands["图片"], commands["表格"]});
     insert->addSeparator();
@@ -3000,6 +3001,15 @@ public:
     navAction->setCheckable(true);
     navAction->setAutoRepeat(false);
     navAction->setShortcut(QKeySequence(Qt::Key_F12));
+    dictionaryAction = view->addAction(image("dictionary"), "词典模式");
+    dictionaryAction->setObjectName("dictionaryMode");
+    dictionaryAction->setCheckable(true);
+    dictionaryAction->setAutoRepeat(false);
+    dictionaryAction->setToolTip("词典模式：在当前段落下方显示释义");
+    extra->addAction(dictionaryAction);
+    auto *dictionaryButton = qobject_cast<QToolButton *>(extra->widgetForAction(dictionaryAction));
+    dictionaryButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    dictionaryButton->setFocusPolicy(Qt::NoFocus);
     auto *bars = view->addMenu("工具栏");
     if (systemStyleName().isEmpty())
       systemStyleName() = QApplication::style()->objectName();
@@ -3232,7 +3242,8 @@ public:
           "翻页：PageUp / PageDown　到顶部或底部：Home / End\n"
           "按词删除：Ctrl+Backspace / Ctrl+Delete　删除整行：Ctrl+Shift+K\n"
           "查找下一个或上一个：F3 / Shift+F3　关闭查找：Esc\n"
-          "退出格式刷或连续格式：Esc\n上一个界面：Alt+←\n下一个界面：Alt+→\n全屏：F11\n图鉴：F1　重命名：F2　词条或文件：F4　大纲：F12");
+          "退出格式刷或连续格式：Esc\n上一个界面：Alt+←\n下一个界面：Alt+→\n全屏：F11\n图鉴：F1　重命名：F2　词条或文件：F4　大纲：F12\n"
+          "词典模式：视图 → 词典模式（Esc 在自动注音之后退出）");
     });
     help->addSeparator();
 #ifdef Q_OS_WIN

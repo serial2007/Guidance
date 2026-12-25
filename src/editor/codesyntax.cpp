@@ -1,5 +1,6 @@
 #include "editor/codesyntax.h"
 #include "markdownhighlighter.h"
+#include "storage/languagedata.h"
 #include <QCache>
 #include <QElapsedTimer>
 #include <QFile>
@@ -13,7 +14,10 @@
 namespace CodeSyntax {
 namespace {
 QByteArray resource(const QString &name) {
-  QFile file(":/syntax/" + name);
+  const QString path = LanguageData::path(QStringLiteral("syntax"), name);
+  if (path.isEmpty())
+    return {};
+  QFile file(path);
   return file.open(QFile::ReadOnly) ? file.readAll() : QByteArray();
 }
 

@@ -16,11 +16,14 @@ public:
 };
 
 template<class T, class Value>
-constexpr bool isolatedReader =
-    std::is_final_v<T> && std::is_base_of_v<ReadOnly<Value>, T> &&
+constexpr bool readOnlyAccess =
+    std::is_base_of_v<ReadOnly<Value>, T> &&
     !std::is_convertible_v<T *, ReadOnly<Value> *> &&
     std::is_same_v<decltype(std::declval<T &>().read()), const Value &> &&
     std::is_same_v<decltype(std::declval<const T &>().read()), const Value &>;
+
+template<class T, class Value>
+constexpr bool isolatedReader = std::is_final_v<T> && readOnlyAccess<T, Value>;
 
 template<class T, class Value, class = void>
 inline constexpr bool canCommit = false;

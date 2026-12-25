@@ -11,6 +11,7 @@ if(WIN32)
   endif()
   set(license_dir licenses)
   install(TARGETS Guidance RUNTIME DESTINATION . COMPONENT Runtime)
+  install(DIRECTORY "${GUIDANCE_LANGUAGE_DATA_DIR}/" DESTINATION "data" COMPONENT Runtime)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   include(GNUInstallDirs)
   set(license_dir "${CMAKE_INSTALL_DATADIR}/licenses/guidance")
@@ -22,12 +23,18 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   install(FILES resources/icons/breeze/kwrite.svg
           DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps"
           RENAME Guidance.svg COMPONENT Runtime)
+  install(DIRECTORY "${GUIDANCE_LANGUAGE_DATA_DIR}/" DESTINATION "${CMAKE_INSTALL_DATADIR}/guidance"
+          COMPONENT Runtime)
 else()
   return()
 endif()
 
 foreach(notice IN ITEMS LICENSE third_party/mathjax/LICENSE third_party/prismjs/LICENSE
         third_party/readings/NOTICE third_party/readings/LICENSE-pinyin third_party/readings/LICENSE-unicode
+        third_party/readings/LICENSE-ja-zh third_party/readings/LICENSE-zh-ja-dict.txt
+        third_party/readings/LICENSE-jitendex-zh.txt third_party/readings/NOTICE-jitendex-zh.md
+        third_party/readings/LICENSE-ecdict.txt third_party/readings/LICENSE-unidic
+        third_party/readings/LICENSE-openjtalk
         third_party/qmarkdowntextedit/LICENSE third_party/qmarkdowntextedit/media/NOTICE
         resources/icons/breeze/COPYING-ICONS resources/icons/oxygen/COPYING)
   get_filename_component(subdir "${notice}" DIRECTORY)

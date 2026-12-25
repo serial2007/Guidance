@@ -25,6 +25,7 @@ const QList<Command> &commands() {
     {"通用","help","","","查看全部命令或指定命令的用法","help read"},
     {"通用","--version","","","输出软件版本；Guidance --version 只输出数字","--version"},
     {"通用","commands","","","列出机器可读的命令、参数、作用范围和示例","commands"},
+    {"通用","lookup","",input+" offset","离线查词。默认查所选全文；--offset 按 UTF-16 光标位置查词，从 0 开始，左侧优先。","lookup --text 急激に冷えてきたりしたら --offset 8"},
     {"通用","notebooks","","","列出默认和最近的笔记本及可用状态","notebooks"},
     {"通用","windows","","private","列出运行中的窗口及当前文件","windows"},
     {"通用","batch","",input+" notebook private","依次运行 JSON 参数数组，首个错误处停止。已完成的命令保留。","batch --text '[[\"info\"],[\"list\",\"--limit\",\"5\"]]'"},

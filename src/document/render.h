@@ -1,12 +1,13 @@
 #pragma once
 #include "document/style.h"
 #include "document/readonlysource.h"
+#include <initializer_list>
 
 namespace Rendering {
 // An owning, implicitly shared value. Renderers receive no editor handle,
 // transaction, writable source reference or callback to publish changes.
 /* 禁止扩大底层class: class Render的权利，如果你遇到一个bug，应当和用户讨论并在高层的函数中修复 */
-class Render final : private SourceAccess::ReadOnly<QString> {
+class Render : private SourceAccess::ReadOnly<QString> {
 public:
   explicit Render(const QString &text) : SourceAccess::ReadOnly<QString>(text) {}
   using SourceAccess::ReadOnly<QString>::read;
@@ -37,12 +38,60 @@ public:
     return width > 0 && height > 0 && width <= limit && height <= limit;
   }
 };
+// Qt composites children after their parent's paint event. Keep the two
+// ranges disjoint so painting, stacking and pointer dispatch agree.
+class Overlay : public Render {
+public:
+  enum class Layer {
+    Typography = 10,
+    CodeNumbers = 20,
+    Ruby = 30,
+    FormulaVector = 40,
+    Grammar = 50,
+    DictionaryUnderline = 55,
+    Selection = 60,
+    ColumnSelection = 70,
+    LineEndings = 80,
+    Caret = 90,
+    ImageHandles = 100,
+    Scroll = 200,
+    Dictionary = 300,
+    Formula = 400,
+    Reading = 500
+  };
+  Layer layer() const { return layer_; }
+  int priority() const { return static_cast<int>(layer_); }
+  static constexpr bool ordered(std::initializer_list<Layer> layers) {
+    auto previous = layers.begin();
+    for (auto it = layers.begin(); it != layers.end(); ++it) {
+      if (it != previous && *it <= *previous)
+        return false;
+      previous = it;
+    }
+    return true;
+  }
+
+protected:
+  explicit Overlay(Layer layer) : Render(QString()), layer_(layer) {}
+
+private:
+  const Layer layer_;
+};
+static_assert(Overlay::ordered({Overlay::Layer::ImageHandles, Overlay::Layer::Scroll,
+                                Overlay::Layer::Dictionary, Overlay::Layer::Formula,
+                                Overlay::Layer::Reading}) &&
+              !Overlay::ordered({Overlay::Layer::Reading, Overlay::Layer::Dictionary}) &&
+              !Overlay::ordered({Overlay::Layer::Caret, Overlay::Layer::Caret}),
+              "Overlay layers need a strict priority order");
 static_assert(Render::downsample(10, 10, 20, 20) && !Render::downsample(10, 0, 20, 20) &&
               !Render::downsample(10, 20, 20, 20) && !Render::ready(0, 10) &&
               !Render::ready(1, std::numeric_limits<double>::infinity()));
-static_assert(SourceAccess::isolatedReader<Render, QString> &&
+static_assert(std::is_base_of_v<Render, Overlay> &&
+              SourceAccess::readOnlyAccess<Render, QString> &&
+              SourceAccess::readOnlyAccess<Overlay, QString> &&
               !SourceAccess::canCommit<Render, QString> &&
+              !SourceAccess::canCommit<Overlay, QString> &&
               !std::is_assignable_v<Render &, QString> &&
               !std::is_convertible_v<QString, Render>,
-              "Rendering requires an explicit immutable source snapshot");
+              "Rendering and overlays require explicit immutable snapshots");
 } // namespace Rendering

@@ -2404,6 +2404,14 @@ void QMarkdownTextEdit::paintEvent(QPaintEvent *e) {
 
     paintText(e);
 
+    if (_hangingIndentEnabled) {
+        restoreHangingIndentLayout(hangingIndentBackups);
+    }
+}
+
+void QMarkdownTextEdit::paintText(QPaintEvent *e) {
+    QPlainTextEdit::paintEvent(e);
+
     // Paint block (rectangular) selection overlay on top of rendered text
     if (_blockSelectionActive && _blockSelStartBlock >= 0) {
         QPainter overlayPainter(viewport());
@@ -2419,9 +2427,6 @@ void QMarkdownTextEdit::paintEvent(QPaintEvent *e) {
         markerPainter.end();
     }
 
-    if (_hangingIndentEnabled) {
-        restoreHangingIndentLayout(hangingIndentBackups);
-    }
 }
 
 /**

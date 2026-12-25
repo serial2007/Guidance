@@ -109,6 +109,10 @@ public:
     Item::setData(column, role, value);
   }
   QVariant data(int column, int role) const override {
+    if (column == 0 && role == Qt::ToolTipRole) {
+      const auto title = text(0);
+      return Qt::mightBeRichText(title) ? Qt::convertFromPlainText(title) : title;
+    }
     if (role != Pinyin)
       return Item::data(column, role);
     // File windows and manually ordered second-level entries need no ICU.

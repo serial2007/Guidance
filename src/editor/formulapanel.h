@@ -1,4 +1,5 @@
 #pragma once
+#include "editor/overlay.h"
 #include "editor/choicebox.h"
 #include "editor/writingpage.h"
 #include "editor/zoomedit.h"
@@ -42,9 +43,8 @@ protected:
       MonoMetrics::drawUnselected(this, event->rect(), firstVisibleBlock(), contentOffset());
     else
       QPlainTextEdit::paintEvent(event);
-    const auto inverse = MonoMetrics::centerVisible(
-        this, firstVisibleBlock(), event->rect(), getPaintContext().cursorPosition >= 0);
-    MonoMetrics::invertSelection(viewport(), inverse);
+    MonoMetrics::plainOverlays(this, event->region(), firstVisibleBlock(),
+                               getPaintContext().cursorPosition >= 0);
   }
   bool event(QEvent *event) override {
     if (event->type() == QEvent::ShortcutOverride) {
@@ -100,7 +100,7 @@ protected:
 };
 
 // A viewport child, deliberately outside QTextDocument's layout and history.
-class FormulaPanel : public QFrame {
+class FormulaPanel : public Rendering::OverlayWidget<QFrame, Rendering::Overlay::Layer::Formula> {
   WritingPage *page;
   ContextToolBar *controls;
   ZoomPercentEdit *percent = new ZoomPercentEdit;
@@ -152,7 +152,7 @@ public:
   QTextCursor target;
   bool inserting = false;
   FormulaPanel(WritingPage *view, ContextToolBar *bar)
-      : QFrame(view->viewport()), page(view), controls(bar) {
+      : OverlayWidget(view->viewport()), page(view), controls(bar) {
     hide();
     setObjectName("formulaPanel");
     setCursor(Qt::ArrowCursor);
@@ -344,7 +344,6 @@ public:
       input->moveCursor(fromRight ? QTextCursor::End : QTextCursor::Start);
     show();
     controls->setActive(true);
-    raise();
     place();
     input->setFocus();
     syncHistory();

@@ -28,7 +28,9 @@ def write(name, entries):
     # Sorted UTF-8 lines. One field per code point. A dash extends a
     # non-decomposable reading, a dot skips literal kana.
     data = ''.join(k + '\t' + ' '.join(entries[k]) + '\n' for k in sorted(entries)).encode()
-    (root / name).write_bytes(struct.pack('>I', len(data)) + zlib.compress(data, 9))
+    data_dir = root.parent / 'languagedata' / 'readings'
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / name).write_bytes(struct.pack('>I', len(data)) + zlib.compress(data, 9))
     print(name, len(entries))
 
 
@@ -150,5 +152,7 @@ for line in unihan.read('Unihan_Variants.txt').decode().splitlines():
         # traditional and simplified writing. They provide no language hint.
         if code not in simplified.split() and ch in ja:
             hints.add(ch)
-(root / 'variants.txt').write_text(''.join(sorted(hints)), encoding='utf8')
-(root / 'simplified.txt').write_text(''.join(sorted(simplified_only)), encoding='utf8')
+data_dir = root.parent / 'languagedata' / 'readings'
+data_dir.mkdir(parents=True, exist_ok=True)
+(data_dir / 'variants.txt').write_text(''.join(sorted(hints)), encoding='utf8')
+(data_dir / 'simplified.txt').write_text(''.join(sorted(simplified_only)), encoding='utf8')

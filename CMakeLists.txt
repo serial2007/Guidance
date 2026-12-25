@@ -37,11 +37,25 @@ if(NOT mathjax_no_cachegen)
   target_compile_definitions(GuidanceMathJax INTERFACE GUIDANCE_MATHJAX_CACHE)
 endif()
 
+# Language data (readings, Chinese dictionaries, syntax grammars) is bulk data:
+# keep it outside qrc and copy it beside the built executable; installed builds
+# read it from the share directory instead.
+set(GUIDANCE_LANGUAGE_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/languagedata")
+set(GUIDANCE_LANGUAGE_BUILD_DIR "${CMAKE_BINARY_DIR}/data")
+file(GLOB_RECURSE guidance_language_data_files CONFIGURE_DEPENDS
+     "${GUIDANCE_LANGUAGE_DATA_DIR}/*")
+set(guidance_language_stamp "${GUIDANCE_LANGUAGE_BUILD_DIR}/.copied")
+add_custom_command(OUTPUT "${guidance_language_stamp}"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${GUIDANCE_LANGUAGE_BUILD_DIR}"
+  COMMAND "${CMAKE_COMMAND}" -E copy_directory "${GUIDANCE_LANGUAGE_DATA_DIR}" "${GUIDANCE_LANGUAGE_BUILD_DIR}"
+  COMMAND "${CMAKE_COMMAND}" -E touch "${guidance_language_stamp}"
+  DEPENDS ${guidance_language_data_files} VERBATIM)
+add_custom_target(GuidanceLanguageData ALL DEPENDS "${guidance_language_stamp}")
+
 # https://github.com/pbek/qmarkdowntextedit @ 1cf4547b33ab3dbb29f4cf76a3a0ecbf3f8e2a98 (MIT)
 set(md third_party/qmarkdowntextedit)
 add_library(GuidanceSupport OBJECT
     resources/resources.qrc
-    third_party/readings/readings.qrc
     src/app/librarysearch.cpp
     src/cli/cli.cpp
     src/cli/commands.cpp
@@ -49,6 +63,8 @@ add_library(GuidanceSupport OBJECT
     src/cli/query.cpp
     src/cli/notebookcli.cpp
     src/document/readings.cpp
+    src/document/dictionary.cpp
+    src/document/japanesereading.cpp
     src/document/ruby.cpp
     src/document/edit.cpp
     src/document/sourceformat.cpp
@@ -77,7 +93,8 @@ add_library(GuidanceSupport OBJECT
     ${md}/media.qrc)
 set_target_properties(GuidanceSupport PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON)
 target_include_directories(GuidanceSupport PUBLIC ${md} src)
-target_compile_definitions(GuidanceSupport PUBLIC GUIDANCE_FORMAT_VERSION="${GUIDANCE_FORMAT_VERSION}")
+target_compile_definitions(GuidanceSupport PUBLIC GUIDANCE_FORMAT_VERSION="${GUIDANCE_FORMAT_VERSION}"
+    GUIDANCE_LANGUAGE_DATA_DIR="${GUIDANCE_LANGUAGE_DATA_DIR}")
 target_link_libraries(GuidanceSupport PUBLIC GuidanceMathJax Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Network Qt6::Qml Qt6::Xml Qt6::Concurrent ICU::i18n ICU::uc Threads::Threads LibArchive::LibArchive ZLIB::ZLIB)
 if(WIN32)
   target_link_libraries(GuidanceSupport PUBLIC shell32 shlwapi)
@@ -88,6 +105,7 @@ endif()
 target_compile_features(GuidanceSupport PUBLIC cxx_std_17)
 add_executable(Guidance src/app/main.cpp)
 target_link_libraries(Guidance PRIVATE GuidanceSupport)
+add_dependencies(Guidance GuidanceLanguageData)
 if(WIN32)
   enable_language(RC)
   target_include_directories(Guidance PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -161,6 +179,7 @@ if(GUIDANCE_BUILD_TESTS)
   set_target_properties(GuidanceProbes PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 0
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
   target_link_libraries(GuidanceProbes PRIVATE GuidanceSupport Qt6::Test)
+  add_dependencies(GuidanceProbes GuidanceLanguageData)
   target_compile_definitions(GuidanceProbes PRIVATE QT_FORCE_ASSERTS)
   if(MSVC)
     target_compile_options(GuidanceProbes PRIVATE /Od /we4715)

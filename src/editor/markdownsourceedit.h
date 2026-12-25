@@ -209,9 +209,17 @@ protected:
       MonoMetrics::drawUnselected(this, event->rect(), firstVisibleBlock(), contentOffset());
     else
       QPlainTextEdit::paintEvent(event);
-    const auto inverse = MonoMetrics::centerVisible(
-        this, firstVisibleBlock(), event->rect(), getPaintContext().cursorPosition >= 0);
-    MonoMetrics::invertSelection(viewport(), inverse);
+    using Layer = Rendering::Overlay::Layer;
+    MonoMetrics::plainOverlays(this, event->region(), firstVisibleBlock(),
+        getPaintContext().cursorPosition >= 0,
+        Rendering::pass<Layer::ColumnSelection>([this](QPainter &p) {
+          if (_blockSelectionActive && _blockSelStartBlock >= 0)
+            paintBlockSelection(p);
+        }),
+        Rendering::pass<Layer::LineEndings>([this](QPainter &p) {
+          if (_lineEndingMarkersEnabled)
+            paintLineEndingMarkers(p);
+        }));
   }
   QMimeData *createMimeDataFromSelection() const override {
     auto *mime = new QMimeData;

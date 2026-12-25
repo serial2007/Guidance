@@ -1,6 +1,8 @@
 #pragma once
 #include "document/markdown.h"
 #include "editor/codesyntax.h"
+#include "editor/overlay.h"
+#include <QPaintEvent>
 #include <QPainter>
 #include <QPlainTextEdit>
 
@@ -87,13 +89,22 @@ inline void addSelection(QRegion &area, const QTextBlock &block, QPointF start,
   }
 }
 
-inline void invertSelection(QWidget *viewport, const QRegion &area) {
+inline void invertSelection(QPainter &painter, const QRegion &area) {
   if (area.isEmpty())
     return;
-  QPainter painter(viewport);
   painter.setCompositionMode(QPainter::CompositionMode_Difference);
-  painter.setClipRegion(area);
+  painter.setClipRegion(area, Qt::IntersectClip);
   painter.fillRect(area.boundingRect(), Qt::white);
+}
+
+inline void tintSelection(QPainter &painter, const QRegion &area, const QPalette &palette) {
+  if (area.isEmpty())
+    return;
+  auto tint = palette.highlight().color();
+  tint.setAlpha(72);
+  painter.setCompositionMode(QPainter::CompositionMode_Multiply);
+  painter.setClipRegion(area, Qt::IntersectClip);
+  painter.fillRect(area.boundingRect(), tint);
 }
 
 // Qt puts absolute letter spacing after the glyph. Keep its advances for
@@ -141,7 +152,7 @@ inline void centerRun(QPainter &p, const QTextLine &line, QPointF origin,
 
 template <typename Edit>
 void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF startPoint,
-                 const QBrush &background, bool cursorOn) {
+                 const QBrush &background, QRect *centeredCaret) {
   const auto *layout = b.layout();
   if (!layout || !layout->lineCount())
     return;
@@ -152,8 +163,9 @@ void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF startPoin
   const auto selection = view->textCursor();
   const int begin = selection.selectionStart() - b.position();
   const int end = selection.selectionEnd() - b.position();
-  const bool nativeSelection = selection.hasSelection() && view->cursorWidth() != 0;
-  const bool blockCursor = cursorOn && view->cursorWidth() > 1 && !selection.hasSelection() &&
+  const bool nativeSelection = std::is_base_of_v<QPlainTextEdit, Edit> &&
+                               selection.hasSelection() && view->cursorWidth() != 0;
+  const bool blockCursor = centeredCaret && view->cursorWidth() > 1 && !selection.hasSelection() &&
                            selection.block() == b && !composing;
   const auto palette = view->palette();
   auto paint = [&](int start, int stop, const QTextCharFormat &f, const QBrush &paper) {
@@ -180,18 +192,13 @@ void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF startPoin
           next = qMin(start < begin ? begin : end, last);
         if (composing && start < preedit)
           next = qMin(next, preedit);
-        const bool plain = std::is_base_of_v<QPlainTextEdit, Edit>;
         centerRun(p, line, origin, start, next, f.fontLetterSpacing(),
-                  selected ? palette.highlight() : paper, selected && plain ? palette.highlightedText() : ink,
+                  selected ? palette.highlight() : paper, selected ? palette.highlightedText() : ink,
                   styled ? layout : nullptr, selected);
-        // The native caret inverted the original, uncentered glyph. Invert
-        // the centered cell instead, leaving decorations outside it intact.
-        if (blockCursor && start <= begin && begin < next) {
-          p.save();
-          p.setCompositionMode(QPainter::CompositionMode_Difference);
-          p.fillRect(view->cursorRect(), Qt::white);
-          p.restore();
-        }
+        // Centering replaced the native block cursor. Restore it exactly
+        // once, in the caret layer after all glyphs and decorations.
+        if (blockCursor && start <= begin && begin < next)
+          *centeredCaret = view->cursorRect();
         start = next;
       }
     }
@@ -291,21 +298,23 @@ inline void drawRule(QTextEdit *view, QPainter &painter, const QTextBlock &block
 }
 
 template <typename Edit>
-QRegion centerVisible(Edit *view, QTextBlock first, const QRect &dirty, bool cursorOn,
-                      const QRect &hiddenCursor = QRect()) {
-  QPainter painter(view->viewport());
-  QRegion area(dirty);
-  QRegion inverse;
+QRegion centerVisible(Edit *view, QPainter &painter, QTextBlock first, const QRegion &dirty,
+                      QRect *centeredCaret = nullptr, bool nativeCaret = true) {
+  QRegion selected;
   const auto selection = view->textCursor();
-  if (view->hasFocus() && view->cursorWidth() <= 1 && !view->textCursor().hasSelection())
-    area -= hiddenCursor.isEmpty() ? view->cursorRect() : hiddenCursor;
-  painter.setClipRegion(area);
+  if (nativeCaret && view->hasFocus() && view->cursorWidth() == 1 && !selection.hasSelection())
+    painter.setClipRegion(dirty.subtracted(view->cursorRect()), Qt::IntersectClip);
+  const auto bottom = dirty.boundingRect().bottom();
   for (auto b = first; b.isValid(); b = b.next()) {
     if (!b.isVisible())
       continue;
     const auto start = view->cursorRect(QTextCursor(b)).topLeft();
-    if (start.y() > dirty.bottom())
-      break;
+    if (start.y() > bottom) {
+      // The first reading can start above the native text line.
+      if (!b.blockFormat().hasProperty(Ruby::Rows) || !b.layout()->lineCount() ||
+          start.y() - qCeil(b.layout()->lineAt(0).y()) > bottom)
+        break;
+    }
     auto paper = b.blockFormat().background();
     if (paper.style() == Qt::NoBrush)
       paper = view->palette().base();
@@ -325,26 +334,27 @@ QRegion centerVisible(Edit *view, QTextBlock first, const QRect &dirty, bool cur
                                .translated(-offset), paper);
         }
       }
-      if (view->cursorWidth() && selection.hasSelection()) {
-        // Qt's selection format also discards character backgrounds, even
-        // with a translucent brush. Tint the already painted row instead.
-        QRegion selected;
-        addSelection(selected, b, start, selection);
-        if (!selected.isEmpty()) {
-          auto tint = view->palette().highlight().color();
-          tint.setAlpha(72);
-          painter.save();
-          painter.setCompositionMode(QPainter::CompositionMode_Multiply);
-          painter.setClipRegion(selected, Qt::IntersectClip);
-          painter.fillRect(selected.boundingRect(), tint);
-          painter.restore();
-        }
-      }
     }
-    centerBlock(view, painter, b, start, paper, cursorOn);
-    if (view->cursorWidth() == 0 && selection.hasSelection())
-      addSelection(inverse, b, start, selection);
+    centerBlock(view, painter, b, start, paper, centeredCaret);
+    if (selection.hasSelection() && (!view->cursorWidth() || std::is_base_of_v<QTextEdit, Edit>))
+      addSelection(selected, b, start, selection);
   }
-  return inverse.intersected(dirty);
+  return selected.intersected(dirty);
+}
+
+template<class... Extra>
+void plainOverlays(QPlainTextEdit *view, const QRegion &dirty, QTextBlock first,
+                   bool cursorOn, const Extra &...extra) {
+  using Layer = Rendering::Overlay::Layer;
+  using Rendering::pass;
+  QRegion selected;
+  QRect centeredCaret;
+  Rendering::compose(view->viewport(), dirty,
+      pass<Layer::Typography>([&](QPainter &p) {
+        selected = centerVisible(view, p, first, dirty, cursorOn ? &centeredCaret : nullptr);
+      }),
+      pass<Layer::Selection>([&](QPainter &p) { invertSelection(p, selected); }),
+      extra...,
+      pass<Layer::Caret>([&](QPainter &p) { invertSelection(p, centeredCaret); }));
 }
 } // namespace MonoMetrics

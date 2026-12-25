@@ -19,6 +19,7 @@
   <file alias="breeze/format-list-ordered.svg">icons/breeze/format-list-ordered.svg</file>
   <file alias="breeze/format-ruby.svg">icons/format-ruby.svg</file>
   <file alias="breeze/format-ruby-auto.svg">icons/format-ruby-auto.svg</file>
+  <file alias="breeze/dictionary.svg">icons/dictionary.svg</file>
   <file alias="breeze/format-list-unordered.svg">icons/breeze/format-list-unordered.svg</file>
   <file alias="breeze/insert-horizontal-rule.svg">icons/breeze/insert-horizontal-rule.svg</file>
   <file alias="breeze/insert-image.svg">icons/breeze/insert-image.svg</file>
@@ -83,8 +84,4 @@
   <file alias="oxygen/insert-table.png">icons/oxygen/insert-table.png</file>
   <file alias="breeze/format-font-size-less.svg">icons/breeze/format-font-size-less.svg</file>
   <file alias="breeze/format-font-size-more.svg">icons/breeze/format-font-size-more.svg</file>
-</qresource><qresource prefix="/syntax">
-  <file alias="core.js">../third_party/prismjs/core.js</file>
-  <file alias="grammars.json">../third_party/prismjs/grammars.json</file>
-  <file alias="tokens.js">tokens.js</file>
 </qresource></RCC>

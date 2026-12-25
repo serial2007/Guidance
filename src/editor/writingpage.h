@@ -317,11 +317,12 @@ class WritingPage : public QTextEdit {
   QTimer layoutTimer, codeCheckTimer;
   QTextBlock dirtyFirst, dirtyLast;
   int baselineStart = -1, baselineEnd = 0;
-  QTimer centeredCursorTimer;
-  QRect tabCaret;
-  QRect wrapCaret;
+  QTimer caretTimer;
+  QRect caretBounds;
+  int lookupStart = -1, lookupLength = 0;
+  QRegion lookupInk;
   int upstreamCursorPosition = -1;
-  bool centeredCursorOn = true;
+  bool caretOn = true;
   QTextBlock changedCodeLine, changedCodeEnd;
   bool renumberCode = false;
   int currentSide = -1;
@@ -883,6 +884,9 @@ public:
   std::function<void(QMenu &, const QPoint &)> readingMenu;
   SourceEdit::InputRange inputRange;
   bool automaticReading = false;
+  static int readingCategories() {
+    return preferences().value("ruby/categories", int(Readings::Han)).toInt();
+  }
   static Readings::Language readingLanguage() {
     const auto language = preferences().value("ruby/language").toString();
     return language == "ja" ? Readings::Language::Japanese :
@@ -895,7 +899,7 @@ public:
       return;
     inserted.setPosition(start, QTextCursor::KeepAnchor);
     if (inserted.selectedText() == text)
-      Readings::annotate(inserted, readingLanguage(), Readings::Action::Typed);
+      Readings::annotate(inserted, readingLanguage(), Readings::Action::Typed, readingCategories());
   }
   std::function<void(const QTextBlock &)> afterInput;
   std::function<void()> enforceListMarkerFonts;
@@ -954,20 +958,15 @@ public:
     connect(this, &QTextEdit::cursorPositionChanged, this, &WritingPage::updateRubyBoundary);
     connect(this, &QTextEdit::selectionChanged, this, &WritingPage::updateRubyBoundary);
     connect(this, &QTextEdit::cursorPositionChanged, this, [this] {
-      if (!tabCaret.isEmpty())
-        viewport()->update(std::exchange(tabCaret, QRect()).adjusted(-2, -2, 2, 2));
-      if (!wrapCaret.isEmpty())
-        viewport()->update(std::exchange(wrapCaret, QRect()).adjusted(-2, -2, 2, 2));
+      if (!caretBounds.isEmpty())
+        viewport()->update(caretBounds);
       upstreamCursorPosition = -1;
-      centeredCursorTimer.stop();
-      centeredCursorOn = true;
+      caretTimer.stop();
+      caretOn = true;
     });
-    connect(&centeredCursorTimer, &QTimer::timeout, this, [this] {
-      centeredCursorOn = !centeredCursorOn;
-      const QRect caret = !tabCaret.isEmpty() ? tabCaret
-                        : !wrapCaret.isEmpty() ? wrapCaret : blockCaretRect();
-      if (!caret.isEmpty())
-        viewport()->update(caret.adjusted(-1, -1, 1, 1));
+    connect(&caretTimer, &QTimer::timeout, this, [this] {
+      caretOn = !caretOn;
+      viewport()->update(caretBounds);
     });
     document()->setBaseUrl(QUrl::fromLocalFile(dataDirectory() + "/"));
     document()->setDocumentMargin(0);
@@ -1326,9 +1325,9 @@ public:
     // leave the unprocessed tail with zero lines, even after scrolling to it.
     doc->documentLayout()->documentSize();
   }
-  QRect blockCaretRect() const {
-    auto rect = cursorRect();
-    const auto c = textCursor();
+  // The same row bounds drive block inversion, damage and panel placement.
+  // A selection can give the native caret zero width but not zero height.
+  static QRect bodyRowRect(const QTextCursor &c, QRect rect) {
     const int step = LayoutMeta::bodyStep(c.block());
     if (step > 0) {
       const auto line = c.block().layout()->lineForTextPosition(c.positionInBlock());
@@ -1340,6 +1339,9 @@ public:
       }
     }
     return rect;
+  }
+  QRect blockCaretRect() const {
+    return bodyRowRect(textCursor(), cursorRect());
   }
   // A soft-wrapped line boundary has two visual caret positions. When the
   // cursor arrived from the previous line (clicking right margin, moving
@@ -1423,13 +1425,9 @@ public:
     const auto line = b.layout()->lineForTextPosition(cursor.positionInBlock());
     if (!line.isValid() || b.layout()->lineCount() < 2)
       return {};
-    const int step = LayoutMeta::bodyStep(b);
-    if (step > 0) {
-      const auto rows = Ruby::rows(b.blockFormat());
-      const auto row = rows.value(line.lineNumber(), {line.lineNumber() * step, step});
-      const int top = rect.top() + qRound(row.top - line.y());
-      rect |= QRect(rect.left(), top, 1, row.height);
-    }
+    const auto row = bodyRowRect(cursor, rect);
+    rect.setTop(qMin(rect.top(), row.top()));
+    rect.setBottom(qMax(rect.bottom(), row.bottom()));
     rect.setLeft(0);
     rect.setRight(viewport()->width() - 1);
     return rect.adjusted(0, -2, 0, 2).intersected(viewport()->rect());
@@ -3747,7 +3745,7 @@ public:
     const bool inserted = !pasted.hasSelection() && pasted.position() > start;
     if (inserted) {
       pasted.setPosition(start, QTextCursor::KeepAnchor);
-      Readings::annotate(pasted, readingLanguage(), Readings::Action::Typed);
+      Readings::annotate(pasted, readingLanguage(), Readings::Action::Typed, readingCategories());
     }
     edit.endEditBlock();
     if (inserted)
@@ -5174,11 +5172,10 @@ public:
     }
     return frame;
   }
-  void drawFormulaVectorOverlay(const QRegion &dirty) {
+  void drawFormulaVectorOverlay(QPainter &painter, const QRegion &dirty) {
     auto *doc = document();
     if (!doc)
       return;
-    QPainter painter(viewport());
     const int scrollValue =
         verticalScrollBar() ? verticalScrollBar()->value() : 0;
     const auto bounds = dirty.boundingRect();
@@ -5222,14 +5219,65 @@ public:
   }
   static constexpr int GrammarWave = QTextFormat::UserProperty + 126;
 
-  void drawGrammarWaves(const QRect &dirty) {
+  // Document coordinates, so the same marks follow native viewport scrolling.
+  // One segment per visual line, using the final justified/ruby advances.
+  QRegion dictionaryInk() const {
+    QRegion ink;
+    if (lookupLength <= 0 || lookupStart < 0 || !document()->isLayoutEnabled())
+      return ink;
+    const auto b = document()->findBlock(lookupStart);
+    if (!b.isValid() || lookupStart + lookupLength >= b.position() + b.length())
+      return ink;
+    const auto origin = document()->documentLayout()->blockBoundingRect(b).topLeft();
+    const auto *layout = b.layout();
+    if (!layout->preeditAreaText().isEmpty())
+      return ink;
+    const int from = lookupStart - b.position(), to = from + lookupLength;
+    auto line = layout->lineForTextPosition(from);
+    while (line.isValid() && line.textStart() < to) {
+      const int begin = qMax(from, line.textStart());
+      const int end = qMin(to, line.textStart() + line.textLength());
+      const int x1 = qRound(origin.x() + line.cursorToX(begin));
+      const int x2 = qRound(origin.x() + line.cursorToX(end));
+      const int thickness = qMax(1, qRound(line.ascent() / 14));
+      const int y = qRound(origin.y() + line.y() + line.ascent() + line.descent() * .5);
+      ink += QRect(qMin(x1, x2), y, qAbs(x2 - x1), thickness);
+      const int next = line.lineNumber() + 1;
+      if (end >= to || next >= layout->lineCount())
+        break;
+      line = layout->lineAt(next);
+    }
+    return ink;
+  }
+  void setDictionaryMatch(int start = -1, int length = 0) {
+    if (lookupStart == start && lookupLength == length)
+      return;
+    lookupStart = start;
+    lookupLength = length;
+    const auto next = dictionaryInk();
+    viewport()->update((lookupInk | next).translated(-documentOffset()));
+    lookupInk = next;
+  }
+  void drawDictionaryUnderline(QPainter &painter, const QRegion &dirty) {
+    if (!lookupLength)
+      return;
+    const auto offset = documentOffset();
+    const auto next = dictionaryInk();
+    if (next != lookupInk) {
+      const auto pending = (lookupInk | next).translated(-offset).subtracted(dirty);
+      lookupInk = next;
+      if (!pending.isEmpty())
+        viewport()->update(pending);
+    }
+    for (const QRect &mark : std::as_const(lookupInk))
+      painter.fillRect(mark.translated(-offset), palette().highlight());
+  }
+
+  void drawGrammarWaves(QPainter &painter, const QRect &dirty) {
     const auto selections = extraSelections();
     if (selections.isEmpty())
       return;
-    auto *bar = horizontalScrollBar();
-    const QPoint scroll(isRightToLeft() ? bar->maximum() - bar->value() : bar->value(),
-                        verticalScrollBar()->value());
-    QPainter painter(viewport());
+    const auto scroll = documentOffset();
     painter.setRenderHint(QPainter::Antialiasing);
     // Qt tiles a 1x pixmap for WaveUnderline. Trace the curve directly on
     // the viewport at its native DPR, retaining the font's baseline offset.
@@ -5259,7 +5307,8 @@ public:
                                 qMin(font.lineThickness(), .8 * radius));
           painter.setPen(QPen(color, pen, Qt::SolidLine, Qt::FlatCap));
           painter.save();
-          painter.setClipRect(QRectF(bounds.left(), y - radius - pen, bounds.width(), 2 * (radius + pen)));
+          painter.setClipRect(QRectF(bounds.left(), y - radius - pen, bounds.width(), 2 * (radius + pen)),
+                              Qt::IntersectClip);
           const auto left = qMax(bounds.left(), qreal(dirty.left()) - pen);
           const auto right = qMin(bounds.right(), qreal(dirty.right() + 1) + pen);
           qreal x = bounds.left() + qFloor((left - bounds.left()) / (2 * half)) * 2 * half;
@@ -5272,10 +5321,9 @@ public:
       }
     }
   }
-  void drawCodeNumbers() {
+  void drawCodeNumbers(QPainter &p) {
     if (!codeGutter)
       return;
-    QPainter p(viewport());
     p.setFont(codeNumberFont());
     p.setPen(QColor("#677586"));
     const bool linear = document()->rootFrame()->childFrames().isEmpty();
@@ -5311,80 +5359,80 @@ public:
       layoutVisibleLines();
     if (mayHaveObjects)
       refreshFormulaResources();
-    auto c = textCursor();
-    const bool block = cursorWidth() > 1 && hasFocus() && !isReadOnly() &&
-                       !c.hasSelection() && c.block().layout()->preeditAreaText().isEmpty();
-    const bool body = block && LayoutMeta::bodyStep(c.block()) > 0;
-    // Justification can move a tab across a wrap after Qt has invalidated
-    // the old cursor. Paint one caret at the final layout position and keep
-    // its actual bounds for the next incremental repaint.
+    const auto c = textCursor();
+    const bool active = hasFocus() && !c.hasSelection() && c.block().layout()->preeditAreaText().isEmpty();
+    const bool block = active && cursorWidth() > 1 && !isReadOnly();
     const auto format = c.blockFormat();
-    const bool tabbed = cursorWidth() == 1 && hasFocus() && !isReadOnly() &&
-        !c.hasSelection() && format.alignment().testFlag(Qt::AlignJustify) &&
-        format.hasProperty(LayoutMeta::TabGrid) && c.block().layout()->preeditAreaText().isEmpty();
-    const auto nextCaret = tabbed ? cursorRect(c) : QRect();
-    if (nextCaret != tabCaret) {
-      const auto dirty = (QRegion(tabCaret) | nextCaret).subtracted(event->region());
-      tabCaret = nextCaret;
+    const bool tabbed = active && cursorWidth() == 1 && !isReadOnly() &&
+        format.alignment().testFlag(Qt::AlignJustify) && format.hasProperty(LayoutMeta::TabGrid);
+    // Qt damages only its native text box when focus moves to a child.
+    // Track the actual overlay, including ruby, leading and wrap affinity.
+    const QRect next = block ? blockCaretRect() : tabbed ? cursorRect(c) : activeWrapCaretRect(c);
+    if (next != caretBounds) {
+      const auto dirty = (QRegion(caretBounds) | next).subtracted(event->region());
+      caretBounds = next;
       if (!dirty.isEmpty())
         viewport()->update(dirty);
     }
-    const bool wrapEligible = hasFocus() && cursorWidth() == 1 &&
-                              !c.hasSelection() &&
-                              c.block().layout()->preeditAreaText().isEmpty();
-    const QRect nextWrap = wrapEligible ? activeWrapCaretRect(c) : QRect();
-    if (nextWrap != wrapCaret) {
-      const auto dirty = (QRegion(wrapCaret) | nextWrap).subtracted(event->region());
-      wrapCaret = nextWrap;
-      if (!dirty.isEmpty())
-        viewport()->update(dirty);
-    }
-    const bool wrappedCaret = !wrapCaret.isEmpty();
-    if (body || tabbed || wrappedCaret || c.hasSelection())
+    const bool customCaret = !caretBounds.isEmpty();
+    if (customCaret || c.hasSelection())
       MonoMetrics::drawRichText(this, event->rect());
     else
       QTextEdit::paintEvent(event);
-    // Unlike QPlainTextEdit, QTextEdit doesn't expose its blink phase.
-    const bool centered = block && !body && !c.atBlockEnd() &&
-        c.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor) &&
-        c.charFormat().boolProperty(MonoMeta::Cjk) && c.charFormat().fontLetterSpacing() >= 1;
+    // A single blink phase for all custom carets, including code and ruby.
     const int interval = QApplication::cursorFlashTime() / 2;
-    if ((!body && !centered && !tabbed && !wrappedCaret) || interval <= 0) {
-      centeredCursorTimer.stop();
-      centeredCursorOn = true;
-    } else if (!centeredCursorTimer.isActive() || centeredCursorTimer.interval() != interval) {
-      centeredCursorTimer.start(interval);
+    if (!customCaret || interval <= 0) {
+      caretTimer.stop();
+      caretOn = true;
+    } else if (!caretTimer.isActive() || caretTimer.interval() != interval) {
+      caretTimer.start(interval);
     }
-    auto inverse = MonoMetrics::centerVisible(
-        this, cursorForPosition(event->rect().topLeft()).block(),
-        event->rect(), centered && centeredCursorOn, wrappedCaret ? wrapCaret : QRect());
-    drawCodeNumbers();
-    if (hasRuby) {
-      QPainter painter(viewport());
-      const QPoint offset = documentOffset();
-      painter.translate(-offset);
-      Ruby::draw(painter, document(), event->rect().translated(offset));
-    }
-    if (mayHaveObjects)
-      drawFormulaVectorOverlay(event->region());
-    drawGrammarWaves(event->rect());
-    if (tabbed && centeredCursorOn) {
-      QPainter painter(viewport());
-      painter.fillRect(tabCaret, palette().text());
-    }
-    if (wrappedCaret && centeredCursorOn) {
-      QPainter painter(viewport());
-      painter.fillRect(wrapCaret, palette().text());
-    }
-    if (body && centeredCursorOn)
-      inverse += blockCaretRect();
-    MonoMetrics::invertSelection(viewport(), inverse);
+    using Layer = Rendering::Overlay::Layer;
+    using Rendering::pass;
+    QRegion selected;
+    Rendering::compose(viewport(), event->region(),
+        pass<Layer::Typography>([&](QPainter &p) {
+          const auto first = cursorForPosition(QPoint(0, event->rect().top())).block();
+          selected = MonoMetrics::centerVisible(this, p, first, event->region(), nullptr, !customCaret);
+        }),
+        pass<Layer::CodeNumbers>([&](QPainter &p) { drawCodeNumbers(p); }),
+        pass<Layer::Ruby>([&](QPainter &p) {
+          if (!hasRuby)
+            return;
+          const auto offset = documentOffset();
+          p.translate(-offset);
+          // Wide readings replace the native base glyph. Locate them by
+          // visible rows, independently of the narrow caret damage clip.
+          Ruby::draw(p, document(), QRectF(viewport()->rect()).translated(offset));
+        }),
+        pass<Layer::FormulaVector>([&](QPainter &p) {
+          if (mayHaveObjects)
+            drawFormulaVectorOverlay(p, event->region());
+        }),
+        pass<Layer::Grammar>([&](QPainter &p) { drawGrammarWaves(p, event->rect()); }),
+        pass<Layer::DictionaryUnderline>([&](QPainter &p) { drawDictionaryUnderline(p, event->region()); }),
+        pass<Layer::Selection>([&](QPainter &p) {
+          if (cursorWidth())
+            MonoMetrics::tintSelection(p, selected, palette());
+          else
+            MonoMetrics::invertSelection(p, selected);
+        }),
+        pass<Layer::Caret>([&](QPainter &p) {
+          if (!customCaret || !caretOn)
+            return;
+          if (block)
+            MonoMetrics::invertSelection(p, caretBounds);
+          else
+            p.fillRect(caretBounds, palette().text());
+        }),
+        pass<Layer::ImageHandles>([&](QPainter &p) { drawImageHandles(p); }));
+  }
+  void drawImageHandles(QPainter &painter) {
     if (!canResizeImage(selectedImage))
       return;
     QRect rect;
     if (!imageRectFor(selectedImage, &rect))
       return;
-    QPainter painter(viewport());
     const QColor color = palette().highlight().color();
     painter.setPen(QPen(color, 1));
     painter.setBrush(Qt::NoBrush);
@@ -5733,6 +5781,10 @@ public:
       viewport()->setCursor(Qt::IBeamCursor);
     if (watched == this) {
       const auto type = event->type();
+      if (type == QEvent::FocusOut && !caretBounds.isEmpty())
+        viewport()->update(caretBounds);
+      if (type == QEvent::FocusIn && cursorWidth() > 1)
+        viewport()->update(blockCaretRect());
       if ((type == QEvent::KeyPress || type == QEvent::KeyRelease) &&
           static_cast<QKeyEvent *>(event)->key() == Qt::Key_Control && dragMode == None)
         linkCursor(viewport()->mapFromGlobal(QCursor::pos()), type == QEvent::KeyPress);

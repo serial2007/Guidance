@@ -31,10 +31,17 @@ class FlowToolBar final : public QToolBar {
   QToolButton *more = nullptr;
   QList<QAction *> overflow;
   bool arranging = false, wrapped = false;
+  bool indivisible = false;
   int rowLimit = 1;
 
 public:
   using QToolBar::QToolBar;
+  // Custom widgets such as the zoom editor have no native overflow action.
+  // Reserve their entire group before Qt distributes space to adjacent bars.
+  void keepTogether() { indivisible = true; }
+  QSize minimumSizeHint() const override {
+    return indivisible ? sizeHint() : QToolBar::minimumSizeHint();
+  }
   void setRowLimit(int limit) {
     rowLimit = qBound(1, limit, 3);
     arrange();

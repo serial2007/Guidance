@@ -1,5 +1,6 @@
 #include "cli/cli.h"
 #include "cli/commands.h"
+#include "document/dictionary.h"
 #include "storage/mdstore.h"
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -149,6 +150,17 @@ QJsonObject execute(const QStringList &args, const QString &defaultDir, const Ha
   }
   if (cmd == "commands")
     return success(capabilities());
+  if (cmd == "lookup") {
+    const auto text = request["text"].toString();
+    const int offset = request["offset"].toString().toInt();
+    if (offset > text.size() || (offset < text.size() && text.at(offset).isLowSurrogate()))
+      return fail("光标位置超出文本或切分了字符。", 2);
+    const auto entry = parser.isSet("offset") ? Dictionary::lookup(text, offset)
+                                               : Dictionary::lookup(text, 0, 0, text.size());
+    return success({{"found", entry.found}, {"surface", entry.surface}, {"start", entry.start},
+                    {"length", entry.length}, {"headword", entry.headword}, {"reading", entry.reading},
+                    {"pos", entry.pos}, {"gloss", entry.gloss}});
+  }
   if (cmd == "batch") {
     const auto jobs = QJsonDocument::fromJson(request["text"].toString().toUtf8()).array();
     if (jobs.isEmpty() || jobs.size() > 256)

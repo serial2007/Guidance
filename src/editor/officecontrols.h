@@ -254,8 +254,8 @@ protected:
 
 // A sunken label and native tool buttons use different vertical insets.
 // Align their text against the full row, independent of the frame and state.
-inline int statusBaseline(const QWidget *widget, bool latin = false) {
-  const auto ink = widget->fontMetrics().tightBoundingRect(latin ? "Markdown" : "默认视图");
+inline int statusBaseline(const QWidget *widget) {
+  const auto ink = widget->fontMetrics().tightBoundingRect("默认视图");
   return qRound((widget->height() - ink.height()) / 2.0) - ink.top();
 }
 
@@ -284,7 +284,7 @@ protected:
     const auto ink = fontMetrics().tightBoundingRect(text());
     painter.setPen(option.palette.color(QPalette::ButtonText));
     painter.drawText(qRound((width() - ink.width()) / 2.0) - ink.left(),
-                     statusBaseline(this, text() == "Markdown"), text());
+                     statusBaseline(this), text());
   }
 };
 

@@ -1,10 +1,13 @@
 #include "editor/codescroll.h"
 #include "editor/codesyntax.h"
 #include "document/markdown.h"
+#include "editor/overlay.h"
 #include <QWheelEvent>
 
 namespace {
 constexpr int BarHeight = 14;
+
+using CodeScrollBar = Rendering::OverlayWidget<QScrollBar, Rendering::Overlay::Layer::Scroll>;
 
 void setClip(QTextBlock block, const QList<QTextLayout::FormatRange> &ranges,
              const QList<QTextOption::Tab> &tabs = {}) {
@@ -338,7 +341,7 @@ void CodeScroll::rebuild(bool enabled) {
         break;
       }
     if (!run.bar) {
-      auto *bar = new QScrollBar(Qt::Horizontal, page->viewport());
+      auto *bar = new CodeScrollBar(Qt::Horizontal, page->viewport());
       bar->setObjectName("codeScrollBar");
       bar->setFocusPolicy(Qt::NoFocus);
       // A child of the text viewport otherwise inherits its I-beam cursor.

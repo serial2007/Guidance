@@ -44,7 +44,13 @@ foreach(pair IN ITEMS ICU:icu ARCHIVE:libarchive ZLIB:zlib)
 endforeach()
 foreach(required IN ITEMS Guidance.exe Qt6Core.dll Qt6Widgets.dll Qt6Svg.dll Qt6Qml.dll
         platforms/qwindows.dll iconengines/qsvgicon.dll imageformats/qsvg.dll
-        msvcp140.dll vcruntime140.dll)
+        msvcp140.dll vcruntime140.dll
+        data/readings/ja.z data/readings/zh.z data/readings/ja-zh.z data/readings/ja-morph.z
+        data/readings/ja-zh-extra.z data/readings/ja-zh-alias.z data/readings/ja-zh-reading.z
+        data/readings/ja-numbers.z data/readings/ja-counts.z
+        data/readings/en-zh.z data/readings/en-forms.z
+        data/readings/variants.txt data/readings/simplified.txt
+        data/syntax/core.js data/syntax/grammars.json data/syntax/tokens.js)
   if(NOT EXISTS "${stage}/${required}")
     message(FATAL_ERROR "Missing runtime dependency: ${required}")
   endif()

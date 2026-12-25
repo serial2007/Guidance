@@ -1,9 +1,10 @@
 #pragma once
+#include "editor/overlay.h"
 #include "editor/writingpage.h"
 
 // A native one-line editor owns the caret, IME composition, clipboard and
 // selection. No provisional text is inserted in the base document.
-class ReadingEdit final : public QTextEdit {
+class ReadingEdit final : public Rendering::OverlayWidget<QTextEdit, Rendering::Overlay::Layer::Reading> {
   WritingPage *page;
   QList<QTextCursor> targets;
   int index = 0;
@@ -68,18 +69,20 @@ class ReadingEdit final : public QTextEdit {
     }
     refresh();
     show();
-    raise();
     setFocus(Qt::OtherFocusReason);
     if (clicked.isNull())
       selectAll();
     else
       setTextCursor(cursorForPosition(mapFromParent((clicked - page->documentOffset()).toPoint())));
     page->viewport()->update();
+    if (modeChanged)
+      modeChanged(true);
   }
 
 public:
   std::function<void(bool)> modeChanged;
-  explicit ReadingEdit(WritingPage *view) : QTextEdit(view->viewport()), page(view) {
+  explicit ReadingEdit(WritingPage *view)
+      : OverlayWidget(view->viewport()), page(view) {
     setObjectName("readingEdit");
     setAccessibleName("注音");
     setFrameShape(QFrame::NoFrame);
@@ -96,6 +99,7 @@ public:
       connect(bar, &QScrollBar::valueChanged, this, [this] { place(); });
   }
   bool active() const { return !targets.isEmpty(); }
+  int basePosition() const { return active() ? targets.at(index).selectionStart() : -1; }
   bool stepHistory(bool redoStep) {
     if (!active())
       return false;
@@ -125,8 +129,6 @@ public:
     }
     clicked = at;
     activate(which);
-    if (modeChanged)
-      modeChanged(true);
   }
   void place() {
     if (!active() || targets.at(index).document() != page->document())

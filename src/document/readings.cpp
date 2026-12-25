@@ -1,5 +1,8 @@
 #include "document/readings.h"
+#include "document/dictionary.h"
+#include "document/japanesereading.h"
 #include "document/markdown.h"
+#include "storage/languagedata.h"
 #include <unicode/ubrk.h>
 
 namespace Readings {
@@ -19,53 +22,11 @@ bool kana(char32_t c) {
   return QChar::script(c) == QChar::Script_Hiragana || QChar::script(c) == QChar::Script_Katakana;
 }
 
-// Keep one compact UTF-8 buffer per language. Offsets into sorted lines
-// avoid allocating hundreds of thousands of strings in the editor.
-class Dictionary {
-  QByteArray table;
-  QList<int> offsets;
-  int limit = 0;
-public:
-  explicit Dictionary(const QString &name) {
-    QFile file(":/readings/" + name);
-    if (!file.open(QIODevice::ReadOnly))
-      return;
-    table = qUncompress(file.readAll());
-    for (int pos = 0; pos < table.size();) {
-      const int tab = table.indexOf('\t', pos);
-      const int end = table.indexOf('\n', tab);
-      if (tab < pos || end < 0)
-        break;
-      offsets.append(pos);
-      limit = qMax(limit, (tab - pos) / 3);
-      pos = end + 1;
-    }
-  }
-  int maxLength() const { return limit; }
-  QByteArrayView lookup(QByteArrayView key) const {
-    const QByteArrayView bytes(table);
-    auto word = [bytes](int pos) { return bytes.sliced(pos, bytes.indexOf('\t', pos) - pos); };
-    auto it = std::lower_bound(offsets.cbegin(), offsets.cend(), key,
-                              [&](int pos, QByteArrayView needle) { return word(pos) < needle; });
-    if (it == offsets.cend() || word(*it) != key)
-      return {};
-    const int start = *it + key.size() + 1;
-    return bytes.sliced(start, bytes.indexOf('\n', start) - start);
-  }
-};
-const Dictionary &dictionary(bool japanese) {
-  if (japanese) {
-    static const Dictionary ja("ja.z");
-    return ja;
-  }
-  static const Dictionary zh("zh.z");
-  return zh;
-}
-
 QSet<char32_t> hints(const QString &name) {
-  QFile file(":/readings/" + name);
   QSet<char32_t> result;
-  if (file.open(QIODevice::ReadOnly))
+  const QString path = LanguageData::path(QStringLiteral("readings"), name);
+  QFile file(path);
+  if (!path.isEmpty() && file.open(QIODevice::ReadOnly))
     for (auto ch : QString::fromUtf8(file.readAll()).toUcs4())
       result.insert(ch);
   return result;
@@ -73,7 +34,8 @@ QSet<char32_t> hints(const QString &name) {
 
 // ICU boundaries are UTF-16 offsets. Resolve language before clipping to
 // the selection and prevent a longer dictionary match crossing languages.
-QBitArray japaneseRuns(QStringView text, const QList<uint> &points, Language requested) {
+QBitArray japaneseRuns(QStringView text, const QList<uint> &points, Language requested,
+                       const QList<Dictionary::NumberWord> &numbers) {
   if (requested != Language::Auto)
     return QBitArray(text.size(), requested == Language::Japanese);
   static const auto japanese = hints("variants.txt");
@@ -82,7 +44,20 @@ QBitArray japaneseRuns(QStringView text, const QList<uint> &points, Language req
     return kana(c) || japanese.contains(c);
   });
   QBitArray result(text.size(), useJapanese);
-  if (!useJapanese || std::none_of(points.begin(), points.end(), [](char32_t c) { return simplified.contains(c); }))
+  if (!useJapanese) {
+    // Resolve isolated dates and counts independently of adjacent prose.
+    for (int i = 0; i < numbers.size();) {
+      const int start = numbers[i].start;
+      int end = start;
+      while (i < numbers.size() && numbers[i].start == end)
+        end += numbers[i++].length;
+      if ((!start || !text.at(start-1).isLetter()) &&
+          (end == text.size() || !text.at(end).isLetter()))
+        result.fill(true, start, end);
+    }
+    return result;
+  }
+  if (std::none_of(points.begin(), points.end(), [](char32_t c) { return simplified.contains(c); }))
     return result;
 
   UErrorCode status = U_ZERO_ERROR;
@@ -106,27 +81,129 @@ QBitArray japaneseRuns(QStringView text, const QList<uint> &points, Language req
 }
 
 struct Reading { int start, length; QString text; };
-QList<Reading> lookup(QStringView text, int offset, Language language) {
+
+// A compound may have a different reading from its constituents (連濁).
+// Only merge complete nominal tokens, never a fragment of a conjugation.
+JapaneseReading::Token compound(const QList<uint> &points, int begin,
+                                const QList<JapaneseReading::Token> &tokens, int at) {
+  auto best = tokens.at(at);
+  QByteArray key;
+  const int limit = qMin(int(tokens.size()), at + Dictionary::readingLimit(true));
+  for (int j = at; j < limit;) {
+    const auto &part = tokens.at(j);
+    if (!part.length || !part.lemma.isEmpty() || j + part.length > limit)
+      break;
+    for (int k = 0; k < part.length; ++k) {
+      const char32_t c = points.at(begin + j + k);
+      if (!han(c) && c != U'々')
+        return best;
+      key += QString::fromUcs4(&c, 1).toUtf8();
+    }
+    j += part.length;
+    if (j - at > best.length) {
+      const auto parts = Dictionary::readingParts(key, true);
+      if (!parts.isEmpty())
+        best = {j - at, parts, {}};
+    }
+  }
+  return best;
+}
+
+QList<Reading> lookup(QStringView text, int offset, Language language, int categories) {
   QList<Reading> result;
   if (text.isEmpty())
     return result;
   const auto points = text.toUcs4();
-  const auto languages = japaneseRuns(text, points, language);
+  const auto numbers = language == Language::Chinese ? QList<Dictionary::NumberWord>()
+                                                      : Dictionary::numberedWords(text, true);
+  const auto languages = japaneseRuns(text, points, language, numbers);
   QList<int> positions{offset};
   for (char32_t c : points)
     positions.append(positions.last() + (c > 0xffff ? 2 : 1));
+  auto append = [&](int i, int length, QByteArrayView aligned, bool lexical = false) {
+    const auto parts = QString::fromUtf8(aligned).split(' ');
+    for (int k = 0; k < length && k < parts.size(); ++k) {
+      if (parts[k] == "." || parts[k] == "-")
+        continue;
+      int end = k + 1;
+      while (end < length && end < parts.size() && parts[end] == "-")
+        ++end;
+      const int kind = QChar::isDigit(points[i+k]) ? (lexical ? Digit | Han : Digit) : Han;
+      if (!(categories & kind))
+        continue;
+      result.append({positions[i+k], positions[i+end] - positions[i+k], parts[k]});
+    }
+  };
+  int runStart = 0, runEnd = 0, nextNumber = 0;
+  QList<JapaneseReading::Token> tokens;
   for (int i = 0; i < points.size();) {
+    const bool japanese = languages.at(positions[i] - offset);
+    while (nextNumber < numbers.size() && numbers[nextNumber].start < positions[i] - offset)
+      ++nextNumber;
+    if (japanese && nextNumber < numbers.size() && numbers[nextNumber].start == positions[i] - offset) {
+      const auto &word = numbers.at(nextNumber++);
+      int length = word.length;
+      // A counter may also begin a longer dictionary compound. Keep its
+      // numeric reading, but let the compound supply the remaining fields
+      // when both sources agree on the boundary and the counter's sound.
+      if (han(points[i+length-1]) && i+length < points.size() && han(points[i+length])) {
+        const auto tail = word.parts.lastIndexOf(' ') + 1;
+        const auto sound = QByteArrayView(word.parts).sliced(tail);
+        QByteArray key;
+        for (int j = i + length - 1; j < points.size() && han(points[j]) &&
+             j < i + word.length - 1 + Dictionary::readingLimit(true) &&
+             languages.at(positions[j] - offset); ++j) {
+          const char32_t c = points[j];
+          key += QString::fromUcs4(&c, 1).toUtf8();
+          const auto compoundParts = Dictionary::readingParts(key, true);
+          if (compoundParts.startsWith(sound) && compoundParts.size() > sound.size() &&
+              compoundParts.at(sound.size()) == ' ') {
+            --length;
+            break;
+          }
+        }
+      }
+      append(i, length, word.parts, !word.headword.isEmpty());
+      i += length;
+      runEnd = i;
+      tokens.clear();
+      continue;
+    }
+    if (japanese && i >= runEnd) {
+      runStart = runEnd = i;
+      bool hasHan = false;
+      while (runEnd < points.size() && languages.at(positions[runEnd] - offset) &&
+             (nextNumber >= numbers.size() || positions[runEnd] - offset < numbers[nextNumber].start) &&
+             (han(points[runEnd]) || kana(points[runEnd]) || points[runEnd] == U'ー' ||
+              points[runEnd] == U'々' || QChar::isDigit(points[runEnd]))) {
+        hasHan |= han(points[runEnd]);
+        ++runEnd;
+      }
+      tokens.clear();
+      if (hasHan)
+        tokens = JapaneseReading::segment(points, runStart, runEnd);
+    }
+    auto token = japanese ? tokens.value(i - runStart) : JapaneseReading::Token{};
+    if (token.length) {
+      if (han(points[i]) && token.lemma.isEmpty())
+        token = compound(points, runStart, tokens, i - runStart);
+      if (!token.parts.isEmpty())
+        append(i, token.length, token.parts);
+      i += token.length;
+      continue;
+    }
     if (!han(points[i])) {
       ++i;
       continue;
     }
-    const bool japanese = languages.at(positions[i] - offset);
-    const auto &dict = dictionary(japanese);
+    const int limit = Dictionary::readingLimit(japanese);
     QByteArray word;
     QByteArrayView found;
-    int consumed = 1;
-    for (int j = i; j < points.size() && j < i + dict.maxLength(); ++j) {
+    int consumed = 0;
+    for (int j = i; j < points.size() && j < i + limit; ++j) {
       if (languages.at(positions[j] - offset) != japanese)
+        break;
+      if (japanese && j > i && tokens.value(j - runStart).length)
         break;
       char32_t ch = points[j];
       if (!han(ch) && !(japanese && (kana(ch) || ch == U'ー')))
@@ -134,24 +211,15 @@ QList<Reading> lookup(QStringView text, int offset, Language language) {
       if (ch >= U'ァ' && ch <= U'ヶ')
         ch -= U'ァ' - U'ぁ';
       word += QString::fromUcs4(&ch, 1).toUtf8();
-      const auto candidate = dict.lookup(word);
+      const auto candidate = Dictionary::readingParts(word, japanese);
       if (!candidate.isEmpty()) {
         found = candidate;
         consumed = j - i + 1;
       }
     }
-    if (!found.isEmpty()) {
-      const auto parts = QString::fromUtf8(found).split(' ');
-      for (int k = 0; k < consumed && k < parts.size(); ++k) {
-        if (!han(points[i+k]) || parts[k] == "." || parts[k] == "-")
-          continue;
-        int end = k + 1;
-        while (end < consumed && end < parts.size() && parts[end] == "-" && han(points[i+end]))
-          ++end;
-        result.append({positions[i+k], positions[i+end] - positions[i+k], parts[k]});
-      }
-    }
-    i += consumed;
+    if (!found.isEmpty())
+      append(i, consumed, found);
+    i += qMax(1, consumed);
   }
   return result;
 }
@@ -168,7 +236,7 @@ void generate(QList<Reading> &result, const QString &text, int block, int from, 
   const int left = qMax(0, from - 32);
   const int right = qMin(int(text.size()), to + 32);
   auto context = QStringView(text).mid(left, right - left);
-  const auto notes = categories & Han ? lookup(context, left, language) : QList<Reading>();
+  const auto notes = categories & (Han | Digit) ? lookup(context, left, language, categories) : QList<Reading>();
   int cursor = from;
   auto literal = [&](int end) {
     if (typed || cursor >= end)
@@ -188,7 +256,7 @@ void generate(QList<Reading> &result, const QString &text, int block, int from, 
       const int start = qMax(from, r.start), end = qMin(to, r.start + r.length);
       literal(start);
       // Only a grouped Japanese reading can span a selection edge.
-      const auto local = lookup(QStringView(text).mid(start, end - start), block + start, Language::Japanese);
+      const auto local = lookup(QStringView(text).mid(start, end - start), block + start, Language::Japanese, categories);
       result.append(local);
       cursor = end;
       continue;
@@ -207,7 +275,7 @@ bool affectsReading(QStringView text) {
     if (c.isHighSurrogate() && i + 1 < text.size() && text[i+1].isLowSurrogate()) {
       if (han(QChar::surrogateToUcs4(c, text[++i])))
         return true;
-    } else if (han(c.unicode()) || kana(c.unicode())) {
+    } else if (han(c.unicode()) || kana(c.unicode()) || c.isDigit()) {
       return true;
     }
   }
@@ -220,7 +288,7 @@ bool annotate(const QTextCursor &selection, Language language, Action action, in
   auto *doc = selection.document();
   const bool typed = action == Action::Typed;
   if (typed)
-    categories = Han;
+    categories &= Han | Digit;
   const int start = selection.selectionStart(), end = selection.selectionEnd();
   QList<Reading> additions;
   QList<Markdown::FormatChange> removals;
@@ -228,6 +296,16 @@ bool annotate(const QTextCursor &selection, Language language, Action action, in
     if (Markdown::code(b))
       continue;
     const auto text = b.text();
+    int inputStart = start;
+    const auto numbers = language == Language::Chinese ? QList<Dictionary::NumberWord>()
+                                                        : Dictionary::numberedWords(text);
+    if (typed) {
+      for (const auto &word : numbers) {
+        const int at = b.position() + word.start;
+        if (at < start && at + word.length > start)
+          inputStart = at;
+      }
+    }
     int run = -1, stop = -1;
     auto flush = [&] {
       if (run >= 0)
@@ -242,13 +320,18 @@ bool annotate(const QTextCursor &selection, Language language, Action action, in
       // untouched automatic readings can be revised outside that range.
       const bool revisit = typed && f.boolProperty(Ruby::Generated) &&
                            begin < end + 32 && last > start - 32;
-      const int from = revisit ? begin : qMax(start, begin);
+      const int from = revisit ? begin : qMax(inputStart, begin);
       const int to = revisit ? last : qMin(end, last);
       if (from >= to || !Markdown::supportsScriptFont(f))
         continue;
       if (f.hasProperty(Ruby::Reading)) {
+        int kind = category(frag.text().toUcs4().first());
+        if (kind == Digit && std::any_of(numbers.begin(), numbers.end(), [&](const auto &word) {
+              return word.start <= begin - b.position() && begin - b.position() < word.start + word.length;
+            }))
+          kind |= Han;
         if (!revisit && (typed || action == Action::Add ||
-            (action == Action::Replace && !(category(frag.text().toUcs4().first()) & categories))))
+            (action == Action::Replace && !(kind & categories))))
           continue;
         Ruby::clear(f);
         removals.append({from, to, f});

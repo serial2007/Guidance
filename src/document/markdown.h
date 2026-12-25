@@ -1787,7 +1787,9 @@ inline QString write(QTextDocument *doc, bool pure = false) {
       int columns = b.length() + 2 * quote + (listItem ? 4 * b.textList()->format().indent() : 0);
       for (auto it = b.begin(); columns <= 60 && !it.atEnd(); ++it) {
         const auto f = it.fragment().charFormat();
-        if (f.isAnchor() || f.isImageFormat()) {
+        // Each ruby becomes a numbered token on the export copy. Even a
+        // short sentence can exceed Qt's wrap column after substitution.
+        if (f.isAnchor() || f.isImageFormat() || f.hasProperty(Ruby::Reading)) {
           prefix.unwrapped = true;
           break;
         }

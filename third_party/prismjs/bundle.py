@@ -8,7 +8,9 @@ import tarfile
 archive = Path(sys.argv[1])
 if hashlib.sha256(archive.read_bytes()).hexdigest() != "ac16a9106a28c53b6a6313993c816a3a02525fdfefd7614fc1703df915a9fc11":
     raise ValueError("Expected prismjs 1.30.0")
-out = Path(__file__).parent
+root = Path(__file__).resolve().parent
+out = root.parent / "languagedata" / "syntax"
+out.mkdir(parents=True, exist_ok=True)
 with tarfile.open(archive) as tar:
     def read(name):
         return tar.extractfile("package/" + name).read().decode()
@@ -28,7 +30,7 @@ with tarfile.open(archive) as tar:
             "aliases": array(info.get("alias", [])),
             "source": read(f"components/prism-{name}.min.js"),
         }
-    (out / "LICENSE").write_text(read("LICENSE"), encoding="utf8")
+    (root / "LICENSE").write_text(read("LICENSE"), encoding="utf8")
     # QJSEngine escapes a slash twice in RegExp.source. Clone the RegExp
     # directly so greedy matches (notably // comments) survive recompilation.
     core = read("components/prism-core.min.js").replace(

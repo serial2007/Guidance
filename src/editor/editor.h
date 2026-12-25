@@ -1,5 +1,6 @@
 #pragma once
 #include "editor/choicebox.h"
+#include "editor/dictionarypanel.h"
 #include "editor/formulapanel.h"
 #include "editor/formattoolbar.h"
 #include "editor/markdownsourceedit.h"
@@ -48,6 +49,8 @@ private:
   }
   WritingPage *page = new WritingPage;
   FormulaPanel *formulaPanel = nullptr;
+  DictionaryPanel *dictionaryPanel = nullptr;
+  QTimer dictionaryTimer;
   int delimiterEnd = -1;
   QString delimiter;
   bool taskSeparatorPending = false;
@@ -354,7 +357,7 @@ private:
   }
   bool blockCaret = false;
   QHash<QWidget *, QRegion> caretRegions;
-  template <typename Edit> void updateCaret(Edit *edit) {
+  template <typename Edit> void updateCaret(Edit *edit, const QPaintEvent *painting = nullptr) {
     int width = 1;
     if (blockCaret && edit->textCursor().hasSelection()) {
       // The selection itself is the block. Don't invert an extra character
@@ -408,14 +411,19 @@ private:
     // row still needs a repaint, even when its bounding box is unchanged.
     if (current == previous) {
       if constexpr (std::is_same_v<Edit, WritingPage>) {
-        if (!current.isEmpty() && !edit->justifiedRow(edit->textCursor()).isEmpty())
+        if (!painting && !current.isEmpty() && !edit->justifiedRow(edit->textCursor()).isEmpty())
           edit->viewport()->update(current);
       }
       return;
     }
-    const auto dirty = previous | current;
+    auto dirty = previous | current;
     previous = current;
-    edit->viewport()->update(dirty);
+    // A paint can discover moved edges after scrolling. Do not schedule
+    // another paint for the pixels already being composed in this frame.
+    if (painting)
+      dirty -= painting->region();
+    if (!dirty.isEmpty())
+      edit->viewport()->update(dirty);
   }
   void applyCursorOptions() {
     blockCaret = preferences().value("blockCursor", false).toBool() ||
@@ -1086,6 +1094,8 @@ private:
       horizontal->setValue(horizontal->value() + rect.left() - original.left());
       if (editingFormula())
         formulaPanel->place();
+      if (dictionaryPanel)
+        dictionaryPanel->place(false);
     };
     restoreZoomAnchor();
     QTimer::singleShot(0, this, restoreZoomAnchor);
@@ -2539,6 +2549,52 @@ private:
     }
     return false;
   }
+  void scheduleDictionary() {
+    if (!dictionaryPanel || !dictionaryPanel->active())
+      return;
+    dictionaryTimer.start();
+  }
+  void updateDictionary() {
+    if (!dictionaryPanel || !dictionaryPanel->active())
+      return;
+    if (pages->currentWidget() != page || loading) {
+      dictionaryPanel->showPlaceholder();
+      return;
+    }
+    const QTextCursor cursor = dictionaryPanel->lookupCursor();
+    const QTextBlock block = cursor.block();
+    const QString text = block.text();
+    const int base = block.position();
+    int position = cursor.position() - base;
+    if (position < 0 || position > text.size()) {
+      dictionaryPanel->showPlaceholder();
+      return;
+    }
+    int selectionStart = -1, selectionEnd = -1;
+    const bool crossBlockSelection =
+        cursor.hasSelection() &&
+        (cursor.selectionStart() < base ||
+         cursor.selectionEnd() > base + block.length() - 1);
+    if (cursor.hasSelection() && !crossBlockSelection &&
+        !cursor.hasComplexSelection()) {
+      selectionStart = cursor.selectionStart() - base;
+      selectionEnd = cursor.selectionEnd() - base;
+    }
+    DictionaryEntry entry;
+    if (crossBlockSelection) {
+      entry.surface = QStringLiteral("…");
+      entry.start = 0;
+      entry.length = 0;
+    } else {
+      entry = Dictionary::lookup(text, position, selectionStart, selectionEnd);
+    }
+    if (entry.found)
+      page->setDictionaryMatch(base + entry.start, entry.length);
+    else
+      page->setDictionaryMatch();
+    dictionaryPanel->showEntry(entry);
+    dictionaryPanel->place();
+  }
   void updateContext() {
     auto c = page->textCursor();
     bool visual = pages->currentWidget() == page;
@@ -3109,27 +3165,13 @@ private:
                      syncTools();
                      page->setFocus();
                    });
-    bar->addSeparator();
-    bar->addAction(icon("M4 6h6v8l-5 5m-1-7h6M14 6h6v8l-5 5m-1-7h6"), "引用",
-                   this, [this] { blockStyle(false); });
-    taskList = bar->addAction(icon("M2 6l2 2 4-5M12 6h10M2 14h6v6H2zM12 17h10"),
-                              "任务列表：待办 / 完成 / 普通列表", this, &Editor::task);
-    taskList->setCheckable(true);
     auto *inlineCode = bar->addAction(
         icon("M8 7l-5 5 5 5M16 7l5 5-5 5"), "行内代码", this,
         [this] { toggleInlineCode(); });
     inlineCode->setToolTip("行内代码（再次点击退出，保留原代码）");
-    auto *code = bar->addAction(icon("M2 4h20v16H2zM6 8l4 4-4 4M13 16h5"),
-                                "代码块", QKeySequence("Ctrl+Alt+C"), this,
-                                [this] { blockStyle(true); });
-    bar->addAction(icon("M3 12h18"), "分隔线", this, [this] {
-      auto c = page->textCursor();
-      c.insertHtml("<hr>");
-      c.insertBlock(Markdown::standardParagraphFormat(page->document()), QTextCharFormat());
-      page->setTextCursor(c);
-      page->reflowLayout();
-    });
-    bar->addSeparator();
+    bar->addAction(icon("M2 4h20v16H2zM6 8l4 4-4 4M13 16h5"),
+                   "代码块", QKeySequence("Ctrl+Alt+C"), this,
+                   [this] { blockStyle(true); });
     auto *inlineFormula = bar->addAction(
         icon("M6 4v16M9 7c-2-2-5-1-5 1 0 3 6 2 6 5 0 2-3 4-5 2M13 9l6 8M19 9l-6 8"),
         "行内公式", this, [this] { insertFormula(false); });
@@ -3142,17 +3184,21 @@ private:
         bar->addAction(icon("M3 4h18v16H3zM3 17l5-5 4 4 4-6 5 6M8 8h1"), "图片",
                        this, [this] { formatting.picture(); page->reflowLayout(); });
     image->setToolTip("插入图片（双击打开，右键编辑尺寸和旋转）");
-    auto *table =
-        bar->addAction(icon("M3 4h18v16H3zM3 10h18M3 15h18M9 4v16M15 4v16"),
-                       "表格", this, [this] { formatting.table(page->pureMarkdown); page->reflowLayout(); });
-    for (auto *action : {code, displayFormula, image, table}) {
-      auto *button = qobject_cast<QToolButton *>(bar->widgetForAction(action));
-      if (!button)
-        continue;
-      button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-      if (action == displayFormula)
-        button->setText("公式");
-    }
+    bar->addAction(icon("M3 4h18v16H3zM3 10h18M3 15h18M9 4v16M15 4v16"),
+                   "表格", this, [this] { formatting.table(page->pureMarkdown); page->reflowLayout(); });
+    bar->addSeparator();
+    taskList = bar->addAction(icon("M2 6l2 2 4-5M12 6h10M2 14h6v6H2zM12 17h10"),
+                              "任务列表：待办 / 完成 / 普通列表", this, &Editor::task);
+    taskList->setCheckable(true);
+    bar->addAction(icon("M4 6h6v8l-5 5m-1-7h6M14 6h6v8l-5 5m-1-7h6"), "引用",
+                   this, [this] { blockStyle(false); });
+    bar->addAction(icon("M3 12h18"), "分隔线", this, [this] {
+      auto c = page->textCursor();
+      c.insertHtml("<hr>");
+      c.insertBlock(Markdown::standardParagraphFormat(page->document()), QTextCharFormat());
+      page->setTextCursor(c);
+      page->reflowLayout();
+    });
     QStringList actions = {"上方插行", "下方插行", "左侧插列", "右侧插列",
                            "删行",     "删列",     "删除表格"};
     for (int i = 0; i < actions.size(); ++i)
@@ -4099,8 +4145,7 @@ private:
       return;
     readingEdit->finish();
     const auto previous = page->textCursor();
-    const auto categories = preferences().value("ruby/categories", int(Readings::Han)).toInt();
-    if (!Readings::annotate(selection, WritingPage::readingLanguage(), action, categories))
+    if (!Readings::annotate(selection, WritingPage::readingLanguage(), action, WritingPage::readingCategories()))
       return;
     page->history.setUndoSelection(previous.anchor(), previous.position());
     page->finishLayout();
@@ -4151,6 +4196,23 @@ private:
     mouseOrigin.reset();
     if (activateLink)
       activateLink(pressed);
+    return true;
+  }
+  bool dismissMode() {
+    if (office->paintingSelection())
+      office->setPainter(nullptr);
+    else if (readingEdit->active())
+      readingEdit->finish(true);
+    else if (page->automaticReading)
+      office->autoReadingAction->setChecked(false);
+    else if (dictionaryPanel && dictionaryPanel->active())
+      office->dictionaryAction->setChecked(false);
+    else if (office->closeSearch())
+      return true;
+    else if (manualReadOnly && page->isReadOnly() && office->files.readOnly->isEnabled())
+      office->files.readOnly->trigger();
+    else
+      return false;
     return true;
   }
   bool eventFilter(QObject *object, QEvent *event) override {
@@ -4249,12 +4311,13 @@ private:
     // A scroll can move the last painted selection edges without moving the cursor.
     if (event->type() == QEvent::Paint &&
         (blockCaret || (object == page->viewport() && page->textCursor().hasSelection()))) {
+      const auto *painting = static_cast<QPaintEvent *>(event);
       if (object == page->viewport())
-        updateCaret(page);
+        updateCaret(page, painting);
       else if (object == source->viewport())
-        updateCaret(source);
+        updateCaret(source, painting);
       else if (formulaPanel && object == formulaPanel->input->viewport())
-        updateCaret(formulaPanel->input);
+        updateCaret(formulaPanel->input, painting);
     }
     if ((object == page || object == source || object == outline) && event->type() == QEvent::KeyPress &&
         scrollDocument(static_cast<QKeyEvent *>(event)))
@@ -4282,6 +4345,13 @@ private:
       if (formulaPanel && object == formulaPanel->input->viewport())
         return false;
     }
+    if (dictionaryPanel && object == page->viewport() &&
+        (event->type() == QEvent::Resize || event->type() == QEvent::Show)) {
+      QTimer::singleShot(0, dictionaryPanel, [this] {
+        if (dictionaryPanel)
+          dictionaryPanel->place();
+      });
+    }
     if (formulaPanel && !formulaPanel->isHidden() && object == page->viewport()) {
       if (event->type() == QEvent::Resize)
         QTimer::singleShot(0, formulaPanel, [this] { formulaPanel->place(); });
@@ -4304,23 +4374,8 @@ private:
           object == page || object == page->viewport() ||
           object == source || object == source->viewport();
       const auto mods = key->modifiers() & ~Qt::KeypadModifier;
-      if (target && mods == Qt::NoModifier && key->key() == Qt::Key_Escape) {
-        if (key->isAutoRepeat())
-          return true;
-        if (readingEdit->active())
-          readingEdit->finish(true);
-        else if (office->paintingSelection())
-          office->setPainter(nullptr);
-        else if (page->automaticReading)
-          office->autoReadingAction->setChecked(false);
-        else if (office->closeSearch())
-          return true;
-        else if (manualReadOnly && page->isReadOnly() && office->files.readOnly->isEnabled())
-          office->files.readOnly->trigger();
-        else
-          return false;
-        return true;
-      }
+      if (target && mods == Qt::NoModifier && key->key() == Qt::Key_Escape)
+        return key->isAutoRepeat() || dismissMode();
       if ((target || (formulaPanel && object == formulaPanel->input)) &&
           mods == Qt::AltModifier && key->key() == Qt::Key_Z) {
         office->wrapAction->trigger();
@@ -4611,6 +4666,15 @@ public:
     auto *automatic = add("自动注音");
     reading->setObjectName("readingMode");
     automatic->setObjectName("automaticReadingMode");
+    auto *dictionary = add("词典模式");
+    dictionary->setObjectName("dictionaryModeIndicator");
+    connect(dictionary, &QToolButton::clicked, this, [this] {
+      if (office->dictionaryAction && office->dictionaryAction->isChecked())
+        office->dictionaryAction->setChecked(false);
+    });
+    connect(office->dictionaryAction, &QAction::toggled, dictionary, [dictionary](bool on) {
+      dictionary->setVisible(on);
+    });
     connect(reading, &QToolButton::clicked, this, [this] { readingEdit->finish(true); });
     connect(automatic, &QToolButton::clicked, this, [this] { office->autoReadingAction->setChecked(false); });
     connect(office->autoReadingAction, &QAction::changed, automatic, [this, automatic] {
@@ -4618,6 +4682,7 @@ public:
     });
     readingEdit->modeChanged = [this, reading](bool active) {
       reading->setVisible(active);
+      scheduleDictionary();
       office->sync();
       syncTools();
     };
@@ -4976,6 +5041,7 @@ public:
     tools->setIconSize({17, 17});
     tools->setToolButtonStyle(Qt::ToolButtonIconOnly);
     auto *bar = new FlowToolBar;
+    bar->keepTogether();
     auto *smaller = new QToolButton;
     auto *larger = new QToolButton;
     auto *reset = new QToolButton;
@@ -5236,7 +5302,6 @@ public:
     tools->addAction(
         icon("M9 5H7a5 5 0 000 10h3M15 5h2a5 5 0 010 10h-3M7 10h10"), "链接",
         QKeySequence("Ctrl+K"), this, &Editor::insertLink);
-    tools->addSeparator();
     unorderedList = tools->addAction(
         icon("M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1"), "无序列表",
         this, [this] { list(preferences().value("list/bullet", "-").toString()); });
@@ -5276,7 +5341,6 @@ public:
         "1、  2、  3、", "1）  2）  3）", "（1） （2） （3）", "a.    b.    c.", "A.    B.    C.",
         "a)    b)    c)", "A)    B)    C)" });
     connect(page, &QTextEdit::textChanged, this, &Editor::syncListButtons);
-    tools->addSeparator();
     auto *undo = tools->addAction(
         icon("M4 11l5-5M4 11l5 5M4 11h11q6 0 6 7"), "撤销", this, [this] {
           if (readingEdit->stepHistory(false))
@@ -5449,6 +5513,7 @@ public:
       setFocusProxy(pages->currentWidget());
       pages->currentWidget()->setFocus();
       loading = replacing;
+      scheduleDictionary();
       if (raw)
         clearGrammarSelections();
       else if (grammarCheck) {
@@ -5705,6 +5770,34 @@ public:
     office->build(layout, sourceControls, tools, extra, tableTools, codeTools, inlineTools,
                   mode, bar, [this](int level) { heading(level); });
     formulaPanel = new FormulaPanel(page, office->formulaToolbar());
+    dictionaryPanel = new DictionaryPanel(page, readingEdit, formulaPanel);
+    Dictionary::warmUp();
+    dictionaryPanel->escapeRequested = [this] { dismissMode(); };
+    dictionaryPanel->closeRequested = [this] {
+      if (office->dictionaryAction->isChecked())
+        office->dictionaryAction->setChecked(false);
+    };
+    dictionaryTimer.setSingleShot(true);
+    dictionaryTimer.setInterval(0);
+    connect(&dictionaryTimer, &QTimer::timeout, this, [this] { updateDictionary(); });
+    connect(page, &QTextEdit::cursorPositionChanged, this, [this] {
+      if (!loading)
+        scheduleDictionary();
+    });
+    connect(page, &QTextEdit::selectionChanged, this, [this] { scheduleDictionary(); });
+    connect(page, &QTextEdit::textChanged, this, [this] { scheduleDictionary(); });
+    connect(office->dictionaryAction, &QAction::toggled, this, [this](bool on) {
+      const bool restoreFocus = !on && dictionaryPanel->isAncestorOf(QApplication::focusWidget());
+      dictionaryPanel->setMode(on);
+      if (on) {
+        dictionaryPanel->showPlaceholder();
+        scheduleDictionary();
+      } else {
+        dictionaryTimer.stop();
+        if (restoreFocus)
+          page->setFocus();
+      }
+    });
     setupReadings();
     for (auto *group : {tableTools, codeTools, inlineTools, office->formulaToolbar()})
       group->attach(tools);
@@ -6605,6 +6698,7 @@ public:
     syncTools();
     office->resetSearchTarget();
     loading = false;
+    scheduleDictionary();
     if (grammarCheck && pages->currentWidget() == page)
       grammarTimer.start();
   }
