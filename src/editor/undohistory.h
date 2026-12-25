@@ -119,12 +119,12 @@ inline void normalizeExtent(QTextBlock old, int &oldEnd, QTextBlock now, int &ne
   }
 }
 
-constexpr bool needsMirror(bool viewZoom, bool automatic, bool sameLength) {
-  return !viewZoom || !automatic || !sameLength;
+constexpr bool needsMirror(bool displayOnly, bool automatic, bool sameLength) {
+  return !displayOnly || !automatic || !sameLength;
 }
 static_assert(!needsMirror(true, true, true) && needsMirror(false, true, true) &&
               needsMirror(true, false, true) && needsMirror(true, true, false),
-              "Only zoom geometry can skip history synchronization");
+              "Only transient display changes can skip history synchronization");
 
 // Prepare the complete inverse before moving either stack. Both directions
 // use this operation, including edits which changed only the hidden cache.
@@ -329,7 +329,7 @@ private:
   int undoLimit = 50, redoLimit = 50;
   bool newCommand = true, restoring = false;
   bool resizing = false, resizeRecorded = false;
-  bool viewZoom = false, swappingLayout = false;
+  bool viewZoom = false, preediting = false, swappingLayout = false;
   int insertionPoint = -1;
 
   void sync() {
@@ -353,7 +353,7 @@ private:
     // reapplies the current zoom in afterUndoRedo. Keep native cleanup live.
     if (doc->availableUndoSteps() > 256 && !cleanup.isActive())
       cleanup.start(0);
-    if (!EditHistory::needsMirror(viewZoom, automatic, removed == added))
+    if (displayChange(removed, added))
       return;
     if (!doc->isUndoRedoEnabled() || (!automatic && !doc->isUndoAvailable())) {
       if (!automatic)
@@ -477,6 +477,12 @@ public:
   RestoredBlocks restoredBlocks;
   [[nodiscard]] auto zoomScope() { return QScopedValueRollback<bool>(viewZoom, true); }
   bool zooming() const { return viewZoom; }
+  [[nodiscard]] auto preeditScope(bool transient) {
+    return QScopedValueRollback<bool>(preediting, transient);
+  }
+  bool displayChange(int removed, int added) const {
+    return !EditHistory::needsMirror(viewZoom || preediting, automatic, removed == added);
+  }
   [[nodiscard]] auto expectInsertion(int at) {
     return QScopedValueRollback<int>(insertionPoint, at);
   }

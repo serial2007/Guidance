@@ -152,7 +152,7 @@ public:
     revision = d->revision();
     tree = build(d->begin(), d->blockCount());
   }
-  void acknowledgeZoom(const QTextDocument *d) {
+  void acknowledgeDisplay(const QTextDocument *d) {
     if (doc == d && count(tree) == d->blockCount())
       revision = d->revision();
   }

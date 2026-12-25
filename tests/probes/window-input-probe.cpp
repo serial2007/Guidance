@@ -185,6 +185,19 @@ int run(int argc, char **argv) {
         "one stable clipboard snapshot including CRLF at a chunk boundary");
   QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
   check(page->toPlainText() == plain && editor->currentMarkdown() == source, "undo large paste");
+  // At a heading immediately before a list, Qt extends the preedit
+  // notification into a different structural group. Copying the affected
+  // paragraphs into an undo mirror would fall back to a whole-doc clone.
+  const auto mixed = QStringLiteral("## 标题\n\n- [ ] 任务\n  - [x] 子任务\n\n正文\n\n").repeated(140);
+  editor->loadFile(mixed, {});
+  page->setFocus();
+  frame();
+  QTest::keyClick(page, Qt::Key_A, Qt::ControlModifier);
+  const auto selection = page->textCursor();
+  local("heading preedit", [&] { ime("han"); });
+  local("heading cancel", [&] { ime({}); });
+  check(matches(selection.anchor(), selection.position()) && !page->history.canUndo() &&
+        !editor->hasPendingEdits() && editor->currentMarkdown() == mixed, "heading is unchanged");
   return 0;
 }
 } // namespace window_input_probe

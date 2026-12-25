@@ -5279,6 +5279,14 @@ public:
         setCurrentCharFormat(input);
     }
   }
+  // Preedit can dirty the complete heading and its following list. Qt's
+  // layout formats are transient and never belong in the undo mirror.
+  // The scope excludes joins, real commits, and script-font updates.
+  void deliverInputMethod(QInputMethodEvent *event) {
+    const auto transient = history.preeditScope(surface.windowed() && !textCursor().hasSelection() &&
+        event->commitString().isEmpty() && !event->replacementLength());
+    QTextEdit::inputMethodEvent(event);
+  }
   QTextCursor composingSelection;
   ResizeAnchor compositionView;
   int compositionTrack = 0;
@@ -5316,7 +5324,7 @@ public:
         QInputMethodEvent clear;
         {
           QScopedValueRollback<bool> clearing(history.automatic, true);
-          QTextEdit::inputMethodEvent(&clear);
+          deliverInputMethod(&clear);
         }
         replacement = std::exchange(composingSelection, {});
         compositionView.cursor = {};
@@ -5324,7 +5332,7 @@ public:
       } else if (event->preeditString().isEmpty()) {
         QScopedValueRollback<bool> clearing(history.automatic, true);
         QScopedValueRollback<bool> moving(changingWindow, true);
-        QTextEdit::inputMethodEvent(event);
+        deliverInputMethod(event);
         const bool refreshed = !surface.windowed() || surface.refreshComposition(replacement.blockNumber());
         setTextCursor(std::exchange(composingSelection, {}));
         if (surface.windowed() && (!refreshed || !(compositionView.cursor.isNull()
@@ -5399,13 +5407,13 @@ public:
       });
     }
     if (attrs.isEmpty()) {
-      QTextEdit::inputMethodEvent(event);
+      deliverInputMethod(event);
     } else {
       attrs.append(event->attributes());
       QInputMethodEvent composition(event->preeditString(), attrs);
       composition.setCommitString(event->commitString(), event->replacementStart(),
                                   event->replacementLength());
-      QTextEdit::inputMethodEvent(&composition);
+      deliverInputMethod(&composition);
       event->setAccepted(composition.isAccepted());
     }
     if (annotate)

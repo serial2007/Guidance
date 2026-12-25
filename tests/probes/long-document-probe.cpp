@@ -334,6 +334,26 @@ int run(int argc, char **argv) {
       qFatal("windowed edit unavailable");
   };
   enterEditing();
+  // A heading followed by a list can make Qt announce format damage in
+  // both groups. No source or history text has changed during composition.
+  const auto beforeIme = page->textCursor();
+  QTest::keyClick(page, Qt::Key_A, Qt::ControlModifier);
+  const auto entire = page->textCursor();
+  for (bool cancel : {false, true}) {
+    const auto transient = frame(cancel ? "all-cancel" : "all-preedit", [&] {
+      QInputMethodEvent event(cancel ? QString() : QStringLiteral("pin"), {});
+      QApplication::sendEvent(page, &event);
+    });
+    if (!page->viewpoint().windowed() || transient.clones || transient.partitions ||
+        transient.grids || transient.leaves > 64 || editor->hasPendingEdits() ||
+        page->history.canUndo() != hadUndo)
+      qFatal("transient IME input on the selection rebuilt the document");
+  }
+  if (page->textCursor().anchor() != entire.anchor() || page->textCursor().position() != entire.position() ||
+      page->toPlainText() != allText || editor->currentMarkdown() != body)
+    qFatal("cancelling preedit did not preserve the full selection");
+  page->setTextCursor(beforeIme);
+  app.processEvents();
   const int originalPoint = page->textCursor().position();
   const auto extend = frame("window-arrows", [&] {
     QTest::keyClick(page, Qt::Key_Left, Qt::ShiftModifier);

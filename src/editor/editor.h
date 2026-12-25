@@ -2199,8 +2199,8 @@ private:
     connect(doc, &QTextDocument::contentsChange, this, [this, doc](int pos, int removed, int added) {
       if (doc != page->document())
         return;
-      if (page->history.zooming()) {
-        blockSummary.acknowledgeZoom(doc);
+      if (page->history.zooming() || page->history.displayChange(removed, added)) {
+        blockSummary.acknowledgeDisplay(doc);
         return;
       }
       // Qt announces existing content on a layout swap.
