@@ -9,9 +9,6 @@
 #include "document/render.h"
 
 namespace EditorInput {
-constexpr bool clickDistance(qreal distance) { return distance >= 0 && distance < 3; }
-static_assert(clickDistance(0) && clickDistance(2.99) && !clickDistance(3) && !clickDistance(30));
-
 constexpr bool preferCrlf(int pairs, int singles, bool firstIsPair, bool cached) {
   if (!pairs && !singles) return cached;
   return pairs == singles ? firstIsPair : pairs > singles;
@@ -5752,6 +5749,7 @@ public:
         return;
       if (!loading && !flushContent())
         return;
+      page->clearImageSelection();
       page->pureMarkdown = on;
       updateContext();
       page->viewport()->update();

@@ -45,23 +45,31 @@ $$)";
     c.setPosition(pos);
     return c;
   };
-  auto drag=[&](int pos,bool allowed) {
+  auto drag=[&](int pos,bool clickFirst,bool allowed) {
     auto old=cursor(pos+1).charFormat().toImageFormat();
     auto r=page->cursorRect(cursor(pos));
     QPoint edge(r.x()+qRound(old.width())-2,r.center().y());
+    if(clickFirst)
+      QTest::mouseClick(page->viewport(),Qt::LeftButton,Qt::NoModifier,(r.center()+edge)/2);
     QTest::mousePress(page->viewport(),Qt::LeftButton,Qt::NoModifier,edge);
     QTest::mouseMove(page->viewport(),edge+QPoint(36,0));
     QTest::mouseRelease(page->viewport(),Qt::LeftButton,Qt::NoModifier,edge+QPoint(36,0));
     app.processEvents();
     auto after=cursor(pos+1).charFormat().toImageFormat();
-    req(allowed ? after.width()>old.width()+10 : old==after,"formula drag respects Markdown mode");
+    req(allowed ? after.width()>old.width()+10 : old==after,"resize requires clicked formula and editable styling");
   };
-  for(int pos:positions) drag(pos,false);
+  for(int pos:positions) drag(pos,true,false);
   req(!page->history.canUndo(),"blocked drags leave no history");
   page->setTextCursor(cursor(0));
   page->viewport()->grab().save("build/tmp/formula-roc.png");
   ed->setPureMarkdownMode(false);
-  drag(positions.first(),true);
+  drag(positions.first(),false,false);
+  auto first=page->cursorRect(cursor(positions.first())).center();
+  auto last=page->cursorRect(cursor(positions.first()+1)).center();
+  QTest::mouseClick(page->viewport(),Qt::LeftButton,Qt::NoModifier,(first+last)/2);
+  drag(positions.last(),false,false);
+  req(!page->history.canUndo(),"drag near another formula must not create an edit");
+  drag(positions.first(),true,true);
   ed->load("H $H$ H $$H$$ H", "");
   page->reflowLayout();
   app.processEvents();

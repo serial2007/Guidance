@@ -377,6 +377,35 @@ int run(int argc,char**argv){
     req(QApplication::clipboard()->image().convertToFormat(shot.format())==shot,"context copy original pixels");
     expectImageFile();
     const QPoint edge=rect.bottomRight()-QPoint(1,0);
+    auto *view=page->viewport();
+    const auto before=imagesIn(page->document()).first().cf;
+    auto selectAcross=[&] {
+      const auto end=QPoint(rect.left()+1,rect.center().y());
+      QTest::mousePress(view,Qt::LeftButton,Qt::NoModifier,edge);
+      QTest::mouseMove(view,rect.center());
+      QTest::mouseMove(view,end);
+      QTest::mouseRelease(view,Qt::LeftButton,Qt::NoModifier,end);
+      req(imagesIn(page->document()).first().cf==before,"drag selection must preserve image format");
+      return page->textCursor().selectedText();
+    };
+    auto hoverEdge=[&] {
+      QMouseEvent move(QEvent::MouseMove,edge,view->mapToGlobal(edge),
+                       Qt::NoButton,Qt::NoButton,Qt::NoModifier);
+      QApplication::sendEvent(view,&move);
+      return view->cursor().shape();
+    };
+    req(hoverEdge()==Qt::IBeamCursor,"context copy does not enable resize handles");
+    const auto selection=selectAcross();
+    req(selection==QString(QChar::ObjectReplacementCharacter),"first corner drag selects image");
+    req(selectAcross()==selection,"drag-selected image is not armed for resizing");
+    QTest::mouseClick(view,Qt::LeftButton,Qt::NoModifier,rect.center());
+    QTest::keyClick(page,Qt::Key_Right);
+    req(selectAcross()==selection,"keyboard deselection clears handles");
+    ed->setReadOnly(true);
+    req(selectAcross()==selection,"first drag matches read-only selection");
+    ed->setReadOnly(false);
+    QTest::mouseClick(view,Qt::LeftButton,Qt::NoModifier,rect.center());
+    req(hoverEdge()==Qt::SizeFDiagCursor,"clicked image exposes corner grip");
     QTest::mousePress(page->viewport(),Qt::LeftButton,Qt::NoModifier,edge);
     for(int dx:{15,30,45})QTest::mouseMove(page->viewport(),edge+QPoint(dx,0));
     QTest::mouseRelease(page->viewport(),Qt::LeftButton,Qt::NoModifier,edge+QPoint(45,0));

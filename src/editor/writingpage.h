@@ -63,6 +63,11 @@ inline auto keepTextView(QAbstractScrollArea *edit) {
   });
 }
 
+namespace EditorInput {
+constexpr bool clickDistance(qreal distance) { return distance >= 0 && distance < 3; }
+static_assert(clickDistance(0) && clickDistance(2.99) && !clickDistance(3) && !clickDistance(30));
+}
+
 template <typename Edit>
 void restartTextSelection(Edit *edit, const QMouseEvent *event) {
   if (event->button() != Qt::LeftButton || event->modifiers().testFlag(Qt::ShiftModifier))
@@ -232,6 +237,7 @@ class WritingPage : public QTextEdit {
   enum DragMode { None, ImageResize, TableResize };
   DragMode dragMode = None;
   QTextBlock pressedTask;
+  QTextCursor pressedImage;
   int selectedImage = -1;
   bool forceFullRelayout = true;
   bool mayHaveObjects = false;
@@ -442,6 +448,13 @@ class WritingPage : public QTextEdit {
     c.setPosition(pos + 1);
     return c.charFormat().isImageFormat() &&
            !(pureMarkdown && FormulaMeta::isFormula(c.charFormat()));
+  }
+  bool selectedHandleAt(const QPoint &pos, QRect &rect, int &handle) const {
+    if (!canResizeImage(selectedImage) || !imageRectFor(selectedImage, &rect) ||
+        !nearImageHandle(rect, pos, handle))
+      return false;
+    // The outer half of a grip must not steal a press on an adjacent object.
+    return rect.contains(pos) || objectAt(pos).isNull();
   }
   static bool nearImageHandle(const QRect &r, const QPoint &p, int &handle) {
     const int t = qBound(2, qMin(r.width(), r.height()) / 4, 8);
@@ -957,6 +970,7 @@ public:
     connect(this, &QTextEdit::cursorPositionChanged, this, updateInputFont);
     connect(this, &QTextEdit::cursorPositionChanged, this, &WritingPage::updateRubyBoundary);
     connect(this, &QTextEdit::selectionChanged, this, &WritingPage::updateRubyBoundary);
+    connect(this, &QTextEdit::selectionChanged, this, &WritingPage::clearImageSelection);
     connect(this, &QTextEdit::cursorPositionChanged, this, [this] {
       if (!caretBounds.isEmpty())
         viewport()->update(caretBounds);
@@ -2879,6 +2893,7 @@ public:
     codeGutter = 0;
     imageFiles.reset();
     dragMode = None;
+    clearImageSelection();
     pressedTask = {};
     dragTable = nullptr;
     auto *old = document();
@@ -2904,6 +2919,7 @@ public:
     lastFormulaScroll = -1;
   }
   void clearImageSelection() {
+    pressedImage = {};
     if (selectedImage >= 0) {
       selectedImage = -1;
       viewport()->update();
@@ -5588,7 +5604,7 @@ public:
     }
     QTextEdit::mouseDoubleClickEvent(event);
   }
-  void mousePressEvent(QMouseEvent *event) override {
+  void startTextSelection(QMouseEvent *event) {
     auto settleWrapCaret = [&](const QPoint &point) {
       const auto c = textCursor();
       if (c.hasSelection())
@@ -5598,83 +5614,80 @@ public:
           point.x() >= rect.left() - 2)
         setUpstreamCursor(c.position());
     };
-    if (isReadOnly()) {
-      if (event->button() == Qt::LeftButton)
-        setUpstreamCursor(-1);
-      if (event->button() == Qt::LeftButton && !event->modifiers().testFlag(Qt::ShiftModifier)) {
-        const QPoint adjusted = textHitPoint(event->position().toPoint());
-        if (adjusted != event->position().toPoint()) {
-          QMouseEvent copy = adjustedMouseEvent(*event, adjusted);
-          restartTextSelection(this, &copy);
-          const auto keep = keepTextView(this);
-          QTextEdit::mousePressEvent(&copy);
-          settleWrapCaret(adjusted);
-          return;
-        }
+    if (event->button() == Qt::LeftButton && !event->modifiers().testFlag(Qt::ShiftModifier)) {
+      const QPoint adjusted = textHitPoint(event->position().toPoint());
+      if (adjusted != event->position().toPoint()) {
+        QMouseEvent copy = adjustedMouseEvent(*event, adjusted);
+        restartTextSelection(this, &copy);
+        const auto keep = keepTextView(this);
+        QTextEdit::mousePressEvent(&copy);
+        settleWrapCaret(adjusted);
+        return;
       }
-      restartTextSelection(this, event);
-      const auto keep = keepTextView(this);
-      QTextEdit::mousePressEvent(event);
-      if (event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier)
-        settleWrapCaret(event->position().toPoint());
-      return;
     }
-    if (event->button() == Qt::LeftButton)
-      pressedTask = {};
-    if (event->button() == Qt::LeftButton)
-      setUpstreamCursor(-1);
-    if (event->button() == Qt::LeftButton && event->modifiers().testFlag(Qt::ShiftModifier)) {
-      clearImageSelection();
-      QTextEdit::mousePressEvent(event);
-      return;
+    restartTextSelection(this, event);
+    const auto keep = keepTextView(this);
+    QTextEdit::mousePressEvent(event);
+    if (event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier)
+      settleWrapCaret(event->position().toPoint());
+  }
+  void startImageResize(const QPoint &pos, const QRect &rect, int handle) {
+    dragMode = ImageResize;
+    history.setResizing(true);
+    dragImagePos = selectedImage;
+    dragHandle = handle;
+    dragStartPos = pos;
+    dragStartRect = rect;
+    dragStartFormulaFont = 0.0;
+    dragStartImageW = 0.0;
+    dragStartImageH = 0.0;
+    const auto df = textCursor().charFormat();
+    if (FormulaMeta::isFormula(df)) {
+      const double zoom = ZoomMeta::factor(document());
+      dragStartFormulaFont = formulaDragStart(df, zoom);
+      const double w10 = df.property(FormulaMeta::WidthAt10).toDouble();
+      const double h10 = df.property(FormulaMeta::HeightAt10).toDouble();
+      const double font = dragStartFormulaFont > 0.1
+                              ? dragStartFormulaFont
+                              : df.property(FormulaMeta::FontSize).toDouble();
+      if (w10 > 0 && h10 > 0 && font > 0.1) {
+        const double unit = font * zoom / 10.0;
+        dragStartImageW = w10 * unit;
+        dragStartImageH = h10 * unit;
+      } else {
+        const auto di = df.toImageFormat();
+        dragStartImageW = di.width() > 0 ? di.width() : rect.width();
+        dragStartImageH = di.height() > 0 ? di.height() : rect.height();
+      }
     }
+  }
+  void mousePressEvent(QMouseEvent *event) override {
     if (event->button() == Qt::LeftButton) {
+      pressedTask = {};
+      setUpstreamCursor(-1);
       const QPoint pos = event->position().toPoint();
-      int imagePos = -1;
+      const bool plain = event->modifiers() == Qt::NoModifier;
+      int handle = 0;
       QRect rect;
-      if (imageAt(pos, &imagePos, &rect)) {
-        int handle = 0;
-        selectedImage = imagePos;
-        if (canResizeImage(imagePos) && nearImageHandle(rect, pos, handle)) {
-          dragMode = ImageResize;
-          history.setResizing(true);
-          dragImagePos = imagePos;
-          dragHandle = handle;
-          dragStartPos = pos;
-          dragStartRect = rect;
-          dragStartFormulaFont = 0.0;
-          dragStartImageW = 0.0;
-          dragStartImageH = 0.0;
-          QTextCursor dc(document());
-          dc.setPosition(imagePos);
-          dc.setPosition(imagePos + 1, QTextCursor::KeepAnchor);
-          const auto df = dc.charFormat();
-          if (FormulaMeta::isFormula(df)) {
-            const double zoom = ZoomMeta::factor(document());
-            dragStartFormulaFont = formulaDragStart(df, zoom);
-            const double w10 = df.property(FormulaMeta::WidthAt10).toDouble();
-            const double h10 = df.property(FormulaMeta::HeightAt10).toDouble();
-            const double font = dragStartFormulaFont > 0.1
-                                    ? dragStartFormulaFont
-                                    : df.property(FormulaMeta::FontSize).toDouble();
-            if (w10 > 0 && h10 > 0 && font > 0.1) {
-              const double unit = font * zoom / 10.0;
-              dragStartImageW = w10 * unit;
-              dragStartImageH = h10 * unit;
-            } else {
-              const auto di = df.toImageFormat();
-              dragStartImageW = di.width() > 0 ? di.width() : rect.width();
-              dragStartImageH = di.height() > 0 ? di.height() : rect.height();
-            }
-          }
-        } else {
-          QTextCursor c(document());
-          c.setPosition(imagePos);
-          c.setPosition(imagePos + 1, QTextCursor::KeepAnchor);
-          setTextCursor(c);
-        }
-        viewport()->update();
+      if (plain && selectedHandleAt(pos, rect, handle)) {
+        startImageResize(pos, rect, handle);
         event->accept();
+        return;
+      }
+      clearImageSelection();
+      if (isReadOnly() || event->modifiers().testFlag(Qt::ShiftModifier)) {
+        startTextSelection(event);
+        return;
+      }
+      // Start a native selection even on the object itself. Only a completed
+      // click can expose handles for a subsequent, independent press.
+      const auto object = objectAt(pos);
+      if (!object.isNull()) {
+        startTextSelection(event);
+        if (plain) {
+          pressedImage = object;
+          dragStartPos = pos;
+        }
         return;
       }
       QTextTable *table = nullptr;
@@ -5697,10 +5710,6 @@ public:
         }
         event->accept();
         return;
-      }
-      if (selectedImage >= 0) {
-        selectedImage = -1;
-        viewport()->update();
       }
       if (event->modifiers() == Qt::NoModifier) {
         const auto hit = cursorForPosition(pos);
@@ -5755,22 +5764,7 @@ public:
         }
       }
     }
-    if (event->button() == Qt::LeftButton) {
-      const QPoint adjusted = textHitPoint(event->position().toPoint());
-      if (adjusted != event->position().toPoint()) {
-        QMouseEvent copy = adjustedMouseEvent(*event, adjusted);
-        restartTextSelection(this, &copy);
-        const auto keep = keepTextView(this);
-        QTextEdit::mousePressEvent(&copy);
-        settleWrapCaret(adjusted);
-        return;
-      }
-    }
-    restartTextSelection(this, event);
-    const auto keep = keepTextView(this);
-    QTextEdit::mousePressEvent(event);
-    if (event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier)
-      settleWrapCaret(event->position().toPoint());
+    startTextSelection(event);
   }
   bool linkCursor(const QPoint &pos, bool control) {
     const bool hand = viewport()->rect().contains(pos) && !anchorAt(pos).isEmpty() &&
@@ -5783,6 +5777,9 @@ public:
   }
   void mouseMoveEvent(QMouseEvent *event) override {
     const QPoint pos = event->position().toPoint();
+    if (!pressedImage.isNull() && event->buttons().testFlag(Qt::LeftButton) &&
+        !EditorInput::clickDistance((pos - dragStartPos).manhattanLength()))
+      pressedImage = {};
     if (dragMode == ImageResize) {
       resizeImageTo(pos);
       event->accept();
@@ -5803,10 +5800,10 @@ public:
       event->accept();
       return;
     }
-    int imagePos = -1, handle = 0;
+    int handle = 0;
     QRect imageBox;
-    if (imageAt(pos, &imagePos, &imageBox) && canResizeImage(imagePos) &&
-        nearImageHandle(imageBox, pos, handle)) {
+    if (!event->buttons() && event->modifiers() == Qt::NoModifier &&
+        selectedHandleAt(pos, imageBox, handle)) {
       const bool horizontal = handle & (1 | 2);
       const bool vertical = handle & (4 | 8);
       Qt::CursorShape shape = Qt::SizeHorCursor;
@@ -5846,6 +5843,8 @@ public:
       viewport()->setCursor(Qt::IBeamCursor);
     if (watched == this) {
       const auto type = event->type();
+      if (type == QEvent::ReadOnlyChange)
+        clearImageSelection();
       if (type == QEvent::FocusOut && !caretBounds.isEmpty())
         viewport()->update(caretBounds);
       if (type == QEvent::FocusIn && cursorWidth() > 1)
@@ -5931,7 +5930,20 @@ public:
       event->accept();
       return;
     }
+    // Qt can emit selectionChanged while finalizing the native text gesture.
+    const auto object = std::exchange(pressedImage, {});
     QTextEdit::mouseReleaseEvent(event);
+    if (event->button() == Qt::LeftButton && !object.isNull()) {
+      const auto pos = event->position().toPoint();
+      if (!isReadOnly() && event->modifiers() == Qt::NoModifier &&
+          EditorInput::clickDistance((pos - dragStartPos).manhattanLength()) &&
+          object == objectAt(pos)) {
+        const auto keep = keepTextView(this);
+        setTextCursor(object);
+        selectedImage = object.selectionStart();
+        viewport()->update();
+      }
+    }
     if (event->button() == Qt::LeftButton && selectionFinished)
       selectionFinished(event);
   }

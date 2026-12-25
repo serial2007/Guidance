@@ -28,6 +28,7 @@ int run(int argc,char**argv){
  QRect ir(qMin(ra.left(),rz.left()),ra.top(),qAbs(rz.left()-ra.left()),qMax(ra.height(),rz.height()));
  QPoint c0(ir.right(),ir.bottom());QPoint c1=c0+QPoint(40,20);
  int beforeDrag=calls;
+ QTest::mouseClick(page->viewport(),Qt::LeftButton,Qt::NoModifier,ir.center());
  QTest::mousePress(page->viewport(),Qt::LeftButton,Qt::NoModifier,c0);
  QTest::mouseMove(page->viewport(),c1);
  QTest::mouseRelease(page->viewport(),Qt::LeftButton,Qt::NoModifier,c1);
