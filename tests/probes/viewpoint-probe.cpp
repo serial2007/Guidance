@@ -7,6 +7,31 @@ static void check(bool condition, const char *message) {
     qFatal("viewpoint: %s", message);
 }
 
+static void navigationContexts() {
+  const QString phrase = QStringLiteral("共享 Markdown 文档，保留原始空格。  abcdefghijklmnopqrstuvwxyz\n");
+  for (int count : {0,1,2,15,100}) {
+    const auto a = phrase.repeated(count);
+    const auto b = QStringLiteral("额外\n") + a + QStringLiteral("尾");
+    Logical::CursorContext from, to;
+    from.build(a, b);
+    to.build(b, a);
+    for (int i = 0; i <= a.size(); ++i) {
+      const int start = qMax(0, i-18);
+      auto context = a.mid(start, i+18-start);
+      const int guess = a.isEmpty() ? 0 : qRound(double(i)*b.size()/a.size());
+      int best = 0, score = INT_MAX;
+      for (int j = 0; !context.isEmpty() && (j=b.indexOf(context, j)) >= 0; ++j) {
+        const int dist = qAbs(j+i-start-guess);
+        if (dist < score) {
+          best = j+i-start;
+          score = dist;
+        }
+      }
+      check(to.mapFrom(from, i) == best, "indexed cursor differs from full context search");
+    }
+  }
+}
+
 static void structuralChanges() {
   Rendering::ViewportIndex tree;
   tree.reset({{{0,1}, 12., 0}, {{1,2}, 12., 0}}, 600, 1.);
@@ -123,6 +148,7 @@ static void independentLayout(QApplication &app) {
 
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
+  navigationContexts();
   structuralChanges();
   independentLayout(app);
   using View = Rendering::viewpoint;

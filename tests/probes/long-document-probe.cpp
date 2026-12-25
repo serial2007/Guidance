@@ -338,6 +338,16 @@ int run(int argc, char **argv) {
   frame("save", [&] { saved = editor->currentMarkdown(); });
   if (saved != expected)
     return 7;
+  const auto beforeSwitch = page->textCursor().position();
+  for (int i = 0; i < 3; ++i) {
+    const auto raw = frame("source", [&] { editor->showSource(true); });
+    if (!editor->inSource() || (i && raw.navigationBuilds))
+      qFatal("repeated source activation rebuilt its cursor index");
+    const auto rich = frame("body", [&] { editor->showSource(false); });
+    if (editor->inSource() || rich.navigationBuilds || rich.partitions ||
+        page->textCursor().position() != beforeSwitch || editor->currentMarkdown() != expected)
+      qFatal("return from source lost position, spelling or view");
+  }
 
   editor->loadFile(body, {});
   auto *doc = page->document();

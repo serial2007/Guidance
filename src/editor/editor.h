@@ -1,6 +1,7 @@
 #pragma once
 #include "editor/choicebox.h"
 #include "editor/blocksummary.h"
+#include "editor/cursorcontext.h"
 #include "editor/dictionarypanel.h"
 #include "editor/formulapanel.h"
 #include "editor/formattoolbar.h"
@@ -242,6 +243,8 @@ private:
     bodyBaseline.reset(page->toPlainText(), {});
   }
   bool sourceChanged = false;
+  bool sourceMatchesSnapshot = false;
+  std::optional<QList<Markdown::Heading>> cachedSourceHeadings;
   bool bodyLoaded = false, sourceLoaded = false;
   QString sourceBaseline, baselineMarkdown, baselineHtml;
   SourceFormat::Origins sourceEdits;
@@ -279,10 +282,20 @@ private:
     else
       outlineTimer.start(0);
   }
+  static bool sameSnapshot(const QString &a, const QString &b) {
+    return a.size() == b.size() && a.constData() == b.constData();
+  }
   void showSourceText(const QString &text) {
     // Re-entering an unchanged view must not call setPlainText: Qt clears
     // its command stack even when the text is identical.
+    if (sourceLoaded && sourceMatchesSnapshot && sameSnapshot(baselineMarkdown, text) &&
+        sameSnapshot(baselineHtml, html)) {
+      if (!nextSourceLine.isNull())
+        sourceHighlightTimer.start(0);
+      return;
+    }
     if (!sourceLoaded || source->toPlainText() != text) {
+      cachedSourceHeadings.reset();
       auto stack = sourceLoaded ? sourceHistory.take(source->textCursor(), true)
                                 : UndoHistory::Stack{};
       sourceHistory.detach();
@@ -299,10 +312,13 @@ private:
     if (!nextSourceLine.isNull())
       sourceHighlightTimer.start(0);
     sourceBaseline = source->toPlainText();
+    if (sourceBaseline == text)
+      sourceBaseline = text;
     resetSourceEdits(sourceBaseline);
     baselineMarkdown = markdown;
     baselineHtml = html;
     sourceHistory.origins.reset(text, hasStyles(text) ? QString() : html);
+    sourceMatchesSnapshot = sameSnapshot(text, markdown) && sourceBaseline == text;
     sourceHistory.markSerialized(SourceEdit::Edit::version(committed));
     sourceChanged = false;
   }
@@ -1456,6 +1472,8 @@ private:
     return title;
   }
   QList<Heading> sourceHeadings(QTextDocument *doc) {
+    if (cachedSourceHeadings)
+      return *cachedSourceHeadings;
     // Highlighting can still be pending thousands of lines before a heading.
     // Read structural markers separately so the outline is ready on opening.
     QList<Heading> result;
@@ -1498,6 +1516,7 @@ private:
     }
     sourceTitles = std::move(titles);
     Markdown::arrangeHeadings(result);
+    cachedSourceHeadings = result;
     return result;
   }
   QTextCursor viewportStart() const {
@@ -1984,64 +2003,29 @@ private:
     return out;
   }
 
-  static int mapPlainOffsetBetween(const QString &fromPlain, int fromOffset,
-                                   const QString &toPlain) {
-    fromOffset = qBound(0, fromOffset, int(fromPlain.size()));
-    if (fromPlain == toPlain)
-      return qBound(0, fromOffset, int(toPlain.size()));
-    if (fromPlain.isEmpty() || toPlain.isEmpty())
-      return 0;
-    const int contextStart = qMax(0, fromOffset - 18);
-    const int contextEnd = qMin(int(fromPlain.size()), fromOffset + 18);
-    const QString context = fromPlain.mid(contextStart, contextEnd - contextStart);
-    const int targetGuess =
-        fromPlain.isEmpty()
-            ? 0
-            : qRound(double(fromOffset) * toPlain.size() / fromPlain.size());
-    int best = -1;
-    double bestScore = 1e18;
-    if (!context.isEmpty()) {
-      int search = 0;
-      while (search <= toPlain.size()) {
-        const int found = toPlain.indexOf(context, search);
-        if (found < 0)
-          break;
-        const int mapped = found + (fromOffset - contextStart);
-        const double score = qAbs(double(mapped - targetGuess));
-        if (score < bestScore) {
-          bestScore = score;
-          best = mapped;
-        }
-        search = found + 1;
+  struct Navigation {
+    QString sourceText, bodyText;
+    MarkdownCursorMap map;
+    Logical::CursorContext body, plain;
+    bool identical = true;
+    int toPlain(int pos) const { return identical ? pos : plain.mapFrom(body, pos); }
+    int toBody(int pos) const { return identical ? pos : body.mapFrom(plain, pos); }
+  } navigation;
+  const Navigation &navigationFor(const QString &text) {
+    const auto &visible = bodyBaseline.visible.text;
+    if (!sameSnapshot(navigation.sourceText, text) || !sameSnapshot(navigation.bodyText, visible)) {
+      if (LayoutTrace::current) ++LayoutTrace::current->navigationBuilds;
+      navigation = {};
+      navigation.sourceText = text;
+      navigation.bodyText = visible;
+      navigation.map = buildMarkdownCursorMap(text);
+      navigation.identical = visible == navigation.map.plain;
+      if (!navigation.identical) {
+        navigation.body.build(visible, navigation.map.plain);
+        navigation.plain.build(navigation.map.plain, visible);
       }
     }
-    if (best >= 0)
-      return qBound(0, best, int(toPlain.size()));
-    int lineCount = 0;
-    for (int i = 0; i < fromOffset; ++i)
-      if (fromPlain[i] == '\n')
-        ++lineCount;
-    const int lastNewline = fromPlain.lastIndexOf('\n', qMax(0, fromOffset - 1));
-    const int column = fromOffset - (lastNewline + 1);
-    int toLineStart = 0;
-    if (lineCount > 0) {
-      int seen = 0, idx = -1;
-      while (seen < lineCount) {
-        idx = toPlain.indexOf('\n', idx + 1);
-        if (idx < 0)
-          break;
-        ++seen;
-      }
-      if (seen == lineCount)
-        toLineStart = idx + 1;
-      else
-        toLineStart = toPlain.size();
-    }
-    int toLineEnd = toPlain.indexOf('\n', toLineStart);
-    if (toLineEnd < 0)
-      toLineEnd = toPlain.size();
-    return qBound(0, toLineStart + qMin(column, toLineEnd - toLineStart),
-                  int(toPlain.size()));
+    return navigation;
   }
   static int plainOffsetForSource(const MarkdownCursorMap &map, int sourcePos) {
     if (map.sourceStart.isEmpty())
@@ -5481,6 +5465,8 @@ public:
         return;
       if (!removed && !added)
         return;
+      sourceMatchesSnapshot = false;
+      cachedSourceHeadings.reset();
       source->inputRange.record(sourceEdits, pos, removed, added);
       clearZoomAnchor();
       if (!contentDirty && touched)
@@ -5501,15 +5487,11 @@ public:
       loading = true;
       mode->setToolTip(raw ? "返回排版" : "源码");
       if (raw && !replacing) {
-        const QString richPlain = page->document()->toPlainText();
         const int richPos = page->textCursor().position();
         const QString sourceText = markdown;
         showSourceText(sourceText);
-        const MarkdownCursorMap map = buildMarkdownCursorMap(sourceText);
-        const int plainPos =
-            mapPlainOffsetBetween(richPlain, richPos, map.plain);
-        const int sourcePos =
-            sourcePositionForPlain(map, plainPos, sourceText.size());
+        const auto &nav = navigationFor(sourceText);
+        const int sourcePos = sourcePositionForPlain(nav.map, nav.toPlain(richPos), sourceText.size());
         QTextCursor cursor(source->document());
         cursor.setPosition(qBound(
             0, sourcePos, qMax(0, source->document()->characterCount() - 1)));
@@ -5525,11 +5507,8 @@ public:
           page->history.resume(page, std::move(stack), false);
           sourceChanged = false;
         }
-        const MarkdownCursorMap map = buildMarkdownCursorMap(sourceText);
-        const int plainPos = plainOffsetForSource(map, sourcePos);
-        const QString richPlain = page->document()->toPlainText();
-        const int richPos =
-            mapPlainOffsetBetween(map.plain, plainPos, richPlain);
+        const auto &nav = navigationFor(sourceText);
+        const int richPos = nav.toBody(plainOffsetForSource(nav.map, sourcePos));
         QTextCursor cursor(page->document());
         cursor.setPosition(qBound(
             0, richPos, qMax(0, page->document()->characterCount() - 1)));
@@ -6779,7 +6758,9 @@ public:
       normalizedOriginal = markdown;
     }
     Q_ASSERT_X(serializedText(markdown) == body, "Editor::load", "opening rewrote the source");
-    sourceLoaded = bodyLoaded = sourceChanged = false;
+    sourceLoaded = bodyLoaded = sourceChanged = sourceMatchesSnapshot = false;
+    navigation = {};
+    cachedSourceHeadings.reset();
     sourceBaseline.clear();
     sourceTitles.clear();
     sourceReferences.clear();
@@ -6798,6 +6779,12 @@ public:
     if (raw) {
       showSourceText(markdown);
       updateOutline();
+    } else if (markdown.size() >= 2000 && !sourceLoaded && page->wantsWindow()) {
+      // Prepare the other surface once while loading the file. The pending
+      // highlighter is resumed only when its view is actually visible.
+      showSourceText(markdown);
+      sourceHeadings(source->document());
+      navigationFor(markdown);
     }
     applyCursorOptions();
     syncTools();

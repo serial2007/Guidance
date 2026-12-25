@@ -12,6 +12,8 @@ $ErrorActionPreference = 'Stop'
 $binary = (Resolve-Path -LiteralPath $Probe).Path
 foreach ($size in $Sizes) {
   $samples = [ordered]@{}
+  $paint = @{}
+  $work = @{}
   $peak = 0L
   for ($run = 1; $run -le $Repeat; ++$run) {
     $info = New-Object System.Diagnostics.ProcessStartInfo
@@ -46,6 +48,12 @@ foreach ($size in $Sizes) {
         $key = "$event-$($seen[$event])"
         if (!$samples.Contains($key)) { $samples[$key] = @() }
         $samples[$key] += [double]::Parse($Matches[2], [Globalization.CultureInfo]::InvariantCulture)
+        if ($line -match 'firstPaint=([0-9.]+) leaves=(\d+) partitions=(\d+)') {
+          if (!$paint.ContainsKey($key)) { $paint[$key] = @(); $work[$key] = @(0,0) }
+          $paint[$key] += [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture)
+          $work[$key][0] = [Math]::Max([int]$work[$key][0], [int]$Matches[2])
+          $work[$key][1] = [Math]::Max([int]$work[$key][1], [int]$Matches[3])
+        }
         Write-Verbose "$size k run $run $line"
       }
       if (!$seen.ContainsKey('task-save')) { throw "Incomplete frame trace $trace" }
@@ -56,6 +64,8 @@ foreach ($size in $Sizes) {
   }
   foreach ($key in $samples.Keys) {
     $times = @($samples[$key] | Sort-Object)
+    $first = @($paint[$key] | Sort-Object)
+    if ($first.Count -ne $Repeat) { throw "Incomplete $key first paint sample" }
     if ($times.Count -ne $Repeat) { throw "Incomplete $key sample" }
     $low = [int][Math]::Floor(($Repeat-1)/2)
     $high = [int][Math]::Floor($Repeat/2)
@@ -66,6 +76,11 @@ foreach ($size in $Sizes) {
       MedianMs = ($times[$low] + $times[$high])/2
       P95Ms = $times[[int][Math]::Ceiling(.95*$Repeat)-1]
       MaxMs = $times[-1]
+      FirstPaintMedianMs = ($first[$low] + $first[$high])/2
+      FirstPaintP95Ms = $first[[int][Math]::Ceiling(.95*$Repeat)-1]
+      FirstPaintMaxMs = $first[-1]
+      MaxLeaves = $work[$key][0]
+      MaxPartitions = $work[$key][1]
       RunPeakMiB = [Math]::Ceiling($peak/1MB)
     }
   }
