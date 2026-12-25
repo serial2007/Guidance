@@ -129,6 +129,10 @@ public:
   qreal firstTop() const { return origin; }
   BlockRange blocks() const { return range; }
   int position() const { return start; }
+  void rebase(int first, int position) {
+    range = {first, first + (range.end-range.first)};
+    start = position;
+  }
   QRectF bounds(int n) const {
     if (!range.contains(n))
       return {};
@@ -165,10 +169,12 @@ public:
     return start + qMin(p, limit);
   }
   void draw(QPainter *p, const QPalette &palette, QPointF at, const QRectF &clip,
-            const QList<QAbstractTextDocumentLayout::Selection> &ranges) const {
+            const QList<QAbstractTextDocumentLayout::Selection> &ranges, int cursor) const {
     QAbstractTextDocumentLayout::PaintContext context;
     const auto offset = at - QPointF(0, origin);
     context.palette = palette;
+    if (cursor >= start && cursor <= start+limit)
+      context.cursorPosition = cursor-start;
     for (const auto &range : ranges) {
       const int a = range.cursor.selectionStart() - start;
       const int b = range.cursor.selectionEnd() - start;
@@ -198,6 +204,10 @@ class ViewportFlow final {
   QHash<int, std::shared_ptr<FlowLeaf>> cache;
   BlockRange visible{};
   double top = 0;
+  // Never subtract two large estimated prefixes to obtain a glyph
+  // coordinate. Anchor-relative sums contain only exact Qt heights.
+  QVector<double> offsets;
+  double local(int i) const { return offsets.at(i-visible.first); }
   int builds = 0;
   qreal zoom = 0;
   QFont font;
@@ -220,6 +230,54 @@ class ViewportFlow final {
   }
 
 public:
+  // Replace the touched structural leaves plus their joins. An unchanged
+  // list family on either side can become part of the edited family.
+  bool changed(int position, int added) {
+    if (!source || !tree.size() || !source->rootFrame()->childFrames().isEmpty())
+      return false;
+    const int first = source->findBlock(position).blockNumber();
+    const int last = source->findBlock(qMin(position+added, source->characterCount()-1)).blockNumber();
+    const int delta = source->blockCount() - tree.blockCount();
+    const int oldLast = last-delta;
+    if (first < 0 || oldLast < first || oldLast >= tree.blockCount())
+      return false;
+    const int a = tree.forBlock(qMax(0, first-1));
+    const int z = tree.forBlock(qMin(tree.blockCount()-1, oldLast+1));
+    if (a < 0 || z < a)
+      return false;
+    const int start = tree.blocks(a).first;
+    const int end = tree.blocks(z).end + delta;
+    const double factor = ZoomMeta::factor(source);
+    const double em = qMax(1., source->defaultFont().pointSizeF()*96/72/factor);
+    QVector<ViewportIndex::Leaf> fresh;
+    for (auto b = source->findBlockByNumber(start); b.isValid() && b.blockNumber() < end; b = b.next()) {
+      if (Markdown::code(b) || b.blockFormat().hasProperty(Ruby::Rows) ||
+          b.blockFormat().hasProperty(LayoutMeta::TabGrid) || b.text().contains(QChar::ObjectReplacementCharacter))
+        return false;
+      appendParagraph(fresh, b, em, factor);
+    }
+    if (fresh.isEmpty() || fresh.last().blocks.end != end || !tree.splice(a, z-a+1, fresh))
+      return false;
+    revision = source->revision();
+    // Keep only untouched residents. Their QTextDocuments use local
+    // positions so a shifted suffix needs no shaping, just new origins.
+    const int shift = int(fresh.size()) - (z-a+1);
+    decltype(cache) kept;
+    for (auto it = cache.cbegin(); it != cache.cend(); ++it) {
+      if (it.key() >= a && it.key() <= z)
+        continue;
+      const int index = it.key() + (it.key() > z ? shift : 0);
+      const auto &leaf = it.value();
+      if (it.key() > z) {
+        const int n = leaf->blocks().first + delta;
+        leaf->rebase(n, source->findBlockByNumber(n).position());
+      }
+      kept.insert(index, leaf);
+    }
+    cache.swap(kept);
+    visible = {};
+    return true;
+  }
   void setStyle(FlowStyle next) {
     restyle |= next.factor != style.factor || next.side != style.side ||
                next.top != style.top || next.bottom != style.bottom;
@@ -336,6 +394,12 @@ private:
     cache.removeIf([&](auto it) { return !span.contains(it.key()); });
     top = tree.prefix(anchor) - anchorTop;
     visible = span;
+    offsets.resize(span.end-span.first+1);
+    offsets[anchor-span.first] = anchorTop;
+    for (int i = anchor-1; i >= span.first; --i)
+      offsets[i-span.first] = local(i+1) - cache.value(i)->height();
+    for (int i = anchor; i < span.end; ++i)
+      offsets[i+1-span.first] = local(i) + cache.value(i)->height();
     return true;
   }
 public:
@@ -352,22 +416,23 @@ public:
     if (!visible.contains(i))
       return {};
     const auto leaf = cache.value(i);
-    return {leaf->bounds(number).translated(0, tree.prefix(i) - top), leaf->lines(number), leaf};
+    return {leaf->bounds(number).translated(0, local(i)), leaf->lines(number), leaf};
   }
   int hit(QPointF point, Qt::HitTestAccuracy accuracy = Qt::FuzzyHit) const {
     if (!current())
       return -1;
-    const auto i = tree.locate(point.y() + top);
+    const int i = visible.first + int(std::upper_bound(offsets.cbegin(), offsets.cend(), point.y()) -
+                                      offsets.cbegin()) - 1;
     if (!visible.contains(i))
       return -1;
-    return cache.value(i)->hit(point - QPointF(0, tree.prefix(i)-top), accuracy);
+    return cache.value(i)->hit(point - QPointF(0, local(i)), accuracy);
   }
   void draw(QPainter *p, const QPalette &palette, const QRectF &clip,
-            const QList<QAbstractTextDocumentLayout::Selection> &ranges = {}) const {
+            const QList<QAbstractTextDocumentLayout::Selection> &ranges = {}, int cursor = -1) const {
     if (!current())
       return;
     for (int i = visible.first; i < visible.end; ++i)
-      cache.value(i)->draw(p, palette, {0, tree.prefix(i) - top}, clip, ranges);
+      cache.value(i)->draw(p, palette, {0, local(i)}, clip, ranges, cursor);
   }
 };
 } // namespace Rendering

@@ -303,7 +303,7 @@ public:
     const auto block = last.block();
     const auto box = page->document()->documentLayout()->blockBoundingRect(block);
     const auto finalLine = block.layout()->lineForTextPosition(last.positionInBlock());
-    int y = qMax(line.bottom(), WritingPage::bodyRowRect(last, line).bottom()) + 4;
+    int y = qMax(line.bottom(), page->bodyRowRect(last, line).bottom()) + 4;
     if (finalLine.isValid())
       y = qMax(y, qCeil(box.top() + finalLine.y() + finalLine.height()) - page->documentOffset().y() + 4);
     const int maxY = bounds.bottom() + 1 - height - 4;
@@ -313,7 +313,7 @@ public:
       auto *bar = page->verticalScrollBar();
       const int before = bar->value();
       const auto caret = page->cursorRect(cursor);
-      const int top = qMin(caret.top(), WritingPage::bodyRowRect(cursor, caret).top());
+      const int top = qMin(caret.top(), page->bodyRowRect(cursor, caret).top());
       const int room = qMax(0, top - bounds.top() - 4);
       bar->setValue(before + qMin(room, y - maxY));
       y -= bar->value() - before;

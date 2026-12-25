@@ -263,6 +263,7 @@ private:
   bool newCommand = true, restoring = false;
   bool resizing = false, resizeRecorded = false;
   bool viewZoom = false, swappingLayout = false;
+  int insertionPoint = -1;
 
   void sync() {
     LayoutTrace::Timer mirrorTime(&LayoutTrace::Sample::history);
@@ -286,6 +287,7 @@ private:
     const bool source = !sourceLines.isEmpty();
     if (restoring || swappingLayout || (!mirror && !source))
       return;
+    narrowInsertion(pos, removed, added);
     // The mirror stores logical content. Replaying an old fragment already
     // reapplies the current zoom in afterUndoRedo. Keep native cleanup live.
     if (doc->availableUndoSteps() > 256 && !cleanup.isActive())
@@ -410,6 +412,32 @@ public:
   bool automatic = false;
   [[nodiscard]] auto zoomScope() { return QScopedValueRollback<bool>(viewZoom, true); }
   bool zooming() const { return viewZoom; }
+  [[nodiscard]] auto expectInsertion(int at) {
+    return QScopedValueRollback<int>(insertionPoint, at);
+  }
+  // Qt may coalesce the last setFormats() damage with the next keystroke.
+  // Accept a smaller history range only for a known insertion and only
+  // after matching both sides against the pre-edit logical paragraph.
+  void narrowInsertion(int &pos, int &removed, int &added) const {
+    const int at = insertionPoint, length = added-removed;
+    if (at < 0 || at < pos || at > pos+removed || !removed || length <= 0 ||
+        !doc || !mirror || restoring || automatic || doc->characterCount()-mirror->characterCount() != length)
+      return;
+    const auto old = mirror->findBlock(at), first = doc->findBlock(at), last = doc->findBlock(at+length);
+    if (!old.isValid() || !first.isValid() || !last.isValid() || first.position() != old.position() ||
+        first.blockNumber() != old.blockNumber() ||
+        doc->blockCount()-mirror->blockCount() != last.blockNumber()-first.blockNumber() ||
+        last.position()+last.length() != old.position()+old.length()+length)
+      return;
+    const auto original = old.text(), left = first.text(), right = last.text();
+    const int k = at-old.position();
+    if (QStringView(original).first(k) != QStringView(left).first(k) ||
+        QStringView(original).sliced(k) != QStringView(right).sliced(at+length-last.position()))
+      return;
+    pos = at;
+    removed = 0;
+    added = length;
+  }
   // setDocumentLayout announces the existing contents to the new layout
   // as a full insertion. No characters have been added to the document.
   [[nodiscard]] auto layoutSwap() { return QScopedValueRollback<bool>(swappingLayout, true); }

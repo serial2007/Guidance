@@ -109,6 +109,8 @@ int main(int argc, char **argv) {
   // Explicit preview only. The normal launch and file associations keep
   // the native layout until the remaining interaction paths are validated.
   const bool windowedRead = app.arguments().contains(QStringLiteral("--windowed-read"));
+  if (app.arguments().contains(QStringLiteral("--windowed")))
+    qputenv("GUIDANCE_WINDOWED_EDIT", "1");
   if (windowedRead)
     qputenv("GUIDANCE_WINDOWED_READ", "1");
   if (!NotebookWindow::openWindow(dir, argument, {}, {}, windowedRead))

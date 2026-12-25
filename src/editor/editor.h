@@ -2136,6 +2136,7 @@ private:
       // Qt announces existing content on a layout swap.
       if (pos == 0 && !removed && added == doc->characterCount() && blockSummary.current(doc))
         return;
+      page->history.narrowInsertion(pos, removed, added);
       const unsigned affected = blockSummary.changed(doc, pos, added);
       if (!loading && (affected & Logical::Summary::Heading))
         outlineTimer.start(120);
@@ -2308,7 +2309,7 @@ private:
                "Editor::render", "rendering modified the source");
     wirePageDocument();
     page->history.markSerialized(SourceEdit::Edit::version(committed));
-    if (page->isReadOnly() && qEnvironmentVariableIntValue("GUIDANCE_WINDOWED_READ") == 1)
+    if (page->wantsWindow())
       page->enterReadWindow();
     if (!baseline.rich.isEmpty()) {
       baseline.runs = {{0, 0, page->document()->characterCount() - 1}};

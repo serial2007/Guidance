@@ -5,6 +5,23 @@
 namespace Rendering {
 // Harvest logical metadata only. No layout(), glyph shaping or image requests.
 // Each top-level frame, consecutive list family or code run stays indivisible.
+inline void appendParagraph(QVector<ViewportIndex::Leaf> &leaves, const QTextBlock &block,
+                            double em, double zoom) {
+  const auto prev = block.previous();
+  const int n = block.blockNumber();
+  const double step = qMax(em, LayoutMeta::bodyStep(block)/zoom);
+  const double gap = block.blockFormat().topMargin()/zoom;
+  const double flow = step * em * (block.length()-1) * 0.75;
+  if (!leaves.isEmpty() && prev.isValid() && !QTextCursor(prev).currentTable() &&
+      ((block.textList() && prev.textList()) || Markdown::sameCodeBlock(prev, block))) {
+    auto &last = leaves.last();
+    last.blocks.end = n+1;
+    last.minimum += step+gap;
+    last.flow += flow;
+  } else {
+    leaves.append({{n, n+1}, step+gap, flow});
+  }
+}
 inline QVector<ViewportIndex::Leaf> partition(const QTextDocument *doc, double zoom) {
   QVector<ViewportIndex::Leaf> leaves;
   const auto *root = doc->rootFrame();
@@ -20,21 +37,7 @@ inline QVector<ViewportIndex::Leaf> partition(const QTextDocument *doc, double z
     }
     if (!block.isValid())
       continue;
-    const auto prev = block.previous();
-    const int n = block.blockNumber();
-    const auto fmt = block.blockFormat();
-    const double step = qMax(em, LayoutMeta::bodyStep(block)/zoom);
-    const double gap = fmt.topMargin()/zoom;
-    const double flow = step * em * (block.length()-1) * 0.75;
-    if (!leaves.isEmpty() && prev.isValid() && !QTextCursor(prev).currentTable() &&
-        ((block.textList() && prev.textList()) || Markdown::sameCodeBlock(prev, block))) {
-      auto &last = leaves.last();
-      last.blocks.end = n+1;
-      last.minimum += step+gap;
-      last.flow += flow;
-    } else {
-      leaves.append({{n, n+1}, step+gap, flow});
-    }
+    appendParagraph(leaves, block, em, zoom);
   }
   return leaves;
 }

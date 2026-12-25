@@ -241,13 +241,12 @@ class WritingPage : public QTextEdit {
   double windowFactor = 0;
   QFont windowFont;
   void scheduleReadWindow() {
-    if (windowCheckPending || !isReadOnly() ||
-        qEnvironmentVariableIntValue("GUIDANCE_WINDOWED_READ") != 1)
+    if (windowCheckPending || !wantsWindow())
       return;
     windowCheckPending = true;
     QTimer::singleShot(0, this, [this] {
       windowCheckPending = false;
-      if (isVisible() && isReadOnly() && !surface.windowed())
+      if (isVisible() && wantsWindow() && !surface.windowed())
         enterReadWindow();
     });
   }
@@ -1367,8 +1366,8 @@ public:
   }
   // The same row bounds drive block inversion, damage and panel placement.
   // A selection can give the native caret zero width but not zero height.
-  static QRect bodyRowRect(const QTextCursor &c, QRect rect) {
-    const int step = LayoutMeta::bodyStep(c.block());
+  QRect bodyRowRect(const QTextCursor &c, QRect rect) const {
+    const int step = surface.rowStep(c.block());
     if (step > 0) {
       const auto line = c.block().layout()->lineForTextPosition(c.positionInBlock());
       if (line.isValid()) {
@@ -1546,6 +1545,8 @@ public:
     Rendering::alignGrid(block);
   }
   void alignEditedLines(int start, int end) {
+    if (surface.windowed())
+      return;
     auto *doc = document();
     auto first = doc->findBlock(start);
     auto last = doc->findBlock(end);
@@ -1904,6 +1905,10 @@ public:
     }
     // A width change invalidates old line-local spacing. Drop it before
     // shaping at the new font size to avoid wrapping the whole document twice.
+    if (local && surface.windowed()) {
+      viewport()->update();
+      return;
+    }
     const bool visibleOnly = !local && (!mayHaveObjects || history.zooming()) && !widthDependentBlocks &&
         doc->rootFrame()->childFrames().isEmpty() &&
         qint64(doc->blockCount()) * QFontMetrics(base).height() > 2 * viewport()->height();
@@ -2856,11 +2861,14 @@ public:
     viewport()->update();
     return true;
   }
-  // Only eligible read-only surfaces can opt in while the new path is
-  // being compared. Unsupported input and geometry retain native layout.
+  bool wantsWindow() const {
+    return (isReadOnly() && qEnvironmentVariableIntValue("GUIDANCE_WINDOWED_READ") == 1) ||
+           qEnvironmentVariableIntValue("GUIDANCE_WINDOWED_EDIT") == 1;
+  }
+  // Unsupported input and geometry retain native layout.
   QString readWindowStatus() const {
     if (surface.windowed()) return "active";
-    if (!isVisible() || !isReadOnly()) return "inactive";
+    if (!isVisible() || !wantsWindow()) return "inactive";
     if (changingWindow || reflowing || layoutTimer.isActive() || codeCheckTimer.isActive()) return "pending";
     if (mayHaveObjects || hasRuby || widthDependentBlocks || canvasLeft || linkPage ||
         !document()->rootFrame()->childFrames().isEmpty()) return "complex";
@@ -2870,7 +2878,7 @@ public:
     if (surface.windowed())
       return true;
     auto *doc = document();
-    if (!isVisible() || !isReadOnly() || changingWindow || reflowing || mayHaveObjects || hasRuby ||
+    if (!isVisible() || (!isReadOnly() && !wantsWindow()) || changingWindow || reflowing || mayHaveObjects || hasRuby ||
         widthDependentBlocks || canvasLeft || linkPage || !doc->rootFrame()->childFrames().isEmpty() ||
         layoutTimer.isActive() || codeCheckTimer.isActive() || viewport()->size().isEmpty())
       return false;
@@ -2920,11 +2928,9 @@ public:
     if (restore)
       restoreNativeZoom();
     if (rewrap) {
-      if (restore) {
-        // The zoom callback has rebuilt the native lines.
-      } else if (desiredSideMargin(viewport()->width()) != currentSide) {
+      if (!restore && desiredSideMargin(viewport()->width()) != currentSide) {
         reflowLayout();
-      } else {
+      } else if (!restore) {
         // Swapping the layout frees Qt's line objects, not the document's
         // existing margins or font grid. Rebuilding its paragraph formats
         // here would create a spurious document revision.
@@ -2966,6 +2972,8 @@ public:
         layoutTimer.start(0);
     });
     connect(document(), &QTextDocument::contentsChange, this, [this](int pos, int removed, int added) {
+      history.narrowInsertion(pos, removed, added);
+      surface.noteChange(pos, added);
       // Capture the actual edit before Qt reshapes it. The active cursor may
       // be elsewhere, and a full reflow has no dirtyFirst/dirtyLast pair.
       if (!reflowing && document()->isLayoutEnabled()) {
@@ -4820,6 +4828,11 @@ public:
       eraseText(c);
   }
   void keyPressEvent(QKeyEvent *event) override {
+    if (surface.windowed() && !isReadOnly() && !event->matches(QKeySequence::SelectAll) &&
+        !event->matches(QKeySequence::Copy) &&
+        (textCursor().hasSelection() || event->matches(QKeySequence::Paste) ||
+         !surface.visibleBlocks().contains(textCursor().blockNumber())))
+      leaveReadWindow();
     if (surface.windowed() && !event->matches(QKeySequence::SelectAll) &&
         !event->matches(QKeySequence::Copy) &&
         (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right ||
@@ -4946,6 +4959,8 @@ public:
     if (erase && !selected.hasSelection())
       selected.movePosition(event->key() == Qt::Key_Backspace ? QTextCursor::PreviousCharacter :
                             QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+    const auto insertion = history.expectInsertion(surface.windowed() && !selected.hasSelection() &&
+        (plainInput || lineBreak) && !automaticReading ? selected.position() : -1);
     const auto intent = inputRange.bind(selected, (plainInput || erase) && !automaticReading);
     if (plainInput) {
       if (automaticReading && Readings::affectsReading(event->text()) && !Markdown::code(textCursor().block())) {
@@ -5033,7 +5048,14 @@ public:
         removed.movePosition(event->key() == Qt::Key_Backspace ? QTextCursor::PreviousCharacter :
                              QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
       const auto input = deleting ? Formatting::replacementFormat(removed) : std::nullopt;
+      // Qt adjusts the task marker before inserting its separator. Keep
+      // that formatting and the split inside the same user command.
+      const bool taskSplit = surface.windowed() && lineBreak && previous.textList();
+      if (taskSplit)
+        removed.beginEditBlock();
       QTextEdit::keyPressEvent(event);
+      if (taskSplit)
+        removed.endEditBlock();
       if (input && previous == textCursor().block() && previous.length() == 1 && !textCursor().hasSelection())
         setCurrentCharFormat(*input);
     }
@@ -5116,6 +5138,8 @@ public:
   void inputMethodEvent(QInputMethodEvent *event) override {
     if (isReadOnly())
       return;
+    if (surface.windowed() && !event->preeditString().isEmpty())
+      leaveReadWindow();
     auto replacement = textCursor();
     // Defer replacing selected prose until the IME actually commits.
     // A cancelled composition restores the selection without an undo step.
@@ -5163,6 +5187,8 @@ public:
     // Updating a composition marks the entire block dirty in Qt even
     // though no document text or line-height preference has changed.
     const bool preeditOnly = !committing;
+    const auto insertion = history.expectInsertion(surface.windowed() && committing && !automaticReading &&
+        !intended.hasSelection() ? intended.position() : -1);
     const auto intent = inputRange.bind(intended, committing && !automaticReading);
     QScopedValueRollback<bool> preedit(history.automatic, history.automatic || preeditOnly);
     const bool join = (committing || !event->preeditString().isEmpty()) &&
@@ -6153,7 +6179,7 @@ public:
   }
   void scrollContentsBy(int dx, int dy) override {
     QTextEdit::scrollContentsBy(dx, dy);
-    if (!surface.windowed() || changingWindow || resizing || reflowing)
+    if (!surface.windowed() || surface.publishing() || changingWindow || resizing || reflowing)
       return;
     QScopedValueRollback<bool> guard(changingWindow, true);
     if (!surface.seek(verticalScrollBar()->value()))
@@ -6213,6 +6239,13 @@ public:
   }
   void showEvent(QShowEvent *event) override {
     QTextEdit::showEvent(event);
+    if (surface.windowed()) {
+      QScopedValueRollback<bool> moving(changingWindow, true);
+      configureWindow();
+      if (surface.seek(verticalScrollBar()->value()))
+        return;
+      leaveReadWindow(false);
+    }
     // A hidden preview can have a provisional width. Finish its line map
     // before the notebook restores a reading position or switches from source.
     if (!reflowing && !event->spontaneous()) {

@@ -1,6 +1,6 @@
 #pragma once
 #include "editor/formatting.h"
-#include <memory>
+#include "editor/ranktree.h"
 
 namespace Logical {
 // Facts about the logical document, independent of wrapping and residency.
@@ -108,82 +108,16 @@ struct Summary {
     return s;
   }
 };
-// An implicit treap by paragraph rank. Nodes store neither text nor Qt
-// cursors. A paste replaces one subtree without shifting subsequent keys.
-class BlockSummary {
-  struct Node;
-  using Tree = std::unique_ptr<Node>;
-  struct Node {
-    Tree left, right;
-    Summary value, total;
-    quint32 priority;
-    int size = 1;
-    Node(Summary s, quint32 p) : value(s), total(s), priority(p) {}
-  };
-  Tree tree;
+
+class BlockSummary : private RankTree<Summary> {
   QPointer<const QTextDocument> doc;
-  quint32 seed = 0x59aca341;
   int revision = -1;
-  static int count(const Tree &t) { return t ? t->size : 0; }
-  static Summary sum(const Tree &t) { return t ? t->total : Summary{}; }
-  static void pull(Node &n) {
-    n.size = count(n.left)+1+count(n.right);
-    n.total = sum(n.left) + n.value + sum(n.right);
-  }
-  static Tree join(Tree a, Tree b) {
-    if (!a) return b;
-    if (!b) return a;
-    if (a->priority < b->priority) {
-      a->right = join(std::move(a->right), std::move(b));
-      pull(*a);
-      return a;
-    }
-    b->left = join(std::move(a), std::move(b->left));
-    pull(*b);
-    return b;
-  }
-  static std::pair<Tree,Tree> split(Tree t, int k) {
-    if (k <= 0) return {nullptr, std::move(t)};
-    if (k >= count(t)) return {std::move(t), nullptr};
-    const int n = count(t->left);
-    if (k <= n) {
-      auto halves = split(std::move(t->left), k);
-      t->left = std::move(halves.second);
-      pull(*t);
-      return {std::move(halves.first), std::move(t)};
-    }
-    auto halves = split(std::move(t->right), k-n-1);
-    t->right = std::move(halves.first);
-    pull(*t);
-    return {std::move(t), std::move(halves.second)};
-  }
-  // Cartesian tree construction. Each inserted node enters and leaves
-  // the right spine at most once, including a single 100k-line paste.
   Tree build(QTextBlock b, int length) {
-    Tree root;
-    QVector<Node *> spine;
-    for (int i = 0; i < length; ++i, b = b.next()) {
-      seed ^= seed << 13;
-      seed ^= seed >> 17;
-      seed ^= seed << 5;
-      auto n = std::make_unique<Node>(Summary::read(b, {b.position(), b.position()+b.length()}), seed);
-      while (!spine.isEmpty() && spine.last()->priority > seed)
-        pull(*spine.takeLast());
-      auto &slot = spine.isEmpty() ? root : spine.last()->right;
-      n->left = std::move(slot);
-      spine.append(n.get());
-      slot = std::move(n);
-    }
-    while (!spine.isEmpty())
-      pull(*spine.takeLast());
-    return root;
-  }
-  static Summary query(const Tree &t, int a, int b) {
-    if (!t || b <= a || b <= 0 || a >= t->size) return {};
-    if (a <= 0 && b >= t->size) return t->total;
-    const int n = count(t->left);
-    return query(t->left, a, b) + (a <= n && n < b ? t->value : Summary{}) +
-           query(t->right, a-n-1, b-n-1);
+    return buildRange(length, [&] {
+      const auto result = Summary::read(b, {b.position(), b.position()+b.length()});
+      b = b.next();
+      return result;
+    });
   }
   template<class Visit>
   static void matching(const Tree &t, int start, unsigned flags, Visit &visit) {

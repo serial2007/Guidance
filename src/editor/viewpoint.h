@@ -60,7 +60,7 @@ private:
   }
   template<class Place> bool moveWindow(Place place) {
     auto *layout = readLayout();
-    if (!layout || !body->isReadOnly() || !place(*layout, area().viewport()->size()))
+    if (!layout || !place(*layout, area().viewport()->size()))
       return false;
     auto *bar = area().verticalScrollBar();
     bar->setRange(0, qMax(0, qCeil(layout->documentSize().height()) - area().viewport()->height()));
@@ -123,6 +123,16 @@ public:
     return candidate->cover(position, screenY, band) ? candidate.get() : nullptr;
   }
   bool windowed() const { return readLayout() != nullptr; }
+  void noteChange(int pos, int added) {
+    if (auto *layout = readLayout())
+      layout->noteChange(pos, added);
+  }
+  int rowStep(const QTextBlock &b) const {
+    if (auto *layout = readLayout())
+      return layout->step(b.blockNumber());
+    return LayoutMeta::bodyStep(b);
+  }
+  bool publishing() const { return readLayout() && readLayout()->updating(); }
   void styleWindow(FlowStyle style) {
     if (auto *layout = readLayout())
       layout->setStyle(std::move(style));

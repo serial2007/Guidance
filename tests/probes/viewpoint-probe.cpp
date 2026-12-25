@@ -7,6 +7,45 @@ static void check(bool condition, const char *message) {
     qFatal("viewpoint: %s", message);
 }
 
+static void structuralChanges() {
+  Rendering::ViewportIndex tree;
+  tree.reset({{{0,1}, 12., 0}, {{1,2}, 12., 0}}, 600, 1.);
+  check(tree.correct(1, 37., tree.generation()) && tree.splice(0, 1, {}) &&
+        tree.measured(0) && tree.total() == 37., "untouched height shifted with paragraph");
+  tree.invalidate(400, 1.);
+  check(!tree.measured(0) && tree.total() == 12., "width invalidates retained heights");
+  tree.reset({}, 600, 1.);
+  QRandomGenerator rng(81277);
+  QVector<int> lengths;
+  for (int trial = 0; trial < 600; ++trial) {
+    const int at = rng.bounded(int(lengths.size())+1);
+    const int remove = qMin(int(lengths.size())-at, rng.bounded(6));
+    int start = 0;
+    for (int i = 0; i < at; ++i) start += lengths[i];
+    lengths.remove(at, remove);
+    QVector<Rendering::ViewportIndex::Leaf> added;
+    for (int i = 0, n = rng.bounded(7); i < n; ++i) {
+      const int extent = 1+rng.bounded(8);
+      lengths.insert(at+i, extent);
+      added.append({{start,start+extent}, double(extent*10), 0});
+      start += extent;
+    }
+    const auto epoch = tree.generation();
+    check(tree.splice(at, remove, added), "valid tree splice");
+    check(!tree.correct(0, 200, epoch), "late height correction");
+    int prefix = 0;
+    for (int i = 0; i < lengths.size(); ++i) {
+      check(tree.blocks(i).first == prefix && tree.forBlock(prefix) == i &&
+            tree.forBlock(prefix+lengths[i]-1) == i && tree.locate(prefix*10.) == i,
+            "rank and Y lookup after splice");
+      prefix += lengths[i];
+    }
+    check(tree.size() == lengths.size() && tree.blockCount() == prefix && tree.total() == prefix*10.,
+          "subtree rank and height total");
+    check(!tree.splice(tree.size()+1, 0, {}) && !tree.splice(0, -1, {}), "reject invalid splice");
+  }
+}
+
 static void independentLayout(QApplication &app) {
   QTextEdit edit;
   edit.resize(640, 430);
@@ -84,6 +123,7 @@ static void independentLayout(QApplication &app) {
 
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
+  structuralChanges();
   independentLayout(app);
   using View = Rendering::viewpoint;
   using P = View::Precision;

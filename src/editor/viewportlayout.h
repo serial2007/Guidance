@@ -14,6 +14,10 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
   double height = 0;
   bool ready = false;
   bool publishing = false;
+  bool unsupported = false;
+  QTextCursor anchor;
+  int anchorY = 0;
+  int pendingRevision = -1, pendingPos = 0, pendingAdded = 0;
 
   void release(BlockRange except = {}) {
     for (auto b = document()->findBlockByNumber(installed.first);
@@ -40,7 +44,9 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
         return false;
       auto *native = b.layout();
       native->setTextOption(exact->textOption());
-      native->setFormats(flow.scaled() ? row.owner->displayFormats(b.blockNumber()) : exact->formats());
+      const auto formats = flow.scaled() ? row.owner->displayFormats(b.blockNumber()) : exact->formats();
+      if (formats != native->formats())
+        native->setFormats(formats);
       native->setPosition(row.box.topLeft() + QPointF(0, scroll));
       native->beginLayout();
       bool matches = true;
@@ -68,13 +74,27 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     const auto previous = height;
     height = qMax(double(viewport.height()), margin + flow.estimatedHeight());
     ready = true;
+    const int pos = flow.hit({0, 0});
+    anchor = QTextCursor(document());
+    if (pos >= 0) {
+      anchor.setPosition(pos);
+      const auto row = flow.row(anchor.blockNumber());
+      if (!row.lines)
+        return false;
+      const auto line = row.lines->lineForTextPosition(anchor.positionInBlock());
+      if (!line.isValid())
+        return false;
+      anchorY = qRound(row.box.top()+line.y());
+    } else {
+      anchor = {};
+    }
     if (height != previous)
       emit documentSizeChanged(documentSize());
     emit update();
     return true;
   }
   template<class Prepare> bool present(QSize size, Prepare prepare) {
-    if (publishing || size.isEmpty())
+    if (unsupported || publishing || size.isEmpty())
       return false;
     QScopedValueRollback<bool> guard(publishing, true);
     ready = false;
@@ -87,16 +107,39 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     return true;
   }
 protected:
-  void documentChanged(int, int, int) override {
+  void documentChanged(int position, int, int added) override {
     if (publishing)
       return;
+    const bool hadFrame = ready;
     ready = false;
     release();
+    if (hadFrame && !flow.current()) {
+      // Qt has already moved the cursor with the edit. Rebind the local
+      // structure synchronously, before the text control requests a caret.
+      if (pendingRevision == document()->revision()) {
+        position = pendingPos;
+        added = pendingAdded;
+      }
+      pendingRevision = -1;
+      if (flow.changed(position, added)) {
+        if (offset && !anchor.isNull() ? pin(viewport, anchor.position(), anchorY) : seek(viewport, 0))
+          return;
+      }
+      unsupported = true;
+    }
     emit update();
   }
 public:
   explicit ViewportLayout(QTextDocument *doc) : QAbstractTextDocumentLayout(doc) {}
+  // contentsChange precedes documentChanged. Qt may include unrelated
+  // layout format damage in the latter, even for a single character.
+  void noteChange(int pos, int added) {
+    pendingRevision = document()->revision();
+    pendingPos = pos;
+    pendingAdded = added;
+  }
   bool current() const { return ready && flow.current(); }
+  bool updating() const { return publishing; }
   void setStyle(FlowStyle style) { flow.setStyle(std::move(style)); }
   int step(int n) const {
     const auto row = flow.row(n);
@@ -142,7 +185,7 @@ public:
     p->translate(0, offset);
     const auto clip = context.clip.isValid() ? context.clip.translated(0, -offset)
                                              : QRectF(QPointF(), QSizeF(viewport));
-    flow.draw(p, context.palette, clip, context.selections);
+    flow.draw(p, context.palette, clip, context.selections, context.cursorPosition);
     p->restore();
   }
 };

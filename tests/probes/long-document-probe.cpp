@@ -310,9 +310,23 @@ int run(int argc, char **argv) {
   cursor.clearSelection();
   page->setTextCursor(cursor);
   app.processEvents();
-  if (frame("first", [&] { QTest::keyClick(page, Qt::Key_X); }).clones)
-    return 9;
-  frame("next", [&] { QTest::keyClick(page, Qt::Key_Y); });
+  auto enterEditing = [&] {
+    qputenv("GUIDANCE_WINDOWED_EDIT", "1");
+    const bool active = page->enterReadWindow();
+    qunsetenv("GUIDANCE_WINDOWED_EDIT");
+    if (!active || page->isReadOnly())
+      qFatal("windowed edit unavailable");
+  };
+  enterEditing();
+  for (auto key : {Qt::Key_X, Qt::Key_Y}) {
+    const auto counts = frame(key == Qt::Key_X ? "first" : "next", [&] { QTest::keyClick(page, key); });
+    if (counts.clones || counts.partitions || counts.grids > 3 || counts.leaves > 4 || !page->viewpoint().windowed())
+      qFatal("typing left the window or rebuilt the whole document");
+    const auto at = page->textCursor();
+    if (!page->viewport()->rect().intersects(page->cursorRect(at)) ||
+        page->cursorForPosition(page->cursorRect(at).center()).position() != at.position())
+      qFatal("typing lost cursor");
+  }
   auto expected = body;
   auto visible = page->toPlainText();
   const int ordinal = visible.left(page->textCursor().position()).count("共享");
@@ -335,8 +349,9 @@ int run(int argc, char **argv) {
   task.clearSelection();
   page->setTextCursor(task);
   app.processEvents();
+  enterEditing();
   const auto split = frame("return", [&] { QTest::keyClick(page, Qt::Key_Return); });
-  if (split.clones || split.grids >= doc->blockCount())
+  if (split.clones || split.partitions || !page->viewpoint().windowed() || split.grids >= doc->blockCount())
     return 16;
   QTest::keyClicks(page, "abc");
   QInputMethodEvent composing(QStringLiteral("zhong"), {});
