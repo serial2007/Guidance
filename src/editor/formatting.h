@@ -3,6 +3,7 @@
 #include "storage/imagefiles.h"
 #include "document/markdown.h"
 #include "document/style.h"
+#include "document/logicalselection.h"
 #include <optional>
 
 constexpr double guidanceHeadingScale(int level) {
@@ -377,7 +378,9 @@ public:
         return;
       }
     }
-    c.select(QTextCursor::Document);
+    const auto all = Logical::Endpoints::all(c.document()->characterCount());
+    c.setPosition(all.anchor);
+    c.setPosition(all.focus, QTextCursor::KeepAnchor);
   }
 
   // Structural commands such as createList operate on the whole selection.
@@ -516,28 +519,10 @@ public:
   static void selectedTextRuns(const QTextCursor &c, Visit visit, bool includeFormulas = false) {
     if (!c.hasSelection())
       return;
-    if (c.hasComplexSelection()) {
-      auto *table = c.currentTable();
-      if (!table)
+    Logical::Selection(c).visit([&](const QTextBlock &b, Logical::BlockSlice slice) {
+      if (slice.text.empty() || Markdown::code(b))
         return;
-      int row, rows, col, cols;
-      c.selectedTableCells(&row, &rows, &col, &cols);
-      for (int r = row; r < row + rows; ++r)
-        for (int k = col; k < col + cols; ++k) {
-          const auto cell = table->cellAt(r, k);
-          if (cell.row() != r || cell.column() != k)
-            continue;
-          auto range = cell.firstCursorPosition();
-          range.setPosition(cell.lastPosition(), QTextCursor::KeepAnchor);
-          selectedTextRuns(range, visit, includeFormulas);
-        }
-      return;
-    }
-    const int start = c.selectionStart(), end = c.selectionEnd();
-    for (auto b = c.document()->findBlock(start);
-         b.isValid() && b.position() < end; b = b.next()) {
-      if (Markdown::code(b))
-        continue;
+      const auto [start, end] = slice.text;
       for (auto i = b.begin(); !i.atEnd(); ++i) {
         auto frag = i.fragment();
         auto f = frag.charFormat();
@@ -549,7 +534,7 @@ public:
           continue;
         visit(from, to, f);
       }
-    }
+    });
   }
   void changeSelection(std::function<void(QTextCharFormat &)> update, bool includeFormulas = false) {
     const auto c = page->textCursor();

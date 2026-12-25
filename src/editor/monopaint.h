@@ -1,5 +1,6 @@
 #pragma once
 #include "document/markdown.h"
+#include "document/logicalselection.h"
 #include "editor/codesyntax.h"
 #include "editor/overlay.h"
 #include <QPaintEvent>
@@ -51,22 +52,14 @@ inline void drawUnselected(QPlainTextEdit *view, const QRect &dirty, QTextBlock 
 }
 
 inline void addSelection(QRegion &area, const QTextBlock &block, QPointF start,
-                         const QTextCursor &selection, int onlyLine = -1) {
-  int from = selection.selectionStart() - block.position();
-  int to = selection.selectionEnd() - block.position();
-  if (selection.hasComplexSelection()) {
-    const auto *table = selection.currentTable();
-    const auto cell = table->cellAt(block.position());
-    int row, rows, column, columns;
-    selection.selectedTableCells(&row, &rows, &column, &columns);
-    if (!cell.isValid() || cell.row() < row || cell.row() >= row + rows ||
-        cell.column() < column || cell.column() >= column + columns)
-      return;
-    from = 0;
-    to = block.length();
-  }
+                         const Logical::Selection &selection, int onlyLine = -1) {
+  const auto part = selection.project(block);
+  if (part.empty())
+    return;
+  const int from = part.text.empty() ? block.length()-1 : part.text.first - block.position();
+  const int to = part.separator ? block.length() : part.text.end - block.position();
   const auto *layout = block.layout();
-  if (to <= 0 || from >= block.length() || !layout->lineCount())
+  if (!layout->lineCount())
     return;
   const auto first = layout->lineAt(0);
   const auto origin = start - QPointF(first.cursorToX(0), first.y());
@@ -308,6 +301,7 @@ QRegion centerVisible(Edit *view, QPainter &painter, QTextBlock first, const QRe
                       QRect *centeredCaret = nullptr, bool nativeCaret = true) {
   QRegion selected;
   const auto selection = view->textCursor();
+  const Logical::Selection logical(selection);
   if (nativeCaret && view->hasFocus() && view->cursorWidth() == 1 && !selection.hasSelection())
     painter.setClipRegion(dirty.subtracted(view->cursorRect()), Qt::IntersectClip);
   const auto bottom = dirty.boundingRect().bottom();
@@ -343,7 +337,7 @@ QRegion centerVisible(Edit *view, QPainter &painter, QTextBlock first, const QRe
     }
     centerBlock(view, painter, b, start, paper, centeredCaret);
     if (selection.hasSelection() && (!view->cursorWidth() || std::is_base_of_v<QTextEdit, Edit>))
-      addSelection(selected, b, start, selection);
+      addSelection(selected, b, start, logical);
   }
   return selected.intersected(dirty);
 }

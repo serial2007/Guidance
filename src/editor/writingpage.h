@@ -1452,7 +1452,8 @@ public:
     QRegion area;
     if (!c.hasSelection())
       return justifiedRow(c);
-    if (c.hasComplexSelection())
+    const Logical::Selection selection(c);
+    if (selection.rectangular())
       return area;
     // Qt repaints the intervening rows, but the two ends only extend to
     // the glyphs' natural line boxes. Both the tint and the inverted
@@ -1469,10 +1470,11 @@ public:
       const auto start = cursorRect(QTextCursor(b)).topLeft();
       const auto line = b.layout()->lineForTextPosition(pos - b.position());
       if (line.isValid())
-        MonoMetrics::addSelection(area, b, start, c, line.lineNumber());
+        MonoMetrics::addSelection(area, b, start, selection, line.lineNumber());
     };
-    add(c.selectionStart());
-    add(c.selectionEnd() - 1);
+    const auto span = selection.endpoints().ordered();
+    add(span.first);
+    add(span.end - 1);
     return area.intersected(viewport()->rect());
   }
   bool centerImage(const QTextBlock &b) const {
@@ -3297,14 +3299,12 @@ public:
     auto *doc = document();
     if (!doc || !c.hasSelection())
       return {};
-    const int start = c.selectionStart(), end = c.selectionEnd();
+    const Logical::Selection selection(c);
+    if (!selection.current(doc))
+      return {};
     QString result;
-    bool firstBlock = true;
-    for (auto b = doc->findBlock(start);
-         b.isValid() && b.position() < end; b = b.next()) {
-      if (!firstBlock)
-        result += QLatin1Char('\n');
-      firstBlock = false;
+    selection.visit([&](const QTextBlock &b, Logical::BlockSlice slice) {
+      const auto [start, end] = slice.text;
       for (auto it = b.begin(); !it.atEnd(); ++it) {
         const auto frag = it.fragment();
         const int from = qMax(start, frag.position());
@@ -3322,7 +3322,11 @@ public:
                                     to - from);
         }
       }
-    }
+      if (slice.separator)
+        result += QLatin1Char('\n');
+    });
+    if (selection.rectangular() && result.endsWith('\n'))
+      result.chop(1);
     return result;
   }
   enum class CopyTarget { Formatted, Default, Picture };
