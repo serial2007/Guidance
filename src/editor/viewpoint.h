@@ -1,6 +1,7 @@
 #pragma once
 #include "document/logicalselection.h"
 #include "editor/viewportpartition.h"
+#include "storage/imagefiles.h"
 #include <QPlainTextEdit>
 #include <QScrollBar>
 #include <QTextEdit>
@@ -18,6 +19,7 @@ public:
     QPoint offset;
     QRect viewport;
     BlockRange blocks{};
+    Logical::Endpoints selection{};
     struct Row { int number; QRectF bounds; };
     QVector<Row> rows;
     QRectF clip() const { return viewport.translated(offset); }
@@ -34,6 +36,10 @@ private:
   QPointer<const QTextDocument> bound;
   ViewportIndex heights;
   Frame resident;
+  mutable DocumentImages::Pixels pixels{16 * 1024}; // KiB per surface
+  QSet<int> decorated;
+  QPointer<const QTextDocument> decoratedDoc;
+  int decoratedCount = -1;
   quint64 serial = 0;
   int revision = -1, count = -1;
   QSize size;
@@ -63,6 +69,7 @@ private:
     if (matches() && !topology)
       return;
     const bool reset = topology || doc != bound || count != doc->blockCount();
+    pixels.clear();
     bound = doc;
     revision = doc->revision();
     count = doc->blockCount();
@@ -83,10 +90,36 @@ public:
   Q_DISABLE_COPY_MOVE(viewpoint)
 
   void invalidate(bool structural = false) {
+    if (structural) {
+      decoratedDoc.clear();
+      decorated.clear();
+    }
+    pixels.clear();
     topology |= structural;
     revision = -1;
     resident = {};
   }
+  qsizetype pixelBytes() const { return pixels.totalCost() * 1024; }
+
+  // Remember the only blocks that can carry our additional layout formats.
+  // On structural changes indices can shift, so rebuild once by walking Qt.
+  void trackSpacing(int block) { decorated.insert(block); }
+  template<class Clear> bool clearSpacing(Clear clear) {
+    const auto *doc = document();
+    bool changed = false;
+    if (doc != decoratedDoc || decoratedCount != doc->blockCount()) {
+      for (auto b = doc->begin(); b.isValid(); b = b.next())
+        changed |= clear(b);
+    } else {
+      for (int n : std::as_const(decorated))
+        changed |= clear(doc->findBlockByNumber(n));
+    }
+    decoratedDoc = doc;
+    decoratedCount = doc->blockCount();
+    decorated.clear();
+    return changed;
+  }
+  void blocksChanged() { decoratedCount = -1; }
   QPoint offset() const {
     const auto *x = area().horizontalScrollBar();
     return {area().isRightToLeft() ? x->maximum()-x->value() : x->value(),
@@ -102,9 +135,8 @@ public:
       return {};
     return body ? body->cursorRect(c) : source->cursorRect(c);
   }
-  Logical::Selection selection() const {
-    return Logical::Selection(body ? body->textCursor() : source->textCursor());
-  }
+  QTextCursor cursor() const { return body ? body->textCursor() : source->textCursor(); }
+  Logical::Selection selection() const { return Logical::Selection(cursor()); }
   BlockRange visibleBlocks() const {
     const auto viewport = area().viewport()->rect();
     // A fuzzy hit above the first line can report the last block in Qt's
@@ -132,7 +164,9 @@ public:
     return {first.blockNumber(), last.blockNumber()+1};
   }
   bool current(const Frame &frame) const {
-    return frame.owner == area().viewport() && frame.serial && resident.serial == frame.serial &&
+    const auto c = cursor();
+    return frame.selection.anchor == c.anchor() && frame.selection.focus == c.position() &&
+           frame.owner == area().viewport() && frame.serial && resident.serial == frame.serial &&
            matches() && offset() == frame.offset;
   }
   Precision precision(int block) const {
@@ -148,6 +182,7 @@ public:
     synchronize();
     Frame next;
     next.owner = area().viewport();
+    next.selection = selection().endpoints();
     next.serial = ++serial;
     next.offset = offset();
     next.viewport = area().viewport()->rect();
@@ -174,8 +209,12 @@ public:
           heights.correct(leaf, rect.top()-prev.bounds.top(), epoch);
       }
     }
-    if (matches() && next.offset == offset())
+    if (matches() && next.offset == offset()) {
+      for (const auto &key : pixels.keys())
+        if (!next.row(key.first))
+          pixels.remove(key);
       resident = next;
+    }
     return next;
   }
   template<class Body, class Overlays>
@@ -184,7 +223,10 @@ public:
       area().viewport()->update();
       return;
     }
-    paintBody();
+    if (body)
+      DocumentImages::paintWith(document(), pixels, paintBody);
+    else
+      paintBody();
     if (current(frame))
       paintOverlays();
     else

@@ -54,6 +54,8 @@ int run(int argc, char **argv) {
   check(!view.current(frame) && view.precision(0) == P::Estimate, "width invalidates measurements");
   frame = view.prepare();
   edit.selectAll();
+  check(!view.current(frame), "selection invalidates pending overlay");
+  frame = view.prepare();
   const auto selection = view.selection();
   check(selection.endpoints().ordered().length() == text.size(), "selection does not depend on residency");
   QTextCursor(edit.document()).insertText("新文\n");
@@ -62,6 +64,39 @@ int run(int argc, char **argv) {
   edit.setDocument(new QTextDocument(&edit));
   check(!view.current(frame) && view.precision(0) == P::Estimate && independent.current(second),
         "document replacement cannot leak across windows");
+  QTextEdit illustrated;
+  illustrated.resize(360, 240);
+  auto *doc = illustrated.document();
+  new DocumentImages(doc->documentLayout());
+  QImage large(640, 640, QImage::Format_ARGB32_Premultiplied);
+  large.fill(Qt::red);
+  const QUrl url("memory:test");
+  doc->addResource(QTextDocument::ImageResource, url, large);
+  QTextCursor insert(doc);
+  QTextImageFormat img;
+  img.setName(url.toString());
+  img.setWidth(64);
+  img.setHeight(64);
+  insert.insertImage(img);
+  insert.insertText(QStringLiteral("\nnormal paragraph").repeated(200));
+  illustrated.setTextCursor(QTextCursor(doc));
+  illustrated.show();
+  app.processEvents();
+  View pictures(illustrated);
+  auto visible = pictures.prepare();
+  QImage target(360, 240, QImage::Format_ARGB32_Premultiplied);
+  target.fill(Qt::white);
+  pictures.present(visible, [&] {
+    QPainter p(&target);
+    doc->drawContents(&p, visible.clip());
+  }, [] {});
+  check(target.pixelColor(20,20) == Qt::red, "first image must paint at native coordinates");
+  check(pictures.pixelBytes() > 0 &&
+        pictures.pixelBytes() <= 16*1024*1024 && !independent.pixelBytes(), "view owns reduced pixels");
+  auto *scroll = illustrated.verticalScrollBar();
+  scroll->setValue(scroll->maximum());
+  pictures.prepare();
+  check(!pictures.pixelBytes(), "evict offscreen pixels");
   return 0;
 }
 } // namespace viewpoint_probe

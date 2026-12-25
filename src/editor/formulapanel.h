@@ -51,7 +51,7 @@ protected:
       else
         QPlainTextEdit::paintEvent(event);
     }, [&] {
-      MonoMetrics::plainOverlays(this, event->region(), first, getPaintContext().cursorPosition >= 0);
+      MonoMetrics::plainOverlays(this, event->region(), frame, getPaintContext().cursorPosition >= 0);
     });
   }
   bool event(QEvent *event) override {

@@ -219,7 +219,7 @@ protected:
         QPlainTextEdit::paintEvent(event);
     }, [&] {
       using Layer = Rendering::Overlay::Layer;
-      MonoMetrics::plainOverlays(this, event->region(), first,
+      MonoMetrics::plainOverlays(this, event->region(), frame,
         getPaintContext().cursorPosition >= 0,
         Rendering::pass<Layer::ColumnSelection>([this](QPainter &p) {
           if (_blockSelectionActive && _blockSelStartBlock >= 0)

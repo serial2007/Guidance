@@ -3,6 +3,7 @@
 #include "document/logicalselection.h"
 #include "editor/codesyntax.h"
 #include "editor/overlay.h"
+#include "editor/viewpoint.h"
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPlainTextEdit>
@@ -11,10 +12,8 @@ namespace MonoMetrics {
 
 // Preserve each run's ink instead of replacing it with HighlightedText.
 // Block selections are inverted later, after painting all objects.
-inline void drawRichText(QTextEdit *view, const QRect &dirty) {
-  auto *bar = view->horizontalScrollBar();
-  const QPoint offset(view->isRightToLeft() ? bar->maximum() - bar->value() : bar->value(),
-                      view->verticalScrollBar()->value());
+inline void drawRichText(QTextEdit *view, const QRect &dirty, const Rendering::viewpoint::Frame &frame) {
+  const auto offset = frame.offset;
   QPainter painter(view->viewport());
   painter.translate(-offset);
   QAbstractTextDocumentLayout::PaintContext context;
@@ -297,23 +296,23 @@ inline void drawRule(QTextEdit *view, QPainter &painter, const QTextBlock &block
 }
 
 template <typename Edit>
-QRegion centerVisible(Edit *view, QPainter &painter, QTextBlock first, const QRegion &dirty,
+QRegion centerVisible(Edit *view, QPainter &painter, const Rendering::viewpoint::Frame &frame, const QRegion &dirty,
                       QRect *centeredCaret = nullptr, bool nativeCaret = true) {
   QRegion selected;
   const auto selection = view->textCursor();
   const Logical::Selection logical(selection);
-  if (nativeCaret && view->hasFocus() && view->cursorWidth() == 1 && !selection.hasSelection())
+  if (nativeCaret && view->hasFocus() && view->cursorWidth() == 1 && !selection.hasSelection() &&
+      frame.row(selection.blockNumber()))
     painter.setClipRegion(dirty.subtracted(view->cursorRect()), Qt::IntersectClip);
   const auto bottom = dirty.boundingRect().bottom();
-  for (auto b = first; b.isValid(); b = b.next()) {
-    if (!b.isVisible())
-      continue;
+  for (const auto &row : frame.rows) {
+    const auto b = view->document()->findBlockByNumber(row.number);
     const auto start = view->cursorRect(QTextCursor(b)).topLeft();
     if (start.y() > bottom) {
       // The first reading can start above the native text line.
       if (!b.blockFormat().hasProperty(Ruby::Rows) || !b.layout()->lineCount() ||
           start.y() - qCeil(b.layout()->lineAt(0).y()) > bottom)
-        break;
+        continue; // A later table cell may start higher on the same page.
     }
     auto paper = b.blockFormat().background();
     if (paper.style() == Qt::NoBrush)
@@ -343,7 +342,7 @@ QRegion centerVisible(Edit *view, QPainter &painter, QTextBlock first, const QRe
 }
 
 template<class... Extra>
-void plainOverlays(QPlainTextEdit *view, const QRegion &dirty, QTextBlock first,
+void plainOverlays(QPlainTextEdit *view, const QRegion &dirty, const Rendering::viewpoint::Frame &frame,
                    bool cursorOn, const Extra &...extra) {
   using Layer = Rendering::Overlay::Layer;
   using Rendering::pass;
@@ -351,7 +350,7 @@ void plainOverlays(QPlainTextEdit *view, const QRegion &dirty, QTextBlock first,
   QRect centeredCaret;
   Rendering::compose(view->viewport(), dirty,
       pass<Layer::Typography>([&](QPainter &p) {
-        selected = centerVisible(view, p, first, dirty, cursorOn ? &centeredCaret : nullptr);
+        selected = centerVisible(view, p, frame, dirty, cursorOn ? &centeredCaret : nullptr);
       }),
       pass<Layer::Selection>([&](QPainter &p) { invertSelection(p, selected); }),
       extra...,

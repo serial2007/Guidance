@@ -1718,6 +1718,7 @@ public:
           ++LayoutTrace::current->fine;
         if (adjust == Justify::distribute && !Markdown::code(b)) {
           doc->documentLayout()->blockBoundingRect(b);
+          surface.trackSpacing(b.blockNumber());
           Justify::keepPunctuation(doc, b);
         }
         if (adjust(b)) {
@@ -1902,9 +1903,7 @@ public:
     // margins and the logical line grid now share a single wrapping pass.
     const bool deferred = !local && !doc->isLayoutEnabled();
     if (visibleOnly || deferred) {
-      bool cleared = false;
-      for (auto b = first; b.isValid(); b = b.next())
-        cleared |= Justify::clear(b);
+      const bool cleared = surface.clearSpacing(Justify::clear);
       if (!doc->isLayoutEnabled()) {
         finishDeferredLayout();
       } else {
@@ -2782,6 +2781,7 @@ public:
     // A split or join can copy an oversized block's display margins to a
     // normal paragraph. Recompute from the logical margins once per edit.
     connect(document(), &QTextDocument::blockCountChanged, this, [this] {
+      surface.blocksChanged();
       if (!reflowing && !history.automatic && !layoutTimer.isActive() && !codeCheckTimer.isActive())
         layoutTimer.start(0);
     });
@@ -5421,7 +5421,7 @@ public:
     const bool customCaret = !caretBounds.isEmpty();
     surface.present(frame, [&] {
       if (customCaret || c.hasSelection())
-        MonoMetrics::drawRichText(this, event->rect());
+        MonoMetrics::drawRichText(this, event->rect(), frame);
       else
         QTextEdit::paintEvent(event);
     }, [&] { paintOverlays(event, frame, customCaret, block); });
@@ -5440,8 +5440,7 @@ public:
     QRegion selected;
     Rendering::compose(viewport(), event->region(),
         pass<Layer::Typography>([&](QPainter &p) {
-          const auto first = document()->findBlockByNumber(frame.blocks.first);
-          selected = MonoMetrics::centerVisible(this, p, first, event->region(), nullptr, !customCaret);
+          selected = MonoMetrics::centerVisible(this, p, frame, event->region(), nullptr, !customCaret);
         }),
         pass<Layer::CodeNumbers>([&](QPainter &p) { drawCodeNumbers(p, frame); }),
         pass<Layer::Ruby>([&](QPainter &p) {
@@ -5956,8 +5955,7 @@ public:
       resizeAnchor.capture(this, contentOrigin());
     if (rewrap && doc->textWidth() != event->size().width()) {
       // Drop old line-local spacing before Qt wraps at the next width.
-      for (auto b = doc->begin(); b.isValid(); b = b.next())
-        Justify::clear(b);
+      surface.clearSpacing(Justify::clear);
     }
     QTextEdit::resizeEvent(event);
     const auto size = viewport()->size();
