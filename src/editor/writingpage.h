@@ -320,7 +320,7 @@ class WritingPage : public QTextEdit {
   QTimer caretTimer;
   QRect caretBounds;
   int lookupStart = -1, lookupLength = 0;
-  QRegion lookupInk;
+  QList<QRectF> lookupInk;
   int upstreamCursorPosition = -1;
   bool caretOn = true;
   QTextBlock changedCodeLine, changedCodeEnd;
@@ -5221,8 +5221,8 @@ public:
 
   // Document coordinates, so the same marks follow native viewport scrolling.
   // One segment per visual line, using the final justified/ruby advances.
-  QRegion dictionaryInk() const {
-    QRegion ink;
+  QList<QRectF> dictionaryInk() const {
+    QList<QRectF> ink;
     if (lookupLength <= 0 || lookupStart < 0 || !document()->isLayoutEnabled())
       return ink;
     const auto b = document()->findBlock(lookupStart);
@@ -5237,11 +5237,11 @@ public:
     while (line.isValid() && line.textStart() < to) {
       const int begin = qMax(from, line.textStart());
       const int end = qMin(to, line.textStart() + line.textLength());
-      const int x1 = qRound(origin.x() + line.cursorToX(begin));
-      const int x2 = qRound(origin.x() + line.cursorToX(end));
-      const int thickness = qMax(1, qRound(line.ascent() / 14));
-      const int y = qRound(origin.y() + line.y() + line.ascent() + line.descent() * .5);
-      ink += QRect(qMin(x1, x2), y, qAbs(x2 - x1), thickness);
+      const auto x1 = origin.x() + line.cursorToX(begin);
+      const auto x2 = origin.x() + line.cursorToX(end);
+      const auto thickness = qMax(1.0, line.ascent() / 14);
+      const auto y = origin.y() + line.y() + line.ascent() + line.descent() * .5;
+      ink.append(QRectF(qMin(x1, x2), y, qAbs(x2 - x1), thickness));
       const int next = line.lineNumber() + 1;
       if (end >= to || next >= layout->lineCount())
         break;
@@ -5249,28 +5249,33 @@ public:
     }
     return ink;
   }
+  // Round outwards for repainting only, including the snapped edge.
+  QRegion updateDictionaryInk() {
+    const auto next = dictionaryInk();
+    if (next == lookupInk)
+      return {};
+    QRegion damage;
+    for (const auto &mark : lookupInk + next)
+      damage += mark.toAlignedRect().adjusted(-1, -1, 1, 1);
+    lookupInk = next;
+    return damage.translated(-documentOffset());
+  }
   void setDictionaryMatch(int start = -1, int length = 0) {
     if (lookupStart == start && lookupLength == length)
       return;
     lookupStart = start;
     lookupLength = length;
-    const auto next = dictionaryInk();
-    viewport()->update((lookupInk | next).translated(-documentOffset()));
-    lookupInk = next;
+    viewport()->update(updateDictionaryInk());
   }
   void drawDictionaryUnderline(QPainter &painter, const QRegion &dirty) {
     if (!lookupLength)
       return;
     const auto offset = documentOffset();
-    const auto next = dictionaryInk();
-    if (next != lookupInk) {
-      const auto pending = (lookupInk | next).translated(-offset).subtracted(dirty);
-      lookupInk = next;
-      if (!pending.isEmpty())
-        viewport()->update(pending);
-    }
-    for (const QRect &mark : std::as_const(lookupInk))
-      painter.fillRect(mark.translated(-offset), palette().highlight());
+    const auto pending = updateDictionaryInk().subtracted(dirty);
+    if (!pending.isEmpty())
+      viewport()->update(pending);
+    for (const auto &mark : std::as_const(lookupInk))
+      MonoMetrics::fillHorizontalLine(painter, mark.translated(-offset), palette().highlight());
   }
 
   void drawGrammarWaves(QPainter &painter, const QRect &dirty) {

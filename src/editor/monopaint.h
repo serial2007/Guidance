@@ -264,6 +264,18 @@ void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF startPoin
   }
 }
 
+// Keep the top edge on a device pixel. Only the fractional bottom row
+// needs antialiasing, independent of the line's position or scroll offset.
+inline void fillHorizontalLine(QPainter &painter, QRectF line, const QBrush &ink) {
+  const auto device = painter.deviceTransform();
+  const qreal top = device.map(line.topLeft()).y();
+  line.translate(0, (qRound(top) - top) / device.m22());
+  painter.save();
+  painter.setRenderHint(QPainter::Antialiasing);
+  painter.fillRect(line, ink);
+  painter.restore();
+}
+
 // Qt draws <hr> with an unfiltered one-unit pen. At fractional scaling
 // it can cover one or two solid rows depending on the scroll offset.
 inline void drawRule(QTextEdit *view, QPainter &painter, const QTextBlock &block) {
@@ -285,16 +297,10 @@ inline void drawRule(QTextEdit *view, QPainter &painter, const QTextBlock &block
   const auto color = format.hasProperty(QTextFormat::BackgroundBrush)
                          ? format.background().color()
                          : view->palette().color(QPalette::Inactive, QPalette::WindowText);
-  // Replace the native stroke before selection tinting. Snap its upper
-  // edge, leaving only the fractional bottom row for antialiasing.
+  // Replace the native stroke before selection tinting.
   QRectF line(rect.center().x() - width / 2, rect.center().y() - 0.5, width, 1);
   painter.fillRect(line.adjusted(-1, -1, 1, 1), view->palette().base());
-  const qreal top = device.map(line.topLeft()).y();
-  line.translate(0, (qRound(top) - top) / device.m22());
-  painter.save();
-  painter.setRenderHint(QPainter::Antialiasing);
-  painter.fillRect(line, color);
-  painter.restore();
+  fillHorizontalLine(painter, line, color);
 }
 
 template <typename Edit>
