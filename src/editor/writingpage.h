@@ -5631,6 +5631,9 @@ public:
       else
         QTextEdit::paintEvent(event);
     }, [&] { paintOverlays(event, frame, customCaret, block); });
+    if (auto *trace = LayoutTrace::current; trace && !trace->firstPaint &&
+        trace->event.isValid() && surface.current(frame))
+      trace->firstPaint = trace->event.nsecsElapsed();
   }
   void paintOverlays(QPaintEvent *event, const Rendering::viewpoint::Frame &frame, bool customCaret, bool block) {
     // A single blink phase for all custom carets, including code and ruby.

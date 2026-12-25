@@ -5,7 +5,9 @@
 namespace LayoutTrace {
 struct Sample {
   qint64 parse = 0, formula = 0, prepare = 0, layout = 0, history = 0, paint = 0;
-  int clones = 0, grids = 0, fine = 0;
+  int clones = 0, grids = 0, fine = 0, leaves = 0, partitions = 0;
+  QElapsedTimer event;
+  qint64 firstPaint = 0;
 };
 inline thread_local Sample *current = nullptr;
 class Timer {

@@ -165,16 +165,17 @@ int run(int argc, char **argv) {
     QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &data);
     QElapsedTimer timer;
     timer.start();
+    data.event.start();
     action();
     const double handler = timer.nsecsElapsed() / 1e6;
     app.processEvents();
     app.processEvents();
     page->viewport()->grab();
     const double elapsed = timer.nsecsElapsed() / 1e6;
-    fprintf(stderr, "FRAME %s blocks=%d handler=%.2f frame=%.2f parse=%.2f formula=%.2f prepare=%.2f layout=%.2f mirror=%.2f paint=%.2f clones=%d grids=%d fine=%d\n",
+    fprintf(stderr, "FRAME %s blocks=%d handler=%.2f frame=%.2f parse=%.2f formula=%.2f prepare=%.2f layout=%.2f mirror=%.2f paint=%.2f clones=%d grids=%d fine=%d firstPaint=%.2f leaves=%d partitions=%d\n",
             name, page->document()->blockCount(), handler, elapsed, (data.parse - data.formula)/1e6,
             data.formula/1e6, data.prepare/1e6, data.layout/1e6, data.history/1e6, data.paint/1e6,
-            data.clones, data.grids, data.fine);
+            data.clones, data.grids, data.fine, data.firstPaint/1e6, data.leaves, data.partitions);
     return data;
   };
   const auto size = qBound(10, qEnvironmentVariableIntValue("GUIDANCE_LONG_K"), 1000);
@@ -266,11 +267,25 @@ int run(int argc, char **argv) {
       qFatal("rewrap traversed the document or lost the anchor");
   }
   page->setFocus();
-  QTest::keyClick(page, Qt::Key_A, Qt::ControlModifier);
+  const auto select = frame("window-all", [&] { QTest::keyClick(page, Qt::Key_A, Qt::ControlModifier); });
+  if (select.grids || select.clones || select.partitions || select.leaves > 64)
+    qFatal("select all requested offscreen layout");
   auto selected = page->textCursor();
   checkWindow();
   if (selected.selectionStart() || selected.selectionEnd() != original->characterCount()-1)
     qFatal("read-only select all");
+  auto bounded = [&](auto action) {
+    const auto metrics = frame("window-selected", action);
+    if (metrics.grids || metrics.clones || metrics.partitions || metrics.leaves > 64 ||
+        page->textCursor().position() != selected.position() || page->textCursor().anchor() != selected.anchor())
+      qFatal("selection affected residency or moved during view change");
+    checkWindow();
+  };
+  bounded([&] { scroll->setValue(scroll->maximum()/2); });
+  bounded([&] { zoomActions[0]->trigger(); });
+  bounded([&] { window.resize(1050, 760); });
+  bounded([&] { zoomActions[1]->trigger(); });
+  bounded([&] { window.resize(1010, 800); });
   editor->setReadOnly(false);
   app.processEvents();
   if (page->viewpoint().windowed() || original != page->document() ||

@@ -34,7 +34,9 @@ private:
   const QTextEdit *body = nullptr;
   const QPlainTextEdit *source = nullptr;
   QPointer<const QTextDocument> bound;
-  ViewportIndex heights;
+  // Qt already owns positions on the native path. Remember only rows
+  // actually measured here. The windowed layout owns its own prefix tree.
+  QHash<int, qreal> measured;
   mutable std::unique_ptr<ViewportFlow> candidate;
   Frame resident;
   mutable DocumentImages::Pixels pixels{16 * 1024}; // KiB per surface
@@ -82,7 +84,6 @@ private:
     const auto *doc = document();
     if (matches() && !topology)
       return;
-    const bool reset = topology || doc != bound || count != doc->blockCount();
     pixels.clear();
     bound = doc;
     revision = doc->revision();
@@ -91,10 +92,7 @@ private:
     dpr = area().viewport()->devicePixelRatioF();
     zoom = ZoomMeta::factor(doc);
     topology = false;
-    if (body && reset && !readLayout())
-      heights.reset(partition(doc, zoom), size.width(), zoom);
-    else
-      heights.invalidate(size.width(), zoom);
+    measured.clear();
     resident = {};
   }
 
@@ -217,7 +215,7 @@ public:
       return Precision::Estimate;
     if (resident.offset == offset() && resident.row(block))
       return Precision::Visible;
-    return heights.measured(heights.forBlock(block)) ? Precision::Geometry : Precision::Estimate;
+    return measured.contains(block) ? Precision::Geometry : Precision::Estimate;
   }
   // Snapshot the exact visible boxes once for all passes. Copies of Frame
   // share the row vector, and a new generation drops the previous residency.
@@ -232,7 +230,6 @@ public:
     next.blocks = visibleBlocks();
     const auto clip = next.clip();
     const auto *doc = document();
-    const auto epoch = heights.generation();
     for (auto b = doc->findBlockByNumber(next.blocks.first);
          b.isValid() && b.blockNumber() < next.blocks.end; b = b.next()) {
       const int n = b.blockNumber();
@@ -243,14 +240,8 @@ public:
       if (body && !Band{rect.top(), rect.bottom()}.intersects({clip.top(), clip.bottom()}))
         continue;
       next.rows.append({n, rect});
-      // A partial list or a table cell is never a measurement of its group.
-      if (body && !readLayout() && next.rows.size() >= 2) {
-        const auto &prev = next.rows.at(next.rows.size()-2);
-        const int leaf = heights.forBlock(prev.number);
-        if (leaf >= 0 && heights.blocks(leaf).first == prev.number &&
-            heights.blocks(leaf).end == n && !QTextCursor(b).currentTable())
-          heights.correct(leaf, rect.top()-prev.bounds.top(), epoch);
-      }
+      if (body && !readLayout() && !b.textList() && !QTextCursor(b).currentTable())
+        measured.insert(n, rect.height());
     }
     if (matches() && next.offset == offset()) {
       for (const auto &key : pixels.keys())

@@ -1,5 +1,6 @@
 #pragma once
 #include "editor/justify.h"
+#include "editor/layouttrace.h"
 #include "editor/viewportpartition.h"
 #include <QAbstractTextDocumentLayout>
 #include <QPainter>
@@ -214,6 +215,7 @@ class ViewportFlow final {
       return nullptr;
     cache.insert(i, leaf);
     ++builds;
+    if (LayoutTrace::current) ++LayoutTrace::current->leaves;
     return leaf.get();
   }
 
@@ -250,6 +252,7 @@ public:
     if (doc != source || revision != doc->revision()) {
       source = doc;
       revision = doc->revision();
+      if (LayoutTrace::current) ++LayoutTrace::current->partitions;
       tree.reset(partition(doc, ZoomMeta::factor(doc)), column, zoom);
     } else {
       tree.invalidate(column, zoom);

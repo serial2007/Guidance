@@ -18,8 +18,46 @@ static QString selected(const Logical::Selection &selection) {
   return result;
 }
 
+static void summaryEdits() {
+  QTextDocument d;
+  d.setPlainText(QStringLiteral("abc\n中文\n").repeated(32));
+  Logical::BlockSummary index;
+  index.reset(&d);
+  d.documentLayout();
+  QObject::connect(&d, &QTextDocument::contentsChange, &d, [&](int at, int, int added) {
+    index.changed(&d, at, added);
+  });
+  QRandomGenerator random(4572);
+  for (int trial = 0; trial < 220; ++trial) {
+    QTextCursor edit(&d);
+    const int p = random.bounded(d.characterCount());
+    edit.setPosition(p);
+    edit.setPosition(qMin(p + random.bounded(8), d.characterCount()-1), QTextCursor::KeepAnchor);
+    QTextCharFormat f;
+    f.setFontWeight(trial % 2 ? QFont::Bold : QFont::Normal);
+    f.setFontItalic(trial % 3 == 0);
+    f.setFontUnderline(trial % 5 == 0);
+    f.setFontStrikeOut(trial % 7 == 0);
+    if (trial % 4 == 0) edit.mergeCharFormat(f);
+    else if (trial % 4 == 1) edit.removeSelectedText();
+    else edit.insertText(trial % 4 == 2 ? "ab\n\n中\ncd" : "字", f);
+    for (int sample = 0; sample < 8; ++sample) {
+      QTextCursor range(&d);
+      range.setPosition(sample ? random.bounded(d.characterCount()) : d.characterCount()-1);
+      range.setPosition(sample ? random.bounded(d.characterCount()) : 0, QTextCursor::KeepAnchor);
+      Logical::Summary truth;
+      Logical::Selection(range).visit([&](const QTextBlock &b, Logical::BlockSlice part) {
+        truth = truth + Logical::Summary::read(b, part.text);
+      });
+      const auto actual = index.selected(range);
+      check(actual.any == truth.any && actual.every == truth.every, "rank summary after split/join/format");
+    }
+  }
+}
+
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
+  summaryEdits();
   QTextDocument doc;
   doc.setLayoutEnabled(false);
   const QString raw = QStringLiteral("\n甲🌱\n\nZ中\n末尾\n");
@@ -139,6 +177,23 @@ int run(int argc, char **argv) {
   check(page->toPlainText() == visible && editor->currentMarkdown() == source, "undo entire selection edit");
   QTest::keyClick(page, Qt::Key_Y, Qt::ControlModifier);
   check(page->toPlainText() == visible.left(a)+"x"+visible.mid(b), "redo entire selection edit");
+  // A single bulk replacement is one undo unit even when the pasted
+  // range has orders of magnitude more paragraphs than the old view.
+  const auto bulk = QStringLiteral("批量输入 mixed text 保留空格 🌱\n").repeated(2400) + "末行";
+  editor->loadFile(source, {});
+  const auto before = page->toPlainText();
+  QTest::keyClick(page, Qt::Key_A, Qt::ControlModifier);
+  QApplication::clipboard()->setText(bulk);
+  page->pastePlain();
+  app.processEvents();
+  check(page->toPlainText() == bulk, "all replaced by 2401 paragraphs");
+  QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
+  check(page->toPlainText() == before && editor->currentMarkdown() == source, "bulk undo exact source");
+  QTest::keyClick(page, Qt::Key_Y, Qt::ControlModifier);
+  check(page->toPlainText() == bulk, "bulk redo exact text");
+  const auto bulkSaved = editor->currentMarkdown();
+  editor->loadFile(bulkSaved, {});
+  check(page->toPlainText() == bulk && editor->currentMarkdown() == bulkSaved, "bulk save and reopen");
   return 0;
 }
 } // namespace logical_selection_probe

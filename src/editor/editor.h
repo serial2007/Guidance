@@ -1,5 +1,6 @@
 #pragma once
 #include "editor/choicebox.h"
+#include "editor/blocksummary.h"
 #include "editor/dictionarypanel.h"
 #include "editor/formulapanel.h"
 #include "editor/formattoolbar.h"
@@ -1540,7 +1541,16 @@ private:
     outlineTimer.stop();
     const bool raw = inSource();
     auto *doc = raw ? source->document() : page->document();
-    const auto headings = raw ? sourceHeadings(doc) : Markdown::headings(doc);
+    QList<Heading> headings;
+    if (raw)
+      headings = sourceHeadings(doc);
+    else if (blockSummary.current(doc)) {
+      blockSummary.visit(Logical::Summary::Heading, [&](const QTextBlock &b) {
+        headings.append({b, b.blockFormat().headingLevel(), Markdown::headingTitle(b)});
+      });
+      Markdown::arrangeHeadings(headings);
+    } else
+      headings = Markdown::headings(doc);
 
     // Cursors follow their headings when text is inserted before them.
     // Preserve each branch independently, including duplicate titles.
@@ -2111,8 +2121,25 @@ private:
     page->setExtraSelections(selections);
   }
 
+  Logical::BlockSummary &blockSummary = office->blockSummary;
+  bool codeChanged = false;
   void wirePageDocument() {
-    connect(page->document(), &QTextDocument::contentsChange, this, [this](int pos, int removed, int added) {
+    auto *doc = page->document();
+    blockSummary.reset(doc);
+    connect(doc, &QTextDocument::contentsChange, this, [this, doc](int pos, int removed, int added) {
+      if (doc != page->document())
+        return;
+      if (page->history.zooming()) {
+        blockSummary.acknowledgeZoom(doc);
+        return;
+      }
+      // Qt announces existing content on a layout swap.
+      if (pos == 0 && !removed && added == doc->characterCount() && blockSummary.current(doc))
+        return;
+      const unsigned affected = blockSummary.changed(doc, pos, added);
+      if (!loading && (affected & Logical::Summary::Heading))
+        outlineTimer.start(120);
+      codeChanged |= (affected & Logical::Summary::Fence) != 0;
       if (loading || page->history.automatic)
         return;
       page->inputRange.record(bodyBaseline.visible, pos, removed, added);
@@ -2126,10 +2153,6 @@ private:
       localCodeEdit = longFences.changed(page->document(), pos, added);
       if (!localCodeEdit)
         longFences.reset();
-    });
-    connect(page->document(), &QTextDocument::contentsChanged, this, [this] {
-      if (!loading && !localCodeEdit)
-        outlineTimer.start(120);
     });
     page->history.bind(page->document());
   }
@@ -2238,7 +2261,7 @@ private:
     exclusions.clearDocument();
     codeHighlightTimer.stop();
     longFences.reset();
-    localCodeEdit = false;
+    localCodeEdit = codeChanged = false;
     ++highlightGeneration;
     syntaxBuffer.reset();
     bodyLoaded = true;
@@ -2542,23 +2565,9 @@ private:
     auto c = page->textCursor();
     if (Markdown::code(c.block()))
       return false;
-    auto *doc = page->document();
     if (!c.hasSelection())
       return c.charFormat().fontFixedPitch();
-    const int start = c.selectionStart(), end = c.selectionEnd();
-    for (auto b = doc->findBlock(start); b.isValid() && b.position() < end;
-         b = b.next()) {
-      if (Markdown::code(b))
-        continue;
-      for (auto it = b.begin(); !it.atEnd(); ++it) {
-        auto frag = it.fragment();
-        int from = qMax(start, frag.position());
-        int to = qMin(end, frag.position() + frag.length());
-        if (from < to && frag.charFormat().fontFixedPitch())
-          return true;
-      }
-    }
-    return false;
+    return blockSummary.selected(c).any & Logical::Summary::Inline;
   }
   void scheduleDictionary() {
     if (!dictionaryPanel || !dictionaryPanel->active())
@@ -3310,23 +3319,20 @@ private:
       strike->setChecked(font.strikeOut());
       return;
     }
-    bool sampled = false, heavy = true, slanted = true, underlined = true, struck = true;
-    auto sample = [&](const QTextCharFormat &f) {
-      sampled = true;
-      heavy &= f.fontWeight() >= QFont::Bold;
-      slanted &= f.fontItalic();
-      underlined &= f.fontUnderline();
-      struck &= f.fontStrikeOut();
-    };
-    auto c = page->textCursor();
-    if (c.hasSelection())
-      Formatting::selectedTextRuns(c, [&](int, int, const auto &f) { sample(f); });
-    else
-      sample(page->currentCharFormat());
-    bold->setChecked(sampled && heavy);
-    italic->setChecked(sampled && slanted);
-    underline->setChecked(sampled && underlined);
-    strike->setChecked(sampled && struck);
+    const auto c = page->textCursor();
+    if (c.hasSelection()) {
+      const auto s = blockSummary.selected(c);
+      bold->setChecked(s.style(Logical::Summary::Bold));
+      italic->setChecked(s.style(Logical::Summary::Italic));
+      underline->setChecked(s.style(Logical::Summary::Underline));
+      strike->setChecked(s.style(Logical::Summary::Strike));
+    } else {
+      const auto f = page->currentCharFormat();
+      bold->setChecked(f.fontWeight() >= QFont::Bold);
+      italic->setChecked(f.fontItalic());
+      underline->setChecked(f.fontUnderline());
+      strike->setChecked(f.fontStrikeOut());
+    }
   }
   void heading(int level) {
     auto original = page->textCursor();
@@ -3407,6 +3413,13 @@ private:
   void syncListButtons() {
     const auto c = page->textCursor();
     const bool visual = pages->currentWidget() == page && !editingFormula() && !c.isNull();
+    if (visual && c.hasSelection() && !c.hasComplexSelection()) {
+      const auto flags = blockSummary.selected(c).every;
+      unorderedList->setChecked(flags & Logical::Summary::Disc);
+      orderedList->setChecked(flags & Logical::Summary::Decimal);
+      taskList->setChecked(flags & Logical::Summary::Task);
+      return;
+    }
     const auto kind = visual ? selectionListKind(c) : QTextListFormat::ListStyleUndefined;
     unorderedList->setChecked(kind == QTextListFormat::ListDisc);
     orderedList->setChecked(kind == QTextListFormat::ListDecimal);
@@ -5449,7 +5462,7 @@ public:
       if (!contentDirty && touched)
         touched();
       contentDirty = true;
-      if (!applyingCodeHighlight && !localCodeEdit) {
+      if (std::exchange(codeChanged, false) && !applyingCodeHighlight && !localCodeEdit) {
         ++highlightGeneration;
         codeHighlightTimer.start(10);
       }
@@ -5559,10 +5572,6 @@ public:
     connect(&codeHighlightTimer, &QTimer::timeout, this, [this] {
       if (!loading && pages->currentWidget() == page)
         applyCodeHighlighting(true);
-    });
-    connect(page->document(), &QTextDocument::contentsChanged, this, [this] {
-      if (!loading)
-        outlineTimer.start(120);
     });
     auto jump = [this](QTreeWidgetItem *item) {
       const auto before = viewPosition();

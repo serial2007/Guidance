@@ -1,5 +1,6 @@
 #pragma once
 #include "editor/choicebox.h"
+#include "editor/blocksummary.h"
 #include "editor/formattoolbar.h"
 #include "document/readings.h"
 #include "editor/exportlayout.h"
@@ -11,6 +12,7 @@
 
 class Office : public QWidget {
 public:
+  Logical::BlockSummary blockSummary;
   struct FileSearch {
     enum Target { BodyOnly, TitlesOnly, Both };
     const SearchPattern &pattern;
@@ -1449,21 +1451,7 @@ public:
     const auto c = page->textCursor();
     if (!c.hasSelection())
       return !Markdown::code(c.block()) && Markdown::supportsScriptFont(c.charFormat());
-    if (c.hasComplexSelection())
-      return false;
-    for (auto b = page->document()->findBlock(c.selectionStart());
-         b.isValid() && b.position() < c.selectionEnd(); b = b.next()) {
-      if (Markdown::code(b))
-        return false;
-      for (auto it = b.begin(); !it.atEnd(); ++it) {
-        const auto frag = it.fragment();
-        if (frag.position() < c.selectionEnd() &&
-            frag.position() + frag.length() > c.selectionStart() &&
-            !Markdown::supportsScriptFont(frag.charFormat()))
-          return false;
-      }
-    }
-    return true;
+    return !c.hasComplexSelection() && !(blockSummary.selected(c).any & Logical::Summary::Unsupported);
   }
   void syncPainter() {
     if (!copyFormat || !painter)
@@ -1622,7 +1610,11 @@ public:
   void sync() {
     syncPainter();
     const bool pure = markdownModeAction && markdownModeAction->isChecked();
-    const bool code = formatting->codeOnly();
+    const auto selection = blockSummary.selected(page->textCursor());
+    const bool code = page->textCursor().hasSelection()
+        ? (selection.any & (Logical::Summary::Fence | Logical::Summary::Inline)) &&
+          !(selection.any & Logical::Summary::NonCode)
+        : formatting->codeOnly();
     updateAlignments(pure);
     const bool global = useDefaults() && !plainEditing;
     if (showingCodeFonts != (!useDefaults() && code))
@@ -1685,67 +1677,25 @@ public:
              !format.hasProperty(MonoMeta::BasePointSize) && !format.hasProperty(QTextFormat::FontPixelSize) &&
              ZoomMeta::basePointSize(format) <= 0);
     };
-    auto familySignature = [&](const QTextCharFormat &format) {
-      if (format.fontFixedPitch())
-        return QStringLiteral("F:") + familyDisplay(format);
-      if (format.hasProperty(FontMeta::MissingFamilies))
-        return QStringLiteral("M:") + familyDisplay(format);
-      if (FontMeta::hasQueue(format)) {
-        return QStringLiteral("Q:") +
-               format.property(FontMeta::Queue).toStringList().join(",") +
-               QLatin1Char('|') +
-               format.property(FontMeta::English).toString();
-      }
-      if (format.property(FontMeta::AutoFamily).toBool())
-        return QStringLiteral("A");
-      const QStringList families = format.fontFamilies().toStringList();
-      return families.isEmpty() ? QStringLiteral("A")
-                                : QStringLiteral("F:") + families.join(",");
-    };
-    QStringList familySignatures;
-    QVector<QPair<QString, QTextCharFormat>> familySamples;
-    bool allSizesInherited = true;
-    QSet<qint64> sizeKeys;
-    double minSelectedSize = 0.0;
-    if (!global && c.hasSelection() && doc) {
-      const int start = c.selectionStart(), end = c.selectionEnd();
-      for (auto b = doc->findBlock(start);
-           b.isValid() && b.position() < end; b = b.next()) {
-        for (auto it = b.begin(); !it.atEnd(); ++it) {
-          const auto frag = it.fragment();
-          const int from = qMax(start, frag.position());
-          const int to = qMin(end, frag.position() + frag.length());
-          if (from >= to)
-            continue;
-          const auto format = frag.charFormat();
-          if (!Markdown::code(b) && (colored || highlighted))
-            sampleColors(format);
-          if (format.isImageFormat() && !FormulaMeta::isFormula(format))
-            continue;
-          const double size = formatting->logicalSize(format);
-          allSizesInherited &= inheritedSize(format);
-          if (size > 0.1) {
-            sizeKeys.insert(qRound64(size * 10.0));
-            if (minSelectedSize <= 0.0 || size < minSelectedSize)
-              minSelectedSize = size;
-          }
-          if (!format.isImageFormat()) {
-            const QString signature = familySignature(format);
-            if (!familySignatures.contains(signature)) {
-              familySignatures.append(signature);
-              familySamples.append({signature, format});
-            }
-          }
-        }
-      }
+    auto sizes = selection;
+    const bool selected = !global && c.hasSelection();
+    if (selected) {
+      hasText = selection.any & Logical::Summary::ColorText;
+      colored = selection.every & Logical::Summary::Colored;
+      highlighted = selection.every & Logical::Summary::Highlighted;
+      if (sizes.any & Logical::Summary::DefaultSize)
+        sizes.size(Prose::Style::defaultPoints(doc) * guidanceHeadingScale(c.blockFormat().headingLevel()));
     }
+    const bool allSizesInherited = !(sizes.any & Logical::Summary::Explicit);
+    const bool mixedSizes = qRound64(sizes.minSize * 10) != qRound64(sizes.maxSize * 10);
     const bool colorAllowed = hasText && !plainEditing && !pure;
     fontColorAction->setChecked(colorAllowed && colored);
     highlightAction->setChecked(colorAllowed && highlighted);
     if (!family->hasFocus()) {
       const auto input = f.isImageFormat() && !c.hasSelection() ? Formatting::textInputFormat(page) : f;
       const auto *sample = !c.hasSelection() ? &input :
-          familySamples.size() == 1 ? &familySamples.first().second : nullptr;
+          selected && selection.face && !(selection.any & Logical::Summary::MixedFamily)
+              ? &*selection.face : nullptr;
       const auto display = global ? ScriptFonts::defaults(defaultFont()).displayName() :
                            sample ? familyDisplay(*sample) : QString();
       auto *field = static_cast<ElidedLineEdit *>(family->lineEdit());
@@ -1756,12 +1706,12 @@ public:
     if (!size->hasFocus()) {
       if (global) {
         size->present(formatFontSizeValue(defaultPointSize()), !preferences().contains("fontSize"));
-      } else if (c.hasSelection() && sizeKeys.size() > 1) {
-        size->present(formatFontSizeValue(minSelectedSize) + "+", false);
+      } else if (selected && mixedSizes) {
+        size->present(formatFontSizeValue(sizes.minSize) + "+", false);
       } else {
         double shownSize =
-            c.hasSelection() && !sizeKeys.isEmpty()
-                ? minSelectedSize
+            selected && sizes.minSize > 0
+                ? sizes.minSize
                 : formatting->logicalSize(f);
         if (shownSize <= 0.1)
           shownSize = defaultPointSize();
