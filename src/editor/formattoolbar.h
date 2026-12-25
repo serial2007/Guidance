@@ -65,8 +65,7 @@ private:
   void paintEvent(QPaintEvent *event) override {
     if (rowBackground.isEmpty() || isFloating() || orientation() != Qt::Horizontal)
       return QToolBar::paintEvent(event);
-    // Each dock paints its slice of the same native panel. Keep the drag
-    // handle in the actual toolbar's coordinates, just like its buttons.
+    // Each dock paints its slice of the same native panel.
     QStyleOptionToolBar option;
     initStyleOption(&option);
     QStylePainter painter(this);
@@ -75,6 +74,13 @@ private:
     panel.positionWithinLine = QStyleOptionToolBar::OnlyOne;
     painter.drawControl(QStyle::CE_ToolBar, panel);
     if (option.features.testFlag(QStyleOptionToolBar::Movable)) {
+      // Only the leading grip continues across automatic row breaks.
+      const bool leading = isRightToLeft() ? rect().right() == rowBackground.right()
+                                           : rect().left() == rowBackground.left();
+      if (leading) {
+        painter.translate(rowBackground.topLeft());
+        option.rect.setSize(rowBackground.size());
+      }
       option.rect = style()->subElementRect(QStyle::SE_ToolBarHandle, &option, this);
       painter.drawPrimitive(QStyle::PE_IndicatorToolBarHandle, option);
     }

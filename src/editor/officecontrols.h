@@ -10,23 +10,22 @@
 class GuidanceMenuBar final : public QMenuBar {
   void paintEvent(QPaintEvent *event) override {
     QMenuBar::paintEvent(event);
-    if (style()->objectName() != "fusion")
-      return;
-    // Fusion draws a separator at the bottom of each item. When the corner
-    // controls are taller, use the bar's own background and edge there too.
+    // Native styles paint each item independently. At fractional scales the
+    // side edges can blend twice and the bottom rule can miss a pixel.
+    // Use one full-width native background across all the joins.
     QRegion seams;
     for (auto *action : actions()) {
       const auto item = actionGeometry(action);
-      if (item.isEmpty() || item.bottom() >= rect().bottom() ||
-          (action == activeAction() && action->menu() && action->menu()->isVisible()))
+      if (item.isEmpty() || action == activeAction())
         continue;
-      seams += QRect(item.left(), item.bottom() - 1, item.width(), 2);
+      seams += QRegion(item).subtracted(item.adjusted(1, 0, -1, -2));
     }
     seams &= event->region();
     if (seams.isEmpty())
       return;
     QPainter painter(this);
     painter.setClipRegion(seams);
+    painter.fillRect(rect(), window()->palette().window());
     QStyleOptionMenuItem background;
     background.initFrom(this);
     background.menuItemType = QStyleOptionMenuItem::EmptyArea;
