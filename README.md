@@ -318,6 +318,14 @@ cmake --build build --config Release -j8
 ctest --test-dir build -C Release --output-on-failure
 ```
 
+Windows 长文档回归可在配置好 Qt 运行环境的 PowerShell 中执行。脚本对 1 万、10 万、50 万、100 万 UTF-16 单元的合成文档分别启动独立进程，默认每次限制 240 秒、工作集 2048 MiB。多次运行可查看各操作到绘制结束的中位数、P95、最大值以及进程峰值工作集。加上 `-Verbose` 可查看逐帧克隆次数和排版段数。
+
+```powershell
+.\tests\long_document.ps1 .\build\tests\GuidanceProbes.exe -Repeat 3 -Verbose
+```
+
+`viewpoint-probe` 核对视口几何、失效和图片回收，`logical-selection-probe` 核对全选、双向跨屏选区、屏幕高亮和剪贴板，`long-document-probe` 对比原生布局并检查列表输入、撤销、保存和重开。测试程序使用离屏 Qt 和关闭优化的编辑器测试代码，耗时不能直接当作发行版的触控板性能。
+
 Linux 随机交互测试：`python3 tests/random_interactions.py build/tests/GuidanceProbes`。每个种子独立创建临时词库。每批结束后，脚本按 100%、125%、150%、175%、200% 缩放分别统计同一序列内相邻两次操作的有序组合，自动为尚未覆盖完的缩放档位追加新种子。默认每个种子 150 步，总预算 20 分钟，含失败重放；可用 `--steps` 和 `--minutes` 调整。
 
 每批的种子、剩余组合数和失败原因保存在输出目录的 `batches.log`。发现失败时，每种错误自动重放一个种子，原始日志和重放日志分开保留。覆盖完成返回 0，测试失败返回 1，预算耗尽返回 124。指定 `--seed 数字 --rounds 1` 可单独重放，`--steps` 与原运行保持一致；指定 `--rounds` 时不自动追加。

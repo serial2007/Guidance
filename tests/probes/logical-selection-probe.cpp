@@ -96,6 +96,29 @@ int run(int argc, char **argv) {
   check(page->textCursor().selectionEnd() == body->characterCount()-1 && copy() == visible, "full clipboard");
   const int a = body->findBlockByNumber(13).position()+1;
   const int b = body->findBlockByNumber(398).position();
+  // Use the same screen coordinates for the two directions. Neither
+  // endpoint is visible, so painting just the active block cannot pass.
+  auto middlePixels = [&](int anchor, int focus) {
+    QTextCursor range(body);
+    range.setPosition(anchor);
+    range.setPosition(focus, QTextCursor::KeepAnchor);
+    page->setTextCursor(range);
+    auto *bar = page->verticalScrollBar();
+    bar->setValue(bar->maximum()/2);
+    app.processEvents();
+    return page->viewport()->grab().toImage();
+  };
+  const auto normal = middlePixels(a, a);
+  const auto forward = middlePixels(a, b);
+  const auto backward = middlePixels(b, a);
+  check(forward == backward && normal.size() == forward.size(), "same pixels in either direction");
+  for (int band = 0; band < 3; ++band) {
+    int changes = 0;
+    for (int y = band*normal.height()/3; y < (band+1)*normal.height()/3; ++y)
+      for (int x = 0; x < normal.width(); ++x)
+        changes += normal.pixel(x,y) != forward.pixel(x,y);
+    check(changes > 100, "cross-screen selection visible throughout viewport");
+  }
   for (bool reverse : {false,true}) {
     QTextCursor range(body);
     range.setPosition(reverse ? b : a);
