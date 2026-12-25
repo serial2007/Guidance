@@ -924,7 +924,7 @@ public:
   }
 
   static int chineseIndentWidth(const QTextEdit *page, const QTextBlock &block) {
-    auto font = page->document()->defaultFont();
+    auto font = block.document()->defaultFont();
     for (auto it = block.begin(); !it.atEnd(); ++it) {
       const auto frag = it.fragment();
       const auto size = frag.charFormat().fontPointSize();

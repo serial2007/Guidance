@@ -191,6 +191,8 @@ int run(int argc, char **argv) {
   if (!compareWindow(page))
     return 19;
   frame("resize", [&] { window.resize(1030, 800); });
+  QList<QAction *> zoomActions;
+  QList<QImage> zoomPixels;
   for (auto label : {"放大", "缩小"}) {
     QAction *target = nullptr;
     for (auto *action : window.findChildren<QAction *>())
@@ -198,7 +200,9 @@ int run(int argc, char **argv) {
         target = action;
     if (!target)
       return 4;
+    zoomActions.append(target);
     frame("zoom", [&] { target->trigger(); });
+    zoomPixels.append(page->viewport()->grab().toImage());
     if (!compareWindow(page))
       return 20;
   }
@@ -239,6 +243,14 @@ int run(int argc, char **argv) {
   if (nativePixels != checkWindow() || page->cursorRect(oldAnchor) != boxBefore ||
       original->revision() != revision)
     qFatal("entering read window changed pixels, anchor or revision");
+  for (int i = 0; i < 4; ++i) {
+    const auto counts = frame("window-zoom", [&] { zoomActions[i%2]->trigger(); });
+    const auto pixels = checkWindow();
+    if (counts.grids || counts.clones || original->revision() != revision)
+      qFatal("zoom traversed or edited the document");
+    if (pixels != zoomPixels[i%2])
+      qFatal("zoom differs from native pixels at step %d", i);
+  }
   auto *scroll = page->verticalScrollBar();
   for (auto fraction : {0., .37, .78, .5, .2}) {
     frame("window-scroll", [&] { scroll->setValue(qRound(scroll->maximum()*fraction)); });
@@ -246,10 +258,13 @@ int run(int argc, char **argv) {
   }
   const auto pinned = page->cursorForPosition(page->contentOrigin());
   const auto y = page->cursorRect(pinned).top();
-  frame("window-resize", [&] { window.resize(1010, 800); });
-  checkWindow();
-  if (qAbs(page->cursorRect(pinned).top()-y) > 1)
-    qFatal("lost read anchor after rewrap");
+  for (int w : {1010, 1150, 1410, 1320, 960, 1010}) {
+    const auto counts = frame("window-resize", [&] { window.resize(w, 800); });
+    checkWindow();
+    if (counts.grids || counts.clones || original->revision() != revision ||
+        qAbs(page->cursorRect(pinned).top()-y) > 1)
+      qFatal("rewrap traversed the document or lost the anchor");
+  }
   page->setFocus();
   QTest::keyClick(page, Qt::Key_A, Qt::ControlModifier);
   auto selected = page->textCursor();

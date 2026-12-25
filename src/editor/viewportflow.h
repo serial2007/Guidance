@@ -5,6 +5,7 @@
 #include <QPainter>
 #include <QTextList>
 #include <memory>
+#include <functional>
 
 namespace Rendering {
 // Qt subtracts each font's leading from fixed-height baselines. The same
@@ -27,6 +28,16 @@ inline void alignGrid(const QTextBlock &block) {
   }
 }
 
+// Applied exclusively to a private, unlaid-out leaf. Zoom and gutters are
+// view state. The logical document keeps its original fonts and revision.
+struct FlowStyle {
+  double factor = 0;
+  int side = 0;
+  int top = 0;
+  int bottom = 0;
+  std::function<void(QTextDocument &, BlockRange)> prepare;
+};
+
 // A projected leaf has no editing, history, serialization or source API.
 // Qt shapes only this complete structural unit. The final empty block, when
 // needed, contributes the following margin, never the following text.
@@ -36,7 +47,7 @@ class FlowLeaf final {
   int start = 0, limit = 0;
   qreal origin = 0, advance = 0;
 public:
-  bool build(const QTextDocument *doc, BlockRange blocks, qreal width) {
+  bool build(const QTextDocument *doc, BlockRange blocks, qreal width, const FlowStyle &style = {}) {
     if (!doc || width <= 0 || blocks.first >= blocks.end)
       return false;
     range = blocks;
@@ -88,6 +99,8 @@ public:
       boundary.setTopMargin(b.blockFormat().topMargin());
       out.insertBlock(boundary);
     }
+    if (style.prepare)
+      style.prepare(paint, blocks);
     paint.setLayoutEnabled(true);
     auto *layout = paint.documentLayout();
     const int count = range.end - range.first;
@@ -120,6 +133,26 @@ public:
       return {};
     return paint.documentLayout()->blockBoundingRect(paint.findBlockByNumber(n-range.first))
         .translated(0, -origin);
+  }
+  int step(int n) const {
+    return LayoutMeta::bodyStep(paint.findBlockByNumber(n-range.first));
+  }
+  QList<QTextLayout::FormatRange> displayFormats(int n) const {
+    const auto block = paint.findBlockByNumber(n-range.first);
+    QList<QTextLayout::FormatRange> ranges;
+    auto appendSize = [&](int pos, int length, const QTextCharFormat &cf) {
+      QTextCharFormat size;
+      size.setFontPointSize(cf.fontPointSize() > 0 ? cf.fontPointSize() : paint.defaultFont().pointSizeF());
+      ranges.append({pos, length, size});
+    };
+    if (block.begin().atEnd())
+      appendSize(0, 1, QTextCursor(block).blockCharFormat());
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+      const auto f = it.fragment();
+      appendSize(f.position()-block.position(), f.length(), f.charFormat());
+    }
+    ranges.append(block.layout()->formats());
+    return ranges;
   }
   const QTextLayout *lines(int n) const {
     return range.contains(n) ? paint.findBlockByNumber(n-range.first).layout() : nullptr;
@@ -168,13 +201,15 @@ class ViewportFlow final {
   qreal zoom = 0;
   QFont font;
   int dpi = 0;
+  FlowStyle style;
+  bool restyle = false;
 
   const FlowLeaf *ensure(int i) {
     if (auto it = cache.constFind(i); it != cache.cend())
       return it.value().get();
     const auto generation = tree.generation();
     auto leaf = std::make_shared<FlowLeaf>();
-    if (!leaf->build(source, tree.blocks(i), width) || !current() ||
+    if (!leaf->build(source, tree.blocks(i), width, style) || !current() ||
         !tree.correct(i, leaf->height(), generation))
       return nullptr;
     cache.insert(i, leaf);
@@ -183,12 +218,23 @@ class ViewportFlow final {
   }
 
 public:
+  void setStyle(FlowStyle next) {
+    restyle |= next.factor != style.factor || next.side != style.side ||
+               next.top != style.top || next.bottom != style.bottom;
+    style = std::move(next);
+  }
+  bool scaled() const { return source && !qFuzzyCompare(zoom, ZoomMeta::factor(source)); }
+  qreal margin() const {
+    return style.factor ? style.top : source->rootFrame()->frameFormat().topMargin();
+  }
   void bind(const QTextDocument *doc, qreal available) {
     const auto *device = doc ? doc->documentLayout()->paintDevice() : nullptr;
     const int deviceDpi = device ? device->logicalDpiY() : 0;
-    if (doc && doc == source && current() && width == available &&
-        zoom == ZoomMeta::factor(doc) && font == doc->defaultFont() && dpi == deviceDpi)
+    const double factor = style.factor ? style.factor : (doc ? ZoomMeta::factor(doc) : 1.);
+    if (!restyle && doc && doc == source && current() && width == available &&
+        zoom == factor && font == doc->defaultFont() && dpi == deviceDpi)
       return;
+    restyle = false;
     width = available;
     cache.clear();
     visible = {};
@@ -199,13 +245,14 @@ public:
     }
     dpi = deviceDpi;
     font = doc->defaultFont();
-    zoom = ZoomMeta::factor(doc);
+    zoom = factor;
+    const auto column = qMax(1., width - 2*style.side);
     if (doc != source || revision != doc->revision()) {
       source = doc;
       revision = doc->revision();
-      tree.reset(partition(doc, zoom), width, zoom);
+      tree.reset(partition(doc, ZoomMeta::factor(doc)), column, zoom);
     } else {
-      tree.invalidate(width, zoom);
+      tree.invalidate(column, zoom);
     }
   }
   bool current() const { return source && revision == source->revision(); }
@@ -251,6 +298,13 @@ public:
       return false;
     return fill(anchor, requested < 0 ? -requested : -qRound(fraction * leaf->height()), viewport);
   }
+  bool end(Band viewport) {
+    if (!current() || !tree.size())
+      return false;
+    const int i = tree.size()-1;
+    const auto *leaf = ensure(i);
+    return leaf && fill(i, viewport.bottom - leaf->height(), viewport);
+  }
   BlockRange blocks() const {
     if (!current() || visible.first == visible.end)
       return {};
@@ -274,6 +328,8 @@ private:
         cache.clear();
         return false;
       }
+    if (style.factor && !span.first && tree.prefix(anchor) - anchorTop < -margin())
+      return fill(0, margin(), viewport);
     cache.removeIf([&](auto it) { return !span.contains(it.key()); });
     top = tree.prefix(anchor) - anchorTop;
     visible = span;

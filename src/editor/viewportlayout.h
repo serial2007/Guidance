@@ -28,7 +28,7 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     const auto next = flow.blocks();
     if (next.first == next.end)
       return false;
-    const double margin = document()->rootFrame()->frameFormat().topMargin();
+    const double margin = flow.margin();
     const int scroll = qMax(0, qRound(flow.scrollOrigin()+margin));
     release(next);
     installed = next;
@@ -40,7 +40,7 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
         return false;
       auto *native = b.layout();
       native->setTextOption(exact->textOption());
-      native->setFormats(exact->formats());
+      native->setFormats(flow.scaled() ? row.owner->displayFormats(b.blockNumber()) : exact->formats());
       native->setPosition(row.box.topLeft() + QPointF(0, scroll));
       native->beginLayout();
       bool matches = true;
@@ -97,15 +97,21 @@ protected:
 public:
   explicit ViewportLayout(QTextDocument *doc) : QAbstractTextDocumentLayout(doc) {}
   bool current() const { return ready && flow.current(); }
+  void setStyle(FlowStyle style) { flow.setStyle(std::move(style)); }
+  int step(int n) const {
+    const auto row = flow.row(n);
+    return row.owner ? row.owner->step(n) : 0;
+  }
   int scroll() const { return offset; }
   int measuredCount() const { return flow.measuredCount(); }
   BlockRange blocks() const { return current() ? installed : BlockRange{}; }
   bool pin(QSize size, int position, qreal y) {
     return present(size, [&](Band band) { return flow.cover(position, y, band, true); });
   }
-  bool seek(QSize size, int y) {
-    const double margin = document()->rootFrame()->frameFormat().topMargin();
-    return present(size, [&](Band band) { return flow.seek(y-margin, band); });
+  bool seek(QSize size, int y, bool atEnd = false) {
+    return present(size, [&](Band band) {
+      return atEnd ? flow.end(band) : flow.seek(y-flow.margin(), band);
+    });
   }
   QSizeF documentSize() const override { return {qreal(viewport.width()), height}; }
   int pageCount() const override { return 1; }

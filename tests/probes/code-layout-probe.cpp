@@ -118,6 +118,48 @@ int run(int argc, char **argv) {
               page->textCursor().blockNumber() == 4, "right margin exits from middle line");
   }
   trigger("自动换行");
+  // Mixed fallback fonts have different ascent, descent and leading.
+  // Inspect every device row across the joins, including the narrow dirty
+  // region exposed by a small scroll, not just the centre of a blank row.
+  ed->load(QStringLiteral("## 2. 数据与权限\n\n~~~text\n"
+                          "      Document 私有原文、逻辑格式、修订号\n"
+                          "         │ 只读快照             ▲\n"
+                          "         ▼                      │ 唯一写入口\n"
+                          "  Style 解析各属性来源       Edit 提交授权修改\n"
+                          "         │                      ▲\n"
+                          "         ▼                      │ 文档坐标\n"
+                          "  Render 的区块索引 ⟶ 当前帧几何 ⟶ 命中测试、IME、选区\n"
+                          "                    │\n"
+                          "                    └─→ 文字、图片、公式、注音绘制\n~~~\n\n结束"), "");
+  page->setSideLayout(0, 45);
+  const auto codeStart = page->document()->begin().next();
+  const auto codeEnd = page->document()->findBlockByNumber(codeStart.blockNumber()+8);
+  check(Markdown::sameCodeBlock(codeStart, codeEnd), "mixed diagram parsed");
+  auto solidDiagram = [&] {
+    app.processEvents();
+    const auto shot = page->viewport()->grab().toImage();
+    const auto scale = shot.devicePixelRatio();
+    const int x = qRound((page->cursorRect(QTextCursor(codeStart)).x()+3)*scale);
+    const int first = qMax(0, qRound(page->cursorRect(QTextCursor(codeStart)).center().y()*scale));
+    const int last = qMin(shot.height()-1, qRound(page->cursorRect(QTextCursor(codeEnd)).center().y()*scale));
+    check(last > first && x > 0 && x < shot.width(), "diagram intersects viewport");
+    for (int y = first; y <= last; ++y) {
+      if (shot.pixelColor(x,y) != QColor("#edf1f6"))
+        qCritical() << "shading gap" << x << y << shot.pixelColor(x,y) << scale;
+      check(shot.pixelColor(x,y) == QColor("#edf1f6"), "mixed code background is continuous");
+    }
+  };
+  solidDiagram();
+  for (int i = 0; i < 5; ++i) {
+    trigger("放大");
+    vertical->setValue(13+i);
+    solidDiagram();
+  }
+  for (int i = 0; i < 5; ++i) {
+    trigger("缩小");
+    solidDiagram();
+  }
+  vertical->setValue(0);
   for (bool block : {true, false}) {
     for (int step = 0; step < 4; ++step) {
       load(block ? "```cpp\nabc\n```\n" : "`abc`");

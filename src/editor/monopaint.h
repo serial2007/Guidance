@@ -10,6 +10,40 @@
 
 namespace MonoMetrics {
 
+// Join shaded code rows underneath the text. Qt paints the glyph box of
+// each paragraph separately, which can leave exposed leading on either
+// side of a join. Painting from centre to centre also handles a dirty strip
+// that does not contain either baseline. Never bridge two separate fences.
+inline void codeUnderlay(QTextEdit *view, const Rendering::viewpoint::Frame &frame,
+                         const QRegion &dirty) {
+  QPainter painter;
+  auto *doc = view->document();
+  for (const auto &row : frame.rows) {
+    const auto b = doc->findBlockByNumber(row.number);
+    const auto brush = b.blockFormat().background();
+    if (brush.style() == Qt::NoBrush || !Markdown::code(b))
+      continue;
+    const auto next = b.next();
+    if (!Markdown::sameCodeBlock(b, next) || next.blockFormat().background() != brush)
+      continue;
+    const auto *following = frame.row(row.number+1);
+    const auto other = following ? following->bounds : doc->documentLayout()->blockBoundingRect(next);
+    const auto a = b.layout()->boundingRect().translated(row.bounds.topLeft());
+    const auto z = next.layout()->boundingRect().translated(other.topLeft());
+    const auto left = qMax(a.left(), z.left());
+    const auto right = qMin(a.right(), z.right());
+    const QRectF join(left, a.center().y(), right-left, z.center().y()-a.center().y());
+    if (!join.isValid() || !dirty.intersects(join.translated(-frame.offset).toAlignedRect()))
+      continue;
+    if (!painter.isActive()) {
+      painter.begin(view->viewport());
+      painter.setClipRegion(dirty);
+      painter.translate(-frame.offset);
+    }
+    painter.fillRect(join, brush);
+  }
+}
+
 // Preserve each run's ink instead of replacing it with HighlightedText.
 // Block selections are inverted later, after painting all objects.
 inline void drawRichText(QTextEdit *view, const QRect &dirty, const Rendering::viewpoint::Frame &frame) {
@@ -62,7 +96,8 @@ inline void addSelection(QRegion &area, const QTextBlock &block, QPointF start,
     return;
   const auto first = layout->lineAt(0);
   const auto origin = start - QPointF(first.cursorToX(0), first.y());
-  const int step = LayoutMeta::bodyStep(block);
+  const auto *window = dynamic_cast<const Rendering::ViewportLayout *>(block.document()->documentLayout());
+  const int step = window ? window->step(block.blockNumber()) : LayoutMeta::bodyStep(block);
   const auto grid = Ruby::rows(block.blockFormat());
   const int stop = onlyLine < 0 ? layout->lineCount() : onlyLine + 1;
   for (int i = qMax(0, onlyLine); i < stop; ++i) {
@@ -320,19 +355,6 @@ QRegion centerVisible(Edit *view, QPainter &painter, const Rendering::viewpoint:
     if constexpr (std::is_base_of_v<QTextEdit, Edit>) {
       if (b.length() == 1 && Markdown::horizontalRule(b))
         drawRule(view, painter, b);
-      // Qt shades the text box, excluding proportional leading between
-      // consecutive code paragraphs. Continue the same fill up to the next row.
-      if (Markdown::code(b) && b.blockFormat().background().style() != Qt::NoBrush &&
-          Markdown::sameCodeBlock(b, b.next())) {
-        auto *doc = view->document()->documentLayout();
-        const auto rect = b.layout()->boundingRect().translated(doc->blockBoundingRect(b).topLeft());
-        const auto next = doc->blockBoundingRect(b.next()).top();
-        if (next > rect.bottom()) {
-          const QPointF offset(view->horizontalScrollBar()->value(), view->verticalScrollBar()->value());
-          painter.fillRect(QRectF(rect.left(), rect.bottom(), rect.width(), next - rect.bottom())
-                               .translated(-offset), paper);
-        }
-      }
     }
     centerBlock(view, painter, b, start, paper, centeredCaret);
     if (selection.hasSelection() && (!view->cursorWidth() || std::is_base_of_v<QTextEdit, Edit>))

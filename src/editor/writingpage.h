@@ -238,6 +238,8 @@ class WritingPage : public QTextEdit {
   Rendering::viewpoint surface{*this};
   bool changingWindow = false;
   bool windowCheckPending = false;
+  double windowFactor = 0;
+  QFont windowFont;
   void scheduleReadWindow() {
     if (windowCheckPending || !isReadOnly() ||
         qEnvironmentVariableIntValue("GUIDANCE_WINDOWED_READ") != 1)
@@ -1004,7 +1006,7 @@ public:
   void syncTextWidth() { reflowLayout(); }
   QRect textColumn() const {
     // Side margins live in document coordinates, including left overflow.
-    const int side = qMax(0, currentSide);
+    const int side = surface.windowed() ? desiredSideMargin(viewport()->width()) : qMax(0, currentSide);
     const auto bounds = viewport()->rect();
     return bounds.adjusted(side, 0, -side, 0).translated(canvasLeft - horizontalScrollBar()->value(), 0);
   }
@@ -1013,6 +1015,16 @@ public:
   }
   void alignToViewportTop(const QTextCursor &cursor, int y) {
     auto *bar = verticalScrollBar();
+    if (surface.windowed()) {
+      if (surface.caret(cursor).top() == y && !surface.caret(cursor).isEmpty())
+        return;
+      QScopedValueRollback<bool> moving(changingWindow, true);
+      if (surface.pin(cursor.position(), y)) {
+        viewport()->update();
+        return;
+      }
+      leaveReadWindow();
+    }
     // A restored anchor can be outside the rows wrapped for the viewport.
     document()->documentLayout()->blockBoundingRect(cursor.block());
     alignBodyBaselines(cursor.block());
@@ -2770,6 +2782,80 @@ public:
     viewport()->update();
     scheduleReadWindow();
   }
+  std::function<void(QTextDocument *, double)> scaleLeaf;
+  std::function<void()> restoreNativeZoom;
+
+  void configureWindow() {
+    const int line = QFontMetrics(windowFont).lineSpacing();
+    const int side = desiredSideMargin(viewport()->width());
+    const int top = qBound(4, qRound(line * 0.5), 20);
+    const int bottom = qMax(0, viewport()->height() - line);
+    const bool scaled = !qFuzzyCompare(windowFactor, ZoomMeta::factor(document()));
+    Rendering::FlowStyle style{windowFactor, side, top, bottom};
+    style.prepare = [this, side, top, bottom, scaled](QTextDocument &copy, Rendering::BlockRange blocks) {
+      auto root = copy.rootFrame()->frameFormat();
+      root.setTopMargin(top);
+      root.setBottomMargin(bottom);
+      copy.rootFrame()->setFrameFormat(root);
+      if (!scaled && side == currentSide)
+        return;
+      if (scaled) {
+        copy.setDefaultFont(windowFont);
+        scaleLeaf(&copy, windowFactor);
+      }
+      const auto defaults = ScriptFonts::defaults(windowFont);
+      FontGrid metrics{viewport()};
+      auto height = [&](const QTextCharFormat &cf) {
+        return metrics.measure(cf.font().resolve(windowFont), defaults.metricFamilies(cf)).height;
+      };
+      auto source = document()->findBlockByNumber(blocks.first);
+      const int gap = Markdown::paragraphGap(&copy);
+      const int outer = guidanceBlockSpacingGap(&copy);
+      for (auto b = copy.begin(); b.isValid(); b = b.next(), source = source.next()) {
+        const bool boundary = b.blockNumber() == blocks.end - blocks.first;
+        auto f = b.blockFormat();
+        if (!boundary) {
+          f.setLeftMargin(f.leftMargin()+side-currentSide);
+          f.setRightMargin(f.rightMargin()+side-currentSide);
+        }
+        if (scaled) {
+          if (source.textList()) {
+            f.setTopMargin(source.previous().isValid() && !source.previous().textList() ? outer : 0);
+            f.setBottomMargin(source.next().isValid() && !source.next().textList() ? outer : 2);
+          } else if (const int level = source.blockFormat().headingLevel()) {
+            guidanceApplyHeadingSpacing(f, level, &copy);
+          } else if (!boundary && Markdown::bodyLine(source) &&
+                     !(LayoutMeta::paragraphFields(f) & LayoutMeta::After)) {
+            f.setBottomMargin(paragraphDefault.hasProperty(QTextFormat::BlockBottomMargin)
+                              ? paragraphDefault.bottomMargin() : gap);
+          }
+          if (!boundary && f.intProperty(BlockMeta::ChineseIndent))
+            f.setTextIndent(Formatting::chineseIndentWidth(this, b));
+          if (!boundary && f.hasProperty(LayoutMeta::BodyLeading)) {
+            int h = b.begin().atEnd() ? height(QTextCursor(b).blockCharFormat()) : 0;
+            for (auto it = b.begin(); !it.atEnd(); ++it)
+              h = qMax(h, height(it.fragment().charFormat()));
+            f = Rendering::Render::lineGrid(f, h, f.doubleProperty(LayoutMeta::BodyLeading));
+          }
+        }
+        if (f != b.blockFormat())
+          QTextCursor(b).setBlockFormat(f);
+      }
+    };
+    surface.styleWindow(std::move(style));
+  }
+  bool zoomReadWindow(const QFont &font, double factor, const QTextCursor &anchor, int y, bool atTop) {
+    if (!surface.windowed() || !scaleLeaf)
+      return false;
+    QScopedValueRollback<bool> guard(changingWindow, true);
+    windowFont = font;
+    windowFactor = factor;
+    configureWindow();
+    if (!(atTop ? surface.seek(0) : surface.pin(anchor.position(), y)))
+      return false;
+    viewport()->update();
+    return true;
+  }
   // Only eligible read-only surfaces can opt in while the new path is
   // being compared. Unsupported input and geometry retain native layout.
   QString readWindowStatus() const {
@@ -2803,6 +2889,9 @@ public:
       auto defer = deferReflow();
       surface.invalidate(true);
       doc->setDocumentLayout(new Rendering::ViewportLayout(doc));
+      windowFont = doc->defaultFont();
+      windowFactor = ZoomMeta::factor(doc);
+      configureWindow();
       ok = scroll ? surface.pin(cursor.position(), y) : surface.seek(0);
     }
     if (!ok)
@@ -2826,8 +2915,14 @@ public:
       bindNativeLayout();
       forceFullRelayout = true;
     }
+    const bool restore = !qFuzzyCompare(windowFactor, ZoomMeta::factor(document())) && restoreNativeZoom;
+    windowFactor = 0;
+    if (restore)
+      restoreNativeZoom();
     if (rewrap) {
-      if (desiredSideMargin(viewport()->width()) != currentSide) {
+      if (restore) {
+        // The zoom callback has rebuilt the native lines.
+      } else if (desiredSideMargin(viewport()->width()) != currentSide) {
         reflowLayout();
       } else {
         // Swapping the layout frees Qt's line objects, not the document's
@@ -5529,6 +5624,8 @@ public:
     }
     const bool customCaret = !caretBounds.isEmpty();
     surface.present(frame, [&] {
+      if (widthDependentBlocks)
+        MonoMetrics::codeUnderlay(this, frame, event->region());
       if (customCaret || c.hasSelection())
         MonoMetrics::drawRichText(this, event->rect(), frame);
       else
@@ -6066,12 +6163,11 @@ public:
     QScopedValueRollback<bool> guard(resizing, true);
     if (surface.windowed() && !changingWindow) {
       QScopedValueRollback<bool> moving(changingWindow, true);
-      const bool atTop = !verticalScrollBar()->value();
-      const auto anchor = surface.hit(contentOrigin());
-      const auto y = surface.caret(anchor).top();
+      resizeAnchor.capture(this, contentOrigin());
       QTextEdit::resizeEvent(event);
-      if (desiredSideMargin(viewport()->width()) == currentSide &&
-          (atTop ? surface.seek(0) : surface.pin(anchor.position(), y))) {
+      configureWindow();
+      if (resizeAnchor.cursor.isNull() ? surface.seek(0)
+                                       : surface.pin(resizeAnchor.cursor.position(), resizeAnchor.y)) {
         viewport()->update();
         return;
       }

@@ -838,12 +838,19 @@ private:
     refreshSourceHighlightFormats();
   }
   void applyBodyZoom(double steps) {
-    const bool windowed = page->viewpoint().windowed();
-    if (windowed)
-      page->leaveReadWindow(false);
     auto *doc = page->document();
     auto font = doc->defaultFont();
     font.setPointSizeF(baseSize + steps);
+    if (page->viewpoint().windowed()) {
+      const bool anchored = zoomAnchor && zoomAnchor->cursor.document() == doc;
+      const auto edge = anchored ? zoomAnchor->cursor : viewportStart();
+      const int y = anchored ? zoomAnchor->original.top() : page->cursorRect(edge).top();
+      const bool top = anchored ? zoomAnchor->atTop : !page->verticalScrollBar()->value();
+      zoomSteps = steps;
+      if (page->zoomReadWindow(font, currentZoomFactor(), edge, y, top))
+        return;
+      page->leaveReadWindow(false);
+    }
     {
       auto defer = page->deferReflow();
       QScopedValueRollback<bool> automatic(page->history.automatic, true);
@@ -860,8 +867,6 @@ private:
       page->updateChineseIndents();
     }
     page->reflowLayout();
-    if (windowed)
-      page->enterReadWindow();
     page->viewport()->update();
   }
   void applyDocumentZoom(double factor, QTextDocument *doc = nullptr) {
@@ -5221,6 +5226,15 @@ public:
       page->updateChineseIndents();
       page->reflowLayout();
       updateContext();
+    };
+    page->scaleLeaf = [this](QTextDocument *copy, double factor) {
+      Q_ASSERT(copy != page->document());
+      applyDocumentZoom(factor, copy);
+    };
+    page->restoreNativeZoom = [this] {
+      auto scope = page->history.zoomScope();
+      QScopedValueRollback<bool> guard(loading, true);
+      applyBodyZoom(zoomSteps);
     };
     page->enforceListMarkerFonts = [this](QTextBlock block) { applyListMarkerFonts(block); };
     applyGlobal(true);

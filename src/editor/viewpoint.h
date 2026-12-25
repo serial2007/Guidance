@@ -125,13 +125,18 @@ public:
     return candidate->cover(position, screenY, band) ? candidate.get() : nullptr;
   }
   bool windowed() const { return readLayout() != nullptr; }
+  void styleWindow(FlowStyle style) {
+    if (auto *layout = readLayout())
+      layout->setStyle(std::move(style));
+  }
   bool pin(int position, qreal screenY) {
     return moveWindow([&](ViewportLayout &layout, QSize size) {
       return layout.pin(size, position, screenY);
     });
   }
   bool seek(int y) {
-    return moveWindow([&](ViewportLayout &layout, QSize size) { return layout.seek(size, y); });
+    const bool atEnd = y > 0 && y == area().verticalScrollBar()->maximum();
+    return moveWindow([&](ViewportLayout &layout, QSize size) { return layout.seek(size, y, atEnd); });
   }
   qsizetype pixelBytes() const { return pixels.totalCost() * 1024; }
 
@@ -239,7 +244,7 @@ public:
         continue;
       next.rows.append({n, rect});
       // A partial list or a table cell is never a measurement of its group.
-      if (body && next.rows.size() >= 2) {
+      if (body && !readLayout() && next.rows.size() >= 2) {
         const auto &prev = next.rows.at(next.rows.size()-2);
         const int leaf = heights.forBlock(prev.number);
         if (leaf >= 0 && heights.blocks(leaf).first == prev.number &&
