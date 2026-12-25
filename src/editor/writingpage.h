@@ -1983,22 +1983,26 @@ public:
     return false;
   }
   bool finishLocalRestore() {
-    const auto range = history.restoredBlocks;
-    if (!surface.windowed() || range.first < 0 || range.count <= 0 || forceFullRelayout ||
+    const auto &ranges = history.restoredBlocks;
+    if (!surface.windowed() || ranges.isEmpty() || forceFullRelayout ||
         codeCheckTimer.isActive() || mayHaveObjects || surface.visibleBlocks().end == 0)
       return false;
-    const auto first = document()->findBlockByNumber(range.first);
-    const auto last = document()->findBlockByNumber(range.first+range.count-1);
-    if (!first.isValid() || !last.isValid() || !ordinaryRange(first, last.position()+last.length()-1))
-      return false;
-    // The restored fragment and the current logical defaults belong to
-    // this same layout. Only the replaced paragraphs can have changed.
-    dirtyFirst = first;
-    dirtyLast = last;
-    if (afterInput)
-      for (auto b = first; b.isValid() && b != last.next(); b = b.next())
-        afterInput(b);
-    finishLayout();
+    for (const auto &range : ranges) {
+      const auto first = document()->findBlockByNumber(range.first);
+      const auto last = document()->findBlockByNumber(range.first+range.count-1);
+      if (!first.isValid() || !last.isValid() || !ordinaryRange(first, last.position()+last.length()-1))
+        return false;
+    }
+    for (const auto &range : ranges) {
+      dirtyFirst = document()->findBlockByNumber(range.first);
+      dirtyLast = document()->findBlockByNumber(range.first+range.count-1);
+      if (afterInput) {
+        const auto stop = dirtyLast.next();
+        for (auto b = dirtyFirst; b.isValid() && b != stop; b = b.next())
+          afterInput(b);
+      }
+      finishLayout();
+    }
     viewport()->update();
     return true;
   }

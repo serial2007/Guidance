@@ -126,6 +126,55 @@ int run(int argc, char **argv) {
   check(!text.isNull() && text.charFormat().fontWeight() >= QFont::Bold &&
         editor->currentMarkdown() == QString(md).insert(rawBold,"xy"), "inline emphasis remains local");
 
+  const int nearPos = occurrence(plain,"Alpha",2)+1, farPos = occurrence(plain,"Alpha",81)+1;
+  const int rawNear = occurrence(md,"Alpha",2)+1, rawFar = occurrence(md,"Alpha",81)+1;
+  const auto changedMd = QString(md).insert(rawFar,"ww").insert(rawNear,"aa");
+  const auto changedPlain = QString(plain).insert(farPos,"ww").insert(nearPos,"aa");
+  for (bool fromSource : {false,true}) {
+    open();
+    // Visit both modes first so the destination has an undo checkpoint.
+    editor->showSource(true);
+    if (!fromSource)
+      editor->showSource(false);
+    QWidget *view = fromSource ? static_cast<QWidget *>(source) : page;
+    const int first = fromSource ? rawNear : nearPos;
+    const int last = fromSource ? rawFar : farPos;
+    position(last,last);
+    QTest::keyClicks(view,"ww");
+    position(first,first);
+    QTest::keyClicks(view,"aa");
+    changeView(!fromSource, (fromSource ? nearPos : rawNear)+2);
+    check(page->toPlainText() == changedPlain && source->toPlainText() == changedMd,
+          "two distant changes, untouched middle");
+    auto step = [&](bool redo) {
+      LayoutTrace::Sample work;
+      work.event.start();
+      QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current,&work);
+      check(editor->stepHistory(redo), "paired history step");
+      app.processEvents();
+      check(!work.clones && !work.partitions && work.grids <= 4, "sparse undo visited the gap");
+    };
+    step(false);
+    check((fromSource ? page->toPlainText() : source->toPlainText()) == (fromSource ? plain : md),
+          "one undo restores both positions");
+    step(true);
+    check((fromSource ? page->toPlainText() : source->toPlainText()) == (fromSource ? changedPlain : changedMd),
+          "one redo restores both positions");
+    check(editor->currentMarkdown() == changedMd, "original bytes survive a sparse session");
+  }
+  // If the last patch contains syntax, the earlier plain patch must not
+  // have been published before switching to the full parser.
+  open();
+  editor->showSource(true);
+  position(rawFar,rawFar);
+  source->insertPlainText("ww");
+  position(rawNear,rawNear);
+  source->insertPlainText("**B**");
+  editor->showSource(false);
+  check(editor->currentMarkdown() == QString(md).insert(rawFar,"ww").insert(rawNear,"**B**") &&
+        page->toPlainText() == QString(plain).insert(farPos,"ww").insert(nearPos,"B"), "atomic fallback");
+  check(editor->stepHistory(false) && page->toPlainText() == plain, "fallback left no partial patch");
+
   // Syntax changes use the existing parser. Never project delimiters as text.
   open();
   editor->showSource(true);

@@ -5,6 +5,7 @@
 #include <QtWidgets>
 #include <optional>
 #include <type_traits>
+#include <vector>
 
 namespace EditHistory {
 // Source history is independent of highlighting. Inserting a newline near
@@ -205,6 +206,9 @@ private:
     // A document swap, native restyle or change of projection invalidates
     // the applicability of the old display defaults. Never retain a layout.
     QPointer<QAbstractTextDocumentLayout> view;
+    // A synchronized editing session may touch non-adjacent paragraphs.
+    // They share a history boundary, but not a contiguous Qt edit block.
+    std::shared_ptr<const std::vector<State>> siblings;
 
     static QTextCursor range(QTextDocument *doc, int block, int count) {
       QTextCursor c(doc);
@@ -329,7 +333,7 @@ private:
   int undoLimit = 50, redoLimit = 50;
   bool newCommand = true, restoring = false;
   bool resizing = false, resizeRecorded = false;
-  bool viewZoom = false, preediting = false, swappingLayout = false;
+  bool viewZoom = false, preediting = false, swappingLayout = false, projecting = false;
   int insertionPoint = -1;
 
   void sync() {
@@ -378,7 +382,7 @@ private:
     const bool local = !resizing && oldCount > 0 && newCount > 0 &&
         (source || EditHistory::sameGroup(before, oldCount, after, newCount));
     const int block = local ? after.blockNumber() : -1;
-    if (!automatic) {
+    if (!automatic && !projecting) {
       // Qt coalesces consecutive keystrokes without another undoCommandAdded.
       if (resizing ? !resizeRecorded :
            (newCommand || past.isEmpty() || past.last().block != block ||
@@ -402,7 +406,7 @@ private:
       serialized.reset();
       future.clear();
     }
-    newCommand = automatic;
+    newCommand = automatic || projecting;
     if (source || !automatic)
       origins.replace(pos, removed, added);
     if (local && source)
@@ -474,7 +478,7 @@ public:
   std::shared_ptr<QTextDocument> beforeEdit() const { return mirror; }
   bool automatic = false;
   struct RestoredBlocks { int first = -1, count = 0; };
-  RestoredBlocks restoredBlocks;
+  QVector<RestoredBlocks> restoredBlocks;
   [[nodiscard]] auto zoomScope() { return QScopedValueRollback<bool>(viewZoom, true); }
   bool zooming() const { return viewZoom; }
   [[nodiscard]] auto preeditScope(bool transient) {
@@ -531,12 +535,32 @@ public:
   QString previousSourceLine(int row) const {
     return row >= 0 && row < sourceLines.size() ? sourceLines.text(row, 1) : QString();
   }
-  void forgetUnvisitedProjection() {
-    past.clear();
+  // Snapshot each verified target once. A single Qt edit block enclosing
+  // all of them would announce the entire interval as replaced.
+  [[nodiscard]] auto projection(const QVector<int> &rows, const QTextCursor &cursor, bool visited) {
+    Q_ASSERT(!rows.isEmpty() && !projecting && cursor.document() == doc);
+    if (!visited)
+      past.clear();
+    else if (undoLimit > 0) {
+      auto state = State::capture(doc, rows.first(), cursor.anchor(), cursor.position());
+      if (rows.size() > 1) {
+        auto others = std::make_shared<std::vector<State>>();
+        others->reserve(rows.size()-1);
+        for (int i = 1; i < rows.size(); ++i)
+          others->push_back(State::capture(doc, rows.at(i), 0, 0));
+        state.siblings = std::move(others);
+      }
+      state.view = doc->documentLayout();
+      state.serialized = serialized;
+      state.origins = origins;
+      past.append(std::move(state));
+      if (past.size() > undoLimit)
+        past.removeFirst();
+    }
     future.clear();
     serialized.reset();
     newCommand = true;
-    notify();
+    return QScopedValueRollback<bool>(projecting, true);
   }
   QTextBlock previousBlock(int pos) const {
     return mirror && !restoring ? mirror->findBlock(pos) : QTextBlock();
@@ -655,6 +679,16 @@ public:
       }
       inverse = State::capture(doc, target.block, cursor.anchor(), cursor.position(),
                                target.replaceCount, target.count);
+      if (target.siblings) {
+        auto others = std::make_shared<std::vector<State>>();
+        others->reserve(target.siblings->size());
+        for (const auto &part : *target.siblings) {
+          if (part.block < 0 || part.block >= doc->blockCount() || part.count != 1 || part.replaceCount != 1)
+            return false;
+          others->push_back(State::capture(doc, part.block, 0, 0));
+        }
+        inverse.siblings = std::move(others);
+      }
       inverse.origins = origins;
       inverse.view = doc->documentLayout();
       inverse.serialized = serialized;
@@ -679,17 +713,24 @@ public:
     origins = state.origins;
     if (to.size() > (redo ? undoLimit : redoLimit))
       to.removeFirst();
-    state.restore(doc);
-    if (state.block < 0)
-      sync();
-    else if (!sourceLines.isEmpty())
-      syncSource(state.block, state.replaceCount, state.count);
-    else if (writableMirror(state.block, state.replaceCount, state.count))
-      state.restore(mirror.get());
-    else
-      sync();
-    if (state.block >= 0 && state.view && state.view == doc->documentLayout())
-      restoredBlocks = {state.block, state.count};
+    const bool sameView = state.view && state.view == doc->documentLayout();
+    auto restore = [&](const State &part) {
+      part.restore(doc);
+      if (part.block < 0)
+        sync();
+      else if (!sourceLines.isEmpty())
+        syncSource(part.block, part.replaceCount, part.count);
+      else if (writableMirror(part.block, part.replaceCount, part.count))
+        part.restore(mirror.get());
+      else
+        sync();
+      if (part.block >= 0 && sameView)
+        restoredBlocks.append(RestoredBlocks{part.block, part.count});
+    };
+    restore(state);
+    if (state.siblings)
+      for (const auto &part : *state.siblings)
+        restore(part);
     newCommand = true;
     QTextCursor c(doc);
     const int last = doc->characterCount() - 1;

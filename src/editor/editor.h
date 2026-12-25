@@ -2196,37 +2196,39 @@ private:
     if (!draft.changingRow(active.blockNumber()) && draft.caret(!toSource, active, mapLine) < 0)
       return -1;
     if (draft.changed()) {
-      const auto patch = draft.plan(!toSource, mapLine, verifyDraftLine);
-      if (!patch)
+      const auto patches = draft.plan(!toSource, mapLine, verifyDraftLine);
+      if (patches.isEmpty())
         return -1;
       QScopedValueRollback<bool> syncing(loading, true);
-      const int start = patch->target.position()+patch->offset;
-      QTextCursor c(patch->target);
-      c.setPosition(start);
-      const auto f = c.charFormat();
-      c.setPosition(start+patch->removed, QTextCursor::KeepAnchor);
-      auto &range = toSource ? source->inputRange : page->inputRange;
-      const auto intent = range.bind(c);
       auto &history = toSource ? sourceHistory : page->history;
-      const auto insertion = history.expectInsertion(!patch->removed ? start : -1);
       const auto previous = toSource ? source->textCursor() : page->textCursor();
-      const int anchor = previous.anchor(), position = previous.position();
-      c.beginEditBlock();
-      if (patch->inserted.isEmpty())
-        c.removeSelectedText();
-      else if (toSource)
-        c.insertText(patch->inserted);
-      else
-        c.insertText(patch->inserted, f);
-      c.endEditBlock();
-      range.record(toSource ? sourceEdits : bodyBaseline.visible, start, patch->removed, patch->inserted.size());
-      if (toSource && !sourceVisited)
-        history.forgetUnvisitedProjection();
-      else
-        history.setUndoSelection(anchor, position);
-      if (!toSource) {
-        applyDefaultScriptFonts(false, c.block());
-        page->finishLayout();
+      QVector<int> rows;
+      rows.reserve(patches.size());
+      for (const auto &patch : patches)
+        rows.append(patch.target.blockNumber());
+      const auto session = history.projection(rows, previous, !toSource || sourceVisited);
+      for (const auto &patch : patches) {
+        const int start = patch.target.position()+patch.offset;
+        QTextCursor c(patch.target);
+        c.setPosition(start);
+        const auto f = c.charFormat();
+        c.setPosition(start+patch.removed, QTextCursor::KeepAnchor);
+        auto &range = toSource ? source->inputRange : page->inputRange;
+        const auto intent = range.bind(c);
+        const auto insertion = history.expectInsertion(!patch.removed ? start : -1);
+        c.beginEditBlock();
+        if (patch.inserted.isEmpty())
+          c.removeSelectedText();
+        else if (toSource)
+          c.insertText(patch.inserted);
+        else
+          c.insertText(patch.inserted, f);
+        c.endEditBlock();
+        range.record(toSource ? sourceEdits : bodyBaseline.visible, start, patch.removed, patch.inserted.size());
+        if (!toSource) {
+          applyDefaultScriptFonts(false, c.block());
+          page->finishLayout();
+        }
       }
       sourceMatchesSnapshot = false;
       projectedDraft = true;

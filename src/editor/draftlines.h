@@ -1,6 +1,7 @@
 #pragma once
 #include "document/sourceformat.h"
 #include <algorithm>
+#include <QMap>
 #include <QPointer>
 #include <QVector>
 #include <QTextCursor>
@@ -46,7 +47,7 @@ private:
     QString before;
     Range change;
   };
-  std::optional<Pending> pending;
+  QMap<int,Pending> edits;
   bool ready = false;
   const Side &side(bool raw) const { return raw ? source : body; }
   // An insertion at a syntax boundary cannot choose between the two
@@ -63,13 +64,13 @@ private:
     return start;
   }
 public:
-  void invalidate() { ready = false; pending.reset(); }
+  void invalidate() { ready = false; edits.clear(); }
   bool current(QTextDocument *rich, QTextDocument *raw) const {
     return ready && body.doc == rich && source.doc == raw && body.current() && source.current();
   }
-  bool changed() const { return pending.has_value(); }
-  bool changingRow(int row) const { return pending && pending->row == row; }
-  void accept() { pending.reset(); }
+  bool changed() const { return !edits.isEmpty(); }
+  bool changingRow(int row) const { return edits.contains(row); }
+  void accept() { edits.clear(); }
   bool bind(QTextDocument *rich, QTextDocument *raw, const Map &map) {
     invalidate();
     body.doc = rich;
@@ -110,27 +111,29 @@ public:
         pos+added >= row.position()+row.length())
       return invalidate();
     const Range range{pos-row.position(), removed, added};
-    if (pending) {
-      if (pending->raw != raw || pending->row != row.blockNumber() || !pending->change.extend(range))
+    auto existing = edits.find(row.blockNumber());
+    if (existing != edits.end()) {
+      if (existing->raw != raw || !existing->change.extend(range))
         invalidate();
       return;
     }
     auto text = previous(row.blockNumber());
     if (text.isNull() || text.size()-removed+added != row.length()-1)
       return invalidate();
-    pending = Pending{raw, row.blockNumber(), std::move(text), range};
+    edits.insert(row.blockNumber(), Pending{raw, row.blockNumber(), std::move(text), range});
   }
+private:
   template<class Mapper, class Verify>
-  std::optional<Patch> plan(bool raw, Mapper mapLine, Verify verify) const {
-    if (!ready || !pending || pending->raw != raw)
+  std::optional<Patch> prepare(const Pending &pending, bool raw, Mapper mapLine, Verify verify) const {
+    if (pending.raw != raw)
       return {};
     const auto &from = side(raw);
     const auto &to = side(!raw);
-    const auto b = from.doc->findBlockByNumber(pending->row);
-    const auto peer = to.doc->findBlockByNumber(from.partner.at(pending->row));
-    const auto &old = pending->before;
+    const auto b = from.doc->findBlockByNumber(pending.row);
+    const auto peer = to.doc->findBlockByNumber(from.partner.at(pending.row));
+    const auto &old = pending.before;
     const auto now = b.text(), other = peer.text();
-    const auto r = pending->change;
+    const auto r = pending.change;
     if (r.start < 0 || r.end() > old.size() || r.next() > now.size() ||
         QStringView(old).first(r.start) != QStringView(now).first(r.start) ||
         QStringView(old).sliced(r.end()) != QStringView(now).sliced(r.next()) || old == now)
@@ -154,6 +157,21 @@ public:
         !verify(raw ? peer : b, md, updated, plain, visible, p, r.removed, r.added))
       return {};
     return Patch{peer, raw ? p : at, r.removed, inserted};
+  }
+public:
+  // Validate every patch before mutating either surface. Work depends on
+  // the edited paragraphs, never the distance between the first and last.
+  template<class Mapper, class Verify>
+  QVector<Patch> plan(bool raw, Mapper mapLine, Verify verify) const {
+    QVector<Patch> result;
+    if (!ready) return result;
+    result.reserve(edits.size());
+    for (auto it = edits.cend(); it != edits.cbegin();) {
+      const auto patch = prepare(*--it, raw, mapLine, verify);
+      if (!patch) return {};
+      result.append(*patch);
+    }
+    return result;
   }
   template<class Mapper>
   int caret(bool raw, const QTextCursor &cursor, Mapper mapLine) const {
