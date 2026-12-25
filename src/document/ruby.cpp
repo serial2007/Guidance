@@ -593,13 +593,14 @@ QTextCursor hitTest(QTextDocument *doc, const QPointF &point) {
   return result;
 }
 
-void draw(QPainter &painter, QTextDocument *doc, const QRectF &clip) {
+void draw(QPainter &painter, QTextDocument *doc, const QRectF &clip, int first, int stop) {
   auto *dl = doc->documentLayout();
   const auto editing = doc->property(draftKey).value<QTextCharFormat>().property(Group);
   painter.save();
   const bool linear = doc->rootFrame()->childFrames().isEmpty();
-  const int startPos = linear ? dl->hitTest(clip.topLeft(), Qt::FuzzyHit) : 0;
-  for (auto b = doc->findBlock(qMax(0, startPos)); b.isValid(); b = b.next()) {
+  const auto start = first >= 0 ? doc->findBlockByNumber(first)
+      : doc->findBlock(linear ? qMax(0, dl->hitTest(clip.topLeft(), Qt::FuzzyHit)) : 0);
+  for (auto b = start; b.isValid() && (stop < 0 || b.blockNumber() < stop); b = b.next()) {
     const auto rect = dl->blockBoundingRect(b);
     if (linear && rect.top() > clip.bottom())
       break;

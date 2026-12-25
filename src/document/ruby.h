@@ -59,5 +59,5 @@ void preview(QTextDocument *doc, const QTextCharFormat &format = {});
 QColor ink(const QTextCharFormat &format);
 QColor background(const QTextCharFormat &format);
 bool space(const QTextBlock &block);
-void draw(QPainter &painter, QTextDocument *doc, const QRectF &clip);
+void draw(QPainter &painter, QTextDocument *doc, const QRectF &clip, int first = -1, int stop = -1);
 } // namespace Ruby

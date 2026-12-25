@@ -8,10 +8,15 @@ public:
     bool image = false;
   };
 private:
+  Rendering::viewpoint surface{*this};
   Link pressedLink;
   ResizeAnchor resizeAnchor;
 public:
   SourceEdit::InputRange inputRange;
+  const Rendering::viewpoint &viewpoint() const { return surface; }
+  QTextCursor cursorForPosition(const QPoint &pos) const { return surface.hit(pos); }
+  QRect cursorRect(const QTextCursor &cursor) const { return surface.caret(cursor); }
+  QRect cursorRect() const { return surface.caret(textCursor()); }
   bool linkPage = false;
   bool singleClickLinks() const { return linkPage || !linksRequireCtrl(); }
   void cancelLinkPress() { pressedLink = {}; }
@@ -205,12 +210,16 @@ protected:
     return !imageAt(cursor).isEmpty() || QMarkdownTextEdit::hasMarkdownUrlAt(cursor);
   }
   void paintText(QPaintEvent *event) override {
-    if (cursorWidth() == 0 && textCursor().hasSelection())
-      MonoMetrics::drawUnselected(this, event->rect(), firstVisibleBlock(), contentOffset());
-    else
-      QPlainTextEdit::paintEvent(event);
-    using Layer = Rendering::Overlay::Layer;
-    MonoMetrics::plainOverlays(this, event->region(), firstVisibleBlock(),
+    const auto frame = surface.prepare();
+    const auto first = firstVisibleBlock();
+    surface.present(frame, [&] {
+      if (cursorWidth() == 0 && textCursor().hasSelection())
+        MonoMetrics::drawUnselected(this, event->rect(), first, contentOffset());
+      else
+        QPlainTextEdit::paintEvent(event);
+    }, [&] {
+      using Layer = Rendering::Overlay::Layer;
+      MonoMetrics::plainOverlays(this, event->region(), first,
         getPaintContext().cursorPosition >= 0,
         Rendering::pass<Layer::ColumnSelection>([this](QPainter &p) {
           if (_blockSelectionActive && _blockSelStartBlock >= 0)
@@ -220,6 +229,7 @@ protected:
           if (_lineEndingMarkersEnabled)
             paintLineEndingMarkers(p);
         }));
+    });
   }
   QMimeData *createMimeDataFromSelection() const override {
     auto *mime = new QMimeData;

@@ -1,0 +1,194 @@
+#pragma once
+#include "document/logicalselection.h"
+#include "editor/viewportpartition.h"
+#include <QPlainTextEdit>
+#include <QScrollBar>
+#include <QTextEdit>
+
+namespace Rendering {
+// One per Qt surface. The editable document and its block tree stay in Qt.
+// Only visible geometry is resident here. Offscreen we retain scalar heights,
+// never cursors, fragments, glyph runs, pictures or a second edit buffer.
+class viewpoint final {
+public:
+  enum class Precision { Estimate, Geometry, Visible };
+  struct Frame {
+    QPointer<const QWidget> owner;
+    quint64 serial = 0;
+    QPoint offset;
+    QRect viewport;
+    BlockRange blocks{};
+    struct Row { int number; QRectF bounds; };
+    QVector<Row> rows;
+    QRectF clip() const { return viewport.translated(offset); }
+    const Row *row(int n) const {
+      const auto it = std::lower_bound(rows.cbegin(), rows.cend(), n,
+          [](const Row &r, int number) { return r.number < number; });
+      return it != rows.cend() && it->number == n ? &*it : nullptr;
+    }
+  };
+
+private:
+  const QTextEdit *body = nullptr;
+  const QPlainTextEdit *source = nullptr;
+  QPointer<const QTextDocument> bound;
+  ViewportIndex heights;
+  Frame resident;
+  quint64 serial = 0;
+  int revision = -1, count = -1;
+  QSize size;
+  qreal dpr = 0, zoom = 0;
+  bool topology = true;
+
+  const QTextDocument *document() const {
+    return body ? body->document() : source->document();
+  }
+  const QAbstractScrollArea &area() const {
+    return body ? static_cast<const QAbstractScrollArea &>(*body) : *source;
+  }
+  static QTextTable *outerTable(const QTextBlock &block) {
+    auto *table = QTextCursor(block).currentTable();
+    if (table)
+      while (auto *outer = qobject_cast<QTextTable *>(table->parentFrame()))
+        table = outer;
+    return table;
+  }
+  bool matches() const {
+    return bound && bound == document() && revision == bound->revision() &&
+           size == area().viewport()->size() && dpr == area().viewport()->devicePixelRatioF() &&
+           zoom == ZoomMeta::factor(bound);
+  }
+  void synchronize() {
+    const auto *doc = document();
+    if (matches() && !topology)
+      return;
+    const bool reset = topology || doc != bound || count != doc->blockCount();
+    bound = doc;
+    revision = doc->revision();
+    count = doc->blockCount();
+    size = area().viewport()->size();
+    dpr = area().viewport()->devicePixelRatioF();
+    zoom = ZoomMeta::factor(doc);
+    topology = false;
+    if (body && reset)
+      heights.reset(partition(doc, zoom), size.width(), zoom);
+    else
+      heights.invalidate(size.width(), zoom);
+    resident = {};
+  }
+
+public:
+  explicit viewpoint(const QTextEdit &view) : body(&view) {}
+  explicit viewpoint(const QPlainTextEdit &view) : source(&view) {}
+  Q_DISABLE_COPY_MOVE(viewpoint)
+
+  void invalidate(bool structural = false) {
+    topology |= structural;
+    revision = -1;
+    resident = {};
+  }
+  QPoint offset() const {
+    const auto *x = area().horizontalScrollBar();
+    return {area().isRightToLeft() ? x->maximum()-x->value() : x->value(),
+            area().verticalScrollBar()->value()};
+  }
+  // Qt's native control and IME continue to share its exact layout. No
+  // estimated coordinate is ever passed through to native hit testing.
+  QTextCursor hit(QPoint point) const {
+    return body ? body->cursorForPosition(point) : source->cursorForPosition(point);
+  }
+  QRect caret(const QTextCursor &c) const {
+    if (c.isNull() || c.document() != document())
+      return {};
+    return body ? body->cursorRect(c) : source->cursorRect(c);
+  }
+  Logical::Selection selection() const {
+    return Logical::Selection(body ? body->textCursor() : source->textCursor());
+  }
+  BlockRange visibleBlocks() const {
+    const auto viewport = area().viewport()->rect();
+    // A fuzzy hit above the first line can report the last block in Qt's
+    // partially wrapped chunk. The document origin is unambiguous.
+    auto first = area().verticalScrollBar()->value() == 0 ? document()->begin()
+                                                          : hit(viewport.topLeft()).block();
+    auto last = hit(viewport.bottomRight()).block();
+    if (!first.isValid() || !last.isValid())
+      return {};
+    // Table cells are not vertically ordered. Include all columns of
+    // intersected frames, then reject offscreen cells by their exact boxes.
+    if (body) {
+      if (auto *table = outerTable(first))
+        first = table->firstCursorPosition().block();
+      if (auto *table = outerTable(last))
+        last = table->lastCursorPosition().block();
+    }
+    if (first.blockNumber() > last.blockNumber()) {
+      // A pending rewrap may still have a stale hit at one edge. Walk back
+      // from the lower hit only until the viewport is covered.
+      first = last;
+      while (first.previous().isValid() && caret(QTextCursor(first)).top() > 0)
+        first = first.previous();
+    }
+    return {first.blockNumber(), last.blockNumber()+1};
+  }
+  bool current(const Frame &frame) const {
+    return frame.owner == area().viewport() && frame.serial && resident.serial == frame.serial &&
+           matches() && offset() == frame.offset;
+  }
+  Precision precision(int block) const {
+    if (!matches() || block < 0 || block >= count)
+      return Precision::Estimate;
+    if (resident.offset == offset() && resident.row(block))
+      return Precision::Visible;
+    return heights.measured(heights.forBlock(block)) ? Precision::Geometry : Precision::Estimate;
+  }
+  // Snapshot the exact visible boxes once for all passes. Copies of Frame
+  // share the row vector, and a new generation drops the previous residency.
+  Frame prepare() {
+    synchronize();
+    Frame next;
+    next.owner = area().viewport();
+    next.serial = ++serial;
+    next.offset = offset();
+    next.viewport = area().viewport()->rect();
+    next.blocks = visibleBlocks();
+    const auto clip = next.clip();
+    const auto *doc = document();
+    const auto epoch = heights.generation();
+    for (auto b = doc->findBlockByNumber(next.blocks.first);
+         b.isValid() && b.blockNumber() < next.blocks.end; b = b.next()) {
+      const int n = b.blockNumber();
+      if (!b.isVisible())
+        continue;
+      const auto rect = body ? doc->documentLayout()->blockBoundingRect(b)
+                             : QRectF(caret(QTextCursor(b))).translated(next.offset);
+      if (body && !Band{rect.top(), rect.bottom()}.intersects({clip.top(), clip.bottom()}))
+        continue;
+      next.rows.append({n, rect});
+      // A partial list or a table cell is never a measurement of its group.
+      if (body && next.rows.size() >= 2) {
+        const auto &prev = next.rows.at(next.rows.size()-2);
+        const int leaf = heights.forBlock(prev.number);
+        if (leaf >= 0 && heights.blocks(leaf).first == prev.number &&
+            heights.blocks(leaf).end == n && !QTextCursor(b).currentTable())
+          heights.correct(leaf, rect.top()-prev.bounds.top(), epoch);
+      }
+    }
+    if (matches() && next.offset == offset())
+      resident = next;
+    return next;
+  }
+  template<class Body, class Overlays>
+  void present(const Frame &frame, Body paintBody, Overlays paintOverlays) const {
+    if (!current(frame)) {
+      area().viewport()->update();
+      return;
+    }
+    paintBody();
+    if (current(frame))
+      paintOverlays();
+    else
+      area().viewport()->update();
+  }
+};
+} // namespace Rendering

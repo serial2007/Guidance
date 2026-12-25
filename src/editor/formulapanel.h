@@ -5,7 +5,11 @@
 #include "editor/zoomedit.h"
 
 class FormulaSourceEdit : public QPlainTextEdit {
+  Rendering::viewpoint surface{*this};
 public:
+  QTextCursor cursorForPosition(const QPoint &point) const { return surface.hit(point); }
+  QRect cursorRect(const QTextCursor &c) const { return surface.caret(c); }
+  QRect cursorRect() const { return surface.caret(textCursor()); }
   std::function<void(int)> zoomStep;
   std::function<void(bool, bool)> finish;
   std::function<bool()> display;
@@ -39,12 +43,16 @@ protected:
     QPlainTextEdit::mousePressEvent(event);
   }
   void paintEvent(QPaintEvent *event) override {
-    if (cursorWidth() == 0 && textCursor().hasSelection())
-      MonoMetrics::drawUnselected(this, event->rect(), firstVisibleBlock(), contentOffset());
-    else
-      QPlainTextEdit::paintEvent(event);
-    MonoMetrics::plainOverlays(this, event->region(), firstVisibleBlock(),
-                               getPaintContext().cursorPosition >= 0);
+    const auto frame = surface.prepare();
+    const auto first = firstVisibleBlock();
+    surface.present(frame, [&] {
+      if (cursorWidth() == 0 && textCursor().hasSelection())
+        MonoMetrics::drawUnselected(this, event->rect(), first, contentOffset());
+      else
+        QPlainTextEdit::paintEvent(event);
+    }, [&] {
+      MonoMetrics::plainOverlays(this, event->region(), first, getPaintContext().cursorPosition >= 0);
+    });
   }
   bool event(QEvent *event) override {
     if (event->type() == QEvent::ShortcutOverride) {
