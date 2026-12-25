@@ -37,12 +37,21 @@ public:
       pos = end + 1;
     }
   }
-  QByteArrayView lookup(QByteArrayView key) const {
+  QByteArrayView lookup(QByteArrayView key, bool *longer = nullptr) const {
+    if (longer)
+      *longer = false;
     const QByteArrayView bytes(data);
     auto word = [bytes](int pos) { return bytes.sliced(pos, bytes.indexOf('\t', pos) - pos); };
     auto it = std::lower_bound(offsets.cbegin(), offsets.cend(), key,
                                [&](int pos, QByteArrayView needle) { return word(pos) < needle; });
-    if (it == offsets.cend() || word(*it) != key)
+    if (it == offsets.cend())
+      return {};
+    const bool exact = word(*it) == key;
+    if (longer) {
+      const auto next = it + int(exact);
+      *longer = next != offsets.cend() && word(*next).startsWith(key);
+    }
+    if (!exact)
       return {};
     const int start = *it + key.size() + 1;
     return bytes.sliced(start, bytes.indexOf('\n', start) - start);
@@ -103,8 +112,7 @@ const Table &englishFormsTable() {
   return table;
 }
 
-QString readingFromTable(QStringView word) {
-  const auto found = readingTable().lookup(word.toUtf8());
+QString alignedReading(QStringView word, QByteArrayView found) {
   if (found.isEmpty())
     return {};
   const auto parts = QString::fromUtf8(found).split(' ');
@@ -119,6 +127,10 @@ QString readingFromTable(QStringView word) {
       out += part;
   }
   return out;
+}
+
+QString readingFromTable(QStringView word) {
+  return alignedReading(word, readingTable().lookup(word.toUtf8()));
 }
 
 QHash<QString, Info> loadGlosses() {
@@ -407,11 +419,17 @@ DictionaryEntry entryFor(const QString &surface, QString base, int start) {
   return entry;
 }
 
-DictionaryEntry japaneseWord(QStringView run, int offset, int target, bool selected) {
+DictionaryEntry japaneseWord(QStringView run, int offset, int target, bool selected, uint preceding = 0) {
   using JapaneseReading::Role;
+  auto points = run.toUcs4();
+  // Match the annotator's view of the character just outside this run.
+  // It can condition the first reading but is never part of the hit.
+  const int begin = preceding != 0;
+  if (begin)
+    points.prepend(preceding);
+  const auto numbers = numberedWords(run, true);
+  const auto tokens = japaneseTokens(points, begin, points.size(), numbers, 0);
   const auto whole = run.toString();
-  const auto points = run.toUcs4();
-  const auto tokens = JapaneseReading::segment(points, 0, points.size());
   // A full kana alias beats unrelated short tokens, but not a complete
   // inflection. Reverse lookup alone cannot distinguish these homophones.
   if (kanaOnly(run) && run.size() > 1) {
@@ -426,8 +444,30 @@ DictionaryEntry japaneseWord(QStringView run, int offset, int target, bool selec
     }
   }
   QList<int> positions{0};
-  for (uint c : points)
-    positions.append(positions.last() + (c > 0xffff ? 2 : 1));
+  for (int i = begin; i < points.size(); ++i)
+    positions.append(positions.last() + (points.at(i) > 0xffff ? 2 : 1));
+
+  // Use exactly the ruby fields of the chosen path, including attached
+  // endings. Keep the headword's citation reading separate.
+  auto withReading = [&](DictionaryEntry entry, int first, int end) {
+    if (!entry.found || kanaOnly(entry.surface))
+      return entry;
+    QString sound;
+    for (int j = first; j < end;) {
+      const auto &token = tokens.at(j);
+      const int stop = j + qMax(1, token.length);
+      auto word = run.mid(positions[j], positions[stop] - positions[j]);
+      if (!token.parts.isEmpty())
+        sound += alignedReading(word, token.parts);
+      else if (kanaOnly(word))
+        sound += word;
+      else
+        return entry;
+      j = stop;
+    }
+    entry.surfaceReading = sound;
+    return entry;
+  };
 
   // The token containing the cursor and its attached endings share a
   // headword. A non-independent verb can follow a connective or verbal noun.
@@ -451,14 +491,25 @@ DictionaryEntry japaneseWord(QStringView run, int offset, int target, bool selec
       const int start = positions.at(i);
       if (!selected || (!start && end == tokens.size())) {
         const auto surface = run.mid(start, positions.at(end) - start).toString();
-        const auto base = root.lemma.isEmpty() ? run.mid(start, positions.at(i + root.length) - start).toString()
-                                               : QString::fromUtf8(root.lemma);
+        if (!root.numberHeadword.isEmpty()) {
+          auto entry = entryFor(surface, QString::fromUtf8(root.numberHeadword), offset + start);
+          if (entry.found) {
+            entry.headword = surface;
+            entry.deinflected = false;
+            return withReading(entry, i, end);
+          }
+        }
+        const auto base = root.lemma.isEmpty()
+            ? run.mid(start, positions.at(i + root.length) - start).toString()
+            : run.mid(start, positions.at(i + root.compoundPrefix) - start).toString() +
+                  QString::fromUtf8(root.lemma);
         if (root.length)
           fallback = entryFor(surface, base, offset + start);
         if (!root.lemma.isEmpty() && kanaOnly(base) && fallback.headword != base &&
             !fallback.pos.contains("动") && !fallback.pos.contains("形") &&
             !fallback.pos.contains("段") && !fallback.pos.contains("変"))
           fallback = entryFor(surface, surface, offset + start);
+        fallback = withReading(fallback, i, end);
         if (fallback.hasGloss && (!root.lemma.isEmpty() || end > i + root.length))
           return fallback;
       }
@@ -471,7 +522,7 @@ DictionaryEntry japaneseWord(QStringView run, int offset, int target, bool selec
   if (selected || !fallback.hasGloss || (fallback.length < run.size() && fallback.headword == fallback.surface)) {
     auto exact = entryFor(whole, whole, offset);
     if (exact.hasGloss || selected || !fallback.found)
-      return exact;
+      return withReading(exact, 0, tokens.size());
   }
   return fallback;
 }
@@ -528,27 +579,13 @@ DictionaryEntry lookupAt(QStringView text, int target) {
       --end;
     return lookupEnglish(text, begin, end - begin);
   }
-  constexpr int maxLength = 32;
   int begin = target, end = target + 1;
-  while (begin > 0 && target - begin + 1 < maxLength && isWordChar(text.at(begin - 1)))
+  while (begin > 0 && japaneseChar(text.at(begin - 1).unicode()))
     --begin;
-  while (end < text.size() && end - target < maxLength && isWordChar(text.at(end)))
+  while (end < text.size() && japaneseChar(text.at(end).unicode()))
     ++end;
-  const auto run = text.mid(begin, end - begin);
-  for (const auto &word : numberedWords(run)) {
-    const int i = begin + word.start;
-    if (target < i || target >= i + word.length)
-      continue;
-    const auto surface = text.mid(i, word.length).toString();
-    auto entry = entryFor(surface, QString::fromUtf8(word.headword), i);
-    if (entry.hasGloss) {
-      entry.headword = surface;
-      entry.deinflected = false;
-      return entry;
-    }
-    break;
-  }
-  return japaneseWord(run, begin, target - begin, false);
+  return japaneseWord(text.mid(begin, end - begin), begin, target - begin, false,
+                      begin ? text.at(begin - 1).unicode() : 0);
 }
 } // namespace
 
@@ -576,14 +613,12 @@ DictionaryEntry lookup(QStringView text, int position, int selectionStart, int s
       entry.length = selected.size();
       return entry;
     }
-    const auto numbers = numberedWords(selected);
-    if (!numbers.isEmpty() && numbers.first().length == selected.size()) {
-      auto entry = entryFor(selected, QString::fromUtf8(numbers.first().headword), lead);
-      entry.headword = selected;
-      entry.deinflected = false;
-      return entry;
+    if ((lead || selected.size() < text.size()) && isWordChar(text.at(lead))) {
+      const auto inContext = lookupAt(text, lead);
+      if (inContext.found && inContext.start == lead && inContext.length == selected.size())
+        return inContext;
     }
-    auto entry = japaneseWord(selected, lead, 0, true);
+    auto entry = japaneseWord(selected, lead, 0, true, lead ? text.at(lead - 1).unicode() : 0);
     entry.surface = selected;
     entry.start = lead;
     entry.length = selected.size();
@@ -623,6 +658,184 @@ int readingLimit(bool japanese) {
 
 QByteArrayView readingParts(QByteArrayView key, bool japanese) {
   return readingTable(japanese).lookup(key);
+}
+
+// An inflected compound can change its final member's pronunciation only
+// to a form attested for this exact surface, lemma and conjugation class.
+static bool acceptsStem(const JapaneseReading::Token &token, QByteArrayView parts) {
+  auto stem = [](QByteArrayView value) {
+    while (value.endsWith(" ."))
+      value.chop(2);
+    return value;
+  };
+  const auto expected = stem(parts);
+  if (stem(token.parts) == expected)
+    return true;
+  auto rest = token.forms;
+  while (!rest.isEmpty()) {
+    const auto split = rest.indexOf('|');
+    if (stem(split < 0 ? rest : rest.first(split)) == expected)
+      return true;
+    if (split < 0)
+      break;
+    rest = rest.sliced(split + 1);
+  }
+  return false;
+}
+
+static QByteArrayView takeFields(QByteArrayView &rest, int count) {
+  const auto fields = rest;
+  while (count-- > 0) {
+    const auto space = rest.indexOf(' ');
+    if (space < 0) {
+      rest = {};
+      return fields;
+    }
+    rest = rest.sliced(space + 1);
+  }
+  return fields.first(fields.size() - rest.size() - 1);
+}
+
+static QList<JapaneseReading::Token> compounds(const QList<uint> &points, int begin, int end,
+                                               int quantityStart) {
+  using JapaneseReading::Role;
+  const auto tokens = JapaneseReading::segment(points, begin, end, quantityStart);
+  auto best = tokens;
+  const int size = tokens.size();
+  QList<int> score(size + 1);
+  // Dynamic programming over complete morphemes. Maximize the number of
+  // internal boundaries supported by dictionary entries across the run.
+  for (int i = size - 1; i >= 0; --i) {
+    const auto &first = tokens.at(i);
+    score[i] = score[i + qMax(first.length, 1)];
+    if (!first.length || !first.lemma.isEmpty() || first.parts.isEmpty() ||
+        (first.role == Role::Numeral && QChar::isDigit(points.value(begin + i - 1))))
+      continue;
+    QByteArray key;
+    for (int j = i, joins = 0; j < size; ++joins) {
+      const auto &part = tokens.at(j);
+      if (!part.length || j + part.length - i > readingLimit(true))
+        break;
+      const int stop = j + part.length;
+      const bool inflected = !part.lemma.isEmpty();
+      if (inflected) {
+        key += part.lemma;
+      } else {
+        for (int k = j; k < stop; ++k) {
+          const char32_t ch = points.at(begin + k);
+          key += QString::fromUcs4(&ch, 1).toUtf8();
+        }
+      }
+      bool longer = false;
+      const auto fields = readingTable().lookup(key, &longer);
+      // A particle alone cannot reinterpret its host. Kana-ending keys
+      // may be generated stems, so require a complete dictionary entry.
+      if (joins && !part.parts.isEmpty() && !fields.isEmpty() &&
+          joins + score[stop] >= score[i] && (!fields.endsWith('.') || infoFor(QString::fromUtf8(key)))) {
+        auto tail = fields;
+        takeFields(tail, j - i);
+        if (!inflected || acceptsStem(part, tail)) {
+          score[i] = joins + score[stop];
+          best[i] = {stop - i, fields, part.lemma, part.role, {}, j - i};
+        }
+      }
+      if (!longer || inflected)
+        break;
+      j = stop;
+    }
+  }
+  // Project separable readings onto the original word boundaries. Looking
+  // up a constituent should retain its gloss and its sound in the compound.
+  for (int i = 0; i < size;) {
+    const int stop = i + qMax(1, best[i].length);
+    if (best[i].compoundPrefix && best[i].lemma.isEmpty()) {
+      auto rest = best[i].parts;
+      for (int j = i; j < stop;) {
+        const int start = j;
+        const auto fields = rest;
+        do {
+          const int length = tokens.at(j).length;
+          takeFields(rest, length);
+          j += length;
+        } while (j < stop && rest.startsWith('-'));
+        auto &token = best[start];
+        token = tokens.at(start);
+        token.length = j - start;
+        token.parts = fields.first(fields.size() - rest.size() - int(!rest.isEmpty()));
+        if (token.parts.startsWith('.') && token.parts.count('.') == token.length)
+          token.parts = {};
+      }
+    }
+    i = stop;
+  }
+  return best;
+}
+
+bool japaneseChar(char32_t ch) {
+  const auto script = QChar::script(ch);
+  return script == QChar::Script_Han || script == QChar::Script_Hiragana ||
+         script == QChar::Script_Katakana || ch == U'ー' || QChar::isDigit(ch);
+}
+
+QList<JapaneseReading::Token> japaneseTokens(const QList<uint> &points, int begin, int end,
+                                            const QList<NumberWord> &numbers, int utf16Start) {
+  using JapaneseReading::Role;
+  using JapaneseReading::Token;
+  QList<Token> result;
+  int at = begin;
+  auto next = std::lower_bound(numbers.cbegin(), numbers.cend(), utf16Start,
+                               [](const auto &word, int pos) { return word.start < pos; });
+  auto appendRun = [&](int stop, int context) {
+    if (stop <= at)
+      return;
+    auto words = compounds(points, at, stop, context);
+    words.resize(stop - at);
+    result.append(std::move(words));
+    at = stop;
+  };
+  // Numeric words use BMP digits and kana/kanji. Only the intervening
+  // text needs a conversion from UTF-16 offsets to code point indices.
+  int cursor = begin;
+  auto position = [&](int offset) {
+    while (cursor < end && utf16Start < offset)
+      utf16Start += points.at(cursor++) > 0xffff ? 2 : 1;
+    return cursor;
+  };
+  int context = -1;
+  while (next != numbers.cend()) {
+    const auto &number = *next++;
+    const int start = position(number.start);
+    const int stop = start + number.length;
+    if (stop > end)
+      break;
+    appendRun(start, context);
+    context = start;
+    auto fields = QByteArrayView(number.parts);
+    if (!number.headword.isEmpty()) {
+      result.append(Token{number.length, fields, {}, Role::Numeral, {}, 0, number.headword});
+      result.resize(stop - begin);
+      at = stop;
+      continue;
+    }
+    int unit = start;
+    while (unit < stop && QChar::isDigit(points.at(unit)))
+      ++unit;
+    result.append(Token{unit - start, takeFields(fields, unit - start), {}, Role::Numeral});
+    result.resize(unit - begin);
+    at = unit;
+    if (unit == stop)
+      continue;
+    // Let the full word compete with a productive counter prefix. Do
+    // not split a longer noun just because its first kanji can count.
+    const int limit = next == numbers.cend() ? end : position(next->start);
+    appendRun(limit, start);
+    auto &word = result[unit - begin];
+    if (word.length <= stop - unit) {
+      word = {stop - unit, fields, {}, Role::Suffix};
+    }
+  }
+  appendRun(end, context);
+  return result;
 }
 
 static QByteArray countParts(QStringView digits, QStringView suffix) {
@@ -714,18 +927,6 @@ QList<NumberWord> numberedWords(QStringView text, bool productive) {
     }
   }
   return result;
-}
-
-QString readingFor(QStringView word) {
-  QString reading = readingFromTable(word);
-  if (reading.isEmpty()) {
-    Info info;
-    if (infoFor(word.toString(), &info))
-      reading = info.reading;
-  }
-  if (reading == word)
-    reading.clear();
-  return reading;
 }
 
 void warmUp() {

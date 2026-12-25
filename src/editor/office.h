@@ -3258,7 +3258,7 @@ public:
           QStringLiteral("<h2>Guidance</h2>"
                          "<p>Guidance 是一款离线词典和日记软件。你可以按层级整理词条，"
                          "用链接串起相关笔记，在图文排版和 Markdown 源码之间切换。</p>"
-                         "<p>版本：%1</p>").arg(MdStore::Version));
+                          "<p>版本：%1</p>").arg(QCoreApplication::applicationVersion()));
     });
     connect(page, &QTextEdit::cursorPositionChanged, this, &Office::sync);
     connect(page, &QTextEdit::selectionChanged, this, &Office::sync);

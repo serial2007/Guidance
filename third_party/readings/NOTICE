@@ -15,8 +15,10 @@ ja-morph.z includes word forms, kana, costs and connection classes from
 UniDic 2.1.2 (unidic-lite 1.0.8, https://pypi.org/project/unidic-lite/),
 copyright (c) 2011-2017 The UniDic Consortium, BSD 3-Clause license.
 See LICENSE-unidic. build_morphology.py filters the lexicon, quantizes the
-connection matrix and aligns readings with ja.z. The combined adaptation
-is distributed under CC BY-SA 4.0.
+connection matrix and aligns readings with ja.z. For ambiguous compound
+members it retains contextual alternatives supported by UniDic and the
+aligned compounds in ja.z and the Japanese gloss tables below. The combined
+adaptation is distributed under CC BY-SA 4.0.
 
 ja-numbers.z indexes attested mixed numeral headwords from the two Japanese
 gloss tables below, using UniDic counter classes and JMdict ruby boundaries.

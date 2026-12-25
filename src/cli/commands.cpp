@@ -141,7 +141,7 @@ QJsonObject capabilities() {
                              {"scope",cmd.window() ? "window" : cmd.book() ? "notebook" : "global"},
                              {"options", QJsonArray::fromStringList(cmd.flags())},
                              {"description",cmd.description},{"example","Guidance --cli " + cmd.example}});
-  return {{"version",MdStore::Version},{"commands",items},{"notes",usageNotes}};
+  return {{"version",GUIDANCE_VERSION},{"formatVersion",MdStore::Version},{"commands",items},{"notes",usageNotes}};
 }
 
 void showGuide(QWidget *parent) {

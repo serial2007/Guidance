@@ -28,7 +28,7 @@ class Lexicon {
     if (path.isEmpty() || !file.open(QIODevice::ReadOnly))
       return false;
     data = qUncompress(file.readAll());
-    if (data.size() < 8 || !data.startsWith("JRM4"))
+    if (data.size() < 8 || !data.startsWith("JRM5"))
       return false;
     const char *raw = data.constData();
     size = id(raw + 4);
@@ -66,7 +66,7 @@ public:
       int stop = at + 1;
       while (stop < end && QChar::isDigit(points[stop]))
         ++stop;
-      visit(stop, number, 0, {}, {}, Role::Independent);
+      visit(stop, number, 0, {}, {}, Role::Numeral);
       return;
     }
     QByteArray prefix;
@@ -93,9 +93,30 @@ public:
     }
   }
 };
+
+// Readings sharing a connection class cannot be distinguished by Viterbi.
+// Optional fields follow the standalone reading in the order emitted by
+// build_morphology.py: noun, loanword, place name.
+QByteArrayView contextualParts(QByteArrayView parts, Role left, uint preceding) {
+  if (!parts.contains('\t'))
+    return parts;
+  const auto script = QChar::script(preceding);
+  int field = 0;
+  if (script == QChar::Script_Katakana || preceding == U'ー' || script == QChar::Script_Latin)
+    field = 2;
+  else if (left == Role::Place)
+    field = 3;
+  else if (script == QChar::Script_Han &&
+           (left == Role::Noun || left == Role::VerbalNoun || left == Role::Prefix || left == Role::Suffix))
+    field = 1;
+  for (int i = 0; i < field; ++i)
+    parts = parts.sliced(parts.indexOf('\t') + 1);
+  const auto end = parts.indexOf('\t');
+  return end < 0 ? parts : parts.first(end);
+}
 } // namespace
 
-QList<Token> segment(const QList<uint> &points, int begin, int end) {
+QList<Token> segment(const QList<uint> &points, int begin, int end, int quantityStart) {
   static const Lexicon lexicon;
   if (lexicon.empty() || begin >= end)
     return {};
@@ -104,7 +125,8 @@ QList<Token> segment(const QList<uint> &points, int begin, int end) {
     qint64 cost;
     Token token;
   };
-  const int count = end - begin;
+  const int start = quantityStart < 0 ? begin : quantityStart;
+  const int count = end - start;
   QList<Node> nodes{{0, -1, 0, {}}};
   QList<QList<int>> ending(count + 1);
   ending[0].append(0);
@@ -125,25 +147,35 @@ QList<Token> segment(const QList<uint> &points, int begin, int end) {
         }
       }
       if (i < count)
-        ending[stop - begin].append(nodes.size());
-      nodes.append({ctx, previous, best + cost, {stop - begin - i, parts, lemma, role}});
+        ending[stop - start].append(nodes.size());
+      nodes.append({ctx, previous, best + cost, {stop - start - i, parts, lemma, role}});
     };
     if (i == count) {
       extend(end, 0, 0, {}, {}, Role::Independent);
       break;
     }
-    lexicon.prefixes(points, begin + i, end, extend);
+    const int at = start + i;
+    lexicon.prefixes(points, at, at < begin ? begin : end, extend);
     // Unknown characters must not force a neighbouring word to be split.
-    if (!QChar::isDigit(points[begin+i]))
-      extend(begin + i + 1, 0, 16000, {}, {}, Role::Independent);
+    if (!QChar::isDigit(points[at]))
+      extend(at + 1, 0, 16000, {}, {}, Role::Independent);
   }
-  QList<Token> result(count);
-  int pos = count;
-  for (int n = nodes.last().previous; n > 0; n = nodes[n].previous) {
+  QList<Token> result(end - begin);
+  int pos = end - begin;
+  for (int n = nodes.last().previous; n > 0 && pos > 0; n = nodes[n].previous) {
     const auto &token = nodes.at(n).token;
     pos -= token.length;
-    if (nodes.at(n).context)
+    if (nodes.at(n).context) {
       result[pos] = token;
+      const auto &prev = nodes.at(nodes.at(n).previous);
+      auto parts = token.parts;
+      const auto split = parts.indexOf('|');
+      if (split >= 0) {
+        result[pos].forms = parts.sliced(split + 1);
+        parts = parts.first(split);
+      }
+      result[pos].parts = contextualParts(parts, prev.token.role, points.value(begin + pos - 1));
+    }
   }
   return result;
 }

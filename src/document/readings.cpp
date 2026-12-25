@@ -82,33 +82,6 @@ QBitArray japaneseRuns(QStringView text, const QList<uint> &points, Language req
 
 struct Reading { int start, length; QString text; };
 
-// A compound may have a different reading from its constituents (連濁).
-// Only merge complete nominal tokens, never a fragment of a conjugation.
-JapaneseReading::Token compound(const QList<uint> &points, int begin,
-                                const QList<JapaneseReading::Token> &tokens, int at) {
-  auto best = tokens.at(at);
-  QByteArray key;
-  const int limit = qMin(int(tokens.size()), at + Dictionary::readingLimit(true));
-  for (int j = at; j < limit;) {
-    const auto &part = tokens.at(j);
-    if (!part.length || !part.lemma.isEmpty() || j + part.length > limit)
-      break;
-    for (int k = 0; k < part.length; ++k) {
-      const char32_t c = points.at(begin + j + k);
-      if (!han(c) && c != U'々')
-        return best;
-      key += QString::fromUcs4(&c, 1).toUtf8();
-    }
-    j += part.length;
-    if (j - at > best.length) {
-      const auto parts = Dictionary::readingParts(key, true);
-      if (!parts.isEmpty())
-        best = {j - at, parts, {}};
-    }
-  }
-  return best;
-}
-
 QList<Reading> lookup(QStringView text, int offset, Language language, int categories) {
   QList<Reading> result;
   if (text.isEmpty())
@@ -134,61 +107,26 @@ QList<Reading> lookup(QStringView text, int offset, Language language, int categ
       result.append({positions[i+k], positions[i+end] - positions[i+k], parts[k]});
     }
   };
-  int runStart = 0, runEnd = 0, nextNumber = 0;
+  int runStart = 0, runEnd = 0;
   QList<JapaneseReading::Token> tokens;
   for (int i = 0; i < points.size();) {
     const bool japanese = languages.at(positions[i] - offset);
-    while (nextNumber < numbers.size() && numbers[nextNumber].start < positions[i] - offset)
-      ++nextNumber;
-    if (japanese && nextNumber < numbers.size() && numbers[nextNumber].start == positions[i] - offset) {
-      const auto &word = numbers.at(nextNumber++);
-      int length = word.length;
-      // A counter may also begin a longer dictionary compound. Keep its
-      // numeric reading, but let the compound supply the remaining fields
-      // when both sources agree on the boundary and the counter's sound.
-      if (han(points[i+length-1]) && i+length < points.size() && han(points[i+length])) {
-        const auto tail = word.parts.lastIndexOf(' ') + 1;
-        const auto sound = QByteArrayView(word.parts).sliced(tail);
-        QByteArray key;
-        for (int j = i + length - 1; j < points.size() && han(points[j]) &&
-             j < i + word.length - 1 + Dictionary::readingLimit(true) &&
-             languages.at(positions[j] - offset); ++j) {
-          const char32_t c = points[j];
-          key += QString::fromUcs4(&c, 1).toUtf8();
-          const auto compoundParts = Dictionary::readingParts(key, true);
-          if (compoundParts.startsWith(sound) && compoundParts.size() > sound.size() &&
-              compoundParts.at(sound.size()) == ' ') {
-            --length;
-            break;
-          }
-        }
-      }
-      append(i, length, word.parts, !word.headword.isEmpty());
-      i += length;
-      runEnd = i;
-      tokens.clear();
-      continue;
-    }
     if (japanese && i >= runEnd) {
       runStart = runEnd = i;
-      bool hasHan = false;
+      bool needsReading = false;
       while (runEnd < points.size() && languages.at(positions[runEnd] - offset) &&
-             (nextNumber >= numbers.size() || positions[runEnd] - offset < numbers[nextNumber].start) &&
-             (han(points[runEnd]) || kana(points[runEnd]) || points[runEnd] == U'ー' ||
-              points[runEnd] == U'々' || QChar::isDigit(points[runEnd]))) {
-        hasHan |= han(points[runEnd]);
+             Dictionary::japaneseChar(points[runEnd])) {
+        needsReading |= han(points[runEnd]) || QChar::isDigit(points[runEnd]);
         ++runEnd;
       }
       tokens.clear();
-      if (hasHan)
-        tokens = JapaneseReading::segment(points, runStart, runEnd);
+      if (needsReading)
+        tokens = Dictionary::japaneseTokens(points, runStart, runEnd, numbers, positions[i] - offset);
     }
     auto token = japanese ? tokens.value(i - runStart) : JapaneseReading::Token{};
     if (token.length) {
-      if (han(points[i]) && token.lemma.isEmpty())
-        token = compound(points, runStart, tokens, i - runStart);
       if (!token.parts.isEmpty())
-        append(i, token.length, token.parts);
+        append(i, token.length, token.parts, !token.numberHeadword.isEmpty());
       i += token.length;
       continue;
     }

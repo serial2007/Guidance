@@ -5363,11 +5363,12 @@ public:
     const bool active = hasFocus() && !c.hasSelection() && c.block().layout()->preeditAreaText().isEmpty();
     const bool block = active && cursorWidth() > 1 && !isReadOnly();
     const auto format = c.blockFormat();
-    const bool tabbed = active && cursorWidth() == 1 && !isReadOnly() &&
-        format.alignment().testFlag(Qt::AlignJustify) && format.hasProperty(LayoutMeta::TabGrid);
+    const bool thin = active && cursorWidth() == 1 && !isReadOnly() &&
+        (viewport()->devicePixelRatioF() > 1 ||
+         (format.alignment().testFlag(Qt::AlignJustify) && format.hasProperty(LayoutMeta::TabGrid)));
     // Qt damages only its native text box when focus moves to a child.
     // Track the actual overlay, including ruby, leading and wrap affinity.
-    const QRect next = block ? blockCaretRect() : tabbed ? cursorRect(c) : activeWrapCaretRect(c);
+    const QRect next = block ? blockCaretRect() : thin ? cursorRect(c) : activeWrapCaretRect(c);
     if (next != caretBounds) {
       const auto dirty = (QRegion(caretBounds) | next).subtracted(event->region());
       caretBounds = next;
@@ -5422,8 +5423,16 @@ public:
             return;
           if (block)
             MonoMetrics::invertSelection(p, caretBounds);
-          else
-            p.fillRect(caretBounds, palette().text());
+          else {
+            // A logical pixel may cover two columns on a scaled screen.
+            // Snap both edges of the insertion bar to one physical pixel.
+            const auto device = p.deviceTransform();
+            const auto x = device.map(QPointF(caretBounds.topLeft())).x();
+            QRectF bar(caretBounds);
+            bar.translate((qRound(x) - x) / device.m11(), 0);
+            bar.setWidth(1 / device.m11());
+            p.fillRect(bar, palette().text());
+          }
         }),
         pass<Layer::ImageHandles>([&](QPainter &p) { drawImageHandles(p); }));
   }

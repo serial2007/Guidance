@@ -4,6 +4,7 @@ Run after build.py: python3 build_morphology.py unidic-lite-1.0.8/unidic_lite/di
 unidic-lite-1.0.8.tar.gz SHA256:
 db9d4572d9fdd4d00a97949d4b0741ec480ee05a7e7e2e32f547500dae27b245
 """
+from collections import Counter, defaultdict
 from pathlib import Path
 import re
 import struct
@@ -175,15 +176,62 @@ def build_counts(counters, suffixes, known, engine):
     print(out.name, len(forms), "components,", out.stat().st_size, "bytes")
 
 
+def compound_readings(known, loans, nouns, places, alternants):
+    # Count distinct dictionary compounds, not occurrences in running text.
+    # A boundary is evidence only if the left member is itself a noun and
+    # the furigana alignment separates the two members.
+    votes = defaultdict(Counter)
+    foreign = defaultdict(Counter)
+    geographic = defaultdict(Counter)
+    for word, fields in known.items():
+        # A lone kanji can be a bound root. Require an independent stem,
+        # not a possible split inside a two-kanji word or a verb form.
+        for i in range(2, len(word)):
+            tail = word[i:]
+            if (tail in alternants and word[:i] in nouns and fields[i] != "-"
+                    and re.fullmatch(han + "+", word[:i])):
+                parts = " ".join(fields[i:]).encode()
+                votes[tail][parts] += 1
+                if word[:i] in places:
+                    geographic[tail][parts] += 1
+    for tail, sound in loans.values():
+        fields = aligned(tail, sound, known)
+        if fields:
+            foreign[tail][fields.encode()] += 1
+
+    def preferred(counts, choices):
+        if counts:
+            # UniDic can group multiple kanji under one reading even when
+            # JMdict knows the individual boundaries. Compare sounds only.
+            parts, n = counts.most_common(1)[0]
+            if n > 1 and 2 * n > counts.total() and parts.replace(b" -", b"").replace(b" ", b"") in choices:
+                return parts
+        return b""
+
+    result = {}
+    for word, forms in alternants.items():
+        for ctx, choices in forms.items():
+            readings = tuple(preferred(table.get(word), choices) for table in (votes, foreign, geographic))
+            if any(readings):
+                result[word, ctx] = readings
+    return result
+
+
 def build(folder):
     lines = zlib.decompress((root / "ja.z").read_bytes()[4:]).decode().splitlines()
     known = {w: f.split() for w, f in (line.split("\t") for line in lines)}
     glosses = {}
     entries = {}
+    loans = {}
     for name in ("ja-zh-extra.z", "ja-zh.z"):
         for line in zlib.decompress((root / name).read_bytes()[4:]).decode().splitlines():
             key, reading, pos, *_ = line.split("\t")
             glosses[key] = pos
+            match = re.fullmatch(r"([ァ-ヶー]+)(" + han + r"[ぁ-ゖ㐀-鿿々]*)", key)
+            if match and reading.startswith(match[1]):
+                tail = reading.split("/")[0][len(match[1]):]
+                if re.fullmatch("[ぁ-ゖー]+", tail):
+                    loans[key] = match[2], tail
             if unicodedata.numeric(key[0], -1) >= 0 or re.search(r"\d", key):
                 entries[key] = reading, pos
     data = (folder / "sys.dic").read_bytes()
@@ -196,6 +244,10 @@ def build(folder):
     contexts = {0}
     counters = set()
     suffixes = set()
+    nouns = set()
+    places = set()
+    alternants = defaultdict(lambda: defaultdict(set))
+    inflections = defaultdict(set)
     for l, r, _, cost, offset, _ in struct.iter_unpack("<HHHhII", data[start:features]):
         i = features + offset
         f = data[i:data.index(0, i)].decode().split(",")
@@ -235,16 +287,34 @@ def build(folder):
             role = 2
         elif f[2].startswith("サ変"):
             role = 3
-        # Identical surface and context IDs have identical neighbours.
-        # Only the least costly variant can occur on the best path.
+        elif f[1] == "数詞":
+            role = 4
+        elif f[2] == "地名":
+            role = 5
+            places.add(word)
+        elif f[0] == "名詞":
+            role = 6
+        elif f[0] == "接尾辞" and f[1] == "名詞的":
+            role = 7
+        elif f[0] == "接頭辞":
+            role = 8
+        if f[0] == "名詞" and f[1] != "数詞":
+            nouns.add(word)
+        # Equal connection IDs have the same Viterbi path. Preserve the
+        # allomorphs UniDic marks as voiced and the readings of suffixes.
+        if parts and (f[14] in ("基本形", "濁音形") or role == 7):
+            alternants[word][l].add(parts.replace(" -", "").replace(" ", "").encode())
         variants = vocab.setdefault(word, {})
         rank = cost
         if parts and parts.split() == known.get(word):
             rank -= 1100
+        if base and parts:
+            inflections[word, l, base.encode()].add(parts.encode())
         if l not in variants or rank < variants[l][0]:
             variants[l] = rank, cost, parts.encode(), base.encode(), role
         contexts.add(l)
 
+    compounds = compound_readings(known, loans, nouns, places, alternants)
     engine = pyopenjtalk.OpenJTalk(pyopenjtalk.OPEN_JTALK_DICT_DIR)
     build_numbers(counters, known, entries, engine)
     build_counts({w for w in counters if re.search(han + "|[ァ-ヶ]", w)}, suffixes, known, engine)
@@ -256,15 +326,27 @@ def build(folder):
     index = {c: i for i, c in enumerate(ids)}
     matrix = np.fromfile(folder / "matrix.bin", dtype="<i2", offset=4).reshape(left, right)
     costs = np.clip(np.rint(matrix[np.ix_(ids, ids)] / 128), -128, 127).astype("i1")
-    raw = bytearray(struct.pack("<4sHH", b"JRM4", len(ids), index[number]))
+    raw = bytearray(struct.pack("<4sHH", b"JRM5", len(ids), index[number]))
     raw += costs.tobytes()
     for word, variants in sorted(vocab.items()):
         key = word.encode()
         raw += struct.pack("<BB", len(key), len(variants)) + key
         for ctx, (_, cost, parts, base, role) in sorted(variants.items()):
+            standalone = parts
+            if (word, ctx) in compounds:
+                common, loan, place = compounds[word, ctx]
+                common = common or parts
+                readings = (parts, common, loan or common, place or common)
+                if len(set(readings)) > 1:
+                    parts = b"\t".join(readings)
+            # An inflected compound may select a different reading only if
+            # the same UniDic surface, lemma and conjugation admit it.
+            other = inflections.get((word, ctx, base))
+            if other:
+                parts += b"".join(b"|" + v for v in sorted(other - {standalone}))
             raw += struct.pack("<HhBBB", index[ctx], cost, len(parts), len(base), role) + parts + base
     out = root / "ja-morph.z"
-    out.write_bytes(struct.pack(">I", len(raw)) + zlib.compress(raw, 6))
+    out.write_bytes(struct.pack(">I", len(raw)) + zlib.compress(raw, 9))
     print(out.name, len(vocab), "forms,", len(ids), "contexts,", out.stat().st_size, "bytes")
 
 

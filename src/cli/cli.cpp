@@ -159,7 +159,7 @@ QJsonObject execute(const QStringList &args, const QString &defaultDir, const Ha
                                                : Dictionary::lookup(text, 0, 0, text.size());
     return success({{"found", entry.found}, {"surface", entry.surface}, {"start", entry.start},
                     {"length", entry.length}, {"headword", entry.headword}, {"reading", entry.reading},
-                    {"pos", entry.pos}, {"gloss", entry.gloss}});
+                    {"surfaceReading", entry.surfaceReading}, {"pos", entry.pos}, {"gloss", entry.gloss}});
   }
   if (cmd == "batch") {
     const auto jobs = QJsonDocument::fromJson(request["text"].toString().toUtf8()).array();
@@ -245,8 +245,8 @@ bool writeOutput(const QByteArray &bytes) {
 
 int printVersion(bool json) {
   setupStreams();
-  const auto bytes = json ? line(success({{"version", MdStore::Version}}))
-                          : QByteArray(MdStore::Version) + '\n';
+  const auto bytes = json ? line(success({{"version", GUIDANCE_VERSION}}))
+                          : QByteArray(GUIDANCE_VERSION) + '\n';
   return writeOutput(bytes) ? 0 : 1;
 }
 

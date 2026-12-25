@@ -3,7 +3,10 @@
 #include <QList>
 
 namespace JapaneseReading {
-enum class Role : unsigned char { Independent, Ending, Dependent, VerbalNoun };
+// Serialized in ja-morph.z by build_morphology.py.
+enum class Role : unsigned char {
+  Independent, Ending, Dependent, VerbalNoun, Numeral, Place, Noun, Suffix, Prefix
+};
 // Indexed by code point. A nonzero length marks a recognised token start,
 // including kana-only words. Views belong to the immutable dictionary.
 struct Token {
@@ -11,6 +14,11 @@ struct Token {
   QByteArrayView parts;
   QByteArrayView lemma;
   Role role = Role::Independent;
+  QByteArrayView forms;
+  int compoundPrefix = 0; // code points before the final inflected member
+  QByteArrayView numberHeadword;
 };
-QList<Token> segment(const QList<uint> &points, int begin, int end);
+// Optional left context is a previously pronounced quantity. No token
+// may straddle begin, and only tokens from begin onwards are returned.
+QList<Token> segment(const QList<uint> &points, int begin, int end, int quantityStart = -1);
 } // namespace JapaneseReading

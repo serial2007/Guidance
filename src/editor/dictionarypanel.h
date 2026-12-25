@@ -364,7 +364,7 @@ public:
   }
   void showEntry(const DictionaryEntry &entry) {
     const QString signature = entry.surface + '\x1f' + entry.headword + '\x1f' + entry.gloss +
-                              '\x1f' + entry.reading + '\x1f' + entry.pos +
+                              '\x1f' + entry.reading + '\x1f' + entry.surfaceReading + '\x1f' + entry.pos +
                               QString::number(entry.found) + QString::number(entry.hasGloss);
     if (lastText == signature)
       return;
@@ -391,10 +391,14 @@ public:
                           ? entry.surface + QStringLiteral(" → ") + entry.headword
                           : entry.headword);
     headword->setToolTip(headword->text());
-    reading->setText(entry.reading);
+    QString sound = entry.surfaceReading.isEmpty() ? entry.reading : entry.surfaceReading;
+    if (entry.deinflected && !entry.reading.isEmpty() && sound != entry.reading)
+      sound += QStringLiteral(" → ") + entry.reading;
+    reading->setText(sound);
+    reading->setToolTip(entry.reading);
     partOfSpeech->setText(entry.pos);
     headword->show();
-    reading->setVisible(!entry.reading.isEmpty());
+    reading->setVisible(!sound.isEmpty());
     partOfSpeech->setVisible(!entry.pos.isEmpty());
     if (entry.hasGloss && !entry.gloss.isEmpty()) {
       body->setPlainText(entry.gloss);

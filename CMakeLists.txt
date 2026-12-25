@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.17)
-project(Guidance VERSION 2026.12.21 LANGUAGES CXX)
+project(Guidance VERSION 2026.12.25 LANGUAGES CXX)
+string(REPLACE "." "" GUIDANCE_VERSION "${PROJECT_VERSION}")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT
    AND CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
   set(CMAKE_INSTALL_PREFIX "/usr" CACHE PATH "Linux system installation prefix" FORCE)
@@ -93,7 +94,8 @@ add_library(GuidanceSupport OBJECT
     ${md}/media.qrc)
 set_target_properties(GuidanceSupport PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON)
 target_include_directories(GuidanceSupport PUBLIC ${md} src)
-target_compile_definitions(GuidanceSupport PUBLIC GUIDANCE_FORMAT_VERSION="${GUIDANCE_FORMAT_VERSION}"
+target_compile_definitions(GuidanceSupport PUBLIC GUIDANCE_VERSION="${GUIDANCE_VERSION}"
+    GUIDANCE_FORMAT_VERSION="${GUIDANCE_FORMAT_VERSION}"
     GUIDANCE_LANGUAGE_DATA_DIR="${GUIDANCE_LANGUAGE_DATA_DIR}")
 target_link_libraries(GuidanceSupport PUBLIC GuidanceMathJax Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Network Qt6::Qml Qt6::Xml Qt6::Concurrent ICU::i18n ICU::uc Threads::Threads LibArchive::LibArchive ZLIB::ZLIB)
 if(WIN32)

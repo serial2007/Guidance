@@ -39,7 +39,7 @@ int main(int argc, char **argv) {
   int qtArgc = cli ? 1 : argc;
   QApplication app(qtArgc, argv);
   app.setApplicationName("Guidance");
-  app.setApplicationVersion(MdStore::Version);
+  app.setApplicationVersion(GUIDANCE_VERSION);
   if (cli) {
     QStringList args;
 #ifdef Q_OS_WIN
