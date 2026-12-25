@@ -29,7 +29,7 @@ int run(int argc, char **argv) {
   for (auto *w : window.findChildren<QWidget *>())
     if ((editor = dynamic_cast<Editor *>(w)))
       break;
-  auto *page = window.findChild<QTextEdit *>();
+  auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
   auto *source = window.findChild<QMarkdownTextEdit *>();
   auto action = [&](const QString &name) -> QAction * {
     for (auto *a : window.findChildren<QAction *>())
@@ -54,6 +54,9 @@ int run(int argc, char **argv) {
     auto press = [&](QWidget *target, Qt::Key key, int expected) {
       QTest::keyClick(target, key);
       app.processEvents();
+      // End measures the tail for the first time and can correct its estimate.
+      if (key == Qt::Key_End && edit == static_cast<QWidget *>(page) && page->viewpoint().windowed())
+        expected = bar->maximum();
       check(bar->value() == expected, "navigation key scrolls current viewport");
       check(edit->textCursor().position() == c.position() && edit->textCursor().anchor() == c.anchor(),
             "viewport navigation keeps the caret and selection");
@@ -223,7 +226,10 @@ int run(int argc, char **argv) {
   auto target = page->document()->findBlockByNumber(60);
   QTextCursor cursor(target);
   cursor.setPosition(target.position() + 6);
-  v->setValue(v->value() + page->cursorRect(cursor).top() + 5);
+  if (page->viewpoint().windowed())
+    page->alignToViewportTop(cursor, -5);
+  else
+    v->setValue(v->value() + page->cursorRect(cursor).top() + 5);
   auto pos = page->cursorRect(cursor).center();
   check(page->cursorRect(cursor).top() < 0 && pos.y() >= 0, "partially visible line");
   auto before = scroll(page);
@@ -240,7 +246,10 @@ int run(int argc, char **argv) {
   app.processEvents();
   check(window.findChild<QToolButton *>("paintMode")->isVisible(), "locked highlighter");
   page->setTextCursor(page->document()->find("alpha"));
-  v->setValue(v->value() + page->cursorRect(cursor).top() - 120);
+  if (page->viewpoint().windowed())
+    page->alignToViewportTop(cursor, 120);
+  else
+    v->setValue(v->value() + page->cursorRect(cursor).top() - 120);
   pos = page->cursorRect(cursor).center();
   before = scroll(page);
   QTest::mousePress(page->viewport(), Qt::LeftButton, {}, pos);

@@ -28,12 +28,16 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     }
     installed = {};
   }
-  bool install() {
+  bool install(int requestedScroll = -1) {
     const auto next = flow.blocks();
     if (next.first == next.end)
       return false;
     const double margin = flow.margin();
-    const int scroll = qMax(0, qRound(flow.scrollOrigin()+margin));
+    const double nextHeight = qMax(double(viewport.height()), margin + flow.estimatedHeight());
+    // The scrollbar is an integer track, separate from the corrected
+    // document prefix. Preserve an explicit scroll request exactly.
+    const int scroll = qBound(0, requestedScroll >= 0 ? requestedScroll : qRound(flow.scrollOrigin()+margin),
+                              qCeil(nextHeight)-viewport.height());
     release(next);
     installed = next;
     for (auto b = document()->findBlockByNumber(next.first);
@@ -72,7 +76,7 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     }
     offset = scroll;
     const auto previous = height;
-    height = qMax(double(viewport.height()), margin + flow.estimatedHeight());
+    height = nextHeight;
     ready = true;
     const int pos = flow.hit({0, 0});
     anchor = QTextCursor(document());
@@ -93,14 +97,14 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     emit update();
     return true;
   }
-  template<class Prepare> bool present(QSize size, Prepare prepare) {
+  template<class Prepare> bool present(QSize size, Prepare prepare, int requestedScroll = -1) {
     if (unsupported || publishing || size.isEmpty())
       return false;
     QScopedValueRollback<bool> guard(publishing, true);
     ready = false;
     viewport = size;
     flow.bind(document(), size.width());
-    if (!prepare(Band{0, double(size.height())}) || !install()) {
+    if (!prepare(Band{0, double(size.height())}) || !install(requestedScroll)) {
       release();
       return false;
     }
@@ -157,18 +161,61 @@ public:
     return row.owner ? row.owner->step(n) : 0;
   }
   int scroll() const { return offset; }
+  QFont displayFont() const {
+    const auto row = flow.row(installed.first);
+    return row.owner ? row.owner->displayFont() : document()->defaultFont();
+  }
+  double displayZoom() const { return flow.factor(); }
+  QTextCharFormat displayFormat(int position) const {
+    const auto row = flow.row(document()->findBlock(position).blockNumber());
+    return row.owner ? row.owner->formatAt(position) : QTextCharFormat();
+  }
   int measuredCount() const { return flow.measuredCount(); }
   BlockRange blocks() const { return current() ? installed : BlockRange{}; }
-  bool pin(QSize size, int position, qreal y) {
-    return present(size, [&](Band band) { return flow.cover(position, y, band, true); });
+  bool pin(QSize size, int position, qreal y, int track = -1) {
+    return present(size, [&](Band band) { return flow.cover(position, y, band, true); }, track);
+  }
+  // Qt moves vertically using native line objects. Expose just the
+  // geometry it can reach with this command. The selection anchor can be
+  // arbitrarily far away and plays no part in the requested band.
+  bool prepareMotion(QSize size, int position, int direction, bool page) {
+    if (!current() || size != viewport)
+      return false;
+    const auto block = document()->findBlock(position);
+    const auto row = flow.row(block.blockNumber());
+    if (!row.lines) {
+      if (!pin(size, position, size.height()/2))
+        return false;
+      if (!direction)
+        return true;
+    }
+    if (!direction)
+      return true;
+    const auto start = flow.row(block.blockNumber());
+    if (!start.lines)
+      return false;
+    const auto line = start.lines->lineForTextPosition(position-block.position());
+    if (!line.isValid())
+      return false;
+    const qreal y = start.box.top()+line.y();
+    return present(size, [&](Band band) {
+      if (direction < 0)
+        band.top = qMin(band.top, page ? y-size.height()-line.height() : start.box.top()-1);
+      else
+        band.bottom = qMax(band.bottom, page ? y+size.height()+line.height() : start.box.bottom()+1);
+      return flow.cover(position, qRound(y), band, true);
+    }, offset);
   }
   bool seek(QSize size, int y, bool atEnd = false) {
     const int previousMax = qMax(0, qCeil(height)-viewport.height());
-    const bool jump = current() && size == viewport && y > 0 && y < previousMax &&
-                      qAbs(y-offset) >= viewport.height();
+    const bool sameView = current() && size == viewport;
+    const bool jump = sameView && y > 0 && y < previousMax && qAbs(y-offset) > viewport.height();
+    const bool relative = sameView && !jump && !atEnd && y > 0 && !anchor.isNull();
     return present(size, [&](Band band) {
       if (atEnd)
         return flow.end(band);
+      if (relative)
+        return flow.cover(anchor.position(), anchorY + (offset-y), band, true);
       if (!flow.seek(y-flow.margin(), band))
         return false;
       if (!jump)
@@ -188,7 +235,7 @@ public:
           return false;
       }
       return true;
-    });
+    }, atEnd ? -1 : y);
   }
   QSizeF documentSize() const override { return {qreal(viewport.width()), height}; }
   int pageCount() const override { return 1; }

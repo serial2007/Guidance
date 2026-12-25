@@ -201,6 +201,16 @@ if(GUIDANCE_BUILD_TESTS)
       WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 240
       ENVIRONMENT "${test_env};GUIDANCE_PROBE=${name}")
   endforeach()
+  # Exercise both layouts in fresh processes. Keep native assertions on
+  # the original cases and use the same input, output and pixel checks.
+  foreach(probe IN ITEMS logical-selection selection-view history view-history reopen-view
+                         outline-pane recent resize inline-zoom pinch-anchor zoom-cjk-formula
+                         font-default-sync default-css)
+    add_test(NAME windowed-${probe} COMMAND GuidanceProbes)
+    set_tests_properties(windowed-${probe} PROPERTIES
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 240 LABELS "windowed"
+      ENVIRONMENT "${test_env};GUIDANCE_PROBE=${probe}-probe;GUIDANCE_WINDOWED_EDIT=1")
+  endforeach()
   # Replay disjoint and adjacent formatting edits before saving or switching views.
   function(add_format_replay seed scale)
     set(name format-switch-${seed})
@@ -221,6 +231,10 @@ if(GUIDANCE_BUILD_TESTS)
       ENVIRONMENT "${test_env};GUIDANCE_PROBE=mixed-prose-probe")
   endif()
   foreach(scale IN ITEMS 1.25 1.5 1.75 2)
+    add_test(NAME code-shading-${scale} COMMAND GuidanceProbes)
+    set_tests_properties(code-shading-${scale} PROPERTIES
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 240 LABELS "code-shading"
+      ENVIRONMENT "${test_env};GUIDANCE_PROBE=code-layout-probe;QT_SCALE_FACTOR=${scale}")
     add_test(NAME mixed-prose-${scale} COMMAND GuidanceProbes ${scale})
     set_tests_properties(mixed-prose-${scale} PROPERTIES
       ENVIRONMENT "${test_env};GUIDANCE_PROBE=mixed-prose-probe")

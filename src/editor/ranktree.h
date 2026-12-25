@@ -1,20 +1,25 @@
 #pragma once
 #include <QVector>
 #include <memory>
+#include <type_traits>
 
 namespace Logical {
-// An implicit treap by paragraph rank. Nodes store neither text nor Qt
-// cursors. A paste replaces one subtree without shifting subsequent keys.
-template<class Value> class RankTree {
+// An implicit treap by paragraph rank. A paste replaces one subtree
+// without shifting subsequent keys. Raw payloads need only subtree sizes.
+template<class Value, bool Aggregate = true> class RankTree {
 protected:
   struct Node;
   using Tree = std::unique_ptr<Node>;
   struct Node {
     Tree left, right;
-    Value value, total;
+    struct Empty {};
+    Value value;
+    std::conditional_t<Aggregate, Value, Empty> total;
     quint32 priority;
     int size = 1;
-    Node(Value s, quint32 p) : value(s), total(s), priority(p) {}
+    Node(Value s, quint32 p) : value(std::move(s)), priority(p) {
+      if constexpr (Aggregate) total = value;
+    }
   };
   Tree tree;
   quint32 seed = 0x59aca341;
@@ -22,7 +27,7 @@ protected:
   static Value sum(const Tree &t) { return t ? t->total : Value{}; }
   static void pull(Node &n) {
     n.size = count(n.left)+1+count(n.right);
-    n.total = sum(n.left) + n.value + sum(n.right);
+    if constexpr (Aggregate) n.total = sum(n.left) + n.value + sum(n.right);
   }
   static Tree join(Tree a, Tree b) {
     if (!a) return b;

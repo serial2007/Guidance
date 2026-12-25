@@ -1070,6 +1070,8 @@ private:
         return false;
       const auto &[cursor, original, atTop] = *zoomAnchor;
       const auto rect = sourceActive ? source->cursorRect(cursor) : page->cursorRect(cursor);
+      if (rect.isEmpty())
+        return false;
       if (sourceActive && source->lineWrapMode() == QPlainTextEdit::NoWrap &&
           qAbs(rect.left() - original.left()) > 2)
         return false;
@@ -1310,6 +1312,10 @@ private:
     baseSize = preferences().value("fontSize", QFontInfo(font).pointSizeF()).toDouble();
     if (baseSize <= 0 || !std::isfinite(baseSize))
       baseSize = 11;
+    // Changing the global font changes the logical defaults too. Finish
+    // the old projection before seeding the new base size and families.
+    if (page->viewpoint().windowed())
+      page->leaveReadWindow(false);
     page->document()->setDefaultFont(font);
     double steps = (bodyZoom - 1) * baseSize;
     if (initial)
@@ -2174,7 +2180,7 @@ private:
     if (pure && baseline && !hidden.isEmpty())
       baseline->reset(markdown, hidden);
     const auto html = pure ? QString() : companion;
-    const auto inheritedFont = page->document()->defaultFont();
+    const auto inheritedFont = page->viewpoint().displayFont();
     fresh->setUndoRedoEnabled(false);
     fresh->setBaseUrl(page->document()->baseUrl());
     fresh->setDocumentMargin(0);
@@ -4637,7 +4643,7 @@ public:
       return;
     if (on)
       readingEdit->finish();
-    if (!on)
+    if (!on && qEnvironmentVariableIntValue("GUIDANCE_WINDOWED_EDIT") != 1)
       page->leaveReadWindow();
     page->setReadOnly(on);
     source->setReadOnly(on);
@@ -5218,6 +5224,10 @@ public:
     };
     page->afterUndoRedo = [this] {
       QScopedValueRollback<bool> guard(page->history.automatic, true);
+      if (page->finishLocalRestore()) {
+        updateContext();
+        return;
+      }
       // A saved fragment can still carry the defaults from before an edit.
       applyDefaultScriptFonts(false);
       applyCodeFont();
@@ -5225,6 +5235,13 @@ public:
       page->updateChineseIndents();
       page->reflowLayout();
       updateContext();
+    };
+    page->supportsWindow = [this] {
+      // A hidden document may have completed its initial import while
+      // layout signals were blocked. Establish its first usable snapshot.
+      if (!blockSummary.current(page->document()))
+        blockSummary.reset(page->document());
+      return !blockSummary.any(Logical::Summary::NativeLayout);
     };
     page->scaleLeaf = [this](QTextDocument *copy, double factor) {
       Q_ASSERT(copy != page->document());
@@ -6571,10 +6588,19 @@ public:
       cursor.setPosition(qBound(0, saved.position, end), QTextCursor::KeepAnchor);
       view->setTextCursor(cursor);
       view->horizontalScrollBar()->setValue(saved.left);
-      view->verticalScrollBar()->setValue(saved.top);
-      if (saved.top > 0) {
+      if (saved.top > 0 && !saved.raw && page->wantsWindow() && !page->viewpoint().windowed())
+        page->enterReadWindow();
+      if (saved.top > 0 && !saved.raw && page->viewpoint().windowed()) {
+        // The prefix estimate can change between visits. Restore the
+        // exact character and its saved thumb position in a single frame.
         cursor.setPosition(qBound(0, saved.first, end));
-        alignToViewportTop(cursor, saved.y);
+        page->alignToViewportTop(cursor, saved.y, saved.top);
+      } else {
+        view->verticalScrollBar()->setValue(saved.top);
+        if (saved.top > 0) {
+          cursor.setPosition(qBound(0, saved.first, end));
+          alignToViewportTop(cursor, saved.y);
+        }
       }
       if (revealCursor) {
         // Scrolling alone creates no jump. The previous caret (or the entire

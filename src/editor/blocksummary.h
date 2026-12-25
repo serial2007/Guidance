@@ -11,7 +11,8 @@ struct Summary {
     Bold = 1, Italic = 2, Underline = 4, Strike = 8, Disc = 16, Decimal = 32,
     Task = 64, Text = 128, Inline = 256, Heading = 512, Fence = 1024,
     Unsupported = 2048, NonCode = 4096, ColorText = 8192, Colored = 16384,
-    Highlighted = 32768, Explicit = 65536, DefaultSize = 131072, MixedFamily = 262144
+    Highlighted = 32768, Explicit = 65536, DefaultSize = 131072, MixedFamily = 262144,
+    NativeLayout = 524288
   };
   unsigned every = ~0u, any = 0;
   QString family;
@@ -65,6 +66,8 @@ struct Summary {
     const bool code = Markdown::code(b);
     if (code)
       s.any |= Fence | Unsupported;
+    if (code || !b.isVisible() || f.hasProperty(Ruby::Rows) || f.hasProperty(LayoutMeta::TabGrid))
+      s.any |= NativeLayout;
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       const auto part = it.fragment();
       if (part.position() >= span.end)
@@ -130,6 +133,7 @@ class BlockSummary : private RankTree<Summary> {
     matching(t->right, n+1, flags, visit);
   }
 public:
+  bool any(unsigned flags) const { return (sum(tree).any & flags) != 0; }
   void reset(const QTextDocument *d) {
     doc = d;
     revision = d->revision();

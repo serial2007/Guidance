@@ -414,12 +414,15 @@ int run(int argc, char **argv) {
   auto inserted = body;
   inserted.insert(body.indexOf(item, body.indexOf("002.3")) + item.size(), "\n  - [ ] abc中文");
   const auto edited = page->toPlainText();
-  QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
+  const auto undone = frame("window-undo", [&] { QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier); });
   if (page->toPlainText() == edited)
     return 12;
-  QTest::keyClick(page, Qt::Key_Y, Qt::ControlModifier);
+  const auto redone = frame("window-redo", [&] { QTest::keyClick(page, Qt::Key_Y, Qt::ControlModifier); });
   if (page->toPlainText() != edited)
     return 13;
+  for (const auto &step : {undone, redone})
+    if (!page->viewpoint().windowed() || step.clones || step.partitions || step.grids > 3)
+      qFatal("undo/redo rebuilt unrelated paragraphs");
   frame("task-save", [&] { saved = editor->currentMarkdown(); });
   if (saved != inserted) {
     int diff = 0;

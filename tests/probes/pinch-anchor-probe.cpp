@@ -62,7 +62,7 @@ int run(int argc, char **argv) {
     const auto anchor = view->cursorForPosition(view->contentOrigin());
     const auto original = view->cursorRect(anchor);
     const auto cursor = view->textCursor();
-    const auto base = view->document()->defaultFont().pointSizeF();
+    const auto base = view->viewpoint().displayFont().pointSizeF();
     if (view->verticalScrollBar()->value() == 0)
       qFatal("test needs a scrolled view");
     auto check = [&](int step) {
@@ -84,7 +84,7 @@ int run(int argc, char **argv) {
         gesture(viewport, Qt::EndNativeGesture);
         gesture(viewport, Qt::BeginNativeGesture);
       }
-      if (i == 7 && view->document()->defaultFont().pointSizeF() <= base)
+      if (i == 7 && view->viewpoint().displayFont().pointSizeF() <= base)
         qFatal("zoom did not enlarge the font");
     }
     gesture(viewport, Qt::EndNativeGesture);
@@ -108,10 +108,10 @@ int run(int argc, char **argv) {
     action("放大");
     check(31);
     view->setFocus();
-    const auto points = view->document()->defaultFont().pointSizeF();
+    const auto points = view->viewpoint().displayFont().pointSizeF();
     QTest::keyClick(view, Qt::Key_Equal, Qt::ControlModifier);
     check(32);
-    if (view->document()->defaultFont().pointSizeF() <= points)
+    if (view->viewpoint().displayFont().pointSizeF() <= points)
       qFatal("zoom shortcut");
     QTest::keyClick(view, Qt::Key_Minus, Qt::ControlModifier);
     check(33);

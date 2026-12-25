@@ -1,11 +1,57 @@
 #pragma once
 #include "document/markdown.h"
 #include "document/editversion.h"
+#include "editor/ranktree.h"
 #include <QtWidgets>
 #include <optional>
 #include <type_traits>
 
 namespace EditHistory {
+// Source history is independent of highlighting. Inserting a newline near
+// the start must not shift every line in the unchanged suffix.
+class SourceLines : private Logical::RankTree<QString, false> {
+  static void collect(const Tree &node, int first, int end, QStringList &out) {
+    if (!node || end <= 0 || first >= node->size || end <= first)
+      return;
+    const int here = count(node->left);
+    collect(node->left, first, end, out);
+    if (first <= here && here < end)
+      out.append(node->value);
+    collect(node->right, first-here-1, end-here-1, out);
+  }
+public:
+  bool isEmpty() const { return !tree; }
+  int size() const { return count(tree); }
+  void clear() { tree.reset(); }
+  void reset(const QStringList &lines) {
+    int i = 0;
+    tree = buildRange(lines.size(), [&] { return lines.at(i++); });
+  }
+  QString text(int first, int length) const {
+    Q_ASSERT(first >= 0 && length >= 0 && first+length <= size());
+    QStringList lines;
+    lines.reserve(length);
+    collect(tree, first, first+length, lines);
+    return lines.join('\n');
+  }
+  void replace(int index, int removed, QTextBlock b, int added) {
+    Q_ASSERT(index >= 0 && removed >= 0 && index+removed <= size());
+    if (removed == 1 && added == 1) {
+      modify(tree, index, b.text());
+      return;
+    }
+    auto replacement = buildRange(added, [&] {
+      Q_ASSERT(b.isValid());
+      const auto line = b.text();
+      b = b.next();
+      return line;
+    });
+    auto left = split(std::move(tree), index);
+    auto right = split(std::move(left.second), removed);
+    tree = join(join(std::move(left.first), std::move(replacement)), std::move(right.second));
+  }
+};
+
 // Only splice a contiguous run inside the same logical list. Qt's object
 // indices are local to each document, so never compare or copy those indices.
 inline int extent(QTextBlock first, int end) {
@@ -138,6 +184,9 @@ private:
       QList<QPair<QString, QTextCharFormat>> runs;
     };
     QList<Item> items;
+    // A document swap, native restyle or change of projection invalidates
+    // the applicability of the old display defaults. Never retain a layout.
+    QPointer<QAbstractTextDocumentLayout> view;
 
     static QTextCursor range(QTextDocument *doc, int block, int count) {
       QTextCursor c(doc);
@@ -257,7 +306,7 @@ private:
       journal.append(State::capture(mirror.get(), block, 0, 0, before, after));
     return true;
   }
-  QStringList sourceLines;
+  EditHistory::SourceLines sourceLines;
   QList<State> past, future;
   int undoLimit = 50, redoLimit = 50;
   bool newCommand = true, restoring = false;
@@ -268,20 +317,14 @@ private:
   void sync() {
     LayoutTrace::Timer mirrorTime(&LayoutTrace::Sample::history);
     if (!sourceLines.isEmpty()) {
-      sourceLines = doc->toRawText().split(QChar::ParagraphSeparator);
+      sourceLines.reset(doc->toRawText().split(QChar::ParagraphSeparator));
       return;
     }
     mirror = Markdown::cloneDocument(doc);
     mirror->setProperty("guidanceZoomFactor", doc->property("guidanceZoomFactor"));
   }
   void syncSource(int block, int before, int after) {
-    if (before > after)
-      sourceLines.remove(block + after, before - after);
-    else if (before < after)
-      sourceLines.insert(block + before, after - before, QString());
-    auto b = doc->findBlockByNumber(block);
-    for (int i = 0; i < after; ++i, b = b.next())
-      sourceLines[block + i] = b.text();
+    sourceLines.replace(block, before, doc->findBlockByNumber(block), after);
   }
   void record(int pos, int removed, int added) {
     const bool source = !sourceLines.isEmpty();
@@ -323,13 +366,15 @@ private:
            (newCommand || past.isEmpty() || past.last().block != block ||
             (local && (oldCount != 1 || newCount != 1 || past.last().replaceCount != 1)))) {
         if (source) {
-          const auto lines = local ? sourceLines.mid(block, oldCount) : sourceLines;
+          const auto lines = local ? sourceLines.text(block, oldCount)
+                                   : sourceLines.text(0, sourceLines.size());
           past.append({block, oldCount, newCount,
-                       QTextDocumentFragment::fromPlainText(lines.join('\n')),
+                       QTextDocumentFragment::fromPlainText(lines),
                        {}, {}, pos + removed, pos, {}, origins});
         } else {
           past.append(State::capture(mirror.get(), block, pos + removed, pos, oldCount, newCount));
           past.last().origins = origins;
+          past.last().view = doc->documentLayout();
         }
         past.last().serialized = serialized;
         resizeRecorded = resizing;
@@ -410,6 +455,8 @@ public:
   }
   std::shared_ptr<QTextDocument> beforeEdit() const { return mirror; }
   bool automatic = false;
+  struct RestoredBlocks { int first = -1, count = 0; };
+  RestoredBlocks restoredBlocks;
   [[nodiscard]] auto zoomScope() { return QScopedValueRollback<bool>(viewZoom, true); }
   bool zooming() const { return viewZoom; }
   [[nodiscard]] auto expectInsertion(int at) {
@@ -479,7 +526,7 @@ public:
     if (plainText) {
       // Source highlighting lives on QTextLayout. Store just the original
       // lines and materialize a fragment only when a command needs it.
-      sourceLines = plainText->split('\n');
+      sourceLines.reset(plainText->split('\n'));
       if (sourceLines.size() != doc->blockCount())
         sync();
     } else {
@@ -540,6 +587,7 @@ public:
     if (from.last().block >= 0 && from.last().block + from.last().replaceCount > doc->blockCount())
       return false;
     QScopedValueRollback<bool> guard(restoring, true);
+    restoredBlocks = {};
     const auto state = from.constLast();
     const auto cursor = edit->textCursor();
     if (!EditHistory::transfer(from, to, [&](const State &target, State &inverse) {
@@ -559,6 +607,7 @@ public:
       inverse = State::capture(doc, target.block, cursor.anchor(), cursor.position(),
                                target.replaceCount, target.count);
       inverse.origins = origins;
+      inverse.view = doc->documentLayout();
       inverse.serialized = serialized;
       return true;
     }))
@@ -582,12 +631,16 @@ public:
     if (to.size() > (redo ? undoLimit : redoLimit))
       to.removeFirst();
     state.restore(doc);
-    if (state.block < 0 || mirror.use_count() > 1)
+    if (state.block < 0)
       sync();
     else if (!sourceLines.isEmpty())
       syncSource(state.block, state.replaceCount, state.count);
-    else
+    else if (writableMirror(state.block, state.replaceCount, state.count))
       state.restore(mirror.get());
+    else
+      sync();
+    if (state.block >= 0 && state.view && state.view == doc->documentLayout())
+      restoredBlocks = {state.block, state.count};
     newCommand = true;
     QTextCursor c(doc);
     const int last = doc->characterCount() - 1;

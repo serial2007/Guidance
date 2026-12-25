@@ -44,8 +44,8 @@ int run(int argc, char **argv) {
     const auto line = b.layout()->lineForTextPosition(i);
     const qreal cell = line.cursorToX(i+1) - line.cursorToX(i);
     const qreal wheel = line.cursorToX(i+7) - line.cursorToX(i+5);
-    const auto f = doc->find("滚轮", c.selectionStart()).charFormat();
-    const double points = doc->defaultFont().pointSizeF();
+    const auto f = page->viewpoint().displayFormat(doc->find("滚轮", c.selectionStart()));
+    const double points = page->viewpoint().displayFont().pointSizeF();
     const auto metrics = MonoMetrics::get(codeFontFamily(), points);
     std::cerr << stage << " pt=" << points << " base=" << f.doubleProperty(MonoMeta::BasePointSize)
               << " cjk=" << f.fontPointSize() << " cell=" << cell << " wheel=" << wheel << '\n';
@@ -95,16 +95,16 @@ int run(int argc, char **argv) {
     app.processEvents();
   };
   for (int delta : {-6, 1, 1, -1}) {
-    const double oldSize = page->document()->defaultFont().pointSizeF();
+    const double oldSize = page->viewpoint().displayFont().pointSizeF();
     wheel(page->viewport(), delta);
-    check(page->document()->defaultFont().pointSizeF() == oldSize+delta, "wheel changes size");
+    check(page->viewpoint().displayFont().pointSizeF() == oldSize+delta, "wheel changes size");
     const auto firstY = page->cursorRect(QTextCursor(page->document())).top() +
                         page->verticalScrollBar()->value();
-    const int line = QFontMetrics(page->document()->defaultFont()).lineSpacing();
+    const int line = QFontMetrics(page->viewpoint().displayFont()).lineSpacing();
     check(qAbs(firstY - qBound(4, qRound(line * 0.5), 20)) <= 1, "top space follows zoom");
     checkRun("shortcut-zoom");
   }
-  auto *src = ed->findChild<QMarkdownTextEdit *>();
+  auto *src = dynamic_cast<MarkdownSourceEdit *>(ed->findChild<QMarkdownTextEdit *>());
   const auto initialSource = src->font().pointSizeF();
   const auto base = initialSource / preferences().value("sourceZoomFactor").toDouble();
   check(qAbs(initialSource/base-17./11)<0.001,"migrate previous shared zoom once");
@@ -128,9 +128,11 @@ int run(int argc, char **argv) {
   check(padding>=4 && padding<=20,"initial top space");
   scroll->setValue(padding);
   check(page->cursorRect(QTextCursor(page->document())).top()==0,"top space scrolls out");
-  const auto ink=QFontMetrics(page->document()->defaultFont()).tightBoundingRect("Line");
+  const auto ink=QFontMetrics(page->viewpoint().displayFont()).tightBoundingRect("Line");
   auto atEdge=[&](int edge) {
     const auto line=page->document()->findBlockByNumber(90);
+    if (page->viewpoint().windowed())
+      page->alignToViewportTop(QTextCursor(line), page->viewport()->height()/2);
     const auto center=page->cursorRect(QTextCursor(line)).top()+
                       qRound(line.layout()->lineAt(0).ascent())+ink.center().y();
     scroll->setValue(scroll->value()+center-edge);
@@ -161,17 +163,17 @@ int run(int argc, char **argv) {
   mode->click();
   app.processEvents();
   verifyAnchor(src, qRound(src->document()->documentMargin()));
-  const auto bodySize = page->document()->defaultFont().pointSizeF();
+  const auto bodySize = page->viewpoint().displayFont().pointSizeF();
   wheel(src->viewport(), 500);
   check(qAbs(src->font().pointSizeF()-base*40)<0.01 &&
-        bodySize==page->document()->defaultFont().pointSizeF(),"source cap independent of body");
+        bodySize==page->viewpoint().displayFont().pointSizeF(),"source cap independent of body");
   auto *reset = d.findChild<QToolButton *>("zoomReset");
   reset->click();
   check(qAbs(src->font().pointSizeF()-base)<0.01,"reset source only");
   mode->click();
   ed->load("a $x^2$ b", "");
   wheel(page->viewport(), 500);
-  check(ZoomMeta::factor(page->document()) == 40 &&
+  check(page->viewpoint().displayZoom() == 40 &&
             qAbs(src->font().pointSizeF()-base)<0.01, "4000 percent cap independent of source");
   page->viewport()->grab();
   for (auto it = page->document()->begin().begin(); !it.atEnd(); ++it) {
@@ -183,20 +185,20 @@ int run(int argc, char **argv) {
     }
   }
   wheel(page->viewport(), -1);
-  check(page->document()->defaultFont().pointSizeF()==439, "reduce from cap");
+  check(page->viewpoint().displayFont().pointSizeF()==439, "reduce from cap");
   auto *percent = d.findChild<QLineEdit *>("zoomPercent");
   check(percent && reset && !reset->icon().isNull(), "zoom controls");
   auto enter = [&](QString value, Qt::Key key) {
-    const auto old = ZoomMeta::factor(page->document());
+    const auto old = page->viewpoint().displayZoom();
     QTest::mouseDClick(percent, Qt::LeftButton);
-    check(percent->hasSelectedText() && ZoomMeta::factor(page->document()) == old,
+    check(percent->hasSelectedText() && page->viewpoint().displayZoom() == old,
           "double click selects without resetting");
     QTest::keyClicks(percent, value);
     QTest::keyClick(percent, key);
     app.processEvents();
   };
   enter("137%", Qt::Key_Return);
-  check(percent->text()=="137%" && qAbs(ZoomMeta::factor(page->document())-1.37)<0.001,
+  check(percent->text()=="137%" && qAbs(page->viewpoint().displayZoom()-1.37)<0.001,
         "exact custom zoom");
   enter("350", Qt::Key_Escape);
   check(percent->text()=="137%", "cancel custom zoom");
@@ -205,7 +207,7 @@ int run(int argc, char **argv) {
   enter("189",Qt::Key_Return);
   check(percent->text()=="189%" && qAbs(src->font().pointSizeF()-1.89*base)<0.01,"custom source zoom");
   mode->click();
-  check(percent->text()=="137%" && qAbs(ZoomMeta::factor(page->document())-1.37)<0.001,"restore body zoom");
+  check(percent->text()=="137%" && qAbs(page->viewpoint().displayZoom()-1.37)<0.001,"restore body zoom");
   {
     QTemporaryDir other;
     preferences().setValue("fontSize", 14);
@@ -222,7 +224,7 @@ int run(int argc, char **argv) {
   enter("4700", Qt::Key_Return);
   check(percent->text()=="4000%", "limit typed percent");
   reset->click();
-  check(percent->text()=="100%" && ZoomMeta::factor(page->document())==1, "reset icon");
+  check(percent->text()=="100%" && page->viewpoint().displayZoom()==1, "reset icon");
   // A small zoom step can change the heading height but leave body metrics
   // unchanged. The tail must still be laid out before jumping or painting.
   const auto paragraphs = QString("在通信子网中，中间节点常用哪些参数判断拥塞的产生？"
@@ -264,7 +266,7 @@ int run(int argc, char **argv) {
     const auto cursor = vp->cursor().shape();
     const auto text = view->toPlainText();
     view->setTextCursor(view->document()->find("Heading"));
-    const auto points = [&] { return view->document()->defaultFont().pointSizeF(); };
+    const auto points = [&] { return view->viewpoint().displayFont().pointSizeF(); };
     const auto initial = points();
     auto move = [&](QPoint delta, Qt::MouseButtons buttons) {
       const QPointF pos = start + delta;

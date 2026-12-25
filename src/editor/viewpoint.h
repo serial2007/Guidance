@@ -140,9 +140,30 @@ public:
     if (auto *layout = readLayout())
       layout->setStyle(std::move(style));
   }
-  bool pin(int position, qreal screenY) {
+  bool prepareMotion(int position, int direction, bool page) {
     return moveWindow([&](ViewportLayout &layout, QSize size) {
-      return layout.pin(size, position, screenY);
+      return layout.prepareMotion(size, position, direction, page);
+    });
+  }
+  // Display metrics are distinct from the authored font. A passive query
+  // never materializes a missing row to answer a formatting question.
+  QFont displayFont() const {
+    if (auto *layout = readLayout()) return layout->displayFont();
+    return document()->defaultFont();
+  }
+  double displayZoom() const {
+    if (auto *layout = readLayout()) return layout->displayZoom();
+    return ZoomMeta::factor(document());
+  }
+  QTextCharFormat displayFormat(const QTextCursor &c) const {
+    if (c.isNull() || c.document() != document()) return {};
+    if (auto *layout = readLayout())
+      return layout->displayFormat(c.hasSelection() ? c.selectionEnd()-1 : c.position());
+    return c.charFormat();
+  }
+  bool pin(int position, qreal screenY, int track = -1) {
+    return moveWindow([&](ViewportLayout &layout, QSize size) {
+      return layout.pin(size, position, screenY, track);
     });
   }
   bool seek(int y) {

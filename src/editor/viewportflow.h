@@ -36,7 +36,7 @@ struct FlowStyle {
   int side = 0;
   int top = 0;
   int bottom = 0;
-  std::function<void(QTextDocument &, BlockRange)> prepare;
+  std::function<void(QTextDocument &, BlockRange, bool)> prepare;
 };
 
 // A projected leaf has no editing, history, serialization or source API.
@@ -68,6 +68,7 @@ public:
     paint.rootFrame()->setFrameFormat(doc->rootFrame()->frameFormat());
     QTextCursor out(&paint);
     QHash<const QTextList *, QTextList *> groups;
+    bool hasCode = false;
     for (int n = blocks.first; n < blocks.end; ++n, b = b.next()) {
       if (!b.isValid() || !b.isVisible() || QTextCursor(b).currentFrame() != doc->rootFrame() ||
           Markdown::code(b) || b.blockFormat().hasProperty(Ruby::Rows) ||
@@ -92,7 +93,9 @@ public:
       }
       for (auto it = b.begin(); !it.atEnd(); ++it) {
         auto frag = it.fragment();
-        out.insertText(frag.text(), frag.charFormat());
+        const auto cf = frag.charFormat();
+        hasCode |= cf.fontFixedPitch();
+        out.insertText(frag.text(), cf);
       }
     }
     limit = out.position();
@@ -102,7 +105,7 @@ public:
       out.insertBlock(boundary);
     }
     if (style.prepare)
-      style.prepare(paint, blocks);
+      style.prepare(paint, blocks, hasCode);
     // Composition belongs to the live Qt layout. Copy it only to the
     // corresponding paint layout, never into a document fragment or history.
     auto live = doc->findBlockByNumber(blocks.first);
@@ -140,6 +143,15 @@ public:
                            : layout->documentSize().height()) - origin;
     return advance > 0 && std::isfinite(advance);
   }
+  QFont displayFont() const { return paint.defaultFont(); }
+  QTextCharFormat formatAt(int pos) const {
+    if (pos < start || pos > start+limit) return {};
+    QTextCursor c(paint.begin());
+    c.setPosition(pos-start);
+    if (!c.atBlockEnd())
+      c.setPosition(c.position()+1, QTextCursor::KeepAnchor);
+    return c.charFormat();
+  }
   qreal height() const { return advance; }
   qreal firstTop() const { return origin; }
   BlockRange blocks() const { return range; }
@@ -162,6 +174,12 @@ public:
     QList<QTextLayout::FormatRange> ranges;
     auto appendSize = [&](int pos, int length, const QTextCharFormat &cf) {
       QTextCharFormat size;
+      if (cf.fontFixedPitch()) {
+        size.setFontLetterSpacingType(cf.fontLetterSpacingType());
+        size.setFontLetterSpacing(cf.fontLetterSpacing());
+        size.setFontStretch(cf.fontStretch());
+        size.setFontFamilies(cf.fontFamilies().toStringList());
+      }
       size.setFontPointSize(cf.fontPointSize() > 0 ? cf.fontPointSize() : paint.defaultFont().pointSizeF());
       ranges.append({pos, length, size});
     };
@@ -307,6 +325,7 @@ public:
                next.top != style.top || next.bottom != style.bottom;
     style = std::move(next);
   }
+  double factor() const { return zoom; }
   bool scaled() const { return source && !qFuzzyCompare(zoom, ZoomMeta::factor(source)); }
   qreal margin() const {
     return style.factor ? style.top : source->rootFrame()->frameFormat().topMargin();

@@ -10,6 +10,35 @@ static void check(bool ok, const char *name) {
   }
 }
 
+static void sourceSplices() {
+  QStringList reference;
+  for (int i = 0; i < 20000; ++i)
+    reference.append(QString::number(i) + QStringLiteral(" 行 🌱"));
+  EditHistory::SourceLines lines;
+  lines.reset(reference);
+  QRandomGenerator random(92);
+  for (int i = 0; i < 600; ++i) {
+    int n = int(reference.size());
+    int at = i%4 == 0 ? 0 : i%4 == 1 ? n-1 : random.bounded(n);
+    int removed = qMin(n-at, 1+random.bounded(7));
+    int added = i == 12 ? 2401 : 1+random.bounded(6);
+    QStringList patch;
+    for (int j = 0; j < added; ++j)
+      patch.append(j%3 ? QString::number(i*10000+j) : QString());
+    QTextDocument d;
+    d.setPlainText(patch.join('\n'));
+    lines.replace(at, removed, d.begin(), added);
+    reference.remove(at, removed);
+    for (int j = 0; j < added; ++j)
+      reference.insert(at+j, patch.at(j));
+    const int left = qMax(0, at-2);
+    const int span = qMin(int(reference.size())-left, added+4);
+    check(lines.size() == reference.size() && lines.text(left, span) == reference.mid(left, span).join('\n'),
+          "source splice preserves neighbouring lines and separators");
+  }
+  check(lines.text(0, lines.size()) == reference.join('\n'), "untouched source suffix");
+}
+
 static void listHistory() {
   QTextEdit view;
   auto *doc = view.document();
@@ -66,6 +95,7 @@ int run(int argc, char **argv) {
   qputenv("XDG_CONFIG_HOME", root.path().toUtf8());
   qputenv("XDG_DATA_HOME", root.path().toUtf8());
   QApplication app(argc, argv);
+  sourceSplices();
   listHistory();
   preferences().setValue("undoLimit", 3);
   preferences().setValue("redoLimit", 2);

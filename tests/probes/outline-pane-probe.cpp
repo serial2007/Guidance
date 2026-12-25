@@ -191,7 +191,12 @@ int run(int argc,char**argv){
     const auto heading = target->data(0, Qt::UserRole).value<QTextCursor>();
     const auto block = heading.block().next().next();
     auto *bar = view->verticalScrollBar();
-    bar->setValue(raw ? block.firstLineNumber() : bar->value() + view->cursorRect(QTextCursor(block)).top());
+    // An offscreen paragraph has no passive cursor rectangle.
+    auto *body = dynamic_cast<WritingPage *>(view);
+    if (body && body->viewpoint().windowed())
+      body->alignToViewportTop(QTextCursor(block), 0);
+    else
+      bar->setValue(raw ? block.firstLineNumber() : bar->value() + view->cursorRect(QTextCursor(block)).top());
     req(QTest::qWaitFor([&] {
       return out2->currentItem() == target && target->isSelected() &&
              out2->viewport()->rect().intersects(out2->visualItemRect(target));

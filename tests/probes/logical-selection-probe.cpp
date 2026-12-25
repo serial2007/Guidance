@@ -160,7 +160,8 @@ int run(int argc, char **argv) {
         changes += normal.pixel(x,y) != forward.pixel(x,y);
     check(changes > 100, "cross-screen selection visible throughout viewport");
   }
-  if (!page->viewpoint().windowed()) {
+  const bool native = !page->viewpoint().windowed();
+  if (native) {
     const auto flag = qgetenv("GUIDANCE_WINDOWED_EDIT");
     qputenv("GUIDANCE_WINDOWED_EDIT", "1");
     const bool opened = page->enterReadWindow();
@@ -174,8 +175,58 @@ int run(int argc, char **argv) {
     const auto endToStart = middlePixels(b, a);
     check(page->viewpoint().windowed() && startToEnd == endToStart,
           "same scroll fraction after measuring newly visible paragraphs");
-    page->leaveReadWindow();
   }
+  // A fixed-height single-line fixture makes every vertical key comparable
+  // to a logical row, including crossings of the resident boundary.
+  const int origin = body->findBlockByNumber(177).position();
+  QTextCursor initial(body);
+  initial.setPosition(origin);
+  page->setTextCursor(initial);
+  page->alignToViewportTop(initial, 45);
+  app.processEvents();
+  {
+    LayoutTrace::Sample work;
+    QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+    auto local = [&] {
+      const auto range = page->viewpoint().visibleBlocks();
+      check(page->viewpoint().windowed() && range.first < range.end &&
+            range.end-range.first < body->blockCount()/3 &&
+            !work.clones && !work.partitions && !work.grids, "navigation measured unrelated text");
+    };
+    int row = 177;
+    for (int delta : {1,-1,-1,1}) {
+      for (int i = 0; i < 48; ++i) {
+        QTest::keyClick(page, delta > 0 ? Qt::Key_Down : Qt::Key_Up, Qt::ShiftModifier);
+        row += delta;
+        const auto c = page->textCursor();
+        check(c.anchor() == origin && c.position() == body->findBlockByNumber(row).position(),
+              "Shift+arrow must advance exactly one visual row");
+        check(page->viewport()->rect().intersects(page->cursorRect(c)), "active end stays visible");
+        local();
+      }
+    }
+    for (int delta : {1,1,-1,-1,-1,1}) {
+      const auto previous = page->textCursor().position();
+      QTest::keyClick(page, delta > 0 ? Qt::Key_PageDown : Qt::Key_PageUp, Qt::ShiftModifier);
+      const auto c = page->textCursor();
+      check(c.anchor() == origin && (c.position()-previous)*delta > 0 &&
+            page->viewport()->rect().intersects(page->cursorRect(c)), "extend a screen with Shift+Page");
+      local();
+    }
+    QTest::keyClick(page, Qt::Key_A, Qt::ControlModifier);
+    check(page->textCursor().selectionStart() == 0 &&
+          page->textCursor().selectionEnd() == body->characterCount()-1, "logical full range");
+    local();
+    QTest::keyClick(page, Qt::Key_Left);
+    check(!page->textCursor().hasSelection() && page->textCursor().atStart(), "collapse at start");
+    local();
+    QTest::keyClick(page, Qt::Key_A, Qt::ControlModifier);
+    QTest::keyClick(page, Qt::Key_Right);
+    check(!page->textCursor().hasSelection() && page->textCursor().atEnd(), "collapse at end");
+    local();
+  }
+  if (native)
+    page->leaveReadWindow();
   for (bool reverse : {false,true}) {
     QTextCursor range(body);
     range.setPosition(reverse ? b : a);
@@ -191,6 +242,8 @@ int run(int argc, char **argv) {
   }
   check(editor->currentMarkdown() == source, "view and copy leave source untouched");
   QTest::keyClick(page, Qt::Key_X);
+  if (!native)
+    check(page->viewpoint().windowed(), "selection replacement left the viewport");
   check(page->toPlainText() == visible.left(a)+"x"+visible.mid(b), "replace across screens");
   QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
   check(page->toPlainText() == visible && editor->currentMarkdown() == source, "undo entire selection edit");

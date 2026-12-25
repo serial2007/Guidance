@@ -155,7 +155,7 @@ int run(int argc,char**argv){
   page->setFocus();
   req(QTest::qWaitFor([&]{ return page->hasFocus(); }), "active keyboard window");
   QTest::keyClick(page, Qt::Key_0, Qt::ControlModifier);
-  req(qFuzzyCompare(ZoomMeta::factor(page->document()), 1.0), "reset before setting sizes");
+  req(qFuzzyCompare(page->viewpoint().displayZoom(), 1.0), "reset before setting sizes");
   page->setTextCursor(page->document()->find("粗体"));
   choose("24");
   page->setTextCursor(page->document()->find("第二段"));
@@ -165,7 +165,7 @@ int run(int argc,char**argv){
   selection.setPosition(page->document()->find("第二段").selectionEnd(), QTextCursor::KeepAnchor);
   page->setTextCursor(selection);
   QTest::keyClick(page, Qt::Key_C, Qt::ControlModifier);
-  const auto copyZoom = ZoomMeta::factor(page->document());
+  const auto copyZoom = page->viewpoint().displayZoom();
   ed->load("替换这里。", {});
   QTest::keyClick(page, Qt::Key_Plus, Qt::ControlModifier);
   page->setTextCursor(page->document()->find("这里"));
@@ -173,13 +173,13 @@ int run(int argc,char**argv){
   auto pastedSizes = [&] {
     app.processEvents();
     auto *doc = page->document();
-    const auto zoom = ZoomMeta::factor(doc);
+    const auto zoom = page->viewpoint().displayZoom();
     req(zoom > copyZoom && copyZoom > 1 && doc->find("粗体").charFormat().fontWeight() >= QFont::Bold,
         "zoomed rich paste");
     auto verify = [&](const QString &text, double pt) {
       const auto f = doc->find(text).charFormat();
       req(qAbs(ZoomMeta::basePointSize(f) - pt) < 0.01, "paste preserves explicit size");
-      req(qAbs(f.fontPointSize() - pt * zoom) < 0.01, "pasted size uses destination zoom");
+      req(qAbs(page->viewpoint().displayFormat(doc->find(text)).fontPointSize() - pt * zoom) < 0.01, "pasted size uses destination zoom");
     };
     verify("粗体", 24);
     verify("第二段", 13.5);
