@@ -2,6 +2,7 @@
 #include "editor/choicebox.h"
 #include "editor/blocksummary.h"
 #include "editor/cursorcontext.h"
+#include "editor/draftlines.h"
 #include "editor/dictionarypanel.h"
 #include "editor/formulapanel.h"
 #include "editor/formattoolbar.h"
@@ -249,6 +250,8 @@ private:
   bool bodyLoaded = false, sourceLoaded = false;
   QString sourceBaseline, baselineMarkdown, baselineHtml;
   SourceFormat::Origins sourceEdits;
+  Logical::DraftLines draft;
+  bool projectedDraft = false;
   void resetSourceEdits(const QString &text) {
     sourceEdits.text = text;
     sourceEdits.runs = {{0, 0, int(text.size())}};
@@ -296,6 +299,7 @@ private:
       return;
     }
     if (!sourceLoaded || source->toPlainText() != text) {
+      draft.invalidate();
       cachedSourceHeadings.reset();
       outlinePair->ready = false;
       auto stack = sourceLoaded && sourceVisited ? sourceHistory.take(source->textCursor(), true)
@@ -2128,6 +2132,109 @@ private:
     return map.sourceStart.at(plainOffset);
   }
 
+  void prepareDraft() {
+    const auto &nav = navigationFor(markdown);
+    draft.invalidate();
+    if (bodyLoaded && sourceLoaded && sourceMatchesSnapshot && sameSnapshot(baselineMarkdown, markdown) &&
+        page->pureMarkdown && !page->linkPage && html.isEmpty() && !hasStyles(markdown))
+      draft.bind(page->document(), source->document(), nav.map);
+  }
+  // Reparse the touched line, including both sides of its delimiters.
+  // Never infer an editing position from proportional navigation hints.
+  static bool verifyDraftLine(const QTextBlock &live, const QString &original, const QString &candidate,
+                              const QString &before, const QString &after, int p, int removed, int added) {
+    if (!Markdown::bodyLine(live) || original.isEmpty() || candidate.isEmpty())
+      return false;
+    auto literal = [](QStringView s) {
+      for (auto ch : s)
+        if (!ch.isLetterOrNumber() && !ch.isMark() && ch != ' ' && !ch.isSurrogate())
+          return false;
+      return true;
+    };
+    if (!literal(QStringView(before).sliced(p, removed)) || !literal(QStringView(after).sliced(p, added)))
+      return false;
+    QTextDocument old, next;
+    auto parse = [](QTextDocument &doc, const QString &md, const QString &text) {
+      doc.setUndoRedoEnabled(false);
+      doc.setLayoutEnabled(false);
+      Markdown::read(&doc, md);
+      return doc.blockCount() == 1 && Markdown::bodyLine(doc.begin()) && doc.begin().text() == text;
+    };
+    if (!parse(old, original, before) || !parse(next, candidate, after))
+      return false;
+    auto styles = [](const QTextBlock &b) {
+      QByteArray out;
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto part = it.fragment();
+        const auto f = part.charFormat();
+        if (Markdown::special(f) || f.hasProperty(Ruby::Reading))
+          return QByteArray();
+        const int mask = (f.fontWeight() >= QFont::Bold) | (f.fontItalic() << 1) |
+                         (f.fontStrikeOut() << 2) | (f.fontUnderline() << 3);
+        out.append(part.length(), char(mask));
+      }
+      return out;
+    };
+    const auto a = styles(old.begin()), b = styles(next.begin());
+    if (a.isEmpty() || b.isEmpty() || a.left(p) != b.left(p) || a.mid(p+removed) != b.mid(p+added))
+      return false;
+    if (added && b.mid(p,added) != QByteArray(added, a.at(qMax(0,p-1))))
+      return false;
+    return styles(live) == (live.text() == before ? a : b);
+  }
+  // Both Qt views are drafts until an explicit serialization boundary.
+  // Mirror only a verified literal replacement. No committed version or
+  // cache is published by a view switch, and neither grant is enlarged.
+  int projectDraft(bool toSource) {
+    if ((!projectedDraft && !draft.changed()) || toSource == inSource() ||
+        !page->viewpoint().windowed() || !page->pureMarkdown ||
+        page->linkPage || isReadOnly() || editingInlineContent() || !html.isEmpty() ||
+        !draft.current(page->document(), source->document()))
+      return -1;
+    auto mapLine = [](const QString &line) { return buildMarkdownCursorMap(line); };
+    const auto active = toSource ? page->textCursor() : source->textCursor();
+    if (!draft.changingRow(active.blockNumber()) && draft.caret(!toSource, active, mapLine) < 0)
+      return -1;
+    if (draft.changed()) {
+      const auto patch = draft.plan(!toSource, mapLine, verifyDraftLine);
+      if (!patch)
+        return -1;
+      QScopedValueRollback<bool> syncing(loading, true);
+      const int start = patch->target.position()+patch->offset;
+      QTextCursor c(patch->target);
+      c.setPosition(start);
+      const auto f = c.charFormat();
+      c.setPosition(start+patch->removed, QTextCursor::KeepAnchor);
+      auto &range = toSource ? source->inputRange : page->inputRange;
+      const auto intent = range.bind(c);
+      auto &history = toSource ? sourceHistory : page->history;
+      const auto insertion = history.expectInsertion(!patch->removed ? start : -1);
+      const auto previous = toSource ? source->textCursor() : page->textCursor();
+      const int anchor = previous.anchor(), position = previous.position();
+      c.beginEditBlock();
+      if (patch->inserted.isEmpty())
+        c.removeSelectedText();
+      else if (toSource)
+        c.insertText(patch->inserted);
+      else
+        c.insertText(patch->inserted, f);
+      c.endEditBlock();
+      range.record(toSource ? sourceEdits : bodyBaseline.visible, start, patch->removed, patch->inserted.size());
+      if (toSource && !sourceVisited)
+        history.forgetUnvisitedProjection();
+      else
+        history.setUndoSelection(anchor, position);
+      if (!toSource) {
+        applyDefaultScriptFonts(false, c.block());
+        page->finishLayout();
+      }
+      sourceMatchesSnapshot = false;
+      projectedDraft = true;
+      draft.accept();
+    }
+    return draft.caret(!toSource, active, mapLine);
+  }
+
   void clearGrammarSelections() {
     grammarTimer.stop();
     grammarViewportTimer.stop();
@@ -2215,6 +2322,10 @@ private:
       codeChanged |= (affected & Logical::Summary::Fence) != 0;
       if (loading || page->history.automatic)
         return;
+      draft.note(false, pos, removed, added, [&](int) {
+        const auto b = page->history.previousBlock(pos);
+        return b.isValid() ? b.text() : QString();
+      });
       page->inputRange.record(bodyBaseline.visible, pos, removed, added);
       if (grammarCheck && !isReadOnly() && pages->currentWidget() == page && (removed || added)) {
         grammarEngine.edited(page->document(), pos, removed, added, page->history.previousBlock(pos));
@@ -2327,6 +2438,8 @@ private:
                                      SourceFormat::Origins *, const std::function<void()> &>,
                 "Rendering must not accept an edit transaction");
   void render(bool interactive = false) {
+    draft.invalidate();
+    projectedDraft = false;
     const Rendering::Render snapshot(markdown);
     // QTextEdit keeps extra selections across setDocument(). Release their
     // cursors while the old document is still alive, before deleteLater().
@@ -5508,6 +5621,11 @@ public:
     page->history.restored = sourceHistory.restored = [this](const UndoHistory::Version &saved) {
       if (!contentDirty || loading)
         return;
+      const bool staleBody = inSource() && projectedDraft;
+      draft.invalidate();
+      projectedDraft = false;
+      if (staleBody)
+        sourceChanged = true;
       contentDirty = false;
       if (!inSource())
         deferBodyExport();
@@ -5523,7 +5641,7 @@ public:
         return;
       }
       if (inSource())
-        sourceChanged = markdown != baselineMarkdown || html != baselineHtml;
+        sourceChanged = staleBody || markdown != baselineMarkdown || html != baselineHtml;
       if (edited)
         edited(serializedText(markdown), html);
     };
@@ -5571,6 +5689,7 @@ public:
         outlinePair->ready = false;
         outlineTimer.start(120);
       }
+      draft.note(true, pos, removed, added, [&](int n) { return sourceHistory.previousSourceLine(n); });
       source->inputRange.record(sourceEdits, pos, removed, added);
       clearZoomAnchor();
       if (!contentDirty && touched)
@@ -5581,15 +5700,33 @@ public:
     });
     connect(mode, &QToolButton::toggled, this, [this, mode, sourceControls](bool raw) {
       const bool replacing = loading;
-      if (!replacing && !flushContent()) {
+      const int projected = !replacing && contentDirty ? projectDraft(raw) : -1;
+      if (!replacing && projected < 0 && !flushContent()) {
         QSignalBlocker block(mode);
         mode->setChecked(!raw);
         return;
       }
+      const bool newPair = !replacing && projected < 0 &&
+          (raw ? !sourceLoaded || !sourceMatchesSnapshot || !sameSnapshot(baselineMarkdown, markdown)
+               : sourceChanged || !bodyLoaded);
       sourceControls->setVisible(raw);
       loading = true;
       mode->setToolTip(raw ? "返回排版" : "源码");
-      if (raw && !replacing) {
+      if (projected >= 0) {
+        auto *target = raw ? source->document() : page->document();
+        QTextCursor cursor(target);
+        cursor.setPosition(projected);
+        if (raw) {
+          sourceVisited = true;
+          source->setTextCursor(cursor);
+          source->ensureCursorVisible();
+          if (!nextSourceLine.isNull())
+            sourceHighlightTimer.start(0);
+        } else {
+          page->setTextCursor(cursor);
+          page->ensureCursorVisible();
+        }
+      } else if (raw && !replacing) {
         const int richPos = page->textCursor().position();
         const QString sourceText = markdown;
         showSourceText(sourceText);
@@ -5619,6 +5756,9 @@ public:
         page->setTextCursor(cursor);
         page->ensureCursorVisible();
       }
+      if (newPair && page->viewpoint().windowed() && markdown.size() >= 2000 &&
+          sourceMatchesSnapshot && sameSnapshot(baselineMarkdown, markdown))
+        prepareDraft();
       pages->setCurrentWidget(raw ? static_cast<QWidget *>(source) : page);
       office->resetSearchTarget(false);
       applyCursorOptions();
@@ -6518,6 +6658,20 @@ public:
       if (!edit.stage(body) || !std::move(edit).commit(rich))
         commitWholeSource(body, rich);
       resetSourceEdits(current);
+      if (markdown == current && html.isEmpty() && page->pureMarkdown && page->viewpoint().windowed()) {
+        sourceBaseline = baselineMarkdown = markdown;
+        baselineHtml = html;
+        sourceMatchesSnapshot = true;
+      }
+      if (projectedDraft && draft.current(page->document(), source->document()) && !draft.changed() &&
+          sourceMatchesSnapshot && sameSnapshot(baselineMarkdown, markdown)) {
+        sourceChanged = false;
+        deferBodyExport();
+        page->history.markSerialized(SourceEdit::Edit::version(committed));
+        prepareDraft();
+      } else {
+        draft.invalidate();
+      }
     } else {
       const auto text = page->toPlainText();
       const auto map = Markdown::tables(page->document()).isEmpty()
@@ -6628,9 +6782,20 @@ public:
           showSourceText(markdown);
           pairOutline();
         }
-        navigationFor(markdown);
+        if (projectedDraft && draft.current(page->document(), source->document()) && !draft.changed() &&
+            source->toPlainText() == markdown && html.isEmpty()) {
+          sourceBaseline = baselineMarkdown = markdown;
+          baselineHtml = html;
+          sourceMatchesSnapshot = true;
+          resetSourceEdits(markdown);
+          sourceHistory.markSerialized(SourceEdit::Edit::version(committed));
+        }
+        prepareDraft();
+      } else {
+        draft.invalidate();
       }
     }
+    projectedDraft = false;
     (inSource() ? sourceHistory : page->history).markSerialized(SourceEdit::Edit::version(committed));
     if (edited)
       edited(serializedText(markdown), html);
@@ -6882,6 +7047,8 @@ public:
       normalizedOriginal = markdown;
     }
     Q_ASSERT_X(serializedText(markdown) == body, "Editor::load", "opening rewrote the source");
+    draft.invalidate();
+    projectedDraft = false;
     sourceLoaded = bodyLoaded = sourceChanged = sourceMatchesSnapshot = sourceVisited = false;
     navigation = {};
     cachedSourceHeadings.reset();
@@ -6910,7 +7077,7 @@ public:
       // highlighter is resumed only when its view is actually visible.
       showSourceText(markdown);
       pairOutline();
-      navigationFor(markdown);
+      prepareDraft();
     }
     applyCursorOptions();
     syncTools();

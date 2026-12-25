@@ -395,6 +395,26 @@ int run(int argc, char **argv) {
       qFatal("return from source lost position, spelling or view");
   }
 
+  // Switch immediately, without first requesting currentMarkdown().
+  // An explicit save before switching would hide the serialization cost.
+  auto dirtySwitch = [&](bool raw) {
+    auto *sameBody = page->document();
+    const auto work = frame(raw ? "dirty-to-source" : "dirty-to-body", [&] { editor->showSource(raw); });
+    if (editor->inSource() != raw || !editor->hasPendingEdits() || sameBody != page->document() ||
+        !page->viewpoint().windowed() || work.clones || work.partitions || work.navigationBuilds ||
+        work.parse || work.outlineBuilds || work.grids > 3 || !work.firstPaint)
+      qFatal("local draft switch rebuilt the document");
+  };
+  QTest::keyClick(page, Qt::Key_Z);
+  dirtySwitch(true);
+  expected.insert(pos+4, "z");
+  if (source->toPlainText() != expected || source->textCursor().position() != pos+5)
+    qFatal("body edit mapped to the wrong repeated source line");
+  QTest::keyClick(source, Qt::Key_K);
+  dirtySwitch(false);
+  expected.insert(pos+5, "k");
+  if (page->textCursor().position() != beforeSwitch+2 || editor->currentMarkdown() != expected)
+    qFatal("source edit was not preserved by draft export");
   editor->loadFile(body, {});
   auto *doc = page->document();
   const auto heading = doc->find("002.3");

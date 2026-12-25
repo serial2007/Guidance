@@ -1,0 +1,140 @@
+#include "tests/probe.h"
+#include <QtTest/QTest>
+
+namespace draft_switch_probe {
+static void check(bool ok, const char *why) {
+  if (!ok) qFatal("Draft switch: %s",why);
+}
+
+int run(int argc, char **argv) {
+  qputenv("GUIDANCE_WINDOWED_EDIT", "1");
+  QApplication app(argc, argv);
+  QTemporaryDir temp;
+  dataDirectory() = temp.path();
+  initializePreferences(preferences());
+  NotebookWindow window(temp.path());
+  check(window.start(), "start");
+  window.resize(980, 600);
+  window.show();
+  app.processEvents();
+  Editor *editor = nullptr;
+  for (auto *w : window.findChildren<QWidget *>())
+    if ((editor = dynamic_cast<Editor *>(w)))
+      break;
+  auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
+  auto *source = window.findChild<QMarkdownTextEdit *>();
+  check(editor && page && source, "views");
+  const auto para = QStringLiteral("段落相同 Alpha 中文 **加粗内容** 保留空格 🌱。");
+  const auto section = QStringLiteral("## 重复标题\n\n- [ ] 任务\n  - [x] 子任务\n\n") + para + "\n\n";
+  QString md = section.repeated(84) + "最后一段";
+  auto open = [&] {
+    if (editor->inSource()) editor->showSource(false);
+    editor->loadFile(md, {});
+    page->setFocus();
+    app.processEvents();
+    check(page->viewpoint().windowed() && !editor->hasPendingEdits(), "editable window");
+  };
+  open();
+  const auto plain = page->toPlainText();
+  const auto original = page->document();
+  auto occurrence = [](const QString &text, const QString &token, int nth) {
+    int pos = -1;
+    do { pos = text.indexOf(token,pos+1); } while (pos >= 0 && --nth);
+    check(pos >= 0, "occurrence exists");
+    return pos;
+  };
+  const int at = occurrence(plain,"Alpha",53)+2;
+  const int rawAt = occurrence(md,"Alpha",53)+2;
+  auto position = [&](int anchor, int focus) {
+    auto c = editor->editingCursor();
+    c.setPosition(anchor);
+    c.setPosition(focus,QTextCursor::KeepAnchor);
+    editor->setEditingCursor(c);
+    app.processEvents();
+  };
+  auto changeView = [&](bool raw, int caret) {
+    LayoutTrace::Sample work;
+    work.event.start();
+    QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current,&work);
+    auto *doc = page->document();
+    editor->showSource(raw);
+    app.processEvents();
+    (raw ? source->viewport() : page->viewport())->grab();
+    if (editor->inSource() != raw || !editor->hasPendingEdits() || work.clones ||
+        work.navigationBuilds || work.partitions || work.outlineBuilds || work.grids > 3 ||
+        work.parse || page->document() != doc || !page->viewpoint().windowed()) {
+      qWarning() << "raw" << raw << "pending" << editor->hasPendingEdits() << "work"
+                 << work.clones << work.navigationBuilds << work.partitions << work.outlineBuilds
+                 << work.grids << work.parse;
+      check(false, "dirty switch ran whole-document work");
+    }
+    check(editor->editingCursor().position() == caret, "caret in the correct duplicate occurrence");
+  };
+  position(at,at);
+  QTest::keyClicks(page,"xyz");
+  changeView(true,rawAt+3);
+  auto current = QString(md).insert(rawAt,"xyz");
+  check(source->toPlainText() == current && !editor->stepHistory(false), "no phantom undo on first source visit");
+  QTest::keyClicks(source,"abc");
+  current.insert(rawAt+3,"abc");
+  changeView(false,at+6);
+  check(page->document() == original && page->toPlainText() == QString(plain).insert(at,"xyzabc"),
+        "source edit appears at exactly one occurrence");
+  for (int i = 0; i < 4; ++i)
+    changeView(!(i%2), (i%2 ? at : rawAt)+6);
+  check(editor->currentMarkdown() == current && !editor->hasPendingEdits(), "flush both pending edits");
+  editor->showSource(true);
+  check(source->toPlainText() == current, "no replay after saving");
+  QTest::keyClick(source,Qt::Key_Backspace);
+  current.remove(rawAt+5,1);
+  changeView(false,at+5);
+  check(editor->currentMarkdown() == current, "source deletion saved");
+  editor->loadFile(current,{});
+  check(editor->currentMarkdown() == current && page->toPlainText() == QString(plain).insert(at,"xyzab"),
+        "reopen after source deletion");
+
+  open();
+  position(at,at);
+  QTest::keyClicks(page,"q");
+  changeView(true,rawAt+1);
+  QTest::keyClicks(source,"z");
+  changeView(false,at+2);
+  check(editor->stepHistory(false) && page->toPlainText() == QString(plain).insert(at,"q"),
+        "undo source session from body");
+  check(editor->stepHistory(false) && page->toPlainText() == plain && editor->currentMarkdown() == md,
+        "undo body and restore source");
+  check(editor->stepHistory(true) && editor->stepHistory(true) &&
+        editor->currentMarkdown() == QString(md).insert(rawAt,"qz"), "redo both sessions");
+
+  open();
+  position(at+2,at);
+  QTest::keyClick(page, Qt::Key_M);
+  changeView(true,rawAt+1);
+  check(editor->currentMarkdown() == QString(md).replace(rawAt,2,"m"), "reverse replacement saved from source");
+  editor->showSource(false);
+  check(page->toPlainText() == QString(plain).replace(at,2,"m"), "reverse replacement reopened");
+
+  open();
+  const int bold = occurrence(plain,"加粗内容",27)+2;
+  const int rawBold = occurrence(md,"加粗内容",27)+2;
+  position(bold,bold);
+  QTest::keyClick(page,Qt::Key_X);
+  changeView(true,rawBold+1);
+  QTest::keyClick(source,Qt::Key_Y);
+  changeView(false,bold+2);
+  auto text = page->document()->find("加粗xy内容");
+  check(!text.isNull() && text.charFormat().fontWeight() >= QFont::Bold &&
+        editor->currentMarkdown() == QString(md).insert(rawBold,"xy"), "inline emphasis remains local");
+
+  // Syntax changes use the existing parser. Never project delimiters as text.
+  open();
+  editor->showSource(true);
+  position(rawAt-2,rawAt+3);
+  source->insertPlainText("**Beta**");
+  editor->showSource(false);
+  const auto token = page->document()->find("Beta");
+  check(!token.isNull() && token.charFormat().fontWeight() >= QFont::Bold &&
+        editor->currentMarkdown() == QString(md).replace(rawAt-2,5,"**Beta**"), "structural fallback");
+  return 0;
+}
+} // namespace draft_switch_probe

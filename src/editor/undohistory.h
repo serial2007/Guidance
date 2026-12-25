@@ -528,6 +528,16 @@ public:
         return true;
     return sourceLines.any(start, before, test);
   }
+  QString previousSourceLine(int row) const {
+    return row >= 0 && row < sourceLines.size() ? sourceLines.text(row, 1) : QString();
+  }
+  void forgetUnvisitedProjection() {
+    past.clear();
+    future.clear();
+    serialized.reset();
+    newCommand = true;
+    notify();
+  }
   QTextBlock previousBlock(int pos) const {
     return mirror && !restoring ? mirror->findBlock(pos) : QTextBlock();
   }
