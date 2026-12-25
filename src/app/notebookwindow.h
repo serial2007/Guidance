@@ -29,6 +29,19 @@
 using MdStore::entryBaseName;
 using MdStore::allocateEntryFile;
 
+namespace FileChanges {
+enum class State { Clean, Modified, ReadOnly, Conflict };
+constexpr State state(bool readOnly, bool modified, bool conflict) {
+  if (modified && conflict) return State::Conflict;
+  if (readOnly) return State::ReadOnly;
+  return modified ? State::Modified : State::Clean;
+}
+static_assert(state(false, true, true) == State::Conflict &&
+              state(false, true, false) == State::Modified &&
+              state(false, false, true) == State::Clean &&
+              state(true, false, false) == State::ReadOnly);
+}
+
 #ifdef Q_OS_WIN
 // ShellExecute on a local path loses the URL fragment. Native readers need a
 // page argument; browsers instead take the entire escaped file URL.
@@ -293,6 +306,7 @@ class NotebookWindow : public QMainWindow {
   }
   bool markdownUiConfigured = false;
   bool markdownFileDirty = false, dirtyBeforeInput = false;
+  bool markdownConflict = false;
   QString markdownFilePath;
   std::unique_ptr<QTemporaryDir> markdownDraft;
   std::unique_ptr<QTemporaryDir> recentDraft;
@@ -441,6 +455,7 @@ class NotebookWindow : public QMainWindow {
     QHash<Item *, QPair<QString, QString>> relocated;
     QSet<QString> folders;
     QHash<QString, QByteArray> renamedStyles;
+    QHash<QString, QByteArray> overwrites;
   };
   bool reserveFile(PendingSave &pending, const QString &rel) {
     if (pending.locks.contains(rel))
@@ -494,15 +509,22 @@ class NotebookWindow : public QMainWindow {
       pending.error = "无法读取待移动的正文：" + storedFile;
       return {};
     }
-    auto revision = revisions.value(rel);
+    auto revision = pending.overwrites.value(rel, revisions.value(rel));
     QString error;
-    const bool defer = pending.currentOnly && item != active && static_cast<Entry *>(item)->bodyDirty;
+    const auto *entry = static_cast<Entry *>(item);
+    const bool conflict = entry->externalConflict && !pending.overwrites.contains(storedFile);
+    const bool defer = entry->bodyDirty && (conflict || (pending.currentOnly && item != active));
     if (defer)
       pending.deferred.insert(item);
     const bool implicit = !atlas && !storedFile.isEmpty() && revisions.value(storedFile).isEmpty() &&
                           !static_cast<Entry *>(item)->bodyDirty;
     const bool write = !implicit && (storedFile != rel || revision.isEmpty() ||
                                      (!defer && static_cast<Entry *>(item)->bodyDirty));
+    if (conflict && write) {
+      pending.error = "请先处理文件冲突再移动该词条：" + storedFile;
+      ok = false;
+      return {};
+    }
     QString body = item->data(0, Body).toString(), rich = item->data(0, Rich).toString();
     bool bom = item->data(0, EntryBom).toBool();
     if (defer && write) {
@@ -525,7 +547,7 @@ class NotebookWindow : public QMainWindow {
       if (!revisions.value(storedFile).isEmpty() && static_cast<Entry *>(item)->bodyDirty) {
         QByteArray old;
         if (!MdStore::readBytes(QDir(dir).filePath(storedFile), old) ||
-            MdStore::hash(old) != revisions.value(storedFile)) {
+            MdStore::hash(old) != pending.overwrites.value(storedFile, revisions.value(storedFile))) {
           pending.error = "正文已被外部修改：" + storedFile;
           ok = false;
           return {};
@@ -682,25 +704,82 @@ class NotebookWindow : public QMainWindow {
     tree->viewport()->update();
     branch->viewport()->update();
   }
-  void updateContentTitle() {
+  Entry *currentEntry() const {
+    return !markdownFileMode && active && active != recentPage ? static_cast<Entry *>(active) : nullptr;
+  }
+  bool currentConflict() const {
+    if (active == recentPage)
+      return false;
+    return markdownFileMode ? markdownConflict : currentEntry() && currentEntry()->externalConflict;
+  }
+  void updateContentTitle(bool editing = false) {
+    text->fileActions().resolveConflict->setVisible(currentConflict());
     if (active == recentPage) {
       setWindowTitle("最近的文件 - Guidance");
       return;
     }
-    if (!markdownFileMode) {
-      const auto title = currentDocumentTitle();
-      setWindowTitle(!active ? QStringLiteral("Guidance") :
-                     (title.isEmpty() ? QStringLiteral("未命名") : title) + " - Guidance");
+    if (!markdownFileMode && !active) {
+      setWindowTitle("Guidance");
       return;
     }
-    QString title = QFileInfo(markdownFilePath).fileName();
+    QString title = markdownFileMode ? QFileInfo(markdownFilePath).fileName() : currentDocumentTitle();
     if (title.isEmpty())
       title = "未命名";
-    if (folderView)
-      title += " - " + QDir(folderRoot).dirName();
-    if (markdownFileDirty)
-      title += "*";
+    const bool modified = markdownFileMode ? markdownFileDirty :
+        editing || text->hasPendingEdits() || currentEntry()->bodyDirty ||
+        active->text(0) != active->data(0, EntryTitle).toString();
+    switch (FileChanges::state(text->isReadOnly(), modified, currentConflict())) {
+    case FileChanges::State::ReadOnly: title += " (只读)"; break;
+    case FileChanges::State::Conflict: title += " (冲突)"; break;
+    case FileChanges::State::Modified: title += "*"; break;
+    case FileChanges::State::Clean: break;
+    }
     setWindowTitle(title + " - Guidance");
+  }
+  // The application lock only coordinates Guidance writers. The version
+  // checked here also protects against other programs replacing the file.
+  struct ExternalChange {
+    QString file;
+    QByteArray revision;
+    bool readable;
+  };
+  std::optional<ExternalChange> externalChange(Entry *entry) {
+    const auto rel = entry ? entry->data(0, EntryFile).toString() : markdownFilePath;
+    if (rel.isEmpty())
+      return {};
+    const auto file = entry ? QFileInfo(path).absoluteDir().filePath(rel) : rel;
+    const auto expected = entry ? revisions.value(rel) : markdownRevision;
+    const QFileInfo info(file);
+    QByteArray bytes;
+    const bool missing = !info.exists() && !info.isSymLink() && !info.isJunction();
+    const bool readable = !missing && MdStore::readBytes(file, bytes);
+    const auto actual = readable ? MdStore::hash(bytes) : QByteArray();
+    auto &conflict = entry ? entry->externalConflict : markdownConflict;
+    conflict = actual != expected || (!readable && !missing);
+    if (!entry || entry == active)
+      updateContentTitle();
+    if (!conflict)
+      return {};
+    return ExternalChange{file, actual, readable || missing};
+  }
+  enum class Resolution { Reload, Overwrite, Cancel };
+  Resolution askConflict(const ExternalChange &change) {
+    QMessageBox box(QMessageBox::Warning, "文件冲突",
+        "文件已被外部修改，当前编辑尚未保存。\n" + QDir::toNativeSeparators(change.file),
+        QMessageBox::NoButton, this);
+    box.setTextFormat(Qt::PlainText);
+    box.setInformativeText("重新加载将放弃本地编辑。覆盖将用当前内容替换磁盘版本。");
+    auto *reload = box.addButton("重新加载", QMessageBox::ActionRole);
+    auto *overwrite = box.addButton("覆盖", QMessageBox::DestructiveRole);
+    auto *cancel = box.addButton("取消", QMessageBox::RejectRole);
+    box.setDefaultButton(cancel);
+    box.setEscapeButton(cancel);
+    reload->setEnabled(change.readable && !change.revision.isEmpty());
+    overwrite->setEnabled(change.readable);
+    box.exec();
+    if (box.clickedButton() == reload) return Resolution::Reload;
+    if (box.clickedButton() == overwrite) return Resolution::Overwrite;
+    return Resolution::Cancel;
   }
   bool saveMarkdownFile(bool saveAs = false, QString *failure = nullptr) {
     if (text->isReadOnly() || (!markdownFileMode && !active))
@@ -717,7 +796,7 @@ class NotebookWindow : public QMainWindow {
     // Viewing or switching modes alone must not migrate inline styles or
     // replace a companion file, even on an explicit Save.
     if (!saveAs && !markdownFileDirty && !markdownFilePath.isEmpty())
-      return true;
+      return reloadFile() || fail("无法刷新文件，已保留当前内容。");
     const bool savingFile = markdownFileMode && active != recentPage;
     QString target = savingFile ? markdownFilePath : QString();
     if (saveAs || target.isEmpty()) {
@@ -773,6 +852,22 @@ class NotebookWindow : public QMainWindow {
     auto targetLock = newTarget ? MdStore::tryWriteLock(target) : fileLock;
     if (!targetLock)
       return fail("文件正在使用或不可写：\n" + target);
+    auto expected = markdownRevision;
+    if (!newTarget) {
+      if (const auto change = externalChange(nullptr)) {
+        if (failure)
+          return fail("文件已被外部修改，请在窗口中处理冲突。");
+        switch (askConflict(*change)) {
+        case Resolution::Cancel: return false;
+        case Resolution::Reload:
+          return reloadFile(true) || fail("无法重新加载，已保留当前编辑。");
+        case Resolution::Overwrite:
+          // Approval applies only to the exact version shown by the prompt.
+          expected = change->revision;
+          break;
+        }
+      }
+    }
     if (newTarget) {
       const QDir source(text->assetDirectory());
       const auto destination = QFileInfo(target).absoluteDir();
@@ -814,7 +909,7 @@ class NotebookWindow : public QMainWindow {
       if (MdStore::readBytes(target, old))
         prior = MdStore::readFileStyle(target, MdStore::hash(old));
     }
-    if (!batch.stage(target, *payload, error, newTarget ? nullptr : &markdownRevision) ||
+    if (!batch.stage(target, *payload, error, newTarget ? nullptr : &expected) ||
         (savingFile && !batch.retireStyle(target, prior, error)) ||
         !batch.commit(error))
       return fail(error);
@@ -836,7 +931,7 @@ class NotebookWindow : public QMainWindow {
     fileStyle = prior.problem.isEmpty() ? MdStore::FileStyle{} : prior;
     markdownFileContent = content;
     markdownFileRich.clear();
-    markdownFileDirty = false;
+    markdownConflict = markdownFileDirty = false;
     updateAccess();
     updateContentTitle();
     return true;
@@ -854,6 +949,14 @@ class NotebookWindow : public QMainWindow {
                                         : "当前词条存在未保存的更改。是否保存？");
   }
   bool confirmSave(const QString &message) {
+    if (markdownFileMode && markdownFileDirty && externalChange(nullptr))
+      return save();
+    if (auto *entry = currentEntry(); entry && entry->bodyDirty && externalChange(entry)) {
+      if (!save(nullptr, true))
+        return false;
+      if (!dirty)
+        return true;
+    }
     QMessageBox box(QMessageBox::Warning, "未保存的更改", message, QMessageBox::NoButton, this);
     auto *saveBtn = box.addButton("保存", QMessageBox::AcceptRole);
     box.addButton("不保存", QMessageBox::DestructiveRole);
@@ -1242,7 +1345,7 @@ class NotebookWindow : public QMainWindow {
     selectFolderFile();
     if (!markdownFilePath.isEmpty() && !privateDocument(markdownFilePath))
       recent.visitFile(markdownFilePath, path);
-    markdownFileDirty = false;
+    markdownConflict = markdownFileDirty = false;
     timer.stop();
     text->setEnabled(true);
     if (!markdownUiConfigured) {
@@ -1319,7 +1422,7 @@ class NotebookWindow : public QMainWindow {
     if (autoSave)
       timer.start();
   }
-  bool save(QString *failure = nullptr, bool currentOnly = false) {
+  bool save(QString *failure = nullptr, bool currentOnly = false, bool automatic = false) {
     if (markdownFileMode)
       return saveMarkdownFile(false, failure);
     if (!text->flushContent())
@@ -1329,11 +1432,55 @@ class NotebookWindow : public QMainWindow {
     QScopedValueRollback<bool> guard(busy, true);
     Formula::flushAssets();
     QString error;
-    if (saveLibrary(error, currentOnly))
+    QHash<QString, QByteArray> overwrites;
+    bool cancelled = false;
+    auto inspect = [&](Item *item) {
+      auto *entry = static_cast<Entry *>(item);
+      if (!entry->bodyDirty || cancelled || !error.isEmpty())
+        return;
+      const auto change = externalChange(entry);
+      if (!change)
+        return;
+      if (automatic || (currentOnly && item != active))
+        return;
+      if (failure) {
+        error = "正文已被外部修改，请在窗口中处理冲突：" + change->file;
+        return;
+      }
+      switch (askConflict(*change)) {
+      case Resolution::Cancel:
+        cancelled = true;
+        return;
+      case Resolution::Reload:
+        if (!reloadEntry(entry, true))
+          error = "无法重新加载，已保留当前编辑：" + change->file;
+        return;
+      case Resolution::Overwrite:
+        overwrites.insert(entry->data(0, EntryFile).toString(), change->revision);
+        return;
+      }
+    };
+    if (currentOnly && !structureDirty) {
+      if (auto *entry = currentEntry())
+        inspect(entry);
+    } else {
+      tree->forEachEntry(inspect);
+      branch->forEachEntry(inspect);
+    }
+    if (cancelled)
+      return false;
+    if (automatic) {
+      checkActiveStyle();
+      if (!autoSave)
+        return false;
+    }
+    if (error.isEmpty() && saveLibrary(error, currentOnly, overwrites))
       return true;
     // No dialog or nested event loop while the short-lived commit lock is held.
     if (failure)
       *failure = error;
+    else if (automatic)
+      statusBar()->showMessage(error, 6000);
     else
       QMessageBox::critical(this, "保存失败", error);
     return false;
@@ -1349,8 +1496,9 @@ class NotebookWindow : public QMainWindow {
     };
     tree->forEachEntry(check);
     branch->forEachEntry(check);
+    updateContentTitle();
   }
-  bool saveLibrary(QString &error, bool currentOnly) {
+  bool saveLibrary(QString &error, bool currentOnly, const QHash<QString, QByteArray> &overwrites) {
     QSignalBlocker blockTree(tree);
     QSignalBlocker blockBranch(branch);
     const QString dir = QFileInfo(path).absolutePath();
@@ -1365,7 +1513,9 @@ class NotebookWindow : public QMainWindow {
         if (!entry->bodyDirty || (currentOnly && item != active) || !error.isEmpty())
           return;
         const auto rel = entry->data(0, EntryFile).toString();
-        auto revision = revisions.value(rel);
+        if (entry->externalConflict && !overwrites.contains(rel))
+          return;
+        auto revision = overwrites.value(rel, revisions.value(rel));
         if (!entryLocks.contains(rel) || !entry->pendingVersion ||
             entry->pendingVersion->text() != entry->data(0, Body).toString() ||
             !batch.stageEntry(QDir(dir), rel, *entry->pendingVersion,
@@ -1389,6 +1539,7 @@ class NotebookWindow : public QMainWindow {
         return false;
       for (auto it = written.cbegin(); it != written.cend(); ++it) {
         it.key()->bodyDirty = false;
+        it.key()->externalConflict = false;
         it.key()->pendingVersion.reset();
         const auto rel = it.key()->data(0, EntryFile).toString();
         revisions.insert(rel, it.value());
@@ -1431,6 +1582,7 @@ class NotebookWindow : public QMainWindow {
       return false;
     }
     PendingSave pending;
+    pending.overwrites = overwrites;
     pending.batch.setNotebook(QDir(dir));
     pending.currentOnly = currentOnly;
     for (auto it = revisions.keyBegin(); it != revisions.keyEnd(); ++it)
@@ -1557,7 +1709,7 @@ class NotebookWindow : public QMainWindow {
     }
     // Retire old paths in the same journal as the new bodies and catalog.
     for (const auto &file : std::as_const(removed)) {
-      const auto revision = removedRevisions.value(file, revisions.value(file));
+      const auto revision = overwrites.value(file, removedRevisions.value(file, revisions.value(file)));
       if (revision.isEmpty())
         continue;
       const auto full = QDir(dir).filePath(file);
@@ -1615,9 +1767,10 @@ class NotebookWindow : public QMainWindow {
       it.key()->setData(0, EntryFile, it.value());
       it.key()->setData(0, EntryTitle, it.key()->text(0));
       saved->bodyDirty = pending.deferred.contains(it.key());
-      if (!saved->bodyDirty)
+      if (!saved->bodyDirty) {
+        saved->externalConflict = false;
         saved->pendingVersion.reset();
-      else if (pending.relocated.contains(saved))
+      } else if (pending.relocated.contains(saved))
         saved->pendingVersion = SourceEdit::Edit::imported(saved->data(0, Body).toString());
       const auto after = RecentFiles::entryKey(it.key());
       if (!before.isEmpty() && before != after)
@@ -2052,7 +2205,7 @@ class NotebookWindow : public QMainWindow {
     return true;
   }
   void restoreLibraryUi() {
-    markdownFileMode = markdownUiConfigured = markdownFileDirty = false;
+    markdownFileMode = markdownUiConfigured = markdownFileDirty = markdownConflict = false;
     markdownFilePath.clear();
     savedSource.clear();
     savedBytes.clear();
@@ -2061,7 +2214,7 @@ class NotebookWindow : public QMainWindow {
     text->setPureMarkdownMode(preferences().value("pureMarkdown", false).toBool());
     text->setFileLayout(false);
     restoreSidebars(false);
-    QMainWindow::restoreState(preferences().value("toolbars").toByteArray());
+    restoreToolbarLayout(preferences().value("toolbars").toByteArray());
     text->syncToolbarChecks();
     text->refreshContext();
     for (const auto &action : std::as_const(libraryActions))
@@ -2091,7 +2244,7 @@ class NotebookWindow : public QMainWindow {
     text->load(markdownFileContent, markdownFileRich, fileEnding, std::move(fileHistory));
     updateAccess();
     text->restoreView(fileView);
-    refreshReadOnly();
+    refreshDocument();
     recentDraft.reset();
     updateContentTitle();
     text->setFocus();
@@ -2247,6 +2400,8 @@ class NotebookWindow : public QMainWindow {
     text->fileActions().autoSave->setEnabled(!disabled && !markdownFileMode);
   }
   void checkActiveStyle() {
+    if (currentConflict())
+      return;
     const auto rel = activeFile();
     if (markdownFileMode && active != recentPage)
       checkStyle(markdownFilePath, markdownRevision);
@@ -2297,7 +2452,7 @@ class NotebookWindow : public QMainWindow {
     MdStore::WriteLock handle;
     if (!manualReadOnly && !entryProtected())
       handle = MdStore::tryWriteLock(QFileInfo(path).absoluteDir().filePath(file));
-    if ((refreshView ? refreshReadOnly() : refreshEntry(active)) && handle)
+    if ((refreshView ? refreshDocument() : refreshEntry(active)) && handle)
       entryLocks.insert(file, handle);
   }
   void updateAccess() {
@@ -2370,7 +2525,7 @@ class NotebookWindow : public QMainWindow {
     }
     return true;
   }
-  bool refreshEntry(Item *item, bool *changed = nullptr) {
+  bool refreshEntry(Item *item, bool *changed = nullptr, bool force = false) {
     const auto file = item->data(0, EntryFile).toString();
     QString body, rich;
     bool bom;
@@ -2379,7 +2534,7 @@ class NotebookWindow : public QMainWindow {
       return true;
     if (!MdStore::readEntry(QFileInfo(path).absoluteDir(), file, body, rich, bom, revision))
       return false;
-    if (revision == revisions.value(file) &&
+    if (!force && revision == revisions.value(file) &&
         (rich == item->data(0, Rich).toString() ||
          (rich.isEmpty() && !cacheRevisions.contains(MdStore::richFile(file)))))
       return true;
@@ -2396,24 +2551,47 @@ class NotebookWindow : public QMainWindow {
       *changed = true;
     return true;
   }
-  bool refreshReadOnly() {
-    if (!text->isReadOnly() || active == recentPage || (markdownFileMode && markdownFilePath.isEmpty()))
-      return true;
-    if (markdownFileMode) {
-      const auto before = markdownRevision, style = fileStyle.revision;
-      if (!readMarkdownFile(markdownFilePath, true))
-        return false;
-      if (before != markdownRevision || style != fileStyle.revision)
-        text->reloadView(markdownFileContent, markdownFileRich, {}, true);
-    } else if (active) {
-      bool changed = false;
-      if (!refreshEntry(active, &changed))
-        return false;
-      if (changed)
-        text->reloadView(active->data(0, Body).toString(), active->data(0, Rich).toString(),
-                         active->data(0, LineEnding).toString());
+  bool reloadFile(bool discard = false) {
+    if (QFileInfo(markdownFilePath).canonicalFilePath() != markdownFilePath)
+      return false;
+    const auto before = markdownRevision, style = fileStyle.revision;
+    if (!readMarkdownFile(markdownFilePath, true))
+      return false;
+    if (discard || before != markdownRevision || style != fileStyle.revision) {
+      markdownConflict = markdownFileDirty = dirtyBeforeInput = false;
+      text->reloadView(markdownFileContent, markdownFileRich,
+                       AppCache::ending(markdownFilePath, markdownRevision), true);
+      updateAccess();
     }
     return true;
+  }
+  bool reloadEntry(Entry *entry, bool discard = false) {
+    bool changed = false;
+    if (!refreshEntry(entry, &changed, discard))
+      return false;
+    if (discard) {
+      entry->externalConflict = entry->bodyDirty = false;
+      entry->pendingVersion.reset();
+      if (entry != active)
+        entryLocks.remove(entry->data(0, EntryFile).toString());
+      updateDirtyMarks();
+    }
+    if (changed && entry == active)
+      text->reloadView(entry->data(0, Body).toString(), entry->data(0, Rich).toString(),
+                       entry->data(0, LineEnding).toString());
+    if (changed && librarySearch)
+      librarySearch->invalidate();
+    return true;
+  }
+  bool refreshDocument() {
+    if (active == recentPage || (markdownFileMode ? markdownFilePath.isEmpty() : !active))
+      return true;
+    auto *entry = currentEntry();
+    if (text->hasPendingEdits() || (entry ? entry->bodyDirty : markdownFileDirty)) {
+      externalChange(entry);
+      return true;
+    }
+    return entry ? reloadEntry(entry) : reloadFile();
   }
   void toggleReadOnly() {
     QScopedValueRollback<bool> guard(busy, true);
@@ -2433,7 +2611,7 @@ class NotebookWindow : public QMainWindow {
       }
       const auto target = markdownFileMode ? markdownFilePath : QFileInfo(path).absoluteDir().filePath(file);
       auto handle = MdStore::tryWriteLock(target);
-      if (handle && refreshReadOnly()) {
+      if (handle && refreshDocument()) {
         if (markdownFileMode)
           fileLock = std::move(handle);
         else
@@ -2590,7 +2768,7 @@ class NotebookWindow : public QMainWindow {
   }
   void refreshFromDisk() {
     if (isMinimized() || busy || QApplication::activeModalWidget() || QApplication::activePopupWidget() ||
-        QApplication::mouseButtons() || text->editingFormula() ||
+        QApplication::mouseButtons() || text->editingInlineContent() ||
         tree->findChild<QLineEdit *>() || branch->findChild<QLineEdit *>())
       return;
     QScopedValueRollback<bool> guard(busy, true);
@@ -2629,15 +2807,10 @@ class NotebookWindow : public QMainWindow {
     const auto style = MdStore::richFile(body);
     const bool bodyChanged = bodyStamp.update(body);
     if (styleStamp.update(style) || bodyChanged) {
-      if (text->isReadOnly() && !refreshReadOnly())
+      if (!refreshDocument())
         bodyStamp = {};
-      else if (!markdownFileMode && active && !dirty && !text->isReadOnly()) {
-        bool changed = false;
-        if (refreshEntry(active, &changed) && changed)
-          text->reloadView(active->data(0, Body).toString(), active->data(0, Rich).toString(),
-                           active->data(0, LineEnding).toString());
-      }
-      checkActiveStyle();
+      if (!currentConflict())
+        checkActiveStyle();
     }
   }
   void select(Item *item, Item *batchOrigin = nullptr, bool resume = true) {
@@ -3326,10 +3499,61 @@ class NotebookWindow : public QMainWindow {
     }
     changed();
   }
+  // Qt normally squeezes only the middle toolbar between the standard
+  // commands and zoom controls. Wrap the dock row at group boundaries
+  // before asking any one group to overflow its commands.
+  QList<FlowToolBar *> automaticBreaks;
+  void setToolbarBreaks(const QList<FlowToolBar *> &wanted) {
+    for (auto *bar : std::as_const(automaticBreaks))
+      if (!wanted.contains(bar))
+        removeToolBarBreak(bar);
+    for (auto *bar : wanted)
+      if (!automaticBreaks.contains(bar))
+        insertToolBarBreak(bar);
+    automaticBreaks = wanted;
+  }
+  QByteArray toolbarLayout() {
+    const auto breaks = automaticBreaks;
+    setToolbarBreaks({});
+    const auto state = QMainWindow::saveState();
+    setToolbarBreaks(breaks);
+    return state;
+  }
+  void restoreToolbarLayout(const QByteArray &state) {
+    setToolbarBreaks({});
+    QMainWindow::restoreState(state);
+  }
+  void reflowToolbars() {
+    const auto bars = text->toolbars().sliced(0, 3);
+    const int limit = bars.first()->maximumRows();
+    QList<FlowToolBar *> breaks;
+    int used = 0;
+    for (auto *bar : bars) {
+      if (bar->isHidden())
+        continue;
+      // Respect manually separated rows and floating or vertical toolbars.
+      if (bar->isFloating() || toolBarArea(bar) != Qt::TopToolBarArea ||
+          (used && toolBarBreak(bar) && !automaticBreaks.contains(bar))) {
+        breaks.clear();
+        break;
+      }
+      const int extent = bar->sizeHint().width();
+      if (used && used + extent > contentsRect().width() && breaks.size() + 1 < limit) {
+        breaks.append(bar);
+        used = 0;
+      }
+      used += extent;
+    }
+    setToolbarBreaks(breaks);
+    for (auto *bar : bars)
+      bar->setRowLimit(limit, limit - breaks.size());
+  }
   void setToolbarRows(bool format, int rows) {
     for (auto *bar : text->toolbars())
       if ((bar->objectName() == "formatToolbar") == format)
         bar->setRowLimit(rows);
+    if (!format && isVisible())
+      reflowToolbars();
   }
   void layoutDefaultToolbars(bool reset = false) {
     auto bars = text->toolbars();
@@ -3426,11 +3650,12 @@ class NotebookWindow : public QMainWindow {
   void saveLayoutState() {
     if (markdownFileMode)
       return;
-    preferences().setValue("toolbars", QMainWindow::saveState());
+    preferences().setValue("toolbars", toolbarLayout());
     preferences().setValue("columns", split->saveState());
     preferences().sync();
   }
   void resetDefaultLayout() {
+    setToolbarBreaks({});
     auto bars = text->toolbars();
     for (auto *bar : bars) {
       removeToolBar(bar);
@@ -3462,6 +3687,9 @@ class NotebookWindow : public QMainWindow {
   }
   bool event(QEvent *event) override {
     const bool handled = QMainWindow::event(event);
+    if (isVisible() && (event->type() == QEvent::Resize || event->type() == QEvent::Show ||
+                        event->type() == QEvent::LayoutRequest))
+      reflowToolbars();
     if (event->type() == QEvent::StyleChange)
       updateMenuSeparator();
     if (event->type() == QEvent::ApplicationPaletteChange) {
@@ -3503,6 +3731,8 @@ class NotebookWindow : public QMainWindow {
   }
   void showEvent(QShowEvent *event) override {
     QMainWindow::showEvent(event);
+    reflowToolbars();
+    layout()->activate();
     rememberColumnWidths();
     fitSidebars();
     // The first visible layout determines line wrapping and scroll ranges.
@@ -3774,7 +4004,7 @@ class NotebookWindow : public QMainWindow {
       preferences().setValue("markdownWindow", saveGeometry());
       if (active == recentPage && !folderView)
         preferences().setValue("columns", split->saveState());
-      preferences().setValue("markdownToolbars", QMainWindow::saveState());
+      preferences().setValue("markdownToolbars", toolbarLayout());
       preferences().sync();
       if (markdownFileDirty && !confirmSave(prompt)) {
         event->ignore();
@@ -3864,6 +4094,7 @@ public:
           save(nullptr, true);
       });
       connect(files.saveAll, &QAction::triggered, this, [this] { save(); });
+      connect(files.resolveConflict, &QAction::triggered, this, [this] { save(nullptr, true); });
       connect(files.batchSearch, &QAction::triggered, this, &NotebookWindow::showLibrarySearch);
       connect(files.history, &QAction::triggered, this, &NotebookWindow::showHistory);
       connect(files.portable, &QAction::triggered, this, [this] { libraryOperation(true); });
@@ -4067,9 +4298,9 @@ public:
             ? preferences().value("markdownToolbars").toByteArray()
             : preferences().value("toolbars").toByteArray();
     if (!toolbarState.isEmpty())
-      QMainWindow::restoreState(toolbarState);
+      restoreToolbarLayout(toolbarState);
     else if (markdownFileMode)
-      QMainWindow::restoreState(preferences().value("toolbars").toByteArray());
+      restoreToolbarLayout(preferences().value("toolbars").toByteArray());
     if (!markdownFileMode)
       restoreSidebars(false);
     text->syncToolbarChecks();
@@ -4122,6 +4353,7 @@ public:
                                       : branch->owner());
       changed();
     };
+    timer.setObjectName("notebookAutoSave");
     timer.setSingleShot(false);
     timer.setInterval(
         qBound(1, preferences().value("autoSaveIntervalMinutes", 5).toInt(),
@@ -4130,9 +4362,7 @@ public:
     connect(&timer, &QTimer::timeout, this, [this] {
       if (autoSave && dirty && !busy && !text->editingFormula() &&
           !QApplication::activeModalWidget() && !QApplication::activePopupWidget()) {
-        checkActiveStyle();
-        if (autoSave)
-          save();
+        save(nullptr, false, true);
       }
     });
     connect(&refreshTimer, &QTimer::timeout, this, &NotebookWindow::refreshFromDisk);
@@ -4208,8 +4438,16 @@ public:
         return;
       if (markdownFileMode) {
         markdownFileDirty = dirtyBeforeInput;
+        if (!markdownFileDirty && markdownConflict) {
+          markdownConflict = false;
+          bodyStamp = {};
+        }
         updateContentTitle();
       } else {
+        if (auto *entry = currentEntry(); entry && !entry->bodyDirty && entry->externalConflict) {
+          entry->externalConflict = false;
+          bodyStamp = {};
+        }
         updateDirtyMarks();
       }
     };
@@ -4224,6 +4462,7 @@ public:
       } else {
         markDirtyItem(active);
         changed(false);
+        updateContentTitle(true);
       }
     };
     text->edited = [this](const QString &body, const QString &rich) {
@@ -4252,6 +4491,7 @@ public:
         return;
       markDirtyItem(active);
       changed(false);
+      updateContentTitle();
     };
     auto *root = addAction("图鉴", QKeySequence::New, this, [this] { addFirst(nullptr); });
     root->setToolTip("新建图鉴");
@@ -5213,7 +5453,8 @@ public:
         if (!activeFile().isEmpty())
           result["file"] = QFileInfo(path).absoluteDir().filePath(activeFile());
       }
-      result["autoSave"] = !markdownFileMode && autoSave;
+      result["conflict"] = currentConflict();
+      result["autoSave"] = !markdownFileMode && autoSave && !currentConflict();
       const auto file = result.value("file").toString();
       if (!file.isEmpty() && active != recentPage) {
         const auto revision = markdownFileMode ? markdownRevision : revisions.value(activeFile());

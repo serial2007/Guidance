@@ -7,6 +7,7 @@ static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);
 static QAction*findAction(QObject*root,const QString&text){for(auto*a:root->findChildren<QAction*>())if(a->text()==text)return a;return nullptr;}
 int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
+  app.setApplicationVersion(GUIDANCE_VERSION);
   applyInterfaceStyle("Fusion");
   preferences().setValue("fontSize",11);
  QString dir=data.path()+"/store";QDir().mkpath(dir);dataDirectory()=dir;
@@ -31,8 +32,8 @@ int run(int argc,char**argv){
  req(about && help && help->menu() && help->menu()->actions().contains(about),"About in Help menu");
  QTimer::singleShot(0, [&] {
    auto *box=qobject_cast<QMessageBox *>(app.activeModalWidget());
-   req(box && box->text().contains("离线词典") && box->text().contains(MdStore::Version),
-       "About describes Guidance and displays the file format version");
+   req(box && box->text().contains("离线词典") && box->text().contains(GUIDANCE_VERSION),
+       "About describes Guidance and displays the application version");
    box->accept();
  });
  about->trigger();

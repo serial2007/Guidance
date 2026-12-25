@@ -3052,20 +3052,18 @@ public:
                            const QMimeData *native = nullptr) {
     struct Run { int pos, length; QTextImageFormat format; };
     QList<Run> runs;
-    // The external HTML and native fragment have the same object order.
-    // Keep formulas editable even after the source draft directory is gone.
+    // Only pictures consume an HTML image slot. Formulas are LaTeX in
+    // external formats and live objects in the native fragment.
     QStringList embedded;
     bool readEmbedded = false;
     int object = 0;
     for (auto b = fragment.begin(); b.isValid(); b = b.next())
       for (auto it = b.begin(); !it.atEnd(); ++it) {
         const auto f = it.fragment();
-        if (!f.charFormat().isImageFormat())
+        if (!f.charFormat().isImageFormat() || FormulaMeta::isFormula(f.charFormat()))
           continue;
         const int index = object;
         object += f.length();
-        if (FormulaMeta::isFormula(f.charFormat()))
-          continue;
         auto format = f.charFormat().toImageFormat();
         const auto path = ImageFiles::localPath(fragment.baseUrl(), format.name());
         if (native && !path.isEmpty() && !QFileInfo::exists(path)) {
@@ -3293,12 +3291,7 @@ public:
           continue;
         const auto cf = frag.charFormat();
         if (FormulaMeta::isFormula(cf)) {
-          const QString source =
-              cf.property(FormulaMeta::Source).toString().trimmed();
-          if (cf.property(FormulaMeta::Display).toBool())
-            result += QStringLiteral("$$\n%1\n$$").arg(source);
-          else
-            result += QStringLiteral("$%1$").arg(source);
+          result += Markdown::formulaText(cf, b).repeated(to - from);
         } else if (cf.isImageFormat()) {
           result += cf.toImageFormat().stringProperty(
               QTextFormat::ImageAltText);
@@ -3310,16 +3303,50 @@ public:
     }
     return result;
   }
-  QMimeData *selectionMime(bool rich, bool preferImage = false) const {
+  enum class CopyTarget { Formatted, Default, Picture };
+  struct ClipboardImage { int position; QByteArray png; };
+  // A MIME type has one payload. For multiple pictures, supply independent
+  // files and a companion document for clients that only expose the files.
+  class SelectionData final : public QMimeData {
+    std::unique_ptr<QTemporaryDir> directory;
+  public:
+    void offerFiles(const QList<ClipboardImage> &images, QTextDocument &fragment, bool withText) {
+      auto temp = std::make_unique<QTemporaryDir>();
+      if (!temp->isValid())
+        return;
+      QList<QUrl> urls;
+      auto append = [&](const QString &name, const QByteArray &bytes) {
+        QFile file(temp->filePath(name));
+        if (!file.open(QIODevice::NewOnly | QIODevice::WriteOnly) ||
+            file.write(bytes) != bytes.size() || !file.flush())
+          return false;
+        urls.append(QUrl::fromLocalFile(file.fileName()));
+        return true;
+      };
+      QTextCursor cursor(&fragment);
+      for (const auto &image : images) {
+        const auto name = QString("image-%1.png").arg(urls.size() + 1);
+        if (!append(name, image.png))
+          return;
+        cursor.setPosition(image.position);
+        cursor.setPosition(image.position + 1, QTextCursor::KeepAnchor);
+        auto format = cursor.charFormat().toImageFormat();
+        format.setName(name);
+        format.clearProperty(ImageMeta::Original);
+        cursor.setCharFormat(format);
+      }
+      if (withText && !append("正文.md", Markdown::write(&fragment, false).toUtf8()))
+        return;
+      directory = std::move(temp);
+      setUrls(urls);
+    }
+  };
+  QMimeData *selectionMime(bool rich, CopyTarget target = CopyTarget::Formatted) const {
     const auto c = textCursor();
     auto *doc = document();
-    auto *mime = new QMimeData;
+    auto *mime = new SelectionData;
     const auto plain = selectionPlainText(c);
-    const auto selected = c.selectedText();
-    const bool oneImage = selected.trimmed() == QString(QChar::ObjectReplacementCharacter);
-    // A browser exposes a PNG file separately from the HTML. A single
-    // embedded image can serve both consumers without losing the text.
-    const bool singleObject = selected.count(QChar::ObjectReplacementCharacter) == 1;
+    const bool oneImage = c.selectedText().trimmed() == QString(QChar::ObjectReplacementCharacter);
     if (!rich && (!oneImage || FormulaMeta::isFormula(c.charFormat()))) {
       mime->setText(plain);
       return mime;
@@ -3350,8 +3377,10 @@ public:
     if (baseFont.pointSizeF() > 0)
       baseFont.setPointSizeF(Prose::Style::defaultPoints(doc));
     fragmentDoc.setDefaultFont(baseFont);
-    struct Replacement { int position, length; QTextCharFormat format; };
+    struct Replacement { int position, length; QTextCharFormat format; QString text; };
     QList<Replacement> replacements;
+    QList<ClipboardImage> images;
+    QImage firstImage;
     for (auto b = fragmentDoc.begin(); b.isValid(); b = b.next()) {
       auto block = LayoutMeta::logicalSpacing(b.blockFormat());
       if (block.boolProperty(LayoutMeta::ScrollTabs))
@@ -3393,12 +3422,25 @@ public:
             replacements.append({frag.position(), frag.length(), logical});
           continue;
         }
+        const bool formula = FormulaMeta::isFormula(cf);
+        if (formula && target != CopyTarget::Picture) {
+          QTextCharFormat text;
+          if (cf.hasProperty(QTextFormat::ForegroundBrush))
+            text.setForeground(cf.foreground());
+          if (cf.hasProperty(QTextFormat::BackgroundBrush))
+            text.setBackground(cf.background());
+          if (const auto points = Markdown::authoredPointSize(cf); points > 0)
+            text.setFontPointSize(points);
+          const auto latex = Markdown::formulaText(cf, b).repeated(frag.length());
+          replacements.append({frag.position(), frag.length(), text, latex});
+          continue;
+        }
         QImage image;
-        if (FormulaMeta::isFormula(cf)) {
+        if (formula) {
           const auto img = cf.toImageFormat();
-          const QSize target(qMax(1, qRound(img.width() * 4 / zoom)),
+          const QSize pixels(qMax(1, qRound(img.width() * 4 / zoom)),
                              qMax(1, qRound(img.height() * 4 / zoom)));
-          const QImage rendered = Formula::displayImage(doc, cf, target);
+          const QImage rendered = Formula::displayImage(doc, cf, pixels);
           if (!rendered.isNull()) {
             image = QImage(rendered.size(), QImage::Format_ARGB32_Premultiplied);
             image.fill(Qt::white);
@@ -3416,17 +3458,16 @@ public:
         buffer.open(QIODevice::WriteOnly);
         if (!image.save(&buffer, "PNG"))
           continue;
-        if (singleObject) {
+        if (oneImage && target != CopyTarget::Formatted) {
           mime->setData("image/png", bytes);
           mime->setImageData(image);
-          // Web editors may consume HTML or even empty text instead of the
-          // file. Keep the editable native fragment, but expose only pixels
-          // to external clients for a single copied object.
-          if (oneImage && preferImage) {
-            addNative();
-            return mime;
-          }
+          addNative();
+          return mime;
         }
+        if (images.isEmpty())
+          firstImage = image;
+        for (int i = 0; i < frag.length(); ++i)
+          images.append({frag.position() + i, bytes});
         auto nf = cf.toImageFormat();
         if (nf.width() > 0)
           nf.setWidth(ZoomMeta::baseImageWidth(cf));
@@ -3438,11 +3479,21 @@ public:
         replacements.append({frag.position(), frag.length(), nf});
       }
     }
+    if (images.size() == 1) {
+      mime->setData("image/png", images.first().png);
+      mime->setImageData(firstImage);
+    } else if (!images.isEmpty()) {
+      mime->offerFiles(images, fragmentDoc, !plain.trimmed().isEmpty());
+    }
+    // Work backwards so a longer LaTeX replacement cannot shift another run.
     fc.beginEditBlock();
-    for (const auto &[position, length, format] : replacements) {
-      fc.setPosition(position);
-      fc.setPosition(position + length, QTextCursor::KeepAnchor);
-      fc.setCharFormat(format);
+    for (auto it = replacements.crbegin(); it != replacements.crend(); ++it) {
+      fc.setPosition(it->position);
+      fc.setPosition(it->position + it->length, QTextCursor::KeepAnchor);
+      if (it->text.isNull())
+        fc.setCharFormat(it->format);
+      else
+        fc.insertText(QString(it->text).replace('\n', QChar::LineSeparator), it->format);
     }
     fc.endEditBlock();
     auto html = Ruby::toHtml(&fragmentDoc, true);
@@ -3459,7 +3510,7 @@ public:
     return mime;
   }
   QMimeData *createMimeDataFromSelection() const override {
-    return selectionMime(preferences().value("copyRichByDefault", true).toBool(), true);
+    return selectionMime(preferences().value("copyRichByDefault", true).toBool(), CopyTarget::Default);
   }
   void copyPlain() {
     if (textCursor().hasSelection())
@@ -5019,7 +5070,7 @@ public:
           c.setPosition(imagePos);
           c.setPosition(imagePos + 1, QTextCursor::KeepAnchor);
           setTextCursor(c);
-          QApplication::clipboard()->setMimeData(selectionMime(true, true));
+          QApplication::clipboard()->setMimeData(selectionMime(true, CopyTarget::Picture));
         });
         if (!FormulaMeta::isFormula(ic.charFormat())) {
           if (!isReadOnly() && editPicture)

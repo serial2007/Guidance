@@ -34,10 +34,13 @@ def test(exe, home):
     version = run("--version")["version"]
     text = subprocess.check_output([exe, "--version"], cwd=home, env=env, timeout=5)
     assert text == (version + "\n").encode() and not book.exists()
+    capabilities = run("commands")
+    assert capabilities["version"] == version
+    version = capabilities["formatVersion"]
     disk("init")
     assert json.loads((book / "notebook.json").read_bytes())["version"] == version
     assert any(Path(n["path"]) == book and n["available"] for n in run("notebooks")["notebooks"])
-    assert {"locate", "actions", "tasks", "backlinks", "batch"} <= {x["name"] for x in run("commands")["commands"]}
+    assert {"locate", "actions", "tasks", "backlinks", "batch"} <= {x["name"] for x in capabilities["commands"]}
     assert b"--html" in subprocess.check_output([exe, "--cli", "help", "read"], env=env)
     assert run("info", "--notebook", book / "notebook.json")["count"] == 0
     disk("init", code=4)
@@ -397,12 +400,41 @@ def test_partial_sync(run, home):
             shutil.copy2(source / rel, target / rel)
             if rel.suffix == ".json":
                 partial = files(target)
-                run("create", "同步中", "--owner", shelf, "--notebook", target, code=4)
+                # An incoming private record reserves its path but does not
+                # prevent another document in the same atlas from being saved.
+                run("create", rel.name.removesuffix(".md.json"), "--owner", shelf, "--notebook", target, code=4)
+                assert files(target) == partial
+                unrelated = run("create", "同步中", "--owner", shelf, "--notebook", target)["file"]
+                assert files(target) == {**partial, Path(unrelated): b""}
+                run("delete", unrelated, "--notebook", target)
                 assert files(target) == partial
     assert files(first) == files(second)
     for device in (first, second):
         assert len(run("list", "--notebook", device, "--private")["items"]) == 3
         assert len(run("list", "--notebook", device)["items"]) == 1
+
+    # Two independent mounts, including order-only metadata with no body.
+    # Saving a structural change elsewhere must leave the exact bytes alone.
+    offline, active = home / "部分同步", home / "正在编辑"
+    offline.mkdir()
+    active.mkdir()
+    for folder in (offline, active):
+        run("create", folder.name, "--mount", folder, "--notebook", first)
+    meta = offline / "assets/guidance"
+    meta.mkdir(parents=True, exist_ok=True)
+    orphan = meta / "waiting.md.json"
+    version = json.loads((first / "notebook.json").read_bytes())["version"]
+    orphan.write_bytes((json.dumps({"order": "ab8", "version": version}) + "\r\n").encode())
+    original = files(offline)
+    stamp = orphan.stat().st_mtime_ns
+    entry = run("create", "新页", "--owner", active / "README.md", "--notebook", first,
+                "--text", "hello\r\n")["file"]
+    run("rename", entry, "重命名", "--notebook", first)
+    assert (active / "重命名.md").read_bytes() == b"hello\r\n"
+    run("restore-folder", offline / "README.md", "--notebook", first, code=4)
+    assert files(offline) == original and orphan.stat().st_mtime_ns == stamp
+    run("unmount", offline / "README.md", "--notebook", first)
+    assert files(offline) == original
 
 
 def test_companions(run, disk, home, version):

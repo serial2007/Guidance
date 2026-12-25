@@ -32,7 +32,7 @@ class FlowToolBar final : public QToolBar {
   QList<QAction *> overflow;
   bool arranging = false, wrapped = false;
   bool indivisible = false;
-  int rowLimit = 1;
+  int rowLimit = 1, requestedRows = 1;
 
 public:
   using QToolBar::QToolBar;
@@ -42,12 +42,16 @@ public:
   QSize minimumSizeHint() const override {
     return indivisible ? sizeHint() : QToolBar::minimumSizeHint();
   }
-  void setRowLimit(int limit) {
-    rowLimit = qBound(1, limit, 3);
+  void setRowLimit(int limit, int available = 3) {
+    requestedRows = qBound(1, limit, 3);
+    const auto next = qMin(requestedRows, available);
+    if (next == rowLimit)
+      return;
+    rowLimit = next;
     arrange();
     updateGeometry();
   }
-  int maximumRows() const { return rowLimit; }
+  int maximumRows() const { return requestedRows; }
 
 private:
   void reserveExtensionSpace() {

@@ -326,9 +326,9 @@ int run(int argc, char **argv) {
     if (a->text() == "格式刷") { a->trigger(); break; }
   check(paintMode && paintMode->isVisible(), "format painter active");
   QTest::keyClick(page, Qt::Key_Escape);
-  check(!mode->isVisible() && paintMode->isVisible() && autoMode->isVisible(), "escape reading edit first");
+  check(mode->isVisible() && !paintMode->isVisible() && autoMode->isVisible(), "escape painter first");
   QTest::keyClick(page, Qt::Key_Escape);
-  check(!paintMode->isVisible() && autoMode->isVisible(), "escape painter second");
+  check(!mode->isVisible() && !paintMode->isVisible() && autoMode->isVisible(), "escape reading edit second");
   QTest::keyClick(page, Qt::Key_Escape);
   check(!autoMode->isVisible(), "escape automatic third");
   for (auto paste : {PasteMode::Plain, PasteMode::Rich, PasteMode::Markdown}) {

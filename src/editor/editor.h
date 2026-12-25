@@ -5875,7 +5875,14 @@ public:
     return serializedText(markdown);
   }
   QString lineEndingName() const { return lineEndings->currentText(); }
+  bool hasPendingEdits() const { return contentDirty; }
   bool editingFormula() const { return formulaPanel && !formulaPanel->isHidden(); }
+  bool editingInlineContent() const {
+    if (editingFormula() || readingEdit->active())
+      return true;
+    const auto block = inSource() ? source->textCursor().block() : page->textCursor().block();
+    return block.isValid() && !block.layout()->preeditAreaText().isEmpty();
+  }
   QTextCursor editingCursor() const { return office->activeCursor(); }
   void setEditingCursor(const QTextCursor &cursor) { office->setActiveCursor(cursor); }
   void centerEditingCursor() {

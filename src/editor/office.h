@@ -1849,6 +1849,7 @@ public:
   // The window supplies notebook operations; the menu owns their order.
   struct FileActions {
     QMenu *mounts;
+    QAction *resolveConflict;
     QAction *newMarkdown, *newDraft, *newEntry, *openFolder, *recent, *save, *saveAll, *saveAs, *readOnly, *privateView;
     QAction *recovery, *autoSave, *interval, *rollback;
     QAction *importHtml, *importUrl, *importEpub, *importArchive;
@@ -2102,6 +2103,8 @@ public:
     files.privateView->setToolTip("在所有窗口显示私密图鉴、词条及其子项，允许查找和导出私密内容。");
     file->addSeparator();
     files.save = file->addAction(image("document-save"), "保存");
+    files.resolveConflict = file->addAction("处理文件冲突…");
+    files.resolveConflict->setVisible(false);
     files.saveAll = file->addAction("全部保存", QKeySequence("Ctrl+Alt+S"));
     files.saveAs = file->addAction("另存为…", QKeySequence::SaveAs);
     files.readOnly = file->addAction("只读模式");

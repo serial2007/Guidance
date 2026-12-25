@@ -59,8 +59,10 @@ QString between(const QString &left, const QString &right) {
   return right.left(i) + "08";
 }
 struct Catalog {
+  struct PendingPage { QString home, path; };
   QByteArray marker;
   QMap<QString, QByteArray> files;
+  QHash<QString, PendingPage> pending;
   QHash<QString, QString> order;
   QHash<QString, QString> bindings;
   QSet<QString> homes;
@@ -74,6 +76,9 @@ struct Catalog {
     for (auto it = files.cbegin(); it != files.cend(); ++it) {
       digest.addData(hash(it.key().toUtf8()));
       digest.addData(hash(it.value()));
+      // The body can arrive without changing a single metadata byte.
+      if (pending.contains(it.key()))
+        digest.addData(QByteArrayView("pending"));
     }
     return hash(marker) + digest.result().toHex();
   }
@@ -138,7 +143,7 @@ bool readMounts(const QDir &book, Catalog &catalog, QJsonArray &refs) {
 }
 
 bool readSection(const QDir &dir, const QString &file, Catalog &catalog,
-                 QJsonObject &atlas, QJsonArray &entries) {
+                 QJsonObject &atlas, QJsonArray &entries, bool includePending = false) {
   const auto folder = folderFor(file);
   QStringList files;
   if (file.isEmpty() || dir.exists(QFileInfo(file).path() + "/atlas.json") ||
@@ -167,6 +172,16 @@ bool readSection(const QDir &dir, const QString &file, Catalog &catalog,
     if (rel == "README.md")
       atlas = data;
     else {
+      // A sidecar may be synced before its page. Keep the exact record in
+      // the catalog without inventing a visible page or applying its flags
+      // to some other document. A real child folder is an implicit parent.
+      const auto path = QFileInfo(file).path() + "/" + rel;
+      if (!dir.exists(path) && !(rel.endsWith(".md", Qt::CaseInsensitive) &&
+                                 QFileInfo(dir, path.chopped(3)).isDir())) {
+        catalog.pending.insert(name, {file, path});
+        if (!includePending)
+          continue;
+      }
       data["file"] = rel;
       entries.append(data);
     }
@@ -294,7 +309,8 @@ QJsonArray mountReferences(const QDir &dir, const QJsonObject &index) {
 }
 bool readAtlasMetadata(const QDir &dir, const QString &file, QJsonObject &atlas, QJsonArray &pages) {
   Catalog catalog;
-  return readSection(dir, file, catalog, atlas, pages);
+  // Portable export must still report an incomplete source.
+  return readSection(dir, file, catalog, atlas, pages, true);
 }
 bool readAtlas(const QDir &dir, const QJsonObject &ref, QJsonArray &items, QSet<QString> &paths, QByteArray *digest) {
   Catalog catalog;
@@ -367,6 +383,17 @@ struct Page {
   QJsonObject data;
   bool moved;
 };
+
+enum class PendingAction { Keep, Detach, Conflict };
+constexpr PendingAction pendingAction(bool detached, bool sameHome, bool claimed) {
+  if (detached)
+    return PendingAction::Detach;
+  return sameHome && !claimed ? PendingAction::Keep : PendingAction::Conflict;
+}
+static_assert(pendingAction(false, true, false) == PendingAction::Keep);
+static_assert(pendingAction(false, true, true) == PendingAction::Conflict);
+static_assert(pendingAction(false, false, false) == PendingAction::Conflict);
+static_assert(pendingAction(true, false, false) == PendingAction::Detach);
 
 void storePages(Catalog &next, QList<Page> &siblings) {
   QString left;
@@ -496,6 +523,20 @@ bool SaveBatch::stageIndex(const QDir &dir, const QJsonArray &items, const QByte
   for (auto it = old.bindings.cbegin(); it != old.bindings.cend(); ++it)
     if (!paths.contains(it.key()) && !after.homes.contains(it.key()))
       detached.insert(folderFor(it.key()) + "/");
+  for (auto it = old.pending.cbegin(); it != old.pending.cend(); ++it) {
+    const auto &page = it.value();
+    const auto action = pendingAction(detached.contains(folderFor(page.home) + "/"),
+                                      paths.value(page.home) == page.home,
+                                      paths.contains(page.path) || known.contains(titleKey(page.path)));
+    if (action == PendingAction::Detach)
+      continue;
+    if (action == PendingAction::Conflict) {
+      error = "正文缺失或正在同步，不能占用原路径或移动所属图鉴：" + page.path;
+      return false;
+    }
+    after.files.insert(it.key(), old.files.value(it.key()));
+    after.pending.insert(it.key(), page);
+  }
   auto publish = [&](const QString &name, std::optional<QByteArray> bytes) {
     const auto target = dir.filePath(name);
     if (!prepareDirectory(dir, QFileInfo(target).absolutePath()))

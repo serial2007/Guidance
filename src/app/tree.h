@@ -78,6 +78,7 @@ public:
   std::unique_ptr<EntryHistory> history;
   QString sourcePath;
   bool bodyDirty = false;
+  bool externalConflict = false;
   std::optional<SourceEdit::Version> pendingVersion;
   QString recentKey;
   enum { RecentPage = Item::UserType };

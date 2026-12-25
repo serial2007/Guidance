@@ -56,8 +56,8 @@ int run(int argc, char **argv) {
         external.find("Italic").charFormat().fontItalic() &&
         external.find("Strike").charFormat().fontStrikeOut() &&
         external.find("Link").charFormat().isAnchor() && external.find("First").currentList() &&
-        !Markdown::tables(&external).isEmpty() && clipboard->html().contains("data:image/png;base64,"),
-        "independent HTML consumer receives rich text, list, table and rendered formula");
+        !Markdown::tables(&external).isEmpty() && !external.find("$x^2$").isNull() && !clipboard->hasImage(),
+        "independent HTML consumer receives rich text, list, table and inline LaTeX");
   auto verify = [&] {
     auto *doc=page->document();
     fprintf(stderr,"pasted:\n%s\n",qPrintable(Markdown::write(doc,true)));
@@ -179,6 +179,40 @@ int run(int argc, char **argv) {
   original.fill(Qt::green);
   check(original.save(from+"/assets/green.png"),"fixture PNG");
   ed->setAssetDirectory(from);
+  {
+    QImage second(13,17,QImage::Format_RGB32);
+    second.fill(Qt::blue);
+    check(second.save(from+"/assets/blue.png"),"second fixture PNG");
+    const QString body = "前 $a<b$ ![甲](assets/green.png) 中 $z$ ![乙](assets/blue.png) 后";
+    ed->load(body, {});
+    page->selectAll();
+    page->copyRich();
+    const auto *data = app.clipboard()->mimeData();
+    const auto urls = data->urls();
+    check(urls.size() == 3 && data->hasFormat("application/x-guidance-rich") &&
+          data->html().count("data:image/png;base64,") == 2 &&
+          data->text().contains("$a<b$") && data->text().contains("$z$"),
+          "multiple images should be separate from TeX in the text and HTML formats");
+    check(QImage(urls.at(0).toLocalFile()).convertToFormat(original.format()) == original &&
+          QImage(urls.at(1).toLocalFile()).convertToFormat(second.format()) == second,
+          "clipboard file order and pixels");
+    QFile note(urls.last().toLocalFile());
+    check(note.open(QIODevice::ReadOnly), "missing portable clipboard document");
+    const auto content = QString::fromUtf8(note.readAll());
+    note.close();
+    check(content.contains("$a<b$") && content.contains("$z$") && !content.contains("assets/") &&
+          content.contains("image-1.png") && content.contains("image-2.png") &&
+          content.indexOf("image-1.png") < content.indexOf("$z$") &&
+          content.indexOf("$z$") < content.indexOf("image-2.png"), "attachment references and order");
+    check(ed->currentMarkdown() == body, "copy edited source");
+    ed->load("", {});
+    page->pasteRich();
+    const auto roundTrip = Markdown::write(page->document(), true);
+    check(roundTrip.contains("$a<b$") && roundTrip.contains("$z$") &&
+          roundTrip.count("![") == 2, "native paste lost pictures or editable formulas");
+    app.clipboard()->clear();
+    check(!QFileInfo::exists(urls.first().toLocalFile()), "clipboard temp files outlived their owner");
+  }
   ed->load("**green** ![pixel](assets/green.png) $x+1$","");
   page->selectAll();
   key(Qt::Key_C);

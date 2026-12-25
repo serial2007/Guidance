@@ -108,9 +108,34 @@ int run(int argc, char **argv) {
   check(QFile::remove(dir.filePath(meta + "D.md.json")), "remove partial file");
   check(QFile::rename(dir.filePath(root + "C.md"), dir.filePath(root + "renamed.md")), "external rename");
   check(MdStore::readIndex(marker, loaded, &rev), "read after external rename");
-  MdStore::SaveBatch missing;
-  check(!missing.stageIndex(dir, loaded, rev, error) && read(meta + "C.md.json") == record,
-        "missing body must not cause metadata deletion");
+  // Retain the missing record without writing it, locking it, or applying
+  // its read-only flag to the renamed document. The next revision must
+  // include it so a second save does not report a spurious conflict.
+  rows = loaded;
+  const auto lock = MdStore::tryWriteLock(dir.filePath(meta + "C.md.json"));
+  check(bool(lock), "lock pending record");
+  save();
+  auto existing = rows[2].toObject();
+  existing["private"] = true;
+  rows[2] = existing;
+  save();
+  check(read(meta + "C.md.json") == record && !dir.exists(root + "C.md") &&
+        !dir.exists(meta + "renamed.md.json") && read(root + "renamed.md") == body + "C",
+        "unrelated save lost or reassigned pending metadata");
+  auto claimed = rows;
+  auto page = claimed.last().toObject();
+  page["file"] = root + "c.md";
+  claimed[claimed.size() - 1] = page;
+  MdStore::SaveBatch conflict;
+  check(!conflict.stageIndex(dir, claimed, rev, error), "reused pending path with different case");
+  write(root + "C.md", body + "returned");
+  MdStore::SaveBatch late;
+  check(!late.stageIndex(dir, rows, rev, error), "late body did not invalidate stale snapshot");
+  check(MdStore::readIndex(marker, rows, &rev) && rows.size() == 6 &&
+        rows[3].toObject()["readOnly"].toBool() && !rows.last().toObject()["readOnly"].toBool(),
+        "returned page did not recover its own protection");
+  save();
+  check(read(meta + "C.md.json") == record, "returned metadata changed");
   return 0;
 }
 } // namespace distributed_metadata_probe

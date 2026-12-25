@@ -678,6 +678,13 @@ inline bool standaloneFormula(const QTextBlock &b) {
   }
   return found;
 }
+inline QString formulaText(const QTextCharFormat &format, const QTextBlock &block) {
+  const auto source = format.stringProperty(FormulaMeta::Source);
+  if (!format.boolProperty(FormulaMeta::Display))
+    return "$" + source + "$";
+  return QTextCursor(block).currentTable() || !standaloneFormula(block)
+             ? "$$" + source + "$$" : "$$\n" + source + "\n$$";
+}
 inline bool horizontalRule(const QTextBlock &b) {
   return b.isValid() && b.blockFormat().hasProperty(QTextFormat::BlockTrailingHorizontalRulerWidth);
 }
@@ -1851,12 +1858,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
             value += ch;
         }
       } else if (f.isImageFormat() && f.hasProperty(FormulaMeta::Source)) {
-        const QString source = f.property(FormulaMeta::Source).toString();
-        if (f.property(FormulaMeta::Display).toBool())
-          value = QTextCursor(b).currentTable() || !standaloneFormula(b) ? "$$" + source + "$$"
-                                                : "$$\n" + source + "\n$$";
-        else
-          value = "$" + source + "$";
+        value = formulaText(f, b);
         if (!pure)
           css = formulaCss(f);
         value = value.repeated(frag.length());

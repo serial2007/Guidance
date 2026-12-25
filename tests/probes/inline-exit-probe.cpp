@@ -76,7 +76,7 @@ int run(int argc, char **argv) {
   const auto top = page->viewport()->mapTo(&notebook, QPoint()).y();
   QToolButton *brush = nullptr;
   for (auto *button : formats->findChildren<QToolButton *>(Qt::FindDirectChildrenOnly))
-    if (button->text() == "格式刷")
+    if (button->toolTip() == "格式刷")
       brush = button;
   check(brush && brush->isVisible(), "format painter visible");
   auto checkLabel = [&](QWidget *label) {

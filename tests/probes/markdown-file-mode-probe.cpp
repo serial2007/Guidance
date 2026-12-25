@@ -193,7 +193,7 @@ int run(int argc,char**argv){
       a->trigger();
       break;
     }
-  req(conflict && reopen.windowTitle().contains('*') && external.open(QIODevice::ReadOnly) &&
+  req(conflict && reopen.windowTitle().endsWith(" (冲突) - Guidance") && external.open(QIODevice::ReadOnly) &&
           external.readAll() == "external" && view->toPlainText().contains("local edit") &&
           Markdown::write(view->document(),true).contains("$x^4$"),
       "keep both versions on standalone save conflict");

@@ -95,8 +95,6 @@ bool discoverEntries(const QDir &dir, const QJsonObject &atlas, const QJsonArray
     if (row.contains("mount") || row.contains("owner") || row.contains("kind") ||
         !validPath("sub/" + rel) || rel.compare("README.md", Qt::CaseInsensitive) == 0)
       return false;
-    if (!root.exists(rel) && !(rel.endsWith(".md", Qt::CaseInsensitive) && QFileInfo(root, rel.chopped(3)).isDir()))
-      continue;
     if (!add(rel, row))
       return false;
   }

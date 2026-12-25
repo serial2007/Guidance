@@ -19,23 +19,37 @@ int run(int argc,char**argv){
  QString txt=mime->text();QString html=mime->html();bool hasImg=mime->hasImage();
  std::cerr<<"single formula text=["<<txt.toStdString()<<"] htmlLen="<<html.size()<<" hasImg="<<hasImg<<"\n";
  req(txt=="$0.7V_{CC}$","plain formula markdown");
- req(!html.isEmpty()&&html.contains("data:image/png;base64,"),"html embeds png data uri");
- req(!html.contains("assets/formula-svg"),"no relative asset url in external html");
- req(hasImg,"single formula provides image data");
- QImage clipImg=qvariant_cast<QImage>(mime->imageData());req(!clipImg.isNull()&&clipImg.width()>40,"clipboard image nonempty");
- QTextDocument external;external.setHtml(html);QImage embedded;for(auto b=external.begin();b.isValid();b=b.next())for(auto it=b.begin();!it.atEnd();++it){auto cf=it.fragment().charFormat();if(cf.isImageFormat())embedded=qvariant_cast<QImage>(external.resource(QTextDocument::ImageResource,QUrl(cf.toImageFormat().name())));}
-  req(!embedded.isNull(),"external html image resolves");
+  auto htmlText = [](const QString &markup) {
+    return QTextDocumentFragment::fromHtml(markup).toPlainText();
+  };
+  req(!hasImg && !html.contains("<img") && htmlText(html).contains(txt),
+      "HTML readers receive inline LaTeX text");
+  req(!html.contains("assets/formula-svg"),"no relative asset url in external html");
   page->setFocus();
   for (bool readOnly : {true, false}) {
     page->setReadOnly(readOnly);
     app.clipboard()->setText("before copy");
     QTest::keySequence(page, QKeySequence(QKeySequence::Copy));
     mime=app.clipboard()->mimeData();
-    req(mime->hasImage() && !mime->hasText() && !mime->hasHtml() &&
-        QImage::fromData(mime->data("image/png")).size()==clipImg.size(),
-        "standard copy gives browsers a formula image");
+    req(!mime->hasImage() && mime->text() == txt && htmlText(mime->html()).contains(txt),
+        "standard copy gives browsers LaTeX");
     req(mime->hasFormat("application/x-guidance-rich"),"editable formula payload");
   }
+  QTimer::singleShot(0, [&] {
+    auto *menu=qobject_cast<QMenu *>(app.activePopupWidget());
+    req(menu,"formula context menu");
+    for(auto *action:menu->actions())
+      if(action->text()=="复制图片") { action->trigger(); menu->close(); return; }
+    req(false,"copy picture action missing");
+  });
+  auto begin=fc;
+  begin.setPosition(fc.selectionStart());
+  const auto pos=(page->cursorRect(begin).center()+page->cursorRect(fc).center())/2;
+  QContextMenuEvent event(QContextMenuEvent::Keyboard,pos,page->viewport()->mapToGlobal(pos));
+  QApplication::sendEvent(page->viewport(),&event);
+  mime=app.clipboard()->mimeData();
+  req(mime->hasImage() && !mime->hasText() && !mime->hasHtml() &&
+      QImage::fromData(mime->data("image/png")).width()>40,"explicit formula picture is PNG");
   page->copyPlain();
   mime=QApplication::clipboard()->mimeData();
   req(mime->text()==txt && !mime->hasImage() && !mime->hasHtml(),
@@ -45,7 +59,7 @@ int run(int argc,char**argv){
  mime=QApplication::clipboard()->mimeData();txt=mime->text();html=mime->html();
  std::cerr<<"mixed text=["<<txt.toStdString()<<"] html has data="<<html.contains("data:image/png;base64,")<<" hasImg="<<mime->hasImage()<<"\n";
  req(txt.contains("输出为 $0.7V_{CC}$ 的阈值。"),"mixed plain includes formula source");
- req(html.contains("data:image/png;base64,"),"mixed html embeds formula png");
+ req(!mime->hasImage() && htmlText(html).contains("输出为 $0.7V_{CC}$ 的阈值。"),"mixed HTML has inline LaTeX");
  // copyPlain
  page->copyPlain();app.processEvents();req(QApplication::clipboard()->text()=="输出为 $0.7V_{CC}$ 的阈值。","copyPlain formula source");
  // Display formula copy
@@ -53,7 +67,8 @@ int run(int argc,char**argv){
  page->setTextCursor(fc);page->copyRich();app.processEvents();mime=QApplication::clipboard()->mimeData();
  std::cerr<<"display text=["<<mime->text().toStdString()<<"] hasImg="<<mime->hasImage()<<"\n";
  req(mime->text().contains("$$")&&mime->text().contains("\\frac{1}{2}"),"display plain markdown");
- req(mime->html().contains("data:image/png;base64,"),"display html embeds png");
+ req(!mime->hasImage() && htmlText(mime->html()).contains(mime->text().trimmed()),
+     "display HTML preserves LaTeX delimiters and line breaks");
  std::cerr<<"ok\n";return 0;
 }
 } // namespace formula_copy_probe

@@ -20,7 +20,7 @@ def test(exe, home):
     (mount / "secret").mkdir()
     # The index uses the current schema. The body fixture also has a signed style companion.
     version = "2026122001"
-    current = subprocess.check_output([exe, "--version"], cwd=home, env=env, text=True).strip()
+    current = json.loads(subprocess.check_output([exe, "--cli", "commands"], cwd=home, env=env))["formatVersion"]
 
     def write(path, version=current, **meta):
         path.write_text(json.dumps(dict(meta, version=version)), encoding="utf-8")

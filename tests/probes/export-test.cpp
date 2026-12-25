@@ -90,7 +90,9 @@ int run(int argc, char **argv) {
   page->selectAll();
   page->copyRich();
   const auto html = QApplication::clipboard()->mimeData()->html();
-  if (html.count("data:image/png;base64,") != 2 || html.contains("assets/"))
+  if (html.count("data:image/png;base64,") != 1 || html.contains("assets/") ||
+      !QTextDocumentFragment::fromHtml(html).toPlainText().contains("$x^2$") ||
+      QApplication::clipboard()->image().convertToFormat(image.format()) != image)
     return 6;
   page->moveCursor(QTextCursor::End);
   page->textCursor().insertBlock();
