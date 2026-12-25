@@ -160,6 +160,22 @@ int run(int argc, char **argv) {
         changes += normal.pixel(x,y) != forward.pixel(x,y);
     check(changes > 100, "cross-screen selection visible throughout viewport");
   }
+  if (!page->viewpoint().windowed()) {
+    const auto flag = qgetenv("GUIDANCE_WINDOWED_EDIT");
+    qputenv("GUIDANCE_WINDOWED_EDIT", "1");
+    const bool opened = page->enterReadWindow();
+    if (flag.isNull())
+      qunsetenv("GUIDANCE_WINDOWED_EDIT");
+    else
+      qputenv("GUIDANCE_WINDOWED_EDIT", flag);
+    check(opened, "editable viewport available for directional comparison");
+    middlePixels(a, a);
+    const auto startToEnd = middlePixels(a, b);
+    const auto endToStart = middlePixels(b, a);
+    check(page->viewpoint().windowed() && startToEnd == endToStart,
+          "same scroll fraction after measuring newly visible paragraphs");
+    page->leaveReadWindow();
+  }
   for (bool reverse : {false,true}) {
     QTextCursor range(body);
     range.setPosition(reverse ? b : a);

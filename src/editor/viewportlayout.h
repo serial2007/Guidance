@@ -163,8 +163,31 @@ public:
     return present(size, [&](Band band) { return flow.cover(position, y, band, true); });
   }
   bool seek(QSize size, int y, bool atEnd = false) {
+    const int previousMax = qMax(0, qCeil(height)-viewport.height());
+    const bool jump = current() && size == viewport && y > 0 && y < previousMax &&
+                      qAbs(y-offset) >= viewport.height();
     return present(size, [&](Band band) {
-      return atEnd ? flow.end(band) : flow.seek(y-flow.margin(), band);
+      if (atEnd)
+        return flow.end(band);
+      if (!flow.seek(y-flow.margin(), band))
+        return false;
+      if (!jump)
+        return true;
+      // A long thumb jump requests a fraction of the track. Measuring
+      // that destination changes the range itself. Resolve the same
+      // fraction against the corrected range before exposing any pixels.
+      // Small pixel scrolls and character anchors keep their own units.
+      int range = previousMax;
+      for (int pass = 0; pass < 3; ++pass) {
+        const int next = qMax(0, qCeil(flow.margin()+flow.estimatedHeight())-size.height());
+        if (next == range)
+          break;
+        range = next;
+        const int target = qFloor((y+0.5)*range/previousMax);
+        if (!flow.seek(target-flow.margin(), band))
+          return false;
+      }
+      return true;
     });
   }
   QSizeF documentSize() const override { return {qreal(viewport.width()), height}; }
