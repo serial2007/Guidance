@@ -93,7 +93,7 @@ int run(int argc, char **argv) {
             name, page->document()->blockCount(), handler, elapsed, (data.parse - data.formula)/1e6,
             data.formula/1e6, data.prepare/1e6, data.layout/1e6, data.history/1e6, data.paint/1e6,
             data.clones, data.grids, data.fine);
-    return elapsed;
+    return data;
   };
   const auto size = qBound(10, qEnvironmentVariableIntValue("GUIDANCE_LONG_K"), 1000);
   const auto body = sample(size * 1000);
@@ -123,7 +123,8 @@ int run(int argc, char **argv) {
   cursor.clearSelection();
   page->setTextCursor(cursor);
   app.processEvents();
-  frame("first", [&] { QTest::keyClick(page, Qt::Key_X); });
+  if (frame("first", [&] { QTest::keyClick(page, Qt::Key_X); }).clones)
+    return 9;
   frame("next", [&] { QTest::keyClick(page, Qt::Key_Y); });
   auto expected = body;
   auto visible = page->toPlainText();
@@ -136,6 +137,46 @@ int run(int argc, char **argv) {
   frame("save", [&] { saved = editor->currentMarkdown(); });
   if (saved != expected)
     return 7;
+
+  editor->loadFile(body, {});
+  auto *doc = page->document();
+  const auto heading = doc->find("002.3");
+  const auto item = QStringLiteral("保留原始时间顺序");
+  auto task = doc->find(item, heading.selectionEnd());
+  if (task.isNull() || !task.currentList())
+    return 10;
+  task.clearSelection();
+  page->setTextCursor(task);
+  app.processEvents();
+  frame("return", [&] { QTest::keyClick(page, Qt::Key_Return); });
+  QTest::keyClicks(page, "abc");
+  QInputMethodEvent composing(QStringLiteral("zhong"), {});
+  QApplication::sendEvent(page, &composing);
+  if (page->toPlainText().contains("zhong"))
+    return 11;
+  QInputMethodEvent commit;
+  commit.setCommitString(QStringLiteral("中文"));
+  frame("commit", [&] { QApplication::sendEvent(page, &commit); });
+  auto inserted = body;
+  inserted.insert(body.indexOf(item, body.indexOf("002.3")) + item.size(), "\n  - [ ] abc中文");
+  const auto edited = page->toPlainText();
+  QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
+  if (page->toPlainText() == edited)
+    return 12;
+  QTest::keyClick(page, Qt::Key_Y, Qt::ControlModifier);
+  if (page->toPlainText() != edited)
+    return 13;
+  frame("task-save", [&] { saved = editor->currentMarkdown(); });
+  if (saved != inserted) {
+    int diff = 0;
+    while (diff < saved.size() && diff < inserted.size() && saved[diff] == inserted[diff])
+      ++diff;
+    qWarning() << "first diff" << diff << saved.mid(qMax(0,diff-20),85) << inserted.mid(qMax(0,diff-20),85);
+    return 14;
+  }
+  editor->loadFile(saved, {});
+  if (page->toPlainText() != edited || editor->currentMarkdown() != inserted)
+    return 15;
   return 0;
 }
 } // namespace long_document_probe

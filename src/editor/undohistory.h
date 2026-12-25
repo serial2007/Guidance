@@ -144,6 +144,34 @@ private:
   std::optional<Version> serialized;
   QPointer<QTextDocument> doc;
   std::shared_ptr<QTextDocument> mirror;
+  // The baseline and the live history mirror initially share a document.
+  // Keep the inverse of the first write to each ordinary paragraph until
+  // serialization. Never patch through a split, list, table or external reader.
+  struct Deferred {
+    std::shared_ptr<QTextDocument> original;
+    QMap<int, State> inverse;
+    std::shared_ptr<QTextDocument> materialize() const {
+      if (inverse.isEmpty())
+        return original;
+      std::shared_ptr<QTextDocument> copy = Markdown::cloneDocument(original.get());
+      copy->setProperty("guidanceZoomFactor", original->property("guidanceZoomFactor"));
+      for (const auto &state : inverse)
+        state.restore(copy.get());
+      return copy;
+    }
+  };
+  std::weak_ptr<Deferred> pending;
+  bool writableMirror(int block, int before, int after) {
+    if (mirror.use_count() == 1)
+      return true;
+    const auto snapshot = pending.lock();
+    if (!snapshot || snapshot->original != mirror || mirror.use_count() != 2 ||
+        before != 1 || after != 1 || block < 0)
+      return false;
+    if (!snapshot->inverse.contains(block))
+      snapshot->inverse.insert(block, State::capture(mirror.get(), block, 0, 0));
+    return true;
+  }
   QStringList sourceLines;
   QList<State> past, future;
   int undoLimit = 50, redoLimit = 50;
@@ -240,7 +268,7 @@ private:
       origins.replace(pos, removed, added);
     if (local && source)
       syncSource(block, oldCount, newCount);
-    else if (local && mirror.use_count() == 1)
+    else if (local && writableMirror(block, oldCount, newCount))
       State::capture(doc, block, 0, 0, newCount, oldCount).restore(mirror.get());
     else
       sync();
@@ -294,8 +322,16 @@ public:
       edit->setTextCursor(c);
     }
   }
-  // While the editor retains this snapshot, sync() builds a fresh mirror
-  // instead of overwriting the original paragraphs with a local edit.
+  // An external reader always receives a stable snapshot. The editor alone
+  // can defer materializing the original until it actually needs an export.
+  std::function<std::shared_ptr<QTextDocument>()> deferredBaseline() {
+    if (!mirror)
+      return {};
+    auto value = std::make_shared<Deferred>();
+    value->original = mirror;
+    pending = value;
+    return [value] { return value->materialize(); };
+  }
   std::shared_ptr<QTextDocument> beforeEdit() const { return mirror; }
   bool automatic = false;
   [[nodiscard]] auto zoomScope() { return QScopedValueRollback<bool>(viewZoom, true); }
@@ -323,6 +359,7 @@ public:
     cleanup.stop();
     doc.clear();
     mirror.reset();
+    pending.reset();
     sourceLines.clear();
     origins = {};
     serialized.reset();

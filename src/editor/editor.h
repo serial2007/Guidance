@@ -231,12 +231,12 @@ private:
   // The source is authoritative. The export of the same unedited view
   // is a comparison baseline only, never a replacement for the source.
   SourceEdit::Baseline bodyBaseline;
-  std::shared_ptr<QTextDocument> uneditedBody;
+  std::function<std::shared_ptr<QTextDocument>()> uneditedBody;
   SourceFormat::Origins uneditedOrigins;
   void deferBodyExport() {
     // Reading and zooming do not need a Markdown round trip. Keep the
     // existing undo mirror until a real edit needs comparison on save.
-    uneditedBody = page->history.beforeEdit();
+    uneditedBody = page->history.deferredBaseline();
     uneditedOrigins = page->history.origins;
     bodyBaseline.reset(page->toPlainText(), {});
   }
@@ -6077,6 +6077,59 @@ private:
     return std::move(builder).commit();
   }
 
+  // A diff between two Qt exports can anchor a new item after the next
+  // item's indent and checkbox. Locate the split in the logical text first,
+  // then take the marker spelling from the original owner. Never borrow the
+  // following line's prefix, even if both tasks have identical text.
+  std::optional<QString> insertedListItem(const QString &text, const MarkdownCursorMap &map) const {
+    const auto &before = bodyBaseline.visible.text;
+    if (text.size() <= before.size())
+      return {};
+    const auto edits = bodyBaseline.edits(text);
+    if (edits.size() != 1 || edits.first().removed)
+      return {};
+    const auto &edit = edits.first();
+    const auto inserted = QStringView(text).sliced(edit.after, edit.added);
+    const int newline = inserted.indexOf(u'\n');
+    if (newline < 0 || inserted.lastIndexOf(u'\n') != newline)
+      return {};
+    const auto *doc = page->document();
+    // Identical separators can make the insertion appear on either side of
+    // the existing newline. Only accept a complete new sibling paragraph.
+    const auto block = doc->findBlock(edit.after + (newline == 0 ? 1 : 0));
+    const auto previous = block.previous();
+    if (!block.isValid() || !previous.isValid() || !block.textList() ||
+        previous.textList() != block.textList() || block.length() != edit.added ||
+        block.position() < edit.after || block.position() > edit.after+1)
+      return {};
+    const int split = block.position()-1;
+    if (split <= 0 || split > before.size() ||
+        QStringView(text).first(split) != QStringView(before).first(split) ||
+        QStringView(text).sliced(split+edit.added) != QStringView(before).sliced(split))
+      return {};
+    const auto gaps = TextDiff::changes(before, map.plain);
+    SourceEdit::SourceOffsets offsets(gaps.cbegin(), gaps.cend());
+    const auto left = map.sourceStart.value(offsets.locate(split-1, true), -1);
+    if (left < 0 || left >= markdown.size() || markdown.at(left) == '\n')
+      return {};
+    const int lineStart = markdown.lastIndexOf('\n', left)+1;
+    const int next = markdown.indexOf('\n', left);
+    const int lineEnd = next < 0 ? markdown.size() : next;
+    static const QRegularExpression prefix(R"(^([ \t]*[-+*][ \t]+)(?:\[([xX ])\]([ \t]+))?)");
+    const auto match = prefix.match(markdown.mid(lineStart, lineEnd-lineStart));
+    if (!match.hasMatch())
+      return {};
+    QString marker = match.captured(1);
+    using Marker = QTextBlockFormat::MarkerType;
+    const auto state = block.blockFormat().marker();
+    if (state != Marker::NoMarker)
+      marker += (state == Marker::Checked ? "[x]" : "[ ]") +
+                (match.hasCaptured(3) ? match.captured(3) : QStringLiteral(" "));
+    auto proposal = markdown;
+    proposal.insert(lineEnd, "\n" + marker + block.text());
+    return proposal;
+  }
+
   // Construct a proposal from aligned visible characters only. This path
   // has no document write access. Edit independently validates the result.
   std::optional<QString> formattedSource(const MarkdownCursorMap &map) const {
@@ -6352,13 +6405,16 @@ public:
           ? buildMarkdownCursorMap(markdown, true)
           : documentCursorMap();
       if (uneditedBody) {
-        bodyBaseline.exported = exportBody(uneditedBody.get(), uneditedOrigins);
-        uneditedBody.reset();
+        bodyBaseline.exported = exportBody(uneditedBody().get(), uneditedOrigins);
+        uneditedBody = {};
         uneditedOrigins = {};
       }
       QString nextHtml;
       const auto exported = exportBody(page->document(), page->history.origins, &nextHtml);
-      const auto projected = bodyBaseline.exported == exported
+      const auto sibling = insertedListItem(text, map);
+      const auto projected = sibling && rendersAsEdited(*sibling, exported)
+          ? SourceEdit::Projection{*sibling, true}
+          : bodyBaseline.exported == exported
           ? SourceEdit::Projection{markdown, true}
           : bodyBaseline.apply(markdown, text, exported,
             [&map](const QString &) { return map; },
@@ -6656,7 +6712,7 @@ public:
     if (!formulaPanel->isHidden())
       formulaPanel->dismiss();
     page->clearImageSelection();
-    uneditedBody.reset();
+    uneditedBody = {};
     uneditedOrigins = {};
     contentDirty = false;
     loading = true;
