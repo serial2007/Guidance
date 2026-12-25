@@ -5210,7 +5210,7 @@ public:
       page->reflowLayout();
       updateContext();
     };
-    page->enforceListMarkerFonts = [this] { applyListMarkerFonts(); };
+    page->enforceListMarkerFonts = [this](QTextBlock block) { applyListMarkerFonts(block); };
     applyGlobal(true);
     auto *navLayout = new QVBoxLayout(navPane);
     navLayout->setContentsMargins(0, 0, 0, 0);
@@ -6482,11 +6482,24 @@ public:
               return;
           }
         }
+        // A known sibling insertion has a local boundary. A failed mapping
+        // cannot authorize normalizing any other list in the document.
+        if (sibling) {
+          contentDirty = true;
+          const auto change = bodyBaseline.edits(text).first();
+          const int line = page->document()->findBlock(change.after).blockNumber() + 1;
+          QToolTip::showText(page->viewport()->mapToGlobal(page->cursorRect().bottomLeft()),
+              QStringLiteral("第 %1 段附近的列表修改无法安全映射到原文，已保留未保存的编辑。").arg(line),
+              page->viewport());
+          return;
+        }
         // Editor-issued whole-view grant: Edit validates it and always has a
         // complete source range to publish, so this closes the save path.
         commitWholeSource(exported, nextHtml);
       };
       saveBody();
+      if (contentDirty)
+        return false;
       bodyBaseline.reset(text, exported);
     }
     (inSource() ? sourceHistory : page->history).markSerialized(SourceEdit::Edit::version(committed));

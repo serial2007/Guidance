@@ -914,7 +914,7 @@ public:
       Readings::annotate(inserted, readingLanguage(), Readings::Action::Typed, readingCategories());
   }
   std::function<void(const QTextBlock &)> afterInput;
-  std::function<void()> enforceListMarkerFonts;
+  std::function<void(QTextBlock)> enforceListMarkerFonts;
   std::function<void()> afterUndoRedo;
   std::function<void()> leaveInline;
   const Rendering::viewpoint &viewpoint() const { return surface; }
@@ -1940,7 +1940,8 @@ public:
   }
   static bool ordinaryRange(QTextBlock first, int end) {
     for (auto b = first; b.isValid(); b = b.next()) {
-      if (!Markdown::bodyLine(b) || b.blockFormat().intProperty(BlockMeta::ChineseIndent))
+      if ((!Markdown::bodyLine(b) && !(b.textList() && Markdown::proseBlock(b))) ||
+          b.blockFormat().intProperty(BlockMeta::ChineseIndent))
         return false;
       for (auto it = b.begin(); !it.atEnd(); ++it)
         if (!Markdown::supportsScriptFont(it.fragment().charFormat()))
@@ -1959,6 +1960,11 @@ public:
     auto first = std::exchange(dirtyFirst, {});
     auto last = std::exchange(dirtyLast, {});
     QScopedValueRollback<bool> guard(history.automatic, true);
+    // A formatting command can change the leading run without inserting a
+    // character. Keep the marker in sync on the same range as the line grid.
+    if (enforceListMarkerFonts && first.textList())
+      for (auto b = first; b.isValid() && b != last.next(); b = b.next())
+        enforceListMarkerFonts(b);
     stabilizeBodyLines(first, last.next());
   }
   void updateCodeGutter() {
@@ -2001,7 +2007,7 @@ public:
     renumberCode = false;
     QScopedValueRollback<bool> layoutGuard(history.automatic, true);
     if (enforceListMarkerFonts)
-      enforceListMarkerFonts();
+      enforceListMarkerFonts({});
     const int vpW = qMax(1, viewport()->width());
     const int side = desiredSideMargin(vpW);
     currentSide = side;
@@ -2814,7 +2820,9 @@ public:
         return;
       }
       const auto old = history.previousBlock(pos);
-      const auto last = document()->findBlock(pos + added);
+      int oldEnd = pos + removed, newEnd = pos + added;
+      EditHistory::trimListBoundary(old, oldEnd, b, newEnd);
+      const auto last = document()->findBlock(newEnd);
       if ((mayHaveObjects && (b.text().contains(QChar::ObjectReplacementCharacter) ||
                               (old.isValid() && old.text().contains(QChar::ObjectReplacementCharacter)))) ||
           (b.previous().isValid() && QTextCursor(b.previous()).currentTable()) ||
@@ -2826,10 +2834,15 @@ public:
       // Restrict ordinary edits to the touched paragraphs. Deleting a
       // table, image, list or fence can change the layout outside the edit.
       if (!forceFullRelayout && currentSide >= 0 && !codeCheckTimer.isActive() &&
-          (!layoutTimer.isActive() || (dirtyFirst == b && dirtyLast == last)) &&
+          (!layoutTimer.isActive() || (dirtyFirst == b && dirtyLast == last) ||
+           (b.textList() && dirtyFirst == b && dirtyLast.isValid() &&
+            dirtyLast.blockNumber() <= last.blockNumber())) &&
           old.isValid() && last.isValid() &&
           (old.document()->blockCount() == document()->blockCount() || numberedFences.isEmpty()) &&
-          ordinaryRange(old, pos + removed) && ordinaryRange(b, pos + added)) {
+          ordinaryRange(old, oldEnd) && ordinaryRange(b, newEnd) &&
+          ((!old.textList() && !b.textList()) ||
+           EditHistory::sameGroup(old, EditHistory::extent(old, oldEnd),
+                                  b, EditHistory::extent(b, newEnd)))) {
         dirtyFirst = b;
         dirtyLast = last;
         layoutTimer.start(0);
@@ -4870,7 +4883,7 @@ public:
       }
     }
     if (lineBreak && !splitBody && enforceListMarkerFonts)
-      enforceListMarkerFonts();
+      enforceListMarkerFonts(dirtyFirst.isValid() ? textCursor().block() : QTextBlock());
     {
       const QTextBlock current = textCursor().block();
       applyMonoMetrics(current);

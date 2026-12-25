@@ -9,11 +9,64 @@ static void check(bool ok, const char *name) {
     exit(1);
   }
 }
+
+static void listHistory() {
+  QTextEdit view;
+  auto *doc = view.document();
+  QTextCursor cursor(doc);
+  cursor.insertText("opening");
+  cursor.insertBlock();
+  auto *group = cursor.createList(QTextListFormat::ListDecimal);
+  cursor.insertText("first");
+  cursor.insertBlock();
+  cursor.insertText("xy");
+  QTextCharFormat strong;
+  strong.setFontWeight(QFont::Bold);
+  cursor.insertText("紅葉", strong);
+  cursor.insertBlock();
+  cursor.insertText("third");
+  const auto original = doc->toPlainText();
+  const auto middle = group->item(1);
+  const auto position = middle.position()+2;
+  UndoHistory history;
+  history.bind(doc);
+  auto baseline = history.deferredBaseline();
+  auto verify = [](const QTextDocument *d, int count, int styledItem) {
+    auto *list = d->findBlockByNumber(1).textList();
+    check(list && list->count() == count && list->format().style() == QTextListFormat::ListDecimal,
+          "list identity and numbering");
+    for (int i = 0; i < count; ++i)
+      check(list->item(i).blockNumber() == i+1, "contiguous siblings");
+    auto styled = d->find("紅葉");
+    check(!styled.isNull() && styled.block() == list->item(styledItem) &&
+          styled.charFormat().fontWeight() == QFont::Bold, "list run formatting");
+  };
+  cursor.setPosition(position);
+  cursor.insertBlock();
+  const auto split = doc->toPlainText();
+  verify(doc, 4, 2);
+  verify(history.beforeEdit().get(), 4, 2);
+  check(baseline()->toPlainText() == original, "baseline before split");
+  verify(baseline().get(), 3, 1);
+  check(history.step(&view, false) && doc->toPlainText() == original, "undo split");
+  verify(doc, 3, 1);
+  check(history.step(&view, true) && doc->toPlainText() == split, "redo split");
+  verify(doc, 4, 2);
+  cursor.setPosition(position+1);
+  cursor.deletePreviousChar();
+  check(doc->toPlainText() == original, "join list items");
+  verify(doc, 3, 1);
+  check(history.step(&view, false) && doc->toPlainText() == split, "undo join");
+  verify(doc, 4, 2);
+  check(history.step(&view, true) && doc->toPlainText() == original, "redo join");
+  verify(doc, 3, 1);
+}
 int run(int argc, char **argv) {
   QTemporaryDir root;
   qputenv("XDG_CONFIG_HOME", root.path().toUtf8());
   qputenv("XDG_DATA_HOME", root.path().toUtf8());
   QApplication app(argc, argv);
+  listHistory();
   preferences().setValue("undoLimit", 3);
   preferences().setValue("redoLimit", 2);
   preferences().setValue("zoom", 6);

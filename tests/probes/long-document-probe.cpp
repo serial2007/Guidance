@@ -148,7 +148,9 @@ int run(int argc, char **argv) {
   task.clearSelection();
   page->setTextCursor(task);
   app.processEvents();
-  frame("return", [&] { QTest::keyClick(page, Qt::Key_Return); });
+  const auto split = frame("return", [&] { QTest::keyClick(page, Qt::Key_Return); });
+  if (split.clones || split.grids >= doc->blockCount())
+    return 16;
   QTest::keyClicks(page, "abc");
   QInputMethodEvent composing(QStringLiteral("zhong"), {});
   QApplication::sendEvent(page, &composing);
@@ -156,7 +158,9 @@ int run(int argc, char **argv) {
     return 11;
   QInputMethodEvent commit;
   commit.setCommitString(QStringLiteral("中文"));
-  frame("commit", [&] { QApplication::sendEvent(page, &commit); });
+  const auto typed = frame("commit", [&] { QApplication::sendEvent(page, &commit); });
+  if (typed.clones || typed.grids >= doc->blockCount())
+    return 17;
   auto inserted = body;
   inserted.insert(body.indexOf(item, body.indexOf("002.3")) + item.size(), "\n  - [ ] abc中文");
   const auto edited = page->toPlainText();

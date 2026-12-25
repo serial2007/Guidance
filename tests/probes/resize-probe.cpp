@@ -75,10 +75,10 @@ int run(int argc, char **argv) {
   const auto initialRevision = page->document()->revision();
   const auto original = page->enforceListMarkerFonts;
   int passes = 0;
-  page->enforceListMarkerFonts = [&] {
+  page->enforceListMarkerFonts = [&](QTextBlock block) {
     ++passes;
     if (original)
-      original();
+      original(block);
   };
   auto drag = [&](bool horizontal) {
     passes = 0;

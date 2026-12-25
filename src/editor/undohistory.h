@@ -6,6 +6,55 @@
 #include <type_traits>
 
 namespace EditHistory {
+// Only splice a contiguous run inside the same logical list. Qt's object
+// indices are local to each document, so never compare or copy those indices.
+inline int extent(QTextBlock first, int end) {
+  if (!first.isValid())
+    return 0;
+  const auto *list = first.textList();
+  int count = 0;
+  for (auto b = first; b.isValid(); b = b.next()) {
+    if (b.textList() != list || QTextCursor(b).currentFrame() != b.document()->rootFrame() ||
+        (list && b.text().contains(QChar::ObjectReplacementCharacter)))
+      break;
+    ++count;
+    if (end < b.position() + b.length())
+      return count;
+  }
+  return 0;
+}
+inline bool sameGroup(QTextBlock old, int before, QTextBlock now, int after) {
+  if (!before || !after || old.blockNumber() != now.blockNumber() ||
+      old.position() != now.position() ||
+      old.document()->blockCount() - before != now.document()->blockCount() - after)
+    return false;
+  const auto *a = old.textList(), *b = now.textList();
+  if (!a || !b)
+    return a == b;
+  return a->format() == b->format() && a->itemNumber(old) == b->itemNumber(now) &&
+         a->count() - before == b->count() - after;
+}
+
+// Qt may report the separator after the last list item as part of a
+// renumbering. Exclude that separator only when the following root paragraph
+// is the same on both sides, including its implicit character style.
+inline void trimListBoundary(QTextBlock old, int &oldEnd, QTextBlock now, int &newEnd) {
+  if (!old.isValid() || !now.isValid() || !old.textList() || !now.textList() ||
+      oldEnd <= old.position() || newEnd <= now.position())
+    return;
+  const auto a = old.document()->findBlock(oldEnd), b = now.document()->findBlock(newEnd);
+  if (a.isValid() && b.isValid() && a.position() == oldEnd && b.position() == newEnd &&
+      !a.textList() && !b.textList() &&
+      a.previous().textList() == old.textList() && b.previous().textList() == now.textList() &&
+      QTextCursor(a).currentFrame() == old.document()->rootFrame() &&
+      QTextCursor(b).currentFrame() == now.document()->rootFrame() &&
+      a.blockFormat() == b.blockFormat() && QTextCursor(a).blockCharFormat() == QTextCursor(b).blockCharFormat() &&
+      a.text() == b.text()) {
+    --oldEnd;
+    --newEnd;
+  }
+}
+
 constexpr bool needsMirror(bool viewZoom, bool automatic, bool sameLength) {
   return !viewZoom || !automatic || !sameLength;
 }
@@ -83,6 +132,12 @@ private:
     int literalStart = -1, delimiterWidth = 0;
     std::optional<Version> version;
     std::optional<Version> serialized;
+    struct Item {
+      QTextBlockFormat format;
+      QTextCharFormat initial;
+      QList<QPair<QString, QTextCharFormat>> runs;
+    };
+    QList<Item> items;
 
     static QTextCursor range(QTextDocument *doc, int block, int count) {
       QTextCursor c(doc);
@@ -99,25 +154,53 @@ private:
                          int count = 1, int replaceCount = 1) {
       const auto c = range(doc, block, count);
       const QTextCursor first(doc->findBlock(c.selectionStart()));
+      if (block >= 0 && first.currentList()) {
+        State state{block, count, replaceCount, {}, {}, {}, anchor, pos};
+        auto b = first.block();
+        for (int i = 0; i < count; ++i, b = b.next()) {
+          Item item{b.blockFormat(), QTextCursor(b).blockCharFormat(), {}};
+          for (auto it = b.begin(); !it.atEnd(); ++it)
+            item.runs.append({it.fragment().text(), it.fragment().charFormat()});
+          state.items.append(std::move(item));
+        }
+        return state;
+      }
       return {block, count, replaceCount, QTextDocumentFragment(c), first.blockFormat(),
               first.blockCharFormat(), anchor, pos, Markdown::LeadingList::capture(first.block())};
     }
     void restore(QTextDocument *doc) const {
       auto c = range(doc, block, replaceCount);
+      const int index = c.blockFormat().objectIndex();
       c.beginEditBlock();
       c.removeSelectedText();
-      if (block < 0 && c.currentList())
-        c.setBlockFormat(QTextBlockFormat());
-      if (!content.isEmpty())
-        c.insertFragment(content);
-      QTextCursor first(block < 0 ? doc->begin() : doc->findBlockByNumber(block));
-      // Lists acquire a fresh object index when their fragment is inserted.
-      auto bf = format;
-      bf.setObjectIndex(first.blockFormat().objectIndex());
-      first.setBlockFormat(bf);
-      leadingList.restore(doc);
-      if (!first.currentTable())
-        first.setBlockCharFormat(initial);
+      if (!items.isEmpty()) {
+        // Inserting a list fragment would start a new list, resetting the
+        // numbering and detaching siblings outside the edited range.
+        for (const auto &item : items) {
+          auto bf = item.format;
+          bf.setObjectIndex(index);
+          if (&item == &items.first()) {
+            c.setBlockFormat(bf);
+            c.setBlockCharFormat(item.initial);
+          } else {
+            c.insertBlock(bf, item.initial);
+          }
+          for (const auto &run : item.runs)
+            c.insertText(run.first, run.second);
+        }
+      } else {
+        if (block < 0 && c.currentList())
+          c.setBlockFormat(QTextBlockFormat());
+        if (!content.isEmpty())
+          c.insertFragment(content);
+        QTextCursor first(block < 0 ? doc->begin() : doc->findBlockByNumber(block));
+        auto bf = format;
+        bf.setObjectIndex(first.blockFormat().objectIndex());
+        first.setBlockFormat(bf);
+        leadingList.restore(doc);
+        if (!first.currentTable())
+          first.setBlockCharFormat(initial);
+      }
       // Undoing automatic conversion means the user chose literal syntax.
       // Mark only the restored delimiters, leaving the enclosed runs intact.
       if (literalStart >= 0 && position > literalStart && position < doc->characterCount()) {
@@ -145,18 +228,18 @@ private:
   QPointer<QTextDocument> doc;
   std::shared_ptr<QTextDocument> mirror;
   // The baseline and the live history mirror initially share a document.
-  // Keep the inverse of the first write to each ordinary paragraph until
-  // serialization. Never patch through a split, list, table or external reader.
+  // Replay inverses in reverse order, so split/join positions always name
+  // the right paragraphs. External readers still own immutable snapshots.
   struct Deferred {
     std::shared_ptr<QTextDocument> original;
-    QMap<int, State> inverse;
+    QList<State> inverse;
     std::shared_ptr<QTextDocument> materialize() const {
       if (inverse.isEmpty())
         return original;
       std::shared_ptr<QTextDocument> copy = Markdown::cloneDocument(original.get());
       copy->setProperty("guidanceZoomFactor", original->property("guidanceZoomFactor"));
-      for (const auto &state : inverse)
-        state.restore(copy.get());
+      for (auto it = inverse.crbegin(); it != inverse.crend(); ++it)
+        it->restore(copy.get());
       return copy;
     }
   };
@@ -166,10 +249,12 @@ private:
       return true;
     const auto snapshot = pending.lock();
     if (!snapshot || snapshot->original != mirror || mirror.use_count() != 2 ||
-        before != 1 || after != 1 || block < 0)
+        block < 0 || snapshot->inverse.size() >= undoLimit)
       return false;
-    if (!snapshot->inverse.contains(block))
-      snapshot->inverse.insert(block, State::capture(mirror.get(), block, 0, 0));
+    auto &journal = snapshot->inverse;
+    if (journal.isEmpty() || before != 1 || after != 1 ||
+        journal.constLast().block != block || journal.constLast().replaceCount != 1)
+      journal.append(State::capture(mirror.get(), block, 0, 0, before, after));
     return true;
   }
   QStringList sourceLines;
@@ -222,24 +307,13 @@ private:
     // A split, join or paste replaces a contiguous run of paragraphs.
     // Keep the old and new extents separately so undo and redo also work
     // when the first or last paragraph is empty.
-    auto extent = [](QTextBlock first, int end) {
-      int count = 0;
-      for (auto b = first; b.isValid(); b = b.next()) {
-        if (b.textList() || QTextCursor(b).currentFrame() != b.document()->rootFrame())
-          break;
-        ++count;
-        if (end < b.position() + b.length())
-          return count;
-      }
-      return 0;
-    };
-    const int newCount = extent(after, pos + added);
+    int oldEnd = pos + removed, newEnd = pos + added;
+    EditHistory::trimListBoundary(before, oldEnd, after, newEnd);
+    const int newCount = EditHistory::extent(after, newEnd);
     const int oldCount = source ? int(sourceLines.size()) - doc->blockCount() + newCount
-                                : extent(before, pos + removed);
-    const bool local = !resizing && oldCount && newCount &&
-        (source || (before.blockNumber() == after.blockNumber() &&
-        before.position() == after.position() &&
-        mirror->blockCount() - oldCount == doc->blockCount() - newCount));
+                                : EditHistory::extent(before, oldEnd);
+    const bool local = !resizing && oldCount > 0 && newCount > 0 &&
+        (source || EditHistory::sameGroup(before, oldCount, after, newCount));
     const int block = local ? after.blockNumber() : -1;
     if (!automatic) {
       // Qt coalesces consecutive keystrokes without another undoCommandAdded.
@@ -444,6 +518,12 @@ public:
         inverse.position = cursor.position();
         inverse.version = swapVersion(*target.version, target.anchor, target.position);
         return inverse.version.has_value();
+      }
+      if (!target.items.isEmpty()) {
+        const auto first = doc->findBlockByNumber(target.block);
+        const auto last = doc->findBlockByNumber(target.block + target.replaceCount - 1);
+        if (!first.textList() || EditHistory::extent(first, last.position()) != target.replaceCount)
+          return false;
       }
       inverse = State::capture(doc, target.block, cursor.anchor(), cursor.position(),
                                target.replaceCount, target.count);
