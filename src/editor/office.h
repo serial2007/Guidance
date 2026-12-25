@@ -1,6 +1,7 @@
 #pragma once
 #include "editor/choicebox.h"
 #include "editor/blocksummary.h"
+#include "editor/batchprogress.h"
 #include "editor/formattoolbar.h"
 #include "document/readings.h"
 #include "editor/exportlayout.h"
@@ -21,10 +22,11 @@ public:
     // Called only after opening a matching file with a write lock.
     std::function<int()> replaceAll;
     Target target = BodyOnly;
+    std::function<bool()> beginCommit;
   };
   struct FileResult {
     QString title;
-    bool wrapped = false, titleHit = false;
+    bool wrapped = false, titleHit = false, canceled = false;
     int replacements = 0, files = 0, skipped = 0;
   };
   std::function<QString()> currentEntryId, currentEntryName;
@@ -1112,9 +1114,10 @@ public:
   bool searchCurrentEntry() const {
     return !crossFiles->isChecked() || searchPrivateEntries() || !currentEntryPrivate();
   }
-  FileResult scanFiles(bool backwards, FileSearch::Target target, std::function<int()> replace = {}) {
+  FileResult scanFiles(bool backwards, FileSearch::Target target, std::function<int()> replace = {},
+                       std::function<bool()> beginCommit = {}) {
     QScopedValueRollback<bool> guard(searchingFiles, true);
-    return searchFiles({searchPattern, scopeRoot, backwards, searchPrivateEntries(), std::move(replace), target});
+    return searchFiles({searchPattern, scopeRoot, backwards, searchPrivateEntries(), std::move(replace), target, std::move(beginCommit)});
   }
   void resetSearchHit() {
     atTitle = false;
@@ -1164,35 +1167,87 @@ public:
   int lastPosition() const {
     return selectionOnly() ? rangeEnd.position() : activeDocument()->characterCount() - 1;
   }
-  int replaceMatches(QTextCursor &c, int end, bool all) {
-    // Qt reports a grouped edit as one contiguous change. Track the
-    // individual replacements so untouched source keeps its cached CSS.
+  using Matches = QVector<Logical::Span>;
+  // The source mapping is a sorted sequence of surviving runs. Subtract
+  // all disjoint matches in one merge instead of rebuilding it per match.
+  static void remapMatches(SourceFormat::Origins &origins, const Matches &hits, int length) {
+    QList<SourceFormat::Origins::Run> result;
+    int i = 0, shift = 0;
+    for (const auto &run : std::as_const(origins.runs)) {
+      int pos = run.start;
+      const int end = pos + run.length;
+      auto keep = [&](int stop) {
+        if (stop > pos)
+          result.append({pos + shift, run.original + pos-run.start, stop-pos});
+      };
+      while (i < hits.size() && hits[i].first < end) {
+        const auto hit = hits[i];
+        keep(hit.first);
+        pos = qMax(pos, hit.end);
+        if (hit.end > end)
+          break;
+        shift += length - hit.length();
+        ++i;
+      }
+      keep(end);
+    }
+    origins.runs = std::move(result);
+  }
+  int applyMatches(QTextCursor &c, const Matches &hits, const QString &value) {
+    if (hits.isEmpty())
+      return 0;
     auto *origins = sourceOrigins();
     auto mapped = origins ? *origins : SourceFormat::Origins{};
+    if (origins)
+      remapMatches(mapped, hits, value.size());
     auto edit = c;
     edit.beginEditBlock();
-    const auto value = replacement->text();
-    int count = 0;
-    do {
-      const int start = c.selectionStart(), length = c.selectionEnd() - start;
+    int delta = 0;
+    for (const auto &hit : hits) {
+      c.setPosition(hit.first + delta);
+      c.setPosition(hit.end + delta, QTextCursor::KeepAnchor);
       const auto format = c.document() == page->document() ? Formatting::replacementFormat(c) : std::nullopt;
       if (format)
         c.insertText(value, *format);
       else
         c.insertText(value);
-      const int added = c.position() - start;
-      if (origins)
-        mapped.replace(start, length, added);
-      end += added - length;
-      ++count;
-      if (!all || c.position() >= end)
-        break;
-      c = searchPattern.find(edit.document(), c.position());
-    } while (!c.isNull() && c.selectionEnd() <= end);
+      delta = c.position() - hit.end;
+    }
     edit.endEditBlock();
     if (origins)
       *origins = std::move(mapped);
-    return count;
+    return hits.size();
+  }
+  bool planMatches(Matches &hits, bool cancellable) {
+    const int start = firstPosition(), end = lastPosition();
+    QPointer<QTextDocument> doc = activeDocument();
+    const auto revision = doc->revision();
+    const auto pattern = searchPattern;
+    BatchProgress progress(window(), "正在查找替换位置…", end-start, cancellable && end-start >= 32768);
+    auto advance = [&](int pos, bool force = false) {
+      return progress.advance(pos-start, force) && doc && doc == activeDocument() &&
+             doc->revision() == revision && !page->isReadOnly();
+    };
+    if (!advance(start, true))
+      return false;
+    for (auto b = doc->findBlock(start); b.isValid() && b.position() < end; b = b.next()) {
+      const int base = b.position();
+      auto text = b.text();
+      text.replace(QChar::Nbsp, QChar::Space); // QTextDocument::find semantics
+      int from = qMax(0, start-base), length = 0;
+      while (from < text.size()) {
+        const auto pos = pattern.findIn(text, from, &length);
+        if (pos < 0 || length <= 0 || base+pos+length > end)
+          break;
+        from = int(pos) + length;
+        hits.append({base+int(pos), base+from});
+        if (!(hits.size() % 128) && !advance(base+from))
+          return false;
+      }
+      if (!advance(qMin(end, base+b.length())))
+        return false;
+    }
+    return advance(end, true);
   }
   void find(bool backwards = false, bool replace = false, bool preferTitle = false) {
     if (!readyToSearch() || (replace && page->isReadOnly()))
@@ -1226,7 +1281,7 @@ public:
     bool replaced = false;
     if (here && replace && inside && c.hasSelection() && !c.hasComplexSelection() &&
         searchPattern.matches(c.selectedText())) {
-      replaceMatches(c, lastPosition(), false);
+      applyMatches(c, {{c.selectionStart(), c.selectionEnd()}}, replacement->text());
       setActiveCursor(c);
       if (centerActive)
         centerActive();
@@ -1281,23 +1336,46 @@ public:
     if (!readyToSearch() || page->isReadOnly())
       return;
     resetSearchHit();
-    const auto replaceHere = [this] {
-      auto c = searchPattern.find(activeDocument(), firstPosition());
-      if (c.isNull() || c.selectionEnd() > lastPosition())
-        return 0;
-      return replaceMatches(c, lastPosition(), true);
+    const auto value = replacement->text();
+    QPointer<QTextDocument> origin = activeDocument();
+    const int revision = origin->revision();
+    Matches localHits;
+    if (searchCurrentEntry() && !planMatches(localHits, true)) {
+      searchNotice->setText("已取消，未修改内容");
+      return;
+    }
+    int local = 0, position = 0, anchor = 0;
+    auto beginCommit = [&] {
+      if (!origin || origin != activeDocument() || origin->revision() != revision || page->isReadOnly())
+        return false;
+      QTextCursor edit(origin);
+      local = applyMatches(edit, localHits, value);
+      position = activeCursor().position();
+      anchor = activeCursor().anchor();
+      return true;
     };
-    const int local = searchCurrentEntry() ? replaceHere() : 0;
     FileResult result;
     if (crossFiles->isChecked()) {
-      const auto old = activeCursor();
-      const int position = old.position(), anchor = old.anchor();
-      result = scanFiles(false, FileSearch::BodyOnly, replaceHere);
+      auto replaceHere = [&] {
+        Matches hits;
+        if (!planMatches(hits, false))
+          return 0;
+        QTextCursor edit(activeDocument());
+        return applyMatches(edit, hits, value);
+      };
+      result = scanFiles(false, FileSearch::BodyOnly, replaceHere, beginCommit);
+      if (result.canceled) {
+        searchNotice->setText("已取消，未修改内容");
+        return;
+      }
       const int limit = lastPosition();
       QTextCursor restored(activeDocument());
       restored.setPosition(qMin(anchor, limit));
       restored.setPosition(qMin(position, limit), QTextCursor::KeepAnchor);
       setActiveCursor(restored);
+    } else if (!beginCommit()) {
+      searchNotice->setText("文档已更改，替换已取消");
+      return;
     }
     auto message = QString("已替换 %1 处").arg(local + result.replacements);
     if (crossFiles->isChecked())

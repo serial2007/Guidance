@@ -373,6 +373,48 @@ int run(int argc, char **argv) {
   value->setText("替换");
   click("全部替换");
   check(source->toPlainText() == "发 替换 替换 发", "many-to-one matches within selection");
+  scope->setCurrentText("当前文件");
+  const auto large = QStringLiteral("保留🌱 key 一行原始内容 abcdefg\n\n").repeated(2000);
+  for (bool raw : {true, false}) {
+    editor->showSource(raw);
+    editor->loadFile(large, {});
+    app.processEvents();
+    auto *doc = raw ? source->document() : page->document();
+    auto range = doc->find("key");
+    range.setPosition(range.anchor()+120);
+    range.setPosition(7, QTextCursor::KeepAnchor);
+    if (raw) source->setTextCursor(range); else page->setTextCursor(range);
+    const auto text = doc->toRawText();
+    const auto old = editor->currentMarkdown();
+    const auto revision = doc->revision();
+    const auto undo = page->history.canUndo();
+    const auto redo = page->history.canRedo();
+    needle->setText("key");
+    value->setText("other");
+    bool canceled = false;
+    QTimer::singleShot(0, &window, [&] {
+      if (auto *p = window.findChild<QProgressDialog *>("guidanceBatchProgress")) {
+        canceled = p->isVisible();
+        p->cancel();
+      }
+    });
+    click("全部替换");
+    app.processEvents();
+    const auto now = raw ? source->textCursor() : page->textCursor();
+    check(canceled && notice->text().contains("已取消"), "cancel visible replacement progress");
+    check(doc->revision() == revision && doc->toRawText() == text && editor->currentMarkdown() == old &&
+          now.anchor() == range.anchor() && now.position() == range.position() && !editor->hasPendingEdits() &&
+          page->history.canUndo() == undo && page->history.canRedo() == redo, "cancel preserves document state");
+    click("全部替换");
+    check(doc->toPlainText().count("other") == 2000 && !doc->toPlainText().contains("key"), "large replacement");
+    action("撤销");
+    check(doc->toRawText() == text && editor->currentMarkdown() == old, "replacement undo is atomic");
+  }
+  editor->showSource(true);
+  window.activateWindow();
+  source->setFocus();
+  check(QTest::qWaitFor([&] { return source->hasFocus(); }), "focus after progress");
+  scope->setCurrentText("选区");
   variants->click();
   cross->click();
   includePrivate->click();

@@ -3245,7 +3245,13 @@ class NotebookWindow : public QMainWindow {
       return result;
     FullText::Reader reader(QFileInfo(path).absoluteDir(), query.pattern.needle(), false, privateView);
     const bool backwards = query.backwards;
+    QList<Item *> pending;
+    BatchProgress progress(this, "正在检查替换范围…", order.size(), bool(query.replaceAll) && order.size() >= 16);
     for (int step = 1; step < order.size(); ++step) {
+      if (!progress.advance(step, step == 1)) {
+        result.canceled = true;
+        return result;
+      }
       index += backwards ? -1 : 1;
       if (index < 0 || index >= order.size()) {
         index = backwards ? order.size() - 1 : 0;
@@ -3269,16 +3275,7 @@ class NotebookWindow : public QMainWindow {
       if (!body && !title)
         continue;
       if (query.replaceAll) {
-        // Use the normal editor, lock, history and save path. Do not select
-        // intermediate entries in the tree or add them to recent files.
-        select(item, origin);
-        if (active != item || text->isReadOnly()) {
-          ++result.skipped;
-          continue;
-        }
-        const int count = query.replaceAll();
-        result.replacements += count;
-        result.files += count > 0;
+        pending.append(item);
         continue;
       }
       const auto before = location();
@@ -3293,6 +3290,25 @@ class NotebookWindow : public QMainWindow {
       if (result.title.isEmpty())
         result.title = "未命名";
       return result;
+    }
+    if (query.replaceAll) {
+      if (!progress.advance(order.size(), true) || active != origin ||
+          (query.beginCommit && !query.beginCommit())) {
+        result.canceled = true;
+        return result;
+      }
+      // No event delivery or cancellation after the first write. Retain
+      // the normal per-file lock, edit history and serialization checks.
+      for (auto *item : std::as_const(pending)) {
+        select(item, origin);
+        if (active != item || text->isReadOnly()) {
+          ++result.skipped;
+          continue;
+        }
+        const int count = query.replaceAll();
+        result.replacements += count;
+        result.files += count > 0;
+      }
     }
     if (active != origin)
       select(origin, origin);
