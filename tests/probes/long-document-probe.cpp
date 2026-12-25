@@ -158,7 +158,8 @@ int run(int argc, char **argv) {
     if ((editor = dynamic_cast<Editor *>(widget)))
       break;
   auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
-  if (!page || !editor)
+  auto *source = window.findChild<QMarkdownTextEdit *>();
+  if (!page || !editor || !source)
     return 2;
   auto frame = [&](const char *name, auto action) {
     LayoutTrace::Sample data;
@@ -170,7 +171,7 @@ int run(int argc, char **argv) {
     const double handler = timer.nsecsElapsed() / 1e6;
     app.processEvents();
     app.processEvents();
-    page->viewport()->grab();
+    (editor->inSource() ? source->viewport() : page->viewport())->grab();
     const double elapsed = timer.nsecsElapsed() / 1e6;
     fprintf(stderr, "FRAME %s blocks=%d handler=%.2f frame=%.2f parse=%.2f formula=%.2f prepare=%.2f layout=%.2f mirror=%.2f paint=%.2f clones=%d grids=%d fine=%d firstPaint=%.2f leaves=%d partitions=%d\n",
             name, page->document()->blockCount(), handler, elapsed, (data.parse - data.formula)/1e6,
@@ -267,6 +268,21 @@ int run(int argc, char **argv) {
       qFatal("rewrap traversed the document or lost the anchor");
   }
   page->setFocus();
+  const auto travel = frame("window-edges", [&] {
+    QTest::keyClick(page, Qt::Key_Home, Qt::ControlModifier);
+    if (page->textCursor().position() || page->textCursor().hasSelection())
+      qFatal("Ctrl+Home did not reach origin");
+    QTest::keyClick(page, Qt::Key_End, Qt::ControlModifier | Qt::ShiftModifier);
+    if (page->textCursor().anchor() || page->textCursor().position() != original->characterCount()-1)
+      qFatal("extend selection to end");
+    QTest::keyClick(page, Qt::Key_End, Qt::ControlModifier);
+    QTest::keyClick(page, Qt::Key_Home, Qt::ControlModifier | Qt::ShiftModifier);
+    if (page->textCursor().position() || page->textCursor().anchor() != original->characterCount()-1)
+      qFatal("reverse selection to beginning");
+  });
+  if (travel.grids || travel.clones || travel.partitions || travel.leaves > 100)
+    qFatal("navigation laid out the selection");
+  checkWindow();
   const auto select = frame("window-all", [&] { QTest::keyClick(page, Qt::Key_A, Qt::ControlModifier); });
   if (select.grids || select.clones || select.partitions || select.leaves > 64)
     qFatal("select all requested offscreen layout");
@@ -318,6 +334,16 @@ int run(int argc, char **argv) {
       qFatal("windowed edit unavailable");
   };
   enterEditing();
+  const int originalPoint = page->textCursor().position();
+  const auto extend = frame("window-arrows", [&] {
+    QTest::keyClick(page, Qt::Key_Left, Qt::ShiftModifier);
+    if (page->textCursor().anchor() != originalPoint || page->textCursor().position() != originalPoint-1)
+      qFatal("local Shift+Left changed the wrong endpoint");
+    QTest::keyClick(page, Qt::Key_Right, Qt::ShiftModifier);
+  });
+  if (!page->viewpoint().windowed() || extend.partitions || extend.clones || extend.grids ||
+      page->textCursor().hasSelection() || page->textCursor().position() != originalPoint)
+    qFatal("local keyboard selection left the window");
   for (auto key : {Qt::Key_X, Qt::Key_Y}) {
     const auto counts = frame(key == Qt::Key_X ? "first" : "next", [&] { QTest::keyClick(page, key); });
     if (counts.clones || counts.partitions || counts.grids > 3 || counts.leaves > 4 || !page->viewpoint().windowed())
@@ -341,7 +367,7 @@ int run(int argc, char **argv) {
   const auto beforeSwitch = page->textCursor().position();
   for (int i = 0; i < 3; ++i) {
     const auto raw = frame("source", [&] { editor->showSource(true); });
-    if (!editor->inSource() || raw.navigationBuilds)
+    if (!editor->inSource() || raw.navigationBuilds || !raw.firstPaint)
       qFatal("repeated source activation rebuilt its cursor index");
     const auto rich = frame("body", [&] { editor->showSource(false); });
     if (editor->inSource() || rich.navigationBuilds || rich.partitions ||

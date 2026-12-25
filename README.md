@@ -321,7 +321,7 @@ cmake --build build --config Release -j8
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-Windows 长文档回归可在配置好 Qt 运行环境的 PowerShell 中执行。脚本对 1 万、10 万、50 万、100 万 UTF-16 单元的合成文档分别启动独立进程，默认每次限制 240 秒、工作集 2048 MiB。多次运行可分别查看首帧绘制和完整测试帧的中位数、P95、最大值，以及每帧新建排版块数、全文分区次数和进程峰值工作集。测试帧额外处理两轮事件并抓取画面。源码首帧需单独实测，隐藏正文的抓图不代表源码绘制完成。加上 `-Verbose` 可查看逐帧克隆次数和排版段数。
+Windows 长文档回归可在配置好 Qt 运行环境的 PowerShell 中执行。脚本对 1 万、10 万、50 万、100 万 UTF-16 单元的合成文档分别启动独立进程，默认每次限制 240 秒、工作集 2048 MiB。多次运行可分别查看首帧绘制和完整测试帧的中位数、P95、最大值，以及每帧新建排版块数、全文分区次数和进程峰值工作集。测试帧额外处理两轮事件并抓取画面。正文和源码各自记录当前视图的首帧绘制时间。加上 `-Verbose` 可查看逐帧克隆次数和排版段数。
 
 ```powershell
 .\tests\long_document.ps1 .\build\tests\GuidanceProbes.exe -Repeat 3 -Verbose

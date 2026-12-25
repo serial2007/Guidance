@@ -4860,18 +4860,41 @@ public:
       eraseText(c);
   }
   void keyPressEvent(QKeyEvent *event) override {
-    if (surface.windowed() && !isReadOnly() && !event->matches(QKeySequence::SelectAll) &&
-        !event->matches(QKeySequence::Copy) &&
-        (textCursor().hasSelection() || event->matches(QKeySequence::Paste) ||
-         !surface.visibleBlocks().contains(textCursor().blockNumber())))
-      leaveReadWindow();
-    if (surface.windowed() && !event->matches(QKeySequence::SelectAll) &&
-        !event->matches(QKeySequence::Copy) &&
-        (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right ||
-         event->key() == Qt::Key_Up || event->key() == Qt::Key_Down ||
-         event->key() == Qt::Key_PageUp || event->key() == Qt::Key_PageDown ||
-         event->key() == Qt::Key_Home || event->key() == Qt::Key_End))
-      leaveReadWindow();
+    if (surface.windowed() && !event->matches(QKeySequence::SelectAll) && !event->matches(QKeySequence::Copy)) {
+      const auto key = event->key();
+      const auto cursor = textCursor();
+      const auto resident = surface.visibleBlocks();
+      const int n = cursor.blockNumber();
+      const bool modifier = key == Qt::Key_Control || key == Qt::Key_Shift || key == Qt::Key_Alt ||
+                            key == Qt::Key_Meta || key == Qt::Key_AltGr;
+      const bool start = event->matches(QKeySequence::MoveToStartOfDocument) ||
+                         event->matches(QKeySequence::SelectStartOfDocument);
+      const bool end = event->matches(QKeySequence::MoveToEndOfDocument) ||
+                       event->matches(QKeySequence::SelectEndOfDocument);
+      if (start || end) {
+        // The destination is known before layout. Publish that screen, then
+        // let Qt move the active end and retain the logical selection anchor.
+        QScopedValueRollback<bool> guard(changingWindow, true);
+        if (!surface.seek(start ? 0 : verticalScrollBar()->maximum()))
+          leaveReadWindow();
+      } else if (key == Qt::Key_Left || key == Qt::Key_Right || key == Qt::Key_Up ||
+                 key == Qt::Key_Down || key == Qt::Key_Home || key == Qt::Key_End) {
+        // Native caret motion can use the installed lines, including a
+        // line wrap or a paragraph boundary between resident neighbours.
+        const bool byWord = event->modifiers() & Qt::ControlModifier;
+        const bool previous = key == Qt::Key_Up || (key == Qt::Key_Left && (cursor.atBlockStart() || byWord));
+        const bool next = key == Qt::Key_Down || (key == Qt::Key_Right && (cursor.atBlockEnd() || byWord));
+        const bool collapse = cursor.hasSelection() && !(event->modifiers() & Qt::ShiftModifier);
+        if (!resident.contains(n) || (previous && n && !resident.contains(n-1)) ||
+            (next && n+1 < document()->blockCount() && !resident.contains(n+1)) ||
+            (collapse && !resident.contains(document()->findBlock(cursor.anchor()).blockNumber())))
+          leaveReadWindow();
+      } else if (!modifier && (key == Qt::Key_PageUp || key == Qt::Key_PageDown ||
+                 (!isReadOnly() && (cursor.hasSelection() || event->matches(QKeySequence::Paste) ||
+                                    !resident.contains(n))))) {
+        leaveReadWindow();
+      }
+    }
     if (event->matches(QKeySequence::SelectAll) && textCursor().currentTable()) {
       selectAllInContext();
       event->accept();

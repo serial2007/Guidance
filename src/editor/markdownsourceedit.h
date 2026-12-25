@@ -210,6 +210,7 @@ protected:
     return !imageAt(cursor).isEmpty() || QMarkdownTextEdit::hasMarkdownUrlAt(cursor);
   }
   void paintText(QPaintEvent *event) override {
+    LayoutTrace::Timer paintTime(&LayoutTrace::Sample::paint);
     const auto frame = surface.prepare();
     const auto first = firstVisibleBlock();
     surface.present(frame, [&] {
@@ -230,6 +231,9 @@ protected:
             paintLineEndingMarkers(p);
         }));
     });
+    if (auto *trace = LayoutTrace::current; trace && !trace->firstPaint &&
+        trace->event.isValid() && surface.current(frame))
+      trace->firstPaint = trace->event.nsecsElapsed();
   }
   QMimeData *createMimeDataFromSelection() const override {
     auto *mime = new QMimeData;
