@@ -3,6 +3,7 @@
 #include "document/editversion.h"
 #include "editor/ranktree.h"
 #include <QtWidgets>
+#include <deque>
 #include <optional>
 #include <type_traits>
 #include <vector>
@@ -303,9 +304,25 @@ private:
   // the right paragraphs. External readers still own immutable snapshots.
   struct Deferred {
     std::shared_ptr<QTextDocument> original;
-    QList<State> inverse;
+    std::deque<State> inverse;
+    // The export baseline must outlive the user undo stack. Record the
+    // first image of each changed row until a splice can renumber rows.
+    // Advancing a generation avoids clearing the entire sparse index.
+    QMap<int, quint64> captured;
+    quint64 generation = 1;
+    void remember(int block, int before, int after) {
+      if (before == 1 && after == 1) {
+        auto &stamp = captured[block];
+        if (stamp == generation)
+          return;
+        stamp = generation;
+      } else {
+        ++generation;
+      }
+      inverse.push_back(State::capture(original.get(), block, 0, 0, before, after));
+    }
     std::shared_ptr<QTextDocument> materialize() const {
-      if (inverse.isEmpty())
+      if (inverse.empty())
         return original;
       std::shared_ptr<QTextDocument> copy = Markdown::cloneDocument(original.get());
       copy->setProperty("guidanceZoomFactor", original->property("guidanceZoomFactor"));
@@ -320,12 +337,9 @@ private:
       return true;
     const auto snapshot = pending.lock();
     if (!snapshot || snapshot->original != mirror || mirror.use_count() != 2 ||
-        block < 0 || snapshot->inverse.size() >= undoLimit)
+        block < 0)
       return false;
-    auto &journal = snapshot->inverse;
-    if (journal.isEmpty() || before != 1 || after != 1 ||
-        journal.constLast().block != block || journal.constLast().replaceCount != 1)
-      journal.append(State::capture(mirror.get(), block, 0, 0, before, after));
+    snapshot->remember(block, before, after);
     return true;
   }
   EditHistory::SourceLines sourceLines;

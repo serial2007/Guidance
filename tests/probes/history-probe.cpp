@@ -39,6 +39,41 @@ static void sourceSplices() {
   check(lines.text(0, lines.size()) == reference.join('\n'), "untouched source suffix");
 }
 
+static void deferredEdits() {
+  for (int depth : {0, 2, 50}) {
+    QTextEdit view;
+    view.setPlainText(QStringLiteral("same 行 🌱\n").repeated(3000) + "end");
+    auto *doc = view.document();
+    const auto original = doc->toPlainText();
+    UndoHistory history;
+    history.bind(doc);
+    history.setLimits(depth, depth);
+    auto baseline = history.deferredBaseline();
+    const auto *mirror = history.beforeEdit().get();
+    for (int i = 0; i < 180; ++i) {
+      const int row = i%2 ? 2900 : i%83;
+      QTextCursor c(doc->findBlockByNumber(row));
+      c.insertText(QString::number(i));
+      if (i == 67 || i == 125)
+        c.insertBlock();
+      if (i == 100 || i == 151) {
+        c.movePosition(QTextCursor::EndOfBlock);
+        c.deleteChar();
+      }
+      check(history.beforeEdit().get() == mirror, "undo depth must not force a mirror clone");
+      if (i%43 == 0)
+        check(baseline()->toPlainText() == original, "intermediate immutable baseline");
+    }
+    check(history.beforeEdit()->toPlainText() == doc->toPlainText(), "sparse mirror after splices");
+    check(baseline()->toPlainText() == original, "deferred baseline after undo eviction");
+    const auto retained = history.beforeEdit();
+    const auto text = retained->toPlainText();
+    QTextCursor(doc).insertText("new");
+    check(retained->toPlainText() == text && history.beforeEdit() != retained &&
+          baseline()->toPlainText() == original, "external mirror reader remains immutable");
+  }
+}
+
 static void listHistory() {
   QTextEdit view;
   auto *doc = view.document();
@@ -96,6 +131,7 @@ int run(int argc, char **argv) {
   qputenv("XDG_DATA_HOME", root.path().toUtf8());
   QApplication app(argc, argv);
   sourceSplices();
+  deferredEdits();
   listHistory();
   preferences().setValue("undoLimit", 3);
   preferences().setValue("redoLimit", 2);
