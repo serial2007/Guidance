@@ -7,8 +7,84 @@ static void check(bool condition, const char *message) {
     qFatal("viewpoint: %s", message);
 }
 
+static void independentLayout(QApplication &app) {
+  QTextEdit edit;
+  edit.resize(640, 430);
+  edit.setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+  edit.setReadOnly(true);
+  auto *doc = edit.document();
+  auto *layout = new Rendering::ViewportLayout(doc);
+  doc->setDocumentLayout(layout);
+  edit.setPlainText(QStringLiteral("中英文 mixed 文字和空格。基线与换行位置始终一致。").repeated(4)
+                    .append('\n').repeated(1800));
+  edit.show();
+  app.processEvents();
+  Rendering::viewpoint surface(edit);
+  const int last = doc->blockCount() - 1;
+  auto *bar = edit.verticalScrollBar();
+  const auto revision = doc->revision();
+  auto verify = [&](int expected) {
+    const auto frame = surface.prepare();
+    check(layout->current() && surface.current(frame) && !frame.rows.isEmpty(), "standalone layout frame");
+    check(frame.rows.size() < 80 && layout->blocks().end - layout->blocks().first < 80,
+          "bounded Qt window");
+    if (expected >= 0)
+      check(frame.row(expected), "requested block resident");
+    check(bar->value() == layout->scroll(), "scroll coordinates agree");
+    for (const auto &row : frame.rows) {
+      const auto b = doc->findBlockByNumber(row.number);
+      check(b.layout()->lineCount() > 0, "Qt receives active line boxes");
+      for (int i = 0; i < b.layout()->lineCount(); ++i) {
+        const auto line = b.layout()->lineAt(i);
+        QTextCursor c(b);
+        c.setPosition(b.position() + line.textStart() + line.textLength()/2);
+        const auto rect = edit.cursorRect(c);
+        if (frame.viewport.contains(rect.center()))
+          check(edit.cursorForPosition(rect.center()).position() == c.position() &&
+                surface.hit(rect.center()).position() == c.position(), "native and viewpoint hit agree");
+      }
+    }
+    const auto inactive = frame.blocks.first ? doc->begin() : doc->lastBlock();
+    const int builds = layout->measuredCount();
+    check(inactive.layout()->lineCount() == 0 && surface.caret(QTextCursor(inactive)).isEmpty() &&
+          layout->blockBoundingRect(inactive).isEmpty() && builds == layout->measuredCount(),
+          "no passive layout beyond visible leaves");
+    const auto image = edit.viewport()->grab().toImage();
+    int ink = 0;
+    for (int y = 0; y < image.height(); ++y)
+      for (int x = 0; x < image.width(); ++x)
+        ink += image.pixelColor(x,y) != edit.palette().base().color();
+    check(ink > 100, "viewport must contain text");
+    check(revision == doc->revision() && !doc->isUndoAvailable(), "geometry has no edit authority");
+  };
+  check(surface.seek(0), "initial covering");
+  verify(0);
+  const auto pinned = doc->findBlockByNumber(last/2);
+  check(surface.pin(pinned.position()+10, 30), "middle pin");
+  verify(last/2);
+  const auto old = edit.cursorRect(QTextCursor(pinned)).top();
+  for (int width : {540, 770, 640}) {
+    edit.resize(width, 430);
+    check(surface.pin(pinned.position()+10, 30), "pin after rewrap");
+    verify(last/2);
+    check(qAbs(edit.cursorRect(QTextCursor(pinned)).top()-old) <= 1, "pin screen displacement");
+  }
+  for (double fraction : {0.75, 0.4, 0.1, 0.9, 0.3}) {
+    check(surface.seek(qRound(bar->maximum()*fraction)), "random scrollbar jump");
+    verify(-1);
+  }
+  edit.selectAll();
+  check(surface.selection().endpoints().ordered().length() == doc->characterCount()-1,
+        "all text selectable without full layout");
+  check(surface.seek(0), "scroll back to origin");
+  verify(0);
+  check(surface.selection().endpoints().ordered().length() == doc->characterCount()-1,
+        "scroll preserves whole selection");
+}
+
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
+  independentLayout(app);
   using View = Rendering::viewpoint;
   using P = View::Precision;
   QTextEdit edit, other;

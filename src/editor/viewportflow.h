@@ -130,10 +130,21 @@ public:
       return -1;
     return start + qMin(p, limit);
   }
-  void draw(QPainter *p, const QPalette &palette, QPointF at, const QRectF &clip) const {
+  void draw(QPainter *p, const QPalette &palette, QPointF at, const QRectF &clip,
+            const QList<QAbstractTextDocumentLayout::Selection> &ranges) const {
     QAbstractTextDocumentLayout::PaintContext context;
     const auto offset = at - QPointF(0, origin);
     context.palette = palette;
+    for (const auto &range : ranges) {
+      const int a = range.cursor.selectionStart() - start;
+      const int b = range.cursor.selectionEnd() - start;
+      if (b < 0 || a > limit)
+        continue;
+      QTextCursor c(paint.begin());
+      c.setPosition(qMax(0, a));
+      c.setPosition(qMin(paint.characterCount()-1, b), QTextCursor::KeepAnchor);
+      context.selections.append({c, range.format});
+    }
     context.clip = clip.translated(-offset);
     p->save();
     p->setClipRect(clip, Qt::IntersectClip);
@@ -154,6 +165,9 @@ class ViewportFlow final {
   BlockRange visible{};
   double top = 0;
   int builds = 0;
+  qreal zoom = 0;
+  QFont font;
+  int dpi = 0;
 
   const FlowLeaf *ensure(int i) {
     if (auto it = cache.constFind(i); it != cache.cend())
@@ -170,7 +184,10 @@ class ViewportFlow final {
 
 public:
   void bind(const QTextDocument *doc, qreal available) {
-    if (doc && doc == source && current() && width == available)
+    const auto *device = doc ? doc->documentLayout()->paintDevice() : nullptr;
+    const int deviceDpi = device ? device->logicalDpiY() : 0;
+    if (doc && doc == source && current() && width == available &&
+        zoom == ZoomMeta::factor(doc) && font == doc->defaultFont() && dpi == deviceDpi)
       return;
     width = available;
     cache.clear();
@@ -180,7 +197,9 @@ public:
       source.clear();
       return;
     }
-    const auto zoom = ZoomMeta::factor(doc);
+    dpi = deviceDpi;
+    font = doc->defaultFont();
+    zoom = ZoomMeta::factor(doc);
     if (doc != source || revision != doc->revision()) {
       source = doc;
       revision = doc->revision();
@@ -212,6 +231,33 @@ public:
       return false;
     const double within = pinned->bounds(n).top() + line.y();
     const double anchorTop = screenY - within;
+    return fill(anchor, anchorTop, viewport);
+  }
+  // Use an estimate only to choose the first leaf. Resolve its local offset
+  // against its measured height before publishing any visible coordinates.
+  bool seek(double requested, Band viewport) {
+    if (!current() || !std::isfinite(requested) || !(viewport.bottom > viewport.top) || !tree.size())
+      return false;
+    const auto y = qBound(0., requested, std::nextafter(tree.total(), 0.));
+    const int anchor = tree.locate(y);
+    if (anchor < 0)
+      return false;
+    const auto previous = tree.prefix(anchor);
+    const auto fraction = (y - previous) / (tree.prefix(anchor + 1) - previous);
+    const auto *leaf = ensure(anchor);
+    if (!leaf)
+      return false;
+    return fill(anchor, requested < 0 ? -requested : -fraction * leaf->height(), viewport);
+  }
+  BlockRange blocks() const {
+    if (!current() || visible.first == visible.end)
+      return {};
+    return {tree.blocks(visible.first).first, tree.blocks(visible.end-1).end};
+  }
+  double scrollOrigin() const { return top; }
+private:
+  bool fill(int anchor, double anchorTop, Band viewport) {
+    visible = {};
     auto span = tree.cover(anchor, anchorTop, viewport, [&](int i, BlockRange) {
       auto *piece = ensure(i);
       return piece ? piece->height() : 0.;
@@ -227,13 +273,15 @@ public:
         return false;
       }
     cache.removeIf([&](auto it) { return !span.contains(it.key()); });
-    top = anchored(tree.prefix(anchor), within, screenY);
+    top = tree.prefix(anchor) - anchorTop;
     visible = span;
     return true;
   }
+public:
   struct Row {
     QRectF box;
     const QTextLayout *lines;
+    std::shared_ptr<const FlowLeaf> owner;
   };
   // Never measure in response to a passive cursor or overlay query.
   Row row(int number) const {
@@ -242,8 +290,8 @@ public:
     const int i = tree.forBlock(number);
     if (!visible.contains(i))
       return {};
-    const auto *leaf = cache.value(i).get();
-    return {leaf->bounds(number).translated(0, tree.prefix(i) - top), leaf->lines(number)};
+    const auto leaf = cache.value(i);
+    return {leaf->bounds(number).translated(0, tree.prefix(i) - top), leaf->lines(number), leaf};
   }
   int hit(QPointF point, Qt::HitTestAccuracy accuracy = Qt::FuzzyHit) const {
     if (!current())
@@ -253,11 +301,12 @@ public:
       return -1;
     return cache.value(i)->hit(point - QPointF(0, tree.prefix(i)-top), accuracy);
   }
-  void draw(QPainter *p, const QPalette &palette, const QRectF &clip) const {
+  void draw(QPainter *p, const QPalette &palette, const QRectF &clip,
+            const QList<QAbstractTextDocumentLayout::Selection> &ranges = {}) const {
     if (!current())
       return;
     for (int i = visible.first; i < visible.end; ++i)
-      cache.value(i)->draw(p, palette, {0, tree.prefix(i) - top}, clip);
+      cache.value(i)->draw(p, palette, {0, tree.prefix(i) - top}, clip, ranges);
   }
 };
 } // namespace Rendering

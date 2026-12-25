@@ -1,6 +1,6 @@
 #pragma once
 #include "document/logicalselection.h"
-#include "editor/viewportflow.h"
+#include "editor/viewportlayout.h"
 #include "storage/imagefiles.h"
 #include <QPlainTextEdit>
 #include <QScrollBar>
@@ -53,6 +53,19 @@ private:
   const QAbstractScrollArea &area() const {
     return body ? static_cast<const QAbstractScrollArea &>(*body) : *source;
   }
+  ViewportLayout *readLayout() const {
+    return body ? dynamic_cast<ViewportLayout *>(document()->documentLayout()) : nullptr;
+  }
+  template<class Place> bool moveWindow(Place place) {
+    auto *layout = readLayout();
+    if (!layout || !body->isReadOnly() || !place(*layout, area().viewport()->size()))
+      return false;
+    auto *bar = area().verticalScrollBar();
+    bar->setRange(0, qMax(0, qCeil(layout->documentSize().height()) - area().viewport()->height()));
+    bar->setValue(layout->scroll());
+    resident = {};
+    return true;
+  }
   static QTextTable *outerTable(const QTextBlock &block) {
     auto *table = QTextCursor(block).currentTable();
     if (table)
@@ -78,7 +91,7 @@ private:
     dpr = area().viewport()->devicePixelRatioF();
     zoom = ZoomMeta::factor(doc);
     topology = false;
-    if (body && reset)
+    if (body && reset && !readLayout())
       heights.reset(partition(doc, zoom), size.width(), zoom);
     else
       heights.invalidate(size.width(), zoom);
@@ -110,6 +123,14 @@ public:
       candidate = std::make_unique<ViewportFlow>();
     candidate->bind(document(), width);
     return candidate->cover(position, screenY, band) ? candidate.get() : nullptr;
+  }
+  bool pin(int position, qreal screenY) {
+    return moveWindow([&](ViewportLayout &layout, QSize size) {
+      return layout.pin(size, position, screenY);
+    });
+  }
+  bool seek(int y) {
+    return moveWindow([&](ViewportLayout &layout, QSize size) { return layout.seek(size, y); });
   }
   qsizetype pixelBytes() const { return pixels.totalCost() * 1024; }
 
@@ -145,11 +166,15 @@ public:
   QRect caret(const QTextCursor &c) const {
     if (c.isNull() || c.document() != document())
       return {};
+    if (auto *layout = readLayout(); layout && !layout->blocks().contains(c.blockNumber()))
+      return {};
     return body ? body->cursorRect(c) : source->cursorRect(c);
   }
   QTextCursor cursor() const { return body ? body->textCursor() : source->textCursor(); }
   Logical::Selection selection() const { return Logical::Selection(cursor()); }
   BlockRange visibleBlocks() const {
+    if (auto *layout = readLayout())
+      return layout->blocks();
     const auto viewport = area().viewport()->rect();
     // A fuzzy hit above the first line can report the last block in Qt's
     // partially wrapped chunk. The document origin is unambiguous.

@@ -1,0 +1,143 @@
+#pragma once
+#include "editor/viewportflow.h"
+#include <QAbstractTextDocumentLayout>
+
+namespace Rendering {
+// Qt's own text control, keyboard navigation, input method and accessibility
+// must see the very same lines as the painter. No viewport-relative position
+// is ever written back to a QTextCursor or the logical document.
+class ViewportLayout final : public QAbstractTextDocumentLayout {
+  ViewportFlow flow;
+  BlockRange installed{};
+  QSize viewport;
+  int offset = 0;
+  double height = 0;
+  bool ready = false;
+  bool publishing = false;
+
+  void release(BlockRange except = {}) {
+    for (auto b = document()->findBlockByNumber(installed.first);
+         b.isValid() && b.blockNumber() < installed.end; b = b.next()) {
+      if (except.contains(b.blockNumber()))
+        continue;
+      b.clearLayout();
+    }
+    installed = {};
+  }
+  bool install() {
+    const auto next = flow.blocks();
+    if (next.first == next.end)
+      return false;
+    const double margin = document()->rootFrame()->frameFormat().topMargin();
+    const int scroll = qMax(0, qRound(flow.scrollOrigin()+margin));
+    release(next);
+    installed = next;
+    for (auto b = document()->findBlockByNumber(next.first);
+         b.isValid() && b.blockNumber() < next.end; b = b.next()) {
+      const auto row = flow.row(b.blockNumber());
+      const auto *exact = row.lines;
+      if (!exact)
+        return false;
+      auto *native = b.layout();
+      native->setTextOption(exact->textOption());
+      native->setFormats(exact->formats());
+      native->setPosition(row.box.topLeft() + QPointF(0, scroll));
+      native->beginLayout();
+      bool matches = true;
+      for (int i = 0; i < exact->lineCount(); ++i) {
+        const auto measured = exact->lineAt(i);
+        auto line = native->createLine();
+        if (!line.isValid()) {
+          matches = false;
+          break;
+        }
+        line.setLeadingIncluded(true);
+        line.setLineWidth(measured.width());
+        line.setPosition(measured.position());
+        if (line.textStart() != measured.textStart() || line.textLength() != measured.textLength() ||
+            line.ascent() != measured.ascent()) {
+          matches = false;
+          break;
+        }
+      }
+      native->endLayout();
+      if (!matches)
+        return false;
+    }
+    offset = scroll;
+    const auto previous = height;
+    height = qMax(double(viewport.height()), margin + flow.estimatedHeight());
+    ready = true;
+    if (height != previous)
+      emit documentSizeChanged(documentSize());
+    emit update();
+    return true;
+  }
+  template<class Prepare> bool present(QSize size, Prepare prepare) {
+    if (publishing || size.isEmpty())
+      return false;
+    QScopedValueRollback<bool> guard(publishing, true);
+    ready = false;
+    viewport = size;
+    flow.bind(document(), size.width());
+    if (!prepare(Band{0, double(size.height())}) || !install()) {
+      release();
+      return false;
+    }
+    return true;
+  }
+protected:
+  void documentChanged(int, int, int) override {
+    if (publishing)
+      return;
+    ready = false;
+    release();
+    emit update();
+  }
+public:
+  explicit ViewportLayout(QTextDocument *doc) : QAbstractTextDocumentLayout(doc) {}
+  bool current() const { return ready && flow.current(); }
+  int scroll() const { return offset; }
+  int measuredCount() const { return flow.measuredCount(); }
+  BlockRange blocks() const { return current() ? installed : BlockRange{}; }
+  bool pin(QSize size, int position, qreal y) {
+    return present(size, [&](Band band) { return flow.cover(position, y, band); });
+  }
+  bool seek(QSize size, int y) {
+    const double margin = document()->rootFrame()->frameFormat().topMargin();
+    return present(size, [&](Band band) { return flow.seek(y-margin, band); });
+  }
+  QSizeF documentSize() const override { return {qreal(viewport.width()), height}; }
+  int pageCount() const override { return 1; }
+  QRectF frameBoundingRect(QTextFrame *frame) const override {
+    return frame == document()->rootFrame() ? QRectF(QPointF(), documentSize()) : QRectF();
+  }
+  QRectF blockBoundingRect(const QTextBlock &b) const override {
+    if (!current() || !b.isValid() || b.document() != document() || !installed.contains(b.blockNumber()))
+      return {};
+    return flow.row(b.blockNumber()).box.translated(0, offset);
+  }
+  int hitTest(const QPointF &point, Qt::HitTestAccuracy accuracy) const override {
+    if (!current())
+      return -1;
+    const auto pos = flow.hit(point - QPointF(0, offset), accuracy);
+    if (pos >= 0 || accuracy == Qt::ExactHit)
+      return pos;
+    if (!installed.first && point.y() <= blockBoundingRect(document()->begin()).top())
+      return 0;
+    if (installed.end == document()->blockCount())
+      return document()->characterCount()-1;
+    return -1;
+  }
+  void draw(QPainter *p, const PaintContext &context) override {
+    if (!current())
+      return;
+    p->save();
+    p->translate(0, offset);
+    const auto clip = context.clip.isValid() ? context.clip.translated(0, -offset)
+                                             : QRectF(QPointF(), QSizeF(viewport));
+    flow.draw(p, context.palette, clip, context.selections);
+    p->restore();
+  }
+};
+} // namespace Rendering
