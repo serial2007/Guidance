@@ -1498,6 +1498,29 @@ private:
       title.replace(Formula::formulaPlaceholder(i, prefix), formulas[i].source);
     return title;
   }
+  // Ordinary source edits cannot change a heading, reference or fence.
+  // The live outline cursors already follow insertions before their rows.
+  bool affectsSourceOutline(int pos, int added) const {
+    if (!cachedSourceHeadings)
+      return true;
+    auto *doc = source->document();
+    const auto first = doc->findBlock(pos);
+    const auto last = doc->findBlock(qMin(pos+added, doc->characterCount()-1));
+    if (!last.isValid())
+      return true;
+    if (const auto next = last.next(); next.isValid()) {
+      const auto text = next.text();
+      const auto line = QStringView(text).trimmed();
+      if (line.startsWith('-') || line.startsWith('='))
+        return true;
+    }
+    return sourceHistory.sourceChangeTouches(first, last, [](const QString &text) {
+      const auto line = QStringView(text).trimmed();
+      return line.startsWith('#') || line.startsWith('>') || line.startsWith('[') ||
+             line.startsWith('=') || line.startsWith('-') ||
+             line.startsWith(u"~~~") || line.startsWith(u"```");
+    });
+  }
   QList<Heading> sourceHeadings(QTextDocument *doc) {
     if (cachedSourceHeadings)
       return *cachedSourceHeadings;
@@ -5543,8 +5566,11 @@ public:
       if (!removed && !added)
         return;
       sourceMatchesSnapshot = false;
-      cachedSourceHeadings.reset();
-      outlinePair->ready = false;
+      if (affectsSourceOutline(pos, added)) {
+        cachedSourceHeadings.reset();
+        outlinePair->ready = false;
+        outlineTimer.start(120);
+      }
       source->inputRange.record(sourceEdits, pos, removed, added);
       clearZoomAnchor();
       if (!contentDirty && touched)
@@ -5552,7 +5578,6 @@ public:
       contentDirty = true;
       if (sourceHighlightTimer.isActive())
         sourceHighlightTimer.start(60);
-      outlineTimer.start(120);
     });
     connect(mode, &QToolButton::toggled, this, [this, mode, sourceControls](bool raw) {
       const bool replacing = loading;

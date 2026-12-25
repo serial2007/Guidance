@@ -19,7 +19,19 @@ class SourceLines : private Logical::RankTree<QString, false> {
       out.append(node->value);
     collect(node->right, first-here-1, end-here-1, out);
   }
+  template<class Test>
+  static bool matches(const Tree &node, int first, int end, Test &test) {
+    if (!node || end <= 0 || first >= node->size || first >= end)
+      return false;
+    const int here = count(node->left);
+    return matches(node->left, first, end, test) ||
+           (first <= here && here < end && test(node->value)) ||
+           matches(node->right, first-here-1, end-here-1, test);
+  }
 public:
+  template<class Test> bool any(int start, int length, Test test) const {
+    return matches(tree, start, start+length, test);
+  }
   bool isEmpty() const { return !tree; }
   int size() const { return count(tree); }
   void clear() { tree.reset(); }
@@ -495,6 +507,21 @@ public:
   // as a full insertion. No characters have been added to the document.
   [[nodiscard]] auto layoutSwap() { return QScopedValueRollback<bool>(swappingLayout, true); }
   // The view's contentsChange handler runs before record() updates the mirror.
+  // Called before record() splices the source mirror. The line following
+  // the replacement is unchanged and may still be a Setext underline.
+  template<class Test>
+  bool sourceChangeTouches(const QTextBlock &first, const QTextBlock &last, Test test) const {
+    if (!first.isValid() || !last.isValid() || first.document() != doc || sourceLines.isEmpty())
+      return true;
+    const int start = first.blockNumber(), after = last.blockNumber()-start+1;
+    const int before = sourceLines.size()-doc->blockCount()+after;
+    if (before <= 0 || after <= 0 || start+before > sourceLines.size())
+      return true;
+    for (auto b = first; b.isValid() && b.blockNumber() < start+after; b = b.next())
+      if (test(b.text()))
+        return true;
+    return sourceLines.any(start, before, test);
+  }
   QTextBlock previousBlock(int pos) const {
     return mirror && !restoring ? mirror->findBlock(pos) : QTextBlock();
   }

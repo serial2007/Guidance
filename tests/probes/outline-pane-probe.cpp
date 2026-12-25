@@ -167,6 +167,22 @@ int run(int argc,char**argv){
      req((raw ? source->textCursor() : rich->textCursor()).block() == c.block(), "paired outline jumps to second occurrence");
    }
    editor->showSource(true);
+   {
+     LayoutTrace::Sample work;
+     work.event.start();
+     QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+     const QPersistentModelIndex rawRow = out2->model()->index(1,0);
+     auto prose = source->document()->find("Text");
+     prose.insertText("改写");
+     prose.insertBlock();
+     prose.insertText("插入段落");
+     QTest::qWait(220);
+     auto *second = out2->topLevelItem(1);
+     const auto target = second->data(0, Qt::UserRole).value<QTextCursor>();
+     req(!work.outlineBuilds && rawRow.isValid() && target.block() ==
+         source->document()->find("同名", source->document()->find("同名")).block(),
+         "ordinary source input and line splits keep heading cursors without a delayed scan");
+   }
    auto title = source->document()->find("同名");
    title.insertText("已修改");
    req(QTest::qWaitFor([&]{ return out2->topLevelItem(0)->text(0) == "已修改"; }),
@@ -174,6 +190,25 @@ int run(int argc,char**argv){
    editor->showSource(false);
    req(out2->topLevelItem(0)->text(0) == "已修改" && out2->topLevelItem(1)->text(0) == "同名",
        "only one duplicate changed");
+ }
+ {
+   editor->load("Plain\n===\n\nParagraph\n\n# Visible\n", {});
+   editor->showSource(true);
+   auto replace = [&](QString old, QString text) {
+     auto c = source->document()->find(old);
+     req(!c.isNull(), "source outline fixture");
+     c.insertText(text);
+   };
+   replace("Plain", "Title");
+   req(QTest::qWaitFor([&]{ return out2->topLevelItem(0)->text(0) == "Title"; }),
+       "Setext title is determined by the next line");
+   replace("Paragraph", "~~~");
+   req(QTest::qWaitFor([&]{ return out2->topLevelItemCount() == 1; }), "added fence hides heading");
+   replace("~~~", "Paragraph");
+   req(QTest::qWaitFor([&]{ return out2->topLevelItemCount() == 2; }), "removed fence reveals heading");
+   replace("# Visible", "ordinary");
+   req(QTest::qWaitFor([&]{ return out2->topLevelItemCount() == 1; }), "old heading removed");
+   editor->showSource(false);
  }
  const QString nested = "# A\n\n### Duplicate\n\n#### Nested\n\n## Duplicate\n\n### Child\n\n# B\n";
  editor->load(nested, {});
