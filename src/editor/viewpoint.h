@@ -127,6 +127,9 @@ public:
     if (auto *layout = readLayout())
       layout->noteChange(pos, added);
   }
+  bool refreshComposition(int block) {
+    return moveWindow([&](ViewportLayout &layout, QSize) { return layout.refreshComposition(block); });
+  }
   int rowStep(const QTextBlock &b) const {
     if (auto *layout = readLayout())
       return layout->step(b.blockNumber());

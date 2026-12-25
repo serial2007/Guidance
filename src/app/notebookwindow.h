@@ -5467,9 +5467,10 @@ public:
     auto status = [this] {
       QJsonObject result{{"source", text->inSource()}, {"readOnly", text->isReadOnly()},
                          {"dirty", markdownFileMode ? markdownFileDirty : dirty}};
-      if (qEnvironmentVariableIntValue("GUIDANCE_WINDOWED_READ") == 1) {
-        result["windowedRead"] = text->readWindowStatus() == "active";
+      if (qEnvironmentVariableIntValue("GUIDANCE_WINDOWED_READ") == 1 ||
+          qEnvironmentVariableIntValue("GUIDANCE_WINDOWED_EDIT") == 1) {
         result["layout"] = text->readWindowStatus();
+        result[text->isReadOnly() ? "windowedRead" : "windowedEdit"] = text->readWindowStatus() == "active";
       }
       if (folderView)
         result["folder"] = folderRoot;

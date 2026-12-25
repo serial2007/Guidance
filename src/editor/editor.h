@@ -244,6 +244,7 @@ private:
   }
   bool sourceChanged = false;
   bool sourceMatchesSnapshot = false;
+  bool sourceVisited = false;
   std::optional<QList<Markdown::Heading>> cachedSourceHeadings;
   bool bodyLoaded = false, sourceLoaded = false;
   QString sourceBaseline, baselineMarkdown, baselineHtml;
@@ -296,7 +297,7 @@ private:
     }
     if (!sourceLoaded || source->toPlainText() != text) {
       cachedSourceHeadings.reset();
-      auto stack = sourceLoaded ? sourceHistory.take(source->textCursor(), true)
+      auto stack = sourceLoaded && sourceVisited ? sourceHistory.take(source->textCursor(), true)
                                 : UndoHistory::Stack{};
       sourceHistory.detach();
       sourceHighlightTimer.stop();
@@ -5490,6 +5491,7 @@ public:
         const int richPos = page->textCursor().position();
         const QString sourceText = markdown;
         showSourceText(sourceText);
+        sourceVisited = true;
         const auto &nav = navigationFor(sourceText);
         const int sourcePos = sourcePositionForPlain(nav.map, nav.toPlain(richPos), sourceText.size());
         QTextCursor cursor(source->document());
@@ -6516,6 +6518,16 @@ public:
       if (contentDirty)
         return false;
       bodyBaseline.reset(text, exported);
+      if (markdown.size() >= 2000 && page->viewpoint().windowed()) {
+        // Rebuild the read-only navigation index at the serialization
+        // boundary. Never invent undo checkpoints for an unvisited view.
+        QScopedValueRollback<bool> guard(loading, true);
+        if (!sourceVisited) {
+          showSourceText(markdown);
+          sourceHeadings(source->document());
+        }
+        navigationFor(markdown);
+      }
     }
     (inSource() ? sourceHistory : page->history).markSerialized(SourceEdit::Edit::version(committed));
     if (edited)
@@ -6758,7 +6770,7 @@ public:
       normalizedOriginal = markdown;
     }
     Q_ASSERT_X(serializedText(markdown) == body, "Editor::load", "opening rewrote the source");
-    sourceLoaded = bodyLoaded = sourceChanged = sourceMatchesSnapshot = false;
+    sourceLoaded = bodyLoaded = sourceChanged = sourceMatchesSnapshot = sourceVisited = false;
     navigation = {};
     cachedSourceHeadings.reset();
     sourceBaseline.clear();
@@ -6773,10 +6785,12 @@ public:
         page->history.resume(page, std::move(saved->body));
     }
     if (saved && !saved->source.empty()) {
+      sourceVisited = true;
       showSourceText(saved->sourceText);
       sourceHistory.resume(source, std::move(saved->source));
     }
     if (raw) {
+      sourceVisited = true;
       showSourceText(markdown);
       updateOutline();
     } else if (markdown.size() >= 2000 && !sourceLoaded && page->wantsWindow()) {

@@ -47,6 +47,7 @@ class FlowLeaf final {
   BlockRange range{};
   int start = 0, limit = 0;
   qreal origin = 0, advance = 0;
+  bool composing = false;
 public:
   bool build(const QTextDocument *doc, BlockRange blocks, qreal width, const FlowStyle &style = {}) {
     if (!doc || width <= 0 || blocks.first >= blocks.end)
@@ -102,6 +103,20 @@ public:
     }
     if (style.prepare)
       style.prepare(paint, blocks);
+    // Composition belongs to the live Qt layout. Copy it only to the
+    // corresponding paint layout, never into a document fragment or history.
+    auto live = doc->findBlockByNumber(blocks.first);
+    for (auto row = paint.begin(); row.isValid() && row.blockNumber() < blocks.end-blocks.first;
+         row = row.next(), live = live.next()) {
+      auto *input = live.layout();
+      if (input->preeditAreaText().isEmpty())
+        continue;
+      composing = true;
+      auto *projected = row.layout();
+      projected->setPreeditArea(input->preeditAreaPosition(), input->preeditAreaText());
+      projected->setFormats(input->formats());
+      Justify::clear(row);
+    }
     paint.setLayoutEnabled(true);
     auto *layout = paint.documentLayout();
     const int count = range.end - range.first;
@@ -175,6 +190,8 @@ public:
     context.palette = palette;
     if (cursor >= start && cursor <= start+limit)
       context.cursorPosition = cursor-start;
+    else if (cursor < -1 && composing)
+      context.cursorPosition = cursor;
     for (const auto &range : ranges) {
       const int a = range.cursor.selectionStart() - start;
       const int b = range.cursor.selectionEnd() - start;
@@ -277,6 +294,13 @@ public:
     cache.swap(kept);
     visible = {};
     return true;
+  }
+  bool refreshRow(int block) {
+    const int index = tree.forBlock(block);
+    if (!current() || !visible.contains(index))
+      return false;
+    cache.remove(index);
+    return ensure(index) != nullptr;
   }
   void setStyle(FlowStyle next) {
     restyle |= next.factor != style.factor || next.side != style.side ||

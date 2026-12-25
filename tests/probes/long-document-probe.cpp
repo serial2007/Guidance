@@ -341,7 +341,7 @@ int run(int argc, char **argv) {
   const auto beforeSwitch = page->textCursor().position();
   for (int i = 0; i < 3; ++i) {
     const auto raw = frame("source", [&] { editor->showSource(true); });
-    if (!editor->inSource() || (i && raw.navigationBuilds))
+    if (!editor->inSource() || raw.navigationBuilds)
       qFatal("repeated source activation rebuilt its cursor index");
     const auto rich = frame("body", [&] { editor->showSource(false); });
     if (editor->inSource() || rich.navigationBuilds || rich.partitions ||
@@ -365,13 +365,25 @@ int run(int argc, char **argv) {
     return 16;
   QTest::keyClicks(page, "abc");
   QInputMethodEvent composing(QStringLiteral("zhong"), {});
-  QApplication::sendEvent(page, &composing);
+  const auto beforeCompose = page->toPlainText();
+  const auto beforePixels = page->viewport()->grab().toImage();
+  auto compose = [&] { QApplication::sendEvent(page, &composing); };
+  const auto composingFrame = frame("compose", compose);
+  if (!page->viewpoint().windowed() || composingFrame.partitions || composingFrame.clones ||
+      page->textCursor().block().layout()->preeditAreaText() != "zhong" ||
+      page->viewport()->grab().toImage() == beforePixels || page->toPlainText() != beforeCompose)
+    qFatal("composition is missing, stored or left viewport");
+  QInputMethodEvent cancel;
+  QApplication::sendEvent(page, &cancel);
+  if (page->toPlainText() != beforeCompose || !page->textCursor().block().layout()->preeditAreaText().isEmpty())
+    qFatal("cancelling preedit changed logical text");
+  compose();
   if (page->toPlainText().contains("zhong"))
     return 11;
   QInputMethodEvent commit;
   commit.setCommitString(QStringLiteral("中文"));
   const auto typed = frame("commit", [&] { QApplication::sendEvent(page, &commit); });
-  if (typed.clones || typed.grids >= doc->blockCount())
+  if (!page->viewpoint().windowed() || typed.partitions || typed.clones || typed.grids >= doc->blockCount())
     return 17;
   auto inserted = body;
   inserted.insert(body.indexOf(item, body.indexOf("002.3")) + item.size(), "\n  - [ ] abc中文");

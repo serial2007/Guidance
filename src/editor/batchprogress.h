@@ -13,13 +13,14 @@ class BatchProgress {
   QElapsedTimer elapsed;
   QPointer<QWidget> previousFocus;
 public:
-  BatchProgress(QWidget *owner, QString label, int size, bool enabled) {
+  BatchProgress(QWidget *owner, QString label, int size, bool enabled,
+                QString title = QStringLiteral("全部替换")) {
     if (!enabled)
       return;
     previousFocus = QApplication::focusWidget();
     dialog = std::make_unique<QProgressDialog>(label, QStringLiteral("取消"), 0, qMax(1, size), owner);
     dialog->setObjectName("guidanceBatchProgress");
-    dialog->setWindowTitle(QStringLiteral("全部替换"));
+    dialog->setWindowTitle(title);
     dialog->setWindowModality(Qt::WindowModal);
     dialog->setAutoClose(false);
     dialog->setAutoReset(false);

@@ -23,6 +23,9 @@ static void summaryEdits() {
   d.setPlainText(QStringLiteral("abc\n中文\n").repeated(32));
   Logical::BlockSummary index;
   index.reset(&d);
+  const Logical::Selection absent{QTextCursor{}};
+  check(!absent.current(&d) && selected(absent).isEmpty() && !index.selected({}).any,
+        "temporary null cursor during document replacement");
   d.documentLayout();
   QObject::connect(&d, &QTextDocument::contentsChange, &d, [&](int at, int, int added) {
     index.changed(&d, at, added);
@@ -184,6 +187,21 @@ int run(int argc, char **argv) {
   const auto before = page->toPlainText();
   QTest::keyClick(page, Qt::Key_A, Qt::ControlModifier);
   QApplication::clipboard()->setText(bulk);
+  const auto prior = page->textCursor();
+  const auto revision = page->document()->revision();
+  const bool undo = page->history.canUndo(), redo = page->history.canRedo();
+  bool canceled = false;
+  QTimer::singleShot(0, &window, [&] {
+    if (auto *dialog = window.findChild<QProgressDialog *>("guidanceBatchProgress")) {
+      canceled = dialog->isVisible();
+      dialog->cancel();
+    }
+  });
+  page->pastePlain();
+  check(canceled && page->document()->revision() == revision && page->toPlainText() == before &&
+        page->textCursor().anchor() == prior.anchor() && page->textCursor().position() == prior.position() &&
+        page->history.canUndo() == undo && page->history.canRedo() == redo && !editor->hasPendingEdits(),
+        "cancel bulk paste before replacing selection");
   page->pastePlain();
   app.processEvents();
   check(page->toPlainText() == bulk, "all replaced by 2401 paragraphs");

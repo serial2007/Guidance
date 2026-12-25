@@ -110,10 +110,15 @@ protected:
   void documentChanged(int position, int, int added) override {
     if (publishing)
       return;
+    // Qt marks preedit updates dirty without changing the document.
+    // Keep its native composition until inputMethodEvent has finished.
+    if (ready && flow.current()) {
+      emit update();
+      return;
+    }
     const bool hadFrame = ready;
     ready = false;
-    release();
-    if (hadFrame && !flow.current()) {
+    if (hadFrame) {
       // Qt has already moved the cursor with the edit. Rebind the local
       // structure synchronously, before the text control requests a caret.
       if (pendingRevision == document()->revision()) {
@@ -127,6 +132,7 @@ protected:
       }
       unsupported = true;
     }
+    release();
     emit update();
   }
 public:
@@ -141,6 +147,11 @@ public:
   bool current() const { return ready && flow.current(); }
   bool updating() const { return publishing; }
   void setStyle(FlowStyle style) { flow.setStyle(std::move(style)); }
+  bool refreshComposition(int block) {
+    if (!ready || publishing || !flow.refreshRow(block))
+      return false;
+    return offset && !anchor.isNull() ? pin(viewport, anchor.position(), anchorY) : seek(viewport, 0);
+  }
   int step(int n) const {
     const auto row = flow.row(n);
     return row.owner ? row.owner->step(n) : 0;

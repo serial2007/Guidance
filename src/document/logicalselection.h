@@ -77,9 +77,14 @@ class Selection {
     }
   } cells;
 public:
-  explicit Selection(const QTextCursor &cursor)
-      : doc(cursor.document()), revision(doc ? doc->revision() : 0),
-        points{cursor.anchor(), cursor.position()} {
+  explicit Selection(const QTextCursor &cursor) {
+    // QTextEdit can emit currentCharFormatChanged while replacing its
+    // contents. Qt 6.8 dereferences a null cursor in document().
+    if (cursor.isNull())
+      return;
+    doc = cursor.document();
+    revision = doc->revision();
+    points = {cursor.anchor(), cursor.position()};
     if (cursor.hasComplexSelection()) {
       int row, rows, col, cols;
       cursor.selectedTableCells(&row, &rows, &col, &cols);

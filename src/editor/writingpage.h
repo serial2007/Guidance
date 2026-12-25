@@ -3,6 +3,7 @@
 #include "document/render.h"
 #include "document/edit.h"
 #include "editor/monopaint.h"
+#include "editor/batchprogress.h"
 #include "editor/codescroll.h"
 #include "editor/justify.h"
 #include "editor/viewpoint.h"
@@ -4088,8 +4089,39 @@ public:
         return;
       }
     }
-    const QString plain = RawCode::normalized(mime->text());
+    auto plain = mime->text();
     const QImage image = clipboardImageFromMime(mime);
+    if (plain.size() >= 32768 && mode == Paste::Plain && !automaticReading &&
+        image.isNull() && !mime->hasUrls() && !htmlImage) {
+      // Finish the cancellable scan before touching the selection or its
+      // undo stack. The clipboard itself may change while pumping events.
+      QPointer<QTextDocument> original = document();
+      const int revision = original->revision();
+      QString normalized;
+      normalized.reserve(plain.size());
+      {
+        BatchProgress progress(window(), "正在准备粘贴文本…", plain.size(), true, "粘贴");
+        for (int i = 0; i < plain.size();) {
+          if (!progress.advance(i, !i))
+            return;
+          int end = qMin(i+8192, int(plain.size()));
+          if (end < plain.size() && plain.at(end-1) == '\r' && plain.at(end) == '\n')
+            ++end;
+          normalized += RawCode::normalized(plain.mid(i, end-i));
+          i = end;
+        }
+        if (!progress.advance(plain.size(), true))
+          return;
+      }
+      if (!original || original != document() || revision != original->revision() || isReadOnly() ||
+          textCursor().anchor() != target.anchor() || textCursor().position() != target.position())
+        return;
+      if (!insertTextWithScriptFonts(normalized))
+        insertPlainText(normalized);
+      finishLayout();
+      return;
+    }
+    plain = RawCode::normalized(plain);
     const bool formulaSource = (mode != Paste::Rich || markdownDefault) &&
                                Formula::containsFormula(plain);
     if (mime->hasUrls() && imageOnly && pasteImageFiles(mime->urls()))
@@ -5138,8 +5170,11 @@ public:
   void inputMethodEvent(QInputMethodEvent *event) override {
     if (isReadOnly())
       return;
-    if (surface.windowed() && !event->preeditString().isEmpty())
+    if (surface.windowed() && (textCursor().hasSelection() || automaticReading ||
+        !surface.visibleBlocks().contains(textCursor().blockNumber())))
       leaveReadWindow();
+    const bool composing = surface.windowed() && (!event->preeditString().isEmpty() ||
+        !textCursor().block().layout()->preeditAreaText().isEmpty());
     auto replacement = textCursor();
     // Defer replacing selected prose until the IME actually commits.
     // A cancelled composition restores the selection without an undo step.
@@ -5238,6 +5273,12 @@ public:
     if (!event->commitString().isEmpty() && afterInput)
       afterInput(textCursor().block());
     applyMonoMetrics(textCursor().block());
+    if (composing && surface.windowed()) {
+      QScopedValueRollback<bool> moving(changingWindow, true);
+      if (!surface.refreshComposition(textCursor().blockNumber()))
+        leaveReadWindow();
+      viewport()->update();
+    }
     // Qt's preedit range includes the paragraph separator, so its inclusive
     // layout end also resets the next block's baseline before the first paint.
     const auto block = textCursor().block();
