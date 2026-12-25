@@ -82,12 +82,49 @@ int run(int argc, char **argv) {
     check(deadline.found && deadline.headword == QStringLiteral("締め切り") &&
               deadline.gloss.contains(QStringLiteral("截止")),
           "〆切 variant resolves through alias");
-    const auto particle = lookup(QStringLiteral("近くに居る"), 2);
-    check(particle.found && particle.headword == QStringLiteral("に"),
+    // The caret is an insertion point. At a boundary lookup tries the left side first.
+    const auto phrase = QStringLiteral("近くに居る");
+    const auto before = lookup(phrase, 2);
+    check(before.headword == QStringLiteral("近く") && before.start == 0 && before.length == 2,
+          "before the particle the preceding word wins");
+    const auto particle = lookup(phrase, 3);
+    check(particle.found && particle.headword == QStringLiteral("に") &&
+              particle.start == 2 && particle.length == 1,
           "particle is not replaced by a kana reading mapping");
     const auto escape = lookup(QStringLiteral("逃げるか、妖精"), 3);
     check(escape.found && escape.headword == QStringLiteral("逃げる"),
           "sentence-final particle still reaches the preceding verb");
+  }
+  {
+    auto compound = [&](const QString &text, const QString &surface, const QString &base,
+                        const QString &reading) {
+      const int start = text.indexOf(surface);
+      check(start >= 0, "compound fixture");
+      const auto exact = Dictionary::lookup(text, start, start, start + surface.size());
+      check(exact.hasGloss && exact.headword == base && exact.surfaceReading == reading,
+            "selected compound and its contextual reading");
+      for (int pos = start + 1; pos <= start + surface.size(); ++pos) {
+        const auto hit = lookup(text, pos);
+        check(hit.headword == base && hit.surface == surface && hit.start == start &&
+                  hit.length == surface.size() && hit.surfaceReading == reading &&
+                  hit.gloss == exact.gloss, "every member resolves the same compound");
+      }
+    };
+    const auto sentence = QStringLiteral("水道水と自動車に");
+    compound(sentence, "水道水", "水道水", "すいどうすい");
+    compound(sentence, "自動車", "自動車", "じどうしゃ");
+    compound("電気自動車で", "電気自動車", "電気自動車", "でんきじどうしゃ");
+    compound("電話番号を", "電話番号", "電話番号", "でんわばんごう");
+    compound("研究開発で", "研究開発", "研究開発", "けんきゅうかいはつ");
+    compound("研究開発します", "研究開発します", "研究開発", "けんきゅうかいはつします");
+    check(lookup("研究開発で", 5).headword == "で", "verbal noun does not absorb a particle");
+    check(lookup(sentence, 4).headword == "と", "intervening particle stays independent");
+    for (const auto &text : {QStringLiteral("水道水"), sentence}) {
+      const auto member = Dictionary::lookup(text, 3, 2, 3);
+      check(member.start == 2 && member.length == 1 && member.headword == "水" &&
+                member.reading == "みず" && member.surfaceReading == "すい",
+            "explicit member selection keeps its gloss and contextual pronunciation");
+    }
   }
   {
     const auto hello = lookup(QStringLiteral("Hello, world!"), 7);

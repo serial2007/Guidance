@@ -419,7 +419,16 @@ DictionaryEntry entryFor(const QString &surface, QString base, int start) {
   return entry;
 }
 
-DictionaryEntry japaneseWord(QStringView run, int offset, int target, bool selected, uint preceding = 0) {
+constexpr bool matchesLookup(int start, int end, int target, int selectionLength) {
+  return start <= target && target < end &&
+         (!selectionLength || (target == start && selectionLength == end - start));
+}
+static_assert(matchesLookup(2, 5, 4, 0) && !matchesLookup(2, 5, 5, 0) &&
+              matchesLookup(2, 5, 2, 3) && !matchesLookup(2, 5, 2, 2) &&
+              !matchesLookup(2, 5, 3, 2));
+
+DictionaryEntry japaneseWord(QStringView run, int offset, int target, int selectionLength,
+                             uint preceding) {
   using JapaneseReading::Role;
   auto points = run.toUcs4();
   // Match the annotator's view of the character just outside this run.
@@ -430,9 +439,10 @@ DictionaryEntry japaneseWord(QStringView run, int offset, int target, bool selec
   const auto numbers = numberedWords(run, true);
   const auto tokens = japaneseTokens(points, begin, points.size(), numbers, 0);
   const auto whole = run.toString();
+  const bool allowWhole = matchesLookup(0, run.size(), target, selectionLength);
   // A full kana alias beats unrelated short tokens, but not a complete
   // inflection. Reverse lookup alone cannot distinguish these homophones.
-  if (kanaOnly(run) && run.size() > 1) {
+  if (allowWhole && kanaOnly(run) && run.size() > 1) {
     const auto direct = entryFor(whole, whole, offset);
     if (direct.hasGloss && direct.headword != whole &&
         (direct.pos.contains("名词") || direct.pos == "名")) {
@@ -469,27 +479,50 @@ DictionaryEntry japaneseWord(QStringView run, int offset, int target, bool selec
     return entry;
   };
 
-  // The token containing the cursor and its attached endings share a
-  // headword. A non-independent verb can follow a connective or verbal noun.
+  // A verbal noun only takes verb endings once a dependent verb follows it.
+  // A connective can in turn introduce another dependent verb.
+  auto withEndings = [&](int i) {
+    const auto &root = tokens.at(i);
+    int end = i + qMax(1, root.length);
+    auto takeDependent = [&] {
+      if (end >= tokens.size())
+        return false;
+      const auto &next = tokens.at(end);
+      if (!next.length || next.role != Role::Dependent || !next.parts.isEmpty())
+        return false;
+      end += next.length;
+      return true;
+    };
+    if (root.lemma.isEmpty() && (root.role != Role::VerbalNoun || !takeDependent()))
+      return end;
+    while (end < tokens.size() && tokens.at(end).role == Role::Ending && tokens.at(end).length) {
+      end += tokens.at(end).length;
+      takeDependent();
+    }
+    return end;
+  };
+
   DictionaryEntry fallback;
   for (int i = 0; i < tokens.size();) {
     const auto &root = tokens.at(i);
-    int end = i + qMax(1, root.length);
-    const bool verbal = root.role == Role::VerbalNoun;
-    if (!root.lemma.isEmpty() || verbal) {
-      bool dependent = verbal;
-      while (end < tokens.size()) {
-        const auto &next = tokens.at(end);
-        if (!next.length || (next.role != Role::Ending &&
-            !(dependent && next.role == Role::Dependent && next.parts.isEmpty())))
-          break;
-        dependent = next.role == Role::Ending;
-        end += next.length;
+    // Ruby may split a dictionary compound into individually readable parts.
+    // Prefer its gloss anywhere in the word, but respect a smaller selection.
+    const int start = positions.at(i);
+    if (root.compoundPrefix && root.lemma.isEmpty()) {
+      const int last = i + root.compoundPrefix;
+      const int end = withEndings(last);
+      if (matchesLookup(start, positions.at(end), target, selectionLength)) {
+        const int stop = last + tokens.at(last).length;
+        const auto base = run.mid(start, positions.at(stop) - start).toString();
+        const auto surface = end == stop ? base : run.mid(start, positions.at(end) - start).toString();
+        auto entry = entryFor(surface, base, offset + start);
+        if (entry.hasGloss)
+          return withReading(entry, i, end);
       }
     }
+    const int end = withEndings(i);
     if (target < positions.at(end)) {
-      const int start = positions.at(i);
-      if (!selected || (!start && end == tokens.size())) {
+      if (matchesLookup(start, positions.at(end), target, selectionLength)) {
         const auto surface = run.mid(start, positions.at(end) - start).toString();
         if (!root.numberHeadword.isEmpty()) {
           auto entry = entryFor(surface, QString::fromUtf8(root.numberHeadword), offset + start);
@@ -517,8 +550,11 @@ DictionaryEntry japaneseWord(QStringView run, int offset, int target, bool selec
     }
     i = end;
   }
-  // Preserve whole spelling and reading aliases, including words absent
-  // from UniDic. Never shorten a selection to make a different word match.
+  // A surrounding compound must not override an explicitly selected member.
+  if (!allowWhole)
+    return fallback;
+  // Preserve whole spelling and reading aliases, including words absent from UniDic.
+  const bool selected = selectionLength > 0;
   if (selected || !fallback.hasGloss || (fallback.length < run.size() && fallback.headword == fallback.surface)) {
     auto exact = entryFor(whole, whole, offset);
     if (exact.hasGloss || selected || !fallback.found)
@@ -566,7 +602,7 @@ QString fallbackSurface(QStringView text, int target, int *startOut = nullptr,
   return text.mid(begin, finish - begin).toString();
 }
 
-DictionaryEntry lookupAt(QStringView text, int target) {
+DictionaryEntry lookupAt(QStringView text, int target, int selectionLength = 0) {
   if (latinLetter(text.at(target))) {
     int begin = target, end = target + 1;
     while (begin > 0 && englishWordChar(text.at(begin - 1)))
@@ -584,7 +620,7 @@ DictionaryEntry lookupAt(QStringView text, int target) {
     --begin;
   while (end < text.size() && japaneseChar(text.at(end).unicode()))
     ++end;
-  return japaneseWord(text.mid(begin, end - begin), begin, target - begin, false,
+  return japaneseWord(text.mid(begin, end - begin), begin, target - begin, selectionLength,
                       begin ? text.at(begin - 1).unicode() : 0);
 }
 } // namespace
@@ -614,11 +650,11 @@ DictionaryEntry lookup(QStringView text, int position, int selectionStart, int s
       return entry;
     }
     if ((lead || selected.size() < text.size()) && isWordChar(text.at(lead))) {
-      const auto inContext = lookupAt(text, lead);
+      const auto inContext = lookupAt(text, lead, selected.size());
       if (inContext.found && inContext.start == lead && inContext.length == selected.size())
         return inContext;
     }
-    auto entry = japaneseWord(selected, lead, 0, true, lead ? text.at(lead - 1).unicode() : 0);
+    auto entry = japaneseWord(selected, lead, 0, selected.size(), lead ? text.at(lead - 1).unicode() : 0);
     entry.surface = selected;
     entry.start = lead;
     entry.length = selected.size();
@@ -744,8 +780,7 @@ static QList<JapaneseReading::Token> compounds(const QList<uint> &points, int be
       j = stop;
     }
   }
-  // Project separable readings onto the original word boundaries. Looking
-  // up a constituent should retain its gloss and its sound in the compound.
+  // Keep both the chosen compound span and its constituent readings.
   for (int i = 0; i < size;) {
     const int stop = i + qMax(1, best[i].length);
     if (best[i].compoundPrefix && best[i].lemma.isEmpty()) {
@@ -764,6 +799,8 @@ static QList<JapaneseReading::Token> compounds(const QList<uint> &points, int be
         token.parts = fields.first(fields.size() - rest.size() - int(!rest.isEmpty()));
         if (token.parts.startsWith('.') && token.parts.count('.') == token.length)
           token.parts = {};
+        if (j == stop)
+          best[i].compoundPrefix = start - i;
       }
     }
     i = stop;

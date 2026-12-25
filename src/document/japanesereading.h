@@ -15,7 +15,7 @@ struct Token {
   QByteArrayView lemma;
   Role role = Role::Independent;
   QByteArrayView forms;
-  int compoundPrefix = 0; // code points before the final inflected member
+  int compoundPrefix = 0; // code points from the first member to the last
   QByteArrayView numberHeadword;
 };
 // Optional left context is a previously pronounced quantity. No token
