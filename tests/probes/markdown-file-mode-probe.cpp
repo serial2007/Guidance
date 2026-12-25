@@ -20,7 +20,9 @@ int run(int argc,char**argv){
    auto *src=file.findChild<QMarkdownTextEdit*>();
    Editor *editor=nullptr;
    for(auto *w:file.findChildren<QWidget*>())if((editor=dynamic_cast<Editor*>(w)))break;
-   req(editor && editor->inSource() && src->document()->blockCount()==10005,"all lines editable on open");
+   req(editor && !editor->inSource() && editor->currentMarkdown()==body,"length preserves body view and source");
+   editor->showSource(true);
+   req(editor->inSource() && src->document()->blockCount()==10005,"all lines editable on explicit switch");
    auto *tree=file.findChild<QTreeWidget*>("headingOutline");
    req(tree && tree->topLevelItemCount()==2 && tree->topLevelItem(1)->text(0)=="End",
        "outline ready before highlighting reaches the tail, ignoring headings in fences");

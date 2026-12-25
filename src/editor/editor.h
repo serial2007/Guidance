@@ -227,7 +227,6 @@ private:
   }
   bool standaloneFile = false;
   QPointer<QWidget> folderPane;
-  bool automaticSource = false;
   bool contentDirty = false;
   // The source is authoritative. The export of the same unedited view
   // is a comparison baseline only, never a replacement for the source.
@@ -2148,6 +2147,7 @@ private:
   bool importBody(QTextDocument *fresh, const Rendering::Render &snapshot, const QString &companion,
                   bool preview = false, SourceFormat::Origins *baseline = nullptr,
                   const std::function<void()> &formulasReady = {}) {
+    LayoutTrace::Timer parseTime(&LayoutTrace::Sample::parse);
     const bool pure = page->pureMarkdown && !page->linkPage;
     const auto &body = snapshot.read();
     QString hidden = companion;
@@ -2182,6 +2182,7 @@ private:
             fresh, markdown,
             [baseFont, zoom, fresh](const QString &source, bool display, double storedFont) {
               const double font = storedFont > 0.1 ? storedFont : baseFont;
+              LayoutTrace::Timer formulaTime(&LayoutTrace::Sample::formula);
               return Formula::makeFormat(source, display, font, zoom, fresh);
             }, formulasReady);
       } else {
@@ -2251,6 +2252,7 @@ private:
     const bool rich = importBody(fresh.get(), snapshot, html, false, &baseline, formulasReady);
     installFormulaPlaceholders(fresh.get());
     {
+      LayoutTrace::Timer prepareTime(&LayoutTrace::Sample::prepare);
       // setDocument may synchronously resize the viewport (scrollbars).
       // Never derive CJK metrics until the inherited zoom is installed.
       auto defer = page->deferReflow();
@@ -5455,8 +5457,6 @@ public:
         mode->setChecked(!raw);
         return;
       }
-      if (!replacing)
-        automaticSource = false;
       sourceControls->setVisible(raw);
       loading = true;
       mode->setToolTip(raw ? "返回排版" : "源码");
@@ -6600,11 +6600,6 @@ public:
     // Do not render it when changing the initial view of a different file.
     loading = true;
     setPureMarkdownMode(rich.isEmpty() && !hasStyles(body));
-    const bool quick = rich.isEmpty() && longText(body);
-    if (automaticSource || (quick && !inSource())) {
-      automaticSource = quick;
-      showSource(quick);
-    }
     load(body, rich, ending);
   }
   void reloadView(const QString &body, const QString &rich, const QString &ending, bool file = false) {

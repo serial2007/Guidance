@@ -152,6 +152,7 @@ private:
   bool viewZoom = false;
 
   void sync() {
+    LayoutTrace::Timer mirrorTime(&LayoutTrace::Sample::history);
     if (!sourceLines.isEmpty()) {
       sourceLines = doc->toRawText().split(QChar::ParagraphSeparator);
       return;

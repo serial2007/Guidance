@@ -1,5 +1,6 @@
 #pragma once
 #include "editor/monometrics.h"
+#include "editor/layouttrace.h"
 #include "document/rawcode.h"
 #include "document/listmarkers.h"
 #include "document/sourceformat.h"
@@ -732,6 +733,8 @@ struct LeadingList {
   }
 };
 inline std::unique_ptr<QTextDocument> cloneDocument(const QTextDocument *doc, bool layout = false) {
+  if (LayoutTrace::current)
+    ++LayoutTrace::current->clones;
   std::unique_ptr<QTextDocument> copy(doc->clone());
   copy->setLayoutEnabled(layout);
   copy->setUndoRedoEnabled(false);

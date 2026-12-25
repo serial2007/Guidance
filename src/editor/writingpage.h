@@ -1711,6 +1711,8 @@ public:
         continue;
       int start = -1, end = 0;
       for (auto b = first; b.isValid() && b != stop; b = b.next()) {
+        if (LayoutTrace::current && adjust == Justify::distribute)
+          ++LayoutTrace::current->fine;
         if (adjust == Justify::distribute && !Markdown::code(b)) {
           doc->documentLayout()->blockBoundingRect(b);
           Justify::keepPunctuation(doc, b);
@@ -1769,6 +1771,8 @@ public:
     const qreal defaultHeight = Markdown::lineHeightOrDefault(paragraphDefault.lineHeight());
     for (auto b = first; b.isValid() && b != stop; b = b.next()) {
       const auto f = b.blockFormat();
+      if (LayoutTrace::current)
+        ++LayoutTrace::current->grids;
       auto logical = LayoutMeta::storedSpacing(f);
       // Qt collapses an empty paragraph onto the following table and
       // excludes it from hit testing unless it has a block background.
@@ -1975,6 +1979,7 @@ public:
     updateCodeGutter();
   }
   void reflowLayout() {
+    LayoutTrace::Timer layoutTime(&LayoutTrace::Sample::layout);
     if (reflowing)
       return;
     auto *doc = document();
@@ -5427,6 +5432,7 @@ public:
     return Ruby::hitTest(document(), pos + documentOffset());
   }
   void paintEvent(QPaintEvent *event) override {
+    LayoutTrace::Timer paintTime(&LayoutTrace::Sample::paint);
     if (!reflowing && spacedAt != verticalScrollBar()->value())
       layoutVisibleLines();
     if (mayHaveObjects)
