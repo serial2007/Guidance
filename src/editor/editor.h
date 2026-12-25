@@ -297,6 +297,7 @@ private:
     }
     if (!sourceLoaded || source->toPlainText() != text) {
       cachedSourceHeadings.reset();
+      outlinePair->ready = false;
       auto stack = sourceLoaded && sourceVisited ? sourceHistory.take(source->textCursor(), true)
                                 : UndoHistory::Stack{};
       sourceHistory.detach();
@@ -356,6 +357,25 @@ private:
   int savedOutlineWidth = 180;
   QTimer outlineWidthTimer, outlineSelectionTimer;
   QTreeWidget *outline = new QTreeWidget;
+  // Pair headings at import/serialization, when both snapshots are already
+  // being indexed. Item identity, expansion, selection and scroll stay put.
+  // The active document determines which cursor a queried row returns.
+  struct OutlinePair {
+    bool ready = false, raw = false;
+    QPointer<QTextDocument> body, source;
+  };
+  std::shared_ptr<OutlinePair> outlinePair = std::make_shared<OutlinePair>();
+  struct OutlineItem final : QTreeWidgetItem {
+    std::shared_ptr<OutlinePair> pair;
+    QTextCursor sourceTarget;
+    OutlineItem(QTreeWidgetItem *parent, const QString &title, const std::shared_ptr<OutlinePair> &owner)
+        : QTreeWidgetItem(parent, {title}), pair(owner) {}
+    QVariant data(int column, int role) const override {
+      if (column == 0 && role == Qt::UserRole && pair->raw)
+        return QVariant::fromValue(sourceTarget);
+      return QTreeWidgetItem::data(column, role);
+    }
+  };
 
   void refreshSourceHighlightFormats() {
     if (!source || !source->highlighter())
@@ -1563,9 +1583,43 @@ private:
     if (item)
       outline->scrollToItem(item, QAbstractItemView::EnsureVisible);
   }
+  void pairOutline() {
+    const auto headings = sourceHeadings(source->document());
+    if (inSource() || outlinePair->raw || outlineTimer.isActive())
+      return;
+    outlinePair->ready = false;
+    int n = 0;
+    for (QTreeWidgetItemIterator it(outline); *it; ++it) {
+      auto *item = dynamic_cast<OutlineItem *>(*it);
+      if (!item) {
+        if (!headings.isEmpty() || (*it)->flags() != Qt::NoItemFlags)
+          return;
+        continue;
+      }
+      if (n >= headings.size() || item->text(0) != headings[n].title ||
+          item->data(0, Qt::UserRole + 1).toInt() != headings[n].level)
+        return;
+      // Duplicate headings pair by document order, never by their title.
+      item->sourceTarget = QTextCursor(headings[n++].block);
+    }
+    if (n == headings.size()) {
+      outlinePair->body = page->document();
+      outlinePair->source = source->document();
+      outlinePair->ready = true;
+    }
+  }
   void updateOutline() {
     outlineTimer.stop();
     const bool raw = inSource();
+    if (outlinePair->ready && outlinePair->body == page->document() &&
+        outlinePair->source == source->document()) {
+      if (raw != outlinePair->raw) {
+        outlinePair->raw = raw;
+        outlineSelectionTimer.start();
+      }
+      return;
+    }
+    if (LayoutTrace::current) ++LayoutTrace::current->outlineBuilds;
     auto *doc = raw ? source->document() : page->document();
     QList<Heading> headings;
     if (raw)
@@ -1612,6 +1666,7 @@ private:
     const bool defaultOpen = preferences().value("outlineExpanded", true).toBool();
     QSignalBlocker guard(outline);
     outline->clear();
+    outlinePair = std::make_shared<OutlinePair>();
     if (headings.isEmpty()) {
       auto *empty = new QTreeWidgetItem(outline, {"无标题书签"});
       empty->setFlags(Qt::NoItemFlags);
@@ -1620,7 +1675,8 @@ private:
     QList<QTreeWidgetItem *> items;
     for (const auto &h : headings) {
       auto *parent = h.parent < 0 ? outline->invisibleRootItem() : items.at(h.parent);
-      auto *item = new QTreeWidgetItem(parent, {h.title});
+      QTreeWidgetItem *item = raw ? new QTreeWidgetItem(parent, {h.title})
+                                  : new OutlineItem(parent, h.title, outlinePair);
       item->setData(0, Qt::UserRole, QVariant::fromValue(QTextCursor(h.block)));
       item->setData(0, Qt::UserRole + 1, h.level);
       item->setToolTip(0, h.title);
@@ -2129,6 +2185,8 @@ private:
         return;
       page->history.narrowInsertion(pos, removed, added);
       const unsigned affected = blockSummary.changed(doc, pos, added);
+      if (affected & Logical::Summary::Heading)
+        outlinePair->ready = false;
       if (!loading && (affected & Logical::Summary::Heading))
         outlineTimer.start(120);
       codeChanged |= (affected & Logical::Summary::Fence) != 0;
@@ -5485,6 +5543,7 @@ public:
         return;
       sourceMatchesSnapshot = false;
       cachedSourceHeadings.reset();
+      outlinePair->ready = false;
       source->inputRange.record(sourceEdits, pos, removed, added);
       clearZoomAnchor();
       if (!contentDirty && touched)
@@ -6541,7 +6600,7 @@ public:
         QScopedValueRollback<bool> guard(loading, true);
         if (!sourceVisited) {
           showSourceText(markdown);
-          sourceHeadings(source->document());
+          pairOutline();
         }
         navigationFor(markdown);
       }
@@ -6771,6 +6830,7 @@ public:
     sourceHighlightTimer.stop();
     outlineTimer.stop();
     outline->clear();
+    outlinePair = std::make_shared<OutlinePair>();
     preeditSelection = nullptr;
     office->showLinkLocation({});
     delimiter.clear();
@@ -6823,7 +6883,7 @@ public:
       // Prepare the other surface once while loading the file. The pending
       // highlighter is resumed only when its view is actually visible.
       showSourceText(markdown);
-      sourceHeadings(source->document());
+      pairOutline();
       navigationFor(markdown);
     }
     applyCursorOptions();

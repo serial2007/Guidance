@@ -173,10 +173,10 @@ int run(int argc, char **argv) {
     app.processEvents();
     (editor->inSource() ? source->viewport() : page->viewport())->grab();
     const double elapsed = timer.nsecsElapsed() / 1e6;
-    fprintf(stderr, "FRAME %s blocks=%d handler=%.2f frame=%.2f parse=%.2f formula=%.2f prepare=%.2f layout=%.2f mirror=%.2f paint=%.2f clones=%d grids=%d fine=%d firstPaint=%.2f leaves=%d partitions=%d\n",
+    fprintf(stderr, "FRAME %s blocks=%d handler=%.2f frame=%.2f parse=%.2f formula=%.2f prepare=%.2f layout=%.2f mirror=%.2f paint=%.2f clones=%d grids=%d fine=%d firstPaint=%.2f leaves=%d partitions=%d outlines=%d\n",
             name, page->document()->blockCount(), handler, elapsed, (data.parse - data.formula)/1e6,
             data.formula/1e6, data.prepare/1e6, data.layout/1e6, data.history/1e6, data.paint/1e6,
-            data.clones, data.grids, data.fine, data.firstPaint/1e6, data.leaves, data.partitions);
+            data.clones, data.grids, data.fine, data.firstPaint/1e6, data.leaves, data.partitions, data.outlineBuilds);
     return data;
   };
   const auto size = qBound(10, qEnvironmentVariableIntValue("GUIDANCE_LONG_K"), 1000);
@@ -367,10 +367,10 @@ int run(int argc, char **argv) {
   const auto beforeSwitch = page->textCursor().position();
   for (int i = 0; i < 3; ++i) {
     const auto raw = frame("source", [&] { editor->showSource(true); });
-    if (!editor->inSource() || raw.navigationBuilds || !raw.firstPaint)
+    if (!editor->inSource() || raw.navigationBuilds || raw.outlineBuilds || !raw.firstPaint)
       qFatal("repeated source activation rebuilt its cursor index");
     const auto rich = frame("body", [&] { editor->showSource(false); });
-    if (editor->inSource() || rich.navigationBuilds || rich.partitions ||
+    if (editor->inSource() || rich.navigationBuilds || rich.outlineBuilds || rich.partitions ||
         page->textCursor().position() != beforeSwitch || editor->currentMarkdown() != expected)
       qFatal("return from source lost position, spelling or view");
   }

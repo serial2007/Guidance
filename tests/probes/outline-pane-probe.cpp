@@ -138,6 +138,43 @@ int run(int argc,char**argv){
   const auto edited=labels(out2);
   editor->showSource(false);
   req(labels(out2)==edited, "edited outline matches rendering");
+ {
+   const QString spacer = QStringLiteral("正文 Text 在标题之间保留定位信息。\n\n");
+   const QString sample = "# 同名\n\n" + spacer.repeated(65) + "# 同名\n\n" + spacer.repeated(65);
+   editor->load(sample, {});
+   app.processEvents();
+   auto *rich = dynamic_cast<WritingPage *>(d2.findChild<QTextEdit *>());
+   const bool paired = rich->viewpoint().windowed();
+   if (qEnvironmentVariableIntValue("GUIDANCE_WINDOWED_EDIT") == 1)
+     req(paired, "expected a projected outline fixture");
+   req(out2->topLevelItemCount()==2, "two equal titles");
+   const QPersistentModelIndex row = out2->model()->index(1,0);
+   for (int i = 0; i < 6; ++i) {
+     const bool raw = !(i%2);
+     LayoutTrace::Sample work;
+     work.event.start();
+     QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+     editor->showSource(raw);
+     auto *item = out2->topLevelItem(1);
+     const auto c = item->data(0, Qt::UserRole).value<QTextCursor>();
+     auto *doc = raw ? source->document() : rich->document();
+     req(!c.isNull() && c.document() == doc && c == QTextCursor(doc->find("同名", doc->find("同名")).block()),
+         "the second equal heading targets its own document and occurrence");
+     if (paired)
+       req(row.isValid() && row == out2->model()->index(1,0) && !work.outlineBuilds,
+           "changing views must reuse an identical outline");
+     out2->itemClicked(item,0);
+     req((raw ? source->textCursor() : rich->textCursor()).block() == c.block(), "paired outline jumps to second occurrence");
+   }
+   editor->showSource(true);
+   auto title = source->document()->find("同名");
+   title.insertText("已修改");
+   req(QTest::qWaitFor([&]{ return out2->topLevelItem(0)->text(0) == "已修改"; }),
+       "editing invalidates paired heading targets");
+   editor->showSource(false);
+   req(out2->topLevelItem(0)->text(0) == "已修改" && out2->topLevelItem(1)->text(0) == "同名",
+       "only one duplicate changed");
+ }
  const QString nested = "# A\n\n### Duplicate\n\n#### Nested\n\n## Duplicate\n\n### Child\n\n# B\n";
  editor->load(nested, {});
  req(out2->topLevelItemCount() == 2 && !out2->topLevelItem(0)->isExpanded() &&
