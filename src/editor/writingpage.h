@@ -5,6 +5,7 @@
 #include "editor/monopaint.h"
 #include "editor/codescroll.h"
 #include "editor/justify.h"
+#include "editor/viewportpartition.h"
 #include "editor/office.h"
 #include "editor/undohistory.h"
 #include <cmath>
@@ -1002,7 +1003,7 @@ public:
     // A restored anchor can be outside the rows wrapped for the viewport.
     document()->documentLayout()->blockBoundingRect(cursor.block());
     alignBodyBaselines(cursor.block());
-    const int target = bar->value() + cursorRect(cursor).top() - y;
+    const int target = qRound(Rendering::anchored(bar->value(), cursorRect(cursor).top(), y));
     if (target > bar->maximum())
       bar->setMaximum(target);
     bar->setValue(target);

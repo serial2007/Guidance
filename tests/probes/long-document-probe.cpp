@@ -13,6 +13,53 @@ static QString sample(int size) {
   return source;
 }
 
+static bool compareIndex(WritingPage *page) {
+  auto *doc = page->document();
+  auto *layout = doc->documentLayout();
+  const double zoom = ZoomMeta::factor(doc);
+  Rendering::ViewportIndex index;
+  index.reset(Rendering::partition(doc, zoom), page->viewport()->width(), zoom);
+  if (index.size() < 3 || index.blocks(index.size()-1).end != doc->blockCount())
+    return false;
+  QVector<double> tops;
+  for (int i = 0; i < index.size(); ++i) {
+    const auto range = index.blocks(i);
+    for (int n = range.first; n < range.end; ++n)
+      if (index.forBlock(n) != i)
+        return false;
+    tops.append(layout->blockBoundingRect(doc->findBlockByNumber(range.first)).top());
+  }
+  tops.append(layout->documentSize().height());
+  const auto previous = index.generation();
+  index.invalidate(page->viewport()->width(), zoom);
+  if (index.correct(0, 20, previous) || index.locate(index.total()) != -1)
+    return false;
+  int measured = 0;
+  auto measure = [&](int i, Rendering::BlockRange) {
+    ++measured;
+    return tops[i+1] - tops[i];
+  };
+  const int middle = index.size()/2;
+  const auto span = index.cover(middle, 0, {0, tops[middle+2]-tops[middle]}, measure);
+  if (span.first != middle || span.end != middle+2 || measured != 2 ||
+      index.measured(index.forBlock(0)))
+    return false;
+  const double y = 7, inLine = 13;
+  const auto anchor = [&] { return Rendering::anchored(index.prefix(middle), inLine, y); };
+  const auto before = anchor();
+  if (!index.correct(0, index.prefix(1)+90, index.generation()) ||
+      qAbs(anchor()-before-90) > 0.001 || qAbs(index.prefix(middle)+inLine-anchor()-y) > 0.001)
+    return false;
+  for (int i = index.size()-1; i >= 0; --i)
+    if (!index.correct(i, measure(i, index.blocks(i)), index.generation()))
+      return false;
+  for (int i = 0; i < index.size(); ++i)
+    if (index.locate(index.prefix(i)) != i || index.locate(index.prefix(i+1)-0.01) != i ||
+        qAbs(index.prefix(i) - tops[i] + tops.first()) > 0.001)
+      return false;
+  return index.locate(index.total()) == -1;
+}
+
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir root;
@@ -53,6 +100,8 @@ int run(int argc, char **argv) {
   frame("load", [&] { editor->loadFile(body, {}); });
   if (editor->inSource() || !page->document()->find("002.3").block().isValid())
     return 3;
+  if (!compareIndex(page))
+    return 8;
   frame("jump", [&] { page->verticalScrollBar()->setValue(page->verticalScrollBar()->maximum()/2); });
   frame("scroll", [&] { page->verticalScrollBar()->setValue(page->verticalScrollBar()->value()+72); });
   frame("resize", [&] { window.resize(1030, 800); });
@@ -65,7 +114,7 @@ int run(int argc, char **argv) {
       return 4;
     frame("zoom", [&] { target->trigger(); });
   }
-  if (editor->currentMarkdown() != body)
+  if (!compareIndex(page) || editor->currentMarkdown() != body)
     return 5;
   page->setFocus();
   auto cursor = page->document()->find("共享", page->document()->characterCount()/2);
