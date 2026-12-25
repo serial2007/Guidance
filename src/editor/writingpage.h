@@ -2827,6 +2827,7 @@ public:
   }
   std::function<void(QTextDocument *, double)> scaleLeaf;
   std::function<void()> restoreNativeZoom;
+  const Logical::BlockSummary *selectionIndex = nullptr;
   std::function<bool()> supportsWindow;
 
   void configureWindow() {
@@ -3057,7 +3058,7 @@ public:
       }
       const auto old = history.previousBlock(pos);
       int oldEnd = pos + removed, newEnd = pos + added;
-      EditHistory::trimListBoundary(old, oldEnd, b, newEnd);
+      EditHistory::normalizeExtent(old, oldEnd, b, newEnd);
       const auto last = document()->findBlock(newEnd);
       if ((mayHaveObjects && (b.text().contains(QChar::ObjectReplacementCharacter) ||
                               (old.isValid() && old.text().contains(QChar::ObjectReplacementCharacter)))) ||
@@ -3852,9 +3853,7 @@ public:
         !forceMarkdown &&
         preferences().value("insertAsSource", false).toBool();
     if (literalCode || insertAsSource) {
-      c.beginEditBlock();
-      if (c.hasSelection() && !joinBodyLines(c))
-        c.removeSelectedText();
+      beginReplacement(c);
       c.insertText(pasted);
       c.endEditBlock();
       setTextCursor(c);
@@ -3907,9 +3906,7 @@ public:
     if (!imagesPrepared)
       preparePastedImages(temp);
     c = textCursor();
-    c.beginEditBlock();
-    if (c.hasSelection() && !joinBodyLines(c))
-      c.removeSelectedText();
+    beginReplacement(c);
     // Qt keeps the destination paragraph format for the first line of a
     // fragment. An empty table cell would lose its opening code fence.
     if (c.block().text().isEmpty() && !temp.begin().textList() &&
@@ -4057,6 +4054,41 @@ public:
   void pasteMime(const QMimeData *mime, Paste mode, const QUrl &origin = {}) {
     if (!mime || isReadOnly())
       return;
+    // Snapshot text before pumping events. Never retain clipboard-owned
+    // data or an edit grant across a cancellable preparation phase.
+    QMimeData prepared;
+    if (mime->hasText() && !mime->hasUrls() &&
+        (mode == Paste::Plain || (!mime->hasHtml() && !mime->hasFormat("text/markdown") &&
+                                 !mime->hasFormat("application/x-guidance-rich")))) {
+      const auto plain = mime->text();
+      if (plain.size() >= 32768 && clipboardImageFromMime(mime).isNull() &&
+          !mime->html().contains("<img", Qt::CaseInsensitive)) {
+        QPointer<QTextDocument> original = document();
+        const int revision = original->revision();
+        const int anchor = textCursor().anchor(), position = textCursor().position();
+        QString normalized;
+        normalized.reserve(plain.size());
+        {
+          BatchProgress progress(window(), "正在准备粘贴文本…", plain.size(), true, "粘贴");
+          for (int i = 0; i < plain.size();) {
+            if (!progress.advance(i, !i))
+              return;
+            int end = qMin(i+8192, int(plain.size()));
+            if (end < plain.size() && plain.at(end-1) == '\r' && plain.at(end) == '\n')
+              ++end;
+            normalized += RawCode::normalized(plain.mid(i, end-i));
+            i = end;
+          }
+          if (!progress.advance(plain.size(), true))
+            return;
+        }
+        if (!original || original != document() || revision != original->revision() || isReadOnly() ||
+            textCursor().anchor() != anchor || textCursor().position() != position)
+          return;
+        prepared.setText(normalized);
+        mime = &prepared;
+      }
+    }
     const auto intent = inputRange.bind(textCursor(), !automaticReading);
     if (!automaticReading || Markdown::code(textCursor().block()) || currentCharFormat().fontFixedPitch())
       return insertClipboard(mime, mode, origin);
@@ -4121,8 +4153,7 @@ public:
         }
         normalizeHeadings(&temp, document()->defaultFont().pointSizeF() / ZoomMeta::factor(document()), 1, false);
         QTextCursor c = textCursor();
-        c.beginEditBlock();
-        joinBodyLines(c);
+        beginReplacement(c, true);
         insertBodyFragment(c, temp);
         c.endEditBlock();
         setTextCursor(c);
@@ -4144,36 +4175,6 @@ public:
     }
     auto plain = mime->text();
     const QImage image = clipboardImageFromMime(mime);
-    if (plain.size() >= 32768 && mode == Paste::Plain && !automaticReading &&
-        image.isNull() && !mime->hasUrls() && !htmlImage) {
-      // Finish the cancellable scan before touching the selection or its
-      // undo stack. The clipboard itself may change while pumping events.
-      QPointer<QTextDocument> original = document();
-      const int revision = original->revision();
-      QString normalized;
-      normalized.reserve(plain.size());
-      {
-        BatchProgress progress(window(), "正在准备粘贴文本…", plain.size(), true, "粘贴");
-        for (int i = 0; i < plain.size();) {
-          if (!progress.advance(i, !i))
-            return;
-          int end = qMin(i+8192, int(plain.size()));
-          if (end < plain.size() && plain.at(end-1) == '\r' && plain.at(end) == '\n')
-            ++end;
-          normalized += RawCode::normalized(plain.mid(i, end-i));
-          i = end;
-        }
-        if (!progress.advance(plain.size(), true))
-          return;
-      }
-      if (!original || original != document() || revision != original->revision() || isReadOnly() ||
-          textCursor().anchor() != target.anchor() || textCursor().position() != target.position())
-        return;
-      if (!insertTextWithScriptFonts(normalized))
-        insertPlainText(normalized);
-      finishLayout();
-      return;
-    }
     plain = RawCode::normalized(plain);
     const bool formulaSource = (mode != Paste::Rich || markdownDefault) &&
                                Formula::containsFormula(plain);
@@ -4240,8 +4241,7 @@ public:
       preparePastedImages(fragment, image);
       auto c = textCursor();
       if (mode == Paste::Rich && !markdownDefault) {
-        c.beginEditBlock();
-        joinBodyLines(c);
+        beginReplacement(c, true);
         insertBodyFragment(c, fragment);
         c.endEditBlock();
       } else {
@@ -4250,9 +4250,7 @@ public:
         auto format = Markdown::textFormat(c.charFormat());
         if (format.isImageFormat())
           format = QTextCharFormat();
-        c.beginEditBlock();
-        if (c.hasSelection() && !joinBodyLines(c))
-          c.removeSelectedText();
+        beginReplacement(c);
         for (auto b = fragment.begin(); b.isValid(); b = b.next()) {
           if (b != fragment.begin())
             c.insertBlock(Markdown::standardParagraphFormat(document()), format);
@@ -4320,14 +4318,12 @@ public:
     if (text.isEmpty())
       return false;
     auto c = textCursor();
-    const auto f = Formatting::textInputFormat(this);
+    const auto f = inputFormat();
     const bool resolve = FontMeta::hasQueue(f) || FontMeta::usesFallback(f);
     if (Markdown::code(c.block()) || f.fontFixedPitch() || (!resolve && !c.hasSelection()))
       return false;
     const auto anchor = c.anchor(), pos = c.position();
-    c.beginEditBlock();
-    if (c.hasSelection() && !joinBodyLines(c))
-      c.removeSelectedText();
+    beginReplacement(c);
     if (resolve) {
       const auto fonts = ScriptFonts::defaults(document()->defaultFont()).forFormat(f);
       Formatting::scriptRuns(text, 0, text.size(), [&](int i, int j, bool western) {
@@ -4753,11 +4749,21 @@ public:
   }
   // The separator after the last selected line survives a join. Qt normally
   // keeps the first block's format, including the separator we just deleted.
+  std::optional<QTextCharFormat> replacementFormat(const QTextCursor &c) const {
+    return selectionIndex ? selectionIndex->replacementFormat(c) : Formatting::replacementFormat(c);
+  }
+  QTextCharFormat inputFormat() const {
+    if (auto input = replacementFormat(textCursor()))
+      return *input;
+    return Formatting::insertionFormat(this);
+  }
   bool selectedBodyLines(const QTextCursor &c) const {
     if (isReadOnly() || c.hasComplexSelection() || !c.hasSelection())
       return false;
     const auto first = document()->findBlock(c.selectionStart());
     const auto last = document()->findBlock(c.selectionEnd());
+    if (selectionIndex && selectionIndex->current(c.document()))
+      return first != last && selectionIndex->bodyLines(first.blockNumber(), last.blockNumber());
     if (first == last || !Markdown::bodyLine(last))
       return false;
     for (auto b = first; b != last; b = b.next())
@@ -4781,11 +4787,17 @@ public:
     else
       target.clearProperty(QTextFormat::BlockBottomMargin);
   }
-  bool joinBodyLines(QTextCursor &c) {
-    if (!selectedBodyLines(c))
-      return false;
-    const auto tail = document()->findBlock(c.selectionEnd()).blockFormat();
+  // Query the selection before beginEditBlock increments Qt's revision.
+  // Native fragment insertion handles a non-prose selection itself.
+  void beginReplacement(QTextCursor &c, bool fragment = false) {
+    const bool joinLines = selectedBodyLines(c);
     c.beginEditBlock();
+    if (!joinLines) {
+      if (!fragment && c.hasSelection())
+        c.removeSelectedText();
+      return;
+    }
+    const auto tail = document()->findBlock(c.selectionEnd()).blockFormat();
     c.removeSelectedText();
     auto merged = LayoutMeta::logicalSpacing(c.blockFormat());
     copySeparator(merged, tail);
@@ -4793,8 +4805,6 @@ public:
       merged.setLineHeight(Markdown::DefaultLineHeight, QTextBlockFormat::ProportionalHeight);
     if (merged != c.blockFormat())
       c.setBlockFormat(merged);
-    c.endEditBlock();
-    return true;
   }
   void insertBodyFragment(QTextCursor &c, QTextDocument &fragment) {
     splitHeadingImages(&fragment);
@@ -4889,10 +4899,8 @@ public:
     const auto intent = inputRange.bind(c);
     const auto original = textCursor();
     const int anchor = original.anchor(), position = original.position();
-    const auto input = Formatting::replacementFormat(c);
-    c.beginEditBlock();
-    if (!joinBodyLines(c))
-      c.removeSelectedText();
+    const auto input = replacementFormat(c);
+    beginReplacement(c);
     c.endEditBlock();
     history.setUndoSelection(anchor, position);
     if (input && !c.hasSelection())
@@ -4954,7 +4962,11 @@ public:
         const bool replace = !automaticReading && !(event->modifiers() & ~Qt::ShiftModifier) &&
             (key == Qt::Key_Backspace || key == Qt::Key_Delete ||
              (!event->text().isEmpty() && event->text().front().isPrint()));
-        if (event->matches(QKeySequence::Paste) || (cursor.hasSelection() && !replace)) {
+        // Paste can be cancelled before the first mutation. Let the actual
+        // change determine whether the new content needs a native layout.
+        if (cursor.hasSelection() && !replace && !event->matches(QKeySequence::Paste) &&
+            !event->matches(QKeySequence::Cut) && !event->matches(QKeySequence::Undo) &&
+            !event->matches(QKeySequence::Redo)) {
           leaveReadWindow();
         } else if (!resident.contains(n) && !cursor.hasSelection()) {
           QScopedValueRollback<bool> moving(changingWindow, true);
@@ -5022,7 +5034,7 @@ public:
       if (!c.hasSelection() && (back ? c.atBlockStart() : c.atBlockEnd()))
         c.movePosition(back ? QTextCursor::PreviousCharacter : QTextCursor::NextCharacter,
                        QTextCursor::KeepAnchor);
-      if (selectedBodyLines(c) || (textCursor().hasSelection() && Formatting::replacementFormat(c))) {
+      if (selectedBodyLines(c) || (textCursor().hasSelection() && replacementFormat(c))) {
         eraseText(c);
         finishLayout();
         ensureCursorVisible();
@@ -5056,8 +5068,11 @@ public:
       event->accept();
       return;
     }
-    if (ctrlOnly && event->key() == Qt::Key_V) {
+    if ((ctrlOnly && event->key() == Qt::Key_V) || event->matches(QKeySequence::Paste)) {
+      // Qt's default Shift+Insert scrolls to the selection even if the
+      // user cancelled in insertFromMimeData. Share the Ctrl+V path.
       pasteMime(QApplication::clipboard()->mimeData(), defaultPasteMode());
+      event->accept();
       return;
     }
     if (event->matches(QKeySequence::Cut)) {
@@ -5068,7 +5083,7 @@ public:
                            event->key() == Qt::Key_Enter;
     if (!textCursor().hasSelection() && currentCharFormat().isImageFormat() &&
         (lineBreak || !event->text().isEmpty()))
-      setCurrentCharFormat(Formatting::textInputFormat(this));
+      setCurrentCharFormat(inputFormat());
     const auto handleMods = event->modifiers();
     if (Markdown::code(textCursor().block()) &&
         !(handleMods & (Qt::ControlModifier | Qt::AltModifier |
@@ -5137,9 +5152,7 @@ public:
         return;
       }
       const auto indentFormat = indent.isEmpty() ? QTextCharFormat() : QTextCursor(c.block()).charFormat();
-      c.beginEditBlock();
-      if (c.hasSelection() && !joinBodyLines(c))
-        c.removeSelectedText();
+      beginReplacement(c);
       auto next = LayoutMeta::logicalSpacing(c.blockFormat());
       if (!next.hasProperty(QTextFormat::BlockBottomMargin))
         next.setBottomMargin(Markdown::paragraphGap(document()));
@@ -5179,7 +5192,7 @@ public:
       if (deleting && !removed.hasSelection())
         removed.movePosition(event->key() == Qt::Key_Backspace ? QTextCursor::PreviousCharacter :
                              QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
-      const auto input = deleting ? Formatting::replacementFormat(removed) : std::nullopt;
+      const auto input = deleting ? replacementFormat(removed) : std::nullopt;
       // Qt adjusts the task marker before inserting its separator. Keep
       // that formatting and the split inside the same user command.
       const bool taskSplit = surface.windowed() && lineBreak && previous.textList();
@@ -5231,7 +5244,7 @@ public:
       layoutTimer.start(0);
   }
   QTextCharFormat inputFontFormat(bool western = true) const {
-    const auto f = Formatting::textInputFormat(this);
+    const auto f = inputFormat();
     QTextCharFormat font;
     if (f.boolProperty(MonoMeta::Cjk)) {
       // A Latin composition after a Chinese character must not inherit its
@@ -5261,45 +5274,73 @@ public:
   }
   void updateRubyBoundary() {
     if (!textCursor().hasSelection() && currentCharFormat().hasProperty(Ruby::Reading)) {
-      const auto input = Formatting::textInputFormat(this);
+      const auto input = inputFormat();
       if (!input.hasProperty(Ruby::Reading))
         setCurrentCharFormat(input);
     }
   }
   QTextCursor composingSelection;
+  ResizeAnchor compositionView;
+  int compositionTrack = 0;
   void inputMethodEvent(QInputMethodEvent *event) override {
     if (isReadOnly())
       return;
-    if (surface.windowed() && (textCursor().hasSelection() || automaticReading ||
-        !surface.visibleBlocks().contains(textCursor().blockNumber())))
-      leaveReadWindow();
-    const bool composing = surface.windowed() && (!event->preeditString().isEmpty() ||
-        !textCursor().block().layout()->preeditAreaText().isEmpty());
     auto replacement = textCursor();
-    // Defer replacing selected prose until the IME actually commits.
-    // A cancelled composition restores the selection without an undo step.
     const bool committing = !event->commitString().isEmpty() || event->replacementLength() > 0;
+    const bool starting = replacement.hasSelection() && !committing && !event->preeditString().isEmpty();
+    if (surface.windowed() && automaticReading)
+      leaveReadWindow();
+    if (surface.windowed()) {
+      if (starting) {
+        compositionView.cursor = {};
+        compositionView.capture(this, contentOrigin());
+        compositionTrack = verticalScrollBar()->value();
+      }
+      // Only the insertion point needs live lines. Neither the far end
+      // nor the paragraphs between the two ends need to be materialized.
+      QScopedValueRollback<bool> moving(changingWindow, true);
+      if (!surface.prepareMotion(replacement.selectionStart(), 0, false))
+        leaveReadWindow();
+    }
+    const bool composing = surface.windowed() && (!event->preeditString().isEmpty() ||
+        !replacement.block().layout()->preeditAreaText().isEmpty());
+    // A preedit is display state. Keep the directed selection until commit,
+    // including a range containing only paragraph separators.
     if (!composingSelection.isNull()) {
       if (composingSelection.document() != document() || replacement.hasSelection() ||
           replacement.position() != composingSelection.selectionStart() ||
           replacement.block().layout()->preeditAreaText().isEmpty()) {
         composingSelection = {};
+        compositionView.cursor = {};
       } else if (committing) {
         QInputMethodEvent clear;
-        QTextEdit::inputMethodEvent(&clear);
+        {
+          QScopedValueRollback<bool> clearing(history.automatic, true);
+          QTextEdit::inputMethodEvent(&clear);
+        }
         replacement = std::exchange(composingSelection, {});
+        compositionView.cursor = {};
         setTextCursor(replacement);
       } else if (event->preeditString().isEmpty()) {
+        QScopedValueRollback<bool> clearing(history.automatic, true);
+        QScopedValueRollback<bool> moving(changingWindow, true);
         QTextEdit::inputMethodEvent(event);
+        const bool refreshed = !surface.windowed() || surface.refreshComposition(replacement.blockNumber());
         setTextCursor(std::exchange(composingSelection, {}));
+        if (surface.windowed() && (!refreshed || !(compositionView.cursor.isNull()
+            ? surface.seek(0) : surface.pin(compositionView.cursor.position(), compositionView.y, compositionTrack))))
+          leaveReadWindow();
+        compositionView.cursor = {};
+        viewport()->update();
         return;
       }
     }
-    auto input = Formatting::replacementFormat(replacement);
-    if (input && !committing && !event->preeditString().isEmpty()) {
+    auto input = replacementFormat(replacement);
+    if (starting && (input || selectedBodyLines(replacement))) {
       composingSelection = replacement;
       replacement.setPosition(replacement.selectionStart());
-      replacement.setCharFormat(*input);
+      if (input)
+        replacement.setCharFormat(*input);
       setTextCursor(replacement);
     }
     auto intended = replacement;
@@ -5310,7 +5351,7 @@ public:
         range.setPosition(start);
         range.setPosition(start + event->replacementLength(), QTextCursor::KeepAnchor);
         intended = range;
-        input = Formatting::replacementFormat(range);
+        input = replacementFormat(range);
         if (input)
           setCurrentCharFormat(*input);
       }
@@ -5318,7 +5359,7 @@ public:
     updateRubyBoundary();
     if (!replacement.hasSelection() && currentCharFormat().isImageFormat() &&
         (!event->preeditString().isEmpty() || !event->commitString().isEmpty()))
-      setCurrentCharFormat(Formatting::textInputFormat(this));
+      setCurrentCharFormat(inputFormat());
     // Updating a composition marks the entire block dirty in Qt even
     // though no document text or line-height preference has changed.
     const bool preeditOnly = !committing;
@@ -5331,11 +5372,14 @@ public:
     const bool annotate = automaticReading && Readings::affectsReading(event->commitString()) &&
                           !Markdown::code(replacement.block());
     const int anchor = replacement.anchor(), position = replacement.position();
-    if (join || annotate)
+    // During a compound edit Qt can scroll between removal and insertion.
+    // Its revision is already new, but contentsChange has not published the
+    // splice yet. Never seek against that intermediate document.
+    QScopedValueRollback<bool> editing(changingWindow, changingWindow || (surface.windowed() && join));
+    if (annotate && !join)
       replacement.beginEditBlock();
     if (join) {
-      if (!joinBodyLines(replacement))
-        replacement.removeSelectedText();
+      beginReplacement(replacement);
       // The live cursor follows the removed selection automatically. Calling
       // setTextCursor here would scroll to a line Qt has not reshaped yet.
       if (input && !textCursor().hasSelection())
@@ -5368,6 +5412,13 @@ public:
       annotateCommit(event->commitString());
     if (join || annotate)
       replacement.endEditBlock();
+    if (join && surface.windowed()) {
+      // Resolve the surviving caret once the edit has a stable revision.
+      if (!surface.prepareMotion(textCursor().position(), 0, false))
+        leaveReadWindow();
+      else
+        ensureCursorVisible();
+    }
     if (annotate || join)
       history.setUndoSelection(anchor, position);
     if (!event->commitString().isEmpty() && afterInput)

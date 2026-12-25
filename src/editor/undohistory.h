@@ -84,7 +84,13 @@ inline bool sameGroup(QTextBlock old, int before, QTextBlock now, int after) {
 // Qt may report the separator after the last list item as part of a
 // renumbering. Exclude that separator only when the following root paragraph
 // is the same on both sides, including its implicit character style.
-inline void trimListBoundary(QTextBlock old, int &oldEnd, QTextBlock now, int &newEnd) {
+inline void normalizeExtent(QTextBlock old, int &oldEnd, QTextBlock now, int &newEnd) {
+  // Format damage can include Qt's unselectable final sentinel. A range
+  // ending there still belongs to the last paragraph on each side.
+  if (old.isValid() && oldEnd == old.document()->characterCount())
+    --oldEnd;
+  if (now.isValid() && newEnd == now.document()->characterCount())
+    --newEnd;
   if (!old.isValid() || !now.isValid() || !old.textList() || !now.textList() ||
       oldEnd <= old.position() || newEnd <= now.position())
     return;
@@ -353,7 +359,7 @@ private:
     // Keep the old and new extents separately so undo and redo also work
     // when the first or last paragraph is empty.
     int oldEnd = pos + removed, newEnd = pos + added;
-    EditHistory::trimListBoundary(before, oldEnd, after, newEnd);
+    EditHistory::normalizeExtent(before, oldEnd, after, newEnd);
     const int newCount = EditHistory::extent(after, newEnd);
     const int oldCount = source ? int(sourceLines.size()) - doc->blockCount() + newCount
                                 : EditHistory::extent(before, oldEnd);

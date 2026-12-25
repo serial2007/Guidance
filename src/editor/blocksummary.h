@@ -12,7 +12,7 @@ struct Summary {
     Task = 64, Text = 128, Inline = 256, Heading = 512, Fence = 1024,
     Unsupported = 2048, NonCode = 4096, ColorText = 8192, Colored = 16384,
     Highlighted = 32768, Explicit = 65536, DefaultSize = 131072, MixedFamily = 262144,
-    NativeLayout = 524288
+    NativeLayout = 524288, NonBody = 1048576, HasCharacters = 2097152
   };
   unsigned every = ~0u, any = 0;
   QString family;
@@ -63,6 +63,8 @@ struct Summary {
     if (kind != QTextListFormat::ListDecimal) s.every &= ~Decimal;
     if (!b.textList() || f.marker() == QTextBlockFormat::MarkerType::NoMarker) s.every &= ~Task;
     if (f.headingLevel()) s.any |= Heading;
+    if (!Markdown::bodyLine(b)) s.any |= NonBody;
+    if (b.length() > 1) s.any |= HasCharacters;
     const bool code = Markdown::code(b);
     if (code)
       s.any |= Fence | Unsupported;
@@ -122,6 +124,17 @@ class BlockSummary : private RankTree<Summary> {
       return result;
     });
   }
+  // Ignore complete runs of empty paragraphs at the start of a replacement.
+  // A separator has no character format, even when its block has one.
+  static int nextText(const Tree &t, int start, int from) {
+    if (!t || start + count(t) <= from || !(t->total.any & Summary::HasCharacters))
+      return -1;
+    const int n = start + count(t->left);
+    const int left = nextText(t->left, start, from);
+    if (left >= 0) return left;
+    if (n >= from && (t->value.any & Summary::HasCharacters)) return n;
+    return nextText(t->right, n+1, from);
+  }
   template<class Visit>
   static void matching(const Tree &t, int start, unsigned flags, Visit &visit) {
     if (!t || !(t->total.any & flags))
@@ -169,6 +182,25 @@ public:
     tree = join(join(std::move(left.first), std::move(replacement)), std::move(right.second));
     revision = d->revision();
     return flags;
+  }
+  bool bodyLines(int first, int last) const {
+    Q_ASSERT(current(doc));
+    return !(query(tree, first, last+1).any & Summary::NonBody);
+  }
+  std::optional<QTextCharFormat> replacementFormat(QTextCursor c) const {
+    if (c.isNull() || !c.hasSelection() || c.hasComplexSelection()) return {};
+    if (current(c.document())) {
+      const auto first = doc->findBlock(c.selectionStart());
+      if (c.selectionStart() == first.position()+first.length()-1) {
+        const int rank = nextText(tree, 0, first.blockNumber()+1);
+        if (rank < 0) return {};
+        const int pos = doc->findBlockByNumber(rank).position();
+        if (pos >= c.selectionEnd()) return {};
+        c.setPosition(c.selectionEnd());
+        c.setPosition(pos, QTextCursor::KeepAnchor);
+      }
+    }
+    return Formatting::replacementFormat(c);
   }
   Summary selected(const QTextCursor &cursor) const {
     const Selection selection(cursor);

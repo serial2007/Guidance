@@ -24,7 +24,12 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
          b.isValid() && b.blockNumber() < installed.end; b = b.next()) {
       if (except.contains(b.blockNumber()))
         continue;
-      b.clearLayout();
+      // Qt owns the active composition. Its block can scroll off screen
+      // before cancellation or commit. Drop glyphs, keep the preedit state.
+      if (b.layout()->preeditAreaText().isEmpty())
+        b.clearLayout();
+      else
+        b.layout()->clearLayout();
     }
     installed = {};
   }

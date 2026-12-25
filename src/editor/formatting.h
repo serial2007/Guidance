@@ -491,6 +491,9 @@ public:
   static QTextCharFormat textInputFormat(const QTextEdit *page) {
     if (auto selected = replacementFormat(page->textCursor()))
       return *selected;
+    return insertionFormat(page);
+  }
+  static QTextCharFormat insertionFormat(const QTextEdit *page) {
     auto f = Markdown::textFormat(page->currentCharFormat());
     if (f.hasProperty(Ruby::Reading)) {
       auto cursor = page->textCursor();

@@ -5294,6 +5294,7 @@ public:
       page->reflowLayout();
       updateContext();
     };
+    page->selectionIndex = &blockSummary;
     page->supportsWindow = [this] {
       // A hidden document may have completed its initial import while
       // layout signals were blocked. Establish its first usable snapshot.
