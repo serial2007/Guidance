@@ -214,7 +214,7 @@
 | 属性来源、回退、同值显式、单项重置 | `render-inheritance-probe`、`default-css-probe`、`defaults-refresh-probe`、`font-default-sync-probe`。核对默认值变化前后的来源、当前值、实际字形与源码 |
 | 删除、替换和跨文字系统输入 | `replacement-format-probe`、`block-cursor-probe`、`typed-markup-probe`、`line-stability-probe`。检查键盘、剪切、纯文本粘贴、输入法预编辑与取消、反向选择、撤销重做、换文档隔离 |
 | 段落、行距、标题、列表、代码与对象边界 | `paragraph-default-probe`、`line-spacing-probe`、`heading-spacing-probe`、`list-marker-product-probe`、`code-alignment-probe`、`inline-exit-probe`、`standalone-alignment-probe`。用逻辑属性、实际基线和序列化结果检查 |
-| 公式、图片、表格与注音 | `formula-color-probe`、`formula-dialog-zoom-probe`、`image-open-probe`、`table-grid-probe`、`ruby-probe`、`reading-mode-probe`。核对局部 CSS、对象边界、挂载资源、默认和显式样式及重开 |
+| 公式、图片、表格与注音 | `formula-color-probe`、`formula-dialog-zoom-probe`、`image-open-probe`、`table-grid-probe`、`ruby-probe`、`reading-mode-probe`、`dictionary-probe`。核对局部 CSS、对象边界、挂载资源、默认和显式样式、词典查词与重开 |
 | 格式控件与视觉一致性 | `replacement-format-probe`、`render-inheritance-probe`、`preferences-default-probe`。实际点击、键入、取消和失焦。离屏人工检查四控件等高、间距、字号、前缀和缩放 |
 | 初次显示、缩放、宽度和定位 | `reopen-view-probe`、`pinch-anchor-probe`、`resize-probe`、`view-history-probe`。检查左上角留白内的文字、滚动位置和选区 |
 | 本地路径、挂载、默认无文件、排序和同步 | `distributed-metadata-probe`、`mount-menu-probe`、`live-files-probe`、`cli`、`portable`、`multi-window-probe`。重名、缺页、分批同步、只改目标项和恢复默认删除记录均需核对 |

@@ -2737,8 +2737,8 @@ public:
     shrink->setShortcut(QKeySequence("Ctrl+["));
     shrink->setIcon(image("format-font-size-less"));
     viewFormatActions << grow << shrink << commands["字体和字号"];
-    format->addSeparator();
-    format->addActions({grow, shrink, commands["字体和字号"]});
+    format->insertActions(before, {grow, shrink});
+    format->addAction(commands["字体和字号"]);
     effects->addSeparator();
     for (bool up : {true, false}) {
       const QString iconName = up ? "format-text-superscript" : "format-text-subscript";

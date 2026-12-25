@@ -33,6 +33,7 @@ class FlowToolBar final : public QToolBar {
   bool arranging = false, wrapped = false;
   bool indivisible = false;
   int rowLimit = 1, requestedRows = 1;
+  QRect rowBackground;
 
 public:
   using QToolBar::QToolBar;
@@ -52,8 +53,33 @@ public:
     updateGeometry();
   }
   int maximumRows() const { return requestedRows; }
+  void setRowBackground(const QRect &area) {
+    const auto local = area.isEmpty() ? QRect() : area.translated(-pos());
+    if (rowBackground != local) {
+      rowBackground = local;
+      update();
+    }
+  }
 
 private:
+  void paintEvent(QPaintEvent *event) override {
+    if (rowBackground.isEmpty() || isFloating() || orientation() != Qt::Horizontal)
+      return QToolBar::paintEvent(event);
+    // Each dock paints its slice of the same native panel. Keep the drag
+    // handle in the actual toolbar's coordinates, just like its buttons.
+    QStyleOptionToolBar option;
+    initStyleOption(&option);
+    QStylePainter painter(this);
+    auto panel = option;
+    panel.rect = rowBackground;
+    panel.positionWithinLine = QStyleOptionToolBar::OnlyOne;
+    painter.drawControl(QStyle::CE_ToolBar, panel);
+    if (option.features.testFlag(QStyleOptionToolBar::Movable)) {
+      option.rect = style()->subElementRect(QStyle::SE_ToolBarHandle, &option, this);
+      painter.drawPrimitive(QStyle::PE_IndicatorToolBarHandle, option);
+    }
+  }
+
   void reserveExtensionSpace() {
     // Qt can drop just the last item to fit the overflow button. A narrower
     // separator would leave too little room for the fixed-width controls.

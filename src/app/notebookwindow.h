@@ -3545,8 +3545,15 @@ class NotebookWindow : public QMainWindow {
       used += extent;
     }
     setToolbarBreaks(breaks);
-    for (auto *bar : bars)
+    QRect background;
+    if (!breaks.isEmpty())
+      for (auto *bar : bars)
+        if (!bar->isHidden())
+          background |= bar->geometry();
+    for (auto *bar : bars) {
       bar->setRowLimit(limit, limit - breaks.size());
+      bar->setRowBackground(background);
+    }
   }
   void setToolbarRows(bool format, int rows) {
     for (auto *bar : text->toolbars())

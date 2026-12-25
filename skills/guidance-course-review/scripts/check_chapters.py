@@ -25,7 +25,8 @@ def page_count(path):
 
 
 def check(root, source, entry):
-    if entry["title"].endswith("要点") or Path(entry["file"]).stem.endswith("要点"):
+    title = entry.get("title", Path(entry["file"]).stem)
+    if title.endswith("要点") or Path(entry["file"]).stem.endswith("要点"):
         raise ValueError("章名含多余后缀")
     note = root / entry["file"]
     relative = Path(entry["file"])
@@ -45,7 +46,7 @@ def check(root, source, entry):
             url = urlsplit(href)
             pdf = not img and url.path.lower().endswith(".pdf")
             if caption is not None and (not pdf or not label.startswith(caption + " · ")):
-                raise ValueError(f"插图缺少对应的页码链接：{caption}")
+                raise ValueError(f"插图缺少对应的页码链接：{caption}（下一链接文字须以“{caption} · ”开头）")
             if not img and not pdf:
                 continue
             path = Path(unquote(url.path))
@@ -80,7 +81,7 @@ def check(root, source, entry):
                 caption = None
                 links += 1
         if caption is not None:
-            raise ValueError(f"插图缺少对应的页码链接：{caption}")
+            raise ValueError(f"插图缺少对应的页码链接：{caption}（下一链接文字须以“{caption} · ”开头）")
         if section.startswith("## ") and not has_source:
             raise ValueError(f"缺少页码：{section.splitlines()[0]}")
     if not links or not images:
@@ -88,19 +89,48 @@ def check(root, source, entry):
     return links, images
 
 
+def course_entries(root, ids):
+    entries = {}
+    for uid in ids:
+        relative = Path(uid)
+        if relative.is_absolute():
+            try:
+                relative = relative.resolve().relative_to(root)
+            except ValueError:
+                raise ValueError(f"不在课程目录内：{uid}") from None
+        if not relative.suffix:
+            candidate = relative.with_suffix(".md")
+            if (root / candidate).is_file():
+                relative = candidate
+        entries[uid] = {"title": relative.stem, "base": root, "file": relative.as_posix()}
+    return entries
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("root", type=Path)
-    parser.add_argument("ids", nargs="+")
+    parser.add_argument("root", type=Path, help="日记本根目录，或直接给出课程目录（含 README.md）")
+    parser.add_argument("ids", nargs="+", help="索引中的正文路径/ID，或课程目录下的章节文件名")
     parser.add_argument("--source-root", type=Path)
     args = parser.parse_args()
-    entries = index(args.root.resolve())
-    sources = index(args.source_root.resolve()) if args.source_root else entries
+    root = args.root.resolve()
+    if (root / "notebook.json").is_file():
+        entries = index(root)
+        sources = index(args.source_root.resolve()) if args.source_root else entries
+        source_for = lambda uid: sources[uid]["base"]
+    elif (root / "README.md").is_file():
+        source_base = args.source_root.resolve() if args.source_root else root
+        try:
+            entries = course_entries(root, args.ids)
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
+        source_for = lambda uid: source_base
+    else:
+        raise SystemExit(f"{root}: 缺少 notebook.json 或课程目录 README.md")
     totals = [0, 0]
     for uid in args.ids:
         try:
             entry = entries[uid]
-            counts = check(entry["base"], sources[uid]["base"], entry)
+            counts = check(entry["base"], source_for(uid), entry)
         except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
             raise SystemExit(f"{uid}: {error}") from error
         totals = [a + b for a, b in zip(totals, counts)]
