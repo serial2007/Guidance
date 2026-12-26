@@ -278,15 +278,23 @@ static void verifyWideFence(const QString &text) {
     return page->cursorRect(QTextCursor(cursor.block())).left();
   };
   int row = page->document()->blockCount() / 2;
-  for (int route = 0; route < 3; ++route) {
+  for (int route = 0; route < 4; ++route) {
+    // In a short document the missing projection used to paint across
+    // the entire viewport, even after deleting the last character.
+    const bool shortFile = route == 3;
+    if (shortFile) {
+      editor->loadFile(QStringLiteral("One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.\n\nEnd."), {});
+      page->setSideLayout(page->viewport()->width() - 2 * side, 45);
+      settle();
+    }
     page->setFocus();
-    QTextCursor c(page->document()->findBlockByNumber(row -= 32));
+    QTextCursor c(shortFile ? page->document()->lastBlock() : page->document()->findBlockByNumber(row -= 32));
     c.movePosition(QTextCursor::EndOfBlock);
     page->setTextCursor(c);
     page->alignToViewportCenter(c);
     QTest::keyClick(page, Qt::Key_Return);
     settle();
-    if (route == 0)
+    if (route == 0 || shortFile)
       QTest::keyClicks(page, "```");
     else if (route == 1)
       trigger("代码块");
@@ -301,7 +309,7 @@ static void verifyWideFence(const QString &text) {
     QTest::keyClick(page, Qt::Key_X);
     settle();
     check(inspect("typed") == initial, "first character shifted the code gutter");
-    page->viewpoint().scrollTo(page->verticalScrollBar()->value() - 56);
+    page->viewpoint().scrollTo(qMax(0, page->verticalScrollBar()->value() - 56));
     settle();
     check(inspect("scrolled") == initial, "scroll shifted the code gutter");
     QTest::keyClick(page, Qt::Key_Backspace);

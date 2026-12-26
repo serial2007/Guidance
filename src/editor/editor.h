@@ -507,7 +507,7 @@ private:
   // being indexed. Item identity, expansion, selection and scroll stay put.
   // The active document determines which cursor a queried row returns.
   struct OutlinePair {
-    bool ready = false, raw = false;
+    bool ready = false, raw = false, projectingRows = false;
     int bodyCount = 0, sourceCount = 0;
     // Switching checks both versions of each touched heading. A timer in
     // the same view must revisit only rows changed since its last paint.
@@ -520,7 +520,7 @@ private:
     void checkRanks() {
       // Check every splice. A later removal may restore the original count
       // without restoring any of the intermediate row numbers.
-      if (ready && !stableRanks()) ready = false;
+      if (ready && !projectingRows && !stableRanks()) ready = false;
     }
   };
   std::shared_ptr<OutlinePair> outlinePair = std::make_shared<OutlinePair>();
@@ -3019,6 +3019,22 @@ private:
     QScopedValueRollback<bool> syncing(loading, true);
     const auto previous = page->textCursor();
     const int anchor = previous.anchor(), position = previous.position();
+    // A single source paragraph stays at the same source rank even when
+    // changing its kind adds or removes generated blank body paragraphs.
+    // Never look up intermediate body ranks from a half-applied batch.
+    auto &pair = *outlinePair;
+    bool rebase = pair.ready && pair.raw && pair.stableRanks() && pair.body == doc &&
+                  pair.source == source->document() && draft.current(doc, pair.source);
+    for (int i = 0; rebase && i < plan.size(); ++i) {
+      const auto &change = changes.at(i);
+      const auto &part = plan.at(i);
+      const int prior = draft.bodyRow(change.first);
+      rebase = change.count == 1 && change.before.size() == 1 &&
+               prior >= part.start && prior <= part.last && draft.sourceRow(prior) == change.first &&
+               part.after.size() == 1 && part.after.first() == Logical::DraftLines::Row::Start &&
+               part.count() == part.leading+part.trailing+1;
+    }
+    QScopedValueRollback<bool> projecting(pair.projectingRows, rebase);
     auto apply = [&](int i) {
       const auto &part = plan.at(i);
       replaceSection(part);
@@ -3033,6 +3049,18 @@ private:
       // Source and body ranks are those of the unchanged input. Replace
       // from the end so a removed separator never moves a pending slice.
       for (int i = plan.size()-1; i >= 0; --i) apply(i);
+    }
+    if (rebase && pair.ready) {
+      pair.ready = draft.current(doc, pair.source);
+      for (auto it = pair.pending.begin(); pair.ready && it != pair.pending.end(); ++it) {
+        const int row = draft.bodyRow(it.key());
+        pair.ready = row >= 0 && draft.sourceRow(row) == it.key();
+        it.value() = row;
+        auto marked = pair.repaint.find(it.key());
+        if (marked != pair.repaint.end()) marked.value() = row;
+      }
+      pair.bodyCount = doc->blockCount();
+      pair.sourceCount = pair.source->blockCount();
     }
     if (defer) {
       if (!pendingSection) draft.rememberSection(frozen, *sectionSpelling);
@@ -3252,7 +3280,8 @@ private:
         return;
       }
       const unsigned affected = blockSummary.changed(doc, pos, added);
-      if ((affected & Logical::Summary::Heading) && !unchangedHeadingNeighbour(pos, removed, added)) {
+      if (!outlinePair->projectingRows && (affected & Logical::Summary::Heading) &&
+          !unchangedHeadingNeighbour(pos, removed, added)) {
         if (!trackHeading(false, pos, removed, added)) outlinePair->ready = false;
         if (!loading) outlineTimer.start(120);
       }

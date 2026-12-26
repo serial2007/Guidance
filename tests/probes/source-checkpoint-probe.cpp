@@ -235,6 +235,62 @@ int run(int argc, char **argv) {
       step(true, want);
     }
   }
+  // Promoting two distant paragraphs can consume a different number of
+  // generated blank rows on every side. Compare every block, including
+  // the empty ones, with a fresh open in each direction.
+  auto visibleRows = [&] {
+    QList<QPair<QString, int>> rows;
+    for (auto b = page->document()->begin(); b.isValid(); b = b.next())
+      rows.append(qMakePair(b.text(), b.blockFormat().headingLevel()));
+    return rows;
+  };
+  for (int gap = 3; gap <= 5; ++gap) {
+    const QString left(gap, '\n'), right(8 - gap, '\n');
+    const auto plain = "Before" + left + "起点 Alpha" + right + "First neighbour\n\n" +
+                       line.repeated(64) + "Last neighbour" + right + "终点 Omega" + left + "After";
+    const auto headings = QString(plain).replace("起点 Alpha", "### 起点 Alpha")
+                                        .replace("终点 Omega", "#### 终点 Omega");
+    for (bool promote : {true, false}) {
+      body = promote ? plain : headings;
+      const auto expected = promote ? headings : plain;
+      load();
+      const auto before = visibleRows();
+      auto *original = page->document();
+      editor->showSource(true);
+      app.processEvents();
+      auto toggle = [&](const QString &label, const QString &marker) {
+        const int at = body.indexOf(label);
+        QTextCursor c(source->document());
+        c.setPosition(at);
+        if (!promote)
+          c.setPosition(at - marker.size(), QTextCursor::KeepAnchor);
+        source->setTextCursor(c);
+        if (promote)
+          source->insertPlainText(marker);
+        else
+          QTest::keyClick(source, Qt::Key_Backspace);
+      };
+      toggle("终点 Omega", "#### ");
+      toggle("起点 Alpha", "### ");
+      equal("sparse heading input", source->toPlainText(), expected);
+      const auto work = frame([&] { editor->showSource(false); });
+      if (editor->inSource() || page->document() != original || work.parse || work.clones ||
+          work.navigationBuilds || work.history || work.partitions || work.outlineBuilds)
+        qFatal("full reload for two headings separated by %d newlines (promote=%d)", gap, int(promote));
+      const auto after = visibleRows();
+      save(expected);
+      step(false, body);
+      if (visibleRows() != before)
+        qFatal("sparse undo lost a blank paragraph or heading");
+      step(true, expected);
+      if (visibleRows() != after)
+        qFatal("sparse redo moved a blank paragraph or heading");
+      body = expected;
+      load();
+      if (visibleRows() != after)
+        qFatal("sparse heading projection differs from reopening the saved source");
+    }
+  }
   // Both soft breaks exist at import, before any local section projection.
   // Identical paragraphs on either side must keep their occurrence ranks.
   body = line.repeated(60) + "First\n    continued\n\n- Item\n  continued\n\n" + line.repeated(60);

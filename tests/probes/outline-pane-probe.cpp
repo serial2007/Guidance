@@ -335,6 +335,27 @@ int run(int argc,char**argv){
        "removing a fence with a later candidate reveals that heading");
    editor->showSource(false);
  }
+ {
+   // Exercise the actual editor lookup, too. An unavailable prefix index
+   // would yield the same titles by walking every marker in this fence.
+   const auto sample = "# Start\n\n`````cpp\n" +
+       QStringLiteral("# Hidden\n[ref]: url\nFake\n===\n```\n~~~py\n").repeated(1000) +
+       "`````\n\n# After\n";
+   editor->load(sample, {});
+   editor->showSource(true);
+   req(labels(out2) == QStringList{"1:Start", "1:After"}, "large fence outline");
+   const int close = source->document()->blockCount()-4;
+   for (bool restore : {false, true}) {
+     LayoutTrace::Sample work;
+     QScopedValueRollback<LayoutTrace::Sample *> scope(LayoutTrace::current, &work);
+     QTextCursor c(source->document()->findBlockByNumber(close));
+     if (restore) c.insertText("`"); else c.deleteChar();
+     const auto want = restore ? QStringList{"1:Start", "1:After"} : QStringList{"1:Start"};
+     req(QTest::qWaitFor([&] { return labels(out2) == want; }), "outline after a distant fence edit");
+     req(work.outlineIndexed <= 2 && work.outlineVisited <= 3, "editor rescanned hidden headings");
+   }
+   editor->showSource(false);
+ }
  for (bool rename : {false, true}) {
    // The heading moves while its update is pending. Two unrelated prose
    // edits cancel the line-count delta, but not the shift of this heading.
