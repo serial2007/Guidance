@@ -110,6 +110,7 @@ class FormulaPanel : public Rendering::OverlayWidget<QFrame, Rendering::Overlay:
   ZoomPercentEdit *percent = new ZoomPercentEdit;
   Formula::Highlighter *highlighter;
   QLabel *caption = new QLabel("LaTeX");
+  QVBoxLayout *box = new QVBoxLayout;
   QHBoxLayout *row = new QHBoxLayout;
   QHBoxLayout *zoomButtons = new QHBoxLayout;
   QHBoxLayout *actions = new QHBoxLayout;
@@ -187,7 +188,7 @@ public:
     options->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     controls->addWidget(options);
     controls->setMinimumWidth(options->sizeHint().width() + 24);
-    auto *box = new QVBoxLayout(this);
+    setLayout(box);
     box->setContentsMargins(2, 2, 2, 2);
     box->setSpacing(2);
     input->setObjectName("formulaSource");
@@ -201,7 +202,7 @@ public:
     input->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     input->setMinimumHeight(20);
     highlighter = new Formula::Highlighter(input->document());
-    box->addWidget(input);
+    box->addWidget(input, 1);
     row->setSpacing(2);
     box->addLayout(row);
     row->addWidget(caption);
@@ -268,7 +269,8 @@ public:
     const int sides = insets.left() + insets.right();
     const int buttonsWidth = zoomButtons->minimumSize().width() + actions->minimumSize().width() + row->spacing();
     row->setDirection(buttonsWidth + sides > bounds.width() ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
-    const auto minimum = minimumSizeHint();
+    box->setDirection(QBoxLayout::TopToBottom);
+    auto minimum = minimumSizeHint();
     auto anchor = target;
     anchor.setPosition(target.selectionStart());
     auto frame = [&] {
@@ -287,7 +289,8 @@ public:
     // Measure against the available column, never against the previous panel width.
     auto *doc = input->document();
     const int margin = qCeil(2 * doc->documentMargin());
-    const int footer = insets.top() + insets.bottom() + layout()->spacing() + row->sizeHint().height();
+    const int verticalInsets = insets.top() + insets.bottom();
+    int footer = verticalInsets + box->spacing() + row->sizeHint().height();
     const int padding = margin + input->cursorWidth() + 2;
     const int available = qMax(1, bounds.width() - sides - padding);
     const bool wrap = input->lineWrapMode() != QPlainTextEdit::NoWrap;
@@ -320,6 +323,23 @@ public:
     // and keep the scrollbar visible after the text would otherwise fit.
     if (!wrap && textWidth > available)
       textHeight += input->horizontalScrollBar()->sizeHint().height();
+    // On a short, wide screen the draft itself can fit but the footer
+    // can push it over the height limit. Use spare width only if the
+    // measured lines and controls both fit without extra wrapping.
+    if (textHeight + footer > maxHeight && textHeight + verticalInsets <= maxHeight) {
+      const auto direction = row->direction();
+      row->setDirection(QBoxLayout::TopToBottom);
+      const auto controlsSize = row->sizeHint();
+      const int extra = controlsSize.width() + box->spacing();
+      if (textWidth + extra <= available && controlsSize.height() + verticalInsets <= maxHeight) {
+        box->setDirection(QBoxLayout::LeftToRight);
+        minimum = minimumSizeHint();
+        textWidth += extra;
+        footer = verticalInsets;
+      } else {
+        row->setDirection(direction);
+      }
+    }
     const bool overflow = textHeight + footer > maxHeight;
     if (overflow)
       textWidth += input->verticalScrollBar()->sizeHint().width();

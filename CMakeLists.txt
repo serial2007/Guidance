@@ -255,12 +255,18 @@ if(GUIDANCE_BUILD_TESTS)
         ENVIRONMENT "${test_env};GUIDANCE_PROBE=${probe}-probe;QT_SCALE_FACTOR=1.65;GUIDANCE_WINDOWED_EDIT=${mode}")
     endforeach()
   endforeach()
+  add_test(NAME formula-dialog-small-screen COMMAND GuidanceProbes)
+  set_tests_properties(formula-dialog-small-screen PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120 LABELS "typography"
+    ENVIRONMENT "${test_env};GUIDANCE_PROBE=formula-dialog-zoom-probe;QT_SCALE_FACTOR=2")
   # Fractional scrolling exposes the leading above the first selected glyph.
   # The probe covers both native and projected layout in the same run.
-  add_test(NAME right-selection-1.5 COMMAND GuidanceProbes)
-  set_tests_properties(right-selection-1.5 PROPERTIES
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120 LABELS "typography"
-    ENVIRONMENT "${test_env};GUIDANCE_PROBE=right-selection-probe;QT_SCALE_FACTOR=1.5")
+  foreach(scale IN ITEMS 1.5 1.75)
+    add_test(NAME right-selection-${scale} COMMAND GuidanceProbes)
+    set_tests_properties(right-selection-${scale} PROPERTIES
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120 LABELS "typography"
+      ENVIRONMENT "${test_env};GUIDANCE_PROBE=right-selection-probe;QT_SCALE_FACTOR=${scale}")
+  endforeach()
   add_test(NAME windowed-gesture-latency COMMAND GuidanceProbes)
   set_tests_properties(windowed-gesture-latency PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120 LABELS "windowed"

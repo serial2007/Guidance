@@ -1019,7 +1019,7 @@ public:
     connect(this, &QTextEdit::selectionChanged, this, &WritingPage::clearImageSelection);
     connect(this, &QTextEdit::cursorPositionChanged, this, [this] {
       if (!caretBounds.isEmpty())
-        viewport()->update(caretBounds);
+        viewport()->update(Rendering::canvasDamage(caretBounds));
       // A programmatic jump can arrive through a QTextEdit pointer.
       // Resolve only a collapsed caret, never either end of a selection.
       surface.prepareCaret(textCursor(), canMoveCaret());
@@ -1029,7 +1029,7 @@ public:
     });
     connect(&caretTimer, &QTimer::timeout, this, [this] {
       caretOn = !caretOn;
-      viewport()->update(caretBounds);
+      viewport()->update(Rendering::canvasDamage(caretBounds));
     });
     document()->setBaseUrl(QUrl::fromLocalFile(dataDirectory() + "/"));
     document()->setDocumentMargin(0);
@@ -5980,7 +5980,7 @@ public:
     // Track the actual overlay, including ruby, leading and wrap affinity.
     const QRect next = !active ? QRect() : block ? blockCaretRect() : thin ? cursorRect(c) : activeWrapCaretRect(c);
     if (next != caretBounds) {
-      const auto dirty = (QRegion(caretBounds) | next).subtracted(event->region());
+      const auto dirty = Rendering::canvasDamage(QRegion(caretBounds) | next).subtracted(event->region());
       caretBounds = next;
       if (!dirty.isEmpty())
         viewport()->update(dirty);
@@ -6416,7 +6416,7 @@ public:
       if (type == QEvent::ReadOnlyChange)
         clearImageSelection();
       if (type == QEvent::FocusOut && !caretBounds.isEmpty())
-        viewport()->update(caretBounds);
+        viewport()->update(Rendering::canvasDamage(caretBounds));
       if (type == QEvent::FocusIn && cursorWidth() > 1)
         viewport()->update(blockCaretRect());
       if ((type == QEvent::KeyPress || type == QEvent::KeyRelease) &&

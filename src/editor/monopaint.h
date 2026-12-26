@@ -344,7 +344,8 @@ QRegion centerVisible(Edit *view, QPainter &painter, const Rendering::viewpoint:
     if (selection.hasSelection() && (!view->cursorWidth() || std::is_base_of_v<QTextEdit, Edit>))
       addSelection(selected, b, origin, logical);
   }
-  return selected.intersected(dirty);
+  // Padding the damage must not extend selection ink past the viewport.
+  return selected.intersected(frame.viewport).intersected(dirty);
 }
 
 template<class Edit, class... Extra>
