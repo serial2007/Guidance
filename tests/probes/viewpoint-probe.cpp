@@ -337,12 +337,34 @@ static void retainedFrames(QApplication &app) {
   // Its outstanding owner must keep its original line and block coordinates.
   QTextDocument doc;
   doc.setPlainText(text);
+  for (int row = 50; row < 170; row += 15)
+    doc.findBlockByNumber(row+3).setVisible(false);
+  QSet<int> auxiliary;
+  Rendering::FlowStyle style;
+  style.prepare = [&](QTextDocument &, Rendering::BlockRange rows, bool, bool) {
+    for (int n = rows.first; n < rows.end; ++n) auxiliary.insert(n);
+  };
+  style.retainRows = [&](Rendering::BlockRange rows) {
+    auxiliary.removeIf([&](int n) { return !rows.contains(n); });
+  };
   Rendering::ViewportFlow flow;
+  flow.setStyle(style);
   flow.bind(&doc, 620);
   const auto block = doc.findBlockByNumber(215);
   check(flow.cover(block.position(), 50, {0,340}), "hold a suffix row");
   const auto held = flow.row(215);
   check(held.owner && held.lines && held.owner->blocks().first == 215, "lease published row");
+  // Each jump admits some new rows before it encounters the hidden row.
+  // Auxiliary data such as code scrollbars must have the same lifetime.
+  const int residents = flow.residentCount();
+  const auto frame = flow.publishedFrame();
+  const auto originalRows = auxiliary;
+  check(!originalRows.isEmpty(), "initial auxiliary rows");
+  for (int row = 50; row < 170; row += 15)
+    check(!flow.cover(doc.findBlockByNumber(row).position(), 50, {0,340}) &&
+          flow.publishedFrame() == frame && flow.row(215).owner == held.owner &&
+          flow.residentCount() == residents && auxiliary == originalRows,
+          "a failed cover retained a partial frame");
   const auto box = held.lines->boundingRect();
   const auto width = held.owner->width();
   const auto insert = QStringLiteral("prefix\n");

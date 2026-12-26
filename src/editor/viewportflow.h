@@ -497,7 +497,20 @@ class ViewportFlow final {
   FlowStyle style;
   bool restyle = false, tailChanged = false;
 
-  const FlowLeaf *ensure(int i) {
+  // Every request that can admit a projection owns the cache budget until
+  // it returns. On cancellation or a failed jump, the previous published
+  // frame is still the only window allowed to retain rows.
+  struct FrameRequest final {
+    ViewportFlow &flow;
+    explicit FrameRequest(ViewportFlow &flow) : flow(flow) {}
+    FrameRequest(const FrameRequest &) = delete;
+    ~FrameRequest() {
+      flow.cache.retain(flow.visible.span);
+      if (flow.style.retainRows) flow.style.retainRows(flow.blocks());
+    }
+  };
+  const FlowLeaf *ensure(const FrameRequest &request, int i) {
+    Q_ASSERT(&request.flow == this);
     if (auto leaf = cache.value(i)) {
       if (!leaf->frames || !style.columnEpoch || leaf->columnsAtBuild == style.columnEpoch())
         return leaf.get();
@@ -607,7 +620,7 @@ public:
     if (!current() || !visible.span.contains(index))
       return false;
     cache.mark({index,index+1}, Dirty::Content);
-    return ensure(index) != nullptr;
+    return ensure(FrameRequest(*this), index) != nullptr;
   }
   quint64 columnEpoch() const { return style.columnEpoch ? style.columnEpoch() : 0; }
   void invalidateMetrics() { restyle = true; }
@@ -705,7 +718,8 @@ public:
     const int n = block.blockNumber(), anchor = tree.forBlock(n);
     if (anchor < 0)
       return false;
-    const auto *pinned = ensure(anchor);
+    FrameRequest request(*this);
+    const auto *pinned = ensure(request, anchor);
     if (!pinned)
       return false;
     const auto line = pinned->lines(n)->lineForTextPosition(position - block.position());
@@ -715,7 +729,7 @@ public:
     // QTextEdit exposes an integer caret rectangle. Snap the displacement
     // once, preserving the fractional glyph bearings inside the row.
     const double anchorTop = screenY - (pixelAnchor ? qRound(within) : within);
-    return fill(anchor, anchorTop, viewport);
+    return fill(request, anchor, anchorTop, viewport);
   }
   // Use an estimate only to choose the first leaf. Resolve its local offset
   // against its measured height before publishing any visible coordinates.
@@ -728,17 +742,19 @@ public:
       return false;
     const auto previous = tree.prefix(anchor);
     const auto fraction = (y - previous) / (tree.prefix(anchor + 1) - previous);
-    const auto *leaf = ensure(anchor);
+    FrameRequest request(*this);
+    const auto *leaf = ensure(request, anchor);
     if (!leaf)
       return false;
-    return fill(anchor, requested < 0 ? -requested : -qRound(fraction * leaf->height()), viewport);
+    return fill(request, anchor, requested < 0 ? -requested : -qRound(fraction * leaf->height()), viewport);
   }
   bool end(Band viewport) {
     if (!current() || !tree.size())
       return false;
     const int i = tree.size()-1;
-    const auto *leaf = ensure(i);
-    return leaf && fill(i, viewport.bottom - leaf->height() -
+    FrameRequest request(*this);
+    const auto *leaf = ensure(request, i);
+    return leaf && fill(request, i, viewport.bottom - leaf->height() -
                         tailAdjustment(qRound(viewport.bottom - viewport.top)), viewport);
   }
   BlockRange blocks() const {
@@ -749,10 +765,10 @@ public:
   double scrollOrigin() const { return visible.top; }
   quint64 publishedFrame() const { return current() && !visible.pieces.isEmpty() ? publication : 0; }
 private:
-  bool fill(int anchor, double anchorTop, Band viewport) {
+  bool fill(const FrameRequest &request, int anchor, double anchorTop, Band viewport) {
     const auto generation = tree.generation();
     const auto span = tree.cover(anchor, anchorTop, viewport, [&](int i, BlockRange) {
-      auto *piece = ensure(i);
+      auto *piece = ensure(request, i);
       return piece ? piece->height() : 0.;
     });
     if (!span.contains(anchor) || !current()) return false;
@@ -763,7 +779,7 @@ private:
     // before publishing the first coordinate. An expired ticket cannot turn
     // a complete band into a mixture of two document revisions.
     for (int i = span.first; i < span.end; ++i) {
-      if (!ensure(i)) return false;
+      if (!ensure(request, i)) return false;
       const auto piece = cache.value(i);
       if (!piece || !current() || generation != tree.generation()) return false;
       const auto expected = tree.blocks(i);
@@ -772,7 +788,7 @@ private:
       frame.pieces.append(piece);
     }
     if (style.factor && !span.first && tree.prefix(anchor) - anchorTop < -margin())
-      return fill(0, margin(), viewport);
+      return fill(request, 0, margin(), viewport);
     frame.top = tree.prefix(anchor) - anchorTop;
     // Anchor-relative sums use measured heights, never estimates.
     frame.offsets.resize(span.end-span.first+1);
@@ -784,10 +800,6 @@ private:
     Q_ASSERT(frame.pieces.size()+1 == frame.offsets.size());
     visible = std::move(frame);
     ++publication;
-    cache.retain(span);
-    // A sequence of synchronous cursor jumps can install many bands
-    // before Qt delivers a paint. Retire auxiliary shapes with their leaves.
-    if (style.retainRows) style.retainRows(blocks());
     return true;
   }
 public:
