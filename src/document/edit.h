@@ -216,9 +216,15 @@ public:
   }
   // Return the exact receipt for undo. It describes only the already
   // recorded operation, including any narrowing of a Qt notification.
-  std::optional<TextDiff::Change> record(SourceFormat::Origins &origins, int pos, int removed, int added) {
+  template<class Capture>
+  std::optional<TextDiff::Change> record(SourceFormat::Origins &origins, int pos, int removed, int added,
+                                        Capture capture) {
     if (active && !restrictChange(*active, pos, removed, added)) return {};
-    origins.replace(pos, removed, added);
+    // The caller supplies only the actual, already narrowed input. The
+    // returned receipt and the new immutable leaf cover the same units.
+    auto value = capture(pos, added);
+    if (value.size() != added) return {};
+    origins.runs.replace(pos, removed, std::move(value));
     return TextDiff::Change{pos, removed, pos, added};
   }
   static_assert(!std::is_copy_constructible_v<Binding> &&

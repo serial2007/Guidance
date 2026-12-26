@@ -2642,11 +2642,10 @@ private:
       if (end == x && next == y) return true;
       if ((x && x < markdown.size() && markdown[x].isLowSurrogate()) ||
           (end && end < markdown.size() && markdown[end].isLowSurrogate())) return false;
-      QTextCursor c(doc);
-      c.setPosition(y);
-      c.setPosition(next, QTextCursor::KeepAnchor);
-      if (c.hasComplexSelection()) return false;
-      auto inserted = c.selectedText().replace(QChar::ParagraphSeparator, '\n');
+      auto captured = base.runs.text(y, next-y);
+      if (!captured) return false;
+      auto inserted = std::move(*captured);
+      if (inserted.contains(QChar(0xfdd0)) || inserted.contains(QChar(0xfdd1))) return false;
       if (inserted.size() != next-y || inserted.contains(QChar::LineSeparator) ||
           inserted.contains(QChar::Nbsp) || (!inserted.isEmpty() &&
           (inserted.front().isLowSurrogate() || inserted.back().isHighSurrogate())))
@@ -3158,7 +3157,8 @@ private:
         else
           c.insertText(patch.inserted, f);
         c.endEditBlock();
-        range.record(toSource ? sourceEdits : bodyBaseline.visible, start, patch.removed, patch.inserted.size());
+        range.record(toSource ? sourceEdits : bodyBaseline.visible, start, patch.removed, patch.inserted.size(),
+                     [&](int at, int size) { return patch.inserted.mid(at-start, size); });
         if (!toSource && (i+1 == patches.size() || patches.at(i+1).target != patch.target)) {
           applyDefaultScriptFonts(false, c.block());
           page->finishLayout();
@@ -3275,7 +3275,8 @@ private:
       page->history.narrowTyping(pos, removed, added);
       // Also observe the verified programmatic patch while loading. This
       // mirror reconstructs display text only. It never issues edit grants.
-      if (sectionSpelling) sectionSpelling->replace(pos, removed, added);
+      if (sectionSpelling)
+        sectionSpelling->runs.replace(pos, removed, EditHistory::captureUnits(doc, pos, added));
       if (page->history.gridChange(removed, added)) {
         blockSummary.acknowledgeDisplay(doc);
         if (!loading && !page->history.automatic) {
@@ -8535,7 +8536,7 @@ public:
     const auto spelling = std::move(visible).commit();
     if (!spelling || spelling->size() != total) return false;
     for (auto change = snapshot->changes.crbegin(); change != snapshot->changes.crend(); ++change)
-      snapshot->origins.replace(change->first, change->removed, change->inserted.size());
+      snapshot->origins.runs.replace(change->first, change->removed, change->inserted);
     const QString prior = markdown;
     if (!publishFrozen(committed, snapshot)) return false;
 
@@ -8605,7 +8606,8 @@ public:
           sameSnapshot(sourceEdits.text, markdown) && sameSnapshot(baselineMarkdown, markdown) &&
           draft.changed() && draft.current(page->document(), source->document());
       const bool rawMatches = sameSnapshot(sourceEdits.text, markdown);
-      const auto local = rawMatches && (tracking || pairedBody || previousSection || projectedDraft)
+      const auto local = rawMatches && (tracking || pairedBody || previousSection || projectedDraft ||
+                                       sourceEdits.runs.covered() == source->document()->characterCount()-1)
           ? spelling(freezeChanges(source->document(), sourceEdits)) : std::optional<QString>();
       const auto current = local ? *local : wholeText(source);
       progress.set(1);

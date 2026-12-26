@@ -13,6 +13,34 @@
 namespace Logical { struct FrozenDraft; }
 
 namespace EditHistory {
+// Both input and replay capture the exact changed UTF-16 range at the
+// change boundary. A rectangular QTextCursor is not a linear selection.
+// Never retain the widget or borrow its buffer for later serialization.
+inline QString captureUnits(const QTextDocument *doc, int at, int count) {
+  QString value;
+  if (!doc || at < 0 || count <= 0 || count > doc->characterCount()-at) return value;
+  value.reserve(count);
+  const int end = at+count;
+  for (auto b = doc->findBlock(at); b.isValid() && at < end; b = b.next()) {
+    const int boundary = b.position()+b.length()-1;
+    const int stop = qMin(boundary, end);
+    if (at < stop) {
+      if (stop-at >= (b.length()/2)) {
+        const auto text = b.text();
+        value += QStringView(text).sliced(at-b.position(), stop-at);
+        at = stop;
+      } else {
+        while (at < stop) value += doc->characterAt(at++);
+      }
+    }
+    if (at < end) {
+      const auto separator = doc->characterAt(at++);
+      value += separator == QChar::ParagraphSeparator ? QChar(u'\n') : separator;
+    }
+  }
+  return value;
+}
+
 // Source history is independent of highlighting. Inserting a newline near
 // the start must not shift every line in the unchanged suffix.
 class SourceLines {
@@ -355,14 +383,18 @@ private:
       if (!gap(before, after)) return {};
       return only;
     }
-    bool replay(SourceFormat::OriginRuns &ranges, int length, int target, bool redo) const {
+    bool replay(SourceFormat::OriginRuns &ranges, int length, const QTextDocument *doc, bool redo) const {
+      const int target = doc->characterCount()-1;
       if (before < 0 || length != (redo ? before : after) || target != (redo ? after : before))
         return false;
       int x = 0, y = 0;
       auto gap = [&](int end, int next) {
         if (x == end && y == next) return;
-        if (redo) ranges.replace(y, end-x, next-y);
-        else ranges.replace(x, next-y, end-x);
+        const int at = redo ? y : x;
+        const int inserted = redo ? next-y : end-x;
+        auto value = EditHistory::captureUnits(doc, at, inserted);
+        Q_ASSERT(value.size() == inserted);
+        ranges.replace(at, redo ? end-x : next-y, std::move(value));
       };
       for (const auto run : kept) {
         gap(run.original, run.start);
@@ -775,7 +807,9 @@ public:
   TextDiff::Change recordInput(SourceEdit::InputRange &range, SourceFormat::Origins &base,
                                int pos, int removed, int added) {
     const auto runs = base.runs;
-    const auto receipt = range.record(base, pos, removed, added);
+    const auto receipt = range.record(base, pos, removed, added, [this](int at, int count) {
+      return EditHistory::captureUnits(doc, at, count);
+    });
     if (!restoring && !projecting && !automatic)
       beforeInput = {inputEpoch, runs, receipt};
     return !restoring && receipt ? *receipt : draftChange(pos, removed, added);
@@ -1298,7 +1332,7 @@ public:
         restoreInput(state.input.runs);
       else if (sameView && inputRuns) {
         auto rebased = activeRuns;
-        if (state.recorded.replay(rebased, originalLength, doc->characterCount()-1, redo))
+        if (state.recorded.replay(rebased, originalLength, doc, redo))
           restoreInput(rebased);
       }
     }
