@@ -1261,7 +1261,8 @@ inline QString preserveEmptyFences(const QString &source) {
   out += QStringView(source).mid(copied);
   return out;
 }
-inline void read(QTextDocument *doc, QString source) {
+inline void read(QTextDocument *doc, QString source,
+                 const std::function<void(int)> &progress = {}) {
   // Read historical footers without emitting new ones.
   static const QRegularExpression layout(
       R"(\n*<!--guidance-tables:(\[[^\n]*\])-->\s*$)");
@@ -1324,6 +1325,7 @@ inline void read(QTextDocument *doc, QString source) {
   const QString cssToken = marker + "css";
   QStringList extra, anchors, paragraphs;
   const auto tabToken = SourceFormat::tabToken(header);
+  if (progress) progress(10);
   source = SourceFormat::splitStyles(source, cssToken, &extra, &anchors, tabToken, &paragraphs);
   const auto listToken = marker + "list" + marker;
   const auto listStyles = ListMarkers::prepare(source, listToken);
@@ -1356,8 +1358,13 @@ inline void read(QTextDocument *doc, QString source) {
       source = masked + source.mid(start);
   }
   SourceFormat::Columns columns;
+  if (progress) progress(15);
   const auto preparedSource = SourceFormat::prepareTables(source, header, lineBreak, &columns);
-  doc->setMarkdown(cjkInlineBoundaries(preparedSource));
+  if (progress) progress(20);
+  const auto preparedMarkdown = cjkInlineBoundaries(preparedSource);
+  if (progress) progress(25);
+  doc->setMarkdown(preparedMarkdown);
+  if (progress) progress(32);
   if (preparedSource.contains(literalToken)) {
     QTextCursor literal(doc);
     literal.beginEditBlock();

@@ -3485,7 +3485,8 @@ private:
   }
   bool importBody(QTextDocument *fresh, const QString &body, const QString &companion,
                   Formula::ReadMode mode = Formula::ReadMode::Render, SourceFormat::Origins *baseline = nullptr,
-                  const std::function<void()> &formulasReady = {}) {
+                  const std::function<void()> &formulasReady = {},
+                  const std::function<void(int)> &progress = {}) {
     LayoutTrace::Timer parseTime(&LayoutTrace::Sample::parse);
     const bool pure = page->pureMarkdown && !page->linkPage;
     QString hidden = companion;
@@ -3524,7 +3525,7 @@ private:
               return Formula::makeFormat(source, display, font, zoom, fresh, mode);
             }, formulasReady, mode);
       } else {
-        Markdown::read(fresh, markdown);
+        Markdown::read(fresh, markdown, progress);
       }
       fresh->setDefaultFont(inheritedFont);
     } else if (!rich) {
@@ -3570,7 +3571,7 @@ private:
         page->alignToViewportTop(anchor.cursor, anchor.y);
     };
   }
-  void render(bool interactive = false) {
+  void render(bool interactive = false, DocumentProgress::Scope *transition = nullptr) {
     pairedHistory = {};
     draft.invalidate();
     projectedDraft = false;
@@ -3598,9 +3599,13 @@ private:
     // Keep the native layout dormant through import and style preparation.
     if (page->wantsWindow(snapshot.size()))
       fresh->setLayoutEnabled(false);
-    DocumentProgress::Scope progress("正在加载正文…", 6, this);
-    const bool rich = importBody(fresh.get(), snapshot, html, Formula::ReadMode::Render, &baseline, formulasReady);
-    progress.set(1);
+    std::optional<DocumentProgress::Scope> own;
+    if (!transition) own.emplace("正在加载正文…", 100, this);
+    auto &progress = transition ? *transition : *own;
+    progress.phase("正在解析正文…", 100, 6);
+    const bool rich = importBody(fresh.get(), snapshot, html, Formula::ReadMode::Render, &baseline,
+                                 formulasReady, [&](int step) { progress.set(step); });
+    progress.phase("正在准备段落…", 100, 36);
     installFormulaPlaceholders(fresh.get());
     Logical::ImportLayout features;
     {
@@ -3613,24 +3618,26 @@ private:
       if (!rich)
         spaceParagraphs(page->document());
       normalizeHeadings(page->document(), headingSize(0), 1.0, page->pureMarkdown);
-      progress.set(2);
+      progress.phase("正在应用正文字体…", 100, 44);
       applyDefaultScriptFonts();
+      progress.phase("正在设置代码样式…", 100, 54);
       applyCodeFont({}, &features);
       const auto fences = normalizeBlockBackgrounds();
+      progress.phase("正在应用缩放…", 100, 59);
       applyDocumentZoom(currentZoomFactor());
       page->updateChineseIndents();
       applyCodeHighlighting(true, {}, {}, &fences);
       page->updateScrollPastEnd();
     }
-    progress.set(3);
+    progress.phase("正在建立视口…", 100, 65);
     if (!page->startImportWindow(snapshot.size(), features))
       page->reflowLayout();
     page->document()->setUndoRedoEnabled(true);
     Q_ASSERT_X(markdown == snapshot,
                "Editor::render", "rendering modified the source");
-    progress.set(4);
+    progress.phase("正在建立编辑索引…", 100, 70);
     wirePageDocument();
-    progress.set(5);
+    progress.phase("正在关联原文…", 100, 76);
     page->history.markSerialized(SourceEdit::Edit::version(committed));
     if (page->wantsWindow())
       page->enterReadWindow();
@@ -3642,6 +3649,7 @@ private:
     updateContext();
     if (!inSource())
       updateOutline();
+    progress.set(transition ? 80 : 100);
   }
   QVector<Rendering::BlockRange> normalizeBlockBackgrounds(Rendering::BlockRange rows = {}) {
     QVector<Rendering::BlockRange> fences;
@@ -7124,11 +7132,22 @@ public:
     });
     connect(mode, &QToolButton::toggled, this, [this, mode, sourceControls](bool raw) {
       const bool replacing = loading;
+      // One progress lifetime spans the whole transition, including work
+      // before import and the mapping of logical endpoints after import.
+      std::optional<DocumentProgress::Scope> switching;
+      if (!replacing) {
+        switching.emplace(raw ? "正在切换到源码…" : "正在切换到正文…", 100, this);
+        if (markdown.size() >= 4*1024*1024 &&
+            (contentDirty || (raw ? !sourceLoaded : !bodyLoaded || sourceChanged)))
+          switching->beginLongTask();
+      }
       const auto saved = replacing ? ViewPosition{} : viewPosition();
       const auto previous = std::exchange(lastSwitch, std::nullopt);
       if (!replacing && raw && indexedSource) {
         QScopedValueRollback<bool> guard(loading, true);
+        switching->phase("正在载入源码…", 100, 5);
         showSourceText(markdown);
+        switching->phase("正在关联大纲…", 100, 65);
         pairOutline();
       }
       int projected = !replacing ? projectDraft(raw) : -1;
@@ -7151,19 +7170,24 @@ public:
       if (!replacing) {
         const auto sourceText = raw || sourceChanged ? markdown : sourceBaseline;
         if (raw) {
-          if (projected < 0) showSourceText(sourceText);
+          if (projected < 0) {
+            if (!sourceLoaded) switching->phase("正在载入源码…", 100, 10);
+            showSourceText(sourceText);
+          }
           sourceVisited = true;
           if (!nextSourceLine.isNull()) sourceHighlightTimer.start(0);
         } else if (projected < 0 && (sourceChanged || !bodyLoaded)) {
           auto stack = bodyLoaded ? page->history.take(page->textCursor(), true)
                                   : UndoHistory::Stack{};
-          render();
+          render(false, &*switching);
           page->history.resume(page, std::move(stack), false);
           sourceChanged = false;
         }
+        switching->phase("正在建立位置索引…", 100, 81);
         if (newPair && page->viewpoint().windowed() && markdown.size() >= WritingPage::windowThreshold &&
             sourceMatchesSnapshot && sameSnapshot(baselineMarkdown, markdown))
           prepareDraft();
+        switching->phase("正在定位光标和选区…", 100, 89);
         auto *origin = raw ? page->document() : source->document();
         auto *target = raw ? source->document() : page->document();
         const int last = target->characterCount()-1;
@@ -7213,6 +7237,7 @@ public:
         if (raw) Rendering::Viewpoint::locate(*source, cursor, landing);
         else Rendering::Viewpoint::locate(*page, cursor, landing);
       }
+      if (switching) switching->phase("正在恢复视口…", 100, 96);
       pages->setCurrentWidget(raw ? static_cast<QWidget *>(source) : page);
       office->resetSearchTarget(false);
       applyCursorOptions();
@@ -7240,6 +7265,7 @@ public:
         lastSwitch = SwitchPositions{outlinePair, page->document()->revision(), saved, viewPosition()};
       }
       loading = replacing;
+      if (switching) switching->set(100);
       office->refreshCursorStatus();
       scheduleDictionary();
       if (raw)

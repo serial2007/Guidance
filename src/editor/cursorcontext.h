@@ -10,6 +10,10 @@ namespace Logical {
 class CursorContext {
   static constexpr int radius = 18, length = 2*radius;
   QString text;
+  // One switch needs at most the caret, selection anchor and viewport edge.
+  // Indexing every overlapping 36-unit substring can cost gigabytes for a
+  // handful of lookups. Keep only line starts above the dense-index budget.
+  bool sparse = false;
   QVector<int> lines, slotsByHash;
   QVector<QVector<int>> repeats;
   int first(int slot) const {
@@ -27,7 +31,7 @@ class CursorContext {
   }
   int nearest(QStringView context, int guess) const {
     if (context.isEmpty()) return -1;
-    if (context.size() != length) {
+    if (sparse || context.size() != length) {
       // Only the ends of a document have a partial context. Cache the
       // answers when building the pair (including unequal Markdown ends).
       const auto before = text.lastIndexOf(context, qBound(0, guess, int(text.size())));
@@ -80,6 +84,12 @@ public:
     *this = {};
     text = target;
     lines.append(0);
+    sparse = text.size() > 1024*1024;
+    if (sparse) {
+      for (qsizetype pos = 0; (pos = text.indexOf(u'\n', pos)) >= 0;)
+        lines.append(int(++pos));
+      return;
+    }
     const int n = int(text.size()) - length + 1;
     if (n > 0) {
       qsizetype capacity = 2;
@@ -107,7 +117,7 @@ public:
   int mapFrom(const CursorContext &from, int pos) const {
     const int end = int(from.text.size());
     pos = qBound(0, pos, end);
-    const int match = pos < radius ? edges.at(2*pos)
+    const int match = sparse ? lookup(from.text, pos) : pos < radius ? edges.at(2*pos)
         : end-pos < radius ? edges.at(2*(end-pos)+1) : lookup(from.text, pos);
     if (match >= 0) return match;
     const int row = int(std::upper_bound(from.lines.cbegin(), from.lines.cend(), pos)-from.lines.cbegin())-1;

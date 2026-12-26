@@ -20,13 +20,14 @@ class Scope final {
   QPointer<QWidget> owner;
   QPointer<QProgressDialog> dialog;
   QElapsedTimer elapsed;
+  bool immediate = false;
   qint64 painted = -1, value = 0, total;
   QString label;
   static constexpr int delay = 200, interval = 32, scale = 10000;
   void display(bool force = false) {
     if (!root) return;
     const auto now = root->elapsed.elapsed();
-    if (now < delay || (!force && root->painted >= 0 && now-root->painted < interval))
+    if ((!root->immediate && now < delay) || (!force && root->painted >= 0 && now-root->painted < interval))
       return;
     // Paint in an already exposed backing store. A new top-level window
     // would need a platform event loop before its first paint. Headless
@@ -93,6 +94,13 @@ public:
       delete dialog.data();
     }
     root = nullptr;
+  }
+  // Show known expensive transitions before entering the first blocking
+  // Qt call. Short and already cached switches keep the normal delay.
+  void beginLongTask() {
+    if (!root || parent) return;
+    immediate = true;
+    display(true);
   }
   void set(qint64 done) {
     value = qBound<qint64>(0, done, qMax<qint64>(0, total));
