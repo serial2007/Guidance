@@ -638,6 +638,11 @@ public:
   }
   int bodyRow(int raw) const { return partner(true, raw); }
   int sourceRow(int rich) const { return partner(false, rich); }
+  // Return the paired first blocks only, never edit rights to a cell.
+  std::pair<int,int> tableHeaders(bool raw, int row) const {
+    const int table = ready ? side(raw).tableNumber(row) : 0;
+    return {body.tableHeader(table), source.tableHeader(table)};
+  }
   // Empty body paragraphs belong to separators, not to either source
   // paragraph. Prefix counts locate both edges even for a long blank run.
   struct Gap { int raw, visible; bool terminal; };

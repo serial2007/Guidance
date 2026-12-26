@@ -524,12 +524,15 @@ public:
   QRectF frameBoundingRect(QTextFrame *frame) const override {
     if (frame == document()->rootFrame())
       return QRectF(QPointF(), documentSize());
+    return tableBounds(frame, nullptr);
+  }
+  QRectF tableBounds(QTextFrame *frame, QList<int> *columns) const {
     if (!current() || !frame || frame->document() != document() ||
         frame->parentFrame() != document()->rootFrame())
       return {};
     const int first = document()->findBlock(frame->firstPosition()).blockNumber();
     const int last = document()->findBlock(frame->lastPosition()).blockNumber();
-    return flow.tableBounds(first, last).translated(0, offset);
+    return flow.tableBounds(first, last, columns).translated(0, offset);
   }
   void drawReadings(QPainter &painter, const QRectF &clip) const {
     if (!current()) return;

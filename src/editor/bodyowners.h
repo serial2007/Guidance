@@ -10,6 +10,7 @@ namespace Logical {
 class BodyOwners final {
   SourceFormat::BlockSources index;
   QHash<int, int> frames, items;
+  QVector<int> frameEdges;
 public:
   struct Slice { int first, last; };
   struct Line { Slice body, raw; };
@@ -54,6 +55,7 @@ public:
   }
   void bind(const QString &source, QTextDocument *doc, const BlockSummary &blocks, QStringView body) {
     frames.clear();
+    frameEdges.clear();
     items.clear();
     index = {};
     const auto tables = Markdown::tables(doc);
@@ -63,11 +65,14 @@ public:
     if (!lists && tables.isEmpty()) return;
     index = SourceFormat::blockSources(source);
     if (index.tables.size() == tables.size()) {
+      frameEdges.fill(-1, tables.size());
       for (int i = 0; i < tables.size(); ++i) {
         const auto *t = tables.at(i);
         const auto grid = index.tables.at(i);
-        if (t->rows() == grid.rows && t->columns() == grid.columns)
+        if (t->rows() == grid.rows && t->columns() == grid.columns) {
+          frameEdges[i] = t->firstPosition()-1;
           frames.insert(t->firstPosition()-1, i);
+        }
       }
     }
     if (lists) {
@@ -80,6 +85,23 @@ public:
     }
   }
   bool empty() const { return frames.isEmpty() && items.isEmpty(); }
+  struct Grid { int ordinal, start; };
+  // Only an unchanged snapshot can use these original coordinates. The
+  // caller verifies the live frame again before navigating to a cell.
+  int originalFrameEdge(int sourceRow) const {
+    if (frameEdges.isEmpty()) return -1;
+    const auto it = std::upper_bound(index.tables.cbegin(), index.tables.cend(), sourceRow,
+        [](int row, const auto &table) { return row < table.first; });
+    if (it == index.tables.cbegin() || sourceRow > (it-1)->first + (it-1)->rows) return -1;
+    return frameEdges.at(it-index.tables.cbegin()-1);
+  }
+  std::optional<Grid> frame(int original, const QTextTable &table) const {
+    const int number = frames.value(original, -1);
+    if (number < 0) return {};
+    const auto grid = index.tables.at(number);
+    if (grid.columns != table.columns() || grid.rows != table.rows()) return {};
+    return Grid{number, index.starts.at(grid.first)};
+  }
   std::optional<Slice> item(int end) const {
     const int n = items.value(end, -1);
     if (n < 0) return {};

@@ -832,6 +832,7 @@ public:
   std::function<SourceFormat::OriginRuns()> inputRuns;
   std::function<void(const TextDiff::Change &)> inputRecorded;
   std::function<bool(SourceFormat::OriginRuns, int, int)> markersRecorded;
+  std::function<bool(SourceFormat::OriginRuns, QTextTable *, int)> gridRecorded;
   std::function<void(const SourceFormat::OriginRuns &)> restoreInput;
   // History restores a whole fragment. Re-pair only the actual changed
   // characters when that fragment represents one verified input gap.
@@ -852,6 +853,13 @@ public:
       return draftChange(pos, removed, added);
     }
     const auto runs = base.runs;
+    // A resize changes geometry only. Qt may invalidate the entire frame.
+    // Preserve every text unit and bind the CSS to its opening separator.
+    if (!restoring && !projecting && !automatic && gridChange(removed, added) &&
+        gridRecorded && gridRecorded(runs, grid.resolve(doc), grid.row)) {
+      beforeInput = {inputEpoch, runs, {}};
+      return {pos, 0, pos, 0};
+    }
     const auto receipt = range.record(base, pos, removed, added, [this](int at, int count) {
       return EditHistory::captureUnits(doc, at, count);
     });

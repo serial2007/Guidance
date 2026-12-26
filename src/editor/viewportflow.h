@@ -338,9 +338,11 @@ public:
     range = {first, first + (range.end-range.first)};
     start = position - localBlock(first).position();
   }
-  QRectF tableBounds(int first) const {
+  QRectF tableBounds(int first, QList<int> *columns = nullptr) const {
     auto *table = frames ? QTextCursor(localBlock(first)).currentTable() : nullptr;
-    return table ? paint.documentLayout()->frameBoundingRect(table).translated(0,-origin) : QRectF();
+    if (!table) return {};
+    if (columns) *columns = Markdown::widths(table);
+    return paint.documentLayout()->frameBoundingRect(table).translated(0,-origin);
   }
   QFont readingFont(int position) const { return Ruby::readingFont(formatAt(position), &paint); }
   QList<Ruby::Row> readingRows(int n) const {
@@ -819,13 +821,13 @@ public:
     const auto leaf = visible.piece(i);
     return {leaf->bounds(number).translated(0, local(i)), leaf->lines(number), leaf, leaf->canRewrap};
   }
-  QRectF tableBounds(int first, int last) const {
+  QRectF tableBounds(int first, int last, QList<int> *columns = nullptr) const {
     if (!current()) return {};
     const int a = tree.forBlock(first), z = tree.forBlock(last);
     if (a < 0 || z < a || z < visible.span.first || a >= visible.span.end) return {};
     const int i = qMax(a, visible.span.first);
     const auto leaf = visible.piece(i);
-    auto box = leaf->tableBounds(qMax(first,leaf->blocks().first)).translated(0,local(i));
+    auto box = leaf->tableBounds(qMax(first,leaf->blocks().first), columns).translated(0,local(i));
     if (box.isEmpty() || a == z) return box;
     // Offscreen ends only need estimates. Every handle in the viewport
     // is placed from exact cell geometry below.

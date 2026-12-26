@@ -33,6 +33,8 @@ static void fencedFormulas() {
                                    "| $$P(A|B)$$ | $x^2$ | first&#x2029;second |\n");
   for (const QChar marker : {QChar('~'), QChar('`')}) {
     const auto fence = QString(4, marker);
+    check(Formula::containsFormula("    " + fence + "text\n\n$outside$"),
+          "four spaces opened a top-level fence");
     for (int n = 0; n <= 3; ++n) {
       const auto indent = QString(n, ' ');
       const auto source = indent + fence + "text\n$hidden$\n" + fence.left(3) +

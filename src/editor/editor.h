@@ -6779,6 +6779,9 @@ public:
     page->history.changed = sourceHistory.changed = syncHistory;
     page->history.inputRuns = [this] { return bodyBaseline.visible.runs; };
     page->history.inputRecorded = [this](const auto &receipt) { describeBodyInput(receipt); };
+    page->history.gridRecorded = [this](auto runs, QTextTable *table, int row) {
+      return describeGrid(std::move(runs), table, row);
+    };
     page->history.markersRecorded = [this](auto runs, int first, int last) {
       return describeMarkers(std::move(runs), first, last);
     };
@@ -7644,6 +7647,26 @@ private:
     }
     close();
     return result;
+  }
+  bool describeGrid(SourceFormat::OriginRuns runs, QTextTable *table, int row) {
+    if (!table || !bodyBasis || !sameSnapshot(bodyBasis->text(), markdown) || !html.isEmpty() ||
+        page->pureMarkdown || page->linkPage || projectedDraft || pendingSection ||
+        runs.covered() != page->document()->characterCount()-1) return false;
+    const int anchor = table->firstPosition()-1;
+    const auto unit = runs.containing(anchor);
+    if (!unit.length) return false;
+    const int original = unit.original+anchor-unit.start;
+    const auto grid = bodyOwners.frame(original, *table);
+    if (!grid) return false;
+    const auto prior = runs.annotationAt(anchor);
+    if (prior && prior->last != grid->start) return false;
+    const int first = prior ? prior->first : TableCss::attached(markdown, grid->start).first;
+    const auto css = prior ? prior->source : markdown.mid(first, grid->start-first);
+    auto next = TableCss::resize(css, grid->ordinal, table, row);
+    if (!runs.annotate(anchor, original, Written{original, 0, 0, first, grid->start, std::move(next)}))
+      return false;
+    bodyBaseline.visible.runs = std::move(runs);
+    return true;
   }
   bool describeMarkers(SourceFormat::OriginRuns runs, int first, int last) {
     auto &base = bodyBaseline.visible;

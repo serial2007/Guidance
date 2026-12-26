@@ -426,6 +426,11 @@ const OriginRuns::Writeback *OriginRuns::description(Gap g) const {
   return w.body == g.before && w.consumed == g.removed && w.units == g.length ? &w : nullptr;
 }
 
+std::shared_ptr<const OriginRuns::Writeback> OriginRuns::annotationAt(int pos) const {
+  const auto unit = lookup(root, pos);
+  return unit && unit->retained() && unit->start == pos && unit->writing && !unit->writing->consumed
+      ? unit->writing : nullptr;
+}
 bool OriginRuns::annotate(int position, int original, Writeback writing) {
   const auto owner = lookup(root, position);
   if (!owner || !owner->retained() || owner->original+position-owner->start != original ||

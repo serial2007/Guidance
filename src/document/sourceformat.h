@@ -103,6 +103,7 @@ public:
   // its spelling to a surviving unit in this same root, not to a parallel
   // edit log. A subsequent deletion of that unit retires the attachment.
   [[nodiscard]] bool annotate(int position, int original, Writeback writing);
+  std::shared_ptr<const Writeback> annotationAt(int pos) const;
   Run containing(int pos) const;
   bool intact(int length) const;
 

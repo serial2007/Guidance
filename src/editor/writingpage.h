@@ -515,7 +515,7 @@ class WritingPage : public Rendering::ViewportControl<QTextEdit> {
   }
   bool tableBoundaryAt(const QPoint &pos, QTextTable **tableOut,
                        int *indexOut,
-                       bool *horizontalOut = nullptr) const {
+                       bool *horizontalOut = nullptr, QList<int> *startWidths = nullptr) const {
     if (pureMarkdown || isReadOnly() || linkPage)
       return false;
     struct Candidate {
@@ -523,33 +523,32 @@ class WritingPage : public Rendering::ViewportControl<QTextEdit> {
       int index = 0;
       bool horizontal = false;
       double distance = 1e9;
+      QList<int> widths;
     } bestVertical, bestHorizontal;
     auto *layout = document()->documentLayout();
     if (!layout)
       return false;
-    const double scrollX = horizontalScrollBar()->value();
-    const double scrollY = verticalScrollBar()->value();
+    const double scrollY = surface.offset().y();
     const int tolerance = 4;
     const auto resident = surface.visibleBlocks();
     for (auto *table : surface.visibleTables()) {
       if (!table || table->columns() < 1 || table->rows() < 1)
         continue;
-      const QRectF frame = layout->frameBoundingRect(table);
+      const auto geometry = surface.tableGeometry(table);
+      const auto &frame = geometry.frame;
       if (frame.isEmpty())
         continue;
       // Qt's frame starts at the first cell's text, while its width
       // includes the frame margins. Hit-test the actual collapsed grid.
       const auto format = table->format();
-      const auto widths = Markdown::widths(table);
-      if (widths.size() != table->columns())
-        continue;
+      const auto &widths = geometry.columns;
       const auto first = table->cellAt(0, 0).format().toTableCellFormat();
       const auto leftPad = first.hasProperty(QTextFormat::TableCellLeftPadding)
                                ? first.leftPadding() : format.cellPadding();
-      const double left = frame.left() - scrollX - leftPad - 1.5;
+      const double left = frame.left() - leftPad - 1.5;
       const auto topPad = first.hasProperty(QTextFormat::TableCellTopPadding)
                               ? first.topPadding() : format.cellPadding();
-      const double top = frame.top() - scrollY - topPad - 1.5;
+      const double top = frame.top() - topPad - 1.5;
       const double bottom = top + frame.height() - 4 - format.topMargin() - format.bottomMargin();
       if (pos.y() < top - tolerance || pos.y() > bottom + tolerance || pos.x() < left - tolerance)
         continue;
@@ -565,6 +564,7 @@ class WritingPage : public Rendering::ViewportControl<QTextEdit> {
           bestVertical.index = i + 1;
           bestVertical.horizontal = false;
           bestVertical.distance = distance;
+          bestVertical.widths = widths;
         }
       }
       if (pos.x() > right + tolerance)
@@ -601,6 +601,7 @@ class WritingPage : public Rendering::ViewportControl<QTextEdit> {
     const Candidate &best = bestVertical.table ? bestVertical : bestHorizontal;
     if (!best.table)
       return false;
+    if (startWidths) *startWidths = best.widths;
     if (tableOut)
       *tableOut = best.table;
     if (indexOut)
@@ -634,7 +635,7 @@ class WritingPage : public Rendering::ViewportControl<QTextEdit> {
       return;
     auto widths = dragStartWidths;
     const int total = std::accumulate(widths.cbegin(), widths.cend(), 0);
-    const int available = qMax(columns, viewport()->width() - 2 * currentSide - 4);
+    const int available = qMax(columns, textColumn().width() - 4);
     const int minimum = qMin(20, available / columns);
     const bool fit = preferences().value("fitLargeTables", true).toBool();
     const int growth = dragColumn < columns ? qMax(0, widths[dragColumn] - minimum)
@@ -645,7 +646,7 @@ class WritingPage : public Rendering::ViewportControl<QTextEdit> {
     widths[dragColumn - 1] += delta;
     if (dragColumn < columns)
       widths[dragColumn] -= delta;
-    if (widths == Markdown::widths(dragTable))
+    if ((!delta && widths == surface.tableGeometry(dragTable).columns) || widths == Markdown::widths(dragTable))
       return;
     auto f = dragTable->format();
     f.clearProperty(TableMeta::BaseWidths);
@@ -6251,7 +6252,7 @@ public:
       QTextTable *table = nullptr;
       int index = 0;
       bool horizontal = false;
-      if (tableBoundaryAt(pos, &table, &index, &horizontal)) {
+      if (tableBoundaryAt(pos, &table, &index, &horizontal, &dragStartWidths)) {
         dragMode = TableResize;
         history.setResizing(true);
         dragTable = table;
@@ -6263,7 +6264,6 @@ public:
           viewport()->setCursor(Qt::SplitVCursor);
         } else {
           dragColumn = index;
-          dragStartWidths = Markdown::widths(table);
           viewport()->setCursor(Qt::SplitHCursor);
         }
         event->accept();
@@ -6485,8 +6485,14 @@ public:
       dragStartWidths.clear();
       dragImagePos = -1;
       viewport()->setCursor(Qt::IBeamCursor);
-      if (wasImageResize || wasTableResize)
+      // The visible leaf already fitted the edited grid. A global reflow
+      // here would fit neighbouring tables into the logical document.
+      if (wasTableResize && surface.windowed()) {
+        surface.reproject();
+        viewport()->update();
+      } else if (wasImageResize || wasTableResize) {
         reflowLayout();
+      }
       event->accept();
       return;
     }
