@@ -257,6 +257,9 @@ private:
   // The source is authoritative. The export of the same unedited view
   // is a comparison baseline only, never a replacement for the source.
   SourceEdit::Baseline bodyBaseline;
+  // Tie the retained, immutable display spelling to the history endpoint.
+  // Equal lengths alone cannot distinguish two edits in repeated text.
+  std::optional<SourceEdit::Version> bodyBasis;
   std::function<std::shared_ptr<QTextDocument>()> uneditedBody;
   SourceFormat::Origins uneditedOrigins;
   template<class View>
@@ -264,11 +267,12 @@ private:
     if (LayoutTrace::current) ++LayoutTrace::current->fullTexts;
     return view->toPlainText();
   }
-  void deferBodyExport(const QString &visible = {}) {
+  void deferBodyExport(const QString &visible = {}, const SourceEdit::Version *restored = nullptr) {
     // Reading and zooming do not need a Markdown round trip. Keep the
     // existing undo mirror until a real edit needs comparison on save.
     uneditedBody = page->history.deferredBaseline();
     uneditedOrigins = page->history.origins;
+    bodyBasis = restored ? *restored : SourceEdit::Edit::version(committed);
     bodyBaseline.reset(visible.isNull() ? wholeText(page) : visible, {});
   }
   bool sourceChanged = false;
@@ -1906,7 +1910,7 @@ private:
         outline->setCurrentItem(item);
       items.append(item);
     }
-    outline->verticalScrollBar()->setValue(scroll);
+    (raw ? source->viewpoint() : page->viewpoint()).restorePanelTrack(*outline, scroll);
     outlineSelectionTimer.start();
   }
   void alignToViewportTop(const QTextCursor &cursor, int y = 0) {
@@ -2273,16 +2277,16 @@ private:
     while (b < base.plain.size() && t < out.plain.size()) {
       out.sourceStart[t++] = base.sourceStart[b++];
     }
-    for (int i = 0; i < out.sourceStart.size(); ++i) {
-      if (out.sourceStart.at(i) >= 0)
-        continue;
-      int next = i + 1;
-      while (next < out.sourceStart.size() && out.sourceStart.at(next) < 0)
-        ++next;
-      if (next < out.sourceStart.size())
-        out.sourceStart[i] = qMax(0, out.sourceStart.at(next) - 1);
+    // A missing run inherits one boundary from the next *original* match.
+    // Searching ahead for each character was quadratic on long code/table
+    // gaps. Do not step the boundary backwards through newly filled slots.
+    int boundary = int(markdown.size());
+    for (auto i = out.sourceStart.size(); i > 0;) {
+      auto &at = out.sourceStart[--i];
+      if (at < 0)
+        at = boundary;
       else
-        out.sourceStart[i] = int(markdown.size());
+        boundary = qMax(0, at - 1);
     }
     return out;
   }
@@ -2290,10 +2294,32 @@ private:
   struct Navigation {
     QString sourceText, bodyText;
     MarkdownCursorMap map;
-    Logical::CursorContext body, plain;
-    bool identical = true;
-    int toPlain(int pos) const { return identical ? pos : plain.mapFrom(body, pos); }
-    int toBody(int pos) const { return identical ? pos : body.mapFrom(plain, pos); }
+    mutable Logical::CursorContext body, plain;
+    mutable bool indexed = false;
+    bool aligned = false;
+    static bool sameCoordinates(QStringView a, QStringView b) {
+      // Qt can retain a final empty paragraph which has no Markdown glyph.
+      // Prove every shared unit equal before clamping the terminal caret.
+      if (a.size() < b.size()) std::swap(a,b);
+      if (a.size() == b.size()+1 && a.endsWith(u'\n')) a.chop(1);
+      return a == b;
+    }
+    int mapPosition(bool toSource, int pos) const {
+      const auto &target = toSource ? map.plain : bodyText;
+      const auto &from = toSource ? bodyText : map.plain;
+      if (aligned) return qBound(0, pos, int(target.size()));
+      if (!indexed) {
+        const int at = Logical::CursorContext::nearby(target, from, pos);
+        if (at >= 0) return at;
+        if (LayoutTrace::current) ++LayoutTrace::current->contextBuilds;
+        body.build(bodyText, map.plain);
+        plain.build(map.plain, bodyText);
+        indexed = true;
+      }
+      return toSource ? plain.mapFrom(body, pos) : body.mapFrom(plain, pos);
+    }
+    int toPlain(int pos) const { return mapPosition(true, pos); }
+    int toBody(int pos) const { return mapPosition(false, pos); }
   } navigation;
   const Navigation &navigationFor(const QString &text) {
     const auto &visible = bodyBaseline.visible.text;
@@ -2303,11 +2329,7 @@ private:
       navigation.sourceText = text;
       navigation.bodyText = visible;
       navigation.map = buildMarkdownCursorMap(text);
-      navigation.identical = visible == navigation.map.plain;
-      if (!navigation.identical) {
-        navigation.body.build(visible, navigation.map.plain);
-        navigation.plain.build(navigation.map.plain, visible);
-      }
+      navigation.aligned = Navigation::sameCoordinates(visible, navigation.map.plain);
     }
     return navigation;
   }
@@ -2736,6 +2758,7 @@ private:
       uneditedOrigins = page->history.origins;
       // Identity by length is sufficient to collect subsequent body edits.
       // The deferred undo mirror supplies the text only on a body export.
+      bodyBasis.reset();
       bodyBaseline.reset({}, {});
       bodyBaseline.visible.runs = {{0, 0, doc->characterCount()-1}};
       projectedDraft = true;
@@ -6416,10 +6439,17 @@ public:
       if (staleBody)
         sourceChanged = true;
       contentDirty = false;
-      if (!inSource())
-        deferBodyExport();
-      else
-        resetSourceEdits(wholeText(source));
+      if (!inSource()) {
+        const bool reuse = bodyBasis && sameSnapshot(saved.text(), bodyBasis->text()) &&
+            sameSnapshot(saved.rich(), bodyBasis->rich()) &&
+            page->document()->characterCount()-1 == bodyBaseline.visible.text.size();
+        deferBodyExport(reuse ? bodyBaseline.visible.text : QString(), &saved);
+      } else {
+        const bool reuse = sameSnapshot(saved.text(), baselineMarkdown) &&
+            sameSnapshot(saved.rich(), baselineHtml) &&
+            source->document()->characterCount()-1 == sourceBaseline.size();
+        resetSourceEdits(reuse ? sourceBaseline : wholeText(source));
+      }
       if (saved.text() == markdown && saved.rich() == html) {
         if (reverted)
           reverted();
@@ -6759,7 +6789,9 @@ public:
       locateActive(cursor, Rendering::Landing::Center);
     };
     office->selectAllActive = [this] {
-      if (editingFormula())
+      if (readingEdit->active())
+        readingEdit->selectAll();
+      else if (editingFormula())
         formulaPanel->input->selectAll();
       else if (inSource())
         source->selectAll();
@@ -6767,7 +6799,10 @@ public:
         page->selectAllInContext();
     };
     office->focusActive = [this] {
-      withActiveView([](auto &view) { view.setFocus(); });
+      if (readingEdit->active())
+        readingEdit->setFocus();
+      else
+        withActiveView([](auto &view) { view.setFocus(); });
     };
     grammarViewportTimer.setSingleShot(true);
     // Native scrolling can move the logical viewport before any paint is
@@ -7117,6 +7152,80 @@ private:
       }
     }
     return cells;
+  }
+
+  // Repeated tables have indistinguishable plain text. Match the actual
+  // table, row and column before proposing an edit. The index describes
+  // the pre-edit spelling, including the two boundaries of an empty cell.
+  // Never let a whole-document diff borrow a neighbouring table's owner.
+  std::optional<MarkdownCursorMap> tableTextMap(const QString &live) const {
+    const auto &before = bodyBaseline.visible.text;
+    if (before == live) return {};
+    const auto edits = bodyBaseline.edits(live);
+    if (edits.isEmpty()) return {};
+    auto *doc = page->document();
+    const auto tables = Markdown::tables(doc);
+    QList<SourceFormat::TableRows> rows;
+    QHash<const QTextTable *, int> tableNumber;
+    MarkdownCursorMap map;
+    int sourceLine = 0, sourceOffset = 0, mappedUntil = -1;
+    for (const auto &change : edits) {
+      if (change.after < 0 || change.after+change.added > live.size() ||
+          change.before < 0 || change.before+change.removed > before.size())
+        return {};
+      const auto block = doc->findBlock(change.after);
+      auto *table = QTextCursor(block).currentTable();
+      if (!table || change.after+change.added >= block.position()+block.length()) return {};
+      const auto cell = table->cellAt(change.after);
+      if (!cell.isValid() || cell.firstCursorPosition().block() != block ||
+          cell.lastCursorPosition().block() != block || cell.columnSpan() != 1 || cell.rowSpan() != 1)
+        return {};
+      if (rows.isEmpty()) {
+        rows = SourceFormat::tableRows(markdown);
+        if (rows.size() != tables.size()) return {};
+        for (int i = 0; i < tables.size(); ++i)
+          tableNumber.insert(tables.at(i), i);
+        map.plain = before;
+        map.sourceStart = QList<int>(before.size(), -1);
+      }
+      if (change.before < mappedUntil) {
+        if (change.before+change.removed > mappedUntil) return {};
+        continue;
+      }
+      const int number = tableNumber.value(table, -1);
+      if (number < 0) return {};
+      const auto &region = rows.at(number);
+      if (table->rows() != region.rows || table->columns() != region.columns) return {};
+      const int row = region.first + cell.row() + int(cell.row() > 0);
+      if (row < sourceLine) return {};
+      while (sourceLine < row) {
+        const auto next = markdown.indexOf(u'\n', sourceOffset);
+        if (next < 0) return {};
+        sourceOffset = next+1;
+        ++sourceLine;
+      }
+      const auto end = markdown.indexOf(u'\n', sourceOffset);
+      const auto line = markdown.mid(sourceOffset, end < 0 ? -1 : end-sourceOffset);
+      const auto cells = markdownTableCells(line);
+      if (cells.size() != region.columns) return {};
+      auto [left, right] = cells.at(cell.column());
+      while (left < right && line.at(left).isSpace()) ++left;
+      while (right > left && line.at(right-1).isSpace()) --right;
+      const auto parsed = buildMarkdownCursorMap(line.mid(left, right-left));
+      const int at = change.before - (change.after-block.position());
+      const int limit = at + parsed.plain.size();
+      if (at <= 0 || limit >= before.size() || change.before+change.removed > limit ||
+          before.at(at-1) != u'\n' || before.at(limit) != u'\n' ||
+          QStringView(before).sliced(at, limit-at) != parsed.plain)
+        return {};
+      const int start = sourceOffset+left;
+      map.sourceStart[at-1] = start-1;
+      for (int p = at; p < limit; ++p)
+        map.sourceStart[p] = start+parsed.sourceStart.at(p-at);
+      map.sourceStart[limit] = sourceOffset+right;
+      mappedUntil = limit;
+    }
+    return map;
   }
 
   // Patch only changed table cell source slices, preserving original table
@@ -7504,6 +7613,7 @@ public:
       if (!uneditedBody || !publishFrozen(committed, pendingSection))
         return false;
       auto original = uneditedBody();
+      bodyBasis.reset();
       bodyBaseline.visible.text = original->toPlainText();
       bodyBaseline.exported = exportBody(original.get(), uneditedOrigins);
       uneditedBody = {};
@@ -7558,9 +7668,9 @@ public:
     } else {
       const auto text = wholeText(page);
       const bool noTables = Markdown::tables(page->document()).isEmpty();
-      const auto map = noTables
-          ? buildMarkdownCursorMap(markdown, true)
-          : documentCursorMap();
+      const auto cells = noTables ? std::optional<MarkdownCursorMap>() : tableTextMap(text);
+      const auto map = cells ? *cells : noTables ? buildMarkdownCursorMap(markdown, true)
+                                               : documentCursorMap();
       progress.set(1);
       if (uneditedBody) {
         bodyBaseline.exported = exportBody(uneditedBody().get(), uneditedOrigins);
@@ -7668,6 +7778,7 @@ public:
       if (contentDirty)
         return false;
       bodyBaseline.reset(text, exported);
+      bodyBasis = SourceEdit::Edit::version(committed);
       if (markdown.size() >= WritingPage::windowThreshold && page->viewpoint().windowed()) {
         // Rebuild the read-only navigation index at the serialization
         // boundary. Never invent undo checkpoints for an unvisited view.
@@ -7921,7 +8032,9 @@ private:
     while (suffix < limit - prefix && before[before.size() - suffix - 1] == after[after.size() - suffix - 1])
       ++suffix;
     auto relocate = [&](int pos) -> int {
-      if (pos < prefix || prefix == before.size())
+      // An append keeps the caret at the old line end on its left.
+      // Positions in later paragraphs must still follow the inserted text.
+      if (pos < prefix || (pos == prefix && prefix == before.size()))
         return pos;
       if (pos >= before.size() - suffix)
         return pos + after.size() - before.size();

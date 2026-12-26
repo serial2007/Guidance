@@ -1,6 +1,7 @@
 #pragma once
 #include <QTextEdit>
 #include <QPlainTextEdit>
+#include <QScrollBar>
 #include <type_traits>
 
 namespace Rendering {
@@ -28,6 +29,13 @@ template<class Base> class ViewpointEdit : public Base, public CursorHost {
   static_assert(std::is_base_of_v<QTextEdit, Base> || std::is_base_of_v<QPlainTextEdit, Base>);
 public:
   using Base::Base;
+  // 禁止直接操纵正文与源码滚动条。Qt 从 const 宿主也会返回可写指针，
+  // 调用方存到 auto、引用或局部变量后再写会绕过视口锚点和已发布的帧。
+  // 保留读数与信号订阅，所有写入由 Viewpoint 依据逻辑目标完成。
+  const QScrollBar *verticalScrollBar() const { return Base::verticalScrollBar(); }
+  const QScrollBar *horizontalScrollBar() const { return Base::horizontalScrollBar(); }
+  void setVerticalScrollBar(QScrollBar *) = delete;
+  void setHorizontalScrollBar(QScrollBar *) = delete;
   void setTextCursor(const QTextCursor &) override = 0;
   void ensureCursorVisible() override = 0;
   void insertPlainText(const QString &) override = 0;
@@ -54,6 +62,9 @@ public:
   template<class... Args> bool find(Args &&...) = delete;
 };
 using BodyEdit = ViewpointEdit<QTextEdit>;
+static_assert(std::is_same_v<decltype(std::declval<BodyEdit &>().verticalScrollBar()), const QScrollBar *> &&
+              std::is_same_v<decltype(std::declval<ViewpointEdit<QPlainTextEdit> &>().horizontalScrollBar()), const QScrollBar *>,
+              "Only Viewpoint can move document tracks");
 static_assert(std::is_abstract_v<BodyEdit> && std::is_abstract_v<ViewpointEdit<QPlainTextEdit>> &&
               !std::is_convertible_v<QTextEdit *, CursorHost *> &&
               !std::is_convertible_v<QPlainTextEdit *, CursorHost *>,

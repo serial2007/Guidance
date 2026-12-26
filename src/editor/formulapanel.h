@@ -88,7 +88,7 @@ protected:
     }
     if (!ctrl && event->text() == "$" && closeDelimiter())
       return;
-    QPlainTextEdit::keyPressEvent(event);
+    ViewportControl::keyPressEvent(event);
   }
   void wheelEvent(QWheelEvent *event) override {
     if ((event->modifiers() & Qt::ControlModifier) && zoomStep) {
@@ -120,9 +120,6 @@ class FormulaPanel : public Rendering::OverlayWidget<QFrame, Rendering::Overlay:
   int originalY = -1, originalScroll = 0, originalRevision = -1;
   QSize originalViewport;
   bool revealed = false, extended = false;
-  void reveal(int origin, int extent, int available) {
-    page->viewpoint().revealOverlay(origin, extent, available, revealed, extended);
-  }
   void restoreRange(const QTextCursor &edited) {
     if (edited.isNull() || edited.document() != page->document()) return;
     if (extended) page->viewpoint().restoreTrackLimit();
@@ -322,7 +319,9 @@ public:
     const int height = qMin(maxHeight, qMax(minimum.height(), textHeight + footer));
     if (ensureVisible) {
       const int extent = qMin(bounds.height(), reserve + height);
-      reveal(qCeil(original.bottom()) + gap + height - extent - bounds.top(), extent, bounds.height());
+      page->viewpoint().revealOverlay(*page, anchor,
+          qCeil(original.bottom()) + gap + height - extent - bounds.top(),
+          extent, bounds.height(), revealed, extended);
     }
     const auto rect = frame();
     const auto alignment = anchor.blockFormat().alignment();

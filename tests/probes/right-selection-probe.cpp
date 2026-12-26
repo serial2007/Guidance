@@ -96,7 +96,7 @@ int run(int argc, char **argv) {
       check(copy->text() == plain, "plain copy changed");
     };
     for (const auto &name : QStringList{"右对齐", "左对齐", "居中", "两端对齐"}) {
-      bar->setValue(0);
+      page->viewpoint().scrollTo(0);
       flush();
       select();
       QAction *action = nullptr;
@@ -104,7 +104,7 @@ int run(int argc, char **argv) {
         if (a->text() == name) { action = a; break; }
       check(action && action->isEnabled(), "missing alignment command");
       action->trigger();
-      bar->setValue(0);
+      page->viewpoint().scrollTo(0);
       flush();
       check(doc->begin().blockFormat().alignment().testFlag(Qt::AlignmentFlag(action->data().toInt())),
             "alignment was not applied");
@@ -112,7 +112,7 @@ int run(int argc, char **argv) {
       verifyAll();
       for (int scroll : {12, bar->maximum()/2}) {
         if (!page->textCursor().hasSelection()) select();
-        bar->setValue(scroll);
+        page->viewpoint().scrollTo(scroll);
         compare("scroll selection", name);
         verifyAll();
         QTextCursor cursor(doc);
@@ -121,6 +121,29 @@ int run(int argc, char **argv) {
         QTest::mouseClick(view, Qt::LeftButton, {}, point);
         check(!page->textCursor().hasSelection(), "click did not clear the selection");
         compare("clear selection", name);
+      }
+      // Both ends of the old selection are visible. Moving both ends off
+      // screen must also invalidate the full lines between the old ends.
+      for (bool reverse : {false, true}) {
+        page->selectAll();
+        page->moveCursor(QTextCursor::End);
+        flush();
+        const int x = view->width(), y = view->height();
+        const auto top = page->cursorForPosition({x*63/100, y*13/100});
+        const auto bottom = page->cursorForPosition({x*37/100, y*87/100});
+        check(bottom.blockNumber() > top.blockNumber()+1, "multiline fixture");
+        auto local = reverse ? bottom : top;
+        local.setPosition((reverse ? top : bottom).position(), QTextCursor::KeepAnchor);
+        page->setTextCursor(local);
+        compare("visible multiline selection", name);
+        QTextCursor distant(doc);
+        const int last = doc->characterCount()-1;
+        distant.setPosition(reverse ? last/2 : last/4);
+        distant.setPosition(reverse ? last/4 : last/2, QTextCursor::KeepAnchor);
+        page->setTextCursor(distant);
+        check(page->textCursor().anchor() == distant.anchor() &&
+              page->textCursor().position() == distant.position(), "distant selection endpoints");
+        compare("replace multiline selection", name);
       }
     }
   }

@@ -1560,16 +1560,21 @@ public:
     if (surface.windowed()) {
       const auto rows = surface.visibleBlocks();
       const int first = document()->findBlock(span.first).blockNumber();
-      const int last = document()->findBlock(span.end).blockNumber();
-      // QTextControl cannot invalidate the intervening lines when either
-      // endpoint has no layout. Keep the same visible ink as the painter,
-      // without laying out or walking the offscreen part of the selection.
-      if (first < rows.first || last >= rows.end) {
-        for (auto b = document()->findBlockByNumber(qMax(first, rows.first));
-             b.isValid() && b.blockNumber() < rows.end && b.position() < span.end; b = b.next())
-          MonoMetrics::addSelection(area, b, surface.caret(QTextCursor(b)).topLeft(), selection);
-        return area.intersected(viewport()->rect());
+      // 下一选区可能完全离屏。即使上一次两个端点均可见，Qt 也未必
+      // 还会通知旧选区中间的行。只记录当前窗口内真正涂过的部分。
+      for (auto b = document()->findBlockByNumber(qMax(first, rows.first));
+           b.isValid() && b.blockNumber() < rows.end && b.position() < span.end; b = b.next())
+        MonoMetrics::addSelection(area, b, surface.caret(QTextCursor(b)).topLeft(), selection);
+      // Justified glyphs can extend fractionally outside the highlight.
+      // Include both full edge lines when resident, never query a remote row.
+      for (int at : {span.first, span.end-1}) {
+        const auto block = document()->findBlock(at);
+        if (!rows.contains(block.blockNumber())) continue;
+        QTextCursor cursor(block);
+        cursor.setPosition(at);
+        area += justifiedRow(cursor);
       }
+      return area.intersected(viewport()->rect());
     }
     // Qt repaints the intervening rows, but the two ends only extend to
     // the glyphs' natural line boxes. Both the tint and the inverted
@@ -3987,11 +3992,11 @@ public:
   void insertPlainText(const QString &text) override {
     const auto range = textCursor();
     if (!surface.windowed() || range.hasComplexSelection() || text.isEmpty())
-      return QTextEdit::insertPlainText(text);
+      return ViewportControl::insertPlainText(text);
     const auto typing = history.expectTyping(range.selectionStart(),
                                              range.selectionEnd()-range.selectionStart());
     const auto intent = inputRange.bind(range);
-    QTextEdit::insertPlainText(text);
+    ViewportControl::insertPlainText(text);
   }
   bool insertTextAsMarkdown(const QString &pasted, bool forceMarkdown,
                             bool imagesPrepared = false) {

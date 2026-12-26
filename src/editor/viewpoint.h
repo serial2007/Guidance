@@ -8,6 +8,7 @@
 #include "editor/cursorhost.h"
 #include "editor/prosewindow.h"
 #include <QSignalBlocker>
+#include <QAbstractItemView>
 #include "storage/imagefiles.h"
 #include <QPlainTextEdit>
 #include <QScrollBar>
@@ -90,6 +91,8 @@ private:
   bool topology = true, moving = false;
   mutable int trackHolds = 0;
   std::function<void(int)> syncSourceTop;
+  std::function<QTextCursor(QPoint)> sourceHit;
+  std::function<QRect(const QTextCursor &)> sourceCaret;
   QObject observer;
 
   void revoke() {
@@ -171,8 +174,11 @@ private:
 
 public:
   explicit Viewpoint(const QTextEdit &view) : body(&view) { observe(view); }
-  explicit Viewpoint(const QPlainTextEdit &view, std::function<void(int)> syncTop = {})
-      : source(&view), syncSourceTop(std::move(syncTop)) { observe(view); }
+  explicit Viewpoint(const QPlainTextEdit &view, std::function<void(int)> syncTop = {},
+                     std::function<QTextCursor(QPoint)> hit = {},
+                     std::function<QRect(const QTextCursor &)> caret = {})
+      : source(&view), syncSourceTop(std::move(syncTop)), sourceHit(std::move(hit)),
+        sourceCaret(std::move(caret)) { observe(view); }
   Q_DISABLE_COPY_MOVE(Viewpoint)
 
   void invalidate(bool structural = false) {
@@ -335,12 +341,60 @@ public:
     }
     return true;
   }
+  void restorePanelTrack(QAbstractItemView &panel, int value) const {
+    if (panel.window() == area().window()) panel.verticalScrollBar()->setValue(value);
+  }
   void scrollTo(int value) const { area().verticalScrollBar()->setValue(value); }
+  // Only a horizontal child owned by this document viewport may receive a
+  // code scroll. Never accept the page's tracks or another window's child.
+  bool ownsCodeTrack(const QScrollBar *bar) const {
+    return body && bar && bar->orientation() == Qt::Horizontal &&
+           bar->parentWidget() == area().viewport();
+  }
+  void scrollCode(QScrollBar *bar, int value) const {
+    if (ownsCodeTrack(bar)) bar->setValue(value);
+  }
+  void sizeCodeTrack(QScrollBar *bar, int page, int maximum) const {
+    if (!ownsCodeTrack(bar)) return;
+    const QSignalBlocker guard(bar);
+    bar->setPageStep(page);
+    bar->setRange(0, qMax(0, maximum));
+  }
+  int makeRoomBelow(int requested, int room) const {
+    const auto before = offset().y();
+    if (requested > 0 && room > 0 && !publishing() && !pendingTrack() && !trackHolds)
+      scrollTo(before + qMin(room, requested));
+    return offset().y() - before;
+  }
+  std::optional<int> lineBottom(const QTextCursor &cursor) const {
+    if (!body || cursor.isNull() || cursor.document() != document() || publishing()) return {};
+    if (auto *layout = readLayout(); layout &&
+        (!layout->current() || !layout->blocks().contains(cursor.blockNumber()))) return {};
+    const auto block = cursor.block();
+    const auto box = document()->documentLayout()->blockBoundingRect(block);
+    const auto line = block.layout()->lineForTextPosition(cursor.positionInBlock());
+    if (!line.isValid()) return {};
+    return qCeil(box.top()+line.y()+line.height()) - offset().y();
+  }
   void setTrackLimit(int maximum) const { area().verticalScrollBar()->setMaximum(qMax(0, maximum)); }
-  void revealOverlay(int origin, int extent, int available, bool &revealed, bool &extended) const {
+  template<class Host>
+  void revealOverlay(Host &view, const QTextCursor &anchor, int origin, int extent,
+                     int available, bool &revealed, bool &extended) const {
+    static_assert(std::is_base_of_v<CursorHost, Host>);
+    if (&view.viewpoint() != this || anchor.isNull() || anchor.document() != document()) return;
     auto *bar = area().verticalScrollBar();
     const int delta = origin < 0 ? origin : qMax(0, origin+extent-available);
     if (!delta) return;
+    if (windowed()) {
+      // Reaching the last track value means "show the end". That can
+      // overshoot a small reveal by a whole line when the panel grows.
+      // Pin the same logical glyph at the requested pixel instead.
+      const auto line = caret(anchor);
+      if (line.isEmpty()) return;
+      revealed = true;
+      view.alignToViewportTop(anchor, line.top()-delta);
+      return;
+    }
     const int scroll = bar->value()+delta;
     if (scroll > bar->maximum()) {
       extended = true;
@@ -370,42 +424,51 @@ public:
       bar->triggerAction(action);
   }
   std::function<void(BlockRange)> prepareSourceRows;
+  std::function<void(BlockRange, const std::function<void()> &)> measureSourceRows;
+  template<class Measure> void withSourceRows(BlockRange range, Measure measure) const {
+    if (measureSourceRows && range.first < range.end) measureSourceRows(range, measure);
+    else measure();
+  }
   void alignSource(const QTextCursor &target, bool center) const {
     if (!source || target.isNull() || target.document() != document()) return;
     const auto block = target.block();
-    if (center && prepareSourceRows) {
-      // Syntax changes the effective font on first visit. Allow a viewport
-      // of context for the half viewport needed above the destination.
-      const int rows = qMax(1, source->viewport()->height() / qMax(1, source->fontMetrics().height()));
-      const auto hold = keepTrack();
-      prepareSourceRows({qMax(0, block.blockNumber()-rows), block.blockNumber()+1});
-    }
-    auto *layout = document()->documentLayout();
-    layout->blockBoundingRect(block);
-    int row = block.layout()->lineForTextPosition(target.positionInBlock()).lineNumber();
-    if (row < 0) row = 0;
+    const int rows = qMax(1, source->viewport()->height() / qMax(1, source->fontMetrics().height()));
+    const BlockRange range{qMax(0, block.blockNumber() - (center ? rows : 0)), block.blockNumber()+1};
     auto top = block;
-    if (center && block.layout()->lineCount()) {
-      // QPlainTextEdit scrolls in visual rows. Empty lines, headings and
-      // mixed scripts can have different heights. Walk back at most half
-      // a viewport and choose the nearer of the two possible top rows.
-      qreal remaining = (source->viewport()->height() - block.layout()->lineAt(row).height()) / 2.;
-      while (remaining > 0) {
-        auto previous = top;
-        int index = row - 1;
-        if (index < 0) {
-          previous = top.previous();
-          if (!previous.isValid() || !previous.isVisible()) break;
-          layout->blockBoundingRect(previous);
-          index = previous.layout()->lineCount() - 1;
-          if (index < 0) break;
+    int row = 0;
+    {
+      const auto hold = keepTrack();
+      if (center && prepareSourceRows) prepareSourceRows(range);
+      // The Markdown host paints wrapped lists with a narrower continuation
+      // line. Measure exactly those lines, including neighbours above a
+      // distant target. Qt's scroll value still counts the *native* lines.
+      withSourceRows(range, [&] {
+        auto *layout = document()->documentLayout();
+        layout->blockBoundingRect(block);
+        if (!block.layout()->lineCount()) return;
+        row = qMax(0, block.layout()->lineForTextPosition(target.positionInBlock()).lineNumber());
+        // Resize restores a wrapped visual line, not always the block start.
+        if (!center) return;
+        qreal remaining = (source->viewport()->height() - block.layout()->lineAt(row).height()) / 2.;
+        while (remaining > 0) {
+          auto previous = top;
+          int index = row - 1;
+          if (index < 0) {
+            if (top.blockNumber() <= range.first) break;
+            previous = top.previous();
+            if (!previous.isValid() || !previous.isVisible()) break;
+            layout->blockBoundingRect(previous);
+            index = previous.layout()->lineCount() - 1;
+            if (index < 0) break;
+          }
+          const qreal height = qMax(1., previous.layout()->lineAt(index).height());
+          if (remaining < height / 2.) break;
+          remaining -= height;
+          top = previous;
+          row = index;
         }
-        const qreal height = qMax(1., previous.layout()->lineAt(index).height());
-        if (remaining < height / 2.) break;
-        remaining -= height;
-        top = previous;
-        row = index;
-      }
+      });
+      row = qMin(row, qMax(0, top.lineCount()-1));
     }
     scrollTo(top.firstLineNumber() + row);
     auto *bar = area().horizontalScrollBar();
@@ -482,6 +545,7 @@ public:
   // Qt's native control and IME continue to share its exact layout. No
   // estimated coordinate is ever passed through to native hit testing.
   QTextCursor hit(QPoint point) const {
+    if (sourceHit) return sourceHit(point);
     return body ? body->cursorForPosition(point) : source->cursorForPosition(point);
   }
   QRect caret(const QTextCursor &c) const {
@@ -489,6 +553,7 @@ public:
       return {};
     if (auto *layout = readLayout(); layout && !layout->blocks().contains(c.blockNumber()))
       return {};
+    if (sourceCaret) return sourceCaret(c);
     return body ? body->cursorRect(c) : source->cursorRect(c);
   }
   QTextCursor cursor() const { return body ? body->textCursor() : source->textCursor(); }
@@ -751,7 +816,7 @@ private:
           const auto rect = QRectF(box.x()+line.cursorToX(0), y+box.y()+line.y(),
                                    width, line.height()).toRect();
           if (frame.rows.isEmpty())
-            origin = source->cursorRect(QTextCursor(b)).topLeft() - rect.topLeft();
+            origin = caret(QTextCursor(b)).topLeft() - rect.topLeft();
           frame.rows.append({n, rect.translated(origin + frame.offset)});
           y += box.height();
           continue;
@@ -759,7 +824,7 @@ private:
         // An IME may offset the caret within its preedit string.
         walk = false;
       }
-      frame.rows.append({n, source->cursorRect(QTextCursor(b)).translated(frame.offset)});
+      frame.rows.append({n, caret(QTextCursor(b)).translated(frame.offset)});
     }
   }
 public:
@@ -776,7 +841,7 @@ public:
     next.viewport = area().viewport()->rect();
     next.blocks = visibleBlocks();
     if (source)
-      collectSourceRows(next);
+      withSourceRows(next.blocks, [&] { collectSourceRows(next); });
     else
       collectBodyRows(next);
     const Frame frame(std::make_shared<const Frame::Data>(std::move(next)));
@@ -818,13 +883,29 @@ static_assert(!std::is_default_constructible_v<Viewpoint::Frame> &&
 template<class Base> class ViewportControl : public ViewpointEdit<Base> {
   Viewpoint makeSurface() {
     if constexpr (std::is_base_of_v<QPlainTextEdit, Base>)
-      return Viewpoint(*this, [this](int dy) { Base::scrollContentsBy(0, dy); });
+      // Retain the concrete host. Erasing Markdown to QPlainTextEdit here
+      // would use unindented lines for hits on wrapped list continuations.
+      return Viewpoint(*this, [this](int dy) { Base::scrollContentsBy(0, dy); },
+                       [this](QPoint at) { return Base::cursorForPosition(at); },
+                       [this](const QTextCursor &c) { return Base::cursorRect(c); });
     else
       return Viewpoint(*this);
   }
 protected:
   Viewpoint surface = makeSurface();
   virtual bool canMoveCaret() const { return true; }
+  void keyPressEvent(QKeyEvent *event) override {
+    // Markdown performs its own rectangular selection cleanup, then calls
+    // our virtual selectAll(). Native Qt inputs otherwise bypass the host.
+    if constexpr (std::is_same_v<Base, QPlainTextEdit> || std::is_base_of_v<QTextEdit, Base>) {
+      if (event->matches(QKeySequence::SelectAll)) {
+        selectAll();
+        event->accept();
+        return;
+      }
+    }
+    Base::keyPressEvent(event);
+  }
 public:
   using ViewpointEdit<Base>::ViewpointEdit;
   const Viewpoint &viewpoint() const final { return surface; }

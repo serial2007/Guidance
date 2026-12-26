@@ -145,7 +145,7 @@ int run(int argc, char **argv) {
     range.setPosition(focus, QTextCursor::KeepAnchor);
     page->setTextCursor(range);
     auto *bar = page->verticalScrollBar();
-    bar->setValue(bar->maximum()/2);
+    page->viewpoint().scrollTo(bar->maximum()/2);
     app.processEvents();
     return page->viewport()->grab().toImage();
   };
@@ -232,7 +232,7 @@ int run(int argc, char **argv) {
     range.setPosition(reverse ? b : a);
     range.setPosition(reverse ? a : b, QTextCursor::KeepAnchor);
     page->setTextCursor(range);
-    page->verticalScrollBar()->setValue(page->verticalScrollBar()->maximum()/2);
+    page->viewpoint().scrollTo(page->verticalScrollBar()->maximum()/2);
     window.resize(reverse ? 930 : 980, 620);
     app.processEvents();
     page->viewport()->grab();

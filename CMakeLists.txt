@@ -105,6 +105,18 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_libraries(GuidanceSupport PUBLIC Qt6::DBus)
 endif()
 target_compile_features(GuidanceSupport PUBLIC cxx_std_17)
+file(GLOB_RECURSE viewpoint_sources CONFIGURE_DEPENDS
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h"
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hpp")
+set(viewpoint_guard "${CMAKE_CURRENT_BINARY_DIR}/viewpoint-boundary.stamp")
+add_custom_command(OUTPUT "${viewpoint_guard}"
+    COMMAND "${CMAKE_COMMAND}" "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ViewpointBoundary.cmake"
+    COMMAND "${CMAKE_COMMAND}" -E touch "${viewpoint_guard}"
+    DEPENDS ${viewpoint_sources} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ViewpointBoundary.cmake"
+    VERBATIM)
+add_custom_target(GuidanceViewpointBoundary DEPENDS "${viewpoint_guard}")
+add_dependencies(GuidanceSupport GuidanceViewpointBoundary)
 add_executable(Guidance src/app/main.cpp)
 target_link_libraries(Guidance PRIVATE GuidanceSupport)
 add_dependencies(Guidance GuidanceLanguageData)
@@ -221,6 +233,17 @@ if(GUIDANCE_BUILD_TESTS)
     set_tests_properties(windowed-${probe} PROPERTIES
       WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 240 LABELS "windowed"
       ENVIRONMENT "${test_env};GUIDANCE_PROBE=${probe}-probe;GUIDANCE_WINDOWED_EDIT=1")
+  endforeach()
+  # The default offscreen screen caps the formula input at a small height.
+  # Exercise its full expansion at the bottom of a right-aligned document.
+  file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/large-screen.json" CONTENT
+       [=[{"screens":[{"name":"large","width":4096,"height":2400,"logicalDpi":96,"logicalBaseDpi":96,"dpr":1}]}]=])
+  foreach(scale IN ITEMS 1 1.25 1.5)
+    add_test(NAME windowed-formula-screen-${scale} COMMAND GuidanceProbes
+             -platform offscreen:configfile=large-screen.json)
+    set_tests_properties(windowed-formula-screen-${scale} PROPERTIES
+      WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" TIMEOUT 120 LABELS "windowed"
+      ENVIRONMENT "${test_env};GUIDANCE_PROBE=typed-markup-probe;QT_SCALE_FACTOR=${scale};GUIDANCE_WINDOWED_EDIT=1;GUIDANCE_LARGE_SCREEN=1")
   endforeach()
   add_test(NAME windowed-gesture-latency COMMAND GuidanceProbes)
   set_tests_properties(windowed-gesture-latency PROPERTIES

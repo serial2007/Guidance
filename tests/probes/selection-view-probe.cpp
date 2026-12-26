@@ -121,7 +121,7 @@ int run(int argc, char **argv) {
     if ((editor = dynamic_cast<Editor *>(w)))
       break;
   auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
-  auto *source = window.findChild<QMarkdownTextEdit *>();
+  auto *source = dynamic_cast<MarkdownSourceEdit *>(window.findChild<QMarkdownTextEdit *>());
   auto action = [&](const QString &name) -> QAction * {
     for (auto *a : window.findChildren<QAction *>())
       if (a->text() == name && !a->menu())
@@ -321,7 +321,7 @@ int run(int argc, char **argv) {
   if (page->viewpoint().windowed())
     page->alignToViewportTop(cursor, -5);
   else
-    v->setValue(v->value() + page->cursorRect(cursor).top() + 5);
+    page->viewpoint().scrollTo(v->value() + page->cursorRect(cursor).top() + 5);
   auto pos = page->cursorRect(cursor).center();
   check(page->cursorRect(cursor).top() < 0 && pos.y() >= 0, "partially visible line");
   auto before = scroll(page);
@@ -341,7 +341,7 @@ int run(int argc, char **argv) {
   if (page->viewpoint().windowed())
     page->alignToViewportTop(cursor, 120);
   else
-    v->setValue(v->value() + page->cursorRect(cursor).top() - 120);
+    page->viewpoint().scrollTo(v->value() + page->cursorRect(cursor).top() - 120);
   pos = page->cursorRect(cursor).center();
   before = scroll(page);
   QTest::mousePress(page->viewport(), Qt::LeftButton, {}, pos);
@@ -378,8 +378,8 @@ int run(int argc, char **argv) {
   source->setPlainText((QString("abcdefgh ").repeated(50) + "\n").repeated(120));
   app.processEvents();
   scrollKeys(source);
-  source->verticalScrollBar()->setValue(47);
-  source->horizontalScrollBar()->setValue(120);
+  source->viewpoint().scrollTo(47);
+  source->viewpoint().scrollAcross(120);
   check(scroll(source) == QPoint(120, 47), "scrolled source");
   selectDocument(source);
   slightMotion(source, source->viewport()->rect().center());

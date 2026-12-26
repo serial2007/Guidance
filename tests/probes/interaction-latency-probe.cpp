@@ -85,7 +85,7 @@ int run(int argc, char **argv) {
       QTest::keyClick(page, Qt::Key_A);
       app.processEvents();
       if (length > 2000)
-        page->verticalScrollBar()->setValue(page->verticalScrollBar()->maximum()/2);
+        page->viewpoint().scrollTo(page->verticalScrollBar()->maximum()/2);
       app.processEvents();
       auto *vp = page->viewport();
       QPointingDevice pad("test touchpad", 99, QInputDevice::DeviceType::TouchPad,

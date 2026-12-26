@@ -83,7 +83,7 @@ int run(int argc, char **argv) {
     const auto left = column.left() * dpr, right = (column.right() + 1) * dpr;
     check(column.left() == page.cursorRect(QTextCursor(doc->begin())).left(), "body margin");
     for (int scroll = 0; scroll < 8; ++scroll) {
-      page.verticalScrollBar()->setValue(scroll);
+      page.viewpoint().scrollTo(scroll);
       check(page.verticalScrollBar()->value() == scroll, "scroll position");
       const auto image = page.viewport()->grab().toImage();
       const int y = qRound(page.cursorRect(QTextCursor(rule)).center().y() * dpr);

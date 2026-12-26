@@ -52,6 +52,30 @@ class CursorContext {
   }
   QVector<int> edges;
 public:
+  // A matching context within the bounded neighbourhood wins over every
+  // unexamined position. Resolve ties towards the earlier occurrence, just
+  // like nearest(). A miss grants no authority to move or edit the source.
+  static int nearby(QStringView target, QStringView from, int pos) {
+    if (target.isEmpty() || from.isEmpty()) return 0;
+    pos = qBound(0, pos, int(from.size()));
+    const int start = qMax(0, pos-radius);
+    const auto context = from.sliced(start, qMin(int(from.size()), pos+radius)-start);
+    const int guess = qRound(double(pos)*target.size()/from.size()) - (pos - start);
+    const int lo = qMax(0, guess - 2*length);
+    const int hi = qMin(int(target.size()-context.size()), guess + 2*length);
+    if (lo > hi) return -1;
+    const auto band = target.sliced(lo, hi-lo + context.size());
+    int best = -1, distance = 2*length+1;
+    for (int at = 0; (at = int(band.indexOf(context, at))) >= 0; ++at) {
+      const int delta = qAbs(lo+at-guess);
+      if (delta < distance) {
+        distance = delta;
+        best = lo + at + pos - start;
+      }
+      if (lo+at >= guess) break;
+    }
+    return best;
+  }
   void build(const QString &target, const QString &from) {
     *this = {};
     text = target;

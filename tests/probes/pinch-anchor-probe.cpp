@@ -53,9 +53,9 @@ int run(int argc, char **argv) {
       source->alignToViewportTop(target);
       flush();
       if (source->lineWrapMode() == QPlainTextEdit::NoWrap)
-        source->horizontalScrollBar()->setValue(550);
+        source->viewpoint().scrollAcross(550);
     } else {
-      view->verticalScrollBar()->setValue(start);
+      view->viewpoint().scrollTo(start);
     }
     flush();
     auto *viewport = view->viewport();

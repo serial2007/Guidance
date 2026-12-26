@@ -1,0 +1,139 @@
+#include "tests/probe.h"
+#include <QtTest/QTest>
+
+namespace semantic_cycle_probe {
+static void check(bool ok, const char *why) {
+  if (!ok) qFatal("Semantic cycle: %s", why);
+}
+
+int run(int argc, char **argv) {
+  qputenv("GUIDANCE_WINDOWED_EDIT", "1");
+  QApplication app(argc, argv);
+  QTemporaryDir temp;
+  dataDirectory() = temp.path();
+  initializePreferences(preferences());
+  NotebookWindow window(temp.path());
+  check(window.start(), "startup");
+  window.resize(1010, 700);
+  window.show();
+  app.processEvents();
+  Editor *editor = nullptr;
+  for (auto *w : window.findChildren<QWidget *>())
+    if ((editor = dynamic_cast<Editor *>(w))) break;
+  auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
+  auto *source = window.findChild<QMarkdownTextEdit *>();
+  check(editor && page && source, "views");
+
+  auto position = [&](int anchor, int focus) {
+    auto c = editor->editingCursor();
+    c.setPosition(anchor);
+    c.setPosition(focus, QTextCursor::KeepAnchor);
+    editor->setEditingCursor(c);
+  };
+  auto ime = [](QWidget *host, const QString &text) {
+    QInputMethodEvent event;
+    event.setCommitString(text);
+    QCoreApplication::sendEvent(host, &event);
+  };
+  auto measure = [&](auto operation) {
+    LayoutTrace::Sample work;
+    work.event.start();
+    QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+    operation();
+    app.processEvents();
+    (editor->inSource() ? source->viewport() : page->viewport())->grab();
+    return work;
+  };
+  auto open = [&](const QString &md) {
+    const auto work = measure([&] { editor->loadFile(md, {}); page->setFocus(); });
+    check(!work.contextBuilds && !editor->hasPendingEdits() && page->viewpoint().windowed(),
+          "cold load eagerly indexed caret contexts or changed content");
+  };
+  // The literal lines before and after the fence are identical. Matching
+  // text alone cannot distinguish an edit near the end from one at the top.
+  const auto para = QStringLiteral("原文  CPU I/O  保留空格，Alpha 重复文本 🌈。这是一行有中文和 English 的句子。\n\n");
+  const auto repeated = para.repeated(3200);
+  const auto code = QStringLiteral("const char* x = \"原文 CPU 🌈\";  // # not a heading\n").repeated(3200);
+  const QString fence = "```";
+  const auto prefix = repeated + "起始 Anchor\n\n" + fence + "cpp\n" + code;
+  const auto md = prefix + fence + "\n\n" + repeated +
+      "## 尾部标题\n\n| A | B |\n| --- | --- |\n| 要保留 | **值** |\n\n末尾 Alpha 🌈";
+  auto tail = [&](bool closed) {
+    const auto heading = page->document()->find("尾部标题");
+    const auto cell = page->document()->find("要保留");
+    check(!heading.isNull() && !cell.isNull(), "offscreen tail disappeared");
+    check(closed ? heading.blockFormat().headingLevel() == 2 && cell.currentTable()
+                 : Markdown::code(heading.block()) && Markdown::code(cell.block()) && !cell.currentTable(),
+          "tail has stale Markdown semantics");
+  };
+  open(md);
+  const auto plain = page->toPlainText();
+  tail(true);
+  position(9, 9);
+  const auto first = measure([&] { editor->showSource(true); });
+  check(!first.contextBuilds && editor->inSource() && source->toPlainText() == md,
+        "nearby first switch rebuilt caret contexts or changed the source");
+  const int at = int(prefix.size());
+  position(at + int(fence.size()), at);
+  QTest::keyClick(source, Qt::Key_Backspace);
+  const auto unclosed = QString(md).remove(at, fence.size());
+  check(source->toPlainText() == unclosed, "removed more than the closing fence");
+  editor->showSource(false);
+  check(!editor->inSource() && editor->currentMarkdown() == unclosed, "unclosed source save");
+  tail(false);
+  editor->showSource(true);
+  position(at, at);
+  source->insertPlainText(fence);
+  editor->showSource(false);
+  check(page->toPlainText() == plain && editor->currentMarkdown() == md, "reclosed fence changed text");
+  tail(true);
+
+  editor->showSource(true);
+  const int begin = int(para.size()) * 1600 + 4, end = int(md.indexOf("## 尾部标题"));
+  position(end, begin);
+  check(editor->editingCursor().anchor() == end && editor->editingCursor().position() == begin,
+        "reverse selection direction");
+  const auto edit = measure([&] { ime(source, "替换"); });
+  const auto replaced = QString(md).replace(begin, end - begin, "替换");
+  check(!edit.partitions && !edit.parse && !edit.clones && source->toPlainText() == replaced,
+        "cross-screen source replacement lost text or rebuilt the body");
+  check(editor->stepHistory(false) && source->toPlainText() == md &&
+        editor->stepHistory(true) && source->toPlainText() == replaced &&
+        editor->stepHistory(false) && editor->currentMarkdown() == md, "cross-screen IME undo/redo");
+  editor->showSource(false);
+  check(page->toPlainText() == plain, "undo changed the rendered body");
+
+  open(md);
+  // In an earlier paragraph, a pure append still moves all following
+  // blocks. The caret at the old end of that one paragraph stays put.
+  auto external = [](QString s) {
+    return s.replace("起始 Anchor", "起始 Anchor 续").prepend("外部 ");
+  };
+  auto expected = external(md);
+  const int word = int(plain.lastIndexOf("Alpha"));
+  position(word + 5, word);
+  const auto reload = measure([&] { editor->reloadView(expected, {}, {}, true); });
+  check(!reload.partitions && !reload.parse && !reload.clones && !reload.navigationBuilds &&
+        editor->editingCursor().selectedText() == "Alpha" && editor->currentMarkdown() == expected,
+        "external one-line reload disturbed a distant selection");
+  const auto change = measure([&] { ime(page, "日语テスト"); });
+  check(!change.partitions && !change.parse && !change.clones, "IME rebuilt the document");
+  expected.replace(expected.lastIndexOf("Alpha"), 5, "日语テスト");
+  // The table and the large unmatched run exercise the save-time fallback
+  // map. Its missing span must not be searched anew for each character.
+  const auto version = editor->fileVersion();
+  check(bool(version), "body save was rejected");
+  const auto bytes = version->encode(QStringConverter::Utf8, false);
+  const auto path = temp.filePath("cycle.md");
+  MdStore::SaveBatch save;
+  QString error;
+  QByteArray actual;
+  check(bytes && save.stage(path, *bytes, error) && save.commit(error) &&
+        MdStore::readBytes(path, actual) && actual == expected.toUtf8(), "file bytes after IME replacement");
+  open(QString::fromUtf8(actual));
+  tail(true);
+  check(page->toPlainText() == external(plain)
+            .replace("末尾 Alpha", "末尾 日语テスト"), "reopened body differs from the saved edit");
+  return 0;
+}
+} // namespace semantic_cycle_probe

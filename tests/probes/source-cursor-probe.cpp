@@ -2,6 +2,26 @@
 #include <QtTest/QTest>
 
 namespace source_cursor_probe {
+template<class T, class = void> struct NativeFind : std::false_type {};
+template<class T> struct NativeFind<T, std::void_t<decltype(std::declval<T &>().find(QString{}))>>
+    : std::true_type {};
+template<class T, class = void> struct NativeCenter : std::false_type {};
+template<class T> struct NativeCenter<T, std::void_t<decltype(std::declval<T &>().centerCursor())>>
+    : std::true_type {};
+template<class T> constexpr bool routed =
+    std::is_invocable_v<decltype(&Rendering::placeCursor), T *, const QTextCursor &> &&
+    std::is_invocable_v<decltype(&Rendering::revealCursor), T *> &&
+    std::is_invocable_v<decltype(&Rendering::insertText), T *, const QString &>;
+template<class Host, class Base> constexpr bool ownsView =
+    std::is_base_of_v<Rendering::ViewportControl<Base>, Host> && routed<Host> &&
+    std::is_same_v<decltype(std::declval<Host &>().verticalScrollBar()), const QScrollBar *> &&
+    std::is_same_v<decltype(std::declval<Host &>().horizontalScrollBar()), const QScrollBar *> &&
+    !NativeFind<Host>::value && !NativeCenter<Host>::value;
+static_assert(ownsView<WritingPage, QTextEdit> && ownsView<ReadingEdit, QTextEdit> &&
+              ownsView<MarkdownSourceEdit, QMarkdownTextEdit> && ownsView<FormulaSourceEdit, QPlainTextEdit>);
+static_assert(!routed<QTextEdit> && !routed<QPlainTextEdit> && !routed<QMarkdownTextEdit> &&
+              NativeFind<QTextEdit>::value && NativeCenter<QPlainTextEdit>::value);
+
 static void check(bool ok, const char *message) {
   if (!ok) qFatal("source cursor: %s", message);
 }
@@ -27,6 +47,13 @@ struct Source final : MarkdownSourceEdit {
     MarkdownSourceEdit::scrollByLines(delta);
   }
 };
+struct FormulaInput final : FormulaSourceEdit {
+  int selections = 0;
+  void selectAll() override {
+    ++selections;
+    FormulaSourceEdit::selectAll();
+  }
+};
 
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
@@ -34,6 +61,8 @@ int run(int argc, char **argv) {
   dataDirectory() = root.path();
   initializePreferences(preferences());
   Source edit;
+  check(!edit.searchWidget() && !edit.findChild<QPlainTextEditSearchWidget *>(),
+        "third-party search can reposition the host outside Viewpoint");
   edit.setLineWrapMode(QPlainTextEdit::NoWrap);
   edit.resize(740, 480);
   edit.show();
@@ -95,11 +124,94 @@ int run(int argc, char **argv) {
     check(!moves && bar->value() == top, "select all moved the source");
   }
   edit.setReadOnly(false);
+  // Both document ends can already be the active end of a selection.
+  // Qt's movePosition then reports no movement despite clearing its anchor.
+  for (bool reversed : {false, true}) {
+    const int end = edit.document()->characterCount()-1;
+    QTextCursor opposite(edit.document());
+    opposite.setPosition(reversed ? end : 0);
+    opposite.setPosition(reversed ? 0 : end, QTextCursor::KeepAnchor);
+    const auto top = bar->value();
+    check(Rendering::Viewpoint::locate(edit, opposite, Rendering::Landing::Preserve), "reversed selection");
+    QTextDocument foreign("foreign");
+    check(!Rendering::Viewpoint::locate(edit, QTextCursor(&foreign), Rendering::Landing::Center) &&
+          !Rendering::Viewpoint::locate(edit, QTextCursor(), Rendering::Landing::Reveal) &&
+          edit.textCursor().anchor() == opposite.anchor() && edit.textCursor().position() == opposite.position() &&
+          bar->value() == top, "foreign cursor changed the selection or scroll");
+    edit.moveCursor(reversed ? QTextCursor::Start : QTextCursor::End);
+    check(!edit.textCursor().hasSelection() && edit.textCursor().position() == opposite.position(),
+          "boundary movement left an active selection");
+  }
   edit.setPlainText("1. input");
   at(8);
   edit.reveals = 0;
   QTest::keyClick(&edit, Qt::Key_Return);
   check(edit.reveals && edit.toPlainText() == "1. input\n2. ", "list continuation reveal");
+  // A wrapped source list uses a temporary hanging indent for painting
+  // and native mouse input. The view's public hit and caret must agree
+  // with that layout even between paints, after Qt restores its lines.
+  edit.resize(420, 480);
+  edit.setLineWrapMode(QPlainTextEdit::WidgetWidth);
+  const auto list = "132. " + QStringLiteral("alpha beta gamma 木曜日 ").repeated(12) + "\nNext line";
+  for (bool hanging : {false, true}) {
+    edit.setHangingIndentEnabled(hanging);
+    edit.setPlainText(list);
+    app.processEvents();
+    const auto first = edit.cursorRect(QTextCursor(edit.document()));
+    check(edit.document()->begin().layout()->lineCount() > 3, "source list wraps");
+    for (int row : {1, 2, 3}) {
+      const QPoint point(93, first.center().y() + row*first.height());
+      const auto predicted = edit.viewpoint().hit(point);
+      QTest::mouseClick(edit.viewport(), Qt::LeftButton, {}, point);
+      const auto clicked = edit.textCursor();
+      check(predicted == clicked, "wrapped source hit and mouse disagree");
+      const auto caret = edit.cursorRect(clicked);
+      check(qAbs(caret.left()-point.x()) <= edit.fontMetrics().height() &&
+            point.y() >= caret.top() && point.y() <= caret.bottom(), "wrapped source caret detached from click");
+      app.processEvents();
+      check(edit.cursorForPosition(point) == clicked && edit.cursorRect(clicked) == caret &&
+            edit.toPlainText() == list, "wrapped source hit changed during paint");
+    }
+  }
+  // At some widths the continuation indent adds one visual row to each
+  // preceding item. Even a small drift per item can move Find by many rows.
+  for (int length : {12, 14, 16, 18, 20}) {
+    const auto row = "132. " + QStringLiteral("alpha beta ").repeated(length) + "\n";
+    edit.setPlainText(row.repeated(160) + "center probe\n" + row.repeated(60));
+    app.processEvents();
+    auto target = edit.document()->find("center probe");
+    check(!target.isNull(), "wrapped list target");
+    target.setPosition(target.selectionStart());
+    int moves = 0;
+    const auto track = QObject::connect(bar, &QScrollBar::valueChanged, [&](int) { ++moves; });
+    check(Rendering::Viewpoint::locate(edit, target, Rendering::Landing::Center), "wrapped list locate");
+    const auto first = edit.cursorRect(target);
+    app.processEvents();
+    QObject::disconnect(track);
+    const auto box = edit.cursorRect(target);
+    if (moves != 1 || first != box || qAbs(box.center().y()-edit.viewport()->height()/2) > box.height() ||
+        edit.cursorForPosition(box.center()+QPoint(1,0)).position() != target.position())
+      qFatal("wrapped list %d jump: moves=%d first=%d final=%d expected=%d height=%d", length, moves,
+             first.center().y(), box.center().y(), edit.viewport()->height()/2, box.height());
+  }
+  FormulaInput formula;
+  formula.resize(360, 180);
+  formula.setPlainText(QStringLiteral("x^2 + y^2\n").repeated(120));
+  formula.show();
+  formula.activateWindow();
+  formula.setFocus();
+  app.processEvents();
+  const QTextCursor middleRow(formula.document()->findBlockByNumber(63));
+  check(Rendering::Viewpoint::locate(formula, middleRow, Rendering::Landing::Center), "formula centre");
+  const auto point = formula.viewport()->rect().center();
+  const auto atPoint = formula.cursorForPosition(point);
+  const int track = formula.verticalScrollBar()->value();
+  QTest::keyClick(&formula, Qt::Key_A, Qt::ControlModifier);
+  app.processEvents();
+  check(formula.selections == 1 && formula.textCursor().selectionStart() == 0 &&
+        formula.textCursor().selectionEnd() == formula.document()->characterCount()-1 &&
+        track > 0 && formula.verticalScrollBar()->value() == track && formula.cursorForPosition(point) == atPoint,
+        "formula select all bypassed the host or moved its viewport");
   return 0;
 }
 } // namespace source_cursor_probe

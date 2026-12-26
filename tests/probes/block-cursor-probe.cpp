@@ -38,7 +38,7 @@ int run(int argc, char **argv) {
     if ((editor = dynamic_cast<Editor *>(widget)))
       break;
   auto *body = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
-  auto *source = window.findChild<QMarkdownTextEdit *>();
+  auto *source = dynamic_cast<MarkdownSourceEdit *>(window.findChild<QMarkdownTextEdit *>());
   auto action = [&](const QString &name) -> QAction * {
     for (auto *a : window.findChildren<QAction *>())
       if (a->text() == name)
@@ -478,7 +478,7 @@ int run(int argc, char **argv) {
   checkVerticalMove(source);
   editor->load("[A中文A](https://example.org)", {});
   source->moveCursor(QTextCursor::End);
-  source->horizontalScrollBar()->setValue(0);
+  source->viewpoint().scrollAcross(0);
   app.processEvents();
   const auto label = source->document()->find("A中文A");
   check(!label.isNull(), "mixed link");

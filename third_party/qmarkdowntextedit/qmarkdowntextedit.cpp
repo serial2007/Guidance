@@ -23,6 +23,7 @@
  */
 
 #include "qmarkdowntextedit.h"
+#include <QScopeGuard>
 
 #include <QClipboard>
 #include <QCursor>
@@ -103,7 +104,7 @@ bool handleBoundaryArrowNavigation(QMarkdownTextEdit *textEdit, QKeyEvent *event
 
 }    // namespace
 
-QMarkdownTextEdit::QMarkdownTextEdit(QWidget *parent, bool initHighlighter)
+QMarkdownTextEdit::QMarkdownTextEdit(QWidget *parent, bool initHighlighter, bool externalNavigation)
     : QPlainTextEdit(parent) {
     installEventFilter(this);
     viewport()->installEventFilter(this);
@@ -141,14 +142,19 @@ QMarkdownTextEdit::QMarkdownTextEdit(QWidget *parent, bool initHighlighter)
     layout->addStretch();
     this->setLayout(layout);
 
-    // add the hidden search widget
-    _searchWidget = new QPlainTextEditSearchWidget(this);
-    this->layout()->addWidget(_searchWidget);
+    // The embedded editor owns Find, Replace and all scroll restoration.
+    // Do not even create a second search controller holding a raw Qt base
+    // pointer. It can otherwise bypass the host on alternate shortcuts.
+    if (!externalNavigation) {
+        _searchWidget = new QPlainTextEditSearchWidget(this);
+        this->layout()->addWidget(_searchWidget);
+    }
 
     connect(this, &QPlainTextEdit::textChanged, this,
             &QMarkdownTextEdit::adjustRightMargin);
-    connect(this, &QPlainTextEdit::cursorPositionChanged, this,
-            &QMarkdownTextEdit::centerTheCursor);
+    if (!externalNavigation)
+        connect(this, &QPlainTextEdit::cursorPositionChanged, this,
+                &QMarkdownTextEdit::centerTheCursor);
     connect(verticalScrollBar(), &QScrollBar::valueChanged, this,
             [this](int) { _lineNumArea->update(); });
     connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this]() {
@@ -222,7 +228,7 @@ void QMarkdownTextEdit::setBookmarkLines(const QHash<int, int> &bookmarkLines) {
 
 void QMarkdownTextEdit::setSearchWidgetDebounceDelay(uint debounceDelay) {
     _debounceDelay = debounceDelay;
-    searchWidget()->setDebounceDelay(_debounceDelay);
+    if (_searchWidget) _searchWidget->setDebounceDelay(_debounceDelay);
 }
 
 void QMarkdownTextEdit::setHighlightCurrentLine(bool set) {
@@ -345,7 +351,7 @@ bool QMarkdownTextEdit::eventFilter(QObject *obj, QEvent *event) {
             clearBlockSelection();
             return true;
         } else if ((keyEvent->key() == Qt::Key_Escape) &&
-                   _searchWidget->isVisible()) {
+                   _searchWidget && _searchWidget->isVisible()) {
             _searchWidget->deactivate();
             return true;
         } else if (keyEvent->key() == Qt::Key_Insert &&
@@ -365,11 +371,11 @@ bool QMarkdownTextEdit::eventFilter(QObject *obj, QEvent *event) {
                    (keyEvent->key() == Qt::Key_Backtab)) {
             // handle entered tab and reverse tab keys
             return handleTabEntered(keyEvent->key() == Qt::Key_Backtab);
-        } else if ((keyEvent->key() == Qt::Key_F) &&
+        } else if (_searchWidget && (keyEvent->key() == Qt::Key_F) &&
                    keyEvent->modifiers().testFlag(Qt::ControlModifier)) {
             _searchWidget->activate();
             return true;
-        } else if ((keyEvent->key() == Qt::Key_R) &&
+        } else if (_searchWidget && (keyEvent->key() == Qt::Key_R) &&
                    keyEvent->modifiers().testFlag(Qt::ControlModifier)) {
             _searchWidget->activateReplace();
             return true;
@@ -513,7 +519,7 @@ bool QMarkdownTextEdit::eventFilter(QObject *obj, QEvent *event) {
         } else if (keyEvent->key() == Qt::Key_Return ||
                    keyEvent->key() == Qt::Key_Enter) {
             return handleReturnEntered();
-        } else if ((keyEvent->key() == Qt::Key_F3)) {
+        } else if (_searchWidget && keyEvent->key() == Qt::Key_F3) {
             _searchWidget->doSearch(
                 !keyEvent->modifiers().testFlag(Qt::ShiftModifier));
             return true;
@@ -813,6 +819,14 @@ QTextCursor QMarkdownTextEdit::cursorForPosition(const QPoint &position) const {
     const QTextCursor cursor = QPlainTextEdit::cursorForPosition(position);
     editor->restoreHangingIndentLayout(backups);
     return cursor;
+}
+
+QRect QMarkdownTextEdit::cursorRect(const QTextCursor &cursor) const {
+    auto *editor = const_cast<QMarkdownTextEdit *>(this);
+    const auto backups = editor->applyHangingIndentLayout();
+    const auto result = QPlainTextEdit::cursorRect(cursor);
+    editor->restoreHangingIndentLayout(backups);
+    return result;
 }
 
 QTextCursor QMarkdownTextEdit::characterAtViewportPosition(const QPoint &position) const {
@@ -1855,6 +1869,7 @@ void QMarkdownTextEdit::setPlainText(const QString &text) {
  * Uses another widget as parent for the search widget
  */
 void QMarkdownTextEdit::initSearchFrame(QWidget *searchFrame) {
+    if (!_searchWidget) return;
     _searchFrame = searchFrame;
 
     // remove the search widget from our layout
@@ -2268,10 +2283,7 @@ int QMarkdownTextEdit::listContentIndentLength(const QString &text) {
  * continuation lines align with the list content rather than the list marker
  */
 void QMarkdownTextEdit::paintEvent(QPaintEvent *e) {
-    QVector<BlockLayoutBackup> hangingIndentBackups;
-    if (_hangingIndentEnabled) {
-        hangingIndentBackups = applyHangingIndentLayout();
-    }
+    const auto hangingIndentBackups = applyHangingIndentLayout();
 
     QTextBlock block = firstVisibleBlock();
 
@@ -2410,9 +2422,7 @@ void QMarkdownTextEdit::paintEvent(QPaintEvent *e) {
 
     paintText(e);
 
-    if (_hangingIndentEnabled) {
-        restoreHangingIndentLayout(hangingIndentBackups);
-    }
+    restoreHangingIndentLayout(hangingIndentBackups);
 }
 
 void QMarkdownTextEdit::paintText(QPaintEvent *e) {
@@ -2490,20 +2500,28 @@ void QMarkdownTextEdit::paintLineEndingMarkers(QPainter &painter) {
     }
 }
 
+void QMarkdownTextEdit::measureHangingRows(int first, int end,
+                                            const std::function<void()> &measure) {
+    const auto backups = applyHangingIndentLayout(first, end);
+    const auto restore = qScopeGuard([&] { restoreHangingIndentLayout(backups); });
+    measure();
+}
+
 QVector<QMarkdownTextEdit::BlockLayoutBackup>
-QMarkdownTextEdit::applyHangingIndentLayout() {
+QMarkdownTextEdit::applyHangingIndentLayout(int first, int end) {
     QVector<BlockLayoutBackup> backups;
-    if (!_hangingIndentEnabled) {
+    if (_hangingLayoutDepth++ || !_hangingIndentEnabled) {
         return backups;
     }
-    QTextBlock listBlock = firstVisibleBlock();
-    QPointF listOffset(contentOffset());
-    while (listBlock.isValid()) {
+    const bool bounded = first >= 0;
+    QTextBlock listBlock = bounded ? document()->findBlockByNumber(first) : firstVisibleBlock();
+    QPointF listOffset(bounded ? QPointF() : contentOffset());
+    while (listBlock.isValid() && (!bounded || listBlock.blockNumber() < end)) {
         const QRectF r = blockBoundingRect(listBlock).translated(listOffset);
         listOffset.ry() += r.height();
 
-        // Stop once we're past the viewport
-        if (r.top() > viewport()->rect().bottom()) {
+        // A navigation measurement has explicit bounds around its target.
+        if (!bounded && r.top() > viewport()->rect().bottom()) {
             break;
         }
 
@@ -2581,6 +2599,8 @@ QMarkdownTextEdit::applyHangingIndentLayout() {
 
 void QMarkdownTextEdit::restoreHangingIndentLayout(
     const QVector<BlockLayoutBackup> &backups) {
+    Q_ASSERT(_hangingLayoutDepth > 0);
+    if (--_hangingLayoutDepth) return;
     // Restore original line positions and widths so the document layout
     // engine is not confused.
     for (const auto &backup : backups) {
@@ -2744,6 +2764,7 @@ void QMarkdownTextEdit::setReadOnly(bool ro) {
 
 void QMarkdownTextEdit::doSearch(
     QString &searchText, QPlainTextEditSearchWidget::SearchMode searchMode) {
+    if (!_searchWidget) return;
     // Set the search mode before the search text so that when the text change
     // signal fires performSearch(), it already uses the correct mode
     _searchWidget->setSearchMode(searchMode);
@@ -2753,6 +2774,7 @@ void QMarkdownTextEdit::doSearch(
 }
 
 void QMarkdownTextEdit::hideSearchWidget(bool reset) {
+    if (!_searchWidget) return;
     _searchWidget->deactivate();
 
     if (reset) {
@@ -2762,7 +2784,7 @@ void QMarkdownTextEdit::hideSearchWidget(bool reset) {
 
 void QMarkdownTextEdit::updateSettings() {
     // if true: centers the screen if cursor reaches bottom (but not top)
-    searchWidget()->setDebounceDelay(_debounceDelay);
+    if (_searchWidget) _searchWidget->setDebounceDelay(_debounceDelay);
     setCenterOnScroll(_centerCursor);
 }
 

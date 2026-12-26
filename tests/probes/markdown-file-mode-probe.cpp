@@ -62,7 +62,7 @@ static void checkFenceWindows(Editor *editor, MarkdownSourceEdit *src) {
   req(editor->inSource() && src->syntaxWindow() && doc->blockCount() == longRow+1,
       "long named or native-only fences disabled syntax windows");
   for (const auto &target : std::as_const(targets)) {
-    src->verticalScrollBar()->setValue(qMax(0, target.row-3));
+    src->viewpoint().scrollTo(qMax(0, target.row-3));
     QApplication::processEvents();
     src->viewport()->repaint();
     const auto visible = src->viewpoint().visibleBlocks();
@@ -98,7 +98,7 @@ int run(int argc,char**argv){
    NotebookWindow file(data.path(),path);
    req(file.start(),"open long source");
    file.show();
-   auto *src=file.findChild<QMarkdownTextEdit*>();
+   auto *src=dynamic_cast<MarkdownSourceEdit *>(file.findChild<QMarkdownTextEdit*>());
    Editor *editor=nullptr;
    for(auto *w:file.findChildren<QWidget*>())if((editor=dynamic_cast<Editor*>(w)))break;
    req(editor && !editor->inSource() && editor->currentMarkdown()==body,"length preserves body view and source");
@@ -126,7 +126,7 @@ int run(int argc,char**argv){
    const auto unseen=doc->findBlockByNumber(7500);
    req(raw && raw->syntaxWindow() && unseen.layout()->formats().isEmpty() &&
        doc->lastBlock().layout()->formats().isEmpty(),"saving did not paint through the tail");
-   src->verticalScrollBar()->setValue(src->verticalScrollBar()->maximum()-5);
+   src->viewpoint().scrollTo(src->verticalScrollBar()->maximum()-5);
    app.processEvents();
    src->viewport()->repaint();
    req(raw->viewpoint().visibleBlocks().contains(doc->lastBlock().blockNumber()) &&

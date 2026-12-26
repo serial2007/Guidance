@@ -240,7 +240,7 @@ int run(int argc,char**argv){
      const double end=x+tableWidth(t);
      req(qAbs(align==center ? x+end-view->width() : align==right ? end-view->width()+56 : x-56)<=4,
          "overflow anchored to selected alignment");
-     horizontal->setValue(horizontal->maximum());
+     page->viewpoint().scrollAcross(horizontal->maximum());
      req(origin+tableWidth(t)-horizontal->value()<=view->width()+2,"rightmost column reachable");
    }
    ed->load("| A | B | C |\n|---|---|---|\n| a | b | c |\n| d | e | f |",{});

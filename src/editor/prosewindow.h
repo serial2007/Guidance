@@ -15,7 +15,7 @@ class ProseWindow final {
   QPointer<const QTextDocument> document;
   int revision, first, after, start, end;
   QString content;
-  ProseWindow(const QTextEdit *view, int from, int to, int at, int limit, QString text)
+  ProseWindow(QPointer<const QTextEdit> view, int from, int to, int at, int limit, QString text)
       : owner(view), document(view->document()), revision(document->revision()),
         first(from), after(to), start(at), end(limit), content(std::move(text)) {}
 public:

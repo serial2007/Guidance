@@ -28,8 +28,35 @@ static void navigationContexts() {
         }
       }
       check(to.mapFrom(from, i) == best, "indexed cursor differs from full context search");
+      check(Logical::CursorContext::nearby(b, a, i) == best,
+            "bounded cursor differs from nearest repeated context");
     }
   }
+  // Overlapping matches, equidistant candidates, truncated edge contexts
+  // and a genuine miss beyond the 72-unit search radius in both directions.
+  auto compare = [](const QString &a, const QString &b) {
+    Logical::CursorContext from, to;
+    from.build(a, b);
+    to.build(b, a);
+    for (int i = -1; i <= a.size()+1; ++i) {
+      const int hit = Logical::CursorContext::nearby(b, a, i);
+      if (hit >= 0)
+        check(hit == to.mapFrom(from, i), "bounded lookup changed navigation");
+    }
+  };
+  const auto text = QStringLiteral("🌱io中文  \n").repeated(40);
+  for (const auto &other : {QString(), QString(300, 'a'), text.mid(37),
+                            text + '\n', QString(130, 'x') + text.mid(10)}) {
+    compare(other, text);
+    compare(text, other);
+  }
+  compare(QString(490, 'a'), QString(123, 'a'));
+  const QString token(36, 'a');
+  const QString centered = QString(82, 'x') + token + QString(82, 'x');
+  const QString tied = QString(10, 'x') + token + QString(108, 'x') + token + QString(10, 'x');
+  check(Logical::CursorContext::nearby(tied, centered, 100) == 28, "leftmost tie at radius");
+  const QString distant = QString(9, 'x') + token + QString(110, 'x') + token + QString(9, 'x');
+  check(Logical::CursorContext::nearby(distant, centered, 100) < 0, "bounded lookup must defer a distant hit");
 }
 
 static void estimatedObjects() {
@@ -520,11 +547,11 @@ int run(int argc, char **argv) {
         !view.read(initial, -1) && !view.read(copy, 1800) && !view.read(second, 0),
         "only the owning viewport can issue one visible row");
   const auto topCursor = edit.textCursor();
-  bar->setValue(bar->maximum()/2);
+  view.scrollTo(bar->maximum()/2);
   check(!view.current(initial) && !view.read(initial, 0), "scroll invalidates old frame");
-  bar->setValue(0);
+  view.scrollTo(0);
   check(!view.read(copy, 0) && view.precision(0) != P::Visible, "scrolling back does not revive a frame");
-  bar->setValue(bar->maximum()/2);
+  view.scrollTo(bar->maximum()/2);
   const auto middle = view.prepare();
   check(view.current(middle) && view.precision(0) == P::Geometry &&
         view.precision(1900) == P::Estimate && view.precision(middle.rows.first().number) == P::Visible,
@@ -542,7 +569,7 @@ int run(int argc, char **argv) {
   int phases = 0;
   view.present(initial, [&] { ++phases; }, [&] { ++phases; });
   check(!phases, "discard stale frame");
-  view.present(middle, [&] { ++phases; bar->setValue(0); }, [&] { ++phases; });
+  view.present(middle, [&] { ++phases; view.scrollTo(0); }, [&] { ++phases; });
   check(phases == 1, "do not mix overlay and body generations");
   const auto beforeResize = view.prepare();
   edit.resize(520, 410);
@@ -621,12 +648,12 @@ int run(int argc, char **argv) {
   };
   const auto firstSource = sourceFrame(true);
   for (int line : {1, 8, 31, 4, 0}) {
-    raw.verticalScrollBar()->setValue(line);
+    source.scrollTo(line);
     sourceFrame(true);
   }
   check(!source.current(firstSource), "returning to the source top cannot revive a frame");
   raw.setLineWrapMode(QPlainTextEdit::NoWrap);
-  raw.horizontalScrollBar()->setValue(37);
+  source.scrollAcross(37);
   raw.setCursorWidth(0);
   sourceFrame(true);
   raw.setFocus();
@@ -682,7 +709,7 @@ int run(int argc, char **argv) {
   check(pictures.pixelBytes() > 0 &&
         pictures.pixelBytes() <= 16*1024*1024 && !independent.pixelBytes(), "view owns reduced pixels");
   auto *scroll = illustrated.verticalScrollBar();
-  scroll->setValue(scroll->maximum());
+  pictures.scrollTo(scroll->maximum());
   pictures.prepare();
   check(!pictures.pixelBytes(), "evict offscreen pixels");
   return 0;

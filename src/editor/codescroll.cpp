@@ -2,6 +2,7 @@
 #include "editor/codesyntax.h"
 #include "document/markdown.h"
 #include "editor/overlay.h"
+#include "editor/viewpoint.h"
 #include <QWheelEvent>
 #include <QScopedValueRollback>
 #include <QTextTable>
@@ -180,7 +181,7 @@ bool CodeScroll::scrollAt(const QWheelEvent &event) {
         : dx / 120.0 * QApplication::wheelScrollLines() * run.bar->singleStep();
     const int step = int(run.wheelRemainder);
     run.wheelRemainder -= step;
-    run.bar->setValue(run.bar->value() - step);
+    page->viewpoint().scrollCode(run.bar, run.bar->value() - step);
     return true;
   }
   return false;
@@ -255,9 +256,9 @@ void CodeScroll::followCursor() {
       const int right = c.atBlockEnd() ? left + 1
           : qCeil(full.cursorToX(line.full->nextCursorPosition(pos)));
       if (left < run.bar->value())
-        run.bar->setValue(left);
+        page->viewpoint().scrollCode(run.bar, left);
       else if (right > run.bar->value() + run.width)
-        run.bar->setValue(qMin(left, right - run.width));
+        page->viewpoint().scrollCode(run.bar, qMin(left, right - run.width));
       return;
     }
 }
@@ -317,9 +318,7 @@ QScrollBar *CodeScroll::makeBar() {
 void CodeScroll::setBar(Run &run, int longest) {
   if (!run.bar)
     run.bar = makeBar();
-  QSignalBlocker guard(run.bar);
-  run.bar->setPageStep(run.width);
-  run.bar->setRange(0, longest - run.width + 1);
+  page->viewpoint().sizeCodeTrack(run.bar, run.width, longest - run.width + 1);
 }
 
 void CodeScroll::rebuild(bool enabled) {
@@ -549,7 +548,7 @@ void CodeScroll::project(QTextDocument &copy, int first, int end, int side, int 
       if (bar) {
         const bool fresh = !run.bar;
         setBar(run, run.longest);
-        if (fresh && span.valid()) run.bar->setValue(fences.offset(key));
+        if (fresh && span.valid()) page->viewpoint().scrollCode(run.bar, fences.offset(key));
         offset = run.bar->value();
       } else if (run.bar) {
         delete std::exchange(run.bar, nullptr);

@@ -16,11 +16,102 @@ static int position(const QString &text, bool repeated) {
   return at+2;
 }
 
+static void savedHistory(QApplication &app, QTemporaryDir &root, bool code) {
+  const auto file = root.filePath(code ? "saved-source.md" : "saved-body.md");
+  const auto original = QStringLiteral("Alpha first\r\n\r\n") +
+      QStringLiteral("重复段落 **保留格式** 与空格。\r\n\r\n").repeated(1024) + "Omega\r\n";
+  check(MdStore::writeBytes(file, original.toUtf8()), "write saved history");
+  NotebookWindow window(root.path(), file);
+  check(window.start(), "open saved history");
+  window.resize(1050, 720);
+  window.show();
+  app.processEvents();
+  Editor *editor = nullptr;
+  for (auto *widget : window.findChildren<QWidget *>())
+    if ((editor = dynamic_cast<Editor *>(widget))) break;
+  auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
+  auto *source = window.findChild<QMarkdownTextEdit *>();
+  check(editor && page && source, "history views");
+  if (code) editor->showSource(true);
+  app.processEvents();
+  auto *view = code ? static_cast<QWidget *>(source) : static_cast<QWidget *>(page);
+  auto *doc = code ? source->document() : page->document();
+  QApplication::setActiveWindow(&window);
+  view->setFocus();
+  app.processEvents();
+  check(editor->inSource() == code && editor->editingCursor().document() == doc, "active history view");
+  const auto initial = doc->toPlainText();
+  auto at = [&](int pos) {
+    QTextCursor cursor(doc);
+    cursor.setPosition(pos);
+    editor->setEditingCursor(cursor);
+  };
+  auto backToSaved = [&] {
+    LayoutTrace::Sample work;
+    {
+      QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+      work.event.start();
+      check(editor->stepHistory(false), "missing first undo");
+      app.processEvents();
+    }
+    check(!work.fullTexts && !work.fullFragments && !work.clones && !work.partitions &&
+          !work.sourceResets, "undo to current saved version scanned or rebuilt the file");
+    check(!editor->hasPendingEdits() && editor->currentMarkdown() == original &&
+          doc->toPlainText() == initial && (code || source->document()->isEmpty()),
+          "incorrect saved version after undo");
+  };
+  at(2);
+  QTest::keyClick(view, code ? Qt::Key_Return : Qt::Key_X);
+  check(doc->toPlainText() != initial, "first edit did not happen");
+  backToSaved();
+  if (!code) {
+    at(3);
+    QMimeData mime;
+    mime.setText("inserted");
+    page->insertFromMimeData(&mime);
+    check(doc->toPlainText().startsWith("Alpinsertedha"), "paste missing");
+    backToSaved();
+  }
+
+  auto save = [&](const QString &expected) {
+    editor->fileActions().save->trigger();
+    app.processEvents();
+    QByteArray bytes;
+    check(MdStore::readBytes(file, bytes) && bytes == expected.toUtf8() &&
+          !editor->hasPendingEdits(), "saved checkpoint changed bytes");
+  };
+  const auto first = QString("x") + original;
+  at(0);
+  QTest::keyClick(view, Qt::Key_X);
+  save(first);
+  auto second = first;
+  second.insert(5, code ? "\r\n" : "y");
+  at(5);
+  QTest::keyClick(view, code ? Qt::Key_Return : Qt::Key_Y);
+  save(second);
+  auto restored = [&](bool redo, const QString &expected) {
+    check(editor->stepHistory(redo), "missing version in file history");
+    app.processEvents();
+    check(editor->currentMarkdown() == expected &&
+          (code ? doc->toPlainText() == RawCode::normalized(expected)
+                : doc->begin().text() == expected.section('\r', 0, 0)),
+          "undo/redo used a different saved version");
+  };
+  restored(false, first);
+  restored(false, original);
+  restored(true, first);
+  restored(true, second);
+  save(second);
+  check(window.close(), "close saved history");
+}
+
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir root;
   dataDirectory() = root.path();
   initializePreferences(preferences());
+  savedHistory(app, root, false);
+  savedHistory(app, root, true);
   const auto repeated = QStringLiteral("相同段落 🌱 Alpha  **保留加粗** 和空格。\n\n").repeated(512);
   const auto original = "First paragraph\r\n\r\n" + repeated + "\n" + repeated + "Last paragraph\r\n";
   for (bool reload : {false, true}) {

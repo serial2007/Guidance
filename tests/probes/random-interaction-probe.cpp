@@ -30,8 +30,8 @@ int run(int argc, char **argv) {
   other.show();
   window.resize(1760, 850);
   window.show();
-  auto *page = window.findChild<QTextEdit *>();
-  auto *source = window.findChild<QMarkdownTextEdit *>();
+  auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
+  auto *source = dynamic_cast<MarkdownSourceEdit *>(window.findChild<QMarkdownTextEdit *>());
   auto *second = other.findChild<QTextEdit *>();
   auto *bar = window.findChild<QToolBar *>("formatToolbar");
   auto *mode = window.menuBar()->cornerWidget()->findChild<QToolButton *>("paintMode");
@@ -77,7 +77,7 @@ int run(int argc, char **argv) {
       // caret. Reveal the target before pressing without changing selection.
       check(!QApplication::mouseButtons(), "target moved during gesture");
       auto *h = edit->horizontalScrollBar();
-      h->setValue(h->value() + pos.x() - edit->viewport()->width() / 2);
+      edit->viewpoint().scrollAcross(h->value() + pos.x() - edit->viewport()->width() / 2);
       pos = edit->cursorRect(c).center();
     }
     check(edit->viewport()->rect().contains(pos), "target outside view");
@@ -159,7 +159,7 @@ int run(int argc, char **argv) {
       if (random.bounded(2))
         std::swap(a, b);
       fprintf(stderr, "drag %d -> %d %s\n", a, b, qPrintable(styles[style]));
-      page->verticalScrollBar()->setValue(0);
+      page->viewpoint().scrollTo(0);
       const auto from = point(page, text, a), to = point(page, text, b);
       QTest::mousePress(view, Qt::LeftButton, {}, from);
       QTest::mouseMove(view, (from + to) / 2);
@@ -197,7 +197,7 @@ int run(int argc, char **argv) {
       fprintf(stderr, "scroll and resize\n");
       window.resize(random.bounded(1580, 1960), random.bounded(645, 1040));
       auto *scroll = page->verticalScrollBar();
-      scroll->setValue(random.bounded(scroll->maximum() + 1));
+      page->viewpoint().scrollTo(random.bounded(scroll->maximum() + 1));
     } else if (op == 9) {
       fprintf(stderr, "tab, undo, redo, undo\n");
       auto c = page->document()->find(text);
@@ -233,7 +233,7 @@ int run(int argc, char **argv) {
       const bool undo = !cancel && random.bounded(2);
       fprintf(stderr, "task cancel=%d undo=%d\n", cancel, undo);
       page->setTextCursor(page->document()->find(text));
-      page->verticalScrollBar()->setValue(0);
+      page->viewpoint().scrollTo(0);
       const auto box = point(page, "任务", 0) - QPoint(10, 0);
       QTest::mousePress(view, Qt::LeftButton, {}, box);
       QTest::mouseRelease(view, Qt::LeftButton, {}, cancel ? point(page, "任务", 1) : box);
@@ -264,7 +264,7 @@ int run(int argc, char **argv) {
         const auto selection = edit->document()->find(interrupted ? old : label);
         check(!selection.isNull(), "missing selection target");
         edit->setTextCursor(selection);
-        edit->verticalScrollBar()->setValue(0);
+        edit->viewpoint().scrollTo(0);
         const auto pos = point(edit, label, random.bounded(1, int(title.size())));
         if (raw && static_cast<MarkdownSourceEdit *>(source)->linkAt(pos).href != href) {
           fprintf(stderr, "%s\n", qPrintable(source->toPlainText().left(500)));
@@ -313,7 +313,7 @@ int run(int argc, char **argv) {
   check(window.close() && other.close(), "close");
   NotebookWindow reopened(root.path());
   check(reopened.start(), "reopen");
-  page = reopened.findChild<QTextEdit *>();
+  page = dynamic_cast<WritingPage *>(reopened.findChild<QTextEdit *>());
   verify();
   fprintf(stderr, "operations=%s\ntrace=%s\n", qPrintable(operations.join(' ')), qPrintable(trace.join(' ')));
   return 0;

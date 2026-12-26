@@ -12,6 +12,11 @@ static void check(bool success, const char *why) {
 
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
+  if (qEnvironmentVariableIsSet("GUIDANCE_LARGE_SCREEN")) {
+    const auto *screen = app.primaryScreen();
+    check(qAbs(screen->size().width()*screen->devicePixelRatio() - 4096) <= 1 &&
+          qAbs(screen->size().height()*screen->devicePixelRatio() - 2400) <= 1, "large-screen fixture");
+  }
   QTemporaryDir temp;
   dataDirectory() = temp.path();
   initializePreferences(preferences());

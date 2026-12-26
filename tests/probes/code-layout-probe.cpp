@@ -56,9 +56,9 @@ int run(int argc, char **argv) {
   auto singleLineRange = [&] {
     // Even a one-line page can scroll its top padding away. The last
     // line should reach the top edge without disappearing above it.
-    vertical->setValue(vertical->maximum());
+    page->viewpoint().scrollTo(vertical->maximum());
     const auto line = page->cursorRect(QTextCursor(page->document()));
-    vertical->setValue(0);
+    page->viewpoint().scrollTo(0);
     return vertical->isVisible() && line.top() <= 1 && line.bottom() >= 0;
   };
   check(singleLineRange(), "empty page reserves scrollbar");
@@ -152,14 +152,14 @@ int run(int argc, char **argv) {
   solidDiagram();
   for (int i = 0; i < 5; ++i) {
     trigger("放大");
-    vertical->setValue(13+i);
+    page->viewpoint().scrollTo(13+i);
     solidDiagram();
   }
   for (int i = 0; i < 5; ++i) {
     trigger("缩小");
     solidDiagram();
   }
-  vertical->setValue(0);
+  page->viewpoint().scrollTo(0);
   for (bool block : {true, false}) {
     for (int step = 0; step < 4; ++step) {
       load(block ? "```cpp\nabc\n```\n" : "`abc`");

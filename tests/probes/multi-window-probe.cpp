@@ -232,7 +232,7 @@ int run(int argc, char **argv) {
   const auto path = data.filePath("main/Renamed/Chapter.md");
   NotebookWindow x(data.path(), path), y(data.path(), path);
   check(x.start() && y.start(), "standalone opens");
-  auto *p = y.findChild<QTextEdit *>();
+  auto *p = dynamic_cast<WritingPage *>(y.findChild<QTextEdit *>());
   check(p->isReadOnly() && p->toPlainText() == "independent", "standalone reader");
   x.findChild<QTextEdit *>()->insertPlainText("updated ");
   action(x, "保存")->trigger();
@@ -251,7 +251,7 @@ int run(int argc, char **argv) {
     auto selected = view->document()->find("paragraph 85");
     view->setTextCursor(selected);
     auto *bar = view->verticalScrollBar();
-    bar->setValue(bar->maximum() / 2);
+    view->viewpoint().scrollTo(bar->maximum() / 2);
     app.processEvents();
     const QPoint edge(10, 10);
     const auto top = view->cursorForPosition(edge);
@@ -273,7 +273,7 @@ int run(int argc, char **argv) {
   };
   checkReadingPosition(p);
   action(y, "源码")->trigger();
-  checkReadingPosition(y.findChild<QMarkdownTextEdit *>());
+  checkReadingPosition(dynamic_cast<MarkdownSourceEdit *>(y.findChild<QMarkdownTextEdit *>()));
   action(y, "源码")->trigger();
   check(x.close() && QFile::rename(path, path + ".old"), "reader does not pin file");
   check(MdStore::writeBytes(path, "new file"), "replace while reader is open");

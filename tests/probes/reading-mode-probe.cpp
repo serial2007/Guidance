@@ -117,6 +117,26 @@ int run(int argc, char **argv) {
   auto face = [&] { return Ruby::readingFace(page->document()->find("行").charFormat(), page->document()); };
   check(face().font.families().first() == fonts.latin && face().inherited, "pinyin on reopen");
   clickReading("行");
+  {
+    const auto body = page->toPlainText();
+    const auto prior = page->textCursor();
+    QAction *all = nullptr;
+    for (auto *action : w.findChildren<QAction *>())
+      if (action->text() == "全选" && !action->menu()) { all = action; break; }
+    check(all && all->isEnabled(), "reading select all action");
+    for (bool menu : {false, true}) {
+      QTest::keyClick(input, Qt::Key_End);
+      if (menu) all->trigger();
+      else QTest::keyClick(input, Qt::Key_A, Qt::ControlModifier);
+      app.processEvents();
+      check(input->hasFocus() && input->isVisible() &&
+            input->textCursor().selectedText() == input->toPlainText() &&
+            page->textCursor().position() == prior.position() && page->textCursor().anchor() == prior.anchor(),
+            menu ? "menu selected the body while editing a reading" : "keyboard selected the wrong reading");
+    }
+    QTest::keyClicks(QApplication::focusWidget(), "test");
+    check(input->toPlainText() == "test" && page->toPlainText() == body, "reading replacement overwrote body");
+  }
   input->setPlainText("行hángが");
   check(!input->document()->begin().layout()->formats().isEmpty(), "mixed script live runs");
   finish();

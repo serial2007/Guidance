@@ -200,10 +200,10 @@ int run(int argc, char **argv) {
     return 3;
   if (!compareIndex(page) || !compareWindow(page))
     return 8;
-  frame("jump", [&] { page->verticalScrollBar()->setValue(page->verticalScrollBar()->maximum()/2); });
+  frame("jump", [&] { page->viewpoint().scrollTo(page->verticalScrollBar()->maximum()/2); });
   if (!compareWindow(page))
     return 18;
-  frame("scroll", [&] { page->verticalScrollBar()->setValue(page->verticalScrollBar()->value()+72); });
+  frame("scroll", [&] { page->viewpoint().scrollTo(page->verticalScrollBar()->value()+72); });
   if (!compareWindow(page))
     return 19;
   frame("resize", [&] { window.resize(1030, 800); });
@@ -269,7 +269,7 @@ int run(int argc, char **argv) {
   }
   auto *scroll = page->verticalScrollBar();
   for (auto fraction : {0., .37, .78, .5, .2}) {
-    frame("window-scroll", [&] { scroll->setValue(qRound(scroll->maximum()*fraction)); });
+    frame("window-scroll", [&] { page->viewpoint().scrollTo(qRound(scroll->maximum()*fraction)); });
     checkWindow();
   }
   const auto pinned = page->cursorForPosition(page->contentOrigin());
@@ -339,7 +339,7 @@ int run(int argc, char **argv) {
       qFatal("selection affected residency or moved during view change");
     checkWindow();
   };
-  bounded([&] { scroll->setValue(scroll->maximum()/2); });
+  bounded([&] { page->viewpoint().scrollTo(scroll->maximum()/2); });
   bounded([&] { zoomActions[0]->trigger(); });
   bounded([&] { window.resize(1050, 760); });
   bounded([&] { zoomActions[1]->trigger(); });
@@ -830,14 +830,14 @@ int run(int argc, char **argv) {
     qFatal("source activation eagerly highlighted the distant heading");
   // Warm exactly the destination window before testing stale zoom formats.
   // A separate, never-visited heading guards against scanning through the gap.
-  source->verticalScrollBar()->setValue(remoteRow);
+  rawView->viewpoint().scrollTo(remoteRow);
   app.processEvents();
   source->viewport()->repaint();
   const auto oldFormats = distant.layout()->formats();
   if (!rawView->viewpoint().visibleBlocks().contains(remoteRow) || oldFormats.isEmpty() ||
       !MarkdownHighlighter::isHeading(distant.userState()) || !skipped.layout()->formats().isEmpty())
     qFatal("source jump did not highlight just the destination window");
-  source->verticalScrollBar()->setValue(0);
+  rawView->viewpoint().scrollTo(0);
   app.processEvents();
   source->viewport()->repaint();
   QTextCursor reverse(rawDoc);
@@ -875,7 +875,7 @@ int run(int argc, char **argv) {
     }
   };
   verifySource();
-  const auto jumpWork = frame("source-jump", [&] { source->verticalScrollBar()->setValue(remoteRow); });
+  const auto jumpWork = frame("source-jump", [&] { rawView->viewpoint().scrollTo(remoteRow); });
   if (distant.layout()->formats() == oldFormats || jumpWork.highlightRows >= remoteRow)
     qFatal("source jump failed to refresh only the newly visible rows");
   verifySource();
@@ -883,7 +883,7 @@ int run(int argc, char **argv) {
   frame("source-resize", [&] { window.resize(825, 665); });
   verifySource();
   frame("source-end", [&] {
-    source->verticalScrollBar()->setValue(source->verticalScrollBar()->maximum() - 8);
+    rawView->viewpoint().scrollTo(source->verticalScrollBar()->maximum() - 8);
   });
   verifySource();
   const auto outWork = frame("source-zoom-out", [&] { zoomActions.last()->trigger(); });
@@ -945,7 +945,7 @@ int run(int argc, char **argv) {
     selection.setPosition(0, QTextCursor::KeepAnchor);
     source->setTextCursor(selection);
     auto checkWindow = [&](int top) {
-      source->verticalScrollBar()->setValue(top);
+      rawView->viewpoint().scrollTo(top);
       app.processEvents();
       source->viewport()->repaint();
       app.processEvents();
@@ -986,7 +986,7 @@ int run(int argc, char **argv) {
 
     // Deleting a closer must invalidate the preceding line, even with
     // no change in block count and no scroll or zoom to force an update.
-    source->verticalScrollBar()->setValue(middle-3);
+    rawView->viewpoint().scrollTo(middle-3);
     app.processEvents();
     source->viewport()->repaint();
     const auto openerFormats = row(middle).layout()->formats();
@@ -1015,7 +1015,7 @@ int run(int argc, char **argv) {
       reference.setPlainText(control);
       syntax.rehighlight();
       const int tail = rawDoc->blockCount()-3;
-      source->verticalScrollBar()->setValue(tail-stride);
+      rawView->viewpoint().scrollTo(tail-stride);
       app.processEvents();
       source->viewport()->repaint();
       const auto range = rawView->viewpoint().visibleBlocks();
@@ -1047,7 +1047,7 @@ int run(int argc, char **argv) {
     verifyTail(true);
     QTest::keyClick(source, Qt::Key_Z, Qt::ControlModifier);
     verifyTail(false);
-    source->verticalScrollBar()->setValue(middle);
+    rawView->viewpoint().scrollTo(middle);
     app.processEvents();
     source->viewport()->repaint();
     if (row(middle+1).layout()->formats() != referenceRow(1).layout()->formats())
@@ -1119,7 +1119,7 @@ int run(int argc, char **argv) {
       qFatal("long source with cross-block syntax did not open in a window");
     jumps.append(0);
     for (const int top : jumps) {
-      source->verticalScrollBar()->setValue(top);
+      rawView->viewpoint().scrollTo(top);
       app.processEvents();
       source->viewport()->repaint();
       app.processEvents();
@@ -1161,7 +1161,7 @@ int run(int argc, char **argv) {
       syntax.rehighlight();
       const int remote = 8700;
       auto checkNative = [&](int n, int ref) {
-        source->verticalScrollBar()->setValue(n-4);
+        rawView->viewpoint().scrollTo(n-4);
         app.processEvents();
         source->viewport()->repaint();
         const auto expected = reference.document()->findBlockByNumber(ref);
@@ -1191,7 +1191,7 @@ int run(int argc, char **argv) {
     const auto boundary = prefix + "```cpp\n" + chunk.repeated(1024) + "\n```";
     editor->loadFile(boundary, {});
     auto checkLimit = [&](bool bundled) {
-      source->verticalScrollBar()->setValue(10500);
+      rawView->viewpoint().scrollTo(10500);
       app.processEvents();
       source->viewport()->repaint();
       const auto b = row(10504);

@@ -52,8 +52,8 @@ int run(int argc, char **argv) {
   auto endOfTrack = [&](int height) {
     page->setFixedHeight(height);
     app.processEvents();
-    bar->setValue(0);
-    bar->setValue(bar->maximum());
+    page->viewpoint().scrollTo(0);
+    page->viewpoint().scrollTo(bar->maximum());
     app.processEvents();
     const auto snapshot = page->viewpoint().proseWindow();
     const auto rect = page->cursorRect(tail);
@@ -74,7 +74,7 @@ int run(int argc, char **argv) {
     endOfTrack(initialHeight);
     endOfTrack(150);
   }
-  bar->setValue(0);
+  page->viewpoint().scrollTo(0);
   app.processEvents();
   if (!available) {
     qInfo("grammar window: geometry verified, optional local LanguageTool is unavailable");
@@ -109,7 +109,7 @@ int run(int argc, char **argv) {
   count(0);
   check(toggle->isChecked() && page->extraSelections().isEmpty(), "clean first page");
   // Only use the scrollbar. A caret- or issue-driven refresh misses this jump.
-  bar->setValue(bar->maximum());
+  page->viewpoint().scrollTo(bar->maximum());
   count(1);
   check(QTest::qWaitFor([&] { return marked(tail); }, 3000), "tail wave after a clean viewport");
   jump(tail);

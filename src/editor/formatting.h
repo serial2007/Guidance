@@ -484,12 +484,12 @@ public:
     range.setPosition(range.position() + 1, QTextCursor::KeepAnchor);
     return Prose::Style(Markdown::textFormat(range.charFormat())).ordinary();
   }
-  static QTextCharFormat textInputFormat(const QTextEdit *page) {
+  static QTextCharFormat textInputFormat(const Rendering::BodyEdit *page) {
     if (auto selected = replacementFormat(page->textCursor()))
       return *selected;
     return insertionFormat(page);
   }
-  static QTextCharFormat insertionFormat(const QTextEdit *page) {
+  static QTextCharFormat insertionFormat(const Rendering::BodyEdit *page) {
     auto f = Markdown::textFormat(page->currentCharFormat());
     if (f.hasProperty(Ruby::Reading)) {
       auto cursor = page->textCursor();
@@ -922,7 +922,7 @@ public:
     Rendering::placeCursor(page, restored);
   }
 
-  static int chineseIndentWidth(const QTextEdit *page, const QTextBlock &block) {
+  static int chineseIndentWidth(const Rendering::BodyEdit *page, const QTextBlock &block) {
     auto font = block.document()->defaultFont();
     for (auto it = block.begin(); !it.atEnd(); ++it) {
       const auto frag = it.fragment();

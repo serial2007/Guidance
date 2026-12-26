@@ -129,8 +129,12 @@ public:
   void cancelLinkPress() { pressedLink = {}; }
   std::function<void(const QString &)> openImage;
   std::function<void()> selectionFinished;
-  MarkdownSourceEdit() {
+  // Guidance uses Office search and Viewpoint::locate exclusively.
+  MarkdownSourceEdit() : ViewportControl(nullptr, true, true) {
     surface.prepareSourceRows = [this](Rendering::BlockRange range) { fitVisibleText(range); };
+    surface.measureSourceRows = [this](Rendering::BlockRange range, const std::function<void()> &measure) {
+      measureHangingRows(range.first, range.end, measure);
+    };
     connect(document(), &QTextDocument::blockCountChanged, this, [this] {
       highlighted.clear();
     });

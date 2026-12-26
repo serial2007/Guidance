@@ -108,7 +108,7 @@ int run(int argc, char **argv) {
     c.setPosition(to, QTextCursor::KeepAnchor);
     page->setTextCursor(c);
     auto *bar = page->verticalScrollBar();
-    bar->setValue(bar->maximum()/2);
+    page->viewpoint().scrollTo(bar->maximum()/2);
     return frame();
   };
   auto matches = [&](int from, int to) {
@@ -123,7 +123,7 @@ int run(int argc, char **argv) {
     local("preedit", [&] { ime("xin"); });
     check(matches(first,first) && page->textCursor().block().layout()->preeditAreaText() == "xin" &&
           page->toPlainText() == plain, "defer replacement");
-    local("scroll", [&] { auto *bar = page->verticalScrollBar(); bar->setValue(bar->maximum()); });
+    local("scroll", [&] { auto *bar = page->verticalScrollBar(); page->viewpoint().scrollTo(bar->maximum()); });
     local("update", [&] { ime("xin wen"); });
     check(page->textCursor().block().layout()->preeditAreaText() == "xin wen", "resume after eviction");
     const auto after = local("cancel", [&] { ime({}); });

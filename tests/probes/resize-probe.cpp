@@ -126,7 +126,7 @@ int run(int argc, char **argv) {
   // The first visible row can be partway through a paragraph, far from
   // the selection. Continuous resizing must not walk back one wrap at a time.
   auto checkAnchor = [&](int top) {
-    page->verticalScrollBar()->setValue(top);
+    page->viewpoint().scrollTo(top);
     app.processEvents();
     auto edge = page->cursorForPosition(page->contentOrigin());
     const auto y = page->cursorRect(edge).top();
@@ -144,7 +144,7 @@ int run(int argc, char **argv) {
   checkAnchor(3729);
   page->setSideLayout(680, 40);
   checkAnchor(2354);
-  page->verticalScrollBar()->setValue(0);
+  page->viewpoint().scrollTo(0);
   window.resize(980, window.height());
   app.processEvents();
   if (page->verticalScrollBar()->value() || page->history.canUndo())
@@ -156,7 +156,7 @@ int run(int argc, char **argv) {
     source.resize(950, 400);
     source.show();
     app.processEvents();
-    source.verticalScrollBar()->setValue(34);
+    source.viewpoint().scrollTo(34);
     app.processEvents();
     const auto edge = source.cursorForPosition(source.contentOrigin());
     const int y = source.cursorRect(edge).top();

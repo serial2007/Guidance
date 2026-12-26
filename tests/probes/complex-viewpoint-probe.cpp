@@ -51,7 +51,7 @@ int run(int argc, char **argv) {
     editor->load(body, {});
     editor->setReadOnly(true);
     page->clearFocus();
-    page->verticalScrollBar()->setValue(0);
+    page->viewpoint().scrollTo(0);
     pump();
     auto *doc = page->document();
     const auto original = doc->toPlainText();
@@ -132,13 +132,13 @@ int run(int argc, char **argv) {
     zoom("缩小");
     equal("return", reference);
     auto *bar = page->verticalScrollBar();
-    bar->setValue(bar->maximum()/2);
+    page->viewpoint().scrollTo(bar->maximum()/2);
     pump();
     const auto visible = page->viewpoint().visibleBlocks();
     QTest::keyClick(page, Qt::Key_A, Qt::ControlModifier);
     window.resize(1011, 796);
     pump();
-    bar->setValue(bar->maximum());
+    page->viewpoint().scrollTo(bar->maximum());
     pump();
     if (!page->viewpoint().windowed() || visible.first <= 0 || visible.end >= doc->blockCount() ||
         doc->revision() != revision || doc->toPlainText() != original || work.clones || work.partitions ||
@@ -163,7 +163,7 @@ int run(int argc, char **argv) {
     editor->load(body, {});
     editor->setReadOnly(true);
     page->clearFocus();
-    page->verticalScrollBar()->setValue(0);
+    page->viewpoint().scrollTo(0);
     pump();
     auto *fresh = page->document();
     if (!page->viewpoint().windowed() || fresh->toPlainText() != original ||

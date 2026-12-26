@@ -116,12 +116,12 @@ int run(int argc,char**argv) try {
   req(visited==st.blocks && formulas==st.formulas,QString(tag)+" incomplete geometry scan");
   if (windowed) {
     if (!track) {
-      page->verticalScrollBar()->setValue(0);
+      page->viewpoint().scrollTo(0);
     } else {
       req(!anchor.isNull(),QString(tag)+" no original scroll anchor");
       page->alignToViewportTop(anchor, y, track);
     }
-    page->horizontalScrollBar()->setValue(x);
+    page->viewpoint().scrollAcross(x);
     req(layout == doc->documentLayout() && view.windowed() &&
         page->textCursor().anchor() == selection.anchor() && page->textCursor().position() == selection.position(),
         QString(tag)+" geometry scan changed selection or document layout");

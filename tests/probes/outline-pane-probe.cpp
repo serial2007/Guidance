@@ -182,7 +182,7 @@ int run(int argc,char**argv){
   editor->showSource(true);
   req(labels(out2)==expected && out2->topLevelItem(0)->isExpanded(), "same hierarchy and text in source");
   req(out2->currentItem()==out2->topLevelItem(0)->child(0), "current branch survives switch");
-  auto *source=d2.findChild<QMarkdownTextEdit *>();
+  auto *source=dynamic_cast<MarkdownSourceEdit *>(d2.findChild<QMarkdownTextEdit *>());
   out2->itemClicked(out2->currentItem(),0);
   req(source->textCursor().selectedText()==styled.section('\n',2,2), "source jump keeps markup");
   source->insertPlainText("## **修改** [label](target) $x_{i+1}$");
@@ -410,7 +410,7 @@ int run(int argc,char**argv){
  auto *first = out2->topLevelItem(0);
  first->setExpanded(true);
  first->child(1)->setExpanded(true);
- auto *body = d2.findChild<QTextEdit *>();
+ auto *body = dynamic_cast<WritingPage *>(d2.findChild<QTextEdit *>());
  QTextCursor cursor(body->document());
  cursor.movePosition(QTextCursor::EndOfBlock);
  cursor.insertText(" renamed");
@@ -461,7 +461,7 @@ int run(int argc,char**argv){
     if (body && body->viewpoint().windowed())
       body->alignToViewportTop(QTextCursor(block), 0);
     else
-      bar->setValue(raw ? block.firstLineNumber() : bar->value() + view->cursorRect(QTextCursor(block)).top());
+      view->viewpoint().scrollTo(raw ? block.firstLineNumber() : bar->value() + view->cursorRect(QTextCursor(block)).top());
     req(QTest::qWaitFor([&] {
       return out2->currentItem() == target && target->isSelected() &&
              out2->viewport()->rect().intersects(out2->visualItemRect(target));
@@ -469,9 +469,9 @@ int run(int argc,char**argv){
     req(view->textCursor().position() == before.position() && view->textCursor().anchor() == before.anchor(),
         "following scroll preserves editor selection");
     lastSection->setExpanded(false);
-    bar->setValue(0);
+    view->viewpoint().scrollTo(0);
     req(QTest::qWaitFor([&] { return out2->currentItem() == firstSection; }), "scroll back to first section");
-    bar->setValue(bar->maximum());
+    view->viewpoint().scrollTo(bar->maximum());
     req(QTest::qWaitFor([&] { return out2->currentItem() == lastSection && !lastSection->isExpanded(); }),
         "follow collapsed section without expanding it");
     lastSection->setExpanded(true);

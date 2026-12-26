@@ -10,7 +10,7 @@ static void check(bool ok, const char *what) {
 // Do not ask Qt for cursor geometry from the observer. Doing so can force
 // a fresh layout and conceal the bad frame that an actual user would see.
 struct ScrollWatch : QObject {
-  QScrollBar *bar;
+  const QScrollBar *bar;
   int first = -1, displacement = 0, start = 0;
   explicit ScrollWatch(WritingPage *page) : bar(page->verticalScrollBar()) {
     page->viewport()->installEventFilter(this);

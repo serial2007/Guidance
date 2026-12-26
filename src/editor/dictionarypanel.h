@@ -23,7 +23,8 @@ class DictionaryPanel : public Rendering::OverlayWidget<QFrame, Rendering::Overl
   QLabel *headword = new QLabel;
   QLabel *reading = new QLabel;
   QLabel *partOfSpeech = new QLabel;
-  QTextBrowser *body = new QTextBrowser;
+  using Definitions = Rendering::ViewportControl<QTextBrowser>;
+  Definitions *body = new Definitions;
   QPushButton *closeButton = new QPushButton("关闭");
   QVBoxLayout *box = nullptr;
   QHBoxLayout *headerRow = nullptr;
@@ -297,26 +298,19 @@ public:
     last.movePosition(QTextCursor::EndOfBlock);
     // A block selection deliberately gives the native caret zero width.
     // Its height and baseline are still valid, including on empty final rows.
-    const auto line = page->QTextEdit::cursorRect(last);
+    const auto line = page->viewpoint().caret(last);
     if (line.height() <= 0)
       return;
-    const auto block = last.block();
-    const auto box = page->document()->documentLayout()->blockBoundingRect(block);
-    const auto finalLine = block.layout()->lineForTextPosition(last.positionInBlock());
     int y = qMax(line.bottom(), page->bodyRowRect(last, line).bottom()) + 4;
-    if (finalLine.isValid())
-      y = qMax(y, qCeil(box.top() + finalLine.y() + finalLine.height()) - page->documentOffset().y() + 4);
+    if (const auto bottom = page->viewpoint().lineBottom(last)) y = qMax(y, *bottom + 4);
     const int maxY = bounds.bottom() + 1 - height - 4;
     const bool reserved = upperPanel && !upperPanel->isHidden();
     if (reveal && !reserved && y > maxY) {
       // Make room below the paragraph without scrolling the lookup offscreen.
-      auto *bar = page->verticalScrollBar();
-      const int before = bar->value();
       const auto caret = page->cursorRect(cursor);
       const int top = qMin(caret.top(), page->bodyRowRect(cursor, caret).top());
       const int room = qMax(0, top - bounds.top() - 4);
-      bar->setValue(before + qMin(room, y - maxY));
-      y -= bar->value() - before;
+      y -= page->viewpoint().makeRoomBelow(y - maxY, room);
     }
     // Never clamp upwards over the final line. If the paragraph itself is
     // taller than the viewport, scrolling reveals the panel with its end.
@@ -360,7 +354,7 @@ public:
     reading->hide();
     partOfSpeech->hide();
     body->setPlainText(placeholder);
-    body->verticalScrollBar()->setValue(0);
+    body->viewpoint().scrollTo(0);
   }
   void showEntry(const DictionaryEntry &entry) {
     const QString signature = entry.surface + '\x1f' + entry.headword + '\x1f' + entry.gloss +
@@ -384,7 +378,7 @@ public:
       } else {
         body->setPlainText("将光标移到单词上查看词典释义。");
       }
-      body->verticalScrollBar()->setValue(0);
+      body->viewpoint().scrollTo(0);
       return;
     }
     headword->setText(entry.deinflected
@@ -408,7 +402,7 @@ public:
         text += QStringLiteral("\n读音：") + entry.reading;
       body->setPlainText(text);
     }
-    body->verticalScrollBar()->setValue(0);
+    body->viewpoint().scrollTo(0);
     body->viewport()->update();
   }
 };

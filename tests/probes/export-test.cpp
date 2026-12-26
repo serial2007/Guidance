@@ -58,7 +58,7 @@ static void dirtyOutput(Editor *editor, Office *office, WritingPage *page, const
       qFatal("incorrect initial pane for %s", qPrintable(mode));
     if (raw) {
       source->setTextCursor(active->find("DirtyStart"));
-      source->verticalScrollBar()->setValue(0);
+      source->viewpoint().scrollTo(0);
       source->viewport()->repaint();
       QTextCursor c(active);
       c.setPosition(at);

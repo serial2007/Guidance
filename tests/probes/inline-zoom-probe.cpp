@@ -123,10 +123,10 @@ int run(int argc, char **argv) {
   check(viewport.top()==page->contentsRect().top() &&
         viewport.bottom()==page->contentsRect().bottom(),"no fixed top or bottom clipping strip");
   auto *scroll=page->verticalScrollBar();
-  scroll->setValue(0);
+  page->viewpoint().scrollTo(0);
   const int padding=page->cursorRect(QTextCursor(page->document())).top();
   check(padding>=4 && padding<=20,"initial top space");
-  scroll->setValue(padding);
+  page->viewpoint().scrollTo(padding);
   check(page->cursorRect(QTextCursor(page->document())).top()==0,"top space scrolls out");
   const auto ink=QFontMetrics(page->viewpoint().displayFont()).tightBoundingRect("Line");
   auto atEdge=[&](int edge) {
@@ -135,7 +135,7 @@ int run(int argc, char **argv) {
       page->alignToViewportTop(QTextCursor(line), page->viewport()->height()/2);
     const auto center=page->cursorRect(QTextCursor(line)).top()+
                       qRound(line.layout()->lineAt(0).ascent())+ink.center().y();
-    scroll->setValue(scroll->value()+center-edge);
+    page->viewpoint().scrollTo(scroll->value()+center-edge);
     app.processEvents();
     const auto image=page->viewport()->grab().toImage();
     const int y=qRound(edge*image.devicePixelRatio());
@@ -146,7 +146,7 @@ int run(int argc, char **argv) {
   check(atEdge(0) && atEdge(page->viewport()->height()-1),"scroll paints through both viewport edges");
   auto verifyAnchor = [&](auto *view, int x) {
     auto *scroll = view->verticalScrollBar();
-    scroll->setValue(scroll->maximum()/3);
+    view->viewpoint().scrollTo(scroll->maximum()/3);
     app.processEvents();
     const auto anchor = view->cursorForPosition(QPoint(x,0));
     const auto orig = view->cursorRect(anchor);
