@@ -78,13 +78,16 @@ int run(int argc, char **argv) {
   QTest::keyClick(source, Qt::Key_Backspace);
   const auto unclosed = QString(md).remove(at, fence.size());
   check(source->toPlainText() == unclosed, "removed more than the closing fence");
-  editor->showSource(false);
+  const auto opening = measure([&] { editor->showSource(false); });
   check(!editor->inSource() && editor->currentMarkdown() == unclosed, "unclosed source save");
   tail(false);
   editor->showSource(true);
   position(at, at);
   source->insertPlainText(fence);
-  editor->showSource(false);
+  const auto closing = measure([&] { editor->showSource(false); });
+  // A long fence is registered by its edges. Allow for the visible source
+  // lines being repainted while switching, never the thousands in between.
+  check(opening.highlightRows + closing.highlightRows <= 128, "full fence syntax pass on a view change");
   check(page->toPlainText() == plain && editor->currentMarkdown() == md, "reclosed fence changed text");
   tail(true);
 

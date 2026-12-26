@@ -35,11 +35,11 @@ int run(int argc, char **argv) {
     window.resize(1290, 850);
     window.show();
     QApplication::setActiveWindow(&window);
+    Editor *editor = nullptr;
     for (auto *widget : window.findChildren<QWidget *>())
-      if (auto *editor = dynamic_cast<Editor *>(widget)) {
-        editor->setPureMarkdownMode(false);
-        break;
-      }
+      if ((editor = dynamic_cast<Editor *>(widget))) break;
+    check(editor, "missing editor");
+    editor->setPureMarkdownMode(false);
     auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
     check(page, "missing body");
     auto *view = page->viewport();
@@ -151,6 +151,64 @@ int run(int argc, char **argv) {
               page->textCursor().position() == distant.position(), "distant selection endpoints");
         compare("replace multiline selection", name);
       }
+    }
+    editor->loadFile("| 键 | 值 |\n| --- | --- |\n| 变量 | 内容 |\n\n" + prose.repeated(100), {});
+    editor->setPureMarkdownMode(false);
+    page->viewpoint().scrollTo(0);
+    flush();
+    auto *table = page->document()->find("键").currentTable();
+    check(table && table->columns() == 2, "table fixture");
+    for (bool reverse : {false, true}) {
+      page->viewpoint().scrollTo(0);
+      flush();
+      const auto left = table->cellAt(0,0).firstCursorPosition();
+      const auto right = table->cellAt(0,1).lastCursorPosition();
+      auto cells = reverse ? right : left;
+      cells.setPosition((reverse ? left : right).position(), QTextCursor::KeepAnchor);
+      page->setTextCursor(cells);
+      check(page->textCursor().hasComplexSelection(), "table row not selected");
+      compare("select table row", "table");
+      page->viewpoint().scrollTo(bar->maximum()/2);
+      compare("scroll away from selected row", "table");
+      page->viewpoint().scrollTo(0);
+      compare("return to selected row", "table");
+      QTextCursor distant(page->document());
+      const int last = page->document()->characterCount()-1;
+      distant.setPosition(reverse ? last*3/4 : last/2);
+      distant.setPosition(reverse ? last/2 : last*3/4, QTextCursor::KeepAnchor);
+      page->setTextCursor(distant);
+      compare("replace table row selection", "table");
+    }
+    page->setSideLayout(0, 16);
+    editor->loadFile("## 主存与缓存\n\n" + (dma+"\n\n"+prose).repeated(180) + "end", {});
+    editor->setPureMarkdownMode(false);
+    flush();
+    if (projected) {
+      // A scroll changes the painted caret bounds without moving its
+      // logical endpoints. The next selection has no resident rows.
+      page->setTextCursor(QTextCursor(page->document()));
+      page->viewpoint().scrollTo(0);
+      compare("heading caret", "heading");
+      page->viewpoint().scrollTo(33);
+      compare("partially visible heading caret", "heading");
+      QTextCursor distant(page->document());
+      const int last = page->document()->characterCount()-1;
+      distant.setPosition(last*64/100);
+      distant.setPosition(last*68/100, QTextCursor::KeepAnchor);
+      page->setTextCursor(distant);
+      compare("replace scrolled caret", "heading");
+    } else {
+      // An upward fractional-DPR scroll exposes the top of a selected
+      // heading. Its background includes the leading above the glyphs.
+      page->viewpoint().scrollTo(bar->maximum()*42/100);
+      flush();
+      QTextCursor backwards(page->document());
+      backwards.movePosition(QTextCursor::End);
+      backwards.setPosition(0, QTextCursor::KeepAnchor);
+      page->setTextCursor(backwards);
+      compare("reverse selection", "heading");
+      page->viewpoint().scrollTo(qMax(0, bar->value()-87));
+      compare("scroll to selected heading", "heading");
     }
   }
   return 0;

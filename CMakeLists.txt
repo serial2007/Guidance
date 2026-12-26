@@ -245,6 +245,12 @@ if(GUIDANCE_BUILD_TESTS)
       WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" TIMEOUT 120 LABELS "windowed"
       ENVIRONMENT "${test_env};GUIDANCE_PROBE=typed-markup-probe;QT_SCALE_FACTOR=${scale};GUIDANCE_WINDOWED_EDIT=1;GUIDANCE_LARGE_SCREEN=1")
   endforeach()
+  # Fractional scrolling exposes the leading above the first selected glyph.
+  # The probe covers both native and projected layout in the same run.
+  add_test(NAME right-selection-1.5 COMMAND GuidanceProbes)
+  set_tests_properties(right-selection-1.5 PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120 LABELS "typography"
+    ENVIRONMENT "${test_env};GUIDANCE_PROBE=right-selection-probe;QT_SCALE_FACTOR=1.5")
   add_test(NAME windowed-gesture-latency COMMAND GuidanceProbes)
   set_tests_properties(windowed-gesture-latency PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120 LABELS "windowed"

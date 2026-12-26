@@ -219,6 +219,56 @@ int run(int argc, char **argv) {
       check(imageBox().size()==resized.size(), "image resize redo");
     }
   }
+  // A rectangular selection must keep its orientation and all off-screen
+  // cells while the viewport visits disjoint stretches of the same table.
+  QString grid = "| 排除 | 第一列 | 第二列 |\n| --- | --- | --- |\n";
+  QStringList expected;
+  for (int n = 1; n <= 224; ++n) {
+    grid += QStringLiteral("| X%1 | A%1 | B%1 |\n").arg(n);
+    if (n >= 21 && n <= 207)
+      expected << QStringLiteral("A%1").arg(n) << QStringLiteral("B%1").arg(n);
+  }
+  editor->load(prose.repeated(96) + grid + "\n" + prose.repeated(32), {});
+  page->setFocus();
+  flush();
+  auto *doc = page->document();
+  auto *table = doc->find("第一列").currentTable();
+  check(table && table->rows()==225 && table->columns()==3 && page->viewpoint().windowed(), "multi-screen table");
+  const auto original = doc->toPlainText();
+  for (bool reverse : {true, false}) {
+    auto range = table->cellAt(reverse ? 207 : 21, reverse ? 2 : 1).firstCursorPosition();
+    range.setPosition(table->cellAt(reverse ? 21 : 207, reverse ? 1 : 2).lastPosition(), QTextCursor::KeepAnchor);
+    int first = 0, rows = 0, left = 0, cols = 0;
+    range.selectedTableCells(&first, &rows, &left, &cols);
+    check(first == 21 && rows == 187 && left == 1 && cols == 2 &&
+          (range.position() < range.anchor()) == reverse, "rectangular endpoints");
+    page->setTextCursor(range);
+    flush();
+    QPoint point;
+    for (int row : {207, 117, 21, 117}) {
+      const auto target = table->cellAt(row, 1).firstCursorPosition();
+      LayoutTrace::Sample work;
+      QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+      work.event.start();
+      page->alignToViewportCenter(target);
+      flush();
+      const auto selected = page->textCursor();
+      check(selected.position()==range.position() && selected.anchor()==range.anchor() &&
+            selected.hasComplexSelection(), "moving viewport changed table selection");
+      const auto box = page->cursorRect(target);
+      point = box.center()+QPoint(1,0);
+      check(view->rect().contains(point) && page->cursorForPosition(point).position()==target.position(),
+            "multi-screen table hit");
+      check(work.leaves < 128 && !work.clones && !work.partitions, "table jump rebuilt distant rows");
+    }
+    std::unique_ptr<QMimeData> copy(page->selectionMime(false));
+    check(copy->text() == expected.join('\n'), "table clipboard lost or duplicated distant cells");
+    QTest::mouseClick(view, Qt::LeftButton, {}, point);
+    flush();
+    check(!page->textCursor().hasSelection() &&
+          page->textCursor().position()==table->cellAt(117,1).firstPosition() &&
+          doc->toPlainText()==original, "table click cancelled incorrectly");
+  }
   return 0;
 }
 } // namespace table_image_scroll_probe

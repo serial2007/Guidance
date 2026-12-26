@@ -463,6 +463,10 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
     ++i;
     while (i < last) {
       auto cells = row(lines[i+1]);
+      // In an open-sided GFM row, Qt still creates a final empty cell.
+      // Only the structural index needs it. Never change the source row.
+      if (tables && cells.size()+1 == header.size() && trailingEmptyCell(lines[i+1]))
+        cells.append(QString());
       if (cells.size() != header.size())
         break;
       rows << cells;

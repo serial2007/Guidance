@@ -116,6 +116,13 @@ int run(int argc, char **argv) {
   open(QString(cell).replace("abc", "~~abc~~"));
   replace(table(), 1, 1, 1, "b", "Q");
   save(QString(cell).replace("abc", "~~aQc~~"));
+  open(cell);
+  replace(table(), 1, 1, 1, "b", "[abc](test.md)");
+  const auto literal = QString(cell).replace("abc", "a&#91;abc&#93;(test.md)c");
+  save(literal);
+  open(literal);
+  check(table()->cellAt(1, 1).firstCursorPosition().block().text() == "a[abc](test.md)c",
+        "literal pasted link became an active Markdown link");
 
   // Undo may restore a whole cell plus its trailing paragraph separator.
   // A later save must still use the narrower change inside the text.
@@ -137,6 +144,91 @@ int run(int argc, char **argv) {
   QCoreApplication::sendEvent(page, &append);
   app.processEvents();
   saveDocument(outer + "ZQ\n\n" + QString(cell).replace("abc", "abcd") + suffix);
+
+  // Return creates a second paragraph in the cell. Shift+Return creates
+  // a line separator. Both have a plain LF but different raw coordinates.
+  preferences().setValue("pasteMode", "plain");
+  auto multiline = [&](bool soft, const QString &paste, const QString &encoded, int blocks) {
+    open(cell);
+    auto target = table()->cellAt(1, 1).firstCursorPosition();
+    target.movePosition(QTextCursor::NextCharacter);
+    target.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+    editor->setEditingCursor(target);
+    if (paste.isEmpty()) {
+      QTest::keyClick(page, Qt::Key_Return, soft ? Qt::ShiftModifier : Qt::NoModifier);
+    } else if (QGuiApplication::platformName() == "offscreen") {
+      QApplication::clipboard()->setText(paste);
+      QTest::keyClick(page, Qt::Key_V, Qt::ControlModifier);
+    } else {
+      QMimeData data;
+      data.setText(paste);
+      page->pasteMime(&data, WritingPage::Paste::Plain);
+    }
+    app.processEvents();
+    const auto raw = page->document()->toRawText();
+    const auto middle = QString(cell).replace("abc", "a" + encoded + "c");
+    save(middle);
+    open(middle);
+    const auto reopened = table()->cellAt(1, 1);
+    auto last = reopened.lastCursorPosition();
+    check(last.blockNumber() - reopened.firstCursorPosition().blockNumber() + 1 == blocks &&
+          page->document()->toRawText() == raw, "cell paragraphs or line separators changed on disk");
+    last.movePosition(QTextCursor::PreviousCharacter, QTextCursor::KeepAnchor);
+    editor->setEditingCursor(last);
+    check(editor->editingCursor().selectedText() == "c", "second line truncated");
+    QTest::keyClick(page, Qt::Key_D);
+    app.processEvents();
+    save(QString(cell).replace("abc", "a" + encoded + "d"));
+  };
+  multiline(false, {}, "&#x2029;", 2);
+  multiline(true, {}, "<br/>", 1);
+  multiline(false, "第一行\r\n\r\n第三行", "第一行&#x2029;&#x2029;第三行", 3);
+
+  // Two identical paragraphs in the same interval between tables must
+  // remain distinguishable even before the source view has been created.
+  const auto paragraph = QStringLiteral("ordinary foo XYZ 周 边  空格。\n\n");
+  const auto heading = QStringLiteral("## Heading\n\n");
+  const auto rows = QStringLiteral("| A | B |\n| --- | --- |\n| A1 | targetABC 🌈 |\n| A2 | **content** |\n\n");
+  const auto unit = heading + paragraph + paragraph + rows;
+  const int index = 21;
+  editor->showSource(false);
+  editor->loadFile(unit.repeated(42) + "END", {});
+  page->setFocus();
+  app.processEvents();
+  const auto tables = Markdown::tables(page->document());
+  check(tables.size() == 42, "repeated table count");
+  const auto first = page->document()->find("foo", tables[index-1]->lastPosition());
+  check(!first.isNull() && first.selectionEnd() < tables[index]->firstPosition(), "first repeated paragraph");
+  editor->setEditingCursor(first);
+  QInputMethodEvent commit;
+  commit.setCommitString("写入21");
+  QCoreApplication::sendEvent(page, &commit);
+  app.processEvents();
+  replace(tables[index], 1, 1, 0, "targetABC", "写入21");
+  const auto changed = heading + QString(paragraph).replace("foo", "写入21") + paragraph +
+                       QString(rows).replace("targetABC", "写入21");
+  saveDocument(unit.repeated(index) + changed + unit.repeated(41-index) + "END");
+
+  // The text diff sees only "1" -> "20". Bold was applied to a separate
+  // cell and must survive in the same save without reformatting the grid.
+  const auto twoRows = QStringLiteral("| A | B |\n| --- | --- |\n| 1 | abc |\n| 2 | **brush** |\n\n");
+  open(twoRows);
+  grid = table();
+  auto label = grid->cellAt(1, 1).firstCursorPosition();
+  label.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor, 3);
+  editor->setEditingCursor(label);
+  QTest::keyClick(page, Qt::Key_B, Qt::ControlModifier);
+  app.processEvents();
+  check(editor->editingCursor().charFormat().fontWeight() >= QFont::Bold, "bold command");
+  replace(grid, 1, 0, 0, "1", "20");
+  const auto combined = QString(twoRows).replace("abc", "**abc**").replace(" 1 ", " 20 ");
+  save(combined);
+  open(combined);
+  grid = table();
+  auto bold = grid->cellAt(1, 1).firstCursorPosition();
+  bold.movePosition(QTextCursor::NextCharacter);
+  check(bold.charFormat().fontWeight() >= QFont::Bold &&
+        grid->cellAt(1, 0).firstCursorPosition().block().text() == "20", "mixed edit round trip");
   return 0;
 }
 } // namespace table_save_probe

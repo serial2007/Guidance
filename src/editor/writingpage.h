@@ -1562,17 +1562,19 @@ public:
       return area;
     }
     const auto selection = surface.selection();
-    if (selection.rectangular())
-      return area;
     const auto span = selection.endpoints().ordered();
     if (surface.windowed()) {
       const auto rows = surface.visibleBlocks();
-      const int first = document()->findBlock(span.first).blockNumber();
+      // 矩形选区按单元格投影。首末格都可能只选中了一个逻辑端点，
+      // 不能把它当成线性文字区间，也不能为擦除残影遍历整张表。
+      const bool rectangle = selection.rectangular();
+      const int first = rectangle ? rows.first : document()->findBlock(span.first).blockNumber();
       // 下一选区可能完全离屏。即使上一次两个端点均可见，Qt 也未必
       // 还会通知旧选区中间的行。只记录当前窗口内真正涂过的部分。
       for (auto b = document()->findBlockByNumber(qMax(first, rows.first));
-           b.isValid() && b.blockNumber() < rows.end && b.position() < span.end; b = b.next())
+           b.isValid() && b.blockNumber() < rows.end && (rectangle || b.position() < span.end); b = b.next())
         MonoMetrics::addSelection(area, b, surface.caret(QTextCursor(b)).topLeft(), selection);
+      if (rectangle) return area.intersected(viewport()->rect());
       // Justified glyphs can extend fractionally outside the highlight.
       // Include both full edge lines when resident, never query a remote row.
       for (int at : {span.first, span.end-1}) {
@@ -1584,6 +1586,7 @@ public:
       }
       return area.intersected(viewport()->rect());
     }
+    if (selection.rectangular()) return area;
     // Qt repaints the intervening rows, but the two ends only extend to
     // the glyphs' natural line boxes. Both the tint and the inverted
     // selection cover the full row, including any extra line spacing.

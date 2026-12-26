@@ -72,6 +72,10 @@ struct Origins {
 struct TableRows { int first, rows, columns; };
 QList<TableRows> tableRows(const QString &text);
 QList<QPair<int, int>> tableCells(const QString &line);
+inline bool trailingEmptyCell(QStringView line) {
+  const auto text = line.trimmed();
+  return !text.startsWith(u'|') && text.endsWith(u'|') && !text.endsWith(u"\\|");
+}
 QList<int> tableStarts(const QString &text);
 QString withoutProperty(const QString &css, const QString &property);
 QString anchorId(const QString &tag);

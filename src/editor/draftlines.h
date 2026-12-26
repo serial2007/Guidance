@@ -38,6 +38,8 @@ public:
     int offset;
     int removed;
     QString inserted;
+    int peerRow = -1;
+    int liveStart = -1;
   };
   struct Section {
     int first, count;
@@ -341,15 +343,19 @@ public:
   }
 private:
   template<class Mapper, class Verify>
-  bool prepare(const Pending &pending, bool raw, Mapper mapLine, Verify verify, QVector<Patch> &out) const {
+  bool prepare(const Pending &pending, bool raw, Mapper mapLine, Verify verify, QVector<Patch> &out,
+               const SemanticLines *indexed) const {
     if (pending.raw != raw)
       return false;
     const auto &from = side(raw);
     const auto &to = side(!raw);
     const auto b = from.doc->findBlockByNumber(pending.row);
-    const auto peer = to.doc->findBlockByNumber(partner(raw, pending.row));
+    const int peerRow = partner(raw, pending.row);
+    if (!b.isValid() || peerRow < 0 || peerRow >= to.size()) return false;
+    const auto peer = indexed ? QTextBlock{} : to.doc->findBlockByNumber(peerRow);
+    if (!indexed && !peer.isValid()) return false;
     const auto &old = pending.before;
-    const auto now = b.text(), other = peer.text();
+    const auto now = b.text(), other = indexed ? indexed->line(peerRow).toString() : peer.text();
     const auto &md = raw ? old : other;
     const auto &plain = raw ? other : old;
     const auto map = mapLine(md);
@@ -374,7 +380,7 @@ private:
       if (!markdown.replace(at, r.removed, inserted) || !bodyText.replace(p, r.removed, inserted))
         return false;
       visible.append({p, r.removed, r.added});
-      out.append({peer, raw ? p : at, r.removed, inserted});
+      out.append({peer, raw ? p : at, r.removed, inserted, peerRow, b.position()+r.start+shift});
       shift += r.added-r.removed;
     }
     const auto updated = std::move(markdown).commit(), text = std::move(bodyText).commit();
@@ -424,12 +430,14 @@ public:
   // Validate every patch before mutating either surface. Work depends on
   // the edited paragraphs, never the distance between the first and last.
   template<class Mapper, class Verify>
-  QVector<Patch> plan(bool raw, Mapper mapLine, Verify verify) const {
+  QVector<Patch> plan(bool raw, Mapper mapLine, Verify verify, const SemanticLines *indexed = nullptr) const {
     QVector<Patch> result;
-    if (!ready || !source.doc) return result;
+    if (!ready || section || !body.current()) return result;
+    if (indexed ? (raw || !preparedSource || indexed->rows() != source.size()) : !source.current())
+      return result;
     result.reserve(edits.size());
     for (auto it = edits.cend(); it != edits.cbegin();) {
-      if (!prepare(*--it, raw, mapLine, verify, result))
+      if (!prepare(*--it, raw, mapLine, verify, result, indexed))
         return {};
     }
     return result;
