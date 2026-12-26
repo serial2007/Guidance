@@ -10,8 +10,9 @@ namespace Rendering {
 // One per Qt surface. The editable document and its block tree stay in Qt.
 // Only visible geometry is resident here. Offscreen we retain scalar heights,
 // never cursors, fragments, glyph runs, pictures or a second edit buffer.
-class viewpoint final {
+class Viewpoint final {
 public:
+  using Estimator = ViewpointEstimator;
   enum class Precision { Estimate, Geometry, Visible };
   struct Frame {
     QPointer<const QWidget> owner;
@@ -97,9 +98,9 @@ private:
   }
 
 public:
-  explicit viewpoint(const QTextEdit &view) : body(&view) {}
-  explicit viewpoint(const QPlainTextEdit &view) : source(&view) {}
-  Q_DISABLE_COPY_MOVE(viewpoint)
+  explicit Viewpoint(const QTextEdit &view) : body(&view) {}
+  explicit Viewpoint(const QPlainTextEdit &view) : source(&view) {}
+  Q_DISABLE_COPY_MOVE(Viewpoint)
 
   void invalidate(bool structural = false) {
     if (structural) {
@@ -301,4 +302,5 @@ public:
       area().viewport()->update();
   }
 };
+using viewpoint = Viewpoint;
 } // namespace Rendering

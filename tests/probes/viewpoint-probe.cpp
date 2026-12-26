@@ -32,6 +32,75 @@ static void navigationContexts() {
   }
 }
 
+static void estimatedObjects() {
+  using namespace Rendering;
+  using Meter = Viewpoint::Estimator;
+  static_assert(std::is_abstract_v<Meter>);
+  const Meter *all[] = {&Estimates::paragraph, &Estimates::table, &Estimates::image,
+                        &Estimates::formula, &Estimates::ruby, &Estimates::fence};
+  Meter::Input facts{16, 22.375, 55, 1024, 688.25, 8, 3, 2.5};
+  for (const auto *m : all) {
+    const auto h = m->estimate(facts);
+    check(h.height(800, 1.375) >= h.height(800, 1) && std::isfinite(h.height(0, 2.)),
+          "positive finite estimate at fractional zoom");
+  }
+  const auto picture = Estimates::image.estimate(facts);
+  check(picture.height(512, 1) < picture.height(1024, 1) && picture.height(1024, 1) == facts.height,
+        "picture estimate responds to width and intrinsic height");
+  facts.wraps = false;
+  check(!Estimates::fence.estimate(facts).flow &&
+        Estimates::ruby.estimate(facts).minimum > Estimates::paragraph.estimate(facts).minimum,
+        "unwrapped fence and reading bands");
+  struct Document : QTextDocument {
+    int requests = 0;
+    QVariant loadResource(int, const QUrl &) override { ++requests; return {}; }
+  } doc;
+  doc.setLayoutEnabled(false);
+  QTextCursor c(&doc);
+  c.insertText(QStringLiteral("正文   DMA\n").repeated(240));
+  QTextImageFormat img;
+  img.setName("test:never-load");
+  img.setWidth(1024);
+  img.setHeight(688.25);
+  const int image = c.blockNumber();
+  c.insertImage(img);
+  c.insertBlock();
+  img.setProperty(FormulaMeta::Source, "x+y");
+  img.setHeight(55.75);
+  const int formula = c.blockNumber();
+  c.insertImage(img);
+  c.insertBlock();
+  QTextCharFormat reading;
+  reading.setProperty(Ruby::Reading, QStringLiteral("みず"));
+  const int ruby = c.blockNumber();
+  c.insertText(QStringLiteral("水"), reading);
+  c.insertBlock();
+  auto *table = c.insertTable(12, 3);
+  const int first = doc.findBlock(table->firstPosition()).blockNumber();
+  const int last = doc.findBlock(table->lastPosition()).blockNumber();
+  const auto requests = doc.requests;
+  const auto revision = doc.revision();
+  const auto leaves = partition(&doc, 1.);
+  ViewportIndex index;
+  index.reset(leaves, 840, 1.);
+  check(index.blockCount() == doc.blockCount() && index.forBlock(first) == index.forBlock(last) &&
+        leaves.at(index.forBlock(first)).minimum >= 12*12, "estimate table as a top-level unit");
+  check(leaves.at(index.forBlock(image)).images.scaled(1024, 1.) > 600 &&
+        leaves.at(index.forBlock(formula)).minimum >= 55.75 &&
+        leaves.at(index.forBlock(ruby)).minimum > leaves.first().minimum, "typed block metadata");
+  for (int i = 0; i < 90; ++i) {
+    index.invalidate(221.5 + i*19, 1. + (i%9)*.125);
+    const int n = index.forBlock(image);
+    const double start = index.prefix(n), stop = index.prefix(n+1);
+    check(index.locate((start+stop)/2)==n && !index.measured(n), "aggregate image band lookup");
+    const double total = index.total();
+    check(index.correct(n, 333.625, index.generation()) &&
+          qAbs(index.total() - (total+333.625-(stop-start))) < 1.e-6, "local estimate correction");
+  }
+  check(doc.revision() == revision && doc.requests == requests && !doc.isLayoutEnabled(),
+        "estimation must never render or load media");
+}
+
 static void structuralChanges() {
   Rendering::ViewportIndex tree;
   tree.reset({{{0,1}, 12., 0}, {{1,2}, 12., 0}}, 600, 1.);
@@ -157,6 +226,7 @@ static void independentLayout(QApplication &app) {
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
   navigationContexts();
+  estimatedObjects();
   structuralChanges();
   independentLayout(app);
   using View = Rendering::viewpoint;

@@ -121,6 +121,10 @@ int run(int argc, char **argv) {
       QApplication::processEvents();
       const QString saved = readFile(path);
       const bool legacyFixture = fixture.contains("<span data-guidance-block style=\"\">");
+      if (!saved.contains("Y") || legacyFixture != saved.contains("<span data-guidance-block style=\"\"></span>"))
+        qWarning() << "mixed fixture" << index-1 << "pure" << pure << "layout" << page->readWindowStatus()
+                   << "before" << fixture << "visible" << page->toPlainText() << "saved" << saved
+                   << "dialog" << unexpected.text;
       check(saved.contains("Y") &&
                 (legacyFixture == saved.contains("<span data-guidance-block style=\"\">")),
             "saved mixed fixture keeps text and legacy spelling rules");

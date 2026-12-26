@@ -1,6 +1,7 @@
 #pragma once
 #include "editor/ranktree.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 
@@ -24,6 +25,31 @@ static_assert(!Band{0, 30}.intersects({30, 60}) && Band{15, 31}.intersects({30, 
               !Band{1, 1}.intersects({0, 3}) && !BlockRange{1, 2}.contains(2));
 static_assert(anchored(690, 15, 5) - anchored(600, 15, 5) == 90);
 
+// Sum height in a fixed number of logical-width classes. Each term is
+// linear in the stored coefficient, so a parent and its children agree
+// exactly at every viewport width, including after an epoch change.
+struct ImageBands {
+  static constexpr std::array<double, 6> widths{128,256,512,1024,2048,4096};
+  std::array<double, widths.size()> heights{};
+  void add(double width, double height) {
+    size_t i = 0;
+    while (i+1 < widths.size() && width > (widths[i]+widths[i+1])/2) ++i;
+    heights[i] += height;
+  }
+  constexpr ImageBands operator+(const ImageBands &b) const {
+    auto result = *this;
+    for (size_t i = 0; i < heights.size(); ++i)
+      result.heights[i] += b.heights[i];
+    return result;
+  }
+  double scaled(double column, double zoom) const {
+    double value = 0;
+    for (size_t i = 0; i < heights.size(); ++i)
+      if (heights[i]) value += heights[i] * std::min(zoom, column/widths[i]);
+    return value;
+  }
+};
+
 // One aggregate per subtree, independent of the absolute block number.
 // A width change invalidates all previous corrections with one epoch bump.
 struct FlowExtent {
@@ -31,13 +57,14 @@ struct FlowExtent {
   double minimum = 0, flow = 0, correction = 0;
   quint64 epoch = 0;
   double exact = 0;
+  ImageBands images;
   constexpr FlowExtent operator+(FlowExtent b) const {
     if (!paragraphs) return b;
     if (!b.paragraphs) return *this;
     return {paragraphs+b.paragraphs, minimum+b.minimum, flow+b.flow,
             (epoch >= b.epoch ? correction : 0.) + (b.epoch >= epoch ? b.correction : 0.),
             epoch > b.epoch ? epoch : b.epoch,
-            epoch == b.epoch && exact && b.exact ? exact + b.exact : 0.};
+            epoch == b.epoch && exact && b.exact ? exact + b.exact : 0., images+b.images};
   }
 };
 static_assert((FlowExtent{1,12,8,7,2} + FlowExtent{2,16,4,9,3}).correction == 9);
@@ -46,6 +73,7 @@ public:
   struct Leaf {
     BlockRange blocks;
     double minimum, flow; // logical px and unwrapped advance times row height
+    ImageBands images;
   };
   using Epoch = quint64;
   static constexpr bool current(Epoch measured, Epoch requested) {
@@ -57,7 +85,7 @@ private:
   Epoch epoch = 1, request = 1;
   double scale = 1, width = 1;
   double estimate(FlowExtent n) const {
-    return scale * (n.minimum + n.flow * scale / width);
+    return scale * (n.minimum + n.flow * scale / width) + n.images.scaled(width, scale);
   }
   double height(FlowExtent n) const {
     if (!current(n.epoch, epoch)) return estimate(n);
@@ -87,7 +115,7 @@ public:
     int i = 0;
     auto incoming = buildRange(added.size(), [&] {
       const auto &v = added[i++];
-      return FlowExtent{v.blocks.end-v.blocks.first, v.minimum, v.flow};
+      return FlowExtent{v.blocks.end-v.blocks.first, v.minimum, v.flow, 0, 0, 0, v.images};
     });
     auto a = split(std::move(tree), start);
     auto b = split(std::move(a.second), removed);

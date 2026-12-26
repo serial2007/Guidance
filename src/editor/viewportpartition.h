@@ -1,5 +1,5 @@
 #pragma once
-#include "document/markdown.h"
+#include "editor/viewpointestimate.h"
 #include "editor/viewportindex.h"
 
 namespace Rendering {
@@ -9,17 +9,17 @@ inline void appendParagraph(QVector<ViewportIndex::Leaf> &leaves, const QTextBlo
                             double em, double zoom) {
   const auto prev = block.previous();
   const int n = block.blockNumber();
-  const double step = qMax(em, LayoutMeta::bodyStep(block)/zoom);
-  const double gap = block.blockFormat().topMargin()/zoom;
-  const double flow = step * em * (block.length()-1) * 0.75;
+  const auto [step, flow, images] = Estimates::forBlock(block, em, zoom);
+  const double gap = qMax(0., block.blockFormat().topMargin()/zoom);
   if (!leaves.isEmpty() && prev.isValid() && !QTextCursor(prev).currentTable() &&
       ((block.textList() && prev.textList()) || Markdown::sameCodeBlock(prev, block))) {
     auto &last = leaves.last();
     last.blocks.end = n+1;
     last.minimum += step+gap;
     last.flow += flow;
+    last.images = last.images + images;
   } else {
-    leaves.append({{n, n+1}, step+gap, flow});
+    leaves.append({{n, n+1}, step+gap, flow, images});
   }
 }
 inline QVector<ViewportIndex::Leaf> partition(const QTextDocument *doc, double zoom) {
@@ -32,7 +32,16 @@ inline QVector<ViewportIndex::Leaf> partition(const QTextDocument *doc, double z
       const int first = doc->findBlock(frame->firstPosition()).blockNumber();
       const int last = doc->findBlock(frame->lastPosition()).blockNumber();
       const auto *table = qobject_cast<const QTextTable *>(frame);
-      leaves.append({{first, last+1}, em * (table ? table->rows() : last-first+1), 0});
+      if (table) {
+        ViewpointEstimator::Input metadata{em, em, table->lastPosition()-table->firstPosition()};
+        metadata.rows = table->rows();
+        metadata.columns = table->columns();
+        metadata.padding = Estimates::dimension(table->format().cellPadding()/zoom);
+        const auto h = Estimates::table.estimate(metadata);
+        leaves.append({{first, last+1}, h.minimum, h.flow});
+      } else {
+        leaves.append({{first, last+1}, em * (last-first+1), 0});
+      }
       continue;
     }
     if (!block.isValid())
