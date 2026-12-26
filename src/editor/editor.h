@@ -1401,7 +1401,7 @@ private:
     const QString family = codeFontFamily();
     if (qApp)
       qApp->setProperty("guidanceCodeFont", family);
-    QFont mono = codeFont();
+    QFont mono = MarkdownSourceEdit::gridFont();
     const double sourceSize = source->font().pointSizeF() > 0
                                   ? source->font().pointSizeF()
                                   : source->document()->defaultFont().pointSizeF();
@@ -6362,10 +6362,8 @@ public:
     grammarCheck = !GrammarCheck::command().isEmpty() && preferences().value("grammarCheck", false).toBool();
     if (qApp)
       qApp->setProperty("guidanceCodeFont", codeFontFamily());
-    QFont codeFont = ::codeFont();
+    QFont codeFont = MarkdownSourceEdit::gridFont();
     sourceBaseSize = codeFont.pointSizeF() > 0 ? codeFont.pointSizeF() : 11.0;
-    codeFont.setFixedPitch(true);
-    codeFont.setStyleHint(QFont::Monospace);
     source->setFont(codeFont);
     source->setFrameShape(QFrame::NoFrame);
     source->document()->setDefaultFont(codeFont);

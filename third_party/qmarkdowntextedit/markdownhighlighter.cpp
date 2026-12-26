@@ -593,7 +593,9 @@ void MarkdownHighlighter::applyMonoCjkFormats(const QString &text) {
     }
     const MonoMetrics::Metrics metrics = MonoMetrics::get(family, size);
     MonoMetrics::formatRuns(text, metrics, [this](int i) { return format(i); },
-        [this](int i, int n, const QTextCharFormat &f) { setFormat(i, n, f); });
+        [this](int i, int n, const QTextCharFormat &f) { setFormat(i, n, f); },
+        document()->defaultFont().styleStrategy() == QFont::NoFontMerging
+            ? MonoMetrics::Fallback::Resolve : MonoMetrics::Fallback::Inherit);
 }
 
 void MarkdownHighlighter::setMarkdownHighlightingEnabled(bool enabled) {

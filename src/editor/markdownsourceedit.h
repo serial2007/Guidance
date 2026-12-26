@@ -4,6 +4,13 @@
 
 class MarkdownSourceEdit : public Rendering::ViewportControl<QMarkdownTextEdit> {
 public:
+  // A bare paragraph has no script runs until its source styles are ready.
+  // Keep this provisional grid from matching the whole installed font set.
+  static QFont gridFont() {
+    auto font = codeFont();
+    font.setStyleStrategy(QFont::NoFontMerging);
+    return font;
+  }
   Logical::SourceOutline outlineIndex;
   struct Link {
     QString href;
@@ -254,7 +261,36 @@ protected:
       }
     }
     const auto receipt = inputRange.bind(range, bind);
-    ViewportControl::inputMethodEvent(event);
+    const auto &text = event->preeditString();
+    if (text.isEmpty() || font().styleStrategy() != QFont::NoFontMerging) {
+      ViewportControl::inputMethodEvent(event);
+      return;
+    }
+    // Native input-method spans have independent styling and don't pass
+    // through the document highlighter. Keep its cursor, language, marks
+    // and selection, and supply a renderable font for every preedit run.
+    QList<QInputMethodEvent::Attribute> attributes;
+    QList<QTextCharFormat> spans(text.size());
+    for (const auto &a : event->attributes()) {
+      if (a.type != QInputMethodEvent::TextFormat) {
+        attributes.append(a);
+        continue;
+      }
+      const auto f = a.value.value<QTextFormat>().toCharFormat();
+      const auto end = qMin<qint64>(text.size(), qint64(a.start) + a.length);
+      for (int i = qMax(0, a.start); i < end; ++i)
+        spans[i].merge(f);
+    }
+    const auto metrics = MonoMetrics::get(font().family(), font().pointSizeF());
+    MonoMetrics::formatRuns(text, metrics, [&](int i) { return spans.at(i); },
+      [&](int i, int count, QTextCharFormat f) {
+        f.merge(spans.at(i)); // Explicit IME formatting takes precedence.
+        attributes.append({QInputMethodEvent::TextFormat, i, count, f});
+      }, MonoMetrics::Fallback::Resolve);
+    QInputMethodEvent formatted(text, attributes);
+    formatted.setCommitString(event->commitString(), event->replacementStart(), event->replacementLength());
+    ViewportControl::inputMethodEvent(&formatted);
+    event->setAccepted(formatted.isAccepted());
   }
   void scrollByLines(int delta) override {
     surface.scrollTo(verticalScrollBar()->sliderPosition() + delta);

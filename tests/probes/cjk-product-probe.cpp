@@ -23,6 +23,42 @@ static void checkPlainInk(QPlainTextEdit *edit, const QTextBlock &b) {
       if(qGray(image.pixel(x,y))<150){lo=qMin(lo,x);hi=qMax(hi,x+1);}
   req(hi>lo && qAbs((lo+hi)-(start+end))<=4*dpr,"centered ink in source and formula editors");
 }
+static void sourceGlyphs(QMarkdownTextEdit *source) {
+  auto *doc = source->document();
+  req(doc->defaultFont().styleStrategy() == QFont::NoFontMerging, "no fallback on provisional source rows");
+  const auto before = source->toPlainText();
+  const auto first = doc->begin();
+  auto *layout = first.layout();
+  auto fallbackAt = [&](int i) {
+    for (const auto &r : layout->formats())
+      if (i >= r.start && i < r.start + r.length && r.format.hasProperty(QTextFormat::FontStyleStrategy))
+        return !(r.format.fontStyleStrategy() & QFont::NoFontMerging);
+    return false;
+  };
+  req(fallbackAt(0) && fallbackAt(first.text().indexOf('A')), "visible source keeps glyph fallback");
+  QTextCharFormat mark;
+  mark.setUnderlineStyle(QTextCharFormat::DashUnderline);
+  mark.setForeground(QColor("#098765"));
+  const QString text = QStringLiteral("中文ab");
+  QInputMethodEvent compose(text, {{QInputMethodEvent::TextFormat, 1, 2, mark},
+                                   {QInputMethodEvent::Cursor, 1, 1, {}}});
+  QApplication::sendEvent(source, &compose);
+  QApplication::processEvents();
+  req(layout->preeditAreaText() == text && source->toPlainText() == before, "source preedit stays transient");
+  bool marked = false;
+  for (const auto &r : layout->formats())
+    if (r.format.underlineStyle() == QTextCharFormat::DashUnderline && r.format.foreground() == mark.foreground())
+      marked = true;
+  req(marked, "source IME styling retained");
+  const auto runs = layout->lineAt(0).glyphRuns(0, text.size());
+  req(!runs.isEmpty(), "source IME glyphs");
+  for (const auto &run : runs)
+    req(!run.glyphIndexes().contains(0), "missing source IME glyph");
+  QInputMethodEvent cancel;
+  QApplication::sendEvent(source, &cancel);
+  QApplication::processEvents();
+  req(layout->preeditAreaText().isEmpty() && source->toPlainText() == before, "source IME cancellation");
+}
 static void dumpBlock(QTextDocument*doc,const QTextBlock&b,const char*tag){
  std::cerr<<"== "<<tag<<" text=["<<b.text().toStdString()<<"]\n";
  for(auto it=b.begin();!it.atEnd();++it){auto f=it.fragment().charFormat();std::cerr<<" frag["<<it.fragment().text().toStdString()<<"] fam="<<f.fontFamilies().toStringList().join(",").toStdString()<<" pt="<<f.fontPointSize()<<" ls="<<f.fontLetterSpacing()<<" ltype="<<int(f.fontLetterSpacingType())<<" fixed="<<f.fontFixedPitch()<<" cjk="<<f.property(MonoMeta::Cjk).toBool()<<" base="<<f.property(MonoMeta::BasePointSize).toDouble()<<"\n";}
@@ -230,6 +266,7 @@ int run(int argc,char**argv){
   req(qAbs(sl.height()-sal.height())<0.1,"source line height mono");
   src->moveCursor(QTextCursor::Start);
   checkPlainInk(src,sb);
+  sourceGlyphs(src);
  mode->click();app.processEvents();
  // Formula editor check
  ed->load("$$\n\\text{中文}\n$$\n","");page->reflowLayout();app.processEvents();
