@@ -213,6 +213,36 @@ int run(int argc, char **argv) {
         grid->cellAt(2, 2).firstCursorPosition().block().text() == "测试" &&
         grid->cellAt(2, 1).firstPosition() == grid->cellAt(2, 1).lastPosition(),
         "reopened text shifted to an adjacent column");
+  replace(grid, 1, 2, 0, "", "  1 2  ");
+  const auto spaced = QString(filled).replace("  | abc |", " &#32; 1 2 &#32; | abc |");
+  save(spaced);
+  open(spaced);
+  check(table(5)->cellAt(1, 2).firstCursorPosition().block().text() == "  1 2  ",
+        "ordinary spaces at both cell edges did not survive");
+  // The old "1"/"abc" remain inside two independent edits. Only the two
+  // outside spaces of each cell need escaping. The intervening spaces
+  // must not be swallowed by a Markdown entity or treated as grid padding.
+  open(cell);
+  grid = table();
+  replace(grid, 1, 0, 0, "1", "  1 2  ");
+  replace(grid, 1, 1, 0, "abc", "  abc  ");
+  const auto edges = QString(cell).replace("| 1 | abc |", "| &#32; 1 2 &#32; | &#32; abc &#32; |");
+  save(edges);
+  open(edges);
+  grid = table();
+  check(grid->cellAt(1, 0).firstCursorPosition().block().text() == "  1 2  " &&
+        grid->cellAt(1, 1).firstCursorPosition().block().text() == "  abc  ",
+        "internal and edge spaces differed after simultaneous edits");
+  auto leading = grid->cellAt(1, 1).firstCursorPosition();
+  leading.movePosition(QTextCursor::NextCharacter);
+  editor->setEditingCursor(leading);
+  QTest::keyClick(page, Qt::Key_M);
+  app.processEvents();
+  const auto continued = QString(edges).replace("&#32; abc", "&#32;m abc");
+  save(continued);
+  open(continued);
+  check(table()->cellAt(1, 1).firstCursorPosition().block().text() == " m abc  ",
+        "typing between reopened leading spaces changed their count");
 
   // Two identical paragraphs in the same interval between tables must
   // remain distinguishable even before the source view has been created.

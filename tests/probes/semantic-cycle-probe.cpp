@@ -130,10 +130,18 @@ int run(int argc, char **argv) {
     check(editor->inSource() != raw && page->toPlainText() == rendered && source->toPlainText() == edited,
           "code text or literal punctuation changed across views");
     tail(true);
-    if (!raw) editor->showSource(false);
     check(!saved.parse && !saved.clones && !saved.navigationBuilds,
           "one code-line save rebuilt the complete document");
     check(!switched.parse && !switched.partitions && !switched.clones, "code view switch reparsed the document");
+    const int token = int((raw ? rendered : edited).indexOf("x[0]"));
+    position(token + 4, token);
+    const auto disk = QString(edited).replace("555550", "6666");
+    const auto refresh = measure([&] { editor->reloadView(disk, {}, {}, true); });
+    check(!refresh.parse && !refresh.clones && !refresh.navigationBuilds && !refresh.sourceResets &&
+          editor->editingCursor().anchor() == token + 4 && editor->editingCursor().position() == token &&
+          source->toPlainText() == disk && page->toPlainText() == QString(rendered).replace("555550", "6666"),
+          "external code-line edit disturbed the selection or rebuilt the document");
+    if (!raw) editor->showSource(false);
   }
 
   open(md);

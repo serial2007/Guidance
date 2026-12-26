@@ -1,5 +1,6 @@
 #pragma once
 #include "editor/viewportflow.h"
+#include "document/logicalanchors.h"
 #include <QAbstractTextDocumentLayout>
 #include <QScopedValueRollback>
 
@@ -27,8 +28,22 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
   double height = 0, width = 0;
   bool ready = false;
   bool publishing = false;
-  QTextCursor anchor;
-  int anchorY = 0;
+  // 【禁止跨帧保存 Qt 光标】documentChanged runs inside Qt's edit
+  // notification. Registering or destroying a live QTextCursor there can
+  // re-enter cursor bookkeeping. Keep the logical offset and rebase once
+  // with the same edit as the flow, before asking Qt for any new lines.
+  Logical::Anchor anchor{-1};
+  int anchorY = 0, anchorUnits = 0;
+  void rebaseAnchor(int pos, int added) {
+    const int units = document()->characterCount()-1;
+    const int delta = units-anchorUnits;
+    if (!delta) return; // format, composition or equal-length replacement
+    const int oldEnd = qBound(0, pos+added-delta, anchorUnits);
+    const int nextEnd = qBound(0, pos+added, units);
+    if (anchor.offset >= 0 && !anchor.apply({{pos, oldEnd}, nextEnd-pos}, anchorUnits))
+      anchor.offset = -1;
+    anchorUnits = units;
+  }
   int pendingRevision = -1, pendingPos = 0, pendingAdded = 0;
   bool pendingGeometry = false;
   QTextOption options;
@@ -180,18 +195,19 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     height = nextHeight;
     ready = true;
     const int pos = flow.hit({0, 0});
-    anchor = QTextCursor(document());
+    anchorUnits = document()->characterCount()-1;
+    anchor.offset = -1;
     if (pos >= 0) {
-      anchor.setPosition(pos);
-      const auto row = flow.row(anchor.blockNumber());
+      const auto block = document()->findBlock(pos);
+      if (!block.isValid()) return false;
+      const auto row = flow.row(block.blockNumber());
       if (!row.lines)
         return false;
-      const auto line = row.lines->lineForTextPosition(anchor.positionInBlock());
+      const auto line = row.lines->lineForTextPosition(pos-block.position());
       if (!line.isValid())
         return false;
+      anchor.offset = pos;
       anchorY = qRound(row.box.top()+line.y());
-    } else {
-      anchor = {};
     }
     if (documentSize() != previous)
       emit documentSizeChanged(documentSize());
@@ -206,8 +222,8 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
   // the window about its logical anchor at the SAME track coordinate or
   // the next paint will interpret that difference as a user scroll.
   bool restoreWindow(QSize size) {
-    if (offset && !anchor.isNull())
-      return pin(size, anchor.position(), anchorY, offset);
+    if (offset && anchor.offset >= 0)
+      return pin(size, anchor.offset, anchorY, offset);
     return seek(size, offset);
   }
   template<class Prepare> bool present(QSize size, Prepare prepare, int requestedScroll = -1) {
@@ -256,6 +272,7 @@ protected:
       } else {
         discardChangedLines(position, added);
       }
+      rebaseAnchor(position, added);
       const bool geometry = pendingRevision == document()->revision() && pendingGeometry;
       QScopedValueRollback<bool> editing(localEdit, !geometry && pendingRevision == document()->revision());
       pendingRevision = -1;
@@ -398,12 +415,12 @@ public:
     const int previousMax = trackLimit();
     const bool sameView = current() && size == viewport;
     const bool jump = sameView && y > 0 && y < previousMax && qAbs(y-offset) > viewport.height();
-    const bool relative = sameView && !jump && !atEnd && y > 0 && !anchor.isNull();
+    const bool relative = sameView && !jump && !atEnd && y > 0 && anchor.offset >= 0;
     return present(size, [&](Band band) {
       if (atEnd)
         return flow.end(band);
       if (relative)
-        return flow.cover(anchor.position(), anchorY + (offset-y), band, true);
+        return flow.cover(anchor.offset, anchorY + (offset-y), band, true);
       if (!flow.seek(y-flow.margin(), band))
         return false;
       if (!jump)

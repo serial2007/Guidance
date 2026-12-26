@@ -164,7 +164,8 @@ struct Baseline {
   // a letter inside an HTML attribute, a URL or a formula.
   std::optional<QString> splice(const QString &source, const QString &text,
                                 const SourceFormat::CursorMap &map,
-                                const QList<TextDiff::Change> &delta, bool right) const {
+                                const QList<TextDiff::Change> &delta, bool right,
+                                QList<TextDiff::Change> *proposal = nullptr) const {
     const auto gaps = TextDiff::changes(visible.text, map.plain);
     auto gap = gaps.cbegin();
     int offset = 0;
@@ -178,6 +179,8 @@ struct Baseline {
       return gap != gaps.cend() && gap->before <= pos ? -1 : map.sourceStart.at(pos + offset);
     };
     RangeBuilder<> transaction(source);
+    QList<TextDiff::Change> mapped;
+    int shift = 0;
     for (const auto &c : delta) {
       const int left = locate(c.before - 1);
       const int next = locate(c.before);
@@ -195,8 +198,14 @@ struct Baseline {
         return {};
       if (!transaction.replace(start, c.removed, QStringView(text).sliced(c.after, c.added)))
         return {};
+      if (proposal) {
+        mapped.append({start, c.removed, start+shift, c.added});
+        shift += c.added-c.removed;
+      }
     }
-    return std::move(transaction).commit();
+    auto result = std::move(transaction).commit();
+    if (result && proposal) *proposal = std::move(mapped);
+    return result;
   }
 
   template<class Map, class Verify>

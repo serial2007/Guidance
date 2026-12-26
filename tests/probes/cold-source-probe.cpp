@@ -210,17 +210,23 @@ static void savedSourceStructure(QApplication &app, QTemporaryDir &root) {
   QByteArray bytes;
   check(MdStore::readBytes(file, bytes) && bytes == saved.toUtf8() && !editor->hasPendingEdits(),
         "source fence was not saved");
+  const auto cleanTitle = window.windowTitle();
+  check(!cleanTitle.contains('*'), "dirty title after saving source fence");
 
   // The saved source has never been projected into the hidden body.
-  // Redo restores a clean file without making that old body current.
+  // Redo restores the saved source without making that old body current.
   QTest::keyClick(source, Qt::Key_Z, Qt::ControlModifier);
   app.processEvents();
-  check(source->toPlainText() == original && editor->currentMarkdown() == original &&
+  check(window.windowTitle().contains('*') && source->toPlainText() == original &&
+        editor->currentMarkdown() == original &&
         MdStore::readBytes(file, bytes) && bytes == saved.toUtf8(), "undo saved source fence");
   QTest::keyClick(source, Qt::Key_Y, Qt::ControlModifier);
   app.processEvents();
   check(source->toPlainText() == saved && editor->currentMarkdown() == saved &&
         !editor->hasPendingEdits(), "redo saved source fence");
+  check(window.windowTitle() == cleanTitle, "redo to saved source left the file marked dirty");
+  editor->fileActions().save->trigger();
+  app.processEvents();
   editor->showSource(false);
   app.processEvents();
   auto *doc = page->document();

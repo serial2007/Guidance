@@ -7685,14 +7685,16 @@ private:
   }
 
   std::optional<QString> literalCellSource(const MarkdownCursorMap &map, const QString &live,
-                                           const QString &exported) {
+                                           const QString &exported, QList<TextDiff::Change> &proposal) {
     auto changes = bodyBaseline.edits(live);
     QString replacements;
     bool escaped = false;
     for (auto &change : changes) {
       auto value = live.mid(change.after, change.added);
       const auto *doc = page->document();
-      if (QTextCursor(doc->findBlock(change.after)).currentTable()) {
+      if (auto *table = QTextCursor(doc->findBlock(change.after)).currentTable()) {
+        const auto cell = table->cellAt(change.after);
+        if (!cell.isValid()) return {};
         // GFM cells occupy one physical row. Preserve both real paragraphs
         // and soft breaks, and keep pasted literal syntax out of the lexer.
         // The candidate still has to reproduce the edited text and styles.
@@ -7701,7 +7703,10 @@ private:
           const QChar ch = value.at(i);
           if (ch == u'\n')
             safe += doc->characterAt(change.after+i) == QChar::LineSeparator ? "<br/>" : "&#x2029;";
-          else if (ch == u' ' && (i == 0 || i+1 == value.size())) safe += "&#32;";
+          // A text diff can split one cell around a surviving word. Only
+          // the actual cell edges need protection from GFM padding removal.
+          else if (ch == u' ' && (change.after+i == cell.firstPosition() ||
+                                   change.after+i+1 == cell.lastPosition())) safe += "&#32;";
           else if (ch == u':' && QStringView(value).mid(i,3) == u"://") safe += "&#58;";
           else if (ch == u'$') safe += "&#36;";
           else if (ch == u'[') safe += "&#91;";
@@ -7721,15 +7726,16 @@ private:
       change.added = value.size();
       replacements += value;
     }
-    if (escaped) {
+    if (escaped || changes.size() > 1) {
       // Keep an already lossless spelling, e.g. a single literal tilde.
       const auto original = bodyBaseline.edits(live);
       for (bool right : {false, true}) {
-        auto result = bodyBaseline.splice(markdown, live, map, original, right);
+        auto result = bodyBaseline.splice(markdown, live, map, original, right, &proposal);
         if (result && rendersAsEdited(*result, exported)) return result;
       }
+      if (!escaped) return {};
       for (bool right : {false, true}) {
-        auto result = bodyBaseline.splice(markdown, replacements, map, changes, right);
+        auto result = bodyBaseline.splice(markdown, replacements, map, changes, right, &proposal);
         if (result && rendersAsEdited(*result, exported)) return result;
       }
     }
@@ -8305,7 +8311,8 @@ public:
       const auto exported = exportBody(page->document(), page->history.origins, &nextHtml);
       progress.set(3);
       const auto sibling = insertedListItem(text, map);
-      const auto literalCells = cells ? literalCellSource(map, text, exported) : std::optional<QString>();
+      QList<TextDiff::Change> cellProposal;
+      const auto literalCells = cells ? literalCellSource(map, text, exported, cellProposal) : std::optional<QString>();
       const auto projected = literalCells ? SourceEdit::Projection{*literalCells, true}
           : sibling && rendersAsEdited(*sibling, exported)
           ? SourceEdit::Projection{*sibling, true}
@@ -8335,8 +8342,16 @@ public:
       auto saveBody = [&]() {
         if (!noTables && nextHtml.isEmpty() && publishTableCommand(exported, text)) return;
         if (projected.exact) {
+          // Only supply proposed positions, never grants. A second diff
+          // can shift identical spaces across cell boundaries. stage() still
+          // checks every replacement against the original body input grants
+          // and every untouched interval against the original source.
+          auto stage = [&](SourceEdit::Edit &edit) {
+            if (literalCells && cellProposal.size() > 1) edit.rawRanges = cellProposal;
+            return edit.stage(projected.source);
+          };
           auto edit = SourceEdit::Edit::begin(committed, bodyBaseline.visible, text.size(), &map);
-          if (edit.stage(projected.source)) {
+          if (stage(edit)) {
             QString rich = nextHtml;
             if (projected.source != exported && hasStyles(projected.source))
               rich.clear();
@@ -8346,7 +8361,7 @@ public:
           if (cells && projected.source != exported) {
             if (const auto narrowed = narrowCellEdits(text)) {
               auto retry = SourceEdit::Edit::begin(committed, *narrowed, text.size(), &map);
-              if (retry.stage(projected.source) &&
+              if (stage(retry) &&
                   std::move(retry).commit(hasStyles(projected.source) ? QString() : nextHtml))
                 return;
             }

@@ -313,7 +313,7 @@ class NotebookWindow : public QMainWindow {
   std::unique_ptr<QTemporaryDir> recentDraft;
   QString markdownFileContent, markdownFileRich;
   // A view cache can change before Save. Keep the actual disk snapshot separate.
-  QString savedSource;
+  QString savedSource, savedEnding;
   QByteArray savedBytes;
   MdStore::FileStyle fileStyle;
   bool filePure = true;
@@ -939,6 +939,7 @@ class NotebookWindow : public QMainWindow {
     }
     markdownRevision = revision;
     savedSource = content;
+    savedEnding = text->lineEndingName();
     savedBytes = data;
     fileStyle = prior.problem.isEmpty() ? MdStore::FileStyle{} : prior;
     markdownFileContent = content;
@@ -1393,6 +1394,7 @@ class NotebookWindow : public QMainWindow {
     recentDraft.reset();
     text->setLinkPage(false);
     text->loadFile(markdownFileContent, markdownFileRich, AppCache::ending(markdownFilePath, markdownRevision));
+    savedEnding = text->lineEndingName();
     updateAccess();
     text->refreshContext();
     updateContentTitle();
@@ -2600,6 +2602,7 @@ class NotebookWindow : public QMainWindow {
       markdownConflict = markdownFileDirty = dirtyBeforeInput = false;
       text->reloadView(markdownFileContent, markdownFileRich,
                        AppCache::ending(markdownFilePath, markdownRevision), true);
+      savedEnding = text->lineEndingName();
       updateAccess();
     }
     return true;
@@ -4568,7 +4571,11 @@ public:
       if (markdownFileMode && active != recentPage) {
         markdownFileContent = body;
         markdownFileRich = styleWarning.isEmpty() ? rich : QString();
-        markdownFileDirty = true;
+        // Replaying history can land exactly on the disk version even if
+        // the hidden pane still needs projection. Compare the serialized
+        // spelling, companion and ending. Keep conflicts and drafts guarded.
+        markdownFileDirty = markdownFilePath.isEmpty() || markdownConflict ||
+            text->lineEndingName() != savedEnding || rich != fileStyle.html || body != savedSource;
         timer.stop();
         updateContentTitle();
         return;
