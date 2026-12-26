@@ -2,7 +2,6 @@
 #include "document/japanesereading.h"
 #include "storage/languagedata.h"
 #include <QFile>
-#include <QHash>
 #include <QVector>
 #include <unicode/ubrk.h>
 
@@ -133,63 +132,7 @@ QString readingFromTable(QStringView word) {
   return alignedReading(word, readingTable().lookup(word.toUtf8()));
 }
 
-QHash<QString, Info> loadGlosses() {
-  QHash<QString, Info> result;
-  const QString path =
-      LanguageData::path(QStringLiteral("readings"), QStringLiteral("ja-zh.z"));
-  if (path.isEmpty())
-    return result;
-  QFile file(path);
-  if (!file.open(QIODevice::ReadOnly))
-    return result;
-  const QByteArray data = qUncompress(file.readAll());
-  for (int pos = 0; pos < data.size();) {
-    const int end = data.indexOf('\n', pos);
-    if (end < 0)
-      break;
-    const QList<QByteArray> fields = data.mid(pos, end - pos).split('\t');
-    if (!fields.isEmpty() && !fields.first().isEmpty()) {
-      Info info;
-      if (fields.size() > 1)
-        info.reading = QString::fromUtf8(fields[1]);
-      if (fields.size() > 2)
-        info.pos = QString::fromUtf8(fields[2]);
-      if (fields.size() > 3)
-        info.gloss = QString::fromUtf8(fields[3]);
-      result.insert(QString::fromUtf8(fields[0]), info);
-    }
-    pos = end + 1;
-  }
-  return result;
-}
-
-const QHash<QString, Info> &glosses() {
-  static const QHash<QString, Info> table = loadGlosses();
-  return table;
-}
-
-Info parseFields(QByteArrayView data, bool unescapeNewlines = false);
-
-bool extraInfo(QStringView word, Info *out = nullptr) {
-  const QByteArrayView data = extraTable().lookup(word.toUtf8());
-  if (data.isEmpty())
-    return false;
-  if (out)
-    *out = parseFields(data);
-  return true;
-}
-
-bool infoFor(const QString &word, Info *out = nullptr) {
-  const auto it = glosses().constFind(word);
-  if (it != glosses().cend()) {
-    if (out)
-      *out = *it;
-    return true;
-  }
-  return extraInfo(word, out);
-}
-
-Info parseFields(QByteArrayView data, bool unescapeNewlines) {
+Info parseFields(QByteArrayView data, bool unescapeNewlines = false) {
   Info info;
   const qsizetype first = data.indexOf('\t');
   const qsizetype second = first < 0 ? -1 : data.indexOf('\t', first + 1);
@@ -205,6 +148,20 @@ Info parseFields(QByteArrayView data, bool unescapeNewlines) {
   if (unescapeNewlines)
     info.gloss.replace(QStringLiteral("\\n"), QStringLiteral("\n"));
   return info;
+}
+
+bool infoFor(const QString &word, Info *out = nullptr) {
+  // Both gloss tables use sorted UTF-8 records. Decode only a matching row.
+  static const Table primary(LanguageData::path("readings", "ja-zh.z"));
+  const auto key = word.toUtf8();
+  auto fields = primary.lookup(key);
+  if (fields.isEmpty())
+    fields = extraTable().lookup(key);
+  if (fields.isEmpty())
+    return false;
+  if (out)
+    *out = parseFields(fields);
+  return true;
 }
 
 bool englishInfo(QStringView word, Info *out = nullptr) {

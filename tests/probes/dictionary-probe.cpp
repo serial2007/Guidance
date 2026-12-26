@@ -11,6 +11,22 @@ static void check(bool ok, const char *message) {
   if (!ok)
     qFatal("dictionary: %s", message);
 }
+static void checkGlossIndex(const QString &name) {
+  QFile file(LanguageData::path("readings", name));
+  check(file.open(QIODevice::ReadOnly), "open gloss table");
+  const auto data = qUncompress(file.readAll());
+  QByteArrayView rows(data), previous;
+  check(!rows.isEmpty(), "empty gloss table");
+  while (!rows.isEmpty()) {
+    const auto end = rows.indexOf('\n');
+    const auto tab = rows.indexOf('\t');
+    check(tab > 0 && end > tab + 1, "incomplete gloss record");
+    const auto key = rows.first(tab);
+    check(previous < key, "gloss keys must be unique and sorted by UTF-8 bytes");
+    previous = key;
+    rows = rows.sliced(end + 1);
+  }
+}
 static void contextualNouns() {
   auto verify = [](const QString &text, const QString &base, const QString &expected,
                    const QString &whole = {}, const QString &reading = {}) {
@@ -93,6 +109,8 @@ int run(int argc, char **argv) {
             QFileInfo(LanguageData::path(QStringLiteral("syntax"),
                                          QStringLiteral("grammars.json"))).isFile(),
         "language tables resolve from external data");
+  checkGlossIndex("ja-zh.z");
+  checkGlossIndex("ja-zh-extra.z");
   contextualNouns();
 
   // Pure lookup: exact entries, conjugation back to dictionary form, and
