@@ -452,9 +452,9 @@ public:
     return Edit(document, origins, size, map);
   }
   static void load(Document &document, QString body, QString rich) {
-    document.spelling = SourceFormat::PieceText(body);
-    document.content.swap(body);
-    document.cache.swap(rich);
+    document.spelling = SourceFormat::PieceText(std::move(body));
+    document.content = document.spelling.original();
+    document.cache = SourceFormat::ownedText(std::move(rich));
     ++document.revision;
   }
   static Version version(const Document &document) {
@@ -544,7 +544,7 @@ public:
       return false;
     Q_ASSERT(spelling.size() == result->size());
     target.content.swap(*result);
-    target.cache.swap(rich);
+    target.cache = SourceFormat::ownedText(std::move(rich));
     target.spelling = std::move(spelling);
     ++target.revision;
     return true;

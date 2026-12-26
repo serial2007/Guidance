@@ -12,42 +12,61 @@ struct CursorMap {
   QList<int> sourceStart;
 };
 
-// Immutable AVL subtrees are shared by the live draft, undo and redo.
-// A shift belongs to an edge. Moving a suffix never rewrites its runs.
+// A persistent B+ tree shared by live draft, history and committed versions.
+// Only the leaves store pieces. Immutable child edges carry a lazy offset,
+// so shifting a suffix does not rewrite its pages. Locators retain a root
+// and an ancestor stack, never a mutable sibling link across versions.
 class OriginRuns {
 public:
   struct Run { int start, original, length; };
 private:
-  // A run in the source tree refers to original UTF-16 units. A run
-  // in the authored tree refers to a slice of one immutable input buffer.
-  // Both roots move together with a history checkpoint. New spelling never
-  // confers ownership of pre-existing style, even for identical text.
-  struct Piece : Run { QString buffer; };
-  struct Node;
-  struct Tree {
-    std::shared_ptr<const Node> node;
-    int shift = 0;
-    int height() const;
-    Tree left() const;
-    Tree right() const;
-    Piece run() const;
+  friend class PieceText;
+  struct Piece : Run {
+    QString buffer;
+    bool retained() const { return buffer.isNull(); }
+    int end() const { return start+length; }
+    bool adjacent(const Piece &b) const {
+      return end() == b.start && original+length == b.original &&
+             retained() == b.retained() && buffer.constData() == b.buffer.constData();
+    }
   };
-  Tree root, authored;
-  static Tree make(Tree left, Piece run, Tree right);
-  static Tree balanced(Tree left, Piece run, Tree right);
-  static Tree join(Tree left, Piece run, Tree right);
+  static constexpr int fanout = 16;
+  static constexpr int minimum = fanout/2;
+  static_assert(minimum >= 2 && minimum*2 == fanout);
+  struct Page;
+  struct Tree {
+    std::shared_ptr<const Page> node;
+    int shift = 0;
+    int first() const;
+    int end() const;
+    int count() const;
+    int lower(int pos) const;
+    Tree child(int index) const;
+    Piece piece(int index) const;
+  };
+  Tree root;
+  static Tree leaf(QVector<Piece> entries);
+  static Tree branch(QVector<Tree> children);
   static Tree build(const Run *runs, qsizetype size);
-  static Tree prefix(Tree t, int end);
-  static Tree suffix(Tree t, int start);
-  static Piece edge(Tree t, bool last);
-  static Tree splice(Tree root, int pos, int removed, int added, QString buffer = {});
-  static bool read(Tree tree, int &at, int end, QString &out);
+  template<class Items, class Make>
+  static QVector<Tree> pack(Items entries, Make make) {
+    if (entries.size() <= fanout) return {make(std::move(entries))};
+    const int mid = int(entries.size()/2);
+    return {make(entries.first(mid)), make(entries.sliced(mid))};
+  }
+  static QVector<Tree> stitch(Tree left, Tree right);
+  static Tree join(Tree left, Tree right);
+  static Tree clip(Tree tree, int pos, bool prefix);
+  static Piece edge(Tree tree, bool last);
+  static Tree splice(Tree tree, int pos, int removed, int added, const QString &buffer);
+  static bool read(Tree tree, int &at, int end, QString &out, const QString *basis);
+  static std::optional<Piece> lookup(Tree tree, int pos);
 public:
   OriginRuns() = default;
   OriginRuns(std::initializer_list<Run> values) : root(build(values.begin(), values.size())) {}
   OriginRuns(const QList<Run> &values) : root(build(values.constData(), values.size())) {}
-  bool isEmpty() const { return !root.node; }
-  void clear() { root = {}; authored = {}; }
+  bool isEmpty() const;
+  void clear() { root = {}; }
   void replace(int pos, int removed, int added);
   void replace(int pos, int removed, QString inserted);
   std::optional<QString> text(int first, int length) const;
@@ -55,19 +74,31 @@ public:
   Run containing(int pos) const;
   bool intact(int length) const;
 
-  // Only serialization and explicit whole-selection operations enumerate.
+  // Existing formatting callers see only original ranges. The full version
+  // visits authored leaves as well, in source order, in one pass.
   class Iterator {
-    QVector<Tree> path;
-    void descend(Tree t);
+    struct Level { Tree tree; int index; };
+    QVector<Level> path;
+    bool includeInput;
+    void advance();
+    friend class PieceText;
+    Piece current() const { return path.constLast().tree.piece(path.constLast().index); }
   public:
-    explicit Iterator(Tree tree) { descend(tree); }
-    Run operator*() const { return path.constLast().run(); }
-    Iterator &operator++() { descend(path.takeLast().right()); return *this; }
+    explicit Iterator(Tree tree, bool all = false);
+    Run operator*() const { return current(); }
+    Iterator &operator++() { ++path.last().index; advance(); return *this; }
     bool operator!=(std::nullptr_t) const { return !path.isEmpty(); }
   };
   Iterator begin() const { return Iterator(root); }
   std::nullptr_t end() const { return nullptr; }
 };
+
+// Published snapshots can outlive any importing buffer, including a
+// QString::fromRawData view. Regular Qt-owned strings stay implicitly shared.
+inline QString ownedText(QString text) {
+  if (!text.isEmpty() && !text.capacity()) text.detach();
+  return text;
+}
 
 // 【完备性约束】文档版本只有两种片段：初始原文和已写入的不可变内容。
 // 不接受“只知道新增长度”的通知。旧版与新版共享未改的子树；删除后也
@@ -83,22 +114,14 @@ public:
   const QString &original() const { return basis; }
   const OriginRuns &ranges() const { return pieces; }
   [[nodiscard]] bool replace(int at, int removed, QString value);
-  // The two half-open ranges are in different versions. Original slices
-  // advance both cursors, new pieces only advance the current cursor.
+  std::optional<QString> text(int first, int length) const;
   template<class Keep, class Write> void visit(Keep keep, Write write) const {
-    int current = 0;
-    auto gap = [&](int next) {
-      if (next == current) return;
-      auto value = pieces.text(current, next-current);
-      Q_ASSERT(value && value->size() == next-current);
-      write(value.value());
-    };
-    for (const auto run : pieces) {
-      gap(run.start);
-      keep(run.original, run.length);
-      current = run.start+run.length;
+    OriginRuns::Iterator it(pieces.root, true);
+    for (; it != nullptr; ++it) {
+      const auto piece = it.current();
+      if (piece.retained()) keep(piece.original, piece.length);
+      else write(piece.buffer.mid(piece.original, piece.length));
     }
-    gap(length);
   }
 };
 

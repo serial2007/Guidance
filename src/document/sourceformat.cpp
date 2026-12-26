@@ -50,187 +50,350 @@ void Origins::reset(const QString &source, const QString &html) {
   runs = {{0, 0, int(text.size())}};
 }
 
-struct OriginRuns::Node {
-  Tree left, right;
-  Piece value;
-  int height, units;
+struct OriginRuns::Page {
+  // Branches have children and no text, leaves have no children.
+  QVector<Tree> children;
+  QVector<Piece> entries;
+  int height = 0, first = 0, end = 0, units = 0, originals = 0;
 };
 
-int OriginRuns::Tree::height() const { return node ? node->height : 0; }
-OriginRuns::Tree OriginRuns::Tree::left() const {
-  Tree t = node->left;
-  t.shift += shift;
-  return t;
+int OriginRuns::Tree::first() const { return node->first+shift; }
+int OriginRuns::Tree::end() const { return node->end+shift; }
+int OriginRuns::Tree::count() const {
+  return int(node->height ? node->children.size() : node->entries.size());
 }
-OriginRuns::Tree OriginRuns::Tree::right() const {
-  Tree t = node->right;
-  t.shift += shift;
-  return t;
+OriginRuns::Tree OriginRuns::Tree::child(int index) const {
+  auto next = node->children.at(index);
+  next.shift += shift;
+  return next;
 }
-OriginRuns::Piece OriginRuns::Tree::run() const {
-  auto result = node->value;
-  result.start += shift;
-  return result;
+OriginRuns::Piece OriginRuns::Tree::piece(int index) const {
+  auto item = node->entries.at(index);
+  item.start += shift;
+  return item;
 }
-OriginRuns::Tree OriginRuns::make(Tree left, Piece run, Tree right) {
-  const int height = 1 + qMax(left.height(), right.height());
-  const int units = (left.node ? left.node->units : 0) + run.length + (right.node ? right.node->units : 0);
-  return {std::make_shared<Node>(Node{std::move(left), std::move(right), std::move(run), height, units})};
+// First entry whose exclusive upper bound is greater than pos. Sparse
+// legacy format maps can have holes. Complete versions have none.
+int OriginRuns::Tree::lower(int pos) const {
+  int a = 0, b = count();
+  while (a < b) {
+    const int i = a+(b-a)/2;
+    const int past = node->height ? node->children.at(i).end() : node->entries.at(i).end();
+    if (past+shift <= pos) a = i+1;
+    else b = i;
+  }
+  return a;
 }
+OriginRuns::Tree OriginRuns::leaf(QVector<Piece> entries) {
+  if (entries.isEmpty()) return {};
+  Q_ASSERT(entries.size() <= fanout);
+  auto page = std::make_shared<Page>();
+  page->first = page->end = entries.first().start;
+  for (const auto &item : std::as_const(entries)) {
+    Q_ASSERT(item.start >= page->end && item.length > 0);
+    page->end = item.end();
+    page->units += item.length;
+    page->originals += item.retained();
+  }
+  page->entries = std::move(entries);
+  return {std::move(page)};
+}
+OriginRuns::Tree OriginRuns::branch(QVector<Tree> children) {
+  if (children.isEmpty()) return {};
+  if (children.size() == 1) return children.first();
+  Q_ASSERT(children.size() <= fanout);
+  auto page = std::make_shared<Page>();
+  page->first = page->end = children.first().first();
+  page->height = children.first().node->height+1;
+  for (const auto &child : std::as_const(children)) {
+    Q_ASSERT(child.count() >= minimum && child.count() <= fanout);
+    Q_ASSERT(child.node->height+1 == page->height && child.first() >= page->end);
+    page->end = child.end();
+    page->units += child.node->units;
+    page->originals += child.node->originals;
+  }
+  page->children = std::move(children);
+  return {std::move(page)};
+}
+// Bulk loading spreads each level evenly, including the final page.
 OriginRuns::Tree OriginRuns::build(const Run *runs, qsizetype size) {
-  if (!size || (size == 1 && !runs->length))
-    return {};
-  const auto mid = size/2;
-  return make(build(runs, mid), Piece{runs[mid], {}}, build(runs+mid+1, size-mid-1));
-}
-OriginRuns::Tree OriginRuns::balanced(Tree a, Piece r, Tree b) {
-  if (a.height() > b.height()+1) {
-    const auto inner = a.right();
-    if (inner.height() > a.left().height())
-      return make(make(a.left(), a.run(), inner.left()), inner.run(),
-                  make(inner.right(), r, b));
-    return make(a.left(), a.run(), make(inner, r, b));
+  if (!size || (size == 1 && !runs->length)) return {};
+  auto pages = [](qsizetype count) { return (count+fanout-1)/fanout; };
+  QVector<Tree> level;
+  for (auto n = pages(size); n; --n) {
+    const auto count = size/n;
+    QVector<Piece> entries;
+    entries.reserve(count);
+    for (int i = 0; i < count; ++i) entries.append(Piece{*runs++, {}});
+    level.append(leaf(std::move(entries)));
+    size -= count;
   }
-  if (b.height() > a.height()+1) {
-    const auto inner = b.left();
-    if (inner.height() > b.right().height())
-      return make(make(a, r, inner.left()), inner.run(),
-                  make(inner.right(), b.run(), b.right()));
-    return make(make(a, r, inner), b.run(), b.right());
+  while (level.size() > 1) {
+    QVector<Tree> next;
+    qsizetype first = 0;
+    for (auto n = pages(level.size()); n; --n) {
+      const auto count = (level.size()-first)/n;
+      next.append(branch(level.mid(first, count)));
+      first += count;
+    }
+    level = std::move(next);
   }
-  return make(a, r, b);
-}
-OriginRuns::Tree OriginRuns::join(Tree a, Piece r, Tree b) {
-  if (a.height() > b.height()+1)
-    return balanced(a.left(), a.run(), join(a.right(), r, b));
-  if (b.height() > a.height()+1)
-    return balanced(join(a, r, b.left()), b.run(), b.right());
-  return make(a, r, b);
+  return level.first();
 }
 
-// Clip at the two boundaries independently. Entire surviving subtrees
-// retain their original source coordinates and formatting ownership.
-OriginRuns::Tree OriginRuns::prefix(Tree t, int end) {
-  if (!t.node) return {};
-  auto r = t.run();
-  if (r.start >= end) return prefix(t.left(), end);
-  if (r.start + r.length <= end)
-    return join(t.left(), r, prefix(t.right(), end));
-  r.length = end - r.start;
-  return join(t.left(), r, {});
+// Join adjacent roots by opening only the touching spines. At equal
+// height redistribute at most two pages. At different heights the taller
+// root contributes a non-root child (at least half full), so the returned
+// children always satisfy minimum occupancy. A short root may collapse.
+QVector<OriginRuns::Tree> OriginRuns::stitch(Tree a, Tree b) {
+  Q_ASSERT(a.node && b.node && a.end() <= b.first());
+  const int ha = a.node->height, hb = b.node->height;
+  if (!ha && !hb) {
+    QVector<Piece> values;
+    values.reserve(a.count()+b.count());
+    for (int i = 0; i < a.count(); ++i) values.append(a.piece(i));
+    for (int i = 0; i < b.count(); ++i) values.append(b.piece(i));
+    return pack(std::move(values), leaf);
+  }
+  QVector<Tree> children;
+  children.reserve(ha == hb ? a.count()+b.count() : fanout+1);
+  if (ha >= hb)
+    for (int i = 0; i < a.count()-int(ha>hb); ++i) children.append(a.child(i));
+  if (ha > hb) children += stitch(a.child(a.count()-1), b);
+  if (ha < hb) children += stitch(a, b.child(0));
+  if (hb >= ha)
+    for (int i = int(hb>ha); i < b.count(); ++i) children.append(b.child(i));
+  return pack(std::move(children), branch);
 }
-OriginRuns::Tree OriginRuns::suffix(Tree t, int start) {
+OriginRuns::Tree OriginRuns::join(Tree a, Tree b) {
+  if (!a.node) return b;
+  if (!b.node) return a;
+  return branch(stitch(a, b));
+}
+// Split a range at a logical UTF-16 offset. Drop fully covered pages
+// without enumerating them. Only an edge piece can need a new slice.
+OriginRuns::Tree OriginRuns::clip(Tree t, int pos, bool prefix) {
   if (!t.node) return {};
-  auto r = t.run();
-  if (r.start + r.length <= start) return suffix(t.right(), start);
-  if (r.start >= start)
-    return join(suffix(t.left(), start), r, t.right());
-  const int cut = start-r.start;
-  r.start = start;
-  r.original += cut;
-  r.length -= cut;
-  return join({}, r, t.right());
+  if (pos <= t.first()) return prefix ? Tree{} : t;
+  if (pos >= t.end()) return prefix ? t : Tree{};
+  const int i = t.lower(pos);
+  Q_ASSERT(i < t.count());
+  if (!t.node->height) {
+    QVector<Piece> entries;
+    entries.reserve(t.count());
+    if (prefix) {
+      for (int n = 0; n < i; ++n) entries.append(t.piece(n));
+      auto last = t.piece(i);
+      if (last.start < pos) {
+        last.length = pos-last.start;
+        entries.append(last);
+      }
+    } else {
+      auto first = t.piece(i);
+      const int skip = qMax(0, pos-first.start);
+      first.start += skip;
+      first.original += skip;
+      first.length -= skip;
+      entries.append(first);
+      for (int n = i+1; n < t.count(); ++n) entries.append(t.piece(n));
+    }
+    return leaf(std::move(entries));
+  }
+  auto part = clip(t.child(i), pos, prefix);
+  QVector<Tree> kept;
+  kept.reserve(t.count());
+  const bool direct = part.node && part.node->height+1 == t.node->height && part.count() >= minimum;
+  if (direct && !prefix) kept.append(part);
+  for (int n = prefix ? 0 : i+1; n < (prefix ? i : t.count()); ++n) kept.append(t.child(n));
+  if (direct && prefix) kept.append(part);
+  if (direct) return branch(std::move(kept));
+  auto whole = branch(std::move(kept));
+  return prefix ? join(whole, part) : join(part, whole);
 }
 OriginRuns::Piece OriginRuns::edge(Tree t, bool last) {
-  while (true) {
-    auto next = last ? t.right() : t.left();
-    if (!next.node) return t.run();
-    t = std::move(next);
-  }
+  while (t.node->height) t = t.child(last ? t.count()-1 : 0);
+  return t.piece(last ? t.count()-1 : 0);
 }
-OriginRuns::Tree OriginRuns::splice(Tree tree, int pos, int removed, int added, QString buffer) {
-  if ((!removed && !added) || (!tree.node && buffer.isEmpty())) return tree;
-  auto a = prefix(tree, pos);
-  auto b = suffix(tree, pos + removed);
-  b.shift += added - removed;
+OriginRuns::Tree OriginRuns::splice(Tree t, int pos, int removed, int added, const QString &buffer) {
+  if ((!removed && !added) || (!t.node && buffer.isEmpty())) return t;
+  const int end = pos+removed, shift = added-removed;
+  // Descend once to the lowest page owning both seams. A deletion also
+  // needs both neighbours, since a split original may become contiguous.
+  if (!t.node || !t.node->height) {
+    QVector<Piece> items;
+    const int count = t.node ? t.count() : 0;
+    items.reserve(count+2);
+    const int first = count ? t.lower(pos) : 0;
+    for (int n = 0; n < first; ++n) items.append(t.piece(n));
+    if (first < count) {
+      auto a = t.piece(first);
+      if (a.start < pos) {
+        a.length = pos-a.start;
+        items.append(a);
+      }
+    }
+    if (!buffer.isEmpty()) items.append(Piece{{pos, 0, added}, buffer});
+    for (int n = count ? t.lower(end) : 0; n < count; ++n) {
+      auto b = t.piece(n);
+      const int skip = qMax(0, end-b.start);
+      b.start += shift+skip;
+      b.original += skip;
+      b.length -= skip;
+      if (!added && !items.isEmpty() && items.last().adjacent(b)) items.last().length += b.length;
+      else items.append(b);
+    }
+    if (items.size() <= fanout) return leaf(std::move(items));
+    return branch(pack(std::move(items), leaf));
+  }
+  const int i = qMin(t.lower(pos), t.count()-1);
+  const auto child = t.child(i);
+  if ((added && (i == t.count()-1 || end <= child.end())) ||
+      (!added && pos > child.first() && end < child.end())) {
+    auto part = splice(child, pos, removed, added, buffer);
+    if (part.node && part.node->height == child.node->height && part.count() >= minimum) {
+      auto children = t.node->children;
+      part.shift -= t.shift;
+      children[i] = std::move(part);
+      if (shift)
+        for (int n = i+1; n < children.size(); ++n) children[n].shift += shift;
+      auto result = branch(std::move(children));
+      result.shift = t.shift;
+      return result;
+    }
+    // A split returns a new two-child root. Absorb it into the parent.
+    if (part.node && part.node->height == t.node->height) {
+      QVector<Tree> children;
+      children.reserve(t.count()+part.count()-1);
+      for (int n = 0; n < i; ++n) children.append(t.child(n));
+      for (int n = 0; n < part.count(); ++n) children.append(part.child(n));
+      for (int n = i+1; n < t.count(); ++n) {
+        auto next = t.child(n);
+        next.shift += shift;
+        children.append(next);
+      }
+      return branch(pack(std::move(children), branch));
+    }
+    // A deficient child borrows or merges through the same join as a
+    // range spanning several children. Reuse all untouched siblings.
+    QVector<Tree> left, right;
+    for (int n = 0; n < i; ++n) left.append(t.child(n));
+    for (int n = i+1; n < t.count(); ++n) {
+      auto next = t.child(n);
+      next.shift += shift;
+      right.append(next);
+    }
+    return join(join(branch(std::move(left)), part), branch(std::move(right)));
+  }
+  auto left = clip(t, pos, true);
+  auto right = clip(t, end, false);
+  if (right.node) right.shift += added-removed;
+  Tree middle;
   if (!buffer.isEmpty()) {
     Q_ASSERT(buffer.size() == added);
-    return join(a, Piece{{pos, 0, added}, std::move(buffer)}, b);
+    middle = leaf({Piece{{pos, 0, added}, buffer}});
+  } else if (!added && left.node && right.node) {
+    auto a = edge(left, true);
+    const auto b = edge(right, false);
+    // Never coalesce equal-looking text from different owners.
+    if (a.adjacent(b)) {
+      left = clip(left, a.start, true);
+      right = clip(right, b.end(), false);
+      a.length += b.length;
+      middle = leaf({std::move(a)});
+    }
   }
-  if (!a.node || !b.node) return a.node ? a : b;
-  auto tail = edge(a, true);
-  const auto head = edge(b, false);
-  if (tail.start + tail.length == head.start && tail.original + tail.length == head.original &&
-      tail.buffer.constData() == head.buffer.constData()) {
-    tail.length += head.length;
-    b = suffix(b, head.start + head.length);
-  }
-  return join(prefix(a, tail.start), tail, b);
+  return join(join(left, middle), right);
 }
 void OriginRuns::replace(int pos, int removed, int added) {
-  root = splice(root, pos, removed, added);
-  authored = splice(authored, pos, removed, added);
+  root = splice(root, pos, removed, added, {});
 }
 void OriginRuns::replace(int pos, int removed, QString inserted) {
-  // QString::fromRawData does not retain the caller's backing buffer.
-  if (!inserted.isEmpty() && !inserted.capacity()) inserted.detach();
   const int size = int(inserted.size());
-  auto kept = splice(root, pos, removed, size);
-  auto written = splice(authored, pos, removed, size, std::move(inserted));
-  root = std::move(kept);
-  authored = std::move(written);
+  root = splice(root, pos, removed, size, ownedText(std::move(inserted)));
 }
-bool OriginRuns::read(Tree t, int &at, int end, QString &out) {
+bool OriginRuns::read(Tree t, int &at, int end, QString &out, const QString *basis) {
   if (!t.node || at == end) return true;
-  const auto r = t.run();
-  if (at < r.start && !read(t.left(), at, end, out)) return false;
-  if (at == end) return true;
-  if (at < r.start) return false;
-  if (at < r.start+r.length) {
-    const int past = qMin(end, r.start+r.length);
-    out += QStringView(r.buffer).sliced(r.original+at-r.start, past-at);
-    at = past;
+  for (int i = t.lower(at); i < t.count() && at < end; ++i) {
+    if (t.node->height) {
+      if (!read(t.child(i), at, end, out, basis)) return false;
+    } else {
+      const auto r = t.piece(i);
+      if (at < r.start || (!basis && r.retained())) return false;
+      const int past = qMin(end, r.end());
+      const auto &buffer = r.retained() ? *basis : r.buffer;
+      out += QStringView(buffer).sliced(r.original+at-r.start, past-at);
+      at = past;
+    }
   }
-  return at == end || read(t.right(), at, end, out);
+  return true;
 }
 std::optional<QString> OriginRuns::text(int first, int length) const {
   if (first < 0 || length < 0 || length > (std::numeric_limits<int>::max)()-first) return {};
   QString result;
   const int end = first+length;
-  if (!read(authored, first, end, result) || first != end) return {};
-  Q_ASSERT(result.size() == length);
+  if (!read(root, first, end, result, nullptr) || first != end) return {};
   return result;
 }
-int OriginRuns::covered() const {
-  return (root.node ? root.node->units : 0) + (authored.node ? authored.node->units : 0);
+int OriginRuns::covered() const { return root.node ? root.node->units : 0; }
+bool OriginRuns::isEmpty() const { return !root.node || !root.node->originals; }
+std::optional<OriginRuns::Piece> OriginRuns::lookup(Tree t, int pos) {
+  if (!t.node || pos < t.first() || pos >= t.end()) return {};
+  while (t.node->height) t = t.child(t.lower(pos));
+  const auto part = t.piece(t.lower(pos));
+  if (pos < part.start) return {};
+  return part;
 }
 OriginRuns::Run OriginRuns::containing(int pos) const {
-  auto t = root;
-  while (t.node) {
-    const auto r = t.run();
-    if (pos < r.start) t = t.left();
-    else if (pos >= r.start + r.length) t = t.right();
-    else return r;
-  }
+  const auto r = lookup(root, pos);
+  if (r && r->retained()) return *r;
   return {0, -1, 0};
 }
 bool OriginRuns::intact(int length) const {
   if (!length) return true;
-  if (root.height() != 1) return false;
-  const auto r = root.run();
-  return !r.start && !r.original && r.length == length;
+  if (!root.node || root.node->originals != 1) return false;
+  const auto r = containing(0);
+  return !r.original && r.length == length;
 }
-void OriginRuns::Iterator::descend(Tree t) {
-  while (t.node) {
-    path.append(t);
-    t = t.left();
+OriginRuns::Iterator::Iterator(Tree tree, bool all) : includeInput(all) {
+  if (tree.node) path.append(Level{tree, 0});
+  advance();
+}
+void OriginRuns::Iterator::advance() {
+  while (!path.isEmpty()) {
+    auto &level = path.last();
+    if (level.index == level.tree.count()) {
+      path.removeLast();
+    } else if (level.tree.node->height) {
+      auto child = level.tree.child(level.index++);
+      if (includeInput || child.node->originals) path.append(Level{std::move(child), 0});
+    } else if (includeInput || level.tree.piece(level.index).retained()) {
+      break;
+    } else ++level.index;
   }
 }
 
-PieceText::PieceText(QString text) : basis(std::move(text)), length(int(basis.size())) {
-  if (!basis.isEmpty() && !basis.capacity()) basis.detach();
+PieceText::PieceText(QString text) : basis(ownedText(std::move(text))), length(int(basis.size())) {
   pieces = {{0, 0, length}};
 }
 bool PieceText::boundary(int at) const {
   if (!at || at == length) return true;
   auto unit = [&](int i) -> QChar {
-    const auto r = pieces.containing(i);
-    if (r.length) return basis.at(r.original + i-r.start);
-    return pieces.text(i, 1).value().at(0);
+    const auto r = OriginRuns::lookup(pieces.root, i);
+    Q_ASSERT(r);
+    return (r->retained() ? basis : r->buffer).at(r->original + i-r->start);
   };
   const auto a = unit(at-1);
   if (a.isHighSurrogate()) return !unit(at).isLowSurrogate();
   return a != u'\r' || unit(at) != u'\n';
+}
+std::optional<QString> PieceText::text(int first, int size) const {
+  if (first < 0 || size < 0 || first > length || size > length-first ||
+      !boundary(first) || !boundary(first+size)) return {};
+  QString result;
+  result.reserve(size);
+  const int end = first+size;
+  if (!OriginRuns::read(pieces.root, first, end, result, &basis) || first != end) return {};
+  return result;
 }
 bool PieceText::replace(int at, int removed, QString value) {
   if (at < 0 || removed < 0 || at > length || removed > length-at ||

@@ -11,7 +11,9 @@ namespace SourceEdit {
 class Encoded final {
   friend class Version;
   QByteArray data;
-  explicit Encoded(QByteArray bytes) : data(std::move(bytes)) {}
+  explicit Encoded(QByteArray bytes) : data(std::move(bytes)) {
+    if (!data.isEmpty() && !data.capacity()) data.detach();
+  }
 public:
   const QByteArray &bytes() const { return data; }
 };
@@ -23,7 +25,8 @@ class Version final {
   SourceFormat::PieceText spelling;
   Version(const QString &text, const QString &rich, const SourceFormat::PieceText &pieces)
       : source(text), cache(rich), spelling(pieces) { Q_ASSERT(spelling.size() == text.size()); }
-  Version(const QString &text, const QString &rich) : source(text), cache(rich), spelling(text) {}
+  Version(const QString &text, const QString &rich)
+      : source(SourceFormat::ownedText(text)), cache(SourceFormat::ownedText(rich)), spelling(source) {}
 public:
   const QString &text() const { return source; }
   const QString &rich() const { return cache; }

@@ -164,6 +164,7 @@ struct OriginDraft {
       }
       range(start, i-start);
     }
+    check(runs.covered() == size() - owner.count(Unknown), "covered units exclude length-only holes");
     check(!(it != runs.end()) && runs.isEmpty() == !originals &&
           runs.intact(originalSize) == intact, "insertions do not count as original runs");
     check(!runs.containing(-1).length && !runs.containing(size()).length, "original range bounds");
@@ -235,6 +236,60 @@ static void insertedOrigins() {
     check(draft.runs.isEmpty() && !draft.runs.text(0, 1), "clear discards inserted pieces");
   }
   for (const auto &snapshot : std::as_const(history)) snapshot.verify();
+}
+
+static void piecePages() {
+  using SourceFormat::PieceText;
+  auto verify = [](const PieceText &tree, const QString &flat) {
+    QString visited;
+    tree.visit([&](int at, int count) { visited += QStringView(tree.original()).sliced(at, count); },
+               [&](const QString &input) { visited += input; });
+    check(visited == flat && tree.size() == flat.size() && tree.ranges().covered() == tree.size() &&
+          tree.text(0, tree.size()) == flat, "piece traversal and lookup match flat text");
+    for (int at = 0; at < tree.size(); at += 127) {
+      const int count = qMin(271, tree.size()-at);
+      check(tree.text(at, count) == flat.mid(at, count), "lookup crosses page boundaries");
+    }
+  };
+  // Repeatedly split leaves and inner pages, then remove just the new
+  // pieces. Across a page seam the original neighbours must rejoin too.
+  constexpr int n = 4097;
+  const QString original(n, 'a');
+  PieceText live(original);
+  QString flat = original;
+  for (int i = 0; i < n; ++i) {
+    const QString patch(1, QChar('A'+i%26));
+    check(live.replace(2*i, 0, patch), "split a source run");
+    flat.insert(2*i, patch);
+    if (i < 33 || i%257 == 0) verify(live, flat);
+  }
+  const auto snapshot = live;
+  const auto interleaved = flat;
+  auto it = live.ranges().begin();
+  for (int i = 0; i < n; ++i) {
+    check(live.replace(i, 1, {}), "erase one inserted piece");
+    check(it != nullptr && (*it).start == 2*i+1 && (*it).original == i && (*it).length == 1,
+          "iterator retains the pre-merge version");
+    ++it;
+  }
+  check(!(it != nullptr) && live.ranges().intact(n), "coalesced source after page merges");
+  verify(live, original);
+  live = snapshot;
+  while (!flat.isEmpty()) {
+    const int count = qMin(513, int(flat.size()));
+    const int start = (int(flat.size())-count)/2;
+    check(live.replace(start, count, {}), "remove whole pages across a seam");
+    flat.remove(start, count);
+    verify(live, flat);
+  }
+  QChar borrowed[] = {u'\r', u'\n', u'x'};
+  check(live.replace(0, 0, QString::fromRawData(borrowed, 3)), "rebuild empty root");
+  borrowed[2] = u'y';
+  check(live.replace(3, 0, QStringLiteral("🌱")), "append after empty root rebuild");
+  check(!live.replace(1, 0, {}) && !live.replace(3, 1, {}) && !live.text(0, 1) &&
+        !live.text(4, 1) && !live.text(-1, 1) && !live.text(0, 6), "reject split CRLF, surrogate and invalid bounds");
+  verify(live, QStringLiteral("\r\nx🌱"));
+  verify(snapshot, interleaved);
 }
 
 static void deferredEdits() {
@@ -390,6 +445,7 @@ int run(int argc, char **argv) {
   sourceSplices();
   originSplices();
   insertedOrigins();
+  piecePages();
   deferredEdits();
   closedListHistory();
   listHistory();
