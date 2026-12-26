@@ -53,6 +53,39 @@ static void clippedInput() {
   check(clipped && spelling.isDetached() && marked.text(3, 2) == QStringLiteral("rd") &&
         !marked.description(*clipped), "partial input releases whole spelling");
 }
+static void replayStorage() {
+  auto exercise = [](auto &view, bool raw) {
+    const auto initial = QStringLiteral("first\nlast");
+    view.setPlainText(initial);
+    auto *doc = view.document();
+    UndoHistory history;
+    history.bind(doc, raw ? &initial : nullptr);
+    history.setLimits(1, 1);
+    const auto inserted = QStringLiteral("a long line of text\n").repeated(512);
+    QTextCursor c(doc);
+    c.insertText(inserted);
+    const int steps = doc->availableUndoSteps();
+    check(steps > 0 && !history.step(&view, true) && doc->availableUndoSteps() == steps,
+          "rejected replay disturbed native input");
+    int native = 0;
+    QObject::connect(doc, &QTextDocument::undoCommandAdded, &history, [&] { ++native; });
+    for (int cycle = 0; cycle < 4; ++cycle) {
+      check(history.step(&view, false) && doc->toPlainText() == initial &&
+            !history.canUndo() && history.canRedo(), "undo one complete insertion");
+      check(history.step(&view, true) && doc->toPlainText() == inserted + initial &&
+            history.canUndo() && !history.canRedo(), "redo one complete insertion");
+      check(!native && !doc->availableUndoSteps() && doc->isUndoRedoEnabled(),
+            "replay grew a second undo stack");
+    }
+    QTextCursor(doc).insertText("!");
+    check(native && history.step(&view, false) && doc->toPlainText() == inserted + initial,
+          "first input after replay lost its undo boundary");
+  };
+  Rendering::ViewportControl<QTextEdit> body;
+  Rendering::ViewportControl<QPlainTextEdit> source;
+  exercise(body, false);
+  exercise(source, true);
+}
 static void deferredParagraphs() {
   for (int depth : {0, 1, 50}) {
     Rendering::ViewportControl<QTextEdit> view;
@@ -111,6 +144,7 @@ int run(int argc, char **argv) {
   dataDirectory() = root.path();
   initializePreferences(preferences());
   clippedInput();
+  replayStorage();
   deferredParagraphs();
   const QByteArray original = "**CSMA/CD（带冲突检测的载波监听多路访问）\\*\\*  \r\n\r\n末行\n尾部";
   const auto path = root.filePath("main/Root/README.md");

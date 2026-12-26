@@ -1326,6 +1326,12 @@ public:
     StepRanges notified;
     {
       QScopedValueRollback<StepRanges *> capture(restoringRanges, hasEndpoint ? &notified : nullptr);
+      // transfer has already captured the inverse. Native replay would
+      // retain a second copy of every restored fragment outside our limits.
+      const auto target = doc;
+      const bool native = target->isUndoRedoEnabled();
+      if (native) target->setUndoRedoEnabled(false);
+      const auto resume = qScopeGuard([&] { if (native && target) target->setUndoRedoEnabled(true); });
       restore(state);
       if (state.siblings)
         for (const auto &part : *state.siblings)
