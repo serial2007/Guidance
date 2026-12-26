@@ -16,6 +16,7 @@ struct Summary {
     NativeLayout = 524288, NonBody = 1048576, HasCharacters = 2097152, ListItem = 4194304
   };
   unsigned every = ~0u, any = 0;
+  int nonSpace = 0;
   QString family;
   std::optional<QTextCharFormat> face;
   double minSize = 0, maxSize = 0;
@@ -49,6 +50,7 @@ struct Summary {
     auto out = *this;
     out.every &= b.every;
     out.any |= b.any;
+    out.nonSpace += b.nonSpace;
     out.size(b.minSize);
     out.size(b.maxSize);
     if (b.face)
@@ -149,7 +151,8 @@ class BlockSummary : private RankTree<Summary> {
     if (LayoutTrace::current)
       LayoutTrace::current->summaryRows += length;
     return buildRange(length, [&] {
-      const auto result = Summary::read(b, {b.position(), b.position()+b.length()});
+      auto result = Summary::read(b, {b.position(), b.position()+b.length()});
+      for (const auto ch : b.text()) result.nonSpace += !ch.isSpace();
       b = b.next();
       return result;
     });
@@ -176,6 +179,7 @@ class BlockSummary : private RankTree<Summary> {
     matching(t->right, n+1, flags, visit);
   }
 public:
+  int nonSpace(int first, int end) const { return query(tree, first, end).nonSpace; }
   bool any(unsigned flags) const { return (sum(tree).any & flags) != 0; }
   void reset(const QTextDocument *d) {
     doc = d;

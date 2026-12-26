@@ -540,9 +540,9 @@ class WritingPage : public Rendering::ViewportControl<QTextEdit> {
         continue;
       // Qt's frame starts at the first cell's text, while its width
       // includes the frame margins. Hit-test the actual collapsed grid.
-      const auto format = table->format();
+      const auto &format = geometry.format;
       const auto &widths = geometry.columns;
-      const auto first = table->cellAt(0, 0).format().toTableCellFormat();
+      const auto &first = geometry.firstCell;
       const auto leftPad = first.hasProperty(QTextFormat::TableCellLeftPadding)
                                ? first.leftPadding() : format.cellPadding();
       const double left = frame.left() - leftPad - 1.5;
@@ -2098,6 +2098,14 @@ public:
   }
   bool finishLocalRestore() {
     const auto &ranges = history.restoredBlocks;
+    // A divider replay leaves all text and paragraph formats intact.
+    // Refit the projected table just as on release, without restyling
+    // other frames and reporting their layout damage as a new edit.
+    if (surface.windowed() && ranges.size() == 1 && ranges.first().geometry) {
+      surface.reproject();
+      viewport()->update();
+      return true;
+    }
     if (!surface.windowed() || ranges.isEmpty() || forceFullRelayout ||
         codeCheckTimer.isActive() || surface.visibleBlocks().end == 0)
       return false;
@@ -6254,7 +6262,13 @@ public:
       bool horizontal = false;
       if (tableBoundaryAt(pos, &table, &index, &horizontal, &dragStartWidths)) {
         dragMode = TableResize;
-        history.setResizing(true);
+        auto at = textCursor();
+        if (!at.hasSelection() && at.currentTable() != table) {
+          at = cursorForPosition(pos);
+          if (at.currentTable() != table)
+            at = table->cellAt(horizontal ? index-1 : 0, horizontal ? 0 : index-1).firstCursorPosition();
+        }
+        history.setResizing(true, at);
         dragTable = table;
         dragStartPos = pos;
         dragTableHorizontal = horizontal;

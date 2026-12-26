@@ -713,7 +713,24 @@ class NotebookWindow : public QMainWindow {
       return false;
     return markdownFileMode ? markdownConflict : currentEntry() && currentEntry()->externalConflict;
   }
+  QString currentBodyPath() const {
+    if (active == recentPage) return {};
+    if (markdownFileMode) return markdownFilePath;
+    const auto rel = activeFile();
+    return rel.isEmpty() ? QString() : QFileInfo(path).absoluteDir().absoluteFilePath(rel);
+  }
+  void updateRevealAction(bool checkDisk = false) {
+    auto *action = text->fileActions().revealCurrent;
+    const auto file = currentBodyPath();
+    const auto tip = QDir::toNativeSeparators(file);
+    // Do not poll the filesystem during typing. Recheck when opening the
+    // menu, including after Save As or an external move.
+    if (!checkDisk && action->statusTip() == tip) return;
+    action->setStatusTip(tip);
+    action->setEnabled(!file.isEmpty() && QFileInfo(file).isFile());
+  }
   void updateContentTitle(bool editing = false) {
+    updateRevealAction();
     text->fileActions().resolveConflict->setVisible(currentConflict());
     if (active == recentPage) {
       setWindowTitle("最近的文件 - Guidance");
@@ -2840,10 +2857,8 @@ class NotebookWindow : public QMainWindow {
           indexStamp = {};
       }
     }
-    if (active == recentPage || (markdownFileMode ? markdownFilePath : activeFile()).isEmpty())
-      return;
-    const auto dir = QFileInfo(path).absoluteDir();
-    const auto body = markdownFileMode ? markdownFilePath : dir.filePath(activeFile());
+    const auto body = currentBodyPath();
+    if (body.isEmpty()) return;
     const auto style = MdStore::richFile(body);
     const bool bodyChanged = bodyStamp.update(body);
     if (styleStamp.update(style) || bodyChanged) {
@@ -4173,6 +4188,12 @@ public:
     text->setupDataLocation([this](const QString &dir) { return openNotebook(dir); });
     {
       const auto &files = text->fileActions();
+      if (auto *fileMenu = qobject_cast<QMenu *>(files.revealCurrent->parent()))
+        connect(fileMenu, &QMenu::aboutToShow, this, [this] { updateRevealAction(true); });
+      connect(files.revealCurrent, &QAction::triggered, this, [this] {
+        const auto file = currentBodyPath();
+        if (!file.isEmpty()) FileManager::reveal(this, file);
+      });
       connect(files.openFolder, &QAction::triggered, this, [this] {
         const auto dir = QFileDialog::getExistingDirectory(this, "打开文件夹",
             folderView ? folderRoot : QFileInfo(path).absolutePath());

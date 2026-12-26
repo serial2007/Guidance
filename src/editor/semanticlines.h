@@ -23,7 +23,7 @@ struct Lines {
   QString storage;
   quint64 id = 0;
   int offset = 0;
-  int rows = 0, units = 0, blanks = 0;
+  int rows = 0, units = 0, blanks = 0, nonSpace = 0;
   int ticks = 0, tildes = 0;
   bool specialSeparators = false;
   // A subtree is a transfer function on the incoming fence. Keep the
@@ -55,6 +55,7 @@ struct Lines {
     out.rows = rows+b.rows;
     out.units = units+b.units;
     out.blanks = blanks+b.blanks;
+    out.nonSpace = nonSpace+b.nonSpace;
     out.specialSeparators = specialSeparators || b.specialSeparators;
     out.ticks = qMax(ticks,b.ticks);
     out.tildes = qMax(tildes,b.tildes);
@@ -84,6 +85,8 @@ struct Lines {
   // must still be verified by the importer before projecting a section.
   void classify() {
     const auto s = view();
+    nonSpace = 0;
+    for (const auto ch : s) nonSpace += !ch.isSpace();
     // QTextDocument::toPlainText normalizes these characters. Only a
     // snapshot containing one needs to be read back after first attachment.
     specialSeparators = s.contains(u'\u00a0') || s.contains(u'\u2028') ||
@@ -214,6 +217,7 @@ public:
     tree = build(text);
   }
   int rows() const { return count(tree); }
+  int nonSpace(int first, int end) const { return query(tree, first, end).nonSpace; }
   int length() const { return units(tree)-1; }
   bool plainRoundTrip() const { return tree && !tree->total.specialSeparators; }
   // The reader and its views borrow this index until the next mutation.

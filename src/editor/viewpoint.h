@@ -991,18 +991,14 @@ public:
   }
   // 列边界命中和拖动必须取自同一个已发布的可见表格。逻辑表格保留
   // 作者的百分比/自动列宽，不能把它们当作像素，也不能为命中预排屏外行。
-  struct TableGeometry {
-    QRectF frame;
-    QList<int> columns;
-  };
   TableGeometry tableGeometry(QTextTable *table) const {
     if (!body || !table || table->document() != document() || publishing()) return {};
     TableGeometry grid;
     if (const auto *layout = readLayout()) {
-      grid.frame = layout->tableBounds(table, &grid.columns);
+      grid.frame = layout->tableBounds(table, &grid);
     } else {
       grid.frame = document()->documentLayout()->frameBoundingRect(table);
-      grid.columns = Markdown::widths(table);
+      grid.read(table);
     }
     if (grid.frame.isEmpty() || grid.columns.size() != table->columns() ||
         grid.columns.contains(0)) return {};

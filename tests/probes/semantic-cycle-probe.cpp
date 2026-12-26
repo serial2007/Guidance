@@ -469,6 +469,91 @@ int run(int argc, char **argv) {
         grid->cellAt(1, 1).lastCursorPosition().charFormat().fontWeight() >= QFont::Bold &&
         grid->cellAt(2, 1).lastCursorPosition().block().text() == "🚀t",
         "reopened table lost text, emoji or emphasis");
+  // Scrolling with the mouse does not move the insertion cursor. Switching
+  // views must map the top line separately, even with repeated paragraphs
+  // and different numbers of Markdown lines and body blocks per section.
+  QString repeatedSections;
+  for (int i = 430; i < 490; ++i)
+    repeatedSections += QStringLiteral(
+        "### 0%1　缓存替换 · CACHE\n\n重复文字 **FCFS** 和公式 $x+y$。\n\n"
+        "- [ ] 复核事件\n- [x] 保留时间\n\n"
+        "| 编号 | 信号 | 结果 |\n|---|:---:|---:|\n"
+        "| 0%1-A | $V_{OH}$ | 3.30 V |\n| 0%1-B | $V_{IL}$ | 0.80 V |\n\n"
+        "<ruby>処理<rt>しょり</rt></ruby>と<ruby>速度<rt>そくど</rt></ruby>\n\n"
+        "~~~cpp\nint x = 1;\n~~~\n\n").arg(i);
+  repeatedSections += "\n## 跨屏长表\n\n| 行号 | 通道 | 样本 | 说明 |\n|---:|:---:|---:|---|\n";
+  for (int n = 1; n <= 500; ++n)
+    repeatedSections += QStringLiteral("| A-%1 | 12 | 3567 | 测量值已记录 |\n").arg(n, 4, 10, QChar('0'));
+  open(repeatedSections);
+  const QString title = QStringLiteral("0464　缓存替换");
+  const auto target = page->document()->find(title);
+  check(!target.isNull(), "mixed view anchor fixture");
+  for (int scenario : {0, 1, 2}) {
+    const auto caret = scenario ? target.block().next() : page->document()->begin();
+    const auto edge = scenario == 2 ? target.block().next() : target.block();
+    position(caret.position(), caret.position());
+    page->alignToViewportTop(QTextCursor(edge), 0);
+    auto top = [&](auto *view) {
+      app.processEvents();
+      view->viewport()->grab();
+      const auto line = view->cursorForPosition({2, 2}).block();
+      const auto expected = editor->inSource()
+          ? source->document()->find(title).blockNumber() + (scenario == 2 ? 2 : 0)
+          : edge.blockNumber();
+      check(line.blockNumber() == expected && qAbs(view->cursorRect(QTextCursor(line)).top()) <= 1,
+            "switch moved the first visible section or its first line");
+    };
+    top(page);
+    for (int cycle = 0; cycle < 3; ++cycle) {
+      editor->showSource(true);
+      check(editor->inSource(), "mixed document did not open source");
+      top(source);
+      editor->showSource(false);
+      check(!editor->inSource(), "mixed document did not return to body");
+      top(page);
+      check(page->textCursor().block() == caret && !editor->hasPendingEdits(),
+            "view anchoring replaced the independent caret or edited the document");
+    }
+  }
+  // All 500 payloads are identical. Both the row and the selected column
+  // must survive independently of the leftmost visible cell.
+  auto *large = page->document()->find("A-0257").currentTable();
+  check(large && large->rows() == 501, "long table anchor fixture");
+  const auto value = large->cellAt(257, 2);
+  position(value.lastPosition(), value.firstPosition());
+  page->alignToViewportTop(value.firstCursorPosition(), 0);
+  for (int cycle = 0; cycle < 3; ++cycle) {
+    editor->showSource(true);
+    app.processEvents();
+    const auto raw = source->textCursor();
+    check(source->cursorForPosition({2, 2}).block().text().contains("A-0257") &&
+          raw.block().text().contains("A-0257") && raw.selectedText() == "3567" &&
+          raw.position() < raw.anchor(), "table selection or reading row drifted in source");
+    editor->showSource(false);
+    app.processEvents();
+    const auto rich = page->textCursor();
+    check(page->cursorForPosition({2, 2}).block().text() == "A-0257" &&
+          rich.position() == value.firstPosition() && rich.anchor() == value.lastPosition() &&
+          !editor->hasPendingEdits(), "table reading position or reversed selection lost");
+  }
+  // One unwrapped source row cannot express the exact clipped line in the
+  // middle of a paragraph. A return without scrolling must be reversible.
+  const auto wide = QStringLiteral("不要丢失这一段的阅读位置，尤其是部分露出的首行。").repeated(12);
+  open(QStringLiteral("anchor\n\n").repeated(120) + wide + "\n\n" +
+       QStringLiteral("after\n\n").repeated(120));
+  auto middle = page->document()->find(wide);
+  check(!middle.isNull(), "wrapped reading anchor fixture");
+  middle.setPosition(middle.selectionStart()+155);
+  page->alignToViewportTop(middle, -5);
+  app.processEvents();
+  const auto clipped = page->cursorRect(middle);
+  check(clipped.top() == -5, "wrapped line not clipped");
+  editor->showSource(true);
+  app.processEvents();
+  check(source->cursorForPosition({2,2}).block().text() == wide, "wrapped paragraph mapped to another row");
+  editor->showSource(false);
+  app.processEvents();
+  check(page->cursorRect(middle) == clipped, "return from one source row lost the exact body line");
   return 0;
 }
 } // namespace semantic_cycle_probe

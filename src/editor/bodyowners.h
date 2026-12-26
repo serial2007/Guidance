@@ -1,6 +1,7 @@
 #pragma once
 #include "document/sourceformat.h"
 #include "document/fenceboundary.h"
+#include "document/tablecss.h"
 #include "editor/blocksummary.h"
 
 namespace Logical {
@@ -19,8 +20,8 @@ private:
   // Record ordinal pairs only where every nonempty body line has exactly
   // one source row. The actual row is checked again at the insertion seam.
   // In particular, a repeated line cannot borrow an equal neighbour.
-  void bindLines(QStringView raw, QStringView body) {
-    lines.clear();
+  void bindLines(QStringView raw, QStringView body, int x = 0, int y = 0) {
+    const auto checkpoint = lines.size();
     auto next = [](QStringView input, int &at) -> std::optional<Slice> {
       while (at < input.size()) {
         const int start = at;
@@ -31,7 +32,6 @@ private:
       }
       return {};
     };
-    int x = 0, y = 0;
     int delimiter = 0;
     while (auto left = next(raw, x)) {
       const auto line = raw.sliced(left->first, left->last-left->first);
@@ -40,11 +40,23 @@ private:
       const int previous = delimiter;
       RawCode::FenceBoundary::read(line).consume(delimiter);
       if (previous != delimiter) continue;
+      if (!delimiter && (line.trimmed().startsWith(u"$$") || line.trimmed().startsWith(u"\\["))) {
+        const auto text = line.trimmed();
+        const auto close = text.startsWith(u"$$") ? QStringView(u"$$") : QStringView(u"\\]");
+        if (text.indexOf(close, 2) < 0) {
+          const int last = int(raw.indexOf(close, x));
+          if (last >= 0) {
+            const auto lf = raw.indexOf(u'\n', last+2);
+            left->last = int(lf < 0 ? raw.size() : lf);
+            x = left->last+1;
+          }
+        }
+      }
       const auto right = next(body, y);
-      if (!right) { lines.clear(); return; }
+      if (!right) { lines.resize(checkpoint); return; }
       lines.append({*right, *left});
     }
-    if (next(body, y)) lines.clear();
+    if (next(body, y)) lines.resize(checkpoint);
   }
 public:
   std::optional<Line> lineAt(int body) const {
@@ -74,6 +86,22 @@ public:
           frames.insert(t->firstPosition()-1, i);
         }
       }
+    }
+    // A table is an exact synchronisation point. Neither the number of
+    // paragraphs in a cell nor the adjacent hidden CSS affects the next
+    // prose range. An unpaired interval cannot shift another interval.
+    if (!tables.isEmpty() && frames.size() == tables.size()) {
+      int x = 0, y = 0;
+      for (int i = 0; i < tables.size(); ++i) {
+        const auto grid = index.tables.at(i);
+        const int left = TableCss::attached(source, index.starts.at(grid.first)).first;
+        const int right = tables.at(i)->firstPosition()-1;
+        if (left >= x && right >= y)
+          bindLines(QStringView(source).first(left), body.first(right), x, y);
+        x = index.starts.at(grid.first+grid.rows+1);
+        y = tables.at(i)->lastPosition()+1;
+      }
+      bindLines(source, body, x, y);
     }
     if (lists) {
       int i = 0;

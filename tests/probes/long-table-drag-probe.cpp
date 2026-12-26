@@ -25,6 +25,20 @@ static QList<int> borders(QWidget *view, int y) {
   return result;
 }
 
+static int rowBottom(QWidget *view, const QList<int> &edges, int y) {
+  const auto image = view->grab().toImage();
+  const auto dpr = image.devicePixelRatio();
+  const int left = qRound((edges.first()+4)*dpr), right = qRound((edges.last()-4)*dpr);
+  for (int row = qRound((y+4)*dpr); row < image.height(); ++row) {
+    int ink = 0;
+    for (int x = left; x < right; ++x)
+      ink += qGray(image.pixel(x, row)) < 100;
+    if (ink >= right-left-8*dpr) return qRound(row/dpr);
+  }
+  qFatal("No horizontal rule below the target cell");
+  return -1;
+}
+
 static void exercise(QApplication &app, double zoom) {
   QTemporaryDir root;
   dataDirectory() = root.path();
@@ -70,6 +84,7 @@ static void exercise(QApplication &app, double zoom) {
     qInfo() << "column drag" << zoom << pass << initial << "row" << rowY();
     if (pass) {
       check(initial == expected, "saved column widths did not survive reopening");
+      check(Markdown::rowExtra(target.currentTable(), 1) == 17, "saved row height did not survive reopening");
       check(page->document()->toRawText() == originalBody, "resizing changed the document body");
     } else {
       originalBody = page->document()->toRawText();
@@ -99,17 +114,74 @@ static void exercise(QApplication &app, double zoom) {
       projection.scrollTo(projection.offset().y()+75);
       flush();
       check(qAbs(rowY()-start.y()+75) <= 1 && borders(view, rowY()) == expected, "scroll lost the new width");
-      LayoutTrace::Sample save;
-      {
-        QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &save);
-        editor->fileActions().save->trigger();
-      }
-      qInfo() << "column save" << zoom << "clones" << save.clones << "full text" << save.fullTexts
-              << "parse ns" << save.parse;
-      QByteArray bytes;
-      check(!editor->hasPendingEdits() && MdStore::readBytes(path, bytes) && bytes != source.toUtf8(),
-            "width change missing from the saved file");
-      check(bytes.startsWith(before.toUtf8()) && bytes.endsWith(after.toUtf8()), "resizing rewrote unrelated rows");
+      const auto prefix = before.toUtf8(), suffix = source.mid(before.size()).toUtf8();
+      auto save = [&] {
+        LayoutTrace::Sample work;
+        {
+          QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+          editor->fileActions().save->trigger();
+        }
+        check(!work.clones && !work.fullTexts && !work.parse, "saving geometry rebuilt the document");
+        QByteArray bytes;
+        check(!editor->hasPendingEdits() && MdStore::readBytes(path, bytes), "read saved file");
+        check(bytes.startsWith(prefix) && bytes.endsWith(suffix), "resizing rewrote table text or unrelated rows");
+        if (bytes == source.toUtf8()) return bytes;
+        const auto css = bytes.mid(prefix.size(), bytes.size()-prefix.size()-suffix.size());
+        check(css.startsWith("<style id=\"table-13\">") && css.endsWith("</style>\n\n") &&
+              css.count("<style") == 1, "missing, duplicated or misplaced table style");
+        return bytes;
+      };
+      auto drag = [&](QPoint from, QPoint by, Qt::CursorShape shape) {
+        QTest::mouseMove(view, from-QPoint(8,8));
+        QTest::mouseMove(view, from);
+        flush();
+        check(view->cursor().shape() == shape, "no resize cursor on the new divider");
+        QTest::mousePress(view, Qt::LeftButton, Qt::NoModifier, from);
+        QTest::mouseMove(view, from+by/2);
+        QTest::mouseMove(view, from+by);
+        QTest::mouseRelease(view, Qt::LeftButton, Qt::NoModifier, from+by);
+        flush();
+      };
+      auto replay = [&](bool redo, const QTextCursor &wanted, const QByteArray &bytes) {
+        LayoutTrace::Sample work;
+        {
+          QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+          QTest::keyClick(page, redo ? Qt::Key_Y : Qt::Key_Z, Qt::ControlModifier);
+          flush();
+        }
+        const auto cursor = page->textCursor();
+        check(cursor.anchor() == wanted.anchor() && cursor.position() == wanted.position(),
+              "undo/redo moved the caret or changed the selection");
+        check(!work.clones && !work.fullTexts && !work.fullFragments && !work.partitions,
+              "undo/redo rebuilt the document");
+        check(save() == bytes, "undo/redo crossed a saved version boundary");
+      };
+      const auto first = save();
+      check(first != source.toUtf8(), "first drag missing from file");
+      replay(false, target, source.toUtf8());
+      check(borders(view, rowY()) == initial, "first undo did not recover automatic widths");
+      replay(true, target, first);
+      check(borders(view, rowY()) == expected, "first redo did not recover manual widths");
+      auto selection = target;
+      selection.setPosition(target.position()-3, QTextCursor::KeepAnchor);
+      editor->setEditingCursor(selection);
+      flush();
+      drag({expected[1],rowY()}, {-8,0}, Qt::SplitHCursor);
+      expected[1] -= 8;
+      check(borders(view, rowY()) == expected, "second width change");
+      const auto second = save();
+      check(first != second, "second drag was not saved");
+      replay(false, selection, first);
+      replay(true, selection, second);
+      editor->setEditingCursor(target);
+      flush();
+      const int row = rowBottom(view, expected, rowY());
+      drag({(expected[0]+expected[1])/2,row}, {0,17}, Qt::SplitVCursor);
+      check(Markdown::rowExtra(target.currentTable(), 1) == 17, "row height change");
+      const auto third = save();
+      check(third != second, "row height was not saved");
+      replay(false, target, second);
+      replay(true, target, third);
     }
     check(window.close(), "close test file");
   }

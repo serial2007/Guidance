@@ -1949,6 +1949,55 @@ public:
           currentAlignment.testFlag(Qt::AlignmentFlag(a->data().toInt())));
     syncStatus();
   }
+  // Count logical UTF-16 units, like the status bar. Whole paragraphs use
+  // the existing rank summaries. Only the two partial edges need text.
+  QString statistics(const QTextCursor &cursor) const {
+    if (cursor.isNull()) return {};
+    const auto *doc = cursor.document();
+    const bool selected = cursor.hasSelection();
+    const int a = selected ? cursor.selectionStart() : 0;
+    const int z = selected ? cursor.selectionEnd() : doc->characterCount()-1;
+    int chars = z-a, visible = 0, paragraphs = 0;
+    DocumentProgress::Scope progress("正在统计字数…", chars, window());
+    auto count = [&](const QTextBlock &block, Logical::Span span) {
+      const auto range = Logical::BlockSlice::of(span, block.position(), block.length()).text;
+      if (range.empty()) return;
+      const auto text = block.text();
+      for (auto c : QStringView(text).sliced(range.first-block.position(), range.length()))
+        visible += !c.isSpace();
+    };
+    if (cursor.hasComplexSelection()) {
+      chars = 0;
+      Logical::Selection(cursor).visit([&](const QTextBlock &block, Logical::BlockSlice part) {
+        count(block, part.text);
+        chars += part.text.length() + int(paragraphs > 0);
+        if (!(++paragraphs % 128)) progress.set(chars);
+      });
+    } else {
+      const auto first = doc->findBlock(a), last = doc->findBlock(z);
+      paragraphs = last.blockNumber()-first.blockNumber()+1;
+      const int start = first.blockNumber()+int(a != first.position());
+      const int end = last.blockNumber()+int(z == last.position()+last.length()-1);
+      if (start > first.blockNumber()) count(first, {a,z});
+      if (end == last.blockNumber() && (first != last || start == first.blockNumber()))
+        count(last, {a,z});
+      if (start < end) {
+        std::optional<int> total;
+        if (blockSummary.current(doc)) total = blockSummary.nonSpace(start, end);
+        else if (sourceNonSpace) total = sourceNonSpace(doc, start, end);
+        if (total) visible += *total;
+        else {
+          for (auto b = doc->findBlockByNumber(start); b.isValid() && b.blockNumber() < end; b = b.next()) {
+            count(b, {a,z});
+            if (!(b.blockNumber() % 128)) progress.set(b.position()-a);
+          }
+        }
+      }
+    }
+    progress.set(z-a);
+    return (selected ? QStringLiteral("选区\n") : QStringLiteral("全文\n")) +
+           QString("字符：%1\n不计空白：%2\n段落：%3").arg(chars).arg(visible).arg(paragraphs);
+  }
   void syncStatus() {
     const auto c = activeCursor ? activeCursor() : page->textCursor();
     if (c.isNull())
@@ -2015,7 +2064,7 @@ public:
   struct FileActions {
     QMenu *mounts;
     QAction *resolveConflict;
-    QAction *newMarkdown, *newDraft, *newEntry, *openFolder, *recent, *save, *saveAll, *saveAs, *readOnly, *privateView;
+    QAction *newMarkdown, *newDraft, *newEntry, *openFolder, *revealCurrent, *recent, *save, *saveAll, *saveAs, *readOnly, *privateView;
     QAction *recovery, *autoSave, *interval, *rollback;
     QAction *importHtml, *importUrl, *importEpub, *importArchive;
     QAction *exportEpub, *exportArchive, *portable, *history, *batchSearch, *verify;
@@ -2058,6 +2107,7 @@ public:
   }
   std::function<QTextDocument *()> activeDocument;
   std::function<QTextCursor()> activeCursor;
+  std::function<std::optional<int>(const QTextDocument *, int, int)> sourceNonSpace;
   std::function<void(const QTextCursor &)> setActiveCursor, jumpActive;
   std::function<void()> focusActive, selectAllActive;
   std::function<void(bool)> setPlainEditing;
@@ -2261,6 +2311,8 @@ public:
         });
     openMdAction->setShortcut(QKeySequence::Open);
     files.openFolder = file->addAction("打开文件夹…", QKeySequence("Ctrl+Shift+O"));
+    files.revealCurrent = file->addAction("打开文件所在位置");
+    files.revealCurrent->setEnabled(false);
     file->addAction("打开日记本…", this, [this] {
       const auto dir = QFileDialog::getExistingDirectory(
           this, "打开日记本（选择空目录可新建）", QFileInfo(dataDirectory()).absolutePath());
@@ -3095,16 +3147,8 @@ public:
     });
     tools->addSeparator();
     wordCountAction = tools->addAction("字数统计", this, [this] {
-      auto c = activeCursor();
-      auto text = c.hasSelection() ? c.selectedText() : c.document()->toPlainText();
-      int chars = text.size();
-      int paragraphs = text.count(QRegularExpression("[\\n\\x{2029}]")) + 1;
-      text.remove(QRegularExpression("\\s"));
-      QMessageBox::information(this, "字数统计",
-                               QString("字符：%1\n不计空白：%2\n段落：%3")
-                                   .arg(chars)
-                                   .arg(text.size())
-                                   .arg(paragraphs));
+      const auto counts = statistics(activeCursor());
+      if (!counts.isEmpty()) QMessageBox::information(this, "字数统计", counts);
     });
     tools->addSeparator();
     auto *codeMenu = tools->addMenu("代码块操作");

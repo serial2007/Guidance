@@ -31,6 +31,20 @@ inline void alignGrid(const QTextBlock &block) {
   }
 }
 
+// Geometry is a snapshot of the published table, including its fitted margins.
+// Never combine source margins with projected rows when resolving a drag.
+struct TableGeometry {
+  QRectF frame;
+  QList<int> columns;
+  QTextTableFormat format;
+  QTextTableCellFormat firstCell;
+  void read(QTextTable *table) {
+    columns = Markdown::widths(table);
+    format = table->format();
+    firstCell = table->cellAt(0, 0).format().toTableCellFormat();
+  }
+};
+
 // Applied exclusively to a private, unlaid-out leaf. Zoom and gutters are
 // view state. The logical document keeps its original fonts and revision.
 struct FlowStyle {
@@ -338,10 +352,10 @@ public:
     range = {first, first + (range.end-range.first)};
     start = position - localBlock(first).position();
   }
-  QRectF tableBounds(int first, QList<int> *columns = nullptr) const {
+  QRectF tableBounds(int first, TableGeometry *grid = nullptr) const {
     auto *table = frames ? QTextCursor(localBlock(first)).currentTable() : nullptr;
     if (!table) return {};
-    if (columns) *columns = Markdown::widths(table);
+    if (grid) grid->read(table);
     return paint.documentLayout()->frameBoundingRect(table).translated(0,-origin);
   }
   QFont readingFont(int position) const { return Ruby::readingFont(formatAt(position), &paint); }
@@ -821,20 +835,22 @@ public:
     const auto leaf = visible.piece(i);
     return {leaf->bounds(number).translated(0, local(i)), leaf->lines(number), leaf, leaf->canRewrap};
   }
-  QRectF tableBounds(int first, int last, QList<int> *columns = nullptr) const {
+  QRectF tableBounds(int first, int last, TableGeometry *grid = nullptr) const {
     if (!current()) return {};
     const int a = tree.forBlock(first), z = tree.forBlock(last);
     if (a < 0 || z < a || z < visible.span.first || a >= visible.span.end) return {};
     const int i = qMax(a, visible.span.first);
     const auto leaf = visible.piece(i);
-    auto box = leaf->tableBounds(qMax(first,leaf->blocks().first), columns).translated(0,local(i));
+    auto box = leaf->tableBounds(qMax(first,leaf->blocks().first), grid).translated(0,local(i));
     if (box.isEmpty() || a == z) return box;
     // Offscreen ends only need estimates. Every handle in the viewport
     // is placed from exact cell geometry below.
     if (i != a) box.setTop(local(i) - (tree.prefix(i)-tree.prefix(a)));
-    if (visible.span.contains(z))
-      box.setBottom(visible.piece(z)->tableBounds(last).bottom()+local(z));
-    else
+    if (visible.span.contains(z)) {
+      TableGeometry tail;
+      box.setBottom(visible.piece(z)->tableBounds(last, grid ? &tail : nullptr).bottom()+local(z));
+      if (grid) grid->format.setBottomMargin(tail.format.bottomMargin());
+    } else
       box.setBottom(local(i)+tree.prefix(z+1)-tree.prefix(i));
     return box;
   }

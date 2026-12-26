@@ -58,6 +58,10 @@ public:
     return lines->fenceAt(block.blockNumber());
   }
   int size() const { return lines ? lines->rows() : 0; }
+  std::optional<int> nonSpace(const QTextDocument *doc, int first, int end) const {
+    if (!lines || lines->length() != doc->characterCount()-1 || size() != doc->blockCount()) return {};
+    return lines->nonSpace(first, end);
+  }
   void clear() { lines.reset(); }
   void adopt(std::unique_ptr<Logical::SemanticLines> prepared) { lines = std::move(prepared); }
   void reset(const QString &text) {
@@ -669,6 +673,7 @@ private:
   int undoLimit = 50, redoLimit = 50;
   bool newCommand = true, restoring = false;
   bool resizing = false, resizeRecorded = false;
+  int resizeAnchor = -1, resizePosition = -1;
   bool viewZoom = false, preediting = false, swappingLayout = false, projecting = false;
   struct Typing {
     int first = -1, erased = 0;
@@ -727,7 +732,9 @@ private:
       auto *old = grid.resolve(mirror.get());
       auto *now = grid.resolve(doc);
       if (old && now) {
-        auto prior = State::shape(grid, old, pos, pos);
+        // Qt invalidates the whole table or row. Its first character is
+        // unrelated to the selection at the start of the gesture.
+        auto prior = State::shape(grid, old, resizeAnchor, resizePosition);
         if (!automatic && !resizeRecorded) {
           prior.origins = origins;
           prior.input = input;
@@ -889,7 +896,9 @@ public:
   // All replay, including an exact local rejoin, must pass this gate
   // before transferring commands, changing the selection or editing text.
   std::function<std::optional<Endpoint>(const Frozen &, bool)> resolveCheckpoint;
-  std::function<void(const Version &)> restored;
+  // A pure divider replay between two published endpoints preserves the
+  // displayed text of its starting version. Other replays offer no proof.
+  std::function<void(const Version &, const std::optional<Version> &)> restored;
   // Only the commands travel with an entry. The live document, timer and
   // mirror belong to the editor and are never shared between entries.
   struct Stack {
@@ -937,9 +946,13 @@ public:
     pending = value;
     return [value] { return value->materialize(); };
   }
+  std::optional<int> sourceNonSpace(const QTextDocument *view, int first, int end) const {
+    if (!doc || doc != view) return {};
+    return sourceLines.nonSpace(view, first, end);
+  }
   std::shared_ptr<QTextDocument> beforeEdit() const { return mirror; }
   bool automatic = false;
-  struct RestoredBlocks { int first = -1, count = 0; };
+  struct RestoredBlocks { int first = -1, count = 0; bool geometry = false; };
   QVector<RestoredBlocks> restoredBlocks;
   [[nodiscard]] auto zoomScope() { return QScopedValueRollback<bool>(viewZoom, true); }
   bool zooming() const { return viewZoom; }
@@ -1147,9 +1160,11 @@ public:
   bool gridChange(int removed, int added) const {
     return grid.block >= 0 && removed == added && (resizing || restoring || automatic);
   }
-  void setResizing(bool active) {
+  void setResizing(bool active, const QTextCursor &at = {}) {
     resizing = active;
     resizeRecorded = false;
+    resizeAnchor = at.isNull() ? -1 : at.anchor();
+    resizePosition = at.isNull() ? -1 : at.position();
     newCommand = true;
   }
   void detach() {
@@ -1292,7 +1307,9 @@ public:
       if (target.geometry) {
         auto *table = target.geometry->target.resolve(doc);
         if (!table) return false;
-        inverse = State::shape(target.geometry->target, table, cursor.anchor(), cursor.position());
+        const bool keep = cursor.hasSelection() || cursor.currentTable() == table;
+        inverse = State::shape(target.geometry->target, table, keep ? cursor.anchor() : target.anchor,
+                               keep ? cursor.position() : target.position);
       } else {
         inverse = State::capture(doc, target.block, cursor.anchor(), cursor.position(),
                                  target.replaceCount, target.count, target.closed);
@@ -1333,6 +1350,11 @@ public:
     }
     const bool sameView = state.view && state.view == doc->documentLayout();
     QScopedValueRollback<Projection> current(replay, sameView ? state.projection.lock() : Projection{});
+    std::optional<Version> geometryBase;
+    if (sameView && state.geometry && !state.siblings && serialized && state.serialized &&
+        std::holds_alternative<Version>(*state.serialized)) {
+      if (const auto *base = std::get_if<Version>(&*serialized)) geometryBase = *base;
+    }
     serialized = state.serialized;
     // A collapsed cursor may have left a styled run without typing the
     // next character yet. Redo must restore that insertion style as well.
@@ -1368,7 +1390,7 @@ public:
       else
         sync();
       if (part.block >= 0 && sameView)
-        restoredBlocks.append(RestoredBlocks{part.block, part.count});
+        restoredBlocks.append(RestoredBlocks{part.block, part.count, bool(part.geometry)});
     };
     const bool sameEpoch = state.input.epoch.lock() == inputEpoch;
     const bool restoreRuns = restoreInput && !version && !replay;
@@ -1394,7 +1416,12 @@ public:
     newCommand = true;
     QTextCursor c(doc);
     const int last = doc->characterCount() - 1;
-    c.setPosition(qBound(0, qMin(state.anchor, state.position), last));
+    if (state.geometry) {
+      c.setPosition(qBound(0, state.anchor, last));
+      c.setPosition(qBound(0, state.position, last), QTextCursor::KeepAnchor);
+    } else {
+      c.setPosition(qBound(0, qMin(state.anchor, state.position), last));
+    }
     edit->setTextCursor(c);
     if constexpr (std::is_base_of_v<QTextEdit, Edit>) {
       if (!c.hasSelection() && (state.typingFormat || state.literalStart >= 0)) {
@@ -1421,7 +1448,7 @@ public:
     if (rejoin)
       rejoined(std::get<Frozen>(*state.serialized));
     else if (version && restored)
-      restored(*version);
+      restored(*version, geometryBase);
     else if (replay && projectionReplayed)
       projectionReplayed(redo);
     notify();
