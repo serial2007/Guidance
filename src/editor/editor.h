@@ -6142,7 +6142,11 @@ public:
   }
   static void addSidebarOptions(QToolBar *bar, QMenu *menu, const QString &name) {
     auto *more = new QToolButton;
-    more->setText("⋯");
+    // A mathematical ellipsis forces a platform-wide font fallback on some desktops.
+    more->setIcon(InterfaceIcon::svg(R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor">
+      <circle cx="3" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="13" cy="8" r="1.3"/>
+    </svg>)", 16));
+    more->setIconSize(bar->iconSize());
     more->setFixedSize(sidebarButtonSize);
     more->setAccessibleName(name);
     more->setToolTip(name);

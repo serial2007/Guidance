@@ -50,9 +50,24 @@ int run(int argc, char **argv) {
         panel->x() < inner->widget(2)->x() &&
         outline->mapTo(&window, QPoint()).y() == window.findChild<QLineEdit *>("libraryQuery")->mapTo(&window, QPoint()).y(),
         "search input starts level with outline content");
-  for (auto *button : window.findChildren<QToolButton *>())
-    if (button->text() == "⋯")
-      check(!button->menu(), "no extra menu arrow");
+  auto options = [&](QWidget *pane, const QString &name, const QString &item) {
+    QToolButton *more = nullptr;
+    for (auto *button : pane->findChildren<QToolButton *>())
+      if (button->accessibleName() == name) {
+        check(!more, "duplicate sidebar options");
+        more = button;
+      }
+    check(more && more->isVisible() && more->toolTip() == name && more->text().isEmpty() &&
+          !more->icon().isNull() && more->size() == Editor::sidebarButtonSize, "sidebar options icon and name");
+    check(!more->menu(), "no extra menu arrow");
+    QTest::keyClick(more, Qt::Key_Space);
+    auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+    check(menu && !menu->actions().isEmpty() && menu->actions().first()->text() == item, "keyboard opens sidebar options");
+    menu->close();
+    app.processEvents();
+  };
+  options(inner->widget(0), "大纲选项", "全部展开");
+  options(panel, "搜索与索引选项", "区分大小写");
   auto *input = window.findChild<QLineEdit *>("libraryQuery");
   auto *tree = window.findChild<QTreeWidget *>("libraryResults");
   auto *secret = window.findChild<QAction *>("indexPrivate");
