@@ -3,6 +3,8 @@
 #include "document/fenceboundary.h"
 #include <QString>
 #include <QStringView>
+#include <algorithm>
+#include <QVector>
 #include <array>
 #include <limits>
 #include <vector>
@@ -24,9 +26,29 @@ struct Lines {
   int rows = 0, units = 0, blanks = 0;
   int ticks = 0, tildes = 0;
   bool specialSeparators = false;
-  // For wider delimiters retain the first unresolved opener. The caller
-  // can jump to its matching closer directly using the subtree maxima.
+  // A subtree is a transfer function on the incoming fence. Keep the
+  // common widths inline. A wider incoming fence first closes at a
+  // prefix maximum of matching bare markers. All widths between two
+  // such maxima share one exit. Never replay the intervening fences.
+  struct Cut { int width; Path exit; };
+  using Wide = std::array<QVector<Cut>, 2>;
+  std::shared_ptr<const Wide> wide;
   std::array<Path,5> paths{{{}, {3}, {-3}, {4}, {-4}}};
+  Path advance(Path incoming, int first) const {
+    Path exit;
+    if (qAbs(incoming.marker) <= 4) {
+      exit = paths[incoming.slot()];
+    } else {
+      if (!closes(incoming.marker)) return incoming;
+      const auto &cuts = (*wide)[incoming.marker < 0];
+      const auto hit = std::lower_bound(cuts.begin(), cuts.end(), qAbs(incoming.marker),
+                                        [](const Cut &cut, int width) { return cut.width < width; });
+      Q_ASSERT(hit != cuts.end());
+      exit = hit->exit;
+    }
+    if (exit.opener >= 0) return {exit.marker, first+exit.opener};
+    return exit.marker ? incoming : Path{};
+  }
   bool closes(int marker) const { return marker > 0 ? ticks >= marker : tildes >= -marker; }
   Lines operator+(const Lines &b) const {
     Lines out;
@@ -36,14 +58,24 @@ struct Lines {
     out.specialSeparators = specialSeparators || b.specialSeparators;
     out.ticks = qMax(ticks,b.ticks);
     out.tildes = qMax(tildes,b.tildes);
-    for (int i = 0; i < int(paths.size()); ++i) {
-      const auto a = paths[i];
-      if (qAbs(a.marker) > 4) {
-        out.paths[i] = a;
-        continue;
+    for (int i = 0; i < int(paths.size()); ++i)
+      out.paths[i] = b.advance(paths[i], rows);
+    if (wide || b.wide) {
+      auto joined = std::make_shared<Wide>();
+      for (int i = 0; i < 2; ++i) {
+        auto &cuts = (*joined)[i];
+        if (wide)
+          for (const auto &cut : (*wide)[i])
+            cuts.append(Cut{cut.width, b.advance(cut.exit, rows)});
+        if (!b.wide) continue;
+        const int previous = i ? tildes : ticks;
+        for (auto cut : (*b.wide)[i]) {
+          if (cut.width <= previous) continue;
+          if (cut.exit.opener >= 0) cut.exit.opener += rows;
+          cuts.append(cut);
+        }
       }
-      const auto z = b.paths[a.slot()];
-      out.paths[i] = z.opener >= 0 ? Path{z.marker, rows+z.opener} : z.marker ? a : Path{};
+      out.wide = std::move(joined);
     }
     return out;
   }
@@ -67,6 +99,11 @@ struct Lines {
     paths[0] = {fence.marker, 0};
     if (!fence.bare) return;
     (fence.marker > 0 ? ticks : tildes) = qAbs(fence.marker);
+    if (qAbs(fence.marker) > 4) {
+      auto cuts = std::make_shared<Wide>();
+      (*cuts)[fence.marker < 0].append(Cut{qAbs(fence.marker), {}});
+      wide = std::move(cuts);
+    }
     for (int i = 1; i < int(paths.size()); ++i)
       if (closes(paths[i].marker)) paths[i] = {};
   }
@@ -123,6 +160,35 @@ class SemanticLines final : private RankTree<SemanticDetail::Lines> {
       out += t->value.view();
     }
     append(t->right, first-i-1, end-i-1, out);
+  }
+  using Path = SemanticDetail::Path;
+  Path prefixState(int end, int &visited) const {
+    Path state;
+    int first = 0;
+    for (auto *node = tree.get(); node && first < end;) {
+      ++visited;
+      const int row = first + count(node->left);
+      if (end <= row) {
+        node = node->left.get();
+        continue;
+      }
+      if (node->left) {
+        ++visited;
+        state = node->left->total.advance(state, first);
+      }
+      state = node->value.advance(state, row);
+      first = row+1;
+      node = node->right.get();
+    }
+    return state;
+  }
+  template<class Visit>
+  static void slice(const Tree &t, int start, int first, int end, Visit &visit) {
+    if (!t || start >= end || start+t->size <= first) return;
+    const int row = start+count(t->left);
+    slice(t->left, start, first, end, visit);
+    if (row >= first && row < end) visit(row, t->value);
+    slice(t->right, row+1, first, end, visit);
   }
   static int close(const Tree &t, int from, int marker) {
     if (!t || from >= t->size || !t->total.closes(marker)) return -1;
@@ -241,25 +307,56 @@ public:
     const int hit = close(tree, qMax(from,state.opener+1), state.marker == u'`' ? state.width : -state.width);
     return hit < 0 ? rows() : hit;
   }
+  static Fence describe(Path path) {
+    if (!path.marker) return {};
+    return {path.opener, path.marker > 0 ? QChar(96) : QChar(u'~'), qAbs(path.marker)};
+  }
   Fence entryState(int row) const {
-    for (int start = 0; start < row;) {
-      const auto path = query(tree, start, row).paths[0];
-      if (!path.marker) break;
-      Fence state{start+path.opener, path.marker > 0 ? u'`' : u'~', qAbs(path.marker)};
-      if (state.width <= 4) return state;
-      const int end = nextClose(state.opener+1, state);
-      if (end >= row) return state;
-      start = end+1;
-    }
-    return {};
+    int visited = 0;
+    return describe(prefixState(row, visited));
+  }
+  enum class Role { Prose, Open, Code, Close };
+  struct FenceRow {
+    Role role;
+    int opener;
+    quint64 id, owner;
+  };
+  struct FenceWindow {
+    Fence entry, exit;
+    QVector<FenceRow> rows;
+    int prefixNodes = 0, visited = 0;
+  };
+  // No inline spans, QTextBlocks or syntax highlighting participate in
+  // this decision. Recover the entry once and stream just [first,end).
+  FenceWindow fenceWindow(int first, int end) const {
+    FenceWindow result;
+    if (first < 0 || end < first || end > rows()) return result;
+    auto state = prefixState(first, result.prefixNodes);
+    result.entry = describe(state);
+    quint64 owner = state.marker ? id(state.opener) : 0;
+    result.rows.reserve(end-first);
+    auto visit = [&](int i, const Lines &value) {
+      const auto next = value.advance(state, i);
+      const auto role = state.marker ? (next.marker ? Role::Code : Role::Close)
+                                     : (next.marker ? Role::Open : Role::Prose);
+      if (role == Role::Open) owner = value.id;
+      result.rows.append(FenceRow{role, state.marker ? state.opener : next.opener, value.id, owner});
+      if (!next.marker) owner = 0;
+      state = next;
+      ++result.visited;
+    };
+    if (first < end) slice(tree, 0, first, end, visit);
+    result.exit = describe(state);
+    return result;
   }
   // Probe a single row from the prefix transition. This is only a
   // dependency proof: the caller must independently verify that the
   // Markdown importer gave this occurrence the same code-block role.
   bool literalFenceRow(int row, QStringView before, QStringView after, QStringView language) const {
     if (row < 1 || row >= rows() || (line(row) != before && line(row) != after)) return false;
-    const Fence inside = entryState(row);
-    if (!inside.active()) return false;
+    const auto context = fenceWindow(row, row+1);
+    if (context.rows.first().role != Role::Code) return false;
+    const Fence inside = context.entry;
     const auto open = line(inside.opener);
     if (!open.startsWith(inside.marker) || open.mid(inside.width).trimmed() != language) return false;
     auto literal = [&](QStringView value) {

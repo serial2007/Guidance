@@ -38,6 +38,7 @@ static void checkIndex(const SemanticLines &index, const QString &text) {
 
 // Independent sequential oracle for the top-level Markdown delimiters.
 static void checkFences(const SemanticLines &index) {
+  using Role = SemanticLines::Role;
   SemanticLines::Fence expected;
   auto marker = [&](int row, bool closing) {
     auto s = index.line(row);
@@ -55,13 +56,36 @@ static void checkFences(const SemanticLines &index) {
         return SemanticLines::Fence{};
     return SemanticLines::Fence{row,head,n};
   };
+  const auto all = index.fenceWindow(0, index.rows());
+  check(all.rows.size() == index.rows() && all.visited == index.rows(), "complete fence window");
   for (int i = 0; i <= index.rows(); ++i) {
     const auto state = index.entryState(i);
     check(state.opener == expected.opener && state.width == expected.width && state.marker == expected.marker,
           "composed fence state");
+    if (i % 5 == 0 || i == index.rows()) {
+      const int end = qMin(i+5, index.rows());
+      const auto part = index.fenceWindow(i, end);
+      const auto next = index.entryState(end);
+      check(part.entry.opener == expected.opener && part.entry.marker == expected.marker &&
+            part.entry.width == expected.width && part.rows.size() == end-i && part.visited == end-i,
+            "partial window entry or extent");
+      check(part.exit.opener == next.opener && part.exit.width == next.width && part.exit.marker == next.marker,
+            "window exit disagrees with the next entry");
+      for (int n = i; n < end; ++n) {
+        const auto &a = part.rows.at(n-i), &b = all.rows.at(n);
+        check(a.role == b.role && a.opener == b.opener && a.id == b.id && a.owner == b.owner,
+              "split window disagrees with uninterrupted scan");
+      }
+    }
     if (i == index.rows()) break;
+    auto verify = [&](Role role, int opener) {
+      const auto &r = all.rows.at(i);
+      check(r.role == role && r.opener == opener && r.id == index.id(i) &&
+            r.owner == (opener < 0 ? 0 : index.id(opener)), "row role and stable fence owner");
+    };
     if (!expected.active()) {
       expected = marker(i,false);
+      verify(expected.active() ? Role::Open : Role::Prose, expected.opener);
       if (!expected.active()) continue;
       int j = i+1;
       for (; j < index.rows(); ++j) {
@@ -71,12 +95,102 @@ static void checkFences(const SemanticLines &index) {
       check(index.nextClose(i+1, expected) == j, "matching fence width and delimiter");
     } else {
       const auto here = marker(i,true);
-      if (here.marker == expected.marker && here.width >= expected.width) expected = {};
+      const bool close = here.marker == expected.marker && here.width >= expected.width;
+      verify(close ? Role::Close : Role::Code, expected.opener);
+      if (close) expected = {};
     }
   }
 }
 
+static void checkDistantWindows() {
+  using Role = SemanticLines::Role;
+  SemanticLines lines;
+  const QString wide(137, u'`');
+  const QString opening = wide + "cpp\n", closing = wide + "\n";
+  const QString body = QStringLiteral("重复行 🌱\n").repeated(50000);
+  const QString original = "前言\n" + opening + body + closing + "尾";
+  lines.reset(original);
+  const auto tail = lines.id(lines.rows()-1), middle = lines.id(25000);
+  const auto firstOwner = lines.id(1);
+  auto verify = [&](const QString &snapshot, int owner) {
+    SemanticLines rebuilt;
+    rebuilt.reset(snapshot);
+    const int end = lines.rows();
+    check(end == rebuilt.rows() && lines.id(end-1) == tail && lines.line(end-1) == u"尾",
+          "distant row lost its identity");
+    const auto window = lines.fenceWindow(end-3, end);
+    const auto reference = rebuilt.fenceWindow(end-3, end);
+    check(window.rows.size() == 3 && window.visited == 3 && window.prefixNodes < 512 &&
+          window.entry.opener == reference.entry.opener && window.entry.width == reference.entry.width,
+          "jump to the last three rows revisited the payload");
+    for (int i = 0; i < 3; ++i) {
+      const auto &r = window.rows.at(i), &other = reference.rows.at(i);
+      check(r.role == other.role && r.opener == other.opener && r.id == lines.id(end-3+i) &&
+            r.owner == (r.opener < 0 ? 0 : lines.id(r.opener)), "edited window differs from rebuild");
+    }
+    const auto &last = window.rows.last();
+    check(last.opener == owner && last.id == tail && last.role == (owner < 0 ? Role::Prose : Role::Code),
+          "opener or closer edit left stale tail content");
+  };
+  verify(original, -1);
+  const int close = lines.position(lines.rows()-2);
+  check(lines.replace(close, closing.size(), {}), "delete distant closer");
+  verify(QString(original).remove(close, closing.size()), 1);
+  check(lines.replace(close, 0, closing) && lines.id(1) == firstOwner, "restore distant closer");
+  verify(original, -1);
+  const int start = lines.position(1);
+  check(lines.replace(start, opening.size(), {}) && lines.id(24999) == middle, "delete opener");
+  verify(QString(original).remove(start, opening.size()), lines.rows()-2);
+  check(lines.replace(start, 0, opening) && lines.id(25000) == middle, "restore opener");
+  verify(original, -1);
+  check(lines.text(0, lines.rows()) == original, "restored original spelling");
+  const auto empty = lines.fenceWindow(25000, 25000);
+  check(empty.rows.isEmpty() && !empty.visited && empty.entry.opener == 1 &&
+        empty.entry.width == wide.size() && empty.entry.marker == u'`', "empty interior window lost context");
+  for (const auto &bad : {lines.fenceWindow(-1, 0), lines.fenceWindow(2, 1),
+                         lines.fenceWindow(0, lines.rows()+1)})
+    check(bad.rows.isEmpty() && !bad.visited && !bad.entry.active(), "invalid window was clamped");
+
+  // Prefix cost must follow the tree depth even for many completed wide
+  // fences. A fixed-size suffix alone cannot detect a scan of prior owners.
+  const QString group = "text ``` inline\n```js\n~~~\n```\n~~~~\n~~~\n~~~~\n`````a\n````\n`````\n"
+                        + opening + "payload\n" + closing;
+  for (int copies : {8, 128, 2048}) {
+    lines.reset(group.repeated(copies) + "尾");
+    const int end = lines.rows();
+    auto part = lines.fenceWindow(end-3, end);
+    int levels = 1;
+    for (int n = end; n > 1; n /= 2) ++levels;
+    check(part.rows.size() == 3 && part.visited == 3 && part.prefixNodes <= 32*levels &&
+          part.entry.opener == end-4 && part.entry.width == wide.size() &&
+          part.rows[0].role == Role::Code && part.rows[1].role == Role::Close &&
+          part.rows[0].owner == lines.id(end-4) && part.rows[1].owner == lines.id(end-4) &&
+          part.rows[2].role == Role::Prose && !part.rows[2].owner, "dense mixed fence prefix cost");
+  }
+
+  // Vary every cutoff of the wide-fence summary in both directions.
+  // A shorter bare marker, even one of the other kind, remains payload.
+  QStringList mixed;
+  for (int n = 0; n < 240; ++n) {
+    const int width = 5 + (n * 73) % 151;
+    const QChar mark = n % 2 ? u'~' : u'`';
+    mixed << (QString(width, mark) + "lang") << QString(width-1, mark)
+          << QString(width+2, n % 2 ? u'`' : u'~') << QString(width+n%3, mark);
+  }
+  lines.reset(mixed.join(u'\n'));
+  checkFences(lines);
+  const auto last = lines.id(lines.rows()-1);
+  const int at = lines.position(4*83+3);
+  const auto delimiter = mixed.at(4*83+3);
+  check(lines.replace(at, delimiter.size(), "x"), "remove wide mixed closer");
+  checkFences(lines);
+  check(lines.replace(at, 1, delimiter) && lines.id(lines.rows()-1) == last,
+        "undo wide mixed closer edit");
+  checkFences(lines);
+}
+
 int run(int, char **) {
+  checkDistantWindows();
   SemanticLines index;
   checkIndex(index, {});
   for (const auto &s : QStringList{"\n", "\n\n", "a\n\nb", "\n  \n\t\n　\nlast\n", "𠮷野家\n\n同名\n同名"}) {
