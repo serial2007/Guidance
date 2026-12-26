@@ -295,6 +295,17 @@ private:
       cursor.endEditBlock();
     }
   };
+  // An undo fragment may contain an entire cell or document even when
+  // the user changed one character. Replay damage must never become the
+  // next save's input grant. Keep just the immutable run root, scoped to
+  // the exact serialization generation. Never carry a view into history.
+  struct InputEpoch {};
+  struct InputState {
+    std::weak_ptr<const InputEpoch> epoch;
+    SourceFormat::OriginRuns runs;
+  };
+  std::shared_ptr<const InputEpoch> inputEpoch = std::make_shared<InputEpoch>();
+  InputState beforeInput;
   struct State {
     int block; // -1 for a whole document (frames, lists, checkpoints)
     int count, replaceCount;
@@ -325,6 +336,7 @@ private:
     std::shared_ptr<const std::vector<State>> siblings;
     std::shared_ptr<const GridState> geometry;
     std::weak_ptr<const ProjectionId> projection;
+    InputState input;
 
     static State shape(GridTarget target, QTextTable *table, int anchor, int pos) {
       State result{target.block, 1, 1, {}, {}, {}, anchor, pos};
@@ -520,6 +532,7 @@ private:
     if (!sourceLines.replace(block, before, doc->findBlockByNumber(block), after)) sync();
   }
   void record(int pos, int removed, int added) {
+    const auto input = std::exchange(beforeInput, InputState{});
     const bool source = !sourceLines.isEmpty();
     if (restoring || swappingLayout || (!mirror && !source))
       return;
@@ -549,6 +562,7 @@ private:
         auto prior = State::shape(grid, old, pos, pos);
         if (!automatic && !resizeRecorded) {
           prior.origins = origins;
+          prior.input = input;
           prior.serialized = serialized;
           prior.view = doc->documentLayout();
           past.append(prior);
@@ -614,6 +628,7 @@ private:
           past.last().position = typing.first;
         }
         past.last().serialized = serialized;
+        past.last().input = input;
         resizeRecorded = resizing;
         if (past.size() > undoLimit)
           past.removeFirst();
@@ -645,7 +660,15 @@ private:
 
 public:
   SourceFormat::Origins origins;
+  std::function<SourceFormat::OriginRuns()> inputRuns;
+  std::function<void(const SourceFormat::OriginRuns &)> restoreInput;
+  void rememberInput() {
+    if (!restoring && !projecting && !automatic && inputRuns)
+      beforeInput = {inputEpoch, inputRuns()};
+  }
   void markSerialized(Endpoint value) {
+    inputEpoch = std::make_shared<InputEpoch>();
+    beforeInput = {};
     serialized = std::move(value);
     newCommand = true;
   }
@@ -902,6 +925,8 @@ public:
     doc.clear();
     mirror.reset();
     pending.reset();
+    inputEpoch = std::make_shared<InputEpoch>();
+    beforeInput = {};
     sourceLines.clear();
     origins = {};
     serialized.reset();
@@ -1033,6 +1058,7 @@ public:
         }
         inverse.siblings = std::move(others);
       }
+      if (inputRuns) inverse.input = {inputEpoch, inputRuns()};
       inverse.projection = target.projection;
       inverse.readingBase = target.readingBase;
       inverse.origins = origins;
@@ -1101,6 +1127,8 @@ public:
       }
     }
     edit->ensureCursorVisible();
+    if (restoreInput && !version && !replay && state.input.epoch.lock() == inputEpoch)
+      restoreInput(state.input.runs);
     if (version && restored)
       restored(*version);
     else if (replay && projectionReplayed)

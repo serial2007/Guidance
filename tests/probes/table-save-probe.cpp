@@ -25,7 +25,10 @@ int run(int argc, char **argv) {
   check(editor && page && source, "editor surfaces");
 
   const auto cell = QStringLiteral("| A | B |\n| --- | --- |\n| 1 | abc |\n\n");
-  const auto outer = (QStringLiteral("## T\n\n**b**\n\n- x\n- y\n\n") + cell).repeated(42);
+  // An accidental visit to an unrelated cell can normalize its entities
+  // even if its rendered text and the table's padding look unchanged.
+  const auto section = QStringLiteral("## T\n\n**b**\n\n- x\n- y\n\n") + cell;
+  const auto outer = QString(section).replace("abc", "__BOLD__ and &amp; &#65;") + section.repeated(41);
   const auto prefix = outer + "Z\n\n";
   const auto suffix = outer + "END";
   auto open = [&](const QString &middle) {
@@ -55,7 +58,7 @@ int run(int argc, char **argv) {
     QCoreApplication::sendEvent(page, &event);
     app.processEvents();
   };
-  auto saveDocument = [&](const QString &expected) {
+  auto writeDocument = [&](const QString &expected) {
     const auto version = editor->fileVersion();
     check(bool(version) && !editor->hasPendingEdits(), "commit rejected");
     const auto bytes = version->encode(QStringConverter::Utf8, false);
@@ -66,6 +69,9 @@ int run(int argc, char **argv) {
     const auto path = temp.filePath("tables.md");
     check(batch.stage(path, *bytes, error) && batch.commit(error) &&
           MdStore::readBytes(path, actual) && actual == expected.toUtf8(), "table bytes on disk");
+  };
+  auto saveDocument = [&](const QString &expected) {
+    writeDocument(expected);
     editor->showSource(true);
     check(editor->inSource() && source->toPlainText() == expected, "stale source after save");
   };
@@ -212,14 +218,17 @@ int run(int argc, char **argv) {
   // The text diff sees only "1" -> "20". Bold was applied to a separate
   // cell and must survive in the same save without reformatting the grid.
   const auto twoRows = QStringLiteral("| A | B |\n| --- | --- |\n| 1 | abc |\n| 2 | **brush** |\n\n");
-  open(twoRows);
-  grid = table();
-  auto label = grid->cellAt(1, 1).firstCursorPosition();
-  label.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor, 3);
-  editor->setEditingCursor(label);
-  QTest::keyClick(page, Qt::Key_B, Qt::ControlModifier);
-  app.processEvents();
-  check(editor->editingCursor().charFormat().fontWeight() >= QFont::Bold, "bold command");
+  auto startBold = [&] {
+    open(twoRows);
+    grid = table();
+    auto label = grid->cellAt(1, 1).firstCursorPosition();
+    label.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor, 3);
+    editor->setEditingCursor(label);
+    QTest::keyClick(page, Qt::Key_B, Qt::ControlModifier);
+    app.processEvents();
+    check(editor->editingCursor().charFormat().fontWeight() >= QFont::Bold, "bold command");
+  };
+  startBold();
   replace(grid, 1, 0, 0, "1", "20");
   const auto combined = QString(twoRows).replace("abc", "**abc**").replace(" 1 ", " 20 ");
   save(combined);
@@ -229,6 +238,40 @@ int run(int argc, char **argv) {
   bold.movePosition(QTextCursor::NextCharacter);
   check(bold.charFormat().fontWeight() >= QFont::Bold &&
         grid->cellAt(1, 0).firstCursorPosition().block().text() == "20", "mixed edit round trip");
+
+  // History can join the grants of adjacent cells, or include the trailing
+  // paragraph marker. Neither authorizes reformatting the rest of the file.
+  const auto boldOnly = QString(twoRows).replace("abc", "**abc**");
+  startBold();
+  replace(grid, 1, 0, 0, "1", "X|Y");
+  check(editor->stepHistory(false) && editor->stepHistory(true), "replay adjacent cell");
+  save(QString(boldOnly).replace(" 1 ", " X\\|Y "));
+  for (bool redo : {false, true}) {
+    startBold();
+    replace(grid, 1, 1, 1, "b", "|");
+    check(editor->stepHistory(false), "undo text, keep the preceding bold command");
+    if (redo) check(editor->stepHistory(true), "redo in the formatted cell");
+    save(redo ? QString(boldOnly).replace("abc", "a\\|c") : boldOnly);
+
+    startBold();
+    replace(grid, 1, 0, 0, "1", "第一行\n第二行");
+    check(editor->stepHistory(false), "undo paragraph split in the adjacent cell");
+    if (redo) check(editor->stepHistory(true), "redo adjacent paragraph split");
+    save(redo ? QString(boldOnly).replace(" 1 ", " 第一行&#x2029;第二行 ") : boldOnly);
+  }
+  // A successful save creates a new baseline between the input and its
+  // undo. Replaying across it must still affect exactly the original cell.
+  for (bool split : {false, true}) {
+    startBold();
+    replace(grid, 1, 0, 0, "1", split ? "第一行\n第二行" : "X|Y");
+    const auto changedCell = QString(boldOnly).replace(
+        " 1 ", split ? " 第一行&#x2029;第二行 " : " X\\|Y ");
+    writeDocument(prefix + changedCell + suffix);
+    check(editor->stepHistory(false), "undo after writing the table");
+    writeDocument(prefix + boldOnly + suffix);
+    check(editor->stepHistory(true), "redo after writing the undo");
+    save(changedCell);
+  }
   return 0;
 }
 } // namespace table_save_probe

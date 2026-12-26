@@ -125,7 +125,10 @@ private:
     }
   };
   QMap<int,Pending> edits;
-  bool ready = false;
+  bool ready = false, suspended = false;
+  // An unpaired edit may make the current ranks unusable, but cannot
+  // mutate them. Keep them for a proven undo to the paired baseline.
+  void suspend() { suspended = ready; ready = false; accept(); }
   std::optional<QString> preparedSource;
   const Side &side(bool raw) const { return raw ? source : body; }
   int partner(bool raw, int row) const { return side(!raw).locate(side(raw).ordinal(row)); }
@@ -143,7 +146,18 @@ private:
     return start;
   }
 public:
-  void invalidate() { ready = false; preparedSource.reset(); accept(); }
+  void invalidate() { suspended = ready = false; preparedSource.reset(); accept(); }
+  bool restoreBaseline(QTextDocument *rich, QTextDocument *raw, const QString &baseline) {
+    if ((!ready && !suspended) || body.doc != rich || !body.current()) return false;
+    if (preparedSource) {
+      if (raw || preparedSource->constData() != baseline.constData() ||
+          preparedSource->size() != baseline.size()) return false;
+    } else if (!raw || source.doc != raw || !source.current()) return false;
+    suspended = false;
+    ready = true;
+    accept();
+    return true;
+  }
   bool prepared(QTextDocument *rich) const {
     return ready && preparedSource && body.doc == rich && body.current();
   }
@@ -288,25 +302,25 @@ public:
   void note(bool raw, int pos, int removed, int added, Previous previous) {
     if (!ready) return;
     const auto &active = side(raw);
-    if (!active.doc) return invalidate();
+    if (!active.doc) return suspend();
     const auto row = active.doc->findBlock(pos);
-    if (!row.isValid()) return invalidate();
+    if (!row.isValid()) return suspend();
     const int rank = row.blockNumber();
     if (raw && (section || !active.current() || active.kind(rank) != Row::Start ||
                 active.kind(rank+1) == Row::Continuation || pos+added >= row.position()+row.length())) {
       const auto last = active.doc->findBlock(pos+added);
-      if (!last.isValid()) return invalidate();
+      if (!last.isValid()) return suspend();
       const int delta = active.doc->blockCount()-active.size();
       if (section) {
         const int count = section->before.size()+delta;
         if (rank < section->first || rank >= section->first+section->count ||
             last.blockNumber() >= section->first+count)
-          return invalidate();
+          return suspend();
         section->count = count;
         return;
       }
       int first = rank, stop = last.blockNumber()+1-delta;
-      if (stop <= first || stop > active.size()) return invalidate();
+      if (stop <= first || stop > active.size()) return suspend();
       // Include a neighbour only when the edit removes its separating
       // blank line, or when it belongs to an existing soft-wrapped paragraph.
       if (first > 0 && active.kind(first) == Row::Blank) --first;
@@ -314,12 +328,12 @@ public:
       if (stop < active.size() && active.kind(stop-1) == Row::Blank) ++stop;
       while (stop < active.size() && active.kind(stop) == Row::Continuation) ++stop;
       if (!edits.isEmpty() && (edits.firstKey() < first || edits.lastKey() >= stop))
-        return invalidate();
+        return suspend();
       Section pending{first, stop-first+delta, {}};
       for (int i = first; i < stop; ++i) {
-        if (active.kind(i) == Row::Table) return invalidate();
+        if (active.kind(i) == Row::Table) return suspend();
         const auto it = edits.constFind(i);
-        if (it != edits.cend() && !it->raw) return invalidate();
+        if (it != edits.cend() && !it->raw) return suspend();
         pending.before.append(it == edits.cend() ? previous(i) : it->before);
       }
       edits.clear();
@@ -327,18 +341,18 @@ public:
       return;
     }
     if (!active.current() || active.kind(rank) != Row::Start || pos+added >= row.position()+row.length())
-      return invalidate();
+      return suspend();
     const Range range{pos-row.position(), removed, added};
     auto existing = edits.find(row.blockNumber());
     if (existing != edits.end()) {
       if (existing->raw != raw)
-        return invalidate();
+        return suspend();
       existing->record(range);
       return;
     }
     auto text = previous(row.blockNumber());
     if (text.isNull() || text.size()-removed+added != row.length()-1)
-      return invalidate();
+      return suspend();
     edits.insert(row.blockNumber(), Pending{raw, row.blockNumber(), std::move(text), range, {}});
   }
 private:

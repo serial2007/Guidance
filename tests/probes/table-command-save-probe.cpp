@@ -27,13 +27,25 @@ int run(int argc, char **argv) {
       QString name;
       int col, rows, columns;
       bool fill = false;
+      QString marker;
+      bool editFirst = false;
+      bool keyboard = false;
     };
     for (const auto &command : QList<Command>{{"右侧插列", 0, 3, 3}, {"右侧插列", 1, 3, 3, true},
                                               {"下方插行", 1, 4, 2}, {"删行", 1, 2, 2},
-                                              {"删列", 1, 3, 1}, {"加粗", 1, 3, 2}}) {
+                                              {"删列", 1, 3, 1}, {"加粗", 1, 3, 2},
+                                              {"删行", 1, 2, 2, false, "BEFORE", true},
+                                              {"删行", 1, 2, 2, false, "AFTER"},
+                                              {"删列", 1, 3, 1, false, "BEFORE"},
+                                              {"删列", 1, 3, 1, false, "AFTER", true},
+                                              {"右侧插列", 1, 3, 3, true, "BEFORE"},
+                                              {"加粗", 1, 3, 2, false, "AFTER"},
+                                              {"删行", 1, 2, 2, false, "AFTER", false, true},
+                                              {"删列", 1, 3, 1, false, "AFTER", true, true}}) {
       auto check = [&](bool ok, const char *why) {
-        if (!ok) qFatal("table commands: %s col=%d projected=%d: %s",
-                        qPrintable(command.name), command.col, projected, why);
+        if (!ok) qFatal("table commands: %s col=%d side=%s keyboard=%d projected=%d: %s",
+                        qPrintable(command.name), command.col, qPrintable(command.marker),
+                        command.keyboard, projected, why);
       };
       editor->loadFile(prefix+table+suffix, {});
       page->setFocus();
@@ -45,6 +57,17 @@ int run(int argc, char **argv) {
         check(grid, "middle table missing");
         return grid;
       };
+      // Paragraph edits can precede or follow the command. Its target stays
+      // on the same side of the table even after deleting entire rows.
+      auto editWord = [&] {
+        auto word = page->document()->find(command.marker);
+        check(!word.isNull(), "neighbouring paragraph");
+        word.clearSelection();
+        editor->setEditingCursor(word);
+        QTest::keyClicks(page, "Q");
+        app.processEvents();
+      };
+      if (command.editFirst) editWord();
       auto cursor = current()->cellAt(1, command.col).firstCursorPosition();
       if (command.name=="加粗") cursor.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
       editor->setEditingCursor(cursor);
@@ -53,7 +76,17 @@ int run(int argc, char **argv) {
       for (auto *a : window.findChildren<QAction *>())
         if (a->text()==command.name && !a->menu()) { action = a; break; }
       check(action && action->isEnabled(), "menu action unavailable");
-      action->trigger();
+      if (command.keyboard) {
+        auto *grid = current();
+        const bool row = command.name=="删行";
+        auto cells = grid->cellAt(row ? 1 : 2, 1).lastCursorPosition();
+        cells.setPosition(grid->cellAt(row ? 1 : 0, row ? 0 : 1).firstPosition(), QTextCursor::KeepAnchor);
+        editor->setEditingCursor(cells);
+        check(page->textCursor().hasComplexSelection(), "reverse structural selection");
+        QTest::keyClick(page, row ? Qt::Key_Delete : Qt::Key_Backspace);
+      } else {
+        action->trigger();
+      }
       app.processEvents();
       auto shape = [&] {
         auto *grid = current();
@@ -71,11 +104,14 @@ int run(int argc, char **argv) {
         app.processEvents();
         check(current()->cellAt(1,command.col+1).firstCursorPosition().block().text()=="new", "inserted text");
       }
+      if (!command.marker.isEmpty() && !command.editFirst) editWord();
       const auto raw = page->document()->toRawText();
       const auto version = editor->fileVersion();
       check(bool(version) && !editor->hasPendingEdits(), "commit refused");
       const auto bytes = version->encode(QStringConverter::Utf8, false);
-      check(bytes && bytes->bytes().startsWith(prefix.toUtf8()) && bytes->bytes().endsWith(suffix.toUtf8()),
+      const auto before = command.marker=="BEFORE" ? QString(prefix).replace("BEFORE","BEFOREQ") : prefix;
+      const auto after = command.marker=="AFTER" ? QString(suffix).replace("AFTER","AFTERQ") : suffix;
+      check(bytes && bytes->bytes().startsWith(before.toUtf8()) && bytes->bytes().endsWith(after.toUtf8()),
             "unrelated source changed");
       editor->showSource(true);
       check(editor->inSource() && source->toPlainText().toUtf8()==bytes->bytes(), "source view differs");

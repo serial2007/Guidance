@@ -16,8 +16,136 @@ static int position(const QString &text, bool repeated) {
   return at+2;
 }
 
-static void savedHistory(QApplication &app, QTemporaryDir &root, bool code) {
-  const auto file = root.filePath(code ? "saved-source.md" : "saved-body.md");
+static Editor *findEditor(NotebookWindow &window) {
+  for (auto *widget : window.findChildren<QWidget *>())
+    if (auto *editor = dynamic_cast<Editor *>(widget)) return editor;
+  return nullptr;
+}
+
+static void saveBeforeSource(QApplication &app, QTemporaryDir &root) {
+  const auto file = root.filePath("cold-save.md");
+  auto text = QStringLiteral("First 1 paragraph\r\n\r\n") +
+      QStringLiteral("Repeated untouched paragraph.\r\n\r\n").repeated(2048) + "Last 2 paragraph\r\n";
+  check(MdStore::writeBytes(file, text.toUtf8()), "write cold save fixture");
+  NotebookWindow window(root.path(), file);
+  check(window.start(), "open cold save fixture");
+  window.resize(1050, 720);
+  window.show();
+  QApplication::setActiveWindow(&window);
+  app.processEvents();
+  auto *editor = findEditor(window);
+  auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
+  auto *source = window.findChild<QMarkdownTextEdit *>();
+  check(editor && page && source && !editor->inSource(), "cold file views");
+  page->setFocus();
+  auto *doc = page->document();
+  auto replace = [&](QChar digit, Qt::Key key, QChar replacement) {
+    auto cursor = doc->find(QString(digit));
+    check(!cursor.isNull(), "missing plain edit target");
+    page->setTextCursor(cursor);
+    QTest::keyClick(page, key);
+    app.processEvents();
+    text.replace(digit, replacement);
+  };
+  for (bool multiple : {false, true}) {
+    if (!multiple) {
+      replace('1', Qt::Key_X, 'x');
+    } else {
+      replace('x', Qt::Key_Y, 'y');
+      replace('2', Qt::Key_Z, 'z');
+    }
+    check(editor->hasPendingEdits() && source->document()->isEmpty(), "draft unexpectedly opened source");
+    LayoutTrace::Sample work;
+    {
+      QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+      work.event.start();
+      editor->fileActions().save->trigger();
+      app.processEvents();
+    }
+    QByteArray bytes;
+    check(MdStore::readBytes(file, bytes) && bytes == text.toUtf8() &&
+          editor->currentMarkdown() == text && !editor->hasPendingEdits() &&
+          !editor->inSource() && page->document() == doc && source->document()->isEmpty(),
+          "cold save changed text, endings or views");
+    check(!work.clones && !work.fullTexts && !work.sourceResets && !work.navigationBuilds &&
+          work.outlineIndexed <= (multiple ? 2 : 1),
+          "cold save did full-document work");
+  }
+  check(editor->stepHistory(false), "cold saved edit has no undo");
+  app.processEvents();
+  check(doc->begin().text() == "First y paragraph" && doc->lastBlock().text() == "Last 2 paragraph" &&
+        source->document()->isEmpty(), "undo lost a preceding saved edit or populated source");
+  check(editor->stepHistory(true), "cold saved edit has no redo");
+  app.processEvents();
+  check(doc->lastBlock().text() == "Last z paragraph" && editor->currentMarkdown() == text &&
+        source->document()->isEmpty(), "redo did not restore the saved version");
+  editor->showSource(true);
+  app.processEvents();
+  check(source->toPlainText() == RawCode::normalized(text), "cold saves did not reach source");
+  check(window.close(), "close cold saves");
+}
+
+static void saveBeforeReturn(QApplication &app, QTemporaryDir &root) {
+  const auto file = root.filePath("saved-styles.md");
+  auto text = QStringLiteral("Start here.\n\n<ruby>台<rt>tái</rt></ruby>风。\n\n") +
+      QStringLiteral("Record number keeps this passage.\n\n").repeated(180) + "Last line.";
+  check(MdStore::writeBytes(file, text.toUtf8()), "write file with ruby");
+  NotebookWindow window(root.path(), file);
+  check(window.start(), "open styled file");
+  window.resize(1050, 720);
+  window.show();
+  QApplication::setActiveWindow(&window);
+  app.processEvents();
+  auto *editor = findEditor(window);
+  auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
+  auto *source = window.findChild<QMarkdownTextEdit *>();
+  check(editor && page && source, "styled file views");
+  auto *doc = page->document();
+  const auto untouched = doc->find("台").block();
+  auto verify = [&] {
+    check(doc == page->document() && untouched == doc->find("台").block() &&
+          doc->find("台").charFormat().stringProperty(Ruby::Reading) == "tái" &&
+          !editor->hasPendingEdits() && editor->currentMarkdown() == text,
+          "unrelated ruby changed or styled file out of sync");
+  };
+  verify();
+  editor->showSource(true);
+  app.processEvents();
+  source->setFocus();
+  QTextCursor cursor(source->document());
+  cursor.setPosition(1);
+  editor->setEditingCursor(cursor);
+  QTest::keyClick(source, Qt::Key_Y);
+  text.insert(1, 'y');
+  check(source->toPlainText() == text, "source edit failed");
+  auto localized = [&](auto operation, const char *reason) {
+    LayoutTrace::Sample work;
+    QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+    work.event.start();
+    operation();
+    app.processEvents();
+    check(!work.clones && !work.fullTexts && !work.partitions && !work.sourceResets && work.grids < 64 &&
+          work.outlineIndexed < 64, reason);
+  };
+  localized([&] { editor->fileActions().save->trigger(); }, "source save rebuilt styled file");
+  QByteArray bytes;
+  check(MdStore::readBytes(file, bytes) && bytes == text.toUtf8(), "source save changed markup");
+  localized([&] { editor->showSource(false); }, "return after source save rebuilt styled file");
+  check(!editor->inSource() && page->document()->begin().text() == "Sytart here.", "saved source not projected");
+  verify();
+  text.replace("Sytart here.", "Updated here.").replace("Last line.", "End checks.");
+  localized([&] {
+    check(MdStore::writeBytes(file, text.toUtf8()), "external styled edit");
+    check(QTest::qWaitFor([&] { return page->document()->lastBlock().text() == "End checks."; }, 5500),
+          "external styled edit did not arrive");
+  }, "external edits after source save rebuilt styled file");
+  check(page->document()->begin().text() == "Updated here.", "first external edit missing");
+  verify();
+  check(window.close(), "close styled file");
+}
+
+static void savedHistory(QApplication &app, QTemporaryDir &root, bool code, bool visited = false) {
+  const auto file = root.filePath(code ? "saved-source.md" : visited ? "visited-body.md" : "saved-body.md");
   const auto original = QStringLiteral("Alpha first\r\n\r\n") +
       QStringLiteral("重复段落 **保留格式** 与空格。\r\n\r\n").repeated(1024) + "Omega\r\n";
   check(MdStore::writeBytes(file, original.toUtf8()), "write saved history");
@@ -26,13 +154,15 @@ static void savedHistory(QApplication &app, QTemporaryDir &root, bool code) {
   window.resize(1050, 720);
   window.show();
   app.processEvents();
-  Editor *editor = nullptr;
-  for (auto *widget : window.findChildren<QWidget *>())
-    if ((editor = dynamic_cast<Editor *>(widget))) break;
+  auto *editor = findEditor(window);
   auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
   auto *source = window.findChild<QMarkdownTextEdit *>();
   check(editor && page && source, "history views");
-  if (code) editor->showSource(true);
+  if (code || visited) editor->showSource(true);
+  if (visited) {
+    app.processEvents();
+    editor->showSource(false);
+  }
   app.processEvents();
   auto *view = code ? static_cast<QWidget *>(source) : static_cast<QWidget *>(page);
   auto *doc = code ? source->document() : page->document();
@@ -57,7 +187,7 @@ static void savedHistory(QApplication &app, QTemporaryDir &root, bool code) {
     check(!work.fullTexts && !work.fullFragments && !work.clones && !work.partitions &&
           !work.sourceResets, "undo to current saved version scanned or rebuilt the file");
     check(!editor->hasPendingEdits() && editor->currentMarkdown() == original &&
-          doc->toPlainText() == initial && (code || source->document()->isEmpty()),
+          doc->toPlainText() == initial && (code || visited || source->document()->isEmpty()),
           "incorrect saved version after undo");
   };
   at(2);
@@ -83,7 +213,19 @@ static void savedHistory(QApplication &app, QTemporaryDir &root, bool code) {
   const auto first = QString("x") + original;
   at(0);
   QTest::keyClick(view, Qt::Key_X);
-  save(first);
+  // A return to the identical saved version must preserve the row pairing,
+  // both before the first source visit and after editing either of the views.
+  LayoutTrace::Sample work;
+  {
+    QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+    work.event.start();
+    save(first);
+  }
+  check(!work.clones && !work.fullTexts && !work.sourceResets && !work.partitions &&
+        !work.navigationBuilds && work.outlineIndexed < 64 && work.grids < 64,
+        "save after undo rebuilt the file");
+  check((code || visited) ? source->toPlainText() == RawCode::normalized(first)
+                          : source->document()->isEmpty(), "save after undo lost the source state");
   auto second = first;
   second.insert(5, code ? "\r\n" : "y");
   at(5);
@@ -110,7 +252,10 @@ int run(int argc, char **argv) {
   QTemporaryDir root;
   dataDirectory() = root.path();
   initializePreferences(preferences());
+  saveBeforeSource(app, root);
+  saveBeforeReturn(app, root);
   savedHistory(app, root, false);
+  savedHistory(app, root, false, true);
   savedHistory(app, root, true);
   const auto repeated = QStringLiteral("相同段落 🌱 Alpha  **保留加粗** 和空格。\n\n").repeated(512);
   const auto original = "First paragraph\r\n\r\n" + repeated + "\n" + repeated + "Last paragraph\r\n";
@@ -123,9 +268,7 @@ int run(int argc, char **argv) {
     window.resize(1050, 720);
     window.show();
     app.processEvents();
-    Editor *editor = nullptr;
-    for (auto *widget : window.findChildren<QWidget *>())
-      if ((editor = dynamic_cast<Editor *>(widget))) break;
+    auto *editor = findEditor(window);
     auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
     auto *source = window.findChild<QMarkdownTextEdit *>();
     check(editor && page && source && !editor->inSource() && !page->isReadOnly(), "editable body");

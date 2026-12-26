@@ -966,6 +966,7 @@ public:
   std::function<void(QTextDocument *)> zoomFragment;
   std::function<void(Rendering::BlockRange)> afterPaste;
   std::function<void()> formatAsMarkdown;
+  std::function<void(QTextTable *)> beforeTableResize;
   std::function<void(QMenu &, int)> grammarMenu;
   std::function<void(Rendering::BlockRange)> visibleRowsChanged;
   std::function<void(QMenu &, int, const QString &)> linkMenu;
@@ -5009,7 +5010,6 @@ public:
   enum class TableRemoval { Selection, Rows, Columns, Table };
   bool removeTablePart(TableRemoval target) {
     auto c = textCursor();
-    const auto tableIntent = inputRange.bind(c);
     auto *table = c.currentTable();
     if (!table || isReadOnly())
       return false;
@@ -5031,6 +5031,14 @@ public:
     const bool whole = target == TableRemoval::Table ||
                        (target == TableRemoval::Rows && rows == table->rows()) ||
                        (target == TableRemoval::Columns && cols == table->columns());
+    // A structural removal is not a zero-width keystroke in the active
+    // cell. Qt may report several disjoint deletions (one per row). Keep
+    // the frame as the outer bound and record only actual notifications.
+    if (!whole && beforeTableResize) beforeTableResize(table);
+    QTextCursor extent(document());
+    extent.setPosition(table->firstPosition()-1);
+    extent.setPosition(table->lastPosition()+1, QTextCursor::KeepAnchor);
+    const auto tableIntent = inputRange.bind(extent);
     const int anchor = c.anchor(), position = c.position();
     c.clearSelection();
     c.beginEditBlock();
