@@ -3467,7 +3467,7 @@ private:
     // Keep the native layout dormant through import and style preparation.
     if (page->wantsWindow(snapshot.size()))
       fresh->setLayoutEnabled(false);
-    DocumentProgress::Scope progress("正在加载正文…", 6, this);
+    DocumentProgress::Scope progress(DocumentProgress::reading, 6, this);
     const bool rich = importBody(fresh.get(), snapshot, html, false, &baseline, formulasReady);
     progress.set(1);
     installFormulaPlaceholders(fresh.get());
@@ -8807,7 +8807,7 @@ public:
       return false;
     if (!contentDirty)
       return true;
-    DocumentProgress::Scope progress("正在整理文档更改…", 5, this);
+    DocumentProgress::Scope progress(DocumentProgress::saving, 5, this);
     // Keep local view switches free of serialization. At a real save,
     // prefer the exact raw draft if the paired body still agrees with it.
     pairedHistory = {};
@@ -9443,7 +9443,7 @@ private:
   }
 public:
   void reloadView(const QString &body, const QString &rich, const QString &ending, bool file = false) {
-    DocumentProgress::Scope progress("正在重新加载文档…", 3, this);
+    DocumentProgress::Scope progress(DocumentProgress::reading, 3, this);
     auto saved = viewPosition();
     if (reloadRows(body, rich, ending, file, saved)) return;
     progress.set(1);
@@ -9462,7 +9462,7 @@ public:
   }
   void load(const QString &body, const QString &rich, const QString &ending = {},
             std::unique_ptr<EntryHistory> saved = {}) {
-    DocumentProgress::Scope progress("正在打开文档…", 4, this);
+    DocumentProgress::Scope progress(DocumentProgress::reading, 4, this);
     beginLoad();
     sourceHighlightTimer.stop();
     outlineTimer.stop();
