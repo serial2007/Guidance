@@ -240,6 +240,9 @@ int run(int argc, char **argv) {
   scope->setCurrentText("当前图鉴及其子项");
   matchCase->click();
   page->moveCursor(QTextCursor::End);
+  page->insertPlainText(" saved");
+  action("保存");
+  check(page->history.canUndo(), "saved entry retains a real undo step");
   next();
   check(branch->current() == chapter, "case sensitive across files");
   next();
@@ -248,12 +251,55 @@ int run(int argc, char **argv) {
   auto lock = MdStore::tryWriteLock(data.filePath(last->data(0, EntryFile).toString()));
   check(bool(lock), "external lock");
   value->setText("new");
+  // Even a small subtree can contain long entries. Cancel only after all
+  // previews have been scanned, before acquiring a lock or applying hits.
+  {
+    const auto before = page->toPlainText();
+    const auto anchor = page->textCursor().anchor(), position = page->textCursor().position();
+    const auto revision = page->document()->revision();
+    const auto oldRoot = root->data(0, Body), oldChapter = chapter->data(0, Body);
+    const auto *saved = static_cast<Entry *>(root);
+    const auto *history = saved->history.get();
+    const auto *rollback = named<QAction>(window, "回滚到启动版本");
+    const auto file = data.filePath(root->data(0, EntryFile).toString());
+    const QByteArray external = "external key a key b key c key";
+    check(history && !history->body.past.isEmpty() && !saved->bodyDirty && rollback->isEnabled(),
+          "inactive entry has saved history and a startup snapshot");
+    {
+      auto writer = MdStore::tryWriteLock(file);
+      check(writer && MdStore::writeBytes(file, external), "external update to an unlocked entry");
+    }
+    const bool undo = page->history.canUndo(), redo = page->history.canRedo();
+    bool canceled = false;
+    QTimer::singleShot(0, &window, [&] {
+      auto *p = window.findChild<QProgressDialog *>("guidanceBatchProgress");
+      check(p && p->isVisible(), "cross-file progress in a small subtree");
+      QObject::connect(p->findChild<QProgressBar *>(), &QProgressBar::valueChanged, p, [&, p](int n) {
+        if (n == p->maximum()) {
+          canceled = true;
+          p->cancel();
+        }
+      }, Qt::QueuedConnection);
+    });
+    click("全部替换");
+    app.processEvents();
+    QByteArray bytes;
+    check(canceled && notice->text().contains("已取消") && tree->currentItem() == left &&
+          page->toPlainText() == before && page->document()->revision() == revision &&
+          page->textCursor().anchor() == anchor && page->textCursor().position() == position &&
+          page->history.canUndo() == undo && page->history.canRedo() == redo &&
+          saved->history.get() == history && !history->body.past.isEmpty() && rollback->isEnabled() &&
+          MdStore::readBytes(file, bytes) && bytes == external &&
+          root->data(0, Body) == oldRoot && chapter->data(0, Body) == oldChapter,
+          "late cross-file cancellation leaves local and remote entries untouched");
+  }
   click("全部替换");
   check(tree->currentItem() == left && page->toPlainText() == "left new" &&
         notice->text().contains("6 处") && notice->text().contains("3 个文件") &&
         notice->text().contains("跳过 1"), "bulk result and lock");
   action("保存");
-  check(root->data(0, Body).toString().count("new") == 4 &&
+  check(root->data(0, Body).toString().startsWith("external ") &&
+        root->data(0, Body).toString().count("new") == 4 &&
         chapter->data(0, Body).toString().contains("new") &&
         last->data(0, Body).toString() == "last key 繁体字abc" && other->data(0, Body).toString() == "other key" &&
         child->data(0, Body).toString() == "child KEY" && right->data(0, Body).toString().startsWith("nothing"),
@@ -377,6 +423,33 @@ int run(int argc, char **argv) {
   click("全部替换");
   check(source->toPlainText() == "发 替换 替换 发", "many-to-one matches within selection");
   scope->setCurrentText("当前文件");
+  // Short inputs can still expand into a large document or contain many
+  // matches. Neither case should bypass the final cancellation checkpoint.
+  for (bool raw : {true, false}) {
+    editor->showSource(raw);
+    for (int count : {40, 768}) {
+      const auto tiny = QStringLiteral("key ").repeated(count).trimmed();
+      editor->loadFile(tiny, {});
+      app.processEvents();
+      auto *doc = raw ? source->document() : page->document();
+      const int revision = doc->revision();
+      needle->setText("key");
+      value->setText(count == 40 ? QString(1024, 'x') : QStringLiteral("a"));
+      bool canceled = false;
+      QTimer::singleShot(0, &window, [&] {
+        auto *p = window.findChild<QProgressDialog *>("guidanceBatchProgress");
+        if (!p || !p->isVisible())
+          return;
+        canceled = true;
+        p->cancel();
+      });
+      click("全部替换");
+      app.processEvents();
+      check(canceled && notice->text().contains("已取消") && doc->revision() == revision &&
+            editor->currentMarkdown() == tiny && !editor->hasPendingEdits(),
+            "dense or expanding replacement is cancellable before any write");
+    }
+  }
   const auto large = QStringLiteral("保留🌱 key 一行原始内容 abcdefg\n\n").repeated(2000);
   for (bool raw : {true, false}) {
     editor->showSource(raw);
@@ -395,21 +468,21 @@ int run(int argc, char **argv) {
     needle->setText("key");
     value->setText("other");
     const int expectedAnchor = range.anchor(), expectedPosition = range.position();
-    for (bool atEnd : {false, true}) {
+    for (int phase : {0, 1, 2}) {
       bool canceled = false;
       QTimer::singleShot(0, &window, [&] {
         if (auto *p = window.findChild<QProgressDialog *>("guidanceBatchProgress")) {
-          if (!atEnd) {
+          if (!phase) {
             canceled = p->isVisible();
             p->cancel();
             return;
           }
-          // Cancel at the final checkpoint, after all hits have been found
-          // but before the transaction is allowed to publish any changes.
+          // Stop between scanning and style preparation, or after both
+          // have finished but before any replacement can be published.
           auto *bar = p->findChild<QProgressBar *>();
           check(bar, "replacement progress bar");
           QObject::connect(bar, &QProgressBar::valueChanged, p, [&, p](int n) {
-            if (n == p->maximum()) {
+            if (n == (phase == 1 ? p->maximum()/2 : p->maximum())) {
               canceled = p->isVisible();
               p->cancel();
             }
@@ -424,6 +497,11 @@ int run(int argc, char **argv) {
             now.anchor() == expectedAnchor && now.position() == expectedPosition && !editor->hasPendingEdits() &&
             page->history.canUndo() == undo && page->history.canRedo() == redo, "cancel preserves document state");
     }
+    QTimer::singleShot(0, &window, [value] { value->setText("changed during preflight"); });
+    click("全部替换");
+    check(doc->revision() == revision && editor->currentMarkdown() == old &&
+          notice->text().contains("已取消"), "stale replacement plan is discarded");
+    value->setText("other");
     click("全部替换");
     check(doc->toPlainText().count("other") == 2000 && !doc->toPlainText().contains("key"), "large replacement");
     const auto replacedText = doc->toRawText(), replacedMarkdown = editor->currentMarkdown();

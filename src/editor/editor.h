@@ -9,6 +9,7 @@
 #include "editor/markdownsourceedit.h"
 #include "editor/readingedit.h"
 #include "editor/sourceoutline.h"
+#include "editor/outlinebranch.h"
 #include "document/sourceedit.h"
 #include "document/render.h"
 
@@ -384,7 +385,20 @@ private:
   // The active document determines which cursor a queried row returns.
   struct OutlinePair {
     bool ready = false, raw = false;
+    int bodyCount = 0, sourceCount = 0;
+    // Switching checks both versions of each touched heading. A timer in
+    // the same view must revisit only rows changed since its last paint.
+    QMap<int, int> pending, repaint;
     QPointer<QTextDocument> body, source;
+    bool stableRanks() const {
+      return pending.isEmpty() || (body && source && bodyCount == body->blockCount() &&
+                                   sourceCount == source->blockCount());
+    }
+    void checkRanks() {
+      // Check every splice. A later removal may restore the original count
+      // without restoring any of the intermediate row numbers.
+      if (ready && !stableRanks()) ready = false;
+    }
   };
   std::shared_ptr<OutlinePair> outlinePair = std::make_shared<OutlinePair>();
   struct OutlineItem final : QTreeWidgetItem {
@@ -1534,6 +1548,12 @@ private:
       title.replace(Formula::formulaPlaceholder(i, prefix), formulas[i].source);
     return title;
   }
+  static int atxLevel(QStringView text) {
+    static const QRegularExpression atx(R"(^(?:>\s*)*(#{1,6})(?:[ \t]|$))");
+    if (text.startsWith(u"    ")) return 0;
+    const auto match = atx.matchView(text.trimmed());
+    return match.hasMatch() ? int(match.capturedLength(1)) : 0;
+  }
   QList<Heading> sourceHeadings(QTextDocument *doc) {
     if (cachedSourceHeadings)
       return *cachedSourceHeadings;
@@ -1541,7 +1561,6 @@ private:
     // Read structural markers separately so the outline is ready on opening.
     QList<Heading> result;
     QString fence, references;
-    static const QRegularExpression atx(R"(^(?:>\s*)*(#{1,6})(?:[ \t]|$))");
     static const QRegularExpression underline(R"(^(=+|-+)$)");
     static const QRegularExpression definition(R"(^\[[^\]]+\]:\s*\S)");
     QTextBlock previous;
@@ -1551,13 +1570,12 @@ private:
       const auto line = QStringView(text).trimmed();
       const auto prior = std::exchange(previous, QTextBlock());
       if ((fence.isEmpty() && (text.startsWith("    ") ||
-                               (text.startsWith('\t') && !atx.matchView(line).hasMatch()))) ||
+                               (text.startsWith('\t') && !atxLevel(text)))) ||
           RawCode::fencedLine(line, fence) || line.isEmpty())
         return;
       if (line.startsWith('#') || line.startsWith('>')) {
-        const auto match = atx.matchView(line);
-        if (match.hasMatch())
-          result.append({b, int(match.capturedLength(1)), text});
+        if (const int level = atxLevel(text))
+          result.append({b, level, text});
       } else if (prior.isValid() && (line.startsWith('=') || line.startsWith('-')) &&
                  underline.matchView(line).hasMatch()) {
         result.append({prior, line.front() == '=' ? 1 : 2, prior.text() + '\n' + text});
@@ -1642,20 +1660,106 @@ private:
     if (n == headings.size()) {
       outlinePair->body = page->document();
       outlinePair->source = source->document();
+      outlinePair->pending.clear();
+      outlinePair->repaint.clear();
       outlinePair->ready = true;
+      // The tree now owns the targets. Retiring the temporary list here
+      // keeps the first changed heading from destroying a whole snapshot.
+      cachedSourceHeadings.reset();
     }
+  }
+  bool trackHeading(bool raw, int pos, int removed, int added) {
+    auto &pair = *outlinePair;
+    if (!pair.ready || pair.body != page->document() || pair.source != source->document() ||
+        !draft.current(pair.body, pair.source))
+      return false;
+    auto *doc = raw ? source->document() : page->document();
+    const auto block = doc->findBlock(pos);
+    if (!block.isValid()) return false;
+    // A local font refresh after projection can also report the paragraph
+    // separator. No characters beyond it were changed.
+    const int end = block.position()+block.length();
+    if (pos+added > end || (pos+added == end && (raw || !loading || removed != added)))
+      return false;
+    const int line = raw ? block.blockNumber() : draft.sourceRow(block.blockNumber());
+    const int row = raw ? draft.bodyRow(line) : block.blockNumber();
+    if (line < 0 || row < 0 || draft.sourceRow(row) != line || draft.bodyRow(line) != row)
+      return false;
+    if (pos+added == end && pair.pending.value(line, -1) != row) return false;
+    const auto body = page->document()->findBlockByNumber(row);
+    if (!body.isValid() || (!body.blockFormat().headingLevel() && !Markdown::bodyLine(body)))
+      return false;
+    if (pair.pending.isEmpty()) {
+      pair.bodyCount = pair.body->blockCount();
+      pair.sourceCount = pair.source->blockCount();
+    }
+    pair.pending.insert(line, row);
+    pair.repaint.insert(line, row);
+    return true;
+  }
+  bool patchHeadings(bool raw) {
+    auto &pair = *outlinePair;
+    if (pair.pending.isEmpty()) return true;
+    if (!pair.stableRanks()) return false;
+    const bool switching = pair.raw != raw;
+    const auto &changed = switching ? pair.pending : pair.repaint;
+    if (changed.isEmpty()) return true;
+    const QSignalBlocker guard(outline);
+    auto *root = outline->invisibleRootItem();
+    for (auto it = changed.cbegin(); it != changed.cend(); ++it) {
+      const auto b = pair.body->findBlockByNumber(it.value());
+      const auto line = pair.source->findBlockByNumber(it.key());
+      if (!b.isValid() || !line.isValid()) return false;
+      auto label = [&](bool fromSource) {
+        const auto text = fromSource ? line.text() : QString();
+        const int level = fromSource ? atxLevel(text) : b.blockFormat().headingLevel();
+        if (!level) return std::pair(0, QString());
+        QList<Heading> one{{fromSource ? line : b, level,
+                            fromSource ? sourceHeadingTitle(text) : Markdown::headingTitle(b)}};
+        Markdown::arrangeHeadings(one);
+        return std::pair(level, one.front().title);
+      };
+      const auto next = label(raw);
+      // Before publishing a new cursor domain, both views must agree
+      // exactly on the level and text of every touched occurrence.
+      if (switching && next != label(!raw)) return false;
+      if (root->childCount() == 1 && root->child(0)->flags() == Qt::NoItemFlags)
+        delete root->takeChild(0);
+      Logical::OutlineBranch branch;
+      if (!branch.locate(root, pair.raw ? line : b)) return false;
+      branch.splice(*outline, next.first, preferences().value("outlineExpanded", true).toBool(),
+          [&]() { return new OutlineItem(nullptr, next.second, outlinePair); },
+          [&](QTreeWidgetItem *item) {
+            auto *target = static_cast<OutlineItem *>(item);
+            target->sourceTarget = QTextCursor(line);
+            target->setData(0, Qt::UserRole, QVariant::fromValue(QTextCursor(b)));
+            target->setData(0, Qt::UserRole+1, next.first);
+            target->setText(0, next.second);
+            target->setToolTip(0, next.second);
+          });
+    }
+    if (!root->childCount()) addOutlinePlaceholder();
+    pair.repaint.clear();
+    if (switching) pair.pending.clear();
+    outlineSelectionTimer.start();
+    return true;
+  }
+  void addOutlinePlaceholder() {
+    auto *empty = new QTreeWidgetItem(outline, {"无标题书签"});
+    empty->setFlags(Qt::NoItemFlags);
   }
   void updateOutline() {
     outlineTimer.stop();
     const bool raw = inSource();
     if (outlinePair->ready && outlinePair->body == page->document() &&
-        outlinePair->source == source->document()) {
+        outlinePair->source == source->document() && patchHeadings(raw)) {
       if (raw != outlinePair->raw) {
         outlinePair->raw = raw;
         outlineSelectionTimer.start();
       }
       return;
     }
+    outlinePair->ready = false;
     if (LayoutTrace::current) ++LayoutTrace::current->outlineBuilds;
     auto *doc = raw ? source->document() : page->document();
     QList<Heading> headings;
@@ -1705,8 +1809,7 @@ private:
     outline->clear();
     outlinePair = std::make_shared<OutlinePair>();
     if (headings.isEmpty()) {
-      auto *empty = new QTreeWidgetItem(outline, {"无标题书签"});
-      empty->setFlags(Qt::NoItemFlags);
+      addOutlinePlaceholder();
       return;
     }
     QList<QTreeWidgetItem *> items;
@@ -2277,7 +2380,12 @@ private:
 
   // The old immutable Markdown and the surviving ranges are shared. Read
   // only the user insertions, preserving exact occurrence identities.
-  Frozen freezeSection(int sectionStart, const QString &sectionText) const {
+  struct SourceSlice {
+    int start;
+    QString text;
+    int end() const { return start+int(text.size()); }
+  };
+  Frozen freezeSection(const QVector<SourceSlice> &slices) const {
     if (!sourceLoaded || !bodyLoaded || !sourceHistory.origins.rich.isEmpty() ||
         !page->history.origins.rich.isEmpty() || !baselineHtml.isEmpty() ||
         !sameSnapshot(sourceEdits.text, markdown) || !sameSnapshot(baselineMarkdown, markdown) ||
@@ -2304,14 +2412,19 @@ private:
       snapshot->changes.append({x, end-x, std::move(inserted)});
       return true;
     };
+    int first = 0;
     for (const auto run : sourceEdits.runs) {
       if (!gap(run.original, run.start) || run.original+run.length > markdown.size() ||
           run.start+run.length > total) return {};
-      const int left = qMax(sectionStart, run.start);
-      const int right = qMin(int(sectionStart+sectionText.size()), run.start+run.length);
-      if (right > left && QStringView(sectionText).sliced(left-sectionStart, right-left) !=
-                           QStringView(markdown).sliced(run.original+left-run.start, right-left))
-        return {};
+      while (first < slices.size() && slices.at(first).end() <= run.start) ++first;
+      for (int i = first; i < slices.size() && slices.at(i).start < run.start+run.length; ++i) {
+        const auto &slice = slices.at(i);
+        const int left = qMax(slice.start, run.start);
+        const int right = qMin(slice.end(), run.start+run.length);
+        if (right > left && QStringView(slice.text).sliced(left-slice.start, right-left) !=
+                             QStringView(markdown).sliced(run.original+left-run.start, right-left))
+          return {};
+      }
       x = run.original+run.length;
       y = run.start+run.length;
     }
@@ -2392,18 +2505,13 @@ private:
   // the group (fences, references, HTML, math, tables and list continuations).
   bool projectSourceSection(bool defer = false) {
     auto *doc = page->document();
-    const auto change = draft.sourceSection(doc, source->document());
-    if (!change || !page->pureMarkdown || page->linkPage || !page->viewpoint().windowed() ||
+    // A notebook entry can contain ordinary Markdown too. Both snapshots
+    // must be locally representable. Companion HTML is never projected.
+    if (page->linkPage || !page->viewpoint().windowed() ||
         !html.isEmpty() || isReadOnly() || editingInlineContent())
       return false;
-    const int start = draft.bodyRow(change->first);
-    const int last = draft.bodyRow(change->first+change->before.size()-1);
-    if (start < 0 || last < start)
-      return false;
-    QStringList lines;
-    auto b = source->document()->findBlockByNumber(change->first);
-    for (int i = 0; i < change->count; ++i, b = b.next())
-      lines.append(b.text());
+    const auto changes = draft.sourceSections(doc, source->document());
+    if (changes.isEmpty()) return false;
     using Row = Logical::DraftLines::Row;
     auto parse = [&](QTextDocument &parsed, const QStringList &raw, QVector<Row> &rows) {
       static const QRegularExpression unsafe(R"rx([\[\]<>|\x60$&\\\t\x{fffc}]|^~~~)rx");
@@ -2415,7 +2523,7 @@ private:
       parsed.setDefaultFont(doc->defaultFont());
       Markdown::read(&parsed, raw.join('\n'));
       spaceParagraphs(&parsed);
-      normalizeHeadings(&parsed, headingSize(0), 1., true);
+      normalizeHeadings(&parsed, headingSize(0), 1., page->pureMarkdown);
       auto block = parsed.begin();
       int offset = 0;
       for (const auto &line : raw) {
@@ -2440,57 +2548,94 @@ private:
       }
       return !block.isValid() && !offset;
     };
-    QTextDocument old, next;
-    QVector<Row> before, after;
-    if (!parse(old, change->before, before) || !parse(next, lines, after) ||
-        old.blockCount() != last-start+1)
-      return false;
-    auto target = doc->findBlockByNumber(start);
-    for (auto prior = old.begin(); prior.isValid(); prior = prior.next(), target = target.next()) {
-      if (!target.isValid() || target.textList() || QTextCursor(target).currentFrame() != doc->rootFrame() ||
-          (!Markdown::bodyLine(target) && !target.blockFormat().headingLevel()) ||
-          target.blockFormat().intProperty(QTextFormat::BlockQuoteLevel) ||
-          target.blockFormat().headingLevel() != prior.blockFormat().headingLevel() ||
-          target.text() != prior.text() || draftStyles(target) != draftStyles(prior))
+    // Prepare every replacement before touching the live body. Independent
+    // rows retain their ranks and share one sparse undo command.
+    struct Replacement {
+      int start, last;
+      std::shared_ptr<QTextDocument> document;
+      QVector<Row> after;
+    };
+    QVector<Replacement> plan;
+    QVector<SourceSlice> slices;
+    QVector<int> rows;
+    for (const auto &change : changes) {
+      const int start = draft.bodyRow(change.first);
+      const int last = draft.bodyRow(change.first+change.before.size()-1);
+      if (start < 0 || last < start || (!rows.isEmpty() && start <= rows.last())) return false;
+      QStringList lines;
+      auto b = source->document()->findBlockByNumber(change.first);
+      const int at = b.position();
+      for (int i = 0; i < change.count; ++i, b = b.next())
+        lines.append(b.text());
+      QTextDocument old;
+      auto next = std::make_shared<QTextDocument>();
+      QVector<Row> before, after;
+      if (!parse(old, change.before, before) || !parse(*next, lines, after) ||
+          old.blockCount() != last-start+1 ||
+          (changes.size() > 1 && (start != last || next->blockCount() != 1 ||
+                                  after.size() != 1 || after.first() != Row::Start)))
         return false;
+      auto target = doc->findBlockByNumber(start);
+      for (auto prior = old.begin(); prior.isValid(); prior = prior.next(), target = target.next()) {
+        if (!target.isValid() || target.textList() || QTextCursor(target).currentFrame() != doc->rootFrame() ||
+            (!Markdown::bodyLine(target) && !target.blockFormat().headingLevel()) ||
+            target.blockFormat().intProperty(QTextFormat::BlockQuoteLevel) ||
+            target.blockFormat().headingLevel() != prior.blockFormat().headingLevel() ||
+            target.text() != prior.text() || draftStyles(target) != draftStyles(prior))
+          return false;
+      }
+      if (defer) slices.append({at, lines.join('\n')});
+      rows.append(start);
+      plan.append({start, last, std::move(next), std::move(after)});
     }
     Frozen frozen;
     if (defer) {
-      const int at = source->document()->findBlockByNumber(change->first).position();
-      frozen = freezeSection(at, lines.join('\n'));
+      frozen = freezeSection(slices);
       if (!frozen) return false;
     }
     QScopedValueRollback<bool> syncing(loading, true);
     const auto previous = page->textCursor();
     const int anchor = previous.anchor(), position = previous.position();
-    QTextCursor c(doc->findBlockByNumber(start));
-    const auto end = doc->findBlockByNumber(last);
-    c.setPosition(end.position()+end.length()-1, QTextCursor::KeepAnchor);
-    const auto section = page->history.expectSection(c, next);
-    c.beginEditBlock();
-    c.removeSelectedText();
-    for (auto block = next.begin(); block.isValid(); block = block.next()) {
-      const auto initial = QTextCursor(block).blockCharFormat();
-      if (block == next.begin()) {
-        c.setBlockFormat(block.blockFormat());
-        c.setBlockCharFormat(initial);
-      } else {
-        c.insertBlock(block.blockFormat(), initial);
+    auto replace = [&](const Replacement &part) {
+      const auto &next = *part.document;
+      const int start = part.start, last = part.last;
+      QTextCursor c(doc->findBlockByNumber(start));
+      const auto end = doc->findBlockByNumber(last);
+      c.setPosition(end.position()+end.length()-1, QTextCursor::KeepAnchor);
+      const auto section = page->history.expectSection(c, next);
+      c.beginEditBlock();
+      c.removeSelectedText();
+      for (auto block = next.begin(); block.isValid(); block = block.next()) {
+        const auto initial = QTextCursor(block).blockCharFormat();
+        if (block == next.begin()) {
+          c.setBlockFormat(block.blockFormat());
+          c.setBlockCharFormat(initial);
+        } else {
+          c.insertBlock(block.blockFormat(), initial);
+        }
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+          const auto run = it.fragment();
+          c.insertText(run.text(), run.charFormat());
+        }
       }
-      for (auto it = block.begin(); !it.atEnd(); ++it) {
-        const auto run = it.fragment();
-        c.insertText(run.text(), run.charFormat());
+      c.endEditBlock();
+      {
+        QScopedValueRollback<bool> automatic(page->history.automatic, true);
+        for (int i = 0; i < next.blockCount(); ++i)
+          applyDefaultScriptFonts(false, doc->findBlockByNumber(start+i));
+        page->finishLayout();
       }
+    };
+    if (plan.size() == 1) {
+      const auto &part = plan.first();
+      replace(part);
+      page->history.setUndoSelection(anchor, position);
+      draft.splice(changes.first(), part.after, part.start, part.last-part.start+1, part.document->blockCount());
+    } else {
+      const auto projection = page->history.projection(rows, previous, true);
+      for (const auto &part : std::as_const(plan)) replace(part);
+      draft.accept();
     }
-    c.endEditBlock();
-    page->history.setUndoSelection(anchor, position);
-    {
-      QScopedValueRollback<bool> automatic(page->history.automatic, true);
-      for (int i = 0; i < next.blockCount(); ++i)
-        applyDefaultScriptFonts(false, doc->findBlockByNumber(start+i));
-      page->finishLayout();
-    }
-    draft.splice(*change, after, start, old.blockCount(), next.blockCount());
     if (defer) {
       pendingSection = std::move(frozen);
       page->history.markSerialized(pendingSection);
@@ -2652,6 +2797,7 @@ private:
       // Qt announces existing content on a layout swap.
       if (pos == 0 && !removed && added == doc->characterCount() && blockSummary.current(doc))
         return;
+      outlinePair->checkRanks();
       page->history.narrowSection(pos, removed, added);
       page->history.narrowFormat(pos, removed, added);
       page->history.narrowTyping(pos, removed, added);
@@ -2664,7 +2810,7 @@ private:
         return;
       }
       const unsigned affected = blockSummary.changed(doc, pos, added);
-      if (affected & Logical::Summary::Heading)
+      if ((affected & Logical::Summary::Heading) && !trackHeading(false, pos, removed, added))
         outlinePair->ready = false;
       if (!loading && (affected & Logical::Summary::Heading))
         outlineTimer.start(120);
@@ -2852,7 +2998,7 @@ private:
       applyCodeHighlighting(true);
       page->updateScrollPastEnd();
     }
-    if (!page->startImportWindow())
+    if (!page->startImportWindow(snapshot.size()))
       page->reflowLayout();
     page->document()->setUndoRedoEnabled(true);
     Q_ASSERT_X(markdown == snapshot,
@@ -5360,6 +5506,7 @@ public:
     } else {
       importBody(&preview, normalized, rich, true);
     }
+    if (query.prepare) return query.prepare(&preview);
     return !query.pattern.find(&preview, 0).isNull();
   }
   void setupOpenMarkdown(std::function<void()> open, std::function<bool(const QString &)> allowed) {
@@ -6133,10 +6280,13 @@ public:
       if (!removed && !added)
         return;
       // Mirror local projections too, even while the source widget is hidden.
-      const bool structure = sourceOutline.change(source->document(), pos, added);
+      outlinePair->checkRanks();
+      const auto change = sourceOutline.change(source->document(), pos, added);
+      const bool structure = change != Logical::SourceOutline::Change::None;
       if (structure) {
         cachedSourceHeadings.reset();
-        outlinePair->ready = false;
+        if (change != Logical::SourceOutline::Change::Local || !trackHeading(true, pos, removed, added))
+          outlinePair->ready = false;
       }
       if (loading || isReadOnly() || pages->currentWidget() != source)
         return;

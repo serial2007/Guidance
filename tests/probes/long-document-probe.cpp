@@ -710,6 +710,9 @@ int run(int argc, char **argv) {
         !page->viewpoint().windowed() ||
         work.clones || work.history || work.partitions || work.navigationBuilds || work.parse || work.grids > 3 || work.outlineIndexed > 8)
       qFatal("%s rebuilt the document or its mirror", name);
+    if (work.outlineBuilds || work.outlineVisited || work.outlinePatched > 1)
+      qFatal("%s rebuilt the outline: %d builds, %d visits, %d patches", name,
+             work.outlineBuilds, work.outlineVisited, work.outlinePatched);
     if (page->toPlainText() != rendered || editor->currentMarkdown() != rawText ||
         paired->findBlockByNumber(firstRow).blockFormat().headingLevel() != heading ||
         !boldGap() || !paired->find("保留原始时间顺序").currentList())

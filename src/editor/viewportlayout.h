@@ -31,6 +31,22 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
   int anchorY = 0;
   int pendingRevision = -1, pendingPos = 0, pendingAdded = 0;
   bool pendingGeometry = false;
+  QTextOption options;
+
+  // Changing the document's wrap mode, alignment or tabs does not
+  // increment its revision. Inspect these only on a layout notification,
+  // never while looking up each visible row.
+  bool refreshOptions() {
+    const auto next = document()->defaultTextOption();
+    if (options.alignment() == next.alignment() && options.wrapMode() == next.wrapMode() &&
+        options.textDirection() == next.textDirection() && options.flags() == next.flags() &&
+        options.useDesignMetrics() == next.useDesignMetrics() &&
+        options.tabStopDistance() == next.tabStopDistance() && options.tabs() == next.tabs())
+      return false;
+    options = next;
+    flow.invalidateMetrics();
+    return true;
+  }
 
   void discardChangedLines(int pos, int added) {
     // contentsChange precedes documentChanged. Even creating a QTextCursor
@@ -214,9 +230,11 @@ protected:
   void documentChanged(int position, int, int added) override {
     if (publishing)
       return;
-    // Qt marks preedit updates dirty without changing the document.
-    // Keep its native composition until inputMethodEvent has finished.
+    // Preedit and changes to layout defaults can both leave the text
+    // untouched. Keep Qt's composition until inputMethodEvent finishes.
     if (ready && flow.current() && pendingRevision != document()->revision()) {
+      ++generation;
+      if (refreshOptions() || !flow.metricsCurrent()) ready = false;
       emit update();
       return;
     }
@@ -244,7 +262,8 @@ protected:
     emit update();
   }
 public:
-  explicit ViewportLayout(QTextDocument *doc) : QAbstractTextDocumentLayout(doc) {}
+  explicit ViewportLayout(QTextDocument *doc)
+      : QAbstractTextDocumentLayout(doc), options(doc->defaultTextOption()) {}
   // contentsChange precedes documentChanged. Qt may include unrelated
   // layout format damage in the latter, even for a single character.
   void noteChange(int pos, int added, bool geometry = false) {
@@ -257,10 +276,14 @@ public:
     pendingPos = pos;
     pendingAdded = added;
   }
-  bool current() const { return ready && flow.current(); }
+  bool current() const { return ready && flow.current() && flow.metricsCurrent(); }
   quint64 frameGeneration() const { return generation; }
   bool updating() const { return publishing; }
-  void setStyle(FlowStyle style) { flow.setStyle(std::move(style)); }
+  void setStyle(FlowStyle style) {
+    // All surfaces sharing this layout lose the old geometry immediately.
+    // bind() still decides which measured leaves can be reused.
+    if (flow.setStyle(std::move(style))) ready = false;
+  }
   bool reproject(QSize size) {
     if (publishing || size.isEmpty()) return false;
     flow.invalidateMetrics();

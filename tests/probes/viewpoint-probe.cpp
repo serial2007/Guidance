@@ -328,7 +328,8 @@ static void independentLayout(QApplication &app) {
   check(surface.seek(0), "initial covering");
   verify(0);
   const auto previousFrame = surface.prepare();
-  check(layout->reproject(edit.viewport()->size()) && !surface.read(previousFrame, 0),
+  check(layout->reproject(edit.viewport()->size()) && !surface.read(previousFrame, 0) &&
+        surface.precision(0) != Rendering::Viewpoint::Precision::Visible,
         "same-offset geometry republication invalidates the old grant");
   const auto pinned = doc->findBlockByNumber(last/2);
   check(surface.pin(pinned.position()+10, 30), "middle pin");
@@ -367,6 +368,69 @@ static void independentLayout(QApplication &app) {
   for (int n = previous.first; n < previous.end; ++n)
     check(!doc->findBlockByNumber(n+300).layout()->lineCount(), "shifted stale lines evicted");
   check(!work.partitions && !work.clones && work.leaves < 80, "distant insertion uses the existing index");
+
+  Rendering::Viewpoint peer(edit);
+  const auto first = surface.prepare();
+  const auto other = peer.prepare();
+  surface.styleWindow({});
+  check(surface.current(first) && peer.current(other), "unchanged style keeps its measured window");
+  Rendering::FlowStyle style;
+  style.factor = 1.5;
+  surface.styleWindow(style);
+  check(!surface.current(first) && !peer.current(other) && !peer.read(peer.prepare(), 0),
+        "pending style revokes shared geometry until it is republished");
+  check(surface.reproject(), "publish new metrics");
+  const auto projected = surface.prepare();
+  check(surface.current(projected), "reprojected frame");
+  auto font = doc->defaultFont();
+  font.setPointSizeF(QFontInfo(font).pointSizeF()+7);
+  doc->setDefaultFont(font);
+  check(!surface.current(projected) && !surface.read(surface.prepare(), 0),
+        "new frame cannot reuse lines measured with an old font");
+  check(surface.seek(0), "remeasure after default font change");
+  const auto resized = surface.prepare();
+  check(surface.current(resized), "font change recovers after remeasurement");
+  auto option = doc->defaultTextOption();
+  option.setAlignment(Qt::AlignRight);
+  doc->setDefaultTextOption(option);
+  check(!surface.current(resized) && !layout->current() && surface.seek(0),
+        "projected defaults require fresh lines even at the same revision");
+  const auto remeasured = surface.prepare();
+  check(surface.current(remeasured), "new projection after options change");
+  doc->setDocumentLayout(nullptr);
+  check(!surface.current(remeasured) && surface.precision(0) == Rendering::Viewpoint::Precision::Estimate,
+        "native layout cannot adopt a projected frame");
+}
+
+static void readingFrames(QApplication &app) {
+  QTextEdit edit;
+  edit.setPlainText(QStringLiteral("Heading\n水"));
+  auto *doc = edit.document();
+  auto word = doc->find(QStringLiteral("水"));
+  Ruby::apply(word, {QStringLiteral("みず"), {}});
+  auto format = Rendering::Render::lineGrid(word.blockFormat(), edit.fontMetrics().height(), 125);
+  format.setProperty(Ruby::Rows, QVariant::fromValue(QList<Ruby::Row>{}));
+  word.setBlockFormat(format);
+  edit.show();
+  app.processEvents();
+  Ruby::arrange(doc, word.block(), {});
+  Rendering::Viewpoint view(edit), peer(edit);
+  auto draws = [&](const Rendering::Viewpoint::Frame &frame) {
+    QImage blank(edit.viewport()->size(), QImage::Format_ARGB32_Premultiplied);
+    blank.fill(Qt::transparent);
+    auto output = blank;
+    QPainter painter(&output);
+    view.drawReadings(painter, frame);
+    painter.end();
+    return output != blank;
+  };
+  const auto frame = view.prepare();
+  check(draws(frame) && !draws(peer.prepare()), "only the owning frame can draw readings");
+  edit.selectAll();
+  check(!draws(frame), "stale readings cannot paint");
+  check(view.rowStep(word.block()) > 0 && !peer.rowStep(QTextBlock()), "only valid rows have a step");
+  QTextEdit another;
+  check(!Rendering::Viewpoint(another).rowStep(word.block()), "foreign blocks cannot supply geometry");
 }
 
 int run(int argc, char **argv) {
@@ -377,6 +441,7 @@ int run(int argc, char **argv) {
   boundedRuns();
   boundedTable();
   independentLayout(app);
+  readingFrames(app);
   using View = Rendering::viewpoint;
   using P = View::Precision;
   QTextEdit edit, other;
@@ -437,25 +502,29 @@ int run(int argc, char **argv) {
             flow.residentCount() < 40 && !flow.row(1999).lines, "DPR change at fixed logical width");
     }
   }
-  View view(edit), independent(other);
-  const auto initial = view.prepare();
+  View view(edit), independent(other), same(edit);
+  const auto prior = view.prepare();
+  const auto peer = same.prepare();
   const auto second = independent.prepare();
-  check(view.current(initial) && independent.current(second) && !view.current(second), "view identity");
+  check(view.current(prior) && independent.current(second) && !view.current(second) &&
+        same.current(peer) && !same.read(prior, 0) && !view.read(peer, 0), "view identity");
+  const auto initial = view.prepare();
+  auto copy = initial;
+  check(copy.rows.first().number == 0 && view.current(copy) && !view.read(prior, 0),
+        "reading a copy preserves identity, preparing a new frame replaces it");
   check(!initial.rows.isEmpty() && initial.rows.size() < 80 && view.precision(0) == P::Visible &&
         view.precision(1800) == P::Estimate, "resident set is bounded by the viewport");
   auto *bar = edit.verticalScrollBar();
   const auto row = view.read(initial, 0);
-  auto forged = initial;
-  forged.blocks.end = 2000;
-  forged.rows.append({1800, QRectF(0,0,1,1)});
   check(row && row->read() == edit.document()->begin().text() &&
-        !view.read(initial, -1) && !view.read(forged, 1800) && !view.read(second, 0),
+        !view.read(initial, -1) && !view.read(copy, 1800) && !view.read(second, 0),
         "only the owning viewport can issue one visible row");
   const auto topCursor = edit.textCursor();
   bar->setValue(bar->maximum()/2);
   check(!view.current(initial) && !view.read(initial, 0), "scroll invalidates old frame");
-  forged.offset = view.offset();
-  check(!view.read(forged, 0), "an old grant cannot be retargeted by changing its scroll offset");
+  bar->setValue(0);
+  check(!view.read(copy, 0) && view.precision(0) != P::Visible, "scrolling back does not revive a frame");
+  bar->setValue(bar->maximum()/2);
   const auto middle = view.prepare();
   check(view.current(middle) && view.precision(0) == P::Geometry &&
         view.precision(1900) == P::Estimate && view.precision(middle.rows.first().number) == P::Visible,
@@ -475,22 +544,54 @@ int run(int argc, char **argv) {
   check(!phases, "discard stale frame");
   view.present(middle, [&] { ++phases; bar->setValue(0); }, [&] { ++phases; });
   check(phases == 1, "do not mix overlay and body generations");
-  auto frame = view.prepare();
+  const auto beforeResize = view.prepare();
   edit.resize(520, 410);
-  check(!view.current(frame) && view.precision(0) == P::Estimate, "width invalidates measurements");
-  frame = view.prepare();
+  check(!view.current(beforeResize) && view.precision(0) == P::Estimate, "width invalidates measurements");
+  const auto beforeSelection = view.prepare();
   edit.selectAll();
-  check(!view.current(frame) && !view.read(frame, 0), "selection invalidates pending overlay");
-  frame = view.prepare();
-  check(!view.read(frame, 1800), "select all cannot expand a render grant");
+  check(!view.current(beforeSelection) && !view.read(beforeSelection, 0) && view.precision(0) != P::Visible,
+        "selection invalidates pending overlay");
+  edit.setTextCursor(topCursor);
+  check(!view.current(beforeSelection), "returning the cursor cannot revive a frame");
+  edit.selectAll();
+  const auto selected = view.prepare();
+  check(!view.read(selected, 1800), "select all cannot expand a render grant");
   const auto selection = view.selection();
   check(selection.endpoints().ordered().length() == text.size(), "selection does not depend on residency");
   QTextCursor(edit.document()).insertText("新文\n");
-  check(!view.current(frame) && !selection.current(edit.document()), "edit invalidates frame and offsets");
-  frame = view.prepare();
+  check(!view.current(selected) && !selection.current(edit.document()), "edit invalidates frame and offsets");
+  const auto beforeFont = view.prepare();
+  auto font = edit.document()->defaultFont();
+  font.setPointSizeF(QFontInfo(font).pointSizeF()+5);
+  edit.document()->setDefaultFont(font);
+  check(!view.current(beforeFont) && view.precision(0) == P::Estimate, "font invalidates native measurements");
+  const auto beforeWrap = view.prepare();
+  auto option = edit.document()->defaultTextOption();
+  option.setWrapMode(QTextOption::NoWrap);
+  edit.document()->setDefaultTextOption(option);
+  check(!view.current(beforeWrap), "relayout without an edit invalidates native boxes");
+  auto *layout = edit.document()->documentLayout();
+  auto *originalDevice = layout->paintDevice();
+  const auto beforeDevice = view.prepare();
+  QImage device(10, 10, QImage::Format_RGB32);
+  device.setDevicePixelRatio(2.);
+  layout->setPaintDevice(&device);
+  check(!view.current(beforeDevice) && view.precision(0) == P::Estimate,
+        "paint device changes invalidate measurements independently of the viewport size");
+  layout->setPaintDevice(originalDevice);
+  const auto beforeReplacement = view.prepare();
   edit.setDocument(new QTextDocument(&edit));
-  check(!view.current(frame) && view.precision(0) == P::Estimate && independent.current(second),
+  check(!view.current(beforeReplacement) && view.precision(0) == P::Estimate && independent.current(second),
         "document replacement cannot leak across windows");
+  QPlainTextEdit raw;
+  raw.setPlainText(text);
+  raw.show();
+  app.processEvents();
+  View source(raw);
+  const auto rawFrame = source.prepare();
+  check(source.current(rawFrame), "source frame");
+  raw.setFont(font);
+  check(!source.current(rawFrame) && source.precision(0) == P::Estimate, "source font invalidates frame");
   QTextEdit illustrated;
   illustrated.resize(360, 240);
   auto *doc = illustrated.document();
@@ -504,6 +605,8 @@ int run(int argc, char **argv) {
   img.setName(url.toString());
   img.setWidth(64);
   img.setHeight(64);
+  constexpr int opaque = QTextFormat::UserProperty + 3000;
+  img.setProperty(opaque, QVariant::fromValue(static_cast<QObject *>(doc)));
   insert.insertImage(img);
   insert.insertText(QStringLiteral("\nnormal paragraph").repeated(200));
   illustrated.setTextCursor(QTextCursor(doc));
@@ -511,6 +614,13 @@ int run(int argc, char **argv) {
   app.processEvents();
   View pictures(illustrated);
   auto visible = pictures.prepare();
+  const auto snapshot = pictures.read(visible, 0);
+  check(snapshot && snapshot->objects().size() == 1 &&
+        snapshot->objects().first().format.name() == img.name() &&
+        snapshot->objects().first().format.width() == img.width() &&
+        !snapshot->objects().first().format.hasProperty(opaque) &&
+        doc->begin().begin().fragment().charFormat().property(opaque).value<QObject *>() == doc,
+        "an image snapshot drops mutable Qt aliases without touching the original");
   QImage target(360, 240, QImage::Format_ARGB32_Premultiplied);
   target.fill(Qt::white);
   pictures.present(visible, [&] {

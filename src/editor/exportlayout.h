@@ -47,10 +47,9 @@ inline void resetCanvas(QTextDocument *doc) {
   root.setMargin(0);
   doc->rootFrame()->setFrameFormat(root);
   for (auto *table : Markdown::tables(doc)) {
-    auto f = table->format();
-    f.setLeftMargin(0);
-    f.setRightMargin(0);
-    table->setFormat(f);
+    const auto authored = Markdown::authoredTableFormat(table);
+    if (authored != table->format())
+      table->setFormat(authored);
   }
   // Inline code may have taller font metrics than the surrounding body.
   // Share one grid across paragraphs of the same size and line percentage.

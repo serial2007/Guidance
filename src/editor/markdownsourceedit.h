@@ -111,13 +111,7 @@ public:
     QApplication::clipboard()->setMimeData(data);
   }
   void pasteSelection(bool formatted) {
-    auto *mime = QApplication::clipboard()->mimeData();
-    if (!mime || isReadOnly())
-      return;
-    if (formatted || !mime->hasText())
-      insertSource(mime, formatted);
-    else if (mime->hasText())
-      insertPlainText(RawCode::normalized(mime->text()));
+    insertSource(QApplication::clipboard()->mimeData(), formatted);
   }
   // Deleting the entire contents of a generated span also deletes the
   // now-empty style. Do not expand partial selections, links or code.
@@ -200,6 +194,10 @@ protected:
     // indented paragraph, exit instead of repeatedly creating empty tab lines.
     if (object == this && event->type() == QEvent::KeyPress) {
       const auto *key = static_cast<QKeyEvent *>(event);
+      if (key->matches(QKeySequence::Paste)) {
+        pasteSelection(defaultPasteMode() != PasteMode::Plain);
+        return true;
+      }
       if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
           (key->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier) {
         auto cursor = textCursor();
@@ -298,21 +296,23 @@ protected:
   }
 private:
   void insertSource(const QMimeData *mime, bool preferMarkdown) {
-    if (!mime || isReadOnly())
+    QMimeData prepared;
+    mime = BatchProgress::preparePaste(this, mime, prepared);
+    if (!mime)
+      return;
+    const auto markdown = preferMarkdown ? QString::fromUtf8(mime->data("text/markdown")) : QString();
+    QString text;
+    if ((markdown.isEmpty() || mime->hasFormat("application/x-guidance-rich")) &&
+        clipboardMarkdown && (preferMarkdown || !mime->hasText()) &&
+        !MarkdownHighlighter::isCodeBlock(textCursor().block().userState()))
+      text = clipboardMarkdown(mime);
+    if (text.isEmpty())
+      text = RawCode::normalized(markdown.isEmpty() ? mime->text() : markdown);
+    // Qt removes a selection even when insertPlainText receives no text.
+    // A missing or undecodable clipboard flavor is not a deletion command.
+    if (text.isEmpty())
       return;
     const auto intent = inputRange.bind(textCursor());
-    const bool markdown = mime->hasFormat("text/markdown") && preferMarkdown;
-    if ((!markdown || mime->hasFormat("application/x-guidance-rich")) &&
-        clipboardMarkdown && (preferMarkdown || !mime->hasText()) &&
-        !MarkdownHighlighter::isCodeBlock(textCursor().block().userState())) {
-      const auto fragment = clipboardMarkdown(mime);
-      if (!fragment.isEmpty()) {
-        insertPlainText(fragment);
-        return;
-      }
-    }
-    const auto text = RawCode::normalized(markdown ? QString::fromUtf8(mime->data("text/markdown"))
-                                                   : mime->text());
     insertPlainText(text);
   }
 };

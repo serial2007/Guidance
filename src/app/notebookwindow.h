@@ -2525,27 +2525,43 @@ class NotebookWindow : public QMainWindow {
     }
     return true;
   }
-  bool refreshEntry(Item *item, bool *changed = nullptr, bool force = false) {
-    const auto file = item->data(0, EntryFile).toString();
+  struct EntryUpdate {
     QString body, rich;
-    bool bom;
     QByteArray revision;
+    bool bom = false;
+  };
+  // A read may discover an external version. Only a refresh is allowed to
+  // publish it, invalidate rollback or discard the entry's undo history.
+  bool readEntryUpdate(const Item *item, std::optional<EntryUpdate> &update, bool force = false) const {
+    const auto file = item->data(0, EntryFile).toString();
+    update.reset();
     if (revisions.value(file).isEmpty() && !QFileInfo::exists(QFileInfo(path).absoluteDir().filePath(file)))
       return true;
-    if (!MdStore::readEntry(QFileInfo(path).absoluteDir(), file, body, rich, bom, revision))
+    EntryUpdate next;
+    if (!MdStore::readEntry(QFileInfo(path).absoluteDir(), file, next.body, next.rich, next.bom, next.revision))
       return false;
-    if (!force && revision == revisions.value(file) &&
-        (rich == item->data(0, Rich).toString() ||
-         (rich.isEmpty() && !cacheRevisions.contains(MdStore::richFile(file)))))
+    if (!force && next.revision == revisions.value(file) &&
+        (next.rich == item->data(0, Rich).toString() ||
+         (next.rich.isEmpty() && !cacheRevisions.contains(MdStore::richFile(file)))))
       return true;
+    update = std::move(next);
+    return true;
+  }
+  bool refreshEntry(Item *item, bool *changed = nullptr, bool force = false) {
+    std::optional<EntryUpdate> update;
+    if (!readEntryUpdate(item, update, force))
+      return false;
+    if (!update)
+      return true;
+    const auto file = item->data(0, EntryFile).toString();
     if (revisions.value(file) != Unloaded)
       invalidateSnapshot();
-    revisions.insert(file, revision);
+    revisions.insert(file, update->revision);
     QSignalBlocker blockTree(tree), blockBranch(branch);
-    item->setData(0, Body, body);
-    item->setData(0, Rich, rich);
-    item->setData(0, EntryBom, bom);
-    item->setData(0, LineEnding, AppCache::ending(QFileInfo(path).absoluteDir().filePath(file), revision));
+    item->setData(0, Body, update->body);
+    item->setData(0, Rich, update->rich);
+    item->setData(0, EntryBom, update->bom);
+    item->setData(0, LineEnding, AppCache::ending(QFileInfo(path).absoluteDir().filePath(file), update->revision));
     static_cast<Entry *>(item)->history.reset();
     if (changed)
       *changed = true;
@@ -3245,10 +3261,19 @@ class NotebookWindow : public QMainWindow {
       return result;
     FullText::Reader reader(QFileInfo(path).absoluteDir(), query.pattern.needle(), false, privateView);
     const bool backwards = query.backwards;
-    QList<Item *> pending;
-    BatchProgress progress(this, "正在检查替换范围…", order.size(), bool(query.replaceAll) && order.size() >= 16);
-    for (int step = 1; step < order.size(); ++step) {
-      if (!progress.advance(step, step == 1)) {
+    struct Pending {
+      Item *item = nullptr;
+      QString body, rich;
+      QByteArray revision;
+      Office::Matches hits;
+      int characters = 0;
+    };
+    QList<Pending> pending;
+    const int files = order.size()-1;
+    BatchProgress progress(this, "正在检查替换范围…", 10000, bool(query.replaceAll) && files > 0);
+    for (int step = 1; step <= files; ++step) {
+      const int done = int(qint64(step-1)*10000/files);
+      if (!progress.advance(done, step == 1) || active != origin) {
         result.canceled = true;
         return result;
       }
@@ -3262,22 +3287,39 @@ class NotebookWindow : public QMainWindow {
       if (query.target == Office::FileSearch::TitlesOnly && !title)
         continue;
       const auto file = item->data(0, EntryFile).toString();
-      if (!title && !file.isEmpty() && !entryLocks.contains(file) &&
-          !static_cast<Entry *>(item)->bodyDirty &&
+      const bool fromDisk = !file.isEmpty() && !entryLocks.contains(file) && !static_cast<Entry *>(item)->bodyDirty;
+      if (!title && fromDisk &&
           !reader.mayContain({{"sourcePath",static_cast<Entry *>(item)->sourcePath},{"file",file}}, true))
         continue;
-      if (!file.isEmpty() && !entryLocks.contains(file) && !refreshEntry(item)) {
+      std::optional<EntryUpdate> diskUpdate;
+      if (fromDisk && !(query.replaceAll ? readEntryUpdate(item, diskUpdate) : refreshEntry(item))) {
         ++result.skipped;
         continue;
       }
-      auto markdown = item->data(0, Body).toString(), rich = item->data(0, Rich).toString();
+      const auto markdown = diskUpdate ? diskUpdate->body : item->data(0, Body).toString();
+      const auto rich = diskUpdate ? diskUpdate->rich : item->data(0, Rich).toString();
+      if (query.replaceAll) {
+        Pending candidate{item, markdown, rich, diskUpdate ? diskUpdate->revision : revisions.value(file)};
+        auto check = query;
+        check.prepare = [&](QTextDocument *preview) {
+          candidate.characters = preview->characterCount();
+          const int end = candidate.characters-1;
+          const int span = int(qint64(step)*10000/files)-done;
+          const bool complete = Office::collectMatches(preview, query.pattern, 0, end, candidate.hits, [&](int at) {
+            return progress.advance(done+int(qint64(at)*span/qMax(1, end))) && active == origin;
+          });
+          result.canceled = !complete;
+          return complete && !candidate.hits.isEmpty();
+        };
+        if (text->containsMatch(markdown, rich, check))
+          pending.append(std::move(candidate));
+        if (result.canceled)
+          return result;
+        continue;
+      }
       const bool body = (!title || backwards) && text->containsMatch(markdown, rich, query);
       if (!body && !title)
         continue;
-      if (query.replaceAll) {
-        pending.append(item);
-        continue;
-      }
       const auto before = location();
       select(item, nullptr, false);
       if (active != item)
@@ -3292,20 +3334,30 @@ class NotebookWindow : public QMainWindow {
       return result;
     }
     if (query.replaceAll) {
-      if (!progress.advance(order.size(), true) || active != origin ||
+      if (!progress.finish() || active != origin ||
           (query.beginCommit && !query.beginCommit())) {
         result.canceled = true;
         return result;
       }
       // No event delivery or cancellation after the first write. Retain
       // the normal per-file lock, edit history and serialization checks.
-      for (auto *item : std::as_const(pending)) {
+      for (auto &candidate : pending) {
+        auto *item = candidate.item;
         select(item, origin);
-        if (active != item || text->isReadOnly()) {
+        // Acquiring the lock can reload an externally changed entry. A
+        // stale preview never grants permission to replace the new text.
+        if (active != item || text->isReadOnly() ||
+            revisions.value(item->data(0, EntryFile).toString()) != candidate.revision ||
+            item->data(0, Body).toString() != candidate.body ||
+            item->data(0, Rich).toString() != candidate.rich) {
           ++result.skipped;
           continue;
         }
-        const int count = query.replaceAll();
+        const int count = query.replaceAll(std::move(candidate.hits), candidate.characters);
+        if (count < 0) {
+          ++result.skipped;
+          continue;
+        }
         result.replacements += count;
         result.files += count > 0;
       }

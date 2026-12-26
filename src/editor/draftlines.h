@@ -2,6 +2,7 @@
 #include "document/edit.h"
 #include "editor/ranktree.h"
 #include <algorithm>
+#include <utility>
 #include <QMap>
 #include <QPointer>
 #include <QVector>
@@ -315,23 +316,35 @@ public:
     if (live.text() != edit.before) return {};
     return format(live, source.doc->findBlockByNumber(partner(false, edit.row)), r);
   }
-  std::optional<Section> sourceSection(QTextDocument *rich, QTextDocument *raw) const {
+  QVector<Section> sourceSections(QTextDocument *rich, QTextDocument *raw) const {
     if (!ready || body.doc != rich || source.doc != raw || !body.current())
       return {};
-    auto local = section;
-    if (!local && edits.size() == 1 && edits.first().raw)
-      local = Section{edits.firstKey(), 1, {edits.first().before}};
-    if (!local || local->count < 1 || local->before.isEmpty() ||
-        source.size()+local->count-local->before.size() != raw->blockCount())
-      return {};
-    const int start = local->first, end = start+local->count;
-    if (source.kind(start) != Row::Start || source.kind(start+local->before.size()-1) == Row::Blank ||
-        (start > 0 && raw->findBlockByNumber(start-1).length() != 1) ||
-        (end < raw->blockCount() && raw->findBlockByNumber(end).length() != 1))
-      return {};
-    return local;
+    QVector<Section> result;
+    if (section) {
+      result.append(*section);
+    } else {
+      result.reserve(edits.size());
+      for (auto it = edits.cbegin(); it != edits.cend(); ++it) {
+        if (!it->raw) return {};
+        result.append(Section{it.key(), 1, {it->before}});
+      }
+    }
+    // Every independent replacement is closed by its own pair of blank
+    // lines. Never turn distant edits into one grant spanning the gap.
+    for (const auto &local : std::as_const(result)) {
+      if (local.count < 1 || local.before.isEmpty() ||
+          source.size()+local.count-local.before.size() != raw->blockCount())
+        return {};
+      const int start = local.first, end = start+local.count;
+      if (source.kind(start) != Row::Start || source.kind(start+local.before.size()-1) == Row::Blank ||
+          (start > 0 && raw->findBlockByNumber(start-1).length() != 1) ||
+          (end < raw->blockCount() && raw->findBlockByNumber(end).length() != 1))
+        return {};
+    }
+    return result;
   }
   int bodyRow(int raw) const { return partner(true, raw); }
+  int sourceRow(int rich) const { return partner(false, rich); }
   void splice(const Section &change, const QVector<Row> &rows, int firstBody, int oldCount, int newCount) {
     source.replace(change.first, change.before.size(), rows);
     body.replace(firstBody, oldCount, QVector<Row>(newCount, Row::Start));

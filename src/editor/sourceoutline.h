@@ -8,13 +8,14 @@ namespace Logical {
 // Only structural lines can change the outline. Keep their ranks in the
 // editable sequence, so splitting a line never renumbers a stored suffix.
 class SourceOutline final : private RankTree<int> {
-  enum { Ordinary, Marker, Underline };
+  enum { Ordinary, Marker, Underline, Hash };
   static int kind(const QTextBlock &block) {
     const auto text = block.text();
     const auto line = QStringView(text).trimmed();
     if (line.startsWith('=') || line.startsWith('-'))
       return line.count(line.front()) == line.size() ? Underline : Ordinary;
-    return line.startsWith('#') || line.startsWith('>') || line.startsWith('[') ||
+    if (line.startsWith('#')) return Hash;
+    return line.startsWith('>') || line.startsWith('[') ||
            line.startsWith(u"~~~") || line.startsWith(u"```") ? Marker : Ordinary;
   }
   Tree build(QTextBlock first, int n) {
@@ -35,22 +36,29 @@ class SourceOutline final : private RankTree<int> {
   }
 public:
   void clear() { tree.reset(); }
-  bool change(const QTextDocument *doc, int pos, int added) {
-    if (!tree) return true;
+  enum class Change { None, Local, Structural };
+  Change change(const QTextDocument *doc, int pos, int added) {
+    if (!tree) return Change::Structural;
     const auto first = doc->findBlock(pos);
     const auto last = doc->findBlock(qMin(pos+added, doc->characterCount()-1));
     const int at = first.blockNumber(), after = last.blockNumber()-at+1;
     const int before = count(tree)-doc->blockCount()+after;
     if (!first.isValid() || !last.isValid() || before < 1 || after < 1 || at+before > count(tree)) {
       clear();
-      return true;
+      return Change::Structural;
     }
     auto left = split(std::move(tree), at);
     auto right = split(std::move(left.second), before);
     auto replacement = build(first, after);
-    const bool dirty = sum(right.first) || sum(replacement) || query(right.second, 0, 1) == Underline;
+    const auto old = sum(right.first), next = sum(replacement);
+    const bool setext = query(right.second, 0, 1) == Underline;
     tree = join(join(std::move(left.first), std::move(replacement)), std::move(right.second));
-    return dirty;
+    if (!old && !next && !setext) return Change::None;
+    // Fences, reference definitions and Setext rules can affect other
+    // lines. Only an isolated ATX change can be resolved from this row.
+    if (!setext && before == 1 && after == 1 && (!old || old == Hash) && (!next || next == Hash))
+      return Change::Local;
+    return Change::Structural;
   }
   template<class Visit>
   void visit(const QTextDocument *doc, Visit visitLine) {

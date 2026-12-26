@@ -5,6 +5,130 @@
 
 namespace export_test {
 
+// Keep the files consumed by export-output.py paired with the current run.
+// In particular, never silently inspect a screenshot directory's old PDF.
+static void keepOutput(const QString &shots, const QString &path) {
+  QFile file(path);
+  if (!file.open(QIODevice::ReadOnly))
+    qFatal("cannot read export output %s", qPrintable(path));
+  const auto bytes = file.readAll();
+  if (!bytes.startsWith("%PDF-") || !bytes.trimmed().endsWith("%%EOF") ||
+      !bytes.contains("/Subtype /Image") || !bytes.contains("/ca 0"))
+    qFatal("incomplete PDF, image or formula layer in %s", qPrintable(path));
+  if (!shots.isEmpty() && !MdStore::writeBytes(QDir(shots).filePath(QFileInfo(file).fileName()), bytes))
+    qFatal("cannot retain export output %s", qPrintable(path));
+}
+
+static QString printFixture(const QString &photo, const QString &seed = {}) {
+  QString markdown = "# PrintStart\n\n";
+  for (int i = 0; i < 256; ++i) {
+    if (i == 128)
+      markdown += "## PrintMiddle\n\n";
+    if (seed.isEmpty())
+      markdown += "One complete paragraph.";
+    else {
+      markdown += QString("Body%1").arg(i, 3, 10, QChar('0'));
+      if (i < Formula::MathJaxPool::ParallelThreshold - 1)
+        markdown += " $a_{" + QString::number(i) + "}+" + seed + "$";
+    }
+    markdown += "\n\n";
+  }
+  const QString equation = "x^2+" + (seed.isEmpty() ? QString("17") : seed);
+  return markdown +
+      "## PrintObjects\n\n| Field | Value |\n| --- | --- |\n| TableTail | Complete |\n\n"
+      "<ruby>明日<rt>あした</rt></ruby>\n\n"
+      "FormulaTail $" + equation + "$\n\n![PhotoTail](" + QUrl::fromLocalFile(photo).toString() +
+      ")\n\n```text\nCodeTail\n```\n\n# PrintEnd\n";
+}
+
+// Start each writer with its own never-seen set of equations. A real
+// interactive import leaves their exact sizes pending until the event loop
+// delivers a batch. Print before that callback, without scrolling to the tail.
+static void coldOutput(Editor *editor, WritingPage *page, const QTemporaryDir &root,
+                       const QString &shots, const QString &photo, bool print) {
+  const auto seed = QString::number(QRandomGenerator::global()->generate64());
+  const auto tail = "x^2+" + seed;
+  const auto path = root.filePath(print ? "cold-print.pdf" : "cold-export.pdf");
+  QPrinter printer(QPrinter::HighResolution);
+  printer.setOutputFormat(QPrinter::PdfFormat);
+  printer.setOutputFileName(path);
+  editor->load(printFixture(photo, seed), "");
+  auto *doc = page->document();
+  QTextCursor selection(doc);
+  const auto middle = doc->find("PrintMiddle").selectionEnd();
+  if (middle < 4)
+    qFatal("missing middle heading in cold export fixture");
+  selection.setPosition(3);
+  selection.setPosition(middle, QTextCursor::KeepAnchor);
+  page->setTextCursor(selection);
+  page->alignToViewportTop(selection, page->viewport()->height()/2);
+  auto *screen = dynamic_cast<Rendering::ViewportLayout *>(doc->documentLayout());
+  const auto band = screen ? screen->blocks() : Rendering::BlockRange{};
+  const auto measured = screen ? screen->measuredCount() : 0;
+  if ((page->wantsWindow() && !screen) ||
+      (screen && (!band.contains(selection.blockNumber()) ||
+                  band.end >= doc->find("PrintObjects").blockNumber())) ||
+      !Formula::pending(doc, tail, false) ||
+      Formula::formulaSvgCache().contains(Formula::renderKey(tail, false)) ||
+      QFile::exists(Formula::cachePath(Formula::cacheName(tail, false))))
+    qFatal("export must start with a cold, offscreen equation");
+  const auto revision = doc->revision();
+  const auto scroll = page->verticalScrollBar()->value();
+  const auto caret = page->cursorRect();
+  const auto text = doc->toRawText();
+  if (!(print ? Office::printPdfScaled(doc, printer, 1.)
+               : Office::exportPdf(doc, path, printer.pageLayout(), 1., "Cold")))
+    qFatal("cannot write cold export");
+  if (page->document() != doc || doc->revision() != revision || doc->toRawText() != text ||
+      !Formula::pending(doc, tail, false) || page->verticalScrollBar()->value() != scroll ||
+      page->cursorRect() != caret || page->textCursor().anchor() != selection.anchor() ||
+      page->textCursor().position() != selection.position() ||
+      (screen && (screen != doc->documentLayout() || screen->blocks().first != band.first ||
+                  screen->blocks().end != band.end || screen->measuredCount() != measured)))
+    qFatal("cold export changed the active document or its viewport");
+  keepOutput(shots, path);
+}
+
+// Export must not inherit the width or padding of a particular screen.
+static void tableGeometry(WritingPage *page) {
+  for (bool relative : {false, true}) {
+    QTextDocument doc;
+    QTextTableFormat authored;
+    authored.setAlignment(Qt::AlignRight);
+    authored.setLeftMargin(4);
+    authored.setTopMargin(7);
+    authored.setRightMargin(6);
+    authored.setBottomMargin(11);
+    authored.setCellPadding(3);
+    if (relative) {
+      authored.setWidth(QTextLength(QTextLength::PercentageLength, 85));
+      authored.setColumnWidthConstraints({QTextLength(QTextLength::PercentageLength, 30),
+                                          QTextLength(QTextLength::PercentageLength, 70)});
+    } else {
+      Markdown::setColumnSizes(authored, {320, 410});
+    }
+    auto *table = QTextCursor(&doc).insertTable(1, 2, authored);
+    for (const int width : {420, 360}) {
+      QHash<QTextTable *, int> origins;
+      double overflow = 0;
+      page->fitColumnWidths(&doc, {table}, width, 20, origins, overflow);
+      page->arrangeTableMargins(&doc, {table}, origins, width, 20, 0);
+      const auto screen = table->format();
+      if (screen.width() == authored.width() || screen.leftMargin() == authored.leftMargin())
+        qFatal("table was not fitted to the screen");
+      auto paper = Office::exportDocument(&doc, Office::ExportTarget::Pdf);
+      const auto restored = Markdown::tables(paper.get()).first()->format();
+      if (restored.width() != authored.width() ||
+          restored.columnWidthConstraints() != authored.columnWidthConstraints() ||
+          restored.alignment() != authored.alignment() || restored.cellPadding() != authored.cellPadding() ||
+          restored.leftMargin() != 4 || restored.rightMargin() != 6 ||
+          restored.topMargin() != 7 || restored.bottomMargin() != 11 ||
+          restored.hasProperty(TableMeta::BaseMargins) || table->format() != screen)
+        qFatal("screen geometry leaked into exported table");
+    }
+  }
+}
+
 // The first heading and all complex objects are outside the installed
 // window. A selection spanning pages must not limit a document print.
 static void fullDocument(NotebookWindow &window, WritingPage *page, const QTemporaryDir &root,
@@ -24,14 +148,10 @@ static void fullDocument(NotebookWindow &window, WritingPage *page, const QTempo
   image.fill(QColor("#427ec4"));
   if (!image.save(photo))
     qFatal("cannot write offscreen image");
-  const auto filler = QString("One complete paragraph.\n\n").repeated(128);
-  const auto markdown = "# PrintStart\n\n" + filler + "## PrintMiddle\n\n" + filler +
-      "## PrintObjects\n\n| Field | Value |\n| --- | --- |\n| TableTail | Complete |\n\n"
-      "<ruby>明日<rt>あした</rt></ruby>\n\n"
-      "FormulaTail $x^2+17$\n\n![PhotoTail](" + QUrl::fromLocalFile(photo).toString() +
-      ")\n\n```text\nCodeTail\n```\n\n# PrintEnd\n";
   window.resize(960, 620);
-  editor->load(markdown, "");
+  for (bool print : {true, false})
+    coldOutput(editor, page, root, shots, photo, print);
+  editor->load(printFixture(photo), "");
   page->reflowLayout();
   QApplication::processEvents();
   auto *doc = page->document();
@@ -105,10 +225,8 @@ static void fullDocument(NotebookWindow &window, WritingPage *page, const QTempo
   const auto bytes = pdf.readAll();
   if (bytes.count("/Dest [") != 4 || !bytes.contains("/Subtype /Image") || !bytes.contains("/ca 0"))
     qFatal("PDF lacks offscreen heading, photo or transparent formula text");
-  if (!shots.isEmpty()) {
-    QFile::copy(pdf.fileName(), QDir(shots).filePath("complete.pdf"));
-    QFile::copy(printer.outputFileName(), QDir(shots).filePath("print.pdf"));
-  }
+  keepOutput(shots, pdf.fileName());
+  keepOutput(shots, printer.outputFileName());
   checkActive();
   int previewPages = 0;
   for (auto *action : window.findChildren<QAction *>()) {
@@ -148,6 +266,11 @@ static void fullDocument(NotebookWindow &window, WritingPage *page, const QTempo
   if (Ruby::rows(sourcePaper->find("明日").blockFormat()).isEmpty() ||
       sourcePaper->find("UnsavedSourceTail").isNull())
     qFatal("missing source-mode reading or unsaved heading");
+  const auto sourceFile = root.filePath("unsaved.pdf");
+  if (!Office::exportPdf(snapshot.get(), sourceFile, printer.pageLayout(), 1., "Source") ||
+      !editor->inSource() || source->revision() != sourceRevision || source->toRawText() != raw)
+    qFatal("unsaved source export changed the active pane");
+  keepOutput(shots, sourceFile);
 }
 
 int run(int argc, char **argv) {
@@ -355,6 +478,7 @@ int run(int argc, char **argv) {
         qFatal("missing PDF navigation or images");
     }
   }
+  tableGeometry(page);
   fullDocument(window, page, root, shots);
   std::cerr << "ok\n";
   return 0;

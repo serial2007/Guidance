@@ -12,7 +12,7 @@ class Render : private SourceAccess::ReadOnly<QString> {
 public:
   struct Object {
     int position, length;
-    QTextCharFormat format;
+    QTextImageFormat format;
   };
 private:
   const QList<Object> objects_;
@@ -106,6 +106,7 @@ static_assert(std::is_base_of_v<Render, Overlay> &&
               !SourceAccess::canCommit<Render, QString> &&
               !SourceAccess::canCommit<Overlay, QString> &&
               !std::is_assignable_v<Render &, QString> &&
+              std::is_same_v<decltype(std::declval<Render &>().objects()), const QList<Render::Object> &> &&
               !std::is_constructible_v<Render, QString> &&
               !std::is_constructible_v<Render, QString, QList<Render::Object>> &&
               !std::is_constructible_v<Render, const QTextDocument *> &&

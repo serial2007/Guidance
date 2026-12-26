@@ -338,8 +338,15 @@ $env:GUIDANCE_LATENCY_ROUNDS = '56'
 $env:GUIDANCE_LATENCY_HIDDEN = '1'
 $env:QT_QPA_PLATFORM = 'windows'
 .\build\tests\GuidanceBench.exe
+$env:GUIDANCE_LATENCY_GESTURES = '1'
+.\build\tests\GuidanceBench.exe
+Remove-Item Env:GUIDANCE_LATENCY_GESTURES
 .\tests\long_document.ps1 .\build\tests\GuidanceBench.exe -Repeat 3
 ```
+
+第二次运行模拟 Qt 捏合手势和 Ctrl 加滚轮。连续放大四档再缩小四档，每次在事件返回时检查缩放值。这个测试不包含实体触控板、系统手势识别和屏幕刷新。大纲测试核对标题增删、层级变化和远处同名项的跳转。重绘测试在 100% 到 200% 的六个缩放档位对比逐像素差异与实际重绘区域。
+
+额外的打印成品检查需要本地 PyMuPDF。在两个进程里运行 `export-test`，分别设置 `GUIDANCE_WINDOWED_EDIT=0` 和 `1`，并将 `GUIDANCE_GRID_SHOTS` 指向两个不同的空目录。运行 `python tests/probes/export-output.py 目录一 目录二` 可核对页面顺序、正文、末页资源和两种模式下的表格几何。应用和常规 CTest 不依赖此 Python 包。
 
 Linux 随机交互测试：`python3 tests/random_interactions.py build/tests/GuidanceProbes`。每个种子独立创建临时词库。每批结束后，脚本按 100%、125%、150%、175%、200% 缩放分别统计同一序列内相邻两次操作的有序组合，自动为尚未覆盖完的缩放档位追加新种子。默认每个种子 150 步，总预算 20 分钟，含失败重放；可用 `--steps` 和 `--minutes` 调整。
 

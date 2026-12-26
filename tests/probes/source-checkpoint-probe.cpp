@@ -101,13 +101,46 @@ int run(int argc, char **argv) {
   const int head = body.indexOf("起点");
   for (const auto &mode :
        QStringLiteral(
-           "guard,eol,undo,source-undo,edit,save-edit,multi,source-edit,join,distant-split,after-save")
+           "guard,eol,undo,source-undo,edit,save-edit,multi,source-edit,join,disjoint,save-disjoint,distant-split,after-save")
            .split(',')) {
     if (mode == "distant-split" && requested < 500)
       body = sample(500);
     if (mode == "after-save")
       body = sample(requested);
     load();
+    if (mode == "disjoint" || mode == "save-disjoint") {
+      editor->showSource(true);
+      app.processEvents();
+      const auto *doc = page->document();
+      QString want = body;
+      auto insert = [&](int at, const QString &prefix) {
+        QTextCursor c(source->document());
+        c.setPosition(at);
+        source->setTextCursor(c);
+        source->insertPlainText(prefix);
+        want.insert(at, prefix);
+      };
+      insert(want.indexOf("终点"), "#### ");
+      insert(head, "### ");
+      const auto middle = want.indexOf("Windows", want.size()/2);
+      insert(middle, "跨区 ");
+      equal("three raw edits", source->toPlainText(), want);
+      if (mode == "save-disjoint") save(want);
+      const auto work = frame([&] { editor->showSource(false); });
+      if (page->document() != doc || editor->inSource() || work.parse || work.clones ||
+          work.navigationBuilds || work.history || work.partitions || work.outlineIndexed ||
+          work.outlineBuilds || work.outlineVisited)
+        qFatal("sparse projection failed: parse %.2f clones %d nav %d history %d parts %d outline %d/%d/%d",
+               double(work.parse), int(work.clones), int(work.navigationBuilds), int(work.history),
+               int(work.partitions), int(work.outlineIndexed), int(work.outlineBuilds), int(work.outlineVisited));
+      if (doc->find("起点").blockFormat().headingLevel() != 3 ||
+          doc->find("终点").blockFormat().headingLevel() != 4 || doc->find("跨区 Windows").isNull())
+        qFatal("one of the disjoint edits disappeared");
+      save(want);
+      step(false, body);
+      step(true, want);
+      continue;
+    }
     if (mode == "eol") {
       QString mixedEol = body;
       mixedEol.replace(0, 9, "## BEGIN\r\n");

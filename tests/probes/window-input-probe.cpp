@@ -157,6 +157,49 @@ int run(int argc, char **argv) {
       check(page->toPlainText() == plain && editor->currentMarkdown() == source, "undo paste");
       open();
     }
+  // A single empty Qt block can be structural. Reject only the initial
+  // unmarked paragraph; never infer emptiness from plain-text length alone.
+  {
+    QTextDocument fragment;
+    check(EditorInput::emptyPaste(fragment), "bare document sentinel");
+    QTextCursor cursor(&fragment);
+    QTextBlockFormat rule;
+    rule.setProperty(QTextFormat::BlockTrailingHorizontalRulerWidth, 1);
+    cursor.setBlockFormat(rule);
+    check(!EditorInput::emptyPaste(fragment), "horizontal rule is content");
+    QTextBlockFormat anchor;
+    anchor.setProperty(BlockMeta::Anchors, QStringList{"destination"});
+    cursor.setBlockFormat(anchor);
+    check(!EditorInput::emptyPaste(fragment), "anchor is content");
+    cursor.setBlockFormat(QTextBlockFormat());
+    cursor.createList(QTextListFormat::ListDisc);
+    check(!EditorInput::emptyPaste(fragment), "empty list item is content");
+    QTextDocument grid;
+    QTextCursor(&grid).insertTable(1, 1);
+    check(!EditorInput::emptyPaste(grid), "empty table is content");
+  }
+  for (int kind = 0; kind < 3; ++kind) {
+    const auto before = select(b,a);
+    const int revision = page->document()->revision();
+    QMimeData empty;
+    if (kind == 0)
+      empty.setHtml("<html><body><!-- empty --></body></html>");
+    else if (kind == 1)
+      empty.setData("text/markdown", "[unused]: https://example.org");
+    else
+      empty.setData("application/x-guidance-rich", "<html><body></body></html>\n<!--Guidance:W10=-->");
+    const auto after = local("empty paste", [&] { page->pasteMime(&empty, PasteMode::Rich); });
+    check(before == after && matches(b,a) && page->document()->revision() == revision &&
+          page->toPlainText() == plain && editor->currentMarkdown() == source &&
+          !page->history.canUndo() && !page->history.canRedo() && !editor->hasPendingEdits(),
+          "empty imported content must not erase the selection");
+    empty.setText("plain fallback");
+    page->pasteMime(&empty, PasteMode::Rich);
+    check(page->toPlainText() == plain.left(a)+"plain fallback"+plain.mid(b), "empty import uses plain fallback");
+    page->undoWithCursor();
+    check(page->toPlainText() == plain && editor->currentMarkdown() == source, "undo plain fallback");
+    open();
+  }
   // A real keyboard paste goes through Markdown detection by default.
   // Replacing the clipboard while the modal dialog is open must be safe.
   const auto large = QString(8191, 'a') + "\r\n" + QStringLiteral("批量输入 A🌱\r\n").repeated(4096);
@@ -179,6 +222,29 @@ int run(int argc, char **argv) {
           !page->history.canUndo() && !page->history.canRedo() && !editor->hasPendingEdits() &&
           editor->currentMarkdown() == source, "cancel keyboard paste without mutating document or view");
   }
+  // A browser or Guidance selection may carry a short fallback and a
+  // much larger HTML, Markdown or private rich payload. The clipboard can
+  // be replaced while the dialog is visible; a canceled paste owns no edit.
+  for (const auto &type : {"text/markdown", "text/html", "application/x-guidance-rich"}) {
+    const auto before = select(b,a);
+    const auto revision = page->document()->revision();
+    auto *mime = new QMimeData;
+    mime->setText("fallback");
+    mime->setData(type, large.toUtf8());
+    QApplication::clipboard()->setMimeData(mime);
+    bool canceled = false;
+    QTimer::singleShot(0, &window, [&] {
+      if (auto *p = window.findChild<QProgressDialog *>("guidanceBatchProgress")) {
+        canceled = p->isVisible();
+        QApplication::clipboard()->setText("changed");
+        p->cancel();
+      }
+    });
+    const auto after = local("cancel formatted paste", [&] { page->pasteRich(); });
+    check(canceled && before == after && matches(b,a) && page->document()->revision() == revision &&
+          !page->history.canUndo() && !page->history.canRedo() && editor->currentMarkdown() == source,
+          "cancel formatted paste with a small plain-text alternative");
+  }
   select(b,a);
   QApplication::clipboard()->setText(large);
   QTimer::singleShot(0, &window, [] { QApplication::clipboard()->setText("changed"); });
@@ -188,6 +254,85 @@ int run(int argc, char **argv) {
         "one stable clipboard snapshot including CRLF at a chunk boundary");
   QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
   check(page->toPlainText() == plain && editor->currentMarkdown() == source, "undo large paste");
+  editor->showSource(true);
+  auto *raw = window.findChild<QMarkdownTextEdit *>();
+  check(raw && editor->inSource(), "source paste surface");
+  for (bool shift : {false, true}) {
+    QTextCursor selected(raw->document());
+    selected.setPosition(b);
+    selected.setPosition(a, QTextCursor::KeepAnchor);
+    raw->setTextCursor(selected);
+    raw->setFocus();
+    app.processEvents();
+    const int revision = raw->document()->revision();
+    const int scroll = raw->verticalScrollBar()->value();
+    const auto text = raw->toPlainText();
+    auto *mime = new QMimeData;
+    mime->setText(large);
+    mime->setData("text/markdown", large.toUtf8());
+    QApplication::clipboard()->setMimeData(mime);
+    bool canceled = false;
+    QTimer::singleShot(0, &window, [&] {
+      if (auto *p = window.findChild<QProgressDialog *>("guidanceBatchProgress")) {
+        canceled = p->isVisible();
+        QApplication::clipboard()->setText("changed");
+        p->cancel();
+      }
+    });
+    QTest::keyClick(raw, shift ? Qt::Key_Insert : Qt::Key_V, shift ? Qt::ShiftModifier : Qt::ControlModifier);
+    app.processEvents();
+    check(canceled && raw->document()->revision() == revision && raw->toPlainText() == text &&
+          raw->textCursor().anchor() == b && raw->textCursor().position() == a &&
+          raw->verticalScrollBar()->value() == scroll && editor->currentMarkdown() == source,
+          "source paste cancellation leaves reversed selection and scroll intact");
+  }
+  {
+    auto *markdown = dynamic_cast<MarkdownSourceEdit *>(raw);
+    check(markdown, "Markdown clipboard target");
+    const auto text = raw->toPlainText();
+    const int revision = raw->document()->revision();
+    for (int kind = 0; kind < 3; ++kind) {
+      auto *empty = new QMimeData;
+      if (kind == 0)
+        empty->setData("text/markdown", {});
+      else if (kind == 1)
+        empty->setHtml("<p>HTML without a plain text flavor</p>");
+      else
+        empty->setData("image/png", "not a PNG");
+      QApplication::clipboard()->setMimeData(empty);
+      if (kind == 1)
+        QTest::keyClick(raw, Qt::Key_Insert, Qt::ShiftModifier);
+      else
+        markdown->pasteSelection(true);
+      check(raw->document()->revision() == revision && raw->toPlainText() == text &&
+            raw->textCursor().anchor() == b && raw->textCursor().position() == a &&
+            editor->currentMarkdown() == source, "empty source paste never deletes the selection");
+    }
+    auto *fallback = new QMimeData;
+    fallback->setData("text/markdown", {});
+    fallback->setText("fallback\r\ntext");
+    QApplication::clipboard()->setMimeData(fallback);
+    markdown->pasteSelection(true);
+    check(raw->toPlainText() == text.left(a)+"fallback\ntext"+text.mid(b),
+          "empty Markdown flavor falls back to non-empty plain text");
+    QTest::keyClick(raw, Qt::Key_Z, Qt::ControlModifier);
+    check(raw->toPlainText() == text && editor->currentMarkdown() == source, "undo source paste fallback");
+    QTextCursor selected(raw->document());
+    selected.setPosition(b);
+    selected.setPosition(a, QTextCursor::KeepAnchor);
+    raw->setTextCursor(selected);
+    auto *mime = new QMimeData;
+    mime->setText("fallback");
+    mime->setData("text/markdown", large.toUtf8());
+    QApplication::clipboard()->setMimeData(mime);
+    QTimer::singleShot(0, &window, [] { QApplication::clipboard()->setText("changed"); });
+    markdown->pasteSelection(true);
+    check(raw->toPlainText() == text.left(a)+RawCode::normalized(large)+text.mid(b),
+          "source paste uses the captured Markdown flavor and original range");
+    QTest::keyClick(raw, Qt::Key_Z, Qt::ControlModifier);
+    check(raw->toPlainText() == text && editor->currentMarkdown() == source, "source paste is one undo step");
+  }
+  editor->showSource(false);
   // A one-character operation inside a grid must not copy the article
   // into history. The sibling cell and both distant tails remain intact.
   const QString table = "| 名称 | 内容 |\n|---|---|\n| 相邻 | 测试单元格 |\n| 其他 | 例子 |\n\n";

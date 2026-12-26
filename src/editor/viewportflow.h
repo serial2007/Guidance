@@ -47,6 +47,24 @@ struct FlowStyle {
   std::function<void(QTextDocument &)> alignFormulas;
 };
 
+// Qt can change font and paint-device metrics without a text revision.
+// Native frames and projected leaves must agree on when to remeasure.
+struct LayoutMetrics {
+  QFont font;
+  const QPaintDevice *device = nullptr;
+  int dpi = 0;
+  qreal ratio = 1;
+  static LayoutMetrics of(const QTextDocument *doc) {
+    if (!doc) return {};
+    const auto *device = doc->documentLayout()->paintDevice();
+    return {doc->defaultFont(), device, device ? device->logicalDpiY() : 0,
+            device ? device->devicePixelRatioF() : 1};
+  }
+  bool operator==(const LayoutMetrics &other) const {
+    return font == other.font && device == other.device && dpi == other.dpi && ratio == other.ratio;
+  }
+};
+
 // A projected leaf has no editing, history, serialization or source API.
 // Qt shapes only this complete structural unit. The final empty block, when
 // needed, contributes the following margin, never the following text.
@@ -450,9 +468,7 @@ class ViewportFlow final {
   int builds = 0;
   quint64 nextId = 0;
   qreal zoom = 0;
-  QFont font;
-  int dpi = 0;
-  qreal deviceRatio = 0;
+  LayoutMetrics metrics;
   FlowStyle style;
   bool restyle = false, tailChanged = false;
 
@@ -565,13 +581,14 @@ public:
     return ensure(index) != nullptr;
   }
   void invalidateMetrics() { restyle = true; }
-  void setStyle(FlowStyle next) {
+  bool setStyle(FlowStyle next) {
     restyle |= next.resolveSizes != style.resolveSizes || next.factor != style.factor || next.side != style.side || next.top != style.top ||
                next.deviceRatio != style.deviceRatio || next.logicalDpi != style.logicalDpi;
     // Only the final leaf includes the trailing page margin. A height-only
     // resize retains all other wrapped lines and their measured advances.
     tailChanged |= next.bottom != style.bottom;
     style = std::move(next);
+    return restyle || tailChanged;
   }
   double factor() const { return zoom; }
   bool scaled() const { return source && (style.resolveSizes || !qFuzzyCompare(zoom, ZoomMeta::factor(source))); }
@@ -590,9 +607,7 @@ public:
       revision = doc->revision();
       restyle = true;
     }
-    const auto *device = doc ? doc->documentLayout()->paintDevice() : nullptr;
-    const int deviceDpi = device ? device->logicalDpiY() : 0;
-    const qreal ratio = device ? device->devicePixelRatioF() : 1;
+    const auto nextMetrics = LayoutMetrics::of(doc);
     const double factor = style.factor ? style.factor : (doc ? ZoomMeta::factor(doc) : 1.);
     if (tailChanged) {
       tailChanged = false;
@@ -601,11 +616,10 @@ public:
         tree.forget(tree.size()-1);
       }
     }
-    if (!restyle && doc && doc == source && current() && width == available &&
-        zoom == factor && font == doc->defaultFont() && dpi == deviceDpi && deviceRatio == ratio)
+    const bool reusable = !restyle && doc && doc == source && zoom == factor && metrics == nextMetrics;
+    if (reusable && current() && width == available)
       return;
-    const bool widthOnly = !restyle && doc && doc == source && font == doc->defaultFont() && dpi == deviceDpi &&
-                           deviceRatio == ratio && zoom == factor && width != available;
+    const bool widthOnly = reusable && width != available;
     restyle = false;
     width = available;
     // A live row lease must keep its old geometry. Retain only private
@@ -620,9 +634,7 @@ public:
       source.clear();
       return;
     }
-    dpi = deviceDpi;
-    deviceRatio = ratio;
-    font = doc->defaultFont();
+    metrics = nextMetrics;
     zoom = factor;
     const auto column = qMax(1., width - 2*style.side);
     if (doc != source) {
@@ -636,6 +648,7 @@ public:
     }
   }
   bool current() const { return source && revision == source->revision(); }
+  bool metricsCurrent() const { return metrics == LayoutMetrics::of(source); }
   int measuredCount() const { return builds; }
   int residentCount() const { return int(cache.size()); }
   double estimatedHeight() const { return tree.total(); }

@@ -339,6 +339,7 @@ constexpr int PercentInfo = QTextFormat::UserProperty + 95;
 constexpr int BasePadding = QTextFormat::UserProperty + 96;
 constexpr int ContentFit = QTextFormat::UserProperty + 116;
 constexpr int ExplicitPadding = QTextFormat::UserProperty + 132;
+constexpr int BaseMargins = QTextFormat::UserProperty + 155;
 constexpr int DefaultPadding = 5;
 }
 
@@ -905,6 +906,51 @@ inline int basePadding(QTextTable *table) {
   const auto f = table->format();
   return f.hasProperty(TableMeta::BasePadding)
              ? f.intProperty(TableMeta::BasePadding) : qRound(f.cellPadding());
+}
+// A native screen layout can fit a percentage or fixed table to the
+// viewport. Recover its pre-fit dimensions without touching the live frame.
+inline QTextTableFormat authoredTableFormat(QTextTable *table) {
+  auto f = table->format();
+  const int cols = table->columns();
+  if (f.hasProperty(TableMeta::PercentInfo)) {
+    const auto pct = f.property(TableMeta::PercentInfo).toStringList();
+    if (pct.size() == cols + 1) {
+      f.setWidth(QTextLength(QTextLength::PercentageLength,
+                             pct.at(0).toDouble()));
+      QList<QTextLength> constraints;
+      for (int i = 1; i <= cols; ++i)
+        constraints << QTextLength(QTextLength::PercentageLength,
+                                   pct.at(i).toDouble());
+      f.setColumnWidthConstraints(constraints);
+    }
+    f.clearProperty(TableMeta::PercentInfo);
+  } else if (f.hasProperty(TableMeta::BaseWidths)) {
+    const auto strings = f.property(TableMeta::BaseWidths).toStringList();
+    if (strings.size() == cols) {
+      QList<QTextLength> constraints;
+      int total = 0;
+      for (const QString &value : strings) {
+        const int w = value.toInt();
+        total += w;
+        constraints << QTextLength(QTextLength::FixedLength, w);
+      }
+      f.setWidth(QTextLength(QTextLength::FixedLength, total));
+      f.setColumnWidthConstraints(constraints);
+    }
+    f.clearProperty(TableMeta::BaseWidths);
+  }
+  if (f.hasProperty(TableMeta::BasePadding))
+    f.setCellPadding(basePadding(table));
+  f.clearProperty(TableMeta::BasePadding);
+  if (f.hasProperty(TableMeta::BaseMargins)) {
+    const auto margins = f.property(TableMeta::BaseMargins).value<QMarginsF>();
+    f.setLeftMargin(margins.left());
+    f.setTopMargin(margins.top());
+    f.setRightMargin(margins.right());
+    f.setBottomMargin(margins.bottom());
+    f.clearProperty(TableMeta::BaseMargins);
+  }
+  return f;
 }
 inline double rowExtra(QTextTable *table, int row) {
   const double pad = table->format().cellPadding();

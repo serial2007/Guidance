@@ -1,6 +1,7 @@
 #pragma once
 #include "document/logicalselection.h"
 #include "document/render.h"
+#include <memory>
 #include <optional>
 #include "editor/viewportlayout.h"
 #include "storage/imagefiles.h"
@@ -16,21 +17,36 @@ class Viewpoint final {
 public:
   using Estimator = ViewpointEstimator;
   enum class Precision { Estimate, Geometry, Visible };
-  struct Frame {
-    QPointer<const QWidget> owner;
-    quint64 serial = 0, geometry = 0;
-    QPoint offset;
-    QRect viewport;
-    BlockRange blocks{};
-    Logical::Endpoints selection{};
+  class Frame final {
+  public:
     struct Row { int number; QRectF bounds; };
-    QVector<Row> rows;
     struct Link {
       QLineF line;
       qreal weight;
       QColor ink;
     };
-    QVector<Link> links;
+  private:
+    friend class Viewpoint;
+    struct Data {
+      quint64 geometry = 0;
+      QPoint offset;
+      QRect viewport;
+      BlockRange blocks{};
+      Logical::Endpoints selection{};
+      QVector<Row> rows;
+      QVector<Link> links;
+    };
+    // Only prepare() can issue a snapshot. Copies keep both the immutable
+    // boxes and their identity alive, even after another frame is published.
+    const std::shared_ptr<const Data> data;
+    explicit Frame(std::shared_ptr<const Data> snapshot) : data(std::move(snapshot)) {}
+  public:
+    const QPoint &offset = data->offset;
+    const QRect &viewport = data->viewport;
+    const BlockRange &blocks = data->blocks;
+    const Logical::Endpoints &selection = data->selection;
+    const QVector<Row> &rows = data->rows;
+    const QVector<Link> &links = data->links;
     QRectF clip() const { return viewport.translated(offset); }
     const Row *row(int n) const {
       const auto it = std::lower_bound(rows.cbegin(), rows.cend(), n,
@@ -40,13 +56,18 @@ public:
   };
 
 private:
-  const QTextEdit *body = nullptr;
-  const QPlainTextEdit *source = nullptr;
+  QPointer<const QTextEdit> body;
+  QPointer<const QPlainTextEdit> source;
   QPointer<const QTextDocument> bound;
+  QPointer<const QAbstractTextDocumentLayout> boundLayout;
+  QPointer<const QWidget> boundViewport;
+  LayoutMetrics metrics;
+  QMetaObject::Connection layoutUpdate;
+  QSizeF pageSize;
   // Qt already owns positions on the native path. Remember only rows
   // actually measured here. The windowed layout owns its own prefix tree.
   QHash<int, qreal> measured;
-  Frame resident;
+  std::optional<Frame> resident;
   mutable DocumentImages::Pixels pixels{16 * 1024}; // KiB per surface
   QSet<int> decorated;
   QPointer<const QTextDocument> decoratedDoc;
@@ -56,6 +77,21 @@ private:
   QSize size;
   qreal dpr = 0, zoom = 0;
   bool topology = true;
+  QObject observer;
+
+  void revoke() {
+    ++serial;
+    resident.reset();
+  }
+  template<class View> void observe(const View &view) {
+    // A scroll or a selection may return to the very same coordinates.
+    // Once invalidated, an issued frame cannot become current again.
+    auto changed = [this] { revoke(); };
+    QObject::connect(&view, &View::cursorPositionChanged, &observer, changed);
+    QObject::connect(&view, &View::selectionChanged, &observer, changed);
+    for (auto *bar : {view.verticalScrollBar(), view.horizontalScrollBar()})
+      QObject::connect(bar, &QScrollBar::valueChanged, &observer, changed);
+  }
 
   const QTextDocument *document() const {
     return body ? body->document() : source->document();
@@ -68,7 +104,7 @@ private:
   }
   template<class Place> bool moveWindow(Place place) {
     auto *layout = readLayout();
-    resident = {};
+    revoke();
     if (!layout || !place(*layout, area().viewport()->size()))
       return false;
     auto *bar = area().verticalScrollBar();
@@ -84,8 +120,11 @@ private:
     return table;
   }
   bool matches() const {
-    return bound && bound == document() && revision == bound->revision() &&
-           size == area().viewport()->size() && dpr == area().viewport()->devicePixelRatioF() &&
+    return (body || source) && bound && bound == document() && revision == bound->revision() &&
+           boundLayout && boundLayout == bound->documentLayout() && bound->isLayoutEnabled() &&
+           boundViewport == area().viewport() && metrics == LayoutMetrics::of(bound) &&
+           pageSize == bound->pageSize() && size == boundViewport->size() &&
+           dpr == boundViewport->devicePixelRatioF() &&
            zoom == ZoomMeta::factor(bound);
   }
   void synchronize() {
@@ -94,6 +133,18 @@ private:
       return;
     pixels.clear();
     bound = doc;
+    if (boundLayout != doc->documentLayout()) {
+      QObject::disconnect(layoutUpdate);
+      boundLayout = doc->documentLayout();
+      // Native relayout (e.g. a changed wrap mode) need not edit the
+      // document or move its scrollbar. Projected layouts have generations.
+      if (!readLayout())
+        layoutUpdate = QObject::connect(boundLayout.data(), &QAbstractTextDocumentLayout::update,
+                                        &observer, [this] { revoke(); measured.clear(); });
+    }
+    boundViewport = area().viewport();
+    metrics = LayoutMetrics::of(doc);
+    pageSize = doc->pageSize();
     revision = doc->revision();
     count = doc->blockCount();
     size = area().viewport()->size();
@@ -101,12 +152,11 @@ private:
     zoom = ZoomMeta::factor(doc);
     topology = false;
     measured.clear();
-    resident = {};
   }
 
 public:
-  explicit Viewpoint(const QTextEdit &view) : body(&view) {}
-  explicit Viewpoint(const QPlainTextEdit &view) : source(&view) {}
+  explicit Viewpoint(const QTextEdit &view) : body(&view) { observe(view); }
+  explicit Viewpoint(const QPlainTextEdit &view) : source(&view) { observe(view); }
   Q_DISABLE_COPY_MOVE(Viewpoint)
 
   void invalidate(bool structural = false) {
@@ -117,11 +167,11 @@ public:
     pixels.clear();
     topology |= structural;
     revision = -1;
-    resident = {};
+    revoke();
   }
   bool windowed() const { return readLayout() != nullptr; }
   void noteChange(int pos, int added, bool geometry = false) {
-    resident = {};
+    revoke();
     if (auto *layout = readLayout())
       layout->noteChange(pos, added, geometry);
   }
@@ -137,12 +187,12 @@ public:
     return Ruby::readingFont(c.charFormat(), document());
   }
   QList<Ruby::Row> readingRows(const QTextBlock &b) const {
-    if (b.document() != document()) return {};
+    if (!b.isValid() || b.document() != document()) return {};
     if (auto *layout = readLayout()) return layout->readingRows(b.blockNumber());
     return Ruby::rows(b.blockFormat());
   }
   QRectF readingBounds(const QTextCursor &c, QPointF nearPoint = {}) const {
-    if (c.document() != document()) return {};
+    if (c.isNull() || c.document() != document()) return {};
     if (auto *layout = readLayout()) return layout->readingBounds(c, nearPoint);
     return Ruby::bounds(c, nearPoint);
   }
@@ -156,6 +206,7 @@ public:
     return b.blockFormat();
   }
   int rowStep(const QTextBlock &b) const {
+    if (!b.isValid() || b.document() != document()) return 0;
     if (auto *layout = readLayout())
       return layout->step(b.blockNumber());
     return LayoutMeta::bodyStep(b);
@@ -197,14 +248,15 @@ public:
   }
   qsizetype pixelBytes() const { return pixels.totalCost() * 1024; }
 
-  // Remember the only blocks that can carry our additional layout formats.
-  // On structural changes indices can shift, so rebuild once by walking Qt.
   void drawReadings(QPainter &painter, const Frame &frame) const {
+    if (!current(frame)) return;
     if (auto *layout = readLayout())
       layout->drawReadings(painter, frame.clip());
     else if (body)
       Ruby::draw(painter, body->document(), frame.clip(), frame.blocks.first, frame.blocks.end);
   }
+  // Remember the only blocks that can carry our additional layout formats.
+  // On structural changes indices can shift, so rebuild once by walking Qt.
   void trackSpacing(int block) { decorated.insert(block); }
   template<class Clear> bool clearSpacing(Clear clear) {
     const auto *doc = document();
@@ -283,21 +335,22 @@ public:
     }
     return tables;
   }
-  bool current(const Frame &frame) const {
+private:
+  bool matches(const Frame &frame) const {
+    if (!matches() || frame.offset != offset()) return false;
     const auto c = cursor();
     const auto *layout = readLayout();
-    return (!layout || (layout->current() && !layout->updating() &&
-                        resident.geometry == layout->frameGeneration())) &&
-           frame.offset == resident.offset && frame.selection.anchor == resident.selection.anchor &&
-           frame.selection.focus == resident.selection.focus &&
-           frame.selection.anchor == c.anchor() && frame.selection.focus == c.position() &&
-           frame.owner == area().viewport() && frame.serial && resident.serial == frame.serial &&
-           matches() && offset() == frame.offset;
+    return frame.selection.anchor == c.anchor() && frame.selection.focus == c.position() &&
+           (!layout || (layout->current() && !layout->updating() && layout->scroll() == frame.offset.y() &&
+                        frame.data->geometry == layout->frameGeneration()));
   }
-  // Never authorize against caller-provided rows: a copied Frame is mutable.
+public:
+  bool current(const Frame &frame) const {
+    return resident && frame.data == resident->data && matches(frame);
+  }
   // The returned value has no QTextBlock, cursor, document or neighbour API.
   std::optional<Render> read(const Frame &frame, int number) const {
-    if (!current(frame) || !resident.row(number))
+    if (!current(frame) || !frame.row(number))
       return std::nullopt;
     const auto b = document()->findBlockByNumber(number);
     if (!b.isValid()) return std::nullopt;
@@ -310,7 +363,8 @@ public:
         if (!format.isImageFormat()) continue;
         if (const auto *layout = readLayout())
           format = layout->displayFormat(fragment.position());
-        objects.append({fragment.position(), fragment.length(), format});
+        if (format.isImageFormat())
+          objects.append({fragment.position(), fragment.length(), imageSnapshot(format)});
       }
     }
     return Render(text, std::move(objects));
@@ -325,14 +379,34 @@ public:
     return extent;
   }
   Precision precision(int block) const {
-    if (!matches() || block < 0 || block >= count)
+    if (block < 0 || block >= count || !matches())
       return Precision::Estimate;
-    if (resident.offset == offset() && resident.row(block))
+    if (resident && current(*resident) && resident->row(block))
       return Precision::Visible;
     return measured.contains(block) ? Precision::Geometry : Precision::Estimate;
   }
 private:
-  void collectLinks(Frame &frame, const QTextBlock &block, const QRectF &box) const {
+  // QTextFormat can carry arbitrary QVariant payloads, including a live
+  // QObject or cursor. Decode just the values used by the image overlay.
+  static QTextImageFormat imageSnapshot(const QTextCharFormat &format) {
+    const auto image = format.toImageFormat();
+    QTextImageFormat result;
+    result.setName(image.name());
+    result.setWidth(image.width());
+    result.setHeight(image.height());
+    if (FormulaMeta::isFormula(format)) {
+      if (format.foreground().style() != Qt::NoBrush)
+        result.setForeground(format.foreground().color());
+      result.setProperty(FormulaMeta::Source, format.stringProperty(FormulaMeta::Source));
+      result.setProperty(FormulaMeta::Display, format.boolProperty(FormulaMeta::Display));
+      for (const int key : {FormulaMeta::FontSize, FormulaMeta::HeightAt10, FormulaMeta::DescentFraction,
+                            FormulaMeta::InlinePadTop, FormulaMeta::InlinePadBottom})
+        if (format.hasProperty(key))
+          result.setProperty(key, format.doubleProperty(key));
+    }
+    return result;
+  }
+  void collectLinks(Frame::Data &frame, const QTextBlock &block, const QRectF &box) const {
     const auto *layout = block.layout();
     for (const auto &range : layout->formats()) {
       if (!range.format.hasProperty(LinkUnderline::Ink)) continue;
@@ -362,19 +436,19 @@ private:
     }
   }
 public:
-  // Snapshot the exact visible boxes once for all passes. Copies of Frame
-  // share the row vector, and a new generation drops the previous residency.
+  // Build privately. Never publish a partial frame or overwrite a newer
+  // one if a Qt callback changed the viewport during measurement.
   Frame prepare() {
+    revoke();
+    const auto ticket = serial;
     synchronize();
-    Frame next;
-    next.owner = area().viewport();
+    Frame::Data next;
     next.selection = selection().endpoints();
-    next.serial = ++serial;
     if (auto *layout = readLayout()) next.geometry = layout->frameGeneration();
     next.offset = offset();
     next.viewport = area().viewport()->rect();
     next.blocks = visibleBlocks();
-    const auto clip = next.clip();
+    const QRectF clip = next.viewport.translated(next.offset);
     const auto *doc = document();
     for (auto b = doc->findBlockByNumber(next.blocks.first);
          b.isValid() && b.blockNumber() < next.blocks.end; b = b.next()) {
@@ -390,18 +464,19 @@ public:
       if (body && !readLayout() && !b.textList() && !QTextCursor(b).currentTable())
         measured.insert(n, rect.height());
     }
-    if (matches() && next.offset == offset()) {
+    const Frame frame(std::make_shared<const Frame::Data>(std::move(next)));
+    if (ticket == serial && matches(frame)) {
       for (const auto &key : pixels.keys())
-        if (!next.row(key.first))
+        if (!frame.row(key.first))
           pixels.remove(key);
-      resident = next;
+      resident.emplace(frame);
     }
-    return next;
+    return frame;
   }
   template<class Body, class Overlays>
   void present(const Frame &frame, Body paintBody, Overlays paintOverlays) const {
     if (!current(frame)) {
-      area().viewport()->update();
+      if (body || source) area().viewport()->update();
       return;
     }
     if (body)
@@ -410,9 +485,17 @@ public:
       paintBody();
     if (current(frame))
       paintOverlays();
-    else
+    else if (body || source)
       area().viewport()->update();
   }
 };
+static_assert(!std::is_default_constructible_v<Viewpoint::Frame> &&
+              std::is_copy_constructible_v<Viewpoint::Frame> &&
+              !std::is_copy_assignable_v<Viewpoint::Frame> &&
+              !std::is_assignable_v<decltype((std::declval<Viewpoint::Frame &>().rows[0].number)), int> &&
+              !std::is_assignable_v<decltype((std::declval<Viewpoint::Frame &>().blocks.end)), int> &&
+              !std::is_assignable_v<decltype((std::declval<Viewpoint::Frame &>().links[0].ink)), QColor> &&
+              !std::is_assignable_v<decltype((std::declval<Viewpoint::Frame &>().offset)), QPoint>,
+              "Only Viewpoint can publish a frame and its immutable geometry");
 using viewpoint = Viewpoint;
 } // namespace Rendering

@@ -147,7 +147,14 @@ int run(int argc, char **argv) {
              i, int(page->viewpoint().windowed()), visible.first, visible.end, doc->blockCount(),
              doc->revision(), revision, work.clones, work.partitions, page->textCursor().selectionStart(),
              page->textCursor().selectionEnd(), doc->characterCount()-1);
+    auto *layout = doc->documentLayout();
     page->leaveReadWindow();
+    if (!page->viewpoint().windowed() || doc->documentLayout() != layout)
+      qFatal("an active window was replaced with native layout");
+    qputenv("GUIDANCE_WINDOWED_EDIT","0");
+    page->leaveReadWindow();
+    if (page->viewpoint().windowed()) qFatal("explicit native test opt-out ignored");
+    qputenv("GUIDANCE_WINDOWED_EDIT","1");
 
     // Also exercise the normal direct import. Comparing only a layout
     // swap would hide geometry inherited from native full-document lines.

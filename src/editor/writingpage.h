@@ -67,6 +67,21 @@ inline auto keepTextView(QAbstractScrollArea *edit) {
 }
 
 namespace EditorInput {
+// Qt's empty document can still hold a rule, list marker, heading,
+// explicit paragraph break or target anchor. Only reject a bare sentinel.
+inline bool emptyPaste(const QTextDocument &fragment) {
+  if (!fragment.isEmpty())
+    return false;
+  const auto first = fragment.begin();
+  if (!Markdown::bodyLine(first))
+    return false;
+  const auto block = first.blockFormat();
+  const auto initial = QTextCursor(first).blockCharFormat();
+  return block.marker() == QTextBlockFormat::MarkerType::NoMarker &&
+         !block.hasProperty(BlockMeta::Anchors) && !block.boolProperty(BlockMeta::EmptyParagraph) &&
+         !block.boolProperty(BlockMeta::LegacyEmpty) && !block.boolProperty(BlockMeta::CollapsedEmpty) &&
+         !block.boolProperty(BlockMeta::HardBreak) && !initial.isAnchor() && initial.anchorNames().isEmpty();
+}
 constexpr bool clickDistance(qreal distance) { return distance >= 0 && distance < 3; }
 static_assert(clickDistance(0) && clickDistance(2.99) && !clickDistance(3) && !clickDistance(30));
 }
@@ -2157,6 +2172,9 @@ public:
           ? qMax(0, L + vpW - left - qRound(tf.width().rawValue()) - 4) : side;
       if (tf.leftMargin() != left || tf.rightMargin() != right ||
           tf.topMargin() != top || tf.bottomMargin() != bottom) {
+        if (!tf.hasProperty(TableMeta::BaseMargins))
+          tf.setProperty(TableMeta::BaseMargins, QVariant::fromValue(
+              QMarginsF(tf.leftMargin(), tf.topMargin(), tf.rightMargin(), tf.bottomMargin())));
         tf.setLeftMargin(left);
         tf.setRightMargin(right);
         tf.setTopMargin(top);
@@ -2922,9 +2940,9 @@ public:
   // Freshly imported text has no previous frame or scroll anchor. Complete
   // the logical block metadata with layout disabled, then let the viewport
   // authorize the first exact lines. Never ask the native layout for a hit.
-  bool startImportWindow() {
+  bool startImportWindow(qsizetype inputSize) {
     auto *doc = document();
-    if (!wantsWindow() || linkPage || !doc || doc->isEmpty() || viewport()->size().isEmpty() ||
+    if ((!wantsWindow(inputSize) && !wantsWindow()) || linkPage || !doc || doc->isEmpty() ||
         !selectionIndex || !supportsWindow || !supportsWindow())
       return false;
     LayoutTrace::Timer layoutTime(&LayoutTrace::Sample::layout);
@@ -2960,10 +2978,9 @@ public:
     doc->setDocumentLayout(new Rendering::ViewportLayout(doc));
     doc->setLayoutEnabled(true);
     configureWindow();
-    if (!surface.seek(0)) {
-      leaveReadWindow(false);
-      return false;
-    }
+    // The layout choice is final. A zero-sized viewport or an incomplete
+    // first frame can retry on reflow/show, never by asking Qt to wrap it all.
+    if (!surface.seek(0)) return false;
     viewport()->update();
     return true;
   }
@@ -3006,7 +3023,7 @@ public:
       ok = scroll ? surface.pin(cursor.position(), y, scroll) : surface.seek(0);
     }
     if (!ok)
-      leaveReadWindow();
+      ok = recoverWindow();
     viewport()->update();
     return ok;
   }
@@ -3020,8 +3037,10 @@ public:
     if (ok) viewport()->update();
     return ok;
   }
-  void leaveReadWindow(bool rewrap = true) {
-    if (!surface.windowed())
+  // Only a caller explicitly opting out of windowed editing may use
+  // the native comparison path. Layout failures cannot grant this opt-out.
+  void leaveReadWindow() {
+    if (!surface.windowed() || wantsEditWindow())
       return;
     const auto anchor = surface.hit(contentOrigin());
     const auto y = surface.caret(anchor).top();
@@ -3043,26 +3062,24 @@ public:
     tableCanvas = false;
     if (restore)
       restoreNativeZoom();
-    if (rewrap) {
-      if (!restore && (hadOverflow || desiredSideMargin(viewport()->width()) != currentSide)) {
-        reflowLayout();
-      } else if (!restore) {
-        // Swapping the layout frees Qt's line objects, not the document's
-        // existing margins or font grid. Rebuilding its paragraph formats
-        // here would create a spurious document revision.
-        forceFullRelayout = false;
-        auto *doc = document();
-        doc->setTextWidth(viewport()->width());
-        scrollHeight = qRound(doc->documentLayout()->documentSize().height());
-        updateScrollRange();
-        for (auto b = doc->begin(); b.isValid(); b = b.next())
-          alignBodyBaselines(b);
-        layoutVisibleLines();
-      }
-      if (!atTop && !anchor.isNull())
-        alignToViewportTop(anchor, y);
-      viewport()->update();
+    if (!restore && (hadOverflow || desiredSideMargin(viewport()->width()) != currentSide)) {
+      reflowLayout();
+    } else if (!restore) {
+      // Swapping the layout frees Qt's line objects, not the document's
+      // existing margins or font grid. Rebuilding its paragraph formats
+      // here would create a spurious document revision.
+      forceFullRelayout = false;
+      auto *doc = document();
+      doc->setTextWidth(viewport()->width());
+      scrollHeight = qRound(doc->documentLayout()->documentSize().height());
+      updateScrollRange();
+      for (auto b = doc->begin(); b.isValid(); b = b.next())
+        alignBodyBaselines(b);
+      layoutVisibleLines();
     }
+    if (!atTop && !anchor.isNull())
+      alignToViewportTop(anchor, y);
+    viewport()->update();
   }
   void noteDocumentReloaded() { forceFullRelayout = true; }
   void bindNativeLayout() {
@@ -3965,8 +3982,10 @@ public:
     const auto intent = inputRange.bind(range);
     QTextEdit::insertPlainText(text);
   }
-  void insertTextAsMarkdown(const QString &pasted, bool forceMarkdown,
+  bool insertTextAsMarkdown(const QString &pasted, bool forceMarkdown,
                             bool imagesPrepared = false) {
+    if (pasted.isEmpty())
+      return false;
     auto c = textCursor();
     const int start = c.selectionStart();
     const bool literalCode =
@@ -3985,7 +4004,7 @@ public:
         applyMonoMetrics(c.block());
       else
         reflowLayout();
-      return;
+      return true;
     }
     const QString rawLanguage = forceMarkdown ? QString() : RawCode::detect(pasted);
     const bool rawCode = !rawLanguage.isEmpty();
@@ -4027,6 +4046,8 @@ public:
     normalizeHeadings(&temp, baseFont, 1, pureMarkdown);
     if (!imagesPrepared)
       preparePastedImages(temp);
+    if (EditorInput::emptyPaste(temp))
+      return false;
     c = textCursor();
     beginReplacement(c);
     // Qt keeps the destination paragraph format for the first line of a
@@ -4039,6 +4060,7 @@ public:
     c.endEditBlock();
     setTextCursor(c);
     finishPaste(start);
+    return true;
   }
   QString sourceClipboardMarkdown(const QMimeData *mime) {
     if (mime->hasFormat("application/x-guidance-rich")) {
@@ -4174,43 +4196,10 @@ public:
     edit.endEditBlock();
   }
   void pasteMime(const QMimeData *mime, Paste mode, const QUrl &origin = {}) {
-    if (!mime || isReadOnly())
-      return;
-    // Snapshot text before pumping events. Never retain clipboard-owned
-    // data or an edit grant across a cancellable preparation phase.
     QMimeData prepared;
-    if (mime->hasText() && !mime->hasUrls() &&
-        (mode == Paste::Plain || (!mime->hasHtml() && !mime->hasFormat("text/markdown") &&
-                                 !mime->hasFormat("application/x-guidance-rich")))) {
-      const auto plain = mime->text();
-      if (plain.size() >= 32768 && clipboardImageFromMime(mime).isNull() &&
-          !mime->html().contains("<img", Qt::CaseInsensitive)) {
-        QPointer<QTextDocument> original = document();
-        const int revision = original->revision();
-        const int anchor = textCursor().anchor(), position = textCursor().position();
-        QString normalized;
-        normalized.reserve(plain.size());
-        {
-          BatchProgress progress(window(), "正在准备粘贴文本…", plain.size(), true, "粘贴");
-          for (int i = 0; i < plain.size();) {
-            if (!progress.advance(i, !i))
-              return;
-            int end = qMin(i+8192, int(plain.size()));
-            if (end < plain.size() && plain.at(end-1) == '\r' && plain.at(end) == '\n')
-              ++end;
-            normalized += RawCode::normalized(plain.mid(i, end-i));
-            i = end;
-          }
-          if (!progress.advance(plain.size(), true))
-            return;
-        }
-        if (!original || original != document() || revision != original->revision() || isReadOnly() ||
-            textCursor().anchor() != anchor || textCursor().position() != position)
-          return;
-        prepared.setText(normalized);
-        mime = &prepared;
-      }
-    }
+    mime = BatchProgress::preparePaste(this, mime, prepared);
+    if (!mime)
+      return;
     const auto intent = inputRange.bind(textCursor(), !automaticReading);
     if (!automaticReading || Markdown::code(textCursor().block()) || currentCharFormat().fontFixedPitch())
       return insertClipboard(mime, mode, origin);
@@ -4243,6 +4232,18 @@ public:
         insertTextAsMarkdown(text, false);
       return;
     }
+    const auto plain = RawCode::normalized(mime->text());
+    auto pasteFallback = [&] {
+      if (plain.isEmpty())
+        return;
+      if (!insertTextWithScriptFonts(plain))
+        insertPlainText(plain);
+      finishLayout();
+    };
+    auto pasteMarkdownFlavor = [&](const QString &text, bool imagesPrepared = false) {
+      if (!insertTextAsMarkdown(text, true, imagesPrepared))
+        pasteFallback();
+    };
     const bool markdownDefault = mode == Paste::Rich && pureMarkdown;
     if (mode != Paste::Plain && mime->hasFormat("application/x-guidance-rich")) {
       QTextDocument temp;
@@ -4250,7 +4251,7 @@ public:
       temp.setBaseUrl(base.isLocalFile() ? base : document()->baseUrl());
       if (RichDocument::read(
               &temp, QString::fromUtf8(
-                         mime->data("application/x-guidance-rich")))) {
+                         mime->data("application/x-guidance-rich"))) && !EditorInput::emptyPaste(temp)) {
         if (markdownDefault || mode == Paste::Markdown) {
           bool hasAssets = false;
           for (auto b = temp.begin(); b.isValid() && !hasAssets; b = b.next())
@@ -4264,14 +4265,16 @@ public:
           if (!hasAssets && mime->hasFormat("text/markdown")) {
             const auto md = QString::fromUtf8(mime->data("text/markdown"));
             if (!md.isEmpty()) {
-              insertTextAsMarkdown(RawCode::normalized(md), true);
+              pasteMarkdownFlavor(RawCode::normalized(md));
               return;
             }
           }
         }
         preparePastedImages(temp, {}, mime);
+        if (EditorInput::emptyPaste(temp))
+          return pasteFallback();
         if (markdownDefault || mode == Paste::Markdown) {
-          insertTextAsMarkdown(Markdown::write(&temp, true), true, true);
+          pasteMarkdownFlavor(Markdown::write(&temp, true), true);
           return;
         }
         normalizeHeadings(&temp, document()->defaultFont().pointSizeF() / ZoomMeta::factor(document()), 1, false);
@@ -4287,18 +4290,14 @@ public:
     const QString html = webImages(officeLists(mime->html()));
     const bool htmlImage = html.contains("<img", Qt::CaseInsensitive);
     const bool imageOnly = htmlVisibleText(html).isEmpty();
-    if (mode != Paste::Plain && mime->hasFormat("text/markdown") &&
-        !(htmlImage && imageOnly) &&
-        !mime->hasFormat("application/x-guidance-rich")) {
+    if (mode != Paste::Plain && mime->hasFormat("text/markdown") && !(htmlImage && imageOnly)) {
       const auto md = QString::fromUtf8(mime->data("text/markdown"));
       if (!md.isEmpty()) {
-        insertTextAsMarkdown(RawCode::normalized(md), true);
+        pasteMarkdownFlavor(RawCode::normalized(md));
         return;
       }
     }
-    auto plain = mime->text();
     const QImage image = clipboardImageFromMime(mime);
-    plain = RawCode::normalized(plain);
     const bool formulaSource = (mode != Paste::Rich || markdownDefault) &&
                                Formula::containsFormula(plain);
     if (mime->hasUrls() && imageOnly && pasteImageFiles(mime->urls()))
@@ -4352,7 +4351,7 @@ public:
         normalizeWebLinks(fragment, !origin.isEmpty() || !fragment.baseUrl().isLocalFile());
         preparePastedImages(fragment, image);
         splitHeadingImages(&fragment);
-        insertTextAsMarkdown(Markdown::write(&fragment, true), true, true);
+        pasteMarkdownFlavor(Markdown::write(&fragment, true), true);
         return;
       }
       fragment.setHtml(normalizeClipboardHtml(html));
@@ -4362,6 +4361,8 @@ public:
       for (auto *table : Markdown::tables(&fragment))
         Markdown::normalizeTable(table);
       preparePastedImages(fragment, image);
+      if (EditorInput::emptyPaste(fragment))
+        return pasteFallback();
       auto c = textCursor();
       if (mode == Paste::Rich && !markdownDefault) {
         beginReplacement(c, true);
@@ -4404,9 +4405,7 @@ public:
       insertTextAsMarkdown(plain, mode == Paste::Markdown);
       return;
     }
-    if (!insertTextWithScriptFonts(plain))
-      insertPlainText(plain);
-    finishLayout();
+    pasteFallback();
   }
   QString normalizeClipboardHtml(const QString &html) const {
     static const QRegularExpression sizeRule(

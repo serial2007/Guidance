@@ -214,6 +214,105 @@ int run(int argc,char**argv){
    req(QTest::qWaitFor([&]{ return out2->topLevelItemCount() == 1; }), "old heading removed");
    editor->showSource(false);
  }
+ for (bool rename : {false, true}) {
+   // The heading moves while its update is pending. Two unrelated prose
+   // edits cancel the line-count delta, but not the shift of this heading.
+   const QString old = rename ? "## Old" : "target";
+   const auto text = "# A\n\nleft\n\n" + old + "\n\nright\n\nspare\n\n# End" +
+       QStringLiteral("\n\nOrdinary paragraph.").repeated(64);
+   editor->load(text, {});
+   const QPersistentModelIndex first = out2->model()->index(0, 0);
+   editor->showSource(true);
+   req(first.isValid() && first == out2->model()->index(0, 0), "paired outline before line shifts");
+   auto *doc = source->document();
+   const auto count = doc->blockCount();
+   auto title = doc->find(old);
+   auto split = doc->find("left");
+   auto join = doc->find("right");
+   req(!title.isNull() && !split.isNull() && !join.isNull(), "line shift fixture");
+   const int original = title.blockNumber();
+   // No event delivery between these three independent changes.
+   title.insertText("## B");
+   split.setPosition(split.selectionStart()+2);
+   split.insertBlock();
+   join.setPosition(join.selectionEnd());
+   join.deleteChar();
+   const auto moved = doc->find("## B").block();
+   req(doc->blockCount()==count && moved.blockNumber()==original+1, "balanced edits moved the heading");
+   req(QTest::qWaitFor([&] { return labels(out2)==QStringList{"1:A","2:B","1:End"}; }),
+       "pending heading follows its row after a split and a join");
+   auto *item = out2->topLevelItem(0)->child(0);
+   req(item, "shifted heading retains the right parent");
+   const auto target = item->data(0,Qt::UserRole).value<QTextCursor>();
+   req(!target.isNull() && target.block()==moved, "shifted heading retains the right cursor");
+   out2->itemClicked(item,0);
+   req(source->textCursor().block()==moved && source->textCursor().selectedText()=="## B",
+       "shifted heading jumps to the edited source line");
+   editor->showSource(false);
+   req(!editor->inSource() && labels(out2)==QStringList{"1:A","2:B","1:End"},
+       "shifted outline matches the body");
+ }
+ {
+   // Preserve the real item and scroll model for a distant duplicate.
+   // Compare all parents, levels, labels and cursor targets with a fresh
+   // Markdown parse, even after moving branches across skipped levels.
+   const auto suffix = QStringLiteral("\n\n# 同名\n\n## 远方\n\n不相关的段落。").repeated(96);
+   const auto prefix = QStringLiteral("# 同名\n\n## 前文\n\n#### 旧子项\n\n");
+   const auto rest = QStringLiteral("\n\n##### 第五级\n\n#### 第四级\n\n### 第三级\n\n## 后文\n\n### 后文子项");
+   auto text = prefix+"目标"+rest+suffix;
+   editor->load(text, {});
+   auto *rich = dynamic_cast<WritingPage *>(d2.findChild<QTextEdit *>());
+   req(rich && rich->viewpoint().windowed(), "outline splice needs a windowed fixture");
+   auto *last = out2->topLevelItem(out2->topLevelItemCount()-1);
+   last->setExpanded(false);
+   const QPersistentModelIndex remote = out2->model()->index(out2->topLevelItemCount()-1,0);
+   auto compare = [&](bool raw) {
+     QTextDocument oracle;
+     oracle.setLayoutEnabled(false);
+     Markdown::read(&oracle, text);
+     const auto headings = Markdown::headings(&oracle);
+     QVector<QTreeWidgetItem *> nodes;
+     auto *doc = raw ? source->document() : rich->document();
+     for (QTreeWidgetItemIterator it(out2); *it; ++it) {
+       req(nodes.size()<headings.size(), "no phantom headings");
+       const auto &h=headings.at(nodes.size());
+       auto *item=*it;
+       const auto c=item->data(0,Qt::UserRole).value<QTextCursor>();
+       req(item->text(0)==h.title && item->toolTip(0)==h.title &&
+           item->data(0,Qt::UserRole+1).toInt()==h.level &&
+           item->parent()==(h.parent<0 ? nullptr : nodes.at(h.parent)), "outline splice hierarchy");
+       req(!c.isNull() && c.document()==doc &&
+           c.blockNumber()==h.block.blockNumber()*(raw ? 2 : 1), "outline splice cursor");
+       nodes.append(item);
+     }
+     req(nodes.size()==headings.size() && remote.isValid() &&
+         out2->topLevelItem(remote.row())==last && !last->isExpanded(), "preserve distant fold and identity");
+   };
+   for (int level : {3, 4, 3, 2, 4, 1, 6, 3, 0}) {
+     editor->showSource(true);
+     const auto prev = text.mid(prefix.size(), text.indexOf('\n',prefix.size())-prefix.size());
+     const auto replacement = (level ? QString(level,'#')+" " : QString()) + "目标";
+     QTextCursor edit(source->document());
+     edit.setPosition(prefix.size());
+     edit.setPosition(prefix.size()+prev.size(), QTextCursor::KeepAnchor);
+     source->setTextCursor(edit);
+     LayoutTrace::Sample work;
+     QScopedValueRollback<LayoutTrace::Sample *> scope(LayoutTrace::current, &work);
+     source->insertPlainText(replacement);
+     text.replace(prefix.size(),prev.size(),replacement);
+     if (level%2) {
+       QTest::qWait(200);
+       compare(true);
+     }
+     editor->showSource(false);
+     if (editor->inSource() || work.outlineBuilds || work.outlineVisited ||
+         work.outlinePatched < 1 || work.outlinePatched > 2)
+       qFatal("heading %d: %d builds, %d visits, %d patches, %lld parse", level,
+              work.outlineBuilds, work.outlineVisited, work.outlinePatched, work.parse);
+     compare(false);
+     req(editor->currentMarkdown()==text, "heading splice source bytes");
+   }
+ }
  const QString nested = "# A\n\n### Duplicate\n\n#### Nested\n\n## Duplicate\n\n### Child\n\n# B\n";
  editor->load(nested, {});
  req(out2->topLevelItemCount() == 2 && !out2->topLevelItem(0)->isExpanded() &&
