@@ -123,6 +123,102 @@ int run(int argc, char **argv) {
     check(paper && paper->toRawText() == raw && editor->currentMarkdown() == fixture,
           "cold export or undo changed the source or visible text");
   }
+  // A list pasted into an empty Qt fragment can acquire a phantom leading
+  // paragraph. Check the actual first paint and hit tests across table cuts.
+  const QString gridHead = "| 甲 | 乙 |\n|---|---|\n| **重点** | 词 |\n";
+  const auto longGrid = gridHead + QStringLiteral("| 行 | 内容 |\n").repeated(96);
+  const auto list = QStringLiteral("- 列表\n").repeated(80);
+  const QStringList shapes{
+      "首段\n\n1. 序号\n2. 第二\n\n" + gridHead + "\n末尾",
+      "- [ ] 待办\n- [x] 已办\n\n" + longGrid + "\n> 引用",
+      list + "\n" + gridHead + "\n- 末尾",
+      "首段\n\n" + gridHead + "\n" + longGrid + "\n末尾",
+      "首段\n\n" + longGrid + "\n" + longGrid + "\n末尾"};
+  for (bool force : {false, true}) {
+    if (force) qputenv("GUIDANCE_WINDOWED_EDIT", "1");
+    else qunsetenv("GUIDANCE_WINDOWED_EDIT");
+    for (const auto &md : shapes) {
+      editor->loadFile(md, {});
+      page->clearFocus();
+      app.processEvents();
+      auto *doc = page->document();
+      if (force || md.size() >= WritingPage::windowThreshold)
+        check(page->viewpoint().windowed(), "list/table import bypassed the viewport");
+      auto painted = [&](const QTextCursor &cursor) {
+        const auto box = page->cursorRect(cursor);
+        auto *vp = page->viewport();
+        check(!box.isEmpty() && vp->rect().contains(box.center()) &&
+              page->cursorForPosition(box.center()).block() == cursor.block(), "unreachable list/table row");
+        const auto sample = vp->grab(QRect(box.topLeft(), QSize(40, box.height()))).toImage();
+        int ink = 0;
+        for (int y = 0; y < sample.height(); ++y)
+          for (int x = 0; x < sample.width(); ++x)
+            ink += qGray(sample.pixel(x, y)) < 150;
+        check(ink > 4, "blank list/table projection");
+      };
+      painted(QTextCursor(doc->begin()));
+      auto visit = [&](const QTextCursor &cursor) {
+        page->alignToViewportTop(cursor, 80);
+        app.processEvents();
+        painted(cursor);
+      };
+      if (md.startsWith(list))
+        visit(QTextCursor(doc->findBlockByNumber(40)));
+      const auto tables = Markdown::tables(doc);
+      check(tables.size() == md.count(gridHead), "table was lost at a list boundary");
+      for (auto *table : tables)
+        for (const auto row : {0, table->rows()/2, table->rows()-1})
+          visit(table->cellAt(row, 0).firstCursorPosition());
+      visit(QTextCursor(doc->begin()));
+      check(editor->currentMarkdown() == md && !editor->hasPendingEdits(), "list/table paint changed the source");
+      if (md.startsWith("- [ ]") || md.contains("1. 序号")) {
+        const QString item = md.contains("序号") ? "序号" : "已办";
+        const QString cell = tables.first()->rows() > 2 ? "内容" : "词";
+        auto save = [&](const QString &expected) {
+          auto version = editor->fileVersion();
+          check(bool(version) && !editor->hasPendingEdits(), "list/table save rejected");
+          auto bytes = version->encode(QStringConverter::Utf8, false);
+          const auto path = temp.filePath("list-grid.md");
+          MdStore::SaveBatch batch;
+          QString error;
+          QByteArray disk;
+          check(bytes && batch.stage(path, *bytes, error) && batch.commit(error) &&
+                MdStore::readBytes(path, disk) && disk == expected.toUtf8(), "list/table source bytes changed");
+          return QString::fromUtf8(disk);
+        };
+        auto type = [&](QTextCursor target, Qt::Key key) {
+          target.clearSelection();
+          editor->setEditingCursor(target);
+          page->setFocus();
+          QTest::keyClick(page, key);
+          app.processEvents();
+        };
+        type(doc->find(item), Qt::Key_X);
+        const auto firstEdit = QString(md).replace(item, item + "x");
+        save(firstEdit);
+        auto *grid = tables.first();
+        type(grid->cellAt(grid->rows()-1, 1).lastCursorPosition(), Qt::Key_Y);
+        auto edited = firstEdit;
+        edited.insert(edited.lastIndexOf(cell) + cell.size(), 'y');
+        save(edited);
+        check(editor->stepHistory(false), "undo table edit beside a list");
+        save(firstEdit);
+        check(editor->stepHistory(false), "undo list edit beside a table");
+        save(md);
+        check(editor->stepHistory(true), "redo list edit beside a table");
+        save(firstEdit);
+        check(editor->stepHistory(true), "redo table edit beside a list");
+        const auto disk = save(edited);
+        editor->loadFile(disk, {});
+        app.processEvents();
+        auto itemCursor = page->document()->find(item + "x");
+        auto cellCursor = page->document()->find(cell + "y");
+        check(itemCursor.block().textList() && cellCursor.currentTable(), "reopened list/table lost structure");
+        visit(QTextCursor(itemCursor.block()));
+        visit(QTextCursor(cellCursor.block()));
+      }
+    }
+  }
   // The literal lines before and after the fence are identical. Matching
   // text alone cannot distinguish an edit near the end from one at the top.
   const auto para = QStringLiteral("原文  CPU I/O  保留空格，Alpha 重复文本 🌈。这是一行有中文和 English 的句子。\n\n");

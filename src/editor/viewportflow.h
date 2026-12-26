@@ -83,6 +83,52 @@ class FlowLeaf final {
   QTextBlock localBlock(int n) const {
     return paint.findBlockByNumber(n-range.first+prefix);
   }
+  // Project one grid, never an arbitrary run of surrounding paragraphs.
+  // Qt pastes an extra empty paragraph for a leading list and cannot
+  // preserve the block mapping of a selection crossing two partial grids.
+  // Outside a grid, the ordinary paragraph builder owns every separator,
+  // list identity and ordinal. A table contributes both of its delimiters.
+  bool appendGrid(QTextCursor &out, const QTextTable *table, const QTextBlock &firstBlock,
+                  const QTextBlock &last, BlockRange &sample, int &past) {
+    const int first = table->cellAt(firstBlock.position()).row();
+    const int stop = rowBlock(table, table->rows());
+    const int end = range.end >= stop ? table->rows() : table->cellAt(last.next().position()).row();
+    if (first < 0 || end <= first || firstBlock.blockNumber() != rowBlock(table, first)) return false;
+    past = rowBlock(table, end);
+    if (past != qMin(stop, range.end)) return false;
+    // A neighbouring row group gives each side the same interior border,
+    // padding and baseline. This overlap is never published or edited.
+    const int from = tableBoundary(table, qMax(0, first-1), -1);
+    const int to = tableBoundary(table, qMin(table->rows(), end+1), 1);
+    if (firstBlock.blockNumber() == range.first) {
+      cutTop = true;
+      sample.first = rowBlock(table, from)-1;
+      prefix = range.first-sample.first;
+    }
+    if (past == range.end) {
+      cutBottom = true;
+      sample.end = rowBlock(table, to)+1;
+    }
+    auto slice = table->cellAt(from, 0).firstCursorPosition();
+    const auto bottom = table->cellAt(to-1, table->columns()-1).lastCursorPosition();
+    if (from == 0 && to == table->rows()) {
+      // Include the frame markers even for one cell or a fully merged grid.
+      slice.setPosition(table->firstPosition()-1);
+      slice.setPosition(table->lastPosition()+1, QTextCursor::KeepAnchor);
+    } else {
+      slice.setPosition(bottom.position(), QTextCursor::KeepAnchor);
+    }
+    const int before = out.blockNumber();
+    out.insertFragment(QTextDocumentFragment(slice));
+    const auto firstCell = paint.findBlockByNumber(before+1);
+    if (!firstCell.isValid()) return false;
+    auto *grid = QTextCursor(firstCell).currentTable();
+    if (!grid || grid->rows() != to-from || grid->columns() != table->columns()) return false;
+    grid->setFormat(table->format());
+    grid->setProperty("guidanceParagraphBefore", table->property("guidanceParagraphBefore"));
+    out.setPosition(grid->lastPosition()+1);
+    return out.blockNumber() == before+1+rowBlock(table,to)-rowBlock(table,from);
+  }
   // Only the viewport index may authorize the next structural band.
   friend class ViewportFlow;
   bool build(const QTextDocument *doc, BlockRange blocks, qreal width, const FlowStyle &style = {}) {
@@ -106,81 +152,21 @@ class FlowLeaf final {
     QHash<const QTextList *, QTextList *> groups;
     bool objects = false, hasFormula = false;
     const auto last = doc->findBlockByNumber(blocks.end-1);
-    auto *head = QTextCursor(b).currentTable();
-    auto *tail = QTextCursor(last).currentTable();
-    cutTop = head != nullptr;
-    cutBottom = tail != nullptr;
-    frames = cutTop || cutBottom;
     BlockRange sample = blocks;
-    if (!frames && blocks.end-blocks.first > 1) {
-      for (auto row = b; row.isValid() && row.blockNumber() < blocks.end; row = row.next())
-        if (QTextCursor(row).currentTable()) {
-          frames = true;
-          break;
-        }
-    }
-    if (cutTop || cutBottom) {
-      // Include one neighbouring row group on each cut side. Both leaf
-      // layouts then see the same interior border, padding and row baseline.
-      // The overlap is never published as editable or painted twice.
-      if (head && tail && head != tail) return false;
-      const auto *table = head ? head : tail;
-      const int first = head ? table->cellAt(b.position()).row() : 0;
-      const int end = tail ? table->cellAt(last.next().position()).row() : table->rows();
-      if (first < 0 || end <= first) return false;
-      const int from = tableBoundary(table, qMax(0, first-1), -1);
-      const int to = tableBoundary(table, qMin(table->rows(), end+1), 1);
-      auto copyText = [&](QTextBlock firstBlock, QTextBlock lastBlock) {
-        QTextCursor c(firstBlock);
-        c.setPosition(lastBlock.position()+lastBlock.length()-1, QTextCursor::KeepAnchor);
-        out.setBlockFormat(firstBlock.blockFormat());
-        out.setBlockCharFormat(QTextCursor(firstBlock).blockCharFormat());
-        if (c.hasSelection()) out.insertFragment(QTextDocumentFragment(c));
-      };
-      if (!cutTop)
-        copyText(b, table->firstCursorPosition().block().previous());
-      else
-        sample.first = rowBlock(table, from)-1;
-      auto slice = table->cellAt(from,0).firstCursorPosition();
-      slice.setPosition(table->cellAt(to-1,table->columns()-1).lastCursorPosition().position(),
-                        QTextCursor::KeepAnchor);
-      out.insertFragment(QTextDocumentFragment(slice));
-      // Qt drops the column constraints when exporting a rectangle.
-      // Restore the common frame format before the visible slice is fitted.
-      auto *grid = qobject_cast<QTextTable *>(paint.rootFrame()->childFrames().value(0));
-      if (!grid || grid->rows() != to-from || grid->columns() != table->columns()) return false;
-      grid->setFormat(table->format());
-      if (!cutBottom)
-        copyText(table->lastCursorPosition().block().next(), last);
-      else
-        sample.end = rowBlock(table,to)+1;
-      if (paint.blockCount() != sample.end-sample.first) return false;
-      prefix = blocks.first-sample.first;
-      start -= localBlock(blocks.first).position();
-    } else if (frames) {
-      // A short table is a complete top-level range with both markers.
-      QTextCursor slice(b);
-      slice.setPosition(last.position()+last.length()-1, QTextCursor::KeepAnchor);
-      out.insertFragment(QTextDocumentFragment(slice));
-      if (paint.blockCount() != blocks.end-blocks.first) return false;
-      QTextCursor(paint.begin()).setBlockFormat(b.blockFormat());
-      QTextCursor(paint.lastBlock()).setBlockFormat(last.blockFormat());
-    }
-    if (frames) {
-      // QTextDocumentFragment omits QObject properties used by the importer.
-      for (auto *frame : paint.rootFrame()->childFrames()) {
-        auto *grid = qobject_cast<QTextTable *>(frame);
-        if (!grid) continue;
-        const int n = sample.first + grid->firstCursorPosition().blockNumber();
-        auto *original = QTextCursor(doc->findBlockByNumber(n)).currentTable();
-        if (!original) return false;
-        grid->setProperty("guidanceParagraphBefore", original->property("guidanceParagraphBefore"));
-      }
-    }
+    int gridEnd = -1;
     for (int n = blocks.first; n < blocks.end; ++n, b = b.next()) {
-      if (!b.isValid() || !b.isVisible() || (!frames && QTextCursor(b).currentFrame() != doc->rootFrame()))
-        return false;
-      if (frames && (localBlock(n).position() != b.position()-start || localBlock(n).text() != b.text()))
+      if (!b.isValid() || !b.isVisible()) return false;
+      if (n >= gridEnd) {
+        const auto *frame = QTextCursor(b).currentFrame();
+        if (frame != doc->rootFrame()) {
+          const auto *table = qobject_cast<const QTextTable *>(frame);
+          if (!table || !appendGrid(out, table, b, last, sample, gridEnd)) return false;
+          frames = true;
+          if (cutTop && n == blocks.first) start -= localBlock(n).position();
+        }
+      }
+      const bool inGrid = n < gridEnd;
+      if (inGrid && (localBlock(n).position() != b.position()-start || localBlock(n).text() != b.text()))
         return false;
       // A new empty fence has block metadata but no text fragments.
       // It needs the same Viewpoint projection (column, gutter, shading,
@@ -189,7 +175,7 @@ class FlowLeaf final {
       hasCode |= Markdown::code(b);
       const auto text = b.text();
       tabs |= text.contains(u'\t');
-      const bool special = frames || text.contains(QChar::ObjectReplacementCharacter);
+      const bool special = inGrid || text.contains(QChar::ObjectReplacementCharacter);
       if (special) {
         for (auto it = b.begin(); !it.atEnd(); ++it) {
           const auto cf = it.fragment().charFormat();
@@ -218,11 +204,11 @@ class FlowLeaf final {
         }
       }
       readings |= b.blockFormat().hasProperty(Ruby::Rows);
-      if (frames) continue;
+      if (inGrid) continue;
       auto format = b.blockFormat();
       format.setObjectIndex(-1);
       const auto initial = QTextCursor(b).blockCharFormat();
-      if (n == blocks.first) {
+      if (n == blocks.first || n == gridEnd) {
         out.setBlockFormat(format);
         out.setBlockCharFormat(initial);
       } else {
@@ -254,6 +240,7 @@ class FlowLeaf final {
         out.insertText(frag.text(), cf);
       }
     }
+    if (paint.blockCount() != sample.end-sample.first) return false;
     limit = localBlock(blocks.end-1).position()+last.length()-1;
     if (b.isValid() && !cutBottom) {
       QTextBlockFormat boundary;
