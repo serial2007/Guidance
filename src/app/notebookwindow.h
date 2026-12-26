@@ -783,8 +783,8 @@ class NotebookWindow : public QMainWindow {
     return Resolution::Cancel;
   }
   bool commitDocuments(MdStore::SaveBatch &batch, QString &error) {
-    DocumentProgress::Scope progress(DocumentProgress::saving, 0, this);
-    return batch.commit(error, progress.bytes(DocumentProgress::saving), progress.bytes(DocumentProgress::saving));
+    DocumentProgress::Scope progress("正在保存文档…", 0, this);
+    return batch.commit(error, progress.bytes("正在写入文档…"), progress.bytes("正在核对磁盘版本…"));
   }
   bool saveMarkdownFile(bool saveAs = false, QString *failure = nullptr) {
     if (text->isReadOnly() || (!markdownFileMode && !active))
@@ -830,7 +830,7 @@ class NotebookWindow : public QMainWindow {
       QMessageBox::warning(this, "另存为", "请选择当前文件以外的位置。");
       return false;
     }
-    DocumentProgress::Scope encode(DocumentProgress::saving, 3, this);
+    DocumentProgress::Scope encode("正在编码文档…", 3, this);
     auto version = text->fileVersion();
     if (!version)
       return fail("无法取得已提交的正文版本。");
@@ -1284,7 +1284,7 @@ class NotebookWindow : public QMainWindow {
   }
   bool readMarkdownFile(const QString &filePath, bool silent = false) {
     const bool draft = filePath.isEmpty();
-    DocumentProgress::Scope progress(DocumentProgress::reading, 0, this);
+    DocumentProgress::Scope progress("正在读取文件…", 0, this);
     auto fail = [&](const QString &message) {
       progress.close();
       if (!silent)
@@ -1298,9 +1298,9 @@ class NotebookWindow : public QMainWindow {
     if (!draft && QFileInfo(filePath).size() > MdStore::MaxBytes)
       return fail("文件过大：\n" + filePath);
     if (!draft && !MdStore::readBytes(QFileInfo(filePath).canonicalFilePath(), bytes,
-                                      progress.bytes(DocumentProgress::reading)))
+                                      progress.bytes("正在读取文件…")))
       return fail("无法读取文件：\n" + filePath);
-    progress.phase(DocumentProgress::reading, 3);
+    progress.phase("正在解码文件…", 3);
     const auto encoding = QStringConverter::encodingForData(bytes);
     QStringDecoder decoder(encoding.value_or(QStringConverter::Utf8), QStringDecoder::Flag::Stateless);
     const QString content = decoder.decode(bytes);
@@ -1638,7 +1638,7 @@ class NotebookWindow : public QMainWindow {
       error = "词条总数超过限制。";
       return false;
     }
-    DocumentProgress::Scope progress(DocumentProgress::saving, total, this);
+    DocumentProgress::Scope progress("正在保存词条…", total, this);
     QHash<Item *, QString> references;
     for (auto node : firstOrder) {
       progress.set(items.size());
@@ -2561,9 +2561,9 @@ class NotebookWindow : public QMainWindow {
     if (revisions.value(file).isEmpty() && !QFileInfo::exists(QFileInfo(path).absoluteDir().filePath(file)))
       return true;
     EntryUpdate next;
-    DocumentProgress::Scope progress(DocumentProgress::reading, 0, text);
+    DocumentProgress::Scope progress("正在读取词条…", 0, text);
     if (!MdStore::readEntry(QFileInfo(path).absoluteDir(), file, next.body, next.rich,
-                            next.bom, next.revision, progress.bytes(DocumentProgress::reading)))
+                            next.bom, next.revision, progress.bytes("正在读取词条…")))
       return false;
     if (!force && next.revision == revisions.value(file) &&
         (next.rich == item->data(0, Rich).toString() ||

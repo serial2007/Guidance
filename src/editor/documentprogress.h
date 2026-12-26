@@ -7,9 +7,6 @@
 #include <limits>
 
 namespace DocumentProgress {
-inline const auto reading = QStringLiteral("文件读取中");
-inline const auto saving = QStringLiteral("文件保存中");
-
 // File verification, serialization and publication must never run another
 // edit halfway through. QProgressDialog::setValue pumps events when modal.
 // Use a passive window and deliver only its own paint requests.
