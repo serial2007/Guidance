@@ -5424,14 +5424,9 @@ public:
     }
     return font;
   }
-  QVariant inputMethodQuery(Qt::InputMethodQuery query) const override {
-    const auto answer = QTextEdit::inputMethodQuery(query);
-    if (query != Qt::ImFont)
-      return answer;
+  QFont inputMethodFont(const QFont &native) const override {
     const auto format = inputFontFormat();
-    if (!format.hasProperty(QTextFormat::FontFamilies))
-      return answer;
-    return format.font().resolve(answer.value<QFont>());
+    return format.hasProperty(QTextFormat::FontFamilies) ? format.font().resolve(native) : native;
   }
   void updateRubyBoundary() {
     if (!textCursor().hasSelection() && currentCharFormat().hasProperty(Ruby::Reading)) {

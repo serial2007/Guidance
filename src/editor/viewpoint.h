@@ -469,6 +469,26 @@ public:
     revealed = true;
     scrollTo(scroll);
   }
+  // Qt asks for these rectangles in control coordinates, including any
+  // viewport margins. Preserve native preedit offsets and fractional pixels
+  // on screen. A nonresident row has no Qt rectangle (Qt may return 0,0).
+  QVariant inputRectangle(Qt::InputMethodQuery query, const QVariant &native) const {
+    if (query != Qt::ImCursorRectangle && query != Qt::ImAnchorRectangle) return native;
+    const QRectF bounds(area().viewport()->geometry());
+    auto rect = native.toRectF();
+    if (bounds.isEmpty() || rect.height() <= 0) return native;
+    if (const auto *layout = readLayout()) {
+      auto target = cursor();
+      if (query == Qt::ImAnchorRectangle && target.hasSelection()) target.setPosition(target.anchor());
+      if (!layout->blocks().contains(target.blockNumber()))
+        rect.moveTop(popupEdge(target.blockNumber(), bounds.toAlignedRect()));
+    }
+    if (bounds.contains(rect) && rect == native.toRectF()) return native;
+    rect.setSize(rect.size().boundedTo(bounds.size()));
+    rect.moveLeft(qBound(bounds.left(), rect.left(), bounds.right() - rect.width()));
+    rect.moveTop(qBound(bounds.top(), rect.top(), bounds.bottom() - rect.height()));
+    return rect;
+  }
   // A viewport scroll also moves child widgets. Choose a fresh viewport
   // rectangle, even when the anchor no longer has a resident text layout.
   int popupEdge(int block, QRect bounds) const {
@@ -1112,6 +1132,7 @@ template<class Base> class ViewportControl : public ViewpointEdit<Base> {
 protected:
   Viewpoint surface = makeSurface();
   virtual bool canMoveCaret() const { return true; }
+  virtual QFont inputMethodFont(const QFont &native) const { return native; }
   void keyPressEvent(QKeyEvent *event) override {
     // Markdown performs its own rectangular selection cleanup, then calls
     // our virtual selectAll(). Native Qt inputs otherwise bypass the host.
@@ -1127,6 +1148,12 @@ protected:
 public:
   using ViewpointEdit<Base>::ViewpointEdit;
   const Viewpoint &viewpoint() const final { return surface; }
+  // Only font choice is delegated. All hosts must validate IME geometry.
+  QVariant inputMethodQuery(Qt::InputMethodQuery query) const final {
+    const auto native = Base::inputMethodQuery(query);
+    if (query == Qt::ImFont) return inputMethodFont(native.template value<QFont>());
+    return surface.inputRectangle(query, native);
+  }
   void setTextCursor(const QTextCursor &c) override {
     surface.placeCursor(c, canMoveCaret(), [&] { Base::setTextCursor(c); });
   }

@@ -18,6 +18,75 @@ struct PaintRecorder : QObject {
   }
 };
 
+static void inputMethodBounds(Editor *editor, WritingPage *body) {
+  editor->loadFile(QStringLiteral("日文と English の入力位置。\n\n").repeated(111), {});
+  body->setFocus();
+  auto settle = [] { QApplication::processEvents(); QApplication::processEvents(); };
+  settle();
+  auto at = [&](int row) {
+    auto block = body->document()->findBlockByNumber(row);
+    check(block.isValid(), "IME target block");
+    QTextCursor c(block);
+    c.setPosition(block.position()+3);
+    return c;
+  };
+  // Check both endpoints in one platform query. A selection can give the
+  // cursor zero width, but the reported baseline must still be in bounds.
+  auto query = [&](int focusEdge, int anchorEdge) {
+    const auto before = body->textCursor();
+    const auto track = body->verticalScrollBar()->value();
+    QInputMethodQueryEvent event(Qt::ImCursorRectangle | Qt::ImAnchorRectangle);
+    QApplication::sendEvent(body, &event);
+    const QRectF view = body->viewport()->geometry();
+    auto verify = [&](Qt::InputMethodQuery kind, int edge) {
+      const QRectF box = event.value(kind).toRectF();
+      check(box.height() > 0 && box.left() >= view.left() && box.right() <= view.right() &&
+            box.top() >= view.top() && box.bottom() <= view.bottom(), "IME rectangle left the viewport");
+      if (edge)
+        check(qAbs(edge < 0 ? box.top()-view.top() : box.bottom()-view.bottom()) <= 1,
+              "IME rectangle parked at the wrong edge");
+      else
+        check(box == body->QTextEdit::inputMethodQuery(kind).toRectF(),
+              "visible IME rectangle lost native subpixel precision");
+    };
+    verify(Qt::ImCursorRectangle, focusEdge);
+    verify(Qt::ImAnchorRectangle, anchorEdge);
+    const auto after = body->textCursor();
+    check(track == body->verticalScrollBar()->value() && before.position() == after.position() &&
+          before.anchor() == after.anchor(), "IME query moved the document or selection");
+  };
+  const auto mid = at(55);
+  body->setTextCursor(mid);
+  body->alignToViewportCenter(mid);
+  settle();
+  query(0, 0);
+  QInputMethodEvent preedit("きょう", {QInputMethodEvent::Attribute(QInputMethodEvent::Cursor, 2, 1, {})});
+  QApplication::sendEvent(body, &preedit);
+  settle();
+  check(mid.block().layout()->preeditAreaText() == "きょう", "IME draft not active");
+  query(0, 0);
+  for (int edge : {-1, 1}) {
+    body->viewpoint().scrollTo(edge < 0 ? body->verticalScrollBar()->maximum() : 0);
+    settle();
+    query(edge, edge);
+    body->alignToViewportCenter(mid);
+    settle();
+    query(0, 0);
+  }
+  QInputMethodEvent cancel;
+  QApplication::sendEvent(body, &cancel);
+  const auto first = at(12), last = at(97);
+  auto reverse = last;
+  reverse.setPosition(first.position(), QTextCursor::KeepAnchor);
+  body->setTextCursor(reverse);
+  body->alignToViewportCenter(first);
+  settle();
+  query(0, 1);
+  body->alignToViewportCenter(last);
+  settle();
+  query(-1, 0);
+}
+
 static void readingCaret(Editor *editor, WritingPage *body) {
   // Wider furigana adds transient letter spacing. After an IME commit the
   // projected glyphs can still look right while Qt has lost every live line.
@@ -737,6 +806,7 @@ int run(int argc, char **argv) {
         "read-only next-line left margin click stays on next line");
   body->setReadOnly(false);
   readingCaret(editor, body);
+  inputMethodBounds(editor, body);
   return 0;
 }
 } // namespace block_cursor_probe
