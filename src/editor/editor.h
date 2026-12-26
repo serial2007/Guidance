@@ -2991,7 +2991,7 @@ private:
     if (changes.isEmpty()) return false;
     QVector<SectionReplacement> plan;
     QVector<SourceSlice> slices;
-    QVector<int> rows;
+    QVector<UndoHistory::ProjectionSpan> rows;
     for (const auto &change : changes) {
       QStringList lines;
       auto b = source->document()->findBlockByNumber(change.first);
@@ -2999,12 +2999,15 @@ private:
       for (int i = 0; i < change.count; ++i, b = b.next())
         lines.append(b.text());
       auto part = prepareSection(change, lines);
-      if (!part || (!rows.isEmpty() && part->start <= rows.last()) ||
-          (changes.size() > 1 && (part->start != part->last || part->count() != 1 ||
-                                  part->after.size() != 1 || part->after.first() != Logical::DraftLines::Row::Start)))
+      if (!part || (!plan.isEmpty() && part->start <= plan.last().last))
+        return false;
+      const int count = part->last-part->start+1;
+      if (changes.size() > 1 && (count != 1 || part->count() != 1) &&
+          (!EditHistory::closedRun(doc->findBlockByNumber(part->start), count) ||
+           !part->document || !EditHistory::closedRun(part->document->begin(), part->count())))
         return false;
       if (defer) slices.append({at, lines.join('\n')});
-      rows.append(part->start);
+      rows.append({part->start, count, part->count()});
       plan.append(std::move(*part));
     }
     Frozen frozen;
@@ -3016,16 +3019,20 @@ private:
     QScopedValueRollback<bool> syncing(loading, true);
     const auto previous = page->textCursor();
     const int anchor = previous.anchor(), position = previous.position();
-    if (plan.size() == 1) {
-      const auto &part = plan.first();
+    auto apply = [&](int i) {
+      const auto &part = plan.at(i);
       replaceSection(part);
-      page->history.setUndoSelection(anchor, position);
-      draft.splice(changes.first(), part.after, part.start, part.last-part.start+1, part.count(),
+      draft.splice(changes.at(i), part.after, part.start, rows.at(i).before, rows.at(i).after,
                    part.leading, part.trailing);
+    };
+    if (plan.size() == 1) {
+      apply(0);
+      page->history.setUndoSelection(anchor, position);
     } else {
       const auto projection = page->history.projection(rows, previous, true);
-      for (const auto &part : std::as_const(plan)) replaceSection(part);
-      draft.accept();
+      // Source and body ranks are those of the unchanged input. Replace
+      // from the end so a removed separator never moves a pending slice.
+      for (int i = plan.size()-1; i >= 0; --i) apply(i);
     }
     if (defer) {
       if (!pendingSection) draft.rememberSection(frozen, *sectionSpelling);
@@ -3084,11 +3091,11 @@ private:
       QScopedValueRollback<bool> syncing(loading, true);
       auto &history = toSource ? sourceHistory : page->history;
       const auto previous = toSource ? source->textCursor() : page->textCursor();
-      QVector<int> rows;
+      QVector<UndoHistory::ProjectionSpan> rows;
       rows.reserve(patches.size());
       for (const auto &patch : patches)
-        if (rows.isEmpty() || rows.last() != patch.target.blockNumber())
-          rows.append(patch.target.blockNumber());
+        if (rows.isEmpty() || rows.last().first != patch.target.blockNumber())
+          rows.append({patch.target.blockNumber()});
       pairedHistory = {};
       if (remember) {
         pairedHistory.id = std::make_shared<UndoHistory::ProjectionId>();

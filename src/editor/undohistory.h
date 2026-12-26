@@ -969,18 +969,25 @@ public:
     newCommand = true;
     return QScopedValueRollback<bool>(projecting, true);
   }
-  [[nodiscard]] auto projection(const QVector<int> &rows, const QTextCursor &cursor, bool visited,
+  struct ProjectionSpan { int first, before = 1, after = 1; };
+  [[nodiscard]] auto projection(const QVector<ProjectionSpan> &rows, const QTextCursor &cursor, bool visited,
                                 const Projection &id = {}) {
     Q_ASSERT(!rows.isEmpty() && !projecting && cursor.document() == doc);
     if (!visited)
       return refresh();
     if (undoLimit > 0) {
-      auto state = State::capture(doc, rows.first(), cursor.anchor(), cursor.position());
+      // Store ranks in the snapshot being captured. A heading or fence can
+      // consume generated blank paragraphs on either side of a source edit.
+      auto capture = [&](ProjectionSpan span, int anchor, int position) {
+        return State::capture(doc, span.first, anchor, position, span.before, span.after,
+                              span.before != 1 || span.after != 1);
+      };
+      auto state = capture(rows.first(), cursor.anchor(), cursor.position());
       if (rows.size() > 1) {
         auto others = std::make_shared<std::vector<State>>();
         others->reserve(rows.size()-1);
         for (int i = 1; i < rows.size(); ++i)
-          others->push_back(State::capture(doc, rows.at(i), 0, 0));
+          others->push_back(capture(rows.at(i), 0, 0));
         state.siblings = std::move(others);
       }
       state.view = doc->documentLayout();
@@ -1169,10 +1176,20 @@ public:
       if (target.siblings) {
         auto others = std::make_shared<std::vector<State>>();
         others->reserve(target.siblings->size());
+        // Capture every inverse before changing the document. Only the
+        // inverse needs a shifted rank. Replay is ascending, so all earlier
+        // spans are already back to their captured lengths at each restore.
+        int shift = target.replaceCount-target.count;
+        int end = target.block+target.count;
         for (const auto &part : *target.siblings) {
-          if (part.block < 0 || part.block >= doc->blockCount() || part.count != 1 || part.replaceCount != 1)
+          const int first = part.block+shift;
+          if (part.block < end || first < 0 || part.count <= 0 || part.replaceCount <= 0 ||
+              first > doc->blockCount()-part.replaceCount ||
+              (part.closed && !EditHistory::closedRun(doc->findBlockByNumber(first), part.replaceCount)))
             return false;
-          others->push_back(State::capture(doc, part.block, 0, 0));
+          others->push_back(State::capture(doc, first, 0, 0, part.replaceCount, part.count, part.closed));
+          shift += part.replaceCount-part.count;
+          end = part.block+part.count;
         }
         inverse.siblings = std::move(others);
       }
