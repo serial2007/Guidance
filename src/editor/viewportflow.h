@@ -36,6 +36,8 @@ struct FlowStyle {
   int side = 0;
   int top = 0;
   int bottom = 0;
+  qreal deviceRatio = 1;
+  int logicalDpi = 0;
   std::function<void(QTextDocument &, BlockRange, bool)> prepare;
 };
 
@@ -247,8 +249,9 @@ class ViewportFlow final {
   qreal zoom = 0;
   QFont font;
   int dpi = 0;
+  qreal deviceRatio = 0;
   FlowStyle style;
-  bool restyle = false;
+  bool restyle = false, tailChanged = false;
 
   const FlowLeaf *ensure(int i) {
     if (auto it = cache.constFind(i); it != cache.cend())
@@ -321,8 +324,11 @@ public:
     return ensure(index) != nullptr;
   }
   void setStyle(FlowStyle next) {
-    restyle |= next.factor != style.factor || next.side != style.side ||
-               next.top != style.top || next.bottom != style.bottom;
+    restyle |= next.factor != style.factor || next.side != style.side || next.top != style.top ||
+               next.deviceRatio != style.deviceRatio || next.logicalDpi != style.logicalDpi;
+    // Only the final leaf includes the trailing page margin. A height-only
+    // resize retains all other wrapped lines and their measured advances.
+    tailChanged |= next.bottom != style.bottom;
     style = std::move(next);
   }
   double factor() const { return zoom; }
@@ -333,9 +339,17 @@ public:
   void bind(const QTextDocument *doc, qreal available) {
     const auto *device = doc ? doc->documentLayout()->paintDevice() : nullptr;
     const int deviceDpi = device ? device->logicalDpiY() : 0;
+    const qreal ratio = device ? device->devicePixelRatioF() : 1;
     const double factor = style.factor ? style.factor : (doc ? ZoomMeta::factor(doc) : 1.);
+    if (tailChanged) {
+      tailChanged = false;
+      if (tree.size()) {
+        cache.remove(tree.size()-1);
+        tree.forget(tree.size()-1);
+      }
+    }
     if (!restyle && doc && doc == source && current() && width == available &&
-        zoom == factor && font == doc->defaultFont() && dpi == deviceDpi)
+        zoom == factor && font == doc->defaultFont() && dpi == deviceDpi && deviceRatio == ratio)
       return;
     restyle = false;
     width = available;
@@ -347,6 +361,7 @@ public:
       return;
     }
     dpi = deviceDpi;
+    deviceRatio = ratio;
     font = doc->defaultFont();
     zoom = factor;
     const auto column = qMax(1., width - 2*style.side);

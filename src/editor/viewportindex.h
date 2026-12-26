@@ -113,6 +113,14 @@ public:
   bool measured(int i) const {
     return i >= 0 && i < size() && current(leaf(i).epoch, epoch);
   }
+  void forget(int i) {
+    if (!measured(i)) return;
+    auto n = leaf(i);
+    n.epoch = 0;
+    n.correction = n.exact = 0;
+    modify(tree, i, n);
+    ++request;
+  }
   bool correct(int i, double exact, Epoch generation) {
     if (!current(generation, request) || i < 0 || i >= size() || !(exact > 0) || !std::isfinite(exact))
       return false;

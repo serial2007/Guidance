@@ -2842,7 +2842,11 @@ public:
                            : qRound(document()->rootFrame()->frameFormat().topMargin());
     const int bottom = qMax(0, viewport()->height() - line);
     Rendering::FlowStyle style{windowFactor, side, top, bottom};
-    style.prepare = [this, side, top, bottom, scaled](QTextDocument &copy, Rendering::BlockRange blocks, bool hasCode) {
+    style.deviceRatio = viewport()->devicePixelRatioF();
+    style.logicalDpi = viewport()->logicalDpiY();
+    const auto fonts = ScriptFonts::defaults(windowFont);
+    style.prepare = [this, side, top, bottom, scaled, fonts, metrics = FontGrid{viewport()}]
+        (QTextDocument &copy, Rendering::BlockRange blocks, bool hasCode) mutable {
       auto root = copy.rootFrame()->frameFormat();
       root.setTopMargin(top);
       root.setBottomMargin(bottom);
@@ -2860,10 +2864,12 @@ public:
         applyMonoMetrics({}, &copy);
       if (!scaled && side == currentSide)
         return;
-      const auto defaults = ScriptFonts::defaults(windowFont);
-      FontGrid metrics{viewport()};
+      // Share identical measurements across visible leaves, without
+      // retaining an unbounded set of fonts while scrolling.
+      if (metrics.cache.size() > 128)
+        metrics.cache.clear();
       auto height = [&](const QTextCharFormat &cf) {
-        return metrics.measure(cf.font().resolve(windowFont), defaults.metricFamilies(cf)).height;
+        return metrics.measure(cf.font().resolve(windowFont), fonts.metricFamilies(cf)).height;
       };
       auto source = document()->findBlockByNumber(blocks.first);
       const int gap = Markdown::paragraphGap(&copy);
@@ -6391,6 +6397,26 @@ public:
     if (!surface.seek(verticalScrollBar()->value()))
       leaveReadWindow();
     viewport()->update();
+  }
+  bool event(QEvent *event) override {
+    const bool displayChanged = event->type() == QEvent::ScreenChangeInternal
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+        || event->type() == QEvent::DevicePixelRatioChange
+#endif
+        ;
+    if (!displayChanged || changingWindow || !surface.windowed())
+      return QTextEdit::event(event);
+    // A monitor change need not generate a resize in logical coordinates.
+    ResizeAnchor pinned;
+    pinned.capture(this, contentOrigin());
+    QScopedValueRollback<bool> moving(changingWindow, true);
+    const bool handled = QTextEdit::event(event);
+    surface.invalidate();
+    configureWindow();
+    if (!(pinned.cursor.isNull() ? surface.seek(0) : surface.pin(pinned.cursor.position(), pinned.y)))
+      leaveReadWindow();
+    viewport()->update();
+    return handled;
   }
   void resizeEvent(QResizeEvent *event) override {
     if (resizing)

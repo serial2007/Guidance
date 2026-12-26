@@ -69,7 +69,15 @@ static bool compareWindow(WritingPage *page) {
     qWarning() << "passive offscreen lookup materialized text";
     return false;
   }
-  QImage native(area.size(), QImage::Format_ARGB32_Premultiplied);
+  // Compare physical pixels as well as logical Qt positions. Rendering
+  // both reference images at 1x hides fractional-DPR rounding mistakes.
+  const auto dpr = page->viewport()->devicePixelRatioF();
+  const auto expected = qEnvironmentVariable("GUIDANCE_TEST_DPR").toDouble();
+  if (expected > 0 && !qFuzzyCompare(dpr, expected))
+    qFatal("unexpected test DPR %.4f vs %.4f", double(dpr), expected);
+  QImage native(QSize(qCeil(area.width()*dpr), qCeil(area.height()*dpr)),
+                QImage::Format_ARGB32_Premultiplied);
+  native.setDevicePixelRatio(dpr);
   native.fill(Qt::white);
   QImage isolated = native;
   {
@@ -290,6 +298,34 @@ int run(int argc, char **argv) {
   checkWindow();
   if (selected.selectionStart() || selected.selectionEnd() != original->characterCount()-1)
     qFatal("read-only select all");
+  // Shrinking only the height must preserve every remaining visible
+  // leaf. Growing it again may measure the newly exposed bottom band.
+  const auto heightAnchor = page->cursorForPosition(page->contentOrigin());
+  const int heightY = page->cursorRect(heightAnchor).top();
+  for (const int h : {709, 800}) {
+    LayoutTrace::Sample work;
+    work.event.start();
+    QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+    window.resize(window.width(), h);
+    app.processEvents();
+    checkWindow();
+    if ((h == 709 && work.leaves) || work.leaves > 4 || work.partitions || work.clones ||
+        qAbs(page->cursorRect(heightAnchor).top()-heightY) > 1 ||
+        page->textCursor().anchor() != selected.anchor() || page->textCursor().position() != selected.position())
+      qFatal("height resize changed selection, anchor or unaffected rows: h=%d leaves=%d", h, work.leaves);
+  }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+  {
+    const auto before = checkWindow();
+    QEvent display(QEvent::DevicePixelRatioChange);
+    QCoreApplication::sendEvent(page, &display);
+    app.processEvents();
+    if (checkWindow() != before || page->cursorRect(heightAnchor).top() != heightY ||
+        original->revision() != revision || page->textCursor().anchor() != selected.anchor() ||
+        page->textCursor().position() != selected.position())
+      qFatal("display refresh changed visible pixels, anchor, revision or selection");
+  }
+#endif
   auto bounded = [&](auto action) {
     const auto metrics = frame("window-selected", action);
     if (metrics.grids || metrics.clones || metrics.partitions || metrics.leaves > 64 ||

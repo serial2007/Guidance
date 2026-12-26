@@ -39,6 +39,14 @@ static void structuralChanges() {
         tree.measured(0) && tree.total() == 37., "untouched height shifted with paragraph");
   tree.invalidate(400, 1.);
   check(!tree.measured(0) && tree.total() == 12., "width invalidates retained heights");
+  tree.reset({{{0,1},12.,0},{{1,2},12.,0}}, 600, 1.);
+  const auto epochBeforeResize = tree.generation();
+  check(tree.correct(0, 32.375, epochBeforeResize) && tree.correct(1, 98.125, epochBeforeResize),
+        "fractional heights");
+  tree.forget(1);
+  check(tree.measured(0) && !tree.measured(1) && tree.total() == 44.375 &&
+        !tree.correct(1, 98.125, epochBeforeResize) && tree.locate(32.374)==0 && tree.locate(32.375)==1,
+        "tail margin invalidation preserves fractional prefix and rejects stale corrections");
   tree.reset({}, 600, 1.);
   QRandomGenerator rng(81277);
   QVector<int> lengths;
@@ -162,6 +170,28 @@ int run(int argc, char **argv) {
   edit.show();
   other.show();
   app.processEvents();
+  {
+    Rendering::ViewportFlow flow;
+    Rendering::FlowStyle style;
+    style.deviceRatio = 1.25;
+    flow.setStyle(style);
+    flow.bind(edit.document(), 700);
+    check(flow.cover(0, 0, {0, 440}), "initial DPI frame");
+    const auto first = flow.row(0).owner;
+    style.bottom = 170;
+    flow.setStyle(style);
+    flow.bind(edit.document(), 700);
+    check(flow.cover(0, 0, {0, 300}) && flow.row(0).owner == first,
+          "height change reused the first visible paragraph");
+    for (qreal scale : {1.375, 1.75, 1.5, 2., 1.25}) {
+      const auto prior = flow.row(0).owner;
+      style.deviceRatio = scale;
+      flow.setStyle(style);
+      flow.bind(edit.document(), 700);
+      check(flow.cover(0, 0, {0, 300}) && flow.row(0).owner != prior &&
+            flow.residentCount() < 40 && !flow.row(1999).lines, "DPR change at fixed logical width");
+    }
+  }
   View view(edit), independent(other);
   const auto initial = view.prepare();
   const auto second = independent.prepare();
