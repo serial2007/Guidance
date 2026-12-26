@@ -344,7 +344,14 @@ QRegion centerVisible(Edit *view, QPainter &painter, const Rendering::viewpoint:
   const auto bottom = dirty.boundingRect().bottom();
   for (const auto &row : frame.rows) {
     const auto b = view->document()->findBlockByNumber(row.number);
-    const auto start = view->cursorRect(QTextCursor(b)).topLeft();
+    // Plain-text frames already contain the exact caret at row start,
+    // including hanging indents. Rich rows store the whole block box.
+    const QPoint start = [&] {
+      if constexpr (std::is_base_of_v<QPlainTextEdit, Edit>)
+        return row.bounds.topLeft().toPoint()-frame.offset;
+      else
+        return view->cursorRect(QTextCursor(b)).topLeft();
+    }();
     if (start.y() > bottom) {
       // The first reading can start above the native text line.
       if (!b.blockFormat().hasProperty(Ruby::Rows) || !b.layout()->lineCount() ||

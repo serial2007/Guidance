@@ -883,6 +883,124 @@ int run(int argc, char **argv) {
   QTest::keyClick(source, Qt::Key_Z, Qt::ControlModifier);
   if (source->toPlainText() != raw || editor->currentMarkdown() != raw)
     qFatal("source zoom or scrolling polluted undo history");
+  if (size == 10) {
+    for (const auto &hazard : QStringList{"    code\n\n\n    - item", "\tindented", "<!-- start", "~~~",
+                                            "Title\n====", "Title\n---", QString("line\n").repeated(25)}) {
+      QTextDocument sample;
+      sample.setLayoutEnabled(false);
+      sample.setPlainText("first\n\n" + hazard + "\n\nend");
+      Logical::SourceOutline index;
+      index.visit(&sample, [](const QTextBlock &) {});
+      if (index.canRestart(&sample)) qFatal("unsafe checkpoint for source syntax");
+    }
+    // Compare windows to a small, fully highlighted document. The first
+    // visible row need not be the beginning of an inline span or list.
+    const QString section = QStringLiteral("**跨行强调\n继续强调** 和 [链接](notes.md)\n\n"
+                                           "- [x] 核对 `inline`\n- *下一项*\n\n");
+    const int stride = section.count('\n');
+    const QString text = section.repeated(1800);
+    reference.setPlainText(section.repeated(3));
+    syntax.rehighlight();
+    auto referenceRow = [&](int n) {
+      return reference.document()->findBlockByNumber(stride + n % stride);
+    };
+    if (referenceRow(1).layout()->formats().isEmpty())
+      qFatal("empty reference link highlighting");
+    LayoutTrace::Sample visit;
+    QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &visit);
+    editor->loadFile(text, {});
+    if (!editor->inSource() || !rawView->syntaxWindow() || rawDoc->blockCount() <= 10000)
+      qFatal("long source did not enable viewport highlighting");
+    auto row = [&](int n) { return rawDoc->findBlockByNumber(n); };
+    const int middle = stride * 900, untouched = stride * 450;
+    QTextCursor selection(rawDoc);
+    selection.movePosition(QTextCursor::End);
+    selection.setPosition(0, QTextCursor::KeepAnchor);
+    source->setTextCursor(selection);
+    auto checkWindow = [&](int top) {
+      source->verticalScrollBar()->setValue(top);
+      app.processEvents();
+      source->viewport()->repaint();
+      app.processEvents();
+      const auto range = rawView->viewpoint().visibleBlocks();
+      if (!range.contains(top) || !rawView->syntaxWindow() || editor->hasPendingEdits() ||
+          source->textCursor().anchor() != text.size() || source->textCursor().position() != 0)
+        qFatal("source highlight jump changed selection or missed row %d", top);
+      if (visit.highlightRows <= 0 || visit.highlightRows >= untouched)
+        qFatal("unexpected source highlight work at %d: %d rows", top, visit.highlightRows);
+      visit.highlightRows = 0;
+      for (int n = range.first; n < range.end; ++n) {
+        const auto expected = referenceRow(n == rawDoc->blockCount()-1 ? stride-1 : n);
+        if (row(n).text() != expected.text() || row(n).layout()->formats() != expected.layout()->formats())
+          qFatal("viewport syntax differs from full highlighting at row %d", n);
+      }
+      for (int n = untouched; n < untouched + stride; ++n)
+        if (!row(n).layout()->formats().isEmpty())
+          qFatal("source jump pre-highlighted an unvisited region at row %d", n);
+    };
+    checkWindow(0);
+    if (!row(middle+1).layout()->formats().isEmpty())
+      qFatal("middle of long source was highlighted before scrolling");
+    checkWindow(middle+1);
+    checkWindow(source->verticalScrollBar()->maximum()-2*stride);
+    checkWindow(0);
+    source->setTextCursor(QTextCursor(row(middle+1)));
+    app.processEvents();
+    const int at = source->textCursor().position();
+    QTest::keyClick(source, Qt::Key_X);
+    app.processEvents();
+    if (source->toPlainText() != QString(text).insert(at, 'x') || !rawView->syntaxWindow())
+      qFatal("ordinary source edit lost its position or disabled viewport highlighting");
+    QTest::keyClick(source, Qt::Key_Z, Qt::ControlModifier);
+    app.processEvents();
+    if (source->toPlainText() != text || editor->currentMarkdown() != text ||
+        !rawView->syntaxWindow() || !row(untouched+1).layout()->formats().isEmpty())
+      qFatal("viewport source undo changed bytes or highlighted unseen text");
+
+    // Deleting a closer must invalidate the preceding line, even with
+    // no change in block count and no scroll or zoom to force an update.
+    source->verticalScrollBar()->setValue(middle-3);
+    app.processEvents();
+    source->viewport()->repaint();
+    const auto openerFormats = row(middle).layout()->formats();
+    QTextCursor close(row(middle+1));
+    close.setPosition(row(middle+1).position()+4);
+    close.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor, 2);
+    source->setTextCursor(close);
+    QTest::keyClick(source, Qt::Key_Delete);
+    app.processEvents();
+    source->viewport()->repaint();
+    if (row(middle).layout()->formats() == openerFormats)
+      qFatal("deleting the closer did not clear the earlier emphasis");
+    QTest::keyClick(source, Qt::Key_Z, Qt::ControlModifier);
+    app.processEvents();
+    source->viewport()->repaint();
+    if (row(middle).layout()->formats() != openerFormats || source->toPlainText() != text)
+      qFatal("undo did not restore the earlier emphasis");
+
+    // Commit the opener in one IME event to avoid keyboard delimiter pairing.
+    source->setTextCursor(QTextCursor(row(2)));
+    const int opener = row(2).position();
+    QInputMethodEvent fence;
+    fence.setCommitString("~~~");
+    QApplication::sendEvent(source, &fence);
+    if (rawView->syntaxWindow() || source->toPlainText() != QString(text).insert(opener, "~~~"))
+      qFatal("fence insertion did not suspend viewport highlighting");
+    const int tail = rawDoc->blockCount()-3;
+    if (!QTest::qWaitFor([&] { return MarkdownHighlighter::isCodeBlock(row(tail).userState()); }, 10000) ||
+        !MarkdownHighlighter::isCodeBlock(row(untouched+1).userState()) ||
+        row(untouched+1).layout()->formats().isEmpty() || rawView->syntaxWindow())
+      qFatal("source fence state did not propagate through unvisited rows to the tail");
+    QTest::keyClick(source, Qt::Key_Z, Qt::ControlModifier);
+    if (!QTest::qWaitFor([&] { return rawView->syntaxWindow(); }, 10000) ||
+        source->toPlainText() != text)
+      qFatal("undoing the fence did not reestablish local highlighting");
+    source->verticalScrollBar()->setValue(middle);
+    app.processEvents();
+    source->viewport()->repaint();
+    if (row(middle+1).layout()->formats() != referenceRow(1).layout()->formats())
+      qFatal("undo left stale code state on a remote source row");
+  }
   return 0;
 }
 } // namespace long_document_probe

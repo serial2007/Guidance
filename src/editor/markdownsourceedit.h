@@ -1,5 +1,6 @@
 #pragma once
 #include "editor/writingpage.h"
+#include "editor/sourceoutline.h"
 
 class MarkdownSourceEdit : public QMarkdownTextEdit {
 public:
@@ -13,36 +14,91 @@ private:
   // Syntax, including fence state and image targets, stays in the source
   // document. Only visible rows need the current point size and CJK grid.
   Rendering::BlockRange highlighted{};
-  bool refreshSizes = false, refreshing = false;
+  QSet<int> syntaxDamage;
+  static QTextBlock paragraphEdge(QTextBlock b, bool forward) {
+    for (int n = 0; n < Logical::SourceMarks::lookback; ++n) {
+      const auto step = forward ? b.next() : b.previous();
+      if (!step.isValid() || step.length() == 1) break;
+      b = step;
+    }
+    return b;
+  }
+  void closeSyntaxWindow() {
+    QTextCursor first(document());
+    first.setKeepPositionOnInsert(true);
+    highlighter()->setPendingStart(first);
+  }
+  bool refreshSizes = false, refreshing = false, localSyntax = false;
   void fitVisibleText() {
-    if (!refreshSizes || refreshing || !highlighter())
+    if ((!refreshSizes && !localSyntax) || refreshing || !highlighter())
       return;
     QScopedValueRollback<bool> guard(refreshing, true);
     const auto range = surface.visibleBlocks();
     if (range.first >= range.end ||
-        (highlighted.first <= range.first && range.end <= highlighted.end))
+        (syntaxDamage.isEmpty() && highlighted.first <= range.first && range.end <= highlighted.end))
       return;
     // The old formats can overestimate line height after a large zoom
     // out. Cover at least one viewport in the new font before painting.
-    const int extra = 3;
-    const int rows = qMax(1, viewport()->height() / qMax(1, fontMetrics().height()));
+    const int extra = localSyntax ? 1 : 3;
+    const int rows = refreshSizes ? qMax(1, viewport()->height() / qMax(1, fontMetrics().height())) : 0;
     Rendering::BlockRange next{qMax(0, range.first - extra),
         qMin(document()->blockCount(), qMax(range.first + rows, range.end) + extra)};
+    if (localSyntax) {
+      // SourceOutline guarantees an empty predecessor within a fixed
+      // distance. Never start midway through a multiline inline span.
+      next.first = paragraphEdge(document()->findBlockByNumber(next.first), false).blockNumber();
+      const auto limit = document()->findBlockByNumber(next.end);
+      highlighter()->setPendingStart(limit.isValid() ? QTextCursor(limit) : QTextCursor());
+    }
     QTextCursor batch(document());
     batch.beginEditBlock();
     for (auto b = document()->findBlockByNumber(next.first);
          b.isValid() && b.blockNumber() < next.end; b = b.next()) {
-      if (!highlighted.contains(b.blockNumber())) {
+      if (!highlighted.contains(b.blockNumber()) || syntaxDamage.contains(b.blockNumber())) {
         if (LayoutTrace::current)
           ++LayoutTrace::current->highlightRows;
         highlighter()->rehighlightBlock(b);
       }
     }
     highlighted = next;
+    syntaxDamage.clear();
+    if (localSyntax) {
+      closeSyntaxWindow();
+      refreshSizes = false;
+    }
     batch.endEditBlock();
   }
   ResizeAnchor resizeAnchor;
 public:
+  bool syntaxWindow() const { return localSyntax; }
+  void setSyntaxWindow(bool enabled) {
+    if (enabled == localSyntax) return;
+    localSyntax = enabled;
+    highlighted = {};
+    syntaxDamage.clear();
+    if (enabled) {
+      closeSyntaxWindow();
+      viewport()->update();
+    }
+  }
+  void invalidateSyntax(int pos, int added) {
+    if (!localSyntax || highlighted.first >= highlighted.end) return;
+    // A closer can change the styling of its opener several lines back.
+    // Include both neighbours if an edit just created an empty line.
+    auto first = document()->findBlock(pos);
+    auto last = document()->findBlock(qMin(pos+added, document()->characterCount()-1));
+    if (!first.isValid() || !last.isValid()) {
+      highlighted = {};
+      viewport()->update();
+      return;
+    }
+    first = paragraphEdge(first, false);
+    last = paragraphEdge(last, true);
+    const int a = qMax(first.blockNumber(), highlighted.first);
+    const int z = qMin(last.blockNumber()+1, highlighted.end);
+    for (int i = a; i < z; ++i) syntaxDamage.insert(i);
+    if (a < z) viewport()->update();
+  }
   void invalidateHighlightSize() {
     refreshSizes = !document()->isEmpty();
     highlighted = {};
@@ -62,6 +118,7 @@ public:
   MarkdownSourceEdit() {
     connect(document(), &QTextDocument::blockCountChanged, this, [this] {
       highlighted = {};
+      syntaxDamage.clear();
     });
     setPaperPalette(this);
     lineNumberArea()->setPalette(Markdown::paperPalette());

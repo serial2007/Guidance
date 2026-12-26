@@ -155,14 +155,17 @@ QMarkdownTextEdit::QMarkdownTextEdit(QWidget *parent, bool initHighlighter)
         _lineNumArea->update();
 
         const QTextBlock oldBlock = _textCursor.block();
-        auto oldArea =
-            blockBoundingGeometry(oldBlock).translated(contentOffset());
         _textCursor = textCursor();
         const QTextBlock newBlock = _textCursor.block();
-        auto newArea =
-            blockBoundingGeometry(newBlock).translated(contentOffset());
-        auto areaToUpdate = oldArea | newArea;
-        viewport()->update(areaToUpdate.toRect());
+        // Qt damages the caret and selection itself. Only the optional
+        // current-line fill needs the two full row rectangles.
+        if (isVisible() && highlightCurrentLine()) {
+            const auto origin = contentOffset();
+            if (oldBlock.isValid() && oldBlock.document() == document())
+                viewport()->update(blockBoundingGeometry(oldBlock).translated(origin).toAlignedRect());
+            if (newBlock.isValid() && newBlock != oldBlock)
+                viewport()->update(blockBoundingGeometry(newBlock).translated(origin).toAlignedRect());
+        }
 
         // Rehighlight old and new blocks when hiding formatting syntax
         if (_highlighter && _highlighter->hideFormattingSyntax() &&
@@ -2501,6 +2504,12 @@ QMarkdownTextEdit::applyHangingIndentLayout() {
             break;
         }
 
+        // The current block rectangle has already ensured layout. A
+        // single visual line never needs a hanging indent adjustment.
+        if (listBlock.layout()->lineCount() < 2) {
+            listBlock = listBlock.next();
+            continue;
+        }
         const QString text = listBlock.text();
         const int indentChars = listContentIndentLength(text);
 
@@ -2812,33 +2821,32 @@ void QMarkdownTextEdit::paintBlockSelection(QPainter &painter) {
         return;
     }
 
-    QTextDocument *doc = document();
-    const QPointF offset = contentOffset();
     const QRect vp = viewport()->rect();
-    const QPalette pal = palette();
-    QColor selColor = pal.color(QPalette::Highlight);
+    QColor selColor = palette().color(QPalette::Highlight);
     selColor.setAlpha(128);
-
     painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
 
-    for (int i = _blockSelStartBlock; i <= _blockSelEndBlock; ++i) {
-        QTextBlock block = doc->findBlockByNumber(i);
-        if (!block.isValid()) {
+    // Walk the current paint layout, including any temporary hanging
+    // indents. Hit-testing the bottom edge here would re-enter that layout.
+    // Copy and cut still use both endpoints of the full logical selection.
+    qreal bottom = contentOffset().y();
+    for (auto block = firstVisibleBlock();
+         block.isValid() && block.blockNumber() <= _blockSelEndBlock && bottom < vp.height();
+         block = block.next()) {
+        if (!block.isVisible()) {
             continue;
         }
-
-        const QRectF geom = blockBoundingGeometry(block).translated(offset);
-
-        // Skip blocks outside the viewport
-        if (geom.bottom() < 0 || geom.top() > vp.bottom()) {
+        const qreal top = bottom;
+        bottom += blockBoundingRect(block).height();
+        if (block.blockNumber() < _blockSelStartBlock || bottom <= 0) {
             continue;
         }
 
         const qreal leftX = xForColumnInBlock(block, _blockSelLeftCol);
         const qreal rightX = xForColumnInBlock(block, _blockSelRightCol);
 
-        const int topY = qMax(static_cast<int>(geom.top()), 0);
-        const int bottomY = qMin(static_cast<int>(geom.bottom()), vp.bottom());
+        const int topY = qMax(static_cast<int>(top), 0);
+        const int bottomY = qMin(static_cast<int>(bottom), vp.bottom());
 
         const QRect lineRect(static_cast<int>(leftX), topY,
                              static_cast<int>(rightX - leftX), bottomY - topY);

@@ -276,6 +276,7 @@ private:
   }
   QTimer sourceHighlightTimer;
   QTextCursor nextSourceLine;
+  bool replaySyntax = false;
   static bool longText(const QString &text) {
     return text.size() >= 1024 * 1024 || text.count('\n') >= 10000;
   }
@@ -285,8 +286,19 @@ private:
       nextSourceLine.setKeepPositionOnInsert(true);
     source->highlighter()->setPendingStart(nextSourceLine);
   }
+  bool startSourceWindow() {
+    if (replaySyntax || nextSourceLine.isNull() || nextSourceLine.position() != 0 ||
+        !sourceOutline.canRestart(source->document()))
+      return false;
+    // Keep the pending boundary closed until the source viewport has
+    // its final geometry. Its first paint opens only the needed rows.
+    sourceHighlightTimer.stop();
+    nextSourceLine = {};
+    source->setSyntaxWindow(true);
+    return true;
+  }
   void highlightSourceSlice() {
-    if (!sourceLoaded || !inSource() || nextSourceLine.isNull())
+    if (!sourceLoaded || !inSource() || nextSourceLine.isNull() || startSourceWindow())
       return;
     QScopedValueRollback<bool> guard(loading, true);
     QElapsedTimer elapsed;
@@ -299,10 +311,15 @@ private:
       source->highlighter()->rehighlightBlock(block);
     } while (!nextSourceLine.isNull() && elapsed.elapsed() < 3);
     batch.endEditBlock();
-    if (!nextSourceLine.isNull())
+    if (!nextSourceLine.isNull()) {
       sourceHighlightTimer.start(6);
-    else
+    } else {
+      if (replaySyntax && sourceOutline.canRestart(source->document())) {
+        replaySyntax = false;
+        source->setSyntaxWindow(true);
+      }
       outlineTimer.start(0);
+    }
   }
   static bool sameSnapshot(const QString &a, const QString &b) {
     return a.size() == b.size() && a.constData() == b.constData();
@@ -324,6 +341,8 @@ private:
                                 : UndoHistory::Stack{};
       sourceHistory.detach();
       sourceHighlightTimer.stop();
+      source->setSyntaxWindow(false);
+      replaySyntax = false;
       const bool staged = longText(text);
       setNextSourceLine(staged ? source->document()->begin() : QTextBlock());
       sourceOutline.clear();
@@ -6282,6 +6301,26 @@ public:
       // Mirror local projections too, even while the source widget is hidden.
       outlinePair->checkRanks();
       const auto change = sourceOutline.change(source->document(), pos, added);
+      if (source->syntaxWindow() && !sourceOutline.canRestart(source->document())) {
+        // An edit introduced a dependency across blank lines. Reestablish
+        // the normal state chain before trusting any remote line.
+        source->setSyntaxWindow(false);
+        replaySyntax = true;
+        setNextSourceLine(source->document()->begin());
+        sourceHighlightTimer.start(0);
+      } else if (replaySyntax && sourceOutline.canRestart(source->document())) {
+        // Undo may have removed an opener after only part of its state
+        // reached the suffix. Retire those states before admitting jumps.
+        if (nextSourceLine.isNull()) {
+          replaySyntax = false;
+          source->setSyntaxWindow(true);
+        } else {
+          setNextSourceLine(source->document()->begin());
+          sourceHighlightTimer.start(0);
+        }
+      } else if (source->syntaxWindow()) {
+        source->invalidateSyntax(pos, added);
+      }
       const bool structure = change != Logical::SourceOutline::Change::None;
       if (structure) {
         cachedSourceHeadings.reset();
@@ -6373,6 +6412,7 @@ public:
       applyCursorOptions();
       if (!replacing) {
         updateOutline();
+        if (raw) startSourceWindow();
         if (!raw && projected >= 0 && !outlinePair->ready)
           pairOutline();
       }
@@ -7742,6 +7782,7 @@ public:
       sourceVisited = true;
       showSourceText(markdown);
       updateOutline();
+      startSourceWindow();
     } else if (markdown.size() >= WritingPage::windowThreshold && !sourceLoaded && page->wantsWindow()) {
       // Prepare the other surface once while loading the file. The pending
       // highlighter is resumed only when its view is actually visible.

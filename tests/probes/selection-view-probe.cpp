@@ -14,11 +14,102 @@ static QPoint scroll(QAbstractScrollArea *edit) {
   return {edit->horizontalScrollBar()->value(), edit->verticalScrollBar()->value()};
 }
 
+// Observe real Qt geometry requests, separately from clipboard work. An
+// image comparison alone would miss an implementation that visits all rows
+// and discards each offscreen rectangle after laying it out.
+class ColumnLayout final : public QPlainTextDocumentLayout {
+public:
+  using QPlainTextDocumentLayout::QPlainTextDocumentLayout;
+  mutable QSet<int> visited;
+  QRectF blockBoundingRect(const QTextBlock &block) const override {
+    visited.insert(block.blockNumber());
+    return QPlainTextDocumentLayout::blockBoundingRect(block);
+  }
+};
+
+class ColumnSource final : public QMarkdownTextEdit {
+public:
+  ColumnSource() : QMarkdownTextEdit(nullptr, false) {}
+  void extendRows(int first, int last) {
+    _blockSelStartBlock = first;
+    _blockSelEndBlock = last;
+  }
+  using QMarkdownTextEdit::blockSelectionText;
+  using QMarkdownTextEdit::firstVisibleBlock;
+  QImage overlay(qreal ratio) {
+    QImage mask(viewport()->size()*ratio, QImage::Format_ARGB32_Premultiplied);
+    mask.setDevicePixelRatio(ratio);
+    mask.fill(Qt::transparent);
+    QPainter painter(&mask);
+    paintBlockSelection(painter);
+    painter.end();
+    return mask;
+  }
+};
+
+static void checkColumns() {
+  ColumnSource view;
+  auto *doc = new QTextDocument(&view);
+  auto *layout = new ColumnLayout(doc);
+  doc->setDocumentLayout(layout);
+  view.setDocument(doc);
+  view.resize(470, 280);
+  view.setLineWrapMode(QPlainTextEdit::NoWrap);
+  constexpr int count = 512;
+  const QString text = QString("abcdefgh\n").repeated(count-1) + "abcdefgh";
+  view.setPlainText(text);
+  view.show();
+  view.activateWindow();
+  view.setFocus();
+  QApplication::processEvents();
+  view.verticalScrollBar()->setValue(count/2);
+  QApplication::processEvents();
+  const int row = view.firstVisibleBlock().blockNumber();
+  auto point = [&](int n, int column) {
+    QTextCursor cursor(doc->findBlockByNumber(n));
+    cursor.setPosition(cursor.position()+column);
+    return view.cursorRect(cursor).center();
+  };
+  const auto left = point(row+1, 2), right = point(row+3, 5);
+  for (bool reversed : {false, true}) {
+    QTest::mousePress(view.viewport(), Qt::LeftButton, Qt::AltModifier, reversed ? right : left);
+    QTest::mouseRelease(view.viewport(), Qt::LeftButton, Qt::AltModifier, reversed ? left : right);
+    check(view.blockSelectionText()=="cde\ncde\ncde", "Alt drag normalizes row and column direction");
+  }
+  // Extend the same columns well past both screen edges, leaving the
+  // document's first and last row outside the logical selection.
+  view.extendRows(1, count-2);
+  const auto before = scroll(&view);
+  const int last = view.cursorForPosition(view.viewport()->rect().bottomLeft()).blockNumber();
+  check(row > 1 && last < count-2, "rectangle spans the viewport");
+  for (qreal ratio : {1., 1.5, 2.}) {
+    layout->visited.clear();
+    const auto mask = view.overlay(ratio);
+    check(!layout->visited.isEmpty() && std::all_of(layout->visited.cbegin(), layout->visited.cend(),
+          [&](int n) { return n >= row && n <= last; }), "column paint visits only visible source rows");
+    auto marked = [&](int n, int column) {
+      return mask.pixelColor(point(n, column)*ratio).alpha() != 0;
+    };
+    check(marked(row,3) && marked(row+2,3) && marked(last-1,3) &&
+          !marked(row+2,1) && !marked(row+2,6), "column overlay clips vertically at every DPI");
+  }
+  check(scroll(&view)==before, "column paint preserves the scroll position");
+  QTest::keySequence(&view, QKeySequence(QKeySequence::Copy));
+  const auto copied = QString("cde\n").repeated(count-3)+"cde";
+  check(QApplication::clipboard()->text()==copied && view.toPlainText()==text,
+        "column copy includes both offscreen ends");
+  QTest::keySequence(&view, QKeySequence(QKeySequence::Cut));
+  check(QApplication::clipboard()->text()==copied &&
+        view.toPlainText()=="abcdefgh\n"+QString("abfgh\n").repeated(count-2)+"abcdefgh",
+        "column cut removes every selected row and preserves unselected ends");
+}
+
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir dir;
   dataDirectory() = dir.path();
   initializePreferences(preferences());
+  checkColumns();
   NotebookWindow window(dir.path());
   if (!window.start())
     return 1;
