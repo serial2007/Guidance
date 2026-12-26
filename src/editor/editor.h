@@ -7988,7 +7988,7 @@ private:
                                            const QString &exported, QList<TextDiff::Change> &proposal) {
     auto changes = bodyBaseline.edits(live);
     QString replacements;
-    bool escaped = false;
+    bool escaped = false, protectWhitespace = false;
     for (auto &change : changes) {
       auto value = live.mid(change.after, change.added);
       const auto *doc = page->document();
@@ -7997,6 +7997,9 @@ private:
         if (!cell.isValid()) return {};
         auto safe = encodeCellText(cell, doc, change.after, value);
         escaped |= safe != value;
+        // The importer preserves authored Unicode whitespace. New whitespace-only
+        // edits still need explicit entities so other GFM readers cannot trim them.
+        protectWhitespace |= safe != value && value.trimmed().isEmpty();
         value = std::move(safe);
       }
       change.after = replacements.size();
@@ -8005,10 +8008,12 @@ private:
     }
     if (escaped || changes.size() > 1) {
       // Keep an already lossless spelling, e.g. a single literal tilde.
-      const auto original = bodyBaseline.edits(live);
-      for (bool right : {false, true}) {
-        auto result = bodyBaseline.splice(markdown, live, map, original, right, &proposal);
-        if (result && rendersAsEdited(*result, exported)) return result;
+      if (!protectWhitespace) {
+        const auto original = bodyBaseline.edits(live);
+        for (bool right : {false, true}) {
+          auto result = bodyBaseline.splice(markdown, live, map, original, right, &proposal);
+          if (result && rendersAsEdited(*result, exported)) return result;
+        }
       }
       if (!escaped) return {};
       for (bool right : {false, true}) {
