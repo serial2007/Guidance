@@ -19,6 +19,9 @@ class SourceLines {
   std::unique_ptr<Logical::SemanticLines> lines;
 public:
   bool isEmpty() const { return !lines; }
+  bool literalFenceRow(int row, QStringView before, QStringView after, QStringView language) const {
+    return lines && lines->literalFenceRow(row, before, after, language);
+  }
   int size() const { return lines ? lines->rows() : 0; }
   void clear() { lines.reset(); }
   void adopt(std::unique_ptr<Logical::SemanticLines> prepared) { lines = std::move(prepared); }
@@ -327,6 +330,24 @@ private:
       kept.replace(c.before, c.removed, c.added);
       after = length;
     }
+    std::optional<TextDiff::Change> single(bool redo) const {
+      if (before < 0) return {};
+      std::optional<TextDiff::Change> only;
+      int x = 0, y = 0;
+      auto gap = [&](int end, int next) {
+        if (x == end && y == next) return true;
+        if (only || x != y) return false;
+        only = redo ? TextDiff::Change{x,end-x,y,next-y} : TextDiff::Change{y,next-y,x,end-x};
+        return true;
+      };
+      for (const auto run : kept) {
+        if (!gap(run.original,run.start)) return {};
+        x = run.original+run.length;
+        y = run.start+run.length;
+      }
+      if (!gap(before, after)) return {};
+      return only;
+    }
     bool replay(SourceFormat::OriginRuns &ranges, int length, int target, bool redo) const {
       if (before < 0 || length != (redo ? before : after) || target != (redo ? after : before))
         return false;
@@ -347,6 +368,7 @@ private:
   };
   std::shared_ptr<const InputEpoch> inputEpoch = std::make_shared<InputEpoch>();
   InputState beforeInput;
+  std::optional<TextDiff::Change> replayRange;
   struct State {
     int block; // -1 for a whole document (frames, lists, checkpoints)
     int count, replaceCount;
@@ -705,11 +727,23 @@ public:
   SourceFormat::Origins origins;
   std::function<SourceFormat::OriginRuns()> inputRuns;
   std::function<void(const SourceFormat::OriginRuns &)> restoreInput;
-  void recordInput(SourceEdit::InputRange &range, SourceFormat::Origins &base, int pos, int removed, int added) {
+  // History restores a whole fragment. Re-pair only the actual changed
+  // characters when that fragment represents one verified input gap.
+  TextDiff::Change draftChange(int pos, int removed, int added) const {
+    if (restoring && replayRange) {
+      const auto &c = *replayRange;
+      if (c.before >= pos && c.before+c.removed <= pos+removed && c.added-c.removed == added-removed)
+        return c;
+    }
+    return {pos,removed,pos,added};
+  }
+  TextDiff::Change recordInput(SourceEdit::InputRange &range, SourceFormat::Origins &base,
+                               int pos, int removed, int added) {
     const auto runs = base.runs;
     const auto receipt = range.record(base, pos, removed, added);
     if (!restoring && !projecting && !automatic)
       beforeInput = {inputEpoch, runs, receipt};
+    return !restoring && receipt ? *receipt : draftChange(pos, removed, added);
   }
   void markSerialized(Endpoint value) {
     inputEpoch = std::make_shared<InputEpoch>();
@@ -896,6 +930,10 @@ public:
   // as a full insertion. No characters have been added to the document.
   [[nodiscard]] auto layoutSwap() { return QScopedValueRollback<bool>(swappingLayout, true); }
   // The view's contentsChange handler runs before record() updates the mirror.
+  bool literalFenceRow(int row, QStringView before, QStringView after, QStringView language) const {
+    return doc && sourceLines.size() == doc->blockCount() &&
+           sourceLines.literalFenceRow(row, before, after, language);
+  }
   QString previousSourceLine(int row) const {
     return row >= 0 && row < sourceLines.size() ? sourceLines.text(row, 1) : QString();
   }
@@ -1142,6 +1180,8 @@ public:
                  doc->blockCount()-part.replaceCount+part.count};
       }
       QScopedValueRollback<ListRestore> replay(listRestore, range);
+      QScopedValueRollback<std::optional<TextDiff::Change>> logical(replayRange,
+          sameView && part.block >= 0 && !state.siblings ? part.recorded.single(redo) : std::nullopt);
       part.restore(doc);
       if (part.block < 0)
         sync();

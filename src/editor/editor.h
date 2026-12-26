@@ -275,6 +275,13 @@ private:
     bodyBasis = restored ? *restored : SourceEdit::Edit::version(committed);
     bodyBaseline.reset(visible.isNull() ? wholeText(page) : visible, {});
   }
+  // Saving the source advances its baseline even when no body projection
+  // has been published. Only the version represented by the body proves
+  // that a restored history endpoint can reuse the hidden view.
+  bool bodyRepresents(const QString &text, const QString &rich) const {
+    return bodyLoaded && bodyBasis && sameSnapshot(bodyBasis->text(), text) &&
+           sameSnapshot(bodyBasis->rich(), rich);
+  }
   bool sourceChanged = false;
   bool sourceMatchesSnapshot = false;
   bool sourceVisited = false;
@@ -2207,7 +2214,10 @@ private:
           }
         }
       }
-      if (ch == '\\' && i + 1 < n && (md[i + 1].isPunct() || md[i + 1] == u'|')) {
+      // Markdown's escapable ASCII punctuation also includes symbols,
+      // e.g. backtick and tilde, which QChar::isPunct() excludes.
+      if (ch == '\\' && i + 1 < n && (md[i + 1].isPunct() || md[i + 1] == u'|' ||
+          (inlineCell && md[i+1] >= u'!' && md[i+1] <= u'~' && !md[i+1].isLetterOrNumber()))) {
         add(md[i + 1], i + 1);
         i += 2;
         continue;
@@ -2448,9 +2458,23 @@ private:
   }
   // Reparse the touched line, including both sides of its delimiters.
   // Never infer an editing position from proportional navigation hints.
-  static bool verifyDraftLine(const QTextBlock &live, const QString &original, const QString &candidate,
-                              const QString &before, const QString &after,
-                              const QVector<Logical::DraftLines::Range> &changes) {
+  bool verifyDraftLine(const QTextBlock &live, int row, const QString &original, const QString &candidate,
+                       const QString &before, const QString &after,
+                       const QVector<Logical::DraftLines::Range> &changes) const {
+    if (Markdown::code(live)) {
+      if (before != original || after != candidate || (live.text() != before && live.text() != after) ||
+          QTextCursor(live).currentFrame() != live.document()->rootFrame() || live.textList() ||
+          live.blockFormat().intProperty(QTextFormat::BlockQuoteLevel)) return false;
+      for (auto it = live.begin(); !it.atEnd(); ++it) {
+        const auto f = it.fragment().charFormat();
+        if (f.isAnchor() || f.isImageFormat() || f.hasProperty(Ruby::Reading) ||
+            f.fontWeight() >= QFont::Bold || f.fontItalic() || f.fontStrikeOut() || f.fontUnderline())
+          return false;
+      }
+      const auto lang = live.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage);
+      return indexedSource ? indexedSource->literalFenceRow(row, before, after, lang)
+                           : sourceHistory.literalFenceRow(row, before, after, lang);
+    }
     if (!literalParagraph(live, original) || original.isEmpty() || candidate.isEmpty())
       return false;
     auto literal = [](QStringView s) {
@@ -2504,8 +2528,16 @@ private:
     }
     return QByteArrayView(a).sliced(previous) == QByteArrayView(b).sliced(previous+shift);
   }
+  QVector<Logical::DraftLines::Patch> planDraft(bool raw) const {
+    return draft.plan(raw, [](const QString &line) { return buildMarkdownCursorMap(line); },
+        [this](const auto &...args) { return verifyDraftLine(args...); }, indexedSource.get());
+  }
   using Frozen = std::shared_ptr<const Logical::FrozenDraft>;
   Frozen pendingSection;
+  // A pending source section has its own current edit basis. Keep the
+  // *display* deltas separate from those grants until the next real save,
+  // so a mode switch never needs to produce a full body string.
+  std::optional<SourceFormat::Origins> sectionSpelling;
 
   // The old immutable Markdown and the surviving ranges are shared. Read
   // only the user insertions, preserving exact occurrence identities.
@@ -2649,7 +2681,18 @@ private:
     int start, last;
     std::shared_ptr<QTextDocument> document;
     QVector<Logical::DraftLines::Row> after;
+    std::optional<QString> literal;
+    int count() const { return literal ? 1 : document->blockCount(); }
+    QString text() const { return literal ? *literal : document->toPlainText(); }
   };
+  bool independentCodeRow(int line, QStringView prior, QStringView next) const {
+    const int row = draft.bodyRow(line);
+    if (row < 0 || prior.isEmpty() || next.isEmpty() || draft.sourceRow(row) != line) return false;
+    const auto b = page->document()->findBlockByNumber(row);
+    if (!Markdown::code(b) || b.text() != prior) return false;
+    const auto old = prior.toString(), replacement = next.toString();
+    return verifyDraftLine(b, line, old, replacement, old, replacement, {});
+  }
   std::optional<SectionReplacement> prepareSection(const Logical::DraftLines::Section &change,
                                                    const QStringList &lines) {
     auto *doc = page->document();
@@ -2657,6 +2700,9 @@ private:
     const int last = draft.bodyRow(change.first+change.before.size()-1);
     if (start < 0 || last < start) return {};
     using Row = Logical::DraftLines::Row;
+    if (change.before.size() == 1 && lines.size() == 1 &&
+        independentCodeRow(change.first, change.before.first(), lines.first()))
+      return SectionReplacement{start, last, {}, {Row::Start}, lines.first()};
     auto parse = [&](QTextDocument &parsed, const QStringList &raw, QVector<Row> &rows) {
       static const QRegularExpression unsafe(R"rx([\[\]<>|\x60$&\\\t\x{fffc}]|^~~~)rx");
       for (const auto &line : raw)
@@ -2711,6 +2757,14 @@ private:
   }
   void replaceSection(const SectionReplacement &part) {
     auto *doc = page->document();
+    if (part.literal) {
+      const auto block = doc->findBlockByNumber(part.start);
+      QTextCursor row(block);
+      const auto format = row.charFormat();
+      row.setPosition(block.position()+block.length()-1, QTextCursor::KeepAnchor);
+      row.insertText(*part.literal, format);
+      return;
+    }
     const auto &next = *part.document;
     const int start = part.start, last = part.last;
     QTextCursor c(doc->findBlockByNumber(start));
@@ -2760,7 +2814,7 @@ private:
         lines.append(b.text());
       auto part = prepareSection(change, lines);
       if (!part || (!rows.isEmpty() && part->start <= rows.last()) ||
-          (changes.size() > 1 && (part->start != part->last || part->document->blockCount() != 1 ||
+          (changes.size() > 1 && (part->start != part->last || part->count() != 1 ||
                                   part->after.size() != 1 || part->after.first() != Logical::DraftLines::Row::Start)))
         return false;
       if (defer) slices.append({at, lines.join('\n')});
@@ -2771,6 +2825,7 @@ private:
     if (defer) {
       frozen = freezeSection(slices);
       if (!frozen) return false;
+      if (!pendingSection) sectionSpelling = bodyBaseline.visible;
     }
     QScopedValueRollback<bool> syncing(loading, true);
     const auto previous = page->textCursor();
@@ -2779,7 +2834,7 @@ private:
       const auto &part = plan.first();
       replaceSection(part);
       page->history.setUndoSelection(anchor, position);
-      draft.splice(changes.first(), part.after, part.start, part.last-part.start+1, part.document->blockCount());
+      draft.splice(changes.first(), part.after, part.start, part.last-part.start+1, part.count());
     } else {
       const auto projection = page->history.projection(rows, previous, true);
       for (const auto &part : std::as_const(plan)) replaceSection(part);
@@ -2824,7 +2879,7 @@ private:
       return -1;
     {
       const bool returning = pairedHistory.undone && !contentDirty && toSource != pairedHistory.raw;
-      auto patches = draft.plan(!toSource, mapLine, verifyDraftLine);
+      auto patches = planDraft(!toSource);
       const bool remember = !patches.isEmpty() && !returning && !pendingSection &&
           (!toSource || sourceVisited) && sameSnapshot(baselineMarkdown, markdown) &&
           sameSnapshot(sourceEdits.text, markdown) && sameSnapshot(sourceBaseline, markdown) &&
@@ -2984,6 +3039,9 @@ private:
       page->history.narrowSection(pos, removed, added);
       page->history.narrowFormat(pos, removed, added);
       page->history.narrowTyping(pos, removed, added);
+      // Also observe the verified programmatic patch while loading. This
+      // mirror reconstructs display text only. It never issues edit grants.
+      if (sectionSpelling) sectionSpelling->replace(pos, removed, added);
       if (page->history.gridChange(removed, added)) {
         blockSummary.acknowledgeDisplay(doc);
         if (!loading && !page->history.automatic) {
@@ -2998,24 +3056,7 @@ private:
         if (!trackHeading(false, pos, removed, added)) outlinePair->ready = false;
         if (!loading) outlineTimer.start(120);
       }
-      if (loading || page->history.automatic)
-        return;
-      if (!replayingPair(false)) {
-        pairedHistory = {};
-        draft.note(false, pos, removed, added, [&](int) {
-          const auto b = page->history.previousBlock(pos);
-          return b.isValid() ? b.text() : QString();
-        });
-      }
-      page->history.recordInput(page->inputRange, bodyBaseline.visible, pos, removed, added);
-      if (grammarCheck && !isReadOnly() && pages->currentWidget() == page && (removed || added)) {
-        grammarEngine.edited(page->viewpoint().proseChange(pos, removed, added, page->history.previousBlock(pos)));
-        if (grammarEngine.pending())
-          grammarTimer.start();
-        else
-          grammarTimer.stop();
-      }
-      if ((affected & Logical::Summary::Fence) && !applyingCodeHighlight &&
+      if (!page->history.automatic && (affected & Logical::Summary::Fence) && !applyingCodeHighlight &&
           !longFences.changed(doc, pos, added)) {
         const auto first = doc->findBlock(pos);
         const auto last = doc->findBlock(qMin(pos+added,doc->characterCount()-1));
@@ -3029,6 +3070,26 @@ private:
           pendingCode.append({a,z});
         longFences.discard(first.blockNumber(), last.blockNumber()+1);
         codeHighlightTimer.start(10);
+      }
+      if (loading || page->history.automatic)
+        return;
+      const auto change = page->history.recordInput(page->inputRange, bodyBaseline.visible, pos, removed, added);
+      if (!replayingPair(false)) {
+        pairedHistory = {};
+        draft.note(false, change.before, change.removed, change.added, [&](int) {
+          // During replay the mirror still describes the preceding step
+          // until the live fragment has finished issuing its notifications.
+          const auto mirror = page->history.beforeEdit();
+          const auto b = mirror ? mirror->findBlock(change.before) : QTextBlock();
+          return b.isValid() ? b.text() : QString();
+        });
+      }
+      if (grammarCheck && !isReadOnly() && pages->currentWidget() == page && (removed || added)) {
+        grammarEngine.edited(page->viewpoint().proseChange(pos, removed, added, page->history.previousBlock(pos)));
+        if (grammarEngine.pending())
+          grammarTimer.start();
+        else
+          grammarTimer.stop();
       }
     });
     page->history.bind(page->document());
@@ -6520,7 +6581,7 @@ public:
         return;
       }
       pairedHistory = {};
-      const bool staleBody = inSource() && projectedDraft;
+      const bool staleBody = inSource() && (projectedDraft || !bodyRepresents(saved.text(), saved.rich()));
       // Returning to the exact serialized endpoint also restores the row
       // pairing. A splice, projected peer or different version cannot use it.
       const bool paired = !pendingSection && !projectedDraft && !sourceChanged &&
@@ -6530,11 +6591,12 @@ public:
           (inSource() || sourceMatchesSnapshot) &&
           draft.restoreBaseline(page->document(), sourceLoaded ? source->document() : nullptr, markdown);
       pendingSection.reset();
+      sectionSpelling.reset();
       if (paired) sourceMatchesSnapshot = true;
       else draft.invalidate();
       projectedDraft = false;
-      if (staleBody)
-        sourceChanged = true;
+      if (inSource())
+        sourceChanged = staleBody;
       contentDirty = false;
       if (!inSource()) {
         const bool reuse = bodyBasis && sameSnapshot(saved.text(), bodyBasis->text()) &&
@@ -6556,8 +6618,6 @@ public:
         contentDirty = true;
         return;
       }
-      if (inSource())
-        sourceChanged = staleBody || markdown != baselineMarkdown || html != baselineHtml;
       if (edited)
         edited(serializedText(markdown), html);
     };
@@ -6621,11 +6681,11 @@ public:
       sourceMatchesSnapshot = false;
       if (structure)
         outlineTimer.start(120);
+      const auto gap = sourceHistory.recordInput(source->inputRange, sourceEdits, pos, removed, added);
       if (!replayingPair(true)) {
         pairedHistory = {};
-        draft.note(true, pos, removed, added, [&](int n) { return sourceHistory.previousSourceLine(n); });
+        draft.note(true, gap.before, gap.removed, gap.added, [&](int n) { return sourceHistory.previousSourceLine(n); });
       }
-      sourceHistory.recordInput(source->inputRange, sourceEdits, pos, removed, added);
       clearZoomAnchor();
       if (!contentDirty && touched)
         touched();
@@ -7641,6 +7701,8 @@ private:
           const QChar ch = value.at(i);
           if (ch == u'\n')
             safe += doc->characterAt(change.after+i) == QChar::LineSeparator ? "<br/>" : "&#x2029;";
+          else if (ch == u' ' && (i == 0 || i+1 == value.size())) safe += "&#32;";
+          else if (ch == u':' && QStringView(value).mid(i,3) == u"://") safe += "&#58;";
           else if (ch == u'$') safe += "&#36;";
           else if (ch == u'[') safe += "&#91;";
           else if (ch == u']') safe += "&#93;";
@@ -8073,8 +8135,7 @@ public:
         !sameSnapshot(sourceBaseline, markdown) || !sourceEdits.intact() ||
         !draft.prepared(page->document()) || !draft.changed() || !indexedSource->plainRoundTrip())
       return false;
-    const auto patches = draft.plan(false, [](const QString &line) { return buildMarkdownCursorMap(line); },
-                                    verifyDraftLine, indexedSource.get());
+    const auto patches = planDraft(false);
     if (patches.isEmpty()) return false;
     const auto &base = bodyBaseline.visible;
     SourceEdit::RangeBuilder<> visible(base.text);
@@ -8164,6 +8225,7 @@ public:
       uneditedBody = {};
       uneditedOrigins = {};
       pendingSection.reset();
+      sectionSpelling.reset();
       draft.invalidate();
       projectedDraft = false;
       sourceMatchesSnapshot = false;
@@ -8176,7 +8238,7 @@ public:
           sameSnapshot(sourceEdits.text, markdown) && sameSnapshot(baselineMarkdown, markdown) &&
           draft.changed() && draft.current(page->document(), source->document());
       const bool rawMatches = sameSnapshot(sourceEdits.text, markdown);
-      const auto local = rawMatches && (tracking || pairedBody) && !pendingSection
+      const auto local = rawMatches && (tracking || pairedBody || previousSection || projectedDraft)
           ? spelling(freezeChanges(source->document(), sourceEdits)) : std::optional<QString>();
       const auto current = local ? *local : wholeText(source);
       progress.set(1);
@@ -8214,14 +8276,17 @@ public:
       if (projectedDraft && draft.current(page->document(), source->document()) && !draft.changed() &&
           sourceMatchesSnapshot && sameSnapshot(baselineMarkdown, markdown)) {
         sourceChanged = false;
-        const auto visible = bodyBasis && !previousSection && (tracking || pairedBody)
+        const auto visible = previousSection && sectionSpelling
+            ? spelling(freezeChanges(page->document(), *sectionSpelling))
+            : bodyBasis && !previousSection
             ? spelling(freezeChanges(page->document(), bodyBaseline.visible)) : std::optional<QString>();
         deferBodyExport(visible ? *visible : QString());
         page->history.markSerialized(SourceEdit::Edit::version(committed));
       } else {
-        if (previousSection) sourceChanged = true;
+        if (previousSection || (inSource() && !bodyRepresents(markdown, html))) sourceChanged = true;
         draft.invalidate();
       }
+      sectionSpelling.reset();
     } else {
       const auto text = wholeText(page);
       const bool noTables = Markdown::tables(page->document()).isEmpty();
@@ -8648,7 +8713,9 @@ private:
       return false;
     const QString normalized = RawCode::normalized(body);
     const auto before = QStringView(markdown).split(u'\n'), after = QStringView(normalized).split(u'\n');
-    const auto changes = Logical::ExternalRows::closedChanges(before, after);
+    const auto changes = Logical::ExternalRows::closedChanges(before, after, [&](int a, int b) {
+      return independentCodeRow(a, before[a], after[b]);
+    });
     if (!changes || before.size() != (indexedSource ? indexedSource->rows() : raw->blockCount()))
       return false;
     auto lines = [](const auto &rows, int start, int count) {
@@ -8674,7 +8741,7 @@ private:
       const int start = doc->findBlockByNumber(part->start).position();
       const auto last = doc->findBlockByNumber(part->last);
       visible += QStringView(prior).mid(copied, start-copied);
-      visible += part->document->toPlainText();
+      visible += part->text();
       copied = last.position()+last.length()-1;
       plan.append({std::move(change), std::move(*part), next.join('\n')});
     }
@@ -8716,10 +8783,10 @@ private:
         if (!saved.raw) {
           const int at = doc->findBlockByNumber(part.start).position();
           const auto end = doc->findBlockByNumber(part.last);
-          relocateView(saved, at, prior.mid(at, end.position()+end.length()-1-at), part.document->toPlainText());
+          relocateView(saved, at, prior.mid(at, end.position()+end.length()-1-at), part.text());
         }
         replaceSection(part);
-        draft.splice(change, part.after, part.start, part.last-part.start+1, part.document->blockCount());
+        draft.splice(change, part.after, part.start, part.last-part.start+1, part.count());
       }
       doc->clearUndoRedoStacks();
       if (!indexedSource) raw->clearUndoRedoStacks();
@@ -8770,6 +8837,7 @@ public:
     draft.invalidate();
     projectedDraft = false;
     pendingSection.reset();
+    sectionSpelling.reset();
     sourceLoaded = bodyLoaded = sourceChanged = sourceMatchesSnapshot = sourceVisited = false;
     indexedSource.reset();
     indexedOutline.clear();

@@ -53,7 +53,8 @@ int run(int argc, char **argv) {
   // text alone cannot distinguish an edit near the end from one at the top.
   const auto para = QStringLiteral("原文  CPU I/O  保留空格，Alpha 重复文本 🌈。这是一行有中文和 English 的句子。\n\n");
   const auto repeated = para.repeated(3200);
-  const auto code = QStringLiteral("const char* x = \"原文 CPU 🌈\";  // # not a heading\n").repeated(3200);
+  const auto codeHalf = QStringLiteral("const char* x = \"原文 CPU 🌈\";  // # not a heading\n").repeated(1600);
+  const auto code = codeHalf + "  if (x[0] == 4142) { y = \"*abc*\"; } // 中文\n" + codeHalf;
   const QString fence = "```";
   const auto prefix = repeated + "起始 Anchor\n\n" + fence + "cpp\n" + code;
   const auto md = prefix + fence + "\n\n" + repeated +
@@ -105,6 +106,35 @@ int run(int argc, char **argv) {
         editor->stepHistory(false) && editor->currentMarkdown() == md, "cross-screen IME undo/redo");
   editor->showSource(false);
   check(page->toPlainText() == plain, "undo changed the rendered body");
+
+  // A physical code row contains literal Markdown punctuation. Qt's IME
+  // can report the whole row plus the LF even for a four-character edit.
+  for (bool raw : {false, true}) {
+    open(md);
+    if (raw) editor->showSource(true);
+    const int marker = int((raw ? md : plain).indexOf("4142"));
+    position(marker + 4, marker);
+    check(editor->editingCursor().selectedText() == "4142", "code input target");
+    const auto input = measure([&] { ime(raw ? static_cast<QWidget *>(source) : page, "555550"); });
+    check(!input.parse && !input.partitions && !input.clones, "code edit rebuilt the document");
+    const auto edited = QString(md).replace("4142", "555550");
+    const auto rendered = QString(plain).replace("4142", "555550");
+    auto active = [&] { return raw ? source->toPlainText() : page->toPlainText(); };
+    check(active() == (raw ? edited : rendered), "code edit changed another row");
+    check(editor->stepHistory(false) && active() == (raw ? md : plain) &&
+          editor->stepHistory(true) && active() == (raw ? edited : rendered), "code input history");
+    const auto saved = measure([&] {
+      check(editor->currentMarkdown() == edited && !editor->hasPendingEdits(), "code input save");
+    });
+    const auto switched = measure([&] { editor->showSource(!raw); });
+    check(editor->inSource() != raw && page->toPlainText() == rendered && source->toPlainText() == edited,
+          "code text or literal punctuation changed across views");
+    tail(true);
+    if (!raw) editor->showSource(false);
+    check(!saved.parse && !saved.clones && !saved.navigationBuilds,
+          "one code-line save rebuilt the complete document");
+    check(!switched.parse && !switched.partitions && !switched.clones, "code view switch reparsed the document");
+  }
 
   open(md);
   // In an earlier paragraph, a pure append still moves all following

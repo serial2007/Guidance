@@ -151,11 +151,54 @@ static void verify(const QString &text, int zoom) {
   }
 }
 
+// A short document normally uses the native layout. Exercise the same key
+// sequence there and in the forced windowed run, including the last paragraph.
+static void verifyShortFence() {
+  QTemporaryDir root;
+  NotebookWindow window(root.path());
+  check(window.start(), "short document startup");
+  window.show();
+  QCoreApplication::processEvents();
+  Editor *editor = nullptr;
+  for (auto *w : window.findChildren<QWidget *>())
+    if ((editor = dynamic_cast<Editor *>(w)))
+      break;
+  auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
+  check(editor && page, "short document editor");
+  for (bool end : {false, true}) {
+    editor->loadFile(QStringLiteral("A short **bold** sentence.\n\nTail."), {});
+    page->setFocus();
+    QCoreApplication::processEvents();
+    auto *doc = page->document();
+    QTextCursor cursor(end ? doc->lastBlock() : doc->firstBlock());
+    cursor.movePosition(QTextCursor::EndOfBlock);
+    page->setTextCursor(cursor);
+    QTest::keyClick(page, Qt::Key_Return);
+    QTest::keyClicks(page, "```ds");
+    QCoreApplication::processEvents();
+    const auto before = page->textCursor();
+    const int row = before.blockNumber(), column = before.positionInBlock();
+    check(Markdown::code(before.block()) && before.block().text() == "ds" && column == 2, "short fence input");
+    QTest::keyClick(page, Qt::Key_Return);
+    check(page->textCursor().blockNumber() == row + 1 && Markdown::code(page->textCursor().block()), "short fence continuation");
+    QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
+    auto restored = [&] {
+      const auto c = page->textCursor();
+      return c.blockNumber() == row && c.positionInBlock() == column && !c.hasSelection() &&
+             Markdown::code(c.block()) && c.block().text() == "ds";
+    };
+    check(restored(), "short fence undo caret");
+    QCoreApplication::processEvents();
+    check(restored(), "short fence undo caret after events");
+  }
+}
+
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir profile;
   dataDirectory() = profile.path();
   initializePreferences(preferences());
+  verifyShortFence();
   const auto line = QStringLiteral("调整窗口大小时，应当保留**原有格式**、空格与位置。在 CPU 和 I/O 之间传递数据，验证每一帧的换行与字形。\n\n");
   const auto text = line.repeated(500000 / line.size() + 1);
   verify(text, 100);

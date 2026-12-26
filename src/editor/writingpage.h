@@ -4636,6 +4636,15 @@ public:
     }
 
     if (lineBreak) {
+      // Changing block margins can make Qt report damage from column zero.
+      // Undo must use the user's original endpoints on every layout backend.
+      const int anchor = c.anchor(), focus = c.position();
+      const auto finishBreak = [&] {
+        c.endEditBlock();
+        history.setUndoSelection(anchor, focus);
+        setTextCursor(c);
+        ensureCursorVisible();
+      };
       // Split outer spacing, never duplicate it. This also keeps the layout
       // contiguous before the next event loop or an immediate undo snapshot.
       auto splitLine = [&](const QTextCharFormat &cf) {
@@ -4669,9 +4678,7 @@ public:
         c.movePosition(QTextCursor::StartOfBlock);
         c.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor,
                        inner.size());
-        c.endEditBlock();
-        setTextCursor(c);
-        ensureCursorVisible();
+        finishBreak();
         return true;
       }
       c.beginEditBlock();
@@ -4690,9 +4697,7 @@ public:
       const auto cf = Markdown::textFormat(c.charFormat());
       splitLine(cf);
       c.insertText(base + (increase ? unit : QString()), cf);
-      c.endEditBlock();
-      setTextCursor(c);
-      ensureCursorVisible();
+      finishBreak();
       return true;
     }
 

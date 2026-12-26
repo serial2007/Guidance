@@ -258,6 +258,27 @@ public:
     }
     return {};
   }
+  // Probe a single row from the prefix transition. This is only a
+  // dependency proof: the caller must independently verify that the
+  // Markdown importer gave this occurrence the same code-block role.
+  bool literalFenceRow(int row, QStringView before, QStringView after, QStringView language) const {
+    if (row < 1 || row >= rows() || (line(row) != before && line(row) != after)) return false;
+    const Fence inside = entryState(row);
+    if (!inside.active()) return false;
+    const auto open = line(inside.opener);
+    if (!open.startsWith(inside.marker) || open.mid(inside.width).trimmed() != language) return false;
+    auto literal = [&](QStringView value) {
+      if (value.contains(u'\n') || value.contains(u'\r') || value.contains(QChar::LineSeparator) ||
+          value.contains(QChar::ParagraphSeparator) || value.contains(QChar::ObjectReplacementCharacter) ||
+          value.contains(QChar::Nbsp) || !value.isValidUtf16()) return false;
+      Lines item;
+      item.storage = value.toString();
+      item.units = value.size()+1;
+      item.classify();
+      return !item.closes(inside.marker == QChar(96) ? inside.width : -inside.width);
+    };
+    return literal(before) && literal(after);
+  }
   bool replace(int at, int removed, const QString &inserted) {
     if (at < 0 || removed < 0 || at > length() || removed > length()-at ||
         inserted.size() >= std::numeric_limits<int>::max()-(length()-removed) ||

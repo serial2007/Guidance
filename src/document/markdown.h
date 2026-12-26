@@ -1420,6 +1420,11 @@ inline void read(QTextDocument *doc, QString source) {
       parent.deleteChar();
     }
   }
+  if (preparedSource.contains(header + "space")) {
+    QTextCursor space(doc);
+    while (!(space = doc->find(header + "space", space)).isNull())
+      space.insertText(" ");
+  }
   if (preparedSource.contains(header + "empty")) {
     QTextCursor empty(doc);
     while (!(empty = doc->find(header + "empty", empty)).isNull())

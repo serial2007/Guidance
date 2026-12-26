@@ -440,11 +440,47 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       }
       // Qt forces bold on the first row, losing explicit **...** boundaries.
       // Parse every user row as body data and discard this sentinel afterwards.
-      output << indent + '|' + marker + QString(header.size(), '|')
-             << lines[i+1] << line;
+      // Qt coalesces consecutive empty cells in individual rows. Give
+      // each a nonempty parser token, including in the discarded header.
+      // Preserve explicit edge spaces through the same parser-only path.
+      // Neither these tokens nor the header ever enter the saved source.
+      const auto parserRow = [&](const QString &input) {
+        QString result;
+        int copied = 0;
+        visitCells(input, [&](int first, int end) {
+          auto value = QStringView(input).sliced(first, end-first).trimmed();
+          if (value.isEmpty()) {
+            result += QStringView(input).sliced(copied, first-copied);
+            result += marker + "empty";
+            copied = end;
+            return;
+          }
+          constexpr QStringView space = u"&#32;";
+          if (!value.startsWith(space) && !value.endsWith(space)) return;
+          const auto start = int(value.data()-input.constData());
+          result += QStringView(input).sliced(copied, start-copied);
+          copied = start+int(value.size());
+          while (value.startsWith(space)) {
+            result += marker + "space";
+            value = value.mid(space.size());
+          }
+          int tail = 0;
+          while (value.endsWith(space)) {
+            ++tail;
+            value.chop(space.size());
+          }
+          result += value;
+          if (tail) result += (marker + "space").repeated(tail);
+        });
+        if (!copied) return input;
+        result += QStringView(input).mid(copied);
+        return result;
+      };
+      output << indent + '|' + (marker + '|').repeated(header.size())
+             << lines[i+1] << parserRow(line);
       ++i;
       while (i < last && !row(lines[i+1]).isEmpty())
-        output << lines[++i];
+        output << parserRow(lines[++i]);
       continue;
     }
     if (table < alignments.size() && alignments[table].alignment.size() == alignment.size()) {

@@ -128,7 +128,11 @@ inline std::optional<QList<Change>> changes(const QString &before, const QString
 
 // Keep only shared empty lines outside each range. Absorb any further edit
 // in the same paragraph and give a pure insertion/deletion a surviving row.
-inline std::optional<QList<Change>> closedChanges(const Rows &a, const Rows &b) {
+// A semantic owner can prove a physical row is a complete replacement
+// in its current context. Never grow a literal code edit to the enclosing
+// blank lines merely because an ordinary paragraph would require them.
+template<class Independent>
+inline std::optional<QList<Change>> closedChanges(const Rows &a, const Rows &b, Independent independent) {
   const auto edits = changes(a, b, true);
   if (!edits)
     return std::nullopt;
@@ -137,6 +141,16 @@ inline std::optional<QList<Change>> closedChanges(const Rows &a, const Rows &b) 
   for (int k = 0; k < edits->size(); ++k) {
     auto [start, removed, after, added] = edits->at(k);
     int x = start + removed, y = after + added;
+    if (removed == added && removed <= remaining/2) {
+      int n = 0;
+      while (n < removed && independent(start+n,after+n)) ++n;
+      if (n == removed) {
+        for (int i = 0; i < n; ++i) result.append({start+i,1,after+i,1});
+        remaining -= n*2;
+        previous = x;
+        continue;
+      }
+    }
     auto fits = [&] { return x - start <= remaining - (y - after); };
     auto content = [](const Rows &rows, int first, int end) {
       return std::any_of(rows.cbegin() + first, rows.cbegin() + end,
@@ -168,5 +182,8 @@ inline std::optional<QList<Change>> closedChanges(const Rows &a, const Rows &b) 
     previous = x;
   }
   return result;
+}
+inline std::optional<QList<Change>> closedChanges(const Rows &a, const Rows &b) {
+  return closedChanges(a,b,[](int,int) { return false; });
 }
 } // namespace Logical::ExternalRows

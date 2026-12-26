@@ -230,6 +230,24 @@ public:
   void alignToViewportTop(const QTextCursor &cursor) { surface.alignSource(cursor, false); }
   void alignToViewportCenter(const QTextCursor &cursor) { surface.alignSource(cursor, true); }
 protected:
+  void inputMethodEvent(QInputMethodEvent *event) override {
+    // Qt may report both neighbouring syntax rows for a single IME
+    // replacement. Capture the actual selection before dispatch, so the
+    // history receipt and the paired draft see the same narrow operation.
+    auto range = textCursor();
+    bool bind = !event->commitString().isEmpty() || event->replacementLength() > 0;
+    if (event->replacementStart() || event->replacementLength()) {
+      const qint64 first = qint64(range.position()) + event->replacementStart();
+      const qint64 last = first + event->replacementLength();
+      bind = bind && !range.hasSelection() && first >= 0 && last >= first && last < document()->characterCount();
+      if (bind) {
+        range.setPosition(int(first));
+        range.setPosition(int(last), QTextCursor::KeepAnchor);
+      }
+    }
+    const auto receipt = inputRange.bind(range, bind);
+    ViewportControl::inputMethodEvent(event);
+  }
   void scrollByLines(int delta) override {
     surface.scrollTo(verticalScrollBar()->sliderPosition() + delta);
   }

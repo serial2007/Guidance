@@ -38,11 +38,11 @@ int run(int argc, char **argv) {
     app.processEvents();
     check(page->viewpoint().windowed(), "windowed body");
   };
-  auto table = [&]() {
+  auto table = [&](int columns = 2) {
     const auto found = page->document()->find("Z");
     check(!found.isNull(), "separator");
     const auto next = page->document()->find("A", found.selectionEnd());
-    check(next.currentTable() && next.currentTable()->columns() == 2, "middle table");
+    check(next.currentTable() && next.currentTable()->columns() == columns, "middle table");
     return next.currentTable();
   };
   auto replace = [&](QTextTable *grid, int row, int column, int start, const QString &old,
@@ -189,6 +189,30 @@ int run(int argc, char **argv) {
   multiline(false, {}, "&#x2029;", 2);
   multiline(true, {}, "<br/>", 1);
   multiline(false, "第一行\r\n\r\n第三行", "第一行&#x2029;&#x2029;第三行", 3);
+
+  // Qt can attach consecutive blank cells to the previous value. A round
+  // trip alone will miss this if both before and after target the wrong cell.
+  const auto blankGrid = QStringLiteral("| A | B | C | D | E |\n| --- | --- | --- | --- | --- |\n"
+                                        "| 1 |  |  | abc | 一 |\n| 2 |  |  |  | 二 |\n\n");
+  open(blankGrid);
+  grid = table(5);
+  for (int row : {1, 2})
+    for (int col : {1, 2}) {
+      const auto empty = grid->cellAt(row, col);
+      check(empty.column() == col && empty.columnSpan() == 1 &&
+            empty.firstPosition() == empty.lastPosition(), "adjacent empty cells merged");
+    }
+  replace(grid, 1, 1, 0, "", "填|写");
+  replace(grid, 2, 2, 0, "", "测试");
+  const auto filled = QString(blankGrid).replace("1 |  |  | abc", "1 | 填\\|写 |  | abc")
+                                         .replace("2 |  |  |  |", "2 |  | 测试 |  |");
+  save(filled);
+  open(filled);
+  grid = table(5);
+  check(grid->cellAt(1, 1).firstCursorPosition().block().text() == "填|写" &&
+        grid->cellAt(2, 2).firstCursorPosition().block().text() == "测试" &&
+        grid->cellAt(2, 1).firstPosition() == grid->cellAt(2, 1).lastPosition(),
+        "reopened text shifted to an adjacent column");
 
   // Two identical paragraphs in the same interval between tables must
   // remain distinguishable even before the source view has been created.

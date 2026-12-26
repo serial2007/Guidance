@@ -180,6 +180,62 @@ static void saveBeforeReturn(QApplication &app, QTemporaryDir &root) {
   check(window.close(), "close styled file");
 }
 
+static void savedSourceStructure(QApplication &app, QTemporaryDir &root) {
+  const auto file = root.filePath("saved-structure.md");
+  const auto original = QStringLiteral("Start here.\n\nPlain paragraph.\n\n# Fixed\n\n") +
+      QStringLiteral("Repeated text with **unchanged emphasis**.\n\n").repeated(240) + "Last line.";
+  check(MdStore::writeBytes(file, original.toUtf8()), "write source structure fixture");
+  NotebookWindow window(root.path(), file);
+  check(window.start(), "open source structure fixture");
+  window.resize(1050, 720);
+  window.show();
+  QApplication::setActiveWindow(&window);
+  app.processEvents();
+  auto *editor = findEditor(window);
+  auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
+  auto *source = window.findChild<QMarkdownTextEdit *>();
+  check(editor && page && source && !editor->inSource(), "source structure views");
+  editor->showSource(true);
+  app.processEvents();
+  source->setFocus();
+  const auto target = source->document()->find("Plain paragraph.");
+  check(!target.isNull(), "missing source paragraph");
+  editor->setEditingCursor(target);
+  const auto fence = QStringLiteral("```cpp\nint x = 1;\n```");
+  const auto saved = QString(original).replace("Plain paragraph.", fence);
+  source->insertPlainText(fence);
+  app.processEvents();
+  editor->fileActions().save->trigger();
+  app.processEvents();
+  QByteArray bytes;
+  check(MdStore::readBytes(file, bytes) && bytes == saved.toUtf8() && !editor->hasPendingEdits(),
+        "source fence was not saved");
+
+  // The saved source has never been projected into the hidden body.
+  // Redo restores a clean file without making that old body current.
+  QTest::keyClick(source, Qt::Key_Z, Qt::ControlModifier);
+  app.processEvents();
+  check(source->toPlainText() == original && editor->currentMarkdown() == original &&
+        MdStore::readBytes(file, bytes) && bytes == saved.toUtf8(), "undo saved source fence");
+  QTest::keyClick(source, Qt::Key_Y, Qt::ControlModifier);
+  app.processEvents();
+  check(source->toPlainText() == saved && editor->currentMarkdown() == saved &&
+        !editor->hasPendingEdits(), "redo saved source fence");
+  editor->showSource(false);
+  app.processEvents();
+  auto *doc = page->document();
+  const auto code = doc->find("int x = 1;");
+  check(!editor->inSource() && !code.isNull() && Markdown::code(code.block()) &&
+        code.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage) == "cpp" &&
+        doc->find("Plain paragraph.").isNull() && doc->find("Fixed").blockFormat().headingLevel() == 1 &&
+        doc->lastBlock().text() == "Last line.", "stale body after redo to saved source");
+  editor->showSource(true);
+  app.processEvents();
+  check(source->toPlainText() == saved && !editor->hasPendingEdits() &&
+        MdStore::readBytes(file, bytes) && bytes == saved.toUtf8(), "source fence changed on return");
+  check(window.close(), "close source structure fixture");
+}
+
 static void savedHistory(QApplication &app, QTemporaryDir &root, bool code, bool visited = false) {
   const auto file = root.filePath(code ? "saved-source.md" : visited ? "visited-body.md" : "saved-body.md");
   const auto original = QStringLiteral("Alpha first\r\n\r\n") +
@@ -290,6 +346,7 @@ int run(int argc, char **argv) {
   initializePreferences(preferences());
   saveBeforeSource(app, root);
   saveBeforeReturn(app, root);
+  savedSourceStructure(app, root);
   savedHistory(app, root, false);
   savedHistory(app, root, false, true);
   savedHistory(app, root, true);

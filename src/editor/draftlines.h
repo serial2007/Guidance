@@ -1,5 +1,6 @@
 #pragma once
 #include "document/edit.h"
+#include "document/markdown.h"
 #include "editor/ranktree.h"
 #include "editor/semanticlines.h"
 #include <algorithm>
@@ -356,6 +357,18 @@ public:
     edits.insert(row.blockNumber(), Pending{raw, row.blockNumber(), std::move(text), range, {}});
   }
 private:
+  // The importer already classified the host. Literal fence payload must
+  // retain raw stars, hashes, pipes and other apparent Markdown syntax.
+  // The verifier checks both fence boundaries before accepting any edit.
+  template<class Mapper>
+  static Map rowMap(const QTextBlock &body, const QString &text, Mapper mapLine) {
+    if (!Markdown::code(body)) return mapLine(text);
+    Map literal;
+    literal.plain = text;
+    literal.sourceStart.reserve(text.size());
+    for (int i = 0; i < text.size(); ++i) literal.sourceStart.append(i);
+    return literal;
+  }
   template<class Mapper, class Verify>
   bool prepare(const Pending &pending, bool raw, Mapper mapLine, Verify verify, QVector<Patch> &out,
                const SemanticLines *indexed) const {
@@ -372,7 +385,8 @@ private:
     const auto now = b.text(), other = indexed ? indexed->line(peerRow).toString() : peer.text();
     const auto &md = raw ? old : other;
     const auto &plain = raw ? other : old;
-    const auto map = mapLine(md);
+    const auto rich = raw ? peer : b;
+    const auto map = rowMap(rich, md, mapLine);
     if (map.plain != plain || old == now)
       return false;
     SourceEdit::RangeBuilder<> markdown(md), bodyText(plain);
@@ -400,7 +414,7 @@ private:
     const auto updated = std::move(markdown).commit(), text = std::move(bodyText).commit();
     if (!updated || !text || (raw ? *updated : *text) != now)
       return false;
-    const auto next = mapLine(*updated);
+    const auto next = rowMap(rich, *updated, mapLine);
     if (next.plain != *text)
       return false;
     shift = 0;
@@ -414,7 +428,7 @@ private:
     // Apply right-to-left so the offsets and the inherited formats still
     // refer to the verified original. Snapshot the whole row only once.
     std::reverse(out.begin()+first, out.end());
-    return verify(raw ? peer : b, md, *updated, plain, *text, visible);
+    return verify(rich, raw ? pending.row : peerRow, md, *updated, plain, *text, visible);
   }
 public:
   // Invert the exact recorded gaps, never a diff of equal-looking rows.
@@ -515,7 +529,7 @@ public:
     auto md = line.text();
     for (auto b = line.next(); b.isValid() && source.kind(b.blockNumber()) == Row::Continuation; b = b.next())
       md += '\n' + b.text();
-    auto map = mapLine(md);
+    auto map = rowMap(raw ? peer : cursor.block(), md, mapLine);
     map.plain.replace('\n', ' ');
     if (map.plain != (raw ? peer : cursor.block()).text())
       return -1;
