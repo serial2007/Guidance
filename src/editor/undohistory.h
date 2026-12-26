@@ -751,6 +751,14 @@ public:
     serialized = std::move(value);
     newCommand = true;
   }
+  // Rejoin an unpublished section only when the other view still owns
+  // this very checkpoint. Its input epoch must survive the round trip.
+  bool atCheckpoint(const Frozen &target) const {
+    const auto *value = serialized ? std::get_if<Frozen>(&*serialized) : nullptr;
+    return value && target && *value == target;
+  }
+  std::function<bool(const Frozen &)> canRejoin;
+  std::function<void()> rejoined;
   std::function<std::optional<Version>(const Frozen &)> resolveCheckpoint;
   std::function<void(const Version &)> restored;
   // Only the commands travel with an entry. The live document, timer and
@@ -1103,11 +1111,17 @@ public:
     const int originalLength = doc->characterCount()-1;
     const auto activeRuns = inputRuns ? inputRuns() : SourceFormat::OriginRuns();
     std::optional<Version> version;
+    bool rejoin = false;
     if (state.serialized && restored) {
       if (const auto *saved = std::get_if<Version>(&*state.serialized))
         version = *saved;
-      else if (!resolveCheckpoint || !(version = resolveCheckpoint(std::get<Frozen>(*state.serialized))))
-        return false;
+      else {
+        const auto &target = std::get<Frozen>(*state.serialized);
+        rejoin = canRejoin && rejoined && state.view && state.view == doc->documentLayout() &&
+                 state.input.epoch.lock() == inputEpoch && state.projection.expired() && canRejoin(target);
+        if (!rejoin && (!resolveCheckpoint || !(version = resolveCheckpoint(target))))
+          return false;
+      }
     }
     const auto cursor = edit->textCursor();
     if (!EditHistory::transfer(from, to, [&](const State &target, State &inverse) {
@@ -1224,7 +1238,9 @@ public:
           restoreInput(rebased);
       }
     }
-    if (version && restored)
+    if (rejoin)
+      rejoined();
+    else if (version && restored)
       restored(*version);
     else if (replay && projectionReplayed)
       projectionReplayed(redo);

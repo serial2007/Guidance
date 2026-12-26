@@ -129,6 +129,15 @@ private:
   };
   QMap<int,Pending> edits;
   bool ready = false, suspended = false;
+  // A serialized undo can move only one of the two views away from
+  // the paired version. Keep one immutable endpoint with the rank trees.
+  // Never answer a mapping query until the same side returns to it.
+  struct Parked {
+    QString snapshot, visible;
+    bool raw;
+    int peerRevision;
+  };
+  std::optional<Parked> parked;
   // An unpaired edit may make the current ranks unusable, but cannot
   // mutate them. Keep them for a proven undo to the paired baseline.
   void suspend() { suspended = ready; ready = false; accept(); }
@@ -149,9 +158,34 @@ private:
     return start;
   }
 public:
-  void invalidate() { suspended = ready = false; preparedSource.reset(); accept(); }
+  void invalidate() { suspended = ready = false; parked.reset(); preparedSource.reset(); accept(); }
+  bool holdBaseline(bool raw, const QString &snapshot, const QString &visible) {
+    if (parked || (!ready && !suspended)) return false;
+    const auto &peer = side(!raw);
+    if (!peer.current() && (raw || !preparedSource)) return false;
+    parked = Parked{snapshot, visible, raw, peer.doc ? peer.doc->revision() : -1};
+    ready = false;
+    suspended = true;
+    accept();
+    return true;
+  }
+  bool holding() const { return parked.has_value(); }
+  std::optional<QString> resumeBaseline(bool raw, QTextDocument *rich, QTextDocument *plain,
+                                        const QString &snapshot) {
+    if (!parked || parked->raw != raw || parked->snapshot.constData() != snapshot.constData() ||
+        parked->snapshot.size() != snapshot.size() || rich->characterCount()-1 != parked->visible.size() ||
+        (plain && plain->characterCount()-1 != snapshot.size())) return {};
+    const auto &peer = side(!raw);
+    if ((peer.doc ? peer.doc->revision() : -1) != parked->peerRevision) return {};
+    auto state = std::exchange(parked, std::nullopt);
+    if (!restoreBaseline(rich, plain, snapshot)) {
+      invalidate();
+      return {};
+    }
+    return std::move(state->visible);
+  }
   bool restoreBaseline(QTextDocument *rich, QTextDocument *raw, const QString &baseline) {
-    if ((!ready && !suspended) || body.doc != rich || !body.current()) return false;
+    if (parked || (!ready && !suspended) || body.doc != rich || !body.current()) return false;
     if (preparedSource) {
       if (raw || preparedSource->constData() != baseline.constData() ||
           preparedSource->size() != baseline.size()) return false;

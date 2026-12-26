@@ -6571,6 +6571,20 @@ public:
     page->history.restoreInput = [this](const auto &runs) { bodyBaseline.visible.runs = runs; };
     sourceHistory.restoreInput = [this](const auto &runs) { sourceEdits.runs = runs; };
     page->history.resolveCheckpoint = sourceHistory.resolveCheckpoint = materialize;
+    page->history.canRejoin = sourceHistory.canRejoin = [this](const Frozen &target) {
+      return !loading && projectedDraft && pendingSection == target && sectionSpelling &&
+             bodyLoaded && sourceLoaded && !sourceChanged &&
+             (inSource() ? page->history : sourceHistory).atCheckpoint(target);
+    };
+    page->history.rejoined = sourceHistory.rejoined = [this] {
+      // The active side just replayed the exact partner of the hidden
+      // checkpoint. Neither side is saved. Keep both original input grants
+      // and the frozen section instead of publishing an intermediate file.
+      pairedHistory = {};
+      if (!draft.restoreBaseline(page->document(), source->document(), markdown))
+        draft.invalidate();
+      contentDirty = true;
+    };
     page->history.projectionReplayed = sourceHistory.projectionReplayed = [this](bool redo) {
       if (!replayingPair(inSource())) return;
       // When both views have edits since the last save, neither endpoint
@@ -6616,18 +6630,28 @@ public:
       }
       pairedHistory = {};
       const bool staleBody = inSource() && (projectedDraft || !bodyRepresents(saved.text(), saved.rich()));
-      // Returning to the exact serialized endpoint also restores the row
-      // pairing. A splice, projected peer or different version cannot use it.
-      const bool paired = !pendingSection && !projectedDraft && !sourceChanged &&
-          sameSnapshot(saved.text(), markdown) && sameSnapshot(saved.rich(), html) &&
-          sameSnapshot(baselineMarkdown, markdown) && sameSnapshot(sourceBaseline, markdown) &&
-          bodyBasis && sameSnapshot(bodyBasis->text(), markdown) &&
-          (inSource() || sourceMatchesSnapshot) &&
-          draft.restoreBaseline(page->document(), sourceLoaded ? source->document() : nullptr, markdown);
+      // Undo may visit several saved versions before redo returns to
+      // the one still displayed by the inactive peer. Identity is proved
+      // by the serialized snapshot AND the untouched peer, never length.
+      auto *raw = sourceLoaded ? source->document() : nullptr;
+      const bool serialized = !pendingSection && !projectedDraft;
+      const bool atPair = serialized && !sourceChanged && sameSnapshot(baselineMarkdown, markdown) &&
+          sameSnapshot(sourceBaseline, markdown) && bodyBasis && sameSnapshot(bodyBasis->text(), markdown) &&
+          (inSource() || sourceMatchesSnapshot);
+      const bool same = sameSnapshot(saved.text(), markdown) && sameSnapshot(saved.rich(), html);
+      const bool held = draft.holding();
+      std::optional<QString> resumed;
+      if (serialized && held && saved.rich().isEmpty() && baselineHtml.isEmpty() &&
+          sameSnapshot(saved.text(), baselineMarkdown) && sameSnapshot(saved.text(), sourceBaseline))
+        resumed = draft.resumeBaseline(inSource(), page->document(), raw, saved.text());
+      const bool paired = resumed || (!held && atPair && same &&
+          draft.restoreBaseline(page->document(), raw, markdown));
+      if (!held && atPair && !same && html.isEmpty() && baselineHtml.isEmpty() && bodyBasis->rich().isEmpty())
+        draft.holdBaseline(inSource(), markdown, bodyBaseline.visible.text);
       pendingSection.reset();
       sectionSpelling.reset();
       if (paired) sourceMatchesSnapshot = true;
-      else draft.invalidate();
+      else if (!serialized || !draft.holding()) draft.invalidate();
       projectedDraft = false;
       if (inSource())
         sourceChanged = staleBody;
@@ -6636,7 +6660,7 @@ public:
         const bool reuse = bodyBasis && sameSnapshot(saved.text(), bodyBasis->text()) &&
             sameSnapshot(saved.rich(), bodyBasis->rich()) &&
             page->document()->characterCount()-1 == bodyBaseline.visible.text.size();
-        deferBodyExport(reuse ? bodyBaseline.visible.text : QString(), &saved);
+        deferBodyExport(resumed ? *resumed : reuse ? bodyBaseline.visible.text : QString(), &saved);
       } else {
         const bool reuse = sameSnapshot(saved.text(), baselineMarkdown) &&
             sameSnapshot(saved.rich(), baselineHtml) &&
