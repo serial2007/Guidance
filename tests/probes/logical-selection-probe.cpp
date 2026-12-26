@@ -144,9 +144,13 @@ int run(int argc, char **argv) {
     range.setPosition(anchor);
     range.setPosition(focus, QTextCursor::KeepAnchor);
     page->setTextCursor(range);
-    auto *bar = page->verticalScrollBar();
-    page->viewpoint().scrollTo(bar->maximum()/2);
+    // The scrollbar maximum changes as estimated heights become exact.
+    // Compare the same clipped line, not different estimates of the midpoint.
+    const QTextCursor edge(body->findBlockByNumber(210));
+    page->alignToViewportTop(edge, -5);
     app.processEvents();
+    check(page->cursorForPosition({2, 2}).block() == edge.block() &&
+          page->cursorRect(edge).top() == -5, "same selection viewport anchor");
     return page->viewport()->grab().toImage();
   };
   const auto normal = middlePixels(a, a);
