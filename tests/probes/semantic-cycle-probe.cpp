@@ -229,6 +229,17 @@ int run(int argc, char **argv) {
   editor->showSource(true);
   check(editor->inSource() && source->toPlainText() == four, "table source stale after local saves");
   editor->showSource(false);
+  // Loading a short document does not prepare a new source index. Its
+  // hidden editor must still release the previous document and history.
+  const QString shortText = "短文 **new**";
+  editor->loadFile(shortText, {});
+  app.processEvents();
+  check(!editor->inSource() && source->document()->isEmpty() && !editor->hasPendingEdits(),
+        "short document retained the previous hidden source");
+  editor->showSource(true);
+  check(source->toPlainText() == shortText && !editor->stepHistory(false),
+        "short document inherited another document's source text or undo");
+  editor->showSource(false);
   open(four);
   grid = page->document()->find("abcx").currentTable();
   check(grid && grid->cellAt(1, 1).lastCursorPosition().block().text() == "a m" &&
