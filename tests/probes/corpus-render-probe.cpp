@@ -42,22 +42,55 @@ int run(int argc,char**argv) try {
  req(contrast(baseBg,baseFg)>4.5,"palette text contrast");
  auto checkInvariants=[&](const char*tag){
   auto*doc=page->document();Stats st=stats(doc);req(st.blocks>0,"blocks");
-  // QTextDocument lays out long pages lazily; finish it before inspecting lines.
-  doc->documentLayout()->documentSize();
-  double lastTop=-1e9;double lastBottom=-1e9;
+  const auto &view = page->viewpoint();
+  const bool windowed = view.windowed();
+  auto *const layout = doc->documentLayout();
+  const int x = page->horizontalScrollBar()->value(), track = page->verticalScrollBar()->value();
+  const auto anchor = view.hit(page->contentOrigin());
+  const int y = view.caret(anchor).top();
+  const auto selection = page->textCursor();
+  if (!windowed) layout->documentSize();
+  auto display = [&](int pos) {
+    QTextCursor c(doc);
+    c.setPosition(pos);
+    c.setPosition(pos+1, QTextCursor::KeepAnchor);
+    return view.displayFormat(c);
+  };
+  int visited = 0, formulas = 0;
+  double lastTop = -1e9;
   for(auto b=doc->begin();b.isValid();b=b.next()){
-    const auto bf=b.blockFormat();
+    if (windowed && !view.visibleBlocks().contains(b.blockNumber())) {
+      // Carry the last measured row into the next band. Re-read its top:
+      // corrected estimates can change absolute coordinates across bands.
+      const auto previous = b.previous();
+      QTextCursor edge(previous.isValid() ? previous : b);
+      if (previous.isValid())
+        edge.setPosition(previous.position()+previous.length()-1);
+      page->alignToViewportTop(edge, 0);
+      const auto rows = view.visibleBlocks();
+      req(layout == doc->documentLayout() && view.windowed() && rows.contains(b.blockNumber()),
+          QString(tag)+" missing resident block "+QString::number(b.blockNumber()));
+      if (previous.isValid()) {
+        req(rows.contains(previous.blockNumber()), QString(tag)+" no overlap between measured bands");
+        lastTop = layout->blockBoundingRect(previous).top();
+      }
+    }
+    ++visited;
+    const auto bf=view.displayBlockFormat(b);
     req(std::isfinite(bf.topMargin())&&std::isfinite(bf.bottomMargin()),QString(tag)+" finite margins");
     req(bf.topMargin()>=-0.01&&bf.bottomMargin()>=-0.01,QString(tag)+" nonnegative margins");
     const int lv=bf.headingLevel();if(lv>0){req(bf.topMargin()>0.01&&bf.bottomMargin()>0.01,QString(tag)+" heading spacing");}
     for(auto it=b.begin();!it.atEnd();++it){
-      const auto frag=it.fragment();const auto cf=frag.charFormat();
-      if(FormulaMeta::isFormula(cf)){
+      const auto frag=it.fragment();
+      if(FormulaMeta::isFormula(frag.charFormat())){
+        ++formulas;
+        const auto cf=display(frag.position());
+        req(FormulaMeta::isFormula(cf),QString(tag)+" formula missing from display");
         const auto im=cf.toImageFormat();const double fs=cf.property(FormulaMeta::FontSize).toDouble();
         req(std::isfinite(im.width())&&im.width()>0.5&&std::isfinite(im.height())&&im.height()>0.5,QString(tag)+" formula geometry");
         const double w10=cf.property(FormulaMeta::WidthAt10).toDouble(),h10=cf.property(FormulaMeta::HeightAt10).toDouble();
         req(w10>0&&h10>0,QString(tag)+" formula intrinsic metrics");
-        const double zoom=ZoomMeta::factor(doc);const double expW=w10*fs/10.0*zoom;
+        const double zoom=view.displayZoom();const double expW=w10*fs/10.0*zoom;
         req(std::abs(im.width()-expW)<0.4,QString(tag)+" formula width matches font size");
         const double desc=cf.property(FormulaMeta::DescentFraction).toDouble();req(desc>=0.0&&desc<=1.0,QString(tag)+" formula descent");
         req(cf.property(FormulaMeta::InlinePadTop).toDouble()>=-0.01&&cf.property(FormulaMeta::InlinePadBottom).toDouble()>=-0.01,QString(tag)+" formula pads");
@@ -73,12 +106,28 @@ int run(int argc,char**argv) try {
     const QRectF br=doc->documentLayout()->blockBoundingRect(b);
     req(std::isfinite(br.width())&&std::isfinite(br.height())&&br.height()>=0.0,QString(tag)+" block bounds finite");
     req(br.top()>=lastTop-100.0,QString(tag)+" block order");
-    lastTop=br.top();lastBottom=qMax(lastBottom,br.bottom());
+    lastTop=br.top();
     if(auto*l=b.layout()){
       const QString txt=b.text();const bool needsLine=!txt.trimmed().isEmpty()||!b.textList();
       if(needsLine&&l->lineCount()==0)req(false,QString(tag)+" block has no lines: number="+QString::number(b.blockNumber())+" length="+QString::number(b.length())+" table="+QString::number(QTextCursor(b).currentTable()!=nullptr)+" text="+b.text().left(40)+" visible="+QString::number(b.isVisible())+" y="+QString::number(br.y())+" height="+QString::number(br.height()));
       for(int i=0;i<l->lineCount();++i){const auto ln=l->lineAt(i);req(std::isfinite(ln.height())&&ln.height()>0.0,QString(tag)+" line height");req(std::isfinite(ln.naturalTextWidth())&&ln.naturalTextWidth()>=0.0,QString(tag)+" line width");}
     }
+  }
+  req(visited==st.blocks && formulas==st.formulas,QString(tag)+" incomplete geometry scan");
+  if (windowed) {
+    if (!track) {
+      page->verticalScrollBar()->setValue(0);
+    } else {
+      req(!anchor.isNull(),QString(tag)+" no original scroll anchor");
+      page->alignToViewportTop(anchor, y, track);
+    }
+    page->horizontalScrollBar()->setValue(x);
+    req(layout == doc->documentLayout() && view.windowed() &&
+        page->textCursor().anchor() == selection.anchor() && page->textCursor().position() == selection.position(),
+        QString(tag)+" geometry scan changed selection or document layout");
+    req(!track ? page->verticalScrollBar()->value()==0 :
+        !view.caret(anchor).isEmpty() && qAbs(view.caret(anchor).top()-y)<=1,
+        QString(tag)+" geometry scan changed viewport");
   }
   const double docH=doc->size().height();req(std::isfinite(docH)&&docH>0.0,QString(tag)+" doc height");
   // Render readability: page must contain visible ink, no blank/collapsed view, and visible formulas must be drawn
@@ -88,8 +137,23 @@ int run(int argc,char**argv) try {
        .arg(page->horizontalScrollBar()->value()).arg(page->verticalScrollBar()->value())
        .arg(shot.width()).arg(shot.height()).arg(docH).arg(page->cursorRect().top()));
   int visibleFormulas=0,inkedFormulas=0;
-  for(auto b=doc->begin();b.isValid();b=b.next()){for(auto it=b.begin();!it.atEnd();++it){const auto cf=it.fragment().charFormat();if(!FormulaMeta::isFormula(cf))continue;int pos=it.fragment().position();QTextCursor ca(doc),cb(doc);ca.setPosition(pos);cb.setPosition(pos+1);QRect r1=page->cursorRect(ca),r2=page->cursorRect(cb);QSize sz(qRound(cf.toImageFormat().width()),qRound(cf.toImageFormat().height()));QRect fr(r1.left(),r1.top(),sz.width(),sz.height());if(!shot.rect().intersects(fr))continue;visibleFormulas++;int dark=0;QRect crop=fr.intersected(shot.rect());for(int y=crop.top();y<=crop.bottom();++y)for(int x=crop.left();x<=crop.right();++x){if(shot.pixelColor(x,y)!=baseBg)dark++;}if(dark>1)inkedFormulas++;}
-    if(visibleFormulas>20)break;}
+  const auto rows=view.visibleBlocks();
+  for(auto b=windowed ? doc->findBlockByNumber(rows.first) : doc->begin();
+      b.isValid() && (!windowed || b.blockNumber()<rows.end); b=b.next()) {
+    for(auto it=b.begin(); !it.atEnd(); ++it) {
+      const auto frag=it.fragment();
+      if(!FormulaMeta::isFormula(frag.charFormat())) continue;
+      const auto image=display(frag.position()).toImageFormat();
+      const auto crop=page->formulaFrame(frag.position(),image).toAlignedRect().intersected(shot.rect());
+      if(crop.isEmpty()) continue;
+      ++visibleFormulas;
+      int dark=0;
+      for(int yy=crop.top(); yy<=crop.bottom(); ++yy)
+        for(int xx=crop.left(); xx<=crop.right(); ++xx)
+          if(shot.pixelColor(xx,yy)!=baseBg) ++dark;
+      if(dark>1) ++inkedFormulas;
+    }
+  }
   if(visibleFormulas>0)req(inkedFormulas>0,QString(tag)+" visible formula rendered");
  };
  int processed=0;

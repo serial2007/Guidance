@@ -178,6 +178,10 @@ $$)";
  auto frame = [&] { return page->formulaFrame(last.selectionStart(), last.charFormat().toImageFormat()); };
  auto *scroll = page->verticalScrollBar();
  const auto size = page->document()->size();
+ const auto originalCaret = page->cursorRect(last);
+ const auto originalTrack = scroll->value();
+ const auto layout = QPointer<QAbstractTextDocumentLayout>(page->document()->documentLayout());
+ const int targetY = qBound(0, originalCaret.top(), page->viewport()->height()-originalCaret.height());
  QTest::mouseDClick(page->viewport(),Qt::LeftButton,{},frame().center().toPoint());
  auto *panel = page->findChild<QFrame *>("formulaPanel");
  auto *edit = panel->findChild<QPlainTextEdit *>("formulaSource");
@@ -200,6 +204,29 @@ $$)";
  req(page->document()->size() == size &&
      scroll->maximum() == qMax(0, size.toSize().height() - page->viewport()->height()),
      "cancel removes temporary scroll extent after the toolbar rewraps");
+ req(layout && layout == page->document()->documentLayout() &&
+     qAbs(page->cursorRect(last).top() - targetY) <= 1 &&
+     qAbs(scroll->value() - (originalTrack + originalCaret.top() - targetY)) <= 1,
+     "cancel keeps the original formula line and scroll track, revealing only a clipped caret");
+
+ // The text control can move the cursor while closing a child editor. Check
+ // both the immediate position and the next paint after accepting a change.
+ page->alignToViewportTop(last, page->viewport()->height()/2);
+ app.processEvents();
+ const int middle = page->cursorRect(last).top();
+ QTest::mouseDClick(page->viewport(),Qt::LeftButton,{},frame().center().toPoint());
+ edit->setPlainText(QString("q=1\n").repeated(20));
+ visible();
+ edit->setPlainText("a+b");
+ visible();
+ QTest::keyClick(edit,Qt::Key_Return,Qt::ControlModifier);
+ auto changed = formulaCursor(page->document());
+ req(changed.hasSelection() && changed.charFormat().stringProperty(FormulaMeta::Source) == "a+b" &&
+     qAbs(page->cursorRect(changed).top()-middle) <= 1, "accept restores the formula line immediately");
+ app.processEvents();
+ page->viewport()->grab();
+ req(qAbs(page->cursorRect(changed).top()-middle) <= 1 && layout &&
+     layout == page->document()->documentLayout(), "accepted formula stays pinned through the next paint");
  std::cerr<<"ok\n";return 0;
 }
 } // namespace formula_dialog_zoom_probe

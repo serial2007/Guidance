@@ -1,5 +1,6 @@
 #pragma once
 #include "editor/formatting.h"
+#include "editor/layouttrace.h"
 #include "editor/ranktree.h"
 
 namespace Logical {
@@ -68,7 +69,7 @@ struct Summary {
     const bool code = Markdown::code(b);
     if (code)
       s.any |= Fence | Unsupported;
-    if (!b.isVisible() || (!code && f.hasProperty(LayoutMeta::TabGrid)))
+    if (!b.isVisible())
       s.any |= NativeLayout;
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       const auto part = it.fragment();
@@ -118,6 +119,8 @@ class BlockSummary : private RankTree<Summary> {
   QPointer<const QTextDocument> doc;
   int revision = -1;
   Tree build(QTextBlock b, int length) {
+    if (LayoutTrace::current)
+      LayoutTrace::current->summaryRows += length;
     return buildRange(length, [&] {
       const auto result = Summary::read(b, {b.position(), b.position()+b.length()});
       b = b.next();

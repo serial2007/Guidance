@@ -10,8 +10,45 @@ public:
 private:
   Rendering::viewpoint surface{*this};
   Link pressedLink;
+  // Syntax, including fence state and image targets, stays in the source
+  // document. Only visible rows need the current point size and CJK grid.
+  Rendering::BlockRange highlighted{};
+  bool refreshSizes = false, refreshing = false;
+  void fitVisibleText() {
+    if (!refreshSizes || refreshing || !highlighter())
+      return;
+    QScopedValueRollback<bool> guard(refreshing, true);
+    const auto range = surface.visibleBlocks();
+    if (range.first >= range.end ||
+        (highlighted.first <= range.first && range.end <= highlighted.end))
+      return;
+    // The old formats can overestimate line height after a large zoom
+    // out. Cover at least one viewport in the new font before painting.
+    const int extra = 3;
+    const int rows = qMax(1, viewport()->height() / qMax(1, fontMetrics().height()));
+    Rendering::BlockRange next{qMax(0, range.first - extra),
+        qMin(document()->blockCount(), qMax(range.first + rows, range.end) + extra)};
+    QTextCursor batch(document());
+    batch.beginEditBlock();
+    for (auto b = document()->findBlockByNumber(next.first);
+         b.isValid() && b.blockNumber() < next.end; b = b.next()) {
+      if (!highlighted.contains(b.blockNumber())) {
+        if (LayoutTrace::current)
+          ++LayoutTrace::current->highlightRows;
+        highlighter()->rehighlightBlock(b);
+      }
+    }
+    highlighted = next;
+    batch.endEditBlock();
+  }
   ResizeAnchor resizeAnchor;
 public:
+  void invalidateHighlightSize() {
+    refreshSizes = !document()->isEmpty();
+    highlighted = {};
+    if (isVisible())
+      fitVisibleText();
+  }
   SourceEdit::InputRange inputRange;
   const Rendering::viewpoint &viewpoint() const { return surface; }
   QTextCursor cursorForPosition(const QPoint &pos) const { return surface.hit(pos); }
@@ -23,6 +60,9 @@ public:
   std::function<void(const QString &)> openImage;
   std::function<void()> selectionFinished;
   MarkdownSourceEdit() {
+    connect(document(), &QTextDocument::blockCountChanged, this, [this] {
+      highlighted = {};
+    });
     setPaperPalette(this);
     lineNumberArea()->setPalette(Markdown::paperPalette());
     viewport()->setMouseTracking(true);
@@ -140,6 +180,10 @@ public:
     }
   }
 protected:
+  void paintEvent(QPaintEvent *event) override {
+    fitVisibleText();
+    QMarkdownTextEdit::paintEvent(event);
+  }
   void resizeEvent(QResizeEvent *event) override {
     const bool rewrap = lineWrapMode() == WidgetWidth && event->oldSize().width() != event->size().width();
     if (rewrap)

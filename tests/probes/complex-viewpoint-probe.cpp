@@ -46,10 +46,11 @@ int run(int argc, char **argv) {
     "| 名称 | Value |\n|---|---|\n| 文字 | 123 |\n| 测试 | 456 |"
   };
   for (int i=0;i<objects.size();++i) {
-    qunsetenv("GUIDANCE_WINDOWED_EDIT");
+    qputenv("GUIDANCE_WINDOWED_EDIT", "0");
     const auto body = "开头\n\n" + objects.at(i) + "\n\n尾部\n\n" + padding + objects.at(i) + "\n\n末尾";
     editor->load(body, {});
     editor->setReadOnly(true);
+    page->clearFocus();
     page->verticalScrollBar()->setValue(0);
     pump();
     auto *doc = page->document();
@@ -147,7 +148,31 @@ int run(int argc, char **argv) {
              doc->revision(), revision, work.clones, work.partitions, page->textCursor().selectionStart(),
              page->textCursor().selectionEnd(), doc->characterCount()-1);
     page->leaveReadWindow();
-    qunsetenv("GUIDANCE_WINDOWED_EDIT");
+
+    // Also exercise the normal direct import. Comparing only a layout
+    // swap would hide geometry inherited from native full-document lines.
+    window.resize(1180, 800);
+    pump();
+    editor->load(body, {});
+    editor->setReadOnly(true);
+    page->clearFocus();
+    page->verticalScrollBar()->setValue(0);
+    pump();
+    auto *fresh = page->document();
+    if (!page->viewpoint().windowed() || fresh->toPlainText() != original ||
+        fresh->lastBlock().layout()->lineCount() || page->cursorRect(fresh->find("尾部")) != before)
+      qFatal("direct import %d lost content, anchor or locality", i);
+    equal("direct", reference);
+    window.resize(1011, 796);
+    pump();
+    equal("direct-narrow", narrow);
+    window.resize(1180, 800);
+    pump();
+    zoom("放大");
+    equal("direct-zoom", bigger);
+    zoom("缩小");
+    equal("direct-return", reference);
+    qputenv("GUIDANCE_WINDOWED_EDIT", "0");
     editor->setReadOnly(false);
     window.resize(1180, 800);
     pump();

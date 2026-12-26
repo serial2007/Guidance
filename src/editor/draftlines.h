@@ -1,5 +1,6 @@
 #pragma once
-#include "document/sourceformat.h"
+#include "document/edit.h"
+#include "editor/ranktree.h"
 #include <algorithm>
 #include <QMap>
 #include <QPointer>
@@ -35,21 +36,92 @@ public:
     int removed;
     QString inserted;
   };
+  struct Section {
+    int first, count;
+    QStringList before;
+  };
+  enum class Row { Blank, Start, Continuation };
 private:
-  struct Side {
+  // Match nonempty paragraphs by ordinal. Inserting a paragraph changes
+  // only the two local subtrees, never the row numbers of a stored suffix.
+  struct Weight {
+    int starts = 0;
+    Row kind = Row::Blank;
+    constexpr Weight operator+(Weight other) const { return {starts+other.starts}; }
+  };
+  class Side : private RankTree<Weight> {
+  public:
     QPointer<QTextDocument> doc;
-    QVector<int> partner;
-    bool current() const { return doc && partner.size() == doc->blockCount(); }
+    bool current() const { return doc && size() == doc->blockCount(); }
+    int size() const { return count(tree); }
+    Row kind(int row) const {
+      for (auto *n = tree.get(); n;) {
+        const int k = count(n->left);
+        if (row == k) return n->value.kind;
+        if (row < k) n = n->left.get();
+        else { row -= k+1; n = n->right.get(); }
+      }
+      return Row::Blank;
+    }
+    int ordinal(int row) const {
+      return kind(row) == Row::Blank ? 0 : query(tree, 0, row+1).starts;
+    }
+    int locate(int ordinal) const {
+      return ordinal ? lowerBound([&](Weight w) { return w.starts >= ordinal; }) : -1;
+    }
+    void replace(int row, int oldCount, const QVector<Row> &values) {
+      int i = 0;
+      auto replacement = buildRange(values.size(), [&] {
+        const auto kind = values.at(i++);
+        return Weight{int(kind == Row::Start), kind};
+      });
+      auto first = split(std::move(tree), row);
+      auto second = split(std::move(first.second), oldCount);
+      tree = join(join(std::move(first.first), std::move(replacement)), std::move(second.second));
+    }
   } body, source;
+  static_assert(!std::is_convertible_v<Side *, RankTree<Weight> *>,
+                "Pairing exposes ranks, never the mutable index");
+  std::optional<Section> section;
   struct Pending {
     bool raw;
     int row;
     QString before;
     Range change;
+    std::optional<SourceFormat::OriginRuns> survivors;
+    void record(Range r) {
+      if (!survivors) {
+        if (change.extend(r))
+          return;
+        // Keep the ordinary typing case allocation-free. Once edits are
+        // disjoint, retain the exact surviving gaps, even for repeated text.
+        survivors = SourceFormat::OriginRuns{{0, 0, int(before.size())}};
+        survivors->replace(change.start, change.removed, change.added);
+      }
+      survivors->replace(r.start, r.removed, r.added);
+    }
+    QVector<Range> ranges(int length) const {
+      if (!survivors)
+        return {change};
+      QVector<Range> result;
+      int x = 0, y = 0;
+      auto gap = [&](int end, int next) {
+        if (x != end || y != next)
+          result.append({x, end-x, next-y});
+      };
+      for (const auto run : *survivors) {
+        gap(run.original, run.start);
+        x = run.original + run.length;
+        y = run.start + run.length;
+      }
+      gap(before.size(), length);
+      return result;
+    }
   };
   QMap<int,Pending> edits;
   bool ready = false;
   const Side &side(bool raw) const { return raw ? source : body; }
+  int partner(bool raw, int row) const { return side(!raw).locate(side(raw).ordinal(row)); }
   // An insertion at a syntax boundary cannot choose between the two
   // styles. Only contiguous literal positions are usable for editing.
   static int literal(const Map &map, int p, int n) {
@@ -64,19 +136,18 @@ private:
     return start;
   }
 public:
-  void invalidate() { ready = false; edits.clear(); }
+  void invalidate() { ready = false; accept(); }
   bool current(QTextDocument *rich, QTextDocument *raw) const {
-    return ready && body.doc == rich && source.doc == raw && body.current() && source.current();
+    return ready && !section && body.doc == rich && source.doc == raw && body.current() && source.current();
   }
-  bool changed() const { return !edits.isEmpty(); }
+  bool changed() const { return section || !edits.isEmpty(); }
   bool changingRow(int row) const { return edits.contains(row); }
-  void accept() { edits.clear(); }
+  void accept() { edits.clear(); section.reset(); }
   bool bind(QTextDocument *rich, QTextDocument *raw, const Map &map) {
     invalidate();
     body.doc = rich;
     source.doc = raw;
-    body.partner.fill(-1, rich->blockCount());
-    source.partner.fill(-1, raw->blockCount());
+    QVector<Row> richRows(rich->blockCount(), Row::Blank), rawRows(raw->blockCount(), Row::Blank);
     auto line = raw->begin();
     int i = 0;
     for (auto b = rich->begin(); b.isValid(); b = b.next()) {
@@ -91,72 +162,131 @@ public:
       while (line.isValid() && line.position()+line.length() <= start)
         line = line.next();
       if (!line.isValid() || line.position() > start || end < start ||
-          end >= line.position()+line.length()-1 || source.partner.at(line.blockNumber()) >= 0)
+          end >= line.position()+line.length()-1 || rawRows.at(line.blockNumber()) != Row::Blank)
         return false;
-      body.partner[b.blockNumber()] = line.blockNumber();
-      source.partner[line.blockNumber()] = b.blockNumber();
+      richRows[b.blockNumber()] = rawRows[line.blockNumber()] = Row::Start;
       i += n;
     }
     while (i < map.plain.size() && map.plain.at(i) == '\n') ++i;
     ready = i == map.plain.size();
+    if (ready) {
+      body.replace(0, body.size(), richRows);
+      source.replace(0, source.size(), rawRows);
+    }
     return ready;
   }
   template<class Previous>
   void note(bool raw, int pos, int removed, int added, Previous previous) {
     if (!ready) return;
     const auto &active = side(raw);
-    if (!active.current()) return invalidate();
+    if (!active.doc) return invalidate();
     const auto row = active.doc->findBlock(pos);
-    if (!row.isValid() || active.partner.at(row.blockNumber()) < 0 ||
-        pos+added >= row.position()+row.length())
+    if (!row.isValid()) return invalidate();
+    const int rank = row.blockNumber();
+    if (raw && (section || !active.current() || active.kind(rank) != Row::Start ||
+                active.kind(rank+1) == Row::Continuation || pos+added >= row.position()+row.length())) {
+      const auto last = active.doc->findBlock(pos+added);
+      if (!last.isValid()) return invalidate();
+      const int delta = active.doc->blockCount()-active.size();
+      if (section) {
+        const int count = section->before.size()+delta;
+        if (rank < section->first || rank >= section->first+section->count ||
+            last.blockNumber() >= section->first+count)
+          return invalidate();
+        section->count = count;
+        return;
+      }
+      int first = rank, stop = last.blockNumber()+1-delta;
+      if (stop <= first || stop > active.size()) return invalidate();
+      // Include a neighbour only when the edit removes its separating
+      // blank line, or when it belongs to an existing soft-wrapped paragraph.
+      if (first > 0 && active.kind(first) == Row::Blank) --first;
+      while (first > 0 && active.kind(first) == Row::Continuation) --first;
+      if (stop < active.size() && active.kind(stop-1) == Row::Blank) ++stop;
+      while (stop < active.size() && active.kind(stop) == Row::Continuation) ++stop;
+      if (!edits.isEmpty() && (edits.firstKey() < first || edits.lastKey() >= stop))
+        return invalidate();
+      Section pending{first, stop-first+delta, {}};
+      for (int i = first; i < stop; ++i) {
+        const auto it = edits.constFind(i);
+        if (it != edits.cend() && !it->raw) return invalidate();
+        pending.before.append(it == edits.cend() ? previous(i) : it->before);
+      }
+      edits.clear();
+      section = std::move(pending);
+      return;
+    }
+    if (!active.current() || active.kind(rank) != Row::Start || pos+added >= row.position()+row.length())
       return invalidate();
     const Range range{pos-row.position(), removed, added};
     auto existing = edits.find(row.blockNumber());
     if (existing != edits.end()) {
-      if (existing->raw != raw || !existing->change.extend(range))
-        invalidate();
+      if (existing->raw != raw)
+        return invalidate();
+      existing->record(range);
       return;
     }
     auto text = previous(row.blockNumber());
     if (text.isNull() || text.size()-removed+added != row.length()-1)
       return invalidate();
-    edits.insert(row.blockNumber(), Pending{raw, row.blockNumber(), std::move(text), range});
+    edits.insert(row.blockNumber(), Pending{raw, row.blockNumber(), std::move(text), range, {}});
   }
 private:
   template<class Mapper, class Verify>
-  std::optional<Patch> prepare(const Pending &pending, bool raw, Mapper mapLine, Verify verify) const {
+  bool prepare(const Pending &pending, bool raw, Mapper mapLine, Verify verify, QVector<Patch> &out) const {
     if (pending.raw != raw)
-      return {};
+      return false;
     const auto &from = side(raw);
     const auto &to = side(!raw);
     const auto b = from.doc->findBlockByNumber(pending.row);
-    const auto peer = to.doc->findBlockByNumber(from.partner.at(pending.row));
+    const auto peer = to.doc->findBlockByNumber(partner(raw, pending.row));
     const auto &old = pending.before;
     const auto now = b.text(), other = peer.text();
-    const auto r = pending.change;
-    if (r.start < 0 || r.end() > old.size() || r.next() > now.size() ||
-        QStringView(old).first(r.start) != QStringView(now).first(r.start) ||
-        QStringView(old).sliced(r.end()) != QStringView(now).sliced(r.next()) || old == now)
-      return {};
     const auto &md = raw ? old : other;
     const auto &plain = raw ? other : old;
     const auto map = mapLine(md);
-    if (map.plain != plain)
-      return {};
-    const int p = raw ? int(std::lower_bound(map.sourceStart.cbegin(), map.sourceStart.cend(), r.start)
-                              - map.sourceStart.cbegin()) : r.start;
-    const int at = literal(map, p, r.removed);
-    if (at < 0 || (raw && at != r.start) || at+r.removed > md.size() ||
-        QStringView(plain).sliced(p,r.removed) != QStringView(md).sliced(at,r.removed))
-      return {};
-    const auto inserted = now.mid(r.start, r.added);
-    const auto updated = QString(md).replace(at, r.removed, inserted);
-    const auto visible = QString(plain).replace(p, r.removed, inserted);
-    const auto next = mapLine(updated);
-    if (next.plain != visible || literal(next, p, r.added) != at ||
-        !verify(raw ? peer : b, md, updated, plain, visible, p, r.removed, r.added))
-      return {};
-    return Patch{peer, raw ? p : at, r.removed, inserted};
+    if (map.plain != plain || old == now)
+      return false;
+    SourceEdit::RangeBuilder<> markdown(md), bodyText(plain);
+    const auto first = out.size();
+    const auto changes = pending.ranges(now.size());
+    QVector<Range> visible;
+    int shift = 0;
+    for (const auto r : changes) {
+      if (r.start < 0 || r.removed < 0 || r.added < 0 || r.end() > old.size() ||
+          r.start+shift < 0 || r.next()+shift > now.size())
+        return false;
+      const int p = raw ? int(std::lower_bound(map.sourceStart.cbegin(), map.sourceStart.cend(), r.start)
+                                - map.sourceStart.cbegin()) : r.start;
+      const int at = literal(map, p, r.removed);
+      if (at < 0 || (raw && at != r.start) || at+r.removed > md.size() ||
+          QStringView(plain).sliced(p,r.removed) != QStringView(md).sliced(at,r.removed))
+        return false;
+      const auto inserted = now.mid(r.start+shift, r.added);
+      if (!markdown.replace(at, r.removed, inserted) || !bodyText.replace(p, r.removed, inserted))
+        return false;
+      visible.append({p, r.removed, r.added});
+      out.append({peer, raw ? p : at, r.removed, inserted});
+      shift += r.added-r.removed;
+    }
+    const auto updated = std::move(markdown).commit(), text = std::move(bodyText).commit();
+    if (!updated || !text || (raw ? *updated : *text) != now)
+      return false;
+    const auto next = mapLine(*updated);
+    if (next.plain != *text)
+      return false;
+    shift = 0;
+    for (int i = 0; i < visible.size(); ++i) {
+      const auto r = visible.at(i);
+      const auto at = raw ? changes.at(i).start : out.at(first+i).offset;
+      if (literal(next, r.start+shift, r.added) != at+shift)
+        return false;
+      shift += r.added-r.removed;
+    }
+    // Apply right-to-left so the offsets and the inherited formats still
+    // refer to the verified original. Snapshot the whole row only once.
+    std::reverse(out.begin()+first, out.end());
+    return verify(raw ? peer : b, md, *updated, plain, *text, visible);
   }
 public:
   // Validate every patch before mutating either surface. Work depends on
@@ -167,28 +297,65 @@ public:
     if (!ready) return result;
     result.reserve(edits.size());
     for (auto it = edits.cend(); it != edits.cbegin();) {
-      const auto patch = prepare(*--it, raw, mapLine, verify);
-      if (!patch) return {};
-      result.append(*patch);
+      if (!prepare(*--it, raw, mapLine, verify, result))
+        return {};
     }
     return result;
   }
+  template<class Format>
+  std::optional<Patch> formatPatch(Format format) const {
+    if (!ready || section || edits.size() != 1)
+      return {};
+    const auto &edit = edits.first();
+    const auto r = edit.change;
+    if (edit.raw || edit.survivors || !r.removed || r.removed != r.added ||
+        r.start < 0 || r.end() > edit.before.size())
+      return {};
+    const auto live = body.doc->findBlockByNumber(edit.row);
+    if (live.text() != edit.before) return {};
+    return format(live, source.doc->findBlockByNumber(partner(false, edit.row)), r);
+  }
+  std::optional<Section> sourceSection(QTextDocument *rich, QTextDocument *raw) const {
+    if (!ready || body.doc != rich || source.doc != raw || !body.current())
+      return {};
+    auto local = section;
+    if (!local && edits.size() == 1 && edits.first().raw)
+      local = Section{edits.firstKey(), 1, {edits.first().before}};
+    if (!local || local->count < 1 || local->before.isEmpty() ||
+        source.size()+local->count-local->before.size() != raw->blockCount())
+      return {};
+    const int start = local->first, end = start+local->count;
+    if (source.kind(start) != Row::Start || source.kind(start+local->before.size()-1) == Row::Blank ||
+        (start > 0 && raw->findBlockByNumber(start-1).length() != 1) ||
+        (end < raw->blockCount() && raw->findBlockByNumber(end).length() != 1))
+      return {};
+    return local;
+  }
+  int bodyRow(int raw) const { return partner(true, raw); }
+  void splice(const Section &change, const QVector<Row> &rows, int firstBody, int oldCount, int newCount) {
+    source.replace(change.first, change.before.size(), rows);
+    body.replace(firstBody, oldCount, QVector<Row>(newCount, Row::Start));
+    accept();
+  }
   template<class Mapper>
   int caret(bool raw, const QTextCursor &cursor, Mapper mapLine) const {
-    const auto &from = side(raw);
     const auto &to = side(!raw);
-    const int partner = from.partner.at(cursor.blockNumber());
-    if (partner < 0)
+    const int rank = partner(raw, cursor.blockNumber());
+    if (rank < 0)
       return -1;
-    const auto peer = to.doc->findBlockByNumber(partner);
-    const auto line = raw ? cursor.block() : peer;
-    const auto map = mapLine(line.text());
+    const auto peer = to.doc->findBlockByNumber(rank);
+    const auto line = raw ? source.doc->findBlockByNumber(partner(false, rank)) : peer;
+    auto md = line.text();
+    for (auto b = line.next(); b.isValid() && source.kind(b.blockNumber()) == Row::Continuation; b = b.next())
+      md += '\n' + b.text();
+    auto map = mapLine(md);
+    map.plain.replace('\n', ' ');
     if (map.plain != (raw ? peer : cursor.block()).text())
       return -1;
-    const int p = cursor.positionInBlock();
+    const int p = raw ? cursor.position()-line.position() : cursor.positionInBlock();
     const int offset = raw ? int(std::lower_bound(map.sourceStart.cbegin(), map.sourceStart.cend(), p)
                                  - map.sourceStart.cbegin())
-                           : map.sourceStart.value(p, line.length()-1);
+                           : map.sourceStart.value(p, md.size());
     return peer.position()+offset;
   }
 };

@@ -1,5 +1,7 @@
 #pragma once
 #include "document/logicalselection.h"
+#include "document/render.h"
+#include <optional>
 #include "editor/viewportlayout.h"
 #include "storage/imagefiles.h"
 #include <QPlainTextEdit>
@@ -16,13 +18,19 @@ public:
   enum class Precision { Estimate, Geometry, Visible };
   struct Frame {
     QPointer<const QWidget> owner;
-    quint64 serial = 0;
+    quint64 serial = 0, geometry = 0;
     QPoint offset;
     QRect viewport;
     BlockRange blocks{};
     Logical::Endpoints selection{};
     struct Row { int number; QRectF bounds; };
     QVector<Row> rows;
+    struct Link {
+      QLineF line;
+      qreal weight;
+      QColor ink;
+    };
+    QVector<Link> links;
     QRectF clip() const { return viewport.translated(offset); }
     const Row *row(int n) const {
       const auto it = std::lower_bound(rows.cbegin(), rows.cend(), n,
@@ -38,7 +46,6 @@ private:
   // Qt already owns positions on the native path. Remember only rows
   // actually measured here. The windowed layout owns its own prefix tree.
   QHash<int, qreal> measured;
-  mutable std::unique_ptr<ViewportFlow> candidate;
   Frame resident;
   mutable DocumentImages::Pixels pixels{16 * 1024}; // KiB per surface
   QSet<int> decorated;
@@ -61,12 +68,12 @@ private:
   }
   template<class Place> bool moveWindow(Place place) {
     auto *layout = readLayout();
+    resident = {};
     if (!layout || !place(*layout, area().viewport()->size()))
       return false;
     auto *bar = area().verticalScrollBar();
-    bar->setRange(0, qMax(0, qCeil(layout->documentSize().height()) - area().viewport()->height()));
+    bar->setRange(0, qMax(0, qRound(layout->documentSize().height()) - area().viewport()->height()));
     bar->setValue(layout->scroll());
-    resident = {};
     return true;
   }
   static QTextTable *outerTable(const QTextBlock &block) {
@@ -108,28 +115,45 @@ public:
       decorated.clear();
     }
     pixels.clear();
-    candidate.reset();
     topology |= structural;
     revision = -1;
     resident = {};
   }
-  // Separate from the published frame until native geometry and input
-  // agree. The ordinary paint path never builds a second set of glyphs.
-  const ViewportFlow *project(int position, qreal screenY, qreal width, Band band) const {
-    if (!body || width <= 0)
-      return nullptr;
-    if (!candidate)
-      candidate = std::make_unique<ViewportFlow>();
-    candidate->bind(document(), width);
-    return candidate->cover(position, screenY, band) ? candidate.get() : nullptr;
-  }
   bool windowed() const { return readLayout() != nullptr; }
-  void noteChange(int pos, int added) {
+  void noteChange(int pos, int added, bool geometry = false) {
+    resident = {};
     if (auto *layout = readLayout())
-      layout->noteChange(pos, added);
+      layout->noteChange(pos, added, geometry);
+  }
+  bool reproject() {
+    return moveWindow([](ViewportLayout &layout, QSize size) { return layout.reproject(size); });
   }
   bool refreshComposition(int block) {
     return moveWindow([&](ViewportLayout &layout, QSize) { return layout.refreshComposition(block); });
+  }
+  QFont readingFont(const QTextCursor &c) const {
+    if (c.isNull() || c.document() != document()) return {};
+    if (auto *layout = readLayout()) return layout->readingFont(c);
+    return Ruby::readingFont(c.charFormat(), document());
+  }
+  QList<Ruby::Row> readingRows(const QTextBlock &b) const {
+    if (b.document() != document()) return {};
+    if (auto *layout = readLayout()) return layout->readingRows(b.blockNumber());
+    return Ruby::rows(b.blockFormat());
+  }
+  QRectF readingBounds(const QTextCursor &c, QPointF nearPoint = {}) const {
+    if (c.document() != document()) return {};
+    if (auto *layout = readLayout()) return layout->readingBounds(c, nearPoint);
+    return Ruby::bounds(c, nearPoint);
+  }
+  QTextCursor readingAt(QPointF point) const {
+    if (auto *layout = readLayout()) return layout->readingAt(point);
+    return body ? Ruby::hitTest(body->document(), point) : QTextCursor();
+  }
+  QTextBlockFormat displayBlockFormat(const QTextBlock &b) const {
+    if (!b.isValid() || b.document() != document()) return {};
+    if (auto *layout = readLayout()) return layout->blockFormat(b.blockNumber());
+    return b.blockFormat();
   }
   int rowStep(const QTextBlock &b) const {
     if (auto *layout = readLayout())
@@ -261,9 +285,44 @@ public:
   }
   bool current(const Frame &frame) const {
     const auto c = cursor();
-    return frame.selection.anchor == c.anchor() && frame.selection.focus == c.position() &&
+    const auto *layout = readLayout();
+    return (!layout || (layout->current() && !layout->updating() &&
+                        resident.geometry == layout->frameGeneration())) &&
+           frame.offset == resident.offset && frame.selection.anchor == resident.selection.anchor &&
+           frame.selection.focus == resident.selection.focus &&
+           frame.selection.anchor == c.anchor() && frame.selection.focus == c.position() &&
            frame.owner == area().viewport() && frame.serial && resident.serial == frame.serial &&
            matches() && offset() == frame.offset;
+  }
+  // Never authorize against caller-provided rows: a copied Frame is mutable.
+  // The returned value has no QTextBlock, cursor, document or neighbour API.
+  std::optional<Render> read(const Frame &frame, int number) const {
+    if (!current(frame) || !resident.row(number))
+      return std::nullopt;
+    const auto b = document()->findBlockByNumber(number);
+    if (!b.isValid()) return std::nullopt;
+    const auto text = b.text();
+    QList<Render::Object> objects;
+    if (text.contains(QChar::ObjectReplacementCharacter)) {
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto fragment = it.fragment();
+        auto format = fragment.charFormat();
+        if (!format.isImageFormat()) continue;
+        if (const auto *layout = readLayout())
+          format = layout->displayFormat(fragment.position());
+        objects.append({fragment.position(), fragment.length(), format});
+      }
+    }
+    return Render(text, std::move(objects));
+  }
+  // A passive query returns the document-space extent of the enclosing
+  // structural leaf. Even a table row span never grants text or glyphs.
+  std::optional<Band> estimate(int block) const {
+    const auto *layout = readLayout();
+    if (!layout || !layout->current() || layout->updating()) return {};
+    const auto extent = layout->estimate(block);
+    if (extent.bottom <= extent.top) return {};
+    return extent;
   }
   Precision precision(int block) const {
     if (!matches() || block < 0 || block >= count)
@@ -272,6 +331,37 @@ public:
       return Precision::Visible;
     return measured.contains(block) ? Precision::Geometry : Precision::Estimate;
   }
+private:
+  void collectLinks(Frame &frame, const QTextBlock &block, const QRectF &box) const {
+    const auto *layout = block.layout();
+    for (const auto &range : layout->formats()) {
+      if (!range.format.hasProperty(LinkUnderline::Ink)) continue;
+      int from = range.start;
+      const int end = from+range.length;
+      const auto initial = layout->lineForTextPosition(from);
+      if (!initial.isValid()) continue;
+      auto color = range.format.property(LinkUnderline::Ink).value<QColor>();
+      if (!color.isValid()) color = area().palette().text().color();
+      for (int i = initial.lineNumber(); i < layout->lineCount() && from < end; ++i) {
+        const auto line = layout->lineAt(i);
+        const int to = qMin(end, line.textStart()+line.textLength());
+        if (to <= from) continue;
+        // Glyph positions include fallback fonts, visual bidi order and
+        // justified advances. Keep fractions until the rasterizer runs.
+        const auto runs = line.glyphRuns(from, to-from);
+        for (const auto &run : runs) {
+          const auto raw = run.rawFont();
+          const auto rect = run.boundingRect().translated(box.topLeft());
+          if (!raw.isValid() || rect.width() <= 0) continue;
+          const qreal weight = qMax(1./dpr, raw.lineThickness());
+          const qreal y = box.top()+line.y()+line.ascent()+qMax(weight,raw.underlinePosition());
+          frame.links.append({QLineF(rect.left(),y,rect.right(),y), weight, color});
+        }
+        from = to;
+      }
+    }
+  }
+public:
   // Snapshot the exact visible boxes once for all passes. Copies of Frame
   // share the row vector, and a new generation drops the previous residency.
   Frame prepare() {
@@ -280,6 +370,7 @@ public:
     next.owner = area().viewport();
     next.selection = selection().endpoints();
     next.serial = ++serial;
+    if (auto *layout = readLayout()) next.geometry = layout->frameGeneration();
     next.offset = offset();
     next.viewport = area().viewport()->rect();
     next.blocks = visibleBlocks();
@@ -295,6 +386,7 @@ public:
       if (body && !Band{rect.top(), rect.bottom()}.intersects({clip.top(), clip.bottom()}))
         continue;
       next.rows.append({n, rect});
+      if (body) collectLinks(next, b, rect);
       if (body && !readLayout() && !b.textList() && !QTextCursor(b).currentTable())
         measured.insert(n, rect.height());
     }

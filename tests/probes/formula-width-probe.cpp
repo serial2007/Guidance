@@ -42,12 +42,19 @@ int run(int argc,char**argv){
  fi=0;
  for(auto b=page->document()->begin();b.isValid();b=b.next())for(auto it=b.begin();!it.atEnd();++it){
   auto cf=it.fragment().charFormat();if(!FormulaMeta::isFormula(cf))continue;
-  QString src=cf.property(FormulaMeta::Source).toString();QString svg=Formula::mathjaxSvg(src,false);QStringList vb=viewBox(svg).split(' ',Qt::SkipEmptyParts);
+  QString src=cf.property(FormulaMeta::Source).toString();
+  QTextCursor at(b);
+  at.setPosition(it.fragment().position());
+  at.setPosition(at.position()+1, QTextCursor::KeepAnchor);
+  cf=page->viewpoint().displayFormat(at);
+  req(FormulaMeta::isFormula(cf) && cf.stringProperty(FormulaMeta::Source)==src, "displayed formula source");
+  QString svg=Formula::mathjaxSvg(src,false);QStringList vb=viewBox(svg).split(' ',Qt::SkipEmptyParts);
   double vw10=vb.size()==4?vb[2].toDouble()/75.0:0, vh10=vb.size()==4?vb[3].toDouble()/75.0:0;
   double w10=cf.property(FormulaMeta::WidthAt10).toDouble(),h10=cf.property(FormulaMeta::HeightAt10).toDouble();
   if(fi==1||fi==3){std::cerr<<"fixed"<<fi<<" stored+saved w10="<<w10<<" vs "<<vw10<<" h10="<<h10<<" vs "<<vh10<<"\n";req(qAbs(w10-vw10)<0.02,"intrinsic width restored");req(qAbs(h10-vh10)<0.02,"intrinsic height restored");}
   fi++;
  }
+ req(fi==4,"all formulas after reflow");
  for(auto b=page->document()->begin();b.isValid();b=b.next())for(auto it=b.begin();!it.atEnd();++it){auto cf=it.fragment().charFormat();if(!FormulaMeta::isFormula(cf))continue;auto im=cf.toImageFormat();QImage res=qvariant_cast<QImage>(page->document()->resource(QTextDocument::ImageResource,QUrl(im.name())));std::cerr<<"resource="<<res.width()<<"x"<<res.height()<<" dpr="<<res.devicePixelRatio()<<" logicalImg="<<im.width()<<"x"<<im.height()<<" viewportDpr="<<page->viewport()->devicePixelRatioF()<<"\n";break;}
  {int fi=0;for(auto b=page->document()->begin();b.isValid();b=b.next())for(auto it=b.begin();!it.atEnd();++it){auto cf=it.fragment().charFormat();if(!FormulaMeta::isFormula(cf))continue;if(fi==0||fi==1){int pos=it.fragment().position();QTextCursor a(page->document()),c(page->document());a.setPosition(pos);c.setPosition(pos+1);QRect r1=page->cursorRect(a),r2=page->cursorRect(c);auto im=cf.toImageFormat();std::cerr<<"rect"<<fi<<" r1="<<r1.x()<<","<<r1.y()<<","<<r1.width()<<"x"<<r1.height()<<" r2="<<r2.x()<<","<<r2.y()<<","<<r2.width()<<"x"<<r2.height()<<" img="<<im.width()<<"x"<<im.height()<<" valign="<<int(cf.verticalAlignment())<<"\n";}fi++;}}
  page->grab().save("build/tmp/formula-width-probe.png");

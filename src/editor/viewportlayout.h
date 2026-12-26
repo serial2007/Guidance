@@ -10,16 +10,44 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
   ViewportFlow flow;
   std::unique_ptr<QTextDocument> imageMetrics;
   BlockRange installed{};
+  // Only scalar generations survive publication. Never retain a QTextLine,
+  // QTextLayout or fragment reference across a document change.
+  QVector<quint64> lineIds;
+  int installedCount = 0;
+  quint64 generation = 0;
   QSize viewport;
   int offset = 0;
   double height = 0, width = 0;
   bool ready = false;
   bool publishing = false;
-  bool unsupported = false;
   QTextCursor anchor;
   int anchorY = 0;
   int pendingRevision = -1, pendingPos = 0, pendingAdded = 0;
+  bool pendingGeometry = false;
 
+  void discardChangedLines(int pos, int added) {
+    // contentsChange precedes documentChanged. Even creating a QTextCursor
+    // can query x on a line whose glyphs were just removed. Invalidate
+    // BEFORE callbacks can make cursors, bounded by the installed window.
+    if (installed.first >= installed.end) return;
+    const int changed = document()->findBlock(pos).blockNumber();
+    const int delta = document()->blockCount() - installedCount;
+    if (delta && changed < installed.end) {
+      // Qt has already renumbered surviving blocks. Evict the two halves
+      // at their new indices, without walking a possibly huge pasted gap.
+      const auto previous = installed;
+      installed.end = qMin(previous.end, changed + 1);
+      release();
+      installed = {qMax(changed, previous.first + delta), previous.end + delta};
+      if (delta > 0) installed.first = qMax(installed.first, changed + delta);
+      release();
+      return;
+    }
+    const int first = qMax(installed.first, changed);
+    for (auto b = document()->findBlockByNumber(first);
+         b.isValid() && b.blockNumber() < installed.end && b.position() <= pos+added; b = b.next())
+      b.layout()->clearLayout();
+  }
   void release(BlockRange except = {}) {
     for (auto b = document()->findBlockByNumber(installed.first);
          b.isValid() && b.blockNumber() < installed.end; b = b.next()) {
@@ -33,19 +61,24 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
         b.layout()->clearLayout();
     }
     installed = {};
+    lineIds.clear();
   }
   bool install(int requestedScroll = -1) {
     const auto next = flow.blocks();
     if (next.first == next.end)
       return false;
     const double margin = flow.margin();
-    const double nextHeight = qMax(double(viewport.height()), margin + flow.estimatedHeight());
+    const double nextHeight = margin + flow.estimatedHeight();
     // The scrollbar is an integer track, separate from the corrected
     // document prefix. Preserve an explicit scroll request exactly.
     const int scroll = qBound(0, requestedScroll >= 0 ? requestedScroll : qRound(flow.scrollOrigin()+margin),
-                              qCeil(nextHeight)-viewport.height());
+                              qMax(0, qRound(nextHeight)-viewport.height()));
+    const auto old = installed;
+    const auto oldIds = std::move(lineIds);
     release(next);
     installed = next;
+    installedCount = document()->blockCount();
+    lineIds.resize(next.end-next.first);
     // Unwrapped code and natural-width tables can extend beyond the view.
     // Use the same measured leaves as the painter, never a document walk.
     double nextWidth = viewport.width();
@@ -63,11 +96,21 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
         registerHandler(QTextFormat::ImageObject, dynamic_cast<QObject *>(handler));
       }
       auto *native = b.layout();
+      const int number = b.blockNumber();
+      const auto id = row.owner->generation();
+      lineIds[number-next.first] = id;
+      const QPointF origin = row.box.topLeft() + QPointF(0, scroll);
+      if (old.contains(number) && oldIds.value(number-old.first) == id &&
+          native->preeditAreaText().isEmpty() && native->lineCount() > 0 &&
+          native->lineCount() == exact->lineCount()) {
+        native->setPosition(origin);
+        continue;
+      }
       native->setTextOption(exact->textOption());
       const auto formats = flow.scaled() ? row.owner->displayFormats(b.blockNumber()) : exact->formats();
       if (formats != native->formats())
         native->setFormats(formats);
-      native->setPosition(row.box.topLeft() + QPointF(0, scroll));
+      native->setPosition(origin);
       native->beginLayout();
       bool matches = true;
       for (int i = 0; i < exact->lineCount(); ++i) {
@@ -122,9 +165,10 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     return true;
   }
   template<class Prepare> bool present(QSize size, Prepare prepare, int requestedScroll = -1) {
-    if (unsupported || publishing || size.isEmpty())
+    if (publishing || size.isEmpty())
       return false;
     QScopedValueRollback<bool> guard(publishing, true);
+    ++generation;
     ready = false;
     viewport = size;
     flow.bind(document(), size.width());
@@ -150,25 +194,28 @@ protected:
       return;
     // Qt marks preedit updates dirty without changing the document.
     // Keep its native composition until inputMethodEvent has finished.
-    if (ready && flow.current()) {
+    if (ready && flow.current() && pendingRevision != document()->revision()) {
       emit update();
       return;
     }
-    const bool hadFrame = ready;
     ready = false;
-    if (hadFrame) {
+    if (flow.bound() && (!flow.current() || pendingRevision == document()->revision())) {
       // Qt has already moved the cursor with the edit. Rebind the local
       // structure synchronously, before the text control requests a caret.
       if (pendingRevision == document()->revision()) {
         position = pendingPos;
         added = pendingAdded;
+      } else {
+        discardChangedLines(position, added);
       }
+      const bool geometry = pendingRevision == document()->revision() && pendingGeometry;
       pendingRevision = -1;
-      if (flow.changed(position, added)) {
+      if (geometry ? flow.gridChanged(position, added) : flow.changed(position, added)) {
         if (offset && !anchor.isNull() ? pin(viewport, anchor.position(), anchorY) : seek(viewport, 0))
           return;
       }
-      unsupported = true;
+      // A transient mismatch (e.g. an edit block ending during IME)
+      // cannot permanently disable subsequent local repaints.
     }
     release();
     emit update();
@@ -177,18 +224,65 @@ public:
   explicit ViewportLayout(QTextDocument *doc) : QAbstractTextDocumentLayout(doc) {}
   // contentsChange precedes documentChanged. Qt may include unrelated
   // layout format damage in the latter, even for a single character.
-  void noteChange(int pos, int added) {
+  void noteChange(int pos, int added, bool geometry = false) {
+    // Installing a layout announces the entire existing document before
+    // the very first bind. It has no previous index or glyphs to invalidate.
+    if (!flow.bound()) return;
+    discardChangedLines(pos, added);
+    pendingGeometry = geometry;
     pendingRevision = document()->revision();
     pendingPos = pos;
     pendingAdded = added;
   }
   bool current() const { return ready && flow.current(); }
+  quint64 frameGeneration() const { return generation; }
   bool updating() const { return publishing; }
   void setStyle(FlowStyle style) { flow.setStyle(std::move(style)); }
+  bool reproject(QSize size) {
+    if (publishing || size.isEmpty()) return false;
+    flow.invalidateMetrics();
+    return offset && !anchor.isNull() ? pin(size, anchor.position(), anchorY, offset)
+                                      : seek(size, offset);
+  }
   bool refreshComposition(int block) {
     if (!ready || publishing || !flow.refreshRow(block))
       return false;
     return offset && !anchor.isNull() ? pin(viewport, anchor.position(), anchorY) : seek(viewport, 0);
+  }
+  QFont readingFont(const QTextCursor &c) const {
+    const auto row = flow.row(c.blockNumber());
+    return row.owner ? row.owner->readingFont(c.selectionStart()) : QFont();
+  }
+  QList<Ruby::Row> readingRows(int n) const {
+    const auto row = flow.row(n);
+    return row.owner ? row.owner->readingRows(n) : QList<Ruby::Row>{};
+  }
+  QRectF readingBounds(const QTextCursor &c, QPointF nearPoint) const {
+    if (!current() || !c.hasSelection() || c.document() != document()) return {};
+    const int n = c.blockNumber();
+    const auto row = flow.row(n);
+    if (!row.owner) return {};
+    const QPointF at(0, offset+row.box.top()-row.owner->bounds(n).top());
+    return row.owner->readingBounds(c, nearPoint-at).translated(at);
+  }
+  QTextCursor readingAt(QPointF point) const {
+    if (!current()) return {};
+    const int pos = hitTest(point, Qt::FuzzyHit);
+    if (pos < 0) return {};
+    const int n = document()->findBlock(pos).blockNumber();
+    const auto row = flow.row(n);
+    if (!row.owner) return {};
+    const QPointF at(0, offset+row.box.top()-row.owner->bounds(n).top());
+    const auto range = row.owner->readingAt(point-at);
+    if (range.first >= range.second) return {};
+    QTextCursor result(document());
+    result.setPosition(range.first);
+    result.setPosition(range.second, QTextCursor::KeepAnchor);
+    return result;
+  }
+  QTextBlockFormat blockFormat(int n) const {
+    const auto row = flow.row(n);
+    return row.owner ? row.owner->blockFormat(n) : QTextBlockFormat();
   }
   int step(int n) const {
     const auto row = flow.row(n);
@@ -204,6 +298,7 @@ public:
     const auto row = flow.row(document()->findBlock(position).blockNumber());
     return row.owner ? row.owner->formatAt(position) : QTextCharFormat();
   }
+  Band estimate(int block) const { return current() ? flow.estimate(block) : Band{}; }
   int measuredCount() const { return flow.measuredCount(); }
   BlockRange blocks() const { return current() ? installed : BlockRange{}; }
   bool pin(QSize size, int position, qreal y, int track = -1) {
@@ -213,7 +308,7 @@ public:
   // geometry it can reach with this command. The selection anchor can be
   // arbitrarily far away and plays no part in the requested band.
   bool prepareMotion(QSize size, int position, int direction, bool page) {
-    if (!current() || size != viewport)
+    if ((!current() || size != viewport) && !pin(size, position, size.height()/2))
       return false;
     const auto block = document()->findBlock(position);
     const auto row = flow.row(block.blockNumber());
@@ -241,7 +336,7 @@ public:
     }, offset);
   }
   bool seek(QSize size, int y, bool atEnd = false) {
-    const int previousMax = qMax(0, qCeil(height)-viewport.height());
+    const int previousMax = qMax(0, qRound(height)-viewport.height());
     const bool sameView = current() && size == viewport;
     const bool jump = sameView && y > 0 && y < previousMax && qAbs(y-offset) > viewport.height();
     const bool relative = sameView && !jump && !atEnd && y > 0 && !anchor.isNull();
@@ -260,7 +355,7 @@ public:
       // Small pixel scrolls and character anchors keep their own units.
       int range = previousMax;
       for (int pass = 0; pass < 3; ++pass) {
-        const int next = qMax(0, qCeil(flow.margin()+flow.estimatedHeight())-size.height());
+        const int next = qMax(0, qRound(flow.margin()+flow.estimatedHeight())-size.height());
         if (next == range)
           break;
         range = next;

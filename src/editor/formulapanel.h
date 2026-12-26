@@ -118,26 +118,38 @@ class FormulaPanel : public Rendering::OverlayWidget<QFrame, Rendering::Overlay:
   QHBoxLayout *zoomButtons = new QHBoxLayout;
   QHBoxLayout *actions = new QHBoxLayout;
   bool placing = false;
-  int scrollBeforeExtension = -1;
+  // Opening the edit controls may need extra room below the formula.
+  // Remember the logical target and its viewport coordinate, not a
+  // QTextLine or a document-space Y that a width change can invalidate.
+  int originalY = -1, originalScroll = 0, originalRevision = -1;
+  QSize originalViewport;
+  bool revealed = false, extended = false;
   void reveal(int origin, int extent, int available) {
     auto *bar = page->verticalScrollBar();
     const int delta = origin < 0 ? origin : qMax(0, origin + extent - available);
     const int scroll = bar->value() + delta;
     if (scroll > bar->maximum()) {
-      if (scrollBeforeExtension < 0)
-        scrollBeforeExtension = bar->value();
+      extended = true;
       bar->setMaximum(scroll);
     }
+    revealed |= delta != 0;
     bar->setValue(scroll);
   }
-  void restoreRange() {
-    if (scrollBeforeExtension < 0)
+  void restoreRange(const QTextCursor &edited) {
+    if (edited.isNull() || edited.document() != page->document()) return;
+    if (extended) {
+      const auto size = page->document()->size().toSize();
+      page->verticalScrollBar()->setMaximum(qMax(0, size.height() - page->viewport()->height()));
+    }
+    if (!revealed || originalY < 0 || originalRevision != page->document()->revision())
       return;
-    auto *bar = page->verticalScrollBar();
-    const auto size = page->document()->size().toSize();
-    bar->setMaximum(qMax(0, size.height() - page->viewport()->height()));
-    bar->setValue(scrollBeforeExtension);
-    scrollBeforeExtension = -1;
+    auto anchor = edited;
+    anchor.setPosition(edited.selectionStart());
+    const auto rect = page->viewpoint().caret(anchor);
+    if (rect.height() <= 0) return;
+    const int y = qMin(originalY, qMax(0, page->viewport()->height()-rect.height()));
+    page->alignToViewportTop(anchor, y, originalViewport == page->viewport()->size() && y == originalY
+                                       ? originalScroll : -1);
   }
   static constexpr double BasePoints = 12.0;
   void setPoints(double points) {
@@ -198,6 +210,9 @@ public:
     input->setObjectName("formulaSource");
     input->setTabChangesFocus(false);
     input->setFrameShape(QFrame::NoFrame);
+    // The panel already supplies an outer inset. Use the same small inner
+    // inset so a short draft does not scroll just to expose a second margin.
+    input->document()->setDocumentMargin(contentsMargins().left());
     input->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
     setWrap(preferences().value("formulaWrap", true).toBool());
     input->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
@@ -235,6 +250,8 @@ public:
     button(actions, "取消", [this] { input->finish(false, false); });
     for (auto *scroll : {page->verticalScrollBar(), page->horizontalScrollBar()})
       connect(scroll, &QScrollBar::valueChanged, this, [this] { place(false); });
+    connect(page->verticalScrollBar(), &QScrollBar::actionTriggered, this,
+            [this] { originalY = -1; }); // A deliberate scroll supersedes the saved position.
     connect(input, &QPlainTextEdit::textChanged, this, [this] { place(); });
     connect(mode, &QComboBox::activated, input, [this] { input->setFocus(); });
     connect(mode, &QComboBox::currentIndexChanged, this, [this] { place(); });
@@ -338,6 +355,15 @@ public:
             bool select, bool fromRight) {
     target = cursor;
     inserting = create;
+    auto anchor = target;
+    anchor.setPosition(target.selectionStart());
+    const auto rect = page->viewpoint().caret(anchor);
+    originalY = rect.height() > 0 && rect.bottom() >= 0 && rect.top() < page->viewport()->height()
+        ? qMax(0, rect.top()) : -1;
+    originalScroll = page->verticalScrollBar()->value();
+    originalViewport = page->viewport()->size();
+    originalRevision = page->document()->revision();
+    revealed = extended = false;
     if (page->textCursor().hasSelection()) {
       auto caret = target;
       caret.setPosition(target.selectionStart());
@@ -361,13 +387,14 @@ public:
   }
   void dismiss() {
     preferences().setValue("formulaEditorFontSize", input->font().pointSizeF());
+    const auto edited = target;
     target = QTextCursor();
     hide();
     auto caret = input->textCursor();
     caret.clearSelection();
     input->setTextCursor(caret);
-    restoreRange();
     controls->setActive(false);
+    restoreRange(edited);
     syncHistory();
   }
 };

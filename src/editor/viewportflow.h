@@ -1,5 +1,6 @@
 #pragma once
 #include "editor/justify.h"
+#include "editor/linkunderline.h"
 #include "editor/layouttrace.h"
 #include "editor/viewportpartition.h"
 #include "storage/imagefiles.h"
@@ -39,8 +40,11 @@ struct FlowStyle {
   int bottom = 0;
   qreal deviceRatio = 1;
   int logicalDpi = 0;
-  std::function<void(QTextDocument &, BlockRange, bool)> prepare;
+  bool resolveSizes = false;
+  std::function<void(QTextDocument &, BlockRange, bool, bool)> prepare;
+  std::function<void(QTextDocument &)> alignTabs;
   std::function<void(const QTextBlock &)> align;
+  std::function<void(QTextDocument &)> alignFormulas;
 };
 
 // A projected leaf has no editing, history, serialization or source API.
@@ -48,16 +52,19 @@ struct FlowStyle {
 // needed, contributes the following margin, never the following text.
 class FlowLeaf final {
   QTextDocument paint;
+  quint64 buildId = 0;
   BlockRange range{};
   int start = 0, limit = 0, prefix = 0;
   bool cutTop = false, cutBottom = false;
   qreal origin = 0, advance = 0;
   bool composing = false, readings = false;
-  bool frames = false;
+  bool frames = false, canRewrap = false, tabs = false;
+  qreal builtFor = 0;
   QTextBlock localBlock(int n) const {
     return paint.findBlockByNumber(n-range.first+prefix);
   }
-public:
+  // Only the viewport index may authorize the next structural band.
+  friend class ViewportFlow;
   bool build(const QTextDocument *doc, BlockRange blocks, qreal width, const FlowStyle &style = {}) {
     if (!doc || width <= 0 || blocks.first >= blocks.end)
       return false;
@@ -77,7 +84,7 @@ public:
     paint.rootFrame()->setFrameFormat(doc->rootFrame()->frameFormat());
     QTextCursor out(&paint);
     QHash<const QTextList *, QTextList *> groups;
-    bool hasCode = false, objects = false;
+    bool hasCode = false, objects = false, hasFormula = false;
     const auto last = doc->findBlockByNumber(blocks.end-1);
     auto *head = QTextCursor(b).currentTable();
     auto *tail = QTextCursor(last).currentTable();
@@ -139,16 +146,30 @@ public:
       QTextCursor(paint.begin()).setBlockFormat(b.blockFormat());
       QTextCursor(paint.lastBlock()).setBlockFormat(last.blockFormat());
     }
+    if (frames) {
+      // QTextDocumentFragment omits QObject properties used by the importer.
+      for (auto *frame : paint.rootFrame()->childFrames()) {
+        auto *grid = qobject_cast<QTextTable *>(frame);
+        if (!grid) continue;
+        const int n = sample.first + grid->firstCursorPosition().blockNumber();
+        auto *original = QTextCursor(doc->findBlockByNumber(n)).currentTable();
+        if (!original) return false;
+        grid->setProperty("guidanceParagraphBefore", original->property("guidanceParagraphBefore"));
+      }
+    }
     for (int n = blocks.first; n < blocks.end; ++n, b = b.next()) {
       if (!b.isValid() || !b.isVisible() || (!frames && QTextCursor(b).currentFrame() != doc->rootFrame()))
         return false;
       if (frames && (localBlock(n).position() != b.position()-start || localBlock(n).text() != b.text()))
         return false;
-      const bool special = frames || b.text().contains(QChar::ObjectReplacementCharacter);
+      const auto text = b.text();
+      tabs |= text.contains(u'\t');
+      const bool special = frames || text.contains(QChar::ObjectReplacementCharacter);
       if (special) {
         for (auto it = b.begin(); !it.atEnd(); ++it) {
           const auto cf = it.fragment().charFormat();
           hasCode |= cf.fontFixedPitch();
+          readings |= cf.hasProperty(Ruby::Reading);
           if (!cf.isImageFormat())
             continue;
           const QUrl url(cf.toImageFormat().name());
@@ -158,6 +179,7 @@ public:
             objects = true;
           }
           if (FormulaMeta::isFormula(cf)) {
+            hasFormula = true;
             // The vector overlay owns the ink. A newly inserted equation
             // can reach the leaf before the source document has a resource.
             QImage clear(1, 1, QImage::Format_ARGB32_Premultiplied);
@@ -186,17 +208,10 @@ public:
         if (!local) {
           auto marker = list->format();
 #if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
-          // Avoid QTextList::itemNumber, which can scan a whole list.
-          // Nested lists occupy block numbers but not parent item ranks.
           if (marker.style() <= QTextListFormat::ListDecimal) {
-            int low = 0, high = list->count();
-            while (low < high) {
-              const int mid = low + (high-low)/2;
-              if (list->item(mid).position() < b.position()) low = mid+1;
-              else high = mid;
-            }
-            if (low >= list->count() || list->item(low) != b) return false;
-            const qint64 ordinal = qint64(marker.start()) + low;
+            const int index = ListMarkers::rank(list, b);
+            if (index < 0) return false;
+            const qint64 ordinal = qint64(marker.start()) + index;
             if (ordinal > std::numeric_limits<int>::max()) return false;
             marker.setStart(int(ordinal));
           }
@@ -210,6 +225,7 @@ public:
         auto frag = it.fragment();
         const auto cf = frag.charFormat();
         hasCode |= cf.fontFixedPitch();
+        readings |= cf.hasProperty(Ruby::Reading);
         out.insertText(frag.text(), cf);
       }
     }
@@ -219,8 +235,10 @@ public:
       boundary.setTopMargin(b.blockFormat().topMargin());
       out.insertBlock(boundary);
     }
+    if (readings)
+      paint.setProperty("guidanceReadingDraft", doc->property("guidanceReadingDraft"));
     if (style.prepare)
-      style.prepare(paint, sample, hasCode);
+      style.prepare(paint, sample, hasCode, tabs);
     // Composition belongs to the live Qt layout. Copy it only to the
     // corresponding paint layout, never into a document fragment or history.
     auto live = doc->findBlockByNumber(blocks.first);
@@ -240,7 +258,24 @@ public:
       if (readings)
         Ruby::space(row);
     }
+    canRewrap = !frames && !tabs && !composing && !readings && !hasCode && !objects && !hasFormula &&
+                range.end == range.first+1 && !localBlock(range.first).textList() &&
+                !localBlock(range.first).text().contains(QChar::ObjectReplacementCharacter) && paint.textWidth() == width;
     paint.setLayoutEnabled(true);
+    if (hasFormula && style.alignFormulas)
+      style.alignFormulas(paint);
+    return arrange(style, b.isValid());
+  }
+  bool rewrap(qreal width, const FlowStyle &style) {
+    // Tracking and punctuation adjustments belong to the previous
+    // line breaks. Clear them before Qt measures the new width.
+    auto block = localBlock(range.first);
+    Justify::clear(block);
+    paint.setTextWidth(width);
+    return arrange(style, block.next().isValid());
+  }
+  bool arrange(const FlowStyle &style, bool following) {
+    const int count = range.end - range.first + prefix;
     auto *layout = paint.documentLayout();
     bool dirty = false;
     for (auto projected = paint.begin(); projected.isValid() && projected.blockNumber() < count;
@@ -248,6 +283,7 @@ public:
       layout->blockBoundingRect(projected);
       Justify::keepPunctuation(&paint, projected);
       dirty |= Justify::distribute(projected);
+      dirty |= LinkUnderline::prepare(projected);
     }
     if (dirty)
       paint.markContentsDirty(0, limit + 1);
@@ -260,12 +296,15 @@ public:
       if (style.align) style.align(projected);
       else alignGrid(projected);
     }
+    if (tabs && style.alignTabs) style.alignTabs(paint);
     origin = layout->blockBoundingRect(localBlock(range.first)).top();
     advance = (cutBottom ? layout->blockBoundingRect(localBlock(range.end)).top()
-                         : b.isValid() ? layout->blockBoundingRect(paint.lastBlock()).top()
+                         : following ? layout->blockBoundingRect(paint.lastBlock()).top()
                                        : layout->documentSize().height()) - origin;
     return advance > 0 && std::isfinite(advance);
   }
+public:
+  quint64 generation() const { return buildId; }
   QFont displayFont() const { return paint.defaultFont(); }
   QTextCharFormat formatAt(int pos) const {
     if (pos < start || pos > start+limit) return {};
@@ -288,6 +327,25 @@ public:
     auto *table = frames ? QTextCursor(localBlock(first)).currentTable() : nullptr;
     return table ? paint.documentLayout()->frameBoundingRect(table).translated(0,-origin) : QRectF();
   }
+  QFont readingFont(int position) const { return Ruby::readingFont(formatAt(position), &paint); }
+  QList<Ruby::Row> readingRows(int n) const {
+    return readings && range.contains(n) ? Ruby::rows(localBlock(n).blockFormat()) : QList<Ruby::Row>{};
+  }
+  QRectF readingBounds(const QTextCursor &c, QPointF point) const {
+    if (!readings || c.selectionStart() < position() || c.selectionEnd() > start+limit)
+      return {};
+    QTextCursor local(paint.begin());
+    local.setPosition(c.selectionStart()-start);
+    local.setPosition(c.selectionEnd()-start, QTextCursor::KeepAnchor);
+    return Ruby::bounds(local, point+QPointF(0,origin)).translated(0,-origin);
+  }
+  QPair<int,int> readingAt(QPointF point) const {
+    if (!readings) return {};
+    const auto hit = Ruby::hitTest(QTextCursor(paint.begin()).document(), point+QPointF(0,origin));
+    if (!hit.hasSelection() || !range.contains(hit.blockNumber()+range.first-prefix))
+      return {};
+    return {start+hit.selectionStart(), start+hit.selectionEnd()};
+  }
   void drawReadings(QPainter &painter, QPointF at, const QRectF &clip) {
     if (!readings) return;
     const auto delta = at-QPointF(0,origin);
@@ -301,6 +359,9 @@ public:
       return {};
     return paint.documentLayout()->blockBoundingRect(localBlock(n))
         .translated(0, -origin);
+  }
+  QTextBlockFormat blockFormat(int n) const {
+    return range.contains(n) ? localBlock(n).blockFormat() : QTextBlockFormat();
   }
   int step(int n) const {
     return LayoutMeta::bodyStep(localBlock(n));
@@ -387,6 +448,7 @@ class ViewportFlow final {
   QVector<double> offsets;
   double local(int i) const { return offsets.at(i-visible.first); }
   int builds = 0;
+  quint64 nextId = 0;
   qreal zoom = 0;
   QFont font;
   int dpi = 0;
@@ -395,16 +457,23 @@ class ViewportFlow final {
   bool restyle = false, tailChanged = false;
 
   const FlowLeaf *ensure(int i) {
-    if (auto it = cache.constFind(i); it != cache.cend())
+    auto it = cache.find(i);
+    const bool reuse = it != cache.end();
+    if (reuse && it.value()->builtFor == width)
       return it.value().get();
     const auto generation = tree.generation();
-    auto leaf = std::make_shared<FlowLeaf>();
-    if (!leaf->build(source, tree.blocks(i), width, style) || !current() ||
-        !tree.correct(i, leaf->height(), generation))
+    auto leaf = reuse ? cache.take(i) : std::make_shared<FlowLeaf>();
+    const bool ready = reuse ? leaf->rewrap(width, style) : leaf->build(source, tree.blocks(i), width, style);
+    if (!ready || !current() || !tree.correct(i, leaf->height(), generation))
       return nullptr;
+    leaf->builtFor = width;
+    leaf->buildId = ++nextId;
     cache.insert(i, leaf);
     ++builds;
-    if (LayoutTrace::current) ++LayoutTrace::current->leaves;
+    if (auto *trace = LayoutTrace::current) {
+      ++trace->leaves;
+      if (reuse) ++trace->rewraps;
+    }
     return leaf.get();
   }
 
@@ -465,6 +534,28 @@ public:
     visible = {};
     return true;
   }
+  // Divider drags and their inverse replace no text and change no row
+  // boundaries. Retain neighbouring projections even when Qt reports a
+  // table-wide format notification. Never enumerate offscreen bands.
+  bool gridChanged(int position, int added) {
+    if (!source || tree.blockCount() != source->blockCount()) return false;
+    const int a = tree.forBlock(source->findBlock(position).blockNumber());
+    const int end = qMin(position + added, source->characterCount()-1);
+    const int z = tree.forBlock(source->findBlock(end).blockNumber());
+    if (a < 0 || z < a) return false;
+    revision = source->revision();
+    visible = {};
+    if (a == z) {
+      tree.forget(a);
+      cache.remove(a);
+    } else {
+      tree.invalidate(qMax(1., width-2*style.side), zoom);
+      cache.removeIf([&](auto it) { return it.key() >= a && it.key() <= z; });
+      for (auto it = cache.cbegin(); it != cache.cend(); ++it)
+        tree.correct(it.key(), it.value()->height(), tree.generation());
+    }
+    return true;
+  }
   bool refreshRow(int block) {
     const int index = tree.forBlock(block);
     if (!current() || !visible.contains(index))
@@ -472,8 +563,9 @@ public:
     cache.remove(index);
     return ensure(index) != nullptr;
   }
+  void invalidateMetrics() { restyle = true; }
   void setStyle(FlowStyle next) {
-    restyle |= next.factor != style.factor || next.side != style.side || next.top != style.top ||
+    restyle |= next.resolveSizes != style.resolveSizes || next.factor != style.factor || next.side != style.side || next.top != style.top ||
                next.deviceRatio != style.deviceRatio || next.logicalDpi != style.logicalDpi;
     // Only the final leaf includes the trailing page margin. A height-only
     // resize retains all other wrapped lines and their measured advances.
@@ -481,11 +573,22 @@ public:
     style = std::move(next);
   }
   double factor() const { return zoom; }
-  bool scaled() const { return source && !qFuzzyCompare(zoom, ZoomMeta::factor(source)); }
+  bool scaled() const { return source && (style.resolveSizes || !qFuzzyCompare(zoom, ZoomMeta::factor(source))); }
   qreal margin() const {
     return style.factor ? style.top : source->rootFrame()->frameFormat().topMargin();
   }
+  bool bound() const { return !source.isNull(); }
   void bind(const QTextDocument *doc, qreal available) {
+    // Only a new document can seed a partition. Edits must go through
+    // changed(), never a paint-time scan to recover a missed notification.
+    if (doc && doc == source && !current()) {
+      // Qt increments revision for an empty edit block as well. In that
+      // case there is no contentsChange span to splice. Retain the tree
+      // and invalidate only the resident data and measurement epoch.
+      if (doc->blockCount() != tree.blockCount()) return;
+      revision = doc->revision();
+      restyle = true;
+    }
     const auto *device = doc ? doc->documentLayout()->paintDevice() : nullptr;
     const int deviceDpi = device ? device->logicalDpiY() : 0;
     const qreal ratio = device ? device->devicePixelRatioF() : 1;
@@ -500,9 +603,16 @@ public:
     if (!restyle && doc && doc == source && current() && width == available &&
         zoom == factor && font == doc->defaultFont() && dpi == deviceDpi && deviceRatio == ratio)
       return;
+    const bool widthOnly = !restyle && doc && doc == source && font == doc->defaultFont() && dpi == deviceDpi &&
+                           deviceRatio == ratio && zoom == factor && width != available;
     restyle = false;
     width = available;
-    cache.clear();
+    // A live row lease must keep its old geometry. Retain only private
+    // prose projections, and rewrap lazily if the new frame needs them.
+    if (widthOnly)
+      cache.removeIf([](auto it) { return !it.value()->canRewrap || it.value().use_count() != 1; });
+    else
+      cache.clear();
     visible = {};
     builds = 0;
     if (!doc) {
@@ -514,19 +624,25 @@ public:
     font = doc->defaultFont();
     zoom = factor;
     const auto column = qMax(1., width - 2*style.side);
-    if (doc != source || revision != doc->revision()) {
+    if (doc != source) {
       source = doc;
       revision = doc->revision();
       if (LayoutTrace::current) ++LayoutTrace::current->partitions;
       tree.reset(partition(doc, ZoomMeta::factor(doc)), column, zoom);
     } else {
-      tree.invalidate(column, zoom);
+      if (widthOnly) tree.resize(column);
+      else tree.invalidate(column, zoom);
     }
   }
   bool current() const { return source && revision == source->revision(); }
   int measuredCount() const { return builds; }
   int residentCount() const { return int(cache.size()); }
   double estimatedHeight() const { return tree.total(); }
+  Band estimate(int block) const {
+    const int leaf = current() ? tree.forBlock(block) : -1;
+    if (leaf < 0) return {};
+    return {margin()+tree.prefix(leaf), margin()+tree.prefix(leaf+1)};
+  }
   // The position is in the logical document. It pins the same visual line
   // even when a new width moves that character to a different wrap.
   bool cover(int position, qreal screenY, Band viewport, bool pixelAnchor = false) {

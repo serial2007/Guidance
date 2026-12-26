@@ -81,6 +81,13 @@ int run(int argc, char **argv) {
       pos = edit->cursorRect(c).center();
     }
     check(edit->viewport()->rect().contains(pos), "target outside view");
+    if (c.document() == page->document()) {
+      const auto &viewpoint = static_cast<WritingPage *>(page)->viewpoint();
+      if (viewpoint.windowed()) {
+        check(!viewpoint.caret(c).isEmpty(), "target missing from window after view change");
+        check(viewpoint.hit(pos).position() == c.position(), "caret and hit target diverged");
+      }
+    }
     return pos;
   };
   auto arm = [&](const QString &name) {
@@ -196,14 +203,31 @@ int run(int argc, char **argv) {
       auto c = page->document()->find(text);
       c.setPosition(c.selectionStart() + random.bounded(1, int(text.size())));
       page->setTextCursor(c);
+      // A windowed edit zooms the projection. Reapplying document zoom
+      // during undo can invalidate all target rectangles before the next gesture.
+      const auto &viewpoint = static_cast<WritingPage *>(page)->viewpoint();
+      const bool windowed = viewpoint.windowed();
+      const auto zoom = viewpoint.displayZoom();
+      const auto logicalZoom = ZoomMeta::factor(page->document());
+      auto checkZoom = [&] {
+        if (windowed) {
+          check(viewpoint.windowed() && qFuzzyCompare(viewpoint.displayZoom(), zoom),
+                "history changed projection zoom");
+          check(qFuzzyCompare(ZoomMeta::factor(page->document()), logicalZoom),
+                "history zoomed logical document");
+        }
+      };
       const auto after = original.left(c.position()) + '\t' + original.mid(c.position());
       QTest::keyClick(page, Qt::Key_Tab);
       check(page->toPlainText() == after, "tab");
       QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
+      checkZoom();
       verify();
       QTest::keyClick(page, Qt::Key_Y, Qt::ControlModifier);
+      checkZoom();
       check(page->toPlainText() == after, "redo tab");
       QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
+      checkZoom();
     } else if (op == 13) {
       const bool cancel = random.bounded(2);
       const bool undo = !cancel && random.bounded(2);

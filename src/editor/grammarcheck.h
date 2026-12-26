@@ -1,6 +1,6 @@
 #pragma once
+#include "storage/preferences.h"
 #include <QMap>
-#include <QSettings>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QThread>
@@ -23,9 +23,9 @@ class Exclusions {
     QTextCursor range; // A null cursor means all occurrences in this document.
   };
   QList<Local> local;
-  QSettings &settings;
+  PreferenceStore settings;
 public:
-  explicit Exclusions(QSettings &prefs) : settings(prefs) {}
+  explicit Exclusions(PreferenceStore prefs) : settings(prefs) {}
   std::function<void()> changed;
   void clearDocument() { local.clear(); }
   QList<Issue> filter(const QList<Issue> &issues);

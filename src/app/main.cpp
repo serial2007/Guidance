@@ -106,8 +106,8 @@ int main(int argc, char **argv) {
     QMessageBox::critical(nullptr, "无法创建数据目录", dir);
     return 1;
   }
-  // Explicit preview only. The normal launch and file associations keep
-  // the native layout until the remaining interaction paths are validated.
+  // Longer documents automatically use the viewport. Keep the explicit
+  // flags for forcing the same path even on tiny test documents.
   const bool windowedRead = app.arguments().contains(QStringLiteral("--windowed-read"));
   if (app.arguments().contains(QStringLiteral("--windowed")))
     qputenv("GUIDANCE_WINDOWED_EDIT", "1");

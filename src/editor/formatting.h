@@ -1,6 +1,7 @@
 #pragma once
 #include "editor/choicebox.h"
 #include "storage/imagefiles.h"
+#include "storage/preferences.h"
 #include "document/markdown.h"
 #include "document/style.h"
 #include "document/logicalselection.h"
@@ -14,13 +15,7 @@ static_assert(guidanceHeadingScale(0) == 1 && guidanceHeadingScale(1) == 2 &&
               guidanceHeadingScale(2) == 1.6 && guidanceHeadingScale(6) == 1 &&
               guidanceHeadingScale(7) == guidanceHeadingScale(6));
 
-inline QSettings &preferences() {
-  static QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Guidance",
-                         "preferences");
-  return prefs;
-}
-
-inline void initializePreferences(QSettings &settings) {
+inline void initializePreferences(PreferenceStore settings) {
   // Missing keys in an existing profile can be intentional (system fonts)
   // or needed for migration (the old shared zoom).
   if (QFileInfo::exists(settings.fileName()) || !settings.allKeys().isEmpty())

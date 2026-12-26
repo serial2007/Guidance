@@ -1189,7 +1189,8 @@ inline void read(QTextDocument *doc, QString source) {
   while (source.contains(marker))
     marker += QChar(0xe004);
   const auto rubyMarker = marker + "ruby";
-  const auto rubyNotes = Ruby::prepare(source, rubyMarker);
+  QStringList indentedRuby;
+  const auto rubyNotes = Ruby::prepare(source, rubyMarker, indentedRuby);
   QStringList labels;
   static const QRegularExpression imageLabel(R"(!\[([^\]\n]*)\]\()");
   auto matches = imageLabel.globalMatch(source);
@@ -1360,7 +1361,7 @@ inline void read(QTextDocument *doc, QString source) {
       }
     }
   }
-  Ruby::restore(doc, rubyMarker, rubyNotes);
+  Ruby::restore(doc, rubyMarker, rubyNotes, indentedRuby);
   if (preparedSource.contains(tabToken)) {
     QTextCursor tab(doc);
     while (!(tab = doc->find(tabToken, tab)).isNull())

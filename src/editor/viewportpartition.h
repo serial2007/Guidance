@@ -16,7 +16,12 @@ inline bool joinRun(const QTextBlock &prev, const QTextBlock &block, int count) 
     return count < maxRunRows;
 #endif
   }
-  return count < maxRunRows && Markdown::sameCodeBlock(prev, block);
+  if (count >= maxRunRows) return false;
+  if (Markdown::sameCodeBlock(prev, block)) return true;
+  // Adjacent tabbed rows share a grid origin when centred or right-aligned.
+  // Keep the group bounded even if every row in the document has tabs.
+  return !block.textList() && !prev.textList() && !Markdown::code(block) && !Markdown::code(prev) &&
+         block.text().contains(u'\t') && prev.text().contains(u'\t');
 }
 inline void appendParagraph(QVector<ViewportIndex::Leaf> &leaves, const QTextBlock &block,
                             double em, double zoom) {

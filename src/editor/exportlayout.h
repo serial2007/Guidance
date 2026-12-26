@@ -58,6 +58,24 @@ inline void resetCanvas(QTextDocument *doc) {
   QList<QPair<QTextBlock, QPair<qreal, qreal>>> body;
   for (auto b = doc->begin(); b.isValid(); b = b.next()) {
     auto f = b.blockFormat();
+    // An offscreen block (or a newly parsed source draft) may have never
+    // had a screen row. Seed the reading grid from the authored runs, then
+    // let Ruby::arrange measure the actual wrapped lines at paper width.
+    if (!Markdown::code(b) && !f.hasProperty(Ruby::Rows)) {
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto cf = it.fragment().charFormat();
+        if (!cf.hasProperty(Ruby::Reading))
+          continue;
+        f.setProperty(Ruby::Rows, QVariant::fromValue(QList<Ruby::Row>()));
+        if (!LayoutMeta::bodyStep(b)) {
+          const auto font = cf.font().resolve(doc->defaultFont());
+          const double spacing = f.lineHeightType() == QTextBlockFormat::ProportionalHeight
+              ? Markdown::lineHeightOrDefault(f.lineHeight()) : Markdown::DefaultLineHeight;
+          f = Rendering::Render::lineGrid(f, QFontMetrics(font).height(), spacing);
+        }
+        break;
+      }
+    }
     if (LayoutMeta::bodyStep(b) && !f.hasProperty(Ruby::Rows) && !f.headingLevel() && !Markdown::code(b)) {
       qreal points = 0;
       for (auto it = b.begin(); !it.atEnd(); ++it) {

@@ -68,6 +68,9 @@ int run(int argc, char **argv) {
     page->setFocus();
     app.processEvents();
     check(page->viewpoint().windowed(), "initial frame");
+    const auto offscreen = page->document()->findBlockByNumber(900);
+    check(offscreen.isValid() && !offscreen.layout()->lineCount(),
+          "opening a long entry did not install offscreen lines");
   };
   open();
   const auto plain = page->toPlainText();
@@ -185,6 +188,44 @@ int run(int argc, char **argv) {
         "one stable clipboard snapshot including CRLF at a chunk boundary");
   QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
   check(page->toPlainText() == plain && editor->currentMarkdown() == source, "undo large paste");
+  // A one-character operation inside a grid must not copy the article
+  // into history. The sibling cell and both distant tails remain intact.
+  const QString table = "| 名称 | 内容 |\n|---|---|\n| 相邻 | 测试单元格 |\n| 其他 | 例子 |\n\n";
+  const auto sheet = source + table + source;
+  editor->loadFile(sheet, {});
+  auto *gridDoc = page->document();
+  auto cell = gridDoc->find("测试单元格");
+  check(!cell.isNull() && cell.currentTable(), "find a cell in the middle of long text");
+  cell.clearSelection();
+  page->setTextCursor(cell);
+  page->alignToViewportTop(cell, 150);
+  frame();
+  auto inside = [&](QString expected, auto command) {
+    LayoutTrace::Sample work;
+    work.event.start();
+    QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+    command();
+    frame();
+    const auto target = gridDoc->find("测试单元格");
+    auto *t = target.currentTable();
+    check(page->viewpoint().windowed() && !work.clones && !work.partitions &&
+          work.leaves < 120 && work.grids < 120 && t && t->rows() == 3 && t->columns() == 2 &&
+          t->cellAt(1,0).firstCursorPosition().block().text() == "相邻" &&
+          target.block().text() == expected, "cell edit is local and does not replace the grid");
+  };
+  inside("测试单元格a", [&] { QTest::keyClick(page, Qt::Key_A); });
+  inside("测试单元格", [&] { page->undoWithCursor(); });
+  inside("测试单元格a", [&] { page->redoWithCursor(); });
+  cell = gridDoc->find("测试单元格");
+  cell.clearSelection();
+  page->setTextCursor(cell);
+  inside("测试单元格Hia", [&] { page->insertTextAsMarkdown("**Hi**", true); });
+  inside("测试单元格a", [&] { page->undoWithCursor(); });
+  inside("测试单元格Hia", [&] { page->redoWithCursor(); });
+  check(gridDoc->find("Hi").charFormat().fontWeight() >= QFont::Bold, "cell format survives redo");
+  inside("测试单元格a", [&] { page->undoWithCursor(); });
+  inside("测试单元格", [&] { page->undoWithCursor(); });
+  check(editor->currentMarkdown() == sheet, "cell history roundtrip preserves every source byte");
   // At a heading immediately before a list, Qt extends the preedit
   // notification into a different structural group. Copying the affected
   // paragraphs into an undo mirror would fall back to a whole-doc clone.
@@ -198,6 +239,40 @@ int run(int argc, char **argv) {
   local("heading cancel", [&] { ime({}); });
   check(matches(selection.anchor(), selection.position()) && !page->history.canUndo() &&
         !editor->hasPendingEdits() && editor->currentMarkdown() == mixed, "heading is unchanged");
+  // An unrelated styled row must not force the whole file to be parsed
+  // when switching back from a literal edit in the Markdown view.
+  for (int count : {65, 2500}) {
+    auto original = QStringLiteral("开头 Windows 文字\n\n") +
+        QStringLiteral("中间的文字和原始空格 ABC。\n\n").repeated(count) +
+        "<ruby>水<rt>みず</rt></ruby><span style=\"color:#112233\">原文</span>\n";
+    editor->loadFile(original, {});
+    auto *paired = page->document();
+    auto *raw = window.findChild<QMarkdownTextEdit *>();
+    auto toggle = [&](bool on) {
+      LayoutTrace::Sample data;
+      QScopedValueRollback<LayoutTrace::Sample *> guard(LayoutTrace::current, &data);
+      editor->showSource(on);
+      app.processEvents();
+      check(editor->inSource() == on && page->document() == paired && !data.parse && !data.clones &&
+            !data.partitions && !data.navigationBuilds, "mixed paragraph switch must stay local");
+    };
+    toggle(true);
+    QTextCursor at(raw->document());
+    at.setPosition(original.indexOf("Windows")+3);
+    raw->setTextCursor(at);
+    QTest::keyClick(raw, Qt::Key_X);
+    auto edited = original;
+    edited.insert(at.position()-1, "x");
+    check(raw->toPlainText() == edited, "literal source edit");
+    toggle(false);
+    check(!paired->find("Winxdows").isNull() && paired->find("水").charFormat().hasProperty(Ruby::Reading) &&
+          paired->find("原文").charFormat().foreground().color() == QColor("#112233") &&
+          editor->currentMarkdown() == edited, "mixed source preserves remote markup");
+    page->undoWithCursor();
+    check(editor->currentMarkdown() == original, "mixed source undo restores original bytes");
+    page->redoWithCursor();
+    check(editor->currentMarkdown() == edited, "mixed source redo preserves literal edits");
+  }
   return 0;
 }
 } // namespace window_input_probe

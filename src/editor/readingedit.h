@@ -21,13 +21,18 @@ class ReadingEdit final : public Rendering::OverlayWidget<QTextEdit, Rendering::
     const auto &range = targets.at(index);
     if (range.isNull() || range.document() != page->document())
       return;
+    const auto at = page->readingAnchor(range.selectionStart());
     auto f = range.charFormat();
     f.setProperty(Ruby::Reading, toPlainText());
     f.setProperty(Ruby::Style, css);
     auto *doc = page->document();
     Ruby::preview(doc, f);
     face = Ruby::readingFace(f, doc);
-    setFont(face.font);
+    // The toolbar uses the logical face, while this native overlay must
+    // match the zoom of the visible reading, including a draft CSS size.
+    auto display = face.font;
+    display.setPointSizeF(display.pointSizeF() * page->viewpoint().displayZoom() / ZoomMeta::factor(doc));
+    setFont(display);
     auto *layout = document()->begin().layout();
     if (layout->formats() != face.runs) {
       layout->setFormats(face.runs);
@@ -37,12 +42,8 @@ class ReadingEdit final : public Rendering::OverlayWidget<QTextEdit, Rendering::
     colors.setColor(QPalette::Text, Ruby::ink(f));
     colors.setColor(QPalette::Base, Ruby::background(f));
     setPalette(colors);
-    if (range.currentTable())
-      page->reflowLayout();
-    else {
-      QScopedValueRollback<bool> automatic(page->history.automatic, true);
-      page->stabilizeBodyLines(range.block(), range.block().next());
-    }
+    page->refreshReading(range.block());
+    page->restoreReading(at);
     place();
     page->viewport()->update();
   }
@@ -51,11 +52,20 @@ class ReadingEdit final : public Rendering::OverlayWidget<QTextEdit, Rendering::
     const auto &range = targets.at(index);
     if (range.isNull() || range.document() != page->document())
       return;
+    const auto at = page->readingAnchor(range.selectionStart());
     Ruby::preview(page->document());
     const auto cursor = page->textCursor();
-    if (!page->isReadOnly() && Ruby::change(range, {toPlainText().trimmed(), css}))
-      page->history.setUndoSelection(cursor.anchor(), cursor.position());
+    // Qt may combine the projection's format damage with this change.
+    // Only the clicked ruby group owns the edit, even after a zoom.
+    if (!page->isReadOnly()) {
+      const auto intent = page->inputRange.bind(range);
+      const auto local = page->history.expectReading(range);
+      if (Ruby::change(range, {toPlainText().trimmed(), css}))
+        page->history.setUndoSelection(cursor.anchor(), cursor.position(), at.position);
+    }
     page->finishLayout();
+    if (page->viewpoint().windowed()) page->refreshReading(range.block());
+    page->restoreReading(at);
   }
 
   void activate(int which) {
@@ -133,7 +143,7 @@ public:
   void place() {
     if (!active() || targets.at(index).document() != page->document())
       return;
-    const auto bounds = Ruby::bounds(targets.at(index), clicked).translated(-page->documentOffset());
+    const auto bounds = page->viewpoint().readingBounds(targets.at(index), clicked).translated(-page->documentOffset());
     if (bounds.height() <= 0)
       return;
     // Keep the hit area on this reading. The only extra column is the

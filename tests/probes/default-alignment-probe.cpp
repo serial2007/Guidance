@@ -155,7 +155,9 @@ int run(int argc, char **argv) {
       app.processEvents();
       int items = 0, quotes = 0, wrapped = 0;
       for (auto b = doc->begin(); b.isValid(); b = b.next()) {
-        const auto f = b.blockFormat();
+        if (page->viewpoint().windowed() && !page->viewpoint().visibleBlocks().contains(b.blockNumber()))
+          page->alignToViewportTop(QTextCursor(b), 20);
+        const auto f = page->viewpoint().displayBlockFormat(b);
         const bool quote = f.intProperty(QTextFormat::BlockQuoteLevel);
         if (!b.textList() && !quote)
           continue;

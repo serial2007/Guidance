@@ -1,4 +1,5 @@
 #include "editor/codesyntax.h"
+#include "editor/layouttrace.h"
 #include "markdownhighlighter.h"
 #include "storage/languagedata.h"
 #include <QCache>
@@ -190,6 +191,21 @@ bool readFence(QTextBlock first, Fence &fence) {
 }
 }
 
+namespace {
+// A lexer result is a set of character intervals. Never keep a QTextLine,
+// glyph buffer or layout alive when the corresponding leaf is evicted.
+struct SyntaxRow final : QTextBlockUserData {
+  int revision = -1;
+  QList<QTextLayout::FormatRange> ranges;
+};
+}
+
+QList<QTextLayout::FormatRange> LongFences::ink(const QTextBlock &block) {
+  const auto *row = dynamic_cast<const SyntaxRow *>(block.userData());
+  if (!row || row->revision != block.revision()) return {};
+  return row->ranges;
+}
+
 // Use the native lexer on a single scratch line. Calling rehighlightBlock
 // on the real document would also reformat every following line on a state
 // change, bypassing the timer budget and erasing horizontal clipping.
@@ -210,10 +226,10 @@ public:
   int initial(const QString &language) const {
     return _langStringToEnum.value(language, CodeBlock);
   }
-  int scan(QTextBlock b, int state, bool &changed) {
+  int scan(QTextBlock b, int state, bool &changed, bool projected) {
     const auto text = b.text();
     if (text.size() > 4000) {
-      changed |= setInk(b, {});
+      changed |= setInk(b, {}, projected);
       return state;
     }
     if (text != previous || state != input) {
@@ -231,10 +247,22 @@ public:
         ink.append({r.start, r.length, f});
       }
     }
-    changed |= setInk(b, ink);
+    changed |= setInk(b, ink, projected);
     return document()->begin().userState();
   }
-  static bool setInk(QTextBlock b, QList<QTextLayout::FormatRange> ranges) {
+  static bool setInk(QTextBlock b, QList<QTextLayout::FormatRange> ranges, bool projected = false) {
+    if (projected) {
+      auto *row = dynamic_cast<SyntaxRow *>(b.userData());
+      if (!row) {
+        if (b.userData() || ranges.isEmpty()) return false;
+        row = new SyntaxRow;
+        b.setUserData(row);
+      }
+      if (row->revision == b.revision() && row->ranges == ranges) return false;
+      row->revision = b.revision();
+      row->ranges = std::move(ranges);
+      return true;
+    }
     const auto old = b.layout()->formats();
     // Clipping comes last: offscreen characters must stay transparent.
     for (const auto &r : old)
@@ -257,6 +285,11 @@ void LongFences::reset() {
   runs.clear();
 }
 void LongFences::clear(QTextBlock b) {
+  if (dynamic_cast<SyntaxRow *>(b.userData())) {
+    b.setUserData(nullptr);
+    b.setUserState(-1);
+    return;
+  }
   if (b.userState() != -1) {
     if (Scanner::setInk(b, {}))
       const_cast<QTextDocument *>(b.document())->markContentsDirty(b.position(), b.length());
@@ -267,15 +300,28 @@ void LongFences::add(const QTextBlock &first, const QTextBlock &last) {
   auto start = QTextCursor(first);
   start.setKeepPositionOnInsert(true);
   const auto language = first.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage);
-  runs.append({start, QTextCursor(last), start, QTextCursor(last), language});
+  const auto where = std::lower_bound(runs.begin(), runs.end(), first.position(),
+      [](const Run &run, int pos) { return run.first.position() < pos; });
+  runs.insert(where, Run{start, QTextCursor(last), start, QTextCursor(last), language});
   timer.start(0);
 }
+void LongFences::discard(int first, int end) {
+  auto from = std::lower_bound(runs.begin(), runs.end(), first,
+      [](const Run &run, int row) { return run.last.blockNumber() < row; });
+  auto to = from;
+  while (to != runs.end() && to->first.blockNumber() < end) ++to;
+  if (from != to) runs.erase(from,to);
+  if (runs.isEmpty()) timer.stop();
+}
 bool LongFences::changed(QTextDocument *doc, int pos, int added) {
-  for (auto &run : runs) {
+  auto it = std::lower_bound(runs.begin(), runs.end(), pos,
+      [](const Run &run, int p) { return run.last.position() < p; });
+  if (it != runs.end()) {
+    auto &run = *it;
     if (run.first.isNull() || run.first.document() != doc ||
         pos < run.first.block().position() + run.first.block().length() ||
         pos + added >= run.last.block().position())
-      continue;
+      return false;
     const auto first = doc->findBlock(pos), last = doc->findBlock(pos + added);
     for (auto b = first; b.isValid() && b.position() <= last.position(); b = b.next()) {
       const auto f = b.blockFormat();
@@ -304,16 +350,20 @@ void LongFences::paintSlice() {
       continue;
     auto b = run.next.block();
     auto *doc = run.next.document();
+    const bool projected = windowed && windowed();
+    const int firstRow = b.blockNumber();
     const int start = b.position();
-    int end = start;
+    int end = start, endRow = firstRow;
     int lines = 0;
     bool changed = false;
     int state = b == run.first.block() ? scanner->initial(run.language.trimmed().toLower())
                                        : b.previous().userState();
     while (b.isValid()) {
       const int old = b.userState();
-      state = scanner->scan(b, state, changed);
+      if (LayoutTrace::current) ++LayoutTrace::current->lexerRows;
+      state = scanner->scan(b, state, changed, projected);
       end = b.position() + b.length();
+      endRow = b.blockNumber()+1;
       b.setUserState(state);
       if (b == run.last.block() || (b.position() >= run.through.position() && state == old)) {
         b = {};
@@ -330,8 +380,12 @@ void LongFences::paintSlice() {
       run.next.setKeepPositionOnInsert(true);
     else
       run.through = {};
-    if (changed)
-      doc->markContentsDirty(start, end - start);
+    if (changed) {
+      if (!projected)
+        doc->markContentsDirty(start, end - start);
+      else if (refreshRows)
+        refreshRows(firstRow, endRow);
+    }
     if (b.isValid() || elapsed.elapsed() >= 2) {
       timer.start(5);
       return;

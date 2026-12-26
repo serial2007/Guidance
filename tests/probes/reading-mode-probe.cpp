@@ -71,7 +71,7 @@ int run(int argc, char **argv) {
   };
   auto clickReading = [&](QString word) {
     const auto range = page->document()->find(word);
-    const auto point = Ruby::bounds(range).center() - page->documentOffset();
+    const auto point = page->viewpoint().readingBounds(range).center() - page->documentOffset();
     QTest::mouseClick(page->viewport(), Qt::LeftButton, {}, point.toPoint());
     app.processEvents();
     check(input->isVisible() && mode->isVisible(), "click existing reading");
@@ -366,14 +366,14 @@ int run(int argc, char **argv) {
     here.setPosition(pos);
     page->setTextCursor(here);
     const auto word = page->document()->find("殿");
-    const auto box = Ruby::bounds(word);
+    const auto box = page->viewpoint().readingBounds(word);
     auto checkWidth = [&] {
       auto *layout = word.block().layout();
       const int offset = pos <= 1 ? layout->preeditAreaText().size() : 0;
       const auto row = layout->lineForTextPosition(1 + offset);
       check(row.isValid() && row.cursorToX(2 + offset) - row.cursorToX(1 + offset) + .1 >= box.width(),
             "composition dropped ruby spacing");
-      const auto current = Ruby::bounds(word);
+      const auto current = page->viewpoint().readingBounds(word);
       check(qAbs(current.center().x() - word.document()->documentLayout()->blockBoundingRect(word.block()).left()
                    - (row.cursorToX(1 + offset) + row.cursorToX(2 + offset)) / 2) < .1, "composition shifted reading");
     };
@@ -394,6 +394,112 @@ int run(int argc, char **argv) {
           read("、").isEmpty(), "punctuation commit changed reading");
     page->undoWithCursor();
     check(ed->currentMarkdown() == example, "undo composition");
+  }
+  if (!qEnvironmentVariableIsSet("GUIDANCE_WINDOWED_EDIT") ||
+      qEnvironmentVariableIntValue("GUIDANCE_WINDOWED_EDIT") == 1) {
+    // A top-of-document test cannot reveal the extra ruby ascent moving
+    // a visible line. Exercise a mounted band with text on both sides.
+    const auto context = QString("普通的段落用于定位与校验，包含中文和 Latin words 的换行。\n").repeated(800);
+    preferences().setValue("ruby/language", "zh");
+    ed->load(context + "中间的银行注音与校验。\n" + context, {});
+    page->setFocus();
+    app.processEvents();
+    const int pos = page->document()->find("行注").selectionStart();
+    check(pos > 0 && page->viewpoint().windowed(), "long reading document not projected");
+    auto *const layout = page->document()->documentLayout();
+    auto base = [&] {
+      // Undo replaces the paragraph. A QTextCursor held over that edit
+      // would follow the removed text instead of identifying the same glyph.
+      QTextCursor c(page->document());
+      c.setPosition(pos);
+      c.setPosition(pos + 1, QTextCursor::KeepAnchor);
+      return c;
+    };
+    page->setTextCursor(base());
+    page->alignToViewportTop(base(), page->viewport()->height()/2);
+    app.processEvents();
+    for (const int delta : {0, 5, -7, 2}) {
+      if (delta) {
+        auto *view = page->viewport();
+        const auto pt = view->rect().center();
+        QWheelEvent wheel(pt, view->mapToGlobal(pt), {}, QPoint(0, delta*120),
+                          Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false);
+        const auto before = page->viewpoint().displayZoom();
+        QApplication::sendEvent(view, &wheel);
+        app.processEvents();
+        check(page->viewpoint().displayZoom() != before, "long reading zoom ignored");
+      }
+      page->setTextCursor(base());
+      const int y = page->viewpoint().caret(base()).top();
+      const int track = page->verticalScrollBar()->value();
+      check(track > 0 && y > 0 && y < page->viewport()->height(), "long reading not visible");
+      auto verify = [&](const QString &expected, const char *step) {
+        app.processEvents();
+        app.processEvents();
+        auto word = base();
+        const auto box = page->viewpoint().readingBounds(word).translated(-page->documentOffset());
+        check(word.selectedText() == "行" && word.charFormat().stringProperty(Ruby::Reading) == expected, step);
+        check(page->document()->documentLayout() == layout && page->viewpoint().windowed(), step);
+        if (!expected.isEmpty()) {
+          check(!box.isEmpty() && page->readingAt(box.center()).selectionStart() == pos, step);
+          if (input->isVisible())
+            check(input->geometry().contains(box.center().toPoint()) &&
+                  qAbs(input->font().pointSizeF()-page->viewpoint().readingFont(word).pointSizeF()) < .1, step);
+        } else {
+          check(box.isEmpty(), step);
+        }
+        word.setPosition(pos);
+        const auto caret = page->viewpoint().caret(word);
+        check(qAbs(caret.top()-y) <= 1 && page->verticalScrollBar()->value() == track, step);
+        check(page->viewpoint().hit(caret.center()+QPoint(1, 0)).position() == pos, step);
+      };
+      LayoutTrace::Sample work;
+      QScopedValueRollback<LayoutTrace::Sample *> tracing(LayoutTrace::current, &work);
+      auto checkRestore = [&] {
+        const auto &changed = page->history.restoredBlocks;
+        check(changed.size() == 1 && changed.front().first == base().blockNumber() &&
+              changed.front().count == 1, "reading history touched unrelated paragraphs");
+      };
+      manual->trigger();
+      verify("háng", "create reading");
+      const auto pt = page->viewpoint().readingBounds(base()).center() - page->documentOffset();
+      QTest::mouseClick(page->viewport(), Qt::LeftButton, {}, pt.toPoint());
+      verify("háng", "open reading");
+      check(input->isVisible(), "click long reading");
+      input->selectAll();
+      QTest::keyClicks(input, "changed");
+      verify("háng", "preview reading");
+      QTest::keyClick(input, Qt::Key_Z, Qt::ControlModifier);
+      verify("háng", "undo reading draft");
+      check(input->toPlainText() == "háng", "draft not cancelled");
+      input->selectAll();
+      QTest::keyClicks(input, "persist");
+      finish();
+      verify("persist", "commit reading");
+      page->setTextCursor(base());
+      QMenu menu;
+      page->readingMenu(menu, {});
+      auto *ruby = menu.actions().isEmpty() ? nullptr : menu.actions().first()->menu();
+      check(ruby && ruby->actions().size() >= 2, "clear reading action absent");
+      ruby->actions().at(1)->trigger();
+      verify({}, "clear reading");
+      page->undoWithCursor();
+      verify("persist", "undo reading clear");
+      checkRestore();
+      page->undoWithCursor();
+      verify("háng", "undo reading change");
+      checkRestore();
+      page->undoWithCursor();
+      verify({}, "undo reading creation");
+      checkRestore();
+      page->redoWithCursor();
+      verify("háng", "redo reading creation");
+      checkRestore();
+      page->undoWithCursor();
+      verify({}, "undo reading redo");
+      checkRestore();
+      check(!work.partitions && !work.clones, "reading edit reconstructed the entire document");
+    }
   }
   const auto path = tmp.filePath("read-only.md");
   check(MdStore::writeBytes(path, example.toUtf8()), "create mode fixture");

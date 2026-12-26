@@ -311,6 +311,9 @@ static void independentLayout(QApplication &app) {
     }
     const auto inactive = frame.blocks.first ? doc->begin() : doc->lastBlock();
     const int builds = layout->measuredCount();
+    const auto band = surface.estimate(inactive.blockNumber());
+    check(band && band->bottom > band->top && !surface.estimate(-1) && !surface.estimate(last+1) &&
+          !surface.read(frame, inactive.blockNumber()), "offscreen estimates have no rendering authority");
     check(inactive.layout()->lineCount() == 0 && surface.caret(QTextCursor(inactive)).isEmpty() &&
           layout->blockBoundingRect(inactive).isEmpty() && builds == layout->measuredCount(),
           "no passive layout beyond visible leaves");
@@ -324,6 +327,9 @@ static void independentLayout(QApplication &app) {
   };
   check(surface.seek(0), "initial covering");
   verify(0);
+  const auto previousFrame = surface.prepare();
+  check(layout->reproject(edit.viewport()->size()) && !surface.read(previousFrame, 0),
+        "same-offset geometry republication invalidates the old grant");
   const auto pinned = doc->findBlockByNumber(last/2);
   check(surface.pin(pinned.position()+10, 30), "middle pin");
   verify(last/2);
@@ -345,6 +351,22 @@ static void independentLayout(QApplication &app) {
   verify(0);
   check(surface.selection().endpoints().ordered().length() == doc->characterCount()-1,
         "scroll preserves whole selection");
+  // Insert well before the window, then leave it. The old live Qt lines
+  // moved by the edit and must still be evicted by their new numbers.
+  check(surface.pin(pinned.position()+5, 30), "pin before distant insert");
+  const auto previous = layout->blocks();
+  QTextCursor noChange(doc);
+  noChange.beginEditBlock();
+  noChange.endEditBlock();
+  check(surface.pin(pinned.position()+5, 30), "empty transaction cannot disable layout");
+  const auto grant = surface.prepare();
+  LayoutTrace::Sample work;
+  QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+  QTextCursor(doc).insertText(QStringLiteral("新增段落\n").repeated(300));
+  check(!surface.current(grant) && layout->current() && surface.seek(0), "rebind after distant insert");
+  for (int n = previous.first; n < previous.end; ++n)
+    check(!doc->findBlockByNumber(n+300).layout()->lineCount(), "shifted stale lines evicted");
+  check(!work.partitions && !work.clones && work.leaves < 80, "distant insertion uses the existing index");
 }
 
 int run(int argc, char **argv) {
@@ -379,6 +401,33 @@ int run(int argc, char **argv) {
     flow.bind(edit.document(), 700);
     check(flow.cover(0, 0, {0, 300}) && flow.row(0).owner == first,
           "height change reused the first visible paragraph");
+    const auto previousWidth = first->width();
+    for (int width : {190, 590, 230, 700}) {
+      LayoutTrace::Sample change;
+      {
+        QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &change);
+        flow.bind(edit.document(), width);
+        check(flow.cover(0, 0, {0, 300}), "width-only cover");
+      }
+      check(change.rewraps && !change.partitions && flow.row(0).owner != first &&
+            first->width() == previousWidth, "reuse private projections, preserve outstanding leases");
+      Rendering::ViewportFlow reference;
+      reference.setStyle(style);
+      reference.bind(edit.document(), width);
+      check(reference.cover(0, 0, {0, 300}), "cold width reference");
+      const auto span = flow.blocks();
+      check(span.end == reference.blocks().end, "rewrap coverage");
+      for (int n = span.first; n < span.end; ++n) {
+        const auto row = flow.row(n), fresh = reference.row(n);
+        check(row.box == fresh.box && row.lines->lineCount() == fresh.lines->lineCount() &&
+              row.lines->formats() == fresh.lines->formats(), "reused geometry matches fresh width");
+        for (int line = 0; line < row.lines->lineCount(); ++line) {
+          const auto a = row.lines->lineAt(line), b = fresh.lines->lineAt(line);
+          check(a.position() == b.position() && a.textLength() == b.textLength() &&
+                a.naturalTextWidth() == b.naturalTextWidth(), "no stale width-dependent lines");
+        }
+      }
+    }
     for (qreal scale : {1.375, 1.75, 1.5, 2., 1.25}) {
       const auto prior = flow.row(0).owner;
       style.deviceRatio = scale;
@@ -395,9 +444,18 @@ int run(int argc, char **argv) {
   check(!initial.rows.isEmpty() && initial.rows.size() < 80 && view.precision(0) == P::Visible &&
         view.precision(1800) == P::Estimate, "resident set is bounded by the viewport");
   auto *bar = edit.verticalScrollBar();
+  const auto row = view.read(initial, 0);
+  auto forged = initial;
+  forged.blocks.end = 2000;
+  forged.rows.append({1800, QRectF(0,0,1,1)});
+  check(row && row->read() == edit.document()->begin().text() &&
+        !view.read(initial, -1) && !view.read(forged, 1800) && !view.read(second, 0),
+        "only the owning viewport can issue one visible row");
   const auto topCursor = edit.textCursor();
   bar->setValue(bar->maximum()/2);
-  check(!view.current(initial), "scroll invalidates old frame");
+  check(!view.current(initial) && !view.read(initial, 0), "scroll invalidates old frame");
+  forged.offset = view.offset();
+  check(!view.read(forged, 0), "an old grant cannot be retargeted by changing its scroll offset");
   const auto middle = view.prepare();
   check(view.current(middle) && view.precision(0) == P::Geometry &&
         view.precision(1900) == P::Estimate && view.precision(middle.rows.first().number) == P::Visible,
@@ -422,8 +480,9 @@ int run(int argc, char **argv) {
   check(!view.current(frame) && view.precision(0) == P::Estimate, "width invalidates measurements");
   frame = view.prepare();
   edit.selectAll();
-  check(!view.current(frame), "selection invalidates pending overlay");
+  check(!view.current(frame) && !view.read(frame, 0), "selection invalidates pending overlay");
   frame = view.prepare();
+  check(!view.read(frame, 1800), "select all cannot expand a render grant");
   const auto selection = view.selection();
   check(selection.endpoints().ordered().length() == text.size(), "selection does not depend on residency");
   QTextCursor(edit.document()).insertText("新文\n");

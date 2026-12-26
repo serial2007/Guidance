@@ -46,7 +46,13 @@ int run(int argc, char **argv) {
     auto *t = table();
     const auto frame = page->document()->documentLayout()->frameBoundingRect(t);
     const auto x = frame.left() - t->format().cellPadding() - 1.5 - page->horizontalScrollBar()->value();
-    const auto width = t->format().width().rawValue() + 4;
+    // Pure Markdown retains a percentage on the logical table. Resolve it
+    // against the same 45 px margins as the rendered grid, then also verify
+    // the far edge via the right-aligned final cell.
+    const auto width = t->format().width().value(page->viewport()->width() - 2*45 - 4) + 4;
+    const auto right = page->cursorRect(t->cellAt(0,1).lastCursorPosition()).x();
+    if (qAbs(right + t->format().cellPadding() + 1.5 - (x + width)) > 3)
+      qFatal("grid content ends at %d, expected outer edge %g", right, x + width);
     const auto expected = alignment == Qt::AlignLeft ? 45. :
         alignment == Qt::AlignRight ? page->viewport()->width() - width - 45 : (page->viewport()->width() - width) / 2.;
     if (qAbs(x - expected) > 3)

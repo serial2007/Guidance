@@ -23,8 +23,12 @@ static bool compareWindow(WritingPage *page) {
   const auto first = anchor.block();
   const auto line = first.layout()->lineForTextPosition(anchor.positionInBlock());
   const auto y = layout->blockBoundingRect(first).top() + line.y() - offset.y();
-  const auto *flow = view.project(anchor.position(), y, doc->textWidth(), {0., double(area.height())});
-  if (!flow || flow->residentCount() >= doc->blockCount()) {
+  // Reference-only comparison. Production Viewpoint never offers a second
+  // projection at a caller-selected width, position or band.
+  Rendering::ViewportFlow reference;
+  reference.bind(doc, doc->textWidth());
+  const auto *flow = &reference;
+  if (!reference.cover(anchor.position(), y, {0., double(area.height())}) || flow->residentCount() >= doc->blockCount()) {
     qWarning() << "no isolated viewport" << first.blockNumber() << first.blockFormat().properties();
     return false;
   }
@@ -151,6 +155,8 @@ static bool compareIndex(WritingPage *page) {
 }
 
 int run(int argc, char **argv) {
+  // Capture the native reference first, including full geometry and ink.
+  qputenv("GUIDANCE_WINDOWED_EDIT", "0");
   QApplication app(argc, argv);
   QTemporaryDir root;
   dataDirectory() = root.path();
@@ -433,24 +439,77 @@ int run(int argc, char **argv) {
 
   // Switch immediately, without first requesting currentMarkdown().
   // An explicit save before switching would hide the serialization cost.
-  auto dirtySwitch = [&](bool raw) {
+  auto draftSwitch = [&](bool raw, bool dirty = true) {
     auto *sameBody = page->document();
     const auto work = frame(raw ? "dirty-to-source" : "dirty-to-body", [&] { editor->showSource(raw); });
-    if (editor->inSource() != raw || !editor->hasPendingEdits() || sameBody != page->document() ||
+    if (editor->inSource() != raw || editor->hasPendingEdits() != dirty || sameBody != page->document() ||
         !page->viewpoint().windowed() || work.clones || work.partitions || work.navigationBuilds ||
         work.parse || work.outlineBuilds || work.grids > 3 || !work.firstPaint)
       qFatal("local draft switch rebuilt the document");
+    return work;
   };
   QTest::keyClick(page, Qt::Key_Z);
-  dirtySwitch(true);
+  draftSwitch(true);
   expected.insert(pos+4, "z");
   if (source->toPlainText() != expected || source->textCursor().position() != pos+5)
     qFatal("body edit mapped to the wrong repeated source line");
   QTest::keyClick(source, Qt::Key_K);
-  dirtySwitch(false);
+  draftSwitch(false);
   expected.insert(pos+5, "k");
   if (page->textCursor().position() != beforeSwitch+2 || editor->currentMarkdown() != expected)
     qFatal("source edit was not preserved by draft export");
+
+  // Edit two occurrences in a single paragraph on opposite sides of bold
+  // text and one at the far end. No untouched gap is part of the edit.
+  draftSwitch(true, false);
+  auto plain = page->toPlainText();
+  const auto originalPlain = plain;
+  auto replaceAt = [&](int raw, int rendered, int removed, const QString &value) {
+    QTextCursor edit(source->document());
+    edit.setPosition(raw+removed);
+    edit.setPosition(raw, QTextCursor::KeepAnchor);
+    source->setTextCursor(edit);
+    QTest::keyClicks(source, value);
+    expected.replace(raw, removed, value);
+    plain.replace(rendered, removed, value);
+  };
+  replaceAt(expected.lastIndexOf("Linux")+2, plain.lastIndexOf("Linux")+2, 1, "uv");
+  replaceAt(expected.indexOf("Windows", expected.indexOf("Windows")+1)+3,
+            plain.indexOf("Windows", plain.indexOf("Windows")+1)+3, 2, "v");
+  const int firstRaw = expected.indexOf("Windows")+3, firstBody = plain.indexOf("Windows")+3;
+  replaceAt(firstRaw, firstBody, 0, "w");
+  if (draftSwitch(false).grids > 2)
+    qFatal("more than one grid per changed paragraph");
+  auto boldGap = [&] {
+    auto b = page->document()->find("完整格式");
+    return !b.isNull() && b.charFormat().fontWeight() >= QFont::Bold;
+  };
+  if (page->toPlainText() != plain || !boldGap() || page->textCursor().position() != firstBody+1)
+    qFatal("disjoint source replacements changed a gap, a style or the caret");
+  draftSwitch(true);
+  if (source->toPlainText() != expected || source->textCursor().position() != firstRaw+1)
+    qFatal("second source activation changed local replacements");
+  const auto beforeSave = plain;
+  replaceAt(firstRaw+1, firstBody+1, 0, "x");
+  const auto sync = frame("source-save", [&] { saved = editor->currentMarkdown(); });
+  if (saved != expected || sync.clones || sync.partitions || sync.parse || sync.navigationBuilds)
+    qFatal("saving a source draft rebuilt the paired document");
+  draftSwitch(false, false);
+  draftSwitch(true, false);
+  draftSwitch(false, false);
+  if (page->toPlainText() != plain || !boldGap() || page->textCursor().position() != firstBody+2)
+    qFatal("saved source edits lost their body or caret");
+  auto checkDraftHistory = [&](Qt::Key key, const QString &target) {
+    QTest::keyClick(page, key, Qt::ControlModifier);
+    if (page->toPlainText() != target || !boldGap())
+      qFatal("disjoint source edits did not round-trip as one command per switch");
+  };
+  checkDraftHistory(Qt::Key_Z, beforeSave);
+  checkDraftHistory(Qt::Key_Z, originalPlain);
+  checkDraftHistory(Qt::Key_Y, beforeSave);
+  checkDraftHistory(Qt::Key_Y, plain);
+  if (editor->currentMarkdown() != expected)
+    qFatal("history rewrote an untouched source gap");
   editor->loadFile(body, {});
   auto *doc = page->document();
   const auto heading = doc->find("002.3");
@@ -510,6 +569,316 @@ int run(int argc, char **argv) {
   editor->loadFile(saved, {});
   if (page->toPlainText() != edited || editor->currentMarkdown() != inserted)
     return 15;
+  // Splitting the heading directly before a task list makes Qt include
+  // the separator before the first task in its format-damage notification.
+  // The task is not part of the command. Its marker and list must survive.
+  enterEditing();
+  doc = page->document();
+  const auto title = doc->find("002.3").block();
+  const auto rank = title.blockNumber(), start = title.position();
+  const auto label = title.text(), firstTask = title.next().text();
+  const auto level = title.blockFormat().headingLevel();
+  const auto titleFont = title.begin().fragment().charFormat();
+  const auto marker = title.next().blockFormat().marker();
+  const QPointer<QTextList> list = title.next().textList();
+  const QPointer<QAbstractTextDocumentLayout> layout = doc->documentLayout();
+  if (!level || !list || marker == QTextBlockFormat::MarkerType::NoMarker)
+    qFatal("missing heading and task boundary");
+  auto headingStep = [&](const char *name, Qt::Key key, int offset, bool split) {
+    const auto work = frame(name, [&] {
+      QTest::keyClick(page, key, key == Qt::Key_Return ? Qt::NoModifier : Qt::ControlModifier);
+    });
+    const auto row = doc->findBlockByNumber(rank);
+    const auto following = split ? row.next().next() : row.next();
+    if (!layout || doc->documentLayout() != layout || !page->viewpoint().windowed() ||
+        work.clones || work.history || work.partitions || work.grids > 3)
+      qFatal("%s rebuilt unrelated blocks", name);
+    if (row.blockFormat().headingLevel() != level || row.text() != label.left(split ? offset : label.size()) ||
+        (!split && row.begin().fragment().charFormat() != titleFont) ||
+        (split && (row.next().blockFormat().headingLevel() || row.next().text() != label.mid(offset))) ||
+        !list || following.textList() != list || following.text() != firstTask ||
+        following.blockFormat().marker() != marker || page->textCursor().hasSelection() ||
+        page->textCursor().position() != start+offset+int(split))
+      qFatal("%s changed heading, caret or neighbouring task", name);
+  };
+  for (const int offset : {0, 1, int(label.size())}) {
+    QTextCursor caret(doc);
+    caret.setPosition(start+offset);
+    page->alignToViewportTop(caret, 90);
+    page->setTextCursor(caret);
+    app.processEvents();
+    headingStep("heading-return", Qt::Key_Return, offset, true);
+    headingStep("heading-undo", Qt::Key_Z, offset, false);
+    headingStep("heading-redo", Qt::Key_Y, offset, true);
+    headingStep("heading-restore", Qt::Key_Z, offset, false);
+  }
+  if (page->toPlainText() != edited || editor->currentMarkdown() != saved)
+    qFatal("heading round trip changed the document");
+
+  // Use one real QTextList, not thousands of unrelated short lists. Qt can
+  // invalidate all its siblings for a single edit (even past the sentinel
+  // on a join). Count logical summary reads as well as layout and clones.
+  {
+    constexpr int rows = 2048, middle = rows/2;
+    const auto taskText = QStringLiteral("item 123 中文 short task");
+    const auto adjacent = QStringLiteral("next task");
+    const auto line = "- [ ] "+taskText+"\n";
+    const auto tasks = line.repeated(middle+1)+"- [x] "+adjacent+"\n"+line.repeated(rows-middle-2);
+    editor->loadFile(tasks, {});
+    enterEditing();
+    auto *document = page->document();
+    const QPointer<QTextList> group = document->begin().textList();
+    const QPointer<QAbstractTextDocumentLayout> projection = document->documentLayout();
+    using Marker = QTextBlockFormat::MarkerType;
+    auto row = [&] { return document->findBlockByNumber(middle); };
+    auto verify = [&](int change, const QString &text, bool checked = false) {
+      const auto here = row();
+      const auto neighbour = document->findBlockByNumber(middle+change+1);
+      if (!group || group->count() != rows+change || document->blockCount() != rows+change ||
+          here.textList() != group || group->item(middle) != here ||
+          group->item(rows+change-1) != document->lastBlock() ||
+          here.text() != text || here.blockFormat().marker() != (checked ? Marker::Checked : Marker::Unchecked) ||
+          (change >= 0 && (neighbour.text() != adjacent || neighbour.blockFormat().marker() != Marker::Checked)))
+        qFatal("single-list command changed unrelated text, list membership or markers");
+    };
+    verify(0, taskText);
+    auto operation = [&](const char *name, int offset, Qt::Key key, int delta, const QString &expected) {
+      QTextCursor caret(row());
+      caret.setPosition(caret.position()+offset);
+      page->setTextCursor(caret);
+      page->alignToViewportTop(caret, page->viewport()->height()/2);
+      app.processEvents();
+      const bool checkbox = key == Qt::Key_unknown;
+      for (int step = 0; step < 4; ++step) {
+        const auto work = frame(name, [&] {
+          if (step)
+            QTest::keyClick(page, step == 2 ? Qt::Key_Y : Qt::Key_Z, Qt::ControlModifier);
+          else if (checkbox) {
+            const auto box = page->cursorRect(QTextCursor(row()));
+            QTest::mouseClick(page->viewport(), Qt::LeftButton, {}, {box.left()-9, box.top()+8});
+          } else
+            QTest::keyClick(page, key);
+        });
+        if (!projection || document->documentLayout() != projection || !page->viewpoint().windowed() ||
+            work.clones || work.history || work.partitions || work.leaves > 32 || work.summaryRows > 8)
+          qFatal("%s step %d processed unrelated rows (%d summaries)", name, step, work.summaryRows);
+        if (step % 2)
+          verify(0, taskText);
+        else {
+          verify(delta, expected, checkbox);
+          if (delta == 1 && row().next().text() != taskText.mid(offset))
+            qFatal("task split lost the suffix");
+        }
+      }
+    };
+    operation("list-type", 5, Qt::Key_X, 0, QString(taskText).insert(5, 'x'));
+    operation("list-backspace", 5, Qt::Key_Backspace, 0, QString(taskText).remove(4, 1));
+    operation("list-split", 5, Qt::Key_Return, 1, taskText.left(5));
+    operation("list-check", 0, Qt::Key_unknown, 0, taskText);
+    operation("list-join", taskText.size(), Qt::Key_Delete, -1, taskText+adjacent);
+  }
+
+  // Reuse the same document across several changes in row count. The
+  // source and body have distinct distances to the untouched suffix.
+  editor->loadFile(body, {});
+  enterEditing();
+  auto *paired = page->document();
+  const auto initial = page->toPlainText();
+  auto rawText = body, rendered = initial;
+  const auto oldRows = paired->blockCount();
+  const auto firstWindows = rawText.indexOf("Windows");
+  const auto firstVisible = initial.indexOf("Windows");
+  const auto firstRow = paired->findBlock(firstVisible).blockNumber();
+  auto section = [&](const char *name, int position, int length, const QString &replacement,
+                     int visibleLength, const QString &visible, int heading, bool enter = false) {
+    const auto raw = frame("section-to-source", [&] { editor->showSource(true); });
+    if (!editor->inSource() || source->toPlainText() != rawText || raw.clones || raw.partitions ||
+        raw.navigationBuilds)
+      qFatal("%s lost the source pairing", name);
+    QTextCursor change(source->document());
+    change.setPosition(position);
+    change.setPosition(position+length, QTextCursor::KeepAnchor);
+    source->setTextCursor(change);
+    if (enter)
+      QTest::keyClick(source, Qt::Key_Return);
+    else
+      source->insertPlainText(replacement);
+    rawText.replace(position, length, replacement);
+    rendered.replace(firstVisible, visibleLength, visible);
+    const auto work = frame(name, [&] { editor->showSource(false); });
+    if (editor->inSource() || page->document() != paired || !page->viewpoint().windowed() ||
+        work.clones || work.history || work.partitions || work.navigationBuilds || work.parse || work.grids > 3)
+      qFatal("%s rebuilt the document or its mirror", name);
+    if (page->toPlainText() != rendered || editor->currentMarkdown() != rawText ||
+        paired->findBlockByNumber(firstRow).blockFormat().headingLevel() != heading ||
+        !boldGap() || !paired->find("保留原始时间顺序").currentList())
+      qFatal("%s changed neighbouring text or structure", name);
+  };
+  section("source-emphasis", firstWindows, 7, "**Windows**", 7, "Windows", 0);
+  if (paired->find("Windows").charFormat().fontWeight() < QFont::Bold)
+    qFatal("inline emphasis was not imported");
+  section("source-plain", firstWindows, 11, "Windows", 7, "Windows", 0);
+  section("source-return", firstWindows+3, 0, "\n", 7, "Win\ndows", 0, true);
+  section("source-paragraph", firstWindows, 8, "Win\n\n新增章节\n\ndows", 8, "Win\n新增章节\ndows", 0);
+  if (paired->blockCount() != oldRows+2)
+    qFatal("paragraph insertion lost rows");
+  section("source-join", firstWindows, 15, "Windows", 13, "Windows", 0);
+  if (paired->blockCount() != oldRows || initial != page->toPlainText())
+    qFatal("joining paragraphs left a phantom row");
+  section("source-heading", firstWindows-2, 0, "## ", 7, "Windows", 2);
+  section("source-heading-level", firstWindows-2, 2, "###", 7, "Windows", 3);
+  const auto headingMarkdown = rawText;
+  section("source-heading-remove", firstWindows-2, 6, "在 ", 7, "Windows", 0);
+  QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
+  if (paired->findBlockByNumber(firstRow).blockFormat().headingLevel() != 3 ||
+      editor->currentMarkdown() != headingMarkdown)
+    qFatal("undo lost the original heading spelling or level");
+  QTest::keyClick(page, Qt::Key_Y, Qt::ControlModifier);
+  if (paired->findBlockByNumber(firstRow).blockFormat().headingLevel() != 0 ||
+      editor->currentMarkdown() != body || page->toPlainText() != initial)
+    qFatal("structural source redo changed untouched content");
+
+  // In a mixed file, ordinary text still has a literal source range.
+  // Start from a fresh load every time: no save or earlier source visit
+  // may hide the cost of the first switch after a body edit.
+  const auto mixed = body + QStringLiteral("\n<ruby>水<rt>みず</rt></ruby>"
+                                           "<span style=\"color:#112233\">原文</span>\n");
+  enum class Edit { None, Erase, Multiple, Emphasis };
+  for (auto operation : {Edit::None, Edit::Erase, Edit::Multiple, Edit::Emphasis}) {
+    editor->loadFile(mixed, {});
+    enterEditing();
+    app.processEvents();
+    auto *same = page->document();
+    if (editor->isPureMarkdown() || editor->inSource() || same->find("水原文").isNull())
+      qFatal("missing mixed Markdown fixture");
+    auto wanted = mixed;
+    const auto windows = same->find("Windows");
+    auto typeAt = [&](int at, Qt::Key key) {
+      QTextCursor c(same);
+      c.setPosition(at);
+      page->setTextCursor(c);
+      const auto keyWork = frame("first-body-key", [&] { QTest::keyClick(page, key); });
+      if (keyWork.clones || keyWork.history || keyWork.partitions || keyWork.grids > 3)
+        qFatal("key before first source activation rebuilt the document");
+    };
+    if (operation == Edit::Erase) {
+      typeAt(windows.selectionStart()+3, Qt::Key_Backspace);
+      wanted.remove(firstWindows+2, 1);
+    } else if (operation == Edit::Multiple) {
+      typeAt(page->toPlainText().lastIndexOf("Windows")+2, Qt::Key_X);
+      wanted.insert(wanted.lastIndexOf("Windows")+2, "x");
+      typeAt(same->find("完整格式").selectionStart()+2, Qt::Key_Z);
+      wanted.insert(wanted.indexOf("完整格式")+2, "z");
+      typeAt(windows.selectionStart()+3, Qt::Key_Delete);
+      wanted.remove(firstWindows+3, 1);
+      typeAt(same->find("复核事件").selectionStart()+1, Qt::Key_Y);
+      wanted.insert(wanted.indexOf("复核事件")+1, "y");
+    } else if (operation == Edit::Emphasis) {
+      page->setTextCursor(windows);
+      const auto styleWork = frame("first-body-bold", [&] {
+        QTest::keyClick(page, Qt::Key_B, Qt::ControlModifier);
+      });
+      if (styleWork.clones || styleWork.history || styleWork.partitions || styleWork.grids > 3)
+        qFatal("emphasis copied unrelated layout damage");
+      wanted.replace(firstWindows, 7, "**Windows**");
+    }
+    const auto textBefore = page->toPlainText();
+    const auto activation = frame("first-to-source", [&] { editor->showSource(true); });
+    if (!editor->inSource() || editor->hasPendingEdits() != (operation != Edit::None) ||
+        activation.clones || activation.history || activation.parse || activation.navigationBuilds ||
+        activation.partitions || same != page->document() || source->toPlainText() != wanted)
+      qFatal("first source activation serialized or changed a mixed document (%d)", int(operation));
+    if (editor->currentMarkdown() != wanted)
+      qFatal("saving a projected edit changed unrelated ruby, CSS or Markdown");
+    const auto back = frame("first-to-body", [&] { editor->showSource(false); });
+    if (back.clones || back.parse || back.partitions || back.navigationBuilds || page->document() != same ||
+        page->toPlainText() != textBefore || !page->viewpoint().windowed())
+      qFatal("mixed body rebuilt on return from source");
+    if (operation == Edit::Erase || operation == Edit::Emphasis) {
+      QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
+      if (editor->currentMarkdown() != mixed)
+        qFatal("body undo after first source visit lost original markup");
+      QTest::keyClick(page, Qt::Key_Y, Qt::ControlModifier);
+      if (editor->currentMarkdown() != wanted || page->toPlainText() != textBefore)
+        qFatal("body redo after first source visit lost projected changes");
+    }
+  }
+  // The source has its own native layout. Zoom with an active reverse
+  // selection and compare each newly exposed row to an independent, fully
+  // highlighted document. Its old offscreen formats must not have changed
+  // until the jump, even if both documents have identical repeated text.
+  const QString zoomSection = "## 标题 Windows\n\n**加粗**、`inline 日本語` 和 [链接](a.md)\n\n"
+                          "```cpp\nint x = 42; // 代码\n```\n\n";
+  const auto raw = zoomSection.repeated(120);
+  editor->loadFile(raw, {});
+  enterEditing();
+  editor->showSource(true);
+  app.processEvents();
+  auto *rawView = dynamic_cast<MarkdownSourceEdit *>(source);
+  if (!rawView || !editor->inSource() || source->toPlainText() != raw)
+    qFatal("missing source zoom fixture");
+  auto *rawDoc = source->document();
+  QTextCursor reverse(rawDoc);
+  reverse.movePosition(QTextCursor::End);
+  reverse.setPosition(0, QTextCursor::KeepAnchor);
+  source->setTextCursor(reverse);
+  source->verticalScrollBar()->setValue(0);
+  app.processEvents();
+  const int remoteRow = rawDoc->blockCount() / 2;
+  const auto distant = rawDoc->findBlockByNumber(remoteRow);
+  const auto oldFormats = distant.layout()->formats();
+  const auto sizeBefore = source->font().pointSizeF();
+  const auto zoomWork = frame("source-zoom-in", [&] { zoomActions.first()->trigger(); });
+  if (oldFormats.isEmpty() || oldFormats != distant.layout()->formats() ||
+      source->font().pointSizeF() <= sizeBefore || zoomWork.highlightRows <= 0 ||
+      zoomWork.highlightRows >= remoteRow || editor->hasPendingEdits())
+    qFatal("source zoom rehighlighted the document or changed the source");
+  QPlainTextEdit reference;
+  reference.setFont(source->font());
+  reference.setPlainText(raw);
+  MarkdownHighlighter syntax(reference.document());
+  syntax.setSourceContrast(true);
+  syntax.refreshTextFormats(source->font().pointSizeF());
+  syntax.rehighlight();
+  auto verifySource = [&] {
+    const auto range = rawView->viewpoint().visibleBlocks();
+    if (range.first >= range.end || editor->hasPendingEdits() ||
+        source->textCursor().anchor() != reverse.anchor() ||
+        source->textCursor().position() != reverse.position() || source->toPlainText() != raw)
+      qFatal("source view lost its selection or altered the document");
+    for (int n = range.first; n < range.end; ++n) {
+      const auto actual = rawDoc->findBlockByNumber(n);
+      const auto expected = reference.document()->findBlockByNumber(n);
+      if (actual.layout()->formats() != expected.layout()->formats())
+        qFatal("stale source highlight after zoom at row %d", n);
+    }
+  };
+  verifySource();
+  const auto jumpWork = frame("source-jump", [&] { source->verticalScrollBar()->setValue(remoteRow); });
+  if (distant.layout()->formats() == oldFormats || jumpWork.highlightRows >= remoteRow)
+    qFatal("source jump failed to refresh only the newly visible rows");
+  verifySource();
+  source->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+  frame("source-resize", [&] { window.resize(825, 665); });
+  verifySource();
+  frame("source-end", [&] {
+    source->verticalScrollBar()->setValue(source->verticalScrollBar()->maximum() - 8);
+  });
+  verifySource();
+  const auto outWork = frame("source-zoom-out", [&] { zoomActions.last()->trigger(); });
+  if (source->font().pointSizeF() != sizeBefore || outWork.highlightRows >= remoteRow)
+    qFatal("source zoom reset lost the original font or scanned all lines");
+  reference.setFont(source->font());
+  syntax.refreshTextFormats(sizeBefore);
+  syntax.rehighlight();
+  verifySource();
+  source->setTextCursor(QTextCursor(distant));
+  frame("source-key", [&] { QTest::keyClick(source, Qt::Key_X); });
+  if (source->toPlainText() != QString(raw).insert(distant.position(), 'x'))
+    qFatal("source editing after zoom used stale positions");
+  QTest::keyClick(source, Qt::Key_Z, Qt::ControlModifier);
+  if (source->toPlainText() != raw || editor->currentMarkdown() != raw)
+    qFatal("source zoom or scrolling polluted undo history");
   return 0;
 }
 } // namespace long_document_probe

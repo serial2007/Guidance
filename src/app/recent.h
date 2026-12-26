@@ -1,4 +1,5 @@
 #pragma once
+#include "storage/preferences.h"
 #include "storage/filelink.h"
 #include "storage/mdstore.h"
 #include "app/tree.h"
@@ -14,7 +15,7 @@ class RecentFiles {
   };
   QList<Record> records;
   QStringList persisted;
-  QSettings &settings;
+  PreferenceStore settings;
   QString group;
   QString directory;
   static constexpr int Limit = 100;
@@ -60,7 +61,7 @@ public:
     return file;
 #endif
   }
-  explicit RecentFiles(QSettings &prefs, const QString &index)
+  explicit RecentFiles(PreferenceStore prefs, const QString &index)
       : settings(prefs), group(index.isEmpty() ? "recentNotebooks" :
                                "recent/" + hash(QFileInfo(index).absoluteFilePath())),
         directory(QFileInfo(index).absolutePath()) {

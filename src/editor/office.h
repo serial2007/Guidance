@@ -5,6 +5,7 @@
 #include "editor/formattoolbar.h"
 #include "document/readings.h"
 #include "editor/exportlayout.h"
+#include "editor/formulalayout.h"
 #include "editor/officecontrols.h"
 #include "editor/grammarcheck.h"
 #include "storage/pdfoutline.h"
@@ -919,10 +920,20 @@ public:
       return src;
     return {};
   }
-  static std::unique_ptr<QTextDocument> exportDocument(QTextDocument *doc, ExportTarget target = ExportTarget::Odt) {
-    auto copy = Markdown::cloneDocument(doc, true);
+  // A source pane can be newer than its hidden rich-text counterpart.
+  // Never switch panes, flush edits or reuse a screen projection for print.
+  std::function<std::unique_ptr<QTextDocument>()> sourceForExport;
+  static std::unique_ptr<QTextDocument> exportDocument(const QTextDocument *doc, ExportTarget target = ExportTarget::Odt) {
+    // Clone the entire logical document, including all offscreen frames.
+    // Only the clone owns a native paper layout. Pending formula estimates
+    // and line boxes from the viewport are deliberately not copied.
+    auto copy = Markdown::cloneDocument(doc);
     copy->setBaseUrl(doc->baseUrl());
+    copy->setProperty("guidanceZoomFactor", ZoomMeta::factor(doc));
+    copy->setProperty("guidanceBasePoints", doc->property("guidanceBasePoints"));
     ExportLayout::resetCanvas(copy.get());
+    copy->setLayoutEnabled(true);
+    FormulaLayout::align(copy.get());
     if (target == ExportTarget::Pdf)
       new ExportLayout::PdfImages(copy->documentLayout());
     else
@@ -930,7 +941,7 @@ public:
     prepareExportResources(copy.get(), target);
     return copy;
   }
-  static bool printPdfScaled(QTextDocument *doc, QPagedPaintDevice &pdf, double scale,
+  static bool printPdfScaled(const QTextDocument *doc, QPagedPaintDevice &pdf, double scale,
                              QList<PdfOutline::Mark> *marks = nullptr) {
     auto copy = exportDocument(doc, ExportTarget::Pdf);
     const int dpi = pdf.logicalDpiY();
@@ -996,7 +1007,7 @@ public:
     }
     return painter.end();
   }
-  static bool exportPdf(QTextDocument *doc, const QString &name, const QPageLayout &layout,
+  static bool exportPdf(const QTextDocument *doc, const QString &name, const QPageLayout &layout,
                         double scale, const QString &title) {
     QTemporaryFile temp;
     if (!temp.open())
@@ -1030,7 +1041,9 @@ public:
       QMessageBox::warning(this, "导出失败", "文件正在使用或不可写：\n" + name);
       return;
     }
-    auto *doc = page->document();
+    const bool formatted = type == "html" || type == "odt" || type == "pdf";
+    auto source = formatted && sourceForExport ? sourceForExport() : nullptr;
+    auto *doc = source ? source.get() : page->document();
     std::unique_ptr<QTextDocument> copy;
     if (type == "html" || type == "odt") {
       copy = exportDocument(doc, type == "html" ? ExportTarget::Html : ExportTarget::Odt);
@@ -1704,8 +1717,8 @@ public:
     size->setEnabled(allowFont);
     if (editingReading()) {
       const auto css = readingStyle();
-      const auto font = readingInput->font();
       const auto &face = readingFace();
+      const auto font = face.font;
       family->present(face.displayName, face.inherited);
       size->present(formatFontSizeValue(font.pointSizeF() / ZoomMeta::factor(page->document())),
                     !css.contains("font-size", Qt::CaseInsensitive));
@@ -1723,7 +1736,8 @@ public:
     lineSpacing->setToolTip(globalSpacing ? "行距（全局默认值）" : "行距（当前段落或选中段落）");
     if (spacingEnabled) {
       const auto b = page->document()->findBlock(c.selectionStart());
-      const double spacing = globalSpacing ? defaultLineSpacing() : LayoutMeta::logicalSpacing(b.blockFormat()).lineHeight();
+      const double spacing = globalSpacing || !LayoutMeta::localLineSpacing(b.blockFormat())
+                                 ? defaultLineSpacing() : LayoutMeta::logicalSpacing(b.blockFormat()).lineHeight();
       const bool inherit = globalSpacing ? paragraphDefault().isEmpty() : !LayoutMeta::localLineSpacing(b.blockFormat());
       lineSpacing->present(Markdown::lineHeightText(spacing > 0 ? spacing : defaultLineSpacing()) + "%", inherit);
     }
@@ -2180,13 +2194,17 @@ public:
         return;
       if (!askScaleDialog("打印比例", "printScale", scale))
         return;
-      printPdfScaled(page->document(), printer(), scale);
+      auto source = sourceForExport ? sourceForExport() : nullptr;
+      printPdfScaled(source ? source.get() : page->document(), printer(), scale);
     });
     printAction->setShortcut(QKeySequence::Print);
     auto *previewAction = file->addAction(image("document-print-preview"), "打印预览", this, [this] {
+      auto source = sourceForExport ? sourceForExport() : nullptr;
       QPrintPreviewDialog preview(&printer(), this);
       connect(&preview, &QPrintPreviewDialog::paintRequested, &preview,
-              [this](QPrinter *device) { printPdfScaled(page->document(), *device, 1.0); });
+              [this, &source](QPrinter *device) {
+                printPdfScaled(source ? source.get() : page->document(), *device, 1.0);
+              });
       preview.exec();
       page->viewport()->update();
     });
@@ -2728,7 +2746,7 @@ public:
         return next;
       };
       if (editingReading() || useDefaults()) {
-        const double current = editingReading() ? readingInput->font().pointSizeF() /
+        const double current = editingReading() ? readingFace().font.pointSizeF() /
             ZoomMeta::factor(page->document()) : defaultPointSize();
         changeFont(true, formatFontSizeValue(qBound(5.0, nextFor(current, up), 200.0)));
         return;

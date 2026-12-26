@@ -8,9 +8,78 @@ static void check(bool ok, const char *what) {
     qFatal("FAIL %s", what);
 }
 
+static void exerciseZoomWrites(const QString &profile) {
+  QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, profile);
+  auto &settings = preferences();
+  auto copy = settings;
+  const QString body = "bodyZoomFactor", source = "sourceZoomFactor";
+  // An ordinary file in place of the profile directory makes writes fail
+  // even on a machine where changing permissions would be ineffective.
+  QFile blocker(QFileInfo(settings.fileName()).absolutePath());
+  check(blocker.open(QIODevice::WriteOnly | QIODevice::NewOnly), "make profile temporarily unavailable");
+  blocker.close();
+  settings.setZoom(false, 1.75);
+  settings.sync();
+  check(copy.value(body).toDouble() == 1.75 && !QFileInfo::exists(settings.fileName()),
+        "a failed write keeps the user's last choice");
+  check(blocker.remove(), "restore profile directory");
+  settings.sync();
+  check(QFileInfo::exists(settings.fileName()), "retry failed write");
+  settings.setValue("other/bodyZoomFactor", 9.);
+  settings.setZoom(false, 1.25);
+  copy.remove(body);
+  check(!settings.contains(body) && copy.value("other/bodyZoomFactor").toDouble() == 9.,
+        "explicit removal follows older queued writes without affecting grouped names");
+  settings.setZoom(false, 2.);
+  copy.setValue(body, 1.5);
+  settings.sync();
+  check(settings.value(body).toDouble() == 1.5, "explicit setting wins over earlier zoom");
+  check(!settings.contains("outside"), "baseline for external setting");
+  QSettings external(settings.fileName(), QSettings::IniFormat);
+  external.setValue(body, 1.625);
+  external.setValue("outside", 42);
+  external.sync();
+  copy.sync();
+  check(settings.value(body).toDouble() == 1.625 && settings.value("outside").toInt() == 42,
+        "sync reloads external preferences");
+  for (int i = 1; i <= 24; ++i) {
+    const bool raw = i % 2;
+    const double value = 1. + i / 32.;
+    settings.setZoom(raw, value);
+    check(copy.value(raw ? source : body).toDouble() == value &&
+          copy.value("outside").toInt() == 42 && !copy.contains("missing") &&
+          copy.value("missing", i).toInt() == i, "immediate read during continuous zoom");
+  }
+  // Deliberately no processEvents, sync or explicit flush after the last step.
+}
+
+static void verifyZoomExit(const QString &profile) {
+  QProcess child;
+  auto env = QProcessEnvironment::systemEnvironment();
+  env.insert("GUIDANCE_PROBE", "preferences-default-probe");
+  env.insert("GUIDANCE_TEST_ZOOM_PROFILE", profile);
+  child.setProcessEnvironment(env);
+  child.setProcessChannelMode(QProcess::ForwardedChannels);
+  child.start(QCoreApplication::applicationFilePath(), QStringList{});
+  check(child.waitForFinished(30000) && child.exitStatus() == QProcess::NormalExit && !child.exitCode(),
+        "zoom writer child exited successfully");
+  QSettings saved(QDir(profile).filePath("Guidance/preferences.ini"), QSettings::IniFormat);
+  check(saved.value("bodyZoomFactor").toDouble() == 1.75 &&
+        saved.value("sourceZoomFactor").toDouble() == 1.71875 &&
+        saved.value("other/bodyZoomFactor").toDouble() == 9. &&
+        saved.value("outside").toInt() == 42, "last body and source zoom persisted on normal exit");
+}
+
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
+  const auto childProfile = qEnvironmentVariable("GUIDANCE_TEST_ZOOM_PROFILE");
+  if (!childProfile.isEmpty()) {
+    exerciseZoomWrites(childProfile);
+    return 0;
+  }
   QTemporaryDir dir;
+  check(dir.isValid(), "temporary preferences directory");
+  verifyZoomExit(dir.path());
   dataDirectory() = dir.path();
   QFile empty(dir.filePath("empty.ini"));
   check(empty.open(QIODevice::WriteOnly), "create existing empty profile");

@@ -1,7 +1,155 @@
 #include "tests/probe.h"
+#include "tests/testfonts.h"
+#include <QPrintPreviewWidget>
 #include <iostream>
 
 namespace export_test {
+
+// The first heading and all complex objects are outside the installed
+// window. A selection spanning pages must not limit a document print.
+static void fullDocument(NotebookWindow &window, WritingPage *page, const QTemporaryDir &root,
+                         const QString &shots) {
+  Editor *editor = nullptr;
+  Office *office = nullptr;
+  for (auto *widget : window.findChildren<QWidget *>()) {
+    if (auto *e = dynamic_cast<Editor *>(widget))
+      editor = e;
+    if (auto *o = dynamic_cast<Office *>(widget))
+      office = o;
+  }
+  if (!editor || !office)
+    qFatal("missing export controls");
+  const auto photo = root.filePath("offscreen.png");
+  QImage image(63, 31, QImage::Format_RGB32);
+  image.fill(QColor("#427ec4"));
+  if (!image.save(photo))
+    qFatal("cannot write offscreen image");
+  const auto filler = QString("One complete paragraph.\n\n").repeated(128);
+  const auto markdown = "# PrintStart\n\n" + filler + "## PrintMiddle\n\n" + filler +
+      "## PrintObjects\n\n| Field | Value |\n| --- | --- |\n| TableTail | Complete |\n\n"
+      "<ruby>明日<rt>あした</rt></ruby>\n\n"
+      "FormulaTail $x^2+17$\n\n![PhotoTail](" + QUrl::fromLocalFile(photo).toString() +
+      ")\n\n```text\nCodeTail\n```\n\n# PrintEnd\n";
+  window.resize(960, 620);
+  editor->load(markdown, "");
+  page->reflowLayout();
+  QApplication::processEvents();
+  auto *doc = page->document();
+  auto selection = doc->find("PrintMiddle");
+  if (!selection.hasSelection())
+    qFatal("missing middle heading");
+  selection.setPosition(3);
+  selection.setPosition(doc->find("PrintMiddle").selectionEnd(), QTextCursor::KeepAnchor);
+  page->setTextCursor(selection);
+  page->alignToViewportTop(selection, page->viewport()->height()/2);
+  QApplication::processEvents();
+  auto *layout = doc->documentLayout();
+  auto *screen = dynamic_cast<Rendering::ViewportLayout *>(layout);
+  if (page->wantsWindow() && !screen)
+    qFatal("missing windowed layout for export");
+  const auto band = screen ? screen->blocks() : Rendering::BlockRange{};
+  const auto measured = screen ? screen->measuredCount() : 0;
+  if (screen && (!band.first || !band.contains(selection.blockNumber()) ||
+                 band.end >= doc->find("PrintObjects").blockNumber()))
+    qFatal("export objects must be outside the installed window (%d-%d)", band.first, band.end);
+  const auto text = doc->toRawText();
+  const int revision = doc->revision();
+  const int scroll = page->verticalScrollBar()->value();
+  const auto caret = page->cursorRect();
+  auto checkActive = [&] {
+    if (page->document() != doc || doc->documentLayout() != layout ||
+        doc->revision() != revision || doc->toRawText() != text ||
+        page->textCursor().anchor() != selection.anchor() ||
+        page->textCursor().position() != selection.position() ||
+        page->verticalScrollBar()->value() != scroll || page->cursorRect() != caret ||
+        (screen && (screen->blocks().first != band.first || screen->blocks().end != band.end ||
+                    screen->measuredCount() != measured)))
+      qFatal("export disturbed document, selection, caret or projected blocks");
+  };
+  auto paper = Office::exportDocument(doc, Office::ExportTarget::Pdf);
+  ExportLayout::paginate(paper.get(), QSizeF(520, 660));
+  const auto table = paper->find("TableTail");
+  const auto reading = paper->find("明日");
+  const auto code = paper->find("CodeTail");
+  if (dynamic_cast<Rendering::ViewportLayout *>(paper->documentLayout()) ||
+      paper->toRawText() != text || paper->pageCount() < 4 ||
+      !table.currentTable() || !Markdown::code(code.block()) ||
+      Ruby::rows(reading.blockFormat()).isEmpty() ||
+      !paper->documentLayout()->blockBoundingRect(paper->lastBlock()).isValid())
+    qFatal("incomplete paper document: pages %d table %d code %d reading %d",
+           paper->pageCount(), !!table.currentTable(), Markdown::code(code.block()),
+           int(Ruby::rows(reading.blockFormat()).size()));
+  checkActive();
+  auto web = Office::exportDocument(doc, Office::ExportTarget::Html);
+  const auto html = Ruby::toHtml(web.get());
+  if (!html.contains("PrintStart") || !html.contains("PrintEnd") || !html.contains("TableTail") ||
+      !html.contains("CodeTail") || !html.contains("あした") ||
+      !html.contains("data:image/png;base64,") || !html.contains("offscreen.png"))
+    qFatal("incomplete HTML from windowed document");
+  auto odt = Office::exportDocument(doc);
+  if (odt->toRawText() != text || Markdown::tables(odt.get()).size() != 1)
+    qFatal("incomplete ODT export source");
+  checkActive();
+  QPrinter printer(QPrinter::HighResolution);
+  printer.setOutputFormat(QPrinter::PdfFormat);
+  printer.setOutputFileName(root.filePath("print.pdf"));
+  QList<PdfOutline::Mark> marks;
+  if (!Office::printPdfScaled(doc, printer, 1., &marks) || marks.size() != 4 ||
+      marks.first().page != 0 || marks[1].page <= 0 || marks.last().page <= marks[1].page)
+    qFatal("incomplete print pagination");
+  checkActive();
+  QFile pdf(root.filePath("complete.pdf"));
+  if (!Office::exportPdf(doc, pdf.fileName(), printer.pageLayout(), 1., "Full") ||
+      !pdf.open(QIODevice::ReadOnly))
+    qFatal("cannot save full PDF");
+  const auto bytes = pdf.readAll();
+  if (bytes.count("/Dest [") != 4 || !bytes.contains("/Subtype /Image") || !bytes.contains("/ca 0"))
+    qFatal("PDF lacks offscreen heading, photo or transparent formula text");
+  if (!shots.isEmpty()) {
+    QFile::copy(pdf.fileName(), QDir(shots).filePath("complete.pdf"));
+    QFile::copy(printer.outputFileName(), QDir(shots).filePath("print.pdf"));
+  }
+  checkActive();
+  int previewPages = 0;
+  for (auto *action : window.findChildren<QAction *>()) {
+    if (action->text() != "打印预览")
+      continue;
+    QTimer::singleShot(0, &window, [&] {
+      auto *dialog = qobject_cast<QPrintPreviewDialog *>(QApplication::activeModalWidget());
+      if (!dialog)
+        qFatal("missing print preview dialog");
+      auto *preview = dialog->findChild<QPrintPreviewWidget *>();
+      if (preview)
+        previewPages = preview->pageCount();
+      dialog->reject();
+    });
+    action->trigger();
+    break;
+  }
+  if (previewPages < 4)
+    qFatal("print preview has only %d pages", previewPages);
+  checkActive();
+  editor->showSource(true);
+  auto *source = office->activeDocument();
+  if (!editor->inSource() || source == doc || !source->toPlainText().contains("PrintEnd"))
+    qFatal("source pane not loaded");
+  QTextCursor edit(source);
+  edit.movePosition(QTextCursor::End);
+  edit.insertText("\n\n# UnsavedSourceTail\n");
+  const auto raw = source->toRawText();
+  const auto sourceRevision = source->revision();
+  auto snapshot = office->sourceForExport();
+  if (!snapshot || snapshot->find("UnsavedSourceTail").isNull() ||
+      snapshot->find("PrintStart").isNull() || !editor->inSource() ||
+      source->revision() != sourceRevision || raw != source->toRawText())
+    qFatal("source export must include unsaved source without switching or rewriting the pane");
+  auto sourcePaper = Office::exportDocument(snapshot.get(), Office::ExportTarget::Pdf);
+  ExportLayout::paginate(sourcePaper.get(), QSizeF(520, 660));
+  if (Ruby::rows(sourcePaper->find("明日").blockFormat()).isEmpty() ||
+      sourcePaper->find("UnsavedSourceTail").isNull())
+    qFatal("missing source-mode reading or unsaved heading");
+}
+
 int run(int argc, char **argv) {
   QTemporaryDir root;
   qputenv("XDG_CONFIG_HOME", root.path().toUtf8());
@@ -9,6 +157,7 @@ int run(int argc, char **argv) {
   QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
   QApplication app(argc, argv);
   dataDirectory() = root.path();
+  TestFonts().apply();
   {
     const auto path = root.filePath("关于同步.v2.md");
     if (!MdStore::writeBytes(path, "test"))
@@ -153,7 +302,20 @@ int run(int argc, char **argv) {
     QTextDocument math;
     QTextCursor c(&math);
     c.insertText("Inline ");
-    c.insertImage(Formula::makeFormat("x^2", false, 13, 1));
+    // The screen can still have approximate geometry from deferred
+    // formula loading. Printing must resolve it on the clone only.
+    auto estimate = Formula::makeFormat("x^2", false, 13, 1);
+    const auto exactWidth = estimate.width();
+    estimate.setProperty(FormulaMeta::WidthAt10, 2.);
+    estimate.setWidth(3.);
+    c.insertImage(estimate);
+    auto exact = Office::exportDocument(&math, Office::ExportTarget::Pdf);
+    auto formula = exact->begin().begin();
+    ++formula;
+    if (formula.atEnd() ||
+        qAbs(formula.fragment().charFormat().toImageFormat().width() - exactWidth) > .01 ||
+        c.charFormat().toImageFormat().width() != 3.)
+      qFatal("paper formula did not resolve its intrinsic geometry independently");
     c.insertText(" after");
     c.insertBlock();
     auto fraction = Formula::makeFormat(R"(\frac{\alpha_1}{b+2})", true, 22, 1);
@@ -193,6 +355,7 @@ int run(int argc, char **argv) {
         qFatal("missing PDF navigation or images");
     }
   }
+  fullDocument(window, page, root, shots);
   std::cerr << "ok\n";
   return 0;
 }

@@ -98,7 +98,7 @@ inline void addSelection(QRegion &area, const QTextBlock &block, QPointF start,
   const auto origin = start - QPointF(first.cursorToX(0), first.y());
   const auto *window = dynamic_cast<const Rendering::ViewportLayout *>(block.document()->documentLayout());
   const int step = window ? window->step(block.blockNumber()) : LayoutMeta::bodyStep(block);
-  const auto grid = Ruby::rows(block.blockFormat());
+  const auto grid = window ? window->readingRows(block.blockNumber()) : Ruby::rows(block.blockFormat());
   const int stop = onlyLine < 0 ? layout->lineCount() : onlyLine + 1;
   for (int i = qMax(0, onlyLine); i < stop; ++i) {
     const auto line = layout->lineAt(i);

@@ -1,5 +1,6 @@
 #include "tests/probe.h"
 #include <QtTest/QTest>
+#include <QProgressBar>
 
 namespace search_probe {
 static void check(bool ok, const char *message) {
@@ -391,24 +392,46 @@ int run(int argc, char **argv) {
     const auto redo = page->history.canRedo();
     needle->setText("key");
     value->setText("other");
-    bool canceled = false;
-    QTimer::singleShot(0, &window, [&] {
-      if (auto *p = window.findChild<QProgressDialog *>("guidanceBatchProgress")) {
-        canceled = p->isVisible();
-        p->cancel();
-      }
-    });
-    click("全部替换");
-    app.processEvents();
-    const auto now = raw ? source->textCursor() : page->textCursor();
-    check(canceled && notice->text().contains("已取消"), "cancel visible replacement progress");
-    check(doc->revision() == revision && doc->toRawText() == text && editor->currentMarkdown() == old &&
-          now.anchor() == range.anchor() && now.position() == range.position() && !editor->hasPendingEdits() &&
-          page->history.canUndo() == undo && page->history.canRedo() == redo, "cancel preserves document state");
+    const int expectedAnchor = range.anchor(), expectedPosition = range.position();
+    for (bool atEnd : {false, true}) {
+      bool canceled = false;
+      QTimer::singleShot(0, &window, [&] {
+        if (auto *p = window.findChild<QProgressDialog *>("guidanceBatchProgress")) {
+          if (!atEnd) {
+            canceled = p->isVisible();
+            p->cancel();
+            return;
+          }
+          // Cancel at the final checkpoint, after all hits have been found
+          // but before the transaction is allowed to publish any changes.
+          auto *bar = p->findChild<QProgressBar *>();
+          check(bar, "replacement progress bar");
+          QObject::connect(bar, &QProgressBar::valueChanged, p, [&, p](int n) {
+            if (n == p->maximum()) {
+              canceled = p->isVisible();
+              p->cancel();
+            }
+          }, Qt::QueuedConnection);
+        }
+      });
+      click("全部替换");
+      app.processEvents();
+      const auto now = raw ? source->textCursor() : page->textCursor();
+      check(canceled && notice->text().contains("已取消"), "cancel visible replacement progress");
+      check(doc->revision() == revision && doc->toRawText() == text && editor->currentMarkdown() == old &&
+            now.anchor() == expectedAnchor && now.position() == expectedPosition && !editor->hasPendingEdits() &&
+            page->history.canUndo() == undo && page->history.canRedo() == redo, "cancel preserves document state");
+    }
     click("全部替换");
     check(doc->toPlainText().count("other") == 2000 && !doc->toPlainText().contains("key"), "large replacement");
+    const auto replacedText = doc->toRawText(), replacedMarkdown = editor->currentMarkdown();
     action("撤销");
     check(doc->toRawText() == text && editor->currentMarkdown() == old, "replacement undo is atomic");
+    action("重做");
+    check(doc->toRawText() == replacedText && editor->currentMarkdown() == replacedMarkdown,
+          "replacement redo is atomic");
+    action("撤销");
+    check(doc->toRawText() == text && editor->currentMarkdown() == old, "replacement second undo is atomic");
   }
   editor->showSource(true);
   window.activateWindow();

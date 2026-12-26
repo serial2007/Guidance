@@ -133,6 +133,10 @@ int run(int argc, char **argv) {
       const auto b = doc->find(name).block();
       if (!b.isValid())
         qFatal("missing %s", name);
+      const auto rows = page->viewpoint().visibleBlocks();
+      if (page->viewpoint().windowed() && (!rows.contains(b.blockNumber()) ||
+          (Markdown::code(b) && !rows.contains(b.blockNumber()+1))))
+        page->alignToViewportTop(QTextCursor(b), 32);
       const auto next = Markdown::code(b) ? baseline(b.next(), 0) : baseline(b, 1);
       gaps[name] = next - baseline(b, 0);
     }
@@ -168,7 +172,10 @@ int run(int argc, char **argv) {
       qFatal("fractional spacing lost for %s", qPrintable(it.key()));
   for (const auto *name : {"sample", "bullet", "cell", "firstCode", "longCode"}) {
     page->setTextCursor(doc->find(name));
-    if (spacing->currentText() != "112.5%" || LayoutMeta::logicalSpacing(page->textCursor().blockFormat()).lineHeight() != 112.5)
+    const auto target = page->textCursor().block();
+    if (page->viewpoint().windowed() && !page->viewpoint().visibleBlocks().contains(target.blockNumber()))
+      page->alignToViewportTop(QTextCursor(target), 20);
+    if (spacing->currentText() != "112.5%" || LayoutMeta::logicalSpacing(page->viewpoint().displayBlockFormat(target)).lineHeight() != 112.5)
       qFatal("incorrect toolbar height for %s", name);
   }
   const auto rich = RichDocument::write(doc);

@@ -72,6 +72,10 @@ inline int extent(QTextBlock first, int end) {
   if (!first.isValid())
     return 0;
   const auto *list = first.textList();
+  // A cell paragraph has its own text range. Never include the mutable
+  // table boundary or copy the enclosing grid into a text undo record.
+  if (!list && end < first.position()+first.length() && QTextCursor(first).currentTable())
+    return 1;
   int count = 0;
   for (auto b = first; b.isValid(); b = b.next()) {
     if (b.textList() != list || QTextCursor(b).currentFrame() != b.document()->rootFrame() ||
@@ -88,16 +92,28 @@ inline bool sameGroup(QTextBlock old, int before, QTextBlock now, int after) {
       old.position() != now.position() ||
       old.document()->blockCount() - before != now.document()->blockCount() - after)
     return false;
+  const auto *left = QTextCursor(old).currentTable();
+  const auto *right = QTextCursor(now).currentTable();
+  if (left || right) {
+    if (!left || !right || before != 1 || after != 1 ||
+        left->firstPosition() != right->firstPosition() || left->rows() != right->rows() ||
+        left->columns() != right->columns() || left->format() != right->format())
+      return false;
+    const auto a = left->cellAt(old.position()), b = right->cellAt(now.position());
+    return a.isValid() && b.isValid() && a.row() == b.row() && a.column() == b.column() &&
+           a.rowSpan() == b.rowSpan() && a.columnSpan() == b.columnSpan() && a.format() == b.format();
+  }
   const auto *a = old.textList(), *b = now.textList();
   if (!a || !b)
     return a == b;
-  return a->format() == b->format() && a->itemNumber(old) == b->itemNumber(now) &&
+  const int index = ListMarkers::rank(a, old);
+  return index >= 0 && a->format() == b->format() && index == ListMarkers::rank(b, now) &&
          a->count() - before == b->count() - after;
 }
 
-// Qt may report the separator after the last list item as part of a
-// renumbering. Exclude that separator only when the following root paragraph
-// is the same on both sides, including its implicit character style.
+// Qt's format damage can extend to the beginning of the next paragraph,
+// including either edge of a list. Keep that neighbour out of the edit only
+// when its root membership, style and implicit character format still match.
 inline void normalizeExtent(QTextBlock old, int &oldEnd, QTextBlock now, int &newEnd) {
   // Format damage can include Qt's unselectable final sentinel. A range
   // ending there still belongs to the last paragraph on each side.
@@ -105,17 +121,32 @@ inline void normalizeExtent(QTextBlock old, int &oldEnd, QTextBlock now, int &ne
     --oldEnd;
   if (now.isValid() && newEnd == now.document()->characterCount())
     --newEnd;
-  if (!old.isValid() || !now.isValid() || !old.textList() || !now.textList() ||
-      oldEnd <= old.position() || newEnd <= now.position())
+  if (!old.isValid() || !now.isValid() ||
+      oldEnd < old.position()+old.length() || newEnd < now.position()+now.length())
     return;
   const auto a = old.document()->findBlock(oldEnd), b = now.document()->findBlock(newEnd);
-  if (a.isValid() && b.isValid() && a.position() == oldEnd && b.position() == newEnd &&
-      !a.textList() && !b.textList() &&
-      a.previous().textList() == old.textList() && b.previous().textList() == now.textList() &&
+  if (!a.isValid() || !b.isValid() || a.position() != oldEnd || b.position() != newEnd ||
+      a.previous().textList() != old.textList() || b.previous().textList() != now.textList() ||
+      bool(old.textList()) != bool(now.textList()))
+    return;
+  auto left = a.blockFormat(), right = b.blockFormat();
+  if (old.textList()) {
+    if (a.textList() || b.textList()) return;
+  } else {
+    // A heading split can announce both headings plus the separator before
+    // a task list. Never drop an actual list edit or a nested continuation.
+    const auto *x = a.textList(), *y = b.textList();
+    if (!x || !y || x->item(0) != a || y->item(0) != b ||
+        x->count() != y->count() || x->format() != y->format())
+      return;
+    // Object indices are local to the live and mirror documents.
+    left.setObjectIndex(-1);
+    right.setObjectIndex(-1);
+  }
+  if (left == right && a.text() == b.text() &&
       QTextCursor(a).currentFrame() == old.document()->rootFrame() &&
       QTextCursor(b).currentFrame() == now.document()->rootFrame() &&
-      a.blockFormat() == b.blockFormat() && QTextCursor(a).blockCharFormat() == QTextCursor(b).blockCharFormat() &&
-      a.text() == b.text()) {
+      QTextCursor(a).blockCharFormat() == QTextCursor(b).blockCharFormat()) {
     --oldEnd;
     --newEnd;
   }
@@ -185,6 +216,58 @@ public:
   using Version = SourceEdit::Version;
   std::function<std::optional<Version>(const Version &, int, int)> swapVersion;
 private:
+  // Dragging a divider changes table properties, never the cell text.
+  // Capture just the affected properties. Object numbers belong to the
+  // destination document, so resolve every table by its first cell.
+  struct GridTarget {
+    int block = -1, row = -1, rows = 0, columns = 0;
+    QTextTable *resolve(QTextDocument *document) const {
+      if (!document || block < 0 || block >= document->blockCount()) return nullptr;
+      const auto first = document->findBlockByNumber(block);
+      auto *table = QTextCursor(first).currentTable();
+      return table && table->firstPosition() == first.position() &&
+             table->rows() == rows && table->columns() == columns && row < rows ? table : nullptr;
+    }
+  } grid;
+  struct GridState {
+    GridTarget target;
+    QTextTableFormat format;
+    QList<QPair<int,QTextTableCellFormat>> cells;
+    GridState(GridTarget where, QTextTable *table) : target(where) {
+      if (target.row < 0) {
+        format = table->format();
+        return;
+      }
+      for (int col = 0; col < target.columns; ++col) {
+        const auto cell = table->cellAt(target.row, col);
+        if (cell.column() == col && cell.rowSpan() == 1)
+          cells.append({col, cell.format().toTableCellFormat()});
+      }
+    }
+    void restore(QTextDocument *document) const {
+      auto *table = target.resolve(document);
+      Q_ASSERT(table);
+      if (!table) return;
+      if (target.row < 0) {
+        auto f = format;
+        f.setObjectIndex(table->format().objectIndex());
+        table->setFormat(f);
+        return;
+      }
+      auto cursor = table->firstCursorPosition();
+      cursor.beginEditBlock();
+      for (const auto &[col, old] : cells) {
+        auto cell = table->cellAt(target.row, col);
+        auto f = cell.format().toTableCellFormat();
+        for (int prop : {QTextFormat::TableCellTopPadding, QTextFormat::TableCellBottomPadding}) {
+          if (old.hasProperty(prop)) f.setProperty(prop, old.property(prop));
+          else f.clearProperty(prop);
+        }
+        if (f != cell.format()) cell.setFormat(f);
+      }
+      cursor.endEditBlock();
+    }
+  };
   struct State {
     int block; // -1 for a whole document (frames, lists, checkpoints)
     int count, replaceCount;
@@ -196,6 +279,7 @@ private:
     SourceFormat::Origins origins;
     std::optional<QTextCharFormat> typingFormat;
     int literalStart = -1, delimiterWidth = 0;
+    int readingBase = -1;
     std::optional<Version> version;
     std::optional<Version> serialized;
     struct Item {
@@ -210,6 +294,13 @@ private:
     // A synchronized editing session may touch non-adjacent paragraphs.
     // They share a history boundary, but not a contiguous Qt edit block.
     std::shared_ptr<const std::vector<State>> siblings;
+    std::shared_ptr<const GridState> geometry;
+
+    static State shape(GridTarget target, QTextTable *table, int anchor, int pos) {
+      State result{target.block, 1, 1, {}, {}, {}, anchor, pos};
+      result.geometry = std::make_shared<GridState>(target, table);
+      return result;
+    }
 
     static QTextCursor range(QTextDocument *doc, int block, int count) {
       QTextCursor c(doc);
@@ -241,6 +332,8 @@ private:
               first.blockCharFormat(), anchor, pos, Markdown::LeadingList::capture(first.block())};
     }
     void restore(QTextDocument *doc) const {
+      if (geometry)
+        return geometry->restore(doc);
       auto c = range(doc, block, replaceCount);
       const int index = c.blockFormat().objectIndex();
       c.beginEditBlock();
@@ -332,14 +425,22 @@ private:
     }
   };
   std::weak_ptr<Deferred> pending;
-  bool writableMirror(int block, int before, int after) {
+  bool writableMirror(int block, int before, int after, const State *prior = nullptr) {
     if (mirror.use_count() == 1)
       return true;
     const auto snapshot = pending.lock();
     if (!snapshot || snapshot->original != mirror || mirror.use_count() != 2 ||
         block < 0)
       return false;
-    snapshot->remember(block, before, after);
+    if (prior && prior->geometry) {
+      // Repeated positions of one drag share the same original dimensions.
+      auto &log = snapshot->inverse;
+      if (log.empty() || !log.back().geometry || log.back().block != block ||
+          log.back().geometry->target.row != prior->geometry->target.row)
+        log.push_back(*prior);
+    } else {
+      snapshot->remember(block, before, after);
+    }
     return true;
   }
   EditHistory::SourceLines sourceLines;
@@ -348,7 +449,17 @@ private:
   bool newCommand = true, restoring = false;
   bool resizing = false, resizeRecorded = false;
   bool viewZoom = false, preediting = false, swappingLayout = false, projecting = false;
-  int insertionPoint = -1;
+  struct Typing { int first = -1, erased = 0; };
+  Typing typing;
+  struct ListRestore {
+    int start = -1, removed = 0, characters = 0, expectedBlocks = 0;
+  } listRestore;
+  struct FormatRange { int first = -1, end = -1; };
+  FormatRange formatRange;
+  struct Section {
+    const QTextDocument *replacement = nullptr;
+    int start = 0, removed = 0, characters = 0, blocks = 0;
+  } section;
 
   void sync() {
     LayoutTrace::Timer mirrorTime(&LayoutTrace::Sample::history);
@@ -366,7 +477,9 @@ private:
     const bool source = !sourceLines.isEmpty();
     if (restoring || swappingLayout || (!mirror && !source))
       return;
-    narrowInsertion(pos, removed, added);
+    narrowSection(pos, removed, added);
+    narrowFormat(pos, removed, added);
+    narrowTyping(pos, removed, added);
     // The mirror stores logical content. Replaying an old fragment already
     // reapplies the current zoom in afterUndoRedo. Keep native cleanup live.
     if (doc->availableUndoSteps() > 256 && !cleanup.isActive())
@@ -383,6 +496,31 @@ private:
       notify();
       return;
     }
+    if (!projecting && gridChange(removed, added)) {
+      auto *old = grid.resolve(mirror.get());
+      auto *now = grid.resolve(doc);
+      if (old && now) {
+        auto prior = State::shape(grid, old, pos, pos);
+        if (!automatic && !resizeRecorded) {
+          prior.origins = origins;
+          prior.serialized = serialized;
+          prior.view = doc->documentLayout();
+          past.append(prior);
+          if (past.size() > undoLimit) past.removeFirst();
+          resizeRecorded = true;
+        }
+        if (!automatic) {
+          serialized.reset();
+          future.clear();
+        }
+        if (writableMirror(grid.block, 1, 1, &prior))
+          GridState(grid, now).restore(mirror.get());
+        else
+          sync();
+        notify();
+        return;
+      }
+    }
     const auto before = source ? QTextBlock() : mirror->findBlock(pos);
     const auto after = doc->findBlock(pos);
     // A split, join or paste replaces a contiguous run of paragraphs.
@@ -393,7 +531,7 @@ private:
     const int newCount = EditHistory::extent(after, newEnd);
     const int oldCount = source ? int(sourceLines.size()) - doc->blockCount() + newCount
                                 : EditHistory::extent(before, oldEnd);
-    const bool local = !resizing && oldCount > 0 && newCount > 0 &&
+    const bool local = (!resizing || grid.block < 0) && oldCount > 0 && newCount > 0 &&
         (source || EditHistory::sameGroup(before, oldCount, after, newCount));
     const int block = local ? after.blockNumber() : -1;
     if (!automatic && !projecting) {
@@ -501,31 +639,109 @@ public:
   bool displayChange(int removed, int added) const {
     return !EditHistory::needsMirror(viewZoom || preediting, automatic, removed == added);
   }
-  [[nodiscard]] auto expectInsertion(int at) {
-    return QScopedValueRollback<int>(insertionPoint, at);
+  // The source view has already verified both complete paragraph runs.
+  // A QTextLayout update can be folded into the next contentsChange. Check
+  // the real splice before attributing that unrelated damage to the edit.
+  [[nodiscard]] auto expectSection(const QTextCursor &range, const QTextDocument &replacement) {
+    Section expected;
+    if (range.document() == doc && range.hasSelection() && !range.hasComplexSelection()) {
+      const auto first = doc->findBlock(range.selectionStart()), last = doc->findBlock(range.selectionEnd());
+      if (first.position() == range.selectionStart() && last.position()+last.length()-1 == range.selectionEnd())
+        expected = {&replacement, first.position(), range.selectionEnd()-first.position(),
+                    doc->characterCount(), doc->blockCount()-(last.blockNumber()-first.blockNumber()+1)};
+    }
+    return QScopedValueRollback<Section>(section, expected);
+  }
+  void narrowSection(int &pos, int &removed, int &added) const {
+    const auto *next = section.replacement;
+    if (!next || restoring || automatic || !doc || pos > section.start ||
+        pos+removed < section.start+section.removed)
+      return;
+    const int length = next->characterCount()-1;
+    if (added-removed != length-section.removed ||
+        doc->characterCount() != section.characters+length-section.removed ||
+        doc->blockCount() != section.blocks+next->blockCount())
+      return;
+    // Before the viewport invalidates old glyphs only read logical blocks.
+    auto live = doc->findBlock(section.start);
+    if (live.position() != section.start)
+      return;
+    for (auto b = next->begin(); b.isValid(); b = b.next(), live = live.next())
+      if (!live.isValid() || live.text() != b.text())
+        return;
+    pos = section.start;
+    removed = section.removed;
+    added = length;
+  }
+  // Reading and emphasis commands change only character formats inside their selection.
+  // The projection may have dirtied unrelated QTextLayout ranges since the
+  // last edit. Never include that display damage in the undo fragment.
+  [[nodiscard]] auto expectFormat(const QTextCursor &range) {
+    const bool valid = range.document() == doc && range.hasSelection() && !range.hasComplexSelection();
+    return QScopedValueRollback<FormatRange>(formatRange, valid
+        ? FormatRange{range.selectionStart(), range.selectionEnd()} : FormatRange{});
+  }
+  [[nodiscard]] auto expectReading(const QTextCursor &range) { return expectFormat(range); }
+  void narrowFormat(int &pos, int &removed, int &added) const {
+    if (formatRange.first < 0 || removed != added || restoring || automatic)
+      return;
+    const int first = qMax(pos, formatRange.first);
+    const int end = qMin(pos + removed, formatRange.end);
+    if (first < end) {
+      pos = first;
+      removed = added = end - first;
+    }
+  }
+  [[nodiscard]] auto expectTyping(int at, int erased = 0) {
+    return QScopedValueRollback<Typing>(typing, Typing{at, erased});
   }
   // Qt may coalesce the last setFormats() damage with the next keystroke.
-  // Accept a smaller history range only for a known insertion and only
-  // after matching both sides against the pre-edit logical paragraph.
-  void narrowInsertion(int &pos, int &removed, int &added) const {
-    const int at = insertionPoint, length = added-removed;
-    if (at < 0 || at < pos || at > pos+removed || !removed || length <= 0 ||
+  // Restrict a known insertion or erasure only after
+  // verifying both unchanged sides against the pre-edit logical paragraph.
+  void narrowTyping(int &pos, int &removed, int &added) const {
+    // Qt dirties every sibling when a list item is split, joined or
+    // reformatted. State::restore owns one contiguous edit block. Only
+    // accept that smaller range when both document deltas match it.
+    if (restoring && listRestore.start >= 0) {
+      const auto &r = listRestore;
+      const int delta = doc->characterCount() - r.characters;
+      if (pos <= r.start && pos+removed >= r.start+r.removed &&
+          added-removed == delta && r.removed+delta >= 0 && doc->blockCount() == r.expectedBlocks) {
+        pos = r.start;
+        removed = r.removed;
+        added = r.removed+delta;
+      }
+      return;
+    }
+    const int at = typing.first, erased = typing.erased, length = added-removed;
+    if (at < 0 || at < pos || at+erased > pos+removed || !removed ||
+        (erased ? length != -erased : length <= 0) ||
         !doc || !mirror || restoring || automatic || doc->characterCount()-mirror->characterCount() != length)
       return;
-    const auto old = mirror->findBlock(at), first = doc->findBlock(at), last = doc->findBlock(at+length);
-    if (!old.isValid() || !first.isValid() || !last.isValid() || first.position() != old.position() ||
-        first.blockNumber() != old.blockNumber() ||
-        doc->blockCount()-mirror->blockCount() != last.blockNumber()-first.blockNumber() ||
-        last.position()+last.length() != old.position()+old.length()+length)
+    const auto old = mirror->findBlock(at), tail = mirror->findBlock(at+erased);
+    const auto first = doc->findBlock(at), last = doc->findBlock(at+erased+length);
+    if (!old.isValid() || !tail.isValid() || !first.isValid() || !last.isValid() ||
+        first.position() != old.position() || first.blockNumber() != old.blockNumber())
       return;
-    const auto original = old.text(), left = first.text(), right = last.text();
+    // List renumbering can report damage beyond the final sentinel. A
+    // separator deletion must join exactly two items of the same list.
+    if (old != tail && (erased != 1 || old.next() != tail || at != old.position()+old.length()-1 ||
+        !old.textList() || old.textList() != tail.textList() || !first.textList()))
+      return;
+    if (doc->blockCount()-mirror->blockCount() !=
+            (last.blockNumber()-first.blockNumber())-(tail.blockNumber()-old.blockNumber()) ||
+        last.position()+last.length() != tail.position()+tail.length()+length)
+      return;
+    const auto original = old.text(), suffix = old == tail ? original : tail.text();
+    const auto left = first.text(), right = first == last ? left : last.text();
     const int k = at-old.position();
     if (QStringView(original).first(k) != QStringView(left).first(k) ||
-        QStringView(original).sliced(k) != QStringView(right).sliced(at+length-last.position()))
+        QStringView(suffix).sliced(at+erased-tail.position()) !=
+            QStringView(right).sliced(at+erased+length-last.position()))
       return;
     pos = at;
-    removed = 0;
-    added = length;
+    removed = erased;
+    added = length+erased;
   }
   // setDocumentLayout announces the existing contents to the new layout
   // as a full insertion. No characters have been added to the document.
@@ -586,6 +802,15 @@ public:
       if (doc && !restoring)
         doc->clearUndoRedoStacks();
     });
+  }
+  [[nodiscard]] auto expectGrid(QTextTable *table, int row) {
+    GridTarget target;
+    if (table && table->document() == doc && (resizing || automatic))
+      target = {table->firstCursorPosition().blockNumber(), row, table->rows(), table->columns()};
+    return QScopedValueRollback<GridTarget>(grid, target);
+  }
+  bool gridChange(int removed, int added) const {
+    return grid.block >= 0 && removed == added && (resizing || restoring || automatic);
   }
   void setResizing(bool active) {
     resizing = active;
@@ -652,10 +877,15 @@ public:
     newCommand = true;
     notify();
   }
-  void setUndoSelection(int anchor, int pos) {
+  int readingBase(bool redo) const {
+    const auto &stack = redo ? future : past;
+    return stack.isEmpty() ? -1 : stack.constLast().readingBase;
+  }
+  void setUndoSelection(int anchor, int pos, int readingBase = -1) {
     if (!past.isEmpty()) {
       past.last().anchor = anchor;
       past.last().position = pos;
+      past.last().readingBase = readingBase;
     }
   }
   void setUndoMarkup(int start, int end, int width = 0) {
@@ -691,8 +921,14 @@ public:
         if (!first.textList() || EditHistory::extent(first, last.position()) != target.replaceCount)
           return false;
       }
-      inverse = State::capture(doc, target.block, cursor.anchor(), cursor.position(),
-                               target.replaceCount, target.count);
+      if (target.geometry) {
+        auto *table = target.geometry->target.resolve(doc);
+        if (!table) return false;
+        inverse = State::shape(target.geometry->target, table, cursor.anchor(), cursor.position());
+      } else {
+        inverse = State::capture(doc, target.block, cursor.anchor(), cursor.position(),
+                                 target.replaceCount, target.count);
+      }
       if (target.siblings) {
         auto others = std::make_shared<std::vector<State>>();
         others->reserve(target.siblings->size());
@@ -703,6 +939,7 @@ public:
         }
         inverse.siblings = std::move(others);
       }
+      inverse.readingBase = target.readingBase;
       inverse.origins = origins;
       inverse.view = doc->documentLayout();
       inverse.serialized = serialized;
@@ -725,16 +962,23 @@ public:
       }
     }
     origins = state.origins;
-    if (to.size() > (redo ? undoLimit : redoLimit))
-      to.removeFirst();
     const bool sameView = state.view && state.view == doc->documentLayout();
     auto restore = [&](const State &part) {
+      QScopedValueRollback<GridTarget> scope(grid, part.geometry ? part.geometry->target : GridTarget{});
+      ListRestore range;
+      if (!part.items.isEmpty()) {
+        const auto c = State::range(doc, part.block, part.replaceCount);
+        range = {c.selectionStart(), c.selectionEnd()-c.selectionStart(), doc->characterCount(),
+                 doc->blockCount()-part.replaceCount+part.count};
+      }
+      QScopedValueRollback<ListRestore> replay(listRestore, range);
       part.restore(doc);
       if (part.block < 0)
         sync();
       else if (!sourceLines.isEmpty())
         syncSource(part.block, part.replaceCount, part.count);
-      else if (writableMirror(part.block, part.replaceCount, part.count))
+      else if ((!part.geometry || grid.resolve(mirror.get())) &&
+               writableMirror(part.block, part.replaceCount, part.count, part.geometry ? &to.last() : nullptr))
         part.restore(mirror.get());
       else
         sync();
@@ -745,6 +989,8 @@ public:
     if (state.siblings)
       for (const auto &part : *state.siblings)
         restore(part);
+    if (to.size() > (redo ? undoLimit : redoLimit))
+      to.removeFirst();
     newCommand = true;
     QTextCursor c(doc);
     const int last = doc->characterCount() - 1;

@@ -50,24 +50,33 @@ struct ImageBands {
   }
 };
 
-// One aggregate per subtree, independent of the absolute block number.
-// A width change invalidates all previous corrections with one epoch bump.
-struct FlowExtent {
-  int paragraphs = 0;
-  double minimum = 0, flow = 0, correction = 0;
+// Each width keeps only scalar corrections, never lines or a second tree.
+// When an epoch changes, older subtrees contribute their estimates alone.
+struct FlowMeasure {
   quint64 epoch = 0;
-  double exact = 0;
-  ImageBands images;
-  constexpr FlowExtent operator+(FlowExtent b) const {
-    if (!paragraphs) return b;
-    if (!b.paragraphs) return *this;
-    return {paragraphs+b.paragraphs, minimum+b.minimum, flow+b.flow,
+  double correction = 0, exact = 0;
+  constexpr FlowMeasure operator+(FlowMeasure b) const {
+    return {std::max(epoch, b.epoch),
             (epoch >= b.epoch ? correction : 0.) + (b.epoch >= epoch ? b.correction : 0.),
-            epoch > b.epoch ? epoch : b.epoch,
-            epoch == b.epoch && exact && b.exact ? exact + b.exact : 0., images+b.images};
+            epoch == b.epoch && exact && b.exact ? exact + b.exact : 0.};
   }
 };
-static_assert((FlowExtent{1,12,8,7,2} + FlowExtent{2,16,4,9,3}).correction == 9);
+static_assert((FlowMeasure{2,7,15} + FlowMeasure{3,9,16}).correction == 9 &&
+              (FlowMeasure{2,7,15} + FlowMeasure{2,9,16}).exact == 31 &&
+              (FlowMeasure{2,7,15} + FlowMeasure{}).exact == 0);
+
+struct FlowExtent {
+  int paragraphs = 0;
+  double minimum = 0, flow = 0;
+  ImageBands images;
+  std::array<FlowMeasure, 2> heights{};
+  constexpr FlowExtent operator+(const FlowExtent &b) const {
+    if (!paragraphs) return b;
+    if (!b.paragraphs) return *this;
+    return {paragraphs+b.paragraphs, minimum+b.minimum, flow+b.flow, images+b.images,
+            {heights[0]+b.heights[0], heights[1]+b.heights[1]}};
+  }
+};
 class ViewportIndex : private Logical::RankTree<FlowExtent> {
 public:
   struct Leaf {
@@ -82,14 +91,19 @@ public:
 private:
   // A splice can change a numeric rank without changing the width of
   // retained paragraphs. Reject late answers, keep their measured heights.
-  Epoch epoch = 1, request = 1;
-  double scale = 1, width = 1;
-  double estimate(FlowExtent n) const {
+  struct Column { double width = 1; Epoch epoch = 0; };
+  std::array<Column, 2> columns{};
+  int slot = 0;
+  Epoch request = 1;
+  double scale = 1;
+  double estimate(const FlowExtent &n) const {
+    const double width = columns[slot].width;
     return scale * (n.minimum + n.flow * scale / width) + n.images.scaled(width, scale);
   }
-  double height(FlowExtent n) const {
-    if (!current(n.epoch, epoch)) return estimate(n);
-    return n.exact ? n.exact : estimate(n) + n.correction;
+  double height(const FlowExtent &n) const {
+    const auto &m = n.heights[slot];
+    if (!current(m.epoch, columns[slot].epoch)) return estimate(n);
+    return m.exact ? m.exact : estimate(n) + m.correction;
   }
   FlowExtent leaf(int i) const { return query(tree, i, i+1); }
 public:
@@ -97,10 +111,20 @@ public:
   int blockCount() const { return sum(tree).paragraphs; }
   Epoch generation() const { return request; }
   void invalidate(double available, double zoom) {
-    ++epoch;
-    ++request;
-    width = std::max(1., available);
+    columns = {};
+    slot = 0;
+    columns[slot] = {std::max(1., available), ++request};
     scale = zoom;
+  }
+  // A transient narrower view (e.g. opening a panel) must not discard the
+  // measurements driving the original scrollbar. Only horizontal resizes
+  // may reuse a column. Font, zoom and device changes invalidate both.
+  void resize(double available) {
+    const double width = std::max(1., available);
+    ++request;
+    if (columns[slot].epoch && columns[slot].width == width) return;
+    slot = 1-slot;
+    if (!columns[slot].epoch || columns[slot].width != width) columns[slot] = {width, request};
   }
   bool splice(int start, int removed, const QVector<Leaf> &added) {
     if (start < 0 || removed < 0 || start > size() || removed > size()-start)
@@ -115,7 +139,7 @@ public:
     int i = 0;
     auto incoming = buildRange(added.size(), [&] {
       const auto &v = added[i++];
-      return FlowExtent{v.blocks.end-v.blocks.first, v.minimum, v.flow, 0, 0, 0, v.images};
+      return FlowExtent{v.blocks.end-v.blocks.first, v.minimum, v.flow, v.images};
     });
     auto a = split(std::move(tree), start);
     auto b = split(std::move(a.second), removed);
@@ -139,13 +163,12 @@ public:
     return lowerBound([&](FlowExtent n) { return n.paragraphs > block; });
   }
   bool measured(int i) const {
-    return i >= 0 && i < size() && current(leaf(i).epoch, epoch);
+    return i >= 0 && i < size() && current(leaf(i).heights[slot].epoch, columns[slot].epoch);
   }
   void forget(int i) {
-    if (!measured(i)) return;
+    if (i < 0 || i >= size()) return;
     auto n = leaf(i);
-    n.epoch = 0;
-    n.correction = n.exact = 0;
+    n.heights = {};
     modify(tree, i, n);
     ++request;
   }
@@ -153,9 +176,7 @@ public:
     if (!current(generation, request) || i < 0 || i >= size() || !(exact > 0) || !std::isfinite(exact))
       return false;
     auto n = leaf(i);
-    n.correction = exact - estimate(n);
-    n.epoch = epoch;
-    n.exact = exact;
+    n.heights[slot] = {columns[slot].epoch, exact - estimate(n), exact};
     return modify(tree, i, n);
   }
   double total() const { return height(sum(tree)); }

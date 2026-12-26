@@ -406,9 +406,15 @@ int run(int argc,char**argv){
     ed->setReadOnly(false);
     QTest::mouseClick(view,Qt::LeftButton,Qt::NoModifier,rect.center());
     req(hoverEdge()==Qt::SizeFDiagCursor,"clicked image exposes corner grip");
-    QTest::mousePress(page->viewport(),Qt::LeftButton,Qt::NoModifier,edge);
-    for(int dx:{15,30,45})QTest::mouseMove(page->viewport(),edge+QPoint(dx,0));
-    QTest::mouseRelease(page->viewport(),Qt::LeftButton,Qt::NoModifier,edge+QPoint(45,0));
+    {
+      LayoutTrace::Sample trace;
+      QScopedValueRollback<LayoutTrace::Sample *> guard(LayoutTrace::current, &trace);
+      QTest::mousePress(page->viewport(),Qt::LeftButton,Qt::NoModifier,edge);
+      for(int dx:{15,30,45})QTest::mouseMove(page->viewport(),edge+QPoint(dx,0));
+      QTest::mouseRelease(page->viewport(),Qt::LeftButton,Qt::NoModifier,edge+QPoint(45,0));
+      if (page->viewpoint().windowed())
+        req(!trace.clones && !trace.partitions,"image resize stays local");
+    }
     const auto enlarged=box();
     req(enlarged.width()>rect.width()+35,"interactive image resize");
     key(Qt::Key_Z);req(box().size()==rect.size(),"entire drag is one undo");

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.17)
-project(Guidance VERSION 2026.12.25 LANGUAGES CXX)
+project(Guidance VERSION 2026.12.26 LANGUAGES CXX)
 string(REPLACE "." "" GUIDANCE_VERSION "${PROJECT_VERSION}")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT
    AND CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
@@ -205,7 +205,9 @@ if(GUIDANCE_BUILD_TESTS)
   # the original cases and use the same input, output and pixel checks.
   foreach(probe IN ITEMS logical-selection selection-view history view-history reopen-view
                          outline-pane recent resize inline-zoom pinch-anchor zoom-cjk-formula
-                         font-default-sync default-css)
+                         font-default-sync default-css code-layout reading-mode interaction-latency
+                         table-column-width table-grid clipboard-image tab-grid file-style
+                         formula-paste-default inline-formula-align formula-overlay-aspect standalone-alignment)
     add_test(NAME windowed-${probe} COMMAND GuidanceProbes)
     set_tests_properties(windowed-${probe} PROPERTIES
       WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 240 LABELS "windowed"
@@ -220,6 +222,15 @@ if(GUIDANCE_BUILD_TESTS)
     set_tests_properties(windowed-complex-dpi-${scale} PROPERTIES
       WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 240 LABELS "windowed"
       ENVIRONMENT "${test_env};GUIDANCE_PROBE=complex-viewpoint-probe;QT_SCALE_FACTOR=${scale};GUIDANCE_TEST_DPR=${scale}")
+  endforeach()
+  foreach(scale IN ITEMS 1 1.25 1.375 1.5 1.75 2)
+    foreach(mode IN ITEMS 0 1)
+      set(name underline-dpi-${scale}-${mode})
+      add_test(NAME ${name} COMMAND GuidanceProbes)
+      set_tests_properties(${name} PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120 LABELS "typography"
+        ENVIRONMENT "${test_env};GUIDANCE_PROBE=link-underline-probe;QT_SCALE_FACTOR=${scale};GUIDANCE_WINDOWED_EDIT=${mode}")
+    endforeach()
   endforeach()
   # Replay disjoint and adjacent formatting edits before saving or switching views.
   function(add_format_replay seed scale)

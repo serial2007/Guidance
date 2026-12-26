@@ -13,7 +13,7 @@ static QString styleOf(const QString &attributes) {
 
 // Protect inline ruby before Qt's HTML reader flattens <rt> into body text.
 // Leave the base in the normal Markdown pipeline for links, styles and fonts.
-QList<Annotation> prepare(QString &source, const QString &marker) {
+QList<Annotation> prepare(QString &source, const QString &marker, QStringList &indented) {
   QList<Annotation> notes;
   if (!source.contains("<ruby", Qt::CaseInsensitive))
     return notes;
@@ -26,9 +26,9 @@ QList<Annotation> prepare(QString &source, const QString &marker) {
   QString output, fence;
   qsizetype copied = 0;
   for (auto line : QStringView(source).tokenize(u'\n')) {
-    if (RawCode::fencedLine(line.trimmed(), fence) || line.startsWith(u"    ") ||
-        line.startsWith(u'\t') || !line.contains(u"<ruby", Qt::CaseInsensitive))
+    if (RawCode::fencedLine(line.trimmed(), fence) || !line.contains(u"<ruby", Qt::CaseInsensitive))
       continue;
+    const bool ambiguous = line.startsWith(u"    ") || line.startsWith(u'\t');
     for (const auto &tag : token.globalMatch(line.toString())) {
       if (!tag.hasCaptured(3))
         continue;
@@ -60,6 +60,13 @@ QList<Annotation> prepare(QString &source, const QString &marker) {
       }
       const auto at = line.data() - source.constData() + tag.capturedStart();
       output += QStringView(source).mid(copied, at - copied);
+      // A tab may introduce a nested task or a literal code block. Only
+      // the Markdown parser knows which context owns this particular line.
+      if (ambiguous) {
+        const auto guard = marker + "i" + QString::number(indented.size()) + marker;
+        indented.append(tag.captured());
+        replacement = guard + replacement + guard;
+      }
       output += replacement;
       copied = at + tag.capturedLength();
     }
@@ -88,15 +95,32 @@ void apply(QTextCursor &range, const Annotation &note, bool generated) {
   range.mergeCharFormat(f);
 }
 
-void restore(QTextDocument *doc, const QString &marker, const QList<Annotation> &notes) {
-  if (notes.isEmpty())
+void restore(QTextDocument *doc, const QString &marker, const QList<Annotation> &notes,
+             const QStringList &indented) {
+  if (notes.isEmpty() && indented.isEmpty())
     return;
-  const QRegularExpression token(marker + "(\\d+)" + marker);
+  const QRegularExpression token(marker + "(i?)(\\d+)" + marker);
   QTextCursor run(doc), edit(doc);
   edit.beginEditBlock();
   while (!(run = doc->find(token, run)).isNull()) {
     const auto key = run.selectedText();
-    const auto index = key.mid(marker.size()).chopped(marker.size()).toInt();
+    const bool guard = key.at(marker.size()) == u'i';
+    const auto index = key.mid(marker.size()+int(guard)).chopped(marker.size()).toInt();
+    if (guard) {
+      auto end = doc->find(key, run);
+      if (end.isNull() || end.block() != run.block()) {
+        run.removeSelectedText();
+      } else if (run.block().textList() && !Markdown::code(run.block())) {
+        end.removeSelectedText();
+        run.removeSelectedText();
+      } else {
+        // A preserved tab may have become ordinary text in the parser.
+        // Only a list item is positive evidence for a nested reading.
+        run.setPosition(end.selectionEnd(), QTextCursor::KeepAnchor);
+        run.insertText(indented.at(index));
+      }
+      continue;
+    }
     run.removeSelectedText();
     auto end = doc->find(key, run);
     if (end.isNull() || end.block() != run.block())

@@ -5,6 +5,7 @@
 #include <QTextCursor>
 #include <QTimer>
 #include <memory>
+#include <functional>
 
 namespace CodeSyntax {
 inline constexpr int LexerLimit = 65536;
@@ -24,9 +25,13 @@ class LongFences {
 public:
   LongFences();
   ~LongFences();
+  std::function<bool()> windowed;
+  std::function<void(int, int)> refreshRows;
+  static QList<QTextLayout::FormatRange> ink(const QTextBlock &block);
   void reset();
   void add(const QTextBlock &first, const QTextBlock &last);
   bool changed(QTextDocument *doc, int pos, int added);
+  void discard(int first, int end);
   static void clear(QTextBlock block);
 };
 QStringList languages();
