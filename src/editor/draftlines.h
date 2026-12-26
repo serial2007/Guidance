@@ -617,16 +617,20 @@ public:
         result.append(Section{it.key(), 1, {it->before}});
       }
     }
-    // Every independent replacement is closed by its own pair of blank
-    // lines. Never turn distant edits into one grant spanning the gap.
+    // Prose requires independent blank boundaries. Literal code rows
+    // instead require proof of the same fence owner on both sides in
+    // prepareSection. Never merge distant edits into one source grant.
     for (const auto &local : std::as_const(result)) {
       if (local.count < 1 || local.before.isEmpty() ||
           source.size()+local.count-local.before.size() != raw->blockCount())
         return {};
       const int start = local.first, end = start+local.count;
       if ((source.kind(start) != Row::Start && source.kind(start) != Row::FenceOpen) ||
-          source.kind(start+local.before.size()-1) == Row::Blank ||
-          (start > 0 && raw->findBlockByNumber(start-1).length() != 1) ||
+          source.kind(start+local.before.size()-1) == Row::Blank)
+        return {};
+      const int first = bodyRow(start);
+      if (first >= 0 && Markdown::code(rich->findBlockByNumber(first))) continue;
+      if ((start > 0 && raw->findBlockByNumber(start-1).length() != 1) ||
           (end < raw->blockCount() && raw->findBlockByNumber(end).length() != 1))
         return {};
     }

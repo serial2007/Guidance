@@ -2808,28 +2808,52 @@ private:
                                                    const QStringList &lines, bool onDisk = false) {
     auto *doc = page->document();
     using Row = Logical::DraftLines::Row;
-    // Closed source replacements and external reloads share this proof.
-    // A marker paired outside this slice can never use the local plan.
+    // Closed replacements and interior windows use the same lexical rule.
+    // A shorter delimiter is literal payload, not a structural boundary.
     auto closedFence = [](const QStringList &raw) {
-      QString fence;
-      if (raw.size() < 3 || !RawCode::fencedLine(raw.first(), fence)) return false;
-      const auto closing = QStringView(raw.last()).trimmed();
-      if (!closing.startsWith(fence) || closing.count(fence.front()) != closing.size()) return false;
-      for (int i = 1; i+1 < raw.size(); ++i) {
-        const auto line = QStringView(raw.at(i)).trimmed();
-        if (line.startsWith(fence) && line.count(fence.front()) == line.size()) return false;
-      }
+      if (raw.size() < 3) return false;
+      const int marker = RawCode::FenceBoundary::read(raw.first()).marker;
+      if (!marker || !RawCode::FenceBoundary::read(raw.last()).closes(marker)) return false;
+      for (int i = 1; i+1 < raw.size(); ++i)
+        if (RawCode::FenceBoundary::read(raw.at(i)).closes(marker)) return false;
       return true;
     };
-    const bool wasFence = closedFence(change.before);
+    // A complete-looking pair inside another fence is still literal text.
+    const bool wasFence = draft.bodyRow(change.first) < 0 && closedFence(change.before);
     const int start = draft.bodyRow(change.first + int(wasFence));
     const int last = draft.bodyRow(change.first+change.before.size()-1-int(wasFence));
     if (start < 0 || last < start) return {};
     if (change.before.size() == 1 && lines.size() == 1 &&
         independentCodeRow(change.first, change.before.first(), lines.first()))
       return SectionReplacement{start, last, {}, {Row::Start}, lines.first()};
+    // An internal edit of a large fence needs neither surrounding prose
+    // nor a walk back to its opener. Resolve the owner from the prefix
+    // index, then interpret just the replacement between parser-only
+    // delimiters. These synthetic rows have no grant and never enter the
+    // source, the history spelling or the body/source rank relationship.
+    QString open, close;
+    const bool interior = !wasFence && Markdown::code(doc->findBlockByNumber(start));
+    if (interior) {
+      const auto fence = indexedSource ? std::optional{indexedSource->fenceAt(change.first)}
+          : source->viewpoint().sourceFence(source->document()->findBlockByNumber(change.first));
+      const int extent = onDisk ? int(change.before.size()) : change.count;
+      if (!fence || fence->first < 0 || fence->first >= change.first ||
+          change.first+extent > fence->end-int(fence->closed) ||
+          last-start+1 != change.before.size() || draft.sourceRow(start) != change.first ||
+          draft.sourceRow(last) != change.first+change.before.size()-1) return {};
+      open = indexedSource ? indexedSource->line(fence->first).toString()
+                           : source->document()->findBlockByNumber(fence->first).text();
+      const int marker = RawCode::FenceBoundary::read(open).marker;
+      if (!marker || open.startsWith(u' ') || lines.isEmpty()) return {};
+      close = QString(qAbs(marker), open.front());
+    }
     auto parse = [&](QTextDocument &parsed, const QStringList &raw, QVector<Row> &rows) {
-      const bool code = closedFence(raw);
+      const bool code = interior || closedFence(raw);
+      if (interior) {
+        const int marker = RawCode::FenceBoundary::read(open).marker;
+        for (const auto &line : raw)
+          if (RawCode::FenceBoundary::read(line).closes(marker)) return false;
+      }
       static const QRegularExpression unsafe(R"rx([\[\]<>|\x60$&\\\t\x{fffc}]|^~~~)rx");
       if (!code)
         for (const auto &line : raw)
@@ -2838,21 +2862,23 @@ private:
       parsed.setLayoutEnabled(false);
       parsed.setUndoRedoEnabled(false);
       parsed.setDefaultFont(doc->defaultFont());
-      Markdown::read(&parsed, raw.join('\n'));
+      const auto content = raw.join('\n');
+      Markdown::read(&parsed, interior ? open + u'\n' + content + u'\n' + close : content);
       spaceParagraphs(&parsed);
       normalizeHeadings(&parsed, headingSize(0), 1., page->pureMarkdown);
       auto block = parsed.begin();
       if (code) {
         // Trust the same Markdown importer as a complete open. Every text
         // row must have exactly one literal peer, in the same code group.
-        rows.append(Row::FenceOpen);
-        for (int i = 1; i+1 < raw.size(); ++i, block = block.next()) {
+        const int edge = int(!interior);
+        if (!interior) rows.append(Row::FenceOpen);
+        for (int i = edge; i+edge < raw.size(); ++i, block = block.next()) {
           if (!Markdown::code(block) || block.text() != raw.at(i) ||
-              (i > 1 && !Markdown::sameCodeBlock(block.previous(), block)) ||
+              (i > edge && !Markdown::sameCodeBlock(block.previous(), block)) ||
               QTextCursor(block).currentFrame() != parsed.rootFrame()) return false;
           rows.append(Row::Start);
         }
-        rows.append(Row::FenceClose);
+        if (!interior) rows.append(Row::FenceClose);
         return !block.isValid();
       }
       int offset = 0;
@@ -2890,14 +2916,14 @@ private:
       return {};
     for (auto prior = old.begin(); prior.isValid(); prior = prior.next(), target = target.next()) {
       if (!target.isValid() || target.textList() || QTextCursor(target).currentFrame() != doc->rootFrame() ||
-          (wasFence ? !Markdown::code(target) ||
+          ((wasFence || interior) ? !Markdown::code(target) ||
               target.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage) !=
                   prior.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage)
               : !Markdown::bodyLine(target) && !target.blockFormat().headingLevel()) ||
           target.blockFormat().intProperty(QTextFormat::BlockQuoteLevel) ||
           target.blockFormat().headingLevel() != prior.blockFormat().headingLevel() ||
           target.text() != prior.text() ||
-          (wasFence ? !literalCodeStyle(target) || !literalCodeStyle(prior)
+          ((wasFence || interior) ? !literalCodeStyle(target) || !literalCodeStyle(prior)
                     : draftStyles(target) != draftStyles(prior)))
         return {};
     }
