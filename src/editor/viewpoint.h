@@ -237,6 +237,14 @@ public:
     revision = -1;
     revoke();
   }
+  // Qt resets the tracks on setDocument(), even when both documents
+  // contain equally wide objects. Revoke the old coordinate system before
+  // Qt can synchronously resize the viewport or deliver a cursor event.
+  void detachDocument() {
+    cancelZoom();
+    setCanvasInset(0);
+    invalidate(true);
+  }
   bool windowed() const { return readLayout() != nullptr; }
   void noteChange(int pos, int added, bool geometry = false) {
     revoke();
@@ -1148,6 +1156,10 @@ protected:
 public:
   using ViewpointEdit<Base>::ViewpointEdit;
   const Viewpoint &viewpoint() const final { return surface; }
+  void setDocument(QTextDocument *next) final {
+    if (next != this->document()) surface.detachDocument();
+    Base::setDocument(next);
+  }
   // Only font choice is delegated. All hosts must validate IME geometry.
   QVariant inputMethodQuery(Qt::InputMethodQuery query) const final {
     const auto native = Base::inputMethodQuery(query);

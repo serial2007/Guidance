@@ -255,16 +255,31 @@ int run(int argc, char **argv) {
     };
     sweep(image ? 4 : 24, left);
     if (image) {
+      // The delayed correction for a finished zoom step must yield to a pan
+      // before the event loop runs, even in the same pinch gesture.
+      gesture(viewport, Qt::BeginNativeGesture);
+      gesture(viewport, Qt::ZoomNativeGesture, .081);
       // For a centered, oversized image, native layout adds a left inset.
       const int panned = bar->value() + 120;
       page->viewpoint().scrollAcross(panned);
       flush();
       if (bar->value() != panned || qAbs(page->textColumn().left() - left + 120) > 2)
         qFatal("manual pan did not take effect");
+      gesture(viewport, Qt::ZoomNativeGesture, -.081);
+      gesture(viewport, Qt::EndNativeGesture);
+      flush();
       sweep(4, left - 120);
     }
     if (editor->currentMarkdown() != fixture)
       qFatal("overflow zoom changed the document");
+    if (image) {
+      // Qt resets the bar on document replacement, even if the previous
+      // canvas needed exactly the same left inset as the new one.
+      editor->loadFile(fixture + "next document", {});
+      flush();
+      if (qAbs(page->textColumn().left() - left) > 2 || !viewport->rect().intersects(page->cursorRect()))
+        qFatal("same-width overflow hid the start of the next document");
+    }
   }
   return bad ? 4 : 0;
 }

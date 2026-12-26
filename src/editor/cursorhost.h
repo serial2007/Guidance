@@ -34,6 +34,9 @@ public:
   // 保留读数与信号订阅，所有写入由 Viewpoint 依据逻辑目标完成。
   const QScrollBar *verticalScrollBar() const { return Base::verticalScrollBar(); }
   const QScrollBar *horizontalScrollBar() const { return Base::horizontalScrollBar(); }
+  // Hide Qt's nonvirtual setter even when accessed via BodyEdit. The
+  // current frame, zoom anchor and horizontal origin belong to one document.
+  virtual void setDocument(QTextDocument *) = 0;
   void setVerticalScrollBar(QScrollBar *) = delete;
   void setHorizontalScrollBar(QScrollBar *) = delete;
   void setTextCursor(const QTextCursor &) override = 0;
