@@ -2,20 +2,43 @@
 #include <algorithm>
 #include "editor/monometrics.h"
 #include <QRegularExpression>
+#include <QTextDocumentFragment>
+#include <QHash>
 
 namespace SourceFormat {
-QChar cursorEntity(QStringView name, bool inlineCell) {
-  if (name == u"amp") return u'&';
-  if (name == u"lt") return u'<';
-  if (name == u"gt") return u'>';
-  if (name == u"quot") return u'"';
-  if (name == u"apos") return QChar(39);
-  if (name == u"nbsp") return inlineCell ? QChar(QChar::Nbsp) : QChar(u' ');
-  if (!name.startsWith(u'#')) return {};
-  const bool hex = name.startsWith(u"#x", Qt::CaseInsensitive);
-  bool ok = false;
-  const auto value = name.mid(hex ? 2 : 1).toUInt(&ok, hex ? 16 : 10);
-  return ok && value > 0 && value <= 0xffff ? QChar(value) : QChar{};
+QString cursorEntity(QStringView name, bool inlineCell) {
+  if (name == u"amp") return QStringLiteral("&");
+  if (name == u"lt") return QStringLiteral("<");
+  if (name == u"gt") return QStringLiteral(">");
+  if (name == u"quot") return QString(QChar(34));
+  if (name == u"apos") return QStringLiteral("'");
+  if (name == u"nbsp") return QString(inlineCell ? QChar(QChar::Nbsp) : QChar(u' '));
+  if (name.startsWith(u'#')) {
+    const bool hex = name.startsWith(u"#x", Qt::CaseInsensitive);
+    const auto digits = name.mid(hex ? 2 : 1);
+    // The Markdown tokenizer accepts at most six hex or seven decimal digits.
+    if (digits.isEmpty() || digits.size() > (hex ? 6 : 7) ||
+        digits.trimmed() != digits || digits.startsWith(u'+')) return {};
+    bool ok = false;
+    const char32_t v = digits.toUInt(&ok, hex ? 16 : 10);
+    if (!ok || !v || v > 0x10ffff || QChar::isSurrogate(v)) return {};
+    return QString::fromUcs4(&v, 1);
+  }
+  // Less common names must agree with the actual Markdown reader. Ask
+  // about a single bounded token, never the owning cell or document.
+  if (!inlineCell || name.isEmpty() || name.size()+2 > entityLimit) return {};
+  for (auto c : name)
+    if (c.unicode() > 127 || !c.isLetterOrNumber()) return {};
+  static thread_local QHash<QString, QString> names;
+  const auto key = name.toString();
+  const auto found = names.constFind(key);
+  if (found != names.cend()) return *found;
+  const auto token = u'&' + key + u';';
+  const auto text = QTextDocumentFragment::fromMarkdown(token).toRawText();
+  const auto decoded = text != token && text.size() <= 4 ? text : QString{};
+  if (names.size() >= 256) names.clear();
+  names.insert(key, decoded);
+  return decoded;
 }
 void Origins::reset(const QString &source, const QString &html) {
   *this = {};
@@ -490,25 +513,17 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
               continue;
             }
             if (ch != u'&') continue;
-            const auto entity = value.mid(p, 12);
+            const auto entity = value.mid(p, entityLimit);
             const int semi = int(entity.indexOf(u';'));
             if (semi < 3) continue;
-            const auto name = entity.sliced(1, semi-1);
-            uint code = 0;
-            if (name == u"amp") code = '&';
-            else if (name == u"lt") code = '<';
-            else if (name == u"gt") code = '>';
-            else if (name.startsWith(u'#')) {
-              const bool hex = name.at(1).toLower() == u'x';
-              const auto digits = name.mid(hex ? 2 : 1);
-              bool ok = false;
-              code = digits.toUInt(&ok, hex ? 16 : 10);
-              if (!ok || code > 0xffff || digits.trimmed() != digits || digits.startsWith(u'+') ||
-                  !(code == 9 || QChar::category(code) == QChar::Separator_Space ||
-                    QStringView(u"$:[]").contains(QChar(code)))) continue;
-            } else continue;
+            const auto decoded = cursorEntity(entity.sliced(1, semi-1), true);
+            if (decoded.isEmpty() || decoded.contains(u'\r') || decoded.contains(u'\n') ||
+                decoded.contains(QChar::ParagraphSeparator) || decoded.contains(QChar::LineSeparator) ||
+                decoded.contains(QChar::ObjectReplacementCharacter)) continue;
             result += QStringView(input).sliced(copied, start+p-copied);
-            result += marker + "ws" + QString::number(code, 16).rightJustified(4, u'0') + marker;
+            result += marker + "ws";
+            for (auto unit : decoded) result += QString::number(unit.unicode(), 16).rightJustified(4, u'0');
+            result += marker;
             copied = start+p+semi+1;
             p += semi;
           }

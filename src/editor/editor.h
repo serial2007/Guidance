@@ -2191,13 +2191,14 @@ private:
         }
       }
       if (ch == '&') {
-        const auto entity = QStringView(md).mid(i, 13);
+        const auto entity = QStringView(md).mid(i, SourceFormat::entityLimit);
         const int length = int(entity.indexOf(u';'));
         if (length > 1) {
           const int semi = i + length;
           const auto decoded = SourceFormat::cursorEntity(entity.sliced(1, length-1), inlineCell);
-          if (!decoded.isNull()) {
-            add(inlineCell && decoded == QChar::ParagraphSeparator ? QChar(u'\n') : decoded, i);
+          if (!decoded.isEmpty()) {
+            for (const auto ch : decoded)
+              add(inlineCell && ch == QChar::ParagraphSeparator ? QChar(u'\n') : ch, i);
             i = semi + 1;
             continue;
           }

@@ -1421,11 +1421,15 @@ inline void read(QTextDocument *doc, QString source) {
     }
   }
   if (preparedSource.contains(header + "ws")) {
-    const QRegularExpression token(header + "ws[0-9a-f]{4}" + header);
+    const QRegularExpression token(header + "ws(?:[0-9a-f]{4}){1,4}" + header);
     QTextCursor space(doc);
     while (!(space = doc->find(token, space)).isNull()) {
-      const auto code = space.selectedText().mid(header.size()+2, 4).toUShort(nullptr, 16);
-      space.insertText(QString(QChar(code)), space.charFormat());
+      // Restore the entire scalar (or named character sequence) atomically.
+      const auto match = space.selectedText();
+      QString decoded;
+      for (int p = header.size()+2; p < match.size()-header.size(); p += 4)
+        decoded += QChar(QStringView(match).sliced(p, 4).toUShort(nullptr, 16));
+      space.insertText(decoded, space.charFormat());
     }
   }
   if (preparedSource.contains(header + "empty")) {

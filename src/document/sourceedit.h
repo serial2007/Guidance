@@ -193,11 +193,11 @@ struct Baseline {
           // The left map entry points to the ampersand. Keep the
           // insertion inside its style run but outside the entire entity.
           if (left >= 0 && left < source.size() && source.at(left) == u'&') {
-            const auto token = QStringView(source).mid(left, 13);
+            const auto token = QStringView(source).mid(left, SourceFormat::entityLimit);
             const int end = int(token.indexOf(u';'));
             if (end > 1 && (next < 0 || left+end < next)) {
               const auto decoded = SourceFormat::cursorEntity(token.sliced(1, end-1), true);
-              if (!decoded.isNull() && decoded == visible.text.at(c.before-1))
+              if (!decoded.isEmpty() && QStringView(visible.text).first(c.before).endsWith(decoded))
                 start = left+end+1;
             }
           }
