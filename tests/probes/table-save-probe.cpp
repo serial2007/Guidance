@@ -371,6 +371,23 @@ int run(int argc, char **argv) {
   check(label.charFormat().fontWeight() >= QFont::Bold &&
         grid->cellAt(1, 0).firstCursorPosition().block().text() == "  A B  ",
         "formatting one cell stripped its neighbour's edge spaces");
+  // A literal code delimiter immediately after ruby must stay bold text.
+  const auto ruby = QStringLiteral("<ruby>今日<rt>きょう</rt></ruby>");
+  open(QString(twoRows).replace("abc", ruby + "abc"));
+  grid = table();
+  label = grid->cellAt(1, 1).lastCursorPosition();
+  label.movePosition(QTextCursor::PreviousCharacter, QTextCursor::KeepAnchor, 3);
+  editor->setEditingCursor(label);
+  QTest::keyClick(page, Qt::Key_B, Qt::ControlModifier);
+  app.processEvents();
+  replace(grid, 1, 1, 2, "abc", "`k`");
+  const auto adjacent = QString(twoRows).replace("abc", ruby + "**&#96;k&#96;**");
+  save(adjacent);
+  open(adjacent);
+  label = table()->cellAt(1, 1).lastCursorPosition();
+  check(label.block().text() == "今日`k`" && label.charFormat().fontWeight() >= QFont::Bold &&
+        label.block().begin().fragment().charFormat().stringProperty(Ruby::Reading) == "きょう",
+        "editing beside ruby lost the reading or interpreted the literal delimiter");
   startBold();
   replace(grid, 1, 0, 0, "1", "X|Y");
   check(editor->stepHistory(false) && editor->stepHistory(true), "replay adjacent cell");

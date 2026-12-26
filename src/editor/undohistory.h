@@ -757,9 +757,10 @@ public:
     const auto *value = serialized ? std::get_if<Frozen>(&*serialized) : nullptr;
     return value && target && *value == target;
   }
-  std::function<bool(const Frozen &)> canRejoin;
   std::function<void(const Frozen &)> rejoined;
-  std::function<std::optional<Version>(const Frozen &)> resolveCheckpoint;
+  // All replay, including an exact local rejoin, must pass this gate
+  // before transferring commands, changing the selection or editing text.
+  std::function<std::optional<Endpoint>(const Frozen &, bool)> resolveCheckpoint;
   std::function<void(const Version &)> restored;
   // Only the commands travel with an entry. The live document, timer and
   // mirror belong to the editor and are never shared between entries.
@@ -1117,9 +1118,16 @@ public:
         version = *saved;
       else {
         const auto &target = std::get<Frozen>(*state.serialized);
-        rejoin = canRejoin && rejoined && state.view && state.view == doc->documentLayout() &&
-                 state.input.epoch.lock() == inputEpoch && state.projection.expired() && canRejoin(target);
-        if (!rejoin && (!resolveCheckpoint || !(version = resolveCheckpoint(target))))
+        if (!target || !resolveCheckpoint) return false;
+        const bool eligible = rejoined && state.view && state.view == doc->documentLayout() &&
+                              state.input.epoch.lock() == inputEpoch && state.projection.expired();
+        const auto decision = resolveCheckpoint(target, eligible);
+        if (!decision) return false;
+        if (const auto *published = std::get_if<Version>(&*decision))
+          version = *published;
+        else if (eligible && std::get<Frozen>(*decision) == target)
+          rejoin = true;
+        else
           return false;
       }
     }

@@ -140,7 +140,28 @@ private:
     static const QRegularExpression styled(
         R"(<(?:span|font|u|sub|sup|ruby|table|style)\b|<[a-z][^>\n]*\sstyle\s*=|<!--guidance-(?:tables|formulas):)",
         QRegularExpression::CaseInsensitiveOption);
-    return text.contains('<') && styled.match(text).hasMatch();
+    if (!text.contains(u'<')) return false;
+    auto hits = styled.globalMatch(text);
+    if (!hits.hasNext()) return false;
+    // A style example inside a fence is literal source. Treating it as
+    // authored HTML routes the entire file through a Markdown export on a
+    // mode switch and can silently merge adjacent code languages.
+    if (!text.contains(u"```") && !text.contains(u"~~~")) return true;
+    int active = 0;
+    auto next = hits.next().capturedStart();
+    for (const auto line : QStringView(text).tokenize(u'\n')) {
+      const auto token = RawCode::FenceBoundary::read(line);
+      const bool literal = active || token.marker;
+      if (!active) active = token.marker;
+      else if (token.closes(active)) active = 0;
+      const auto end = line.data()-text.constData()+line.size();
+      while (next < end) {
+        if (!literal) return true;
+        if (!hits.hasNext()) return false;
+        next = hits.next().capturedStart();
+      }
+    }
+    return false;
   }
   QString portableMarkdown(const QString &text, QString *hidden = nullptr) {
     if (!hasStyles(text))
@@ -6575,13 +6596,15 @@ public:
     sourceHistory.inputRuns = [this] { return sourceEdits.runs; };
     page->history.restoreInput = [this](const auto &runs) { bodyBaseline.visible.runs = runs; };
     sourceHistory.restoreInput = [this](const auto &runs) { sourceEdits.runs = runs; };
-    page->history.resolveCheckpoint = sourceHistory.resolveCheckpoint = materialize;
-    page->history.canRejoin = sourceHistory.canRejoin = [this](const Frozen &target) {
-      if (loading || !bodyLoaded || !sourceLoaded || sourceChanged ||
-          !(inSource() ? page->history : sourceHistory).atCheckpoint(target)) return false;
-      if (projectedDraft) return pendingSection == target && sectionSpelling.has_value();
-      return !inSource() && !pendingSection && sameSnapshot(target->origins.text, markdown) &&
-             draft.returningTo(target, page->document(), source->document());
+    page->history.resolveCheckpoint = sourceHistory.resolveCheckpoint =
+        [this](const Frozen &target, bool eligible) -> std::optional<UndoHistory::Endpoint> {
+      if (eligible && !loading && bodyLoaded && sourceLoaded && !sourceChanged &&
+          (inSource() ? page->history : sourceHistory).atCheckpoint(target)) {
+        if (projectedDraft && pendingSection == target && sectionSpelling) return target;
+        if (!projectedDraft && !inSource() && !pendingSection && sameSnapshot(target->origins.text, markdown) &&
+            draft.returningTo(target, page->document(), source->document())) return target;
+      }
+      return materialize(target);
     };
     page->history.rejoined = sourceHistory.rejoined = [this](const Frozen &target) {
       // The active side just replayed the exact partner of the hidden
@@ -7373,8 +7396,10 @@ private:
     }
     return safe;
   }
+  enum class CellSpelling { Normal, Escaped, Entity };
   static QString serializeCellMarkdown(QTextTable *table, int row, int column,
-                                       bool pure, bool protect = false) {
+                                       bool pure, CellSpelling spelling = CellSpelling::Normal) {
+    const bool protect = spelling != CellSpelling::Normal;
     const auto cell = table->cellAt(row, column);
     const auto first = cell.firstCursorPosition().block();
     const auto last = cell.lastCursorPosition().block();
@@ -7398,7 +7423,8 @@ private:
         // Let the normal writer choose the style and keep it around the
         // literal payload. The temporary token never reaches the source.
         if (protect && !Markdown::special(format) && !format.hasProperty(Ruby::Reading)) {
-          const auto safe = encodeCellText(cell, block.document(), frag.position(), value, true);
+          const auto safe = encodeCellText(cell, block.document(), frag.position(), value,
+                                           spelling == CellSpelling::Entity);
           if (safe != value) {
             value = marker + QString::number(literals.size()) + marker;
             literals.append(safe);
@@ -7867,7 +7893,7 @@ private:
   // The original grants and full semantic check still apply to the result.
   std::optional<QString> mappedCellSource(const QList<CellOwner> &owners,
                                           const MarkdownCursorMap &map, const QString &text,
-                                          bool protect, QList<TextDiff::Change> &proposal) const {
+                                          CellSpelling spelling, QList<TextDiff::Change> &proposal) const {
     SourceEdit::RangeBuilder<> result(markdown);
     int shift = 0;
     const auto replace = [&](int at, int removed, QStringView inserted) {
@@ -7890,7 +7916,7 @@ private:
     auto it = owners.cbegin();
     auto emitCell = [&]() {
       const auto cell = *it++;
-      const auto value = serializeCellMarkdown(cell.table, cell.row, cell.column, page->pureMarkdown, protect);
+      const auto value = serializeCellMarkdown(cell.table, cell.row, cell.column, page->pureMarkdown, spelling);
       return replace(cell.first, cell.last-cell.first, value);
     };
     for (const auto &edit : bodyBaseline.edits(text)) {
@@ -8527,13 +8553,13 @@ public:
           }
         }
         if (cells) {
-          for (bool protect : {false, true}) {
+          for (const auto spelling : {CellSpelling::Normal, CellSpelling::Escaped, CellSpelling::Entity}) {
             QList<TextDiff::Change> proposal;
-            const auto local = mappedCellSource(owners, map, text, protect, proposal);
+            const auto local = mappedCellSource(owners, map, text, spelling, proposal);
             if (!local || *local == markdown || !SourceFormat::balancedStyles(*local) ||
                 !rendersAsEdited(*local, exported)) continue;
             auto edit = SourceEdit::Edit::begin(committed, bodyBaseline.visible, text.size(), &map);
-            if (proposal.size() > 1 && protect) edit.rawRanges = proposal;
+            if (proposal.size() > 1 && spelling != CellSpelling::Normal) edit.rawRanges = proposal;
             if (edit.stage(*local) && std::move(edit).commit(hasStyles(*local) ? QString() : nextHtml)) return;
           }
         }

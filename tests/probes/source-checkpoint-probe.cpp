@@ -162,13 +162,18 @@ int run(int argc, char **argv) {
       const auto c = page->textCursor();
       const auto canUndo = page->history.canUndo();
       auto old = page->history.resolveCheckpoint;
-      page->history.resolveCheckpoint = [](const UndoHistory::Frozen &) -> std::optional<SourceEdit::Version> {
+      bool rejectedFastPath = false;
+      page->history.resolveCheckpoint = [&](const UndoHistory::Frozen &, bool eligible)
+          -> std::optional<UndoHistory::Endpoint> {
+        rejectedFastPath |= eligible;
         return {};
       };
       if (editor->stepHistory(true) || page->history.canUndo() != canUndo || !page->history.canRedo() ||
           page->toPlainText() != text || page->textCursor().position() != c.position() ||
           page->textCursor().anchor() != c.anchor() || editor->hasPendingEdits())
         qFatal("failed checkpoint mutated state");
+      if (!rejectedFastPath)
+        qFatal("eligible checkpoint bypassed rejection");
       page->history.resolveCheckpoint = old;
       step(true, h);
     } else if (mode == "undo" || mode == "source-undo") {

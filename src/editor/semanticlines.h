@@ -1,5 +1,6 @@
 #pragma once
 #include "editor/ranktree.h"
+#include "document/fenceboundary.h"
 #include <QString>
 #include <QStringView>
 #include <array>
@@ -61,17 +62,11 @@ struct Lines {
       blanks = s.mid(first).trimmed().isEmpty();
       return;
     }
-    if (first > 3 || (s[first] != u'`' && s[first] != u'~')) return;
-    int end = first+1;
-    while (end < s.size() && s[end] == s[first]) ++end;
-    const int width = end-first;
-    if (width < 3) return;
-    const bool tick = s[first] == u'`';
-    if (tick && s.mid(end).contains(u'`')) return;
-    paths[0] = {tick ? width : -width, 0};
-    while (end < s.size() && (s[end] == u' ' || s[end] == u'\t')) ++end;
-    if (end != s.size()) return;
-    (tick ? ticks : tildes) = width;
+    const auto fence = RawCode::FenceBoundary::read(s);
+    if (!fence.marker) return;
+    paths[0] = {fence.marker, 0};
+    if (!fence.bare) return;
+    (fence.marker > 0 ? ticks : tildes) = qAbs(fence.marker);
     for (int i = 1; i < int(paths.size()); ++i)
       if (closes(paths[i].marker)) paths[i] = {};
   }

@@ -250,10 +250,11 @@ static void sourceFenceSwitch(QApplication &app, QTemporaryDir &root) {
       QStringLiteral("Repeated **untouched** paragraph.\n\n").repeated(320) + "Last line.";
   const auto plain = QStringLiteral("Plain paragraph.");
   const auto fence = QStringLiteral("```cpp\nint x = 1;\nint y = 2;\nreturn x+y;\n```");
-  enum class Change { Insert, Remove, EditCode, EditPlain, Unclosed };
-  for (const auto change : {Change::Insert, Change::Remove, Change::EditCode, Change::EditPlain, Change::Unclosed}) {
-    const bool remove = change == Change::Remove || change == Change::EditPlain;
-    const bool edit = change == Change::EditCode || change == Change::EditPlain;
+  enum class Change { Insert, Remove, ReplayInsert, ReplayRemove, Unclosed };
+  for (const auto change : {Change::Insert, Change::Remove, Change::ReplayInsert,
+                            Change::ReplayRemove, Change::Unclosed}) {
+    const bool remove = change == Change::Remove || change == Change::ReplayRemove;
+    const bool replay = change == Change::ReplayInsert || change == Change::ReplayRemove;
     const bool open = change == Change::Unclosed;
     const auto before = remove ? fence : plain;
     const auto after = remove ? plain : open ? fence.chopped(4) : fence;
@@ -312,7 +313,20 @@ static void sourceFenceSwitch(QApplication &app, QTemporaryDir &root) {
           page->textCursor().block().text() == (remove ? plain : QStringLiteral("int x = 1;")),
           "fence switch moved the caret");
     auto expected = head+after+tail;
-    if (edit) {
+    if (replay) {
+      page->setFocus();
+      localized([&] { QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier); },
+                "undoing a fence conversion rebuilt the document");
+      verify(remove, false);
+      localized([&] { QTest::keyClick(page, Qt::Key_Y, Qt::ControlModifier); },
+                "redoing a fence conversion rebuilt the document");
+      verify(!remove, false);
+      auto caret = page->document()->find(remove ? plain : QStringLiteral("int x"));
+      caret.setPosition(caret.selectionStart()+4);
+      editor->setEditingCursor(caret);
+      app.processEvents();
+    }
+    if (!open) {
       localized([&] { editor->showSource(true); }, "return to fence source rebuilt the document");
       check(source->toPlainText() == expected && source->textCursor().position() == position,
             "fence source round trip moved the caret");
@@ -340,21 +354,12 @@ static void sourceFenceSwitch(QApplication &app, QTemporaryDir &root) {
                 "fence IME redo rebuilt the document");
       committed();
       localized([&] { editor->showSource(true); }, "fence IME history rebuilt the source");
-    } else if (!open) {
-      page->setFocus();
-      QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
-      app.processEvents();
-      verify(remove, false);
-      QTest::keyClick(page, Qt::Key_Y, Qt::ControlModifier);
-      app.processEvents();
-      verify(!remove, false);
-    }
-    if (!edit) {
+    } else {
       editor->showSource(true);
       app.processEvents();
     }
     check(source->toPlainText() == expected, "fence history changed the source");
-    editor->fileActions().save->trigger();
+    localized([&] { editor->fileActions().save->trigger(); }, "saving a fence edit rebuilt the document");
     QByteArray bytes;
     check(MdStore::readBytes(file, bytes) && bytes == expected.toUtf8(), "fence switch changed bytes");
     check(window.close(), "close fence switch fixture");

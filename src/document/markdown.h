@@ -2,6 +2,7 @@
 #include "editor/monometrics.h"
 #include "editor/layouttrace.h"
 #include "document/rawcode.h"
+#include "document/fenceboundary.h"
 #include "document/listmarkers.h"
 #include "document/sourceformat.h"
 #include "document/tablecss.h"
@@ -1214,6 +1215,35 @@ inline QString cjkInlineBoundaries(const QString &source) {
   return copied ? parsed + source.mid(copied) : source;
 }
 
+// Qt omits empty code blocks. Protect the insertion point only inside
+// a real empty pair. The gap between two consecutive fences belongs to
+// neither block, even when the second opener has no language.
+inline QString preserveEmptyFences(const QString &source) {
+  if (!source.contains(u"```")) return source;
+  QString out;
+  int active = 0;
+  qsizetype copied = 0, content = -1;
+  for (const auto line : QStringView(source).tokenize(u'\n')) {
+    const auto token = RawCode::FenceBoundary::read(line);
+    if (!token.marker) continue;
+    const auto at = line.data()-source.constData();
+    if (!active) {
+      active = token.marker;
+      content = active == 3 && line.startsWith(u"```") ? at + line.size()+1 : -1;
+    } else if (token.closes(active)) {
+      if (content >= 0 && token.marker == 3 && line.startsWith(u"```") &&
+          (at == content || (at == content+1 && source[content] == u'\n'))) {
+        out += QStringView(source).sliced(copied, content-copied);
+        out += u"\u200b\n";
+        copied = at;
+      }
+      active = 0;
+    }
+  }
+  if (!copied) return source;
+  out += QStringView(source).mid(copied);
+  return out;
+}
 inline void read(QTextDocument *doc, QString source) {
   // Read historical footers without emitting new ones.
   static const QRegularExpression layout(
@@ -1225,10 +1255,7 @@ inline void read(QTextDocument *doc, QString source) {
     source.truncate(match.capturedStart());
   }
   const auto styles = TableCss::extract(source);
-  // Qt skips empty fences entirely. Preserve their insertion point.
-  static const QRegularExpression emptyFence(
-      "(?m)^(```[^\\n`]*)\\n(?:\\n)?```[ \\t]*$");
-  source.replace(emptyFence, "\\1\n\u200b\n```");
+  source = preserveEmptyFences(source);
   // Qt creates an image for each text run in its alt label. An empty
   // label creates no image; an HTML entity can create several.
   QString marker = QChar(0xe003);
