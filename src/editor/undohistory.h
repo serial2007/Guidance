@@ -527,6 +527,7 @@ private:
     // Advancing a generation avoids clearing the entire sparse index.
     QMap<int, quint64> captured;
     quint64 generation = 1;
+    size_t proseTail = 0;
     void remember(int block, int before, int after, bool closed) {
       if (!closed && before == 1 && after == 1) {
         auto &stamp = captured[block];
@@ -536,7 +537,34 @@ private:
       } else {
         ++generation;
       }
-      inverse.push_back(State::capture(original.get(), block, 0, 0, before, after, closed));
+      // A deferred export needs the original paragraphs, not every step
+      // through splits and joins. Extend the newest plain run only at its
+      // untouched edges. A separate grid or list snapshot ends that run.
+      auto capture = [&](int start, int count, int replacement, bool complete) {
+        if (LayoutTrace::current) LayoutTrace::current->deferredRows += count;
+        return State::capture(original.get(), start, 0, 0, count, replacement, complete);
+      };
+      const auto first = original->findBlockByNumber(block);
+      const bool prose = !closed && !first.textList() && EditHistory::closedRun(first, before);
+      if (prose && proseTail && proseTail == inverse.size()) {
+        auto &last = inverse.back();
+        const int end = block + before, previousEnd = last.block + last.replaceCount;
+        if (block <= previousEnd && last.block <= end) {
+          if (block < last.block) {
+            auto head = capture(block, last.block - block, 0, true).items;
+            for (auto it = head.rbegin(); it != head.rend(); ++it)
+              last.items.prepend(std::move(*it));
+          }
+          if (end > previousEnd)
+            last.items.append(capture(previousEnd, end - previousEnd, 0, true).items);
+          last.block = qMin(block, last.block);
+          last.count = int(last.items.size());
+          last.replaceCount = qMax(end, previousEnd) - last.block + after - before;
+          return;
+        }
+      }
+      inverse.push_back(capture(block, before, after, closed || prose));
+      if (prose) proseTail = inverse.size();
     }
     std::shared_ptr<QTextDocument> materialize() const {
       if (inverse.empty())

@@ -11,11 +11,64 @@ static QByteArray read(const QString &path) {
   check(MdStore::readBytes(path, bytes), "read fixture");
   return bytes;
 }
+static void deferredParagraphs() {
+  for (int depth : {0, 1, 50}) {
+    Rendering::ViewportControl<QTextEdit> view;
+    view.setPlainText("top\nabc\n\n漢字\nxyz\nuntouched\nend");
+    auto *doc = view.document();
+    auto marked = doc->find("漢字");
+    QTextCharFormat strong;
+    strong.setFontWeight(QFont::Bold);
+    marked.mergeCharFormat(strong);
+    auto title = QTextCursor(doc->findBlockByNumber(1));
+    auto format = title.blockFormat();
+    format.setHeadingLevel(2);
+    title.setBlockFormat(format);
+    const auto original = doc->toPlainText();
+    UndoHistory history;
+    history.bind(doc);
+    history.setLimits(depth, depth);
+    auto baseline = history.deferredBaseline();
+    auto verify = [&] {
+      const auto copy = baseline();
+      check(copy->toPlainText() == original && copy->findBlockByNumber(1).blockFormat().headingLevel() == 2 &&
+            copy->find("漢字").charFormat().fontWeight() == QFont::Bold, "restore original text and styles");
+    };
+    LayoutTrace::Sample trace;
+    {
+      QScopedValueRollback<LayoutTrace::Sample *> record(LayoutTrace::current, &trace);
+      for (int pass = 0; pass < 60; ++pass) {
+        for (int row : {3, 2, 1, 4}) {
+          QTextCursor c(doc->findBlockByNumber(row));
+          c.insertBlock();
+          c.insertText("extra");
+          c.deletePreviousChar();
+          c.movePosition(QTextCursor::StartOfBlock);
+          c.deletePreviousChar();
+        }
+      }
+    }
+    check(trace.deferredRows == 4 && !trace.clones && !trace.fullFragments,
+          "repeated splices retained intermediate paragraphs");
+    check(history.snapshot().past.size() == depth, "deferred baseline changed undo depth");
+    verify();
+    // An untouched gap must stay outside the retained span.
+    QTextCursor edge(doc->lastBlock());
+    edge.insertBlock();
+    edge.insertText("tail");
+    verify();
+    if (depth) {
+      check(history.step(&view, false) && history.step(&view, true), "undo redo after many local splices");
+      verify();
+    }
+  }
+}
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir root;
   dataDirectory() = root.path();
   initializePreferences(preferences());
+  deferredParagraphs();
   const QByteArray original = "**CSMA/CD（带冲突检测的载波监听多路访问）\\*\\*  \r\n\r\n末行\n尾部";
   const auto path = root.filePath("main/Root/README.md");
   const auto cache = MdStore::richFile(path);
