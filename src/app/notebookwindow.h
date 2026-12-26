@@ -336,7 +336,7 @@ class NotebookWindow : public QMainWindow {
       sectionNumber->setPrefix("第 ");
       sectionBar->addWidget(sectionNumber);
       nextSection = sectionBar->addAction("下一段", this, [this] { goToSection(sections.index()+1); });
-      sectionBar->addWidget(new QLabel("  大文本分段编辑 · 查找、全选和导出限当前段，保存写入全文"));
+      sectionBar->addWidget(new QLabel("  纯文本分段编辑 · 查找、全选和导出限当前段，保存写入全文"));
       connect(sectionNumber, &QSpinBox::valueChanged, this, [this](int n) { goToSection(n-1); });
     }
     QSignalBlocker guard(sectionNumber);
@@ -1467,6 +1467,7 @@ class NotebookWindow : public QMainWindow {
                                          : QFileInfo(markdownFilePath).absolutePath());
     recentDraft.reset();
     text->setLinkPage(false);
+    text->setTextSections(sections.enabled());
     text->loadFile(markdownFileContent, markdownFileRich, AppCache::ending(markdownFilePath, markdownRevision));
     savedEnding = text->lineEndingName();
     updateAccess();
@@ -2304,6 +2305,7 @@ class NotebookWindow : public QMainWindow {
   void restoreLibraryUi() {
     markdownFileMode = markdownUiConfigured = markdownFileDirty = markdownConflict = false;
     markdownFilePath.clear();
+    text->setTextSections(false);
     sections = {};
     sectionHistory.clear();
     syncSections();
@@ -2336,6 +2338,7 @@ class NotebookWindow : public QMainWindow {
     restoreSidebars(true);
     if (!libraryLoaded)
       clearLibraryItems();
+    text->setTextSections(sections.enabled());
     text->showSource(fileView.raw);
     active = nullptr;
     text->setLinkPage(false);
@@ -2403,6 +2406,7 @@ class NotebookWindow : public QMainWindow {
     }
     text->setAssetDirectory(recentDraft->path());
     select(recentPage);
+    text->setTextSections(false);
     text->showSource(false);
   }
   void recentLink(const QString &href) {
@@ -2678,6 +2682,7 @@ class NotebookWindow : public QMainWindow {
     if (discard || before != markdownRevision || style != fileStyle.revision) {
       markdownConflict = markdownFileDirty = dirtyBeforeInput = false;
       syncSections();
+      text->setTextSections(sections.enabled());
       text->reloadView(markdownFileContent, markdownFileRich,
                        AppCache::ending(markdownFilePath, markdownRevision), true);
       savedEnding = text->lineEndingName();

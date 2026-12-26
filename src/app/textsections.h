@@ -17,7 +17,7 @@ class TextSections final {
 public:
   bool enabled() const { return cuts.size() > 2; }
   int index() const { return current; }
-  int count() const { return int(cuts.size())-1; }
+  int count() const { return cuts.isEmpty() ? 0 : int(cuts.size())-1; }
   bool modified() const { return !edits.isEmpty(); }
   void reset(const QString &source, bool plain) {
     *this = {};

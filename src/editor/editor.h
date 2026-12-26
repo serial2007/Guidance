@@ -6459,7 +6459,23 @@ public:
     error.clear();
     return true;
   }
-  void showSource(bool on) { sourceMode->setChecked(on); }
+  // A TXT section has no Markdown context across its seams. Never let a
+  // rich-text export reinterpret literal separators or rewrite nearby lines.
+  std::optional<bool> beforeTextSections;
+  void setTextSections(bool enabled) {
+    if (enabled == beforeTextSections.has_value()) return;
+    QScopedValueRollback<bool> replacing(loading, true);
+    if (enabled) {
+      beforeTextSections = inSource();
+      sourceMode->setChecked(true);
+      sourceMode->setEnabled(false);
+    } else {
+      sourceMode->setEnabled(true);
+      sourceMode->setChecked(*beforeTextSections);
+      beforeTextSections.reset();
+    }
+  }
+  void showSource(bool on) { sourceMode->setChecked(on || beforeTextSections.has_value()); }
   QAction *outlineAction() const { return office->navAction; }
   bool outlineVisible() const { return !navPane->isHidden(); }
   void setOutlinePaneVisible(bool visible) {
