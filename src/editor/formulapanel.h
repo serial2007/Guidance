@@ -266,7 +266,9 @@ public:
     auto anchor = target;
     anchor.setPosition(target.selectionStart());
     auto frame = [&] {
-      return inserting ? QRectF(page->cursorRect(anchor))
+      const auto caret = page->viewpoint().caret(anchor);
+      if (caret.height() <= 0) return QRectF();
+      return inserting ? QRectF(caret)
                        : page->formulaFrame(anchor.position(), target.charFormat().toImageFormat());
     };
     const auto original = frame();
@@ -312,12 +314,12 @@ public:
     if (!wrap && textWidth > available)
       textHeight += input->horizontalScrollBar()->sizeHint().height();
     const bool overflow = textHeight + footer > maxHeight;
-    input->setVerticalScrollBarPolicy(overflow ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
     if (overflow)
       textWidth += input->verticalScrollBar()->sizeHint().width();
     const int width = qMin(bounds.width(), qMax(minimum.width(), textWidth + sides + padding));
     const int height = qMin(maxHeight, qMax(minimum.height(), textHeight + footer));
-    if (ensureVisible) {
+    if (ensureVisible && original.height() > 0 && original.bottom() >= bounds.top() &&
+        original.top() <= bounds.bottom()) {
       const int extent = qMin(bounds.height(), reserve + height);
       page->viewpoint().revealOverlay(*page, anchor,
           qCeil(original.bottom()) + gap + height - extent - bounds.top(),
@@ -328,12 +330,24 @@ public:
     qreal left = rect.left();
     if (alignToColumn)
       left = bounds.left();
+    else if (rect.height() <= 0)
+      left = x();
     else if (alignment.testFlag(Qt::AlignHCenter))
       left = rect.center().x() - width / 2.0;
     else if (alignment.testFlag(Qt::AlignRight))
       left = rect.right() - width;
-    setGeometry(qBound(bounds.left(), qRound(left), bounds.right() + 1 - width),
-                qCeil(rect.bottom()) + gap, width, height);
+    const int y = rect.height() > 0 ? qCeil(rect.bottom()) + gap :
+        page->viewpoint().popupEdge(anchor.blockNumber(), bounds);
+    const QRect desired(qRound(left), y, width, height);
+    auto avoid = rect.toAlignedRect();
+    if (rect.height() > 0) avoid.adjust(0, -gap, 0, gap);
+    // Passive scrolling must never re-reveal the formula. If it is near
+    // the lower edge, put the editor above it or pin it to the viewport.
+    auto placed = page->viewpoint().popupGeometry(bounds, desired, avoid, {}, minimum.height());
+    if (placed.isEmpty()) placed = page->viewpoint().popupGeometry(bounds, desired);
+    input->setVerticalScrollBarPolicy(textHeight + footer > placed.height()
+                                        ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
+    setGeometry(placed);
   }
   void open(const QTextCursor &cursor, bool create, bool display, const QString &text,
             bool select, bool fromRight) {

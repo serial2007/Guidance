@@ -236,11 +236,12 @@ int run(int argc, char **argv) {
     const QTextBlock block = page->textCursor().block();
     QTextCursor last(block);
     last.setPosition(block.position() + qMax(0, block.length() - 2));
-    const QRect lastLine = page->cursorRect(last);
+    // Line spacing and ruby ascent are outside the native insertion caret.
+    const QRect lastLine = page->bodyRowRect(last, page->viewpoint().caret(last));
     const int maxY = bounds.bottom() + 1 - panel->height() - 4;
     if (lastLine.bottom() + 4 + panel->height() <= bounds.bottom() + 1) {
       check(panel->geometry().top() >= lastLine.bottom() + 1, "panel below paragraph last line");
-      check(panel->geometry().top() <= lastLine.bottom() + 9, "panel next to paragraph");
+      check(panel->geometry().top() <= lastLine.bottom() + 5, "panel next to paragraph");
     } else {
       check(qAbs(panel->geometry().top() - maxY) <= 8, "panel clamped at bottom");
     }
@@ -477,6 +478,67 @@ int run(int argc, char **argv) {
   gloss->selectAll();
   check(gloss->textCursor().hasSelection(), "dictionary body can select all");
   page->setFocus();
+
+  // Keep both the glyph and its pronunciation clear of the old card on
+  // the very first frame of a new lookup, including reverse selections.
+  const auto sentence = QStringLiteral("この<ruby>術<rt>じゅつ</rt></ruby>である。"
+                                       "視界の左に消えたと思ったら右から<ruby>水<rt>みず</rt></ruby>が流れた。");
+  w.resize(1390, 880);
+  ed->loadFile((sentence + "\n\n").repeated(100), {});
+  auto settle = [&] { app.processEvents(); app.processEvents(); };
+  settle();
+  page->setSideLayout(880, 60);
+  for (auto *a : w.findChildren<QAction *>())
+    if (a->text() == "放大" && a->isEnabled() && !a->menu()) {
+      for (int i = 0; i < 10 && page->viewpoint().displayZoom() < 1.8; ++i)
+        a->trigger();
+      break;
+    }
+  settle();
+  check(page->viewpoint().displayZoom() > 1.5, "large ruby text");
+  auto bounded = [&] {
+    const auto viewport = page->viewport()->rect();
+    const auto column = page->textColumn().intersected(viewport);
+    check(panel->isVisible() && viewport.contains(panel->geometry()), "keep dictionary inside viewport");
+    check(qAbs(panel->x() - qMax(4, column.left())) <= 1, "keep left frame aligned");
+  };
+  for (int i : {0, 1, 50}) {
+    auto hit = page->document()->find(i == 1 ? "水" : "術", page->document()->findBlockByNumber(i).position());
+    check(!hit.isNull(), "annotated target");
+    if (i == 1) {
+      hit.setPosition(hit.selectionEnd());
+      hit.movePosition(QTextCursor::PreviousCharacter, QTextCursor::KeepAnchor);
+    }
+    if (i == 50) page->alignToViewportCenter(hit);
+    page->setTextCursor(hit);
+    auto exposed = [&] {
+      bounded();
+      auto ruby = page->viewpoint().readingBounds(hit).translated(-page->documentOffset()).toAlignedRect();
+      check(!ruby.isEmpty() && !panel->geometry().intersects(ruby), "lookup leaves pronunciation visible");
+      QTextCursor first(hit.block()), last(first);
+      last.movePosition(QTextCursor::EndOfBlock);
+      const auto top = page->bodyRowRect(first, page->viewpoint().caret(first)).top();
+      const auto bottom = page->bodyRowRect(last, page->viewpoint().caret(last)).bottom();
+      check(panel->y() > bottom || panel->geometry().bottom() < top, "clear entire selected paragraph");
+      if (bottom + panel->height() + 8 <= page->viewport()->height())
+        check(panel->y() > bottom && panel->y() <= bottom + 10, "follow final annotated line");
+    };
+    exposed();
+    settle();
+    exposed();
+  }
+  auto *track = page->verticalScrollBar();
+  for (bool end : {true, false, true}) {
+    page->viewpoint().scrollTo(end ? track->maximum() : 0);
+    settle();
+    bounded();
+    check(end ? panel->y() == 4 : panel->geometry().bottom() == page->viewport()->height() - 5,
+          "pin nonresident target at its viewport edge");
+    check(end ? track->value() == track->maximum() : track->value() == 0, "lookup did not reverse scroll");
+    w.resize(end ? 990 : 1280, end ? 540 : 760);
+    settle();
+    bounded();
+  }
   return 0;
 }
 } // namespace dictionary_probe

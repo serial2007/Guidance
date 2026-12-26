@@ -18,6 +18,61 @@ struct PaintRecorder : QObject {
   }
 };
 
+static void readingCaret(Editor *editor, WritingPage *body) {
+  // Wider furigana adds transient letter spacing. After an IME commit the
+  // projected glyphs can still look right while Qt has lost every live line.
+  const auto text = QStringLiteral(
+      "この<ruby>妖怪<rt>ようかい</rt></ruby>が<ruby>使<rt>つか</rt></ruby>う"
+      "<ruby>妖術<rt>ようじゅつ</rt></ruby>は、速さやトリッキーな動きで見る者を惑わす術である。"
+      "視界の<ruby>左<rt>ひだり</rt></ruby>に消えたと思ったら右から出てくる。"
+      "これは動きの速さと正確さを利用した術であり、　　　<ruby>手品<rt>てじな</rt></ruby>に近い術である。\n\n");
+  editor->load(text.repeated(33), {});
+  body->setFocus();
+  auto *view = body->viewport();
+  const auto block = body->document()->findBlockByNumber(16);
+  check(block.isValid() && block.blockFormat().alignment() == Qt::AlignJustify, "justified ruby fixture");
+  QTextCursor target(block);
+  target.setPosition(block.position()+3);
+  editor->setEditingCursor(target);
+  QApplication::processEvents();
+  QTest::mouseClick(view, Qt::LeftButton, {}, body->cursorRect().center());
+  check(body->textCursor().position() == target.position(), "click within the ruby base");
+  auto visible = [&] {
+    QApplication::processEvents();
+    const auto current = body->textCursor();
+    const auto r = body->cursorRect();
+    check(body->hasFocus() && body->cursorWidth() == 1 && current.block() == block &&
+          block.layout()->lineCount() > 1 && block.layout()->lineForTextPosition(current.positionInBlock()).isValid() &&
+          r.x() > 2 && view->rect().intersects(r) && body->cursorForPosition(r.center()).position() == current.position(),
+          "ruby IME lost the caret line or hit target");
+    const auto shown = view->grab().toImage();
+    body->clearFocus();
+    QApplication::processEvents();
+    const auto hidden = view->grab().toImage();
+    const double scale = view->devicePixelRatioF();
+    int pixels = 0;
+    for (int y = qMax(0, qRound(r.y()*scale)); y < qMin(shown.height(), qRound((r.bottom()+1)*scale)); ++y)
+      for (int x = qMax(0, qRound(r.x()*scale)-2); x <= qMin(shown.width()-1, qRound(r.x()*scale)+2); ++x)
+        pixels += shown.pixel(x,y) != hidden.pixel(x,y);
+    check(pixels >= qRound(r.height()*scale/2), "visible ruby caret is missing at the hit target");
+    body->setFocus();
+  };
+  QInputMethodEvent commit;
+  commit.setCommitString("使");
+  QApplication::sendEvent(body, &commit);
+  check(block.text().startsWith("この妖使怪"), "IME did not commit inside the ruby base");
+  visible();
+  QTest::keyClick(body, Qt::Key_Down);
+  visible();
+  QTest::keyClick(body, Qt::Key_Up);
+  visible();
+  QInputMethodEvent preedit("し", {});
+  QApplication::sendEvent(body, &preedit);
+  QInputMethodEvent cancel;
+  QApplication::sendEvent(body, &cancel);
+  visible();
+}
+
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir dir;
@@ -681,6 +736,7 @@ int run(int argc, char **argv) {
         qAbs(body->cursorRect().center().y() - secondY) <= 2,
         "read-only next-line left margin click stays on next line");
   body->setReadOnly(false);
+  readingCaret(editor, body);
   return 0;
 }
 } // namespace block_cursor_probe

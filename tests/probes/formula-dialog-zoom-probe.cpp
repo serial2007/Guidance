@@ -128,7 +128,7 @@ int run(int argc,char**argv){
       };
       compact();
       const auto compactSize=dlg->size();
-      setText(QString(2000,'x'));
+      setText(QString(8000,'x'));
       req(edit->document()->begin().layout()->lineCount()>1 && vertical->isVisible(),
           "long single line wraps within viewport");
       setText(QString("a+b\n").repeated(40)+"x");
@@ -227,6 +227,39 @@ $$)";
  page->viewport()->grab();
  req(qAbs(page->cursorRect(changed).top()-middle) <= 1 && layout &&
      layout == page->document()->documentLayout(), "accepted formula stays pinned through the next paint");
+
+ // Deliberately scroll away from a live draft. Neither direction, a
+ // resize, nor a keystroke in the draft may pull the document back.
+ ed->load(body + QString("\n\nparagraph").repeated(55), {});
+ auto anchor = formulaCursor(page->document());
+ page->setTextCursor(anchor);
+ page->alignToViewportCenter(anchor);
+ app.processEvents();
+ auto image = [&] { return page->formulaFrame(anchor.selectionStart(), anchor.charFormat().toImageFormat()); };
+ QTest::mouseDClick(page->viewport(), Qt::LeftButton, {}, image().center().toPoint());
+ app.processEvents();
+ req(panel->isVisible(), "open formula in the middle");
+ for (bool end : {true, false, true}) {
+   page->viewpoint().scrollTo(end ? scroll->maximum() : 0);
+   app.processEvents();
+   auto inside = [&] {
+     req(panel->isVisible() && page->viewport()->rect().contains(panel->geometry()),
+         "formula editor stays inside the viewport");
+   };
+   inside();
+   req(end ? panel->y() == 0 : panel->geometry().bottom() == page->viewport()->height()-1,
+       "formula follows the correct edge");
+   const int track = scroll->value();
+   QTest::keyClick(edit, Qt::Key_X);
+   app.processEvents();
+   inside();
+   req(scroll->value() == track, "editing a parked draft does not seek to the formula");
+   d.resize(end ? 890 : 1060, end ? 490 : 700);
+   app.processEvents();
+   app.processEvents();
+   inside();
+ }
+ QTest::keyClick(edit, Qt::Key_Escape);
  std::cerr<<"ok\n";return 0;
 }
 } // namespace formula_dialog_zoom_probe

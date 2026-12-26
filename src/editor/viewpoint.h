@@ -204,6 +204,25 @@ public:
   bool reproject() {
     return moveWindow([](ViewportLayout &layout, QSize size) { return layout.reproject(size); });
   }
+  // A projected row's display ranges and measured lines are a single
+  // publication. setFormats() on the live Qt layout would discard the
+  // lines, breaking hit tests, overlays and IME until another reflow.
+  bool spaceReadings(const QTextBlock &block) const {
+    return block.isValid() && (block.document() != document() || !windowed()) && Ruby::space(block);
+  }
+  template<class Align> bool finishComposition(bool composing, Align alignNative) {
+    if (!body) return false;
+    const auto block = cursor().block();
+    if (!block.isValid()) return false;
+    if (windowed())
+      return !composing || refreshComposition(block.blockNumber());
+    // Native Qt replaces the display ranges even on cancellation and
+    // damages the following paragraph's baseline at the separator.
+    if (block.blockFormat().hasProperty(Ruby::Rows) && spaceReadings(block))
+      body->document()->markContentsDirty(block.position(), block.length());
+    alignNative(block.position(), block.next().isValid() ? block.next().position() : block.position());
+    return true;
+  }
   bool refreshComposition(int block) {
     return moveWindow([&](ViewportLayout &layout, QSize) { return layout.refreshComposition(block); });
   }
@@ -407,6 +426,45 @@ public:
     revealed = true;
     scrollTo(scroll);
   }
+  // A viewport scroll also moves child widgets. Choose a fresh viewport
+  // rectangle, even when the anchor no longer has a resident text layout.
+  int popupEdge(int block, QRect bounds) const {
+    return block < visibleBlocks().first ? bounds.top() : bounds.bottom() + 1;
+  }
+
+  QRect popupGeometry(QRect bounds, QRect desired, QRect avoid = {},
+                      QRect occupied = {}, int minHeight = 1) const {
+    bounds = bounds.intersected(area().viewport()->rect());
+    if (bounds.isEmpty() || desired.isEmpty()) return {};
+    const int width = qMin(bounds.width(), desired.width());
+    const int x = qBound(bounds.left(), desired.left(), bounds.right() + 1 - width);
+    QRect best;
+    auto fit = [&](int top, int end) {
+      const int height = qMin(desired.height(), end - top);
+      if (height < minHeight) return;
+      const int y = qBound(top, desired.top(), end - height);
+      if (height > best.height() ||
+          (height == best.height() && qAbs(y - desired.top()) < qAbs(best.y() - desired.top())))
+        best = QRect(x, y, width, height);
+    };
+    auto freeSpace = [&](int top, int end) {
+      if (!occupied.isEmpty() && occupied.left() < x + width && occupied.right() >= x) {
+        fit(top, qMin(end, occupied.top()));
+        fit(qMax(top, occupied.bottom() + 1), end);
+      } else {
+        fit(top, end);
+      }
+    };
+    // The native caret can have zero width while text is selected.
+    if (avoid.height() > 0) {
+      freeSpace(bounds.top(), qMin(avoid.top(), bounds.bottom() + 1));
+      freeSpace(qMax(bounds.top(), avoid.bottom() + 1), bounds.bottom() + 1);
+    } else {
+      freeSpace(bounds.top(), bounds.bottom() + 1);
+    }
+    return best;
+  }
+
   void restoreTrackLimit() const {
     if (auto *layout = readLayout())
       setTrackLimit(layout->trackLimit());

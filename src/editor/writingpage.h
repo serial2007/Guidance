@@ -1993,11 +1993,7 @@ public:
       monoLine &= !hasProse;
       // Undo restores the document format, but Qt keeps display ranges on
       // the layout. Clear obsolete tracking even after the last ruby is gone.
-      // The resident projection already installed the scaled ruby spacing
-      // and line geometry together. Replacing it with base-size tracking
-      // here would discard the native hit-test lines after a history step.
-      if (!importing && (projection || !surface.windowed()) &&
-          (reading || !b.layout()->formats().isEmpty()) && Ruby::space(b))
+      if (!importing && (reading || !b.layout()->formats().isEmpty()) && surface.spaceReadings(b))
         doc->markContentsDirty(b.position(), b.length());
       if (reading) {
         hasRuby = true;
@@ -5603,20 +5599,12 @@ public:
     if (!event->commitString().isEmpty() && afterInput)
       afterInput(textCursor().block());
     applyMonoMetrics(textCursor().block());
-    if (composing && surface.windowed()) {
-      QScopedValueRollback<bool> moving(changingWindow, true);
-      if (!surface.refreshComposition(textCursor().blockNumber()))
-        recoverWindow();
+    const bool refresh = composing && surface.windowed();
+    QScopedValueRollback<bool> moving(changingWindow, changingWindow || refresh);
+    if (!surface.finishComposition(composing, [this](int first, int last) { alignEditedLines(first, last); }))
+      recoverWindow();
+    if (refresh)
       viewport()->update();
-    }
-    // Qt's preedit range includes the paragraph separator, so its inclusive
-    // layout end also resets the next block's baseline before the first paint.
-    const auto block = textCursor().block();
-    // QTextEdit replaces all layout formats on each composition update,
-    // including cancellation. Rebuild display tracking around the preedit.
-    if (block.blockFormat().hasProperty(Ruby::Rows) && Ruby::space(block))
-      document()->markContentsDirty(block.position(), block.length());
-    alignEditedLines(block.position(), block.next().isValid() ? block.next().position() : block.position());
   }
   void addImageFileActions(QMenu &menu, const QString &path) {
     menu.addAction("打开图片", this, [this, path] { imageFiles.openDefault(path); });

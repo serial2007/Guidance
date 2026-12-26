@@ -521,6 +521,28 @@ int run(int argc, char **argv) {
       check(!work.partitions && !work.clones, "reading edit reconstructed the entire document");
     }
   }
+  {
+    const auto padding = QStringLiteral("plain paragraph\n\n").repeated(64);
+    ed->loadFile(padding + "<ruby>術<rt>じゅつ</rt></ruby>です。\n\n" + padding, {});
+    const auto target = page->document()->find("術");
+    page->setTextCursor(target);
+    page->alignToViewportCenter(target);
+    app.processEvents();
+    clickReading("術");
+    for (bool end : {true, false, true}) {
+      page->viewpoint().scrollTo(end ? page->verticalScrollBar()->maximum() : 0);
+      app.processEvents();
+      check(input->isVisible() && page->viewport()->rect().contains(input->geometry()) &&
+            input->toPlainText() == "じゅつ", "park the reading draft in the viewport");
+      check(end ? input->y() == 0 : input->geometry().bottom() == page->viewport()->height()-1,
+            "park at the edge nearest the reading");
+    }
+    page->alignToViewportCenter(target);
+    app.processEvents();
+    const auto ruby = page->viewpoint().readingBounds(target).center() - page->documentOffset();
+    check(input->geometry().contains(ruby.toPoint()), "reattach draft when the reading returns");
+    finish();
+  }
   const auto path = tmp.filePath("read-only.md");
   check(MdStore::writeBytes(path, example.toUtf8()), "create mode fixture");
   NotebookWindow file(tmp.path(), path);

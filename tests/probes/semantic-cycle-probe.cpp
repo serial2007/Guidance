@@ -188,6 +188,60 @@ int run(int argc, char **argv) {
   check(page->toPlainText() == external(plain)
             .replace("末尾 Alpha", "末尾 日语テスト"), "reopened body differs from the saved edit");
 
+  // A line split inside a long fence must not parse the entire fence.
+  // Compare both surfaces and the encoded source, including blank payload
+  // rows and runs too short to close the outer delimiter.
+  for (int kind = 0; kind < 4; ++kind) {
+    const QString delimiter = kind % 2 ? "~~~~" : "````";
+    const auto half = QStringLiteral("const int repeated = 1; // **literal**\n").repeated(kind == 0 ? 3300 : 1650);
+    const QString line = "int uniqueTag = 4142; // 中\n";
+    const auto before = "## Heading\n\n" + delimiter + "cpp\n" + half + line + half + delimiter +
+                        "\n\n## 尾部标题\n\n| A | B |\n| --- | --- |\n| 要保留 | **值** |\n";
+    open(before);
+    const auto visible = page->toPlainText();
+    const QPointer<QTextDocument> original = page->document();
+    editor->showSource(true);
+    const auto old = kind == 3 ? line : QStringLiteral("4142");
+    const int start = int(before.indexOf(old));
+    const int rich = int(visible.indexOf(old));
+    check(start > 0 && rich > 0, "long fence target");
+    position(start + old.size(), start);
+    const QString inserted = kind == 0 ? "55555\n\n```\nendXYZ" : kind == 1 ? "\n" :
+                             kind == 2 ? "588\nmethod" : "";
+    const auto after = QString(before).replace(start, old.size(), inserted);
+    const auto body = QString(visible).replace(rich, old.size(), inserted);
+    if (kind == 0) ime(source, inserted);
+    if (kind == 1) QTest::keyClick(source, Qt::Key_Return);
+    if (kind == 2) {
+      QApplication::clipboard()->setText(inserted);
+      QTest::keyClick(source, Qt::Key_V, Qt::ControlModifier);
+    }
+    if (kind == 3) QTest::keyClick(source, Qt::Key_Backspace);
+    check(source->toPlainText() == after, "multiline fence input changed unrelated source");
+    const auto work = measure([&] { editor->showSource(false); });
+    check(!editor->inSource() && original && original == page->document() && !work.parse &&
+          !work.partitions && !work.navigationBuilds && !work.clones && !work.sourceResets,
+          "multiline code edit rebuilt the document");
+    check(page->toPlainText() == body && page->textCursor().position() == rich + inserted.size() &&
+          Markdown::code(page->textCursor().block()), "multiline code caret or raw payload");
+    tail(true);
+    auto saveCode = [&](const QString &want) {
+      const auto snapshot = editor->fileVersion();
+      check(snapshot && !editor->hasPendingEdits(), "multiline code edit not committed");
+      const auto encoded = snapshot->encode(QStringConverter::Utf8, false);
+      check(encoded && encoded->bytes() == want.toUtf8(), "multiline code save changed bytes");
+    };
+    saveCode(after);
+    for (bool redo : {false, true}) {
+      editor->showSource(true);
+      check(editor->stepHistory(redo) && source->toPlainText() == (redo ? after : before),
+            "multiline fence history changed the wrong rows");
+      editor->showSource(false);
+      check(page->toPlainText() == (redo ? body : visible), "multiline code history did not reach body");
+      saveCode(redo ? after : before);
+    }
+  }
+
   // Keep the source view cold. Two cells on the same physical line need
   // separate offsets, even when one has invisible spelling around its text.
   const auto sides = QStringLiteral("__BOLD__ and &amp; &#65;\n\n") + para.repeated(450);
