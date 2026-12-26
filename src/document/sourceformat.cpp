@@ -1,5 +1,6 @@
 #include "document/sourceformat.h"
 #include <algorithm>
+#include <limits>
 #include "editor/monometrics.h"
 #include <QRegularExpression>
 #include <QTextDocumentFragment>
@@ -51,7 +52,7 @@ void Origins::reset(const QString &source, const QString &html) {
 
 struct OriginRuns::Node {
   Tree left, right;
-  Run value;
+  Piece value;
   int height;
 };
 
@@ -66,12 +67,12 @@ OriginRuns::Tree OriginRuns::Tree::right() const {
   t.shift += shift;
   return t;
 }
-OriginRuns::Run OriginRuns::Tree::run() const {
+OriginRuns::Piece OriginRuns::Tree::run() const {
   auto result = node->value;
   result.start += shift;
   return result;
 }
-OriginRuns::Tree OriginRuns::make(Tree left, Run run, Tree right) {
+OriginRuns::Tree OriginRuns::make(Tree left, Piece run, Tree right) {
   const int height = 1 + qMax(left.height(), right.height());
   return {std::make_shared<Node>(Node{std::move(left), std::move(right), run, height})};
 }
@@ -79,9 +80,9 @@ OriginRuns::Tree OriginRuns::build(const Run *runs, qsizetype size) {
   if (!size || (size == 1 && !runs->length))
     return {};
   const auto mid = size/2;
-  return make(build(runs, mid), runs[mid], build(runs+mid+1, size-mid-1));
+  return make(build(runs, mid), Piece{runs[mid], {}}, build(runs+mid+1, size-mid-1));
 }
-OriginRuns::Tree OriginRuns::balanced(Tree a, Run r, Tree b) {
+OriginRuns::Tree OriginRuns::balanced(Tree a, Piece r, Tree b) {
   if (a.height() > b.height()+1) {
     const auto inner = a.right();
     if (inner.height() > a.left().height())
@@ -98,7 +99,7 @@ OriginRuns::Tree OriginRuns::balanced(Tree a, Run r, Tree b) {
   }
   return make(a, r, b);
 }
-OriginRuns::Tree OriginRuns::join(Tree a, Run r, Tree b) {
+OriginRuns::Tree OriginRuns::join(Tree a, Piece r, Tree b) {
   if (a.height() > b.height()+1)
     return balanced(a.left(), a.run(), join(a.right(), r, b));
   if (b.height() > a.height()+1)
@@ -129,29 +130,63 @@ OriginRuns::Tree OriginRuns::suffix(Tree t, int start) {
   r.length -= cut;
   return join({}, r, t.right());
 }
-OriginRuns::Run OriginRuns::edge(Tree t, bool last) {
+OriginRuns::Piece OriginRuns::edge(Tree t, bool last) {
   while (true) {
     auto next = last ? t.right() : t.left();
     if (!next.node) return t.run();
     t = std::move(next);
   }
 }
-void OriginRuns::replace(int pos, int removed, int added) {
-  if (!root.node || (!removed && !added)) return;
-  auto a = prefix(root, pos);
-  auto b = suffix(root, pos + removed);
+OriginRuns::Tree OriginRuns::splice(Tree tree, int pos, int removed, int added, QString buffer) {
+  if ((!removed && !added) || (!tree.node && buffer.isEmpty())) return tree;
+  auto a = prefix(tree, pos);
+  auto b = suffix(tree, pos + removed);
   b.shift += added - removed;
-  if (!a.node || !b.node) {
-    root = a.node ? a : b;
-    return;
+  if (!buffer.isEmpty()) {
+    Q_ASSERT(buffer.size() == added);
+    return join(a, Piece{{pos, 0, added}, std::move(buffer)}, b);
   }
+  if (!a.node || !b.node) return a.node ? a : b;
   auto tail = edge(a, true);
   const auto head = edge(b, false);
-  if (tail.start + tail.length == head.start && tail.original + tail.length == head.original) {
+  if (tail.start + tail.length == head.start && tail.original + tail.length == head.original &&
+      tail.buffer.constData() == head.buffer.constData()) {
     tail.length += head.length;
     b = suffix(b, head.start + head.length);
   }
-  root = join(prefix(a, tail.start), tail, b);
+  return join(prefix(a, tail.start), tail, b);
+}
+void OriginRuns::replace(int pos, int removed, int added) {
+  root = splice(root, pos, removed, added);
+  authored = splice(authored, pos, removed, added);
+}
+void OriginRuns::replace(int pos, int removed, QString inserted) {
+  const int size = int(inserted.size());
+  auto kept = splice(root, pos, removed, size);
+  auto written = splice(authored, pos, removed, size, std::move(inserted));
+  root = std::move(kept);
+  authored = std::move(written);
+}
+bool OriginRuns::read(Tree t, int &at, int end, QString &out) {
+  if (!t.node || at == end) return true;
+  const auto r = t.run();
+  if (at < r.start && !read(t.left(), at, end, out)) return false;
+  if (at == end) return true;
+  if (at < r.start) return false;
+  if (at < r.start+r.length) {
+    const int past = qMin(end, r.start+r.length);
+    out += QStringView(r.buffer).sliced(r.original+at-r.start, past-at);
+    at = past;
+  }
+  return at == end || read(t.right(), at, end, out);
+}
+std::optional<QString> OriginRuns::text(int first, int length) const {
+  if (first < 0 || length < 0 || length > (std::numeric_limits<int>::max)()-first) return {};
+  QString result;
+  const int end = first+length;
+  if (!read(authored, first, end, result) || first != end) return {};
+  Q_ASSERT(result.size() == length);
+  return result;
 }
 OriginRuns::Run OriginRuns::containing(int pos) const {
   auto t = root;

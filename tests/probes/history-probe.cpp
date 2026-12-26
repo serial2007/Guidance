@@ -104,6 +104,139 @@ static void originSplices() {
   check(live.runs.isEmpty() && !live.intact() && pristine.intact(), "full replacement and shared snapshot");
 }
 
+// A flat oracle assigns each UTF-16 unit either its original offset, a known
+// inserted character or a hole left by a length-only notification.
+struct OriginDraft {
+  enum { Written = -1, Unknown = -2 };
+  SourceFormat::OriginRuns runs;
+  int originalSize;
+  QList<int> owner;
+  QString plain;
+
+  explicit OriginDraft(int length)
+      : runs{{0, 0, length}}, originalSize(length), plain(length, 'a') {
+    for (int i = 0; i < length; ++i) owner.append(i);
+  }
+  int size() const { return int(owner.size()); }
+  void splice(int at, int removed, const QString &patch, bool known) {
+    if (known) runs.replace(at, removed, patch);
+    else runs.replace(at, removed, int(patch.size()));
+    plain.replace(at, removed, patch);
+    owner.remove(at, removed);
+    owner.insert(at, patch.size(), known ? Written : Unknown);
+  }
+  void range(int first, int length) const {
+    bool known = first + length <= size();
+    for (int i = first; known && i < first + length; ++i)
+      known = owner.at(i) == Written;
+    const auto actual = runs.text(first, length);
+    if (actual.has_value() != known || (known && *actual != plain.mid(first, length))) {
+      std::cerr << "FAIL inserted text at " << first << " length " << length << " of " << size() << '\n';
+      exit(1);
+    }
+  }
+  void verify(bool exhaustive = false) const {
+    int originals = 0;
+    bool intact = size() >= originalSize;
+    auto it = runs.begin();
+    for (int i = 0; i < size();) {
+      const int start = i, source = owner.at(i++);
+      if (source < 0) {
+        while (i < size() && owner.at(i) == source) ++i;
+        range(start, i-start);
+        check(!runs.containing(start).length && !runs.containing(i-1).length,
+              "inserted or unknown units never own source formatting");
+        if (start < originalSize) intact = false;
+        continue;
+      }
+      while (i < size() && owner.at(i) == source+i-start) ++i;
+      ++originals;
+      intact = intact && start == source;
+      check(it != runs.end(), "missing surviving source range");
+      const auto r = *it;
+      ++it;
+      check(r.start == start && r.original == source && r.length == i-start,
+            "only surviving original units are enumerated");
+      for (int pos : {start, i-1}) {
+        const auto found = runs.containing(pos);
+        check(found.start == start && found.original == source && found.length == i-start,
+              "original range lookup after mixed edits");
+      }
+      range(start, i-start);
+    }
+    check(!(it != runs.end()) && runs.isEmpty() == !originals &&
+          runs.intact(originalSize) == intact, "insertions do not count as original runs");
+    check(!runs.containing(-1).length && !runs.containing(size()).length, "original range bounds");
+    range(size(), 0);
+    range(size(), 1);
+    range(0, size()+1);
+    if (exhaustive)
+      for (int first = 0; first <= size(); ++first)
+        for (int last = first; last <= size(); ++last)
+          range(first, last-first);
+  }
+};
+
+static void insertedOrigins() {
+  const QStringList patches{QString(), QStringLiteral("a"), QStringLiteral("aa"), QStringLiteral("行🌱")};
+  // Exhaust every pair of splices, including equal replacements, the empty
+  // document, both endpoints and cuts inside a UTF-16 surrogate pair.
+  auto edits = [&](const OriginDraft &base, auto visit) {
+    for (int at = 0; at <= base.size(); ++at)
+      for (int removed = 0; removed <= base.size()-at; ++removed)
+        for (const auto &patch : patches)
+          for (bool known : {false, true}) {
+            auto next = base;
+            next.splice(at, removed, patch, known);
+            visit(next);
+          }
+    base.verify(true);
+  };
+  for (int n = 0; n <= 3; ++n)
+    edits(OriginDraft(n), [&](const OriginDraft &one) {
+      edits(one, [](const OriginDraft &two) { two.verify(true); });
+    });
+
+  OriginDraft draft(512);
+  for (int i = 0; i < 512; ++i)
+    draft.splice(256, 0, QString::number(i%7) + QStringLiteral("\r\n\0行🌱"), true);
+  draft.verify();
+  draft.splice(259, 21, QStringLiteral("gap"), false);
+  draft.range(256, 40);
+  draft.verify();
+  draft.splice(259, 3, {}, false);
+  draft.range(256, 40);
+  draft.verify();
+
+  QRandomGenerator random(701);
+  QList<OriginDraft> history;
+  for (int step = 0; step < 2400; ++step) {
+    if (step%61 == 0) history.append(draft);
+    const int n = draft.size();
+    const int at = step%19 == 0 ? 0 : step%23 == 0 ? n : random.bounded(n+1);
+    const int removed = qMin(n-at, step%127 == 0 ? 281 : random.bounded(5));
+    const QString patch = step%109 == 0 ? QStringLiteral("aa\n🌱").repeated(47)
+                                        : patches.at(random.bounded(int(patches.size())));
+    draft.splice(at, removed, patch, step%4 != 0);
+    draft.range(at, int(patch.size()));
+    const int first = random.bounded(draft.size()+1);
+    draft.range(first, random.bounded(draft.size()-first+1));
+    if (step%61 == 0) draft.verify();
+  }
+  history.append(draft);
+  // Undo through the saved roots, edit a branch, then revisit the old redo
+  // chain. Both the original offsets and the inserted payloads must survive.
+  for (int i = int(history.size())-1; i >= 0; --i) {
+    draft = history.at(i);
+    draft.verify();
+    draft.splice(0, draft.size()/2, QStringLiteral("branch"), true);
+    draft.verify();
+    draft.runs.clear();
+    check(draft.runs.isEmpty() && !draft.runs.text(0, 1), "clear discards inserted pieces");
+  }
+  for (const auto &snapshot : std::as_const(history)) snapshot.verify();
+}
+
 static void deferredEdits() {
   for (int depth : {0, 2, 50}) {
     QTextEdit view;
@@ -256,6 +389,7 @@ int run(int argc, char **argv) {
   QApplication app(argc, argv);
   sourceSplices();
   originSplices();
+  insertedOrigins();
   deferredEdits();
   closedListHistory();
   listHistory();

@@ -1,6 +1,7 @@
 #pragma once
 #include <QStringList>
 #include <memory>
+#include <optional>
 
 namespace SourceFormat {
 // The cursor map and its inverse must agree on the width of an entity.
@@ -17,6 +18,11 @@ class OriginRuns {
 public:
   struct Run { int start, original, length; };
 private:
+  // A run in the source tree refers to original UTF-16 units. A run
+  // in the authored tree refers to a slice of one immutable input buffer.
+  // Both roots move together with a history checkpoint. New spelling never
+  // confers ownership of pre-existing style, even for identical text.
+  struct Piece : Run { QString buffer; };
   struct Node;
   struct Tree {
     std::shared_ptr<const Node> node;
@@ -24,23 +30,27 @@ private:
     int height() const;
     Tree left() const;
     Tree right() const;
-    Run run() const;
+    Piece run() const;
   };
-  Tree root;
-  static Tree make(Tree left, Run run, Tree right);
-  static Tree balanced(Tree left, Run run, Tree right);
-  static Tree join(Tree left, Run run, Tree right);
+  Tree root, authored;
+  static Tree make(Tree left, Piece run, Tree right);
+  static Tree balanced(Tree left, Piece run, Tree right);
+  static Tree join(Tree left, Piece run, Tree right);
   static Tree build(const Run *runs, qsizetype size);
   static Tree prefix(Tree t, int end);
   static Tree suffix(Tree t, int start);
-  static Run edge(Tree t, bool last);
+  static Piece edge(Tree t, bool last);
+  static Tree splice(Tree root, int pos, int removed, int added, QString buffer = {});
+  static bool read(Tree tree, int &at, int end, QString &out);
 public:
   OriginRuns() = default;
   OriginRuns(std::initializer_list<Run> values) : root(build(values.begin(), values.size())) {}
   OriginRuns(const QList<Run> &values) : root(build(values.constData(), values.size())) {}
   bool isEmpty() const { return !root.node; }
-  void clear() { root = {}; }
+  void clear() { root = {}; authored = {}; }
   void replace(int pos, int removed, int added);
+  void replace(int pos, int removed, QString inserted);
+  std::optional<QString> text(int first, int length) const;
   Run containing(int pos) const;
   bool intact(int length) const;
 
