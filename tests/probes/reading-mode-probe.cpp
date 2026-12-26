@@ -228,9 +228,9 @@ int run(int argc, char **argv) {
     int top = qRound((origin.y() + line.y()) * scale);
     // An overline can sit above the ascent. Include the actual stroke
     // in the scan without counting ink from an unrelated annotation.
-    const auto format = c.charFormat();
+    const auto format = page->viewpoint().displayFormat(c);
     if (format.fontOverline()) {
-      const QFontMetricsF metrics(format.font().resolve(page->document()->defaultFont()), page->viewport());
+      const QFontMetricsF metrics(format.font().resolve(page->viewpoint().displayFont()), page->viewport());
       const auto baseline = origin.y() + line.y() + line.ascent();
       top = qMin(top, qFloor((baseline - metrics.overlinePos() - metrics.lineWidth() / 2) * scale));
     }
@@ -269,10 +269,10 @@ int run(int argc, char **argv) {
       const auto pos = view->rect().center();
       QWheelEvent wheel(pos, view->mapToGlobal(pos), {}, QPoint(0, delta * 120),
                         Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false);
-      const auto zoom = ZoomMeta::factor(page->document());
+      const auto zoom = page->viewpoint().displayZoom();
       QApplication::sendEvent(view, &wheel);
       app.processEvents();
-      check(ZoomMeta::factor(page->document()) != zoom, "zoom ignored");
+      check(page->viewpoint().displayZoom() != zoom, "zoom ignored");
       checkRule("字");
     }
     check(ed->currentMarkdown() == body && !page->history.canUndo(), "painting rewrote decorated text");

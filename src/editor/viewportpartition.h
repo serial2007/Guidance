@@ -4,7 +4,20 @@
 
 namespace Rendering {
 // Harvest logical metadata only. No layout(), glyph shaping or image requests.
-// Each top-level frame, consecutive list family or code run stays indivisible.
+// A visual run may continue across leaves. Its semantic identity and
+// numbering belong to the source, never to the partition boundaries.
+inline constexpr int maxRunRows = 12;
+inline bool joinRun(const QTextBlock &prev, const QTextBlock &block, int count) {
+  if (block.textList() && prev.textList()) {
+#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
+    // Older Qt has no QTextListFormat::setStart for continuation markers.
+    return true;
+#else
+    return count < maxRunRows;
+#endif
+  }
+  return count < maxRunRows && Markdown::sameCodeBlock(prev, block);
+}
 inline void appendParagraph(QVector<ViewportIndex::Leaf> &leaves, const QTextBlock &block,
                             double em, double zoom) {
   const auto prev = block.previous();
@@ -12,7 +25,7 @@ inline void appendParagraph(QVector<ViewportIndex::Leaf> &leaves, const QTextBlo
   const auto [step, flow, images] = Estimates::forBlock(block, em, zoom);
   const double gap = qMax(0., block.blockFormat().topMargin()/zoom);
   if (!leaves.isEmpty() && prev.isValid() && (QTextCursor(prev).currentTable() ||
-      (block.textList() && prev.textList()) || Markdown::sameCodeBlock(prev, block))) {
+      joinRun(prev, block, n - leaves.last().blocks.first))) {
     auto &last = leaves.last();
     last.blocks.end = n+1;
     last.minimum += step+gap;

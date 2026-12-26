@@ -102,11 +102,11 @@ int run(int argc,char**argv){
     auto *doc=page->document();
     const auto text=doc->find("(a)");
     req(!text.isNull() && text.blockFormat().headingLevel()==level,"math heading level");
-    const auto math=doc->find(QString(QChar::ObjectReplacementCharacter)).charFormat();
-    const double points=text.charFormat().fontPointSize();
+    const auto math=page->viewpoint().displayFormat(doc->find(QString(QChar::ObjectReplacementCharacter)));
+    const double points=page->viewpoint().displayFormat(text).fontPointSize();
     req(FormulaMeta::isFormula(math) && math.stringProperty(FormulaMeta::Source)==equation,
         "original editable equation");
-    req(points>0 && qAbs(FormulaMeta::displayFontSize(math,ZoomMeta::factor(doc))-points)<0.01 &&
+    req(points>0 && qAbs(FormulaMeta::displayFontSize(math,page->viewpoint().displayZoom())-points)<0.01 &&
         qAbs(math.toImageFormat().width()-math.doubleProperty(FormulaMeta::WidthAt10)*points/10)<0.1,
         "rendered formula follows heading text size");
   };
@@ -115,7 +115,7 @@ int run(int argc,char**argv){
   QWheelEvent zoom({}, {}, {}, QPoint(0,120*5), Qt::NoButton, Qt::ControlModifier,
                    Qt::NoScrollPhase,false);
   app.sendEvent(page->viewport(),&zoom);
-  req(ZoomMeta::factor(page->document())>1,"heading zoom applied");
+  req(page->viewpoint().displayZoom()>1,"heading zoom applied");
   checkMath(3);
   ed->load(heading,RichDocument::write(page->document()));
   checkMath(3);

@@ -46,7 +46,7 @@ int run(int argc, char **argv) {
   zoom(b, "缩小");
   auto *page = widget<WritingPage>(a);
   auto *source = widget<QMarkdownTextEdit>(a);
-  const auto factor = ZoomMeta::factor(page->document());
+  const auto factor = page->viewpoint().displayZoom();
   const auto sourceSize = source->font().pointSizeF();
   auto cursor = page->document()->find("body");
   cursor.clearSelection();
@@ -59,10 +59,10 @@ int run(int argc, char **argv) {
   preferences().setValue("codeFont", fonts.otherMono);
   widget<Office>(b)->refreshDefaultFonts();
   app.processEvents();
-  check(qAbs(ZoomMeta::factor(page->document()) - factor) < 0.001 &&
+  check(qAbs(page->viewpoint().displayZoom() - factor) < 0.001 &&
         qAbs(source->font().pointSizeF() - sourceSize) < 0.001, "independent window zoom");
-  check(qAbs(page->document()->defaultFont().pointSizeF() - 18 * factor) < 0.01 &&
-        qAbs(page->document()->find("Title").charFormat().fontPointSize() - 36 * factor) < 0.01,
+  check(qAbs(page->viewpoint().displayFont().pointSizeF() - 18 * factor) < 0.01 &&
+        qAbs(page->viewpoint().displayFormat(page->document()->find("Title")).fontPointSize() - 36 * factor) < 0.01,
         "body and heading sizes");
   check(source->font().family() == fonts.otherMono &&
         page->document()->find("inline").charFormat().fontFamilies().toStringList().value(0) == fonts.otherMono &&

@@ -132,10 +132,28 @@ public:
       }
       if (auto *list = b.textList()) {
         auto *&local = groups[list];
-        if (!local)
-          local = out.createList(list->format());
-        else
+        if (!local) {
+          auto marker = list->format();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+          // Avoid QTextList::itemNumber, which can scan a whole list.
+          // Nested lists occupy block numbers but not parent item ranks.
+          if (marker.style() <= QTextListFormat::ListDecimal) {
+            int low = 0, high = list->count();
+            while (low < high) {
+              const int mid = low + (high-low)/2;
+              if (list->item(mid).position() < b.position()) low = mid+1;
+              else high = mid;
+            }
+            if (low >= list->count() || list->item(low) != b) return false;
+            const qint64 ordinal = qint64(marker.start()) + low;
+            if (ordinal > std::numeric_limits<int>::max()) return false;
+            marker.setStart(int(ordinal));
+          }
+#endif
+          local = out.createList(marker);
+        } else {
           local->add(out.block());
+        }
       }
       for (auto it = b.begin(); !it.atEnd(); ++it) {
         auto frag = it.fragment();
@@ -168,6 +186,8 @@ public:
       projected->setPreeditArea(input->preeditAreaPosition(), input->preeditAreaText());
       projected->setFormats(input->formats());
       Justify::clear(row);
+      if (readings)
+        Ruby::space(row);
     }
     paint.setLayoutEnabled(true);
     auto *layout = paint.documentLayout();

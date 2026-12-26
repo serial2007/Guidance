@@ -148,6 +148,58 @@ static void structuralChanges() {
   }
 }
 
+static void boundedRuns() {
+  for (bool numbered : {false, true}) {
+#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
+    if (numbered) continue;
+#endif
+    QTextDocument doc;
+    doc.setLayoutEnabled(false);
+    doc.setDocumentMargin(0);
+    doc.setTextWidth(540);
+    QTextCursor insert(&doc);
+    insert.beginEditBlock();
+    if (numbered) {
+      insert.createList(ListMarkers::format("37."));
+    } else {
+      QTextBlockFormat fence;
+      fence.setProperty(QTextFormat::BlockCodeLanguage, "cpp");
+      fence.setBackground(QColor("#edf1f6"));
+      insert.setBlockFormat(fence);
+    }
+    for (int i = 0; i < 2048; ++i) {
+      if (i) insert.insertBlock();
+      insert.insertText(QStringLiteral("row %1 abc 中文").arg(i));
+    }
+    insert.endEditBlock();
+    doc.setLayoutEnabled(true);
+    doc.documentLayout()->documentSize();
+    const auto leaves = Rendering::partition(&doc, 1.);
+    for (const auto &leaf : leaves)
+      check(leaf.blocks.end-leaf.blocks.first <= Rendering::maxRunRows, "bounded structural leaves");
+    Rendering::ViewportFlow flow;
+    flow.bind(&doc, 540);
+    for (int n : {0, 12, 1025, 2030, 133}) {
+      const auto target = doc.findBlockByNumber(n);
+      const auto y = doc.documentLayout()->blockBoundingRect(target).top();
+      check(flow.cover(target.position(), 0, {0, 220}), "structural jump");
+      const auto rows = flow.blocks();
+      check(rows.contains(n) && rows.end-rows.first < 64, "screen sized subset of a long run");
+      QImage native(540, 220, QImage::Format_ARGB32_Premultiplied);
+      native.fill(Qt::white);
+      auto projected = native.copy();
+      QPainter reference(&native);
+      reference.translate(0, -y);
+      doc.drawContents(&reference, QRectF(0,y,540,220));
+      reference.end();
+      QPainter visible(&projected);
+      flow.draw(&visible, QApplication::palette(), QRectF(0,0,540,220), {}, -1);
+      visible.end();
+      check(native == projected, "preserve continuous numbering and code background at leaf edges");
+    }
+  }
+}
+
 static void independentLayout(QApplication &app) {
   QTextEdit edit;
   edit.resize(640, 430);
@@ -228,6 +280,7 @@ int run(int argc, char **argv) {
   navigationContexts();
   estimatedObjects();
   structuralChanges();
+  boundedRuns();
   independentLayout(app);
   using View = Rendering::viewpoint;
   using P = View::Precision;

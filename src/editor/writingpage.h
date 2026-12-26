@@ -2875,8 +2875,14 @@ public:
       }
       // Inline code shading is a layout decoration. Rebuild it only on
       // this leaf, including the CJK cell advances at the displayed size.
-      if (hasCode)
+      if (hasCode) {
+        auto mono = codeFont();
+        mono.setPointSizeF(copy.defaultFont().pointSizeF());
+        auto option = copy.defaultTextOption();
+        option.setTabStopDistance(MonoMetrics::tabWidth(mono, viewport()));
+        copy.setDefaultTextOption(option);
         applyMonoMetrics({}, &copy);
+      }
       if (!copy.rootFrame()->childFrames().isEmpty()) {
         const auto tables = Markdown::tables(&copy);
         QHash<QTextTable *,int> origins;
@@ -5290,7 +5296,7 @@ public:
       // A Latin composition after a Chinese character must not inherit its
       // fallback family, smaller point size, or double-cell padding.
       font.setFontFamilies({MonoMeta::family(f, codeFontFamily())});
-      font.setFontPointSize(f.doubleProperty(MonoMeta::BasePointSize) * ZoomMeta::factor(document()));
+      font.setFontPointSize(f.doubleProperty(MonoMeta::BasePointSize) * surface.displayZoom());
       font.setFontLetterSpacingType(QFont::AbsoluteSpacing);
       font.setFontLetterSpacing(0);
     } else if (!Markdown::code(textCursor().block()) && Markdown::supportsScriptFont(f)) {
@@ -5993,7 +5999,7 @@ public:
     // Anchor the hit area to the first line, including its indent and scroll
     // offset. Extend into the gutter only, keeping the first character editable.
     const QRect first = cursorRect(QTextCursor(block));
-    const QFontMetrics metrics(block.charFormat().font(), viewport());
+    const QFontMetrics metrics(surface.displayFormat(QTextCursor(block)).font().resolve(surface.displayFont()), viewport());
     const int width = qMax(24, metrics.lineSpacing() + 6);
     const int x = block.textDirection() == Qt::RightToLeft
                       ? pos.x() - first.left() : first.left() - pos.x();

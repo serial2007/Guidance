@@ -51,7 +51,7 @@ int run(int argc,char**argv){
  req(zoomIn&&zoomOut,"zoom actions");
  for(int i=0;i<2;i++){zoomIn->trigger();app.processEvents();}
  const auto z=preferences().value("bodyZoomFactor").toDouble();
- req(z>1 && qAbs(z-ZoomMeta::factor(page->document()))<0.001,"body zoom saved and applied");
+ req(z>1 && qAbs(z-page->viewpoint().displayZoom())<0.001,"body zoom saved and applied");
  {QTextBlock b=findText(page->document(),"A中中AB中B");req(b.isValid(),"zoomed code");auto ln=b.layout()->lineAt(0);qreal cell=ln.cursorToX(1)-ln.cursorToX(0);int p=b.text().indexOf(QStringLiteral("中"));qreal cw=ln.cursorToX(p+1)-ln.cursorToX(p);auto cf=b.begin().fragment().charFormat();for(auto it=b.begin();!it.atEnd();++it)if(it.fragment().text().contains(QStringLiteral("中")))cf=it.fragment().charFormat();std::cerr<<"zoomed cell="<<cell<<" cw="<<cw<<" base="<<cf.property(MonoMeta::BasePointSize).toDouble()<<" pt="<<cf.fontPointSize()<<"\n";req(qAbs(cw-2*cell)<0.1,"zoom width 2 cells");req(qAbs(cf.property(MonoMeta::BasePointSize).toDouble()-11)<0.1,"zoom base preserved");}
  for(int i=0;i<2;i++){zoomOut->trigger();app.processEvents();}
  chk("after zoom back");
