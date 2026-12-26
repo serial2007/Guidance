@@ -14,6 +14,7 @@ static Editor *open(NotebookWindow &window, const QString &entry = {}) {
   for (auto *widget : window.findChildren<QWidget *>())
     if (auto *editor = dynamic_cast<Editor *>(widget)) return editor;
   qFatal("Missing editor");
+  return nullptr;
 }
 
 // Inspect the real menu state. Never dispatch the desktop shell action.

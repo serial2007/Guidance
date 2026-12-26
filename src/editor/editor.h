@@ -9340,6 +9340,15 @@ private:
     draft.invalidate();
     sourceMatchesSnapshot = false;
     deferBodyExport(*text);
+    // A native import can enter the windowed view after loading. Give
+    // that first save the same read-only draft as a windowed import,
+    // without replacing a live source view or its undo history.
+    if (!sourceVisited && !indexedSource && page->viewpoint().windowed() &&
+        markdown.size() >= WritingPage::windowThreshold) {
+      QScopedValueRollback<bool> guard(loading, true);
+      prepareSource(markdown);
+      prepareDraft();
+    }
     return true;
   }
 public:
