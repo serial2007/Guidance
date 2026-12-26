@@ -268,6 +268,13 @@ if(GUIDANCE_BUILD_TESTS)
     set_tests_properties(windowed-complex-dpi-${scale} PROPERTIES
       WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 240 LABELS "windowed"
       ENVIRONMENT "${test_env};GUIDANCE_PROBE=complex-viewpoint-probe;QT_SCALE_FACTOR=${scale};GUIDANCE_TEST_DPR=${scale}")
+    foreach(probe IN ITEMS long-table-drag table-spacing)
+      add_test(NAME windowed-${probe}-${scale} COMMAND GuidanceProbes
+               -platform offscreen:configfile=large-screen.json)
+      set_tests_properties(windowed-${probe}-${scale} PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" TIMEOUT 120 LABELS "windowed"
+        ENVIRONMENT "${test_env};GUIDANCE_PROBE=${probe}-probe;QT_SCALE_FACTOR=${scale};GUIDANCE_TEST_DPR=${scale};GUIDANCE_WINDOWED_EDIT=1")
+    endforeach()
   endforeach()
   foreach(scale IN ITEMS 1 1.25 1.375 1.5 1.75 2)
     foreach(mode IN ITEMS 0 1)

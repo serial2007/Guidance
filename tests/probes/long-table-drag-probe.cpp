@@ -70,6 +70,16 @@ static void exercise(QApplication &app, double zoom) {
     auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
     check(page && editor && !page->pureMarkdown && !page->isReadOnly(), "editable rich body");
     auto *view = page->viewport();
+    const double requestedDpr = qEnvironmentVariable("GUIDANCE_TEST_DPR").toDouble();
+    check(!requestedDpr || qFuzzyCompare(requestedDpr, view->devicePixelRatioF()), "unexpected screen scale");
+    auto hover = [&](QPoint at) {
+      // Offscreen cursor warps can include the window decoration offset
+      // at fractional DPI. Send exactly the painted viewport coordinate.
+      QMouseEvent move(QEvent::MouseMove, QPointF(at), QPointF(view->mapToGlobal(at)),
+                       Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+      QApplication::sendEvent(view, &move);
+      flush();
+    };
     auto &projection = page->viewpoint();
     auto target = page->document()->find("0464-A");
     check(!target.isNull() && target.currentTable(), "target cell");
@@ -89,9 +99,7 @@ static void exercise(QApplication &app, double zoom) {
     } else {
       originalBody = page->document()->toRawText();
       const QPoint start(initial[1], rowY());
-      QTest::mouseMove(view, start-QPoint(12, 0));
-      QTest::mouseMove(view, start);
-      flush();
+      hover(start);
       check(view->cursor().shape() == Qt::SplitHCursor, "painted divider has no resize cursor");
       expected = initial;
       auto step = [&](const char *label, int dx, auto operation) {
@@ -103,12 +111,13 @@ static void exercise(QApplication &app, double zoom) {
         }
         expected[1] = initial[1]+dx;
         const auto actual = borders(view, rowY());
-        qInfo() << label << actual << "clones" << work.clones << "partitions" << work.partitions;
-        check(actual == expected && rowY() == start.y(), label);
+        qInfo() << label << actual << "row" << rowY() << "clones" << work.clones << "partitions" << work.partitions;
+        check(actual == expected, label);
+        check(rowY() == start.y(), "the table moved vertically during a horizontal drag");
         check(!work.clones && !work.partitions && !work.fullFragments, "drag rebuilt the document");
       };
       step("press", 0, [&] { QTest::mousePress(view, Qt::LeftButton, Qt::NoModifier, start); });
-      for (const int dx : {12, 24})
+      for (const int dx : {12, 24, 12, 24})
         step("move", dx, [&] { QTest::mouseMove(view, start+QPoint(dx, 0)); });
       step("release", 24, [&] { QTest::mouseRelease(view, Qt::LeftButton, Qt::NoModifier, start+QPoint(24, 0)); });
       projection.scrollTo(projection.offset().y()+75);
@@ -132,9 +141,7 @@ static void exercise(QApplication &app, double zoom) {
         return bytes;
       };
       auto drag = [&](QPoint from, QPoint by, Qt::CursorShape shape) {
-        QTest::mouseMove(view, from-QPoint(8,8));
-        QTest::mouseMove(view, from);
-        flush();
+        hover(from);
         check(view->cursor().shape() == shape, "no resize cursor on the new divider");
         QTest::mousePress(view, Qt::LeftButton, Qt::NoModifier, from);
         QTest::mouseMove(view, from+by/2);
