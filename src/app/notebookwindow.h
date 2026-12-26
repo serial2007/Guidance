@@ -1,6 +1,7 @@
 #pragma once
 #include "storage/appcache.h"
 #include "editor/editor.h"
+#include "editor/documentprogress.h"
 #include "app/tree.h"
 #include "app/librarysearch.h"
 #include "cli/query.h"
@@ -781,6 +782,10 @@ class NotebookWindow : public QMainWindow {
     if (box.clickedButton() == overwrite) return Resolution::Overwrite;
     return Resolution::Cancel;
   }
+  bool commitDocuments(MdStore::SaveBatch &batch, QString &error) {
+    DocumentProgress::Scope progress("正在保存文档…", 0, this);
+    return batch.commit(error, progress.bytes("正在写入文档…"), progress.bytes("正在核对磁盘版本…"));
+  }
   bool saveMarkdownFile(bool saveAs = false, QString *failure = nullptr) {
     if (text->isReadOnly() || (!markdownFileMode && !active))
       return false;
@@ -825,6 +830,7 @@ class NotebookWindow : public QMainWindow {
       QMessageBox::warning(this, "另存为", "请选择当前文件以外的位置。");
       return false;
     }
+    DocumentProgress::Scope encode("正在编码文档…", 3, this);
     auto version = text->fileVersion();
     if (!version)
       return fail("无法取得已提交的正文版本。");
@@ -834,13 +840,16 @@ class NotebookWindow : public QMainWindow {
       if (!MdStore::mergeLegacy(content, markdownFileRich, reason))
         return fail(reason);
     }
+    encode.set(1);
     Formula::flushAssets();
+    encode.set(2);
     const bool bom = savingFile ? markdownBom : active && active->data(0, EntryBom).toBool();
     const auto encoding = savingFile ? fileEncoding : QStringConverter::Utf8;
     if (content != version->text())
       version = SourceEdit::Edit::imported(content); // Explicit legacy format migration.
     const auto payload = version->encode(encoding, bom,
         savingFile && content == savedSource ? &savedBytes : nullptr);
+    encode.close();
     if (!payload || payload->bytes().size() > MdStore::MaxBytes)
       return fail(!payload ? "文本编码失败。" : "文件过大。");
     const auto &data = payload->bytes();
@@ -882,7 +891,10 @@ class NotebookWindow : public QMainWindow {
             !name.contains('\\') && !name.contains(':'))
           refs.insert(name);
       }
+      DocumentProgress::Scope assets("正在复制文档图片…", refs.size(), this);
+      int copied = 0;
       for (const auto &name : refs) {
+        assets.set(copied++);
         QFile image(source.filePath(name));
         if (source == destination || !image.exists())
           continue;
@@ -911,7 +923,7 @@ class NotebookWindow : public QMainWindow {
     }
     if (!batch.stage(target, *payload, error, newTarget ? nullptr : &expected) ||
         (savingFile && !batch.retireStyle(target, prior, error)) ||
-        !batch.commit(error))
+        !commitDocuments(batch, error))
       return fail(error);
     AppCache::rememberEnding(target, revision, content, text->lineEndingName());
     if ((markdownFileMode || RecentFiles::allowed(active)) && !privateDocument(target))
@@ -1271,7 +1283,9 @@ class NotebookWindow : public QMainWindow {
   }
   bool readMarkdownFile(const QString &filePath, bool silent = false) {
     const bool draft = filePath.isEmpty();
+    DocumentProgress::Scope progress("正在读取文件…", 0, this);
     auto fail = [&](const QString &message) {
+      progress.close();
       if (!silent)
         QMessageBox::critical(this, "读取失败", message);
       return false;
@@ -1282,14 +1296,18 @@ class NotebookWindow : public QMainWindow {
       return fail(recoveryError);
     if (!draft && QFileInfo(filePath).size() > MdStore::MaxBytes)
       return fail("文件过大：\n" + filePath);
-    if (!draft && !MdStore::readBytes(QFileInfo(filePath).canonicalFilePath(), bytes))
+    if (!draft && !MdStore::readBytes(QFileInfo(filePath).canonicalFilePath(), bytes,
+                                      progress.bytes("正在读取文件…")))
       return fail("无法读取文件：\n" + filePath);
+    progress.phase("正在解码文件…", 3);
     const auto encoding = QStringConverter::encodingForData(bytes);
     QStringDecoder decoder(encoding.value_or(QStringConverter::Utf8), QStringDecoder::Flag::Stateless);
     const QString content = decoder.decode(bytes);
     if (decoder.hasError() || content.contains(QChar::Null))
       return fail("无法按纯文本读取：\n" + filePath);
+    progress.set(1);
     const auto revision = MdStore::hash(bytes);
+    progress.set(2);
     const auto style = draft ? MdStore::FileStyle() :
                        MdStore::readFileStyle(QFileInfo(filePath).canonicalFilePath(), revision);
     markdownBom = encoding.has_value();
@@ -1535,7 +1553,7 @@ class NotebookWindow : public QMainWindow {
         tree->forEachEntry(stage);
         branch->forEachEntry(stage);
       }
-      if (!error.isEmpty() || !batch.commit(error))
+      if (!error.isEmpty() || !commitDocuments(batch, error))
         return false;
       for (auto it = written.cbegin(); it != written.cend(); ++it) {
         it.key()->bodyDirty = false;
@@ -1618,8 +1636,10 @@ class NotebookWindow : public QMainWindow {
       error = "词条总数超过限制。";
       return false;
     }
+    DocumentProgress::Scope progress("正在保存词条…", total, this);
     QHash<Item *, QString> references;
     for (auto node : firstOrder) {
+      progress.set(items.size());
       QJsonObject rec = saveEntryFile(node.item, dir, pending, ok);
       if (!ok) {
         error = pending.error;
@@ -1648,6 +1668,7 @@ class NotebookWindow : public QMainWindow {
         }
         seenSecond.insert(entry.item);
         entry.id = static_cast<Entry *>(entry.item)->sourcePath;
+        progress.set(items.size());
         QJsonObject rec = saveEntryFile(entry.item, dir, pending, ok);
         if (!ok) {
           error = pending.error;
@@ -1730,7 +1751,7 @@ class NotebookWindow : public QMainWindow {
     }
     QByteArray nextRevision;
     if (!pending.batch.stageIndex(QDir(dir), items, diskRevision, error, &nextRevision, movedEntries) ||
-        !pending.batch.commit(error))
+        !commitDocuments(pending.batch, error))
       return false;
     movedEntries.clear();
     MdStore::resolvePaths(items);
@@ -2538,7 +2559,9 @@ class NotebookWindow : public QMainWindow {
     if (revisions.value(file).isEmpty() && !QFileInfo::exists(QFileInfo(path).absoluteDir().filePath(file)))
       return true;
     EntryUpdate next;
-    if (!MdStore::readEntry(QFileInfo(path).absoluteDir(), file, next.body, next.rich, next.bom, next.revision))
+    DocumentProgress::Scope progress("正在读取词条…", 0, text);
+    if (!MdStore::readEntry(QFileInfo(path).absoluteDir(), file, next.body, next.rich,
+                            next.bom, next.revision, progress.bytes("正在读取词条…")))
       return false;
     if (!force && next.revision == revisions.value(file) &&
         (next.rich == item->data(0, Rich).toString() ||
@@ -4956,7 +4979,8 @@ public:
       error = "文件正在使用或不可写：\n" + file;
       return false;
     }
-    return Epub::write(file, data, book, error);
+    DocumentProgress::Scope progress("正在导出 EPUB…", book.chapters.size()+2, this);
+    return Epub::write(file, data, book, error, [&](int done) { progress.set(done); });
   }
   void exportEpubDialog(Item *owner = nullptr) {
     if (!owner && !markdownFileMode && active != recentPage)

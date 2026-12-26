@@ -2,6 +2,7 @@
 #include "storage/durability.h"
 #include "storage/appcache.h"
 #include "storage/mdstore.h"
+#include "storage/byteio.h"
 
 namespace MdStore {
 namespace {
@@ -33,10 +34,31 @@ QString revision(const Bytes &data) {
   return data ? QString::fromLatin1(hash(*data)) : QStringLiteral("");
 }
 
-bool readOptional(const QString &path, Bytes &data) {
+bool readOptional(const QString &path, Bytes &data, const ByteProgress &progress = {}) {
   data.reset();
-  return !present(QFileInfo(path)) || readBytes(path, data.emplace());
+  return !present(QFileInfo(path)) || readBytes(path, data.emplace(), progress);
 }
+
+// Count the document payload exactly once per phase. Backups, sidecars,
+// the final conflict check and rollback are deliberately not progress.
+struct DocumentBytes {
+  const ByteProgress &report;
+  qint64 total = 0, offset = 0;
+  void add(const QString &path, const Bytes &body) {
+    if (report && body && supportedDocument(path)) total += body->size();
+  }
+  void start() const { if (total) report(0, total); }
+  ByteProgress next(const QString &path, const Bytes &body) {
+    if (!total || !body || body->isEmpty() || !supportedDocument(path)) return {};
+    const auto base = offset;
+    offset += body->size();
+    return [this, base, size = body->size()](qint64 n, qint64 actual) {
+      if (actual == size && n && base+n < total) report(base+n, total);
+    };
+  }
+  // A completed transfer need not mean that the transaction committed.
+  void finish() const { if (total) report(total, total); }
+};
 
 bool validHash(const QString &value) {
   static const QRegularExpression digest("\\A[0-9a-f]{64}\\z");
@@ -74,7 +96,8 @@ bool privateDirectory(const QString &path, QString &error) {
   return true;
 }
 
-bool apply(const QString &path, const Bytes &expected, const Bytes &next, QString &error) {
+bool apply(const QString &path, const Bytes &expected, const Bytes &next, QString &error,
+           const ByteProgress &progress = {}) {
   RevisionGuard tx(expected);
   Bytes current;
   if (physical(path) != path || !readOptional(path, current) || current != tx.read())
@@ -86,10 +109,10 @@ bool apply(const QString &path, const Bytes &expected, const Bytes &next, QStrin
       return fail(error, "无法删除：" + path);
     }
     if (expected)
-      return writeBytes(path, *data, &error);
+      return writeBytes(path, *data, &error, progress);
     // Never replace a new name taken by another editor after the comparison.
     QTemporaryFile output(QFileInfo(path).absolutePath() + "/.save-XXXXXX");
-    if (!output.open() || output.write(*data) != data->size() ||
+    if (!output.open() || !ByteIO::write(output, *data, progress) ||
         !output.flush() || !output.rename(path))
       return fail(error, "无法创建：" + path + "\n" + output.errorString());
     output.setAutoRemove(false);
@@ -316,7 +339,7 @@ bool recover(const QDir &book, QString &error) {
   return store.open(book, error, true);
 }
 
-bool SaveBatch::commit(QString &error) {
+bool SaveBatch::commit(QString &error, const ByteProgress &writing, const ByteProgress &checking) {
   error.clear();
   if (changes.isEmpty()) {
     createdFolders.clear();
@@ -342,10 +365,16 @@ bool SaveBatch::commit(QString &error) {
   QList<Change> plan;
   QHash<QString, qsizetype> staged;
   QSet<QString> documents;
+  DocumentBytes verify{checking};
+  if (checking)
+    for (const auto &change : std::as_const(changes))
+      verify.add(change.path, change.before);
+  verify.start();
   for (const auto &change : std::as_const(changes)) {
     const auto path = physical(change.path);
     Bytes current;
-    if (path.isEmpty() || path != change.path || !readOptional(path, current) || current != change.before)
+    if (path.isEmpty() || path != change.path ||
+        !readOptional(path, current, verify.next(path, change.before)) || current != change.before)
       return fail(error, "文件已被外部修改，请重新打开：" + change.path);
     const auto key = AppCache::pathId(path);
     if (staged.contains(key)) {
@@ -359,6 +388,7 @@ bool SaveBatch::commit(QString &error) {
     if (MdStore::supportedDocument(file) && change.before != change.after)
       documents.insert(file);
   }
+  verify.finish();
 
   QSet<QString> touched;
   // Also collect backups prepared before an early failure (e.g. disk full).
@@ -428,7 +458,9 @@ bool SaveBatch::commit(QString &error) {
   }
 
   QJsonArray records;
+  DocumentBytes publish{writing};
   for (const auto &change : std::as_const(plan)) {
+    publish.add(change.path, change.after);
     const auto digest = revision(change.before);
     if (change.before) {
       touched.insert(document(change.path));
@@ -441,8 +473,9 @@ bool SaveBatch::commit(QString &error) {
     return false;
 
   qsizetype done = 0;
+  publish.start();
   for (const auto &change : std::as_const(plan)) {
-    if (!apply(change.path, change.before, change.after, error))
+    if (!apply(change.path, change.before, change.after, error, publish.next(change.path, change.after)))
       break;
     ++done;
   }
@@ -467,6 +500,7 @@ bool SaveBatch::commit(QString &error) {
   if (committed) {
     changes.clear();
     createdFolders.clear();
+    publish.finish();
   }
   return committed;
 }

@@ -494,7 +494,8 @@ void cleanXhtml(QDomElement element, QList<QDomElement> &headings, QSet<QString>
 }
 } // namespace
 
-bool write(const QString &file, const QDir &data, const Book &book, QString &error) {
+bool write(const QString &file, const QDir &data, const Book &book, QString &error,
+           const std::function<void(int)> &progress) {
   error = "无法写入 EPUB：" + file;
   Container zip(file);
   if (!zip.open() ||
@@ -616,6 +617,7 @@ bool write(const QString &file, const QDir &data, const Book &book, QString &err
   if ((!book.front.body.isEmpty() || !book.front.rich.isEmpty() || book.chapters.isEmpty()) &&
       !chapter(book.front, "front", -1))
     return false;
+  if (progress) progress(1);
   QList<int> sections;
   for (int i = 0; i < book.chapters.size(); ++i) {
     const auto &section = book.chapters.at(i);
@@ -626,6 +628,7 @@ bool write(const QString &file, const QDir &data, const Book &book, QString &err
     sections.append(addLink(parent, section.title, id + ".xhtml", false));
     if (!chapter(section, id, sections.last()))
       return false;
+    if (progress) progress(i+2);
   }
   QString nav, ncx;
   std::function<void(int)> entry = [&](int i) {
