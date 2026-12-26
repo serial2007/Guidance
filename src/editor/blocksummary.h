@@ -147,10 +147,12 @@ public:
 class BlockSummary : private RankTree<Summary> {
   QPointer<const QTextDocument> doc;
   int revision = -1;
-  Tree build(QTextBlock b, int length) {
+  Tree build(QTextBlock b, int length, const std::function<void(int)> &advance = {}) {
     if (LayoutTrace::current)
       LayoutTrace::current->summaryRows += length;
     return buildRange(length, [&] {
+      if (advance && !(b.blockNumber() % 4096))
+        advance(int(100LL*b.blockNumber()/length));
       auto result = Summary::read(b, {b.position(), b.position()+b.length()});
       for (const auto ch : b.text()) result.nonSpace += !ch.isSpace();
       b = b.next();
@@ -181,10 +183,10 @@ class BlockSummary : private RankTree<Summary> {
 public:
   int nonSpace(int first, int end) const { return query(tree, first, end).nonSpace; }
   bool any(unsigned flags) const { return (sum(tree).any & flags) != 0; }
-  void reset(const QTextDocument *d) {
+  void reset(const QTextDocument *d, const std::function<void(int)> &advance = {}) {
     doc = d;
     revision = d->revision();
-    tree = build(d->begin(), d->blockCount());
+    tree = build(d->begin(), d->blockCount(), advance);
   }
   void acknowledgeDisplay(const QTextDocument *d) {
     if (doc == d && count(tree) == d->blockCount())

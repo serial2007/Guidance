@@ -1857,7 +1857,7 @@ public:
   }
   void stabilizeBodyLines(QTextBlock first = {}, QTextBlock stop = {},
                           const std::function<void()> &afterWrap = {}, QTextDocument *projection = nullptr,
-                          bool importing = false) {
+                          bool importing = false, const std::function<void(int)> &advance = {}) {
     auto *doc = projection ? projection : document();
     const bool justify = preferences().value("paragraph/justify", true).toBool();
     const bool local = first.isValid();
@@ -1880,6 +1880,8 @@ public:
         surface.windowed() ? importedCanvasLeft : surface.canvasInset()};
     const qreal defaultHeight = Markdown::lineHeightOrDefault(paragraphDefault.lineHeight());
     for (auto b = first; b.isValid() && b != stop; b = b.next()) {
+      if (advance && !(b.blockNumber() % 4096))
+        advance(int(75LL*b.blockNumber()/doc->blockCount()));
       const auto stored = b.blockFormat();
       auto f = stored;
       if (LayoutTrace::current)
@@ -2014,7 +2016,9 @@ public:
     if (!changes.isEmpty()) {
       QTextCursor cursor(doc);
       cursor.beginEditBlock();
+      qsizetype done = 0;
       for (const auto &change : changes) {
+        if (advance && !(++done % 4096)) advance(75 + int(20LL*done/changes.size()));
         cursor.setPosition(change.first);
         cursor.setBlockFormat(change.second);
       }
@@ -2930,7 +2934,8 @@ public:
   // Freshly imported text has no previous frame or scroll anchor. Complete
   // the logical block metadata with layout disabled, then let the viewport
   // authorize the first exact lines. Never ask the native layout for a hit.
-  bool startImportWindow(qsizetype inputSize, const Logical::ImportLayout &features) {
+  bool startImportWindow(qsizetype inputSize, const Logical::ImportLayout &features,
+                         const std::function<void(int)> &advance = {}) {
     auto *doc = document();
     if ((!wantsWindow(inputSize) && !wantsWindow()) || linkPage || !doc || doc->isEmpty() ||
         !features.supportsWindow(doc))
@@ -2957,7 +2962,8 @@ public:
     if (!features.monoRows().isEmpty()) applyMonoMetrics({}, nullptr, &features.monoRows());
     if (features.fences()) updateCodeNumbers();
     currentSide = desiredSideMargin(viewport()->width());
-    stabilizeBodyLines({}, {}, {}, nullptr, true);
+    stabilizeBodyLines({}, {}, {}, nullptr, true, advance);
+    if (advance) advance(96);
     resolveWindowDefaults = false;
     // The source may contain placeholder metrics for inline objects. Qt's
     // input lines must use the same projected geometry as the painter.

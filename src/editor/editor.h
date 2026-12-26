@@ -1379,7 +1379,8 @@ private:
     page->viewport()->update();
   }
   void applyDefaultScriptFonts(bool clearUndo = true,
-                               const QTextBlock &onlyBlock = QTextBlock(), int end = -1) {
+                               const QTextBlock &onlyBlock = QTextBlock(), int end = -1,
+                               const std::function<void(int)> &advance = {}) {
     if (applyingScriptFonts)
       return;
     auto *doc = page->document();
@@ -1395,6 +1396,8 @@ private:
     QList<Markdown::FormatChange> changes;
     for (auto b = onlyBlock.isValid() ? onlyBlock : doc->begin();
          b.isValid() && (end < 0 || b.blockNumber() < end); b = onlyBlock.isValid() && end < 0 ? QTextBlock() : b.next()) {
+      if (advance && !(b.blockNumber() % 4096))
+        advance(44 + int(7LL*b.blockNumber()/doc->blockCount()));
       if (Markdown::code(b))
         continue;
       for (auto it = b.begin(); !it.atEnd(); ++it) {
@@ -1424,7 +1427,9 @@ private:
     }
     applyingScriptFonts = true;
     QScopedValueRollback<bool> layout(page->history.automatic, true);
+    if (advance) advance(51);
     Markdown::applyFormats(QTextCursor(doc), changes);
+    if (advance) advance(53);
     if (clearUndo)
       doc->clearUndoRedoStacks();
     applyingScriptFonts = false;
@@ -3387,10 +3392,14 @@ private:
   }
 
   Logical::BlockSummary &blockSummary = office->blockSummary;
-  void wirePageDocument() {
+  void wirePageDocument(const std::function<void(int)> &advance = {}) {
     auto *doc = page->document();
-    if (!blockSummary.current(doc))
-      blockSummary.reset(doc);
+    if (!blockSummary.current(doc)) {
+      if (advance)
+        blockSummary.reset(doc, [&](int percent) { advance(70 + percent/25); });
+      else
+        blockSummary.reset(doc);
+    }
     connect(doc, &QTextDocument::contentsChange, this, [this, doc](int pos, int removed, int added) {
       if (doc != page->document())
         return;
@@ -3460,6 +3469,7 @@ private:
           grammarTimer.stop();
       }
     });
+    if (advance) advance(74);
     page->history.bind(page->document());
   }
   void installFormulaPlaceholders(QTextDocument *document) {
@@ -3552,6 +3562,7 @@ private:
       }
       Markdown::applyFormats(QTextCursor(fresh), links);
     }
+    if (progress) progress(35);
     splitHeadingImages(fresh);
     return rich;
   }
@@ -3603,8 +3614,9 @@ private:
     if (!transition) own.emplace("正在加载正文…", 100, this);
     auto &progress = transition ? *transition : *own;
     progress.phase("正在解析正文…", 100, 6);
+    const auto advance = [&](int step) { progress.set(step); };
     const bool rich = importBody(fresh.get(), snapshot, html, Formula::ReadMode::Render, &baseline,
-                                 formulasReady, [&](int step) { progress.set(step); });
+                                 formulasReady, advance);
     progress.phase("正在准备段落…", 100, 36);
     installFormulaPlaceholders(fresh.get());
     Logical::ImportLayout features;
@@ -3619,7 +3631,7 @@ private:
         spaceParagraphs(page->document());
       normalizeHeadings(page->document(), headingSize(0), 1.0, page->pureMarkdown);
       progress.phase("正在应用正文字体…", 100, 44);
-      applyDefaultScriptFonts();
+      applyDefaultScriptFonts(true, {}, -1, advance);
       progress.phase("正在设置代码样式…", 100, 54);
       applyCodeFont({}, &features);
       const auto fences = normalizeBlockBackgrounds();
@@ -3630,13 +3642,13 @@ private:
       page->updateScrollPastEnd();
     }
     progress.phase("正在建立视口…", 100, 65);
-    if (!page->startImportWindow(snapshot.size(), features))
+    if (!page->startImportWindow(snapshot.size(), features, [&](int percent) { advance(65 + percent/20); }))
       page->reflowLayout();
     page->document()->setUndoRedoEnabled(true);
     Q_ASSERT_X(markdown == snapshot,
                "Editor::render", "rendering modified the source");
     progress.phase("正在建立编辑索引…", 100, 70);
-    wirePageDocument();
+    wirePageDocument(advance);
     progress.phase("正在关联原文…", 100, 76);
     page->history.markSerialized(SourceEdit::Edit::version(committed));
     if (page->wantsWindow())

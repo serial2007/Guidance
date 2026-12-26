@@ -1463,6 +1463,7 @@ inline void read(QTextDocument *doc, QString source,
       }
     }
   }
+  if (progress) progress(33);
   Ruby::restore(doc, rubyMarker, rubyNotes, indentedRuby);
   if (preparedSource.contains(tabToken)) {
     QTextCursor tab(doc);
@@ -1502,9 +1503,12 @@ inline void read(QTextDocument *doc, QString source,
     end.movePosition(QTextCursor::End);
     end.insertBlock(standardParagraphFormat(doc), QTextCharFormat());
   }
+  if (progress) progress(33);
   if (preparedSource.contains(lineBreak)) {
     QTextCursor hit(doc);
+    int foundBreaks = 0;
     while (!(hit = doc->find(lineBreak, hit)).isNull()) {
+      if (progress && !(++foundBreaks % 4096)) progress(33);
       hit.removeSelectedText();
       if (bodyLine(hit.block()) && bodyLine(hit.block().next())) {
         QTextBlockFormat format;
@@ -1613,6 +1617,7 @@ inline void read(QTextDocument *doc, QString source,
   }
   static const QRegularExpression dimensions(R"((?:\||;size=)(\d{1,5})(?:x(\d{1,5}))?$)");
   for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+    if (progress && !(b.blockNumber() % 4096)) progress(34);
     // Qt 6.8 stamps the import font's point size on Markdown code.
     // Backticks and fences specify no size. Drop that synthetic property
     // before layout so a later default or heading change reaches the code.
