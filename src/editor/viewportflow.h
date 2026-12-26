@@ -181,6 +181,11 @@ class FlowLeaf final {
         return false;
       if (frames && (localBlock(n).position() != b.position()-start || localBlock(n).text() != b.text()))
         return false;
+      // A new empty fence has block metadata but no text fragments.
+      // It needs the same Viewpoint projection (column, gutter, shading,
+      // hit testing and caret) before the first character is entered.
+      // It must also stay out of the single-prose-line rewrap shortcut.
+      hasCode |= Markdown::code(b);
       const auto text = b.text();
       tabs |= text.contains(u'\t');
       const bool special = frames || text.contains(QChar::ObjectReplacementCharacter);
