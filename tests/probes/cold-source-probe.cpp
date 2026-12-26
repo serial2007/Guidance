@@ -87,8 +87,8 @@ static void saveBeforeSource(QApplication &app, QTemporaryDir &root) {
 
 static void saveBeforeReturn(QApplication &app, QTemporaryDir &root) {
   const auto file = root.filePath("saved-styles.md");
-  auto text = QStringLiteral("Start here.\n\n<ruby>台<rt>tái</rt></ruby>风。\n\n") +
-      QStringLiteral("Record number keeps this passage.\n\n").repeated(180) + "Last line.";
+  auto text = QStringLiteral("Start here.\n\n# Neighbour\n\n<ruby>台<rt>tái</rt></ruby>风。\n\n") +
+      QStringLiteral("Record number keeps this passage.\n\n").repeated(180) + "# End\n\nLast line.";
   check(MdStore::writeBytes(file, text.toUtf8()), "write file with ruby");
   NotebookWindow window(root.path(), file);
   check(window.start(), "open styled file");
@@ -99,7 +99,8 @@ static void saveBeforeReturn(QApplication &app, QTemporaryDir &root) {
   auto *editor = findEditor(window);
   auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
   auto *source = window.findChild<QMarkdownTextEdit *>();
-  check(editor && page && source, "styled file views");
+  auto *outline = window.findChild<QTreeWidget *>("headingOutline");
+  check(editor && page && source && outline && outline->topLevelItemCount() == 2, "styled file views");
   auto *doc = page->document();
   const auto untouched = doc->find("台").block();
   auto verify = [&] {
@@ -111,13 +112,9 @@ static void saveBeforeReturn(QApplication &app, QTemporaryDir &root) {
   verify();
   editor->showSource(true);
   app.processEvents();
-  source->setFocus();
-  QTextCursor cursor(source->document());
-  cursor.setPosition(1);
-  editor->setEditingCursor(cursor);
-  QTest::keyClick(source, Qt::Key_Y);
-  text.insert(1, 'y');
-  check(source->toPlainText() == text, "source edit failed");
+  editor->showSource(false);
+  app.processEvents();
+  const QPersistentModelIndex neighbour = outline->model()->index(0, 0);
   auto localized = [&](auto operation, const char *reason) {
     LayoutTrace::Sample work;
     QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
@@ -125,8 +122,30 @@ static void saveBeforeReturn(QApplication &app, QTemporaryDir &root) {
     operation();
     app.processEvents();
     check(!work.clones && !work.fullTexts && !work.partitions && !work.sourceResets && work.grids < 64 &&
-          work.outlineIndexed < 64, reason);
+          !work.outlineBuilds && !work.outlineVisited && work.outlineIndexed < 64 &&
+          neighbour.isValid() && neighbour == outline->model()->index(0, 0), reason);
   };
+  // Qt can include the paragraph separator in the undo notification.
+  // The next heading and its cursor must remain paired across the switch.
+  QTextCursor first(doc);
+  first.setPosition(5);
+  page->setTextCursor(first);
+  QMimeData mime;
+  mime.setText("pasted");
+  page->insertFromMimeData(&mime);
+  check(doc->begin().text() == "Startpasted here.", "paste before heading");
+  localized([&] {
+    check(editor->stepHistory(false), "undo before adjacent heading");
+    editor->showSource(true);
+  }, "undo in preceding paragraph rebuilt outline");
+  check(source->toPlainText() == text, "undo changed adjacent heading");
+  source->setFocus();
+  QTextCursor cursor(source->document());
+  cursor.setPosition(1);
+  editor->setEditingCursor(cursor);
+  QTest::keyClick(source, Qt::Key_Y);
+  text.insert(1, 'y');
+  check(source->toPlainText() == text, "source edit failed");
   localized([&] { editor->fileActions().save->trigger(); }, "source save rebuilt styled file");
   QByteArray bytes;
   check(MdStore::readBytes(file, bytes) && bytes == text.toUtf8(), "source save changed markup");
@@ -140,6 +159,23 @@ static void saveBeforeReturn(QApplication &app, QTemporaryDir &root) {
           "external styled edit did not arrive");
   }, "external edits after source save rebuilt styled file");
   check(page->document()->begin().text() == "Updated here.", "first external edit missing");
+  verify();
+  // Actually deleting the separator and heading must still remove the item.
+  page->setFocus();
+  auto selection = doc->find("Neighbour");
+  check(!selection.isNull(), "missing adjacent heading");
+  selection.setPosition(selection.selectionEnd());
+  selection.setPosition(doc->begin().length()-1, QTextCursor::KeepAnchor);
+  page->setTextCursor(selection);
+  QTest::keyClick(page, Qt::Key_Backspace);
+  auto titles = [&](bool both) {
+    return outline->topLevelItemCount() == (both ? 2 : 1) &&
+           outline->topLevelItem(0)->text(0) == (both ? "Neighbour" : "End") &&
+           outline->topLevelItem(both ? 1 : 0)->text(0) == "End";
+  };
+  check(QTest::qWaitFor([&] { return titles(false); }), "stale heading after cross-paragraph deletion");
+  check(editor->stepHistory(false) && QTest::qWaitFor([&] { return titles(true); }),
+        "missing adjacent heading after undo");
   verify();
   check(window.close(), "close styled file");
 }

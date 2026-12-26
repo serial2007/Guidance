@@ -1,5 +1,6 @@
 #pragma once
 #include "document/markdown.h"
+#include "document/edit.h"
 #include "document/editversion.h"
 #include "editor/semanticlines.h"
 #include "editor/cursorhost.h"
@@ -303,6 +304,46 @@ private:
   struct InputState {
     std::weak_ptr<const InputEpoch> epoch;
     SourceFormat::OriginRuns runs;
+    std::optional<TextDiff::Change> receipt;
+  };
+  // A serialization can fall between an operation and its undo. In that
+  // case the old baseline is invalid. Replay only that step's approved
+  // holes against the new baseline, in either direction. Coalesced typing
+  // has a single gap regardless of the number of input notifications.
+  struct StepRanges {
+    SourceFormat::OriginRuns kept;
+    int before = -1, after = -1;
+    void record(const std::optional<TextDiff::Change> &receipt, int length) {
+      if (!receipt || before == -2) { before = -2; return; }
+      const auto c = *receipt;
+      if (before == -1) {
+        before = after = length-c.added+c.removed;
+        if (before > 0) kept = {{0,0,before}};
+      }
+      if (c.before < 0 || c.before+c.removed > after || after-c.removed+c.added != length) {
+        before = -2;
+        return;
+      }
+      kept.replace(c.before, c.removed, c.added);
+      after = length;
+    }
+    bool replay(SourceFormat::OriginRuns &ranges, int length, int target, bool redo) const {
+      if (before < 0 || length != (redo ? before : after) || target != (redo ? after : before))
+        return false;
+      int x = 0, y = 0;
+      auto gap = [&](int end, int next) {
+        if (x == end && y == next) return;
+        if (redo) ranges.replace(y, end-x, next-y);
+        else ranges.replace(x, next-y, end-x);
+      };
+      for (const auto run : kept) {
+        gap(run.original, run.start);
+        x = run.original+run.length;
+        y = run.start+run.length;
+      }
+      gap(before, after);
+      return true;
+    }
   };
   std::shared_ptr<const InputEpoch> inputEpoch = std::make_shared<InputEpoch>();
   InputState beforeInput;
@@ -337,6 +378,7 @@ private:
     std::shared_ptr<const GridState> geometry;
     std::weak_ptr<const ProjectionId> projection;
     InputState input;
+    StepRanges recorded;
 
     static State shape(GridTarget target, QTextTable *table, int anchor, int pos) {
       State result{target.block, 1, 1, {}, {}, {}, anchor, pos};
@@ -633,6 +675,7 @@ private:
         if (past.size() > undoLimit)
           past.removeFirst();
       }
+      if (!past.isEmpty()) past.last().recorded.record(input.receipt, doc->characterCount()-1);
       serialized.reset();
       future.clear();
     }
@@ -662,9 +705,11 @@ public:
   SourceFormat::Origins origins;
   std::function<SourceFormat::OriginRuns()> inputRuns;
   std::function<void(const SourceFormat::OriginRuns &)> restoreInput;
-  void rememberInput() {
-    if (!restoring && !projecting && !automatic && inputRuns)
-      beforeInput = {inputEpoch, inputRuns()};
+  void recordInput(SourceEdit::InputRange &range, SourceFormat::Origins &base, int pos, int removed, int added) {
+    const auto runs = base.runs;
+    const auto receipt = range.record(base, pos, removed, added);
+    if (!restoring && !projecting && !automatic)
+      beforeInput = {inputEpoch, runs, receipt};
   }
   void markSerialized(Endpoint value) {
     inputEpoch = std::make_shared<InputEpoch>();
@@ -1017,6 +1062,8 @@ public:
     QScopedValueRollback<bool> guard(restoring, true);
     restoredBlocks = {};
     const auto state = from.constLast();
+    const int originalLength = doc->characterCount()-1;
+    const auto activeRuns = inputRuns ? inputRuns() : SourceFormat::OriginRuns();
     std::optional<Version> version;
     if (state.serialized && restored) {
       if (const auto *saved = std::get_if<Version>(&*state.serialized))
@@ -1058,7 +1105,8 @@ public:
         }
         inverse.siblings = std::move(others);
       }
-      if (inputRuns) inverse.input = {inputEpoch, inputRuns()};
+      if (inputRuns) inverse.input = {inputEpoch, activeRuns, {}};
+      inverse.recorded = target.recorded;
       inverse.projection = target.projection;
       inverse.readingBase = target.readingBase;
       inverse.origins = origins;
@@ -1127,8 +1175,15 @@ public:
       }
     }
     edit->ensureCursorVisible();
-    if (restoreInput && !version && !replay && state.input.epoch.lock() == inputEpoch)
-      restoreInput(state.input.runs);
+    if (restoreInput && !version && !replay) {
+      if (state.input.epoch.lock() == inputEpoch)
+        restoreInput(state.input.runs);
+      else if (sameView && inputRuns) {
+        auto rebased = activeRuns;
+        if (state.recorded.replay(rebased, originalLength, doc->characterCount()-1, redo))
+          restoreInput(rebased);
+      }
+    }
     if (version && restored)
       restored(*version);
     else if (replay && projectionReplayed)

@@ -214,9 +214,12 @@ public:
     range.last += added - removed;
     return true;
   }
-  void record(SourceFormat::Origins &origins, int pos, int removed, int added) {
-    if (!active || restrictChange(*active, pos, removed, added))
-      origins.replace(pos, removed, added);
+  // Return the exact receipt for undo. It describes only the already
+  // recorded operation, including any narrowing of a Qt notification.
+  std::optional<TextDiff::Change> record(SourceFormat::Origins &origins, int pos, int removed, int added) {
+    if (active && !restrictChange(*active, pos, removed, added)) return {};
+    origins.replace(pos, removed, added);
+    return TextDiff::Change{pos, removed, pos, added};
   }
   static_assert(!std::is_copy_constructible_v<Binding> &&
                 !std::is_move_constructible_v<Binding> &&

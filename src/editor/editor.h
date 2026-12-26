@@ -1751,6 +1751,22 @@ private:
       cachedSourceHeadings.reset();
     }
   }
+  // Qt can include the paragraph terminator in a replay or a fragment
+  // replacement. The summary deliberately visits both adjacent blocks.
+  // Keep the heading index only when the *old and new* right boundary
+  // coincide and the following heading is provably unchanged.
+  bool unchangedHeadingNeighbour(int pos, int removed, int added) const {
+    const auto previous = page->history.beforeEdit();
+    const auto *live = page->document();
+    if (!previous || previous->blockCount() != live->blockCount()) return false;
+    const auto a = previous->findBlock(pos), b = live->findBlock(pos);
+    if (!a.isValid() || !b.isValid() || a.blockNumber() != b.blockNumber() ||
+        a.position() != b.position() || a.blockFormat().headingLevel() || b.blockFormat().headingLevel() ||
+        a.position()+a.length() != pos+removed || b.position()+b.length() != pos+added) return false;
+    const auto old = a.next(), now = b.next();
+    return old.isValid() && now.isValid() && old.blockFormat().headingLevel() &&
+           old.blockFormat().headingLevel() == now.blockFormat().headingLevel() && old.text() == now.text();
+  }
   bool trackHeading(bool raw, int pos, int removed, int added) {
     auto &pair = *outlinePair;
     if (!pair.ready || pair.body != page->document() || pair.source != source->document() ||
@@ -2968,21 +2984,20 @@ private:
       page->history.narrowSection(pos, removed, added);
       page->history.narrowFormat(pos, removed, added);
       page->history.narrowTyping(pos, removed, added);
-      if (!loading) page->history.rememberInput();
       if (page->history.gridChange(removed, added)) {
         blockSummary.acknowledgeDisplay(doc);
         if (!loading && !page->history.automatic) {
           pairedHistory = {};
           draft.note(false, pos, removed, added, [](int) { return QString(); });
-          page->inputRange.record(bodyBaseline.visible, pos, removed, added);
+          page->history.recordInput(page->inputRange, bodyBaseline.visible, pos, removed, added);
         }
         return;
       }
       const unsigned affected = blockSummary.changed(doc, pos, added);
-      if ((affected & Logical::Summary::Heading) && !trackHeading(false, pos, removed, added))
-        outlinePair->ready = false;
-      if (!loading && (affected & Logical::Summary::Heading))
-        outlineTimer.start(120);
+      if ((affected & Logical::Summary::Heading) && !unchangedHeadingNeighbour(pos, removed, added)) {
+        if (!trackHeading(false, pos, removed, added)) outlinePair->ready = false;
+        if (!loading) outlineTimer.start(120);
+      }
       if (loading || page->history.automatic)
         return;
       if (!replayingPair(false)) {
@@ -2992,7 +3007,7 @@ private:
           return b.isValid() ? b.text() : QString();
         });
       }
-      page->inputRange.record(bodyBaseline.visible, pos, removed, added);
+      page->history.recordInput(page->inputRange, bodyBaseline.visible, pos, removed, added);
       if (grammarCheck && !isReadOnly() && pages->currentWidget() == page && (removed || added)) {
         grammarEngine.edited(page->viewpoint().proseChange(pos, removed, added, page->history.previousBlock(pos)));
         if (grammarEngine.pending())
@@ -6603,7 +6618,6 @@ public:
       }
       if (loading || isReadOnly() || pages->currentWidget() != source)
         return;
-      sourceHistory.rememberInput();
       sourceMatchesSnapshot = false;
       if (structure)
         outlineTimer.start(120);
@@ -6611,7 +6625,7 @@ public:
         pairedHistory = {};
         draft.note(true, pos, removed, added, [&](int n) { return sourceHistory.previousSourceLine(n); });
       }
-      source->inputRange.record(sourceEdits, pos, removed, added);
+      sourceHistory.recordInput(source->inputRange, sourceEdits, pos, removed, added);
       clearZoomAnchor();
       if (!contentDirty && touched)
         touched();
