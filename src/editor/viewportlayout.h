@@ -76,6 +76,10 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
   }
   int pendingRevision = -1, pendingPos = 0, pendingAdded = 0;
   bool pendingGeometry = false;
+  // Only a completed document edit can advance this fence. Flow::bind may
+  // observe a revision in the middle of a native edit block, so its own
+  // revision is NOT authority to clear Qt's pending document changes.
+  int settledRevision = -1, settledUnits = 0;
   QTextOption options;
 
   // Changing the document's wrap mode, alignment or tabs does not
@@ -165,6 +169,7 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     // Unwrapped code and natural-width tables can extend beyond the view.
     // Use the same measured leaves as the painter, never a document walk.
     double nextWidth = viewport.width();
+    int decoration = -1;
     for (auto b = document()->findBlockByNumber(next.first);
          b.isValid() && b.blockNumber() < next.end; b = b.next()) {
       const auto row = flow.row(b.blockNumber());
@@ -199,8 +204,10 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
       native->setTextOption(exact->textOption());
       const bool scaled = flow.scaled();
       const auto formats = !scaled && row.prose ? exact->formats() : row.owner->displayFormats(b, scaled);
-      if (formats != native->formats())
+      if (formats != native->formats()) {
+        if (decoration < 0) decoration = b.position();
         native->setFormats(formats);
+      }
       native->setPosition(origin);
       native->beginLayout();
       bool matches = true;
@@ -229,6 +236,13 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
       if (!matches)
         return false;
     }
+    // setFormats queues Qt damage even for display-only glyph changes.
+    // Consume it at the end of a settled frame, before a jump to a distant
+    // window can turn two decorations into a document-wide edit. Never do
+    // this inside a pending edit: markContentsDirty could swallow its signal.
+    if (decoration >= 0 && pendingRevision < 0 && !localEdit && flow.current() &&
+        settledRevision == document()->revision() && settledUnits == document()->characterCount())
+      document()->markContentsDirty(decoration, 1);
     offset = scroll;
     const auto previous = documentSize();
     width = nextWidth;
@@ -332,7 +346,13 @@ protected:
   }
 public:
   explicit ViewportLayout(QTextDocument *doc)
-      : QAbstractTextDocumentLayout(doc), options(doc->defaultTextOption()) {}
+      : QAbstractTextDocumentLayout(doc), settledRevision(doc->revision()),
+        settledUnits(doc->characterCount()), options(doc->defaultTextOption()) {
+    connect(doc, &QTextDocument::contentsChanged, this, [this, doc] {
+      settledRevision = doc->revision();
+      settledUnits = doc->characterCount();
+    });
+  }
   // contentsChange precedes documentChanged. Qt may include unrelated
   // layout format damage in the latter, even for a single character.
   void noteChange(int pos, int added, bool geometry = false) {

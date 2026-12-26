@@ -194,6 +194,39 @@ int run(int argc, char **argv) {
   // trip alone will miss this if both before and after target the wrong cell.
   const auto blankGrid = QStringLiteral("| A | B | C | D | E |\n| --- | --- | --- | --- | --- |\n"
                                         "| 1 |  |  | abc | 一 |\n| 2 |  |  |  | 二 |\n\n");
+  // A whitespace-only edit may have the same Markdown export as an empty
+  // cell. Verify the actual stored source and reopened character instead.
+  open(blankGrid);
+  replace(table(5), 1, 1, 0, "", QString(QChar(0x3000)));
+  const auto ideographic = QString(blankGrid).replace("| 1 |  |", "| 1 | &#12288; |");
+  save(ideographic);
+  open(ideographic);
+  check(table(5)->cellAt(1, 1).firstCursorPosition().block().text() == QString(QChar(0x3000)),
+        "a single ideographic space disappeared in an empty cell");
+  const auto protectedSpaces = QString(cell).replace("abc", "**&#9;X&#160;&#12288;&#8201;&#32;**");
+  open(protectedSpaces);
+  const auto protectedBlock = table()->cellAt(1, 1).firstCursorPosition().block();
+  check(protectedBlock.text() == QStringLiteral("\tX\u00a0\u3000\u2009 "),
+        "numeric whitespace in styled table text");
+  for (auto it = protectedBlock.begin(); !it.atEnd(); ++it)
+    check(it.fragment().charFormat().fontWeight() >= QFont::Bold,
+          "whitespace entity interrupted bold text");
+  // Plain text conflates both characters and has the same length before
+  // and after this replacement. Check the file at every history endpoint.
+  const auto asciiSpace = QString(cell).replace("abc", "&#32;");
+  const auto nbsp = QString(cell).replace("abc", "&#160;");
+  open(asciiSpace);
+  replace(table(), 1, 1, 0, " ", QString(QChar::Nbsp));
+  writeDocument(prefix + nbsp + suffix);
+  check(editor->stepHistory(false), "undo the nonbreaking space after a save");
+  writeDocument(prefix + asciiSpace + suffix);
+  check(editor->stepHistory(true), "redo the nonbreaking space after a save");
+  save(nbsp);
+  open(nbsp);
+  check(table()->cellAt(1, 1).firstCursorPosition().block().text() == QString(QChar::Nbsp),
+        "a nonbreaking space reopened as an ordinary space");
+  replace(table(), 1, 1, 0, QString(QChar::Nbsp), " ");
+  save(asciiSpace);
   open(blankGrid);
   grid = table(5);
   for (int row : {1, 2})
@@ -296,6 +329,17 @@ int run(int argc, char **argv) {
   // History can join the grants of adjacent cells, or include the trailing
   // paragraph marker. Neither authorizes reformatting the rest of the file.
   const auto boldOnly = QString(twoRows).replace("abc", "**abc**");
+  startBold();
+  replace(grid, 1, 0, 0, "1", "  A B  ");
+  const auto mixedSpaces = QString(boldOnly).replace(" 1 ", " &#32; A B &#32; ");
+  save(mixedSpaces);
+  open(mixedSpaces);
+  grid = table();
+  auto label = grid->cellAt(1, 1).firstCursorPosition();
+  label.movePosition(QTextCursor::NextCharacter);
+  check(label.charFormat().fontWeight() >= QFont::Bold &&
+        grid->cellAt(1, 0).firstCursorPosition().block().text() == "  A B  ",
+        "formatting one cell stripped its neighbour's edge spaces");
   startBold();
   replace(grid, 1, 0, 0, "1", "X|Y");
   check(editor->stepHistory(false) && editor->stepHistory(true), "replay adjacent cell");

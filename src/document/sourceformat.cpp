@@ -455,22 +455,42 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
             copied = end;
             return;
           }
-          constexpr QStringView space = u"&#32;";
-          if (!value.startsWith(space) && !value.endsWith(space)) return;
-          const auto start = int(value.data()-input.constData());
-          result += QStringView(input).sliced(copied, start-copied);
-          copied = start+int(value.size());
-          while (value.startsWith(space)) {
-            result += marker + "space";
-            value = value.mid(space.size());
+          // Qt drops whitespace entities even inside styled inline text.
+          // Hide only numeric whitespace in prose, leaving escaped text,
+          // code spans, formula contents, attributes and URLs alone.
+          if (!value.contains(u"&#")) return;
+          const int start = int(value.data()-input.constData());
+          for (int p = 0; p < value.size(); ++p) {
+            const auto ch = value.at(p);
+            if (ch == u'\\') { ++p; continue; }
+            if (ch == QChar(96) || ch == u'$') {
+              const int at = p;
+              while (p+1 < value.size() && value.at(p+1) == ch) ++p;
+              const auto token = value.sliced(at, p-at+1);
+              const auto close = value.indexOf(token, p+1);
+              if (close >= 0) p = int(close+token.size()-1);
+              continue;
+            }
+            if (ch == u'<' || (ch == u'(' && p && value.at(p-1) == u']')) {
+              const auto close = value.indexOf(ch == u'<' ? u'>' : u')', p+1);
+              if (close >= 0) p = int(close);
+              continue;
+            }
+            if (ch != u'&' || value.mid(p,2) != u"&#") continue;
+            const auto entity = value.mid(p, 12);
+            const int semi = int(entity.indexOf(u';'));
+            if (semi < 3) continue;
+            const bool hex = entity.at(2).toLower() == u'x';
+            const int from = hex ? 3 : 2;
+            bool ok = false;
+            const uint code = entity.sliced(from, semi-from).toUInt(&ok, hex ? 16 : 10);
+            if (!ok || code > 0xffff || !(code == 9 || QChar::category(code) == QChar::Separator_Space))
+              continue;
+            result += QStringView(input).sliced(copied, start+p-copied);
+            result += marker + "ws" + QString::number(code, 16).rightJustified(4, u'0') + marker;
+            copied = start+p+semi+1;
+            p += semi;
           }
-          int tail = 0;
-          while (value.endsWith(space)) {
-            ++tail;
-            value.chop(space.size());
-          }
-          result += value;
-          if (tail) result += (marker + "space").repeated(tail);
         });
         if (!copied) return input;
         result += QStringView(input).mid(copied);

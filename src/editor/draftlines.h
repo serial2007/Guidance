@@ -46,7 +46,9 @@ public:
     int first, count;
     QStringList before;
   };
-  enum class Row { Blank, Start, Continuation, Table };
+  // Delimiters have no body characters. They can locate a caret on the
+  // neighbouring code line but must never own that line's edit rights.
+  enum class Row { Blank, Start, Continuation, Table, FenceOpen, FenceClose };
 private:
   // Match nonempty paragraphs by ordinal. Inserting a paragraph changes
   // only the two local subtrees, never the row numbers of a stored suffix.
@@ -264,6 +266,21 @@ private:
       if (line >= rawRows.size() || starts.at(line) > start || end < start || rawRows.at(line) != Row::Blank)
         return false;
       richRows[b.blockNumber()] = rawRows[line] = Row::Start;
+      if (Markdown::code(b)) {
+        // Identify only real delimiters next to an imported code block.
+        auto rawLine = [&](int rank) {
+          return QStringView(snapshot).sliced(starts[rank], starts[rank+1]-starts[rank]-1);
+        };
+        if (line && !Markdown::sameCodeBlock(b.previous(), b) && rawRows[line-1] == Row::Blank) {
+          QString fence;
+          if (RawCode::fencedLine(rawLine(line-1), fence)) rawRows[line-1] = Row::FenceOpen;
+        }
+        if (line+1 < rawRows.size() && !Markdown::sameCodeBlock(b, b.next())) {
+          const auto closing = rawLine(line+1).trimmed();
+          QString fence;
+          if (RawCode::fencedLine(closing, fence) && closing == fence) rawRows[line+1] = Row::FenceClose;
+        }
+      }
       const auto visible = QStringView(map.plain).sliced(i,n);
       const auto text = b.text();
       int edge = starts.at(line+1)-1;
@@ -503,7 +520,8 @@ public:
           source.size()+local.count-local.before.size() != raw->blockCount())
         return {};
       const int start = local.first, end = start+local.count;
-      if (source.kind(start) != Row::Start || source.kind(start+local.before.size()-1) == Row::Blank ||
+      if ((source.kind(start) != Row::Start && source.kind(start) != Row::FenceOpen) ||
+          source.kind(start+local.before.size()-1) == Row::Blank ||
           (start > 0 && raw->findBlockByNumber(start-1).length() != 1) ||
           (end < raw->blockCount() && raw->findBlockByNumber(end).length() != 1))
         return {};
@@ -521,6 +539,17 @@ public:
   int caret(bool raw, const QTextCursor &cursor, Mapper mapLine) const {
     if (!ready || !source.doc) return -1;
     const auto &to = side(!raw);
+    if (raw) {
+      const auto kind = source.kind(cursor.blockNumber());
+      if (kind == Row::FenceOpen || kind == Row::FenceClose) {
+        const bool open = kind == Row::FenceOpen;
+        const int row = partner(true, cursor.blockNumber()+(open ? 1 : -1));
+        if (row < 0) return -1;
+        const auto peer = to.doc->findBlockByNumber(row);
+        if (!Markdown::code(peer)) return -1;
+        return peer.position()+(open ? 0 : peer.length()-1);
+      }
+    }
     const int rank = partner(raw, cursor.blockNumber());
     if (rank < 0)
       return -1;

@@ -168,8 +168,8 @@ bool CodeScroll::scrollAt(const QWheelEvent &event) {
     const auto rect = run.bar->geometry();
     if (pos.x() < rect.left() || pos.x() > rect.right() || pos.y() > rect.bottom())
       continue;
-    const auto first = run.lines.first().block;
-    if (!first.isValid() || !run.lines.last().block.isValid())
+    const auto first = run.lines.first().resolve(page->document());
+    if (!first.isValid() || !run.lines.last().resolve(page->document()).isValid())
       continue;
     const auto box = page->document()->documentLayout()->blockBoundingRect(first);
     if (pos.y() + page->verticalScrollBar()->value() < box.top())
@@ -192,7 +192,7 @@ void CodeScroll::place() {
     return;
   const auto *layout = page->document()->documentLayout();
   for (const auto &run : runs) {
-    const auto block = run.lines.last().block;
+    const auto block = run.lines.last().resolve(page->document());
     if (!block.isValid() || !run.bar) continue;
     const auto box = layout->blockBoundingRect(block);
     if (box.isEmpty() || !block.layout()->lineCount()) {
@@ -214,8 +214,8 @@ void CodeScroll::display(const Run &run) {
   QScopedValueRollback<bool> rendering(updating, true);
   QScopedValueRollback<bool> guard(automatic, true);
   if (windowed) {
-    if (!run.lines.isEmpty() && run.lines.first().block.isValid()) {
-      const auto span = fences.span(run.lines.first().block.blockNumber());
+    if (!run.lines.isEmpty() && run.lines.first().row >= 0) {
+      const auto span = fences.span(run.lines.first().row);
       if (span.valid()) fences.setOffset(span.first, run.bar->value());
     }
     if (refreshWindow) refreshWindow();
@@ -242,7 +242,7 @@ void CodeScroll::followCursor() {
   const auto c = page->textCursor();
   for (const auto &run : runs)
     for (const auto &line : run.lines) {
-      if (!run.bar || c.block() != line.block || !line.full->lineCount())
+      if (!run.bar || c.block() != line.resolve(page->document()) || !line.full->lineCount())
         continue;
       const auto full = line.full->lineAt(0);
       if (c.positionInBlock() > full.textLength() || line.revision != c.block().revision()) {
@@ -430,10 +430,40 @@ void CodeScroll::beginWindow(bool scroll) {
   reset();
   windowed = true;
   windowScroll = scroll;
+  projectedCount = page->document()->blockCount();
+}
+
+void CodeScroll::changedWindow(int position, int added) {
+  if (!windowScroll) return;
+  const auto *doc = page->document();
+  const int count = doc->blockCount();
+  const int delta = count-std::exchange(projectedCount, count);
+  if (!delta || runs.isEmpty()) return;
+  const auto first = doc->findBlock(position);
+  const auto last = doc->findBlock(qMin(position+added, doc->characterCount()-1));
+  const int a = first.blockNumber(), z = last.blockNumber()+1-delta;
+  // Only window-resident shapes participate. Never resolve a pre-splice
+  // block in the new document, even during a synchronous Qt callback.
+  QScopedValueRollback<bool> guard(updating, true);
+  for (auto &run : runs) {
+    run.lines.removeIf([&](const Line &line) {
+      return !first.isValid() || !last.isValid() || z <= a || (line.row >= a && line.row < z);
+    });
+    for (auto &line : run.lines)
+      if (line.row >= z) line.row += delta;
+  }
+  runs.removeIf([](const Run &run) {
+    if (!run.lines.isEmpty()) return false;
+    if (run.bar) {
+      run.bar->hide();
+      run.bar->deleteLater();
+    }
+    return true;
+  });
 }
 
 namespace {
-// The source QTextBlock is a logical identifier. The uncut shape must not
+// The source rank is a logical identifier. The uncut shape must not
 // refer to a leaf's temporary QTextDocument after Viewpoint evicts that leaf.
 std::shared_ptr<QTextLayout> shapeRow(const QTextBlock &b) {
   auto *doc = b.document();
@@ -499,7 +529,7 @@ void CodeScroll::project(QTextDocument &copy, int first, int end, int side, int 
         const int advance = full->lineCount() ? qCeil(full->lineAt(0).horizontalAdvance()) : 0;
         longest = qMax(longest, advance);
         if (windowScroll) fences.measure(source.blockNumber(), advance/scale);
-        lines.append({source, std::move(full), source.revision()});
+        lines.append({{}, std::move(full), source.revision(), source.blockNumber()});
       }
       source = source.next();
       block = block.next();
@@ -517,13 +547,9 @@ void CodeScroll::project(QTextDocument &copy, int first, int end, int side, int 
       const int key = span.first;
       if (span.valid()) longest = qMax(longest, qRound(fences.width(span)*scale));
       auto it = std::find_if(runs.begin(), runs.end(), [&](const Run &run) {
-        if (key >= 0 && !run.lines.isEmpty() && run.lines.first().block.isValid()) {
-          const int row = run.lines.first().block.blockNumber();
-          return row >= key && row < span.end;
-        }
-        if (run.lines.isEmpty() || !run.lines.first().block.isValid() || !run.lines.last().block.isValid())
-          return false;
-        const int lo = run.lines.first().block.blockNumber(), hi = run.lines.last().block.blockNumber()+1;
+        if (run.lines.isEmpty()) return false;
+        const int lo = run.lines.first().row, hi = run.lines.last().row+1;
+        if (key >= 0) return lo >= key && lo < span.end;
         return (lo < z && hi > a) || (fromPrevious && hi == a) || (continues && lo == z);
       });
       if (it == runs.end()) {
@@ -533,12 +559,11 @@ void CodeScroll::project(QTextDocument &copy, int first, int end, int side, int 
       auto &run = *it;
       run.width = width;
       run.lines.removeIf([&](const Line &line) {
-        if (!line.block.isValid()) return true;
-        const int n = line.block.blockNumber();
+        const int n = line.row;
         return (n >= a && n < z) || (!fromPrevious && n < a) || (!continues && n >= z);
       });
       auto at = std::lower_bound(run.lines.begin(), run.lines.end(), a,
-              [](const Line &line, int n) { return line.block.blockNumber() < n; });
+              [](const Line &line, int n) { return line.row < n; });
       int index = int(at - run.lines.begin());
       for (const auto &line : std::as_const(lines)) run.lines.insert(index++, line);
       if (index == run.lines.size()) run.continues = continues;
@@ -599,11 +624,10 @@ void CodeScroll::retainWindow(int first, int end) {
   QScopedValueRollback<bool> guard(updating, true);
   for (auto &run : runs) {
     run.lines.removeIf([&](const Line &line) {
-      return !line.block.isValid() || line.block.blockNumber() < first ||
-             line.block.blockNumber() >= end || !Markdown::code(line.block);
+      return line.row < first || line.row >= end || !Markdown::code(line.resolve(page->document()));
     });
     if (!run.lines.isEmpty()) {
-      const auto last = run.lines.last().block;
+      const auto last = run.lines.last().resolve(page->document());
       run.continues = Markdown::sameCodeBlock(last, last.next());
     }
   }

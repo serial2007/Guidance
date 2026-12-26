@@ -267,13 +267,24 @@ private:
     if (LayoutTrace::current) ++LayoutTrace::current->fullTexts;
     return view->toPlainText();
   }
+  static QString bodySpelling(const QTextDocument *doc) {
+    if (doc->rootFrame()->childFrames().isEmpty()) return wholeText(doc);
+    // Keep the Qt position space, including the one-unit frame boundaries.
+    // toPlainText collapses NBSP to space, hiding equal-length replacements.
+    if (LayoutTrace::current) ++LayoutTrace::current->fullTexts;
+    auto value = doc->toRawText();
+    for (auto &ch : value)
+      if (ch == QChar::ParagraphSeparator || ch == QChar::LineSeparator ||
+          ch == QChar(0xfdd0) || ch == QChar(0xfdd1)) ch = u'\n';
+    return value;
+  }
   void deferBodyExport(const QString &visible = {}, const SourceEdit::Version *restored = nullptr) {
     // Reading and zooming do not need a Markdown round trip. Keep the
     // existing undo mirror until a real edit needs comparison on save.
     uneditedBody = page->history.deferredBaseline();
     uneditedOrigins = page->history.origins;
     bodyBasis = restored ? *restored : SourceEdit::Edit::version(committed);
-    bodyBaseline.reset(visible.isNull() ? wholeText(page) : visible, {});
+    bodyBaseline.reset(visible.isNull() ? bodySpelling(page->document()) : visible, {});
   }
   // Saving the source advances its baseline even when no body projection
   // has been published. Only the version represented by the body proves
@@ -2195,7 +2206,7 @@ private:
           else if (ent == "apos")
             decoded = '\'';
           else if (ent == "nbsp")
-            decoded = ' ';
+            decoded = inlineCell ? QChar(QChar::Nbsp) : QChar(u' ');
           else if (ent.startsWith("#x", Qt::CaseInsensitive)) {
             bool ok = false;
             const uint v = ent.mid(2).toUInt(&ok, 16);
@@ -2696,18 +2707,34 @@ private:
   std::optional<SectionReplacement> prepareSection(const Logical::DraftLines::Section &change,
                                                    const QStringList &lines) {
     auto *doc = page->document();
-    const int start = draft.bodyRow(change.first);
-    const int last = draft.bodyRow(change.first+change.before.size()-1);
-    if (start < 0 || last < start) return {};
     using Row = Logical::DraftLines::Row;
+    // Closed source replacements and external reloads share this proof.
+    // A marker paired outside this slice can never use the local plan.
+    auto closedFence = [](const QStringList &raw) {
+      QString fence;
+      if (raw.size() < 3 || !RawCode::fencedLine(raw.first(), fence)) return false;
+      const auto closing = QStringView(raw.last()).trimmed();
+      if (!closing.startsWith(fence) || closing.count(fence.front()) != closing.size()) return false;
+      for (int i = 1; i+1 < raw.size(); ++i) {
+        const auto line = QStringView(raw.at(i)).trimmed();
+        if (line.startsWith(fence) && line.count(fence.front()) == line.size()) return false;
+      }
+      return true;
+    };
+    const bool wasFence = closedFence(change.before);
+    const int start = draft.bodyRow(change.first + int(wasFence));
+    const int last = draft.bodyRow(change.first+change.before.size()-1-int(wasFence));
+    if (start < 0 || last < start) return {};
     if (change.before.size() == 1 && lines.size() == 1 &&
         independentCodeRow(change.first, change.before.first(), lines.first()))
       return SectionReplacement{start, last, {}, {Row::Start}, lines.first()};
     auto parse = [&](QTextDocument &parsed, const QStringList &raw, QVector<Row> &rows) {
+      const bool code = closedFence(raw);
       static const QRegularExpression unsafe(R"rx([\[\]<>|\x60$&\\\t\x{fffc}]|^~~~)rx");
-      for (const auto &line : raw)
-        if (line.trimmed() != line || line.contains(unsafe))
-          return false;
+      if (!code)
+        for (const auto &line : raw)
+          if (line.trimmed() != line || line.contains(unsafe))
+            return false;
       parsed.setLayoutEnabled(false);
       parsed.setUndoRedoEnabled(false);
       parsed.setDefaultFont(doc->defaultFont());
@@ -2715,6 +2742,19 @@ private:
       spaceParagraphs(&parsed);
       normalizeHeadings(&parsed, headingSize(0), 1., page->pureMarkdown);
       auto block = parsed.begin();
+      if (code) {
+        // Trust the same Markdown importer as a complete open. Every text
+        // row must have exactly one literal peer, in the same code group.
+        rows.append(Row::FenceOpen);
+        for (int i = 1; i+1 < raw.size(); ++i, block = block.next()) {
+          if (!Markdown::code(block) || block.text() != raw.at(i) ||
+              (i > 1 && !Markdown::sameCodeBlock(block.previous(), block)) ||
+              QTextCursor(block).currentFrame() != parsed.rootFrame()) return false;
+          rows.append(Row::Start);
+        }
+        rows.append(Row::FenceClose);
+        return !block.isValid();
+      }
       int offset = 0;
       for (const auto &line : raw) {
         if (line.isEmpty()) {
@@ -2745,9 +2785,15 @@ private:
         old.blockCount() != last-start+1)
       return {};
     auto target = doc->findBlockByNumber(start);
+    if (wasFence && (Markdown::sameCodeBlock(target.previous(), target) ||
+                     Markdown::sameCodeBlock(doc->findBlockByNumber(last), doc->findBlockByNumber(last+1))))
+      return {};
     for (auto prior = old.begin(); prior.isValid(); prior = prior.next(), target = target.next()) {
       if (!target.isValid() || target.textList() || QTextCursor(target).currentFrame() != doc->rootFrame() ||
-          (!Markdown::bodyLine(target) && !target.blockFormat().headingLevel()) ||
+          (wasFence ? !Markdown::code(target) ||
+              target.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage) !=
+                  prior.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage)
+              : !Markdown::bodyLine(target) && !target.blockFormat().headingLevel()) ||
           target.blockFormat().intProperty(QTextFormat::BlockQuoteLevel) ||
           target.blockFormat().headingLevel() != prior.blockFormat().headingLevel() ||
           target.text() != prior.text() || draftStyles(target) != draftStyles(prior))
@@ -2789,8 +2835,10 @@ private:
     c.endEditBlock();
     {
       QScopedValueRollback<bool> automatic(page->history.automatic, true);
-      for (int i = 0; i < next.blockCount(); ++i)
-        applyDefaultScriptFonts(false, doc->findBlockByNumber(start+i));
+      if (Markdown::code(next.begin()))
+        page->afterPaste({start, start+next.blockCount()});
+      else
+        applyDefaultScriptFonts(false, doc->findBlockByNumber(start), start+next.blockCount());
       page->finishLayout();
     }
   }
@@ -7250,8 +7298,42 @@ private:
     return result + open;
   }
 
+  static QString encodeCellText(const QTextTableCell &cell, const QTextDocument *doc, int at,
+                                QStringView value) {
+    // GFM cells occupy one physical row. Preserve both real paragraphs
+    // and soft breaks, and keep pasted literal syntax out of the lexer.
+    // The candidate still has to reproduce the edited text and styles.
+    QString safe;
+    for (int i = 0; i < value.size(); ++i) {
+      const QChar ch = value.at(i);
+      const auto original = doc->characterAt(at+i);
+      if (ch == u'\n')
+        safe += doc->characterAt(at+i) == QChar::LineSeparator ? "<br/>" : "&#x2029;";
+      // toPlainText maps NBSP to ASCII space. Read its actual code
+      // point from the live edit, and protect non-ASCII whitespace and
+      // tabs from the parser's trimming of Markdown cell padding.
+      else if (original.isSpace() && original != u' ')
+        safe += "&#" + QString::number(original.unicode()) + ";";
+      // A text diff can split one cell around a surviving word. Only
+      // the actual cell edges need protection from GFM padding removal.
+      else if (ch == u' ' && (at+i == cell.firstPosition() ||
+                               at+i+1 == cell.lastPosition())) safe += "&#32;";
+      else if (ch == u':' && QStringView(value).mid(i,3) == u"://") safe += "&#58;";
+      else if (ch == u'$') safe += "&#36;";
+      else if (ch == u'[') safe += "&#91;";
+      else if (ch == u']') safe += "&#93;";
+      else if (ch == u'<') safe += "&lt;";
+      else if (ch == u'>') safe += "&gt;";
+      else if (ch == u'&') safe += "&amp;";
+      else {
+        if (QStringView(u"\\|~_*`").contains(ch)) safe += u'\\';
+        safe += ch;
+      }
+    }
+    return safe;
+  }
   static QString serializeCellMarkdown(QTextTable *table, int row, int column,
-                                       bool pure) {
+                                       bool pure, bool protect = false) {
     const auto cell = table->cellAt(row, column);
     const auto first = cell.firstCursorPosition().block();
     const auto last = cell.lastCursorPosition().block();
@@ -7261,14 +7343,34 @@ private:
       QTextDocument copy;
       copy.setLayoutEnabled(false);
       QTextCursor out(&copy);
+      QString marker;
+      QStringList literals;
+      if (protect) {
+        marker = QChar(0xe007);
+        const auto original = block.text();
+        while (original.contains(marker)) marker += QChar(0xe008);
+      }
       for (auto it = block.begin(); !it.atEnd(); ++it) {
         const auto frag = it.fragment();
-        out.insertText(frag.text(), frag.charFormat());
+        const auto format = frag.charFormat();
+        auto value = frag.text();
+        // Let the normal writer choose the style and keep it around the
+        // literal payload. The temporary token never reaches the source.
+        if (protect && !Markdown::special(format) && !format.hasProperty(Ruby::Reading)) {
+          const auto safe = encodeCellText(cell, block.document(), frag.position(), value);
+          if (safe != value) {
+            value = marker + QString::number(literals.size()) + marker;
+            literals.append(safe);
+          }
+        }
+        out.insertText(value, format);
       }
       // A standalone paragraph writer cannot see the cell delimiter.
       // Escape only unprotected bars, without double escaping emphasis,
       // and keep literal breaks inside the same physical Markdown row.
-      const auto line = Markdown::write(&copy, pure).trimmed();
+      auto line = Markdown::write(&copy, pure).trimmed();
+      for (int i = 0; i < literals.size(); ++i)
+        line.replace(marker + QString::number(i) + marker, literals.at(i));
       bool escape = false;
       for (const auto ch : line) {
         if (ch == u'|' && !escape) result += u'\\';
@@ -7695,30 +7797,7 @@ private:
       if (auto *table = QTextCursor(doc->findBlock(change.after)).currentTable()) {
         const auto cell = table->cellAt(change.after);
         if (!cell.isValid()) return {};
-        // GFM cells occupy one physical row. Preserve both real paragraphs
-        // and soft breaks, and keep pasted literal syntax out of the lexer.
-        // The candidate still has to reproduce the edited text and styles.
-        QString safe;
-        for (int i = 0; i < value.size(); ++i) {
-          const QChar ch = value.at(i);
-          if (ch == u'\n')
-            safe += doc->characterAt(change.after+i) == QChar::LineSeparator ? "<br/>" : "&#x2029;";
-          // A text diff can split one cell around a surviving word. Only
-          // the actual cell edges need protection from GFM padding removal.
-          else if (ch == u' ' && (change.after+i == cell.firstPosition() ||
-                                   change.after+i+1 == cell.lastPosition())) safe += "&#32;";
-          else if (ch == u':' && QStringView(value).mid(i,3) == u"://") safe += "&#58;";
-          else if (ch == u'$') safe += "&#36;";
-          else if (ch == u'[') safe += "&#91;";
-          else if (ch == u']') safe += "&#93;";
-          else if (ch == u'<') safe += "&lt;";
-          else if (ch == u'>') safe += "&gt;";
-          else if (ch == u'&') safe += "&amp;";
-          else {
-            if (QStringView(u"\\|~_*`").contains(ch)) safe += u'\\';
-            safe += ch;
-          }
-        }
+        auto safe = encodeCellText(cell, doc, change.after, value);
         escaped |= safe != value;
         value = std::move(safe);
       }
@@ -7746,13 +7825,21 @@ private:
   // an input owner. A separate prose edit must map to a contiguous literal.
   // The original grants and full semantic check still apply to the result.
   std::optional<QString> mappedCellSource(const QList<CellOwner> &owners,
-                                          const MarkdownCursorMap &map, const QString &text) const {
+                                          const MarkdownCursorMap &map, const QString &text,
+                                          bool protect, QList<TextDiff::Change> &proposal) const {
     SourceEdit::RangeBuilder<> result(markdown);
+    int shift = 0;
+    const auto replace = [&](int at, int removed, QStringView inserted) {
+      if (!result.replace(at, removed, inserted)) return false;
+      proposal.append({at, removed, at+shift, int(inserted.size())});
+      shift += int(inserted.size())-removed;
+      return true;
+    };
     auto it = owners.cbegin();
     auto emitCell = [&]() {
       const auto cell = *it++;
-      const auto value = serializeCellMarkdown(cell.table, cell.row, cell.column, page->pureMarkdown);
-      return result.replace(cell.first, cell.last-cell.first, value);
+      const auto value = serializeCellMarkdown(cell.table, cell.row, cell.column, page->pureMarkdown, protect);
+      return replace(cell.first, cell.last-cell.first, value);
     };
     for (const auto &edit : bodyBaseline.edits(text)) {
       if (QTextCursor(page->document()->findBlock(edit.after)).currentTable()) continue;
@@ -7762,7 +7849,7 @@ private:
            QStringView(markdown).mid(pos, edit.removed) != QStringView(map.plain).mid(edit.before, edit.removed))))
         return {};
       while (it != owners.cend() && it->first < pos) if (!emitCell()) return {};
-      if (!result.replace(pos, edit.removed, QStringView(text).mid(edit.after, edit.added))) return {};
+      if (!replace(pos, edit.removed, QStringView(text).mid(edit.after, edit.added))) return {};
     }
     while (it != owners.cend()) if (!emitCell()) return {};
     return std::move(result).commit();
@@ -8226,7 +8313,7 @@ public:
         return false;
       auto original = uneditedBody();
       bodyBasis.reset();
-      bodyBaseline.visible.text = original->toPlainText();
+      bodyBaseline.visible.text = bodySpelling(original.get());
       bodyBaseline.exported = exportBody(original.get(), uneditedOrigins);
       uneditedBody = {};
       uneditedOrigins = {};
@@ -8294,7 +8381,7 @@ public:
       }
       sectionSpelling.reset();
     } else {
-      const auto text = wholeText(page);
+      const auto text = bodySpelling(page->document());
       const bool noTables = Markdown::tables(page->document()).isEmpty();
       QList<CellOwner> owners;
       const auto cells = noTables ? std::optional<MarkdownCursorMap>() : tableTextMap(text, owners);
@@ -8341,7 +8428,12 @@ public:
             });
       auto saveBody = [&]() {
         if (!noTables && nextHtml.isEmpty() && publishTableCommand(exported, text)) return;
-        if (projected.exact) {
+        // A Markdown export can erase a whitespace-only cell. Equal
+        // exports are not proof of equal content. Never acknowledge such
+        // an edit without re-reading the proposed Markdown losslessly.
+        const bool tableTextChanged = !noTables && text != bodyBaseline.visible.text;
+        if (projected.exact && (!tableTextChanged || literalCells ||
+            (projected.source != markdown && rendersAsEdited(projected.source, exported)))) {
           // Only supply proposed positions, never grants. A second diff
           // can shift identical spaces across cell boundaries. stage() still
           // checks every replacement against the original body input grants
@@ -8375,10 +8467,13 @@ public:
           }
         }
         if (cells) {
-          const auto local = mappedCellSource(owners, map, text);
-          if (local && *local != markdown && SourceFormat::balancedStyles(*local) &&
-              rendersAsEdited(*local, exported)) {
+          for (bool protect : {false, true}) {
+            QList<TextDiff::Change> proposal;
+            const auto local = mappedCellSource(owners, map, text, protect, proposal);
+            if (!local || *local == markdown || !SourceFormat::balancedStyles(*local) ||
+                !rendersAsEdited(*local, exported)) continue;
             auto edit = SourceEdit::Edit::begin(committed, bodyBaseline.visible, text.size(), &map);
+            if (proposal.size() > 1 && protect) edit.rawRanges = proposal;
             if (edit.stage(*local) && std::move(edit).commit(hasStyles(*local) ? QString() : nextHtml)) return;
           }
         }

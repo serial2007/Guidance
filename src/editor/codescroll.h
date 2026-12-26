@@ -13,6 +13,12 @@ class CodeScroll : public QObject {
     QTextBlock block;
     std::shared_ptr<QTextLayout> full;
     int revision;
+    // Projected lines keep only their rank. Qt can recycle a deleted
+    // QTextBlock's internal slot before isValid() is observed.
+    int row = -1;
+    QTextBlock resolve(const QTextDocument *doc) const {
+      return row < 0 ? block : doc->findBlockByNumber(row);
+    }
   };
   struct Run {
     QList<Line> lines;
@@ -27,6 +33,7 @@ class CodeScroll : public QObject {
   bool updating = false;
   bool windowed = false;
   bool windowScroll = false;
+  int projectedCount = 0;
   QScrollBar *makeBar();
   void setBar(Run &run, int longest);
   bool pendingFollow = false;
@@ -46,6 +53,7 @@ public:
   // The page owns the active Viewpoint. Reproject only its resident bands.
   std::function<void()> refreshWindow;
   void beginWindow(bool scroll);
+  void changedWindow(int position, int added);
   void project(QTextDocument &copy, int first, int end, int side, int gutter,
                bool overflow, bool shaded, int gap);
   void retainWindow(int first, int end);

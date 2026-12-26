@@ -3147,6 +3147,7 @@ public:
       history.narrowTyping(pos, removed, added);
       const bool grid = history.gridChange(removed, added);
       surface.noteChange(pos, added, grid);
+      if (surface.windowed() && !grid) codeScroll.changedWindow(pos, added);
       if (grid && surface.windowed()) {
         viewport()->update();
         return;

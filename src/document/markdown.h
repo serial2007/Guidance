@@ -1420,10 +1420,13 @@ inline void read(QTextDocument *doc, QString source) {
       parent.deleteChar();
     }
   }
-  if (preparedSource.contains(header + "space")) {
+  if (preparedSource.contains(header + "ws")) {
+    const QRegularExpression token(header + "ws[0-9a-f]{4}" + header);
     QTextCursor space(doc);
-    while (!(space = doc->find(header + "space", space)).isNull())
-      space.insertText(" ");
+    while (!(space = doc->find(token, space)).isNull()) {
+      const auto code = space.selectedText().mid(header.size()+2, 4).toUShort(nullptr, 16);
+      space.insertText(QString(QChar(code)), space.charFormat());
+    }
   }
   if (preparedSource.contains(header + "empty")) {
     QTextCursor empty(doc);
