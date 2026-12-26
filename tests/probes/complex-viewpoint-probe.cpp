@@ -152,6 +152,40 @@ int run(int argc, char **argv) {
     window.resize(1180, 800);
     pump();
   }
+  // A size notification can hide the horizontal scrollbar synchronously
+  // inside documentChanged. Exercise the real action and both history paths.
+  qputenv("GUIDANCE_WINDOWED_EDIT", "1");
+  preferences().setValue("codeWrap", false);
+  const auto wide = QStringLiteral("abc中文123 ").repeated(40);
+  for (int cycle = 0; cycle < 3; ++cycle) {
+    editor->load("~~~cpp\n" + wide + "\nshort\n~~~\n", {});
+    page->setSideLayout(380, 45);
+    page->moveCursor(QTextCursor::Start);
+    page->moveCursor(QTextCursor::EndOfBlock);
+    pump();
+    if (!page->viewpoint().windowed() || !page->horizontalScrollBar()->isVisible())
+      qFatal("wide code needs a visible horizontal scrollbar in the projected layout");
+    QAction *remove = nullptr;
+    for (auto *action : window.findChildren<QAction *>())
+      if (action->text() == "删除代码块" && action->isEnabled() && !action->menu()) {
+        remove = action;
+        break;
+      }
+    if (!remove) qFatal("missing code removal action");
+    remove->trigger();
+    pump();
+    if (page->horizontalScrollBar()->isVisible() || !page->toPlainText().trimmed().isEmpty())
+      qFatal("deleting wide code must clear its scroll extent");
+    page->undoWithCursor();
+    pump();
+    if (!page->toPlainText().contains(wide) || !page->horizontalScrollBar()->isVisible())
+      qFatal("undo must restore the original code and scroll extent");
+    page->redoWithCursor();
+    pump();
+    if (page->horizontalScrollBar()->isVisible() || !page->toPlainText().trimmed().isEmpty())
+      qFatal("redo must clear the scroll extent");
+  }
+  qunsetenv("GUIDANCE_WINDOWED_EDIT");
   return failures ? 4 : 0;
 }
 } // namespace complex_viewpoint_probe

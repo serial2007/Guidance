@@ -204,6 +204,7 @@ public:
     return c.charFormat();
   }
   qreal height() const { return advance; }
+  qreal width() const { return paint.documentLayout()->documentSize().width(); }
   qreal firstTop() const { return origin; }
   BlockRange blocks() const { return range; }
   int position() const { return start; }

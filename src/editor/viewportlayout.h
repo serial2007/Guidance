@@ -12,7 +12,7 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
   BlockRange installed{};
   QSize viewport;
   int offset = 0;
-  double height = 0;
+  double height = 0, width = 0;
   bool ready = false;
   bool publishing = false;
   bool unsupported = false;
@@ -46,10 +46,15 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
                               qCeil(nextHeight)-viewport.height());
     release(next);
     installed = next;
+    // Unwrapped code and natural-width tables can extend beyond the view.
+    // Use the same measured leaves as the painter, never a document walk.
+    double nextWidth = viewport.width();
     for (auto b = document()->findBlockByNumber(next.first);
          b.isValid() && b.blockNumber() < next.end; b = b.next()) {
       const auto row = flow.row(b.blockNumber());
       const auto *exact = row.lines;
+      if (row.owner && row.owner->blocks().first == b.blockNumber())
+        nextWidth = qMax(nextWidth, row.owner->width());
       if (!exact)
         return false;
       if (!imageMetrics && b.text().contains(QChar::ObjectReplacementCharacter)) {
@@ -93,7 +98,8 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
         return false;
     }
     offset = scroll;
-    const auto previous = height;
+    const auto previous = documentSize();
+    width = nextWidth;
     height = nextHeight;
     ready = true;
     const int pos = flow.hit({0, 0});
@@ -110,7 +116,7 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     } else {
       anchor = {};
     }
-    if (height != previous)
+    if (documentSize() != previous)
       emit documentSizeChanged(documentSize());
     emit update();
     return true;
@@ -265,7 +271,7 @@ public:
       return true;
     }, atEnd ? -1 : y);
   }
-  QSizeF documentSize() const override { return {qreal(viewport.width()), height}; }
+  QSizeF documentSize() const override { return {width, height}; }
   int pageCount() const override { return 1; }
   QRectF frameBoundingRect(QTextFrame *frame) const override {
     if (frame == document()->rootFrame())

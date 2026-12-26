@@ -6454,21 +6454,37 @@ public:
     viewport()->update();
     return handled;
   }
+  void fitWindowToViewport() {
+    configureWindow();
+    if (resizeAnchor.cursor.isNull() ? surface.seek(0)
+                                     : surface.pin(resizeAnchor.cursor.position(), resizeAnchor.y))
+      viewport()->update();
+    else
+      leaveReadWindow();
+  }
   void resizeEvent(QResizeEvent *event) override {
     if (resizing)
       return;
     QScopedValueRollback<bool> guard(resizing, true);
+    if (surface.publishing()) {
+      // documentSizeChanged can synchronously show/hide a scrollbar.
+      // Replacing the layout here would delete the sender inside install().
+      const QPointer<QAbstractTextDocumentLayout> senderLayout(document()->documentLayout());
+      QTextEdit::resizeEvent(event);
+      QTimer::singleShot(0, this, [this, senderLayout] {
+        if (!senderLayout || senderLayout != document()->documentLayout() || !surface.windowed())
+          return;
+        QScopedValueRollback<bool> moving(changingWindow, true);
+        resizeAnchor.capture(this, contentOrigin());
+        fitWindowToViewport();
+      });
+      return;
+    }
     if (surface.windowed() && !changingWindow) {
       QScopedValueRollback<bool> moving(changingWindow, true);
       resizeAnchor.capture(this, contentOrigin());
       QTextEdit::resizeEvent(event);
-      configureWindow();
-      if (resizeAnchor.cursor.isNull() ? surface.seek(0)
-                                       : surface.pin(resizeAnchor.cursor.position(), resizeAnchor.y)) {
-        viewport()->update();
-        return;
-      }
-      leaveReadWindow();
+      fitWindowToViewport();
       return;
     }
     const auto previous = event->oldSize();
