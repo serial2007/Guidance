@@ -1094,13 +1094,15 @@ private:
     return release;
   }
   void applyPinchDelta(qreal delta) {
-    pinchAccumulator += delta;
-    const qreal threshold = 0.08;
-    const int steps = int(pinchAccumulator / threshold);
-    if (steps != 0) {
-      pinchAccumulator -= steps * threshold;
-      zoom(viewSteps() + steps);
-    }
+    // A complete step must take effect even when the previous direction
+    // left a fraction behind. Only fractions may cancel across a reversal.
+    constexpr qreal threshold = 0.08;
+    const int whole = int(delta / threshold);
+    pinchAccumulator += delta - whole * threshold;
+    const int carry = int(pinchAccumulator / threshold);
+    pinchAccumulator -= carry * threshold;
+    if (whole + carry)
+      zoom(viewSteps() + whole + carry);
   }
   void zoom(double steps) {
     const auto base = viewBaseSize();

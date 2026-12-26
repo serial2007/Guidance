@@ -75,6 +75,26 @@ int run(int argc, char **argv) {
         qWarning() << "zoom anchor drift" << raw << step << start << rect << y;
       }
     };
+    // A residual +.004 used to swallow the first -.081 after reversal,
+    // followed by a double step. Check before any event loop or gesture end.
+    const auto pointsNow = [&] { return view->viewpoint().displayFont().pointSizeF(); };
+    const auto initial = pointsNow();
+    gesture(viewport, Qt::BeginNativeGesture);
+    gesture(viewport, Qt::ZoomNativeGesture, .04);
+    if (!qFuzzyCompare(initial, pointsNow()))
+      qFatal("fractional pinch moved too early");
+    gesture(viewport, Qt::ZoomNativeGesture, .04);
+    const auto single = pointsNow() - initial;
+    if (single <= 0) qFatal("fractional pinch not accumulated");
+    gesture(viewport, Qt::ZoomNativeGesture, -.08);
+    for (int i = 0; i < 8; ++i) {
+      gesture(viewport, Qt::ZoomNativeGesture, i < 4 ? .081 : -.081);
+      const auto expected = initial + single * (i < 4 ? i+1 : 7-i);
+      if (!qFuzzyCompare(expected, pointsNow()))
+        qFatal("pinch reversal step %d: expected %f, got %f", i, expected, pointsNow());
+      check(60 + i);
+    }
+    gesture(viewport, Qt::EndNativeGesture);
     gesture(viewport, Qt::BeginNativeGesture);
     for (int i = 0; i < 16; ++i) {
       const qreal delta = i < 8 ? .081 : -.081;

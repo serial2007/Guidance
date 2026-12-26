@@ -222,6 +222,10 @@ if(GUIDANCE_BUILD_TESTS)
       WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 240 LABELS "windowed"
       ENVIRONMENT "${test_env};GUIDANCE_PROBE=${probe}-probe;GUIDANCE_WINDOWED_EDIT=1")
   endforeach()
+  add_test(NAME windowed-gesture-latency COMMAND GuidanceProbes)
+  set_tests_properties(windowed-gesture-latency PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120 LABELS "windowed"
+    ENVIRONMENT "${test_env};GUIDANCE_PROBE=interaction-latency-probe;GUIDANCE_LATENCY_GESTURES=1;GUIDANCE_WINDOWED_EDIT=1")
   foreach(scale IN ITEMS 1.25 1.375 1.5 1.75 2)
     add_test(NAME windowed-damage-${scale} COMMAND GuidanceProbes)
     set_tests_properties(windowed-damage-${scale} PROPERTIES
