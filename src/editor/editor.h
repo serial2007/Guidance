@@ -2545,9 +2545,79 @@ private:
     }
     return QByteArrayView(a).sliced(previous) == QByteArrayView(b).sliced(previous+shift);
   }
+  // A table is not a contiguous piece of visible prose. Prove the one
+  // edited cell in its own header and separator context. Never parse the
+  // surrounding document, guess a duplicate occurrence, or grant the row.
+  std::optional<Logical::DraftLines::Patch> planCell(const QTextBlock &b, const QString &old,
+      const QVector<Logical::DraftLines::Range> &changes, int header) const {
+    if (!indexedSource || changes.size() != 1 || !page->pureMarkdown) return {};
+    auto *grid = QTextCursor(b).currentTable();
+    if (!grid) return {};
+    const auto cell = grid->cellAt(b.position());
+    if (!cell.isValid() || cell.rowSpan() != 1 || cell.columnSpan() != 1 ||
+        cell.firstPosition() != b.position() || cell.lastPosition() != b.position()+b.length()-1) return {};
+    const auto r = changes.first();
+    const auto live = b.text();
+    if (old == live || r.start < 0 || r.removed < 0 || r.added < 0 || r.end() > old.size() ||
+        r.next() > live.size() || live.size()-old.size() != r.added-r.removed ||
+        QStringView(old).first(r.start) != QStringView(live).first(r.start) ||
+        QStringView(old).mid(r.end()) != QStringView(live).mid(r.next())) return {};
+    // A literal patch has one identical UTF-16 delta in both views.
+    // Structural punctuation and escapes use the general cell writer.
+    auto literal = [](QStringView value) {
+      for (auto ch : value)
+        if (!ch.isLetterOrNumber() && !ch.isMark() && !ch.isSurrogate() && ch != u' ') return false;
+      return value.isValidUtf16();
+    };
+    const auto inserted = live.mid(r.start, r.added);
+    if (!literal(inserted) || !literal(QStringView(old).sliced(r.start, r.removed))) return {};
+    const int row = header + cell.row() + int(cell.row() > 0);
+    const auto line = indexedSource->line(row).toString();
+    const auto cells = SourceFormat::tableCells(line);
+    if (cells.size() != grid->columns() || !line.trimmed().startsWith(u'|')) return {};
+    auto [left, right] = cells[cell.column()];
+    SourceFormat::trimCellPadding(line, left, right);
+    if (left >= right) return {};
+    const auto spelling = line.mid(left, right-left);
+    const auto map = buildMarkdownCursorMap(spelling, false, false, true);
+    if (map.plain != old || hasStyles(spelling)) return {};
+    SourceEdit::Baseline base;
+    base.reset(old, {});
+    const QList<TextDiff::Change> delta{{r.start, r.removed, r.start, r.added}};
+    int tried = -1;
+    for (bool rightEdge : {false, true}) {
+      QList<TextDiff::Change> proposal;
+      const auto next = base.splice(spelling, live, map, delta, rightEdge, &proposal);
+      if (!next || proposal.size() != 1 || *next == spelling) continue;
+      const int offset = left+proposal.first().before;
+      if (offset == tried) continue;
+      tried = offset;
+      auto updated = line;
+      updated.replace(left, right-left, *next);
+      QString sample = row == header ? updated : indexedSource->line(header).toString();
+      sample += u'\n';
+      sample += indexedSource->line(header+1);
+      if (row != header) sample += u'\n' + updated;
+      QTextDocument parsed;
+      parsed.setUndoRedoEnabled(false);
+      parsed.setLayoutEnabled(false);
+      parsed.setDefaultFont(b.document()->defaultFont());
+      Markdown::read(&parsed, sample);
+      const auto tables = Markdown::tables(&parsed);
+      if (tables.size() != 1 || tables.front()->columns() != grid->columns() ||
+          tables.front()->rows() != (row == header ? 1 : 2)) continue;
+      const auto restored = tables.front()->cellAt(int(row != header), cell.column());
+      const auto other = restored.firstCursorPosition().block();
+      if (!other.isValid() || other != restored.lastCursorPosition().block() || other.text() != live ||
+          !sameInlineContent(b, other)) continue;
+      return Logical::DraftLines::Patch{{}, offset, r.removed, inserted, row, b.position()+r.start};
+    }
+    return {};
+  }
   QVector<Logical::DraftLines::Patch> planDraft(bool raw) const {
     return draft.plan(raw, [](const QString &line) { return buildMarkdownCursorMap(line); },
-        [this](const auto &...args) { return verifyDraftLine(args...); }, indexedSource.get());
+        [this](const auto &...args) { return verifyDraftLine(args...); }, indexedSource.get(),
+        [this](const auto &...args) { return planCell(args...); });
   }
   using Frozen = std::shared_ptr<const Logical::FrozenDraft>;
   Frozen pendingSection;
@@ -2828,8 +2898,14 @@ private:
         // structural HTML line. Use the importer's actual source rule.
         const int peer = before ? change.first-gap.raw-1 :
             change.first + (onDisk ? int(change.before.size()) : change.count) + gap.raw;
-        const auto raw = indexedSource ? indexedSource->line(peer).toString()
-                                       : source->document()->findBlockByNumber(peer).text();
+        auto raw = indexedSource ? indexedSource->line(peer).toString()
+                                 : source->document()->findBlockByNumber(peer).text();
+        // Use the same ruby prepass as a complete import. Valid ruby
+        // starts a prose run while an unrecognized HTML tag does not.
+        if (raw.contains(u"<ruby", Qt::CaseInsensitive)) {
+          QStringList indented;
+          Ruby::prepare(raw, QString(QChar(0xe003)), indented);
+        }
         if (!SourceFormat::proseLine(raw)) return true;
       }
       const int blanks = gap.raw - int(!gap.terminal);
@@ -7826,9 +7902,8 @@ private:
       if (cells.size() != region.columns) return {};
       auto [left, right] = cells.at(cell.column());
       const int padding = left;
-      while (left < right && line.at(left).isSpace()) ++left;
+      SourceFormat::trimCellPadding(line, left, right);
       if (left == right && right-padding > 1) left = right = padding+(right-padding)/2;
-      while (right > left && line.at(right-1).isSpace()) --right;
       auto parsed = buildMarkdownCursorMap(line.mid(left, right-left), false, false, true);
       const int at = change.before - (change.after-owner);
       if (at < 0 || at > before.size()) return {};
@@ -8016,10 +8091,7 @@ private:
           const QString raw = rowText.mid(cells.at(col).first,
                                           cells.at(col).second - cells.at(col).first);
           int lead = 0, tail = raw.size();
-          while (lead < tail && raw.at(lead).isSpace())
-            ++lead;
-          while (tail > lead && raw.at(tail - 1).isSpace())
-            --tail;
+          SourceFormat::trimCellPadding(raw, lead, tail);
           const QString oldCell = raw.mid(lead, tail - lead);
           const QString newCell = serializeCellMarkdown(table, row, col,
                                                         page->pureMarkdown);
@@ -8135,6 +8207,36 @@ private:
     return local;
   }
 
+  bool sameInlineContent(const QTextBlock &b, const QTextBlock &other) const {
+    if (b.length() != other.length()) return false;
+    auto it = b.begin(), jt = other.begin();
+    while (!it.atEnd() && !jt.atEnd()) {
+      const auto a = it.fragment(), d = jt.fragment();
+      const auto f = a.charFormat(), g = d.charFormat();
+      if (FormulaMeta::isFormula(f) || FormulaMeta::isFormula(g)) {
+        if (f.stringProperty(FormulaMeta::Source) != g.stringProperty(FormulaMeta::Source) ||
+            f.boolProperty(FormulaMeta::Display) != g.boolProperty(FormulaMeta::Display) ||
+            (!page->pureMarkdown && (Markdown::authoredPointSize(f) != Markdown::authoredPointSize(g) ||
+             f.foreground() != g.foreground() || f.background() != g.background())))
+          return false;
+      }
+      if (f.stringProperty(Ruby::Reading) != g.stringProperty(Ruby::Reading) ||
+          f.stringProperty(Ruby::Style) != g.stringProperty(Ruby::Style) ||
+          f.isImageFormat() != g.isImageFormat() || f.anchorHref() != g.anchorHref() ||
+          (!Markdown::code(b) && !f.isImageFormat() &&
+           ((f.fontWeight() >= QFont::Bold) != (g.fontWeight() >= QFont::Bold) ||
+            f.fontItalic() != g.fontItalic() || f.fontStrikeOut() != g.fontStrikeOut() ||
+            f.fontUnderline() != g.fontUnderline() || f.fontFixedPitch() != g.fontFixedPitch() ||
+            f.foreground() != g.foreground() || f.background() != g.background() ||
+            f.verticalAlignment() != g.verticalAlignment() || f.fontOverline() != g.fontOverline())))
+        return false;
+      if (a.position()-b.position()+a.length() <= d.position()-other.position()+d.length())
+        ++it;
+      if (d.position()-other.position()+d.length() <= a.position()-b.position()+a.length())
+        ++jt;
+    }
+    return it.atEnd() && jt.atEnd();
+  }
   bool rendersAsEdited(const QString &candidate, const QString &exported) {
     QTextDocument parsed;
     parsed.setLayoutEnabled(false);
@@ -8163,32 +8265,7 @@ private:
               other.blockFormat().intProperty(QTextFormat::BlockQuoteLevel) ||
           Markdown::paragraphStyle(b) != Markdown::paragraphStyle(other))
         return false;
-      auto it = b.begin(), jt = other.begin();
-      while (!it.atEnd() && !jt.atEnd()) {
-        const auto a = it.fragment(), d = jt.fragment();
-        const auto f = a.charFormat(), g = d.charFormat();
-        if (FormulaMeta::isFormula(f) || FormulaMeta::isFormula(g)) {
-          if (f.stringProperty(FormulaMeta::Source) != g.stringProperty(FormulaMeta::Source) ||
-              f.boolProperty(FormulaMeta::Display) != g.boolProperty(FormulaMeta::Display) ||
-              (!page->pureMarkdown && (Markdown::authoredPointSize(f) != Markdown::authoredPointSize(g) ||
-               f.foreground() != g.foreground() || f.background() != g.background())))
-            return false;
-        }
-        if (f.stringProperty(Ruby::Reading) != g.stringProperty(Ruby::Reading) ||
-            f.stringProperty(Ruby::Style) != g.stringProperty(Ruby::Style) ||
-            f.isImageFormat() != g.isImageFormat() || f.anchorHref() != g.anchorHref() ||
-            (!Markdown::code(b) && !f.isImageFormat() &&
-             ((f.fontWeight() >= QFont::Bold) != (g.fontWeight() >= QFont::Bold) ||
-              f.fontItalic() != g.fontItalic() || f.fontStrikeOut() != g.fontStrikeOut() ||
-              f.fontUnderline() != g.fontUnderline() || f.fontFixedPitch() != g.fontFixedPitch() ||
-              f.foreground() != g.foreground() || f.background() != g.background() ||
-              f.verticalAlignment() != g.verticalAlignment() || f.fontOverline() != g.fontOverline())))
-          return false;
-        if (a.position() + a.length() <= d.position() + d.length())
-          ++it;
-        if (d.position() + d.length() <= a.position() + a.length())
-          ++jt;
-      }
+      if (!sameInlineContent(b, other)) return false;
     }
     return true;
   }

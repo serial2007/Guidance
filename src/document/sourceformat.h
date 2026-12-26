@@ -76,6 +76,13 @@ bool proseLine(QStringView s);
 struct TableRows { int first, rows, columns; };
 QList<TableRows> tableRows(const QString &text);
 QList<QPair<int, int>> tableCells(const QString &line);
+// Markdown padding is horizontal ASCII whitespace. Other spaces, in
+// particular NBSP and U+3000, are authored content even in an empty cell.
+inline void trimCellPadding(QStringView line, int &left, int &right) {
+  auto padding = [](QChar c) { return c == u' ' || c == u'\t'; };
+  while (left < right && padding(line.at(left))) ++left;
+  while (right > left && padding(line.at(right-1))) --right;
+}
 inline bool trailingEmptyCell(QStringView line) {
   const auto text = line.trimmed();
   return !text.startsWith(u'|') && text.endsWith(u'|') && !text.endsWith(u"\\|");

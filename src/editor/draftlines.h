@@ -49,16 +49,17 @@ public:
   };
   // Delimiters have no body characters. They can locate a caret on the
   // neighbouring code line but must never own that line's edit rights.
-  enum class Row { Blank, Start, Continuation, Table, FenceOpen, FenceClose };
+  enum class Row { Blank, Start, Continuation, Table, TableFirst, FenceOpen, FenceClose };
+  static bool inGrid(Row row) { return row == Row::TableFirst || row == Row::Table; }
 private:
   // Match nonempty paragraphs by ordinal. Inserting a paragraph changes
   // only the two local subtrees, never the row numbers of a stored suffix.
   struct Weight {
     int starts = 0;
     Row kind = Row::Blank;
-    int occupied = 0;
+    int occupied = 0, tables = 0;
     constexpr Weight operator+(Weight other) const {
-      return {starts+other.starts, Row::Blank, occupied+other.occupied};
+      return {starts+other.starts, Row::Blank, occupied+other.occupied, tables+other.tables};
     }
   };
   class Side : private RankTree<Weight> {
@@ -82,6 +83,12 @@ private:
     int locate(int ordinal) const {
       return ordinal ? lowerBound([&](Weight w) { return w.starts >= ordinal; }) : -1;
     }
+    int tableNumber(int row) const {
+      return inGrid(kind(row)) ? query(tree, 0, row+1).tables : 0;
+    }
+    int tableHeader(int ordinal) const {
+      return ordinal ? lowerBound([&](Weight w) { return w.tables >= ordinal; }) : -1;
+    }
     int gap(int edge, bool before) const {
       const int n = query(tree, 0, edge).occupied + int(!before);
       const int other = n ? lowerBound([&](Weight w) { return w.occupied >= n; }) : -1;
@@ -91,7 +98,7 @@ private:
       int i = 0;
       auto replacement = buildRange(values.size(), [&] {
         const auto kind = values.at(i++);
-        return Weight{int(kind == Row::Start), kind, int(kind != Row::Blank)};
+        return Weight{int(kind == Row::Start), kind, int(kind != Row::Blank), int(kind == Row::TableFirst)};
       });
       auto first = split(std::move(tree), row);
       auto second = split(std::move(first.second), oldCount);
@@ -330,6 +337,9 @@ private:
         const auto last = grid->lastCursorPosition().block();
         if (!last.isValid() || last.blockNumber() < b.blockNumber()) return false;
         for (int n = b.blockNumber(); n <= last.blockNumber(); ++n) richRows[n] = Row::Table;
+        // Both ordinal counters advance exactly once per independently
+        // verified frame, including consecutive and identical tables.
+        rawRows[region.first] = richRows[b.blockNumber()] = Row::TableFirst;
         b = last;
         continue;
       }
@@ -428,7 +438,7 @@ public:
         return suspend();
       Section pending{first, stop-first+delta, {}};
       for (int i = first; i < stop; ++i) {
-        if (active.kind(i) == Row::Table) return suspend();
+        if (inGrid(active.kind(i))) return suspend();
         const auto it = edits.constFind(i);
         if (it != edits.cend() && !it->raw) return suspend();
         pending.before.append(it == edits.cend() ? previous(i) : it->before);
@@ -437,7 +447,8 @@ public:
       section = std::move(pending);
       return;
     }
-    if (!active.current() || active.kind(rank) != Row::Start || pos+added >= row.position()+row.length())
+    const bool cell = !raw && inGrid(active.kind(rank));
+    if (!active.current() || (!cell && active.kind(rank) != Row::Start) || pos+added >= row.position()+row.length())
       return suspend();
     const Range range{pos-row.position(), removed, added};
     auto existing = edits.find(row.blockNumber());
@@ -553,16 +564,29 @@ public:
   }
   // Validate every patch before mutating either surface. Work depends on
   // the edited paragraphs, never the distance between the first and last.
-  template<class Mapper, class Verify>
-  QVector<Patch> plan(bool raw, Mapper mapLine, Verify verify, const SemanticLines *indexed = nullptr) const {
+  template<class Mapper, class Verify, class Cell = std::nullptr_t>
+  QVector<Patch> plan(bool raw, Mapper mapLine, Verify verify, const SemanticLines *indexed = nullptr,
+                      Cell cell = nullptr) const {
     QVector<Patch> result;
     if (!ready || section || !body.current()) return result;
     if (indexed ? (raw || !preparedSource || indexed->rows() != source.size()) : !source.current())
       return result;
     result.reserve(edits.size());
     for (auto it = edits.cend(); it != edits.cbegin();) {
-      if (!prepare(*--it, raw, mapLine, verify, result, indexed))
-        return {};
+      --it;
+      if constexpr (!std::is_same_v<Cell, std::nullptr_t>) {
+        if (indexed && !it->raw && inGrid(body.kind(it->row))) {
+          const int number = body.tableNumber(it->row);
+          const int header = source.tableHeader(number);
+          const auto block = body.doc->findBlockByNumber(it->row);
+          if (header < 0 || !block.isValid()) return {};
+          const auto proposed = cell(block, it->before, it->ranges(block.length()-1), header);
+          if (!proposed || source.tableNumber(proposed->peerRow) != number) return {};
+          result.append(*proposed);
+          continue;
+        }
+      }
+      if (!prepare(*it, raw, mapLine, verify, result, indexed)) return {};
     }
     return result;
   }
@@ -576,8 +600,9 @@ public:
         r.start < 0 || r.end() > edit.before.size())
       return {};
     const auto live = body.doc->findBlockByNumber(edit.row);
-    if (live.text() != edit.before) return {};
-    return format(live, source.doc->findBlockByNumber(partner(false, edit.row)), r);
+    const int peer = partner(false, edit.row);
+    if (peer < 0 || live.text() != edit.before) return {};
+    return format(live, source.doc->findBlockByNumber(peer), r);
   }
   QVector<Section> sourceSections(QTextDocument *rich, QTextDocument *raw) const {
     if (!ready || !raw || body.doc != rich || source.doc != raw || !body.current())

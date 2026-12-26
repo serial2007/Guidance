@@ -488,7 +488,9 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
         QString result;
         int copied = 0;
         visitCells(input, [&](int first, int end) {
-          auto value = QStringView(input).sliced(first, end-first).trimmed();
+          int left = first, right = end;
+          trimCellPadding(input, left, right);
+          const auto value = QStringView(input).sliced(left, right-left);
           if (value.isEmpty()) {
             result += QStringView(input).sliced(copied, first-copied);
             result += marker + "empty";

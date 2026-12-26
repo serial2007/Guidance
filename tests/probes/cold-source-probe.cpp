@@ -429,6 +429,65 @@ static void adjacentFences(QApplication &app, QTemporaryDir &root) {
   check(window.close(), "close adjacent fences");
 }
 
+static void sourceGapSwitch(QApplication &app, QTemporaryDir &root) {
+  const auto plain = QStringLiteral("Plain paragraph.");
+  const auto code = QStringLiteral("```cpp\nint x = 1;\n```");
+  const auto padding = QStringLiteral("Untouched paragraph.\n\n").repeated(480);
+  enum class Boundary { Prose, End, Html };
+  for (const auto kind : {Boundary::Prose, Boundary::End, Boundary::Html}) {
+    const auto file = root.filePath(QString("source-gap-%1.md").arg(int(kind)));
+    const auto neighbour = kind == Boundary::Html ? QStringLiteral("<em>abc</em>") : QStringLiteral("Border.");
+    const auto head = kind == Boundary::End ? padding+"# Before\n\n" : neighbour+"\n\n\n";
+    const auto tail = kind == Boundary::End ? QStringLiteral("\n\n") : "\n\n\n"+neighbour+"\n\n"+padding+"Last.";
+    auto current = plain;
+    check(MdStore::writeBytes(file, (head+current+tail).toUtf8()), "write source gap fixture");
+    NotebookWindow window(root.path(), file);
+    check(window.start(), "open source gap fixture");
+    window.resize(1050, 720);
+    window.show();
+    QApplication::setActiveWindow(&window);
+    app.processEvents();
+    auto *editor = findEditor(window);
+    auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
+    auto *source = window.findChild<QMarkdownTextEdit *>();
+    check(editor && page && source, "source gap views");
+    // Only prose-to-prose gaps keep extra blank rows. At EOF the same
+    // newline run also represents the trailing empty paragraph.
+    for (const auto &next : {code, plain, QStringLiteral("# Section"), plain}) {
+      editor->showSource(true);
+      app.processEvents();
+      source->setFocus();
+      QTextCursor cursor(source->document());
+      cursor.setPosition(head.size());
+      cursor.setPosition(head.size()+current.size(), QTextCursor::KeepAnchor);
+      editor->setEditingCursor(cursor);
+      source->insertPlainText(next);
+      app.processEvents();
+      editor->showSource(false);
+      app.processEvents();
+      const auto expected = head+next+tail;
+      QTextDocument fresh;
+      Markdown::read(&fresh, expected);
+      auto actual = page->document()->begin(), wanted = fresh.begin();
+      for (; actual.isValid() && wanted.isValid(); actual = actual.next(), wanted = wanted.next())
+        check(actual.text() == wanted.text() && Markdown::code(actual) == Markdown::code(wanted) &&
+              actual.blockFormat().headingLevel() == wanted.blockFormat().headingLevel() &&
+              actual.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage) ==
+                  wanted.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage), "wrong paragraph at source gap");
+      check(!editor->inSource() && !actual.isValid() && !wanted.isValid(), "wrong number of blank body rows");
+      editor->showSource(true);
+      app.processEvents();
+      check(source->toPlainText() == expected, "source gap changed on round trip");
+      editor->fileActions().save->trigger();
+      app.processEvents();
+      QByteArray bytes;
+      check(MdStore::readBytes(file, bytes) && bytes == expected.toUtf8(), "source gap save changed bytes");
+      current = next;
+    }
+    check(window.close(), "close source gap fixture");
+  }
+}
+
 static void savedHistory(QApplication &app, QTemporaryDir &root, bool code, bool visited = false) {
   const auto file = root.filePath(code ? "saved-source.md" : visited ? "visited-body.md" : "saved-body.md");
   const auto original = QStringLiteral("Alpha first\r\n\r\n") +
@@ -542,6 +601,7 @@ int run(int argc, char **argv) {
   savedSourceStructure(app, root);
   sourceFenceSwitch(app, root);
   adjacentFences(app, root);
+  sourceGapSwitch(app, root);
   savedHistory(app, root, false);
   savedHistory(app, root, false, true);
   savedHistory(app, root, true);

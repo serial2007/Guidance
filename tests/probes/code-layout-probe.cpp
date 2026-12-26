@@ -71,6 +71,7 @@ int run(int argc, char **argv) {
   // the closer is longer or the opening marker is indented.
   for (const auto &fence : {QStringLiteral("```cpp\n```"),
                             QStringLiteral("~~~cpp\n~~~~  "),
+                            QStringLiteral(" ````cpp\n ````  "),
                             QStringLiteral(" ````cpp\n ````\t"),
                             QStringLiteral("   ~~~~\n   ~~~~~")}) {
     const auto text = "Before.\n\n" + fence + "\n\nAfter.";

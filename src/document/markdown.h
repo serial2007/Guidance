@@ -1236,6 +1236,14 @@ inline QString preserveEmptyFences(const QString &source) {
         out += u"\u200b\n";
         copied = at;
       }
+      // Qt's reader accepts spaces after a closer but can consume a
+      // trailing tab as code. Normalize only that verified parser token,
+      // leaving the document spelling and all payload tabs untouched.
+      if (line.contains(u'\t')) {
+        const auto end = at+line.lastIndexOf(line.trimmed().back())+1;
+        out += QStringView(source).sliced(copied, end-copied);
+        copied = at+line.size();
+      }
       active = 0;
     }
   }
