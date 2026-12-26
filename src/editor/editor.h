@@ -1,5 +1,6 @@
 #pragma once
 #include "editor/choicebox.h"
+#include <future>
 #include "editor/documentprogress.h"
 #include "editor/blocksummary.h"
 #include "editor/bodyowners.h"
@@ -431,7 +432,7 @@ private:
     sourceLoaded = false;
     acceptSource(text, text);
   }
-  void showSourceText(const QString &text) {
+  void showSourceText(const QString &text, DocumentProgress::Scope *opening = nullptr) {
     // Re-entering an unchanged view must not call setPlainText: Qt clears
     // its command stack even when the text is identical.
     if (sourceLoaded && sourceMatchesSnapshot && sameSnapshot(baselineMarkdown, text) &&
@@ -442,7 +443,7 @@ private:
     }
     const bool attaching = indexedSource && sameSnapshot(baselineMarkdown, text) &&
                            sameSnapshot(baselineHtml, html);
-    const bool unchangedText = attaching && indexedSource->plainRoundTrip();
+    bool unchangedText = attaching && indexedSource->plainRoundTrip();
     if (!sourceLoaded || wholeText(source) != text) {
       pairedHistory = {};
       if (!attaching) {
@@ -460,7 +461,23 @@ private:
       stagedSource = longText(text);
       setNextSourceLine(stagedSource ? source->document()->begin() : QTextBlock());
       source->outlineIndex.clear();
+      // Build the line index from an immutable QString while Qt installs the
+      // single continuous document. No widget or QTextBlock leaves this thread.
+      std::future<std::unique_ptr<Logical::SemanticLines>> pendingLines;
+      if (opening && !attaching && text.size() >= 4*1024*1024) {
+        opening->phase("正在载入全文…", 4, 1);
+        pendingLines = std::async(std::launch::async, [snapshot = text] {
+          auto lines = std::make_unique<Logical::SemanticLines>();
+          lines->reset(snapshot);
+          return lines;
+        });
+      }
       source->setPlainText(text);
+      if (pendingLines.valid()) {
+        opening->phase("正在建立行索引…", 4, 2);
+        indexedSource = pendingLines.get();
+        unchangedText = indexedSource->plainRoundTrip();
+      }
       if (stagedSource)
         setNextSourceLine(source->document()->begin());
       if (attaching) {
@@ -10130,7 +10147,8 @@ public:
     }
     if (raw) {
       sourceVisited = true;
-      showSourceText(markdown);
+      showSourceText(markdown, &progress);
+      progress.phase("正在建立大纲索引…", 4, 3);
       updateOutline();
       startSourceWindow();
     } else if (!sourceLoaded) {
@@ -10143,6 +10161,7 @@ public:
     }
     progress.set(3);
     finishLoad();
+    progress.set(4);
   }
 };
 static_assert(std::is_same_v<decltype(std::declval<Editor &>().flushContent()), void> &&

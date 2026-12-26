@@ -5,6 +5,9 @@
 #include <QProgressDialog>
 #include <QThread>
 #include <limits>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 namespace DocumentProgress {
 // File verification, serialization and publication must never run another
@@ -54,6 +57,13 @@ class Scope final {
     if (!window->isVisible()) window->show();
     window->repaint();
     QCoreApplication::sendPostedEvents(window, QEvent::UpdateRequest);
+    QCoreApplication::sendPostedEvents(root->owner, QEvent::UpdateRequest);
+#ifdef Q_OS_WIN
+    // Answer synchronous window-manager probes without dequeuing keyboard,
+    // mouse, timer or application events in the middle of a load/save.
+    MSG message;
+    PeekMessageW(&message, nullptr, WM_NULL, WM_NULL, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+#endif
   }
 public:
   Scope(const QString &title, qint64 count, QWidget *widget = nullptr)
@@ -89,8 +99,10 @@ public:
     display();
   }
   void phase(const QString &title, qint64 count, qint64 done = 0) {
+    const bool changed = label != title;
     label = title;
     total = count;
+    if (changed && root && root->dialog) root->painted = -1;
     set(done);
   }
   // A sink is borrowed only for the duration of the synchronous IO call.

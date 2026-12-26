@@ -113,8 +113,28 @@ int main(int argc, char **argv) {
     qputenv("GUIDANCE_WINDOWED_EDIT", "1");
   if (windowedRead)
     qputenv("GUIDANCE_WINDOWED_READ", "1");
-  if (!NotebookWindow::openWindow(dir, argument, {}, {}, windowedRead))
-    return 1;
+  {
+    // At cold start there is no exposed notebook backing store yet. Expose
+    // only this progress surface before creating the editor. Never dispatch
+    // queued editor commands during a document transaction.
+    std::unique_ptr<QWidget> splash;
+    std::unique_ptr<DocumentProgress::Scope> startup;
+    const QFileInfo input(argument);
+    if (input.isFile() && input.size() >= 4*1024*1024) {
+      splash = std::make_unique<QWidget>(nullptr, Qt::SplashScreen);
+      splash->setAttribute(Qt::WA_QuitOnClose, false);
+      splash->setWindowTitle("Guidance");
+      auto *layout = new QVBoxLayout(splash.get());
+      layout->addWidget(new QLabel("正在打开 " + input.fileName().left(48).toHtmlEscaped()));
+      layout->addSpacing(100);
+      splash->resize(420, 146);
+      splash->show();
+      app.processEvents(QEventLoop::ExcludeUserInputEvents | QEventLoop::ExcludeSocketNotifiers);
+      startup = std::make_unique<DocumentProgress::Scope>("正在打开文件…", 0, splash.get());
+    }
+    if (!NotebookWindow::openWindow(dir, argument, {}, {}, windowedRead))
+      return 1;
+  }
   const int result = app.exec();
   Formula::shutdown();
   return result;

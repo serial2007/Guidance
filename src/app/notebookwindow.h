@@ -1330,6 +1330,7 @@ class NotebookWindow : public QMainWindow {
     markdownFileContent = content;
     fileStyle = style;
     markdownFileRich = style.html;
+    progress.set(3);
     return true;
   }
   bool switchToMarkdownFile(const QString &filePath) {
@@ -1356,8 +1357,10 @@ class NotebookWindow : public QMainWindow {
       openingBody.update(target);
       openingStyle.update(MdStore::richFile(target));
     }
+    DocumentProgress::Scope opening("正在打开文件…", 0, this);
     if (!readMarkdownFile(filePath))
       return false;
+    opening.phase("正在准备文档…", 0);
     rememberView();
     fileLock = std::move(next);
     entryLocks.clear();
