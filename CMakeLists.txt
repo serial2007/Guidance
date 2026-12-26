@@ -223,6 +223,10 @@ if(GUIDANCE_BUILD_TESTS)
       ENVIRONMENT "${test_env};GUIDANCE_PROBE=${probe}-probe;GUIDANCE_WINDOWED_EDIT=1")
   endforeach()
   foreach(scale IN ITEMS 1.25 1.375 1.5 1.75 2)
+    add_test(NAME windowed-damage-${scale} COMMAND GuidanceProbes)
+    set_tests_properties(windowed-damage-${scale} PROPERTIES
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120 LABELS "windowed"
+      ENVIRONMENT "${test_env};GUIDANCE_PROBE=viewport-damage-probe;QT_SCALE_FACTOR=${scale};GUIDANCE_WINDOWED_EDIT=1")
     add_test(NAME windowed-dpi-${scale} COMMAND GuidanceProbes)
     set_tests_properties(windowed-dpi-${scale} PROPERTIES
       WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 240 LABELS "windowed"

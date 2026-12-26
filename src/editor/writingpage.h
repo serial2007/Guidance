@@ -2016,10 +2016,10 @@ public:
     if (projection || importing) return;
     // A width change invalidates old line-local spacing. Drop it before
     // shaping at the new font size to avoid wrapping the whole document twice.
-    if (local && surface.windowed()) {
-      viewport()->update();
+    // The window layout publishes the affected band with the new lines.
+    // A second unconditional update would repaint all the other paragraphs.
+    if (local && surface.windowed())
       return;
-    }
     const bool visibleOnly = !local && (!mayHaveObjects || history.zooming()) && !widthDependentBlocks &&
         doc->rootFrame()->childFrames().isEmpty() &&
         qint64(doc->blockCount()) * QFontMetrics(base).height() > 2 * viewport()->height();

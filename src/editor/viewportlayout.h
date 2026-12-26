@@ -1,6 +1,7 @@
 #pragma once
 #include "editor/viewportflow.h"
 #include <QAbstractTextDocumentLayout>
+#include <QScopedValueRollback>
 
 namespace Rendering {
 // Qt's own text control, keyboard navigation, input method and accessibility
@@ -10,9 +11,15 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
   ViewportFlow flow;
   std::unique_ptr<QTextDocument> imageMetrics;
   BlockRange installed{};
-  // Only scalar generations survive publication. Never retain a QTextLine,
+  // Keep only geometry, eligibility and generations. Never retain a QTextLine,
   // QTextLayout or fragment reference across a document change.
-  QVector<quint64> lineIds;
+  struct PaintedRow {
+    quint64 id = 0;
+    QRectF box;
+    bool prose = false;
+  };
+  QVector<PaintedRow> installedRows;
+  bool localEdit = false;
   int installedCount = 0;
   quint64 generation = 0;
   QSize viewport;
@@ -61,7 +68,7 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
         b.layout()->clearLayout();
     }
     installed = {};
-    lineIds.clear();
+    installedRows.clear();
   }
   bool install(int requestedScroll = -1) {
     const auto next = flow.blocks();
@@ -74,11 +81,16 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     const int scroll = qBound(0, requestedScroll >= 0 ? requestedScroll : qRound(flow.scrollOrigin()+margin),
                               qMax(0, qRound(nextHeight)-viewport.height()));
     const auto old = installed;
-    const auto oldIds = std::move(lineIds);
+    const auto oldRows = std::move(installedRows);
+    // Repaint locally only when every row stays in place and every changed
+    // leaf is ordinary prose. Include glyph overhang and fractional rounding.
+    bool partial = localEdit && old.first == next.first && old.end == next.end && offset == scroll &&
+                   installedCount == document()->blockCount() && oldRows.size() == next.end-next.first;
+    QRectF damage;
     release(next);
     installed = next;
     installedCount = document()->blockCount();
-    lineIds.resize(next.end-next.first);
+    installedRows.resize(next.end-next.first);
     // Unwrapped code and natural-width tables can extend beyond the view.
     // Use the same measured leaves as the painter, never a document walk.
     double nextWidth = viewport.width();
@@ -98,9 +110,16 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
       auto *native = b.layout();
       const int number = b.blockNumber();
       const auto id = row.owner->generation();
-      lineIds[number-next.first] = id;
+      const auto previous = oldRows.value(number-old.first);
+      installedRows[number-next.first] = {id, row.box, row.prose};
+      if (partial) {
+        if (previous.box != row.box || (previous.id != id && (!row.prose || !previous.prose)))
+          partial = false;
+        else if (previous.id != id)
+          damage |= row.box.adjusted(0, -row.box.height()/2, 0, row.box.height()/2);
+      }
       const QPointF origin = row.box.topLeft() + QPointF(0, scroll);
-      if (old.contains(number) && oldIds.value(number-old.first) == id &&
+      if (old.contains(number) && previous.id == id &&
           native->preeditAreaText().isEmpty() && native->lineCount() > 0 &&
           native->lineCount() == exact->lineCount()) {
         native->setPosition(origin);
@@ -161,7 +180,10 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     }
     if (documentSize() != previous)
       emit documentSizeChanged(documentSize());
-    emit update();
+    if (partial && damage.isValid() && previous.width() == width)
+      emit update(QRectF(0, offset+damage.top()-4, width, damage.height()+8));
+    else
+      emit update();
     return true;
   }
   template<class Prepare> bool present(QSize size, Prepare prepare, int requestedScroll = -1) {
@@ -209,6 +231,7 @@ protected:
         discardChangedLines(position, added);
       }
       const bool geometry = pendingRevision == document()->revision() && pendingGeometry;
+      QScopedValueRollback<bool> editing(localEdit, !geometry && pendingRevision == document()->revision());
       pendingRevision = -1;
       if (geometry ? flow.geometryChanged(position, added) : flow.changed(position, added)) {
         if (offset && !anchor.isNull() ? pin(viewport, anchor.position(), anchorY) : seek(viewport, 0))

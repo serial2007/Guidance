@@ -731,6 +731,7 @@ public:
     QRectF box;
     const QTextLayout *lines;
     std::shared_ptr<const FlowLeaf> owner;
+    bool prose = false;
   };
   // Never measure in response to a passive cursor or overlay query.
   Row row(int number) const {
@@ -740,7 +741,7 @@ public:
     if (!visible.contains(i))
       return {};
     const auto leaf = cache.value(i);
-    return {leaf->bounds(number).translated(0, local(i)), leaf->lines(number), leaf};
+    return {leaf->bounds(number).translated(0, local(i)), leaf->lines(number), leaf, leaf->canRewrap};
   }
   QRectF tableBounds(int first, int last) const {
     if (!current()) return {};
