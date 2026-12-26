@@ -53,7 +53,7 @@ void Origins::reset(const QString &source, const QString &html) {
 struct OriginRuns::Node {
   Tree left, right;
   Piece value;
-  int height;
+  int height, units;
 };
 
 int OriginRuns::Tree::height() const { return node ? node->height : 0; }
@@ -74,7 +74,8 @@ OriginRuns::Piece OriginRuns::Tree::run() const {
 }
 OriginRuns::Tree OriginRuns::make(Tree left, Piece run, Tree right) {
   const int height = 1 + qMax(left.height(), right.height());
-  return {std::make_shared<Node>(Node{std::move(left), std::move(right), run, height})};
+  const int units = (left.node ? left.node->units : 0) + run.length + (right.node ? right.node->units : 0);
+  return {std::make_shared<Node>(Node{std::move(left), std::move(right), std::move(run), height, units})};
 }
 OriginRuns::Tree OriginRuns::build(const Run *runs, qsizetype size) {
   if (!size || (size == 1 && !runs->length))
@@ -161,6 +162,8 @@ void OriginRuns::replace(int pos, int removed, int added) {
   authored = splice(authored, pos, removed, added);
 }
 void OriginRuns::replace(int pos, int removed, QString inserted) {
+  // QString::fromRawData does not retain the caller's backing buffer.
+  if (!inserted.isEmpty() && !inserted.capacity()) inserted.detach();
   const int size = int(inserted.size());
   auto kept = splice(root, pos, removed, size);
   auto written = splice(authored, pos, removed, size, std::move(inserted));
@@ -188,6 +191,9 @@ std::optional<QString> OriginRuns::text(int first, int length) const {
   Q_ASSERT(result.size() == length);
   return result;
 }
+int OriginRuns::covered() const {
+  return (root.node ? root.node->units : 0) + (authored.node ? authored.node->units : 0);
+}
 OriginRuns::Run OriginRuns::containing(int pos) const {
   auto t = root;
   while (t.node) {
@@ -209,6 +215,32 @@ void OriginRuns::Iterator::descend(Tree t) {
     path.append(t);
     t = t.left();
   }
+}
+
+PieceText::PieceText(QString text) : basis(std::move(text)), length(int(basis.size())) {
+  if (!basis.isEmpty() && !basis.capacity()) basis.detach();
+  pieces = {{0, 0, length}};
+}
+bool PieceText::boundary(int at) const {
+  if (!at || at == length) return true;
+  auto unit = [&](int i) -> QChar {
+    const auto r = pieces.containing(i);
+    if (r.length) return basis.at(r.original + i-r.start);
+    return pieces.text(i, 1).value().at(0);
+  };
+  const auto a = unit(at-1);
+  if (a.isHighSurrogate()) return !unit(at).isLowSurrogate();
+  return a != u'\r' || unit(at) != u'\n';
+}
+bool PieceText::replace(int at, int removed, QString value) {
+  if (at < 0 || removed < 0 || at > length || removed > length-at ||
+      value.size() > (std::numeric_limits<int>::max)()-(length-removed) ||
+      !boundary(at) || (removed && !boundary(at+removed)) || !value.isValidUtf16()) return false;
+  const int next = length-removed+int(value.size());
+  pieces.replace(at, removed, std::move(value));
+  length = next;
+  Q_ASSERT_X(length == pieces.covered(), "PieceText", "Each UTF-16 unit must have exactly one owner");
+  return true;
 }
 
 void Origins::replace(int pos, int removed, int added) { runs.replace(pos, removed, added); }

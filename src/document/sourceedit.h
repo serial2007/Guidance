@@ -53,6 +53,23 @@ static_assert([] {
          offsets.advance(4) == 5 && offsets.advance(6) == 7 && offsets.advance(7) == -1;
 }(), "Existing line breaks must retain their raw spans");
 
+// Translate only the surviving ranges to physical file coordinates. Two
+// identical lines may have different line endings even after normalization.
+inline QString preserveEndings(const QString &raw, const SourceFormat::PieceText &text, bool crlf) {
+  RawOffsets offsets(raw);
+  QString result;
+  result.reserve(text.size());
+  text.visit([&](int at, int size) {
+    const auto begin = offsets.advance(at);
+    const auto end = offsets.advance(at+size);
+    Q_ASSERT(begin >= 0 && end >= begin);
+    result += QStringView(raw).sliced(begin, end-begin);
+  }, [&](QString value) {
+    if (crlf) value.replace("\n", "\r\n");
+    result += value;
+  });
+  return result;
+}
 inline QString preserveEndings(const QString &raw, const QString &before, const QString &after, bool crlf) {
   if (before == after)
     return raw;

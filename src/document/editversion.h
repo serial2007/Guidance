@@ -1,4 +1,5 @@
 #pragma once
+#include "document/sourceformat.h"
 #include <QString>
 #include <QStringEncoder>
 #include <QStringDecoder>
@@ -19,7 +20,10 @@ static_assert(!std::is_constructible_v<Encoded, QByteArray>);
 class Version final {
   friend class Edit;
   QString source, cache;
-  Version(const QString &text, const QString &rich) : source(text), cache(rich) {}
+  SourceFormat::PieceText spelling;
+  Version(const QString &text, const QString &rich, const SourceFormat::PieceText &pieces)
+      : source(text), cache(rich), spelling(pieces) { Q_ASSERT(spelling.size() == text.size()); }
+  Version(const QString &text, const QString &rich) : source(text), cache(rich), spelling(text) {}
 public:
   const QString &text() const { return source; }
   const QString &rich() const { return cache; }

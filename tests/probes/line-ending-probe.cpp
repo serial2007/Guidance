@@ -106,6 +106,66 @@ int run(int argc, char **argv) {
           "visual save respects original newline and BOM");
     check(d.close(), "close");
   }
+  // Both deletions leave the same normalized Markdown. Only the actual
+  // selection tells us which of the two physical line endings survived.
+  auto mixed = [&](bool crlfFirst, int row, bool backward) {
+    const QByteArray first = crlfFirst ? "\r\n" : "\n", second = crlfFirst ? "\n" : "\r\n";
+    const auto prefix = bom + "head" + first, suffix = "tail" + second;
+    const auto original = prefix + "same" + first + "same" + second + suffix;
+    const auto kept = row == 1 ? second : first;
+    const auto deleted = prefix + "same" + kept + suffix;
+    check(MdStore::writeBytes(file, original), "mixed fixture");
+    NotebookWindow window(temp.path(), file);
+    check(window.start(), "open mixed endings");
+    window.show();
+    app.processEvents();
+    Editor *editor = nullptr;
+    for (auto *widget : window.findChildren<QWidget *>())
+      if ((editor = dynamic_cast<Editor *>(widget))) break;
+    auto *source = window.findChild<QMarkdownTextEdit *>();
+    check(editor && source, "mixed source editor");
+    editor->showSource(true);
+    app.processEvents();
+    check(source->toPlainText() == "head\nsame\nsame\ntail\n", "load mixed source");
+    auto save = [&](const QByteArray &expected, const char *stage) {
+      editor->fileActions().save->trigger();
+      const auto actual = disk();
+      if (actual != expected)
+        qWarning() << stage << crlfFirst << row << backward << expected.toHex() << actual.toHex();
+      check(actual == expected, stage);
+    };
+    const auto block = source->document()->findBlockByNumber(row);
+    QTextCursor cursor(backward ? block.next() : block);
+    cursor.setPosition((backward ? block : block.next()).position(), QTextCursor::KeepAnchor);
+    editor->setEditingCursor(cursor);
+    check(source->textCursor().anchor() == cursor.anchor() && source->textCursor().position() == cursor.position() &&
+          source->textCursor().selectedText() == QStringLiteral("same\u2029"), "select exact duplicate");
+    QTest::keyClick(source, Qt::Key_Delete);
+    check(source->toPlainText() == "head\nsame\ntail\n", "delete one identical source line");
+    save(deleted, "preserve surviving line ending");
+    check(editor->stepHistory(false), "undo duplicate deletion");
+    save(original, "restore both line endings");
+    check(editor->stepHistory(true), "redo duplicate deletion");
+    save(deleted, "redo keeps the same physical line");
+
+    // The initial tie selects the first separator for new lines. Splitting
+    // the surviving line must not convert its existing separator.
+    cursor = QTextCursor(source->document()->findBlockByNumber(1));
+    cursor.movePosition(QTextCursor::NextCharacter, QTextCursor::MoveAnchor, 2);
+    editor->setEditingCursor(cursor);
+    QTest::keyClick(source, Qt::Key_Return);
+    const auto split = prefix + "sa" + first + "me" + kept + suffix;
+    save(split, "new break uses preference, surviving break keeps spelling");
+    check(editor->stepHistory(false), "undo second edit");
+    save(deleted, "undo split retains surviving line ending");
+    check(editor->stepHistory(true), "redo second edit");
+    save(split, "redo split restores both line endings");
+    check(window.close(), "close mixed endings");
+  };
+  for (bool crlfFirst : {false, true})
+    for (int row : {2, 1})
+      for (bool backward : {false, true})
+        mixed(crlfFirst, row, backward);
   std::cerr << "ok\n";
   return 0;
 }

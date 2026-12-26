@@ -325,12 +325,14 @@ static_assert([] {
 class Document final {
   friend class Edit;
   QString content, cache;
+  SourceFormat::PieceText spelling;
   quint64 revision = 0;
 public:
   Document() = default;
   Document(const Document &) = delete;
   Document &operator=(const Document &) = delete;
   const QString &text() const { return content; }
+  const SourceFormat::PieceText &pieces() const { return spelling; }
   const QString &rich() const { return cache; }
 };
 static_assert(!std::is_assignable_v<Document &, Document> &&
@@ -360,13 +362,14 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
   QList<TextDiff::Change> rawRanges;
   QList<TextDiff::Change> applied;
   qsizetype shift = 0;
-  QString reconcileOwners(QString result) const;
+  SourceFormat::PieceText spelling;
+  QString reconcileOwners(QString result);
   RangeBuilder<> builder;
   bool valid = true, staged = false;
   qsizetype index = 0;
 
   explicit Edit(Document &document)
-      : ReadOnly(document.content), target(document), revision(document.revision), builder(read()) {}
+      : ReadOnly(document.content), target(document), revision(document.revision), spelling(document.spelling), builder(read()) {}
 
   // Only the editor can issue grants. No exported text enters this method.
   Edit(Document &document, const SourceFormat::Origins &origins, int currentLength,
@@ -434,6 +437,10 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
     if (!valid || index >= grants.size() || !grants.at(index).permits(pos, count) ||
         !builder.replace(pos, count, value, version))
       return valid = false;
+    // Exactly the same validated replacement advances the persistent
+    // spelling. No export, text diff or second set of grants participates.
+    if (version) spelling = version->spelling;
+    else if (!spelling.replace(int(pos+shift), int(count), value.toString())) return valid = false;
     applied.append({int(pos), int(count), int(pos + shift), int(value.size())});
     shift += value.size() - count;
     return true;
@@ -445,12 +452,13 @@ public:
     return Edit(document, origins, size, map);
   }
   static void load(Document &document, QString body, QString rich) {
+    document.spelling = SourceFormat::PieceText(body);
     document.content.swap(body);
     document.cache.swap(rich);
     ++document.revision;
   }
   static Version version(const Document &document) {
-    return Version(document.content, document.cache);
+    return Version(document.content, document.cache, document.spelling);
   }
   // Imports create a fresh document. They never grant access to a live one.
   static Version imported(const QString &initial) {
@@ -534,7 +542,11 @@ public:
     auto result = std::move(*this).assemble();
     if (!result)
       return false;
-    load(target, std::move(*result), std::move(rich));
+    Q_ASSERT(spelling.size() == result->size());
+    target.content.swap(*result);
+    target.cache.swap(rich);
+    target.spelling = std::move(spelling);
+    ++target.revision;
     return true;
   }
   Edit(const Edit &) = delete;

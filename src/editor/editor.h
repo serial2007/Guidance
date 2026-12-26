@@ -264,9 +264,12 @@ private:
   QString originalEndings, normalizedOriginal;
   int originalEndingIndex = 0;
   QString serializedText(QString value) const {
-    if (!originalEndings.isNull() && lineEndings->currentIndex() == originalEndingIndex)
+    if (!originalEndings.isNull() && lineEndings->currentIndex() == originalEndingIndex) {
+      if (sameSnapshot(value, markdown) && committed.pieces().original() == normalizedOriginal)
+        return SourceEdit::preserveEndings(originalEndings, committed.pieces(), originalEndingIndex == 1);
       return SourceEdit::preserveEndings(originalEndings, normalizedOriginal,
                                          RawCode::normalized(value), originalEndingIndex == 1);
+    }
     value = RawCode::normalized(value);
     if (lineEndings->currentIndex() == 1)
       value.replace("\n", "\r\n");
