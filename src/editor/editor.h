@@ -273,6 +273,13 @@ private:
     return value;
   }
   bool standaloneFile = false;
+  // The status-bar Markdown view belongs to this open file. It is separate
+  // from the notebook preference and from the source/body cursor domain.
+  std::optional<bool> fileMarkdownChoice;
+  bool fileMarkdownMode(const QString &body, const QString &rich) const {
+    if (fileMarkdownChoice) return *fileMarkdownChoice;
+    return rich.isEmpty() && !hasStyles(body);
+  }
   QPointer<QWidget> folderPane;
   bool contentDirty = false;
   // The source is authoritative. The export of the same unedited view
@@ -6228,6 +6235,7 @@ public:
   }
   void setFileLayout(bool standalone) {
     standaloneFile = standalone;
+    if (!standalone) fileMarkdownChoice.reset();
     updateDocumentFrame();
   }
   bool inSource() const { return pages->currentWidget() == source; }
@@ -7322,11 +7330,21 @@ public:
     grammarTimer.setSingleShot(true);
     grammarTimer.setInterval(700);
     connect(&grammarTimer, &QTimer::timeout, this, [this] { runGrammarCheck(); });
-    office->setPureMarkdown = [this](bool on) {
+    office->setPureMarkdown = [this](bool on, bool userChoice) {
       if (page->pureMarkdown == on)
         return;
-      if (!loading && !flushContent())
+      if (!loading && !flushContent()) {
+        office->setPureMarkdownMode(page->pureMarkdown);
         return;
+      }
+      if (userChoice && !page->linkPage) {
+        if (standaloneFile) {
+          fileMarkdownChoice = on;
+        } else {
+          preferences().setValue("pureMarkdown", on);
+          preferences().sync();
+        }
+      }
       page->clearImageSelection();
       page->pureMarkdown = on;
       updateContext();
@@ -9004,7 +9022,8 @@ public:
     // The old document has already been saved or discarded by the caller.
     // Do not render it when changing the initial view of a different file.
     loading = true;
-    setPureMarkdownMode(rich.isEmpty() && !hasStyles(body));
+    fileMarkdownChoice.reset();
+    setPureMarkdownMode(fileMarkdownMode(body, rich));
     load(body, rich, ending);
   }
 private:
@@ -9084,7 +9103,7 @@ private:
                   ViewPosition saved) {
     auto *doc = page->document(), *raw = source->document();
     if (loading || contentDirty || projectedDraft || pendingSection || sourceChanged || editingInlineContent() ||
-        page->linkPage || !rich.isEmpty() || !html.isEmpty() || (file && page->pureMarkdown == hasStyles(body)) ||
+        page->linkPage || !rich.isEmpty() || !html.isEmpty() || (file && page->pureMarkdown != fileMarkdownMode(body, rich)) ||
         (!sourceLoaded && !indexedSource) || !sourceMatchesSnapshot || !sameSnapshot(sourceBaseline, markdown) ||
         !sameSnapshot(baselineMarkdown, markdown) || !bodyLoaded || !page->viewpoint().windowed() ||
         !(indexedSource ? draft.prepared(doc) : draft.current(doc, raw)) ||
@@ -9193,7 +9212,7 @@ public:
     const auto before = contents();
     if (file) {
       loading = true;
-      setPureMarkdownMode(rich.isEmpty() && !hasStyles(body));
+      setPureMarkdownMode(fileMarkdownMode(body, rich));
     }
     load(body, rich, ending);
     progress.set(2);

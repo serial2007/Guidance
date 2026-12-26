@@ -2025,7 +2025,7 @@ public:
   std::function<void(int)> setMarginPreset;
   std::function<void()> editMarginPresets, openFontOptions,
       configureUndoLimit, configureRedoLimit;
-  std::function<void(bool)> setPureMarkdown;
+  std::function<void(bool, bool)> setPureMarkdown;
   std::function<QString(bool)> exportText;
   std::function<void(bool)> setGrammarCheck;
   void resetGrammarCheck() {
@@ -2090,7 +2090,7 @@ public:
     markdownModeAction->setEnabled(!disabled);
     markdownModeButton->setEnabled(!disabled);
   }
-  void setPureMarkdownMode(bool on) {
+  void setPureMarkdownMode(bool on, bool userChoice = false) {
     if (markdownModeAction) {
       QSignalBlocker block(markdownModeAction);
       markdownModeAction->setChecked(on);
@@ -2099,7 +2099,7 @@ public:
       markdownModeButton->setText(on ? "Markdown" : "默认视图");
     updatePureMarkdownUi(on);
     if (setPureMarkdown)
-      setPureMarkdown(on);
+      setPureMarkdown(on, userChoice);
   }
   QList<FlowToolBar *> toolbars() const {
     return {standard, extraBar, zoomBar, formatBar};
@@ -3338,9 +3338,7 @@ public:
     statusRow->addWidget(markdownModeButton);
     connect(markdownModeButton, &QToolButton::clicked, markdownModeAction, &QAction::trigger);
     connect(markdownModeAction, &QAction::toggled, this, [this](bool on) {
-      preferences().setValue("pureMarkdown", on);
-      preferences().sync();
-      setPureMarkdownMode(on);
+      setPureMarkdownMode(on, true);
     });
     auto *cursorMenu = view->addMenu("光标样式");
     auto *blink = cursorMenu->addAction("光标闪烁");
