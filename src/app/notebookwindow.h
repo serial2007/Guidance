@@ -17,6 +17,8 @@
 #include "cli/cli.h"
 #include "cli/documentcli.h"
 #include <QProcess>
+#include <map>
+#include "app/textsections.h"
 #include <QStringDecoder>
 #include <QStringEncoder>
 #include <QSet>
@@ -312,6 +314,52 @@ class NotebookWindow : public QMainWindow {
   std::unique_ptr<QTemporaryDir> markdownDraft;
   std::unique_ptr<QTemporaryDir> recentDraft;
   QString markdownFileContent, markdownFileRich;
+  TextSections sections;
+  std::map<int, std::unique_ptr<EntryHistory>> sectionHistory;
+  QToolBar *sectionBar = nullptr;
+  QSpinBox *sectionNumber = nullptr;
+  QAction *previousSection = nullptr, *nextSection = nullptr;
+
+  void syncSections() {
+    if (!markdownFileMode || active == recentPage || !sections.enabled()) {
+      if (sectionBar) sectionBar->hide();
+      return;
+    }
+    if (!sectionBar) {
+      sectionBar = new QToolBar("大文本分段", this);
+      sectionBar->setMovable(false);
+      sectionBar->setObjectName("textSections");
+      addToolBar(Qt::BottomToolBarArea, sectionBar);
+      previousSection = sectionBar->addAction("上一段", this, [this] { goToSection(sections.index()-1); });
+      sectionNumber = new QSpinBox;
+      sectionNumber->setKeyboardTracking(false);
+      sectionNumber->setPrefix("第 ");
+      sectionBar->addWidget(sectionNumber);
+      nextSection = sectionBar->addAction("下一段", this, [this] { goToSection(sections.index()+1); });
+      sectionBar->addWidget(new QLabel("  大文本分段编辑 · 查找、全选和导出限当前段，保存写入全文"));
+      connect(sectionNumber, &QSpinBox::valueChanged, this, [this](int n) { goToSection(n-1); });
+    }
+    QSignalBlocker guard(sectionNumber);
+    sectionNumber->setRange(1, sections.count());
+    sectionNumber->setSuffix(QString(" / %1 段").arg(sections.count()));
+    sectionNumber->setValue(sections.index()+1);
+    previousSection->setEnabled(sections.index() > 0);
+    nextSection->setEnabled(sections.index()+1 < sections.count());
+    sectionBar->show();
+  }
+  void goToSection(int n) {
+    if (!markdownFileMode || active == recentPage || !sections.enabled() ||
+        n < 0 || n >= sections.count() || n == sections.index()) return;
+    text->flushContent();
+    sections.record(text->fileVersion().text());
+    sectionHistory[sections.index()] = text->takeHistory();
+    markdownFileContent = sections.select(n);
+    markdownFileRich.clear();
+    text->load(markdownFileContent, {}, savedEnding, std::move(sectionHistory[n]));
+    text->refreshContext();
+    updateContentTitle();
+    text->setFocus();
+  }
   // A view cache can change before Save. Keep the actual disk snapshot separate.
   QString savedSource, savedEnding;
   QByteArray savedBytes;
@@ -729,6 +777,7 @@ class NotebookWindow : public QMainWindow {
     action->setEnabled(!file.isEmpty() && QFileInfo(file).isFile());
   }
   void updateContentTitle(bool editing = false) {
+    syncSections();
     updateRevealAction();
     text->fileActions().resolveConflict->setVisible(currentConflict());
     if (active == recentPage) {
@@ -847,6 +896,10 @@ class NotebookWindow : public QMainWindow {
     }
     DocumentProgress::Scope encode("正在编码文档…", 3, this);
     auto version = text->fileVersion();
+    if (savingFile && sections.enabled()) {
+      sections.record(version.text());
+      version = SourceEdit::Edit::imported(sections.complete());
+    }
     auto content = version.text();
     if (savingFile && !fileStyle.html.isEmpty() && (!markdownFileDirty || text->inSource())) {
       QString reason;
@@ -955,7 +1008,10 @@ class NotebookWindow : public QMainWindow {
     savedEnding = text->lineEndingName();
     savedBytes = data;
     fileStyle = prior.problem.isEmpty() ? MdStore::FileStyle{} : prior;
-    markdownFileContent = content;
+    if (sections.enabled())
+      sections.saved(content);
+    else
+      markdownFileContent = content;
     markdownFileRich.clear();
     markdownConflict = markdownFileDirty = false;
     updateAccess();
@@ -1322,12 +1378,19 @@ class NotebookWindow : public QMainWindow {
     progress.set(2);
     const auto style = draft ? MdStore::FileStyle() :
                        MdStore::readFileStyle(QFileInfo(filePath).canonicalFilePath(), revision);
+    progress.set(3);
+    progress.phase("正在准备文档…", 0);
+    if (!silent || revision != markdownRevision || style.revision != fileStyle.revision || markdownFileDirty) {
+      sectionHistory.clear();
+      sections.reset(content, style.html.isEmpty() &&
+                     QFileInfo(filePath).suffix().compare("txt", Qt::CaseInsensitive) == 0);
+    }
     markdownBom = encoding.has_value();
     fileEncoding = encoding.value_or(QStringConverter::Utf8);
     markdownRevision = revision;
     savedSource = content;
     savedBytes = bytes;
-    markdownFileContent = content;
+    markdownFileContent = sections.enabled() ? sections.select(sections.index()) : content;
     fileStyle = style;
     markdownFileRich = style.html;
     return true;
@@ -2241,6 +2304,9 @@ class NotebookWindow : public QMainWindow {
   void restoreLibraryUi() {
     markdownFileMode = markdownUiConfigured = markdownFileDirty = markdownConflict = false;
     markdownFilePath.clear();
+    sections = {};
+    sectionHistory.clear();
+    syncSections();
     savedSource.clear();
     savedBytes.clear();
     markdownDraft.reset();
@@ -2611,6 +2677,7 @@ class NotebookWindow : public QMainWindow {
       return false;
     if (discard || before != markdownRevision || style != fileStyle.revision) {
       markdownConflict = markdownFileDirty = dirtyBeforeInput = false;
+      syncSections();
       text->reloadView(markdownFileContent, markdownFileRich,
                        AppCache::ending(markdownFilePath, markdownRevision), true);
       savedEnding = text->lineEndingName();
@@ -4591,8 +4658,10 @@ public:
         // Replaying history can land exactly on the disk version even if
         // the hidden pane still needs projection. Compare the serialized
         // spelling, companion and ending. Keep conflicts and drafts guarded.
+        if (sections.enabled()) sections.record(body);
         markdownFileDirty = markdownFilePath.isEmpty() || markdownConflict ||
-            text->lineEndingName() != savedEnding || rich != fileStyle.html || body != savedSource;
+            text->lineEndingName() != savedEnding || rich != fileStyle.html ||
+            (sections.enabled() ? sections.modified() : body != savedSource);
         timer.stop();
         updateContentTitle();
         return;
