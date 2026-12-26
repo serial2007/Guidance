@@ -1288,8 +1288,12 @@ inline void read(QTextDocument *doc, QString source) {
   qsizetype copied = 0;
   while (matches.hasNext()) {
     const auto m = matches.next();
-    const auto label = m.captured(1);
-    if (!label.isEmpty() && !label.contains("&#124;") && !label.contains("&#93;"))
+    auto label = m.captured(1);
+    // In a GFM cell the pipe introducing image dimensions may be escaped.
+    // Qt splits that escape and the dimensions into separate image runs.
+    const bool escapedPipe = label.contains("\\|");
+    if (escapedPipe) label.replace("\\|", "|");
+    if (!label.isEmpty() && !escapedPipe && !label.contains("&#124;") && !label.contains("&#93;"))
       continue;
     prepared += QStringView(source).mid(copied, m.capturedStart(1) - copied);
     prepared += marker + QString::number(labels.size()) + marker;
@@ -1806,6 +1810,25 @@ inline QString nestedEmphasis(const QList<EmphasisRun> &runs, int first, int sto
 
 // Let Qt write the Markdown structure. Replace only runs its writer cannot
 // express.
+// The whole-cell writer and a newly authored table must use the same
+// grammar. A code block is one object even when it has many paragraphs.
+inline QString codeCellSource(const QTextTableCell &cell) {
+  const auto b = cell.firstCursorPosition().block();
+  const auto last = cell.lastCursorPosition().block();
+  QStringList lines;
+  for (auto line = b; line.isValid(); line = line.next()) {
+    if (!code(line)) return {};
+    lines << line.text();
+    if (line == last) break;
+  }
+  QString lang = b.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage);
+  lang.remove(QRegularExpression("[^a-zA-Z0-9_+#.-]"));
+  QString body = lines.join('\n').toHtmlEscaped();
+  body.replace("\n", "&#10;").replace("|", "&#124;").replace("$", "&#36;")
+      .replace("`", "&#96;").replace("\\", "&#92;");
+  return "<pre><code class=\"language-" + lang + "\">" + body + "</code></pre>";
+}
+
 inline QString write(QTextDocument *doc, bool pure = false, bool inCell = false) {
   if (doc->isEmpty() && bodyLine(doc->begin()))
     return {};
@@ -1855,21 +1878,10 @@ inline QString write(QTextDocument *doc, bool pure = false, bool inCell = false)
         const auto cell = table->cellAt(cursor);
         const auto last = cell.lastCursorPosition().block();
         if (cell.firstCursorPosition().block() == b) {
-          QStringList lines;
-          auto line = b;
-          for (; code(line); line = line.next()) {
-            lines << line.text();
-            if (line == last)
-              break;
-          }
-          if (line == last && code(last)) {
-            QString lang = b.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage);
-            lang.remove(QRegularExpression("[^a-zA-Z0-9_+#.-]"));
-            QString body = lines.join('\n').toHtmlEscaped();
-            body.replace("\n", "&#10;").replace("|", "&#124;").replace("$", "&#36;")
-                .replace("`", "&#96;").replace("\\", "&#92;");
+          const auto markup = codeCellSource(cell);
+          if (!markup.isEmpty()) {
             replacements << Replacement{b.position(), last.position() + last.length() - 1 - b.position(),
-                "<pre><code class=\"language-" + lang + "\">" + body + "</code></pre>", true};
+                                         markup, true};
             b = last;
             continue;
           }

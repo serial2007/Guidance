@@ -1,5 +1,6 @@
 #pragma once
 #include "storage/appcache.h"
+#include "document/fenceboundary.h"
 #include "editor/formatting.h"
 #include "storage/mdstore.h"
 #include <QRegularExpression>
@@ -1033,47 +1034,15 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
   QString out;
   out.reserve(source.size());
   int i = 0;
-  bool inFence = false;
-  QString fenceMarker;
+  int fence = 0;
   while (i < source.size()) {
-    if (i == 0 || source.at(i - 1) == '\n') {
-      int lineEnd = source.indexOf('\n', i);
-      if (lineEnd < 0)
-        lineEnd = source.size();
-      QString line = source.mid(i, lineEnd - i);
-      int spaces = 0;
-      while (spaces < line.size() && spaces < 3 && line.at(spaces) == ' ')
-        ++spaces;
-      const QString lead = line.mid(spaces);
-      const bool tickFence = lead.startsWith("```");
-      const bool tildeFence = lead.startsWith("~~~");
-      if (tickFence || tildeFence) {
-        const QString marker = tickFence ? QStringLiteral("```")
-                                         : QStringLiteral("~~~");
-        if (!inFence) {
-          inFence = true;
-          fenceMarker = marker;
-        } else if (lead.startsWith(fenceMarker)) {
-          inFence = false;
-          fenceMarker.clear();
-        }
-        out += source.mid(i, lineEnd - i);
-        if (lineEnd < source.size()) {
-          out += QLatin1Char('\n');
-          i = lineEnd + 1;
-        } else {
-          i = lineEnd;
-        }
-        continue;
-      }
-      if (inFence) {
-        out += source.mid(i, lineEnd - i);
-        if (lineEnd < source.size()) {
-          out += QLatin1Char('\n');
-          i = lineEnd + 1;
-        } else {
-          i = lineEnd;
-        }
+    if (i == 0 || source.at(i - 1) == u'\n') {
+      const auto lf = source.indexOf(u'\n', i);
+      const int end = int(lf < 0 ? source.size() : lf);
+      if (RawCode::FenceBoundary::read(QStringView(source).sliced(i, end-i)).consume(fence)) {
+        const int past = end + int(lf >= 0);
+        out += QStringView(source).sliced(i, past-i);
+        i = past;
         continue;
       }
     }
@@ -1130,14 +1099,16 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
         ++n;
         ++i;
       }
-      const QString ticks(n, '`');
-      const int close = source.indexOf(ticks, i);
-      if (close >= 0) {
-        out += source.mid(runStart, close + n - runStart);
-        i = close + n;
-      } else {
-        out += source.mid(runStart, i - runStart);
+      // A stray inline opener cannot consume a block boundary. A longer
+      // run is not a closing code span of the requested length.
+      int scan = i;
+      while (scan < source.size() && source.at(scan) != u'\n') {
+        if (source.at(scan) != ch) { ++scan; continue; }
+        const int start = scan;
+        while (scan < source.size() && source.at(scan) == ch) ++scan;
+        if (scan-start == n) { i = scan; break; }
       }
+      out += QStringView(source).sliced(runStart, i-runStart);
       continue;
     }
     if (ch == '$') {

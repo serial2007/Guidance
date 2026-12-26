@@ -20,6 +20,16 @@ struct FenceBoundary {
   constexpr bool closes(int active) const {
     return bare && (active > 0 ? marker >= active : active < 0 && marker <= active);
   }
+  // Every source consumer advances once per physical line. Delimiters
+  // themselves and all payload rows are opaque to inline syntax.
+  constexpr bool consume(int &active) const {
+    if (active) {
+      if (closes(active)) active = 0;
+      return true;
+    }
+    active = marker;
+    return active != 0;
+  }
   static FenceBoundary read(QStringView line) {
     if (line.endsWith(u'\r')) line.chop(1);
     int first = 0;

@@ -393,7 +393,9 @@ public:
     QTimer::singleShot(0, this, [this] { place(); });
   }
   void dismiss() {
-    preferences().setValue("formulaEditorFontSize", input->font().pointSizeF());
+    const auto points = input->font().pointSizeF();
+    if (!qFuzzyCompare(points, preferences().value("formulaEditorFontSize", BasePoints).toDouble()))
+      preferences().setValue("formulaEditorFontSize", points);
     const auto edited = target;
     if (!edited.isNull())
       edited.document()->setProperty("guidanceFormulaDraft", {});

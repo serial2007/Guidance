@@ -174,16 +174,23 @@ inline bool closedRun(QTextBlock first, int count) {
   return !remaining;
 }
 
-// The implicit character format of the first list item lives on the
-// preceding separator. Its two neighbours must still be independently
-// restorable, with the same list membership in the mirror and the view.
-inline bool listSeparator(QTextBlock old, QTextBlock now, int pos) {
-  if (!closedRun(old, 1) || !closedRun(now, 1) || old.textList() || now.textList() ||
-      !sameGroup(old, 1, now, 1)) return false;
+// A list item's implicit character format lives on the preceding separator.
+// Qt can include the whole preceding item when that separator starts a nested
+// list. Restore the two rows independently only for a format-only change.
+inline bool listSeparator(QTextBlock old, QTextBlock now, int end) {
+  auto stable = [](QTextBlock left, QTextBlock right) {
+    if (!left.isValid() || !right.isValid() ||
+        QTextCursor(left).currentFrame() != left.document()->rootFrame() ||
+        QTextCursor(right).currentFrame() != right.document()->rootFrame() ||
+        !sameGroup(left, 1, right, 1) ||
+        (!left.textList() && (left.blockFormat().objectIndex() >= 0 ||
+                              right.blockFormat().objectIndex() >= 0))) return false;
+    const auto text = left.text();
+    return !text.contains(QChar::ObjectReplacementCharacter) && text == right.text();
+  };
+  if (!stable(old, now)) return false;
   const auto a = old.next(), b = now.next();
-  return a.isValid() && b.isValid() && a.position() == pos+1 && b.position() == pos+1 &&
-         a.textList() && a.textList()->item(0) == a && sameGroup(a, 1, b, 1) &&
-         extent(a, pos+1) == 1 && extent(b, pos+1) == 1;
+  return a.isValid() && a.position() == end && a.textList() && stable(a, b);
 }
 
 // Qt's format damage can extend to the beginning of the next paragraph,
@@ -805,8 +812,8 @@ private:
       syncSource(block, oldCount, newCount);
     else if (local && writableMirror(block, oldCount, newCount, nullptr, closed))
       State::capture(doc, block, 0, 0, newCount, oldCount, closed).restore(mirror.get());
-    else if (!source && !local && automatic && !resizing && removed == 1 && added == 1 &&
-             EditHistory::listSeparator(before, after, pos) &&
+    else if (!source && !local && automatic && !resizing && removed > 0 && removed == added &&
+             EditHistory::listSeparator(before, after, pos+removed) &&
              writableMirror(after.blockNumber(), 1, 1) && writableMirror(after.blockNumber()+1, 1, 1)) {
       for (int row : {after.blockNumber(), after.blockNumber()+1})
         State::capture(doc, row, 0, 0).restore(mirror.get());

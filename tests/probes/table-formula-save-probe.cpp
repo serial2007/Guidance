@@ -28,7 +28,52 @@ static QStringList formulas(QTextTable *table) {
   return result;
 }
 
-static void exercise(bool file, bool split, bool saveEach) {
+static void fencedFormulas() {
+  const auto grid = QStringLiteral("| left | middle | right |\n|:---|:---:|---:|\n"
+                                   "| $$P(A|B)$$ | $x^2$ | first&#x2029;second |\n");
+  for (const QChar marker : {QChar('~'), QChar('`')}) {
+    const auto fence = QString(4, marker);
+    for (int n = 0; n <= 3; ++n) {
+      const auto indent = QString(n, ' ');
+      const auto source = indent + fence + "text\n$hidden$\n" + fence.left(3) +
+          "\n$short$\n    " + fence + "\n$indented$\n" + fence + "suffix\n$named$\n" +
+          indent + fence + marker + " \t\n\n`$inline$` and $visible$";
+      QList<Formula::MarkdownSource> items;
+      QString masked;
+      check(Formula::maskMarkdown(source, items, masked) && items.size() == 1 &&
+            items.first().source == "visible" && items.first().start == source.lastIndexOf("$visible$") &&
+            items.first().end == source.size(), "false fence close changed the formula range");
+    }
+    // An invalid close used to hide every formula up to the next fence.
+    // A pipe inside the lost formula then consumed the neighbouring cell.
+    const auto section = fence + "text\n" + fence.left(3) + "\n$hidden$\n" + fence + "\n\n" + grid;
+    QTextDocument doc;
+    doc.setLayoutEnabled(false);
+    Formula::readMarkdown(&doc, section + "\n## middle\n\n" + section,
+        [](const QString &tex, bool display, double) {
+          QTextImageFormat image;
+          image.setName("fixture");
+          image.setProperty(FormulaMeta::Source, tex);
+          image.setProperty(FormulaMeta::Display, display);
+          return image;
+        }, {}, Formula::ReadMode::Metadata);
+    const auto tables = Markdown::tables(&doc);
+    check(tables.size() == 2, "formula changed table count after fences");
+    for (auto *table : tables) {
+      check(table->rows() == 2 && table->columns() == 3 &&
+            formulas(table) == QStringList{"1,0 display P(A|B)", "1,1 inline x^2"},
+            "pipe formula escaped its cell after a long fence");
+      const auto cell = table->cellAt(1, 2);
+      check(cell.firstCursorPosition().block().text() == "first" &&
+            cell.lastCursorPosition().block().text() == "second", "formula displaced a multi-paragraph cell");
+    }
+  }
+}
+
+enum class Placement { NewLine, MidParagraph, BeforeHeading };
+
+static void exercise(bool file, Placement placement) {
+  const bool saveEach = placement == Placement::NewLine;
   QTemporaryDir root;
   dataDirectory() = root.path();
   const QDir dir(root.path());
@@ -39,11 +84,15 @@ static void exercise(bool file, bool split, bool saveEach) {
                                               {"kind", "first"}, {"file", entry}}});
   const auto align = QStringLiteral("<span data-guidance-block style=\"text-align:justify\"></span>");
   const auto before = align + "Before **untouched** &amp; repeated\n\n";
-  const auto after = "## " + align + "Following heading\n\n" + align + "After &amp; **untouched**";
-  const auto initial = before + align + "left side right side\n\n" + after;
+  auto after = "## " + align + "Following heading\n\n" + align + "After &amp; **untouched**";
+  // A distant fence has two source rows without matching body paragraphs.
+  // Neither delimiter can invalidate the ownership of the heading above it.
+  if (placement == Placement::BeforeHeading)
+    after += "\n\n```cpp\nint x;\n```";
+  const auto paragraph = before + align + "left side right side";
+  const auto initial = paragraph + "\n\n" + after;
   check(MdStore::writeBytes(path, initial.toUtf8()), "fixture");
-  qInfo() << "table round trip" << (file ? "file" : "notebook") << "split" << split
-          << "save each step" << saveEach;
+  qInfo() << "table round trip" << (file ? "file" : "notebook") << "placement" << int(placement);
   QString raw;
   QStringList objects;
   for (int pass = 0; pass < 3; ++pass) {
@@ -87,7 +136,8 @@ static void exercise(bool file, bool split, bool saveEach) {
       QByteArray bytes;
       if (editor->hasPendingEdits()) qWarning() << step << QToolTip::text();
       check(!editor->hasPendingEdits() && MdStore::readBytes(path, bytes), step);
-      check(bytes.startsWith(before.toUtf8()) && bytes.endsWith(after.toUtf8()),
+      const auto &prefix = placement == Placement::MidParagraph ? before : paragraph;
+      check(bytes.startsWith(prefix.toUtf8()) && bytes.endsWith(after.toUtf8()),
             "save rewrote an untouched paragraph or heading");
       check(bytes != initial.toUtf8() && raw == page->document()->toRawText() && objects == formulas(grid()),
             "save skipped the file or changed the live document");
@@ -101,6 +151,9 @@ static void exercise(bool file, bool split, bool saveEach) {
                    << reopened.mid(qMax(0, i-12), 40);
       }
       check(raw == reopened, "reopen changed a table boundary or paragraph separator");
+      const auto heading = page->document()->find("Following heading");
+      check(!heading.isNull() && heading.block().blockFormat().headingLevel() == 2,
+            "table insertion changed the following heading level");
       check(formulas(grid()) == objects, "reopen moved or changed a formula");
       if (pass == 1) {
         locate(grid()->cellAt(2, 2).lastCursorPosition());
@@ -109,12 +162,13 @@ static void exercise(bool file, bool split, bool saveEach) {
         save("save a second edit to the reopened table");
       }
     } else {
-      auto where = page->document()->find("left side");
+      auto where = page->document()->find(placement == Placement::BeforeHeading ? "Following heading" : "left side");
       check(!where.isNull(), "target paragraph");
       where.clearSelection();
-      if (!split) where.movePosition(QTextCursor::EndOfBlock);
+      if (placement == Placement::BeforeHeading) where.movePosition(QTextCursor::StartOfBlock);
+      if (placement == Placement::NewLine) where.movePosition(QTextCursor::EndOfBlock);
       locate(where);
-      if (!split) QTest::keyClick(page, Qt::Key_Return);
+      if (placement == Placement::NewLine) QTest::keyClick(page, Qt::Key_Return);
       QTimer::singleShot(0, &window, [] {
         auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
         check(dialog && dialog->windowTitle() == "插入表格", "insert table dialog");
@@ -154,9 +208,11 @@ int run(int argc, char **argv) {
   QApplication app(argc, argv);
   initializePreferences(preferences());
   preferences().setValue("autoSave", false);
+  fencedFormulas();
   for (bool file : {true, false}) {
-    exercise(file, false, true);
-    exercise(file, true, false);
+    exercise(file, Placement::NewLine);
+    exercise(file, Placement::MidParagraph);
+    exercise(file, Placement::BeforeHeading);
   }
   return 0;
 }

@@ -1,4 +1,5 @@
 #include "document/sourceformat.h"
+#include "document/fenceboundary.h"
 #include <algorithm>
 #include <limits>
 #include "editor/monometrics.h"
@@ -652,7 +653,6 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
   if (last < 0)
     last = lines.size() - 1;
   QStringList output;
-  static const QRegularExpression fence(R"(^ {0,3}(`{3,}|~{3,}))");
   static const QRegularExpression item(R"(^(\t*)(?:[-+*]|(\d{1,9})[.)])(?:[ \t]+|$))");
   static const QRegularExpression emptyItem(R"(^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]*$)");
   static const QRegularExpression headingOrQuote(R"(^(\t*)((?:> *)+(?:#{1,6} +)?|#{1,6} +)(\t*))");
@@ -661,16 +661,14 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       return !item.match(s).hasMatch() && !headingOrQuote.match(s).hasMatch();
     return proseLine(s);
   };
-  QString delimiter;
+  int delimiter = 0;
   int listDepth = -1;
   int table = 0;
   for (int i = 0; i < lines.size(); ++i) {
     auto line = lines[i];
     const auto trimmed = line.trimmed();
-    if (!delimiter.isEmpty()) {
+    if (RawCode::FenceBoundary::read(line).consume(delimiter)) {
       output << line;
-      if (trimmed.startsWith(delimiter) && trimmed.count(delimiter[0]) == trimmed.size())
-        delimiter.clear();
       continue;
     }
     if (index && !trimmed.isEmpty() && item.match(trimmed).hasMatch())
@@ -690,7 +688,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
     if (tabs && !line.isEmpty()) {
       // Qt drops trailing whitespace and consumes whitespace following
       // heading/quote markers. Hide literal tabs only in the parser input.
-      if (line.back().isSpace() && !trimmed.isEmpty() && !fence.match(line).hasMatch()) {
+      if (line.back().isSpace() && !trimmed.isEmpty()) {
         int end = line.size();
         while (end && line.at(end - 1).isSpace())
           --end;
@@ -729,12 +727,6 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
           ++n;
         line.replace(0, n, tab.repeated(n));
       }
-    }
-    const auto match = fence.match(line);
-    if (match.hasMatch()) {
-      delimiter = match.captured(1);
-      output << line;
-      continue;
     }
     if (trimmed.startsWith("$$") || trimmed.startsWith("\\[")) {
       const auto open = trimmed.left(2);
@@ -877,7 +869,25 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
         output << parserRow(lines[++i]);
       const bool joins = columns && i < last && QStringView(lines[i+1]) == tableContinuation;
       if (columns) columns->append({alignment, 0, joins});
-      if (joins) ++i;
+      if (joins) {
+        ++i;
+        // Spaces on the far side of an inline frame are content, not
+        // indentation. Retain them before the Markdown reader can trim
+        // them or interpret four of them as a new indented code block.
+        int tail = i+1;
+        while (tail <= last && lines.at(tail).isEmpty()) ++tail;
+        if (tail <= last && (lines.at(tail).startsWith(u' ') || lines.at(tail).startsWith(u'\t'))) {
+          while (++i < tail) output << QString();
+          const auto &text = lines.at(i);
+          int length = 0;
+          QString literal;
+          while (length < text.size() && (text.at(length) == u' ' || text.at(length) == u'\t')) {
+            literal += marker + (text.at(length) == u' ' ? "ws0020" : "ws0009") + marker;
+            ++length;
+          }
+          output << literal + text.mid(length);
+        }
+      }
       continue;
     }
     if (table < alignments.size() && alignments[table].alignment.size() == alignment.size()) {

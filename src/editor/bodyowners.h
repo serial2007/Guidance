@@ -1,5 +1,6 @@
 #pragma once
 #include "document/sourceformat.h"
+#include "document/fenceboundary.h"
 #include "editor/blocksummary.h"
 
 namespace Logical {
@@ -30,7 +31,14 @@ private:
       return {};
     };
     int x = 0, y = 0;
+    int delimiter = 0;
     while (auto left = next(raw, x)) {
+      const auto line = raw.sliced(left->first, left->last-left->first);
+      // A fence contributes its contents but not its delimiters to the
+      // logical line rank. Never drop a literal fence inside a longer one.
+      const int previous = delimiter;
+      RawCode::FenceBoundary::read(line).consume(delimiter);
+      if (previous != delimiter) continue;
       const auto right = next(body, y);
       if (!right) { lines.clear(); return; }
       lines.append({*right, *left});

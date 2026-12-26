@@ -7898,6 +7898,10 @@ private:
     const auto cell = table->cellAt(row, column);
     const auto first = cell.firstCursorPosition().block();
     const auto last = cell.lastCursorPosition().block();
+    if (Markdown::code(first)) {
+      const auto markup = Markdown::codeCellSource(cell);
+      if (!markup.isEmpty()) return markup;
+    }
     QString result;
     for (auto block = first; block.isValid(); block = block.next()) {
       if (block != first) result += "&#x2029;";
@@ -7943,6 +7947,39 @@ private:
       if (block == last) break;
     }
     return result;
+  }
+
+  // A newly authored cell has no prior spelling to patch. Plain text and
+  // formulas have an unambiguous inline representation. Keep the full
+  // writer for runs which need grouping, styling or a block grammar.
+  static QString frameCellSource(QTextTable *grid, const QTextTableCell &cell, bool pure) {
+    const auto first = cell.firstCursorPosition().block();
+    const auto last = cell.lastCursorPosition().block();
+    auto direct = [&]() -> std::optional<QString> {
+      QString result;
+      for (auto block = first; block.isValid(); block = block.next()) {
+        if (Markdown::code(block)) return {};
+        if (block != first) result += "&#x2029;";
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+          const auto frag = it.fragment();
+          const auto cf = frag.charFormat();
+          if (FormulaMeta::isFormula(cf)) {
+            const auto tex = Markdown::formulaText(cf, block, true);
+            if (tex.contains(u'\n')) return {};
+            result += Markdown::styleSpan(pure ? QStringList{} : Markdown::formulaCss(cf),
+                                          tex.repeated(frag.length()));
+          } else {
+            if (Markdown::special(cf) || cf.hasProperty(Ruby::Reading) || emphasis(cf) ||
+                cf.fontOverline() || (!pure && !Markdown::span(frag).isEmpty())) return {};
+            result += encodeCellText(cell, block.document(), frag.position(), frag.text(), true);
+          }
+        }
+        if (block == last) return result;
+      }
+      return {};
+    };
+    if (const auto line = direct()) return *line;
+    return serializeCellMarkdown(grid, cell.row(), cell.column(), pure, CellSpelling::Entity);
   }
 
   // Mint a source spelling for a newly authored frame, including the
@@ -7991,8 +8028,7 @@ private:
       for (int col = 0; col < grid->columns(); ++col) {
         const auto cell = grid->cellAt(r, col);
         if (!cell.isValid() || cell.rowSpan() != 1 || cell.columnSpan() != 1) return {};
-        if (cell.firstPosition() != cell.lastPosition())
-          line += serializeCellMarkdown(grid, r, col, page->pureMarkdown, CellSpelling::Entity);
+        line += frameCellSource(grid, cell, page->pureMarkdown);
         line += u'|';
       }
       rows.append(line);
