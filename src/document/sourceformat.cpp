@@ -215,6 +215,14 @@ void Origins::reformat(const QString &before, const QString &after) {
   runs = std::move(next);
 }
 
+bool proseLine(QStringView s) {
+  // Preserve a physical newline between prose lines. Structural Markdown
+  // (including setext headings and indented code) keeps its own rules.
+  static const QRegularExpression structural(
+      R"(^((    |\t)| {0,3}(#{1,6}(\s|$)|>|[-+*]\s|\d+[.)]\s|`{3,}|~{3,}|[-=*_]{2,}\s*$|<(?!(?:span|a)\b)|\[[^\]]+\]:)))");
+  return !s.trimmed().isEmpty() && !structural.matchView(s).hasMatch();
+}
+
 namespace {
 int width(const QString &text) {
   int cells = 0;
@@ -315,17 +323,13 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
     last = lines.size() - 1;
   QStringList output;
   static const QRegularExpression fence(R"(^ {0,3}(`{3,}|~{3,}))");
-  // Preserve a physical newline between prose lines. Structural Markdown
-  // (including setext headings and indented code) keeps its own rules.
-  static const QRegularExpression structural(
-      R"(^((    |\t)| {0,3}(#{1,6}(\s|$)|>|[-+*]\s|\d+[.)]\s|`{3,}|~{3,}|[-=*_]{2,}\s*$|<(?!(?:span|a)\b)|\[[^\]]+\]:)))");
   static const QRegularExpression item(R"(^(\t*)(?:[-+*]|(\d{1,9})[.)])(?:[ \t]+|$))");
   static const QRegularExpression emptyItem(R"(^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]*$)");
   static const QRegularExpression headingOrQuote(R"(^(\t*)((?:> *)+(?:#{1,6} +)?|#{1,6} +)(\t*))");
   auto prose = [tabs](const QString &s) {
     if (tabs && s.startsWith('\t'))
       return !item.match(s).hasMatch() && !headingOrQuote.match(s).hasMatch();
-    return !s.trimmed().isEmpty() && !structural.match(s).hasMatch();
+    return proseLine(s);
   };
   QString delimiter;
   int listDepth = -1;

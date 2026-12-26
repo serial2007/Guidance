@@ -368,6 +368,67 @@ static void sourceFenceSwitch(QApplication &app, QTemporaryDir &root) {
   else preferences().remove("codeWrap");
 }
 
+static void adjacentFences(QApplication &app, QTemporaryDir &root) {
+  const auto file = root.filePath("adjacent-fences.md");
+  const auto head = QStringLiteral("```cpp\na\n```\n\n");
+  const auto tail = QStringLiteral("\n```js\nb\n```\n\n") +
+      QStringLiteral("Untouched paragraph.\n\n").repeated(480) + "Last line.";
+  const auto plain = QStringLiteral("Plain paragraph.");
+  const auto literal = QStringLiteral("<ruby>a<rt>b</rt></ruby>");
+  auto middle = plain;
+  check(MdStore::writeBytes(file, (head+middle+tail).toUtf8()), "write adjacent fences");
+  NotebookWindow window(root.path(), file);
+  check(window.start(), "open adjacent fences");
+  window.resize(1050, 720);
+  window.show();
+  QApplication::setActiveWindow(&window);
+  app.processEvents();
+  auto *editor = findEditor(window);
+  auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
+  auto *source = window.findChild<QMarkdownTextEdit *>();
+  check(editor && page && source, "adjacent fence views");
+  auto replace = [&](const QString &raw, const QString &display, const QString &language = {}) {
+    editor->showSource(true);
+    app.processEvents();
+    source->setFocus();
+    QTextCursor cursor(source->document());
+    cursor.setPosition(head.size());
+    cursor.setPosition(head.size()+middle.size(), QTextCursor::KeepAnchor);
+    editor->setEditingCursor(cursor);
+    source->insertPlainText(raw);
+    middle = raw;
+    app.processEvents();
+    editor->showSource(false);
+    app.processEvents();
+    auto verify = [&](QTextDocument *doc) {
+      const auto first = doc->begin(), block = first.next(), last = block.next();
+      check(first.text() == "a" && first.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage) == "cpp" &&
+            block.isValid() && block.text() == display && Markdown::code(block) == (raw != plain) &&
+            block.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage) == language &&
+            last.isValid() && last.text() == "b" &&
+            last.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage) == "js",
+            "adjacent fence added a separator or changed code language");
+    };
+    verify(page->document());
+    const auto expected = head+middle+tail;
+    QTextDocument fresh;
+    Markdown::read(&fresh, expected);
+    verify(&fresh);
+    editor->fileActions().save->trigger();
+    app.processEvents();
+    QByteArray bytes;
+    check(MdStore::readBytes(file, bytes) && bytes == expected.toUtf8(), "adjacent fence save changed bytes");
+  };
+  // A preceding closer and the following bare opener are separate tokens.
+  replace("```\nx\n```", "x");
+  replace("```\n```", "");
+  replace("```cpp\n\n```", "", "cpp");
+  replace(plain, plain);
+  replace("```cpp\n"+literal+"\n```", literal, "cpp");
+  replace(plain, plain);
+  check(window.close(), "close adjacent fences");
+}
+
 static void savedHistory(QApplication &app, QTemporaryDir &root, bool code, bool visited = false) {
   const auto file = root.filePath(code ? "saved-source.md" : visited ? "visited-body.md" : "saved-body.md");
   const auto original = QStringLiteral("Alpha first\r\n\r\n") +
@@ -480,6 +541,7 @@ int run(int argc, char **argv) {
   saveBeforeReturn(app, root);
   savedSourceStructure(app, root);
   sourceFenceSwitch(app, root);
+  adjacentFences(app, root);
   savedHistory(app, root, false);
   savedHistory(app, root, false, true);
   savedHistory(app, root, true);

@@ -67,6 +67,29 @@ int run(int argc, char **argv) {
         "overflow keeps body width");
   load("short");
   check(singleLineRange() && page->viewport()->width() == viewportWidth, "short page keeps body width");
+  // A matched empty fence needs a real insertion point, including when
+  // the closer is longer or the opening marker is indented.
+  for (const auto &fence : {QStringLiteral("```cpp\n```"),
+                            QStringLiteral("~~~cpp\n~~~~  "),
+                            QStringLiteral(" ````cpp\n ````\t"),
+                            QStringLiteral("   ~~~~\n   ~~~~~")}) {
+    const auto text = "Before.\n\n" + fence + "\n\nAfter.";
+    load(text);
+    const auto before = page->document()->find("Before.").block();
+    const auto after = page->document()->find("After.").block();
+    const auto empty = before.next();
+    check(before.isValid() && after.isValid() && !Markdown::code(before) && !Markdown::code(after) &&
+              empty.isValid() && empty.next() == after && Markdown::code(empty) && empty.text().isEmpty() &&
+              ed->currentMarkdown() == text,
+          "empty fence lost its code row or changed its neighbours");
+    page->setTextCursor(QTextCursor(empty));
+    QTest::keyClick(page, Qt::Key_X);
+    check(page->textCursor().block().text() == "x" && Markdown::code(page->textCursor().block()),
+          "empty fence rejected input");
+    page->undoWithCursor();
+    check(before.next().text().isEmpty() && Markdown::code(before.next()) && ed->currentMarkdown() == text,
+          "undo changed empty fence spelling");
+  }
   const QString longLine = "start " + QString("abc中文123 ").repeated(40) + "end";
   const QString md = "```cpp\n" + longLine + "\nshort\n```\n";
   const QString overflow = "不换行（允许超出留白）";

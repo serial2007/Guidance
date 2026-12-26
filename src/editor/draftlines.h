@@ -56,7 +56,10 @@ private:
   struct Weight {
     int starts = 0;
     Row kind = Row::Blank;
-    constexpr Weight operator+(Weight other) const { return {starts+other.starts}; }
+    int occupied = 0;
+    constexpr Weight operator+(Weight other) const {
+      return {starts+other.starts, Row::Blank, occupied+other.occupied};
+    }
   };
   class Side : private RankTree<Weight> {
   public:
@@ -79,11 +82,16 @@ private:
     int locate(int ordinal) const {
       return ordinal ? lowerBound([&](Weight w) { return w.starts >= ordinal; }) : -1;
     }
+    int gap(int edge, bool before) const {
+      const int n = query(tree, 0, edge).occupied + int(!before);
+      const int other = n ? lowerBound([&](Weight w) { return w.occupied >= n; }) : -1;
+      return before ? edge-other-1 : (other < 0 ? size() : other)-edge;
+    }
     void replace(int row, int oldCount, const QVector<Row> &values) {
       int i = 0;
       auto replacement = buildRange(values.size(), [&] {
         const auto kind = values.at(i++);
-        return Weight{int(kind == Row::Start), kind};
+        return Weight{int(kind == Row::Start), kind, int(kind != Row::Blank)};
       });
       auto first = split(std::move(tree), row);
       auto second = split(std::move(first.second), oldCount);
@@ -601,9 +609,20 @@ public:
   }
   int bodyRow(int raw) const { return partner(true, raw); }
   int sourceRow(int rich) const { return partner(false, rich); }
-  void splice(const Section &change, const QVector<Row> &rows, int firstBody, int oldCount, int newCount) {
+  // Empty body paragraphs belong to separators, not to either source
+  // paragraph. Prefix counts locate both edges even for a long blank run.
+  struct Gap { int raw, visible; bool terminal; };
+  Gap gap(int sourceEdge, int bodyEdge, bool before) const {
+    const int raw = source.gap(sourceEdge, before);
+    return {raw, body.gap(bodyEdge, before), before ? sourceEdge == raw : sourceEdge+raw == source.size()};
+  }
+  void splice(const Section &change, const QVector<Row> &rows, int firstBody, int oldCount, int newCount,
+              int leading = 0, int trailing = 0) {
     source.replace(change.first, change.before.size(), rows);
-    body.replace(firstBody, oldCount, QVector<Row>(newCount, Row::Start));
+    QVector<Row> bodyRows(newCount, Row::Start);
+    std::fill_n(bodyRows.begin(), leading, Row::Blank);
+    std::fill_n(bodyRows.end()-trailing, trailing, Row::Blank);
+    body.replace(firstBody, oldCount, bodyRows);
     accept();
   }
   template<class Mapper>

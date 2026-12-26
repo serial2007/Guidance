@@ -2699,6 +2699,7 @@ private:
     std::shared_ptr<QTextDocument> document;
     QVector<Logical::DraftLines::Row> after;
     std::optional<QString> literal;
+    int leading = 0, trailing = 0;
     int count() const { return literal ? 1 : document->blockCount(); }
     QString text() const { return literal ? *literal : document->toPlainText(); }
   };
@@ -2711,7 +2712,7 @@ private:
     return verifyDraftLine(b, line, old, replacement, old, replacement, {});
   }
   std::optional<SectionReplacement> prepareSection(const Logical::DraftLines::Section &change,
-                                                   const QStringList &lines) {
+                                                   const QStringList &lines, bool onDisk = false) {
     auto *doc = page->document();
     using Row = Logical::DraftLines::Row;
     // Closed source replacements and external reloads share this proof.
@@ -2807,7 +2808,54 @@ private:
                     : draftStyles(target) != draftStyles(prior)))
         return {};
     }
-    return SectionReplacement{start, last, std::move(next), std::move(after)};
+    SectionReplacement result{start, last, next, std::move(after)};
+    // Between prose blocks the importer preserves every extra line
+    // beyond the ordinary separator. A heading or fence consumes it.
+    // Only replace these generated blanks. The neighbouring paragraphs
+    // remain outside both the replacement and the user's source grants.
+    auto boundary = [&](bool before) {
+      const auto original = before ? old.begin() : old.lastBlock();
+      const auto replacement = before ? next->begin() : next->lastBlock();
+      const bool priorProse = Markdown::bodyLine(original);
+      if (priorProse == Markdown::bodyLine(replacement)) return true;
+      const int boundary = before ? start : last+1;
+      const auto gap = draft.gap(before ? change.first : change.first+int(change.before.size()), boundary, before);
+      if (gap.raw < 2 || (before && gap.terminal)) return true;
+      const auto neighbour = doc->findBlockByNumber(before ? boundary-gap.visible-1 : boundary+gap.visible);
+      if (!gap.terminal) {
+        if (!neighbour.isValid() || !Markdown::bodyLine(neighbour)) return true;
+        // The rendered neighbour may be ordinary text made from a
+        // structural HTML line. Use the importer's actual source rule.
+        const int peer = before ? change.first-gap.raw-1 :
+            change.first + (onDisk ? int(change.before.size()) : change.count) + gap.raw;
+        const auto raw = indexedSource ? indexedSource->line(peer).toString()
+                                       : source->document()->findBlockByNumber(peer).text();
+        if (!SourceFormat::proseLine(raw)) return true;
+      }
+      const int blanks = gap.raw - int(!gap.terminal);
+      if (gap.visible != (priorProse ? blanks : 0)) return false;
+      if (priorProse) {
+        if (before) result.start -= blanks;
+        else result.last += blanks;
+        return true;
+      }
+      auto format = replacement.blockFormat();
+      const auto initial = QTextCursor(replacement).blockCharFormat();
+      QTextCursor insert(replacement);
+      if (!before) insert.movePosition(QTextCursor::EndOfBlock);
+      insert.beginEditBlock();
+      for (int i = 0; i < blanks; ++i) {
+        auto preceding = format;
+        preceding.setProperty(BlockMeta::HardBreak, true);
+        insert.setBlockFormat(preceding);
+        insert.insertBlock(format, initial);
+      }
+      insert.endEditBlock();
+      (before ? result.leading : result.trailing) = blanks;
+      return true;
+    };
+    if (!boundary(true) || !boundary(false)) return {};
+    return result;
   }
   void replaceSection(const SectionReplacement &part) {
     auto *doc = page->document();
@@ -2890,7 +2938,8 @@ private:
       const auto &part = plan.first();
       replaceSection(part);
       page->history.setUndoSelection(anchor, position);
-      draft.splice(changes.first(), part.after, part.start, part.last-part.start+1, part.count());
+      draft.splice(changes.first(), part.after, part.start, part.last-part.start+1, part.count(),
+                   part.leading, part.trailing);
     } else {
       const auto projection = page->history.projection(rows, previous, true);
       for (const auto &part : std::as_const(plan)) replaceSection(part);
@@ -8932,7 +8981,7 @@ private:
     for (const auto &h : *changes) {
       Logical::DraftLines::Section change{h.before, h.added, lines(before, h.before, h.removed)};
       const auto next = lines(after, h.after, h.added);
-      auto part = prepareSection(change, next);
+      auto part = prepareSection(change, next, true);
       if (!part || (!plan.isEmpty() && part->start <= plan.last().part.last)) return false;
       const int start = doc->findBlockByNumber(part->start).position();
       const auto last = doc->findBlockByNumber(part->last);
@@ -8982,7 +9031,8 @@ private:
           relocateView(saved, at, prior.mid(at, end.position()+end.length()-1-at), part.text());
         }
         replaceSection(part);
-        draft.splice(change, part.after, part.start, part.last-part.start+1, part.count());
+        draft.splice(change, part.after, part.start, part.last-part.start+1, part.count(),
+                     part.leading, part.trailing);
       }
       doc->clearUndoRedoStacks();
       if (!indexedSource) raw->clearUndoRedoStacks();

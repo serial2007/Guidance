@@ -71,6 +71,7 @@ struct Origins {
   bool intact() const;
 };
 
+bool proseLine(QStringView s);
 // Coordinates in the original Markdown, before inserting parser markers.
 struct TableRows { int first, rows, columns; };
 QList<TableRows> tableRows(const QString &text);

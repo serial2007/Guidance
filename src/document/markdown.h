@@ -1219,7 +1219,7 @@ inline QString cjkInlineBoundaries(const QString &source) {
 // a real empty pair. The gap between two consecutive fences belongs to
 // neither block, even when the second opener has no language.
 inline QString preserveEmptyFences(const QString &source) {
-  if (!source.contains(u"```")) return source;
+  if (!source.contains(u"```") && !source.contains(u"~~~")) return source;
   QString out;
   int active = 0;
   qsizetype copied = 0, content = -1;
@@ -1229,10 +1229,9 @@ inline QString preserveEmptyFences(const QString &source) {
     const auto at = line.data()-source.constData();
     if (!active) {
       active = token.marker;
-      content = active == 3 && line.startsWith(u"```") ? at + line.size()+1 : -1;
+      content = at + line.size()+1;
     } else if (token.closes(active)) {
-      if (content >= 0 && token.marker == 3 && line.startsWith(u"```") &&
-          (at == content || (at == content+1 && source[content] == u'\n'))) {
+      if (at == content || (at == content+1 && source[content] == u'\n')) {
         out += QStringView(source).sliced(copied, content-copied);
         out += u"\u200b\n";
         copied = at;
