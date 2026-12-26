@@ -34,7 +34,11 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
   // re-enter cursor bookkeeping. Keep the logical offset and rebase once
   // with the same edit as the flow, before asking Qt for any new lines.
   Logical::Anchor anchor{-1};
-  int anchorY = 0, anchorUnits = 0;
+  // A frame owns the exact line origin. Only an external Qt caret rectangle
+  // is pixel-aligned. Rounding the two ends of a projection independently
+  // loses a pixel on every refresh when the top line straddles zero at .5.
+  qreal anchorY = 0;
+  int anchorUnits = 0;
   int anchorRow = -1, anchorColumn = 0, anchorLength = 0, anchorRevision = -1;
   void rebaseAnchor(int pos, int added) {
     const int units = document()->characterCount()-1;
@@ -264,7 +268,7 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
       anchorColumn = pos-block.position();
       anchorLength = block.length();
       anchorRevision = block.revision();
-      anchorY = qRound(row.box.top()+line.y());
+      anchorY = row.box.top()+line.y();
     }
     Q_ASSERT(installedRows.size() == installed.end-installed.first && flow.publishedFrame());
     ready = true;
@@ -282,7 +286,7 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
   // the next paint will interpret that difference as a user scroll.
   bool restoreWindow(QSize size) {
     if (offset && anchor.offset >= 0)
-      return pin(size, anchor.offset, anchorY, offset);
+      return present(size, [&](Band band) { return flow.cover(anchor.offset, anchorY, band); }, offset);
     return seek(size, offset);
   }
   template<class Prepare> bool present(QSize size, Prepare prepare, int requestedScroll = -1) {
@@ -484,7 +488,7 @@ public:
         band.top = qMin(band.top, page ? y-size.height()-line.height() : start.box.top()-1);
       else
         band.bottom = qMax(band.bottom, page ? y+size.height()+line.height() : start.box.bottom()+1);
-      return flow.cover(position, qRound(y), band, true);
+      return flow.cover(position, y, band);
     }, offset);
   }
   int trackLimit() const { return flow.trackLimit(height, viewport.height()); }
@@ -497,7 +501,7 @@ public:
       if (atEnd)
         return flow.end(band);
       if (relative)
-        return flow.cover(anchor.offset, anchorY + (offset-y), band, true);
+        return flow.cover(anchor.offset, anchorY + (offset-y), band);
       if (!flow.seek(y-flow.margin(), band))
         return false;
       if (!jump)
