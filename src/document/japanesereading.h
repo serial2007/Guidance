@@ -3,6 +3,8 @@
 #include <QList>
 
 namespace JapaneseReading {
+// Maximum lookback for a previously introduced compound in this paragraph.
+constexpr int HeadLookback = 128;
 // Serialized in ja-morph.z by build_morphology.py.
 enum class Role : unsigned char {
   Independent, Ending, Dependent, VerbalNoun, Numeral, Place, Noun, Suffix, Prefix

@@ -428,14 +428,13 @@ static_assert(matchesLookup(2, 5, 4, 0) && !matchesLookup(2, 5, 5, 0) &&
               !matchesLookup(2, 5, 3, 2));
 
 DictionaryEntry japaneseWord(QStringView run, int offset, int target, int selectionLength,
-                             uint preceding) {
+                             QStringView preceding) {
   using JapaneseReading::Role;
-  auto points = run.toUcs4();
-  // Match the annotator's view of the character just outside this run.
-  // It can condition the first reading but is never part of the hit.
-  const int begin = preceding != 0;
-  if (begin)
-    points.prepend(preceding);
+  // Use the same bounded context as automatic ruby without letting the
+  // earlier words become part of a lookup or change its UTF-16 offsets.
+  auto points = preceding.right(JapaneseReading::HeadLookback).toUcs4();
+  const int begin = points.size();
+  points.append(run.toUcs4());
   const auto numbers = numberedWords(run, true);
   const auto tokens = japaneseTokens(points, begin, points.size(), numbers, 0);
   const auto whole = run.toString();
@@ -621,7 +620,7 @@ DictionaryEntry lookupAt(QStringView text, int target, int selectionLength = 0) 
   while (end < text.size() && japaneseChar(text.at(end).unicode()))
     ++end;
   return japaneseWord(text.mid(begin, end - begin), begin, target - begin, selectionLength,
-                      begin ? text.at(begin - 1).unicode() : 0);
+                      text.first(begin));
 }
 } // namespace
 
@@ -654,7 +653,7 @@ DictionaryEntry lookup(QStringView text, int position, int selectionStart, int s
       if (inContext.found && inContext.start == lead && inContext.length == selected.size())
         return inContext;
     }
-    auto entry = japaneseWord(selected, lead, 0, selected.size(), lead ? text.at(lead - 1).unicode() : 0);
+    auto entry = japaneseWord(selected, lead, 0, selected.size(), text.first(lead));
     entry.surface = selected;
     entry.start = lead;
     entry.length = selected.size();

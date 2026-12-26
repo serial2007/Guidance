@@ -11,6 +11,50 @@ static void check(bool ok, const char *message) {
   if (!ok)
     qFatal("dictionary: %s", message);
 }
+static void contextualNouns() {
+  auto verify = [](const QString &text, const QString &base, const QString &expected,
+                   const QString &whole = {}, const QString &reading = {}) {
+    const int at = text.lastIndexOf(base);
+    check(at > 0, "contextual noun fixture");
+    const auto hit = Dictionary::lookup(text, at + 1);
+    const auto exact = Dictionary::lookup(text, at, at, at + base.size());
+    check(exact.found && exact.surface == base && exact.surfaceReading == expected,
+          "selected noun reading");
+    check(hit.found && hit.start <= at && hit.start + hit.length > at &&
+              hit.surface == (whole.isEmpty() ? base : whole) &&
+              hit.surfaceReading == (reading.isEmpty() ? expected : reading), "caret noun reading");
+    for (const auto action : {Readings::Action::Add, Readings::Action::Typed}) {
+      QTextDocument doc(text);
+      QTextCursor selected(&doc);
+      selected.setPosition(at);
+      selected.setPosition(at + base.size(), QTextCursor::KeepAnchor);
+      check(Readings::annotate(selected, Readings::Language::Japanese, action) &&
+                selected.charFormat().stringProperty(Ruby::Reading) == expected &&
+                doc.toPlainText() == text && !doc.find(text.first(1)).charFormat().hasProperty(Ruby::Reading),
+            "context changed the selection or disagreed with lookup");
+    }
+  };
+  const QString story = QStringLiteral("舞台で見た奇術は、") +
+                        QStringLiteral("ゆっくりと目の前で起こった。").repeated(3) +
+                        QStringLiteral("観客を驚かせる術である。");
+  verify(story, "術", "じゅつ");
+  verify("舞台の魔術には、なす術もない。", "術", "すべ", "なす術もない", "なすすべもない");
+  verify("他に為す術がない。", "術", "すべ");
+  verify("門の呼び出し音に気付く。", "音", "おん");
+  verify("テレビの電子音と、海辺の波の音。", "音", "おと");
+  verify("昨年は特別な年だった。", "年", "とし");
+
+  QTextDocument doc(story);
+  auto manual = doc.find("術", story.lastIndexOf("術"));
+  Ruby::apply(manual, {"すべ", {}});
+  const auto original = manual.charFormat();
+  QTextCursor all(&doc);
+  all.select(QTextCursor::Document);
+  Readings::annotate(all, Readings::Language::Japanese, Readings::Action::Add);
+  Readings::annotate(manual, Readings::Language::Japanese, Readings::Action::Typed);
+  check(manual.charFormat() == original && doc.toPlainText() == story,
+        "an automatic reading replaced a manual annotation");
+}
 static void moveTo(Editor *ed, WritingPage *page, const QString &word, int offset) {
   const auto range = page->document()->find(word);
   check(!range.isNull(), "word missing");
@@ -49,6 +93,7 @@ int run(int argc, char **argv) {
             QFileInfo(LanguageData::path(QStringLiteral("syntax"),
                                          QStringLiteral("grammars.json"))).isFile(),
         "language tables resolve from external data");
+  contextualNouns();
 
   // Pure lookup: exact entries, conjugation back to dictionary form, and
   // words that only have a reading in the offline reading table.
