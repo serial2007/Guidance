@@ -1,5 +1,7 @@
 #pragma once
-#include <QVector>
+#include <cstdint>
+#include <vector>
+#include <utility>
 #include <memory>
 #include <type_traits>
 
@@ -15,14 +17,14 @@ protected:
     struct Empty {};
     Value value;
     std::conditional_t<Aggregate, Value, Empty> total;
-    quint32 priority;
+    std::uint32_t priority;
     int size = 1;
-    Node(Value s, quint32 p) : value(std::move(s)), priority(p) {
+    Node(Value s, std::uint32_t p) : value(std::move(s)), priority(p) {
       if constexpr (Aggregate) total = value;
     }
   };
   Tree tree;
-  quint32 seed = 0x59aca341;
+  std::uint32_t seed = 0x59aca341;
   static int count(const Tree &t) { return t ? t->size : 0; }
   static Value sum(const Tree &t) { return t ? t->total : Value{}; }
   static void pull(Node &n) {
@@ -60,21 +62,22 @@ protected:
   // the right spine at most once, including a single 100k-line paste.
   template<class Next> Tree buildRange(int length, Next next) {
     Tree root;
-    QVector<Node *> spine;
+    std::vector<Node *> spine;
+    auto finish = [&] { pull(*spine.back()); spine.pop_back(); };
     for (int i = 0; i < length; ++i) {
       seed ^= seed << 13;
       seed ^= seed >> 17;
       seed ^= seed << 5;
       auto n = std::make_unique<Node>(next(), seed);
-      while (!spine.isEmpty() && spine.last()->priority > seed)
-        pull(*spine.takeLast());
-      auto &slot = spine.isEmpty() ? root : spine.last()->right;
+      while (!spine.empty() && spine.back()->priority > seed)
+        finish();
+      auto &slot = spine.empty() ? root : spine.back()->right;
       n->left = std::move(slot);
-      spine.append(n.get());
+      spine.push_back(n.get());
       slot = std::move(n);
     }
-    while (!spine.isEmpty())
-      pull(*spine.takeLast());
+    while (!spine.empty())
+      finish();
     return root;
   }
   static Value query(const Tree &t, int a, int b) {

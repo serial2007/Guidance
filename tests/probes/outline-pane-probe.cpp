@@ -4,8 +4,61 @@
 
 namespace outline_pane_probe {
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
+static void preparedOutline() {
+  QString text = "# One\n\nSetext\n---\n### Previous\n===\n~~~cpp\n/*\n*/\n~~~\n[link]: x\n\n" +
+                 QStringLiteral("plain\n").repeated(300);
+  Logical::SourceOutline prepared, active;
+  LayoutTrace::Sample work;
+  QScopedValueRollback<LayoutTrace::Sample *> scope(LayoutTrace::current, &work);
+  const QList<int> expected{0,2,3,4,5,6,9,10};
+  QList<int> ranks;
+  {
+    Logical::SemanticLines lines;
+    lines.reset(text);
+    int seen = 0;
+    lines.forEachLine([&](int row, QStringView line) {
+      req(row == seen++ && line == lines.line(row), "ordered semantic lines include final blank");
+    });
+    prepared.reset(lines);
+    prepared.visitRows([&](int row) { ranks.append(row); });
+    req(ranks == expected && seen == lines.rows() && work.outlineIndexed == seen,
+        "semantic outline indexes each row once and deduplicates Setext predecessors");
+    using Change = Logical::SourceOutline::Change;
+    const int at = lines.position(12);
+    work.outlineIndexed = 0;
+    req(lines.replace(at,0,"New\n===\n") && prepared.change(lines,12,0,2) == Change::Structural,
+        "insert two lines before the source widget exists");
+    ranks.clear();
+    prepared.visitRows([&](int row) { ranks.append(row); });
+    req(ranks == expected + QList<int>{12,13}, "new Setext title uses physical ranks");
+    req(lines.replace(at,8,{}) && prepared.change(lines,12,2,0) == Change::Structural &&
+        lines.replace(at,5,"longer") && prepared.change(lines,12,1,1) == Change::None &&
+        work.outlineIndexed == 3, "semantic updates index only inserted rows");
+    text.replace(at,5,"longer");
+  }
+  QTextDocument doc;
+  doc.setLayoutEnabled(false);
+  doc.setPlainText(text + "x");
+  req(!active.adopt(prepared, &doc), "reject same row count with a different source length");
+  doc.setPlainText(text);
+  work.outlineIndexed = 0;
+  req(active.adopt(prepared, &doc) && active.canRestart(&doc), "transfer prepared syntax index");
+  ranks.clear();
+  active.visit(&doc, [&](const QTextBlock &block) { ranks.append(block.blockNumber()); });
+  req(ranks == expected && !work.outlineIndexed && active.before(doc.findBlockByNumber(8)).opener == 6,
+      "first Qt visit reuses markers and lexer state");
+  QTextCursor edit(doc.findBlockByNumber(12));
+  const int at = edit.position();
+  edit.insertText("# ");
+  req(active.change(&doc, at, 2) == Logical::SourceOutline::Change::Local && work.outlineIndexed == 1,
+      "first edit after adoption splices one row");
+  ranks.clear();
+  active.visitRows([&](int row) { ranks.append(row); });
+  req(ranks == expected + QList<int>{12}, "new heading after adoption");
+}
 int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
+ preparedOutline();
  QString dir=data.path()+"/store";QString md=data.path()+"/note.md";{QFile f(md);req(f.open(QIODevice::WriteOnly),"write md");f.write("# H1\n\ntext\n\n## H2\n\n### (a) $x(t)=e^{-at}u(-t),\\ a>0$\n\n### **(b)** $x$ and $y$\n\n### $z$\n");f.close();}
  NotebookWindow d(dir,md);req(d.start(),"start");d.resize(1000,600);d.show();app.processEvents();
  auto *outline = d.findChild<QTreeWidget *>("headingOutline");

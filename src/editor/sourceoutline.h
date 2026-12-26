@@ -1,6 +1,7 @@
 #pragma once
 #include "editor/layouttrace.h"
 #include "editor/ranktree.h"
+#include "editor/semanticlines.h"
 #include "editor/sourcesyntax.h"
 #include <QTextBlock>
 #include <QTextDocument>
@@ -28,15 +29,21 @@ class SourceOutline final : private RankTree<SourceMarks> {
     if (line.startsWith(u"~~~") || line.startsWith(u"```")) return Fence;
     return line.startsWith('>') || line.startsWith('[') ? Marker : Ordinary;
   }
-  Tree build(QTextBlock first, int n) {
+  template<class Next>
+  Tree build(int n, Next next) {
     if (LayoutTrace::current) LayoutTrace::current->outlineIndexed += n;
     return buildRange(n, [&] {
-      const auto text = first.text();
+      const auto text = next();
       const auto line = QStringView(text).trimmed();
-      const SourceMarks result{kind(line), SourceSyntax::line(text, line, tokens), SourceComments::line(text, lexer)};
-      first = first.next();
-      return result;
+      return SourceMarks{kind(line), SourceSyntax::line(text, line, tokens), SourceComments::line(text, lexer)};
     });
+  }
+  Tree build(QTextBlock first, int n) {
+    return build(n, [&] { return std::exchange(first, first.next()).text(); });
+  }
+  Tree build(const SemanticLines &lines, int first, int n) {
+    auto next = lines.reader(first);
+    return build(n, [&] { return next().toString(); });
   }
   template<class Visit>
   static void markers(const Tree &t, int start, Visit &visit) {
@@ -58,12 +65,33 @@ class SourceOutline final : private RankTree<SourceMarks> {
   }
   bool affectsSuffix = false;
   bool pendingFence = false;
+  int preparedLength = -1;
 public:
   quint8 closersFrom(int row) const { return following(tree, row).found; }
   bool extendedDamage() const { return affectsSuffix; }
-  void clear() { tree.reset(); pendingFence = false; }
+  void clear() { tree.reset(); pendingFence = affectsSuffix = false; preparedLength = -1; }
+  void reset(const SemanticLines &lines) {
+    tree = build(lines, 0, lines.rows());
+    preparedLength = lines.length();
+    pendingFence = affectsSuffix = false;
+  }
+  // The caller verifies snapshot identity. The shape checks also reject
+  // text whose separators Qt interpreted differently during setPlainText.
+  bool adopt(SourceOutline &prepared, const QTextDocument *doc) {
+    if (!doc || prepared.preparedLength != doc->characterCount()-1 ||
+        count(prepared.tree) != doc->blockCount()) {
+      clear();
+      return false;
+    }
+    tree = std::move(prepared.tree);
+    seed = prepared.seed;
+    prepared.preparedLength = preparedLength = -1;
+    pendingFence = affectsSuffix = false;
+    return true;
+  }
   bool canRestart(const QTextDocument *doc) const {
-    return tree && count(tree) == doc->blockCount() && !tree->total.syntax.paths[SourceSyntax::Start].unsafe;
+    return preparedLength < 0 && tree && count(tree) == doc->blockCount() &&
+           !tree->total.syntax.paths[SourceSyntax::Start].unsafe;
   }
   struct Restart { int previous, opener; bool continuesIndent = false; };
   Restart before(const QTextBlock &first) const {
@@ -83,6 +111,7 @@ public:
   }
   enum class Change { None, Local, Structural };
   Change change(const QTextDocument *doc, int pos, int added) {
+    if (preparedLength >= 0) clear();
     if (!tree) return Change::Structural;
     const auto first = doc->findBlock(pos);
     const auto last = doc->findBlock(qMin(pos+added, doc->characterCount()-1));
@@ -92,9 +121,22 @@ public:
       clear();
       return Change::Structural;
     }
+    return splice(at, before, build(first, after));
+  }
+  Change change(const SemanticLines &lines, int first, int removed, int added) {
+    if (preparedLength < 0 || first < 0 || removed < 0 || added < 0 ||
+        first > count(tree)-removed || count(tree)-removed != lines.rows()-added) {
+      reset(lines);
+      return Change::Structural;
+    }
+    preparedLength = lines.length();
+    return splice(first, removed, build(lines, first, added));
+  }
+private:
+  Change splice(int at, int before, Tree replacement) {
+    const int after = count(replacement);
     auto left = split(std::move(tree), at);
     auto right = split(std::move(left.second), before);
-    auto replacement = build(first, after);
     // A changed opener or changed lexer input invalidates all projected
     // rows, including those across blank lines. No offscreen row is read.
     const auto incoming = sum(left.first).syntax.paths[SourceSyntax::Start];
@@ -123,22 +165,28 @@ public:
       return Change::Local;
     return Change::Structural;
   }
+public:
   template<class Visit>
-  void visit(const QTextDocument *doc, Visit visitLine) {
-    if (count(tree) != doc->blockCount())
-      tree = build(doc->begin(), doc->blockCount());
-    pendingFence = false;
+  void visitRows(Visit visitLine) const {
     int previous = -1;
     auto visit = [&](int row, int type) {
-      const auto block = doc->findBlockByNumber(row);
       // A Setext rule consumes the preceding line. Supply it exactly
       // once, even if the preceding line was itself a structural marker.
       if (type == Underline && previous+1 < row)
-        visitLine(block.previous());
-      visitLine(block);
+        visitLine(row-1);
+      visitLine(row);
       previous = row;
     };
     markers(tree, 0, visit);
+  }
+  template<class Visit>
+  void visit(const QTextDocument *doc, Visit visitLine) {
+    if (preparedLength >= 0 || count(tree) != doc->blockCount()) {
+      tree = build(doc->begin(), doc->blockCount());
+      preparedLength = -1;
+    }
+    pendingFence = false;
+    visitRows([&](int row) { visitLine(doc->findBlockByNumber(row)); });
   }
 };
 } // namespace Logical

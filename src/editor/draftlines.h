@@ -1,6 +1,7 @@
 #pragma once
 #include "document/edit.h"
 #include "editor/ranktree.h"
+#include "editor/semanticlines.h"
 #include <algorithm>
 #include <utility>
 #include <QMap>
@@ -123,6 +124,7 @@ private:
   };
   QMap<int,Pending> edits;
   bool ready = false;
+  std::optional<QString> preparedSource;
   const Side &side(bool raw) const { return raw ? source : body; }
   int partner(bool raw, int row) const { return side(!raw).locate(side(raw).ordinal(row)); }
   // An insertion at a syntax boundary cannot choose between the two
@@ -139,7 +141,28 @@ private:
     return start;
   }
 public:
-  void invalidate() { ready = false; accept(); }
+  void invalidate() { ready = false; preparedSource.reset(); accept(); }
+  bool prepared(QTextDocument *rich) const {
+    return ready && preparedSource && body.doc == rich && body.current();
+  }
+  // A verified external reload has already spliced the paired row trees.
+  // Advance their baseline without constructing the unvisited source pane.
+  bool rebasePrepared(const QString &before, const QString &after) {
+    if (!prepared(body.doc) || changed() || *preparedSource != before)
+      return false;
+    preparedSource = after;
+    return true;
+  }
+  // Attach only the raw document just loaded from the same immutable
+  // snapshot. Pending edits belong to the body and must survive this step.
+  bool attach(QTextDocument *raw, const QString &snapshot) {
+    if (!prepared(body.doc) || !raw || raw->blockCount() != source.size() ||
+        raw->characterCount()-1 != snapshot.size() || *preparedSource != snapshot)
+      return false;
+    source.doc = raw;
+    preparedSource.reset();
+    return true;
+  }
   bool current(QTextDocument *rich, QTextDocument *raw) const {
     return ready && !section && body.doc == rich && source.doc == raw && body.current() && source.current();
   }
@@ -148,10 +171,40 @@ public:
   void accept() { edits.clear(); section.reset(); }
   bool bind(QTextDocument *rich, QTextDocument *raw, const Map &map, const QString &snapshot) {
     invalidate();
-    if (map.sourceStart.size() != map.plain.size()) return false;
-    body.doc = rich;
+    if (!raw) return false;
+    QVector<int> starts;
+    starts.reserve(raw->blockCount()+1);
+    for (auto b = raw->begin(); b.isValid(); b = b.next())
+      starts.append(b.position());
+    starts.append(raw->characterCount());
     source.doc = raw;
-    QVector<Row> richRows(rich->blockCount(), Row::Blank), rawRows(raw->blockCount(), Row::Blank);
+    return bindRows(rich, starts, map, snapshot);
+  }
+  bool bind(QTextDocument *rich, const SemanticLines &lines, const Map &map, const QString &snapshot) {
+    invalidate();
+    source.doc.clear();
+    if (lines.length() != snapshot.size()) return false;
+    QVector<int> starts;
+    starts.reserve(lines.rows()+1);
+    int pos = 0;
+    bool matches = true;
+    lines.forEachLine([&](int, QStringView line) {
+      starts.append(pos);
+      if (line.data() != snapshot.constData()+pos && line != QStringView(snapshot).sliced(pos, line.size()))
+        matches = false;
+      pos += int(line.size())+1;
+      if (pos <= snapshot.size() && snapshot.at(pos-1) != u'\n') matches = false;
+    });
+    starts.append(pos); // Include Qt's virtual separator after the final row.
+    if (!matches || !bindRows(rich, starts, map, snapshot)) return false;
+    preparedSource = snapshot;
+    return true;
+  }
+private:
+  bool bindRows(QTextDocument *rich, const QVector<int> &starts, const Map &map, const QString &snapshot) {
+    if (!rich || map.sourceStart.size() != map.plain.size()) return false;
+    body.doc = rich;
+    QVector<Row> richRows(rich->blockCount(), Row::Blank), rawRows(starts.size()-1, Row::Blank);
     // A table is one opaque interval on each side. Its cell paragraphs
     // must never be paired with adjacent prose or used as edit grants.
     // Verify the independent parser and Qt frame extents once on load.
@@ -160,22 +213,20 @@ public:
                                          : SourceFormat::tableRows(snapshot);
     if (frames.size() != tables.size()) return false;
     int table = 0;
-    auto line = raw->begin();
+    int line = 0;
     int i = 0;
     for (auto b = rich->begin(); b.isValid(); b = b.next()) {
       if (table < frames.size() && b.position() >= frames.at(table)->firstPosition()) {
         const auto *grid = qobject_cast<QTextTable *>(frames.at(table));
         const auto region = tables.at(table++);
         const int end = region.first + region.rows + 1; // includes the separator
-        const auto first = raw->findBlockByNumber(region.first);
         if (!grid || grid->firstPosition() != b.position() || grid->rows() != region.rows ||
-            grid->columns() != region.columns || !first.isValid() || end > rawRows.size() ||
+            grid->columns() != region.columns || region.first < 0 || end > rawRows.size() ||
             rawRows.at(region.first) != Row::Blank) return false;
         while (i < map.plain.size() && map.plain.at(i) == '\n') ++i;
-        const int limit = end == rawRows.size() ? raw->characterCount()
-                                               : raw->findBlockByNumber(end).position();
-        if (i == map.plain.size() || map.sourceStart.at(i) < first.position() ||
-            map.sourceStart.at(i) >= first.position()+first.length()-1) return false;
+        const int limit = starts.at(end);
+        if (i == map.plain.size() || map.sourceStart.at(i) < starts.at(region.first) ||
+            map.sourceStart.at(i) >= starts.at(region.first+1)-1) return false;
         while (i < map.plain.size() && map.sourceStart.at(i) < limit) ++i;
         for (int n = region.first; n < end; ++n) rawRows[n] = Row::Table;
         const auto last = grid->lastCursorPosition().block();
@@ -191,15 +242,14 @@ public:
       if (i+n > map.plain.size() || (i+n < map.plain.size() && map.plain.at(i+n) != '\n'))
         return false;
       const int start = map.sourceStart.at(i), end = map.sourceStart.at(i+n-1);
-      while (line.isValid() && line.position()+line.length() <= start)
-        line = line.next();
-      if (!line.isValid() || line.position() > start || end < start ||
-          rawRows.at(line.blockNumber()) != Row::Blank)
+      while (line < rawRows.size() && starts.at(line+1) <= start)
+        ++line;
+      if (line >= rawRows.size() || starts.at(line) > start || end < start || rawRows.at(line) != Row::Blank)
         return false;
-      richRows[b.blockNumber()] = rawRows[line.blockNumber()] = Row::Start;
+      richRows[b.blockNumber()] = rawRows[line] = Row::Start;
       const auto visible = QStringView(map.plain).sliced(i,n);
       const auto text = b.text();
-      int edge = line.position()+line.length()-1;
+      int edge = starts.at(line+1)-1;
       if (end < edge) {
         if (visible != text) return false;
       } else {
@@ -216,10 +266,9 @@ public:
           }
           if (!j || j+1 == n || visible.at(j-1) == '\n' || visible.at(j) != '\n' || text.at(j) != ' ')
             return false;
-          line = line.next();
-          if (!line.isValid() || rawRows.at(line.blockNumber()) != Row::Blank) return false;
-          rawRows[line.blockNumber()] = Row::Continuation;
-          edge = line.position()+line.length()-1;
+          if (++line >= rawRows.size() || rawRows.at(line) != Row::Blank) return false;
+          rawRows[line] = Row::Continuation;
+          edge = starts.at(line+1)-1;
         }
       }
       i += n;
@@ -232,6 +281,7 @@ public:
     }
     return ready;
   }
+public:
   template<class Previous>
   void note(bool raw, int pos, int removed, int added, Previous previous) {
     if (!ready) return;
@@ -376,7 +426,7 @@ public:
   template<class Mapper, class Verify>
   QVector<Patch> plan(bool raw, Mapper mapLine, Verify verify) const {
     QVector<Patch> result;
-    if (!ready) return result;
+    if (!ready || !source.doc) return result;
     result.reserve(edits.size());
     for (auto it = edits.cend(); it != edits.cbegin();) {
       if (!prepare(*--it, raw, mapLine, verify, result))
@@ -386,7 +436,7 @@ public:
   }
   template<class Format>
   std::optional<Patch> formatPatch(Format format) const {
-    if (!ready || section || edits.size() != 1)
+    if (!ready || !source.doc || section || edits.size() != 1)
       return {};
     const auto &edit = edits.first();
     const auto r = edit.change;
@@ -398,7 +448,7 @@ public:
     return format(live, source.doc->findBlockByNumber(partner(false, edit.row)), r);
   }
   QVector<Section> sourceSections(QTextDocument *rich, QTextDocument *raw) const {
-    if (!ready || body.doc != rich || source.doc != raw || !body.current())
+    if (!ready || !raw || body.doc != rich || source.doc != raw || !body.current())
       return {};
     QVector<Section> result;
     if (section) {
@@ -433,6 +483,7 @@ public:
   }
   template<class Mapper>
   int caret(bool raw, const QTextCursor &cursor, Mapper mapLine) const {
+    if (!ready || !source.doc) return -1;
     const auto &to = side(!raw);
     const int rank = partner(raw, cursor.blockNumber());
     if (rank < 0)

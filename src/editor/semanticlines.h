@@ -1,0 +1,297 @@
+#pragma once
+#include "editor/ranktree.h"
+#include <QString>
+#include <QStringView>
+#include <array>
+#include <limits>
+#include <vector>
+
+namespace Logical {
+namespace SemanticDetail {
+// Positive widths denote backticks, negative widths tildes. An incoming
+// fence that survives a subtree keeps its original opener (rank -1).
+struct Path {
+  int marker = 0, opener = -1;
+  constexpr int slot() const {
+    return marker == 0 ? 0 : (qAbs(marker)-3)*2 + (marker < 0 ? 2 : 1);
+  }
+};
+struct Lines {
+  QString storage;
+  quint64 id = 0;
+  int offset = 0;
+  int rows = 0, units = 0, blanks = 0;
+  int ticks = 0, tildes = 0;
+  bool specialSeparators = false;
+  // For wider delimiters retain the first unresolved opener. The caller
+  // can jump to its matching closer directly using the subtree maxima.
+  std::array<Path,5> paths{{{}, {3}, {-3}, {4}, {-4}}};
+  bool closes(int marker) const { return marker > 0 ? ticks >= marker : tildes >= -marker; }
+  Lines operator+(const Lines &b) const {
+    Lines out;
+    out.rows = rows+b.rows;
+    out.units = units+b.units;
+    out.blanks = blanks+b.blanks;
+    out.specialSeparators = specialSeparators || b.specialSeparators;
+    out.ticks = qMax(ticks,b.ticks);
+    out.tildes = qMax(tildes,b.tildes);
+    for (int i = 0; i < int(paths.size()); ++i) {
+      const auto a = paths[i];
+      if (qAbs(a.marker) > 4) {
+        out.paths[i] = a;
+        continue;
+      }
+      const auto z = b.paths[a.slot()];
+      out.paths[i] = z.opener >= 0 ? Path{z.marker, rows+z.opener} : z.marker ? a : Path{};
+    }
+    return out;
+  }
+  QStringView view() const { return QStringView(storage).sliced(offset, units-1); }
+  // Lexical top-level fences. Container, HTML and other Markdown context
+  // must still be verified by the importer before projecting a section.
+  void classify() {
+    const auto s = view();
+    // QTextDocument::toPlainText normalizes these characters. Only a
+    // snapshot containing one needs to be read back after first attachment.
+    specialSeparators = s.contains(u'\u00a0') || s.contains(u'\u2028') ||
+                        s.contains(u'\u2029') || s.contains(QChar(0xfdd0)) || s.contains(QChar(0xfdd1));
+    int first = 0;
+    while (first < s.size() && s[first] == u' ') ++first;
+    if (first == s.size() || s[first].isSpace()) {
+      blanks = s.mid(first).trimmed().isEmpty();
+      return;
+    }
+    if (first > 3 || (s[first] != u'`' && s[first] != u'~')) return;
+    int end = first+1;
+    while (end < s.size() && s[end] == s[first]) ++end;
+    const int width = end-first;
+    if (width < 3) return;
+    const bool tick = s[first] == u'`';
+    if (tick && s.mid(end).contains(u'`')) return;
+    paths[0] = {tick ? width : -width, 0};
+    while (end < s.size() && (s[end] == u' ' || s[end] == u'\t')) ++end;
+    if (end != s.size()) return;
+    (tick ? ticks : tildes) = width;
+    for (int i = 1; i < int(paths.size()); ++i)
+      if (closes(paths[i].marker)) paths[i] = {};
+  }
+};
+} // namespace SemanticDetail
+
+// A private draft index over LF-normalized UTF-16 text. It grants no
+// authority over a Document. Views refer to storage owned by the rows.
+class SemanticLines final : private RankTree<SemanticDetail::Lines> {
+  using Lines = SemanticDetail::Lines;
+  quint64 serial = 0;
+  static int units(const Tree &t) { return t ? t->total.units : 0; }
+  Tree build(const QString &text) {
+    // QString::fromRawData borrows its backing buffer. Snapshot that buffer
+    // once, and let every slice of an owning QString share its allocation.
+    const QString owned = text.capacity() ? text : QString(text.constData(), text.size());
+    std::vector<int> ends;
+    int start = 0;
+    while (true) {
+      const int end = int(owned.indexOf(u'\n', start));
+      if (end < 0) break;
+      ends.push_back(end);
+      start = end+1;
+    }
+    ends.push_back(int(owned.size()));
+    int row = 0;
+    return buildRange(int(ends.size()), [&] {
+      const int from = row ? ends[row-1]+1 : 0;
+      Lines item;
+      item.storage = owned;
+      item.id = ++serial;
+      item.offset = from;
+      item.rows = 1;
+      item.units = ends[row++]-from+1; // Includes a virtual LF on the last row.
+      item.classify();
+      return item;
+    });
+  }
+  const Lines *atRow(int row) const {
+    for (auto *n = tree.get(); n;) {
+      const int middle = count(n->left);
+      if (row == middle) return &n->value;
+      if (row < middle) n = n->left.get();
+      else { row -= middle+1; n = n->right.get(); }
+    }
+    return nullptr;
+  }
+  static void append(const Tree &t, int first, int end, QString &out) {
+    if (!t || end <= 0 || first >= t->size || end <= first) return;
+    const int i = count(t->left);
+    append(t->left, first, end, out);
+    if (first <= i && i < end) {
+      if (i > first) out += u'\n';
+      out += t->value.view();
+    }
+    append(t->right, first-i-1, end-i-1, out);
+  }
+  static int close(const Tree &t, int from, int marker) {
+    if (!t || from >= t->size || !t->total.closes(marker)) return -1;
+    const int i = count(t->left);
+    if (from <= i) {
+      const int left = close(t->left, from, marker);
+      if (left >= 0) return left;
+      if (t->value.closes(marker)) return i;
+    }
+    const int right = close(t->right, from-i-1, marker);
+    return right < 0 ? -1 : i+1+right;
+  }
+public:
+  struct Fence {
+    int opener = -1;
+    QChar marker;
+    int width = 0;
+    bool active() const { return opener >= 0; }
+  };
+  SemanticLines() { reset({}); }
+  void reset(const QString &text) {
+    Q_ASSERT(text.size() < std::numeric_limits<int>::max());
+    tree = build(text);
+  }
+  int rows() const { return count(tree); }
+  int length() const { return units(tree)-1; }
+  bool plainRoundTrip() const { return tree && !tree->total.specialSeparators; }
+  // The reader and its views borrow this index until the next mutation.
+  // In-order traversal visits every row once, without materializing slices.
+  auto reader(int first = 0) const & {
+    return [node = tree.get(), skip = first, stack = std::vector<const Node *>{}]() mutable -> QStringView {
+      while (node) {
+        if (skip > count(node->left)) {
+          skip -= count(node->left)+1;
+          node = node->right.get();
+        } else {
+          stack.push_back(node);
+          node = node->left.get();
+        }
+      }
+      if (stack.empty()) return {};
+      const auto *current = stack.back();
+      stack.pop_back();
+      node = current->right.get();
+      return current->value.view();
+    };
+  }
+  template<class Visit> void forEachLine(Visit visit) const {
+    auto next = reader();
+    for (int i = 0; i < rows(); ++i) visit(i, next());
+  }
+  int position(int row) const {
+    if (row < 0 || row > rows()) return -1;
+    if (row == rows()) return length();
+    int offset = 0;
+    for (auto *n = tree.get(); n;) {
+      const int i = count(n->left);
+      if (row == i) return offset+units(n->left);
+      if (row < i) n = n->left.get();
+      else {
+        offset += units(n->left)+n->value.units;
+        row -= i+1;
+        n = n->right.get();
+      }
+    }
+    return -1;
+  }
+  int rowAt(int pos) const {
+    if (pos < 0 || pos > length()) return -1;
+    int rank = 0;
+    for (auto *n = tree.get(); n;) {
+      const int offset = units(n->left);
+      if (pos < offset) n = n->left.get();
+      else {
+        rank += count(n->left);
+        pos -= offset;
+        if (pos < n->value.units) return rank;
+        ++rank;
+        pos -= n->value.units;
+        n = n->right.get();
+      }
+    }
+    return -1;
+  }
+  QStringView line(int row) const {
+    const auto *v = atRow(row);
+    return v ? v->view() : QStringView{};
+  }
+  quint64 id(int row) const {
+    const auto *v = atRow(row);
+    return v ? v->id : 0;
+  }
+  bool blank(int row) const {
+    const auto *v = atRow(row);
+    return v && v->blanks;
+  }
+  QString text(int first, int end) const {
+    if (first < 0 || end > rows() || end <= first) return {};
+    QString out;
+    out.reserve(position(end)-position(first));
+    append(tree, first, end, out);
+    return out;
+  }
+  int previousBlank(int row) const {
+    const int target = query(tree, 0, row).blanks;
+    return target ? lowerBound([target](const Lines &v) { return v.blanks >= target; }) : -1;
+  }
+  int nextBlank(int row) const {
+    const int prior = query(tree, 0, row).blanks;
+    const int index = lowerBound([prior](const Lines &v) { return v.blanks > prior; });
+    return index < 0 ? rows() : index;
+  }
+  int nextClose(int from, Fence state) const {
+    if (!state.active() || state.width < 3 || (state.marker != u'`' && state.marker != u'~')) return rows();
+    if (state.opener >= rows()) return rows();
+    const int hit = close(tree, qMax(from,state.opener+1), state.marker == u'`' ? state.width : -state.width);
+    return hit < 0 ? rows() : hit;
+  }
+  Fence entryState(int row) const {
+    for (int start = 0; start < row;) {
+      const auto path = query(tree, start, row).paths[0];
+      if (!path.marker) break;
+      Fence state{start+path.opener, path.marker > 0 ? u'`' : u'~', qAbs(path.marker)};
+      if (state.width <= 4) return state;
+      const int end = nextClose(state.opener+1, state);
+      if (end >= row) return state;
+      start = end+1;
+    }
+    return {};
+  }
+  bool replace(int at, int removed, const QString &inserted) {
+    if (at < 0 || removed < 0 || at > length() || removed > length()-at ||
+        inserted.size() >= std::numeric_limits<int>::max()-(length()-removed) ||
+        inserted.contains(u'\r') || !inserted.isValidUtf16()) return false;
+    const int first = rowAt(at), last = rowAt(at+removed);
+    const auto a = line(first), b = line(last);
+    const int x = at-position(first), y = at+removed-position(last);
+    auto splitPair = [](QStringView s, int p) {
+      return p && p < s.size() && s[p-1].isHighSurrogate() && s[p].isLowSurrogate();
+    };
+    if (splitPair(a,x) || splitPair(b,y)) return false;
+    if (removed == inserted.size()) {
+      if (first == last && a.sliced(x, removed) == inserted) return true;
+      if (first != last && QStringView(text(first,last+1)).sliced(x,removed) == inserted) return true;
+    }
+    // Inserting whole lines at a boundary does not touch the existing
+    // adjacent line. Keep its node, including its ID, even for equal text.
+    const bool keepLast = !y && (inserted.endsWith(u'\n') || (!x && inserted.isEmpty()));
+    const bool keepFirst = x == a.size() && (inserted.startsWith(u'\n') ||
+        (inserted.isEmpty() && y == b.size())) && (!keepLast || (first != last && !inserted.isEmpty()));
+    const int start = first+keepFirst, stop = last+1-keepLast;
+    Tree replacement;
+    if (inserted.size() >= int(keepFirst)+int(keepLast)) {
+      QString part;
+      if (!keepFirst) part += a.left(x);
+      part += QStringView(inserted).sliced(keepFirst, inserted.size()-keepFirst-keepLast);
+      if (!keepLast) part += b.mid(y);
+      replacement = build(part);
+    }
+    auto left = split(std::move(tree), start);
+    auto right = split(std::move(left.second), stop-start);
+    tree = join(join(std::move(left.first), std::move(replacement)), std::move(right.second));
+    return true;
+  }
+};
+static_assert(!std::is_convertible_v<SemanticLines *, RankTree<SemanticDetail::Lines> *>);
+} // namespace Logical

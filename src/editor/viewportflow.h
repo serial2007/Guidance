@@ -492,6 +492,7 @@ class ViewportFlow final {
 
   const FlowLeaf *ensure(int i) {
     if (auto current = cache.value(i)) return current.get();
+    const auto ticket = cache.request(i);
     const auto generation = tree.generation();
     auto leaf = cache.takeForLayout(i);
     const bool reuse = leaf && leaf->canRewrap && leaf.use_count() == 1 && leaf->paint.textWidth() != width;
@@ -500,7 +501,7 @@ class ViewportFlow final {
     if (!ready || !current() || !tree.correct(i, leaf->height(), generation))
       return nullptr;
     leaf->buildId = ++nextId;
-    cache.publish(i, leaf);
+    if (!cache.publish(ticket, leaf)) return nullptr;
     ++builds;
     if (auto *trace = LayoutTrace::current) {
       ++trace->leaves;
@@ -559,7 +560,7 @@ public:
         const int n = leaf->blocks().first + delta;
         leaf->rebase(n, source->findBlockByNumber(n).position());
       }
-      kept.publish(index, leaf);
+      kept.publish(kept.request(index), leaf);
     });
     cache = std::move(kept);
     visible = {};

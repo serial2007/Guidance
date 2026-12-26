@@ -1,6 +1,7 @@
 #pragma once
 #include "editor/ranktree.h"
-#include <QHash>
+#include <QVector>
+#include "editor/residentblocks.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -9,68 +10,6 @@
 // A view owns this index. It knows neither a document nor a way to edit it.
 // Ranges use text block numbers, not UTF-16 offsets or visual line numbers.
 namespace Rendering {
-struct BlockRange {
-  int first, end;
-  constexpr bool contains(int n) const { return first <= n && n < end; }
-};
-// A missing projection must be interpreted from the current logical state.
-// Only residents can be stale. Even invalidating an unclosed fence costs
-// at most one visit per resident, with no flags or work list for its tail.
-enum class Dirty { Clean, Layout, Content };
-constexpr Dirty required(Dirty current, Dirty incoming) {
-  return std::max(current, incoming);
-}
-static_assert(required(Dirty::Content, Dirty::Layout) == Dirty::Content &&
-              required(Dirty::Clean, Dirty::Layout) == Dirty::Layout &&
-              required(Dirty::Layout, Dirty::Content) == Dirty::Content);
-template<class Value = bool> class ResidentBlocks final {
-  struct Slot { Value value; Dirty work; };
-  QHash<int, Slot> rows;
-public:
-  int size() const { return int(rows.size()); }
-  void clear() { rows.clear(); }
-  Dirty pending(int row) const {
-    const auto it = rows.constFind(row);
-    return it == rows.cend() ? Dirty::Content : it->work;
-  }
-  bool ready(BlockRange range) const {
-    if (range.first < 0 || range.end < range.first || range.end-range.first > rows.size()) return false;
-    for (int i = range.first; i < range.end; ++i)
-      if (pending(i) != Dirty::Clean) return false;
-    return true;
-  }
-  bool mark(BlockRange range, Dirty work) {
-    if (work == Dirty::Clean || range.first >= range.end) return false;
-    bool changed = false;
-    for (auto it = rows.begin(); it != rows.end(); ++it)
-      if (range.contains(it.key()) && required(it->work, work) != it->work) {
-        it->work = work;
-        changed = true;
-      }
-    return changed;
-  }
-  void publish(int row, Value value = {}) {
-    rows.insert(row, Slot{std::move(value), Dirty::Clean});
-  }
-  Value value(int row) const {
-    const auto it = rows.constFind(row);
-    return it == rows.cend() || it->work != Dirty::Clean ? Value{} : it->value;
-  }
-  Value takeForLayout(int row) {
-    auto it = rows.find(row);
-    if (it == rows.end() || it->work != Dirty::Layout) return {};
-    auto value = std::move(it->value);
-    rows.erase(it);
-    return value;
-  }
-  template<class Visit> void eachReady(Visit visit) const {
-    for (auto it = rows.cbegin(); it != rows.cend(); ++it)
-      if (it->work == Dirty::Clean) visit(it.key(), it->value);
-  }
-  void retain(BlockRange range) {
-    rows.removeIf([&](auto it) { return !range.contains(it.key()); });
-  }
-};
 struct Band {
   double top, bottom;
   constexpr bool intersects(Band b) const {

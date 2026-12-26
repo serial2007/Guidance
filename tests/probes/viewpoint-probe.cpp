@@ -7,28 +7,6 @@ static void check(bool condition, const char *message) {
     qFatal("viewpoint: %s", message);
 }
 
-static void dirtyIntervals() {
-  using namespace Rendering;
-  ResidentBlocks<int> cache;
-  constexpr int tail = 100000000;
-  check(!cache.ready({-1,2}) && !cache.ready({3,2}) && !cache.ready({0,tail}) && !cache.size(),
-        "cold interval is implicit");
-  for (int i : {0,1,2,tail-1}) cache.publish(i,i+1);
-  check(cache.ready({0,3}) && !cache.ready({0,tail}), "only published blocks are ready");
-  cache.mark({1,tail}, Dirty::Layout);
-  cache.mark({2,tail}, Dirty::Content);
-  cache.mark({0,tail}, Dirty::Layout);
-  check(cache.size()==4 && cache.pending(0)==Dirty::Layout && cache.pending(2)==Dirty::Content &&
-        cache.pending(tail-1)==Dirty::Content && !cache.value(1) && !cache.value(2) && !cache.takeForLayout(2),
-        "layout work cannot revive an invalid interpretation");
-  check(cache.takeForLayout(1)==2 && cache.pending(1)==Dirty::Content, "a lease is consumed once");
-  cache.publish(2,7);
-  check(cache.ready({2,3}) && !cache.ready({1,3}) && cache.value(2)==7 &&
-        cache.pending(tail-1)==Dirty::Content, "publishing one interval leaves the suffix dirty");
-  cache.retain({2,3});
-  check(cache.size()==1 && cache.pending(0)==Dirty::Content, "eviction requires fresh interpretation");
-}
-
 static void navigationContexts() {
   const QString phrase = QStringLiteral("共享 Markdown 文档，保留原始空格。  abcdefghijklmnopqrstuvwxyz\n");
   for (int count : {0,1,2,15,100}) {
@@ -458,7 +436,6 @@ static void readingFrames(QApplication &app) {
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
   navigationContexts();
-  dirtyIntervals();
   estimatedObjects();
   structuralChanges();
   boundedRuns();

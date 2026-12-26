@@ -256,6 +256,44 @@ int run(int argc, char **argv) {
   joined.setPlainText("First continued");
   if (pairs.bind(&joined, &raw, Editor::searchText(separated), separated))
     qFatal("a blank line was crossed while pairing a continuation");
+  Logical::SemanticLines lines;
+  lines.reset(separated);
+  if (pairs.bind(&joined, lines, Editor::searchText(separated), separated))
+    qFatal("detached pairing crossed a blank line");
+
+  // Edit the second identical paragraph before the source document exists.
+  // Attaching it must retain the precise occurrence and soft-break ranks.
+  const QString snapshot = "First\ncontinued\n\nAlpha\n\nAlpha\n";
+  lines.reset(snapshot);
+  joined.setPlainText("First continued\nAlpha\nAlpha");
+  auto map = [](const QString &s) {
+    Logical::DraftLines::Map m;
+    m.plain = s;
+    for (int i = 0; i < s.size(); ++i) m.sourceStart.append(i);
+    return m;
+  };
+  if (!pairs.bind(&joined, lines, map(snapshot), snapshot) || !pairs.prepared(&joined) ||
+      pairs.current(&joined, &raw) || pairs.bodyRow(1) != 0 || pairs.sourceRow(2) != 5)
+    qFatal("detached draft does not preserve physical source ranks");
+  const auto updated = QString(snapshot).replace(0, 1, "X");
+  if (!pairs.rebasePrepared(snapshot, updated) || pairs.rebasePrepared(snapshot, updated) ||
+      !pairs.rebasePrepared(updated, snapshot))
+    qFatal("detached snapshot advanced from a stale version");
+  const int at = joined.lastBlock().position()+2;
+  QTextCursor insert(&joined);
+  insert.setPosition(at);
+  insert.insertText("x");
+  pairs.note(false, at, 0, 1, [](int) { return QStringLiteral("Alpha"); });
+  if (!pairs.changed() || pairs.rebasePrepared(snapshot, updated) || pairs.attach(&raw, snapshot))
+    qFatal("detached draft lost an edit or accepted the wrong source size");
+  raw.setPlainText(snapshot);
+  if (pairs.attach(&raw, updated) || !pairs.attach(&raw, snapshot) ||
+      !pairs.current(&joined, &raw) || pairs.prepared(&joined))
+    qFatal("draft attachment lost its snapshot identity");
+  const auto patches = pairs.plan(false, map, [](auto &&...) { return true; });
+  if (patches.size() != 1 || patches.first().target.blockNumber() != 5 || patches.first().offset != 2 ||
+      patches.first().removed || patches.first().inserted != "x")
+    qFatal("attaching the source discarded or relocated the pending edit");
   return 0;
 }
 
