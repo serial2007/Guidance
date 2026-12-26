@@ -184,6 +184,29 @@ int run(int argc, char **argv) {
   const auto token = page->document()->find("Beta");
   check(!token.isNull() && token.charFormat().fontWeight() >= QFont::Bold &&
         editor->currentMarkdown() == QString(md).replace(rawAt-2,5,"**Beta**"), "structural fallback");
+  // Edits between unmodified tables must not normalize alignment, cell
+  // padding or the number of separator lines when entering source mode.
+  const auto objects = QStringLiteral("~~~text\n第一行  中文\n第二行  ABC \n~~~\n\n"
+                                      "<ruby>今日<rt>きょう</rt></ruby> $x^2+1$\n\n"
+                                      "| 名称 | Value |\n|---|---|\n| 文字 | 123 |\n\n");
+  const auto repeat = QStringLiteral("普通段落 中文  DMA  测试 **先来先服务（FCFS）**按进入顺序分配 CPU，保留 \\*\\*\\*\\*SPOOLing\\*\\*\\*\\*。\n\n").repeated(300);
+  md = objects + repeat + "第一处 uniqueFirst 文本保留。\n\n" + repeat +
+       "第二处 uniqueSecond 文本保留。\n\n" + repeat + objects + "结束。";
+  open();
+  auto hit = page->document()->find("uniqueFirst");
+  check(!hit.isNull(), "locate between tables");
+  editor->setEditingCursor(hit);
+  page->insertPlainText("中文  DMA  输入");
+  editor->showSource(true);
+  auto expected = QString(md).replace("uniqueFirst", "中文  DMA  输入");
+  check(editor->inSource() && source->toPlainText() == expected, "preserve unedited tables in source");
+  const int second = expected.indexOf("uniqueSecond");
+  position(second, second + 12);
+  source->insertPlainText("原文  CPU  保留");
+  expected.replace("uniqueSecond", "原文  CPU  保留");
+  editor->showSource(false);
+  check(!editor->inSource() && editor->stepHistory(false) && editor->stepHistory(true) &&
+        editor->currentMarkdown() == expected, "mixed document survives undo, redo and save");
   return 0;
 }
 } // namespace draft_switch_probe

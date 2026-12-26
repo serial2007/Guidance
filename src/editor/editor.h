@@ -2063,7 +2063,10 @@ private:
   MarkdownCursorMap documentCursorMap() const {
     const auto base = buildMarkdownCursorMap(markdown, true);
     MarkdownCursorMap out;
-    out.plain = page->document()->toPlainText();
+    // Both sides of this map must refer to the same pre-edit snapshot.
+    // A replacement in the live document would otherwise be an unmapped
+    // gap exactly where the original source range must be authorized.
+    out.plain = bodyBaseline.visible.text;
     out.sourceStart = QList<int>(out.plain.size(), -1);
     int b = 0, t = 0;
     for (const auto &change : TextDiff::changes(base.plain, out.plain)) {

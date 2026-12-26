@@ -172,6 +172,7 @@ int run(int argc, char **argv) {
   check(qAbs(src->font().pointSizeF()-base)<0.01,"reset source only");
   mode->click();
   ed->load("a $x^2$ b", "");
+  const int formulaRevision = page->document()->revision();
   wheel(page->viewport(), 500);
   check(page->viewpoint().displayZoom() == 40 &&
             qAbs(src->font().pointSizeF()-base)<0.01, "4000 percent cap independent of source");
@@ -179,7 +180,13 @@ int run(int argc, char **argv) {
   for (auto it = page->document()->begin().begin(); !it.atEnd(); ++it) {
     const auto cf = it.fragment().charFormat();
     if (FormulaMeta::isFormula(cf)) {
-      const auto img = cf.toImageFormat();
+      QTextCursor object(page->document());
+      object.setPosition(it.fragment().position());
+      object.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+      const auto img = page->viewpoint().displayFormat(object).toImageFormat();
+      check(img.name() == cf.toImageFormat().name() &&
+            (!page->viewpoint().windowed() || formulaRevision == page->document()->revision()),
+            "zoom uses the same resource without changing the projected document");
       auto res = page->document()->resource(QTextDocument::ImageResource, QUrl(img.name())).value<QImage>();
       check(img.width()>300 && res.size()==QSize(1,1), "large formula remains vector");
     }
