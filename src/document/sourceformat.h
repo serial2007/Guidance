@@ -19,15 +19,38 @@ struct CursorMap {
 class OriginRuns {
 public:
   struct Run { int start, original, length; };
+  // A body insertion may own hidden source symbols as well as visible
+  // units. The source interval is resolved at input, never by saving the
+  // edited view. A clipped piece cannot keep its parent's whole spelling.
+  struct Writeback {
+    int body, consumed, units;
+    int first, last;
+    QString source;
+  };
+  class Gap final {
+    friend class OriginRuns;
+    std::weak_ptr<const void> revision;
+    Gap(const std::shared_ptr<const void> &root, int left, int taken, int pos, int count)
+        : revision(root), before(left), removed(taken), start(pos), length(count) {}
+  public:
+    const int before, removed, start, length;
+  };
+  static_assert(!std::is_default_constructible_v<Gap>);
 private:
   friend class PieceText;
   struct Piece : Run {
+    // original always names the input, even after releasing unused storage.
+    int bufferStart = 0;
     QString buffer;
+    std::shared_ptr<const Writeback> writing;
+    int offset() const { return original-bufferStart; }
+    void slice(int skip, int count);
     bool retained() const { return buffer.isNull(); }
     int end() const { return start+length; }
     bool adjacent(const Piece &b) const {
       return end() == b.start && original+length == b.original &&
-             retained() == b.retained() && buffer.constData() == b.buffer.constData();
+             retained() == b.retained() && writing == b.writing &&
+             bufferStart == b.bufferStart && buffer.constData() == b.buffer.constData();
     }
   };
   static constexpr int fanout = 16;
@@ -58,7 +81,9 @@ private:
   static Tree join(Tree left, Tree right);
   static Tree clip(Tree tree, int pos, bool prefix);
   static Piece edge(Tree tree, bool last);
-  static Tree splice(Tree tree, int pos, int removed, int added, const QString &buffer);
+  static Tree splice(Tree tree, int pos, int removed, int added, const QString &buffer,
+                     const std::shared_ptr<const Writeback> &writing = {});
+  static std::optional<Run> neighbour(Tree tree, int at, bool previous);
   static bool read(Tree tree, int &at, int end, QString &out, const QString *basis);
   static std::optional<Piece> lookup(Tree tree, int pos);
 public:
@@ -71,6 +96,9 @@ public:
   void replace(int pos, int removed, QString inserted);
   std::optional<QString> text(int first, int length) const;
   int covered() const;
+  std::optional<Gap> gapAt(int at, int originalLength) const;
+  [[nodiscard]] bool describe(Gap gap, int originalLength, Writeback writing);
+  const Writeback *description(Gap gap) const;
   Run containing(int pos) const;
   bool intact(int length) const;
 
@@ -120,7 +148,7 @@ public:
     for (; it != nullptr; ++it) {
       const auto piece = it.current();
       if (piece.retained()) keep(piece.original, piece.length);
-      else write(piece.buffer.mid(piece.original, piece.length));
+      else write(piece.buffer.mid(piece.offset(), piece.length));
     }
   }
 };
@@ -142,6 +170,11 @@ bool proseLine(QStringView s);
 // Coordinates in the original Markdown, before inserting parser markers.
 struct TableRows { int first, rows, columns; };
 QList<TableRows> tableRows(const QString &text);
+struct BlockSources {
+  QList<TableRows> tables;
+  QVector<int> starts, items;
+};
+BlockSources blockSources(const QString &text);
 QList<QPair<int, int>> tableCells(const QString &line);
 // Markdown padding is horizontal ASCII whitespace. Other spaces, in
 // particular NBSP and U+3000, are authored content even in an empty cell.

@@ -238,6 +238,95 @@ static void insertedOrigins() {
   for (const auto &snapshot : std::as_const(history)) snapshot.verify();
 }
 
+// The indexed predecessor/successor result must agree with enumerating
+// all surviving source ranges. A caret inside an original run has no gap.
+static void verifyGaps(const SourceFormat::OriginRuns &runs, int originalLength) {
+  int x = 0, y = 0;
+  auto gap = [&](int nextX, int nextY) {
+    for (int at = y; at <= nextY; ++at) {
+      const auto g = runs.gapAt(at, originalLength);
+      check(g && g->before == x && g->removed == nextX-x && g->start == y &&
+            g->length == nextY-y, "indexed gap disagrees with surviving originals");
+    }
+  };
+  for (const auto r : runs) {
+    gap(r.original, r.start);
+    for (int i = 1; i < r.length; ++i)
+      check(!runs.gapAt(r.start+i, originalLength), "authored gap inside surviving original");
+    x = r.original + r.length;
+    y = r.start + r.length;
+  }
+  gap(originalLength, runs.covered());
+}
+
+static void inputDescriptions() {
+  using Runs = SourceFormat::OriginRuns;
+  Runs runs{{0,0,8}};
+  runs.replace(2, 2, "x");
+  runs.replace(3, 0, "yz");
+  const auto current = runs.gapAt(3, 8);
+  check(current && current->before == 2 && current->removed == 2 &&
+        current->start == 2 && current->length == 3, "adjacent input is not a single gap");
+  QChar markup[]{u'*',u'x',u'y',u'z',u'*'};
+  const Runs::Writeback source{2,2,3,4,8,QString::fromRawData(markup, 5)};
+  check(runs.describe(*current, 8, source) && !runs.description(*current) &&
+        !runs.describe(*current, 8, source), "publishing a description did not revoke the old gap");
+  const auto g = runs.gapAt(3, 8).value();
+  markup[1] = u'!';
+  const auto saved = runs;
+  auto unchanged = [](const Runs &input, Runs::Gap gap) {
+    const auto *d = input.description(gap);
+    return d && d->source == "*xyz*" && d->first == 4 && d->last == 8 &&
+           input.text(gap.start, gap.length) == "xyz";
+  };
+  check(!runs.gapAt(-1, 8) && !runs.gapAt(8+2, 8) &&
+        !runs.describe(g, 3, source) &&
+        !runs.describe(g, 8, {2,2,3,7,6,"invalid"}) &&
+        !runs.describe(g, 8, {2,2,3,4,8,QChar(0xd800)}) &&
+        !runs.describe(g, 8, {2,1,3,4,8,"wrong owner"}) &&
+        unchanged(runs, g) && runs.containing(0).length == 2, "invalid description mutated a version");
+  runs.replace(0, 0, "abc");
+  auto shifted = runs.gapAt(5, 8);
+  check(shifted && shifted->start == 5 && unchanged(runs, *shifted) && !runs.description(g),
+        "independent prefix edit changed input ownership");
+  for (int cut : {1, 2}) {
+    auto left = saved, right = saved;
+    left.replace(g.start+cut, 3-cut, 0);
+    right.replace(g.start, cut, 0);
+    check(!left.description(left.gapAt(g.start, 8).value()) &&
+          !right.description(right.gapAt(g.start, 8).value()) &&
+          !left.description(g) && !right.description(g) && unchanged(saved, g),
+          "a clipped piece inherited the whole spelling");
+  }
+  runs = saved;
+  runs.replace(g.start+1, 1, "y");
+  check(!runs.description(g) && !runs.describe(g, 8, source) &&
+        !runs.description(runs.gapAt(g.start, 8).value()) && unchanged(saved, g),
+        "equal replacement reused the old description");
+  runs = saved;
+  runs.replace(g.start+g.length, 0, "!");
+  check(!runs.description(g) && !runs.describe(g, 8, source) &&
+        !runs.description(runs.gapAt(g.start, 8).value()),
+        "stale description covered new text");
+  runs = saved;
+  runs.replace(g.start, g.length, 0);
+  verifyGaps(runs, 8);
+  runs.replace(0, runs.covered(), QString());
+  verifyGaps(runs, 8);
+
+  Runs mixed{{0,0,400}};
+  for (int i = 0; i < 1000; ++i) mixed.replace(200, 0, "a");
+  verifyGaps(mixed, 400);
+  QRandomGenerator random(1171);
+  for (int i = 0; i < 240; ++i) {
+    const int at = random.bounded(mixed.covered()+1);
+    const int erased = qMin(mixed.covered()-at, random.bounded(8));
+    mixed.replace(at, erased, QString(random.bounded(6), u'b'));
+    if (i%23 == 0) verifyGaps(mixed, 400);
+  }
+  verifyGaps(mixed, 400);
+}
+
 static void piecePages() {
   using SourceFormat::PieceText;
   auto verify = [](const PieceText &tree, const QString &flat) {
@@ -445,6 +534,7 @@ int run(int argc, char **argv) {
   sourceSplices();
   originSplices();
   insertedOrigins();
+  inputDescriptions();
   piecePages();
   deferredEdits();
   closedListHistory();

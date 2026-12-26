@@ -11,6 +11,48 @@ static QByteArray read(const QString &path) {
   check(MdStore::readBytes(path, bytes), "read fixture");
   return bytes;
 }
+static void clippedInput() {
+  using namespace SourceFormat;
+  QString paste = QString(65536, u'x') + QStringLiteral("\r\n🌱!");
+  PieceText live;
+  check(live.replace(0, 0, paste) && !paste.isDetached(), "unmodified input remains shared");
+  {
+    const auto saved = live;
+    check(live.replace(0, 65536, {}) && saved.text(0, saved.size()) == paste &&
+          !paste.isDetached(), "history keeps the uncut input");
+  }
+  check(paste.isDetached() && live.text(0, 5) == QStringLiteral("\r\n🌱!") &&
+        !live.text(1, 1) && !live.text(2, 1), "tiny suffix releases paste without splitting units");
+  check(live.replace(0, 2, {}) && live.replace(2, 1, QStringLiteral("?")), "edit detached suffix");
+  QString visited;
+  live.visit([](int, int) { check(false, "survivor became original"); },
+             [&](const QString &part) { visited += part; });
+  check(visited == QStringLiteral("🌱?") && live.text(0, 3) == visited, "logical and storage offsets");
+
+  // Cut both edge pieces and drop multiple interior pages in one operation.
+  QString left(32768, u'a'), right(32768, u'b');
+  OriginRuns runs;
+  runs.replace(0, 0, left);
+  for (int i = 0; i < 300; ++i) runs.replace(runs.covered(), 0, QString::number(i));
+  runs.replace(runs.covered(), 0, right);
+  runs.replace(2, runs.covered()-5, QString());
+  check(left.isDetached() && right.isDetached() && runs.text(0, 5) == QStringLiteral("aabbb"),
+        "cross-page clips release both owners");
+
+  // A spelling belongs to a whole fragment. A shift keeps it, a cut does not.
+  OriginRuns marked{{0, 0, 4}};
+  marked.replace(2, 0, QStringLiteral("read"));
+  QString spelling(8192, u'x');
+  const auto initial = marked.gapAt(2, 4);
+  check(initial && marked.describe(*initial, 4, {2, 0, 4, 2, 2, spelling}), "describe original gap");
+  marked.replace(0, 0, QStringLiteral("!"));
+  const auto shifted = marked.gapAt(3, 4);
+  check(shifted && marked.description(*shifted) && !spelling.isDetached(), "shift preserves spelling");
+  marked.replace(4, 2, QString());
+  const auto clipped = marked.gapAt(3, 4);
+  check(clipped && spelling.isDetached() && marked.text(3, 2) == QStringLiteral("rd") &&
+        !marked.description(*clipped), "partial input releases whole spelling");
+}
 static void deferredParagraphs() {
   for (int depth : {0, 1, 50}) {
     Rendering::ViewportControl<QTextEdit> view;
@@ -68,6 +110,7 @@ int run(int argc, char **argv) {
   QTemporaryDir root;
   dataDirectory() = root.path();
   initializePreferences(preferences());
+  clippedInput();
   deferredParagraphs();
   const QByteArray original = "**CSMA/CD（带冲突检测的载波监听多路访问）\\*\\*  \r\n\r\n末行\n尾部";
   const auto path = root.filePath("main/Root/README.md");

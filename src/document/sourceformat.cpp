@@ -57,6 +57,23 @@ struct OriginRuns::Page {
   int height = 0, first = 0, end = 0, units = 0, originals = 0;
 };
 
+void OriginRuns::Piece::slice(int skip, int count) {
+  Q_ASSERT(skip >= 0 && count > 0 && skip <= length-count);
+  if (!skip && count == length) return;
+  start += skip;
+  original += skip;
+  length = count;
+  writing.reset();
+  // A tiny survivor must not pin an entire paste after undo evicts it.
+  // Copy only the cut edge, and only after geometric shrinkage. Old roots
+  // continue to share their original owner, including its logical offsets.
+  constexpr int smallBuffer = 4096 / sizeof(QChar);
+  if (buffer.size() > smallBuffer && length <= buffer.size()/8) {
+    buffer = QStringView(buffer).sliced(offset(), length).toString();
+    bufferStart = original;
+  }
+}
+
 int OriginRuns::Tree::first() const { return node->first+shift; }
 int OriginRuns::Tree::end() const { return node->end+shift; }
 int OriginRuns::Tree::count() const {
@@ -124,7 +141,7 @@ OriginRuns::Tree OriginRuns::build(const Run *runs, qsizetype size) {
     const auto count = size/n;
     QVector<Piece> entries;
     entries.reserve(count);
-    for (int i = 0; i < count; ++i) entries.append(Piece{*runs++, {}});
+    for (int i = 0; i < count; ++i) entries.append(Piece{*runs++, 0, {}, {}});
     level.append(leaf(std::move(entries)));
     size -= count;
   }
@@ -185,15 +202,13 @@ OriginRuns::Tree OriginRuns::clip(Tree t, int pos, bool prefix) {
       for (int n = 0; n < i; ++n) entries.append(t.piece(n));
       auto last = t.piece(i);
       if (last.start < pos) {
-        last.length = pos-last.start;
+        last.slice(0, pos-last.start);
         entries.append(last);
       }
     } else {
       auto first = t.piece(i);
       const int skip = qMax(0, pos-first.start);
-      first.start += skip;
-      first.original += skip;
-      first.length -= skip;
+      first.slice(skip, first.length-skip);
       entries.append(first);
       for (int n = i+1; n < t.count(); ++n) entries.append(t.piece(n));
     }
@@ -214,7 +229,8 @@ OriginRuns::Piece OriginRuns::edge(Tree t, bool last) {
   while (t.node->height) t = t.child(last ? t.count()-1 : 0);
   return t.piece(last ? t.count()-1 : 0);
 }
-OriginRuns::Tree OriginRuns::splice(Tree t, int pos, int removed, int added, const QString &buffer) {
+OriginRuns::Tree OriginRuns::splice(Tree t, int pos, int removed, int added, const QString &buffer,
+                                    const std::shared_ptr<const Writeback> &writing) {
   if ((!removed && !added) || (!t.node && buffer.isEmpty())) return t;
   const int end = pos+removed, shift = added-removed;
   // Descend once to the lowest page owning both seams. A deletion also
@@ -228,17 +244,16 @@ OriginRuns::Tree OriginRuns::splice(Tree t, int pos, int removed, int added, con
     if (first < count) {
       auto a = t.piece(first);
       if (a.start < pos) {
-        a.length = pos-a.start;
+        a.slice(0, pos-a.start);
         items.append(a);
       }
     }
-    if (!buffer.isEmpty()) items.append(Piece{{pos, 0, added}, buffer});
+    if (!buffer.isEmpty()) items.append(Piece{{pos, 0, added}, 0, buffer, writing});
     for (int n = count ? t.lower(end) : 0; n < count; ++n) {
       auto b = t.piece(n);
       const int skip = qMax(0, end-b.start);
-      b.start += shift+skip;
-      b.original += skip;
-      b.length -= skip;
+      b.slice(skip, b.length-skip);
+      b.start += shift;
       if (!added && !items.isEmpty() && items.last().adjacent(b)) items.last().length += b.length;
       else items.append(b);
     }
@@ -249,7 +264,7 @@ OriginRuns::Tree OriginRuns::splice(Tree t, int pos, int removed, int added, con
   const auto child = t.child(i);
   if ((added && (i == t.count()-1 || end <= child.end())) ||
       (!added && pos > child.first() && end < child.end())) {
-    auto part = splice(child, pos, removed, added, buffer);
+    auto part = splice(child, pos, removed, added, buffer, writing);
     if (part.node && part.node->height == child.node->height && part.count() >= minimum) {
       auto children = t.node->children;
       part.shift -= t.shift;
@@ -290,7 +305,7 @@ OriginRuns::Tree OriginRuns::splice(Tree t, int pos, int removed, int added, con
   Tree middle;
   if (!buffer.isEmpty()) {
     Q_ASSERT(buffer.size() == added);
-    middle = leaf({Piece{{pos, 0, added}, buffer}});
+    middle = leaf({Piece{{pos, 0, added}, 0, buffer, writing}});
   } else if (!added && left.node && right.node) {
     auto a = edge(left, true);
     const auto b = edge(right, false);
@@ -321,7 +336,7 @@ bool OriginRuns::read(Tree t, int &at, int end, QString &out, const QString *bas
       if (at < r.start || (!basis && r.retained())) return false;
       const int past = qMin(end, r.end());
       const auto &buffer = r.retained() ? *basis : r.buffer;
-      out += QStringView(buffer).sliced(r.original+at-r.start, past-at);
+      out += QStringView(buffer).sliced(r.offset()+at-r.start, past-at);
       at = past;
     }
   }
@@ -348,6 +363,54 @@ OriginRuns::Run OriginRuns::containing(int pos) const {
   if (r && r->retained()) return *r;
   return {0, -1, 0};
 }
+// Nearest surviving original on each side of a caret. Skip entire
+// input-only subtrees using their summaries, even after a very long paste.
+std::optional<OriginRuns::Run> OriginRuns::neighbour(Tree t, int at, bool previous) {
+  if (!t.node || !t.node->originals || (previous ? t.first() >= at : t.end() <= at)) return {};
+  const int i = previous ? qMin(t.lower(at-1), t.count()-1) : t.lower(at);
+  for (int n = i; n >= 0 && n < t.count(); n += previous ? -1 : 1) {
+    if (t.node->height) {
+      if (auto r = neighbour(t.child(n), at, previous)) return r;
+    } else {
+      const auto piece = t.piece(n);
+      if (piece.retained() && (previous ? piece.start < at : piece.end() > at)) return piece;
+    }
+  }
+  return {};
+}
+
+std::optional<OriginRuns::Gap> OriginRuns::gapAt(int at, int originalLength) const {
+  if (at < 0 || at > covered() || (root.node && (root.first() || root.end() != covered()))) return {};
+  const auto a = neighbour(root, at, true), b = neighbour(root, at, false);
+  const int start = a ? a->start+a->length : 0;
+  const int end = b ? b->start : covered();
+  const int left = a ? a->original+a->length : 0;
+  const int right = b ? b->original : originalLength;
+  if (start > at || end < at || left > right || right > originalLength) return {};
+  return Gap{root.node, left, right-left, start, end-start};
+}
+
+bool OriginRuns::describe(Gap g, int originalLength, Writeback writing) {
+  const auto actual = gapAt(g.start, originalLength);
+  if (g.revision.lock() != root.node || !actual || actual->start != g.start || actual->length != g.length || g.length <= 0 ||
+      actual->before != g.before || actual->removed != g.removed || writing.body != g.before ||
+      writing.consumed != g.removed || writing.units != g.length ||
+      writing.first < 0 || writing.last < writing.first || !writing.source.isValidUtf16()) return false;
+  auto value = text(g.start, g.length);
+  if (!value) return false;
+  writing.source = ownedText(std::move(writing.source));
+  root = splice(root, g.start, g.length, g.length, *value,
+                std::make_shared<const Writeback>(std::move(writing)));
+  return true;
+}
+const OriginRuns::Writeback *OriginRuns::description(Gap g) const {
+  if (g.revision.lock() != root.node) return nullptr;
+  const auto r = lookup(root, g.start);
+  if (!r || r->start != g.start || r->length != g.length || r->original || !r->writing) return nullptr;
+  const auto &w = *r->writing;
+  return w.body == g.before && w.consumed == g.removed && w.units == g.length ? &w : nullptr;
+}
+
 bool OriginRuns::intact(int length) const {
   if (!length) return true;
   if (!root.node || root.node->originals != 1) return false;
@@ -380,7 +443,7 @@ bool PieceText::boundary(int at) const {
   auto unit = [&](int i) -> QChar {
     const auto r = OriginRuns::lookup(pieces.root, i);
     Q_ASSERT(r);
-    return (r->retained() ? basis : r->buffer).at(r->original + i-r->start);
+    return (r->retained() ? basis : r->buffer).at(r->offset() + i-r->start);
   };
   const auto a = unit(at-1);
   if (a.isHighSurrogate()) return !unit(at).isLowSurrogate();
@@ -542,13 +605,22 @@ QString formatTable(const QList<QStringList> &rows, const QString &alignment,
 
 QString transform(const QString &text, bool formulas, const Columns &alignments,
                   int first, int last, const QString &marker, const QString &lineBreak = {},
-                  QList<TableRows> *tables = nullptr) {
+                  QList<TableRows> *tables = nullptr, BlockSources *index = nullptr) {
   const bool tabs = !marker.isEmpty() && text.contains('\t');
   const auto tab = tabToken(marker);
   const bool tasks = !marker.isEmpty() && text.contains('[');
-  if (!tabs && !tasks && !text.contains('|') && !formulas && (lineBreak.isEmpty() || !text.contains('\n')))
+  if (!index && !tabs && !tasks && !text.contains('|') && !formulas && (lineBreak.isEmpty() || !text.contains('\n')))
     return text;
   const auto lines = text.split('\n');
+  if (index) {
+    index->starts.reserve(lines.size()+1);
+    int pos = 0;
+    for (const auto &line : lines) {
+      index->starts.append(pos);
+      pos += int(line.size())+1;
+    }
+    index->starts.append(pos);
+  }
   if (last < 0)
     last = lines.size() - 1;
   QStringList output;
@@ -573,6 +645,8 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
         delimiter.clear();
       continue;
     }
+    if (index && !trimmed.isEmpty() && item.match(trimmed).hasMatch())
+      index->items.append(i);
     // Qt skips an empty item between siblings. Keep the marker in the
     // parser input only, and don't reinterpret a Setext heading underline.
     if (!marker.isEmpty() && emptyItem.match(line).hasMatch() &&
@@ -805,8 +879,14 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
     else
       output << formatTable(rows, alignment, indent);
   }
-  return output.join('\n');
+  return tables ? QString() : output.join('\n');
 }
+}
+
+BlockSources blockSources(const QString &text) {
+  BlockSources index;
+  transform(text, false, {}, 0, -1, {}, {}, &index.tables, &index);
+  return index;
 }
 
 QList<QPair<int, int>> tableCells(const QString &line) {
