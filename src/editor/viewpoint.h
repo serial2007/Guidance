@@ -175,6 +175,12 @@ public:
 
   // Remember the only blocks that can carry our additional layout formats.
   // On structural changes indices can shift, so rebuild once by walking Qt.
+  void drawReadings(QPainter &painter, const Frame &frame) const {
+    if (auto *layout = readLayout())
+      layout->drawReadings(painter, frame.clip());
+    else if (body)
+      Ruby::draw(painter, body->document(), frame.clip(), frame.blocks.first, frame.blocks.end);
+  }
   void trackSpacing(int block) { decorated.insert(block); }
   template<class Clear> bool clearSpacing(Clear clear) {
     const auto *doc = document();

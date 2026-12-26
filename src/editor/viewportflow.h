@@ -2,6 +2,7 @@
 #include "editor/justify.h"
 #include "editor/layouttrace.h"
 #include "editor/viewportpartition.h"
+#include "storage/imagefiles.h"
 #include <QAbstractTextDocumentLayout>
 #include <QPainter>
 #include <QTextList>
@@ -39,6 +40,7 @@ struct FlowStyle {
   qreal deviceRatio = 1;
   int logicalDpi = 0;
   std::function<void(QTextDocument &, BlockRange, bool)> prepare;
+  std::function<void(const QTextBlock &)> align;
 };
 
 // A projected leaf has no editing, history, serialization or source API.
@@ -49,7 +51,11 @@ class FlowLeaf final {
   BlockRange range{};
   int start = 0, limit = 0;
   qreal origin = 0, advance = 0;
-  bool composing = false;
+  bool composing = false, readings = false;
+  bool frames = false;
+  QTextBlock localBlock(int n) const {
+    return paint.findBlockByNumber(n-range.first);
+  }
 public:
   bool build(const QTextDocument *doc, BlockRange blocks, qreal width, const FlowStyle &style = {}) {
     if (!doc || width <= 0 || blocks.first >= blocks.end)
@@ -70,13 +76,51 @@ public:
     paint.rootFrame()->setFrameFormat(doc->rootFrame()->frameFormat());
     QTextCursor out(&paint);
     QHash<const QTextList *, QTextList *> groups;
-    bool hasCode = false;
+    bool hasCode = false, objects = false;
+    if (blocks.end-blocks.first > 1) {
+      for (auto row = b; row.isValid() && row.blockNumber() < blocks.end; row = row.next())
+        if (QTextCursor(row).currentTable()) {
+          frames = true;
+          break;
+        }
+    }
+    if (frames) {
+      // Copy exactly the top-level range with both structural markers.
+      // No placeholder paragraph is synthesized at a cell boundary.
+      const auto last = doc->findBlockByNumber(blocks.end-1);
+      if (QTextCursor(b).currentTable() || QTextCursor(last).currentTable()) return false;
+      QTextCursor slice(b);
+      slice.setPosition(last.position()+last.length()-1, QTextCursor::KeepAnchor);
+      out.insertFragment(QTextDocumentFragment(slice));
+      if (paint.blockCount() != blocks.end-blocks.first) return false;
+      QTextCursor(paint.begin()).setBlockFormat(b.blockFormat());
+      QTextCursor(paint.lastBlock()).setBlockFormat(last.blockFormat());
+    }
     for (int n = blocks.first; n < blocks.end; ++n, b = b.next()) {
-      if (!b.isValid() || !b.isVisible() || QTextCursor(b).currentFrame() != doc->rootFrame() ||
-          Markdown::code(b) || b.blockFormat().hasProperty(Ruby::Rows) ||
-          b.blockFormat().hasProperty(LayoutMeta::TabGrid) ||
-          b.text().contains(QChar::ObjectReplacementCharacter))
+      if (!b.isValid() || !b.isVisible() || (!frames && QTextCursor(b).currentFrame() != doc->rootFrame()))
         return false;
+      if (frames && (localBlock(n).position() != b.position()-start || localBlock(n).text() != b.text()))
+        return false;
+      const bool special = frames || b.text().contains(QChar::ObjectReplacementCharacter);
+      if (special) {
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+          const auto cf = it.fragment().charFormat();
+          hasCode |= cf.fontFixedPitch();
+          if (!cf.isImageFormat())
+            continue;
+          const QUrl url(cf.toImageFormat().name());
+          if (!objects) {
+            paint.setBaseUrl(doc->baseUrl());
+            new DocumentImages(paint.documentLayout());
+            objects = true;
+          }
+          const auto resource = doc->resource(QTextDocument::ImageResource, url);
+          if (resource.isValid())
+            paint.addResource(QTextDocument::ImageResource, url, resource);
+        }
+      }
+      readings |= b.blockFormat().hasProperty(Ruby::Rows);
+      if (frames) continue;
       auto format = b.blockFormat();
       format.setObjectIndex(-1);
       const auto initial = QTextCursor(b).blockCharFormat();
@@ -111,8 +155,11 @@ public:
     // Composition belongs to the live Qt layout. Copy it only to the
     // corresponding paint layout, never into a document fragment or history.
     auto live = doc->findBlockByNumber(blocks.first);
-    for (auto row = paint.begin(); row.isValid() && row.blockNumber() < blocks.end-blocks.first;
+    const int count = range.end - range.first;
+    for (auto row = localBlock(range.first); row.isValid() && row.blockNumber() < count;
          row = row.next(), live = live.next()) {
+      if (readings)
+        Ruby::space(row);
       auto *input = live.layout();
       if (input->preeditAreaText().isEmpty())
         continue;
@@ -124,7 +171,6 @@ public:
     }
     paint.setLayoutEnabled(true);
     auto *layout = paint.documentLayout();
-    const int count = range.end - range.first;
     bool dirty = false;
     for (auto projected = paint.begin(); projected.isValid() && projected.blockNumber() < count;
          projected = projected.next()) {
@@ -134,11 +180,14 @@ public:
     }
     if (dirty)
       paint.markContentsDirty(0, limit + 1);
+    if (readings)
+      Ruby::arrange(&paint, localBlock(range.first), paint.findBlockByNumber(count));
     layout->documentSize();
     for (auto projected = paint.begin(); projected.isValid() && projected.blockNumber() < count;
          projected = projected.next()) {
       Justify::finish(projected);
-      alignGrid(projected);
+      if (style.align) style.align(projected);
+      else alignGrid(projected);
     }
     origin = layout->blockBoundingRect(paint.begin()).top();
     advance = (b.isValid() ? layout->blockBoundingRect(paint.lastBlock()).top()
@@ -162,20 +211,33 @@ public:
     range = {first, first + (range.end-range.first)};
     start = position;
   }
+  QRectF tableBounds(int first) const {
+    auto *table = frames ? QTextCursor(localBlock(first)).currentTable() : nullptr;
+    return table ? paint.documentLayout()->frameBoundingRect(table).translated(0,-origin) : QRectF();
+  }
+  void drawReadings(QPainter &painter, QPointF at, const QRectF &clip) {
+    if (!readings) return;
+    const auto delta = at-QPointF(0,origin);
+    painter.save();
+    painter.translate(delta);
+    Ruby::draw(painter, &paint, clip.translated(-delta), 0, range.end-range.first);
+    painter.restore();
+  }
   QRectF bounds(int n) const {
     if (!range.contains(n))
       return {};
-    return paint.documentLayout()->blockBoundingRect(paint.findBlockByNumber(n-range.first))
+    return paint.documentLayout()->blockBoundingRect(localBlock(n))
         .translated(0, -origin);
   }
   int step(int n) const {
-    return LayoutMeta::bodyStep(paint.findBlockByNumber(n-range.first));
+    return LayoutMeta::bodyStep(localBlock(n));
   }
   QList<QTextLayout::FormatRange> displayFormats(int n) const {
-    const auto block = paint.findBlockByNumber(n-range.first);
+    const auto block = localBlock(n);
     QList<QTextLayout::FormatRange> ranges;
     auto appendSize = [&](int pos, int length, const QTextCharFormat &cf) {
       QTextCharFormat size;
+      if (cf.isImageFormat()) size = cf;
       if (cf.fontFixedPitch()) {
         size.setFontLetterSpacingType(cf.fontLetterSpacingType());
         size.setFontLetterSpacing(cf.fontLetterSpacing());
@@ -195,13 +257,15 @@ public:
     return ranges;
   }
   const QTextLayout *lines(int n) const {
-    return range.contains(n) ? paint.findBlockByNumber(n-range.first).layout() : nullptr;
+    return range.contains(n) ? localBlock(n).layout() : nullptr;
   }
   int hit(QPointF point, Qt::HitTestAccuracy accuracy) const {
     int p = paint.documentLayout()->hitTest(point + QPointF(0, origin), accuracy);
     if (p < 0 || (p > limit && accuracy == Qt::ExactHit))
       return -1;
-    return start + qMin(p, limit);
+    // The blank boundary in a non-final leaf stands for the beginning
+    // of the next logical block, not the previous block's final glyph.
+    return start + p;
   }
   void draw(QPainter *p, const QPalette &palette, QPointF at, const QRectF &clip,
             const QList<QAbstractTextDocumentLayout::Selection> &ranges, int cursor) const {
@@ -271,7 +335,7 @@ public:
   // Replace the touched structural leaves plus their joins. An unchanged
   // list family on either side can become part of the edited family.
   bool changed(int position, int added) {
-    if (!source || !tree.size() || !source->rootFrame()->childFrames().isEmpty())
+    if (!source || !tree.size())
       return false;
     const int first = source->findBlock(position).blockNumber();
     const int last = source->findBlock(qMin(position+added, source->characterCount()-1)).blockNumber();
@@ -289,9 +353,14 @@ public:
     const double em = qMax(1., source->defaultFont().pointSizeF()*96/72/factor);
     QVector<ViewportIndex::Leaf> fresh;
     for (auto b = source->findBlockByNumber(start); b.isValid() && b.blockNumber() < end; b = b.next()) {
-      if (Markdown::code(b) || b.blockFormat().hasProperty(Ruby::Rows) ||
-          b.blockFormat().hasProperty(LayoutMeta::TabGrid) || b.text().contains(QChar::ObjectReplacementCharacter))
-        return false;
+      if (const auto *table = QTextCursor(b).currentTable()) {
+        const auto leaf = tableEstimate(table, em, factor);
+        if (leaf.blocks.first != b.blockNumber() || leaf.blocks.end > end)
+          return false;
+        appendTable(fresh, leaf);
+        b = source->findBlockByNumber(leaf.blocks.end-1);
+        continue;
+      }
       appendParagraph(fresh, b, em, factor);
     }
     if (fresh.isEmpty() || fresh.last().blocks.end != end || !tree.splice(a, z-a+1, fresh))
@@ -481,9 +550,21 @@ public:
       return -1;
     const int i = visible.first + int(std::upper_bound(offsets.cbegin(), offsets.cend(), point.y()) -
                                       offsets.cbegin()) - 1;
+    if (i < visible.first && visible.first < visible.end)
+      return cache.value(visible.first)->hit(point - QPointF(0, local(visible.first)), accuracy);
     if (!visible.contains(i))
       return -1;
-    return cache.value(i)->hit(point - QPointF(0, local(i)), accuracy);
+    const int pos = cache.value(i)->hit(point - QPointF(0, local(i)), accuracy);
+    // A line may extend above its block box after baseline alignment.
+    // Resolve the boundary placeholder against the actual resident line.
+    if (visible.contains(i+1) && pos == cache.value(i+1)->position())
+      return cache.value(i+1)->hit(point - QPointF(0, local(i+1)), accuracy);
+    return pos;
+  }
+  void drawReadings(QPainter &painter, const QRectF &clip) const {
+    if (!current()) return;
+    for (int i = visible.first; i < visible.end; ++i)
+      cache.value(i)->drawReadings(painter, {0, local(i)}, clip);
   }
   void draw(QPainter *p, const QPalette &palette, const QRectF &clip,
             const QList<QAbstractTextDocumentLayout::Selection> &ranges = {}, int cursor = -1) const {

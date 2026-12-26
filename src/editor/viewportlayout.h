@@ -8,6 +8,7 @@ namespace Rendering {
 // is ever written back to a QTextCursor or the logical document.
 class ViewportLayout final : public QAbstractTextDocumentLayout {
   ViewportFlow flow;
+  std::unique_ptr<QTextDocument> imageMetrics;
   BlockRange installed{};
   QSize viewport;
   int offset = 0;
@@ -51,6 +52,11 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
       const auto *exact = row.lines;
       if (!exact)
         return false;
+      if (!imageMetrics && b.text().contains(QChar::ObjectReplacementCharacter)) {
+        imageMetrics = std::make_unique<QTextDocument>();
+        auto *handler = imageMetrics->documentLayout()->handlerForObject(QTextFormat::ImageObject);
+        registerHandler(QTextFormat::ImageObject, dynamic_cast<QObject *>(handler));
+      }
       auto *native = b.layout();
       native->setTextOption(exact->textOption());
       const auto formats = flow.scaled() ? row.owner->displayFormats(b.blockNumber()) : exact->formats();
@@ -68,9 +74,16 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
         }
         line.setLeadingIncluded(true);
         line.setLineWidth(measured.width());
-        line.setPosition(measured.position());
+        // With no glyphs, Qt takes ascent from the underlying document
+        // font even with a projected size in its format ranges. Align that
+        // caret-only line to the measured baseline without editing the
+        // paragraph separator. Nonempty lines must match intrinsically.
+        auto point = measured.position();
+        if (b.length() == 1 && !line.textLength() && native->preeditAreaText().isEmpty())
+          point.ry() += measured.ascent()-line.ascent();
+        line.setPosition(point);
         if (line.textStart() != measured.textStart() || line.textLength() != measured.textLength() ||
-            line.ascent() != measured.ascent()) {
+            line.y()+line.ascent() != measured.y()+measured.ascent()) {
           matches = false;
           break;
         }
@@ -116,6 +129,16 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     return true;
   }
 protected:
+  void resizeInlineObject(QTextInlineObject item, int pos, const QTextFormat &format) override {
+    if (format.isImageFormat()) {
+      const auto display = displayFormat(pos);
+      if (display.isImageFormat()) {
+        QAbstractTextDocumentLayout::resizeInlineObject(item, pos, display);
+        return;
+      }
+    }
+    QAbstractTextDocumentLayout::resizeInlineObject(item, pos, format);
+  }
   void documentChanged(int position, int, int added) override {
     if (publishing)
       return;
@@ -245,7 +268,24 @@ public:
   QSizeF documentSize() const override { return {qreal(viewport.width()), height}; }
   int pageCount() const override { return 1; }
   QRectF frameBoundingRect(QTextFrame *frame) const override {
-    return frame == document()->rootFrame() ? QRectF(QPointF(), documentSize()) : QRectF();
+    if (frame == document()->rootFrame())
+      return QRectF(QPointF(), documentSize());
+    if (!current() || !frame || frame->document() != document() ||
+        frame->parentFrame() != document()->rootFrame())
+      return {};
+    const int first = document()->findBlock(frame->firstPosition()).blockNumber();
+    if (!installed.contains(first)) return {};
+    const auto row = flow.row(first);
+    if (!row.owner) return {};
+    const auto top = row.box.top()-row.owner->bounds(first).top()+offset;
+    return row.owner->tableBounds(first).translated(0, top);
+  }
+  void drawReadings(QPainter &painter, const QRectF &clip) const {
+    if (!current()) return;
+    painter.save();
+    painter.translate(0, offset);
+    flow.drawReadings(painter, clip.translated(0, -offset));
+    painter.restore();
   }
   QRectF blockBoundingRect(const QTextBlock &b) const override {
     if (!current() || !b.isValid() || b.document() != document() || !installed.contains(b.blockNumber()))

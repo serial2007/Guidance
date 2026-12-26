@@ -334,7 +334,7 @@ class WritingPage : public QTextEdit {
   // Interior edits move the endpoints with the document. Only a change of
   // fence boundaries requires rediscovering the runs.
   QList<QPair<QTextBlock, QTextBlock>> numberedFences;
-  int codeGutter = 0;
+  int codeGutter = 0, longestFence = 0;
   QTimer layoutTimer, codeCheckTimer;
   QTextBlock dirtyFirst, dirtyLast;
   int baselineStart = -1, baselineEnd = 0;
@@ -605,7 +605,7 @@ class WritingPage : public QTextEdit {
   QList<int> contentWidths(QTextTable *table) const {
     const int padding = qCeil(2 * table->format().cellPadding()) + 3;
     QList<int> widths(table->columns(), qMax(20, padding + 8));
-    auto *layout = document()->documentLayout();
+    auto *layout = table->document()->documentLayout();
     layout->frameBoundingRect(table);
     for (int r = 0; r < table->rows(); ++r) {
       for (int c = 0; c < table->columns(); ++c) {
@@ -1102,13 +1102,14 @@ public:
   }
   QFont codeNumberFont() const {
     auto font = codeFont();
-    font.setPointSizeF(qMax(6.0, document()->defaultFont().pointSizeF() * 0.85));
+    const auto base = surface.windowed() ? windowFont : document()->defaultFont();
+    font.setPointSizeF(qMax(6.0, base.pointSizeF() * 0.85));
     return font;
   }
-  void fitLargeImages() {
+  void fitLargeImages(QTextDocument *projection = nullptr) {
     if (fittingImages)
       return;
-    auto *doc = document();
+    auto *doc = projection ? projection : document();
     if (!doc || doc->textWidth() <= 1)
       return;
     const bool fit = preferences().value("fitLargeImages", true).toBool();
@@ -1200,7 +1201,8 @@ public:
     fittingImages = true;
     Markdown::applyFormats(QTextCursor(doc), changes);
     fittingImages = false;
-    viewport()->update();
+    if (!projection)
+      viewport()->update();
   }
   void applyMonoMetrics(const QTextBlock &onlyBlock = QTextBlock(), QTextDocument *projection = nullptr) {
     if (applyingMonoMetrics && !projection)
@@ -1546,8 +1548,8 @@ public:
     if (table->format().position() != QTextFrameFormat::InFlow ||
         !Markdown::autoCenter(centerObjects, pureMarkdown, table->format().hasProperty(QTextFormat::BlockAlignment)))
       return false;
-    const auto before = document()->findBlock(table->firstPosition() - 1);
-    const auto after = document()->findBlock(table->lastPosition() + 1);
+    const auto before = table->document()->findBlock(table->firstPosition() - 1);
+    const auto after = table->document()->findBlock(table->lastPosition() + 1);
     return (table->property("guidanceParagraphBefore").toBool() || before.text().trimmed().isEmpty()) &&
            after.text().trimmed().isEmpty();
   }
@@ -1985,7 +1987,7 @@ public:
   bool finishLocalRestore() {
     const auto &ranges = history.restoredBlocks;
     if (!surface.windowed() || ranges.isEmpty() || forceFullRelayout ||
-        codeCheckTimer.isActive() || mayHaveObjects || surface.visibleBlocks().end == 0)
+        codeCheckTimer.isActive() || surface.visibleBlocks().end == 0)
       return false;
     for (const auto &range : ranges) {
       const auto first = document()->findBlockByNumber(range.first);
@@ -2022,11 +2024,15 @@ public:
         enforceListMarkerFonts(b);
     stabilizeBodyLines(first, last.next());
   }
+  int displayGutter() const {
+    return longestFence ? QFontMetrics(codeNumberFont()).horizontalAdvance(QString::number(longestFence)) + 14 : 0;
+  }
   void updateCodeGutter() {
     int longest = 0;
     for (const auto &run : std::as_const(numberedFences))
       longest = qMax(longest, run.second.blockNumber() - run.first.blockNumber() + 1);
-    codeGutter = longest ? QFontMetrics(codeNumberFont()).horizontalAdvance(QString::number(longest)) + 14 : 0;
+    longestFence = longest;
+    codeGutter = displayGutter();
   }
   void updateCodeNumbers() {
     numberedFences.clear();
@@ -2041,6 +2047,198 @@ public:
       }
     }
     updateCodeGutter();
+  }
+  void arrangeTableMargins(QTextDocument *doc, const QList<QTextTable *> &tables,
+                           const QHash<QTextTable *, int> &tableOrigins, int vpW, int side, int L) {
+    // Qt aligns the whole frame including both margins. Give it the same
+    // text area as ordinary paragraphs, even with a left overflow canvas.
+    for (auto *table : tables) {
+      auto tf = table->format();
+      const auto before = doc->findBlock(table->firstPosition() - 1);
+      const auto after = doc->findBlock(table->lastPosition() + 1);
+      const int gap = guidanceBlockSpacingGap(doc);
+      // Paragraph margins do not span a frame boundary. Reserve the
+      // shared caret line above the second grid when both frames touch.
+      const bool shared = before.length() == 1 && before.previous().isValid() &&
+                          QTextCursor(before.previous()).currentTable();
+      const int top = linkPage && before == doc->begin() && before.length() == 1 ? 0 :
+                      shared ? qMax(gap, QFontMetrics(doc->defaultFont()).height() + 3) : gap;
+      const bool sharedBelow = after.length() == 1 && after.next().isValid() &&
+                               QTextCursor(after.next()).currentTable();
+      const int bottom = sharedBelow ? 3 : (after.length() > 1 ? gap : 0);
+      // Qt stops aligning a frame wider than its parent. Position its grid
+      // explicitly on the same overflow canvas used by images and code.
+      const int left = L + tableOrigins.value(table, side);
+      const int right = tableOrigins.contains(table)
+          ? qMax(0, L + vpW - left - qRound(tf.width().rawValue()) - 4) : side;
+      if (tf.leftMargin() != left || tf.rightMargin() != right ||
+          tf.topMargin() != top || tf.bottomMargin() != bottom) {
+        tf.setLeftMargin(left);
+        tf.setRightMargin(right);
+        tf.setTopMargin(top);
+        tf.setBottomMargin(bottom);
+        table->setFormat(tf);
+      }
+    }
+  }
+  void fitColumnWidths(QTextDocument *doc, const QList<QTextTable *> &tables, int vpW, int side,
+                       QHash<QTextTable *, int> &tableOrigins, double &leftOverflow) {
+    // Derive display widths from the logical columns, never from a previous fit.
+    const bool fitTables = preferences().value("fitLargeTables", true).toBool();
+    for (auto *table : tables) {
+      if (!table || table->columns() < 1)
+        continue;
+      const auto old = table->format();
+      const int cols = table->columns();
+      if (linkPage && cols == 3 && table->rows() &&
+          table->cellAt(0, 1).firstCursorPosition().charFormat().anchorHref().startsWith("guidance:delete/")) {
+        const QFontMetricsF metrics(doc->defaultFont());
+        QFont latin = doc->defaultFont();
+        const auto english = preferences().value("englishFontOverride").toString();
+        if (!english.isEmpty())
+          latin.setFamily(english);
+        const auto brackets = QFontMetricsF(latin).horizontalAdvance("[]");
+        const int remove = qCeil(metrics.horizontalAdvance("删除") + brackets) + 18;
+        const int pin = qCeil(metrics.horizontalAdvance("取消固定") + brackets) + 18;
+        auto f = old;
+        f.setBorder(0);
+        f.setCellPadding(3);
+        Markdown::setColumnSizes(f, {qMax(40, vpW - 2 * side - remove - pin - 8), remove, pin});
+        if (f != old)
+          table->setFormat(f);
+        for (int row = 0; row < table->rows(); ++row)
+          for (int col = 0; col < cols; ++col) {
+            auto cell = table->cellAt(row, col);
+            auto style = cell.format().toTableCellFormat();
+            if (style.topBorder() || style.bottomBorder() || style.leftBorder() || style.rightBorder()) {
+              style.setBorder(0);
+              cell.setFormat(style);
+            }
+          }
+        continue;
+      }
+      const int available = qMax(cols, vpW - 2 * side - 4);
+      const int minimum = qMin(20, available / cols);
+      const bool fitContent = old.boolProperty(TableMeta::ContentFit);
+      if ((fitContent || !fitTables) && doc == document())
+        finishDeferredLayout();
+      QList<int> widths = fitContent ? contentWidths(table) : Markdown::baseWidths(table);
+      QStringList pct;
+      if (old.hasProperty(TableMeta::PercentInfo)) {
+        pct = old.property(TableMeta::PercentInfo).toStringList();
+      } else if (!fitContent && (old.width().type() == QTextLength::PercentageLength ||
+                                 widths.size() != cols || widths.contains(0))) {
+        // HTML can omit the table width, individual column widths, or both.
+        // Resolve auto columns before laying out and hit-testing the grid.
+        const auto width = old.width();
+        const bool fixed = width.type() == QTextLength::FixedLength && width.rawValue() > 0;
+        const double percent = width.type() == QTextLength::PercentageLength && width.rawValue() > 0
+                                   ? width.rawValue() : 100;
+        const double target = fixed ? width.rawValue() : qMax(1.0, available * percent / 100);
+        const auto cons = old.columnWidthConstraints();
+        QList<double> sizes(cols);
+        double remaining = target;
+        for (int i = 0; i < cols; ++i) {
+          const auto length = cons.value(i);
+          if (length.type() != QTextLength::VariableLength && length.rawValue() > 0) {
+            sizes[i] = length.value(target);
+            remaining -= sizes[i];
+          }
+        }
+        const int missing = sizes.count(0);
+        const double share = missing ? qMax(double(minimum), remaining / missing) : 0;
+        if (!fixed)
+          pct << QString::number(percent);
+        widths.clear();
+        double edge = 0;
+        for (double size : std::as_const(sizes)) {
+          if (!size)
+            size = share;
+          if (fixed) {
+            widths << qMax(1, qRound(edge + size) - qRound(edge));
+            edge += size;
+          } else {
+            pct << QString::number(100 * size / target);
+          }
+        }
+      }
+      auto nf = old;
+      const bool relative = !fitContent && pct.size() == cols + 1 && pct.first().toDouble() > 0;
+      if (relative) {
+        nf.setProperty(TableMeta::PercentInfo, pct);
+        widths.clear();
+        for (int i = 1; i <= cols; ++i)
+          widths << qMax(1, qRound(1000 * pct[i].toDouble()));
+      }
+      if (widths.size() == cols && !widths.contains(0)) {
+        qint64 total = 0;
+        for (int w : widths)
+          total += w;
+        int target = relative ? qRound(available * pct.first().toDouble() / 100)
+                              : int(qMin<qint64>(total, QWIDGETSIZE_MAX));
+        if (fitTables)
+          target = qMin(target, available);
+        if (target != total) {
+          if (!relative && !fitContent) {
+            QStringList base;
+            for (int w : widths)
+              base << QString::number(w);
+            nf.setProperty(TableMeta::BaseWidths, base);
+          }
+          target = qMax(minimum * cols, target);
+          for (int i = 0; i < cols; ++i) {
+            const int weight = widths[i];
+            const int share = qRound(double(target) * weight / total);
+            widths[i] = qBound(minimum, share, target - minimum * (cols - i - 1));
+            total -= weight;
+            target -= widths[i];
+          }
+        } else {
+          nf.clearProperty(TableMeta::BaseWidths);
+        }
+        if (!fitTables && !fitContent) {
+          const auto natural = contentWidths(table);
+          if (relative) {
+            // A filled table can borrow unused space from shorter columns.
+            // Only the excess beyond the text column needs to overflow.
+            int deficit = 0, spare = 0;
+            for (int i = 0; i < cols; ++i) {
+              deficit += qMax(0, natural[i] - widths[i]);
+              spare += qMax(0, widths[i] - natural[i]);
+            }
+            for (int i = 0; i < cols && deficit && spare; ++i) {
+              const int room = qMax(0, widths[i] - natural[i]);
+              const int take = qMin(room, qRound(double(deficit) * room / spare));
+              widths[i] -= take;
+              deficit -= take;
+              spare -= room;
+            }
+          }
+          const auto requested = widths;
+          for (int i = 0; i < cols; ++i)
+            widths[i] = qMax(widths[i], natural[i]);
+          if (!relative && requested != widths) {
+            QStringList base;
+            for (int w : requested)
+              base << QString::number(w);
+            nf.setProperty(TableMeta::BaseWidths, base);
+          }
+        }
+        Markdown::setColumnSizes(nf, widths);
+        const int grid = std::accumulate(widths.cbegin(), widths.cend(), 4);
+        // Move the grid with viewport margins, never by assigning a table
+        // alignment or changing the formats of its cells.
+        const bool centered = centerTable(table);
+        if (centered || (!fitTables && grid > vpW - 2 * side)) {
+          const int x = (centered || nf.alignment().testFlag(Qt::AlignHCenter)) ? qFloor((vpW - grid) / 2.0)
+                      : nf.alignment().testFlag(Qt::AlignRight) ? vpW - side - grid : side;
+          tableOrigins.insert(table, x);
+          leftOverflow = qMax(leftOverflow, double(-x));
+        }
+      }
+      if (nf != old)
+        table->setFormat(nf);
+    }
   }
   void reflowLayout() {
     LayoutTrace::Timer layoutTime(&LayoutTrace::Sample::layout);
@@ -2368,166 +2566,11 @@ public:
       }
       flushCodeRun();
     }
-    // Derive display widths from the logical columns, never from a previous fit.
-    const bool fitTables = preferences().value("fitLargeTables", true).toBool();
     const auto tables = Markdown::tables(doc);
     minObjectWidth = 0;
     QHash<QTextTable *, int> tableOrigins;
     double leftOverflow = 0.0;
-    for (auto *table : tables) {
-      if (!table || table->columns() < 1)
-        continue;
-      const auto old = table->format();
-      const int cols = table->columns();
-      if (linkPage && cols == 3 && table->rows() &&
-          table->cellAt(0, 1).firstCursorPosition().charFormat().anchorHref().startsWith("guidance:delete/")) {
-        const QFontMetricsF metrics(doc->defaultFont());
-        QFont latin = doc->defaultFont();
-        const auto english = preferences().value("englishFontOverride").toString();
-        if (!english.isEmpty())
-          latin.setFamily(english);
-        const auto brackets = QFontMetricsF(latin).horizontalAdvance("[]");
-        const int remove = qCeil(metrics.horizontalAdvance("删除") + brackets) + 18;
-        const int pin = qCeil(metrics.horizontalAdvance("取消固定") + brackets) + 18;
-        auto f = old;
-        f.setBorder(0);
-        f.setCellPadding(3);
-        Markdown::setColumnSizes(f, {qMax(40, vpW - 2 * side - remove - pin - 8), remove, pin});
-        if (f != old)
-          table->setFormat(f);
-        for (int row = 0; row < table->rows(); ++row)
-          for (int col = 0; col < cols; ++col) {
-            auto cell = table->cellAt(row, col);
-            auto style = cell.format().toTableCellFormat();
-            if (style.topBorder() || style.bottomBorder() || style.leftBorder() || style.rightBorder()) {
-              style.setBorder(0);
-              cell.setFormat(style);
-            }
-          }
-        continue;
-      }
-      const int available = qMax(cols, vpW - 2 * side - 4);
-      const int minimum = qMin(20, available / cols);
-      const bool fitContent = old.boolProperty(TableMeta::ContentFit);
-      if (fitContent || !fitTables)
-        finishDeferredLayout();
-      QList<int> widths = fitContent ? contentWidths(table) : Markdown::baseWidths(table);
-      QStringList pct;
-      if (old.hasProperty(TableMeta::PercentInfo)) {
-        pct = old.property(TableMeta::PercentInfo).toStringList();
-      } else if (!fitContent && (old.width().type() == QTextLength::PercentageLength ||
-                                 widths.size() != cols || widths.contains(0))) {
-        // HTML can omit the table width, individual column widths, or both.
-        // Resolve auto columns before laying out and hit-testing the grid.
-        const auto width = old.width();
-        const bool fixed = width.type() == QTextLength::FixedLength && width.rawValue() > 0;
-        const double percent = width.type() == QTextLength::PercentageLength && width.rawValue() > 0
-                                   ? width.rawValue() : 100;
-        const double target = fixed ? width.rawValue() : qMax(1.0, available * percent / 100);
-        const auto cons = old.columnWidthConstraints();
-        QList<double> sizes(cols);
-        double remaining = target;
-        for (int i = 0; i < cols; ++i) {
-          const auto length = cons.value(i);
-          if (length.type() != QTextLength::VariableLength && length.rawValue() > 0) {
-            sizes[i] = length.value(target);
-            remaining -= sizes[i];
-          }
-        }
-        const int missing = sizes.count(0);
-        const double share = missing ? qMax(double(minimum), remaining / missing) : 0;
-        if (!fixed)
-          pct << QString::number(percent);
-        widths.clear();
-        double edge = 0;
-        for (double size : std::as_const(sizes)) {
-          if (!size)
-            size = share;
-          if (fixed) {
-            widths << qMax(1, qRound(edge + size) - qRound(edge));
-            edge += size;
-          } else {
-            pct << QString::number(100 * size / target);
-          }
-        }
-      }
-      auto nf = old;
-      const bool relative = !fitContent && pct.size() == cols + 1 && pct.first().toDouble() > 0;
-      if (relative) {
-        nf.setProperty(TableMeta::PercentInfo, pct);
-        widths.clear();
-        for (int i = 1; i <= cols; ++i)
-          widths << qMax(1, qRound(1000 * pct[i].toDouble()));
-      }
-      if (widths.size() == cols && !widths.contains(0)) {
-        qint64 total = 0;
-        for (int w : widths)
-          total += w;
-        int target = relative ? qRound(available * pct.first().toDouble() / 100)
-                              : int(qMin<qint64>(total, QWIDGETSIZE_MAX));
-        if (fitTables)
-          target = qMin(target, available);
-        if (target != total) {
-          if (!relative && !fitContent) {
-            QStringList base;
-            for (int w : widths)
-              base << QString::number(w);
-            nf.setProperty(TableMeta::BaseWidths, base);
-          }
-          target = qMax(minimum * cols, target);
-          for (int i = 0; i < cols; ++i) {
-            const int weight = widths[i];
-            const int share = qRound(double(target) * weight / total);
-            widths[i] = qBound(minimum, share, target - minimum * (cols - i - 1));
-            total -= weight;
-            target -= widths[i];
-          }
-        } else {
-          nf.clearProperty(TableMeta::BaseWidths);
-        }
-        if (!fitTables && !fitContent) {
-          const auto natural = contentWidths(table);
-          if (relative) {
-            // A filled table can borrow unused space from shorter columns.
-            // Only the excess beyond the text column needs to overflow.
-            int deficit = 0, spare = 0;
-            for (int i = 0; i < cols; ++i) {
-              deficit += qMax(0, natural[i] - widths[i]);
-              spare += qMax(0, widths[i] - natural[i]);
-            }
-            for (int i = 0; i < cols && deficit && spare; ++i) {
-              const int room = qMax(0, widths[i] - natural[i]);
-              const int take = qMin(room, qRound(double(deficit) * room / spare));
-              widths[i] -= take;
-              deficit -= take;
-              spare -= room;
-            }
-          }
-          const auto requested = widths;
-          for (int i = 0; i < cols; ++i)
-            widths[i] = qMax(widths[i], natural[i]);
-          if (!relative && requested != widths) {
-            QStringList base;
-            for (int w : requested)
-              base << QString::number(w);
-            nf.setProperty(TableMeta::BaseWidths, base);
-          }
-        }
-        Markdown::setColumnSizes(nf, widths);
-        const int grid = std::accumulate(widths.cbegin(), widths.cend(), 4);
-        // Move the grid with viewport margins, never by assigning a table
-        // alignment or changing the formats of its cells.
-        const bool centered = centerTable(table);
-        if (centered || (!fitTables && grid > vpW - 2 * side)) {
-          const int x = (centered || nf.alignment().testFlag(Qt::AlignHCenter)) ? qFloor((vpW - grid) / 2.0)
-                      : nf.alignment().testFlag(Qt::AlignRight) ? vpW - side - grid : side;
-          tableOrigins.insert(table, x);
-          leftOverflow = qMax(leftOverflow, double(-x));
-        }
-      }
-      if (nf != old)
-        table->setFormat(nf);
-    }
+    fitColumnWidths(doc, tables, vpW, side, tableOrigins, leftOverflow);
     if (mayHaveObjects)
       fitLargeImages();
 
@@ -2759,36 +2802,7 @@ public:
       }
       edit.endEditBlock();
     }
-    // Qt aligns the whole frame including both margins. Give it the same
-    // text area as ordinary paragraphs, even with a left overflow canvas.
-    for (auto *table : tables) {
-      auto tf = table->format();
-      const auto before = doc->findBlock(table->firstPosition() - 1);
-      const auto after = doc->findBlock(table->lastPosition() + 1);
-      const int gap = guidanceBlockSpacingGap(doc);
-      // Paragraph margins do not span a frame boundary. Reserve the
-      // shared caret line above the second grid when both frames touch.
-      const bool shared = before.length() == 1 && before.previous().isValid() &&
-                          QTextCursor(before.previous()).currentTable();
-      const int top = linkPage && before == doc->begin() && before.length() == 1 ? 0 :
-                      shared ? qMax(gap, QFontMetrics(doc->defaultFont()).height() + 3) : gap;
-      const bool sharedBelow = after.length() == 1 && after.next().isValid() &&
-                               QTextCursor(after.next()).currentTable();
-      const int bottom = sharedBelow ? 3 : (after.length() > 1 ? gap : 0);
-      // Qt stops aligning a frame wider than its parent. Position its grid
-      // explicitly on the same overflow canvas used by images and code.
-      const int left = L + tableOrigins.value(table, side);
-      const int right = tableOrigins.contains(table)
-          ? qMax(0, L + vpW - left - qRound(tf.width().rawValue()) - 4) : side;
-      if (tf.leftMargin() != left || tf.rightMargin() != right ||
-          tf.topMargin() != top || tf.bottomMargin() != bottom) {
-        tf.setLeftMargin(left);
-        tf.setRightMargin(right);
-        tf.setTopMargin(top);
-        tf.setBottomMargin(bottom);
-        table->setFormat(tf);
-      }
-    }
+    arrangeTableMargins(doc, tables, tableOrigins, vpW, side, L);
     const int oldCanvasLeft = canvasLeft;
     canvasLeft = L;
     // On resize QTextEdit may already have set the new width, but only
@@ -2843,6 +2857,7 @@ public:
     const int bottom = qMax(0, viewport()->height() - line);
     Rendering::FlowStyle style{windowFactor, side, top, bottom};
     style.deviceRatio = viewport()->devicePixelRatioF();
+    style.align = [this](const QTextBlock &b) { alignBodyBaselines(b); };
     style.logicalDpi = viewport()->logicalDpiY();
     const auto fonts = ScriptFonts::defaults(windowFont);
     style.prepare = [this, side, top, bottom, scaled, fonts, metrics = FontGrid{viewport()}]
@@ -2862,6 +2877,16 @@ public:
       // this leaf, including the CJK cell advances at the displayed size.
       if (hasCode)
         applyMonoMetrics({}, &copy);
+      if (!copy.rootFrame()->childFrames().isEmpty()) {
+        const auto tables = Markdown::tables(&copy);
+        QHash<QTextTable *,int> origins;
+        double overflow = 0;
+        const int width = viewport()->width();
+        fitColumnWidths(&copy, tables, width, side, origins, overflow);
+        arrangeTableMargins(&copy, tables, origins, width, side, 0);
+      }
+      if (mayHaveObjects)
+        fitLargeImages(&copy);
       if (!scaled && side == currentSide)
         return;
       // Share identical measurements across visible leaves, without
@@ -2872,17 +2897,24 @@ public:
         return metrics.measure(cf.font().resolve(windowFont), fonts.metricFamilies(cf)).height;
       };
       auto source = document()->findBlockByNumber(blocks.first);
+      const auto first = copy.begin();
       const int gap = Markdown::paragraphGap(&copy);
       const int outer = guidanceBlockSpacingGap(&copy);
-      for (auto b = copy.begin(); b.isValid(); b = b.next(), source = source.next()) {
-        const bool boundary = b.blockNumber() == blocks.end - blocks.first;
+      for (auto b = first; b.isValid(); b = b.next(), source = source.next()) {
+        const bool boundary = b.blockNumber()-first.blockNumber() == blocks.end - blocks.first;
+        const bool inTable = QTextCursor(b).currentTable() != nullptr;
         auto f = b.blockFormat();
-        if (!boundary) {
+        if (!boundary && !inTable) {
           f.setLeftMargin(f.leftMargin()+side-currentSide);
           f.setRightMargin(f.rightMargin()+side-currentSide);
         }
         if (scaled) {
-          if (source.textList()) {
+          if (Markdown::code(source)) {
+            f.setLeftMargin(f.leftMargin()+displayGutter()-codeGutter);
+            f.setTopMargin(Markdown::sameCodeBlock(source, source.previous()) ? 0 : outer);
+            f.setBottomMargin((Markdown::sameCodeBlock(source, source.next()) ? 0 : outer) +
+                              f.intProperty(LayoutMeta::ScrollGap));
+          } else if (source.textList()) {
             f.setTopMargin(source.previous().isValid() && !source.previous().textList() ? outer : 0);
             f.setBottomMargin(source.next().isValid() && !source.next().textList() ? outer : 2);
           } else if (const int level = source.blockFormat().headingLevel()) {
@@ -2928,16 +2960,15 @@ public:
     if (surface.windowed()) return "active";
     if (!isVisible() || !wantsWindow()) return "inactive";
     if (changingWindow || reflowing || layoutTimer.isActive() || codeCheckTimer.isActive()) return "pending";
-    if (mayHaveObjects || hasRuby || widthDependentBlocks || canvasLeft || linkPage ||
-        !document()->rootFrame()->childFrames().isEmpty()) return "complex";
+    if (canvasLeft || linkPage) return "complex";
     return "native";
   }
   bool enterReadWindow() {
     if (surface.windowed())
       return true;
     auto *doc = document();
-    if (doc->isEmpty() || !isVisible() || (!isReadOnly() && !wantsWindow()) || changingWindow || reflowing || mayHaveObjects || hasRuby ||
-        widthDependentBlocks || canvasLeft || linkPage || !doc->rootFrame()->childFrames().isEmpty() ||
+    if (doc->isEmpty() || !isVisible() || (!isReadOnly() && !wantsWindow()) || changingWindow || reflowing ||
+        canvasLeft || linkPage ||
         layoutTimer.isActive() || codeCheckTimer.isActive() || viewport()->size().isEmpty())
       return false;
     // The editor aggregates unsupported structural features with the
@@ -2947,8 +2978,7 @@ public:
         return false;
     } else {
       for (auto b = doc->begin(); b.isValid(); b = b.next())
-        if (!b.isVisible() || Markdown::code(b) || b.blockFormat().hasProperty(Ruby::Rows) ||
-            b.blockFormat().hasProperty(LayoutMeta::TabGrid))
+        if (!b.isVisible() || (!Markdown::code(b) && b.blockFormat().hasProperty(LayoutMeta::TabGrid)))
           return false;
     }
     const int scroll = verticalScrollBar()->value();
@@ -3160,7 +3190,7 @@ public:
     renumberCode = false;
     codeScroll.reset();
     numberedFences.clear();
-    codeGutter = 0;
+    codeGutter = longestFence = 0;
     imageFiles.reset();
     dragMode = None;
     clearImageSelection();
@@ -5658,9 +5688,14 @@ public:
       const auto b = doc->findBlockByNumber(row.number);
       for (auto it = b.begin(); !it.atEnd(); ++it) {
         const auto frag = it.fragment();
-        const auto cf = frag.charFormat();
+        auto cf = frag.charFormat();
         if (!FormulaMeta::isFormula(cf))
           continue;
+        if (surface.windowed()) {
+          QTextCursor cursor(b);
+          cursor.setPosition(frag.position());
+          cf = surface.displayFormat(cursor);
+        }
         const auto img = cf.toImageFormat();
         for (int pos = frag.position(); pos < frag.position() + frag.length(); ++pos) {
           const auto frame = formulaFrame(pos, img);
@@ -5800,6 +5835,7 @@ public:
   void drawCodeNumbers(QPainter &p, const Rendering::viewpoint::Frame &frame) {
     if (!codeGutter)
       return;
+    const int gutter = surface.windowed() ? displayGutter() : codeGutter;
     p.setFont(codeNumberFont());
     p.setPen(QColor("#677586"));
     for (const auto &row : frame.rows) {
@@ -5814,7 +5850,7 @@ public:
       const auto rect = cursorRect(QTextCursor(b));
       if (rect.bottom() < 0 || rect.top() >= viewport()->height())
         continue;
-      p.drawText(QRect(rect.left() - codeGutter, rect.top(), codeGutter - 8, rect.height()),
+      p.drawText(QRect(rect.left() - gutter, rect.top(), gutter - 8, rect.height()),
                  Qt::AlignRight | Qt::AlignVCenter, QString::number(n));
     }
   }
@@ -5894,7 +5930,7 @@ public:
           p.translate(-frame.offset);
           // Wide readings replace the native base glyph. Locate them by
           // visible rows, independently of the narrow caret damage clip.
-          Ruby::draw(p, document(), frame.clip(), frame.blocks.first, frame.blocks.end);
+          surface.drawReadings(p, frame);
         }),
         pass<Layer::FormulaVector>([&](QPainter &p) {
           if (mayHaveObjects)

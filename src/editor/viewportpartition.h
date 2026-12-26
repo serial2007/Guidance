@@ -11,8 +11,8 @@ inline void appendParagraph(QVector<ViewportIndex::Leaf> &leaves, const QTextBlo
   const int n = block.blockNumber();
   const auto [step, flow, images] = Estimates::forBlock(block, em, zoom);
   const double gap = qMax(0., block.blockFormat().topMargin()/zoom);
-  if (!leaves.isEmpty() && prev.isValid() && !QTextCursor(prev).currentTable() &&
-      ((block.textList() && prev.textList()) || Markdown::sameCodeBlock(prev, block))) {
+  if (!leaves.isEmpty() && prev.isValid() && (QTextCursor(prev).currentTable() ||
+      (block.textList() && prev.textList()) || Markdown::sameCodeBlock(prev, block))) {
     auto &last = leaves.last();
     last.blocks.end = n+1;
     last.minimum += step+gap;
@@ -20,6 +20,30 @@ inline void appendParagraph(QVector<ViewportIndex::Leaf> &leaves, const QTextBlo
     last.images = last.images + images;
   } else {
     leaves.append({{n, n+1}, step+gap, flow, images});
+  }
+}
+inline ViewportIndex::Leaf tableEstimate(const QTextTable *table, double em, double zoom) {
+  const auto *doc = table->document();
+  const int first = doc->findBlock(table->firstPosition()).blockNumber();
+  const int last = doc->findBlock(table->lastPosition()).blockNumber();
+  ViewpointEstimator::Input metadata{em, em, table->lastPosition()-table->firstPosition()};
+  metadata.rows = table->rows();
+  metadata.columns = table->columns();
+  metadata.padding = Estimates::dimension(table->format().cellPadding()/zoom);
+  const auto h = Estimates::table.estimate(metadata);
+  return {{first, last+1}, h.minimum, h.flow};
+}
+// Qt can collapse the editable paragraph immediately before or after
+// a table into its frame. Preserve those boundaries as part of the same
+// structural unit, including the shared separator of two adjacent grids.
+inline void appendTable(QVector<ViewportIndex::Leaf> &leaves, ViewportIndex::Leaf cells) {
+  if (!leaves.isEmpty() && leaves.last().blocks.end == cells.blocks.first) {
+    auto &left = leaves.last();
+    left.blocks.end = cells.blocks.end;
+    left.minimum += cells.minimum;
+    left.flow += cells.flow;
+  } else {
+    leaves.append(cells);
   }
 }
 inline QVector<ViewportIndex::Leaf> partition(const QTextDocument *doc, double zoom) {
@@ -33,12 +57,7 @@ inline QVector<ViewportIndex::Leaf> partition(const QTextDocument *doc, double z
       const int last = doc->findBlock(frame->lastPosition()).blockNumber();
       const auto *table = qobject_cast<const QTextTable *>(frame);
       if (table) {
-        ViewpointEstimator::Input metadata{em, em, table->lastPosition()-table->firstPosition()};
-        metadata.rows = table->rows();
-        metadata.columns = table->columns();
-        metadata.padding = Estimates::dimension(table->format().cellPadding()/zoom);
-        const auto h = Estimates::table.estimate(metadata);
-        leaves.append({{first, last+1}, h.minimum, h.flow});
+        appendTable(leaves, tableEstimate(table, em, zoom));
       } else {
         leaves.append({{first, last+1}, em * (last-first+1), 0});
       }

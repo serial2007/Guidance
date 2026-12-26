@@ -216,6 +216,10 @@ if(GUIDANCE_BUILD_TESTS)
     set_tests_properties(windowed-dpi-${scale} PROPERTIES
       WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 240 LABELS "windowed"
       ENVIRONMENT "${test_env};GUIDANCE_PROBE=long-document-probe;QT_SCALE_FACTOR=${scale};GUIDANCE_TEST_DPR=${scale}")
+    add_test(NAME windowed-complex-dpi-${scale} COMMAND GuidanceProbes)
+    set_tests_properties(windowed-complex-dpi-${scale} PROPERTIES
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 240 LABELS "windowed"
+      ENVIRONMENT "${test_env};GUIDANCE_PROBE=complex-viewpoint-probe;QT_SCALE_FACTOR=${scale};GUIDANCE_TEST_DPR=${scale}")
   endforeach()
   # Replay disjoint and adjacent formatting edits before saving or switching views.
   function(add_format_replay seed scale)

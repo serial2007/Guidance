@@ -68,7 +68,7 @@ struct Summary {
     const bool code = Markdown::code(b);
     if (code)
       s.any |= Fence | Unsupported;
-    if (code || !b.isVisible() || f.hasProperty(Ruby::Rows) || f.hasProperty(LayoutMeta::TabGrid))
+    if (!b.isVisible() || (!code && f.hasProperty(LayoutMeta::TabGrid)))
       s.any |= NativeLayout;
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       const auto part = it.fragment();

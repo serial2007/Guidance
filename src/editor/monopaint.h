@@ -263,9 +263,11 @@ void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF startPoin
     };
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       const auto frag = it.fragment();
-      const auto f = frag.charFormat();
+      auto f = frag.charFormat();
       if (!f.boolProperty(MonoMeta::Cjk))
         continue;
+      if (const auto *window = dynamic_cast<const Rendering::ViewportLayout *>(b.document()->documentLayout()))
+        f = window->displayFormat(frag.position());
       int start = frag.position() - b.position();
       const int stop = start + frag.length();
       auto paper = f.hasProperty(QTextFormat::BackgroundBrush) ? f.background() : background;
