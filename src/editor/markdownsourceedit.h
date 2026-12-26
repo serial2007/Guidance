@@ -2,7 +2,7 @@
 #include "editor/writingpage.h"
 #include "editor/sourceoutline.h"
 
-class MarkdownSourceEdit : public QMarkdownTextEdit {
+class MarkdownSourceEdit : public Rendering::ViewportControl<QMarkdownTextEdit> {
 public:
   Logical::SourceOutline outlineIndex;
   struct Link {
@@ -10,7 +10,6 @@ public:
     bool image = false;
   };
 private:
-  Rendering::viewpoint surface{*this};
   Link pressedLink;
   // Syntax, including fence state and image targets, stays in the source
   // document. Only visible rows need the current point size and CJK grid.
@@ -27,16 +26,16 @@ private:
     highlighter()->setPendingStart(first);
   }
   bool refreshSizes = false, refreshing = false, localSyntax = false;
-  void fitVisibleText(int inputRow = -1) {
+  void fitVisibleText(Rendering::BlockRange range = {}) {
     if ((!refreshSizes && !localSyntax) || refreshing || !highlighter())
       return;
     QScopedValueRollback<bool> guard(refreshing, true);
-    const auto range = inputRow < 0 ? surface.visibleBlocks()
-                                    : Rendering::BlockRange{inputRow, inputRow+1};
+    const bool measureVisible = range.first >= range.end;
+    if (measureVisible) range = surface.visibleBlocks();
     if (range.first >= range.end || highlighted.ready(range))
       return;
-    highlightRange(range, inputRow < 0 && refreshSizes);
-    if (localSyntax && inputRow < 0) {
+    highlightRange(range, measureVisible && refreshSizes);
+    if (localSyntax && measureVisible) {
       // Applying fonts can expose additional rows at the bottom. Finish
       // this frame before painting: Qt increments the document revision
       // even for a syntax-only batch on a later, unrelated repaint.
@@ -68,8 +67,9 @@ private:
       if (highlighted.pending(b.blockNumber()) != Rendering::Dirty::Clean) {
         if (LayoutTrace::current)
           ++LayoutTrace::current->highlightRows;
+        const auto ticket = highlighted.request(b.blockNumber());
         highlighter()->rehighlightBlock(b);
-        highlighted.publish(b.blockNumber());
+        highlighted.publish(ticket);
       }
     }
     highlighted.retain(next);
@@ -88,7 +88,7 @@ public:
   void prepareInput(const QTextBlock &block) {
     if (localSyntax && block.isValid() && block.document() == document() &&
         highlighted.pending(block.blockNumber()) != Rendering::Dirty::Clean)
-      fitVisibleText(block.blockNumber());
+      fitVisibleText({block.blockNumber(), block.blockNumber()+1});
   }
   bool codeBlock(const QTextBlock &block) {
     prepareInput(block);
@@ -124,16 +124,13 @@ public:
       fitVisibleText();
   }
   SourceEdit::InputRange inputRange;
-  const Rendering::viewpoint &viewpoint() const { return surface; }
-  QTextCursor cursorForPosition(const QPoint &pos) const { return surface.hit(pos); }
-  QRect cursorRect(const QTextCursor &cursor) const { return surface.caret(cursor); }
-  QRect cursorRect() const { return surface.caret(textCursor()); }
   bool linkPage = false;
   bool singleClickLinks() const { return linkPage || !linksRequireCtrl(); }
   void cancelLinkPress() { pressedLink = {}; }
   std::function<void(const QString &)> openImage;
   std::function<void()> selectionFinished;
   MarkdownSourceEdit() {
+    surface.prepareSourceRows = [this](Rendering::BlockRange range) { fitVisibleText(range); };
     connect(document(), &QTextDocument::blockCountChanged, this, [this] {
       highlighted.clear();
     });
@@ -224,30 +221,14 @@ public:
     // At y=0 Qt can hit the bottom edge of the preceding wrapped line.
     return {qRound(document()->documentMargin()), fontMetrics().height() / 2};
   }
-  void alignToViewportTop(const QTextCursor &cursor) {
-    // QPlainTextEdit scrolls by visual lines, not pixels.
-    const auto block = cursor.block();
-    document()->documentLayout()->blockBoundingRect(block);
-    const auto line = block.layout()->lineForTextPosition(cursor.positionInBlock());
-    verticalScrollBar()->setValue(block.firstLineNumber() + (line.isValid() ? line.lineNumber() : 0));
-  }
-  void alignToViewportCenter(const QTextCursor &cursor) {
-    if (cursor.isNull())
-      return;
-    const auto block = cursor.block();
-    document()->documentLayout()->blockBoundingRect(block);
-    const auto line = block.layout()->lineForTextPosition(cursor.positionInBlock());
-    const int row = block.firstLineNumber() + (line.isValid() ? line.lineNumber() : 0);
-    const int height = qMax(1, line.isValid() ? qCeil(line.height()) : fontMetrics().lineSpacing());
-    const int rows = qMax(1, viewport()->height() / height);
-    verticalScrollBar()->setValue(row - rows / 2);
-    auto *bar = horizontalScrollBar();
-    if (bar->maximum() > bar->minimum()) {
-      const QRect rect = cursorRect(cursor);
-      bar->setValue(bar->value() + rect.center().x() - viewport()->width() / 2);
-    }
-  }
+  // 【禁止绕过 Viewpoint】源码按视觉行滚动，正文按像素滚动。
+  // 两者共用同一定位入口，不从 Qt 基类指针直接暴露光标。
+  void alignToViewportTop(const QTextCursor &cursor) { surface.alignSource(cursor, false); }
+  void alignToViewportCenter(const QTextCursor &cursor) { surface.alignSource(cursor, true); }
 protected:
+  void scrollByLines(int delta) override {
+    surface.scrollTo(verticalScrollBar()->sliderPosition() + delta);
+  }
   void paintEvent(QPaintEvent *event) override {
     fitVisibleText();
     QMarkdownTextEdit::paintEvent(event);

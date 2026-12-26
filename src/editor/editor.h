@@ -1,5 +1,6 @@
 #pragma once
 #include "editor/choicebox.h"
+#include "editor/documentprogress.h"
 #include "editor/blocksummary.h"
 #include "editor/cursorcontext.h"
 #include "editor/draftlines.h"
@@ -97,10 +98,12 @@ private:
   UndoHistory sourceHistory;
   QStackedWidget *pages = new QStackedWidget;
   QToolButton *sourceMode = nullptr;
-  QPlainTextEdit *plainEditor() const {
-    if (editingFormula())
-      return formulaPanel->input;
-    return pages->currentWidget() == source ? source : nullptr;
+  // 保持宿主的静态类型，禁止用 QPlainTextEdit* 合并源码和公式控件。
+  // 一旦擦除类型，Qt 的非虚方法会直接绕过 Viewpoint。
+  template<class Action> decltype(auto) withActiveView(Action action) const {
+    if (editingFormula()) return action(*formulaPanel->input);
+    if (inSource()) return action(*source);
+    return action(*page);
   }
   FlowToolBar *tools = new FlowToolBar;
   ContextToolBar *tableTools = new ContextToolBar;
@@ -118,6 +121,8 @@ private:
   GrammarCheck::Exclusions exclusions{preferences()};
   QList<GrammarCheck::Issue> grammarIssues;
   QTimer grammarTimer, grammarViewportTimer;
+  Rendering::BlockRange grammarRows{};
+  bool grammarAwaitingFrame = false;
   bool applyingCodeHighlight = false;
   static_assert(!std::is_constructible_v<Rendering::Render, SourceEdit::Edit> &&
                 !std::is_constructible_v<SourceEdit::Edit, Rendering::Render> &&
@@ -271,6 +276,10 @@ private:
   bool sourceVisited = false;
   std::optional<QList<Markdown::Heading>> cachedSourceHeadings;
   bool bodyLoaded = false, sourceLoaded = false;
+  // A hidden source pane owns no Qt text. On first activation, transfer
+  // its line tree to history and its structural index to the live pane.
+  std::unique_ptr<Logical::SemanticLines> indexedSource;
+  Logical::SourceOutline indexedOutline;
   QString sourceBaseline, baselineMarkdown, baselineHtml;
   SourceFormat::Origins sourceEdits;
   Logical::DraftLines draft;
@@ -341,6 +350,24 @@ private:
   static bool sameSnapshot(const QString &a, const QString &b) {
     return a.size() == b.size() && a.constData() == b.constData();
   }
+  void prepareSource(const QString &text) {
+    Q_ASSERT(loading && !sourceVisited);
+    sourceHistory.detach();
+    sourceHighlightTimer.stop();
+    source->setSyntaxWindow(false);
+    stagedSource = false;
+    setNextSourceLine({});
+    source->outlineIndex.clear();
+    if (!source->document()->isEmpty())
+      source->setPlainText({});
+    cachedSourceHeadings.reset();
+    outlinePair->ready = false;
+    indexedSource = std::make_unique<Logical::SemanticLines>();
+    indexedSource->reset(text);
+    indexedOutline.reset(*indexedSource);
+    sourceLoaded = false;
+    acceptSource(text, text);
+  }
   void showSourceText(const QString &text) {
     // Re-entering an unchanged view must not call setPlainText: Qt clears
     // its command stack even when the text is identical.
@@ -350,9 +377,16 @@ private:
         sourceHighlightTimer.start(0);
       return;
     }
+    const bool attaching = indexedSource && sameSnapshot(baselineMarkdown, text) &&
+                           sameSnapshot(baselineHtml, html);
+    const bool unchangedText = attaching && indexedSource->plainRoundTrip();
     if (!sourceLoaded || wholeText(source) != text) {
       pairedHistory = {};
-      draft.invalidate();
+      if (!attaching) {
+        draft.invalidate();
+        indexedSource.reset();
+        indexedOutline.clear();
+      }
       cachedSourceHeadings.reset();
       outlinePair->ready = false;
       auto stack = sourceLoaded && sourceVisited ? sourceHistory.take(source->textCursor(), true)
@@ -366,13 +400,20 @@ private:
       source->setPlainText(text);
       if (stagedSource)
         setNextSourceLine(source->document()->begin());
-      sourceHistory.bind(source->document(), &text);
+      if (attaching) {
+        if (!source->outlineIndex.adopt(indexedOutline, source->document()) ||
+            !draft.attach(source->document(), text))
+          draft.invalidate();
+        indexedOutline.clear();
+      }
+      sourceHistory.bind(source->document(), &text, std::move(indexedSource));
       sourceHistory.resume(source, std::move(stack), false);
     }
     sourceLoaded = true;
     if (!nextSourceLine.isNull())
       sourceHighlightTimer.start(0);
-    acceptSource(text, wholeText(source));
+    acceptSource(text, unchangedText && source->document()->characterCount()-1 == text.size()
+                       ? text : wholeText(source));
   }
   void acceptSource(const QString &text, const QString &live) {
     sourceBaseline = live;
@@ -647,7 +688,7 @@ private:
     // Read-only QTextEdit uses Tab for focus traversal before keyPressEvent.
     if (rich && c.currentTable() && (edit->isReadOnly() || !Markdown::code(c.block()))) {
       if (c.movePosition(reverse ? QTextCursor::PreviousCell : QTextCursor::NextCell))
-        edit->setTextCursor(c);
+        Rendering::placeCursor(edit, c);
       return true;
     }
     if (edit->isReadOnly() || (!rich && doc != source->document()) || (rich && Markdown::code(c.block())))
@@ -656,10 +697,10 @@ private:
       c.beginEditBlock();
       c.insertText("\t", rich ? tabFormat(c) : QTextCharFormat());
       c.endEditBlock();
-      edit->setTextCursor(c);
+      Rendering::placeCursor(edit, c);
       if (rich)
         page->finishLayout();
-      edit->ensureCursorVisible();
+      Rendering::revealCursor(edit);
       return true;
     }
     const int anchor = c.anchor(), pos = c.position();
@@ -707,8 +748,8 @@ private:
       c.setPosition(anchor < pos ? first.position() : end);
       c.setPosition(anchor < pos ? end : first.position(), QTextCursor::KeepAnchor);
     }
-    edit->setTextCursor(c);
-    edit->ensureCursorVisible();
+    Rendering::placeCursor(edit, c);
+    Rendering::revealCursor(edit);
     return true;
   }
   template<class Edit> void deleteRange(Edit *edit, QTextCursor range) {
@@ -720,8 +761,8 @@ private:
     range.removeSelectedText();
     range.endEditBlock();
     (edit->document() == page->document() ? page->history : sourceHistory).setUndoSelection(anchor, pos);
-    edit->setTextCursor(range);
-    edit->ensureCursorVisible();
+    Rendering::placeCursor(edit, range);
+    Rendering::revealCursor(edit);
   }
   template<class Edit> void deleteLines(Edit *edit) {
     auto c = edit->textCursor();
@@ -774,8 +815,8 @@ private:
           (mods & ~Qt::ShiftModifier) == Qt::ControlModifier) {
         auto cursor = edit->textCursor();
         if (moveCjkWord(cursor, key->key() == Qt::Key_Right, mods.testFlag(Qt::ShiftModifier))) {
-          edit->setTextCursor(cursor);
-          edit->ensureCursorVisible();
+          Rendering::placeCursor(edit, cursor);
+          Rendering::revealCursor(edit);
           return true;
         }
       }
@@ -803,8 +844,8 @@ private:
         default:
           return false;
         }
-        edit->setTextCursor(cursor);
-        edit->ensureCursorVisible();
+        Rendering::placeCursor(edit, cursor);
+        Rendering::revealCursor(edit);
         return true;
       }
       if (key->key() == Qt::Key_Insert && mods == Qt::NoModifier) {
@@ -1206,15 +1247,14 @@ private:
         return;
       QScopedValueRollback<bool> restoring(loading, true);
       const auto rect = sourceActive ? source->cursorRect(anchor) : page->cursorRect(anchor);
-      auto *vertical = sourceActive ? source->verticalScrollBar() : page->verticalScrollBar();
-      auto *horizontal = sourceActive ? source->horizontalScrollBar() : page->horizontalScrollBar();
+      const auto &surface = sourceActive ? source->viewpoint() : page->viewpoint();
       // The first line can start below the viewport edge in a paragraph gap.
       const int y = qRound(double(original.top()) * rect.height() / qMax(1, original.height()));
       if (atTop)
-        vertical->setValue(0);
+        surface.scrollTo(0);
       else
         alignToViewportTop(anchor, y);
-      horizontal->setValue(horizontal->value() + rect.left() - original.left());
+      surface.scrollHorizontallyBy(rect.left() - original.left());
       if (editingFormula())
         formulaPanel->place();
       if (dictionaryPanel)
@@ -1887,9 +1927,8 @@ private:
     QTextCursor cursor(block);
     cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
     auto jump = [&](auto *view) {
-      view->setTextCursor(cursor);
+      Rendering::Viewpoint::locate(*view, cursor, Rendering::Landing::BlockTop);
       view->setFocus();
-      alignToViewportTop(QTextCursor(cursor.block()));
     };
     if (inSource())
       jump(source);
@@ -2291,9 +2330,14 @@ private:
     pairedHistory = {};
     const auto &nav = navigationFor(markdown);
     draft.invalidate();
-    if (bodyLoaded && sourceLoaded && sourceMatchesSnapshot && sameSnapshot(baselineMarkdown, markdown) &&
-        !page->linkPage && html.isEmpty() && (!page->pureMarkdown || !hasStyles(markdown)))
-      draft.bind(page->document(), source->document(), nav.map, markdown);
+    if (bodyLoaded && (sourceLoaded || indexedSource) && sourceMatchesSnapshot &&
+        sameSnapshot(baselineMarkdown, markdown) && !page->linkPage && html.isEmpty() &&
+        (!page->pureMarkdown || !hasStyles(markdown))) {
+      if (indexedSource)
+        draft.bind(page->document(), *indexedSource, nav.map, markdown);
+      else
+        draft.bind(page->document(), source->document(), nav.map, markdown);
+    }
   }
   static QByteArray draftStyles(const QTextBlock &b) {
     QByteArray out;
@@ -2798,6 +2842,8 @@ private:
     grammarTimer.stop();
     grammarViewportTimer.stop();
     grammarEngine.stop();
+    grammarRows = {};
+    grammarAwaitingFrame = false;
     if (grammarCheck && !inSource())
       office->showGrammarCount(0, "语法检查：--");
     else
@@ -2811,14 +2857,14 @@ private:
       return;
     }
     grammarTimer.stop();
+    grammarViewportTimer.stop();
+    const auto window = page->viewpoint().proseWindow();
+    grammarAwaitingFrame = !window;
+    if (!window) return;
     const bool privateEntry = office->currentEntryPrivate && office->currentEntryPrivate();
-    grammarEngine.check(page->document(), preferences().value("grammarLanguage", "auto").toString(),
+    grammarEngine.check(*window, preferences().value("grammarLanguage", "auto").toString(),
                         !privateEntry && !page->linkPage, force);
-    if (grammarEngine.issues().isEmpty() && grammarEngine.pending()) {
-      grammarIssues.clear();
-      page->setExtraSelections({});
-      office->showGrammarCount(0, "语法检查：--");
-    }
+    refreshGrammarIssues();
   }
   void refreshGrammarIssues() {
     grammarIssues = exclusions.filter(grammarEngine.issues());
@@ -2837,13 +2883,17 @@ private:
     return it;
   }
   void drawGrammarIssues() {
-    grammarViewportTimer.stop();
+    // Painting old results must not cancel a newer viewport request.
     if (grammarIssues.isEmpty())
       return;
     auto *doc = page->document();
-    const auto area = page->viewport()->rect();
-    const int top = page->cursorForPosition(area.topLeft()).position();
-    const int bottom = page->cursorForPosition(area.bottomRight()).position();
+    const auto rows = page->viewpoint().visibleBlocks();
+    const auto first = doc->findBlockByNumber(rows.first), last = doc->findBlockByNumber(rows.end-1);
+    if (!first.isValid() || !last.isValid()) {
+      page->setExtraSelections({});
+      return;
+    }
+    const int top = first.position(), bottom = last.position() + last.length() - 1;
     QList<QTextEdit::ExtraSelection> selections;
     for (auto it = grammarAt(qMin(top, bottom)); it != grammarIssues.cend() && it->start <= qMax(top, bottom); ++it) {
       const auto &issue = *it;
@@ -2901,7 +2951,7 @@ private:
       }
       page->inputRange.record(bodyBaseline.visible, pos, removed, added);
       if (grammarCheck && !isReadOnly() && pages->currentWidget() == page && (removed || added)) {
-        grammarEngine.edited(page->document(), pos, removed, added, page->history.previousBlock(pos));
+        grammarEngine.edited(page->viewpoint().proseChange(pos, removed, added, page->history.previousBlock(pos)));
         if (grammarEngine.pending())
           grammarTimer.start();
         else
@@ -3058,7 +3108,9 @@ private:
     // Keep the native layout dormant through import and style preparation.
     if (page->wantsWindow(snapshot.size()))
       fresh->setLayoutEnabled(false);
+    DocumentProgress::Scope progress("正在加载正文…", 6, this);
     const bool rich = importBody(fresh.get(), snapshot, html, false, &baseline, formulasReady);
+    progress.set(1);
     installFormulaPlaceholders(fresh.get());
     {
       LayoutTrace::Timer prepareTime(&LayoutTrace::Sample::prepare);
@@ -3070,6 +3122,7 @@ private:
       if (!rich)
         spaceParagraphs(page->document());
       normalizeHeadings(page->document(), headingSize(0), 1.0, page->pureMarkdown);
+      progress.set(2);
       applyDefaultScriptFonts();
       applyCodeFont();
       normalizeBlockBackgrounds();
@@ -3078,12 +3131,15 @@ private:
       applyCodeHighlighting(true);
       page->updateScrollPastEnd();
     }
+    progress.set(3);
     if (!page->startImportWindow(snapshot.size()))
       page->reflowLayout();
     page->document()->setUndoRedoEnabled(true);
     Q_ASSERT_X(markdown == snapshot,
                "Editor::render", "rendering modified the source");
+    progress.set(4);
     wirePageDocument();
+    progress.set(5);
     page->history.markSerialized(SourceEdit::Edit::version(committed));
     if (page->wantsWindow())
       page->enterReadWindow();
@@ -3490,8 +3546,8 @@ private:
     c.setPosition(b.position() + b.length() - 1, QTextCursor::KeepAnchor);
     return c;
   }
-  void exitCode() {
-    page->leaveCode(page->textCursor().block(), false);
+  void exitCode(bool removeEmptyLast = false) {
+    page->leaveCode(page->textCursor().block(), false, removeEmptyLast);
     page->setFocus();
     updateContext();
   }
@@ -3515,6 +3571,13 @@ private:
       c = codeRange();
     const auto input = Formatting::textInputFormat(page);
     c.beginEditBlock();
+    changeBlockStyle(c, code, lang, input);
+    c.endEditBlock();
+    finishBlockStyle(c, code);
+  }
+  // The caller owns the edit block. Never let the text control expose a
+  // cursor or reflow between deleting a prefix and committing its style.
+  void changeBlockStyle(QTextCursor &c, bool code, const QString &lang, const QTextCharFormat &input) {
     if (code && !c.hasSelection() && !Markdown::code(c.block()) &&
         !c.block().text().isEmpty()) {
       c.movePosition(QTextCursor::EndOfBlock);
@@ -3561,7 +3624,8 @@ private:
       }
       line.setBlockFormat(f);
     }
-    c.endEditBlock();
+  }
+  void finishBlockStyle(QTextCursor c, bool code) {
     if (code) {
       c.clearSelection();
       page->setTextCursor(c);
@@ -3942,6 +4006,8 @@ private:
     formulaPanel->dismiss();
     int left = c.selectionStart(), right = c.selectionEnd();
     if (changed) {
+      const auto intent = page->inputRange.bind(c);
+      const auto replacement = page->history.expectReplacement(c);
       c.beginEditBlock();
       if (create || (display && !wasDisplay)) {
         if (c.hasSelection())
@@ -4168,6 +4234,11 @@ private:
       return;
     auto c = original;
     c.beginEditBlock();
+    changeHeading(c, level);
+    c.endEditBlock();
+    finishHeading(original);
+  }
+  void changeHeading(const QTextCursor &c, int level) {
     const int start = c.selectionStart(), end = qMax(start, c.selectionEnd() - 1);
     const double zoom = ZoomMeta::factor(page->document());
     const double preset = headingSize(level) * zoom;
@@ -4217,7 +4288,8 @@ private:
         fc.mergeBlockCharFormat(presetFormat());
       }
     }
-    c.endEditBlock();
+  }
+  void finishHeading(const QTextCursor &original) {
     QTextCursor restored = page->textCursor();
     restored.setPosition(original.anchor());
     restored.setPosition(original.position(), QTextCursor::KeepAnchor);
@@ -4722,11 +4794,12 @@ private:
       if (literalMarkup(c.block(), i))
         return false;
     const bool fence = match.hasCaptured("language");
-    if (fence && c.block().text().contains(QChar::ObjectReplacementCharacter))
+    if (fence && (c.currentTable() || c.block().text().contains(QChar::ObjectReplacementCharacter)))
       return false;
     if (prefix == "---")
       return insertRule(c);
     const int undoPos = c.position();
+    const auto input = fence ? Formatting::textInputFormat(page) : QTextCharFormat();
     c.beginEditBlock();
     c.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
     c.removeSelectedText();
@@ -4743,12 +4816,15 @@ private:
         c.movePosition(QTextCursor::EndOfBlock);
         c.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
       }
-      page->setTextCursor(c);
       if (prefix.startsWith('#'))
-        heading(prefix.size());
+        changeHeading(c, prefix.size());
       else
-        blockStyle(fence, match.captured("language"));
+        changeBlockStyle(c, fence, match.captured("language"), input);
       c.endEditBlock();
+      if (prefix.startsWith('#'))
+        finishHeading(c);
+      else
+        finishBlockStyle(c, fence);
     }
     page->history.setUndoMarkup(undoPos - prefix.size(), undoPos);
     if (match.hasCaptured("tabs") || prefix.startsWith('#'))
@@ -4923,15 +4999,10 @@ private:
       if (!block && left == pending && !c.atBlockEnd())
         return false;
       consume();
-      c.beginEditBlock();
-      if (block && c.atBlockStart() && Markdown::sameCodeBlock(c.block(), c.block().previous()))
-        c.deletePreviousChar();
-      page->setTextCursor(c);
       if (block)
-        exitCode();
+        exitCode(c.atBlockStart() && Markdown::sameCodeBlock(c.block(), c.block().previous()));
       else
         blockStyle(true);
-      c.endEditBlock();
       return true;
     }
     // The first delimiter is real text until the next keystroke resolves it.
@@ -5076,7 +5147,8 @@ private:
     return true;
   }
   bool eventFilter(QObject *object, QEvent *event) override {
-    if (object == page->viewport() && event->type() == QEvent::Resize && !grammarIssues.isEmpty())
+    if (object == page->viewport() && grammarCheck && !loading && !inSource() &&
+        (event->type() == QEvent::Show || event->type() == QEvent::Resize))
       grammarViewportTimer.start();
     if (object == folderPane &&
         (event->type() == QEvent::ShowToParent || event->type() == QEvent::HideToParent))
@@ -5400,7 +5472,7 @@ private:
       const bool paste = !source->isReadOnly() && source->canPaste();
       menu.addAction("粘贴", source, &QPlainTextEdit::paste)->setEnabled(paste);
       menu.addAction("粘贴为纯文本", source, [this] { source->pasteSelection(false); })->setEnabled(paste);
-      menu.addAction("全选", source, &QPlainTextEdit::selectAll);
+      menu.addAction("全选", source, &MarkdownSourceEdit::selectAll);
       const auto image = imageFile(source->imageAt(contextEvent->pos()));
       if (!image.isEmpty()) {
         menu.addSeparator();
@@ -5777,13 +5849,7 @@ public:
     } else {
       return false;
     }
-    auto *bar = inSource() ? source->verticalScrollBar() : page->verticalScrollBar();
-    // QPlainTextEdit intercepts page actions to move by a rounded number
-    // of rows. Viewport navigation advances by the scrollbar's page step.
-    if (action == QAbstractSlider::SliderPageStepAdd || action == QAbstractSlider::SliderPageStepSub)
-      bar->setValue(bar->value() + (action == QAbstractSlider::SliderPageStepAdd ? 1 : -1) * bar->pageStep());
-    else
-      bar->triggerAction(action);
+    (inSource() ? source->viewpoint() : page->viewpoint()).scrollBy(action);
     return true;
   }
   bool importWebPage(QUrl url, QString &error) {
@@ -6442,6 +6508,11 @@ public:
     });
     connect(mode, &QToolButton::toggled, this, [this, mode, sourceControls](bool raw) {
       const bool replacing = loading;
+      if (!replacing && raw && indexedSource) {
+        QScopedValueRollback<bool> guard(loading, true);
+        showSourceText(markdown);
+        pairOutline();
+      }
       int projected = !replacing ? projectDraft(raw) : -1;
       if (!replacing && !raw && projected < 0 && contentDirty && projectSourceSection(true))
         projected = projectDraft(false);
@@ -6465,13 +6536,11 @@ public:
         cursor.setPosition(projected);
         if (raw) {
           sourceVisited = true;
-          source->setTextCursor(cursor);
-          source->ensureCursorVisible();
+          Rendering::Viewpoint::locate(*source, cursor, Rendering::Landing::Reveal);
           if (!nextSourceLine.isNull())
             sourceHighlightTimer.start(0);
         } else {
-          page->setTextCursor(cursor);
-          page->ensureCursorVisible();
+          Rendering::Viewpoint::locate(*page, cursor, Rendering::Landing::Reveal);
         }
       } else if (raw && !replacing) {
         const int richPos = page->textCursor().position();
@@ -6483,8 +6552,7 @@ public:
         QTextCursor cursor(source->document());
         cursor.setPosition(qBound(
             0, sourcePos, qMax(0, source->document()->characterCount() - 1)));
-        source->setTextCursor(cursor);
-        source->ensureCursorVisible();
+        Rendering::Viewpoint::locate(*source, cursor, Rendering::Landing::Reveal);
       } else if (!replacing) {
         const QString sourceText = sourceChanged ? markdown : sourceBaseline;
         const int sourcePos = source->textCursor().position();
@@ -6500,8 +6568,7 @@ public:
         QTextCursor cursor(page->document());
         cursor.setPosition(qBound(
             0, richPos, qMax(0, page->document()->characterCount() - 1)));
-        page->setTextCursor(cursor);
-        page->ensureCursorVisible();
+        Rendering::Viewpoint::locate(*page, cursor, Rendering::Landing::Reveal);
       }
       if (newPair && page->viewpoint().windowed() && markdown.size() >= WritingPage::windowThreshold &&
           sourceMatchesSnapshot && sameSnapshot(baselineMarkdown, markdown))
@@ -6635,13 +6702,13 @@ public:
     office->cutSelection = [this] {
       if (readingEdit->active()) readingEdit->cut();
       else if (inSource()) source->cutSource();
-      else if (auto *edit = plainEditor()) edit->cut();
+      else if (editingFormula()) formulaPanel->input->cut();
       else page->cut();
     };
     office->copySelection = [this](std::optional<bool> rich) {
       if (readingEdit->active()) readingEdit->copy();
       else if (inSource()) source->copySelection(rich.value_or(preferences().value("copyRichByDefault", true).toBool()));
-      else if (auto *edit = plainEditor()) edit->copy();
+      else if (editingFormula()) formulaPanel->input->copy();
       else if (!rich) page->copy();
       else if (*rich) page->copyRich();
       else page->copyPlain();
@@ -6649,7 +6716,7 @@ public:
     office->pasteSelection = [this](PasteMode mode) {
       if (readingEdit->active()) readingEdit->paste();
       else if (inSource()) source->pasteSelection(mode != PasteMode::Plain);
-      else if (auto *edit = plainEditor()) edit->paste();
+      else if (editingFormula()) formulaPanel->input->paste();
       else page->pasteMime(QApplication::clipboard()->mimeData(), mode);
     };
     office->blockCursor = [this](bool on) {
@@ -6657,12 +6724,10 @@ public:
       applyCursorOptions();
     };
     office->activeDocument = [this]() -> QTextDocument * {
-      if (auto *edit = plainEditor())
-        return edit->document();
-      return page->document();
+      return withActiveView([](auto &view) { return view.document(); });
     };
     office->sourceOrigins = [this] {
-      return plainEditor() == source ? &sourceHistory.origins : nullptr;
+      return inSource() && !editingFormula() ? &sourceHistory.origins : nullptr;
     };
     // Print the active Markdown even when the rendered pane has never
     // been opened or the user has unsaved source edits. No pane switch.
@@ -6685,43 +6750,57 @@ public:
                                : wholeText(page));
     };
     office->activeCursor = [this]() {
-      if (auto *edit = plainEditor())
-        return edit->textCursor();
-      return page->textCursor();
+      return withActiveView([](auto &view) { return view.textCursor(); });
     };
     office->setActiveCursor = [this](const QTextCursor &cursor) {
-      if (auto *edit = plainEditor()) {
-        edit->setTextCursor(cursor);
-        edit->ensureCursorVisible();
-      } else {
-        page->setTextCursor(cursor);
-        page->ensureCursorVisible();
-      }
+      locateActive(cursor, Rendering::Landing::Reveal);
     };
-    office->centerActive = [this] { centerEditingCursor(); };
+    office->jumpActive = [this](const QTextCursor &cursor) {
+      locateActive(cursor, Rendering::Landing::Center);
+    };
     office->selectAllActive = [this] {
-      if (auto *edit = plainEditor())
-        edit->selectAll();
+      if (editingFormula())
+        formulaPanel->input->selectAll();
+      else if (inSource())
+        source->selectAll();
       else
         page->selectAllInContext();
     };
     office->focusActive = [this] {
-      if (auto *edit = plainEditor())
-        edit->setFocus();
-      else if (auto *current = pages->currentWidget())
-        current->setFocus();
+      withActiveView([](auto &view) { view.setFocus(); });
     };
     grammarViewportTimer.setSingleShot(true);
-    connect(&grammarViewportTimer, &QTimer::timeout, this, &Editor::drawGrammarIssues);
+    // Native scrolling can move the logical viewport before any paint is
+    // delivered (covered window, clipped update or a programmatic jump).
     connect(page->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
-      if (!grammarIssues.isEmpty())
-        grammarViewportTimer.start();
+      if (grammarCheck && !inSource()) grammarViewportTimer.start();
     });
+    // Only a new visible interval requests work. In particular an issue-free
+    // window must not suppress checks when the next window comes into view.
+    page->visibleRowsChanged = [this](Rendering::BlockRange rows) {
+      // Zoom can synchronously publish its only paint inside a load guard.
+      // Queue the notification now, inspect the settled document on timeout.
+      if (!grammarCheck || inSource()) return;
+      if (!grammarAwaitingFrame && rows.first == grammarRows.first && rows.end == grammarRows.end) return;
+      grammarRows = rows;
+      grammarAwaitingFrame = false;
+      grammarViewportTimer.start();
+    };
+    connect(&grammarViewportTimer, &QTimer::timeout, this, [this] {
+      if (!grammarCheck || loading || inSource()) return;
+      if (grammarTimer.isActive())
+        drawGrammarIssues();
+      else
+        runGrammarCheck();
+    });
+    grammarEngine.invalidated = [this] {
+      if (grammarCheck && !loading && !inSource()) grammarViewportTimer.start();
+    };
     grammarEngine.finished = [this](const auto &error) {
       if (error.isEmpty())
         refreshGrammarIssues();
       else
-        office->showGrammarCount(-1);
+        office->showGrammarFailure(error);
     };
     exclusions.changed = [] {
       QToolTip::hideText();
@@ -6730,6 +6809,7 @@ public:
           editor->refreshGrammarIssues();
     };
     page->grammarMenu = [this](QMenu &menu, int pos) {
+      if (grammarViewportTimer.isActive()) runGrammarCheck();
       const auto it = grammarAt(pos);
       if (it != grammarIssues.cend() && it->start <= pos && pos < it->end)
         exclusions.addActions(menu, page, *it);
@@ -6747,12 +6827,10 @@ public:
         clearGrammarSelections();
     };
     office->jumpGrammarIssue = [this](bool backwards) {
-      if (plainEditor())
+      if (inSource() || editingFormula())
         return;
-      if (grammarTimer.isActive()) {
-        grammarTimer.stop();
+      if (grammarTimer.isActive() || grammarViewportTimer.isActive())
         runGrammarCheck();
-      }
       if (grammarIssues.isEmpty())
         return;
       auto c = office->activeCursor();
@@ -6765,11 +6843,12 @@ public:
         it = grammarIssues.cbegin();
       c.setPosition(it->start);
       c.setPosition(it->end, QTextCursor::KeepAnchor);
-      office->setActiveCursor(c);
+      const auto message = it->message;
+      office->jumpActive(c);
       office->focusActive();
       const auto rect = page->cursorRect();
       auto *view = page->viewport();
-      QToolTip::showText(view->mapToGlobal(rect.bottomLeft()), it->message, view);
+      QToolTip::showText(view->mapToGlobal(rect.bottomLeft()), message, view);
     };
     grammarTimer.setSingleShot(true);
     grammarTimer.setInterval(700);
@@ -6913,11 +6992,8 @@ public:
   }
   QTextCursor editingCursor() const { return office->activeCursor(); }
   void setEditingCursor(const QTextCursor &cursor) { office->setActiveCursor(cursor); }
-  void centerEditingCursor() {
-    if (inSource())
-      source->alignToViewportCenter(source->textCursor());
-    else
-      page->alignToViewportCenter(page->textCursor());
+  void locateActive(const QTextCursor &target, Rendering::Landing landing = Rendering::Landing::Center) {
+    withActiveView([&](auto &view) { Rendering::Viewpoint::locate(view, target, landing); });
   }
   bool stepHistory(bool redo) {
     if (isReadOnly() || editingFormula())
@@ -7305,8 +7381,8 @@ private:
     const int last = cursor.document()->characterCount() - 1;
     cursor.setPosition(qBound(0, anchor, last));
     cursor.setPosition(qBound(0, position, last), QTextCursor::KeepAnchor);
-    page->setTextCursor(cursor);
-    page->verticalScrollBar()->setValue(scroll);
+    Rendering::Viewpoint::locate(*page, cursor, Rendering::Landing::Preserve);
+    page->viewpoint().scrollTo(scroll);
     if (grammarCheck && !inSource())
       grammarTimer.start();
   }
@@ -7411,6 +7487,7 @@ public:
       return false;
     if (!contentDirty)
       return true;
+    DocumentProgress::Scope progress("正在整理文档更改…", 5, this);
     // Keep local view switches free of serialization. At a real save,
     // prefer the exact raw draft if the paired body still agrees with it.
     pairedHistory = {};
@@ -7439,11 +7516,14 @@ public:
     contentDirty = false;
     if (inSource() || pairedBody) {
       const auto current = wholeText(source);
+      progress.set(1);
       const auto &origins = sourceHistory.origins;
       sourceChanged = current != sourceBaseline || !origins.intact() || (!hasStyles(sourceBaseline) && origins.rich != baselineHtml);
       const auto projected = SourceEdit::project(markdown, sourceEdits.text, current);
+      progress.set(2);
       const QString body = projected.value_or(current);
       const QString rich = sourceChanged ? sourceCache(body, origins) : baselineHtml;
+      progress.set(3);
       auto edit = SourceEdit::Edit::begin(committed, sourceEdits, current.size(), nullptr);
       if (!edit.stage(body) || !std::move(edit).commit(rich)) {
         if (pairedBody) {
@@ -7481,13 +7561,16 @@ public:
       const auto map = noTables
           ? buildMarkdownCursorMap(markdown, true)
           : documentCursorMap();
+      progress.set(1);
       if (uneditedBody) {
         bodyBaseline.exported = exportBody(uneditedBody().get(), uneditedOrigins);
         uneditedBody = {};
         uneditedOrigins = {};
       }
       QString nextHtml;
+      progress.set(2);
       const auto exported = exportBody(page->document(), page->history.origins, &nextHtml);
+      progress.set(3);
       const auto sibling = insertedListItem(text, map);
       const auto projected = sibling && rendersAsEdited(*sibling, exported)
           ? SourceEdit::Projection{*sibling, true}
@@ -7589,10 +7672,8 @@ public:
         // Rebuild the read-only navigation index at the serialization
         // boundary. Never invent undo checkpoints for an unvisited view.
         QScopedValueRollback<bool> guard(loading, true);
-        if (!sourceVisited) {
-          showSourceText(markdown);
-          pairOutline();
-        }
+        if (!sourceVisited)
+          prepareSource(markdown);
         if (projectedDraft && draft.current(page->document(), source->document()) && !draft.changed() &&
             wholeText(source) == markdown && html.isEmpty()) {
           sourceBaseline = baselineMarkdown = markdown;
@@ -7606,6 +7687,7 @@ public:
         draft.invalidate();
       }
     }
+    progress.set(4);
     projectedDraft = false;
     (inSource() ? sourceHistory : page->history).markSerialized(SourceEdit::Edit::version(committed));
     if (edited)
@@ -7647,8 +7729,8 @@ public:
       const int end = view->document()->characterCount() - 1;
       cursor.setPosition(qBound(0, saved.anchor, end));
       cursor.setPosition(qBound(0, saved.position, end), QTextCursor::KeepAnchor);
-      view->setTextCursor(cursor);
-      view->horizontalScrollBar()->setValue(saved.left);
+      Rendering::Viewpoint::locate(*view, cursor, Rendering::Landing::Preserve);
+      view->viewpoint().scrollAcross(saved.left);
       if (saved.top > 0 && !saved.raw && page->wantsWindow() && !page->viewpoint().windowed())
         page->enterReadWindow();
       if (saved.top > 0 && !saved.raw && page->viewpoint().windowed()) {
@@ -7657,7 +7739,7 @@ public:
         cursor.setPosition(qBound(0, saved.first, end));
         page->alignToViewportTop(cursor, saved.y, saved.top);
       } else {
-        view->verticalScrollBar()->setValue(saved.top);
+        view->viewpoint().scrollTo(saved.top);
         if (saved.top > 0) {
           cursor.setPosition(qBound(0, saved.first, end));
           alignToViewportTop(cursor, saved.y);
@@ -7861,14 +7943,16 @@ private:
     auto *doc = page->document(), *raw = source->document();
     if (loading || contentDirty || projectedDraft || pendingSection || sourceChanged || editingInlineContent() ||
         page->linkPage || !rich.isEmpty() || !html.isEmpty() || (file && page->pureMarkdown == hasStyles(body)) ||
-        !sourceLoaded || !sourceMatchesSnapshot || !sameSnapshot(sourceBaseline, markdown) ||
+        (!sourceLoaded && !indexedSource) || !sourceMatchesSnapshot || !sameSnapshot(sourceBaseline, markdown) ||
         !sameSnapshot(baselineMarkdown, markdown) || !bodyLoaded || !page->viewpoint().windowed() ||
-        !draft.current(doc, raw) || draft.changed() || bodyBaseline.visible.text.size() != doc->characterCount()-1)
+        !(indexedSource ? draft.prepared(doc) : draft.current(doc, raw)) ||
+        draft.changed() || bodyBaseline.visible.text.size() != doc->characterCount()-1)
       return false;
     const QString normalized = RawCode::normalized(body);
     const auto before = QStringView(markdown).split(u'\n'), after = QStringView(normalized).split(u'\n');
     const auto changes = Logical::ExternalRows::closedChanges(before, after);
-    if (!changes || before.size() != raw->blockCount()) return false;
+    if (!changes || before.size() != (indexedSource ? indexedSource->rows() : raw->blockCount()))
+      return false;
     auto lines = [](const auto &rows, int start, int count) {
       QStringList result;
       for (int i = 0; i < count; ++i) result.append(rows.at(start+i).toString());
@@ -7900,30 +7984,51 @@ private:
     beginLoad();
     pairedHistory = {};
     if (!plan.isEmpty()) {
-      const auto bodyGuard = page->history.projection({plan.first().part.start}, page->textCursor(), false);
-      const auto rawGuard = sourceHistory.projection({plan.first().change.first}, source->textCursor(), false);
+      // Loading suppresses user edit notifications. Never retain diagnostics
+      // at an old offset when a disk patch keeps the same QTextDocument.
+      if (grammarCheck) clearGrammarSelections();
+      const auto bodyGuard = page->history.refresh();
+      const auto rawGuard = sourceHistory.refresh();
+      bool rebuilt = false;
       // Applying from the end preserves earlier ranks and saved UTF-16 offsets.
       for (auto it = plan.crbegin(); it != plan.crend(); ++it) {
         const auto &change = it->change;
         const auto &part = it->part;
-        QTextCursor range(raw->findBlockByNumber(change.first));
-        const auto last = raw->findBlockByNumber(change.first+change.before.size()-1);
-        range.setPosition(last.position()+last.length()-1, QTextCursor::KeepAnchor);
-        if (saved.raw)
-          relocateView(saved, range.selectionStart(), change.before.join('\n'), it->text);
-        else {
+        if (indexedSource && !rebuilt) {
+          const int at = indexedSource->position(change.first);
+          const int size = indexedSource->position(change.first+change.before.size()-1) +
+                           change.before.last().size()-at;
+          if (indexedSource->replace(at, size, it->text))
+            indexedOutline.change(*indexedSource, change.first, change.before.size(), change.count);
+          else {
+            // Do not publish a partially updated index. The incoming snapshot
+            // is authoritative even when a raw separator cannot be indexed.
+            indexedSource->reset(normalized);
+            indexedOutline.reset(*indexedSource);
+            rebuilt = true;
+          }
+        } else if (!indexedSource) {
+          QTextCursor range(raw->findBlockByNumber(change.first));
+          const auto last = raw->findBlockByNumber(change.first+change.before.size()-1);
+          range.setPosition(last.position()+last.length()-1, QTextCursor::KeepAnchor);
+          if (saved.raw)
+            relocateView(saved, range.selectionStart(), change.before.join('\n'), it->text);
+          range.insertText(it->text);
+        }
+        if (!saved.raw) {
           const int at = doc->findBlockByNumber(part.start).position();
           const auto end = doc->findBlockByNumber(part.last);
           relocateView(saved, at, prior.mid(at, end.position()+end.length()-1-at), part.document->toPlainText());
         }
-        range.insertText(it->text);
         replaceSection(part);
         draft.splice(change, part.after, part.start, part.last-part.start+1, part.document->blockCount());
       }
       doc->clearUndoRedoStacks();
-      raw->clearUndoRedoStacks();
+      if (!indexedSource) raw->clearUndoRedoStacks();
       navigation = {};
     }
+    if (indexedSource && !draft.rebasePrepared(markdown, normalized))
+      draft.invalidate();
     loadSnapshot(body, rich, ending, normalized);
     acceptSource(markdown, markdown);
     page->history.markSerialized(SourceEdit::Edit::version(committed));
@@ -7935,8 +8040,10 @@ private:
   }
 public:
   void reloadView(const QString &body, const QString &rich, const QString &ending, bool file = false) {
+    DocumentProgress::Scope progress("正在重新加载文档…", 3, this);
     auto saved = viewPosition();
     if (reloadRows(body, rich, ending, file, saved)) return;
+    progress.set(1);
     auto contents = [&] { return (saved.raw ? source->document() : page->document())->toRawText(); };
     const auto before = contents();
     if (file) {
@@ -7944,6 +8051,7 @@ public:
       setPureMarkdownMode(rich.isEmpty() && !hasStyles(body));
     }
     load(body, rich, ending);
+    progress.set(2);
     // Raw text preserves the document's UTF-16 offsets, including objects and table cells.
     const auto after = contents();
     relocateView(saved, 0, before, after);
@@ -7951,6 +8059,7 @@ public:
   }
   void load(const QString &body, const QString &rich, const QString &ending = {},
             std::unique_ptr<EntryHistory> saved = {}) {
+    DocumentProgress::Scope progress("正在打开文档…", 4, this);
     beginLoad();
     sourceHighlightTimer.stop();
     outlineTimer.stop();
@@ -7958,11 +8067,14 @@ public:
     outlinePair = std::make_shared<OutlinePair>();
     page->paragraphDefault = office->paragraphDefault();
     loadSnapshot(body, rich, ending, RawCode::normalized(body));
+    progress.set(1);
     pairedHistory = {};
     draft.invalidate();
     projectedDraft = false;
     pendingSection.reset();
     sourceLoaded = bodyLoaded = sourceChanged = sourceMatchesSnapshot = sourceVisited = false;
+    indexedSource.reset();
+    indexedOutline.clear();
     navigation = {};
     cachedSourceHeadings.reset();
     sourceBaseline.clear();
@@ -7976,6 +8088,7 @@ public:
       if (saved)
         page->history.resume(page, std::move(saved->body));
     }
+    progress.set(2);
     if (saved && !saved->source.empty()) {
       sourceVisited = true;
       showSourceText(saved->sourceText);
@@ -7987,12 +8100,10 @@ public:
       updateOutline();
       startSourceWindow();
     } else if (markdown.size() >= WritingPage::windowThreshold && !sourceLoaded && page->wantsWindow()) {
-      // Prepare the other surface once while loading the file. The pending
-      // highlighter is resumed only when its view is actually visible.
-      showSourceText(markdown);
-      pairOutline();
+      prepareSource(markdown);
       prepareDraft();
     }
+    progress.set(3);
     finishLoad();
   }
 };

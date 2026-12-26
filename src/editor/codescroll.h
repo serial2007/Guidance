@@ -1,5 +1,6 @@
 #pragma once
 #include "editor/fenceindex.h"
+#include "editor/cursorhost.h"
 #include <QScrollBar>
 #include <QTextBlock>
 #include <QTextEdit>
@@ -21,7 +22,7 @@ class CodeScroll : public QObject {
     bool continues = false;
     int longest = 0;
   };
-  QTextEdit *page;
+  Rendering::BodyEdit *page;
   QList<Run> runs;
   bool updating = false;
   bool windowed = false;
@@ -37,7 +38,7 @@ class CodeScroll : public QObject {
 
 public:
   CodeSyntax::FenceIndex fences;
-  CodeScroll(QTextEdit *page, bool &automatic);
+  CodeScroll(Rendering::BodyEdit *page, bool &automatic);
   void reset();
   bool scrollAt(const QWheelEvent &event);
   bool fitsWithoutScroll(const QTextBlock &block) const;

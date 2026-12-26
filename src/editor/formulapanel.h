@@ -4,17 +4,13 @@
 #include "editor/writingpage.h"
 #include "editor/zoomedit.h"
 
-class FormulaSourceEdit : public QPlainTextEdit {
-  Rendering::viewpoint surface{*this};
+class FormulaSourceEdit : public Rendering::ViewportControl<QPlainTextEdit> {
 public:
-  QTextCursor cursorForPosition(const QPoint &point) const { return surface.hit(point); }
-  QRect cursorRect(const QTextCursor &c) const { return surface.caret(c); }
-  QRect cursorRect() const { return surface.caret(textCursor()); }
   std::function<void(int)> zoomStep;
   std::function<void(bool, bool)> finish;
   std::function<bool()> display;
   explicit FormulaSourceEdit(QWidget *parent = nullptr)
-      : QPlainTextEdit(parent) {
+      : ViewportControl(parent) {
     setPaperPalette(this);
   }
   bool closeDelimiter() {
@@ -125,22 +121,11 @@ class FormulaPanel : public Rendering::OverlayWidget<QFrame, Rendering::Overlay:
   QSize originalViewport;
   bool revealed = false, extended = false;
   void reveal(int origin, int extent, int available) {
-    auto *bar = page->verticalScrollBar();
-    const int delta = origin < 0 ? origin : qMax(0, origin + extent - available);
-    const int scroll = bar->value() + delta;
-    if (scroll > bar->maximum()) {
-      extended = true;
-      bar->setMaximum(scroll);
-    }
-    revealed |= delta != 0;
-    bar->setValue(scroll);
+    page->viewpoint().revealOverlay(origin, extent, available, revealed, extended);
   }
   void restoreRange(const QTextCursor &edited) {
     if (edited.isNull() || edited.document() != page->document()) return;
-    if (extended) {
-      const auto size = page->document()->size().toSize();
-      page->verticalScrollBar()->setMaximum(qMax(0, size.height() - page->viewport()->height()));
-    }
+    if (extended) page->viewpoint().restoreTrackLimit();
     if (!revealed || originalY < 0 || originalRevision != page->document()->revision())
       return;
     auto anchor = edited;

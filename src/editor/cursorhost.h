@@ -1,0 +1,60 @@
+#pragma once
+#include <QTextEdit>
+#include <QPlainTextEdit>
+#include <type_traits>
+
+namespace Rendering {
+class Viewpoint;
+// 【禁止绕过 Viewpoint】QTextEdit / QPlainTextEdit 的光标、命中、选择和
+// 滚动接口大多不是虚函数。直接调用会先按未装入的行滚动，之后才发出
+// cursorPositionChanged，已来不及阻止闪回文首。这里有意遮蔽这些公开
+// 方法：所有正文、源码、公式宿主都必须显式实现视口操作。不要把编辑器
+// 降为 Qt 基类指针，不要给不带 Viewpoint 的控件补一个默认回退。
+class CursorHost {
+public:
+  virtual const Viewpoint &viewpoint() const = 0;
+  virtual void setTextCursor(const QTextCursor &) = 0;
+  virtual void ensureCursorVisible() = 0;
+  virtual void insertPlainText(const QString &) = 0;
+  virtual void selectAll() = 0;
+  virtual QTextCursor cursorForPosition(const QPoint &) const = 0;
+  virtual QRect cursorRect(const QTextCursor &) const = 0;
+  virtual QRect cursorRect() const = 0;
+protected:
+  ~CursorHost() = default;
+};
+
+template<class Base> class ViewpointEdit : public Base, public CursorHost {
+  static_assert(std::is_base_of_v<QTextEdit, Base> || std::is_base_of_v<QPlainTextEdit, Base>);
+public:
+  using Base::Base;
+  void setTextCursor(const QTextCursor &) override = 0;
+  void ensureCursorVisible() override = 0;
+  void insertPlainText(const QString &) override = 0;
+  void selectAll() override = 0;
+  QTextCursor cursorForPosition(const QPoint &) const override = 0;
+  QRect cursorRect(const QTextCursor &) const override = 0;
+  QRect cursorRect() const override = 0;
+
+  // 只移动逻辑端点。不能让 Qt 基类在计算目标的同时自行修改滚动条。
+  void moveCursor(QTextCursor::MoveOperation op, QTextCursor::MoveMode mode = QTextCursor::MoveAnchor) {
+    auto target = this->textCursor();
+    if (target.movePosition(op, mode)) {
+      setTextCursor(target);
+      ensureCursorVisible();
+    }
+  }
+  // 查找、锚点和居中必须走 Viewpoint::locate，避免滚动两次。
+  void centerCursor() = delete;
+  void scrollToAnchor(const QString &) = delete;
+  template<class... Args> bool find(Args &&...) = delete;
+};
+using BodyEdit = ViewpointEdit<QTextEdit>;
+static_assert(std::is_abstract_v<BodyEdit> && std::is_abstract_v<ViewpointEdit<QPlainTextEdit>> &&
+              !std::is_convertible_v<QTextEdit *, CursorHost *> &&
+              !std::is_convertible_v<QPlainTextEdit *, CursorHost *>,
+              "Document controls must supply Viewpoint routing, never a native Qt fallback");
+inline void placeCursor(CursorHost *host, const QTextCursor &cursor) { host->setTextCursor(cursor); }
+inline void revealCursor(CursorHost *host) { host->ensureCursorVisible(); }
+inline void insertText(CursorHost *host, const QString &text) { host->insertPlainText(text); }
+} // namespace Rendering

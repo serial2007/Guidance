@@ -134,7 +134,7 @@ void clipLine(const QTextBlock &block, const QTextLayout &full, int offset, int 
 }
 }
 
-CodeScroll::CodeScroll(QTextEdit *view, bool &automaticLayout) : page(view), automatic(automaticLayout) {
+CodeScroll::CodeScroll(Rendering::BodyEdit *view, bool &automaticLayout) : page(view), automatic(automaticLayout) {
   connect(page->verticalScrollBar(), &QScrollBar::valueChanged, this, &CodeScroll::place);
   connect(page->horizontalScrollBar(), &QScrollBar::valueChanged, this, &CodeScroll::place);
   connect(page, &QTextEdit::cursorPositionChanged, this, &CodeScroll::followCursor);

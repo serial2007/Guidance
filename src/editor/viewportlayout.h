@@ -158,14 +158,12 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
         }
         line.setLeadingIncluded(true);
         line.setLineWidth(measured.width());
-        // With no glyphs, Qt takes ascent from the underlying document
-        // font even with a projected size in its format ranges. Align that
-        // caret-only line to the measured baseline without editing the
-        // paragraph separator. Nonempty lines must match intrinsically.
-        auto point = measured.position();
-        if (b.length() == 1 && !line.textLength() && native->preeditAreaText().isEmpty())
-          point.ry() += measured.ascent()-line.ascent();
-        line.setPosition(point);
+        // The measured leaf owns the baseline. Qt may use another ascent
+        // for the native caret line (fallback fonts, code, inline objects
+        // or an empty separator). Preserve the exact same baseline even
+        // when those two ascents differ by a fraction of a physical pixel.
+        // Breaks and baselines must still agree exactly before publication.
+        line.setPosition({measured.x(), measured.y()+measured.ascent()-line.ascent()});
         if (line.textStart() != measured.textStart() || line.textLength() != measured.textLength() ||
             line.y()+line.ascent() != measured.y()+measured.ascent()) {
           matches = false;
@@ -202,6 +200,15 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     else
       emit update();
     return true;
+  }
+  // A local projection changes the estimated document prefix even for
+  // a marker-only edit. Qt still owns the old scrollbar value. Recompute
+  // the window about its logical anchor at the SAME track coordinate or
+  // the next paint will interpret that difference as a user scroll.
+  bool restoreWindow(QSize size) {
+    if (offset && !anchor.isNull())
+      return pin(size, anchor.position(), anchorY, offset);
+    return seek(size, offset);
   }
   template<class Prepare> bool present(QSize size, Prepare prepare, int requestedScroll = -1) {
     if (publishing || size.isEmpty())
@@ -253,7 +260,7 @@ protected:
       QScopedValueRollback<bool> editing(localEdit, !geometry && pendingRevision == document()->revision());
       pendingRevision = -1;
       if (geometry ? flow.geometryChanged(position, added) : flow.changed(position, added)) {
-        if (offset && !anchor.isNull() ? pin(viewport, anchor.position(), anchorY) : seek(viewport, 0))
+        if (restoreWindow(viewport))
           return;
       }
       // A transient mismatch (e.g. an edit block ending during IME)
@@ -280,6 +287,11 @@ public:
   bool current() const { return ready && flow.current() && flow.metricsCurrent(); }
   quint64 frameGeneration() const { return generation; }
   bool updating() const { return publishing; }
+  // A cursor can be updated before the outermost edit block notifies Qt.
+  // No geometry from that revision has been released to the text control.
+  bool pendingEdit() const {
+    return !publishing && flow.bound() && (pendingRevision >= 0 || !flow.current());
+  }
   void setStyle(FlowStyle style) {
     // All surfaces sharing this layout lose the old geometry immediately.
     // bind() still decides which measured leaves can be reused.
@@ -288,13 +300,12 @@ public:
   bool reproject(QSize size) {
     if (publishing || size.isEmpty()) return false;
     flow.invalidateMetrics();
-    return offset && !anchor.isNull() ? pin(size, anchor.position(), anchorY, offset)
-                                      : seek(size, offset);
+    return restoreWindow(size);
   }
   bool refreshComposition(int block) {
     if (!ready || publishing || !flow.refreshRow(block))
       return false;
-    return offset && !anchor.isNull() ? pin(viewport, anchor.position(), anchorY) : seek(viewport, 0);
+    return restoreWindow(viewport);
   }
   QFont readingFont(const QTextCursor &c) const {
     const auto row = flow.row(c.blockNumber());

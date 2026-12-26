@@ -73,6 +73,14 @@ class QMarkdownTextEdit : public QPlainTextEdit {
     static bool isValidUrl(const QString &urlString);
     void resetMouseCursor() const;
     QTextCursor cursorForPosition(const QPoint &position) const;
+    // QPlainTextEdit exposes nonvirtual cursor operations. Keep native
+    // defaults, but let embedded editors route internal commands as well.
+    virtual void setTextCursor(const QTextCursor &cursor) {
+        QPlainTextEdit::setTextCursor(cursor);
+    }
+    virtual void ensureCursorVisible() {
+        QPlainTextEdit::ensureCursorVisible();
+    }
     void setReadOnly(bool ro);
     void doSearch(QString &searchText,
                   QPlainTextEditSearchWidget::SearchMode searchMode =
@@ -100,6 +108,7 @@ class QMarkdownTextEdit : public QPlainTextEdit {
     QString toPlainText() const;
 
    public Q_SLOTS:
+    virtual void selectAll() { QPlainTextEdit::selectAll(); }
     void duplicateText();
     void setText(const QString &text);
     void setPlainText(const QString &text);
@@ -113,6 +122,7 @@ class QMarkdownTextEdit : public QPlainTextEdit {
     void setLineNumberEnabled(bool enabled);
 
    protected:
+    virtual void scrollByLines(int delta);
     QTextCursor _textCursor;
     MarkdownHighlighter *_highlighter = nullptr;
     bool _highlightingEnabled;

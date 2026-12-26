@@ -1,5 +1,6 @@
 #pragma once
 #include "editor/choicebox.h"
+#include "editor/cursorhost.h"
 #include "storage/imagefiles.h"
 #include "storage/preferences.h"
 #include "document/markdown.h"
@@ -261,7 +262,7 @@ inline void applyInterfaceStyle(const QString &key) {
 }
 
 class Formatting {
-  QTextEdit *page;
+  Rendering::BodyEdit *page;
   ImageFiles &imageFiles;
   static QSpinBox *number(int low, int high, int value, QString suffix = {}) {
     auto *box = new QSpinBox;
@@ -316,7 +317,7 @@ public:
   static QString saveAsset(const QImage &image, const QUrl &baseUrl = {}) {
     return storeImage(image, baseUrl);
   }
-  Formatting(QTextEdit *view, ImageFiles &files) : page(view), imageFiles(files) {}
+  Formatting(Rendering::BodyEdit *view, ImageFiles &files) : page(view), imageFiles(files) {}
 
   static QColor textColor(bool highlight) {
     const QColor color(preferences().value(highlight ? "highlightColor" : "fontColor").toString());
@@ -662,7 +663,7 @@ public:
       }
     }
     edit.endEditBlock();
-    page->setTextCursor(original);
+    Rendering::placeCursor(page, original);
     if (!original.hasSelection())
       page->mergeCurrentCharFormat(font);
   }
@@ -913,12 +914,12 @@ public:
     page->viewport()->update();
   }
 
-  static void restoreSelection(QTextEdit *page, const QTextCursor &original) {
+  static void restoreSelection(Rendering::BodyEdit *page, const QTextCursor &original) {
     QTextCursor restored = page->textCursor();
     restored.setPosition(original.anchor());
     if (original.hasSelection())
       restored.setPosition(original.position(), QTextCursor::KeepAnchor);
-    page->setTextCursor(restored);
+    Rendering::placeCursor(page, restored);
   }
 
   static int chineseIndentWidth(const QTextEdit *page, const QTextBlock &block) {
@@ -1808,7 +1809,7 @@ public:
       format.clearProperty(ImageMeta::WantedHeight);
     }
     target.insertImage(format);
-    page->setTextCursor(target);
+    Rendering::placeCursor(page, target);
   }
 
   void insertPastedImage(const QImage &image) {
@@ -1830,7 +1831,7 @@ public:
     target.beginEditBlock();
     target.insertImage(format);
     target.endEditBlock();
-    page->setTextCursor(target);
+    Rendering::placeCursor(page, target);
   }
 
   void table(bool pure = false) {
@@ -1903,7 +1904,7 @@ public:
     }
     Markdown::layoutTable(table, widths, padding->value());
     cursor.endEditBlock();
-    page->setTextCursor(table->cellAt(0, 0).firstCursorPosition());
+    Rendering::placeCursor(page, table->cellAt(0, 0).firstCursorPosition());
     page->setFocus();
   }
 };

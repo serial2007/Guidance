@@ -1,5 +1,7 @@
 #pragma once
 #include "editor/choicebox.h"
+#include "editor/cursorhost.h"
+#include "editor/documentprogress.h"
 #include "editor/blocksummary.h"
 #include "editor/batchprogress.h"
 #include "editor/formattoolbar.h"
@@ -126,7 +128,7 @@ private:
         office->sync();
       }
   }
-  QTextEdit *page;
+  Rendering::BodyEdit *page;
   Formatting *formatting;
   QMenuBar *menus = new GuidanceMenuBar;
   FlowToolBar *standard = new FlowToolBar("常用");
@@ -814,7 +816,7 @@ private:
           return;
         }
       }
-      page->insertPlainText(content);
+      Rendering::insertText(page, content);
       return;
     }
     if (suffix.startsWith("htm")) {
@@ -829,7 +831,7 @@ private:
       return;
     }
     if (insertSource) {
-      page->insertPlainText(content);
+      Rendering::insertText(page, content);
       if (reflowPage)
         reflowPage();
       return;
@@ -838,7 +840,7 @@ private:
       if (insertCodeBlock)
         insertCodeBlock(content, codeLanguage);
       else
-        page->insertPlainText(content);
+        Rendering::insertText(page, content);
       if (reflowPage)
         reflowPage();
       return;
@@ -953,23 +955,29 @@ public:
     // Clone the entire logical document, including all offscreen frames.
     // Only the clone owns a native paper layout. Pending formula estimates
     // and line boxes from the viewport are deliberately not copied.
+    DocumentProgress::Scope progress("正在准备导出内容…", 4);
     auto copy = Markdown::cloneDocument(doc);
+    progress.set(1);
     copy->setBaseUrl(doc->baseUrl());
     copy->setProperty("guidanceZoomFactor", ZoomMeta::factor(doc));
     copy->setProperty("guidanceBasePoints", doc->property("guidanceBasePoints"));
     ExportLayout::resetCanvas(copy.get());
     copy->setLayoutEnabled(true);
     FormulaLayout::align(copy.get());
+    progress.set(2);
     if (target == ExportTarget::Pdf)
       new ExportLayout::PdfImages(copy->documentLayout());
     else
       Formula::embedForExport(copy.get(), target == ExportTarget::Html);
+    progress.set(3);
     prepareExportResources(copy.get(), target);
     return copy;
   }
   static bool printPdfScaled(const QTextDocument *doc, QPagedPaintDevice &pdf, double scale,
                              QList<PdfOutline::Mark> *marks = nullptr) {
+    DocumentProgress::Scope progress("正在准备分页…", 2);
     auto copy = exportDocument(doc, ExportTarget::Pdf);
+    progress.set(1);
     const int dpi = pdf.logicalDpiY();
     const QRectF pagePixels = pdf.pageLayout().paintRectPixels(dpi);
     const qreal pageW = qMax(1.0, pagePixels.width());
@@ -991,6 +999,7 @@ public:
                          qFloor((pageH - 2 * margin) / combinedY * 64) / 64.);
     ExportLayout::paginate(copy.get(), pageDoc);
     const int pageCount = copy->pageCount();
+    progress.phase("正在输出页面…", pageCount);
     if (marks) {
       const auto headings = Markdown::headings(copy.get());
       const auto height = pdf.pageLayout().fullRectPoints().height();
@@ -1012,6 +1021,7 @@ public:
     QAbstractTextDocumentLayout::PaintContext ctx;
     ctx.palette.setColor(QPalette::Text, Qt::black);
     for (int i = 0; i < pageCount; ++i) {
+      progress.set(i);
       if (!ranges.isEmpty() && !ranges.contains(i + 1))
         continue;
       if (!first && !pdf.newPage())
@@ -1067,19 +1077,24 @@ public:
       QMessageBox::warning(this, "导出失败", "文件正在使用或不可写：\n" + name);
       return;
     }
+    DocumentProgress::Scope progress("正在导出文档…", 4, this);
     const bool formatted = type == "html" || type == "odt" || type == "pdf";
     auto source = formatted && sourceForExport ? sourceForExport() : nullptr;
     auto *doc = source ? source.get() : page->document();
+    progress.set(1);
     std::unique_ptr<QTextDocument> copy;
     if (type == "html" || type == "odt") {
       copy = exportDocument(doc, type == "html" ? ExportTarget::Html : ExportTarget::Odt);
       doc = copy.get();
     }
     if (type == "pdf") {
-      if (!exportPdf(doc, name, printer().pageLayout(), pdfScale, stem))
+      const bool ok = exportPdf(doc, name, printer().pageLayout(), pdfScale, stem);
+      progress.close();
+      if (!ok)
         QMessageBox::warning(this, "导出失败", name);
       return;
     }
+    progress.set(2);
     QSaveFile file(name);
     bool ok = file.open(QIODevice::WriteOnly);
     if (ok && type == "odt") {
@@ -1089,13 +1104,17 @@ public:
       QByteArray data;
       QBuffer buffer(&data);
       QTextDocumentWriter writer(&buffer, "ODF");
-      ok = writer.write(doc) && file.write(data) == data.size();
+      ok = writer.write(doc);
+      progress.set(3);
+      if (ok) ok = file.write(data) == data.size();
     } else if (ok) {
       QString result = type == "html" ? Ruby::toHtml(doc) : exportText(type == "md");
       if (type == "html") {
         result.replace("</head>", "<style>" + ImageMeta::exportCss + "</style></head>");
         QMimeDatabase mimeDb;
-        for (auto b = doc->begin(); b.isValid(); b = b.next())
+        DocumentProgress::Scope resources("正在嵌入图片…", doc->blockCount(), this);
+        for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+          if (!(b.blockNumber() % 128)) resources.set(b.blockNumber());
           for (auto i = b.begin(); !i.atEnd(); ++i) {
             auto format = i.fragment().charFormat();
             if (!format.isImageFormat())
@@ -1119,11 +1138,15 @@ public:
                            "src=\"data:" + mime + ";base64," +
                                QString::fromLatin1(bytes.toBase64()) + "\"");
           }
+        }
       }
+      progress.set(3);
       auto bytes = result.toUtf8();
       ok = file.write(bytes) == bytes.size();
     }
-    if (!ok || !file.commit())
+    ok = ok && file.commit();
+    progress.close();
+    if (!ok)
       QMessageBox::warning(this, "导出失败", file.errorString());
   }
   bool selectionOnly() const { return !crossFiles->isChecked() && searchScope->currentIndex() == 1; }
@@ -1373,9 +1396,7 @@ public:
       const auto value = replacement->text();
       prepareMatches(plan, value, [](int) { return true; });
       applyMatches(c, plan, value);
-      setActiveCursor(c);
-      if (centerActive)
-        centerActive();
+      jumpActive(c);
       replaced = true;
     }
     const auto boundary = [&] { return backwards ? lastPosition() : firstPosition(); };
@@ -1417,9 +1438,7 @@ public:
         notice << "找不到：" + needle;
     }
     if (!hit.isNull()) {
-      setActiveCursor(hit);
-      if (centerActive)
-        centerActive();
+      jumpActive(hit);
     }
     searchNotice->setText(notice.join(" · "));
   }
@@ -1981,7 +2000,7 @@ public:
       return;
     QTextCursor destination(target);
     destination.setPosition(target.position() + qMin(column.value(), target.length()) - 1);
-    setActiveCursor(destination);
+    jumpActive(destination);
     focusActive();
   }
 
@@ -2021,6 +2040,11 @@ public:
     for (auto *button : {grammarPrevious, grammarNext, grammarCollapse})
       button->setVisible(expanded);
   }
+  void showGrammarFailure(const QString &reason) {
+    showGrammarCount(0, "语法检查：失败");
+    grammarStatus->setToolTip(reason + QStringLiteral("。点击重试"));
+    grammarOff = true;
+  }
   void showGrammarCount(int count, const QString &status = {}) {
     grammarOff = count < 0;
     if (grammarOff)
@@ -2030,12 +2054,12 @@ public:
     grammarStatus->setText(grammarOff ? QStringLiteral("语法检查：关") :
                            status.isEmpty() ? QString("语法检查：%1 处").arg(count) : status);
     grammarStatus->setToolTip(grammarOff ? (grammarAvailable ? "点击开启语法检查" : "") :
-                                         "点击展开导航并跳到下一处，右键设置语法检查");
+                                         "检查当前视口及附近段落。点击跳到下一处，右键设置语法检查");
   }
   std::function<QTextDocument *()> activeDocument;
   std::function<QTextCursor()> activeCursor;
-  std::function<void(const QTextCursor &)> setActiveCursor;
-  std::function<void()> focusActive, selectAllActive, centerActive;
+  std::function<void(const QTextCursor &)> setActiveCursor, jumpActive;
+  std::function<void()> focusActive, selectAllActive;
   std::function<void(bool)> setPlainEditing;
   std::function<void(const QString &, const QString &)> insertCodeBlock;
   std::function<void(bool)> setFitLargeImages, setFitLargeTables, setSourceNumbers;
@@ -2089,7 +2113,7 @@ public:
       preferences().setValue("bar/" + it.key()->windowTitle(), shown);
     }
   }
-  explicit Office(QTextEdit *p, Formatting *f) : page(p), formatting(f) {
+  explicit Office(Rendering::BodyEdit *p, Formatting *f) : page(p), formatting(f) {
     family->installEventFilter(this);
     family->beforeOpen = [this] {
       if (recentFontsChanged || pendingCodeFonts)
@@ -2928,15 +2952,15 @@ public:
     decorate(commands["表格"], "insert-table");
     decorate(commands["分隔线"], "insert-horizontal-rule");
     insert->addAction("日期", this, [this] {
-      page->insertPlainText(QDate::currentDate().toString(Qt::ISODate));
+      Rendering::insertText(page, QDate::currentDate().toString(Qt::ISODate));
     });
     insert->addAction("时间", this, [this] {
-      page->insertPlainText(QTime::currentTime().toString("HH:mm:ss"));
+      Rendering::insertText(page, QTime::currentTime().toString("HH:mm:ss"));
     });
     auto *symbols = insert->addMenu("符号");
     for (auto s : QString("℃°±×÷≈≠≤≥∞∑√π∫→←·©®™§①②③"))
       symbols->addAction(QString(s), this,
-                         [this, s] { page->insertPlainText(QString(s)); });
+                         [this, s] { Rendering::insertText(page, QString(s)); });
     insert->addSeparator();
     insert->addAction(commands["分隔线"]);
     pureDisabledActions << insert->addAction("分页符", this, [this] {

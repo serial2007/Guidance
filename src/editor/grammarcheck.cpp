@@ -1,10 +1,10 @@
 #include "editor/grammarcheck.h"
+#include "editor/cursorhost.h"
 #ifndef Q_MOC_RUN
 #include "document/markdown.h"
 #include "storage/appcache.h"
 #endif
 #include <QHash>
-#include <QElapsedTimer>
 #include <QFutureWatcher>
 #include <QProcess>
 #include <QtConcurrent/QtConcurrentRun>
@@ -57,7 +57,7 @@ QList<Issue> Exclusions::filter(const QList<Issue> &issues) {
   return visible;
 }
 
-void Exclusions::addActions(QMenu &menu, QTextEdit *page, const Issue &issue) {
+void Exclusions::addActions(QMenu &menu, Rendering::BodyEdit *page, const Issue &issue) {
   const auto rule = issue.rules.isEmpty() ? issue.message : issue.rules.firstKey();
   QTextCursor range(page->document());
   range.setPosition(issue.start);
@@ -74,7 +74,7 @@ void Exclusions::addActions(QMenu &menu, QTextEdit *page, const Issue &issue) {
       else
         range.insertText(replacement);
       range.endEditBlock();
-      page->setTextCursor(range);
+      Rendering::placeCursor(page, range);
       page->setFocus();
     });
     auto font = menu.font();
@@ -394,10 +394,7 @@ signals:
   void ready(quint64 request, const QList<GrammarCheck::Issue> &issues, const QString &error);
 };
 
-Engine::Engine() {
-  snapshotTimer.setSingleShot(true);
-  connect(&snapshotTimer, &QTimer::timeout, this, &Engine::snapshot);
-}
+Engine::Engine() = default;
 
 Engine::~Engine() {
   stop();
@@ -407,17 +404,14 @@ Engine::~Engine() {
 
 void Engine::stop() {
   cancel(true);
-  full = true;
-  dirty.clear();
+  window.reset();
+  dirty = true;
   results.clear();
 }
 
 void Engine::cancel(bool clearCache) {
-  if (!running && !clearCache)
-    return;
+  if (!running && !clearCache) return;
   running = false;
-  snapshotTimer.stop();
-  block = {};
   ++generation;
   if (worker) {
     worker->current = generation;
@@ -425,156 +419,60 @@ void Engine::cancel(bool clearCache) {
   }
 }
 
-static void appendProse(QString &text, const QTextBlock &block, int base) {
-  if (Markdown::code(block))
-    return;
-  for (auto it = block.begin(); !it.atEnd(); ++it) {
-    const auto frag = it.fragment();
-    if (frag.charFormat().fontFixedPitch())
-      continue;
-    text.resize(frag.position() - base, '\n');
-    text += frag.text();
-  }
-}
-
-static bool sameProse(const QTextBlock &a, const QTextBlock &b) {
-  if (!a.isValid() || a.length() != b.length())
-    return false;
-  QString before, after;
-  appendProse(before, a, a.position());
-  appendProse(after, b, b.position());
-  return before == after;
-}
-
-void Engine::edited(QTextDocument *doc, int pos, int removed, int added, const QTextBlock &old) {
+void Engine::edited(const Rendering::ProseChange &change) {
   cancel();
-  if (full)
-    return;
-  const auto first = doc->findBlock(pos);
-  const auto last = doc->findBlock(qMin(pos + added, doc->characterCount() - 1));
-  if (!first.isValid() || !last.isValid() || pos + added > doc->characterCount()) {
-    full = true;
-    dirty.clear();
-    results.clear();
-    return;
-  }
-  const int delta = added - removed;
-  int start = first.position(), end = last.position() + last.length();
-  // Qt reports whole paragraphs when a split/join also changes their format.
-  // Compare the affected edges with the pre-edit undo mirror, including code
-  // exclusions, before discarding any diagnostics.
-  if (old.isValid() && old.position() == start && sameProse(old, first))
-    start += first.length();
-  if (old.isValid() && start <= last.position() && start <= last.position() - delta) {
-    const auto tail = old.document()->findBlock(last.position() - delta);
-    if (tail.isValid() && tail.position() == last.position() - delta && sameProse(tail, last))
-      end = last.position();
-  }
-  const int oldEnd = end - delta;
-  auto lower = [this](int p) {
-    return std::lower_bound(results.cbegin(), results.cend(), p,
-                            [](const Issue &item, int at) { return item.start < at; }) - results.cbegin();
-  };
-  const auto from = lower(start), to = lower(oldEnd);
-  if (to > from)
-    results.remove(from, to - from);
-  if (delta)
-    for (auto i = from; i < results.size(); ++i) {
-      results[i].start += delta;
-      results[i].end += delta;
-    }
-
-  // Keep disjoint edits separate across the debounce interval. An interrupted
-  // request stays dirty until its results have actually reached the editor.
-  QList<Passage> next;
-  auto append = [&](int a, int b) {
-    if (a >= b || (b - a == 1 && doc->findBlock(a).length() == 1))
-      return;
-    if (!next.isEmpty() && a <= next.last().end)
-      next.last().end = qMax(next.last().end, b);
-    else
-      next.append(Passage{a, b, {}});
-  };
-  for (const auto &part : std::as_const(dirty))
-    if (part.start < start)
-      append(part.start, qMin(part.end, start));
-  append(start, end);
-  for (const auto &part : std::as_const(dirty))
-    if (part.end > oldEnd)
-      append(qMax(part.start, oldEnd) + delta, part.end + delta);
-  dirty.swap(next);
+  dirty = true;
+  // Only the last authorized window is resident. A cut, a paste or a series
+  // of disjoint edits cannot grow a queue of offscreen passages to check.
+  results.removeIf([&](const Issue &item) {
+    return item.end > change.start && item.start < change.oldEnd;
+  });
+  if (change.delta)
+    for (auto &item : results)
+      if (item.start >= change.oldEnd) {
+        item.start += change.delta;
+        item.end += change.delta;
+      }
 }
 
-void Engine::check(QTextDocument *doc, const QString &tag, bool disk, bool force) {
+void Engine::check(const Rendering::ProseWindow &next, const QString &tag, bool disk, bool force) {
+  if (!next.current()) return;
+  const bool reset = force || language != tag || useDisk != disk || !window || !window->sameDocument(next);
+  if (!reset && window->same(next) && (running || !dirty)) return;
   cancel();
-  if (full || force || language != tag || disk != useDisk) {
-    full = true;
+  if (reset)
     results.clear();
-    dirty = {{0, doc->characterCount(), {}}};
-  }
-  if (dirty.isEmpty())
-    return;
+  else
+    results.removeIf([&](const Issue &issue) { return issue.start < next.begin() || issue.end > next.limit(); });
+  window = next;
   language = tag;
   useDisk = disk;
-  rebuild = force;
-  running = true;
-  passage = 0;
-  block = doc->findBlock(dirty.first().start);
-  snapshot();
-}
-
-void Engine::snapshot() {
-  // QTextDocument is GUI-owned. Yield between short slices, preserving offsets
-  // even for skipped fences, table delimiters and embedded formula objects.
-  QElapsedTimer budget;
-  budget.start();
-  while (passage < dirty.size() && block.isValid()) {
-    auto &part = dirty[passage];
-    if (block.position() == part.start)
-      part.text.clear();
-    appendProse(part.text, block, part.start);
-    if (block.position() + block.length() < part.end)
-      block = block.next();
-    else if (++passage < dirty.size())
-      block = block.document()->findBlock(dirty.at(passage).start);
-    else
-      block = {};
-    if (budget.elapsed() >= 2) {
-      snapshotTimer.start(0);
-      return;
-    }
-  }
-  submit();
-}
-
-void Engine::submit() {
+  running = dirty = true;
+  ++generation;
   if (!worker) {
     worker = new Worker;
     worker->moveToThread(&thread);
     connect(&thread, &QThread::finished, worker, &QObject::deleteLater);
     connect(worker, &Worker::ready, this, [this](quint64 request, const QList<Issue> &items, const QString &error) {
-      if (request != generation)
-        return;
+      if (request != generation || !running) return;
       running = false;
-      if (error.isEmpty()) {
-        full = false;
-        dirty.clear();
-        if (!items.isEmpty()) {
-          const auto count = results.size();
-          results.append(items);
-          if (count)
-            std::inplace_merge(results.begin(), results.begin() + count, results.end(),
-                               [](const Issue &a, const Issue &b) { return a.start < b.start; });
-        }
+      if (!window || !window->current()) {
+        if (invalidated) invalidated();
+        return;
       }
-      if (finished)
-        finished(error);
+      if (error.isEmpty()) {
+        dirty = false;
+        results = items;
+      }
+      if (finished) finished(error);
     });
     thread.start(QThread::LowPriority);
   }
   worker->current = generation;
-  QMetaObject::invokeMethod(worker, [w = worker, request = generation, parts = dirty, tag = language, disk = useDisk, force = rebuild] {
-    w->check(request, parts, tag, disk, force);
+  // No document, block, live cursor or per-window Qt object crosses threads.
+  const Passage part{next.begin(), next.limit(), next.text()};
+  QMetaObject::invokeMethod(worker, [w = worker, request = generation, part, tag, disk, force] {
+    w->check(request, {part}, tag, disk, force);
   }, Qt::QueuedConnection);
 }
 

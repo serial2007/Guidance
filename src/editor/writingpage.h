@@ -55,15 +55,8 @@ inline bool exitEmptyTabLine(QTextCursor &cursor, const QString &indent) {
   return true;
 }
 
-// Qt scrolls to expose the whole caret when placing it or setting a range.
-// Restore synchronously, before the next pointer event is hit-tested.
-inline auto keepTextView(QAbstractScrollArea *edit) {
-  auto *h = edit->horizontalScrollBar();
-  auto *v = edit->verticalScrollBar();
-  return qScopeGuard([h, v, x = h->value(), y = v->value()] {
-    h->setValue(x);
-    v->setValue(y);
-  });
+template<class Edit> auto keepTextView(Edit *edit) {
+  return edit->viewpoint().keepTrack();
 }
 
 namespace EditorInput {
@@ -254,8 +247,7 @@ struct ResizeAnchor {
   }
 };
 
-class WritingPage : public QTextEdit {
-  Rendering::viewpoint surface{*this};
+class WritingPage : public Rendering::ViewportControl<QTextEdit> {
   bool changingWindow = false;
   bool windowCheckPending = false;
   double windowFactor = 0;
@@ -743,8 +735,11 @@ class WritingPage : public QTextEdit {
       viewport()->update();
       return;
     }
-    ZoomMeta::setDisplayImageSize(format, newW, newH,
-                                  ZoomMeta::factor(document()));
+    // The grip moves in viewport pixels. A projected zoom can differ
+    // from the live document's scale until the next native layout.
+    const double documentScale = ZoomMeta::factor(document());
+    const double toDocument = documentScale / surface.displayZoom();
+    ZoomMeta::setDisplayImageSize(format, newW * toDocument, newH * toDocument, documentScale);
     format.setProperty(ImageMeta::ExplicitSize, 2);
     format.clearProperty(ImageMeta::WantedWidth);
     format.clearProperty(ImageMeta::WantedHeight);
@@ -972,6 +967,7 @@ public:
   std::function<void(Rendering::BlockRange)> afterPaste;
   std::function<void()> formatAsMarkdown;
   std::function<void(QMenu &, int)> grammarMenu;
+  std::function<void(Rendering::BlockRange)> visibleRowsChanged;
   std::function<void(QMenu &, int, const QString &)> linkMenu;
   std::function<void(QMenu &, const QPoint &)> readingMenu;
   SourceEdit::InputRange inputRange;
@@ -997,8 +993,8 @@ public:
   std::function<void(QTextBlock)> enforceListMarkerFonts;
   std::function<void()> afterUndoRedo;
   std::function<void()> leaveInline;
-  const Rendering::viewpoint &viewpoint() const { return surface; }
-  QTextCursor cursorForPosition(const QPoint &pos) const { return surface.hit(pos); }
+  // 逻辑位置可先提交，只有本帧有效的几何才能驱动滚动。
+  bool canMoveCaret() const override { return !changingWindow && !resizing && !reflowing && !history.automatic; }
   WritingPage() {
     codeScroll.refreshWindow = [this] { recoverWindow(); };
     setPaperPalette(this);
@@ -1058,16 +1054,7 @@ public:
         viewport()->update(caretBounds);
       // A programmatic jump can arrive through a QTextEdit pointer.
       // Resolve only a collapsed caret, never either end of a selection.
-      if (surface.windowed() && !surface.publishing() && !changingWindow &&
-          !resizing && !reflowing && !history.automatic) {
-        const auto c = textCursor();
-        const auto rows = surface.visibleBlocks();
-        if (!c.hasSelection() && rows.first < rows.end && !rows.contains(c.blockNumber())) {
-          QScopedValueRollback<bool> moving(changingWindow, true);
-          if (surface.pin(c.position(), viewport()->height()/2))
-            viewport()->update();
-        }
-      }
+      surface.prepareCaret(textCursor(), canMoveCaret());
       upstreamCursorPosition = -1;
       caretTimer.stop();
       caretOn = true;
@@ -1109,8 +1096,8 @@ public:
     alignBodyBaselines(cursor.block());
     const int target = qRound(Rendering::anchored(bar->value(), cursorRect(cursor).top(), y));
     if (target > bar->maximum())
-      bar->setMaximum(target);
-    bar->setValue(target);
+      surface.setTrackLimit(target);
+    surface.scrollTo(target);
   }
   void alignToViewportCenter(const QTextCursor &cursor) {
     if (cursor.isNull())
@@ -1121,7 +1108,7 @@ public:
     auto *bar = horizontalScrollBar();
     if (bar->maximum() > bar->minimum()) {
       const int x = cursorRect(cursor).center().x();
-      bar->setValue(bar->value() + x - viewport()->width() / 2);
+      surface.scrollAcross(bar->value() + x - viewport()->width() / 2);
     }
   }
   void updateChineseIndents(Rendering::BlockRange rows = {}) {
@@ -1180,7 +1167,9 @@ public:
     if (!doc || doc->textWidth() <= 1)
       return;
     const bool fit = preferences().value("fitLargeImages", true).toBool();
-    const double factor = ZoomMeta::factor(doc);
+    // A leaf copied at the existing display scale does not need a font
+    // rescale, so its temporary document may have no zoom property.
+    const double factor = projection ? windowFactor : ZoomMeta::factor(doc);
     const int vpW = qMax(1, viewport()->width());
     const int side = desiredSideMargin(vpW);
     QList<Markdown::FormatChange> changes;
@@ -1515,11 +1504,11 @@ public:
       return {};
     return wrapEndCaretRect(cursor);
   }
-  QRect cursorRect(const QTextCursor &cursor) const {
+  QRect cursorRect(const QTextCursor &cursor) const override {
     const QRect wrapped = activeWrapCaretRect(cursor);
     return wrapped.isEmpty() ? surface.caret(cursor) : wrapped;
   }
-  QRect cursorRect() const {
+  QRect cursorRect() const override {
     const QRect wrapped = activeWrapCaretRect(textCursor());
     return wrapped.isEmpty() ? surface.caret(textCursor()) : wrapped;
   }
@@ -1567,6 +1556,21 @@ public:
     const auto selection = surface.selection();
     if (selection.rectangular())
       return area;
+    const auto span = selection.endpoints().ordered();
+    if (surface.windowed()) {
+      const auto rows = surface.visibleBlocks();
+      const int first = document()->findBlock(span.first).blockNumber();
+      const int last = document()->findBlock(span.end).blockNumber();
+      // QTextControl cannot invalidate the intervening lines when either
+      // endpoint has no layout. Keep the same visible ink as the painter,
+      // without laying out or walking the offscreen part of the selection.
+      if (first < rows.first || last >= rows.end) {
+        for (auto b = document()->findBlockByNumber(qMax(first, rows.first));
+             b.isValid() && b.blockNumber() < rows.end && b.position() < span.end; b = b.next())
+          MonoMetrics::addSelection(area, b, surface.caret(QTextCursor(b)).topLeft(), selection);
+        return area.intersected(viewport()->rect());
+      }
+    }
     // Qt repaints the intervening rows, but the two ends only extend to
     // the glyphs' natural line boxes. Both the tint and the inverted
     // selection cover the full row, including any extra line spacing.
@@ -1584,7 +1588,6 @@ public:
       if (line.isValid())
         MonoMetrics::addSelection(area, b, start, selection, line.lineNumber());
     };
-    const auto span = selection.endpoints().ordered();
     add(span.first);
     add(span.end - 1);
     return area.intersected(viewport()->rect());
@@ -2404,7 +2407,7 @@ public:
       configureWindow();
       surface.reproject();
       if (canvasLeft != oldCanvasLeft)
-        horizontalScrollBar()->setValue(canvasLeft);
+        surface.scrollAcross(canvasLeft);
       viewport()->update();
       return;
     }
@@ -2770,10 +2773,10 @@ public:
     if (forceFullRelayout)
       layoutTimer.start(0);
     if (L != oldCanvasLeft) {
-      horizontalScrollBar()->setValue(L);
+      surface.scrollAcross(L);
       QTimer::singleShot(0, this, [this] {
         if (!reflowing)
-          horizontalScrollBar()->setValue(canvasLeft);
+          surface.scrollAcross(canvasLeft);
       });
     }
     reflowing = false;
@@ -2796,8 +2799,10 @@ public:
     const bool scaled = resolveWindowSizes || !qFuzzyCompare(windowFactor, ZoomMeta::factor(document()));
     const int top = scaled ? qBound(4, qRound(line * 0.5), 20)
                            : qRound(document()->rootFrame()->frameFormat().topMargin());
-    const int bottom = scaled ? qMax(0, viewport()->height() - line)
-                              : qRound(document()->rootFrame()->frameFormat().bottomMargin());
+    // 滚动留白是当前窗口的几何，不能沿用导入时写入根框架的旧高度。
+    // 窗口缩小时旧留白可能超过整个视口，使滚到底后的末行落在屏幕上方。
+    // 仅更新末块的投影；不要为此改动正文根格式或使全部段落失效。
+    const int bottom = qMax(0, viewport()->height() - line);
     Rendering::FlowStyle style{windowFactor, side, top, bottom};
     if (scrollCode)
       style.retainRows = [this](Rendering::BlockRange rows) {
@@ -3979,7 +3984,7 @@ public:
   // Plain-text actions also enter through this API without a key event.
   // Supply the same insertion intent before Qt can combine the insertion
   // with earlier layout damage from zoom, links or inline objects.
-  void insertPlainText(const QString &text) {
+  void insertPlainText(const QString &text) override {
     const auto range = textCursor();
     if (!surface.windowed() || range.hasComplexSelection() || text.isEmpty())
       return QTextEdit::insertPlainText(text);
@@ -3993,6 +3998,7 @@ public:
     if (pasted.isEmpty())
       return false;
     auto c = textCursor();
+    const auto replacement = history.expectReplacement(c);
     const int start = c.selectionStart();
     const bool literalCode =
         Markdown::code(c.block()) || c.charFormat().fontFixedPitch();
@@ -4206,7 +4212,9 @@ public:
     mime = BatchProgress::preparePaste(this, mime, prepared);
     if (!mime)
       return;
-    const auto intent = inputRange.bind(textCursor(), !automaticReading);
+    const auto destination = textCursor();
+    const auto intent = inputRange.bind(destination, !automaticReading);
+    const auto replacement = history.expectReplacement(destination);
     if (!automaticReading || Markdown::code(textCursor().block()) || currentCharFormat().fontFixedPitch())
       return insertClipboard(mime, mode, origin);
     // Track what was actually inserted after parsing Markdown or rich text.
@@ -4763,9 +4771,18 @@ public:
     return false;
   }
 
-  void leaveCode(QTextBlock edge, bool before) {
+  void leaveCode(QTextBlock edge, bool before, bool removeEmptyLast = false) {
     if (!Markdown::code(edge))
       return;
+    QTextCursor transaction(edge);
+    if (removeEmptyLast) {
+      if (isReadOnly() || before || edge.length() != 1 ||
+          !Markdown::sameCodeBlock(edge, edge.previous()) || Markdown::sameCodeBlock(edge, edge.next()))
+        return;
+      transaction.beginEditBlock();
+      transaction.deletePreviousChar();
+      edge = transaction.block();
+    }
     auto adjacent = [&] { return before ? edge.previous() : edge.next(); };
     while (Markdown::sameCodeBlock(edge, adjacent()))
       edge = adjacent();
@@ -4785,7 +4802,7 @@ public:
       auto plain = Markdown::standardParagraphFormat(document());
       if (table)
         plain.setAlignment(edge.blockFormat().alignment());
-      target.beginEditBlock();
+      if (!removeEmptyLast) transaction.beginEditBlock();
       if (before) {
         const auto codeFormat = edge.blockFormat();
         auto codeChar = Markdown::textFormat(target.blockCharFormat());
@@ -4799,7 +4816,9 @@ public:
         target.movePosition(QTextCursor::EndOfBlock);
         target.insertBlock(plain, input);
       }
-      target.endEditBlock();
+    }
+    if (!sameContainer || removeEmptyLast) {
+      transaction.endEditBlock();
       reflowLayout();
     }
     setTextCursor(target);
@@ -5096,7 +5115,7 @@ public:
         }
       }
     }
-    if (event->matches(QKeySequence::SelectAll) && textCursor().currentTable()) {
+    if (event->matches(QKeySequence::SelectAll)) {
       selectAllInContext();
       event->accept();
       return;
@@ -5961,6 +5980,10 @@ public:
       layoutVisibleLines();
     }
     const auto frame = surface.prepare();
+    // 缩放、字体改变和重新排版可能露出新段落而不产生任何滚动事件。
+    // 这里只通知实际行范围；读文本和更新诊断必须在绘制完成后进行。
+    if (visibleRowsChanged && surface.current(frame) && !frame.rows.isEmpty())
+      visibleRowsChanged({frame.rows.first().number, frame.rows.last().number + 1});
     if (surface.windowed()) codeScroll.finishWindow(frame.blocks.first, frame.blocks.end);
     if (mayHaveObjects)
       refreshFormulaResources(frame);
@@ -6462,6 +6485,7 @@ public:
         QTextCursor taskCursor(block);
         taskCursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
         const auto taskIntent = inputRange.bind(taskCursor);
+        const auto format = history.expectFormat(taskCursor);
         QTextBlockFormat change;
         change.setMarker(block.blockFormat().marker() == Mark::Checked ? Mark::Unchecked
                                                                       : Mark::Checked);
@@ -6509,7 +6533,7 @@ public:
     // margin on every resize would mark the entire document as edited.
     const int line = QFontMetrics(document()->defaultFont()).lineSpacing();
     const auto bottom = document()->rootFrame()->frameFormat().bottomMargin();
-    verticalScrollBar()->setMaximum(qMax(0, scrollHeight - qRound(bottom) - qMin(line, viewport()->height())));
+    surface.setTrackLimit(scrollHeight - qRound(bottom) - qMin(line, viewport()->height()));
   }
   void updateScrollPastEnd() {
     auto format = document()->rootFrame()->frameFormat();
@@ -6525,8 +6549,10 @@ public:
     document()->rootFrame()->setFrameFormat(format);
   }
   void scrollContentsBy(int dx, int dy) override {
-    if (dy && !changingWindow && !resizing && !reflowing && !surface.publishing())
+    if (dy && !changingWindow && !resizing && !reflowing && !surface.publishing()) {
+      if (!surface.acceptScroll(dy)) return;
       resizeAnchor.cursor = {};
+    }
     QTextEdit::scrollContentsBy(dx, dy);
     if (!surface.windowed() || surface.publishing() || changingWindow || resizing || reflowing)
       return;
@@ -6555,10 +6581,10 @@ public:
     viewport()->update();
     return handled;
   }
-  void fitWindowToViewport() {
+  void fitWindowToViewport(int track = -1) {
     configureWindow();
     if (resizeAnchor.cursor.isNull() ? surface.seek(0)
-                                     : surface.pin(resizeAnchor.cursor.position(), resizeAnchor.y))
+                                     : surface.pin(resizeAnchor.cursor.position(), resizeAnchor.y, track))
       viewport()->update();
     else
       recoverWindow();
@@ -6584,8 +6610,9 @@ public:
     if (surface.windowed() && !changingWindow) {
       QScopedValueRollback<bool> moving(changingWindow, true);
       resizeAnchor.capture(this, contentOrigin());
+      const int track = event->oldSize().width() == event->size().width() ? verticalScrollBar()->value() : -1;
       QTextEdit::resizeEvent(event);
-      fitWindowToViewport();
+      fitWindowToViewport(track);
       return;
     }
     const auto previous = event->oldSize();
@@ -6602,7 +6629,7 @@ public:
     QTextEdit::resizeEvent(event);
     const auto size = viewport()->size();
     updateScrollRange();
-    verticalScrollBar()->setValue(scroll);
+    surface.scrollTo(scroll);
     if (previous.height() != size.height())
       spacedAt = -1;
     if (!rewrap || previous.width() == size.width())

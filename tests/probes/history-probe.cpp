@@ -139,8 +139,67 @@ static void deferredEdits() {
   }
 }
 
+static void closedListHistory() {
+  Rendering::ViewportControl<QTextEdit> view;
+  view.setPlainText("outside\nparagraph\ntail");
+  auto *doc = view.document();
+  auto *outside = QTextCursor(doc->begin()).createList(QTextListFormat::ListDisc);
+  UndoHistory history;
+  history.bind(doc);
+  auto baseline = history.deferredBaseline();
+  const auto *mirror = history.beforeEdit().get();
+  const auto original = doc->toPlainText();
+  auto edit = QTextCursor(doc->findBlockByNumber(1));
+  edit.movePosition(QTextCursor::EndOfBlock);
+  edit.beginEditBlock();
+  edit.insertText(" leading");
+  edit.insertBlock();
+  auto numbered = QTextListFormat();
+  numbered.setStyle(QTextListFormat::ListDecimal);
+  numbered.setNumberSuffix(")");
+  edit.createList(numbered);
+  edit.insertText("one");
+  edit.insertBlock();
+  QTextCharFormat strong;
+  strong.setFontWeight(QFont::Bold);
+  edit.insertText("two", strong);
+  edit.insertBlock(QTextBlockFormat(), QTextCharFormat());
+  edit.createList(QTextListFormat::ListDisc);
+  auto task = edit.blockFormat();
+  task.setMarker(QTextBlockFormat::MarkerType::Unchecked);
+  edit.setBlockFormat(task);
+  edit.insertText("task");
+  edit.insertBlock(QTextBlockFormat(), QTextCharFormat());
+  edit.insertText("final");
+  edit.endEditBlock();
+  const auto changed = doc->toPlainText();
+  auto verify = [&](const QTextDocument *d) {
+    const auto one = d->findBlockByNumber(2), two = one.next(), task = two.next();
+    check(d->toPlainText() == changed && one.textList() && one.textList() == two.textList() &&
+          one.textList()->count() == 2 && one.textList()->format().numberSuffix() == ")" &&
+          d->find("two").charFormat().fontWeight() == QFont::Bold, "restore numbering and styled text");
+    check(task.textList() && task.textList() != one.textList() && task.textList() != d->begin().textList() &&
+          task.blockFormat().marker() == QTextBlockFormat::MarkerType::Unchecked &&
+          !one.previous().textList() && !task.next().textList(), "preserve independent list and prose boundaries");
+    check(!EditHistory::closedRun(one, 1) && !EditHistory::closedRun(two, 2) &&
+          EditHistory::closedRun(one, 3), "reject partial lists at either end");
+  };
+  for (int i = 0; i < 2; ++i) {
+    verify(doc);
+    verify(mirror);
+    check(history.beforeEdit().get() == mirror, "keep local history in the original mirror");
+    check(history.step(&view, false), "undo local list creation");
+    check(doc->toPlainText() == original && history.beforeEdit()->toPlainText() == original &&
+          doc->begin().textList() == outside && !doc->begin().next().textList(), "preserve untouched list");
+    check(history.step(&view, true), "redo local list creation");
+  }
+  verify(doc);
+  check(history.beforeEdit().get() == mirror && baseline()->toPlainText() == original,
+        "deferred baseline survives list undo and redo");
+}
+
 static void listHistory() {
-  QTextEdit view;
+  Rendering::ViewportControl<QTextEdit> view;
   auto *doc = view.document();
   QTextCursor cursor(doc);
   cursor.insertText("opening");
@@ -198,6 +257,7 @@ int run(int argc, char **argv) {
   sourceSplices();
   originSplices();
   deferredEdits();
+  closedListHistory();
   listHistory();
   preferences().setValue("undoLimit", 3);
   preferences().setValue("redoLimit", 2);

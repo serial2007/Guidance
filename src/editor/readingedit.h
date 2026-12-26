@@ -4,7 +4,7 @@
 
 // A native one-line editor owns the caret, IME composition, clipboard and
 // selection. No provisional text is inserted in the base document.
-class ReadingEdit final : public Rendering::OverlayWidget<QTextEdit, Rendering::Overlay::Layer::Reading> {
+class ReadingEdit final : public Rendering::OverlayWidget<Rendering::ViewportControl<QTextEdit>, Rendering::Overlay::Layer::Reading> {
   WritingPage *page;
   QList<QTextCursor> targets;
   int index = 0;

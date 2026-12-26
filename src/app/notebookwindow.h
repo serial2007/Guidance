@@ -3019,8 +3019,7 @@ class NotebookWindow : public QMainWindow {
             return;
           const auto cursor = librarySearch->locate(hit, text->editingCursor().document(), text->inSource());
           if (!cursor.isNull()) {
-            text->setEditingCursor(cursor);
-            text->centerEditingCursor();
+            text->locateActive(cursor);
           }
         });
       };
@@ -5609,7 +5608,7 @@ public:
         hit = pattern.find(cursor.document(), 0);
       if (hit.isNull())
         return Cli::fail("未找到文本。", 3);
-      text->setEditingCursor(hit);
+      text->locateActive(hit);
       return Cli::success({{"start", hit.selectionStart()}, {"end", hit.selectionEnd()},
                            {"selection", hit.selectedText()}});
     }

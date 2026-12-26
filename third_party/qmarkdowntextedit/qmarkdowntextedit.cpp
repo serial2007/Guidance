@@ -55,7 +55,7 @@ static const QByteArray _closingCharacters = QByteArrayLiteral(")]}>*\"'_~");
 
 namespace {
 
-bool handleBoundaryArrowNavigation(QPlainTextEdit *textEdit, QKeyEvent *event) {
+bool handleBoundaryArrowNavigation(QMarkdownTextEdit *textEdit, QKeyEvent *event) {
     // macOS reports arrow keys with Qt::KeypadModifier set, so ignore that bit
     if ((event->modifiers() & ~Qt::KeypadModifier) != Qt::NoModifier) {
         return false;
@@ -321,6 +321,11 @@ void QMarkdownTextEdit::adjustRightMargin() {
     layout()->setContentsMargins(margins);
 }
 
+void QMarkdownTextEdit::scrollByLines(int delta) {
+    auto *bar = verticalScrollBar();
+    bar->setSliderPosition(bar->sliderPosition() + delta);
+}
+
 bool QMarkdownTextEdit::eventFilter(QObject *obj, QEvent *event) {
     // qDebug() << event->type();
     if (event->type() == QEvent::KeyPress) {
@@ -496,15 +501,13 @@ bool QMarkdownTextEdit::eventFilter(QObject *obj, QEvent *event) {
                    keyEvent->modifiers().testFlag(Qt::ControlModifier) &&
                    !keyEvent->modifiers().testFlag(Qt::ShiftModifier)) {
             // scroll the page down
-            auto *scrollBar = verticalScrollBar();
-            scrollBar->setSliderPosition(scrollBar->sliderPosition() + 1);
+            scrollByLines(1);
             return true;
         } else if ((keyEvent->key() == Qt::Key_Up) &&
                    keyEvent->modifiers().testFlag(Qt::ControlModifier) &&
                    !keyEvent->modifiers().testFlag(Qt::ShiftModifier)) {
             // scroll the page up
-            auto *scrollBar = verticalScrollBar();
-            scrollBar->setSliderPosition(scrollBar->sliderPosition() - 1);
+            scrollByLines(-1);
             return true;
 #endif
         } else if (keyEvent->key() == Qt::Key_Return ||
@@ -2649,6 +2652,12 @@ void QMarkdownTextEdit::keyPressEvent(QKeyEvent *event) {
         event->key() != Qt::Key_Shift && event->key() != Qt::Key_Control &&
         event->key() != Qt::Key_Meta && event->key() != Qt::Key_Escape) {
         clearBlockSelection();
+    }
+
+    if (event->matches(QKeySequence::SelectAll)) {
+        selectAll();
+        event->accept();
+        return;
     }
 
     // Handle boundary arrow navigation here because Qt6 no longer reliably
