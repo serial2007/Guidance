@@ -17,7 +17,7 @@
 - 图鉴用 `main/资料/README.md` 或外部目录的首页定位。文档与同名子目录决定层级。CLI 使用返回的 `file` 路径，移动后重新定位。
 - 仅为非默认项创建 `assets/guidance/正文相对路径.json`。例如 `assets/guidance/专题/小节.md.json` 可以只包含 `{"version":"20261221","readOnly":true}`。清除最后一项时删除文件。禁止保存额外身份字段或顺序列表。
 - 默认按路径自然排序。仅手动移动项记录 `order`。同级名称唯一。跨平台默认换行为 LF，单行正文的 CRLF 偏好只记在本机缓存。
-- 文本为 UTF-8，保留已有 BOM 和换行，单个索引、正文或排版文件上限 64 MiB。Qt `CacheLocation` 下的 `formulas/`、`rollback/`、`locks/` 分别保存公式缓存、活动窗口的启动快照和本机写锁。写锁文件名是规范绝对路径（正斜杠，Windows 先 casefold）的 UTF-8 SHA-256 小写十六进制加 `.lock`，索引用 `notebook.json` 的路径。不要手删活动窗口的快照或锁。
+- 文本为 UTF-8，保留已有 BOM 和换行。Qt `CacheLocation` 下的 `formulas/`、`rollback/`、`locks/` 分别保存公式缓存、活动窗口的启动快照和本机写锁。写锁文件名是规范绝对路径（正斜杠，Windows 先 casefold）的 UTF-8 SHA-256 小写十六进制加 `.lock`，索引用 `notebook.json` 的路径。不要手删活动窗口的快照或锁。
 
 ## 正文与排版
 

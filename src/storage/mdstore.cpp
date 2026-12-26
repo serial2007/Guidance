@@ -2,6 +2,7 @@
 #include "storage/byteio.h"
 #include "document/edit.h"
 #include "storage/appcache.h"
+#include <limits>
 #include "document/document.h"
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -29,7 +30,7 @@ QByteArray hash(const QByteArray &bytes) {
 }
 bool readBytes(const QString &path, QByteArray &bytes, const ByteProgress &progress) {
   const QFileInfo info(path);
-  if (!info.isFile() || info.isSymLink() || info.size() > MaxBytes)
+  if (!info.isFile() || info.isSymLink() || info.size() < 0 || info.size() >= std::numeric_limits<qsizetype>::max())
     return false;
   const qint64 size = info.size();
 #ifdef Q_OS_WIN
@@ -407,15 +408,14 @@ bool copyAssets(const QDir &from, const QDir &to, const QString &body, QString &
 
 bool writeBytes(const QString &path, const QByteArray &data, QString *error, const ByteProgress &progress) {
   QSaveFile file(path);
-  if (data.size() > MaxBytes || QFileInfo(path).isSymLink() ||
+  if (QFileInfo(path).isSymLink() ||
       !file.open(QIODevice::WriteOnly) ||
       (!QFileInfo::exists(path) &&
        !file.setPermissions(QFileDevice::ReadOwner |
                             QFileDevice::WriteOwner)) ||
       !ByteIO::write(file, data, progress) || !file.commit()) {
     if (error)
-      *error = data.size() > MaxBytes ? QStringLiteral("文件过大")
-                                      : file.errorString();
+      *error = file.errorString();
     return false;
   }
   return true;
@@ -572,10 +572,6 @@ bool SaveBatch::stageRaw(const QString &path, std::optional<QByteArray> bytes,
   }
   if (expected && (old ? hash(*old) != *expected : !expected->isEmpty())) {
     error = "文件已被外部修改，请先保留当前编辑并重新打开：\n" + path;
-    return false;
-  }
-  if (bytes && bytes->size() > MaxBytes) {
-    error = "文件过大：" + path;
     return false;
   }
   if (bytes != old || expected) {

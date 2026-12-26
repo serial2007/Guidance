@@ -7,6 +7,7 @@
 namespace MdStore {
 // Size of an entire library, independent of the limits on a single import or CLI page.
 inline constexpr int MaxLibraryNodes = 1'100'000;
+// Import and batch-response budgets only. Never cap document I/O here.
 constexpr qint64 MaxBytes = 64LL << 20;
 QSet<QString> imageAssets(const QString &body);
 QByteArray hash(const QByteArray &bytes);

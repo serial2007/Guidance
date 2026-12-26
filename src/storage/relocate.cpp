@@ -114,7 +114,7 @@ struct FolderMove {
 
   bool read(const QString &path, QByteArray &bytes) {
     if (!readBytes(path, bytes))
-      return fail("无法读取文件或单个文件超过 64 MiB：" + path);
+      return fail("无法读取文件：" + path);
     const auto digest = hash(bytes);
     if (digests.value(path, digest) != digest)
       return fail("移动时文件内容已变化：" + path);

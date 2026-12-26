@@ -437,8 +437,7 @@ class NotebookWindow : public QMainWindow {
         dir.entryList(MdStore::documentFilters() + QStringList{"*.html"}, QDir::Files | QDir::NoSymLinks);
     for (const QString &name : files) {
       QFile file(dir.filePath(name));
-      if (!file.open(QIODevice::ReadOnly) ||
-          file.size() > MdStore::MaxBytes)
+      if (!file.open(QIODevice::ReadOnly))
         continue;
       collectRichAssetRefs(QString::fromUtf8(file.readAll()), refs);
     }
@@ -864,8 +863,8 @@ class NotebookWindow : public QMainWindow {
     const auto payload = version.encode(encoding, bom,
         savingFile && content == savedSource ? &savedBytes : nullptr);
     encode.close();
-    if (!payload || payload->bytes().size() > MdStore::MaxBytes)
-      return fail(!payload ? "文本编码失败。" : "文件过大。");
+    if (!payload)
+      return fail("文本编码失败。");
     const auto &data = payload->bytes();
     MdStore::SaveBatch batch;
     QString error;
@@ -1309,8 +1308,6 @@ class NotebookWindow : public QMainWindow {
     QString recoveryError;
     if (!draft && !silent && !MdStore::recover(QFileInfo(filePath).absoluteDir(), recoveryError))
       return fail(recoveryError);
-    if (!draft && QFileInfo(filePath).size() > MdStore::MaxBytes)
-      return fail("文件过大：\n" + filePath);
     if (!draft && !MdStore::readBytes(QFileInfo(filePath).canonicalFilePath(), bytes,
                                       progress.bytes("正在读取文件…")))
       return fail("无法读取文件：\n" + filePath);

@@ -3,6 +3,7 @@
 #include "document/rawcode.h"
 #include "document/sourceedit.h"
 #include "storage/appcache.h"
+#include <limits>
 
 namespace Cli {
 QJsonObject editBody(const QJsonObject &r, QString &body, QString &rich, const Cache &cache) {
@@ -42,7 +43,7 @@ QJsonObject editBody(const QJsonObject &r, QString &body, QString &rich, const C
         return fail("原文不唯一，请提供更多上下文或使用 --all。", 4);
       keep(pos);
       next += input;
-      if (next.size() > MdStore::MaxBytes)
+      if (next.size() >= std::numeric_limits<int>::max())
         return fail("替换结果超过大小限制。");
       from = pos + needle.size();
     }

@@ -9,7 +9,6 @@ import re
 import sys
 from urllib.parse import unquote, urlsplit
 
-LIMIT = 64 << 20
 LINK = re.compile(r"\]\(\s*<?(file:///+(?:[^\s<>()]|\([^()\s]*\))+)>?(?=\s|\))", re.I)
 
 
@@ -32,7 +31,6 @@ def redirected(path):
 
 def read(path):
     require(not redirected(path) and path.is_file(), "缺少普通文件或路径为链接")
-    require(path.stat().st_size <= LIMIT, "文件超过 64 MiB")
     return path.read_bytes()
 
 

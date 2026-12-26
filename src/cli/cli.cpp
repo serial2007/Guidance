@@ -148,9 +148,9 @@ QJsonObject execute(const QStringList &args, const QString &defaultDir, const Ha
     QFile file(parser.value("input"));
     if (!(parser.isSet("stdin") ? file.open(stdin, QIODevice::ReadOnly) : file.open(QIODevice::ReadOnly)))
       return fail("无法读取输入文件。");
-    const auto bytes = file.read(MdStore::MaxBytes + 1);
-    if (file.error() != QFile::NoError || bytes.size() > MdStore::MaxBytes || !bytes.isValidUtf8() || bytes.contains('\0'))
-      return fail("需要不超过 64 MiB 的 UTF-8 文本。", 2);
+    const auto bytes = file.readAll();
+    if (file.error() != QFile::NoError || !bytes.isValidUtf8() || bytes.contains('\0'))
+      return fail("需要有效的 UTF-8 文本。", 2);
     request["text"] = QString::fromUtf8(bytes);
     request.remove("input");
   }
