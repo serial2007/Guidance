@@ -37,5 +37,4 @@ bool japaneseChar(char32_t ch);
 // The returned fields refer to the lexicon and to the caller's number list.
 QList<JapaneseReading::Token> japaneseTokens(const QList<uint> &points, int begin, int end,
                                             const QList<NumberWord> &numbers, int utf16Start);
-void warmUp();
 } // namespace Dictionary

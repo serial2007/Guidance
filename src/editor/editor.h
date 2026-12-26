@@ -7341,7 +7341,8 @@ public:
                   mode, bar, [this](int level) { heading(level); });
     formulaPanel = new FormulaPanel(page, office->formulaToolbar());
     dictionaryPanel = new DictionaryPanel(page, readingEdit, formulaPanel);
-    Dictionary::warmUp();
+    // The dictionary and reading tables load on their first actual use.
+    // An ordinary editor window must not instantiate the offline lexicons.
     dictionaryPanel->escapeRequested = [this] { dismissMode(); };
     dictionaryPanel->closeRequested = [this] {
       if (office->dictionaryAction->isChecked())

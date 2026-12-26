@@ -966,16 +966,4 @@ QList<NumberWord> numberedWords(QStringView text, bool productive) {
   return result;
 }
 
-void warmUp() {
-  glosses();
-  readingTable();
-  extraTable();
-  aliasTable();
-  readingMapTable();
-  englishTable();
-  englishFormsTable();
-  numberTable();
-  countTable();
-  JapaneseReading::segment({}, 0, 0);
-}
 } // namespace Dictionary
