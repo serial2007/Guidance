@@ -4,6 +4,7 @@
 
 class MarkdownSourceEdit : public QMarkdownTextEdit {
 public:
+  Logical::SourceOutline outlineIndex;
   struct Link {
     QString href;
     bool image = false;
@@ -15,13 +16,11 @@ private:
   // document. Only visible rows need the current point size and CJK grid.
   Rendering::BlockRange highlighted{};
   QSet<int> syntaxDamage;
-  static QTextBlock paragraphEdge(QTextBlock b, bool forward) {
-    for (int n = 0; n < Logical::SourceMarks::lookback; ++n) {
-      const auto step = forward ? b.next() : b.previous();
-      if (!step.isValid() || step.length() == 1) break;
-      b = step;
-    }
-    return b;
+  // The index handles arbitrary span lengths. Setext headings still
+  // need one physical neighbour for their raw underline or title text.
+  static QTextBlock neighbour(QTextBlock b, bool forward) {
+    const auto step = forward ? b.next() : b.previous();
+    return step.isValid() ? step : b;
   }
   void closeSyntaxWindow() {
     QTextCursor first(document());
@@ -29,24 +28,27 @@ private:
     highlighter()->setPendingStart(first);
   }
   bool refreshSizes = false, refreshing = false, localSyntax = false;
-  void fitVisibleText() {
+  void fitVisibleText(int inputRow = -1) {
     if ((!refreshSizes && !localSyntax) || refreshing || !highlighter())
       return;
     QScopedValueRollback<bool> guard(refreshing, true);
-    const auto range = surface.visibleBlocks();
+    const auto range = inputRow < 0 ? surface.visibleBlocks()
+                                    : Rendering::BlockRange{inputRow, inputRow+1};
     if (range.first >= range.end ||
         (syntaxDamage.isEmpty() && highlighted.first <= range.first && range.end <= highlighted.end))
       return;
     // The old formats can overestimate line height after a large zoom
     // out. Cover at least one viewport in the new font before painting.
     const int extra = localSyntax ? 1 : 3;
-    const int rows = refreshSizes ? qMax(1, viewport()->height() / qMax(1, fontMetrics().height())) : 0;
+    const int rows = refreshSizes && inputRow < 0 ? qMax(1, viewport()->height() / qMax(1, fontMetrics().height())) : 0;
     Rendering::BlockRange next{qMax(0, range.first - extra),
         qMin(document()->blockCount(), qMax(range.first + rows, range.end) + extra)};
     if (localSyntax) {
-      // SourceOutline guarantees an empty predecessor within a fixed
-      // distance. Never start midway through a multiline inline span.
-      next.first = paragraphEdge(document()->findBlockByNumber(next.first), false).blockNumber();
+      const auto first = neighbour(document()->findBlockByNumber(next.first), false);
+      next.first = first.blockNumber();
+      const auto start = outlineIndex.before(first);
+      highlighter()->beginWindow(next.first, start.previous, start.opener, start.continuesIndent,
+          [this](int row) { return outlineIndex.closersFrom(row); });
       const auto limit = document()->findBlockByNumber(next.end);
       highlighter()->setPendingStart(limit.isValid() ? QTextCursor(limit) : QTextCursor());
     }
@@ -63,6 +65,7 @@ private:
     highlighted = next;
     syntaxDamage.clear();
     if (localSyntax) {
+      highlighter()->endWindow();
       closeSyntaxWindow();
       refreshSizes = false;
     }
@@ -71,6 +74,17 @@ private:
   ResizeAnchor resizeAnchor;
 public:
   bool syntaxWindow() const { return localSyntax; }
+  // A cursor jump, paste and cut can all arrive in one event turn, before
+  // paint. Refresh only the input paragraph and its bounded context.
+  void prepareInput(const QTextBlock &block) {
+    if (localSyntax && block.isValid() && block.document() == document() &&
+        (!highlighted.contains(block.blockNumber()) || syntaxDamage.contains(block.blockNumber())))
+      fitVisibleText(block.blockNumber());
+  }
+  bool codeBlock(const QTextBlock &block) {
+    prepareInput(block);
+    return MarkdownHighlighter::isCodeBlock(block.userState());
+  }
   void setSyntaxWindow(bool enabled) {
     if (enabled == localSyntax) return;
     localSyntax = enabled;
@@ -83,6 +97,12 @@ public:
   }
   void invalidateSyntax(int pos, int added) {
     if (!localSyntax || highlighted.first >= highlighted.end) return;
+    if (outlineIndex.extendedDamage()) {
+      highlighted = {};
+      syntaxDamage.clear();
+      viewport()->update();
+      return;
+    }
     // A closer can change the styling of its opener several lines back.
     // Include both neighbours if an edit just created an empty line.
     auto first = document()->findBlock(pos);
@@ -92,8 +112,8 @@ public:
       viewport()->update();
       return;
     }
-    first = paragraphEdge(first, false);
-    last = paragraphEdge(last, true);
+    first = neighbour(first, false);
+    last = neighbour(last, true);
     const int a = qMax(first.blockNumber(), highlighted.first);
     const int z = qMin(last.blockNumber()+1, highlighted.end);
     for (int i = a; i < z; ++i) syntaxDamage.insert(i);
@@ -132,7 +152,7 @@ public:
   }
   Link linkAt(const QPoint &pos) {
     const auto hit = characterAtViewportPosition(pos);
-    if (hit.isNull() || MarkdownHighlighter::isCodeBlock(hit.block().userState()) ||
+    if (hit.isNull() || codeBlock(hit.block()) ||
         (highlighter() && highlighter()->isPosInACodeSpan(hit.blockNumber(), hit.positionInBlock())))
       return {};
     if (const auto image = imageAt(hit); !image.isEmpty())
@@ -183,7 +203,7 @@ public:
     const int first = c.selectionStart() - b.position(), last = c.selectionEnd() - b.position();
     if (first < 0 || last >= b.length() || !c.hasSelection() ||
         !QStringView(b.text()).mid(last).startsWith(u"</span>") ||
-        MarkdownHighlighter::isCodeBlock(b.userState()) ||
+        codeBlock(b) ||
         (highlighter() && highlighter()->isPosInACodeSpan(b.blockNumber(), first)))
       return false;
     static const QRegularExpression opener(R"rx(<span style="[^"]*">$)rx");
@@ -250,6 +270,7 @@ protected:
     // QMarkdownTextEdit already continues indentation on Return. On a blank
     // indented paragraph, exit instead of repeatedly creating empty tab lines.
     if (object == this && event->type() == QEvent::KeyPress) {
+      prepareInput(textCursor().block());
       const auto *key = static_cast<QKeyEvent *>(event);
       if (key->matches(QKeySequence::Paste)) {
         pasteSelection(defaultPasteMode() != PasteMode::Plain);
@@ -361,7 +382,7 @@ private:
     QString text;
     if ((markdown.isEmpty() || mime->hasFormat("application/x-guidance-rich")) &&
         clipboardMarkdown && (preferMarkdown || !mime->hasText()) &&
-        !MarkdownHighlighter::isCodeBlock(textCursor().block().userState()))
+        !codeBlock(textCursor().block()))
       text = clipboardMarkdown(mime);
     if (text.isEmpty())
       text = RawCode::normalized(markdown.isEmpty() ? mime->text() : markdown);

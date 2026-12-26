@@ -76,7 +76,7 @@ class FlowLeaf final {
   bool cutTop = false, cutBottom = false;
   qreal origin = 0, advance = 0;
   bool composing = false, readings = false;
-  bool frames = false, canRewrap = false, tabs = false;
+  bool frames = false, canRewrap = false, tabs = false, hasCode = false;
   qreal builtFor = 0;
   QTextBlock localBlock(int n) const {
     return paint.findBlockByNumber(n-range.first+prefix);
@@ -102,7 +102,7 @@ class FlowLeaf final {
     paint.rootFrame()->setFrameFormat(doc->rootFrame()->frameFormat());
     QTextCursor out(&paint);
     QHash<const QTextList *, QTextList *> groups;
-    bool hasCode = false, objects = false, hasFormula = false;
+    bool objects = false, hasFormula = false;
     const auto last = doc->findBlockByNumber(blocks.end-1);
     auto *head = QTextCursor(b).currentTable();
     auto *tail = QTextCursor(last).currentTable();
@@ -384,10 +384,28 @@ public:
   int step(int n) const {
     return LayoutMeta::bodyStep(localBlock(n));
   }
-  QList<QTextLayout::FormatRange> displayFormats(int n) const {
-    const auto block = localBlock(n);
+  QList<QTextLayout::FormatRange> displayFormats(const QTextBlock &live, bool scaled) const {
+    const auto block = localBlock(live.blockNumber());
+    if (!scaled && !hasCode)
+      return block.layout()->formats();
     QList<QTextLayout::FormatRange> ranges;
+    auto original = scaled ? QTextBlock::iterator() : live.begin();
     auto appendSize = [&](int pos, int length, const QTextCharFormat &cf) {
+      // Fitting wide or styled glyphs to the monospace grid changes the
+      // projected font even at 100%. Only publish actual differences.
+      // Adjacent fragments can merge or split when the grid is applied.
+      if (!scaled) {
+        if (!cf.fontFixedPitch() || cf.isImageFormat()) return;
+        bool changed = false;
+        while (!original.atEnd()) {
+          const auto f = original.fragment();
+          const int start = f.position()-live.position(), end = start+f.length();
+          if (end > pos && f.charFormat().font() != cf.font()) changed = true;
+          if (end >= pos+length) break;
+          ++original;
+        }
+        if (!changed) return;
+      }
       QTextCharFormat size;
       if (cf.isImageFormat()) size = cf;
       if (cf.fontFixedPitch()) {

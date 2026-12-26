@@ -6002,7 +6002,13 @@ public:
     QRegion selected;
     Rendering::compose(viewport(), event->region(),
         pass<Layer::Typography>([&](QPainter &p) {
-          selected = MonoMetrics::centerVisible(this, p, frame, event->region(), nullptr, !customCaret);
+          // Plain body text has no fixed-pitch CJK runs or horizontal
+          // rules to redraw. Keep the native caret clip for link ink and
+          // always construct selection geometry, even on plain paragraphs.
+          if (!frame.selection.ordered().empty() || !frame.links.isEmpty() ||
+              !selectionIndex || !selectionIndex->current(document()) ||
+              selectionIndex->any(Logical::Summary::Inline | Logical::Summary::NonBody))
+            selected = MonoMetrics::centerVisible(this, p, frame, event->region(), nullptr, !customCaret);
           if (!frame.links.isEmpty()) {
             p.setRenderHint(QPainter::Antialiasing);
             p.translate(-frame.offset);

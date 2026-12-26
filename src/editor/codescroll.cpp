@@ -506,13 +506,14 @@ void CodeScroll::project(QTextDocument &copy, int first, int end, int side, int 
     } while (block.isValid() && first+block.blockNumber() < end &&
              Markdown::sameCodeBlock(block.previous(), block));
     const bool continues = source.isValid() && Markdown::sameCodeBlock(source.previous(), source);
+    const auto span = fences.span(start.blockNumber());
+    int syntaxState = fences.incomingState(span, start);
     int offset = 0;
     bool bar = false;
     if (windowScroll) {
       // Only resident runs are held. A fence crossing a band boundary shares
       // its offset and the widest measured line with both neighbouring bands.
       const int a = start.blockNumber(), z = a + lines.size();
-      const auto span = fences.span(a);
       const int key = span.first;
       if (span.valid()) longest = qMax(longest, qRound(fences.width(span)*scale));
       auto it = std::find_if(runs.begin(), runs.end(), [&](const Run &run) {
@@ -576,7 +577,9 @@ void CodeScroll::project(QTextDocument &copy, int first, int end, int side, int 
       if (reserve) f.setProperty(LayoutMeta::ScrollGap, BarHeight);
       else f.clearProperty(LayoutMeta::ScrollGap);
       if (f != b.blockFormat()) QTextCursor(b).setBlockFormat(f);
-      auto ink = CodeSyntax::LongFences::ink(logical);
+      // Syntax colors belong to this projection only. The rank prefix
+      // supplies any multiline comment opened outside the resident band.
+      auto ink = fences.ink(logical, syntaxState);
       if (!ink.isEmpty()) {
         ink.append(b.layout()->formats());
         b.layout()->setFormats(ink);

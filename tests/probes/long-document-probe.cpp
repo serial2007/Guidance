@@ -884,14 +884,15 @@ int run(int argc, char **argv) {
   if (source->toPlainText() != raw || editor->currentMarkdown() != raw)
     qFatal("source zoom or scrolling polluted undo history");
   if (size == 10) {
-    for (const auto &hazard : QStringList{"    code\n\n\n    - item", "\tindented", "<!-- start", "~~~",
-                                            "Title\n====", "Title\n---", QString("line\n").repeated(25)}) {
+    const QString oversized = "  ```cpp\n" + (QString(70, 'x') + '\n').repeated(1000) + "```";
+    for (const auto &hazard : QStringList{oversized, "````cpp\nint n;\n````"}) {
       QTextDocument sample;
       sample.setLayoutEnabled(false);
       sample.setPlainText("first\n\n" + hazard + "\n\nend");
       Logical::SourceOutline index;
       index.visit(&sample, [](const QTextBlock &) {});
-      if (index.canRestart(&sample)) qFatal("unsafe checkpoint for source syntax");
+      if (index.canRestart(&sample))
+        qFatal("unsafe checkpoint for source syntax: %.24s", qPrintable(hazard));
     }
     // Compare windows to a small, fully highlighted document. The first
     // visible row need not be the beginning of an inline span or list.
@@ -981,25 +982,253 @@ int run(int argc, char **argv) {
     // Commit the opener in one IME event to avoid keyboard delimiter pairing.
     source->setTextCursor(QTextCursor(row(2)));
     const int opener = row(2).position();
+    const auto fenced = QString(text).insert(opener, "~~~");
+    auto verifyTail = [&](bool inFence) {
+      QString control = section.repeated(3);
+      if (inFence) control.insert(opener, "~~~");
+      reference.setPlainText(control);
+      syntax.rehighlight();
+      const int tail = rawDoc->blockCount()-3;
+      source->verticalScrollBar()->setValue(tail-stride);
+      app.processEvents();
+      source->viewport()->repaint();
+      const auto range = rawView->viewpoint().visibleBlocks();
+      if (!rawView->syntaxWindow() || !range.contains(tail) ||
+          source->toPlainText() != (inFence ? fenced : text) ||
+          MarkdownHighlighter::isCodeBlock(row(tail).userState()) != inFence ||
+          visit.highlightRows >= untouched || !row(untouched+1).layout()->formats().isEmpty())
+        qFatal("editing the fence replayed source or lost remote state (%d)", int(inFence));
+      for (int n = range.first; n < range.end; ++n) {
+        const auto expected = n == rawDoc->blockCount()-1 ? reference.document()->lastBlock()
+                                                          : referenceRow(n);
+        if (row(n).userState() != expected.userState() ||
+            row(n).layout()->formats() != expected.layout()->formats())
+          qFatal("fence edit left stale source syntax on row %d (%d)", n, int(inFence));
+      }
+      visit.highlightRows = 0;
+    };
+    visit.highlightRows = 0;
     QInputMethodEvent fence;
     fence.setCommitString("~~~");
     QApplication::sendEvent(source, &fence);
-    if (rawView->syntaxWindow() || source->toPlainText() != QString(text).insert(opener, "~~~"))
-      qFatal("fence insertion did not suspend viewport highlighting");
-    const int tail = rawDoc->blockCount()-3;
-    if (!QTest::qWaitFor([&] { return MarkdownHighlighter::isCodeBlock(row(tail).userState()); }, 10000) ||
-        !MarkdownHighlighter::isCodeBlock(row(untouched+1).userState()) ||
-        row(untouched+1).layout()->formats().isEmpty() || rawView->syntaxWindow())
-      qFatal("source fence state did not propagate through unvisited rows to the tail");
+    verifyTail(true);
+    QTextCursor removeOpener(row(2));
+    removeOpener.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor, 3);
+    source->setTextCursor(removeOpener);
+    QTest::keyClick(source, Qt::Key_Delete);
+    verifyTail(false);
     QTest::keyClick(source, Qt::Key_Z, Qt::ControlModifier);
-    if (!QTest::qWaitFor([&] { return rawView->syntaxWindow(); }, 10000) ||
-        source->toPlainText() != text)
-      qFatal("undoing the fence did not reestablish local highlighting");
+    verifyTail(true);
+    QTest::keyClick(source, Qt::Key_Z, Qt::ControlModifier);
+    verifyTail(false);
     source->verticalScrollBar()->setValue(middle);
     app.processEvents();
     source->viewport()->repaint();
     if (row(middle+1).layout()->formats() != referenceRow(1).layout()->formats())
       qFatal("undo left stale code state on a remote source row");
+
+    // Keep three copies of each repeated region in the complete reference:
+    // its two boundaries and one interior copy. Jump directly into the
+    // long regions before ever showing their openers.
+    QString large, controlSource;
+    QList<int> expectedRows, jumps, unseen;
+    int smallRow = 0;
+    auto appendPart = [&](const QString &part, int copies = 1) {
+      const int lines = part.count('\n');
+      const int first = expectedRows.size();
+      const int kept = qMin(copies, 3);
+      large += part.repeated(copies);
+      controlSource += part.repeated(kept);
+      for (int i = 0; i < copies; ++i) {
+        const int copy = i == copies-1 ? kept-1 : qMin(i, 1);
+        for (int j = 0; j < lines; ++j)
+          expectedRows.append(smallRow + copy * lines + j);
+      }
+      smallRow += kept * lines;
+      if (copies > 3) {
+        jumps.append(first + lines * (copies/2));
+        jumps.append(first - 2);
+        jumps.append(first + copies * lines - 4);
+        unseen.append(first + lines * (copies/4));
+      }
+    };
+    appendPart("---\ntitle: Example\n");
+    appendPart("author: example\n", 1100);
+    appendPart("---\n\nOutside [link](a.md)\n\n<!-- start\n");
+    appendPart("comment\n\n", 550);
+    appendPart("-->\n\nHeading\n====\n\nSubheading\n---\n\n");
+    appendPart("```\nfirst\n");
+    appendPart("code [literal](b.md)\n", 1700);
+    appendPart("```\n\nAfter backticks\n\n~~~\n");
+    appendPart("code [literal](c.md)\n", 1700);
+    appendPart("~~~\n----\n    not indented code\n\nAfter tildes\n\n```cpp\n/* begin\n");
+    appendPart("int inside;\n\n", 850);
+    appendPart("*/\nint outside = 1;\n```\n\n[after](cpp.md)\n\n");
+    appendPart("\n    code\n");
+    appendPart("\n", 550);
+    appendPart("    - code after empty lines\n");
+    appendPart("\tindented\n", 550);
+    appendPart("\nordinary\n\n    - list item\n\n");
+    appendPart("- list item\n", 3500);
+    appendPart("\n**bold _italic ~~strike\n");
+    appendPart("inside\n", 750);
+    appendPart("end~~ end_ end**\n\n");
+    appendPart("* list item with **bold**\n", 750);
+    appendPart("\n**start `**`\n");
+    appendPart("text `_x_`\n", 750);
+    appendPart("end**\n\n");
+    appendPart("\\**start\n");
+    appendPart("escaped italic\n", 250);
+    appendPart("end*\n\n\\***start\n");
+    appendPart("escaped bold\n", 250);
+    appendPart("end**\n\n");
+    appendPart("\nEnd\n");
+    expectedRows.append(smallRow);
+    reference.setPlainText(controlSource);
+    syntax.rehighlight();
+    visit.highlightRows = 0;
+    editor->loadFile(large, {});
+    if (rawDoc->blockCount() != expectedRows.size() || rawDoc->blockCount() <= 10000 ||
+        reference.document()->blockCount() != smallRow+1 || !rawView->syntaxWindow())
+      qFatal("long source with cross-block syntax did not open in a window");
+    jumps.append(0);
+    for (const int top : jumps) {
+      source->verticalScrollBar()->setValue(top);
+      app.processEvents();
+      source->viewport()->repaint();
+      app.processEvents();
+      const auto range = rawView->viewpoint().visibleBlocks();
+      if (!range.contains(top) || visit.highlightRows >= 512 || !rawView->syntaxWindow() ||
+          editor->hasPendingEdits())
+        qFatal("source syntax jump missed row %d or replayed %d rows", top, visit.highlightRows);
+      visit.highlightRows = 0;
+      for (int n = range.first; n < range.end; ++n) {
+        const auto actual = row(n);
+        const auto expected = reference.document()->findBlockByNumber(expectedRows.at(n));
+        // The bundled lexer assigns each run a fresh generation number.
+        const bool sameState = actual.userState() == expected.userState() ||
+                               (actual.userState() >= 600 && expected.userState() >= 600);
+        if (!sameState || actual.text() != expected.text() ||
+            actual.layout()->formats() != expected.layout()->formats())
+          qFatal("cross-block syntax differs at row %d (reference %d, states %d/%d)",
+                 n, expected.blockNumber(), actual.userState(), expected.userState());
+      }
+      for (const int n : unseen)
+        if (!row(n).layout()->formats().isEmpty() || row(n).userState() != MarkdownHighlighter::NoState)
+          qFatal("source syntax jump visited unrelated row %d", n);
+    }
+    if (source->toPlainText() != large)
+      qFatal("jumping among source regions changed the document");
+
+    // Native fallback can span many thousands of rows. A short oracle
+    // uses one oversized line to force exactly the same native lexer.
+    const QString sampleCode = "int value = 1; // local\n";
+    for (const auto &marker : QStringList{"```", "~~~"}) {
+      const auto opener = marker + "cpp\n";
+      const auto tail = "*/\n" + sampleCode + marker + "\n\nEnd";
+      const auto code = opener + sampleCode.repeated(5000) + "/* open\n" +
+                        sampleCode.repeated(5200) + tail;
+      editor->loadFile(code, {});
+      if (!rawView->syntaxWindow()) qFatal("large language fence not indexed");
+      reference.setPlainText(opener + QString(4050, ' ') + "\n" + sampleCode +
+                             "/* open\n" + sampleCode + tail);
+      syntax.rehighlight();
+      const int remote = 8700;
+      auto checkNative = [&](int n, int ref) {
+        source->verticalScrollBar()->setValue(n-4);
+        app.processEvents();
+        source->viewport()->repaint();
+        const auto expected = reference.document()->findBlockByNumber(ref);
+        if (row(n).text() != expected.text() || row(n).userState() != expected.userState() ||
+            row(n).layout()->formats() != expected.layout()->formats() ||
+            !row(3100).layout()->formats().isEmpty() || !rawView->syntaxWindow())
+          qFatal("large native fence checkpoint mismatch %d, %d vs %d",
+                 n, row(n).userState(), expected.userState());
+      };
+      checkNative(remote, 4);
+      checkNative(10203, 6);
+      checkNative(10206, 9);
+      QTextCursor remove(row(5001));
+      remove.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor, 2);
+      source->setTextCursor(remove);
+      QTest::keyClick(source, Qt::Key_Delete);
+      checkNative(remote, 2);
+      QTest::keyClick(source, Qt::Key_Z, Qt::ControlModifier);
+      checkNative(remote, 4);
+      if (source->toPlainText() != code) qFatal("native source fence undo lost text");
+    }
+
+    // CodeSyntax adds a final newline after checking the payload limit.
+    // A preceding insert must cross the boundary in both directions.
+    const auto chunk = QString("int value = 1;").leftJustified(63, ' ') + '\n';
+    const auto prefix = QString("line\n\n").repeated(5000);
+    const auto boundary = prefix + "```cpp\n" + chunk.repeated(1024) + "\n```";
+    editor->loadFile(boundary, {});
+    auto checkLimit = [&](bool bundled) {
+      source->verticalScrollBar()->setValue(10500);
+      app.processEvents();
+      source->viewport()->repaint();
+      const auto b = row(10504);
+      if (!rawView->syntaxWindow() || !rawView->viewpoint().visibleBlocks().contains(10504) ||
+          (bundled ? b.userState() < 600 : b.userState() != MarkdownHighlighter::CodeCpp) ||
+          b.layout()->formats().isEmpty() || !row(6000).layout()->formats().isEmpty())
+        qFatal("wrong source lexer at payload boundary, bundled=%d state=%d", int(bundled), b.userState());
+    };
+    checkLimit(true);
+    source->setTextCursor(QTextCursor(row(10001)));
+    QTest::keyClick(source, Qt::Key_X);
+    checkLimit(false);
+    QTest::keyClick(source, Qt::Key_Z, Qt::ControlModifier);
+    checkLimit(true);
+    if (source->toPlainText() != boundary) qFatal("lexer boundary undo changed source");
+
+    // A jump and an edit can arrive before the next paint. Keep each
+    // target in a different cold region, even if undo paints the last one.
+    const QString gap = QString("line\n\n").repeated(1200);
+    const QString tag = QStringLiteral("<span style=\"color:red\">x</span>");
+    const QString cold = gap + "~~~\n" + tag + "\n~~~\n\n" +
+                         gap + "```cpp\n" + tag + "\n```\n\n" +
+                         gap + "`" + tag + "`\n\n" + gap + tag + "\n\n" + gap;
+    editor->loadFile(cold, {});
+    if (!rawView->syntaxWindow())
+      qFatal("cold source edit test did not enter windowed syntax");
+    int from = 0;
+    auto editCold = [&](const char *name, bool paste, bool removeTag) {
+      const int start = cold.indexOf(tag, from);
+      if (start < 0) qFatal("missing %s test span", name);
+      from = start + tag.size();
+      const int x = start + tag.indexOf('x');
+      const auto target = rawDoc->findBlock(x);
+      if (target.userState() != MarkdownHighlighter::NoState || !target.layout()->formats().isEmpty())
+        qFatal("%s was already highlighted before the jump", name);
+      if (paste) QApplication::clipboard()->setText("pasted");
+      QTextCursor one(rawDoc);
+      one.setPosition(x);
+      one.setPosition(x+1, QTextCursor::KeepAnchor);
+      source->setTextCursor(one);
+      // Deliberately no event processing, painting or viewport grab here.
+      if (paste) {
+        QScopedValueRollback<decltype(rawView->clipboardMarkdown)> restore(rawView->clipboardMarkdown,
+            [](const QMimeData *) { return QStringLiteral("**pasted**"); });
+        rawView->pasteSelection(true);
+      } else {
+        rawView->cutSource();
+        if (QApplication::clipboard()->text() != "x")
+          qFatal("%s copied more than the selected character", name);
+      }
+      QString expected = cold;
+      if (removeTag) expected.remove(start, tag.size());
+      else expected.replace(x, 1, paste ? QStringLiteral("pasted") : QString());
+      if (source->toPlainText() != expected)
+        qFatal("%s used stale syntax for an immediate source edit", name);
+      QTest::keyClick(source, Qt::Key_Z, Qt::ControlModifier);
+      if (source->toPlainText() != cold || editor->currentMarkdown() != cold)
+        qFatal("%s undo failed to restore the original source", name);
+    };
+    editCold("fenced cut", false, false);
+    editCold("named fence paste", true, false);
+    editCold("inline code cut", false, false);
+    editCold("ordinary styled text cut", false, true);
   }
   return 0;
 }

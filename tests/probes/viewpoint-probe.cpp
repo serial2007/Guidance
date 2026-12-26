@@ -583,13 +583,64 @@ int run(int argc, char **argv) {
   edit.setDocument(new QTextDocument(&edit));
   check(!view.current(beforeReplacement) && view.precision(0) == P::Estimate && independent.current(second),
         "document replacement cannot leak across windows");
+  struct SourceLayout final : QPlainTextDocumentLayout {
+    using QPlainTextDocumentLayout::QPlainTextDocumentLayout;
+    mutable int boxes = 0;
+    QRectF blockBoundingRect(const QTextBlock &block) const override {
+      ++boxes;
+      return QPlainTextDocumentLayout::blockBoundingRect(block);
+    }
+  };
   QPlainTextEdit raw;
-  raw.setPlainText(text);
+  raw.resize(430, 610);
+  auto *plain = new QTextDocument(&raw);
+  auto *sourceLayout = new SourceLayout(plain);
+  plain->setDocumentLayout(sourceLayout);
+  raw.setDocument(plain);
+  plain->setDocumentMargin(3.625);
+  raw.setPlainText((QStringLiteral("中文 mixed text ").repeated(9) +
+                    QStringLiteral("\n\nשלום עולם\n\tshort line\n")).repeated(100));
   raw.show();
   app.processEvents();
   View source(raw);
-  const auto rawFrame = source.prepare();
-  check(source.current(rawFrame), "source frame");
+  const auto sourceFrame = [&](bool linear) {
+    // Let Qt resolve newly wrapped lines and adjust the scrollbar before
+    // counting how many times prepare() visits the same laid-out rows.
+    if (linear) source.visibleBlocks();
+    sourceLayout->boxes = 0;
+    const auto frame = source.prepare();
+    check(source.current(frame) && !frame.rows.isEmpty(), "source frame");
+    if (linear)
+      check(sourceLayout->boxes <= 3*frame.rows.size()+8, "source frame walked its prefix repeatedly");
+    for (const auto &row : frame.rows) {
+      const auto block = plain->findBlockByNumber(row.number);
+      check(row.bounds == QRectF(raw.cursorRect(QTextCursor(block))).translated(frame.offset),
+            "source row differs from the native caret rectangle");
+    }
+    return frame;
+  };
+  const auto firstSource = sourceFrame(true);
+  for (int line : {1, 8, 31, 4, 0}) {
+    raw.verticalScrollBar()->setValue(line);
+    sourceFrame(true);
+  }
+  check(!source.current(firstSource), "returning to the source top cannot revive a frame");
+  raw.setLineWrapMode(QPlainTextEdit::NoWrap);
+  raw.horizontalScrollBar()->setValue(37);
+  raw.setCursorWidth(0);
+  sourceFrame(true);
+  raw.setFocus();
+  QInputMethodEvent composing(QStringLiteral("仮名"), {{QInputMethodEvent::Cursor, 1, 1, {}}});
+  QApplication::sendEvent(&raw, &composing);
+  sourceFrame(false);
+  QInputMethodEvent cancel;
+  QApplication::sendEvent(&raw, &cancel);
+  raw.hide();
+  sourceFrame(false);
+  raw.show();
+  app.processEvents();
+  raw.setOverwriteMode(true);
+  const auto rawFrame = sourceFrame(false);
   raw.setFont(font);
   check(!source.current(rawFrame) && source.precision(0) == P::Estimate, "source font invalidates frame");
   QTextEdit illustrated;

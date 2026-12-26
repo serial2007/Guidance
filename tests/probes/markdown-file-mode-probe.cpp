@@ -40,8 +40,18 @@ int run(int argc,char**argv){
    expected.insert(body.indexOf("alpha")+4999*QStringLiteral("alpha 中文\r\n").size(),"X\r\nY");
    QFile saved(path);
    req(saved.open(QIODevice::ReadOnly) && saved.readAll()==expected.toUtf8(),"preserve all lines and CRLF");
-   req(QTest::qWaitFor([&]{return MarkdownHighlighter::isHeading(doc->lastBlock().userState());},10000),
-       "highlight reaches tail after earlier insertions");
+   auto *raw=dynamic_cast<MarkdownSourceEdit *>(src);
+   app.processEvents();
+   const auto unseen=doc->findBlockByNumber(7500);
+   req(raw && raw->syntaxWindow() && unseen.layout()->formats().isEmpty() &&
+       doc->lastBlock().layout()->formats().isEmpty(),"saving did not paint through the tail");
+   src->verticalScrollBar()->setValue(src->verticalScrollBar()->maximum()-5);
+   app.processEvents();
+   src->viewport()->repaint();
+   req(raw->viewpoint().visibleBlocks().contains(doc->lastBlock().blockNumber()) &&
+       MarkdownHighlighter::isHeading(doc->lastBlock().userState()) &&
+       !doc->lastBlock().layout()->formats().isEmpty() && unseen.layout()->formats().isEmpty(),
+       "first visible tail frame restores the edited heading without visiting the gap");
    req(!file.windowTitle().contains('*') && editor->currentMarkdown()==expected,"highlight is not an edit");
    auto range=QTextCursor(doc->findBlockByNumber(5000));
    range.setPosition(doc->findBlockByNumber(5003).position(),QTextCursor::KeepAnchor);

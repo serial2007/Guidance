@@ -527,37 +527,69 @@ int run(int argc, char **argv) {
     return QColor();
   };
   auto color = [&](QTextBlock b) {
-    return lineInk(page->viewpoint().windowed() ? CodeSyntax::LongFences::ink(b) : b.layout()->formats());
+    return lineInk(b.layout()->formats());
   };
-  check(QTest::qWaitFor([&] { return color(doc->lastBlock()).isValid(); }, 5000),
-        "large native fence reaches last line");
-  const auto normalInk = color(middle.next());
-  check(!page->history.canUndo() && normalInk.isValid(), "syntax does not create edits");
-  auto checkVisibleInk = [&](const QTextBlock &row, const QColor &expected) {
+  auto visibleInk = [&](const QTextBlock &row) {
+    // Let the preceding edit finish its own caret/viewport adjustment.
+    app.processEvents();
     page->alignToViewportTop(QTextCursor(row),page->viewport()->height()/2);
     app.processEvents();
-    check(page->viewpoint().visibleBlocks().contains(row.blockNumber()) && row.layout()->lineCount() &&
-          lineInk(row.layout()->formats()) == expected, "projected syntax lost after a jump");
+    const auto visible = page->viewpoint().visibleBlocks();
+    if (!visible.contains(row.blockNumber()) || !row.layout()->lineCount())
+      qFatal("jump to code row %d projected [%d,%d), lines %d", row.blockNumber(), visible.first,
+             visible.end, row.layout()->lineCount());
+    return color(row);
   };
-  if (page->viewpoint().windowed()) {
-    checkVisibleInk(middle, normalInk);
-    checkVisibleInk(doc->lastBlock(), normalInk);
-    checkVisibleInk(middle, normalInk);
+  const bool projected = page->viewpoint().windowed();
+  auto checkUnseen = [&] {
+    const auto untouched = doc->findBlockByNumber(800);
+    check(untouched.userData() == nullptr && untouched.userState() == -1 &&
+          !page->viewpoint().visibleBlocks().contains(800), "offscreen row retained lexer data");
+  };
+  if (!projected)
+    check(QTest::qWaitFor([&] { return color(doc->lastBlock()).isValid(); }, 5000),
+          "large native fence reaches last line");
+  const auto normalInk = projected ? visibleInk(middle) : color(middle.next());
+  check(!page->history.canUndo() && normalInk.isValid(), "syntax does not create edits");
+  if (projected) {
+    check(visibleInk(doc->lastBlock()) == normalInk && visibleInk(middle) == normalInk,
+          "projected syntax lost after a jump");
+    checkUnseen();
   }
   auto edit = QTextCursor(middle);
   edit.insertText("/*");
-  if (page->viewpoint().windowed())
-    check(!color(middle).isValid() && !lineInk(middle.layout()->formats()).isValid(),
-          "edited characters retained stale syntax before the lexer ran");
-  check(QTest::qWaitFor([&] { return color(doc->lastBlock()) != normalInk; }, 5000) &&
-        color(middle.next()).isValid() && color(middle.next()) != normalInk,
-        "multiline comment changes following lines");
-  if (page->viewpoint().windowed()) checkVisibleInk(middle.next(), color(middle.next()));
+  if (projected) {
+    check(color(middle) != normalInk, "edited characters retained stale syntax");
+    const auto comment = visibleInk(middle.next());
+    check(comment.isValid() && comment != normalInk && visibleInk(doc->lastBlock()) == comment,
+          "jump bypassed the earlier multiline comment");
+    checkUnseen();
+  } else {
+    check(QTest::qWaitFor([&] { return color(doc->lastBlock()) != normalInk; }, 5000) &&
+          color(middle.next()).isValid() && color(middle.next()) != normalInk,
+          "multiline comment changes following lines");
+  }
   page->undoWithCursor();
-  check(QTest::qWaitFor([&] { return color(doc->lastBlock()) == normalInk; }, 5000) &&
+  check((projected ? visibleInk(doc->lastBlock()) == normalInk :
+         QTest::qWaitFor([&] { return color(doc->lastBlock()) == normalInk; }, 5000)) &&
         !page->history.canUndo(), "undo restores lexer state");
+  // Undo can replace the entire frame and reuse an old QTextBlock handle
+  // for a different logical row. Resolve the paste target afresh.
+  middle = doc->findBlockByNumber(1600);
+  check(middle.text() == "int value = 123; // 中文", "undo lost original code row");
   edit = QTextCursor(middle);
+  page->setTextCursor(edit);
   edit.insertText("/*\n注释\n*/\n");
+  middle = doc->findBlockByNumber(1600);
+  check(middle.text() == "/*" && middle.next().text() == "注释" && middle.next().next().text() == "*/" &&
+        middle.next().next().next().text() == "int value = 123; // 中文" &&
+        !page->textCursor().hasSelection() && page->textCursor().blockNumber() == 1603,
+        "multiline paste moved the caret or changed the wrong code rows");
+  if (projected) {
+    check(visibleInk(doc->lastBlock()) == normalInk, "closed comment still reached tail");
+    visibleInk(middle.next());
+    checkUnseen();
+  }
   check(QTest::qWaitFor([&] { return color(middle.next()).isValid() &&
         color(middle.next()) != normalInk && color(middle.next().next().next()) == normalInk; }),
         "pasted comment closes before existing text");
@@ -618,21 +650,24 @@ int run(int argc, char **argv) {
     body = page->document();
     const auto shortLine = body->find("int small").block();
     const auto farLine = body->findBlockByNumber(body->blockCount()-100);
-    check(QTest::qWaitFor([&] { return color(body->lastBlock()).isValid(); }, 5000),
-          "long fence initially highlighted");
+    check(body->lastBlock().userState() == -1 && !body->lastBlock().userData(),
+          "unseen long fence was pre-highlighted");
     LayoutTrace::Sample trace;
     QScopedValueRollback<LayoutTrace::Sample *> guard(LayoutTrace::current, &trace);
     QTextCursor(body->begin()).insertText("more ");
     QTest::qWait(100);
     check(!trace.highlightRows && !trace.lexerRows, "ordinary edit touched a code lexer");
     QTextCursor(farLine).insertText("static ");
-    check(QTest::qWaitFor([&] { return trace.lexerRows > 0; }, 1000) &&
-          trace.lexerRows <= 3 && !trace.highlightRows, "long lexer resumes at edited line");
+    QTest::qWait(100);
+    check(!trace.lexerRows && !trace.highlightRows && !farLine.userData(),
+          "invisible long fence edit started a background scan");
     const auto previous = trace.lexerRows;
     QTextCursor(shortLine).insertText("static ");
     check(QTest::qWaitFor([&] { return trace.highlightRows > 0; }, 1000) &&
           trace.highlightRows == 2 && trace.lexerRows == previous,
           "short fence timer does not scan other fences or prose");
+    check(visibleInk(farLine).isValid() && trace.lexerRows > 0 && trace.lexerRows < 512,
+          "jump to edited line must only lex the projected band");
     QTextCursor create(body->findBlockByNumber(40));
     auto plain = create.blockFormat();
     auto code = plain;
@@ -642,6 +677,40 @@ int run(int argc, char **argv) {
     create.setBlockFormat(plain);
     check(!index.span(40).valid(), "new fence removed without stale numbering");
     check(!trace.partitions && !trace.clones, "code edits rebuilt the whole document");
+
+    // A prose-only import has no fence index. Paste 1024 rows of 64 units
+    // (including separators), then cross the lexer limit by seven units.
+    load(QString("first\n\n").repeated(400));
+    auto at = page->textCursor();
+    at.movePosition(QTextCursor::End);
+    page->setTextCursor(at);
+    const auto codeRow = QString("int x = 1; // ").leftJustified(63, 'a') + '\n';
+    check(page->insertTextAsMarkdown("```cpp\n" + codeRow.repeated(512) + "static " +
+                                     codeRow.repeated(512) + "```\n", true), "paste first long fence");
+    app.processEvents();
+    const int target = page->document()->find("static int x").blockNumber();
+    auto pasted = [&] { return page->document()->findBlockByNumber(target); };
+    auto longSyntax = [&] {
+      const auto run = index.span(target);
+      return run.valid() && run.end-run.first == 1024 &&
+             index.incomingState(run, pasted()) == MarkdownHighlighter::CodeCpp;
+    };
+    auto shortSyntax = [&] {
+      const auto run = index.span(target);
+      const auto b = pasted();
+      return run.valid() && run.end-run.first == 1024 && index.incomingState(run, b) < 0 &&
+             b.text().startsWith("int x") && b.begin().fragment().charFormat().hasProperty(QTextFormat::ForegroundBrush);
+    };
+    check(longSyntax() && visibleInk(pasted()).isValid(), "first pasted fence was not indexed");
+    QTextCursor shorten(pasted());
+    shorten.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor, 7);
+    shorten.removeSelectedText();
+    check(QTest::qWaitFor(shortSyntax), "short lexer did not take over after deletion");
+    page->undoWithCursor();
+    check(longSyntax() && pasted().text().startsWith("static int x") && visibleInk(pasted()).isValid(),
+          "undo did not restore long projected fence");
+    page->redoWithCursor();
+    check(QTest::qWaitFor(shortSyntax), "redo lost short syntax after a large paste");
   }
   return 0;
 }

@@ -142,7 +142,8 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
         continue;
       }
       native->setTextOption(exact->textOption());
-      const auto formats = flow.scaled() ? row.owner->displayFormats(b.blockNumber()) : exact->formats();
+      const bool scaled = flow.scaled();
+      const auto formats = !scaled && row.prose ? exact->formats() : row.owner->displayFormats(b, scaled);
       if (formats != native->formats())
         native->setFormats(formats);
       native->setPosition(origin);
@@ -432,9 +433,14 @@ public:
     painter.restore();
   }
   QRectF blockBoundingRect(const QTextBlock &b) const override {
-    if (!current() || !b.isValid() || b.document() != document() || !installed.contains(b.blockNumber()))
+    if (!current() || !b.isValid() || b.document() != document())
       return {};
-    return flow.row(b.blockNumber()).box.translated(0, offset);
+    const int n = b.blockNumber();
+    if (!installed.contains(n))
+      return {};
+    // install() captured the exact box before publishing these native
+    // lines. Caret and overlay queries share that geometry for this frame.
+    return installedRows.at(n - installed.first).box.translated(0, offset);
   }
   int hitTest(const QPointF &point, Qt::HitTestAccuracy accuracy) const override {
     if (!current())

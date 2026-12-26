@@ -1,5 +1,6 @@
 #pragma once
 #include "document/markdown.h"
+#include "editor/codesyntax.h"
 #include "editor/ranktree.h"
 
 namespace CodeSyntax {
@@ -11,6 +12,8 @@ struct FenceMeasure {
   bool joins = false;
   int offset = 0;
   qreal width = 0;
+  int units = 0;
+  NativeTransition transition;
   FenceMeasure operator+(const FenceMeasure &b) const {
     if (!rows) return b;
     if (!b.rows) return *this;
@@ -22,11 +25,14 @@ struct FenceMeasure {
     out.suffix = b.suffix == b.rows && b.joins ? link : b.suffix;
     out.longest = qMax(qMax(longest, b.longest), link);
     out.width = qMax(width, b.width);
+    out.units = units + b.units;
+    out.transition = transition + b.transition;
     return out;
   }
 };
 
 class FenceIndex : private Logical::RankTree<FenceMeasure> {
+  NativeLexer lexer;
   int rank(int row) const {
     return lowerBound([row](const FenceMeasure &s) { return s.rows > row; });
   }
@@ -43,6 +49,14 @@ class FenceIndex : private Logical::RankTree<FenceMeasure> {
         if (plain) items.append(FenceMeasure{plain});
         plain = 0;
         FenceMeasure m{1,1,1,1,Markdown::sameCodeBlock(b.previous(), b)};
+        m.units = b.length();
+        if (m.units > 2 && m.units <= 4001) {
+          const auto text = b.text();
+          if (text.contains(u"/*") || text.contains(u"*/")) {
+            const auto lang = b.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage);
+            m.transition = lexer.transition(text, lexer.initial(lang));
+          }
+        }
         m.offset = offset;
         if (b.blockNumber()+1 == end && neighbour.longest) {
           m.offset = neighbour.offset;
@@ -72,11 +86,21 @@ public:
   }
   void change(QTextDocument *doc, int pos, int added) {
     const int total = doc->blockCount(), old = sum(tree).rows;
-    if (!old) return;
     const auto first = doc->findBlock(pos);
     const auto last = doc->findBlock(qMin(pos+added, doc->characterCount()-1));
     if (!first.isValid() || !last.isValid()) return;
     const int a = first.blockNumber(), end = qMin(total,last.blockNumber()+2);
+    if (!old) {
+      // Initial import skips the index for prose-only documents. The first
+      // pasted fence needs only its changed rows and two compressed gaps.
+      auto code = first;
+      while (!Markdown::code(code)) {
+        if (code == last) return;
+        code = code.next();
+      }
+      tree = build(code, end, code.blockNumber(), total-end, 0, {});
+      return;
+    }
     if (old == total && first == last && !Markdown::code(first) &&
         (isEmpty() || !at(a).longest)) return;
     const int previousEnd = end-total+old;
@@ -96,6 +120,17 @@ public:
     const int length = query(tree,0,i+1).suffix;
     if (!length) return {};
     return {row+1-length, row+query(tree,i,count(tree)).prefix};
+  }
+  int incomingState(const Span &s, const QTextBlock &row) {
+    if (!s.valid()) return -1;
+    const int start = rank(s.first);
+    // Each node counts its separator. The fence excludes the last one.
+    if (query(tree, start, rank(s.end-1)+1).units-1 <= LexerLimit) return -1;
+    const auto prefix = query(tree, start, rank(row.blockNumber()));
+    return prefix.transition.apply(lexer.initial(row.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage)));
+  }
+  QList<QTextLayout::FormatRange> ink(const QTextBlock &row, int &state) {
+    return state < 0 ? QList<QTextLayout::FormatRange>() : lexer.ink(row.text(), state);
   }
   qreal width(const Span &s) const {
     return s.valid() ? query(tree,rank(s.first),rank(s.end-1)+1).width : 0;

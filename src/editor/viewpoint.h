@@ -435,6 +435,59 @@ private:
       }
     }
   }
+  void collectBodyRows(Frame::Data &frame) {
+    const QRectF clip = frame.viewport.translated(frame.offset);
+    const auto *doc = document();
+    for (auto b = doc->findBlockByNumber(frame.blocks.first);
+         b.isValid() && b.blockNumber() < frame.blocks.end; b = b.next()) {
+      const int n = b.blockNumber();
+      if (!b.isVisible())
+        continue;
+      const auto rect = doc->documentLayout()->blockBoundingRect(b);
+      if (!Band{rect.top(), rect.bottom()}.intersects({clip.top(), clip.bottom()}))
+        continue;
+      frame.rows.append({n, rect});
+      collectLinks(frame, b, rect);
+      if (!readLayout() && !b.textList() && !QTextCursor(b).currentTable())
+        measured.insert(n, rect.height());
+    }
+  }
+  void collectSourceRows(Frame::Data &frame) const {
+    const auto *doc = source->document();
+    const auto *layout = doc->documentLayout();
+    auto b = doc->findBlockByNumber(frame.blocks.first);
+    // A native cursorRect walks from the top block for every request.
+    // Anchor once, then use Qt's laid-out block heights in that same order.
+    // The scrollbar counts lines, not pixels, and can start inside a wrap.
+    bool walk = source->viewport()->isVisible() && !source->overwriteMode() &&
+                b.isValid() && b.isVisible() && b == doc->findBlockByLineNumber(frame.offset.y());
+    const int width = source->cursorWidth();
+    QPoint origin;
+    qreal y = 0;
+    for (; b.isValid() && b.blockNumber() < frame.blocks.end; b = b.next()) {
+      if (!b.isVisible()) continue;
+      const int n = b.blockNumber();
+      if (walk) {
+        const auto box = layout->blockBoundingRect(b);
+        const auto *text = b.layout();
+        if (text->lineCount() && text->preeditAreaPosition() < 0) {
+          const auto line = text->lineAt(0);
+          // Qt rounds the complete caret rectangle before translating it
+          // to viewport coordinates. Rounding each height would drift.
+          const auto rect = QRectF(box.x()+line.cursorToX(0), y+box.y()+line.y(),
+                                   width, line.height()).toRect();
+          if (frame.rows.isEmpty())
+            origin = source->cursorRect(QTextCursor(b)).topLeft() - rect.topLeft();
+          frame.rows.append({n, rect.translated(origin + frame.offset)});
+          y += box.height();
+          continue;
+        }
+        // An IME may offset the caret within its preedit string.
+        walk = false;
+      }
+      frame.rows.append({n, source->cursorRect(QTextCursor(b)).translated(frame.offset)});
+    }
+  }
 public:
   // Build privately. Never publish a partial frame or overwrite a newer
   // one if a Qt callback changed the viewport during measurement.
@@ -448,22 +501,10 @@ public:
     next.offset = offset();
     next.viewport = area().viewport()->rect();
     next.blocks = visibleBlocks();
-    const QRectF clip = next.viewport.translated(next.offset);
-    const auto *doc = document();
-    for (auto b = doc->findBlockByNumber(next.blocks.first);
-         b.isValid() && b.blockNumber() < next.blocks.end; b = b.next()) {
-      const int n = b.blockNumber();
-      if (!b.isVisible())
-        continue;
-      const auto rect = body ? doc->documentLayout()->blockBoundingRect(b)
-                             : QRectF(caret(QTextCursor(b))).translated(next.offset);
-      if (body && !Band{rect.top(), rect.bottom()}.intersects({clip.top(), clip.bottom()}))
-        continue;
-      next.rows.append({n, rect});
-      if (body) collectLinks(next, b, rect);
-      if (body && !readLayout() && !b.textList() && !QTextCursor(b).currentTable())
-        measured.insert(n, rect.height());
-    }
+    if (source)
+      collectSourceRows(next);
+    else
+      collectBodyRows(next);
     const Frame frame(std::make_shared<const Frame::Data>(std::move(next)));
     if (ticket == serial && matches(frame)) {
       for (const auto &key : pixels.keys())

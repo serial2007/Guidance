@@ -176,7 +176,7 @@ private:
     while (matches.hasNext()) {
       const auto m = matches.next();
       const auto block = source->document()->findBlock(start + m.capturedStart());
-      if (MarkdownHighlighter::isCodeBlock(block.userState()) ||
+      if (source->codeBlock(block) ||
           (source->highlighter() && source->highlighter()->isPosInACodeSpan(
               block.blockNumber(), start + m.capturedStart() - block.position())))
         continue;
@@ -263,7 +263,6 @@ private:
   bool sourceChanged = false;
   bool sourceMatchesSnapshot = false;
   bool sourceVisited = false;
-  Logical::SourceOutline sourceOutline;
   std::optional<QList<Markdown::Heading>> cachedSourceHeadings;
   bool bodyLoaded = false, sourceLoaded = false;
   QString sourceBaseline, baselineMarkdown, baselineHtml;
@@ -276,7 +275,7 @@ private:
   }
   QTimer sourceHighlightTimer;
   QTextCursor nextSourceLine;
-  bool replaySyntax = false;
+  bool stagedSource = false;
   static bool longText(const QString &text) {
     return text.size() >= 1024 * 1024 || text.count('\n') >= 10000;
   }
@@ -287,8 +286,8 @@ private:
     source->highlighter()->setPendingStart(nextSourceLine);
   }
   bool startSourceWindow() {
-    if (replaySyntax || nextSourceLine.isNull() || nextSourceLine.position() != 0 ||
-        !sourceOutline.canRestart(source->document()))
+    if (nextSourceLine.isNull() || nextSourceLine.position() != 0 ||
+        !source->outlineIndex.canRestart(source->document()))
       return false;
     // Keep the pending boundary closed until the source viewport has
     // its final geometry. Its first paint opens only the needed rows.
@@ -314,10 +313,6 @@ private:
     if (!nextSourceLine.isNull()) {
       sourceHighlightTimer.start(6);
     } else {
-      if (replaySyntax && sourceOutline.canRestart(source->document())) {
-        replaySyntax = false;
-        source->setSyntaxWindow(true);
-      }
       outlineTimer.start(0);
     }
   }
@@ -342,12 +337,11 @@ private:
       sourceHistory.detach();
       sourceHighlightTimer.stop();
       source->setSyntaxWindow(false);
-      replaySyntax = false;
-      const bool staged = longText(text);
-      setNextSourceLine(staged ? source->document()->begin() : QTextBlock());
-      sourceOutline.clear();
+      stagedSource = longText(text);
+      setNextSourceLine(stagedSource ? source->document()->begin() : QTextBlock());
+      source->outlineIndex.clear();
       source->setPlainText(text);
-      if (staged)
+      if (stagedSource)
         setNextSourceLine(source->document()->begin());
       sourceHistory.bind(source->document(), &text);
       sourceHistory.resume(source, std::move(stack), false);
@@ -599,11 +593,11 @@ private:
     }
     QTextCursor(block).createList(format);
   }
-  static bool beforeBodyText(const QTextCursor &c, bool rich) {
+  bool beforeBodyText(const QTextCursor &c, bool rich) {
     if (c.atBlockStart())
       return true;
     const auto line = c.block().text();
-    if (rich || MarkdownHighlighter::isCodeBlock(c.block().userState()))
+    if (rich || source->codeBlock(c.block()))
       return QStringView(line).left(c.positionInBlock()).trimmed().isEmpty();
     // In source view, Markdown prefixes occupy real cursor positions.
     static const QRegularExpression prefix(
@@ -1583,7 +1577,7 @@ private:
     static const QRegularExpression underline(R"(^(=+|-+)$)");
     static const QRegularExpression definition(R"(^\[[^\]]+\]:\s*\S)");
     QTextBlock previous;
-    sourceOutline.visit(doc, [&](const QTextBlock &b) {
+    source->outlineIndex.visit(doc, [&](const QTextBlock &b) {
       if (LayoutTrace::current) ++LayoutTrace::current->outlineVisited;
       const auto text = b.text();
       const auto line = QStringView(text).trimmed();
@@ -6300,26 +6294,20 @@ public:
         return;
       // Mirror local projections too, even while the source widget is hidden.
       outlinePair->checkRanks();
-      const auto change = sourceOutline.change(source->document(), pos, added);
-      if (source->syntaxWindow() && !sourceOutline.canRestart(source->document())) {
-        // An edit introduced a dependency across blank lines. Reestablish
-        // the normal state chain before trusting any remote line.
-        source->setSyntaxWindow(false);
-        replaySyntax = true;
-        setNextSourceLine(source->document()->begin());
-        sourceHighlightTimer.start(0);
-      } else if (replaySyntax && sourceOutline.canRestart(source->document())) {
-        // Undo may have removed an opener after only part of its state
-        // reached the suffix. Retire those states before admitting jumps.
-        if (nextSourceLine.isNull()) {
-          replaySyntax = false;
-          source->setSyntaxWindow(true);
-        } else {
+      const auto change = source->outlineIndex.change(source->document(), pos, added);
+      if (stagedSource && !source->outlineIndex.canRestart(source->document())) {
+        if (source->syntaxWindow()) {
+          source->setSyntaxWindow(false);
           setNextSourceLine(source->document()->begin());
           sourceHighlightTimer.start(0);
         }
       } else if (source->syntaxWindow()) {
         source->invalidateSyntax(pos, added);
+      } else if (stagedSource) {
+        // A new checkpoint makes old propagated states irrelevant.
+        sourceHighlightTimer.stop();
+        nextSourceLine = {};
+        source->setSyntaxWindow(true);
       }
       const bool structure = change != Logical::SourceOutline::Change::None;
       if (structure) {
