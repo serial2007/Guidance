@@ -1397,7 +1397,7 @@ private:
     applyingScriptFonts = false;
     applyListMarkerFonts(onlyBlock, end);
   }
-  void applyCodeFont(Rendering::BlockRange rows = {}) {
+  void applyCodeFont(Rendering::BlockRange rows = {}, Logical::ImportLayout *features = nullptr) {
     const QString family = codeFontFamily();
     if (qApp)
       qApp->setProperty("guidanceCodeFont", family);
@@ -1422,10 +1422,13 @@ private:
     for (auto b = doc->findBlockByNumber(rows.first);
          b.isValid() && (!rows.end || b.blockNumber() < rows.end); b = b.next()) {
       const bool blockCode = Markdown::code(b);
+      if (features) features->block(b, blockCode);
       for (auto it = b.begin(); !it.atEnd(); ++it) {
         const auto frag = it.fragment();
         const auto cf = frag.charFormat();
-        const bool inlineCode = !blockCode && cf.fontFixedPitch() &&
+        const bool fixedPitch = !blockCode && cf.fontFixedPitch();
+        if (features && fixedPitch) features->fixedPitch();
+        const bool inlineCode = fixedPitch &&
                                 !cf.isImageFormat() &&
                                 !FormulaMeta::isFormula(cf);
         if (!blockCode && !inlineCode)
@@ -3461,6 +3464,7 @@ private:
     const bool rich = importBody(fresh.get(), snapshot, html, false, &baseline, formulasReady);
     progress.set(1);
     installFormulaPlaceholders(fresh.get());
+    Logical::ImportLayout features;
     {
       LayoutTrace::Timer prepareTime(&LayoutTrace::Sample::prepare);
       // setDocument may synchronously resize the viewport (scrollbars).
@@ -3473,7 +3477,7 @@ private:
       normalizeHeadings(page->document(), headingSize(0), 1.0, page->pureMarkdown);
       progress.set(2);
       applyDefaultScriptFonts();
-      applyCodeFont();
+      applyCodeFont({}, &features);
       const auto fences = normalizeBlockBackgrounds();
       applyDocumentZoom(currentZoomFactor());
       page->updateChineseIndents();
@@ -3481,7 +3485,7 @@ private:
       page->updateScrollPastEnd();
     }
     progress.set(3);
-    if (!page->startImportWindow(snapshot.size()))
+    if (!page->startImportWindow(snapshot.size(), features))
       page->reflowLayout();
     page->document()->setUndoRedoEnabled(true);
     Q_ASSERT_X(markdown == snapshot,

@@ -56,6 +56,9 @@ struct Summary {
     return out;
   }
   constexpr bool style(unsigned flag) const { return (any & Text) && (every & flag); }
+  static unsigned layoutFlags(const QTextBlock &b, bool code) {
+    return (code ? Fence : 0u) | (b.isVisible() ? 0u : NativeLayout);
+  }
   static Summary read(const QTextBlock &b, Span span) {
     const auto kind = Formatting::listKind(b);
     const auto f = b.blockFormat();
@@ -67,10 +70,8 @@ struct Summary {
     if (!Markdown::bodyLine(b)) s.any |= NonBody;
     if (b.length() > 1) s.any |= HasCharacters;
     const bool code = Markdown::code(b);
-    if (code)
-      s.any |= Fence | Unsupported;
-    if (!b.isVisible())
-      s.any |= NativeLayout;
+    s.any |= layoutFlags(b, code);
+    if (code) s.any |= Unsupported;
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       const auto part = it.fragment();
       if (part.position() >= span.end)
@@ -115,6 +116,31 @@ struct Summary {
   }
 };
 
+// A pre-layout hint from an existing import pass. It cannot answer a
+// selection query. Fonts, baselines and code metrics are not final yet.
+// Build the actual BlockSummary once, after all display formats settle.
+class ImportLayout final {
+  QPointer<const QTextDocument> document;
+  int count = 0;
+  unsigned flags = 0;
+  QVector<int> fixedRows;
+public:
+  void block(const QTextBlock &row, bool code) {
+    if (!count) document = row.document();
+    ++count;
+    flags |= Summary::layoutFlags(row, code);
+    if (code) fixedPitch();
+  }
+  void fixedPitch() {
+    if (fixedRows.isEmpty() || fixedRows.last() != count-1)
+      fixedRows.append(count-1);
+  }
+  bool supportsWindow(const QTextDocument *doc) const {
+    return doc && doc == document && count == doc->blockCount() && !(flags & Summary::NativeLayout);
+  }
+  const QVector<int> &monoRows() const { return fixedRows; }
+  bool fences() const { return flags & Summary::Fence; }
+};
 class BlockSummary : private RankTree<Summary> {
   QPointer<const QTextDocument> doc;
   int revision = -1;

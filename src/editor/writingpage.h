@@ -1238,7 +1238,8 @@ public:
     if (!projection)
       viewport()->update();
   }
-  void applyMonoMetrics(const QTextBlock &onlyBlock = QTextBlock(), QTextDocument *projection = nullptr) {
+  void applyMonoMetrics(const QTextBlock &onlyBlock = QTextBlock(), QTextDocument *projection = nullptr,
+                        const QVector<int> *importRows = nullptr) {
     if (applyingMonoMetrics && !projection)
       return;
     auto *doc = projection ? projection : document();
@@ -1271,8 +1272,17 @@ public:
     };
     QList<Markdown::FormatChange> changes;
     QList<QPair<int, QTextCharFormat>> blockChanges;
-    for (auto b = onlyBlock.isValid() ? onlyBlock : doc->begin(); b.isValid();
-         b = onlyBlock.isValid() ? QTextBlock() : b.next()) {
+    int index = 0;
+    auto next = [&](const QTextBlock &previous) {
+      if (onlyBlock.isValid()) return previous.isValid() ? QTextBlock() : onlyBlock;
+      if (!importRows) return previous.isValid() ? previous.next() : doc->begin();
+      if (index == importRows->size()) return QTextBlock();
+      const int row = importRows->at(index++);
+      return previous.isValid() && previous.blockNumber()+1 == row
+          ? previous.next() : doc->findBlockByNumber(row);
+    };
+    for (auto b = next({}); b.isValid(); b = next(b)) {
+      if (importRows && LayoutTrace::current) ++LayoutTrace::current->importMonoRows;
       const bool blockCode = Markdown::code(b);
       if (!blockCode) {
         // Shading belongs to the rendered line, not the clipboard or the
@@ -2930,10 +2940,10 @@ public:
   // Freshly imported text has no previous frame or scroll anchor. Complete
   // the logical block metadata with layout disabled, then let the viewport
   // authorize the first exact lines. Never ask the native layout for a hit.
-  bool startImportWindow(qsizetype inputSize) {
+  bool startImportWindow(qsizetype inputSize, const Logical::ImportLayout &features) {
     auto *doc = document();
     if ((!wantsWindow(inputSize) && !wantsWindow()) || linkPage || !doc || doc->isEmpty() ||
-        !selectionIndex || !supportsWindow || !supportsWindow())
+        !features.supportsWindow(doc))
       return false;
     LayoutTrace::Timer layoutTime(&LayoutTrace::Sample::layout);
     QScopedValueRollback<bool> switching(changingWindow, true);
@@ -2952,13 +2962,10 @@ public:
     importedJustify = preferences().value("paragraph/justify", true).toBool();
     windowFont = doc->defaultFont();
     windowFactor = ZoomMeta::factor(doc);
-    if (selectionIndex->any(Logical::Summary::Inline | Logical::Summary::Fence))
-      applyMonoMetrics();
-    if (enforceListMarkerFonts &&
-        selectionIndex->any(Logical::Summary::Disc | Logical::Summary::Decimal | Logical::Summary::Task))
-      enforceListMarkerFonts({});
-    if (selectionIndex->any(Logical::Summary::Fence))
-      updateCodeNumbers();
+    // List markers were resolved with the script fonts. Only cold rows
+    // which actually contain code need a native layout for mono metrics.
+    if (!features.monoRows().isEmpty()) applyMonoMetrics({}, nullptr, &features.monoRows());
+    if (features.fences()) updateCodeNumbers();
     currentSide = desiredSideMargin(viewport()->width());
     stabilizeBodyLines({}, {}, {}, nullptr, true);
     resolveWindowDefaults = false;

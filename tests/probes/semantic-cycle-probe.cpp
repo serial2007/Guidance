@@ -48,7 +48,81 @@ int run(int argc, char **argv) {
     const auto work = measure([&] { editor->loadFile(md, {}); page->setFocus(); });
     check(!work.contextBuilds && !editor->hasPendingEdits() && page->viewpoint().windowed(),
           "cold load eagerly indexed caret contexts or changed content");
+    if (work.summaryRows != page->document()->blockCount())
+      qFatal("cold import summarized %d rows for %d blocks", work.summaryRows, page->document()->blockCount());
+    return work;
   };
+  // Read the final logical formats independently of the cached selection
+  // tree. In particular code fonts can change after the Markdown import.
+  const auto summaryCheck = [&](const QTextCursor &cursor) {
+    const auto *index = page->selectionIndex;
+    check(index && index->current(page->document()), "stale selection index after import or undo");
+    Logical::Summary actual = index->selected(cursor), expected;
+    Logical::Selection(cursor).visit([&](const QTextBlock &block, Logical::BlockSlice slice) {
+      expected = expected + Logical::Summary::read(block, slice.text);
+    });
+    check(actual.any == expected.any && actual.every == expected.every && actual.family == expected.family &&
+          actual.face == expected.face && actual.minSize == expected.minSize && actual.maxSize == expected.maxSize,
+          "selection summary differs from the final body styles");
+  };
+  const QString shortParagraph = "短段 Alpha  中文\n\n";
+  const QString marked = "中间 **强调** 和 `fixed 等宽`。\n\n~~~cpp\n中文\nhello\n~~~\n\n";
+  const QString structured = "## 标题\n\n- [ ] 待办\n- [x] 已办\n\n1. 序号\n2. 第二\n\n"
+                             "| 甲 | 乙 |\n|---|---|\n| **重点** | 词 |\n\n"
+                             "<ruby>今日<rt>きょう</rt></ruby>の天気\n\n";
+  const auto prose = shortParagraph.repeated(600);
+  const auto sparse = prose + marked + prose;
+  for (const auto &part : {shortParagraph, marked, structured, marked + structured, sparse}) {
+    const auto fixture = shortParagraph + part + "末尾 保留";
+    const auto imported = open(fixture);
+    auto *doc = page->document();
+    if (part == sparse) {
+      check(doc->blockCount() > 1200 && imported.importMonoRows == 3,
+            "sparse inline and fenced code should visit exactly three mono rows");
+      for (const auto &word : {QStringLiteral("fixed"), QStringLiteral("hello")}) {
+        auto c = doc->find(word);
+        check(!c.isNull(), "lost sparse code on import");
+        c.clearSelection();
+        page->alignToViewportTop(c, 60);
+        app.processEvents();
+        const auto box = page->cursorRect(c);
+        check(!box.isEmpty() && page->viewport()->rect().contains(box.center()) &&
+              page->cursorForPosition(box.center()).block() == c.block(),
+              "sparse code caret disagrees with the projected line");
+      }
+    }
+    const auto raw = doc->toRawText();
+    if (part.contains(marked))
+      check(doc->find("强调").charFormat().fontWeight() >= QFont::Bold &&
+            doc->find("fixed").charFormat().fontFixedPitch() && Markdown::code(doc->find("hello").block()),
+            "lost bold, inline code or fence at import");
+    if (part.contains(structured))
+      check(doc->find("序号").block().textList() &&
+            doc->find("已办").blockFormat().marker() == QTextBlockFormat::MarkerType::Checked &&
+            doc->find("重点").currentTable() && doc->find("今日").charFormat().hasProperty(Ruby::Reading),
+            "lost list, task, table or reading at import");
+    page->selectAll();
+    const auto all = page->textCursor();
+    check(!all.selectionStart() && all.selectionEnd() == raw.size(), "cold select all missed the last block");
+    summaryCheck(all);
+    for (auto b = page->document()->begin(); b.isValid(); b = b.next()) {
+      if (!Markdown::code(b)) continue;
+      // Keep this block inside the range. The two endpoints are sampled
+      // directly and would not detect a stale face in the tree itself.
+      QTextCursor interior(page->document());
+      interior.setPosition(b.position()-1);
+      interior.setPosition(b.next().position()+1, QTextCursor::KeepAnchor);
+      summaryCheck(interior);
+    }
+    position(0, 0);
+    QTest::keyClick(page, Qt::Key_X);
+    check(page->document()->toRawText() == "x" + raw, "first edit after import changed another block");
+    check(editor->stepHistory(false) && page->document()->toRawText() == raw, "undo after cold import");
+    summaryCheck(page->viewpoint().wholeSelection());
+    const auto paper = Office::exportDocument(page->document(), Office::ExportTarget::Pdf);
+    check(paper && paper->toRawText() == raw && editor->currentMarkdown() == fixture,
+          "cold export or undo changed the source or visible text");
+  }
   // The literal lines before and after the fence are identical. Matching
   // text alone cannot distinguish an edit near the end from one at the top.
   const auto para = QStringLiteral("原文  CPU I/O  保留空格，Alpha 重复文本 🌈。这是一行有中文和 English 的句子。\n\n");

@@ -10,7 +10,7 @@ struct Sample {
   QElapsedTimer event;
   qint64 firstPaint = 0;
   int outlineIndexed = 0, outlineVisited = 0, outlinePatched = 0, splicedRows = 0;
-  int outlineBuilds = 0, highlightRows = 0, lexerRows = 0, summaryRows = 0;
+  int outlineBuilds = 0, highlightRows = 0, lexerRows = 0, summaryRows = 0, importMonoRows = 0;
 };
 inline thread_local Sample *current = nullptr;
 class Timer {
