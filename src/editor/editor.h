@@ -6459,23 +6459,7 @@ public:
     error.clear();
     return true;
   }
-  // A TXT section has no Markdown context across its seams. Never let a
-  // rich-text export reinterpret literal separators or rewrite nearby lines.
-  std::optional<bool> beforeTextSections;
-  void setTextSections(bool enabled) {
-    if (enabled == beforeTextSections.has_value()) return;
-    QScopedValueRollback<bool> replacing(loading, true);
-    if (enabled) {
-      beforeTextSections = inSource();
-      sourceMode->setChecked(true);
-      sourceMode->setEnabled(false);
-    } else {
-      sourceMode->setEnabled(true);
-      sourceMode->setChecked(*beforeTextSections);
-      beforeTextSections.reset();
-    }
-  }
-  void showSource(bool on) { sourceMode->setChecked(on || beforeTextSections.has_value()); }
+  void showSource(bool on) { sourceMode->setChecked(on); }
   QAction *outlineAction() const { return office->navAction; }
   bool outlineVisible() const { return !navPane->isHidden(); }
   void setOutlinePaneVisible(bool visible) {
@@ -7239,6 +7223,7 @@ public:
         lastSwitch = SwitchPositions{outlinePair, page->document()->revision(), saved, viewPosition()};
       }
       loading = replacing;
+      office->refreshCursorStatus();
       scheduleDictionary();
       if (raw)
         clearGrammarSelections();
@@ -7580,6 +7565,13 @@ public:
         updateCaret(page);
     });
     connect(page, &QTextEdit::selectionChanged, this, [this] { updateCaret(page); });
+    // The body cursor does not move when the source pane is active.
+    const auto refreshSourceStatus = [this] {
+      if (!loading && inSource()) office->refreshCursorStatus();
+    };
+    connect(source, &QPlainTextEdit::selectionChanged, this, refreshSourceStatus);
+    connect(source, &QPlainTextEdit::textChanged, this, refreshSourceStatus);
+    connect(source, &QPlainTextEdit::cursorPositionChanged, this, refreshSourceStatus);
     connect(source, &QPlainTextEdit::cursorPositionChanged, this, [this] {
       if (blockCaret)
         updateCaret(source);
@@ -9892,11 +9884,13 @@ public:
       return {};
     return saved;
   }
-  void loadFile(const QString &body, const QString &rich, const QString &ending = {}) {
+  void loadFile(const QString &body, const QString &rich, const QString &ending = {},
+                bool startInSource = false) {
     // The old document has already been saved or discarded by the caller.
     // Do not render it when changing the initial view of a different file.
     loading = true;
     fileMarkdownChoice.reset();
+    if (startInSource) showSource(true);
     setPureMarkdownMode(fileMarkdownMode(body, rich));
     load(body, rich, ending);
   }
@@ -9942,6 +9936,7 @@ private:
     syncTools();
     office->resetSearchTarget();
     loading = false;
+    office->refreshCursorStatus();
     scheduleDictionary();
     if (grammarCheck && pages->currentWidget() == page)
       grammarTimer.start();

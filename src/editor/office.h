@@ -2054,6 +2054,7 @@ public:
   }
 
 public:
+  void refreshCursorStatus() { syncStatus(); }
   void showLinkLocation(const QString &location) {
     if (linkLocation == location)
       return;
