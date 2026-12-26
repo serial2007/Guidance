@@ -1,5 +1,6 @@
 #include "tests/probe.h"
 #include "tests/testfonts.h"
+#include "tests/viewportpixels.h"
 #include <QtTest/QTest>
 
 namespace reading_mode_probe {
@@ -76,6 +77,36 @@ int run(int argc, char **argv) {
     app.processEvents();
     check(input->isVisible() && mode->isVisible(), "click existing reading");
   };
+  // Compare the composited glyphs, not the rounded child-widget box.
+  // Keep the body caret on another line and the draft caret past the sample.
+  for (const auto &sound : QStringList{"háng", "きょうごう", "MixかなA"}) {
+    const auto source = QStringLiteral("前Aa<ruby>行<rt style=\"color:#dd0000\">%1</rt></ruby>後ABC\n\n末尾").arg(sound);
+    load(source);
+    const auto base = page->document()->find("行");
+    const auto box = page->viewpoint().readingBounds(base).translated(-page->documentOffset());
+    auto inkCenter = [&] {
+      app.processEvents();
+      const auto image = viewportPixels(page->viewport(), box.adjusted(-1, -1, -2, 1));
+      QPointF moment;
+      qreal weight = 0;
+      for (int y = 0; y < image.height(); ++y)
+        for (int x = 0; x < image.width(); ++x) {
+          const auto rgb = image.pixel(x, y);
+          const int ink = qMax(0, qRed(rgb) - qGreen(rgb));
+          moment += QPointF(x, y) * ink;
+          weight += ink;
+        }
+      check(weight > 0, "no reading ink in viewport");
+      return moment / weight;
+    };
+    const auto initial = inkCenter();
+    clickReading("行");
+    QTest::keyClick(input, Qt::Key_End);
+    check(QLineF(initial, inkCenter()).length() < 0.25, "opening editor shifted reading ink");
+    finish();
+    check(QLineF(initial, inkCenter()).length() < 0.25 && ed->currentMarkdown() == source,
+          "closing editor shifted or rewrote reading");
+  }
   load("日本語を競合と学校で ABC123");
   select(page->toPlainText());
   clickReading("日");

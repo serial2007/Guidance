@@ -245,6 +245,16 @@ if(GUIDANCE_BUILD_TESTS)
       WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" TIMEOUT 120 LABELS "windowed"
       ENVIRONMENT "${test_env};GUIDANCE_PROBE=typed-markup-probe;QT_SCALE_FACTOR=${scale};GUIDANCE_WINDOWED_EDIT=1;GUIDANCE_LARGE_SCREEN=1")
   endforeach()
+  # Compare real backing-store pixels across child focus and toolbar changes.
+  foreach(probe IN ITEMS formula-dialog-zoom reading-mode inline-exit)
+    foreach(mode IN ITEMS 0 1)
+      set(name ${probe}-1.65-${mode})
+      add_test(NAME ${name} COMMAND GuidanceProbes)
+      set_tests_properties(${name} PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120 LABELS "typography"
+        ENVIRONMENT "${test_env};GUIDANCE_PROBE=${probe}-probe;QT_SCALE_FACTOR=1.65;GUIDANCE_WINDOWED_EDIT=${mode}")
+    endforeach()
+  endforeach()
   # Fractional scrolling exposes the leading above the first selected glyph.
   # The probe covers both native and projected layout in the same run.
   add_test(NAME right-selection-1.5 COMMAND GuidanceProbes)

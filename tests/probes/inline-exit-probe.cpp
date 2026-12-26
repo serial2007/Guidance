@@ -1,4 +1,5 @@
 #include "tests/probe.h"
+#include "tests/viewportpixels.h"
 #include <QtTest/QTest>
 #include <iostream>
 
@@ -124,7 +125,7 @@ int run(int argc, char **argv) {
   check(!reference.isNull(), "reference paragraph");
   auto sample = [&] {
     const auto line = page->cursorRect(reference);
-    return viewport->grab(QRect(0, line.top(), viewport->width(), line.height())).toImage();
+    return viewportPixels(viewport, {4., qreal(line.top()), viewport->width()-8., qreal(line.height())});
   };
   const auto line = page->cursorRect(reference);
   const auto ink = sample();

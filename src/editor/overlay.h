@@ -4,6 +4,30 @@
 #include <QWidget>
 
 namespace Rendering {
+// A QWidget may start between physical pixels in the backing store.
+// Moving a dock then changes glyph rasterization even if no document
+// coordinate changed. Snap the shared canvas origin once per painter,
+// preserving every fractional offset inside it. A child supplies its
+// position relative to the same canvas, not its own pixel grid.
+inline void alignCanvas(QPainter &painter, QPointF canvasOffset = {}) {
+  const auto device = painter.deviceTransform();
+  if (device.type() > QTransform::TxScale || !device.isInvertible()) return;
+  const auto origin = device.map(-canvasOffset);
+  const QPointF correction = QPointF(origin.toPoint()) - origin;
+  painter.translate(correction.x() / device.m11(), correction.y() / device.m22());
+}
+
+// Qt invalidates rectangles in widget coordinates, while the canvas
+// origin is device aligned. Cover the fractional edge in both directions
+// (requesting updates and consuming the paint event). Qt's system clip
+// still restricts drawing to the actual damaged pixels.
+inline QRegion canvasDamage(const QRegion &region) {
+  QRegion result;
+  for (const auto &rect : region)
+    result += rect.adjusted(-1, -1, 1, 1);
+  return result;
+}
+
 // Bind each pass to its priority at compile time. No dispatch table, sorting
 // or heap-allocated callbacks on cursor blinks.
 template<Overlay::Layer Id, class Draw>
@@ -26,9 +50,8 @@ auto pass(Draw draw) {
 }
 
 template<class... Passes>
-void compose(QWidget *viewport, const QRegion &dirty, const Passes &...passes) {
+void compose(QPainter &painter, const QRegion &dirty, const Passes &...passes) {
   static_assert(Overlay::ordered({Passes::id...}), "Duplicate or out-of-order paint overlays");
-  QPainter painter(viewport);
   painter.setClipRegion(dirty);
   (passes.paint(painter), ...);
 }

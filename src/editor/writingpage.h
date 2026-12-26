@@ -5986,19 +5986,22 @@ public:
         viewport()->update(dirty);
     }
     const bool customCaret = !caretBounds.isEmpty();
+    const auto damage = Rendering::canvasDamage(event->region());
     surface.present(frame, [&] {
       if (widthDependentBlocks)
-        MonoMetrics::codeUnderlay(viewport(), frame, event->region());
-      if (customCaret || c.hasSelection())
-        MonoMetrics::drawRichText(this, event->rect(), frame);
+        MonoMetrics::codeUnderlay(viewport(), frame, damage);
+      // Handing focus to an overlay hides the insertion bar, but must
+      // retain the same canvas as the text and the other paint layers.
+      if (customCaret || c.hasSelection() || !hasFocus() || isReadOnly())
+        MonoMetrics::drawRichText(this, damage.boundingRect(), frame);
       else
         QTextEdit::paintEvent(event);
-    }, [&] { paintOverlays(event, frame, customCaret, block); });
+    }, [&] { paintOverlays(damage, frame, customCaret, block); });
     if (auto *trace = LayoutTrace::current; trace && !trace->firstPaint &&
         trace->event.isValid() && surface.current(frame))
       trace->firstPaint = trace->event.nsecsElapsed();
   }
-  void paintOverlays(QPaintEvent *event, const Rendering::viewpoint::Frame &frame, bool customCaret, bool block) {
+  void paintOverlays(const QRegion &damage, const Rendering::viewpoint::Frame &frame, bool customCaret, bool block) {
     // A single blink phase for all custom carets, including code and ruby.
     const int interval = QApplication::cursorFlashTime() / 2;
     if (!customCaret || interval <= 0) {
@@ -6010,7 +6013,9 @@ public:
     using Layer = Rendering::Overlay::Layer;
     using Rendering::pass;
     QRegion selected;
-    Rendering::compose(viewport(), event->region(),
+    QPainter painter(viewport());
+    Rendering::alignCanvas(painter);
+    Rendering::compose(painter, damage,
         pass<Layer::Typography>([&](QPainter &p) {
           // Plain body text has no fixed-pitch CJK runs or horizontal
           // rules to redraw. Keep the native caret clip for link ink and
@@ -6018,7 +6023,7 @@ public:
           if (!frame.selection.ordered().empty() || !frame.links.isEmpty() ||
               !selectionIndex || !selectionIndex->current(document()) ||
               selectionIndex->any(Logical::Summary::Inline | Logical::Summary::NonBody))
-            selected = MonoMetrics::centerVisible(this, p, frame, event->region(), nullptr, !customCaret);
+            selected = MonoMetrics::centerVisible(this, p, frame, damage, nullptr, !customCaret);
           if (!frame.links.isEmpty()) {
             p.setRenderHint(QPainter::Antialiasing);
             p.translate(-frame.offset);
@@ -6039,10 +6044,10 @@ public:
         }),
         pass<Layer::FormulaVector>([&](QPainter &p) {
           if (mayHaveObjects)
-            drawFormulaVectorOverlay(p, event->region(), frame);
+            drawFormulaVectorOverlay(p, damage, frame);
         }),
-        pass<Layer::Grammar>([&](QPainter &p) { drawGrammarWaves(p, event->rect(), frame); }),
-        pass<Layer::DictionaryUnderline>([&](QPainter &p) { drawDictionaryUnderline(p, event->region()); }),
+        pass<Layer::Grammar>([&](QPainter &p) { drawGrammarWaves(p, damage.boundingRect(), frame); }),
+        pass<Layer::DictionaryUnderline>([&](QPainter &p) { drawDictionaryUnderline(p, damage); }),
         pass<Layer::Selection>([&](QPainter &p) {
           if (cursorWidth())
             MonoMetrics::tintSelection(p, selected, palette());

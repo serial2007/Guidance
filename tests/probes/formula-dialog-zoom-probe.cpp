@@ -1,4 +1,5 @@
 #include "tests/probe.h"
+#include "tests/viewportpixels.h"
 #include <QtTest/QTest>
 #include <iostream>
 
@@ -260,6 +261,51 @@ $$)";
    inside();
  }
  QTest::keyClick(edit, Qt::Key_Escape);
+ // The toolbar may wrap; the rendered line above the equation must
+ // retain both its layout position and its physical pixels in the page.
+ d.resize(1300, 800);
+ ed->load(QStringLiteral("开头\n\n主放大器的共模电压增益 Input 123\n\n$$\nA_1=\\frac{V_o}{V_i}\n$$\n\n") +
+          QStringLiteral("next\n\n").repeated(80), {});
+ page->setFocus();
+ page->moveCursor(QTextCursor::Start);
+ auto settle = [&] { for (int i = 0; i < 4; ++i) app.processEvents(); };
+ settle();
+ const auto ref = page->document()->find("主放大器");
+ const auto eq = formulaCursor(page->document());
+ auto *vp = page->viewport();
+ const auto line = page->cursorRect(ref);
+ const auto sample = [&] {
+   settle();
+   req(page->cursorRect(ref) == line, "opening the panel scrolled visible text");
+   return viewportPixels(vp, {4., qreal(line.top()), vp->width()-8., qreal(line.height())});
+ };
+ const auto pixels = sample();
+ const auto math = page->formulaFrame(eq.selectionStart(), eq.charFormat().toImageFormat());
+ req(!pixels.isNull() && math.isValid() && !ref.isNull(), "visible reference above formula");
+ QTest::mouseDClick(vp, Qt::LeftButton, {}, math.center().toPoint());
+ req(sample() == pixels && panel->isVisible(), "opening formula shifted body ink");
+ QTest::keyClick(edit, Qt::Key_Escape);
+ req(sample() == pixels && !panel->isVisible(), "closing formula shifted body ink");
+
+ // Exercise other transitions through the same canvas, including focus
+ // moving to a child and a panel that changes the available height.
+ auto *dictionary = d.findChild<QAction *>("dictionaryMode");
+ auto *card = d.findChild<QWidget *>("dictionaryPanel");
+ auto *scope = d.findChild<QComboBox *>("searchScope");
+ req(dictionary && card && scope, "dictionary and search controls");
+ dictionary->trigger();
+ req(sample() == pixels && card->isVisible(), "dictionary shifted body ink");
+ dictionary->trigger();
+ req(sample() == pixels && !card->isVisible(), "closing dictionary shifted body ink");
+ d.activateWindow();
+ page->setFocus();
+ settle();
+ for (auto key : {Qt::Key_F, Qt::Key_H}) {
+   QTest::keyClick(page, key, Qt::ControlModifier);
+   req(sample() == pixels && scope->parentWidget()->isVisible(), "search panel shifted body ink");
+   QTest::keyClick(QApplication::focusWidget(), key, Qt::ControlModifier);
+   req(sample() == pixels && scope->parentWidget()->isHidden(), "closing search shifted body ink");
+ }
  std::cerr<<"ok\n";return 0;
 }
 } // namespace formula_dialog_zoom_probe

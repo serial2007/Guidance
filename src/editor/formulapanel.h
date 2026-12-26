@@ -131,7 +131,7 @@ class FormulaPanel : public Rendering::OverlayWidget<QFrame, Rendering::Overlay:
     const auto rect = page->viewpoint().caret(anchor);
     if (rect.height() <= 0) return;
     const auto y = qMin(originalY, qreal(qMax(0, page->viewport()->height()-rect.height())));
-    page->alignToViewportTop(anchor, y, originalViewport == page->viewport()->size() && y == originalY
+    page->alignToViewportTop(anchor, y, originalViewport.width() == page->viewport()->width() && y == originalY
                                        ? originalScroll : -1);
   }
   static constexpr double BasePoints = 12.0;

@@ -8,7 +8,7 @@ class ReadingEdit final : public Rendering::OverlayWidget<Rendering::ViewportCon
   WritingPage *page;
   QList<QTextCursor> targets;
   int index = 0;
-  QPointF clicked;
+  QPointF clicked, draftOrigin;
 
   QString css;
   Ruby::ReadingFace face;
@@ -153,11 +153,13 @@ public:
       setGeometry(page->viewpoint().popupGeometry(viewport, box));
       return;
     }
-    // Keep the hit area on this reading. The only extra column is the
-    // insertion caret after the final glyph, never a frame or text margin.
-    const int w = qMax(qCeil(bounds.width()), qCeil(document()->idealWidth())) + cursorWidth();
-    setGeometry(page->viewpoint().popupGeometry(viewport, {qRound(bounds.center().x() - w / 2.),
-                                                   qRound(bounds.top()), w, qCeil(bounds.height()) + 1}));
+    // Clip only at the widget boundary. Keep the fractional origin of the
+    // reading separate from the integer space reserved for the native caret.
+    auto box = bounds.toAlignedRect();
+    box.setWidth(qMax(box.width(), qCeil(document()->idealWidth())) + cursorWidth());
+    draftOrigin = bounds.topLeft() - box.topLeft();
+    setGeometry(page->viewpoint().popupGeometry(viewport, box));
+    this->viewport()->update();
   }
   const Ruby::ReadingFace &readingFace() const { return face; }
   void refreshFont() { refresh(); }
@@ -188,6 +190,30 @@ public:
   }
 
 protected:
+  void paintEvent(QPaintEvent *event) override {
+    // Keep Qt's native selection, IME and blinking caret. Only the private
+    // draft line moves, never a published line from the body document.
+    auto *layout = document()->begin().layout();
+    if (layout->lineCount() == 1 && layout->preeditAreaText().isEmpty()) {
+      QPainter painter(viewport());
+      Rendering::alignCanvas(painter, viewport()->mapTo(page->viewport(), QPoint()));
+      auto line = layout->lineAt(0);
+      const auto inset = line.naturalTextRect().left() - line.x();
+      auto origin = painter.worldTransform().map(draftOrigin) - QPointF(inset, 0);
+      // QTextLine stores its position in 1/64 units. Quantizing the top
+      // before adding the ascent can flip the final pixel of the baseline.
+      const auto device = painter.deviceTransform();
+      if (device.type() <= QTransform::TxScale && device.isInvertible()) {
+        const auto y = device.map(draftOrigin + QPointF(0, line.ascent())).y();
+        origin.ry() += (qRound(y) - y) / device.m22();
+      }
+      if (line.position() != origin) {
+        surface.invalidate();
+        line.setPosition(origin);
+      }
+    }
+    QTextEdit::paintEvent(event);
+  }
   bool eventFilter(QObject *watched, QEvent *event) override {
     if (event->type() == QEvent::Resize && watched == page->viewport() && active())
       QTimer::singleShot(0, this, [this] { place(); });

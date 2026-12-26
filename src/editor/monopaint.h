@@ -21,6 +21,7 @@ inline void codeUnderlay(QWidget *canvas, const Rendering::Viewpoint::Frame &fra
     if (!dirty.intersects(shade.bounds.translated(-frame.offset).toAlignedRect())) continue;
     if (!painter.isActive()) {
       painter.begin(canvas);
+      Rendering::alignCanvas(painter);
       painter.setClipRegion(dirty);
       painter.translate(-frame.offset);
     }
@@ -33,6 +34,7 @@ inline void codeUnderlay(QWidget *canvas, const Rendering::Viewpoint::Frame &fra
 inline void drawRichText(Rendering::BodyEdit *view, const QRect &dirty, const Rendering::viewpoint::Frame &frame) {
   const auto offset = frame.offset;
   QPainter painter(view->viewport());
+  Rendering::alignCanvas(painter);
   painter.translate(-offset);
   QAbstractTextDocumentLayout::PaintContext context;
   context.palette = view->palette();
@@ -352,7 +354,8 @@ void plainOverlays(Edit *view, const QRegion &dirty, const Rendering::viewpoint:
   using Rendering::pass;
   QRegion selected;
   QRect centeredCaret;
-  Rendering::compose(view->viewport(), dirty,
+  QPainter painter(view->viewport());
+  Rendering::compose(painter, dirty,
       pass<Layer::Typography>([&](QPainter &p) {
         selected = centerVisible(view, p, frame, dirty, cursorOn ? &centeredCaret : nullptr);
       }),

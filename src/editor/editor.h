@@ -620,7 +620,7 @@ private:
         bounds |= edit->blockCaretRect() | edit->justifiedRow(edit->textCursor());
       current = bounds.adjusted(-1, -1, 1, 1);
     } else if constexpr (std::is_same_v<Edit, WritingPage>) {
-      current = edit->selectionEdges();
+      current = Rendering::canvasDamage(edit->selectionEdges());
     }
     // Two caret positions can share a justified row. Moving within that
     // row still needs a repaint, even when its bounding box is unchanged.
