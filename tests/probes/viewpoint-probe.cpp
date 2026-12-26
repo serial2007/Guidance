@@ -148,6 +148,78 @@ static void structuralChanges() {
   }
 }
 
+static void boundedTable() {
+  QTextDocument doc;
+  doc.setLayoutEnabled(false);
+  doc.setDocumentMargin(0);
+  doc.setTextWidth(540);
+  QTextCursor insert(&doc);
+  insert.insertText("table start");
+  QTextTableFormat format;
+  format.setBorderCollapse(true);
+  format.setBorder(1);
+  format.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
+  format.setBorderBrush(Qt::black);
+  format.setCellPadding(4);
+  format.setColumnWidthConstraints({QTextLength(QTextLength::FixedLength,124),
+                                   QTextLength(QTextLength::FixedLength,168),
+                                   QTextLength(QTextLength::FixedLength,128)});
+  auto *table = insert.insertTable(360,3,format);
+  for (int r = 0; r < table->rows(); ++r)
+    for (int c = 0; c < table->columns(); ++c) {
+      auto cursor = table->cellAt(r,c).firstCursorPosition();
+      cursor.insertText(QStringLiteral("行 %1 / %2").arg(r).arg(c));
+      if (r%7 == 0 && c == 1) cursor.insertText(" 额外文字用来检查单元格换行");
+    }
+  table->mergeCells(11,1,3,1);
+  table->mergeCells(83,0,2,2);
+  insert.movePosition(QTextCursor::End);
+  insert.insertText("table end");
+  doc.setLayoutEnabled(true);
+  auto *layout = doc.documentLayout();
+  layout->documentSize();
+  Rendering::ViewportFlow flow;
+  for (int width : {540, 483}) {
+    doc.setTextWidth(width);
+    flow.bind(&doc,width);
+    for (int n : {0,8,14,79,156,335,353}) {
+      const auto target = table->cellAt(n,0).firstCursorPosition().block();
+      const auto y = layout->blockBoundingRect(target).top();
+      check(flow.cover(target.position(), 0, {0,220}), "table viewport jump");
+      auto rows = flow.blocks();
+      check(rows.contains(target.blockNumber()) && rows.end-rows.first <= 110, "bounded table residency");
+      const auto grid = flow.tableBounds(table->firstCursorPosition().blockNumber(),
+                                         table->lastCursorPosition().blockNumber());
+      check(grid.isValid() && grid.top() <= 1 && grid.bottom() > 90, "table frame covers resident rows");
+      for (int dy = 2; dy < 207; dy+=4)
+        for (int x = 4; x < 419; x+=23) {
+          const int expected = layout->hitTest({double(x), y+dy}, Qt::FuzzyHit);
+          const int actual = flow.hit({double(x),double(dy)});
+          if (expected != actual)
+            qFatal("table %d hit %d,%d expected %d got %d",n,x,dy,expected,actual);
+        }
+      QImage native(width,220,QImage::Format_ARGB32_Premultiplied);
+      native.fill(Qt::white);
+      auto projected = native.copy();
+      QPainter reference(&native);
+      reference.translate(0,-y);
+      doc.drawContents(&reference, QRectF(0,y,width,220));
+      reference.end();
+      QPainter visible(&projected);
+      flow.draw(&visible, QApplication::palette(), QRectF(0,0,width,220), {}, -1);
+      visible.end();
+      if (native != projected) {
+        qWarning() << "table pixel difference" << n << y << rows.first << rows.end;
+        if (qEnvironmentVariableIsSet("GUIDANCE_TEST_SHOTS")) {
+          native.save("build/band-native.png");
+          projected.save("build/band-view.png");
+        }
+      }
+      check(native == projected, "table grid, merged cells and content match across row boundaries");
+    }
+  }
+}
+
 static void boundedRuns() {
   for (bool numbered : {false, true}) {
 #if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
@@ -281,6 +353,7 @@ int run(int argc, char **argv) {
   estimatedObjects();
   structuralChanges();
   boundedRuns();
+  boundedTable();
   independentLayout(app);
   using View = Rendering::viewpoint;
   using P = View::Precision;

@@ -245,6 +245,20 @@ public:
     }
     return {first.blockNumber(), last.blockNumber()+1};
   }
+  QList<QTextTable *> visibleTables() const {
+    const auto span = visibleBlocks();
+    QList<QTextTable *> tables;
+    for (auto b = document()->findBlockByNumber(span.first);
+         b.isValid() && b.blockNumber() < span.end;) {
+      if (auto *table = outerTable(b)) {
+        tables.append(table);
+        b = table->lastCursorPosition().block().next();
+      } else {
+        b = b.next();
+      }
+    }
+    return tables;
+  }
   bool current(const Frame &frame) const {
     const auto c = cursor();
     return frame.selection.anchor == c.anchor() && frame.selection.focus == c.position() &&

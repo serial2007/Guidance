@@ -522,7 +522,8 @@ class WritingPage : public QTextEdit {
     const double scrollX = horizontalScrollBar()->value();
     const double scrollY = verticalScrollBar()->value();
     const int tolerance = 4;
-    for (auto *table : Markdown::tables(document())) {
+    const auto resident = surface.visibleBlocks();
+    for (auto *table : surface.visibleTables()) {
       if (!table || table->columns() < 1 || table->rows() < 1)
         continue;
       const QRectF frame = layout->frameBoundingRect(table);
@@ -561,7 +562,13 @@ class WritingPage : public QTextEdit {
       if (pos.x() > right + tolerance)
         continue;
       col = qMin(col, table->columns() - 1);
-      for (int row = 1; row <= table->rows(); ++row) {
+      const int start = qMax(resident.first,table->firstCursorPosition().blockNumber());
+      const int past = qMin(resident.end,table->lastCursorPosition().blockNumber()+1);
+      if (start >= past) continue;
+      const auto firstRow = table->cellAt(document()->findBlockByNumber(start).position()).row();
+      const auto lastRow = table->cellAt(document()->findBlockByNumber(past-1).position()).row();
+      const int stop = lastRow+1 == table->rows() ? table->rows() : lastRow;
+      for (int row = qMax(1,firstRow); row <= stop; ++row) {
         double y = bottom;
         if (row < table->rows()) {
           const auto cell = table->cellAt(row, col);
@@ -2122,7 +2129,14 @@ public:
       const bool fitContent = old.boolProperty(TableMeta::ContentFit);
       if ((fitContent || !fitTables) && doc == document())
         finishDeferredLayout();
-      QList<int> widths = fitContent ? contentWidths(table) : Markdown::baseWidths(table);
+      // The private fragment has layout disabled. Its rows cannot supply
+      // the natural maximum of a column extending beyond this viewport.
+      // Reuse the common column metrics produced at document import.
+      const bool projected = doc != document();
+      const auto measured = projected ? Markdown::widths(table) : QList<int>();
+      const bool measuredColumns = measured.size() == cols && !measured.contains(0);
+      QList<int> widths = fitContent ? (measuredColumns ? measured : contentWidths(table))
+                                     : Markdown::baseWidths(table);
       QStringList pct;
       if (old.hasProperty(TableMeta::PercentInfo)) {
         pct = old.property(TableMeta::PercentInfo).toStringList();
@@ -2197,7 +2211,7 @@ public:
           nf.clearProperty(TableMeta::BaseWidths);
         }
         if (!fitTables && !fitContent) {
-          const auto natural = contentWidths(table);
+          const auto natural = measuredColumns ? measured : contentWidths(table);
           if (relative) {
             // A filled table can borrow unused space from shorter columns.
             // Only the excess beyond the text column needs to overflow.

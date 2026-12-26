@@ -280,11 +280,8 @@ public:
         frame->parentFrame() != document()->rootFrame())
       return {};
     const int first = document()->findBlock(frame->firstPosition()).blockNumber();
-    if (!installed.contains(first)) return {};
-    const auto row = flow.row(first);
-    if (!row.owner) return {};
-    const auto top = row.box.top()-row.owner->bounds(first).top()+offset;
-    return row.owner->tableBounds(first).translated(0, top);
+    const int last = document()->findBlock(frame->lastPosition()).blockNumber();
+    return flow.tableBounds(first, last).translated(0, offset);
   }
   void drawReadings(QPainter &painter, const QRectF &clip) const {
     if (!current()) return;

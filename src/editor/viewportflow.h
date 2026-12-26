@@ -49,12 +49,13 @@ struct FlowStyle {
 class FlowLeaf final {
   QTextDocument paint;
   BlockRange range{};
-  int start = 0, limit = 0;
+  int start = 0, limit = 0, prefix = 0;
+  bool cutTop = false, cutBottom = false;
   qreal origin = 0, advance = 0;
   bool composing = false, readings = false;
   bool frames = false;
   QTextBlock localBlock(int n) const {
-    return paint.findBlockByNumber(n-range.first);
+    return paint.findBlockByNumber(n-range.first+prefix);
   }
 public:
   bool build(const QTextDocument *doc, BlockRange blocks, qreal width, const FlowStyle &style = {}) {
@@ -77,18 +78,60 @@ public:
     QTextCursor out(&paint);
     QHash<const QTextList *, QTextList *> groups;
     bool hasCode = false, objects = false;
-    if (blocks.end-blocks.first > 1) {
+    const auto last = doc->findBlockByNumber(blocks.end-1);
+    auto *head = QTextCursor(b).currentTable();
+    auto *tail = QTextCursor(last).currentTable();
+    cutTop = head != nullptr;
+    cutBottom = tail != nullptr;
+    frames = cutTop || cutBottom;
+    BlockRange sample = blocks;
+    if (!frames && blocks.end-blocks.first > 1) {
       for (auto row = b; row.isValid() && row.blockNumber() < blocks.end; row = row.next())
         if (QTextCursor(row).currentTable()) {
           frames = true;
           break;
         }
     }
-    if (frames) {
-      // Copy exactly the top-level range with both structural markers.
-      // No placeholder paragraph is synthesized at a cell boundary.
-      const auto last = doc->findBlockByNumber(blocks.end-1);
-      if (QTextCursor(b).currentTable() || QTextCursor(last).currentTable()) return false;
+    if (cutTop || cutBottom) {
+      // Include one neighbouring row group on each cut side. Both leaf
+      // layouts then see the same interior border, padding and row baseline.
+      // The overlap is never published as editable or painted twice.
+      if (head && tail && head != tail) return false;
+      const auto *table = head ? head : tail;
+      const int first = head ? table->cellAt(b.position()).row() : 0;
+      const int end = tail ? table->cellAt(last.next().position()).row() : table->rows();
+      if (first < 0 || end <= first) return false;
+      const int from = tableBoundary(table, qMax(0, first-1), -1);
+      const int to = tableBoundary(table, qMin(table->rows(), end+1), 1);
+      auto copyText = [&](QTextBlock firstBlock, QTextBlock lastBlock) {
+        QTextCursor c(firstBlock);
+        c.setPosition(lastBlock.position()+lastBlock.length()-1, QTextCursor::KeepAnchor);
+        out.setBlockFormat(firstBlock.blockFormat());
+        out.setBlockCharFormat(QTextCursor(firstBlock).blockCharFormat());
+        if (c.hasSelection()) out.insertFragment(QTextDocumentFragment(c));
+      };
+      if (!cutTop)
+        copyText(b, table->firstCursorPosition().block().previous());
+      else
+        sample.first = rowBlock(table, from)-1;
+      auto slice = table->cellAt(from,0).firstCursorPosition();
+      slice.setPosition(table->cellAt(to-1,table->columns()-1).lastCursorPosition().position(),
+                        QTextCursor::KeepAnchor);
+      out.insertFragment(QTextDocumentFragment(slice));
+      // Qt drops the column constraints when exporting a rectangle.
+      // Restore the common frame format before the visible slice is fitted.
+      auto *grid = qobject_cast<QTextTable *>(paint.rootFrame()->childFrames().value(0));
+      if (!grid || grid->rows() != to-from || grid->columns() != table->columns()) return false;
+      grid->setFormat(table->format());
+      if (!cutBottom)
+        copyText(table->lastCursorPosition().block().next(), last);
+      else
+        sample.end = rowBlock(table,to)+1;
+      if (paint.blockCount() != sample.end-sample.first) return false;
+      prefix = blocks.first-sample.first;
+      start -= localBlock(blocks.first).position();
+    } else if (frames) {
+      // A short table is a complete top-level range with both markers.
       QTextCursor slice(b);
       slice.setPosition(last.position()+last.length()-1, QTextCursor::KeepAnchor);
       out.insertFragment(QTextDocumentFragment(slice));
@@ -114,9 +157,17 @@ public:
             new DocumentImages(paint.documentLayout());
             objects = true;
           }
-          const auto resource = doc->resource(QTextDocument::ImageResource, url);
-          if (resource.isValid())
-            paint.addResource(QTextDocument::ImageResource, url, resource);
+          if (FormulaMeta::isFormula(cf)) {
+            // The vector overlay owns the ink. A newly inserted equation
+            // can reach the leaf before the source document has a resource.
+            QImage clear(1, 1, QImage::Format_ARGB32_Premultiplied);
+            clear.fill(Qt::transparent);
+            paint.addResource(QTextDocument::ImageResource, url, clear);
+          } else {
+            const auto resource = doc->resource(QTextDocument::ImageResource, url);
+            if (resource.isValid())
+              paint.addResource(QTextDocument::ImageResource, url, resource);
+          }
         }
       }
       readings |= b.blockFormat().hasProperty(Ruby::Rows);
@@ -162,18 +213,18 @@ public:
         out.insertText(frag.text(), cf);
       }
     }
-    limit = out.position();
-    if (b.isValid()) {
+    limit = localBlock(blocks.end-1).position()+last.length()-1;
+    if (b.isValid() && !cutBottom) {
       QTextBlockFormat boundary;
       boundary.setTopMargin(b.blockFormat().topMargin());
       out.insertBlock(boundary);
     }
     if (style.prepare)
-      style.prepare(paint, blocks, hasCode);
+      style.prepare(paint, sample, hasCode);
     // Composition belongs to the live Qt layout. Copy it only to the
     // corresponding paint layout, never into a document fragment or history.
     auto live = doc->findBlockByNumber(blocks.first);
-    const int count = range.end - range.first;
+    const int count = range.end - range.first + prefix;
     for (auto row = localBlock(range.first); row.isValid() && row.blockNumber() < count;
          row = row.next(), live = live.next()) {
       if (readings)
@@ -209,9 +260,10 @@ public:
       if (style.align) style.align(projected);
       else alignGrid(projected);
     }
-    origin = layout->blockBoundingRect(paint.begin()).top();
-    advance = (b.isValid() ? layout->blockBoundingRect(paint.lastBlock()).top()
-                           : layout->documentSize().height()) - origin;
+    origin = layout->blockBoundingRect(localBlock(range.first)).top();
+    advance = (cutBottom ? layout->blockBoundingRect(localBlock(range.end)).top()
+                         : b.isValid() ? layout->blockBoundingRect(paint.lastBlock()).top()
+                                       : layout->documentSize().height()) - origin;
     return advance > 0 && std::isfinite(advance);
   }
   QFont displayFont() const { return paint.defaultFont(); }
@@ -227,10 +279,10 @@ public:
   qreal width() const { return paint.documentLayout()->documentSize().width(); }
   qreal firstTop() const { return origin; }
   BlockRange blocks() const { return range; }
-  int position() const { return start; }
+  int position() const { return start + localBlock(range.first).position(); }
   void rebase(int first, int position) {
     range = {first, first + (range.end-range.first)};
-    start = position;
+    start = position - localBlock(first).position();
   }
   QRectF tableBounds(int first) const {
     auto *table = frames ? QTextCursor(localBlock(first)).currentTable() : nullptr;
@@ -241,7 +293,7 @@ public:
     const auto delta = at-QPointF(0,origin);
     painter.save();
     painter.translate(delta);
-    Ruby::draw(painter, &paint, clip.translated(-delta), 0, range.end-range.first);
+    Ruby::draw(painter, &paint, clip.translated(-delta), prefix, prefix+range.end-range.first);
     painter.restore();
   }
   QRectF bounds(int n) const {
@@ -282,7 +334,7 @@ public:
   }
   int hit(QPointF point, Qt::HitTestAccuracy accuracy) const {
     int p = paint.documentLayout()->hitTest(point + QPointF(0, origin), accuracy);
-    if (p < 0 || (p > limit && accuracy == Qt::ExactHit))
+    if (p < 0 || (!cutBottom && p > limit && accuracy == Qt::ExactHit))
       return -1;
     // The blank boundary in a non-final leaf stands for the beginning
     // of the next logical block, not the previous block's final glyph.
@@ -293,7 +345,7 @@ public:
     QAbstractTextDocumentLayout::PaintContext context;
     const auto offset = at - QPointF(0, origin);
     context.palette = palette;
-    if (cursor >= start && cursor <= start+limit)
+    if (cursor >= position() && cursor <= start+limit)
       context.cursorPosition = cursor-start;
     else if (cursor < -1 && composing)
       context.cursorPosition = cursor;
@@ -307,9 +359,13 @@ public:
       c.setPosition(qMin(paint.characterCount()-1, b), QTextCursor::KeepAnchor);
       context.selections.append({c, range.format});
     }
-    context.clip = clip.translated(-offset);
+    auto band = clip;
+    if (cutTop) band.setTop(qMax(band.top(), at.y()));
+    if (cutBottom) band.setBottom(qMin(band.bottom(), at.y()+advance));
+    if (band.isEmpty()) return;
+    context.clip = band.translated(-offset);
     p->save();
-    p->setClipRect(clip, Qt::IntersectClip);
+    p->setClipRect(band, Qt::IntersectClip);
     p->translate(offset);
     paint.documentLayout()->draw(p, context);
     p->restore();
@@ -375,11 +431,14 @@ public:
     QVector<ViewportIndex::Leaf> fresh;
     for (auto b = source->findBlockByNumber(start); b.isValid() && b.blockNumber() < end; b = b.next()) {
       if (const auto *table = QTextCursor(b).currentTable()) {
-        const auto leaf = tableEstimate(table, em, factor);
-        if (leaf.blocks.first != b.blockNumber() || leaf.blocks.end > end)
+        const int row = table->cellAt(b.position()).row();
+        const int stop = end >= rowBlock(table, table->rows()) ? table->rows() :
+                         table->cellAt(source->findBlockByNumber(end).position()).row();
+        if (row < 0 || stop <= row || rowBlock(table, row) != b.blockNumber() ||
+            rowBlock(table, stop) > end || tableBoundary(table, stop, 1) != stop)
           return false;
-        appendTable(fresh, leaf);
-        b = source->findBlockByNumber(leaf.blocks.end-1);
+        appendRows(fresh, table, em, factor, row, stop);
+        b = source->findBlockByNumber(rowBlock(table, stop)-1);
         continue;
       }
       appendParagraph(fresh, b, em, factor);
@@ -566,6 +625,23 @@ public:
     const auto leaf = cache.value(i);
     return {leaf->bounds(number).translated(0, local(i)), leaf->lines(number), leaf};
   }
+  QRectF tableBounds(int first, int last) const {
+    if (!current()) return {};
+    const int a = tree.forBlock(first), z = tree.forBlock(last);
+    if (a < 0 || z < a || z < visible.first || a >= visible.end) return {};
+    const int i = qMax(a, visible.first);
+    const auto leaf = cache.value(i);
+    auto box = leaf->tableBounds(qMax(first,leaf->blocks().first)).translated(0,local(i));
+    if (box.isEmpty() || a == z) return box;
+    // Offscreen ends only need estimates. Every handle in the viewport
+    // is placed from exact cell geometry below.
+    if (i != a) box.setTop(local(i) - (tree.prefix(i)-tree.prefix(a)));
+    if (visible.contains(z))
+      box.setBottom(cache.value(z)->tableBounds(last).bottom()+local(z));
+    else
+      box.setBottom(local(i)+tree.prefix(z+1)-tree.prefix(i));
+    return box;
+  }
   int hit(QPointF point, Qt::HitTestAccuracy accuracy = Qt::FuzzyHit) const {
     if (!current())
       return -1;
@@ -574,7 +650,8 @@ public:
     if (i < visible.first && visible.first < visible.end)
       return cache.value(visible.first)->hit(point - QPointF(0, local(visible.first)), accuracy);
     if (!visible.contains(i))
-      return -1;
+      return accuracy == Qt::FuzzyHit && visible.end == tree.size() && i >= visible.end
+          ? source->characterCount()-1 : -1;
     const int pos = cache.value(i)->hit(point - QPointF(0, local(i)), accuracy);
     // A line may extend above its block box after baseline alignment.
     // Resolve the boundary placeholder against the actual resident line.

@@ -35,16 +35,37 @@ inline void appendParagraph(QVector<ViewportIndex::Leaf> &leaves, const QTextBlo
     leaves.append({{n, n+1}, step+gap, flow, images});
   }
 }
-inline ViewportIndex::Leaf tableEstimate(const QTextTable *table, double em, double zoom) {
-  const auto *doc = table->document();
-  const int first = doc->findBlock(table->firstPosition()).blockNumber();
-  const int last = doc->findBlock(table->lastPosition()).blockNumber();
-  ViewpointEstimator::Input metadata{em, em, table->lastPosition()-table->firstPosition()};
-  metadata.rows = table->rows();
+inline int rowBlock(const QTextTable *table, int row) {
+  return row < table->rows() ? table->cellAt(row, 0).firstCursorPosition().blockNumber()
+                             : table->lastCursorPosition().blockNumber()+1;
+}
+// Only split on complete row boundaries, never through a spanning cell.
+inline int tableBoundary(const QTextTable *table, int row, int direction) {
+  while (row > 0 && row < table->rows()) {
+    int next = row;
+    for (int col = 0; col < table->columns();) {
+      const auto cell = table->cellAt(row, col);
+      if (cell.row() < row)
+        next = direction > 0 ? qMax(next, cell.row()+cell.rowSpan()) : qMin(next, cell.row());
+      col += qMax(1, cell.columnSpan());
+    }
+    if (next == row) break;
+    row = next;
+  }
+  return row;
+}
+inline ViewportIndex::Leaf tableEstimate(const QTextTable *table, double em, double zoom,
+                                        int begin, int end) {
+  const int first = rowBlock(table, begin), past = rowBlock(table, end);
+  const int key = table->cellAt(begin, 0).firstCursorPosition().position();
+  const int stop = end == table->rows() ? table->lastPosition() :
+                   table->cellAt(end, 0).firstCursorPosition().position();
+  ViewpointEstimator::Input metadata{em, em, stop-key};
+  metadata.rows = end - begin;
   metadata.columns = table->columns();
   metadata.padding = Estimates::dimension(table->format().cellPadding()/zoom);
   const auto h = Estimates::table.estimate(metadata);
-  return {{first, last+1}, h.minimum, h.flow};
+  return {{first, past}, h.minimum, h.flow};
 }
 // Qt can collapse the editable paragraph immediately before or after
 // a table into its frame. Preserve those boundaries as part of the same
@@ -59,6 +80,16 @@ inline void appendTable(QVector<ViewportIndex::Leaf> &leaves, ViewportIndex::Lea
     leaves.append(cells);
   }
 }
+inline void appendRows(QVector<ViewportIndex::Leaf> &leaves, const QTextTable *table,
+                       double em, double zoom, int first, int end) {
+  for (int row = first; row < end;) {
+    const int next = qMin(end, tableBoundary(table, qMin(end, row + maxRunRows), 1));
+    const auto cells = tableEstimate(table, em, zoom, row, next);
+    if (!row) appendTable(leaves, cells);
+    else leaves.append(cells);
+    row = next;
+  }
+}
 inline QVector<ViewportIndex::Leaf> partition(const QTextDocument *doc, double zoom) {
   QVector<ViewportIndex::Leaf> leaves;
   const auto *root = doc->rootFrame();
@@ -70,7 +101,7 @@ inline QVector<ViewportIndex::Leaf> partition(const QTextDocument *doc, double z
       const int last = doc->findBlock(frame->lastPosition()).blockNumber();
       const auto *table = qobject_cast<const QTextTable *>(frame);
       if (table) {
-        appendTable(leaves, tableEstimate(table, em, zoom));
+        appendRows(leaves, table, em, zoom, 0, table->rows());
       } else {
         leaves.append({{first, last+1}, em * (last-first+1), 0});
       }
