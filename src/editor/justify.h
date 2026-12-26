@@ -34,10 +34,12 @@ inline bool fullWidthMark(QChar ch) {
   return ch.isPunct() && ((u >= 0x3000 && u <= 0x303f) || (u >= 0xff01 && u <= 0xff65));
 }
 
+inline bool katakana(QChar ch) {
+  return ch.script() == QChar::Script_Katakana || ch == u'ー' || ch == u'ｰ';
+}
+
 inline bool kana(QChar ch) {
-  const auto script = ch.script();
-  return script == QChar::Script_Hiragana || script == QChar::Script_Katakana ||
-         ch == u'ー' || ch == u'ｰ';
+  return ch.script() == QChar::Script_Hiragana || katakana(ch);
 }
 
 inline bool cjkLetter(QChar ch) {
@@ -50,6 +52,11 @@ inline bool gap(const QString &text, int at, QTextBoundaryFinder &breaks) {
   const auto left = text.at(at - 1), right = text.at(at);
   // Most adjacent Latin letters and digits can never receive spacing.
   if (left.unicode() < 128 && left != ' ')
+    return false;
+  // Treat a katakana word, including long vowels and half-width voice
+  // marks, as a unit even when Qt permits wrapping between its letters.
+  if ((katakana(left) && katakana(right)) || left == u'ﾞ' || left == u'ﾟ' ||
+      right == u'ﾞ' || right == u'ﾟ')
     return false;
   // Ruby bases own their width. Include kana around them, or a single
   // punctuation mark can receive the entire line's spare width.

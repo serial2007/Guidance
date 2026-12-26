@@ -218,7 +218,8 @@ int run(int argc, char **argv) {
   for (const auto &token : QStringList{".0、.32、.64、.96", "202.116.11.0/24", "IPv6", "1–30",
                                         "l’été", "E-Mail", "Grüße", "Δοκιμή", "Привет", "wait()",
                                         "Árvíz", "ქართული", "שלום", "العربية", "हिन्दी", "ภาษาไทย",
-                                        "한글", "カタカナ", "https://example.org/a-b?q=1.2"}) {
+                                        "한글", "カタカナ", "スーパー", "クリップ", "ｶﾞｰﾄﾞ",
+                                        "https://example.org/a-b?q=1.2"}) {
     const QString sample = "网络号" + token + "，可用范围依次为以下各段。请写出每个子网的地址范围。";
     QTextDocument doc;
     doc.setDocumentMargin(0);
