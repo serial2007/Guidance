@@ -3093,9 +3093,11 @@ private:
       const auto previous = toSource ? source->textCursor() : page->textCursor();
       QVector<UndoHistory::ProjectionSpan> rows;
       rows.reserve(patches.size());
-      for (const auto &patch : patches)
-        if (rows.isEmpty() || rows.last().first != patch.target.blockNumber())
-          rows.append({patch.target.blockNumber()});
+      // Patches are applied backwards. History snapshots and replays in
+      // increasing rank order, independently of the patch application order.
+      for (auto it = patches.crbegin(); it != patches.crend(); ++it)
+        if (rows.isEmpty() || rows.last().first != it->target.blockNumber())
+          rows.append({it->target.blockNumber()});
       pairedHistory = {};
       if (remember) {
         pairedHistory.id = std::make_shared<UndoHistory::ProjectionId>();
