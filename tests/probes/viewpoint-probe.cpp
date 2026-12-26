@@ -443,6 +443,32 @@ static void independentLayout(QApplication &app) {
         surface.precision(0) != Rendering::Viewpoint::Precision::Visible,
         "same-offset geometry republication invalidates the old grant");
   const auto pinned = doc->findBlockByNumber(last/2);
+  {
+    // Give the measured first line a fractional bearing independent of
+    // installed fonts. Neither it nor the screen anchor is a caret pixel.
+    constexpr qreal bearing = 0.25, screenY = 30.625;
+    Rendering::FlowStyle fractional;
+    fractional.align = [](const QTextBlock &block) {
+      if (!block.layout()->lineCount()) return;
+      auto first = block.layout()->lineAt(0);
+      first.setPosition({first.x(), bearing});
+    };
+    surface.styleWindow(std::move(fractional));
+    QTextCursor anchor(pinned);
+    check(surface.pin(anchor.position(), screenY), "pin a fractional visual line");
+    const int track = bar->value();
+    for (int height : {390, 430, 390, 430}) {
+      const auto y = surface.lineTop(anchor);
+      check(y && *y == screenY, "fractional screen anchor was rounded");
+      edit.resize(edit.width(), height);
+      check(surface.pin(anchor.position(), *y, track), "restore a fractional line after resize");
+      check(bar->value() == track &&
+            layout->blockBoundingRect(pinned).top() - track == screenY - bearing,
+            "height-only resize moved the projected block");
+    }
+    surface.styleWindow({});
+    check(surface.reproject(), "restore default line metrics");
+  }
   check(surface.pin(pinned.position()+10, 30), "middle pin");
   verify(last/2);
   const auto old = edit.cursorRect(QTextCursor(pinned)).top();
@@ -703,7 +729,11 @@ int run(int argc, char **argv) {
       return QPlainTextDocumentLayout::blockBoundingRect(block);
     }
   };
-  QPlainTextEdit raw;
+  struct PlainView final : QPlainTextEdit {
+    QPointF layoutOrigin(const QTextBlock &b) const {
+      return blockBoundingGeometry(b).topLeft() + contentOffset();
+    }
+  } raw;
   raw.resize(430, 610);
   auto *plain = new QTextDocument(&raw);
   auto *sourceLayout = new SourceLayout(plain);
@@ -714,7 +744,7 @@ int run(int argc, char **argv) {
                     QStringLiteral("\n\nשלום עולם\n\tshort line\n")).repeated(100));
   raw.show();
   app.processEvents();
-  View source(raw);
+  View source(raw, [&](const QTextBlock &b) { return raw.layoutOrigin(b); });
   const auto sourceFrame = [&](bool linear) {
     // Let Qt resolve newly wrapped lines and adjust the scrollbar before
     // counting how many times prepare() visits the same laid-out rows.
@@ -728,6 +758,8 @@ int run(int argc, char **argv) {
       const auto block = plain->findBlockByNumber(row.number);
       check(row.bounds == QRectF(raw.cursorRect(QTextCursor(block))).translated(frame.offset),
             "source row differs from the native caret rectangle");
+      check(row.origin == raw.layoutOrigin(block) + frame.offset,
+            "source glyphs must retain the exact floating-point block origin");
     }
     return frame;
   };

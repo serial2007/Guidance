@@ -34,6 +34,15 @@ inline void alignGrid(const QTextBlock &block) {
 // Geometry is a snapshot of the published table, including its fitted margins.
 // Never combine source margins with projected rows when resolving a drag.
 struct TableGeometry {
+  static qreal cellWidth(QTextTable *table, int position, qreal fallback) {
+    const auto cell = table->cellAt(position);
+    const auto widths = Markdown::widths(table);
+    int width = 0;
+    for (int i = 0; i < cell.columnSpan(); ++i)
+      width += widths.value(cell.column() + i);
+    return width > 0 ? qMax(1., width - 2 * table->format().cellPadding() - 2) : fallback;
+  }
+
   QRectF frame;
   QList<int> columns;
   QTextTableFormat format;
@@ -469,7 +478,14 @@ public:
       c.setPosition(qMin(paint.characterCount()-1, b), QTextCursor::KeepAnchor);
       context.selections.append({c, range.format});
     }
+    if (clip.isEmpty()) return;
+    // A dirty rectangle covers every device pixel it touches. Rounding
+    // its far edge to the nearest pixel can drop the final row or column.
+    // Apply table seams afterwards so neighbouring leaves never overlap.
     auto band = clip;
+    const auto device = p->deviceTransform();
+    if (device.type() <= QTransform::TxScale && device.isInvertible())
+      band = device.inverted().mapRect(QRectF(device.mapRect(clip).toAlignedRect()));
     if (cutTop) band.setTop(qMax(band.top(), at.y()));
     if (cutBottom) band.setBottom(qMin(band.bottom(), at.y()+advance));
     if (band.isEmpty()) return;
@@ -726,9 +742,10 @@ public:
   }
   // The position is in the logical document. It pins the same visual line
   // even when a new width moves that character to a different wrap.
-  bool cover(int position, qreal screenY, Band viewport, bool pixelAnchor = false) {
+  enum class Placement { Preserve, Scroll };
+  bool cover(int position, qreal screenY, Band viewport, Placement placement = Placement::Preserve) {
     if (!current() || position < 0 || position >= source->characterCount() ||
-        !(viewport.bottom > viewport.top))
+        !std::isfinite(screenY) || !(viewport.bottom > viewport.top))
       return false;
     const auto block = source->findBlock(position);
     const int n = block.blockNumber(), anchor = tree.forBlock(n);
@@ -742,10 +759,10 @@ public:
     if (!line.isValid())
       return false;
     const double within = pinned->bounds(n).top() + line.y();
-    // QTextEdit exposes an integer caret rectangle. Snap the displacement
-    // once, preserving the fractional glyph bearings inside the row.
-    const double anchorTop = screenY - (pixelAnchor ? qRound(within) : within);
-    return fill(request, anchor, anchorTop, viewport);
+    // A new scrollbar move uses the same integer translation as QTextEdit.
+    // Reprojecting a saved position retains the exact displacement.
+    const auto delta = anchored(0., within, screenY);
+    return fill(request, anchor, placement == Placement::Scroll ? -qRound(delta) : -delta, viewport);
   }
   // Use an estimate only to choose the first leaf. Resolve its local offset
   // against its measured height before publishing any visible coordinates.
@@ -762,7 +779,7 @@ public:
     const auto *leaf = ensure(request, anchor);
     if (!leaf)
       return false;
-    return fill(request, anchor, requested < 0 ? -requested : -qRound(fraction * leaf->height()), viewport);
+    return fill(request, anchor, requested < 0 ? -requested : -fraction * leaf->height(), viewport);
   }
   bool end(Band viewport) {
     if (!current() || !tree.size())

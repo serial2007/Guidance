@@ -55,7 +55,13 @@ public:
   enum class Precision { Estimate, Geometry, Visible };
   class Frame final {
   public:
-    struct Row { int number; QRectF bounds; };
+    struct Row {
+      int number;
+      QRectF bounds;
+      // QTextLayout's origin in frame coordinates. A plain row's bounds
+      // describe the native caret, whose edges have already been rounded.
+      QPointF origin = bounds.topLeft();
+    };
     struct Shade { QRectF bounds; QBrush brush; };
     struct Link {
       QLineF line;
@@ -117,6 +123,7 @@ private:
   qreal dpr = 0, zoom = 0;
   bool topology = true, moving = false;
   mutable int trackHolds = 0;
+  std::function<QPointF(const QTextBlock &)> sourceOrigin;
   std::function<void(int)> syncSourceTop;
   std::function<QTextCursor(QPoint)> sourceHit;
   std::function<QRect(const QTextCursor &)> sourceCaret;
@@ -135,11 +142,11 @@ private:
   // the left when a wide object enters the visible projection.
   struct ZoomAnchor {
     QTextCursor cursor;
-    QRect original;
+    QRectF original;
     bool atTop;
     std::optional<int> pan;
-    int top(int height) const {
-      return qRound(double(original.top()) * height / qMax(1, original.height()));
+    qreal top(qreal height) const {
+      return original.top() * height / qMax(1., original.height());
     }
   };
   mutable std::optional<ZoomAnchor> zoomAnchor;
@@ -157,8 +164,8 @@ private:
   bool sameZoomAnchor() const {
     if (!validZoomAnchor()) return false;
     const auto a = *zoomAnchor;
-    const auto box = caret(a.cursor);
-    if (box.isEmpty()) return false;
+    const auto box = lineBox(a.cursor).bounds;
+    if (box.height() <= 0) return false;
     if (a.pan) {
       const auto *bar = area().horizontalScrollBar();
       if (offset().x() != qBound(0, inset + *a.pan, bar->maximum())) return false;
@@ -249,10 +256,11 @@ private:
 
 public:
   explicit Viewpoint(const QTextEdit &view) : body(&view) { observe(view); }
-  explicit Viewpoint(const QPlainTextEdit &view, std::function<void(int)> syncTop = {},
+  explicit Viewpoint(const QPlainTextEdit &view, std::function<QPointF(const QTextBlock &)> origin,
+                     std::function<void(int)> syncTop = {},
                      std::function<QTextCursor(QPoint)> hit = {},
                      std::function<QRect(const QTextCursor &)> caret = {})
-      : source(&view), syncSourceTop(std::move(syncTop)), sourceHit(std::move(hit)),
+      : source(&view), sourceOrigin(std::move(origin)), syncSourceTop(std::move(syncTop)), sourceHit(std::move(hit)),
         sourceCaret(std::move(caret)) { observe(view); }
   Q_DISABLE_COPY_MOVE(Viewpoint)
 
@@ -511,10 +519,10 @@ public:
       // Reaching the last track value means "show the end". That can
       // overshoot a small reveal by a whole line when the panel grows.
       // Pin the same logical glyph at the requested pixel instead.
-      const auto line = caret(anchor);
-      if (line.isEmpty()) return;
+      const auto top = lineTop(anchor);
+      if (!top) return;
       revealed = true;
-      view.alignToViewportTop(anchor, line.top()-delta);
+      view.alignToViewportTop(anchor, *top-delta);
       return;
     }
     const int scroll = bar->value()+delta;
@@ -626,9 +634,9 @@ public:
     const auto ticket = ++zoomStep;
     if (!sameZoomAnchor()) {
       const auto edge = hit(origin);
-      const auto box = caret(edge);
+      const auto box = lineBox(edge).bounds;
       zoomAnchor.reset();
-      if (!box.isEmpty()) {
+      if (box.height() > 0) {
         ZoomAnchor anchor{edge, box, offset().y() == 0, {}};
         if (!followsGlyphX()) anchor.pan = offset().x() - inset;
         zoomAnchor = std::move(anchor);
@@ -642,7 +650,8 @@ public:
       return apply(a.cursor, a.original.top(), a.atTop);
     }
     const auto edge = hit(origin);
-    return apply(edge, caret(edge).top(), offset().y() == 0);
+    const auto top = lineTop(edge);
+    return top && apply(edge, *top, offset().y() == 0);
   }
   template<class Host> bool restoreZoom(Host &host, quint64 ticket) const {
     static_assert(std::is_base_of_v<CursorHost, Host>);
@@ -654,8 +663,8 @@ public:
     } else if constexpr (std::is_base_of_v<QPlainTextEdit, Host>) {
       alignSource(a.cursor, false);
     } else {
-      const auto box = caret(a.cursor);
-      if (box.isEmpty()) return false;
+      const auto box = lineBox(a.cursor).bounds;
+      if (box.height() <= 0) return false;
       host.alignToViewportTop(a.cursor, a.top(box.height()));
     }
     // Pinning the row can change both the canvas and the scrollbar range.
@@ -665,9 +674,9 @@ public:
     if (a.pan) {
       setHorizontalOffset(inset + *a.pan);
     } else {
-      const auto box = caret(a.cursor);
-      if (box.isEmpty()) return false;
-      setHorizontalOffset(offset().x() + box.left() - a.original.left());
+      const auto box = lineBox(a.cursor).bounds;
+      if (box.height() <= 0) return false;
+      setHorizontalOffset(qRound(offset().x() + box.left() - a.original.left()));
     }
     return true;
   }
@@ -834,6 +843,11 @@ public:
       return layout.pin(size, position, screenY, track);
     });
   }
+  bool scrollLineTo(int position, qreal y) {
+    return moveWindow([&](ViewportLayout &layout, QSize size) {
+      return layout.scrollLineTo(size, position, y);
+    });
+  }
   bool seek(int y) {
     const bool atEnd = y > 0 && y == area().verticalScrollBar()->maximum();
     return moveWindow([&](ViewportLayout &layout, QSize size) { return layout.seek(size, y, atEnd); });
@@ -866,6 +880,28 @@ public:
     return changed;
   }
   void blocksChanged() { decoratedCount = -1; }
+  // A native caret is an integer damage box. Never reconstruct a glyph
+  // origin by subtracting a fractional line advance from that box.
+  QPointF blockOrigin(const QTextBlock &b) const {
+    if (source) return sourceOrigin(b);
+    return document()->documentLayout()->blockBoundingRect(b).topLeft() - offset();
+  }
+  LineBox lineBox(const QTextCursor &c, int length = 0) const {
+    if (c.isNull() || c.document() != document()) return {};
+    const auto b = c.block();
+    if (auto *layout = readLayout()) {
+      auto result = layout->lineBox(b.blockNumber(), c.positionInBlock(), length);
+      result.bounds.translate(-offset().x(), layout->scroll() - offset().y());
+      return result;
+    }
+    const auto origin = blockOrigin(b);
+    return LineBox::at(b.layout(), origin, c.positionInBlock(), length);
+  }
+  std::optional<qreal> lineTop(const QTextCursor &c) const {
+    const auto line = lineBox(c);
+    if (line.number < 0) return {};
+    return line.bounds.top();
+  }
   QPoint offset() const {
     const auto *x = area().horizontalScrollBar();
     return {area().isRightToLeft() ? x->maximum()-x->value() : x->value(),
@@ -1176,30 +1212,32 @@ private:
     bool walk = source->viewport()->isVisible() && !source->overwriteMode() &&
                 b.isValid() && b.isVisible() && b == doc->findBlockByLineNumber(frame.offset.y());
     const int width = source->cursorWidth();
-    QPoint origin;
+    QPoint caretOffset;
+    QPointF origin;
     qreal y = 0;
     for (; b.isValid() && b.blockNumber() < frame.blocks.end; b = b.next()) {
       if (!b.isVisible()) continue;
-      const int n = b.blockNumber();
+      const auto box = layout->blockBoundingRect(b);
+      if (frame.rows.isEmpty()) origin = sourceOrigin(b) + frame.offset;
+      const auto *text = b.layout();
+      // An IME may offset the caret within its preedit string. It must
+      // never offset the layout or the rows following it.
+      walk = walk && text->lineCount() && text->preeditAreaPosition() < 0;
+      QRect native;
       if (walk) {
-        const auto box = layout->blockBoundingRect(b);
-        const auto *text = b.layout();
-        if (text->lineCount() && text->preeditAreaPosition() < 0) {
-          const auto line = text->lineAt(0);
-          // Qt rounds the complete caret rectangle before translating it
-          // to viewport coordinates. Rounding each height would drift.
-          const auto rect = QRectF(box.x()+line.cursorToX(0), y+box.y()+line.y(),
-                                   width, line.height()).toRect();
-          if (frame.rows.isEmpty())
-            origin = caret(QTextCursor(b)).topLeft() - rect.topLeft();
-          frame.rows.append({n, rect.translated(origin + frame.offset)});
-          y += box.height();
-          continue;
-        }
-        // An IME may offset the caret within its preedit string.
-        walk = false;
+        const auto line = text->lineAt(0);
+        // Qt rounds the complete caret rectangle before translating it
+        // to viewport coordinates. Keep this rounding local to the caret.
+        const auto rect = QRectF(box.x()+line.cursorToX(0), y+box.y()+line.y(),
+                                 width, line.height()).toRect();
+        if (frame.rows.isEmpty())
+          caretOffset = caret(QTextCursor(b)).topLeft() - rect.topLeft();
+        native = rect.translated(caretOffset);
+      } else {
+        native = caret(QTextCursor(b));
       }
-      frame.rows.append({n, caret(QTextCursor(b)).translated(frame.offset)});
+      frame.rows.append({b.blockNumber(), native.translated(frame.offset), origin + QPointF(0, y)});
+      y += box.height();
     }
   }
 public:
@@ -1244,6 +1282,8 @@ public:
       area().viewport()->update();
   }
 };
+static_assert(!std::is_constructible_v<Viewpoint, const QPlainTextEdit &>,
+              "A plain-text host must supply its floating-point layout origin");
 static_assert(!std::is_default_constructible_v<Viewpoint::Frame> &&
               std::is_copy_constructible_v<Viewpoint::Frame> &&
               !std::is_copy_assignable_v<Viewpoint::Frame> &&
@@ -1260,7 +1300,10 @@ template<class Base> class ViewportControl : public ViewpointEdit<Base> {
     if constexpr (std::is_base_of_v<QPlainTextEdit, Base>)
       // Retain the concrete host. Erasing Markdown to QPlainTextEdit here
       // would use unindented lines for hits on wrapped list continuations.
-      return Viewpoint(*this, [this](int dy) { Base::scrollContentsBy(0, dy); },
+      return Viewpoint(*this, [this](const QTextBlock &b) {
+                         return Base::blockBoundingGeometry(b).topLeft() + Base::contentOffset();
+                       },
+                       [this](int dy) { Base::scrollContentsBy(0, dy); },
                        [this](QPoint at) { return Base::cursorForPosition(at); },
                        [this](const QTextCursor &c) { return Base::cursorRect(c); });
     else

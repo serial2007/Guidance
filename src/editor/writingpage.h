@@ -229,7 +229,7 @@ inline int guidanceBlockSpacingGap(const QTextDocument *doc) {
 // resize would drift backwards whenever the paragraph wraps differently.
 struct ResizeAnchor {
   QTextCursor cursor;
-  int y = 0;
+  qreal y = 0;
   QElapsedTimer lastResize;
 
   template <class View>
@@ -241,7 +241,9 @@ struct ResizeAnchor {
                lastResize.hasExpired(400) || view->cursorRect(cursor).isEmpty() ||
                qAbs(view->cursorRect(cursor).top() - y) > 2) {
       cursor = view->cursorForPosition(origin);
-      y = view->cursorRect(cursor).top();
+      const auto top = view->viewpoint().lineTop(cursor);
+      if (top) y = *top;
+      else cursor = {};
     }
     lastResize.start();
   }
@@ -433,19 +435,13 @@ class WritingPage : public Rendering::ViewportControl<QTextEdit> {
       return false;
     if (document()->characterAt(imagePos) != QChar::ObjectReplacementCharacter)
       return false;
-    QTextCursor a(document()), b(document());
-    a.setPosition(imagePos);
-    b.setPosition(imagePos + 1);
-    QTextCursor test = a;
-    test.setPosition(imagePos + 1, QTextCursor::KeepAnchor);
-    if (!test.charFormat().isImageFormat())
-      return false;
-    const QRect r1 = cursorRect(a);
-    const QRect r2 = cursorRect(b);
-    const int width = qMax(1, r2.left() - r1.left());
-    const int height = qMax(1, qMax(r1.height(), r2.height()));
-    if (rect)
-      *rect = QRect(r1.left(), r1.top(), width, height);
+    QTextCursor image(document());
+    image.setPosition(imagePos + 1);
+    if (!image.charFormat().isImageFormat()) return false;
+    image.setPosition(imagePos);
+    const auto box = Rendering::LineBox::pixels(surface.lineBox(image, 1).bounds);
+    if (box.isEmpty()) return false;
+    if (rect) *rect = box;
     return true;
   }
   bool imageAt(const QPoint &pos, int *imagePos, QRect *rect) const {
@@ -609,14 +605,6 @@ class WritingPage : public Rendering::ViewportControl<QTextEdit> {
     if (horizontalOut)
       *horizontalOut = best.horizontal;
     return true;
-  }
-  static int cellTextWidth(QTextTable *table, int position, int fallback) {
-    const auto cell = table->cellAt(position);
-    const auto sizes = Markdown::widths(table);
-    int width = 0;
-    for (int i = 0; i < cell.columnSpan(); ++i)
-      width += sizes.value(cell.column() + i);
-    return width > 0 ? qMax(1, width - 2 * qCeil(table->format().cellPadding()) - 2) : fallback;
   }
   void resizeTableTo(const QPoint &pos) {
     if (!dragTable || pureMarkdown || isReadOnly())
@@ -898,7 +886,9 @@ public:
   // cannot keep the glyph still, and history can replace the entire block.
   // Store only a logical offset. Sample its screen coordinate on each edit.
   struct ReadingAnchor {
-    int position = -1, y = 0, track = -1;
+    int position = -1;
+    qreal y = 0;
+    int track = -1;
   };
   ReadingAnchor readingAnchor(int position) const {
     if (position < 0 || position >= document()->characterCount())
@@ -908,9 +898,9 @@ public:
       return {position};
     QTextCursor base(document());
     base.setPosition(position);
-    const auto box = surface.caret(base);
-    return viewport()->rect().intersects(box) ? ReadingAnchor{position, box.top(), track}
-                                               : ReadingAnchor{position};
+    const auto box = surface.lineBox(base, 1).bounds;
+    return QRectF(viewport()->rect()).intersects(box) ? ReadingAnchor{position, box.top(), track}
+                                                     : ReadingAnchor{position};
   }
   ReadingAnchor readingAnchor(const QTextCursor &range) const {
     const auto first = readingAnchor(range.selectionStart());
@@ -1056,13 +1046,14 @@ public:
   QPoint contentOrigin() const {
     return {qBound(0, textColumn().left(), qMax(0, viewport()->width() - 1)), 0};
   }
-  void alignToViewportTop(const QTextCursor &cursor, int y, int track = -1) {
+  void alignToViewportTop(const QTextCursor &cursor, qreal y, int track = -1) {
     auto *bar = verticalScrollBar();
     if (surface.windowed()) {
-      if ((track < 0 || track == bar->value()) && surface.caret(cursor).top() == y && !surface.caret(cursor).isEmpty())
+      if ((track < 0 || track == bar->value()) && surface.lineTop(cursor) == y)
         return;
       QScopedValueRollback<bool> moving(changingWindow, true);
-      if (surface.pin(cursor.position(), y, track)) {
+      if (track >= 0 ? surface.pin(cursor.position(), y, track)
+                     : surface.scrollLineTo(cursor.position(), y)) {
         viewport()->update();
         return;
       }
@@ -1072,7 +1063,9 @@ public:
     // A restored anchor can be outside the rows wrapped for the viewport.
     document()->documentLayout()->blockBoundingRect(cursor.block());
     alignBodyBaselines(cursor.block());
-    const int target = qRound(Rendering::anchored(bar->value(), cursorRect(cursor).top(), y));
+    const auto top = surface.lineTop(cursor);
+    if (!top) return;
+    const int target = qRound(Rendering::anchored(bar->value(), *top, y));
     if (target > bar->maximum())
       surface.setTrackLimit(target);
     surface.scrollTo(target);
@@ -1099,8 +1092,8 @@ public:
       auto f = b.blockFormat();
       if (!f.intProperty(BlockMeta::ChineseIndent))
         continue;
-      const int want = Formatting::chineseIndentWidth(this, b);
-      if (qAbs(f.textIndent() - want) > 0.5) {
+      const qreal want = Formatting::chineseIndentWidth(this, b);
+      if (f.textIndent() != want) {
         f.setTextIndent(want);
         changes.append({b.position(), f});
       }
@@ -1156,11 +1149,9 @@ public:
       const auto bf = b.blockFormat();
       const qreal baseL = LayoutMeta::baseLeft(bf);
       const qreal baseR = LayoutMeta::baseRight(bf);
-      int available = qMax(
-          40, int(std::floor(double(vpW) - 2.0 * side - baseL - baseR -
-                             qMax(0.0, bf.textIndent()))));
+      qreal available = qMax(40., vpW - 2.0 * side - baseL - baseR - qMax(0.0, bf.textIndent()));
       if (auto *table = QTextCursor(b).currentTable())
-        available = cellTextWidth(table, b.position(), available);
+        available = Rendering::TableGeometry::cellWidth(table, b.position(), available);
       for (auto it = b.begin(); !it.atEnd(); ++it) {
         auto frag = it.fragment();
         auto cf = frag.charFormat();
@@ -1211,9 +1202,9 @@ public:
             img.clearProperty(ImageMeta::WantedHeight);
           }
         } else {
-          const double scale = double(available) / displayW;
+          const double scale = available / displayW;
           targetW = available;
-          targetH = qMax(1.0, std::round(displayH * scale));
+          targetH = qMax(1.0, displayH * scale);
           img.setProperty(ImageMeta::WantedWidth, wantedW);
           img.setProperty(ImageMeta::WantedHeight, wantedH);
         }
@@ -1438,7 +1429,7 @@ public:
       if (line.isValid()) {
         const auto rows = surface.readingRows(c.block());
         const auto row = rows.value(line.lineNumber(), {line.lineNumber() * step, step});
-        rect.translate(0, qRound(row.top - line.y()));
+        rect.moveTop(qRound(surface.blockOrigin(c.block()).y() + row.top));
         rect.setHeight(row.height);
       }
     }
@@ -1482,7 +1473,7 @@ public:
     const qreal advance = previous.cursorToX(end) - previous.cursorToX(end - 1);
     if (advance <= 0)
       return {};
-    return QRect(qRound(rect.left() + advance), rect.top(), qMax(1, cursorWidth()), rect.height());
+    return QRect(qRound(surface.blockOrigin(block).x() + previous.cursorToX(end)), rect.top(), qMax(1, cursorWidth()), rect.height());
   }
   QRect activeWrapCaretRect(const QTextCursor &cursor) const {
     if (upstreamCursorPosition < 0 || cursor.position() != upstreamCursorPosition ||
@@ -1561,7 +1552,7 @@ public:
       // 还会通知旧选区中间的行。只记录当前窗口内真正涂过的部分。
       for (auto b = document()->findBlockByNumber(qMax(first, rows.first));
            b.isValid() && b.blockNumber() < rows.end && (rectangle || b.position() < span.end); b = b.next())
-        MonoMetrics::addSelection(area, b, surface.caret(QTextCursor(b)).topLeft(), selection);
+        MonoMetrics::addSelection(area, b, surface.blockOrigin(b), selection);
       if (rectangle) return area.intersected(viewport()->rect());
       // Justified glyphs can extend fractionally outside the highlight.
       // Include both full edge lines when resident, never query a remote row.
@@ -1587,7 +1578,7 @@ public:
         return;
       }
       const auto b = edge.block();
-      const auto start = cursorRect(QTextCursor(b)).topLeft();
+      const auto start = surface.blockOrigin(b);
       const auto line = b.layout()->lineForTextPosition(pos - b.position());
       if (line.isValid())
         MonoMetrics::addSelection(area, b, start, selection, line.lineNumber());
@@ -1727,7 +1718,7 @@ public:
       return; // CodeScroll owns the translated stops while clipped.
     const int depth = f.indent() + (b.textList() ? b.textList()->format().indent() : 0);
     const qreal indent = depth * doc->indentWidth() + f.textIndent();
-    const qreal available = table ? cellTextWidth(table, b.position(), qFloor(doc->textWidth())) : doc->textWidth();
+    const qreal available = table ? Rendering::TableGeometry::cellWidth(table, b.position(), doc->textWidth()) : doc->textWidth();
     const qreal width = qMax(1.0, available - f.leftMargin() - f.rightMargin() - indent - 1);
     const qreal offset = code || table ? 0 : f.leftMargin() + indent - surface.canvasInset() - (side < 0 ? currentSide : side);
     QList<QTextOption::Tab> stops;
@@ -2903,7 +2894,7 @@ public:
     };
     surface.styleWindow(std::move(style));
   }
-  bool zoomReadWindow(const QFont &font, double factor, const QTextCursor &anchor, int y, bool atTop) {
+  bool zoomReadWindow(const QFont &font, double factor, const QTextCursor &anchor, qreal y, bool atTop) {
     if (!surface.windowed() || !scaleLeaf)
       return false;
     QScopedValueRollback<bool> guard(changingWindow, true);
@@ -3001,7 +2992,7 @@ public:
     }
     const int scroll = verticalScrollBar()->value();
     const auto cursor = surface.hit(contentOrigin());
-    const int y = surface.caret(cursor).top();
+    const auto y = surface.lineTop(cursor).value_or(0);
     bool ok = false;
     {
       QScopedValueRollback<bool> switching(changingWindow, true);
@@ -3040,7 +3031,7 @@ public:
     if (!surface.windowed() || wantsEditWindow())
       return;
     const auto anchor = surface.hit(contentOrigin());
-    const auto y = surface.caret(anchor).top();
+    const auto y = surface.lineTop(anchor).value_or(0);
     const bool atTop = !verticalScrollBar()->value();
     {
       QScopedValueRollback<bool> switching(changingWindow, true);
@@ -5758,10 +5749,11 @@ public:
   QRectF displayedFormulaFrame(int pos, const QTextImageFormat &img) const {
     QTextCursor cursor(document());
     cursor.setPosition(pos);
-    QRectF frame(cursorRect(cursor).topLeft(), QSizeF(img.width(), img.height()));
+    const auto object = surface.lineBox(cursor, 1);
+    if (object.number < 0) return {};
+    QRectF frame(object.bounds.topLeft(), QSizeF(img.width(), img.height()));
     if (img.hasProperty(FormulaMeta::InlinePadTop)) {
-      // Use the final line ascent after font fallback, wrapping and rounding.
-      const auto line = cursor.block().layout()->lineForTextPosition(cursor.positionInBlock());
+      const auto line = cursor.block().layout()->lineAt(object.number);
       const double h = img.doubleProperty(FormulaMeta::HeightAt10);
       const double total = FormulaMeta::totalHeightAt10(img, h);
       // Without text Qt reports half the image height as the ascent.
@@ -5769,7 +5761,7 @@ public:
       if (line.isValid() && total > 0 && !FormulaLayout::formulaOnlyLine(cursor.block(), line)) {
         const double baseline = img.doubleProperty(FormulaMeta::InlinePadTop) +
                                 h * (1 - img.doubleProperty(FormulaMeta::DescentFraction));
-        frame.translate(0, line.ascent() - img.height() * baseline / total);
+        frame.translate(0, object.ascent - img.height() * baseline / total);
       }
     }
     return frame;
@@ -5930,10 +5922,10 @@ public:
       const auto run = codeScroll.fences.span(b.blockNumber());
       if (!run.valid()) continue;
       const int n = b.blockNumber() - run.first + 1;
-      const auto rect = cursorRect(QTextCursor(b));
-      if (rect.bottom() < 0 || rect.top() >= viewport()->height())
+      const auto rect = surface.lineBox(QTextCursor(b)).bounds;
+      if (rect.height() <= 0 || rect.bottom() < 0 || rect.top() >= viewport()->height())
         continue;
-      p.drawText(QRect(rect.left() - gutter, rect.top(), gutter - 8, rect.height()),
+      p.drawText(QRectF(rect.left() - gutter, rect.top(), gutter - 8, rect.height()),
                  Qt::AlignRight | Qt::AlignVCenter, QString::number(n));
     }
   }
@@ -6135,18 +6127,15 @@ public:
     const int lineEnd = lineStart + line.textLength();
     if (lineEnd <= lineStart)
       return pos;
-    QTextCursor last(block);
-    last.setPosition(block.position() + lineEnd - 1);
-    const QRect lastRect = cursorRect(last);
-    if (pos.y() < lastRect.top() || pos.y() > lastRect.bottom())
+    const auto origin = surface.blockOrigin(block);
+    const auto top = origin.y() + line.y();
+    if (pos.y() < top || pos.y() >= top + line.height())
       return pos;
-    const qreal advance = line.cursorToX(lineEnd) - line.cursorToX(lineEnd - 1);
-    if (advance <= 0)
+    const auto left = origin.x() + line.cursorToX(lineEnd - 1);
+    const auto right = origin.x() + line.cursorToX(lineEnd);
+    if (right <= left || pos.x() < right)
       return pos;
-    const qreal right = lastRect.left() + advance;
-    if (pos.x() < right)
-      return pos;
-    const int target = qMax(lastRect.left() + 1, qCeil(right) - 1);
+    const int target = qMax(qFloor(left) + 1, qCeil(right) - 1);
     return QPoint(qMin(pos.x(), target), pos.y());
   }
   static QMouseEvent adjustedMouseEvent(const QMouseEvent &event, const QPoint &local) {
@@ -6331,6 +6320,7 @@ public:
           }
         } else if (!Markdown::code(b) && hit.charFormat().fontFixedPitch() &&
                    (pos.x() > caret.right() || pos.y() >= box.bottom())) {
+          const auto keep = keepTextView(this);
           setTextCursor(hit);
           if (leaveCodeAtEdge(false)) {
             event->accept();

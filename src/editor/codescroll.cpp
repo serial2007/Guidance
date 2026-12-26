@@ -506,17 +506,11 @@ void CodeScroll::project(QTextDocument &copy, int first, int end, int side, int 
     const bool fromPrevious = Markdown::sameCodeBlock(source.previous(), source);
     const auto initial = block.blockFormat();
     auto *table = QTextCursor(block).currentTable();
-    int available = qFloor(copy.textWidth());
-    if (table) {
-      const auto cell = table->cellAt(block.position());
-      const auto sizes = Markdown::widths(table);
-      int space = 0;
-      for (int c = 0; c < cell.columnSpan(); ++c) space += sizes.value(cell.column()+c);
-      if (space > 0) available = space - 2*qCeil(table->format().cellPadding()) - 2;
-    }
+    const qreal available = table ? Rendering::TableGeometry::cellWidth(table, block.position(), copy.textWidth())
+                                  : copy.textWidth();
     // A wide centered/right-aligned table can extend the page canvas
     // to the left. Outside cells this is an inset, not extra code width.
-    const int inset = table ? 0 : qMax(0, available-page->viewport()->width());
+    const int inset = table ? 0 : qMax(0, qFloor(available-page->viewport()->width()));
     const auto [left, right] = Rendering::PageColumn{side, inset}.margins(initial, table, gutter);
     const int width = qMax(1, qFloor(available - left - right - initial.textIndent())-2);
     QList<Line> lines;

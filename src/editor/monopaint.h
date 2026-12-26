@@ -52,7 +52,8 @@ void drawUnselected(Edit *view, const QRect &dirty, QTextBlock first, QPointF of
   painter.setBrushOrigin(offset);
   const auto extras = view->extraSelections();
   auto *doc = view->document()->documentLayout();
-  for (auto b = first; b.isValid() && b.blockNumber() < frame.blocks.end && offset.y() <= dirty.bottom();
+  const qreal bottom = QRectF(dirty).bottom();
+  for (auto b = first; b.isValid() && b.blockNumber() < frame.blocks.end && offset.y() < bottom;
        b = b.next()) {
     const auto rect = doc->blockBoundingRect(b).translated(offset);
     if (b.isVisible() && rect.bottom() >= dirty.top()) {
@@ -72,7 +73,7 @@ void drawUnselected(Edit *view, const QRect &dirty, QTextBlock first, QPointF of
   }
 }
 
-inline void addSelection(QRegion &area, const QTextBlock &block, QPointF start,
+inline void addSelection(QRegion &area, const QTextBlock &block, QPointF origin,
                          const Logical::Selection &selection, int onlyLine = -1) {
   const auto part = selection.project(block);
   if (part.empty())
@@ -82,8 +83,6 @@ inline void addSelection(QRegion &area, const QTextBlock &block, QPointF start,
   const auto *layout = block.layout();
   if (!layout->lineCount())
     return;
-  const auto first = layout->lineAt(0);
-  const auto origin = start - QPointF(first.cursorToX(0), first.y());
   const auto *window = dynamic_cast<const Rendering::ViewportLayout *>(block.document()->documentLayout());
   const int step = window ? window->step(block.blockNumber()) : LayoutMeta::bodyStep(block);
   const auto grid = window ? window->readingRows(block.blockNumber()) : Ruby::rows(block.blockFormat());
@@ -95,12 +94,13 @@ inline void addSelection(QRegion &area, const QTextBlock &block, QPointF start,
     const bool newline = i == layout->lineCount() - 1 && to >= block.length();
     if (left >= right && !newline)
       continue;
-    const int x = qRound(origin.x() + line.cursorToX(left));
-    const int end = qRound(origin.x() + line.cursorToX(right));
-    const int space = newline ? qMax(1, qRound(line.height() / 4)) : 0;
+    const auto x = origin.x() + line.cursorToX(left);
+    const auto end = origin.x() + line.cursorToX(right);
+    const auto space = newline ? qMax(1., line.height() / 4) : 0.;
     const auto row = grid.value(i, {i * step, step});
-    const int y = qRound(origin.y() + (step ? row.top : line.y()));
-    area += QRect(qMin(x, end), y, qAbs(end - x) + space, step ? row.height : qCeil(line.height()));
+    const auto y = origin.y() + (step ? row.top : line.y());
+    area += Rendering::LineBox::pixels({qMin(x, end), y, qAbs(end-x) + space,
+                                       step ? row.height : line.height()});
   }
 }
 
@@ -166,13 +166,11 @@ inline void centerRun(QPainter &p, const QTextLine &line, QPointF origin,
 }
 
 template <typename Edit>
-void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF startPoint,
+void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF origin,
                  const QBrush &background, QRect *centeredCaret) {
   const auto *layout = b.layout();
   if (!layout || !layout->lineCount())
     return;
-  const auto first = layout->lineAt(0);
-  const auto origin = startPoint - QPointF(first.cursorToX(0), first.y());
   const int preedit = layout->preeditAreaPosition();
   const int composing = layout->preeditAreaText().size();
   const auto selection = view->textCursor();
@@ -331,30 +329,18 @@ QRegion centerVisible(Edit *view, QPainter &painter, const Rendering::viewpoint:
   const auto bottom = dirty.boundingRect().bottom();
   for (const auto &row : frame.rows) {
     const auto b = view->document()->findBlockByNumber(row.number);
-    // Plain-text frames already contain the exact caret at row start,
-    // including hanging indents. Rich rows store the whole block box.
-    const QPoint start = [&] {
-      if constexpr (std::is_base_of_v<QPlainTextEdit, Edit>)
-        return row.bounds.topLeft().toPoint()-frame.offset;
-      else
-        return view->cursorRect(QTextCursor(b)).topLeft();
-    }();
-    if (start.y() > bottom) {
-      // The first reading can start above the native text line.
-      if (!b.blockFormat().hasProperty(Ruby::Rows) || !b.layout()->lineCount() ||
-          start.y() - qCeil(b.layout()->lineAt(0).y()) > bottom)
-        continue; // A later table cell may start higher on the same page.
-    }
+    const auto origin = row.origin - frame.offset;
+    if (origin.y() >= bottom + 1) continue;
     auto paper = b.blockFormat().background();
     if (paper.style() == Qt::NoBrush)
       paper = view->palette().base();
     if constexpr (std::is_base_of_v<QTextEdit, Edit>) {
       if (b.length() == 1 && Markdown::horizontalRule(b))
-        drawRule(view, painter, b, row.bounds.topLeft() - frame.offset);
+        drawRule(view, painter, b, origin);
     }
-    centerBlock(view, painter, b, start, paper, centeredCaret);
+    centerBlock(view, painter, b, origin, paper, centeredCaret);
     if (selection.hasSelection() && (!view->cursorWidth() || std::is_base_of_v<QTextEdit, Edit>))
-      addSelection(selected, b, start, logical);
+      addSelection(selected, b, origin, logical);
   }
   return selected.intersected(dirty);
 }

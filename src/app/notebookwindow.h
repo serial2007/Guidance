@@ -1089,7 +1089,7 @@ class NotebookWindow : public QMainWindow {
     if (v.size() == 7) {
       split->refresh();
       text->restoreView({v[0].toBool(), v[1].toInt(), v[2].toInt(), v[3].toInt(),
-                         v[4].toInt(), v[5].toInt(), v[6].toInt()});
+                         v[4].toInt(), v[5].toInt(), v[6].toDouble()});
     }
   }
   Location location() const {
@@ -2321,8 +2321,7 @@ class NotebookWindow : public QMainWindow {
     }
     branch->showOwner(nullptr);
     if (active == recentPage) {
-      text->load(body, {});
-      text->showSource(false);
+      text->reloadListing(body);
       return;
     }
     if (markdownFileMode) {

@@ -72,8 +72,7 @@ int run(int argc, char **argv) {
     app.processEvents();
   };
   settle();
-  const auto row = formats->geometry();
-  const auto top = page->viewport()->mapTo(&notebook, QPoint()).y();
+  const auto offset = page->viewpoint().offset();
   QToolButton *brush = nullptr;
   for (auto *button : formats->findChildren<QToolButton *>(Qt::FindDirectChildrenOnly))
     if (button->toolTip() == "格式刷")
@@ -94,8 +93,7 @@ int run(int argc, char **argv) {
       group->setActive(active);
       settle();
       check(group->isVisible() == active, "context visibility");
-      if (formats->geometry() != row || page->viewport()->mapTo(&notebook, QPoint()).y() != top)
-        qFatal("%s moved the page: toolbar height %d -> %d", name, row.height(), formats->height());
+      check(page->viewpoint().offset() == offset, "context activation does not scroll the document");
       if (active) {
         const auto shots = qEnvironmentVariable("GUIDANCE_GRID_SHOTS");
         if (!shots.isEmpty())
@@ -117,6 +115,29 @@ int run(int argc, char **argv) {
   }
   notebook.resize(1250, 760);
   settle();
+  // Clicking can legitimately add/remove a toolbar row. Compare the same
+  // ink in viewport coordinates after layout, away from the blinking caret.
+  load("正文开始 `assets/图.png` 正文结束\n\n位置参照 Reference 123");
+  settle();
+  auto *viewport = page->viewport();
+  const auto reference = page->document()->find("位置参照");
+  check(!reference.isNull(), "reference paragraph");
+  auto sample = [&] {
+    const auto line = page->cursorRect(reference);
+    return viewport->grab(QRect(0, line.top(), viewport->width(), line.height())).toImage();
+  };
+  const auto line = page->cursorRect(reference);
+  const auto ink = sample();
+  check(viewport->rect().contains(line) && !ink.isNull(), "visible reference");
+  for (auto text : {"assets", "正文结束", "图.png", "正文开始"}) {
+    auto hit = page->document()->find(text);
+    check(!hit.isNull(), "click target");
+    hit.setPosition(hit.selectionStart() + 1);
+    QTest::mouseClick(viewport, Qt::LeftButton, {}, page->cursorRect(hit).center());
+    settle();
+    check(toolbar->isVisible() == hit.charFormat().fontFixedPitch(), "context follows click");
+    check(page->cursorRect(reference) == line && sample() == ink, "stable text within viewport");
+  }
   auto typeBody = [&] {
     QInputMethodEvent ime;
     ime.setCommitString("正文");

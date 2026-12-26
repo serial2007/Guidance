@@ -922,7 +922,7 @@ public:
     Rendering::placeCursor(page, restored);
   }
 
-  static int chineseIndentWidth(const Rendering::BodyEdit *page, const QTextBlock &block) {
+  static qreal chineseIndentWidth(const Rendering::BodyEdit *page, const QTextBlock &block) {
     auto font = block.document()->defaultFont();
     for (auto it = block.begin(); !it.atEnd(); ++it) {
       const auto frag = it.fragment();
@@ -932,7 +932,7 @@ public:
         break;
       }
     }
-    return qMax(0, qRound(QFontMetricsF(font, page->viewport()).horizontalAdvance(QStringLiteral("中中"))));
+    return qMax(0., QFontMetricsF(font, page->viewport()).horizontalAdvance(QStringLiteral("中中")));
   }
 
   static constexpr bool isEastAsianCodePoint(uint cp) {

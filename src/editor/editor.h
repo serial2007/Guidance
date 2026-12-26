@@ -46,7 +46,8 @@ class Editor : public QFrame {
 public:
   struct ViewPosition {
     bool raw;
-    int anchor, position, top, left, first, y;
+    int anchor, position, top, left, first;
+    qreal y;
     bool sameCursor(const ViewPosition &other) const {
       return raw == other.raw && anchor == other.anchor && position == other.position;
     }
@@ -588,7 +589,8 @@ private:
         const auto line = layout->lineForTextPosition(pos);
         if (line.isValid() && layout->preeditAreaText().isEmpty()) {
           const int next = layout->nextCursorPosition(pos);
-          width = qAbs(qRound(line.cursorToX(next)) - qRound(line.cursorToX(pos)));
+          const auto cell = edit->viewpoint().lineBox(c, next - pos);
+          width = Rendering::LineBox::pixels(cell.bounds).width();
         }
       }
       if (width < 2) {
@@ -1064,7 +1066,7 @@ private:
     font.setPointSizeF(baseSize + steps);
     if (page->viewpoint().windowed()) {
       zoomSteps = steps;
-      if (!page->viewpoint().zoomWindow(page->contentOrigin(), [&](const QTextCursor &edge, int y, bool top) {
+      if (!page->viewpoint().zoomWindow(page->contentOrigin(), [&](const QTextCursor &edge, qreal y, bool top) {
             return page->zoomReadWindow(font, currentZoomFactor(), edge, y, top);
           }))
         page->recoverWindow();
@@ -1965,7 +1967,7 @@ private:
     (raw ? source->viewpoint() : page->viewpoint()).restorePanelTrack(*outline, scroll);
     outlineSelectionTimer.start();
   }
-  void alignToViewportTop(const QTextCursor &cursor, int y = 0) {
+  void alignToViewportTop(const QTextCursor &cursor, qreal y = 0) {
     if (inSource())
       source->alignToViewportTop(cursor);
     else
@@ -3243,7 +3245,7 @@ private:
       // increasing rank order, independently of the patch application order.
       for (auto it = patches.crbegin(); it != patches.crend(); ++it)
         if (rows.isEmpty() || rows.last().first != it->target.blockNumber())
-          rows.append({it->target.blockNumber()});
+          rows.append(UndoHistory::ProjectionSpan{it->target.blockNumber()});
       pairedHistory = {};
       if (remember) {
         pairedHistory.id = std::make_shared<UndoHistory::ProjectionId>();
@@ -7127,7 +7129,7 @@ public:
       loading = true;
       mode->setToolTip(raw ? "返回排版" : "源码");
       QTextCursor reading;
-      int readingY = saved.y;
+      qreal readingY = saved.y;
       bool start = !saved.top;
       if (!replacing) {
         const auto sourceText = raw || sourceChanged ? markdown : sourceBaseline;
@@ -9715,7 +9717,18 @@ public:
     auto *view = raw ? static_cast<QAbstractScrollArea *>(source) : page;
     return {raw, cursor.anchor(), cursor.position(), view->verticalScrollBar()->value(),
             view->horizontalScrollBar()->value(), edge.position(),
-            (raw ? source->cursorRect(edge) : page->cursorRect(edge)).top()};
+            (raw ? source->viewpoint() : page->viewpoint()).lineTop(edge).value_or(0)};
+  }
+  // Regenerating a list can move or remove the old cursor's row. Preserve
+  // the viewport in pixels, without following a stale character offset.
+  void reloadListing(const QString &body) {
+    const auto saved = viewPosition();
+    load(body, {});
+    showSource(false);
+    if (!saved.raw) {
+      page->viewpoint().scrollAcross(saved.left);
+      page->viewpoint().scrollTo(saved.top);
+    }
   }
   void restoreView(const ViewPosition &saved, bool revealCursor = false) {
     mouseOrigin.reset();

@@ -51,7 +51,7 @@ int run(int argc, char **argv) {
   auto verify = [&](Editor *editor, const Editor::ViewPosition &saved, const char *what) {
     const auto now = editor->viewPosition();
     if (!now.sameView(saved) || now.first != saved.first || now.y != saved.y)
-      qFatal("%s: expected %d %d %d %d %d %d %d, got %d %d %d %d %d %d %d", what,
+      qFatal("%s: expected %d %d %d %d %d %d %.8g, got %d %d %d %d %d %d %.8g", what,
              saved.raw, saved.anchor, saved.position, saved.top, saved.left, saved.first, saved.y,
              now.raw, now.anchor, now.position, now.top, now.left, now.first, now.y);
   };
@@ -102,7 +102,7 @@ int run(int argc, char **argv) {
     auto *page = widget<WritingPage>(window);
     QTextCursor edge(page->document());
     edge.setPosition(parent.first);
-    check(editor->viewPosition().sameCursor(parent) && page->cursorRect(edge).top() == parent.y,
+    check(editor->viewPosition().sameCursor(parent) && page->viewpoint().lineTop(edge) == parent.y,
           "keep visible text after rewrapping");
     check(window.close(), "close after rewrap");
   }

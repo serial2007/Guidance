@@ -117,7 +117,8 @@ class FormulaPanel : public Rendering::OverlayWidget<QFrame, Rendering::Overlay:
   // Opening the edit controls may need extra room below the formula.
   // Remember the logical target and its viewport coordinate, not a
   // QTextLine or a document-space Y that a width change can invalidate.
-  int originalY = -1, originalScroll = 0, originalRevision = -1;
+  qreal originalY = -1;
+  int originalScroll = 0, originalRevision = -1;
   QSize originalViewport;
   bool revealed = false, extended = false;
   void restoreRange(const QTextCursor &edited) {
@@ -129,7 +130,7 @@ class FormulaPanel : public Rendering::OverlayWidget<QFrame, Rendering::Overlay:
     anchor.setPosition(edited.selectionStart());
     const auto rect = page->viewpoint().caret(anchor);
     if (rect.height() <= 0) return;
-    const int y = qMin(originalY, qMax(0, page->viewport()->height()-rect.height()));
+    const auto y = qMin(originalY, qreal(qMax(0, page->viewport()->height()-rect.height())));
     page->alignToViewportTop(anchor, y, originalViewport == page->viewport()->size() && y == originalY
                                        ? originalScroll : -1);
   }
@@ -290,7 +291,8 @@ public:
     const int padding = margin + input->cursorWidth() + 2;
     const int available = qMax(1, bounds.width() - sides - padding);
     const bool wrap = input->lineWrapMode() != QPlainTextEdit::NoWrap;
-    int textHeight = margin + 2, textWidth = 0;
+    qreal textHeight = margin + 2;
+    int textWidth = 0;
     for (auto b = doc->begin(); b.isValid(); b = b.next()) {
       QTextLayout measure(b.text(), doc->defaultFont(), input->viewport());
       measure.setFormats(b.layout()->formats());
@@ -306,7 +308,7 @@ public:
         line.setLineWidth(available);
         textWidth = line.lineNumber() ? available :
             qMax(textWidth, qCeil(qMax(line.naturalTextWidth(), line.horizontalAdvance())));
-        textHeight += qCeil(line.height());
+        textHeight += line.height();
         if (textHeight + footer > maxHeight && textWidth >= available)
           break;
       }
@@ -322,7 +324,7 @@ public:
     if (overflow)
       textWidth += input->verticalScrollBar()->sizeHint().width();
     const int width = qMin(bounds.width(), qMax(minimum.width(), textWidth + sides + padding));
-    const int height = qMin(maxHeight, qMax(minimum.height(), textHeight + footer));
+    const int height = qMin(maxHeight, qMax(minimum.height(), qCeil(textHeight) + footer));
     if (ensureVisible && original.height() > 0 && original.bottom() >= bounds.top() &&
         original.top() <= bounds.bottom()) {
       const int extent = qMin(bounds.height(), reserve + height);
@@ -366,7 +368,7 @@ public:
     anchor.setPosition(target.selectionStart());
     const auto rect = page->viewpoint().caret(anchor);
     originalY = rect.height() > 0 && rect.bottom() >= 0 && rect.top() < page->viewport()->height()
-        ? qMax(0, rect.top()) : -1;
+        ? qMax(0., page->viewpoint().lineTop(anchor).value_or(rect.top())) : -1;
     originalScroll = page->verticalScrollBar()->value();
     originalViewport = page->viewport()->size();
     originalRevision = page->document()->revision();

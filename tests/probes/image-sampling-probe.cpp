@@ -9,6 +9,32 @@ static void check(bool ok, const char *what) {
   }
 }
 
+static void wrappedImage(WritingPage &page) {
+  auto *doc = new QTextDocument;
+  QImage image(240, 80, QImage::Format_RGB32);
+  image.fill(Qt::blue);
+  QTextCursor insert(doc);
+  insert.insertImage(image, "wrapped.png");
+  insert.insertText("following text");
+  page.adoptDocument(doc);
+  page.setSideLayout(image.width(), 16);
+  QApplication::processEvents();
+
+  // Both caret positions can be at the left margin, on different lines.
+  // Use the visible image itself as the hit target.
+  const auto *layout = doc->begin().layout();
+  check(layout->lineCount() > 1 && layout->lineAt(1).textStart() == 1, "soft wrap just after image");
+  auto *view = page.viewport();
+  const auto center = page.cursorRect(QTextCursor(doc)).topLeft() + image.rect().center();
+  const auto shot = view->grab().toImage();
+  check(shot.pixelColor(center * shot.devicePixelRatio()) == QColor(Qt::blue), "visible image center");
+  const auto hit = page.objectAt(center);
+  check(!hit.isNull() && hit.selectionStart() == 0 && hit.selectionEnd() == 1, "wrapped image hit test");
+  QTest::mouseClick(view, Qt::LeftButton, {}, center);
+  check(page.textCursor().selectionStart() == 0 && page.textCursor().selectionEnd() == 1,
+        "wrapped image click selects only the object");
+}
+
 static void grips(WritingPage &page, double dpr) {
   QPalette palette = page.palette();
   for (auto role : {QPalette::Active, QPalette::Inactive, QPalette::Disabled}) {
@@ -211,6 +237,7 @@ int run(int argc, char **argv) {
     }
   }
   grips(page, dpr);
+  wrappedImage(page);
   return 0;
 }
 } // namespace image_sampling_probe

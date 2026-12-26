@@ -539,6 +539,44 @@ int run(int argc,char **argv) {
     list = restored.markdown({}, {}, nullptr, &shared);
     check(list.indexOf("Notebook:") < list.indexOf("last.md"), "reopened notebook moves to top");
   }
+  {
+    QTemporaryDir store;
+    check(store.isValid(), "scroll fixture");
+    const auto file = store.filePath("active.md");
+    check(MdStore::writeBytes(file, "active"), "scroll fixture file");
+    RecentFiles history(preferences(), store.filePath("notebook.json"));
+    for (int i = 0; i < 48; ++i)
+      history.visit("file:" + store.filePath(QString("row-%1.md").arg(i)));
+    NotebookWindow window(store.path(), file);
+    check(window.start(), "open scroll fixture");
+    window.resize(1180, 540);
+    window.show();
+    action(window, "最近的文件")->trigger();
+    app.processEvents();
+    auto *page = window.findChild<QTextEdit *>();
+    auto *bar = page->verticalScrollBar();
+    for (const int column : {2, 1}) {
+      auto *table = Markdown::tables(page->document()).value(0);
+      check(table && table->rows() >= 48, "long recent list");
+      const int row = table->rows() / 2;
+      auto c = table->cellAt(row, column).firstCursorPosition();
+      c.movePosition(QTextCursor::NextCharacter);
+      const auto label = table->cellAt(row, 0).firstCursorPosition().block().text();
+      bar->setValue(bar->value() + page->cursorRect(c).center().y() - page->viewport()->height() / 2);
+      app.processEvents();
+      const auto at = page->cursorRect(c).center();
+      const int top = bar->value();
+      check(top > 0 && page->viewport()->rect().contains(at) &&
+            page->anchorAt(at).startsWith(column == 2 ? "guidance:pin/" : "guidance:delete/"),
+            "visible recent action in middle of list");
+      QTest::mouseClick(page->viewport(), Qt::LeftButton, {}, at);
+      app.processEvents();
+      check(column == 2 ? page->toPlainText().contains("取消固定") : !page->toPlainText().contains(label),
+            "recent action changed list");
+      check(bar->value() == top, "refresh moved recent viewport");
+    }
+    check(window.close(), "close scroll fixture");
+  }
   RecentFiles recent(preferences(),root.filePath("other.json"));
   recent.visit("file:/pinned.md");
   auto pin=QRegularExpression("guidance:pin/[a-f0-9]+").match(recent.markdown({})).captured();

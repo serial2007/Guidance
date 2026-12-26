@@ -6,6 +6,36 @@
 #include <QScopedValueRollback>
 
 namespace Rendering {
+// Snapshot only scalar geometry. A QTextLine cannot outlive the current
+// projection. Both edges belong to this line, including at a soft wrap.
+struct LineBox {
+  QRectF bounds;
+  qreal ascent = 0;
+  int number = -1;
+  // QRegion and the Qt caret need integer edges. Adjacent spans must
+  // share the same edge, irrespective of the fractional block origin.
+  static constexpr QRect pixels(QRectF box) {
+    const auto a = box.topLeft().toPoint();
+    const auto z = box.bottomRight().toPoint();
+    return {a, QSize(z.x() - a.x(), z.y() - a.y())};
+  }
+  static LineBox at(const QTextLayout *layout, QPointF origin, int pos, int length = 0) {
+    if (!layout || !layout->lineCount()) return {};
+    const int preedit = layout->preeditAreaPosition();
+    if (preedit >= 0 && (pos > preedit || (length && pos == preedit)))
+      pos += layout->preeditAreaText().size();
+    const auto line = layout->lineForTextPosition(pos);
+    if (!line.isValid()) return {};
+    const auto x = line.cursorToX(pos);
+    const auto end = length ? line.cursorToX(qMin(pos+length, line.textStart()+line.textLength())) : x;
+    return {{origin.x()+qMin(x,end), origin.y()+line.y(), qAbs(end-x), line.height()},
+            line.ascent(), line.lineNumber()};
+  }
+};
+
+static_assert(LineBox::pixels({0.375, -1.25, 7.25, 11.875}).width() == 8 &&
+              LineBox::pixels({0.375, -1.25, 7.25, 11.875}).bottom()+1 ==
+              LineBox::pixels({0.375, 10.625, 7.25, 12.5}).top());
 // Qt's own text control, keyboard navigation, input method and accessibility
 // must see the very same lines as the painter. No viewport-relative position
 // is ever written back to a QTextCursor or the logical document.
@@ -444,6 +474,11 @@ public:
     const auto row = flow.row(n);
     return row.owner ? row.owner->step(n) : 0;
   }
+  LineBox lineBox(int number, int pos, int length) const {
+    if (!current() || !installed.contains(number)) return {};
+    const auto row = flow.row(number);
+    return LineBox::at(row.lines, row.box.topLeft(), pos, length);
+  }
   int scroll() const { return offset; }
   QFont displayFont() const {
     const auto row = flow.row(installed.first);
@@ -458,7 +493,10 @@ public:
   int measuredCount() const { return flow.measuredCount(); }
   BlockRange blocks() const { return current() ? installed : BlockRange{}; }
   bool pin(QSize size, int position, qreal y, int track = -1) {
-    return present(size, [&](Band band) { return flow.cover(position, y, band, true); }, track);
+    return present(size, [&](Band band) { return flow.cover(position, y, band); }, track);
+  }
+  bool scrollLineTo(QSize size, int position, qreal y) {
+    return present(size, [&](Band band) { return flow.cover(position, y, band, ViewportFlow::Placement::Scroll); });
   }
   // Qt moves vertically using native line objects. Expose just the
   // geometry it can reach with this command. The selection anchor can be
@@ -516,7 +554,7 @@ public:
         if (next == range)
           break;
         range = next;
-        const int target = qFloor((y+0.5)*range/previousMax);
+        const double target = double(y)*range/previousMax;
         if (!flow.seek(target-flow.margin(), band))
           return false;
       }

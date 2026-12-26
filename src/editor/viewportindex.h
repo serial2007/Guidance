@@ -22,6 +22,9 @@ constexpr double anchored(double prefix, double within, double screen) {
 static_assert(!Band{0, 30}.intersects({30, 60}) && Band{15, 31}.intersects({30, 60}) &&
               !Band{1, 1}.intersects({0, 3}) && !BlockRange{1, 2}.contains(2));
 static_assert(anchored(690, 15, 5) - anchored(600, 15, 5) == 90);
+static_assert(anchored(0., 30.625, 0.25) + 0.25 == 30.625 &&
+              anchored(0., -0.5, 0.375) + 0.375 == -0.5,
+              "Pinning must preserve both fractional screen and line coordinates");
 
 // Sum height in a fixed number of logical-width classes. Each term is
 // linear in the stored coefficient, so a parent and its children agree

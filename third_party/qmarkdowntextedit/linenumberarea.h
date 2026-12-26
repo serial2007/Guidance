@@ -2,10 +2,12 @@
 #define LINENUMBERAREA_H
 
 #include <QDebug>
+#include <QFontMetricsF>
 #include <QHash>
 #include <QPainter>
 #include <QScrollBar>
 #include <QWidget>
+#include <QtMath>
 
 #include "qmarkdowntextedit.h"
 
@@ -37,35 +39,17 @@ class LineNumArea final : public QWidget {
     }
 
     int lineNumAreaWidth() const {
-        int space = 0;
-
-        if (enabled) {
-            int digits = 2;
-            int max = std::max(1, textEdit->blockCount());
-            while (max >= 10) {
-                max /= 10;
-                ++digits;
-            }
-
-#if QT_VERSION >= 0x050B00
-            space =
-                13 + textEdit->fontMetrics().horizontalAdvance(u'9') * digits;
-#else
-            space =
-                13 + textEdit->fontMetrics().width(QLatin1Char('9')) * digits;
-#endif
-
-            // Add extra space for bookmark markers (if any bookmarks exist)
-            if (!_bookmarkLines.isEmpty()) {
-#if QT_VERSION >= 0x050B00
-                space += 5 + textEdit->fontMetrics().horizontalAdvance(u'9');
-#else
-                space += 5 + textEdit->fontMetrics().width(QLatin1Char('9'));
-#endif
-            }
+        if (!enabled) return textEdit->sidebarAdditionalWidth();
+        int digits = 2;
+        int max = std::max(1, textEdit->blockCount());
+        while (max >= 10) {
+            max /= 10;
+            ++digits;
         }
-
-        return space + textEdit->sidebarAdditionalWidth();
+        // Round only the final QWidget extent, never each digit.
+        const auto digit = digitWidth();
+        const auto bookmarks = _bookmarkLines.isEmpty() ? 0 : 5 + digit;
+        return qCeil(13 + digit * digits + bookmarks) + textEdit->sidebarAdditionalWidth();
     }
 
     bool isLineNumAreaEnabled() const { return enabled; }
@@ -99,15 +83,9 @@ class LineNumArea final : public QWidget {
 
         // Calculate widths for layout
         const int additionalWidth = textEdit->sidebarAdditionalWidth();
-        int lineNumberWidth = sizeHint().width() - additionalWidth;
-        int bookmarkWidth = 0;
-        if (enabled && !_bookmarkLines.isEmpty()) {
-#if QT_VERSION >= 0x050B00
-            bookmarkWidth = textEdit->fontMetrics().horizontalAdvance(u'9') + 5;
-#else
-            bookmarkWidth = textEdit->fontMetrics().width(QLatin1Char('9')) + 5;
-#endif
-        }
+        const int lineNumberWidth = sizeHint().width() - additionalWidth;
+        const qreal bookmarkWidth = enabled && !_bookmarkLines.isEmpty() ? digitWidth() + 5 : 0;
+        const qreal lineHeight = QFontMetricsF(textEdit->font(), textEdit).height();
 
         while (block.isValid() && top <= event->rect().bottom()) {
             top = bottom;
@@ -121,11 +99,8 @@ class LineNumArea final : public QWidget {
 
                 if (enabled) {
                     // Draw line number
-                    int lineNumRightMargin =
-                        bookmarkWidth > 0 ? bookmarkWidth : 0;
-                    painter.drawText(additionalWidth - 5, top,
-                                     lineNumberWidth - lineNumRightMargin,
-                                     textEdit->fontMetrics().height(),
+                    painter.drawText(QRectF(additionalWidth - 5, top,
+                                            lineNumberWidth - bookmarkWidth, lineHeight),
                                      Qt::AlignRight, number);
 
                     // Draw bookmark marker if this line has a bookmark
@@ -142,10 +117,8 @@ class LineNumArea final : public QWidget {
                                 painter.setPen(QColor(QStringLiteral(
                                     "#ff6b6b")));    // Red color for bookmark
                                 painter.drawText(
-                                    additionalWidth + lineNumberWidth -
-                                        bookmarkWidth,
-                                    top, bookmarkWidth - 5,
-                                    textEdit->fontMetrics().height(),
+                                    QRectF(additionalWidth + lineNumberWidth - bookmarkWidth,
+                                           top, bookmarkWidth - 5, lineHeight),
                                     Qt::AlignRight, bookmarkSlot);
                                 break;
                             }
@@ -170,6 +143,15 @@ class LineNumArea final : public QWidget {
     }
 
    private:
+    qreal digitWidth() const {
+        const QFontMetricsF metrics(textEdit->font(), textEdit);
+#if QT_VERSION >= 0x050B00
+        return metrics.horizontalAdvance(u'9');
+#else
+        return metrics.width(QLatin1Char('9'));
+#endif
+    }
+
     bool enabled = false;
     QMarkdownTextEdit *textEdit;
     QColor _currentLineColor;

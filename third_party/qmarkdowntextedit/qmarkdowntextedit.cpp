@@ -2876,12 +2876,10 @@ void QMarkdownTextEdit::paintBlockSelection(QPainter &painter) {
         const qreal leftX = xForColumnInBlock(block, _blockSelLeftCol);
         const qreal rightX = xForColumnInBlock(block, _blockSelRightCol);
 
-        const int topY = qMax(static_cast<int>(top), 0);
-        const int bottomY = qMin(static_cast<int>(bottom), vp.bottom());
-
-        const QRect lineRect(static_cast<int>(leftX), topY,
-                             static_cast<int>(rightX - leftX), bottomY - topY);
-        painter.fillRect(lineRect, selColor);
+        // Keep both edges in layout coordinates, including the bottom
+        // edge of the last visible row. QRect::bottom() is inclusive.
+        const QRectF lineRect(QPointF(leftX, top), QPointF(rightX, bottom));
+        painter.fillRect(lineRect.normalized().intersected(QRectF(vp)), selColor);
     }
 }
 
