@@ -6082,16 +6082,19 @@ public:
     if (!imageRectFor(selectedImage, &rect))
       return;
     const QColor color = palette().highlight().color();
-    painter.setPen(QPen(color, 1));
-    painter.setBrush(Qt::NoBrush);
-    painter.drawRect(rect.adjusted(0, 0, -1, -1));
+    // Paint a one-logical-pixel border inside the hit rectangle. At a
+    // fractional device scale the two edge pixels share its coverage.
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
     painter.setBrush(color);
+    QPainterPath outline;
+    outline.addRect(QRectF(rect));
+    if (rect.width() > 2 && rect.height() > 2)
+      outline.addRect(QRectF(rect).adjusted(1, 1, -1, -1));
+    painter.drawPath(outline);
     for (const QPoint &corner :
-         {rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight()}) {
-      QRect handle(0, 0, 7, 7);
-      handle.moveCenter(corner);
-      painter.drawRect(handle);
-    }
+         {rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight()})
+      painter.drawRect(QRectF(corner.x()-3, corner.y()-3, 7, 7));
   }
   void wheelEvent(QWheelEvent *event) override {
     if (codeScroll.scrollAt(*event))
