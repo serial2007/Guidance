@@ -112,6 +112,19 @@ static void checkDistantWindows() {
   lines.reset(original);
   const auto tail = lines.id(lines.rows()-1), middle = lines.id(25000);
   const auto firstOwner = lines.id(1);
+  auto checkRange = [&](bool closed) {
+    const int limit = lines.rows()-int(closed);
+    for (int row : {1, 25000, limit-1}) {
+      const auto range = lines.fenceAt(row);
+      check(range.first == 1 && range.end == limit && range.closed == closed &&
+            range.owner == firstOwner && range.contains(row) && !range.contains(0) &&
+            !range.contains(limit) && range.closer(row) == (closed && row == limit-1),
+            "opening, payload and last row disagree on the fence range");
+    }
+    for (int row : {-1, 0, limit, lines.rows()})
+      check(lines.fenceAt(row).first == -1 && !lines.fenceAt(row).owner,
+            "prose or out-of-range row acquired a fence");
+  };
   auto verify = [&](const QString &snapshot, int owner) {
     SemanticLines rebuilt;
     rebuilt.reset(snapshot);
@@ -133,11 +146,14 @@ static void checkDistantWindows() {
           "opener or closer edit left stale tail content");
   };
   verify(original, -1);
+  checkRange(true);
   const int close = lines.position(lines.rows()-2);
   check(lines.replace(close, closing.size(), {}), "delete distant closer");
   verify(QString(original).remove(close, closing.size()), 1);
+  checkRange(false);
   check(lines.replace(close, 0, closing) && lines.id(1) == firstOwner, "restore distant closer");
   verify(original, -1);
+  checkRange(true);
   const int start = lines.position(1);
   check(lines.replace(start, opening.size(), {}) && lines.id(24999) == middle, "delete opener");
   verify(QString(original).remove(start, opening.size()), lines.rows()-2);
@@ -150,6 +166,14 @@ static void checkDistantWindows() {
   for (const auto &bad : {lines.fenceWindow(-1, 0), lines.fenceWindow(2, 1),
                          lines.fenceWindow(0, lines.rows()+1)})
     check(bad.rows.isEmpty() && !bad.visited && !bad.entry.active(), "invalid window was clamped");
+  lines.reset("prefix ``` inline ```\n~~~cpp\n```\n~~~~\nafter ~~~ inline\nnext");
+  for (int row : {0, 4, 5})
+    check(!lines.fenceAt(row).owner, "inline delimiter changed another line");
+  for (int row : {1, 2, 3}) {
+    const auto range = lines.fenceAt(row);
+    check(range.first == 1 && range.end == 4 && range.closed && range.owner == lines.id(1),
+          "mixed markers or a wider closer changed the owner");
+  }
 
   // Prefix cost must follow the tree depth even for many completed wide
   // fences. A fixed-size suffix alone cannot detect a scan of prior owners.

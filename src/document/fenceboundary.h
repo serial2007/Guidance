@@ -2,6 +2,15 @@
 #include <QStringView>
 
 namespace RawCode {
+// A half-open range of source rows. A missing close reaches EOF without
+// treating the last payload line as a delimiter. No text or Qt handles.
+struct FenceRange {
+  int first = -1, end = -1;
+  bool closed = false;
+  quint64 owner = 0;
+  bool contains(int row) const { return first >= 0 && first <= row && row < end; }
+  bool closer(int row) const { return closed && row == end-1; }
+};
 // A top-level line has at most one delimiter. Positive widths are
 // backticks and negative widths are tildes, as in the prefix index.
 // A bare marker is an opener OR a closer, never both at the same time.

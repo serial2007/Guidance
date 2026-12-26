@@ -22,6 +22,13 @@ public:
   bool literalFenceRow(int row, QStringView before, QStringView after, QStringView language) const {
     return lines && lines->literalFenceRow(row, before, after, language);
   }
+  std::optional<RawCode::FenceRange> fenceAt(const QTextBlock &block) const {
+    if (!lines || !block.isValid() || lines->rows() != block.document()->blockCount() ||
+        lines->length() != block.document()->characterCount()-1 ||
+        lines->position(block.blockNumber()) != block.position() ||
+        lines->line(block.blockNumber()) != block.text()) return {};
+    return lines->fenceAt(block.blockNumber());
+  }
   int size() const { return lines ? lines->rows() : 0; }
   void clear() { lines.reset(); }
   void adopt(std::unique_ptr<Logical::SemanticLines> prepared) { lines = std::move(prepared); }
@@ -942,6 +949,10 @@ public:
   bool literalFenceRow(int row, QStringView before, QStringView after, QStringView language) const {
     return doc && sourceLines.size() == doc->blockCount() &&
            sourceLines.literalFenceRow(row, before, after, language);
+  }
+  std::optional<RawCode::FenceRange> sourceFence(const QTextBlock &block) const {
+    if (!doc || block.document() != doc || restoring || projecting) return {};
+    return sourceLines.fenceAt(block);
   }
   QString previousSourceLine(int row) const {
     return row >= 0 && row < sourceLines.size() ? sourceLines.text(row, 1) : QString();

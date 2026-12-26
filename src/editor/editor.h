@@ -1706,6 +1706,12 @@ private:
       } else {
         previous = b;
       }
+    }, [&](int row) {
+      if (!fence.isEmpty()) return -1;
+      const auto extent = source->viewpoint().sourceFence(doc->findBlockByNumber(row));
+      if (!extent || extent->first != row) return -1;
+      previous = {};
+      return extent->end;
     });
     if (references != sourceReferences) {
       sourceReferences = references;
@@ -6447,6 +6453,7 @@ public:
                                                        : Qt::ToolButtonTextOnly);
       context->hide();
     }
+    source->bindFenceLookup([this](const QTextBlock &block) { return sourceHistory.sourceFence(block); });
     source->openImage = [this](const QString &name) { openImage(name); };
     source->clipboardMarkdown = [this](const QMimeData *mime) {
       return page->sourceClipboardMarkdown(mime);

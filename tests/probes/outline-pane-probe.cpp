@@ -4,6 +4,36 @@
 
 namespace outline_pane_probe {
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
+static void fencedOutline() {
+  const QString payload = QStringLiteral("## Hidden\n[ref]: hidden\nFake\n===\n```\n~~~js\n").repeated(5000);
+  Logical::SemanticLines lines;
+  lines.reset("# Before\n\n`````cpp\n" + payload + "`````\n\n## After\nSetext\n===\n");
+  Logical::SourceOutline outline;
+  outline.reset(lines);
+  const int close = lines.rows()-6;
+  LayoutTrace::Sample work;
+  QScopedValueRollback<LayoutTrace::Sample *> scope(LayoutTrace::current, &work);
+  auto verify = [&](bool closed) {
+    QList<int> visited;
+    int fences = 0;
+    outline.visitRows([&](int row) { visited.append(row); }, [&](int row) {
+      ++fences;
+      const auto span = lines.fenceAt(row);
+      req(row == 2 && span.first == row && span.closed == closed, "visited a fence inside the payload");
+      return span.end;
+    });
+    const QList<int> shown = closed ? QList<int>{0, close+2, close+3, close+4} : QList<int>{0};
+    req(visited == shown && fences == 1, "outline visited hidden rows or skipped a real heading");
+  };
+  verify(true);
+  const int at = lines.position(close);
+  for (bool restore : {false, true}) {
+    req(lines.replace(at, int(!restore), restore ? "`" : ""), "change closing width");
+    outline.change(lines, close, 1, 1);
+    verify(restore);
+  }
+  req(work.outlineIndexed == 2, "changing one delimiter reindexed the payload");
+}
 static void preparedOutline() {
   QString text = "# One\n\nSetext\n---\n### Previous\n===\n~~~cpp\n/*\n*/\n~~~\n[link]: x\n\n" +
                  QStringLiteral("plain\n").repeated(300);
@@ -59,6 +89,7 @@ static void preparedOutline() {
 int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  preparedOutline();
+ fencedOutline();
  QString dir=data.path()+"/store";QString md=data.path()+"/note.md";{QFile f(md);req(f.open(QIODevice::WriteOnly),"write md");f.write("# H1\n\ntext\n\n## H2\n\n### (a) $x(t)=e^{-at}u(-t),\\ a>0$\n\n### **(b)** $x$ and $y$\n\n### $z$\n");f.close();}
  NotebookWindow d(dir,md);req(d.start(),"start");d.resize(1000,600);d.show();app.processEvents();
  auto *outline = d.findChild<QTreeWidget *>("headingOutline");

@@ -349,6 +349,14 @@ public:
     result.exit = describe(state);
     return result;
   }
+  RawCode::FenceRange fenceAt(int row) const {
+    if (row < 0 || row >= rows()) return {};
+    const auto part = fenceWindow(row, row+1);
+    const auto &here = part.rows.first();
+    if (here.role == Role::Prose) return {};
+    const int close = here.role == Role::Close ? row : nextClose(row+1, part.exit);
+    return {here.opener, close < rows() ? close+1 : rows(), close < rows(), here.owner};
+  }
   // Probe a single row from the prefix transition. This is only a
   // dependency proof: the caller must independently verify that the
   // Markdown importer gave this occurrence the same code-block role.

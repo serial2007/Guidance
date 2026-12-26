@@ -46,12 +46,12 @@ class SourceOutline final : private RankTree<SourceMarks> {
     return build(n, [&] { return next().toString(); });
   }
   template<class Visit>
-  static void markers(const Tree &t, int start, Visit &visit) {
-    if (!t || !t->total.markers) return;
+  static void markers(const Tree &t, int start, int &skip, Visit &visit) {
+    if (!t || !t->total.markers || start+t->size <= skip) return;
     const int row = start+count(t->left);
-    markers(t->left, start, visit);
-    if (t->value.markers) visit(row, t->value.markers);
-    markers(t->right, row+1, visit);
+    markers(t->left, start, skip, visit);
+    if (row >= skip && t->value.markers) visit(row, t->value.markers);
+    markers(t->right, row+1, skip, visit);
   }
   // Only the two forward-search masks are needed for a closer lookup.
   // Do not compose the other state machines for every visible marker.
@@ -166,10 +166,22 @@ private:
     return Change::Structural;
   }
 public:
-  template<class Visit>
-  void visitRows(Visit visitLine) const {
-    int previous = -1;
+  template<class Visit, class Skip = std::nullptr_t>
+  void visitRows(Visit visitLine, Skip fenceEnd = nullptr) const {
+    int previous = -1, skip = 0;
     auto visit = [&](int row, int type) {
+      if constexpr (!std::is_same_v<Skip, std::nullptr_t>) {
+        if (type == Fence) {
+          const int end = fenceEnd(row);
+          if (end > row) {
+            // Prune the entire hidden subtree, including apparent headings,
+            // reference definitions and Setext underlines in the payload.
+            skip = end;
+            previous = end-1;
+            return;
+          }
+        }
+      }
       // A Setext rule consumes the preceding line. Supply it exactly
       // once, even if the preceding line was itself a structural marker.
       if (type == Underline && previous+1 < row)
@@ -177,16 +189,16 @@ public:
       visitLine(row);
       previous = row;
     };
-    markers(tree, 0, visit);
+    markers(tree, 0, skip, visit);
   }
-  template<class Visit>
-  void visit(const QTextDocument *doc, Visit visitLine) {
+  template<class Visit, class Skip = std::nullptr_t>
+  void visit(const QTextDocument *doc, Visit visitLine, Skip fenceEnd = nullptr) {
     if (preparedLength >= 0 || count(tree) != doc->blockCount()) {
       tree = build(doc->begin(), doc->blockCount());
       preparedLength = -1;
     }
     pendingFence = false;
-    visitRows([&](int row) { visitLine(doc->findBlockByNumber(row)); });
+    visitRows([&](int row) { visitLine(doc->findBlockByNumber(row)); }, fenceEnd);
   }
 };
 } // namespace Logical

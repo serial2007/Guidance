@@ -90,7 +90,12 @@ public:
         highlighted.pending(block.blockNumber()) != Rendering::Dirty::Clean)
       fitVisibleText({block.blockNumber(), block.blockNumber()+1});
   }
+  void bindFenceLookup(Rendering::Viewpoint::FenceLookup lookup) {
+    surface.lookupSourceFence = std::move(lookup);
+  }
   bool codeBlock(const QTextBlock &block) {
+    const auto fence = surface.sourceFence(block);
+    if (fence && fence->contains(block.blockNumber())) return !fence->closer(block.blockNumber());
     prepareInput(block);
     return MarkdownHighlighter::isCodeBlock(block.userState());
   }
@@ -279,7 +284,7 @@ protected:
       if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
           (key->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier) {
         auto cursor = textCursor();
-        if (!MarkdownHighlighter::isCodeBlock(cursor.block().userState()) &&
+        if (!codeBlock(cursor.block()) &&
             exitEmptyTabLine(cursor, paragraphTabIndent(cursor))) {
           setTextCursor(cursor);
           ensureCursorVisible();

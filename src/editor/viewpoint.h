@@ -1,5 +1,6 @@
 #pragma once
 #include "document/logicalselection.h"
+#include "document/fenceboundary.h"
 #include "document/render.h"
 #include <functional>
 #include <memory>
@@ -425,6 +426,15 @@ public:
       scrollTo(bar->value() + (action == QAbstractSlider::SliderPageStepAdd ? 1 : -1)*bar->pageStep());
     else
       bar->triggerAction(action);
+  }
+  // Only the logical row index may resolve a block fence. The highlighter
+  // can still be asleep on an unseen row. Never visit preceding blocks to
+  // warm it up or infer a boundary from an inline backtick span.
+  using FenceLookup = std::function<std::optional<RawCode::FenceRange>(const QTextBlock &)>;
+  FenceLookup lookupSourceFence;
+  std::optional<RawCode::FenceRange> sourceFence(const QTextBlock &block) const {
+    if (!source || !lookupSourceFence || !block.isValid() || block.document() != document()) return {};
+    return lookupSourceFence(block);
   }
   std::function<void(BlockRange)> prepareSourceRows;
   std::function<void(BlockRange, const std::function<void()> &)> measureSourceRows;
