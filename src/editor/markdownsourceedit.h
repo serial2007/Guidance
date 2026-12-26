@@ -150,11 +150,14 @@ public:
     setCenterOnScroll(true);
   }
   std::function<QString(const QMimeData *)> clipboardMarkdown;
-  QString imageAt(const QPoint &pos) const {
-    return imageAt(characterAtViewportPosition(pos));
+  QString imageAt(const QPoint &pos) {
+    const auto link = linkAt(pos);
+    return link.image ? link.href : QString();
   }
-  Link linkAt(const QPoint &pos) {
-    const auto hit = characterAtViewportPosition(pos);
+  Link linkAt(const QPoint &pos) { return linkForHit(characterAtViewportPosition(pos)); }
+  // Hover, activation and image menus must agree even before the syntax
+  // highlighter catches up with a distant fence edit.
+  Link linkForHit(const QTextCursor &hit) {
     if (hit.isNull() || codeBlock(hit.block()) ||
         (highlighter() && highlighter()->isPosInACodeSpan(hit.blockNumber(), hit.positionInBlock())))
       return {};
@@ -332,7 +335,7 @@ protected:
     follow(link);
   }
   bool hasMarkdownUrlAt(const QTextCursor &cursor) override {
-    return !imageAt(cursor).isEmpty() || QMarkdownTextEdit::hasMarkdownUrlAt(cursor);
+    return !linkForHit(cursor).href.isEmpty();
   }
   void paintText(QPaintEvent *event) override {
     LayoutTrace::Timer paintTime(&LayoutTrace::Sample::paint);
