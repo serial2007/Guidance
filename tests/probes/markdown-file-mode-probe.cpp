@@ -87,9 +87,129 @@ static void checkFenceWindows(Editor *editor, MarkdownSourceEdit *src) {
       "syntax projection changed source or dirtied the file");
 }
 
+static void checkFileViewChoice(bool global) {
+  QTemporaryDir root;
+  const auto a = root.filePath("ModeA.md"), b = root.filePath("ModeB.md"), c = root.filePath("ModeC.md");
+  const auto index = root.filePath("notebook.json");
+  const QByteArray initial = "# Original\r\n\r\n__keep__  spaces\r\n";
+  const QByteArray changed = "# Reloaded\r\n\r\n__keep__  spaces\r\n";
+  const QByteArray styled = "<span style=\"color:#326499\">Styled</span>\r\n";
+  req(MdStore::writeBytes(a, initial) && MdStore::writeBytes(b, initial) &&
+      MdStore::writeBytes(c, styled), "write independent mode fixtures");
+  preferences().setValue("pureMarkdown", global);
+  {
+    NotebookWindow book(root.path());
+    req(book.start(), "start mode notebook");
+    Tree *tree = nullptr;
+    Branch *branch = nullptr;
+    for (auto *item : book.findChildren<QTreeWidget *>()) {
+      if (auto *t = dynamic_cast<Tree *>(item)) tree = t;
+      if (auto *t = dynamic_cast<Branch *>(item)) branch = t;
+    }
+    req(tree && branch, "notebook views");
+    auto *owner = new Entry(tree->invisibleRootItem(), "Book");
+    auto *leaf = new Entry(nullptr, "ModeEntry");
+    branch->appendEntry(owner, leaf);
+    tree->setCurrentItem(owner);
+    branch->selectItem(leaf);
+    book.findChild<QTextEdit *>()->insertPlainText("Notebook text");
+    req(book.close(), "save mode notebook");
+  }
+  RecentFiles(preferences(), index).visitFile(c, index);
+  RecentFiles(preferences(), index).visitFile(b, index);
+  NotebookWindow file(root.path(), a);
+  req(file.start(), "start mode file");
+  file.resize(1450, 780);
+  file.show();
+  QApplication::processEvents();
+  auto *page = dynamic_cast<WritingPage *>(file.findChild<QTextEdit *>());
+  auto *src = file.findChild<QMarkdownTextEdit *>();
+  auto *mode = file.findChild<QToolButton *>("markdownModeButton");
+  auto *recent = file.findChild<QToolButton *>("recentFilesButton");
+  req(page && src && mode && recent, "file controls");
+  auto action = [&](const QString &name) -> QAction * {
+    for (auto *item : file.findChildren<QAction *>())
+      if (item->text() == name) return item;
+    req(false, "missing file action");
+    return nullptr;
+  };
+  auto verify = [&](bool pure, const char *where) {
+    QApplication::processEvents();
+    req(page->pureMarkdown == pure && action("Markdown")->isChecked() == pure &&
+        mode->text() == (pure ? "Markdown" : "默认视图"), where);
+    req(preferences().value("pureMarkdown").toBool() == global, "file changed the notebook view preference");
+  };
+  auto click = [&](Qt::MouseButton button, bool pure) {
+    req(mode->isVisible() && mode->isEnabled(), "file view button unavailable");
+    QTest::mouseClick(mode, button);
+    verify(pure, "status bar and active view disagree");
+  };
+  auto bytes = [](const QString &path, const QByteArray &expected) {
+    QByteArray data;
+    req(MdStore::readBytes(path, data) && data == expected, "display choice rewrote file bytes");
+  };
+  auto visit = [&](const QString &label) {
+    recent->click();
+    QApplication::processEvents();
+    auto target = page->document()->find(label);
+    req(!target.isNull(), "missing recent page target");
+    target.setPosition(target.selectionStart()+1);
+    const auto pt = page->cursorRect(target).center();
+    req(!page->anchorAt(pt).isEmpty(), "recent page target has no link");
+    QTest::mouseClick(page->viewport(), Qt::LeftButton, {}, pt);
+    QApplication::processEvents();
+  };
+  verify(true, "plain file did not choose Markdown");
+  click(Qt::LeftButton, false);
+  action("源码")->trigger();
+  QApplication::processEvents();
+  req(src->isVisible(), "mode test opens source");
+  const auto selected = src->document()->find("keep");
+  src->setTextCursor(selected);
+  click(Qt::RightButton, true);
+  click(Qt::LeftButton, false);
+  req(src->isVisible() && src->textCursor().selectedText() == "keep", "mode reset the active source");
+  action("源码")->trigger();
+  action("保存")->trigger();
+  bytes(a, initial);
+  action("只读模式")->trigger();
+  req(page->isReadOnly(), "enter file read-only");
+  click(Qt::LeftButton, true);
+  click(Qt::RightButton, false);
+  req(page->isReadOnly() && MdStore::writeBytes(a, changed), "external edit while read-only");
+  action("只读模式")->trigger();
+  verify(false, "reloading the same file lost the selected view");
+  req(!page->isReadOnly() && page->toPlainText().contains("Reloaded"), "file was not reloaded");
+  recent->click();
+  QApplication::processEvents();
+  click(Qt::LeftButton, true);
+  recent->click();
+  verify(false, "recent page changed the current file view");
+  req(page->toPlainText().contains("Reloaded"), "recent page did not return to file A");
+  visit("ModeB.md");
+  verify(true, "file B inherited the manual choice for A");
+  req(file.windowTitle().contains("ModeB.md"), "open file B from recent");
+  visit("ModeC.md");
+  verify(false, "styled file did not choose default view");
+  click(Qt::RightButton, true);
+  action("保存")->trigger();
+  bytes(c, styled);
+  visit("ModeEntry");
+  verify(global, "returning to the notebook lost its preference");
+  req(page->toPlainText().contains("Notebook text"), "recent entry did not open");
+  bytes(a, changed);
+  bytes(b, initial);
+  req(file.close(), "close file mode fixture");
+}
+
 int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  preferences().setValue("autoSave",true);preferences().setValue("undoLimit",50);
+ const auto priorView = preferences().value("pureMarkdown");
+ checkFileViewChoice(true);
+ checkFileViewChoice(false);
+ if (priorView.isValid()) preferences().setValue("pureMarkdown", priorView);
+ else preferences().remove("pureMarkdown");
  {
    const auto path=data.filePath("long.md");
    const auto body=QStringLiteral("# Long\r\n") + QStringLiteral("alpha 中文\r\n").repeated(10000) +
