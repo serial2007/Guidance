@@ -19,6 +19,7 @@ static QAction *action(NotebookWindow &w, const QString &name) {
     if (a->text() == name)
       return a;
   qFatal("missing action %s", qPrintable(name));
+  Q_UNREACHABLE();
 }
 static void answer(const QString &choice, std::function<void()> before = {}) {
   QTimer::singleShot(0, qApp, [choice, before] {
@@ -34,6 +35,82 @@ static void answer(const QString &choice, std::function<void()> before = {}) {
       }
     qFatal("missing resolution %s", qPrintable(choice));
   });
+}
+static void reloadDistantParagraphs(const QDir &root) {
+  constexpr int middle = 1024;
+  QStringList rows{"First **old** paragraph"};
+  for (int i = 1; i < 2 * middle; ++i)
+    rows << QStringLiteral("Record %1 keeps this passage intact.").arg(i);
+  rows << "Last paragraph";
+  const auto path = root.filePath("long.md");
+  const auto original = rows.join("\n\n");
+  write(path, original.toUtf8());
+  NotebookWindow w(root.path(), path);
+  require(w.start(), "open long file");
+  w.resize(1024, 680);
+  w.show();
+  qApp->processEvents();
+  Editor *editor = nullptr;
+  for (auto *widget : w.findChildren<QWidget *>())
+    if ((editor = dynamic_cast<Editor *>(widget))) break;
+  auto *page = dynamic_cast<WritingPage *>(w.findChild<QTextEdit *>());
+  auto *source = w.findChild<QMarkdownTextEdit *>();
+  require(editor && page && source && !page->isReadOnly(), "editable file views");
+  // Leave an old source document behind while the body is visible.
+  editor->showSource(true);
+  require(editor->inSource() && source->toPlainText() == original, "initial source");
+  editor->showSource(false);
+  qApp->processEvents();
+  auto *doc = page->document();
+  const auto untouched = doc->findBlockByNumber(middle);
+  require(page->viewpoint().windowed() && untouched.text() == rows[middle], "long body fixture");
+  QTextCursor cursor(untouched);
+  cursor.setPosition(untouched.position()+6);
+  cursor.setPosition(untouched.position(), QTextCursor::KeepAnchor);
+  page->setTextCursor(cursor);
+  page->alignToViewportTop(cursor, page->viewport()->height()/2);
+  qApp->processEvents();
+  const auto before = editor->viewPosition();
+  const auto revision = untouched.revision();
+  const QPointer<QAbstractTextDocumentLayout> layout = doc->documentLayout();
+  require(before.top > 0 && before.anchor > before.position, "scrolled reverse selection");
+  const auto oldLength = rows.first().size();
+  rows.first() = "First **revised** paragraph";
+  const auto delta = rows.first().size() - oldLength;
+  rows.last() = "Updated final paragraph";
+  {
+    LayoutTrace::Sample work;
+    work.event.start();
+    QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+    write(path, rows.join("\n\n").toUtf8());
+    require(QTest::qWaitFor([&] { return page->document()->lastBlock().text() == rows.last(); }, 5500),
+            "external update did not reach the body");
+    qApp->processEvents();
+    page->viewport()->grab();
+    if (work.parse || work.clones || work.partitions || work.summaryRows > 16 || work.grids > 16)
+      qFatal("file conflict: reloaded distant edits globally (parse %lld, clones %d, partitions %d, summaries %d, grids %d)",
+             work.parse, work.clones, work.partitions, work.summaryRows, work.grids);
+  }
+  require(layout && doc == page->document() && doc->documentLayout() == layout &&
+          page->viewpoint().windowed() && doc->blockCount() == rows.size() &&
+          untouched == doc->findBlockByNumber(middle) && untouched.revision() == revision &&
+          untouched.text() == rows[middle], "reload rebuilt an untouched paragraph or layout");
+  require(doc->begin().text() == "First revised paragraph" && doc->find("revised").charFormat().fontWeight() >= QFont::Bold &&
+          !editor->hasPendingEdits() && w.windowTitle() == "long.md - Guidance", "reloaded text, formatting or dirty state");
+  const auto after = editor->viewPosition();
+  require(after.anchor == before.anchor+delta && after.position == before.position+delta &&
+          page->textCursor().selectedText() == "Record" && after.first == before.first+delta &&
+          after.y == before.y && after.top == before.top, "reload moved selection or scroll position");
+  editor->showSource(true);
+  require(editor->inSource() && source->toPlainText() == rows.join("\n\n"), "stale source after external reload");
+  editor->showSource(false);
+  page->setTextCursor(QTextCursor(page->document()->findBlockByNumber(middle)));
+  page->insertPlainText("Local ");
+  rows[middle].prepend("Local ");
+  action(w, "保存")->trigger();
+  require(read(path) == rows.join("\n\n").toUtf8() && w.windowTitle() == "long.md - Guidance",
+          "editing and saving lost an external change");
+  require(w.close(), "close long file");
 }
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
@@ -94,6 +171,7 @@ int run(int argc, char **argv) {
     answer("重新加载");
     require(w.close() && read(file) == "final", "close with reload");
   }
+  reloadDistantParagraphs(root);
   const QString a = "main/A/README.md", b = "main/A/B.md";
   require(root.mkpath("main/A"), "book directory");
   write(root.filePath(a), "a");

@@ -8,7 +8,22 @@ namespace formula_paste_default_probe {
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
 static QAction* findAction(QObject*root,const QString&text){for(auto*a:root->findChildren<QAction*>())if(a->text()==text)return a;return nullptr;}
 struct FInfo{QTextBlock block;int pos=0;QTextCharFormat cf;QTextImageFormat img;};
-static QList<FInfo> formulas(QTextDocument*doc){QList<FInfo> out;for(auto b=doc->begin();b.isValid();b=b.next())for(auto it=b.begin();!it.atEnd();++it){auto cf=it.fragment().charFormat();if(FormulaMeta::isFormula(cf))out.append({b,it.fragment().position(),cf,cf.toImageFormat()});}return out;}
+static QList<FInfo> formulas(WritingPage *page) {
+  QList<FInfo> out;
+  for (auto b=page->document()->begin(); b.isValid(); b=b.next())
+    for (auto it=b.begin(); !it.atEnd(); ++it) {
+      const auto frag=it.fragment();
+      if (!FormulaMeta::isFormula(frag.charFormat())) continue;
+      QTextCursor at(b);
+      at.setPosition(frag.position());
+      at.setPosition(frag.position()+1, QTextCursor::KeepAnchor);
+      const auto cf=page->viewpoint().displayFormat(at);
+      req(FormulaMeta::isFormula(cf) && cf.stringProperty(FormulaMeta::Source) ==
+          frag.charFormat().stringProperty(FormulaMeta::Source), "projected formula matches body");
+      out.append({b,frag.position(),cf,cf.toImageFormat()});
+    }
+  return out;
+}
 int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  TestFonts().apply();preferences().setValue("fontSize",11);
@@ -65,7 +80,7 @@ int run(int argc,char**argv){
  ed->load("","");page->setTextCursor(QTextCursor(page->document()));app.processEvents();
  QApplication::clipboard()->setText("正文 $x^2$ 结束\n\n$$\n\\int_0^1 x^2\\,dx = \\frac{1}{3}\n$$\n");
  page->pasteRich();app.processEvents();
- auto fs=formulas(page->document());
+ auto fs=formulas(page);
  req(fs.size()==2,"paste two formulas");
  req(!fs[0].cf.property(FormulaMeta::Display).toBool()&&fs[1].cf.property(FormulaMeta::Display).toBool(),"paste formula modes");
  checkNatural(fs[0],"inline");
@@ -78,7 +93,7 @@ int run(int argc,char**argv){
  QString wideMd="$$\n"+wideTex+"\n$$\n";
  QApplication::clipboard()->setText(wideMd);
  page->pasteRich();app.processEvents();
- fs=formulas(page->document());
+ fs=formulas(page);
  req(fs.size()==1,"wide formula paste");
  checkNatural(fs[0],"wide-display");
  double viewportW=page->viewport()->width();
@@ -100,18 +115,18 @@ int run(int argc,char**argv){
    app.processEvents();
  };
  insertDisplay();
- fs=formulas(page->document());req(fs.size()==1,"inserted display formula");
+ fs=formulas(page);req(fs.size()==1,"inserted display formula");
  checkNatural(fs[0],"inserted-display");
  req(fs[0].block.blockFormat().alignment().testFlag(Qt::AlignHCenter),"inserted display formula centered");
  // 4) Explicit alignment is preserved on insertion
  ed->load("hello\n","");app.processEvents();
  {QTextCursor c(page->document()->begin());auto bf=c.blockFormat();bf.setAlignment(Qt::AlignRight);c.setBlockFormat(bf);page->setTextCursor(c);}
  insertDisplay();
- fs=formulas(page->document());req(fs.size()==1,"inserted display formula explicit align");
+ fs=formulas(page);req(fs.size()==1,"inserted display formula explicit align");
  req(fs[0].block.blockFormat().alignment().testFlag(Qt::AlignRight),"explicit alignment preserved");
  // 4b) Screenshot-like inline formulas with subscripts keep baseline aligned
  ed->load("输出满足 $V_{OH} \\ge V_{OH(\\min)}$ 的最大输入为 $V_{IL}$。\n","");app.processEvents();
- fs=formulas(page->document());
+ fs=formulas(page);
  req(fs.size()==2,"screenshot-style inline formulas parsed");
  for(auto &f:fs){
    req(!f.cf.property(FormulaMeta::Display).toBool(),"screenshot-style formula inline");
@@ -127,7 +142,7 @@ int run(int argc,char**argv){
    mime->setHtml("<p><span style=\"font-size:20pt\">$$E=mc^2$$</span></p><p>- item1</p><p>- item2</p>");
    QApplication::clipboard()->setMimeData(mime);
    page->pasteRich();app.processEvents();
-   fs=formulas(page->document());req(fs.size()==1,"formatted markdown formula parsed");
+   fs=formulas(page);req(fs.size()==1,"formatted markdown formula parsed");
    req(fs[0].cf.property(FormulaMeta::Display).toBool(),"formatted display formula parsed");
    bool list1=false,list2=false;for(auto b=page->document()->begin();b.isValid();b=b.next()){if(b.textList()&&b.text()=="item1")list1=true;if(b.textList()&&b.text()=="item2")list2=true;}
    req(list1&&list2,"formatted markdown list parsed");
@@ -146,7 +161,7 @@ int run(int argc,char**argv){
      if(b.textList()&&b.text()=="point")list=true;
      for(auto it=b.begin();!it.atEnd();++it)if(it.fragment().charFormat().fontPointSize()>maxFont)maxFont=it.fragment().charFormat().fontPointSize();
    }
-   fs=formulas(page->document());req(fs.size()==1,"paste-as-markdown formula");
+   fs=formulas(page);req(fs.size()==1,"paste-as-markdown formula");
    req(heading&&list,"paste-as-markdown structure");
    req(qAbs(maxFont - bodyFont * guidanceHeadingScale(1)) < 0.01,
        "paste-as-markdown uses the document heading scale instead of the HTML size");

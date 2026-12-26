@@ -3,8 +3,11 @@
 #include "document/render.h"
 #include "document/edit.h"
 #include "editor/monopaint.h"
+#include "editor/batchprogress.h"
 #include "editor/codescroll.h"
 #include "editor/justify.h"
+#include "editor/viewpoint.h"
+#include "editor/formulalayout.h"
 #include "editor/office.h"
 #include "editor/undohistory.h"
 #include <cmath>
@@ -52,18 +55,26 @@ inline bool exitEmptyTabLine(QTextCursor &cursor, const QString &indent) {
   return true;
 }
 
-// Qt scrolls to expose the whole caret when placing it or setting a range.
-// Restore synchronously, before the next pointer event is hit-tested.
-inline auto keepTextView(QAbstractScrollArea *edit) {
-  auto *h = edit->horizontalScrollBar();
-  auto *v = edit->verticalScrollBar();
-  return qScopeGuard([h, v, x = h->value(), y = v->value()] {
-    h->setValue(x);
-    v->setValue(y);
-  });
+template<class Edit> auto keepTextView(Edit *edit) {
+  return edit->viewpoint().keepTrack();
 }
 
 namespace EditorInput {
+// Qt's empty document can still hold a rule, list marker, heading,
+// explicit paragraph break or target anchor. Only reject a bare sentinel.
+inline bool emptyPaste(const QTextDocument &fragment) {
+  if (!fragment.isEmpty())
+    return false;
+  const auto first = fragment.begin();
+  if (!Markdown::bodyLine(first))
+    return false;
+  const auto block = first.blockFormat();
+  const auto initial = QTextCursor(first).blockCharFormat();
+  return block.marker() == QTextBlockFormat::MarkerType::NoMarker &&
+         !block.hasProperty(BlockMeta::Anchors) && !block.boolProperty(BlockMeta::EmptyParagraph) &&
+         !block.boolProperty(BlockMeta::LegacyEmpty) && !block.boolProperty(BlockMeta::CollapsedEmpty) &&
+         !block.boolProperty(BlockMeta::HardBreak) && !initial.isAnchor() && initial.anchorNames().isEmpty();
+}
 constexpr bool clickDistance(qreal distance) { return distance >= 0 && distance < 3; }
 static_assert(clickDistance(0) && clickDistance(2.99) && !clickDistance(3) && !clickDistance(30));
 }
@@ -177,6 +188,9 @@ inline void normalizeHeadings(QTextDocument *doc, double body, double zoom, bool
     guidanceApplyHeadingSpacing(bf, level, doc);
     QTextCursor(b).setBlockFormat(bf);
     const double points = body * guidanceHeadingScale(level);
+    // Applying a format can merge adjacent fragments and invalidate the
+    // active QTextBlock iterator. Finish reading this heading first.
+    QList<Markdown::FormatChange> changes;
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       const auto frag = it.fragment();
       auto f = frag.charFormat();
@@ -197,10 +211,9 @@ inline void normalizeHeadings(QTextDocument *doc, double body, double zoom, bool
       } else {
         continue;
       }
-      edit.setPosition(frag.position());
-      edit.setPosition(frag.position() + frag.length(), QTextCursor::KeepAnchor);
-      edit.setCharFormat(f);
+      changes.append({frag.position(), frag.position()+frag.length(), f});
     }
+    Markdown::setFormats(edit, changes);
   }
   edit.endEditBlock();
   doc->clearUndoRedoStacks();
@@ -225,7 +238,8 @@ struct ResizeAnchor {
     if (!view->verticalScrollBar()->value()) {
       cursor = {};
     } else if (cursor.isNull() || cursor.document() != view->document() ||
-               lastResize.hasExpired(400) || qAbs(view->cursorRect(cursor).top() - y) > 2) {
+               lastResize.hasExpired(400) || view->cursorRect(cursor).isEmpty() ||
+               qAbs(view->cursorRect(cursor).top() - y) > 2) {
       cursor = view->cursorForPosition(origin);
       y = view->cursorRect(cursor).top();
     }
@@ -233,7 +247,22 @@ struct ResizeAnchor {
   }
 };
 
-class WritingPage : public QTextEdit {
+class WritingPage : public Rendering::ViewportControl<QTextEdit> {
+  bool changingWindow = false;
+  bool windowCheckPending = false;
+  double windowFactor = 0;
+  QFont windowFont;
+  bool resolveWindowSizes = false;
+  void scheduleReadWindow() {
+    if (windowCheckPending || !wantsWindow())
+      return;
+    windowCheckPending = true;
+    QTimer::singleShot(0, this, [this] {
+      windowCheckPending = false;
+      if (isVisible() && wantsWindow() && !surface.windowed())
+        enterReadWindow();
+    });
+  }
   enum DragMode { None, ImageResize, TableResize };
   DragMode dragMode = None;
   QTextBlock pressedTask;
@@ -243,9 +272,6 @@ class WritingPage : public QTextEdit {
   bool mayHaveObjects = false;
   bool hasRuby = false;
   bool centerObjects = true;
-  int lastFormulaRevision = -1;
-  qreal lastFormulaDpr = -1.0;
-  int lastFormulaScroll = -1, lastFormulaHeight = 0;
   int dragImagePos = -1;
   int dragHandle = 0;
   QPoint dragStartPos;
@@ -316,10 +342,7 @@ class WritingPage : public QTextEdit {
   int spacedAt = -1;
   bool reflowing = false;
   bool applyingMonoMetrics = false;
-  // Interior edits move the endpoints with the document. Only a change of
-  // fence boundaries requires rediscovering the runs.
-  QList<QPair<QTextBlock, QTextBlock>> numberedFences;
-  int codeGutter = 0;
+  int codeGutter = 0, longestFence = 0;
   QTimer layoutTimer, codeCheckTimer;
   QTextBlock dirtyFirst, dirtyLast;
   int baselineStart = -1, baselineEnd = 0;
@@ -332,7 +355,8 @@ class WritingPage : public QTextEdit {
   QTextBlock changedCodeLine, changedCodeEnd;
   bool renumberCode = false;
   int currentSide = -1;
-  int canvasLeft = 0;
+  int importedCanvasLeft = 0;
+  bool tableCanvas = false;
   QCursor marginArrow;
   bool marginDragging = false;
   int marginAnchorBlock = -1;
@@ -372,8 +396,7 @@ class WritingPage : public QTextEdit {
   }
   bool inLeftMargin(const QPoint &pagePos) const {
     const QRect area = viewport()->geometry();
-    const int textLeft = area.left() + canvasLeft + qMax(0, currentSide) -
-                         horizontalScrollBar()->value();
+    const int textLeft = area.left() + textColumn().left();
     return pagePos.x() >= area.left() && pagePos.x() < textLeft &&
            pagePos.y() >= area.top() && pagePos.y() <= area.bottom();
   }
@@ -492,7 +515,7 @@ class WritingPage : public QTextEdit {
   }
   bool tableBoundaryAt(const QPoint &pos, QTextTable **tableOut,
                        int *indexOut,
-                       bool *horizontalOut = nullptr) const {
+                       bool *horizontalOut = nullptr, QList<int> *startWidths = nullptr) const {
     if (pureMarkdown || isReadOnly() || linkPage)
       return false;
     struct Candidate {
@@ -500,32 +523,32 @@ class WritingPage : public QTextEdit {
       int index = 0;
       bool horizontal = false;
       double distance = 1e9;
+      QList<int> widths;
     } bestVertical, bestHorizontal;
     auto *layout = document()->documentLayout();
     if (!layout)
       return false;
-    const double scrollX = horizontalScrollBar()->value();
-    const double scrollY = verticalScrollBar()->value();
+    const double scrollY = surface.offset().y();
     const int tolerance = 4;
-    for (auto *table : Markdown::tables(document())) {
+    const auto resident = surface.visibleBlocks();
+    for (auto *table : surface.visibleTables()) {
       if (!table || table->columns() < 1 || table->rows() < 1)
         continue;
-      const QRectF frame = layout->frameBoundingRect(table);
+      const auto geometry = surface.tableGeometry(table);
+      const auto &frame = geometry.frame;
       if (frame.isEmpty())
         continue;
       // Qt's frame starts at the first cell's text, while its width
       // includes the frame margins. Hit-test the actual collapsed grid.
-      const auto format = table->format();
-      const auto widths = Markdown::widths(table);
-      if (widths.size() != table->columns())
-        continue;
-      const auto first = table->cellAt(0, 0).format().toTableCellFormat();
+      const auto &format = geometry.format;
+      const auto &widths = geometry.columns;
+      const auto &first = geometry.firstCell;
       const auto leftPad = first.hasProperty(QTextFormat::TableCellLeftPadding)
                                ? first.leftPadding() : format.cellPadding();
-      const double left = frame.left() - scrollX - leftPad - 1.5;
+      const double left = frame.left() - leftPad - 1.5;
       const auto topPad = first.hasProperty(QTextFormat::TableCellTopPadding)
                               ? first.topPadding() : format.cellPadding();
-      const double top = frame.top() - scrollY - topPad - 1.5;
+      const double top = frame.top() - topPad - 1.5;
       const double bottom = top + frame.height() - 4 - format.topMargin() - format.bottomMargin();
       if (pos.y() < top - tolerance || pos.y() > bottom + tolerance || pos.x() < left - tolerance)
         continue;
@@ -541,12 +564,19 @@ class WritingPage : public QTextEdit {
           bestVertical.index = i + 1;
           bestVertical.horizontal = false;
           bestVertical.distance = distance;
+          bestVertical.widths = widths;
         }
       }
       if (pos.x() > right + tolerance)
         continue;
       col = qMin(col, table->columns() - 1);
-      for (int row = 1; row <= table->rows(); ++row) {
+      const int start = qMax(resident.first,table->firstCursorPosition().blockNumber());
+      const int past = qMin(resident.end,table->lastCursorPosition().blockNumber()+1);
+      if (start >= past) continue;
+      const auto firstRow = table->cellAt(document()->findBlockByNumber(start).position()).row();
+      const auto lastRow = table->cellAt(document()->findBlockByNumber(past-1).position()).row();
+      const int stop = lastRow+1 == table->rows() ? table->rows() : lastRow;
+      for (int row = qMax(1,firstRow); row <= stop; ++row) {
         double y = bottom;
         if (row < table->rows()) {
           const auto cell = table->cellAt(row, col);
@@ -571,6 +601,7 @@ class WritingPage : public QTextEdit {
     const Candidate &best = bestVertical.table ? bestVertical : bestHorizontal;
     if (!best.table)
       return false;
+    if (startWidths) *startWidths = best.widths;
     if (tableOut)
       *tableOut = best.table;
     if (indexOut)
@@ -587,31 +618,10 @@ class WritingPage : public QTextEdit {
       width += sizes.value(cell.column() + i);
     return width > 0 ? qMax(1, width - 2 * qCeil(table->format().cellPadding()) - 2) : fallback;
   }
-  QList<int> contentWidths(QTextTable *table) const {
-    const int padding = qCeil(2 * table->format().cellPadding()) + 3;
-    QList<int> widths(table->columns(), qMax(20, padding + 8));
-    auto *layout = document()->documentLayout();
-    layout->frameBoundingRect(table);
-    for (int r = 0; r < table->rows(); ++r) {
-      for (int c = 0; c < table->columns(); ++c) {
-        const auto cell = table->cellAt(r, c);
-        if (cell.column() != c || cell.row() != r)
-          continue;
-        const int last = cell.lastCursorPosition().position();
-        for (auto b = cell.firstCursorPosition().block(); b.isValid() && b.position() <= last; b = b.next()) {
-          layout->blockBoundingRect(b);
-          // maximumWidth is the unwrapped advance, including inline objects.
-          const int needed = qCeil(b.layout()->maximumWidth()) + padding;
-          for (int i = c; i < c + cell.columnSpan(); ++i)
-            widths[i] = qMax(widths[i], qCeil(double(needed) / cell.columnSpan()));
-        }
-      }
-    }
-    return widths;
-  }
   void resizeTableTo(const QPoint &pos) {
     if (!dragTable || pureMarkdown || isReadOnly())
       return;
+    auto geometry = history.expectGrid(dragTable, dragTableHorizontal ? dragRow : -1);
     if (dragTableHorizontal) {
       auto edit = dragTable->firstCursorPosition();
       edit.beginEditBlock();
@@ -625,7 +635,7 @@ class WritingPage : public QTextEdit {
       return;
     auto widths = dragStartWidths;
     const int total = std::accumulate(widths.cbegin(), widths.cend(), 0);
-    const int available = qMax(columns, viewport()->width() - 2 * currentSide - 4);
+    const int available = qMax(columns, textColumn().width() - 4);
     const int minimum = qMin(20, available / columns);
     const bool fit = preferences().value("fitLargeTables", true).toBool();
     const int growth = dragColumn < columns ? qMax(0, widths[dragColumn] - minimum)
@@ -636,7 +646,7 @@ class WritingPage : public QTextEdit {
     widths[dragColumn - 1] += delta;
     if (dragColumn < columns)
       widths[dragColumn] -= delta;
-    if (widths == Markdown::widths(dragTable))
+    if ((!delta && widths == surface.tableGeometry(dragTable).columns) || widths == Markdown::widths(dragTable))
       return;
     auto f = dragTable->format();
     f.clearProperty(TableMeta::BaseWidths);
@@ -702,8 +712,11 @@ class WritingPage : public QTextEdit {
       viewport()->update();
       return;
     }
-    ZoomMeta::setDisplayImageSize(format, newW, newH,
-                                  ZoomMeta::factor(document()));
+    // The grip moves in viewport pixels. A projected zoom can differ
+    // from the live document's scale until the next native layout.
+    const double documentScale = ZoomMeta::factor(document());
+    const double toDocument = documentScale / surface.displayZoom();
+    ZoomMeta::setDisplayImageSize(format, newW * toDocument, newH * toDocument, documentScale);
     format.setProperty(ImageMeta::ExplicitSize, 2);
     format.clearProperty(ImageMeta::WantedWidth);
     format.clearProperty(ImageMeta::WantedHeight);
@@ -879,20 +892,60 @@ public:
   bool pureMarkdown = false;
   bool linkPage = false;
   QTextBlockFormat paragraphDefault;
-  void undoWithCursor() {
-    if (history.step(this, false) && afterUndoRedo)
-      afterUndoRedo();
+  QTextBlockFormat importedParagraphDefault;
+  bool importedJustify = true, resolveWindowDefaults = false;
+  // A reading changes the ascent above the base glyph. The scrollbar alone
+  // cannot keep the glyph still, and history can replace the entire block.
+  // Store only a logical offset. Sample its screen coordinate on each edit.
+  struct ReadingAnchor {
+    int position = -1, y = 0, track = -1;
+  };
+  ReadingAnchor readingAnchor(int position) const {
+    if (position < 0 || position >= document()->characterCount())
+      return {};
+    const int track = verticalScrollBar()->value();
+    if (!track)
+      return {position};
+    QTextCursor base(document());
+    base.setPosition(position);
+    const auto box = surface.caret(base);
+    return viewport()->rect().intersects(box) ? ReadingAnchor{position, box.top(), track}
+                                               : ReadingAnchor{position};
   }
-  void redoWithCursor() {
-    if (history.step(this, true) && afterUndoRedo)
-      afterUndoRedo();
+  ReadingAnchor readingAnchor(const QTextCursor &range) const {
+    const auto first = readingAnchor(range.selectionStart());
+    if (first.track >= 0 || !range.hasSelection() || !verticalScrollBar()->value())
+      return first;
+    // A multi-page selection may start outside the resident bands.
+    const int middle = surface.hit(viewport()->rect().center()).position();
+    return readingAnchor(qBound(range.selectionStart(), middle, range.selectionEnd() - 1));
   }
+  void restoreReading(const ReadingAnchor &at) {
+    if (at.track < 0 || at.position >= document()->characterCount())
+      return;
+    QTextCursor base(document());
+    base.setPosition(at.position);
+    alignToViewportTop(base, at.y, at.track);
+  }
+  bool stepWithCursor(bool redo) {
+    const auto at = readingAnchor(history.readingBase(redo));
+    if (!history.step(this, redo))
+      return false;
+    if (afterUndoRedo)
+      afterUndoRedo();
+    restoreReading(at);
+    return true;
+  }
+  void undoWithCursor() { stepWithCursor(false); }
+  void redoWithCursor() { stepWithCursor(true); }
   std::function<void(QImage)> insertPicture;
   std::function<void(const QTextCursor &)> editPicture;
   std::function<void(QTextDocument *)> zoomFragment;
-  std::function<void()> afterPaste;
+  std::function<void(Rendering::BlockRange)> afterPaste;
   std::function<void()> formatAsMarkdown;
+  std::function<void(QTextTable *)> beforeTableResize;
   std::function<void(QMenu &, int)> grammarMenu;
+  std::function<void(Rendering::BlockRange)> visibleRowsChanged;
   std::function<void(QMenu &, int, const QString &)> linkMenu;
   std::function<void(QMenu &, const QPoint &)> readingMenu;
   SourceEdit::InputRange inputRange;
@@ -915,10 +968,13 @@ public:
       Readings::annotate(inserted, readingLanguage(), Readings::Action::Typed, readingCategories());
   }
   std::function<void(const QTextBlock &)> afterInput;
-  std::function<void()> enforceListMarkerFonts;
+  std::function<void(QTextBlock)> enforceListMarkerFonts;
   std::function<void()> afterUndoRedo;
   std::function<void()> leaveInline;
+  // 逻辑位置可先提交，只有本帧有效的几何才能驱动滚动。
+  bool canMoveCaret() const override { return !changingWindow && !resizing && !reflowing && !history.automatic; }
   WritingPage() {
+    codeScroll.refreshWindow = [this] { recoverWindow(); };
     setPaperPalette(this);
     setFrameShape(QFrame::NoFrame);
     setBackgroundRole(QPalette::Base);
@@ -974,6 +1030,9 @@ public:
     connect(this, &QTextEdit::cursorPositionChanged, this, [this] {
       if (!caretBounds.isEmpty())
         viewport()->update(caretBounds);
+      // A programmatic jump can arrive through a QTextEdit pointer.
+      // Resolve only a collapsed caret, never either end of a selection.
+      surface.prepareCaret(textCursor(), canMoveCaret());
       upstreamCursorPosition = -1;
       caretTimer.stop();
       caretOn = true;
@@ -990,22 +1049,33 @@ public:
   void syncTextWidth() { reflowLayout(); }
   QRect textColumn() const {
     // Side margins live in document coordinates, including left overflow.
-    const int side = qMax(0, currentSide);
+    const int side = surface.windowed() ? desiredSideMargin(viewport()->width()) : qMax(0, currentSide);
     const auto bounds = viewport()->rect();
-    return bounds.adjusted(side, 0, -side, 0).translated(canvasLeft - horizontalScrollBar()->value(), 0);
+    return bounds.adjusted(side, 0, -side, 0).translated(surface.canvasInset() - surface.offset().x(), 0);
   }
   QPoint contentOrigin() const {
     return {qBound(0, textColumn().left(), qMax(0, viewport()->width() - 1)), 0};
   }
-  void alignToViewportTop(const QTextCursor &cursor, int y) {
+  void alignToViewportTop(const QTextCursor &cursor, int y, int track = -1) {
     auto *bar = verticalScrollBar();
+    if (surface.windowed()) {
+      if ((track < 0 || track == bar->value()) && surface.caret(cursor).top() == y && !surface.caret(cursor).isEmpty())
+        return;
+      QScopedValueRollback<bool> moving(changingWindow, true);
+      if (surface.pin(cursor.position(), y, track)) {
+        viewport()->update();
+        return;
+      }
+      recoverWindow();
+      return;
+    }
     // A restored anchor can be outside the rows wrapped for the viewport.
     document()->documentLayout()->blockBoundingRect(cursor.block());
     alignBodyBaselines(cursor.block());
-    const int target = bar->value() + cursorRect(cursor).top() - y;
+    const int target = qRound(Rendering::anchored(bar->value(), cursorRect(cursor).top(), y));
     if (target > bar->maximum())
-      bar->setMaximum(target);
-    bar->setValue(target);
+      surface.setTrackLimit(target);
+    surface.scrollTo(target);
   }
   void alignToViewportCenter(const QTextCursor &cursor) {
     if (cursor.isNull())
@@ -1016,15 +1086,16 @@ public:
     auto *bar = horizontalScrollBar();
     if (bar->maximum() > bar->minimum()) {
       const int x = cursorRect(cursor).center().x();
-      bar->setValue(bar->value() + x - viewport()->width() / 2);
+      surface.scrollAcross(bar->value() + x - viewport()->width() / 2);
     }
   }
-  void updateChineseIndents() {
+  void updateChineseIndents(Rendering::BlockRange rows = {}) {
     auto *doc = document();
     if (!doc)
       return;
     QList<QPair<int, QTextBlockFormat>> changes;
-    for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+    for (auto b = doc->findBlockByNumber(rows.first);
+         b.isValid() && (!rows.end || b.blockNumber() < rows.end); b = b.next()) {
       auto f = b.blockFormat();
       if (!f.intProperty(BlockMeta::ChineseIndent))
         continue;
@@ -1063,21 +1134,25 @@ public:
   }
   QFont codeNumberFont() const {
     auto font = codeFont();
-    font.setPointSizeF(qMax(6.0, document()->defaultFont().pointSizeF() * 0.85));
+    const auto base = surface.windowed() ? windowFont : document()->defaultFont();
+    font.setPointSizeF(qMax(6.0, base.pointSizeF() * 0.85));
     return font;
   }
-  void fitLargeImages() {
+  void fitLargeImages(QTextDocument *projection = nullptr, Rendering::BlockRange range = {}) {
     if (fittingImages)
       return;
-    auto *doc = document();
+    auto *doc = projection ? projection : document();
     if (!doc || doc->textWidth() <= 1)
       return;
     const bool fit = preferences().value("fitLargeImages", true).toBool();
-    const double factor = ZoomMeta::factor(doc);
+    // A leaf copied at the existing display scale does not need a font
+    // rescale, so its temporary document may have no zoom property.
+    const double factor = projection ? windowFactor : ZoomMeta::factor(doc);
     const int vpW = qMax(1, viewport()->width());
     const int side = desiredSideMargin(vpW);
     QList<Markdown::FormatChange> changes;
-    for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+    for (auto b = doc->findBlockByNumber(range.first);
+         b.isValid() && (!range.end || b.blockNumber()<range.end); b = b.next()) {
       const auto bf = b.blockFormat();
       const qreal baseL = LayoutMeta::baseLeft(bf);
       const qreal baseR = LayoutMeta::baseRight(bf);
@@ -1161,12 +1236,14 @@ public:
     fittingImages = true;
     Markdown::applyFormats(QTextCursor(doc), changes);
     fittingImages = false;
-    viewport()->update();
+    if (!projection)
+      viewport()->update();
   }
-  void applyMonoMetrics(const QTextBlock &onlyBlock = QTextBlock()) {
-    if (applyingMonoMetrics)
+  void applyMonoMetrics(const QTextBlock &onlyBlock = QTextBlock(), QTextDocument *projection = nullptr,
+                        const QVector<int> *importRows = nullptr) {
+    if (applyingMonoMetrics && !projection)
       return;
-    auto *doc = document();
+    auto *doc = projection ? projection : document();
     if (!doc)
       return;
     const double zoom = qMax(0.01, ZoomMeta::factor(doc));
@@ -1196,8 +1273,17 @@ public:
     };
     QList<Markdown::FormatChange> changes;
     QList<QPair<int, QTextCharFormat>> blockChanges;
-    for (auto b = onlyBlock.isValid() ? onlyBlock : doc->begin(); b.isValid();
-         b = onlyBlock.isValid() ? QTextBlock() : b.next()) {
+    int index = 0;
+    auto next = [&](const QTextBlock &previous) {
+      if (onlyBlock.isValid()) return previous.isValid() ? QTextBlock() : onlyBlock;
+      if (!importRows) return previous.isValid() ? previous.next() : doc->begin();
+      if (index == importRows->size()) return QTextBlock();
+      const int row = importRows->at(index++);
+      return previous.isValid() && previous.blockNumber()+1 == row
+          ? previous.next() : doc->findBlockByNumber(row);
+    };
+    for (auto b = next({}); b.isValid(); b = next(b)) {
+      if (importRows && LayoutTrace::current) ++LayoutTrace::current->importMonoRows;
       const bool blockCode = Markdown::code(b);
       if (!blockCode) {
         // Shading belongs to the rendered line, not the clipboard or the
@@ -1323,6 +1409,10 @@ public:
     }
     if (changes.isEmpty() && blockChanges.isEmpty())
       return;
+    if (projection) {
+      Markdown::applyFormats(QTextCursor(doc), changes, blockChanges);
+      return;
+    }
     applyingMonoMetrics = true;
     QScopedValueRollback<bool> layout(history.automatic, true);
     Markdown::applyFormats(QTextCursor(doc), changes, blockChanges);
@@ -1341,12 +1431,12 @@ public:
   }
   // The same row bounds drive block inversion, damage and panel placement.
   // A selection can give the native caret zero width but not zero height.
-  static QRect bodyRowRect(const QTextCursor &c, QRect rect) {
-    const int step = LayoutMeta::bodyStep(c.block());
+  QRect bodyRowRect(const QTextCursor &c, QRect rect) const {
+    const int step = surface.rowStep(c.block());
     if (step > 0) {
       const auto line = c.block().layout()->lineForTextPosition(c.positionInBlock());
       if (line.isValid()) {
-        const auto rows = Ruby::rows(c.blockFormat());
+        const auto rows = surface.readingRows(c.block());
         const auto row = rows.value(line.lineNumber(), {line.lineNumber() * step, step});
         rect.translate(0, qRound(row.top - line.y()));
         rect.setHeight(row.height);
@@ -1388,7 +1478,7 @@ public:
       return {};
     QTextCursor last(block);
     last.setPosition(block.position() + end - 1);
-    QRect rect = QTextEdit::cursorRect(last);
+    QRect rect = surface.caret(last);
     const qreal advance = previous.cursorToX(end) - previous.cursorToX(end - 1);
     if (advance <= 0)
       return {};
@@ -1402,13 +1492,13 @@ public:
       return {};
     return wrapEndCaretRect(cursor);
   }
-  QRect cursorRect(const QTextCursor &cursor) const {
+  QRect cursorRect(const QTextCursor &cursor) const override {
     const QRect wrapped = activeWrapCaretRect(cursor);
-    return wrapped.isEmpty() ? QTextEdit::cursorRect(cursor) : wrapped;
+    return wrapped.isEmpty() ? surface.caret(cursor) : wrapped;
   }
-  QRect cursorRect() const {
+  QRect cursorRect() const override {
     const QRect wrapped = activeWrapCaretRect(textCursor());
-    return wrapped.isEmpty() ? QTextEdit::cursorRect() : wrapped;
+    return wrapped.isEmpty() ? surface.caret(textCursor()) : wrapped;
   }
   void setUpstreamCursor(int position) {
     if (upstreamCursorPosition == position)
@@ -1449,10 +1539,42 @@ public:
   QRegion selectionEdges() const {
     const auto c = textCursor();
     QRegion area;
-    if (!c.hasSelection())
-      return justifiedRow(c);
-    if (c.hasComplexSelection())
+    if (!c.hasSelection()) {
+      area = justifiedRow(c);
+      // The next logical selection may have no visible endpoints. Qt then
+      // skips invalidating the old native thin caret, even at 100% DPI.
+      if (surface.windowed() && surface.visibleBlocks().contains(c.blockNumber())) {
+        const auto caret = surface.caret(c);
+        if (!caret.isEmpty()) area += caret.adjusted(-2, -2, 2, 2).intersected(viewport()->rect());
+      }
       return area;
+    }
+    const auto selection = surface.selection();
+    const auto span = selection.endpoints().ordered();
+    if (surface.windowed()) {
+      const auto rows = surface.visibleBlocks();
+      // 矩形选区按单元格投影。首末格都可能只选中了一个逻辑端点，
+      // 不能把它当成线性文字区间，也不能为擦除残影遍历整张表。
+      const bool rectangle = selection.rectangular();
+      const int first = rectangle ? rows.first : document()->findBlock(span.first).blockNumber();
+      // 下一选区可能完全离屏。即使上一次两个端点均可见，Qt 也未必
+      // 还会通知旧选区中间的行。只记录当前窗口内真正涂过的部分。
+      for (auto b = document()->findBlockByNumber(qMax(first, rows.first));
+           b.isValid() && b.blockNumber() < rows.end && (rectangle || b.position() < span.end); b = b.next())
+        MonoMetrics::addSelection(area, b, surface.caret(QTextCursor(b)).topLeft(), selection);
+      if (rectangle) return area.intersected(viewport()->rect());
+      // Justified glyphs can extend fractionally outside the highlight.
+      // Include both full edge lines when resident, never query a remote row.
+      for (int at : {span.first, span.end-1}) {
+        const auto block = document()->findBlock(at);
+        if (!rows.contains(block.blockNumber())) continue;
+        QTextCursor cursor(block);
+        cursor.setPosition(at);
+        area += justifiedRow(cursor);
+      }
+      return area.intersected(viewport()->rect());
+    }
+    if (selection.rectangular()) return area;
     // Qt repaints the intervening rows, but the two ends only extend to
     // the glyphs' natural line boxes. Both the tint and the inverted
     // selection cover the full row, including any extra line spacing.
@@ -1468,10 +1590,10 @@ public:
       const auto start = cursorRect(QTextCursor(b)).topLeft();
       const auto line = b.layout()->lineForTextPosition(pos - b.position());
       if (line.isValid())
-        MonoMetrics::addSelection(area, b, start, c, line.lineNumber());
+        MonoMetrics::addSelection(area, b, start, selection, line.lineNumber());
     };
-    add(c.selectionStart());
-    add(c.selectionEnd() - 1);
+    add(span.first);
+    add(span.end - 1);
     return area.intersected(viewport()->rect());
   }
   bool centerImage(const QTextBlock &b) const {
@@ -1501,8 +1623,8 @@ public:
     if (table->format().position() != QTextFrameFormat::InFlow ||
         !Markdown::autoCenter(centerObjects, pureMarkdown, table->format().hasProperty(QTextFormat::BlockAlignment)))
       return false;
-    const auto before = document()->findBlock(table->firstPosition() - 1);
-    const auto after = document()->findBlock(table->lastPosition() + 1);
+    const auto before = table->document()->findBlock(table->firstPosition() - 1);
+    const auto after = table->document()->findBlock(table->lastPosition() + 1);
     return (table->property("guidanceParagraphBefore").toBool() || before.text().trimmed().isEmpty()) &&
            after.text().trimmed().isEmpty();
   }
@@ -1515,26 +1637,11 @@ public:
       option.setAlignment(Qt::AlignHCenter);
       layout->setTextOption(option);
     }
-    const int step = LayoutMeta::bodyStep(block);
-    if (step <= 0)
-      return;
-    // Qt subtracts each line's positive font leading from the fixed-height
-    // baseline. A fallback glyph or a bold run can change it mid-paragraph.
-    // Additional leading belongs between rows, not above the first glyph.
-    const auto percent = block.blockFormat().doubleProperty(LayoutMeta::BodyLeading);
-    Q_ASSERT(Markdown::validLineHeight(percent));
-    const auto grid = Ruby::rows(block.blockFormat());
-    const int natural = percent > 100 ? qFloor(step * 100.0 / percent) : step;
-    const int baseline = qRound(natural * 0.8);
-    const auto *layout = block.layout();
-    for (int i = 0; i < layout->lineCount(); ++i) {
-      auto line = layout->lineAt(i);
-      const int y = grid.size() == layout->lineCount() ? grid.at(i).baseline : i * step + baseline;
-      line.setPosition({line.x(), y - line.ascent()});
-      Q_ASSERT(std::isfinite(line.x()) && std::isfinite(line.y()) && std::isfinite(line.ascent()));
-    }
+    Rendering::alignGrid(block);
   }
   void alignEditedLines(int start, int end) {
+    if (surface.windowed())
+      return;
     auto *doc = document();
     auto first = doc->findBlock(start);
     auto last = doc->findBlock(end);
@@ -1554,6 +1661,10 @@ public:
       // Finish the same display layout used by reflow before the first paint,
       // including cursor hit testing in earlier rows of the edited block.
       auto *layout = b.layout();
+      if (LinkUnderline::prepare(b)) {
+        doc->markContentsDirty(b.position(), b.length());
+        doc->documentLayout()->blockBoundingRect(b);
+      }
       if (layout->lineCount() > 1 && layout->textOption().alignment().testFlag(Qt::AlignJustify)) {
         spaceBodyLines(b, b.next());
         doc->documentLayout()->blockBoundingRect(b);
@@ -1563,13 +1674,13 @@ public:
     }
     alignTabGroups(first, stop);
   }
-  qreal tabGrid(const QTextCharFormat &format, bool code) const {
-    auto font = format.font().resolve(document()->defaultFont());
+  qreal tabGrid(const QTextCharFormat &format, bool code, const QTextDocument *doc) const {
+    auto font = format.font().resolve(doc->defaultFont());
     if (code || format.fontFixedPitch()) {
       const auto family = MonoMeta::family(format, codeFontFamily());
       const auto base = format.doubleProperty(MonoMeta::BasePointSize);
       if (base > 0)
-        font.setPointSizeF(base * ZoomMeta::factor(document()));
+        font.setPointSizeF(base * ZoomMeta::factor(doc));
       font.setFamilies({family});
       font.setLetterSpacing(QFont::AbsoluteSpacing, 0);
       return MonoMetrics::tabWidth(font, viewport());
@@ -1579,18 +1690,19 @@ public:
     if (format.hasProperty(FontMeta::Queue))
       font.setFamilies(format.property(FontMeta::Queue).toStringList());
     else if (format.boolProperty(FontMeta::AutoFamily))
-      font.setFamilies(document()->defaultFont().families());
+      font.setFamilies(doc->defaultFont().families());
     if (isMonospaceFamily(font.family()))
       return MonoMetrics::tabWidth(font, viewport());
     const int em = font.pixelSize() > 0 ? font.pixelSize()
                                         : qRound(font.pointSizeF() * viewport()->logicalDpiY() / 72.0);
     return 2 * qMax(1, em);
   }
-  void setTabGrid(const QTextBlock &b, QTextBlockFormat &f) const {
+  void setTabGrid(const QTextBlock &b, QTextBlockFormat &f, int side = -1, bool metadataOnly = false) const {
     const auto text = b.text();
     const int tab = text.indexOf('\t');
     if (tab < 0)
       return;
+    const auto *doc = b.document();
     auto *table = QTextCursor(b).currentTable();
     const bool code = Markdown::code(b);
     // Coalesce adjacent tabs using the same grid, even across script runs.
@@ -1601,24 +1713,23 @@ public:
       const int at = QStringView(text).mid(start, fragment.length()).indexOf(u'\t');
       if (at < 0)
         continue;
-      const auto step = tabGrid(fragment.charFormat(), code);
+      const auto step = tabGrid(fragment.charFormat(), code, doc);
       if (grids.isEmpty() || grids.last().second != step)
         grids.append({start + at, step});
-      if (code || text.indexOf('\t', start + fragment.length()) < 0)
+      if (metadataOnly || code || text.indexOf('\t', start + fragment.length()) < 0)
         break;
     }
     const auto grid = grids.first().second;
-    if (code && qFuzzyCompare(grid, tabStopDistance()))
+    if (code && qFuzzyCompare(grid, doc->defaultTextOption().tabStopDistance()))
       return;
     f.setProperty(LayoutMeta::TabGrid, grid);
-    if (f.boolProperty(LayoutMeta::ScrollTabs))
+    if (metadataOnly || f.boolProperty(LayoutMeta::ScrollTabs))
       return; // CodeScroll owns the translated stops while clipped.
-    const auto *doc = document();
     const int depth = f.indent() + (b.textList() ? b.textList()->format().indent() : 0);
     const qreal indent = depth * doc->indentWidth() + f.textIndent();
     const qreal available = table ? cellTextWidth(table, b.position(), qFloor(doc->textWidth())) : doc->textWidth();
     const qreal width = qMax(1.0, available - f.leftMargin() - f.rightMargin() - indent - 1);
-    const qreal offset = code || table ? 0 : f.leftMargin() + indent - canvasLeft - currentSide;
+    const qreal offset = code || table ? 0 : f.leftMargin() + indent - surface.canvasInset() - (side < 0 ? currentSide : side);
     QList<QTextOption::Tab> stops;
     auto next = [offset](qreal x, qreal step) {
       return (qFloor((x + offset) / step) + 1) * step - offset;
@@ -1655,6 +1766,8 @@ public:
     f.setTabPositions(stops);
   }
   void alignTabGroups(QTextBlock first, QTextBlock stop) const {
+    if (!first.isValid()) return;
+    const auto *doc = first.document();
     auto gridOf = [](const QTextBlock &b) {
       if (!b.isValid())
         return 0.0;
@@ -1677,9 +1790,9 @@ public:
       const auto format = b.blockFormat();
       const bool center = format.alignment().testFlag(Qt::AlignHCenter);
       QList<QTextLine> rows;
-      qreal room = document()->textWidth();
+      qreal room = doc->textWidth();
       do {
-        document()->documentLayout()->blockBoundingRect(b);
+        doc->documentLayout()->blockBoundingRect(b);
         const auto text = b.text();
         const auto *layout = b.layout();
         for (int i = 0; i < layout->lineCount(); ++i) {
@@ -1697,7 +1810,7 @@ public:
       const int cells = qMax(0, qFloor(room / grid));
       const qreal shift = grid * (center ? qMin(cells, qRound(room / (2 * grid))) : cells);
       for (auto line : rows) {
-        const auto left = document()->textWidth() - format.rightMargin() - line.width();
+        const auto left = doc->textWidth() - format.rightMargin() - line.width();
         const auto offset = line.cursorToX(line.textStart()) - line.x();
         line.setPosition({left + shift - offset, line.y()});
       }
@@ -1711,11 +1824,15 @@ public:
         continue;
       int start = -1, end = 0;
       for (auto b = first; b.isValid() && b != stop; b = b.next()) {
+        if (LayoutTrace::current && adjust == Justify::distribute)
+          ++LayoutTrace::current->fine;
         if (adjust == Justify::distribute && !Markdown::code(b)) {
           doc->documentLayout()->blockBoundingRect(b);
+          surface.trackSpacing(b.blockNumber());
           Justify::keepPunctuation(doc, b);
         }
-        if (adjust(b)) {
+        const bool changed = adjust(b);
+        if ((adjust == Justify::distribute && LinkUnderline::prepare(b)) || changed) {
           if (start < 0)
             start = b.position();
           end = b.position() + b.length();
@@ -1733,8 +1850,9 @@ public:
   }
   void layoutVisibleLines() {
     // Leave the offscreen tail to QTextDocument's incremental layout.
-    const auto first = cursorForPosition({0, 0}).block();
-    const auto last = cursorForPosition(viewport()->rect().bottomRight()).block();
+    const auto visible = surface.visibleBlocks();
+    const auto first = document()->findBlockByNumber(visible.first);
+    const auto last = document()->findBlockByNumber(visible.end-1);
     if (!first.isValid() || !last.isValid())
       return;
     spacedAt = verticalScrollBar()->value();
@@ -1747,8 +1865,9 @@ public:
     }
   }
   void stabilizeBodyLines(QTextBlock first = {}, QTextBlock stop = {},
-                          const std::function<void()> &afterWrap = {}) {
-    auto *doc = document();
+                          const std::function<void()> &afterWrap = {}, QTextDocument *projection = nullptr,
+                          bool importing = false) {
+    auto *doc = projection ? projection : document();
     const bool justify = preferences().value("paragraph/justify", true).toBool();
     const bool local = first.isValid();
     if (!local) {
@@ -1766,9 +1885,20 @@ public:
     QList<QPair<int, QTextBlockFormat>> changes;
     const int gap = Markdown::paragraphGap(doc);
     const QTextBlockFormat standard;
+    const Rendering::PageColumn column{qMax(0, currentSide),
+        surface.windowed() ? importedCanvasLeft : surface.canvasInset()};
     const qreal defaultHeight = Markdown::lineHeightOrDefault(paragraphDefault.lineHeight());
     for (auto b = first; b.isValid() && b != stop; b = b.next()) {
-      const auto f = b.blockFormat();
+      const auto stored = b.blockFormat();
+      auto f = stored;
+      if (LayoutTrace::current)
+        ++LayoutTrace::current->grids;
+      const bool inTable = QTextCursor(b).currentTable() != nullptr;
+      if (importing && Markdown::code(b) && !inTable) {
+        const auto outer = guidanceBlockSpacingGap(doc);
+        f.setTopMargin(Markdown::sameCodeBlock(b, b.previous()) ? 0 : outer);
+        f.setBottomMargin(Markdown::sameCodeBlock(b, b.next()) ? 0 : outer);
+      }
       auto logical = LayoutMeta::storedSpacing(f);
       // Qt collapses an empty paragraph onto the following table and
       // excludes it from hit testing unless it has a block background.
@@ -1777,7 +1907,7 @@ public:
       // Qt would hide it at the right edge of the first table instead.
       // The recent-files grid starts at the top, without an editable caret row.
       const bool beforeTable = !(linkPage && b == doc->begin()) && b.length() == 1 && b.next().isValid() &&
-          !QTextCursor(b).currentTable() && QTextCursor(b.next()).currentTable() &&
+          !inTable && QTextCursor(b.next()).currentTable() &&
           !(b.previous().isValid() && QTextCursor(b.previous()).currentTable());
       if (beforeTable && !f.hasProperty(QTextFormat::BackgroundBrush))
         logical.setProperty(QTextFormat::BackgroundBrush, QBrush(Qt::NoBrush));
@@ -1790,8 +1920,8 @@ public:
       if (body) {
         // Screen padding is computed separately, including overflow for wide objects.
         // Only authored fields survive a change of the paragraph preset or zoom.
-        const qreal left = local ? canvasLeft + currentSide : logical.leftMargin() - LayoutMeta::baseLeft(logical);
-        const qreal right = local ? currentSide : logical.rightMargin() - LayoutMeta::baseRight(logical);
+        // In windowed mode the temporary overflow inset belongs to the
+        // projected copy, never to a paragraph that can outlive that copy.
         const bool preset = !objectOnly && !paragraphDefault.isEmpty();
         if (!LayoutMeta::paragraphFields(logical)) {
           if (preset)
@@ -1800,8 +1930,12 @@ public:
             logical.clearProperty(LayoutMeta::ParagraphDefault);
         }
         Markdown::inheritMargins(logical, preset ? paragraphDefault : standard, gap);
-        logical.setLeftMargin(left + LayoutMeta::baseLeft(logical));
-        logical.setRightMargin(right + LayoutMeta::baseRight(logical));
+      } else if (projection && b.textList() && prose) {
+        // A run can continue outside this fragment. Its outer margins
+        // depend on the logical neighbours, not the fragment boundary.
+        logical.setTopMargin(f.topMargin());
+        logical.setBottomMargin(f.bottomMargin());
+        logical.setProperty(LayoutMeta::ListMargins, f.property(LayoutMeta::ListMargins));
       } else if (b.textList() && prose) {
         const auto previous = b.previous(), next = b.next();
         const int outer = guidanceBlockSpacingGap(doc);
@@ -1810,6 +1944,16 @@ public:
         logical.setTopMargin(previous.isValid() && !previous.textList() ? outer : 0);
         logical.setBottomMargin(next.isValid() && !next.textList() ? outer : 2);
       }
+      // The full native pass already positioned oversized objects on its
+      // overflow canvas. Local edits and cold imports start from base values.
+      if (local || importing || (body && (!mayHaveObjects || !b.text().contains(QChar::ObjectReplacementCharacter)))) {
+        column.apply(logical, inTable, Markdown::code(b) ? codeGutter : 0);
+      } else if (body) {
+        logical.setLeftMargin(f.leftMargin());
+        logical.setRightMargin(f.rightMargin());
+      }
+      if (!inTable && objectOnly && Markdown::standaloneFormula(b))
+        logical.setAlignment(Markdown::displayAlignment(logical));
       // The layout's proportional or fixed height is an output. Only the
       // authored line-spacing property can override the current default.
       const double spacing = LayoutMeta::localLineSpacing(logical);
@@ -1834,7 +1978,7 @@ public:
       monoLine &= !hasProse;
       // Undo restores the document format, but Qt keeps display ranges on
       // the layout. Clear obsolete tracking even after the last ruby is gone.
-      if ((reading || !b.layout()->formats().isEmpty()) && Ruby::space(b))
+      if (!importing && (reading || !b.layout()->formats().isEmpty()) && surface.spaceReadings(b))
         doc->markContentsDirty(b.position(), b.length());
       if (reading) {
         hasRuby = true;
@@ -1844,7 +1988,7 @@ public:
       logical = Rendering::Render::aligned(logical, Prose::Style::alignment(
           Markdown::code(b) || monoLine, prose, objectOnly,
           logical.hasProperty(QTextFormat::BlockAlignment), justify));
-      setTabGrid(b, logical);
+      setTabGrid(b, logical, -1, importing);
       widthDependentBlocks |= Markdown::code(b) || logical.hasProperty(LayoutMeta::TabGrid);
       // Scale every dialog percentage from the same font queue height.
       // Qt's proportional height alone measures only glyphs on each line.
@@ -1873,7 +2017,7 @@ public:
         logical = Rendering::Render::lineGrid(logical, height, percent);
         Q_ASSERT(logical.lineHeight() > 0 && std::isfinite(logical.lineHeight()));
       }
-      if (logical != f)
+      if (logical != stored)
         changes.append({b.position(), logical});
     }
     if (!changes.isEmpty()) {
@@ -1885,8 +2029,13 @@ public:
       }
       cursor.endEditBlock();
     }
+    if (projection || importing) return;
     // A width change invalidates old line-local spacing. Drop it before
     // shaping at the new font size to avoid wrapping the whole document twice.
+    // The window layout publishes the affected band with the new lines.
+    // A second unconditional update would repaint all the other paragraphs.
+    if (local && surface.windowed())
+      return;
     const bool visibleOnly = !local && (!mayHaveObjects || history.zooming()) && !widthDependentBlocks &&
         doc->rootFrame()->childFrames().isEmpty() &&
         qint64(doc->blockCount()) * QFontMetrics(base).height() > 2 * viewport()->height();
@@ -1894,9 +2043,7 @@ public:
     // margins and the logical line grid now share a single wrapping pass.
     const bool deferred = !local && !doc->isLayoutEnabled();
     if (visibleOnly || deferred) {
-      bool cleared = false;
-      for (auto b = first; b.isValid(); b = b.next())
-        cleared |= Justify::clear(b);
+      const bool cleared = surface.clearSpacing(Justify::clear);
       if (!doc->isLayoutEnabled()) {
         finishDeferredLayout();
       } else {
@@ -1931,9 +2078,15 @@ public:
       alignBodyBaselines(stop);
     alignTabGroups(first, stop);
   }
-  static bool ordinaryRange(QTextBlock first, int end) {
+  bool ordinaryRange(QTextBlock first, int end) const {
     for (auto b = first; b.isValid(); b = b.next()) {
-      if (!Markdown::bodyLine(b) || b.blockFormat().intProperty(BlockMeta::ChineseIndent))
+      // In the viewport layout a text-only root heading is a self-contained
+      // row too. Its saved level and spacing travel with the history fragment.
+      const bool heading = surface.windowed() && b.blockFormat().headingLevel() &&
+          !b.textList() && !Markdown::code(b) && !Markdown::horizontalRule(b) &&
+          QTextCursor(b).currentFrame() == b.document()->rootFrame();
+      if ((!heading && !Markdown::bodyLine(b) && !(b.textList() && Markdown::proseBlock(b))) ||
+          b.blockFormat().intProperty(BlockMeta::ChineseIndent))
         return false;
       for (auto it = b.begin(); !it.atEnd(); ++it)
         if (!Markdown::supportsScriptFont(it.fragment().charFormat()))
@@ -1942,6 +2095,38 @@ public:
         return true;
     }
     return false;
+  }
+  bool finishLocalRestore() {
+    const auto &ranges = history.restoredBlocks;
+    // A divider replay leaves all text and paragraph formats intact.
+    // Refit the projected table just as on release, without restyling
+    // other frames and reporting their layout damage as a new edit.
+    if (surface.windowed() && ranges.size() == 1 && ranges.first().geometry) {
+      surface.reproject();
+      viewport()->update();
+      return true;
+    }
+    if (!surface.windowed() || ranges.isEmpty() || forceFullRelayout ||
+        codeCheckTimer.isActive() || surface.visibleBlocks().end == 0)
+      return false;
+    for (const auto &range : ranges) {
+      const auto first = document()->findBlockByNumber(range.first);
+      const auto last = document()->findBlockByNumber(range.first+range.count-1);
+      if (!first.isValid() || !last.isValid() || !ordinaryRange(first, last.position()+last.length()-1))
+        return false;
+    }
+    for (const auto &range : ranges) {
+      dirtyFirst = document()->findBlockByNumber(range.first);
+      dirtyLast = document()->findBlockByNumber(range.first+range.count-1);
+      if (afterInput) {
+        const auto stop = dirtyLast.next();
+        for (auto b = dirtyFirst; b.isValid() && b != stop; b = b.next())
+          afterInput(b);
+      }
+      finishLayout();
+    }
+    viewport()->update();
+    return true;
   }
   void finishLayout() {
     if (!dirtyFirst.isValid() || !dirtyLast.isValid() || forceFullRelayout) {
@@ -1952,357 +2137,68 @@ public:
     auto first = std::exchange(dirtyFirst, {});
     auto last = std::exchange(dirtyLast, {});
     QScopedValueRollback<bool> guard(history.automatic, true);
+    // A formatting command can change the leading run without inserting a
+    // character. Keep the marker in sync on the same range as the line grid.
+    if (enforceListMarkerFonts && first.textList())
+      for (auto b = first; b.isValid() && b != last.next(); b = b.next())
+        enforceListMarkerFonts(b);
     stabilizeBodyLines(first, last.next());
   }
+  int displayGutter() const {
+    return longestFence && preferences().value("codeLineNumbers", false).toBool()
+        ? QFontMetrics(codeNumberFont()).horizontalAdvance(QString::number(longestFence)) + 14 : 0;
+  }
   void updateCodeGutter() {
-    int longest = 0;
-    for (const auto &run : std::as_const(numberedFences))
-      longest = qMax(longest, run.second.blockNumber() - run.first.blockNumber() + 1);
-    codeGutter = longest ? QFontMetrics(codeNumberFont()).horizontalAdvance(QString::number(longest)) + 14 : 0;
+    longestFence = codeScroll.fences.longest();
+    codeGutter = displayGutter();
   }
   void updateCodeNumbers() {
-    numberedFences.clear();
-    if (preferences().value("codeLineNumbers", false).toBool()) {
-      for (auto b = document()->begin(); b.isValid(); b = b.next()) {
-        if (!Markdown::code(b))
-          continue;
-        const auto first = b;
-        while (Markdown::sameCodeBlock(b, b.next()))
-          b = b.next();
-        numberedFences.append({first, b});
-      }
-    }
+    codeScroll.fences.reset(document());
     updateCodeGutter();
   }
-  void reflowLayout() {
-    if (reflowing)
-      return;
-    auto *doc = document();
-    if (!doc)
-      return;
-    reflowing = true;
-    const bool center = !linkPage && preferences().value("centerStandaloneObjects", true).toBool();
-    if (center != centerObjects) {
-      centerObjects = center;
-      forceFullRelayout = true;
-    }
-    layoutTimer.stop();
-    dirtyFirst = dirtyLast = {};
-    codeCheckTimer.stop();
-    changedCodeLine = changedCodeEnd = {};
-    renumberCode = false;
-    QScopedValueRollback<bool> layoutGuard(history.automatic, true);
-    if (enforceListMarkerFonts)
-      enforceListMarkerFonts();
-    const int vpW = qMax(1, viewport()->width());
-    const int side = desiredSideMargin(vpW);
-    currentSide = side;
-    auto mono = codeFont();
-    mono.setPointSizeF(doc->defaultFont().pointSizeF());
-    const qreal codeTab = MonoMetrics::tabWidth(mono, viewport());
-    if (!qFuzzyCompare(codeTab, tabStopDistance()))
-      setTabStopDistance(codeTab);
-    if (doc->textWidth() <= 1)
-      doc->setTextWidth(vpW);
-    applyMonoMetrics();
-    auto alignFormulas = [&] {
-      const double zoom = ZoomMeta::factor(doc);
-      struct FormulaFix {
-        int from, to;
-        QTextCharFormat format;
-      };
-      QList<FormulaFix> fixes;
-      for (auto b = doc->begin(); b.isValid(); b = b.next()) {
-        bool metricsReady = false;
-        double blockAscent = 0.0, blockDescent = 0.0;
-        auto ensureBlockMetrics = [&] {
-          if (metricsReady)
-            return;
-          metricsReady = true;
-          QFont baseFont = doc->defaultFont();
-          QTextCursor blockCursor(b);
-          const QTextCharFormat blockFormat = blockCursor.blockCharFormat();
-          if (blockFormat.hasProperty(QTextFormat::FontFamilies)) {
-            const QStringList families =
-                blockFormat.fontFamilies().toStringList();
-            if (!families.isEmpty())
-              baseFont.setFamilies(families);
-          }
-          if (blockFormat.fontPointSize() > 0.01)
-            baseFont.setPointSizeF(blockFormat.fontPointSize());
-          blockAscent = 0.0;
-          blockDescent = 0.0;
-          bool hasText = false;
-          for (auto textIt = b.begin(); !textIt.atEnd(); ++textIt) {
-            const auto cf = textIt.fragment().charFormat();
-            if (cf.isImageFormat() || textIt.fragment().text().isEmpty())
-              continue;
-            hasText = true;
-            QFont font = baseFont;
-            if (cf.hasProperty(QTextFormat::FontFamilies)) {
-              const QStringList families = cf.fontFamilies().toStringList();
-              if (!families.isEmpty())
-                font.setFamilies(families);
-            }
-            if (cf.fontPointSize() > 0.01)
-              font.setPointSizeF(cf.fontPointSize());
-            const QFontMetricsF metrics(font);
-            blockAscent = qMax(blockAscent, metrics.ascent());
-            blockDescent = qMax(blockDescent, metrics.descent());
-          }
-          if (!hasText) {
-            // Use the same font a Latin character typed beside the formula
-            // would get. No dummy character belongs in the document.
-            if (FontMeta::hasQueue(blockFormat) || FontMeta::usesFallback(blockFormat))
-              baseFont.setFamilies(ScriptFonts::defaults(baseFont).forFormat(blockFormat).families(true));
-            const QFontMetricsF metrics(baseFont, viewport());
-            blockAscent = metrics.ascent();
-            blockDescent = metrics.descent();
-          }
-        };
-        struct InlineFormula {
-          int from = 0;
-          int to = 0;
-          QTextCharFormat original;
-          QTextCharFormat format;
-          double baseFont = 11.0;
-          double unit = 1.0;
-          double descent = 0.0;
-          double contentH = 0.0;
-          double ascentPx = 0.0;
-          double descentPx = 0.0;
-          int visualLine = 0;
-        };
-        QList<InlineFormula> inlineItems;
-        for (auto it = b.begin(); !it.atEnd(); ++it) {
-          const auto frag = it.fragment();
-          const auto cf = frag.charFormat();
-          if (!FormulaMeta::isFormula(cf))
-            continue;
-          const double fallbackBase =
-              doc->defaultFont().pointSizeF() > 0.1
-                  ? doc->defaultFont().pointSizeF() / zoom
-                  : 11.0;
-          // Always ignore any stored/initial rendered size and recompute
-          // formula geometry from its font size and intrinsic SVG metrics.
-          auto nf =
-              Formula::normalizedFormat(doc, cf, zoom, fallbackBase);
-          bool changed = nf != cf;
-          const bool display = cf.boolProperty(FormulaMeta::Display) && Markdown::standaloneFormula(b);
-          if (!display) {
-            const double w10 = nf.property(FormulaMeta::WidthAt10).toDouble();
-            const double h10 = nf.property(FormulaMeta::HeightAt10).toDouble();
-            double baseFont = nf.property(FormulaMeta::FontSize).toDouble();
-            if (baseFont <= 0.1)
-              baseFont = 11.0;
-            const double unit = baseFont * zoom / 10.0;
-            if (w10 > 0 && h10 > 0 && unit > 0.001) {
-              InlineFormula item;
-              item.from = frag.position();
-              item.to = frag.position() + frag.length();
-              item.original = cf;
-              item.format = nf;
-              item.baseFont = baseFont;
-              item.unit = unit;
-              item.descent = qBound(
-                  0.0,
-                  nf.hasProperty(FormulaMeta::DescentFraction)
-                      ? nf.property(FormulaMeta::DescentFraction).toDouble()
-                      : Formula::formulaDescentFraction(doc, nf),
-                  1.0);
-              item.contentH = h10 * unit;
-              item.descentPx = item.contentH * item.descent;
-              item.ascentPx = item.contentH - item.descentPx;
-              inlineItems.append(item);
-              continue;
-            }
-          } else {
-            FormulaMeta::applyGeometry(nf, zoom);
-            changed = true;
-          }
-          if (changed && nf != cf)
-            fixes.append({frag.position(), frag.position() + frag.length(), nf});
-        }
-        if (!inlineItems.isEmpty()) {
-          ensureBlockMetrics();
-          if (doc->documentLayout()) {
-            // Ensure the block layout reflects any formula width changes
-            // before grouping formulas by visual line.
-            doc->documentLayout()->blockBoundingRect(b);
-          }
-          QMap<int, QList<int>> visualLines;
-          auto *blockLayout = b.layout();
-          for (int i = 0; i < inlineItems.size(); ++i) {
-            int lineNumber = 0;
-            if (blockLayout && blockLayout->lineCount() > 0) {
-              const int localPos = qBound(
-                  0, inlineItems.at(i).from - b.position(),
-                  qMax(0, b.length() - 1));
-              const QTextLine line =
-                  blockLayout->lineForTextPosition(localPos);
-              if (line.lineNumber() >= 0)
-                lineNumber = line.lineNumber();
-            }
-            inlineItems[i].visualLine = lineNumber;
-            visualLines[lineNumber].append(i);
-          }
-          const double eps = 0.05;
-          for (auto lineIt = visualLines.begin();
-               lineIt != visualLines.end(); ++lineIt) {
-            const QList<int> &group = lineIt.value();
-            double maxAscent = 0.0;
-            double maxDescent = 0.0;
-            for (int index : group) {
-              maxAscent =
-                  qMax(maxAscent, inlineItems.at(index).ascentPx);
-              maxDescent =
-                  qMax(maxDescent, inlineItems.at(index).descentPx);
-            }
-            // All inline formulas share the top anchor. When every formula
-            // fits the normal line box, align against the font ascent.
-            // Otherwise Qt expands the line to the tallest image and moves
-            // the text baseline to (Hmax + Af - Df) / 2; choose the shared
-            // baseline B and any extra bottom padding needed so every
-            // formula baseline lands on that line baseline.
-            double baseline = 0.0;
-            double extraBottom = 0.0;
-            if (maxAscent <= blockAscent + eps &&
-                maxDescent <= blockDescent + eps) {
-              baseline = blockAscent;
-              if (blockLayout && lineIt.key() < blockLayout->lineCount() &&
-                  formulaOnlyLine(b, blockLayout->lineAt(lineIt.key())))
-                extraBottom = qCeil(blockAscent + blockDescent) - baseline - maxDescent;
-            } else {
-              // Qt rounds inline image heights to whole pixels when it
-              // computes line ascent/descent. Choose an integer line height K
-              // so the shared formula baseline B=(K+Af-Df)/2 is both at or
-              // below every formula's ascent (padTop >= 0) and consistent
-              // with the rounded height Qt will use for the layout.
-              const double minKForAscent =
-                  2.0 * maxAscent - blockAscent + blockDescent;
-              const double maxKForDescent =
-                  2.0 * maxDescent + blockAscent - blockDescent;
-              const int lineHeightK =
-                  qMax(1, qMax(int(std::ceil(minKForAscent - 1e-6)),
-                               int(std::floor(maxKForDescent - 1.0 + 1e-6)) +
-                                   1));
-              baseline =
-                  (lineHeightK + blockAscent - blockDescent) / 2.0;
-              const double baseMaxH = baseline + maxDescent;
-              extraBottom =
-                  baseMaxH < lineHeightK - 0.5 ? lineHeightK - baseMaxH : 0.0;
-            }
-            int extraIndex = group.first();
-            for (int index : group) {
-              if (inlineItems.at(index).descentPx >
-                  inlineItems.at(extraIndex).descentPx + 0.001)
-                extraIndex = index;
-            }
-            for (int index : group) {
-              auto &item = inlineItems[index];
-              const double padTop = qMax(0.0, baseline - item.ascentPx);
-              const double padBottom =
-                  index == extraIndex ? extraBottom : 0.0;
-              const double padTop10 = padTop / item.unit;
-              const double padBottom10 = padBottom / item.unit;
-              QTextImageFormat img = item.format.toImageFormat();
-              img.setVerticalAlignment(QTextCharFormat::AlignTop);
-              img.setProperty(FormulaMeta::DescentFraction, item.descent);
-              img.setProperty(FormulaMeta::InlinePadTop, padTop10);
-              img.setProperty(FormulaMeta::InlinePadBottom, padBottom10);
-              item.format = img;
-              FormulaMeta::applyGeometry(item.format, zoom);
-              if (item.format != item.original)
-                fixes.append(
-                    {item.from, item.to, item.format});
-            }
-          }
-        }
-      }
-      if (!fixes.isEmpty()) {
-        QTextCursor edit(doc);
-        edit.beginEditBlock();
-        for (const auto &fix : fixes) {
-          edit.setPosition(fix.from);
-          edit.setPosition(fix.to, QTextCursor::KeepAnchor);
-          edit.setCharFormat(fix.format);
-        }
-        edit.endEditBlock();
-      }
-    };
-    const auto wrapMode = codeWrapMode();
-    const bool shading = preferences().value("codeBlockShading", false).toBool();
-    if (wrapMode != CodeWrap::Scroll)
-      codeScroll.rebuild(false);
-    const bool codeWrap = wrapMode != CodeWrap::Overflow;
-    updateCodeNumbers();
-    {
-      QList<QPair<int, QTextBlockFormat>> nonBreakChanges;
-      for (auto b = doc->begin(); b.isValid(); b = b.next()) {
-        if (!Markdown::code(b))
-          continue;
-        auto f = b.blockFormat();
-        const bool want = !codeWrap;
-        const auto fill = shading ? QBrush(QColor("#edf1f6")) : QBrush();
-        if (f.nonBreakableLines() != want || f.background() != fill) {
-          f.setBackground(fill);
-          f.setNonBreakableLines(want);
-          nonBreakChanges.append({b.position(), f});
-        }
-      }
-      if (!nonBreakChanges.isEmpty()) {
-        QTextCursor edit(doc);
-        edit.beginEditBlock();
-        for (const auto &change : nonBreakChanges) {
-          edit.setPosition(change.first);
-          edit.setBlockFormat(change.second);
-        }
-        edit.endEditBlock();
+  void arrangeTableMargins(QTextDocument *doc, const QList<QTextTable *> &tables,
+                           const QHash<QTextTable *, int> &tableOrigins, int vpW, int side, int L) {
+    // Qt aligns the whole frame including both margins. Give it the same
+    // text area as ordinary paragraphs, even with a left overflow canvas.
+    for (auto *table : tables) {
+      auto tf = table->format();
+      const auto before = doc->findBlock(table->firstPosition() - 1);
+      const auto after = doc->findBlock(table->lastPosition() + 1);
+      const int gap = guidanceBlockSpacingGap(doc);
+      // Paragraph margins do not span a frame boundary. Reserve the
+      // shared caret line above the second grid when both frames touch.
+      const bool shared = before.length() == 1 && before.previous().isValid() &&
+                          QTextCursor(before.previous()).currentTable();
+      const int top = linkPage && before == doc->begin() && before.length() == 1 ? 0 :
+                      shared ? qMax(gap, QFontMetrics(doc->defaultFont()).height() + 3) : gap;
+      const bool sharedBelow = after.length() == 1 && after.next().isValid() &&
+                               QTextCursor(after.next()).currentTable();
+      const int bottom = sharedBelow ? 3 : (after.length() > 1 ? gap : 0);
+      // Qt stops aligning a frame wider than its parent. Position its grid
+      // explicitly on the same overflow canvas used by images and code.
+      // A local projection cannot scroll into negative document space.
+      // Keep both ends accessible even when this grid first appears on a jump.
+      const int left = qMax(0, L + tableOrigins.value(table, side));
+      const int right = tableOrigins.contains(table)
+          ? qMax(0, L + vpW - left - qRound(tf.width().rawValue()) - 4) : side;
+      if (tf.leftMargin() != left || tf.rightMargin() != right ||
+          tf.topMargin() != top || tf.bottomMargin() != bottom) {
+        if (!tf.hasProperty(TableMeta::BaseMargins))
+          tf.setProperty(TableMeta::BaseMargins, QVariant::fromValue(
+              QMarginsF(tf.leftMargin(), tf.topMargin(), tf.rightMargin(), tf.bottomMargin())));
+        tf.setLeftMargin(left);
+        tf.setRightMargin(right);
+        tf.setTopMargin(top);
+        tf.setBottomMargin(bottom);
+        auto geometry = history.expectGrid(table, -1);
+        table->setFormat(tf);
       }
     }
-    QHash<int, double> codeLineWidths;
-    QSet<int> codeVisualPositions;
-    if (!codeWrap) {
-      finishDeferredLayout();
-      QList<int> runPositions;
-      bool runOverflow = false;
-      auto flushCodeRun = [&] {
-        if (runOverflow)
-          for (int pos : runPositions)
-            codeVisualPositions.insert(pos);
-        runPositions.clear();
-        runOverflow = false;
-      };
-      for (auto b = doc->begin(); b.isValid(); b = b.next()) {
-        if (!Markdown::code(b) || QTextCursor(b).currentTable()) {
-          flushCodeRun();
-          continue;
-        }
-        if (!Markdown::sameCodeBlock(b, b.previous()))
-          flushCodeRun();
-        double maxLineW = 0.0;
-        if (auto *lay = b.layout())
-          for (int i = 0; i < lay->lineCount(); ++i) {
-            const auto line = lay->lineAt(i);
-            maxLineW = qMax(maxLineW, line.naturalTextWidth());
-          }
-        codeLineWidths.insert(b.position(), maxLineW);
-        runPositions.append(b.position());
-        const auto f = b.blockFormat();
-        const qreal baseL = LayoutMeta::baseLeft(f);
-        const qreal baseR = LayoutMeta::baseRight(f);
-        const double fitLimit = vpW - 2.0 * side - baseL - baseR - codeGutter;
-        if (maxLineW > fitLimit + 0.01)
-          runOverflow = true;
-      }
-      flushCodeRun();
-    }
+  }
+  void fitColumnWidths(QTextDocument *doc, const QList<QTextTable *> &tables, int vpW, int side,
+                       QHash<QTextTable *, int> &tableOrigins, double &leftOverflow, int sourceFirst = -1) {
     // Derive display widths from the logical columns, never from a previous fit.
     const bool fitTables = preferences().value("fitLargeTables", true).toBool();
-    const auto tables = Markdown::tables(doc);
-    minObjectWidth = 0;
-    QHash<QTextTable *, int> tableOrigins;
-    double leftOverflow = 0.0;
     for (auto *table : tables) {
       if (!table || table->columns() < 1)
         continue;
@@ -2338,9 +2234,13 @@ public:
       const int available = qMax(cols, vpW - 2 * side - 4);
       const int minimum = qMin(20, available / cols);
       const bool fitContent = old.boolProperty(TableMeta::ContentFit);
-      if (fitContent || !fitTables)
+      if ((fitContent || !fitTables) && doc == document())
         finishDeferredLayout();
-      QList<int> widths = fitContent ? contentWidths(table) : Markdown::baseWidths(table);
+      // Authored column constraints are not measured content widths.
+      // Share natural advances only between slices of the same logical grid.
+      const auto natural = fitContent || !fitTables ? surface.naturalColumns(table, sourceFirst) : QList<int>();
+      if ((fitContent || !fitTables) && natural.size() != cols) continue;
+      QList<int> widths = fitContent ? natural : Markdown::baseWidths(table);
       QStringList pct;
       if (old.hasProperty(TableMeta::PercentInfo)) {
         pct = old.property(TableMeta::PercentInfo).toStringList();
@@ -2415,7 +2315,6 @@ public:
           nf.clearProperty(TableMeta::BaseWidths);
         }
         if (!fitTables && !fitContent) {
-          const auto natural = contentWidths(table);
           if (relative) {
             // A filled table can borrow unused space from shorter columns.
             // Only the excess beyond the text column needs to overflow.
@@ -2454,9 +2353,166 @@ public:
           leftOverflow = qMax(leftOverflow, double(-x));
         }
       }
-      if (nf != old)
+      if (nf != old) {
+        auto geometry = history.expectGrid(table, -1);
         table->setFormat(nf);
+      }
     }
+  }
+  void reflowLayout() {
+    LayoutTrace::Timer layoutTime(&LayoutTrace::Sample::layout);
+    if (reflowing)
+      return;
+    auto *doc = document();
+    if (!doc)
+      return;
+    if (surface.windowed()) {
+      // A request to reflow is not permission to replace the document layout.
+      // Recompute the resident metrics and invalidate distant heights by epoch.
+      QScopedValueRollback<bool> guard(reflowing, true);
+      QScopedValueRollback<bool> moving(changingWindow, true);
+      QScopedValueRollback<bool> automatic(history.automatic, true);
+      layoutTimer.stop();
+      codeCheckTimer.stop();
+      dirtyFirst = dirtyLast = changedCodeLine = changedCodeEnd = {};
+      renumberCode = false;
+      centerObjects = !linkPage && preferences().value("centerStandaloneObjects", true).toBool();
+      resolveWindowDefaults |= paragraphDefault != importedParagraphDefault ||
+          preferences().value("paragraph/justify", true).toBool() != importedJustify;
+      const int oldCanvasLeft = surface.canvasInset();
+      const auto rows = surface.visibleBlocks();
+      if (rows.first < rows.end) {
+        const auto first = doc->findBlockByNumber(rows.first);
+        const auto stop = doc->findBlockByNumber(rows.end);
+        for (auto b = first; b.isValid() && b != stop; b = b.next()) {
+          if (enforceListMarkerFonts && b.textList()) enforceListMarkerFonts(b);
+          applyMonoMetrics(b);
+        }
+        surface.setCanvasInset(0);
+        if (!doc->rootFrame()->childFrames().isEmpty()) {
+          auto tables = surface.visibleTables();
+          // The logical table may be larger than the projected subset.
+          // Never measure offscreen rows when resolving a viewport request.
+          tables.removeIf([&](QTextTable *t) {
+            return !rows.contains(t->firstCursorPosition().blockNumber()) ||
+                   !rows.contains(t->lastCursorPosition().blockNumber());
+          });
+          QHash<QTextTable *,int> origins;
+          double overflow = 0;
+          const int width = viewport()->width(), side = desiredSideMargin(width);
+          fitColumnWidths(doc, tables, width, side, origins, overflow);
+          surface.setCanvasInset(qCeil(overflow));
+          arrangeTableMargins(doc, tables, origins, width, side, surface.canvasInset());
+        }
+        if (mayHaveObjects) fitLargeImages(nullptr, rows);
+        stabilizeBodyLines(first, stop);
+      }
+      forceFullRelayout = false;
+      configureWindow();
+      surface.reproject();
+      surface.settleCanvas(oldCanvasLeft);
+      viewport()->update();
+      return;
+    }
+    reflowing = true;
+    const bool center = !linkPage && preferences().value("centerStandaloneObjects", true).toBool();
+    if (center != centerObjects) {
+      centerObjects = center;
+      forceFullRelayout = true;
+    }
+    layoutTimer.stop();
+    dirtyFirst = dirtyLast = {};
+    codeCheckTimer.stop();
+    changedCodeLine = changedCodeEnd = {};
+    renumberCode = false;
+    QScopedValueRollback<bool> layoutGuard(history.automatic, true);
+    if (enforceListMarkerFonts)
+      enforceListMarkerFonts({});
+    const int vpW = qMax(1, viewport()->width());
+    const int side = desiredSideMargin(vpW);
+    currentSide = side;
+    auto mono = codeFont();
+    mono.setPointSizeF(doc->defaultFont().pointSizeF());
+    const qreal codeTab = MonoMetrics::tabWidth(mono, viewport());
+    if (!qFuzzyCompare(codeTab, tabStopDistance()))
+      setTabStopDistance(codeTab);
+    if (doc->textWidth() <= 1)
+      doc->setTextWidth(vpW);
+    applyMonoMetrics();
+    auto alignFormulas = [&] { FormulaLayout::align(doc, viewport()); };
+    const auto wrapMode = codeWrapMode();
+    const bool shading = preferences().value("codeBlockShading", false).toBool();
+    if (wrapMode != CodeWrap::Scroll)
+      codeScroll.rebuild(false);
+    const bool codeWrap = wrapMode != CodeWrap::Overflow;
+    updateCodeNumbers();
+    {
+      QList<QPair<int, QTextBlockFormat>> nonBreakChanges;
+      for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+        if (!Markdown::code(b))
+          continue;
+        auto f = b.blockFormat();
+        const bool want = !codeWrap;
+        const auto fill = shading ? QBrush(QColor("#edf1f6")) : QBrush();
+        if (f.nonBreakableLines() != want || f.background() != fill) {
+          f.setBackground(fill);
+          f.setNonBreakableLines(want);
+          nonBreakChanges.append({b.position(), f});
+        }
+      }
+      if (!nonBreakChanges.isEmpty()) {
+        QTextCursor edit(doc);
+        edit.beginEditBlock();
+        for (const auto &change : nonBreakChanges) {
+          edit.setPosition(change.first);
+          edit.setBlockFormat(change.second);
+        }
+        edit.endEditBlock();
+      }
+    }
+    QHash<int, double> codeLineWidths;
+    QSet<int> codeVisualPositions;
+    if (!codeWrap) {
+      finishDeferredLayout();
+      QList<int> runPositions;
+      bool runOverflow = false;
+      auto flushCodeRun = [&] {
+        if (runOverflow)
+          for (int pos : runPositions)
+            codeVisualPositions.insert(pos);
+        runPositions.clear();
+        runOverflow = false;
+      };
+      for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+        if (!Markdown::code(b) || QTextCursor(b).currentTable()) {
+          flushCodeRun();
+          continue;
+        }
+        if (!Markdown::sameCodeBlock(b, b.previous()))
+          flushCodeRun();
+        double maxLineW = 0.0;
+        if (auto *lay = b.layout())
+          for (int i = 0; i < lay->lineCount(); ++i) {
+            const auto line = lay->lineAt(i);
+            maxLineW = qMax(maxLineW, line.naturalTextWidth());
+          }
+        codeLineWidths.insert(b.position(), maxLineW);
+        runPositions.append(b.position());
+        const auto f = b.blockFormat();
+        const qreal baseL = LayoutMeta::baseLeft(f);
+        const qreal baseR = LayoutMeta::baseRight(f);
+        const double fitLimit = vpW - 2.0 * side - baseL - baseR - codeGutter;
+        if (maxLineW > fitLimit + 0.01)
+          runOverflow = true;
+      }
+      flushCodeRun();
+    }
+    const auto tables = Markdown::tables(doc);
+    minObjectWidth = 0;
+    QHash<QTextTable *, int> tableOrigins;
+    double leftOverflow = 0.0;
+    fitColumnWidths(doc, tables, vpW, side, tableOrigins, leftOverflow);
+    const int tableInset = qCeil(leftOverflow);
     if (mayHaveObjects)
       fitLargeImages();
 
@@ -2553,7 +2609,8 @@ public:
       }
       if (info.padded) {
         info.align = centerImage(b) ? Qt::Alignment(Qt::AlignHCenter) :
-                     Markdown::code(b) ? Qt::Alignment(Qt::AlignLeft) : alignmentOf(bf.alignment());
+                     Markdown::code(b) ? Qt::Alignment(Qt::AlignLeft) :
+                     Markdown::standaloneFormula(b) ? Markdown::displayAlignment(bf) : alignmentOf(bf.alignment());
         info.baseL = LayoutMeta::baseLeft(bf);
         info.baseR = LayoutMeta::baseRight(bf);
         const double leftEdge = side + info.baseL;
@@ -2583,25 +2640,15 @@ public:
         f = Markdown::withoutParagraphDefault(f, doc);
       const qreal baseL = LayoutMeta::baseLeft(f);
       const qreal baseR = LayoutMeta::baseRight(f);
-      qreal newL = baseL, newR = baseR;
-      if (!info.inTable) {
-        if (info.padded) {
-          if (info.align.testFlag(Qt::AlignRight)) {
-            newL = 0;
-            newR = side + info.baseR;
-          } else if (info.align.testFlag(Qt::AlignHCenter)) {
-            if (info.width > vpW)
-              newL = qMax(0.0, L + info.xw);
-            else
-              newL = qMax(0.0, L + info.baseL - info.baseR);
-            newR = 0;
-          } else {
-            newL = L + side + info.baseL;
-            newR = 0;
-          }
+      auto [newL, newR] = Rendering::PageColumn{side, L}.margins(f, info.inTable, Markdown::code(b) ? codeGutter : 0);
+      if (!info.inTable && info.padded) {
+        // Only release the edge needed for a measured wide object.
+        if (info.align.testFlag(Qt::AlignRight)) {
+          newL = 0;
         } else {
-          newL = L + side + baseL;
-          newR = side + baseR;
+          if (info.align.testFlag(Qt::AlignHCenter))
+            newL = qMax(0.0, L + (info.width > vpW ? info.xw : info.baseL - info.baseR));
+          newR = 0;
         }
       }
       const bool propChanged = !f.hasProperty(LayoutMeta::BaseLeft) ||
@@ -2614,7 +2661,6 @@ public:
       }
       const int headingLevel = f.headingLevel();
       if (Markdown::code(b)) {
-        newL += codeGutter;
         if (!info.inTable) {
           const int gap = guidanceBlockSpacingGap(doc);
           const bool prevCode = Markdown::sameCodeBlock(b, b.previous());
@@ -2688,38 +2734,10 @@ public:
       }
       edit.endEditBlock();
     }
-    // Qt aligns the whole frame including both margins. Give it the same
-    // text area as ordinary paragraphs, even with a left overflow canvas.
-    for (auto *table : tables) {
-      auto tf = table->format();
-      const auto before = doc->findBlock(table->firstPosition() - 1);
-      const auto after = doc->findBlock(table->lastPosition() + 1);
-      const int gap = guidanceBlockSpacingGap(doc);
-      // Paragraph margins do not span a frame boundary. Reserve the
-      // shared caret line above the second grid when both frames touch.
-      const bool shared = before.length() == 1 && before.previous().isValid() &&
-                          QTextCursor(before.previous()).currentTable();
-      const int top = linkPage && before == doc->begin() && before.length() == 1 ? 0 :
-                      shared ? qMax(gap, QFontMetrics(doc->defaultFont()).height() + 3) : gap;
-      const bool sharedBelow = after.length() == 1 && after.next().isValid() &&
-                               QTextCursor(after.next()).currentTable();
-      const int bottom = sharedBelow ? 3 : (after.length() > 1 ? gap : 0);
-      // Qt stops aligning a frame wider than its parent. Position its grid
-      // explicitly on the same overflow canvas used by images and code.
-      const int left = L + tableOrigins.value(table, side);
-      const int right = tableOrigins.contains(table)
-          ? qMax(0, L + vpW - left - qRound(tf.width().rawValue()) - 4) : side;
-      if (tf.leftMargin() != left || tf.rightMargin() != right ||
-          tf.topMargin() != top || tf.bottomMargin() != bottom) {
-        tf.setLeftMargin(left);
-        tf.setRightMargin(right);
-        tf.setTopMargin(top);
-        tf.setBottomMargin(bottom);
-        table->setFormat(tf);
-      }
-    }
-    const int oldCanvasLeft = canvasLeft;
-    canvasLeft = L;
+    arrangeTableMargins(doc, tables, tableOrigins, vpW, side, L);
+    const int oldCanvasLeft = surface.canvasInset();
+    surface.setCanvasInset(L);
+    tableCanvas = L > 0 && L == tableInset;
     // On resize QTextEdit may already have set the new width, but only
     // wrapped its first chunk. Finish it before adjusting line spacing.
     if (doc->isLayoutEnabled() && (layoutWidthChanged || forceFullRelayout || resizing)) {
@@ -2735,7 +2753,7 @@ public:
       stabilizeBodyLines();
     }
     spacedAt = verticalScrollBar()->value();
-    if (wrapMode == CodeWrap::Scroll)
+    if (wrapMode == CodeWrap::Scroll && !(isVisible() && wantsWindow() && !linkPage && (!surface.canvasInset() || tableCanvas) && supportsWindow && supportsWindow()))
       codeScroll.rebuild(true);
     // Qt queues the final size notification after a long reflow. Publish
     // the complete range before zoom or navigation restores its anchor.
@@ -2747,19 +2765,322 @@ public:
     forceFullRelayout = vpW != qMax(1, viewport()->width());
     if (forceFullRelayout)
       layoutTimer.start(0);
-    if (L != oldCanvasLeft) {
-      horizontalScrollBar()->setValue(L);
-      QTimer::singleShot(0, this, [this] {
-        if (!reflowing)
-          horizontalScrollBar()->setValue(canvasLeft);
-      });
-    }
+    surface.settleCanvas(oldCanvasLeft);
     reflowing = false;
+    viewport()->update();
+    scheduleReadWindow();
+  }
+  std::function<void(QTextDocument *, double)> scaleLeaf;
+  std::function<void()> restoreNativeZoom;
+  const Logical::BlockSummary *selectionIndex = nullptr;
+  std::function<bool()> supportsWindow;
+
+  // An inherited size can change independently of zoom. Resolve it on
+  // each newly resident leaf, leaving distant formats and origins alone.
+  void refreshWindowFonts() { resolveWindowSizes = true; }
+  void configureWindow() {
+    const bool scrollCode = codeWrapMode() == CodeWrap::Scroll;
+    codeScroll.beginWindow(scrollCode);
+    const int line = QFontMetrics(windowFont).lineSpacing();
+    const int side = desiredSideMargin(viewport()->width());
+    const bool scaled = resolveWindowSizes || !qFuzzyCompare(windowFactor, ZoomMeta::factor(document()));
+    const int top = scaled ? qBound(4, qRound(line * 0.5), 20)
+                           : qRound(document()->rootFrame()->frameFormat().topMargin());
+    // 文档根边距保持稳定。滚动留白随当前视口变化，由 Viewpoint 管理，
+    // 不得因公式工具栏显隐而改变正文尺寸或重排最后一块。
+    const int bottom = qRound(document()->rootFrame()->frameFormat().bottomMargin());
+    Rendering::FlowStyle style{windowFactor, side, top, bottom};
+    style.scrollLine = line;
+    if (scrollCode)
+      style.retainRows = [this](Rendering::BlockRange rows) {
+        codeScroll.retainWindow(rows.first, rows.end);
+      };
+    style.resolveSizes = resolveWindowSizes;
+    style.deviceRatio = viewport()->devicePixelRatioF();
+    style.align = [this](const QTextBlock &b) { alignBodyBaselines(b); };
+    style.alignTabs = [this](QTextDocument &copy) { alignTabGroups(copy.begin(), {}); };
+    style.logicalDpi = viewport()->logicalDpiY();
+    style.alignFormulas = [this](QTextDocument &copy) {
+      copy.setProperty("guidanceZoomFactor", windowFactor);
+      copy.setProperty("guidancePendingFormulas", document()->property("guidancePendingFormulas"));
+      FormulaLayout::align(&copy, viewport());
+      copy.setProperty("guidancePendingFormulas", {});
+    };
+    const auto fonts = ScriptFonts::defaults(windowFont);
+    style.prepare = [this, side, top, bottom, scaled, fonts, metrics = FontGrid{viewport()}]
+        (QTextDocument &copy, Rendering::BlockRange blocks, bool hasCode, bool tabs) mutable {
+      auto root = copy.rootFrame()->frameFormat();
+      root.setTopMargin(top);
+      root.setBottomMargin(bottom);
+      copy.rootFrame()->setFrameFormat(root);
+      if (scaled) {
+        copy.setDefaultFont(windowFont);
+        scaleLeaf(&copy, windowFactor);
+      } else if (hasCode) {
+        copy.setProperty("guidanceZoomFactor", windowFactor);
+        copy.setProperty("guidanceBasePoints", document()->property("guidanceBasePoints"));
+      }
+      // Inline code shading is a layout decoration. Rebuild it only on
+      // this leaf, including the CJK cell advances at the displayed size.
+      if (hasCode) {
+        auto mono = codeFont();
+        mono.setPointSizeF(copy.defaultFont().pointSizeF());
+        auto option = copy.defaultTextOption();
+        option.setTabStopDistance(MonoMetrics::tabWidth(mono, viewport()));
+        copy.setDefaultTextOption(option);
+        applyMonoMetrics({}, &copy);
+      }
+      const bool tablesPresent = !copy.rootFrame()->childFrames().isEmpty();
+      if (tablesPresent) {
+        const auto tables = Markdown::tables(&copy);
+        QHash<QTextTable *,int> origins;
+        double overflow = 0;
+        const int width = viewport()->width();
+        fitColumnWidths(&copy, tables, width, side, origins, overflow, blocks.first);
+        arrangeTableMargins(&copy, tables, origins, width, side, surface.canvasInset());
+      }
+      if (mayHaveObjects)
+        fitLargeImages(&copy);
+      if (resolveWindowDefaults)
+        stabilizeBodyLines(copy.begin(), copy.findBlockByNumber(blocks.end-blocks.first), {}, &copy);
+      if (surface.canvasInset())
+        copy.setTextWidth(copy.textWidth() + surface.canvasInset());
+      const Rendering::PageColumn column{side, surface.canvasInset()};
+      const int gutter = hasCode ? displayGutter() : 0;
+      // Share identical measurements across visible leaves, without
+      // retaining an unbounded set of fonts while scrolling.
+      if (metrics.cache.size() > 128)
+        metrics.cache.clear();
+      auto height = [&](const QTextCharFormat &cf) {
+        return metrics.measure(cf.font().resolve(windowFont), fonts.metricFamilies(cf)).height;
+      };
+      auto source = document()->findBlockByNumber(blocks.first);
+      const auto first = copy.begin();
+      const int gap = Markdown::paragraphGap(&copy);
+      const int outer = guidanceBlockSpacingGap(&copy);
+      for (auto b = first; b.isValid(); b = b.next(), source = source.next()) {
+        const bool boundary = b.blockNumber()-first.blockNumber() == blocks.end - blocks.first;
+        const bool inTable = tablesPresent && QTextCursor(b).currentTable() != nullptr;
+        auto f = b.blockFormat();
+        if (!boundary) {
+          column.apply(f, inTable, hasCode && Markdown::code(b) ? gutter : 0);
+          if (!inTable && b.length() == 2 && b.begin().fragment().charFormat().isImageFormat() &&
+              Markdown::standaloneFormula(b))
+            f.setAlignment(Markdown::displayAlignment(f));
+        }
+        if (scaled) {
+          if (Markdown::code(source)) {
+            f.setTopMargin(Markdown::sameCodeBlock(source, source.previous()) ? 0 : outer);
+            f.setBottomMargin((Markdown::sameCodeBlock(source, source.next()) ? 0 : outer) +
+                              f.intProperty(LayoutMeta::ScrollGap));
+          } else if (source.textList()) {
+            f.setTopMargin(source.previous().isValid() && !source.previous().textList() ? outer : 0);
+            f.setBottomMargin(source.next().isValid() && !source.next().textList() ? outer : 2);
+          } else if (const int level = source.blockFormat().headingLevel()) {
+            guidanceApplyHeadingSpacing(f, level, &copy);
+          } else if (!boundary && Markdown::bodyLine(source) &&
+                     !(LayoutMeta::paragraphFields(f) & LayoutMeta::After)) {
+            f.setBottomMargin(paragraphDefault.hasProperty(QTextFormat::BlockBottomMargin)
+                              ? paragraphDefault.bottomMargin() : gap);
+          }
+          if (!boundary && f.intProperty(BlockMeta::ChineseIndent))
+            f.setTextIndent(Formatting::chineseIndentWidth(this, b));
+          if (!boundary && f.hasProperty(LayoutMeta::BodyLeading)) {
+            int h = b.begin().atEnd() ? height(QTextCursor(b).blockCharFormat()) : 0;
+            for (auto it = b.begin(); !it.atEnd(); ++it)
+              h = qMax(h, height(it.fragment().charFormat()));
+            f = Rendering::Render::lineGrid(f, h, f.doubleProperty(LayoutMeta::BodyLeading));
+          }
+        }
+        if (tabs && !boundary) setTabGrid(b, f, side);
+        if (f != b.blockFormat())
+          QTextCursor(b).setBlockFormat(f);
+      }
+      if (hasCode)
+        codeScroll.project(copy, blocks.first, blocks.end, side, displayGutter(),
+                           codeWrapMode() == CodeWrap::Overflow,
+                           preferences().value("codeBlockShading", false).toBool(), outer);
+    };
+    surface.styleWindow(std::move(style));
+  }
+  bool zoomReadWindow(const QFont &font, double factor, const QTextCursor &anchor, int y, bool atTop) {
+    if (!surface.windowed() || !scaleLeaf)
+      return false;
+    QScopedValueRollback<bool> guard(changingWindow, true);
+    windowFont = font;
+    windowFactor = factor;
+    configureWindow();
+    if (!(atTop ? surface.seek(0) : surface.pin(anchor.position(), y)))
+      return false;
+    viewport()->update();
+    return true;
+  }
+  // Start before a thousand rendered characters (markup is already
+  // stripped here). Shrinking the document must never switch layouts.
+  static constexpr int windowThreshold = 768;
+  bool wantsEditWindow(qsizetype incoming = -1) const {
+    if (qEnvironmentVariableIsSet("GUIDANCE_WINDOWED_EDIT"))
+      return qEnvironmentVariableIntValue("GUIDANCE_WINDOWED_EDIT") == 1;
+    if (incoming >= 0) return incoming >= windowThreshold;
+    return surface.windowed() || document()->characterCount() > windowThreshold;
+  }
+  bool wantsWindow(qsizetype incoming = -1) const {
+    return (isReadOnly() && qEnvironmentVariableIntValue("GUIDANCE_WINDOWED_READ") == 1) ||
+           wantsEditWindow(incoming);
+  }
+  // Unsupported input and geometry retain native layout.
+  QString readWindowStatus() const {
+    if (surface.windowed()) return "active";
+    if (!isVisible() || !wantsWindow()) return "inactive";
+    if (changingWindow || reflowing || layoutTimer.isActive() || codeCheckTimer.isActive()) return "pending";
+    if ((surface.canvasInset() && !tableCanvas) || linkPage) return "complex";
+    return "native";
+  }
+  // Freshly imported text has no previous frame or scroll anchor. Complete
+  // the logical block metadata with layout disabled, then let the viewport
+  // authorize the first exact lines. Never ask the native layout for a hit.
+  bool startImportWindow(qsizetype inputSize, const Logical::ImportLayout &features) {
+    auto *doc = document();
+    if ((!wantsWindow(inputSize) && !wantsWindow()) || linkPage || !doc || doc->isEmpty() ||
+        !features.supportsWindow(doc))
+      return false;
+    LayoutTrace::Timer layoutTime(&LayoutTrace::Sample::layout);
+    QScopedValueRollback<bool> switching(changingWindow, true);
+    QScopedValueRollback<bool> automatic(history.automatic, true);
+    auto guard = history.layoutSwap();
+    auto defer = deferReflow();
+    layoutTimer.stop();
+    codeCheckTimer.stop();
+    dirtyFirst = dirtyLast = changedCodeLine = changedCodeEnd = {};
+    forceFullRelayout = renumberCode = false;
+    surface.setCanvasInset(0);
+    importedCanvasLeft = 0;
+    tableCanvas = false;
+    centerObjects = preferences().value("centerStandaloneObjects", true).toBool();
+    importedParagraphDefault = paragraphDefault;
+    importedJustify = preferences().value("paragraph/justify", true).toBool();
+    windowFont = doc->defaultFont();
+    windowFactor = ZoomMeta::factor(doc);
+    // List markers were resolved with the script fonts. Only cold rows
+    // which actually contain code need a native layout for mono metrics.
+    if (!features.monoRows().isEmpty()) applyMonoMetrics({}, nullptr, &features.monoRows());
+    if (features.fences()) updateCodeNumbers();
+    currentSide = desiredSideMargin(viewport()->width());
+    stabilizeBodyLines({}, {}, {}, nullptr, true);
+    resolveWindowDefaults = false;
+    // The source may contain placeholder metrics for inline objects. Qt's
+    // input lines must use the same projected geometry as the painter.
+    resolveWindowSizes = mayHaveObjects;
+    surface.invalidate(true);
+    doc->setDocumentLayout(new Rendering::ViewportLayout(doc));
+    doc->setLayoutEnabled(true);
+    configureWindow();
+    // The layout choice is final. A zero-sized viewport or an incomplete
+    // first frame can retry on reflow/show, never by asking Qt to wrap it all.
+    if (!surface.seek(0)) return false;
+    viewport()->update();
+    return true;
+  }
+  bool enterReadWindow() {
+    if (surface.windowed())
+      return true;
+    auto *doc = document();
+    if (doc->isEmpty() || !isVisible() || (!isReadOnly() && !wantsWindow()) || changingWindow || reflowing ||
+        (surface.canvasInset() && !tableCanvas) || linkPage ||
+        layoutTimer.isActive() || codeCheckTimer.isActive() || viewport()->size().isEmpty())
+      return false;
+    // The editor aggregates unsupported structural features with the
+    // toolbar facts. Re-entering after a change needs no paragraph walk.
+    if (supportsWindow) {
+      if (!supportsWindow())
+        return false;
+    } else {
+      for (auto b = doc->begin(); b.isValid(); b = b.next())
+        if (!b.isVisible())
+          return false;
+    }
+    const int scroll = verticalScrollBar()->value();
+    const auto cursor = surface.hit(contentOrigin());
+    const int y = surface.caret(cursor).top();
+    bool ok = false;
+    {
+      QScopedValueRollback<bool> switching(changingWindow, true);
+      QScopedValueRollback<bool> automatic(history.automatic, true);
+      auto guard = history.layoutSwap();
+      auto defer = deferReflow();
+      surface.invalidate(true);
+      doc->setDocumentLayout(new Rendering::ViewportLayout(doc));
+      importedCanvasLeft = surface.canvasInset();
+      importedParagraphDefault = paragraphDefault;
+      importedJustify = preferences().value("paragraph/justify", true).toBool();
+      resolveWindowDefaults = resolveWindowSizes = false;
+      windowFont = doc->defaultFont();
+      windowFactor = ZoomMeta::factor(doc);
+      configureWindow();
+      ok = scroll ? surface.pin(cursor.position(), y, scroll) : surface.seek(0);
+    }
+    if (!ok)
+      ok = recoverWindow();
+    viewport()->update();
+    return ok;
+  }
+  // Recover only within this viewport. Replacing the layout in response
+  // to paint, input, zoom or resize would wrap the entire document.
+  bool recoverWindow() {
+    if (!surface.windowed() || surface.publishing() || viewport()->size().isEmpty()) return false;
+    QScopedValueRollback<bool> moving(changingWindow, true);
+    configureWindow();
+    const bool ok = surface.reproject();
+    if (ok) viewport()->update();
+    return ok;
+  }
+  // Only a caller explicitly opting out of windowed editing may use
+  // the native comparison path. Layout failures cannot grant this opt-out.
+  void leaveReadWindow() {
+    if (!surface.windowed() || wantsEditWindow())
+      return;
+    const auto anchor = surface.hit(contentOrigin());
+    const auto y = surface.caret(anchor).top();
+    const bool atTop = !verticalScrollBar()->value();
+    {
+      QScopedValueRollback<bool> switching(changingWindow, true);
+      QScopedValueRollback<bool> automatic(history.automatic, true);
+      auto guard = history.layoutSwap();
+      auto defer = deferReflow();
+      surface.invalidate(true);
+      document()->setDocumentLayout(nullptr);
+      bindNativeLayout();
+      forceFullRelayout = true;
+    }
+    const bool restore = !qFuzzyCompare(windowFactor, ZoomMeta::factor(document())) && restoreNativeZoom;
+    windowFactor = 0;
+    const bool hadOverflow = surface.canvasInset() || importedCanvasLeft;
+    surface.setCanvasInset(0);
+    importedCanvasLeft = 0;
+    tableCanvas = false;
+    if (restore)
+      restoreNativeZoom();
+    if (!restore && (hadOverflow || desiredSideMargin(viewport()->width()) != currentSide)) {
+      reflowLayout();
+    } else if (!restore) {
+      // Swapping the layout frees Qt's line objects, not the document's
+      // existing margins or font grid. Rebuilding its paragraph formats
+      // here would create a spurious document revision.
+      forceFullRelayout = false;
+      auto *doc = document();
+      doc->setTextWidth(viewport()->width());
+      scrollHeight = qRound(doc->documentLayout()->documentSize().height());
+      updateScrollRange();
+      for (auto b = doc->begin(); b.isValid(); b = b.next())
+        alignBodyBaselines(b);
+      layoutVisibleLines();
+    }
+    if (!atTop && !anchor.isNull())
+      alignToViewportTop(anchor, y);
     viewport()->update();
   }
   void noteDocumentReloaded() { forceFullRelayout = true; }
-  void bindDocumentSignals() {
-    mayHaveObjects = document()->toRawText().contains(QChar::ObjectReplacementCharacter);
+  void bindNativeLayout() {
     new DocumentImages(document()->documentLayout());
     scrollHeight = 0;
     connect(document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged,
@@ -2769,13 +3090,55 @@ public:
       scrollHeight = qRound(size.height());
       updateScrollRange();
     });
+  }
+  void bindDocumentSignals() {
+    surface.invalidate(true);
+    mayHaveObjects = document()->toRawText().contains(QChar::ObjectReplacementCharacter);
+    bindNativeLayout();
     // A split or join can copy an oversized block's display margins to a
     // normal paragraph. Recompute from the logical margins once per edit.
     connect(document(), &QTextDocument::blockCountChanged, this, [this] {
+      surface.blocksChanged();
       if (!reflowing && !history.automatic && !layoutTimer.isActive() && !codeCheckTimer.isActive())
         layoutTimer.start(0);
     });
     connect(document(), &QTextDocument::contentsChange, this, [this](int pos, int removed, int added) {
+      // Starting composition after a cross-screen selection can coalesce
+      // old highlighting damage into a document-wide contentsChange.
+      // The preedit scope excludes commits, replacements and live selections.
+      // Only the composing row owns new geometry. Do not splice the old
+      // selection into the flow tree or rescan it for embedded objects.
+      if (surface.windowed() && !history.zooming() && history.displayChange(removed, added)) {
+        surface.noteChange(textCursor().position(), 0, true);
+        viewport()->update();
+        return;
+      }
+      history.narrowSection(pos, removed, added);
+      history.narrowFormat(pos, removed, added);
+      history.narrowTyping(pos, removed, added);
+      const bool grid = history.gridChange(removed, added);
+      surface.noteChange(pos, added, grid);
+      if (surface.windowed() && !grid) codeScroll.changedWindow(pos, added);
+      if (grid && surface.windowed()) {
+        viewport()->update();
+        return;
+      }
+      if (!surface.windowed() && document()->characterCount() > windowThreshold &&
+          document()->characterCount()-added+removed <= windowThreshold)
+        scheduleReadWindow();
+      if (surface.windowed() && !history.automatic &&
+          !(pos == 0 && !removed && added == document()->characterCount())) {
+        codeScroll.fences.change(document(), pos, added);
+        const int longest = codeScroll.fences.longest();
+        if (longest != longestFence) {
+          const int before = displayGutter();
+          longestFence = longest;
+          if (before != displayGutter()) {
+            dirtyFirst = dirtyLast = {};
+            layoutTimer.start(0);
+          }
+        }
+      }
       // Capture the actual edit before Qt reshapes it. The active cursor may
       // be elsewhere, and a full reflow has no dirtyFirst/dirtyLast pair.
       if (!reflowing && document()->isLayoutEnabled()) {
@@ -2804,7 +3167,9 @@ public:
         return;
       }
       const auto old = history.previousBlock(pos);
-      const auto last = document()->findBlock(pos + added);
+      int oldEnd = pos + removed, newEnd = pos + added;
+      EditHistory::normalizeExtent(old, oldEnd, b, newEnd);
+      const auto last = document()->findBlock(newEnd);
       if ((mayHaveObjects && (b.text().contains(QChar::ObjectReplacementCharacter) ||
                               (old.isValid() && old.text().contains(QChar::ObjectReplacementCharacter)))) ||
           (b.previous().isValid() && QTextCursor(b.previous()).currentTable()) ||
@@ -2813,13 +3178,29 @@ public:
         layoutTimer.start(0);
         return;
       }
+      // Headings, quotes and styled inline runs also have local metrics.
+      // Qt can report multiple overlapping changes for a single IME commit.
+      if (surface.windowed() && b.isValid() && last.isValid() && !Markdown::code(b) &&
+          !Markdown::code(last) && !codeCheckTimer.isActive() &&
+          (!layoutTimer.isActive() || (dirtyFirst.isValid() && dirtyLast.isValid() &&
+           b.blockNumber() <= dirtyLast.blockNumber()+1 && last.blockNumber()+1 >= dirtyFirst.blockNumber()))) {
+        if (!layoutTimer.isActive() || b.blockNumber() < dirtyFirst.blockNumber()) dirtyFirst = b;
+        if (!layoutTimer.isActive() || last.blockNumber() > dirtyLast.blockNumber()) dirtyLast = last;
+        layoutTimer.start(0);
+        return;
+      }
       // Restrict ordinary edits to the touched paragraphs. Deleting a
       // table, image, list or fence can change the layout outside the edit.
       if (!forceFullRelayout && currentSide >= 0 && !codeCheckTimer.isActive() &&
-          (!layoutTimer.isActive() || (dirtyFirst == b && dirtyLast == last)) &&
+          (!layoutTimer.isActive() || (dirtyFirst == b && dirtyLast == last) ||
+           (b.textList() && dirtyFirst == b && dirtyLast.isValid() &&
+            dirtyLast.blockNumber() <= last.blockNumber())) &&
           old.isValid() && last.isValid() &&
-          (old.document()->blockCount() == document()->blockCount() || numberedFences.isEmpty()) &&
-          ordinaryRange(old, pos + removed) && ordinaryRange(b, pos + added)) {
+          (old.document()->blockCount() == document()->blockCount() || codeScroll.fences.isEmpty()) &&
+          ordinaryRange(old, oldEnd) && ordinaryRange(b, newEnd) &&
+          ((!old.textList() && !b.textList()) ||
+           EditHistory::sameGroup(old, EditHistory::extent(old, oldEnd),
+                                  b, EditHistory::extent(b, newEnd)))) {
         dirtyFirst = b;
         dirtyLast = last;
         layoutTimer.start(0);
@@ -2889,8 +3270,8 @@ public:
     changedCodeLine = changedCodeEnd = {};
     renumberCode = false;
     codeScroll.reset();
-    numberedFences.clear();
-    codeGutter = 0;
+    codeScroll.fences.clear();
+    codeGutter = longestFence = 0;
     imageFiles.reset();
     dragMode = None;
     clearImageSelection();
@@ -2914,9 +3295,6 @@ public:
       setCurrentCharFormat(QTextCharFormat());
     bindDocumentSignals();
     loadLinkedImages();
-    lastFormulaRevision = -1;
-    lastFormulaDpr = -1.0;
-    lastFormulaScroll = -1;
   }
   void clearImageSelection() {
     pressedImage = {};
@@ -3291,14 +3669,12 @@ public:
     auto *doc = document();
     if (!doc || !c.hasSelection())
       return {};
-    const int start = c.selectionStart(), end = c.selectionEnd();
+    const Logical::Selection selection(c);
+    if (!selection.current(doc))
+      return {};
     QString result;
-    bool firstBlock = true;
-    for (auto b = doc->findBlock(start);
-         b.isValid() && b.position() < end; b = b.next()) {
-      if (!firstBlock)
-        result += QLatin1Char('\n');
-      firstBlock = false;
+    selection.visit([&](const QTextBlock &b, Logical::BlockSlice slice) {
+      const auto [start, end] = slice.text;
       for (auto it = b.begin(); !it.atEnd(); ++it) {
         const auto frag = it.fragment();
         const int from = qMax(start, frag.position());
@@ -3316,7 +3692,11 @@ public:
                                     to - from);
         }
       }
-    }
+      if (slice.separator)
+        result += QLatin1Char('\n');
+    });
+    if (selection.rectangular() && result.endsWith('\n'))
+      result.chop(1);
     return result;
   }
   enum class CopyTarget { Formatted, Default, Picture };
@@ -3573,40 +3953,59 @@ public:
         QTextCursor(b).setBlockFormat(f);
     }
   }
-  void finishPaste() {
+  void finishPaste(int start) {
     if (dirtyFirst.isValid() && dirtyLast.isValid() && afterInput) {
       const auto stop = dirtyLast.next();
       for (auto b = dirtyFirst; b.isValid() && b != stop; b = b.next())
         afterInput(b);
       finishLayout();
     } else {
-      if (afterPaste)
-        afterPaste();
+      if (afterPaste) {
+        // The caret is now just past the imported fragment. Only the two
+        // joins and the supplied text can need font/style normalization.
+        const int end = textCursor().blockNumber()+1;
+        const int first = document()->findBlock(qBound(0, start, document()->characterCount()-1)).blockNumber();
+        afterPaste({qMax(0, qMin(first, end-1)), end});
+      }
       reflowLayout();
     }
   }
-  void insertTextAsMarkdown(const QString &pasted, bool forceMarkdown,
+  // Plain-text actions also enter through this API without a key event.
+  // Supply the same insertion intent before Qt can combine the insertion
+  // with earlier layout damage from zoom, links or inline objects.
+  void insertPlainText(const QString &text) override {
+    const auto range = textCursor();
+    if (!surface.windowed() || range.hasComplexSelection() || text.isEmpty())
+      return ViewportControl::insertPlainText(text);
+    const auto typing = history.expectTyping(range.selectionStart(),
+                                             range.selectionEnd()-range.selectionStart());
+    const auto intent = inputRange.bind(range);
+    ViewportControl::insertPlainText(text);
+  }
+  bool insertTextAsMarkdown(const QString &pasted, bool forceMarkdown,
                             bool imagesPrepared = false) {
+    if (pasted.isEmpty())
+      return false;
     auto c = textCursor();
+    const auto replacement = history.expectReplacement(c);
+    const int start = c.selectionStart();
     const bool literalCode =
         Markdown::code(c.block()) || c.charFormat().fontFixedPitch();
     const bool insertAsSource =
         !forceMarkdown &&
         preferences().value("insertAsSource", false).toBool();
     if (literalCode || insertAsSource) {
-      c.beginEditBlock();
-      if (c.hasSelection() && !joinBodyLines(c))
-        c.removeSelectedText();
+      beginReplacement(c);
       c.insertText(pasted);
       c.endEditBlock();
       setTextCursor(c);
       if (!literalCode)
-        finishPaste();
+        finishPaste(start);
       else if (codeCheckTimer.isActive() && !layoutTimer.isActive())
         applyMonoMetrics(c.block());
       else
         reflowLayout();
-      return;
+      return true;
     }
     const QString rawLanguage = forceMarkdown ? QString() : RawCode::detect(pasted);
     const bool rawCode = !rawLanguage.isEmpty();
@@ -3648,10 +4047,10 @@ public:
     normalizeHeadings(&temp, baseFont, 1, pureMarkdown);
     if (!imagesPrepared)
       preparePastedImages(temp);
+    if (EditorInput::emptyPaste(temp))
+      return false;
     c = textCursor();
-    c.beginEditBlock();
-    if (c.hasSelection() && !joinBodyLines(c))
-      c.removeSelectedText();
+    beginReplacement(c);
     // Qt keeps the destination paragraph format for the first line of a
     // fragment. An empty table cell would lose its opening code fence.
     if (c.block().text().isEmpty() && !temp.begin().textList() &&
@@ -3661,7 +4060,8 @@ public:
     insertBodyFragment(c, temp);
     c.endEditBlock();
     setTextCursor(c);
-    finishPaste();
+    finishPaste(start);
+    return true;
   }
   QString sourceClipboardMarkdown(const QMimeData *mime) {
     if (mime->hasFormat("application/x-guidance-rich")) {
@@ -3797,9 +4197,13 @@ public:
     edit.endEditBlock();
   }
   void pasteMime(const QMimeData *mime, Paste mode, const QUrl &origin = {}) {
-    if (!mime || isReadOnly())
+    QMimeData prepared;
+    mime = BatchProgress::preparePaste(this, mime, prepared);
+    if (!mime)
       return;
-    const auto intent = inputRange.bind(textCursor(), !automaticReading);
+    const auto destination = textCursor();
+    const auto intent = inputRange.bind(destination, !automaticReading);
+    const auto replacement = history.expectReplacement(destination);
     if (!automaticReading || Markdown::code(textCursor().block()) || currentCharFormat().fontFixedPitch())
       return insertClipboard(mime, mode, origin);
     // Track what was actually inserted after parsing Markdown or rich text.
@@ -3821,6 +4225,7 @@ public:
   }
   void insertClipboard(const QMimeData *mime, Paste mode, const QUrl &origin) {
     const auto target = textCursor();
+    const int pasteStart = target.selectionStart();
     if (Markdown::code(target.block()) || currentCharFormat().fontFixedPitch()) {
       // Protect code before handling internal fragments, CSS or image URLs.
       auto text = RawCode::normalized(mime->text());
@@ -3830,6 +4235,18 @@ public:
         insertTextAsMarkdown(text, false);
       return;
     }
+    const auto plain = RawCode::normalized(mime->text());
+    auto pasteFallback = [&] {
+      if (plain.isEmpty())
+        return;
+      if (!insertTextWithScriptFonts(plain))
+        insertPlainText(plain);
+      finishLayout();
+    };
+    auto pasteMarkdownFlavor = [&](const QString &text, bool imagesPrepared = false) {
+      if (!insertTextAsMarkdown(text, true, imagesPrepared))
+        pasteFallback();
+    };
     const bool markdownDefault = mode == Paste::Rich && pureMarkdown;
     if (mode != Paste::Plain && mime->hasFormat("application/x-guidance-rich")) {
       QTextDocument temp;
@@ -3837,7 +4254,7 @@ public:
       temp.setBaseUrl(base.isLocalFile() ? base : document()->baseUrl());
       if (RichDocument::read(
               &temp, QString::fromUtf8(
-                         mime->data("application/x-guidance-rich")))) {
+                         mime->data("application/x-guidance-rich"))) && !EditorInput::emptyPaste(temp)) {
         if (markdownDefault || mode == Paste::Markdown) {
           bool hasAssets = false;
           for (auto b = temp.begin(); b.isValid() && !hasAssets; b = b.next())
@@ -3851,40 +4268,38 @@ public:
           if (!hasAssets && mime->hasFormat("text/markdown")) {
             const auto md = QString::fromUtf8(mime->data("text/markdown"));
             if (!md.isEmpty()) {
-              insertTextAsMarkdown(RawCode::normalized(md), true);
+              pasteMarkdownFlavor(RawCode::normalized(md));
               return;
             }
           }
         }
         preparePastedImages(temp, {}, mime);
+        if (EditorInput::emptyPaste(temp))
+          return pasteFallback();
         if (markdownDefault || mode == Paste::Markdown) {
-          insertTextAsMarkdown(Markdown::write(&temp, true), true, true);
+          pasteMarkdownFlavor(Markdown::write(&temp, true), true);
           return;
         }
         normalizeHeadings(&temp, document()->defaultFont().pointSizeF() / ZoomMeta::factor(document()), 1, false);
         QTextCursor c = textCursor();
-        c.beginEditBlock();
-        joinBodyLines(c);
+        beginReplacement(c, true);
         insertBodyFragment(c, temp);
         c.endEditBlock();
         setTextCursor(c);
-        finishPaste();
+        finishPaste(pasteStart);
         return;
       }
     }
     const QString html = webImages(officeLists(mime->html()));
     const bool htmlImage = html.contains("<img", Qt::CaseInsensitive);
     const bool imageOnly = htmlVisibleText(html).isEmpty();
-    if (mode != Paste::Plain && mime->hasFormat("text/markdown") &&
-        !(htmlImage && imageOnly) &&
-        !mime->hasFormat("application/x-guidance-rich")) {
+    if (mode != Paste::Plain && mime->hasFormat("text/markdown") && !(htmlImage && imageOnly)) {
       const auto md = QString::fromUtf8(mime->data("text/markdown"));
       if (!md.isEmpty()) {
-        insertTextAsMarkdown(RawCode::normalized(md), true);
+        pasteMarkdownFlavor(RawCode::normalized(md));
         return;
       }
     }
-    const QString plain = RawCode::normalized(mime->text());
     const QImage image = clipboardImageFromMime(mime);
     const bool formulaSource = (mode != Paste::Rich || markdownDefault) &&
                                Formula::containsFormula(plain);
@@ -3939,7 +4354,7 @@ public:
         normalizeWebLinks(fragment, !origin.isEmpty() || !fragment.baseUrl().isLocalFile());
         preparePastedImages(fragment, image);
         splitHeadingImages(&fragment);
-        insertTextAsMarkdown(Markdown::write(&fragment, true), true, true);
+        pasteMarkdownFlavor(Markdown::write(&fragment, true), true);
         return;
       }
       fragment.setHtml(normalizeClipboardHtml(html));
@@ -3949,10 +4364,11 @@ public:
       for (auto *table : Markdown::tables(&fragment))
         Markdown::normalizeTable(table);
       preparePastedImages(fragment, image);
+      if (EditorInput::emptyPaste(fragment))
+        return pasteFallback();
       auto c = textCursor();
       if (mode == Paste::Rich && !markdownDefault) {
-        c.beginEditBlock();
-        joinBodyLines(c);
+        beginReplacement(c, true);
         insertBodyFragment(c, fragment);
         c.endEditBlock();
       } else {
@@ -3961,9 +4377,7 @@ public:
         auto format = Markdown::textFormat(c.charFormat());
         if (format.isImageFormat())
           format = QTextCharFormat();
-        c.beginEditBlock();
-        if (c.hasSelection() && !joinBodyLines(c))
-          c.removeSelectedText();
+        beginReplacement(c);
         for (auto b = fragment.begin(); b.isValid(); b = b.next()) {
           if (b != fragment.begin())
             c.insertBlock(Markdown::standardParagraphFormat(document()), format);
@@ -3985,7 +4399,7 @@ public:
         c.endEditBlock();
       }
       setTextCursor(c);
-      finishPaste();
+      finishPaste(pasteStart);
       return;
     }
     if (plain.isEmpty())
@@ -3994,9 +4408,7 @@ public:
       insertTextAsMarkdown(plain, mode == Paste::Markdown);
       return;
     }
-    if (!insertTextWithScriptFonts(plain))
-      insertPlainText(plain);
-    finishLayout();
+    pasteFallback();
   }
   QString normalizeClipboardHtml(const QString &html) const {
     static const QRegularExpression sizeRule(
@@ -4031,14 +4443,12 @@ public:
     if (text.isEmpty())
       return false;
     auto c = textCursor();
-    const auto f = Formatting::textInputFormat(this);
+    const auto f = inputFormat();
     const bool resolve = FontMeta::hasQueue(f) || FontMeta::usesFallback(f);
     if (Markdown::code(c.block()) || f.fontFixedPitch() || (!resolve && !c.hasSelection()))
       return false;
     const auto anchor = c.anchor(), pos = c.position();
-    c.beginEditBlock();
-    if (c.hasSelection() && !joinBodyLines(c))
-      c.removeSelectedText();
+    beginReplacement(c);
     if (resolve) {
       const auto fonts = ScriptFonts::defaults(document()->defaultFont()).forFormat(f);
       Formatting::scriptRuns(text, 0, text.size(), [&](int i, int j, bool western) {
@@ -4198,6 +4608,15 @@ public:
     }
 
     if (lineBreak) {
+      // Changing block margins can make Qt report damage from column zero.
+      // Undo must use the user's original endpoints on every layout backend.
+      const int anchor = c.anchor(), focus = c.position();
+      const auto finishBreak = [&] {
+        c.endEditBlock();
+        history.setUndoSelection(anchor, focus);
+        setTextCursor(c);
+        ensureCursorVisible();
+      };
       // Split outer spacing, never duplicate it. This also keeps the layout
       // contiguous before the next event loop or an immediate undo snapshot.
       auto splitLine = [&](const QTextCharFormat &cf) {
@@ -4231,9 +4650,7 @@ public:
         c.movePosition(QTextCursor::StartOfBlock);
         c.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor,
                        inner.size());
-        c.endEditBlock();
-        setTextCursor(c);
-        ensureCursorVisible();
+        finishBreak();
         return true;
       }
       c.beginEditBlock();
@@ -4252,9 +4669,7 @@ public:
       const auto cf = Markdown::textFormat(c.charFormat());
       splitLine(cf);
       c.insertText(base + (increase ? unit : QString()), cf);
-      c.endEditBlock();
-      setTextCursor(c);
-      ensureCursorVisible();
+      finishBreak();
       return true;
     }
 
@@ -4350,9 +4765,18 @@ public:
     return false;
   }
 
-  void leaveCode(QTextBlock edge, bool before) {
+  void leaveCode(QTextBlock edge, bool before, bool removeEmptyLast = false) {
     if (!Markdown::code(edge))
       return;
+    QTextCursor transaction(edge);
+    if (removeEmptyLast) {
+      if (isReadOnly() || before || edge.length() != 1 ||
+          !Markdown::sameCodeBlock(edge, edge.previous()) || Markdown::sameCodeBlock(edge, edge.next()))
+        return;
+      transaction.beginEditBlock();
+      transaction.deletePreviousChar();
+      edge = transaction.block();
+    }
     auto adjacent = [&] { return before ? edge.previous() : edge.next(); };
     while (Markdown::sameCodeBlock(edge, adjacent()))
       edge = adjacent();
@@ -4372,7 +4796,7 @@ public:
       auto plain = Markdown::standardParagraphFormat(document());
       if (table)
         plain.setAlignment(edge.blockFormat().alignment());
-      target.beginEditBlock();
+      if (!removeEmptyLast) transaction.beginEditBlock();
       if (before) {
         const auto codeFormat = edge.blockFormat();
         auto codeChar = Markdown::textFormat(target.blockCharFormat());
@@ -4386,7 +4810,9 @@ public:
         target.movePosition(QTextCursor::EndOfBlock);
         target.insertBlock(plain, input);
       }
-      target.endEditBlock();
+    }
+    if (!sameContainer || removeEmptyLast) {
+      transaction.endEditBlock();
       reflowLayout();
     }
     setTextCursor(target);
@@ -4464,11 +4890,21 @@ public:
   }
   // The separator after the last selected line survives a join. Qt normally
   // keeps the first block's format, including the separator we just deleted.
+  std::optional<QTextCharFormat> replacementFormat(const QTextCursor &c) const {
+    return selectionIndex ? selectionIndex->replacementFormat(c) : Formatting::replacementFormat(c);
+  }
+  QTextCharFormat inputFormat() const {
+    if (auto input = replacementFormat(textCursor()))
+      return *input;
+    return Formatting::insertionFormat(this);
+  }
   bool selectedBodyLines(const QTextCursor &c) const {
     if (isReadOnly() || c.hasComplexSelection() || !c.hasSelection())
       return false;
     const auto first = document()->findBlock(c.selectionStart());
     const auto last = document()->findBlock(c.selectionEnd());
+    if (selectionIndex && selectionIndex->current(c.document()))
+      return first != last && selectionIndex->bodyLines(first.blockNumber(), last.blockNumber());
     if (first == last || !Markdown::bodyLine(last))
       return false;
     for (auto b = first; b != last; b = b.next())
@@ -4492,11 +4928,17 @@ public:
     else
       target.clearProperty(QTextFormat::BlockBottomMargin);
   }
-  bool joinBodyLines(QTextCursor &c) {
-    if (!selectedBodyLines(c))
-      return false;
-    const auto tail = document()->findBlock(c.selectionEnd()).blockFormat();
+  // Query the selection before beginEditBlock increments Qt's revision.
+  // Native fragment insertion handles a non-prose selection itself.
+  void beginReplacement(QTextCursor &c, bool fragment = false) {
+    const bool joinLines = selectedBodyLines(c);
     c.beginEditBlock();
+    if (!joinLines) {
+      if (!fragment && c.hasSelection())
+        c.removeSelectedText();
+      return;
+    }
+    const auto tail = document()->findBlock(c.selectionEnd()).blockFormat();
     c.removeSelectedText();
     auto merged = LayoutMeta::logicalSpacing(c.blockFormat());
     copySeparator(merged, tail);
@@ -4504,8 +4946,6 @@ public:
       merged.setLineHeight(Markdown::DefaultLineHeight, QTextBlockFormat::ProportionalHeight);
     if (merged != c.blockFormat())
       c.setBlockFormat(merged);
-    c.endEditBlock();
-    return true;
   }
   void insertBodyFragment(QTextCursor &c, QTextDocument &fragment) {
     splitHeadingImages(&fragment);
@@ -4547,7 +4987,6 @@ public:
   enum class TableRemoval { Selection, Rows, Columns, Table };
   bool removeTablePart(TableRemoval target) {
     auto c = textCursor();
-    const auto tableIntent = inputRange.bind(c);
     auto *table = c.currentTable();
     if (!table || isReadOnly())
       return false;
@@ -4569,6 +5008,14 @@ public:
     const bool whole = target == TableRemoval::Table ||
                        (target == TableRemoval::Rows && rows == table->rows()) ||
                        (target == TableRemoval::Columns && cols == table->columns());
+    // A structural removal is not a zero-width keystroke in the active
+    // cell. Qt may report several disjoint deletions (one per row). Keep
+    // the frame as the outer bound and record only actual notifications.
+    if (!whole && beforeTableResize) beforeTableResize(table);
+    QTextCursor extent(document());
+    extent.setPosition(table->firstPosition()-1);
+    extent.setPosition(table->lastPosition()+1, QTextCursor::KeepAnchor);
+    const auto tableIntent = inputRange.bind(extent);
     const int anchor = c.anchor(), position = c.position();
     c.clearSelection();
     c.beginEditBlock();
@@ -4600,10 +5047,8 @@ public:
     const auto intent = inputRange.bind(c);
     const auto original = textCursor();
     const int anchor = original.anchor(), position = original.position();
-    const auto input = Formatting::replacementFormat(c);
-    c.beginEditBlock();
-    if (!joinBodyLines(c))
-      c.removeSelectedText();
+    const auto input = replacementFormat(c);
+    beginReplacement(c);
     c.endEditBlock();
     history.setUndoSelection(anchor, position);
     if (input && !c.hasSelection())
@@ -4624,7 +5069,54 @@ public:
       eraseText(c);
   }
   void keyPressEvent(QKeyEvent *event) override {
-    if (event->matches(QKeySequence::SelectAll) && textCursor().currentTable()) {
+    if (surface.windowed() && !event->matches(QKeySequence::SelectAll) && !event->matches(QKeySequence::Copy)) {
+      const auto key = event->key();
+      const auto cursor = textCursor();
+      const auto resident = surface.visibleBlocks();
+      const int n = cursor.blockNumber();
+      const bool modifier = key == Qt::Key_Control || key == Qt::Key_Shift || key == Qt::Key_Alt ||
+                            key == Qt::Key_Meta || key == Qt::Key_AltGr;
+      const bool start = event->matches(QKeySequence::MoveToStartOfDocument) ||
+                         event->matches(QKeySequence::SelectStartOfDocument);
+      const bool end = event->matches(QKeySequence::MoveToEndOfDocument) ||
+                       event->matches(QKeySequence::SelectEndOfDocument);
+      if (start || end) {
+        // The destination is known before layout. Publish that screen, then
+        // let Qt move the active end and retain the logical selection anchor.
+        QScopedValueRollback<bool> guard(changingWindow, true);
+        if (!surface.seek(start ? 0 : verticalScrollBar()->maximum()))
+          recoverWindow();
+      } else if (key == Qt::Key_Left || key == Qt::Key_Right || key == Qt::Key_Up ||
+                 key == Qt::Key_Down || key == Qt::Key_Home || key == Qt::Key_End ||
+                 key == Qt::Key_PageUp || key == Qt::Key_PageDown) {
+        // Native caret motion can use the installed lines, including a
+        // line wrap or a paragraph boundary between resident neighbours.
+        const bool byWord = event->modifiers() & Qt::ControlModifier;
+        const bool previous = key == Qt::Key_Up || (key == Qt::Key_Left && (cursor.atBlockStart() || byWord));
+        const bool next = key == Qt::Key_Down || (key == Qt::Key_Right && (cursor.atBlockEnd() || byWord));
+        const bool collapse = cursor.hasSelection() && !(event->modifiers() & Qt::ShiftModifier);
+        const bool page = key == Qt::Key_PageUp || key == Qt::Key_PageDown;
+        if (page || !resident.contains(n) || (previous && n && !resident.contains(n-1)) ||
+            (next && n+1 < document()->blockCount() && !resident.contains(n+1)) || collapse) {
+          QScopedValueRollback<bool> moving(changingWindow, true);
+          const bool left = key == Qt::Key_Left, right = key == Qt::Key_Right;
+          const int target = collapse && (left || right)
+              ? (left ? cursor.selectionStart() : cursor.selectionEnd()) : cursor.position();
+          const int direction = previous || key == Qt::Key_PageUp ? -1 : next || key == Qt::Key_PageDown ? 1 : 0;
+          if (!surface.prepareMotion(target, direction, page))
+            recoverWindow();
+        }
+      } else if (!modifier && !isReadOnly()) {
+        // The selection is logical. Only a collapsed insertion point needs
+        // geometry before the key is delivered.
+        if (!resident.contains(n) && !cursor.hasSelection()) {
+          QScopedValueRollback<bool> moving(changingWindow, true);
+          if (!surface.prepareMotion(cursor.position(), 0, false))
+            recoverWindow();
+        }
+      }
+    }
+    if (event->matches(QKeySequence::SelectAll)) {
       selectAllInContext();
       event->accept();
       return;
@@ -4639,6 +5131,15 @@ public:
     const auto keyMods = event->modifiers() & ~Qt::KeypadModifier;
     QScopeGuard finishKey([&] {
       const auto after = textCursor();
+      if (surface.windowed() && after.position() != keyStart.position() &&
+          (key == Qt::Key_Up || key == Qt::Key_Down || key == Qt::Key_PageUp || key == Qt::Key_PageDown ||
+           key == Qt::Key_Left || key == Qt::Key_Right)) {
+        const auto caret = surface.caret(after);
+        if (!viewport()->rect().intersects(caret)) {
+          const bool up = after.position() < keyStart.position();
+          alignToViewportTop(after, up ? 0 : qMax(0, viewport()->height() - qMax(1, surface.rowStep(after.block()))));
+        }
+      }
       if (keyMods == Qt::NoModifier && key == Qt::Key_Right &&
           !after.hasSelection() && after.position() > keyStart.position() &&
           !wrapEndCaretRect(after).isEmpty()) {
@@ -4674,7 +5175,7 @@ public:
       if (!c.hasSelection() && (back ? c.atBlockStart() : c.atBlockEnd()))
         c.movePosition(back ? QTextCursor::PreviousCharacter : QTextCursor::NextCharacter,
                        QTextCursor::KeepAnchor);
-      if (selectedBodyLines(c) || (textCursor().hasSelection() && Formatting::replacementFormat(c))) {
+      if (selectedBodyLines(c) || (textCursor().hasSelection() && replacementFormat(c))) {
         eraseText(c);
         finishLayout();
         ensureCursorVisible();
@@ -4708,8 +5209,11 @@ public:
       event->accept();
       return;
     }
-    if (ctrlOnly && event->key() == Qt::Key_V) {
+    if ((ctrlOnly && event->key() == Qt::Key_V) || event->matches(QKeySequence::Paste)) {
+      // Qt's default Shift+Insert scrolls to the selection even if the
+      // user cancelled in insertFromMimeData. Share the Ctrl+V path.
       pasteMime(QApplication::clipboard()->mimeData(), defaultPasteMode());
+      event->accept();
       return;
     }
     if (event->matches(QKeySequence::Cut)) {
@@ -4720,7 +5224,7 @@ public:
                            event->key() == Qt::Key_Enter;
     if (!textCursor().hasSelection() && currentCharFormat().isImageFormat() &&
         (lineBreak || !event->text().isEmpty()))
-      setCurrentCharFormat(Formatting::textInputFormat(this));
+      setCurrentCharFormat(inputFormat());
     const auto handleMods = event->modifiers();
     if (Markdown::code(textCursor().block()) &&
         !(handleMods & (Qt::ControlModifier | Qt::AltModifier |
@@ -4743,7 +5247,13 @@ public:
     if (erase && !selected.hasSelection())
       selected.movePosition(event->key() == Qt::Key_Backspace ? QTextCursor::PreviousCharacter :
                             QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
-    const auto intent = inputRange.bind(selected, (plainInput || erase) && !automaticReading);
+    const bool splitList = lineBreak && lineMods == Qt::NoModifier && !selected.hasSelection() &&
+        selected.block().textList() && selected.block().length() > 1;
+    const bool known = (surface.windowed() || splitList) && !automaticReading && !selected.hasComplexSelection() &&
+        (erase ? selected.hasSelection() : plainInput || (lineBreak && !selected.hasSelection()));
+    const auto typing = history.expectTyping(known ? selected.selectionStart() : -1,
+                                             selected.selectionEnd()-selected.selectionStart());
+    const auto intent = inputRange.bind(selected, (plainInput || erase || splitList) && !automaticReading);
     if (plainInput) {
       if (automaticReading && Readings::affectsReading(event->text()) && !Markdown::code(textCursor().block())) {
         auto edit = textCursor();
@@ -4787,9 +5297,7 @@ public:
         return;
       }
       const auto indentFormat = indent.isEmpty() ? QTextCharFormat() : QTextCursor(c.block()).charFormat();
-      c.beginEditBlock();
-      if (c.hasSelection() && !joinBodyLines(c))
-        c.removeSelectedText();
+      beginReplacement(c);
       auto next = LayoutMeta::logicalSpacing(c.blockFormat());
       if (!next.hasProperty(QTextFormat::BlockBottomMargin))
         next.setBottomMargin(Markdown::paragraphGap(document()));
@@ -4829,8 +5337,15 @@ public:
       if (deleting && !removed.hasSelection())
         removed.movePosition(event->key() == Qt::Key_Backspace ? QTextCursor::PreviousCharacter :
                              QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
-      const auto input = deleting ? Formatting::replacementFormat(removed) : std::nullopt;
+      const auto input = deleting ? replacementFormat(removed) : std::nullopt;
+      // Qt adjusts the task marker before inserting its separator. Keep
+      // that formatting and the split inside the same user command.
+      const bool taskSplit = surface.windowed() && lineBreak && previous.textList();
+      if (taskSplit)
+        removed.beginEditBlock();
       QTextEdit::keyPressEvent(event);
+      if (taskSplit)
+        removed.endEditBlock();
       if (input && previous == textCursor().block() && previous.length() == 1 && !textCursor().hasSelection())
         setCurrentCharFormat(*input);
     }
@@ -4861,7 +5376,7 @@ public:
       }
     }
     if (lineBreak && !splitBody && enforceListMarkerFonts)
-      enforceListMarkerFonts();
+      enforceListMarkerFonts(dirtyFirst.isValid() ? textCursor().block() : QTextBlock());
     {
       const QTextBlock current = textCursor().block();
       applyMonoMetrics(current);
@@ -4874,13 +5389,13 @@ public:
       layoutTimer.start(0);
   }
   QTextCharFormat inputFontFormat(bool western = true) const {
-    const auto f = Formatting::textInputFormat(this);
+    const auto f = inputFormat();
     QTextCharFormat font;
     if (f.boolProperty(MonoMeta::Cjk)) {
       // A Latin composition after a Chinese character must not inherit its
       // fallback family, smaller point size, or double-cell padding.
       font.setFontFamilies({MonoMeta::family(f, codeFontFamily())});
-      font.setFontPointSize(f.doubleProperty(MonoMeta::BasePointSize) * ZoomMeta::factor(document()));
+      font.setFontPointSize(f.doubleProperty(MonoMeta::BasePointSize) * surface.displayZoom());
       font.setFontLetterSpacingType(QFont::AbsoluteSpacing);
       font.setFontLetterSpacing(0);
     } else if (!Markdown::code(textCursor().block()) && Markdown::supportsScriptFont(f)) {
@@ -4893,51 +5408,85 @@ public:
     }
     return font;
   }
-  QVariant inputMethodQuery(Qt::InputMethodQuery query) const override {
-    const auto answer = QTextEdit::inputMethodQuery(query);
-    if (query != Qt::ImFont)
-      return answer;
+  QFont inputMethodFont(const QFont &native) const override {
     const auto format = inputFontFormat();
-    if (!format.hasProperty(QTextFormat::FontFamilies))
-      return answer;
-    return format.font().resolve(answer.value<QFont>());
+    return format.hasProperty(QTextFormat::FontFamilies) ? format.font().resolve(native) : native;
   }
   void updateRubyBoundary() {
     if (!textCursor().hasSelection() && currentCharFormat().hasProperty(Ruby::Reading)) {
-      const auto input = Formatting::textInputFormat(this);
+      const auto input = inputFormat();
       if (!input.hasProperty(Ruby::Reading))
         setCurrentCharFormat(input);
     }
   }
+  // Preedit can dirty the complete heading and its following list. Qt's
+  // layout formats are transient and never belong in the undo mirror.
+  // The scope excludes joins, real commits, and script-font updates.
+  void deliverInputMethod(QInputMethodEvent *event) {
+    const auto transient = history.preeditScope(surface.windowed() && !textCursor().hasSelection() &&
+        event->commitString().isEmpty() && !event->replacementLength());
+    QTextEdit::inputMethodEvent(event);
+  }
   QTextCursor composingSelection;
+  ResizeAnchor compositionView;
+  int compositionTrack = 0;
   void inputMethodEvent(QInputMethodEvent *event) override {
     if (isReadOnly())
       return;
     auto replacement = textCursor();
-    // Defer replacing selected prose until the IME actually commits.
-    // A cancelled composition restores the selection without an undo step.
     const bool committing = !event->commitString().isEmpty() || event->replacementLength() > 0;
+    const bool starting = replacement.hasSelection() && !committing && !event->preeditString().isEmpty();
+    if (surface.windowed()) {
+      if (starting) {
+        compositionView.cursor = {};
+        compositionView.capture(this, contentOrigin());
+        compositionTrack = verticalScrollBar()->value();
+      }
+      // Only the insertion point needs live lines. Neither the far end
+      // nor the paragraphs between the two ends need to be materialized.
+      QScopedValueRollback<bool> moving(changingWindow, true);
+      if (!surface.prepareMotion(replacement.selectionStart(), 0, false))
+        recoverWindow();
+    }
+    const bool composing = surface.windowed() && (!event->preeditString().isEmpty() ||
+        !replacement.block().layout()->preeditAreaText().isEmpty());
+    // A preedit is display state. Keep the directed selection until commit,
+    // including a range containing only paragraph separators.
     if (!composingSelection.isNull()) {
       if (composingSelection.document() != document() || replacement.hasSelection() ||
           replacement.position() != composingSelection.selectionStart() ||
           replacement.block().layout()->preeditAreaText().isEmpty()) {
         composingSelection = {};
+        compositionView.cursor = {};
       } else if (committing) {
         QInputMethodEvent clear;
-        QTextEdit::inputMethodEvent(&clear);
+        {
+          QScopedValueRollback<bool> clearing(history.automatic, true);
+          deliverInputMethod(&clear);
+        }
         replacement = std::exchange(composingSelection, {});
+        compositionView.cursor = {};
         setTextCursor(replacement);
       } else if (event->preeditString().isEmpty()) {
-        QTextEdit::inputMethodEvent(event);
+        QScopedValueRollback<bool> clearing(history.automatic, true);
+        QScopedValueRollback<bool> moving(changingWindow, true);
+        deliverInputMethod(event);
+        const bool refreshed = !surface.windowed() || surface.refreshComposition(replacement.blockNumber());
         setTextCursor(std::exchange(composingSelection, {}));
+        if (surface.windowed() && (!refreshed || !(compositionView.cursor.isNull()
+            ? surface.seek(0) : surface.pin(compositionView.cursor.position(), compositionView.y, compositionTrack))))
+          recoverWindow();
+        compositionView.cursor = {};
+        viewport()->update();
         return;
       }
     }
-    auto input = Formatting::replacementFormat(replacement);
-    if (input && !committing && !event->preeditString().isEmpty()) {
+    auto input = replacementFormat(replacement);
+    if (starting && (input || selectedBodyLines(replacement))) {
       composingSelection = replacement;
       replacement.setPosition(replacement.selectionStart());
-      replacement.setCharFormat(*input);
+      if (input)
+        replacement.setCharFormat(*input);
       setTextCursor(replacement);
     }
     auto intended = replacement;
@@ -4948,7 +5497,7 @@ public:
         range.setPosition(start);
         range.setPosition(start + event->replacementLength(), QTextCursor::KeepAnchor);
         intended = range;
-        input = Formatting::replacementFormat(range);
+        input = replacementFormat(range);
         if (input)
           setCurrentCharFormat(*input);
       }
@@ -4956,10 +5505,13 @@ public:
     updateRubyBoundary();
     if (!replacement.hasSelection() && currentCharFormat().isImageFormat() &&
         (!event->preeditString().isEmpty() || !event->commitString().isEmpty()))
-      setCurrentCharFormat(Formatting::textInputFormat(this));
+      setCurrentCharFormat(inputFormat());
     // Updating a composition marks the entire block dirty in Qt even
     // though no document text or line-height preference has changed.
     const bool preeditOnly = !committing;
+    const auto insertion = history.expectTyping(surface.windowed() && committing && !automaticReading &&
+        !intended.hasComplexSelection() ? intended.selectionStart() : -1,
+        intended.selectionEnd()-intended.selectionStart());
     const auto intent = inputRange.bind(intended, committing && !automaticReading);
     QScopedValueRollback<bool> preedit(history.automatic, history.automatic || preeditOnly);
     const bool join = (committing || !event->preeditString().isEmpty()) &&
@@ -4967,11 +5519,14 @@ public:
     const bool annotate = automaticReading && Readings::affectsReading(event->commitString()) &&
                           !Markdown::code(replacement.block());
     const int anchor = replacement.anchor(), position = replacement.position();
-    if (join || annotate)
+    // During a compound edit Qt can scroll between removal and insertion.
+    // Its revision is already new, but contentsChange has not published the
+    // splice yet. Never seek against that intermediate document.
+    QScopedValueRollback<bool> editing(changingWindow, changingWindow || (surface.windowed() && join));
+    if (annotate && !join)
       replacement.beginEditBlock();
     if (join) {
-      if (!joinBodyLines(replacement))
-        replacement.removeSelectedText();
+      beginReplacement(replacement);
       // The live cursor follows the removed selection automatically. Calling
       // setTextCursor here would scroll to a line Qt has not reshaped yet.
       if (input && !textCursor().hasSelection())
@@ -4991,32 +5546,37 @@ public:
       });
     }
     if (attrs.isEmpty()) {
-      QTextEdit::inputMethodEvent(event);
+      deliverInputMethod(event);
     } else {
       attrs.append(event->attributes());
       QInputMethodEvent composition(event->preeditString(), attrs);
       composition.setCommitString(event->commitString(), event->replacementStart(),
                                   event->replacementLength());
-      QTextEdit::inputMethodEvent(&composition);
+      deliverInputMethod(&composition);
       event->setAccepted(composition.isAccepted());
     }
     if (annotate)
       annotateCommit(event->commitString());
     if (join || annotate)
       replacement.endEditBlock();
+    if (join && surface.windowed()) {
+      // Resolve the surviving caret once the edit has a stable revision.
+      if (!surface.prepareMotion(textCursor().position(), 0, false))
+        recoverWindow();
+      else
+        ensureCursorVisible();
+    }
     if (annotate || join)
       history.setUndoSelection(anchor, position);
     if (!event->commitString().isEmpty() && afterInput)
       afterInput(textCursor().block());
     applyMonoMetrics(textCursor().block());
-    // Qt's preedit range includes the paragraph separator, so its inclusive
-    // layout end also resets the next block's baseline before the first paint.
-    const auto block = textCursor().block();
-    // QTextEdit replaces all layout formats on each composition update,
-    // including cancellation. Rebuild display tracking around the preedit.
-    if (block.blockFormat().hasProperty(Ruby::Rows) && Ruby::space(block))
-      document()->markContentsDirty(block.position(), block.length());
-    alignEditedLines(block.position(), block.next().isValid() ? block.next().position() : block.position());
+    const bool refresh = composing && surface.windowed();
+    QScopedValueRollback<bool> moving(changingWindow, changingWindow || refresh);
+    if (!surface.finishComposition(composing, [this](int first, int last) { alignEditedLines(first, last); }))
+      recoverWindow();
+    if (refresh)
+      viewport()->update();
   }
   void addImageFileActions(QMenu &menu, const QString &path) {
     menu.addAction("打开图片", this, [this, path] { imageFiles.openDefault(path); });
@@ -5143,41 +5703,15 @@ public:
     }
     return handled;
   }
-  void refreshFormulaResources() {
+  void refreshFormulaResources(const Rendering::viewpoint::Frame &frame) {
     auto *doc = document();
     if (!doc)
       return;
-    double dpr = viewport()->devicePixelRatioF();
-    if (dpr <= 0.01) {
-      const auto *screen = QGuiApplication::primaryScreen();
-      dpr = screen ? qMax(1.0, screen->devicePixelRatio()) : 1.0;
-    }
-    const int scrollValue = verticalScrollBar() ? verticalScrollBar()->value() : 0;
-    const bool exportDirty =
-        doc->property("guidanceFormulaResourcesDirty").toBool();
-    const int viewportH = qMax(1, viewport()->height());
-    if (!exportDirty && doc->revision() == lastFormulaRevision &&
-        qAbs(dpr - lastFormulaDpr) < 0.01 && viewportH == lastFormulaHeight &&
-        qAbs(scrollValue - lastFormulaScroll) <= viewportH / 2)
-      return;
-    lastFormulaRevision = doc->revision();
-    lastFormulaDpr = dpr;
-    lastFormulaScroll = scrollValue;
-    lastFormulaHeight = viewportH;
-    if (exportDirty)
+    if (doc->property("guidanceFormulaResourcesDirty").toBool())
       doc->setProperty("guidanceFormulaResourcesDirty", false);
-    const int visibleTop = scrollValue - viewportH;
-    const int visibleBottom = scrollValue + viewportH * 2;
     bool changed = false;
-    const bool linear = doc->rootFrame()->childFrames().isEmpty();
-    const auto first = linear ? cursorForPosition(QPoint(0, -viewportH)).block() : doc->begin();
-    for (auto b = first; b.isValid(); b = b.next()) {
-      const QRectF blockRect = doc->documentLayout()->blockBoundingRect(b);
-      if (linear && blockRect.top() > visibleBottom)
-        break;
-      if (blockRect.isValid() &&
-          (blockRect.bottom() < visibleTop || blockRect.top() > visibleBottom))
-        continue;
+    for (const auto &row : frame.rows) {
+      const auto b = doc->findBlockByNumber(row.number);
       for (auto it = b.begin(); !it.atEnd(); ++it) {
         const auto cf = it.fragment().charFormat();
         if (!FormulaMeta::isFormula(cf))
@@ -5210,17 +5744,18 @@ public:
     if (changed)
       viewport()->update();
   }
-  static bool formulaOnlyLine(const QTextBlock &block, const QTextLine &line) {
-    if (!line.isValid() || !line.textLength())
-      return false;
-    const auto *doc = block.document();
-    const int first = block.position() + line.textStart();
-    for (int pos = first; pos < first + line.textLength(); ++pos)
-      if (doc->characterAt(pos) != QChar::ObjectReplacementCharacter)
-        return false;
-    return true;
+  QRectF formulaFrame(int pos, const QTextImageFormat &authored) const {
+    if (!surface.windowed())
+      return displayedFormulaFrame(pos, authored);
+    // Logical image sizes do not include wrapping-dependent baseline pads
+    // or the current view zoom. A hidden row has no screen geometry.
+    QTextCursor at(document());
+    at.setPosition(pos);
+    at.setPosition(pos + 1, QTextCursor::KeepAnchor);
+    const auto shown = surface.displayFormat(at);
+    return FormulaMeta::isFormula(shown) ? displayedFormulaFrame(pos, shown.toImageFormat()) : QRectF();
   }
-  QRectF formulaFrame(int pos, const QTextImageFormat &img) const {
+  QRectF displayedFormulaFrame(int pos, const QTextImageFormat &img) const {
     QTextCursor cursor(document());
     cursor.setPosition(pos);
     QRectF frame(cursorRect(cursor).topLeft(), QSizeF(img.width(), img.height()));
@@ -5231,7 +5766,7 @@ public:
       const double total = FormulaMeta::totalHeightAt10(img, h);
       // Without text Qt reports half the image height as the ascent.
       // The formula's top padding already encodes the text baseline.
-      if (line.isValid() && total > 0 && !formulaOnlyLine(cursor.block(), line)) {
+      if (line.isValid() && total > 0 && !FormulaLayout::formulaOnlyLine(cursor.block(), line)) {
         const double baseline = img.doubleProperty(FormulaMeta::InlinePadTop) +
                                 h * (1 - img.doubleProperty(FormulaMeta::DescentFraction));
         frame.translate(0, line.ascent() - img.height() * baseline / total);
@@ -5239,37 +5774,23 @@ public:
     }
     return frame;
   }
-  void drawFormulaVectorOverlay(QPainter &painter, const QRegion &dirty) {
+  void drawFormulaVectorOverlay(QPainter &painter, const QRegion &dirty, const Rendering::viewpoint::Frame &view) {
     auto *doc = document();
-    if (!doc)
-      return;
-    const int scrollValue =
-        verticalScrollBar() ? verticalScrollBar()->value() : 0;
-    const auto bounds = dirty.boundingRect();
-    const int visibleTop = scrollValue + bounds.top() - 2;
-    const int visibleBottom = scrollValue + bounds.bottom() + 2;
-    const bool linear = doc->rootFrame()->childFrames().isEmpty();
-    const auto first = linear ? cursorForPosition(QPoint(0, bounds.top() - 2)).block() : doc->begin();
-    for (auto b = first; b.isValid(); b = b.next()) {
-      const QRectF blockRect = doc->documentLayout()->blockBoundingRect(b);
-      if (linear && blockRect.top() > visibleBottom)
-        break;
-      if (blockRect.isValid() &&
-          (blockRect.bottom() < visibleTop || blockRect.top() > visibleBottom))
-        continue;
-      for (auto it = b.begin(); !it.atEnd(); ++it) {
-        const auto frag = it.fragment();
-        const auto cf = frag.charFormat();
-        if (!FormulaMeta::isFormula(cf))
-          continue;
+    for (const auto &row : view.rows) {
+      const auto snapshot = surface.read(view, row.number);
+      if (!snapshot) continue;
+      for (const auto &object : snapshot->objects()) {
+        const auto &cf = object.format;
+        if (!FormulaMeta::isFormula(cf)) continue;
         const auto img = cf.toImageFormat();
-        for (int pos = frag.position(); pos < frag.position() + frag.length(); ++pos) {
-          const auto frame = formulaFrame(pos, img);
+        for (int pos = object.position; pos < object.position + object.length; ++pos) {
+          const auto frame = displayedFormulaFrame(pos, img);
           if (!dirty.intersects(frame.toAlignedRect()))
             continue;
           const auto tex = cf.stringProperty(FormulaMeta::Source);
           const auto ink = Formula::inkColor(cf, palette());
-          if (Formula::pending(doc, tex, cf.boolProperty(FormulaMeta::Display))) {
+          if (Formula::pending(doc, tex, cf.boolProperty(FormulaMeta::Display)) ||
+              !Formula::paintFormulaVector(doc, cf, &painter, frame, ink)) {
             painter.save();
             auto font = doc->defaultFont();
             font.setPointSizeF(FormulaMeta::displayFontSize(cf, ZoomMeta::factor(doc)));
@@ -5277,8 +5798,6 @@ public:
             painter.setPen(ink);
             painter.drawText(frame, Qt::AlignVCenter | Qt::TextSingleLine, tex);
             painter.restore();
-          } else {
-            Formula::paintFormulaVector(doc, cf, &painter, frame, ink);
           }
         }
       }
@@ -5345,7 +5864,7 @@ public:
       MonoMetrics::fillHorizontalLine(painter, mark.translated(-offset), palette().highlight());
   }
 
-  void drawGrammarWaves(QPainter &painter, const QRect &dirty) {
+  void drawGrammarWaves(QPainter &painter, const QRect &dirty, const Rendering::viewpoint::Frame &frame) {
     const auto selections = extraSelections();
     if (selections.isEmpty())
       return;
@@ -5358,8 +5877,13 @@ public:
         continue;
       const int start = sel.cursor.selectionStart(), end = sel.cursor.selectionEnd();
       const auto color = sel.format.property(GrammarWave).value<QColor>();
-      for (auto b = document()->findBlock(start); b.isValid() && b.position() < end; b = b.next()) {
-        const auto box = document()->documentLayout()->blockBoundingRect(b).translated(-scroll);
+      for (const auto &row : frame.rows) {
+        const auto b = document()->findBlockByNumber(row.number);
+        if (b.position() >= end)
+          break;
+        if (b.position()+b.length() <= start)
+          continue;
+        const auto box = row.bounds.translated(-scroll);
         if (!box.intersects(dirty) || !b.layout()->preeditAreaText().isEmpty())
           continue;
         const int from = qMax(0, start - b.position());
@@ -5393,46 +5917,68 @@ public:
       }
     }
   }
-  void drawCodeNumbers(QPainter &p) {
-    if (!codeGutter)
+  void drawCodeNumbers(QPainter &p, const Rendering::viewpoint::Frame &frame) {
+    const int gutter = surface.windowed() ? displayGutter() : codeGutter;
+    if (!gutter)
       return;
     p.setFont(codeNumberFont());
     p.setPen(QColor("#677586"));
-    const bool linear = document()->rootFrame()->childFrames().isEmpty();
-    auto first = linear ? cursorForPosition(QPoint(0, 0)).block() : document()->begin();
-    for (auto b = first; b.isValid(); b = b.next()) {
-      if (linear && b.layout()->position().y() > verticalScrollBar()->value() + viewport()->height())
-        break;
+    for (const auto &row : frame.rows) {
+      const auto b = document()->findBlockByNumber(row.number);
       if (!Markdown::code(b))
         continue;
-      const auto run = std::lower_bound(numberedFences.cbegin(), numberedFences.cend(),
-          b.blockNumber(), [](const auto &r, int index) { return r.second.blockNumber() < index; });
-      if (run == numberedFences.cend() || b.blockNumber() < run->first.blockNumber())
-        continue;
-      const int n = b.blockNumber() - run->first.blockNumber() + 1;
+      const auto run = codeScroll.fences.span(b.blockNumber());
+      if (!run.valid()) continue;
+      const int n = b.blockNumber() - run.first + 1;
       const auto rect = cursorRect(QTextCursor(b));
       if (rect.bottom() < 0 || rect.top() >= viewport()->height())
         continue;
-      p.drawText(QRect(rect.left() - codeGutter, rect.top(), codeGutter - 8, rect.height()),
+      p.drawText(QRect(rect.left() - gutter, rect.top(), gutter - 8, rect.height()),
                  Qt::AlignRight | Qt::AlignVCenter, QString::number(n));
     }
   }
-  QPoint documentOffset() const {
-    const auto *bar = horizontalScrollBar();
-    return {isRightToLeft() ? bar->maximum() - bar->value() : bar->value(), verticalScrollBar()->value()};
+  QPoint documentOffset() const { return surface.offset(); }
+  void refreshReading(const QTextBlock &block) {
+    if (surface.windowed()) {
+      QScopedValueRollback<bool> moving(changingWindow, true);
+      surface.refreshComposition(block.blockNumber());
+      viewport()->update();
+    } else if (QTextCursor(block).currentTable()) {
+      reflowLayout();
+    } else {
+      QScopedValueRollback<bool> automatic(history.automatic, true);
+      stabilizeBodyLines(block, block.next());
+    }
   }
   QTextCursor readingAt(const QPointF &pos) const {
     if (!hasRuby || isReadOnly() || pureMarkdown || !viewport()->rect().contains(pos.toPoint()))
       return {};
-    return Ruby::hitTest(document(), pos + documentOffset());
+    return surface.readingAt(pos + documentOffset());
   }
   void paintEvent(QPaintEvent *event) override {
-    if (!reflowing && spacedAt != verticalScrollBar()->value())
+    LayoutTrace::Timer paintTime(&LayoutTrace::Sample::paint);
+    if (surface.windowed()) {
+      if (changingWindow)
+        return;
+      auto *layout = static_cast<Rendering::ViewportLayout *>(document()->documentLayout());
+      if (!layout->current() || layout->scroll() != verticalScrollBar()->value()) {
+        QScopedValueRollback<bool> guard(changingWindow, true);
+        if (!surface.seek(verticalScrollBar()->value()) && !recoverWindow()) return;
+      }
+    } else if (!reflowing && spacedAt != verticalScrollBar()->value()) {
       layoutVisibleLines();
+    }
+    const auto frame = surface.prepare();
+    // 缩放、字体改变和重新排版可能露出新段落而不产生任何滚动事件。
+    // 这里只通知实际行范围；读文本和更新诊断必须在绘制完成后进行。
+    if (visibleRowsChanged && surface.current(frame) && !frame.rows.isEmpty())
+      visibleRowsChanged({frame.rows.first().number, frame.rows.last().number + 1});
+    if (surface.windowed()) codeScroll.finishWindow(frame.blocks.first, frame.blocks.end);
     if (mayHaveObjects)
-      refreshFormulaResources();
+      refreshFormulaResources(frame);
     const auto c = textCursor();
-    const bool active = hasFocus() && !c.hasSelection() && c.block().layout()->preeditAreaText().isEmpty();
+    const bool active = hasFocus() && !c.hasSelection() && frame.row(c.blockNumber()) &&
+                        c.block().layout()->preeditAreaText().isEmpty();
     const bool block = active && cursorWidth() > 1 && !isReadOnly();
     const auto format = c.blockFormat();
     const bool thin = active && cursorWidth() == 1 && !isReadOnly() &&
@@ -5440,7 +5986,7 @@ public:
          (format.alignment().testFlag(Qt::AlignJustify) && format.hasProperty(LayoutMeta::TabGrid)));
     // Qt damages only its native text box when focus moves to a child.
     // Track the actual overlay, including ruby, leading and wrap affinity.
-    const QRect next = block ? blockCaretRect() : thin ? cursorRect(c) : activeWrapCaretRect(c);
+    const QRect next = !active ? QRect() : block ? blockCaretRect() : thin ? cursorRect(c) : activeWrapCaretRect(c);
     if (next != caretBounds) {
       const auto dirty = (QRegion(caretBounds) | next).subtracted(event->region());
       caretBounds = next;
@@ -5448,10 +5994,19 @@ public:
         viewport()->update(dirty);
     }
     const bool customCaret = !caretBounds.isEmpty();
-    if (customCaret || c.hasSelection())
-      MonoMetrics::drawRichText(this, event->rect());
-    else
-      QTextEdit::paintEvent(event);
+    surface.present(frame, [&] {
+      if (widthDependentBlocks)
+        MonoMetrics::codeUnderlay(viewport(), frame, event->region());
+      if (customCaret || c.hasSelection())
+        MonoMetrics::drawRichText(this, event->rect(), frame);
+      else
+        QTextEdit::paintEvent(event);
+    }, [&] { paintOverlays(event, frame, customCaret, block); });
+    if (auto *trace = LayoutTrace::current; trace && !trace->firstPaint &&
+        trace->event.isValid() && surface.current(frame))
+      trace->firstPaint = trace->event.nsecsElapsed();
+  }
+  void paintOverlays(QPaintEvent *event, const Rendering::viewpoint::Frame &frame, bool customCaret, bool block) {
     // A single blink phase for all custom carets, including code and ruby.
     const int interval = QApplication::cursorFlashTime() / 2;
     if (!customCaret || interval <= 0) {
@@ -5465,24 +6020,36 @@ public:
     QRegion selected;
     Rendering::compose(viewport(), event->region(),
         pass<Layer::Typography>([&](QPainter &p) {
-          const auto first = cursorForPosition(QPoint(0, event->rect().top())).block();
-          selected = MonoMetrics::centerVisible(this, p, first, event->region(), nullptr, !customCaret);
+          // Plain body text has no fixed-pitch CJK runs or horizontal
+          // rules to redraw. Keep the native caret clip for link ink and
+          // always construct selection geometry, even on plain paragraphs.
+          if (!frame.selection.ordered().empty() || !frame.links.isEmpty() ||
+              !selectionIndex || !selectionIndex->current(document()) ||
+              selectionIndex->any(Logical::Summary::Inline | Logical::Summary::NonBody))
+            selected = MonoMetrics::centerVisible(this, p, frame, event->region(), nullptr, !customCaret);
+          if (!frame.links.isEmpty()) {
+            p.setRenderHint(QPainter::Antialiasing);
+            p.translate(-frame.offset);
+            for (const auto &link : frame.links) {
+              p.setPen(QPen(link.ink, link.weight, Qt::SolidLine, Qt::FlatCap));
+              p.drawLine(link.line);
+            }
+          }
         }),
-        pass<Layer::CodeNumbers>([&](QPainter &p) { drawCodeNumbers(p); }),
+        pass<Layer::CodeNumbers>([&](QPainter &p) { drawCodeNumbers(p, frame); }),
         pass<Layer::Ruby>([&](QPainter &p) {
           if (!hasRuby)
             return;
-          const auto offset = documentOffset();
-          p.translate(-offset);
+          p.translate(-frame.offset);
           // Wide readings replace the native base glyph. Locate them by
           // visible rows, independently of the narrow caret damage clip.
-          Ruby::draw(p, document(), QRectF(viewport()->rect()).translated(offset));
+          surface.drawReadings(p, frame);
         }),
         pass<Layer::FormulaVector>([&](QPainter &p) {
           if (mayHaveObjects)
-            drawFormulaVectorOverlay(p, event->region());
+            drawFormulaVectorOverlay(p, event->region(), frame);
         }),
-        pass<Layer::Grammar>([&](QPainter &p) { drawGrammarWaves(p, event->rect()); }),
+        pass<Layer::Grammar>([&](QPainter &p) { drawGrammarWaves(p, event->rect(), frame); }),
         pass<Layer::DictionaryUnderline>([&](QPainter &p) { drawDictionaryUnderline(p, event->region()); }),
         pass<Layer::Selection>([&](QPainter &p) {
           if (cursorWidth())
@@ -5515,16 +6082,19 @@ public:
     if (!imageRectFor(selectedImage, &rect))
       return;
     const QColor color = palette().highlight().color();
-    painter.setPen(QPen(color, 1));
-    painter.setBrush(Qt::NoBrush);
-    painter.drawRect(rect.adjusted(0, 0, -1, -1));
+    // Paint a one-logical-pixel border inside the hit rectangle. At a
+    // fractional device scale the two edge pixels share its coverage.
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
     painter.setBrush(color);
+    QPainterPath outline;
+    outline.addRect(QRectF(rect));
+    if (rect.width() > 2 && rect.height() > 2)
+      outline.addRect(QRectF(rect).adjusted(1, 1, -1, -1));
+    painter.drawPath(outline);
     for (const QPoint &corner :
-         {rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight()}) {
-      QRect handle(0, 0, 7, 7);
-      handle.moveCenter(corner);
-      painter.drawRect(handle);
-    }
+         {rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight()})
+      painter.drawRect(QRectF(corner.x()-3, corner.y()-3, 7, 7));
   }
   void wheelEvent(QWheelEvent *event) override {
     if (codeScroll.scrollAt(*event))
@@ -5539,7 +6109,7 @@ public:
     // Anchor the hit area to the first line, including its indent and scroll
     // offset. Extend into the gutter only, keeping the first character editable.
     const QRect first = cursorRect(QTextCursor(block));
-    const QFontMetrics metrics(block.charFormat().font(), viewport());
+    const QFontMetrics metrics(surface.displayFormat(QTextCursor(block)).font().resolve(surface.displayFont()), viewport());
     const int width = qMax(24, metrics.lineSpacing() + 6);
     const int x = block.textDirection() == Qt::RightToLeft
                       ? pos.x() - first.left() : first.left() - pos.x();
@@ -5553,7 +6123,7 @@ public:
   QPoint textHitPoint(const QPoint &pos) const {
     if (pos.isNull())
       return pos;
-    const auto hit = QTextEdit::cursorForPosition(pos);
+    const auto hit = surface.hit(pos);
     const auto block = hit.block();
     if (!block.isValid() || !block.layout() || block.layout()->lineCount() < 1 ||
         block.textDirection() == Qt::RightToLeft)
@@ -5693,9 +6263,15 @@ public:
       QTextTable *table = nullptr;
       int index = 0;
       bool horizontal = false;
-      if (tableBoundaryAt(pos, &table, &index, &horizontal)) {
+      if (tableBoundaryAt(pos, &table, &index, &horizontal, &dragStartWidths)) {
         dragMode = TableResize;
-        history.setResizing(true);
+        auto at = textCursor();
+        if (!at.hasSelection() && at.currentTable() != table) {
+          at = cursorForPosition(pos);
+          if (at.currentTable() != table)
+            at = table->cellAt(horizontal ? index-1 : 0, horizontal ? 0 : index-1).firstCursorPosition();
+        }
+        history.setResizing(true, at);
         dragTable = table;
         dragStartPos = pos;
         dragTableHorizontal = horizontal;
@@ -5705,7 +6281,6 @@ public:
           viewport()->setCursor(Qt::SplitVCursor);
         } else {
           dragColumn = index;
-          dragStartWidths = Markdown::widths(table);
           viewport()->setCursor(Qt::SplitHCursor);
         }
         event->accept();
@@ -5907,6 +6482,8 @@ public:
         QTextCursor taskCursor(block);
         taskCursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
         const auto taskIntent = inputRange.bind(taskCursor);
+        const auto format = history.expectFormat(taskCursor);
+        const auto markers = history.expectMarkers(block.position(), block.position());
         QTextBlockFormat change;
         change.setMarker(block.blockFormat().marker() == Mark::Checked ? Mark::Unchecked
                                                                       : Mark::Checked);
@@ -5925,8 +6502,14 @@ public:
       dragStartWidths.clear();
       dragImagePos = -1;
       viewport()->setCursor(Qt::IBeamCursor);
-      if (wasImageResize || wasTableResize)
+      // The visible leaf already fitted the edited grid. A global reflow
+      // here would fit neighbouring tables into the logical document.
+      if (wasTableResize && surface.windowed()) {
+        surface.reproject();
+        viewport()->update();
+      } else if (wasImageResize || wasTableResize) {
         reflowLayout();
+      }
       event->accept();
       return;
     }
@@ -5954,7 +6537,7 @@ public:
     // margin on every resize would mark the entire document as edited.
     const int line = QFontMetrics(document()->defaultFont()).lineSpacing();
     const auto bottom = document()->rootFrame()->frameFormat().bottomMargin();
-    verticalScrollBar()->setMaximum(qMax(0, scrollHeight - qRound(bottom) - qMin(line, viewport()->height())));
+    surface.setTrackLimit(scrollHeight - qRound(bottom) - qMin(line, viewport()->height()));
   }
   void updateScrollPastEnd() {
     auto format = document()->rootFrame()->frameFormat();
@@ -5969,10 +6552,84 @@ public:
     QScopedValueRollback<bool> layout(history.automatic, true);
     document()->rootFrame()->setFrameFormat(format);
   }
+  void scrollContentsBy(int dx, int dy) override {
+    if (dy && !changingWindow && !resizing && !reflowing && !surface.publishing()) {
+      if (!surface.acceptScroll(dy)) return;
+      resizeAnchor.cursor = {};
+    }
+    QTextEdit::scrollContentsBy(dx, dy);
+    if (!surface.windowed()) {
+      // At fractional scale a native backing-store scroll can round its
+      // exposed strip differently from our full-height selection tint.
+      // Include a small overlap at the seam, even if neither endpoint moved.
+      if (dy && textCursor().hasSelection()) {
+        const int height = viewport()->height();
+        const int band = qMin(height, qAbs(dy)+4);
+        viewport()->update(0, dy > 0 ? 0 : height-band, viewport()->width(), band);
+      }
+      return;
+    }
+    if (surface.publishing() || changingWindow || resizing || reflowing)
+      return;
+    QScopedValueRollback<bool> guard(changingWindow, true);
+    if (!surface.seek(verticalScrollBar()->value()))
+      recoverWindow();
+    viewport()->update();
+  }
+  bool event(QEvent *event) override {
+    const bool displayChanged = event->type() == QEvent::ScreenChangeInternal
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+        || event->type() == QEvent::DevicePixelRatioChange
+#endif
+        ;
+    if (!displayChanged || changingWindow || !surface.windowed())
+      return QTextEdit::event(event);
+    // A monitor change need not generate a resize in logical coordinates.
+    ResizeAnchor pinned;
+    pinned.capture(this, contentOrigin());
+    QScopedValueRollback<bool> moving(changingWindow, true);
+    const bool handled = QTextEdit::event(event);
+    surface.invalidate();
+    configureWindow();
+    if (!(pinned.cursor.isNull() ? surface.seek(0) : surface.pin(pinned.cursor.position(), pinned.y)))
+      recoverWindow();
+    viewport()->update();
+    return handled;
+  }
+  void fitWindowToViewport(int track = -1) {
+    configureWindow();
+    if (resizeAnchor.cursor.isNull() ? surface.seek(0)
+                                     : surface.pin(resizeAnchor.cursor.position(), resizeAnchor.y, track))
+      viewport()->update();
+    else
+      recoverWindow();
+  }
   void resizeEvent(QResizeEvent *event) override {
     if (resizing)
       return;
     QScopedValueRollback<bool> guard(resizing, true);
+    if (surface.publishing()) {
+      // documentSizeChanged can synchronously show/hide a scrollbar.
+      // Replacing the layout here would delete the sender inside install().
+      const QPointer<QAbstractTextDocumentLayout> senderLayout(document()->documentLayout());
+      QTextEdit::resizeEvent(event);
+      QTimer::singleShot(0, this, [this, senderLayout] {
+        if (!senderLayout || senderLayout != document()->documentLayout() || !surface.windowed())
+          return;
+        QScopedValueRollback<bool> moving(changingWindow, true);
+        resizeAnchor.capture(this, contentOrigin());
+        fitWindowToViewport();
+      });
+      return;
+    }
+    if (surface.windowed() && !changingWindow) {
+      QScopedValueRollback<bool> moving(changingWindow, true);
+      resizeAnchor.capture(this, contentOrigin());
+      const int track = event->oldSize().width() == event->size().width() ? verticalScrollBar()->value() : -1;
+      QTextEdit::resizeEvent(event);
+      fitWindowToViewport(track);
+      return;
+    }
     const auto previous = event->oldSize();
     const int scroll = verticalScrollBar()->value();
     auto *doc = document();
@@ -5982,20 +6639,19 @@ public:
       resizeAnchor.capture(this, contentOrigin());
     if (rewrap && doc->textWidth() != event->size().width()) {
       // Drop old line-local spacing before Qt wraps at the next width.
-      for (auto b = doc->begin(); b.isValid(); b = b.next())
-        Justify::clear(b);
+      surface.clearSpacing(Justify::clear);
     }
     QTextEdit::resizeEvent(event);
     const auto size = viewport()->size();
     updateScrollRange();
-    verticalScrollBar()->setValue(scroll);
+    surface.scrollTo(scroll);
     if (previous.height() != size.height())
       spacedAt = -1;
     if (!rewrap || previous.width() == size.width())
       return;
     // Font metrics, paragraph styles and fixed line heights are unchanged
     // for ordinary prose. Only space the lines around the restored anchor.
-    if (forceFullRelayout || widthDependentBlocks || canvasLeft ||
+    if (forceFullRelayout || widthDependentBlocks || surface.canvasInset() ||
         qMin(previous.width(), size.width()) - 2 * currentSide < minObjectWidth ||
         desiredSideMargin(size.width()) != currentSide || !doc->rootFrame()->childFrames().isEmpty() ||
         layoutTimer.isActive() || codeCheckTimer.isActive()) {
@@ -6010,6 +6666,14 @@ public:
   }
   void showEvent(QShowEvent *event) override {
     QTextEdit::showEvent(event);
+    if (surface.windowed()) {
+      QScopedValueRollback<bool> moving(changingWindow, true);
+      configureWindow();
+      if (surface.seek(verticalScrollBar()->value()))
+        return;
+      recoverWindow();
+      return;
+    }
     // A hidden preview can have a provisional width. Finish its line map
     // before the notebook restores a reading position or switches from source.
     if (!reflowing && !event->spontaneous()) {

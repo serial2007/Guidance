@@ -51,7 +51,7 @@ int run(int argc,char**argv){
  req(zoomIn&&zoomOut,"zoom actions");
  for(int i=0;i<2;i++){zoomIn->trigger();app.processEvents();}
  const auto z=preferences().value("bodyZoomFactor").toDouble();
- req(z>1 && qAbs(z-ZoomMeta::factor(page->document()))<0.001,"body zoom saved and applied");
+ req(z>1 && qAbs(z-page->viewpoint().displayZoom())<0.001,"body zoom saved and applied");
  {QTextBlock b=findText(page->document(),"A中中AB中B");req(b.isValid(),"zoomed code");auto ln=b.layout()->lineAt(0);qreal cell=ln.cursorToX(1)-ln.cursorToX(0);int p=b.text().indexOf(QStringLiteral("中"));qreal cw=ln.cursorToX(p+1)-ln.cursorToX(p);auto cf=b.begin().fragment().charFormat();for(auto it=b.begin();!it.atEnd();++it)if(it.fragment().text().contains(QStringLiteral("中")))cf=it.fragment().charFormat();std::cerr<<"zoomed cell="<<cell<<" cw="<<cw<<" base="<<cf.property(MonoMeta::BasePointSize).toDouble()<<" pt="<<cf.fontPointSize()<<"\n";req(qAbs(cw-2*cell)<0.1,"zoom width 2 cells");req(qAbs(cf.property(MonoMeta::BasePointSize).toDouble()-11)<0.1,"zoom base preserved");}
  for(int i=0;i<2;i++){zoomOut->trigger();app.processEvents();}
  chk("after zoom back");
@@ -60,6 +60,48 @@ int run(int argc,char**argv){
  QComboBox*size=nullptr;for(auto*combo:d.findChildren<QComboBox*>())if(combo->isEditable()&&combo->findText("11")>=0&&combo->findText("24")>=0){size=combo;break;}
  req(size,"size combo");size->setCurrentText("24");QTest::keyClick(size->lineEdit(),Qt::Key_Return);app.processEvents();
  {QTextBlock bb=findText(page->document(),"A中中AB中B");auto ln=bb.layout()->lineAt(0);qreal cell=ln.cursorToX(1)-ln.cursorToX(0);int p=bb.text().indexOf(QStringLiteral("中"));qreal cw=ln.cursorToX(p+1)-ln.cursorToX(p);auto cf=bb.begin().fragment().charFormat();for(auto it=bb.begin();!it.atEnd();++it)if(it.fragment().text().contains(QStringLiteral("中")))cf=it.fragment().charFormat();std::cerr<<"size24 cell="<<cell<<" cw="<<cw<<" base="<<cf.property(MonoMeta::BasePointSize).toDouble()<<" pt="<<cf.fontPointSize()<<" h="<<ln.height()<<"\n";req(qAbs(cw-2*cell)<0.15,"size change maintains 2 cells");req(qAbs(cf.property(MonoMeta::BasePointSize).toDouble()-24)<0.1,"base size updated");req(cell>11,"font size grew");}
+ // Insert wide glyphs into an originally ASCII inline run. The logical
+ // paragraph may still carry the ASCII font when the grid is fitted.
+ const auto padding = QStringLiteral("ordinary row\n\n").repeated(160);
+ ed->load(padding + QStringLiteral("前言 `abcd` 结尾\n\n") + padding, {});
+ app.processEvents();
+ auto *doc = page->document();
+ auto insert = doc->find("abcd");
+ req(!insert.isNull() && insert.charFormat().fontFixedPitch(), "inline insertion point");
+ const int start = insert.selectionStart();
+ insert.setPosition(start+2);
+ page->setTextCursor(insert);
+ insert.insertText(QStringLiteral("注释"));
+ auto checkInline = [&] {
+   app.processEvents();
+   const auto block = doc->findBlock(start);
+   page->alignToViewportTop(QTextCursor(block), page->viewport()->height()/2);
+   app.processEvents();
+   req(block.text() == QStringLiteral("前言 ab注释cd 结尾") &&
+       page->viewpoint().visibleBlocks().contains(block.blockNumber()), "edited inline paragraph visible");
+   const int a = start - block.position();
+   const auto line = block.layout()->lineForTextPosition(a);
+   req(line.isValid(), "edited inline geometry");
+   const qreal cell = line.cursorToX(a+1)-line.cursorToX(a);
+   req(cell > 0, "positive inline advance");
+   for (int i = 0; i <= 6; ++i) {
+     if (i < 6) {
+       const qreal advance = line.cursorToX(a+i+1)-line.cursorToX(a+i);
+       req(qAbs(advance - (i == 2 || i == 3 ? 2 : 1)*cell) < 0.1, "inline CJK grid after insertion");
+     }
+     QTextCursor hit(block);
+     hit.setPosition(start+i);
+     req(page->cursorForPosition(page->cursorRect(hit).center()).position() == hit.position(),
+         "inline caret and hit test agree");
+   }
+ };
+ checkInline();
+ zoomIn->trigger();
+ checkInline();
+ zoomOut->trigger();
+ d.resize(940, 680);
+ page->alignToViewportTop(QTextCursor(doc->lastBlock()), page->viewport()->height()/2);
+ checkInline();
  std::cerr<<"ok\n";return 0;
 }
 } // namespace cjk_edit_probe

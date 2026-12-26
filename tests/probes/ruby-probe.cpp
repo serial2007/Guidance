@@ -55,6 +55,20 @@ int run(int argc, char **argv) {
   preferences().setValue("bodyZoomFactor", 1.);
   preferences().setValue("pureMarkdown", false);
   const QString ruby = "<ruby>競合<rt>きょうごう</rt></ruby>";
+  for (const auto &indent : {QString("\t"), QString("    ")}) {
+    QTextDocument nested;
+    const auto task = "- [x] " + ruby + "<ruby>記<rt>き</rt>録<rt>ろく</rt></ruby>";
+    Markdown::read(&nested, "- [ ] parent\n" + indent + task + "\n");
+    const auto base = nested.find("競合");
+    check(!base.isNull() && base.block().textList() && base.block().text() == "競合記録" &&
+          base.charFormat().stringProperty(Ruby::Reading) == "きょうごう" &&
+          nested.find("録").charFormat().stringProperty(Ruby::Reading) == "ろく", "nested task ruby");
+    const auto example = "inline " + ruby + " snippet";
+    Markdown::read(&nested, indent + example + "\n");
+    const auto literal = nested.find(example);
+    check(!literal.isNull() && !literal.charFormat().hasProperty(Ruby::Reading) &&
+          !nested.toPlainText().contains(QChar(0xe003)), "indented code preserves literal ruby");
+  }
   const QString body = "前" + ruby + "後\n同じ" + ruby + ruby + "\n\n"
                        "## 読み方 " + ruby + "\n\n"
                        "| 単語 |\n|---|\n| " + ruby + " |\n\n"
@@ -91,12 +105,12 @@ int run(int argc, char **argv) {
     check(Markdown::write(doc).count(ruby) == 7, "round-trip group count");
   };
   checkRun(page->document());
-  check(!Ruby::rows(page->document()->begin().blockFormat()).isEmpty(), "reading height");
+  check(!page->viewpoint().readingRows(page->document()->begin()).isEmpty(), "reading height");
   auto checkSize = [&](double points) {
     auto *doc = page->document();
     const auto base = doc->find("競合").charFormat();
-    const auto small = Ruby::readingFont(base, doc);
-    check(qAbs(small.pointSizeF() - points / 2) < .01 && small.families() == base.font().resolve(doc->defaultFont()).families(),
+    const auto readingFont = page->viewpoint().readingFont(doc->find("競合"));
+    check(qAbs(readingFont.pointSizeF() - points / 2) < .01 && readingFont.families() == base.font().resolve(doc->defaultFont()).families(),
           "inherited font and size");
   };
   checkSize(16);
@@ -128,12 +142,12 @@ int run(int argc, char **argv) {
     const auto b = word.block();
     const auto box = page->document()->documentLayout()->blockBoundingRect(b);
     const auto line = b.layout()->lineForTextPosition(word.selectionStart() - b.position());
-    const auto grid = Ruby::rows(b.blockFormat());
+    const auto grid = page->viewpoint().readingRows(b);
     check(line.isValid() && grid.size() == b.layout()->lineCount(), "visual line grid");
     const auto row = grid.at(line.lineNumber());
     const auto x = (line.cursorToX(word.selectionStart() - b.position()) +
                     line.cursorToX(word.selectionEnd() - b.position())) / 2;
-    const QFontMetricsF fm(Ruby::readingFont(word.charFormat(), page->document()), page->viewport());
+    const QFontMetricsF fm(page->viewpoint().readingFont(word), page->viewport());
     const auto y = line.y() + line.ascent() - row.readingOffsets.value(word.charFormat().property(Ruby::Group).toULongLong()) + (fm.descent() - fm.ascent()) / 2;
     return (box.topLeft() + QPointF(x,y) - page->documentOffset()).toPoint();
   };
@@ -272,7 +286,7 @@ int run(int argc, char **argv) {
   page->setSideLayout(460, 15);
   page->reflowLayout();
   auto block = page->document()->begin();
-  const auto grid = Ruby::rows(block.blockFormat());
+  const auto grid = page->viewpoint().readingRows(block);
   const auto index = block.layout()->lineForTextPosition(block.text().indexOf("東")).lineNumber();
   check(index > 0 && index + 1 < grid.size(), "expected a wrapped paragraph");
   check(grid[index].height > grid.first().height && grid.first().height == grid.last().height &&

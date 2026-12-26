@@ -1,4 +1,5 @@
 #include "storage/mdstore.h"
+#include "storage/byteio.h"
 #include "document/edit.h"
 #include "storage/appcache.h"
 #include "document/document.h"
@@ -26,10 +27,11 @@ QSet<QString> imageAssets(const QString &body) {
 QByteArray hash(const QByteArray &bytes) {
   return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
 }
-bool readBytes(const QString &path, QByteArray &bytes) {
+bool readBytes(const QString &path, QByteArray &bytes, const ByteProgress &progress) {
   const QFileInfo info(path);
   if (!info.isFile() || info.isSymLink() || info.size() > MaxBytes)
     return false;
+  const qint64 size = info.size();
 #ifdef Q_OS_WIN
   // A reader must not prevent QSaveFile/other editors from replacing the
   // original, even for the short time it takes to read a large document.
@@ -43,19 +45,29 @@ bool readBytes(const QString &path, QByteArray &bytes) {
                             nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (file == INVALID_HANDLE_VALUE)
     return false;
-  bytes.resize(info.size() + 1);
-  DWORD count = 0;
-  const bool ok = ReadFile(file, bytes.data(), DWORD(bytes.size()), &count, nullptr);
-  CloseHandle(file);
-  bytes.resize(count);
-  return ok && count == info.size();
+  const auto close = qScopeGuard([&] { CloseHandle(file); });
 #else
   QFile file(path);
   if (!file.open(QIODevice::ReadOnly))
     return false;
-  bytes = file.readAll();
-  return file.error() == QFile::NoError && bytes.size() == info.size();
+  if (!progress) {
+    bytes = file.readAll();
+    return file.error() == QFile::NoError && bytes.size() == size;
+  }
 #endif
+  bytes.resize(size+1);
+  const bool ok = ByteIO::transfer(size, progress, [&](qint64 at, qint64 n) {
+    // Request one extra byte in the last transfer to detect a growing file.
+    const auto wanted = n + (at+n == size);
+#ifdef Q_OS_WIN
+    DWORD count = 0;
+    return ReadFile(file, bytes.data()+at, DWORD(wanted), &count, nullptr) && count == n;
+#else
+    return file.read(bytes.data()+at, wanted) == n && file.error() == QFile::NoError;
+#endif
+  });
+  bytes.resize(ok ? size : 0);
+  return ok;
 }
 namespace {
 bool decode(const QByteArray &data, QString &text) {
@@ -393,14 +405,14 @@ bool copyAssets(const QDir &from, const QDir &to, const QString &body, QString &
   return true;
 }
 
-bool writeBytes(const QString &path, const QByteArray &data, QString *error) {
+bool writeBytes(const QString &path, const QByteArray &data, QString *error, const ByteProgress &progress) {
   QSaveFile file(path);
   if (data.size() > MaxBytes || QFileInfo(path).isSymLink() ||
       !file.open(QIODevice::WriteOnly) ||
       (!QFileInfo::exists(path) &&
        !file.setPermissions(QFileDevice::ReadOwner |
                             QFileDevice::WriteOwner)) ||
-      file.write(data) != data.size() || !file.commit()) {
+      !ByteIO::write(file, data, progress) || !file.commit()) {
     if (error)
       *error = data.size() > MaxBytes ? QStringLiteral("文件过大")
                                       : file.errorString();
@@ -410,10 +422,10 @@ bool writeBytes(const QString &path, const QByteArray &data, QString *error) {
 }
 
 bool readEntry(const QDir &dir, const QString &file, QString &body,
-               QString &rich, bool &bom, QByteArray &revision) {
+               QString &rich, bool &bom, QByteArray &revision, const ByteProgress &progress) {
   QByteArray bytes;
   if (!safeParents(dir, file) ||
-      !readBytes(dir.filePath(file), bytes) || !decode(bytes, body))
+      !readBytes(dir.filePath(file), bytes, progress) || !decode(bytes, body))
     return false;
   revision = hash(bytes);
   bom = bytes.startsWith("\xef\xbb\xbf");

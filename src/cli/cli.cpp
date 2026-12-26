@@ -2,6 +2,7 @@
 #include "cli/commands.h"
 #include "document/dictionary.h"
 #include "storage/mdstore.h"
+#include <QDir>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <cstdio>
@@ -85,6 +86,10 @@ QJsonObject execute(const QStringList &args, const QString &defaultDir, const Ha
     return fail("命令或参数数量不正确，请查看 Guidance --cli help。", 2);
   if (select)
     words.prepend(QString());
+  // Mounted entries use Qt paths as lookup keys. Keep titles, search
+  // terms and the Markdown payload verbatim.
+  if (spec->target() && !words.isEmpty())
+    words[0] = QDir::fromNativeSeparators(words.first());
   QJsonObject request{{"command", cmd}, {"arg", words.value(0)}, {"second", words.value(1)}};
   const auto allowed = spec->flags();
   if (includePrivate && allowed.contains("private"))
@@ -96,7 +101,8 @@ QJsonObject execute(const QStringList &args, const QString &defaultDir, const Ha
       const auto value = parser.value(key);
       if (value.isEmpty() && key != "text")
         return fail("参数为空：--" + key, 2);
-      request[key] = value;
+      const bool entryPath = key == "owner" || key == "parent" || key == "root";
+      request[key] = entryPath ? QDir::fromNativeSeparators(value) : value;
     } else {
       request[key] = true;
     }

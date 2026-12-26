@@ -57,12 +57,44 @@ public:
     const auto local = area.isEmpty() ? QRect() : area.translated(-pos());
     if (rowBackground != local) {
       rowBackground = local;
+      syncStaticPanel();
       update();
     }
   }
 
 private:
+  // Qt can retain an opaque, top-left anchored widget across backing-store
+  // resizes. Only the native horizontal Windows dock has this paint contract.
+  bool canRetainPanel() const {
+#ifdef Q_OS_WIN
+    if (isFloating() || orientation() != Qt::Horizontal || isRightToLeft() ||
+        !rowBackground.isEmpty() || !qobject_cast<QMainWindow *>(parentWidget()) ||
+        parentWidget() != window() || style() != QApplication::style() ||
+        testAttribute(Qt::WA_StyleSheet) || window()->testAttribute(Qt::WA_TranslucentBackground) ||
+        window()->testAttribute(Qt::WA_StyledBackground) || QGuiApplication::platformName() != "windows")
+      return false;
+    const auto brush = window()->palette().window();
+    const auto name = QLatin1StringView(style()->metaObject()->className());
+    return brush.style() == Qt::SolidPattern && brush.isOpaque() &&
+           (name == "QWindows11Style" || name == "QWindowsVistaStyle" || name == "QWindowsStyle");
+#else
+    return false;
+#endif
+  }
+  void syncStaticPanel() {
+    const bool retain = canRetainPanel();
+    if (retain == testAttribute(Qt::WA_StaticContents)) return;
+    setAttribute(Qt::WA_StaticContents, retain);
+    setAttribute(Qt::WA_OpaquePaintEvent, retain);
+    update();
+  }
   void paintEvent(QPaintEvent *event) override {
+    if (testAttribute(Qt::WA_StaticContents)) {
+      // With opaque painting Qt no longer propagates the window background
+      // through gaps between buttons. The system clip limits this to damage.
+      QPainter painter(this);
+      painter.fillRect(rect(), window()->palette().window());
+    }
     if (rowBackground.isEmpty() || isFloating() || orientation() != Qt::Horizontal)
       return QToolBar::paintEvent(event);
     // Each dock paints its slice of the same native panel.
@@ -188,6 +220,23 @@ private:
   }
   bool event(QEvent *e) override {
     const bool handled = QToolBar::event(e);
+    if (e->type() == QEvent::Show || e->type() == QEvent::Resize || e->type() == QEvent::Move ||
+        e->type() == QEvent::LayoutRequest || e->type() == QEvent::ParentChange ||
+        e->type() == QEvent::StyleChange || e->type() == QEvent::PaletteChange ||
+        e->type() == QEvent::LayoutDirectionChange)
+      syncStaticPanel();
+    if (e->type() == QEvent::Resize && testAttribute(Qt::WA_StaticContents)) {
+      const auto old = static_cast<QResizeEvent *>(e)->oldSize();
+      if (old.height() != height()) {
+        update();
+      } else {
+        // Redraw both the previous and current end caps. Include one extra
+        // logical pixel for rounding at fractional device scales.
+        const int edge = style()->pixelMetric(QStyle::PM_ToolBarFrameWidth, nullptr, this) + 1;
+        const int left = qMax(0, qMin(old.width(), width()) - edge);
+        update(left, 0, width()-left, height());
+      }
+    }
     if (e->type() == QEvent::Show || e->type() == QEvent::StyleChange)
       reserveExtensionSpace();
     if (e->type() == QEvent::Resize || e->type() == QEvent::Show || e->type() == QEvent::ActionChanged ||

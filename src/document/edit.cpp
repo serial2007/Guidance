@@ -4,7 +4,7 @@
 // Positional style records depend on the identity of their owners. Keep
 // the exact suffix until an owner is added or removed. Record only the
 // dependent metadata edits, never an export of the surrounding document.
-QString SourceEdit::Edit::reconcileOwners(QString text) const {
+QString SourceEdit::Edit::reconcileOwners(QString text) {
   static const QRegularExpression footer(
       R"(<!--guidance-(tables|formulas):(\[[^\n]*\])-->\s*$)");
   const auto m = footer.match(text);
@@ -37,6 +37,7 @@ QString SourceEdit::Edit::reconcileOwners(QString text) const {
   const int group = next.isEmpty() ? 0 : 2;
   const auto json = next.isEmpty() ? QString() : QString::fromUtf8(QJsonDocument(next).toJson(QJsonDocument::Compact));
   const int start = m.capturedStart(group), length = m.capturedLength(group);
+  if (!spelling.replace(start, length, json)) return text;
   text.replace(start, length, json);
   return text;
 }

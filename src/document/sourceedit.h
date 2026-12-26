@@ -6,6 +6,7 @@
 #include <optional>
 #include <type_traits>
 #include <string_view>
+#include <utility>
 
 namespace SourceEdit {
 // Only an actual difference in the edited representation can reach the
@@ -28,7 +29,7 @@ static_assert([] {
     return false;
   return onChange(&original, 0, 1, rewrite) == &edited && writes == 1;
 }(), "An unchanged view must never invoke a source rewrite");
-static_assert(std::is_same_v<decltype(onChange(0, 0, 0, [] { return 1; })), int>,
+static_assert(std::is_same_v<decltype(onChange(0, 0, 0, std::declval<int (*)()>())), int>,
               "Source reconciliation has no failure channel");
 
 // Map normalized offsets back to raw offsets once, in increasing order.
@@ -52,6 +53,23 @@ static_assert([] {
          offsets.advance(4) == 5 && offsets.advance(6) == 7 && offsets.advance(7) == -1;
 }(), "Existing line breaks must retain their raw spans");
 
+// Translate only the surviving ranges to physical file coordinates. Two
+// identical lines may have different line endings even after normalization.
+inline QString preserveEndings(const QString &raw, const SourceFormat::PieceText &text, bool crlf) {
+  RawOffsets offsets(raw);
+  QString result;
+  result.reserve(text.size());
+  text.visit([&](int at, int size) {
+    const auto begin = offsets.advance(at);
+    const auto end = offsets.advance(at+size);
+    Q_ASSERT(begin >= 0 && end >= begin);
+    result += QStringView(raw).sliced(begin, end-begin);
+  }, [&](QString value) {
+    if (crlf) value.replace("\n", "\r\n");
+    result += value;
+  });
+  return result;
+}
 inline QString preserveEndings(const QString &raw, const QString &before, const QString &after, bool crlf) {
   if (before == after)
     return raw;
@@ -163,7 +181,8 @@ struct Baseline {
   // a letter inside an HTML attribute, a URL or a formula.
   std::optional<QString> splice(const QString &source, const QString &text,
                                 const SourceFormat::CursorMap &map,
-                                const QList<TextDiff::Change> &delta, bool right) const {
+                                const QList<TextDiff::Change> &delta, bool right,
+                                QList<TextDiff::Change> *proposal = nullptr) const {
     const auto gaps = TextDiff::changes(visible.text, map.plain);
     auto gap = gaps.cbegin();
     int offset = 0;
@@ -177,6 +196,8 @@ struct Baseline {
       return gap != gaps.cend() && gap->before <= pos ? -1 : map.sourceStart.at(pos + offset);
     };
     RangeBuilder<> transaction(source);
+    QList<TextDiff::Change> mapped;
+    int shift = 0;
     for (const auto &c : delta) {
       const int left = locate(c.before - 1);
       const int next = locate(c.before);
@@ -184,9 +205,20 @@ struct Baseline {
       if (!c.removed) {
         // Both edges are valid insertion points, even with hidden markup
         // before the first or after the last visible character.
-        if (!right)
+        if (!right) {
           start = c.before == 0 ? 0 : (left < 0 ? -1 : left + 1);
-        else if (c.before == visible.text.size())
+          // The left map entry points to the ampersand. Keep the
+          // insertion inside its style run but outside the entire entity.
+          if (left >= 0 && left < source.size() && source.at(left) == u'&') {
+            const auto token = QStringView(source).mid(left, SourceFormat::entityLimit);
+            const int end = int(token.indexOf(u';'));
+            if (end > 1 && (next < 0 || left+end < next)) {
+              const auto decoded = SourceFormat::cursorEntity(token.sliced(1, end-1), true);
+              if (!decoded.isEmpty() && QStringView(visible.text).first(c.before).endsWith(decoded))
+                start = left+end+1;
+            }
+          }
+        } else if (c.before == visible.text.size())
           start = source.size();
       }
       if (start < 0 || (c.removed && (locate(c.before + c.removed - 1) != start + c.removed - 1 ||
@@ -194,8 +226,14 @@ struct Baseline {
         return {};
       if (!transaction.replace(start, c.removed, QStringView(text).sliced(c.after, c.added)))
         return {};
+      if (proposal) {
+        mapped.append({start, c.removed, start+shift, c.added});
+        shift += c.added-c.removed;
+      }
     }
-    return std::move(transaction).commit();
+    auto result = std::move(transaction).commit();
+    if (result && proposal) *proposal = std::move(mapped);
+    return result;
   }
 
   template<class Map, class Verify>

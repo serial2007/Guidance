@@ -11,6 +11,7 @@ template<class T> static T *view(QWidget &window) {
     if (auto *v = dynamic_cast<T *>(widget))
       return v;
   qFatal("missing view");
+  Q_UNREACHABLE();
 }
 static QPushButton *button(QWidget &panel, const QString &text) {
   for (auto *b : panel.findChildren<QPushButton *>())
@@ -66,6 +67,7 @@ int run(int argc, char **argv) {
       if (a->text() == name)
         return a;
     qFatal("missing action: %s", qPrintable(name));
+    Q_UNREACHABLE();
   };
   auto *page = view<WritingPage>(window);
   auto *source = view<QMarkdownTextEdit>(window);

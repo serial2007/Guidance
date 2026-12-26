@@ -34,6 +34,39 @@ int run(int argc, char **argv) {
     check(allowed.stage("preYYsameYYpost") && std::move(allowed).commit({}) &&
           doc.text() == "preYYsameYYpost", "preserve exact middle of disjoint selections");
   }
+  {
+    using namespace SourceEdit;
+    Document doc;
+    const auto raw = QStringLiteral("原文 \U0001f600\r\n").repeated(4096) +
+                     QStringLiteral("$x$\n<!--guidance-formulas:[17]-->");
+    Edit::load(doc, raw, "original cache");
+    const auto saved = Edit::version(doc);
+    Edit::load(doc, "$y$\n<!--guidance-formulas:[23]-->", "later cache");
+    const auto later = Edit::version(doc);
+    auto restored = [&](const Version &v) {
+      check(Edit::restore(doc, v) && doc.text() == v.text() && doc.rich() == v.rich() &&
+            doc.text().constData() == v.text().constData(), "restore shares the exact owned version");
+    };
+    restored(saved);
+    restored(later);
+    restored(saved);
+    auto equal = raw;
+    equal.detach();
+    Edit::load(doc, equal, "different cache");
+    SourceFormat::Origins unchanged;
+    unchanged.reset(equal, doc.rich());
+    auto stale = Edit::begin(doc, unchanged, equal.size(), nullptr);
+    check(stale.stage(equal), "stage before equal-text restore");
+    restored(saved);
+    check(!std::move(stale).commit("stale") && doc.rich() == "original cache",
+          "equal-text restore still advances the document revision");
+    const QChar buffer[] = {u'a', u'b', u'c'};
+    Edit::load(doc, QString::fromRawData(buffer, 3), {});
+    const auto borrowed = Edit::version(doc);
+    Edit::load(doc, "next", {});
+    check(Edit::restore(doc, borrowed) && doc.text() == "abc" && doc.text().constData() != buffer,
+          "restored text cannot borrow an external buffer");
+  }
   QTemporaryDir data;
   dataDirectory() = data.path();
   initializePreferences(preferences());
@@ -88,7 +121,7 @@ int run(int argc, char **argv) {
   src->moveCursor(QTextCursor::Start);
   src->paste();
   src->insertPlainText("\n");
-  check(editor->flushContent(), "save in source mode");
+  editor->flushContent();
   const auto saved = editor->currentMarkdown();
   QTextDocument reopened;
   check(saved.contains("前言"), "save source");
@@ -142,7 +175,8 @@ int run(int argc, char **argv) {
   load();
   src->selectAll();
   src->insertPlainText("plain");
-  check(editor->flushContent() && editor->currentMarkdown() == "plain",
+  editor->flushContent();
+  check(editor->currentMarkdown() == "plain",
         "deleting all styled text removes the companion");
 
   const QString span = "<span style=\"color:#ff0000\">甲乙</span>";

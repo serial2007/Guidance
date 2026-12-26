@@ -1,17 +1,261 @@
 #pragma once
 #include "document/markdown.h"
+#include "document/edit.h"
 #include "document/editversion.h"
+#include "editor/semanticlines.h"
+#include "editor/cursorhost.h"
 #include <QtWidgets>
+#include <deque>
 #include <optional>
 #include <type_traits>
+#include <vector>
+#include <variant>
+namespace Logical { struct FrozenDraft; }
 
 namespace EditHistory {
-constexpr bool needsMirror(bool viewZoom, bool automatic, bool sameLength) {
-  return !viewZoom || !automatic || !sameLength;
+// Both input and replay capture the exact changed UTF-16 range at the
+// change boundary. A rectangular QTextCursor is not a linear selection.
+// Never retain the widget or borrow its buffer for later serialization.
+inline QString captureUnits(const QTextDocument *doc, int at, int count) {
+  QString value;
+  if (!doc || at < 0 || count <= 0 || count > doc->characterCount()-at) return value;
+  value.reserve(count);
+  const int end = at+count;
+  for (auto b = doc->findBlock(at); b.isValid() && at < end; b = b.next()) {
+    const int boundary = b.position()+b.length()-1;
+    const int stop = qMin(boundary, end);
+    if (at < stop) {
+      if (stop-at >= (b.length()/2)) {
+        const auto text = b.text();
+        value += QStringView(text).sliced(at-b.position(), stop-at);
+        at = stop;
+      } else {
+        while (at < stop) value += doc->characterAt(at++);
+      }
+    }
+    if (at < end) {
+      const auto separator = doc->characterAt(at++);
+      value += separator == QChar::ParagraphSeparator ? QChar(u'\n') : separator;
+    }
+  }
+  return value;
+}
+
+// Source history is independent of highlighting. Inserting a newline near
+// the start must not shift every line in the unchanged suffix.
+class SourceLines {
+  std::unique_ptr<Logical::SemanticLines> lines;
+public:
+  bool isEmpty() const { return !lines; }
+  bool literalFenceRow(int row, QStringView before, QStringView after, QStringView language) const {
+    return lines && lines->literalFenceRow(row, before, after, language);
+  }
+  std::optional<RawCode::FenceRange> fenceAt(const QTextBlock &block) const {
+    if (!lines || !block.isValid() || lines->rows() != block.document()->blockCount() ||
+        lines->length() != block.document()->characterCount()-1 ||
+        lines->position(block.blockNumber()) != block.position() ||
+        lines->line(block.blockNumber()) != block.text()) return {};
+    return lines->fenceAt(block.blockNumber());
+  }
+  int size() const { return lines ? lines->rows() : 0; }
+  std::optional<int> nonSpace(const QTextDocument *doc, int first, int end) const {
+    if (!lines || lines->length() != doc->characterCount()-1 || size() != doc->blockCount()) return {};
+    return lines->nonSpace(first, end);
+  }
+  void clear() { lines.reset(); }
+  void adopt(std::unique_ptr<Logical::SemanticLines> prepared) { lines = std::move(prepared); }
+  void reset(const QString &text) {
+    if (LayoutTrace::current) ++LayoutTrace::current->sourceResets;
+    lines = std::make_unique<Logical::SemanticLines>();
+    lines->reset(text);
+  }
+  void reset(const QStringList &rows) { reset(rows.join('\n')); }
+  QString text(int first, int length) const {
+    Q_ASSERT(first >= 0 && length >= 0 && first+length <= size());
+    return lines ? lines->text(first,first+length) : QString();
+  }
+  bool replace(int index, int removed, QTextBlock b, int added) {
+    if (!lines || index < 0 || removed < 1 || index > size()-removed || added < 1)
+      return false;
+    QString next;
+    for (int i = 0; i < added; ++i, b = b.next()) {
+      if (!b.isValid()) return false;
+      if (i) next += '\n';
+      next += b.text();
+    }
+    const int start = lines->position(index);
+    const int last = index+removed-1;
+    return lines->replace(start,lines->position(last)+int(lines->line(last).size())-start,next);
+  }
+};
+
+// Only splice a contiguous run inside the same logical list. Qt's object
+// indices are local to each document, so never compare or copy those indices.
+inline int extent(QTextBlock first, int end) {
+  if (!first.isValid())
+    return 0;
+  const auto *list = first.textList();
+  // A display formula can split a cell paragraph. Keep the complete
+  // edit inside that cell and never include an adjacent frame marker.
+  if (const auto *table = QTextCursor(first).currentTable()) {
+    const auto cell = table->cellAt(first.position());
+    if (!cell.isValid() || end > cell.lastPosition()) return 0;
+    int count = 0;
+    for (auto b = first; b.isValid() && b.position() <= end; b = b.next()) {
+      if (b.textList() || QTextCursor(b).currentFrame() != table) return 0;
+      ++count;
+    }
+    return count;
+  }
+  int count = 0;
+  for (auto b = first; b.isValid(); b = b.next()) {
+    if (b.textList() != list || QTextCursor(b).currentFrame() != b.document()->rootFrame() ||
+        (list && b.text().contains(QChar::ObjectReplacementCharacter)))
+      break;
+    ++count;
+    if (end < b.position() + b.length())
+      return count;
+  }
+  return 0;
+}
+inline bool sameCellFormat(QTextCharFormat a, QTextCharFormat b) {
+  // Each document allocates its own frame index, even for identical cells.
+  a.setObjectIndex(-1);
+  b.setObjectIndex(-1);
+  return a == b;
+}
+inline bool sameGroup(QTextBlock old, int before, QTextBlock now, int after) {
+  if (!before || !after || old.blockNumber() != now.blockNumber() ||
+      old.position() != now.position() ||
+      old.document()->blockCount() - before != now.document()->blockCount() - after)
+    return false;
+  const auto *left = QTextCursor(old).currentTable();
+  const auto *right = QTextCursor(now).currentTable();
+  if (left || right) {
+    if (!left || !right ||
+        left->firstPosition() != right->firstPosition() || left->rows() != right->rows() ||
+        left->columns() != right->columns() || left->format() != right->format())
+      return false;
+    const auto a = left->cellAt(old.position()), b = right->cellAt(now.position());
+    return a.isValid() && b.isValid() && a.row() == b.row() && a.column() == b.column() &&
+           a.rowSpan() == b.rowSpan() && a.columnSpan() == b.columnSpan() &&
+           old.blockNumber()+before <= a.lastCursorPosition().blockNumber()+1 &&
+           now.blockNumber()+after <= b.lastCursorPosition().blockNumber()+1 &&
+           sameCellFormat(a.format(), b.format());
+  }
+  const auto *a = old.textList(), *b = now.textList();
+  if (!a || !b)
+    return a == b;
+  const int index = ListMarkers::rank(a, old);
+  return index >= 0 && a->format() == b->format() && index == ListMarkers::rank(b, now) &&
+         a->count() - before == b->count() - after;
+}
+
+// A list created or removed in its entirety has no external siblings to
+// reconnect. Admit only contiguous, complete lists and ordinary root blocks.
+// A partial list, nested list, table, or embedded object keeps the fallback.
+inline bool closedRun(QTextBlock first, int count) {
+  if (!first.isValid() || count <= 0) return false;
+  const auto *root = first.document()->rootFrame();
+  const QTextList *group = nullptr;
+  int remaining = 0;
+  for (int i = 0; i < count; ++i, first = first.next()) {
+    if (!first.isValid() || QTextCursor(first).currentFrame() != root ||
+        first.text().contains(QChar::ObjectReplacementCharacter))
+      return false;
+    const auto *list = first.textList();
+    if (remaining) {
+      if (list != group) return false;
+      --remaining;
+    } else if (list) {
+      if (list->item(0) != first || list->count() > count-i) return false;
+      group = list;
+      remaining = list->count()-1;
+    } else if (first.blockFormat().objectIndex() >= 0) {
+      return false;
+    }
+  }
+  return !remaining;
+}
+
+// A list item's implicit character format lives on the preceding separator.
+// Qt can include the whole preceding item when that separator starts a nested
+// list. Restore the two rows independently only for a format-only change.
+inline bool listSeparator(QTextBlock old, QTextBlock now, int end) {
+  auto stable = [](QTextBlock left, QTextBlock right) {
+    if (!left.isValid() || !right.isValid() ||
+        QTextCursor(left).currentFrame() != left.document()->rootFrame() ||
+        QTextCursor(right).currentFrame() != right.document()->rootFrame() ||
+        !sameGroup(left, 1, right, 1) ||
+        (!left.textList() && (left.blockFormat().objectIndex() >= 0 ||
+                              right.blockFormat().objectIndex() >= 0))) return false;
+    const auto text = left.text();
+    return !text.contains(QChar::ObjectReplacementCharacter) && text == right.text();
+  };
+  if (!stable(old, now)) return false;
+  const auto a = old.next(), b = now.next();
+  return a.isValid() && a.position() == end && a.textList() && stable(a, b);
+}
+
+// Qt's format damage can extend to the beginning of the next paragraph,
+// including either edge of a list. Keep that neighbour out of the edit only
+// when its root membership, style and implicit character format still match.
+inline void normalizeExtent(QTextBlock old, int &oldEnd, QTextBlock now, int &newEnd) {
+  // Format damage can include Qt's unselectable final sentinel. A range
+  // ending there still belongs to the last paragraph on each side.
+  if (old.isValid() && oldEnd == old.document()->characterCount())
+    --oldEnd;
+  if (now.isValid() && newEnd == now.document()->characterCount())
+    --newEnd;
+  if (!old.isValid() || !now.isValid() ||
+      oldEnd < old.position()+old.length() || newEnd < now.position()+now.length())
+    return;
+  const auto a = old.document()->findBlock(oldEnd), b = now.document()->findBlock(newEnd);
+  if (!a.isValid() || !b.isValid() || a.position() != oldEnd || b.position() != newEnd ||
+      a.previous().textList() != old.textList() || b.previous().textList() != now.textList() ||
+      bool(old.textList()) != bool(now.textList()))
+    return;
+  auto left = a.blockFormat(), right = b.blockFormat();
+  // Qt includes a cell separator in the damage from setBlockFormat().
+  // Drop only the untouched leading edge of the adjacent cell.
+  if (const auto *table = QTextCursor(old).currentTable();
+      table && oldEnd == newEnd && QTextCursor(a).currentTable() == table &&
+      QTextCursor(b).currentTable() == QTextCursor(now).currentTable() &&
+      table->cellAt(a.position()).firstPosition() == oldEnd &&
+      sameGroup(old, 1, now, 1) && sameGroup(a, 1, b, 1) && left == right &&
+      sameCellFormat(QTextCursor(a).blockCharFormat(), QTextCursor(b).blockCharFormat())) {
+    --oldEnd;
+    --newEnd;
+    return;
+  }
+  if (old.textList()) {
+    if (a.textList() || b.textList()) return;
+  } else {
+    // A heading split can announce both headings plus the separator before
+    // a task list. Never drop an actual list edit or a nested continuation.
+    const auto *x = a.textList(), *y = b.textList();
+    if (!x || !y || x->item(0) != a || y->item(0) != b ||
+        x->count() != y->count() || x->format() != y->format())
+      return;
+    // Object indices are local to the live and mirror documents.
+    left.setObjectIndex(-1);
+    right.setObjectIndex(-1);
+  }
+  if (left == right && a.text() == b.text() &&
+      QTextCursor(a).currentFrame() == old.document()->rootFrame() &&
+      QTextCursor(b).currentFrame() == now.document()->rootFrame() &&
+      QTextCursor(a).blockCharFormat() == QTextCursor(b).blockCharFormat()) {
+    --oldEnd;
+    --newEnd;
+  }
+}
+
+constexpr bool needsMirror(bool displayOnly, bool automatic, bool sameLength) {
+  return !displayOnly || !automatic || !sameLength;
 }
 static_assert(!needsMirror(true, true, true) && needsMirror(false, true, true) &&
               needsMirror(true, false, true) && needsMirror(true, true, false),
-              "Only zoom geometry can skip history synchronization");
+              "Only transient display changes can skip history synchronization");
 
 // Prepare the complete inverse before moving either stack. Both directions
 // use this operation, including edits which changed only the hidden cache.
@@ -68,8 +312,143 @@ static_assert([] {
 class UndoHistory : public QObject {
 public:
   using Version = SourceEdit::Version;
+  // A frozen source checkpoint is opaque to history. Only Editor can
+  // validate its grants or recover the original spelling.
+  using Frozen = std::shared_ptr<const Logical::FrozenDraft>;
+  using Endpoint = std::variant<Version, Frozen>;
+  // A view can recognise the exact local projection being replayed. The
+  // history entry owns neither widgets nor callbacks into a previous editor.
+  struct ProjectionId final {};
+  using Projection = std::shared_ptr<const ProjectionId>;
   std::function<std::optional<Version>(const Version &, int, int)> swapVersion;
 private:
+  // Dragging a divider changes table properties, never the cell text.
+  // Capture just the affected properties. Object numbers belong to the
+  // destination document, so resolve every table by its first cell.
+  struct GridTarget {
+    int block = -1, row = -1, rows = 0, columns = 0;
+    QTextTable *resolve(QTextDocument *document) const {
+      if (!document || block < 0 || block >= document->blockCount()) return nullptr;
+      const auto first = document->findBlockByNumber(block);
+      auto *table = QTextCursor(first).currentTable();
+      return table && table->firstPosition() == first.position() &&
+             table->rows() == rows && table->columns() == columns && row < rows ? table : nullptr;
+    }
+  } grid;
+  struct GridState {
+    GridTarget target;
+    QTextTableFormat format;
+    QList<QPair<int,QTextTableCellFormat>> cells;
+    GridState(GridTarget where, QTextTable *table) : target(where) {
+      if (target.row < 0) {
+        format = table->format();
+        return;
+      }
+      for (int col = 0; col < target.columns; ++col) {
+        const auto cell = table->cellAt(target.row, col);
+        if (cell.column() == col && cell.rowSpan() == 1)
+          cells.append({col, cell.format().toTableCellFormat()});
+      }
+    }
+    void restore(QTextDocument *document) const {
+      auto *table = target.resolve(document);
+      Q_ASSERT(table);
+      if (!table) return;
+      if (target.row < 0) {
+        auto f = format;
+        f.setObjectIndex(table->format().objectIndex());
+        table->setFormat(f);
+        return;
+      }
+      auto cursor = table->firstCursorPosition();
+      cursor.beginEditBlock();
+      for (const auto &[col, old] : cells) {
+        auto cell = table->cellAt(target.row, col);
+        auto f = cell.format().toTableCellFormat();
+        for (int prop : {QTextFormat::TableCellTopPadding, QTextFormat::TableCellBottomPadding}) {
+          if (old.hasProperty(prop)) f.setProperty(prop, old.property(prop));
+          else f.clearProperty(prop);
+        }
+        if (f != cell.format()) cell.setFormat(f);
+      }
+      cursor.endEditBlock();
+    }
+  };
+  // An undo fragment may contain an entire cell or document even when
+  // the user changed one character. Replay damage must never become the
+  // next save's input grant. Keep just the immutable run root, scoped to
+  // the exact serialization generation. Never carry a view into history.
+  struct InputEpoch {};
+  struct InputState {
+    std::weak_ptr<const InputEpoch> epoch;
+    SourceFormat::OriginRuns runs;
+    std::optional<TextDiff::Change> receipt;
+  };
+  // A serialization can fall between an operation and its undo. In that
+  // case the old baseline is invalid. Replay only that step's approved
+  // holes against the new baseline, in either direction. Coalesced typing
+  // has a single gap regardless of the number of input notifications.
+  struct StepRanges {
+    SourceFormat::OriginRuns kept;
+    int before = -1, after = -1;
+    void record(const std::optional<TextDiff::Change> &receipt, int length) {
+      if (!receipt || before == -2) { before = -2; return; }
+      const auto c = *receipt;
+      if (before == -1) {
+        before = after = length-c.added+c.removed;
+        if (before > 0) kept = {{0,0,before}};
+      }
+      if (c.before < 0 || c.before+c.removed > after || after-c.removed+c.added != length) {
+        before = -2;
+        return;
+      }
+      kept.replace(c.before, c.removed, c.added);
+      after = length;
+    }
+    std::optional<TextDiff::Change> single(bool redo) const {
+      if (before < 0) return {};
+      std::optional<TextDiff::Change> only;
+      int x = 0, y = 0;
+      auto gap = [&](int end, int next) {
+        if (x == end && y == next) return true;
+        if (only || x != y) return false;
+        only = redo ? TextDiff::Change{x,end-x,y,next-y} : TextDiff::Change{y,next-y,x,end-x};
+        return true;
+      };
+      for (const auto run : kept) {
+        if (!gap(run.original,run.start)) return {};
+        x = run.original+run.length;
+        y = run.start+run.length;
+      }
+      if (!gap(before, after)) return {};
+      return only;
+    }
+    bool replay(SourceFormat::OriginRuns &ranges, int length, const QTextDocument *doc, bool redo) const {
+      const int target = doc->characterCount()-1;
+      if (before < 0 || length != (redo ? before : after) || target != (redo ? after : before))
+        return false;
+      int x = 0, y = 0;
+      auto gap = [&](int end, int next) {
+        if (x == end && y == next) return;
+        const int at = redo ? y : x;
+        const int inserted = redo ? next-y : end-x;
+        auto value = EditHistory::captureUnits(doc, at, inserted);
+        Q_ASSERT(value.size() == inserted);
+        ranges.replace(at, redo ? end-x : next-y, std::move(value));
+      };
+      for (const auto run : kept) {
+        gap(run.original, run.start);
+        x = run.original+run.length;
+        y = run.start+run.length;
+      }
+      gap(before, after);
+      return true;
+    }
+  };
+  std::shared_ptr<const InputEpoch> inputEpoch = std::make_shared<InputEpoch>();
+  InputState beforeInput;
+  std::optional<TextDiff::Change> replayRange;
+  StepRanges *restoringRanges = nullptr;
   struct State {
     int block; // -1 for a whole document (frames, lists, checkpoints)
     int count, replaceCount;
@@ -81,8 +460,33 @@ private:
     SourceFormat::Origins origins;
     std::optional<QTextCharFormat> typingFormat;
     int literalStart = -1, delimiterWidth = 0;
+    int readingBase = -1;
     std::optional<Version> version;
-    std::optional<Version> serialized;
+    std::optional<Endpoint> serialized;
+    struct Item {
+      QTextBlockFormat format;
+      QTextCharFormat initial;
+      QList<QPair<QString, QTextCharFormat>> runs;
+      std::optional<QTextListFormat> beginList;
+    };
+    QList<Item> items;
+    bool closed = false;
+    // A document swap, native restyle or change of projection invalidates
+    // the applicability of the old display defaults. Never retain a layout.
+    QPointer<QAbstractTextDocumentLayout> view;
+    // A synchronized editing session may touch non-adjacent paragraphs.
+    // They share a history boundary, but not a contiguous Qt edit block.
+    std::shared_ptr<const std::vector<State>> siblings;
+    std::shared_ptr<const GridState> geometry;
+    std::weak_ptr<const ProjectionId> projection;
+    InputState input;
+    StepRanges recorded;
+
+    static State shape(GridTarget target, QTextTable *table, int anchor, int pos) {
+      State result{target.block, 1, 1, {}, {}, {}, anchor, pos};
+      result.geometry = std::make_shared<GridState>(target, table);
+      return result;
+    }
 
     static QTextCursor range(QTextDocument *doc, int block, int count) {
       QTextCursor c(doc);
@@ -96,28 +500,68 @@ private:
       return c;
     }
     static State capture(QTextDocument *doc, int block, int anchor, int pos,
-                         int count = 1, int replaceCount = 1) {
+                         int count = 1, int replaceCount = 1, bool closed = false) {
+      if (block < 0 && LayoutTrace::current) ++LayoutTrace::current->fullFragments;
       const auto c = range(doc, block, count);
       const QTextCursor first(doc->findBlock(c.selectionStart()));
+      if (block >= 0 && (closed || first.currentList())) {
+        State state{block, count, replaceCount, {}, {}, {}, anchor, pos};
+        state.closed = closed;
+        auto b = first.block();
+        for (int i = 0; i < count; ++i, b = b.next()) {
+          Item item{b.blockFormat(), QTextCursor(b).blockCharFormat(), {}};
+          if (closed) {
+            if (const auto *list = b.textList(); list && list->item(0) == b)
+              item.beginList = list->format();
+          }
+          for (auto it = b.begin(); !it.atEnd(); ++it)
+            item.runs.append({it.fragment().text(), it.fragment().charFormat()});
+          state.items.append(std::move(item));
+        }
+        return state;
+      }
       return {block, count, replaceCount, QTextDocumentFragment(c), first.blockFormat(),
               first.blockCharFormat(), anchor, pos, Markdown::LeadingList::capture(first.block())};
     }
     void restore(QTextDocument *doc) const {
+      if (geometry)
+        return geometry->restore(doc);
       auto c = range(doc, block, replaceCount);
+      const int index = c.blockFormat().objectIndex();
       c.beginEditBlock();
       c.removeSelectedText();
-      if (block < 0 && c.currentList())
-        c.setBlockFormat(QTextBlockFormat());
-      if (!content.isEmpty())
-        c.insertFragment(content);
-      QTextCursor first(block < 0 ? doc->begin() : doc->findBlockByNumber(block));
-      // Lists acquire a fresh object index when their fragment is inserted.
-      auto bf = format;
-      bf.setObjectIndex(first.blockFormat().objectIndex());
-      first.setBlockFormat(bf);
-      leadingList.restore(doc);
-      if (!first.currentTable())
-        first.setBlockCharFormat(initial);
+      if (!items.isEmpty()) {
+        // Inserting a list fragment would start a new list, resetting the
+        // numbering and detaching siblings outside the edited range.
+        int group = index;
+        for (const auto &item : items) {
+          auto bf = item.format;
+          if (closed && (item.beginList || bf.objectIndex() < 0)) group = -1;
+          bf.setObjectIndex(group);
+          if (&item == &items.first()) {
+            c.setBlockFormat(bf);
+            c.setBlockCharFormat(item.initial);
+          } else {
+            c.insertBlock(bf, item.initial);
+          }
+          if (item.beginList)
+            group = c.createList(*item.beginList)->objectIndex();
+          for (const auto &run : item.runs)
+            c.insertText(run.first, run.second);
+        }
+      } else {
+        if (block < 0 && c.currentList())
+          c.setBlockFormat(QTextBlockFormat());
+        if (!content.isEmpty())
+          c.insertFragment(content);
+        QTextCursor first(block < 0 ? doc->begin() : doc->findBlockByNumber(block));
+        auto bf = format;
+        bf.setObjectIndex(first.blockFormat().objectIndex());
+        first.setBlockFormat(bf);
+        leadingList.restore(doc);
+        if (!first.currentTable())
+          first.setBlockCharFormat(initial);
+      }
       // Undoing automatic conversion means the user chose literal syntax.
       // Mark only the restored delimiters, leaving the enclosed runs intact.
       if (literalStart >= 0 && position > literalStart && position < doc->characterCount()) {
@@ -141,42 +585,138 @@ private:
 
   // Share the original source only at serialization boundaries. This
   // travels with its own history state, independent of stack depth.
-  std::optional<Version> serialized;
+  std::optional<Endpoint> serialized;
+  Projection replay;
   QPointer<QTextDocument> doc;
   std::shared_ptr<QTextDocument> mirror;
-  QStringList sourceLines;
+  // The baseline and the live history mirror initially share a document.
+  // Replay inverses in reverse order, so split/join positions always name
+  // the right paragraphs. External readers still own immutable snapshots.
+  struct Deferred {
+    std::shared_ptr<QTextDocument> original;
+    std::deque<State> inverse;
+    // The export baseline must outlive the user undo stack. Record the
+    // first image of each changed row until a splice can renumber rows.
+    // Advancing a generation avoids clearing the entire sparse index.
+    QMap<int, quint64> captured;
+    quint64 generation = 1;
+    size_t proseTail = 0;
+    void remember(int block, int before, int after, bool closed) {
+      if (!closed && before == 1 && after == 1) {
+        auto &stamp = captured[block];
+        if (stamp == generation)
+          return;
+        stamp = generation;
+      } else {
+        ++generation;
+      }
+      // A deferred export needs the original paragraphs, not every step
+      // through splits and joins. Extend the newest plain run only at its
+      // untouched edges. A separate grid or list snapshot ends that run.
+      auto capture = [&](int start, int count, int replacement, bool complete) {
+        if (LayoutTrace::current) LayoutTrace::current->deferredRows += count;
+        return State::capture(original.get(), start, 0, 0, count, replacement, complete);
+      };
+      const auto first = original->findBlockByNumber(block);
+      const bool prose = !closed && !first.textList() && EditHistory::closedRun(first, before);
+      if (prose && proseTail && proseTail == inverse.size()) {
+        auto &last = inverse.back();
+        const int end = block + before, previousEnd = last.block + last.replaceCount;
+        if (block <= previousEnd && last.block <= end) {
+          if (block < last.block) {
+            auto head = capture(block, last.block - block, 0, true).items;
+            for (auto it = head.rbegin(); it != head.rend(); ++it)
+              last.items.prepend(std::move(*it));
+          }
+          if (end > previousEnd)
+            last.items.append(capture(previousEnd, end - previousEnd, 0, true).items);
+          last.block = qMin(block, last.block);
+          last.count = int(last.items.size());
+          last.replaceCount = qMax(end, previousEnd) - last.block + after - before;
+          return;
+        }
+      }
+      inverse.push_back(capture(block, before, after, closed || prose));
+      if (prose) proseTail = inverse.size();
+    }
+    std::shared_ptr<QTextDocument> materialize() const {
+      if (inverse.empty())
+        return original;
+      std::shared_ptr<QTextDocument> copy = Markdown::cloneDocument(original.get());
+      copy->setProperty("guidanceZoomFactor", original->property("guidanceZoomFactor"));
+      for (auto it = inverse.crbegin(); it != inverse.crend(); ++it)
+        it->restore(copy.get());
+      return copy;
+    }
+  };
+  std::weak_ptr<Deferred> pending;
+  bool writableMirror(int block, int before, int after, const State *prior = nullptr, bool closed = false) {
+    if (mirror.use_count() == 1)
+      return true;
+    const auto snapshot = pending.lock();
+    if (!snapshot || snapshot->original != mirror || mirror.use_count() != 2 ||
+        block < 0)
+      return false;
+    if (prior && prior->geometry) {
+      // Repeated positions of one drag share the same original dimensions.
+      auto &log = snapshot->inverse;
+      if (log.empty() || !log.back().geometry || log.back().block != block ||
+          log.back().geometry->target.row != prior->geometry->target.row)
+        log.push_back(*prior);
+    } else {
+      snapshot->remember(block, before, after, closed);
+    }
+    return true;
+  }
+  EditHistory::SourceLines sourceLines;
   QList<State> past, future;
   int undoLimit = 50, redoLimit = 50;
   bool newCommand = true, restoring = false;
   bool resizing = false, resizeRecorded = false;
-  bool viewZoom = false;
+  int resizeAnchor = -1, resizePosition = -1;
+  bool viewZoom = false, preediting = false, swappingLayout = false, projecting = false;
+  struct Typing {
+    int first = -1, erased = 0;
+    // Text replacement can legitimately add several paragraphs. A broad
+    // layout notification must not become the undo cursor's location.
+    bool replacement = false;
+  };
+  Typing typing;
+  struct ListRestore {
+    int start = -1, removed = 0, characters = 0, expectedBlocks = 0;
+  } listRestore;
+  struct FormatRange { int first = -1, end = -1; };
+  FormatRange formatRange, markerRange;
+  struct Section {
+    const QTextDocument *replacement = nullptr;
+    int start = 0, removed = 0, characters = 0, blocks = 0;
+  } section;
 
   void sync() {
+    LayoutTrace::Timer mirrorTime(&LayoutTrace::Sample::history);
     if (!sourceLines.isEmpty()) {
-      sourceLines = doc->toRawText().split(QChar::ParagraphSeparator);
+      sourceLines.reset(doc->toRawText().split(QChar::ParagraphSeparator));
       return;
     }
     mirror = Markdown::cloneDocument(doc);
     mirror->setProperty("guidanceZoomFactor", doc->property("guidanceZoomFactor"));
   }
   void syncSource(int block, int before, int after) {
-    if (before > after)
-      sourceLines.remove(block + after, before - after);
-    else if (before < after)
-      sourceLines.insert(block + before, after - before, QString());
-    auto b = doc->findBlockByNumber(block);
-    for (int i = 0; i < after; ++i, b = b.next())
-      sourceLines[block + i] = b.text();
+    if (!sourceLines.replace(block, before, doc->findBlockByNumber(block), after)) sync();
   }
   void record(int pos, int removed, int added) {
+    const auto input = std::exchange(beforeInput, InputState{});
     const bool source = !sourceLines.isEmpty();
-    if (restoring || (!mirror && !source))
+    if (restoring || swappingLayout || (!mirror && !source))
       return;
+    narrowSection(pos, removed, added);
+    narrowFormat(pos, removed, added);
+    narrowTyping(pos, removed, added);
     // The mirror stores logical content. Replaying an old fragment already
     // reapplies the current zoom in afterUndoRedo. Keep native cleanup live.
     if (doc->availableUndoSteps() > 256 && !cleanup.isActive())
       cleanup.start(0);
-    if (!EditHistory::needsMirror(viewZoom, automatic, removed == added))
+    if (displayChange(removed, added))
       return;
     if (!doc->isUndoRedoEnabled() || (!automatic && !doc->isUndoAvailable())) {
       if (!automatic)
@@ -188,60 +728,103 @@ private:
       notify();
       return;
     }
+    if (!projecting && gridChange(removed, added)) {
+      auto *old = grid.resolve(mirror.get());
+      auto *now = grid.resolve(doc);
+      if (old && now) {
+        // Qt invalidates the whole table or row. Its first character is
+        // unrelated to the selection at the start of the gesture.
+        auto prior = State::shape(grid, old, resizeAnchor, resizePosition);
+        if (!automatic && !resizeRecorded) {
+          prior.origins = origins;
+          prior.input = input;
+          prior.serialized = serialized;
+          prior.view = doc->documentLayout();
+          past.append(prior);
+          if (past.size() > undoLimit) past.removeFirst();
+          resizeRecorded = true;
+        }
+        if (!automatic) {
+          serialized.reset();
+          future.clear();
+        }
+        if (writableMirror(grid.block, 1, 1, &prior))
+          GridState(grid, now).restore(mirror.get());
+        else
+          sync();
+        notify();
+        return;
+      }
+    }
     const auto before = source ? QTextBlock() : mirror->findBlock(pos);
     const auto after = doc->findBlock(pos);
     // A split, join or paste replaces a contiguous run of paragraphs.
     // Keep the old and new extents separately so undo and redo also work
     // when the first or last paragraph is empty.
-    auto extent = [](QTextBlock first, int end) {
-      int count = 0;
-      for (auto b = first; b.isValid(); b = b.next()) {
-        if (b.textList() || QTextCursor(b).currentFrame() != b.document()->rootFrame())
-          break;
-        ++count;
-        if (end < b.position() + b.length())
-          return count;
+    int oldEnd = pos + removed, newEnd = pos + added;
+    EditHistory::normalizeExtent(before, oldEnd, after, newEnd);
+    int newCount = EditHistory::extent(after, newEnd);
+    int oldCount = source ? int(sourceLines.size()) - doc->blockCount() + newCount
+                          : EditHistory::extent(before, oldEnd);
+    bool local = (!resizing || grid.block < 0) && oldCount > 0 && newCount > 0 &&
+        (source || EditHistory::sameGroup(before, oldCount, after, newCount));
+    bool closed = false;
+    if (!local && !source && !resizing && before.isValid() && after.isValid() &&
+        before.blockNumber() == after.blockNumber() && before.position() == after.position()) {
+      const auto lastOld = mirror->findBlock(oldEnd), lastNew = doc->findBlock(newEnd);
+      if (lastOld.isValid() && lastNew.isValid() &&
+          mirror->blockCount()-lastOld.blockNumber() == doc->blockCount()-lastNew.blockNumber() &&
+          lastOld.position()+lastOld.length()-oldEnd == lastNew.position()+lastNew.length()-newEnd) {
+        oldCount = lastOld.blockNumber()-before.blockNumber()+1;
+        newCount = lastNew.blockNumber()-after.blockNumber()+1;
+        local = closed = EditHistory::closedRun(before, oldCount) && EditHistory::closedRun(after, newCount);
       }
-      return 0;
-    };
-    const int newCount = extent(after, pos + added);
-    const int oldCount = source ? int(sourceLines.size()) - doc->blockCount() + newCount
-                                : extent(before, pos + removed);
-    const bool local = !resizing && oldCount && newCount &&
-        (source || (before.blockNumber() == after.blockNumber() &&
-        before.position() == after.position() &&
-        mirror->blockCount() - oldCount == doc->blockCount() - newCount));
+    }
     const int block = local ? after.blockNumber() : -1;
-    if (!automatic) {
+    if (!automatic && !projecting) {
       // Qt coalesces consecutive keystrokes without another undoCommandAdded.
       if (resizing ? !resizeRecorded :
            (newCommand || past.isEmpty() || past.last().block != block ||
             (local && (oldCount != 1 || newCount != 1 || past.last().replaceCount != 1)))) {
         if (source) {
-          const auto lines = local ? sourceLines.mid(block, oldCount) : sourceLines;
+          const auto lines = local ? sourceLines.text(block, oldCount)
+                                   : sourceLines.text(0, sourceLines.size());
           past.append({block, oldCount, newCount,
-                       QTextDocumentFragment::fromPlainText(lines.join('\n')),
+                       QTextDocumentFragment::fromPlainText(lines),
                        {}, {}, pos + removed, pos, {}, origins});
         } else {
-          past.append(State::capture(mirror.get(), block, pos + removed, pos, oldCount, newCount));
+          past.append(State::capture(mirror.get(), block, pos + removed, pos, oldCount, newCount, closed));
           past.last().origins = origins;
+          past.last().view = doc->documentLayout();
+        }
+        if (typing.replacement && typing.first >= 0 && pos <= typing.first &&
+            pos+removed >= typing.first+typing.erased) {
+          past.last().anchor = typing.first+typing.erased;
+          past.last().position = typing.first;
         }
         past.last().serialized = serialized;
+        past.last().input = input;
         resizeRecorded = resizing;
         if (past.size() > undoLimit)
           past.removeFirst();
       }
+      if (!past.isEmpty()) past.last().recorded.record(input.receipt, doc->characterCount()-1);
       serialized.reset();
       future.clear();
     }
-    newCommand = automatic;
+    newCommand = automatic || projecting;
     if (source || !automatic)
       origins.replace(pos, removed, added);
     if (local && source)
       syncSource(block, oldCount, newCount);
-    else if (local && mirror.use_count() == 1)
-      State::capture(doc, block, 0, 0, newCount, oldCount).restore(mirror.get());
-    else
+    else if (local && writableMirror(block, oldCount, newCount, nullptr, closed))
+      State::capture(doc, block, 0, 0, newCount, oldCount, closed).restore(mirror.get());
+    else if (!source && !local && automatic && !resizing && removed > 0 && removed == added &&
+             EditHistory::listSeparator(before, after, pos+removed) &&
+             writableMirror(after.blockNumber(), 1, 1) && writableMirror(after.blockNumber()+1, 1, 1)) {
+      for (int row : {after.blockNumber(), after.blockNumber()+1})
+        State::capture(doc, row, 0, 0).restore(mirror.get());
+    } else
       sync();
     notify();
   }
@@ -253,11 +836,69 @@ private:
 
 public:
   SourceFormat::Origins origins;
-  void markSerialized(Version value) {
+  std::function<SourceFormat::OriginRuns()> inputRuns;
+  std::function<void(const TextDiff::Change &)> inputRecorded;
+  std::function<bool(SourceFormat::OriginRuns, int, int)> markersRecorded;
+  std::function<bool(SourceFormat::OriginRuns, QTextTable *, int)> gridRecorded;
+  std::function<void(const SourceFormat::OriginRuns &)> restoreInput;
+  // History restores a whole fragment. Re-pair only the actual changed
+  // characters when that fragment represents one verified input gap.
+  TextDiff::Change draftChange(int pos, int removed, int added) const {
+    if (restoring && replayRange) {
+      const auto &c = *replayRange;
+      if (c.before >= pos && c.before+c.removed <= pos+removed && c.added-c.removed == added-removed)
+        return c;
+    }
+    return {pos,removed,pos,added};
+  }
+  TextDiff::Change recordInput(SourceEdit::InputRange &range, SourceFormat::Origins &base,
+                               int pos, int removed, int added) {
+    if (restoringRanges && !range.bound()) {
+      // A fragment restore can notify all frames. Record its extents only.
+      // The immutable endpoint or the approved step supplies actual units.
+      restoringRanges->record(TextDiff::Change{pos, removed, pos, added}, doc->characterCount()-1);
+      return draftChange(pos, removed, added);
+    }
+    const auto runs = base.runs;
+    // A resize changes geometry only. Qt may invalidate the entire frame.
+    // Preserve every text unit and bind the CSS to its opening separator.
+    if (!restoring && !projecting && !automatic && gridChange(removed, added) &&
+        gridRecorded && gridRecorded(runs, grid.resolve(doc), grid.row)) {
+      beforeInput = {inputEpoch, runs, {}};
+      return {pos, 0, pos, 0};
+    }
+    const auto receipt = range.record(base, pos, removed, added, [this](int at, int count) {
+      return EditHistory::captureUnits(doc, at, count);
+    });
+    if (!restoring && !projecting && !automatic) {
+      beforeInput = {inputEpoch, runs, receipt};
+      // Qt reports a paragraph format edit as text replacement, sometimes
+      // including the next separator. A task command owns only its marker.
+      const bool marker = receipt && markerRange.first >= 0 && receipt->removed == receipt->added &&
+          markersRecorded && markersRecorded(runs, markerRange.first, markerRange.end);
+      if (receipt && !marker && inputRecorded) inputRecorded(*receipt);
+    }
+    return !restoring && receipt ? *receipt : draftChange(pos, removed, added);
+  }
+  void markSerialized(Endpoint value) {
+    inputEpoch = std::make_shared<InputEpoch>();
+    beforeInput = {};
     serialized = std::move(value);
     newCommand = true;
   }
-  std::function<void(const Version &)> restored;
+  // Rejoin an unpublished section only when the other view still owns
+  // this very checkpoint. Its input epoch must survive the round trip.
+  bool atCheckpoint(const Frozen &target) const {
+    const auto *value = serialized ? std::get_if<Frozen>(&*serialized) : nullptr;
+    return value && target && *value == target;
+  }
+  std::function<void(const Frozen &)> rejoined;
+  // All replay, including an exact local rejoin, must pass this gate
+  // before transferring commands, changing the selection or editing text.
+  std::function<std::optional<Endpoint>(const Frozen &, bool)> resolveCheckpoint;
+  // A pure divider replay between two published endpoints preserves the
+  // displayed text of its starting version. Other replays offer no proof.
+  std::function<void(const Version &, const std::optional<Version> &)> restored;
   // Only the commands travel with an entry. The live document, timer and
   // mirror belong to the editor and are never shared between entries.
   struct Stack {
@@ -281,6 +922,8 @@ public:
             cursor.anchor(), cursor.position()};
   }
   template<class Edit> void resume(Edit *edit, Stack stack, bool selection = true) {
+    static_assert(std::is_base_of_v<Rendering::CursorHost, Edit>,
+                  "History requires a Viewpoint host. Qt base pointers bypass cursor routing.");
     past = std::move(stack.past);
     future = std::move(stack.future);
     newCommand = true;
@@ -293,13 +936,210 @@ public:
       edit->setTextCursor(c);
     }
   }
-  // While the editor retains this snapshot, sync() builds a fresh mirror
-  // instead of overwriting the original paragraphs with a local edit.
+  // An external reader always receives a stable snapshot. The editor alone
+  // can defer materializing the original until it actually needs an export.
+  std::function<std::shared_ptr<QTextDocument>()> deferredBaseline() {
+    if (!mirror)
+      return {};
+    auto value = std::make_shared<Deferred>();
+    value->original = mirror;
+    pending = value;
+    return [value] { return value->materialize(); };
+  }
+  std::optional<int> sourceNonSpace(const QTextDocument *view, int first, int end) const {
+    if (!doc || doc != view) return {};
+    return sourceLines.nonSpace(view, first, end);
+  }
   std::shared_ptr<QTextDocument> beforeEdit() const { return mirror; }
   bool automatic = false;
+  struct RestoredBlocks { int first = -1, count = 0; bool geometry = false; };
+  QVector<RestoredBlocks> restoredBlocks;
   [[nodiscard]] auto zoomScope() { return QScopedValueRollback<bool>(viewZoom, true); }
   bool zooming() const { return viewZoom; }
+  [[nodiscard]] auto preeditScope(bool transient) {
+    return QScopedValueRollback<bool>(preediting, transient);
+  }
+  bool displayChange(int removed, int added) const {
+    return !EditHistory::needsMirror(viewZoom || preediting, automatic, removed == added);
+  }
+  // The source view has already verified both complete paragraph runs.
+  // A QTextLayout update can be folded into the next contentsChange. Check
+  // the real splice before attributing that unrelated damage to the edit.
+  [[nodiscard]] auto expectSection(const QTextCursor &range, const QTextDocument &replacement) {
+    Section expected;
+    if (range.document() == doc && range.hasSelection() && !range.hasComplexSelection()) {
+      const auto first = doc->findBlock(range.selectionStart()), last = doc->findBlock(range.selectionEnd());
+      if (first.position() == range.selectionStart() && last.position()+last.length()-1 == range.selectionEnd())
+        expected = {&replacement, first.position(), range.selectionEnd()-first.position(),
+                    doc->characterCount(), doc->blockCount()-(last.blockNumber()-first.blockNumber()+1)};
+    }
+    return QScopedValueRollback<Section>(section, expected);
+  }
+  void narrowSection(int &pos, int &removed, int &added) const {
+    const auto *next = section.replacement;
+    if (!next || restoring || automatic || !doc || pos > section.start ||
+        pos+removed < section.start+section.removed)
+      return;
+    const int length = next->characterCount()-1;
+    if (added-removed != length-section.removed ||
+        doc->characterCount() != section.characters+length-section.removed ||
+        doc->blockCount() != section.blocks+next->blockCount())
+      return;
+    // Before the viewport invalidates old glyphs only read logical blocks.
+    auto live = doc->findBlock(section.start);
+    if (live.position() != section.start)
+      return;
+    for (auto b = next->begin(); b.isValid(); b = b.next(), live = live.next())
+      if (!live.isValid() || live.text() != b.text())
+        return;
+    pos = section.start;
+    removed = section.removed;
+    added = length;
+  }
+  // Reading and emphasis commands change only character formats inside their selection.
+  // The projection may have dirtied unrelated QTextLayout ranges since the
+  // last edit. Never include that display damage in the undo fragment.
+  [[nodiscard]] auto expectFormat(const QTextCursor &range) {
+    const bool valid = range.document() == doc && range.hasSelection() && !range.hasComplexSelection();
+    return QScopedValueRollback<FormatRange>(formatRange, valid
+        ? FormatRange{range.selectionStart(), range.selectionEnd()} : FormatRange{});
+  }
+  [[nodiscard]] auto expectMarkers(int first, int last) {
+    return QScopedValueRollback<FormatRange>(markerRange, FormatRange{first, last});
+  }
+  [[nodiscard]] auto expectReading(const QTextCursor &range) { return expectFormat(range); }
+  void narrowFormat(int &pos, int &removed, int &added) const {
+    if (formatRange.first < 0 || removed != added || restoring || automatic)
+      return;
+    const int first = qMax(pos, formatRange.first);
+    const int end = qMin(pos + removed, formatRange.end);
+    if (first < end) {
+      pos = first;
+      removed = added = end - first;
+    }
+  }
+  [[nodiscard]] auto expectTyping(int at, int erased = 0) {
+    return QScopedValueRollback<Typing>(typing, Typing{at, erased});
+  }
+  [[nodiscard]] auto expectReplacement(const QTextCursor &range) {
+    const bool valid = !range.isNull() && range.document() == doc && !range.hasComplexSelection();
+    return QScopedValueRollback<Typing>(typing, valid
+        ? Typing{range.selectionStart(), range.selectionEnd()-range.selectionStart(), true}
+        : Typing{});
+  }
+  // Qt may coalesce the last setFormats() damage with the next keystroke.
+  // Restrict an insertion, erasure or single-row replacement only after
+  // verifying both unchanged sides against the pre-edit logical paragraph.
+  void narrowTyping(int &pos, int &removed, int &added) const {
+    // Qt dirties every sibling when a list item is split, joined or
+    // reformatted. State::restore owns one contiguous edit block. Only
+    // accept that smaller range when both document deltas match it.
+    if (restoring && listRestore.start >= 0) {
+      const auto &r = listRestore;
+      const int delta = doc->characterCount() - r.characters;
+      if (pos <= r.start && pos+removed >= r.start+r.removed &&
+          added-removed == delta && r.removed+delta >= 0 && doc->blockCount() == r.expectedBlocks) {
+        pos = r.start;
+        removed = r.removed;
+        added = r.removed+delta;
+      }
+      return;
+    }
+    const int at = typing.first, erased = typing.erased, length = added-removed;
+    if (at < 0 || at < pos || at+erased > pos+removed || !removed ||
+        (erased ? length < -erased : length <= 0) ||
+        !doc || !mirror || restoring || automatic || doc->characterCount()-mirror->characterCount() != length)
+      return;
+    const auto old = mirror->findBlock(at), tail = mirror->findBlock(at+erased);
+    const auto first = doc->findBlock(at), last = doc->findBlock(at+erased+length);
+    if (!old.isValid() || !tail.isValid() || !first.isValid() || !last.isValid() ||
+        first.position() != old.position() || first.blockNumber() != old.blockNumber())
+      return;
+    // Selection replacement must preserve both paragraph boundaries.
+    // Joins across lists still require the specific erase proof below.
+    if (!typing.replacement && erased && length != -erased && (old != tail || first != last))
+      return;
+    // List renumbering can report damage beyond the final sentinel. A
+    // separator deletion must join exactly two items of the same list.
+    if (!typing.replacement && old != tail && (erased != 1 || old.next() != tail || at != old.position()+old.length()-1 ||
+        !old.textList() || old.textList() != tail.textList() || !first.textList()))
+      return;
+    if (doc->blockCount()-mirror->blockCount() !=
+            (last.blockNumber()-first.blockNumber())-(tail.blockNumber()-old.blockNumber()) ||
+        last.position()+last.length() != tail.position()+tail.length()+length)
+      return;
+    const auto original = old.text(), suffix = old == tail ? original : tail.text();
+    const auto left = first.text(), right = first == last ? left : last.text();
+    const int k = at-old.position();
+    if (QStringView(original).first(k) != QStringView(left).first(k) ||
+        QStringView(suffix).sliced(at+erased-tail.position()) !=
+            QStringView(right).sliced(at+erased+length-last.position()))
+      return;
+    pos = at;
+    removed = erased;
+    added = length+erased;
+  }
+  // setDocumentLayout announces the existing contents to the new layout
+  // as a full insertion. No characters have been added to the document.
+  [[nodiscard]] auto layoutSwap() { return QScopedValueRollback<bool>(swappingLayout, true); }
   // The view's contentsChange handler runs before record() updates the mirror.
+  bool literalFenceRow(int row, QStringView before, QStringView after, QStringView language) const {
+    return doc && sourceLines.size() == doc->blockCount() &&
+           sourceLines.literalFenceRow(row, before, after, language);
+  }
+  std::optional<RawCode::FenceRange> sourceFence(const QTextBlock &block) const {
+    if (!doc || block.document() != doc || restoring || projecting) return {};
+    return sourceLines.fenceAt(block);
+  }
+  QString previousSourceLine(int row) const {
+    return row >= 0 && row < sourceLines.size() ? sourceLines.text(row, 1) : QString();
+  }
+  // Snapshot each verified target once. A single Qt edit block enclosing
+  // all of them would announce the entire interval as replaced.
+  bool replaying(const Projection &id) const { return id && replay == id; }
+  std::function<void(bool)> projectionReplayed;
+  [[nodiscard]] auto refresh() {
+    Q_ASSERT(!projecting);
+    past.clear();
+    future.clear();
+    serialized.reset();
+    newCommand = true;
+    return QScopedValueRollback<bool>(projecting, true);
+  }
+  struct ProjectionSpan { int first, before = 1, after = 1; };
+  [[nodiscard]] auto projection(const QVector<ProjectionSpan> &rows, const QTextCursor &cursor, bool visited,
+                                const Projection &id = {}) {
+    Q_ASSERT(!rows.isEmpty() && !projecting && cursor.document() == doc);
+    if (!visited)
+      return refresh();
+    if (undoLimit > 0) {
+      // Store ranks in the snapshot being captured. A heading or fence can
+      // consume generated blank paragraphs on either side of a source edit.
+      auto capture = [&](ProjectionSpan span, int anchor, int position) {
+        return State::capture(doc, span.first, anchor, position, span.before, span.after,
+                              span.before != 1 || span.after != 1);
+      };
+      auto state = capture(rows.first(), cursor.anchor(), cursor.position());
+      if (rows.size() > 1) {
+        auto others = std::make_shared<std::vector<State>>();
+        others->reserve(rows.size()-1);
+        for (int i = 1; i < rows.size(); ++i)
+          others->push_back(capture(rows.at(i), 0, 0));
+        state.siblings = std::move(others);
+      }
+      state.view = doc->documentLayout();
+      state.projection = id;
+      state.serialized = serialized;
+      state.origins = origins;
+      past.append(std::move(state));
+      if (past.size() > undoLimit)
+        past.removeFirst();
+    }
+    future.clear();
+    serialized.reset();
+    newCommand = true;
+    return QScopedValueRollback<bool>(projecting, true);
+  }
   QTextBlock previousBlock(int pos) const {
     return mirror && !restoring ? mirror->findBlock(pos) : QTextBlock();
   }
@@ -311,9 +1151,20 @@ public:
         doc->clearUndoRedoStacks();
     });
   }
-  void setResizing(bool active) {
+  [[nodiscard]] auto expectGrid(QTextTable *table, int row) {
+    GridTarget target;
+    if (table && table->document() == doc && (resizing || automatic))
+      target = {table->firstCursorPosition().blockNumber(), row, table->rows(), table->columns()};
+    return QScopedValueRollback<GridTarget>(grid, target);
+  }
+  bool gridChange(int removed, int added) const {
+    return grid.block >= 0 && removed == added && (resizing || restoring || automatic);
+  }
+  void setResizing(bool active, const QTextCursor &at = {}) {
     resizing = active;
     resizeRecorded = false;
+    resizeAnchor = at.isNull() ? -1 : at.anchor();
+    resizePosition = at.isNull() ? -1 : at.position();
     newCommand = true;
   }
   void detach() {
@@ -321,22 +1172,29 @@ public:
       disconnect(doc, nullptr, this, nullptr);
     cleanup.stop();
     doc.clear();
+    past.clear();
+    future.clear();
     mirror.reset();
+    pending.reset();
+    inputEpoch = std::make_shared<InputEpoch>();
+    beforeInput = {};
     sourceLines.clear();
     origins = {};
     serialized.reset();
   }
-  void bind(QTextDocument *document, const QString *plainText = nullptr) {
+  void bind(QTextDocument *document, const QString *plainText = nullptr,
+            std::unique_ptr<Logical::SemanticLines> prepared = {}) {
     detach();
     doc = document;
-    past.clear();
-    future.clear();
     setResizing(false);
     doc->clearUndoRedoStacks();
     if (plainText) {
       // Source highlighting lives on QTextLayout. Store just the original
       // lines and materialize a fragment only when a command needs it.
-      sourceLines = plainText->split('\n');
+      if (prepared && prepared->length() == plainText->size() && prepared->rows() == doc->blockCount())
+        sourceLines.adopt(std::move(prepared));
+      else
+        sourceLines.reset(*plainText);
       if (sourceLines.size() != doc->blockCount())
         sync();
     } else {
@@ -375,10 +1233,15 @@ public:
     newCommand = true;
     notify();
   }
-  void setUndoSelection(int anchor, int pos) {
+  int readingBase(bool redo) const {
+    const auto &stack = redo ? future : past;
+    return stack.isEmpty() ? -1 : stack.constLast().readingBase;
+  }
+  void setUndoSelection(int anchor, int pos, int readingBase = -1) {
     if (!past.isEmpty()) {
       past.last().anchor = anchor;
       past.last().position = pos;
+      past.last().readingBase = readingBase;
     }
   }
   void setUndoMarkup(int start, int end, int width = 0) {
@@ -389,7 +1252,11 @@ public:
     past.last().literalStart = start;
     past.last().delimiterWidth = width;
   }
+  // 【定位权限】历史只给出逻辑目标。禁止把 Qt 重绘范围当成用户选区，
+  // 禁止从撤销层写滚动条或按旧行框定位。唯一的视口定位入口是 Viewpoint。
   template<class Edit> bool step(Edit *edit, bool redo) {
+    static_assert(std::is_base_of_v<Rendering::CursorHost, Edit>,
+                  "History requires a Viewpoint host. Qt base pointers bypass cursor routing.");
     auto &from = redo ? future : past;
     auto &to = redo ? past : future;
     if (restoring || resizing || from.isEmpty() || doc != edit->document())
@@ -397,7 +1264,30 @@ public:
     if (from.last().block >= 0 && from.last().block + from.last().replaceCount > doc->blockCount())
       return false;
     QScopedValueRollback<bool> guard(restoring, true);
+    restoredBlocks = {};
     const auto state = from.constLast();
+    const int originalLength = doc->characterCount()-1;
+    const auto activeRuns = inputRuns ? inputRuns() : SourceFormat::OriginRuns();
+    std::optional<Version> version;
+    bool rejoin = false;
+    if (state.serialized && restored) {
+      if (const auto *saved = std::get_if<Version>(&*state.serialized))
+        version = *saved;
+      else {
+        const auto &target = std::get<Frozen>(*state.serialized);
+        if (!target || !resolveCheckpoint) return false;
+        const bool eligible = rejoined && state.view && state.view == doc->documentLayout() &&
+                              state.input.epoch.lock() == inputEpoch && state.projection.expired();
+        const auto decision = resolveCheckpoint(target, eligible);
+        if (!decision) return false;
+        if (const auto *published = std::get_if<Version>(&*decision))
+          version = *published;
+        else if (eligible && std::get<Frozen>(*decision) == target)
+          rejoin = true;
+        else
+          return false;
+      }
+    }
     const auto cursor = edit->textCursor();
     if (!EditHistory::transfer(from, to, [&](const State &target, State &inverse) {
       if (target.version) {
@@ -407,9 +1297,49 @@ public:
         inverse.version = swapVersion(*target.version, target.anchor, target.position);
         return inverse.version.has_value();
       }
-      inverse = State::capture(doc, target.block, cursor.anchor(), cursor.position(),
-                               target.replaceCount, target.count);
+      if (!target.items.isEmpty()) {
+        const auto first = doc->findBlockByNumber(target.block);
+        const auto last = doc->findBlockByNumber(target.block + target.replaceCount - 1);
+        if (target.closed ? !EditHistory::closedRun(first, target.replaceCount)
+                          : !first.textList() || EditHistory::extent(first, last.position()) != target.replaceCount)
+          return false;
+      }
+      if (target.geometry) {
+        auto *table = target.geometry->target.resolve(doc);
+        if (!table) return false;
+        const bool keep = cursor.hasSelection() || cursor.currentTable() == table;
+        inverse = State::shape(target.geometry->target, table, keep ? cursor.anchor() : target.anchor,
+                               keep ? cursor.position() : target.position);
+      } else {
+        inverse = State::capture(doc, target.block, cursor.anchor(), cursor.position(),
+                                 target.replaceCount, target.count, target.closed);
+      }
+      if (target.siblings) {
+        auto others = std::make_shared<std::vector<State>>();
+        others->reserve(target.siblings->size());
+        // Capture every inverse before changing the document. Only the
+        // inverse needs a shifted rank. Replay is ascending, so all earlier
+        // spans are already back to their captured lengths at each restore.
+        int shift = target.replaceCount-target.count;
+        int end = target.block+target.count;
+        for (const auto &part : *target.siblings) {
+          const int first = part.block+shift;
+          if (part.block < end || first < 0 || part.count <= 0 || part.replaceCount <= 0 ||
+              first > doc->blockCount()-part.replaceCount ||
+              (part.closed && !EditHistory::closedRun(doc->findBlockByNumber(first), part.replaceCount)))
+            return false;
+          others->push_back(State::capture(doc, first, 0, 0, part.replaceCount, part.count, part.closed));
+          shift += part.replaceCount-part.count;
+          end = part.block+part.count;
+        }
+        inverse.siblings = std::move(others);
+      }
+      if (inputRuns) inverse.input = {inputEpoch, activeRuns, {}};
+      inverse.recorded = target.recorded;
+      inverse.projection = target.projection;
+      inverse.readingBase = target.readingBase;
       inverse.origins = origins;
+      inverse.view = doc->documentLayout();
       inverse.serialized = serialized;
       return true;
     }))
@@ -417,6 +1347,13 @@ public:
     if (state.version) {
       setLimits(undoLimit, redoLimit);
       return true;
+    }
+    const bool sameView = state.view && state.view == doc->documentLayout();
+    QScopedValueRollback<Projection> current(replay, sameView ? state.projection.lock() : Projection{});
+    std::optional<Version> geometryBase;
+    if (sameView && state.geometry && !state.siblings && serialized && state.serialized &&
+        std::holds_alternative<Version>(*state.serialized)) {
+      if (const auto *base = std::get_if<Version>(&*serialized)) geometryBase = *base;
     }
     serialized = state.serialized;
     // A collapsed cursor may have left a styled run without typing the
@@ -430,19 +1367,61 @@ public:
       }
     }
     origins = state.origins;
+    auto restore = [&](const State &part) {
+      QScopedValueRollback<GridTarget> scope(grid, part.geometry ? part.geometry->target : GridTarget{});
+      ListRestore range;
+      if (!part.items.isEmpty()) {
+        const auto c = State::range(doc, part.block, part.replaceCount);
+        range = {c.selectionStart(), c.selectionEnd()-c.selectionStart(), doc->characterCount(),
+                 doc->blockCount()-part.replaceCount+part.count};
+      }
+      QScopedValueRollback<ListRestore> replay(listRestore, range);
+      QScopedValueRollback<std::optional<TextDiff::Change>> logical(replayRange,
+          sameView && part.block >= 0 && !state.siblings ? part.recorded.single(redo) : std::nullopt);
+      part.restore(doc);
+      if (part.block < 0)
+        sync();
+      else if (!sourceLines.isEmpty())
+        syncSource(part.block, part.replaceCount, part.count);
+      else if ((!part.geometry || grid.resolve(mirror.get())) &&
+               writableMirror(part.block, part.replaceCount, part.count, part.geometry ? &to.last() : nullptr,
+                              part.closed))
+        part.restore(mirror.get());
+      else
+        sync();
+      if (part.block >= 0 && sameView)
+        restoredBlocks.append(RestoredBlocks{part.block, part.count, bool(part.geometry)});
+    };
+    const bool sameEpoch = state.input.epoch.lock() == inputEpoch;
+    const bool restoreRuns = restoreInput && !version && !replay;
+    const bool hasReceipt = sameView && inputRuns && state.recorded.before >= 0 &&
+                            originalLength == (redo ? state.recorded.before : state.recorded.after);
+    const bool hasEndpoint = (version && restored) || (restoreRuns && (sameEpoch || hasReceipt));
+    StepRanges notified;
+    {
+      QScopedValueRollback<StepRanges *> capture(restoringRanges, hasEndpoint ? &notified : nullptr);
+      // transfer has already captured the inverse. Native replay would
+      // retain a second copy of every restored fragment outside our limits.
+      const auto target = doc;
+      const bool native = target->isUndoRedoEnabled();
+      if (native) target->setUndoRedoEnabled(false);
+      const auto resume = qScopeGuard([&] { if (native && target) target->setUndoRedoEnabled(true); });
+      restore(state);
+      if (state.siblings)
+        for (const auto &part : *state.siblings)
+          restore(part);
+    }
     if (to.size() > (redo ? undoLimit : redoLimit))
       to.removeFirst();
-    state.restore(doc);
-    if (state.block < 0 || mirror.use_count() > 1)
-      sync();
-    else if (!sourceLines.isEmpty())
-      syncSource(state.block, state.replaceCount, state.count);
-    else
-      state.restore(mirror.get());
     newCommand = true;
     QTextCursor c(doc);
     const int last = doc->characterCount() - 1;
-    c.setPosition(qBound(0, qMin(state.anchor, state.position), last));
+    if (state.geometry) {
+      c.setPosition(qBound(0, state.anchor, last));
+      c.setPosition(qBound(0, state.position, last), QTextCursor::KeepAnchor);
+    } else {
+      c.setPosition(qBound(0, qMin(state.anchor, state.position), last));
+    }
     edit->setTextCursor(c);
     if constexpr (std::is_base_of_v<QTextEdit, Edit>) {
       if (!c.hasSelection() && (state.typingFormat || state.literalStart >= 0)) {
@@ -452,8 +1431,26 @@ public:
       }
     }
     edit->ensureCursorVisible();
-    if (serialized && restored)
-      restored(*serialized);
+    if (restoreRuns) {
+      if (sameEpoch)
+        restoreInput(state.input.runs);
+      else if (sameView && inputRuns) {
+        auto rebased = activeRuns;
+        if (state.recorded.replay(rebased, originalLength, doc, redo)) {
+          restoreInput(rebased);
+          if (inputRecorded)
+            if (const auto receipt = state.recorded.single(redo)) inputRecorded(*receipt);
+        } else if (hasEndpoint && notified.replay(rebased, originalLength, doc, true)) {
+          restoreInput(rebased);
+        }
+      }
+    }
+    if (rejoin)
+      rejoined(std::get<Frozen>(*state.serialized));
+    else if (version && restored)
+      restored(*version, geometryBase);
+    else if (replay && projectionReplayed)
+      projectionReplayed(redo);
     notify();
     return true;
   }

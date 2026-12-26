@@ -1,0 +1,261 @@
+#pragma once
+#include "editor/formatting.h"
+#include "editor/layouttrace.h"
+#include "editor/ranktree.h"
+
+namespace Logical {
+// Facts about the logical document, independent of wrapping and residency.
+// "every" is an intersection and "any" a union. Empty text does not veto a
+// character style, but a selection of separators alone has no such style.
+struct Summary {
+  enum : unsigned {
+    Bold = 1, Italic = 2, Underline = 4, Strike = 8, Disc = 16, Decimal = 32,
+    Task = 64, Text = 128, Inline = 256, Heading = 512, Fence = 1024,
+    Unsupported = 2048, NonCode = 4096, ColorText = 8192, Colored = 16384,
+    Highlighted = 32768, Explicit = 65536, DefaultSize = 131072, MixedFamily = 262144,
+    NativeLayout = 524288, NonBody = 1048576, HasCharacters = 2097152, ListItem = 4194304
+  };
+  unsigned every = ~0u, any = 0;
+  int nonSpace = 0;
+  QString family;
+  std::optional<QTextCharFormat> face;
+  double minSize = 0, maxSize = 0;
+  static QString signature(const QTextCharFormat &f) {
+    if (f.fontFixedPitch())
+      return QStringLiteral("F:") + MonoMeta::family(f, codeFontFamily());
+    if (f.hasProperty(FontMeta::MissingFamilies))
+      return QStringLiteral("M:") + f.property(FontMeta::MissingFamilies).toStringList().join(",");
+    if (FontMeta::hasQueue(f))
+      return QStringLiteral("Q:") + f.property(FontMeta::Queue).toStringList().join(",") +
+             QLatin1Char('|') + f.property(FontMeta::English).toString();
+    if (f.boolProperty(FontMeta::AutoFamily))
+      return QStringLiteral("A");
+    const auto families = f.fontFamilies().toStringList();
+    return families.isEmpty() ? QStringLiteral("A") : QStringLiteral("F:") + families.join(",");
+  }
+  void size(double value) {
+    if (value > 0.1) {
+      minSize = minSize ? qMin(minSize, value) : value;
+      maxSize = qMax(maxSize, value);
+    }
+  }
+  void addFace(const QString &name, const QTextCharFormat &cf) {
+    if (!face) {
+      family = name;
+      face = cf;
+    } else if (family != name)
+      any |= MixedFamily;
+  }
+  Summary operator+(const Summary &b) const {
+    auto out = *this;
+    out.every &= b.every;
+    out.any |= b.any;
+    out.nonSpace += b.nonSpace;
+    out.size(b.minSize);
+    out.size(b.maxSize);
+    if (b.face)
+      out.addFace(b.family, *b.face);
+    return out;
+  }
+  constexpr bool style(unsigned flag) const { return (any & Text) && (every & flag); }
+  static unsigned layoutFlags(const QTextBlock &b, bool code) {
+    return (code ? Fence : 0u) | (b.isVisible() ? 0u : NativeLayout);
+  }
+  static Summary read(const QTextBlock &b, Span span) {
+    const auto kind = Formatting::listKind(b);
+    const auto f = b.blockFormat();
+    Summary s;
+    if (kind != QTextListFormat::ListDisc) s.every &= ~Disc;
+    if (kind != QTextListFormat::ListDecimal) s.every &= ~Decimal;
+    if (!b.textList() || f.marker() == QTextBlockFormat::MarkerType::NoMarker) s.every &= ~Task;
+    if (f.headingLevel()) s.any |= Heading;
+    if (b.textList()) s.any |= ListItem;
+    if (!Markdown::bodyLine(b)) s.any |= NonBody;
+    if (b.length() > 1) s.any |= HasCharacters;
+    const bool code = Markdown::code(b);
+    s.any |= layoutFlags(b, code);
+    if (code) s.any |= Unsupported;
+    for (auto it = b.begin(); !it.atEnd(); ++it) {
+      const auto part = it.fragment();
+      if (part.position() >= span.end)
+        break;
+      if (part.position()+part.length() <= span.first)
+        continue;
+      const auto cf = part.charFormat();
+      const bool formula = FormulaMeta::isFormula(cf);
+      if (!cf.isImageFormat() || formula) {
+        const auto points = Prose::Style(cf).points(0);
+        if (!points) s.any |= DefaultSize;
+        s.size(points);
+        if (!cf.boolProperty(FontMeta::AutoSize) && (formula || cf.hasProperty(MonoMeta::BasePointSize) ||
+            cf.hasProperty(QTextFormat::FontPixelSize) || ZoomMeta::basePointSize(cf) > 0))
+          s.any |= Explicit;
+        if (!cf.isImageFormat() && !(s.any & MixedFamily))
+          s.addFace(signature(cf), cf);
+      }
+      if (code)
+        continue;
+      if (cf.fontFixedPitch()) s.any |= Inline;
+      else s.any |= NonCode;
+      const auto text = Markdown::textFormat(cf);
+      if (!Markdown::special(text) || formula) {
+        s.any |= ColorText;
+        if (text.foreground().style() == Qt::NoBrush || !text.foreground().color().alpha())
+          s.every &= ~Colored;
+        if (text.background().style() == Qt::NoBrush || !text.background().color().alpha())
+          s.every &= ~Highlighted;
+      }
+      if (!Markdown::supportsScriptFont(cf)) {
+        s.any |= Unsupported;
+        continue;
+      }
+      s.any |= Text;
+      if (cf.fontWeight() < QFont::Bold) s.every &= ~Bold;
+      if (!cf.fontItalic()) s.every &= ~Italic;
+      if (!cf.fontUnderline()) s.every &= ~Underline;
+      if (!cf.fontStrikeOut()) s.every &= ~Strike;
+    }
+    return s;
+  }
+};
+
+// A pre-layout hint from an existing import pass. It cannot answer a
+// selection query. Fonts, baselines and code metrics are not final yet.
+// Build the actual BlockSummary once, after all display formats settle.
+class ImportLayout final {
+  QPointer<const QTextDocument> document;
+  int count = 0;
+  unsigned flags = 0;
+  QVector<int> fixedRows;
+public:
+  void block(const QTextBlock &row, bool code) {
+    if (!count) document = row.document();
+    ++count;
+    flags |= Summary::layoutFlags(row, code);
+    if (code) fixedPitch();
+  }
+  void fixedPitch() {
+    if (fixedRows.isEmpty() || fixedRows.last() != count-1)
+      fixedRows.append(count-1);
+  }
+  bool supportsWindow(const QTextDocument *doc) const {
+    return doc && doc == document && count == doc->blockCount() && !(flags & Summary::NativeLayout);
+  }
+  const QVector<int> &monoRows() const { return fixedRows; }
+  bool fences() const { return flags & Summary::Fence; }
+};
+class BlockSummary : private RankTree<Summary> {
+  QPointer<const QTextDocument> doc;
+  int revision = -1;
+  Tree build(QTextBlock b, int length) {
+    if (LayoutTrace::current)
+      LayoutTrace::current->summaryRows += length;
+    return buildRange(length, [&] {
+      auto result = Summary::read(b, {b.position(), b.position()+b.length()});
+      for (const auto ch : b.text()) result.nonSpace += !ch.isSpace();
+      b = b.next();
+      return result;
+    });
+  }
+  // Ignore complete runs of empty paragraphs at the start of a replacement.
+  // A separator has no character format, even when its block has one.
+  static int nextText(const Tree &t, int start, int from) {
+    if (!t || start + count(t) <= from || !(t->total.any & Summary::HasCharacters))
+      return -1;
+    const int n = start + count(t->left);
+    const int left = nextText(t->left, start, from);
+    if (left >= 0) return left;
+    if (n >= from && (t->value.any & Summary::HasCharacters)) return n;
+    return nextText(t->right, n+1, from);
+  }
+  template<class Visit>
+  static void matching(const Tree &t, int start, unsigned flags, Visit &visit) {
+    if (!t || !(t->total.any & flags))
+      return;
+    const int n = start + count(t->left);
+    matching(t->left, start, flags, visit);
+    if (t->value.any & flags)
+      visit(n);
+    matching(t->right, n+1, flags, visit);
+  }
+public:
+  int nonSpace(int first, int end) const { return query(tree, first, end).nonSpace; }
+  bool any(unsigned flags) const { return (sum(tree).any & flags) != 0; }
+  void reset(const QTextDocument *d) {
+    doc = d;
+    revision = d->revision();
+    tree = build(d->begin(), d->blockCount());
+  }
+  void acknowledgeDisplay(const QTextDocument *d) {
+    if (doc == d && count(tree) == d->blockCount())
+      revision = d->revision();
+  }
+  bool current(const QTextDocument *d) const {
+    return d && doc == d && d->revision() == revision && count(tree) == d->blockCount();
+  }
+  // Qt supplies the replacement in document coordinates. The old extent
+  // is recovered from the previous rank count, including split/join at EOF.
+  unsigned changed(const QTextDocument *d, int pos, int added) {
+    if (d != doc || !tree) {
+      reset(d);
+      return ~0u;
+    }
+    const auto first = d->findBlock(pos);
+    const auto last = d->findBlock(qMin(pos+added, d->characterCount()-1));
+    const int a = first.blockNumber();
+    const int after = last.blockNumber()-a+1;
+    const int before = count(tree)-d->blockCount()+after;
+    if (!first.isValid() || !last.isValid() || before < 1 || after < 1 || a+before > count(tree)) {
+      reset(d);
+      return ~0u;
+    }
+    auto left = split(std::move(tree), a);
+    auto right = split(std::move(left.second), before);
+    auto replacement = build(first, after);
+    const auto flags = sum(right.first).any | sum(replacement).any;
+    tree = join(join(std::move(left.first), std::move(replacement)), std::move(right.second));
+    revision = d->revision();
+    return flags;
+  }
+  bool bodyLines(int first, int last) const {
+    Q_ASSERT(current(doc));
+    return !(query(tree, first, last+1).any & Summary::NonBody);
+  }
+  std::optional<QTextCharFormat> replacementFormat(QTextCursor c) const {
+    if (c.isNull() || !c.hasSelection() || c.hasComplexSelection()) return {};
+    if (current(c.document())) {
+      const auto first = doc->findBlock(c.selectionStart());
+      if (c.selectionStart() == first.position()+first.length()-1) {
+        const int rank = nextText(tree, 0, first.blockNumber()+1);
+        if (rank < 0) return {};
+        const int pos = doc->findBlockByNumber(rank).position();
+        if (pos >= c.selectionEnd()) return {};
+        c.setPosition(c.selectionEnd());
+        c.setPosition(pos, QTextCursor::KeepAnchor);
+      }
+    }
+    return Formatting::replacementFormat(c);
+  }
+  Summary selected(const QTextCursor &cursor) const {
+    const Selection selection(cursor);
+    const auto span = selection.endpoints().ordered();
+    if (span.empty()) return {};
+    if (selection.rectangular() || !current(cursor.document())) {
+      Summary result;
+      selection.visit([&](const QTextBlock &b, BlockSlice part) {
+        result = result + Summary::read(b, part.text);
+      });
+      return result;
+    }
+    const auto a = doc->findBlock(span.first), b = doc->findBlock(span.end-1);
+    if (a == b) return Summary::read(a, span);
+    return Summary::read(a, span) + query(tree, a.blockNumber()+1, b.blockNumber()) +
+           Summary::read(b, span);
+  }
+  template<class Visit> void visit(unsigned flags, Visit visitBlock) const {
+    Q_ASSERT(current(doc));
+    auto report = [&](int n) { visitBlock(doc->findBlockByNumber(n)); };
+    matching(tree, 0, flags, report);
+  }
+};
+} // namespace Logical

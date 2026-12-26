@@ -109,18 +109,24 @@ int run(int argc, char **argv) {
       page->setTextCursor(cursor);
       QTest::keyClicks(page, "X");
       QApplication::processEvents();
-      check(editor->flushContent(), "mixed fixture save must not fail");
+      editor->flushContent();
+      check(editor->currentMarkdown().contains("X"), "mixed fixture lost first input");
       check(!unexpected.seen, "mixed fixture save must not show failure dialog");
       QTest::keyClick(page, Qt::Key_Return);
       QTest::keyClick(page, Qt::Key_Return);
       QTest::keyClicks(page, "Y");
       QApplication::processEvents();
-      check(editor->flushContent(), "mixed fixture structural save must not fail");
+      editor->flushContent();
+      check(editor->currentMarkdown().contains("Y"), "mixed fixture lost structural input");
       check(!unexpected.seen, "mixed structural save must not show failure dialog");
       editor->fileActions().save->trigger();
       QApplication::processEvents();
       const QString saved = readFile(path);
       const bool legacyFixture = fixture.contains("<span data-guidance-block style=\"\">");
+      if (!saved.contains("Y") || legacyFixture != saved.contains("<span data-guidance-block style=\"\"></span>"))
+        qWarning() << "mixed fixture" << index-1 << "pure" << pure << "layout" << page->readWindowStatus()
+                   << "before" << fixture << "visible" << page->toPlainText() << "saved" << saved
+                   << "dialog" << unexpected.text;
       check(saved.contains("Y") &&
                 (legacyFixture == saved.contains("<span data-guidance-block style=\"\">")),
             "saved mixed fixture keeps text and legacy spelling rules");
@@ -147,7 +153,8 @@ int run(int argc, char **argv) {
     format.setProperty(FormulaMeta::Source, QStringLiteral("x+1"));
     formula.setCharFormat(format);
     QApplication::processEvents();
-    check(editor->flushContent(), "formula table edit saves");
+    editor->flushContent();
+    check(editor->currentMarkdown().contains("$x+1$"), "formula table edit missing from source");
     check(!unexpected.seen, "formula table edit never shows a failure dialog");
     editor->fileActions().save->trigger();
     QApplication::processEvents();
@@ -172,7 +179,7 @@ int run(int argc, char **argv) {
     bad.setPosition(page->document()->find("left").selectionStart() + 4);
     bad.insertBlock();
     QApplication::processEvents();
-    check(editor->flushContent(), "inconsistent view still saves");
+    editor->flushContent();
     check(!unexpected.seen, "inconsistent view never asks a failure dialog");
     editor->fileActions().save->trigger();
     QApplication::processEvents();

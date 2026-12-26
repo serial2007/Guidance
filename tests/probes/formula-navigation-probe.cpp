@@ -64,10 +64,19 @@ int run(int argc, char **argv) {
     int count = 0;
     for (auto b = page->document()->begin(); b.isValid(); b = b.next())
       for (auto it = b.begin(); !it.atEnd(); ++it) {
-        const auto f = it.fragment().charFormat();
-        if (!FormulaMeta::isFormula(f))
+        const auto source = it.fragment().charFormat();
+        if (!FormulaMeta::isFormula(source))
           continue;
-        const auto rendered = Formula::renderAsset(f.stringProperty(FormulaMeta::Source), false);
+        QTextCursor at(b);
+        at.setPosition(it.fragment().position());
+        at.setPosition(at.position()+1, QTextCursor::KeepAnchor);
+        if (page->viewpoint().windowed() && !page->viewpoint().visibleBlocks().contains(b.blockNumber()))
+          page->alignToViewportTop(at, 24);
+        const auto f = page->viewpoint().displayFormat(at);
+        if (!FormulaMeta::isFormula(f) ||
+            f.stringProperty(FormulaMeta::Source) != source.stringProperty(FormulaMeta::Source))
+          qFatal("formula projection lost its source");
+        const auto rendered = Formula::renderAsset(source.stringProperty(FormulaMeta::Source), false);
         if (f.doubleProperty(FormulaMeta::WidthAt10) != rendered.widthAt10 ||
             f.doubleProperty(FormulaMeta::HeightAt10) != rendered.heightAt10)
           qFatal("stale formula geometry");

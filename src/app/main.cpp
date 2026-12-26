@@ -106,7 +106,14 @@ int main(int argc, char **argv) {
     QMessageBox::critical(nullptr, "无法创建数据目录", dir);
     return 1;
   }
-  if (!NotebookWindow::openWindow(dir, argument))
+  // Longer documents automatically use the viewport. Keep the explicit
+  // flags for forcing the same path even on tiny test documents.
+  const bool windowedRead = app.arguments().contains(QStringLiteral("--windowed-read"));
+  if (app.arguments().contains(QStringLiteral("--windowed")))
+    qputenv("GUIDANCE_WINDOWED_EDIT", "1");
+  if (windowedRead)
+    qputenv("GUIDANCE_WINDOWED_READ", "1");
+  if (!NotebookWindow::openWindow(dir, argument, {}, {}, windowedRead))
     return 1;
   const int result = app.exec();
   Formula::shutdown();

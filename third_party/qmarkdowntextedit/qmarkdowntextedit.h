@@ -24,6 +24,7 @@
 
 #pragma once
 
+#include <functional>
 #include <QEvent>
 #include <QPlainTextEdit>
 #include <QPoint>
@@ -60,7 +61,7 @@ class QMarkdownTextEdit : public QPlainTextEdit {
     Q_DECLARE_FLAGS(AutoTextOptions, AutoTextOption)
 
     explicit QMarkdownTextEdit(QWidget *parent = nullptr,
-                               bool initHighlighter = true);
+                               bool initHighlighter = true, bool externalNavigation = false);
     MarkdownHighlighter *highlighter();
     QPlainTextEditSearchWidget *searchWidget();
     void setIgnoredClickUrlSchemata(QStringList ignoredUrlSchemata);
@@ -72,7 +73,17 @@ class QMarkdownTextEdit : public QPlainTextEdit {
     void setAutoTextOptions(AutoTextOptions options);
     static bool isValidUrl(const QString &urlString);
     void resetMouseCursor() const;
-    QTextCursor cursorForPosition(const QPoint &position) const;
+    virtual QTextCursor cursorForPosition(const QPoint &position) const;
+    virtual QRect cursorRect(const QTextCursor &cursor) const;
+    virtual QRect cursorRect() const { return cursorRect(textCursor()); }
+    // QPlainTextEdit exposes nonvirtual cursor operations. Keep native
+    // defaults, but let embedded editors route internal commands as well.
+    virtual void setTextCursor(const QTextCursor &cursor) {
+        QPlainTextEdit::setTextCursor(cursor);
+    }
+    virtual void ensureCursorVisible() {
+        QPlainTextEdit::ensureCursorVisible();
+    }
     void setReadOnly(bool ro);
     void doSearch(QString &searchText,
                   QPlainTextEditSearchWidget::SearchMode searchMode =
@@ -100,6 +111,7 @@ class QMarkdownTextEdit : public QPlainTextEdit {
     QString toPlainText() const;
 
    public Q_SLOTS:
+    virtual void selectAll() { QPlainTextEdit::selectAll(); }
     void duplicateText();
     void setText(const QString &text);
     void setPlainText(const QString &text);
@@ -113,12 +125,16 @@ class QMarkdownTextEdit : public QPlainTextEdit {
     void setLineNumberEnabled(bool enabled);
 
    protected:
+    // Use the paint-time wrapping for a bounded measurement. Restore the
+    // native lines before touching the plain editor's line-based tracks.
+    void measureHangingRows(int first, int end, const std::function<void()> &measure);
+    virtual void scrollByLines(int delta);
     QTextCursor _textCursor;
     MarkdownHighlighter *_highlighter = nullptr;
     bool _highlightingEnabled;
     QStringList _ignoredClickUrlSchemata;
     QList<QRegularExpression> _ignoredClickUrlRegexps;
-    QPlainTextEditSearchWidget *_searchWidget;
+    QPlainTextEditSearchWidget *_searchWidget = nullptr;
     QWidget *_searchFrame;
     AutoTextOptions _autoTextOptions;
     bool _mouseButtonDown = false;
@@ -207,7 +223,10 @@ class QMarkdownTextEdit : public QPlainTextEdit {
     };
     QRect hangingCursorBlockRepaintRect() const;
     void updateHangingCursorRepaintState();
-    QVector<BlockLayoutBackup> applyHangingIndentLayout();
+    // A Viewpoint query may be nested inside paint, keyboard or mouse
+    // delivery. Never reflow an already projected line or restore it twice.
+    int _hangingLayoutDepth = 0;
+    QVector<BlockLayoutBackup> applyHangingIndentLayout(int first = -1, int end = -1);
     void restoreHangingIndentLayout(const QVector<BlockLayoutBackup> &backups);
     QTimer *_hangingCursorRepaintTimer = nullptr;
 

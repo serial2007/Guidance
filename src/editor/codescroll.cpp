@@ -2,7 +2,10 @@
 #include "editor/codesyntax.h"
 #include "document/markdown.h"
 #include "editor/overlay.h"
+#include "editor/viewpoint.h"
 #include <QWheelEvent>
+#include <QScopedValueRollback>
+#include <QTextTable>
 
 namespace {
 constexpr int BarHeight = 14;
@@ -132,7 +135,7 @@ void clipLine(const QTextBlock &block, const QTextLayout &full, int offset, int 
 }
 }
 
-CodeScroll::CodeScroll(QTextEdit *view, bool &automaticLayout) : page(view), automatic(automaticLayout) {
+CodeScroll::CodeScroll(Rendering::BodyEdit *view, bool &automaticLayout) : page(view), automatic(automaticLayout) {
   connect(page->verticalScrollBar(), &QScrollBar::valueChanged, this, &CodeScroll::place);
   connect(page->horizontalScrollBar(), &QScrollBar::valueChanged, this, &CodeScroll::place);
   connect(page, &QTextEdit::cursorPositionChanged, this, &CodeScroll::followCursor);
@@ -142,7 +145,9 @@ void CodeScroll::reset() {
   for (auto &run : runs)
     delete run.bar;
   runs.clear();
+  windowed = windowScroll = false;
   pendingFollow = false;
+  pendingRetire = false;
 }
 
 bool CodeScroll::scrollAt(const QWheelEvent &event) {
@@ -159,11 +164,12 @@ bool CodeScroll::scrollAt(const QWheelEvent &event) {
   // the entire run's height, including the blank part of short lines.
   const auto pos = event.position().toPoint();
   for (auto &run : runs) {
+    if (!run.bar) continue;
     const auto rect = run.bar->geometry();
     if (pos.x() < rect.left() || pos.x() > rect.right() || pos.y() > rect.bottom())
       continue;
-    const auto first = run.lines.first().block;
-    if (!first.isValid() || !run.lines.last().block.isValid())
+    const auto first = run.lines.first().resolve(page->document());
+    if (!first.isValid() || !run.lines.last().resolve(page->document()).isValid())
       continue;
     const auto box = page->document()->documentLayout()->blockBoundingRect(first);
     if (pos.y() + page->verticalScrollBar()->value() < box.top())
@@ -175,7 +181,7 @@ bool CodeScroll::scrollAt(const QWheelEvent &event) {
         : dx / 120.0 * QApplication::wheelScrollLines() * run.bar->singleStep();
     const int step = int(run.wheelRemainder);
     run.wheelRemainder -= step;
-    run.bar->setValue(run.bar->value() - step);
+    page->viewpoint().scrollCode(run.bar, run.bar->value() - step);
     return true;
   }
   return false;
@@ -186,15 +192,17 @@ void CodeScroll::place() {
     return;
   const auto *layout = page->document()->documentLayout();
   for (const auto &run : runs) {
-    const auto block = run.lines.last().block;
-    if (!block.isValid())
-      continue;
+    const auto block = run.lines.last().resolve(page->document());
+    if (!block.isValid() || !run.bar) continue;
     const auto box = layout->blockBoundingRect(block);
-    if (!block.layout()->lineCount())
+    if (box.isEmpty() || !block.layout()->lineCount()) {
+      run.bar->hide();
       continue;
+    }
     const int x = qRound(box.left() + block.layout()->lineAt(0).x()) -
                   page->horizontalScrollBar()->value();
-    const int y = qRound(box.bottom()) - page->verticalScrollBar()->value();
+    const int y = run.continues ? page->viewport()->height()
+                                : qRound(box.bottom()) - page->verticalScrollBar()->value();
     run.bar->setGeometry(x, y, run.width, BarHeight);
     run.bar->setVisible(run.bar->geometry().intersects(page->viewport()->rect()));
   }
@@ -205,6 +213,14 @@ void CodeScroll::display(const Run &run) {
   // scrollbar. Do not replace the active run in the middle of clipping it.
   QScopedValueRollback<bool> rendering(updating, true);
   QScopedValueRollback<bool> guard(automatic, true);
+  if (windowed) {
+    if (!run.lines.isEmpty() && run.lines.first().row >= 0) {
+      const auto span = fences.span(run.lines.first().row);
+      if (span.valid()) fences.setOffset(span.first, run.bar->value());
+    }
+    if (refreshWindow) refreshWindow();
+    return;
+  }
   const int offset = run.bar->value();
   QTextCursor batch(page->document());
   batch.beginEditBlock();
@@ -226,7 +242,7 @@ void CodeScroll::followCursor() {
   const auto c = page->textCursor();
   for (const auto &run : runs)
     for (const auto &line : run.lines) {
-      if (c.block() != line.block || !line.full->lineCount())
+      if (!run.bar || c.block() != line.resolve(page->document()) || !line.full->lineCount())
         continue;
       const auto full = line.full->lineAt(0);
       if (c.positionInBlock() > full.textLength() || line.revision != c.block().revision()) {
@@ -240,9 +256,9 @@ void CodeScroll::followCursor() {
       const int right = c.atBlockEnd() ? left + 1
           : qCeil(full.cursorToX(line.full->nextCursorPosition(pos)));
       if (left < run.bar->value())
-        run.bar->setValue(left);
+        page->viewpoint().scrollCode(run.bar, left);
       else if (right > run.bar->value() + run.width)
-        run.bar->setValue(qMin(left, right - run.width));
+        page->viewpoint().scrollCode(run.bar, qMin(left, right - run.width));
       return;
     }
 }
@@ -271,7 +287,42 @@ bool CodeScroll::fitsWithoutScroll(const QTextBlock &block) const {
          fitsLine(block, qFloor(block.layout()->lineAt(0).width()) - 2);
 }
 
+QScrollBar *CodeScroll::makeBar() {
+  auto *bar = new CodeScrollBar(Qt::Horizontal, page->viewport());
+  bar->setObjectName("codeScrollBar");
+  bar->setFocusPolicy(Qt::NoFocus);
+  // A child of the text viewport otherwise inherits its I-beam cursor.
+  bar->setCursor(Qt::ArrowCursor);
+  bar->setAttribute(Qt::WA_Hover);
+#ifdef Q_OS_WIN
+  bar->setStyleSheet(
+      "QScrollBar:horizontal { background: palette(alternate-base); margin: 0; }"
+      "QScrollBar::handle:horizontal { background: palette(mid); min-width: 24px; border-radius: 4px; margin: 2px 0; }"
+      "QScrollBar::handle:horizontal:hover { background: palette(highlight); }"
+      "QScrollBar::handle:horizontal:pressed { background: palette(dark); }"
+      "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }"
+      "QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }");
+#endif
+  bar->setSingleStep(24);
+  connect(bar, &QScrollBar::valueChanged, this, [this, bar] {
+    if (!updating)
+      for (const auto &run : runs)
+        if (run.bar == bar) {
+          display(run);
+          break;
+        }
+  });
+  return bar;
+}
+
+void CodeScroll::setBar(Run &run, int longest) {
+  if (!run.bar)
+    run.bar = makeBar();
+  page->viewpoint().sizeCodeTrack(run.bar, run.width, longest - run.width + 1);
+}
+
 void CodeScroll::rebuild(bool enabled) {
+  if (windowed) reset();
   if (updating || (!enabled && runs.isEmpty()))
     return;
   updating = true;
@@ -340,35 +391,7 @@ void CodeScroll::rebuild(bool enabled) {
         run.bar = std::exchange(old.bar, nullptr);
         break;
       }
-    if (!run.bar) {
-      auto *bar = new CodeScrollBar(Qt::Horizontal, page->viewport());
-      bar->setObjectName("codeScrollBar");
-      bar->setFocusPolicy(Qt::NoFocus);
-      // A child of the text viewport otherwise inherits its I-beam cursor.
-      bar->setCursor(Qt::ArrowCursor);
-      bar->setAttribute(Qt::WA_Hover);
-#ifdef Q_OS_WIN
-      bar->setStyleSheet(
-          "QScrollBar:horizontal { background: palette(alternate-base); margin: 0; }"
-          "QScrollBar::handle:horizontal { background: palette(mid); min-width: 24px; border-radius: 4px; margin: 2px 0; }"
-          "QScrollBar::handle:horizontal:hover { background: palette(highlight); }"
-          "QScrollBar::handle:horizontal:pressed { background: palette(dark); }"
-          "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }"
-          "QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }");
-#endif
-      bar->setSingleStep(24);
-      connect(bar, &QScrollBar::valueChanged, this, [this, bar] {
-        if (!updating)
-          for (const auto &run : runs)
-            if (run.bar == bar) {
-              display(run);
-              break;
-            }
-      });
-      run.bar = bar;
-    }
-    run.bar->setPageStep(width);
-    run.bar->setRange(0, longest - width + 1);
+    setBar(run, longest);
     ends.insert(b.blockNumber());
     runs.append(run);
     display(run);
@@ -398,5 +421,225 @@ void CodeScroll::rebuild(bool enabled) {
   updating = false;
   if (std::exchange(pendingFollow, false))
     followCursor();
+  place();
+}
+
+void CodeScroll::beginWindow(bool scroll) {
+  if (windowed && windowScroll == scroll)
+    return;
+  reset();
+  windowed = true;
+  windowScroll = scroll;
+  projectedCount = page->document()->blockCount();
+}
+
+void CodeScroll::changedWindow(int position, int added) {
+  if (!windowScroll) return;
+  const auto *doc = page->document();
+  const int count = doc->blockCount();
+  const int delta = count-std::exchange(projectedCount, count);
+  if (!delta || runs.isEmpty()) return;
+  const auto first = doc->findBlock(position);
+  const auto last = doc->findBlock(qMin(position+added, doc->characterCount()-1));
+  const int a = first.blockNumber(), z = last.blockNumber()+1-delta;
+  // Only window-resident shapes participate. Never resolve a pre-splice
+  // block in the new document, even during a synchronous Qt callback.
+  QScopedValueRollback<bool> guard(updating, true);
+  for (auto &run : runs) {
+    run.lines.removeIf([&](const Line &line) {
+      return !first.isValid() || !last.isValid() || z <= a || (line.row >= a && line.row < z);
+    });
+    for (auto &line : run.lines)
+      if (line.row >= z) line.row += delta;
+  }
+  runs.removeIf([](const Run &run) {
+    if (!run.lines.isEmpty()) return false;
+    if (run.bar) {
+      run.bar->hide();
+      run.bar->deleteLater();
+    }
+    return true;
+  });
+}
+
+namespace {
+// The source rank is a logical identifier. The uncut shape must not
+// refer to a leaf's temporary QTextDocument after Viewpoint evicts that leaf.
+std::shared_ptr<QTextLayout> shapeRow(const QTextBlock &b) {
+  auto *doc = b.document();
+  auto full = std::make_shared<QTextLayout>(b.text(), doc->defaultFont(), doc->documentLayout()->paintDevice());
+  QList<QTextLayout::FormatRange> formats;
+  for (auto it = b.begin(); !it.atEnd(); ++it) {
+    const auto frag = it.fragment();
+    formats.append({frag.position()-b.position(), frag.length(), frag.charFormat()});
+  }
+  full->setFormats(formats);
+  auto opt = doc->defaultTextOption();
+  if (const auto step = b.blockFormat().doubleProperty(LayoutMeta::TabGrid); step > 0)
+    opt.setTabStopDistance(step);
+  opt.setWrapMode(QTextOption::NoWrap);
+  opt.setAlignment(Qt::AlignLeft);
+  full->setTextOption(opt);
+  full->beginLayout();
+  auto line = full->createLine();
+  if (line.isValid()) line.setNumColumns(b.length());
+  full->endLayout();
+  return full;
+}
+}
+
+void CodeScroll::project(QTextDocument &copy, int first, int end, int side, int gutter,
+                         bool overflow, bool shaded, int gap) {
+  if (!windowed || first >= end) return;
+  QScopedValueRollback<bool> guard(updating, true);
+  const auto fill = shaded ? QBrush(QColor("#edf1f6")) : QBrush();
+  auto source = page->document()->findBlockByNumber(first);
+  auto block = copy.begin();
+  while (block.isValid() && source.isValid() && first+block.blockNumber() < end) {
+    if (!Markdown::code(block)) {
+      source = source.next();
+      block = block.next();
+      continue;
+    }
+    const auto head = block;
+    const auto start = source;
+    const bool fromPrevious = Markdown::sameCodeBlock(source.previous(), source);
+    const auto initial = block.blockFormat();
+    auto *table = QTextCursor(block).currentTable();
+    int available = qFloor(copy.textWidth());
+    if (table) {
+      const auto cell = table->cellAt(block.position());
+      const auto sizes = Markdown::widths(table);
+      int space = 0;
+      for (int c = 0; c < cell.columnSpan(); ++c) space += sizes.value(cell.column()+c);
+      if (space > 0) available = space - 2*qCeil(table->format().cellPadding()) - 2;
+    }
+    // A wide centered/right-aligned table can extend the page canvas
+    // to the left. Outside cells this is an inset, not extra code width.
+    const int inset = table ? 0 : qMax(0, available-page->viewport()->width());
+    const auto [left, right] = Rendering::PageColumn{side, inset}.margins(initial, table, gutter);
+    const int width = qMax(1, qFloor(available - left - right - initial.textIndent())-2);
+    QList<Line> lines;
+    int longest = 0;
+    const qreal scale = qMax(0.01, ZoomMeta::factor(&copy));
+    do {
+      if (windowScroll || overflow) {
+        auto full = shapeRow(block);
+        const int advance = full->lineCount() ? qCeil(full->lineAt(0).horizontalAdvance()) : 0;
+        longest = qMax(longest, advance);
+        if (windowScroll) fences.measure(source.blockNumber(), advance/scale);
+        lines.append({{}, std::move(full), source.revision(), source.blockNumber()});
+      }
+      source = source.next();
+      block = block.next();
+    } while (block.isValid() && first+block.blockNumber() < end &&
+             Markdown::sameCodeBlock(block.previous(), block));
+    const bool continues = source.isValid() && Markdown::sameCodeBlock(source.previous(), source);
+    const auto span = fences.span(start.blockNumber());
+    int syntaxState = fences.incomingState(span, start);
+    int offset = 0;
+    bool bar = false;
+    if (windowScroll) {
+      // Only resident runs are held. A fence crossing a band boundary shares
+      // its offset and the widest measured line with both neighbouring bands.
+      const int a = start.blockNumber(), z = a + lines.size();
+      const int key = span.first;
+      if (span.valid()) longest = qMax(longest, qRound(fences.width(span)*scale));
+      auto it = std::find_if(runs.begin(), runs.end(), [&](const Run &run) {
+        if (run.lines.isEmpty()) return false;
+        const int lo = run.lines.first().row, hi = run.lines.last().row+1;
+        if (key >= 0) return lo >= key && lo < span.end;
+        return (lo < z && hi > a) || (fromPrevious && hi == a) || (continues && lo == z);
+      });
+      if (it == runs.end()) {
+        runs.append({{}, nullptr, width});
+        it = runs.end()-1;
+      }
+      auto &run = *it;
+      run.width = width;
+      run.lines.removeIf([&](const Line &line) {
+        const int n = line.row;
+        return (n >= a && n < z) || (!fromPrevious && n < a) || (!continues && n >= z);
+      });
+      auto at = std::lower_bound(run.lines.begin(), run.lines.end(), a,
+              [](const Line &line, int n) { return line.row < n; });
+      int index = int(at - run.lines.begin());
+      for (const auto &line : std::as_const(lines)) run.lines.insert(index++, line);
+      if (index == run.lines.size()) run.continues = continues;
+      if (span.valid() || (!fromPrevious && !continues)) run.longest = 0;
+      run.longest = qMax(longest, run.longest);
+      bar = run.longest > width;
+      if (bar) {
+        const bool fresh = !run.bar;
+        setBar(run, run.longest);
+        if (fresh && span.valid()) page->viewpoint().scrollCode(run.bar, fences.offset(key));
+        offset = run.bar->value();
+      } else if (run.bar) {
+        delete std::exchange(run.bar, nullptr);
+      }
+    }
+    int index = 0;
+    auto logical = start;
+    for (auto b = head; b.isValid() && b != block; b = b.next(), logical = logical.next(), ++index) {
+      auto f = b.blockFormat();
+      f.setBackground(fill);
+      f.setNonBreakableLines(overflow);
+      f.setLeftMargin(left);
+      f.setRightMargin(overflow && longest > width && !table ? 0 : right);
+      if (f.boolProperty(LayoutMeta::ScrollTabs)) {
+        f.clearProperty(LayoutMeta::ScrollTabs);
+        f.clearProperty(QTextFormat::TabPositions);
+      }
+      const bool reserve = bar && b.next() == block && !continues;
+      const int extra = reserve ? BarHeight : 0;
+      if (!table) {
+        f.setTopMargin(b == head && !fromPrevious ? gap : 0);
+        f.setBottomMargin((b.next() == block && !continues ? gap : 0) + extra);
+      } else {
+        f.setBottomMargin(qMax(0., f.bottomMargin()-f.intProperty(LayoutMeta::ScrollGap)) + extra);
+      }
+      if (reserve) f.setProperty(LayoutMeta::ScrollGap, BarHeight);
+      else f.clearProperty(LayoutMeta::ScrollGap);
+      if (f != b.blockFormat()) QTextCursor(b).setBlockFormat(f);
+      // Syntax colors belong to this projection only. The rank prefix
+      // supplies any multiline comment opened outside the resident band.
+      auto ink = fences.ink(logical, syntaxState);
+      if (!ink.isEmpty()) {
+        ink.append(b.layout()->formats());
+        b.layout()->setFormats(ink);
+      }
+      if (bar && lines[index].full->lineCount())
+        clipLine(b, *lines[index].full, offset, width);
+    }
+  }
+}
+
+void CodeScroll::retainWindow(int first, int end) {
+  if (!windowScroll) return;
+  // A bar's own valueChanged can synchronously reproject the viewport.
+  // Never destroy the sender in its callback. Paint will finish that pass.
+  pendingRetire = updating;
+  if (updating || runs.isEmpty()) return;
+  QScopedValueRollback<bool> guard(updating, true);
+  for (auto &run : runs) {
+    run.lines.removeIf([&](const Line &line) {
+      return line.row < first || line.row >= end || !Markdown::code(line.resolve(page->document()));
+    });
+    if (!run.lines.isEmpty()) {
+      const auto last = run.lines.last().resolve(page->document());
+      run.continues = Markdown::sameCodeBlock(last, last.next());
+    }
+  }
+  runs.removeIf([](const Run &run) {
+    if (!run.lines.isEmpty()) return false;
+    delete run.bar;
+    return true;
+  });
+}
+
+void CodeScroll::finishWindow(int first, int end) {
+  if (!windowed || updating) return;
+  if (pendingRetire) retainWindow(first, end);
+  if (std::exchange(pendingFollow, false)) followCursor();
   place();
 }

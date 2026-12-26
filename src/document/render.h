@@ -8,8 +8,22 @@ namespace Rendering {
 // transaction, writable source reference or callback to publish changes.
 /* 禁止扩大底层class: class Render的权利，如果你遇到一个bug，应当和用户讨论并在高层的函数中修复 */
 class Render : private SourceAccess::ReadOnly<QString> {
+  friend class Viewpoint;
 public:
-  explicit Render(const QString &text) : SourceAccess::ReadOnly<QString>(text) {}
+  struct Object {
+    int position, length;
+    QTextImageFormat format;
+  };
+private:
+  const QList<Object> objects_;
+  explicit Render(const QString &row, QList<Object> objects)
+      : SourceAccess::ReadOnly<QString>(row), objects_(std::move(objects)) {}
+protected:
+  // An overlay without a frame has no right to any document content.
+  Render() : SourceAccess::ReadOnly<QString>(QString()) {}
+public:
+  const QList<Object> &objects() const & { return objects_; }
+  const QList<Object> &objects() const && = delete;
   using SourceAccess::ReadOnly<QString>::read;
 
   // Operate on copies. Authored properties remain separate from view overrides.
@@ -72,7 +86,7 @@ public:
   }
 
 protected:
-  explicit Overlay(Layer layer) : Render(QString()), layer_(layer) {}
+  explicit Overlay(Layer layer) : layer_(layer) {}
 
 private:
   const Layer layer_;
@@ -92,6 +106,10 @@ static_assert(std::is_base_of_v<Render, Overlay> &&
               !SourceAccess::canCommit<Render, QString> &&
               !SourceAccess::canCommit<Overlay, QString> &&
               !std::is_assignable_v<Render &, QString> &&
-              !std::is_convertible_v<QString, Render>,
+              std::is_same_v<decltype(std::declval<Render &>().objects()), const QList<Render::Object> &> &&
+              !std::is_constructible_v<Render, QString> &&
+              !std::is_constructible_v<Render, QString, QList<Render::Object>> &&
+              !std::is_constructible_v<Render, const QTextDocument *> &&
+              !std::is_constructible_v<Render, QTextBlock>,
               "Rendering and overlays require explicit immutable snapshots");
 } // namespace Rendering

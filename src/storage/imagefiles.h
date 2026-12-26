@@ -4,6 +4,8 @@
 #include <QFileSystemWatcher>
 #include <QImage>
 #include <QSet>
+#include <QScopedValueRollback>
+#include <QTextDocument>
 #include <QTextImageFormat>
 #include <QTimer>
 
@@ -12,7 +14,24 @@
 class DocumentImages : public QObject, public QTextObjectInterface {
   Q_OBJECT
   Q_INTERFACES(QTextObjectInterface)
-  QCache<QString, QImage> scaled{16 * 1024}; // KiB per document
+public:
+  // Keyed by block, source image identity and device pixel size. The view
+  // owns screen pixels. Standalone output has its own independent budget.
+  using Pixels = QCache<QPair<int, QString>, QImage>;
+  template<class Paint> static void paintWith(const QTextDocument *doc, Pixels &pixels, Paint paint) {
+    auto *handler = dynamic_cast<DocumentImages *>(
+        doc->documentLayout()->handlerForObject(QTextFormat::ImageObject));
+    if (!handler) {
+      paint();
+      return;
+    }
+    QScopedValueRollback<Pixels *> scope(handler->screen, &pixels);
+    paint();
+  }
+
+private:
+  Pixels output{16 * 1024};
+  Pixels *screen = nullptr;
 
 protected:
   QTextObjectInterface *native;

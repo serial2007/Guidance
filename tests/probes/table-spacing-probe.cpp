@@ -24,18 +24,25 @@ int run(int argc, char **argv) {
       break;
   auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
   check(editor && page, "editor");
+  const double requestedDpr = qEnvironmentVariable("GUIDANCE_TEST_DPR").toDouble();
+  check(!requestedDpr || qFuzzyCompare(requestedDpr, page->viewport()->devicePixelRatioF()),
+        "unexpected screen scale");
   const QString table = "|阶段|工作|周期|\n|---|---|---|\n|a|b|c|";
   const QString math = R"($$KCM_{\mathrm{run}}[p][j]=\omega^{16p2^{5j}}\bmod q,\qquad j=0,\ldots,11$$)";
   auto borders = [&] {
     app.processEvents();
     const auto image = page->viewport()->grab().toImage();
     QList<int> rows;
+    bool insideRule = false;
     for (int y = 0; y < image.height(); ++y) {
       int dark = 0;
       for (int x = 0; x < image.width(); ++x)
         dark += qGray(image.pixel(x, y)) < 100;
-      if (dark > image.width() / 2)
+      // One border may occupy several adjacent device pixels.
+      const bool rule = dark > image.width() / 2;
+      if (rule && !insideRule)
         rows.append(qRound(y / image.devicePixelRatio()));
+      insideRule = rule;
     }
     check(!rows.isEmpty(), "painted table borders");
     return rows;

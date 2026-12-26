@@ -12,6 +12,7 @@ template<class T> static T *widget(NotebookWindow &window) {
     if (auto *p = dynamic_cast<T *>(w))
       return p;
   qFatal("missing widget");
+  Q_UNREACHABLE();
 }
 
 int run(int argc, char **argv) {
@@ -40,8 +41,8 @@ int run(int argc, char **argv) {
     c.setPosition(9);
     c.setPosition(3, QTextCursor::KeepAnchor);
     view->setTextCursor(c);
-    view->verticalScrollBar()->setValue(top);
-    view->horizontalScrollBar()->setValue(left);
+    view->viewpoint().scrollTo(top);
+    view->viewpoint().scrollAcross(left);
     app.processEvents();
     const auto saved = editor->viewPosition();
     check(saved.top == top && saved.left == left && saved.first > 9, "scroll away from reverse selection");
@@ -110,7 +111,7 @@ int run(int argc, char **argv) {
     auto *editor = open(window);
     editor->showSource(true);
     app.processEvents();
-    raw = position(editor, widget<QMarkdownTextEdit>(window), 68, 93);
+    raw = position(editor, widget<MarkdownSourceEdit>(window), 68, 93);
     check(window.close(), "close source");
   }
   {

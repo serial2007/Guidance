@@ -310,16 +310,24 @@ inline bool fitRun(QTextCharFormat &format, const Metrics &metrics, bool wide) {
   return true;
 }
 
+// Qt measures source paragraphs before their syntax formats are ready.
+// Provisional rows use a single face. Only rendered runs should ask the
+// platform for missing glyphs, after the wide-cell font has been chosen.
+enum class Fallback { Inherit, Resolve };
+
 // Script boundaries need not coincide with syntax or emphasis boundaries.
 template <typename GetFormat, typename SetFormat>
-void formatRuns(const QString &text, const Metrics &metrics, GetFormat get, SetFormat set) {
+void formatRuns(const QString &text, const Metrics &metrics, GetFormat get, SetFormat set,
+                Fallback fallback = Fallback::Inherit) {
   for (const auto &run : runs(text)) {
     for (int start = run.start; start < run.start + run.length;) {
       auto format = get(start);
       int end = start + 1;
       while (end < run.start + run.length && get(end) == format)
         ++end;
-      if (fitRun(format, metrics, run.wide))
+      if (fallback == Fallback::Resolve && !format.hasProperty(QTextFormat::FontStyleStrategy))
+        format.setFontStyleStrategy(QFont::PreferDefault);
+      if (fitRun(format, metrics, run.wide) || fallback == Fallback::Resolve)
         set(start, end - start, format);
       start = end;
     }

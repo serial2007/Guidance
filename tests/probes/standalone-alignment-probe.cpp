@@ -36,6 +36,7 @@ int run(int argc, char **argv) {
       if (a->text() == name || a->objectName() == name)
         return a;
     qFatal("missing action %s", qPrintable(name));
+    Q_UNREACHABLE();
   };
   auto *toggle = action("centerStandaloneObjects");
   check(toggle->isChecked(), "default on");
@@ -46,7 +47,13 @@ int run(int argc, char **argv) {
     auto *t = table();
     const auto frame = page->document()->documentLayout()->frameBoundingRect(t);
     const auto x = frame.left() - t->format().cellPadding() - 1.5 - page->horizontalScrollBar()->value();
-    const auto width = t->format().width().rawValue() + 4;
+    // Pure Markdown retains a percentage on the logical table. Resolve it
+    // against the same 45 px margins as the rendered grid, then also verify
+    // the far edge via the right-aligned final cell.
+    const auto width = t->format().width().value(page->viewport()->width() - 2*45 - 4) + 4;
+    const auto right = page->cursorRect(t->cellAt(0,1).lastCursorPosition()).x();
+    if (qAbs(right + t->format().cellPadding() + 1.5 - (x + width)) > 3)
+      qFatal("grid content ends at %d, expected outer edge %g", right, x + width);
     const auto expected = alignment == Qt::AlignLeft ? 45. :
         alignment == Qt::AlignRight ? page->viewport()->width() - width - 45 : (page->viewport()->width() - width) / 2.;
     if (qAbs(x - expected) > 3)
@@ -148,6 +155,86 @@ int run(int argc, char **argv) {
   editor->setPureMarkdownMode(false);
   checkImage(Qt::AlignRight);
   checkTable(Qt::AlignRight);
+  // A display object occupying a cell follows the column alignment, not
+  // the independent-page default. Check both image edges against text.
+  const auto cellMath = QStringLiteral("| Left | Right |\n|:---|---:|\n| $$a+b$$ | $$c+d$$ |");
+  editor->loadFile(cellMath, {});
+  pump();
+  auto *mathTable = table();
+  for (const int side : {45, 0, 61}) {
+    page->setSideLayout(0, side);
+    pump();
+    check(Markdown::columnAlignment(mathTable) == "LR", "formula changed column alignment");
+    for (int c : {0, 1}) {
+      const auto cell = mathTable->cellAt(1, c);
+      auto formula = cell.firstCursorPosition();
+      check(formula.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor) &&
+            formula.charFormat().boolProperty(FormulaMeta::Display), "display formula in table");
+      const auto frame = page->formulaFrame(formula.selectionStart(), formula.charFormat().toImageFormat());
+      const auto header = mathTable->cellAt(0, c);
+      const auto edge = page->cursorRect(c ? header.lastCursorPosition() : header.firstCursorPosition()).left();
+      check(!frame.isEmpty() && qAbs((c ? frame.right() : frame.left()) - edge) <= 2, "formula ignored column");
+    }
+  }
+  check(editor->currentMarkdown() == cellMath, "view added formula column markup");
+  // A pasted block has never owned screen margins. Its indent or gutter
+  // must stay fixed relative to the column, even when padding becomes zero.
+  for (const auto &snippet : QStringList{"ordinary", "## heading", "- unordered\n- another",
+           "1. ordered\n2. next", "- [ ] task", "> quoted", "```cpp\nint i=0;\nint j=1;\n```",
+           "<ruby>今日<rt>きょう</rt></ruby>の一日", pic, "$$\na+b=x\n$$",
+           "| A | B |\n|---|---|\n| abc | def |", "first\n\nsecond"}) {
+    editor->loadFile("before\n\n## end", {});
+    editor->setPureMarkdownMode(false);
+    page->setSideLayout(0, 45);
+    page->setFocus();
+    pump();
+    QTextCursor at(page->document()->begin());
+    at.movePosition(QTextCursor::EndOfBlock);
+    editor->setEditingCursor(at);
+    QTest::keyClick(page, Qt::Key_Return);
+    pump();
+    check(page->textCursor().block().text().isEmpty() && page->cursorRect().left() == 45,
+          "new empty paragraph outside column");
+    QApplication::clipboard()->setText(snippet);
+    page->pasteMarkdown();
+    pump();
+    const auto finish = page->document()->find("end").block();
+    check(finish.isValid() && finish.blockFormat().headingLevel() == 2, "paste displaced heading");
+    auto first = page->document()->begin().next();
+    while (first.isValid() && first != finish && first.text().isEmpty()) first = first.next();
+    check(first.isValid() && first != finish, "missing pasted content");
+    const bool object = first.text() == QString(QChar::ObjectReplacementCharacter);
+    const bool cell = QTextCursor(first).currentTable() != nullptr;
+    const auto text = page->document()->toRawText();
+    int indent = -1;
+    for (const int side : {45, 0, 61}) {
+      page->setSideLayout(0, side);
+      pump();
+      const auto column = page->textColumn();
+      const auto start = page->cursorRect(QTextCursor(first));
+      check(column.left() == side && page->cursorRect(QTextCursor(finish)).left() == side &&
+            !start.isEmpty() && page->document()->toRawText() == text, "column or neighbour moved");
+      if (object) {
+        QTextCursor last(first);
+        last.movePosition(QTextCursor::EndOfBlock);
+        const auto right = page->cursorRect(last);
+        check(right.left() > start.left() && qAbs(start.left() + right.left() - column.left() -
+            column.right() - 1) <= 3, "pasted standalone object not centered");
+      } else {
+        const int extra = start.left() - column.left();
+        if (indent < 0) indent = extra;
+        check(extra >= 0 && extra == indent, "paste inherited stale view margins");
+        if (cell)
+          check(extra > 0 && extra < 20, "cell inherited the page margin twice");
+        else if (first.textList() || first.blockFormat().intProperty(QTextFormat::BlockQuoteLevel))
+          check(extra > 0, "list or quote lost its indentation");
+        else if (!Markdown::code(first))
+          check(extra == 0, "ordinary text or heading outside column");
+      }
+    }
+  }
+  editor->loadFile(QString::fromUtf8(saved), {});
+  action("保存")->trigger();
   check(w.close(), "close");
   return 0;
 }

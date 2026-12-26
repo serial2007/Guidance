@@ -6,9 +6,210 @@
 namespace markdown_file_mode_probe {
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
 static void wait(int ms){for(int i=0;i<ms/25;i++){QThread::msleep(25);QApplication::processEvents();}}
+
+static void checkFenceWindows(Editor *editor, MarkdownSourceEdit *src) {
+  // The complete reference keeps both ends and one interior repetition.
+  // Jump into the middle first so no previously painted opener is available.
+  QString large, referenceText;
+  struct Target { int row, reference; };
+  QList<Target> targets;
+  QList<int> unseen;
+  int longRow = 0, shortRow = 0;
+  auto fixed = [&](const QString &s) {
+    large += s;
+    referenceText += s;
+    longRow += s.count('\n');
+    shortRow += s.count('\n');
+  };
+  auto run = [&](const QString &opener, const QString &line, const QString &end) {
+    const Target start{longRow, shortRow};
+    fixed(opener);
+    constexpr int copies = 2048;
+    targets.append({longRow + copies/2, shortRow+1});
+    targets.append(start);
+    unseen.append(longRow + copies/4);
+    large += line.repeated(copies);
+    referenceText += line.repeated(3);
+    longRow += copies;
+    shortRow += 3;
+    if (!end.isEmpty()) {
+      targets.append({longRow, shortRow});
+      fixed(end);
+      targets.append({longRow-2, shortRow-2});
+    }
+  };
+  run("````cpp\n/* begin\n", "int one;\n", "*/\n````\n# After ticks\n\n");
+  run("~~~~~cpp\n", "int two;\n", "~~~~~~\n# After tildes\n\n");
+  // Native-only language, including an open comment across the jump.
+  // Reopening the same marker without a language must reset its state.
+  run("~~~forth\n/*\n", "dup 1 +\n", "*/\n~~~\n# Native end\n\n");
+  run("~~~\n", "dup 1 +\n", "~~~\n# Plain end\n\n");
+  run("````cpp\n", "int open;\n", {});
+  targets.append({longRow-1, shortRow-1});
+
+  QPlainTextEdit reference;
+  reference.setFont(src->font());
+  reference.setPlainText(referenceText);
+  MarkdownHighlighter syntax(reference.document());
+  syntax.setSourceContrast(true);
+  syntax.refreshTextFormats(src->font().pointSizeF());
+  syntax.rehighlight();
+
+  LayoutTrace::Sample work;
+  QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+  editor->loadFile(large, {});
+  auto *doc = src->document();
+  req(editor->inSource() && src->syntaxWindow() && doc->blockCount() == longRow+1,
+      "long named or native-only fences disabled syntax windows");
+  for (const auto &target : std::as_const(targets)) {
+    src->viewpoint().scrollTo(qMax(0, target.row-3));
+    QApplication::processEvents();
+    src->viewport()->repaint();
+    const auto visible = src->viewpoint().visibleBlocks();
+    const auto actual = doc->findBlockByNumber(target.row);
+    const auto expected = reference.document()->findBlockByNumber(target.reference);
+    // Prism uses a fresh generation number for each independent scan.
+    const bool sameState = actual.userState() == expected.userState() ||
+                           (actual.userState() >= 600 && expected.userState() >= 600);
+    if (!visible.contains(target.row) || !sameState || actual.text() != expected.text() ||
+        actual.layout()->formats() != expected.layout()->formats())
+      qFatal("source fence row %d differs from full row %d (states %d/%d)",
+             target.row, target.reference, actual.userState(), expected.userState());
+    req(work.highlightRows < 512 && src->syntaxWindow(), "source jump replayed a fence");
+    work.highlightRows = 0;
+    for (int n : std::as_const(unseen)) {
+      const auto block = doc->findBlockByNumber(n);
+      req(block.userState() == MarkdownHighlighter::NoState && !block.userData() &&
+          block.layout()->formats().isEmpty(), "a jump highlighted an unseen code row");
+    }
+  }
+  req(editor->currentMarkdown() == large && !editor->hasPendingEdits(),
+      "syntax projection changed source or dirtied the file");
+}
+
+static void checkFileViewChoice(bool global) {
+  QTemporaryDir root;
+  const auto a = root.filePath("ModeA.md"), b = root.filePath("ModeB.md"), c = root.filePath("ModeC.md");
+  const auto index = root.filePath("notebook.json");
+  const QByteArray initial = "# Original\r\n\r\n__keep__  spaces\r\n";
+  const QByteArray changed = "# Reloaded\r\n\r\n__keep__  spaces\r\n";
+  const QByteArray styled = "<span style=\"color:#326499\">Styled</span>\r\n";
+  req(MdStore::writeBytes(a, initial) && MdStore::writeBytes(b, initial) &&
+      MdStore::writeBytes(c, styled), "write independent mode fixtures");
+  preferences().setValue("pureMarkdown", global);
+  {
+    NotebookWindow book(root.path());
+    req(book.start(), "start mode notebook");
+    Tree *tree = nullptr;
+    Branch *branch = nullptr;
+    for (auto *item : book.findChildren<QTreeWidget *>()) {
+      if (auto *t = dynamic_cast<Tree *>(item)) tree = t;
+      if (auto *t = dynamic_cast<Branch *>(item)) branch = t;
+    }
+    req(tree && branch, "notebook views");
+    auto *owner = new Entry(tree->invisibleRootItem(), "Book");
+    auto *leaf = new Entry(nullptr, "ModeEntry");
+    branch->appendEntry(owner, leaf);
+    tree->setCurrentItem(owner);
+    branch->selectItem(leaf);
+    book.findChild<QTextEdit *>()->insertPlainText("Notebook text");
+    req(book.close(), "save mode notebook");
+  }
+  RecentFiles(preferences(), index).visitFile(c, index);
+  RecentFiles(preferences(), index).visitFile(b, index);
+  NotebookWindow file(root.path(), a);
+  req(file.start(), "start mode file");
+  file.resize(1450, 780);
+  file.show();
+  QApplication::processEvents();
+  auto *page = dynamic_cast<WritingPage *>(file.findChild<QTextEdit *>());
+  auto *src = file.findChild<QMarkdownTextEdit *>();
+  auto *mode = file.findChild<QToolButton *>("markdownModeButton");
+  auto *recent = file.findChild<QToolButton *>("recentFilesButton");
+  req(page && src && mode && recent, "file controls");
+  auto action = [&](const QString &name) -> QAction * {
+    for (auto *item : file.findChildren<QAction *>())
+      if (item->text() == name) return item;
+    req(false, "missing file action");
+    return nullptr;
+  };
+  auto verify = [&](bool pure, const char *where) {
+    QApplication::processEvents();
+    req(page->pureMarkdown == pure && action("Markdown")->isChecked() == pure &&
+        mode->text() == (pure ? "Markdown" : "默认视图"), where);
+    req(preferences().value("pureMarkdown").toBool() == global, "file changed the notebook view preference");
+  };
+  auto click = [&](Qt::MouseButton button, bool pure) {
+    req(mode->isVisible() && mode->isEnabled(), "file view button unavailable");
+    QTest::mouseClick(mode, button);
+    verify(pure, "status bar and active view disagree");
+  };
+  auto bytes = [](const QString &path, const QByteArray &expected) {
+    QByteArray data;
+    req(MdStore::readBytes(path, data) && data == expected, "display choice rewrote file bytes");
+  };
+  auto visit = [&](const QString &label) {
+    recent->click();
+    QApplication::processEvents();
+    auto target = page->document()->find(label);
+    req(!target.isNull(), "missing recent page target");
+    target.setPosition(target.selectionStart()+1);
+    const auto pt = page->cursorRect(target).center();
+    req(!page->anchorAt(pt).isEmpty(), "recent page target has no link");
+    QTest::mouseClick(page->viewport(), Qt::LeftButton, {}, pt);
+    QApplication::processEvents();
+  };
+  verify(true, "plain file did not choose Markdown");
+  click(Qt::LeftButton, false);
+  action("源码")->trigger();
+  QApplication::processEvents();
+  req(src->isVisible(), "mode test opens source");
+  const auto selected = src->document()->find("keep");
+  src->setTextCursor(selected);
+  click(Qt::RightButton, true);
+  click(Qt::LeftButton, false);
+  req(src->isVisible() && src->textCursor().selectedText() == "keep", "mode reset the active source");
+  action("源码")->trigger();
+  action("保存")->trigger();
+  bytes(a, initial);
+  action("只读模式")->trigger();
+  req(page->isReadOnly(), "enter file read-only");
+  click(Qt::LeftButton, true);
+  click(Qt::RightButton, false);
+  req(page->isReadOnly() && MdStore::writeBytes(a, changed), "external edit while read-only");
+  action("只读模式")->trigger();
+  verify(false, "reloading the same file lost the selected view");
+  req(!page->isReadOnly() && page->toPlainText().contains("Reloaded"), "file was not reloaded");
+  recent->click();
+  QApplication::processEvents();
+  click(Qt::LeftButton, true);
+  recent->click();
+  verify(false, "recent page changed the current file view");
+  req(page->toPlainText().contains("Reloaded"), "recent page did not return to file A");
+  visit("ModeB.md");
+  verify(true, "file B inherited the manual choice for A");
+  req(file.windowTitle().contains("ModeB.md"), "open file B from recent");
+  visit("ModeC.md");
+  verify(false, "styled file did not choose default view");
+  click(Qt::RightButton, true);
+  action("保存")->trigger();
+  bytes(c, styled);
+  visit("ModeEntry");
+  verify(global, "returning to the notebook lost its preference");
+  req(page->toPlainText().contains("Notebook text"), "recent entry did not open");
+  bytes(a, changed);
+  bytes(b, initial);
+  req(file.close(), "close file mode fixture");
+}
+
 int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  preferences().setValue("autoSave",true);preferences().setValue("undoLimit",50);
+ const auto priorView = preferences().value("pureMarkdown");
+ checkFileViewChoice(true);
+ checkFileViewChoice(false);
+ if (priorView.isValid()) preferences().setValue("pureMarkdown", priorView);
+ else preferences().remove("pureMarkdown");
  {
    const auto path=data.filePath("long.md");
    const auto body=QStringLiteral("# Long\r\n") + QStringLiteral("alpha 中文\r\n").repeated(10000) +
@@ -17,10 +218,12 @@ int run(int argc,char**argv){
    NotebookWindow file(data.path(),path);
    req(file.start(),"open long source");
    file.show();
-   auto *src=file.findChild<QMarkdownTextEdit*>();
+   auto *src=dynamic_cast<MarkdownSourceEdit *>(file.findChild<QMarkdownTextEdit*>());
    Editor *editor=nullptr;
    for(auto *w:file.findChildren<QWidget*>())if((editor=dynamic_cast<Editor*>(w)))break;
-   req(editor && editor->inSource() && src->document()->blockCount()==10005,"all lines editable on open");
+   req(editor && !editor->inSource() && editor->currentMarkdown()==body,"length preserves body view and source");
+   editor->showSource(true);
+   req(editor->inSource() && src->document()->blockCount()==10005,"all lines editable on explicit switch");
    auto *tree=file.findChild<QTreeWidget*>("headingOutline");
    req(tree && tree->topLevelItemCount()==2 && tree->topLevelItem(1)->text(0)=="End",
        "outline ready before highlighting reaches the tail, ignoring headings in fences");
@@ -38,8 +241,18 @@ int run(int argc,char**argv){
    expected.insert(body.indexOf("alpha")+4999*QStringLiteral("alpha 中文\r\n").size(),"X\r\nY");
    QFile saved(path);
    req(saved.open(QIODevice::ReadOnly) && saved.readAll()==expected.toUtf8(),"preserve all lines and CRLF");
-   req(QTest::qWaitFor([&]{return MarkdownHighlighter::isHeading(doc->lastBlock().userState());},10000),
-       "highlight reaches tail after earlier insertions");
+   auto *raw=dynamic_cast<MarkdownSourceEdit *>(src);
+   app.processEvents();
+   const auto unseen=doc->findBlockByNumber(7500);
+   req(raw && raw->syntaxWindow() && unseen.layout()->formats().isEmpty() &&
+       doc->lastBlock().layout()->formats().isEmpty(),"saving did not paint through the tail");
+   src->viewpoint().scrollTo(src->verticalScrollBar()->maximum()-5);
+   app.processEvents();
+   src->viewport()->repaint();
+   req(raw->viewpoint().visibleBlocks().contains(doc->lastBlock().blockNumber()) &&
+       MarkdownHighlighter::isHeading(doc->lastBlock().userState()) &&
+       !doc->lastBlock().layout()->formats().isEmpty() && unseen.layout()->formats().isEmpty(),
+       "first visible tail frame restores the edited heading without visiting the gap");
    req(!file.windowTitle().contains('*') && editor->currentMarkdown()==expected,"highlight is not an edit");
    auto range=QTextCursor(doc->findBlockByNumber(5000));
    range.setPosition(doc->findBlockByNumber(5003).position(),QTextCursor::KeepAnchor);
@@ -61,6 +274,8 @@ int run(int argc,char**argv){
    editor->loadFile("# small",{});
    wait(50);
    req(!editor->inSource() && page->toPlainText()=="small","replace pending large file with normal preview");
+   editor->showSource(true);
+   checkFenceWindows(editor, raw);
    req(file.close(),"close long source");
  }
  for (const auto &name : QStringList{"笔记.txt","debug.LOG","README","config.ini","main.cpp"}) {

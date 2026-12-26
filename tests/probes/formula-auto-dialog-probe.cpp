@@ -41,6 +41,98 @@ int run(int argc,char**argv){
  req(edit && edit->isVisible(),"editor opened on cancel test");
  QTest::keyClick(edit, Qt::Key_Escape);
  req(page->toPlainText().isEmpty() && !page->history.canUndo(),"cancel leaves no placeholder or undo");
+
+ // Verify the actual object and its two carets, including the first frame
+ // after accepting a draft. The logical block need not own screen margins.
+ auto flush = [&] { for (int i = 0; i < 3; ++i) app.processEvents(); };
+ const QString heading = "741.3 输入输出与进程调度";
+ const QString tex = "dsdsdsdsmdmdmddmdmd";
+ auto object = [&] {
+   const auto found = page->document()->find(QString(QChar::ObjectReplacementCharacter));
+   req(!found.isNull() && found.charFormat().boolProperty(FormulaMeta::Display) &&
+       found.charFormat().stringProperty(FormulaMeta::Source) == tex, "standalone formula");
+   return found;
+ };
+ auto aligned = [&](Qt::Alignment alignment, const char *stage) {
+   const auto found = object();
+   const auto frame = page->formulaFrame(found.selectionStart(), found.charFormat().toImageFormat());
+   const auto area = page->textColumn();
+   QTextCursor left(found.block()), right(found.block());
+   right.movePosition(QTextCursor::EndOfBlock);
+   const auto a = page->cursorRect(left), b = page->cursorRect(right);
+   const qreal x = area.left() + (area.width() - frame.width()) *
+       (alignment == Qt::AlignLeft ? 0. : alignment == Qt::AlignRight ? 1. : .5);
+   if (frame.isEmpty() || !frame.intersects(QRectF(page->viewport()->rect())) ||
+       qAbs(frame.left() - x) > 2 || qAbs(a.left() - frame.left()) > 1 ||
+       qAbs(b.left() - frame.right()) > 2 || a.top() != b.top()) {
+     qWarning() << stage << "column" << area << "formula" << frame << "expected" << x << "carets" << a << b;
+     qFatal("standalone formula outside its column or inconsistent carets");
+   }
+ };
+ auto *percent = d.findChild<QLineEdit *>("zoomPercent");
+ req(percent, "zoom control");
+ for (const bool longBody : {false, true}) {
+   QTest::mouseDClick(percent, Qt::LeftButton);
+   QTest::keyClicks(percent, longBody ? "161" : "100");
+   QTest::keyClick(percent, Qt::Key_Return);
+   flush();
+   const auto source = QStringLiteral("颇长的普通正文，包含 CPU 和 DMA 等内容。\n\n").repeated(longBody ? 180 : 0) +
+       "previous\n\n## " + heading + "\n\nfollowing";
+   for (const QString &label : QStringList{"", "两端对齐", "左对齐", "右对齐", "居中"}) {
+     const bool typed = label.isEmpty();
+     const bool afterHeading = label == "居中";
+     const auto expected = label == "左对齐" ? Qt::AlignLeft :
+                           label == "右对齐" ? Qt::AlignRight : Qt::AlignHCenter;
+     auto load = [&](const QString &md) {
+       ed->loadFile(md, {});
+       ed->setPureMarkdownMode(typed);
+       page->setSideLayout(0, 45);
+       page->setFocus();
+       flush();
+     };
+     load(source);
+     auto cursor = page->document()->find(heading);
+     req(!cursor.isNull(), "heading before formula insertion");
+     cursor = QTextCursor(afterHeading ? cursor.block() : cursor.block().previous());
+     cursor.movePosition(QTextCursor::EndOfBlock);
+     ed->setEditingCursor(cursor);
+     page->alignToViewportCenter(cursor);
+     flush();
+     QTest::keyClick(page, Qt::Key_Return);
+     flush();
+     req(page->textCursor().block().text().isEmpty() &&
+         qAbs(page->cursorRect().left() - page->textColumn().left()) <= 1, "new paragraph margin");
+     if (typed) {
+       QTest::keyClicks(page, "$$");
+     } else {
+       auto *align = findAction(d.findChild<QToolBar *>("formatToolbar"), label);
+       req(align && align->isEnabled(), "explicit alignment");
+       align->trigger();
+       disp->trigger();
+     }
+     flush();
+     req(edit->isVisible(), "display input before or after heading");
+     QTest::keyClicks(edit, tex);
+     if (typed) QTest::keyClicks(edit, "$$");
+     else QTest::keyClick(edit, Qt::Key_Return, Qt::ControlModifier);
+     aligned(expected, "immediate");
+     flush();
+     page->viewport()->grab();
+     aligned(expected, "painted");
+     const auto version = ed->fileVersion();
+     req(!ed->hasPendingEdits(), "display formula still pending after save");
+     const auto saved = version.text();
+     req(!typed || !saved.contains("text-align:"), "default display alignment leaked to Markdown");
+     load(saved);
+     const auto reopened = object();
+     page->alignToViewportCenter(reopened);
+     flush();
+     aligned(expected, "reopened");
+     const auto title = page->document()->find(heading).block();
+     req(title.blockFormat().headingLevel() == 2 &&
+         (afterHeading ? title.next() : title.previous()) == reopened.block(), "heading displaced by formula");
+   }
+ }
  std::cerr<<"ok\n";return 0;
 }
 } // namespace formula_auto_dialog_probe

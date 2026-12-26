@@ -13,10 +13,19 @@ int run(int argc,char**argv){
  NotebookWindow d(dir);d.start();d.resize(1200,400);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
  auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());req(ed&&page,"widgets");
+  auto displayed=[&](int pos) {
+    QTextCursor at(page->document());
+    at.setPosition(pos);
+    at.setPosition(pos+1,QTextCursor::KeepAnchor);
+    const auto cf=page->viewpoint().displayFormat(at);
+    req(FormulaMeta::isFormula(cf) && cf.stringProperty(FormulaMeta::Source)==
+        at.charFormat().stringProperty(FormulaMeta::Source),"displayed formula matches body");
+    return cf.toImageFormat();
+  };
  ed->load(QStringLiteral("年的新生个体的数量为： $n = 0.9 \\cdot \\min(K_F, 2.5K_M)$\n"),"");page->reflowLayout();app.processEvents();
  for(auto b=page->document()->begin();b.isValid();b=b.next()){
   if(auto*l=b.layout()){auto ln=l->lineAt(0);std::cerr<<"line h="<<ln.height()<<" asc="<<ln.ascent()<<" desc="<<ln.descent()<<" y="<<ln.y()<<"\n";}
-  for(auto it=b.begin();!it.atEnd();++it){auto cf=it.fragment().charFormat();if(FormulaMeta::isFormula(cf)){auto im=cf.toImageFormat();int fp=it.fragment().position();QTextCursor ca(page->document()),cb(page->document());ca.setPosition(fp);cb.setPosition(fp+1);QRect r1=page->cursorRect(ca),r2=page->cursorRect(cb);QRect r(r1.left(),r1.top(),r2.left()-r1.left(),r1.height());std::cerr<<"formula src="<<cf.property(FormulaMeta::Source).toString().toStdString()<<" img="<<im.width()<<"x"<<im.height()<<" rect="<<r.x()<<","<<r.y()<<","<<r.width()<<"x"<<r.height()<<" padT="<<cf.property(FormulaMeta::InlinePadTop).toDouble()<<" padB="<<cf.property(FormulaMeta::InlinePadBottom).toDouble()<<" desc="<<cf.property(FormulaMeta::DescentFraction).toDouble()<<" h10="<<cf.property(FormulaMeta::HeightAt10).toDouble()<<" valign="<<int(cf.verticalAlignment())<<"\n";}}
+  for(auto it=b.begin();!it.atEnd();++it){auto cf=it.fragment().charFormat();if(FormulaMeta::isFormula(cf)){int fp=it.fragment().position();auto im=displayed(fp);cf=im;QTextCursor ca(page->document()),cb(page->document());ca.setPosition(fp);cb.setPosition(fp+1);QRect r1=page->cursorRect(ca),r2=page->cursorRect(cb);QRect r(r1.left(),r1.top(),r2.left()-r1.left(),r1.height());std::cerr<<"formula src="<<cf.property(FormulaMeta::Source).toString().toStdString()<<" img="<<im.width()<<"x"<<im.height()<<" rect="<<r.x()<<","<<r.y()<<","<<r.width()<<"x"<<r.height()<<" padT="<<cf.property(FormulaMeta::InlinePadTop).toDouble()<<" padB="<<cf.property(FormulaMeta::InlinePadBottom).toDouble()<<" desc="<<cf.property(FormulaMeta::DescentFraction).toDouble()<<" h10="<<cf.property(FormulaMeta::HeightAt10).toDouble()<<" valign="<<int(cf.verticalAlignment())<<"\n";}}
  }
  QImage img(page->viewport()->size(),QImage::Format_ARGB32);img.fill(Qt::white);QPainter p(&img);page->viewport()->render(&p);p.end();img.save("build/tmp/inline-formula-align.png");
  page->grab().save("build/tmp/inline-formula-align-grab.png");
@@ -35,7 +44,7 @@ $$)";
   for(auto it=block.begin();!it.atEnd();++it) {
     auto frag=it.fragment();
     if(!FormulaMeta::isFormula(frag.charFormat())) continue;
-    req(frag.charFormat().hasProperty(FormulaMeta::InlinePadTop),"mixed math uses text baseline");
+    req(displayed(frag.position()).hasProperty(FormulaMeta::InlinePadTop),"mixed math uses text baseline");
     positions.append(frag.position());
   }
   req(positions.size()==2,"both formulas in same paragraph");
@@ -46,7 +55,7 @@ $$)";
     return c;
   };
   auto drag=[&](int pos,bool clickFirst,bool allowed) {
-    auto old=cursor(pos+1).charFormat().toImageFormat();
+    auto old=displayed(pos);
     auto r=page->cursorRect(cursor(pos));
     QPoint edge(r.x()+qRound(old.width())-2,r.center().y());
     if(clickFirst)
@@ -55,7 +64,7 @@ $$)";
     QTest::mouseMove(page->viewport(),edge+QPoint(36,0));
     QTest::mouseRelease(page->viewport(),Qt::LeftButton,Qt::NoModifier,edge+QPoint(36,0));
     app.processEvents();
-    auto after=cursor(pos+1).charFormat().toImageFormat();
+    auto after=displayed(pos);
     req(allowed ? after.width()>old.width()+10 : old==after,"resize requires clicked formula and editable styling");
   };
   for(int pos:positions) drag(pos,true,false);
@@ -100,7 +109,7 @@ $$)";
     const auto position=formula.selectionStart();
     auto measure=[&] {
       app.processEvents();
-      auto cf=cursor(position+1).charFormat().toImageFormat();
+      auto cf=displayed(position);
       const auto frame=page->formulaFrame(position,cf);
       const auto h=cf.doubleProperty(FormulaMeta::HeightAt10);
       const auto base=cf.doubleProperty(FormulaMeta::InlinePadTop)+h*(1-cf.doubleProperty(FormulaMeta::DescentFraction));

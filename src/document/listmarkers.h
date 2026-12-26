@@ -5,6 +5,18 @@
 
 namespace ListMarkers {
 using Format = QTextListFormat;
+// Nested lists interrupt block numbers, but each QTextList stores its own
+// items in document order. Never scan from item zero to find the ordinal.
+inline int rank(const QTextList *list, const QTextBlock &block) {
+  if (!list || !block.isValid() || list != block.textList()) return -1;
+  int first = 0, end = list->count();
+  while (first < end) {
+    const int middle = first + (end-first)/2;
+    if (list->item(middle).position() < block.position()) first = middle+1;
+    else end = middle;
+  }
+  return first < list->count() && list->item(first) == block ? first : -1;
+}
 inline QString orderedPattern() {
   return QStringLiteral(R"((?:[0-9]{1,9}[.)、．）]|\([0-9]{1,9}\)|（[0-9]{1,9}）|[a-zA-Z][.)]))");
 }
@@ -95,7 +107,7 @@ inline void restore(QTextDocument *doc, const QString &token, const QList<Format
       prev = prev.previous();
     auto *list = prev.isValid() ? prev.textList() : nullptr;
     if (list && sameStyle(list->format(), f) &&
-        start(f) == start(list->format()) + list->itemNumber(prev) + 1)
+        start(f) == start(list->format()) + rank(list, prev) + 1)
       list->add(c.block());
     else
       c.createList(f);

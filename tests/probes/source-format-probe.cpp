@@ -29,7 +29,7 @@ int run(int argc, char **argv) {
     if ((ed = dynamic_cast<Editor *>(w)))
       break;
   auto *page = dynamic_cast<WritingPage *>(d.findChild<QTextEdit *>());
-  auto *src = d.findChild<QMarkdownTextEdit *>();
+  auto *src = dynamic_cast<MarkdownSourceEdit *>(d.findChild<QMarkdownTextEdit *>());
   auto action = [&](const QString &name) -> QAction * {
     for (auto *a : d.findChildren<QAction *>())
       if (a->text() == name && !a->menu())
@@ -210,7 +210,7 @@ int run(int argc, char **argv) {
     src->moveCursor(QTextCursor::End);
     app.processEvents();
     check(vertical->isVisible(), "source scrollbar stays visible even for empty files");
-    vertical->setValue(vertical->maximum());
+    src->viewpoint().scrollTo(vertical->maximum());
     app.processEvents();
     const auto lastLine = src->cursorRect();
     check(lastLine.top() >= 0 && lastLine.top() <= src->document()->documentMargin() + 1,

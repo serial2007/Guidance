@@ -34,8 +34,9 @@ void DocumentImages::drawObject(QPainter *p, const QRectF &rect, QTextDocument *
     native->drawObject(p, rect, doc, pos, format);
   } else if (Rendering::Render::downsample(pixels.width(), pixels.height(), image.width(), image.height())) {
     // Bilinear sampling alone misses thin strokes on large reductions.
-    const auto key = QStringLiteral("%1:%2:%3").arg(image.cacheKey())
-                         .arg(pixels.width()).arg(pixels.height());
+    auto &scaled = screen ? *screen : output;
+    const auto key = qMakePair(screen ? doc->findBlock(pos).blockNumber() : -1,
+        QStringLiteral("%1:%2:%3").arg(image.cacheKey()).arg(pixels.width()).arg(pixels.height()));
     if (auto *cached = scaled.object(key)) {
       p->drawImage(rect, *cached);
     } else {

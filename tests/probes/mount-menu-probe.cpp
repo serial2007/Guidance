@@ -11,6 +11,7 @@ static QAction *find(QMenu *menu, const QString &label) {
     if (a->text() == label)
       return a;
   qFatal("missing menu item %s", qPrintable(label));
+  Q_UNREACHABLE();
 }
 // Use real menu actions, the non-native directory chooser and confirmation
 // dialogs. A failed move must leave both the page and its write lock intact.

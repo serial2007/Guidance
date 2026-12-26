@@ -101,11 +101,15 @@ int run(int argc,char**argv){
     return qMakePair(xs,ys);
   };
   auto drag=[&](QPoint pos,QPoint delta) {
+    LayoutTrace::Sample trace;
+    QScopedValueRollback<LayoutTrace::Sample *> guard(LayoutTrace::current, &trace);
     QTest::mousePress(view,Qt::LeftButton,Qt::NoModifier,pos);
     QTest::mouseMove(view,pos+delta/2);
     QTest::mouseMove(view,pos+delta);
     QTest::mouseRelease(view,Qt::LeftButton,Qt::NoModifier,pos+delta);
     app.processEvents();
+    if (page->viewpoint().windowed())
+      req(!trace.clones && !trace.partitions, "drag did not copy or reindex the document");
   };
   left->trigger(); // Keep the near edge fixed for this drag sequence.
   fill->trigger();
@@ -131,6 +135,12 @@ int run(int argc,char**argv){
   drag({x,tall.second.last()},{0,18});
   auto taller=grid();
   req(taller.second[2]==tall.second[2] && taller.second.last()==tall.second.last()+18,"last row only");
+  page->undoWithCursor();
+  select();
+  req(grid()==tall,"one undo for the entire last-row drag");
+  page->redoWithCursor();
+  select();
+  req(grid()==taller,"redo restores only the last row padding");
   fit->trigger();
   auto compact=grid();
   req(compact.first.last()<narrow.first.last() && Markdown::widths(t)[1]>Markdown::widths(t)[0],"content fit");
@@ -230,7 +240,7 @@ int run(int argc,char**argv){
      const double end=x+tableWidth(t);
      req(qAbs(align==center ? x+end-view->width() : align==right ? end-view->width()+56 : x-56)<=4,
          "overflow anchored to selected alignment");
-     horizontal->setValue(horizontal->maximum());
+     page->viewpoint().scrollAcross(horizontal->maximum());
      req(origin+tableWidth(t)-horizontal->value()<=view->width()+2,"rightmost column reachable");
    }
    ed->load("| A | B | C |\n|---|---|---|\n| a | b | c |\n| d | e | f |",{});

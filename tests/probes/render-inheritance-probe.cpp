@@ -175,7 +175,9 @@ int run(int argc, char **argv) {
         qFatal("lost partial CSS paragraphs");
       for (auto b = doc->begin(); b.isValid(); b = b.next()) {
         const int mask = b.blockNumber();
-        auto f = LayoutMeta::logicalSpacing(b.blockFormat());
+        if (page->viewpoint().windowed() && !page->viewpoint().visibleBlocks().contains(mask))
+          page->alignToViewportTop(QTextCursor(b), 20);
+        auto f = LayoutMeta::logicalSpacing(page->viewpoint().displayBlockFormat(b));
         const qreal values[] = {LayoutMeta::baseLeft(f), LayoutMeta::baseRight(f), f.textIndent(),
                                 f.topMargin(), f.bottomMargin()};
         for (int i = 0; i < names.size(); ++i) {
@@ -421,13 +423,15 @@ int run(int argc, char **argv) {
     office->fontDefaultsChanged();
     app.processEvents();
     auto *doc = page->document();
-    const auto zoom = ZoomMeta::factor(doc);
+    const auto zoom = page->viewpoint().displayZoom();
     for (const auto *word : {"plain", "heavy", "mono", "中文", "link", "pinned", "item", "quote", "cell", "code", "heading"}) {
       const auto hit = doc->find(word);
-      const auto f = hit.charFormat();
+      if (page->viewpoint().windowed() && !page->viewpoint().visibleBlocks().contains(hit.blockNumber()))
+        page->alignToViewportTop(hit, 20);
+      const auto f = page->viewpoint().displayFormat(hit);
       const auto expected = QString(word) == "pinned" ? 12. : points * guidanceHeadingScale(hit.blockFormat().headingLevel());
       const double actual = f.hasProperty(MonoMeta::BasePointSize) ? f.doubleProperty(MonoMeta::BasePointSize) :
-                            f.font().resolve(doc->defaultFont()).pointSizeF() / zoom;
+                            f.font().resolve(page->viewpoint().displayFont()).pointSizeF() / zoom;
       if (hit.isNull() || qAbs(actual - expected) > 0.01)
         qFatal("%s inherited %g instead of %g", word, actual, expected);
     }
@@ -440,7 +444,12 @@ int run(int argc, char **argv) {
         const auto name = f.stringProperty(FormulaMeta::Source);
         const bool inherit = name == "u" || name == "y";
         const auto expected = inherit ? points * guidanceHeadingScale(b.blockFormat().headingLevel()) : 12.;
-        if (qAbs(f.doubleProperty(FormulaMeta::FontSize) - expected) > 0.01 ||
+        QTextCursor at(b);
+        at.setPosition(it.fragment().position());
+        if (page->viewpoint().windowed() && !page->viewpoint().visibleBlocks().contains(b.blockNumber()))
+          page->alignToViewportTop(at, 20);
+        const auto shown = page->viewpoint().windowed() ? page->viewpoint().displayFormat(at) : f;
+        if (qAbs(shown.doubleProperty(FormulaMeta::FontSize) - expected) > 0.01 ||
             f.boolProperty(FontMeta::AutoSize) != inherit)
           qFatal("formula %s lost size ownership", qPrintable(name));
         ++formulas;

@@ -51,10 +51,10 @@ int run(int argc,char**argv){
   app.processEvents();
   auto checkSizes = [&] {
     auto *doc = page->document();
-    const auto bodySize = doc->defaultFont().pointSizeF();
+    const auto bodySize = page->viewpoint().displayFont().pointSizeF();
     req(bodySize > 11, "zoomed");
-    req(qAbs(doc->find("One").charFormat().fontPointSize() - 2 * bodySize) < 0.01 &&
-        qAbs(doc->find("Two").charFormat().fontPointSize() - 1.6 * bodySize) < 0.01,
+    req(qAbs(page->viewpoint().displayFormat(doc->find("One")).fontPointSize() - 2 * bodySize) < 0.01 &&
+        qAbs(page->viewpoint().displayFormat(doc->find("Two")).fontPointSize() - 1.6 * bodySize) < 0.01,
         "each heading inherits its own level");
     req(!doc->find("正文").charFormat().hasProperty(QTextFormat::FontPointSize) &&
         !doc->find("列表").charFormat().hasProperty(ZoomMeta::PointSize) &&
@@ -98,7 +98,7 @@ int run(int argc,char**argv){
   auto checkSpecial = [&] {
     app.processEvents();
     auto *doc = page->document();
-    const double body = doc->defaultFont().pointSizeF();
+    const double body = page->viewpoint().displayFont().pointSizeF();
     int formulas = 0;
     for (auto b = doc->begin(); b.isValid(); b = b.next())
       for (auto it = b.begin(); !it.atEnd(); ++it) {
@@ -106,13 +106,17 @@ int run(int argc,char**argv){
         if (!FormulaMeta::isFormula(f))
           continue;
         ++formulas;
-        req(qAbs(FormulaMeta::displayFontSize(f, ZoomMeta::factor(doc)) -
+        QTextCursor at(b);
+        at.setPosition(it.fragment().position());
+        const auto shown = page->viewpoint().windowed() ? page->viewpoint().displayFormat(at) : f;
+        req(f.boolProperty(FontMeta::AutoSize) && FormulaMeta::isFormula(shown), "formula retains size inheritance");
+        req(qAbs(FormulaMeta::displayFontSize(shown, page->viewpoint().displayZoom()) -
                  (b.blockFormat().headingLevel() ? 1.6 : 1.0) * body) < 0.01, "formula inherits block size");
       }
     req(formulas == 2, "both formulas");
-    req(qAbs(doc->find("abc").charFormat().fontPointSize() - 1.6 * body) < 0.01,
+    req(qAbs(page->viewpoint().displayFormat(doc->find("abc")).fontPointSize() - 1.6 * body) < 0.01,
         "inline code follows heading");
-    const auto blockSize = doc->find("code").charFormat().fontPointSize();
+    const auto blockSize = page->viewpoint().displayFormat(doc->find("code")).fontPointSize();
     req(blockSize == 0 || qAbs(blockSize - body) < 0.01, "fenced code follows body");
     req(!Markdown::write(doc).contains("font-size:"), "dialog resets selection sizes");
   };
@@ -155,7 +159,7 @@ int run(int argc,char**argv){
   page->setFocus();
   req(QTest::qWaitFor([&]{ return page->hasFocus(); }), "active keyboard window");
   QTest::keyClick(page, Qt::Key_0, Qt::ControlModifier);
-  req(qFuzzyCompare(ZoomMeta::factor(page->document()), 1.0), "reset before setting sizes");
+  req(qFuzzyCompare(page->viewpoint().displayZoom(), 1.0), "reset before setting sizes");
   page->setTextCursor(page->document()->find("粗体"));
   choose("24");
   page->setTextCursor(page->document()->find("第二段"));
@@ -165,7 +169,7 @@ int run(int argc,char**argv){
   selection.setPosition(page->document()->find("第二段").selectionEnd(), QTextCursor::KeepAnchor);
   page->setTextCursor(selection);
   QTest::keyClick(page, Qt::Key_C, Qt::ControlModifier);
-  const auto copyZoom = ZoomMeta::factor(page->document());
+  const auto copyZoom = page->viewpoint().displayZoom();
   ed->load("替换这里。", {});
   QTest::keyClick(page, Qt::Key_Plus, Qt::ControlModifier);
   page->setTextCursor(page->document()->find("这里"));
@@ -173,13 +177,13 @@ int run(int argc,char**argv){
   auto pastedSizes = [&] {
     app.processEvents();
     auto *doc = page->document();
-    const auto zoom = ZoomMeta::factor(doc);
+    const auto zoom = page->viewpoint().displayZoom();
     req(zoom > copyZoom && copyZoom > 1 && doc->find("粗体").charFormat().fontWeight() >= QFont::Bold,
         "zoomed rich paste");
     auto verify = [&](const QString &text, double pt) {
       const auto f = doc->find(text).charFormat();
       req(qAbs(ZoomMeta::basePointSize(f) - pt) < 0.01, "paste preserves explicit size");
-      req(qAbs(f.fontPointSize() - pt * zoom) < 0.01, "pasted size uses destination zoom");
+      req(qAbs(page->viewpoint().displayFormat(doc->find(text)).fontPointSize() - pt * zoom) < 0.01, "pasted size uses destination zoom");
     };
     verify("粗体", 24);
     verify("第二段", 13.5);

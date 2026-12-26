@@ -56,9 +56,9 @@ int run(int argc, char **argv) {
   auto singleLineRange = [&] {
     // Even a one-line page can scroll its top padding away. The last
     // line should reach the top edge without disappearing above it.
-    vertical->setValue(vertical->maximum());
+    page->viewpoint().scrollTo(vertical->maximum());
     const auto line = page->cursorRect(QTextCursor(page->document()));
-    vertical->setValue(0);
+    page->viewpoint().scrollTo(0);
     return vertical->isVisible() && line.top() <= 1 && line.bottom() >= 0;
   };
   check(singleLineRange(), "empty page reserves scrollbar");
@@ -67,6 +67,38 @@ int run(int argc, char **argv) {
         "overflow keeps body width");
   load("short");
   check(singleLineRange() && page->viewport()->width() == viewportWidth, "short page keeps body width");
+  // A matched empty fence needs a real insertion point, including when
+  // the closer is longer or the opening marker is indented.
+  for (const auto &fence : {QStringLiteral("```cpp\n```"),
+                            QStringLiteral("~~~cpp\n~~~~  "),
+                            QStringLiteral(" ````cpp\n ````  "),
+                            QStringLiteral(" ````cpp\n ````\t"),
+                            QStringLiteral("   ~~~~\n   ~~~~~")}) {
+    const auto text = "Before.\n\n" + fence + "\n\nAfter.";
+    load(text);
+    const auto before = page->document()->find("Before.").block();
+    const auto after = page->document()->find("After.").block();
+    const auto empty = before.next();
+    check(before.isValid() && after.isValid() && !Markdown::code(before) && !Markdown::code(after) &&
+              empty.isValid() && empty.next() == after && Markdown::code(empty) && empty.text().isEmpty() &&
+              ed->currentMarkdown() == text,
+          "empty fence lost its code row or changed its neighbours");
+    page->setTextCursor(QTextCursor(empty));
+    QTest::keyClick(page, Qt::Key_X);
+    check(page->textCursor().block().text() == "x" && Markdown::code(page->textCursor().block()),
+          "empty fence rejected input");
+    page->undoWithCursor();
+    check(before.next().text().isEmpty() && Markdown::code(before.next()) && ed->currentMarkdown() == text,
+          "undo changed empty fence spelling");
+  }
+  for (const auto &marker : {QStringLiteral("```"), QStringLiteral("~~~~")}) {
+    const auto text = "Before.\n\n" + marker + "cpp\nint alpha;\n" + marker + "\t\n\nAfter.";
+    load(text);
+    const auto code = page->document()->find("int alpha;").block();
+    check(code.isValid() && Markdown::code(code) && code.next().text() == "After." &&
+              !Markdown::code(code.next()) && ed->currentMarkdown() == text,
+          "a tab after the closing fence leaked into the rendered code");
+  }
   const QString longLine = "start " + QString("abc中文123 ").repeated(40) + "end";
   const QString md = "```cpp\n" + longLine + "\nshort\n```\n";
   const QString overflow = "不换行（允许超出留白）";
@@ -118,6 +150,48 @@ int run(int argc, char **argv) {
               page->textCursor().blockNumber() == 4, "right margin exits from middle line");
   }
   trigger("自动换行");
+  // Mixed fallback fonts have different ascent, descent and leading.
+  // Inspect every device row across the joins, including the narrow dirty
+  // region exposed by a small scroll, not just the centre of a blank row.
+  ed->load(QStringLiteral("## 2. 数据与权限\n\n~~~text\n"
+                          "      Document 私有原文、逻辑格式、修订号\n"
+                          "         │ 只读快照             ▲\n"
+                          "         ▼                      │ 唯一写入口\n"
+                          "  Style 解析各属性来源       Edit 提交授权修改\n"
+                          "         │                      ▲\n"
+                          "         ▼                      │ 文档坐标\n"
+                          "  Render 的区块索引 ⟶ 当前帧几何 ⟶ 命中测试、IME、选区\n"
+                          "                    │\n"
+                          "                    └─→ 文字、图片、公式、注音绘制\n~~~\n\n结束"), "");
+  page->setSideLayout(0, 45);
+  const auto codeStart = page->document()->begin().next();
+  const auto codeEnd = page->document()->findBlockByNumber(codeStart.blockNumber()+8);
+  check(Markdown::sameCodeBlock(codeStart, codeEnd), "mixed diagram parsed");
+  auto solidDiagram = [&] {
+    app.processEvents();
+    const auto shot = page->viewport()->grab().toImage();
+    const auto scale = shot.devicePixelRatio();
+    const int x = qRound((page->cursorRect(QTextCursor(codeStart)).x()+3)*scale);
+    const int first = qMax(0, qRound(page->cursorRect(QTextCursor(codeStart)).center().y()*scale));
+    const int last = qMin(shot.height()-1, qRound(page->cursorRect(QTextCursor(codeEnd)).center().y()*scale));
+    check(last > first && x > 0 && x < shot.width(), "diagram intersects viewport");
+    for (int y = first; y <= last; ++y) {
+      if (shot.pixelColor(x,y) != QColor("#edf1f6"))
+        qCritical() << "shading gap" << x << y << shot.pixelColor(x,y) << scale;
+      check(shot.pixelColor(x,y) == QColor("#edf1f6"), "mixed code background is continuous");
+    }
+  };
+  solidDiagram();
+  for (int i = 0; i < 5; ++i) {
+    trigger("放大");
+    page->viewpoint().scrollTo(13+i);
+    solidDiagram();
+  }
+  for (int i = 0; i < 5; ++i) {
+    trigger("缩小");
+    solidDiagram();
+  }
+  page->viewpoint().scrollTo(0);
   for (bool block : {true, false}) {
     for (int step = 0; step < 4; ++step) {
       load(block ? "```cpp\nabc\n```\n" : "`abc`");
@@ -412,6 +486,47 @@ int run(int argc, char **argv) {
     const int oldY = vertical->value();
     wheel(overCode, {-1, -24}, {-1, -120});
     check(bars().first()->value() == 20 && vertical->value() > oldY, "vertical wheel stays on page");
+    if (!qEnvironmentVariableIsSet("GUIDANCE_WINDOWED_EDIT") ||
+        qEnvironmentVariableIntValue("GUIDANCE_WINDOWED_EDIT") == 1) {
+      auto *doc = page->document();
+      QPointer<QAbstractTextDocumentLayout> layout = doc->documentLayout();
+      const auto original = page->toPlainText();
+      check(page->viewpoint().windowed(), "long fence uses resident code bands");
+      LayoutTrace::Sample work;
+      QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+      page->alignToViewportTop(QTextCursor(doc->lastBlock()), page->viewport()->height()/2);
+      app.processEvents();
+      page->viewport()->grab();
+      check(bars().size() == 1 && bars().first()->isVisible() && bars().first()->value() == 20,
+            "jump to the end of a fence retains its distant maximum width and offset");
+      bars().first()->setValue(47);
+      page->alignToViewportTop(QTextCursor(doc->begin()), 0);
+      app.processEvents();
+      page->viewport()->grab();
+      check(bars().size() == 1 && bars().first()->value() == 47 && !bars().first()->isVisible() &&
+            layout && layout == doc->documentLayout() && page->viewpoint().windowed() &&
+            !work.partitions && !work.clones && page->toPlainText() == original && !page->history.canUndo(),
+            "horizontal movement stays local and never mutates the document");
+    }
+  }
+  if (!qEnvironmentVariableIsSet("GUIDANCE_WINDOWED_EDIT") ||
+      qEnvironmentVariableIntValue("GUIDANCE_WINDOWED_EDIT") == 1) {
+    // A centered grid can move the page origin hundreds of pixels to the
+    // right. That extra canvas must not enlarge an unrelated code scroller.
+    load("~~~text\n" + longLine + "\n~~~\n\n| 宽表 |\n|---|\n|" +
+         QString("甲乙").repeated(180) + "|\n\n" + QString("following paragraph\n").repeated(32));
+    check(page->viewpoint().windowed() && bars().size() == 1, "mixed table/code view");
+    const int initialWidth = bars().first()->width();
+    const int initialOffset = bars().first()->geometry().left()-page->textColumn().left();
+    trigger("缩小过宽表格");
+    page->viewport()->grab();
+    check(page->horizontalScrollBar()->maximum() > 0 && bars().size() == 1 &&
+          page->textColumn().left() + page->horizontalScrollBar()->value() > page->viewport()->width()/2,
+          "natural table creates a wider centered canvas");
+    check(bars().first()->width() == initialWidth &&
+          bars().first()->geometry().left()-page->textColumn().left() == initialOffset,
+          "wide table changed the adjacent code width or indent");
+    trigger("缩小过宽表格");
   }
   const QString cell = "<pre><code class=\"language-cpp\">" + longLine + "</code></pre>";
   load("|" + cell + "|" + cell + "|\n|---|---|\n");
@@ -437,26 +552,88 @@ int run(int argc, char **argv) {
   load(big);
   auto *doc = page->document();
   auto middle = doc->findBlockByNumber(1600);
-  auto color = [](QTextBlock b) {
-    for (const auto &r : b.layout()->formats())
+  auto lineInk = [](const QList<QTextLayout::FormatRange> &ranges) {
+    for (const auto &r : ranges)
       if (r.start == 0 && r.format.boolProperty(CodeSyntax::SyntaxInk))
         return r.format.foreground().color();
     return QColor();
   };
-  check(QTest::qWaitFor([&] { return color(doc->lastBlock()).isValid(); }, 5000),
-        "large native fence reaches last line");
-  const auto normalInk = color(middle.next());
+  auto color = [&](QTextBlock b) {
+    return lineInk(b.layout()->formats());
+  };
+  auto visibleInk = [&](const QTextBlock &row) {
+    // Let the preceding edit finish its own caret/viewport adjustment.
+    app.processEvents();
+    page->alignToViewportTop(QTextCursor(row),page->viewport()->height()/2);
+    app.processEvents();
+    const auto visible = page->viewpoint().visibleBlocks();
+    if (!visible.contains(row.blockNumber()) || !row.layout()->lineCount())
+      qFatal("jump to code row %d projected [%d,%d), lines %d", row.blockNumber(), visible.first,
+             visible.end, row.layout()->lineCount());
+    return color(row);
+  };
+  const bool projected = page->viewpoint().windowed();
+  auto checkUnseen = [&] {
+    const auto untouched = doc->findBlockByNumber(800);
+    check(untouched.userData() == nullptr && untouched.userState() == -1 &&
+          !page->viewpoint().visibleBlocks().contains(800), "offscreen row retained lexer data");
+  };
+  if (!projected)
+    check(QTest::qWaitFor([&] { return color(doc->lastBlock()).isValid(); }, 5000),
+          "large native fence reaches last line");
+  const auto normalInk = projected ? visibleInk(middle) : color(middle.next());
   check(!page->history.canUndo() && normalInk.isValid(), "syntax does not create edits");
+  if (projected) {
+    check(visibleInk(doc->lastBlock()) == normalInk && visibleInk(middle) == normalInk,
+          "projected syntax lost after a jump");
+    checkUnseen();
+  }
   auto edit = QTextCursor(middle);
+  const int editY = projected ? page->cursorRect(edit).top() : 0;
+  const int editScroll = vertical->value();
   edit.insertText("/*");
-  check(QTest::qWaitFor([&] { return color(doc->lastBlock()) != normalInk; }, 5000) &&
-        color(middle.next()).isValid() && color(middle.next()) != normalInk,
-        "multiline comment changes following lines");
+  if (projected) {
+    // Qt can merge distant highlighting damage into the insertion notice.
+    // Check before visibleInk deliberately jumps to the next line.
+    auto sameScreenRow = [&] {
+      return page->viewpoint().visibleBlocks().contains(middle.blockNumber()) &&
+             middle.layout()->lineCount() > 0 && vertical->value() == editScroll &&
+             qAbs(page->cursorRect(edit).top() - editY) <= 1;
+    };
+    check(sameScreenRow(), "editing a code row jumped to a different viewport");
+    check(color(middle) != normalInk, "edited characters retained stale syntax");
+    app.processEvents();
+    check(sameScreenRow(), "code row moved on the first frame after editing");
+    const auto comment = visibleInk(middle.next());
+    check(comment.isValid() && comment != normalInk && visibleInk(doc->lastBlock()) == comment,
+          "jump bypassed the earlier multiline comment");
+    checkUnseen();
+  } else {
+    check(QTest::qWaitFor([&] { return color(doc->lastBlock()) != normalInk; }, 5000) &&
+          color(middle.next()).isValid() && color(middle.next()) != normalInk,
+          "multiline comment changes following lines");
+  }
   page->undoWithCursor();
-  check(QTest::qWaitFor([&] { return color(doc->lastBlock()) == normalInk; }, 5000) &&
+  check((projected ? visibleInk(doc->lastBlock()) == normalInk :
+         QTest::qWaitFor([&] { return color(doc->lastBlock()) == normalInk; }, 5000)) &&
         !page->history.canUndo(), "undo restores lexer state");
+  // Undo can replace the entire frame and reuse an old QTextBlock handle
+  // for a different logical row. Resolve the paste target afresh.
+  middle = doc->findBlockByNumber(1600);
+  check(middle.text() == "int value = 123; // 中文", "undo lost original code row");
   edit = QTextCursor(middle);
+  page->setTextCursor(edit);
   edit.insertText("/*\n注释\n*/\n");
+  middle = doc->findBlockByNumber(1600);
+  check(middle.text() == "/*" && middle.next().text() == "注释" && middle.next().next().text() == "*/" &&
+        middle.next().next().next().text() == "int value = 123; // 中文" &&
+        !page->textCursor().hasSelection() && page->textCursor().blockNumber() == 1603,
+        "multiline paste moved the caret or changed the wrong code rows");
+  if (projected) {
+    check(visibleInk(doc->lastBlock()) == normalInk, "closed comment still reached tail");
+    visibleInk(middle.next());
+    checkUnseen();
+  }
   check(QTest::qWaitFor([&] { return color(middle.next()).isValid() &&
         color(middle.next()) != normalInk && color(middle.next().next().next()) == normalInk; }),
         "pasted comment closes before existing text");
@@ -465,6 +642,120 @@ int run(int argc, char **argv) {
   QTest::qWait(40);
   check(page->toPlainText() == "ordinary" && page->document()->begin().layout()->formats().isEmpty(),
         "discard queued native work on document switch");
+  if (!qEnvironmentVariableIsSet("GUIDANCE_WINDOWED_EDIT") ||
+      qEnvironmentVariableIntValue("GUIDANCE_WINDOWED_EDIT") == 1) {
+    load("~~~text\n" + longLine + "\n" + longLine.left(150) + "\n" +
+         QString("short\n").repeated(240) + "~~~\n");
+    auto *body = page->document();
+    auto &index = page->codeScroll.fences;
+    check(page->viewpoint().windowed() && index.longest() == 242 && bars().size() == 1,
+          "mounted fence and initial maximum");
+    const int wideMax = bars().first()->maximum();
+    auto range = [&](int row, int start, int end) {
+      const auto span = index.span(row);
+      check(span.first == start && span.end == end, "edited fence boundaries");
+    };
+    range(240, 0, 242);
+    page->alignToViewportTop(QTextCursor(body->lastBlock()), page->viewport()->height()/2);
+    app.processEvents();
+    page->viewport()->grab();
+    check(bars().size() == 1 && bars().first()->maximum() == wideMax,
+          "a far band knows the measured maximum");
+    QTextCursor cut(body);
+    cut.setPosition(body->findBlockByNumber(1).position(), QTextCursor::KeepAnchor);
+    cut.removeSelectedText();
+    QTest::qWait(45);
+    page->viewport()->grab();
+    range(230, 0, 241);
+    check(index.longest() == 241 && bars().size() == 1 && bars().first()->maximum() < wideMax,
+          "deleting the widest line shrinks a distant scrollbar");
+    page->undoWithCursor();
+    app.processEvents();
+    page->alignToViewportTop(QTextCursor(body->begin()), 0);
+    page->viewport()->grab();
+    range(230, 0, 242);
+    check(bars().size() == 1 && bars().first()->maximum() == wideMax, "undo restores width");
+    const auto divided = body->findBlockByNumber(100);
+    QTextCursor divide(divided);
+    auto style = divided.blockFormat();
+    style.clearProperty(QTextFormat::BlockCodeLanguage);
+    style.clearProperty(QTextFormat::BlockCodeFence);
+    divide.setBlockFormat(style);
+    QTest::qWait(35);
+    range(99, 0, 100);
+    range(101, 101, 242);
+    check(!index.span(100).valid() && index.longest() == 141, "split and renumber");
+    page->undoWithCursor();
+    app.processEvents();
+    range(101, 0, 242);
+    check(index.longest() == 242, "undo joins both sides");
+    load(QString("ordinary paragraph\n").repeated(600) +
+         "~~~cpp\nint small = 0;\nint other = 1;\n~~~\n\nseparator\n\n" + big);
+    body = page->document();
+    const auto shortLine = body->find("int small").block();
+    const auto farLine = body->findBlockByNumber(body->blockCount()-100);
+    check(body->lastBlock().userState() == -1 && !body->lastBlock().userData(),
+          "unseen long fence was pre-highlighted");
+    LayoutTrace::Sample trace;
+    QScopedValueRollback<LayoutTrace::Sample *> guard(LayoutTrace::current, &trace);
+    QTextCursor(body->begin()).insertText("more ");
+    QTest::qWait(100);
+    check(!trace.highlightRows && !trace.lexerRows, "ordinary edit touched a code lexer");
+    QTextCursor(farLine).insertText("static ");
+    QTest::qWait(100);
+    check(!trace.lexerRows && !trace.highlightRows && !farLine.userData(),
+          "invisible long fence edit started a background scan");
+    const auto previous = trace.lexerRows;
+    QTextCursor(shortLine).insertText("static ");
+    check(QTest::qWaitFor([&] { return trace.highlightRows > 0; }, 1000) &&
+          trace.highlightRows == 2 && trace.lexerRows == previous,
+          "short fence timer does not scan other fences or prose");
+    check(visibleInk(farLine).isValid() && trace.lexerRows > 0 && trace.lexerRows < 512,
+          "jump to edited line must only lex the projected band");
+    QTextCursor create(body->findBlockByNumber(40));
+    auto plain = create.blockFormat();
+    auto code = plain;
+    code.setProperty(QTextFormat::BlockCodeLanguage, "cpp");
+    create.setBlockFormat(code);
+    range(40, 40, 41);
+    create.setBlockFormat(plain);
+    check(!index.span(40).valid(), "new fence removed without stale numbering");
+    check(!trace.partitions && !trace.clones, "code edits rebuilt the whole document");
+
+    // A prose-only import has no fence index. Paste 1024 rows of 64 units
+    // (including separators), then cross the lexer limit by seven units.
+    load(QString("first\n\n").repeated(400));
+    auto at = page->textCursor();
+    at.movePosition(QTextCursor::End);
+    page->setTextCursor(at);
+    const auto codeRow = QString("int x = 1; // ").leftJustified(63, 'a') + '\n';
+    check(page->insertTextAsMarkdown("```cpp\n" + codeRow.repeated(512) + "static " +
+                                     codeRow.repeated(512) + "```\n", true), "paste first long fence");
+    app.processEvents();
+    const int target = page->document()->find("static int x").blockNumber();
+    auto pasted = [&] { return page->document()->findBlockByNumber(target); };
+    auto longSyntax = [&] {
+      const auto run = index.span(target);
+      return run.valid() && run.end-run.first == 1024 &&
+             index.incomingState(run, pasted()) == MarkdownHighlighter::CodeCpp;
+    };
+    auto shortSyntax = [&] {
+      const auto run = index.span(target);
+      const auto b = pasted();
+      return run.valid() && run.end-run.first == 1024 && index.incomingState(run, b) < 0 &&
+             b.text().startsWith("int x") && b.begin().fragment().charFormat().hasProperty(QTextFormat::ForegroundBrush);
+    };
+    check(longSyntax() && visibleInk(pasted()).isValid(), "first pasted fence was not indexed");
+    QTextCursor shorten(pasted());
+    shorten.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor, 7);
+    shorten.removeSelectedText();
+    check(QTest::qWaitFor(shortSyntax), "short lexer did not take over after deletion");
+    page->undoWithCursor();
+    check(longSyntax() && pasted().text().startsWith("static int x") && visibleInk(pasted()).isValid(),
+          "undo did not restore long projected fence");
+    page->redoWithCursor();
+    check(QTest::qWaitFor(shortSyntax), "redo lost short syntax after a large paste");
+  }
   return 0;
 }
 } // namespace code_layout_probe

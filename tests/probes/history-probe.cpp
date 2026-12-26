@@ -9,11 +9,536 @@ static void check(bool ok, const char *name) {
     exit(1);
   }
 }
+
+static void sourceSplices() {
+  QStringList reference;
+  for (int i = 0; i < 20000; ++i)
+    reference.append(QString::number(i) + QStringLiteral(" 行 🌱"));
+  EditHistory::SourceLines lines;
+  lines.reset(reference);
+  QRandomGenerator random(92);
+  for (int i = 0; i < 600; ++i) {
+    int n = int(reference.size());
+    int at = i%4 == 0 ? 0 : i%4 == 1 ? n-1 : random.bounded(n);
+    int removed = qMin(n-at, 1+random.bounded(7));
+    int added = i == 12 ? 2401 : 1+random.bounded(6);
+    QStringList patch;
+    for (int j = 0; j < added; ++j)
+      patch.append(j%3 ? QString::number(i*10000+j) : QString());
+    QTextDocument d;
+    d.setPlainText(patch.join('\n'));
+    lines.replace(at, removed, d.begin(), added);
+    reference.remove(at, removed);
+    for (int j = 0; j < added; ++j)
+      reference.insert(at+j, patch.at(j));
+    const int left = qMax(0, at-2);
+    const int span = qMin(int(reference.size())-left, added+4);
+    check(lines.size() == reference.size() && lines.text(left, span) == reference.mid(left, span).join('\n'),
+          "source splice preserves neighbouring lines and separators");
+  }
+  check(lines.text(0, lines.size()) == reference.join('\n'), "untouched source suffix");
+}
+
+static void originSplices() {
+  using Run = SourceFormat::Origins::Run;
+  SourceFormat::Origins live;
+  constexpr int length = 48000;
+  live.text = QString(length, 'x');
+  live.runs = {{0, 0, length}};
+  const auto pristine = live;
+  live.replace(3, 0, 17);
+  check(!live.intact() && live.original(3) == -1 && live.original(20) == 3, "new text has no owner");
+  live.replace(3, 17, 0);
+  check(live.intact(), "rejoin only contiguous surviving source");
+  QList<Run> reference{{0, 0, length}};
+  auto verify = [](const SourceFormat::Origins &actual, const QList<Run> &expected) {
+    int i = 0;
+    for (auto r : actual.runs) {
+      check(i < expected.size(), "unexpected original range");
+      const auto e = expected.at(i++);
+      check(r.start == e.start && r.original == e.original && r.length == e.length,
+            "persistent ranges match linear oracle");
+      check(actual.original(e.start) == e.original &&
+            actual.original(e.start+e.length-1) == e.original+e.length-1, "range lookup");
+    }
+    check(i == expected.size(), "missing original range");
+  };
+  int n = length;
+  QRandomGenerator random(407);
+  QList<SourceFormat::Origins> snapshots;
+  QList<QList<Run>> references;
+  for (int i = 0; i < 2400; ++i) {
+    const int pos = i%19 == 0 ? 0 : i%23 == 0 ? n : random.bounded(n+1);
+    const int removed = qMin(n-pos, i%101 == 0 ? 455 : random.bounded(6));
+    const int added = i%79 == 0 ? 2000 : random.bounded(10);
+    if (i%97 == 0) {
+      snapshots.append(live);
+      references.append(reference);
+    }
+    live.replace(pos, removed, added);
+    n += added-removed;
+    QList<Run> next;
+    auto append = [&](int start, int origin, int size) {
+      if (size <= 0) return;
+      if (!next.isEmpty() && next.last().start + next.last().length == start &&
+          next.last().original + next.last().length == origin)
+        next.last().length += size;
+      else
+        next.append({start, origin, size});
+    };
+    for (const auto &r : std::as_const(reference)) {
+      const int end = r.start + r.length;
+      append(r.start, r.original, qMin(end, pos) - r.start);
+      const int right = qMax(pos + removed, r.start);
+      append(right + added - removed, r.original + right - r.start, end - right);
+    }
+    reference = std::move(next);
+    verify(live, reference);
+    if (added) check(live.original(pos) == -1 && live.original(pos+added-1) == -1, "inserted gap");
+  }
+  for (int i = 0; i < snapshots.size(); ++i)
+    verify(snapshots.at(i), references.at(i));
+  live.runs = reference;
+  verify(live, reference);
+  live.replace(0, n, n);
+  check(live.runs.isEmpty() && !live.intact() && pristine.intact(), "full replacement and shared snapshot");
+}
+
+// A flat oracle assigns each UTF-16 unit either its original offset, a known
+// inserted character or a hole left by a length-only notification.
+struct OriginDraft {
+  enum { Written = -1, Unknown = -2 };
+  SourceFormat::OriginRuns runs;
+  int originalSize;
+  QList<int> owner;
+  QString plain;
+
+  explicit OriginDraft(int length)
+      : runs{{0, 0, length}}, originalSize(length), plain(length, 'a') {
+    for (int i = 0; i < length; ++i) owner.append(i);
+  }
+  int size() const { return int(owner.size()); }
+  void splice(int at, int removed, const QString &patch, bool known) {
+    if (known) runs.replace(at, removed, patch);
+    else runs.replace(at, removed, int(patch.size()));
+    plain.replace(at, removed, patch);
+    owner.remove(at, removed);
+    owner.insert(at, patch.size(), known ? Written : Unknown);
+  }
+  void range(int first, int length) const {
+    bool known = first + length <= size();
+    for (int i = first; known && i < first + length; ++i)
+      known = owner.at(i) == Written;
+    const auto actual = runs.text(first, length);
+    if (actual.has_value() != known || (known && *actual != plain.mid(first, length))) {
+      std::cerr << "FAIL inserted text at " << first << " length " << length << " of " << size() << '\n';
+      exit(1);
+    }
+  }
+  void verify(bool exhaustive = false) const {
+    int originals = 0;
+    bool intact = size() >= originalSize;
+    auto it = runs.begin();
+    for (int i = 0; i < size();) {
+      const int start = i, source = owner.at(i++);
+      if (source < 0) {
+        while (i < size() && owner.at(i) == source) ++i;
+        range(start, i-start);
+        check(!runs.containing(start).length && !runs.containing(i-1).length,
+              "inserted or unknown units never own source formatting");
+        if (start < originalSize) intact = false;
+        continue;
+      }
+      while (i < size() && owner.at(i) == source+i-start) ++i;
+      ++originals;
+      intact = intact && start == source;
+      check(it != runs.end(), "missing surviving source range");
+      const auto r = *it;
+      ++it;
+      check(r.start == start && r.original == source && r.length == i-start,
+            "only surviving original units are enumerated");
+      for (int pos : {start, i-1}) {
+        const auto found = runs.containing(pos);
+        check(found.start == start && found.original == source && found.length == i-start,
+              "original range lookup after mixed edits");
+      }
+      range(start, i-start);
+    }
+    check(runs.covered() == size() - owner.count(Unknown), "covered units exclude length-only holes");
+    check(!(it != runs.end()) && runs.isEmpty() == !originals &&
+          runs.intact(originalSize) == intact, "insertions do not count as original runs");
+    check(!runs.containing(-1).length && !runs.containing(size()).length, "original range bounds");
+    range(size(), 0);
+    range(size(), 1);
+    range(0, size()+1);
+    if (exhaustive)
+      for (int first = 0; first <= size(); ++first)
+        for (int last = first; last <= size(); ++last)
+          range(first, last-first);
+  }
+};
+
+static void insertedOrigins() {
+  const QStringList patches{QString(), QStringLiteral("a"), QStringLiteral("aa"), QStringLiteral("行🌱")};
+  // Exhaust every pair of splices, including equal replacements, the empty
+  // document, both endpoints and cuts inside a UTF-16 surrogate pair.
+  auto edits = [&](const OriginDraft &base, auto visit) {
+    for (int at = 0; at <= base.size(); ++at)
+      for (int removed = 0; removed <= base.size()-at; ++removed)
+        for (const auto &patch : patches)
+          for (bool known : {false, true}) {
+            auto next = base;
+            next.splice(at, removed, patch, known);
+            visit(next);
+          }
+    base.verify(true);
+  };
+  for (int n = 0; n <= 3; ++n)
+    edits(OriginDraft(n), [&](const OriginDraft &one) {
+      edits(one, [](const OriginDraft &two) { two.verify(true); });
+    });
+
+  OriginDraft draft(512);
+  for (int i = 0; i < 512; ++i)
+    draft.splice(256, 0, QString::number(i%7) + QStringLiteral("\r\n\0行🌱"), true);
+  draft.verify();
+  draft.splice(259, 21, QStringLiteral("gap"), false);
+  draft.range(256, 40);
+  draft.verify();
+  draft.splice(259, 3, {}, false);
+  draft.range(256, 40);
+  draft.verify();
+
+  QRandomGenerator random(701);
+  QList<OriginDraft> history;
+  for (int step = 0; step < 2400; ++step) {
+    if (step%61 == 0) history.append(draft);
+    const int n = draft.size();
+    const int at = step%19 == 0 ? 0 : step%23 == 0 ? n : random.bounded(n+1);
+    const int removed = qMin(n-at, step%127 == 0 ? 281 : random.bounded(5));
+    const QString patch = step%109 == 0 ? QStringLiteral("aa\n🌱").repeated(47)
+                                        : patches.at(random.bounded(int(patches.size())));
+    draft.splice(at, removed, patch, step%4 != 0);
+    draft.range(at, int(patch.size()));
+    const int first = random.bounded(draft.size()+1);
+    draft.range(first, random.bounded(draft.size()-first+1));
+    if (step%61 == 0) draft.verify();
+  }
+  history.append(draft);
+  // Undo through the saved roots, edit a branch, then revisit the old redo
+  // chain. Both the original offsets and the inserted payloads must survive.
+  for (int i = int(history.size())-1; i >= 0; --i) {
+    draft = history.at(i);
+    draft.verify();
+    draft.splice(0, draft.size()/2, QStringLiteral("branch"), true);
+    draft.verify();
+    draft.runs.clear();
+    check(draft.runs.isEmpty() && !draft.runs.text(0, 1), "clear discards inserted pieces");
+  }
+  for (const auto &snapshot : std::as_const(history)) snapshot.verify();
+}
+
+// The indexed predecessor/successor result must agree with enumerating
+// all surviving source ranges. A caret inside an original run has no gap.
+static void verifyGaps(const SourceFormat::OriginRuns &runs, int originalLength) {
+  int x = 0, y = 0;
+  auto gap = [&](int nextX, int nextY) {
+    for (int at = y; at <= nextY; ++at) {
+      const auto g = runs.gapAt(at, originalLength);
+      check(g && g->before == x && g->removed == nextX-x && g->start == y &&
+            g->length == nextY-y, "indexed gap disagrees with surviving originals");
+    }
+  };
+  for (const auto r : runs) {
+    gap(r.original, r.start);
+    for (int i = 1; i < r.length; ++i)
+      check(!runs.gapAt(r.start+i, originalLength), "authored gap inside surviving original");
+    x = r.original + r.length;
+    y = r.start + r.length;
+  }
+  gap(originalLength, runs.covered());
+}
+
+static void inputDescriptions() {
+  using Runs = SourceFormat::OriginRuns;
+  Runs runs{{0,0,8}};
+  runs.replace(2, 2, "x");
+  runs.replace(3, 0, "yz");
+  const auto current = runs.gapAt(3, 8);
+  check(current && current->before == 2 && current->removed == 2 &&
+        current->start == 2 && current->length == 3, "adjacent input is not a single gap");
+  QChar markup[]{u'*',u'x',u'y',u'z',u'*'};
+  const Runs::Writeback source{2,2,3,4,8,QString::fromRawData(markup, 5)};
+  check(runs.describe(*current, 8, source) && !runs.description(*current) &&
+        !runs.describe(*current, 8, source), "publishing a description did not revoke the old gap");
+  const auto g = runs.gapAt(3, 8).value();
+  markup[1] = u'!';
+  const auto saved = runs;
+  auto unchanged = [](const Runs &input, Runs::Gap gap) {
+    const auto *d = input.description(gap);
+    return d && d->source == "*xyz*" && d->first == 4 && d->last == 8 &&
+           input.text(gap.start, gap.length) == "xyz";
+  };
+  check(!runs.gapAt(-1, 8) && !runs.gapAt(8+2, 8) &&
+        !runs.describe(g, 3, source) &&
+        !runs.describe(g, 8, {2,2,3,7,6,"invalid"}) &&
+        !runs.describe(g, 8, {2,2,3,4,8,QChar(0xd800)}) &&
+        !runs.describe(g, 8, {2,1,3,4,8,"wrong owner"}) &&
+        unchanged(runs, g) && runs.containing(0).length == 2, "invalid description mutated a version");
+  runs.replace(0, 0, "abc");
+  auto shifted = runs.gapAt(5, 8);
+  check(shifted && shifted->start == 5 && unchanged(runs, *shifted) && !runs.description(g),
+        "independent prefix edit changed input ownership");
+  for (int cut : {1, 2}) {
+    auto left = saved, right = saved;
+    left.replace(g.start+cut, 3-cut, 0);
+    right.replace(g.start, cut, 0);
+    check(!left.description(left.gapAt(g.start, 8).value()) &&
+          !right.description(right.gapAt(g.start, 8).value()) &&
+          !left.description(g) && !right.description(g) && unchanged(saved, g),
+          "a clipped piece inherited the whole spelling");
+  }
+  runs = saved;
+  runs.replace(g.start+1, 1, "y");
+  check(!runs.description(g) && !runs.describe(g, 8, source) &&
+        !runs.description(runs.gapAt(g.start, 8).value()) && unchanged(saved, g),
+        "equal replacement reused the old description");
+  runs = saved;
+  runs.replace(g.start+g.length, 0, "!");
+  check(!runs.description(g) && !runs.describe(g, 8, source) &&
+        !runs.description(runs.gapAt(g.start, 8).value()),
+        "stale description covered new text");
+  runs = saved;
+  runs.replace(g.start, g.length, 0);
+  verifyGaps(runs, 8);
+  runs.replace(0, runs.covered(), QString());
+  verifyGaps(runs, 8);
+
+  Runs mixed{{0,0,400}};
+  for (int i = 0; i < 1000; ++i) mixed.replace(200, 0, "a");
+  verifyGaps(mixed, 400);
+  QRandomGenerator random(1171);
+  for (int i = 0; i < 240; ++i) {
+    const int at = random.bounded(mixed.covered()+1);
+    const int erased = qMin(mixed.covered()-at, random.bounded(8));
+    mixed.replace(at, erased, QString(random.bounded(6), u'b'));
+    if (i%23 == 0) verifyGaps(mixed, 400);
+  }
+  verifyGaps(mixed, 400);
+}
+
+static void piecePages() {
+  using SourceFormat::PieceText;
+  auto verify = [](const PieceText &tree, const QString &flat) {
+    QString visited;
+    tree.visit([&](int at, int count) { visited += QStringView(tree.original()).sliced(at, count); },
+               [&](const QString &input) { visited += input; });
+    check(visited == flat && tree.size() == flat.size() && tree.ranges().covered() == tree.size() &&
+          tree.text(0, tree.size()) == flat, "piece traversal and lookup match flat text");
+    for (int at = 0; at < tree.size(); at += 127) {
+      const int count = qMin(271, tree.size()-at);
+      check(tree.text(at, count) == flat.mid(at, count), "lookup crosses page boundaries");
+    }
+  };
+  // Repeatedly split leaves and inner pages, then remove just the new
+  // pieces. Across a page seam the original neighbours must rejoin too.
+  constexpr int n = 4097;
+  const QString original(n, 'a');
+  PieceText live(original);
+  QString flat = original;
+  for (int i = 0; i < n; ++i) {
+    const QString patch(1, QChar('A'+i%26));
+    check(live.replace(2*i, 0, patch), "split a source run");
+    flat.insert(2*i, patch);
+    if (i < 33 || i%257 == 0) verify(live, flat);
+  }
+  const auto snapshot = live;
+  const auto interleaved = flat;
+  auto it = live.ranges().begin();
+  for (int i = 0; i < n; ++i) {
+    check(live.replace(i, 1, {}), "erase one inserted piece");
+    check(it != nullptr && (*it).start == 2*i+1 && (*it).original == i && (*it).length == 1,
+          "iterator retains the pre-merge version");
+    ++it;
+  }
+  check(!(it != nullptr) && live.ranges().intact(n), "coalesced source after page merges");
+  verify(live, original);
+  live = snapshot;
+  while (!flat.isEmpty()) {
+    const int count = qMin(513, int(flat.size()));
+    const int start = (int(flat.size())-count)/2;
+    check(live.replace(start, count, {}), "remove whole pages across a seam");
+    flat.remove(start, count);
+    verify(live, flat);
+  }
+  QChar borrowed[] = {u'\r', u'\n', u'x'};
+  check(live.replace(0, 0, QString::fromRawData(borrowed, 3)), "rebuild empty root");
+  borrowed[2] = u'y';
+  check(live.replace(3, 0, QStringLiteral("🌱")), "append after empty root rebuild");
+  check(!live.replace(1, 0, {}) && !live.replace(3, 1, {}) && !live.text(0, 1) &&
+        !live.text(4, 1) && !live.text(-1, 1) && !live.text(0, 6), "reject split CRLF, surrogate and invalid bounds");
+  verify(live, QStringLiteral("\r\nx🌱"));
+  verify(snapshot, interleaved);
+}
+
+static void deferredEdits() {
+  for (int depth : {0, 2, 50}) {
+    QTextEdit view;
+    view.setPlainText(QStringLiteral("same 行 🌱\n").repeated(3000) + "end");
+    auto *doc = view.document();
+    const auto original = doc->toPlainText();
+    UndoHistory history;
+    history.bind(doc);
+    history.setLimits(depth, depth);
+    auto baseline = history.deferredBaseline();
+    const auto *mirror = history.beforeEdit().get();
+    for (int i = 0; i < 180; ++i) {
+      const int row = i%2 ? 2900 : i%83;
+      QTextCursor c(doc->findBlockByNumber(row));
+      c.insertText(QString::number(i));
+      if (i == 67 || i == 125)
+        c.insertBlock();
+      if (i == 100 || i == 151) {
+        c.movePosition(QTextCursor::EndOfBlock);
+        c.deleteChar();
+      }
+      check(history.beforeEdit().get() == mirror, "undo depth must not force a mirror clone");
+      if (i%43 == 0)
+        check(baseline()->toPlainText() == original, "intermediate immutable baseline");
+    }
+    check(history.beforeEdit()->toPlainText() == doc->toPlainText(), "sparse mirror after splices");
+    check(baseline()->toPlainText() == original, "deferred baseline after undo eviction");
+    const auto retained = history.beforeEdit();
+    const auto text = retained->toPlainText();
+    QTextCursor(doc).insertText("new");
+    check(retained->toPlainText() == text && history.beforeEdit() != retained &&
+          baseline()->toPlainText() == original, "external mirror reader remains immutable");
+  }
+}
+
+static void closedListHistory() {
+  Rendering::ViewportControl<QTextEdit> view;
+  view.setPlainText("outside\nparagraph\ntail");
+  auto *doc = view.document();
+  auto *outside = QTextCursor(doc->begin()).createList(QTextListFormat::ListDisc);
+  UndoHistory history;
+  history.bind(doc);
+  auto baseline = history.deferredBaseline();
+  const auto *mirror = history.beforeEdit().get();
+  const auto original = doc->toPlainText();
+  auto edit = QTextCursor(doc->findBlockByNumber(1));
+  edit.movePosition(QTextCursor::EndOfBlock);
+  edit.beginEditBlock();
+  edit.insertText(" leading");
+  edit.insertBlock();
+  auto numbered = QTextListFormat();
+  numbered.setStyle(QTextListFormat::ListDecimal);
+  numbered.setNumberSuffix(")");
+  edit.createList(numbered);
+  edit.insertText("one");
+  edit.insertBlock();
+  QTextCharFormat strong;
+  strong.setFontWeight(QFont::Bold);
+  edit.insertText("two", strong);
+  edit.insertBlock(QTextBlockFormat(), QTextCharFormat());
+  edit.createList(QTextListFormat::ListDisc);
+  auto task = edit.blockFormat();
+  task.setMarker(QTextBlockFormat::MarkerType::Unchecked);
+  edit.setBlockFormat(task);
+  edit.insertText("task");
+  edit.insertBlock(QTextBlockFormat(), QTextCharFormat());
+  edit.insertText("final");
+  edit.endEditBlock();
+  const auto changed = doc->toPlainText();
+  auto verify = [&](const QTextDocument *d) {
+    const auto one = d->findBlockByNumber(2), two = one.next(), task = two.next();
+    check(d->toPlainText() == changed && one.textList() && one.textList() == two.textList() &&
+          one.textList()->count() == 2 && one.textList()->format().numberSuffix() == ")" &&
+          d->find("two").charFormat().fontWeight() == QFont::Bold, "restore numbering and styled text");
+    check(task.textList() && task.textList() != one.textList() && task.textList() != d->begin().textList() &&
+          task.blockFormat().marker() == QTextBlockFormat::MarkerType::Unchecked &&
+          !one.previous().textList() && !task.next().textList(), "preserve independent list and prose boundaries");
+    check(!EditHistory::closedRun(one, 1) && !EditHistory::closedRun(two, 2) &&
+          EditHistory::closedRun(one, 3), "reject partial lists at either end");
+  };
+  for (int i = 0; i < 2; ++i) {
+    verify(doc);
+    verify(mirror);
+    check(history.beforeEdit().get() == mirror, "keep local history in the original mirror");
+    check(history.step(&view, false), "undo local list creation");
+    check(doc->toPlainText() == original && history.beforeEdit()->toPlainText() == original &&
+          doc->begin().textList() == outside && !doc->begin().next().textList(), "preserve untouched list");
+    check(history.step(&view, true), "redo local list creation");
+  }
+  verify(doc);
+  check(history.beforeEdit().get() == mirror && baseline()->toPlainText() == original,
+        "deferred baseline survives list undo and redo");
+}
+
+static void listHistory() {
+  Rendering::ViewportControl<QTextEdit> view;
+  auto *doc = view.document();
+  QTextCursor cursor(doc);
+  cursor.insertText("opening");
+  cursor.insertBlock();
+  auto *group = cursor.createList(QTextListFormat::ListDecimal);
+  cursor.insertText("first");
+  cursor.insertBlock();
+  cursor.insertText("xy");
+  QTextCharFormat strong;
+  strong.setFontWeight(QFont::Bold);
+  cursor.insertText("紅葉", strong);
+  cursor.insertBlock();
+  cursor.insertText("third");
+  const auto original = doc->toPlainText();
+  const auto middle = group->item(1);
+  const auto position = middle.position()+2;
+  UndoHistory history;
+  history.bind(doc);
+  auto baseline = history.deferredBaseline();
+  auto verify = [](const QTextDocument *d, int count, int styledItem) {
+    auto *list = d->findBlockByNumber(1).textList();
+    check(list && list->count() == count && list->format().style() == QTextListFormat::ListDecimal,
+          "list identity and numbering");
+    for (int i = 0; i < count; ++i)
+      check(list->item(i).blockNumber() == i+1, "contiguous siblings");
+    auto styled = d->find("紅葉");
+    check(!styled.isNull() && styled.block() == list->item(styledItem) &&
+          styled.charFormat().fontWeight() == QFont::Bold, "list run formatting");
+  };
+  cursor.setPosition(position);
+  cursor.insertBlock();
+  const auto split = doc->toPlainText();
+  verify(doc, 4, 2);
+  verify(history.beforeEdit().get(), 4, 2);
+  check(baseline()->toPlainText() == original, "baseline before split");
+  verify(baseline().get(), 3, 1);
+  check(history.step(&view, false) && doc->toPlainText() == original, "undo split");
+  verify(doc, 3, 1);
+  check(history.step(&view, true) && doc->toPlainText() == split, "redo split");
+  verify(doc, 4, 2);
+  cursor.setPosition(position+1);
+  cursor.deletePreviousChar();
+  check(doc->toPlainText() == original, "join list items");
+  verify(doc, 3, 1);
+  check(history.step(&view, false) && doc->toPlainText() == split, "undo join");
+  verify(doc, 4, 2);
+  check(history.step(&view, true) && doc->toPlainText() == original, "redo join");
+  verify(doc, 3, 1);
+}
 int run(int argc, char **argv) {
   QTemporaryDir root;
   qputenv("XDG_CONFIG_HOME", root.path().toUtf8());
   qputenv("XDG_DATA_HOME", root.path().toUtf8());
   QApplication app(argc, argv);
+  sourceSplices();
+  originSplices();
+  insertedOrigins();
+  inputDescriptions();
+  piecePages();
+  deferredEdits();
+  closedListHistory();
+  listHistory();
   preferences().setValue("undoLimit", 3);
   preferences().setValue("redoLimit", 2);
   preferences().setValue("zoom", 6);
@@ -345,25 +870,53 @@ int run(int argc, char **argv) {
   branch->selectItem(child);
   p->moveCursor(QTextCursor::End);
   QTest::keyClicks(p, "$v");
-  check(input->isVisible(), "new draft before failed commit");
+  check(input->isVisible(), "new draft before renderer outage");
   const QString draft = "v+1234567";
   input->setPlainText(draft);
   const QString cacheKey = "I\n" + draft;
   Formula::rememberSvg(cacheKey, {});
   const auto blocked = Formula::cachePath("formula-m-" + Formula::formulaId(draft, false) + ".png");
   check(QDir().mkdir(blocked), "block fallback cache file");
-  check(!editor->flushContent() && input->isVisible(), "failed commit retains draft");
+  editor->flushContent();
+  check(!input->isVisible() && !editor->hasPendingEdits(), "TeX committed without an image file");
   mode->click();
-  check(!mode->isChecked() && p->isVisible() && !source->isVisible(), "failed commit prevents source switch");
+  check(mode->isChecked() && source->isVisible() && source->toPlainText().contains("$" + draft + "$"),
+        "renderer outage preserves source mode and TeX");
+  mode->click();
+  editor->fileActions().save->trigger();
+  app.processEvents();
+  const auto file = child->data(0, EntryFile).toString();
+  QByteArray bytes;
+  check(!file.isEmpty() && MdStore::readBytes(root.filePath(file), bytes) &&
+        bytes.contains(("$" + draft + "$").toUtf8()) && !bytes.contains("guidance-formula:") &&
+        !bytes.contains(QString(QChar::ObjectReplacementCharacter).toUtf8()),
+        "child file contains literal TeX and no display placeholder");
   tree->setCurrentItem(second);
-  check(tree->currentItem()==first && branch->current()==child && input->isVisible() &&
-        input->toPlainText()==draft, "failed commit restores child selection");
-  check(!window.close() && input->toPlainText()==draft,"failed commit prevents close");
+  check(tree->currentItem()==second && child->data(0,Body).toString().contains(draft),
+        "renderer outage permits navigation without losing the child");
+  {
+    // Read the saved bytes into a new document with no history or rich companion.
+    Editor reopened;
+    reopened.show();
+    reopened.loadFile(QString::fromUtf8(bytes), {});
+    auto *body = dynamic_cast<WritingPage *>(reopened.findChild<QTextEdit *>());
+    check(body, "reopened formula page");
+    auto end = QTextCursor(body->document());
+    end.movePosition(QTextCursor::End);
+    reopened.setEditingCursor(end);
+    QTest::keyClick(body, Qt::Key_Left);
+    auto *again = body->findChild<QPlainTextEdit *>("formulaSource");
+    check(again && again->isVisible() && again->toPlainText() == draft, "re-edit TeX from disk without renderer");
+    const auto revised = draft + "+2";
+    Formula::rememberSvg(Formula::renderKey(revised, false), {});
+    again->setPlainText(revised);
+    QTest::keyClick(again, Qt::Key_Return, Qt::ControlModifier);
+    check(!again->isVisible() && reopened.currentMarkdown().contains("$" + revised + "$"),
+          "reopened TeX remains editable during outage");
+    Formula::formulaSvgCache().remove(Formula::renderKey(revised, false));
+  }
   check(QDir().rmdir(blocked), "unblock fallback");
   Formula::formulaSvgCache().remove(cacheKey);
-  tree->setCurrentItem(second);
-  check(!input->isVisible() && child->data(0,Body).toString().contains(draft),
-        "can retry switching without retyping");
   auto removeCurrent = [&](QTreeWidget *view) {
     view->setFocus();
     for (auto *action : view->actions()) {

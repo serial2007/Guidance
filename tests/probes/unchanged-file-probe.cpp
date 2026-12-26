@@ -1,4 +1,5 @@
 #include "tests/probe.h"
+#include "editor/externalrows.h"
 #include <QtTest/QTest>
 
 namespace unchanged_file_probe {
@@ -7,8 +8,54 @@ static void check(bool ok, const char *why) {
     qFatal("unchanged file: %s", why);
 }
 
+static void externalRows() {
+  using namespace Logical::ExternalRows;
+  auto expect = [](const QString &a, const QString &b, QList<Change> wanted, bool closed = false) {
+    const auto diff = closed ? closedChanges(QStringView(a).split(u'\n'), QStringView(b).split(u'\n'))
+                             : changes(a, b);
+    check(diff && diff->size() == wanted.size(), "external change count");
+    auto rows = a.split(u'\n');
+    const auto other = b.split(u'\n');
+    for (int i = int(wanted.size()) - 1; i >= 0; --i) {
+      const auto c = diff->at(i), w = wanted.at(i);
+      check(c.before == w.before && c.removed == w.removed && c.after == w.after && c.added == w.added,
+            "external physical row ranges");
+      rows.remove(c.before, c.removed);
+      for (int j = 0; j < c.added; ++j)
+        rows.insert(c.before + j, other.at(c.after + j));
+    }
+    check(rows.join(u'\n') == b, "external edits did not reconstruct text");
+  };
+  expect("", "", {});
+  expect("", "正文", {{0, 1, 0, 1}});
+  expect("head", "head\n", {{1, 0, 1, 1}});
+  expect("a\nr\nr\nb", "a\nr\nb", {{2, 1, 2, 0}});
+  expect("a\n\nz", "a\n\n\nz", {{2, 0, 2, 1}});
+  const auto gap = QStringLiteral("原样 \t \n").repeated(12000);
+  const auto old = "head\nleft\n" + gap + "right\ntail";
+  expect(old, "head\nchanged\n" + gap + "other\ntail", {{1, 1, 1, 1}, {12002, 1, 12002, 1}});
+  const auto inserted = "head\nnew\nleft\n" + gap + "edited\ntail";
+  expect(old, inserted, {{1, 0, 1, 1}, {12002, 1, 12003, 1}});
+  expect(inserted, old, {{1, 1, 1, 0}, {12003, 1, 12002, 1}});
+  QString numbered;
+  for (int i = 0; i < 500; ++i)
+    numbered += QString::number(i) + u'\n';
+  expect(numbered + "extra\ntail", "added\n" + numbered + "tail",
+         {{0, 0, 0, 1}, {500, 1, 501, 0}});
+  check(!changes("old\nsame\nsame\nendOld", "new\nsame\nendNew"), "ambiguous interior deletion");
+  check(!changes(QStringLiteral("a\n").repeated(200), QStringLiteral("b\n").repeated(200)),
+        "large replacement accepted as sparse");
+  expect("a\n\nb", "a\n\nnew\n\nb", {{2, 1, 2, 3}}, true);
+  expect("a\n\nnew\n\nb", "a\n\nb", {{2, 3, 2, 1}}, true);
+  expect("a\n\nb", "a\n\nb\n\nnew", {{2, 1, 2, 3}}, true);
+  expect("a\nb\nc\nd\n\nf\ng", "A\nb\nC\nd\n\nf\nG", {{0, 4, 0, 4}, {5, 2, 5, 2}}, true);
+  check(!closedChanges(QStringView(old).split(u'\n'), QStringView(inserted).split(u'\n')),
+        "unbounded paragraph expansion");
+}
+
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
+  externalRows();
   QTemporaryDir root;
   dataDirectory() = root.path();
   initializePreferences(preferences());

@@ -109,37 +109,77 @@ void insert(QString &markdown, const QList<QTextTable *> &tables) {
   }
 }
 
-QHash<int, QString> extract(QString &markdown) {
-  QHash<int, QString> result;
-  if (!markdown.contains("<style", Qt::CaseInsensitive))
-    return result;
-  // Use the Markdown scanner so examples in fenced code stay literal.
-  const auto starts = SourceFormat::tableStarts(markdown);
+Attachment attached(const QString &source, int table) {
+  const Attachment none{table, {}, {}};
+  int end = table;
+  while (end && source.at(end-1).isSpace()) --end;
+  if (end < 8 || QStringView(source).mid(end-8, 8).compare(u"</style>", Qt::CaseInsensitive)) return none;
+  const int start = source.lastIndexOf("<style", end-8, Qt::CaseInsensitive);
+  if (start < 0 || (start && source.at(start-1) != '\n')) return none;
   static const QRegularExpression tag(R"rx(^<style(?:\s+id=["']([A-Za-z_][\w-]*)["'])?\s*>)rx",
                                        QRegularExpression::CaseInsensitiveOption);
-  for (int i = starts.size() - 1; i >= 0; --i) {
-    const int table = starts.at(i);
-    int end = table;
-    while (end && markdown.at(end - 1).isSpace())
-      --end;
-    if (end < 8 || QStringView(markdown).mid(end - 8, 8).compare(u"</style>", Qt::CaseInsensitive))
-      continue;
-    const int start = markdown.lastIndexOf("<style", end - 8, Qt::CaseInsensitive);
-    if (start < 0 || (start && markdown.at(start - 1) != '\n'))
-      continue;
-    auto text = markdown.mid(start, end - start - 8);
-    const auto open = tag.match(text);
-    if (!open.hasMatch())
-      continue;
-    auto css = text.mid(open.capturedEnd()).trimmed();
-    if (open.hasCaptured(1))
-      css.replace("#" + open.captured(1) + " + table", "table");
-    if (!css.startsWith("table ") && !css.startsWith("table{"))
-      continue;
-    result.insert(i, css);
-    markdown.remove(start, table - start);
+  const auto text = source.mid(start, end-start-8);
+  const auto open = tag.match(text);
+  if (!open.hasMatch()) return none;
+  auto css = text.mid(open.capturedEnd()).trimmed();
+  if (open.hasCaptured(1))
+    css.replace("#" + open.captured(1) + " + table", "table");
+  if (!css.startsWith("table ") && !css.startsWith("table{")) return none;
+  return {start, open.captured(1), std::move(css)};
+}
+
+QHash<int, QString> extract(QString &markdown) {
+  QHash<int, QString> result;
+  if (!markdown.contains("<style", Qt::CaseInsensitive)) return result;
+  const auto starts = SourceFormat::tableStarts(markdown);
+  for (int i = starts.size()-1; i >= 0; --i) {
+    const auto table = starts.at(i);
+    auto style = attached(markdown, table);
+    if (style.first == table) continue;
+    result.insert(i, std::move(style.rules));
+    markdown.remove(style.first, table-style.first);
   }
   return result;
+}
+
+// One drag owns only the adjacent stylesheet. Never export cell contents
+// or enumerate remote table rows to change a column track or a row inset.
+QString resize(const QString &before, int ordinal, QTextTable *table, int row) {
+  const auto old = attached(before, int(before.size()));
+  const auto id = before.isEmpty() ? "table-" + QString::number(ordinal+1) : old.id;
+  const auto scope = id.isEmpty() ? QStringLiteral("table") : "#" + id + " + table";
+  QString css = before;
+  if (css.isEmpty()) css = "<style id=\"" + id + "\">\n</style>\n\n";
+  auto set = [&](const QString &selector, const QString &key, const QString &value, bool add) {
+    const auto name = scope + (selector.isEmpty() ? QString() : " " + selector);
+    const QRegularExpression rule("(?<![\\w-])" + QRegularExpression::escape(name) + R"(\s*\{([^{}]*)\})");
+    const QRegularExpression prop("(?:^|;)\\s*" + QRegularExpression::escape(key) + R"(\s*:\s*([^;]*))",
+                                  QRegularExpression::CaseInsensitiveOption);
+    qsizetype start = -1, count = 0;
+    for (const auto &m : rule.globalMatch(css)) {
+      for (const auto &p : prop.globalMatch(m.captured(1))) {
+        start = m.capturedStart(1) + p.capturedStart(1);
+        count = p.capturedLength(1);
+      }
+    }
+    if (start >= 0) css.replace(start, count, value);
+    else if (add) css.insert(css.lastIndexOf("</style>", -1, Qt::CaseInsensitive),
+                             name + " { " + key + ": " + value + "; }\n");
+  };
+  if (row < 0) {
+    const auto widths = Markdown::baseWidths(table);
+    QStringList tracks;
+    for (int i = 0; i < widths.size(); ++i) {
+      tracks << px(widths.at(i));
+      set(QString("tr > :nth-child(%1)").arg(i+1), "width", tracks.last(), true);
+    }
+    set({}, "width", "auto", false);
+    set({}, "grid-template-columns", tracks.join(' '), false);
+  } else {
+    set(rowSelector(row) + " > *", "padding-block",
+        px(Markdown::basePadding(table) + Markdown::rowExtra(table, row)/2), true);
+  }
+  return css;
 }
 
 void apply(QTextTable *table, const QString &css) {

@@ -1,4 +1,5 @@
 #include "tests/probe.h"
+#include <QtTest/QTest>
 
 namespace image_sampling_probe {
 static void check(bool ok, const char *what) {
@@ -6,6 +7,102 @@ static void check(bool ok, const char *what) {
     fprintf(stderr, "FAIL %s\n", what);
     std::exit(1);
   }
+}
+
+static void grips(WritingPage &page, double dpr) {
+  QPalette palette = page.palette();
+  for (auto role : {QPalette::Active, QPalette::Inactive, QPalette::Disabled}) {
+    palette.setColor(role, QPalette::Base, Qt::white);
+    palette.setColor(role, QPalette::Highlight, QColor(0, 90, 235));
+  }
+  page.setPalette(palette);
+  auto *doc = new QTextDocument;
+  QImage white(153, 93, QImage::Format_RGB32);
+  white.fill(Qt::white);
+  QTextCursor insert(doc);
+  insert.insertText("above\n\n");
+  const int index = insert.position();
+  insert.insertImage(white, "probe-white.png");
+  insert.insertText(QStringLiteral("\nbelow").repeated(30));
+  page.adoptDocument(doc);
+  page.reflowLayout();
+  auto *view = page.viewport();
+  auto imageRect = [&] {
+    QTextCursor cursor(doc);
+    cursor.setPosition(index);
+    const auto a = page.cursorRect(cursor);
+    cursor.setPosition(index+1);
+    const auto b = page.cursorRect(cursor);
+    return QRect(a.left(), a.top(), b.left()-a.left(), qMax(a.height(), b.height()));
+  };
+  for (int phase = 0; phase < 4; ++phase) {
+    page.setSideLayout(0, 16+phase);
+    page.viewpoint().scrollTo(phase);
+    QApplication::processEvents();
+    const auto box = imageRect();
+    check(view->rect().contains(box.adjusted(-8, -8, 8, 8)), "visible frame");
+    QTest::mouseClick(view, Qt::LeftButton, Qt::NoModifier, box.center());
+    QApplication::processEvents();
+    check(page.textCursor().selectionStart() == index && page.textCursor().selectionEnd() == index+1,
+          "image click selected the wrong object");
+    const auto armed = view->grab().toImage();
+    for (const auto &point : {box.topLeft(), box.topRight(), box.bottomLeft(), box.bottomRight()}) {
+      QTest::mouseMove(view, point);
+      const bool down = point == box.topLeft() || point == box.bottomRight();
+      check(view->cursor().shape() == (down ? Qt::SizeFDiagCursor : Qt::SizeBDiagCursor), "grip hit test");
+    }
+    page.clearImageSelection();
+    const auto plain = view->grab().toImage();
+    check(page.textCursor().selectionStart() == index && page.textCursor().selectionEnd() == index+1,
+          "clearing grips changed the text selection");
+    // The underlying image stays selected. Subtract its tint to isolate
+    // the blue overlay. Use the channel with most contrast because the
+    // active selection tint can differ between the two layouts.
+    auto strip = [&](bool horizontal, double start, double end, int along) {
+      const double left = start*dpr, right = end*dpr;
+      double sum = 0, error = 0;
+      for (int i = qFloor(left)-2; i < qCeil(right)+2; ++i) {
+        const QPoint pos = horizontal ? QPoint(qRound(along*dpr), i) : QPoint(i, qRound(along*dpr));
+        const auto base = plain.pixelColor(pos), fill = armed.pixelColor(pos);
+        const auto blue = page.palette().highlight().color();
+        int contrast = 0, difference = 0;
+        for (auto channel : {&QColor::red, &QColor::green, &QColor::blue}) {
+          const int delta = (base.*channel)() - (blue.*channel)();
+          if (qAbs(delta) > qAbs(contrast)) {
+            contrast = delta;
+            difference = (base.*channel)() - (fill.*channel)();
+          }
+        }
+        check(qAbs(contrast) >= 24, "contrast against the selected image");
+        const double coverage = double(difference)/contrast;
+        const auto want = qMax(0., qMin(i+1., right)-qMax(double(i), left));
+        error = qMax(error, qAbs(coverage-want));
+        sum += coverage;
+      }
+      if (error > .035 || qAbs(sum-(right-left)) > .045) {
+        qWarning() << "image edge" << phase << box << horizontal << start << end << along << dpr << sum << error;
+        check(false, "fractional coverage and thickness of the image frame or its grips");
+      }
+    };
+    strip(false, box.left(), box.left()+1, box.center().y());
+    strip(false, box.right(), box.right()+1, box.center().y());
+    strip(true, box.top(), box.top()+1, box.center().x());
+    strip(true, box.bottom(), box.bottom()+1, box.center().x());
+    for (const auto &point : {box.topLeft(), box.topRight(), box.bottomLeft(), box.bottomRight()}) {
+      const int signX = point.x() == box.left() ? 1 : -1;
+      const int signY = point.y() == box.top() ? 1 : -1;
+      strip(false, point.x()-3, point.x()+4, point.y()-signY*2);
+      strip(true, point.y()-3, point.y()+4, point.x()-signX*2);
+    }
+  }
+  const auto box = imageRect();
+  QTest::mouseClick(view, Qt::LeftButton, Qt::NoModifier, box.center());
+  const auto start = box.bottomRight(), end = start + QPoint(24, 14);
+  QTest::mousePress(view, Qt::LeftButton, Qt::NoModifier, start);
+  QTest::mouseMove(view, end);
+  QTest::mouseRelease(view, Qt::LeftButton, Qt::NoModifier, end);
+  QApplication::processEvents();
+  check(imageRect().width() >= box.width()+16, "resize from the painted grip");
 }
 
 int run(int argc, char **argv) {
@@ -83,7 +180,7 @@ int run(int argc, char **argv) {
     const auto left = column.left() * dpr, right = (column.right() + 1) * dpr;
     check(column.left() == page.cursorRect(QTextCursor(doc->begin())).left(), "body margin");
     for (int scroll = 0; scroll < 8; ++scroll) {
-      page.verticalScrollBar()->setValue(scroll);
+      page.viewpoint().scrollTo(scroll);
       check(page.verticalScrollBar()->value() == scroll, "scroll position");
       const auto image = page.viewport()->grab().toImage();
       const int y = qRound(page.cursorRect(QTextCursor(rule)).center().y() * dpr);
@@ -113,6 +210,7 @@ int run(int argc, char **argv) {
       }
     }
   }
+  grips(page, dpr);
   return 0;
 }
 } // namespace image_sampling_probe

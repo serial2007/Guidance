@@ -1,5 +1,6 @@
 #pragma once
 #include "storage/appcache.h"
+#include "document/fenceboundary.h"
 #include "editor/formatting.h"
 #include "storage/mdstore.h"
 #include <QRegularExpression>
@@ -702,7 +703,8 @@ inline QString formulaSvgForVector(QTextDocument *doc,
   if (const auto *cached = cache.object(key))
     return *cached;
   const auto svg = flattenExtenders(loadSvg(doc, asset, source, display));
-  AppCache::retain(cache, key, new QString(svg), 128 + 2 * (key.size() + svg.size()));
+  if (!svg.isEmpty())
+    AppCache::retain(cache, key, new QString(svg), 128 + 2 * (key.size() + svg.size()));
   return svg;
 }
 
@@ -751,6 +753,17 @@ inline bool paintFormulaVector(QTextDocument *doc, const QTextCharFormat &cf,
   return true;
 }
 
+inline RenderResult sourceMetrics(const QString &source, bool display, QFont font = {}) {
+  font.setPointSizeF(10);
+  const QFontMetricsF metrics(font);
+  RenderResult result;
+  result.asset = "guidance-formula:" + formulaId(source, display);
+  result.widthAt10 = qBound(1., metrics.horizontalAdvance(source), 24 * metrics.height());
+  result.heightAt10 = qMax(1., metrics.height());
+  result.descentFraction = metrics.descent() / result.heightAt10;
+  return result;
+}
+
 inline RenderResult renderAsset(const QString &source, bool display) {
   RenderResult result;
   const QString texSource = source.trimmed();
@@ -766,38 +779,9 @@ inline RenderResult renderAsset(const QString &source, bool display) {
     cache.insert(key, new RenderResult(result));
     return result;
   }
-  QImage master;
-  {
-    QFont font(QStringLiteral("DejaVu Serif"));
-    font.setItalic(true);
-    font.setPixelSize(88);
-    const QFontMetrics fm(font);
-    const int pad = 12;
-    const int w = qMax(1, fm.horizontalAdvance(texSource) + 2 * pad);
-    const int h = qMax(1, fm.height() + 2 * pad);
-    master = QImage(w, h, QImage::Format_ARGB32_Premultiplied);
-    master.fill(Qt::transparent);
-    QPainter painter(&master);
-    painter.setRenderHint(QPainter::TextAntialiasing, true);
-    painter.setFont(font);
-    painter.setPen(Markdown::paperPalette().color(QPalette::Text));
-    painter.drawText(QRect(pad, pad, w - 2 * pad, h - 2 * pad),
-                     Qt::AlignCenter, texSource);
-    painter.end();
-    result.widthAt10 = w / 6.0;
-    result.heightAt10 = h / 6.0;
-  }
-  QByteArray bytes;
-  QBuffer buffer(&bytes);
-  buffer.open(QIODevice::WriteOnly);
-  master.save(&buffer, "PNG");
-  const auto png = "formula-m-" + key + ".png";
-  const auto path = cachePath(png);
-  if (path.isEmpty() || bytes.size() > (8 << 20) || !MdStore::writeBytes(path, bytes))
-    return {};
-  AppCache::accountFormula(QFileInfo(path).absoluteDir(), bytes.size());
-  result.asset = "guidance-formula:" + png;
-  return result;
+  // A cache outage or renderer failure cannot make TeX uneditable.
+  // Its logical image ID and source survive without a raster asset.
+  return sourceMetrics(texSource, display);
 }
 
 inline bool pending(const QTextDocument *doc, const QString &source, bool display) {
@@ -854,21 +838,17 @@ inline QTextCharFormat normalizedFormat(QTextDocument *doc,
   return nf;
 }
 
+enum class ReadMode { Render, Metadata, Preview };
 inline QTextImageFormat makeFormat(const QString &source, bool display,
                                    double baseFontSize, double zoomFactor,
-                                   const QTextDocument *doc = nullptr) {
+                                   const QTextDocument *doc = nullptr,
+                                   ReadMode mode = ReadMode::Render) {
   const QString trimmedSource = source.trimmed();
   RenderResult rendered;
-  if (pending(doc, trimmedSource, display)) {
+  if (mode == ReadMode::Metadata || pending(doc, trimmedSource, display)) {
     // Reserve space for readable TeX until the exact vector metrics arrive.
     // Never cache these estimates or substitute text for the formula object.
-    auto font = doc->defaultFont();
-    font.setPointSizeF(10);
-    const QFontMetricsF metrics(font);
-    rendered.asset = "guidance-formula:" + formulaId(trimmedSource, display);
-    rendered.widthAt10 = qBound(1., metrics.horizontalAdvance(trimmedSource), 24 * metrics.height());
-    rendered.heightAt10 = qMax(1., metrics.height());
-    rendered.descentFraction = metrics.descent() / rendered.heightAt10;
+    rendered = sourceMetrics(trimmedSource, display, doc ? doc->defaultFont() : QFont());
   } else {
     rendered = renderAsset(trimmedSource, display);
   }
@@ -894,11 +874,14 @@ struct MarkdownSource {
   int start = 0, end = 0;
 };
 
+enum class RenderRequest { Import, Edit };
 inline void prefetchMarkdownFormulas(const QList<MarkdownSource> &items, QTextDocument *doc = nullptr,
-                                     const std::function<void()> &reflow = {}) {
+                                     const std::function<void()> &reflow = {},
+                                     RenderRequest request = RenderRequest::Import) {
   auto &cache = formulaSvgCache();
   QList<QPair<QString, bool>> tasks;
   QSet<QString> pendingKeys;
+  const auto queued = doc ? doc->property("guidancePendingFormulas").value<QSet<QString>>() : QSet<QString>();
   // Release each batch of generated SVGs before rendering the next one.
   const auto flush = [&] {
     if (tasks.isEmpty())
@@ -914,7 +897,7 @@ inline void prefetchMarkdownFormulas(const QList<MarkdownSource> &items, QTextDo
   };
   for (const auto &item : items) {
     const QString key = renderKey(item.source, item.display);
-    if (cache.contains(key) || pendingKeys.contains(key))
+    if (cache.contains(key) || pendingKeys.contains(key) || queued.contains(key))
       continue;
     if (auto *pool = mathjaxPoolPtr()) {
       auto ready = pool->take(key);
@@ -934,22 +917,36 @@ inline void prefetchMarkdownFormulas(const QList<MarkdownSource> &items, QTextDo
     if (!reflow && tasks.size() == 32)
       flush();
   }
-  if (!doc || !reflow || tasks.size() < MathJaxPool::ParallelThreshold) {
+  if (!doc || !reflow || tasks.isEmpty() ||
+      (request == RenderRequest::Import && tasks.size() < MathJaxPool::ParallelThreshold)) {
     flush();
     return;
   }
   auto queue = std::make_shared<RenderQueue>();
   queue->waiting = std::move(tasks);
-  doc->setProperty("guidancePendingFormulas", QVariant::fromValue(pendingKeys));
+  const auto count = pendingKeys.size();
+  doc->setProperty("guidancePendingFormulas", QVariant::fromValue(pendingKeys.unite(queued)));
   mathjaxPool().enqueue(queue);
   // Coalesce completions. The timer belongs to this document, not the
   // window, so late results can never replace a different page's content.
   auto *timer = new QTimer(doc);
-  QObject::connect(timer, &QTimer::timeout, doc, [doc, timer, queue, reflow] {
+  QObject::connect(timer, &QTimer::timeout, doc, [doc, timer, queue, reflow, left = count]() mutable {
     QList<QPair<RenderTask, QString>> ready;
     {
       std::lock_guard<std::mutex> guard(queue->mutex);
       ready.swap(queue->ready);
+      // Hold only the object currently being edited. The rest of a cold
+      // page can finish while the user keeps that draft open.
+      const auto draft = doc->property("guidanceFormulaDraft").toString();
+      if (!draft.isEmpty()) {
+        for (qsizetype i = 0; i < ready.size(); ++i) {
+          const auto &task = ready.at(i).first;
+          if (renderKey(task.first, task.second) == draft) {
+            queue->ready.append(ready.takeAt(i));
+            break;
+          }
+        }
+      }
     }
     if (ready.isEmpty())
       return;
@@ -961,16 +958,20 @@ inline void prefetchMarkdownFormulas(const QList<MarkdownSource> &items, QTextDo
       rememberSvg(key, svg);
       storeSvg(cacheName(source, display), svg);
     }
-    if (pending.isEmpty()) {
+    // A second edit or a cold import may still own other keys on this page.
+    left -= ready.size();
+    if (!left) {
       timer->stop();
       timer->deleteLater();
+    }
+    if (pending.isEmpty()) {
       doc->setProperty("guidancePendingFormulas", {});
     } else {
       doc->setProperty("guidancePendingFormulas", QVariant::fromValue(pending));
     }
     reflow();
   });
-  timer->start(100);
+  timer->start(request == RenderRequest::Edit ? 16 : 100);
 }
 
 inline int findUnescapedDollar(const QString &text, int from, bool doubleDollar) {
@@ -1033,47 +1034,15 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
   QString out;
   out.reserve(source.size());
   int i = 0;
-  bool inFence = false;
-  QString fenceMarker;
+  int fence = 0;
   while (i < source.size()) {
-    if (i == 0 || source.at(i - 1) == '\n') {
-      int lineEnd = source.indexOf('\n', i);
-      if (lineEnd < 0)
-        lineEnd = source.size();
-      QString line = source.mid(i, lineEnd - i);
-      int spaces = 0;
-      while (spaces < line.size() && spaces < 3 && line.at(spaces) == ' ')
-        ++spaces;
-      const QString lead = line.mid(spaces);
-      const bool tickFence = lead.startsWith("```");
-      const bool tildeFence = lead.startsWith("~~~");
-      if (tickFence || tildeFence) {
-        const QString marker = tickFence ? QStringLiteral("```")
-                                         : QStringLiteral("~~~");
-        if (!inFence) {
-          inFence = true;
-          fenceMarker = marker;
-        } else if (lead.startsWith(fenceMarker)) {
-          inFence = false;
-          fenceMarker.clear();
-        }
-        out += source.mid(i, lineEnd - i);
-        if (lineEnd < source.size()) {
-          out += QLatin1Char('\n');
-          i = lineEnd + 1;
-        } else {
-          i = lineEnd;
-        }
-        continue;
-      }
-      if (inFence) {
-        out += source.mid(i, lineEnd - i);
-        if (lineEnd < source.size()) {
-          out += QLatin1Char('\n');
-          i = lineEnd + 1;
-        } else {
-          i = lineEnd;
-        }
+    if (i == 0 || source.at(i - 1) == u'\n') {
+      const auto lf = source.indexOf(u'\n', i);
+      const int end = int(lf < 0 ? source.size() : lf);
+      if (RawCode::FenceBoundary::read(QStringView(source).sliced(i, end-i)).consume(fence)) {
+        const int past = end + int(lf >= 0);
+        out += QStringView(source).sliced(i, past-i);
+        i = past;
         continue;
       }
     }
@@ -1130,14 +1099,16 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
         ++n;
         ++i;
       }
-      const QString ticks(n, '`');
-      const int close = source.indexOf(ticks, i);
-      if (close >= 0) {
-        out += source.mid(runStart, close + n - runStart);
-        i = close + n;
-      } else {
-        out += source.mid(runStart, i - runStart);
+      // A stray inline opener cannot consume a block boundary. A longer
+      // run is not a closing code span of the requested length.
+      int scan = i;
+      while (scan < source.size() && source.at(scan) != u'\n') {
+        if (source.at(scan) != ch) { ++scan; continue; }
+        const int start = scan;
+        while (scan < source.size() && source.at(scan) == ch) ++scan;
+        if (scan-start == n) { i = scan; break; }
       }
+      out += QStringView(source).sliced(runStart, i-runStart);
       continue;
     }
     if (ch == '$') {
@@ -1244,7 +1215,7 @@ inline QString inlineStyles(QString text) {
 inline bool readMarkdown(
     QTextDocument *doc, const QString &source,
     const std::function<QTextCharFormat(const QString &, bool, double)> &factory,
-    const std::function<void()> &reflow = {}) {
+    const std::function<void()> &reflow = {}, ReadMode mode = ReadMode::Render) {
   const auto text = inlineStyles(source);
   QList<MarkdownSource> items;
   QString masked;
@@ -1261,7 +1232,8 @@ inline bool readMarkdown(
     Markdown::read(doc, masked.replace(placeholderRe, QString(QChar::ObjectReplacementCharacter)));
     return true;
   }
-  prefetchMarkdownFormulas(items, doc, reflow);
+  if (mode == ReadMode::Render)
+    prefetchMarkdownFormulas(items, doc, reflow);
   Markdown::read(doc, masked);
   struct Change {
     int from, to;
@@ -1338,12 +1310,13 @@ inline bool readMarkdown(
         break;
       }
     }
-    if (!hasDisplayFormula || hasOtherContent)
+    if (!hasDisplayFormula || hasOtherContent || QTextCursor(b).currentTable())
       continue;
     auto bf = LayoutMeta::logicalAlignment(b.blockFormat());
-    if (bf.hasProperty(QTextFormat::BlockAlignment))
+    const auto alignment = Markdown::displayAlignment(bf);
+    if (bf.alignment() == alignment)
       continue;
-    bf.setAlignment(Qt::AlignHCenter);
+    bf.setAlignment(alignment);
     QTextCursor center(doc);
     center.setPosition(b.position());
     center.setBlockFormat(bf);

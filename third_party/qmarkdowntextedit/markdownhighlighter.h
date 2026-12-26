@@ -31,6 +31,7 @@
 #include <QSyntaxHighlighter>
 #include <QTextCharFormat>
 #include <QTextCursor>
+#include <functional>
 
 #ifdef QT_QUICK_LIB
 #include <QQuickTextDocument>
@@ -78,6 +79,22 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
     // Stop Qt's state propagation at the first unprocessed paragraph.
     // A cursor follows insertions and deletions during a staged load.
     void setPendingStart(const QTextCursor &cursor) { _pendingStart = cursor; }
+    // The previous block can belong to a stale, offscreen generation.
+    // Supply its logical state without mutating it or running a full pass.
+    void beginWindow(int firstRow, int previousState, int opener, bool continuesIndent,
+                     std::function<quint8(int)> following) {
+        _following = std::move(following);
+        _windowFirst = firstRow;
+        _windowIndent = continuesIndent;
+        _windowPrevious = previousState;
+        _windowOpener = opener;
+        _dirtyTextBlocks.clear();
+    }
+    void endWindow() {
+        _following = {};
+        _windowFirst = -1;
+        _windowRows.clear();
+    }
 
     QColor codeBlockBackgroundColor() const {
         const QBrush brush = _formats.value(CodeBlock).background();
@@ -96,6 +113,39 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
                (c >= 'A' && c <= 'F');
     }
+    static int nativeFenceState(const QString &opener);
+    static int atxDepth(const QString &text);
+    static int listMarkerEnd(const QString &text, int first);
+    // Five independent delimiters. For each one the search to the
+    // right either finds a closer, stops, or continues into the suffix.
+    struct Closers {
+        quint8 found = 0, pass = 31;
+        constexpr quint8 apply(quint8 suffix) const { return found | (pass & suffix); }
+        constexpr Closers operator+(Closers other) const {
+            return {apply(other.found), quint8(pass & other.pass)};
+        }
+    };
+    // The output bit can depend on both the incoming emphasis and on
+    // whether a matching delimiter exists to the right of this range.
+    struct Spans {
+        quint8 off = 0, on = 31, offClosed = 0, onClosed = 31;
+        constexpr quint8 apply(quint8 previous, quint8 future) const {
+            return (~previous & ((~future & off) | (future & offClosed))) |
+                   (previous & ((~future & on) | (future & onClosed)));
+        }
+        constexpr Spans then(Spans b, Closers right) const {
+            return {b.apply(apply(0, right.found), 0), b.apply(apply(31, right.found), 0),
+                    b.apply(apply(0, right.apply(31)), 31), b.apply(apply(31, right.apply(31)), 31)};
+        }
+        constexpr bool operator!=(Spans b) const {
+            return off != b.off || on != b.on || offClosed != b.offClosed || onClosed != b.onClosed;
+        }
+    };
+    static void scanSpans(const QString &text, Closers &right, Spans &spans,
+                          const MarkdownHighlighter *inlineTokens = nullptr);
+    static constexpr int continuation(int mask) { return encodeMultilineInlineState(mask); }
+    static bool isParagraph(const QString &text);
+    static bool indentedList(const QString &trimmed);
     static constexpr inline bool isCodeBlock(const int state) {
         return state == MarkdownHighlighter::CodeBlock ||
                state == MarkdownHighlighter::CodeBlockTilde ||
@@ -419,6 +469,15 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
 
     void reHighlightDirtyBlocks();
 
+    // Same-frame memo only. Values are logical ranks, never Qt layouts.
+    QHash<QString, int> _windowRows;
+    bool _windowIndent = false;
+    std::function<quint8(int)> _following;
+    int _windowFirst = -1, _windowPrevious = NoState, _windowOpener = -1;
+    int incomingState() const {
+        return _windowFirst >= 0 && currentBlock().blockNumber() == _windowFirst
+            ? _windowPrevious : previousBlockState();
+    }
     QTextCursor _pendingStart;
     bool _highlightingFinished = false;
     HighlightingOptions _highlightingOptions;

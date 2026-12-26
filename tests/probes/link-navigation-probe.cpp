@@ -15,6 +15,7 @@ static Editor *editorFor(NotebookWindow &window) {
     if (auto *editor = dynamic_cast<Editor *>(widget))
       return editor;
   qFatal("missing editor");
+  Q_UNREACHABLE();
 }
 
 static QSet<NotebookWindow *> windows() {

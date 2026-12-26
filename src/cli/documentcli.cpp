@@ -28,10 +28,10 @@ QJsonObject editBody(const QJsonObject &r, QString &body, QString &rich, const C
     int from = 0;
     const bool all = r["all"].toBool();
     // Build surviving ranges in one pass, including for many replacements.
-    origins.runs.clear();
+    QList<SourceFormat::Origins::Run> surviving;
     auto keep = [&](int end) {
       if (!origins.text.isEmpty() && end > from)
-        origins.runs.append({int(next.size()), from, end - from});
+        surviving.append({int(next.size()), from, end - from});
       next += QStringView(old).mid(from, end - from);
     };
     for (;;) {
@@ -49,6 +49,7 @@ QJsonObject editBody(const QJsonObject &r, QString &body, QString &rich, const C
     if (!count)
       return fail("未找到原文。", 3);
     keep(old.size());
+    origins.runs = surviving;
   } else if (r["command"] == "append") {
     next = old + input;
     origins.replace(old.size(), 0, input.size());

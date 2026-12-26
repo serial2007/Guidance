@@ -12,6 +12,7 @@ static QAction *action(NotebookWindow &d, const QString &name) {
     if (a->text() == name)
       return a;
   qFatal("missing action %s", qPrintable(name));
+  Q_UNREACHABLE();
 }
 
 static void setParagraph(NotebookWindow &d, const QString &scope, QList<int> values, bool cancel = false) {

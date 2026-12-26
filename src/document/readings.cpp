@@ -82,7 +82,7 @@ QBitArray japaneseRuns(QStringView text, const QList<uint> &points, Language req
 
 struct Reading { int start, length; QString text; };
 
-QList<Reading> lookup(QStringView text, int offset, Language language, int categories) {
+QList<Reading> lookup(QStringView text, int offset, Language language, int categories, QStringView prefix = {}) {
   QList<Reading> result;
   if (text.isEmpty())
     return result;
@@ -107,6 +107,10 @@ QList<Reading> lookup(QStringView text, int offset, Language language, int categ
       result.append({positions[i+k], positions[i+end] - positions[i+k], parts[k]});
     }
   };
+  // Extra context can support a reading but must not affect language
+  // detection, number recognition or the range that receives ruby.
+  auto contextual = points;
+  int extra = 0;
   int runStart = 0, runEnd = 0;
   QList<JapaneseReading::Token> tokens;
   for (int i = 0; i < points.size();) {
@@ -120,8 +124,15 @@ QList<Reading> lookup(QStringView text, int offset, Language language, int categ
         ++runEnd;
       }
       tokens.clear();
-      if (needsReading)
-        tokens = Dictionary::japaneseTokens(points, runStart, runEnd, numbers, positions[i] - offset);
+      if (needsReading) {
+        if (!extra && runStart < JapaneseReading::HeadLookback && !prefix.isEmpty()) {
+          contextual = prefix.right(JapaneseReading::HeadLookback).toUcs4();
+          extra = contextual.size();
+          contextual.append(points);
+        }
+        tokens = Dictionary::japaneseTokens(contextual, extra + runStart, extra + runEnd,
+                                            numbers, positions[i] - offset);
+      }
     }
     auto token = japanese ? tokens.value(i - runStart) : JapaneseReading::Token{};
     if (token.length) {
@@ -174,7 +185,8 @@ void generate(QList<Reading> &result, const QString &text, int block, int from, 
   const int left = qMax(0, from - 32);
   const int right = qMin(int(text.size()), to + 32);
   auto context = QStringView(text).mid(left, right - left);
-  const auto notes = categories & (Han | Digit) ? lookup(context, left, language, categories) : QList<Reading>();
+  const auto notes = categories & (Han | Digit)
+      ? lookup(context, left, language, categories, QStringView(text).first(left)) : QList<Reading>();
   int cursor = from;
   auto literal = [&](int end) {
     if (typed || cursor >= end)

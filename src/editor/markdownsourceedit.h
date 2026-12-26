@@ -1,23 +1,155 @@
 #pragma once
 #include "editor/writingpage.h"
+#include "editor/sourceoutline.h"
 
-class MarkdownSourceEdit : public QMarkdownTextEdit {
+class MarkdownSourceEdit : public Rendering::ViewportControl<QMarkdownTextEdit> {
 public:
+  // A bare paragraph has no script runs until its source styles are ready.
+  // Keep this provisional grid from matching the whole installed font set.
+  static QFont gridFont() {
+    auto font = codeFont();
+    font.setStyleStrategy(QFont::NoFontMerging);
+    return font;
+  }
+  Logical::SourceOutline outlineIndex;
   struct Link {
     QString href;
     bool image = false;
   };
 private:
   Link pressedLink;
+  // Syntax, including fence state and image targets, stays in the source
+  // document. Only visible rows need the current point size and CJK grid.
+  Rendering::ResidentBlocks<> highlighted;
+  // The index handles arbitrary span lengths. Setext headings still
+  // need one physical neighbour for their raw underline or title text.
+  static QTextBlock neighbour(QTextBlock b, bool forward) {
+    const auto step = forward ? b.next() : b.previous();
+    return step.isValid() ? step : b;
+  }
+  void closeSyntaxWindow() {
+    QTextCursor first(document());
+    first.setKeepPositionOnInsert(true);
+    highlighter()->setPendingStart(first);
+  }
+  bool refreshSizes = false, refreshing = false, localSyntax = false;
+  void fitVisibleText(Rendering::BlockRange range = {}) {
+    if ((!refreshSizes && !localSyntax) || refreshing || !highlighter())
+      return;
+    QScopedValueRollback<bool> guard(refreshing, true);
+    const bool measureVisible = range.first >= range.end;
+    if (measureVisible) range = surface.visibleBlocks();
+    if (range.first >= range.end || highlighted.ready(range))
+      return;
+    highlightRange(range, measureVisible && refreshSizes);
+    if (localSyntax && measureVisible) {
+      // Applying fonts can expose additional rows at the bottom. Finish
+      // this frame before painting: Qt increments the document revision
+      // even for a syntax-only batch on a later, unrelated repaint.
+      const auto visible = surface.visibleBlocks();
+      if (visible.first < visible.end && !highlighted.ready(visible))
+        highlightRange(visible, false);
+    }
+  }
+  void highlightRange(Rendering::BlockRange range, bool resized) {
+    // The old formats can overestimate line height after a large zoom
+    // out. Cover at least one viewport in the new font before painting.
+    const int extra = localSyntax ? 1 : 3;
+    const int rows = resized ? qMax(1, viewport()->height() / qMax(1, fontMetrics().height())) : 0;
+    Rendering::BlockRange next{qMax(0, range.first - extra),
+        qMin(document()->blockCount(), qMax(range.first + rows, range.end) + extra)};
+    if (localSyntax) {
+      const auto first = neighbour(document()->findBlockByNumber(next.first), false);
+      next.first = first.blockNumber();
+      const auto start = outlineIndex.before(first);
+      highlighter()->beginWindow(next.first, start.previous, start.opener, start.continuesIndent,
+          [this](int row) { return outlineIndex.closersFrom(row); });
+      const auto limit = document()->findBlockByNumber(next.end);
+      highlighter()->setPendingStart(limit.isValid() ? QTextCursor(limit) : QTextCursor());
+    }
+    QTextCursor batch(document());
+    batch.beginEditBlock();
+    for (auto b = document()->findBlockByNumber(next.first);
+         b.isValid() && b.blockNumber() < next.end; b = b.next()) {
+      if (highlighted.pending(b.blockNumber()) != Rendering::Dirty::Clean) {
+        if (LayoutTrace::current)
+          ++LayoutTrace::current->highlightRows;
+        const auto ticket = highlighted.request(b.blockNumber());
+        highlighter()->rehighlightBlock(b);
+        highlighted.publish(ticket);
+      }
+    }
+    highlighted.retain(next);
+    if (localSyntax) {
+      highlighter()->endWindow();
+      closeSyntaxWindow();
+      refreshSizes = false;
+    }
+    batch.endEditBlock();
+  }
   ResizeAnchor resizeAnchor;
 public:
+  bool syntaxWindow() const { return localSyntax; }
+  // A cursor jump, paste and cut can all arrive in one event turn, before
+  // paint. Refresh only the input paragraph and its bounded context.
+  void prepareInput(const QTextBlock &block) {
+    if (localSyntax && block.isValid() && block.document() == document() &&
+        highlighted.pending(block.blockNumber()) != Rendering::Dirty::Clean)
+      fitVisibleText({block.blockNumber(), block.blockNumber()+1});
+  }
+  void bindFenceLookup(Rendering::Viewpoint::FenceLookup lookup) {
+    surface.lookupSourceFence = std::move(lookup);
+  }
+  bool codeBlock(const QTextBlock &block) {
+    const auto fence = surface.sourceFence(block);
+    if (fence && fence->contains(block.blockNumber())) return !fence->closer(block.blockNumber());
+    prepareInput(block);
+    return MarkdownHighlighter::isCodeBlock(block.userState());
+  }
+  void setSyntaxWindow(bool enabled) {
+    if (enabled == localSyntax) return;
+    localSyntax = enabled;
+    highlighted.clear();
+    if (enabled) {
+      closeSyntaxWindow();
+      viewport()->update();
+    }
+  }
+  void invalidateSyntax(int pos, int added) {
+    if (!localSyntax || !highlighted.size()) return;
+    // A changed closer can also affect a preceding opener. The prefix
+    // index resolves new state at the next request, even after a far jump.
+    const int count = document()->blockCount();
+    Rendering::BlockRange damage{0, count};
+    if (!outlineIndex.extendedDamage()) {
+      const auto a = document()->findBlock(pos);
+      const auto z = document()->findBlock(qMin(pos+added, document()->characterCount()-1));
+      if (a.isValid() && z.isValid())
+        damage = {qMax(0, a.blockNumber()-1), qMin(count, z.blockNumber()+2)};
+    }
+    if (highlighted.mark(damage, Rendering::Dirty::Content)) viewport()->update();
+  }
+  void invalidateHighlightSize() {
+    refreshSizes = !document()->isEmpty();
+    highlighted.mark({0,document()->blockCount()}, Rendering::Dirty::Layout);
+    if (isVisible())
+      fitVisibleText();
+  }
   SourceEdit::InputRange inputRange;
   bool linkPage = false;
   bool singleClickLinks() const { return linkPage || !linksRequireCtrl(); }
   void cancelLinkPress() { pressedLink = {}; }
   std::function<void(const QString &)> openImage;
   std::function<void()> selectionFinished;
-  MarkdownSourceEdit() {
+  // Guidance uses Office search and Viewpoint::locate exclusively.
+  MarkdownSourceEdit() : ViewportControl(nullptr, true, true) {
+    surface.prepareSourceRows = [this](Rendering::BlockRange range) { fitVisibleText(range); };
+    surface.measureSourceRows = [this](Rendering::BlockRange range, const std::function<void()> &measure) {
+      measureHangingRows(range.first, range.end, measure);
+    };
+    connect(document(), &QTextDocument::blockCountChanged, this, [this] {
+      highlighted.clear();
+    });
     setPaperPalette(this);
     lineNumberArea()->setPalette(Markdown::paperPalette());
     viewport()->setMouseTracking(true);
@@ -25,12 +157,15 @@ public:
     setCenterOnScroll(true);
   }
   std::function<QString(const QMimeData *)> clipboardMarkdown;
-  QString imageAt(const QPoint &pos) const {
-    return imageAt(characterAtViewportPosition(pos));
+  QString imageAt(const QPoint &pos) {
+    const auto link = linkAt(pos);
+    return link.image ? link.href : QString();
   }
-  Link linkAt(const QPoint &pos) {
-    const auto hit = characterAtViewportPosition(pos);
-    if (hit.isNull() || MarkdownHighlighter::isCodeBlock(hit.block().userState()) ||
+  Link linkAt(const QPoint &pos) { return linkForHit(characterAtViewportPosition(pos)); }
+  // Hover, activation and image menus must agree even before the syntax
+  // highlighter catches up with a distant fence edit.
+  Link linkForHit(const QTextCursor &hit) {
+    if (hit.isNull() || codeBlock(hit.block()) ||
         (highlighter() && highlighter()->isPosInACodeSpan(hit.blockNumber(), hit.positionInBlock())))
       return {};
     if (const auto image = imageAt(hit); !image.isEmpty())
@@ -66,13 +201,7 @@ public:
     QApplication::clipboard()->setMimeData(data);
   }
   void pasteSelection(bool formatted) {
-    auto *mime = QApplication::clipboard()->mimeData();
-    if (!mime || isReadOnly())
-      return;
-    if (formatted || !mime->hasText())
-      insertSource(mime, formatted);
-    else if (mime->hasText())
-      insertPlainText(RawCode::normalized(mime->text()));
+    insertSource(QApplication::clipboard()->mimeData(), formatted);
   }
   // Deleting the entire contents of a generated span also deletes the
   // now-empty style. Do not expand partial selections, links or code.
@@ -87,7 +216,7 @@ public:
     const int first = c.selectionStart() - b.position(), last = c.selectionEnd() - b.position();
     if (first < 0 || last >= b.length() || !c.hasSelection() ||
         !QStringView(b.text()).mid(last).startsWith(u"</span>") ||
-        MarkdownHighlighter::isCodeBlock(b.userState()) ||
+        codeBlock(b) ||
         (highlighter() && highlighter()->isPosInACodeSpan(b.blockNumber(), first)))
       return false;
     static const QRegularExpression opener(R"rx(<span style="[^"]*">$)rx");
@@ -111,30 +240,65 @@ public:
     // At y=0 Qt can hit the bottom edge of the preceding wrapped line.
     return {qRound(document()->documentMargin()), fontMetrics().height() / 2};
   }
-  void alignToViewportTop(const QTextCursor &cursor) {
-    // QPlainTextEdit scrolls by visual lines, not pixels.
-    const auto block = cursor.block();
-    document()->documentLayout()->blockBoundingRect(block);
-    const auto line = block.layout()->lineForTextPosition(cursor.positionInBlock());
-    verticalScrollBar()->setValue(block.firstLineNumber() + (line.isValid() ? line.lineNumber() : 0));
-  }
-  void alignToViewportCenter(const QTextCursor &cursor) {
-    if (cursor.isNull())
-      return;
-    const auto block = cursor.block();
-    document()->documentLayout()->blockBoundingRect(block);
-    const auto line = block.layout()->lineForTextPosition(cursor.positionInBlock());
-    const int row = block.firstLineNumber() + (line.isValid() ? line.lineNumber() : 0);
-    const int height = qMax(1, line.isValid() ? qCeil(line.height()) : fontMetrics().lineSpacing());
-    const int rows = qMax(1, viewport()->height() / height);
-    verticalScrollBar()->setValue(row - rows / 2);
-    auto *bar = horizontalScrollBar();
-    if (bar->maximum() > bar->minimum()) {
-      const QRect rect = cursorRect(cursor);
-      bar->setValue(bar->value() + rect.center().x() - viewport()->width() / 2);
-    }
-  }
+  // 【禁止绕过 Viewpoint】源码按视觉行滚动，正文按像素滚动。
+  // 两者共用同一定位入口，不从 Qt 基类指针直接暴露光标。
+  void alignToViewportTop(const QTextCursor &cursor) { surface.alignSource(cursor, false); }
+  void alignToViewportCenter(const QTextCursor &cursor) { surface.alignSource(cursor, true); }
 protected:
+  void inputMethodEvent(QInputMethodEvent *event) override {
+    // Qt may report both neighbouring syntax rows for a single IME
+    // replacement. Capture the actual selection before dispatch, so the
+    // history receipt and the paired draft see the same narrow operation.
+    auto range = textCursor();
+    bool bind = !event->commitString().isEmpty() || event->replacementLength() > 0;
+    if (event->replacementStart() || event->replacementLength()) {
+      const qint64 first = qint64(range.position()) + event->replacementStart();
+      const qint64 last = first + event->replacementLength();
+      bind = bind && !range.hasSelection() && first >= 0 && last >= first && last < document()->characterCount();
+      if (bind) {
+        range.setPosition(int(first));
+        range.setPosition(int(last), QTextCursor::KeepAnchor);
+      }
+    }
+    const auto receipt = inputRange.bind(range, bind);
+    const auto &text = event->preeditString();
+    if (text.isEmpty() || font().styleStrategy() != QFont::NoFontMerging) {
+      ViewportControl::inputMethodEvent(event);
+      return;
+    }
+    // Native input-method spans have independent styling and don't pass
+    // through the document highlighter. Keep its cursor, language, marks
+    // and selection, and supply a renderable font for every preedit run.
+    QList<QInputMethodEvent::Attribute> attributes;
+    QList<QTextCharFormat> spans(text.size());
+    for (const auto &a : event->attributes()) {
+      if (a.type != QInputMethodEvent::TextFormat) {
+        attributes.append(a);
+        continue;
+      }
+      const auto f = a.value.value<QTextFormat>().toCharFormat();
+      const auto end = qMin<qint64>(text.size(), qint64(a.start) + a.length);
+      for (int i = qMax(0, a.start); i < end; ++i)
+        spans[i].merge(f);
+    }
+    const auto metrics = MonoMetrics::get(font().family(), font().pointSizeF());
+    MonoMetrics::formatRuns(text, metrics, [&](int i) { return spans.at(i); },
+      [&](int i, int count, QTextCharFormat f) {
+        f.merge(spans.at(i)); // Explicit IME formatting takes precedence.
+        attributes.append({QInputMethodEvent::TextFormat, i, count, f});
+      }, MonoMetrics::Fallback::Resolve);
+    QInputMethodEvent formatted(text, attributes);
+    formatted.setCommitString(event->commitString(), event->replacementStart(), event->replacementLength());
+    ViewportControl::inputMethodEvent(&formatted);
+    event->setAccepted(formatted.isAccepted());
+  }
+  void scrollByLines(int delta) override {
+    surface.scrollTo(verticalScrollBar()->sliderPosition() + delta);
+  }
+  void paintEvent(QPaintEvent *event) override {
+    fitVisibleText();
+    QMarkdownTextEdit::paintEvent(event);
+  }
   void resizeEvent(QResizeEvent *event) override {
     const bool rewrap = lineWrapMode() == WidgetWidth && event->oldSize().width() != event->size().width();
     if (rewrap)
@@ -151,10 +315,15 @@ protected:
     // indented paragraph, exit instead of repeatedly creating empty tab lines.
     if (object == this && event->type() == QEvent::KeyPress) {
       const auto *key = static_cast<QKeyEvent *>(event);
+      if (key->matches(QKeySequence::Paste)) {
+        pasteSelection(defaultPasteMode() != PasteMode::Plain);
+        return true;
+      }
+      prepareInput(textCursor().block());
       if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
           (key->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier) {
         auto cursor = textCursor();
-        if (!MarkdownHighlighter::isCodeBlock(cursor.block().userState()) &&
+        if (!codeBlock(cursor.block()) &&
             exitEmptyTabLine(cursor, paragraphTabIndent(cursor))) {
           setTextCursor(cursor);
           ensureCursorVisible();
@@ -202,15 +371,20 @@ protected:
     follow(link);
   }
   bool hasMarkdownUrlAt(const QTextCursor &cursor) override {
-    return !imageAt(cursor).isEmpty() || QMarkdownTextEdit::hasMarkdownUrlAt(cursor);
+    return !linkForHit(cursor).href.isEmpty();
   }
   void paintText(QPaintEvent *event) override {
-    if (cursorWidth() == 0 && textCursor().hasSelection())
-      MonoMetrics::drawUnselected(this, event->rect(), firstVisibleBlock(), contentOffset());
-    else
-      QPlainTextEdit::paintEvent(event);
-    using Layer = Rendering::Overlay::Layer;
-    MonoMetrics::plainOverlays(this, event->region(), firstVisibleBlock(),
+    LayoutTrace::Timer paintTime(&LayoutTrace::Sample::paint);
+    const auto frame = surface.prepare();
+    const auto first = firstVisibleBlock();
+    surface.present(frame, [&] {
+      if (cursorWidth() == 0 && textCursor().hasSelection())
+        MonoMetrics::drawUnselected(this, event->rect(), first, contentOffset(), frame);
+      else
+        QPlainTextEdit::paintEvent(event);
+    }, [&] {
+      using Layer = Rendering::Overlay::Layer;
+      MonoMetrics::plainOverlays(this, event->region(), frame,
         getPaintContext().cursorPosition >= 0,
         Rendering::pass<Layer::ColumnSelection>([this](QPainter &p) {
           if (_blockSelectionActive && _blockSelStartBlock >= 0)
@@ -220,6 +394,10 @@ protected:
           if (_lineEndingMarkersEnabled)
             paintLineEndingMarkers(p);
         }));
+    });
+    if (auto *trace = LayoutTrace::current; trace && !trace->firstPaint &&
+        trace->event.isValid() && surface.current(frame))
+      trace->firstPaint = trace->event.nsecsElapsed();
   }
   QMimeData *createMimeDataFromSelection() const override {
     auto *mime = new QMimeData;
@@ -240,21 +418,28 @@ protected:
   }
 private:
   void insertSource(const QMimeData *mime, bool preferMarkdown) {
-    if (!mime || isReadOnly())
+    QMimeData prepared;
+    {
+      // A progress dialog can process a pending repaint from e.g. undo.
+      // Keep syntax-only revisions outside the clipboard snapshot guard.
+      QScopedValueRollback<bool> defer(refreshing, true);
+      mime = BatchProgress::preparePaste(this, mime, prepared);
+    }
+    if (!mime)
+      return;
+    const auto markdown = preferMarkdown ? QString::fromUtf8(mime->data("text/markdown")) : QString();
+    QString text;
+    if ((markdown.isEmpty() || mime->hasFormat("application/x-guidance-rich")) &&
+        clipboardMarkdown && (preferMarkdown || !mime->hasText()) &&
+        !codeBlock(textCursor().block()))
+      text = clipboardMarkdown(mime);
+    if (text.isEmpty())
+      text = RawCode::normalized(markdown.isEmpty() ? mime->text() : markdown);
+    // Qt removes a selection even when insertPlainText receives no text.
+    // A missing or undecodable clipboard flavor is not a deletion command.
+    if (text.isEmpty())
       return;
     const auto intent = inputRange.bind(textCursor());
-    const bool markdown = mime->hasFormat("text/markdown") && preferMarkdown;
-    if ((!markdown || mime->hasFormat("application/x-guidance-rich")) &&
-        clipboardMarkdown && (preferMarkdown || !mime->hasText()) &&
-        !MarkdownHighlighter::isCodeBlock(textCursor().block().userState())) {
-      const auto fragment = clipboardMarkdown(mime);
-      if (!fragment.isEmpty()) {
-        insertPlainText(fragment);
-        return;
-      }
-    }
-    const auto text = RawCode::normalized(markdown ? QString::fromUtf8(mime->data("text/markdown"))
-                                                   : mime->text());
     insertPlainText(text);
   }
 };

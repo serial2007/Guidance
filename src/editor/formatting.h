@@ -1,8 +1,11 @@
 #pragma once
 #include "editor/choicebox.h"
+#include "editor/cursorhost.h"
 #include "storage/imagefiles.h"
+#include "storage/preferences.h"
 #include "document/markdown.h"
 #include "document/style.h"
+#include "document/logicalselection.h"
 #include <optional>
 
 constexpr double guidanceHeadingScale(int level) {
@@ -13,13 +16,7 @@ static_assert(guidanceHeadingScale(0) == 1 && guidanceHeadingScale(1) == 2 &&
               guidanceHeadingScale(2) == 1.6 && guidanceHeadingScale(6) == 1 &&
               guidanceHeadingScale(7) == guidanceHeadingScale(6));
 
-inline QSettings &preferences() {
-  static QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "Guidance",
-                         "preferences");
-  return prefs;
-}
-
-inline void initializePreferences(QSettings &settings) {
+inline void initializePreferences(PreferenceStore settings) {
   // Missing keys in an existing profile can be intentional (system fonts)
   // or needed for migration (the old shared zoom).
   if (QFileInfo::exists(settings.fileName()) || !settings.allKeys().isEmpty())
@@ -265,7 +262,7 @@ inline void applyInterfaceStyle(const QString &key) {
 }
 
 class Formatting {
-  QTextEdit *page;
+  Rendering::BodyEdit *page;
   ImageFiles &imageFiles;
   static QSpinBox *number(int low, int high, int value, QString suffix = {}) {
     auto *box = new QSpinBox;
@@ -320,7 +317,7 @@ public:
   static QString saveAsset(const QImage &image, const QUrl &baseUrl = {}) {
     return storeImage(image, baseUrl);
   }
-  Formatting(QTextEdit *view, ImageFiles &files) : page(view), imageFiles(files) {}
+  Formatting(Rendering::BodyEdit *view, ImageFiles &files) : page(view), imageFiles(files) {}
 
   static QColor textColor(bool highlight) {
     const QColor color(preferences().value(highlight ? "highlightColor" : "fontColor").toString());
@@ -377,7 +374,9 @@ public:
         return;
       }
     }
-    c.select(QTextCursor::Document);
+    const auto all = Logical::Endpoints::all(c.document()->characterCount());
+    c.setPosition(all.anchor);
+    c.setPosition(all.focus, QTextCursor::KeepAnchor);
   }
 
   // Structural commands such as createList operate on the whole selection.
@@ -485,9 +484,12 @@ public:
     range.setPosition(range.position() + 1, QTextCursor::KeepAnchor);
     return Prose::Style(Markdown::textFormat(range.charFormat())).ordinary();
   }
-  static QTextCharFormat textInputFormat(const QTextEdit *page) {
+  static QTextCharFormat textInputFormat(const Rendering::BodyEdit *page) {
     if (auto selected = replacementFormat(page->textCursor()))
       return *selected;
+    return insertionFormat(page);
+  }
+  static QTextCharFormat insertionFormat(const Rendering::BodyEdit *page) {
     auto f = Markdown::textFormat(page->currentCharFormat());
     if (f.hasProperty(Ruby::Reading)) {
       auto cursor = page->textCursor();
@@ -516,28 +518,10 @@ public:
   static void selectedTextRuns(const QTextCursor &c, Visit visit, bool includeFormulas = false) {
     if (!c.hasSelection())
       return;
-    if (c.hasComplexSelection()) {
-      auto *table = c.currentTable();
-      if (!table)
+    Logical::Selection(c).visit([&](const QTextBlock &b, Logical::BlockSlice slice) {
+      if (slice.text.empty() || Markdown::code(b))
         return;
-      int row, rows, col, cols;
-      c.selectedTableCells(&row, &rows, &col, &cols);
-      for (int r = row; r < row + rows; ++r)
-        for (int k = col; k < col + cols; ++k) {
-          const auto cell = table->cellAt(r, k);
-          if (cell.row() != r || cell.column() != k)
-            continue;
-          auto range = cell.firstCursorPosition();
-          range.setPosition(cell.lastPosition(), QTextCursor::KeepAnchor);
-          selectedTextRuns(range, visit, includeFormulas);
-        }
-      return;
-    }
-    const int start = c.selectionStart(), end = c.selectionEnd();
-    for (auto b = c.document()->findBlock(start);
-         b.isValid() && b.position() < end; b = b.next()) {
-      if (Markdown::code(b))
-        continue;
+      const auto [start, end] = slice.text;
       for (auto i = b.begin(); !i.atEnd(); ++i) {
         auto frag = i.fragment();
         auto f = frag.charFormat();
@@ -549,7 +533,7 @@ public:
           continue;
         visit(from, to, f);
       }
-    }
+    });
   }
   void changeSelection(std::function<void(QTextCharFormat &)> update, bool includeFormulas = false) {
     const auto c = page->textCursor();
@@ -679,7 +663,7 @@ public:
       }
     }
     edit.endEditBlock();
-    page->setTextCursor(original);
+    Rendering::placeCursor(page, original);
     if (!original.hasSelection())
       page->mergeCurrentCharFormat(font);
   }
@@ -930,16 +914,16 @@ public:
     page->viewport()->update();
   }
 
-  static void restoreSelection(QTextEdit *page, const QTextCursor &original) {
+  static void restoreSelection(Rendering::BodyEdit *page, const QTextCursor &original) {
     QTextCursor restored = page->textCursor();
     restored.setPosition(original.anchor());
     if (original.hasSelection())
       restored.setPosition(original.position(), QTextCursor::KeepAnchor);
-    page->setTextCursor(restored);
+    Rendering::placeCursor(page, restored);
   }
 
-  static int chineseIndentWidth(const QTextEdit *page, const QTextBlock &block) {
-    auto font = page->document()->defaultFont();
+  static int chineseIndentWidth(const Rendering::BodyEdit *page, const QTextBlock &block) {
+    auto font = block.document()->defaultFont();
     for (auto it = block.begin(); !it.atEnd(); ++it) {
       const auto frag = it.fragment();
       const auto size = frag.charFormat().fontPointSize();
@@ -1825,7 +1809,7 @@ public:
       format.clearProperty(ImageMeta::WantedHeight);
     }
     target.insertImage(format);
-    page->setTextCursor(target);
+    Rendering::placeCursor(page, target);
   }
 
   void insertPastedImage(const QImage &image) {
@@ -1847,7 +1831,7 @@ public:
     target.beginEditBlock();
     target.insertImage(format);
     target.endEditBlock();
-    page->setTextCursor(target);
+    Rendering::placeCursor(page, target);
   }
 
   void table(bool pure = false) {
@@ -1920,7 +1904,7 @@ public:
     }
     Markdown::layoutTable(table, widths, padding->value());
     cursor.endEditBlock();
-    page->setTextCursor(table->cellAt(0, 0).firstCursorPosition());
+    Rendering::placeCursor(page, table->cellAt(0, 0).firstCursorPosition());
     page->setFocus();
   }
 };

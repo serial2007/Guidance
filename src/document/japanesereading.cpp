@@ -1,4 +1,5 @@
 #include "document/japanesereading.h"
+#include "document/dictionary.h"
 #include "storage/languagedata.h"
 #include <QFile>
 #include <QtEndian>
@@ -114,6 +115,69 @@ QByteArrayView contextualParts(QByteArrayView parts, Role left, uint preceding) 
   const auto end = parts.indexOf('\t');
   return end < 0 ? parts : parts.first(end);
 }
+
+// A nearby compound can introduce a noun that is subsequently used on
+// its own. Only reuse a separately aligned final reading, never a guessed
+// suffix of a grouped or irregular pronunciation.
+QByteArrayView earlierHead(const QList<uint> &points, int at) {
+  const int first = qMax(0, at - HeadLookback);
+  QByteArrayView answer;
+  auto han = [&](int i) { return QChar::script(points.at(i)) == QChar::Script_Han; };
+  for (int k = at - 1; k > first; --k) {
+    if (points[k] == '\n' || points[k] == QChar::ParagraphSeparator)
+      break;
+    if (points[k] != points[at] || han(k + 1) || !han(k - 1))
+      continue;
+    int start = k - 1;
+    while (start > first && han(start - 1))
+      --start;
+    if (k + 1 - start > Dictionary::readingLimit(true))
+      continue;
+    const auto key = QString::fromUcs4(points.constData() + start, k + 1 - start).toUtf8();
+    const auto fields = Dictionary::readingParts(key, true);
+    if (fields.isEmpty())
+      continue;
+    const auto head = fields.sliced(fields.lastIndexOf(' ') + 1);
+    if (head == "-" || (!answer.isEmpty() && head != answer))
+      return {};
+    answer = head;
+  }
+  return answer;
+}
+
+// A complete dictionary expression supplies a stronger constraint than
+// the generic connection costs of a verb followed by an ambiguous noun.
+QByteArrayView expression(const QList<uint> &points, int at, const Token &previous,
+                          const QList<Token> &tokens, int pos) {
+  if (previous.lemma.isEmpty() || previous.length > pos)
+    return {};
+  // Kana spellings can have a kanji dictionary form. Keep the position in
+  // the aligned table relative to that key, independently of surface length.
+  const auto prefix = previous.parts.isEmpty()
+      ? QString::fromUtf8(previous.lemma)
+      : QString::fromUcs4(points.constData() + at - previous.length, previous.length);
+  const int prefixLength = prefix.toUcs4().size();
+  const auto key = prefix.toUtf8();
+  QByteArrayView answer;
+  for (int i = pos + 1; i <= tokens.size() && prefixLength + i - pos <= Dictionary::readingLimit(true);) {
+    const auto suffix = QString::fromUcs4(points.constData() + at, i - pos);
+    auto fields = Dictionary::readingParts(key + suffix.toUtf8(), true);
+    if (!fields.isEmpty()) {
+      for (int k = 0; k < prefixLength; ++k) {
+        const auto space = fields.indexOf(' ');
+        if (space < 0)
+          return {};
+        fields = fields.sliced(space + 1);
+      }
+      const auto space = fields.indexOf(' ');
+      answer = space < 0 ? fields : fields.first(space);
+    }
+    if (i == tokens.size() || !tokens[i].length)
+      break;
+    i += tokens[i].length;
+  }
+  return answer;
+}
 } // namespace
 
 QList<Token> segment(const QList<uint> &points, int begin, int end, int quantityStart) {
@@ -174,7 +238,37 @@ QList<Token> segment(const QList<uint> &points, int begin, int end, int quantity
         result[pos].forms = parts.sliced(split + 1);
         parts = parts.first(split);
       }
-      result[pos].parts = contextualParts(parts, prev.token.role, points.value(begin + pos - 1));
+      auto &word = result[pos];
+      const int at = begin + pos;
+      word.parts = contextualParts(parts, prev.token.role, points.value(at - 1));
+      // Keep explicitly conditioned noun and suffix forms on their own
+      // lexical path. Compound evidence is for plain alternatives only.
+      if (word.length != 1 || word.role != Role::Noun || word.parts.isEmpty() || parts.contains('\t') ||
+          QChar::script(points.at(at)) != QChar::Script_Han ||
+          QChar::script(points.value(at - 1)) == QChar::Script_Han ||
+          QChar::script(points.value(at + 1)) == QChar::Script_Han)
+        continue;
+      // Change only the reading. Both analyses must cover exactly this
+      // morpheme with the same part of speech and the same left path.
+      const auto &chosen = nodes.at(n);
+      for (int alt : std::as_const(ending[at - start + 1])) {
+        const auto &other = nodes.at(alt);
+        if (other.previous != chosen.previous || other.token.role != Role::Noun ||
+            other.token.parts.isEmpty() || other.token.parts.contains('\t') ||
+            other.token.parts == word.parts)
+          continue;
+        auto evidence = expression(points, at, prev.token, result, pos);
+        if (evidence.isEmpty()) {
+          if (other.cost - lexicon.transition(prev.context, other.context) >=
+              chosen.cost - lexicon.transition(prev.context, chosen.context))
+            continue;
+          evidence = earlierHead(points, at);
+        }
+        if (evidence == other.token.parts) {
+          word.parts = evidence;
+          break;
+        }
+      }
     }
   }
   return result;

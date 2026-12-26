@@ -1,6 +1,7 @@
 #pragma once
 #include <QtCore>
 #include "document/editversion.h"
+#include <functional>
 #include <optional>
 
 namespace MdStore {
@@ -9,7 +10,10 @@ inline constexpr int MaxLibraryNodes = 1'100'000;
 constexpr qint64 MaxBytes = 64LL << 20;
 QSet<QString> imageAssets(const QString &body);
 QByteArray hash(const QByteArray &bytes);
-bool readBytes(const QString &path, QByteArray &bytes);
+// Synchronous observers count bytes, including any BOM and line endings.
+// They must not re-enter storage or modify a transaction being observed.
+using ByteProgress = std::function<void(qint64 done, qint64 total)>;
+bool readBytes(const QString &path, QByteArray &bytes, const ByteProgress &progress = {});
 inline constexpr auto Version = GUIDANCE_FORMAT_VERSION;
 bool readIndex(const QString &path, QJsonArray &items, QByteArray *revision = nullptr,
                QString *version = nullptr, const QJsonArray *previous = nullptr,
@@ -57,7 +61,7 @@ bool readAtlas(const QDir &dir, const QJsonObject &ref, QJsonArray &items, QSet<
                QByteArray *digest = nullptr);
 bool copyAssets(const QDir &from, const QDir &to, const QString &body, QString &error);
 bool readEntry(const QDir &dir, const QString &file, QString &body,
-               QString &rich, bool &bom, QByteArray &revision);
+               QString &rich, bool &bom, QByteArray &revision, const ByteProgress &progress = {});
 // Read-only compatibility with signed sibling HTML from older releases.
 struct FileStyle {
   QString html;
@@ -103,7 +107,7 @@ public:
   bool stageEntry(const QDir &dir, const QString &file, const SourceEdit::Version &body,
                   bool bom, QByteArray &revision,
                   QString &error);
-  bool commit(QString &error);
+  bool commit(QString &error, const ByteProgress &writing = {}, const ByteProgress &checking = {});
 };
 static_assert(!std::is_invocable_v<decltype(&SaveBatch::stage), SaveBatch &, const QString &,
                                    QByteArray, QString &, const QByteArray *> &&
@@ -111,7 +115,7 @@ static_assert(!std::is_invocable_v<decltype(&SaveBatch::stage), SaveBatch &, con
                                    const QString &, QString, bool, QByteArray &, QString &>,
               "Document saves require a published version, never caller-supplied bytes");
 bool writeBytes(const QString &path, const QByteArray &data,
-                QString *error = nullptr);
+                QString *error = nullptr, const ByteProgress &progress = {});
 bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
               QString &error,
               const QHash<QString, QByteArray> *expected = nullptr, bool append = false);

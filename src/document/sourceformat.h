@@ -1,20 +1,173 @@
 #pragma once
 #include <QStringList>
+#include <memory>
+#include <optional>
 
 namespace SourceFormat {
+// The cursor map and its inverse must agree on the width of an entity.
+inline constexpr int entityLimit = 34;
+QString cursorEntity(QStringView name, bool inlineCell);
 struct CursorMap {
   QString plain;
   QList<int> sourceStart;
 };
 
+// A persistent B+ tree shared by live draft, history and committed versions.
+// Only the leaves store pieces. Immutable child edges carry a lazy offset,
+// so shifting a suffix does not rewrite its pages. Locators retain a root
+// and an ancestor stack, never a mutable sibling link across versions.
+class OriginRuns {
+public:
+  struct Run { int start, original, length; };
+  // A body insertion may own hidden source symbols as well as visible
+  // units. The source interval is resolved at input, never by saving the
+  // edited view. A clipped piece cannot keep its parent's whole spelling.
+  struct Writeback {
+    int body, consumed, units;
+    int first, last;
+    QString source;
+  };
+  class Gap final {
+    friend class OriginRuns;
+    std::weak_ptr<const void> revision;
+    Gap(const std::shared_ptr<const void> &root, int left, int taken, int pos, int count)
+        : revision(root), before(left), removed(taken), start(pos), length(count) {}
+  public:
+    const int before, removed, start, length;
+  };
+  static_assert(!std::is_default_constructible_v<Gap>);
+private:
+  friend class PieceText;
+  struct Piece : Run {
+    // original always names the input, even after releasing unused storage.
+    int bufferStart = 0;
+    QString buffer;
+    std::shared_ptr<const Writeback> writing;
+    int offset() const { return original-bufferStart; }
+    void slice(int skip, int count);
+    bool retained() const { return buffer.isNull(); }
+    int end() const { return start+length; }
+    bool adjacent(const Piece &b) const {
+      return end() == b.start && original+length == b.original &&
+             retained() == b.retained() && writing == b.writing &&
+             bufferStart == b.bufferStart && buffer.constData() == b.buffer.constData();
+    }
+  };
+  static constexpr int fanout = 16;
+  static constexpr int minimum = fanout/2;
+  static_assert(minimum >= 2 && minimum*2 == fanout);
+  struct Page;
+  struct Tree {
+    std::shared_ptr<const Page> node;
+    int shift = 0;
+    int first() const;
+    int end() const;
+    int count() const;
+    int lower(int pos) const;
+    Tree child(int index) const;
+    Piece piece(int index) const;
+  };
+  Tree root;
+  static Tree leaf(QVector<Piece> entries);
+  static Tree branch(QVector<Tree> children);
+  static Tree build(const Run *runs, qsizetype size);
+  template<class Items, class Make>
+  static QVector<Tree> pack(Items entries, Make make) {
+    if (entries.size() <= fanout) return {make(std::move(entries))};
+    const int mid = int(entries.size()/2);
+    return {make(entries.first(mid)), make(entries.sliced(mid))};
+  }
+  static QVector<Tree> stitch(Tree left, Tree right);
+  static Tree join(Tree left, Tree right);
+  static Tree clip(Tree tree, int pos, bool prefix);
+  static Piece edge(Tree tree, bool last);
+  static Tree splice(Tree tree, int pos, int removed, int added, const QString &buffer,
+                     const std::shared_ptr<const Writeback> &writing = {});
+  static std::optional<Run> neighbour(Tree tree, int at, bool previous);
+  static bool read(Tree tree, int &at, int end, QString &out, const QString *basis);
+  static std::optional<Piece> lookup(Tree tree, int pos);
+public:
+  OriginRuns() = default;
+  OriginRuns(std::initializer_list<Run> values) : root(build(values.begin(), values.size())) {}
+  OriginRuns(const QList<Run> &values) : root(build(values.constData(), values.size())) {}
+  bool isEmpty() const;
+  void clear() { root = {}; }
+  void replace(int pos, int removed, int added);
+  void replace(int pos, int removed, QString inserted);
+  std::optional<QString> text(int first, int length) const;
+  int covered() const;
+  std::optional<Gap> gapAt(int at, int originalLength) const;
+  [[nodiscard]] bool describe(Gap gap, int originalLength, Writeback writing);
+  const Writeback *description(Gap gap) const;
+  // Hidden syntax has a source interval but consumes no body text. Attach
+  // its spelling to a surviving unit in this same root, not to a parallel
+  // edit log. A subsequent deletion of that unit retires the attachment.
+  [[nodiscard]] bool annotate(int position, int original, Writeback writing);
+  std::shared_ptr<const Writeback> annotationAt(int pos) const;
+  Run containing(int pos) const;
+  bool intact(int length) const;
+
+  // Existing formatting callers see only original ranges. The full version
+  // visits authored leaves as well, in source order, in one pass.
+  class Iterator {
+    struct Level { Tree tree; int index; };
+    QVector<Level> path;
+    bool includeInput;
+    void advance();
+    friend class PieceText;
+    Piece current() const { return path.constLast().tree.piece(path.constLast().index); }
+  public:
+    explicit Iterator(Tree tree, bool all = false);
+    Run operator*() const { return current(); }
+    std::shared_ptr<const Writeback> annotation() const {
+      const auto part = current();
+      return part.retained() && part.writing && !part.writing->consumed ? part.writing : nullptr;
+    }
+    Iterator &operator++() { ++path.last().index; advance(); return *this; }
+    bool operator!=(std::nullptr_t) const { return !path.isEmpty(); }
+  };
+  Iterator begin() const { return Iterator(root); }
+  std::nullptr_t end() const { return nullptr; }
+};
+
+// Published snapshots can outlive any importing buffer, including a
+// QString::fromRawData view. Regular Qt-owned strings stay implicitly shared.
+inline QString ownedText(QString text) {
+  if (!text.isEmpty() && !text.capacity()) text.detach();
+  return text;
+}
+
+// 【完备性约束】文档版本只有两种片段：初始原文和已写入的不可变内容。
+// 不接受“只知道新增长度”的通知。旧版与新版共享未改的子树；删除后也
+// 必须保留初始原文坐标，不能通过内容相等猜测重复行的归属。
+class PieceText final {
+  QString basis;
+  OriginRuns pieces;
+  int length = 0;
+  bool boundary(int at) const;
+public:
+  explicit PieceText(QString text = {});
+  int size() const { return length; }
+  const QString &original() const { return basis; }
+  const OriginRuns &ranges() const { return pieces; }
+  [[nodiscard]] bool replace(int at, int removed, QString value);
+  std::optional<QString> text(int first, int length) const;
+  template<class Keep, class Write> void visit(Keep keep, Write write) const {
+    OriginRuns::Iterator it(pieces.root, true);
+    for (; it != nullptr; ++it) {
+      const auto piece = it.current();
+      if (piece.retained()) keep(piece.original, piece.length);
+      else write(piece.buffer.mid(piece.offset(), piece.length));
+    }
+  }
+};
+
 // Only surviving source ranges own cached formatting. Inserted text, even
 // another copy of the same line, never acquires an old range by equality.
 struct Origins {
-  struct Run {
-    int start, original, length;
-  };
+  using Run = OriginRuns::Run;
   QString text, rich;
-  QList<Run> runs;
+  OriginRuns runs;
   void reset(const QString &source, const QString &html);
   void replace(int pos, int removed, int added);
   void reformat(const QString &before, const QString &after);
@@ -22,6 +175,27 @@ struct Origins {
   bool intact() const;
 };
 
+bool proseLine(QStringView s);
+// Coordinates in the original Markdown, before inserting parser markers.
+struct TableRows { int first, rows, columns; };
+QList<TableRows> tableRows(const QString &text);
+struct BlockSources {
+  QList<TableRows> tables;
+  QVector<int> starts, items;
+};
+BlockSources blockSources(const QString &text);
+QList<QPair<int, int>> tableCells(const QString &line);
+// Markdown padding is horizontal ASCII whitespace. Other spaces, in
+// particular NBSP and U+3000, are authored content even in an empty cell.
+inline void trimCellPadding(QStringView line, int &left, int &right) {
+  auto padding = [](QChar c) { return c == u' ' || c == u'\t'; };
+  while (left < right && padding(line.at(left))) ++left;
+  while (right > left && padding(line.at(right-1))) --right;
+}
+inline bool trailingEmptyCell(QStringView line) {
+  const auto text = line.trimmed();
+  return !text.startsWith(u'|') && text.endsWith(u'|') && !text.endsWith(u"\\|");
+}
 QList<int> tableStarts(const QString &text);
 QString withoutProperty(const QString &css, const QString &property);
 QString anchorId(const QString &tag);
@@ -35,9 +209,14 @@ QString splitStyles(const QString &text, const QString &marker = {}, QStringList
 struct TableLayout {
   QString alignment;
   int blankLines;
+  bool joinsNext = false;
 };
+// A frame inserted *within* a paragraph shares its closing boundary
+// with the text that follows. A regular GFM table always ends a block.
+inline constexpr QStringView tableContinuation = u"<!--guidance-table-continues-->";
 using Columns = QList<TableLayout>;
 QString format(const QString &text, bool formulas = false,
                const Columns &alignments = {}, int first = 0, int last = -1);
-QString prepareTables(const QString &text, const QString &marker, const QString &lineBreak = {});
+QString prepareTables(const QString &text, const QString &marker, const QString &lineBreak = {},
+                      Columns *columns = nullptr);
 }

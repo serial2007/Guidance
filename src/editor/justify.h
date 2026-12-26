@@ -34,6 +34,18 @@ inline bool fullWidthMark(QChar ch) {
   return ch.isPunct() && ((u >= 0x3000 && u <= 0x303f) || (u >= 0xff01 && u <= 0xff65));
 }
 
+inline bool katakana(QChar ch) {
+  return ch.script() == QChar::Script_Katakana || ch == u'ー' || ch == u'ｰ';
+}
+
+inline bool kana(QChar ch) {
+  return ch.script() == QChar::Script_Hiragana || katakana(ch);
+}
+
+inline bool cjkLetter(QChar ch) {
+  return ch.script() == QChar::Script_Han || kana(ch);
+}
+
 // A legal line break alone is not a spacing opportunity: Unicode permits
 // wrapping after a hyphen or slash inside a word, URL or numeric range.
 inline bool gap(const QString &text, int at, QTextBoundaryFinder &breaks) {
@@ -41,15 +53,22 @@ inline bool gap(const QString &text, int at, QTextBoundaryFinder &breaks) {
   // Most adjacent Latin letters and digits can never receive spacing.
   if (left.unicode() < 128 && left != ' ')
     return false;
-  // Full-width punctuation occupies one cell in Chinese prose. Its
-  // no-break side still needs the same tracking as the surrounding Han.
+  // Treat a katakana word, including long vowels and half-width voice
+  // marks, as a unit even when Qt permits wrapping between its letters.
+  if ((katakana(left) && katakana(right)) || left == u'ﾞ' || left == u'ﾟ' ||
+      right == u'ﾞ' || right == u'ﾟ')
+    return false;
+  // Ruby bases own their width. Include kana around them, or a single
+  // punctuation mark can receive the entire line's spare width.
+  // Full-width punctuation takes the same tracking on its no-break side.
   // These are display offsets, not new line-break opportunities.
-  if ((left.script() == QChar::Script_Han && fullWidthMark(right)) ||
-      (fullWidthMark(left) && right.script() == QChar::Script_Han))
+  if ((kana(left) && kana(right) && !right.isMark()) ||
+      (cjkLetter(left) && fullWidthMark(right)) ||
+      (fullWidthMark(left) && cjkLetter(right)))
     return true;
   if (right.isSpace() || right.isMark() || closingMark(right))
     return false;
-  if (left != ' ' && left.script() != QChar::Script_Han && !fullWidthMark(left))
+  if (left != ' ' && !cjkLetter(left) && !fullWidthMark(left))
     return false;
   if (!breaks.isValid())
     breaks = QTextBoundaryFinder(QTextBoundaryFinder::Line, text);
@@ -110,7 +129,7 @@ inline bool touchesPreedit(int gapIndex, int preeditPos, int preeditLength) {
          gapIndex + 1 >= preeditPos && gapIndex < preeditPos + preeditLength;
 }
 
-// If a Han character and its stop miss the line by less than half a
+// If a CJK letter and its stop miss the line by less than half a
 // cell, use the empty right side of the stop. Otherwise a one-pixel
 // shortfall can add nearly two cells of tracking across the whole row.
 inline bool fitClosingPair(QTextDocument *doc, const QTextBlock &block, int row, const QString &text,
@@ -118,7 +137,7 @@ inline bool fitClosingPair(QTextDocument *doc, const QTextBlock &block, int row,
   auto *layout = block.layout();
   const int start = layout->lineAt(row).textStart();
   if (start + 1 >= text.size() || (!fixed.isEmpty() && fixed.testBit(start + 1)) ||
-      text.at(start).script() != QChar::Script_Han ||
+      !cjkLetter(text.at(start)) ||
       !QStringView(u"，。、").contains(text.at(start + 1)))
     return false;
   const auto previous = layout->lineAt(row - 1);
@@ -300,9 +319,12 @@ inline bool distribute(const QTextBlock &block) {
     for (int index = 0; index < count; ++index) {
       const auto j = gaps.at(index);
       carry += remainder;
-      const int extra = carry >= count;
-      if (extra)
+      const bool roundUp = carry >= count;
+      if (roundUp)
         carry -= count;
+      // A formatting boundary between kana drops pair kerning in some
+      // Japanese fonts. Keep one tracking value throughout each run.
+      const int extra = roundUp && !kana(text.at(j));
       // Keep both sides of a Latin space in the same shaping run. In
       // Times New Roman either "A " or " A" can be a kerning pair.
       if (text.at(j) == ' ' && j > start && (text.at(j - 1).script() == QChar::Script_Latin ||

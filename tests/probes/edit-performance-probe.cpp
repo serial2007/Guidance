@@ -61,7 +61,7 @@ int run(int argc, char **argv) {
     const auto layout = measure([&] {page->reflowLayout();},repeat);
     const auto paint = measure([&] {
       auto *bar = page->verticalScrollBar();
-      bar->setValue(bar->value()+22);
+      page->viewpoint().scrollTo(bar->value()+22);
       page->viewport()->grab();
     },repeat);
     const auto typing = measure([&] {QTest::keyClick(page,Qt::Key_X);settle();},repeat);

@@ -2,7 +2,6 @@
 #include "document/japanesereading.h"
 #include "storage/languagedata.h"
 #include <QFile>
-#include <QHash>
 #include <QVector>
 #include <unicode/ubrk.h>
 
@@ -133,63 +132,7 @@ QString readingFromTable(QStringView word) {
   return alignedReading(word, readingTable().lookup(word.toUtf8()));
 }
 
-QHash<QString, Info> loadGlosses() {
-  QHash<QString, Info> result;
-  const QString path =
-      LanguageData::path(QStringLiteral("readings"), QStringLiteral("ja-zh.z"));
-  if (path.isEmpty())
-    return result;
-  QFile file(path);
-  if (!file.open(QIODevice::ReadOnly))
-    return result;
-  const QByteArray data = qUncompress(file.readAll());
-  for (int pos = 0; pos < data.size();) {
-    const int end = data.indexOf('\n', pos);
-    if (end < 0)
-      break;
-    const QList<QByteArray> fields = data.mid(pos, end - pos).split('\t');
-    if (!fields.isEmpty() && !fields.first().isEmpty()) {
-      Info info;
-      if (fields.size() > 1)
-        info.reading = QString::fromUtf8(fields[1]);
-      if (fields.size() > 2)
-        info.pos = QString::fromUtf8(fields[2]);
-      if (fields.size() > 3)
-        info.gloss = QString::fromUtf8(fields[3]);
-      result.insert(QString::fromUtf8(fields[0]), info);
-    }
-    pos = end + 1;
-  }
-  return result;
-}
-
-const QHash<QString, Info> &glosses() {
-  static const QHash<QString, Info> table = loadGlosses();
-  return table;
-}
-
-Info parseFields(QByteArrayView data, bool unescapeNewlines = false);
-
-bool extraInfo(QStringView word, Info *out = nullptr) {
-  const QByteArrayView data = extraTable().lookup(word.toUtf8());
-  if (data.isEmpty())
-    return false;
-  if (out)
-    *out = parseFields(data);
-  return true;
-}
-
-bool infoFor(const QString &word, Info *out = nullptr) {
-  const auto it = glosses().constFind(word);
-  if (it != glosses().cend()) {
-    if (out)
-      *out = *it;
-    return true;
-  }
-  return extraInfo(word, out);
-}
-
-Info parseFields(QByteArrayView data, bool unescapeNewlines) {
+Info parseFields(QByteArrayView data, bool unescapeNewlines = false) {
   Info info;
   const qsizetype first = data.indexOf('\t');
   const qsizetype second = first < 0 ? -1 : data.indexOf('\t', first + 1);
@@ -205,6 +148,20 @@ Info parseFields(QByteArrayView data, bool unescapeNewlines) {
   if (unescapeNewlines)
     info.gloss.replace(QStringLiteral("\\n"), QStringLiteral("\n"));
   return info;
+}
+
+bool infoFor(const QString &word, Info *out = nullptr) {
+  // Both gloss tables use sorted UTF-8 records. Decode only a matching row.
+  static const Table primary(LanguageData::path("readings", "ja-zh.z"));
+  const auto key = word.toUtf8();
+  auto fields = primary.lookup(key);
+  if (fields.isEmpty())
+    fields = extraTable().lookup(key);
+  if (fields.isEmpty())
+    return false;
+  if (out)
+    *out = parseFields(fields);
+  return true;
 }
 
 bool englishInfo(QStringView word, Info *out = nullptr) {
@@ -428,14 +385,13 @@ static_assert(matchesLookup(2, 5, 4, 0) && !matchesLookup(2, 5, 5, 0) &&
               !matchesLookup(2, 5, 3, 2));
 
 DictionaryEntry japaneseWord(QStringView run, int offset, int target, int selectionLength,
-                             uint preceding) {
+                             QStringView preceding) {
   using JapaneseReading::Role;
-  auto points = run.toUcs4();
-  // Match the annotator's view of the character just outside this run.
-  // It can condition the first reading but is never part of the hit.
-  const int begin = preceding != 0;
-  if (begin)
-    points.prepend(preceding);
+  // Use the same bounded context as automatic ruby without letting the
+  // earlier words become part of a lookup or change its UTF-16 offsets.
+  auto points = preceding.right(JapaneseReading::HeadLookback).toUcs4();
+  const int begin = points.size();
+  points.append(run.toUcs4());
   const auto numbers = numberedWords(run, true);
   const auto tokens = japaneseTokens(points, begin, points.size(), numbers, 0);
   const auto whole = run.toString();
@@ -621,7 +577,7 @@ DictionaryEntry lookupAt(QStringView text, int target, int selectionLength = 0) 
   while (end < text.size() && japaneseChar(text.at(end).unicode()))
     ++end;
   return japaneseWord(text.mid(begin, end - begin), begin, target - begin, selectionLength,
-                      begin ? text.at(begin - 1).unicode() : 0);
+                      text.first(begin));
 }
 } // namespace
 
@@ -654,7 +610,7 @@ DictionaryEntry lookup(QStringView text, int position, int selectionStart, int s
       if (inContext.found && inContext.start == lead && inContext.length == selected.size())
         return inContext;
     }
-    auto entry = japaneseWord(selected, lead, 0, selected.size(), lead ? text.at(lead - 1).unicode() : 0);
+    auto entry = japaneseWord(selected, lead, 0, selected.size(), text.first(lead));
     entry.surface = selected;
     entry.start = lead;
     entry.length = selected.size();
@@ -966,16 +922,4 @@ QList<NumberWord> numberedWords(QStringView text, bool productive) {
   return result;
 }
 
-void warmUp() {
-  glosses();
-  readingTable();
-  extraTable();
-  aliasTable();
-  readingMapTable();
-  englishTable();
-  englishFormsTable();
-  numberTable();
-  countTable();
-  JapaneseReading::segment({}, 0, 0);
-}
 } // namespace Dictionary

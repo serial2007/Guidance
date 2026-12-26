@@ -23,7 +23,8 @@ class DictionaryPanel : public Rendering::OverlayWidget<QFrame, Rendering::Overl
   QLabel *headword = new QLabel;
   QLabel *reading = new QLabel;
   QLabel *partOfSpeech = new QLabel;
-  QTextBrowser *body = new QTextBrowser;
+  using Definitions = Rendering::ViewportControl<QTextBrowser>;
+  Definitions *body = new Definitions;
   QPushButton *closeButton = new QPushButton("关闭");
   QVBoxLayout *box = nullptr;
   QHBoxLayout *headerRow = nullptr;
@@ -266,6 +267,9 @@ public:
     });
     for (auto *bar : {page->verticalScrollBar(), page->horizontalScrollBar()})
       connect(bar, &QScrollBar::valueChanged, this, [this] { place(false); });
+    // Dictionary lookup is deferred. Move the old card clear of the new
+    // selection before its first paint, without revealing the text twice.
+    connect(page, &QTextEdit::cursorPositionChanged, this, [this] { place(false); });
     showPlaceholder();
   }
   // Look up the whole word under the edited ruby, not the kana being typed
@@ -293,45 +297,47 @@ public:
     const int x = qBound(bounds.left() + 4, area.left(),
                          qMax(bounds.left() + 4, bounds.right() + 1 - width - 4));
     const auto cursor = lookupCursor();
-    QTextCursor last(cursor.block());
+    const auto &view = page->viewpoint();
+    QTextCursor first(cursor.block()), last(first);
     last.movePosition(QTextCursor::EndOfBlock);
-    // A block selection deliberately gives the native caret zero width.
-    // Its height and baseline are still valid, including on empty final rows.
-    const auto line = page->QTextEdit::cursorRect(last);
-    if (line.height() <= 0)
-      return;
-    const auto block = last.block();
-    const auto box = page->document()->documentLayout()->blockBoundingRect(block);
-    const auto finalLine = block.layout()->lineForTextPosition(last.positionInBlock());
-    int y = qMax(line.bottom(), WritingPage::bodyRowRect(last, line).bottom()) + 4;
-    if (finalLine.isValid())
-      y = qMax(y, qCeil(box.top() + finalLine.y() + finalLine.height()) - page->documentOffset().y() + 4);
-    const int maxY = bounds.bottom() + 1 - height - 4;
+    const auto row = [&](const QTextCursor &at) {
+      auto line = view.caret(at);
+      if (line.height() <= 0) return QRect();
+      line.setWidth(1);
+      auto rect = page->bodyRowRect(at, line).united(line);
+      if (const auto bottom = view.lineBottom(at))
+        rect.setBottom(qMax(rect.bottom(), *bottom));
+      return rect;
+    };
+    const auto paragraph = [&] { return row(first).united(row(last)); };
+    auto block = paragraph();
+    const auto available = bounds.adjusted(4, 4, -4, -4);
     const bool reserved = upperPanel && !upperPanel->isHidden();
-    if (reveal && !reserved && y > maxY) {
-      // Make room below the paragraph without scrolling the lookup offscreen.
-      auto *bar = page->verticalScrollBar();
-      const int before = bar->value();
-      const auto caret = page->cursorRect(cursor);
-      const int top = qMin(caret.top(), WritingPage::bodyRowRect(cursor, caret).top());
-      const int room = qMax(0, top - bounds.top() - 4);
-      bar->setValue(before + qMin(room, y - maxY));
-      y -= bar->value() - before;
+    if (reveal && !reserved && !block.isEmpty() && block.intersects(bounds)) {
+      const int excess = block.bottom() + 3 + height - available.bottom();
+      const int room = block.top() - available.top();
+      // A windowed seek can replace the whole projection. The scroll bar
+      // delta need not equal the physical movement of either paragraph edge.
+      if (excess > 0 && room > 0) {
+        view.makeRoomBelow(excess, room);
+        block = paragraph();
+      }
     }
-    // Never clamp upwards over the final line. If the paragraph itself is
-    // taller than the viewport, scrolling reveals the panel with its end.
-    y = qMax(bounds.top() + 4, y);
-    // The formula editor owns scrolling while open. Yield its space without
-    // resizing the dictionary or pushing the formula off screen.
-    if (reserved && upperPanel->geometry().intersects(QRect(x, y, width, height))) {
-      y = upperPanel->geometry().bottom() + 4;
-      if (y > maxY)
-        return hide();
+    const int y = block.isEmpty() ? view.popupEdge(cursor.blockNumber(), available)
+                                  : block.bottom() + 4;
+    const auto occupied = reserved ? upperPanel->geometry().adjusted(0, -3, 0, 3) : QRect();
+    const auto fit = [&](QRect anchor) {
+      if (!anchor.isEmpty()) anchor.adjust(0, -3, 0, 3);
+      return view.popupGeometry(available, {x, y, width, height}, anchor, occupied, 60);
+    };
+    auto rect = fit(block);
+    if (rect.isEmpty()) {
+      // A paragraph taller than the viewport may only leave space beside
+      // the lookup row. Preserve its ruby even in that case.
+      rect = fit(row(cursor));
     }
-    const int available = bounds.bottom() + 1 - y - 4;
-    if (available < 60)
-      return hide();
-    setGeometry(x, y, width, qMin(height, available));
+    if (rect.isEmpty()) return hide();
+    setGeometry(rect);
     show();
     updateCoverage();
   }
@@ -360,7 +366,7 @@ public:
     reading->hide();
     partOfSpeech->hide();
     body->setPlainText(placeholder);
-    body->verticalScrollBar()->setValue(0);
+    body->viewpoint().scrollTo(0);
   }
   void showEntry(const DictionaryEntry &entry) {
     const QString signature = entry.surface + '\x1f' + entry.headword + '\x1f' + entry.gloss +
@@ -384,7 +390,7 @@ public:
       } else {
         body->setPlainText("将光标移到单词上查看词典释义。");
       }
-      body->verticalScrollBar()->setValue(0);
+      body->viewpoint().scrollTo(0);
       return;
     }
     headword->setText(entry.deinflected
@@ -408,7 +414,7 @@ public:
         text += QStringLiteral("\n读音：") + entry.reading;
       body->setPlainText(text);
     }
-    body->verticalScrollBar()->setValue(0);
+    body->viewpoint().scrollTo(0);
     body->viewport()->update();
   }
 };

@@ -1,0 +1,21 @@
+# Qt 的非虚函数允许显式限定名绕过 CursorHost 的遮蔽。
+# 构建前同时检查降级和直接滚动写入。仅检查 Guidance 生产源码。
+file(GLOB_RECURSE sources "${ROOT}/src/*.h" "${ROOT}/src/*.hpp" "${ROOT}/src/*.cpp")
+set(qt "Q(PlainTextEdit|TextEdit|TextBrowser|MarkdownTextEdit)")
+set(ws "[ \t\r\n]*")
+set(call "(setTextCursor|ensureCursorVisible|moveCursor|centerCursor|selectAll|find|insertPlainText|cursorRect|cursorForPosition|scrollToAnchor)")
+set(track "(horizontal|vertical)ScrollBar${ws}\\(${ws}\\)${ws}->${ws}(setValue|setSliderPosition|setRange|setMaximum|setMinimum|triggerAction)${ws}\\(")
+foreach(path IN LISTS sources)
+  if(path MATCHES "/src/editor/(cursorhost|viewpoint)\\.h$")
+    continue()
+  endif()
+  file(READ "${path}" source)
+  # Remove comments and literals together so URLs do not hide later calls.
+  set(nl "\n\r")
+  string(REGEX REPLACE "\"([^\"\\\\${nl}]|\\\\.)*\"|'([^'\\\\${nl}]|\\\\.)*'|//[^${nl}]*|/\\*([^*]|\\*+[^*/])*\\*+/" " " source "${source}")
+  foreach(rule "${qt}${ws}(const${ws})?[*&]" "using[ \t]+[A-Za-z0-9_]+${ws}=${ws}${qt}${ws};" "typedef[ \t]+${qt}[ \t]" "QPointer${ws}<${ws}${qt}${ws}>"  "${qt}${ws}::${ws}${call}([^a-zA-Z0-9_]|$)" "${track}")
+    if(source MATCHES "${rule}")
+      message(FATAL_ERROR "${path} bypasses Viewpoint (${CMAKE_MATCH_0}). Use CursorHost / Viewpoint::locate.")
+    endif()
+  endforeach()
+endforeach()

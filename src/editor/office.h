@@ -1,28 +1,61 @@
 #pragma once
 #include "editor/choicebox.h"
+#include "editor/cursorhost.h"
+#include "editor/documentprogress.h"
+#include "editor/blocksummary.h"
+#include "editor/batchprogress.h"
 #include "editor/formattoolbar.h"
 #include "document/readings.h"
 #include "editor/exportlayout.h"
+#include "editor/formulalayout.h"
 #include "editor/officecontrols.h"
 #include "editor/grammarcheck.h"
 #include "storage/pdfoutline.h"
 #include <QPdfWriter>
 #include <optional>
+#include <tuple>
 
 class Office : public QWidget {
 public:
+  Logical::BlockSummary blockSummary;
+  using Matches = QVector<Logical::Span>;
+  template<class Advance>
+  static bool collectMatches(QTextDocument *doc, const SearchPattern &pattern, int start, int end,
+                             Matches &hits, Advance advance) {
+    for (auto b = doc->findBlock(start); b.isValid() && b.position() < end; b = b.next()) {
+      const int base = b.position();
+      auto text = b.text();
+      text.replace(QChar::Nbsp, QChar::Space); // QTextDocument::find semantics
+      int from = qMax(0, start-base), length = 0;
+      while (from < text.size()) {
+        const auto pos = pattern.findIn(text, from, &length);
+        if (pos < 0 || length <= 0 || base+pos+length > end)
+          break;
+        from = int(pos) + length;
+        hits.append({base+int(pos), base+from});
+        if (!(hits.size() % 128) && !advance(base+from))
+          return false;
+      }
+      if (!advance(qMin(end, base+b.length())))
+        return false;
+    }
+    return advance(end);
+  }
   struct FileSearch {
     enum Target { BodyOnly, TitlesOnly, Both };
     const SearchPattern &pattern;
     QString rootId;
     bool backwards, includePrivate;
     // Called only after opening a matching file with a write lock.
-    std::function<int()> replaceAll;
+    std::function<int(Matches, int)> replaceAll;
     Target target = BodyOnly;
+    std::function<bool()> beginCommit;
+    // Called with a read-only preview before any entry is modified.
+    std::function<bool(QTextDocument *)> prepare;
   };
   struct FileResult {
     QString title;
-    bool wrapped = false, titleHit = false;
+    bool wrapped = false, titleHit = false, canceled = false;
     int replacements = 0, files = 0, skipped = 0;
   };
   std::function<QString()> currentEntryId, currentEntryName;
@@ -95,7 +128,7 @@ private:
         office->sync();
       }
   }
-  QTextEdit *page;
+  Rendering::BodyEdit *page;
   Formatting *formatting;
   QMenuBar *menus = new GuidanceMenuBar;
   FlowToolBar *standard = new FlowToolBar("常用");
@@ -783,7 +816,7 @@ private:
           return;
         }
       }
-      page->insertPlainText(content);
+      Rendering::insertText(page, content);
       return;
     }
     if (suffix.startsWith("htm")) {
@@ -798,7 +831,7 @@ private:
       return;
     }
     if (insertSource) {
-      page->insertPlainText(content);
+      Rendering::insertText(page, content);
       if (reflowPage)
         reflowPage();
       return;
@@ -807,7 +840,7 @@ private:
       if (insertCodeBlock)
         insertCodeBlock(content, codeLanguage);
       else
-        page->insertPlainText(content);
+        Rendering::insertText(page, content);
       if (reflowPage)
         reflowPage();
       return;
@@ -915,20 +948,36 @@ public:
       return src;
     return {};
   }
-  static std::unique_ptr<QTextDocument> exportDocument(QTextDocument *doc, ExportTarget target = ExportTarget::Odt) {
-    auto copy = Markdown::cloneDocument(doc, true);
+  // A source pane can be newer than its hidden rich-text counterpart.
+  // Never switch panes, flush edits or reuse a screen projection for print.
+  std::function<std::unique_ptr<QTextDocument>()> sourceForExport;
+  static std::unique_ptr<QTextDocument> exportDocument(const QTextDocument *doc, ExportTarget target = ExportTarget::Odt) {
+    // Clone the entire logical document, including all offscreen frames.
+    // Only the clone owns a native paper layout. Pending formula estimates
+    // and line boxes from the viewport are deliberately not copied.
+    DocumentProgress::Scope progress("正在准备导出内容…", 4);
+    auto copy = Markdown::cloneDocument(doc);
+    progress.set(1);
     copy->setBaseUrl(doc->baseUrl());
+    copy->setProperty("guidanceZoomFactor", ZoomMeta::factor(doc));
+    copy->setProperty("guidanceBasePoints", doc->property("guidanceBasePoints"));
     ExportLayout::resetCanvas(copy.get());
+    copy->setLayoutEnabled(true);
+    FormulaLayout::align(copy.get());
+    progress.set(2);
     if (target == ExportTarget::Pdf)
       new ExportLayout::PdfImages(copy->documentLayout());
     else
       Formula::embedForExport(copy.get(), target == ExportTarget::Html);
+    progress.set(3);
     prepareExportResources(copy.get(), target);
     return copy;
   }
-  static bool printPdfScaled(QTextDocument *doc, QPagedPaintDevice &pdf, double scale,
+  static bool printPdfScaled(const QTextDocument *doc, QPagedPaintDevice &pdf, double scale,
                              QList<PdfOutline::Mark> *marks = nullptr) {
+    DocumentProgress::Scope progress("正在准备分页…", 2);
     auto copy = exportDocument(doc, ExportTarget::Pdf);
+    progress.set(1);
     const int dpi = pdf.logicalDpiY();
     const QRectF pagePixels = pdf.pageLayout().paintRectPixels(dpi);
     const qreal pageW = qMax(1.0, pagePixels.width());
@@ -950,6 +999,7 @@ public:
                          qFloor((pageH - 2 * margin) / combinedY * 64) / 64.);
     ExportLayout::paginate(copy.get(), pageDoc);
     const int pageCount = copy->pageCount();
+    progress.phase("正在输出页面…", pageCount);
     if (marks) {
       const auto headings = Markdown::headings(copy.get());
       const auto height = pdf.pageLayout().fullRectPoints().height();
@@ -971,6 +1021,7 @@ public:
     QAbstractTextDocumentLayout::PaintContext ctx;
     ctx.palette.setColor(QPalette::Text, Qt::black);
     for (int i = 0; i < pageCount; ++i) {
+      progress.set(i);
       if (!ranges.isEmpty() && !ranges.contains(i + 1))
         continue;
       if (!first && !pdf.newPage())
@@ -992,7 +1043,7 @@ public:
     }
     return painter.end();
   }
-  static bool exportPdf(QTextDocument *doc, const QString &name, const QPageLayout &layout,
+  static bool exportPdf(const QTextDocument *doc, const QString &name, const QPageLayout &layout,
                         double scale, const QString &title) {
     QTemporaryFile temp;
     if (!temp.open())
@@ -1026,17 +1077,24 @@ public:
       QMessageBox::warning(this, "导出失败", "文件正在使用或不可写：\n" + name);
       return;
     }
-    auto *doc = page->document();
+    DocumentProgress::Scope progress("正在导出文档…", 4, this);
+    const bool formatted = type == "html" || type == "odt" || type == "pdf";
+    auto source = formatted && sourceForExport ? sourceForExport() : nullptr;
+    auto *doc = source ? source.get() : page->document();
+    progress.set(1);
     std::unique_ptr<QTextDocument> copy;
     if (type == "html" || type == "odt") {
       copy = exportDocument(doc, type == "html" ? ExportTarget::Html : ExportTarget::Odt);
       doc = copy.get();
     }
     if (type == "pdf") {
-      if (!exportPdf(doc, name, printer().pageLayout(), pdfScale, stem))
+      const bool ok = exportPdf(doc, name, printer().pageLayout(), pdfScale, stem);
+      progress.close();
+      if (!ok)
         QMessageBox::warning(this, "导出失败", name);
       return;
     }
+    progress.set(2);
     QSaveFile file(name);
     bool ok = file.open(QIODevice::WriteOnly);
     if (ok && type == "odt") {
@@ -1046,13 +1104,17 @@ public:
       QByteArray data;
       QBuffer buffer(&data);
       QTextDocumentWriter writer(&buffer, "ODF");
-      ok = writer.write(doc) && file.write(data) == data.size();
+      ok = writer.write(doc);
+      progress.set(3);
+      if (ok) ok = file.write(data) == data.size();
     } else if (ok) {
       QString result = type == "html" ? Ruby::toHtml(doc) : exportText(type == "md");
       if (type == "html") {
         result.replace("</head>", "<style>" + ImageMeta::exportCss + "</style></head>");
         QMimeDatabase mimeDb;
-        for (auto b = doc->begin(); b.isValid(); b = b.next())
+        DocumentProgress::Scope resources("正在嵌入图片…", doc->blockCount(), this);
+        for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+          if (!(b.blockNumber() % 128)) resources.set(b.blockNumber());
           for (auto i = b.begin(); !i.atEnd(); ++i) {
             auto format = i.fragment().charFormat();
             if (!format.isImageFormat())
@@ -1076,11 +1138,15 @@ public:
                            "src=\"data:" + mime + ";base64," +
                                QString::fromLatin1(bytes.toBase64()) + "\"");
           }
+        }
       }
+      progress.set(3);
       auto bytes = result.toUtf8();
       ok = file.write(bytes) == bytes.size();
     }
-    if (!ok || !file.commit())
+    ok = ok && file.commit();
+    progress.close();
+    if (!ok)
       QMessageBox::warning(this, "导出失败", file.errorString());
   }
   bool selectionOnly() const { return !crossFiles->isChecked() && searchScope->currentIndex() == 1; }
@@ -1110,9 +1176,11 @@ public:
   bool searchCurrentEntry() const {
     return !crossFiles->isChecked() || searchPrivateEntries() || !currentEntryPrivate();
   }
-  FileResult scanFiles(bool backwards, FileSearch::Target target, std::function<int()> replace = {}) {
+  FileResult scanFiles(bool backwards, FileSearch::Target target, std::function<int(Matches, int)> replace = {},
+                       std::function<bool()> beginCommit = {}) {
     QScopedValueRollback<bool> guard(searchingFiles, true);
-    return searchFiles({searchPattern, scopeRoot, backwards, searchPrivateEntries(), std::move(replace), target});
+    const auto pattern = searchPattern;
+    return searchFiles({pattern, scopeRoot, backwards, searchPrivateEntries(), std::move(replace), target, std::move(beginCommit)});
   }
   void resetSearchHit() {
     atTitle = false;
@@ -1162,35 +1230,134 @@ public:
   int lastPosition() const {
     return selectionOnly() ? rangeEnd.position() : activeDocument()->characterCount() - 1;
   }
-  int replaceMatches(QTextCursor &c, int end, bool all) {
-    // Qt reports a grouped edit as one contiguous change. Track the
-    // individual replacements so untouched source keeps its cached CSS.
-    auto *origins = sourceOrigins();
-    auto mapped = origins ? *origins : SourceFormat::Origins{};
+  struct ReplacementPlan {
+    Matches hits;
+    struct FormatRun {
+      int first;
+      std::optional<QTextCharFormat> value;
+    };
+    QVector<FormatRun> formats;
+    std::optional<SourceFormat::Origins> mapped;
+  };
+  // All potentially interruptible work happens against the original revision.
+  // Keep logical offsets and format values only, never a cursor across events.
+  template<class Advance>
+  bool prepareMatches(ReplacementPlan &plan, const QString &value, Advance advance) {
+    const auto &hits = plan.hits;
+    auto *doc = activeDocument();
+    if (doc == page->document()) {
+      for (int i = 0; i < hits.size(); ++i) {
+        if (!(i % 128) && !advance(i))
+          return false;
+        const auto hit = hits[i];
+        QTextCursor range(doc);
+        range.setPosition(hit.first);
+        range.setPosition(hit.end, QTextCursor::KeepAnchor);
+        auto format = Formatting::replacementFormat(range);
+        if (plan.formats.isEmpty() || plan.formats.constLast().value != format)
+          plan.formats.append({i, std::move(format)});
+      }
+    } else if (const auto *origins = sourceOrigins()) {
+      plan.mapped = *origins;
+      if (!remapMatches(*plan.mapped, hits, value.size(), advance))
+        return false;
+    }
+    return true;
+  }
+  // The source mapping is a sorted sequence of surviving runs. Subtract
+  // all disjoint matches in one merge instead of rebuilding it per match.
+  template<class Advance>
+  static bool remapMatches(SourceFormat::Origins &origins, const Matches &hits, int length, Advance advance) {
+    // A sparse replacement should not enumerate every surviving style
+    // run in the article. Apply the small set from the end in source coordinates.
+    if (hits.size() <= 64 || origins.runs.isEmpty()) {
+      if (!origins.runs.isEmpty())
+        for (auto it = hits.crbegin(); it != hits.crend(); ++it)
+          origins.replace(it->first, it->length(), length);
+      return true;
+    }
+    QList<SourceFormat::Origins::Run> result;
+    int i = 0, shift = 0, work = 0;
+    for (const auto &run : std::as_const(origins.runs)) {
+      if (!(work++ % 128) && !advance(i))
+        return false;
+      int pos = run.start;
+      const int end = pos + run.length;
+      auto keep = [&](int stop) {
+        if (stop > pos)
+          result.append({pos + shift, run.original + pos-run.start, stop-pos});
+      };
+      while (i < hits.size() && hits[i].first < end) {
+        if (!(work++ % 128) && !advance(i))
+          return false;
+        const auto hit = hits[i];
+        keep(hit.first);
+        pos = qMax(pos, hit.end);
+        if (hit.end > end)
+          break;
+        shift += length - hit.length();
+        ++i;
+      }
+      keep(end);
+    }
+    origins.runs = std::move(result);
+    return true;
+  }
+  // No event delivery, document scans or style resolution after publication starts.
+  int applyMatches(QTextCursor &c, ReplacementPlan &plan, const QString &value) {
+    if (plan.hits.isEmpty())
+      return 0;
     auto edit = c;
     edit.beginEditBlock();
-    const auto value = replacement->text();
-    int count = 0;
-    do {
-      const int start = c.selectionStart(), length = c.selectionEnd() - start;
-      const auto format = c.document() == page->document() ? Formatting::replacementFormat(c) : std::nullopt;
-      if (format)
-        c.insertText(value, *format);
+    int delta = 0, run = -1;
+    for (int i = 0; i < plan.hits.size(); ++i) {
+      const auto hit = plan.hits[i];
+      if (run+1 < plan.formats.size() && plan.formats[run+1].first == i)
+        ++run;
+      c.setPosition(hit.first + delta);
+      c.setPosition(hit.end + delta, QTextCursor::KeepAnchor);
+      if (run >= 0 && plan.formats[run].value)
+        c.insertText(value, *plan.formats[run].value);
       else
         c.insertText(value);
-      const int added = c.position() - start;
-      if (origins)
-        mapped.replace(start, length, added);
-      end += added - length;
-      ++count;
-      if (!all || c.position() >= end)
-        break;
-      c = searchPattern.find(edit.document(), c.position());
-    } while (!c.isNull() && c.selectionEnd() <= end);
+      delta = c.position() - hit.end;
+    }
     edit.endEditBlock();
-    if (origins)
-      *origins = std::move(mapped);
-    return count;
+    if (plan.mapped)
+      *sourceOrigins() = std::move(*plan.mapped);
+    return plan.hits.size();
+  }
+  bool planMatches(ReplacementPlan &plan, const QString &value) {
+    const int start = firstPosition(), end = lastPosition();
+    QPointer<QTextDocument> doc = activeDocument();
+    const auto revision = doc->revision();
+    const auto pattern = searchPattern;
+    std::optional<BatchProgress> progress;
+    auto current = [&] {
+      return doc && doc == activeDocument() && doc->revision() == revision && !page->isReadOnly() &&
+             start == firstPosition() && end == lastPosition();
+    };
+    auto advance = [&](int pos, bool force = false) {
+      if (!progress && (end-start >= 32768 || plan.hits.size() >= 512 ||
+                        qint64(plan.hits.size()) * value.size() >= 32768)) {
+        progress.emplace(window(), "正在查找替换位置…", 2000, true);
+        force = true;
+      }
+      return (!progress || progress->advance(pos, force)) && current();
+    };
+    if (!advance(0, true) || !collectMatches(doc, pattern, start, end, plan.hits, [&](int position) {
+          return advance(int(qint64(position-start)*1000 / qMax(1, end-start)));
+        }))
+      return false;
+    if (progress)
+      progress->setLabel("正在准备替换内容和格式…");
+    if (!advance(1000, true))
+      return false;
+    if (!plan.hits.isEmpty() && !prepareMatches(plan, value, [&](int i) {
+          return advance(1000 + int(qint64(i)*999 / plan.hits.size()));
+        }))
+      return false;
+    return (!progress || progress->finish()) && current();
   }
   void find(bool backwards = false, bool replace = false, bool preferTitle = false) {
     if (!readyToSearch() || (replace && page->isReadOnly()))
@@ -1224,10 +1391,12 @@ public:
     bool replaced = false;
     if (here && replace && inside && c.hasSelection() && !c.hasComplexSelection() &&
         searchPattern.matches(c.selectedText())) {
-      replaceMatches(c, lastPosition(), false);
-      setActiveCursor(c);
-      if (centerActive)
-        centerActive();
+      ReplacementPlan plan;
+      plan.hits.append({c.selectionStart(), c.selectionEnd()});
+      const auto value = replacement->text();
+      prepareMatches(plan, value, [](int) { return true; });
+      applyMatches(c, plan, value);
+      jumpActive(c);
       replaced = true;
     }
     const auto boundary = [&] { return backwards ? lastPosition() : firstPosition(); };
@@ -1269,9 +1438,7 @@ public:
         notice << "找不到：" + needle;
     }
     if (!hit.isNull()) {
-      setActiveCursor(hit);
-      if (centerActive)
-        centerActive();
+      jumpActive(hit);
     }
     searchNotice->setText(notice.join(" · "));
   }
@@ -1279,23 +1446,72 @@ public:
     if (!readyToSearch() || page->isReadOnly())
       return;
     resetSearchHit();
-    const auto replaceHere = [this] {
-      auto c = searchPattern.find(activeDocument(), firstPosition());
-      if (c.isNull() || c.selectionEnd() > lastPosition())
-        return 0;
-      return replaceMatches(c, lastPosition(), true);
+    // A modal progress dialog can dispatch pending option/privacy changes.
+    // Never use a previously computed plan with a different query or scope.
+    auto options = [&] {
+      return std::make_tuple(findText->text(), replacement->text(), matchCase->isChecked(),
+                             chineseVariants->isChecked(), crossFiles->isChecked(), searchPrivateEntries(),
+                             searchScope->currentIndex(), scopeRoot);
     };
-    const int local = searchCurrentEntry() ? replaceHere() : 0;
+    const auto originalOptions = options();
+    const auto value = replacement->text();
+    QPointer<QTextDocument> origin = activeDocument();
+    const int revision = origin->revision();
+    ReplacementPlan localPlan;
+    if ((searchCurrentEntry() && !planMatches(localPlan, value)) || options() != originalOptions) {
+      searchNotice->setText("已取消，未修改内容");
+      return;
+    }
+    int local = 0, position = 0, anchor = 0;
+    auto beginCommit = [&] {
+      if (!origin || origin != activeDocument() || origin->revision() != revision || page->isReadOnly() ||
+          options() != originalOptions)
+        return false;
+      QTextCursor edit(origin);
+      local = applyMatches(edit, localPlan, value);
+      position = activeCursor().position();
+      anchor = activeCursor().anchor();
+      return true;
+    };
     FileResult result;
     if (crossFiles->isChecked()) {
-      const auto old = activeCursor();
-      const int position = old.position(), anchor = old.anchor();
-      result = scanFiles(false, FileSearch::BodyOnly, replaceHere);
+      const auto pattern = searchPattern;
+      auto replaceHere = [&](Matches hits, int characters) {
+        auto *doc = activeDocument();
+        if (doc->characterCount() != characters)
+          return -1;
+        // The imported preview and the locked page must agree at every
+        // target, including normalized Markdown and non-breaking spaces.
+        QTextBlock block;
+        QString text;
+        for (const auto &hit : std::as_const(hits)) {
+          if (!block.isValid() || hit.first >= block.position()+block.length()) {
+            block = doc->findBlock(hit.first);
+            text = block.text().replace(QChar::Nbsp, QChar::Space);
+          }
+          if (!block.isValid() || hit.end >= block.position()+block.length() ||
+              !pattern.matches(text.mid(hit.first-block.position(), hit.length())))
+            return -1;
+        }
+        ReplacementPlan plan;
+        plan.hits = std::move(hits);
+        prepareMatches(plan, value, [](int) { return true; });
+        QTextCursor edit(activeDocument());
+        return applyMatches(edit, plan, value);
+      };
+      result = scanFiles(false, FileSearch::BodyOnly, replaceHere, beginCommit);
+      if (result.canceled) {
+        searchNotice->setText("已取消，未修改内容");
+        return;
+      }
       const int limit = lastPosition();
       QTextCursor restored(activeDocument());
       restored.setPosition(qMin(anchor, limit));
       restored.setPosition(qMin(position, limit), QTextCursor::KeepAnchor);
       setActiveCursor(restored);
+    } else if (!beginCommit()) {
+      searchNotice->setText("文档已更改，替换已取消");
+      return;
     }
     auto message = QString("已替换 %1 处").arg(local + result.replacements);
     if (crossFiles->isChecked())
@@ -1449,21 +1665,7 @@ public:
     const auto c = page->textCursor();
     if (!c.hasSelection())
       return !Markdown::code(c.block()) && Markdown::supportsScriptFont(c.charFormat());
-    if (c.hasComplexSelection())
-      return false;
-    for (auto b = page->document()->findBlock(c.selectionStart());
-         b.isValid() && b.position() < c.selectionEnd(); b = b.next()) {
-      if (Markdown::code(b))
-        return false;
-      for (auto it = b.begin(); !it.atEnd(); ++it) {
-        const auto frag = it.fragment();
-        if (frag.position() < c.selectionEnd() &&
-            frag.position() + frag.length() > c.selectionStart() &&
-            !Markdown::supportsScriptFont(frag.charFormat()))
-          return false;
-      }
-    }
-    return true;
+    return !c.hasComplexSelection() && !(blockSummary.selected(c).any & Logical::Summary::Unsupported);
   }
   void syncPainter() {
     if (!copyFormat || !painter)
@@ -1622,7 +1824,11 @@ public:
   void sync() {
     syncPainter();
     const bool pure = markdownModeAction && markdownModeAction->isChecked();
-    const bool code = formatting->codeOnly();
+    const auto selection = blockSummary.selected(page->textCursor());
+    const bool code = page->textCursor().hasSelection()
+        ? (selection.any & (Logical::Summary::Fence | Logical::Summary::Inline)) &&
+          !(selection.any & Logical::Summary::NonCode)
+        : formatting->codeOnly();
     updateAlignments(pure);
     const bool global = useDefaults() && !plainEditing;
     if (showingCodeFonts != (!useDefaults() && code))
@@ -1634,8 +1840,8 @@ public:
     size->setEnabled(allowFont);
     if (editingReading()) {
       const auto css = readingStyle();
-      const auto font = readingInput->font();
       const auto &face = readingFace();
+      const auto font = face.font;
       family->present(face.displayName, face.inherited);
       size->present(formatFontSizeValue(font.pointSizeF() / ZoomMeta::factor(page->document())),
                     !css.contains("font-size", Qt::CaseInsensitive));
@@ -1653,7 +1859,8 @@ public:
     lineSpacing->setToolTip(globalSpacing ? "行距（全局默认值）" : "行距（当前段落或选中段落）");
     if (spacingEnabled) {
       const auto b = page->document()->findBlock(c.selectionStart());
-      const double spacing = globalSpacing ? defaultLineSpacing() : LayoutMeta::logicalSpacing(b.blockFormat()).lineHeight();
+      const double spacing = globalSpacing || !LayoutMeta::localLineSpacing(b.blockFormat())
+                                 ? defaultLineSpacing() : LayoutMeta::logicalSpacing(b.blockFormat()).lineHeight();
       const bool inherit = globalSpacing ? paragraphDefault().isEmpty() : !LayoutMeta::localLineSpacing(b.blockFormat());
       lineSpacing->present(Markdown::lineHeightText(spacing > 0 ? spacing : defaultLineSpacing()) + "%", inherit);
     }
@@ -1685,67 +1892,25 @@ public:
              !format.hasProperty(MonoMeta::BasePointSize) && !format.hasProperty(QTextFormat::FontPixelSize) &&
              ZoomMeta::basePointSize(format) <= 0);
     };
-    auto familySignature = [&](const QTextCharFormat &format) {
-      if (format.fontFixedPitch())
-        return QStringLiteral("F:") + familyDisplay(format);
-      if (format.hasProperty(FontMeta::MissingFamilies))
-        return QStringLiteral("M:") + familyDisplay(format);
-      if (FontMeta::hasQueue(format)) {
-        return QStringLiteral("Q:") +
-               format.property(FontMeta::Queue).toStringList().join(",") +
-               QLatin1Char('|') +
-               format.property(FontMeta::English).toString();
-      }
-      if (format.property(FontMeta::AutoFamily).toBool())
-        return QStringLiteral("A");
-      const QStringList families = format.fontFamilies().toStringList();
-      return families.isEmpty() ? QStringLiteral("A")
-                                : QStringLiteral("F:") + families.join(",");
-    };
-    QStringList familySignatures;
-    QVector<QPair<QString, QTextCharFormat>> familySamples;
-    bool allSizesInherited = true;
-    QSet<qint64> sizeKeys;
-    double minSelectedSize = 0.0;
-    if (!global && c.hasSelection() && doc) {
-      const int start = c.selectionStart(), end = c.selectionEnd();
-      for (auto b = doc->findBlock(start);
-           b.isValid() && b.position() < end; b = b.next()) {
-        for (auto it = b.begin(); !it.atEnd(); ++it) {
-          const auto frag = it.fragment();
-          const int from = qMax(start, frag.position());
-          const int to = qMin(end, frag.position() + frag.length());
-          if (from >= to)
-            continue;
-          const auto format = frag.charFormat();
-          if (!Markdown::code(b) && (colored || highlighted))
-            sampleColors(format);
-          if (format.isImageFormat() && !FormulaMeta::isFormula(format))
-            continue;
-          const double size = formatting->logicalSize(format);
-          allSizesInherited &= inheritedSize(format);
-          if (size > 0.1) {
-            sizeKeys.insert(qRound64(size * 10.0));
-            if (minSelectedSize <= 0.0 || size < minSelectedSize)
-              minSelectedSize = size;
-          }
-          if (!format.isImageFormat()) {
-            const QString signature = familySignature(format);
-            if (!familySignatures.contains(signature)) {
-              familySignatures.append(signature);
-              familySamples.append({signature, format});
-            }
-          }
-        }
-      }
+    auto sizes = selection;
+    const bool selected = !global && c.hasSelection();
+    if (selected) {
+      hasText = selection.any & Logical::Summary::ColorText;
+      colored = selection.every & Logical::Summary::Colored;
+      highlighted = selection.every & Logical::Summary::Highlighted;
+      if (sizes.any & Logical::Summary::DefaultSize)
+        sizes.size(Prose::Style::defaultPoints(doc) * guidanceHeadingScale(c.blockFormat().headingLevel()));
     }
+    const bool allSizesInherited = !(sizes.any & Logical::Summary::Explicit);
+    const bool mixedSizes = qRound64(sizes.minSize * 10) != qRound64(sizes.maxSize * 10);
     const bool colorAllowed = hasText && !plainEditing && !pure;
     fontColorAction->setChecked(colorAllowed && colored);
     highlightAction->setChecked(colorAllowed && highlighted);
     if (!family->hasFocus()) {
       const auto input = f.isImageFormat() && !c.hasSelection() ? Formatting::textInputFormat(page) : f;
       const auto *sample = !c.hasSelection() ? &input :
-          familySamples.size() == 1 ? &familySamples.first().second : nullptr;
+          selected && selection.face && !(selection.any & Logical::Summary::MixedFamily)
+              ? &*selection.face : nullptr;
       const auto display = global ? ScriptFonts::defaults(defaultFont()).displayName() :
                            sample ? familyDisplay(*sample) : QString();
       auto *field = static_cast<ElidedLineEdit *>(family->lineEdit());
@@ -1756,12 +1921,12 @@ public:
     if (!size->hasFocus()) {
       if (global) {
         size->present(formatFontSizeValue(defaultPointSize()), !preferences().contains("fontSize"));
-      } else if (c.hasSelection() && sizeKeys.size() > 1) {
-        size->present(formatFontSizeValue(minSelectedSize) + "+", false);
+      } else if (selected && mixedSizes) {
+        size->present(formatFontSizeValue(sizes.minSize) + "+", false);
       } else {
         double shownSize =
-            c.hasSelection() && !sizeKeys.isEmpty()
-                ? minSelectedSize
+            selected && sizes.minSize > 0
+                ? sizes.minSize
                 : formatting->logicalSize(f);
         if (shownSize <= 0.1)
           shownSize = defaultPointSize();
@@ -1783,6 +1948,55 @@ public:
       a->setChecked(
           currentAlignment.testFlag(Qt::AlignmentFlag(a->data().toInt())));
     syncStatus();
+  }
+  // Count logical UTF-16 units, like the status bar. Whole paragraphs use
+  // the existing rank summaries. Only the two partial edges need text.
+  QString statistics(const QTextCursor &cursor) const {
+    if (cursor.isNull()) return {};
+    const auto *doc = cursor.document();
+    const bool selected = cursor.hasSelection();
+    const int a = selected ? cursor.selectionStart() : 0;
+    const int z = selected ? cursor.selectionEnd() : doc->characterCount()-1;
+    int chars = z-a, visible = 0, paragraphs = 0;
+    DocumentProgress::Scope progress("正在统计字数…", chars, window());
+    auto count = [&](const QTextBlock &block, Logical::Span span) {
+      const auto range = Logical::BlockSlice::of(span, block.position(), block.length()).text;
+      if (range.empty()) return;
+      const auto text = block.text();
+      for (auto c : QStringView(text).sliced(range.first-block.position(), range.length()))
+        visible += !c.isSpace();
+    };
+    if (cursor.hasComplexSelection()) {
+      chars = 0;
+      Logical::Selection(cursor).visit([&](const QTextBlock &block, Logical::BlockSlice part) {
+        count(block, part.text);
+        chars += part.text.length() + int(paragraphs > 0);
+        if (!(++paragraphs % 128)) progress.set(chars);
+      });
+    } else {
+      const auto first = doc->findBlock(a), last = doc->findBlock(z);
+      paragraphs = last.blockNumber()-first.blockNumber()+1;
+      const int start = first.blockNumber()+int(a != first.position());
+      const int end = last.blockNumber()+int(z == last.position()+last.length()-1);
+      if (start > first.blockNumber()) count(first, {a,z});
+      if (end == last.blockNumber() && (first != last || start == first.blockNumber()))
+        count(last, {a,z});
+      if (start < end) {
+        std::optional<int> total;
+        if (blockSummary.current(doc)) total = blockSummary.nonSpace(start, end);
+        else if (sourceNonSpace) total = sourceNonSpace(doc, start, end);
+        if (total) visible += *total;
+        else {
+          for (auto b = doc->findBlockByNumber(start); b.isValid() && b.blockNumber() < end; b = b.next()) {
+            count(b, {a,z});
+            if (!(b.blockNumber() % 128)) progress.set(b.position()-a);
+          }
+        }
+      }
+    }
+    progress.set(z-a);
+    return (selected ? QStringLiteral("选区\n") : QStringLiteral("全文\n")) +
+           QString("字符：%1\n不计空白：%2\n段落：%3").arg(chars).arg(visible).arg(paragraphs);
   }
   void syncStatus() {
     const auto c = activeCursor ? activeCursor() : page->textCursor();
@@ -1835,7 +2049,7 @@ public:
       return;
     QTextCursor destination(target);
     destination.setPosition(target.position() + qMin(column.value(), target.length()) - 1);
-    setActiveCursor(destination);
+    jumpActive(destination);
     focusActive();
   }
 
@@ -1850,7 +2064,7 @@ public:
   struct FileActions {
     QMenu *mounts;
     QAction *resolveConflict;
-    QAction *newMarkdown, *newDraft, *newEntry, *openFolder, *recent, *save, *saveAll, *saveAs, *readOnly, *privateView;
+    QAction *newMarkdown, *newDraft, *newEntry, *openFolder, *revealCurrent, *recent, *save, *saveAll, *saveAs, *readOnly, *privateView;
     QAction *recovery, *autoSave, *interval, *rollback;
     QAction *importHtml, *importUrl, *importEpub, *importArchive;
     QAction *exportEpub, *exportArchive, *portable, *history, *batchSearch, *verify;
@@ -1860,7 +2074,7 @@ public:
   std::function<void(int)> setMarginPreset;
   std::function<void()> editMarginPresets, openFontOptions,
       configureUndoLimit, configureRedoLimit;
-  std::function<void(bool)> setPureMarkdown;
+  std::function<void(bool, bool)> setPureMarkdown;
   std::function<QString(bool)> exportText;
   std::function<void(bool)> setGrammarCheck;
   void resetGrammarCheck() {
@@ -1875,6 +2089,11 @@ public:
     for (auto *button : {grammarPrevious, grammarNext, grammarCollapse})
       button->setVisible(expanded);
   }
+  void showGrammarFailure(const QString &reason) {
+    showGrammarCount(0, "语法检查：失败");
+    grammarStatus->setToolTip(reason + QStringLiteral("。点击重试"));
+    grammarOff = true;
+  }
   void showGrammarCount(int count, const QString &status = {}) {
     grammarOff = count < 0;
     if (grammarOff)
@@ -1884,12 +2103,13 @@ public:
     grammarStatus->setText(grammarOff ? QStringLiteral("语法检查：关") :
                            status.isEmpty() ? QString("语法检查：%1 处").arg(count) : status);
     grammarStatus->setToolTip(grammarOff ? (grammarAvailable ? "点击开启语法检查" : "") :
-                                         "点击展开导航并跳到下一处，右键设置语法检查");
+                                         "检查当前视口及附近段落。点击跳到下一处，右键设置语法检查");
   }
   std::function<QTextDocument *()> activeDocument;
   std::function<QTextCursor()> activeCursor;
-  std::function<void(const QTextCursor &)> setActiveCursor;
-  std::function<void()> focusActive, selectAllActive, centerActive;
+  std::function<std::optional<int>(const QTextDocument *, int, int)> sourceNonSpace;
+  std::function<void(const QTextCursor &)> setActiveCursor, jumpActive;
+  std::function<void()> focusActive, selectAllActive;
   std::function<void(bool)> setPlainEditing;
   std::function<void(const QString &, const QString &)> insertCodeBlock;
   std::function<void(bool)> setFitLargeImages, setFitLargeTables, setSourceNumbers;
@@ -1920,7 +2140,7 @@ public:
     markdownModeAction->setEnabled(!disabled);
     markdownModeButton->setEnabled(!disabled);
   }
-  void setPureMarkdownMode(bool on) {
+  void setPureMarkdownMode(bool on, bool userChoice = false) {
     if (markdownModeAction) {
       QSignalBlocker block(markdownModeAction);
       markdownModeAction->setChecked(on);
@@ -1929,7 +2149,7 @@ public:
       markdownModeButton->setText(on ? "Markdown" : "默认视图");
     updatePureMarkdownUi(on);
     if (setPureMarkdown)
-      setPureMarkdown(on);
+      setPureMarkdown(on, userChoice);
   }
   QList<FlowToolBar *> toolbars() const {
     return {standard, extraBar, zoomBar, formatBar};
@@ -1943,7 +2163,7 @@ public:
       preferences().setValue("bar/" + it.key()->windowTitle(), shown);
     }
   }
-  explicit Office(QTextEdit *p, Formatting *f) : page(p), formatting(f) {
+  explicit Office(Rendering::BodyEdit *p, Formatting *f) : page(p), formatting(f) {
     family->installEventFilter(this);
     family->beforeOpen = [this] {
       if (recentFontsChanged || pendingCodeFonts)
@@ -2091,6 +2311,8 @@ public:
         });
     openMdAction->setShortcut(QKeySequence::Open);
     files.openFolder = file->addAction("打开文件夹…", QKeySequence("Ctrl+Shift+O"));
+    files.revealCurrent = file->addAction("打开文件所在位置");
+    files.revealCurrent->setEnabled(false);
     file->addAction("打开日记本…", this, [this] {
       const auto dir = QFileDialog::getExistingDirectory(
           this, "打开日记本（选择空目录可新建）", QFileInfo(dataDirectory()).absolutePath());
@@ -2152,13 +2374,17 @@ public:
         return;
       if (!askScaleDialog("打印比例", "printScale", scale))
         return;
-      printPdfScaled(page->document(), printer(), scale);
+      auto source = sourceForExport ? sourceForExport() : nullptr;
+      printPdfScaled(source ? source.get() : page->document(), printer(), scale);
     });
     printAction->setShortcut(QKeySequence::Print);
     auto *previewAction = file->addAction(image("document-print-preview"), "打印预览", this, [this] {
+      auto source = sourceForExport ? sourceForExport() : nullptr;
       QPrintPreviewDialog preview(&printer(), this);
       connect(&preview, &QPrintPreviewDialog::paintRequested, &preview,
-              [this](QPrinter *device) { printPdfScaled(page->document(), *device, 1.0); });
+              [this, &source](QPrinter *device) {
+                printPdfScaled(source ? source.get() : page->document(), *device, 1.0);
+              });
       preview.exec();
       page->viewport()->update();
     });
@@ -2700,7 +2926,7 @@ public:
         return next;
       };
       if (editingReading() || useDefaults()) {
-        const double current = editingReading() ? readingInput->font().pointSizeF() /
+        const double current = editingReading() ? readingFace().font.pointSizeF() /
             ZoomMeta::factor(page->document()) : defaultPointSize();
         changeFont(true, formatFontSizeValue(qBound(5.0, nextFor(current, up), 200.0)));
         return;
@@ -2778,15 +3004,15 @@ public:
     decorate(commands["表格"], "insert-table");
     decorate(commands["分隔线"], "insert-horizontal-rule");
     insert->addAction("日期", this, [this] {
-      page->insertPlainText(QDate::currentDate().toString(Qt::ISODate));
+      Rendering::insertText(page, QDate::currentDate().toString(Qt::ISODate));
     });
     insert->addAction("时间", this, [this] {
-      page->insertPlainText(QTime::currentTime().toString("HH:mm:ss"));
+      Rendering::insertText(page, QTime::currentTime().toString("HH:mm:ss"));
     });
     auto *symbols = insert->addMenu("符号");
     for (auto s : QString("℃°±×÷≈≠≤≥∞∑√π∫→←·©®™§①②③"))
       symbols->addAction(QString(s), this,
-                         [this, s] { page->insertPlainText(QString(s)); });
+                         [this, s] { Rendering::insertText(page, QString(s)); });
     insert->addSeparator();
     insert->addAction(commands["分隔线"]);
     pureDisabledActions << insert->addAction("分页符", this, [this] {
@@ -2921,16 +3147,8 @@ public:
     });
     tools->addSeparator();
     wordCountAction = tools->addAction("字数统计", this, [this] {
-      auto c = activeCursor();
-      auto text = c.hasSelection() ? c.selectedText() : c.document()->toPlainText();
-      int chars = text.size();
-      int paragraphs = text.count(QRegularExpression("[\\n\\x{2029}]")) + 1;
-      text.remove(QRegularExpression("\\s"));
-      QMessageBox::information(this, "字数统计",
-                               QString("字符：%1\n不计空白：%2\n段落：%3")
-                                   .arg(chars)
-                                   .arg(text.size())
-                                   .arg(paragraphs));
+      const auto counts = statistics(activeCursor());
+      if (!counts.isEmpty()) QMessageBox::information(this, "字数统计", counts);
     });
     tools->addSeparator();
     auto *codeMenu = tools->addMenu("代码块操作");
@@ -3164,9 +3382,7 @@ public:
     statusRow->addWidget(markdownModeButton);
     connect(markdownModeButton, &QToolButton::clicked, markdownModeAction, &QAction::trigger);
     connect(markdownModeAction, &QAction::toggled, this, [this](bool on) {
-      preferences().setValue("pureMarkdown", on);
-      preferences().sync();
-      setPureMarkdownMode(on);
+      setPureMarkdownMode(on, true);
     });
     auto *cursorMenu = view->addMenu("光标样式");
     auto *blink = cursorMenu->addAction("光标闪烁");

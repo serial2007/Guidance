@@ -6,6 +6,75 @@ static void check(bool value, const char *message) {
   if (!value)
     qFatal("%s", message);
 }
+static void externalEntryRefresh() {
+  QTemporaryDir root;
+  QDir dir(root.path());
+  const QString home = "main/Book/README.md", entry = "main/Book/Page.md";
+  const auto file = dir.filePath(entry);
+  const auto gap = QStringLiteral("保留原文  CPU  和空格。\n\n").repeated(300);
+  const auto body = "**Start**\n\nBefore change\n\n" + gap +
+                    "Viewport anchor\n\nSelected word\n\n" + gap + "After change\n\n**End**\n";
+  check(root.isValid() && dir.mkpath("main/Book") && MdStore::writeBytes(dir.filePath(home), "Book") &&
+        MdStore::writeBytes(file, body.toUtf8()), "create monitored entry");
+  createTestIndex(dir, {QJsonObject{{"sourcePath", home}, {"file", home}, {"title", "Book"}, {"kind", "first"}},
+                        QJsonObject{{"sourcePath", entry}, {"file", entry}, {"title", "Page"},
+                                    {"kind", "second"}, {"owner", home}}});
+  NotebookWindow window(root.path());
+  check(window.start(entry), "open monitored entry");
+  window.resize(1080, 720);
+  window.show();
+  QApplication::processEvents();
+  Editor *editor = nullptr;
+  for (auto *widget : window.findChildren<QWidget *>())
+    if ((editor = dynamic_cast<Editor *>(widget))) break;
+  auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
+  check(editor && page && page->viewpoint().windowed() && !page->isReadOnly(), "editable entry window");
+  auto *doc = page->document();
+  const auto selected = doc->find("Selected");
+  const auto top = doc->find("Viewport anchor");
+  check(!selected.isNull() && !top.isNull(), "missing monitored entry anchors");
+  const int revision = selected.block().revision();
+  QTextCursor reverse(doc);
+  reverse.setPosition(selected.selectionEnd());
+  reverse.setPosition(selected.selectionStart(), QTextCursor::KeepAnchor);
+  page->setTextCursor(reverse);
+  page->alignToViewportTop(QTextCursor(top.block()), 0);
+  QApplication::processEvents();
+  const auto before = editor->viewPosition();
+  check(before.top > 0 && before.anchor > before.position, "missing reverse selection in the middle");
+  auto update = [](QString s) { return s.replace("Before", "LongerBefore").replace("After", "NewAfter"); };
+  const auto expected = update(page->toPlainText()), changed = update(body);
+  {
+    LayoutTrace::Sample work;
+    work.event.start();
+    QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+    check(MdStore::writeBytes(file, changed.toUtf8()), "replace entry on disk");
+    check(QTest::qWaitFor([&] { return !page->document()->find("LongerBefore").isNull(); }, 5500),
+          "external change did not reach the active entry");
+    page->viewport()->grab();
+    if (work.navigationBuilds || work.clones || work.partitions || page->document() != doc ||
+        !page->viewpoint().windowed())
+      qFatal("external changes rebuilt navigation %d, clones %d, partitions %d",
+             work.navigationBuilds, work.clones, work.partitions);
+  }
+  const auto after = editor->viewPosition();
+  check(after.first == before.first+6 && after.y == before.y && after.anchor == before.anchor+6 &&
+        after.position == before.position+6 && page->textCursor().selectedText() == "Selected" &&
+        page->textCursor().block().revision() == revision,
+        "external changes lost the viewport anchor or selection direction");
+  check(!editor->hasPendingEdits() && page->toPlainText() == expected && editor->currentMarkdown() == changed &&
+        !editor->fileActions().resolveConflict->isVisible() && !page->history.canUndo(),
+        "refresh normalized untouched text or created a local edit");
+  page->insertPlainText("LOCAL");
+  const auto local = page->toPlainText();
+  const auto disk = changed.toUtf8() + "\nExternal replacement\n";
+  check(editor->hasPendingEdits() && local.contains("LOCAL") && MdStore::writeBytes(file, disk),
+        "write conflicting entry");
+  QByteArray bytes;
+  check(QTest::qWaitFor([&] { return editor->fileActions().resolveConflict->isVisible(); }, 5500) &&
+        page->toPlainText() == local && MdStore::readBytes(file, bytes) && bytes == disk,
+        "external refresh overwrote unsaved edits or the disk version");
+}
 static void toggle(QTreeWidget *view, Item *item, bool checked) {
   view->scrollToItem(item);
   QApplication::processEvents();
@@ -210,6 +279,7 @@ int run(int argc, char **argv) {
     check(MdStore::readBytes(dir.filePath("external/README.md"), raw) && raw == body, "preserve local page");
     check(linked.close() && MdStore::tryWriteLock(dir.filePath("external/renamed.md")), "release mount");
   }
+  externalEntryRefresh();
   NotebookWindow reopened(root.path());
   check(reopened.start("main/part/chapter/section.md") && reopened.findChild<QTextEdit *>()->isReadOnly(), "protection lost on reopen");
   NotebookWindow direct(root.path(), file);

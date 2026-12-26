@@ -35,14 +35,15 @@ int run(int argc, char **argv) {
     if (auto *value = dynamic_cast<Tree *>(w)) tree = value;
     if (auto *value = dynamic_cast<Branch *>(w)) branch = value;
   }
-  auto *page = window.findChild<QTextEdit *>();
-  auto *source = window.findChild<QMarkdownTextEdit *>();
+  auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
+  auto *source = dynamic_cast<MarkdownSourceEdit *>(window.findChild<QMarkdownTextEdit *>());
   auto *outline = window.findChild<QTreeWidget *>("headingOutline");
   auto button = [&](const QString &name) -> QToolButton * {
     for (auto *b : window.menuBar()->cornerWidget()->findChildren<QToolButton *>())
       if (b->text() == name)
         return b;
     qFatal("missing navigation button");
+    Q_UNREACHABLE();
   };
   auto *back = button("上一个界面"), *forward = button("下一个界面");
   check(back->isVisible() && forward->isVisible() && !back->isEnabled() && !forward->isEnabled(),
@@ -127,7 +128,7 @@ int run(int argc, char **argv) {
   link.setPosition(link.selectionStart() + 1);
   page->setTextCursor(link);
   page->ensureCursorVisible();
-  page->verticalScrollBar()->setValue(page->verticalScrollBar()->value() + 80);
+  page->viewpoint().scrollTo(page->verticalScrollBar()->value() + 80);
   const int scroll = page->verticalScrollBar()->value();
   const auto point = page->cursorRect(link).center();
   check(scroll > 0 && page->viewport()->rect().contains(point), "visible link in scrolled page");
@@ -181,7 +182,7 @@ int run(int argc, char **argv) {
   check(page->textCursor().selectedText().startsWith("结尾"), "back from outline");
   ed->showSource(true);
   app.processEvents();
-  source->verticalScrollBar()->setValue(0);
+  source->viewpoint().scrollTo(0);
   click(source, 1);
   click(source, 4);
   back->click();

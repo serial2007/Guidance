@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.17)
-project(Guidance VERSION 2026.12.25 LANGUAGES CXX)
+project(Guidance VERSION 2026.12.26 LANGUAGES CXX)
 string(REPLACE "." "" GUIDANCE_VERSION "${PROJECT_VERSION}")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT
    AND CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
@@ -105,6 +105,18 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_libraries(GuidanceSupport PUBLIC Qt6::DBus)
 endif()
 target_compile_features(GuidanceSupport PUBLIC cxx_std_17)
+file(GLOB_RECURSE viewpoint_sources CONFIGURE_DEPENDS
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h"
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hpp")
+set(viewpoint_guard "${CMAKE_CURRENT_BINARY_DIR}/viewpoint-boundary.stamp")
+add_custom_command(OUTPUT "${viewpoint_guard}"
+    COMMAND "${CMAKE_COMMAND}" "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ViewpointBoundary.cmake"
+    COMMAND "${CMAKE_COMMAND}" -E touch "${viewpoint_guard}"
+    DEPENDS ${viewpoint_sources} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ViewpointBoundary.cmake"
+    VERBATIM)
+add_custom_target(GuidanceViewpointBoundary DEPENDS "${viewpoint_guard}")
+add_dependencies(GuidanceSupport GuidanceViewpointBoundary)
 add_executable(Guidance src/app/main.cpp)
 target_link_libraries(Guidance PRIVATE GuidanceSupport)
 add_dependencies(Guidance GuidanceLanguageData)
@@ -167,21 +179,30 @@ if(GUIDANCE_BUILD_TESTS)
   file(GLOB probes CONFIGURE_DEPENDS tests/probes/*.cpp)
   # Compile the editor once for all probes. CTest still starts a fresh process
   # per case, including when a probe re-launches itself as an external editor.
-  set(probe_declarations "")
-  set(probe_cases "")
-  foreach(src IN LISTS probes)
-    get_filename_component(name "${src}" NAME_WE)
-    string(MAKE_C_IDENTIFIER "${name}" id)
-    string(APPEND probe_declarations "namespace ${id} { int run(int, char **); }\n")
-    string(APPEND probe_cases "    {\"${name}\", ${id}::run},\n")
-  endforeach()
-  configure_file(tests/runner.cpp.in tests/runner.cpp @ONLY)
-  add_executable(GuidanceProbes "${CMAKE_CURRENT_BINARY_DIR}/tests/runner.cpp" ${probes})
-  target_include_directories(GuidanceProbes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-  set_target_properties(GuidanceProbes PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 0
-                        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
-  target_link_libraries(GuidanceProbes PRIVATE GuidanceSupport Qt6::Test)
-  add_dependencies(GuidanceProbes GuidanceLanguageData)
+  function(guidance_probe_runner target)
+    set(probe_declarations "")
+    set(probe_cases "")
+    foreach(src IN LISTS ARGN)
+      get_filename_component(name "${src}" NAME_WE)
+      string(MAKE_C_IDENTIFIER "${name}" id)
+      string(APPEND probe_declarations "namespace ${id} { int run(int, char **); }\n")
+      string(APPEND probe_cases "    {\"${name}\", ${id}::run},\n")
+    endforeach()
+    configure_file(tests/runner.cpp.in tests/${target}-runner.cpp @ONLY)
+    add_executable(${target} "${CMAKE_CURRENT_BINARY_DIR}/tests/${target}-runner.cpp" ${ARGN})
+    target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    set_target_properties(${target} PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 0
+                          RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
+    target_link_libraries(${target} PRIVATE GuidanceSupport Qt6::Test)
+    add_dependencies(${target} GuidanceLanguageData)
+  endfunction()
+  guidance_probe_runner(GuidanceProbes ${probes})
+  # Use the application compiler settings for timings. Keep the full
+  # regression runner cheap to build and independent of performance runs.
+  guidance_probe_runner(GuidanceBench tests/probes/interaction-latency-probe.cpp
+                                      tests/probes/long-document-probe.cpp
+                                      tests/probes/source-checkpoint-probe.cpp)
+  set_property(TARGET GuidanceBench PROPERTY EXCLUDE_FROM_ALL TRUE)
   target_compile_definitions(GuidanceProbes PRIVATE QT_FORCE_ASSERTS)
   if(MSVC)
     target_compile_options(GuidanceProbes PRIVATE /Od /we4715)
@@ -200,6 +221,69 @@ if(GUIDANCE_BUILD_TESTS)
     set_tests_properties(${name} PROPERTIES
       WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 240
       ENVIRONMENT "${test_env};GUIDANCE_PROBE=${name}")
+  endforeach()
+  # Exercise both layouts in fresh processes. Keep native assertions on
+  # the original cases and use the same input, output and pixel checks.
+  foreach(probe IN ITEMS logical-selection selection-view history view-history reopen-view
+                         outline-pane recent resize inline-zoom pinch-anchor zoom-cjk-formula
+                         font-default-sync default-css code-layout reading-mode interaction-latency
+                         table-column-width table-grid clipboard-image tab-grid file-style
+                         formula-paste-default inline-formula-align formula-overlay-aspect standalone-alignment)
+    add_test(NAME windowed-${probe} COMMAND GuidanceProbes)
+    set_tests_properties(windowed-${probe} PROPERTIES
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 240 LABELS "windowed"
+      ENVIRONMENT "${test_env};GUIDANCE_PROBE=${probe}-probe;GUIDANCE_WINDOWED_EDIT=1")
+  endforeach()
+  # The default offscreen screen caps the formula input at a small height.
+  # Exercise its full expansion at the bottom of a right-aligned document.
+  file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/large-screen.json" CONTENT
+       [=[{"screens":[{"name":"large","width":4096,"height":2400,"logicalDpi":96,"logicalBaseDpi":96,"dpr":1}]}]=])
+  foreach(scale IN ITEMS 1 1.25 1.5)
+    add_test(NAME windowed-formula-screen-${scale} COMMAND GuidanceProbes
+             -platform offscreen:configfile=large-screen.json)
+    set_tests_properties(windowed-formula-screen-${scale} PROPERTIES
+      WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" TIMEOUT 120 LABELS "windowed"
+      ENVIRONMENT "${test_env};GUIDANCE_PROBE=typed-markup-probe;QT_SCALE_FACTOR=${scale};GUIDANCE_WINDOWED_EDIT=1;GUIDANCE_LARGE_SCREEN=1")
+  endforeach()
+  # Fractional scrolling exposes the leading above the first selected glyph.
+  # The probe covers both native and projected layout in the same run.
+  add_test(NAME right-selection-1.5 COMMAND GuidanceProbes)
+  set_tests_properties(right-selection-1.5 PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120 LABELS "typography"
+    ENVIRONMENT "${test_env};GUIDANCE_PROBE=right-selection-probe;QT_SCALE_FACTOR=1.5")
+  add_test(NAME windowed-gesture-latency COMMAND GuidanceProbes)
+  set_tests_properties(windowed-gesture-latency PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120 LABELS "windowed"
+    ENVIRONMENT "${test_env};GUIDANCE_PROBE=interaction-latency-probe;GUIDANCE_LATENCY_GESTURES=1;GUIDANCE_WINDOWED_EDIT=1")
+  foreach(scale IN ITEMS 1.25 1.375 1.5 1.75 2)
+    add_test(NAME windowed-damage-${scale} COMMAND GuidanceProbes)
+    set_tests_properties(windowed-damage-${scale} PROPERTIES
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120 LABELS "windowed"
+      ENVIRONMENT "${test_env};GUIDANCE_PROBE=viewport-damage-probe;QT_SCALE_FACTOR=${scale};GUIDANCE_WINDOWED_EDIT=1")
+    add_test(NAME windowed-dpi-${scale} COMMAND GuidanceProbes)
+    set_tests_properties(windowed-dpi-${scale} PROPERTIES
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 240 LABELS "windowed"
+      ENVIRONMENT "${test_env};GUIDANCE_PROBE=long-document-probe;QT_SCALE_FACTOR=${scale};GUIDANCE_TEST_DPR=${scale}")
+    add_test(NAME windowed-complex-dpi-${scale} COMMAND GuidanceProbes)
+    set_tests_properties(windowed-complex-dpi-${scale} PROPERTIES
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 240 LABELS "windowed"
+      ENVIRONMENT "${test_env};GUIDANCE_PROBE=complex-viewpoint-probe;QT_SCALE_FACTOR=${scale};GUIDANCE_TEST_DPR=${scale}")
+    foreach(probe IN ITEMS long-table-drag table-spacing)
+      add_test(NAME windowed-${probe}-${scale} COMMAND GuidanceProbes
+               -platform offscreen:configfile=large-screen.json)
+      set_tests_properties(windowed-${probe}-${scale} PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" TIMEOUT 120 LABELS "windowed"
+        ENVIRONMENT "${test_env};GUIDANCE_PROBE=${probe}-probe;QT_SCALE_FACTOR=${scale};GUIDANCE_TEST_DPR=${scale};GUIDANCE_WINDOWED_EDIT=1")
+    endforeach()
+  endforeach()
+  foreach(scale IN ITEMS 1 1.25 1.375 1.5 1.75 2)
+    foreach(mode IN ITEMS 0 1)
+      set(name underline-dpi-${scale}-${mode})
+      add_test(NAME ${name} COMMAND GuidanceProbes)
+      set_tests_properties(${name} PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120 LABELS "typography"
+        ENVIRONMENT "${test_env};GUIDANCE_PROBE=link-underline-probe;QT_SCALE_FACTOR=${scale};GUIDANCE_WINDOWED_EDIT=${mode}")
+    endforeach()
   endforeach()
   # Replay disjoint and adjacent formatting edits before saving or switching views.
   function(add_format_replay seed scale)
@@ -221,6 +305,10 @@ if(GUIDANCE_BUILD_TESTS)
       ENVIRONMENT "${test_env};GUIDANCE_PROBE=mixed-prose-probe")
   endif()
   foreach(scale IN ITEMS 1.25 1.5 1.75 2)
+    add_test(NAME code-shading-${scale} COMMAND GuidanceProbes)
+    set_tests_properties(code-shading-${scale} PROPERTIES
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 240 LABELS "code-shading"
+      ENVIRONMENT "${test_env};GUIDANCE_PROBE=code-layout-probe;QT_SCALE_FACTOR=${scale}")
     add_test(NAME mixed-prose-${scale} COMMAND GuidanceProbes ${scale})
     set_tests_properties(mixed-prose-${scale} PROPERTIES
       ENVIRONMENT "${test_env};GUIDANCE_PROBE=mixed-prose-probe")

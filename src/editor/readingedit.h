@@ -4,7 +4,7 @@
 
 // A native one-line editor owns the caret, IME composition, clipboard and
 // selection. No provisional text is inserted in the base document.
-class ReadingEdit final : public Rendering::OverlayWidget<QTextEdit, Rendering::Overlay::Layer::Reading> {
+class ReadingEdit final : public Rendering::OverlayWidget<Rendering::ViewportControl<QTextEdit>, Rendering::Overlay::Layer::Reading> {
   WritingPage *page;
   QList<QTextCursor> targets;
   int index = 0;
@@ -21,13 +21,18 @@ class ReadingEdit final : public Rendering::OverlayWidget<QTextEdit, Rendering::
     const auto &range = targets.at(index);
     if (range.isNull() || range.document() != page->document())
       return;
+    const auto at = page->readingAnchor(range.selectionStart());
     auto f = range.charFormat();
     f.setProperty(Ruby::Reading, toPlainText());
     f.setProperty(Ruby::Style, css);
     auto *doc = page->document();
     Ruby::preview(doc, f);
     face = Ruby::readingFace(f, doc);
-    setFont(face.font);
+    // The toolbar uses the logical face, while this native overlay must
+    // match the zoom of the visible reading, including a draft CSS size.
+    auto display = face.font;
+    display.setPointSizeF(display.pointSizeF() * page->viewpoint().displayZoom() / ZoomMeta::factor(doc));
+    setFont(display);
     auto *layout = document()->begin().layout();
     if (layout->formats() != face.runs) {
       layout->setFormats(face.runs);
@@ -37,12 +42,8 @@ class ReadingEdit final : public Rendering::OverlayWidget<QTextEdit, Rendering::
     colors.setColor(QPalette::Text, Ruby::ink(f));
     colors.setColor(QPalette::Base, Ruby::background(f));
     setPalette(colors);
-    if (range.currentTable())
-      page->reflowLayout();
-    else {
-      QScopedValueRollback<bool> automatic(page->history.automatic, true);
-      page->stabilizeBodyLines(range.block(), range.block().next());
-    }
+    page->refreshReading(range.block());
+    page->restoreReading(at);
     place();
     page->viewport()->update();
   }
@@ -51,11 +52,20 @@ class ReadingEdit final : public Rendering::OverlayWidget<QTextEdit, Rendering::
     const auto &range = targets.at(index);
     if (range.isNull() || range.document() != page->document())
       return;
+    const auto at = page->readingAnchor(range.selectionStart());
     Ruby::preview(page->document());
     const auto cursor = page->textCursor();
-    if (!page->isReadOnly() && Ruby::change(range, {toPlainText().trimmed(), css}))
-      page->history.setUndoSelection(cursor.anchor(), cursor.position());
+    // Qt may combine the projection's format damage with this change.
+    // Only the clicked ruby group owns the edit, even after a zoom.
+    if (!page->isReadOnly()) {
+      const auto intent = page->inputRange.bind(range);
+      const auto local = page->history.expectReading(range);
+      if (Ruby::change(range, {toPlainText().trimmed(), css}))
+        page->history.setUndoSelection(cursor.anchor(), cursor.position(), at.position);
+    }
     page->finishLayout();
+    if (page->viewpoint().windowed()) page->refreshReading(range.block());
+    page->restoreReading(at);
   }
 
   void activate(int which) {
@@ -97,6 +107,7 @@ public:
     connect(this, &QTextEdit::textChanged, this, [this] { refresh(); });
     for (auto *bar : {page->verticalScrollBar(), page->horizontalScrollBar()})
       connect(bar, &QScrollBar::valueChanged, this, [this] { place(); });
+    page->viewport()->installEventFilter(this);
   }
   bool active() const { return !targets.isEmpty(); }
   int basePosition() const { return active() ? targets.at(index).selectionStart() : -1; }
@@ -133,15 +144,20 @@ public:
   void place() {
     if (!active() || targets.at(index).document() != page->document())
       return;
-    const auto bounds = Ruby::bounds(targets.at(index), clicked).translated(-page->documentOffset());
-    if (bounds.height() <= 0)
+    const auto &range = targets.at(index);
+    const auto viewport = page->viewport()->rect();
+    const auto bounds = page->viewpoint().readingBounds(range, clicked).translated(-page->documentOffset());
+    if (bounds.height() <= 0) {
+      auto box = geometry();
+      box.moveTop(page->viewpoint().popupEdge(range.blockNumber(), viewport));
+      setGeometry(page->viewpoint().popupGeometry(viewport, box));
       return;
+    }
     // Keep the hit area on this reading. The only extra column is the
     // insertion caret after the final glyph, never a frame or text margin.
-    int w = qMax(qCeil(bounds.width()), qCeil(document()->idealWidth())) + cursorWidth();
-    w = qMin(w, page->viewport()->width());
-    const int x = qBound(0, qRound(bounds.center().x() - w / 2.), page->viewport()->width() - w);
-    setGeometry(x, qRound(bounds.top()), w, qCeil(bounds.height()) + 1);
+    const int w = qMax(qCeil(bounds.width()), qCeil(document()->idealWidth())) + cursorWidth();
+    setGeometry(page->viewpoint().popupGeometry(viewport, {qRound(bounds.center().x() - w / 2.),
+                                                   qRound(bounds.top()), w, qCeil(bounds.height()) + 1}));
   }
   const Ruby::ReadingFace &readingFace() const { return face; }
   void refreshFont() { refresh(); }
@@ -172,6 +188,11 @@ public:
   }
 
 protected:
+  bool eventFilter(QObject *watched, QEvent *event) override {
+    if (event->type() == QEvent::Resize && watched == page->viewport() && active())
+      QTimer::singleShot(0, this, [this] { place(); });
+    return QTextEdit::eventFilter(watched, event);
+  }
   void insertFromMimeData(const QMimeData *data) override {
     insertPlainText(data->text().replace(QRegularExpression("[\\r\\n\\x{2028}\\x{2029}]+"), " "));
   }
