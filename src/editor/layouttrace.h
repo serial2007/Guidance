@@ -6,7 +6,7 @@ namespace LayoutTrace {
 struct Sample {
   qint64 parse = 0, formula = 0, prepare = 0, layout = 0, history = 0, paint = 0;
   int navigationBuilds = 0, contextBuilds = 0, clones = 0, grids = 0, fine = 0, leaves = 0, rewraps = 0, partitions = 0;
-  int fullTexts = 0, fullFragments = 0, sourceResets = 0;
+  int fullTexts = 0, fullFragments = 0, sourceResets = 0, measuredTableRows = 0;
   QElapsedTimer event;
   qint64 firstPaint = 0;
   int outlineIndexed = 0, outlineVisited = 0, outlinePatched = 0, splicedRows = 0;

@@ -617,28 +617,6 @@ class WritingPage : public Rendering::ViewportControl<QTextEdit> {
       width += sizes.value(cell.column() + i);
     return width > 0 ? qMax(1, width - 2 * qCeil(table->format().cellPadding()) - 2) : fallback;
   }
-  QList<int> contentWidths(QTextTable *table) const {
-    const int padding = qCeil(2 * table->format().cellPadding()) + 3;
-    QList<int> widths(table->columns(), qMax(20, padding + 8));
-    auto *layout = table->document()->documentLayout();
-    layout->frameBoundingRect(table);
-    for (int r = 0; r < table->rows(); ++r) {
-      for (int c = 0; c < table->columns(); ++c) {
-        const auto cell = table->cellAt(r, c);
-        if (cell.column() != c || cell.row() != r)
-          continue;
-        const int last = cell.lastCursorPosition().position();
-        for (auto b = cell.firstCursorPosition().block(); b.isValid() && b.position() <= last; b = b.next()) {
-          layout->blockBoundingRect(b);
-          // maximumWidth is the unwrapped advance, including inline objects.
-          const int needed = qCeil(b.layout()->maximumWidth()) + padding;
-          for (int i = c; i < c + cell.columnSpan(); ++i)
-            widths[i] = qMax(widths[i], qCeil(double(needed) / cell.columnSpan()));
-        }
-      }
-    }
-    return widths;
-  }
   void resizeTableTo(const QPoint &pos) {
     if (!dragTable || pureMarkdown || isReadOnly())
       return;
@@ -2181,7 +2159,9 @@ public:
       const int bottom = sharedBelow ? 3 : (after.length() > 1 ? gap : 0);
       // Qt stops aligning a frame wider than its parent. Position its grid
       // explicitly on the same overflow canvas used by images and code.
-      const int left = L + tableOrigins.value(table, side);
+      // A local projection cannot scroll into negative document space.
+      // Keep both ends accessible even when this grid first appears on a jump.
+      const int left = qMax(0, L + tableOrigins.value(table, side));
       const int right = tableOrigins.contains(table)
           ? qMax(0, L + vpW - left - qRound(tf.width().rawValue()) - 4) : side;
       if (tf.leftMargin() != left || tf.rightMargin() != right ||
@@ -2199,7 +2179,7 @@ public:
     }
   }
   void fitColumnWidths(QTextDocument *doc, const QList<QTextTable *> &tables, int vpW, int side,
-                       QHash<QTextTable *, int> &tableOrigins, double &leftOverflow) {
+                       QHash<QTextTable *, int> &tableOrigins, double &leftOverflow, int sourceFirst = -1) {
     // Derive display widths from the logical columns, never from a previous fit.
     const bool fitTables = preferences().value("fitLargeTables", true).toBool();
     for (auto *table : tables) {
@@ -2239,14 +2219,11 @@ public:
       const bool fitContent = old.boolProperty(TableMeta::ContentFit);
       if ((fitContent || !fitTables) && doc == document())
         finishDeferredLayout();
-      // The private fragment has layout disabled. Its rows cannot supply
-      // the natural maximum of a column extending beyond this viewport.
-      // Reuse the common column metrics produced at document import.
-      const bool projected = doc != document();
-      const auto measured = projected ? Markdown::widths(table) : QList<int>();
-      const bool measuredColumns = measured.size() == cols && !measured.contains(0);
-      QList<int> widths = fitContent ? (measuredColumns ? measured : contentWidths(table))
-                                     : Markdown::baseWidths(table);
+      // Authored column constraints are not measured content widths.
+      // Share natural advances only between slices of the same logical grid.
+      const auto natural = fitContent || !fitTables ? surface.naturalColumns(table, sourceFirst) : QList<int>();
+      if ((fitContent || !fitTables) && natural.size() != cols) continue;
+      QList<int> widths = fitContent ? natural : Markdown::baseWidths(table);
       QStringList pct;
       if (old.hasProperty(TableMeta::PercentInfo)) {
         pct = old.property(TableMeta::PercentInfo).toStringList();
@@ -2321,7 +2298,6 @@ public:
           nf.clearProperty(TableMeta::BaseWidths);
         }
         if (!fitTables && !fitContent) {
-          const auto natural = measuredColumns ? measured : contentWidths(table);
           if (relative) {
             // A filled table can borrow unused space from shorter columns.
             // Only the excess beyond the text column needs to overflow.
@@ -2852,7 +2828,7 @@ public:
         QHash<QTextTable *,int> origins;
         double overflow = 0;
         const int width = viewport()->width();
-        fitColumnWidths(&copy, tables, width, side, origins, overflow);
+        fitColumnWidths(&copy, tables, width, side, origins, overflow, blocks.first);
         arrangeTableMargins(&copy, tables, origins, width, side, surface.canvasInset());
       }
       if (mayHaveObjects)

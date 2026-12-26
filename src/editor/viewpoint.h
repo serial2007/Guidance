@@ -9,6 +9,7 @@
 #include "editor/cursorhost.h"
 #include "editor/prosewindow.h"
 #include <QSignalBlocker>
+#include <QCache>
 #include <QAbstractItemView>
 #include "storage/imagefiles.h"
 #include <QPlainTextEdit>
@@ -100,6 +101,13 @@ private:
   std::function<QRect(const QTextCursor &)> sourceCaret;
   QObject observer;
   int inset = 0;
+  // Scalar evidence only. A table may span many independently evictable
+  // leaves. Retain no cell, QTextLayout or table pointer across projections.
+  QCache<int, QList<int>> tableAdvances{128};
+  quint64 columnEpoch = 0;
+  double columnZoom = 0;
+  qreal columnRatio = 0;
+  int columnDpi = 0;
   // Zoom preserves two independent coordinates. A logical glyph owns
   // the vertical position. Its x is meaningful ONLY without wrapping.
   // A wrapped view pans relative to the text canvas, which can grow to
@@ -243,11 +251,30 @@ public:
   void detachDocument() {
     cancelZoom();
     setCanvasInset(0);
+    tableAdvances.clear();
     invalidate(true);
   }
   bool windowed() const { return readLayout() != nullptr; }
   void noteChange(int pos, int added, bool geometry = false) {
     revoke();
+    if (!tableAdvances.isEmpty()) {
+      // contentsChange describes [pos, pos + added). An undo often
+      // includes the separator. The next paragraph is not part of it.
+      const auto first = document()->findBlock(pos);
+      const int end = qMin(pos + added, document()->characterCount());
+      const auto last = document()->findBlock(qMax(pos, end - 1));
+      if (first.isValid() && first == last) {
+        // An edit to neighbouring prose cannot invalidate a width learned
+        // from a distant cell. Retire only the grid owning the changed row.
+        if (const auto *table = QTextCursor(first).currentTable();
+            table && tableAdvances.remove(table->objectIndex()))
+          ++columnEpoch;
+      } else {
+        // A multi-block replacement may also remove its identifying cells.
+        tableAdvances.clear();
+        ++columnEpoch;
+      }
+    }
     if (auto *layout = readLayout())
       layout->noteChange(pos, added, geometry);
   }
@@ -691,7 +718,72 @@ public:
     if (center && bar->maximum() > bar->minimum())
       scrollAcross(bar->value()+caret(target).center().x()-area().viewport()->width()/2);
   }
+  // Only a private, already bounded leaf may be laid out on demand.
+  // maximumWidth() on its disabled layout would silently return zero.
+  QList<int> naturalColumns(QTextTable *table, int sourceFirst) {
+    auto *doc = table->document();
+    const bool projected = doc != document();
+    if (projected && sourceFirst < 0) return {};
+    if (!projected && windowed()) {
+      const auto leased = visibleBlocks();
+      if (!leased.contains(table->firstCursorPosition().blockNumber()) ||
+          !leased.contains(table->lastCursorPosition().blockNumber()))
+        return {};
+    }
+    if (LayoutTrace::current) LayoutTrace::current->measuredTableRows += table->rows();
+    const bool temporarilyEnabled = projected && !doc->isLayoutEnabled();
+    if (temporarilyEnabled) doc->setLayoutEnabled(true);
+    const int padding = qCeil(2 * table->format().cellPadding()) + 3;
+    QList<int> widths(table->columns(), qMax(20, padding + 8));
+    auto *layout = table->document()->documentLayout();
+    layout->frameBoundingRect(table);
+    for (int r = 0; r < table->rows(); ++r) {
+      for (int c = 0; c < table->columns(); ++c) {
+        const auto cell = table->cellAt(r, c);
+        if (cell.column() != c || cell.row() != r)
+          continue;
+        const int last = cell.lastCursorPosition().position();
+        for (auto b = cell.firstCursorPosition().block(); b.isValid() && b.position() <= last; b = b.next()) {
+          layout->blockBoundingRect(b);
+          // maximumWidth is the unwrapped advance, including inline objects.
+          const int needed = qCeil(b.layout()->maximumWidth()) + padding;
+          for (int i = c; i < c + cell.columnSpan(); ++i)
+            widths[i] = qMax(widths[i], qCeil(double(needed) / cell.columnSpan()));
+        }
+      }
+    }
+    if (temporarilyEnabled) doc->setLayoutEnabled(false);
+    if (!projected) return widths;
+    const int row = sourceFirst + table->firstCursorPosition().blockNumber();
+    const auto first = document()->findBlockByNumber(row);
+    if (!first.isValid()) return widths;
+    const auto *original = QTextCursor(first).currentTable();
+    if (!original || original->columns() != table->columns()) return widths;
+    const auto key = original->objectIndex();
+    auto *prior = tableAdvances.object(key);
+    if (!prior || prior->size() != widths.size()) {
+      tableAdvances.insert(key, new QList<int>(widths));
+      return widths;
+    }
+    bool grew = false;
+    for (int i = 0; i < widths.size(); ++i) {
+      grew |= widths[i] > prior->at(i);
+      widths[i] = qMax(widths[i], prior->at(i));
+    }
+    if (grew) {
+      *prior = widths;
+      ++columnEpoch;
+    }
+    return widths;
+  }
   void styleWindow(FlowStyle style) {
+    if (columnZoom != style.factor || columnDpi != style.logicalDpi || columnRatio != style.deviceRatio) {
+      tableAdvances.clear();
+      columnZoom = style.factor;
+      columnDpi = style.logicalDpi;
+      columnRatio = style.deviceRatio;
+    }
+    style.columnEpoch = [this] { return columnEpoch; };
     if (auto *layout = readLayout())
       layout->setStyle(std::move(style));
   }

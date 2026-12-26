@@ -292,7 +292,11 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     ready = false;
     viewport = size;
     flow.bind(document(), size.width());
-    if (!prepare(Band{0, double(size.height())}) || !install(requestedScroll)) {
+    const auto columns = flow.columnEpoch();
+    const Band band{0, double(size.height())};
+    // A later slice can supply a larger measured maximum. Reconcile the
+    // same viewport before publication, without ever scanning hidden rows.
+    if (!prepare(band) || (columns != flow.columnEpoch() && !prepare(band)) || !install(requestedScroll)) {
       release();
       return false;
     }

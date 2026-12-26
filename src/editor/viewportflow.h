@@ -47,6 +47,7 @@ struct FlowStyle {
   std::function<void(QTextDocument &)> alignFormulas;
   std::function<void(BlockRange)> retainRows;
   int scrollLine = 0;
+  std::function<quint64()> columnEpoch;
 };
 
 // Qt can change font and paint-device metrics without a text revision.
@@ -72,7 +73,7 @@ struct LayoutMetrics {
 // needed, contributes the following margin, never the following text.
 class FlowLeaf final {
   QTextDocument paint;
-  quint64 buildId = 0;
+  quint64 buildId = 0, columnsAtBuild = 0;
   BlockRange range{};
   int start = 0, limit = 0, prefix = 0;
   bool cutTop = false, cutBottom = false;
@@ -497,7 +498,11 @@ class ViewportFlow final {
   bool restyle = false, tailChanged = false;
 
   const FlowLeaf *ensure(int i) {
-    if (auto current = cache.value(i)) return current.get();
+    if (auto leaf = cache.value(i)) {
+      if (!leaf->frames || !style.columnEpoch || leaf->columnsAtBuild == style.columnEpoch())
+        return leaf.get();
+      cache.mark({i,i+1}, Dirty::Layout);
+    }
     const auto ticket = cache.request(i);
     const auto generation = tree.generation();
     auto leaf = cache.takeForLayout(i);
@@ -507,6 +512,7 @@ class ViewportFlow final {
     if (!ready || !current() || !tree.correct(i, leaf->height(), generation))
       return nullptr;
     leaf->buildId = ++nextId;
+    if (leaf->frames && style.columnEpoch) leaf->columnsAtBuild = style.columnEpoch();
     if (!cache.publish(ticket, leaf)) return nullptr;
     ++builds;
     if (auto *trace = LayoutTrace::current) {
@@ -601,6 +607,7 @@ public:
     cache.mark({index,index+1}, Dirty::Content);
     return ensure(index) != nullptr;
   }
+  quint64 columnEpoch() const { return style.columnEpoch ? style.columnEpoch() : 0; }
   void invalidateMetrics() { restyle = true; }
   bool setStyle(FlowStyle next) {
     restyle |= next.resolveSizes != style.resolveSizes || next.factor != style.factor || next.side != style.side || next.top != style.top ||
