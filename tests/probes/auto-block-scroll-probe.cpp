@@ -193,11 +193,45 @@ static void verifyShortFence() {
   }
 }
 
+// Clearing the document can invalidate the last viewport anchor during
+// Qt's edit notification. Exercise the next insertion without any menus.
+static void verifyClearAndInsert() {
+  for (bool keys : {false, true}) {
+    Editor editor;
+    editor.resize(1000, 600);
+    editor.show();
+    editor.loadFile(QStringLiteral("Text here.\n\n").repeated(200), {});
+    auto *page = dynamic_cast<WritingPage *>(editor.findChild<QTextEdit *>());
+    check(page, "clear and insert editor");
+    page->setFocus();
+    QCoreApplication::processEvents();
+    page->setPlainText("abc\ndefgh");
+    auto cursor = page->textCursor();
+    cursor.setPosition(6);
+    page->setTextCursor(cursor);
+    if (keys) QCoreApplication::processEvents();
+    page->clear();
+    if (keys) QCoreApplication::processEvents();
+    const auto expected = keys ? QStringLiteral("Abc.\nDef.") : QStringLiteral("中文\nEnglish\n日本語");
+    if (keys) {
+      QTest::keyClicks(page, "Abc.");
+      QTest::keyClick(page, Qt::Key_Return);
+      QTest::keyClicks(page, "Def.");
+    } else {
+      page->insertPlainText(expected);
+    }
+    QCoreApplication::processEvents();
+    check(page->toPlainText() == expected && page->textCursor().atEnd() && !page->textCursor().hasSelection(),
+          "insertion after clearing the projected document");
+  }
+}
+
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir profile;
   dataDirectory() = profile.path();
   initializePreferences(preferences());
+  verifyClearAndInsert();
   verifyShortFence();
   const auto line = QStringLiteral("调整窗口大小时，应当保留**原有格式**、空格与位置。在 CPU 和 I/O 之间传递数据，验证每一帧的换行与字形。\n\n");
   const auto text = line.repeated(500000 / line.size() + 1);

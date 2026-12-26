@@ -557,9 +557,21 @@ int run(int argc, char **argv) {
     checkUnseen();
   }
   auto edit = QTextCursor(middle);
+  const int editY = projected ? page->cursorRect(edit).top() : 0;
+  const int editScroll = vertical->value();
   edit.insertText("/*");
   if (projected) {
+    // Qt can merge distant highlighting damage into the insertion notice.
+    // Check before visibleInk deliberately jumps to the next line.
+    auto sameScreenRow = [&] {
+      return page->viewpoint().visibleBlocks().contains(middle.blockNumber()) &&
+             middle.layout()->lineCount() > 0 && vertical->value() == editScroll &&
+             qAbs(page->cursorRect(edit).top() - editY) <= 1;
+    };
+    check(sameScreenRow(), "editing a code row jumped to a different viewport");
     check(color(middle) != normalInk, "edited characters retained stale syntax");
+    app.processEvents();
+    check(sameScreenRow(), "code row moved on the first frame after editing");
     const auto comment = visibleInk(middle.next());
     check(comment.isValid() && comment != normalInk && visibleInk(doc->lastBlock()) == comment,
           "jump bypassed the earlier multiline comment");

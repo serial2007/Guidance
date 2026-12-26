@@ -35,13 +35,42 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
   // with the same edit as the flow, before asking Qt for any new lines.
   Logical::Anchor anchor{-1};
   int anchorY = 0, anchorUnits = 0;
+  int anchorRow = -1, anchorColumn = 0, anchorLength = 0, anchorRevision = -1;
   void rebaseAnchor(int pos, int added) {
     const int units = document()->characterCount()-1;
     const int delta = units-anchorUnits;
     if (!delta) return; // format, composition or equal-length replacement
     const int oldEnd = qBound(0, pos+added-delta, anchorUnits);
     const int nextEnd = qBound(0, pos+added, units);
-    if (anchor.offset >= 0 && !anchor.apply({{pos, oldEnd}, nextEnd-pos}, anchorUnits))
+    // contentsChange can include stale highlighting damage from several
+    // unrelated rows. It is not the edit extent. A surviving screen anchor
+    // keeps its own column, even when damage extends to the last character.
+    // Only inspect the two possible ranks (before or after a row splice).
+    bool retained = false;
+    if (pos <= anchor.offset && anchor.offset < oldEnd && anchorRow >= 0) {
+      const int rows = document()->blockCount()-installedCount;
+      for (const bool shifted : {false, true}) {
+        const int rank = anchorRow + (shifted ? rows : 0);
+        if (rank < 0 || rank >= document()->blockCount()) continue;
+        const auto b = document()->findBlockByNumber(rank);
+        if (b.revision() != anchorRevision || b.length() != anchorLength ||
+            b.position()+anchorColumn != anchor.offset+(shifted ? delta : 0)) continue;
+        anchor.offset = b.position()+anchorColumn;
+        retained = true;
+        break;
+      }
+      // If the anchor row itself was edited and Qt folded neighbouring
+      // damage into the change, stay on that row rather than seeking to
+      // the end of the damage. This is display policy only, never a grant.
+      if (!retained && !rows && oldEnd-pos > anchorLength) {
+        const auto b = document()->findBlockByNumber(anchorRow);
+        if (b.isValid()) {
+          anchor.offset = b.position()+qMin(anchorColumn, b.length()-1);
+          retained = true;
+        }
+      }
+    }
+    if (!retained && anchor.offset >= 0 && !anchor.apply({{pos, oldEnd}, nextEnd-pos}, anchorUnits))
       anchor.offset = -1;
     anchorUnits = units;
   }
@@ -218,6 +247,10 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
       if (!line.isValid())
         return false;
       anchor.offset = pos;
+      anchorRow = block.blockNumber();
+      anchorColumn = pos-block.position();
+      anchorLength = block.length();
+      anchorRevision = block.revision();
       anchorY = qRound(row.box.top()+line.y());
     }
     if (documentSize() != previous)
