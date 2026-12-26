@@ -46,6 +46,7 @@ struct FlowStyle {
   std::function<void(const QTextBlock &)> align;
   std::function<void(QTextDocument &)> alignFormulas;
   std::function<void(BlockRange)> retainRows;
+  int scrollLine = 0;
 };
 
 // Qt can change font and paint-device metrics without a text revision.
@@ -665,6 +666,16 @@ public:
   int measuredCount() const { return builds; }
   int residentCount() const { return int(cache.size()); }
   double estimatedHeight() const { return tree.total(); }
+  // The measured final leaf includes the document's original root padding.
+  // Replace that padding on the scroll track only. A height-only resize must
+  // not alter text geometry or leave the last line above the entire viewport.
+  int tailAdjustment(int viewportHeight) const {
+    if (style.scrollLine <= 0 || !tree.measured(tree.size()-1)) return 0;
+    return qMax(0, viewportHeight - style.scrollLine) - style.bottom;
+  }
+  int trackLimit(double height, int viewportHeight) const {
+    return qMax(0, qRound(height) + tailAdjustment(viewportHeight) - viewportHeight);
+  }
   Band estimate(int block) const {
     const int leaf = current() ? tree.forBlock(block) : -1;
     if (leaf < 0) return {};
@@ -714,7 +725,8 @@ public:
       return false;
     const int i = tree.size()-1;
     const auto *leaf = ensure(i);
-    return leaf && fill(i, viewport.bottom - leaf->height(), viewport);
+    return leaf && fill(i, viewport.bottom - leaf->height() -
+                        tailAdjustment(qRound(viewport.bottom - viewport.top)), viewport);
   }
   BlockRange blocks() const {
     if (!current() || visible.first == visible.end)

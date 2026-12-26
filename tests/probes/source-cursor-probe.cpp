@@ -73,14 +73,25 @@ int run(int argc, char **argv) {
     edit.setReadOnly(readOnly);
     at(edit.document()->findBlockByNumber(256).position());
     const int top = bar->value();
+    const auto center = edit.viewport()->rect().center();
+    const auto hit = edit.cursorForPosition(center);
+    const auto geometry = edit.cursorRect(hit);
+    const auto sameView = [&] {
+      return edit.cursorForPosition(center) == hit && edit.cursorRect(hit) == geometry;
+    };
     edit.selections = 0;
     int moves = 0;
     const auto track = QObject::connect(bar, &QScrollBar::valueChanged, [&](int) { ++moves; });
     QTest::keyClick(&edit, Qt::Key_A, Qt::ControlModifier);
+    check(sameView(), "select all moved the internal top row before paint");
     app.processEvents();
-    QObject::disconnect(track);
+    check(sameView(), "select all changed hit testing after paint");
     check(edit.selections == 1 && edit.textCursor().selectionStart() == 0 &&
           edit.textCursor().selectionEnd() == text.size() && edit.toPlainText() == text, "native select all");
+    QTextCursor first(edit.document());
+    check(Rendering::Viewpoint::locate(edit, first, Rendering::Landing::Preserve) &&
+          edit.textCursor().position() == 0 && sameView(), "preserving a distant cursor changed hit testing");
+    QObject::disconnect(track);
     check(!moves && bar->value() == top, "select all moved the source");
   }
   edit.setReadOnly(false);

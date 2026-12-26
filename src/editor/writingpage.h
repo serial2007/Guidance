@@ -2799,11 +2799,11 @@ public:
     const bool scaled = resolveWindowSizes || !qFuzzyCompare(windowFactor, ZoomMeta::factor(document()));
     const int top = scaled ? qBound(4, qRound(line * 0.5), 20)
                            : qRound(document()->rootFrame()->frameFormat().topMargin());
-    // 滚动留白是当前窗口的几何，不能沿用导入时写入根框架的旧高度。
-    // 窗口缩小时旧留白可能超过整个视口，使滚到底后的末行落在屏幕上方。
-    // 仅更新末块的投影；不要为此改动正文根格式或使全部段落失效。
-    const int bottom = qMax(0, viewport()->height() - line);
+    // 文档根边距保持稳定。滚动留白随当前视口变化，由 Viewpoint 管理，
+    // 不得因公式工具栏显隐而改变正文尺寸或重排最后一块。
+    const int bottom = qRound(document()->rootFrame()->frameFormat().bottomMargin());
     Rendering::FlowStyle style{windowFactor, side, top, bottom};
+    style.scrollLine = line;
     if (scrollCode)
       style.retainRows = [this](Rendering::BlockRange rows) {
         codeScroll.retainWindow(rows.first, rows.end);

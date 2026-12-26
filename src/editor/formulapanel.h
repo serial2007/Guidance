@@ -43,7 +43,7 @@ protected:
     const auto first = firstVisibleBlock();
     surface.present(frame, [&] {
       if (cursorWidth() == 0 && textCursor().hasSelection())
-        MonoMetrics::drawUnselected(this, event->rect(), first, contentOffset());
+        MonoMetrics::drawUnselected(this, event->rect(), first, contentOffset(), frame);
       else
         QPlainTextEdit::paintEvent(event);
     }, [&] {

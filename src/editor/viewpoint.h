@@ -89,6 +89,7 @@ private:
   qreal dpr = 0, zoom = 0;
   bool topology = true, moving = false;
   mutable int trackHolds = 0;
+  std::function<void(int)> syncSourceTop;
   QObject observer;
 
   void revoke() {
@@ -122,7 +123,7 @@ private:
     if (!place(*layout, area().viewport()->size()) || layout != readLayout() || !layout->current())
       return false;
     auto *bar = area().verticalScrollBar();
-    bar->setRange(0, qMax(0, qRound(layout->documentSize().height()) - area().viewport()->height()));
+    bar->setRange(0, layout->trackLimit());
     bar->setValue(layout->scroll());
     return true;
   }
@@ -170,7 +171,8 @@ private:
 
 public:
   explicit Viewpoint(const QTextEdit &view) : body(&view) { observe(view); }
-  explicit Viewpoint(const QPlainTextEdit &view) : source(&view) { observe(view); }
+  explicit Viewpoint(const QPlainTextEdit &view, std::function<void(int)> syncTop = {})
+      : source(&view), syncSourceTop(std::move(syncTop)) { observe(view); }
   Q_DISABLE_COPY_MOVE(Viewpoint)
 
   void invalidate(bool structural = false) {
@@ -290,7 +292,17 @@ public:
   public:
     FixedTrack(const FixedTrack &) = delete;
     FixedTrack &operator=(const FixedTrack &) = delete;
-    ~FixedTrack() { v->setValue(y); h->setValue(x); --owner.trackHolds; }
+    ~FixedTrack() {
+      const int previous = v->value();
+      v->setValue(y);
+      h->setValue(x);
+      // QPlainTextEdit also caches a top block and a wrapped line number.
+      // The blocked valueChanged signal cannot synchronise them after Qt
+      // has revealed a distant selection. Update them before the next hit.
+      if (owner.syncSourceTop && previous != v->value())
+        owner.syncSourceTop(previous-v->value());
+      --owner.trackHolds;
+    }
   };
   [[nodiscard]] FixedTrack keepTrack() const { return FixedTrack(*this); }
 
@@ -338,7 +350,10 @@ public:
     scrollTo(scroll);
   }
   void restoreTrackLimit() const {
-    setTrackLimit(document()->size().toSize().height()-area().viewport()->height());
+    if (auto *layout = readLayout())
+      setTrackLimit(layout->trackLimit());
+    else
+      setTrackLimit(document()->size().toSize().height()-area().viewport()->height());
   }
   QTextCursor wholeSelection() const {
     auto result = cursor();
@@ -801,8 +816,14 @@ static_assert(!std::is_default_constructible_v<Viewpoint::Frame> &&
 // 共用同一套定位规则。子类可提供换行亲和性或延迟滚动，不能退回到
 // 裸 QTextEdit / QPlainTextEdit。底层 Qt 控件内部发出的信号仍由宿主观察。
 template<class Base> class ViewportControl : public ViewpointEdit<Base> {
+  Viewpoint makeSurface() {
+    if constexpr (std::is_base_of_v<QPlainTextEdit, Base>)
+      return Viewpoint(*this, [this](int dy) { Base::scrollContentsBy(0, dy); });
+    else
+      return Viewpoint(*this);
+  }
 protected:
-  Viewpoint surface{*this};
+  Viewpoint surface = makeSurface();
   virtual bool canMoveCaret() const { return true; }
 public:
   using ViewpointEdit<Base>::ViewpointEdit;

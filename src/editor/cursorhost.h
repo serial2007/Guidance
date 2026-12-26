@@ -38,8 +38,12 @@ public:
 
   // 只移动逻辑端点。不能让 Qt 基类在计算目标的同时自行修改滚动条。
   void moveCursor(QTextCursor::MoveOperation op, QTextCursor::MoveMode mode = QTextCursor::MoveAnchor) {
-    auto target = this->textCursor();
-    if (target.movePosition(op, mode)) {
+    const auto before = this->textCursor();
+    auto target = before;
+    // 已在文首或文尾时，movePosition 可返回 false，但 MoveAnchor
+    // 仍会取消原选区。只按返回值判断会让下一次输入错误地替换选区。
+    const bool moved = target.movePosition(op, mode);
+    if (moved || target.position() != before.position() || target.anchor() != before.anchor()) {
       setTextCursor(target);
       ensureCursorVisible();
     }

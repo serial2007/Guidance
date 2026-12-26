@@ -95,7 +95,7 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     // The scrollbar is an integer track, separate from the corrected
     // document prefix. Preserve an explicit scroll request exactly.
     const int scroll = qBound(0, requestedScroll >= 0 ? requestedScroll : qRound(flow.scrollOrigin()+margin),
-                              qMax(0, qRound(nextHeight)-viewport.height()));
+                              flow.trackLimit(nextHeight, viewport.height()));
     const auto old = installed;
     const auto oldRows = std::move(installedRows);
     // Repaint locally only when every row stays in place and every changed
@@ -393,8 +393,9 @@ public:
       return flow.cover(position, qRound(y), band, true);
     }, offset);
   }
+  int trackLimit() const { return flow.trackLimit(height, viewport.height()); }
   bool seek(QSize size, int y, bool atEnd = false) {
-    const int previousMax = qMax(0, qRound(height)-viewport.height());
+    const int previousMax = trackLimit();
     const bool sameView = current() && size == viewport;
     const bool jump = sameView && y > 0 && y < previousMax && qAbs(y-offset) > viewport.height();
     const bool relative = sameView && !jump && !atEnd && y > 0 && !anchor.isNull();
@@ -413,7 +414,7 @@ public:
       // Small pixel scrolls and character anchors keep their own units.
       int range = previousMax;
       for (int pass = 0; pass < 3; ++pass) {
-        const int next = qMax(0, qRound(flow.margin()+flow.estimatedHeight())-size.height());
+        const int next = flow.trackLimit(flow.margin()+flow.estimatedHeight(), size.height());
         if (next == range)
           break;
         range = next;

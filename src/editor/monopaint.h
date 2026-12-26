@@ -14,7 +14,7 @@ namespace MonoMetrics {
 // each paragraph separately, which can leave exposed leading on either
 // side of a join. Painting from centre to centre also handles a dirty strip
 // that does not contain either baseline. Never bridge two separate fences.
-inline void codeUnderlay(QTextEdit *view, const Rendering::viewpoint::Frame &frame,
+inline void codeUnderlay(Rendering::BodyEdit *view, const Rendering::viewpoint::Frame &frame,
                          const QRegion &dirty) {
   QPainter painter;
   auto *doc = view->document();
@@ -46,7 +46,7 @@ inline void codeUnderlay(QTextEdit *view, const Rendering::viewpoint::Frame &fra
 
 // Preserve each run's ink instead of replacing it with HighlightedText.
 // Block selections are inverted later, after painting all objects.
-inline void drawRichText(QTextEdit *view, const QRect &dirty, const Rendering::viewpoint::Frame &frame) {
+inline void drawRichText(Rendering::BodyEdit *view, const QRect &dirty, const Rendering::viewpoint::Frame &frame) {
   const auto offset = frame.offset;
   QPainter painter(view->viewport());
   painter.translate(-offset);
@@ -58,14 +58,18 @@ inline void drawRichText(QTextEdit *view, const QRect &dirty, const Rendering::v
   view->document()->documentLayout()->draw(&painter, context);
 }
 
-inline void drawUnselected(QPlainTextEdit *view, const QRect &dirty, QTextBlock first,
-                           QPointF offset) {
+template<class Edit>
+void drawUnselected(Edit *view, const QRect &dirty, QTextBlock first, QPointF offset,
+                    const Rendering::Viewpoint::Frame &frame) {
+  static_assert(std::is_base_of_v<Rendering::CursorHost, Edit>);
+  if (!view->viewpoint().current(frame)) return;
   QPainter painter(view->viewport());
   painter.setPen(view->palette().text().color());
   painter.setBrushOrigin(offset);
   const auto extras = view->extraSelections();
   auto *doc = view->document()->documentLayout();
-  for (auto b = first; b.isValid() && offset.y() <= dirty.bottom(); b = b.next()) {
+  for (auto b = first; b.isValid() && b.blockNumber() < frame.blocks.end && offset.y() <= dirty.bottom();
+       b = b.next()) {
     const auto rect = doc->blockBoundingRect(b).translated(offset);
     if (b.isVisible() && rect.bottom() >= dirty.top()) {
       const auto paper = b.blockFormat().background();
@@ -307,18 +311,14 @@ inline void fillHorizontalLine(QPainter &painter, QRectF line, const QBrush &ink
 
 // Qt draws <hr> with an unfiltered one-unit pen. At fractional scaling
 // it can cover one or two solid rows depending on the scroll offset.
-inline void drawRule(QTextEdit *view, QPainter &painter, const QTextBlock &block) {
+inline void drawRule(Rendering::BodyEdit *view, QPainter &painter, const QTextBlock &block,
+                     const QPointF &origin) {
   const auto device = painter.deviceTransform();
   if (qFuzzyCompare(device.m22(), qreal(qRound(device.m22()))))
     return;
-  auto *bar = view->horizontalScrollBar();
-  const int x = view->isRightToLeft() ? bar->maximum() - bar->value() : bar->value();
-  // blockBoundingRect gives the layout origin, not the ink origin. Qt
-  // draws <hr> with the layout's local offset (including the page margin).
-  // Use that same rectangle for both erasing and replacing the stroke.
-  const auto origin = view->document()->documentLayout()->blockBoundingRect(block).topLeft();
-  const auto rect = block.layout()->boundingRect().translated(
-      origin - QPointF(x, view->verticalScrollBar()->value()));
+  // Use the frame's layout origin and scroll offset together. A live
+  // scrollbar may have advanced while Qt was drawing the preceding layer.
+  const auto rect = block.layout()->boundingRect().translated(origin);
   const auto format = block.blockFormat();
   const auto width = format.lengthProperty(QTextFormat::BlockTrailingHorizontalRulerWidth).value(rect.width());
   if (width <= 0)
@@ -335,6 +335,9 @@ inline void drawRule(QTextEdit *view, QPainter &painter, const QTextBlock &block
 template <typename Edit>
 QRegion centerVisible(Edit *view, QPainter &painter, const Rendering::viewpoint::Frame &frame, const QRegion &dirty,
                       QRect *centeredCaret = nullptr, bool nativeCaret = true) {
+  static_assert(std::is_base_of_v<Rendering::CursorHost, Edit>,
+                "Painting must retain its Viewpoint host, never an erased Qt base");
+  if (!view->viewpoint().current(frame)) return {};
   QRegion selected;
   const auto selection = view->textCursor();
   const Logical::Selection logical(selection);
@@ -363,7 +366,7 @@ QRegion centerVisible(Edit *view, QPainter &painter, const Rendering::viewpoint:
       paper = view->palette().base();
     if constexpr (std::is_base_of_v<QTextEdit, Edit>) {
       if (b.length() == 1 && Markdown::horizontalRule(b))
-        drawRule(view, painter, b);
+        drawRule(view, painter, b, row.bounds.topLeft() - frame.offset);
     }
     centerBlock(view, painter, b, start, paper, centeredCaret);
     if (selection.hasSelection() && (!view->cursorWidth() || std::is_base_of_v<QTextEdit, Edit>))
@@ -372,8 +375,8 @@ QRegion centerVisible(Edit *view, QPainter &painter, const Rendering::viewpoint:
   return selected.intersected(dirty);
 }
 
-template<class... Extra>
-void plainOverlays(QPlainTextEdit *view, const QRegion &dirty, const Rendering::viewpoint::Frame &frame,
+template<class Edit, class... Extra>
+void plainOverlays(Edit *view, const QRegion &dirty, const Rendering::viewpoint::Frame &frame,
                    bool cursorOn, const Extra &...extra) {
   using Layer = Rendering::Overlay::Layer;
   using Rendering::pass;
