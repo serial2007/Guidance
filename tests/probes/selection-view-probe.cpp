@@ -36,6 +36,7 @@ int run(int argc, char **argv) {
       if (a->text() == name && !a->menu())
         return a;
     qFatal("missing action: %s", qPrintable(name));
+    Q_UNREACHABLE();
   };
   auto stable = [&](auto *edit, const QPoint &before, const char *what) {
     app.processEvents();

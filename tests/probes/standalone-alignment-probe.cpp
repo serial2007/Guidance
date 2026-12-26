@@ -36,6 +36,7 @@ int run(int argc, char **argv) {
       if (a->text() == name || a->objectName() == name)
         return a;
     qFatal("missing action %s", qPrintable(name));
+    Q_UNREACHABLE();
   };
   auto *toggle = action("centerStandaloneObjects");
   check(toggle->isChecked(), "default on");

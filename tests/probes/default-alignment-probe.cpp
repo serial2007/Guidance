@@ -11,6 +11,7 @@ static QAction *action(NotebookWindow &window, const QString &name) {
     if (a->objectName() == name || a->text() == name)
       return a;
   qFatal("missing action: %s", qPrintable(name));
+  Q_UNREACHABLE();
 }
 
 int run(int argc, char **argv) {

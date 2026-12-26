@@ -19,6 +19,7 @@ static QAction *action(NotebookWindow &w, const QString &name) {
     if (a->text() == name)
       return a;
   qFatal("missing action %s", qPrintable(name));
+  Q_UNREACHABLE();
 }
 static void answer(const QString &choice, std::function<void()> before = {}) {
   QTimer::singleShot(0, qApp, [choice, before] {

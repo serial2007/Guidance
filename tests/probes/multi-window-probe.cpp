@@ -13,12 +13,14 @@ static QAction *action(QObject &parent, const QString &name) {
     if (a->text() == name)
       return a;
   qFatal("missing %s", qPrintable(name));
+  Q_UNREACHABLE();
 }
 template <typename T> static T *view(NotebookWindow &d) {
   for (auto *w : d.findChildren<QTreeWidget *>())
     if (auto *v = dynamic_cast<T *>(w))
       return v;
   qFatal("missing view");
+  Q_UNREACHABLE();
 }
 static NotebookWindow *openEntry(QTreeWidget *tree, Item *item) {
   QApplication::processEvents();
@@ -37,6 +39,7 @@ static NotebookWindow *openEntry(QTreeWidget *tree, Item *item) {
     if (auto *d = dynamic_cast<NotebookWindow *>(w); d && !windows.contains(w))
       return d;
   qFatal("missing new window");
+  Q_UNREACHABLE();
 }
 int run(int argc, char **argv) {
   QTemporaryDir data, config;

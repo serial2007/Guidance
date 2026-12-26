@@ -8,6 +8,7 @@ struct Sample {
   int navigationBuilds = 0, clones = 0, grids = 0, fine = 0, leaves = 0, rewraps = 0, partitions = 0;
   QElapsedTimer event;
   qint64 firstPaint = 0;
+  int outlineIndexed = 0, outlineVisited = 0;
   int outlineBuilds = 0, highlightRows = 0, lexerRows = 0, summaryRows = 0;
 };
 inline thread_local Sample *current = nullptr;

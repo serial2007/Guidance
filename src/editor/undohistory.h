@@ -7,6 +7,8 @@
 #include <optional>
 #include <type_traits>
 #include <vector>
+#include <variant>
+namespace Logical { struct FrozenDraft; }
 
 namespace EditHistory {
 // Source history is independent of highlighting. Inserting a newline near
@@ -21,19 +23,7 @@ class SourceLines : private Logical::RankTree<QString, false> {
       out.append(node->value);
     collect(node->right, first-here-1, end-here-1, out);
   }
-  template<class Test>
-  static bool matches(const Tree &node, int first, int end, Test &test) {
-    if (!node || end <= 0 || first >= node->size || first >= end)
-      return false;
-    const int here = count(node->left);
-    return matches(node->left, first, end, test) ||
-           (first <= here && here < end && test(node->value)) ||
-           matches(node->right, first-here-1, end-here-1, test);
-  }
 public:
-  template<class Test> bool any(int start, int length, Test test) const {
-    return matches(tree, start, start+length, test);
-  }
   bool isEmpty() const { return !tree; }
   int size() const { return count(tree); }
   void clear() { tree.reset(); }
@@ -214,6 +204,10 @@ static_assert([] {
 class UndoHistory : public QObject {
 public:
   using Version = SourceEdit::Version;
+  // A frozen source checkpoint is opaque to history. Only Editor can
+  // validate its grants or recover the original spelling.
+  using Frozen = std::shared_ptr<const Logical::FrozenDraft>;
+  using Endpoint = std::variant<Version, Frozen>;
   std::function<std::optional<Version>(const Version &, int, int)> swapVersion;
 private:
   // Dragging a divider changes table properties, never the cell text.
@@ -281,7 +275,7 @@ private:
     int literalStart = -1, delimiterWidth = 0;
     int readingBase = -1;
     std::optional<Version> version;
-    std::optional<Version> serialized;
+    std::optional<Endpoint> serialized;
     struct Item {
       QTextBlockFormat format;
       QTextCharFormat initial;
@@ -389,7 +383,7 @@ private:
 
   // Share the original source only at serialization boundaries. This
   // travels with its own history state, independent of stack depth.
-  std::optional<Version> serialized;
+  std::optional<Endpoint> serialized;
   QPointer<QTextDocument> doc;
   std::shared_ptr<QTextDocument> mirror;
   // The baseline and the live history mirror initially share a document.
@@ -577,10 +571,11 @@ private:
 
 public:
   SourceFormat::Origins origins;
-  void markSerialized(Version value) {
+  void markSerialized(Endpoint value) {
     serialized = std::move(value);
     newCommand = true;
   }
+  std::function<std::optional<Version>(const Frozen &)> resolveCheckpoint;
   std::function<void(const Version &)> restored;
   // Only the commands travel with an entry. The live document, timer and
   // mirror belong to the editor and are never shared between entries.
@@ -747,21 +742,6 @@ public:
   // as a full insertion. No characters have been added to the document.
   [[nodiscard]] auto layoutSwap() { return QScopedValueRollback<bool>(swappingLayout, true); }
   // The view's contentsChange handler runs before record() updates the mirror.
-  // Called before record() splices the source mirror. The line following
-  // the replacement is unchanged and may still be a Setext underline.
-  template<class Test>
-  bool sourceChangeTouches(const QTextBlock &first, const QTextBlock &last, Test test) const {
-    if (!first.isValid() || !last.isValid() || first.document() != doc || sourceLines.isEmpty())
-      return true;
-    const int start = first.blockNumber(), after = last.blockNumber()-start+1;
-    const int before = sourceLines.size()-doc->blockCount()+after;
-    if (before <= 0 || after <= 0 || start+before > sourceLines.size())
-      return true;
-    for (auto b = first; b.isValid() && b.blockNumber() < start+after; b = b.next())
-      if (test(b.text()))
-        return true;
-    return sourceLines.any(start, before, test);
-  }
   QString previousSourceLine(int row) const {
     return row >= 0 && row < sourceLines.size() ? sourceLines.text(row, 1) : QString();
   }
@@ -906,6 +886,13 @@ public:
     QScopedValueRollback<bool> guard(restoring, true);
     restoredBlocks = {};
     const auto state = from.constLast();
+    std::optional<Version> version;
+    if (state.serialized && restored) {
+      if (const auto *saved = std::get_if<Version>(&*state.serialized))
+        version = *saved;
+      else if (!resolveCheckpoint || !(version = resolveCheckpoint(std::get<Frozen>(*state.serialized))))
+        return false;
+    }
     const auto cursor = edit->textCursor();
     if (!EditHistory::transfer(from, to, [&](const State &target, State &inverse) {
       if (target.version) {
@@ -1004,8 +991,8 @@ public:
       }
     }
     edit->ensureCursorVisible();
-    if (serialized && restored)
-      restored(*serialized);
+    if (version && restored)
+      restored(*version);
     notify();
     return true;
   }

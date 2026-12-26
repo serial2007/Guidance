@@ -109,8 +109,8 @@ int run(int argc, char **argv) {
   auto checkSize = [&](double points) {
     auto *doc = page->document();
     const auto base = doc->find("競合").charFormat();
-    const auto small = page->viewpoint().readingFont(doc->find("競合"));
-    check(qAbs(small.pointSizeF() - points / 2) < .01 && small.families() == base.font().resolve(doc->defaultFont()).families(),
+    const auto readingFont = page->viewpoint().readingFont(doc->find("競合"));
+    check(qAbs(readingFont.pointSizeF() - points / 2) < .01 && readingFont.families() == base.font().resolve(doc->defaultFont()).families(),
           "inherited font and size");
   };
   checkSize(16);

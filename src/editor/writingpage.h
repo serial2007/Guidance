@@ -940,13 +940,14 @@ public:
     base.setPosition(at.position);
     alignToViewportTop(base, at.y, at.track);
   }
-  void stepWithCursor(bool redo) {
+  bool stepWithCursor(bool redo) {
     const auto at = readingAnchor(history.readingBase(redo));
     if (!history.step(this, redo))
-      return;
+      return false;
     if (afterUndoRedo)
       afterUndoRedo();
     restoreReading(at);
+    return true;
   }
   void undoWithCursor() { stepWithCursor(false); }
   void redoWithCursor() { stepWithCursor(true); }

@@ -14,12 +14,14 @@ template<class T> static T *named(QWidget &window, const QString &name) {
     if (control->text() == name)
       return control;
   qFatal("missing %s", qPrintable(name));
+  Q_UNREACHABLE();
 }
 template<class T> static T *view(QWidget &window) {
   for (auto *widget : window.findChildren<QWidget *>())
     if (auto *v = dynamic_cast<T *>(widget))
       return v;
   qFatal("missing view");
+  Q_UNREACHABLE();
 }
 
 int run(int argc, char **argv) {

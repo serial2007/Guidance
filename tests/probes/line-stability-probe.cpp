@@ -40,6 +40,7 @@ int run(int argc, char **argv) {
       if (a->text() == name)
         return a;
     qFatal("missing action: %s", qPrintable(name));
+    Q_UNREACHABLE();
   };
   auto checkWrapped = [&](const char *stage, qreal expected = 0) {
     auto *doc = page->document();

@@ -12,6 +12,7 @@ template<class T> static T *widget(NotebookWindow &window) {
     if (auto *p = dynamic_cast<T *>(w))
       return p;
   qFatal("missing widget");
+  Q_UNREACHABLE();
 }
 
 int run(int argc, char **argv) {

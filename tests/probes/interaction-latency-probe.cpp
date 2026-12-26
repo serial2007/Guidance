@@ -13,6 +13,8 @@ int run(int argc, char **argv) {
   if (!window.start())
     return 1;
   window.resize(1200, 800);
+  if (qEnvironmentVariableIsSet("GUIDANCE_LATENCY_HIDDEN"))
+    window.setAttribute(Qt::WA_DontShowOnScreen);
   window.show();
   app.processEvents();
   Editor *editor = nullptr;
@@ -32,6 +34,8 @@ int run(int argc, char **argv) {
       }
   if (zoom.size() != 2) return 3;
   const int rounds = qBound(8, qEnvironmentVariableIntValue("GUIDANCE_LATENCY_ROUNDS"), 200);
+  fprintf(stderr, "PLATFORM name=%s dpr=%.3f samples=%d warmup=2\n",
+          qPrintable(app.platformName()), window.devicePixelRatioF(), rounds);
   for (int length : {1000, 2000, rounds > 8 ? 500000 : 20000}) {
     QString example = QStringLiteral("调整窗口大小时，应当保留**原有格式**、空格与位置。在 CPU 和 I/O 之间传递数据，验证每一帧的换行与字形。\n\n");
     const QString body = example.repeated((length+example.size()-1)/example.size());
@@ -45,33 +49,37 @@ int run(int argc, char **argv) {
     if (!windowed && qgetenv("GUIDANCE_WINDOWED_EDIT") != "0")
       qFatal("missing viewport");
     auto measure = [&](const char *name, auto perform) {
-      QVector<double> samples, elapsed;
+      QVector<double> samples, handlers, elapsed;
       int leaves = 0, grids = 0;
       for (int i = 0; i < rounds + 2; ++i) {
         LayoutTrace::Sample data;
         QScopedValueRollback<LayoutTrace::Sample *> scope(LayoutTrace::current, &data);
         data.event.start();
         perform(i);
+        const auto handler = data.event.nsecsElapsed();
         app.processEvents();
         app.processEvents();
         if (!data.firstPaint || doc != page->document() || windowed != page->viewpoint().windowed() ||
-            (windowed && (data.clones || data.partitions || data.outlineBuilds || data.navigationBuilds ||
+            (windowed && (data.clones || data.partitions || data.outlineBuilds || data.outlineIndexed || data.navigationBuilds ||
                           data.leaves > 180 || data.grids > 240)))
           qFatal("invalid %s frame %d: paint=%lld clones=%d partitions=%d leaves=%d grids=%d",
                  name, i, data.firstPaint, data.clones, data.partitions, data.leaves, data.grids);
         if (i >= 2) {
           samples.append(data.firstPaint / 1.e6);
+          handlers.append(handler / 1.e6);
           elapsed.append(data.event.nsecsElapsed() / 1.e6);
         }
         leaves = qMax(leaves, data.leaves);
         grids = qMax(grids, data.grids);
       }
       std::sort(samples.begin(), samples.end());
+      std::sort(handlers.begin(), handlers.end());
       std::sort(elapsed.begin(), elapsed.end());
-      fprintf(stderr, "LATENCY mode=%s size=%d %s median=%.2f p95=%.2f max=%.2f ms eventMedian=%.2f eventP95=%.2f leaves=%d grids=%d\n",
+      fprintf(stderr, "LATENCY mode=%s size=%d %s median=%.2f p95=%.2f max=%.2f ms eventMedian=%.2f eventP95=%.2f leaves=%d grids=%d handlerMedian=%.2f handlerP95=%.2f\n",
               windowed ? "windowed" : "native", length, name, samples[(rounds-1)/2],
               samples[qCeil(rounds*.95)-1], samples.last(), elapsed[(rounds-1)/2],
-              elapsed[qCeil(rounds*.95)-1], leaves, grids);
+              elapsed[qCeil(rounds*.95)-1], leaves, grids,
+              handlers[(rounds-1)/2], handlers[qCeil(rounds*.95)-1]);
     };
     const auto before = doc->characterCount();
     measure("input", [&](int i) { QTest::keyClick(page, i%2 ? Qt::Key_Backspace : Qt::Key_A); });

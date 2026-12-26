@@ -223,6 +223,7 @@ int run(int argc, char **argv) {
           if (image.pixelColor(x, y).lightness() < 128)
             return y;
       qFatal("no visible digit in %s", qPrintable(text));
+      Q_UNREACHABLE();
     };
     const auto fontY = digitBottom(size->lineEdit()), spacingY = digitBottom(spacingEdit);
     if (fontY != spacingY)
@@ -230,5 +231,6 @@ int run(int argc, char **argv) {
     return 0;
   }
   qFatal("missing font size control");
+  Q_UNREACHABLE();
 }
 } // namespace line_spacing_probe

@@ -43,6 +43,7 @@ int run(int argc, char **argv) {
       if (b->text() == name)
         return b;
     qFatal("missing navigation button");
+    Q_UNREACHABLE();
   };
   auto *back = button("上一个界面"), *forward = button("下一个界面");
   check(back->isVisible() && forward->isVisible() && !back->isEnabled() && !forward->isEnabled(),

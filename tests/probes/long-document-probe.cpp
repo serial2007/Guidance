@@ -693,7 +693,7 @@ int run(int argc, char **argv) {
                      int visibleLength, const QString &visible, int heading, bool enter = false) {
     const auto raw = frame("section-to-source", [&] { editor->showSource(true); });
     if (!editor->inSource() || source->toPlainText() != rawText || raw.clones || raw.partitions ||
-        raw.navigationBuilds)
+        raw.navigationBuilds || raw.outlineBuilds || raw.outlineIndexed)
       qFatal("%s lost the source pairing", name);
     QTextCursor change(source->document());
     change.setPosition(position);
@@ -706,8 +706,9 @@ int run(int argc, char **argv) {
     rawText.replace(position, length, replacement);
     rendered.replace(firstVisible, visibleLength, visible);
     const auto work = frame(name, [&] { editor->showSource(false); });
-    if (editor->inSource() || page->document() != paired || !page->viewpoint().windowed() ||
-        work.clones || work.history || work.partitions || work.navigationBuilds || work.parse || work.grids > 3)
+    if (!editor->hasPendingEdits() || editor->inSource() || page->document() != paired ||
+        !page->viewpoint().windowed() ||
+        work.clones || work.history || work.partitions || work.navigationBuilds || work.parse || work.grids > 3 || work.outlineIndexed > 8)
       qFatal("%s rebuilt the document or its mirror", name);
     if (page->toPlainText() != rendered || editor->currentMarkdown() != rawText ||
         paired->findBlockByNumber(firstRow).blockFormat().headingLevel() != heading ||

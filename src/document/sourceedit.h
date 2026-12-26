@@ -6,6 +6,7 @@
 #include <optional>
 #include <type_traits>
 #include <string_view>
+#include <utility>
 
 namespace SourceEdit {
 // Only an actual difference in the edited representation can reach the
@@ -28,7 +29,7 @@ static_assert([] {
     return false;
   return onChange(&original, 0, 1, rewrite) == &edited && writes == 1;
 }(), "An unchanged view must never invoke a source rewrite");
-static_assert(std::is_same_v<decltype(onChange(0, 0, 0, [] { return 1; })), int>,
+static_assert(std::is_same_v<decltype(onChange(0, 0, 0, std::declval<int (*)()>())), int>,
               "Source reconciliation has no failure channel");
 
 // Map normalized offsets back to raw offsets once, in increasing order.

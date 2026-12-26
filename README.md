@@ -329,6 +329,18 @@ Windows 长文档回归可在配置好 Qt 运行环境的 PowerShell 中执行�
 
 `viewpoint-probe` 核对视口几何、失效和图片回收，`logical-selection-probe` 核对全选、双向跨屏选区、屏幕高亮和剪贴板，`long-document-probe` 对比原生布局并检查列表输入、撤销、保存和重开。测试程序使用离屏 Qt 和关闭优化的编辑器测试代码，耗时不能直接当作发行版的触控板性能。
 
+要测发行版响应时间，请在启用 `GUIDANCE_BUILD_TESTS` 的 Release 构建中单独构建 `GuidanceBench`。下例使用 Windows 的 Qt 平台插件，窗口不显示。每种操作先预热两次，再对约 1 千、2 千和 50 万字符的文档各取 56 次样本。输出包含实际设备像素比、事件处理耗时、正文完成首次绘制的耗时及两轮事件循环耗时，单位为毫秒。结果不含显示器刷新。在多配置构建中，请按实际目录调整程序路径。
+
+```powershell
+cmake --build build --config Release --target GuidanceBench
+$env:GUIDANCE_PROBE = 'interaction-latency-probe'
+$env:GUIDANCE_LATENCY_ROUNDS = '56'
+$env:GUIDANCE_LATENCY_HIDDEN = '1'
+$env:QT_QPA_PLATFORM = 'windows'
+.\build\tests\GuidanceBench.exe
+.\tests\long_document.ps1 .\build\tests\GuidanceBench.exe -Repeat 3
+```
+
 Linux 随机交互测试：`python3 tests/random_interactions.py build/tests/GuidanceProbes`。每个种子独立创建临时词库。每批结束后，脚本按 100%、125%、150%、175%、200% 缩放分别统计同一序列内相邻两次操作的有序组合，自动为尚未覆盖完的缩放档位追加新种子。默认每个种子 150 步，总预算 20 分钟，含失败重放；可用 `--steps` 和 `--minutes` 调整。
 
 每批的种子、剩余组合数和失败原因保存在输出目录的 `batches.log`。发现失败时，每种错误自动重放一个种子，原始日志和重放日志分开保留。覆盖完成返回 0，测试失败返回 1，预算耗尽返回 124。指定 `--seed 数字 --rounds 1` 可单独重放，`--steps` 与原运行保持一致；指定 `--rounds` 时不自动追加。

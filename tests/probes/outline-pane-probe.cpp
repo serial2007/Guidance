@@ -183,10 +183,14 @@ int run(int argc,char**argv){
          source->document()->find("同名", source->document()->find("同名")).block(),
          "ordinary source input and line splits keep heading cursors without a delayed scan");
    }
+   LayoutTrace::Sample headingEdit;
+   QScopedValueRollback<LayoutTrace::Sample *> scope(LayoutTrace::current, &headingEdit);
    auto title = source->document()->find("同名");
    title.insertText("已修改");
    req(QTest::qWaitFor([&]{ return out2->topLevelItem(0)->text(0) == "已修改"; }),
        "editing invalidates paired heading targets");
+   req(headingEdit.outlineIndexed <= 2 && headingEdit.outlineVisited == 2,
+       "a heading edit must visit only the two structural lines");
    editor->showSource(false);
    req(out2->topLevelItem(0)->text(0) == "已修改" && out2->topLevelItem(1)->text(0) == "同名",
        "only one duplicate changed");

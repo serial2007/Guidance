@@ -54,6 +54,7 @@ int run(int argc, char **argv) {
       if (a->text() == name)
         return qobject_cast<QToolButton *>(bar->widgetForAction(a));
     qFatal("missing action: %s", qPrintable(name));
+    Q_UNREACHABLE();
   };
   auto clickMode = [&](const QString &name) {
     checkNavigation();
