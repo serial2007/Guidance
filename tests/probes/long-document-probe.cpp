@@ -885,7 +885,16 @@ int run(int argc, char **argv) {
     qFatal("source zoom or scrolling polluted undo history");
   if (size == 10) {
     const QString oversized = "  ```cpp\n" + (QString(70, 'x') + '\n').repeated(1000) + "```";
-    for (const auto &hazard : QStringList{oversized, "````cpp\nint n;\n````"}) {
+    {
+      QTextDocument sample;
+      sample.setLayoutEnabled(false);
+      sample.setPlainText("first\n\n````cpp\nint n;\n````\n\nend");
+      Logical::SourceOutline index;
+      index.visit(&sample, [](const QTextBlock &) {});
+      if (!index.canRestart(&sample))
+        qFatal("matched four-marker fence disabled local syntax");
+    }
+    for (const auto &hazard : QStringList{oversized, "````cpp\n```\nint n;\n````"}) {
       QTextDocument sample;
       sample.setLayoutEnabled(false);
       sample.setPlainText("first\n\n" + hazard + "\n\nend");

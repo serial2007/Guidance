@@ -67,17 +67,17 @@ public:
   Restart before(const QTextBlock &first) const {
     const int row = first.blockNumber();
     const auto p = query(tree, 0, row).syntax.paths[SourceSyntax::Start];
-    if (p.named() && p.opener >= 0) {
-      const auto payload = query(tree, p.opener+1, count(tree)).syntax.prefix[p.state-SourceSyntax::NamedTick];
-      if (payload > SourceSyntax::payloadLimit) {
-        const auto opener = first.document()->findBlockByNumber(p.opener);
-        const int language = MarkdownHighlighter::nativeFenceState(opener.text());
-        return {query(tree, p.opener+1, row).comments.apply(language), -1};
-      }
+    if (p.opener >= 0 && (p.nativeLanguage() ||
+        (p.named() && query(tree, p.opener+1, count(tree)).syntax.prefix[p.state-SourceSyntax::NamedTick]
+                          > SourceSyntax::payloadLimit))) {
+      const auto opener = first.document()->findBlockByNumber(p.opener);
+      const int language = MarkdownHighlighter::nativeFenceState(opener.text());
+      return {query(tree, p.opener+1, row).comments.apply(language), -1};
     }
     const int active = p.spans.apply(0, closersFrom(row));
     const int previous = active ? MarkdownHighlighter::continuation(active) : p.previous();
-    return {previous, p.opener, p.state == SourceSyntax::Indent || p.state == SourceSyntax::IndentGap};
+    return {previous, p.named() ? p.opener : -1,
+            p.state == SourceSyntax::Indent || p.state == SourceSyntax::IndentGap};
   }
   enum class Change { None, Local, Structural };
   Change change(const QTextDocument *doc, int pos, int added) {
@@ -99,6 +99,7 @@ public:
     const auto a = sum(right.first), b = sum(replacement);
     const auto beforeState = a.syntax.paths[incoming.state], afterState = b.syntax.paths[incoming.state];
     affectsSuffix = incoming.named() || beforeState.named() || afterState.named() ||
+                    incoming.nativeLanguage() || beforeState.nativeLanguage() || afterState.nativeLanguage() ||
                     beforeState.state != afterState.state || beforeState.spans != afterState.spans ||
                     a.syntax.closers.pass != b.syntax.closers.pass ||
                     a.syntax.closers.found != b.syntax.closers.found;

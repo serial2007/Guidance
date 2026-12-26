@@ -45,6 +45,7 @@ struct FlowStyle {
   std::function<void(QTextDocument &)> alignTabs;
   std::function<void(const QTextBlock &)> align;
   std::function<void(QTextDocument &)> alignFormulas;
+  std::function<void(BlockRange)> retainRows;
 };
 
 // Qt can change font and paint-device metrics without a text revision.
@@ -755,6 +756,9 @@ private:
       offsets[i-span.first] = local(i+1) - cache.value(i)->height();
     for (int i = anchor; i < span.end; ++i)
       offsets[i+1-span.first] = local(i) + cache.value(i)->height();
+    // A sequence of synchronous cursor jumps can install many bands
+    // before Qt delivers a paint. Retire auxiliary shapes with their leaves.
+    if (style.retainRows) style.retainRows(blocks());
     return true;
   }
 public:

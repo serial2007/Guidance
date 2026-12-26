@@ -264,7 +264,7 @@ QString formatTable(const QList<QStringList> &rows, const QString &alignment,
 
 QString transform(const QString &text, bool formulas, const Columns &alignments,
                   int first, int last, const QString &marker, const QString &lineBreak = {},
-                  QList<int> *tables = nullptr) {
+                  QList<TableRows> *tables = nullptr) {
   const bool tabs = !marker.isEmpty() && text.contains('\t');
   const auto tab = tabToken(marker);
   const bool tasks = !marker.isEmpty() && text.contains('[');
@@ -422,8 +422,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
         output << line;
       continue;
     }
-    if (tables)
-      tables->append(i);
+    const int firstRow = i;
     const auto indent = line.left(line.indexOf(trimmed));
     if (!marker.isEmpty()) {
       // One empty line separates Markdown blocks. Preserve additional
@@ -465,23 +464,29 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       rows << cells;
       ++i;
     }
-    if (!tables)
+    if (tables)
+      tables->append({firstRow, int(rows.size()), int(header.size())});
+    else
       output << formatTable(rows, alignment, indent);
   }
   return output.join('\n');
 }
 }
 
+QList<TableRows> tableRows(const QString &text) {
+  QList<TableRows> spans;
+  transform(text, false, {}, 0, -1, {}, {}, &spans);
+  return spans;
+}
 QList<int> tableStarts(const QString &text) {
   QList<int> result;
-  transform(text, false, {}, 0, -1, {}, {}, &result);
   int line = 0, pos = 0;
-  for (auto &start : result) {
-    while (line < start) {
+  for (auto table : tableRows(text)) {
+    while (line < table.first) {
       pos = text.indexOf('\n', pos) + 1;
       ++line;
     }
-    start = pos;
+    result.append(pos);
   }
   return result;
 }

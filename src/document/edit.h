@@ -22,10 +22,22 @@ class RangeBuilder {
   Output result{};
   qsizetype cursor = 0;
 
-  constexpr bool appendExact(QStringView span) {
+  constexpr bool appendExact(QStringView span, const Version *version = nullptr) {
     if (span.isEmpty())
       return true;
     const auto start = result.size();
+    if constexpr (std::is_same_v<Output, QString>) {
+      // An owning Qt string can share an immutable history endpoint. The
+      // same length and storage prove equality without reading each unit.
+      // A borrowed QString::fromRawData has no allocated capacity.
+      if (!start && version && version->text().capacity() > 0 &&
+          version->text().size() == span.size() && version->text().constData() == span.data()) {
+        result = version->text();
+        if (result.size() == span.size() && result.constData() == span.data())
+          return true;
+        result.clear();
+      }
+    }
     result += span;
     if (result.size() - start != span.size()) {
       cursor = -1;
@@ -52,14 +64,16 @@ public:
   RangeBuilder(const RangeBuilder &) = delete;
   RangeBuilder &operator=(const RangeBuilder &) = delete;
   constexpr explicit RangeBuilder(QStringView source) : original(source) {}
-  constexpr bool replace(qsizetype start, qsizetype length, QStringView replacement) {
+  constexpr bool replace(qsizetype start, qsizetype length, QStringView replacement,
+                         const Version *version = nullptr) {
     if (cursor < 0 || start < cursor || start > original.size() ||
         length < 0 || length > original.size() - start ||
         !boundary(original, start) || !boundary(original, start + length)) {
       cursor = -1;
       return false;
     }
-    if (!appendExact(original.sliced(cursor, start - cursor)) || !appendExact(replacement))
+    if (!appendExact(original.sliced(cursor, start - cursor)) ||
+        !appendExact(replacement, !start && length == original.size() ? version : nullptr))
       return false;
     cursor = start + length;
     return true;
@@ -260,6 +274,10 @@ constexpr int original(const Changes &changes, int pos) {
   return tail < 0 ? -1 : c.before + c.removed + tail;
 }
 
+constexpr bool coversOutput(const TextDiff::Change &only, qsizetype size) {
+  return only.after == 0 && only.added == size;
+}
+
 template<class Positions, class Values, class Changes, class Value>
 constexpr Value inherit(const Positions &positions, const Values &values, const Changes &changes,
                         int pos, Value empty) {
@@ -276,8 +294,11 @@ static_assert([] {
     for (int end = start; end <= 20; ++end)
       for (int added = 0; added <= 2; ++added) {
         const std::array<TextDiff::Change, 1> edits{{{start, end - start, start, added}}};
+        const int size = 20 - (end - start) + added;
+        if (coversOutput(edits[0], size) != (start == 0 && end == 20))
+          return false;
         for (int i = 0; i < added; ++i)
-          if (inherit(positions, styles, edits, start + i, 0) != 0)
+          if (original(edits, start + i) >= 0 || inherit(positions, styles, edits, start + i, 0) != 0)
             return false;
         for (int i = 0; i < 4; ++i) {
           const int old = positions[i];
@@ -404,11 +425,11 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
     authorize(before.size(), currentLength);
   }
 
-  bool replace(qsizetype pos, qsizetype count, QStringView value) {
+  bool replace(qsizetype pos, qsizetype count, QStringView value, const Version *version = nullptr) {
     while (index < grants.size() && grants.at(index).last < pos)
       ++index;
     if (!valid || index >= grants.size() || !grants.at(index).permits(pos, count) ||
-        !builder.replace(pos, count, value))
+        !builder.replace(pos, count, value, version))
       return valid = false;
     applied.append({int(pos), int(count), int(pos + shift), int(value.size())});
     shift += value.size() - count;
@@ -447,14 +468,16 @@ public:
   [[nodiscard]] static bool restore(Document &document, const Version &version) {
     Edit edit(document);
     edit.grants.append({0, document.content.size()});
-    return edit.stage(version.text()) && std::move(edit).commit(version.rich());
+    return edit.stageProposal(version.text(), &version) && std::move(edit).commit(version.rich());
   }
   // An export proposes replacements. It never grants permission.
-  [[nodiscard]] bool stage(const QString &proposal) {
+  [[nodiscard]] bool stage(const QString &proposal) { return stageProposal(proposal, nullptr); }
+private:
+  bool stageProposal(const QString &proposal, const Version *version) {
     if (staged)
       return valid = false;
     staged = true;
-    if (proposal == read())
+    if (!version && proposal == read())
       return valid;
     if (!valid || grants.isEmpty())
       return valid = false;
@@ -482,18 +505,21 @@ public:
       if (next.size() < first + tail || old.first(first) != next.first(first) ||
           old.last(tail) != next.last(tail))
         return valid = false;
-      return replace(first, last - first, next.sliced(first, next.size() - first - tail));
+      return replace(first, last - first, next.sliced(first, next.size() - first - tail), version);
     }
     for (const auto &c : TextDiff::changes(read(), proposal))
       if (!replace(c.before, c.removed, QStringView(proposal).sliced(c.after, c.added)))
         return false;
     return true;
   }
-private:
   [[nodiscard]] std::optional<QString> assemble() && {
     if (!valid || !staged)
       return {};
     auto result = std::move(builder).commit();
+    // With every output position inside one replacement, original() is
+    // negative for every possible footer anchor. No old owner survives.
+    if (result && applied.size() == 1 && Ownership::coversOutput(applied.first(), result->size()))
+      return result;
     if (result && !applied.isEmpty() && read().contains("<!--guidance-"))
       return reconcileOwners(std::move(*result));
     return result;

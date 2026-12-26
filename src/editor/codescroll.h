@@ -29,6 +29,7 @@ class CodeScroll : public QObject {
   QScrollBar *makeBar();
   void setBar(Run &run, int longest);
   bool pendingFollow = false;
+  bool pendingRetire = false;
   bool &automatic;
   void display(const Run &run);
   void place();
@@ -46,5 +47,6 @@ public:
   void beginWindow(bool scroll);
   void project(QTextDocument &copy, int first, int end, int side, int gutter,
                bool overflow, bool shaded, int gap);
+  void retainWindow(int first, int end);
   void finishWindow(int first, int end);
 };

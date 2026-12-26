@@ -2789,7 +2789,8 @@ public:
   // each newly resident leaf, leaving distant formats and origins alone.
   void refreshWindowFonts() { resolveWindowSizes = true; }
   void configureWindow() {
-    codeScroll.beginWindow(codeWrapMode() == CodeWrap::Scroll);
+    const bool scrollCode = codeWrapMode() == CodeWrap::Scroll;
+    codeScroll.beginWindow(scrollCode);
     const int line = QFontMetrics(windowFont).lineSpacing();
     const int side = desiredSideMargin(viewport()->width());
     const bool scaled = resolveWindowSizes || !qFuzzyCompare(windowFactor, ZoomMeta::factor(document()));
@@ -2798,6 +2799,10 @@ public:
     const int bottom = scaled ? qMax(0, viewport()->height() - line)
                               : qRound(document()->rootFrame()->frameFormat().bottomMargin());
     Rendering::FlowStyle style{windowFactor, side, top, bottom};
+    if (scrollCode)
+      style.retainRows = [this](Rendering::BlockRange rows) {
+        codeScroll.retainWindow(rows.first, rows.end);
+      };
     style.resolveSizes = resolveWindowSizes;
     style.deviceRatio = viewport()->devicePixelRatioF();
     style.align = [this](const QTextBlock &b) { alignBodyBaselines(b); };
@@ -3976,9 +3981,10 @@ public:
   // with earlier layout damage from zoom, links or inline objects.
   void insertPlainText(const QString &text) {
     const auto range = textCursor();
-    if (!surface.windowed() || range.hasSelection() || text.isEmpty())
+    if (!surface.windowed() || range.hasComplexSelection() || text.isEmpty())
       return QTextEdit::insertPlainText(text);
-    const auto typing = history.expectTyping(range.position());
+    const auto typing = history.expectTyping(range.selectionStart(),
+                                             range.selectionEnd()-range.selectionStart());
     const auto intent = inputRange.bind(range);
     QTextEdit::insertPlainText(text);
   }
@@ -5221,11 +5227,10 @@ public:
     if (erase && !selected.hasSelection())
       selected.movePosition(event->key() == Qt::Key_Backspace ? QTextCursor::PreviousCharacter :
                             QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
-    const bool known = surface.windowed() && !automaticReading &&
-        (erase ? selected.hasSelection() && !selected.hasComplexSelection()
-               : (plainInput || lineBreak) && !selected.hasSelection());
+    const bool known = surface.windowed() && !automaticReading && !selected.hasComplexSelection() &&
+        (erase ? selected.hasSelection() : plainInput || (lineBreak && !selected.hasSelection()));
     const auto typing = history.expectTyping(known ? selected.selectionStart() : -1,
-                                             erase ? selected.selectionEnd()-selected.selectionStart() : 0);
+                                             selected.selectionEnd()-selected.selectionStart());
     const auto intent = inputRange.bind(selected, (plainInput || erase) && !automaticReading);
     if (plainInput) {
       if (automaticReading && Readings::affectsReading(event->text()) && !Markdown::code(textCursor().block())) {
@@ -5488,7 +5493,8 @@ public:
     // though no document text or line-height preference has changed.
     const bool preeditOnly = !committing;
     const auto insertion = history.expectTyping(surface.windowed() && committing && !automaticReading &&
-        !intended.hasSelection() ? intended.position() : -1);
+        !intended.hasComplexSelection() ? intended.selectionStart() : -1,
+        intended.selectionEnd()-intended.selectionStart());
     const auto intent = inputRange.bind(intended, committing && !automaticReading);
     QScopedValueRollback<bool> preedit(history.automatic, history.automatic || preeditOnly);
     const bool join = (committing || !event->preeditString().isEmpty()) &&

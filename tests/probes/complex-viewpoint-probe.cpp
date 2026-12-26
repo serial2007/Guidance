@@ -217,6 +217,62 @@ int run(int argc, char **argv) {
     if (page->horizontalScrollBar()->isVisible() || !page->toPlainText().trimmed().isEmpty())
       qFatal("redo must clear the scroll extent");
   }
+  // Multiple synchronous jumps share one eventual paint. The code overlay
+  // must follow each installed band, even with updates disabled throughout.
+  preferences().setValue("codeWrap", "scroll");
+  const auto gap = QStringLiteral("ordinary paragraph\n\n").repeated(80);
+  QString fences = "~~~cpp\nfirst_" + wide + "\n" + QString("int v;\n").repeated(180) +
+                   "inside_first\n" + QString("int w;\n").repeated(180) + "~~~\n\n";
+  QStringList targets;
+  for (int i = 0; i < 16; ++i) {
+    targets.append(QString("target_%1_").arg(i));
+    fences += gap + "~~~cpp\n" + targets.last() + wide + "\n~~~\n\n";
+  }
+  fences += gap + "| A | B |\n|---|---|\n| table_target | 123 |\n\n" + gap;
+  editor->load(fences, {});
+  page->setSideLayout(380, 45);
+  pump();
+  auto *doc = page->document();
+  const auto beforeJumps = doc->toPlainText();
+  auto bars = [&] { return page->viewport()->findChildren<QScrollBar *>("codeScrollBar"); };
+  auto jump = [&](const QString &label) {
+    const auto hit = doc->find(label);
+    if (hit.isNull()) qFatal("missing synchronous jump target %s", qPrintable(label));
+    page->alignToViewportTop(QTextCursor(hit.block()), page->viewport()->height()/2);
+    if (!page->viewpoint().windowed() || !page->viewpoint().visibleBlocks().contains(hit.blockNumber()))
+      qFatal("synchronous jump missed %s", qPrintable(label));
+  };
+  page->viewport()->setUpdatesEnabled(false);
+  jump("first_");
+  if (bars().size() != 1 || bars().first()->maximum() <= 31)
+    qFatal("missing scrollable first fence");
+  QPointer<QScrollBar> firstBar = bars().first();
+  const int maximum = firstBar->maximum();
+  firstBar->setValue(31);
+  jump("inside_first");
+  if (bars().size() != 1 || bars().first() != firstBar.data() ||
+      firstBar->maximum() != maximum || firstBar->value() != 31)
+    qFatal("jumping within a fence lost its measured width or offset");
+  for (const auto &label : targets) {
+    jump(label);
+    if (firstBar || bars().size() != 1 || bars().first()->value())
+      qFatal("offscreen fence retained a bar or leaked its offset at %s", qPrintable(label));
+  }
+  jump("table_target");
+  if (!bars().isEmpty() || !doc->find("table_target").currentTable())
+    qFatal("leaving the last wide fence kept its overlay over a table");
+  jump("first_");
+  if (bars().size() != 1 || bars().first()->maximum() != maximum || bars().first()->value() != 31 ||
+      doc->toPlainText() != beforeJumps)
+    qFatal("eviction lost the original fence offset, extent or text");
+  page->viewport()->setUpdatesEnabled(true);
+  pump();
+  page->setTextCursor(doc->find("first_"));
+  page->moveCursor(QTextCursor::StartOfBlock);
+  QTest::keyClick(page, Qt::Key_X);
+  pump();
+  if (doc->find("xfirst_").isNull() || bars().size() != 1 || bars().first()->value() != 0)
+    qFatal("typing at the start of a reloaded fence did not reveal the caret");
   qunsetenv("GUIDANCE_WINDOWED_EDIT");
   return failures ? 4 : 0;
 }

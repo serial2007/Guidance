@@ -29,6 +29,7 @@ public:
   void clear() { tree.reset(); }
   void reset(const QStringList &lines) {
     int i = 0;
+    if (LayoutTrace::current) ++LayoutTrace::current->sourceResets;
     tree = buildRange(lines.size(), [&] { return lines.at(i++); });
   }
   QString text(int first, int length) const {
@@ -208,6 +209,10 @@ public:
   // validate its grants or recover the original spelling.
   using Frozen = std::shared_ptr<const Logical::FrozenDraft>;
   using Endpoint = std::variant<Version, Frozen>;
+  // A view can recognise the exact local projection being replayed. The
+  // history entry owns neither widgets nor callbacks into a previous editor.
+  struct ProjectionId final {};
+  using Projection = std::shared_ptr<const ProjectionId>;
   std::function<std::optional<Version>(const Version &, int, int)> swapVersion;
 private:
   // Dragging a divider changes table properties, never the cell text.
@@ -289,6 +294,7 @@ private:
     // They share a history boundary, but not a contiguous Qt edit block.
     std::shared_ptr<const std::vector<State>> siblings;
     std::shared_ptr<const GridState> geometry;
+    std::weak_ptr<const ProjectionId> projection;
 
     static State shape(GridTarget target, QTextTable *table, int anchor, int pos) {
       State result{target.block, 1, 1, {}, {}, {}, anchor, pos};
@@ -309,6 +315,7 @@ private:
     }
     static State capture(QTextDocument *doc, int block, int anchor, int pos,
                          int count = 1, int replaceCount = 1) {
+      if (block < 0 && LayoutTrace::current) ++LayoutTrace::current->fullFragments;
       const auto c = range(doc, block, count);
       const QTextCursor first(doc->findBlock(c.selectionStart()));
       if (block >= 0 && first.currentList()) {
@@ -384,6 +391,7 @@ private:
   // Share the original source only at serialization boundaries. This
   // travels with its own history state, independent of stack depth.
   std::optional<Endpoint> serialized;
+  Projection replay;
   QPointer<QTextDocument> doc;
   std::shared_ptr<QTextDocument> mirror;
   // The baseline and the live history mirror initially share a document.
@@ -691,7 +699,7 @@ public:
     return QScopedValueRollback<Typing>(typing, Typing{at, erased});
   }
   // Qt may coalesce the last setFormats() damage with the next keystroke.
-  // Restrict a known insertion or erasure only after
+  // Restrict an insertion, erasure or single-row replacement only after
   // verifying both unchanged sides against the pre-edit logical paragraph.
   void narrowTyping(int &pos, int &removed, int &added) const {
     // Qt dirties every sibling when a list item is split, joined or
@@ -710,13 +718,17 @@ public:
     }
     const int at = typing.first, erased = typing.erased, length = added-removed;
     if (at < 0 || at < pos || at+erased > pos+removed || !removed ||
-        (erased ? length != -erased : length <= 0) ||
+        (erased ? length < -erased : length <= 0) ||
         !doc || !mirror || restoring || automatic || doc->characterCount()-mirror->characterCount() != length)
       return;
     const auto old = mirror->findBlock(at), tail = mirror->findBlock(at+erased);
     const auto first = doc->findBlock(at), last = doc->findBlock(at+erased+length);
     if (!old.isValid() || !tail.isValid() || !first.isValid() || !last.isValid() ||
         first.position() != old.position() || first.blockNumber() != old.blockNumber())
+      return;
+    // Selection replacement must preserve both paragraph boundaries.
+    // Joins across lists still require the specific erase proof below.
+    if (erased && length != -erased && (old != tail || first != last))
       return;
     // List renumbering can report damage beyond the final sentinel. A
     // separator deletion must join exactly two items of the same list.
@@ -747,7 +759,10 @@ public:
   }
   // Snapshot each verified target once. A single Qt edit block enclosing
   // all of them would announce the entire interval as replaced.
-  [[nodiscard]] auto projection(const QVector<int> &rows, const QTextCursor &cursor, bool visited) {
+  bool replaying(const Projection &id) const { return id && replay == id; }
+  std::function<void(bool)> projectionReplayed;
+  [[nodiscard]] auto projection(const QVector<int> &rows, const QTextCursor &cursor, bool visited,
+                                const Projection &id = {}) {
     Q_ASSERT(!rows.isEmpty() && !projecting && cursor.document() == doc);
     if (!visited)
       past.clear();
@@ -761,6 +776,7 @@ public:
         state.siblings = std::move(others);
       }
       state.view = doc->documentLayout();
+      state.projection = id;
       state.serialized = serialized;
       state.origins = origins;
       past.append(std::move(state));
@@ -926,6 +942,7 @@ public:
         }
         inverse.siblings = std::move(others);
       }
+      inverse.projection = target.projection;
       inverse.readingBase = target.readingBase;
       inverse.origins = origins;
       inverse.view = doc->documentLayout();
@@ -937,6 +954,8 @@ public:
       setLimits(undoLimit, redoLimit);
       return true;
     }
+    const bool sameView = state.view && state.view == doc->documentLayout();
+    QScopedValueRollback<Projection> current(replay, sameView ? state.projection.lock() : Projection{});
     serialized = state.serialized;
     // A collapsed cursor may have left a styled run without typing the
     // next character yet. Redo must restore that insertion style as well.
@@ -949,7 +968,6 @@ public:
       }
     }
     origins = state.origins;
-    const bool sameView = state.view && state.view == doc->documentLayout();
     auto restore = [&](const State &part) {
       QScopedValueRollback<GridTarget> scope(grid, part.geometry ? part.geometry->target : GridTarget{});
       ListRestore range;
@@ -993,6 +1011,8 @@ public:
     edit->ensureCursorVisible();
     if (version && restored)
       restored(*version);
+    else if (replay && projectionReplayed)
+      projectionReplayed(redo);
     notify();
     return true;
   }

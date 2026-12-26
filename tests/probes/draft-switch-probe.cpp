@@ -162,6 +162,54 @@ int run(int argc, char **argv) {
           "one redo restores both positions");
     check(editor->currentMarkdown() == changedMd, "original bytes survive a sparse session");
   }
+  // No save between a sparse paste, a view change, undo and the next
+  // view change. Fetching currentMarkdown() would hide a full rebuild.
+  for (bool fromSource : {false, true}) {
+    open();
+    editor->showSource(true);
+    if (!fromSource) editor->showSource(false);
+    auto *doc = page->document();
+    auto patch = [&](int pos, const QString &value) {
+      position(pos,pos);
+      if (fromSource) source->insertPlainText(value);
+      else page->insertPlainText(value);
+    };
+    // Two separated insertions in the same row and a remote occurrence.
+    const int extra = fromSource ? md.indexOf("保留空格", rawNear) : plain.indexOf("保留空格", nearPos);
+    patch(fromSource ? rawFar : farPos, "ww");
+    patch(extra+1, "，。");
+    patch(fromSource ? rawNear : nearPos, "aa");
+    changeView(!fromSource, (fromSource ? nearPos : rawNear)+2);
+    auto local = [&](auto action, const char *name) {
+      LayoutTrace::Sample work;
+      work.event.start();
+      QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current,&work);
+      action();
+      app.processEvents();
+      if (work.fullTexts || work.fullFragments || work.sourceResets || work.clones ||
+          work.partitions || work.navigationBuilds || work.parse || work.history ||
+          page->document() != doc || !page->viewpoint().windowed())
+        qFatal("sparse %s (source %d): texts %d fragments %d resets %d clones %d nav %d",
+               name, int(fromSource), work.fullTexts, work.fullFragments, work.sourceResets,
+               work.clones, work.navigationBuilds);
+    };
+    local([&]{check(editor->stepHistory(false), "undo projected rows");}, "undo");
+    check(!editor->hasPendingEdits(), "undo returned to original snapshot");
+    local([&]{check(editor->stepHistory(true), "redo projected rows");}, "redo");
+    check(editor->hasPendingEdits() &&
+          source->toPlainText() == QString(changedMd).insert(md.indexOf("保留空格",rawNear)+3,"，。") &&
+          page->toPlainText() == QString(changedPlain).insert(plain.indexOf("保留空格",nearPos)+3,"，。"),
+          "redo restored exact duplicate rows");
+    local([&]{check(editor->stepHistory(false), "repeat undo of projected rows");}, "second undo");
+    local([&]{editor->showSource(fromSource);}, "switch after undo");
+    check(editor->inSource() == fromSource && page->toPlainText() == plain &&
+          source->toPlainText() == md && !editor->hasPendingEdits(), "both surfaces restored");
+    check(editor->currentMarkdown() == md, "sparse undo lost raw spelling");
+    local([&]{editor->showSource(!fromSource);}, "return to restored tab");
+    local([&]{check(editor->stepHistory(true), "redo after tab switch");}, "redo after switch");
+    auto again = QString(changedMd).insert(md.indexOf("保留空格",rawNear)+3,"，。");
+    check(editor->currentMarkdown() == again, "redo after tab switch changed source spelling");
+  }
   // If the last patch contains syntax, the earlier plain patch must not
   // have been published before switching to the full parser.
   open();
@@ -197,14 +245,28 @@ int run(int argc, char **argv) {
   check(!hit.isNull(), "locate between tables");
   editor->setEditingCursor(hit);
   page->insertPlainText("中文  DMA  输入");
-  editor->showSource(true);
+  auto switchAroundTable = [&](bool raw) {
+    LayoutTrace::Sample work;
+    auto *same = page->document();
+    work.event.start();
+    QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current,&work);
+    editor->showSource(raw);
+    app.processEvents();
+    if (editor->inSource() != raw || !editor->hasPendingEdits() || work.clones ||
+        work.navigationBuilds || work.partitions || work.outlineBuilds || work.fullTexts ||
+        work.fullFragments || work.sourceResets || work.history || work.parse ||
+        same != page->document() || !page->viewpoint().windowed())
+      qFatal("plain text near table forced full switch (%d): texts %d nav %d parse %lld",
+             int(raw), work.fullTexts, work.navigationBuilds, work.parse);
+  };
+  switchAroundTable(true);
   auto expected = QString(md).replace("uniqueFirst", "中文  DMA  输入");
   check(editor->inSource() && source->toPlainText() == expected, "preserve unedited tables in source");
   const int second = expected.indexOf("uniqueSecond");
   position(second, second + 12);
   source->insertPlainText("原文  CPU  保留");
   expected.replace("uniqueSecond", "原文  CPU  保留");
-  editor->showSource(false);
+  switchAroundTable(false);
   check(!editor->inSource() && editor->stepHistory(false) && editor->stepHistory(true) &&
         editor->currentMarkdown() == expected, "mixed document survives undo, redo and save");
   return 0;

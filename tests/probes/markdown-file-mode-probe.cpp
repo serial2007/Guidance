@@ -6,6 +6,87 @@
 namespace markdown_file_mode_probe {
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
 static void wait(int ms){for(int i=0;i<ms/25;i++){QThread::msleep(25);QApplication::processEvents();}}
+
+static void checkFenceWindows(Editor *editor, MarkdownSourceEdit *src) {
+  // The complete reference keeps both ends and one interior repetition.
+  // Jump into the middle first so no previously painted opener is available.
+  QString large, referenceText;
+  struct Target { int row, reference; };
+  QList<Target> targets;
+  QList<int> unseen;
+  int longRow = 0, shortRow = 0;
+  auto fixed = [&](const QString &s) {
+    large += s;
+    referenceText += s;
+    longRow += s.count('\n');
+    shortRow += s.count('\n');
+  };
+  auto run = [&](const QString &opener, const QString &line, const QString &end) {
+    const Target start{longRow, shortRow};
+    fixed(opener);
+    constexpr int copies = 2048;
+    targets.append({longRow + copies/2, shortRow+1});
+    targets.append(start);
+    unseen.append(longRow + copies/4);
+    large += line.repeated(copies);
+    referenceText += line.repeated(3);
+    longRow += copies;
+    shortRow += 3;
+    if (!end.isEmpty()) {
+      targets.append({longRow, shortRow});
+      fixed(end);
+      targets.append({longRow-2, shortRow-2});
+    }
+  };
+  run("````cpp\n/* begin\n", "int one;\n", "*/\n````\n# After ticks\n\n");
+  run("~~~~~cpp\n", "int two;\n", "~~~~~~\n# After tildes\n\n");
+  // Native-only language, including an open comment across the jump.
+  // Reopening the same marker without a language must reset its state.
+  run("~~~forth\n/*\n", "dup 1 +\n", "*/\n~~~\n# Native end\n\n");
+  run("~~~\n", "dup 1 +\n", "~~~\n# Plain end\n\n");
+  run("````cpp\n", "int open;\n", {});
+  targets.append({longRow-1, shortRow-1});
+
+  QPlainTextEdit reference;
+  reference.setFont(src->font());
+  reference.setPlainText(referenceText);
+  MarkdownHighlighter syntax(reference.document());
+  syntax.setSourceContrast(true);
+  syntax.refreshTextFormats(src->font().pointSizeF());
+  syntax.rehighlight();
+
+  LayoutTrace::Sample work;
+  QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+  editor->loadFile(large, {});
+  auto *doc = src->document();
+  req(editor->inSource() && src->syntaxWindow() && doc->blockCount() == longRow+1,
+      "long named or native-only fences disabled syntax windows");
+  for (const auto &target : std::as_const(targets)) {
+    src->verticalScrollBar()->setValue(qMax(0, target.row-3));
+    QApplication::processEvents();
+    src->viewport()->repaint();
+    const auto visible = src->viewpoint().visibleBlocks();
+    const auto actual = doc->findBlockByNumber(target.row);
+    const auto expected = reference.document()->findBlockByNumber(target.reference);
+    // Prism uses a fresh generation number for each independent scan.
+    const bool sameState = actual.userState() == expected.userState() ||
+                           (actual.userState() >= 600 && expected.userState() >= 600);
+    if (!visible.contains(target.row) || !sameState || actual.text() != expected.text() ||
+        actual.layout()->formats() != expected.layout()->formats())
+      qFatal("source fence row %d differs from full row %d (states %d/%d)",
+             target.row, target.reference, actual.userState(), expected.userState());
+    req(work.highlightRows < 512 && src->syntaxWindow(), "source jump replayed a fence");
+    work.highlightRows = 0;
+    for (int n : std::as_const(unseen)) {
+      const auto block = doc->findBlockByNumber(n);
+      req(block.userState() == MarkdownHighlighter::NoState && !block.userData() &&
+          block.layout()->formats().isEmpty(), "a jump highlighted an unseen code row");
+    }
+  }
+  req(editor->currentMarkdown() == large && !editor->hasPendingEdits(),
+      "syntax projection changed source or dirtied the file");
+}
+
 int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  preferences().setValue("autoSave",true);preferences().setValue("undoLimit",50);
@@ -73,6 +154,8 @@ int run(int argc,char**argv){
    editor->loadFile("# small",{});
    wait(50);
    req(!editor->inSource() && page->toPlainText()=="small","replace pending large file with normal preview");
+   editor->showSource(true);
+   checkFenceWindows(editor, raw);
    req(file.close(),"close long source");
  }
  for (const auto &name : QStringList{"笔记.txt","debug.LOG","README","config.ini","main.cpp"}) {

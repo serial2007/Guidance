@@ -206,7 +206,7 @@ private:
     const auto cursor = source->textCursor();
     if (selectionOnly && !cursor.hasSelection())
       return;
-    const QString text = source->toPlainText();
+    const QString text = wholeText(source);
     auto *doc = source->document();
     const int first = selectionOnly ? doc->findBlock(cursor.selectionStart()).blockNumber() : 0;
     const int last = selectionOnly ? doc->findBlock(cursor.selectionEnd() - 1).blockNumber()
@@ -253,12 +253,17 @@ private:
   SourceEdit::Baseline bodyBaseline;
   std::function<std::shared_ptr<QTextDocument>()> uneditedBody;
   SourceFormat::Origins uneditedOrigins;
+  template<class View>
+  static QString wholeText(const View *view) {
+    if (LayoutTrace::current) ++LayoutTrace::current->fullTexts;
+    return view->toPlainText();
+  }
   void deferBodyExport() {
     // Reading and zooming do not need a Markdown round trip. Keep the
     // existing undo mirror until a real edit needs comparison on save.
     uneditedBody = page->history.deferredBaseline();
     uneditedOrigins = page->history.origins;
-    bodyBaseline.reset(page->toPlainText(), {});
+    bodyBaseline.reset(wholeText(page), {});
   }
   bool sourceChanged = false;
   bool sourceMatchesSnapshot = false;
@@ -269,6 +274,22 @@ private:
   SourceFormat::Origins sourceEdits;
   Logical::DraftLines draft;
   bool projectedDraft = false;
+  struct PairedProjection {
+    UndoHistory::Projection id;
+    Logical::DraftLines::Inverse inverse;
+    SourceFormat::OriginRuns bodyRuns, rawRuns, beforeRuns;
+    QString baseline;
+    bool raw = false, undone = false;
+  };
+  PairedProjection pairedHistory;
+  bool replayingPair(bool raw) const {
+    return pairedHistory.raw == raw &&
+        (raw ? sourceHistory : page->history).replaying(pairedHistory.id);
+  }
+  void resetPairedRanges() {
+    bodyBaseline.visible.runs = {{0, 0, page->document()->characterCount()-1}};
+    resetSourceEdits(markdown);
+  }
   void resetSourceEdits(const QString &text) {
     sourceEdits.text = text;
     sourceEdits.runs = {{0, 0, int(text.size())}};
@@ -328,7 +349,8 @@ private:
         sourceHighlightTimer.start(0);
       return;
     }
-    if (!sourceLoaded || source->toPlainText() != text) {
+    if (!sourceLoaded || wholeText(source) != text) {
+      pairedHistory = {};
       draft.invalidate();
       cachedSourceHeadings.reset();
       outlinePair->ready = false;
@@ -349,7 +371,7 @@ private:
     sourceLoaded = true;
     if (!nextSourceLine.isNull())
       sourceHighlightTimer.start(0);
-    sourceBaseline = source->toPlainText();
+    sourceBaseline = wholeText(source);
     if (sourceBaseline == text)
       sourceBaseline = text;
     resetSourceEdits(sourceBaseline);
@@ -2262,11 +2284,12 @@ private:
   }
 
   void prepareDraft() {
+    pairedHistory = {};
     const auto &nav = navigationFor(markdown);
     draft.invalidate();
     if (bodyLoaded && sourceLoaded && sourceMatchesSnapshot && sameSnapshot(baselineMarkdown, markdown) &&
         !page->linkPage && html.isEmpty() && (!page->pureMarkdown || !hasStyles(markdown)))
-      draft.bind(page->document(), source->document(), nav.map);
+      draft.bind(page->document(), source->document(), nav.map, markdown);
   }
   static QByteArray draftStyles(const QTextBlock &b) {
     QByteArray out;
@@ -2341,7 +2364,8 @@ private:
       return false;
     auto literal = [](QStringView s) {
       for (auto ch : s)
-        if (!ch.isLetterOrNumber() && !ch.isMark() && ch != ' ' && !ch.isSurrogate())
+        if (!ch.isLetterOrNumber() && !ch.isMark() && ch != ' ' && !ch.isSurrogate() &&
+            !(ch.unicode() > 127 && ch.isPunct()))
           return false;
       return true;
     };
@@ -2685,7 +2709,13 @@ private:
     if (!draft.changingRow(active.blockNumber()) && draft.caret(!toSource, active, mapLine) < 0)
       return -1;
     {
+      const bool returning = pairedHistory.undone && !contentDirty && toSource != pairedHistory.raw;
       auto patches = draft.plan(!toSource, mapLine, verifyDraftLine);
+      const bool remember = !patches.isEmpty() && !returning && !pendingSection &&
+          (!toSource || sourceVisited) && sameSnapshot(baselineMarkdown, markdown) &&
+          sameSnapshot(sourceEdits.text, markdown) && sameSnapshot(sourceBaseline, markdown) &&
+          baselineHtml.isEmpty() && page->history.origins.rich.isEmpty() &&
+          sourceHistory.origins.rich.isEmpty();
       if (patches.isEmpty() && toSource)
         if (auto patch = draft.formatPatch(emphasisPatch))
           patches.append(*patch);
@@ -2699,7 +2729,14 @@ private:
       for (const auto &patch : patches)
         if (rows.isEmpty() || rows.last() != patch.target.blockNumber())
           rows.append(patch.target.blockNumber());
-      const auto session = history.projection(rows, previous, !toSource || sourceVisited);
+      pairedHistory = {};
+      if (remember) {
+        pairedHistory.id = std::make_shared<UndoHistory::ProjectionId>();
+        pairedHistory.raw = toSource;
+        pairedHistory.baseline = markdown;
+        pairedHistory.beforeRuns = toSource ? sourceEdits.runs : bodyBaseline.visible.runs;
+      }
+      const auto session = history.projection(rows, previous, !toSource || sourceVisited, pairedHistory.id);
       for (int i = 0; i < patches.size(); ++i) {
         const auto &patch = patches.at(i);
         const int start = patch.target.position()+patch.offset;
@@ -2709,7 +2746,7 @@ private:
         c.setPosition(start+patch.removed, QTextCursor::KeepAnchor);
         auto &range = toSource ? source->inputRange : page->inputRange;
         const auto intent = range.bind(c);
-        const auto insertion = history.expectTyping(!patch.removed ? start : -1);
+        const auto insertion = history.expectTyping(start, patch.removed);
         c.beginEditBlock();
         if (patch.inserted.isEmpty())
           c.removeSelectedText();
@@ -2724,9 +2761,22 @@ private:
           page->finishLayout();
         }
       }
-      if (toSource)
+      if (remember) {
+        pairedHistory.inverse = Logical::DraftLines::inverse(toSource, patches);
+        pairedHistory.bodyRuns = bodyBaseline.visible.runs;
+        pairedHistory.rawRuns = sourceEdits.runs;
+      }
+      if (returning) {
+        // Both surfaces now display the original immutable version. The
+        // intervening replay is a history boundary, not a new source edit.
+        resetPairedRanges();
+        history.markSerialized(SourceEdit::Edit::version(committed));
+        sourceMatchesSnapshot = true;
+        sourceChanged = false;
+      } else if (toSource) {
         sourceMatchesSnapshot = false;
-      projectedDraft = true;
+      }
+      projectedDraft = !returning;
       draft.accept();
     }
     return draft.caret(!toSource, active, mapLine);
@@ -2817,6 +2867,7 @@ private:
       if (page->history.gridChange(removed, added)) {
         blockSummary.acknowledgeDisplay(doc);
         if (!loading && !page->history.automatic) {
+          pairedHistory = {};
           draft.note(false, pos, removed, added, [](int) { return QString(); });
           page->inputRange.record(bodyBaseline.visible, pos, removed, added);
         }
@@ -2829,10 +2880,13 @@ private:
         outlineTimer.start(120);
       if (loading || page->history.automatic)
         return;
-      draft.note(false, pos, removed, added, [&](int) {
-        const auto b = page->history.previousBlock(pos);
-        return b.isValid() ? b.text() : QString();
-      });
+      if (!replayingPair(false)) {
+        pairedHistory = {};
+        draft.note(false, pos, removed, added, [&](int) {
+          const auto b = page->history.previousBlock(pos);
+          return b.isValid() ? b.text() : QString();
+        });
+      }
       page->inputRange.record(bodyBaseline.visible, pos, removed, added);
       if (grammarCheck && !isReadOnly() && pages->currentWidget() == page && (removed || added)) {
         grammarEngine.edited(page->document(), pos, removed, added, page->history.previousBlock(pos));
@@ -2956,6 +3010,7 @@ private:
                                      SourceFormat::Origins *, const std::function<void()> &>,
                 "Rendering must not accept an edit transaction");
   void render(bool interactive = false) {
+    pairedHistory = {};
     draft.invalidate();
     projectedDraft = false;
     // Import is an editor operation. Render can only receive resident rows.
@@ -6232,9 +6287,50 @@ public:
     redo->setShortcuts({QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")});
     page->history.changed = sourceHistory.changed = syncHistory;
     page->history.resolveCheckpoint = sourceHistory.resolveCheckpoint = materialize;
+    page->history.projectionReplayed = sourceHistory.projectionReplayed = [this](bool redo) {
+      if (!replayingPair(inSource())) return;
+      // When both views have edits since the last save, neither endpoint
+      // is a published Version. Restore the exact surviving ranges for
+      // this side alone. No source is published by the history replay.
+      if (!redo && !pairedHistory.undone) {
+        pairedHistory.undone = true;
+        draft.reverse(pairedHistory.inverse);
+        (inSource() ? sourceEdits.runs : bodyBaseline.visible.runs) = pairedHistory.beforeRuns;
+      } else if (redo && pairedHistory.undone) {
+        draft.accept();
+        pairedHistory.undone = false;
+        bodyBaseline.visible.runs = pairedHistory.bodyRuns;
+        sourceEdits.runs = pairedHistory.rawRuns;
+        sourceMatchesSnapshot = false;
+        sourceChanged = false;
+        projectedDraft = true;
+      }
+    };
     page->history.restored = sourceHistory.restored = [this](const UndoHistory::Version &saved) {
       if (!contentDirty || loading)
         return;
+      // A sparse, single-generation mirror can be reversed without
+      // extracting either document. Leave the inactive history untouched
+      // until the tab is actually requested. Redo can then cancel the work.
+      if (replayingPair(inSource()) && !pairedHistory.undone && projectedDraft &&
+          !pendingSection && !draft.changed() && draft.current(page->document(), source->document()) &&
+          sameSnapshot(pairedHistory.baseline, markdown) && sameSnapshot(saved.text(), markdown) &&
+          saved.rich().isEmpty() && html.isEmpty()) {
+        pairedHistory.undone = true;
+        draft.reverse(pairedHistory.inverse);
+        if (inSource()) {
+          resetSourceEdits(markdown);
+          sourceMatchesSnapshot = true;
+          sourceChanged = true;
+        } else {
+          bodyBaseline.visible.runs = {{0, 0, page->document()->characterCount()-1}};
+          sourceMatchesSnapshot = false;
+        }
+        contentDirty = false;
+        if (reverted) reverted();
+        return;
+      }
+      pairedHistory = {};
       pendingSection.reset();
       const bool staleBody = inSource() && projectedDraft;
       draft.invalidate();
@@ -6245,7 +6341,7 @@ public:
       if (!inSource())
         deferBodyExport();
       else
-        resetSourceEdits(source->toPlainText());
+        resetSourceEdits(wholeText(source));
       if (saved.text() == markdown && saved.rich() == html) {
         if (reverted)
           reverted();
@@ -6320,7 +6416,10 @@ public:
       sourceMatchesSnapshot = false;
       if (structure)
         outlineTimer.start(120);
-      draft.note(true, pos, removed, added, [&](int n) { return sourceHistory.previousSourceLine(n); });
+      if (!replayingPair(true)) {
+        pairedHistory = {};
+        draft.note(true, pos, removed, added, [&](int n) { return sourceHistory.previousSourceLine(n); });
+      }
       source->inputRange.record(sourceEdits, pos, removed, added);
       clearZoomAnchor();
       if (!contentDirty && touched)
@@ -6561,7 +6660,7 @@ public:
       auto copy = std::make_unique<QTextDocument>();
       copy->setUndoRedoEnabled(false);
       copy->setLayoutEnabled(false);
-      importBody(copy.get(), source->toPlainText(), {});
+      importBody(copy.get(), wholeText(source), {});
       spaceParagraphs(copy.get());
       normalizeHeadings(copy.get(), headingSize(0), 1.0, page->pureMarkdown);
       applyDocumentZoom(currentZoomFactor(), copy.get());
@@ -6569,9 +6668,9 @@ public:
     };
     office->exportText = [this](bool md) {
       if (pages->currentWidget() == source)
-        return serializedText(source->toPlainText());
+        return serializedText(wholeText(source));
       return serializedText(md ? Markdown::write(page->document(), page->pureMarkdown)
-                               : page->toPlainText());
+                               : wholeText(page));
     };
     office->activeCursor = [this]() {
       if (auto *edit = plainEditor())
@@ -7241,7 +7340,7 @@ private:
     if (next.markdown == markdown && next.html == html)
       return;
     SourceFormat::Origins selected;
-    selected.text = page->toPlainText();
+    selected.text = wholeText(page);
     selected.runs = {{0, 0, int(selected.text.size())}};
     if (whole)
       selected.runs.clear();
@@ -7302,10 +7401,13 @@ public:
       return true;
     // Keep local view switches free of serialization. At a real save,
     // prefer the exact raw draft if the paired body still agrees with it.
+    pairedHistory = {};
     const bool previousSection = bool(pendingSection);
     if (pendingSection && !inSource() && draft.changed())
       projectDraft(true);
-    const bool pairedBody = pendingSection && !inSource() && projectedDraft &&
+    const bool pairedBody = !inSource() && projectedDraft &&
+        (pendingSection || (html.isEmpty() && sameSnapshot(sourceEdits.text, markdown) &&
+                            sameSnapshot(baselineMarkdown, markdown))) &&
         draft.current(page->document(), source->document()) && !draft.changed();
     if (pendingSection && !inSource() && !pairedBody) {
       // A later edit may have changed structure in the body. Recover the
@@ -7324,7 +7426,7 @@ public:
     }
     contentDirty = false;
     if (inSource() || pairedBody) {
-      const auto current = source->toPlainText();
+      const auto current = wholeText(source);
       const auto &origins = sourceHistory.origins;
       sourceChanged = current != sourceBaseline || !origins.intact() || (!hasStyles(sourceBaseline) && origins.rich != baselineHtml);
       const auto projected = SourceEdit::project(markdown, sourceEdits.text, current);
@@ -7362,7 +7464,7 @@ public:
         draft.invalidate();
       }
     } else {
-      const auto text = page->toPlainText();
+      const auto text = wholeText(page);
       const bool noTables = Markdown::tables(page->document()).isEmpty();
       const auto map = noTables
           ? buildMarkdownCursorMap(markdown, true)
@@ -7480,7 +7582,7 @@ public:
           pairOutline();
         }
         if (projectedDraft && draft.current(page->document(), source->document()) && !draft.changed() &&
-            source->toPlainText() == markdown && html.isEmpty()) {
+            wholeText(source) == markdown && html.isEmpty()) {
           sourceBaseline = baselineMarkdown = markdown;
           baselineHtml = html;
           sourceMatchesSnapshot = true;
@@ -7658,7 +7760,7 @@ public:
     if (sourceLoaded) {
       saved->source = sourceHistory.take(source->textCursor());
       if (!saved->source.empty())
-        saved->sourceText = source->toPlainText();
+        saved->sourceText = wholeText(source);
     }
     if (saved->body.empty() && saved->source.empty())
       return {};
@@ -7744,6 +7846,7 @@ public:
       normalizedOriginal = markdown;
     }
     Q_ASSERT_X(serializedText(markdown) == body, "Editor::load", "opening rewrote the source");
+    pairedHistory = {};
     draft.invalidate();
     projectedDraft = false;
     pendingSection.reset();

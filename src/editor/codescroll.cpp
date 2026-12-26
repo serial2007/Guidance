@@ -146,6 +146,7 @@ void CodeScroll::reset() {
   runs.clear();
   windowed = windowScroll = false;
   pendingFollow = false;
+  pendingRetire = false;
 }
 
 bool CodeScroll::scrollAt(const QWheelEvent &event) {
@@ -590,19 +591,33 @@ void CodeScroll::project(QTextDocument &copy, int first, int end, int side, int 
   }
 }
 
-void CodeScroll::finishWindow(int first, int end) {
-  if (!windowed || updating) return;
+void CodeScroll::retainWindow(int first, int end) {
+  if (!windowScroll) return;
+  // A bar's own valueChanged can synchronously reproject the viewport.
+  // Never destroy the sender in its callback. Paint will finish that pass.
+  pendingRetire = updating;
+  if (updating || runs.isEmpty()) return;
+  QScopedValueRollback<bool> guard(updating, true);
   for (auto &run : runs) {
     run.lines.removeIf([&](const Line &line) {
       return !line.block.isValid() || line.block.blockNumber() < first ||
              line.block.blockNumber() >= end || !Markdown::code(line.block);
     });
+    if (!run.lines.isEmpty()) {
+      const auto last = run.lines.last().block;
+      run.continues = Markdown::sameCodeBlock(last, last.next());
+    }
   }
   runs.removeIf([](const Run &run) {
     if (!run.lines.isEmpty()) return false;
     delete run.bar;
     return true;
   });
+}
+
+void CodeScroll::finishWindow(int first, int end) {
+  if (!windowed || updating) return;
+  if (pendingRetire) retainWindow(first, end);
   if (std::exchange(pendingFollow, false)) followCursor();
   place();
 }

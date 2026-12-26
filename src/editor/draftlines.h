@@ -9,6 +9,7 @@
 #include <QTextCursor>
 #include <QTextBlock>
 #include <QTextDocument>
+#include <QTextTable>
 #include <optional>
 
 namespace Logical {
@@ -41,7 +42,7 @@ public:
     int first, count;
     QStringList before;
   };
-  enum class Row { Blank, Start, Continuation };
+  enum class Row { Blank, Start, Continuation, Table };
 private:
   // Match nonempty paragraphs by ordinal. Inserting a paragraph changes
   // only the two local subtrees, never the row numbers of a stored suffix.
@@ -65,7 +66,8 @@ private:
       return Row::Blank;
     }
     int ordinal(int row) const {
-      return kind(row) == Row::Blank ? 0 : query(tree, 0, row+1).starts;
+      const auto k = kind(row);
+      return k == Row::Start || k == Row::Continuation ? query(tree, 0, row+1).starts : 0;
     }
     int locate(int ordinal) const {
       return ordinal ? lowerBound([&](Weight w) { return w.starts >= ordinal; }) : -1;
@@ -144,14 +146,43 @@ public:
   bool changed() const { return section || !edits.isEmpty(); }
   bool changingRow(int row) const { return edits.contains(row); }
   void accept() { edits.clear(); section.reset(); }
-  bool bind(QTextDocument *rich, QTextDocument *raw, const Map &map) {
+  bool bind(QTextDocument *rich, QTextDocument *raw, const Map &map, const QString &snapshot) {
     invalidate();
     body.doc = rich;
     source.doc = raw;
     QVector<Row> richRows(rich->blockCount(), Row::Blank), rawRows(raw->blockCount(), Row::Blank);
+    // A table is one opaque interval on each side. Its cell paragraphs
+    // must never be paired with adjacent prose or used as edit grants.
+    // Verify the independent parser and Qt frame extents once on load.
+    const auto frames = rich->rootFrame()->childFrames();
+    const auto tables = frames.isEmpty() ? QList<SourceFormat::TableRows>{}
+                                         : SourceFormat::tableRows(snapshot);
+    if (frames.size() != tables.size()) return false;
+    int table = 0;
     auto line = raw->begin();
     int i = 0;
     for (auto b = rich->begin(); b.isValid(); b = b.next()) {
+      if (table < frames.size() && b.position() >= frames.at(table)->firstPosition()) {
+        const auto *grid = qobject_cast<QTextTable *>(frames.at(table));
+        const auto region = tables.at(table++);
+        const int end = region.first + region.rows + 1; // includes the separator
+        const auto first = raw->findBlockByNumber(region.first);
+        if (!grid || grid->firstPosition() != b.position() || grid->rows() != region.rows ||
+            grid->columns() != region.columns || !first.isValid() || end > rawRows.size() ||
+            rawRows.at(region.first) != Row::Blank) return false;
+        while (i < map.plain.size() && map.plain.at(i) == '\n') ++i;
+        const int limit = end == rawRows.size() ? raw->characterCount()
+                                               : raw->findBlockByNumber(end).position();
+        if (i == map.plain.size() || map.sourceStart.at(i) < first.position() ||
+            map.sourceStart.at(i) >= first.position()+first.length()-1) return false;
+        while (i < map.plain.size() && map.sourceStart.at(i) < limit) ++i;
+        for (int n = region.first; n < end; ++n) rawRows[n] = Row::Table;
+        const auto last = grid->lastCursorPosition().block();
+        if (!last.isValid() || last.blockNumber() < b.blockNumber()) return false;
+        for (int n = b.blockNumber(); n <= last.blockNumber(); ++n) richRows[n] = Row::Table;
+        b = last;
+        continue;
+      }
       if (b.length() == 1)
         continue;
       while (i < map.plain.size() && map.plain.at(i) == '\n') ++i;
@@ -169,7 +200,7 @@ public:
       i += n;
     }
     while (i < map.plain.size() && map.plain.at(i) == '\n') ++i;
-    ready = i == map.plain.size();
+    ready = table == tables.size() && i == map.plain.size();
     if (ready) {
       body.replace(0, body.size(), richRows);
       source.replace(0, source.size(), rawRows);
@@ -209,6 +240,7 @@ public:
         return invalidate();
       Section pending{first, stop-first+delta, {}};
       for (int i = first; i < stop; ++i) {
+        if (active.kind(i) == Row::Table) return invalidate();
         const auto it = edits.constFind(i);
         if (it != edits.cend() && !it->raw) return invalidate();
         pending.before.append(it == edits.cend() ? previous(i) : it->before);
@@ -290,6 +322,30 @@ private:
     return verify(raw ? peer : b, md, *updated, plain, *text, visible);
   }
 public:
+  // Invert the exact recorded gaps, never a diff of equal-looking rows.
+  // Patches were applied right-to-left. Undoing the left one first puts
+  // every subsequent offset back in its original coordinate system.
+  class Inverse {
+    friend class DraftLines;
+    QMap<int,Pending> rows;
+  };
+  static Inverse inverse(bool raw, const QVector<Patch> &applied) {
+    Inverse result;
+    for (auto it = applied.crbegin(); it != applied.crend(); ++it) {
+      const int row = it->target.blockNumber();
+      const Range r{it->offset, int(it->inserted.size()), it->removed};
+      auto found = result.rows.find(row);
+      if (found == result.rows.end())
+        result.rows.insert(row, Pending{raw,row,it->target.text(),r,{}});
+      else
+        found->record(r);
+    }
+    return result;
+  }
+  void reverse(const Inverse &inverse) {
+    Q_ASSERT(ready && !changed());
+    edits = inverse.rows;
+  }
   // Validate every patch before mutating either surface. Work depends on
   // the edited paragraphs, never the distance between the first and last.
   template<class Mapper, class Verify>
