@@ -1,5 +1,6 @@
 #pragma once
 #include "editor/viewportflow.h"
+#include "editor/codesyntax.h"
 #include "document/logicalanchors.h"
 #include <QAbstractTextDocumentLayout>
 #include <QScopedValueRollback>
@@ -83,8 +84,18 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     }
     const int first = qMax(installed.first, changed);
     for (auto b = document()->findBlockByNumber(first);
-         b.isValid() && b.blockNumber() < installed.end && b.position() <= pos+added; b = b.next())
-      b.layout()->clearLayout();
+         b.isValid() && b.blockNumber() < installed.end && b.position() <= pos+added; b = b.next()) {
+      auto *layout = b.layout();
+      layout->clearLayout();
+      // clearLayout only drops shaped lines. A retained format range still
+      // points at the *old* characters until a new projection is installed.
+      // Expire just the old lexer ink, never IME or font/clip formats.
+      if (layout->preeditAreaText().isEmpty()) {
+        auto formats = layout->formats();
+        if (formats.removeIf([](const auto &r) { return r.format.boolProperty(CodeSyntax::SyntaxInk); }))
+          layout->setFormats(formats);
+      }
+    }
   }
   void release(BlockRange except = {}) {
     for (auto b = document()->findBlockByNumber(installed.first);
