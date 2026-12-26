@@ -4,6 +4,19 @@
 #include <QRegularExpression>
 
 namespace SourceFormat {
+QChar cursorEntity(QStringView name, bool inlineCell) {
+  if (name == u"amp") return u'&';
+  if (name == u"lt") return u'<';
+  if (name == u"gt") return u'>';
+  if (name == u"quot") return u'"';
+  if (name == u"apos") return QChar(39);
+  if (name == u"nbsp") return inlineCell ? QChar(QChar::Nbsp) : QChar(u' ');
+  if (!name.startsWith(u'#')) return {};
+  const bool hex = name.startsWith(u"#x", Qt::CaseInsensitive);
+  bool ok = false;
+  const auto value = name.mid(hex ? 2 : 1).toUInt(&ok, hex ? 16 : 10);
+  return ok && value > 0 && value <= 0xffff ? QChar(value) : QChar{};
+}
 void Origins::reset(const QString &source, const QString &html) {
   *this = {};
   if (html.isEmpty() && !source.contains("<!--guidance-"))
@@ -456,9 +469,9 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
             return;
           }
           // Qt drops whitespace entities even inside styled inline text.
-          // Hide only numeric whitespace in prose, leaving escaped text,
-          // code spans, formula contents, attributes and URLs alone.
-          if (!value.contains(u"&#")) return;
+          // Qt can also end emphasis early at a punctuation entity. Protect
+          // the literal writer's escapes, skipping code spans and link URLs.
+          if (!value.contains(u'&')) return;
           const int start = int(value.data()-input.constData());
           for (int p = 0; p < value.size(); ++p) {
             const auto ch = value.at(p);
@@ -476,16 +489,24 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
               if (close >= 0) p = int(close);
               continue;
             }
-            if (ch != u'&' || value.mid(p,2) != u"&#") continue;
+            if (ch != u'&') continue;
             const auto entity = value.mid(p, 12);
             const int semi = int(entity.indexOf(u';'));
             if (semi < 3) continue;
-            const bool hex = entity.at(2).toLower() == u'x';
-            const int from = hex ? 3 : 2;
-            bool ok = false;
-            const uint code = entity.sliced(from, semi-from).toUInt(&ok, hex ? 16 : 10);
-            if (!ok || code > 0xffff || !(code == 9 || QChar::category(code) == QChar::Separator_Space))
-              continue;
+            const auto name = entity.sliced(1, semi-1);
+            uint code = 0;
+            if (name == u"amp") code = '&';
+            else if (name == u"lt") code = '<';
+            else if (name == u"gt") code = '>';
+            else if (name.startsWith(u'#')) {
+              const bool hex = name.at(1).toLower() == u'x';
+              const auto digits = name.mid(hex ? 2 : 1);
+              bool ok = false;
+              code = digits.toUInt(&ok, hex ? 16 : 10);
+              if (!ok || code > 0xffff || digits.trimmed() != digits || digits.startsWith(u'+') ||
+                  !(code == 9 || QChar::category(code) == QChar::Separator_Space ||
+                    QStringView(u"$:[]").contains(QChar(code)))) continue;
+            } else continue;
             result += QStringView(input).sliced(copied, start+p-copied);
             result += marker + "ws" + QString::number(code, 16).rightJustified(4, u'0') + marker;
             copied = start+p+semi+1;

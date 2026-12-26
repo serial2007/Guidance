@@ -3,6 +3,8 @@
 #include <memory>
 
 namespace SourceFormat {
+// The cursor map and its inverse must agree on the width of an entity.
+QChar cursorEntity(QStringView name, bool inlineCell);
 struct CursorMap {
   QString plain;
   QList<int> sourceStart;

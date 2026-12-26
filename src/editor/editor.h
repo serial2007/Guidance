@@ -2191,33 +2191,11 @@ private:
         }
       }
       if (ch == '&') {
-        const int semi = md.indexOf(';', i + 1);
-        if (semi > i + 1 && semi - i <= 12) {
-          const QString ent = md.mid(i + 1, semi - i - 1);
-          QChar decoded;
-          if (ent == "amp")
-            decoded = '&';
-          else if (ent == "lt")
-            decoded = '<';
-          else if (ent == "gt")
-            decoded = '>';
-          else if (ent == "quot")
-            decoded = '"';
-          else if (ent == "apos")
-            decoded = '\'';
-          else if (ent == "nbsp")
-            decoded = inlineCell ? QChar(QChar::Nbsp) : QChar(u' ');
-          else if (ent.startsWith("#x", Qt::CaseInsensitive)) {
-            bool ok = false;
-            const uint v = ent.mid(2).toUInt(&ok, 16);
-            if (ok && v > 0)
-              decoded = QChar(v);
-          } else if (ent.startsWith('#')) {
-            bool ok = false;
-            const uint v = ent.mid(1).toUInt(&ok, 10);
-            if (ok && v > 0)
-              decoded = QChar(v);
-          }
+        const auto entity = QStringView(md).mid(i, 13);
+        const int length = int(entity.indexOf(u';'));
+        if (length > 1) {
+          const int semi = i + length;
+          const auto decoded = SourceFormat::cursorEntity(entity.sliced(1, length-1), inlineCell);
           if (!decoded.isNull()) {
             add(inlineCell && decoded == QChar::ParagraphSeparator ? QChar(u'\n') : decoded, i);
             i = semi + 1;
@@ -2469,6 +2447,17 @@ private:
   }
   // Reparse the touched line, including both sides of its delimiters.
   // Never infer an editing position from proportional navigation hints.
+  // A displayed fence uses a fixed-pitch font even if the Markdown importer
+  // left it implicit. Compare authored attributes, not that display font.
+  static bool literalCodeStyle(const QTextBlock &block) {
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+      const auto f = it.fragment().charFormat();
+      if (f.isAnchor() || f.isImageFormat() || f.hasProperty(Ruby::Reading) ||
+          f.fontWeight() >= QFont::Bold || f.fontItalic() || f.fontStrikeOut() || f.fontUnderline())
+        return false;
+    }
+    return true;
+  }
   bool verifyDraftLine(const QTextBlock &live, int row, const QString &original, const QString &candidate,
                        const QString &before, const QString &after,
                        const QVector<Logical::DraftLines::Range> &changes) const {
@@ -2476,12 +2465,7 @@ private:
       if (before != original || after != candidate || (live.text() != before && live.text() != after) ||
           QTextCursor(live).currentFrame() != live.document()->rootFrame() || live.textList() ||
           live.blockFormat().intProperty(QTextFormat::BlockQuoteLevel)) return false;
-      for (auto it = live.begin(); !it.atEnd(); ++it) {
-        const auto f = it.fragment().charFormat();
-        if (f.isAnchor() || f.isImageFormat() || f.hasProperty(Ruby::Reading) ||
-            f.fontWeight() >= QFont::Bold || f.fontItalic() || f.fontStrikeOut() || f.fontUnderline())
-          return false;
-      }
+      if (!literalCodeStyle(live)) return false;
       const auto lang = live.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage);
       return indexedSource ? indexedSource->literalFenceRow(row, before, after, lang)
                            : sourceHistory.literalFenceRow(row, before, after, lang);
@@ -2796,7 +2780,9 @@ private:
               : !Markdown::bodyLine(target) && !target.blockFormat().headingLevel()) ||
           target.blockFormat().intProperty(QTextFormat::BlockQuoteLevel) ||
           target.blockFormat().headingLevel() != prior.blockFormat().headingLevel() ||
-          target.text() != prior.text() || draftStyles(target) != draftStyles(prior))
+          target.text() != prior.text() ||
+          (wasFence ? !literalCodeStyle(target) || !literalCodeStyle(prior)
+                    : draftStyles(target) != draftStyles(prior)))
         return {};
     }
     return SectionReplacement{start, last, std::move(next), std::move(after)};
@@ -7831,7 +7817,18 @@ private:
     int shift = 0;
     const auto replace = [&](int at, int removed, QStringView inserted) {
       if (!result.replace(at, removed, inserted)) return false;
-      proposal.append({at, removed, at+shift, int(inserted.size())});
+      // The owner may contain unchanged ruby, links or style delimiters.
+      // Propose only the changed interior, never the entire owning cell.
+      const auto old = QStringView(markdown).sliced(at, removed);
+      const int limit = qMin<int>(removed, inserted.size());
+      int prefix = 0, suffix = 0;
+      while (prefix < limit && old.at(prefix) == inserted.at(prefix)) ++prefix;
+      if (prefix && old.at(prefix-1).isHighSurrogate()) --prefix;
+      while (suffix < limit-prefix &&
+             old.at(removed-1-suffix) == inserted.at(inserted.size()-1-suffix)) ++suffix;
+      if (suffix && old.at(removed-suffix).isLowSurrogate()) --suffix;
+      if (prefix+suffix < qMax<int>(removed, inserted.size()))
+        proposal.append({at+prefix, removed-prefix-suffix, at+shift+prefix, int(inserted.size())-prefix-suffix});
       shift += int(inserted.size())-removed;
       return true;
     };
@@ -8428,12 +8425,20 @@ public:
             });
       auto saveBody = [&]() {
         if (!noTables && nextHtml.isEmpty() && publishTableCommand(exported, text)) return;
-        // A Markdown export can erase a whitespace-only cell. Equal
-        // exports are not proof of equal content. Never acknowledge such
-        // an edit without re-reading the proposed Markdown losslessly.
-        const bool tableTextChanged = !noTables && text != bodyBaseline.visible.text;
-        if (projected.exact && (!tableTextChanged || literalCells ||
-            (projected.source != markdown && rendersAsEdited(projected.source, exported)))) {
+        // A Markdown export can erase a whitespace-only cell. Require a
+        // real delta and verify mapped cell edits against their existing
+        // table. A new table has no such mapping. Its structural export
+        // can carry layout in nextHtml, so check the text with that layout.
+        auto preservesTableText = [&] {
+          if (noTables || text == bodyBaseline.visible.text || literalCells) return true;
+          if (projected.source == markdown) return false;
+          if (cells) return rendersAsEdited(projected.source, exported);
+          QTextDocument parsed;
+          parsed.setLayoutEnabled(false);
+          importBody(&parsed, projected.source, nextHtml);
+          return parsed.toRawText() == page->document()->toRawText();
+        };
+        if (projected.exact && preservesTableText()) {
           // Only supply proposed positions, never grants. A second diff
           // can shift identical spaces across cell boundaries. stage() still
           // checks every replacement against the original body input grants

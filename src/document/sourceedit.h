@@ -188,9 +188,20 @@ struct Baseline {
       if (!c.removed) {
         // Both edges are valid insertion points, even with hidden markup
         // before the first or after the last visible character.
-        if (!right)
+        if (!right) {
           start = c.before == 0 ? 0 : (left < 0 ? -1 : left + 1);
-        else if (c.before == visible.text.size())
+          // The left map entry points to the ampersand. Keep the
+          // insertion inside its style run but outside the entire entity.
+          if (left >= 0 && left < source.size() && source.at(left) == u'&') {
+            const auto token = QStringView(source).mid(left, 13);
+            const int end = int(token.indexOf(u';'));
+            if (end > 1 && (next < 0 || left+end < next)) {
+              const auto decoded = SourceFormat::cursorEntity(token.sliced(1, end-1), true);
+              if (!decoded.isNull() && decoded == visible.text.at(c.before-1))
+                start = left+end+1;
+            }
+          }
+        } else if (c.before == visible.text.size())
           start = source.size();
       }
       if (start < 0 || (c.removed && (locate(c.before + c.removed - 1) != start + c.removed - 1 ||
