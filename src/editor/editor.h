@@ -489,16 +489,9 @@ private:
   double zoomSteps = 0;
   double sourceBaseSize = 0;
   double sourceZoom = 1;
-  quint64 zoomRevision = 0;
-  struct ZoomAnchor {
-    QTextCursor cursor;
-    QRect original;
-    bool atTop;
-  };
-  std::optional<ZoomAnchor> zoomAnchor;
   void clearZoomAnchor() {
-    zoomAnchor.reset();
-    ++zoomRevision;
+    page->viewpoint().cancelZoom();
+    source->viewpoint().cancelZoom();
   }
   int wheelDelta = 0;
   qreal pinchAccumulator = 0.0;
@@ -1056,12 +1049,10 @@ private:
     auto font = doc->defaultFont();
     font.setPointSizeF(baseSize + steps);
     if (page->viewpoint().windowed()) {
-      const bool anchored = zoomAnchor && zoomAnchor->cursor.document() == doc;
-      const auto edge = anchored ? zoomAnchor->cursor : viewportStart();
-      const int y = anchored ? zoomAnchor->original.top() : page->cursorRect(edge).top();
-      const bool top = anchored ? zoomAnchor->atTop : !page->verticalScrollBar()->value();
       zoomSteps = steps;
-      if (!page->zoomReadWindow(font, currentZoomFactor(), edge, y, top))
+      if (!page->viewpoint().zoomWindow(page->contentOrigin(), [&](const QTextCursor &edge, int y, bool top) {
+            return page->zoomReadWindow(font, currentZoomFactor(), edge, y, top);
+          }))
         page->recoverWindow();
       if (readingEdit && readingEdit->active())
         readingEdit->refreshFont();
@@ -1262,31 +1253,9 @@ private:
     const auto base = viewBaseSize();
     const double next = boundedZoomSteps(base, steps);
     const bool sourceActive = pages->currentWidget() == source;
-    const auto revision = ++zoomRevision;
     auto *view = sourceActive ? static_cast<QAbstractScrollArea *>(source) : page;
-    auto stillAtAnchor = [&] {
-      if (!zoomAnchor || zoomAnchor->cursor.isNull() ||
-          zoomAnchor->cursor.document() != (sourceActive ? source->document() : page->document()))
-        return false;
-      const auto &[cursor, original, atTop] = *zoomAnchor;
-      const auto rect = sourceActive ? source->cursorRect(cursor) : page->cursorRect(cursor);
-      if (rect.isEmpty())
-        return false;
-      if (sourceActive && source->lineWrapMode() == QPlainTextEdit::NoWrap &&
-          qAbs(rect.left() - original.left()) > 2)
-        return false;
-      if (atTop)
-        return view->verticalScrollBar()->value() == 0;
-      const int y = qRound(double(original.top()) * rect.height() / qMax(1, original.height()));
-      return qAbs(rect.top() - y) <= 2;
-    };
-    // Rewrapping moves the first character of a visual line. Keep one
-    // anchor across zoom commands and gestures until the reader moves.
-    if (!stillAtAnchor()) {
-      const auto edge = viewportStart();
-      zoomAnchor = ZoomAnchor{edge, sourceActive ? source->cursorRect(edge) : page->cursorRect(edge),
-                              view->verticalScrollBar()->value() == 0};
-    }
+    const auto ticket = sourceActive ? source->viewpoint().beginZoom(source->contentOrigin())
+                                     : page->viewpoint().beginZoom(page->contentOrigin());
     QScopedValueRollback<bool> guard(loading, true);
     if (sourceActive) {
       sourceZoom = (base + next) / base;
@@ -1297,24 +1266,12 @@ private:
     }
     applyCursorOptions();
     updateZoomLabel();
-    auto restoreZoomAnchor = [this, revision, sourceActive] {
-      if (revision != zoomRevision || !zoomAnchor)
-        return;
-      const auto [anchor, original, atTop] = *zoomAnchor;
-      if (anchor.isNull() ||
-          sourceActive != (pages->currentWidget() == source) ||
-          anchor.document() != (sourceActive ? source->document() : page->document()))
-        return;
+    auto restoreZoomAnchor = [this, ticket, sourceActive] {
+      if (sourceActive != inSource()) return;
       QScopedValueRollback<bool> restoring(loading, true);
-      const auto rect = sourceActive ? source->cursorRect(anchor) : page->cursorRect(anchor);
-      const auto &surface = sourceActive ? source->viewpoint() : page->viewpoint();
-      // The first line can start below the viewport edge in a paragraph gap.
-      const int y = qRound(double(original.top()) * rect.height() / qMax(1, original.height()));
-      if (atTop)
-        surface.scrollTo(0);
-      else
-        alignToViewportTop(anchor, y);
-      surface.scrollHorizontallyBy(rect.left() - original.left());
+      if (!(sourceActive ? source->viewpoint().restoreZoom(*source, ticket)
+                         : page->viewpoint().restoreZoom(*page, ticket)))
+        return;
       if (editingFormula())
         formulaPanel->place(false);
       if (dictionaryPanel)
@@ -6705,7 +6662,6 @@ public:
     for (auto *bar : {page->verticalScrollBar(), page->horizontalScrollBar(),
                       source->verticalScrollBar(), source->horizontalScrollBar()}) {
       connect(bar, &QScrollBar::valueChanged, this, [this] { office->showLinkLocation({}); });
-      connect(bar, &QScrollBar::actionTriggered, this, [this] { clearZoomAnchor(); });
     }
     for (QWidget *target :
          {static_cast<QWidget *>(page), page->viewport(),

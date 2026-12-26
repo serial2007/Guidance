@@ -355,7 +355,6 @@ class WritingPage : public Rendering::ViewportControl<QTextEdit> {
   QTextBlock changedCodeLine, changedCodeEnd;
   bool renumberCode = false;
   int currentSide = -1;
-  int canvasLeft = 0;
   int importedCanvasLeft = 0;
   bool tableCanvas = false;
   QCursor marginArrow;
@@ -397,8 +396,7 @@ class WritingPage : public Rendering::ViewportControl<QTextEdit> {
   }
   bool inLeftMargin(const QPoint &pagePos) const {
     const QRect area = viewport()->geometry();
-    const int textLeft = area.left() + canvasLeft + qMax(0, currentSide) -
-                         horizontalScrollBar()->value();
+    const int textLeft = area.left() + surface.canvasInset() + qMax(0, currentSide) - surface.offset().x();
     return pagePos.x() >= area.left() && pagePos.x() < textLeft &&
            pagePos.y() >= area.top() && pagePos.y() <= area.bottom();
   }
@@ -1074,7 +1072,7 @@ public:
     // Side margins live in document coordinates, including left overflow.
     const int side = surface.windowed() ? desiredSideMargin(viewport()->width()) : qMax(0, currentSide);
     const auto bounds = viewport()->rect();
-    return bounds.adjusted(side, 0, -side, 0).translated(canvasLeft - horizontalScrollBar()->value(), 0);
+    return bounds.adjusted(side, 0, -side, 0).translated(surface.canvasInset() - surface.offset().x(), 0);
   }
   QPoint contentOrigin() const {
     return {qBound(0, textColumn().left(), qMax(0, viewport()->width() - 1)), 0};
@@ -1742,7 +1740,7 @@ public:
     const qreal indent = depth * doc->indentWidth() + f.textIndent();
     const qreal available = table ? cellTextWidth(table, b.position(), qFloor(doc->textWidth())) : doc->textWidth();
     const qreal width = qMax(1.0, available - f.leftMargin() - f.rightMargin() - indent - 1);
-    const qreal offset = code || table ? 0 : f.leftMargin() + indent - canvasLeft - (side < 0 ? currentSide : side);
+    const qreal offset = code || table ? 0 : f.leftMargin() + indent - surface.canvasInset() - (side < 0 ? currentSide : side);
     QList<QTextOption::Tab> stops;
     auto next = [offset](qreal x, qreal step) {
       return (qFloor((x + offset) / step) + 1) * step - offset;
@@ -1942,7 +1940,7 @@ public:
         // Only authored fields survive a change of the paragraph preset or zoom.
         // In windowed mode the temporary overflow inset belongs to the
         // projected copy, never to a paragraph that can outlive that copy.
-        const qreal left = local ? currentSide + (surface.windowed() ? importedCanvasLeft : canvasLeft)
+        const qreal left = local ? currentSide + (surface.windowed() ? importedCanvasLeft : surface.canvasInset())
                                  : logical.leftMargin() - LayoutMeta::baseLeft(logical);
         const qreal right = local ? currentSide : logical.rightMargin() - LayoutMeta::baseRight(logical);
         const bool preset = !objectOnly && !paragraphDefault.isEmpty();
@@ -2388,7 +2386,7 @@ public:
       centerObjects = !linkPage && preferences().value("centerStandaloneObjects", true).toBool();
       resolveWindowDefaults |= paragraphDefault != importedParagraphDefault ||
           preferences().value("paragraph/justify", true).toBool() != importedJustify;
-      const int oldCanvasLeft = canvasLeft;
+      const int oldCanvasLeft = surface.canvasInset();
       const auto rows = surface.visibleBlocks();
       if (rows.first < rows.end) {
         const auto first = doc->findBlockByNumber(rows.first);
@@ -2397,7 +2395,7 @@ public:
           if (enforceListMarkerFonts && b.textList()) enforceListMarkerFonts(b);
           applyMonoMetrics(b);
         }
-        canvasLeft = 0;
+        surface.setCanvasInset(0);
         if (!doc->rootFrame()->childFrames().isEmpty()) {
           auto tables = surface.visibleTables();
           // The logical table may be larger than the projected subset.
@@ -2410,8 +2408,8 @@ public:
           double overflow = 0;
           const int width = viewport()->width(), side = desiredSideMargin(width);
           fitColumnWidths(doc, tables, width, side, origins, overflow);
-          canvasLeft = qCeil(overflow);
-          arrangeTableMargins(doc, tables, origins, width, side, canvasLeft);
+          surface.setCanvasInset(qCeil(overflow));
+          arrangeTableMargins(doc, tables, origins, width, side, surface.canvasInset());
         }
         if (mayHaveObjects) fitLargeImages(nullptr, rows);
         stabilizeBodyLines(first, stop);
@@ -2419,8 +2417,7 @@ public:
       forceFullRelayout = false;
       configureWindow();
       surface.reproject();
-      if (canvasLeft != oldCanvasLeft)
-        surface.scrollAcross(canvasLeft);
+      surface.settleCanvas(oldCanvasLeft);
       viewport()->update();
       return;
     }
@@ -2755,8 +2752,8 @@ public:
       edit.endEditBlock();
     }
     arrangeTableMargins(doc, tables, tableOrigins, vpW, side, L);
-    const int oldCanvasLeft = canvasLeft;
-    canvasLeft = L;
+    const int oldCanvasLeft = surface.canvasInset();
+    surface.setCanvasInset(L);
     tableCanvas = L > 0 && L == tableInset;
     // On resize QTextEdit may already have set the new width, but only
     // wrapped its first chunk. Finish it before adjusting line spacing.
@@ -2773,7 +2770,7 @@ public:
       stabilizeBodyLines();
     }
     spacedAt = verticalScrollBar()->value();
-    if (wrapMode == CodeWrap::Scroll && !(isVisible() && wantsWindow() && !linkPage && (!canvasLeft || tableCanvas) && supportsWindow && supportsWindow()))
+    if (wrapMode == CodeWrap::Scroll && !(isVisible() && wantsWindow() && !linkPage && (!surface.canvasInset() || tableCanvas) && supportsWindow && supportsWindow()))
       codeScroll.rebuild(true);
     // Qt queues the final size notification after a long reflow. Publish
     // the complete range before zoom or navigation restores its anchor.
@@ -2785,13 +2782,7 @@ public:
     forceFullRelayout = vpW != qMax(1, viewport()->width());
     if (forceFullRelayout)
       layoutTimer.start(0);
-    if (L != oldCanvasLeft) {
-      surface.scrollAcross(L);
-      QTimer::singleShot(0, this, [this] {
-        if (!reflowing)
-          surface.scrollAcross(canvasLeft);
-      });
-    }
+    surface.settleCanvas(oldCanvasLeft);
     reflowing = false;
     viewport()->update();
     scheduleReadWindow();
@@ -2862,15 +2853,15 @@ public:
         double overflow = 0;
         const int width = viewport()->width();
         fitColumnWidths(&copy, tables, width, side, origins, overflow);
-        arrangeTableMargins(&copy, tables, origins, width, side, canvasLeft);
+        arrangeTableMargins(&copy, tables, origins, width, side, surface.canvasInset());
       }
       if (mayHaveObjects)
         fitLargeImages(&copy);
       if (resolveWindowDefaults)
         stabilizeBodyLines(copy.begin(), copy.findBlockByNumber(blocks.end-blocks.first), {}, &copy);
-      if (canvasLeft)
-        copy.setTextWidth(copy.textWidth() + canvasLeft);
-      if (!scaled && side == currentSide && !hasCode && !tabs && canvasLeft == importedCanvasLeft)
+      if (surface.canvasInset())
+        copy.setTextWidth(copy.textWidth() + surface.canvasInset());
+      if (!scaled && side == currentSide && !hasCode && !tabs && surface.canvasInset() == importedCanvasLeft)
         return;
       // Share identical measurements across visible leaves, without
       // retaining an unbounded set of fonts while scrolling.
@@ -2888,7 +2879,7 @@ public:
         const bool inTable = QTextCursor(b).currentTable() != nullptr;
         auto f = b.blockFormat();
         if (!boundary && !inTable) {
-          f.setLeftMargin(f.leftMargin()+canvasLeft-importedCanvasLeft+side-currentSide);
+          f.setLeftMargin(f.leftMargin()+surface.canvasInset()-importedCanvasLeft+side-currentSide);
           f.setRightMargin(f.rightMargin()+side-currentSide);
         }
         if (scaled) {
@@ -2957,7 +2948,7 @@ public:
     if (surface.windowed()) return "active";
     if (!isVisible() || !wantsWindow()) return "inactive";
     if (changingWindow || reflowing || layoutTimer.isActive() || codeCheckTimer.isActive()) return "pending";
-    if ((canvasLeft && !tableCanvas) || linkPage) return "complex";
+    if ((surface.canvasInset() && !tableCanvas) || linkPage) return "complex";
     return "native";
   }
   // Freshly imported text has no previous frame or scroll anchor. Complete
@@ -2977,7 +2968,8 @@ public:
     codeCheckTimer.stop();
     dirtyFirst = dirtyLast = changedCodeLine = changedCodeEnd = {};
     forceFullRelayout = renumberCode = false;
-    canvasLeft = importedCanvasLeft = 0;
+    surface.setCanvasInset(0);
+    importedCanvasLeft = 0;
     tableCanvas = false;
     centerObjects = preferences().value("centerStandaloneObjects", true).toBool();
     importedParagraphDefault = paragraphDefault;
@@ -3012,7 +3004,7 @@ public:
       return true;
     auto *doc = document();
     if (doc->isEmpty() || !isVisible() || (!isReadOnly() && !wantsWindow()) || changingWindow || reflowing ||
-        (canvasLeft && !tableCanvas) || linkPage ||
+        (surface.canvasInset() && !tableCanvas) || linkPage ||
         layoutTimer.isActive() || codeCheckTimer.isActive() || viewport()->size().isEmpty())
       return false;
     // The editor aggregates unsupported structural features with the
@@ -3036,7 +3028,7 @@ public:
       auto defer = deferReflow();
       surface.invalidate(true);
       doc->setDocumentLayout(new Rendering::ViewportLayout(doc));
-      importedCanvasLeft = canvasLeft;
+      importedCanvasLeft = surface.canvasInset();
       importedParagraphDefault = paragraphDefault;
       importedJustify = preferences().value("paragraph/justify", true).toBool();
       resolveWindowDefaults = resolveWindowSizes = false;
@@ -3080,8 +3072,9 @@ public:
     }
     const bool restore = !qFuzzyCompare(windowFactor, ZoomMeta::factor(document())) && restoreNativeZoom;
     windowFactor = 0;
-    const bool hadOverflow = canvasLeft || importedCanvasLeft;
-    canvasLeft = importedCanvasLeft = 0;
+    const bool hadOverflow = surface.canvasInset() || importedCanvasLeft;
+    surface.setCanvasInset(0);
+    importedCanvasLeft = 0;
     tableCanvas = false;
     if (restore)
       restoreNativeZoom();
@@ -6665,7 +6658,7 @@ public:
       return;
     // Font metrics, paragraph styles and fixed line heights are unchanged
     // for ordinary prose. Only space the lines around the restored anchor.
-    if (forceFullRelayout || widthDependentBlocks || canvasLeft ||
+    if (forceFullRelayout || widthDependentBlocks || surface.canvasInset() ||
         qMin(previous.width(), size.width()) - 2 * currentSide < minObjectWidth ||
         desiredSideMargin(size.width()) != currentSide || !doc->rootFrame()->childFrames().isEmpty() ||
         layoutTimer.isActive() || codeCheckTimer.isActive()) {

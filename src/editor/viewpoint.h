@@ -14,6 +14,7 @@
 #include <QPlainTextEdit>
 #include <QScrollBar>
 #include <QTextEdit>
+#include <QTimer>
 
 namespace Rendering {
 enum class Landing { Preserve, Reveal, Center, BlockTop };
@@ -98,6 +99,45 @@ private:
   std::function<QTextCursor(QPoint)> sourceHit;
   std::function<QRect(const QTextCursor &)> sourceCaret;
   QObject observer;
+  int inset = 0;
+  // Zoom preserves two independent coordinates. A logical glyph owns
+  // the vertical position. Its x is meaningful ONLY without wrapping.
+  // A wrapped view pans relative to the text canvas, which can grow to
+  // the left when a wide object enters the visible projection.
+  struct ZoomAnchor {
+    QTextCursor cursor;
+    QRect original;
+    bool atTop;
+    std::optional<int> pan;
+    int top(int height) const {
+      return qRound(double(original.top()) * height / qMax(1, original.height()));
+    }
+  };
+  mutable std::optional<ZoomAnchor> zoomAnchor;
+  mutable quint64 zoomStep = 0;
+  mutable quint64 canvasStep = 0;
+  bool followsGlyphX() const { return source && source->lineWrapMode() == QPlainTextEdit::NoWrap; }
+  void setHorizontalOffset(int x) const {
+    auto *bar = area().horizontalScrollBar();
+    bar->setValue(area().isRightToLeft() ? bar->maximum() - x : x);
+  }
+  bool validZoomAnchor() const {
+    return zoomAnchor && !zoomAnchor->cursor.isNull() && zoomAnchor->cursor.document() == document() &&
+           zoomAnchor->pan.has_value() == !followsGlyphX();
+  }
+  bool sameZoomAnchor() const {
+    if (!validZoomAnchor()) return false;
+    const auto a = *zoomAnchor;
+    const auto box = caret(a.cursor);
+    if (box.isEmpty()) return false;
+    if (a.pan) {
+      const auto *bar = area().horizontalScrollBar();
+      if (offset().x() != qBound(0, inset + *a.pan, bar->maximum())) return false;
+    } else if (qAbs(box.left() - a.original.left()) > 2) {
+      return false;
+    }
+    return a.atTop ? offset().y() == 0 : qAbs(box.top() - a.top(box.height())) <= 2;
+  }
 
   void revoke() {
     ++serial;
@@ -109,8 +149,10 @@ private:
     auto changed = [this] { revoke(); };
     QObject::connect(&view, &View::cursorPositionChanged, &observer, changed);
     QObject::connect(&view, &View::selectionChanged, &observer, changed);
-    for (auto *bar : {view.verticalScrollBar(), view.horizontalScrollBar()})
+    for (auto *bar : {view.verticalScrollBar(), view.horizontalScrollBar()}) {
       QObject::connect(bar, &QScrollBar::valueChanged, &observer, changed);
+      QObject::connect(bar, &QScrollBar::actionTriggered, &observer, [this] { cancelZoom(); });
+    }
   }
 
   const QTextDocument *document() const {
@@ -344,6 +386,7 @@ public:
     const auto &surface = view.viewpoint();
     if (target.isNull() || target.document() != surface.document() || surface.document() != view.document())
       return false;
+    surface.cancelZoom();
     {
       const auto hold = surface.keepTrack();
       view.setTextCursor(target);
@@ -476,8 +519,82 @@ public:
     result.select(QTextCursor::Document);
     return result;
   }
-  void scrollAcross(int value) const { area().horizontalScrollBar()->setValue(value); }
-  void scrollHorizontallyBy(int delta) const { scrollAcross(area().horizontalScrollBar()->value() + delta); }
+  void cancelZoom() const {
+    ++zoomStep;
+    ++canvasStep;
+    zoomAnchor.reset();
+  }
+  void scrollAcross(int value) const {
+    cancelZoom();
+    area().horizontalScrollBar()->setValue(value);
+  }
+  int canvasInset() const { return inset; }
+  void setCanvasInset(int left) {
+    if (inset == left) return;
+    ++canvasStep;
+    inset = qMax(0, left);
+  }
+  void settleCanvas(int previous) {
+    if (previous == inset) return;
+    // Qt may publish a larger horizontal range after native reflow.
+    // Never let that correction race a later zoom, pan or document change.
+    const auto ticket = ++canvasStep;
+    const int x = inset + (validZoomAnchor() ? zoomAnchor->pan.value_or(0) : 0);
+    setHorizontalOffset(x);
+    QTimer::singleShot(0, &observer, [this, ticket, x] {
+      if (ticket == canvasStep && body) setHorizontalOffset(x);
+    });
+  }
+  quint64 beginZoom(QPoint origin) const {
+    ++canvasStep;
+    const auto ticket = ++zoomStep;
+    if (!sameZoomAnchor()) {
+      const auto edge = hit(origin);
+      const auto box = caret(edge);
+      zoomAnchor.reset();
+      if (!box.isEmpty()) {
+        ZoomAnchor anchor{edge, box, offset().y() == 0, {}};
+        if (!followsGlyphX()) anchor.pan = offset().x() - inset;
+        zoomAnchor = std::move(anchor);
+      }
+    }
+    return ticket;
+  }
+  template<class Apply> bool zoomWindow(QPoint origin, Apply apply) const {
+    if (validZoomAnchor()) {
+      const auto a = *zoomAnchor;
+      return apply(a.cursor, a.original.top(), a.atTop);
+    }
+    const auto edge = hit(origin);
+    return apply(edge, caret(edge).top(), offset().y() == 0);
+  }
+  template<class Host> bool restoreZoom(Host &host, quint64 ticket) const {
+    static_assert(std::is_base_of_v<CursorHost, Host>);
+    if (&host.viewpoint() != this || ticket != zoomStep || !validZoomAnchor())
+      return false;
+    const auto a = *zoomAnchor;
+    if (a.atTop) {
+      scrollTo(0);
+    } else if constexpr (std::is_base_of_v<QPlainTextEdit, Host>) {
+      alignSource(a.cursor, false);
+    } else {
+      const auto box = caret(a.cursor);
+      if (box.isEmpty()) return false;
+      host.alignToViewportTop(a.cursor, a.top(box.height()));
+    }
+    // Pinning the row can change both the canvas and the scrollbar range.
+    // Use the *new* geometry and apply an absolute target, never an
+    // accumulated delta from a glyph which may have changed visual lines.
+    if (ticket != zoomStep || a.cursor.document() != document()) return false;
+    if (a.pan) {
+      setHorizontalOffset(inset + *a.pan);
+    } else {
+      const auto box = caret(a.cursor);
+      if (box.isEmpty()) return false;
+      setHorizontalOffset(offset().x() + box.left() - a.original.left());
+    }
+    return true;
+  }
   void scrollBy(QAbstractSlider::SliderAction action) const {
     auto *bar = area().verticalScrollBar();
     if (action == QAbstractSlider::SliderPageStepAdd || action == QAbstractSlider::SliderPageStepSub)
