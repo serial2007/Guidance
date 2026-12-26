@@ -241,6 +241,7 @@ class FlowLeaf final {
       }
     }
     if (paint.blockCount() != sample.end-sample.first) return false;
+    Q_ASSERT(blocks.first == sample.first + prefix && blocks.end <= sample.end);
     limit = localBlock(blocks.end-1).position()+last.length()-1;
     if (b.isValid() && !cutBottom) {
       QTextBlockFormat boundary;
@@ -257,6 +258,8 @@ class FlowLeaf final {
     const int count = range.end - range.first + prefix;
     for (auto row = localBlock(range.first); row.isValid() && row.blockNumber() < count;
          row = row.next(), live = live.next()) {
+      Q_ASSERT_X(live.isValid() && row.position()+start == live.position() && row.text() == live.text(),
+                 "Viewpoint", "A projected row must preserve the logical UTF-16 range and spelling");
       if (readings)
         Ruby::space(row);
       auto *input = live.layout();
@@ -471,12 +474,22 @@ class ViewportFlow final {
   qreal width = 0;
   ViewportIndex tree;
   ResidentBlocks<std::shared_ptr<FlowLeaf>> cache;
-  BlockRange visible{};
-  double top = 0;
-  // Never subtract two large estimated prefixes to obtain a glyph
-  // coordinate. Anchor-relative sums contain only exact Qt heights.
-  QVector<double> offsets;
-  double local(int i) const { return offsets.at(i-visible.first); }
+  // 【整帧发布】缓存只负责复用。命中、绘制和光标共用已完成的连续映射，
+  // 不得逐行回查正在淘汰或替换的缓存，更不能先清空上一帧再拼下一帧。
+  struct Frame {
+    BlockRange span{};
+    QVector<std::shared_ptr<FlowLeaf>> pieces;
+    QVector<double> offsets;
+    double top = 0;
+    const auto &piece(int index) const {
+      Q_ASSERT(span.contains(index) && pieces.size() == span.end-span.first);
+      return pieces.at(index-span.first);
+    }
+    double local(int i) const { return offsets.at(i-span.first); }
+  };
+  Frame visible;
+  quint64 publication = 0;
+  double local(int i) const { return visible.local(i); }
   int builds = 0;
   quint64 nextId = 0;
   qreal zoom = 0;
@@ -551,18 +564,20 @@ public:
     // Keep only untouched residents. Their QTextDocuments use local
     // positions so a shifted suffix needs no shaping, just new origins.
     const int shift = int(fresh.size()) - (z-a+1);
+    visible = {};
     decltype(cache) kept;
     cache.mark({a,z+1}, Dirty::Content);
     cache.eachReady([&](int i, const auto &leaf) {
       const int index = i + (i > z ? shift : 0);
       if (i > z) {
+        // A reader may still hold the previous immutable row.
+        if (leaf.use_count() != 1) return;
         const int n = leaf->blocks().first + delta;
         leaf->rebase(n, source->findBlockByNumber(n).position());
       }
       kept.publish(kept.request(index), leaf);
     });
     cache = std::move(kept);
-    visible = {};
     return true;
   }
   // Divider drags and preedit updates change neither text nor row
@@ -589,7 +604,7 @@ public:
   }
   bool refreshRow(int block) {
     const int index = tree.forBlock(block);
-    if (!current() || !visible.contains(index))
+    if (!current() || !visible.span.contains(index))
       return false;
     cache.mark({index,index+1}, Dirty::Content);
     return ensure(index) != nullptr;
@@ -683,7 +698,6 @@ public:
   // The position is in the logical document. It pins the same visual line
   // even when a new width moves that character to a different wrap.
   bool cover(int position, qreal screenY, Band viewport, bool pixelAnchor = false) {
-    visible = {};
     if (!current() || position < 0 || position >= source->characterCount() ||
         !(viewport.bottom > viewport.top))
       return false;
@@ -728,39 +742,49 @@ public:
                         tailAdjustment(qRound(viewport.bottom - viewport.top)), viewport);
   }
   BlockRange blocks() const {
-    if (!current() || visible.first == visible.end)
-      return {};
-    return {tree.blocks(visible.first).first, tree.blocks(visible.end-1).end};
+    const auto span = visible.span;
+    if (!current() || span.first == span.end) return {};
+    return {visible.piece(span.first)->blocks().first, visible.piece(span.end-1)->blocks().end};
   }
-  double scrollOrigin() const { return top; }
+  double scrollOrigin() const { return visible.top; }
+  quint64 publishedFrame() const { return current() && !visible.pieces.isEmpty() ? publication : 0; }
 private:
   bool fill(int anchor, double anchorTop, Band viewport) {
-    visible = {};
-    auto span = tree.cover(anchor, anchorTop, viewport, [&](int i, BlockRange) {
+    const auto generation = tree.generation();
+    const auto span = tree.cover(anchor, anchorTop, viewport, [&](int i, BlockRange) {
       auto *piece = ensure(i);
       return piece ? piece->height() : 0.;
     });
-    if (span.first == span.end) {
-      cache.clear();
-      return false;
+    if (!span.contains(anchor) || !current()) return false;
+    Frame frame;
+    frame.span = span;
+    frame.pieces.reserve(span.end-span.first);
+    // A known height does not imply a resident projection. Pin every owner
+    // before publishing the first coordinate. An expired ticket cannot turn
+    // a complete band into a mixture of two document revisions.
+    for (int i = span.first; i < span.end; ++i) {
+      if (!ensure(i)) return false;
+      const auto piece = cache.value(i);
+      if (!piece || !current() || generation != tree.generation()) return false;
+      const auto expected = tree.blocks(i);
+      if (piece->blocks().first != expected.first || piece->blocks().end != expected.end) return false;
+      Q_ASSERT(frame.pieces.isEmpty() || frame.pieces.last()->blocks().end == expected.first);
+      frame.pieces.append(piece);
     }
-    // A previously visited leaf may have a height but no longer have lines.
-    for (int i = span.first; i < span.end; ++i)
-      if (!ensure(i)) {
-        cache.clear();
-        return false;
-      }
     if (style.factor && !span.first && tree.prefix(anchor) - anchorTop < -margin())
       return fill(0, margin(), viewport);
-    cache.retain(span);
-    top = tree.prefix(anchor) - anchorTop;
-    visible = span;
-    offsets.resize(span.end-span.first+1);
-    offsets[anchor-span.first] = anchorTop;
+    frame.top = tree.prefix(anchor) - anchorTop;
+    // Anchor-relative sums use measured heights, never estimates.
+    frame.offsets.resize(span.end-span.first+1);
+    frame.offsets[anchor-span.first] = anchorTop;
     for (int i = anchor-1; i >= span.first; --i)
-      offsets[i-span.first] = local(i+1) - cache.value(i)->height();
+      frame.offsets[i-span.first] = frame.local(i+1) - frame.piece(i)->height();
     for (int i = anchor; i < span.end; ++i)
-      offsets[i+1-span.first] = local(i) + cache.value(i)->height();
+      frame.offsets[i+1-span.first] = frame.local(i) + frame.piece(i)->height();
+    Q_ASSERT(frame.pieces.size()+1 == frame.offsets.size());
+    visible = std::move(frame);
+    ++publication;
+    cache.retain(span);
     // A sequence of synchronous cursor jumps can install many bands
     // before Qt delivers a paint. Retire auxiliary shapes with their leaves.
     if (style.retainRows) style.retainRows(blocks());
@@ -778,56 +802,56 @@ public:
     if (!current())
       return {};
     const int i = tree.forBlock(number);
-    if (!visible.contains(i))
+    if (!visible.span.contains(i))
       return {};
-    const auto leaf = cache.value(i);
+    const auto leaf = visible.piece(i);
     return {leaf->bounds(number).translated(0, local(i)), leaf->lines(number), leaf, leaf->canRewrap};
   }
   QRectF tableBounds(int first, int last) const {
     if (!current()) return {};
     const int a = tree.forBlock(first), z = tree.forBlock(last);
-    if (a < 0 || z < a || z < visible.first || a >= visible.end) return {};
-    const int i = qMax(a, visible.first);
-    const auto leaf = cache.value(i);
+    if (a < 0 || z < a || z < visible.span.first || a >= visible.span.end) return {};
+    const int i = qMax(a, visible.span.first);
+    const auto leaf = visible.piece(i);
     auto box = leaf->tableBounds(qMax(first,leaf->blocks().first)).translated(0,local(i));
     if (box.isEmpty() || a == z) return box;
     // Offscreen ends only need estimates. Every handle in the viewport
     // is placed from exact cell geometry below.
     if (i != a) box.setTop(local(i) - (tree.prefix(i)-tree.prefix(a)));
-    if (visible.contains(z))
-      box.setBottom(cache.value(z)->tableBounds(last).bottom()+local(z));
+    if (visible.span.contains(z))
+      box.setBottom(visible.piece(z)->tableBounds(last).bottom()+local(z));
     else
       box.setBottom(local(i)+tree.prefix(z+1)-tree.prefix(i));
     return box;
   }
   int hit(QPointF point, Qt::HitTestAccuracy accuracy = Qt::FuzzyHit) const {
-    if (!current())
+    if (!current() || visible.pieces.isEmpty())
       return -1;
-    const int i = visible.first + int(std::upper_bound(offsets.cbegin(), offsets.cend(), point.y()) -
-                                      offsets.cbegin()) - 1;
-    if (i < visible.first && visible.first < visible.end)
-      return cache.value(visible.first)->hit(point - QPointF(0, local(visible.first)), accuracy);
-    if (!visible.contains(i))
-      return accuracy == Qt::FuzzyHit && visible.end == tree.size() && i >= visible.end
+    const int i = visible.span.first + int(std::upper_bound(visible.offsets.cbegin(), visible.offsets.cend(), point.y()) -
+                                      visible.offsets.cbegin()) - 1;
+    if (i < visible.span.first && visible.span.first < visible.span.end)
+      return visible.piece(visible.span.first)->hit(point - QPointF(0, local(visible.span.first)), accuracy);
+    if (!visible.span.contains(i))
+      return accuracy == Qt::FuzzyHit && visible.span.end == tree.size() && i >= visible.span.end
           ? source->characterCount()-1 : -1;
-    const int pos = cache.value(i)->hit(point - QPointF(0, local(i)), accuracy);
+    const int pos = visible.piece(i)->hit(point - QPointF(0, local(i)), accuracy);
     // A line may extend above its block box after baseline alignment.
     // Resolve the boundary placeholder against the actual resident line.
-    if (visible.contains(i+1) && pos == cache.value(i+1)->position())
-      return cache.value(i+1)->hit(point - QPointF(0, local(i+1)), accuracy);
+    if (visible.span.contains(i+1) && pos == visible.piece(i+1)->position())
+      return visible.piece(i+1)->hit(point - QPointF(0, local(i+1)), accuracy);
     return pos;
   }
   void drawReadings(QPainter &painter, const QRectF &clip) const {
     if (!current()) return;
-    for (int i = visible.first; i < visible.end; ++i)
-      cache.value(i)->drawReadings(painter, {0, local(i)}, clip);
+    for (int i = visible.span.first; i < visible.span.end; ++i)
+      visible.piece(i)->drawReadings(painter, {0, local(i)}, clip);
   }
   void draw(QPainter *p, const QPalette &palette, const QRectF &clip,
             const QList<QAbstractTextDocumentLayout::Selection> &ranges = {}, int cursor = -1) const {
     if (!current())
       return;
-    for (int i = visible.first; i < visible.end; ++i)
-      cache.value(i)->draw(p, palette, {0, local(i)}, clip, ranges, cursor);
+    for (int i = visible.span.first; i < visible.span.end; ++i)
+      visible.piece(i)->draw(p, palette, {0, local(i)}, clip, ranges, cursor);
   }
 };
 } // namespace Rendering

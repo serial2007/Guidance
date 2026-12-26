@@ -299,6 +299,68 @@ static void boundedRuns() {
   }
 }
 
+static void retainedFrames(QApplication &app) {
+  const auto text = QStringLiteral("Row number 0123456789 中文 alpha beta gamma delta epsilon.\n").repeated(450);
+  for (bool locked : {false, true}) {
+    QTextEdit edit;
+    edit.setReadOnly(locked);
+    edit.setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+    edit.setFocusPolicy(Qt::NoFocus);
+    edit.resize(620, 340);
+    auto *doc = edit.document();
+    auto *layout = new Rendering::ViewportLayout(doc);
+    doc->setDocumentLayout(layout);
+    edit.setPlainText(text);
+    // The target row can be projected, but a later row of its frame cannot.
+    doc->findBlockByNumber(363).setVisible(false);
+    edit.show();
+    app.processEvents();
+    Rendering::Viewpoint surface(edit);
+    const auto good = doc->findBlockByNumber(215);
+    const auto bad = doc->findBlockByNumber(360);
+    check(surface.pin(good.position()+1, 50), "initial pin for retained frame");
+    const auto before = edit.viewport()->grab().toImage();
+    const auto cursor = edit.cursorRect(QTextCursor(good));
+    const auto span = layout->blocks();
+    const int scroll = layout->scroll();
+    check(!surface.pin(bad.position()+1, 50), "hidden row stops a partial frame");
+    check(layout->current() && layout->scroll() == scroll && layout->blocks().first == span.first &&
+          layout->blocks().end == span.end && surface.prepare().row(215) &&
+          edit.cursorRect(QTextCursor(good)) == cursor && surface.hit(cursor.center()).block() == good &&
+          before == edit.viewport()->grab().toImage(), "failed jump keeps published pixels and geometry");
+    edit.resize(310, 340);
+    check(surface.pin(doc->findBlockByNumber(110).position(), 50) &&
+          surface.prepare().row(110) && !surface.prepare().row(215), "valid jump and resize after a failed target");
+  }
+
+  // Inserting above the old frame shifts every suffix row by one.
+  // Its outstanding owner must keep its original line and block coordinates.
+  QTextDocument doc;
+  doc.setPlainText(text);
+  Rendering::ViewportFlow flow;
+  flow.bind(&doc, 620);
+  const auto block = doc.findBlockByNumber(215);
+  check(flow.cover(block.position(), 50, {0,340}), "hold a suffix row");
+  const auto held = flow.row(215);
+  check(held.owner && held.lines && held.owner->blocks().first == 215, "lease published row");
+  const auto box = held.lines->boundingRect();
+  const auto width = held.owner->width();
+  const auto insert = QStringLiteral("prefix\n");
+  QTextCursor(&doc).insertText(insert);
+  check(flow.changed(0, int(insert.size())) && block.blockNumber() == 216 &&
+        flow.cover(block.position(), 50, {0,340}), "rebase after successful splice");
+  const auto shifted = flow.row(216);
+  check(shifted.owner && shifted.lines && shifted.owner != held.owner && shifted.owner->blocks().first == 216 &&
+        shifted.lines->boundingRect() == box && held.owner->blocks().first == 215,
+        "published suffix must not rebase a held row");
+  flow.bind(&doc, 220);
+  check(flow.cover(block.position(), 50, {0,340}) && flow.row(216).owner &&
+        flow.row(216).owner != shifted.owner &&
+        held.owner->width() == width && held.lines->boundingRect() == box &&
+        shifted.owner->width() == width && shifted.lines->boundingRect() == box,
+        "reflow must not overwrite either held projection");
+}
+
 static void independentLayout(QApplication &app) {
   QTextEdit edit;
   edit.resize(640, 430);
@@ -468,6 +530,7 @@ int run(int argc, char **argv) {
   boundedRuns();
   boundedTable();
   independentLayout(app);
+  retainedFrames(app);
   readingFrames(app);
   using View = Rendering::viewpoint;
   using P = View::Precision;

@@ -247,7 +247,6 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     const auto previous = documentSize();
     width = nextWidth;
     height = nextHeight;
-    ready = true;
     const int pos = flow.hit({0, 0});
     anchorUnits = document()->characterCount()-1;
     anchor.offset = -1;
@@ -267,6 +266,8 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
       anchorRevision = block.revision();
       anchorY = qRound(row.box.top()+line.y());
     }
+    Q_ASSERT(installedRows.size() == installed.end-installed.first && flow.publishedFrame());
+    ready = true;
     if (documentSize() != previous)
       emit documentSizeChanged(documentSize());
     if (partial && damage.isValid() && previous.width() == width)
@@ -289,6 +290,7 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
       return false;
     QScopedValueRollback<bool> guard(publishing, true);
     ++generation;
+    const auto previous = size == viewport && current() ? flow.publishedFrame() : 0;
     ready = false;
     viewport = size;
     flow.bind(document(), size.width());
@@ -296,7 +298,14 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     const Band band{0, double(size.height())};
     // A later slice can supply a larger measured maximum. Reconcile the
     // same viewport before publication, without ever scanning hidden rows.
-    if (!prepare(band) || (columns != flow.columnEpoch() && !prepare(band)) || !install(requestedScroll)) {
+    if (!prepare(band) || (columns != flow.columnEpoch() && !prepare(band))) {
+      // An unavailable target does not invalidate the displayed band.
+      // Never revive a frame across an edit, resize or column change.
+      ready = previous && previous == flow.publishedFrame() && columns == flow.columnEpoch();
+      if (!ready) release();
+      return false;
+    }
+    if (!install(requestedScroll)) {
       release();
       return false;
     }
