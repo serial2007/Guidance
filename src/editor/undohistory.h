@@ -758,7 +758,7 @@ public:
     return value && target && *value == target;
   }
   std::function<bool(const Frozen &)> canRejoin;
-  std::function<void()> rejoined;
+  std::function<void(const Frozen &)> rejoined;
   std::function<std::optional<Version>(const Frozen &)> resolveCheckpoint;
   std::function<void(const Version &)> restored;
   // Only the commands travel with an entry. The live document, timer and
@@ -1239,7 +1239,7 @@ public:
       }
     }
     if (rejoin)
-      rejoined();
+      rejoined(std::get<Frozen>(*state.serialized));
     else if (version && restored)
       restored(*version);
     else if (replay && projectionReplayed)

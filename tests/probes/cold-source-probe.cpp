@@ -242,6 +242,127 @@ static void savedSourceStructure(QApplication &app, QTemporaryDir &root) {
   check(window.close(), "close source structure fixture");
 }
 
+static void sourceFenceSwitch(QApplication &app, QTemporaryDir &root) {
+  const auto wrap = preferences().value("codeWrap");
+  preferences().setValue("codeWrap", "scroll");
+  const auto head = QStringLiteral("Start here.\n\n");
+  const auto tail = QStringLiteral("\n\n# Fixed\n\n") +
+      QStringLiteral("Repeated **untouched** paragraph.\n\n").repeated(320) + "Last line.";
+  const auto plain = QStringLiteral("Plain paragraph.");
+  const auto fence = QStringLiteral("```cpp\nint x = 1;\nint y = 2;\nreturn x+y;\n```");
+  enum class Change { Insert, Remove, EditCode, EditPlain, Unclosed };
+  for (const auto change : {Change::Insert, Change::Remove, Change::EditCode, Change::EditPlain, Change::Unclosed}) {
+    const bool remove = change == Change::Remove || change == Change::EditPlain;
+    const bool edit = change == Change::EditCode || change == Change::EditPlain;
+    const bool open = change == Change::Unclosed;
+    const auto before = remove ? fence : plain;
+    const auto after = remove ? plain : open ? fence.chopped(4) : fence;
+    const auto file = root.filePath(QString("fence-switch-%1.md").arg(int(change)));
+    check(MdStore::writeBytes(file, (head+before+tail).toUtf8()), "write fence switch fixture");
+    NotebookWindow window(root.path(), file);
+    check(window.start(), "open fence switch fixture");
+    window.resize(1100, 740);
+    window.show();
+    QApplication::setActiveWindow(&window);
+    app.processEvents();
+    auto *editor = findEditor(window);
+    auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
+    auto *source = window.findChild<QMarkdownTextEdit *>();
+    check(editor && page && source && !editor->inSource(), "fence switch views");
+    auto *original = page->document();
+    const bool windowed = page->viewpoint().windowed();
+    editor->showSource(true);
+    app.processEvents();
+    source->setFocus();
+    QTextCursor cursor(source->document());
+    cursor.setPosition(head.size());
+    cursor.setPosition(head.size()+before.size(), QTextCursor::KeepAnchor);
+    editor->setEditingCursor(cursor);
+    source->insertPlainText(after);
+    const int position = int(head.size()+(remove ? 0 : after.indexOf("int x"))+4);
+    cursor.setPosition(position);
+    editor->setEditingCursor(cursor);
+    app.processEvents();
+    auto localized = [&](auto operation, const char *reason) {
+      LayoutTrace::Sample work;
+      QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+      work.event.start();
+      operation();
+      app.processEvents();
+      if (windowed && !open)
+        check(page->document() == original && !work.parse && !work.clones && !work.navigationBuilds &&
+              !work.fullTexts && !work.fullFragments && !work.partitions && !work.sourceResets &&
+              work.grids < 64, reason);
+    };
+    localized([&] { editor->showSource(false); }, "closed fence rebuilt the document");
+    check(!editor->inSource(), "fence switch refused");
+    auto verify = [&](bool code, bool crossesHeading) {
+      auto *doc = page->document();
+      const auto first = doc->find("int x = 1;"), last = doc->find("return x+y;"), fixed = doc->find("Fixed");
+      check(!fixed.isNull() && (crossesHeading ? Markdown::code(fixed.block())
+                                              : fixed.blockFormat().headingLevel() == 1),
+            "fence boundary did not match the following heading");
+      check(doc->find(plain).isNull() == code && (code
+            ? !first.isNull() && !last.isNull() && Markdown::sameCodeBlock(first.block(), last.block()) &&
+              first.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage) == "cpp"
+            : first.isNull() && last.isNull()), "incorrect projected code block");
+    };
+    verify(!remove, open);
+    check(page->textCursor().positionInBlock() == 4 &&
+          page->textCursor().block().text() == (remove ? plain : QStringLiteral("int x = 1;")),
+          "fence switch moved the caret");
+    auto expected = head+after+tail;
+    if (edit) {
+      localized([&] { editor->showSource(true); }, "return to fence source rebuilt the document");
+      check(source->toPlainText() == expected && source->textCursor().position() == position,
+            "fence source round trip moved the caret");
+      localized([&] { editor->showSource(false); }, "second fence switch rebuilt the document");
+      page->setFocus();
+      const auto insertion = QStringLiteral("测试");
+      expected.insert(position, insertion);
+      localized([&] {
+        QInputMethodEvent preedit("ce", {});
+        QApplication::sendEvent(page, &preedit);
+        QInputMethodEvent commit;
+        commit.setCommitString(insertion);
+        QApplication::sendEvent(page, &commit);
+      }, "IME after fence switch rebuilt the document");
+      auto committed = [&] {
+        const auto caret = page->textCursor();
+        check(caret.positionInBlock() == 6 && caret.block().text().mid(4, 2) == insertion &&
+              Markdown::code(caret.block()) == !remove, "fence IME lost text, code style or caret");
+      };
+      committed();
+      localized([&] { QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier); },
+                "fence IME undo rebuilt the document");
+      verify(!remove, false);
+      localized([&] { QTest::keyClick(page, Qt::Key_Y, Qt::ControlModifier); },
+                "fence IME redo rebuilt the document");
+      committed();
+      localized([&] { editor->showSource(true); }, "fence IME history rebuilt the source");
+    } else if (!open) {
+      page->setFocus();
+      QTest::keyClick(page, Qt::Key_Z, Qt::ControlModifier);
+      app.processEvents();
+      verify(remove, false);
+      QTest::keyClick(page, Qt::Key_Y, Qt::ControlModifier);
+      app.processEvents();
+      verify(!remove, false);
+    }
+    if (!edit) {
+      editor->showSource(true);
+      app.processEvents();
+    }
+    check(source->toPlainText() == expected, "fence history changed the source");
+    editor->fileActions().save->trigger();
+    QByteArray bytes;
+    check(MdStore::readBytes(file, bytes) && bytes == expected.toUtf8(), "fence switch changed bytes");
+    check(window.close(), "close fence switch fixture");
+  }
+  if (wrap.isValid()) preferences().setValue("codeWrap", wrap);
+  else preferences().remove("codeWrap");
+}
+
 static void savedHistory(QApplication &app, QTemporaryDir &root, bool code, bool visited = false) {
   const auto file = root.filePath(code ? "saved-source.md" : visited ? "visited-body.md" : "saved-body.md");
   const auto original = QStringLiteral("Alpha first\r\n\r\n") +
@@ -353,6 +474,7 @@ int run(int argc, char **argv) {
   saveBeforeSource(app, root);
   saveBeforeReturn(app, root);
   savedSourceStructure(app, root);
+  sourceFenceSwitch(app, root);
   savedHistory(app, root, false);
   savedHistory(app, root, false, true);
   savedHistory(app, root, true);

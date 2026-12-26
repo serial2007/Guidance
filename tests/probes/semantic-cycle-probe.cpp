@@ -109,7 +109,7 @@ int run(int argc, char **argv) {
 
   // A physical code row contains literal Markdown punctuation. Qt's IME
   // can report the whole row plus the LF even for a four-character edit.
-  for (bool raw : {false, true}) {
+  for (bool replay : {false, true}) for (bool raw : {false, true}) {
     open(md);
     if (raw) editor->showSource(true);
     const int marker = int((raw ? md : plain).indexOf("4142"));
@@ -133,7 +133,19 @@ int run(int argc, char **argv) {
     check(!saved.parse && !saved.clones && !saved.navigationBuilds,
           "one code-line save rebuilt the complete document");
     check(!switched.parse && !switched.partitions && !switched.clones, "code view switch reparsed the document");
-    const int token = int((raw ? rendered : edited).indexOf("x[0]"));
+    if (replay) {
+      // The same serialized version must regain its line correspondence
+      // after a history round trip, even with both views materialized.
+      const auto history = measure([&] {
+        editor->showSource(raw);
+        check(editor->stepHistory(false) && editor->currentMarkdown() == md &&
+              editor->stepHistory(true) && editor->currentMarkdown() == edited &&
+              !editor->hasPendingEdits(), "saved code input undo/redo");
+      });
+      check(!history.parse && !history.clones && !history.navigationBuilds && !history.sourceResets,
+            "replaying the saved code line rebuilt the document");
+    }
+    const int token = int((editor->inSource() ? edited : rendered).indexOf("x[0]"));
     position(token + 4, token);
     const auto disk = QString(edited).replace("555550", "6666");
     const auto refresh = measure([&] { editor->reloadView(disk, {}, {}, true); });
@@ -141,7 +153,7 @@ int run(int argc, char **argv) {
           editor->editingCursor().anchor() == token + 4 && editor->editingCursor().position() == token &&
           source->toPlainText() == disk && page->toPlainText() == QString(rendered).replace("555550", "6666"),
           "external code-line edit disturbed the selection or rebuilt the document");
-    if (!raw) editor->showSource(false);
+    if (editor->inSource()) editor->showSource(false);
   }
 
   open(md);

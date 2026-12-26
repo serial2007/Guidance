@@ -15,6 +15,7 @@
 #include <optional>
 
 namespace Logical {
+struct FrozenDraft;
 // A pair identifies occurrences by rank, never by a search for equal text.
 // Qt tracks the current prefix lengths on both sides. An edit inside one
 // paragraph therefore does not move any other entry of this index.
@@ -138,6 +139,12 @@ private:
     int peerRevision;
   };
   std::optional<Parked> parked;
+  struct SectionEndpoint {
+    std::weak_ptr<const FrozenDraft> checkpoint;
+    SourceFormat::Origins spelling;
+    bool away = false;
+  };
+  std::optional<SectionEndpoint> endpoint;
   // An unpaired edit may make the current ranks unusable, but cannot
   // mutate them. Keep them for a proven undo to the paired baseline.
   void suspend() { suspended = ready; ready = false; accept(); }
@@ -158,7 +165,36 @@ private:
     return start;
   }
 public:
-  void invalidate() { suspended = ready = false; parked.reset(); preparedSource.reset(); accept(); }
+  void invalidate() {
+    suspended = ready = false;
+    parked.reset();
+    endpoint.reset();
+    preparedSource.reset();
+    accept();
+  }
+  // Keep at most the last projection. Its exact source peer and input
+  // epoch are checked by the history owner before it can become live.
+  void rememberSection(const std::shared_ptr<const FrozenDraft> &value,
+                       const SourceFormat::Origins &spelling) {
+    endpoint = SectionEndpoint{value, spelling};
+  }
+  bool leaveSection(const std::shared_ptr<const FrozenDraft> &value) {
+    if (!value || !endpoint || endpoint->checkpoint.lock() != value ||
+        (!ready && !suspended) || parked || !source.current()) return false;
+    if (ready) suspend();
+    endpoint->away = true;
+    return true;
+  }
+  bool returningTo(const std::shared_ptr<const FrozenDraft> &value,
+                   QTextDocument *rich, QTextDocument *raw) const {
+    return endpoint && endpoint->away && value && endpoint->checkpoint.lock() == value &&
+           body.doc == rich && source.doc == raw && source.current();
+  }
+  SourceFormat::Origins returnSection() {
+    Q_ASSERT(endpoint && endpoint->away);
+    endpoint->away = false;
+    return endpoint->spelling;
+  }
   bool holdBaseline(bool raw, const QString &snapshot, const QString &visible) {
     if (parked || (!ready && !suspended)) return false;
     const auto &peer = side(!raw);
@@ -185,7 +221,8 @@ public:
     return std::move(state->visible);
   }
   bool restoreBaseline(QTextDocument *rich, QTextDocument *raw, const QString &baseline) {
-    if (parked || (!ready && !suspended) || body.doc != rich || !body.current()) return false;
+    if (parked || (endpoint && endpoint->away) || (!ready && !suspended) ||
+        body.doc != rich || !body.current()) return false;
     if (preparedSource) {
       if (raw || preparedSource->constData() != baseline.constData() ||
           preparedSource->size() != baseline.size()) return false;

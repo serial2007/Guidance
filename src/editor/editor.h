@@ -2876,19 +2876,23 @@ private:
       draft.accept();
     }
     if (defer) {
-      pendingSection = std::move(frozen);
+      if (!pendingSection) draft.rememberSection(frozen, *sectionSpelling);
+      beginSection(std::move(frozen));
       page->history.markSerialized(pendingSection);
       sourceHistory.markSerialized(pendingSection);
-      uneditedBody = page->history.deferredBaseline();
-      uneditedOrigins = page->history.origins;
-      // Identity by length is sufficient to collect subsequent body edits.
-      // The deferred undo mirror supplies the text only on a body export.
-      bodyBasis.reset();
-      bodyBaseline.reset({}, {});
-      bodyBaseline.visible.runs = {{0, 0, doc->characterCount()-1}};
-      projectedDraft = true;
     }
     return true;
+  }
+  void beginSection(Frozen target) {
+    pendingSection = std::move(target);
+    uneditedBody = page->history.deferredBaseline();
+    uneditedOrigins = page->history.origins;
+    // Identity by length suffices for subsequent body input. Materialize
+    // the deferred undo mirror only when a real export requires it.
+    bodyBasis.reset();
+    bodyBaseline.reset({}, {});
+    bodyBaseline.visible.runs = {{0, 0, page->document()->characterCount()-1}};
+    projectedDraft = true;
   }
   // Both Qt views are drafts until an explicit serialization boundary.
   // Mirror only a verified literal replacement. No committed version or
@@ -6573,15 +6577,21 @@ public:
     sourceHistory.restoreInput = [this](const auto &runs) { sourceEdits.runs = runs; };
     page->history.resolveCheckpoint = sourceHistory.resolveCheckpoint = materialize;
     page->history.canRejoin = sourceHistory.canRejoin = [this](const Frozen &target) {
-      return !loading && projectedDraft && pendingSection == target && sectionSpelling &&
-             bodyLoaded && sourceLoaded && !sourceChanged &&
-             (inSource() ? page->history : sourceHistory).atCheckpoint(target);
+      if (loading || !bodyLoaded || !sourceLoaded || sourceChanged ||
+          !(inSource() ? page->history : sourceHistory).atCheckpoint(target)) return false;
+      if (projectedDraft) return pendingSection == target && sectionSpelling.has_value();
+      return !inSource() && !pendingSection && sameSnapshot(target->origins.text, markdown) &&
+             draft.returningTo(target, page->document(), source->document());
     };
-    page->history.rejoined = sourceHistory.rejoined = [this] {
+    page->history.rejoined = sourceHistory.rejoined = [this](const Frozen &target) {
       // The active side just replayed the exact partner of the hidden
       // checkpoint. Neither side is saved. Keep both original input grants
       // and the frozen section instead of publishing an intermediate file.
       pairedHistory = {};
+      if (!pendingSection) {
+        sectionSpelling = draft.returnSection();
+        beginSection(target);
+      }
       if (!draft.restoreBaseline(page->document(), source->document(), markdown))
         draft.invalidate();
       contentDirty = true;
@@ -6641,17 +6651,26 @@ public:
           (inSource() || sourceMatchesSnapshot);
       const bool same = sameSnapshot(saved.text(), markdown) && sameSnapshot(saved.rich(), html);
       const bool held = draft.holding();
+      // An undo of the projection itself returns to the previous body.
+      // Preserve the inactive unsaved source for redo, without granting
+      // its row pairs to this earlier body or treating it as saved.
+      const bool leftSection = !inSource() && same && projectedDraft && pendingSection &&
+          sectionSpelling && sameSnapshot(pendingSection->origins.text, markdown) &&
+          page->document()->characterCount()-1 == sectionSpelling->text.size() &&
+          sourceHistory.atCheckpoint(pendingSection) && draft.leaveSection(pendingSection);
       std::optional<QString> resumed;
+      if (leftSection) resumed = sectionSpelling->text;
       if (serialized && held && saved.rich().isEmpty() && baselineHtml.isEmpty() &&
           sameSnapshot(saved.text(), baselineMarkdown) && sameSnapshot(saved.text(), sourceBaseline))
         resumed = draft.resumeBaseline(inSource(), page->document(), raw, saved.text());
-      const bool paired = resumed || (!held && atPair && same &&
+      const bool paired = (!leftSection && resumed) || (!held && atPair && same &&
           draft.restoreBaseline(page->document(), raw, markdown));
       if (!held && atPair && !same && html.isEmpty() && baselineHtml.isEmpty() && bodyBasis->rich().isEmpty())
         draft.holdBaseline(inSource(), markdown, bodyBaseline.visible.text);
       pendingSection.reset();
       sectionSpelling.reset();
       if (paired) sourceMatchesSnapshot = true;
+      else if (leftSection) sourceMatchesSnapshot = false;
       else if (!serialized || !draft.holding()) draft.invalidate();
       projectedDraft = false;
       if (inSource())
@@ -7310,10 +7329,15 @@ private:
   }
 
   static QString encodeCellText(const QTextTableCell &cell, const QTextDocument *doc, int at,
-                                QStringView value) {
+                                QStringView value, bool styledLiteral = false) {
     // GFM cells occupy one physical row. Preserve both real paragraphs
     // and soft breaks, and keep pasted literal syntax out of the lexer.
     // The candidate still has to reproduce the edited text and styles.
+    int left = 0, right = int(value.size());
+    if (styledLiteral) {
+      while (left < right && value.at(left) == u' ') ++left;
+      while (right > left && value.at(right-1) == u' ') --right;
+    }
     QString safe;
     for (int i = 0; i < value.size(); ++i) {
       const QChar ch = value.at(i);
@@ -7325,6 +7349,12 @@ private:
       // tabs from the parser's trimming of Markdown cell padding.
       else if (original.isSpace() && original != u' ')
         safe += "&#" + QString::number(original.unicode()) + ";";
+      // The normal writer and literal source splice have already failed
+      // before this last, styled-fragment fallback. Markdown can treat
+      // backslash escapes next to ruby as the end of an emphasis span.
+      else if (styledLiteral && (i < left || i >= right ||
+                                 QStringView(u"\\|~_*`").contains(ch)))
+        safe += "&#" + QString::number(ch.unicode()) + ";";
       // A text diff can split one cell around a surviving word. Only
       // the actual cell edges need protection from GFM padding removal.
       else if (ch == u' ' && (at+i == cell.firstPosition() ||
@@ -7368,7 +7398,7 @@ private:
         // Let the normal writer choose the style and keep it around the
         // literal payload. The temporary token never reaches the source.
         if (protect && !Markdown::special(format) && !format.hasProperty(Ruby::Reading)) {
-          const auto safe = encodeCellText(cell, block.document(), frag.position(), value);
+          const auto safe = encodeCellText(cell, block.document(), frag.position(), value, true);
           if (safe != value) {
             value = marker + QString::number(literals.size()) + marker;
             literals.append(safe);

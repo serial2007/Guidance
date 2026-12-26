@@ -227,6 +227,37 @@ int run(int argc, char **argv) {
         "a nonbreaking space reopened as an ordinary space");
   replace(table(), 1, 1, 0, QString(QChar::Nbsp), " ");
   save(asciiSpace);
+  // A decoded entity occupies one UTF-16 unit on screen. Inserting after
+  // it must keep its complete source spelling inside the emphasis run.
+  const auto trailing = QString(cell).replace("abc", "**a&#32;**");
+  open(trailing);
+  editor->setEditingCursor(table()->cellAt(1, 1).lastCursorPosition());
+  QTest::keyClick(page, Qt::Key_A);
+  app.processEvents();
+  check(editor->stepHistory(false) && editor->stepHistory(true), "replay after a styled entity");
+  const auto appended = QString(trailing).replace("&#32;", "&#32;a");
+  save(appended);
+  open(appended);
+  const auto end = table()->cellAt(1, 1).lastCursorPosition();
+  check(end.block().text() == "a a" && end.charFormat().fontWeight() >= QFont::Bold,
+        "typing after a styled numeric entity left the original run");
+  // Both a named character and a supplementary character can have one
+  // spelling in the source but a different number of UTF-16 units on screen.
+  for (const auto &entity : {QStringLiteral("&copy;"), QStringLiteral("&#x1f680;")}) {
+    const auto middle = QString(cell).replace("abc", "**" + entity + "**");
+    open(middle);
+    const auto glyph = entity == "&copy;" ? QStringLiteral("©") : QStringLiteral("🚀");
+    auto cursor = table()->cellAt(1, 1).lastCursorPosition();
+    check(cursor.block().text() == glyph && cursor.charFormat().fontWeight() >= QFont::Bold,
+          "entity lost its glyph or emphasis");
+    editor->setEditingCursor(cursor);
+    QTest::keyClick(page, Qt::Key_M);
+    app.processEvents();
+    save(QString(middle).replace(entity, entity + "m"));
+  }
+  open(QString(cell).replace("abc", "&#38;#160; &#38;lt; `&amp;`"));
+  check(table()->cellAt(1, 1).firstCursorPosition().block().text() == "&#160; &lt; &amp;",
+        "entity nesting or code text was decoded twice");
   open(blankGrid);
   grid = table(5);
   for (int row : {1, 2})
