@@ -393,7 +393,9 @@ private:
   static bool sameSnapshot(const QString &a, const QString &b) {
     return a.size() == b.size() && a.constData() == b.constData();
   }
-  void prepareSource(const QString &text) {
+  // Entry changes retire the previous source surface even when the new
+  // entry never requests source mode. Saved entry stacks travel separately.
+  void releaseSourceView() {
     Q_ASSERT(loading && !sourceVisited);
     sourceHistory.detach();
     sourceHighlightTimer.stop();
@@ -403,8 +405,12 @@ private:
     source->outlineIndex.clear();
     if (!source->document()->isEmpty())
       source->setPlainText({});
+    sourceEdits = {};
     cachedSourceHeadings.reset();
     outlinePair->ready = false;
+  }
+  void prepareSource(const QString &text) {
+    releaseSourceView();
     indexedSource = std::make_unique<Logical::SemanticLines>();
     indexedSource->reset(text);
     indexedOutline.reset(*indexedSource);
@@ -9239,9 +9245,13 @@ public:
       showSourceText(markdown);
       updateOutline();
       startSourceWindow();
-    } else if (markdown.size() >= WritingPage::windowThreshold && !sourceLoaded && page->wantsWindow()) {
-      prepareSource(markdown);
-      prepareDraft();
+    } else if (!sourceLoaded) {
+      if (markdown.size() >= WritingPage::windowThreshold && page->wantsWindow()) {
+        prepareSource(markdown);
+        prepareDraft();
+      } else {
+        releaseSourceView();
+      }
     }
     progress.set(3);
     finishLoad();

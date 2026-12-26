@@ -1033,6 +1033,8 @@ public:
       disconnect(doc, nullptr, this, nullptr);
     cleanup.stop();
     doc.clear();
+    past.clear();
+    future.clear();
     mirror.reset();
     pending.reset();
     inputEpoch = std::make_shared<InputEpoch>();
@@ -1045,8 +1047,6 @@ public:
             std::unique_ptr<Logical::SemanticLines> prepared = {}) {
     detach();
     doc = document;
-    past.clear();
-    future.clear();
     setResizing(false);
     doc->clearUndoRedoStacks();
     if (plainText) {

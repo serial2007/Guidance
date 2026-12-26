@@ -235,6 +235,48 @@ int run(int argc, char **argv) {
       step(true, want);
     }
   }
+  // Edits are applied in descending source order. The paired view must
+  // undo and redo the three distinct rows as one operation in either direction.
+  for (bool editSource : {true, false}) {
+    body = "North wind.\n\n" + line.repeated(72) + "Middle point.\n\n" + line.repeated(72) + "South coast.";
+    load();
+    const auto initial = page->toPlainText();
+    editor->showSource(true);
+    app.processEvents();
+    if (!editSource) {
+      editor->showSource(false);
+      app.processEvents();
+    }
+    auto expected = body, visible = initial;
+    auto append = [&](const QString &word, const QString &suffix) {
+      auto *doc = editSource ? source->document() : page->document();
+      auto c = doc->find(word);
+      if (c.isNull())
+        qFatal("missing disjoint edit target");
+      c.clearSelection();
+      editor->setEditingCursor(c);
+      if (editSource)
+        source->insertPlainText(suffix);
+      else
+        page->insertPlainText(suffix);
+      app.processEvents();
+      expected.insert(expected.indexOf(word) + word.size(), suffix);
+      visible.insert(visible.indexOf(word) + word.size(), suffix);
+    };
+    append("South", "ern");
+    append("North", "ern");
+    append("Middle", "most");
+    auto paired = [&] { return editSource ? page->toPlainText() : source->toPlainText(); };
+    editor->showSource(!editSource);
+    app.processEvents();
+    equal("three paired edits", paired(), editSource ? visible : expected);
+    save(expected);
+    step(false, body);
+    equal("paired undo", paired(), editSource ? initial : body);
+    step(true, expected);
+    equal("paired redo", paired(), editSource ? visible : expected);
+  }
+
   // Promoting two distant paragraphs can consume a different number of
   // generated blank rows on every side. Compare every block, including
   // the empty ones, with a fresh open in each direction.
