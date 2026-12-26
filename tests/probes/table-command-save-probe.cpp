@@ -139,8 +139,8 @@ int run(int argc, char **argv) {
       }
       const auto raw = page->document()->toRawText();
       const auto version = editor->fileVersion();
-      check(bool(version) && !editor->hasPendingEdits(), "commit refused");
-      const auto bytes = version->encode(QStringConverter::Utf8, false);
+      check(!editor->hasPendingEdits(), "table command still pending after save");
+      const auto bytes = version.encode(QStringConverter::Utf8, false);
       const auto before = command.marker=="BEFORE" ? QString(prefix).replace("BEFORE","BEFOREQ") : prefix;
       const auto after = command.marker=="AFTER" ? QString(suffix).replace("AFTER","AFTERQ") : suffix;
       check(bytes && bytes->bytes().startsWith(before.toUtf8()), "preceding source changed");

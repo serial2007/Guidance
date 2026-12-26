@@ -392,10 +392,22 @@ std::optional<OriginRuns::Gap> OriginRuns::gapAt(int at, int originalLength) con
 
 bool OriginRuns::describe(Gap g, int originalLength, Writeback writing) {
   const auto actual = gapAt(g.start, originalLength);
-  if (g.revision.lock() != root.node || !actual || actual->start != g.start || actual->length != g.length || g.length <= 0 ||
+  if (g.revision.lock() != root.node || !actual || actual->start != g.start || actual->length != g.length || (!g.length && !g.removed) ||
       actual->before != g.before || actual->removed != g.removed || writing.body != g.before ||
       writing.consumed != g.removed || writing.units != g.length ||
       writing.first < 0 || writing.last < writing.first || !writing.source.isValidUtf16()) return false;
+  if (!g.length) {
+    // A deletion spells an empty input. Its right seam is the surviving
+    // source unit, and therefore travels with that unit through rebasing.
+    const auto next = lookup(root, g.start);
+    if (!next || !next->retained() || next->original != g.before+g.removed || next->writing) return false;
+    auto seam = *next;
+    seam.slice(0, 1);
+    writing.source = ownedText(std::move(writing.source));
+    seam.writing = std::make_shared<const Writeback>(std::move(writing));
+    root = join(join(clip(root, g.start, true), leaf({seam})), clip(root, g.start+1, false));
+    return true;
+  }
   auto value = text(g.start, g.length);
   if (!value) return false;
   writing.source = ownedText(std::move(writing.source));
@@ -406,16 +418,31 @@ bool OriginRuns::describe(Gap g, int originalLength, Writeback writing) {
 const OriginRuns::Writeback *OriginRuns::description(Gap g) const {
   if (g.revision.lock() != root.node) return nullptr;
   const auto r = lookup(root, g.start);
-  if (!r || r->start != g.start || r->length != g.length || r->original || !r->writing) return nullptr;
+  if (!r || r->start != g.start || !r->writing) return nullptr;
+  if (g.length ? r->retained() || r->length != g.length || r->original
+               : !r->retained() || r->original != g.before+g.removed) return nullptr;
   const auto &w = *r->writing;
   return w.body == g.before && w.consumed == g.removed && w.units == g.length ? &w : nullptr;
+}
+
+bool OriginRuns::annotate(int position, int original, Writeback writing) {
+  const auto owner = lookup(root, position);
+  if (!owner || !owner->retained() || owner->original+position-owner->start != original ||
+      writing.units || writing.consumed || writing.body != original || writing.first < 0 ||
+      writing.last < writing.first || !writing.source.isValidUtf16()) return false;
+  auto unit = *owner;
+  unit.slice(position-unit.start, 1);
+  writing.source = ownedText(std::move(writing.source));
+  unit.writing = std::make_shared<const Writeback>(std::move(writing));
+  root = join(join(clip(root, position, true), leaf({unit})), clip(root, position+1, false));
+  return true;
 }
 
 bool OriginRuns::intact(int length) const {
   if (!length) return true;
   if (!root.node || root.node->originals != 1) return false;
   const auto r = containing(0);
-  return !r.original && r.length == length;
+  return !r.original && r.length == length && !edge(root, false).writing;
 }
 OriginRuns::Iterator::Iterator(Tree tree, bool all) : includeInput(all) {
   if (tree.node) path.append(Level{tree, 0});
@@ -605,7 +632,8 @@ QString formatTable(const QList<QStringList> &rows, const QString &alignment,
 
 QString transform(const QString &text, bool formulas, const Columns &alignments,
                   int first, int last, const QString &marker, const QString &lineBreak = {},
-                  QList<TableRows> *tables = nullptr, BlockSources *index = nullptr) {
+                  QList<TableRows> *tables = nullptr, BlockSources *index = nullptr,
+                  Columns *columns = nullptr) {
   const bool tabs = !marker.isEmpty() && text.contains('\t');
   const auto tab = tabToken(marker);
   const bool tasks = !marker.isEmpty() && text.contains('[');
@@ -847,6 +875,9 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       ++i;
       while (i < last && !row(lines[i+1]).isEmpty())
         output << parserRow(lines[++i]);
+      const bool joins = columns && i < last && QStringView(lines[i+1]) == tableContinuation;
+      if (columns) columns->append({alignment, 0, joins});
+      if (joins) ++i;
       continue;
     }
     if (table < alignments.size() && alignments[table].alignment.size() == alignment.size()) {
@@ -876,8 +907,11 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
     }
     if (tables)
       tables->append({firstRow, int(rows.size()), int(header.size())});
-    else
+    else {
       output << formatTable(rows, alignment, indent);
+      if (table <= alignments.size() && alignments.at(table-1).joinsNext)
+        output << tableContinuation.toString();
+    }
   }
   return tables ? QString() : output.join('\n');
 }
@@ -1119,7 +1153,7 @@ QString format(const QString &text, bool formulas, const Columns &alignments,
   return transform(text, formulas, alignments, first, last, {});
 }
 
-QString prepareTables(const QString &text, const QString &marker, const QString &lineBreak) {
-  return transform(text, false, {}, 0, -1, marker, lineBreak);
+QString prepareTables(const QString &text, const QString &marker, const QString &lineBreak, Columns *columns) {
+  return transform(text, false, {}, 0, -1, marker, lineBreak, nullptr, nullptr, columns);
 }
 }

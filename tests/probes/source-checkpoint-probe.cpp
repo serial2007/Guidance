@@ -60,9 +60,7 @@ int run(int argc, char **argv) {
   };
   auto save = [&](const QString &expected) {
     auto v = editor->fileVersion();
-    if (!v)
-      qFatal("fileVersion refused");
-    equal("fileVersion", v->text(), expected);
+    equal("fileVersion", v.text(), expected);
   };
   auto rawEdit = [&](const QString &before, int pos, int n, const QString &after) {
     editor->showSource(true);

@@ -6,6 +6,99 @@
 namespace list_marker_product_probe {
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
 static QAction*findAction(QObject*root,const QString&text){for(auto*a:root->findChildren<QAction*>())if(a->text()==text)return a;return nullptr;}
+static void taskWriteback(QApplication &app, Editor *editor, WritingPage *page, QToolButton *button) {
+  using Mark = QTextBlockFormat::MarkerType;
+  enum class Input { Mouse, Button, Space };
+  auto open = [&](const QString &text, int row) {
+    editor->loadFile(text, {});
+    page->setFocus();
+    editor->setEditingCursor(QTextCursor(page->document()->findBlockByNumber(row)));
+    app.processEvents();
+  };
+  auto toggle = [&](Input input, int row, Mark expected) {
+    const auto b = page->document()->findBlockByNumber(row);
+    if (input == Input::Mouse) {
+      const auto box = page->cursorRect(QTextCursor(b)).center() - QPoint(10, 0);
+      req(page->viewport()->rect().contains(box), "task must be visible for a mouse click");
+      QTest::mouseClick(page->viewport(), Qt::LeftButton, Qt::NoModifier, box);
+    } else if (input == Input::Button) {
+      button->click();
+    } else {
+      button->setFocus();
+      QTest::keyClick(button, Qt::Key_Space);
+    }
+    app.processEvents();
+    req(b.blockFormat().marker() == expected, "task gesture changed the wrong marker");
+  };
+  auto save = [&](const QString &expected, const char *operation) {
+    LayoutTrace::Sample work;
+    QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+    const auto version = editor->fileVersion();
+    req(!editor->hasPendingEdits(), "task change still pending after save");
+    const auto bytes = version.encode(QStringConverter::Utf8, false);
+    if (!bytes || bytes->bytes() != expected.toUtf8() || work.clones || work.parse)
+      qWarning() << operation << "clones" << work.clones << "parse ns" << work.parse
+                 << "expected" << expected.toUtf8().left(160)
+                 << "actual" << (bytes ? bytes->bytes().left(160) : QByteArray());
+    req(bytes && bytes->bytes() == expected.toUtf8(), operation);
+    req(!work.clones && !work.parse, "task marker save rebuilt the document");
+  };
+  auto replay = [&](bool redo) {
+    QTest::keyClick(page, redo ? Qt::Key_Y : Qt::Key_Z, Qt::ControlModifier);
+    app.processEvents();
+  };
+  // The marker occupies no visible text units. Neither the following line
+  // ending nor the neighbouring marker is part of a checkbox operation.
+  for (auto input : {Input::Mouse, Input::Button, Input::Space}) {
+    for (bool empty : {false, true}) {
+      const auto original = empty ? QStringLiteral("- [ ] first\r\n- [ ] \n- [X] last\r\n")
+                                  : QStringLiteral("- [ ] first\n  - [ ]   nested\r\n- [X] last\n");
+      auto checked = original;
+      checked[checked.indexOf("[ ]", original.indexOf('\n'))+1] = u'x';
+      open(original, 1);
+      toggle(input, 1, Mark::Checked);
+      save(checked, "task check changed spacing, line endings or a neighbour");
+      replay(false);
+      save(original, "undo after saving a task");
+      replay(true);
+      save(checked, "redo across a saved undo");
+      if (input == Input::Mouse) {
+        toggle(input, 1, Mark::Unchecked);
+        save(original, "uncheck must restore the item without changing its neighbours");
+      }
+    }
+  }
+  const auto upper = QStringLiteral("  *   [X]   first \n  *   [X]   other\n");
+  open(upper, 0);
+  toggle(Input::Mouse, 0, Mark::Unchecked);
+  save(QString(upper).replace("[X]   first", "[ ]   first"), "uncheck an uppercase marker");
+  replay(false);
+  save(upper, "undo must recover the original uppercase X");
+
+  // A marker change and a new sibling have adjacent body coordinates.
+  // The distant cell has a separate owner, even with no final newline.
+  const auto table = QStringLiteral("| A | B |\n|---|---|\n| abc | xyz |");
+  open("- [ ] first\n- [ ] second\n\n" + table, 0);
+  toggle(Input::Mouse, 0, Mark::Checked);
+  QTextCursor end(page->document()->begin());
+  end.movePosition(QTextCursor::EndOfBlock);
+  editor->setEditingCursor(end);
+  QTest::keyClick(page, Qt::Key_Return);
+  QTest::keyClick(page, Qt::Key_N);
+  app.processEvents();
+  const auto tables = Markdown::tables(page->document());
+  req(tables.size() == 1, "task split displaced the table");
+  editor->setEditingCursor(tables.first()->cellAt(1, 0).lastCursorPosition());
+  QTest::keyClick(page, Qt::Key_Q);
+  app.processEvents();
+  const auto list = QStringLiteral("- [x] first\n- [ ] n\n- [ ] second\n\n");
+  const auto changed = list + QString(table).replace("abc", "abcq");
+  save(changed, "task, sibling and cell must keep separate source ranges");
+  replay(false);
+  save(list + table, "undo only the final cell edit");
+  replay(true);
+  save(changed, "redo only the final cell edit");
+}
 int run(int argc,char**argv){
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
  const TestFonts fonts;fonts.apply();preferences().setValue("fontSize",11);
@@ -251,6 +344,7 @@ int run(int argc,char**argv){
   unordered->click();
   taskState(false);
   req(page->textCursor().blockFormat().marker() == Mark::NoMarker, "ordinary bullet does not revive task");
+  taskWriteback(app, ed, page, taskButton);
  // default formatting Markdown export should use Markdown syntax without CSS spans
  ed->load("# 标题\n\n**粗体** 和 *斜体* 以及 ~~删除~~ 和 `code`\n\n1. 一项\n2. 二项\n\n- 无序号\n","");page->reflowLayout();app.processEvents();
  QString md=Markdown::write(page->document());

@@ -251,8 +251,7 @@ int run(int argc, char **argv) {
         }
       }
     }
-    if (!editor->flushContent())
-      qFatal("%s: flushContent rejected the edit (save blocked)", stage);
+    editor->flushContent();
     const auto saved = editor->currentMarkdown();
     if (saved.isEmpty() || saved.contains("data-guidance-block style=\"\""))
       qFatal("%s: saved source missing or contains an empty-paragraph placeholder", stage);

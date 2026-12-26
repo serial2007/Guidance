@@ -19,6 +19,27 @@
 
 namespace Rendering {
 enum class Landing { Preserve, Reveal, Center, BlockTop };
+// Screen padding is a projection of the authored margins. A new block
+// (paste, split or object insertion) may never have been projected before.
+// In particular, its Qt margin does not necessarily include the last side.
+struct PageColumn {
+  int side, inset;
+  struct Margins { qreal left, right; };
+  Margins margins(const QTextBlockFormat &f, bool table, int gutter = 0) const {
+    Q_ASSERT(side >= 0 && inset >= 0 && gutter >= 0);
+    return {LayoutMeta::baseLeft(f) + (table ? 0 : side + inset) + gutter,
+            LayoutMeta::baseRight(f) + (table ? 0 : side)};
+  }
+  void apply(QTextBlockFormat &f, bool table, int gutter = 0) const {
+    const auto target = margins(f, table, gutter);
+    if (!f.hasProperty(LayoutMeta::BaseLeft)) f.setProperty(LayoutMeta::BaseLeft, f.leftMargin());
+    if (!f.hasProperty(LayoutMeta::BaseRight)) f.setProperty(LayoutMeta::BaseRight, f.rightMargin());
+    if (f.leftMargin() != target.left) f.setLeftMargin(target.left);
+    if (f.rightMargin() != target.right) f.setRightMargin(target.right);
+    Q_ASSERT(f.leftMargin() == margins(f, table, gutter).left &&
+             f.rightMargin() == margins(f, table, gutter).right);
+  }
+};
 // One per Qt surface. The editable document and its block tree stay in Qt.
 // Only visible geometry is resident here. Offscreen we retain scalar heights,
 // never cursors, fragments, glyph runs, pictures or a second edit buffer.

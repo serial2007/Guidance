@@ -176,8 +176,8 @@ int run(int argc, char **argv) {
         const QString cell = tables.first()->rows() > 2 ? "内容" : "词";
         auto save = [&](const QString &expected) {
           auto version = editor->fileVersion();
-          check(bool(version) && !editor->hasPendingEdits(), "list/table save rejected");
-          auto bytes = version->encode(QStringConverter::Utf8, false);
+          check(!editor->hasPendingEdits(), "list/table edit still pending after save");
+          auto bytes = version.encode(QStringConverter::Utf8, false);
           const auto path = temp.filePath("list-grid.md");
           MdStore::SaveBatch batch;
           QString error;
@@ -345,8 +345,7 @@ int run(int argc, char **argv) {
   // The table and the large unmatched run exercise the save-time fallback
   // map. Its missing span must not be searched anew for each character.
   const auto version = editor->fileVersion();
-  check(bool(version), "body save was rejected");
-  const auto bytes = version->encode(QStringConverter::Utf8, false);
+  const auto bytes = version.encode(QStringConverter::Utf8, false);
   const auto path = temp.filePath("cycle.md");
   MdStore::SaveBatch save;
   QString error;
@@ -397,8 +396,8 @@ int run(int argc, char **argv) {
     tail(true);
     auto saveCode = [&](const QString &want) {
       const auto snapshot = editor->fileVersion();
-      check(snapshot && !editor->hasPendingEdits(), "multiline code edit not committed");
-      const auto encoded = snapshot->encode(QStringConverter::Utf8, false);
+      check(!editor->hasPendingEdits(), "multiline code edit not committed");
+      const auto encoded = snapshot.encode(QStringConverter::Utf8, false);
       check(encoded && encoded->bytes() == want.toUtf8(), "multiline code save changed bytes");
     };
     saveCode(after);
@@ -429,8 +428,8 @@ int run(int argc, char **argv) {
   auto saveGrid = [&](const QString &want) {
     const auto work = measure([&] {
       const auto current = editor->fileVersion();
-      check(current && !editor->hasPendingEdits(), "local cell save rejected");
-      const auto encoded = current->encode(QStringConverter::Utf8, false);
+      check(!editor->hasPendingEdits(), "cell edit still pending after save");
+      const auto encoded = current.encode(QStringConverter::Utf8, false);
       check(encoded && encoded->bytes() == want.toUtf8(), "local cell save changed unrelated bytes");
     });
     check(!work.partitions && !work.parse && !work.clones && !work.navigationBuilds &&

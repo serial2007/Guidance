@@ -243,6 +243,11 @@ public:
     input->setHorizontalScrollBarPolicy(on ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
     place();
   }
+  void placeOnResize() {
+    // Keep the panel beneath a visible equation when the viewport shrinks.
+    // A deliberate scroll releases this anchor until the next edit opens.
+    place(originalY >= 0);
+  }
   void place(bool ensureVisible = true) {
     if (placing || isHidden() || target.isNull() || target.document() != page->document())
       return;
@@ -353,6 +358,10 @@ public:
             bool select, bool fromRight) {
     target = cursor;
     inserting = create;
+    // Re-entering a just-committed formula must leave its original pixels
+    // and the draft anchor unchanged until this edit closes.
+    if (!create && Formula::pending(cursor.document(), text, display))
+      cursor.document()->setProperty("guidanceFormulaDraft", Formula::renderKey(text, display));
     auto anchor = target;
     anchor.setPosition(target.selectionStart());
     const auto rect = page->viewpoint().caret(anchor);
@@ -386,6 +395,8 @@ public:
   void dismiss() {
     preferences().setValue("formulaEditorFontSize", input->font().pointSizeF());
     const auto edited = target;
+    if (!edited.isNull())
+      edited.document()->setProperty("guidanceFormulaDraft", {});
     target = QTextCursor();
     hide();
     auto caret = input->textCursor();

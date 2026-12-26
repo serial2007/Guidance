@@ -91,10 +91,18 @@ inline int extent(QTextBlock first, int end) {
   if (!first.isValid())
     return 0;
   const auto *list = first.textList();
-  // A cell paragraph has its own text range. Never include the mutable
-  // table boundary or copy the enclosing grid into a text undo record.
-  if (!list && end < first.position()+first.length() && QTextCursor(first).currentTable())
-    return 1;
+  // A display formula can split a cell paragraph. Keep the complete
+  // edit inside that cell and never include an adjacent frame marker.
+  if (const auto *table = QTextCursor(first).currentTable()) {
+    const auto cell = table->cellAt(first.position());
+    if (!cell.isValid() || end > cell.lastPosition()) return 0;
+    int count = 0;
+    for (auto b = first; b.isValid() && b.position() <= end; b = b.next()) {
+      if (b.textList() || QTextCursor(b).currentFrame() != table) return 0;
+      ++count;
+    }
+    return count;
+  }
   int count = 0;
   for (auto b = first; b.isValid(); b = b.next()) {
     if (b.textList() != list || QTextCursor(b).currentFrame() != b.document()->rootFrame() ||
@@ -106,6 +114,12 @@ inline int extent(QTextBlock first, int end) {
   }
   return 0;
 }
+inline bool sameCellFormat(QTextCharFormat a, QTextCharFormat b) {
+  // Each document allocates its own frame index, even for identical cells.
+  a.setObjectIndex(-1);
+  b.setObjectIndex(-1);
+  return a == b;
+}
 inline bool sameGroup(QTextBlock old, int before, QTextBlock now, int after) {
   if (!before || !after || old.blockNumber() != now.blockNumber() ||
       old.position() != now.position() ||
@@ -114,13 +128,16 @@ inline bool sameGroup(QTextBlock old, int before, QTextBlock now, int after) {
   const auto *left = QTextCursor(old).currentTable();
   const auto *right = QTextCursor(now).currentTable();
   if (left || right) {
-    if (!left || !right || before != 1 || after != 1 ||
+    if (!left || !right ||
         left->firstPosition() != right->firstPosition() || left->rows() != right->rows() ||
         left->columns() != right->columns() || left->format() != right->format())
       return false;
     const auto a = left->cellAt(old.position()), b = right->cellAt(now.position());
     return a.isValid() && b.isValid() && a.row() == b.row() && a.column() == b.column() &&
-           a.rowSpan() == b.rowSpan() && a.columnSpan() == b.columnSpan() && a.format() == b.format();
+           a.rowSpan() == b.rowSpan() && a.columnSpan() == b.columnSpan() &&
+           old.blockNumber()+before <= a.lastCursorPosition().blockNumber()+1 &&
+           now.blockNumber()+after <= b.lastCursorPosition().blockNumber()+1 &&
+           sameCellFormat(a.format(), b.format());
   }
   const auto *a = old.textList(), *b = now.textList();
   if (!a || !b)
@@ -188,6 +205,18 @@ inline void normalizeExtent(QTextBlock old, int &oldEnd, QTextBlock now, int &ne
       bool(old.textList()) != bool(now.textList()))
     return;
   auto left = a.blockFormat(), right = b.blockFormat();
+  // Qt includes a cell separator in the damage from setBlockFormat().
+  // Drop only the untouched leading edge of the adjacent cell.
+  if (const auto *table = QTextCursor(old).currentTable();
+      table && oldEnd == newEnd && QTextCursor(a).currentTable() == table &&
+      QTextCursor(b).currentTable() == QTextCursor(now).currentTable() &&
+      table->cellAt(a.position()).firstPosition() == oldEnd &&
+      sameGroup(old, 1, now, 1) && sameGroup(a, 1, b, 1) && left == right &&
+      sameCellFormat(QTextCursor(a).blockCharFormat(), QTextCursor(b).blockCharFormat())) {
+    --oldEnd;
+    --newEnd;
+    return;
+  }
   if (old.textList()) {
     if (a.textList() || b.textList()) return;
   } else {
@@ -645,7 +674,7 @@ private:
     int start = -1, removed = 0, characters = 0, expectedBlocks = 0;
   } listRestore;
   struct FormatRange { int first = -1, end = -1; };
-  FormatRange formatRange;
+  FormatRange formatRange, markerRange;
   struct Section {
     const QTextDocument *replacement = nullptr;
     int start = 0, removed = 0, characters = 0, blocks = 0;
@@ -795,6 +824,7 @@ public:
   SourceFormat::Origins origins;
   std::function<SourceFormat::OriginRuns()> inputRuns;
   std::function<void(const TextDiff::Change &)> inputRecorded;
+  std::function<bool(SourceFormat::OriginRuns, int, int)> markersRecorded;
   std::function<void(const SourceFormat::OriginRuns &)> restoreInput;
   // History restores a whole fragment. Re-pair only the actual changed
   // characters when that fragment represents one verified input gap.
@@ -820,7 +850,11 @@ public:
     });
     if (!restoring && !projecting && !automatic) {
       beforeInput = {inputEpoch, runs, receipt};
-      if (receipt && inputRecorded) inputRecorded(*receipt);
+      // Qt reports a paragraph format edit as text replacement, sometimes
+      // including the next separator. A task command owns only its marker.
+      const bool marker = receipt && markerRange.first >= 0 && receipt->removed == receipt->added &&
+          markersRecorded && markersRecorded(runs, markerRange.first, markerRange.end);
+      if (receipt && !marker && inputRecorded) inputRecorded(*receipt);
     }
     return !restoring && receipt ? *receipt : draftChange(pos, removed, added);
   }
@@ -941,6 +975,9 @@ public:
     const bool valid = range.document() == doc && range.hasSelection() && !range.hasComplexSelection();
     return QScopedValueRollback<FormatRange>(formatRange, valid
         ? FormatRange{range.selectionStart(), range.selectionEnd()} : FormatRange{});
+  }
+  [[nodiscard]] auto expectMarkers(int first, int last) {
+    return QScopedValueRollback<FormatRange>(markerRange, FormatRange{first, last});
   }
   [[nodiscard]] auto expectReading(const QTextCursor &range) { return expectFormat(range); }
   void narrowFormat(int &pos, int &removed, int &added) const {

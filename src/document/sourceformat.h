@@ -99,6 +99,10 @@ public:
   std::optional<Gap> gapAt(int at, int originalLength) const;
   [[nodiscard]] bool describe(Gap gap, int originalLength, Writeback writing);
   const Writeback *description(Gap gap) const;
+  // Hidden syntax has a source interval but consumes no body text. Attach
+  // its spelling to a surviving unit in this same root, not to a parallel
+  // edit log. A subsequent deletion of that unit retires the attachment.
+  [[nodiscard]] bool annotate(int position, int original, Writeback writing);
   Run containing(int pos) const;
   bool intact(int length) const;
 
@@ -114,6 +118,10 @@ public:
   public:
     explicit Iterator(Tree tree, bool all = false);
     Run operator*() const { return current(); }
+    std::shared_ptr<const Writeback> annotation() const {
+      const auto part = current();
+      return part.retained() && part.writing && !part.writing->consumed ? part.writing : nullptr;
+    }
     Iterator &operator++() { ++path.last().index; advance(); return *this; }
     bool operator!=(std::nullptr_t) const { return !path.isEmpty(); }
   };
@@ -200,9 +208,14 @@ QString splitStyles(const QString &text, const QString &marker = {}, QStringList
 struct TableLayout {
   QString alignment;
   int blankLines;
+  bool joinsNext = false;
 };
+// A frame inserted *within* a paragraph shares its closing boundary
+// with the text that follows. A regular GFM table always ends a block.
+inline constexpr QStringView tableContinuation = u"<!--guidance-table-continues-->";
 using Columns = QList<TableLayout>;
 QString format(const QString &text, bool formulas = false,
                const Columns &alignments = {}, int first = 0, int last = -1);
-QString prepareTables(const QString &text, const QString &marker, const QString &lineBreak = {});
+QString prepareTables(const QString &text, const QString &marker, const QString &lineBreak = {},
+                      Columns *columns = nullptr);
 }

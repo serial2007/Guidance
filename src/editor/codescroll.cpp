@@ -517,8 +517,7 @@ void CodeScroll::project(QTextDocument &copy, int first, int end, int side, int 
     // A wide centered/right-aligned table can extend the page canvas
     // to the left. Outside cells this is an inset, not extra code width.
     const int inset = table ? 0 : qMax(0, available-page->viewport()->width());
-    const qreal left = LayoutMeta::baseLeft(initial)+(table ? 0 : side+inset)+gutter;
-    const qreal right = LayoutMeta::baseRight(initial)+(table ? 0 : side);
+    const auto [left, right] = Rendering::PageColumn{side, inset}.margins(initial, table, gutter);
     const int width = qMax(1, qFloor(available - left - right - initial.textIndent())-2);
     QList<Line> lines;
     int longest = 0;

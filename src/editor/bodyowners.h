@@ -11,11 +11,46 @@ class BodyOwners final {
   QHash<int, int> frames, items;
 public:
   struct Slice { int first, last; };
-  void bind(const QString &source, QTextDocument *doc, const BlockSummary &blocks) {
+  struct Line { Slice body, raw; };
+private:
+  QVector<Line> lines;
+  // Record ordinal pairs only where every nonempty body line has exactly
+  // one source row. The actual row is checked again at the insertion seam.
+  // In particular, a repeated line cannot borrow an equal neighbour.
+  void bindLines(QStringView raw, QStringView body) {
+    lines.clear();
+    auto next = [](QStringView input, int &at) -> std::optional<Slice> {
+      while (at < input.size()) {
+        const int start = at;
+        const int lf = int(input.indexOf(u'\n', start));
+        const int end = lf < 0 ? int(input.size()) : lf;
+        at = end+1;
+        if (end > start) return Slice{start, end};
+      }
+      return {};
+    };
+    int x = 0, y = 0;
+    while (auto left = next(raw, x)) {
+      const auto right = next(body, y);
+      if (!right) { lines.clear(); return; }
+      lines.append({*right, *left});
+    }
+    if (next(body, y)) lines.clear();
+  }
+public:
+  std::optional<Line> lineAt(int body) const {
+    const auto it = std::lower_bound(lines.cbegin(), lines.cend(), body,
+        [](const Line &line, int pos) { return line.body.last < pos; });
+    if (it == lines.cend() || body < it->body.first) return {};
+    return *it;
+  }
+  void bind(const QString &source, QTextDocument *doc, const BlockSummary &blocks, QStringView body) {
     frames.clear();
     items.clear();
     index = {};
     const auto tables = Markdown::tables(doc);
+    lines.clear();
+    if (tables.isEmpty()) bindLines(source, body);
     const bool lists = blocks.current(doc) && blocks.any(Summary::ListItem);
     if (!lists && tables.isEmpty()) return;
     index = SourceFormat::blockSources(source);

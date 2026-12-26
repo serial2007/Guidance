@@ -681,11 +681,19 @@ inline bool standaloneFormula(const QTextBlock &b) {
   }
   return found;
 }
-inline QString formulaText(const QTextCharFormat &format, const QTextBlock &block) {
+// Justification belongs to surrounding prose. A display equation has
+// no inter-word spacing to distribute and is centered by default.
+inline Qt::Alignment displayAlignment(const QTextBlockFormat &f) {
+  const auto logical = LayoutMeta::logicalAlignment(f);
+  if (!logical.hasProperty(QTextFormat::BlockAlignment) || logical.alignment().testFlag(Qt::AlignJustify))
+    return Qt::AlignHCenter;
+  return logical.alignment();
+}
+inline QString formulaText(const QTextCharFormat &format, const QTextBlock &block, bool inCell = false) {
   const auto source = format.stringProperty(FormulaMeta::Source);
   if (!format.boolProperty(FormulaMeta::Display))
     return "$" + source + "$";
-  return QTextCursor(block).currentTable() || !standaloneFormula(block)
+  return inCell || QTextCursor(block).currentTable() || !standaloneFormula(block)
              ? "$$" + source + "$$" : "$$\n" + source + "\n$$";
 }
 inline bool horizontalRule(const QTextBlock &b) {
@@ -1051,7 +1059,9 @@ inline QString paragraphStyle(const QTextBlock &block) {
   const auto f = withoutParagraphDefault(block.blockFormat(), block.document());
   QStringList css;
   if (f.hasProperty(QTextFormat::BlockAlignment) && !QTextCursor(block).currentTable() &&
-      !standaloneFormula(block) && (proseBlock(block) || f.alignment() != Qt::AlignLeft)) {
+      (standaloneFormula(block)
+           ? (f.alignment().testFlag(Qt::AlignLeft) || f.alignment().testFlag(Qt::AlignRight))
+           : (proseBlock(block) || f.alignment() != Qt::AlignLeft))) {
     const auto a = f.alignment();
     css << QStringLiteral("text-align:") + (a.testFlag(Qt::AlignHCenter) ? "center" :
         a.testFlag(Qt::AlignRight) ? "right" : a.testFlag(Qt::AlignJustify) ? "justify" : "left");
@@ -1341,7 +1351,8 @@ inline void read(QTextDocument *doc, QString source) {
     if (start)
       source = masked + source.mid(start);
   }
-  const auto preparedSource = SourceFormat::prepareTables(source, header, lineBreak);
+  SourceFormat::Columns columns;
+  const auto preparedSource = SourceFormat::prepareTables(source, header, lineBreak, &columns);
   doc->setMarkdown(cjkInlineBoundaries(preparedSource));
   if (preparedSource.contains(literalToken)) {
     QTextCursor literal(doc);
@@ -1542,7 +1553,20 @@ inline void read(QTextDocument *doc, QString source) {
       layoutTable(table, widths, qBound(0, legacy.at(0).toInt(TableMeta::DefaultPadding), 60));
       restoreTableOptions(table, legacy.at(table->columns() + 1).toObject());
     }
-    ++n;
+    const auto layout = columns.value(n++);
+    const auto &alignment = layout.alignment;
+    if (layout.joinsNext) {
+      const auto seam = doc->findBlock(table->lastPosition()+1);
+      const auto tail = seam.next();
+      if (seam.isValid() && seam.length() == 1 && tail.isValid() && !QTextCursor(tail).currentTable()) {
+        const auto after = tail.blockFormat();
+        const auto face = QTextCursor(tail).blockCharFormat();
+        QTextCursor join(seam);
+        join.deleteChar();
+        join.setBlockFormat(after);
+        join.setBlockCharFormat(face);
+      }
+    }
     // Qt treats a task marker inside a pipe table as ordinary text.
     // Restore the actual list block so it can be clicked and toggled.
     static const QRegularExpression task(R"(^(?:- )?\[([ xX])\](?: |$))");
@@ -1552,6 +1576,16 @@ inline void read(QTextDocument *doc, QString source) {
         if (cell.row() != row || cell.column() != col)
           continue;
         auto cursor = cell.firstCursorPosition();
+        // Qt synthesizes AlignLeft even for a separator without a colon.
+        // The separator owns the distinction between default and explicit
+        // left, including empty cells and the first line of a split cell.
+        if (alignment.size() == table->columns() && alignment.at(col) == u'-') {
+          auto f = cursor.blockFormat();
+          if (f.hasProperty(QTextFormat::BlockAlignment) && f.alignment().testFlag(Qt::AlignLeft)) {
+            f.clearProperty(QTextFormat::BlockAlignment);
+            cursor.setBlockFormat(f);
+          }
+        }
         const auto block = cursor.block();
         const auto match = task.match(block.text());
         if (!match.hasMatch() || code(block) || block.begin().fragment().charFormat().fontFixedPitch() ||
@@ -1772,7 +1806,7 @@ inline QString nestedEmphasis(const QList<EmphasisRun> &runs, int first, int sto
 
 // Let Qt write the Markdown structure. Replace only runs its writer cannot
 // express.
-inline QString write(QTextDocument *doc, bool pure = false) {
+inline QString write(QTextDocument *doc, bool pure = false, bool inCell = false) {
   if (doc->isEmpty() && bodyLine(doc->begin()))
     return {};
   std::unique_ptr<QTextDocument> pureDoc;
@@ -1956,7 +1990,7 @@ inline QString write(QTextDocument *doc, bool pure = false) {
             value += ch;
         }
       } else if (f.isImageFormat() && f.hasProperty(FormulaMeta::Source)) {
-        value = formulaText(f, b);
+        value = formulaText(f, b, inCell);
         if (!pure)
           css = formulaCss(f);
         value = value.repeated(frag.length());
@@ -2218,7 +2252,8 @@ inline QString write(QTextDocument *doc, bool pure = false) {
          b.isValid() && b.length() == 1 && b.previous().isValid() &&
          !QTextCursor(b.previous()).currentTable() && !code(b); b = b.previous())
       ++blanks;
-    alignments.append({columnAlignment(table), blanks});
+    const auto after = sourceDoc->findBlock(table->lastPosition()+1);
+    alignments.append({columnAlignment(table), blanks, after.isValid() && after.length() > 1});
   }
   QString result;
   const auto separateFences = [](QTextDocument *copy) {
@@ -2271,6 +2306,28 @@ inline QString write(QTextDocument *doc, bool pure = false) {
       c.insertText(token(i), format);
       if (r.resetBlockFormat)
         c.setBlockFormat(QTextBlockFormat());
+    }
+    // A GFM cell owns one physical field. Qt emits an extra column for
+    // every paragraph in that field. Encode *only* internal paragraph
+    // separators on the private export copy, after applying all fragment
+    // replacements. U+2029 round-trips as a paragraph, unlike <br/>.
+    // Frame markers, real cell boundaries and the live text never change.
+    for (auto *table : tables(copy.get())) {
+      for (int row = table->rows()-1; row >= 0; --row)
+        for (int col = table->columns()-1; col >= 0; --col) {
+          const auto cell = table->cellAt(row, col);
+          if (cell.row() != row || cell.column() != col) continue;
+          const int start = cell.firstPosition();
+          auto last = cell.lastCursorPosition().block();
+          while (last.position() > start) {
+            const int separator = last.position()-1;
+            Q_ASSERT(copy->characterAt(separator) == QChar::ParagraphSeparator);
+            c.setPosition(separator);
+            c.setPosition(separator+1, QTextCursor::KeepAnchor);
+            c.insertText(QStringLiteral("&#x2029;"), QTextCharFormat());
+            last = c.block();
+          }
+        }
     }
     // GFM has no cell spans. Only expand the export copy, after capturing
     // geometry and applying all position-based replacements.

@@ -796,8 +796,7 @@ class NotebookWindow : public QMainWindow {
         QMessageBox::critical(this, "保存失败", message);
       return false;
     };
-    if (!text->flushContent())
-      return false;
+    text->flushContent();
     // Viewing or switching modes alone must not migrate inline styles or
     // replace a companion file, even on an explicit Save.
     if (!saveAs && !markdownFileDirty && !markdownFilePath.isEmpty())
@@ -832,9 +831,7 @@ class NotebookWindow : public QMainWindow {
     }
     DocumentProgress::Scope encode("正在编码文档…", 3, this);
     auto version = text->fileVersion();
-    if (!version)
-      return fail("无法取得已提交的正文版本。");
-    auto content = version->text();
+    auto content = version.text();
     if (savingFile && !fileStyle.html.isEmpty() && (!markdownFileDirty || text->inSource())) {
       QString reason;
       if (!MdStore::mergeLegacy(content, markdownFileRich, reason))
@@ -845,9 +842,9 @@ class NotebookWindow : public QMainWindow {
     encode.set(2);
     const bool bom = savingFile ? markdownBom : active && active->data(0, EntryBom).toBool();
     const auto encoding = savingFile ? fileEncoding : QStringConverter::Utf8;
-    if (content != version->text())
+    if (content != version.text())
       version = SourceEdit::Edit::imported(content); // Explicit legacy format migration.
-    const auto payload = version->encode(encoding, bom,
+    const auto payload = version.encode(encoding, bom,
         savingFile && content == savedSource ? &savedBytes : nullptr);
     encode.close();
     if (!payload || payload->bytes().size() > MdStore::MaxBytes)
@@ -952,8 +949,7 @@ class NotebookWindow : public QMainWindow {
   bool confirmLeaveCurrentForOpen() {
     if (markdownFileMode && active == recentPage && !returnToFile())
       return false;
-    if (!text->flushContent())
-      return false;
+    text->flushContent();
     if (!markdownFileMode && autoSave)
       return save();
     if (!(markdownFileMode ? markdownFileDirty : dirty))
@@ -1149,8 +1145,9 @@ class NotebookWindow : public QMainWindow {
     tree->scrollToItem(owner);
   }
   void travel(bool forward, bool skipRecent = false) {
-    if (navigating || !text->flushContent())
+    if (navigating)
       return;
+    text->flushContent();
     QScopedValueRollback<bool> guard(navigating, true);
     auto &from = forward ? future : past;
     auto &to = forward ? past : future;
@@ -1445,8 +1442,7 @@ class NotebookWindow : public QMainWindow {
   bool save(QString *failure = nullptr, bool currentOnly = false, bool automatic = false) {
     if (markdownFileMode)
       return saveMarkdownFile(false, failure);
-    if (!text->flushContent())
-      return false;
+    text->flushContent();
     if (!dirty)
       return true;
     QScopedValueRollback<bool> guard(busy, true);
@@ -2044,11 +2040,12 @@ class NotebookWindow : public QMainWindow {
         if (!window)
           continue;
         const bool file = window->markdownFileMode && window->privateDocument(window->markdownFilePath);
-        if ((file && !window->returnToLibrary()) ||
-            (Tree::privateRoot(window->active) && !window->text->flushContent())) {
+        if (file && !window->returnToLibrary()) {
           text->fileActions().privateView->setChecked(true);
           return;
         }
+        if (Tree::privateRoot(window->active))
+          window->text->flushContent();
         if (file)
           window->showRecent();
       }
@@ -2251,8 +2248,9 @@ class NotebookWindow : public QMainWindow {
       timer.start();
   }
   bool returnToFile() {
-    if (!markdownFileMode || active != recentPage || !text->flushContent())
+    if (!markdownFileMode || active != recentPage)
       return false;
+    text->flushContent();
     if (!folderView)
       preferences().setValue("columns", split->saveState());
     restoreSidebars(true);
@@ -2274,8 +2272,7 @@ class NotebookWindow : public QMainWindow {
     return true;
   }
   void showRecent() {
-    if (!text->flushContent())
-      return;
+    text->flushContent();
     preferences().sync();
     recent.refresh();
     if (!recentDraft) {
@@ -2330,8 +2327,9 @@ class NotebookWindow : public QMainWindow {
     text->showSource(false);
   }
   void recentLink(const QString &href) {
-    if (active != recentPage || !text->flushContent())
+    if (active != recentPage)
       return;
+    text->flushContent();
     preferences().sync();
     const auto book = notebooks.activate(href);
     if (book.startsWith("notebook:")) {
@@ -2863,7 +2861,7 @@ class NotebookWindow : public QMainWindow {
       const bool readable = ensureLoaded(item);
       if (!readable)
         QMessageBox::warning(this, "读取失败", item->data(0, EntryFile).toString());
-      if (!readable || !text->flushContent()) {
+      if (!readable) {
         QSignalBlocker blockTree(tree), blockBranch(branch);
         const bool child = active && isSecondLevel(active);
         auto *owner = child ? itemOwner(active) : active;
@@ -2875,6 +2873,7 @@ class NotebookWindow : public QMainWindow {
         branch->setCurrentItem(child ? active : nullptr);
         return;
       }
+      text->flushContent();
       if (!batchOrigin && !markdownFileMode)
         rememberView();
       if (auto *entry = dynamic_cast<Entry *>(active)) {
@@ -2977,8 +2976,9 @@ class NotebookWindow : public QMainWindow {
         return {static_cast<Entry *>(root)->sourcePath, root->text(0)};
       };
       librarySearch->snapshot = [this](LibrarySearch::Pages &pages, const QString &rootId, bool exact) {
-        if (markdownFileMode || !text->flushContent())
+        if (markdownFileMode)
           return false;
+        text->flushContent();
         if (rootId.isEmpty())
           pages.reserve(baseIndex.size());
         auto append = [&](Item *item) {
@@ -3056,7 +3056,9 @@ class NotebookWindow : public QMainWindow {
     const auto chosen = QInputDialog::getItem(this, "历史版本", "选择要还原的版本", labels, 0, false);
     if (chosen.isEmpty() || rel != activeFile())
       return;
-    if (text->isReadOnly() || !entryLocks.contains(rel) || !text->flushContent() ||
+    if (!text->isReadOnly() && entryLocks.contains(rel))
+      text->flushContent();
+    if (text->isReadOnly() || !entryLocks.contains(rel) ||
         static_cast<Entry *>(active)->bodyDirty || structureDirty) {
       QMessageBox::warning(this, "无法还原", "请先保存更改，并确认当前词条可写。");
       return;
@@ -3421,8 +3423,9 @@ class NotebookWindow : public QMainWindow {
     return false;
   }
   void addFirst(Item *parent) {
-    if (text->isReadOnly() || !text->flushContent())
+    if (text->isReadOnly())
       return;
+    text->flushContent();
     if (parent && (parent == recentPage || Tree::readOnlyRoot(parent) || isSecondLevel(parent) ||
                    ancestorDepth(parent) >= MaxTreeDepth))
       return;
@@ -3437,8 +3440,9 @@ class NotebookWindow : public QMainWindow {
     changed();
   }
   void addSecond(Item *owner, Item *parentEntry = nullptr) {
-    if (text->isReadOnly() || !text->flushContent())
+    if (text->isReadOnly())
       return;
+    text->flushContent();
     if (!isTreeOwner(owner) || Tree::readOnlyRoot(owner) || Tree::readOnlyRoot(parentEntry))
       return;
     if (parentEntry &&
@@ -3505,8 +3509,7 @@ class NotebookWindow : public QMainWindow {
                                  .arg(owners.size() + entries),
                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
       return;
-    if (!text->flushContent())
-      return;
+    text->flushContent();
     // Check every affected body before detaching anything, including hidden
     // branches. Keep reservations until this deletion is saved or discarded.
     PendingSave deletion;
@@ -4089,10 +4092,7 @@ class NotebookWindow : public QMainWindow {
     return true;
   }
   void closeEvent(QCloseEvent *event) override {
-    if (!text->flushContent()) {
-      event->ignore();
-      return;
-    }
+    text->flushContent();
     const QString prompt = "存在未保存的更改。关闭前是否保存？";
     if (markdownFileMode) {
       const bool wasRecent = active == recentPage;
@@ -4914,10 +4914,11 @@ public:
     }
   }
   bool importEpub(const QString &file, QString &error) {
-    if (markdownFileMode || text->isReadOnly() || !text->flushContent()) {
+    if (markdownFileMode || text->isReadOnly()) {
       error = "请先回到词典并完成当前编辑。";
       return false;
     }
+    text->flushContent();
     Epub::Book book;
     if (!Epub::read(file, entryDirectory(), book, error))
       return false;
@@ -4947,10 +4948,7 @@ public:
     return true;
   }
   bool exportEpub(const QString &file, Item *owner, QString &error) {
-    if (!text->flushContent()) {
-      error = "请先完成公式编辑。";
-      return false;
-    }
+    text->flushContent();
     Formula::flushAssets();
     Epub::Book book;
     auto data = entryDirectory();
@@ -5010,10 +5008,7 @@ public:
       QMessageBox::warning(this, "导入失败", error);
   }
   bool exportArchive(const QString &file, Item *source, QString &error) {
-    if (!text->flushContent()) {
-      error = "请先完成公式编辑。";
-      return false;
-    }
+    text->flushContent();
     Formula::flushAssets();
     auto lock = MdStore::tryWriteLock(file);
     if (!lock) {
@@ -5029,10 +5024,7 @@ public:
       error = "只读模式";
       return false;
     }
-    if (!text->flushContent()) {
-      error = "请先完成公式编辑。";
-      return false;
-    }
+    text->flushContent();
     Item *selected = nullptr;
     if (!EntryArchive::read(file, entryDirectory(), tree, branch,
                             destination, selected, error))
@@ -5292,8 +5284,7 @@ public:
       QMessageBox::warning(this, "无法移动", "目标位置会使词条层级过深。");
       return;
     }
-    if (!text->flushContent())
-      return;
+    text->flushContent();
     Item *oldParent = item->parent();
     if (promote) {
       Item *oldOwner = itemOwner(item);
@@ -5333,8 +5324,7 @@ public:
     updatePrivateFolders();
   }
   void copyFirstEntryTo(Item *source) {
-    if (!text->flushContent())
-      return;
+    text->flushContent();
     if (!source || isSecondLevel(source))
       return;
     EntryDestination dest;
@@ -5362,8 +5352,7 @@ public:
     updatePrivateFolders();
   }
   void moveFirstEntryTo(Item *source) {
-    if (!text->flushContent())
-      return;
+    text->flushContent();
     if (!source || isSecondLevel(source))
       return;
     EntryDestination dest;
@@ -5408,8 +5397,7 @@ public:
     updatePrivateFolders();
   }
   void copySecondEntryTo(Item *source) {
-    if (!text->flushContent())
-      return;
+    text->flushContent();
     if (!source || !isSecondLevel(source))
       return;
     EntryDestination dest;
@@ -5432,8 +5420,7 @@ public:
     changed();
   }
   void moveSecondEntryTo(Item *source) {
-    if (!text->flushContent())
-      return;
+    text->flushContent();
     if (!source || !isSecondLevel(source))
       return;
     Item *oldOwner = itemOwner(source);

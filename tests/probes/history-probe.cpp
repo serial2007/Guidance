@@ -870,25 +870,53 @@ int run(int argc, char **argv) {
   branch->selectItem(child);
   p->moveCursor(QTextCursor::End);
   QTest::keyClicks(p, "$v");
-  check(input->isVisible(), "new draft before failed commit");
+  check(input->isVisible(), "new draft before renderer outage");
   const QString draft = "v+1234567";
   input->setPlainText(draft);
   const QString cacheKey = "I\n" + draft;
   Formula::rememberSvg(cacheKey, {});
   const auto blocked = Formula::cachePath("formula-m-" + Formula::formulaId(draft, false) + ".png");
   check(QDir().mkdir(blocked), "block fallback cache file");
-  check(!editor->flushContent() && input->isVisible(), "failed commit retains draft");
+  editor->flushContent();
+  check(!input->isVisible() && !editor->hasPendingEdits(), "TeX committed without an image file");
   mode->click();
-  check(!mode->isChecked() && p->isVisible() && !source->isVisible(), "failed commit prevents source switch");
+  check(mode->isChecked() && source->isVisible() && source->toPlainText().contains("$" + draft + "$"),
+        "renderer outage preserves source mode and TeX");
+  mode->click();
+  editor->fileActions().save->trigger();
+  app.processEvents();
+  const auto file = child->data(0, EntryFile).toString();
+  QByteArray bytes;
+  check(!file.isEmpty() && MdStore::readBytes(root.filePath(file), bytes) &&
+        bytes.contains(("$" + draft + "$").toUtf8()) && !bytes.contains("guidance-formula:") &&
+        !bytes.contains(QString(QChar::ObjectReplacementCharacter).toUtf8()),
+        "child file contains literal TeX and no display placeholder");
   tree->setCurrentItem(second);
-  check(tree->currentItem()==first && branch->current()==child && input->isVisible() &&
-        input->toPlainText()==draft, "failed commit restores child selection");
-  check(!window.close() && input->toPlainText()==draft,"failed commit prevents close");
+  check(tree->currentItem()==second && child->data(0,Body).toString().contains(draft),
+        "renderer outage permits navigation without losing the child");
+  {
+    // Read the saved bytes into a new document with no history or rich companion.
+    Editor reopened;
+    reopened.show();
+    reopened.loadFile(QString::fromUtf8(bytes), {});
+    auto *body = dynamic_cast<WritingPage *>(reopened.findChild<QTextEdit *>());
+    check(body, "reopened formula page");
+    auto end = QTextCursor(body->document());
+    end.movePosition(QTextCursor::End);
+    reopened.setEditingCursor(end);
+    QTest::keyClick(body, Qt::Key_Left);
+    auto *again = body->findChild<QPlainTextEdit *>("formulaSource");
+    check(again && again->isVisible() && again->toPlainText() == draft, "re-edit TeX from disk without renderer");
+    const auto revised = draft + "+2";
+    Formula::rememberSvg(Formula::renderKey(revised, false), {});
+    again->setPlainText(revised);
+    QTest::keyClick(again, Qt::Key_Return, Qt::ControlModifier);
+    check(!again->isVisible() && reopened.currentMarkdown().contains("$" + revised + "$"),
+          "reopened TeX remains editable during outage");
+    Formula::formulaSvgCache().remove(Formula::renderKey(revised, false));
+  }
   check(QDir().rmdir(blocked), "unblock fallback");
   Formula::formulaSvgCache().remove(cacheKey);
-  tree->setCurrentItem(second);
-  check(!input->isVisible() && child->data(0,Body).toString().contains(draft),
-        "can retry switching without retyping");
   auto removeCurrent = [&](QTreeWidget *view) {
     view->setFocus();
     for (auto *action : view->actions()) {

@@ -60,8 +60,8 @@ int run(int argc, char **argv) {
   };
   auto writeDocument = [&](const QString &expected) {
     const auto version = editor->fileVersion();
-    check(bool(version) && !editor->hasPendingEdits(), "commit rejected");
-    const auto bytes = version->encode(QStringConverter::Utf8, false);
+    check(!editor->hasPendingEdits(), "table edit still pending after save");
+    const auto bytes = version.encode(QStringConverter::Utf8, false);
     check(bytes && bytes->bytes() == expected.toUtf8(), "unmodified source or table padding changed");
     MdStore::SaveBatch batch;
     QString error;
@@ -532,6 +532,56 @@ int run(int argc, char **argv) {
   check(onlyGrid()->cellAt(1, 0).firstCursorPosition().block().text() == " abc " &&
         pipe.text() == "|x|yz" && pipe.begin().fragment().charFormat().fontItalic(),
         "typed emphasis or a pipe consumed an adjacent cell's entity");
+
+  // Paste is literal. Compare the style of each visible character, not
+  // fragment boundaries or a particular spelling of the new entities.
+  auto cellSignature = [&] {
+    auto block = onlyGrid()->cellAt(1, 0).firstCursorPosition().block();
+    QByteArray styles;
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+      const auto fragment = it.fragment();
+      const auto f = fragment.charFormat();
+      const char marks = (f.fontWeight() >= QFont::Bold) | (f.fontItalic() << 1) |
+                         (f.fontStrikeOut() << 2) | (f.fontUnderline() << 3) |
+                         (f.isAnchor() << 4) | (f.fontFixedPitch() << 5);
+      check(!f.isAnchor() || f.anchorHref() == "file.md", "paste changed the surviving link target");
+      styles.append(fragment.length(), marks);
+    }
+    return std::pair{block.text(), styles};
+  };
+  struct PasteCase { QString source; int offset, count; QString text; };
+  for (const auto &p : {PasteCase{"**a**b", 0, 1, "  "}, PasteCase{"x**y**z", 2, 0, " "},
+                        PasteCase{"**a** **b**", 1, 0, " * "}, PasteCase{"___abc___", 0, 0, "__Z__"},
+                        PasteCase{"~~abc~~", 0, 0, " "}, PasteCase{"***ab&#99;***", 3, 0, " | "},
+                        PasteCase{"~abc~", 0, 0, "  "}, PasteCase{"a__b__c", 0, 0, " | "},
+                        // Whitespace can turn previously literal intraword underscores into delimiters.
+                        PasteCase{"x__y__", 1, 0, " "}, PasteCase{"__y__x", 5, 0, " "},
+                        PasteCase{"x_y_", 1, 0, " "}, PasteCase{"_y_x", 3, 0, " "},
+                        PasteCase{"x___y___", 1, 0, " | "}, PasteCase{"___y___x", 7, 0, "  "},
+                        PasteCase{"x__y__", 1, 0, "Q"}, PasteCase{"__y__x", 5, 0, "Q"},
+                        PasteCase{"a[bc](file.md)d", 0, 2, "Q"}, PasteCase{"a`bc`d", 1, 2, " | "}}) {
+    const auto neighbour = QStringLiteral(" | x\\|yz &amp; &#65; |");
+    editor->loadFile(header + "| " + p.source + neighbour, {});
+    page->setFocus();
+    app.processEvents();
+    auto cursor = onlyGrid()->cellAt(1, 0).firstCursorPosition();
+    cursor.setPosition(cursor.position() + p.offset);
+    cursor.setPosition(cursor.position() + p.count, QTextCursor::KeepAnchor);
+    const auto expected = QString(cellSignature().first).replace(p.offset, p.count, p.text);
+    editor->setEditingCursor(cursor);
+    QApplication::clipboard()->setText(p.text);
+    page->pastePlain();
+    app.processEvents();
+    const auto live = cellSignature();
+    check(live.first == expected, "paste did not insert literal text at the style boundary");
+    const auto version = editor->fileVersion();
+    const auto saved = version.text();
+    check(!editor->hasPendingEdits() && saved.startsWith(header + "| ") && saved.endsWith(neighbour),
+          "style boundary paste changed neighbouring source");
+    editor->loadFile(saved, {});
+    app.processEvents();
+    check(cellSignature() == live, "reopen exposed delimiters or changed pasted character styles");
+  }
   return 0;
 }
 } // namespace table_save_probe

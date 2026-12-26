@@ -121,7 +121,7 @@ int run(int argc, char **argv) {
   src->moveCursor(QTextCursor::Start);
   src->paste();
   src->insertPlainText("\n");
-  check(editor->flushContent(), "save in source mode");
+  editor->flushContent();
   const auto saved = editor->currentMarkdown();
   QTextDocument reopened;
   check(saved.contains("前言"), "save source");
@@ -175,7 +175,8 @@ int run(int argc, char **argv) {
   load();
   src->selectAll();
   src->insertPlainText("plain");
-  check(editor->flushContent() && editor->currentMarkdown() == "plain",
+  editor->flushContent();
+  check(editor->currentMarkdown() == "plain",
         "deleting all styled text removes the companion");
 
   const QString span = "<span style=\"color:#ff0000\">甲乙</span>";
