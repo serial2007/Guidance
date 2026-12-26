@@ -59,6 +59,8 @@ int run(int argc, char **argv) {
     }
     flush();
     auto *viewport = view->viewport();
+    if (raw && source->lineWrapMode() == QPlainTextEdit::NoWrap && source->horizontalScrollBar()->value() < 100)
+      qFatal("source zoom needs a manually panned line");
     const auto anchor = view->cursorForPosition(view->contentOrigin());
     const auto original = view->cursorRect(anchor);
     const auto cursor = view->textCursor();
@@ -173,6 +175,97 @@ int run(int argc, char **argv) {
   exercise(source, 12, true);
   if (editor->currentMarkdown() != text)
     qFatal("zoom changed the document");
+
+  // A wrapped line changes which character is first when text reflows. A
+  // wide object below it may allow panning, but must not pan the whole page.
+  editor->showSource(false);
+  flush();
+  auto *viewport = page->viewport();
+  auto *bar = page->horizontalScrollBar();
+  window.resize(window.width() + 729 - viewport->width(), window.height() + 600 - viewport->height());
+  flush();
+  page->setSideLayout(680, 40);
+  preferences().setValue("fitLargeImages", false);
+  const auto side = QStringLiteral("Alpha 中文 123 → 保留原文。\n\n").repeated(50);
+  const auto topic = QStringLiteral("甲乙丙丁戊己庚辛壬癸快慢速度操作系统。").repeated(8);
+  const auto equation = QStringLiteral("$V_{OVP} \\le V_{OVP,\\max}=\\frac{V_{DD}-V_b+V_{THN}}{2}"
+                                       "-|V_{THP}| = 0.35\\,\\mathrm{V}$\n\n");
+  QImage wide(2450, 120, QImage::Format_RGB32);
+  wide.fill(Qt::red);
+  if (!wide.save(root.filePath("wide.png")))
+    qFatal("wide image fixture");
+  struct PaintWatch final : QObject {
+    WritingPage *page = nullptr;
+    int left = 0, worst = 0, frames = 0;
+    bool eventFilter(QObject *, QEvent *event) override {
+      if (event->type() == QEvent::Paint) {
+        ++frames;
+        worst = qMax(worst, qAbs(page->textColumn().left() - left));
+      }
+      return false;
+    }
+  };
+  for (const bool image : {false, true}) {
+    const auto fixture = side + "TOKEN " + topic + "\n\n" +
+                         (image ? QStringLiteral("![wide](wide.png)\n\n") : equation.repeated(5)) + side;
+    editor->loadFile(fixture, {});
+    flush();
+    auto target = page->document()->find("TOKEN");
+    target.setPosition(target.selectionStart() + 77);
+    editor->setEditingCursor(target);
+    flush();
+    page->alignToViewportTop(target, 0);
+    flush();
+    auto object = target.block().next();
+    while (object.isValid() && object.length() < 2)
+      object = object.next();
+    if (!object.isValid() || object.begin().atEnd() ||
+        (image ? !object.begin().fragment().charFormat().isImageFormat()
+               : !FormulaMeta::isFormula(object.begin().fragment().charFormat())))
+      qFatal("missing overflow object");
+    const int left = page->textColumn().left();
+    if (page->cursorForPosition(page->contentOrigin()).positionInBlock() == 0 ||
+        bar->isVisible() != image || (image && bar->maximum() < 150))
+      qFatal("need a wrapped paragraph above an object with a known initial width");
+    const auto cursor = page->textCursor();
+    auto sweep = [&](int steps, int expected) {
+      PaintWatch watch;
+      watch.page = page;
+      watch.left = expected;
+      viewport->installEventFilter(&watch);
+      bool overflow = false;
+      int immediate = 0, settled = 0;
+      gesture(viewport, Qt::BeginNativeGesture);
+      for (int i = 0; i < 2 * steps; ++i) {
+        gesture(viewport, Qt::ZoomNativeGesture, i < steps ? .081 : -.081);
+        immediate = qMax(immediate, qAbs(page->textColumn().left() - expected));
+        flush();
+        settled = qMax(settled, qAbs(page->textColumn().left() - expected));
+        overflow |= bar->isVisible() && bar->maximum() > 0;
+      }
+      gesture(viewport, Qt::EndNativeGesture);
+      flush();
+      viewport->removeEventFilter(&watch);
+      if (!overflow || bar->isVisible() != image || !watch.frames || page->textCursor() != cursor ||
+          immediate > 2 || settled > 2 || watch.worst > 2 || qAbs(page->textColumn().left() - expected) > 2) {
+        ++bad;
+        qWarning() << "horizontal drift" << image << expected << immediate << settled << watch.worst
+                   << watch.frames << overflow << bar->isVisible();
+      }
+    };
+    sweep(image ? 4 : 24, left);
+    if (image) {
+      // For a centered, oversized image, native layout adds a left inset.
+      const int panned = bar->value() + 120;
+      page->viewpoint().scrollAcross(panned);
+      flush();
+      if (bar->value() != panned || qAbs(page->textColumn().left() - left + 120) > 2)
+        qFatal("manual pan did not take effect");
+      sweep(4, left - 120);
+    }
+    if (editor->currentMarkdown() != fixture)
+      qFatal("overflow zoom changed the document");
+  }
   return bad ? 4 : 0;
 }
 } // namespace pinch_anchor_probe
