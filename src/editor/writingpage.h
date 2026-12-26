@@ -3088,6 +3088,16 @@ public:
         layoutTimer.start(0);
     });
     connect(document(), &QTextDocument::contentsChange, this, [this](int pos, int removed, int added) {
+      // Starting composition after a cross-screen selection can coalesce
+      // old highlighting damage into a document-wide contentsChange.
+      // The preedit scope excludes commits, replacements and live selections.
+      // Only the composing row owns new geometry. Do not splice the old
+      // selection into the flow tree or rescan it for embedded objects.
+      if (surface.windowed() && !history.zooming() && history.displayChange(removed, added)) {
+        surface.noteChange(textCursor().position(), 0, true);
+        viewport()->update();
+        return;
+      }
       history.narrowSection(pos, removed, added);
       history.narrowFormat(pos, removed, added);
       history.narrowTyping(pos, removed, added);

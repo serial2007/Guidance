@@ -495,6 +495,7 @@ public:
       return false;
     const int start = tree.blocks(a).first;
     const int end = tree.blocks(z).end + delta;
+    if (LayoutTrace::current) LayoutTrace::current->splicedRows += end-start;
     const double factor = ZoomMeta::factor(source);
     const double em = qMax(1., source->defaultFont().pointSizeF()*96/72/factor);
     QVector<ViewportIndex::Leaf> fresh;
@@ -534,10 +535,10 @@ public:
     visible = {};
     return true;
   }
-  // Divider drags and their inverse replace no text and change no row
-  // boundaries. Retain neighbouring projections even when Qt reports a
-  // table-wide format notification. Never enumerate offscreen bands.
-  bool gridChanged(int position, int added) {
+  // Divider drags and preedit updates change neither text nor row
+  // boundaries. Retain neighbouring projections even when Qt reports
+  // broad damage. Never enumerate offscreen bands.
+  bool geometryChanged(int position, int added) {
     if (!source || tree.blockCount() != source->blockCount()) return false;
     const int a = tree.forBlock(source->findBlock(position).blockNumber());
     const int end = qMin(position + added, source->characterCount()-1);

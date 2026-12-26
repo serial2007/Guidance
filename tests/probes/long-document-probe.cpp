@@ -387,7 +387,7 @@ int run(int argc, char **argv) {
       QApplication::sendEvent(page, &event);
     });
     if (!page->viewpoint().windowed() || transient.clones || transient.partitions ||
-        transient.grids || transient.leaves > 64 || editor->hasPendingEdits() ||
+        transient.grids || transient.splicedRows || transient.leaves > 64 || editor->hasPendingEdits() ||
         page->history.canUndo() != hadUndo)
       qFatal("transient IME input on the selection rebuilt the document");
   }

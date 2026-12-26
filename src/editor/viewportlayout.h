@@ -210,7 +210,7 @@ protected:
       }
       const bool geometry = pendingRevision == document()->revision() && pendingGeometry;
       pendingRevision = -1;
-      if (geometry ? flow.gridChanged(position, added) : flow.changed(position, added)) {
+      if (geometry ? flow.geometryChanged(position, added) : flow.changed(position, added)) {
         if (offset && !anchor.isNull() ? pin(viewport, anchor.position(), anchorY) : seek(viewport, 0))
           return;
       }
