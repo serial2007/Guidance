@@ -7,6 +7,76 @@ static void check(bool ok, const char *what) {
     qFatal("mixed prose: %s", what);
 }
 
+static void japaneseRows(const QString &family) {
+  // A long next word leaves several full cells to distribute. Most Han
+  // bases are reserved by ruby, so punctuation must share the slack with kana.
+  QFont font(family);
+  font.setPixelSize(42);
+  for (const auto &separator : QStringList{"", " ", "　", "\t", QString(QChar::LineSeparator)}) {
+    QTextDocument doc;
+    doc.setDefaultFont(font);
+    doc.setDocumentMargin(0);
+    const QString phrase = "カラフルなクリップをつけて、" + separator + "文章をまとめる";
+    const QString source = phrase + "internationalization";
+    doc.setPlainText(source);
+    const auto block = doc.begin();
+    QTextBlockFormat format;
+    format.setAlignment(Qt::AlignJustify);
+    QTextCursor(block).setBlockFormat(format);
+    for (const auto &pair : QStringList{"文ぶん", "章しょう"}) {
+      auto range = doc.find(pair.first(1));
+      Ruby::apply(range, {pair.sliced(1), {}});
+    }
+    Ruby::space(block);
+    doc.setTextWidth(2000);
+    doc.size();
+    const auto before = block.layout()->lineAt(0);
+    const auto end = separator == QString(QChar::LineSeparator) ? phrase.indexOf(separator) : phrase.size();
+    const auto natural = before.cursorToX(end);
+    const auto tab = separator == "\t" ? before.cursorToX(phrase.indexOf(separator) + 1) : 0;
+    doc.setTextWidth(natural + 3 * QFontMetricsF(font).horizontalAdvance(u'あ'));
+    doc.size();
+    Justify::keepPunctuation(&doc, block);
+    if (Justify::distribute(block))
+      doc.markContentsDirty(0, doc.characterCount());
+    doc.size();
+    Justify::finish(block);
+    const auto *layout = block.layout();
+    const auto first = layout->lineAt(0);
+    check(layout->lineCount() >= 2 && first.textLength() == end + (end < phrase.size()),
+          "Japanese tracking moved a wrap");
+    if (end < phrase.size()) {
+      check(qAbs(first.cursorToX(end) - natural) < 0.1, "soft line break received tracking");
+    } else {
+      // Allow one pixel of glyph overhang and less than a 1/64 px
+      // rounding unit for each cell kept in the same shaping run.
+      check(qAbs(first.horizontalAdvance() - first.width()) < 1 + end / 64., "Japanese line end");
+      if (tab)
+        check(qAbs(first.cursorToX(phrase.indexOf(separator) + 1) - tab) < 0.1, "tab stop moved");
+      else {
+        int kana = 0;
+        for (const auto &r : layout->formats()) {
+          if (!r.format.boolProperty(Justify::Spacing))
+            continue;
+          check(r.format.fontLetterSpacing() < (first.width() - natural) / 8,
+                "Japanese tracking concentrated at punctuation or a space");
+          for (int j = r.start; j < r.start + r.length; ++j) {
+            const auto script = source.at(j).script();
+            check(script != QChar::Script_Han, "tracking overwrote ruby");
+            kana += script == QChar::Script_Hiragana || script == QChar::Script_Katakana;
+          }
+        }
+        check(kana >= 10, "kana did not share line spacing");
+      }
+    }
+    QTextCursor all(&doc);
+    all.select(QTextCursor::Document);
+    check(block.text() == source && Ruby::ranges(all).size() == 2 &&
+              doc.find("章").charFormat().stringProperty(Ruby::Reading) == "しょう",
+          "Japanese reflow changed the text or readings");
+  }
+}
+
 int run(int argc, char **argv) {
   if (argc > 1 && argv[1][0] != '-')
     qputenv("QT_SCALE_FACTOR", argv[1]);
@@ -28,6 +98,7 @@ int run(int argc, char **argv) {
   preferences().setValue("bodyZoomFactor", 1.324447626049199);
   preferences().setValue("blockCursor", true);
   preferences().setValue("paragraph/justify", true);
+  japaneseRows(han);
   Editor ed;
   ed.setAttribute(Qt::WA_DontShowOnScreen);
   ed.resize(970, 530);
