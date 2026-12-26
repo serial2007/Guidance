@@ -974,8 +974,12 @@ private:
     QScopedValueRollback<bool> guard(loading, true);
     const auto &preset = currentMarginPreset();
     page->setSideLayout(preset.savedWidth(), preset.savedMargin());
+    // A geometry change repositions child panels without moving the
+    // document a second time after Viewpoint has restored its anchor.
     if (editingFormula())
-      formulaPanel->place();
+      formulaPanel->place(false);
+    if (dictionaryPanel)
+      dictionaryPanel->place(false);
   }
   void customizeMarginPresets() {
     QDialog dialog(this);
@@ -1312,7 +1316,7 @@ private:
         alignToViewportTop(anchor, y);
       surface.scrollHorizontallyBy(rect.left() - original.left());
       if (editingFormula())
-        formulaPanel->place();
+        formulaPanel->place(false);
       if (dictionaryPanel)
         dictionaryPanel->place(false);
     };
@@ -5691,12 +5695,12 @@ private:
         (event->type() == QEvent::Resize || event->type() == QEvent::Show)) {
       QTimer::singleShot(0, dictionaryPanel, [this] {
         if (dictionaryPanel)
-          dictionaryPanel->place();
+          dictionaryPanel->place(false);
       });
     }
     if (formulaPanel && !formulaPanel->isHidden() && object == page->viewport()) {
       if (event->type() == QEvent::Resize)
-        QTimer::singleShot(0, formulaPanel, [this] { formulaPanel->place(); });
+        QTimer::singleShot(0, formulaPanel, [this] { formulaPanel->place(false); });
       if ((event->type() == QEvent::MouseButtonPress ||
            event->type() == QEvent::MouseButtonDblClick) &&
           !finishFormula(true, false, false))
