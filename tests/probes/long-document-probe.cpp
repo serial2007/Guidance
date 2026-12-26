@@ -822,18 +822,35 @@ int run(int argc, char **argv) {
   if (!rawView || !editor->inSource() || source->toPlainText() != raw)
     qFatal("missing source zoom fixture");
   auto *rawDoc = source->document();
+  const int remoteRow = rawDoc->blockCount() / 2;
+  const auto distant = rawDoc->findBlockByNumber(remoteRow);
+  const auto skipped = rawDoc->findBlockByNumber(remoteRow / 2);
+  if (!rawView->syntaxWindow() || !rawView->viewpoint().visibleBlocks().contains(0) ||
+      distant.userState() != MarkdownHighlighter::NoState || !distant.layout()->formats().isEmpty())
+    qFatal("source activation eagerly highlighted the distant heading");
+  // Warm exactly the destination window before testing stale zoom formats.
+  // A separate, never-visited heading guards against scanning through the gap.
+  source->verticalScrollBar()->setValue(remoteRow);
+  app.processEvents();
+  source->viewport()->repaint();
+  const auto oldFormats = distant.layout()->formats();
+  if (!rawView->viewpoint().visibleBlocks().contains(remoteRow) || oldFormats.isEmpty() ||
+      !MarkdownHighlighter::isHeading(distant.userState()) || !skipped.layout()->formats().isEmpty())
+    qFatal("source jump did not highlight just the destination window");
+  source->verticalScrollBar()->setValue(0);
+  app.processEvents();
+  source->viewport()->repaint();
   QTextCursor reverse(rawDoc);
   reverse.movePosition(QTextCursor::End);
   reverse.setPosition(0, QTextCursor::KeepAnchor);
   source->setTextCursor(reverse);
-  source->verticalScrollBar()->setValue(0);
   app.processEvents();
-  const int remoteRow = rawDoc->blockCount() / 2;
-  const auto distant = rawDoc->findBlockByNumber(remoteRow);
-  const auto oldFormats = distant.layout()->formats();
+  if (!rawView->viewpoint().visibleBlocks().contains(0) || distant.layout()->formats() != oldFormats ||
+      !skipped.layout()->formats().isEmpty())
+    qFatal("returning to the top or selecting all refreshed offscreen source rows");
   const auto sizeBefore = source->font().pointSizeF();
   const auto zoomWork = frame("source-zoom-in", [&] { zoomActions.first()->trigger(); });
-  if (oldFormats.isEmpty() || oldFormats != distant.layout()->formats() ||
+  if (oldFormats != distant.layout()->formats() || !skipped.layout()->formats().isEmpty() ||
       source->font().pointSizeF() <= sizeBefore || zoomWork.highlightRows <= 0 ||
       zoomWork.highlightRows >= remoteRow || editor->hasPendingEdits())
     qFatal("source zoom rehighlighted the document or changed the source");

@@ -7,16 +7,139 @@ namespace export_test {
 
 // Keep the files consumed by export-output.py paired with the current run.
 // In particular, never silently inspect a screenshot directory's old PDF.
-static void keepOutput(const QString &shots, const QString &path) {
+static void keepOutput(const QString &shots, const QString &path, bool media = true) {
   QFile file(path);
   if (!file.open(QIODevice::ReadOnly))
     qFatal("cannot read export output %s", qPrintable(path));
   const auto bytes = file.readAll();
   if (!bytes.startsWith("%PDF-") || !bytes.trimmed().endsWith("%%EOF") ||
-      !bytes.contains("/Subtype /Image") || !bytes.contains("/ca 0"))
+      (media && (!bytes.contains("/Subtype /Image") || !bytes.contains("/ca 0"))))
     qFatal("incomplete PDF, image or formula layer in %s", qPrintable(path));
   if (!shots.isEmpty() && !MdStore::writeBytes(QDir(shots).filePath(QFileInfo(file).fileName()), bytes))
     qFatal("cannot retain export output %s", qPrintable(path));
+}
+
+// The source cursor stays at the very top. An edit in an unvisited block
+// changes the meaning of later, equally unvisited text all the way to EOF.
+static void dirtyOutput(Editor *editor, Office *office, WritingPage *page, const QTemporaryDir &root,
+                        const QString &shots) {
+  auto *source = dynamic_cast<MarkdownSourceEdit *>(editor->findChild<QMarkdownTextEdit *>());
+  if (!source)
+    qFatal("missing source pane for dirty export");
+  for (const QString &mode : QStringList{"body", "insert", "delete"}) {
+    const bool raw = mode != "body", fenced = mode == "insert";
+    const QString opener = "~~~text\n";
+    QString markdown = "# DirtyStart\n\n";
+    // Trigger windowed source highlighting without adding 10,000 paper rows.
+    if (raw)
+      markdown += QString(10000, '\n');
+    QStringList expected{"DirtyStart"};
+    int at = 0;
+    for (int i = 0; i < 128; ++i) {
+      if (i == 64) {
+        at = int(markdown.size());
+        if (mode == "delete")
+          markdown += opener;
+        markdown += "## DirtyMiddle\n\n**DirtyBold**\n\n";
+        expected << (fenced ? "## DirtyMiddle" : "DirtyMiddle") << (fenced ? "**DirtyBold**" : "DirtyBold");
+      }
+      const auto name = QString("DirtyRow%1").arg(i, 3, 10, QChar('0'));
+      markdown += name + "\n\n";
+      expected << (!raw && i == 64 ? "DirtyEdited" : name);
+    }
+    markdown += "# DirtyEnd";
+    expected << (fenced ? "# DirtyEnd" : "DirtyEnd");
+    editor->load(markdown, {});
+    editor->showSource(raw);
+    QApplication::processEvents();
+    auto *active = office->activeDocument();
+    const auto original = active->toRawText();
+    if (editor->inSource() != raw || editor->hasPendingEdits())
+      qFatal("incorrect initial pane for %s", qPrintable(mode));
+    if (raw) {
+      source->setTextCursor(active->find("DirtyStart"));
+      source->verticalScrollBar()->setValue(0);
+      source->viewport()->repaint();
+      QTextCursor c(active);
+      c.setPosition(at);
+      if (!fenced)
+        c.setPosition(at + opener.size(), QTextCursor::KeepAnchor);
+      c.insertText(fenced ? opener : QString());
+    } else {
+      page->setTextCursor(active->find("DirtyRow064"));
+      page->insertPlainText("DirtyEdited");
+      page->setTextCursor(active->find("DirtyEdited"));
+      page->alignToViewportTop(page->textCursor(), page->viewport()->height()/2);
+    }
+    QApplication::processEvents();
+    const auto text = active->toRawText();
+    const auto *layout = active->documentLayout();
+    const auto *screen = dynamic_cast<const Rendering::ViewportLayout *>(layout);
+    const auto band = screen ? screen->blocks() : Rendering::BlockRange{};
+    const auto measured = screen ? screen->measuredCount() : 0;
+    const auto selection = office->activeCursor();
+    const int anchor = selection.anchor(), position = selection.position();
+    const auto revision = active->revision();
+    auto *bar = raw ? source->verticalScrollBar() : page->verticalScrollBar();
+    const int scroll = bar->value();
+    const auto *hidden = raw ? page->document() : source->document();
+    const int hiddenRevision = hidden->revision();
+    auto checkSession = [&] {
+      if (!editor->hasPendingEdits() || editor->inSource() != raw || office->activeDocument() != active ||
+          active->documentLayout() != layout || active->revision() != revision || active->toRawText() != text ||
+          (raw ? page->document() : source->document()) != hidden || hidden->revision() != hiddenRevision ||
+          anchor == position || office->activeCursor().anchor() != anchor || office->activeCursor().position() != position ||
+          bar->value() != scroll || (screen && (screen->blocks().first != band.first ||
+          screen->blocks().end != band.end || screen->measuredCount() != measured)))
+        qFatal("export disturbed the %s editing session", qPrintable(mode));
+      if (raw && (!source->syntaxWindow() || !source->viewpoint().visibleBlocks().contains(0) ||
+                  !active->find("DirtyMiddle").block().layout()->formats().isEmpty() ||
+                  !active->lastBlock().layout()->formats().isEmpty()))
+        qFatal("export visited the dirty source suffix");
+    };
+    if (!raw && ((page->wantsWindow() && !screen) || (screen && (!band.first ||
+        !band.contains(selection.blockNumber()) || band.end >= active->blockCount()))))
+      qFatal("body export must start in a partial projection");
+    checkSession();
+    auto snapshot = office->sourceForExport();
+    if (bool(snapshot) != raw)
+      qFatal("wrong export source");
+    auto *doc = raw ? snapshot.get() : active;
+    auto checkFormat = [&](QTextDocument *out) {
+      const auto middle = out->find("DirtyMiddle"), bold = out->find("DirtyBold"), end = out->find("DirtyEnd");
+      if (out->toPlainText().split('\n', Qt::SkipEmptyParts) != expected ||
+          out->find("DirtyStart").blockFormat().headingLevel() != 1 ||
+          Markdown::code(middle.block()) != fenced || Markdown::code(bold.block()) != fenced ||
+          Markdown::code(end.block()) != fenced || middle.blockFormat().headingLevel() != (fenced ? 0 : 2) ||
+          end.blockFormat().headingLevel() != (fenced ? 0 : 1) ||
+          (bold.charFormat().fontWeight() >= QFont::Bold) == fenced)
+        qFatal("stale or truncated %s export", qPrintable(mode));
+    };
+    checkFormat(doc);
+    auto paper = Office::exportDocument(doc, Office::ExportTarget::Pdf);
+    checkFormat(paper.get());
+    checkSession();
+    const auto path = root.filePath("dirty-" + mode);
+    QPrinter printer(QPrinter::HighResolution);
+    printer.setOutputFormat(QPrinter::PdfFormat);
+    printer.setOutputFileName(path + "-print.pdf");
+    QList<PdfOutline::Mark> marks;
+    if (!Office::printPdfScaled(doc, printer, 1., &marks) || marks.size() != (fenced ? 1 : 3) ||
+        marks.first().title != "DirtyStart" || marks.first().page != 0 ||
+        (!fenced && (marks[1].title != "DirtyMiddle" || marks.last().title != "DirtyEnd" ||
+                     marks[1].page <= 0 || marks.last().page <= marks[1].page)))
+      qFatal("dirty print headings in %s", qPrintable(mode));
+    keepOutput(shots, printer.outputFileName(), false);
+    checkSession();
+    const auto file = path + "-export.pdf";
+    if (!Office::exportPdf(doc, file, printer.pageLayout(), 1., mode))
+      qFatal("dirty export failed");
+    keepOutput(shots, file, false);
+    checkSession();
+    if (!editor->stepHistory(false) || office->activeDocument()->toRawText() != original ||
+        !editor->stepHistory(true) || office->activeDocument()->toRawText() != text)
+      qFatal("export consumed %s undo or redo", qPrintable(mode));
+  }
 }
 
 static QString printFixture(const QString &photo, const QString &seed = {}) {
@@ -271,6 +394,7 @@ static void fullDocument(NotebookWindow &window, WritingPage *page, const QTempo
       !editor->inSource() || source->revision() != sourceRevision || source->toRawText() != raw)
     qFatal("unsaved source export changed the active pane");
   keepOutput(shots, sourceFile);
+  dirtyOutput(editor, office, page, root, shots);
 }
 
 int run(int argc, char **argv) {

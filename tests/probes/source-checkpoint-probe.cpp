@@ -230,6 +230,32 @@ int run(int argc, char **argv) {
       step(true, want);
     }
   }
+  // Both soft breaks exist at import, before any local section projection.
+  // Identical paragraphs on either side must keep their occurrence ranks.
+  body = line.repeated(60) + "First\n    continued\n\n- Item\n  continued\n\n" + line.repeated(60);
+  load();
+  auto *same = page->document();
+  const auto prose = same->find("First continued"), item = same->find("Item continued");
+  if (prose.isNull() || prose.currentList() || item.isNull() || !item.currentList())
+    qFatal("missing soft-wrapped prose or list item");
+  const auto changed = rawEdit(body, body.lastIndexOf("Windows")+2, 0, "y");
+  const auto expected = bodyType(changed);
+  const auto work = frame([&] { editor->showSource(true); });
+  if (!editor->inSource() || !editor->hasPendingEdits() || page->document() != same ||
+      work.parse || work.clones || work.partitions || work.navigationBuilds || work.history ||
+      work.fullTexts || work.fullFragments || work.sourceResets)
+    qFatal("an untouched soft break forced a full projection");
+  equal("soft breaks", source->toPlainText(), expected);
+  save(expected);
+
+  // A collapsed navigation map alone cannot prove a soft break.
+  Logical::DraftLines pairs;
+  QTextDocument raw, joined;
+  const QString separated = "First\n\ncontinued";
+  raw.setPlainText(separated);
+  joined.setPlainText("First continued");
+  if (pairs.bind(&joined, &raw, Editor::searchText(separated), separated))
+    qFatal("a blank line was crossed while pairing a continuation");
   return 0;
 }
 

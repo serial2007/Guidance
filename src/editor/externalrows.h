@@ -1,0 +1,141 @@
+#pragma once
+#include "document/textdiff.h"
+#include <QString>
+#include <limits>
+#include <optional>
+
+namespace Logical::ExternalRows {
+// Zero-based physical rows in LF-normalized text. The final empty row counts.
+struct Change {
+  int before, removed, after, added;
+};
+
+inline constexpr int limit = 128; // Sum of removed and added rows in a sparse update.
+using Rows = QList<QStringView>;
+
+inline std::optional<QList<Change>> changes(const Rows &a, const Rows &b) {
+  if (qMax(a.size(), b.size()) > std::numeric_limits<int>::max())
+    return std::nullopt;
+  int first = 0, x = int(a.size()), y = int(b.size());
+  if (qAbs(x - y) > limit)
+    return std::nullopt;
+  while (first < qMin(x, y) && a[first] == b[first])
+    ++first;
+  if (first == x && first == y)
+    return QList<Change>{};
+  while (x > first && y > first && a[x - 1] == b[y - 1]) {
+    --x;
+    --y;
+  }
+  if (x == first || y == first)
+    return QList<Change>{{first, x - first, first, y - first}};
+
+  // Preserve row identity for ordinary in-place edits, including repeated lines.
+  if (x == y) {
+    QList<Change> result;
+    int cost = 0;
+    for (int i = first; i < x && cost <= limit; ++i) {
+      if (a[i] == b[i])
+        continue;
+      if (result.isEmpty() || result.last().before + result.last().removed != i)
+        result.append({i, 0, i, 0});
+      ++result.last().removed;
+      ++result.last().added;
+      cost += 2;
+    }
+    if (cost <= limit)
+      return result;
+  }
+
+  // Reuse the bounded character diff with one non-surrogate code unit per
+  // whole row. Hashes only propose matches. Check every unchanged gap below.
+  auto keys = [first](const Rows &rows, int end) {
+    QString s;
+    s.reserve(end - first);
+    for (int i = first; i < end; ++i)
+      s += QChar(ushort(32 + qHash(rows[i]) % (0xd800 - 32)));
+    return s;
+  };
+  QString left = keys(a, x), right = keys(b, y);
+  const auto edits = TextDiff::changes(left, right);
+  QList<Change> result;
+  int i = first, j = first, remaining = limit;
+  auto matches = [&](int stop, int target) {
+    return stop - i == target - j && std::equal(a.cbegin() + i, a.cbegin() + stop, b.cbegin() + j);
+  };
+  for (const auto &edit : edits) {
+    const int oldRow = first + edit.before, newRow = first + edit.after;
+    if (edit.removed > remaining || edit.added > remaining - edit.removed || !matches(oldRow, newRow))
+      return std::nullopt;
+    remaining -= edit.removed + edit.added;
+    result.append({oldRow, edit.removed, newRow, edit.added});
+    i = oldRow + edit.removed;
+    j = newRow + edit.added;
+  }
+  if (!matches(x, y))
+    return std::nullopt;
+
+  // Don't guess which copy of an interior repeated row kept its identity.
+  std::reverse(left.begin(), left.end());
+  std::reverse(right.begin(), right.end());
+  const auto reverse = TextDiff::changes(left, right);
+  if (reverse.size() != result.size())
+    return std::nullopt;
+  for (int k = 0; k < result.size(); ++k) {
+    const auto &r = reverse[reverse.size() - 1 - k];
+    const auto &c = result[k];
+    if (c.before != x - r.before - r.removed || c.after != y - r.after - r.added ||
+        c.removed != r.removed || c.added != r.added)
+      return std::nullopt;
+  }
+  return result;
+}
+
+inline std::optional<QList<Change>> changes(const QString &before, const QString &after) {
+  return changes(QStringView(before).split(u'\n'), QStringView(after).split(u'\n'));
+}
+
+// Keep only shared empty lines outside each range. Absorb any further edit
+// in the same paragraph and give a pure insertion/deletion a surviving row.
+inline std::optional<QList<Change>> closedChanges(const Rows &a, const Rows &b) {
+  const auto edits = changes(a, b);
+  if (!edits)
+    return std::nullopt;
+  QList<Change> result;
+  int remaining = limit, previous = 0;
+  for (int k = 0; k < edits->size(); ++k) {
+    auto [start, removed, after, added] = edits->at(k);
+    int x = start + removed, y = after + added;
+    auto fits = [&] { return x - start <= remaining - (y - after); };
+    auto content = [](const Rows &rows, int first, int end) {
+      return std::any_of(rows.cbegin() + first, rows.cbegin() + end,
+                         [](QStringView row) { return !row.isEmpty(); });
+    };
+    auto populated = [&] { return content(a, start, x) && content(b, after, y); };
+    while (x < a.size() || y < b.size()) {
+      if (!fits())
+        return std::nullopt;
+      if (k + 1 < edits->size() && x == edits->at(k + 1).before) {
+        const auto &next = edits->at(++k);
+        x += next.removed;
+        y += next.added;
+      } else {
+        if (a[x].isEmpty() && populated())
+          break;
+        ++x;
+        ++y;
+      }
+    }
+    while (start > previous && fits() && (!a[start - 1].isEmpty() || !populated())) {
+      --start;
+      --after;
+    }
+    if (!fits() || !populated() || (previous && start == previous))
+      return std::nullopt;
+    result.append({start, x - start, after, y - after});
+    remaining -= x - start + y - after;
+    previous = x;
+  }
+  return result;
+}
+} // namespace Logical::ExternalRows

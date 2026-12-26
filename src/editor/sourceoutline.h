@@ -13,19 +13,20 @@ struct SourceMarks {
   SourceSyntax syntax;
   SourceComments comments;
   constexpr SourceMarks operator+(const SourceMarks &b) const {
-    return {markers+b.markers, syntax+b.syntax, comments+b.comments};
+    return {markers | b.markers, syntax+b.syntax, comments+b.comments};
   }
 };
 class SourceOutline final : private RankTree<SourceMarks> {
   CodeSyntax::NativeLexer lexer;
   std::unique_ptr<SourceTokens> tokens;
-  enum { Ordinary, Marker, Underline, Hash };
+  // A leaf has one kind. A subtree records which kinds can occur there.
+  enum { Ordinary = 0, Marker = 1, Underline = 2, Hash = 4, Fence = 8 };
   static int kind(QStringView line) {
     if (line.startsWith('=') || line.startsWith('-'))
       return line.count(line.front()) == line.size() ? Underline : Ordinary;
     if (line.startsWith('#')) return Hash;
-    return line.startsWith('>') || line.startsWith('[') ||
-           line.startsWith(u"~~~") || line.startsWith(u"```") ? Marker : Ordinary;
+    if (line.startsWith(u"~~~") || line.startsWith(u"```")) return Fence;
+    return line.startsWith('>') || line.startsWith('[') ? Marker : Ordinary;
   }
   Tree build(QTextBlock first, int n) {
     if (LayoutTrace::current) LayoutTrace::current->outlineIndexed += n;
@@ -56,10 +57,11 @@ class SourceOutline final : private RankTree<SourceMarks> {
     return result.pass && t->right ? result+t->right->total.syntax.closers : result;
   }
   bool affectsSuffix = false;
+  bool pendingFence = false;
 public:
   quint8 closersFrom(int row) const { return following(tree, row).found; }
   bool extendedDamage() const { return affectsSuffix; }
-  void clear() { tree.reset(); }
+  void clear() { tree.reset(); pendingFence = false; }
   bool canRestart(const QTextDocument *doc) const {
     return tree && count(tree) == doc->blockCount() && !tree->total.syntax.paths[SourceSyntax::Start].unsafe;
   }
@@ -104,12 +106,20 @@ public:
                     a.syntax.closers.pass != b.syntax.closers.pass ||
                     a.syntax.closers.found != b.syntax.closers.found;
     const auto old = a.markers, next = b.markers;
+    const int suffix = right.second ? right.second->total.markers : Ordinary;
     const bool setext = query(right.second, 0, 1).markers == Underline;
     tree = join(join(std::move(left.first), std::move(replacement)), std::move(right.second));
     if (!old && !next && !setext) return Change::None;
+    // A fence can only hide or reveal candidates at or after this edit.
+    // The syntax window still needs affectsSuffix. A later ATX insertion
+    // must first resolve whether it falls inside the changed fence.
+    if (!((old | next | suffix) & (Marker | Underline | Hash))) {
+      pendingFence = true;
+      return Change::None;
+    }
     // Fences, reference definitions and Setext rules can affect other
     // lines. Only an isolated ATX change can be resolved from this row.
-    if (!setext && before == 1 && after == 1 && (!old || old == Hash) && (!next || next == Hash))
+    if (!pendingFence && !setext && before == 1 && after == 1 && (!old || old == Hash) && (!next || next == Hash))
       return Change::Local;
     return Change::Structural;
   }
@@ -117,6 +127,7 @@ public:
   void visit(const QTextDocument *doc, Visit visitLine) {
     if (count(tree) != doc->blockCount())
       tree = build(doc->begin(), doc->blockCount());
+    pendingFence = false;
     int previous = -1;
     auto visit = [&](int row, int type) {
       const auto block = doc->findBlockByNumber(row);

@@ -14,8 +14,7 @@ private:
   Link pressedLink;
   // Syntax, including fence state and image targets, stays in the source
   // document. Only visible rows need the current point size and CJK grid.
-  Rendering::BlockRange highlighted{};
-  QSet<int> syntaxDamage;
+  Rendering::ResidentBlocks<> highlighted;
   // The index handles arbitrary span lengths. Setext headings still
   // need one physical neighbour for their raw underline or title text.
   static QTextBlock neighbour(QTextBlock b, bool forward) {
@@ -34,13 +33,23 @@ private:
     QScopedValueRollback<bool> guard(refreshing, true);
     const auto range = inputRow < 0 ? surface.visibleBlocks()
                                     : Rendering::BlockRange{inputRow, inputRow+1};
-    if (range.first >= range.end ||
-        (syntaxDamage.isEmpty() && highlighted.first <= range.first && range.end <= highlighted.end))
+    if (range.first >= range.end || highlighted.ready(range))
       return;
+    highlightRange(range, inputRow < 0 && refreshSizes);
+    if (localSyntax && inputRow < 0) {
+      // Applying fonts can expose additional rows at the bottom. Finish
+      // this frame before painting: Qt increments the document revision
+      // even for a syntax-only batch on a later, unrelated repaint.
+      const auto visible = surface.visibleBlocks();
+      if (visible.first < visible.end && !highlighted.ready(visible))
+        highlightRange(visible, false);
+    }
+  }
+  void highlightRange(Rendering::BlockRange range, bool resized) {
     // The old formats can overestimate line height after a large zoom
     // out. Cover at least one viewport in the new font before painting.
     const int extra = localSyntax ? 1 : 3;
-    const int rows = refreshSizes && inputRow < 0 ? qMax(1, viewport()->height() / qMax(1, fontMetrics().height())) : 0;
+    const int rows = resized ? qMax(1, viewport()->height() / qMax(1, fontMetrics().height())) : 0;
     Rendering::BlockRange next{qMax(0, range.first - extra),
         qMin(document()->blockCount(), qMax(range.first + rows, range.end) + extra)};
     if (localSyntax) {
@@ -56,14 +65,14 @@ private:
     batch.beginEditBlock();
     for (auto b = document()->findBlockByNumber(next.first);
          b.isValid() && b.blockNumber() < next.end; b = b.next()) {
-      if (!highlighted.contains(b.blockNumber()) || syntaxDamage.contains(b.blockNumber())) {
+      if (highlighted.pending(b.blockNumber()) != Rendering::Dirty::Clean) {
         if (LayoutTrace::current)
           ++LayoutTrace::current->highlightRows;
         highlighter()->rehighlightBlock(b);
+        highlighted.publish(b.blockNumber());
       }
     }
-    highlighted = next;
-    syntaxDamage.clear();
+    highlighted.retain(next);
     if (localSyntax) {
       highlighter()->endWindow();
       closeSyntaxWindow();
@@ -78,7 +87,7 @@ public:
   // paint. Refresh only the input paragraph and its bounded context.
   void prepareInput(const QTextBlock &block) {
     if (localSyntax && block.isValid() && block.document() == document() &&
-        (!highlighted.contains(block.blockNumber()) || syntaxDamage.contains(block.blockNumber())))
+        highlighted.pending(block.blockNumber()) != Rendering::Dirty::Clean)
       fitVisibleText(block.blockNumber());
   }
   bool codeBlock(const QTextBlock &block) {
@@ -88,40 +97,29 @@ public:
   void setSyntaxWindow(bool enabled) {
     if (enabled == localSyntax) return;
     localSyntax = enabled;
-    highlighted = {};
-    syntaxDamage.clear();
+    highlighted.clear();
     if (enabled) {
       closeSyntaxWindow();
       viewport()->update();
     }
   }
   void invalidateSyntax(int pos, int added) {
-    if (!localSyntax || highlighted.first >= highlighted.end) return;
-    if (outlineIndex.extendedDamage()) {
-      highlighted = {};
-      syntaxDamage.clear();
-      viewport()->update();
-      return;
+    if (!localSyntax || !highlighted.size()) return;
+    // A changed closer can also affect a preceding opener. The prefix
+    // index resolves new state at the next request, even after a far jump.
+    const int count = document()->blockCount();
+    Rendering::BlockRange damage{0, count};
+    if (!outlineIndex.extendedDamage()) {
+      const auto a = document()->findBlock(pos);
+      const auto z = document()->findBlock(qMin(pos+added, document()->characterCount()-1));
+      if (a.isValid() && z.isValid())
+        damage = {qMax(0, a.blockNumber()-1), qMin(count, z.blockNumber()+2)};
     }
-    // A closer can change the styling of its opener several lines back.
-    // Include both neighbours if an edit just created an empty line.
-    auto first = document()->findBlock(pos);
-    auto last = document()->findBlock(qMin(pos+added, document()->characterCount()-1));
-    if (!first.isValid() || !last.isValid()) {
-      highlighted = {};
-      viewport()->update();
-      return;
-    }
-    first = neighbour(first, false);
-    last = neighbour(last, true);
-    const int a = qMax(first.blockNumber(), highlighted.first);
-    const int z = qMin(last.blockNumber()+1, highlighted.end);
-    for (int i = a; i < z; ++i) syntaxDamage.insert(i);
-    if (a < z) viewport()->update();
+    if (highlighted.mark(damage, Rendering::Dirty::Content)) viewport()->update();
   }
   void invalidateHighlightSize() {
     refreshSizes = !document()->isEmpty();
-    highlighted = {};
+    highlighted.mark({0,document()->blockCount()}, Rendering::Dirty::Layout);
     if (isVisible())
       fitVisibleText();
   }
@@ -137,8 +135,7 @@ public:
   std::function<void()> selectionFinished;
   MarkdownSourceEdit() {
     connect(document(), &QTextDocument::blockCountChanged, this, [this] {
-      highlighted = {};
-      syntaxDamage.clear();
+      highlighted.clear();
     });
     setPaperPalette(this);
     lineNumberArea()->setPalette(Markdown::paperPalette());
@@ -270,12 +267,12 @@ protected:
     // QMarkdownTextEdit already continues indentation on Return. On a blank
     // indented paragraph, exit instead of repeatedly creating empty tab lines.
     if (object == this && event->type() == QEvent::KeyPress) {
-      prepareInput(textCursor().block());
       const auto *key = static_cast<QKeyEvent *>(event);
       if (key->matches(QKeySequence::Paste)) {
         pasteSelection(defaultPasteMode() != PasteMode::Plain);
         return true;
       }
+      prepareInput(textCursor().block());
       if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
           (key->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier) {
         auto cursor = textCursor();
@@ -375,7 +372,12 @@ protected:
 private:
   void insertSource(const QMimeData *mime, bool preferMarkdown) {
     QMimeData prepared;
-    mime = BatchProgress::preparePaste(this, mime, prepared);
+    {
+      // A progress dialog can process a pending repaint from e.g. undo.
+      // Keep syntax-only revisions outside the clipboard snapshot guard.
+      QScopedValueRollback<bool> defer(refreshing, true);
+      mime = BatchProgress::preparePaste(this, mime, prepared);
+    }
     if (!mime)
       return;
     const auto markdown = preferMarkdown ? QString::fromUtf8(mime->data("text/markdown")) : QString();

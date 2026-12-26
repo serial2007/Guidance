@@ -148,6 +148,7 @@ public:
   void accept() { edits.clear(); section.reset(); }
   bool bind(QTextDocument *rich, QTextDocument *raw, const Map &map, const QString &snapshot) {
     invalidate();
+    if (map.sourceStart.size() != map.plain.size()) return false;
     body.doc = rich;
     source.doc = raw;
     QVector<Row> richRows(rich->blockCount(), Row::Blank), rawRows(raw->blockCount(), Row::Blank);
@@ -187,16 +188,40 @@ public:
         continue;
       while (i < map.plain.size() && map.plain.at(i) == '\n') ++i;
       const int n = b.length()-1;
-      if (i+n > map.plain.size() || QStringView(map.plain).sliced(i,n) != b.text() ||
-          (i+n < map.plain.size() && map.plain.at(i+n) != '\n'))
+      if (i+n > map.plain.size() || (i+n < map.plain.size() && map.plain.at(i+n) != '\n'))
         return false;
       const int start = map.sourceStart.at(i), end = map.sourceStart.at(i+n-1);
       while (line.isValid() && line.position()+line.length() <= start)
         line = line.next();
       if (!line.isValid() || line.position() > start || end < start ||
-          end >= line.position()+line.length()-1 || rawRows.at(line.blockNumber()) != Row::Blank)
+          rawRows.at(line.blockNumber()) != Row::Blank)
         return false;
       richRows[b.blockNumber()] = rawRows[line.blockNumber()] = Row::Start;
+      const auto visible = QStringView(map.plain).sliced(i,n);
+      const auto text = b.text();
+      int edge = line.position()+line.length()-1;
+      if (end < edge) {
+        if (visible != text) return false;
+      } else {
+        // A soft break occupies one space in the same body paragraph.
+        // Follow consecutive source blocks only, never a matching later row.
+        int previous = start-1;
+        for (int j = 0; j < n; ++j) {
+          const int at = map.sourceStart.at(i+j);
+          if (at <= previous || at > edge) return false;
+          previous = at;
+          if (at < edge) {
+            if (visible.at(j) != text.at(j)) return false;
+            continue;
+          }
+          if (!j || j+1 == n || visible.at(j-1) == '\n' || visible.at(j) != '\n' || text.at(j) != ' ')
+            return false;
+          line = line.next();
+          if (!line.isValid() || rawRows.at(line.blockNumber()) != Row::Blank) return false;
+          rawRows[line.blockNumber()] = Row::Continuation;
+          edge = line.position()+line.length()-1;
+        }
+      }
       i += n;
     }
     while (i < map.plain.size() && map.plain.at(i) == '\n') ++i;

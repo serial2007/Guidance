@@ -214,6 +214,43 @@ int run(int argc,char**argv){
    req(QTest::qWaitFor([&]{ return out2->topLevelItemCount() == 1; }), "old heading removed");
    editor->showSource(false);
  }
+ {
+   // No possible title or reference follows this edit. Even the delayed
+   // outline refresh must leave all the other fence markers alone.
+   const QString sample = "# Fixed\n\nopening\n\ninside\n\n" +
+       QStringLiteral("~~~\nplain\n~~~\n\n").repeated(96);
+   editor->load(sample, {});
+   editor->showSource(true);
+   auto *raw = dynamic_cast<MarkdownSourceEdit *>(source);
+   req(raw && labels(out2) == QStringList{"1:Fixed"}, "fence suffix fixture");
+   auto replace = [&](const QString &old, const QString &next) {
+     auto c = raw->document()->find(old);
+     req(!c.isNull(), "fence edit target");
+     c.insertText(next);
+   };
+   {
+     LayoutTrace::Sample work;
+     QScopedValueRollback<LayoutTrace::Sample *> scope(LayoutTrace::current, &work);
+     for (bool open : {true, false, true}) {
+       if (open) replace("opening", "```");
+       else replace("```", "opening");
+       const auto line = raw->document()->find("inside").block();
+       req(raw->outlineIndex.extendedDamage() && raw->outlineIndex.canRestart(raw->document()) &&
+           MarkdownHighlighter::isCodeBlock(raw->outlineIndex.before(line).previous) == open,
+           "skipping the outline still updates the fence syntax");
+     }
+     QTest::qWait(220);
+     req(!work.outlineBuilds && !work.outlineVisited && work.outlineIndexed <= 6 &&
+         labels(out2) == QStringList{"1:Fixed"}, "fence-only suffix must not rescan markers");
+   }
+   replace("inside", "# Hidden");
+   QTest::qWait(220);
+   req(labels(out2) == QStringList{"1:Fixed"}, "new heading inside a deferred fence stays hidden");
+   replace("```", "opening");
+   req(QTest::qWaitFor([&]{ return labels(out2) == QStringList{"1:Fixed","1:Hidden"}; }),
+       "removing a fence with a later candidate reveals that heading");
+   editor->showSource(false);
+ }
  for (bool rename : {false, true}) {
    // The heading moves while its update is pending. Two unrelated prose
    // edits cancel the line-count delta, but not the shift of this heading.

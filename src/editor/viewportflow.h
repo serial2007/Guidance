@@ -78,7 +78,6 @@ class FlowLeaf final {
   qreal origin = 0, advance = 0;
   bool composing = false, readings = false;
   bool frames = false, canRewrap = false, tabs = false, hasCode = false;
-  qreal builtFor = 0;
   QTextBlock localBlock(int n) const {
     return paint.findBlockByNumber(n-range.first+prefix);
   }
@@ -477,7 +476,7 @@ class ViewportFlow final {
   int revision = -1;
   qreal width = 0;
   ViewportIndex tree;
-  QHash<int, std::shared_ptr<FlowLeaf>> cache;
+  ResidentBlocks<std::shared_ptr<FlowLeaf>> cache;
   BlockRange visible{};
   double top = 0;
   // Never subtract two large estimated prefixes to obtain a glyph
@@ -492,18 +491,16 @@ class ViewportFlow final {
   bool restyle = false, tailChanged = false;
 
   const FlowLeaf *ensure(int i) {
-    auto it = cache.find(i);
-    const bool reuse = it != cache.end();
-    if (reuse && it.value()->builtFor == width)
-      return it.value().get();
+    if (auto current = cache.value(i)) return current.get();
     const auto generation = tree.generation();
-    auto leaf = reuse ? cache.take(i) : std::make_shared<FlowLeaf>();
+    auto leaf = cache.takeForLayout(i);
+    const bool reuse = leaf && leaf->canRewrap && leaf.use_count() == 1 && leaf->paint.textWidth() != width;
+    if (!reuse) leaf = std::make_shared<FlowLeaf>();
     const bool ready = reuse ? leaf->rewrap(width, style) : leaf->build(source, tree.blocks(i), width, style);
     if (!ready || !current() || !tree.correct(i, leaf->height(), generation))
       return nullptr;
-    leaf->builtFor = width;
     leaf->buildId = ++nextId;
-    cache.insert(i, leaf);
+    cache.publish(i, leaf);
     ++builds;
     if (auto *trace = LayoutTrace::current) {
       ++trace->leaves;
@@ -555,18 +552,16 @@ public:
     // positions so a shifted suffix needs no shaping, just new origins.
     const int shift = int(fresh.size()) - (z-a+1);
     decltype(cache) kept;
-    for (auto it = cache.cbegin(); it != cache.cend(); ++it) {
-      if (it.key() >= a && it.key() <= z)
-        continue;
-      const int index = it.key() + (it.key() > z ? shift : 0);
-      const auto &leaf = it.value();
-      if (it.key() > z) {
+    cache.mark({a,z+1}, Dirty::Content);
+    cache.eachReady([&](int i, const auto &leaf) {
+      const int index = i + (i > z ? shift : 0);
+      if (i > z) {
         const int n = leaf->blocks().first + delta;
         leaf->rebase(n, source->findBlockByNumber(n).position());
       }
-      kept.insert(index, leaf);
-    }
-    cache.swap(kept);
+      kept.publish(index, leaf);
+    });
+    cache = std::move(kept);
     visible = {};
     return true;
   }
@@ -581,14 +576,14 @@ public:
     if (a < 0 || z < a) return false;
     revision = source->revision();
     visible = {};
+    cache.mark({a,z+1}, Dirty::Layout);
     if (a == z) {
       tree.forget(a);
-      cache.remove(a);
     } else {
       tree.invalidate(qMax(1., width-2*style.side), zoom);
-      cache.removeIf([&](auto it) { return it.key() >= a && it.key() <= z; });
-      for (auto it = cache.cbegin(); it != cache.cend(); ++it)
-        tree.correct(it.key(), it.value()->height(), tree.generation());
+      cache.eachReady([&](int i, const auto &leaf) {
+        tree.correct(i, leaf->height(), tree.generation());
+      });
     }
     return true;
   }
@@ -596,7 +591,7 @@ public:
     const int index = tree.forBlock(block);
     if (!current() || !visible.contains(index))
       return false;
-    cache.remove(index);
+    cache.mark({index,index+1}, Dirty::Content);
     return ensure(index) != nullptr;
   }
   void invalidateMetrics() { restyle = true; }
@@ -631,7 +626,7 @@ public:
     if (tailChanged) {
       tailChanged = false;
       if (tree.size()) {
-        cache.remove(tree.size()-1);
+        cache.mark({tree.size()-1,tree.size()}, Dirty::Content);
         tree.forget(tree.size()-1);
       }
     }
@@ -643,10 +638,8 @@ public:
     width = available;
     // A live row lease must keep its old geometry. Retain only private
     // prose projections, and rewrap lazily if the new frame needs them.
-    if (widthOnly)
-      cache.removeIf([](auto it) { return !it.value()->canRewrap || it.value().use_count() != 1; });
-    else
-      cache.clear();
+    if (doc != source) cache.clear();
+    else cache.mark({0,tree.size()}, widthOnly ? Dirty::Layout : Dirty::Content);
     visible = {};
     builds = 0;
     if (!doc) {
@@ -747,7 +740,7 @@ private:
       }
     if (style.factor && !span.first && tree.prefix(anchor) - anchorTop < -margin())
       return fill(0, margin(), viewport);
-    cache.removeIf([&](auto it) { return !span.contains(it.key()); });
+    cache.retain(span);
     top = tree.prefix(anchor) - anchorTop;
     visible = span;
     offsets.resize(span.end-span.first+1);

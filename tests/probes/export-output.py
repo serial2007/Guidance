@@ -26,6 +26,32 @@ def ink(page, rect):
     return sum(value < 180 for value in image.samples)
 
 
+def inspect_dirty(path):
+    mode = path.stem.split("-")[1]
+    expected = [f"DirtyRow{i:03}" for i in range(128)]
+    if mode == "body":
+        expected[64] = "DirtyEdited"
+    expected[64:64] = ["DirtyMiddle", "DirtyBold"]
+    expected = ["DirtyStart", *expected, "DirtyEnd"]
+    with pdf.open(path) as doc:
+        text = "".join(page.get_text() for page in doc)
+        require(re.findall(r"Dirty\w+", text) == expected, "missing, repeated or reordered dirty rows")
+        for marker in ["## DirtyMiddle", "**DirtyBold**", "# DirtyEnd"]:
+            require((marker in text) == (mode == "insert"), f"stale fence formatting for {marker}")
+        words = [(i, word[4].strip("*"), pdf.Rect(word[:4])) for i, page in enumerate(doc)
+                 for word in page.get_text("words")]
+        pages = []
+        for token in ["DirtyStart", "DirtyMiddle", "DirtyBold", "DirtyEnd"]:
+            hits = [(i, rect) for i, word, rect in words if word == token]
+            require(len(hits) == 1, f"expected one {token}")
+            i, rect = hits[0]
+            require(doc[i].rect.contains(rect) and ink(doc[i], rect) > 8, f"clipped or missing {token}")
+            pages.append(i)
+        require(pages[0] == 0 < pages[1] <= pages[2] < pages[3] == len(doc)-1, "dirty page order")
+        print(f"{path}: {len(doc)} pages, complete dirty rows and fence formatting OK")
+        return tuple(pages)
+
+
 def inspect(path):
     with pdf.open(path) as doc:
         words = [(i, word[4], pdf.Rect(word[:4])) for i, page in enumerate(doc)
@@ -112,10 +138,12 @@ if __name__ == "__main__":
         sys.exit(__doc__)
     positions = {}
     for directory in sys.argv[1:]:
-        for filename in ["cold-print.pdf", "cold-export.pdf", "print.pdf", "complete.pdf", "unsaved.pdf"]:
+        dirty = [f"dirty-{mode}-{writer}.pdf" for mode in ("body", "insert", "delete")
+                 for writer in ("print", "export")]
+        for filename in ["cold-print.pdf", "cold-export.pdf", "print.pdf", "complete.pdf", "unsaved.pdf", *dirty]:
             target = Path(directory, filename)
             try:
-                geometry = inspect(target)
+                geometry = inspect_dirty(target) if filename in dirty else inspect(target)
                 require(positions.setdefault(filename, geometry) == geometry,
                         "pagination or table geometry depends on the active screen layout")
             except (ValueError, OSError) as error:

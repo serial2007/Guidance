@@ -269,6 +269,99 @@ int run(int argc, char **argv) {
   switchAroundTable(false);
   check(!editor->inSource() && editor->stepHistory(false) && editor->stepHistory(true) &&
         editor->currentMarkdown() == expected, "mixed document survives undo, redo and save");
+
+  // Literal source changes must not rebuild every paragraph because a
+  // list item happens to contain a literal underscore in its identifier.
+  md = QStringLiteral("- snake_case_name Alpha\n- Other\n\n") + repeat;
+  open();
+  editor->showSource(true);
+  const int rawItem = md.indexOf("Alpha")+2, item = page->toPlainText().indexOf("Alpha")+2;
+  position(rawItem,rawItem);
+  source->insertPlainText("test");
+  changeView(false,item+4);
+  check(page->document()->begin().textList() && page->document()->begin().text() == "snake_case_name Altestpha" &&
+        editor->currentMarkdown() == QString(md).insert(rawItem,"test"), "list marker and literal underscores");
+
+  // Keep both surfaces alive while replacing the same external snapshot
+  // repeatedly. Source offsets include blank lines, body offsets do not.
+  const auto padding = QStringLiteral("Ordinary paragraph  保留空格。\n\n").repeated(180);
+  md = padding + "Alpha\r\n\r\nBravo\n\nViewport anchor\n\nSelected word\n\n"
+                 "Open marker\n\n**literal text**\n\nClose marker\n\n" + padding + "Last\r\n";
+  open();
+  editor->showSource(true);
+  editor->showSource(false);
+  app.processEvents();
+  auto *raw = dynamic_cast<MarkdownSourceEdit *>(source);
+  check(raw, "Markdown source surface");
+  const auto *bodyView = &page->viewpoint(), *rawView = &raw->viewpoint();
+  const QPointer<QTextDocument> bodyDoc = page->document(), rawDoc = source->document();
+  const QPointer<QAbstractTextDocumentLayout> layout = bodyDoc->documentLayout();
+  const auto unedited = page->toPlainText();
+  auto sameViews = [&] {
+    return bodyDoc && rawDoc && layout && page->document() == bodyDoc && source->document() == rawDoc &&
+           bodyDoc->documentLayout() == layout && &page->viewpoint() == bodyView &&
+           &raw->viewpoint() == rawView && bodyView->windowed();
+  };
+  auto selectPassage = [&](bool inSource) {
+    auto *doc = inSource ? source->document() : page->document();
+    const auto selection = doc->find("Selected"), edge = doc->find("Viewport anchor");
+    check(!selection.isNull() && !edge.isNull(), "external update anchors");
+    position(selection.selectionEnd(), selection.selectionStart());
+    if (inSource) raw->alignToViewportTop(QTextCursor(edge.block()));
+    else page->alignToViewportTop(QTextCursor(edge.block()), 0);
+    app.processEvents();
+  };
+  auto reload = [&](const QString &next, bool readOnly, int delta) {
+    editor->setReadOnly(readOnly);
+    app.processEvents();
+    const auto before = editor->viewPosition();
+    check(sameViews() && before.top > 0 && before.anchor > before.position, "access change replaced the view");
+    LayoutTrace::Sample work;
+    work.event.start();
+    {
+      QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+      editor->reloadView(next, {}, {}, true);
+      app.processEvents();
+      (before.raw ? source->viewport() : page->viewport())->grab();
+    }
+    if (!sameViews() || work.partitions || work.parse || work.navigationBuilds || work.clones || work.sourceResets)
+      qFatal("external reload (raw %d, readonly %d): partitions %d parse %lld nav %d clones %d resets %d",
+             int(before.raw), int(readOnly), work.partitions, work.parse, work.navigationBuilds,
+             work.clones, work.sourceResets);
+    const auto after = editor->viewPosition();
+    check(after.raw == before.raw && after.anchor == before.anchor+delta && after.position == before.position+delta &&
+          after.first == before.first+delta && after.y == before.y && editor->editingCursor().selectedText() == "Selected",
+          "external reload moved the selection or viewport");
+    check(editor->isReadOnly() == readOnly && !editor->hasPendingEdits() && !page->history.canUndo() &&
+          editor->currentMarkdown() == next, "external reload changed access, history or mixed line endings");
+  };
+  selectPassage(false);
+  const auto inserted = QString(md).replace("Alpha\r\n\r\nBravo", "Alpha\r\n\r\nnew\r\n\r\nBravo");
+  reload(inserted, true, 4);
+  check(page->toPlainText() == QString(unedited).replace("Alpha\nBravo", "Alpha\nnew\nBravo"),
+        "inserted external paragraph is not a distinct body block");
+  reload(md, false, -4);
+  check(page->toPlainText() == unedited, "deleting a paragraph changed its neighbours");
+  editor->showSource(true);
+  check(source->toPlainText() == RawCode::normalized(md), "stale source after external paragraph edits");
+  selectPassage(true);
+  const auto revised = QString(md).replace("Alpha", "EditedAlpha");
+  reload(revised, false, 6);
+  check(source->toPlainText() == RawCode::normalized(revised) && !editor->stepHistory(false),
+        "external source change created stale text or undo");
+  editor->showSource(false);
+  check(sameViews() && page->toPlainText() == QString(unedited).replace("Alpha", "EditedAlpha") &&
+        editor->currentMarkdown() == revised, "switch after external edit lost the body or the original endings");
+
+  // The unedited middle changes meaning when two remote lines become a
+  // fence. A pair of independent line replacements would leave it bold.
+  auto fenced = QString(revised).replace("Open marker", "~~~text").replace("Close marker", "~~~");
+  editor->reloadView(fenced, {}, {}, true);
+  app.processEvents();
+  const auto literal = page->document()->find("**literal text**");
+  check(!literal.isNull() && Markdown::code(literal.block()) && !Markdown::code(page->document()->lastBlock()) &&
+        !editor->hasPendingEdits() && editor->currentMarkdown() == fenced,
+        "unsafe external edits left partially projected Markdown");
   return 0;
 }
 } // namespace draft_switch_probe
