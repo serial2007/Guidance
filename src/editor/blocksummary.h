@@ -13,7 +13,7 @@ struct Summary {
     Task = 64, Text = 128, Inline = 256, Heading = 512, Fence = 1024,
     Unsupported = 2048, NonCode = 4096, ColorText = 8192, Colored = 16384,
     Highlighted = 32768, Explicit = 65536, DefaultSize = 131072, MixedFamily = 262144,
-    NativeLayout = 524288, NonBody = 1048576, HasCharacters = 2097152
+    NativeLayout = 524288, NonBody = 1048576, HasCharacters = 2097152, ListItem = 4194304
   };
   unsigned every = ~0u, any = 0;
   QString family;
@@ -67,6 +67,7 @@ struct Summary {
     if (kind != QTextListFormat::ListDecimal) s.every &= ~Decimal;
     if (!b.textList() || f.marker() == QTextBlockFormat::MarkerType::NoMarker) s.every &= ~Task;
     if (f.headingLevel()) s.any |= Heading;
+    if (b.textList()) s.any |= ListItem;
     if (!Markdown::bodyLine(b)) s.any |= NonBody;
     if (b.length() > 1) s.any |= HasCharacters;
     const bool code = Markdown::code(b);

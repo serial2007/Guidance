@@ -418,6 +418,120 @@ int run(int argc, char **argv) {
     check(editor->stepHistory(true), "redo after writing the undo");
     save(changedCell);
   }
+
+  // An IME preview must not create an authored range. The commit in
+  // one cell and a paste in the next cell are independent undo units.
+  editor->showSource(false);
+  const auto header = QStringLiteral("| A | B |\n|---|---|\n");
+  const auto firstCommit = header + "| abcQ | xyz |";
+  const auto withPaste = header + "| abcQ | &#32;界\\|x xyz |";
+  editor->loadFile(header + "| abc | xyz |", {});
+  page->setFocus();
+  app.processEvents();
+  auto onlyGrid = [&] {
+    const auto all = Markdown::tables(page->document());
+    check(all.size() == 1 && all.first()->rows() == 2 && all.first()->columns() == 2,
+          "isolated table shape");
+    return all.first();
+  };
+  editor->setEditingCursor(onlyGrid()->cellAt(1, 0).lastCursorPosition());
+  const auto initialBody = page->document()->toRawText();
+  QInputMethodEvent preview(QStringLiteral("仮入力"), {});
+  QCoreApplication::sendEvent(page, &preview);
+  app.processEvents();
+  check(page->document()->toRawText() == initialBody && !editor->hasPendingEdits(),
+        "preedit text entered the committed document");
+  QInputMethodEvent committed;
+  committed.setCommitString("Q");
+  QCoreApplication::sendEvent(page, &committed);
+  app.processEvents();
+  editor->setEditingCursor(onlyGrid()->cellAt(1, 1).firstCursorPosition());
+  QApplication::clipboard()->setText(QStringLiteral(" 界|x "));
+  page->pastePlain();
+  app.processEvents();
+  auto verifyUnits = [&] {
+    const auto *doc = page->document();
+    const auto raw = doc->toRawText().replace(QChar::ParagraphSeparator, '\n');
+    check(raw.size() < 32, "unexpectedly large table fixture");
+    for (int at = 0; at <= raw.size(); ++at)
+      for (int count = 0; count <= raw.size()-at; ++count)
+        check(EditHistory::captureUnits(doc, at, count) == raw.mid(at, count),
+              "committed capture changed text at a table boundary");
+  };
+  verifyUnits();
+  writeDocument(withPaste);
+  check(editor->stepHistory(false), "undo a paste after saving two cells");
+  verifyUnits();
+  writeDocument(firstCommit);
+  check(editor->stepHistory(true), "redo a paste after saving the undo");
+  verifyUnits();
+  writeDocument(withPaste);
+  editor->loadFile(withPaste, {});
+  app.processEvents();
+  check(onlyGrid()->cellAt(1, 1).firstCursorPosition().block().text() == " 界|x xyz",
+        "reopen lost a pasted space or treated the pipe as a separator");
+
+  // A list insertion and two edits in the following table must keep
+  // independent source ranges, even when undo crosses a saved version.
+  struct ListCase { QString first, next; };
+  for (const auto &item : {ListCase{"- item", "- n"}, ListCase{"- **bold**", "- **n**"},
+                           ListCase{"1. **bold**", "2. **n**"}, ListCase{"- [ ] item", "- [ ] n"},
+                           ListCase{"- [x] **bold**", "- [ ] **n**"}}) {
+    const auto before = item.first + "\n\n" + header;
+    const auto after = item.first + "\n" + item.next + "\n\n" + header;
+    const auto edited = after + "| **abcQ** | *Qxyz* |";
+    editor->loadFile(before + "| **abc** | *xyz* |", {});
+    page->setFocus();
+    app.processEvents();
+    QTextCursor end(page->document()->begin());
+    end.movePosition(QTextCursor::EndOfBlock);
+    editor->setEditingCursor(end);
+    QTest::keyClick(page, Qt::Key_Return);
+    QTest::keyClick(page, Qt::Key_N);
+    app.processEvents();
+    replace(onlyGrid(), 1, 0, 3, {}, "Q");
+    replace(onlyGrid(), 1, 1, 0, {}, "Q");
+    const auto visible = page->document()->toRawText();
+    writeDocument(edited);
+    check(editor->stepHistory(false), "undo second cell after saving list and table");
+    writeDocument(after + "| **abcQ** | *xyz* |");
+    check(editor->stepHistory(true), "redo second cell across saved undo");
+    writeDocument(edited);
+    editor->loadFile(edited, {});
+    app.processEvents();
+    const auto sibling = page->document()->begin().next();
+    const auto left = onlyGrid()->cellAt(1, 0).lastCursorPosition();
+    auto right = onlyGrid()->cellAt(1, 1).firstCursorPosition();
+    right.movePosition(QTextCursor::NextCharacter);
+    check(page->document()->toRawText() == visible && sibling.text() == "n" &&
+          sibling.textList() && sibling.textList() == sibling.previous().textList() &&
+          (sibling.begin().fragment().charFormat().fontWeight() >= QFont::Bold) == item.next.contains("**") &&
+          sibling.blockFormat().marker() == (item.next.contains("[ ]") ?
+              QTextBlockFormat::MarkerType::Unchecked : QTextBlockFormat::MarkerType::NoMarker) &&
+          left.charFormat().fontWeight() >= QFont::Bold && right.charFormat().fontItalic(),
+          "reopen changed sibling, marker or a style at the edited table boundaries");
+  }
+
+  editor->loadFile(header + "| a | b |", {});
+  page->setFocus();
+  app.processEvents();
+  editor->setEditingCursor(onlyGrid()->cellAt(1, 0).lastCursorPosition());
+  QTest::keyClick(page, Qt::Key_Space);
+  editor->setEditingCursor(onlyGrid()->cellAt(1, 1).firstCursorPosition());
+  QTest::keyClick(page, Qt::Key_Space);
+  app.processEvents();
+  writeDocument(header + "| a&#32; | &#32;b |");
+  editor->loadFile(header + "| &#32;abc&#32; | x\\|yz |", {});
+  app.processEvents();
+  replace(onlyGrid(), 1, 1, 0, {}, "*|*");
+  const auto withEntity = header + "| &#32;abc&#32; | *&#124;*x\\|yz |";
+  writeDocument(withEntity);
+  editor->loadFile(withEntity, {});
+  app.processEvents();
+  const auto pipe = onlyGrid()->cellAt(1, 1).firstCursorPosition().block();
+  check(onlyGrid()->cellAt(1, 0).firstCursorPosition().block().text() == " abc " &&
+        pipe.text() == "|x|yz" && pipe.begin().fragment().charFormat().fontItalic(),
+        "typed emphasis or a pipe consumed an adjacent cell's entity");
   return 0;
 }
 } // namespace table_save_probe

@@ -408,6 +408,7 @@ private:
   std::shared_ptr<const InputEpoch> inputEpoch = std::make_shared<InputEpoch>();
   InputState beforeInput;
   std::optional<TextDiff::Change> replayRange;
+  StepRanges *restoringRanges = nullptr;
   struct State {
     int block; // -1 for a whole document (frames, lists, checkpoints)
     int count, replaceCount;
@@ -793,6 +794,7 @@ private:
 public:
   SourceFormat::Origins origins;
   std::function<SourceFormat::OriginRuns()> inputRuns;
+  std::function<void(const TextDiff::Change &)> inputRecorded;
   std::function<void(const SourceFormat::OriginRuns &)> restoreInput;
   // History restores a whole fragment. Re-pair only the actual changed
   // characters when that fragment represents one verified input gap.
@@ -806,12 +808,20 @@ public:
   }
   TextDiff::Change recordInput(SourceEdit::InputRange &range, SourceFormat::Origins &base,
                                int pos, int removed, int added) {
+    if (restoringRanges && !range.bound()) {
+      // A fragment restore can notify all frames. Record its extents only.
+      // The immutable endpoint or the approved step supplies actual units.
+      restoringRanges->record(TextDiff::Change{pos, removed, pos, added}, doc->characterCount()-1);
+      return draftChange(pos, removed, added);
+    }
     const auto runs = base.runs;
     const auto receipt = range.record(base, pos, removed, added, [this](int at, int count) {
       return EditHistory::captureUnits(doc, at, count);
     });
-    if (!restoring && !projecting && !automatic)
+    if (!restoring && !projecting && !automatic) {
       beforeInput = {inputEpoch, runs, receipt};
+      if (receipt && inputRecorded) inputRecorded(*receipt);
+    }
     return !restoring && receipt ? *receipt : draftChange(pos, removed, added);
   }
   void markSerialized(Endpoint value) {
@@ -1308,10 +1318,19 @@ public:
       if (part.block >= 0 && sameView)
         restoredBlocks.append(RestoredBlocks{part.block, part.count});
     };
-    restore(state);
-    if (state.siblings)
-      for (const auto &part : *state.siblings)
-        restore(part);
+    const bool sameEpoch = state.input.epoch.lock() == inputEpoch;
+    const bool restoreRuns = restoreInput && !version && !replay;
+    const bool hasReceipt = sameView && inputRuns && state.recorded.before >= 0 &&
+                            originalLength == (redo ? state.recorded.before : state.recorded.after);
+    const bool hasEndpoint = (version && restored) || (restoreRuns && (sameEpoch || hasReceipt));
+    StepRanges notified;
+    {
+      QScopedValueRollback<StepRanges *> capture(restoringRanges, hasEndpoint ? &notified : nullptr);
+      restore(state);
+      if (state.siblings)
+        for (const auto &part : *state.siblings)
+          restore(part);
+    }
     if (to.size() > (redo ? undoLimit : redoLimit))
       to.removeFirst();
     newCommand = true;
@@ -1327,13 +1346,18 @@ public:
       }
     }
     edit->ensureCursorVisible();
-    if (restoreInput && !version && !replay) {
-      if (state.input.epoch.lock() == inputEpoch)
+    if (restoreRuns) {
+      if (sameEpoch)
         restoreInput(state.input.runs);
       else if (sameView && inputRuns) {
         auto rebased = activeRuns;
-        if (state.recorded.replay(rebased, originalLength, doc, redo))
+        if (state.recorded.replay(rebased, originalLength, doc, redo)) {
           restoreInput(rebased);
+          if (inputRecorded)
+            if (const auto receipt = state.recorded.single(redo)) inputRecorded(*receipt);
+        } else if (hasEndpoint && notified.replay(rebased, originalLength, doc, true)) {
+          restoreInput(rebased);
+        }
       }
     }
     if (rejoin)
