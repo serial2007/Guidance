@@ -226,6 +226,95 @@ static void verifyClearAndInsert() {
   }
 }
 
+static void verifyWideFence(const QString &text) {
+  QTemporaryDir root;
+  preferences().setValue("bodyZoomFactor", 1.);
+  preferences().setValue("codeLineNumbers", true);
+  preferences().setValue("codeBlockShading", true);
+  NotebookWindow window(root.path());
+  check(window.start(), "wide editor startup");
+  window.resize(2040, 940);
+  window.show();
+  auto settle = [] {
+    QCoreApplication::processEvents();
+    QCoreApplication::processEvents();
+  };
+  settle();
+  Editor *editor = nullptr;
+  for (auto *w : window.findChildren<QWidget *>())
+    if ((editor = dynamic_cast<Editor *>(w)))
+      break;
+  auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
+  check(editor && page, "wide editor");
+  editor->loadFile(text, {});
+  settle();
+  const int side = qMin(400, page->viewport()->width() / 4);
+  page->setSideLayout(page->viewport()->width() - 2 * side, 45);
+  settle();
+  auto trigger = [&](const QString &name) {
+    for (auto *a : window.findChildren<QAction *>())
+      if (a->text() == name && a->isEnabled() && !a->menu()) {
+        a->trigger();
+        return;
+      }
+    qFatal("missing action %s", qPrintable(name));
+  };
+  // Take the image before asking for geometry. A layout on demand must
+  // not repair the first painted line before we have inspected it.
+  auto inspect = [&](const char *stage) {
+    const auto image = page->viewport()->grab().toImage();
+    const auto cursor = page->textCursor();
+    const auto rect = page->cursorRect();
+    const int width = page->viewport()->width();
+    const auto dpr = image.devicePixelRatio();
+    const auto shaded = [&](int x) {
+      return image.pixelColor(qRound(x * dpr), qRound(rect.center().y() * dpr)) == QColor("#edf1f6");
+    };
+    if (!Markdown::code(cursor.block()) || !rect.intersects(page->viewport()->rect()) ||
+        rect.left() <= side || rect.left() >= width / 2 || !shaded(width / 2) ||
+        shaded(side - 8) || shaded(width - side + 8))
+      qFatal("FAIL wide fence %s: viewport %d side %d caret %d,%d", stage, width, side,
+             rect.left(), rect.center().y());
+    return page->cursorRect(QTextCursor(cursor.block())).left();
+  };
+  int row = page->document()->blockCount() / 2;
+  for (int route = 0; route < 3; ++route) {
+    page->setFocus();
+    QTextCursor c(page->document()->findBlockByNumber(row -= 32));
+    c.movePosition(QTextCursor::EndOfBlock);
+    page->setTextCursor(c);
+    page->alignToViewportCenter(c);
+    QTest::keyClick(page, Qt::Key_Return);
+    settle();
+    if (route == 0)
+      QTest::keyClicks(page, "```");
+    else if (route == 1)
+      trigger("代码块");
+    else {
+      QMimeData mime;
+      mime.setText("```cpp\n```");
+      page->pasteMime(&mime, WritingPage::Paste::Markdown);
+    }
+    const int initial = inspect("first");
+    settle();
+    check(inspect("settled") == initial, "empty fence moved after first paint");
+    QTest::keyClick(page, Qt::Key_X);
+    settle();
+    check(inspect("typed") == initial, "first character shifted the code gutter");
+    page->viewpoint().scrollTo(page->verticalScrollBar()->value() - 56);
+    settle();
+    check(inspect("scrolled") == initial, "scroll shifted the code gutter");
+    QTest::keyClick(page, Qt::Key_Backspace);
+    check(inspect("deleted") == initial, "deleting the last character shifted the gutter");
+    trigger("放大");
+    settle();
+    inspect("zoomed");
+    trigger("缩小");
+    settle();
+    check(inspect("restored") == initial, "zoom round trip shifted the code gutter");
+  }
+}
+
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir profile;
@@ -237,6 +326,7 @@ int run(int argc, char **argv) {
   const auto text = line.repeated(500000 / line.size() + 1);
   verify(text, 100);
   verify(text, 161);
+  verifyWideFence(text);
   return 0;
 }
 } // namespace auto_block_scroll_probe

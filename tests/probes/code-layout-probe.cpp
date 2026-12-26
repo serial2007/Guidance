@@ -91,6 +91,14 @@ int run(int argc, char **argv) {
     check(before.next().text().isEmpty() && Markdown::code(before.next()) && ed->currentMarkdown() == text,
           "undo changed empty fence spelling");
   }
+  for (const auto &marker : {QStringLiteral("```"), QStringLiteral("~~~~")}) {
+    const auto text = "Before.\n\n" + marker + "cpp\nint alpha;\n" + marker + "\t\n\nAfter.";
+    load(text);
+    const auto code = page->document()->find("int alpha;").block();
+    check(code.isValid() && Markdown::code(code) && code.next().text() == "After." &&
+              !Markdown::code(code.next()) && ed->currentMarkdown() == text,
+          "a tab after the closing fence leaked into the rendered code");
+  }
   const QString longLine = "start " + QString("abc中文123 ").repeated(40) + "end";
   const QString md = "```cpp\n" + longLine + "\nshort\n```\n";
   const QString overflow = "不换行（允许超出留白）";

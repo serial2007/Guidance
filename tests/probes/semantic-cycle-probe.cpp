@@ -187,6 +187,54 @@ int run(int argc, char **argv) {
   tail(true);
   check(page->toPlainText() == external(plain)
             .replace("末尾 Alpha", "末尾 日语テスト"), "reopened body differs from the saved edit");
+
+  // Keep the source view cold. Two cells on the same physical line need
+  // separate offsets, even when one has invisible spelling around its text.
+  const auto sides = QStringLiteral("__BOLD__ and &amp; &#65;\n\n") + para.repeated(450);
+  const auto gridSource = sides + "| A | B |\n| --- | --- |\n| abc | **a&#32;** |\n"
+                                  "| xy | &#x1f680; |\n\n" + sides;
+  open(gridSource);
+  auto *grid = page->document()->find("abc").currentTable();
+  check(grid && grid->rows() == 3 && grid->columns() == 2, "cold table fixture");
+  auto append = [&](int row, int column, Qt::Key key) {
+    editor->setEditingCursor(grid->cellAt(row, column).lastCursorPosition());
+    const auto input = measure([&] { QTest::keyClick(page, key); });
+    check(!input.parse && !input.partitions && !input.clones && !input.navigationBuilds,
+          "plain cell input rebuilt the document");
+  };
+  auto saveGrid = [&](const QString &want) {
+    const auto work = measure([&] {
+      const auto current = editor->fileVersion();
+      check(current && !editor->hasPendingEdits(), "local cell save rejected");
+      const auto encoded = current->encode(QStringConverter::Utf8, false);
+      check(encoded && encoded->bytes() == want.toUtf8(), "local cell save changed unrelated bytes");
+    });
+    check(!work.partitions && !work.parse && !work.clones && !work.navigationBuilds &&
+          !work.fullTexts && !work.sourceResets, "local cell save rebuilt the document");
+  };
+  append(1, 0, Qt::Key_X);
+  append(1, 1, Qt::Key_M);
+  const auto both = QString(gridSource).replace("abc", "abcx").replace("a&#32;", "a&#32;m");
+  saveGrid(both);
+  append(2, 1, Qt::Key_T);
+  const auto three = QString(both).replace("&#x1f680;", "&#x1f680;t");
+  saveGrid(three);
+  check(editor->stepHistory(false), "undo a saved cell");
+  saveGrid(both);
+  check(editor->stepHistory(true), "redo a saved cell");
+  saveGrid(three);
+  append(2, 0, Qt::Key_Z);
+  const auto four = QString(three).replace("xy", "xyz");
+  saveGrid(four);
+  editor->showSource(true);
+  check(editor->inSource() && source->toPlainText() == four, "table source stale after local saves");
+  editor->showSource(false);
+  open(four);
+  grid = page->document()->find("abcx").currentTable();
+  check(grid && grid->cellAt(1, 1).lastCursorPosition().block().text() == "a m" &&
+        grid->cellAt(1, 1).lastCursorPosition().charFormat().fontWeight() >= QFont::Bold &&
+        grid->cellAt(2, 1).lastCursorPosition().block().text() == "🚀t",
+        "reopened table lost text, emoji or emphasis");
   return 0;
 }
 } // namespace semantic_cycle_probe

@@ -250,19 +250,20 @@ static void sourceFenceSwitch(QApplication &app, QTemporaryDir &root) {
       QStringLiteral("Repeated **untouched** paragraph.\n\n").repeated(320) + "Last line.";
   const auto plain = QStringLiteral("Plain paragraph.");
   const auto fence = QStringLiteral("```cpp\nint x = 1;\nint y = 2;\nreturn x+y;\n```");
-  enum class Change { Insert, Remove, ReplayInsert, ReplayRemove, Unclosed };
+  enum class Change { Insert, Remove, ReplayInsert, ReplayRemove, Empty, Unclosed };
   for (const auto change : {Change::Insert, Change::Remove, Change::ReplayInsert,
-                            Change::ReplayRemove, Change::Unclosed}) {
+                            Change::ReplayRemove, Change::Empty, Change::Unclosed}) {
     const bool remove = change == Change::Remove || change == Change::ReplayRemove;
     const bool replay = change == Change::ReplayInsert || change == Change::ReplayRemove;
+    const bool empty = change == Change::Empty;
     const bool open = change == Change::Unclosed;
     const auto before = remove ? fence : plain;
-    const auto after = remove ? plain : open ? fence.chopped(4) : fence;
+    const auto after = empty ? QStringLiteral("```\n\n```") : remove ? plain : open ? fence.chopped(4) : fence;
     const auto file = root.filePath(QString("fence-switch-%1.md").arg(int(change)));
     check(MdStore::writeBytes(file, (head+before+tail).toUtf8()), "write fence switch fixture");
     NotebookWindow window(root.path(), file);
     check(window.start(), "open fence switch fixture");
-    window.resize(1100, 740);
+    window.resize(empty ? 2040 : 1100, 740);
     window.show();
     QApplication::setActiveWindow(&window);
     app.processEvents();
@@ -270,6 +271,7 @@ static void sourceFenceSwitch(QApplication &app, QTemporaryDir &root) {
     auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
     auto *source = window.findChild<QMarkdownTextEdit *>();
     check(editor && page && source && !editor->inSource(), "fence switch views");
+    if (empty) page->setSideLayout(0, 400);
     auto *original = page->document();
     const bool windowed = page->viewpoint().windowed();
     editor->showSource(true);
@@ -280,7 +282,7 @@ static void sourceFenceSwitch(QApplication &app, QTemporaryDir &root) {
     cursor.setPosition(head.size()+before.size(), QTextCursor::KeepAnchor);
     editor->setEditingCursor(cursor);
     source->insertPlainText(after);
-    const int position = int(head.size()+(remove ? 0 : after.indexOf("int x"))+4);
+    const int position = int(head.size()+((remove || empty) ? 0 : after.indexOf("int x"))+4);
     cursor.setPosition(position);
     editor->setEditingCursor(cursor);
     app.processEvents();
@@ -295,8 +297,40 @@ static void sourceFenceSwitch(QApplication &app, QTemporaryDir &root) {
               !work.fullTexts && !work.fullFragments && !work.partitions && !work.sourceResets &&
               work.grids < 64, reason);
     };
-    localized([&] { editor->showSource(false); }, "closed fence rebuilt the document");
+    auto checkColumn = [&](const QString &text) {
+      const auto caret = page->textCursor();
+      const auto rect = page->cursorRect(caret);
+      const auto image = page->viewport()->grab().toImage();
+      const auto scale = image.devicePixelRatio();
+      const int y = qRound(rect.center().y()*scale);
+      auto shaded = [&](int x) { return image.pixelColor(qRound(x*scale), y) == QColor("#edf1f6"); };
+      const int width = page->viewport()->width();
+      check(Markdown::code(caret.block()) && caret.block().text() == text &&
+            rect.x() >= 398 && rect.x() < 500 && y >= 0 && y < image.height() &&
+            !shaded(200) && shaded(width/2) && !shaded(width-200),
+            "empty code block escaped the body margins");
+    };
+    localized([&] {
+      editor->showSource(false);
+      if (empty) checkColumn({});
+    }, "closed fence rebuilt the document");
     check(!editor->inSource(), "fence switch refused");
+    if (empty) {
+      checkColumn({});
+      page->setFocus();
+      QTest::keyClick(page, Qt::Key_X);
+      app.processEvents();
+      checkColumn("x");
+      QTest::keyClick(page, Qt::Key_Backspace);
+      app.processEvents();
+      checkColumn({});
+      editor->showSource(true);
+      app.processEvents();
+      check(source->toPlainText() == head+after+tail, "editing an empty code block changed the source");
+      editor->fileActions().save->trigger();
+      check(window.close(), "close empty code block fixture");
+      continue;
+    }
     auto verify = [&](bool code, bool crossesHeading) {
       auto *doc = page->document();
       const auto first = doc->find("int x = 1;"), last = doc->find("return x+y;"), fixed = doc->find("Fixed");
@@ -433,10 +467,11 @@ static void sourceGapSwitch(QApplication &app, QTemporaryDir &root) {
   const auto plain = QStringLiteral("Plain paragraph.");
   const auto code = QStringLiteral("```cpp\nint x = 1;\n```");
   const auto padding = QStringLiteral("Untouched paragraph.\n\n").repeated(480);
-  enum class Boundary { Prose, End, Html };
-  for (const auto kind : {Boundary::Prose, Boundary::End, Boundary::Html}) {
+  enum class Boundary { Prose, End, Html, Ruby };
+  for (const auto kind : {Boundary::Prose, Boundary::End, Boundary::Html, Boundary::Ruby}) {
     const auto file = root.filePath(QString("source-gap-%1.md").arg(int(kind)));
-    const auto neighbour = kind == Boundary::Html ? QStringLiteral("<em>abc</em>") : QStringLiteral("Border.");
+    const auto neighbour = kind == Boundary::Ruby ? QStringLiteral("<ruby>台<rt>tái</rt></ruby>") :
+        kind == Boundary::Html ? QStringLiteral("<em>abc</em>") : QStringLiteral("Border.");
     const auto head = kind == Boundary::End ? padding+"# Before\n\n" : neighbour+"\n\n\n";
     const auto tail = kind == Boundary::End ? QStringLiteral("\n\n") : "\n\n\n"+neighbour+"\n\n"+padding+"Last.";
     auto current = plain;
