@@ -55,15 +55,21 @@ int run(int argc, char **argv) {
     QCoreApplication::sendEvent(page, &event);
     app.processEvents();
   };
-  auto save = [&](const QString &middle) {
-    const auto expected = prefix + middle + suffix;
+  auto saveDocument = [&](const QString &expected) {
     const auto version = editor->fileVersion();
     check(bool(version) && !editor->hasPendingEdits(), "commit rejected");
     const auto bytes = version->encode(QStringConverter::Utf8, false);
     check(bytes && bytes->bytes() == expected.toUtf8(), "unmodified source or table padding changed");
+    MdStore::SaveBatch batch;
+    QString error;
+    QByteArray actual;
+    const auto path = temp.filePath("tables.md");
+    check(batch.stage(path, *bytes, error) && batch.commit(error) &&
+          MdStore::readBytes(path, actual) && actual == expected.toUtf8(), "table bytes on disk");
     editor->showSource(true);
     check(editor->inSource() && source->toPlainText() == expected, "stale source after save");
   };
+  auto save = [&](const QString &middle) { saveDocument(prefix + middle + suffix); };
 
   // Repeated headings and lists make a global character diff ambiguous.
   // There is exactly one modified cell in the 43rd of 85 similar tables.
@@ -88,6 +94,49 @@ int run(int argc, char **argv) {
         grid->cellAt(2, 0).firstCursorPosition().block().text() == "20" &&
         grid->cellAt(2, 1).firstCursorPosition().block().text() == "left  右侧",
         "reopened cells lost emphasis or intentional spaces");
+
+  // A raw pipe in a cell becomes a column boundary on reimport. Check both
+  // immediate file serialization and the independent switch-to-source path.
+  for (bool switchFirst : {false, true}) {
+    open(cell);
+    replace(table(), 1, 1, 1, "b", "|");
+    const auto escaped = QString(cell).replace("abc", "a\\|c");
+    if (switchFirst) {
+      editor->showSource(true);
+      check(editor->inSource() && source->toPlainText() == prefix + escaped + suffix,
+            "source switch emitted a column separator");
+    }
+    save(escaped);
+    open(escaped);
+    check(table()->cellAt(1, 1).firstCursorPosition().block().text() == "a|c",
+          "reopening a pipe truncated the cell");
+    replace(table(), 1, 1, 2, "c", "尾");
+    save(QString(cell).replace("abc", "a\\|尾"));
+  }
+  open(QString(cell).replace("abc", "~~abc~~"));
+  replace(table(), 1, 1, 1, "b", "Q");
+  save(QString(cell).replace("abc", "~~aQc~~"));
+
+  // Undo may restore a whole cell plus its trailing paragraph separator.
+  // A later save must still use the narrower change inside the text.
+  const QString before = QStringLiteral("中文  🌱 repeated ");
+  const auto mixed = QString(cell).replace("abc", before + "待编辑 文本。");
+  open(mixed);
+  replace(table(), 1, 1, int(before.size()), "待编辑", "编辑完了");
+  check(editor->stepHistory(false) && editor->stepHistory(true), "undo and redo multilingual input");
+  save(QString(mixed).replace("待编辑", "编辑完了"));
+
+  // Keep a prose insertion and a separate table edit in one transaction.
+  open(cell);
+  replace(table(), 1, 1, 0, "abc", "abcd");
+  auto word = page->document()->find("Z");
+  word.clearSelection();
+  editor->setEditingCursor(word);
+  QInputMethodEvent append;
+  append.setCommitString("Q");
+  QCoreApplication::sendEvent(page, &append);
+  app.processEvents();
+  saveDocument(outer + "ZQ\n\n" + QString(cell).replace("abc", "abcd") + suffix);
   return 0;
 }
 } // namespace table_save_probe

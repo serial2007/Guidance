@@ -127,6 +127,16 @@ int run(int argc, char **argv) {
       for (bool reverse : {false, true}) {
         page->selectAll();
         page->moveCursor(QTextCursor::End);
+        compare("visible end caret", name);
+        QTextCursor distant(doc);
+        const int last = doc->characterCount()-1;
+        distant.setPosition(reverse ? last/2 : last/4);
+        distant.setPosition(reverse ? last/4 : last/2, QTextCursor::KeepAnchor);
+        // At unit scale Qt paints the normal thin caret. It must disappear
+        // even if neither endpoint of the new selection has a layout.
+        page->setTextCursor(distant);
+        compare("replace caret with distant selection", name);
+        page->moveCursor(QTextCursor::End);
         flush();
         const int x = view->width(), y = view->height();
         const auto top = page->cursorForPosition({x*63/100, y*13/100});
@@ -136,10 +146,6 @@ int run(int argc, char **argv) {
         local.setPosition((reverse ? top : bottom).position(), QTextCursor::KeepAnchor);
         page->setTextCursor(local);
         compare("visible multiline selection", name);
-        QTextCursor distant(doc);
-        const int last = doc->characterCount()-1;
-        distant.setPosition(reverse ? last/2 : last/4);
-        distant.setPosition(reverse ? last/4 : last/2, QTextCursor::KeepAnchor);
         page->setTextCursor(distant);
         check(page->textCursor().anchor() == distant.anchor() &&
               page->textCursor().position() == distant.position(), "distant selection endpoints");

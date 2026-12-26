@@ -190,30 +190,34 @@ int width(const QString &text) {
   return cells;
 }
 
-QStringList row(const QString &line) {
-  const auto text = line.trimmed();
-  if (!text.contains('|') || line.startsWith("    ") || line.startsWith('\t'))
-    return {};
-  QStringList cells;
+// Parsing, editing and formatting must agree on the original cell edges.
+// Preserve indentation and optional outer pipes as absolute row offsets.
+template<class Emit> void visitCells(const QString &line, Emit emitCell) {
+  const auto text = QStringView(line).trimmed();
+  if (!text.contains('|') || line.startsWith("    ") || line.startsWith('\t')) return;
+  const int offset = int(text.data()-line.constData());
   int start = text.startsWith('|') ? 1 : 0;
   for (int i = start; i < text.size(); ++i) {
     if (text[i] == '\\') {
       ++i;
     } else if (text[i] == '`' || text[i] == '$') {
       const int from = i;
-      while (i + 1 < text.size() && text[i + 1] == text[from])
-        ++i;
+      while (i + 1 < text.size() && text[i + 1] == text[from]) ++i;
       const auto delim = text.mid(from, i - from + 1);
       const int end = text.indexOf(delim, i + 1);
-      if (end > i)
-        i = end + delim.size() - 1;
+      if (end > i) i = end + delim.size() - 1;
     } else if (text[i] == '|') {
-      cells << text.mid(start, i - start).trimmed();
+      emitCell(offset+start, offset+i);
       start = i + 1;
     }
   }
-  if (start < text.size())
-    cells << text.mid(start).trimmed();
+  if (start < text.size()) emitCell(offset+start, offset+int(text.size()));
+}
+QStringList row(const QString &line) {
+  QStringList cells;
+  visitCells(line, [&](int first, int end) {
+    cells.append(QStringView(line).sliced(first, end-first).trimmed().toString());
+  });
   return cells;
 }
 
@@ -471,6 +475,12 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
   }
   return output.join('\n');
 }
+}
+
+QList<QPair<int, int>> tableCells(const QString &line) {
+  QList<QPair<int, int>> cells;
+  visitCells(line, [&](int first, int end) { cells.append({first, end}); });
+  return cells;
 }
 
 QList<TableRows> tableRows(const QString &text) {

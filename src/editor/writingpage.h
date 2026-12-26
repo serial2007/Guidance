@@ -1551,8 +1551,16 @@ public:
   QRegion selectionEdges() const {
     const auto c = textCursor();
     QRegion area;
-    if (!c.hasSelection())
-      return justifiedRow(c);
+    if (!c.hasSelection()) {
+      area = justifiedRow(c);
+      // The next logical selection may have no visible endpoints. Qt then
+      // skips invalidating the old native thin caret, even at 100% DPI.
+      if (surface.windowed() && surface.visibleBlocks().contains(c.blockNumber())) {
+        const auto caret = surface.caret(c);
+        if (!caret.isEmpty()) area += caret.adjusted(-2, -2, 2, 2).intersected(viewport()->rect());
+      }
+      return area;
+    }
     const auto selection = surface.selection();
     if (selection.rectangular())
       return area;
@@ -6012,7 +6020,7 @@ public:
     const bool customCaret = !caretBounds.isEmpty();
     surface.present(frame, [&] {
       if (widthDependentBlocks)
-        MonoMetrics::codeUnderlay(this, frame, event->region());
+        MonoMetrics::codeUnderlay(viewport(), frame, event->region());
       if (customCaret || c.hasSelection())
         MonoMetrics::drawRichText(this, event->rect(), frame);
       else
@@ -6559,7 +6567,18 @@ public:
       resizeAnchor.cursor = {};
     }
     QTextEdit::scrollContentsBy(dx, dy);
-    if (!surface.windowed() || surface.publishing() || changingWindow || resizing || reflowing)
+    if (!surface.windowed()) {
+      // At fractional scale a native backing-store scroll can round its
+      // exposed strip differently from our full-height selection tint.
+      // Include a small overlap at the seam, even if neither endpoint moved.
+      if (dy && textCursor().hasSelection()) {
+        const int height = viewport()->height();
+        const int band = qMin(height, qAbs(dy)+4);
+        viewport()->update(0, dy > 0 ? 0 : height-band, viewport()->width(), band);
+      }
+      return;
+    }
+    if (surface.publishing() || changingWindow || resizing || reflowing)
       return;
     QScopedValueRollback<bool> guard(changingWindow, true);
     if (!surface.seek(verticalScrollBar()->value()))

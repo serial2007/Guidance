@@ -14,33 +14,17 @@ namespace MonoMetrics {
 // each paragraph separately, which can leave exposed leading on either
 // side of a join. Painting from centre to centre also handles a dirty strip
 // that does not contain either baseline. Never bridge two separate fences.
-inline void codeUnderlay(Rendering::BodyEdit *view, const Rendering::viewpoint::Frame &frame,
+inline void codeUnderlay(QWidget *canvas, const Rendering::Viewpoint::Frame &frame,
                          const QRegion &dirty) {
   QPainter painter;
-  auto *doc = view->document();
-  for (const auto &row : frame.rows) {
-    const auto b = doc->findBlockByNumber(row.number);
-    const auto brush = b.blockFormat().background();
-    if (brush.style() == Qt::NoBrush || !Markdown::code(b))
-      continue;
-    const auto next = b.next();
-    if (!Markdown::sameCodeBlock(b, next) || next.blockFormat().background() != brush)
-      continue;
-    const auto *following = frame.row(row.number+1);
-    const auto other = following ? following->bounds : doc->documentLayout()->blockBoundingRect(next);
-    const auto a = b.layout()->boundingRect().translated(row.bounds.topLeft());
-    const auto z = next.layout()->boundingRect().translated(other.topLeft());
-    const auto left = qMax(a.left(), z.left());
-    const auto right = qMin(a.right(), z.right());
-    const QRectF join(left, a.center().y(), right-left, z.center().y()-a.center().y());
-    if (!join.isValid() || !dirty.intersects(join.translated(-frame.offset).toAlignedRect()))
-      continue;
+  for (const auto &shade : frame.codeShades) {
+    if (!dirty.intersects(shade.bounds.translated(-frame.offset).toAlignedRect())) continue;
     if (!painter.isActive()) {
-      painter.begin(view->viewport());
+      painter.begin(canvas);
       painter.setClipRegion(dirty);
       painter.translate(-frame.offset);
     }
-    painter.fillRect(join, brush);
+    painter.fillRect(shade.bounds, shade.brush);
   }
 }
 

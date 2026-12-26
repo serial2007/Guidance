@@ -13,7 +13,8 @@ struct Change {
 inline constexpr int limit = 128; // Sum of removed and added rows in a sparse update.
 using Rows = QList<QStringView>;
 
-inline std::optional<QList<Change>> changes(const Rows &a, const Rows &b) {
+inline std::optional<QList<Change>> changes(const Rows &a, const Rows &b,
+                                             bool encloseAmbiguity = false) {
   if (qMax(a.size(), b.size()) > std::numeric_limits<int>::max())
     return std::nullopt;
   int first = 0, x = int(a.size()), y = int(b.size());
@@ -79,16 +80,46 @@ inline std::optional<QList<Change>> changes(const Rows &a, const Rows &b) {
   std::reverse(left.begin(), left.end());
   std::reverse(right.begin(), right.end());
   const auto reverse = TextDiff::changes(left, right);
-  if (reverse.size() != result.size())
-    return std::nullopt;
-  for (int k = 0; k < result.size(); ++k) {
-    const auto &r = reverse[reverse.size() - 1 - k];
-    const auto &c = result[k];
-    if (c.before != x - r.before - r.removed || c.after != y - r.after - r.added ||
-        c.removed != r.removed || c.added != r.added)
-      return std::nullopt;
+  // Empty separator lines often match different neighbours in each
+  // direction. Only keep unchanged runs whose *positions* agree in both
+  // alignments. A caller replacing closed paragraphs can re-interpret the
+  // bounded uncertainty between them without guessing any row identity.
+  QList<Change> stable;
+  int oldAt = first, newAt = first, budget = limit;
+  auto cover = [&](int oldEnd, int newEnd) {
+    if (oldEnd == oldAt && newEnd == newAt) return true;
+    const int removed = oldEnd-oldAt, added = newEnd-newAt;
+    if (removed < 0 || added < 0 || removed > budget || added > budget-removed) return false;
+    stable.append({oldAt, removed, newAt, added});
+    budget -= removed+added;
+    return true;
+  };
+  int f = 0, r = int(reverse.size())-1;
+  int nextOld = first, nextNew = first, backOld = first, backNew = first;
+  while (true) {
+    const int stop = f < result.size() ? result[f].before : x;
+    const int backStop = r >= 0 ? x-reverse[r].before-reverse[r].removed : x;
+    const int start = qMax(nextOld, backOld), end = qMin(stop, backStop);
+    if (start < end && nextNew-nextOld == backNew-backOld) {
+      if (!cover(start, nextNew+(start-nextOld))) return std::nullopt;
+      oldAt = end;
+      newAt = nextNew+(end-nextOld);
+    }
+    if (stop == x && backStop == x) break;
+    if (stop <= backStop && f < result.size()) {
+      const auto &c = result[f++];
+      nextOld = c.before+c.removed;
+      nextNew = c.after+c.added;
+    }
+    if (backStop <= stop && r >= 0) {
+      const auto &c = reverse[r--];
+      backOld = x-c.before;
+      backNew = y-c.after;
+    }
   }
-  return result;
+  if (!cover(x,y)) return std::nullopt;
+  if (!encloseAmbiguity && budget != remaining) return std::nullopt;
+  return stable;
 }
 
 inline std::optional<QList<Change>> changes(const QString &before, const QString &after) {
@@ -98,7 +129,7 @@ inline std::optional<QList<Change>> changes(const QString &before, const QString
 // Keep only shared empty lines outside each range. Absorb any further edit
 // in the same paragraph and give a pure insertion/deletion a surviving row.
 inline std::optional<QList<Change>> closedChanges(const Rows &a, const Rows &b) {
-  const auto edits = changes(a, b);
+  const auto edits = changes(a, b, true);
   if (!edits)
     return std::nullopt;
   QList<Change> result;

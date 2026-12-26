@@ -71,6 +71,7 @@ struct Origins {
 // Coordinates in the original Markdown, before inserting parser markers.
 struct TableRows { int first, rows, columns; };
 QList<TableRows> tableRows(const QString &text);
+QList<QPair<int, int>> tableCells(const QString &line);
 QList<int> tableStarts(const QString &text);
 QString withoutProperty(const QString &css, const QString &property);
 QString anchorId(const QString &tag);

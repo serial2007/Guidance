@@ -1902,6 +1902,8 @@ inline QString write(QTextDocument *doc, bool pure = false) {
           // A literal closing bracket must not complete a display formula.
           if (ch == ']')
             value += "&#93;";
+          else if (ch == '|' && QTextCursor(b).currentTable())
+            value += "\\|";
           else if (QStringLiteral("\\`$*~_[]-+#.>)").contains(ch))
             value += '\\' + QString(ch);
           else
@@ -2059,7 +2061,8 @@ inline QString write(QTextDocument *doc, bool pure = false) {
                                  sourceDoc->characterAt(frag.position() - 1) == '[' &&
                                  sourceDoc->characterAt(frag.position() + length) == ']';
           if (!bold && !f.fontItalic() && !f.fontStrikeOut() && !f.fontFixedPitch() &&
-              !bracketed && !label.contains('[') && !label.contains(']'))
+              !bracketed && !label.contains('[') && !label.contains(']') &&
+              !(label.contains('|') && QTextCursor(b).currentTable()))
             continue;
           value = label;
           if (f.fontFixedPitch()) {
@@ -2093,6 +2096,17 @@ inline QString write(QTextDocument *doc, bool pure = false) {
             value = "[" + value + "](" + target + ")";
           } else {
             linkLabel = true;
+          }
+        }
+        // Unescaped pipes written by the Qt table exporter split a literal
+        // cell in two and can silently discard everything after the pipe.
+        // Protect this run with the same token expansion as nested emphasis.
+        if (value.isEmpty() && !special(f) && QTextCursor(b).currentTable()) {
+          auto literal = combined.isNull() ? frag.text() : combined;
+          if (literal.contains('|')) {
+            literal.replace('\\', "\\\\").replace('*', "\\*").replace('_', "\\_")
+                   .replace('|', "\\|").replace('`', "\\`");
+            value = wrapEmphasis(literal, bold, f.fontItalic(), f.fontStrikeOut());
           }
         }
         // Qt suppresses inline emphasis in headings along with the heading's

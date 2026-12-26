@@ -32,6 +32,7 @@ public:
   class Frame final {
   public:
     struct Row { int number; QRectF bounds; };
+    struct Shade { QRectF bounds; QBrush brush; };
     struct Link {
       QLineF line;
       qreal weight;
@@ -47,6 +48,7 @@ public:
       Logical::Endpoints selection{};
       QVector<Row> rows;
       QVector<Link> links;
+      QVector<Shade> codeShades;
     };
     // Only prepare() can issue a snapshot. Copies keep both the immutable
     // boxes and their identity alive, even after another frame is published.
@@ -59,6 +61,7 @@ public:
     const Logical::Endpoints &selection = data->selection;
     const QVector<Row> &rows = data->rows;
     const QVector<Link> &links = data->links;
+    const QVector<Shade> &codeShades = data->codeShades;
     QRectF clip() const { return viewport.translated(offset); }
     const Row *row(int n) const {
       const auto it = std::lower_bound(rows.cbegin(), rows.cend(), n,
@@ -777,6 +780,8 @@ private:
   void collectBodyRows(Frame::Data &frame) {
     const QRectF clip = frame.viewport.translated(frame.offset);
     const auto *doc = document();
+    QRectF previousInk;
+    int previousRow = -2;
     for (auto b = doc->findBlockByNumber(frame.blocks.first);
          b.isValid() && b.blockNumber() < frame.blocks.end; b = b.next()) {
       const int n = b.blockNumber();
@@ -787,8 +792,36 @@ private:
         continue;
       frame.rows.append({n, rect});
       collectLinks(frame, b, rect);
+      // Code joins are frame data. Only inspect the neighbouring block's
+      // semantic identity at an edge, never request its offscreen layout.
+      if (Markdown::code(b)) {
+        const auto brush = b.blockFormat().background();
+        if (brush.style() != Qt::NoBrush) {
+          const auto ink = b.layout()->boundingRect().translated(rect.topLeft());
+          const auto previous = b.previous();
+          if (Markdown::sameCodeBlock(previous, b) && previous.blockFormat().background() == brush) {
+            const bool adjacent = previousRow+1 == n;
+            const auto left = adjacent ? qMax(ink.left(), previousInk.left()) : ink.left();
+            const auto right = adjacent ? qMin(ink.right(), previousInk.right()) : ink.right();
+            const auto top = adjacent ? previousInk.center().y() : qMax(clip.top(), rect.top());
+            const QRectF join(left, top, right-left, ink.center().y()-top);
+            if (join.isValid()) frame.codeShades.append({join, brush});
+          }
+          previousInk = ink;
+          previousRow = n;
+        }
+      }
       if (!readLayout() && !b.textList() && !QTextCursor(b).currentTable())
         measured.insert(n, rect.height());
+    }
+    if (previousRow >= 0 && !frame.rows.isEmpty() && previousRow == frame.rows.constLast().number) {
+      const auto b = doc->findBlockByNumber(previousRow);
+      const auto brush = b.blockFormat().background();
+      if (Markdown::sameCodeBlock(b, b.next()) && b.next().blockFormat().background() == brush) {
+        const auto y = previousInk.center().y();
+        const QRectF tail(previousInk.left(), y, previousInk.width(), clip.bottom()-y);
+        if (tail.isValid()) frame.codeShades.append({tail, brush});
+      }
     }
   }
   void collectSourceRows(Frame::Data &frame) const {
