@@ -78,6 +78,26 @@ inline bool emptyPaste(const QTextDocument &fragment) {
          !block.boolProperty(BlockMeta::LegacyEmpty) && !block.boolProperty(BlockMeta::CollapsedEmpty) &&
          !block.boolProperty(BlockMeta::HardBreak) && !initial.isAnchor() && initial.anchorNames().isEmpty();
 }
+// Qt resolves each preedit format against the insertion point. Overlapping
+// ranges can therefore restore the preceding glyph's font. Combine native
+// marks at their UTF-16 offsets before applying the editor's font runs.
+inline QList<QTextCharFormat> preeditSpans(const QInputMethodEvent &event,
+                                           QList<QInputMethodEvent::Attribute> &attributes) {
+  const auto length = event.preeditString().size();
+  QList<QTextCharFormat> spans(length);
+  for (const auto &a : event.attributes()) {
+    if (a.type != QInputMethodEvent::TextFormat) {
+      attributes.append(a);
+      continue;
+    }
+    const auto f = a.value.value<QTextFormat>().toCharFormat();
+    const auto end = qMin<qint64>(length, qint64(a.start) + a.length);
+    for (int i = qMax(0, a.start); i < end; ++i)
+      spans[i].merge(f);
+  }
+  return spans;
+}
+
 // A hover cursor describes a hit in the current layout. Keyboard input,
 // scrolling and the end of a gesture can invalidate it without a mouse move.
 inline void textPointer(QWidget *view) {
@@ -5635,20 +5655,25 @@ public:
     const auto preeditText = event->preeditString();
     QList<QInputMethodEvent::Attribute> attrs;
     if (!preeditText.isEmpty()) {
-      // Native composition attributes (underline, selection and cursor)
-      // stay intact. Only the display font is resolved per script.
       const auto latin = inputFontFormat(true);
       const auto primary = inputFontFormat(false);
-      Formatting::scriptRuns(preeditText, 0, preeditText.size(), [&](int i, int j, bool western) {
-        const auto &font = western ? latin : primary;
-        if (font.hasProperty(QTextFormat::FontFamilies))
-          attrs.append({QInputMethodEvent::TextFormat, i, j - i, font});
-      });
+      if (!latin.isEmpty() || !primary.isEmpty()) {
+        const auto spans = EditorInput::preeditSpans(*event, attrs);
+        Formatting::scriptRuns(preeditText, 0, preeditText.size(), [&](int i, int j, bool western) {
+          while (i < j) {
+            auto format = spans.at(i);
+            int end = i + 1;
+            while (end < j && spans.at(end) == format) ++end;
+            format.merge(western ? latin : primary);
+            attrs.append({QInputMethodEvent::TextFormat, i, end - i, format});
+            i = end;
+          }
+        });
+      }
     }
     if (attrs.isEmpty()) {
       deliverInputMethod(event);
     } else {
-      attrs.append(event->attributes());
       QInputMethodEvent composition(event->preeditString(), attrs);
       composition.setCommitString(event->commitString(), event->replacementStart(),
                                   event->replacementLength());

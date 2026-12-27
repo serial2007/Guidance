@@ -40,6 +40,57 @@ int run(int argc, char **argv) {
     QApplication::sendEvent(page, &query);
     return query.value(Qt::ImFont).value<QFont>().family();
   };
+  // Qt can report the intended font in one format range but draw a
+  // subsequent IME underline with the preceding character's actual font.
+  auto checkLatin = [&](int at, int count, const QString &family) {
+    const auto block = page->textCursor().block();
+    const auto runs = block.layout()->glyphRuns(at, count);
+    check(!runs.isEmpty(), "shaped Latin glyphs");
+    const auto expected = QRawFont::fromFont(QFont(family)).familyName();
+    for (const auto &run : runs)
+      if (run.rawFont().familyName() != expected)
+        qFatal("IME glyph at %d: expected %s, saw %s", at, qPrintable(expected),
+               qPrintable(run.rawFont().familyName()));
+  };
+  auto markedDraft = [&](const QString &family) {
+    const auto original = page->toPlainText();
+    const auto cursor = page->textCursor();
+    const int base = cursor.positionInBlock();
+    QTextCharFormat mark;
+    mark.setUnderlineStyle(QTextCharFormat::DashUnderline);
+    const QString draft = "deng’da";
+    QInputMethodEvent start(draft, {{QInputMethodEvent::TextFormat, 0, int(draft.size()), mark},
+                                    {QInputMethodEvent::Cursor, int(draft.size()), 1, {}}});
+    QApplication::sendEvent(page, &start);
+    app.processEvents();
+    checkLatin(base, 4, family);
+    checkLatin(base+5, 2, family);
+    QTextCharFormat candidate;
+    candidate.setBackground(QColor("#123456"));
+    candidate.setFontFamilies({fonts.primary});
+    QInputMethodEvent update("de中ng", {{QInputMethodEvent::TextFormat, 0, 5, mark},
+                                       {QInputMethodEvent::TextFormat, 1, 3, candidate},
+                                       {QInputMethodEvent::Cursor, 4, 1, {}}});
+    QApplication::sendEvent(page, &update);
+    app.processEvents();
+    checkLatin(base, 2, family);
+    checkLatin(base+3, 2, family);
+    for (int i = 0; i < 5; ++i) {
+      int marked = 0;
+      for (const auto &range : cursor.block().layout()->formats()) {
+        if (range.start > base+i || range.start+range.length <= base+i ||
+            range.format.underlineStyle() != QTextCharFormat::DashUnderline) continue;
+        const auto &f = range.format;
+        check(f.fontFamilies().toStringList().contains(i == 2 ? fonts.primary : family),
+              "IME mark follows the script font");
+        check((f.background() == candidate.background()) == (i >= 1 && i < 4),
+              "native candidate highlight bounds");
+        ++marked;
+      }
+      check(marked == 1, "one IME mark per character");
+    }
+    check(page->toPlainText() == original, "preedit leaves text untouched");
+  };
   const QString a = "示例文本Markdown", b = "第二行正文";
   auto verify = [&] {
     auto *doc = page->document();
@@ -60,6 +111,7 @@ int run(int argc, char **argv) {
   page->setFocus();
   commit("示例文本");
   check(inputFont() == fonts.latin, "input font after Chinese");
+  markedDraft(fonts.latin);
   QInputMethodEvent preedit("mark", {});
   QApplication::sendEvent(page, &preedit);
   bool english = false;
@@ -68,6 +120,7 @@ int run(int argc, char **argv) {
       english = true;
   check(english, "Latin preedit font");
   commit("Markdown");
+  checkLatin(4, 8, fonts.latin);
   QTest::keyClick(page, Qt::Key_Return);
   commit(b);
   verify();
@@ -193,6 +246,7 @@ int run(int argc, char **argv) {
   local.setProperty(FontMeta::English, fonts.otherLatin);
   page->setCurrentCharFormat(local);
   check(inputFont() == fonts.otherLatin, "local override precedes global override");
+  markedDraft(fonts.otherLatin);
   commit("ABC中文");
   check(page->document()->find("ABC").charFormat().fontFamilies().toStringList().contains(fonts.otherLatin),
         "local English commit");
