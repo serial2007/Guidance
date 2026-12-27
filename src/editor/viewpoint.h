@@ -913,6 +913,12 @@ public:
     if (sourceHit) return sourceHit(point);
     return body ? body->cursorForPosition(point) : source->cursorForPosition(point);
   }
+  // ExactHit resolves the character under either half of a glyph. A
+  // nearest-caret hit on its right half would select the following word.
+  int characterAt(QPoint point) const {
+    if (!body || !area().viewport()->rect().contains(point)) return -1;
+    return document()->documentLayout()->hitTest(point + offset(), Qt::ExactHit);
+  }
   QRect caret(const QTextCursor &c) const {
     if (c.isNull() || c.document() != document())
       return {};

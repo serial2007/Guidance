@@ -385,6 +385,57 @@ int run(int argc, char **argv) {
     check(view->toPlainText().startsWith("我們學習"), "delete previous Chinese word");
   };
   checkWords(body);
+  editor->load("我們正在學習中文分詞\n日本語の文章を読みます\nhello中文测试ABC", {});
+  place(body, "正在");
+  auto *canvas = body->viewport();
+  auto mouse = [&](QEvent::Type type, QPoint point) {
+    QMouseEvent event(type, point, canvas->mapToGlobal(point),
+                      type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                      type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, {});
+    QApplication::sendEvent(canvas, &event);
+  };
+  auto wordClick = [&](const QString &word, bool trailing) {
+    auto hit = body->document()->find(word);
+    if (!trailing) hit.setPosition(hit.selectionStart());
+    const auto point = body->cursorRect(hit).center() + QPoint(trailing ? -3 : 3, 0);
+    mouse(QEvent::MouseButtonDblClick, point);
+    mouse(QEvent::MouseMove, point + QPoint(1, 0));
+    mouse(QEvent::MouseButtonRelease, point);
+    if (body->textCursor().selectedText() != word)
+      qFatal("double click at %d,%d expected %s, selected %s", point.x(), point.y(),
+             qPrintable(word), qPrintable(body->textCursor().selectedText()));
+    return point;
+  };
+  const auto doublePoint = wordClick("正在", true);
+  mouse(QEvent::MouseButtonPress, doublePoint);
+  mouse(QEvent::MouseButtonRelease, doublePoint);
+  check(body->textCursor().selectionStart() == 0 &&
+        body->textCursor().selectionEnd() == body->document()->begin().length(),
+        "third click still selects the paragraph and its separator");
+  mouse(QEvent::MouseButtonDblClick, doublePoint);
+  mouse(QEvent::MouseButtonRelease, doublePoint);
+  check(body->textCursor().selectedText() == body->document()->begin().text(), "native fourth click");
+  mouse(QEvent::MouseButtonPress, doublePoint);
+  mouse(QEvent::MouseButtonRelease, doublePoint);
+  check(body->textCursor().selectionStart() == 0 &&
+        body->textCursor().selectionEnd() == body->document()->begin().length(), "native fifth click");
+  mouse(QEvent::MouseButtonDblClick, doublePoint);
+  mouse(QEvent::MouseButtonRelease, doublePoint);
+  check(body->textCursor().selectedText() == body->document()->begin().text(), "native sixth click");
+  for (const auto &word : {"日本語", "文章", "hello", "中文", "ABC", "學習"}) {
+    wordClick(word, false);
+    wordClick(word, true);
+  }
+  mouse(QEvent::MouseButtonDblClick, doublePoint);
+  const auto beyond = body->cursorRect(body->document()->find("學習")).center() - QPoint(3, 0);
+  mouse(QEvent::MouseMove, beyond);
+  check(body->textCursor().selectedText() == "正在學習", "extend double click by whole words");
+  const auto before = body->cursorRect(body->document()->find("我們")).center() - QPoint(3, 0);
+  mouse(QEvent::MouseMove, before);
+  check(body->textCursor().selectedText() == "我們正在", "reverse double click drag");
+  mouse(QEvent::MouseMove, doublePoint);
+  mouse(QEvent::MouseButtonRelease, doublePoint);
+  check(body->textCursor().selectedText() == "正在", "return to the original word");
   editor->showSource(true);
   checkWords(source);
   // White is neutral for a multiply overlay. Any change inside these

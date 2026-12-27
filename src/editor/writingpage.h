@@ -29,6 +29,9 @@
 #include <qmarkdowntextedit.h>
 #include <linenumberarea.h>
 #include <unicode/ubrk.h>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 #include "editor/codesyntax.h"
 #include "storage/filelink.h"
 
@@ -78,8 +81,52 @@ inline bool emptyPaste(const QTextDocument &fragment) {
 // A hover cursor describes a hit in the current layout. Keyboard input,
 // scrolling and the end of a gesture can invalidate it without a mouse move.
 inline void textPointer(QWidget *view) {
-  if (view->cursor().shape() != Qt::IBeamCursor)
+  const bool overText = view->underMouse() && !QGuiApplication::overrideCursor() &&
+                        !QApplication::activePopupWidget() && !QWidget::mouseGrabber();
+  // QWidget caches its own shape. A sibling may have replaced the cursor
+  // on the shared window without changing that cached shape.
+  auto *window = overText ? view->window()->windowHandle() : nullptr;
+  if (view->cursor().shape() != Qt::IBeamCursor ||
+      (window && window->cursor().shape() != Qt::IBeamCursor))
     view->setCursor(Qt::IBeamCursor);
+#ifdef Q_OS_WIN
+  // Windows can also change the thread cursor independently of both Qt
+  // caches. Only repair it while this viewport owns the pointer.
+  if (window && window->isVisible() && view->isEnabled() &&
+      !view->window()->testAttribute(Qt::WA_DontShowOnScreen) &&
+      QGuiApplication::platformName() == "windows") {
+    const auto beam = LoadCursorW(nullptr, IDC_IBEAM);
+    if (beam && GetCursor() != beam)
+      SetCursor(beam);
+  }
+#endif
+}
+
+// ICU borrows the paragraph's UTF-16 buffer for the iterator's lifetime.
+// Both keyboard movement and mouse selection use these same boundaries.
+inline icu::LocalUBreakIteratorPointer wordBreaks(const QString &text) {
+  UErrorCode status = U_ZERO_ERROR;
+  icu::LocalUBreakIteratorPointer words(
+      ubrk_open(UBRK_WORD, "root", QStringView(text).utf16(), text.size(), &status));
+  if (U_FAILURE(status)) return icu::LocalUBreakIteratorPointer();
+  return words;
+}
+inline QTextCursor wordAt(const QTextBlock &block, int position) {
+  if (!block.isValid()) return {};
+  const auto text = block.text();
+  const int at = position - block.position();
+  if (at < 0 || at >= text.size() || text.at(at).isSpace() || text.at(at) == QChar::ObjectReplacementCharacter)
+    return {};
+  auto words = wordBreaks(text);
+  if (words.isNull()) return {};
+  const int end = ubrk_following(words.getAlias(), at);
+  if (end == UBRK_DONE) return {};
+  const int start = ubrk_previous(words.getAlias());
+  if (start == UBRK_DONE) return {};
+  QTextCursor range(block);
+  range.setPosition(block.position() + start);
+  range.setPosition(block.position() + end, QTextCursor::KeepAnchor);
+  return range;
 }
 constexpr bool clickDistance(qreal distance) { return distance >= 0 && distance < 3; }
 static_assert(clickDistance(0) && clickDistance(2.99) && !clickDistance(3) && !clickDistance(30));
@@ -275,6 +322,9 @@ class WritingPage : public Rendering::ViewportControl<QTextEdit> {
   enum DragMode { None, ImageResize, TableResize };
   DragMode dragMode = None;
   QTextBlock pressedTask;
+  QTextCursor pressedWord;
+  QPoint wordPressPoint;
+  bool paragraphPress = false;
   QTextCursor pressedImage;
   int selectedImage = -1;
   bool forceFullRelayout = true;
@@ -3291,6 +3341,8 @@ public:
     EditorInput::textPointer(viewport());
     clearImageSelection();
     pressedTask = {};
+    pressedWord = {};
+    paragraphPress = false;
     dragTable = nullptr;
     auto *old = document();
     if (old->parent() == this)
@@ -6209,18 +6261,42 @@ public:
     const QPoint adjusted = event->button() == Qt::LeftButton
                                 ? textHitPoint(event->position().toPoint())
                                 : event->position().toPoint();
-    if (adjusted != event->position().toPoint()) {
+    // Let Qt arm its paragraph gesture and commit any IME composition.
+    // Later clicks in the same sequence retain the native behavior.
+    const bool repeated = std::exchange(paragraphPress, false);
+    pressedWord = {};
+    const auto keep = keepTextView(this);
+    if (adjusted != pos) {
       QMouseEvent copy = adjustedMouseEvent(*event, adjusted);
       QTextEdit::mouseDoubleClickEvent(&copy);
-      return;
+    } else {
+      QTextEdit::mouseDoubleClickEvent(event);
     }
-    QTextEdit::mouseDoubleClickEvent(event);
+    if (event->button() != Qt::LeftButton || event->modifiers() != Qt::NoModifier)
+      return;
+    if (repeated) return;
+    wordPressPoint = pos;
+    pressedWord = wordAtPoint(pos);
+    if (pressedWord.hasSelection())
+      setTextCursor(pressedWord);
+  }
+  QTextCursor wordAtPoint(QPoint point) const {
+    const int hit = surface.characterAt(point);
+    if (hit < 0) return {};
+    return EditorInput::wordAt(document()->findBlock(hit), hit);
   }
   void startTextSelection(QMouseEvent *event) {
-    auto settleWrapCaret = [&](const QPoint &point) {
+    auto settleTextPress = [&](const QPoint &point) {
       const auto c = textCursor();
-      if (c.hasSelection())
+      if (c.hasSelection()) {
+        // restartTextSelection cleared the previous selection. Let Qt's
+        // own triple-click detection decide whether this is a longer run.
+        const auto first = document()->findBlock(c.selectionStart());
+        paragraphPress = event->modifiers() == Qt::NoModifier &&
+            c.selectionStart() == first.position() &&
+            c.selectionEnd() >= first.position() + first.length() - 1;
         return;
+      }
       const QRect rect = wrapEndCaretRect(c);
       if (!rect.isEmpty() && point.y() >= rect.top() && point.y() <= rect.bottom() &&
           point.x() >= rect.left() - 2)
@@ -6233,7 +6309,7 @@ public:
         restartTextSelection(this, &copy);
         const auto keep = keepTextView(this);
         QTextEdit::mousePressEvent(&copy);
-        settleWrapCaret(adjusted);
+        settleTextPress(adjusted);
         return;
       }
     }
@@ -6241,7 +6317,7 @@ public:
     const auto keep = keepTextView(this);
     QTextEdit::mousePressEvent(event);
     if (event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier)
-      settleWrapCaret(event->position().toPoint());
+      settleTextPress(event->position().toPoint());
   }
   void startImageResize(const QPoint &pos, const QRect &rect, int handle) {
     dragMode = ImageResize;
@@ -6276,6 +6352,8 @@ public:
   void mousePressEvent(QMouseEvent *event) override {
     if (event->button() == Qt::LeftButton) {
       pressedTask = {};
+      pressedWord = {};
+      paragraphPress = false;
       setUpstreamCursor(-1);
       const QPoint pos = event->position().toPoint();
       const bool plain = event->modifiers() == Qt::NoModifier;
@@ -6395,6 +6473,25 @@ public:
   }
   void mouseMoveEvent(QMouseEvent *event) override {
     const QPoint pos = event->position().toPoint();
+    if (pressedWord.hasSelection() && event->buttons() == Qt::LeftButton && viewport()->rect().contains(pos)) {
+      // Qt still holds its original (often paragraph-wide) double-click
+      // anchor. Do not let a small motion restore that wider selection.
+      auto range = pressedWord;
+      if ((pos - wordPressPoint).manhattanLength() >= QApplication::startDragDistance()) {
+        const auto word = wordAtPoint(pos);
+        if (word.isNull()) return;
+        if (word.selectionStart() < range.selectionStart()) {
+          range.setPosition(range.selectionEnd());
+          range.setPosition(word.selectionStart(), QTextCursor::KeepAnchor);
+        } else if (word.selectionEnd() > range.selectionEnd()) {
+          range.setPosition(word.selectionEnd(), QTextCursor::KeepAnchor);
+        }
+      }
+      if (range != textCursor())
+        setTextCursor(range);
+      event->accept();
+      return;
+    }
     if (!pressedImage.isNull() && event->buttons().testFlag(Qt::LeftButton) &&
         !EditorInput::clickDistance((pos - dragStartPos).manhattanLength()))
       pressedImage = {};
@@ -6459,8 +6556,11 @@ public:
   bool eventFilter(QObject *watched, QEvent *event) override {
     if (watched == viewport()) {
       const auto type = event->type();
-      if (type == QEvent::UngrabMouse || type == QEvent::WindowDeactivate || type == QEvent::Hide)
+      if (type == QEvent::UngrabMouse || type == QEvent::WindowDeactivate || type == QEvent::Hide) {
+        pressedWord = {};
+        paragraphPress = false;
         finishResize();
+      }
       if (dragMode == None && type == QEvent::Leave)
         EditorInput::textPointer(viewport());
     }
@@ -6546,6 +6646,8 @@ public:
     }
   }
   void mouseReleaseEvent(QMouseEvent *event) override {
+    if (event->button() == Qt::LeftButton)
+      pressedWord = {};
     if (event->button() == Qt::LeftButton && pressedTask.isValid()) {
       const auto block = std::exchange(pressedTask, {});
       const auto pos = event->position().toPoint();

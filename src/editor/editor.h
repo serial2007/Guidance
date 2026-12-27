@@ -702,10 +702,8 @@ private:
 
     // ICU needs the entire paragraph to find the same word in both directions.
     // Its UTF-16 offsets map directly to positions inside a QTextBlock.
-    UErrorCode status = U_ZERO_ERROR;
-    icu::LocalUBreakIteratorPointer words(
-        ubrk_open(UBRK_WORD, "root", QStringView(text).utf16(), text.size(), &status));
-    if (U_FAILURE(status))
+    auto words = EditorInput::wordBreaks(text);
+    if (words.isNull())
       return false;
     int at = pos;
     if (!forward)

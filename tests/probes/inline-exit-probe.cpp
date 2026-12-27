@@ -141,6 +141,22 @@ int run(int argc, char **argv) {
     check(viewport->mapTo(&notebook, QPoint()) == origin, "context moved the viewport");
     check(page->cursorRect(reference) == line && sample() == ink, "stable text within viewport");
   }
+  // A sibling can leave the native window showing an arrow while the
+  // viewport still reports an I-beam. Move within the same widget so no
+  // Enter event can repair the window for us.
+  const auto point = viewport->mapTo(&notebook, line.center());
+  auto *handle = notebook.windowHandle();
+  // A non-interactive Windows desktop receives no physical window entry.
+  QEnterEvent enter(point, point, handle->mapToGlobal(point));
+  QApplication::sendEvent(handle, &enter);
+  QTest::mouseMove(handle, point);
+  check(viewport->underMouse() && viewport->cursor().shape() == Qt::IBeamCursor, "body hover");
+  handle->setCursor(Qt::ArrowCursor);
+  QTest::mouseMove(handle, point + QPoint(2, 0));
+  check(handle->cursor().shape() == Qt::IBeamCursor, "window kept arrow over text");
+  handle->setCursor(Qt::ArrowCursor);
+  QTest::keyClick(page, Qt::Key_Right);
+  check(handle->cursor().shape() == Qt::IBeamCursor, "window kept arrow while editing");
   auto typeBody = [&] {
     QInputMethodEvent ime;
     ime.setCommitString("正文");
