@@ -45,7 +45,8 @@ static void fixture(const QString &path, bool toc) {
       "<p>前<ruby>競合<rp>（</rp><rt>きょうごう</rt><rp>）</rp></ruby>後</p>"
       "<p><ruby>\n<rb>東</rb>\n<rb>京</rb><rt>とう</rt>\n<rt><span>きょう</span></rt></ruby></p>"
       "<h2 id='section'>乙</h2><p>第二段</p></body></html>");
-  add("OPS/last.htm", "<p>续页</p>");
+  add("OPS/last.htm", "<p>续页</p><table><tr><td>外层<table><tr><td>内层甲</td>"
+                       "<td>内层乙</td></tr></table>末尾</td></tr></table>");
   check(archive_write_close(zip) == ARCHIVE_OK, "close fixture");
   archive_write_free(zip);
 }
@@ -169,7 +170,8 @@ int run(int argc, char **argv) {
     check(Epub::read(file, QDir(to), book, error), error);
     check(book.front.title == "旧版书" && book.chapters.size() == 2 &&
               book.chapters.first().body.contains("第一段") &&
-              book.chapters.last().body.contains("续页"),
+              book.chapters.last().body.contains("续页") && book.chapters.last().body.contains("内层甲") &&
+              book.chapters.last().body.contains("内层乙") && book.chapters.last().body.contains("末尾"),
           "EPUB 2 reading order");
     check(book.chapters.first().body.contains("前<ruby>競合<rt>きょうごう</rt></ruby>後") &&
           book.chapters.first().body.contains("<ruby>東<rt>とう</rt></ruby><ruby>京<rt>きょう</rt></ruby>"),

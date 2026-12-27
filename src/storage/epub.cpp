@@ -281,6 +281,7 @@ bool read(const QString &file, const QDir &data, Book &book, QString &error) {
     QString html = decoder.isValid() ? QString(decoder(bytes)) : QString::fromUtf8(bytes);
     html.replace(svgImage, "<img src=\"\\1\"/>");
     readChapter(doc, html);
+    Markdown::flattenNestedTables(&doc);
     QHash<QString, int> anchors;
     struct Run {
       int from, length;

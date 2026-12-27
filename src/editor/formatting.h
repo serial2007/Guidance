@@ -139,6 +139,13 @@ struct FontGrid {
 };
 
 enum class PasteMode { Rich, Markdown, Plain };
+inline bool acceptTableFragment(QWidget *view, const QTextCursor &target, const QTextDocument &fragment) {
+  if (Markdown::nestedTables(fragment, target.currentTable() != nullptr).isEmpty())
+    return true;
+  QToolTip::showText(QCursor::pos(), "不支持嵌套表格，可改为粘贴纯文本。", view);
+  return false;
+}
+
 inline PasteMode defaultPasteMode() {
   const auto mode = preferences().value("pasteMode").toString();
   if (mode == "markdown")

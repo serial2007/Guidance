@@ -804,6 +804,10 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
         int start = i;
         while (start > 0 && lines[start - 1].trimmed().isEmpty())
           --start;
+        // Qt needs a block boundary before a GFM header. Without it the
+        // synthetic header can become literal text at the end of prose.
+        if (start == i && i > 0 && prose(lines.at(i-1)))
+          output << QString();
         for (int n = start + 1; n < i; ++n)
           output << lineBreak << QString();
       }
@@ -892,6 +896,16 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
           }
           output << literal + text.mid(length);
         }
+      } else if (!lineBreak.isEmpty()) {
+        // Qt already creates one empty block at the closing frame edge.
+        // Preserve additional blank paragraphs before the following prose.
+        int next = i + 1;
+        while (next <= last && lines.at(next).isEmpty())
+          ++next;
+        if (next <= last && prose(lines.at(next)) &&
+            !(next < last && !separator(row(lines.at(next+1)), false).isEmpty()))
+          for (int n = i + 4; n <= next; ++n)
+            output << QString() << lineBreak;
       }
       continue;
     }

@@ -18,6 +18,16 @@
 #include "document/render.h"
 
 namespace EditorInput {
+constexpr bool scrollStep(int key, Qt::KeyboardModifiers mods, bool reading) {
+  return (key == Qt::Key_Up || key == Qt::Key_Down) &&
+         ((reading && mods == Qt::NoModifier) || mods == (Qt::ControlModifier | Qt::AltModifier));
+}
+static_assert(scrollStep(Qt::Key_Up, Qt::NoModifier, true) &&
+              scrollStep(Qt::Key_Down, Qt::ControlModifier | Qt::AltModifier, false) &&
+              !scrollStep(Qt::Key_Down, Qt::NoModifier, false) &&
+              !scrollStep(Qt::Key_Up, Qt::ShiftModifier, true) &&
+              !scrollStep(Qt::Key_Left, Qt::NoModifier, true));
+
 constexpr bool preferCrlf(int pairs, int singles, bool firstIsPair, bool cached) {
   if (!pairs && !singles) return cached;
   return pairs == singles ? firstIsPair : pairs > singles;
@@ -3533,6 +3543,7 @@ private:
       for (auto *table : Markdown::tables(fresh))
         Markdown::normalizeTable(table);
     }
+    Markdown::flattenNestedTables(fresh);
     // A companion can contain a link brush from another desktop theme.
     // Use the same paper ink as Markdown without modifying the saved HTML.
     if (!page->linkPage && (!html.isEmpty() || markdown.contains("<a ", Qt::CaseInsensitive))) {
@@ -5815,7 +5826,7 @@ private:
         updateCaret(formulaPanel->input, painting);
     }
     if ((object == page || object == source || object == outline) && event->type() == QEvent::KeyPress &&
-        scrollDocument(static_cast<QKeyEvent *>(event)))
+        scrollDocument(static_cast<QKeyEvent *>(event), object))
       return true;
     if ((object == page || object == source) &&
         (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease)) {
@@ -6399,10 +6410,16 @@ public:
   static SourceFormat::CursorMap searchText(const QString &markdown) {
     return buildMarkdownCursorMap(markdown, false, true);
   }
-  bool scrollDocument(QKeyEvent *event) {
+  bool scrollDocument(QKeyEvent *event, const QObject *receiver = nullptr) {
     const auto mods = event->modifiers() & ~Qt::KeypadModifier;
+    // The outline and notebook trees share the page shortcuts, but own their arrows.
+    const bool reading = (receiver == page && page->isReadOnly()) ||
+                         (receiver == source && source->isReadOnly());
     QAbstractSlider::SliderAction action;
-    if (mods == Qt::NoModifier) {
+    if (EditorInput::scrollStep(event->key(), mods, reading)) {
+      action = event->key() == Qt::Key_Up ? QAbstractSlider::SliderSingleStepSub
+                                         : QAbstractSlider::SliderSingleStepAdd;
+    } else if (mods == Qt::NoModifier) {
       switch (event->key()) {
       case Qt::Key_PageUp: action = QAbstractSlider::SliderPageStepSub; break;
       case Qt::Key_PageDown: action = QAbstractSlider::SliderPageStepAdd; break;
@@ -6410,10 +6427,6 @@ public:
       case Qt::Key_End: action = QAbstractSlider::SliderToMaximum; break;
       default: return false;
       }
-    } else if (mods == (Qt::ControlModifier | Qt::AltModifier) &&
-               (event->key() == Qt::Key_Up || event->key() == Qt::Key_Down)) {
-      action = event->key() == Qt::Key_Up ? QAbstractSlider::SliderSingleStepSub
-                                         : QAbstractSlider::SliderSingleStepAdd;
     } else {
       return false;
     }
@@ -6487,6 +6500,7 @@ public:
       QMimeData mime;
       fragment.setBaseUrl(page->clipboardBase(html, &mime, url));
       fragment.setHtml(WritingPage::webImages(html));
+      Markdown::flattenNestedTables(&fragment);
       WritingPage::normalizeWebLinks(fragment, true);
       page->preparePastedImages(fragment);
       splitHeadingImages(&fragment);
@@ -9271,6 +9285,7 @@ private:
       return Formula::makeFormat(src, display, size > 0 ? size : headingSize(0), 1, doc,
                                  Formula::ReadMode::Metadata);
     }, {}, Formula::ReadMode::Metadata);
+    Markdown::flattenNestedTables(doc);
   }
 public:
   QString sourceCache(const QString &sourceText, const SourceFormat::Origins &origins) {

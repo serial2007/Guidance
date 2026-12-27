@@ -828,6 +828,43 @@ inline QList<QTextTable *> tables(QTextDocument *doc) {
       result << table;
   return result;
 }
+// A fragment inserted into a cell inherits that cell's table ancestor.
+// Visit frames only, innermost first, even if HTML supplied a wrapper frame.
+inline QList<QTextTable *> nestedTables(const QTextDocument &doc, bool inTable = false) {
+  QList<QTextTable *> result;
+  auto visit = [&](auto &&self, QTextFrame *frame, bool inside) -> void {
+    for (auto *child : frame->childFrames()) {
+      auto *table = qobject_cast<QTextTable *>(child);
+      self(self, child, inside || table);
+      if (inside && table)
+        result.append(table);
+    }
+  };
+  visit(visit, doc.rootFrame(), inTable);
+  return result;
+}
+// Existing HTML may contain tables inside cells. Project their contents as
+// paragraphs in the outer cell before publishing the editable document.
+inline void flattenNestedTables(QTextDocument *doc) {
+  for (auto *table : nestedTables(*doc)) {
+    QTextDocument content;
+    content.setUndoRedoEnabled(false);
+    content.setLayoutEnabled(false);
+    QTextCursor out(&content);
+    for (auto b = table->firstCursorPosition().block();
+         b.isValid() && b.position() <= table->lastPosition(); b = b.next()) {
+      out.insertBlock();
+      QTextCursor line(b);
+      line.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+      out.insertFragment(line.selection());
+    }
+    out.insertBlock();
+    QTextCursor replace(doc);
+    replace.setPosition(table->firstPosition() - 1);
+    replace.setPosition(table->lastPosition() + 1, QTextCursor::KeepAnchor);
+    replace.insertFragment(QTextDocumentFragment(&content));
+  }
+}
 inline void normalizeTable(QTextTable *table) {
   if (!table)
     return;
@@ -2012,7 +2049,7 @@ inline QString write(QTextDocument *doc, bool pure = false, bool inCell = false)
       replacements << prefix;
     // Qt emits a single LF after the closing fence. Keep the fence out of
     // the prose run whose soft wraps are removed during token expansion.
-    if (body && b.length() > 1 && code(b.previous()) && !QTextCursor(b.previous()).currentTable())
+    if (body && (b.length() > 1 || emptyInRun) && code(b.previous()) && !QTextCursor(b.previous()).currentTable())
       replacements << Replacement{b.position(), 0, "\n"};
     if (body && b.length() == 1 &&
         b.blockFormat().boolProperty(BlockMeta::LegacyEmpty))

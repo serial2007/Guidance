@@ -17,6 +17,34 @@ int run(int argc,char**argv){
  req(mdBtn && mdBtn->text()=="默认视图" && mdBtn->parentWidget()==status->parentWidget() &&
      mdBtn->x()>status->x() && mdBtn->geometry().intersects(status->geometry().adjusted(0,0,d.width(),0)),
      "view toggle at right of status row");
+ auto paragraphs = [&](int current, int total) {
+   app.processEvents();
+   req(status->text().trimmed().startsWith(QString("第 %1/%2 段").arg(current).arg(total)),
+       "status paragraph position and total must follow the active document");
+ };
+ ed->load("one", {});
+ page->moveCursor(QTextCursor::End);
+ paragraphs(1, 1);
+ QTest::keyClick(page, Qt::Key_Return);
+ paragraphs(2, 2);
+ QTest::keyClick(page, Qt::Key_Backspace);
+ paragraphs(1, 1);
+ page->undoWithCursor();
+ paragraphs(2, 2);
+ ed->load("alpha\n\nbeta\n\ngamma", {});
+ paragraphs(1, 3);
+ mode->click();
+ paragraphs(1, 5);
+ // Removing a line break can change the total without moving the cursor.
+ QTextCursor lineEnd(src->document()->begin());
+ lineEnd.movePosition(QTextCursor::EndOfBlock);
+ ed->setEditingCursor(lineEnd);
+ QTest::keyClick(src, Qt::Key_Delete);
+ paragraphs(1, 4);
+ QTest::keyClick(src, Qt::Key_Z, Qt::ControlModifier);
+ paragraphs(1, 5);
+ mode->click();
+ paragraphs(1, 3);
  const auto shots=qEnvironmentVariable("GUIDANCE_GRID_SHOTS");
  if(!shots.isEmpty())
    d.findChild<QToolBar*>("zoomToolbar")->grab().save(QDir(shots).filePath("zoom-toolbar.png"));

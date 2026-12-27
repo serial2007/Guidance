@@ -169,6 +169,7 @@ private:
   int brushIndent = 1, brushQuote = 0, brushHeading = 0;
   std::function<void(int)> paintHeading;
   QAction *copyFormat = nullptr;
+  QAction *insertTable = nullptr;
   QAction *fontColorAction = nullptr, *highlightAction = nullptr;
   bool plainEditing = false;
   QList<QAction *> writeActions;
@@ -823,6 +824,8 @@ private:
       QTextDocument doc;
       doc.setDefaultFont(page->document()->defaultFont());
       doc.setHtml(content);
+      if (!acceptTableFragment(page, page->textCursor(), doc))
+        return;
       for (auto *table : Markdown::tables(&doc))
         Markdown::normalizeTable(table);
       page->textCursor().insertFragment(QTextDocumentFragment(&doc));
@@ -865,6 +868,8 @@ private:
           const double font = storedFont > 0.1 ? storedFont : base;
           return Formula::makeFormat(source, display, font, zoom);
         });
+    if (!acceptTableFragment(page, page->textCursor(), doc))
+      return;
     page->textCursor().insertFragment(QTextDocumentFragment(&doc));
     if (reflowPage)
       reflowPage();
@@ -1823,6 +1828,8 @@ public:
   }
   void sync() {
     syncPainter();
+    if (insertTable)
+      insertTable->setEnabled(canFormatBody() && !page->textCursor().currentTable());
     const bool pure = markdownModeAction && markdownModeAction->isChecked();
     const auto selection = blockSummary.selected(page->textCursor());
     const bool code = page->textCursor().hasSelection()
@@ -2004,8 +2011,9 @@ public:
     const auto c = activeCursor ? activeCursor() : page->textCursor();
     if (c.isNull())
       return;
-    auto text = QString("  第 %1 段    第 %2 列    ")
+    auto text = QString("  第 %1/%2 段    第 %3 列    ")
                          .arg(c.blockNumber() + 1)
+                         .arg(c.document()->blockCount())
                          .arg(c.positionInBlock() + 1);
     countStart = text.size();
     text += QString("%1 字符").arg(c.document()->characterCount() - 1);
@@ -2998,7 +3006,8 @@ public:
       button->setToolButtonStyle(Qt::ToolButtonIconOnly);
       button->setFocusPolicy(Qt::NoFocus);
     }
-    insert->addActions({commands["链接"], commands["图片"], commands["表格"]});
+    insertTable = commands["表格"];
+    insert->addActions({commands["链接"], commands["图片"], insertTable});
     insert->addSeparator();
     insert->addActions({commands["行内公式"], commands["行外公式"],
                         commands["行内代码"], commands["代码块"]});
