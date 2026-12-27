@@ -124,12 +124,21 @@ inline void tintSelection(QPainter &painter, const QRegion &area, const QPalette
   painter.fillRect(area.boundingRect(), tint);
 }
 
+// Paint selection after the complete glyph runs. Splitting a run at the
+// endpoints clips overhangs and can shift centered CJK cells.
+template<class Edit>
+void paintSelection(Edit *view, QPainter &painter, const QRegion &area) {
+  if (view->cursorWidth())
+    tintSelection(painter, area, view->palette());
+  else
+    invertSelection(painter, area);
+}
+
 // Qt puts absolute letter spacing after the glyph. Keep its advances for
 // wrapping, selection and hit testing; move only the ink by half the padding.
 inline void centerRun(QPainter &p, const QTextLine &line, QPointF origin,
                       int from, int to, qreal padding, const QBrush &background,
-                      const QBrush &foreground, const QTextLayout *styled = nullptr,
-                      bool selected = false) {
+                      const QBrush &foreground, const QTextLayout *styled = nullptr) {
   const auto left = line.cursorToX(from);
   const auto right = line.cursorToX(to);
   if (right <= left || padding < 1.0)
@@ -144,17 +153,10 @@ inline void centerRun(QPainter &p, const QTextLine &line, QPointF origin,
   if (styled) {
     // Glyph runs omit Qt's decorations. Replay the formatted line, moving
     // half its trailing blank padding to the left so decoration edges stay put.
-    QList<QTextLayout::FormatRange> selections;
-    if (selected) {
-      QTextCharFormat highlight;
-      highlight.setForeground(foreground);
-      highlight.setBackground(background);
-      selections.append({from, to - from, highlight});
-    }
     const auto draw = [&](QRectF clip, qreal dx) {
       p.save();
       p.setClipRect(clip, Qt::IntersectClip);
-      styled->draw(&p, origin - styled->position() + QPointF(dx, 0), selections, clip);
+      styled->draw(&p, origin - styled->position() + QPointF(dx, 0), {}, clip);
       p.restore();
     };
     const qreal half = padding / 2;
@@ -177,9 +179,6 @@ void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF origin,
   const int composing = layout->preeditAreaText().size();
   const auto selection = view->textCursor();
   const int begin = selection.selectionStart() - b.position();
-  const int end = selection.selectionEnd() - b.position();
-  const bool nativeSelection = std::is_base_of_v<QPlainTextEdit, Edit> &&
-                               selection.hasSelection() && view->cursorWidth() != 0;
   const bool blockCursor = centeredCaret && view->cursorWidth() > 1 && !selection.hasSelection() &&
                            selection.block() == b && !composing;
   const auto palette = view->palette();
@@ -201,15 +200,10 @@ void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF origin,
           start = qMin(last, preedit + composing);
           continue;
         }
-        const bool selected = nativeSelection && start >= begin && start < end;
         int next = last;
-        if (nativeSelection && start < end)
-          next = qMin(start < begin ? begin : end, last);
         if (composing && start < preedit)
           next = qMin(next, preedit);
-        centerRun(p, line, origin, start, next, f.fontLetterSpacing(),
-                  selected ? palette.highlight() : paper, selected ? palette.highlightedText() : ink,
-                  styled ? layout : nullptr, selected);
+        centerRun(p, line, origin, start, next, f.fontLetterSpacing(), paper, ink, styled ? layout : nullptr);
         // Centering replaced the native block cursor. Restore it exactly
         // once, in the caret layer after all glyphs and decorations.
         if (blockCursor && start <= begin && begin < next)
@@ -341,7 +335,7 @@ QRegion centerVisible(Edit *view, QPainter &painter, const Rendering::viewpoint:
         drawRule(view, painter, b, origin);
     }
     centerBlock(view, painter, b, origin, paper, centeredCaret);
-    if (selection.hasSelection() && (!view->cursorWidth() || std::is_base_of_v<QTextEdit, Edit>))
+    if (selection.hasSelection())
       addSelection(selected, b, origin, logical);
   }
   // Padding the damage must not extend selection ink past the viewport.
@@ -360,7 +354,7 @@ void plainOverlays(Edit *view, const QRegion &dirty, const Rendering::viewpoint:
       pass<Layer::Typography>([&](QPainter &p) {
         selected = centerVisible(view, p, frame, dirty, cursorOn ? &centeredCaret : nullptr);
       }),
-      pass<Layer::Selection>([&](QPainter &p) { invertSelection(p, selected); }),
+      pass<Layer::Selection>([&](QPainter &p) { paintSelection(view, p, selected); }),
       extra...,
       pass<Layer::Caret>([&](QPainter &p) { invertSelection(p, centeredCaret); }));
 }

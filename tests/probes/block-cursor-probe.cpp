@@ -387,6 +387,26 @@ int run(int argc, char **argv) {
   checkWords(body);
   editor->showSource(true);
   checkWords(source);
+  // White is neutral for a multiply overlay. Any change inside these
+  // cells means selection redrew the ink (including syntax decorations).
+  editor->load("[甲中文乙](https://example.org)", {});
+  const auto originalPalette = source->palette();
+  auto neutral = originalPalette;
+  neutral.setColor(QPalette::Highlight, Qt::white);
+  source->setPalette(neutral);
+  source->moveCursor(QTextCursor::Start);
+  app.processEvents();
+  const auto range = source->document()->find("中文");
+  auto linkStart = range;
+  linkStart.setPosition(range.selectionStart());
+  auto cells = source->cursorRect(linkStart);
+  cells.setRight(source->cursorRect(range).left() - 1);
+  check(!range.isNull() && !cells.isEmpty() && source->viewport()->rect().contains(cells), "visible link cells");
+  const auto unselected = source->viewport()->grab(cells).toImage();
+  source->setTextCursor(range);
+  app.processEvents();
+  check(source->viewport()->grab(cells).toImage() == unselected, "selection changed source glyphs");
+  source->setPalette(originalPalette);
   editor->showSource(false);
   const auto normalSelection = body->palette().highlight();
   block->trigger();

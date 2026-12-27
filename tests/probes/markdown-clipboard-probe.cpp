@@ -173,6 +173,52 @@ int run(int argc, char **argv) {
   run("粘贴为纯文本");
   check(page->toPlainText()==office->text() && !page->document()->begin().textList(),
         "explicit plain paste bypasses Office HTML");
+  // Qt starts a fresh paragraph for a list fragment even when the paste
+  // already starts at a paragraph boundary in a nonempty document.
+  for (bool web : {false, true}) {
+    ed->setPureMarkdownMode(!web);
+    ed->load("前文\n\n替换", {});
+    page->setTextCursor(page->document()->find("替换"));
+    QMimeData list;
+    list.setText("1. 甲\n2. 乙");
+    if (web)
+      list.setHtml("<ol><li>甲</li><li>乙</li></ol>");
+    page->pasteMime(&list, WritingPage::Paste::Rich);
+    const auto a = page->document()->find("甲"), b = page->document()->find("乙");
+    check(page->toPlainText() == "前文\n甲\n乙" && a.currentList() && a.currentList() == b.currentList() &&
+          a.currentList()->itemNumber(a.block()) == 0 && a.currentList()->itemNumber(b.block()) == 1,
+          "paste at paragraph start must reuse the destination line and preserve numbering");
+    page->undoWithCursor();
+    check(page->toPlainText() == "前文\n替换", "undo list replacement");
+    page->redoWithCursor();
+    check(page->toPlainText() == "前文\n甲\n乙", "redo list replacement");
+  }
+  ed->load("前文", {});
+  page->moveCursor(QTextCursor::End);
+  QTest::keyClick(page, Qt::Key_Return);
+  QTest::keyClick(page, Qt::Key_Return);
+  const auto prefix = page->toPlainText();
+  QMimeData bullets;
+  bullets.setText("- 甲\n- 乙");
+  page->pasteMime(&bullets, WritingPage::Paste::Markdown);
+  check(page->toPlainText() == prefix + "甲\n乙" && page->document()->find("甲").currentList(),
+        "reuse empty paragraph without consuming previous blank lines");
+  page->undoWithCursor();
+  check(page->toPlainText() == prefix, "undo restores original empty paragraph");
+  QMimeData literal;
+  literal.setText("\r\n原有空行");
+  page->pasteMime(&literal, WritingPage::Paste::Plain);
+  check(page->toPlainText() == prefix + "\n原有空行", "plain paste keeps leading CRLF");
+  for (bool intentional : {false, true}) {
+    ed->load("", {});
+    QMimeData web;
+    web.setHtml("<div><br></div><p><b>正文</b></p>");
+    web.setText(intentional ? "\n正文" : "正文");
+    page->pasteMime(&web, WritingPage::Paste::Rich);
+    check(page->toPlainText() == web.text() && page->document()->find("正文").charFormat().fontWeight() >= QFont::Bold,
+          "respect explicit web line breaks without importing a placeholder twice");
+  }
+  ed->setPureMarkdownMode(true);
   const auto from=root.filePath("from"),to=root.filePath("to");
   check(QDir().mkpath(from+"/assets") && QDir().mkpath(to),"asset roots");
   QImage original(19,11,QImage::Format_RGB32);

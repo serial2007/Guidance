@@ -116,8 +116,8 @@ int run(int argc, char **argv) {
   }
   notebook.resize(1250, 760);
   settle();
-  // Clicking can legitimately add/remove a toolbar row. Compare the same
-  // ink in viewport coordinates after layout, away from the blinking caret.
+  // Changing context must preserve both the viewport on screen and the
+  // pixels inside it, including when the format row is nearly full.
   load("正文开始 `assets/图.png` 正文结束\n\n位置参照 Reference 123");
   settle();
   auto *viewport = page->viewport();
@@ -129,6 +129,7 @@ int run(int argc, char **argv) {
   };
   const auto line = page->cursorRect(reference);
   const auto ink = sample();
+  const auto origin = viewport->mapTo(&notebook, QPoint());
   check(viewport->rect().contains(line) && !ink.isNull(), "visible reference");
   for (auto text : {"assets", "正文结束", "图.png", "正文开始"}) {
     auto hit = page->document()->find(text);
@@ -137,6 +138,7 @@ int run(int argc, char **argv) {
     QTest::mouseClick(viewport, Qt::LeftButton, {}, page->cursorRect(hit).center());
     settle();
     check(toolbar->isVisible() == hit.charFormat().fontFixedPitch(), "context follows click");
+    check(viewport->mapTo(&notebook, QPoint()) == origin, "context moved the viewport");
     check(page->cursorRect(reference) == line && sample() == ink, "stable text within viewport");
   }
   auto typeBody = [&] {

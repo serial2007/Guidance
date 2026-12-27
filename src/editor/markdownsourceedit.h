@@ -378,7 +378,7 @@ protected:
     const auto frame = surface.prepare();
     const auto first = firstVisibleBlock();
     surface.present(frame, [&] {
-      if (cursorWidth() == 0 && textCursor().hasSelection())
+      if (!frame.selection.ordered().empty())
         MonoMetrics::drawUnselected(this, event->rect(), first, contentOffset(), frame);
       else
         QPlainTextEdit::paintEvent(event);

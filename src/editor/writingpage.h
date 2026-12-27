@@ -3944,7 +3944,22 @@ public:
     static const QRegularExpression single(R"(([~*_])(?=\S)[^\r\n]+(?<!\s)\1)");
     return single.match(text).hasMatch();
   }
-  static void normalizeWebBody(QTextDocument &fragment) {
+  static void normalizeWebBody(QTextDocument &fragment, const QString &plain) {
+    // A browser's empty <div><br></div> produces both a line break and a
+    // paragraph break. Only drop surplus leading breaks when the entire
+    // remaining text agrees with the clipboard's independent plain flavor.
+    const int extra = fragment.characterCount() - 1 - plain.size();
+    if (!plain.isEmpty() && extra > 0 && Markdown::bodyLine(fragment.begin())) {
+      int n = 0;
+      while (n < extra && (fragment.characterAt(n) == QChar::LineSeparator ||
+                           fragment.characterAt(n) == QChar::ParagraphSeparator))
+        ++n;
+      if (n == extra && QStringView(fragment.toPlainText()).sliced(n) == plain) {
+        QTextCursor prefix(&fragment);
+        prefix.setPosition(n, QTextCursor::KeepAnchor);
+        prefix.removeSelectedText();
+      }
+    }
     // Browser defaults such as text-align:left should not override the
     // notebook's paragraph preference. Keep deliberate right/center alignment.
     for (auto b = fragment.begin(); b.isValid(); b = b.next()) {
@@ -4357,7 +4372,7 @@ public:
             R"rx(<style\b[^>]*>[\s\S]*?</style\s*>|(<[a-z][^<>]*?)\sstyle\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))rx",
             QRegularExpression::CaseInsensitiveOption);
         fragment.setHtml(QString(html).replace(styles, "\\1"));
-        normalizeWebBody(fragment);
+        normalizeWebBody(fragment, plain);
         normalizeWebLinks(fragment, !origin.isEmpty() || !fragment.baseUrl().isLocalFile());
         preparePastedImages(fragment, image);
         splitHeadingImages(&fragment);
@@ -4365,7 +4380,7 @@ public:
         return;
       }
       fragment.setHtml(normalizeClipboardHtml(html));
-      normalizeWebBody(fragment);
+      normalizeWebBody(fragment, plain);
       normalizeWebLinks(fragment, !origin.isEmpty() || !fragment.baseUrl().isLocalFile());
       WebMeta::importColors(&fragment);
       for (auto *table : Markdown::tables(&fragment))
@@ -4972,7 +4987,20 @@ public:
       copySeparator(first, incoming);
       c.setBlockFormat(first);
     }
+    // Qt may split off an empty paragraph before a leading list even
+    // when the insertion already starts at a paragraph boundary. Only
+    // consume a separator created by this insertion, never a source line.
+    const int start = c.selectionStart();
+    const bool startsList = fragment.begin().textList() && !c.hasComplexSelection() &&
+                            document()->findBlock(start).position() == start;
     c.insertFragment(QTextDocumentFragment(&fragment));
+    if (startsList) {
+      const auto gap = document()->findBlock(start);
+      const auto first = gap.next();
+      if (gap.length() == 1 && first.isValid() && first.position() < c.position() &&
+          first.textList() && Markdown::bodyLine(gap))
+        QTextCursor(gap).deleteChar();
+    }
     if (multiline && Markdown::bodyLine(c.block())) {
       auto last = LayoutMeta::logicalSpacing(c.blockFormat());
       copySeparator(last, tail);
@@ -5985,16 +6013,13 @@ public:
     if (mayHaveObjects)
       refreshFormulaResources(frame);
     const auto c = textCursor();
-    const bool active = hasFocus() && !c.hasSelection() && frame.row(c.blockNumber()) &&
-                        c.block().layout()->preeditAreaText().isEmpty();
-    const bool block = active && cursorWidth() > 1 && !isReadOnly();
-    const auto format = c.blockFormat();
-    const bool thin = active && cursorWidth() == 1 && !isReadOnly() &&
-        (viewport()->devicePixelRatioF() > 1 ||
-         (format.alignment().testFlag(Qt::AlignJustify) && format.hasProperty(LayoutMeta::TabGrid)));
+    const bool active = hasFocus() && !isReadOnly() && !c.hasSelection() && frame.row(c.blockNumber());
+    const bool composing = active && !c.block().layout()->preeditAreaText().isEmpty();
+    const bool block = active && !composing && cursorWidth() > 1;
+    const bool thin = active && !composing && cursorWidth() == 1;
     // Qt damages only its native text box when focus moves to a child.
     // Track the actual overlay, including ruby, leading and wrap affinity.
-    const QRect next = !active ? QRect() : block ? blockCaretRect() : thin ? cursorRect(c) : activeWrapCaretRect(c);
+    const QRect next = block ? blockCaretRect() : thin ? cursorRect(c) : QRect();
     if (next != caretBounds) {
       const auto dirty = Rendering::canvasDamage(QRegion(caretBounds) | next).subtracted(event->region());
       caretBounds = next;
@@ -6006,12 +6031,12 @@ public:
     surface.present(frame, [&] {
       if (widthDependentBlocks)
         MonoMetrics::codeUnderlay(viewport(), frame, damage);
-      // Handing focus to an overlay hides the insertion bar, but must
-      // retain the same canvas as the text and the other paint layers.
-      if (customCaret || c.hasSelection() || !hasFocus() || isReadOnly())
-        MonoMetrics::drawRichText(this, damage.boundingRect(), frame);
-      else
+      // Keep a single text canvas across caret, selection and focus changes.
+      // Qt owns the transient preedit caret while the IME is composing.
+      if (composing)
         QTextEdit::paintEvent(event);
+      else
+        MonoMetrics::drawRichText(this, damage.boundingRect(), frame);
     }, [&] { paintOverlays(damage, frame, customCaret, block); });
     if (auto *trace = LayoutTrace::current; trace && !trace->firstPaint &&
         trace->event.isValid() && surface.current(frame))
@@ -6065,10 +6090,7 @@ public:
         pass<Layer::Grammar>([&](QPainter &p) { drawGrammarWaves(p, damage.boundingRect(), frame); }),
         pass<Layer::DictionaryUnderline>([&](QPainter &p) { drawDictionaryUnderline(p, damage); }),
         pass<Layer::Selection>([&](QPainter &p) {
-          if (cursorWidth())
-            MonoMetrics::tintSelection(p, selected, palette());
-          else
-            MonoMetrics::invertSelection(p, selected);
+          MonoMetrics::paintSelection(this, p, selected);
         }),
         pass<Layer::Caret>([&](QPainter &p) {
           if (!customCaret || !caretOn)

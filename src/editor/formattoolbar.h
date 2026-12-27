@@ -184,8 +184,40 @@ private:
     const int moreWidth = more->sizeHint().width();
     int x = start, row = 0;
     overflow.clear();
-    const auto items = actions();
-    for (auto *action : items) {
+    auto items = actions();
+    // A selection can activate extra commands while the mouse is down.
+    // Only permanent commands may grow the toolbar and move the viewport.
+    // When tight, keep the contextual group ahead of overflowable buttons.
+    int rows = rowLimit;
+    QList<QAction *> groups;
+    const auto itemSize = [](QWidget *widget) {
+      return widget->sizeHint().expandedTo(widget->minimumSize()).boundedTo(widget->maximumSize());
+    };
+    for (auto *action : std::as_const(items)) {
+      if (action->isVisible() && dynamic_cast<ContextToolBar *>(widgetForAction(action)))
+        groups.append(action);
+    }
+    if (!groups.isEmpty()) {
+      for (auto *group : groups) items.removeOne(group);
+      rows = 1;
+      int used = start;
+      for (auto *action : std::as_const(items)) {
+        auto *widget = widgetForAction(action);
+        if (!widget || !action->isVisible()) continue;
+        const int w = qMax(1, itemSize(widget).width());
+        if (rows < rowLimit && used != start && used + w > end) {
+          ++rows;
+          used = start;
+        }
+        if (!action->isSeparator() || used != start)
+          used += w + space;
+      }
+      auto at = std::find_if(items.cbegin(), items.cend(), [](QAction *action) {
+        return !qobject_cast<QWidgetAction *>(action);
+      }) - items.cbegin();
+      for (auto *group : groups) items.insert(at++, group);
+    }
+    for (auto *action : std::as_const(items)) {
       QWidget *widget = widgetForAction(action);
       if (!widget)
         continue;
@@ -193,10 +225,10 @@ private:
         widget->hide();
         continue;
       }
-      const auto size = widget->sizeHint().expandedTo(widget->minimumSize()).boundedTo(widget->maximumSize());
+      const auto size = itemSize(widget);
       const int w = qMax(1, size.width());
       const int h = action->isSeparator() ? rowHeight : qBound(1, size.height(), rowHeight);
-      if (row + 1 < rowLimit && x != start && x + w > end) {
+      if (row + 1 < rows && x != start && x + w > end) {
         ++row;
         x = start;
       }
@@ -204,7 +236,7 @@ private:
         widget->hide();
         continue;
       }
-      if (!overflow.isEmpty() || (row + 1 == rowLimit && x + w + moreWidth > end)) {
+      if (!overflow.isEmpty() || (row + 1 == rows && x + w + moreWidth > end)) {
         widget->hide();
         overflow << action;
         continue;
