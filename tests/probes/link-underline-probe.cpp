@@ -75,6 +75,56 @@ int run(int argc, char **argv) {
   window.resize(934, 690);
   app.processEvents();
   check();
+  // One underline crosses font, justification and soft-wrap boundaries.
+  // A contrasting pen lets us integrate stroke coverage independently of
+  // glyphs and fractional device-pixel placement.
+  const QString mixed = "<span style=\"font-size:32pt;font-weight:700;text-decoration:underline\">ABC" +
+                        QStringLiteral("时间").repeated(32) + "</span>";
+  editor->setReadOnly(false);
+  editor->load(mixed, {});
+  auto *doc = page->document();
+  {
+    QScopedValueRollback<bool> guard(page->history.automatic, true);
+    QTextCursor all(doc);
+    all.select(QTextCursor::Document);
+    QTextCharFormat pen;
+    pen.setUnderlineColor(Qt::red);
+    all.mergeCharFormat(pen);
+  }
+  page->clearFocus();
+  for (int width : {1150, 970}) {
+    window.resize(width, 760);
+    app.processEvents();
+    const auto shot = page->viewport()->grab().toImage();
+    const auto scale = shot.devicePixelRatioF();
+    const auto b = doc->begin();
+    const auto origin = doc->documentLayout()->blockBoundingRect(b).topLeft() - page->documentOffset();
+    if (b.layout()->lineCount() < 2) qFatal("expected a mixed line and a wrapped line");
+    qreal reference = 0;
+    for (int i = 0; i < 2; ++i) {
+      const auto line = b.layout()->lineAt(i);
+      const int start = line.textStart();
+      const int left = qCeil((origin.x()+line.cursorToX(start))*scale)+1;
+      const int right = qFloor((origin.x()+line.cursorToX(start+line.textLength()))*scale)-1;
+      const auto base = origin.y()+line.y()+line.ascent();
+      const int top = qFloor(base*scale), bottom = qCeil((base+line.descent()+1)*scale);
+      if (left < 0 || right <= left || right > shot.width() || top < 0 || bottom > shot.height())
+        qFatal("wrapped underline outside viewport");
+      for (int x = left; x < right; ++x) {
+        qreal coverage = 0;
+        for (int y = top; y < bottom; ++y) {
+          const auto pixel = shot.pixel(x, y);
+          coverage += (qRed(pixel)-qGreen(pixel))/255.;
+        }
+        if (x == left && i == 0) reference = coverage;
+        if (coverage < .8 || qAbs(coverage-reference) > .2)
+          qFatal("inconsistent underline at line %d x %d: %g vs %g", i, x, coverage, reference);
+      }
+    }
+    if (editor->currentMarkdown() != mixed || page->history.canUndo() ||
+        doc->find("时").charFormat().fontWeight() != QFont::Bold)
+      qFatal("display changed authored weight, source or history");
+  }
   return 0;
 }
 } // namespace link_underline_probe

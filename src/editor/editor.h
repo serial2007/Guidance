@@ -1083,9 +1083,7 @@ private:
     font.setPointSizeF(baseSize + steps);
     if (page->viewpoint().windowed()) {
       zoomSteps = steps;
-      if (!page->viewpoint().zoomWindow(page->contentOrigin(), [&](const QTextCursor &edge, qreal y, bool top) {
-            return page->zoomReadWindow(font, currentZoomFactor(), edge, y, top);
-          }))
+      if (!page->zoomReadWindow(font, currentZoomFactor()))
         page->recoverWindow();
       if (readingEdit && readingEdit->active())
         readingEdit->refreshFont();
@@ -1408,17 +1406,10 @@ private:
           FontMeta::useFallbackIfMissing(f);
         if (!recentLink && !matchesAuto(f))
           continue;
-        const auto effective = fonts.forFormat(f);
-        const auto text = frag.text();
-        Formatting::scriptRuns(text, 0, text.size(), [&](int i, int j, bool western) {
-          QTextCharFormat nf = f;
-          if (recentLink && !f.anchorHref().startsWith("guidance:delete/") &&
-              !f.anchorHref().startsWith("guidance:pin/"))
-            nf.setForeground(Qt::black);
-          effective.apply(nf, western);
-          if (nf != frag.charFormat())
-            changes.append({frag.position() + i, frag.position() + j, nf});
-        });
+        if (recentLink && !f.anchorHref().startsWith("guidance:delete/") &&
+            !f.anchorHref().startsWith("guidance:pin/"))
+          f.setForeground(Qt::black);
+        Formatting::appendTextFormats(changes, fonts, frag, frag.position(), frag.position()+frag.length(), f);
       }
     }
     if (changes.isEmpty()) {

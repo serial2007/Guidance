@@ -1728,10 +1728,11 @@ public:
     brush.setFontStrikeOut(source.fontStrikeOut());
     if (markdownBrush)
       return true;
-    for (int key : QList<int>{QTextFormat::FontFamilies,
-                              QTextFormat::TextUnderlineStyle, QTextFormat::TextUnderlineColor,
+    if (!FontMeta::hasQueue(source) && !FontMeta::usesFallback(source))
+      brush.setFontFamilies(source.fontFamilies().toStringList());
+    for (int key : QList<int>{QTextFormat::TextUnderlineStyle, QTextFormat::TextUnderlineColor,
                               QTextFormat::TextVerticalAlignment, QTextFormat::ForegroundBrush,
-                              QTextFormat::BackgroundBrush, FontMeta::AutoFamily,
+                              QTextFormat::BackgroundBrush,
                               FontMeta::Queue, FontMeta::English, FontMeta::MissingFamilies,
                               WebMeta::LocalColors})
       if (source.hasProperty(key))

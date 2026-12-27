@@ -33,6 +33,9 @@ class ReadingEdit final : public Rendering::OverlayWidget<Rendering::ViewportCon
     auto display = face.font;
     display.setPointSizeF(display.pointSizeF() * page->viewpoint().displayZoom() / ZoomMeta::factor(doc));
     setFont(display);
+    // QWidget resolves inherited font properties against its parent. The
+    // draft must shape with the same hinting as the body reading instead.
+    document()->setDefaultFont(display);
     auto *layout = document()->begin().layout();
     if (layout->formats() != face.runs) {
       layout->setFormats(face.runs);

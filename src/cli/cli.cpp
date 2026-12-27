@@ -56,9 +56,10 @@ QJsonObject send(const QString &id, const QJsonObject &request) {
 QJsonObject execute(const QStringList &args, const QString &defaultDir, const Handler &offline,
                     bool inBatch = false, bool includePrivate = false) {
   QCommandLineParser parser;
-  for (const auto &key : {"notebook","window","root","parent","owner","limit","offset",
-                          "text","input","if-match","anchor","file","path","line","start","end",
-                          "standalone","html-input","if-html-match","mount"})
+  const QStringList valued{"notebook","window","root","parent","owner","limit","offset",
+                           "text","input","if-match","anchor","file","path","line","start","end",
+                           "standalone","html-input","if-html-match","mount"};
+  for (const auto &key : valued)
     parser.addOption(QCommandLineOption(key, {}, "value"));
   for (const auto &key : {"private","secret","top","mkdir","stdin","all","titles","exact","case-sensitive",
                           "done","todo","toggle","recursive","html","raw","words","rebuild","clear-private"})
@@ -97,7 +98,7 @@ QJsonObject execute(const QStringList &args, const QString &defaultDir, const Ha
   for (const auto &key : parser.optionNames()) {
     if (!allowed.contains(key) || parser.optionNames().count(key) > 1)
       return fail("不适用或重复的参数：--" + key, 2);
-    if (!parser.values(key).isEmpty()) {
+    if (valued.contains(key)) {
       const auto value = parser.value(key);
       if (value.isEmpty() && key != "text")
         return fail("参数为空：--" + key, 2);
@@ -145,11 +146,24 @@ QJsonObject execute(const QStringList &args, const QString &defaultDir, const Ha
   if (inputs > 1 || (allowed.contains("text") && cmd != "create" && !inputs))
     return fail("请用 --text、--input 或 --stdin 指定一份正文。", 2);
   if (parser.isSet("input") || parser.isSet("stdin")) {
-    QFile file(parser.value("input"));
-    if (!(parser.isSet("stdin") ? file.open(stdin, QIODevice::ReadOnly) : file.open(QIODevice::ReadOnly)))
-      return fail("无法读取输入文件。");
-    const auto bytes = file.readAll();
-    if (file.error() != QFile::NoError || !bytes.isValidUtf8() || bytes.contains('\0'))
+    QByteArray bytes;
+    if (parser.isSet("stdin")) {
+      // QFile can report ReadError at normal EOF on a Windows pipe.
+      // Read the stream directly and distinguish EOF from a failed read.
+      char buffer[16384];
+      while (const auto n = std::fread(buffer, 1, sizeof buffer, stdin))
+        bytes.append(buffer, qsizetype(n));
+      if (std::ferror(stdin) || !std::feof(stdin))
+        return fail("无法读取标准输入。");
+    } else {
+      QFile file(parser.value("input"));
+      if (!file.open(QIODevice::ReadOnly))
+        return fail("无法读取输入文件。");
+      bytes = file.readAll();
+      if (file.error() != QFile::NoError)
+        return fail("无法读取输入文件。");
+    }
+    if (!bytes.isValidUtf8() || bytes.contains('\0'))
       return fail("需要有效的 UTF-8 文本。", 2);
     request["text"] = QString::fromUtf8(bytes);
     request.remove("input");

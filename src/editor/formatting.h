@@ -516,6 +516,13 @@ public:
   // The active end can be outside the selection or on a protected object.
   template<class Visit>
   static void selectedTextRuns(const QTextCursor &c, Visit visit, bool includeFormulas = false) {
+    selectedFragments(c, [&](int from, int to, const QTextFragment &frag) {
+      visit(from, to, frag.charFormat());
+    }, includeFormulas);
+  }
+private:
+  template<class Visit>
+  static void selectedFragments(const QTextCursor &c, Visit visit, bool includeFormulas) {
     if (!c.hasSelection())
       return;
     Logical::Selection(c).visit([&](const QTextBlock &b, Logical::BlockSlice slice) {
@@ -531,8 +538,28 @@ public:
             to = qMin(end, frag.position() + frag.length());
         if (from >= to)
           continue;
-        visit(from, to, f);
+        visit(from, to, frag);
       }
+    });
+  }
+public:
+  // A physical family is valid only for the text it was resolved against.
+  // Resolve the destination slice before publishing any format changes.
+  static void appendTextFormats(QList<Markdown::FormatChange> &runs, const ScriptFonts &defaults,
+                                const QTextFragment &frag, int from, int to, const QTextCharFormat &f) {
+    const auto before = frag.charFormat();
+    if (!Markdown::supportsScriptFont(f) || (!FontMeta::hasQueue(f) && !FontMeta::usesFallback(f))) {
+      if (f != before)
+        runs.append({from, to, f});
+      return;
+    }
+    const auto fonts = defaults.forFormat(f);
+    const int base = frag.position();
+    scriptRuns(frag.text(), from-base, to-base, [&](int i, int j, bool western) {
+      auto resolved = f;
+      fonts.apply(resolved, western);
+      if (resolved != before)
+        runs.append({base+i, base+j, resolved});
     });
   }
   void changeSelection(std::function<void(QTextCharFormat &)> update, bool includeFormulas = false) {
@@ -540,12 +567,14 @@ public:
     if (!c.hasSelection() || page->isReadOnly())
       return;
     QList<Markdown::FormatChange> runs;
-    selectedTextRuns(c, [&](int from, int to, QTextCharFormat f) {
-      const auto before = f;
+    const auto fonts = ScriptFonts::defaults(c.document()->defaultFont());
+    selectedFragments(c, [&](int from, int to, const QTextFragment &frag) {
+      const auto before = frag.charFormat();
+      auto f = before;
       update(f);
       preserveLink(before, f);
       if (f != before)
-        runs.append({from, to, f});
+        appendTextFormats(runs, fonts, frag, from, to, f);
     }, includeFormulas);
     Markdown::applyFormats(c, runs);
   }
@@ -1142,35 +1171,11 @@ public:
       return;
     if (primary.isEmpty() && english.isEmpty())
       return applyDefaultFont();
-    const ScriptFonts fonts{primary, english};
-    QList<Markdown::FormatChange> changes;
-    auto *doc = page->document();
-    const int start = original.selectionStart(), end = original.selectionEnd();
-    for (auto b = doc->findBlock(start); b.isValid() && b.position() < end;
-         b = b.next()) {
-      if (Markdown::code(b))
-        continue;
-      for (auto it = b.begin(); !it.atEnd(); ++it) {
-        auto frag = it.fragment();
-        if (!Markdown::supportsScriptFont(frag.charFormat()))
-          continue;
-        const int from = qMax(start, frag.position());
-        const int to = qMin(end, frag.position() + frag.length());
-        if (from >= to)
-          continue;
-        const QString text = frag.text();
-        const int base = frag.position();
-        scriptRuns(text, from - base, to - base, [&](int i, int j, bool western) {
-          auto f = frag.charFormat();
-          f.clearProperty(FontMeta::MissingFamilies);
-          f.setProperty(FontMeta::Queue, primary);
-          f.setProperty(FontMeta::English, english);
-          fonts.apply(f, western);
-          changes.append({base + i, base + j, f});
-        });
-      }
-    }
-    Markdown::applyFormats(QTextCursor(doc), changes);
+    changeSelection([&](QTextCharFormat &f) {
+      f.clearProperty(FontMeta::MissingFamilies);
+      f.setProperty(FontMeta::Queue, primary);
+      f.setProperty(FontMeta::English, english);
+    });
     restoreSelection(page, original);
     page->viewport()->update();
   }

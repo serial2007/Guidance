@@ -1652,9 +1652,15 @@ public:
       // Finish the same display layout used by reflow before the first paint,
       // including cursor hit testing in earlier rows of the edited block.
       auto *layout = b.layout();
-      if (LinkUnderline::prepare(b)) {
+      if (TextUnderline::prepare(b)) {
         doc->markContentsDirty(b.position(), b.length());
         doc->documentLayout()->blockBoundingRect(b);
+        // setFormats also invalidates the separator. The successor may be
+        // outside the edit even though Qt reset its baseline.
+        if (b == last && stop.isValid()) {
+          doc->documentLayout()->blockBoundingRect(stop);
+          alignBodyBaselines(stop);
+        }
       }
       if (layout->lineCount() > 1 && layout->textOption().alignment().testFlag(Qt::AlignJustify)) {
         spaceBodyLines(b, b.next());
@@ -1823,7 +1829,7 @@ public:
           Justify::keepPunctuation(doc, b);
         }
         const bool changed = adjust(b);
-        if ((adjust == Justify::distribute && LinkUnderline::prepare(b)) || changed) {
+        if ((adjust == Justify::distribute && TextUnderline::prepare(b)) || changed) {
           if (start < 0)
             start = b.position();
           end = b.position() + b.length();
@@ -2898,17 +2904,21 @@ public:
     };
     surface.styleWindow(std::move(style));
   }
-  bool zoomReadWindow(const QFont &font, double factor, const QTextCursor &anchor, qreal y, bool atTop) {
+  bool zoomReadWindow(const QFont &font, double factor) {
     if (!surface.windowed() || !scaleLeaf)
       return false;
-    QScopedValueRollback<bool> guard(changingWindow, true);
+    // Changing the document default can invalidate the old anchor. Both
+    // anchored positioning and recovery must project the new font and zoom.
     windowFont = font;
     windowFactor = factor;
-    configureWindow();
-    if (!(atTop ? surface.seek(0) : surface.pin(anchor.position(), y)))
-      return false;
-    viewport()->update();
-    return true;
+    return surface.zoomWindow(contentOrigin(), [&](const QTextCursor &anchor, qreal y, bool atTop) {
+      QScopedValueRollback<bool> guard(changingWindow, true);
+      configureWindow();
+      if (!(atTop ? surface.seek(0) : surface.pin(anchor.position(), y)))
+        return false;
+      viewport()->update();
+      return true;
+    });
   }
   // Start before a thousand rendered characters (markup is already
   // stripped here). Shrinking the document must never switch layouts.
@@ -6024,18 +6034,18 @@ public:
     Rendering::compose(painter, damage,
         pass<Layer::Typography>([&](QPainter &p) {
           // Plain body text has no fixed-pitch CJK runs or horizontal
-          // rules to redraw. Keep the native caret clip for link ink and
+          // rules to redraw. Keep the native caret clip for underlines and
           // always construct selection geometry, even on plain paragraphs.
-          if (!frame.selection.ordered().empty() || !frame.links.isEmpty() ||
+          if (!frame.selection.ordered().empty() || !frame.underlines.isEmpty() ||
               !selectionIndex || !selectionIndex->current(document()) ||
               selectionIndex->any(Logical::Summary::Inline | Logical::Summary::NonBody))
             selected = MonoMetrics::centerVisible(this, p, frame, damage, nullptr, !customCaret);
-          if (!frame.links.isEmpty()) {
+          if (!frame.underlines.isEmpty()) {
             p.setRenderHint(QPainter::Antialiasing);
             p.translate(-frame.offset);
-            for (const auto &link : frame.links) {
-              p.setPen(QPen(link.ink, link.weight, Qt::SolidLine, Qt::FlatCap));
-              p.drawLine(link.line);
+            for (const auto &stroke : frame.underlines) {
+              p.setPen(QPen(stroke.ink, stroke.weight, Qt::SolidLine, Qt::FlatCap));
+              p.drawLine(stroke.line);
             }
           }
         }),

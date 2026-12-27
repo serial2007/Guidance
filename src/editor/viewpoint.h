@@ -63,7 +63,7 @@ public:
       QPointF origin = bounds.topLeft();
     };
     struct Shade { QRectF bounds; QBrush brush; };
-    struct Link {
+    struct Underline {
       QLineF line;
       qreal weight;
       QColor ink;
@@ -77,7 +77,7 @@ public:
       BlockRange blocks{};
       Logical::Endpoints selection{};
       QVector<Row> rows;
-      QVector<Link> links;
+      QVector<Underline> underlines;
       QVector<Shade> codeShades;
     };
     // Only prepare() can issue a snapshot. Copies keep both the immutable
@@ -90,7 +90,7 @@ public:
     const BlockRange &blocks = data->blocks;
     const Logical::Endpoints &selection = data->selection;
     const QVector<Row> &rows = data->rows;
-    const QVector<Link> &links = data->links;
+    const QVector<Underline> &underlines = data->underlines;
     const QVector<Shade> &codeShades = data->codeShades;
     QRectF clip() const { return viewport.translated(offset); }
     const Row *row(int n) const {
@@ -1126,15 +1126,15 @@ private:
     }
     return result;
   }
-  void collectLinks(Frame::Data &frame, const QTextBlock &block, const QRectF &box) const {
+  void collectUnderlines(Frame::Data &frame, const QTextBlock &block, const QRectF &box) const {
     const auto *layout = block.layout();
     for (const auto &range : layout->formats()) {
-      if (!range.format.hasProperty(LinkUnderline::Ink)) continue;
+      if (!range.format.hasProperty(TextUnderline::Ink)) continue;
       int from = range.start;
       const int end = from+range.length;
       const auto initial = layout->lineForTextPosition(from);
       if (!initial.isValid()) continue;
-      auto color = range.format.property(LinkUnderline::Ink).value<QColor>();
+      auto color = range.format.property(TextUnderline::Ink).value<QColor>();
       if (!color.isValid()) color = area().palette().text().color();
       for (int i = initial.lineNumber(); i < layout->lineCount() && from < end; ++i) {
         const auto line = layout->lineAt(i);
@@ -1147,9 +1147,23 @@ private:
           const auto raw = run.rawFont();
           const auto rect = run.boundingRect().translated(box.topLeft());
           if (!raw.isValid() || rect.width() <= 0) continue;
-          const qreal weight = qMax(1./dpr, raw.lineThickness());
-          const qreal y = box.top()+line.y()+line.ascent()+qMax(weight,raw.underlinePosition());
-          frame.links.append({QLineF(rect.left(),y,rect.right(),y), weight, color});
+          const auto em = raw.pixelSize();
+          if (!(em > 0) || !std::isfinite(em)) continue;
+          const qreal weight = TextUnderline::thickness(em, dpr);
+          const auto positions = run.positions();
+          const qreal baseline = positions.isEmpty() ? line.y()+line.ascent() : positions.first().y();
+          const qreal y = box.top()+baseline+qMax(weight, em/12);
+          // Join touching runs before rasterization. Two fractional end caps
+          // painted separately leave a seam even when their coordinates meet.
+          if (!frame.underlines.isEmpty()) {
+            auto &last = frame.underlines.last();
+            if (last.ink == color && last.weight == weight && last.line.y1() == y &&
+                rect.left() <= last.line.x2() && rect.right() >= last.line.x1()) {
+              last.line.setLine(qMin(last.line.x1(), rect.left()), y, qMax(last.line.x2(), rect.right()), y);
+              continue;
+            }
+          }
+          frame.underlines.append({QLineF(rect.left(),y,rect.right(),y), weight, color});
         }
         from = to;
       }
@@ -1169,7 +1183,7 @@ private:
       if (!Band{rect.top(), rect.bottom()}.intersects({clip.top(), clip.bottom()}))
         continue;
       frame.rows.append({n, rect});
-      collectLinks(frame, b, rect);
+      collectUnderlines(frame, b, rect);
       // Code joins are frame data. Only inspect the neighbouring block's
       // semantic identity at an edge, never request its offscreen layout.
       if (Markdown::code(b)) {
@@ -1289,7 +1303,7 @@ static_assert(!std::is_default_constructible_v<Viewpoint::Frame> &&
               !std::is_copy_assignable_v<Viewpoint::Frame> &&
               !std::is_assignable_v<decltype((std::declval<Viewpoint::Frame &>().rows[0].number)), int> &&
               !std::is_assignable_v<decltype((std::declval<Viewpoint::Frame &>().blocks.end)), int> &&
-              !std::is_assignable_v<decltype((std::declval<Viewpoint::Frame &>().links[0].ink)), QColor> &&
+              !std::is_assignable_v<decltype((std::declval<Viewpoint::Frame &>().underlines[0].ink)), QColor> &&
               !std::is_assignable_v<decltype((std::declval<Viewpoint::Frame &>().offset)), QPoint>,
               "Only Viewpoint can publish a frame and its immutable geometry");
 // Qt 原语只能在此适配层调用。正文、源码、注音、公式各有自己的窗口，

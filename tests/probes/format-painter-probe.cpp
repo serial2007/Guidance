@@ -43,6 +43,46 @@ int run(int argc, char **argv) {
     page->setTextCursor(c);
     app.processEvents();
   };
+  for (bool local : {false, true}) {
+    const QString western = local ? fonts.otherLatin : fonts.latin;
+    const QString sample = local
+        ? QStringLiteral("<span style=\"--guidance-font-queue:%1;--guidance-english:%2\">中文A</span>")
+              .arg(QString::fromLatin1(QUrl::toPercentEncoding(fonts.primary)),
+                   QString::fromLatin1(QUrl::toPercentEncoding(western)))
+        : QStringLiteral("中文A");
+    ed->load(sample + "\n\n<span style=\"font-family:" + fonts.mono + "\">前输B入后</span>", {});
+    doc = page->document();
+    select(local ? "文" : "A");
+    (local ? brush : copy)->trigger();
+    select("输B入");
+    if (local)
+      QTest::mouseRelease(page->viewport(), Qt::LeftButton, Qt::NoModifier, page->cursorRect().center());
+    else
+      paste->trigger();
+    auto verify = [&] {
+      for (const auto &ch : {"输", "B", "入"}) {
+        const auto f = doc->find(ch).charFormat();
+        check(f.fontFamilies().toStringList() == QStringList{QString(ch) == "B" ? western : fonts.primary} &&
+              FontMeta::hasQueue(f) == local && FontMeta::inheritedFamily(f) != local,
+              "paint resolves each target script with the original family source");
+      }
+      check(doc->find("前").charFormat().fontFamilies().toStringList() == QStringList{fonts.mono} &&
+            doc->find("后").charFormat().fontFamilies().toStringList() == QStringList{fonts.mono},
+            "painting stays inside selection");
+    };
+    verify();
+    app.processEvents();
+    verify();
+    const auto saved = ed->currentMarkdown();
+    page->undoWithCursor();
+    check(doc->find("B").charFormat().fontFamilies().toStringList() == QStringList{fonts.mono},
+          "one undo restores mixed-script target");
+    page->redoWithCursor();
+    verify();
+    ed->load(saved, {});
+    doc = page->document();
+    verify();
+  }
   const QString span = "<span style=\"font-family:Yu Mincho;text-decoration:underline;font-weight:700\">";
   const QString old = "<ruby>" + span + "今日</span><rt style=\"font-size:8pt\">きょう</rt></ruby>" +
                       span + "の</span><ruby>" + span + "外</span><rt>がい</rt></ruby><ruby>" +

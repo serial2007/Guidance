@@ -1,6 +1,6 @@
 #pragma once
 #include "editor/justify.h"
-#include "editor/linkunderline.h"
+#include "editor/textunderline.h"
 #include "editor/layouttrace.h"
 #include "editor/viewportpartition.h"
 #include "storage/imagefiles.h"
@@ -321,7 +321,7 @@ class FlowLeaf final {
       layout->blockBoundingRect(projected);
       Justify::keepPunctuation(&paint, projected);
       dirty |= Justify::distribute(projected);
-      dirty |= LinkUnderline::prepare(projected);
+      dirty |= TextUnderline::prepare(projected);
     }
     if (dirty)
       paint.markContentsDirty(0, limit + 1);
