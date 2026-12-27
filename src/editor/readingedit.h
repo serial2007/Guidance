@@ -104,7 +104,11 @@ public:
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     document()->setDocumentMargin(0);
-    document()->setDefaultTextOption(QTextOption(Qt::AlignHCenter));
+    // Preserve NoWrap when centering. Preedit can exceed the previous
+    // width before place() grows the single-line editor.
+    auto option = document()->defaultTextOption();
+    option.setAlignment(Qt::AlignHCenter);
+    document()->setDefaultTextOption(option);
     viewport()->setAutoFillBackground(false);
     hide();
     connect(this, &QTextEdit::textChanged, this, [this] { refresh(); });
@@ -160,6 +164,9 @@ public:
     // reading separate from the integer space reserved for the native caret.
     auto box = bounds.toAlignedRect();
     box.setWidth(qMax(box.width(), qCeil(document()->idealWidth())) + cursorWidth());
+    // The aligned canvas can paint across a fractional widget edge.
+    // Include that ink in the child clip, also while the draft grows.
+    box = Rendering::canvasDamage(box).boundingRect();
     draftOrigin = bounds.topLeft() - box.topLeft();
     setGeometry(page->viewpoint().popupGeometry(viewport, box));
     this->viewport()->update();
@@ -197,7 +204,7 @@ protected:
     // Keep Qt's native selection, IME and blinking caret. Only the private
     // draft line moves, never a published line from the body document.
     auto *layout = document()->begin().layout();
-    if (layout->lineCount() == 1 && layout->preeditAreaText().isEmpty()) {
+    if (layout->lineCount() == 1) {
       QPainter painter(viewport());
       Rendering::alignCanvas(painter, viewport()->mapTo(page->viewport(), QPoint()));
       auto line = layout->lineAt(0);

@@ -246,7 +246,7 @@ if(GUIDANCE_BUILD_TESTS)
       ENVIRONMENT "${test_env};GUIDANCE_PROBE=typed-markup-probe;QT_SCALE_FACTOR=${scale};GUIDANCE_WINDOWED_EDIT=1;GUIDANCE_LARGE_SCREEN=1")
   endforeach()
   # Compare real backing-store pixels across child focus and toolbar changes.
-  foreach(probe IN ITEMS formula-dialog-zoom reading-mode inline-exit)
+  foreach(probe IN ITEMS formula-dialog-zoom reading-mode inline-exit list-composition)
     foreach(mode IN ITEMS 0 1)
       set(name ${probe}-1.65-${mode})
       add_test(NAME ${name} COMMAND GuidanceProbes)

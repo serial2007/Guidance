@@ -75,6 +75,22 @@ inline bool emptyPaste(const QTextDocument &fragment) {
          !block.boolProperty(BlockMeta::LegacyEmpty) && !block.boolProperty(BlockMeta::CollapsedEmpty) &&
          !block.boolProperty(BlockMeta::HardBreak) && !initial.isAnchor() && initial.anchorNames().isEmpty();
 }
+// QTextDocumentLayout interprets positions below -1 relative to the
+// preedit area. This also survives the rebase into a private flow leaf.
+inline constexpr int compositionCursor(int offset, bool visible) {
+  return visible && offset >= 0 && offset <= INT_MAX - 2 ? -2 - offset : -1;
+}
+static_assert(compositionCursor(0, true) == -2 && compositionCursor(3, true) == -5 &&
+              compositionCursor(1, false) == -1 && compositionCursor(-1, true) == -1);
+inline int compositionCursor(const QInputMethodEvent &event) {
+  const int size = event.preeditString().size();
+  int result = compositionCursor(size, size > 0);
+  for (const auto &a : event.attributes())
+    if (a.type == QInputMethodEvent::Cursor)
+      result = compositionCursor(qBound(0, a.start, size), size > 0 && a.length != 0);
+  return result;
+}
+
 // Qt resolves each preedit format against the insertion point. Overlapping
 // ranges can therefore restore the preceding glyph's font. Combine native
 // marks at their UTF-16 offsets before applying the editor's font runs.
@@ -400,6 +416,7 @@ class WritingPage : public Rendering::ViewportControl<QTextEdit> {
   int baselineStart = -1, baselineEnd = 0;
   QTimer caretTimer;
   QRect caretBounds;
+  int preeditCaret = -1;
   int lookupStart = -1, lookupLength = 0;
   QList<QRectF> lookupInk;
   int upstreamCursorPosition = -1;
@@ -5519,6 +5536,9 @@ public:
   // layout formats are transient and never belong in the undo mirror.
   // The scope excludes joins, real commits, and script-font updates.
   void deliverInputMethod(QInputMethodEvent *event) {
+    preeditCaret = EditorInput::compositionCursor(*event);
+    caretTimer.stop();
+    caretOn = true;
     const auto transient = history.preeditScope(surface.windowed() && !textCursor().hasSelection() &&
         event->commitString().isEmpty() && !event->replacementLength());
     QTextEdit::inputMethodEvent(event);
@@ -6076,33 +6096,32 @@ public:
     const bool thin = active && !composing && cursorWidth() == 1;
     // Qt damages only its native text box when focus moves to a child.
     // Track the actual overlay, including ruby, leading and wrap affinity.
-    const QRect next = block ? blockCaretRect() : thin ? cursorRect(c) : QRect();
+    const QRect next = composing && preeditCaret != -1
+        ? inputMethodQuery(Qt::ImCursorRectangle).toRectF().toAlignedRect()
+        : block ? blockCaretRect() : thin ? cursorRect(c) : QRect();
     if (next != caretBounds) {
       const auto dirty = Rendering::canvasDamage(QRegion(caretBounds) | next).subtracted(event->region());
       caretBounds = next;
       if (!dirty.isEmpty())
         viewport()->update(dirty);
     }
-    const bool customCaret = !caretBounds.isEmpty();
+    const bool customCaret = !composing && !caretBounds.isEmpty();
     const auto damage = Rendering::canvasDamage(event->region());
     surface.present(frame, [&] {
       if (!frame.shades.isEmpty())
         MonoMetrics::drawUnderlay(viewport(), frame, damage);
-      // Keep a single text canvas across caret, selection and focus changes.
-      // Qt owns the transient preedit caret while the IME is composing.
-      if (composing)
-        QTextEdit::paintEvent(event);
-      else
-        MonoMetrics::drawRichText(this, damage.boundingRect(), frame);
+      // Switching painters for composition also moves existing glyphs on
+      // fractional displays. Let the same layout draw the IME's own caret.
+      MonoMetrics::drawRichText(this, damage.boundingRect(), frame, composing && caretOn ? preeditCaret : -1);
     }, [&] { paintOverlays(damage, frame, customCaret, block); });
     if (auto *trace = LayoutTrace::current; trace && !trace->firstPaint &&
         trace->event.isValid() && surface.current(frame))
       trace->firstPaint = trace->event.nsecsElapsed();
   }
   void paintOverlays(const QRegion &damage, const Rendering::viewpoint::Frame &frame, bool customCaret, bool block) {
-    // A single blink phase for all custom carets, including code and ruby.
+    // The same blink phase covers the native composition caret.
     const int interval = QApplication::cursorFlashTime() / 2;
-    if (!customCaret || interval <= 0) {
+    if (caretBounds.isEmpty() || interval <= 0) {
       caretTimer.stop();
       caretOn = true;
     } else if (!caretTimer.isActive() || caretTimer.interval() != interval) {
@@ -6198,15 +6217,15 @@ public:
     if (isReadOnly() || !block.textList() ||
         block.blockFormat().marker() == QTextBlockFormat::MarkerType::NoMarker)
       return false;
-    // Anchor the hit area to the first line, including its indent and scroll
-    // offset. Extend into the gutter only, keeping the first character editable.
+    // Keep the touch target on the painted checkbox even if the text
+    // ascent changes. Leave the first character editable.
     const QRect first = cursorRect(QTextCursor(block));
-    const QFontMetrics metrics(surface.displayFormat(QTextCursor(block)).font().resolve(surface.displayFont()), viewport());
-    const int width = qMax(24, metrics.lineSpacing() + 6);
+    const auto marker = surface.listGutter(block).aligned().translated(-documentOffset());
+    if (marker.isEmpty()) return false;
+    const int width = qMax(24, marker.height() + 6);
     const int x = block.textDirection() == Qt::RightToLeft
                       ? pos.x() - first.left() : first.left() - pos.x();
-    return x > 0 && x <= width && pos.y() >= first.top() - 2 &&
-           pos.y() <= first.top() + qMin(first.height(), metrics.height() + 4) + 1;
+    return x > 0 && x <= width && pos.y() >= marker.top() - 1 && pos.y() <= marker.bottom() + 1;
   }
   // Qt's hit test falls off a wrapped line into the previous character when
   // the pointer is in the blank margin to the right of the glyphs. Pull such

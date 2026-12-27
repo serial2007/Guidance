@@ -31,6 +31,36 @@ inline void alignGrid(const QTextBlock &block) {
   }
 }
 
+// Qt places the list gutter at the rounded top of the first line. A
+// fallback glyph or preedit can move that top without moving the baseline.
+// Keep Qt's numbering, brushes and checkboxes, but position their ink using
+// the marker font's own ascent. Measure the actual paint block, which may
+// have a different font and ascent from the live editing document.
+struct ListGutter {
+  QRect native;
+  int shift = 0;
+  QRect aligned() const { return native.translated(0, shift); }
+
+  static ListGutter measure(const QTextBlock &block, QPointF origin) {
+    auto *list = block.textList();
+    if (!list || !block.layout()->lineCount()) return {};
+    const auto line = block.layout()->lineAt(0);
+    const auto text = line.naturalTextRect();
+    const auto top = origin.toPoint() + text.topLeft().toPoint();
+    const QFontMetrics font(block.charFormat().font(), block.document()->documentLayout()->paintDevice());
+    const int dy = qRound(line.y() + line.ascent()) - font.ascent() - qRound(text.top());
+    const bool rtl = block.textDirection() == Qt::RightToLeft;
+    const int gap = font.horizontalAdvance(u' ');
+    const bool numbered = list->format().style() <= QTextListFormat::ListDecimal;
+    const int width = numbered ? font.horizontalAdvance(list->itemText(block)) : font.lineSpacing() / 3;
+    const int x = rtl ? qRound(top.x()+text.width())+gap : top.x()-gap-width;
+    QRect area(x, top.y(), width, font.height());
+    if (block.blockFormat().marker() != QTextBlockFormat::MarkerType::NoMarker)
+      area.adjust(-2 * (font.lineSpacing()/6), 0, 0, 0);
+    return {area.adjusted(-1, -1, 1, 1), dy};
+  }
+};
+
 // Geometry is a snapshot of the published table, including its fitted margins.
 // Never combine source margins with projected rows when resolving a drag.
 struct TableGeometry {
@@ -402,6 +432,9 @@ public:
   }
   QTextBlockFormat blockFormat(int n) const {
     return range.contains(n) ? localBlock(n).blockFormat() : QTextBlockFormat();
+  }
+  ListGutter listGutter(int n, QPointF origin) const {
+    return ListGutter::measure(localBlock(n), origin);
   }
   int step(int n) const {
     return LayoutMeta::bodyStep(localBlock(n));

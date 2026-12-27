@@ -29,17 +29,45 @@ inline void drawUnderlay(QWidget *canvas, const Rendering::Viewpoint::Frame &fra
 
 // Preserve each run's ink instead of replacing it with HighlightedText.
 // Block selections are inverted later, after painting all objects.
-inline void drawRichText(Rendering::BodyEdit *view, const QRect &dirty, const Rendering::viewpoint::Frame &frame) {
+inline void drawRichText(Rendering::BodyEdit *view, const QRect &dirty, const Rendering::viewpoint::Frame &frame,
+                         int cursor) {
   const auto offset = frame.offset;
   QPainter painter(view->viewport());
   Rendering::alignCanvas(painter);
   painter.translate(-offset);
   QAbstractTextDocumentLayout::PaintContext context;
+  context.cursorPosition = cursor;
   context.palette = view->palette();
   context.clip = dirty.translated(offset);
   for (const auto &extra : view->extraSelections())
     context.selections.append({extra.cursor, extra.format});
-  view->document()->documentLayout()->draw(&painter, context);
+  auto *layout = view->document()->documentLayout();
+  // Clip in document space. Group equal translations so a long run of
+  // identical markers needs only one gutter pass, independent of its size.
+  QMap<int, QRegion> shifts;
+  QRegion body(context.clip.toAlignedRect());
+  for (const auto &gutter : frame.gutters) {
+    if (!body.intersects(gutter.native.united(gutter.aligned()))) continue;
+    body -= gutter.native;
+    shifts[gutter.shift] += gutter.native;
+  }
+  if (shifts.isEmpty()) {
+    layout->draw(&painter, context);
+    return;
+  }
+  painter.save();
+  painter.setClipRegion(body, Qt::IntersectClip);
+  layout->draw(&painter, context);
+  painter.restore();
+  context.cursorPosition = -1;
+  for (auto it = shifts.cbegin(); it != shifts.cend(); ++it) {
+    painter.save();
+    painter.translate(0, it.key());
+    painter.setClipRegion(it.value(), Qt::IntersectClip);
+    context.clip = it.value().boundingRect();
+    layout->draw(&painter, context);
+    painter.restore();
+  }
 }
 
 template<class Edit>

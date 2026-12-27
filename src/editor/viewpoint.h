@@ -79,6 +79,7 @@ public:
       BlockRange blocks{};
       Logical::Endpoints selection{};
       QVector<Row> rows;
+      QVector<ListGutter> gutters;
       QVector<Decoration> decorations;
       QVector<Shade> shades;
     };
@@ -92,6 +93,7 @@ public:
     const BlockRange &blocks = data->blocks;
     const Logical::Endpoints &selection = data->selection;
     const QVector<Row> &rows = data->rows;
+    const QVector<ListGutter> &gutters = data->gutters;
     const QVector<Decoration> &decorations = data->decorations;
     const QVector<Shade> &shades = data->shades;
     QRectF clip() const { return viewport.translated(offset); }
@@ -379,6 +381,11 @@ public:
     if (!b.isValid() || b.document() != document()) return {};
     if (auto *layout = readLayout()) return layout->blockFormat(b.blockNumber());
     return b.blockFormat();
+  }
+  ListGutter listGutter(const QTextBlock &b) const {
+    if (!b.isValid() || b.document() != document() || !b.textList()) return {};
+    if (auto *layout = readLayout()) return layout->listGutter(b.blockNumber());
+    return ListGutter::measure(b, document()->documentLayout()->blockBoundingRect(b).topLeft());
   }
   int rowStep(const QTextBlock &b) const {
     if (!b.isValid() || b.document() != document()) return 0;
@@ -1301,6 +1308,11 @@ private:
       if (!Band{rect.top(), rect.bottom()}.intersects({clip.top(), clip.bottom()}))
         continue;
       frame.rows.append({n, rect});
+      if (b.textList()) {
+        const auto gutter = listGutter(b);
+        if (gutter.shift && gutter.aligned().united(gutter.native).intersects(clip.toAlignedRect()))
+          frame.gutters.append(gutter);
+      }
       collectHighlights(frame, b, rect);
       collectDecorations(frame, b, rect);
       // Code joins are frame data. Only inspect the neighbouring block's

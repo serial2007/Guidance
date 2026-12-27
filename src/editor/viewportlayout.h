@@ -470,6 +470,10 @@ public:
     const auto row = flow.row(n);
     return row.owner ? row.owner->blockFormat(n) : QTextBlockFormat();
   }
+  ListGutter listGutter(int n) const {
+    const auto row = flow.row(n);
+    return row.owner ? row.owner->listGutter(n, row.box.topLeft()+QPointF(0, offset)) : ListGutter{};
+  }
   int step(int n) const {
     const auto row = flow.row(n);
     return row.owner ? row.owner->step(n) : 0;

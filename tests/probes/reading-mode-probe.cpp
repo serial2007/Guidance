@@ -103,6 +103,15 @@ int run(int argc, char **argv) {
     clickReading("行");
     QTest::keyClick(input, Qt::Key_End);
     check(QLineF(initial, inkCenter()).length() < 0.25, "opening editor shifted reading ink");
+    for (const auto &draft : QStringList{"a", "abc", ""}) {
+      QInputMethodEvent preedit(draft, {});
+      QApplication::sendEvent(input, &preedit);
+      const auto current = inkCenter();
+      const auto *layout = input->document()->begin().layout();
+      check(layout->preeditAreaText() == draft && input->toPlainText() == sound &&
+            layout->lineCount() == 1, "reading preedit wrapped or changed the draft");
+      check(QLineF(initial, current).length() < 0.25, "reading preedit shifted existing ink");
+    }
     finish();
     check(QLineF(initial, inkCenter()).length() < 0.25 && ed->currentMarkdown() == source,
           "closing editor shifted or rewrote reading");
