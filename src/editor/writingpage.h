@@ -1197,6 +1197,51 @@ public:
     font.setPointSizeF(qMax(6.0, base.pointSizeF() * 0.85));
     return font;
   }
+  // Resolve the author's dimensions (or the image resource) at this zoom.
+  // A previous viewport fit must never become the next measurement's input.
+  QTextCharFormat fittedImage(const QTextCharFormat &cf, double factor, qreal available = 0) const {
+    auto img = cf.toImageFormat();
+    double wantedW = img.doubleProperty(ImageMeta::WantedWidth);
+    double wantedH = img.doubleProperty(ImageMeta::WantedHeight);
+    const bool hasWanted = wantedW > 0 && wantedH > 0;
+    if (!hasWanted) {
+      wantedW = ZoomMeta::baseImageWidth(cf);
+      wantedH = ZoomMeta::baseImageHeight(cf);
+    }
+    if (wantedW <= 0 || wantedH <= 0) {
+      const QImage source = imageForFormat(cf);
+      if (!source.isNull()) {
+        if (wantedW > 0)
+          wantedH = wantedW * source.height() / source.width();
+        else if (wantedH > 0)
+          wantedW = wantedH * source.width() / source.height();
+        else {
+          wantedW = source.deviceIndependentSize().width();
+          wantedH = source.deviceIndependentSize().height();
+        }
+      }
+    }
+    if (wantedW <= 0 || wantedH <= 0)
+      return cf;
+    const double displayW = wantedW * factor;
+    const bool shrink = available > 0 && displayW > available;
+    const double targetW = shrink ? available : displayW;
+    const double targetH = shrink ? qMax(1., available * wantedH / wantedW) : wantedH * factor;
+    if (shrink == hasWanted && qAbs(img.width() - targetW) <= 0.01 &&
+        qAbs(img.height() - targetH) <= 0.01)
+      return cf;
+    ZoomMeta::setDisplayImageSize(img, targetW, targetH, factor);
+    if (shrink) {
+      img.setProperty(ImageMeta::WantedWidth, wantedW);
+      img.setProperty(ImageMeta::WantedHeight, wantedH);
+      img.setProperty(ZoomMeta::ImageWidth, wantedW);
+      img.setProperty(ZoomMeta::ImageHeight, wantedH);
+    } else {
+      img.clearProperty(ImageMeta::WantedWidth);
+      img.clearProperty(ImageMeta::WantedHeight);
+    }
+    return img;
+  }
   void fitLargeImages(QTextDocument *projection = nullptr, Rendering::BlockRange range = {}) {
     if (fittingImages)
       return;
@@ -1227,64 +1272,9 @@ public:
         // wider than the page; they must not be scaled to fill the width.
         if (FormulaMeta::isFormula(cf))
           continue;
-        auto img = cf.toImageFormat();
-        const bool hasWanted =
-            img.hasProperty(ImageMeta::WantedWidth) &&
-            img.hasProperty(ImageMeta::WantedHeight) &&
-            img.property(ImageMeta::WantedWidth).toDouble() > 0 &&
-            img.property(ImageMeta::WantedHeight).toDouble() > 0;
-        double wantedW = hasWanted
-                             ? img.property(ImageMeta::WantedWidth).toDouble()
-                             : ZoomMeta::baseImageWidth(cf);
-        double wantedH = hasWanted
-                             ? img.property(ImageMeta::WantedHeight).toDouble()
-                             : ZoomMeta::baseImageHeight(cf);
-        if (wantedW <= 0 || wantedH <= 0) {
-          const QImage source = imageForFormat(cf);
-          if (!source.isNull()) {
-            if (wantedW > 0)
-              wantedH = wantedW * source.height() / source.width();
-            else if (wantedH > 0)
-              wantedW = wantedH * source.width() / source.height();
-            else {
-              wantedW = source.deviceIndependentSize().width();
-              wantedH = source.deviceIndependentSize().height();
-            }
-          }
-        }
-        if (wantedW <= 0 || wantedH <= 0)
+        const auto img = fittedImage(cf, factor, fit ? available : 0);
+        if (img == cf)
           continue;
-        const double displayW = wantedW * factor;
-        const double displayH = wantedH * factor;
-        double targetW = displayW, targetH = displayH;
-        const bool needStore = fit && displayW > available;
-        if (!needStore) {
-          if (!hasWanted) {
-            if (qAbs(img.width() - targetW) <= 0.01 &&
-                qAbs(img.height() - targetH) <= 0.01)
-              continue;
-          } else {
-            img.clearProperty(ImageMeta::WantedWidth);
-            img.clearProperty(ImageMeta::WantedHeight);
-          }
-        } else {
-          const double scale = available / displayW;
-          targetW = available;
-          targetH = qMax(1.0, displayH * scale);
-          img.setProperty(ImageMeta::WantedWidth, wantedW);
-          img.setProperty(ImageMeta::WantedHeight, wantedH);
-        }
-        const bool geometryChanged =
-            std::abs(img.width() - targetW) > 0.01 ||
-            std::abs(img.height() - targetH) > 0.01;
-        const bool propsChanged = needStore != hasWanted;
-        if (!geometryChanged && !propsChanged)
-          continue;
-        ZoomMeta::setDisplayImageSize(img, targetW, targetH, factor);
-        if (needStore) {
-          img.setProperty(ZoomMeta::ImageWidth, wantedW);
-          img.setProperty(ZoomMeta::ImageHeight, wantedH);
-        }
         changes.append({frag.position(), frag.position() + frag.length(), img});
       }
     }
@@ -2268,9 +2258,53 @@ public:
       }
     }
   }
+  // Only inspect the supplied grid (a bounded slice in the windowed view).
+  // Measure natural lines with unfitted objects. Even when text may wrap,
+  // an indivisible formula or an unscaled image must fit between cell edges.
+  QSet<int> prepareTableObjects(QTextTable *table, bool natural, bool fitImages, QList<int> &minima) {
+    auto *doc = table->document();
+    const double zoom = doc == document() ? ZoomMeta::factor(doc) : windowFactor;
+    const int padding = qCeil(2 * table->format().cellPadding()) + 3;
+    QSet<int> pending;
+    QList<Markdown::FormatChange> changes;
+    const int end = table->lastPosition();
+    for (auto b = table->firstCursorPosition().block(); b.isValid() && b.position() <= end; b = b.next()) {
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto frag = it.fragment();
+        const auto cf = frag.charFormat();
+        if (!cf.isImageFormat()) continue;
+        const bool formula = FormulaMeta::isFormula(cf);
+        auto resolved = cf;
+        if (formula) {
+          if (Formula::pending(document(), cf.stringProperty(FormulaMeta::Source), cf.boolProperty(FormulaMeta::Display))) {
+            pending.insert(b.blockNumber());
+            continue;
+          }
+          resolved = FormulaLayout::intrinsicFormat(doc, cf, zoom);
+          FormulaMeta::applyGeometry(resolved, zoom);
+          // Preserve vertical padding until the final line breaks are known.
+          if (resolved.toImageFormat().width() == cf.toImageFormat().width())
+            resolved = cf;
+        } else if (natural || !fitImages) {
+          resolved = fittedImage(cf, zoom);
+        }
+        if (resolved != cf)
+          changes.append({frag.position(), frag.position() + frag.length(), resolved});
+        if (!formula && fitImages) continue;
+        const auto cell = table->cellAt(frag.position());
+        const int span = cell.columnSpan();
+        const int share = qCeil((resolved.toImageFormat().width() + padding) / span);
+        for (int i = cell.column(); i < cell.column() + span; ++i)
+          minima[i] = qMax(minima[i], share);
+      }
+    }
+    Markdown::applyFormats(QTextCursor(doc), changes);
+    return pending;
+  }
   void fitColumnWidths(QTextDocument *doc, const QList<QTextTable *> &tables, int vpW, int side,
                        QHash<QTextTable *, int> &tableOrigins, double &leftOverflow, int sourceFirst = -1) {
     // Derive display widths from the logical columns, never from a previous fit.
+    const bool fitImages = preferences().value("fitLargeImages", true).toBool();
     const bool fitTables = preferences().value("fitLargeTables", true).toBool();
     for (auto *table : tables) {
       if (!table || table->columns() < 1)
@@ -2307,15 +2341,23 @@ public:
       const int available = qMax(cols, vpW - 2 * side - 4);
       const int minimum = qMin(20, available / cols);
       const bool fitContent = old.boolProperty(TableMeta::ContentFit);
+      const bool measure = fitContent || !fitTables;
+      QList<int> minima(cols, 0);
+      QSet<int> pending;
+      if (mayHaveObjects && (doc != document() || !surface.windowed())) {
+        pending = prepareTableObjects(table, measure, fitImages, minima);
+        // QTextLayout rounds object advances to pixels. Preserve the
+        // unrounded object's ceiling when its slice leaves the viewport.
+        minima = surface.objectColumns(table, sourceFirst, std::move(minima));
+      }
       QList<int> natural;
-      if (fitContent || !fitTables) {
-        QSet<int> pending;
-        if (mayHaveObjects && (doc != document() || !surface.windowed()))
-          pending = FormulaLayout::prepareTableWidths(table, document(),
-              doc == document() ? ZoomMeta::factor(doc) : windowFactor);
+      if (measure) {
         if (doc == document()) finishDeferredLayout();
         natural = surface.naturalColumns(table, sourceFirst, pending);
         if (natural.size() != cols) continue;
+        if (!fitTables)
+          for (int i = 0; i < cols; ++i)
+            minima[i] = qMax(minima[i], natural[i]);
       }
       QList<int> widths = fitContent ? natural : Markdown::baseWidths(table);
       QStringList pct;
@@ -2391,40 +2433,46 @@ public:
         } else {
           nf.clearProperty(TableMeta::BaseWidths);
         }
-        if (!fitTables && !fitContent) {
-          if (relative) {
-            // A filled table can borrow unused space from shorter columns.
-            // Only the excess beyond the text column needs to overflow.
-            int deficit = 0, spare = 0;
-            for (int i = 0; i < cols; ++i) {
-              deficit += qMax(0, natural[i] - widths[i]);
-              spare += qMax(0, widths[i] - natural[i]);
-            }
-            for (int i = 0; i < cols && deficit && spare; ++i) {
-              const int room = qMax(0, widths[i] - natural[i]);
-              const int take = qMin(room, qRound(double(deficit) * room / spare));
-              widths[i] -= take;
-              deficit -= take;
-              spare -= room;
-            }
+        const auto requested = widths;
+        if (relative || fitTables) {
+          // Borrow spare space first. If the objects alone exceed the page,
+          // allow horizontal overflow rather than drawing through a border.
+          const int readable = fitTables ? QFontMetrics(doc->defaultFont()).height() +
+              qCeil(2 * old.cellPadding()) + 3 : minimum;
+          auto roomIn = [&](int i) { return qMax(0, widths[i] - qMax(readable, minima[i])); };
+          int deficit = 0, spare = 0;
+          for (int i = 0; i < cols; ++i) {
+            deficit += qMax(0, minima[i] - widths[i]);
+            spare += roomIn(i);
           }
-          const auto requested = widths;
-          for (int i = 0; i < cols; ++i)
-            widths[i] = qMax(widths[i], natural[i]);
-          if (!relative && requested != widths) {
-            QStringList base;
-            for (int w : requested)
-              base << QString::number(w);
-            nf.setProperty(TableMeta::BaseWidths, base);
+          for (int i = 0; i < cols && deficit && spare; ++i) {
+            const int room = roomIn(i);
+            const int take = qMin(room, qRound(double(deficit) * room / spare));
+            widths[i] -= take;
+            deficit -= take;
+            spare -= room;
           }
+        }
+        for (int i = 0; i < cols; ++i)
+          widths[i] = qMax(widths[i], minima[i]);
+        if (!relative && !fitContent && requested != widths && !nf.hasProperty(TableMeta::BaseWidths)) {
+          QStringList base;
+          for (int w : requested)
+            base << QString::number(w);
+          nf.setProperty(TableMeta::BaseWidths, base);
         }
         Markdown::setColumnSizes(nf, widths);
         const int grid = std::accumulate(widths.cbegin(), widths.cend(), 4);
         // Move the grid with viewport margins, never by assigning a table
         // alignment or changing the formats of its cells.
         const bool centered = centerTable(table);
-        if (centered || (!fitTables && grid > vpW - 2 * side)) {
-          const int x = (centered || nf.alignment().testFlag(Qt::AlignHCenter)) ? qFloor((vpW - grid) / 2.0)
+        if (centered || grid > vpW - 2 * side) {
+          // Automatic centering must keep the first column in view, even
+          // when a single inline object cannot fit. Explicit alignment may
+          // still require an overflow canvas on the left.
+          const int middle = qFloor((vpW - grid) / 2.0);
+          const int x = centered ? qMax(0, middle)
+                      : nf.alignment().testFlag(Qt::AlignHCenter) ? middle
                       : nf.alignment().testFlag(Qt::AlignRight) ? vpW - side - grid : side;
           tableOrigins.insert(table, x);
           leftOverflow = qMax(leftOverflow, double(-x));
@@ -2822,16 +2870,19 @@ public:
       doc->documentLayout()->documentSize();
     }
     // Visual line groups depend on the final margins and column widths.
-    if (mayHaveObjects && !doc->isLayoutEnabled()) {
-      stabilizeBodyLines({}, {}, alignFormulas);
-    } else {
-      if (mayHaveObjects)
+    const bool deferFormulas = mayHaveObjects && !doc->isLayoutEnabled();
+    if (mayHaveObjects && !deferFormulas)
+      alignFormulas();
+    stabilizeBodyLines({}, {}, [&] {
+      if (deferFormulas)
         alignFormulas();
-      stabilizeBodyLines();
-    }
+      // The scrollbar margin invalidates Qt's following line. Reserve it
+      // after wrapping, before aligning the final text and ruby baselines.
+      if (wrapMode == CodeWrap::Scroll && !(isVisible() && wantsWindow() && !linkPage &&
+          (!surface.canvasInset() || tableCanvas) && supportsWindow && supportsWindow()))
+        codeScroll.rebuild(true);
+    });
     spacedAt = verticalScrollBar()->value();
-    if (wrapMode == CodeWrap::Scroll && !(isVisible() && wantsWindow() && !linkPage && (!surface.canvasInset() || tableCanvas) && supportsWindow && supportsWindow()))
-      codeScroll.rebuild(true);
     // Qt queues the final size notification after a long reflow. Publish
     // the complete range before zoom or navigation restores its anchor.
     if (!resizing) {
@@ -2979,6 +3030,8 @@ public:
                            codeWrapMode() == CodeWrap::Overflow,
                            preferences().value("codeBlockShading", false).toBool(), outer);
     };
+    style.fitImages = preferences().value("fitLargeImages", true).toBool();
+    style.fitTables = preferences().value("fitLargeTables", true).toBool();
     surface.styleWindow(std::move(style));
   }
   bool zoomReadWindow(const QFont &font, double factor) {
@@ -3010,6 +3063,7 @@ public:
     return (isReadOnly() && qEnvironmentVariableIntValue("GUIDANCE_WINDOWED_READ") == 1) ||
            wantsEditWindow(incoming);
   }
+  void restoreColumns(const QJsonArray &grids) { surface.restoreColumns(grids); }
   // Unsupported input and geometry retain native layout.
   QString readWindowStatus() const {
     if (surface.windowed()) return "active";
@@ -5994,7 +6048,17 @@ public:
             font.setPointSizeF(FormulaMeta::displayFontSize(cf, ZoomMeta::factor(doc)));
             painter.setFont(font);
             painter.setPen(ink);
-            painter.drawText(frame, Qt::AlignVCenter | Qt::TextSingleLine, tex);
+            // A pending TeX preview has no confirmed advance. Keep it inside
+            // its published cell without caching the provisional width.
+            auto preview = frame;
+            QTextCursor at(doc);
+            at.setPosition(pos);
+            if (auto *table = at.currentTable()) {
+              const auto grid = surface.tableGeometry(table);
+              const auto room = grid.cellWidth(table->cellAt(pos), grid.columns, grid.format.cellPadding(), 0);
+              preview.setWidth(qMin(room, frame.width()));
+            }
+            painter.drawText(preview, Qt::AlignVCenter | Qt::TextSingleLine, tex);
             painter.restore();
           }
         }
@@ -6829,7 +6893,9 @@ public:
       }
       return;
     }
-    if (surface.publishing() || changingWindow || resizing || reflowing)
+    // A pan only translates the installed rows. Seeking the vertical
+    // track here can replace a pinned frame during scrollbar resize.
+    if (!dy || surface.publishing() || changingWindow || resizing || reflowing)
       return;
     QScopedValueRollback<bool> guard(changingWindow, true);
     if (!surface.seek(verticalScrollBar()->value()))
@@ -6872,13 +6938,14 @@ public:
       // documentSizeChanged can synchronously show/hide a scrollbar.
       // Replacing the layout here would delete the sender inside install().
       const QPointer<QAbstractTextDocumentLayout> senderLayout(document()->documentLayout());
+      const bool sameWidth = event->oldSize().width() == event->size().width();
       QTextEdit::resizeEvent(event);
-      QTimer::singleShot(0, this, [this, senderLayout] {
+      QTimer::singleShot(0, this, [this, senderLayout, sameWidth] {
         if (!senderLayout || senderLayout != document()->documentLayout() || !surface.windowed())
           return;
         QScopedValueRollback<bool> moving(changingWindow, true);
         resizeAnchor.capture(this, contentOrigin());
-        fitWindowToViewport();
+        fitWindowToViewport(sameWidth ? verticalScrollBar()->value() : -1);
       });
       return;
     }

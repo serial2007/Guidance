@@ -98,6 +98,23 @@ public:
     return read(key).value_or(fallback);
   }
   bool contains(const QString &key) const { return read(key).has_value(); }
+  // Older Windows profiles hashed the spelling passed at launch. Move a
+  // known legacy key and its children once, never scan unrelated preferences.
+  void adoptGroup(const QString &from, const QString &to) {
+    if (from == to || contains(to) || !contains(from))
+      return;
+    beforeChange(from, true);
+    settings.beginGroup(from);
+    const auto children = settings.allKeys();
+    settings.endGroup();
+    settings.setValue(to, settings.value(from));
+    for (const auto &child : children) {
+      const auto key = to + '/' + child;
+      if (!settings.contains(key))
+        settings.setValue(key, settings.value(from + '/' + child));
+    }
+    settings.remove(from);
+  }
   void setValue(const QString &key, const QVariant &value) {
     beforeChange(key, false);
     settings.setValue(key, value);

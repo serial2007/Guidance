@@ -116,11 +116,20 @@ inline void accountFormula(const QDir &root, qint64 written) {
   accountGenerated<Generated::Formula>(root, written);
 }
 
-inline QString pathId(QString path) {
+// Only use this identity for comparisons and local state. Keep the original
+// spelling for display, filesystem access and portable notebook metadata.
+inline QString pathKey(QString path) {
 #ifdef Q_OS_WIN
-  path = path.toCaseFolded();
+  return path.toCaseFolded();
+#else
+  return path;
 #endif
-  return QString::fromLatin1(QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256).toHex());
+}
+inline bool samePath(const QString &a, const QString &b) {
+  return a == b || pathKey(a) == pathKey(b);
+}
+inline QString pathId(const QString &path) {
+  return QString::fromLatin1(QCryptographicHash::hash(pathKey(path).toUtf8(), QCryptographicHash::Sha256).toHex());
 }
 
 // A single line has no newline bytes from which to infer a preference.

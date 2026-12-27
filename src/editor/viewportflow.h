@@ -64,13 +64,14 @@ struct ListGutter {
 // Geometry is a snapshot of the published table, including its fitted margins.
 // Never combine source margins with projected rows when resolving a drag.
 struct TableGeometry {
-  static qreal cellWidth(QTextTable *table, int position, qreal fallback) {
-    const auto cell = table->cellAt(position);
-    const auto widths = Markdown::widths(table);
+  static qreal cellWidth(const QTextTableCell &cell, const QList<int> &widths, qreal padding, qreal fallback) {
     int width = 0;
     for (int i = 0; i < cell.columnSpan(); ++i)
       width += widths.value(cell.column() + i);
-    return width > 0 ? qMax(1., width - 2 * table->format().cellPadding() - 2) : fallback;
+    return width > 0 ? qMax(1., width - 2 * padding - 2) : fallback;
+  }
+  static qreal cellWidth(QTextTable *table, int position, qreal fallback) {
+    return cellWidth(table->cellAt(position), Markdown::widths(table), table->format().cellPadding(), fallback);
   }
 
   QRectF frame;
@@ -101,6 +102,7 @@ struct FlowStyle {
   std::function<void(BlockRange)> retainRows;
   int scrollLine = 0;
   std::function<quint64()> columnEpoch;
+  bool fitImages = true, fitTables = true;
 };
 
 // Qt can change font and paint-device metrics without a text revision.
@@ -691,7 +693,8 @@ public:
   void invalidateMetrics() { restyle = true; }
   bool setStyle(FlowStyle next) {
     restyle |= next.resolveSizes != style.resolveSizes || next.factor != style.factor || next.side != style.side || next.top != style.top ||
-               next.deviceRatio != style.deviceRatio || next.logicalDpi != style.logicalDpi;
+               next.deviceRatio != style.deviceRatio || next.logicalDpi != style.logicalDpi ||
+               next.fitImages != style.fitImages || next.fitTables != style.fitTables;
     // Only the final leaf includes the trailing page margin. A height-only
     // resize retains all other wrapped lines and their measured advances.
     tailChanged |= next.bottom != style.bottom;

@@ -8,34 +8,6 @@ inline QTextCharFormat intrinsicFormat(QTextDocument *doc, const QTextCharFormat
   return Formula::normalizedFormat(doc, format, zoom, points > 0.1 ? points / zoom : 11.0);
 }
 
-// Before fitting a grid, resolve the horizontal advances on the same rows
-// Qt will measure. Baseline padding still depends on the final line breaks.
-// A private slice can carry the original TeX placeholder long after the
-// owning document has received its SVG. Never measure that as a minimum.
-inline QSet<int> prepareTableWidths(QTextTable *table, const QTextDocument *owner, double zoom) {
-  auto *doc = table->document();
-  QSet<int> pending;
-  QList<Markdown::FormatChange> changes;
-  const int end = table->lastPosition();
-  for (auto b = table->firstCursorPosition().block(); b.isValid() && b.position() <= end; b = b.next()) {
-    for (auto it = b.begin(); !it.atEnd(); ++it) {
-      const auto fragment = it.fragment();
-      const auto cf = fragment.charFormat();
-      if (!FormulaMeta::isFormula(cf)) continue;
-      if (Formula::pending(owner, cf.stringProperty(FormulaMeta::Source), cf.boolProperty(FormulaMeta::Display))) {
-        pending.insert(b.blockNumber());
-        continue;
-      }
-      auto resolved = intrinsicFormat(doc, cf, zoom);
-      FormulaMeta::applyGeometry(resolved, zoom);
-      if (resolved.toImageFormat().width() != cf.toImageFormat().width())
-        changes.append({fragment.position(), fragment.position() + fragment.length(), resolved});
-    }
-  }
-  Markdown::applyFormats(QTextCursor(doc), changes);
-  return pending;
-}
-
 // The caller owns the layout scope: a projected leaf, an ordinary document,
 // or an independent full export. Never reach into the active editor here.
 inline void align(QTextDocument *doc, const QPaintDevice *device = nullptr) {

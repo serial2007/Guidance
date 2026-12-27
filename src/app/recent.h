@@ -1,4 +1,5 @@
 #pragma once
+#include "storage/appcache.h"
 #include "storage/preferences.h"
 #include "storage/filelink.h"
 #include "storage/mdstore.h"
@@ -38,6 +39,9 @@ class RecentFiles {
   static QString hash(const QString &text) {
     return QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256).toHex());
   }
+  static QString identity(const QString &key) {
+    return key.startsWith("notebook:") || key.startsWith("file:") ? AppCache::pathKey(key) : key;
+  }
   static QString label(QString text) {
     text.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ');
     // Keep filenames literal even if they contain Markdown delimiters.
@@ -62,14 +66,17 @@ public:
 #endif
   }
   explicit RecentFiles(PreferenceStore prefs, const QString &index)
-      : settings(prefs), group(index.isEmpty() ? "recentNotebooks" :
-                               "recent/" + hash(QFileInfo(index).absoluteFilePath())),
-        directory(QFileInfo(index).absolutePath()) {
-    refresh();
+      : settings(prefs) {
+    resetIndex(index);
   }
   void resetIndex(const QString &index) {
     directory = QFileInfo(index).absolutePath();
-    group = "recent/" + hash(QFileInfo(index).absoluteFilePath());
+    const auto path = QFileInfo(index).absoluteFilePath();
+    group = index.isEmpty() ? "recentNotebooks" : "recent/" + AppCache::pathId(path);
+#ifdef Q_OS_WIN
+    if (!index.isEmpty())
+      settings.adoptGroup("recent/" + hash(path), group);
+#endif
     records.clear();
     persisted.clear();
     refresh();
@@ -90,6 +97,7 @@ public:
       return;
     persisted = lines;
     records.removeIf([](const Record &r) { return !r.key.startsWith("draft:"); });
+    QHash<QString, qsizetype> seen;
     for (const auto &line : lines) {
       if (records.size() == Limit)
         break;
@@ -98,7 +106,17 @@ public:
         const auto colon = line.indexOf(':');
         bool dated = false;
         const auto order = line.mid(1, colon - 1).toLongLong(&dated);
-        records.append({line.mid(dated ? colon + 1 : 1), line.startsWith('+'), order});
+        Record row{line.mid(dated ? colon + 1 : 1), line.startsWith('+'), order};
+        const auto id = identity(row.key);
+        const auto found = seen.constFind(id);
+        if (found != seen.cend()) {
+          auto &prior = records[*found];
+          if (row.pinned && !prior.pinned)
+            prior = row;
+          continue;
+        }
+        seen.insert(id, records.size());
+        records.append(row);
       }
     }
     std::stable_partition(records.begin(), records.end(), [](const Record &r) { return r.pinned; });
@@ -144,8 +162,9 @@ public:
     if (key.isEmpty())
       return;
     refresh();
+    const auto id = identity(key);
     const auto it = std::find_if(records.begin(), records.end(),
-                                 [&](const Record &row) { return row.key == key; });
+                                 [&](const Record &row) { return identity(row.key) == id; });
     if (it != records.end()) {
       if (it->pinned)
         return;

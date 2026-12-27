@@ -511,13 +511,24 @@ int run(int argc, char **argv) {
   }
   if (!qEnvironmentVariableIsSet("GUIDANCE_WINDOWED_EDIT") ||
       qEnvironmentVariableIntValue("GUIDANCE_WINDOWED_EDIT") == 1) {
-    // A centered grid can move the page origin hundreds of pixels to the
-    // right. That extra canvas must not enlarge an unrelated code scroller.
-    load("~~~text\n" + longLine + "\n~~~\n\n| 宽表 |\n|---|\n|" +
-         QString("甲乙").repeated(180) + "|\n\n" + QString("following paragraph\n").repeated(32));
+    // Explicit centering can move the page origin hundreds of pixels to
+    // the right. Automatic alignment exposes the first cell instead.
+    const auto mixed = "~~~text\n" + longLine + "\n~~~\n\n| 宽表 |\n|---|\n|" +
+                       QString("甲乙").repeated(180) + "|\n\n" + QString("following paragraph\n").repeated(32);
+    load(mixed);
     check(page->viewpoint().windowed() && bars().size() == 1, "mixed table/code view");
     const int initialWidth = bars().first()->width();
     const int initialOffset = bars().first()->geometry().left()-page->textColumn().left();
+    trigger("缩小过宽表格");
+    page->viewport()->grab();
+    const auto grid = Markdown::tables(page->document()).first();
+    check(page->horizontalScrollBar()->maximum() > 0 &&
+          page->viewport()->rect().contains(page->cursorRect(grid->firstCursorPosition()).center()) &&
+          bars().size() == 1 && bars().first()->width() == initialWidth &&
+          bars().first()->geometry().left()-page->textColumn().left() == initialOffset,
+          "automatic overflow hid the first cell or moved the code scroller");
+    trigger("缩小过宽表格");
+    load(mixed + "\n<!--guidance-tables:[[4,360,{\"align\":\"center\"}]]-->\n");
     trigger("缩小过宽表格");
     page->viewport()->grab();
     check(page->horizontalScrollBar()->maximum() > 0 && bars().size() == 1 &&

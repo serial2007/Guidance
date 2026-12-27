@@ -3581,7 +3581,7 @@ private:
         page->alignToViewportTop(anchor.cursor, anchor.y);
     };
   }
-  void render(bool interactive = false, DocumentProgress::Scope *transition = nullptr) {
+  void render(DocumentProgress::Scope *transition = nullptr) {
     pairedHistory = {};
     draft.invalidate();
     projectedDraft = false;
@@ -3603,9 +3603,9 @@ private:
     page->clearImageSelection();
     auto fresh = std::make_unique<QTextDocument>();
     SourceFormat::Origins baseline;
-    std::function<void()> formulasReady;
-    if (interactive)
-      formulasReady = formulaReflow(fresh.get());
+    // The first editor document is imported before the window is shown.
+    // It needs the same asynchronous layout updates as later navigation.
+    const auto formulasReady = formulaReflow(fresh.get());
     // Keep the native layout dormant through import and style preparation.
     if (page->wantsWindow(snapshot.size()))
       fresh->setLayoutEnabled(false);
@@ -7208,7 +7208,7 @@ public:
         } else if (projected < 0 && (sourceChanged || !bodyLoaded)) {
           auto stack = bodyLoaded ? page->history.take(page->textCursor(), true)
                                   : UndoHistory::Stack{};
-          render(false, &*switching);
+          render(&*switching);
           page->history.resume(page, std::move(stack), false);
           sourceChanged = false;
         }
@@ -9791,6 +9791,28 @@ public:
     setAssetDirectory(QDir(dir).filePath("main"));
   }
   QString linkDirectory() const { return assetDirectory(); }
+private:
+  QJsonArray columnContext(const QByteArray &revision) const {
+    const auto &font = page->document()->defaultFont();
+    const auto scripts = ScriptFonts::defaults(font);
+    return {1, QString::fromLatin1(revision), page->viewpoint().displayZoom(), page->viewport()->logicalDpiY(),
+            page->viewport()->devicePixelRatioF(), font.toString(), QJsonArray::fromStringList(scripts.primary),
+            scripts.english, codeFont().toString(), page->pureMarkdown,
+            preferences().value("fitLargeImages", true).toBool(), preferences().value("fitLargeTables", true).toBool()};
+  }
+public:
+  QByteArray columnSnapshot(const QByteArray &revision) const {
+    if (revision.isEmpty() || inSource() || hasPendingEdits()) return {};
+    const auto grids = page->viewpoint().learnedColumns();
+    if (grids.isEmpty()) return {};
+    return QJsonDocument(QJsonArray{columnContext(revision), grids}).toJson(QJsonDocument::Compact);
+  }
+  void restoreColumns(const QByteArray &revision, const QByteArray &snapshot) {
+    if (revision.isEmpty() || snapshot.isEmpty() || inSource() || hasPendingEdits()) return;
+    const auto saved = QJsonDocument::fromJson(snapshot).array();
+    if (saved.size() == 2 && saved.first().toArray() == columnContext(revision))
+      page->restoreColumns(saved.last().toArray());
+  }
   ViewPosition viewPosition() const {
     const bool raw = inSource();
     const auto cursor = raw ? source->textCursor() : page->textCursor();
@@ -9827,7 +9849,6 @@ public:
       cursor.setPosition(qBound(0, saved.anchor, end));
       cursor.setPosition(qBound(0, saved.position, end), QTextCursor::KeepAnchor);
       Rendering::Viewpoint::locate(*view, cursor, Rendering::Landing::Preserve);
-      view->viewpoint().scrollAcross(saved.left);
       if (saved.top > 0 && !saved.raw && page->wantsWindow() && !page->viewpoint().windowed())
         page->enterReadWindow();
       if (saved.top > 0 && !saved.raw && page->viewpoint().windowed()) {
@@ -9837,11 +9858,14 @@ public:
         page->alignToViewportTop(cursor, saved.y, saved.top);
       } else {
         view->viewpoint().scrollTo(saved.top);
-        if (saved.top > 0) {
+        if (saved.top > 0 || (saved.raw && saved.left > 0)) {
           cursor.setPosition(qBound(0, saved.first, end));
           alignToViewportTop(cursor, saved.y);
         }
       }
+      // Pinning the target can publish the first wide table or source
+      // line in the viewport. An earlier pan would be clamped to zero.
+      view->viewpoint().scrollAcross(saved.left);
       if (revealCursor) {
         // Scrolling alone creates no jump. The previous caret (or the entire
         // previous selection) may have left the screen before the next click.
@@ -10191,7 +10215,7 @@ public:
     baselineHtml.clear();
     const bool raw = pages->currentWidget() == source;
     if (!raw || (saved && !saved->body.empty()) || !rich.isEmpty()) {
-      render(!raw && isVisible());
+      render();
       if (saved)
         page->history.resume(page, std::move(saved->body));
     }

@@ -323,7 +323,7 @@ QString notebookForFile(const QString &file, const QString &current) {
   if (!current.isEmpty())
     candidates.append(current);
   while (root.cdUp()) {
-    if (root.exists("notebook.json") && validPath(root.relativeFilePath(file)))
+    if (root.exists("notebook.json") && validPath(AppCache::pathKey(root.relativeFilePath(file))))
       return root.absolutePath();
     if (root.exists(".Guidance/notebook.json"))
       candidates.append(root.filePath(".Guidance"));

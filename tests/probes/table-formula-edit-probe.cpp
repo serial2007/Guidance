@@ -17,8 +17,6 @@ int run(int argc, char **argv) {
     preferences().setValue("fitLargeTables", false);
     Editor fresh;
     fresh.resize(1100, 720);
-    fresh.show();
-    app.processEvents();
     auto *body = dynamic_cast<WritingPage *>(fresh.findChild<QTextEdit *>());
     check(body, "body for cold table");
     body->setSideLayout(360, 16);
@@ -33,6 +31,10 @@ int run(int argc, char **argv) {
       auto *doc = body->document();
       auto pending = [&] { return doc->property("guidancePendingFormulas").isValid(); };
       check(pending() == cold, "expected cold then cached formula import");
+      if (cold) {
+        fresh.show();
+        app.processEvents();
+      }
       auto *table = QTextCursor(doc->findBlockByNumber(1)).currentTable();
       check(table, "formula table at top");
       const auto initial = body->viewpoint().tableGeometry(table).columns;

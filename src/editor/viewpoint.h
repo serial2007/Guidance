@@ -12,6 +12,7 @@
 #include "editor/prosewindow.h"
 #include <QSignalBlocker>
 #include <QCache>
+#include <QJsonArray>
 #include <QAbstractItemView>
 #include "storage/imagefiles.h"
 #include <QPlainTextEdit>
@@ -135,7 +136,10 @@ private:
   int inset = 0;
   // Scalar evidence only. A table may span many independently evictable
   // leaves. Retain no cell, QTextLayout or table pointer across projections.
-  QCache<int, QList<int>> tableAdvances{128};
+  struct Columns {
+    QList<int> natural, objects;
+  };
+  QCache<int, Columns> tableAdvances{128};
   // When an inline object is wider than the provisional cell, Qt can
   // count its advance twice in maximumWidth(). A slice's maximum lives
   // across resizes, so measure those paragraphs without the cell constraint.
@@ -162,6 +166,8 @@ private:
   double columnZoom = 0;
   qreal columnRatio = 0;
   int columnDpi = 0;
+  bool columnFitImages = false, columnFitTables = false;
+  QFont columnFont;
   // Zoom preserves two independent coordinates. A logical glyph owns
   // the vertical position. Its x is meaningful ONLY without wrapping.
   // A wrapped view pans relative to the text canvas, which can grow to
@@ -742,7 +748,9 @@ public:
     int row = 0;
     {
       const auto hold = keepTrack();
-      if (center && prepareSourceRows) prepareSourceRows(range);
+      // Even a top anchor can be inside a wrapped line. Resolve its
+      // script fonts before Qt maps the saved character to a visual row.
+      if (prepareSourceRows) prepareSourceRows(range);
       // The Markdown host paints wrapped lists with a narrower continuation
       // line. Measure exactly those lines, including neighbours above a
       // distant target. Qt's scroll value still counts the *native* lines.
@@ -814,32 +822,96 @@ public:
       }
     }
     if (temporarilyEnabled) doc->setLayoutEnabled(false);
-    if (!projected) return widths;
+    return mergeColumns(table, sourceFirst, std::move(widths), &Columns::natural);
+  }
+  QList<int> objectColumns(QTextTable *table, int sourceFirst, QList<int> minima) {
+    return mergeColumns(table, sourceFirst, std::move(minima), &Columns::objects);
+  }
+private:
+  QList<int> mergeColumns(QTextTable *table, int sourceFirst, QList<int> widths, QList<int> Columns::*field) {
+    if (table->document() == document() || sourceFirst < 0 || widths.isEmpty()) return widths;
     const int row = sourceFirst + table->firstCursorPosition().blockNumber();
     const auto first = document()->findBlockByNumber(row);
     if (!first.isValid()) return widths;
     const auto *original = QTextCursor(first).currentTable();
     if (!original || original->columns() != table->columns()) return widths;
-    const auto key = original->objectIndex();
-    auto *prior = tableAdvances.object(key);
-    if (!prior || prior->size() != widths.size()) {
-      tableAdvances.insert(key, new QList<int>(widths));
+    return mergeColumns(original->objectIndex(), std::move(widths), field);
+  }
+  QList<int> mergeColumns(int key, QList<int> widths, QList<int> Columns::*field) {
+    auto *record = tableAdvances.object(key);
+    if (!record) {
+      record = new Columns;
+      tableAdvances.insert(key, record);
+    }
+    auto &prior = record->*field;
+    if (prior.size() != widths.size()) {
+      prior = widths;
       return widths;
     }
     bool grew = false;
     for (int i = 0; i < widths.size(); ++i) {
-      grew |= widths[i] > prior->at(i);
-      widths[i] = qMax(widths[i], prior->at(i));
+      grew |= widths[i] > prior.at(i);
+      widths[i] = qMax(widths[i], prior.at(i));
     }
     if (grew) {
-      *prior = widths;
+      prior = widths;
       ++columnEpoch;
     }
     return widths;
   }
+public:
+  // Only multi-slice tables have off-screen evidence. Persist numeric
+  // measurements, never document-local object indices or cell contents.
+  QJsonArray learnedColumns() const {
+    QJsonArray grids;
+    if (!windowed()) return grids;
+    auto encode = [](const QList<int> &widths) {
+      QJsonArray result;
+      for (int width : widths) result.append(width);
+      return result;
+    };
+    for (int key : tableAdvances.keys()) {
+      const auto *table = qobject_cast<QTextTable *>(document()->object(key));
+      if (!table || table->rows() <= maxRunRows) continue;
+      const auto *record = tableAdvances.object(key);
+      grids.append(QJsonArray{table->firstCursorPosition().blockNumber(), table->rows(), table->columns(),
+                              encode(record->natural), encode(record->objects)});
+    }
+    return grids;
+  }
+  void restoreColumns(const QJsonArray &grids) {
+    if (!windowed() || grids.size() > tableAdvances.maxCost()) return;
+    const auto epoch = columnEpoch;
+    for (const auto &item : grids) {
+      const auto grid = item.toArray();
+      if (grid.size() != 5) continue;
+      const int first = grid.at(0).toInt(-1);
+      if (first < 0 || first >= document()->blockCount()) continue;
+      const auto *table = QTextCursor(document()->findBlockByNumber(first)).currentTable();
+      if (!table || table->firstCursorPosition().blockNumber() != first ||
+          table->rows() != grid.at(1).toInt() || table->columns() != grid.at(2).toInt()) continue;
+      auto restore = [&](const QJsonArray &values, QList<int> Columns::*field) {
+        if (values.size() != table->columns()) return;
+        QList<int> widths;
+        for (const auto &value : values) {
+          const int width = value.toInt(-1);
+          if (width < 0 || width > QWIDGETSIZE_MAX / table->columns()) return;
+          widths.append(width);
+        }
+        mergeColumns(table->objectIndex(), std::move(widths), field);
+      };
+      restore(grid.at(3).toArray(), &Columns::natural);
+      restore(grid.at(4).toArray(), &Columns::objects);
+    }
+    if (columnEpoch != epoch) reproject();
+  }
   void styleWindow(FlowStyle style) {
-    if (columnZoom != style.factor || columnDpi != style.logicalDpi || columnRatio != style.deviceRatio) {
+    if (columnZoom != style.factor || columnDpi != style.logicalDpi || columnRatio != style.deviceRatio ||
+        columnFitImages != style.fitImages || columnFitTables != style.fitTables || columnFont != document()->defaultFont()) {
       tableAdvances.clear();
+      columnFont = document()->defaultFont();
+      columnFitImages = style.fitImages;
+      columnFitTables = style.fitTables;
       columnZoom = style.factor;
       columnDpi = style.logicalDpi;
       columnRatio = style.deviceRatio;

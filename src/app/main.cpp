@@ -16,13 +16,21 @@ static QString resolveDataDirectory() {
 
 static QString documentArgument(const QStringList &args) {
   for (const auto &arg : args.sliced(1)) {
-    if (arg.startsWith('-'))
+    if (arg.isEmpty() || arg.startsWith('-'))
       continue;
-    const QFileInfo file(arg);
-    if (file.isFile() || file.isDir())
-      return file.absoluteFilePath();
+    return QFileInfo(arg).absoluteFilePath();
   }
   return {};
+}
+
+static QString startupDirectory(const QFileInfo &input, const QString &notebook) {
+  // Only an implicit notebook launch needs to create the default directory.
+  // A standalone file still uses that notebook's local history and settings.
+  if (input.filePath().isEmpty())
+    return QDir().mkpath(notebook) ? notebook : QString();
+  if (input.isDir())
+    return input.canonicalFilePath();
+  return input.isFile() ? notebook : QString();
 }
 
 int main(int argc, char **argv) {
@@ -56,8 +64,9 @@ int main(int argc, char **argv) {
       dataDirectory() = request["notebook"].toString();
       if (request["command"] == "notebooks") {
         QStringList paths{resolveDataDirectory()};
-        paths += RecentFiles(preferences(), {}).notebookPaths();
-        paths.removeDuplicates();
+        for (const auto &path : RecentFiles(preferences(), {}).notebookPaths())
+          if (!AppCache::samePath(paths.first(), path))
+            paths << path;
         QJsonArray books;
         for (const auto &dir : std::as_const(paths)) {
           const auto index = QDir(dir).absoluteFilePath("notebook.json");
@@ -101,9 +110,13 @@ int main(int argc, char **argv) {
   applyCursorBlink(preferences().value("cursorBlink", true).toBool());
   dataDirectory() = resolveDataDirectory();
   const auto argument = documentArgument(app.arguments());
-  const QString dir = QFileInfo(argument).isDir() ? QFileInfo(argument).canonicalFilePath() : dataDirectory();
-  if (!QDir().mkpath(dir)) {
-    QMessageBox::critical(nullptr, "无法创建数据目录", dir);
+  const QFileInfo input(argument);
+  const auto dir = startupDirectory(input, dataDirectory());
+  if (dir.isEmpty()) {
+    if (argument.isEmpty())
+      QMessageBox::critical(nullptr, "无法创建数据目录", dataDirectory());
+    else
+      QMessageBox::critical(nullptr, "打开失败", "文件或目录不存在：\n" + argument);
     return 1;
   }
   // Longer documents automatically use the viewport. Keep the explicit
@@ -119,7 +132,6 @@ int main(int argc, char **argv) {
     // queued editor commands during a document transaction.
     std::unique_ptr<QWidget> splash;
     std::unique_ptr<DocumentProgress::Scope> startup;
-    const QFileInfo input(argument);
     if (input.isFile() && input.size() >= 4*1024*1024) {
       splash = std::make_unique<QWidget>(nullptr, Qt::SplashScreen);
       splash->setAttribute(Qt::WA_QuitOnClose, false);

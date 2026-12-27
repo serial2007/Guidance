@@ -155,6 +155,7 @@ class NotebookWindow : public QMainWindow {
   bool manualReadOnly = false;
   inline static bool privateView = false;
   bool restoringSelection = false;
+  bool restoreFailed = false;
   bool libraryLoaded = false;
   std::unique_ptr<AppCache::Snapshot> snapshot;
   QTimer timer, layoutTimer, refreshTimer;
@@ -289,7 +290,7 @@ class NotebookWindow : public QMainWindow {
       if (!internalDocument(info) || info.isSymLink() || info.isJunction())
         return;
       const auto file = info.canonicalFilePath();
-      if (file != markdownFilePath || active == recentPage)
+      if (!AppCache::samePath(file, markdownFilePath) || active == recentPage)
         visit([&] { openMarkdownPath(file); });
       selectFolderFile();
     };
@@ -328,7 +329,8 @@ class NotebookWindow : public QMainWindow {
     Editor::ViewPosition view{};
     bool wasPrivate = false;
     bool samePage(const Location &other) const {
-      return kind == other.kind && index == other.index && target == other.target;
+      return kind == other.kind && AppCache::samePath(index, other.index) &&
+             AppCache::samePath(target, other.target);
     }
   };
   QList<Location> past, future;
@@ -1009,7 +1011,7 @@ class NotebookWindow : public QMainWindow {
       return false;
     const QDir dir(book);
     const auto local = dir.relativeFilePath(body);
-    const auto rel = MdStore::validPath(local) ? local : body;
+    const auto rel = MdStore::validPath(AppCache::pathKey(local)) ? local : body;
     if (role == Private && libraryLoaded && dir == QFileInfo(path).absoluteDir()) {
       if (auto *entry = entryForFile(rel))
         return Tree::privateRoot(entry);
@@ -1065,7 +1067,20 @@ class NotebookWindow : public QMainWindow {
     const auto id = documentIdentity();
     if (firstShow || id.isEmpty() || currentPrivate())
       return {};
-    return "reading/" + QString::fromLatin1(MdStore::hash(id.toUtf8()));
+    const auto key = "reading/" + AppCache::pathId(id);
+#ifdef Q_OS_WIN
+    preferences().adoptGroup("reading/" + QString::fromLatin1(MdStore::hash(id.toUtf8())), key);
+#endif
+    return key;
+  }
+  QByteArray readingRevision() const {
+    if (markdownFileMode)
+      return markdownFileDirty ? QByteArray{} : markdownRevision + fileStyle.revision;
+    if (!currentEntry() || currentEntry()->bodyDirty) return {};
+    const auto file = activeFile();
+    const auto revision = revisions.value(file);
+    if (revision.isEmpty() || revision == Unloaded) return {};
+    return revision + cacheRevisions.value(MdStore::richFile(file));
   }
   void rememberView(const Editor::ViewPosition &v) {
     const auto key = readingKey();
@@ -1075,6 +1090,13 @@ class NotebookWindow : public QMainWindow {
       preferences().remove(key);
     else
       preferences().setValue(key, QVariantList{v.raw, v.anchor, v.position, v.top, v.left, v.first, v.y});
+    if (!v.raw) {
+      const auto columns = text->columnSnapshot(readingRevision());
+      if (!columns.isEmpty())
+        preferences().setValue(key + "/columns", columns);
+      else if (preferences().contains(key + "/columns"))
+        preferences().remove(key + "/columns");
+    }
   }
   void rememberView() {
     if (!firstShow && active != recentPage && (markdownFileMode || active))
@@ -1085,8 +1107,12 @@ class NotebookWindow : public QMainWindow {
     if (key.isEmpty())
       return;
     const auto v = preferences().value(key).toList();
-    if (v.size() == 7) {
+    const auto columns = preferences().value(key + "/columns").toByteArray();
+    if (v.size() == 7 || !columns.isEmpty())
       split->refresh();
+    if (!columns.isEmpty())
+      text->restoreColumns(readingRevision(), columns);
+    if (v.size() == 7) {
       text->restoreView({v[0].toBool(), v[1].toInt(), v[2].toInt(), v[3].toInt(),
                          v[4].toInt(), v[5].toInt(), v[6].toDouble()});
     }
@@ -1135,7 +1161,7 @@ class NotebookWindow : public QMainWindow {
   Item *entryByPath(const QString &id) const {
     Item *result = nullptr;
     auto match = [&](Item *item) {
-      if (static_cast<Entry *>(item)->sourcePath == id)
+      if (AppCache::samePath(static_cast<Entry *>(item)->sourcePath, id))
         result = item;
     };
     tree->forEachEntry(match);
@@ -1155,7 +1181,7 @@ class NotebookWindow : public QMainWindow {
       if (branch->owner() != entry)
         showBranch(entry);
       branch->setCurrentItem(nullptr);
-      if (active != entry)
+      if (active != entry && tree->currentItem() == entry)
         select(entry);
     }
     tree->scrollToItem(owner);
@@ -1176,11 +1202,11 @@ class NotebookWindow : public QMainWindow {
           (!privateView && dest.wasPrivate) ||
           (dest.kind == Location::File && (!QFileInfo(dest.target).isFile() || !canOpenDocument(dest.target))) ||
           (dest.kind == Location::Draft && (!markdownDraft || markdownDraft->path() != dest.target)) ||
-          (dest.index != path && !QFileInfo(dest.index).isFile())) {
+          (!AppCache::samePath(dest.index, path) && !QFileInfo(dest.index).isFile())) {
         from.removeLast();
         continue;
       }
-      if (dest.index != path && !openNotebook(QFileInfo(dest.index).absolutePath(), true))
+      if (!AppCache::samePath(dest.index, path) && !openNotebook(QFileInfo(dest.index).absolutePath(), true))
         break;
       if (!dest.samePage(location())) {
         if (dest.kind == Location::Recent) {
@@ -1202,7 +1228,7 @@ class NotebookWindow : public QMainWindow {
           }
           revealEntry(entry);
         } else if (active == recentPage && markdownFileMode &&
-                   (dest.kind == Location::Draft || markdownFilePath == dest.target)) {
+                   (dest.kind == Location::Draft || AppCache::samePath(markdownFilePath, dest.target))) {
           if (!returnToFile())
             break;
         } else if (!openMarkdownPath(dest.target)) {
@@ -1266,7 +1292,7 @@ class NotebookWindow : public QMainWindow {
         openWindow(QFileInfo(path).absolutePath(), file.absoluteFilePath(), fragment, {}, manualReadOnly);
         return;
       }
-      if (!folderView && MdStore::validPath(rel) && (libraryLoaded || QFileInfo::exists(path))) {
+      if (!folderView && MdStore::validPath(AppCache::pathKey(rel)) && (libraryLoaded || QFileInfo::exists(path))) {
         if (!returnToLibrary())
           return;
         if (auto *entry = entryForFile(rel)) {
@@ -1276,7 +1302,7 @@ class NotebookWindow : public QMainWindow {
           return;
         }
       }
-      if ((markdownFileMode && target == markdownFilePath) || openMarkdownPath(target))
+      if ((markdownFileMode && AppCache::samePath(target, markdownFilePath)) || openMarkdownPath(target))
         text->jumpToFragment(fragment);
       return;
     }
@@ -1347,8 +1373,16 @@ class NotebookWindow : public QMainWindow {
     const auto target = draft ? QString() : QFileInfo(filePath).canonicalFilePath();
     MdStore::WriteLock next;
     if (!draft && !manualReadOnly && !documentFlag(target, EntryReadOnly)) {
-      const auto rel = entryLocks.contains(target) ? target : QFileInfo(path).absoluteDir().relativeFilePath(target);
-      next = fileLock && target == markdownFilePath ? fileLock : entryLocks.value(rel);
+      if (fileLock && AppCache::samePath(target, markdownFilePath))
+        next = fileLock;
+      else {
+        const auto root = QFileInfo(path).absoluteDir();
+        for (auto it = entryLocks.cbegin(); it != entryLocks.cend(); ++it)
+          if (AppCache::samePath(root.absoluteFilePath(it.key()), target)) {
+            next = it.value();
+            break;
+          }
+      }
       if (!next)
         next = MdStore::tryWriteLock(filePath);
     }
@@ -1358,10 +1392,11 @@ class NotebookWindow : public QMainWindow {
       openingStyle.update(MdStore::richFile(target));
     }
     DocumentProgress::Scope opening("正在打开文件…", 0, this);
+    // Reading replaces the current file revision used by the view cache.
+    rememberView();
     if (!readMarkdownFile(filePath))
       return false;
     opening.phase("正在准备文档…", 0);
-    rememberView();
     fileLock = std::move(next);
     entryLocks.clear();
     const bool wasMarkdown = markdownFileMode;
@@ -1787,7 +1822,7 @@ class NotebookWindow : public QMainWindow {
     // external rename by matching titles, timestamps or file contents.
     for (auto *widget : QApplication::topLevelWidgets()) {
       auto *peer = dynamic_cast<NotebookWindow *>(widget);
-      if (!peer || peer == this || peer->path != path || peer->markdownFileMode)
+      if (!peer || peer == this || !AppCache::samePath(peer->path, path) || peer->markdownFileMode)
         continue;
       const auto old = peer->pendingActivePath.isEmpty() ? peer->activeFile() : peer->pendingActivePath;
       if (old.isEmpty() || !removed.contains(old))
@@ -2620,7 +2655,7 @@ class NotebookWindow : public QMainWindow {
     return true;
   }
   bool reloadFile(bool discard = false) {
-    if (QFileInfo(markdownFilePath).canonicalFilePath() != markdownFilePath)
+    if (!AppCache::samePath(QFileInfo(markdownFilePath).canonicalFilePath(), markdownFilePath))
       return false;
     const auto before = markdownRevision, style = fileStyle.revision;
     if (!readMarkdownFile(markdownFilePath, true))
@@ -2886,9 +2921,10 @@ class NotebookWindow : public QMainWindow {
     const bool changedItem = active != item;
     if (changedItem) {
       const bool readable = ensureLoaded(item);
-      if (!readable)
-        QMessageBox::warning(this, "读取失败", item->data(0, EntryFile).toString());
       if (!readable) {
+        if (restoringSelection)
+          restoreFailed = true;
+        QMessageBox::warning(this, "读取失败", item->data(0, EntryFile).toString());
         QSignalBlocker blockTree(tree), blockBranch(branch);
         const bool child = active && isSecondLevel(active);
         auto *owner = child ? itemOwner(active) : active;
@@ -2898,6 +2934,8 @@ class NotebookWindow : public QMainWindow {
         if (branch->owner() != owner)
           showBranch(owner);
         branch->setCurrentItem(child ? active : nullptr);
+        if (!active)
+          text->setEnabled(false);
         return;
       }
       text->flushContent();
@@ -2913,6 +2951,7 @@ class NotebookWindow : public QMainWindow {
         recentDraft.reset();
       }
     }
+    restoreFailed = false;
     active = item;
     if (changedItem) {
       const bool temporary = item == recentPage;
@@ -3998,6 +4037,7 @@ class NotebookWindow : public QMainWindow {
         QFile::remove(assets.filePath(file));
   }
   void clearLibraryItems() {
+    restoreFailed = false;
     QSignalBlocker blockTree(tree);
     QSignalBlocker blockBranch(branch);
     if (librarySearch)
@@ -5267,7 +5307,7 @@ public:
       if (isSecondLevel(parent))
         branch->expandItem(parent);
     branch->selectItem(entry);
-    if (active != entry)
+    if (active != entry && branch->currentItem() == entry)
       select(entry);
   }
   static void assignOwner(Item *item, Item *owner) {
@@ -5479,10 +5519,14 @@ public:
   }
   QString lastEntryKey() const {
     // Keep the pre-notebook preference associated with the original library.
-    return preferences().value("originalNotebook").toString() == path
+    return AppCache::samePath(preferences().value("originalNotebook").toString(), path)
                ? QStringLiteral("lastEntryFile") : recent.lastEntryKey();
   }
   void rememberLastEntry(Item *item) {
+    // A failed lazy read leaves the previous selection (often the owner)
+    // on screen. It must not replace the target on close or notebook switch.
+    if (restoreFailed)
+      return;
     if (!item)
       preferences().remove(lastEntryKey());
     else if (item == recentPage || !RecentFiles::allowed(item))
@@ -5494,11 +5538,11 @@ public:
     if (file.isEmpty())
       return nullptr;
     for (QTreeWidgetItemIterator it(tree); *it; ++it)
-      if ((*it)->data(0, EntryFile).toString() == file)
+      if (AppCache::samePath((*it)->data(0, EntryFile).toString(), file))
         return *it;
     Item *match = nullptr;
     branch->forEachEntry([&](Item *item) {
-      if (!match && item->data(0, EntryFile).toString() == file)
+      if (!match && AppCache::samePath(item->data(0, EntryFile).toString(), file))
         match = item;
     });
     return match;
@@ -5527,7 +5571,7 @@ public:
       selectBranchEntry(itemOwner(item), item);
     } else {
       tree->setCurrentItem(item);
-      if (active != item)
+      if (active != item && tree->currentItem() == item)
         select(item);
       tree->scrollToItem(item);
     }
