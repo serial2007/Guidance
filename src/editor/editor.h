@@ -1383,15 +1383,8 @@ private:
     edit.endEditBlock();
     page->viewport()->update();
   }
-  void applyDefaultScriptFonts(bool clearUndo = true,
-                               const QTextBlock &onlyBlock = QTextBlock(), int end = -1,
-                               const std::function<void(int)> &advance = {}) {
-    if (applyingScriptFonts)
-      return;
-    auto *doc = page->document();
-    const auto fonts = defaultScriptFonts();
-    if (fonts.primary.isEmpty() && fonts.english.isEmpty())
-      return;
+  QList<Markdown::FormatChange> scriptFontChanges(QTextDocument *doc, const ScriptFonts &fonts,
+      const QTextBlock &onlyBlock = {}, int end = -1, const std::function<void(int)> &advance = {}) const {
     // An explicit family may equal today's default. Only inherited runs
     // and local script queues should be resolved again on a settings change.
     auto matchesAuto = [](const QTextCharFormat &f) {
@@ -1419,6 +1412,18 @@ private:
         Formatting::appendTextFormats(changes, fonts, frag, frag.position(), frag.position()+frag.length(), f);
       }
     }
+    return changes;
+  }
+  void applyDefaultScriptFonts(bool clearUndo = true,
+                               const QTextBlock &onlyBlock = QTextBlock(), int end = -1,
+                               const std::function<void(int)> &advance = {}) {
+    if (applyingScriptFonts)
+      return;
+    auto *doc = page->document();
+    const auto fonts = defaultScriptFonts();
+    if (fonts.primary.isEmpty() && fonts.english.isEmpty())
+      return;
+    const auto changes = scriptFontChanges(doc, fonts, onlyBlock, end, advance);
     if (changes.isEmpty()) {
       applyListMarkerFonts(onlyBlock, end);
       return;
@@ -3077,6 +3082,10 @@ private:
       return true;
     };
     if (!boundary(true) || !boundary(false)) return {};
+    // A section can publish a visible leaf as soon as its text changes.
+    // Resolve the destination scripts on the detached replacement first,
+    // using the same inheritance rules as a full import.
+    Markdown::applyFormats(QTextCursor(next.get()), scriptFontChanges(next.get(), defaultScriptFonts()));
     return result;
   }
   void replaceSection(const SectionReplacement &part) {
@@ -3115,8 +3124,6 @@ private:
       QScopedValueRollback<bool> automatic(page->history.automatic, true);
       if (Markdown::code(next.begin()))
         page->afterPaste({start, start+next.blockCount()});
-      else
-        applyDefaultScriptFonts(false, doc->findBlockByNumber(start), start+next.blockCount());
       page->finishLayout();
     }
   }
