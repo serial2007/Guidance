@@ -50,6 +50,12 @@ int run(int argc, char **argv) {
     };
     const auto cold = columns(true);
     check(columns(false) == cold, "cold table retained provisional formula widths");
+    // During startup the table can be projected before the window reaches
+    // its restored size. The formula is already cached, but does not fit
+    // the initial share of its column. Keep the same text width throughout.
+    fresh.resize(620, 720);
+    app.processEvents();
+    check(columns(false) == cold, "startup width changed the natural size of a cached object");
     preferences().setValue("fitLargeTables", true);
   }
   NotebookWindow window(home.path());

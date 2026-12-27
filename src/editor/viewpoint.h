@@ -3,6 +3,7 @@
 #include "document/fenceboundary.h"
 #include "document/render.h"
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include "editor/viewportlayout.h"
@@ -133,6 +134,28 @@ private:
   // Scalar evidence only. A table may span many independently evictable
   // leaves. Retain no cell, QTextLayout or table pointer across projections.
   QCache<int, QList<int>> tableAdvances{128};
+  // When an inline object is wider than the provisional cell, Qt can
+  // count its advance twice in maximumWidth(). A slice's maximum lives
+  // across resizes, so measure those paragraphs without the cell constraint.
+  static qreal naturalCellWidth(const QTextBlock &block) {
+    const auto *layout = block.layout();
+    if (!block.text().contains(QChar::ObjectReplacementCharacter))
+      return layout->maximumWidth();
+    // A separate layout keeps document fonts and object handlers without
+    // changing the displayed lines. Explicit line breaks still end a row.
+    QTextLayout measure(block);
+    auto option = layout->textOption();
+    option.setWrapMode(QTextOption::NoWrap);
+    measure.setTextOption(option);
+    qreal width = 0;
+    measure.beginLayout();
+    for (auto line = measure.createLine(); line.isValid(); line = measure.createLine()) {
+      line.setNumColumns(std::numeric_limits<int>::max());
+      width = qMax(width, qMax(line.horizontalAdvance(), line.naturalTextWidth()));
+    }
+    measure.endLayout();
+    return width;
+  }
   quint64 columnEpoch = 0;
   double columnZoom = 0;
   qreal columnRatio = 0;
@@ -777,8 +800,7 @@ public:
         for (auto b = cell.firstCursorPosition().block(); b.isValid() && b.position() <= last; b = b.next()) {
           if (pendingBlocks.contains(b.blockNumber())) continue;
           layout->blockBoundingRect(b);
-          // maximumWidth is the unwrapped advance, including inline objects.
-          const int needed = qCeil(b.layout()->maximumWidth()) + padding;
+          const int needed = qCeil(naturalCellWidth(b)) + padding;
           for (int i = c; i < c + cell.columnSpan(); ++i)
             widths[i] = qMax(widths[i], qCeil(double(needed) / cell.columnSpan()));
         }
