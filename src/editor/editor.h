@@ -55,17 +55,7 @@ static_assert(!std::is_default_constructible_v<FrozenDraft> && !std::is_copy_con
 
 class Editor : public QFrame {
 public:
-  struct ViewPosition {
-    bool raw;
-    int anchor, position, top, left, first;
-    qreal y;
-    bool sameCursor(const ViewPosition &other) const {
-      return raw == other.raw && anchor == other.anchor && position == other.position;
-    }
-    bool sameView(const ViewPosition &other) const {
-      return sameCursor(other) && top == other.top && left == other.left;
-    }
-  };
+  using ViewPosition = UndoHistory::ViewPosition;
   std::function<void(const ViewPosition &)> cursorJumped;
 
 private:
@@ -278,7 +268,8 @@ private:
   int originalEndingIndex = 0;
   QString serializedText(QString value) const {
     if (!originalEndings.isNull() && lineEndings->currentIndex() == originalEndingIndex) {
-      if (sameSnapshot(value, markdown) && committed.pieces().original() == normalizedOriginal)
+      if (value == normalizedOriginal) return originalEndings;
+      if (sameSnapshot(value, markdown) && sameSnapshot(committed.pieces().original(), normalizedOriginal))
         return SourceEdit::preserveEndings(originalEndings, committed.pieces(), originalEndingIndex == 1);
       return SourceEdit::preserveEndings(originalEndings, normalizedOriginal,
                                          RawCode::normalized(value), originalEndingIndex == 1);
@@ -463,8 +454,7 @@ private:
       }
       cachedSourceHeadings.reset();
       outlinePair->ready = false;
-      auto stack = sourceLoaded && sourceVisited ? sourceHistory.take(source->textCursor(), true)
-                                : UndoHistory::Stack{};
+      auto stack = sourceHistory.take(source->textCursor(), sourceLoaded && sourceVisited);
       sourceHistory.detach();
       sourceHighlightTimer.stop();
       source->setSyntaxWindow(false);
@@ -6705,6 +6695,10 @@ public:
     };
     page->formatAsMarkdown = [this] { convertBody(false); };
     office->convertAll = convertAll;
+    page->history.branchChanged = [this] { sourceHistory.discardReloadRedo(); };
+    sourceHistory.branchChanged = [this] { page->history.discardReloadRedo(); };
+    page->history.replayReload = sourceHistory.replayReload =
+        [this](const UndoHistory::External &target, bool redo) { return replayReload(target, redo); };
     page->history.swapVersion = [this](const UndoHistory::Version &version, int anchor, int position) -> std::optional<UndoHistory::Version> {
       flushContent();
       const auto old = SourceEdit::Edit::version(committed);
@@ -7213,8 +7207,7 @@ public:
           sourceVisited = true;
           if (!nextSourceLine.isNull()) sourceHighlightTimer.start(0);
         } else if (projected < 0 && (sourceChanged || !bodyLoaded)) {
-          auto stack = bodyLoaded ? page->history.take(page->textCursor(), true)
-                                  : UndoHistory::Stack{};
+          auto stack = page->history.take(page->textCursor(), bodyLoaded);
           render(&*switching);
           page->history.resume(page, std::move(stack), false);
           sourceChanged = false;
@@ -10020,13 +10013,16 @@ private:
     loading = true;
   }
   void loadSnapshot(const QString &body, const QString &rich, const QString &ending,
-                    const QString &normalized) {
+                    const QString &normalized, bool external, const SourceEdit::Version *saved) {
     const auto pairs = body.count("\r\n");
     const auto singles = body.count('\n') + body.count('\r') - 2 * pairs;
     const bool firstIsPair = pairs && pairs == singles && body.indexOf('\r') == body.indexOf('\n') - 1;
     const bool crlf = EditorInput::preferCrlf(pairs, singles, firstIsPair, ending == "CRLF");
     lineEndings->setCurrentIndex(crlf ? 1 : 0);
-    SourceEdit::Edit::load(committed, normalized, rich);
+    if (external)
+      SourceEdit::Edit::reload(committed, normalized, rich, saved, body.contains('\r') && singles);
+    else
+      SourceEdit::Edit::load(committed, normalized, rich);
     originalEndings = normalizedOriginal = QString();
     originalEndingIndex = lineEndings->currentIndex();
     if (body.contains('\r') && singles) {
@@ -10073,7 +10069,7 @@ private:
   // A clean disk snapshot is a load, never a user edit. The two live
   // documents keep their layouts and the same Viewpoint in both access modes.
   bool reloadRows(const QString &body, const QString &rich, const QString &ending, bool file,
-                  ViewPosition saved) {
+                  ViewPosition saved, const SourceEdit::Version *version) {
     auto *doc = page->document(), *raw = source->document();
     if (loading || contentDirty || projectedDraft || pendingSection || sourceChanged || editingInlineContent() ||
         page->linkPage || !rich.isEmpty() || !html.isEmpty() || (file && page->pureMarkdown != fileMarkdownMode(body, rich)) ||
@@ -10082,7 +10078,7 @@ private:
         !(indexedSource ? draft.prepared(doc) : draft.current(doc, raw)) ||
         draft.changed() || bodyBaseline.visible.text.size() != doc->characterCount()-1)
       return false;
-    const QString normalized = RawCode::normalized(body);
+    const QString normalized = version ? version->text() : RawCode::normalized(body);
     const auto before = QStringView(markdown).split(u'\n'), after = QStringView(normalized).split(u'\n');
     const auto changes = Logical::ExternalRows::closedChanges(before, after, [&](int a, int b) {
       return independentCodeRow(a, before[a], after[b]);
@@ -10166,7 +10162,7 @@ private:
     }
     if (indexedSource && !draft.rebasePrepared(markdown, normalized))
       draft.invalidate();
-    loadSnapshot(body, rich, ending, normalized);
+    loadSnapshot(body, rich, ending, normalized, true, version);
     acceptSource(markdown, markdown);
     page->history.markSerialized(SourceEdit::Edit::version(committed));
     deferBodyExport(visible);
@@ -10175,11 +10171,18 @@ private:
     restoreView(saved);
     return true;
   }
-public:
-  void reloadView(const QString &body, const QString &rich, const QString &ending, bool file = false) {
+  // Both panes share a single immutable spelling, including mixed line
+  // endings. A replay uses the same bounded import and font resolution as
+  // a live refresh, even if it was requested from the other pane.
+  UndoHistory::External reloadPoint(bool file) {
+    return std::make_shared<const UndoHistory::Reload>(
+        UndoHistory::Reload{SourceEdit::Edit::version(committed), serializedText(markdown), lineEndingName(), viewPosition(), file});
+  }
+  void installReload(const QString &body, const QString &rich, const QString &ending, bool file,
+                     const SourceEdit::Version *version = nullptr) {
     DocumentProgress::Scope progress("正在重新加载文档…", 3, this);
     auto saved = viewPosition();
-    if (reloadRows(body, rich, ending, file, saved)) return;
+    if (reloadRows(body, rich, ending, file, saved, version)) return;
     progress.set(1);
     auto contents = [&] { return (saved.raw ? source->document() : page->document())->toRawText(); };
     const auto before = contents();
@@ -10187,15 +10190,56 @@ public:
       loading = true;
       setPureMarkdownMode(fileMarkdownMode(body, rich));
     }
-    load(body, rich, ending);
+    loadDocument(body, rich, ending, {}, true, version);
     progress.set(2);
     // Raw text preserves the document's UTF-16 offsets, including objects and table cells.
     const auto after = contents();
     relocateView(saved, 0, before, after);
     restoreView(saved);
   }
+  void resumeReload(UndoHistory::Stack body, UndoHistory::Stack raw) {
+    page->history.resume(page, std::move(body), false);
+    sourceHistory.resume(source, std::move(raw), false);
+  }
+  bool replayReload(const UndoHistory::External &target, bool redo) {
+    if (loading || isReadOnly() || editingInlineContent() || contentDirty) return false;
+    const auto inverse = reloadPoint(target->file);
+    auto body = page->history.take(page->textCursor());
+    auto raw = sourceHistory.take(source->textCursor());
+    const bool bodyMoved = body.transferReload(redo, target, inverse);
+    const bool rawMoved = raw.transferReload(redo, target, inverse);
+    if (!bodyMoved) body = {};
+    if (!rawMoved) raw = {};
+    installReload(target->raw, target->version.rich(), target->ending, target->file, &target->version);
+    if (target->view.raw == inSource()) restoreView(target->view);
+    resumeReload(std::move(body), std::move(raw));
+    if (edited) edited(target->raw, target->version.rich());
+    return true;
+  }
+public:
+  void reloadView(const QString &body, const QString &rich, const QString &ending, bool file = false,
+                  bool remember = true) {
+    if (!remember || page->linkPage || contentDirty || editingInlineContent()) {
+      installReload(body, rich, ending, file);
+      return;
+    }
+    const auto previous = reloadPoint(file);
+    if (previous->raw == body && previous->version.rich() == rich &&
+        (ending.isEmpty() || ending == previous->ending)) return;
+    auto rendered = page->history.take(page->textCursor());
+    auto raw = sourceHistory.take(source->textCursor());
+    rendered.checkpointReload(previous);
+    raw.checkpointReload(previous);
+    installReload(body, rich, ending, file);
+    resumeReload(std::move(rendered), std::move(raw));
+  }
   void load(const QString &body, const QString &rich, const QString &ending = {},
             std::unique_ptr<EntryHistory> saved = {}) {
+    loadDocument(body, rich, ending, std::move(saved), false, nullptr);
+  }
+private:
+  void loadDocument(const QString &body, const QString &rich, const QString &ending,
+                    std::unique_ptr<EntryHistory> saved, bool external, const SourceEdit::Version *version) {
     DocumentProgress::Scope progress("正在打开文档…", 4, this);
     beginLoad();
     sourceHighlightTimer.stop();
@@ -10203,7 +10247,7 @@ public:
     outline->clear();
     outlinePair = std::make_shared<OutlinePair>();
     page->paragraphDefault = office->paragraphDefault();
-    loadSnapshot(body, rich, ending, RawCode::normalized(body));
+    loadSnapshot(body, rich, ending, version ? version->text() : RawCode::normalized(body), external, version);
     progress.set(1);
     pairedHistory = {};
     draft.invalidate();
@@ -10221,6 +10265,11 @@ public:
     baselineMarkdown.clear();
     baselineHtml.clear();
     const bool raw = pages->currentWidget() == source;
+    // Discard dormant peer checkpoints when opening a different document.
+    if (raw) {
+      sourceHistory.detach();
+      page->history.detach();
+    }
     if (!raw || (saved && !saved->body.empty()) || !rich.isEmpty()) {
       render();
       if (saved)

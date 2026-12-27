@@ -63,8 +63,8 @@ static void externalEntryRefresh() {
         page->textCursor().block().revision() == revision,
         "external changes lost the viewport anchor or selection direction");
   check(!editor->hasPendingEdits() && page->toPlainText() == expected && editor->currentMarkdown() == changed &&
-        !editor->fileActions().resolveConflict->isVisible() && !page->history.canUndo(),
-        "refresh normalized untouched text or created a local edit");
+        !editor->fileActions().resolveConflict->isVisible() && page->history.canUndo(),
+        "refresh must be clean and undoable");
   page->insertPlainText("LOCAL");
   const auto local = page->toPlainText();
   const auto disk = changed.toUtf8() + "\nExternal replacement\n";

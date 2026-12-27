@@ -332,6 +332,9 @@ class Document final {
   friend class Edit;
   QString content, cache;
   SourceFormat::PieceText spelling;
+  // Only a mixed-ending disk snapshot needs a fresh offset basis on
+  // the first local splice. Passive reloads keep sharing their pages.
+  QString endingBasis;
   quint64 revision = 0;
 public:
   Document() = default;
@@ -362,6 +365,24 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
   }
   static_assert(std::is_same_v<decltype(publishWhole(std::declval<Document &>(), QString{}, QString{})), void>,
                 "Whole-source publication has no failure channel");
+  // The external source is already authoritative. A diff describes how
+  // to share storage, never permission to rewrite a footer or whitespace.
+  static void reload(Document &document, const QString &text, const QString &rich,
+                     const Version *saved, bool mixed) {
+    if (saved) {
+      Q_ASSERT(saved->text() == text && saved->rich() == rich);
+      document.spelling = saved->spelling;
+      document.content = saved->text();
+    } else if (document.content != text) {
+      const auto changes = TextDiff::changes(document.content, text);
+      if (!document.spelling.applyChanges(document.content, text, changes))
+        document.spelling = SourceFormat::PieceText(text);
+      document.content = SourceFormat::ownedText(text);
+    }
+    document.endingBasis = mixed ? document.content : QString();
+    document.cache = SourceFormat::ownedText(rich);
+    ++document.revision;
+  }
   Document &target;
   const quint64 revision;
   QList<Grant> grants;
@@ -446,7 +467,13 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
     // Exactly the same validated replacement advances the persistent
     // spelling. No export, text diff or second set of grants participates.
     if (version) spelling = version->spelling;
-    else if (!spelling.replace(int(pos+shift), int(count), value.toString())) return valid = false;
+    else {
+      if (applied.isEmpty() && !target.endingBasis.isNull() &&
+          target.endingBasis.constData() == read().constData() &&
+          spelling.original().constData() != read().constData())
+        spelling = SourceFormat::PieceText(read());
+      if (!spelling.replace(int(pos+shift), int(count), value.toString())) return valid = false;
+    }
     applied.append({int(pos), int(count), int(pos + shift), int(value.size())});
     shift += value.size() - count;
     return true;
@@ -458,6 +485,7 @@ public:
     return Edit(document, origins, size, map);
   }
   static void load(Document &document, QString body, QString rich) {
+    document.endingBasis.clear();
     document.spelling = SourceFormat::PieceText(std::move(body));
     document.content = document.spelling.original();
     document.cache = SourceFormat::ownedText(std::move(rich));

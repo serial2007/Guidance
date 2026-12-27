@@ -312,6 +312,35 @@ static_assert([] {
 class UndoHistory : public QObject {
 public:
   using Version = SourceEdit::Version;
+  struct ViewPosition {
+    bool raw;
+    int anchor, position, top, left, first;
+    qreal y;
+    bool sameCursor(const ViewPosition &other) const {
+      return raw == other.raw && anchor == other.anchor && position == other.position;
+    }
+    bool sameView(const ViewPosition &other) const {
+      return sameCursor(other) && top == other.top && left == other.left;
+    }
+  };
+  struct Reload {
+    Version version;
+    QString raw, ending;
+    ViewPosition view;
+    bool file;
+  };
+  using External = std::shared_ptr<const Reload>;
+  std::function<bool(External, bool)> replayReload;
+  std::function<void()> branchChanged;
+  void discardReloadRedo() {
+    for (int i = int(future.size())-1; i >= 0; --i) {
+      if (!future.at(i).reload) continue;
+      future.remove(0, i+1);
+      notify();
+      break;
+    }
+  }
+
   // A frozen source checkpoint is opaque to history. Only Editor can
   // validate its grants or recover the original spelling.
   using Frozen = std::shared_ptr<const Logical::FrozenDraft>;
@@ -462,6 +491,7 @@ private:
     int literalStart = -1, delimiterWidth = 0;
     int readingBase = -1;
     std::optional<Version> version;
+    External reload;
     std::optional<Endpoint> serialized;
     struct Item {
       QTextBlockFormat format;
@@ -718,6 +748,7 @@ private:
       cleanup.start(0);
     if (displayChange(removed, added))
       return;
+    if (!automatic && !projecting && !future.isEmpty() && branchChanged) branchChanged();
     if (!doc->isUndoRedoEnabled() || (!automatic && !doc->isUndoAvailable())) {
       if (!automatic)
         serialized.reset();
@@ -905,6 +936,22 @@ public:
     QList<State> past, future;
     int anchor = 0, position = 0;
     bool empty() const { return past.isEmpty() && future.isEmpty(); }
+    void checkpointReload(const External &previous) {
+      future.clear();
+      State entry{};
+      entry.block = -1;
+      entry.reload = previous;
+      past.append(std::move(entry));
+    }
+    bool transferReload(bool redo, const External &target, const External &inverse) {
+      return EditHistory::transfer(redo ? future : past, redo ? past : future,
+          [&](const State &entry, State &out) {
+            if (entry.reload != target) return false;
+            out.block = -1;
+            out.reload = inverse;
+            return true;
+          });
+    }
   };
   Stack snapshot() const { return {past, future}; }
   Stack take(const QTextCursor &cursor, bool checkpoint = false) {
@@ -1261,6 +1308,10 @@ public:
     auto &to = redo ? past : future;
     if (restoring || resizing || from.isEmpty() || doc != edit->document())
       return false;
+    // A disk snapshot can replace either Qt document. Transfer the detached
+    // stacks together, never retain a reference into a stack across bind().
+    if (from.constLast().reload)
+      return replayReload && replayReload(from.constLast().reload, redo);
     if (from.last().block >= 0 && from.last().block + from.last().replaceCount > doc->blockCount())
       return false;
     QScopedValueRollback<bool> guard(restoring, true);

@@ -3,6 +3,8 @@
 #include <memory>
 #include <optional>
 
+namespace TextDiff { struct Change; }
+
 namespace SourceFormat {
 // The cursor map and its inverse must agree on the width of an entity.
 inline constexpr int entityLimit = 34;
@@ -151,6 +153,11 @@ public:
   const QString &original() const { return basis; }
   const OriginRuns &ranges() const { return pieces; }
   [[nodiscard]] bool replace(int at, int removed, QString value);
+  // before is the published text paired with this root. Only the supplied
+  // changes may differ; a rejected batch never changes the live root.
+  [[nodiscard]] bool applyChanges(QStringView before, QStringView after,
+                                  const QList<TextDiff::Change> &changes);
+  bool sharesLeafWith(int at, const PieceText &other, int there) const;
   std::optional<QString> text(int first, int length) const;
   template<class Keep, class Write> void visit(Keep keep, Write write) const {
     OriginRuns::Iterator it(pieces.root, true);

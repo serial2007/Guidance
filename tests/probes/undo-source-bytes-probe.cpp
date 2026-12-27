@@ -1,4 +1,5 @@
 #include "tests/probe.h"
+#include "document/textdiff.h"
 #include <QtTest/QTest>
 
 namespace undo_source_bytes_probe {
@@ -52,6 +53,35 @@ static void clippedInput() {
   const auto clipped = marked.gapAt(3, 4);
   check(clipped && spelling.isDetached() && marked.text(3, 2) == QStringLiteral("rd") &&
         !marked.description(*clipped), "partial input releases whole spelling");
+}
+static void externalSplices() {
+  SourceFormat::PieceText live;
+  QString before;
+  for (int n = 0; n < 512; ++n) {
+    auto part = QStringLiteral("第%1行🌱\n").arg(n);
+    check(live.replace(live.size(), 0, part), "fragmented source");
+    before += part;
+  }
+  const auto original = live;
+  auto after = before;
+  after.replace("第0行", "第一百行").replace("第511行", "尾");
+  const auto changes = TextDiff::changes(before, after);
+  check(changes.size() >= 2 && live.applyChanges(before, after, changes), "two distant external edits");
+  const int src = before.indexOf("第256行"), dst = after.indexOf("第256行");
+  check(original.text(0, original.size()) == before && live.text(0, live.size()) == after &&
+        live.sharesLeafWith(dst, original, src), "middle leaf survives a changed prefix and suffix");
+  const auto saved = live;
+  check(live.applyChanges(after, after, {}) && live.sharesLeafWith(0, saved, 0) &&
+        live.sharesLeafWith(live.size()-1, saved, saved.size()-1), "no-op reuses both edge leaves");
+  check(!live.applyChanges(after, before, {changes.first()}) && live.sharesLeafWith(0, saved, 0) &&
+        live.text(0, live.size()) == after, "incomplete batch leaves the original tree intact");
+  const auto units = QStringLiteral("a🌱\r\nz");
+  SourceFormat::PieceText exact(units);
+  for (int cut : {2, 4}) {
+    const auto split = QString(units).insert(cut, u'x');
+    check(!exact.applyChanges(units, split, {{cut, 0, cut, 1}}) && exact.text(0, exact.size()) == units,
+          "a splice cannot split a surrogate pair or CRLF");
+  }
 }
 static void replayStorage() {
   auto exercise = [](auto &view, bool raw) {
@@ -144,6 +174,7 @@ int run(int argc, char **argv) {
   dataDirectory() = root.path();
   initializePreferences(preferences());
   clippedInput();
+  externalSplices();
   replayStorage();
   deferredParagraphs();
   const QByteArray original = "**CSMA/CD（带冲突检测的载波监听多路访问）\\*\\*  \r\n\r\n末行\n尾部";

@@ -332,7 +332,7 @@ int run(int argc, char **argv) {
     check(after.raw == before.raw && after.anchor == before.anchor+delta && after.position == before.position+delta &&
           after.first == before.first+delta && after.y == before.y && editor->editingCursor().selectedText() == "Selected",
           "external reload moved the selection or viewport");
-    check(editor->isReadOnly() == readOnly && !editor->hasPendingEdits() && !page->history.canUndo() &&
+    check(editor->isReadOnly() == readOnly && !editor->hasPendingEdits() && page->history.canUndo() &&
           editor->currentMarkdown() == next, "external reload changed access, history or mixed line endings");
   };
   selectPassage(false);
@@ -347,8 +347,10 @@ int run(int argc, char **argv) {
   selectPassage(true);
   const auto revised = QString(md).replace("Alpha", "EditedAlpha");
   reload(revised, false, 6);
-  check(source->toPlainText() == RawCode::normalized(revised) && !editor->stepHistory(false),
-        "external source change created stale text or undo");
+  check(source->toPlainText() == RawCode::normalized(revised) && editor->stepHistory(false) &&
+        editor->currentMarkdown() == md && editor->stepHistory(true) &&
+        editor->currentMarkdown() == revised && sameViews(),
+        "external source change must round-trip in one step");
   editor->showSource(false);
   check(sameViews() && page->toPlainText() == QString(unedited).replace("Alpha", "EditedAlpha") &&
         editor->currentMarkdown() == revised, "switch after external edit lost the body or the original endings");
@@ -362,6 +364,9 @@ int run(int argc, char **argv) {
   check(!literal.isNull() && Markdown::code(literal.block()) && !Markdown::code(page->document()->lastBlock()) &&
         !editor->hasPendingEdits() && editor->currentMarkdown() == fenced,
         "unsafe external edits left partially projected Markdown");
+  check(editor->stepHistory(false) && editor->currentMarkdown() == revised &&
+        editor->stepHistory(true) && editor->currentMarkdown() == fenced,
+        "structural external replacement undo/redo");
   return 0;
 }
 } // namespace draft_switch_probe
