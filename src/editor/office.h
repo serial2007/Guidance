@@ -1867,12 +1867,13 @@ public:
     }
     auto f = page->currentCharFormat();
     auto *doc = page->document();
-    bool hasText = false, colored = true, highlighted = true;
+    bool hasText = false, colored = true, highlighted = true, inlineCode = false;
     auto sampleColors = [&](const QTextCharFormat &format) {
       const auto text = Markdown::textFormat(format);
-      if (Markdown::special(text) && !FormulaMeta::isFormula(text))
+      if (Markdown::special(text) && !Markdown::inlineObject(text))
         return;
-      hasText = true;
+      inlineCode = text.fontFixedPitch();
+      hasText = !inlineCode;
       colored &= text.foreground().style() != Qt::NoBrush && text.foreground().color().alpha() > 0;
       highlighted &= text.background().style() != Qt::NoBrush && text.background().color().alpha() > 0;
     };
@@ -1897,6 +1898,7 @@ public:
     const bool selected = !global && c.hasSelection();
     if (selected) {
       hasText = selection.any & Logical::Summary::ColorText;
+      inlineCode = selection.any & Logical::Summary::Inline;
       colored = selection.every & Logical::Summary::Colored;
       highlighted = selection.every & Logical::Summary::Highlighted;
       if (sizes.any & Logical::Summary::DefaultSize)
@@ -1904,9 +1906,9 @@ public:
     }
     const bool allSizesInherited = !(sizes.any & Logical::Summary::Explicit);
     const bool mixedSizes = qRound64(sizes.minSize * 10) != qRound64(sizes.maxSize * 10);
-    const bool colorAllowed = hasText && !plainEditing && !pure;
-    fontColorAction->setChecked(colorAllowed && colored);
-    highlightAction->setChecked(colorAllowed && highlighted);
+    const bool colorAllowed = !plainEditing && !pure;
+    fontColorAction->setChecked(colorAllowed && hasText && colored);
+    highlightAction->setChecked(colorAllowed && (hasText || inlineCode) && highlighted);
     if (!family->hasFocus()) {
       const auto input = f.isImageFormat() && !c.hasSelection() ? Formatting::textInputFormat(page) : f;
       const auto *sample = !c.hasSelection() ? &input :

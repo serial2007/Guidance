@@ -323,10 +323,36 @@ public:
     const QColor color(preferences().value(highlight ? "highlightColor" : "fontColor").toString());
     return color.isValid() ? color : QColor(highlight ? Qt::yellow : Qt::red);
   }
+  // Only the endpoints can cut through an inline code unit. A formula
+  // already occupies one document position, even next to an identical one.
+  QTextCursor decorationRange() const {
+    auto c = page->textCursor();
+    if (c.hasComplexSelection() || (!c.hasSelection() && !page->currentCharFormat().fontFixedPitch()))
+      return c;
+    int a = c.selectionStart(), z = c.selectionEnd();
+    const auto expand = [&](const QTextBlock &block) {
+      for (const auto &[start, end] : inlineCodeRanges(block)) {
+        if (c.hasSelection() ? (start >= z || end <= a) : (start > a || end < a))
+          continue;
+        a = qMin(a, start);
+        z = qMax(z, end);
+      }
+    };
+    const auto first = c.document()->findBlock(a);
+    const auto last = c.document()->findBlock(z);
+    expand(first);
+    if (last != first) expand(last);
+    if (a != c.selectionStart() || z != c.selectionEnd()) {
+      const bool reverse = c.position() < c.anchor();
+      c.setPosition(reverse ? z : a);
+      c.setPosition(reverse ? a : z, QTextCursor::KeepAnchor);
+    }
+    return c;
+  }
   void applyColor(bool highlight, const QColor &color, bool toggle = false) {
     if (page->isReadOnly())
       return;
-    const auto c = page->textCursor();
+    const auto c = highlight ? decorationRange() : page->textCursor();
     const int property = highlight ? QTextFormat::BackgroundBrush : QTextFormat::ForegroundBrush;
     auto matches = [&](const QTextCharFormat &f) {
       const auto brush = f.brushProperty(property);
@@ -337,23 +363,12 @@ public:
       const auto brush = Markdown::textFormat(page->currentCharFormat()).brushProperty(property);
       remove = brush.style() != Qt::NoBrush && brush.color().alpha() > 0;
     } else if (toggle) {
-      for (auto b = page->document()->findBlock(c.selectionStart());
-           remove && b.isValid() && b.position() < c.selectionEnd(); b = b.next()) {
-        if (Markdown::code(b))
-          continue;
-        for (auto it = b.begin(); !it.atEnd(); ++it) {
-          const auto frag = it.fragment();
-          if (frag.position() < c.selectionEnd() &&
-              frag.position()+frag.length() > c.selectionStart() &&
-              (!Markdown::special(frag.charFormat()) || FormulaMeta::isFormula(frag.charFormat())) &&
-              !matches(frag.charFormat())) {
-            remove = false;
-            break;
-          }
-        }
-      }
+      selectedTextRuns(c, [&](int, int, const QTextCharFormat &f) {
+        if (!f.isAnchor() && (highlight || !f.fontFixedPitch()) && !matches(f)) remove = false;
+      }, true);
     }
-    changeText([&](QTextCharFormat &f) {
+    changeRange(c, [&](QTextCharFormat &f) {
+      if (!highlight && f.fontFixedPitch()) return;
       if (remove || !color.isValid())
         f.clearProperty(property);
       else
@@ -500,10 +515,12 @@ public:
     }
     return f.objectType() == QTextFormat::NoObject ? f : resumeProse(page->textCursor(), f);
   }
-  void changeText(std::function<void(QTextCharFormat &)> update, bool includeFormulas = false) {
-    const auto c = page->textCursor();
+  void changeText(std::function<void(QTextCharFormat &)> update, bool includeInline = false) {
+    changeRange(includeInline ? decorationRange() : page->textCursor(), update, includeInline);
+  }
+  void changeRange(const QTextCursor &c, const std::function<void(QTextCharFormat &)> &update, bool includeInline) {
     if (c.hasSelection())
-      return changeSelection(update, includeFormulas);
+      return changeSelectionIn(c, update, includeInline);
     auto f = textInputFormat(page);
     if (page->isReadOnly() || Markdown::code(c.block()) || !Markdown::supportsScriptFont(f))
       return;
@@ -515,14 +532,14 @@ public:
   // Both button state and edits must inspect exactly the same characters.
   // The active end can be outside the selection or on a protected object.
   template<class Visit>
-  static void selectedTextRuns(const QTextCursor &c, Visit visit, bool includeFormulas = false) {
+  static void selectedTextRuns(const QTextCursor &c, Visit visit, bool includeInline = false) {
     selectedFragments(c, [&](int from, int to, const QTextFragment &frag) {
       visit(from, to, frag.charFormat());
-    }, includeFormulas);
+    }, includeInline);
   }
 private:
   template<class Visit>
-  static void selectedFragments(const QTextCursor &c, Visit visit, bool includeFormulas) {
+  static void selectedFragments(const QTextCursor &c, Visit visit, bool includeInline) {
     if (!c.hasSelection())
       return;
     Logical::Selection(c).visit([&](const QTextBlock &b, Logical::BlockSlice slice) {
@@ -532,7 +549,7 @@ private:
       for (auto i = b.begin(); !i.atEnd(); ++i) {
         auto frag = i.fragment();
         auto f = frag.charFormat();
-        if (!Markdown::supportsScriptFont(f) && !(includeFormulas && FormulaMeta::isFormula(f)))
+        if (!Markdown::supportsScriptFont(f) && !(includeInline && Markdown::inlineObject(f)))
           continue;
         int from = qMax(start, frag.position()),
             to = qMin(end, frag.position() + frag.length());
@@ -562,8 +579,11 @@ public:
         runs.append({base+i, base+j, resolved});
     });
   }
-  void changeSelection(std::function<void(QTextCharFormat &)> update, bool includeFormulas = false) {
-    const auto c = page->textCursor();
+  void changeSelection(const std::function<void(QTextCharFormat &)> &update) {
+    changeSelectionIn(page->textCursor(), update, false);
+  }
+private:
+  void changeSelectionIn(const QTextCursor &c, const std::function<void(QTextCharFormat &)> &update, bool includeInline) {
     if (!c.hasSelection() || page->isReadOnly())
       return;
     QList<Markdown::FormatChange> runs;
@@ -575,9 +595,10 @@ public:
       preserveLink(before, f);
       if (f != before)
         appendTextFormats(runs, fonts, frag, from, to, f);
-    }, includeFormulas);
+    }, includeInline);
     Markdown::applyFormats(c, runs);
   }
+public:
   static QList<QPair<int, int>> inlineCodeRanges(const QTextBlock &block) {
     QList<QPair<int, int>> result;
     if (!block.isValid() || Markdown::code(block))

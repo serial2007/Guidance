@@ -4526,12 +4526,8 @@ private:
       Formatting::rememberProseFont(next, input, c.block());
       if (old.boolProperty(FontMeta::AutoSize) || (create && ZoomMeta::basePointSize(old) <= 0))
         next.setProperty(FontMeta::AutoSize, true);
-      if (!page->pureMarkdown && (!create || !Markdown::special(old))) {
-        if (old.foreground().style() != Qt::NoBrush)
-          next.setForeground(old.foreground());
-        if (old.background().style() != Qt::NoBrush)
-          next.setBackground(old.background());
-      }
+      if (!page->pureMarkdown && (!create || !Markdown::special(old)))
+        next.merge(Markdown::inlineDecorations(old, display));
       Q_ASSERT(!next.name().isEmpty());
     }
     formulaPanel->dismiss();
@@ -4600,9 +4596,11 @@ private:
     bar->addAction(icon("M3 4h14M10 4v14M4 19L20 3M16 17l5 5M21 17l-5 5"),
                    "清除选中格式", this, [this] {
                      formatting.changeText([](auto &f) {
-                       if (FormulaMeta::isFormula(f)) {
-                         f.clearForeground();
+                       if (Markdown::inlineObject(f)) {
+                         if (FormulaMeta::isFormula(f)) f.clearForeground();
                          f.clearBackground();
+                         f.clearProperty(QTextFormat::TextUnderlineStyle);
+                         f.clearProperty(QTextFormat::FontUnderline);
                        } else {
                          f = QTextCharFormat();
                        }
@@ -4947,9 +4945,13 @@ private:
       }
       const auto c = page->textCursor();
       const auto revision = c.document()->revision();
-      const auto intent = page->inputRange.bind(c, c.hasSelection() && !c.hasComplexSelection());
-      const auto formatRange = page->history.expectFormat(c);
-      formatting.changeText([&](auto &f) { change(f, on); });
+      const bool decorate = action == underline && !page->pureMarkdown;
+      const auto target = decorate ? formatting.decorationRange() : c;
+      const auto intent = page->inputRange.bind(target, target.hasSelection() && !target.hasComplexSelection());
+      const auto formatRange = page->history.expectFormat(target);
+      formatting.changeRange(target, [&](auto &f) {
+        if (!f.boolProperty(FormulaMeta::Display)) change(f, on);
+      }, decorate);
       if (c.hasSelection() && c.document()->revision() != revision)
         page->history.setUndoSelection(c.anchor(), c.position());
       syncTools();
@@ -8326,7 +8328,7 @@ private:
           if (FormulaMeta::isFormula(cf)) {
             const auto tex = Markdown::formulaText(cf, block, true);
             if (tex.contains(u'\n')) return {};
-            result += Markdown::styleSpan(pure ? QStringList{} : Markdown::formulaCss(cf),
+            result += Markdown::styleSpan(pure ? QStringList{} : Markdown::inlineCss(cf),
                                           tex.repeated(frag.length()));
           } else {
             if (Markdown::special(cf) || cf.hasProperty(Ruby::Reading) || emphasis(cf) ||
@@ -8431,7 +8433,7 @@ private:
         if (FormulaMeta::isFormula(cf)) {
           const auto tex = Markdown::formulaText(cf, b, true);
           if (tex.contains(u'\n')) return {};
-          inserted += Markdown::styleSpan(page->pureMarkdown ? QStringList{} : Markdown::formulaCss(cf),
+          inserted += Markdown::styleSpan(page->pureMarkdown ? QStringList{} : Markdown::inlineCss(cf),
                                           tex.repeated(z-a));
         } else {
           if (Markdown::special(cf) || cf.hasProperty(Ruby::Reading)) return {};
@@ -9089,7 +9091,7 @@ private:
         if (f.stringProperty(FormulaMeta::Source) != g.stringProperty(FormulaMeta::Source) ||
             f.boolProperty(FormulaMeta::Display) != g.boolProperty(FormulaMeta::Display) ||
             (!page->pureMarkdown && (Markdown::authoredPointSize(f) != Markdown::authoredPointSize(g) ||
-             f.foreground() != g.foreground() || f.background() != g.background())))
+             f.foreground() != g.foreground() || f.background() != g.background() || f.fontUnderline() != g.fontUnderline())))
           return false;
       }
       if (f.stringProperty(Ruby::Reading) != g.stringProperty(Ruby::Reading) ||

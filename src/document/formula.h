@@ -1206,7 +1206,7 @@ inline QString inlineStyles(QString text) {
       format.setFontPointSize(points);
     FormulaMeta::readColors(format, style, 1);
     result += QStringView(body).mid(copied, item.start - copied);
-    result += Markdown::styleSpan(Markdown::formulaCss(format), body.mid(item.start, item.end - item.start));
+    result += Markdown::styleSpan(Markdown::inlineCss(format), body.mid(item.start, item.end - item.start));
     copied = item.end;
   }
   return result + body.mid(copied);
@@ -1259,10 +1259,7 @@ inline bool readMarkdown(
       QTextCharFormat next = factory(items.at(index).source, items.at(index).display, size);
       if (size <= 0)
         next.setProperty(FontMeta::AutoSize, true);
-      if (inherited.hasProperty(QTextFormat::ForegroundBrush))
-        next.setForeground(inherited.foreground());
-      if (inherited.hasProperty(QTextFormat::BackgroundBrush))
-        next.setBackground(inherited.background());
+      next.merge(Markdown::inlineDecorations(inherited, items.at(index).display));
       if (!next.isImageFormat() || next.toImageFormat().name().isEmpty())
         continue;
       changes.append({b.position() + int(match.capturedStart()),

@@ -1344,6 +1344,9 @@ public:
         const auto ranges = Formatting::inlineCodeRanges(b);
         if (shading)
           for (const auto &range : ranges) {
+            QTextCursor start(b);
+            start.setPosition(range.first + 1);
+            if (start.charFormat().background().style() != Qt::NoBrush) continue;
             QTextCharFormat shade;
             shade.setBackground(QColor("#edf1f6"));
             shade.setProperty(LayoutMeta::CodeDecoration, true);
@@ -5883,10 +5886,14 @@ public:
         const auto img = cf.toImageFormat();
         for (int pos = object.position; pos < object.position + object.length; ++pos) {
           const auto frame = displayedFormulaFrame(pos, img);
-          if (!dirty.intersects(frame.toAlignedRect()))
+          const auto stroke = cf.fontUnderline() ? TextUnderline::objectStroke(frame,
+              FormulaMeta::displayFontSize(cf, ZoomMeta::factor(doc)), painter.device()->devicePixelRatioF())
+              : QRectF();
+          if (!dirty.intersects(frame.united(stroke).toAlignedRect()))
             continue;
           const auto tex = cf.stringProperty(FormulaMeta::Source);
           const auto ink = Formula::inkColor(cf, palette());
+          if (!stroke.isEmpty()) painter.fillRect(stroke, ink);
           if (Formula::pending(doc, tex, cf.boolProperty(FormulaMeta::Display)) ||
               !Formula::paintFormulaVector(doc, cf, &painter, frame, ink)) {
             painter.save();

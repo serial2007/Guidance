@@ -45,6 +45,115 @@ int run(int argc, char **argv) {
     return c.charFormat();
   };
   editor->setPureMarkdownMode(false);
+  auto *underline = action("下划线");
+  const QString units = "a `foo中文` $x$ b `z` $x$";
+  editor->load(units, {});
+  auto find = [&](const QString &word) { return page->document()->find(word); };
+  auto decorated = [](const QTextCharFormat &f) {
+    return f.fontUnderline() && f.background().style() != Qt::NoBrush &&
+           f.background().color() == QColor("#ffee00");
+  };
+  auto checkUnits = [&] {
+    for (const auto *word : {"foo", "中文"}) {
+      const auto f = find(word).charFormat();
+      check(f.fontFixedPitch() && decorated(f), "whole code including CJK");
+    }
+    check(decorated(select(0)), "formula decorations");
+    for (auto f : {find("a").charFormat(), find("b").charFormat(), find("z").charFormat(), select(1)})
+      check(!f.fontUnderline() && f.background().style() == Qt::NoBrush, "independent neighbors");
+  };
+  auto choose = [&](QTextCursor cursor) {
+    page->setTextCursor(cursor);
+    app.processEvents();
+  };
+  choose(find("f"));
+  highlight->trigger();
+  underline->trigger();
+  app.processEvents();
+  check(underline->isChecked() && highlight->isChecked(), "code toolbar");
+  select(0);
+  underline->trigger();
+  highlight->trigger();
+  app.processEvents();
+  check(underline->isChecked() && highlight->isChecked(), "formula toolbar");
+  checkUnits();
+  const auto styledUnits = editor->currentMarkdown();
+  check(styledUnits == Markdown::write(page->document()) && Markdown::write(page->document(), true) == units,
+        "decorations preserve the literal code and TeX");
+  const auto cachedUnits = RichDocument::write(page->document());
+  editor->load(styledUnits, {});
+  checkUnits();
+  editor->load(units, cachedUnits);
+  checkUnits();
+  select(0);
+  const auto frame = page->formulaFrame(page->textCursor().selectionStart(),
+                                        page->textCursor().charFormat().toImageFormat());
+  auto pixels = [&] {
+    page->moveCursor(QTextCursor::Start);
+    app.processEvents();
+    return page->viewport()->grab().toImage();
+  };
+  const auto decoratedPage = pixels();
+  const auto scale = decoratedPage.devicePixelRatioF();
+  auto yellowPixels = [&](QRectF rect) {
+    const auto area = QRectF(rect.topLeft() * scale, rect.size() * scale).toAlignedRect();
+    int count = 0;
+    for (int y = area.top(); y <= area.bottom(); ++y)
+      for (int x = area.left(); x <= area.right(); ++x)
+        count += decoratedPage.pixelColor(x, y) == QColor("#ffee00");
+    return count;
+  };
+  auto codeStart = find("foo");
+  codeStart.setPosition(codeStart.selectionStart());
+  const auto codeBox = page->cursorRect(codeStart).united(page->cursorRect(find("中文")));
+  check(yellowPixels(codeBox) > codeBox.width() && yellowPixels(frame) > frame.width(),
+        "highlight takes precedence over code shading and remains visible behind math");
+  choose(find("文"));
+  underline->trigger();
+  check(!find("foo").charFormat().fontUnderline() &&
+        find("foo").charFormat().background().color() == QColor("#ffee00"), "toggle code underline alone");
+  highlight->trigger();
+  check(find("foo").charFormat().background().style() == Qt::NoBrush, "toggle code highlight");
+  select(0);
+  underline->trigger();
+  check(!select(0).fontUnderline() && select(0).background().color() == QColor("#ffee00"),
+        "toggle formula underline alone");
+  const auto plainPage = pixels();
+  const auto strip = QRectF(frame.left() * scale, frame.bottom() * scale - 1,
+                            frame.width() * scale, 3 * scale).toAlignedRect();
+  check(decoratedPage.copy(strip) != plainPage.copy(strip), "visible stroke below formula");
+  auto inside = find("foo");
+  inside.setPosition(inside.selectionStart() + 1);
+  choose(inside);
+  underline->trigger();
+  check(find("文").charFormat().fontUnderline() && !page->textCursor().hasSelection(),
+        "caret in code applies to the unit without expanding the selection");
+  page->undoWithCursor();
+  check(!find("文").charFormat().fontUnderline(), "undo code decoration");
+  editor->load(units, {});
+  auto mixed = find("b");
+  mixed.setPosition(mixed.selectionEnd());
+  mixed.setPosition(find("foo").selectionStart()+1, QTextCursor::KeepAnchor);
+  choose(mixed);
+  highlight->trigger();
+  underline->trigger();
+  check(decorated(find("foo").charFormat()) && decorated(find("b").charFormat()) &&
+        decorated(select(0)) && !decorated(select(1)), "backwards mixed selection");
+  auto roundTrip = editor->currentMarkdown();
+  editor->load(roundTrip, {});
+  check(decorated(find("foo").charFormat()) && decorated(find("b").charFormat()) &&
+        decorated(select(0)) && !decorated(select(1)), "mixed selection round trip");
+  for (const QString sample : {"``a`b  xx``", "| col |\n| --- |\n| `xx中文` |"}) {
+    editor->load(sample, {});
+    const auto text = page->toPlainText();
+    choose(find("xx"));
+    underline->trigger();
+    highlight->trigger();
+    const auto savedCode = editor->currentMarkdown();
+    editor->load(savedCode, {});
+    check(page->toPlainText() == text && find("xx").charFormat().fontFixedPitch() &&
+          decorated(find("xx").charFormat()), "literal code and table cell round trip");
+  }
   editor->load("text $x$ and $x$\n\n$$\ny+z\n$$", "");
   const auto original = Markdown::write(page->document(), true);
   check(Markdown::write(page->document()) == original, "inherited formulas must stay plain TeX");
@@ -83,6 +192,7 @@ int run(int argc, char **argv) {
   const auto copy = Office::exportDocument(page->document());
   check(copy->toHtml().count("data:image/png;base64,") == 2 &&
         !page->document()->toHtml().contains("data:image/png;base64,"), "independent export colors");
+  underline->trigger();
   auto cursor = page->textCursor();
   cursor.setPosition(cursor.selectionStart());
   page->setTextCursor(cursor);
@@ -92,11 +202,11 @@ int run(int argc, char **argv) {
   input->setPlainText("x+1");
   QTest::keyClick(input, Qt::Key_Return, Qt::ControlModifier);
   check(select(0).stringProperty(FormulaMeta::Source) == "x+1" &&
-        select(0).foreground().color() == red, "edit preserves ink");
+        select(0).foreground().color() == red && decorated(select(0)), "edit preserves ink and decorations");
   color->trigger();
   check(select(0).foreground().style() == Qt::NoBrush, "toggle off");
   clear->trigger();
-  check(select(0).background().style() == Qt::NoBrush, "clear without losing formula");
+  check(select(0).background().style() == Qt::NoBrush && !select(0).fontUnderline(), "clear without losing formula");
   editor->load("text <span style=\"font-size:16pt\">$x$</span> and $y$", {});
   check(select(0).doubleProperty(FormulaMeta::FontSize) == 16 &&
         !select(0).boolProperty(FontMeta::AutoSize) && select(1).boolProperty(FontMeta::AutoSize),

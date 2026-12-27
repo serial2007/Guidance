@@ -1123,6 +1123,7 @@ private:
     if (FormulaMeta::isFormula(format)) {
       if (format.foreground().style() != Qt::NoBrush)
         result.setForeground(format.foreground().color());
+      if (format.fontUnderline()) result.setFontUnderline(true);
       result.setProperty(FormulaMeta::Source, format.stringProperty(FormulaMeta::Source));
       result.setProperty(FormulaMeta::Display, format.boolProperty(FormulaMeta::Display));
       for (const int key : {FormulaMeta::FontSize, FormulaMeta::HeightAt10, FormulaMeta::DescentFraction,

@@ -1058,6 +1058,7 @@ static QString processStyles(const QString &text, const QString &marker, QString
   static const QRegularExpression style(R"(\sstyle\s*=)", QRegularExpression::CaseInsensitiveOption);
   QString fence;
   QList<QRegularExpressionMatch> stack;
+  QRegularExpressionMatch lastCode;
   struct Edit { int start, length; QString replacement; };
   QList<Edit> edits;
   auto discardOpeners = [&] {
@@ -1080,6 +1081,7 @@ static QString processStyles(const QString &text, const QString &marker, QString
         fence.clear();
       continue;
     }
+    if (m.hasCaptured(3)) lastCode = m;
     if (!fence.isEmpty() || !m.hasCaptured(5))
       continue;
     if (m.captured(4).isEmpty()) {
@@ -1117,6 +1119,17 @@ static QString processStyles(const QString &text, const QString &marker, QString
       }
     }
     const auto body = text.mid(open.capturedEnd(), m.capturedStart() - open.capturedEnd());
+    // Qt resets the char format inside a Markdown code fence. Parse
+    // the wrapper on a temporary text marker, leaving the literal to Qt.
+    if (extra && lastCode.hasMatch() && lastCode.capturedStart() == open.capturedEnd() &&
+        lastCode.capturedEnd() == m.capturedStart() && open.captured(5) == "span" &&
+        style.match(open.captured()).hasMatch()) {
+      const auto token = marker + QString::number(extra->size()) + marker;
+      extra->append(QString()); // Null marks a native code span, not additional CSS.
+      edits.append({int(open.capturedStart()), int(m.capturedEnd() - open.capturedStart()),
+                    open.captured() + token + m.captured() + body + token});
+      continue;
+    }
     // Qt's inline HTML importer collapses tabs to spaces, including inside links.
     const bool protectTabs = !tab.isEmpty() && body.contains('\t');
     // A shared style can move full-width spaces from the start of a

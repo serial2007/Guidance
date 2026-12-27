@@ -3,6 +3,7 @@
 #include "document/render.h"
 #include "editor/formatting.h"
 #include "editor/justify.h"
+#include "editor/textunderline.h"
 #include <numeric>
 
 namespace ExportLayout {
@@ -19,6 +20,9 @@ public:
       return;
     }
     const auto color = Formula::inkColor(f, Markdown::paperPalette());
+    if (f.fontUnderline())
+      p->fillRect(TextUnderline::objectStroke(rect, FormulaMeta::displayFontSize(f, ZoomMeta::factor(doc)),
+                                              p->device()->devicePixelRatioF()), color);
     const bool drawn = Formula::paintFormulaVector(doc, f, p, rect, color);
     const auto box = Formula::inkRect(f, rect);
     auto source = f.stringProperty(FormulaMeta::Source);

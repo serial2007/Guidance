@@ -187,7 +187,7 @@ int run(int argc, char **argv) {
     return QList<QTextCharFormat>{doc->find("int x;").charFormat(),
                                   doc->find("inline").charFormat()};
   };
-  const auto protectedText = snapshot();
+  auto protectedText = snapshot();
   for (auto name : {"加粗", "斜体", "删除线", "下划线", "高亮", "文字颜色",
                     "上标", "下标", "清除选中格式", "无序列表", "有序列表", "引用",
                     "增加缩进", "两倍行距", "正文"}) {
@@ -195,6 +195,18 @@ int run(int argc, char **argv) {
     const auto block = doc->find("int x;").blockFormat();
     action(name)->trigger();
     app.processEvents();
+    // Only authored highlighter and underline can change on inline code.
+    // Compare every other property, including foreground and code identity.
+    auto &expected = protectedText.last();
+    if (QString(name) == "下划线")
+      expected.setFontUnderline(true);
+    else if (QString(name) == "高亮")
+      expected.setBackground(Formatting::textColor(true));
+    else if (QString(name) == "清除选中格式") {
+      expected.clearBackground();
+      expected.clearProperty(QTextFormat::TextUnderlineStyle);
+      expected.clearProperty(QTextFormat::FontUnderline);
+    }
     check(snapshot() == protectedText && doc->find("int x;").blockFormat() == block, name);
   }
   select("source");

@@ -1,4 +1,5 @@
 #pragma once
+#include <QPainter>
 #include <QTextBlock>
 #include <QTextLayout>
 
@@ -13,6 +14,13 @@ constexpr qreal thickness(qreal em, qreal dpr) {
 }
 static_assert(thickness(9, 1) == 1 && thickness(9, 2) == .5 &&
               thickness(36, 1) == 2 && thickness(36, 2) == 2);
+
+// An inline formula is an image, so it contributes no glyph runs to
+// prepare(). Place its stroke below the object, including any descenders.
+inline QRectF objectStroke(const QRectF &frame, qreal points, qreal dpr) {
+  const auto weight = thickness(points * 96 / 72, dpr);
+  return {frame.left(), frame.bottom(), frame.width(), weight};
+}
 
 inline bool prepare(const QTextBlock &block) {
   auto *layout = block.layout();

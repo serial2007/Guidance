@@ -13,7 +13,8 @@ struct Summary {
     Task = 64, Text = 128, Inline = 256, Heading = 512, Fence = 1024,
     Unsupported = 2048, NonCode = 4096, ColorText = 8192, Colored = 16384,
     Highlighted = 32768, Explicit = 65536, DefaultSize = 131072, MixedFamily = 262144,
-    NativeLayout = 524288, NonBody = 1048576, HasCharacters = 2097152, ListItem = 4194304
+    NativeLayout = 524288, NonBody = 1048576, HasCharacters = 2097152, ListItem = 4194304,
+    Underlinable = 8388608
   };
   unsigned every = ~0u, any = 0;
   int nonSpace = 0;
@@ -57,7 +58,9 @@ struct Summary {
       out.addFace(b.family, *b.face);
     return out;
   }
-  constexpr bool style(unsigned flag) const { return (any & Text) && (every & flag); }
+  constexpr bool style(unsigned flag) const {
+    return (any & (flag == Underline ? Underlinable : Text)) && (every & flag);
+  }
   static unsigned layoutFlags(const QTextBlock &b, bool code) {
     return (code ? Fence : 0u) | (b.isVisible() ? 0u : NativeLayout);
   }
@@ -102,8 +105,13 @@ struct Summary {
         s.any |= ColorText;
         if (text.foreground().style() == Qt::NoBrush || !text.foreground().color().alpha())
           s.every &= ~Colored;
-        if (text.background().style() == Qt::NoBrush || !text.background().color().alpha())
-          s.every &= ~Highlighted;
+      }
+      if ((!Markdown::special(text) || Markdown::inlineObject(text)) &&
+          (text.background().style() == Qt::NoBrush || !text.background().color().alpha()))
+        s.every &= ~Highlighted;
+      if (Markdown::supportsScriptFont(cf) || (Markdown::inlineObject(cf) && !cf.boolProperty(FormulaMeta::Display))) {
+        s.any |= Underlinable;
+        if (!cf.fontUnderline()) s.every &= ~Underline;
       }
       if (!Markdown::supportsScriptFont(cf)) {
         s.any |= Unsupported;
@@ -112,7 +120,6 @@ struct Summary {
       s.any |= Text;
       if (cf.fontWeight() < QFont::Bold) s.every &= ~Bold;
       if (!cf.fontItalic()) s.every &= ~Italic;
-      if (!cf.fontUnderline()) s.every &= ~Underline;
       if (!cf.fontStrikeOut()) s.every &= ~Strike;
     }
     return s;

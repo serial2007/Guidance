@@ -76,11 +76,17 @@ int run(int argc, char **argv) {
         select(a, b);
         press();
         check(active(doc->find("目标").charFormat()) && action->isChecked(), "on at boundary");
-        for (auto b = doc->begin(); b.isValid(); b = b.next())
-          for (auto it = b.begin(); !it.atEnd(); ++it) {
+        for (auto block = doc->begin(); block.isValid(); block = block.next())
+          for (auto it = block.begin(); !it.atEnd(); ++it) {
             const auto frag = it.fragment();
-            if (frag.position() < first || frag.position() + frag.length() > last)
-              check(!active(frag.charFormat()), "outside text and protected objects unchanged");
+            if (frag.position() >= first && frag.position() + frag.length() <= last)
+              continue;
+            const auto f = frag.charFormat();
+            const bool selected = frag.position() < qMax(a, b) && frag.position()+frag.length() > qMin(a, b);
+            const bool unit = !Markdown::code(block) && (f.fontFixedPitch() ||
+                              (FormulaMeta::isFormula(f) && !f.boolProperty(FormulaMeta::Display)));
+            check(active(f) == (selected && unit && name == "下划线"),
+                  "only selected inline units share underline with text");
           }
         press();
         check(!active(doc->find("目标").charFormat()) && !action->isChecked() &&

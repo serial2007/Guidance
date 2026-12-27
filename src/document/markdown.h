@@ -130,10 +130,12 @@ constexpr int InlinePadTop = QTextFormat::UserProperty + 106;
 constexpr int InlinePadBottom = QTextFormat::UserProperty + 107;
 
 inline void appendColors(QJsonArray &run, const QTextCharFormat &format) {
-  if (format.foreground().style() == Qt::NoBrush && format.background().style() == Qt::NoBrush)
+  if (format.foreground().style() == Qt::NoBrush && format.background().style() == Qt::NoBrush &&
+      !format.fontUnderline())
     return;
   for (const auto &brush : {format.foreground(), format.background()})
     run.append(brush.style() == Qt::NoBrush ? QString() : brush.color().name(QColor::HexArgb));
+  if (format.fontUnderline()) run.append(true);
 }
 
 inline void readColors(QTextCharFormat &format, const QJsonArray &run, int offset) {
@@ -144,6 +146,7 @@ inline void readColors(QTextCharFormat &format, const QJsonArray &run, int offse
     format.setForeground(ink);
   if (background.isValid())
     format.setBackground(background);
+  if (run.size() > offset + 2 && run.at(offset + 2).toBool()) format.setFontUnderline(true);
 }
 }
 
@@ -494,19 +497,29 @@ inline void appendPointSize(QStringList &css, const QTextCharFormat &f) {
   if (const double size = authoredPointSize(f); size > 0 && std::isfinite(size))
     css << "font-size:" + QString::number(size, 'f', QLocale::FloatingPointShortest) + "pt";
 }
-inline void appendColors(QStringList &css, const QTextCharFormat &f) {
+inline void appendColors(QStringList &css, const QTextCharFormat &f, bool foreground = true) {
   if (f.background().style() != Qt::NoBrush)
     css << "background-color:" + f.background().color().name();
-  if (f.foreground().style() != Qt::NoBrush)
+  if (foreground && f.foreground().style() != Qt::NoBrush)
     css << "color:" + f.foreground().color().name();
 }
 inline QString styleSpan(const QStringList &css, const QString &content) {
   return css.isEmpty() ? content : "<span style=\"" + css.join(';') + "\">" + content + "</span>";
 }
-inline QStringList formulaCss(const QTextCharFormat &f) {
+// Code and math keep their own font and geometry. Only copy authored
+// decorations from the wrapper or from the object being edited.
+inline QTextCharFormat inlineDecorations(const QTextCharFormat &from, bool display = false) {
+  QTextCharFormat style;
+  if (from.foreground().style() != Qt::NoBrush) style.setForeground(from.foreground());
+  if (from.background().style() != Qt::NoBrush) style.setBackground(from.background());
+  if (!display && from.fontUnderline()) style.setFontUnderline(true);
+  return style;
+}
+inline QStringList inlineCss(const QTextCharFormat &f) {
   QStringList css;
-  appendPointSize(css, f);
-  appendColors(css, f);
+  if (FormulaMeta::isFormula(f) || !f.fontFixedPitch()) appendPointSize(css, f);
+  if (f.fontUnderline()) css << "text-decoration:underline";
+  appendColors(css, f, !f.fontFixedPitch());
   return css;
 }
 inline QString headingTitle(const QTextBlock &block) {
@@ -781,6 +794,9 @@ inline QTextCharFormat textFormat(QTextCharFormat f) {
 inline bool supportsScriptFont(const QTextCharFormat &f) {
   return !f.isImageFormat() && !f.fontFixedPitch() &&
          textFormat(f).objectType() == QTextFormat::NoObject;
+}
+inline bool inlineObject(const QTextCharFormat &f) {
+  return (f.fontFixedPitch() && !f.isImageFormat()) || FormulaMeta::isFormula(f);
 }
 inline bool special(const QTextCharFormat &f) {
   return f.isAnchor() || !supportsScriptFont(f);
@@ -1430,13 +1446,19 @@ inline void read(QTextDocument *doc, QString source,
     while (!(run = doc->find(token, run)).isNull()) {
       const auto tag = run.selectedText();
       const int index = tag.mid(cssToken.size()).chopped(cssToken.size()).toInt();
+      const auto wrapper = run.charFormat();
       run.removeSelectedText();
       auto close = doc->find(tag, run);
       if (close.isNull() || close.block() != run.block())
         continue;
       close.removeSelectedText();
       run.setPosition(close.position(), QTextCursor::KeepAnchor);
-      if (run.hasSelection() && !code(run.block()) && !run.charFormat().fontFixedPitch()) {
+      if (run.hasSelection() && !code(run.block()) && extra.value(index).isNull() &&
+          run.charFormat().fontFixedPitch()) {
+        auto decoration = inlineDecorations(wrapper);
+        decoration.clearForeground();
+        run.mergeCharFormat(decoration);
+      } else if (run.hasSelection() && !code(run.block()) && !run.charFormat().fontFixedPitch()) {
         QTextCharFormat style;
         auto css = extra.value(index);
         // The displayed family may differ between adjacent CJK and Latin
@@ -2016,7 +2038,7 @@ inline QString write(QTextDocument *doc, bool pure = false, bool inCell = false)
       } else if (f.isImageFormat() && f.hasProperty(FormulaMeta::Source)) {
         value = formulaText(f, b, inCell);
         if (!pure)
-          css = formulaCss(f);
+          css = inlineCss(f);
         value = value.repeated(frag.length());
       } else if (f.isImageFormat()) {
         auto img = f.toImageFormat();
@@ -2137,7 +2159,8 @@ inline QString write(QTextDocument *doc, bool pure = false, bool inCell = false)
         }
         // The Qt writer can absorb an adjacent link or a styled space into
         // a code span. Export the complete run, including its script changes.
-        if (f.fontFixedPitch() && !f.isAnchor() && !QTextCursor(b).currentTable()) {
+        if (f.fontFixedPitch() && !f.isAnchor() &&
+            (!QTextCursor(b).currentTable() || (!pure && !inlineCss(f).isEmpty()))) {
           auto literal = frag.text();
           auto next = it;
           while (!(++next).atEnd()) {
@@ -2155,7 +2178,10 @@ inline QString write(QTextDocument *doc, bool pure = false, bool inCell = false)
           if (literal.startsWith('`') || literal.endsWith('`') ||
               (literal.startsWith(' ') && literal.endsWith(' ') && literal.count(' ') != literal.size()))
             literal = ' ' + literal + ' ';
+          if (QTextCursor(b).currentTable()) literal.replace('|', "\\|");
           value = fence + literal + fence;
+          // Keep each code fence intact, even beside matching prose CSS.
+          if (!pure) value = styleSpan(inlineCss(f), value);
         }
         // Qt's Markdown writer consults the installed font face. A font with
         // no bold or italic face must not erase the requested emphasis.
