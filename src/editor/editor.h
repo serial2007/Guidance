@@ -520,7 +520,6 @@ private:
   int wheelDelta = 0;
   qreal pinchAccumulator = 0.0;
   QPointer<QWidget> middleZoomView;
-  QCursor beforeMiddleZoom;
   qreal middleZoomY = 0;
   QWidget *navPane = new QWidget;
   QWidget *searchPane = nullptr;
@@ -1236,7 +1235,6 @@ private:
         return false;
       middleZoomView = view;
       middleZoomY = mouse->globalPosition().y();
-      beforeMiddleZoom = view->cursor();
       view->setCursor(Qt::SizeVerCursor);
       office->showLinkLocation({});
       return true;
@@ -1266,7 +1264,8 @@ private:
       return false;
     }
     middleZoomView.clear();
-    view->setCursor(beforeMiddleZoom);
+    // Zoom can move the original link or grip out from under the pointer.
+    EditorInput::textPointer(view);
     return release;
   }
   void applyPinchDelta(qreal delta) {
@@ -5698,16 +5697,26 @@ private:
     return true;
   }
   bool eventFilter(QObject *object, QEvent *event) override {
+    const auto type = event->type();
+    if ((type == QEvent::InputMethod ||
+         (type == QEvent::KeyPress && static_cast<QKeyEvent *>(event)->key() != Qt::Key_Control)) &&
+        (object == page || object == source || (formulaPanel && object == formulaPanel->input)) &&
+        !QApplication::mouseButtons())
+      EditorInput::textPointer(static_cast<QAbstractScrollArea *>(object)->viewport());
     if (object == page->viewport() && grammarCheck && !loading && !inSource() &&
         (event->type() == QEvent::Show || event->type() == QEvent::Resize))
       grammarViewportTimer.start();
     if (object == folderPane &&
         (event->type() == QEvent::ShowToParent || event->type() == QEvent::HideToParent))
       updateDocumentFrame();
-    if ((object == page->viewport() || object == source->viewport() ||
-         (formulaPanel && object == formulaPanel->input->viewport())) &&
-        middleZoom(static_cast<QWidget *>(object), event))
-      return true;
+    if (object == page->viewport() || object == source->viewport() ||
+        (formulaPanel && object == formulaPanel->input->viewport())) {
+      auto *view = static_cast<QWidget *>(object);
+      if (middleZoom(view, event))
+        return true;
+      if (type == QEvent::Wheel && !static_cast<QWheelEvent *>(event)->buttons())
+        EditorInput::textPointer(view);
+    }
     if (object == page->viewport() || object == source->viewport()) {
       if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick) {
         const auto *mouse = static_cast<QMouseEvent *>(event);

@@ -93,6 +93,12 @@ int run(int argc, char **argv) {
   check(hover(pos,{})==Qt::PointingHandCursor && hover(link,{})==Qt::PointingHandCursor,
         "images and links share the plain hover cursor");
   auto *view=src->viewport();
+  QTest::keyClick(src,Qt::Key_Right);
+  check(view->cursor().shape()==Qt::IBeamCursor,"keyboard editing kept the source link pointer");
+  check(hover(link,{})==Qt::PointingHandCursor,"hover before middle drag");
+  QTest::mousePress(view,Qt::MiddleButton,{},link);
+  QTest::mouseRelease(view,Qt::MiddleButton,{},blank);
+  check(view->cursor().shape()==Qt::IBeamCursor,"middle release restored a stale link pointer");
   const auto end=position(17);
   QTest::mousePress(view,Qt::LeftButton,{},pos);
   QMouseEvent drag(QEvent::MouseMove,end,view->mapToGlobal(end),Qt::NoButton,Qt::LeftButton,{});

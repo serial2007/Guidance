@@ -75,15 +75,22 @@ inline bool emptyPaste(const QTextDocument &fragment) {
          !block.boolProperty(BlockMeta::LegacyEmpty) && !block.boolProperty(BlockMeta::CollapsedEmpty) &&
          !block.boolProperty(BlockMeta::HardBreak) && !initial.isAnchor() && initial.anchorNames().isEmpty();
 }
+// A hover cursor describes a hit in the current layout. Keyboard input,
+// scrolling and the end of a gesture can invalidate it without a mouse move.
+inline void textPointer(QWidget *view) {
+  if (view->cursor().shape() != Qt::IBeamCursor)
+    view->setCursor(Qt::IBeamCursor);
+}
 constexpr bool clickDistance(qreal distance) { return distance >= 0 && distance < 3; }
 static_assert(clickDistance(0) && clickDistance(2.99) && !clickDistance(3) && !clickDistance(30));
 }
 
 template <typename Edit>
 void restartTextSelection(Edit *edit, const QMouseEvent *event) {
-  if (event->button() != Qt::LeftButton || event->modifiers().testFlag(Qt::ShiftModifier))
+  if (event->button() != Qt::LeftButton)
     return;
-  if (!edit->textCursor().hasSelection())
+  EditorInput::textPointer(edit->viewport());
+  if (event->modifiers().testFlag(Qt::ShiftModifier) || !edit->textCursor().hasSelection())
     return;
   // Disarm Qt's text drag before the native press sets the new selection anchor.
   const auto keep = keepTextView(edit);
@@ -3281,6 +3288,7 @@ public:
     codeGutter = longestFence = 0;
     imageFiles.reset();
     dragMode = None;
+    EditorInput::textPointer(viewport());
     clearImageSelection();
     pressedTask = {};
     dragTable = nullptr;
@@ -3307,6 +3315,8 @@ public:
     pressedImage = {};
     if (selectedImage >= 0) {
       selectedImage = -1;
+      if (dragMode == None)
+        EditorInput::textPointer(viewport());
       viewport()->update();
     }
   }
@@ -6388,6 +6398,8 @@ public:
     if (!pressedImage.isNull() && event->buttons().testFlag(Qt::LeftButton) &&
         !EditorInput::clickDistance((pos - dragStartPos).manhattanLength()))
       pressedImage = {};
+    if (dragMode != None && !event->buttons().testFlag(Qt::LeftButton))
+      finishResize();
     if (dragMode == ImageResize) {
       resizeImageTo(pos);
       event->accept();
@@ -6427,14 +6439,13 @@ public:
     QTextTable *table = nullptr;
     int index = 0;
     bool horizontal = false;
-    if (tableBoundaryAt(pos, &table, &index, &horizontal)) {
+    if (!event->buttons() && tableBoundaryAt(pos, &table, &index, &horizontal)) {
       viewport()->setCursor(horizontal ? Qt::SplitVCursor
                                        : Qt::SplitHCursor);
       event->accept();
       return;
     }
-    if (viewport()->cursor().shape() != Qt::IBeamCursor)
-      viewport()->setCursor(Qt::IBeamCursor);
+    EditorInput::textPointer(viewport());
     if (event->buttons() & Qt::LeftButton) {
       const QPoint adjusted = textHitPoint(pos);
       if (adjusted != pos) {
@@ -6446,13 +6457,20 @@ public:
     QTextEdit::mouseMoveEvent(event);
   }
   bool eventFilter(QObject *watched, QEvent *event) override {
-    if (watched == viewport() && event->type() == QEvent::Leave &&
-        dragMode == None)
-      viewport()->setCursor(Qt::IBeamCursor);
+    if (watched == viewport()) {
+      const auto type = event->type();
+      if (type == QEvent::UngrabMouse || type == QEvent::WindowDeactivate || type == QEvent::Hide)
+        finishResize();
+      if (dragMode == None && type == QEvent::Leave)
+        EditorInput::textPointer(viewport());
+    }
     if (watched == this) {
       const auto type = event->type();
-      if (type == QEvent::ReadOnlyChange)
+      if (type == QEvent::ReadOnlyChange) {
+        finishResize();
         clearImageSelection();
+        EditorInput::textPointer(viewport());
+      }
       if (type == QEvent::FocusOut && !caretBounds.isEmpty())
         viewport()->update(Rendering::canvasDamage(caretBounds));
       if (type == QEvent::FocusIn && cursorWidth() > 1)
@@ -6460,8 +6478,8 @@ public:
       if ((type == QEvent::KeyPress || type == QEvent::KeyRelease) &&
           static_cast<QKeyEvent *>(event)->key() == Qt::Key_Control && dragMode == None)
         linkCursor(viewport()->mapFromGlobal(QCursor::pos()), type == QEvent::KeyPress);
-      if (type == QEvent::FocusOut && viewport()->cursor().shape() == Qt::PointingHandCursor)
-        viewport()->setCursor(Qt::IBeamCursor);
+      if (type == QEvent::FocusOut && dragMode == None)
+        EditorInput::textPointer(viewport());
       if (type == QEvent::MouseButtonPress) {
         auto *mouse = static_cast<QMouseEvent *>(event);
         if (mouse->button() == Qt::LeftButton &&
@@ -6505,6 +6523,28 @@ public:
     }
     return QTextEdit::eventFilter(watched, event);
   }
+  // A popup or window switch can take the mouse grab before release.
+  // Finish the same undo group and disarm resizing on every exit.
+  void finishResize() {
+    if (dragMode == None)
+      return;
+    const bool wasTableResize = dragMode == TableResize;
+    history.setResizing(false);
+    dragMode = None;
+    dragTable = nullptr;
+    dragTableHorizontal = false;
+    dragStartWidths.clear();
+    dragImagePos = -1;
+    EditorInput::textPointer(viewport());
+    // The visible leaf already fitted the edited grid. A global reflow
+    // here would fit neighbouring tables into the logical document.
+    if (wasTableResize && surface.windowed()) {
+      surface.reproject();
+      viewport()->update();
+    } else {
+      reflowLayout();
+    }
+  }
   void mouseReleaseEvent(QMouseEvent *event) override {
     if (event->button() == Qt::LeftButton && pressedTask.isValid()) {
       const auto block = std::exchange(pressedTask, {});
@@ -6525,24 +6565,8 @@ public:
       event->accept();
       return;
     }
-    if (dragMode != None) {
-      const bool wasImageResize = dragMode == ImageResize;
-      const bool wasTableResize = dragMode == TableResize;
-      history.setResizing(false);
-      dragMode = None;
-      dragTable = nullptr;
-      dragTableHorizontal = false;
-      dragStartWidths.clear();
-      dragImagePos = -1;
-      viewport()->setCursor(Qt::IBeamCursor);
-      // The visible leaf already fitted the edited grid. A global reflow
-      // here would fit neighbouring tables into the logical document.
-      if (wasTableResize && surface.windowed()) {
-        surface.reproject();
-        viewport()->update();
-      } else if (wasImageResize || wasTableResize) {
-        reflowLayout();
-      }
+    if (event->button() == Qt::LeftButton && dragMode != None) {
+      finishResize();
       event->accept();
       return;
     }

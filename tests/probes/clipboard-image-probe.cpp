@@ -399,13 +399,24 @@ int run(int argc,char**argv){
     req(selection==QString(QChar::ObjectReplacementCharacter),"first corner drag selects image");
     req(selectAcross()==selection,"drag-selected image is not armed for resizing");
     QTest::mouseClick(view,Qt::LeftButton,Qt::NoModifier,rect.center());
+    req(hoverEdge()==Qt::SizeFDiagCursor,"hover before keyboard deselection");
     QTest::keyClick(page,Qt::Key_Right);
+    req(view->cursor().shape()==Qt::IBeamCursor,"deselection left the resize cursor over text");
     req(selectAcross()==selection,"keyboard deselection clears handles");
     ed->setReadOnly(true);
     req(selectAcross()==selection,"first drag matches read-only selection");
     ed->setReadOnly(false);
     QTest::mouseClick(view,Qt::LeftButton,Qt::NoModifier,rect.center());
     req(hoverEdge()==Qt::SizeFDiagCursor,"clicked image exposes corner grip");
+    QTest::mousePress(view,Qt::LeftButton,{},edge);
+    QEvent lostGrab(QEvent::UngrabMouse);
+    QApplication::sendEvent(view,&lostGrab);
+    req(view->cursor().shape()==Qt::IBeamCursor,"lost grab kept the image resize cursor");
+    QTest::mouseMove(view,edge+QPoint(25,0));
+    QTest::mouseRelease(view,Qt::LeftButton,{},edge+QPoint(25,0));
+    req(box()==rect,"lost grab continued resizing the image");
+    QTest::mouseClick(view,Qt::LeftButton,{},rect.center());
+    req(hoverEdge()==Qt::SizeFDiagCursor,"can resize again after an interrupted drag");
     {
       LayoutTrace::Sample trace;
       QScopedValueRollback<LayoutTrace::Sample *> guard(LayoutTrace::current, &trace);

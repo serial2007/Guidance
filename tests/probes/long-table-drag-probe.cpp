@@ -101,6 +101,17 @@ static void exercise(QApplication &app, double zoom) {
       const QPoint start(initial[1], rowY());
       hover(start);
       check(view->cursor().shape() == Qt::SplitHCursor, "painted divider has no resize cursor");
+      QTest::keyClick(page, Qt::Key_Left);
+      check(view->cursor().shape() == Qt::IBeamCursor, "keyboard editing kept the divider cursor");
+      editor->setEditingCursor(target);
+      hover(start);
+      QInputMethodEvent compose("zhong", {});
+      QApplication::sendEvent(page, &compose);
+      check(view->cursor().shape() == Qt::IBeamCursor, "IME kept the divider cursor");
+      QInputMethodEvent cancel;
+      QApplication::sendEvent(page, &cancel);
+      flush();
+      hover(start);
       expected = initial;
       auto step = [&](const char *label, int dx, auto operation) {
         LayoutTrace::Sample work;
