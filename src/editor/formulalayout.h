@@ -3,17 +3,6 @@
 #include <cmath>
 
 namespace FormulaLayout {
-inline bool formulaOnlyLine(const QTextBlock &block, const QTextLine &line) {
-  if (!line.isValid() || !line.textLength())
-    return false;
-  const auto *doc = block.document();
-  const int first = block.position() + line.textStart();
-  for (int pos = first; pos < first + line.textLength(); ++pos)
-    if (doc->characterAt(pos) != QChar::ObjectReplacementCharacter)
-      return false;
-  return true;
-}
-
 // The caller owns the layout scope: a projected leaf, an ordinary document,
 // or an independent full export. Never reach into the active editor here.
 inline void align(QTextDocument *doc, const QPaintDevice *device = nullptr) {
@@ -181,7 +170,7 @@ inline void align(QTextDocument *doc, const QPaintDevice *device = nullptr) {
             maxDescent <= blockDescent + eps) {
           baseline = blockAscent;
           if (blockLayout && lineIt.key() < blockLayout->lineCount() &&
-              formulaOnlyLine(b, blockLayout->lineAt(lineIt.key())))
+              FormulaMeta::formulaOnlyLine(b, blockLayout->lineAt(lineIt.key())))
             extraBottom = qCeil(blockAscent + blockDescent) - baseline - maxDescent;
         } else {
           // Qt rounds inline image heights to whole pixels when it

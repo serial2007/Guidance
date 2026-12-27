@@ -1739,7 +1739,6 @@ public:
         brush.setProperty(key, source.property(key));
     if (source.isAnchor()) {
       brush.clearForeground();
-      brush.clearBackground();
       brush.clearProperty(QTextFormat::TextUnderlineColor);
       brush.clearProperty(WebMeta::LocalColors);
     }

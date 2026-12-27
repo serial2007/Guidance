@@ -88,6 +88,8 @@ int run(int argc, char **argv) {
     QTextCursor all(doc);
     all.select(QTextCursor::Document);
     QTextCharFormat pen;
+    // Isolate the stroke from Windows subpixel fringes on the glyphs.
+    pen.setForeground(page->palette().base());
     pen.setUnderlineColor(Qt::red);
     all.mergeCharFormat(pen);
   }
@@ -124,6 +126,91 @@ int run(int argc, char **argv) {
     if (editor->currentMarkdown() != mixed || page->history.canUndo() ||
         doc->find("时").charFormat().fontWeight() != QFont::Bold)
       qFatal("display changed authored weight, source or history");
+  }
+  // All three decorations on one run must be independent. No native
+  // duplicate, and no change of weight when the fallback face changes.
+  {
+    QScopedValueRollback<bool> guard(page->history.automatic, true);
+    QTextCursor all(doc);
+    all.select(QTextCursor::Document);
+    QTextCharFormat marks;
+    marks.setFontOverline(true);
+    marks.setFontStrikeOut(true);
+    marks.setForeground(Qt::blue);
+    all.mergeCharFormat(marks);
+  }
+  for (int width : {1150, 970}) {
+    window.resize(width, 760);
+    app.processEvents();
+    Rendering::Viewpoint testView(*page);
+    const auto view = testView.prepare();
+    const auto *layout = doc->begin().layout();
+    const auto weight = TextDecoration::thickness(QFontInfo(doc->find("ABC").charFormat().font()).pixelSize(),
+                                                  page->viewport()->devicePixelRatioF());
+    if (view.decorations.size() != 3*layout->lineCount())
+      qFatal("expected three continuous decorations per wrapped row, got %d for %d rows",
+             int(view.decorations.size()), layout->lineCount());
+    int red = 0, blue = 0;
+    for (const auto &rule : view.decorations) {
+      if (qAbs(rule.weight-weight) > .01) qFatal("mixed-script decoration thickness");
+      red += rule.ink == Qt::red;
+      blue += rule.ink == Qt::blue;
+    }
+    if (red != layout->lineCount() || blue != 2*red) qFatal("decoration ink");
+    for (const auto &r : layout->formats())
+      if (r.format.hasProperty(TextDecoration::Ink) &&
+          (!r.format.hasProperty(QTextFormat::FontStrikeOut) || r.format.fontStrikeOut() ||
+           !r.format.hasProperty(QTextFormat::FontOverline) || r.format.fontOverline()))
+        qFatal("native decorations still active");
+  }
+  // A single highlighter stroke crosses Latin, mixed and Han-only
+  // lines. The paper band should follow the baseline, not the faces Qt
+  // happened to shape on each side of a soft wrap.
+  const QString shaded = "<span style=\"font-size:24pt;background-color:#ffe0b2\">Resource Allocation " +
+      QStringLiteral("中文排版").repeated(16) + "ABC 时间</span>结束";
+  editor->load(shaded, {});
+  page->clearFocus();
+  for (int width : {1030, 871}) {
+    window.resize(width, 760);
+    app.processEvents();
+    const auto shot = page->viewport()->grab().toImage();
+    const auto scale = shot.devicePixelRatioF();
+    const auto block = page->document()->begin();
+    const auto origin = page->document()->documentLayout()->blockBoundingRect(block).topLeft() -
+                        page->documentOffset();
+    const auto *layout = block.layout();
+    const auto end = page->document()->find("结束").selectionStart()-block.position();
+    const auto last = layout->lineForTextPosition(end-1).lineNumber();
+    if (last < 2) qFatal("expected a wrapped highlight");
+    const auto paper = QColor("#ffe0b2");
+    int reference = 0;
+    for (int i = 0; i <= last; ++i) {
+      const auto line = layout->lineAt(i);
+      const int start = line.textStart();
+      const int stop = qMin(end, start + line.textLength());
+      const int left = qCeil((origin.x()+line.cursorToX(start))*scale)+2;
+      const int right = qFloor((origin.x()+line.cursorToX(stop))*scale)-2;
+      const int mid = qRound((origin.y()+line.y()+line.height()/2)*scale);
+      if (left < 0 || right <= left || right >= shot.width() || mid <= 0 || mid >= shot.height())
+        qFatal("highlight outside viewport");
+      auto filled = [&](int y) {
+        int count = 0;
+        for (int x = left; x < right; ++x)
+          count += shot.pixelColor(x,y) == paper;
+        return count > (right-left)/5;
+      };
+      int top = mid, bottom = mid;
+      while (top > 0 && filled(top-1)) --top;
+      while (bottom < shot.height() && filled(bottom)) ++bottom;
+      if (!i) reference = bottom-top;
+      if (bottom-top < line.height()*scale - 2 || qAbs(bottom-top-reference) > 1)
+        qFatal("wrapped highlight line %d: %d pixels vs %d at %g", i, bottom-top, reference, scale);
+      if (i == last && stop < start+line.textLength() &&
+          shot.pixelColor(right+qCeil(5*scale), mid) == paper)
+        qFatal("highlight extended into unmarked text");
+    }
+    if (editor->currentMarkdown() != shaded || page->history.canUndo())
+      qFatal("highlight changed Markdown or undo history");
   }
   return 0;
 }

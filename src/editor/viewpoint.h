@@ -63,7 +63,7 @@ public:
       QPointF origin = bounds.topLeft();
     };
     struct Shade { QRectF bounds; QBrush brush; };
-    struct Underline {
+    struct Decoration {
       QLineF line;
       qreal weight;
       QColor ink;
@@ -77,8 +77,8 @@ public:
       BlockRange blocks{};
       Logical::Endpoints selection{};
       QVector<Row> rows;
-      QVector<Underline> underlines;
-      QVector<Shade> codeShades;
+      QVector<Decoration> decorations;
+      QVector<Shade> shades;
     };
     // Only prepare() can issue a snapshot. Copies keep both the immutable
     // boxes and their identity alive, even after another frame is published.
@@ -90,8 +90,8 @@ public:
     const BlockRange &blocks = data->blocks;
     const Logical::Endpoints &selection = data->selection;
     const QVector<Row> &rows = data->rows;
-    const QVector<Underline> &underlines = data->underlines;
-    const QVector<Shade> &codeShades = data->codeShades;
+    const QVector<Decoration> &decorations = data->decorations;
+    const QVector<Shade> &shades = data->shades;
     QRectF clip() const { return viewport.translated(offset); }
     const Row *row(int n) const {
       const auto it = std::lower_bound(rows.cbegin(), rows.cend(), n,
@@ -1123,7 +1123,6 @@ private:
     if (FormulaMeta::isFormula(format)) {
       if (format.foreground().style() != Qt::NoBrush)
         result.setForeground(format.foreground().color());
-      if (format.fontUnderline()) result.setFontUnderline(true);
       result.setProperty(FormulaMeta::Source, format.stringProperty(FormulaMeta::Source));
       result.setProperty(FormulaMeta::Display, format.boolProperty(FormulaMeta::Display));
       for (const int key : {FormulaMeta::FontSize, FormulaMeta::HeightAt10, FormulaMeta::DescentFraction,
@@ -1133,20 +1132,55 @@ private:
     }
     return result;
   }
-  void collectUnderlines(Frame::Data &frame, const QTextBlock &block, const QRectF &box) const {
+  void collectDecorations(Frame::Data &frame, const QTextBlock &block, const QRectF &box) const {
     const auto *layout = block.layout();
+    // Keep a separate join point for each rule when several are active.
+    int underline = -1, strike = -1, overline = -1;
     for (const auto &range : layout->formats()) {
-      if (!range.format.hasProperty(TextUnderline::Ink)) continue;
+      if (!range.format.hasProperty(TextDecoration::Ink)) continue;
       int from = range.start;
       const int end = from+range.length;
       const auto initial = layout->lineForTextPosition(from);
       if (!initial.isValid()) continue;
-      auto color = range.format.property(TextUnderline::Ink).value<QColor>();
+      auto color = range.format.property(TextDecoration::Ink).value<QColor>();
       if (!color.isValid()) color = area().palette().text().color();
+      const auto underInk = range.format.underlineColor().isValid() ? range.format.underlineColor() : color;
+      auto append = [&](int &index, const QRectF &rect, TextDecoration::Stroke stroke, QColor ink) {
+        const auto [y, weight] = stroke;
+        // Join touching runs before rasterization. Two fractional end caps
+        // painted separately leave a seam even when their coordinates meet.
+        if (index >= 0) {
+          auto &last = frame.decorations[index];
+          if (last.ink == ink && last.weight == weight && qAbs(last.line.y1()-y) < 1./64 &&
+              rect.left() <= last.line.x2() && rect.right() >= last.line.x1()) {
+            last.line.setLine(qMin(last.line.x1(), rect.left()), y, qMax(last.line.x2(), rect.right()), y);
+            return;
+          }
+        }
+        index = frame.decorations.size();
+        frame.decorations.append({QLineF(rect.left(),y,rect.right(),y), weight, ink});
+      };
       for (int i = initial.lineNumber(); i < layout->lineCount() && from < end; ++i) {
         const auto line = layout->lineAt(i);
         const int to = qMin(end, line.textStart()+line.textLength());
         if (to <= from) continue;
+        // A formula occupies a real advance but contributes no glyph run.
+        // Join its exact cursor edges to the neighboring text before painting.
+        if (block.document()->characterAt(block.position()+from) == QChar::ObjectReplacementCharacter) {
+          QTextCursor at(block);
+          at.setPosition(block.position()+from);
+          const auto object = lineBox(at, to-from);
+          at.setPosition(at.position()+1, QTextCursor::KeepAnchor);
+          const auto image = displayFormat(at).toImageFormat();
+          if (object.number >= 0 && FormulaMeta::isFormula(image)) {
+            const auto rect = object.bounds.translated(frame.offset);
+            const auto stroke = TextDecoration::formulaStroke(block, line, from, image, displayFont(),
+                                                             rect.top(), object.ascent, dpr);
+            append(underline, rect, stroke, underInk);
+          }
+          from = to;
+          continue;
+        }
         // Glyph positions include fallback fonts, visual bidi order and
         // justified advances. Keep fractions until the rasterizer runs.
         const auto runs = line.glyphRuns(from, to-from);
@@ -1156,23 +1190,76 @@ private:
           if (!raw.isValid() || rect.width() <= 0) continue;
           const auto em = raw.pixelSize();
           if (!(em > 0) || !std::isfinite(em)) continue;
-          const qreal weight = TextUnderline::thickness(em, dpr);
           const auto positions = run.positions();
           const qreal baseline = positions.isEmpty() ? line.y()+line.ascent() : positions.first().y();
-          const qreal y = box.top()+baseline+qMax(weight, em/12);
-          // Join touching runs before rasterization. Two fractional end caps
-          // painted separately leave a seam even when their coordinates meet.
-          if (!frame.underlines.isEmpty()) {
-            auto &last = frame.underlines.last();
-            if (last.ink == color && last.weight == weight && last.line.y1() == y &&
-                rect.left() <= last.line.x2() && rect.right() >= last.line.x1()) {
-              last.line.setLine(qMin(last.line.x1(), rect.left()), y, qMax(last.line.x2(), rect.right()), y);
-              continue;
-            }
-          }
-          frame.underlines.append({QLineF(rect.left(),y,rect.right(),y), weight, color});
+          const auto base = box.top()+baseline;
+          const auto rule = TextDecoration::stroke(base, em, dpr);
+          if (range.format.hasProperty(QTextFormat::TextUnderlineStyle))
+            append(underline, rect, rule, underInk);
+          if (range.format.hasProperty(QTextFormat::FontStrikeOut))
+            append(strike, rect, {base-em/3, rule.weight}, color);
+          if (range.format.hasProperty(QTextFormat::FontOverline))
+            append(overline, rect, {base-em*.9, rule.weight}, color);
         }
         from = to;
+      }
+    }
+  }
+  // Qt sizes each character background from the faces used on that
+  // visual line. A continuous highlight needs the same space above and
+  // below every baseline, including lines with no Latin glyphs.
+  void collectHighlights(Frame::Data &frame, const QTextBlock &block, const QRectF &box) const {
+    const auto *layout = block.layout();
+    if (layout->lineCount() < 2 || Markdown::code(block)) return;
+    const int preedit = layout->preeditAreaPosition();
+    const int extra = layout->preeditAreaText().size();
+    const auto position = [&](int p) {
+      return p + (preedit >= 0 && p > preedit ? extra : 0);
+    };
+    const auto clip = frame.viewport.translated(frame.offset);
+    for (auto it = block.begin(); !it.atEnd();) {
+      const auto part = it.fragment();
+      ++it;
+      const auto format = part.charFormat();
+      const auto brush = format.background();
+      // Paint under the native fill only when a second coat is identical.
+      if (format.isImageFormat() || brush.style() != Qt::SolidPattern || !brush.isOpaque()) continue;
+      const int from = position(part.position()-block.position());
+      int end = part.position()+part.length();
+      while (!it.atEnd()) {
+        const auto next = it.fragment();
+        const auto f = next.charFormat();
+        if (f.isImageFormat() || f.background() != brush ||
+            Markdown::authoredPointSize(f) != Markdown::authoredPointSize(format)) break;
+        end += next.length();
+        ++it;
+      }
+      const int to = position(end-block.position());
+      const auto first = layout->lineForTextPosition(from);
+      const auto last = layout->lineForTextPosition(to-1);
+      if (!first.isValid() || !last.isValid() || first.lineNumber() == last.lineNumber()) continue;
+      qreal above = 0, below = 0;
+      for (int i = first.lineNumber(); i <= last.lineNumber(); ++i) {
+        const auto line = layout->lineAt(i);
+        above = qMax(above, line.ascent());
+        below = qMax(below, line.height()-line.ascent());
+      }
+      for (int i = first.lineNumber(); i <= last.lineNumber(); ++i) {
+        const auto line = layout->lineAt(i);
+        const auto baseline = box.top()+line.y()+line.ascent();
+        const auto top = qFloor(baseline-above), bottom = qCeil(baseline+below);
+        if (bottom <= clip.top() || top > clip.bottom()) continue;
+        // Leave full-height rows entirely to Qt. Only shorter rows need
+        // extra coverage, and only for the advances actually highlighted.
+        if (line.ascent() == above && line.height()-line.ascent() == below) continue;
+        const int a = qMax(from, line.textStart());
+        const int z = qMin(to, line.textStart()+line.textLength());
+        // A logical range may be disjoint on a bidirectional line.
+        for (const auto &run : line.glyphRuns(a, z-a)) {
+          const auto ink = run.boundingRect().translated(box.topLeft());
+          if (ink.width() > 0)
+            frame.shades.append({QRectF(ink.left(), top, ink.width(), bottom-top), brush});
+        }
       }
     }
   }
@@ -1190,7 +1277,8 @@ private:
       if (!Band{rect.top(), rect.bottom()}.intersects({clip.top(), clip.bottom()}))
         continue;
       frame.rows.append({n, rect});
-      collectUnderlines(frame, b, rect);
+      collectHighlights(frame, b, rect);
+      collectDecorations(frame, b, rect);
       // Code joins are frame data. Only inspect the neighbouring block's
       // semantic identity at an edge, never request its offscreen layout.
       if (Markdown::code(b)) {
@@ -1204,7 +1292,7 @@ private:
             const auto right = adjacent ? qMin(ink.right(), previousInk.right()) : ink.right();
             const auto top = adjacent ? previousInk.center().y() : qMax(clip.top(), rect.top());
             const QRectF join(left, top, right-left, ink.center().y()-top);
-            if (join.isValid()) frame.codeShades.append({join, brush});
+            if (join.isValid()) frame.shades.append({join, brush});
           }
           previousInk = ink;
           previousRow = n;
@@ -1219,7 +1307,7 @@ private:
       if (Markdown::sameCodeBlock(b, b.next()) && b.next().blockFormat().background() == brush) {
         const auto y = previousInk.center().y();
         const QRectF tail(previousInk.left(), y, previousInk.width(), clip.bottom()-y);
-        if (tail.isValid()) frame.codeShades.append({tail, brush});
+        if (tail.isValid()) frame.shades.append({tail, brush});
       }
     }
   }
@@ -1310,7 +1398,8 @@ static_assert(!std::is_default_constructible_v<Viewpoint::Frame> &&
               !std::is_copy_assignable_v<Viewpoint::Frame> &&
               !std::is_assignable_v<decltype((std::declval<Viewpoint::Frame &>().rows[0].number)), int> &&
               !std::is_assignable_v<decltype((std::declval<Viewpoint::Frame &>().blocks.end)), int> &&
-              !std::is_assignable_v<decltype((std::declval<Viewpoint::Frame &>().underlines[0].ink)), QColor> &&
+              !std::is_assignable_v<decltype((std::declval<Viewpoint::Frame &>().shades[0].brush)), QBrush> &&
+              !std::is_assignable_v<decltype((std::declval<Viewpoint::Frame &>().decorations[0].ink)), QColor> &&
               !std::is_assignable_v<decltype((std::declval<Viewpoint::Frame &>().offset)), QPoint>,
               "Only Viewpoint can publish a frame and its immutable geometry");
 // Qt 原语只能在此适配层调用。正文、源码、注音、公式各有自己的窗口，

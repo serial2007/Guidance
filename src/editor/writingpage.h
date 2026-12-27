@@ -1732,7 +1732,7 @@ public:
       // Finish the same display layout used by reflow before the first paint,
       // including cursor hit testing in earlier rows of the edited block.
       auto *layout = b.layout();
-      if (TextUnderline::prepare(b)) {
+      if (TextDecoration::prepare(b)) {
         doc->markContentsDirty(b.position(), b.length());
         doc->documentLayout()->blockBoundingRect(b);
         // setFormats also invalidates the separator. The successor may be
@@ -1909,7 +1909,7 @@ public:
           Justify::keepPunctuation(doc, b);
         }
         const bool changed = adjust(b);
-        if ((adjust == Justify::distribute && TextUnderline::prepare(b)) || changed) {
+        if ((adjust == Justify::distribute && TextDecoration::prepare(b)) || changed) {
           if (start < 0)
             start = b.position();
           end = b.position() + b.length();
@@ -5886,18 +5886,9 @@ public:
     const auto object = surface.lineBox(cursor, 1);
     if (object.number < 0) return {};
     QRectF frame(object.bounds.topLeft(), QSizeF(img.width(), img.height()));
-    if (img.hasProperty(FormulaMeta::InlinePadTop)) {
-      const auto line = cursor.block().layout()->lineAt(object.number);
-      const double h = img.doubleProperty(FormulaMeta::HeightAt10);
-      const double total = FormulaMeta::totalHeightAt10(img, h);
-      // Without text Qt reports half the image height as the ascent.
-      // The formula's top padding already encodes the text baseline.
-      if (line.isValid() && total > 0 && !FormulaLayout::formulaOnlyLine(cursor.block(), line)) {
-        const double baseline = img.doubleProperty(FormulaMeta::InlinePadTop) +
-                                h * (1 - img.doubleProperty(FormulaMeta::DescentFraction));
-        frame.translate(0, object.ascent - img.height() * baseline / total);
-      }
-    }
+    const auto line = cursor.block().layout()->lineAt(object.number);
+    if (line.isValid() && !FormulaMeta::formulaOnlyLine(cursor.block(), line))
+      frame.translate(0, object.ascent - FormulaMeta::baselineFromTop(img, object.ascent));
     return frame;
   }
   void drawFormulaVectorOverlay(QPainter &painter, const QRegion &dirty, const Rendering::viewpoint::Frame &view) {
@@ -5911,14 +5902,10 @@ public:
         const auto img = cf.toImageFormat();
         for (int pos = object.position; pos < object.position + object.length; ++pos) {
           const auto frame = displayedFormulaFrame(pos, img);
-          const auto stroke = cf.fontUnderline() ? TextUnderline::objectStroke(frame,
-              FormulaMeta::displayFontSize(cf, ZoomMeta::factor(doc)), painter.device()->devicePixelRatioF())
-              : QRectF();
-          if (!dirty.intersects(frame.united(stroke).toAlignedRect()))
+          if (!dirty.intersects(frame.toAlignedRect()))
             continue;
           const auto tex = cf.stringProperty(FormulaMeta::Source);
           const auto ink = Formula::inkColor(cf, palette());
-          if (!stroke.isEmpty()) painter.fillRect(stroke, ink);
           if (Formula::pending(doc, tex, cf.boolProperty(FormulaMeta::Display)) ||
               !Formula::paintFormulaVector(doc, cf, &painter, frame, ink)) {
             painter.save();
@@ -6123,8 +6110,8 @@ public:
     const bool customCaret = !caretBounds.isEmpty();
     const auto damage = Rendering::canvasDamage(event->region());
     surface.present(frame, [&] {
-      if (widthDependentBlocks)
-        MonoMetrics::codeUnderlay(viewport(), frame, damage);
+      if (!frame.shades.isEmpty())
+        MonoMetrics::drawUnderlay(viewport(), frame, damage);
       // Keep a single text canvas across caret, selection and focus changes.
       // Qt owns the transient preedit caret while the IME is composing.
       if (composing)
@@ -6153,16 +6140,16 @@ public:
     Rendering::compose(painter, damage,
         pass<Layer::Typography>([&](QPainter &p) {
           // Plain body text has no fixed-pitch CJK runs or horizontal
-          // rules to redraw. Keep the native caret clip for underlines and
+          // rules to redraw. Keep the native caret clip for decorations and
           // always construct selection geometry, even on plain paragraphs.
-          if (!frame.selection.ordered().empty() || !frame.underlines.isEmpty() ||
+          if (!frame.selection.ordered().empty() || !frame.decorations.isEmpty() ||
               !selectionIndex || !selectionIndex->current(document()) ||
               selectionIndex->any(Logical::Summary::Inline | Logical::Summary::NonBody))
             selected = MonoMetrics::centerVisible(this, p, frame, damage, nullptr, !customCaret);
-          if (!frame.underlines.isEmpty()) {
+          if (!frame.decorations.isEmpty()) {
             p.setRenderHint(QPainter::Antialiasing);
             p.translate(-frame.offset);
-            for (const auto &stroke : frame.underlines) {
+            for (const auto &stroke : frame.decorations) {
               p.setPen(QPen(stroke.ink, stroke.weight, Qt::SolidLine, Qt::FlatCap));
               p.drawLine(stroke.line);
             }

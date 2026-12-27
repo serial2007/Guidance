@@ -3,7 +3,7 @@
 #include "document/render.h"
 #include "editor/formatting.h"
 #include "editor/justify.h"
-#include "editor/textunderline.h"
+#include "editor/textdecoration.h"
 #include <numeric>
 
 namespace ExportLayout {
@@ -20,9 +20,16 @@ public:
       return;
     }
     const auto color = Formula::inkColor(f, Markdown::paperPalette());
-    if (f.fontUnderline())
-      p->fillRect(TextUnderline::objectStroke(rect, FormulaMeta::displayFontSize(f, ZoomMeta::factor(doc)),
-                                              p->device()->devicePixelRatioF()), color);
+    if (f.fontUnderline() && !f.boolProperty(FormulaMeta::Display)) {
+      const auto block = doc->findBlock(pos);
+      const int at = pos-block.position();
+      const auto line = block.layout()->lineForTextPosition(at);
+      if (line.isValid()) {
+        const auto stroke = TextDecoration::formulaStroke(block, line, at, f, doc->defaultFont(),
+            rect.top(), line.ascent(), p->device()->devicePixelRatioF());
+        p->fillRect(QRectF(rect.left(), stroke.y-stroke.weight/2, rect.width(), stroke.weight), color);
+      }
+    }
     const bool drawn = Formula::paintFormulaVector(doc, f, p, rect, color);
     const auto box = Formula::inkRect(f, rect);
     auto source = f.stringProperty(FormulaMeta::Source);

@@ -81,6 +81,46 @@ int run(int argc, char **argv) {
     check(f.foreground() == page->palette().link() && f.anchorHref()=="paper.md" && f.toolTip()=="note",
           "consistent link brush and destination across views");
   }
+  preferences().setValue("highlightColor", "#ffdd44");
+  editor->load("前 [甲beta乙](paper.md \"note\") 后", {});
+  auto checkLink = [&](bool marked) {
+    for (const auto *label : {"甲", "beta", "乙"}) {
+      const auto f = format(label);
+      check(f.anchorHref() == "paper.md" && f.toolTip() == "note" &&
+            f.foreground() == page->palette().link(), "partial edit preserves link identity and ink");
+      check(marked && QString(label) == "beta" ? f.background().color() == QColor("#ffdd44") :
+            f.background().style() == Qt::NoBrush, "highlight only the selected part of a link");
+    }
+  };
+  select("beta");
+  trigger("高亮");
+  checkLink(true);
+  page->undoWithCursor();
+  checkLink(false);
+  page->redoWithCursor();
+  checkLink(true);
+  select("beta");
+  trigger("文字颜色");
+  checkLink(true);
+  const auto highlighted = editor->currentMarkdown();
+  editor->load(highlighted, {});
+  checkLink(true);
+  select("beta");
+  trigger("复制格式");
+  select("后");
+  trigger("粘贴格式");
+  check(format("后").background().color()==QColor("#ffdd44") && !format("后").isAnchor(),
+        "paint highlight without copying the link");
+  select("beta");
+  trigger("高亮");
+  checkLink(false);
+  select("后");
+  trigger("复制格式");
+  select("beta");
+  trigger("粘贴格式");
+  checkLink(true);
+  trigger("清除选中格式");
+  checkLink(false);
   const QString wiki = "<span style=\"font-size:11.6745pt;font-weight:700\">示例</span>"
                        "<span style=\"font-size:11.6745pt\">链接</span> [目标文档](" +
                        url + " \"目标文档\") 文本。";

@@ -10,14 +10,12 @@
 
 namespace MonoMetrics {
 
-// Join shaded code rows underneath the text. Qt paints the glyph box of
-// each paragraph separately, which can leave exposed leading on either
-// side of a join. Painting from centre to centre also handles a dirty strip
-// that does not contain either baseline. Never bridge two separate fences.
-inline void codeUnderlay(QWidget *canvas, const Rendering::Viewpoint::Frame &frame,
+// Fill the common highlight bands and the joins between shaded code
+// rows before Qt paints its native backgrounds and glyphs.
+inline void drawUnderlay(QWidget *canvas, const Rendering::Viewpoint::Frame &frame,
                          const QRegion &dirty) {
   QPainter painter;
-  for (const auto &shade : frame.codeShades) {
+  for (const auto &shade : frame.shades) {
     if (!dirty.intersects(shade.bounds.translated(-frame.offset).toAlignedRect())) continue;
     if (!painter.isActive()) {
       painter.begin(canvas);

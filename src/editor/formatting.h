@@ -364,7 +364,7 @@ public:
       remove = brush.style() != Qt::NoBrush && brush.color().alpha() > 0;
     } else if (toggle) {
       selectedTextRuns(c, [&](int, int, const QTextCharFormat &f) {
-        if (!f.isAnchor() && (highlight || !f.fontFixedPitch()) && !matches(f)) remove = false;
+        if ((highlight || (!f.isAnchor() && !f.fontFixedPitch())) && !matches(f)) remove = false;
       }, true);
     }
     changeRange(c, [&](QTextCharFormat &f) {
@@ -409,13 +409,13 @@ public:
     return false;
   }
   // Clearing styles and the format painter replace the entire character format.
-  // The destination link and its colors belong to the label, not to the brush.
+  // Protect link identity and ink. The background belongs to the selected text.
   static void preserveLink(const QTextCharFormat &original, QTextCharFormat &format) {
     if (!original.isAnchor())
       return;
     for (int key : QList<int>{QTextFormat::IsAnchor, QTextFormat::AnchorHref, QTextFormat::AnchorName,
                               QTextFormat::TextToolTip, QTextFormat::ForegroundBrush,
-                              QTextFormat::BackgroundBrush, QTextFormat::TextUnderlineColor,
+                              QTextFormat::TextUnderlineColor,
                               WebMeta::LocalColors}) {
       if (original.hasProperty(key))
         format.setProperty(key, original.property(key));

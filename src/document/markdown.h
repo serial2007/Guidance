@@ -431,6 +431,26 @@ inline double totalHeightAt10(const QTextCharFormat &f, double h10) {
   return h10 + qMax(0.0, f.property(InlinePadTop).toDouble()) +
          qMax(0.0, f.property(InlinePadBottom).toDouble());
 }
+inline bool formulaOnlyLine(const QTextBlock &block, const QTextLine &line) {
+  if (!line.isValid() || !line.textLength())
+    return false;
+  const auto *doc = block.document();
+  const int first = block.position() + line.textStart();
+  for (int pos = first; pos < first + line.textLength(); ++pos)
+    if (doc->characterAt(pos) != QChar::ObjectReplacementCharacter)
+      return false;
+  return true;
+}
+
+// InlinePadTop stores the distance to the common text baseline minus
+// the ascent of the SVG. A line of objects alone has no native text ascent.
+inline qreal baselineFromTop(const QTextImageFormat &image, qreal fallback) {
+  const auto h = image.doubleProperty(HeightAt10);
+  const auto total = totalHeightAt10(image, h);
+  if (!image.hasProperty(InlinePadTop) || total <= 0) return fallback;
+  const auto ascent = image.doubleProperty(InlinePadTop) + h * (1 - image.doubleProperty(DescentFraction));
+  return image.height() * ascent / total;
+}
 inline QSizeF expectedDisplaySize(double w10, double h10, double baseFont,
                                   double zoomFactor) {
   const double zoom = ZoomMeta::usableFactor(zoomFactor);
@@ -1752,8 +1772,7 @@ inline QString spanContent(const QTextFragment &frag, bool inHeading,
     css << "letter-spacing:" + QString::number(f.fontLetterSpacing()) + "px";
   if (f.fontWordSpacing() && !css.join(';').contains("word-spacing", Qt::CaseInsensitive))
     css << "word-spacing:" + QString::number(f.fontWordSpacing()) + "px";
-  if (!f.isAnchor())
-    appendColors(css, f);
+  appendColors(css, f, !f.isAnchor());
   if (f.verticalAlignment() == QTextCharFormat::AlignSuperScript)
     css << "vertical-align:super";
   if (f.verticalAlignment() == QTextCharFormat::AlignSubScript)

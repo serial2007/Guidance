@@ -45,6 +45,38 @@ int run(int argc, char **argv) {
     return c.charFormat();
   };
   editor->setPureMarkdownMode(false);
+  for (const auto &body : {"申请$R_i$后", "$F(R_i) \\ge F(R_j)$的资源", "$R_i$", "$F(R_i) \\ge F(R_j)$"}) {
+    const auto styled = QStringLiteral("<span style=\"text-decoration:underline\">") + body + "</span>";
+    editor->load(styled, {});
+    page->clearFocus();
+    app.processEvents();
+    const auto object = page->document()->find(QString(QChar::ObjectReplacementCharacter));
+    check(object.hasSelection() && object.charFormat().fontUnderline(), "underlined math");
+    const auto b = object.block();
+    const auto line = b.layout()->lineAt(0);
+    const auto image = page->viewpoint().displayFormat(object).toImageFormat();
+    Rendering::Viewpoint testView(*page);
+    const auto view = testView.prepare();
+    const auto origin = view.row(b.blockNumber())->bounds.topLeft();
+    check(view.decorations.size() == 1, "one continuous stroke across text and formula");
+    const auto &stroke = view.decorations.first();
+    const auto left = origin.x()+line.cursorToX(line.textStart());
+    const auto right = origin.x()+line.cursorToX(line.textStart()+line.textLength());
+    check(qAbs(stroke.line.x1()-left) < .1 && qAbs(stroke.line.x2()-right) < .1,
+          "stroke covers the full text and formula advance");
+    const bool alone = line.textLength() == 1;
+    const auto h = image.doubleProperty(FormulaMeta::HeightAt10);
+    const auto ascent = alone ? image.height() * (image.doubleProperty(FormulaMeta::InlinePadTop) +
+        h * (1-image.doubleProperty(FormulaMeta::DescentFraction))) / FormulaMeta::totalHeightAt10(image, h)
+        : line.ascent();
+    const auto em = QFontInfo(page->viewpoint().displayFont()).pixelSize();
+    const auto weight = TextDecoration::thickness(em, page->viewport()->devicePixelRatioF());
+    check(qAbs(stroke.weight-weight) < .01 &&
+          qAbs(stroke.line.y1()-(origin.y()+line.y()+ascent+qMax(weight, em/12.))) < .1,
+          "formula underline follows the body baseline even without neighboring text");
+    check(editor->currentMarkdown() == styled && !page->history.canUndo(), "drawing preserves math source");
+  }
+
   auto *underline = action("下划线");
   const QString units = "a `foo中文` $x$ b `z` $x$";
   editor->load(units, {});
@@ -88,6 +120,9 @@ int run(int argc, char **argv) {
   select(0);
   const auto frame = page->formulaFrame(page->textCursor().selectionStart(),
                                         page->textCursor().charFormat().toImageFormat());
+  auto atMath = page->textCursor();
+  atMath.setPosition(atMath.selectionStart());
+  const auto mathLine = page->viewpoint().lineBox(atMath, 1);
   auto pixels = [&] {
     page->moveCursor(QTextCursor::Start);
     app.processEvents();
@@ -119,9 +154,9 @@ int run(int argc, char **argv) {
   check(!select(0).fontUnderline() && select(0).background().color() == QColor("#ffee00"),
         "toggle formula underline alone");
   const auto plainPage = pixels();
-  const auto strip = QRectF(frame.left() * scale, frame.bottom() * scale - 1,
-                            frame.width() * scale, 3 * scale).toAlignedRect();
-  check(decoratedPage.copy(strip) != plainPage.copy(strip), "visible stroke below formula");
+  const auto strip = QRectF(mathLine.bounds.left() * scale, (mathLine.bounds.top()+mathLine.ascent)*scale,
+                            mathLine.bounds.width() * scale, 3 * scale).toAlignedRect();
+  check(decoratedPage.copy(strip) != plainPage.copy(strip), "visible stroke at text height");
   auto inside = find("foo");
   inside.setPosition(inside.selectionStart() + 1);
   choose(inside);
