@@ -152,7 +152,6 @@ public:
     });
     setPaperPalette(this);
     lineNumberArea()->setPalette(Markdown::paperPalette());
-    viewport()->setMouseTracking(true);
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
     setCenterOnScroll(true);
   }

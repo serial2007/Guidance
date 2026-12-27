@@ -7,6 +7,7 @@
 #include <optional>
 #include "editor/viewportlayout.h"
 #include "editor/cursorhost.h"
+#include "editor/textpointer.h"
 #include "editor/prosewindow.h"
 #include <QSignalBlocker>
 #include <QCache>
@@ -1421,6 +1422,16 @@ template<class Base> class ViewportControl : public ViewpointEdit<Base> {
   }
 protected:
   Viewpoint surface = makeSurface();
+  bool viewportEvent(QEvent *event) override {
+    // Let each editor resolve links, grips and other special targets first.
+    const bool handled = Base::viewportEvent(event);
+    if (event->type() == QEvent::Enter || event->type() == QEvent::MouseMove) {
+      const auto *pointer = static_cast<QSinglePointEvent *>(event);
+      if (!pointer->buttons())
+        EditorInput::syncTextPointer(this->viewport(), pointer->position().toPoint());
+    }
+    return handled;
+  }
   virtual bool canMoveCaret() const { return true; }
   virtual QFont inputMethodFont(const QFont &native) const { return native; }
   void keyPressEvent(QKeyEvent *event) override {
@@ -1436,7 +1447,10 @@ protected:
     Base::keyPressEvent(event);
   }
 public:
-  using ViewpointEdit<Base>::ViewpointEdit;
+  template<class... Args>
+  explicit ViewportControl(Args &&...args) : ViewpointEdit<Base>(std::forward<Args>(args)...) {
+    this->viewport()->setMouseTracking(true);
+  }
   const Viewpoint &viewpoint() const final { return surface; }
   void setDocument(QTextDocument *next) final {
     if (next != this->document()) surface.detachDocument();

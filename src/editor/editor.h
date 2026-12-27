@@ -5758,8 +5758,11 @@ private:
         clickPoint.reset();
       }
       if (!pressedReading.isNull()) {
-        if (event->type() == QEvent::MouseMove)
-          return true;
+        if (type == QEvent::MouseMove) {
+          if (static_cast<QMouseEvent *>(event)->buttons().testFlag(Qt::LeftButton))
+            return true;
+          pressedReading = {};
+        }
         if (event->type() == QEvent::Wheel || event->type() == QEvent::Leave)
           clickPoint.reset();
         if (event->type() == QEvent::Hide || event->type() == QEvent::UngrabMouse)
@@ -5996,7 +5999,7 @@ private:
           auto pressed = std::exchange(pressedReading, {});
           if (rich && mouse->modifiers() == Qt::NoModifier &&
               pressed == page->readingAt(mouse->position())) {
-            page->viewport()->setCursor(Qt::IBeamCursor);
+            EditorInput::textPointer(page->viewport());
             readingEdit->start(pressed, mouse->position() + page->documentOffset());
           }
           return true;
@@ -6372,7 +6375,7 @@ public:
   void setLinkPage(bool on) {
     page->linkPage = source->linkPage = on;
     if (!on && page->viewport()->cursor().shape() == Qt::PointingHandCursor)
-      page->viewport()->setCursor(Qt::IBeamCursor);
+      EditorInput::textPointer(page->viewport());
   }
   void watchFolderPane(QWidget *pane) {
     folderPane = pane;

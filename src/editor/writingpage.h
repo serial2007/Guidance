@@ -29,9 +29,6 @@
 #include <qmarkdowntextedit.h>
 #include <linenumberarea.h>
 #include <unicode/ubrk.h>
-#ifdef Q_OS_WIN
-#include <qt_windows.h>
-#endif
 #include "editor/codesyntax.h"
 #include "storage/filelink.h"
 
@@ -96,30 +93,6 @@ inline QList<QTextCharFormat> preeditSpans(const QInputMethodEvent &event,
       spans[i].merge(f);
   }
   return spans;
-}
-
-// A hover cursor describes a hit in the current layout. Keyboard input,
-// scrolling and the end of a gesture can invalidate it without a mouse move.
-inline void textPointer(QWidget *view) {
-  const bool overText = view->underMouse() && !QGuiApplication::overrideCursor() &&
-                        !QApplication::activePopupWidget() && !QWidget::mouseGrabber();
-  // QWidget caches its own shape. A sibling may have replaced the cursor
-  // on the shared window without changing that cached shape.
-  auto *window = overText ? view->window()->windowHandle() : nullptr;
-  if (view->cursor().shape() != Qt::IBeamCursor ||
-      (window && window->cursor().shape() != Qt::IBeamCursor))
-    view->setCursor(Qt::IBeamCursor);
-#ifdef Q_OS_WIN
-  // Windows can also change the thread cursor independently of both Qt
-  // caches. Only repair it while this viewport owns the pointer.
-  if (window && window->isVisible() && view->isEnabled() &&
-      !view->window()->testAttribute(Qt::WA_DontShowOnScreen) &&
-      QGuiApplication::platformName() == "windows") {
-    const auto beam = LoadCursorW(nullptr, IDC_IBEAM);
-    if (beam && GetCursor() != beam)
-      SetCursor(beam);
-  }
-#endif
 }
 
 // ICU borrows the paragraph's UTF-16 buffer for the iterator's lifetime.
@@ -1049,7 +1022,6 @@ public:
     setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
     setMouseTracking(true);
-    viewport()->setMouseTracking(true);
     viewport()->installEventFilter(this);
     installEventFilter(this);
     marginArrow = mirroredArrowCursor();
@@ -6486,8 +6458,6 @@ public:
                       (control || linkPage || !linksRequireCtrl());
     if (hand)
       viewport()->setCursor(Qt::PointingHandCursor);
-    else if (viewport()->cursor().shape() == Qt::PointingHandCursor)
-      viewport()->setCursor(Qt::IBeamCursor);
     return hand;
   }
   void mouseMoveEvent(QMouseEvent *event) override {
@@ -6561,7 +6531,8 @@ public:
       event->accept();
       return;
     }
-    EditorInput::textPointer(viewport());
+    if (viewport()->cursor().shape() != Qt::IBeamCursor)
+      viewport()->setCursor(Qt::IBeamCursor);
     if (event->buttons() & Qt::LeftButton) {
       const QPoint adjusted = textHitPoint(pos);
       if (adjusted != pos) {
@@ -6595,8 +6566,11 @@ public:
       if (type == QEvent::FocusIn && cursorWidth() > 1)
         viewport()->update(blockCaretRect());
       if ((type == QEvent::KeyPress || type == QEvent::KeyRelease) &&
-          static_cast<QKeyEvent *>(event)->key() == Qt::Key_Control && dragMode == None)
-        linkCursor(viewport()->mapFromGlobal(QCursor::pos()), type == QEvent::KeyPress);
+          static_cast<QKeyEvent *>(event)->key() == Qt::Key_Control && dragMode == None) {
+        const bool hand = linkCursor(viewport()->mapFromGlobal(QCursor::pos()), type == QEvent::KeyPress);
+        if (!hand && viewport()->cursor().shape() == Qt::PointingHandCursor)
+          EditorInput::textPointer(viewport());
+      }
       if (type == QEvent::FocusOut && dragMode == None)
         EditorInput::textPointer(viewport());
       if (type == QEvent::MouseButtonPress) {

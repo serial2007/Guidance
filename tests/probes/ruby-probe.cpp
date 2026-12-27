@@ -182,6 +182,15 @@ int run(int argc, char **argv) {
   check(page->readingAt(page->cursorRect(firstWord).center()).isNull(), "base must be editable");
   QTest::mouseMove(view, pos);
   check(view->cursor().shape() == Qt::PointingHandCursor, "reading hover");
+  // A lost release must not let the old press consume later free movement.
+  QMouseEvent press(QEvent::MouseButtonPress, pos, view->mapToGlobal(pos),
+                    Qt::LeftButton, Qt::LeftButton, {});
+  QApplication::sendEvent(view, &press);
+  const auto basePoint = page->cursorRect(firstWord).center();
+  QMouseEvent move(QEvent::MouseMove, basePoint, view->mapToGlobal(basePoint),
+                   Qt::NoButton, Qt::NoButton, {});
+  QApplication::sendEvent(view, &move);
+  check(view->cursor().shape() == Qt::IBeamCursor, "interrupted reading press blocked text hover");
   QTest::mousePress(view, Qt::LeftButton, {}, pos);
   QTest::mouseMove(view, pos + QPoint(30, 0));
   QTest::mouseMove(view, pos);

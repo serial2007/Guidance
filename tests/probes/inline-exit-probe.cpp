@@ -157,6 +157,34 @@ int run(int argc, char **argv) {
   handle->setCursor(Qt::ArrowCursor);
   QTest::keyClick(page, Qt::Key_Right);
   check(handle->cursor().shape() == Qt::IBeamCursor, "window kept arrow while editing");
+  // Entry may be the last pointer event. A direct move can also arrive
+  // before Qt has updated the viewport's underMouse flag.
+  page->setTextCursor(reference);
+  const auto local = line.center();
+  auto hover = [&](QEvent::Type type) {
+    handle->setCursor(Qt::SplitHCursor);
+    const auto global = viewport->mapToGlobal(local);
+    if (type == QEvent::Enter) {
+      QEnterEvent entry(local, point, global);
+      QApplication::sendEvent(viewport, &entry);
+    } else {
+      QMouseEvent move(type, local, point, global, Qt::NoButton, Qt::NoButton, {});
+      QApplication::sendEvent(viewport, &move);
+    }
+    return handle->cursor().shape() == Qt::IBeamCursor;
+  };
+  QEvent left(QEvent::Leave);
+  QApplication::sendEvent(viewport, &left);
+  check(hover(QEvent::MouseMove), "text move depended on a preceding enter");
+  check(hover(QEvent::Enter), "text entry depended on a subsequent move");
+  QWidget overlay(viewport);
+  overlay.setGeometry(QRect(local, QSize(12, 12)));
+  overlay.setCursor(Qt::PointingHandCursor);
+  overlay.show();
+  check(!hover(QEvent::Enter), "parent viewport overrode an overlay pointer");
+  overlay.hide();
+  check(hover(QEvent::MouseMove), "text pointer did not recover after overlay");
+  check(page->textCursor() == reference, "hover changed selection");
   auto typeBody = [&] {
     QInputMethodEvent ime;
     ime.setCommitString("正文");
