@@ -13,6 +13,45 @@ int run(int argc, char **argv) {
   dataDirectory() = home.path();
   initializePreferences(preferences());
   preferences().setValue("autoSave", false);
+  {
+    preferences().setValue("fitLargeTables", false);
+    Editor fresh;
+    fresh.resize(1100, 720);
+    fresh.show();
+    app.processEvents();
+    auto *body = dynamic_cast<WritingPage *>(fresh.findChild<QTextEdit *>());
+    check(body, "body for cold table");
+    body->setSideLayout(360, 16);
+    const auto seed = QString::number(QRandomGenerator::global()->generate());
+    const auto term = QStringLiteral("\\frac{\\mathrm{%1}}{\\mathrm{%1}}").arg(seed);
+    const auto wide = term + QStringLiteral("+x").repeated(12);
+    QString source = "| item | first | second |\n|---|---|---|\n| a | $" + term + "$ | $" + wide + "$ |\n";
+    for (int i = 0; i < 24; ++i)
+      source += QString("\n\n$%1+%2$").arg(term).arg(i);
+    auto columns = [&](bool cold) {
+      fresh.load(source, {});
+      auto *doc = body->document();
+      auto pending = [&] { return doc->property("guidancePendingFormulas").isValid(); };
+      check(pending() == cold, "expected cold then cached formula import");
+      auto *table = QTextCursor(doc->findBlockByNumber(1)).currentTable();
+      check(table, "formula table at top");
+      const auto initial = body->viewpoint().tableGeometry(table).columns;
+      check(QTest::qWaitFor([&] { return !pending(); }, 20000), "cold table render timed out");
+      const auto widths = body->viewpoint().tableGeometry(table).columns;
+      check(widths.size() == 3 && !body->history.canUndo() && fresh.currentMarkdown() == source,
+            "table measurement changed document");
+      if (cold)
+        check(initial.size() == 3 && widths.last() > initial.last(),
+              "only confirmed formula geometry may widen the column");
+      fresh.resize(1360, 720);
+      app.processEvents();
+      check(body->viewpoint().tableGeometry(table).columns == widths, "window width changed the same text column");
+      return widths;
+    };
+    const auto cold = columns(true);
+    check(columns(false) == cold, "cold table retained provisional formula widths");
+    preferences().setValue("fitLargeTables", true);
+  }
   NotebookWindow window(home.path());
   check(window.start(), "open notebook");
   window.resize(1240, 820);

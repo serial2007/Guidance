@@ -2287,12 +2287,16 @@ public:
       const int available = qMax(cols, vpW - 2 * side - 4);
       const int minimum = qMin(20, available / cols);
       const bool fitContent = old.boolProperty(TableMeta::ContentFit);
-      if ((fitContent || !fitTables) && doc == document())
-        finishDeferredLayout();
-      // Authored column constraints are not measured content widths.
-      // Share natural advances only between slices of the same logical grid.
-      const auto natural = fitContent || !fitTables ? surface.naturalColumns(table, sourceFirst) : QList<int>();
-      if ((fitContent || !fitTables) && natural.size() != cols) continue;
+      QList<int> natural;
+      if (fitContent || !fitTables) {
+        QSet<int> pending;
+        if (mayHaveObjects && (doc != document() || !surface.windowed()))
+          pending = FormulaLayout::prepareTableWidths(table, document(),
+              doc == document() ? ZoomMeta::factor(doc) : windowFactor);
+        if (doc == document()) finishDeferredLayout();
+        natural = surface.naturalColumns(table, sourceFirst, pending);
+        if (natural.size() != cols) continue;
+      }
       QList<int> widths = fitContent ? natural : Markdown::baseWidths(table);
       QStringList pct;
       if (old.hasProperty(TableMeta::PercentInfo)) {

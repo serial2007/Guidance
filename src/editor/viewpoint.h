@@ -751,7 +751,7 @@ public:
   }
   // Only a private, already bounded leaf may be laid out on demand.
   // maximumWidth() on its disabled layout would silently return zero.
-  QList<int> naturalColumns(QTextTable *table, int sourceFirst) {
+  QList<int> naturalColumns(QTextTable *table, int sourceFirst, const QSet<int> &pendingBlocks) {
     auto *doc = table->document();
     const bool projected = doc != document();
     if (projected && sourceFirst < 0) return {};
@@ -775,6 +775,7 @@ public:
           continue;
         const int last = cell.lastCursorPosition().position();
         for (auto b = cell.firstCursorPosition().block(); b.isValid() && b.position() <= last; b = b.next()) {
+          if (pendingBlocks.contains(b.blockNumber())) continue;
           layout->blockBoundingRect(b);
           // maximumWidth is the unwrapped advance, including inline objects.
           const int needed = qCeil(b.layout()->maximumWidth()) + padding;
