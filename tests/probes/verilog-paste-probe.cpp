@@ -1,5 +1,6 @@
 #include "tests/probe.h"
 #include <iostream>
+#include <QtTest/QTest>
 
 namespace verilog_paste_probe {
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
@@ -21,6 +22,86 @@ int run(int argc,char**argv){
   QString md=Markdown::write(page->document());std::cerr<<"md=["<<md.toStdString()<<"]\n";
   req(md.contains("```verilog") && md.contains("wire [3:0] din"),"verilog text retained");
  }
+ // Ctrl+V on the default profile used to parse the port declarations as
+ // prose and split off the indented statements as unrelated code blocks.
+ const QString program = QStringLiteral(R"v(module cd74hc670 (
+    input  wire [3:0] D,
+    input  wire [1:0] WA,
+    input  wire [1:0] RA,
+    input  wire       WE_n,
+    input  wire       RE_n,
+    output wire [3:0] Q
+);
+
+    reg [3:0] regs [0:3];
+
+    always @ * begin
+        if (!WE_n)
+            regs[WA] <= D;
+    end
+
+    assign Q = RE_n ? 4'bzzzz : regs[RA];
+
+endmodule)v");
+ const auto lines = program.split('\n');
+ struct Target { QString before, selected, after; };
+ const Target targets[] = {{}, {"left", {}, {}}, {{}, {}, "right"},
+                           {"left", {}, "right"}, {"left", "replace", "right"}};
+ for (const auto &target : targets) {
+   const auto prior = target.before + target.selected + target.after;
+   for (const auto mode : {"markdown", "rich"}) {
+     preferences().setValue("pasteMode", mode);
+     for (int flavor=0; flavor<4; ++flavor) {
+       ed->load(prior, {});
+       ed->setPureMarkdownMode(false);
+       page->setFocus();
+       QTextCursor at(page->document());
+       at.setPosition(target.before.size());
+       at.setPosition(target.before.size()+target.selected.size(), QTextCursor::KeepAnchor);
+       ed->setEditingCursor(at);
+       auto *mime = new QMimeData;
+       mime->setText(flavor == 1 ? program + "\n" : program);
+       if (flavor == 1) mime->setHtml("<pre><code>"+program.toHtmlEscaped()+"</code></pre>");
+       if (flavor == 2) mime->setData("text/markdown", program.toUtf8());
+       if (flavor == 3) mime->setData("text/markdown", ("```verilog\n"+program+"\n```").toUtf8());
+       app.clipboard()->setMimeData(mime);
+       QTest::keyClick(page, Qt::Key_V, Qt::ControlModifier);
+       app.processEvents();
+       auto verify = [&](QTextDocument *doc) {
+         auto b = doc->begin();
+         if (!target.before.isEmpty()) {
+           req(Markdown::bodyLine(b) && b.text()==target.before, "prefix belongs to prose");
+           b=b.next();
+         }
+         for (const auto &line : lines) {
+           req(Markdown::code(b) && b.text()==line &&
+               b.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage)=="verilog",
+               "one intact code block including empty lines");
+           b=b.next();
+         }
+         if (!target.after.isEmpty()) {
+           req(Markdown::bodyLine(b) && b.text()==target.after, "suffix belongs to prose");
+           b=b.next();
+         }
+         req(!b.isValid(), "no extra paragraphs");
+       };
+       verify(page->document());
+       req(Markdown::code(page->textCursor().block()), "paste ends inside code");
+       const auto saved = ed->currentMarkdown();
+       req(!ed->hasPendingEdits() && saved.contains("```verilog\n"+program+"\n```"), "verbatim payload on save");
+       QTextDocument copy;
+       Markdown::read(&copy, saved);
+       verify(&copy);
+       req(ed->stepHistory(false) && ed->currentMarkdown()==prior, "paste undoes as one edit");
+       req(ed->stepHistory(true) && ed->currentMarkdown()==saved, "paste redoes as one edit");
+     }
+   }
+ }
+ ed->load("", {});
+ app.clipboard()->setText(program);
+ page->pastePlain();
+ req(page->toPlainText()==program && !Markdown::code(page->document()->begin()), "literal paste remains literal");
+ preferences().setValue("pasteMode", "markdown");
  struct Sample { QString file,language,body; };
  const QList<Sample> samples={
    {"test.sv","systemverilog","module top;\nlogic clk;\nendmodule"},
@@ -44,7 +125,7 @@ int run(int argc,char**argv){
    };
    ed->load("","");
    QApplication::clipboard()->setText(sample.body);
-   page->pasteRich();
+   QTest::keyClick(page, Qt::Key_V, Qt::ControlModifier);
    verify();
    ed->load("","");
    const auto name=data.filePath(sample.file);

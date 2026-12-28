@@ -806,26 +806,38 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       return !item.match(s).hasMatch() && !headingOrQuote.match(s).hasMatch();
     return proseLine(s);
   };
-  int delimiter = 0;
+  int delimiter = 0, fenceIndent = 0;
+  auto consumeFence = [&](QStringView body) {
+    const bool opening = !delimiter;
+    if (!RawCode::FenceBoundary::read(body).consume(delimiter)) return false;
+    if (opening) {
+      fenceIndent = 0;
+      while (body[fenceIndent] == u' ') ++fenceIndent;
+    }
+    return true;
+  };
   // A marker following a list or quote prefix opens a fence relative to
   // that container. Keep the original source line. Strip only the owning
   // prefix when checking a closer, never the indentation of the payload.
   // A zero entry is a quote, a positive one is the list's content column.
   QList<int> containers;
+  InlineContext context;
+  const bool listFences = tabs && (text.contains(u"~~~") || text.contains(u"```"));
+  auto stripColumns = [](QStringView &line, int width) {
+    int column = 0;
+    while (column < width && !line.isEmpty() && (line.front() == ' ' || line.front() == '\t')) {
+      column = nextColumn(column, line.front());
+      line = line.sliced(1);
+    }
+    return column >= width || line.isEmpty();
+  };
   auto stripContainers = [&](QStringView &line) {
     for (int width : std::as_const(containers)) {
       if (!width) {
         const auto quote = quotePrefix.matchView(line);
         if (!quote.hasMatch()) return false;
         line = line.sliced(quote.capturedEnd());
-      } else {
-        int column = 0;
-        while (column < width && !line.isEmpty() && (line.front() == ' ' || line.front() == '\t')) {
-          column = nextColumn(column, line.front());
-          line = line.sliced(1);
-        }
-        if (column < width && !line.isEmpty()) return false;
-      }
+      } else if (!stripColumns(line, width)) return false;
     }
     return true;
   };
@@ -837,6 +849,14 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
         containers.append(0);
         line = line.sliced(quote.capturedEnd());
       } else {
+        // A fence on a continuation line has no list marker of its own.
+        if (const int width = context.fenceColumn()) {
+          auto continuation = line;
+          if (stripColumns(continuation, width) && consumeFence(continuation)) {
+            containers.append(width);
+            return;
+          }
+        }
         int spaces = 0;
         while (spaces < 3 && spaces < line.size() && line[spaces] == ' ') ++spaces;
         const auto list = item.matchView(line.sliced(spaces));
@@ -847,7 +867,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
         containers.append(width);
         line = line.sliced(spaces + list.capturedEnd());
       }
-      if (RawCode::FenceBoundary::read(line).consume(delimiter)) return;
+      if (consumeFence(line)) return;
     }
     containers.clear();
   };
@@ -856,6 +876,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
   for (int i = 0; i < lines.size(); ++i) {
     auto line = lines[i];
     const auto trimmed = line.trimmed();
+    if (listFences) context.allowsMarkup(line);
     // Leaving a list or quote ends its unclosed fence. The same physical
     // line can start a fresh block (including another top-level fence).
     auto payload = QStringView(line);
@@ -864,8 +885,24 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       delimiter = 0;
       payload = QStringView(line);
     }
-    if (RawCode::FenceBoundary::read(payload).consume(delimiter)) {
+    const bool inside = delimiter != 0;
+    if (consumeFence(payload)) {
       if (!delimiter) containers.clear();
+      else if (inside && tabs && payload.contains(u'\t')) {
+        // MD4C expands a line's indentation to spaces. Leave the container
+        // and opening fence indentation to the parser. Once the first
+        // payload tab is protected, all following tabs are literal text.
+        int column = 0;
+        for (int p = 0; p < payload.size(); ++p) {
+          const auto ch = payload[p];
+          if (ch != u' ' && ch != u'\t') break;
+          if (ch == u'\t' && column >= fenceIndent) {
+            line.replace(line.size() - payload.size() + p, 1, tab);
+            break;
+          }
+          column = nextColumn(column, ch);
+        }
+      }
       output << line;
       continue;
     }

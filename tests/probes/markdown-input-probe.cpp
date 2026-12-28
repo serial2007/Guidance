@@ -147,6 +147,37 @@ int run(int argc, char **argv) {
   check(doc.blockCount() == 1 && doc.begin().text().isEmpty() && Markdown::code(doc.begin()) &&
         doc.begin().blockFormat().stringProperty(QTextFormat::BlockCodeLanguage) == "cpp",
         "empty fenced code block retains its language");
+  // A tab used to indent the Markdown container is structural. Every
+  // tab in the code, even on a whitespace-only line, belongs to the text.
+  struct Fence { QString open, indent; };
+  const Fence fences[] = {{"", ""}, {"  ", "  "}, {"- ", "  "}, {"> - ", ">   "},
+                          {"1.  item\n\n    ", "    "}, {"> 1.  item\n> \n>     ", ">     "},
+                          {"1.  item\n\t- ", "\t  "}};
+  const QStringList body{"\talpha  * \\_ \\*  ", " \t \tbeta", "\t", "", "\t\tgamma\tend"};
+  for (const auto &f : fences) {
+    auto input = f.open + "~~~text\n";
+    for (const auto &line : body) input += f.indent + line + '\n';
+    input += f.indent + "~~~\t";
+    for (int pass = 0; pass < 2; ++pass) {
+      Markdown::read(&doc, input);
+      QStringList lines;
+      for (auto b = doc.begin(); b.isValid(); b = b.next())
+        if (Markdown::code(b)) lines.append(b.text());
+      check(lines == body, "fence indentation changed payload tabs or swallowed the closer");
+      input = Markdown::write(&doc, true);
+    }
+  }
+  const QString snippet = "\tif (a * b) {\n\t\tvalue = A_1;  \n\t}";
+  for (int n = 0; n <= 4; ++n) {
+    const auto expected = snippet + QString(qMax(0, n - 1), '\n');
+    auto text = RawCode::fenced(snippet + QStringLiteral("\r\n").repeated(n), "cpp");
+    for (int pass = 0; pass < 2; ++pass) {
+      Markdown::read(&doc, text);
+      check(doc.toPlainText() == expected && Markdown::code(doc.lastBlock()),
+            "only the last line terminator belongs to the closer");
+      text = Markdown::write(&doc);
+    }
+  }
   return failures ? 1 : 0;
 }
 } // namespace markdown_input_probe

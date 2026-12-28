@@ -528,13 +528,11 @@ void read(QTextDocument *doc, QString source,
     // Skip code, HTML tags, link targets and escaped backslashes.
     static const QRegularExpression escaped(
         R"rx((`+).*?\1|<[^>]*>|\]\([^)]*\)|\\([*~_])|\\.)rx");
-    QString masked, fence;
+    QString masked;
+    SourceFormat::InlineContext context;
     qsizetype start = 0;
     for (const auto line : QStringView(source).tokenize(u'\n')) {
-      auto body = line.trimmed();
-      while (body.startsWith('>'))
-        body = body.mid(1).trimmed();
-      if (RawCode::fencedLine(body, fence) || line.startsWith(u"    ") || !line.contains('\\'))
+      if (!context.allowsMarkup(line) || !line.contains('\\'))
         continue;
       for (const auto &m : escaped.globalMatchView(line)) {
         if (!m.hasCaptured(2))

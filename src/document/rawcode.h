@@ -291,7 +291,9 @@ inline QString detect(const QString &input) {
 
 inline QString fenced(const QString &input, const QString &language) {
   QString code = normalized(input);
-  while (code.endsWith('\n'))
+  // The newline preceding the closer terminates the last source line.
+  // Any earlier line feeds are empty lines within the code block.
+  if (code.endsWith('\n'))
     code.chop(1);
   int maxRun = 0, run = 0;
   for (const QChar ch : code) {

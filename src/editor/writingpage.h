@@ -4152,7 +4152,7 @@ public:
     ViewportControl::insertPlainText(text);
   }
   bool insertTextAsMarkdown(const QString &pasted, bool forceMarkdown,
-                            bool imagesPrepared = false) {
+                            bool imagesPrepared = false, const QString &rawLanguage = {}) {
     if (pasted.isEmpty())
       return false;
     auto c = textCursor();
@@ -4176,7 +4176,6 @@ public:
         reflowLayout();
       return true;
     }
-    const QString rawLanguage = forceMarkdown ? QString() : RawCode::detect(pasted);
     const bool rawCode = !rawLanguage.isEmpty();
     QString markdownText =
         rawCode ? RawCode::fenced(pasted, rawLanguage) : pasted;
@@ -4485,12 +4484,26 @@ public:
     const QString html = webImages(officeLists(mime->html()));
     const bool htmlImage = html.contains("<img", Qt::CaseInsensitive);
     const bool imageOnly = htmlVisibleText(html).isEmpty();
-    if (mode != Paste::Plain && mime->hasFormat("text/markdown") && !(htmlImage && imageOnly)) {
-      const auto md = QString::fromUtf8(mime->data("text/markdown"));
-      if (!md.isEmpty()) {
-        pasteMarkdownFlavor(RawCode::normalized(md));
+    const auto markdown = RawCode::normalized(QString::fromUtf8(mime->data("text/markdown")));
+    const bool preferMarkdown = mode != Paste::Plain && !markdown.isEmpty() && !(htmlImage && imageOnly);
+    // A paste preference is not a declaration of the clipboard syntax.
+    // Classify untyped text before Markdown can split it at indentation.
+    // A distinct Markdown offer, native fragment or image takes priority.
+    const bool structured = htmlHasStructuredContent(html);
+    const bool inspectText = mode != Paste::Plain && !plain.isEmpty() && !htmlImage &&
+        (!preferMarkdown || markdown == plain) &&
+        (mode == Paste::Markdown || !structured || html.contains("<pre", Qt::CaseInsensitive) ||
+         html.contains("<code", Qt::CaseInsensitive));
+    if (inspectText) {
+      const auto language = RawCode::detect(plain);
+      if (!language.isEmpty()) {
+        insertTextAsMarkdown(plain, false, false, language);
         return;
       }
+    }
+    if (preferMarkdown) {
+      pasteMarkdownFlavor(markdown);
+      return;
     }
     const QImage image = clipboardImageFromMime(mime);
     const bool formulaSource = (mode != Paste::Rich || markdownDefault) &&
@@ -4515,8 +4528,8 @@ public:
       return;
     }
     if (markdownDefault && !plain.isEmpty() &&
-        (!htmlHasStructuredContent(html) || (imageOnly && formulaSource))) {
-      if (looksLikeMarkdown(plain) || !RawCode::detect(plain).isEmpty()) {
+        (!structured || (imageOnly && formulaSource))) {
+      if (looksLikeMarkdown(plain)) {
         insertTextAsMarkdown(plain, false);
         return;
       }
@@ -4528,8 +4541,7 @@ public:
     // caption. Import images from HTML even in the default Markdown mode.
     if (!html.isEmpty() && (mode == Paste::Rich ||
                             ((imageOnly || mode == Paste::Markdown) && !formulaSource && htmlImage))) {
-      if (!plain.isEmpty() && !htmlHasStructuredContent(html) &&
-          (!RawCode::detect(plain).isEmpty() || looksLikeMarkdown(plain))) {
+      if (!plain.isEmpty() && !structured && looksLikeMarkdown(plain)) {
         insertTextAsMarkdown(plain, false);
         return;
       }
@@ -5162,12 +5174,22 @@ public:
     const auto intent = inputRange.bind(c, !automaticReading);
     const auto replacement = history.expectReplacement(c);
     const int pasteStart = c.selectionStart();
-    beginReplacement(c, rich);
-    // Qt keeps the destination paragraph format for the first line of a
-    // fragment. An empty table cell would lose its opening code fence.
-    if (!rich && c.block().text().isEmpty() && !fragment.begin().textList() &&
-        (Markdown::code(fragment.begin()) || fragment.begin().blockFormat().headingLevel() ||
-         fragment.begin().blockFormat().intProperty(QTextFormat::BlockQuoteLevel)))
+    // An imported code block owns its entire first and last paragraph.
+    // Split only where text survives the replacement, within the same
+    // Edit. Otherwise Qt merges the outer runs with the surrounding prose.
+    const bool startsCode = Markdown::code(fragment.begin());
+    const bool endsCode = Markdown::code(fragment.lastBlock());
+    beginReplacement(c, rich && !startsCode && !endsCode);
+    if (startsCode && !c.atBlockStart())
+      c.insertBlock();
+    if (endsCode && !c.atBlockEnd()) {
+      const int edge = c.position();
+      c.insertBlock(c.blockFormat(), c.blockCharFormat());
+      c.setPosition(edge);
+    }
+    if (startsCode || (!rich && c.block().text().isEmpty() && !fragment.begin().textList() &&
+        (fragment.begin().blockFormat().headingLevel() ||
+         fragment.begin().blockFormat().intProperty(QTextFormat::BlockQuoteLevel))))
       c.setBlockFormat(fragment.begin().blockFormat());
     splitHeadingImages(&fragment);
     // RichDocument and CSS carry logical sizes. Scale only the incoming

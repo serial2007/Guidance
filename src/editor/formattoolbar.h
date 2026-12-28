@@ -4,6 +4,18 @@
 // A context group occupies a slot in the format row only while active.
 class ContextToolBar final : public QToolBar {
   QAction *slot = nullptr;
+  bool event(QEvent *event) override {
+    const bool handled = QToolBar::event(event);
+    // A language change resizes an existing group without toggling its
+    // parent action. During manual layout Qt no longer propagates that
+    // size change, even when the group could now leave overflow.
+    if (event->type() == QEvent::ActionChanged && slot && slot->isVisible()) {
+      auto *bar = parentWidget();
+      if (bar && bar->layout() && !bar->layout()->isEnabled())
+        QCoreApplication::postEvent(bar, new QEvent(QEvent::LayoutRequest));
+    }
+    return handled;
+  }
 public:
   void attach(QToolBar *bar) {
     setMovable(false);
@@ -135,8 +147,17 @@ private:
       return;
     QScopedValueRollback<bool> guard(arranging, true);
     const auto natural = QToolBar::sizeHint();
-    const bool wrap = rowLimit > 1 && !isFloating() && orientation() == Qt::Horizontal &&
-                      (width() < natural.width() || height() > natural.height() * 3 / 2);
+    const bool constrained = !isFloating() && orientation() == Qt::Horizontal &&
+                             (width() < natural.width() || height() > natural.height() * 3 / 2);
+    auto items = actions();
+    QList<QAction *> groups;
+    if (constrained)
+      for (auto *action : std::as_const(items))
+        if (action->isVisible() && dynamic_cast<ContextToolBar *>(widgetForAction(action)))
+          groups.append(action);
+    // Native overflow hides a whole QWidgetAction, including the language
+    // selector. A single row needs the same group priority as wrapped rows.
+    const bool wrap = constrained && (rowLimit > 1 || !groups.isEmpty());
     if (!wrap) {
       if (wrapped) {
         wrapped = false;
@@ -184,19 +205,13 @@ private:
     const int moreWidth = more->sizeHint().width();
     int x = start, row = 0;
     overflow.clear();
-    auto items = actions();
     // A selection can activate extra commands while the mouse is down.
     // Only permanent commands may grow the toolbar and move the viewport.
     // When tight, keep the contextual group ahead of overflowable buttons.
     int rows = rowLimit;
-    QList<QAction *> groups;
     const auto itemSize = [](QWidget *widget) {
       return widget->sizeHint().expandedTo(widget->minimumSize()).boundedTo(widget->maximumSize());
     };
-    for (auto *action : std::as_const(items)) {
-      if (action->isVisible() && dynamic_cast<ContextToolBar *>(widgetForAction(action)))
-        groups.append(action);
-    }
     if (!groups.isEmpty()) {
       for (auto *group : groups) items.removeOne(group);
       rows = 1;
@@ -215,6 +230,24 @@ private:
       auto at = std::find_if(items.cbegin(), items.cend(), [](QAction *action) {
         return !qobject_cast<QWidgetAction *>(action);
       }) - items.cbegin();
+      // Leave the fixed controls in place when possible. If even those
+      // would displace the active tools, give the group the first slot.
+      if (rows == 1) {
+        int needed = start + moreWidth - space;
+        for (auto *group : std::as_const(groups))
+          needed += itemSize(widgetForAction(group)).width() + space;
+        if (needed > end) {
+          // The group itself cannot fit. Keep the permanent controls and
+          // offer the group actions through the overflow menu.
+          at = items.size();
+        } else {
+          for (int i = 0; i < at; ++i) {
+            auto *widget = widgetForAction(items.at(i));
+            if (widget && items.at(i)->isVisible()) needed += itemSize(widget).width() + space;
+          }
+          if (needed > end) at = 0;
+        }
+      }
       for (auto *group : groups) items.insert(at++, group);
     }
     for (auto *action : std::as_const(items)) {

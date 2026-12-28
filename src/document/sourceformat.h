@@ -192,6 +192,7 @@ class InlineContext {
   int quoteDepth = 0, fence = 0;
 public:
   bool allowsMarkup(QStringView line);
+  int fenceColumn() const { return fence && !columns.isEmpty() ? columns.last() : 0; }
 };
 // Coordinates in the original Markdown, before inserting parser markers.
 struct TableRows { int first, rows, columns; };
