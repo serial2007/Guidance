@@ -34,9 +34,8 @@ struct Annotation {
   QString text;
   QString style;
 };
-QList<Annotation> prepare(QString &source, const QString &marker, QStringList &indented);
-void restore(QTextDocument *doc, const QString &marker, const QList<Annotation> &annotations,
-             const QStringList &indented = {});
+QList<Annotation> prepare(QString &source, const QString &marker);
+void restore(QTextDocument *doc, const QString &marker, const QList<Annotation> &annotations);
 void clear(QTextCharFormat &format);
 void apply(QTextCursor &range, const Annotation &note, bool generated = false);
 QRectF bounds(const QTextCursor &range, QPointF near = {});

@@ -1,4 +1,5 @@
 #include "document/markdown.h"
+#include "document/document.h"
 
 namespace markdown_input_probe {
 int run(int argc, char **argv) {
@@ -84,11 +85,64 @@ int run(int argc, char **argv) {
     check(doc.lastBlock().text() == "前（甲）后" &&
           doc.find("甲").charFormat().fontWeight() >= QFont::Bold, "CJK emphasis in indented list prose");
   }
-  for (const auto &literal : QStringList{"    前**（甲）**后", "1.  列表\n\n        前**（甲）**后",
-                                        "- ~~~md\n  前**（甲）**后\n  ~~~"}) {
+  for (const auto &prefix : QStringList{"", "1.  列表\n\n    "}) {
+    Markdown::read(&doc, prefix + "    前**（甲）**后");
+    check(Markdown::bodyLine(doc.lastBlock()) && doc.lastBlock().text() == "    前（甲）后" &&
+          doc.find("甲").charFormat().fontWeight() >= QFont::Bold,
+          "extra indentation preserves prose and inline emphasis");
+  }
+  for (const auto &literal : QStringList{"~~~text\n前**（甲）**后\n~~~", "- ~~~md\n  前**（甲）**后\n  ~~~"}) {
     Markdown::read(&doc, literal);
     check(Markdown::code(doc.lastBlock()) && doc.lastBlock().text() == "前**（甲）**后",
           "inline boundary hints never enter code");
+  }
+  Markdown::read(&doc, "~~~text\n    ~~~\n**literal**\n~~~");
+  check(doc.blockCount() == 2 && Markdown::code(doc.lastBlock()) &&
+        doc.toPlainText() == "    ~~~\n**literal**", "deeply indented marker remains fence payload");
+  for (const auto &delimiter : {QString(3, '~'), QString(3, QChar(96))}) {
+    for (const auto &indent : QStringList{"    ", "\t", " \t", "   \t  "}) {
+      const auto deep = indent + delimiter + "text\n" + indent + "plain\n" + indent + delimiter;
+      Markdown::read(&doc, deep);
+      check(doc.toPlainText() == deep && Markdown::bodyLine(doc.begin()) && Markdown::bodyLine(doc.lastBlock()),
+            "a delimiter indented beyond the fence grammar is ordinary text");
+    }
+    const auto nested = "> 1.  parent\n> \n>     " + delimiter + "text\n>     first\n>         " +
+                        delimiter + "\n>     last\n>     " + delimiter;
+    Markdown::read(&doc, nested);
+    check(doc.blockCount() == 4 && doc.begin().next().next().text() == "    " + delimiter &&
+          Markdown::code(doc.lastBlock()) && doc.lastBlock().text() == "last",
+          "quote and list columns are removed before identifying the closing fence");
+    auto child = "- parent\n  - " + delimiter + "text\n    first\n        " + delimiter +
+                 "\n    last\n    " + delimiter;
+    for (int pass = 0; pass < 2; ++pass) {
+      Markdown::read(&doc, child);
+      check(doc.blockCount() == 4 && doc.begin().next().next().text() == "    " + delimiter &&
+            Markdown::code(doc.lastBlock()) && doc.lastBlock().text() == "last",
+            "a tab spanning parent and child columns preserves the child fence");
+      child = Markdown::write(&doc, true);
+    }
+  }
+
+  const auto plain = QStringLiteral("module top (\n    input  wire [3:0] D,\n    input  wire       WE_n\n);"
+                                    "\n\n    always @ * begin\n        if (!WE_n)\n            regs[WA] <= D;"
+                                    "\n    end\n\nendmodule");
+  for (bool pure : {false, true}) {
+    auto source = plain;
+    for (int pass = 0; pass < 2; ++pass) {
+      Markdown::read(&doc, source);
+      auto block = doc.begin();
+      for (const auto &line : plain.split('\n', Qt::SkipEmptyParts)) {
+        check(Markdown::bodyLine(block) && block.text() == line, "unfenced lines keep text and indentation");
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+          const auto f = it.fragment().charFormat();
+          check(!f.fontItalic() && !f.fontUnderline() && !f.isAnchor() && !f.fontFixedPitch(),
+                "literal punctuation did not introduce markup");
+        }
+        block = block.next();
+      }
+      check(!block.isValid(), "no extra paragraph after ordinary text");
+      source = Markdown::write(&doc, pure);
+    }
   }
 
   Markdown::read(&doc, "| A | | | D |\n|---|---|---|---|\n| 1 | | | &#32;x&#32; |\n"
@@ -150,10 +204,11 @@ int run(int argc, char **argv) {
   // A tab used to indent the Markdown container is structural. Every
   // tab in the code, even on a whitespace-only line, belongs to the text.
   struct Fence { QString open, indent; };
-  const Fence fences[] = {{"", ""}, {"  ", "  "}, {"- ", "  "}, {"> - ", ">   "},
+  const Fence fences[] = {{"", ""}, {"  ", "  "}, {"- ", "  "}, {"> - ", ">   "}, {"- > ", "  > "},
                           {"1.  item\n\n    ", "    "}, {"> 1.  item\n> \n>     ", ">     "},
                           {"1.  item\n\t- ", "\t  "}};
-  const QStringList body{"\talpha  * \\_ \\*  ", " \t \tbeta", "\t", "", "\t\tgamma\tend"};
+  const QStringList body{"\talpha  * \\_ \\*  ", " \t \tbeta", "\t", "", "\t\tgamma\tend",
+                         "<ruby>甲<rt>jia</rt></ruby>"};
   for (const auto &f : fences) {
     auto input = f.open + "~~~text\n";
     for (const auto &line : body) input += f.indent + line + '\n';
@@ -176,6 +231,50 @@ int run(int argc, char **argv) {
       check(doc.toPlainText() == expected && Markdown::code(doc.lastBlock()),
             "only the last line terminator belongs to the closer");
       text = Markdown::write(&doc);
+    }
+  }
+  for (const auto &payload : QStringList{"a|b", "a\\|b", "a||b", "`x|y`"}) {
+    const auto marker = payload.startsWith('`') ? QStringLiteral("`` ") : QStringLiteral("`");
+    auto spelling = "| A | B | C |\n|---|---|---|\n| L | " + marker + payload +
+                    marker.trimmed().rightJustified(marker.size(), ' ') + " | R |";
+    for (int pass=0; pass<3; ++pass) {
+      Markdown::read(&doc, spelling);
+      const auto *grid = Markdown::tables(&doc).value(0);
+      if (!grid || grid->columns()!=3 || grid->rows()!=2) return 3;
+      const auto middle = grid->cellAt(1, 1).lastCursorPosition();
+      check(middle.block().text() == payload && middle.charFormat().fontFixedPitch() &&
+            grid->cellAt(1, 2).firstCursorPosition().block().text() == "R", "literal pipe in inline code");
+      spelling = Markdown::write(&doc);
+    }
+  }
+  for (const auto &marker : QStringList{"```", "~~~"}) {
+    const auto md = "```cpp\na\naa\n```\n\n" + marker + "cpp\nb\nbb\n" + marker + "\n\n";
+    Markdown::read(&doc, md);
+    auto separate = [](const QTextDocument &d) {
+      const auto a = d.begin(), b = d.lastBlock();
+      return d.blockCount()==4 && Markdown::sameCodeBlock(a, a.next()) &&
+             Markdown::sameCodeBlock(b.previous(), b) && !Markdown::sameCodeBlock(a.next(), b.previous());
+    };
+    check(separate(doc) && Markdown::write(&doc)==md, "two explicit fences with identical language");
+    QTextDocument copy;
+    check(RichDocument::read(&copy, RichDocument::write(&doc)) && separate(copy),
+          "native clipboard preserves separate openers");
+  }
+  // A parser line terminator outside of HTML is structural. A run of
+  // visible spaces next to an empty anchor belongs to the document.
+  for (const auto &html : QStringList{"<a id=\"x\"></a>", "<pre><code>x</code></pre>"}) {
+    const auto source = "    ~~~text\n    " + html + "\n    y\n    ~~~";
+    Markdown::read(&doc, source);
+    const auto text = doc.toRawText();
+    const auto line = doc.begin().next();
+    check(line.text() == (html.startsWith("<a") ? "    " : "x") && !Markdown::code(line),
+          "HTML block boundary changed text");
+    for (bool pure : {false, true}) {
+      QTextDocument again;
+      const auto saved = Markdown::write(&doc, pure);
+      Markdown::read(&again, saved);
+      check(again.toRawText() == text && Markdown::write(&again, pure) == saved,
+            "blank text in ordinary Markdown must round-trip");
     }
   }
   return failures ? 1 : 0;

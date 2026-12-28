@@ -1,12 +1,48 @@
 #pragma once
 #include <QtWidgets>
 
+// A QWidgetAction's default widget can be displayed by only one host.
+// Keep a stable slot in the toolbar and lend its actual controls to the
+// overflow menu. There is one editing state and one set of connections.
+class ContextControl final : public QWidgetAction {
+  QWidget *control;
+  static QWidget *slot(QWidget *parent) {
+    auto *host = new QWidget(parent);
+    auto *layout = new QHBoxLayout(host);
+    layout->setContentsMargins(0, 0, 0, 0);
+    host->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    return host;
+  }
+  QWidget *createWidget(QWidget *parent) override {
+    auto *menu = qobject_cast<QMenu *>(parent);
+    auto *home = defaultWidget();
+    if (!menu || control->parentWidget() != home) return nullptr;
+    auto *popup = slot(menu);
+    home->setFixedSize(home->sizeHint());
+    popup->layout()->addWidget(control);
+    control->show();
+    connect(menu, &QMenu::aboutToHide, this, [this, home] {
+      home->layout()->addWidget(control);
+      home->setMinimumSize(0, 0);
+      home->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
+      control->show();
+    }, Qt::SingleShotConnection);
+    return popup;
+  }
+public:
+  ContextControl(QWidget *widget, QObject *parent) : QWidgetAction(parent), control(widget) {
+    auto *home = slot(nullptr);
+    home->layout()->addWidget(widget);
+    setDefaultWidget(home);
+  }
+};
+
 // A context group occupies a slot in the format row only while active.
 class ContextToolBar final : public QToolBar {
   QAction *slot = nullptr;
   bool event(QEvent *event) override {
     const bool handled = QToolBar::event(event);
-    // A language change resizes an existing group without toggling its
+    // A command label can resize an existing group without toggling its
     // parent action. During manual layout Qt no longer propagates that
     // size change, even when the group could now leave overflow.
     if (event->type() == QEvent::ActionChanged && slot && slot->isVisible()) {
@@ -17,6 +53,11 @@ class ContextToolBar final : public QToolBar {
     return handled;
   }
 public:
+  QAction *addWidget(QWidget *control) {
+    auto *action = new ContextControl(control, this);
+    addAction(action);
+    return action;
+  }
   void attach(QToolBar *bar) {
     setMovable(false);
     setFloatable(false);
@@ -41,6 +82,7 @@ public:
 // combos) in one dockable toolbar. Only take over geometry while wrapping.
 class FlowToolBar final : public QToolBar {
   QToolButton *more = nullptr;
+  QPointer<QMenu> overflowMenu;
   QList<QAction *> overflow;
   bool arranging = false, wrapped = false;
   bool indivisible = false;
@@ -75,6 +117,18 @@ public:
   }
 
 private:
+  // A menu owns the controls only while this row still overflows the
+  // same commands. Changing focus or opening a combo box is not a change
+  // of context. A hidden row, however, can no longer host a live popup.
+  void closeOverflow() {
+    auto menu = overflowMenu;
+    overflowMenu.clear();
+    if (!menu) return;
+    if (auto *popup = QApplication::activePopupWidget(); popup && menu->isAncestorOf(popup))
+      popup->close();
+    if (menu) menu->close();
+  }
+
   // Qt can retain an opaque, top-left anchored widget across backing-store
   // resizes. Only the native horizontal Windows dock has this paint contract.
   bool canRetainPanel() const {
@@ -155,11 +209,12 @@ private:
       for (auto *action : std::as_const(items))
         if (action->isVisible() && dynamic_cast<ContextToolBar *>(widgetForAction(action)))
           groups.append(action);
-    // Native overflow hides a whole QWidgetAction, including the language
-    // selector. A single row needs the same group priority as wrapped rows.
+    // Native overflow hides whole QWidgetActions. Use the same priority
+    // for active controls at every row limit.
     const bool wrap = constrained && (rowLimit > 1 || !groups.isEmpty());
     if (!wrap) {
       if (wrapped) {
+        closeOverflow();
         wrapped = false;
         more->hide();
         setMinimumHeight(0);
@@ -175,6 +230,7 @@ private:
       more->setText("»");
       more->setToolTip("更多命令");
       connect(more, &QToolButton::clicked, this, [this] {
+        closeOverflow();
         auto *menu = new QMenu(this);
         menu->setAttribute(Qt::WA_DeleteOnClose);
         for (auto *action : std::as_const(overflow)) {
@@ -189,6 +245,7 @@ private:
             menu->addAction(action);
           }
         }
+        overflowMenu = menu;
         menu->popup(more->mapToGlobal(QPoint(0, more->height())));
       });
     }
@@ -204,6 +261,7 @@ private:
     const int rowHeight = qMax(1, natural.height() - 2 * margin);
     const int moreWidth = more->sizeHint().width();
     int x = start, row = 0;
+    const auto previous = overflowMenu ? overflow : QList<QAction *>{};
     overflow.clear();
     // A selection can activate extra commands while the mouse is down.
     // Only permanent commands may grow the toolbar and move the viewport.
@@ -212,6 +270,7 @@ private:
     const auto itemSize = [](QWidget *widget) {
       return widget->sizeHint().expandedTo(widget->minimumSize()).boundedTo(widget->maximumSize());
     };
+    QList<QAction *> hiddenGroups;
     if (!groups.isEmpty()) {
       for (auto *group : groups) items.removeOne(group);
       rows = 1;
@@ -230,23 +289,26 @@ private:
       auto at = std::find_if(items.cbegin(), items.cend(), [](QAction *action) {
         return !qobject_cast<QWidgetAction *>(action);
       }) - items.cbegin();
-      // Leave the fixed controls in place when possible. If even those
-      // would displace the active tools, give the group the first slot.
-      if (rows == 1) {
-        int needed = start + moreWidth - space;
-        for (auto *group : std::as_const(groups))
-          needed += itemSize(widgetForAction(group)).width() + space;
-        if (needed > end) {
-          // The group itself cannot fit. Keep the permanent controls and
-          // offer the group actions through the overflow menu.
-          at = items.size();
+      // Groups attach from outer to inner context. Reserve space for
+      // the innermost first. One large group must not hide a smaller one.
+      int free = end - start - moreWidth;
+      for (int i = groups.size(); i-- > 0;) {
+        auto *group = groups.at(i);
+        const auto width = itemSize(widgetForAction(group)).width();
+        if (width > free) {
+          widgetForAction(group)->hide();
+          hiddenGroups.append(groups.takeAt(i));
         } else {
-          for (int i = 0; i < at; ++i) {
-            auto *widget = widgetForAction(items.at(i));
-            if (widget && items.at(i)->isVisible()) needed += itemSize(widget).width() + space;
-          }
-          if (needed > end) at = 0;
+          free -= width + space;
         }
+      }
+      // Keep the fixed controls in place whenever both fit.
+      if (rows == 1 && !groups.isEmpty()) {
+        for (int i = 0; i < at; ++i) {
+          auto *widget = widgetForAction(items.at(i));
+          if (widget && items.at(i)->isVisible()) free -= itemSize(widget).width() + space;
+        }
+        if (free + space < 0) at = 0;
       }
       for (auto *group : groups) items.insert(at++, group);
     }
@@ -279,11 +341,14 @@ private:
       widget->show();
       x += w + space;
     }
+    if (!hiddenGroups.isEmpty()) overflow = hiddenGroups + overflow;
+    if (overflowMenu && previous != overflow) closeOverflow();
     setMinimumHeight(2 * margin + (row + 1) * rowHeight + row * space);
     more->setGeometry(end - moreWidth, margin + row * (rowHeight + space), moreWidth, rowHeight);
     more->setVisible(!overflow.isEmpty());
   }
   bool event(QEvent *e) override {
+    if (e->type() == QEvent::Hide) closeOverflow();
     const bool handled = QToolBar::event(e);
     if (e->type() == QEvent::Show || e->type() == QEvent::Resize || e->type() == QEvent::Move ||
         e->type() == QEvent::LayoutRequest || e->type() == QEvent::ParentChange ||

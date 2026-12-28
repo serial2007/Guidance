@@ -27,6 +27,7 @@
  */
 
 #include "markdownhighlighter.h"
+#include "document/fenceboundary.h"
 #include "editor/monometrics.h"
 #include "editor/codesyntax.h"
 
@@ -495,6 +496,16 @@ bool MarkdownHighlighter::isHidingForCurrentBlock() const {
            currentBlock().blockNumber() != _currentCursorBlockNumber;
 }
 
+namespace {
+// The native language state already owns its comment continuation bit.
+// Preserve a wider delimiter separately if an oversized payload exceeded
+// the bundled lexer's budget. Only the immediately preceding row is read.
+struct NativeWideFence final : QTextBlockUserData {
+    explicit NativeWideFence(int value) : marker(value) {}
+    int marker;
+};
+}
+
 /**
  * Does the Markdown highlighting
  *
@@ -535,6 +546,8 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
         currentBlock().previous().setUserState(NoState);
         addDirtyBlock(currentBlock().previous());
     }
+    if (dynamic_cast<NativeWideFence *>(currentBlock().userData()))
+        currentBlock().setUserData(nullptr);
     setCurrentBlockState(HighlighterState::NoState);
     currentBlock().setUserState(HighlighterState::NoState);
 
@@ -560,12 +573,8 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
             // costly to redo on every keystroke. Keep code fence state and
             // plain code formatting, but skip inline regex and span work.
             _ranges[currentBlock().blockNumber()].clear();
-            if (text.startsWith(QLatin1String("```")) ||
-                text.startsWith(QLatin1String("~~~"))) {
+            if (RawCode::FenceBoundary::read(text).marker || isCodeBlock(incomingState())) {
                 highlightCodeFence(text);
-            } else if (isCodeBlock(incomingState())) {
-                setCurrentBlockState(incomingState());
-                setFormat(0, text.length(), _formats[CodeBlock]);
             } else {
                 setCurrentBlockState(HighlighterState::NoState);
             }
@@ -651,8 +660,7 @@ void MarkdownHighlighter::highlightWhitespaceMarkers(const QString &text) {
 
 void MarkdownHighlighter::highlightMarkdown(const QString &text) {
     const bool isBlockCodeBlock = isCodeBlock(incomingState()) ||
-                                  text.startsWith(QLatin1String("```")) ||
-                                  text.startsWith(QLatin1String("~~~"));
+                                  RawCode::FenceBoundary::read(text).marker;
 
     if (!text.isEmpty() && !isBlockCodeBlock) {
         highlightAdditionalRules(_highlightingRules, text);
@@ -662,14 +670,9 @@ void MarkdownHighlighter::highlightMarkdown(const QString &text) {
         // needs to be called after the horizontal ruler highlighting
         highlightHeadline(text);
 
-        highlightIndentedCodeBlock(text);
-
-        if (currentBlockState() != HighlighterState::CodeBlockIndented) {
-            highlightLists(text);
-
-            highlightInlineRules(text);
-            highlightHtmlTags(text);
-        }
+        highlightLists(text);
+        highlightInlineRules(text);
+        highlightHtmlTags(text);
     }
 
     highlightCommentBlock(text);
@@ -695,7 +698,7 @@ bool MarkdownHighlighter::isParagraph(const QString &text) {
     // blank line
     if (text.isEmpty()) return false;
     int indent = getIndentation(text);
-    // code block
+    // A setext heading can have up to three leading spaces.
     if (indent >= 4) return false;
 
     const auto textView = MH_SUBSTR(indent, -1);
@@ -906,67 +909,9 @@ void MarkdownHighlighter::highlightSubHeadline(const QString &text,
     }
 }
 
-/**
- * @brief highlight code blocks with four spaces or tabs in front of them
- * and no list character after that
- * @param text
- */
-void MarkdownHighlighter::highlightIndentedCodeBlock(const QString &text) {
-    if (text.isEmpty() || (!text.startsWith(QLatin1String("    ")) &&
-                           !text.startsWith(QLatin1Char('\t'))))
-        return;
-
-    const QString prevTrimmed = currentBlock().previous().text().trimmed();
-    // previous line must be empty according to CommonMark except if it is a
-    // heading https://spec.commonmark.org/0.29/#indented-code-block
-    if (!prevTrimmed.isEmpty() && incomingState() != CodeBlockIndented &&
-        !isHeading(incomingState()) && incomingState() != HeadlineEnd)
-        return;
-
-    // Check if we are continuing an already started indented code block,
-    // blank lines between indented chunks don't end the code block
-    // https://spec.commonmark.org/0.31.2/#indented-code-blocks
-    bool continuesCodeBlock = false;
-    for (QTextBlock block = currentBlock().previous(); block.isValid();
-         block = block.previous()) {
-        if (_windowFirst >= 0 && block.blockNumber() < _windowFirst) {
-            continuesCodeBlock = _windowIndent;
-            break;
-        }
-        if (block.text().trimmed().isEmpty()) {
-            if (block.userState() == CodeBlockIndented) {
-                continuesCodeBlock = true;
-                break;
-            }
-            continue;
-        }
-
-        continuesCodeBlock = block.userState() == CodeBlockIndented;
-        break;
-    }
-
-    // Inside an indented code block list markers are just code
-    if (continuesCodeBlock) {
-        setCurrentBlockState(CodeBlockIndented);
-        setFormat(0, text.length(), _formats[CodeBlock]);
-        return;
-    }
-
-    if (indentedList(text.trimmed())) return;
-    setCurrentBlockState(CodeBlockIndented);
-    setFormat(0, text.length(), _formats[CodeBlock]);
-}
-
-bool MarkdownHighlighter::indentedList(const QString &trimmed) {
-    static const QRegularExpression orderedListPrefix(QStringLiteral("^\\d{1,9}[.)] "));
-    return trimmed.startsWith(QLatin1String("- ")) ||
-           trimmed.startsWith(QLatin1String("+ ")) ||
-           trimmed.startsWith(QLatin1String("* ")) ||
-           orderedListPrefix.match(trimmed).hasMatch();
-}
-
 int MarkdownHighlighter::nativeFenceState(const QString &text) {
-    QString lang = text.mid(3).trimmed().toLower();
+    const auto marker = RawCode::FenceBoundary::read(text).marker;
+    QString lang = text.trimmed().mid(qAbs(marker)).trimmed().toLower();
     const bool hasAttributeSyntax =
         lang.startsWith(QLatin1String("{."));
     if (hasAttributeSyntax) {
@@ -980,7 +925,7 @@ int MarkdownHighlighter::nativeFenceState(const QString &text) {
         }
     }
     const int language = _langStringToEnum.value(lang);
-    const bool tilde = text.startsWith(QLatin1String("~~~"));
+    const bool tilde = marker < 0;
     if (language >= CodeCpp) return language + (tilde ? tildeOffset : 0);
     return tilde ? CodeBlockTilde : CodeBlock;
 }
@@ -989,7 +934,7 @@ void MarkdownHighlighter::highlightCodeFence(const QString &text) {
     const int state = incomingState();
     const bool tilde = state == CodeBlockTilde || state == CodeBlockTildeComment ||
                        state >= CodeCpp + tildeOffset;
-    if (tilde || (!isCodeBlock(state) && text.startsWith(QLatin1String("~~~")))) {
+    if (tilde || (!isCodeBlock(state) && RawCode::FenceBoundary::read(text).marker < 0)) {
         highlightCodeBlock(text, QStringLiteral("~~~"));
     } else {
         // back tick block
@@ -1006,29 +951,15 @@ void MarkdownHighlighter::highlightCodeBlock(const QString &text,
                                              const QString &opener) {
     const int previousState = incomingState();
     const bool inCodeBlock = isCodeBlock(previousState);
-    if (text.startsWith(opener)) {
-        if (inCodeBlock) {
-            // A longer run of the same marker can close the block, but
-            // anything other than ASCII spaces or tabs after it is code.
-            auto pos = opener.length();
-            while (pos < text.length() && text.at(pos) == opener.at(0)) ++pos;
-            for (; pos < text.length(); ++pos) {
-                const QChar ch = text.at(pos);
-                if (ch != QLatin1Char(' ') && ch != QLatin1Char('\t')) {
-                    setCurrentBlockState(previousState);
-                    highlightSyntax(text);
-                    return;
-                }
-            }
-        } else if (text.endsWith(QLatin1String("```")) && text.length() > 3) {
-            // Treat paired backtick delimiters on one line as inline code.
-            setFormat(3, text.length() - 3,
-                      _formats[HighlighterState::InlineCodeBlock]);
-            setFormat(0, 3, currentMaskedFormat());
-            setFormat(text.length() - 3, 3, currentMaskedFormat());
-            return;
-        }
+    const auto boundary = RawCode::FenceBoundary::read(text);
+    int active = opener.startsWith(QLatin1Char('~')) ? -3 : 3;
+    if (inCodeBlock && currentBlock().blockNumber() != _windowFirst)
+        if (auto *wide = dynamic_cast<NativeWideFence *>(currentBlock().previous().userData()))
+            active = wide->marker;
+    if (inCodeBlock ? boundary.closes(active) : boundary.marker != 0) {
         if (!inCodeBlock) {
+            if (qAbs(boundary.marker) > 3)
+                currentBlock().setUserData(new NativeWideFence(boundary.marker));
             setCurrentBlockState(nativeFenceState(text));
         } else {
             const int state = opener == QLatin1String("```")
@@ -1045,9 +976,13 @@ void MarkdownHighlighter::highlightCodeBlock(const QString &text,
 
         setFormat(0, text.length(), maskedFormat);
     } else if (inCodeBlock) {
+        if (qAbs(active) > 3)
+            currentBlock().setUserData(new NativeWideFence(active));
         setCurrentBlockState(previousState);
         if (text.length() <= 4000)
             highlightSyntax(text);
+        else
+            setFormat(0, text.length(), _formats[CodeBlock]);
     }
 }
 

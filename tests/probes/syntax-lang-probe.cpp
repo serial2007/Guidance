@@ -1,6 +1,6 @@
 #include "markdownhighlighter.h"
 #include "editor/codesyntax.h"
-#include "document/rawcode.h"
+#include "document/markdown.h"
 #include <QtWidgets>
 #include <iostream>
 
@@ -70,10 +70,12 @@ int run(int argc, char **argv) {
   for (const QString lang : {"bash","sh","zsh","rust","cmake","powershell","go","kotlin","sql"})
     if (!CodeSyntax::languages().contains(lang))
       return 2;
-  if (RawCode::fileLanguage(QFileInfo("CMakeLists.txt")) != "cmake" ||
-      RawCode::detect("fn main() { println!(\"hi\"); }") != "rust" ||
-      RawCode::detect("cmake_minimum_required(VERSION 3.24)\nproject(Hello)") != "cmake")
-    return 3;
+  for (const auto &sample : cases) {
+    QTextDocument ordinary;
+    Markdown::read(&ordinary, sample.second);
+    for (auto b = ordinary.begin(); b.isValid(); b = b.next())
+      if (Markdown::code(b)) return 3;
+  }
   QTextDocument doc;
   doc.setPlainText("  ~~~Rust title\n/* begin\nlet x = 1;\n*/\n~~~\nend");
   MarkdownHighlighter h(&doc);

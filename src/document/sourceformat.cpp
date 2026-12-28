@@ -621,11 +621,23 @@ void Origins::reformat(const QString &before, const QString &after) {
   runs = std::move(next);
 }
 
+// The first four indentation columns can be spaces, a tab or a mixture.
+// A marker beyond this point is text, even with NOINDENTEDCODEBLOCKS.
+static QStringView literalFence(QStringView line) {
+  int n = 0;
+  while (n < line.size() && (line[n] == u' ' || line[n] == u'\t')) ++n;
+  if (n < 4 && !line.first(n).contains(u'\t')) return {};
+  line = line.sliced(n);
+  return line.first(qAbs(RawCode::FenceBoundary::read(line).marker));
+}
+
 bool proseLine(QStringView s) {
-  // Preserve a physical newline between prose lines. Structural Markdown
-  // (including setext headings and indented code) keeps its own rules.
+  // Indentation alone does not create a block. Structural Markdown
+  // (including setext headings and explicit fences) keeps its own rules.
+  if (!literalFence(s).isEmpty()) return true;
   static const QRegularExpression structural(
-      R"(^((    |\t)| {0,3}(#{1,6}(\s|$)|>|[-+*]\s|\d+[.)]\s|`{3,}|~{3,}|[-=*_]{2,}\s*$|<(?!(?:span|a)\b)|\[[^\]]+\]:)))");
+      R"(^(#{1,6}(\s|$)|>|[-+*]\s|\d+[.)]\s|`{3,}|~{3,}|[-=*_]{2,}\s*$|<(?!(?:span|a)\b)|\[[^\]]+\]:))");
+  while (!s.isEmpty() && (s.front() == u' ' || s.front() == u'\t')) s = s.sliced(1);
   return !s.trimmed().isEmpty() && !structural.matchView(s).hasMatch();
 }
 
@@ -635,54 +647,79 @@ const QRegularExpression quotePrefix(R"(^ {0,3}>[ \t]?)");
 int nextColumn(int column, QChar ch) {
   return ch == u'\t' ? column + 4 - column % 4 : column + 1;
 }
-// More than four padding columns after a marker start indented code.
-int contentColumn(int start, QStringView prefix, bool &code) {
+// Padding after the marker belongs to the list's content column.
+int contentColumn(int start, QStringView prefix) {
   int width = start, markerEnd = start;
   for (auto ch : prefix) {
     width = nextColumn(width, ch);
     if (!ch.isSpace()) markerEnd = width;
   }
-  code = width - markerEnd > 4;
-  return code || width == markerEnd ? markerEnd + 1 : width;
+  return width == markerEnd ? markerEnd + 1 : width;
 }
 } // namespace
 
-bool InlineContext::allowsMarkup(QStringView line) {
-  if (line.isEmpty()) return false;
-  int depth = 0;
-  // Inside a fence, any '>' beyond its existing quote prefix is code.
-  while ((!fence || depth < quoteDepth) && line.left(4).contains(u'>')) {
-    const auto quote = quotePrefix.matchView(line);
-    if (!quote.hasMatch()) break;
+InlineContext::Line InlineContext::scan(QStringView line) {
+  const auto size = line.size();
+  int depth = 0, base = 0, overhang = 0;
+  for (int width : std::as_const(containers)) {
+    if (!width) {
+      const auto quote = quotePrefix.matchView(line);
+      if (!quote.hasMatch()) break;
+      line = line.sliced(quote.capturedEnd());
+      base = overhang = 0;
+    } else {
+      // A tab can cross the parent content column. Its remaining columns
+      // still indent a child marker even though the character was consumed.
+      int col = overhang, n = 0;
+      while (col < width && n < line.size() && (line[n] == u' ' || line[n] == u'\t'))
+        col = nextColumn(base + col, line[n++]) - base;
+      if (col < width && n < line.size()) break;
+      overhang = qMax(0, col - width);
+      base += width;
+      line = line.sliced(n);
+    }
     ++depth;
-    line = line.sliced(quote.capturedEnd());
   }
-  if (depth != quoteDepth) {
-    columns.clear();
-    fence = 0;
-    quoteDepth = depth;
-  }
-  int indent = 0;
-  while (!line.isEmpty() && (line.front() == u' ' || line.front() == u'\t')) {
-    indent = nextColumn(indent, line.front());
-    line = line.sliced(1);
-  }
-  if (line.isEmpty()) return false;
-  while (!columns.isEmpty() && indent < columns.last()) {
-    columns.removeLast();
+  if (depth < containers.size()) {
+    containers.resize(depth);
     fence = 0;
   }
-  if (indent >= (columns.isEmpty() ? 0 : columns.last()) + 4) return false;
-  if (!fence && (line.front().isDigit() || QStringView(u"-+*").contains(line.front()))) {
-    const auto marker = listItem.matchView(line);
-    if (marker.hasMatch()) {
-      bool code;
-      columns.append(contentColumn(indent, marker.capturedView(), code));
-      if (code) return false;
-      line = line.sliced(marker.capturedEnd());
+  if (fence) {
+    RawCode::FenceBoundary::read(line).consume(fence);
+    return {fence ? Payload : Close, size - line.size()};
+  }
+
+  // Alternating list and quote prefixes are ordered; a quote inside an
+  // item must not be treated as a quote containing a list. A marker in
+  // the payload never opens a new container.
+  while (!line.isEmpty()) {
+    int spaces = 0;
+    while (spaces < 3 && spaces < line.size() && line[spaces] == u' ') ++spaces;
+    if (spaces == line.size()) break;
+    const auto ch = line[spaces];
+    if (ch == u'>') {
+      const auto quote = quotePrefix.matchView(line);
+      if (!quote.hasMatch()) break;
+      containers.append(0);
+      line = line.sliced(quote.capturedEnd());
+      base = overhang = 0;
+    } else if (ch.isDigit() || QStringView(u"-+*\t").contains(ch)) {
+      const auto marker = listItem.matchView(line.sliced(spaces));
+      if (!marker.hasMatch()) break;
+      const int next = contentColumn(base + overhang + spaces, marker.capturedView());
+      containers.append(next - base);
+      base = next;
+      overhang = 0;
+      line = line.sliced(spaces + marker.capturedEnd());
+    } else {
+      if (RawCode::FenceBoundary::read(line).consume(fence)) {
+        openingIndent = spaces;
+        return {Open, size - line.size()};
+      }
+      break;
     }
   }
-  return !RawCode::FenceBoundary::read(line).consume(fence);
+  return {Prose, size - line.size()};
 }
 
 namespace {
@@ -782,9 +819,10 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
                   Columns *columns = nullptr, int *terminalFeeds = nullptr) {
   if (terminalFeeds) *terminalFeeds = 0;
   const bool tabs = !marker.isEmpty() && text.contains('\t');
+  const bool spaces = !marker.isEmpty() && (text.startsWith(' ') || text.contains("\n "));
   const auto tab = tabToken(marker);
   const bool tasks = !marker.isEmpty() && text.contains('[');
-  if (!index && !tabs && !tasks && !text.contains('|') && !formulas && (lineBreak.isEmpty() || !text.contains('\n')))
+  if (!index && !tabs && !spaces && !tasks && !text.contains('|') && !formulas && (lineBreak.isEmpty() || !text.contains('\n')))
     return text;
   const auto lines = text.split('\n');
   if (index) {
@@ -806,89 +844,23 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       return !item.match(s).hasMatch() && !headingOrQuote.match(s).hasMatch();
     return proseLine(s);
   };
-  int delimiter = 0, fenceIndent = 0;
-  auto consumeFence = [&](QStringView body) {
-    const bool opening = !delimiter;
-    if (!RawCode::FenceBoundary::read(body).consume(delimiter)) return false;
-    if (opening) {
-      fenceIndent = 0;
-      while (body[fenceIndent] == u' ') ++fenceIndent;
-    }
-    return true;
-  };
-  // A marker following a list or quote prefix opens a fence relative to
-  // that container. Keep the original source line. Strip only the owning
-  // prefix when checking a closer, never the indentation of the payload.
-  // A zero entry is a quote, a positive one is the list's content column.
-  QList<int> containers;
   InlineContext context;
-  const bool listFences = tabs && (text.contains(u"~~~") || text.contains(u"```"));
-  auto stripColumns = [](QStringView &line, int width) {
-    int column = 0;
-    while (column < width && !line.isEmpty() && (line.front() == ' ' || line.front() == '\t')) {
-      column = nextColumn(column, line.front());
-      line = line.sliced(1);
-    }
-    return column >= width || line.isEmpty();
-  };
-  auto stripContainers = [&](QStringView &line) {
-    for (int width : std::as_const(containers)) {
-      if (!width) {
-        const auto quote = quotePrefix.matchView(line);
-        if (!quote.hasMatch()) return false;
-        line = line.sliced(quote.capturedEnd());
-      } else if (!stripColumns(line, width)) return false;
-    }
-    return true;
-  };
-  auto openContainer = [&](QStringView line) {
-    if (!line.contains(u"```") && !line.contains(u"~~~")) return;
-    while (!line.isEmpty()) {
-      const auto quote = quotePrefix.matchView(line);
-      if (quote.hasMatch()) {
-        containers.append(0);
-        line = line.sliced(quote.capturedEnd());
-      } else {
-        // A fence on a continuation line has no list marker of its own.
-        if (const int width = context.fenceColumn()) {
-          auto continuation = line;
-          if (stripColumns(continuation, width) && consumeFence(continuation)) {
-            containers.append(width);
-            return;
-          }
-        }
-        int spaces = 0;
-        while (spaces < 3 && spaces < line.size() && line[spaces] == ' ') ++spaces;
-        const auto list = item.matchView(line.sliced(spaces));
-        if (!list.hasMatch()) break;
-        bool code;
-        const int width = contentColumn(spaces, list.capturedView(), code);
-        if (code) break;
-        containers.append(width);
-        line = line.sliced(spaces + list.capturedEnd());
-      }
-      if (consumeFence(line)) return;
-    }
-    containers.clear();
-  };
   int listDepth = -1;
   int table = 0;
   for (int i = 0; i < lines.size(); ++i) {
     auto line = lines[i];
     const auto trimmed = line.trimmed();
-    if (listFences) context.allowsMarkup(line);
-    // Leaving a list or quote ends its unclosed fence. The same physical
-    // line can start a fresh block (including another top-level fence).
-    auto payload = QStringView(line);
-    if (!containers.isEmpty() && !stripContainers(payload)) {
-      containers.clear();
-      delimiter = 0;
-      payload = QStringView(line);
-    }
-    const bool inside = delimiter != 0;
-    if (consumeFence(payload)) {
-      if (!delimiter) containers.clear();
-      else if (inside && tabs && payload.contains(u'\t')) {
+    const auto parsed = context.scan(line);
+    const auto payload = QStringView(lines[i]).sliced(parsed.prefix);
+    if (parsed.kind == InlineContext::Close || parsed.kind == InlineContext::Payload ||
+        (parsed.kind == InlineContext::Open && !parsed.prefix)) {
+      const int fenceIndent = context.fenceIndent();
+      if (parsed.kind == InlineContext::Payload && !marker.isEmpty() && payload.startsWith(u"    ") &&
+          RawCode::FenceBoundary::read(payload.trimmed()).closes(context.delimiter())) {
+        // NOINDENTEDCODEBLOCKS also relaxes MD4C's closing-fence indent.
+        // Keep the literal marker owned by the payload, like the source index.
+        line.replace(line.size() - payload.size() + fenceIndent, 1, marker + "ws0020" + marker);
+      } else if (parsed.kind == InlineContext::Payload && tabs && payload.contains(u'\t')) {
         // MD4C expands a line's indentation to spaces. Leave the container
         // and opening fence indentation to the parser. Once the first
         // payload tab is protected, all following tabs are literal text.
@@ -908,8 +880,14 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
     }
     if (index && !trimmed.isEmpty() && item.match(trimmed).hasMatch())
       index->items.append(i);
-    // Let an opening item establish its list level as usual.
-    openContainer(line);
+    if (!marker.isEmpty()) {
+      const auto literal = literalFence(payload);
+      if (!literal.isEmpty()) {
+        const auto offset = literal.data() - lines[i].constData();
+        const auto entity = literal.front() == u'~' ? QStringLiteral("&#126;") : QStringLiteral("&#96;");
+        line.replace(offset, literal.size(), entity.repeated(literal.size()));
+      }
+    }
     if (tasks && trimmed.endsWith(']')) {
       static const QRegularExpression emptyTask(R"(^[ \t]*(?:[-+*]|\d{1,9}[.)])\h+\[[ xX]\]\h*$)");
       if (emptyTask.match(line).hasMatch())
@@ -935,7 +913,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       }
       const auto m = item.match(line);
       const int depth = m.hasMatch() ? m.capturedLength(1) : -1;
-      // Without a parent Markdown parses a leading tab as indented code. Supply
+      // Without a parent a nested list would lose its intended depth. Supply
       // missing levels only to the parser; Markdown::read removes them.
       if (depth > 0 && depth <= 32) {
         for (int level = listDepth + 1; level < depth; ++level)
@@ -949,8 +927,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
         continue;
       }
       listDepth = depth;
-      // Guidance uses literal tabs for body indentation. Markdown would otherwise
-      // expand them into spaces or treat the whole paragraph as code.
+      // Guidance uses literal tabs for body indentation.
       if (depth < 0 && line.startsWith('\t')) {
         int n = 1;
         while (n < line.size() && line.at(n) == '\t')
@@ -958,7 +935,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
         line.replace(0, n, tab.repeated(n));
       }
     }
-    if (delimiter) {
+    if (parsed.kind == InlineContext::Open) {
       output << line;
       continue;
     }
@@ -986,6 +963,12 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
     const auto header = i >= first && i < last ? row(line) : QStringList();
     auto alignment = header.isEmpty() ? QString() : separator(row(lines[i+1]), !alignments.isEmpty());
     if (alignment.isEmpty() || alignment.size() != header.size()) {
+      // Let the parser consume the list's structural indentation. An
+      // initial space reference keeps the remaining indentation literal.
+      const auto column = parsed.prefix;
+      if (spaces && column < line.size() && line.at(column) == ' ' &&
+          QStringView(line).first(column).trimmed().isEmpty() && prose(line))
+        line.replace(column, 1, "&#32;");
       if (!lineBreak.isEmpty() && prose(line) && i+2 <= last && lines[i+1].isEmpty()) {
         int next = i+2;
         while (next <= last && lines[next].isEmpty())
@@ -1055,8 +1038,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       if (joins) {
         ++i;
         // Spaces on the far side of an inline frame are content, not
-        // indentation. Retain them before the Markdown reader can trim
-        // them or interpret four of them as a new indented code block.
+        // indentation. Retain them before the Markdown reader can trim them.
         int tail = i+1;
         while (tail <= last && lines.at(tail).isEmpty()) ++tail;
         if (tail <= last && (lines.at(tail).startsWith(u' ') || lines.at(tail).startsWith(u'\t'))) {
@@ -1117,7 +1099,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
     }
   }
   // An open fence owns its whole payload, including any trailing LFs.
-  if (terminalFeeds && !delimiter) {
+  if (terminalFeeds && !context.delimiter()) {
     int end = last;
     while (end > 0 && lines[end].isEmpty()) --end;
     *terminalFeeds = last - end;

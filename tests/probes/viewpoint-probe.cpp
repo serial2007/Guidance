@@ -262,6 +262,7 @@ static void boundedRuns() {
       insert.createList(ListMarkers::format("37."));
     } else {
       QTextBlockFormat fence;
+      fence.setProperty(QTextFormat::BlockCodeFence, "`");
       fence.setProperty(QTextFormat::BlockCodeLanguage, "cpp");
       fence.setBackground(QColor("#edf1f6"));
       insert.setBlockFormat(fence);

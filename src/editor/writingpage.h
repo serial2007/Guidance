@@ -4152,7 +4152,7 @@ public:
     ViewportControl::insertPlainText(text);
   }
   bool insertTextAsMarkdown(const QString &pasted, bool forceMarkdown,
-                            bool imagesPrepared = false, const QString &rawLanguage = {}) {
+                            bool imagesPrepared = false) {
     if (pasted.isEmpty())
       return false;
     auto c = textCursor();
@@ -4176,12 +4176,10 @@ public:
         reflowLayout();
       return true;
     }
-    const bool rawCode = !rawLanguage.isEmpty();
-    QString markdownText =
-        rawCode ? RawCode::fenced(pasted, rawLanguage) : pasted;
+    QString markdownText = pasted;
     static const QRegularExpression styledTag(
         R"(<[a-z][^>]*\sstyle\s*=)", QRegularExpression::CaseInsensitiveOption);
-    if (pureMarkdown && !rawCode && styledTag.match(pasted).hasMatch()) {
+    if (pureMarkdown && styledTag.match(pasted).hasMatch()) {
       QTextDocument stripped;
       Markdown::read(&stripped, pasted);
       if (!acceptTableFragment(this, c, stripped))
@@ -4202,7 +4200,7 @@ public:
     auto importFont = document()->defaultFont();
     importFont.setPointSizeF(baseFont);
     temp.setDefaultFont(importFont);
-    if (!rawCode && Formula::containsFormula(pasted)) {
+    if (Formula::containsFormula(pasted)) {
       Formula::readMarkdown(
           &temp, markdownText,
           [baseFont, zoom](const QString &source, bool display, double storedFont) {
@@ -4214,7 +4212,7 @@ public:
     }
     if (!acceptTableFragment(this, c, temp))
       return true;
-    if (!pureMarkdown && !rawCode && styledTag.match(pasted).hasMatch())
+    if (!pureMarkdown && styledTag.match(pasted).hasMatch())
       WebMeta::importColors(&temp);
     normalizeHeadings(&temp, baseFont, 1, pureMarkdown);
     if (!imagesPrepared)
@@ -4425,6 +4423,10 @@ public:
       auto text = RawCode::normalized(mime->text());
       if (text.isEmpty() && mime->hasHtml())
         text = clipboardText(mime->html());
+      // A Markdown-only clipboard still offers literal source. The
+      // destination owns both the fence and its language.
+      if (text.isEmpty() && mime->hasFormat("text/markdown"))
+        text = RawCode::normalized(QString::fromUtf8(mime->data("text/markdown")));
       if (!text.isEmpty())
         insertTextAsMarkdown(text, false);
       return;
@@ -4486,21 +4488,9 @@ public:
     const bool imageOnly = htmlVisibleText(html).isEmpty();
     const auto markdown = RawCode::normalized(QString::fromUtf8(mime->data("text/markdown")));
     const bool preferMarkdown = mode != Paste::Plain && !markdown.isEmpty() && !(htmlImage && imageOnly);
-    // A paste preference is not a declaration of the clipboard syntax.
-    // Classify untyped text before Markdown can split it at indentation.
-    // A distinct Markdown offer, native fragment or image takes priority.
+    // A language or file type never turns program text into a block.
+    // Only Markdown structure or an existing code destination can do so.
     const bool structured = htmlHasStructuredContent(html);
-    const bool inspectText = mode != Paste::Plain && !plain.isEmpty() && !htmlImage &&
-        (!preferMarkdown || markdown == plain) &&
-        (mode == Paste::Markdown || !structured || html.contains("<pre", Qt::CaseInsensitive) ||
-         html.contains("<code", Qt::CaseInsensitive));
-    if (inspectText) {
-      const auto language = RawCode::detect(plain);
-      if (!language.isEmpty()) {
-        insertTextAsMarkdown(plain, false, false, language);
-        return;
-      }
-    }
     if (preferMarkdown) {
       pasteMarkdownFlavor(markdown);
       return;
@@ -4539,7 +4529,10 @@ public:
     }
     // The text flavor of a browser selection often contains only the
     // caption. Import images from HTML even in the default Markdown mode.
-    if (!html.isEmpty() && (mode == Paste::Rich ||
+    // With no text or Markdown alternative, import visible HTML through
+    // the same structured path. Empty browser scaffolding is not an edit.
+    const bool htmlFallback = mode == Paste::Markdown && plain.isEmpty() && !imageOnly;
+    if (!html.isEmpty() && (mode == Paste::Rich || htmlFallback ||
                             ((imageOnly || mode == Paste::Markdown) && !formulaSource && htmlImage))) {
       if (!plain.isEmpty() && !structured && looksLikeMarkdown(plain)) {
         insertTextAsMarkdown(plain, false);

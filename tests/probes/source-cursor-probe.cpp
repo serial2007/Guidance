@@ -55,6 +55,61 @@ struct FormulaInput final : FormulaSourceEdit {
   }
 };
 
+static void blankRowSwitches(const QString &root) {
+  NotebookWindow window(root);
+  check(window.start(), "blank row notebook");
+  window.resize(1040, 740);
+  window.show();
+  QApplication::processEvents();
+  Editor *editor = nullptr;
+  for (auto *w : window.findChildren<QWidget *>())
+    if ((editor = dynamic_cast<Editor *>(w))) break;
+  auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
+  check(editor && page, "blank row editor");
+  auto select = [&](int from, int to) {
+    auto c = editor->editingCursor();
+    c.setPosition(from);
+    c.setPosition(to, QTextCursor::KeepAnchor);
+    editor->setEditingCursor(c);
+  };
+  auto verify = [&](bool raw, int anchor, int position) {
+    editor->showSource(raw);
+    QApplication::processEvents();
+    const auto c = editor->editingCursor();
+    if (editor->inSource() != raw || c.anchor() != anchor || c.position() != position)
+      qFatal("blank rows to %s: got %d..%d, expected %d..%d",
+             raw ? "source" : "body", c.anchor(), c.position(), anchor, position);
+  };
+  for (int copies : {0, 200}) {
+    const auto padding = QStringLiteral("repeat **Alpha**.\n\n").repeated(copies);
+    for (const auto &indent : QStringList{"", "    ", "\t"}) {
+      for (int breaks : {3, 4}) {
+        const auto text = padding + "Before" + QString(breaks, '\n') + indent + "FOOBAR token\n\nAfter." + padding;
+        editor->loadFile(text, {});
+        QApplication::processEvents();
+        const auto first = page->document()->find("Before"), last = page->document()->find("FOOBAR");
+        check(!first.isNull() && !last.isNull() && last.block().text() == indent + "FOOBAR token",
+              "blank row fixture lost literal indentation");
+        const int left = first.selectionStart()+1, right = last.selectionStart()+3;
+        const int rawLeft = text.indexOf("Before")+1, rawRight = text.indexOf("FOOBAR")+3;
+        select(right, right);
+        verify(true, rawRight, rawRight);
+        // Move before returning. A cached round-trip endpoint would not
+        // exercise the independent source-to-body mapping.
+        select(rawRight+1, rawRight+1);
+        verify(false, right+1, right+1);
+        for (bool reverse : {false, true}) {
+          select(reverse ? right : left, reverse ? left : right);
+          verify(true, reverse ? rawRight : rawLeft, reverse ? rawLeft : rawRight);
+          select((reverse ? rawRight : rawLeft)+1, (reverse ? rawLeft : rawRight)+1);
+          verify(false, (reverse ? right : left)+1, (reverse ? left : right)+1);
+        }
+        check(!editor->hasPendingEdits() && editor->currentMarkdown() == text, "switch rewrote blank lines");
+      }
+    }
+  }
+}
+
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir root;
@@ -212,6 +267,7 @@ int run(int argc, char **argv) {
         formula.textCursor().selectionEnd() == formula.document()->characterCount()-1 &&
         track > 0 && formula.verticalScrollBar()->value() == track && formula.cursorForPosition(point) == atPoint,
         "formula select all bypassed the host or moved its viewport");
+  blankRowSwitches(root.path());
   return 0;
 }
 } // namespace source_cursor_probe

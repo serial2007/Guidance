@@ -1,4 +1,6 @@
 #include "editor/codesyntax.h"
+#include "document/fenceboundary.h"
+#include "document/markdown.h"
 #include "editor/layouttrace.h"
 #include "markdownhighlighter.h"
 #include "storage/languagedata.h"
@@ -136,7 +138,8 @@ Lexer &lexer() {
 
 struct Fence {
   int revision = 0, state = 0;
-  QString marker, language;
+  int marker = 0;
+  QString language;
   QList<Spans> lines;
 };
 struct LineData : QTextBlockUserData {
@@ -146,27 +149,30 @@ struct LineData : QTextBlockUserData {
 };
 
 bool readOpener(QStringView text, Fence &fence) {
-  static const QRegularExpression start(R"(^ {0,3}(`{3,}|~{3,})[ \t]*(?:\{\.)?([a-zA-Z0-9_.#+-]+)(?:[\s}].*)?$)");
-  const auto match = start.matchView(text);
-  if (!match.hasMatch())
-    return false;
-  fence.language = registry().names.value(match.captured(2).toLower());
-  if (fence.language.isEmpty())
-    return false;
-  fence.marker = match.captured(1);
-  return true;
+  const auto token = RawCode::FenceBoundary::read(text);
+  if (!token.marker) return false;
+  fence.marker = token.marker;
+  if (!token.bare) {
+    const auto info = text.trimmed().sliced(qAbs(token.marker)).trimmed();
+    static const QRegularExpression tag(R"(^(?:\{\.)?([a-zA-Z0-9_.#+-]+)(?:[\s}].*)?$)");
+    const auto match = tag.matchView(info);
+    if (match.hasMatch()) fence.language = registry().names.value(match.captured(1).toLower());
+  }
+  // Carry the actual width for anonymous and unsupported wide fences.
+  // They need no tokenization or lookahead.
+  return !fence.language.isEmpty() || qAbs(token.marker) > 3;
 }
 
 bool readFence(QTextBlock first, Fence &fence) {
   if (!readOpener(first.text(), fence))
     return false;
   fence.revision = first.document()->revision();
+  if (fence.language.isEmpty()) return true;
   QString code;
   QList<int> offsets;
   for (auto b = first.next(); b.isValid(); b = b.next()) {
     const auto text = b.text();
-    const auto trimmed = text.trimmed();
-    if (trimmed.startsWith(fence.marker) && trimmed.count(fence.marker[0]) == trimmed.size())
+    if (RawCode::FenceBoundary::read(text).closes(fence.marker))
       break;
     // Preserve the fast native fallback for unusually large input.
     if (text.size() > 4000 || code.size() + text.size() > LexerLimit)
@@ -329,7 +335,7 @@ bool LongFences::changed(QTextDocument *doc, int pos, int added) {
     const auto first = doc->findBlock(pos), last = doc->findBlock(pos + added);
     for (auto b = first; b.isValid() && b.position() <= last.position(); b = b.next()) {
       const auto f = b.blockFormat();
-      if ((!f.hasProperty(QTextFormat::BlockCodeFence) && !f.hasProperty(QTextFormat::BlockCodeLanguage)) ||
+      if (!Markdown::code(b) ||
           f.stringProperty(QTextFormat::BlockCodeLanguage) != run.language)
         return false;
     }
@@ -436,7 +442,7 @@ QStringList languages() {
 
 bool supportsFence(QStringView opener) {
   Fence fence;
-  return readOpener(opener, fence);
+  return readOpener(opener, fence) && !fence.language.isEmpty();
 }
 
 int highlight(QTextBlock block, const QString &text, const QTextCharFormat &base,
@@ -465,7 +471,7 @@ int highlight(QTextBlock block, const QString &text, const QTextCharFormat &base
       // generation number is not a native language/tilde state.
       if (previous) {
         ranges.append({0, int(text.size()), base});
-        return previous->fence->marker.startsWith('~') ? MarkdownHighlighter::CodeBlockTilde
+        return previous->fence->marker < 0 ? MarkdownHighlighter::CodeBlockTilde
                                                        : MarkdownHighlighter::CodeBlock;
       }
       return -1;
@@ -476,10 +482,17 @@ int highlight(QTextBlock block, const QString &text, const QTextCharFormat &base
     generation = generation >= 1000000000 ? 600 : generation + 1;
     fence->state = generation;
   }
+  if (fence->language.isEmpty()) {
+    if (line >= 0 && RawCode::FenceBoundary::read(text).closes(fence->marker))
+      return fence->marker < 0 ? MarkdownHighlighter::CodeBlockTildeEnd : MarkdownHighlighter::CodeBlockEnd;
+    block.setUserData(new LineData(fence, line));
+    if (line >= 0) ranges.append({0, int(text.size()), base});
+    return fence->state;
+  }
   if (restartFrom >= 0 && line > fence->lines.size())
     return -1;
   if (line >= fence->lines.size())
-    return fence->marker.startsWith('~') ? MarkdownHighlighter::CodeBlockTildeEnd
+    return fence->marker < 0 ? MarkdownHighlighter::CodeBlockTildeEnd
                                          : MarkdownHighlighter::CodeBlockEnd;
   block.setUserData(new LineData(fence, line));
   if (line >= 0) {

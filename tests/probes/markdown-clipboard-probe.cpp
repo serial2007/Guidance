@@ -225,6 +225,39 @@ int run(int argc, char **argv) {
   page->pasteMime(&htmlCode, WritingPage::Paste::Rich);
   check(page->document()->toRawText() == QStringLiteral("A\u00a0B\u2029C\u2029D"),
         "HTML-only code paste preserves NBSP and converts browser breaks to code lines");
+  for (auto mode : {WritingPage::Paste::Markdown, WritingPage::Paste::Rich}) {
+    const auto original = QStringLiteral("~~~cpp\nreplace\n~~~");
+    ed->load(original, {});
+    page->setTextCursor(page->document()->find("replace"));
+    QMimeData markdownOnly;
+    markdownOnly.setData("text/markdown", "**literal**\r\n    - item");
+    page->pasteMime(&markdownOnly, mode);
+    const auto saved = ed->currentMarkdown();
+    check(EditHistory::captureUnits(page->document()) == "**literal**\n    - item" &&
+          page->document()->lastBlock().blockFormat().stringProperty(QTextFormat::BlockCodeLanguage) == "cpp",
+          "Markdown-only clipboard stays literal in the existing code block");
+    check(ed->stepHistory(false) && ed->currentMarkdown() == original &&
+          ed->stepHistory(true) && ed->currentMarkdown() == saved, "literal code paste history");
+  }
+  {
+    ed->load("replace", {});
+    page->setTextCursor(page->document()->find("replace"));
+    QMimeData web;
+    web.setHtml("<html><body><!--StartFragment--><div><br></div><!--EndFragment--></body></html>");
+    page->pasteMime(&web, WritingPage::Paste::Markdown);
+    check(page->textCursor().selectedText() == "replace" && !ed->hasPendingEdits(),
+          "empty HTML must not delete a selection");
+    web.setHtml("<pre><code class='language-verilog'>module example;\n    wire clk;\nendmodule</code></pre>");
+    page->pasteMime(&web, WritingPage::Paste::Markdown);
+    check(!page->document()->find("wire clk;").isNull() && page->document()->find("replace").isNull() &&
+          !Markdown::code(page->document()->begin()), "HTML-only program text remains prose without a fence");
+    check(ed->stepHistory(false) && ed->currentMarkdown() == "replace", "undo HTML-only paste");
+    page->setTextCursor(page->document()->find("replace"));
+    web.setHtml("<table><tr><td>A</td><td>B</td></tr><tr><td>C</td><td>D</td></tr></table>");
+    page->pasteMime(&web, WritingPage::Paste::Markdown);
+    const auto *grid = page->document()->find("D").currentTable();
+    check(grid && grid->rows() == 2 && grid->columns() == 2, "HTML-only table retained its grid");
+  }
   ed->setPureMarkdownMode(true);
   const auto from=root.filePath("from"),to=root.filePath("to");
   check(QDir().mkpath(from+"/assets") && QDir().mkpath(to),"asset roots");

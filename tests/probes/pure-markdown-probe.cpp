@@ -100,7 +100,10 @@ int run(int argc,char**argv){
       if(b.textList()&&FormulaMeta::isFormula(it.fragment().charFormat()))mathList=true;
   req(mathList,"pure list and formula");
   paste("def f(x):\n    return x + 1\n","<pre style='color:red'>def f(x):\n    return x + 1</pre>");
-  req(Markdown::code(page->document()->begin()),"pure source paste recognized");
+  for (auto b=page->document()->begin(); b.isValid(); b=b.next())
+    req(!Markdown::code(b),"preformatted HTML does not create a Markdown fence");
+  req(!ed->currentMarkdown().contains("```") && page->toPlainText().contains("return x + 1"),
+      "unfenced source remains readable");
    req(!ed->currentMarkdown().contains("style="),"pure source without web CSS");
    ed->load("![small|90](a.png) ![large|300x200](b.png) ![fit](c.png)", "");
    const auto sizes=Markdown::write(page->document(),true);

@@ -1,5 +1,6 @@
 #pragma once
 #include "editor/codesyntax.h"
+#include "document/fenceboundary.h"
 #include "markdownhighlighter.h"
 #include <QTextDocument>
 #include <algorithm>
@@ -62,9 +63,8 @@ public:
 // functions in tree order. Fences retain the rank of their opener,
 // never a QTextBlock or a generation belonging to an old frame.
 struct SourceSyntax {
-  enum State : quint32 { Start, Text, Paragraph, Header, Blank, Indent, IndentGap,
-                        Comment, CommentGap, Front, FrontEnd, TickEnd, TildeEnd,
-                        Tick, Tilde, NamedTick, NamedTilde, Count };
+  enum State : quint32 { Start, Text, Paragraph, Header, Comment, Front, FrontEnd, TickEnd, TildeEnd,
+                        Tick, Tilde, NamedTick, NamedTilde, WideTick, WideTilde, Count };
   using MH = MarkdownHighlighter;
   struct Path {
     // The tree stores two copies of every transition per row. Pack the
@@ -76,15 +76,13 @@ struct SourceSyntax {
     int opener = -1;
     int markerLength = 0;
     constexpr Path() : state(Text), unsafe(0), nativeOpener(0), payload(0) {}
-    constexpr bool named() const { return state == NamedTick || state == NamedTilde; }
+    constexpr bool named() const { return state >= NamedTick && state < Count; }
     constexpr bool nativeLanguage() const { return !named() && nativeOpener; }
     int previous() const {
       switch (state) {
         case Tick: return MarkdownHighlighter::CodeBlock;
         case Tilde: return MarkdownHighlighter::CodeBlockTilde;
         case Header: return MarkdownHighlighter::HeadlineEnd;
-        case Indent: return MarkdownHighlighter::CodeBlockIndented;
-        case CommentGap:
         case Comment: return MarkdownHighlighter::Comment;
         case Front: return MarkdownHighlighter::FrontmatterBlock;
         case FrontEnd: return MarkdownHighlighter::FrontmatterBlockEnd;
@@ -101,9 +99,8 @@ struct SourceSyntax {
   static constexpr int cap(int units) { return qMin(payloadLimit+1, units); }
   int rows = 0;
   // Input consumed before the first possible terminator of each kind.
-  int prefix[2] = {};
-  int firstClose[2] = {};
-  bool nonNativeClose[2] = {};
+  int prefix[4] = {};
+  int firstClose[4] = {};
   MH::Closers closers;
   std::array<Path, Count> paths{};
   constexpr SourceSyntax() {
@@ -115,12 +112,14 @@ struct SourceSyntax {
     SourceSyntax r;
     r.rows = rows+b.rows;
     r.closers = closers+b.closers;
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 4; ++i) {
       const auto &left = paths[NamedTick+i];
       const bool stays = left.state == NamedTick+i && left.opener < 0;
       r.firstClose[i] = stays ? b.firstClose[i] : firstClose[i];
-      r.nonNativeClose[i] = nonNativeClose[i] || (stays && b.nonNativeClose[i]);
-      r.prefix[i] = cap(prefix[i]+(stays ? b.prefix[i] : 0));
+      // Anonymous wide fences carry a marker only. No lexer budget or
+      // forward payload is needed to restart them, regardless of length.
+      r.prefix[i] = i < 2 ? cap(prefix[i]+(stays ? b.prefix[i] : 0))
+                          : int(stays && b.prefix[i]);
     }
     for (int i = 0; i < Count; ++i) {
       const auto &a = paths[i];
@@ -137,15 +136,12 @@ struct SourceSyntax {
       }
       if (a.opener >= 0 && a.named()) {
         const int kind = a.state-NamedTick;
-        const int used = a.payload+b.prefix[kind];
+        const int used = kind < 2 ? a.payload+b.prefix[kind] : 0;
         // readFence accepts a closer at least as long as its opener.
         // A shorter candidate is literal code to that lexer, so only
         // this ambiguous case needs the sequential parser.
         out.unsafe |= b.firstClose[kind] && b.firstClose[kind] < a.markerLength;
-        // CodeSyntax and the native lexer disagree about indentation
-        // around delimiters. A long run may switch to the latter.
-        out.unsafe |= used > payloadLimit &&
-                      (!a.nativeOpener || b.nonNativeClose[kind]);
+        out.unsafe |= used > payloadLimit && !a.nativeOpener;
         if (out.named() && z.opener < 0) {
           out.opener = a.opener;
           out.nativeOpener = a.nativeOpener;
@@ -164,25 +160,21 @@ struct SourceSyntax {
   static SourceSyntax line(const QString &text, QStringView trimmed, std::unique_ptr<SourceTokens> &tokens) {
     SourceSyntax result;
     result.rows = 1;
-    const bool tick = trimmed.startsWith(u"```"), tilde = trimmed.startsWith(u"~~~");
-    const bool pure = (tick || tilde) && trimmed.count(trimmed.front()) == trimmed.size();
-    const bool indented = text.startsWith(u"    ") || text.startsWith(u'\t');
-    const bool native = text.startsWith(u"```") || text.startsWith(u"~~~");
-    const bool named = (tick || tilde) && !pure && CodeSyntax::supportsFence(text);
-    const bool inlineTicks = native && text.size() > 3 && text.endsWith(u"```");
-    int markerLength = 0;
-    if (named)
-      while (markerLength < trimmed.size() && trimmed[markerLength] == trimmed.front())
-        ++markerLength;
-    const bool nativeLanguage = native && !inlineTicks && !named && !pure &&
+    const auto boundary = RawCode::FenceBoundary::read(text);
+    const bool tick = boundary.marker > 0;
+    const int markerLength = qAbs(boundary.marker);
+    const bool native = boundary.marker != 0;
+    const bool named = native && !boundary.bare && CodeSyntax::supportsFence(text);
+    const bool wide = !named && markerLength > 3;
+    const bool nativeLanguage = native && !named && !boundary.bare &&
                                 MH::nativeFenceState(text) >= MH::CodeCpp;
+    const bool indented = text.startsWith(u"    ") || text.startsWith(u'\t');
     const bool dash = text == u"---";
     const bool blank = trimmed.isEmpty();
-    const bool list = indented && MarkdownHighlighter::indentedList(trimmed.toString());
     const bool atx = trimmed.startsWith(u'#') && MarkdownHighlighter::atxDepth(text);
     const bool setext = !indented && (trimmed.startsWith(u'=') || trimmed.startsWith(u'-')) &&
                         text.endsWith(trimmed) && trimmed.count(trimmed.front()) == trimmed.size();
-    const bool paragraph = !blank && !atx && (!native || inlineTicks) && MH::isParagraph(text);
+    const bool paragraph = !blank && !atx && !native && MH::isParagraph(text);
     const bool html = trimmed.startsWith(u"<!--");
     const bool ignoreComment = indented || (html ? trimmed.contains(u"-->") : trimmed.contains(u"<!--"));
     MH::Spans spans;
@@ -198,40 +190,35 @@ struct SourceSyntax {
     }
     const bool listRow = !blank && MH::listMarkerEnd(text, int(trimmed.data()-text.constData())) >= 0;
     const int units = text.size() > 4000 ? payloadLimit+1 : int(text.size())+1;
-    result.prefix[0] = tick && pure ? 0 : units;
-    result.prefix[1] = tilde && pure ? 0 : units;
-    if (pure) result.firstClose[tilde ? 1 : 0] = int(trimmed.size());
-    const bool nativeEnd = native && pure && std::all_of(text.begin()+trimmed.size(), text.end(),
-        [](QChar c) { return c == u' ' || c == u'\t'; });
-    result.nonNativeClose[0] = tick && pure && !nativeEnd;
-    result.nonNativeClose[1] = tilde && pure && !nativeEnd;
+    // A three-unit run cannot close any wider fence. Keep both
+    // transitions in the existing restart index, including anonymous runs.
+    constexpr int delimiters[] = {3, -3, 4, -4};
+    for (int k = 0; k < 4; ++k) {
+      result.prefix[k] = boundary.closes(delimiters[k]) ? 0 : k < 2 ? units : 1;
+      if (!result.prefix[k]) result.firstClose[k] = markerLength;
+    }
     for (int i = 0; i < Count; ++i) {
       auto &p = result.paths[i];
       p.spans = {0, 0, 0, 0};
-      if (i == NamedTick || i == NamedTilde) {
+      if (i >= NamedTick) {
         if (!result.prefix[i-NamedTick]) p.state = tick ? TickEnd : TildeEnd;
       } else if (i == Tick || i == Tilde) {
-        if (nativeEnd && (i == Tick) == tick) p.state = tick ? TickEnd : TildeEnd;
-      } else if (named) {
-        p.state = tick ? NamedTick : NamedTilde;
+        if (boundary.closes(i == Tick ? 3 : -3)) p.state = tick ? TickEnd : TildeEnd;
+      } else if (named || wide) {
+        p.state = wide ? (tick ? WideTick : WideTilde) : (tick ? NamedTick : NamedTilde);
         p.opener = 0;
-        p.nativeOpener = native && !inlineTicks && i != Front;
+        p.nativeOpener = i != Front && !text.startsWith(u' ');
         p.markerLength = markerLength;
       } else {
-        const bool carry = i == Indent || i == IndentGap;
-        const bool comment = i == Comment || i == CommentGap;
-        const bool starts = i == Start || i == Header || i == Blank || i == CommentGap;
         if (text.size() > 4000 && !native) p.state = Text;
         else if (i == Front || (i == Start && dash)) p.state = i == Front && dash ? FrontEnd : Front;
-        else if (native && !inlineTicks) {
+        else if (native) {
           p.state = tick ? Tick : Tilde;
           p.opener = 0;
           p.nativeOpener = nativeLanguage;
-        } else if (!ignoreComment && (html || (comment && !trimmed.endsWith(u"-->")))) {
-          p.state = blank ? CommentGap : Comment;
-        } else if (indented && (carry || (starts && !list))) {
-          p.state = Indent;
-        } else if (blank) p.state = carry ? IndentGap : Blank;
+        } else if (!ignoreComment && (html || (i == Comment && !trimmed.endsWith(u"-->")))) {
+          p.state = Comment;
+        } else if (blank) p.state = Text;
         else if (atx || (setext && i == Paragraph)) p.state = Header;
         else {
           p.state = paragraph ? Paragraph : Text;

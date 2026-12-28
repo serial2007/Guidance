@@ -62,7 +62,7 @@ private:
       const auto first = neighbour(document()->findBlockByNumber(next.first), false);
       next.first = first.blockNumber();
       const auto start = outlineIndex.before(first);
-      highlighter()->beginWindow(next.first, start.previous, start.opener, start.continuesIndent,
+      highlighter()->beginWindow(next.first, start.previous, start.opener,
           [this](int row) { return outlineIndex.closersFrom(row); });
       const auto limit = document()->findBlockByNumber(next.end);
       highlighter()->setPendingStart(limit.isValid() ? QTextCursor(limit) : QTextCursor());

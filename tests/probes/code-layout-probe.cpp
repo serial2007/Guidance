@@ -727,6 +727,11 @@ int run(int argc, char **argv) {
     auto plain = create.blockFormat();
     auto code = plain;
     code.setProperty(QTextFormat::BlockCodeLanguage, "cpp");
+    code.setNonBreakableLines(true);
+    create.setBlockFormat(code);
+    check(!Markdown::code(create.block()) && !index.span(40).valid(),
+          "a language or a no-wrap layout alone must not create a code block");
+    code.setProperty(QTextFormat::BlockCodeFence, "`");
     create.setBlockFormat(code);
     range(40, 40, 41);
     create.setBlockFormat(plain);

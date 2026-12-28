@@ -185,14 +185,19 @@ struct Origins {
 };
 
 bool proseLine(QStringView s);
-// Track the current content column. A continuation paragraph can start
-// four spaces into the line without being an indented code block.
+// Track the structural column independently of authored indentation.
 class InlineContext {
-  QList<int> columns;
-  int quoteDepth = 0, fence = 0;
+  // Zero denotes a quote prefix. Positive widths are relative list
+  // indentation, in the same order as the containers in the source.
+  QList<int> containers;
+  int fence = 0, openingIndent = 0;
 public:
-  bool allowsMarkup(QStringView line);
-  int fenceColumn() const { return fence && !columns.isEmpty() ? columns.last() : 0; }
+  enum Kind { Prose, Open, Payload, Close };
+  struct Line { Kind kind; qsizetype prefix; };
+  Line scan(QStringView line);
+  bool allowsMarkup(QStringView line) { return scan(line).kind == Prose; }
+  int delimiter() const { return fence; }
+  int fenceIndent() const { return openingIndent; }
 };
 // Coordinates in the original Markdown, before inserting parser markers.
 struct TableRows { int first, rows, columns; };

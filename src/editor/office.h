@@ -799,25 +799,19 @@ private:
     }
     auto content = RawCode::normalized(QString::fromUtf8(file.readAll()));
     auto suffix = QFileInfo(file).suffix().toLower();
-    const auto codeLanguage = RawCode::fileLanguage(QFileInfo(file));
     if (activeDocument && activeDocument() != page->document()) {
       auto c = activeCursor();
-      c.insertText(codeLanguage.isEmpty() || preferences().value("insertAsSource", false).toBool()
-                       ? content : RawCode::fenced(content, codeLanguage));
+      c.insertText(content);
       setActiveCursor(c);
       return;
     }
-    const bool insertSource =
-        preferences().value("insertAsSource", false).toBool();
-    if (suffix == "txt" && codeLanguage.isEmpty()) {
-      if (!insertSource) {
-        const QString detected = RawCode::detect(content);
-        if (!detected.isEmpty() && insertCodeBlock) {
-          insertCodeBlock(content, detected);
-          return;
-        }
-      }
+    // Literal destinations own the text before any file decoder can
+    // reinterpret markup, including HTML tags inside a code sample.
+    const auto target = page->textCursor();
+    if (Markdown::code(target.block()) || target.charFormat().fontFixedPitch() ||
+        preferences().value("insertAsSource", false).toBool()) {
       Rendering::insertText(page, content);
+      if (reflowPage) reflowPage();
       return;
     }
     if (suffix.startsWith("htm")) {
@@ -833,46 +827,23 @@ private:
         reflowPage();
       return;
     }
-    if (insertSource) {
-      Rendering::insertText(page, content);
-      if (reflowPage)
-        reflowPage();
-      return;
-    }
-    if (!codeLanguage.isEmpty()) {
-      if (insertCodeBlock)
-        insertCodeBlock(content, codeLanguage);
-      else
-        Rendering::insertText(page, content);
-      if (reflowPage)
-        reflowPage();
-      return;
-    }
-    if (suffix != "md" && suffix != "markdown") {
-      const QString detected = RawCode::detect(content);
-      if (!detected.isEmpty() && insertCodeBlock) {
-        insertCodeBlock(content, detected);
-        return;
+    // Non-Markdown files are literal text unless they supply their own
+    // Markdown fence. Never synthesize one from a filename or its contents.
+    bool markup = suffix == "md" || suffix == "markdown";
+    if (!markup && (content.contains(u"```") || content.contains(u"~~~"))) {
+      for (auto line : QStringView(content).tokenize(u'\n')) {
+        if (RawCode::FenceBoundary::read(line).marker) {
+          markup = true;
+          break;
+        }
       }
     }
-    QTextDocument doc;
-    const double zoom = ZoomMeta::factor(page->document());
-    double base = page->document()->defaultFont().pointSizeF();
-    if (base <= 0.1)
-      base = 11.0;
-    if (zoom > 0.01)
-      base /= zoom;
-    Formula::readMarkdown(
-        &doc, content,
-        [base, zoom](const QString &source, bool display, double storedFont) {
-          const double font = storedFont > 0.1 ? storedFont : base;
-          return Formula::makeFormat(source, display, font, zoom);
-        });
-    if (!acceptTableFragment(page, page->textCursor(), doc))
+    if (markup && insertMarkdown) {
+      insertMarkdown(content);
       return;
-    page->textCursor().insertFragment(QTextDocumentFragment(&doc));
-    if (reflowPage)
-      reflowPage();
+    }
+    Rendering::insertText(page, content);
+    if (reflowPage) reflowPage();
   }
 public:
   bool askScaleDialog(const QString &title, const QString &key,
@@ -2122,7 +2093,7 @@ public:
   std::function<void(const QTextCursor &)> setActiveCursor, jumpActive;
   std::function<void()> focusActive, selectAllActive;
   std::function<void(bool)> setPlainEditing;
-  std::function<void(const QString &, const QString &)> insertCodeBlock;
+  std::function<void(const QString &)> insertMarkdown;
   std::function<void(bool)> setFitLargeImages, setFitLargeTables, setSourceNumbers;
   std::function<void()> toggleSourceWrap;
   std::function<void()> cutSelection;

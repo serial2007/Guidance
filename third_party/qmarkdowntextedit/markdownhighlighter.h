@@ -81,11 +81,10 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
     void setPendingStart(const QTextCursor &cursor) { _pendingStart = cursor; }
     // The previous block can belong to a stale, offscreen generation.
     // Supply its logical state without mutating it or running a full pass.
-    void beginWindow(int firstRow, int previousState, int opener, bool continuesIndent,
+    void beginWindow(int firstRow, int previousState, int opener,
                      std::function<quint8(int)> following) {
         _following = std::move(following);
         _windowFirst = firstRow;
-        _windowIndent = continuesIndent;
         _windowPrevious = previousState;
         _windowOpener = opener;
         _dirtyTextBlocks.clear();
@@ -145,7 +144,6 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
                           const MarkdownHighlighter *inlineTokens = nullptr);
     static constexpr int continuation(int mask) { return encodeMultilineInlineState(mask); }
     static bool isParagraph(const QString &text);
-    static bool indentedList(const QString &trimmed);
     static constexpr inline bool isCodeBlock(const int state) {
         return state == MarkdownHighlighter::CodeBlock ||
                state == MarkdownHighlighter::CodeBlockTilde ||
@@ -218,7 +216,6 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
         CodeBuiltIn = 1006,
 
         // internal
-        CodeBlockIndented = 96,
         CodeBlockTildeEnd = 97,
         CodeBlockTilde = 98,
         CodeBlockTildeComment,
@@ -428,7 +425,6 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
      *  CODE HIGHLIGHTING FUNCTIONS
      ******************************/
 
-    void highlightIndentedCodeBlock(const QString &text);
 
     void highlightCodeFence(const QString &text);
 
@@ -471,7 +467,6 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
 
     // Same-frame memo only. Values are logical ranks, never Qt layouts.
     QHash<QString, int> _windowRows;
-    bool _windowIndent = false;
     std::function<quint8(int)> _following;
     int _windowFirst = -1, _windowPrevious = NoState, _windowOpener = -1;
     int incomingState() const {

@@ -65,9 +65,16 @@ int run(int argc, char **argv) {
           nested.find("録").charFormat().stringProperty(Ruby::Reading) == "ろく", "nested task ruby");
     const auto example = "inline " + ruby + " snippet";
     Markdown::read(&nested, indent + example + "\n");
+    const auto annotated = nested.find("競合");
+    check(!annotated.isNull() && Markdown::bodyLine(annotated.block()) &&
+          annotated.block().text() == indent + "inline 競合 snippet" &&
+          annotated.charFormat().stringProperty(Ruby::Reading) == "きょうごう",
+          "indented prose preserves its indentation and ruby");
+    Markdown::read(&nested, "~~~text\n" + indent + example + "\n~~~");
     const auto literal = nested.find(example);
-    check(!literal.isNull() && !literal.charFormat().hasProperty(Ruby::Reading) &&
-          !nested.toPlainText().contains(QChar(0xe003)), "indented code preserves literal ruby");
+    check(!literal.isNull() && Markdown::code(literal.block()) && literal.block().text() == indent + example &&
+          !literal.charFormat().hasProperty(Ruby::Reading) &&
+          !nested.toPlainText().contains(QChar(0xe003)), "only fenced code preserves literal ruby");
   }
   const QString body = "前" + ruby + "後\n同じ" + ruby + ruby + "\n\n"
                        "## 読み方 " + ruby + "\n\n"

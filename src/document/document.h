@@ -54,6 +54,8 @@ inline QString write(QTextDocument *doc) {
     if (f.boolProperty(BlockMeta::CollapsedEmpty))
       meta["collapsedEmpty"] = true;
     if (Markdown::code(b)) {
+      meta["fence"] = f.stringProperty(QTextFormat::BlockCodeFence);
+      if (!Markdown::sameCodeBlock(b.previous(), b)) meta["fenceStart"] = true;
       meta["code"] = f.stringProperty(QTextFormat::BlockCodeLanguage);
       if (f.indent())
         meta["codeIndent"] = f.indent();
@@ -482,12 +484,20 @@ inline bool read(QTextDocument *doc, const QString &html) {
       continue;
     QTextCursor c(b);
     auto f = b.blockFormat();
-    if (meta.contains("code")) {
+    const auto fence = meta["fence"].toString();
+    if (Markdown::fenceMarker(fence)) {
       // Qt's HTML reader inherits the preceding list's indentation on <pre>.
       // Four leading spaces turn a fenced Markdown block into literal text.
       f.setIndent(meta["codeIndent"].toInt());
-      f.setProperty(QTextFormat::BlockCodeLanguage, meta["code"].toString());
-      f.setProperty(QTextFormat::BlockCodeFence, "`");
+      const auto language = meta["code"].toString();
+      const auto previous = b.previous();
+      if (meta["fenceStart"].toBool() || !Markdown::code(previous)) {
+        f.merge(Markdown::openFence(fence, language));
+      } else {
+        f.setProperty(QTextFormat::BlockCodeLanguage, language);
+        f.setProperty(QTextFormat::BlockCodeFence, fence);
+        f.setProperty(BlockMeta::FenceOwner, previous.blockFormat().property(BlockMeta::FenceOwner));
+      }
       f.setNonBreakableLines(true);
     }
     if (meta.contains("task"))
@@ -536,7 +546,7 @@ inline bool read(QTextDocument *doc, const QString &html) {
       marker.setFontFamilies(meta["markerFonts"].toVariant().toStringList());
       c.mergeBlockCharFormat(marker);
     }
-    if (meta.contains("codeFamily") && meta.contains("code")) {
+    if (meta.contains("codeFamily") && Markdown::fenceMarker(fence)) {
       QTextCharFormat font;
       font.setProperty(MonoMeta::Family, meta["codeFamily"].toString());
       c.mergeBlockCharFormat(font);

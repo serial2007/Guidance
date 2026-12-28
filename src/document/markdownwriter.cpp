@@ -38,13 +38,14 @@ QString imageMarkup(const QTextCharFormat &f, bool pure, bool cell) {
   return "![" + alt + "](" + linkTarget(img.name(), title) + ")";
 }
 
-QString codeSpan(QString text, bool cell) {
+// Table parsing already respects matching backticks. Backslashes within
+// a code span are literal, so escaping a pipe would add user-visible text.
+QString codeSpan(QString text) {
   QString fence = "`";
   while (text.contains(fence)) fence += '`';
   if (text.startsWith('`') || text.endsWith('`') ||
       (text.startsWith(' ') && text.endsWith(' ') && text.count(' ') != text.size()))
     text = ' ' + text + ' ';
-  if (cell) text.replace('|', "\\|");
   return fence + text + fence;
 }
 
@@ -158,7 +159,7 @@ public:
       : pure(plain), cell(inCell), heading(b.blockFormat().headingLevel() > 0) {}
 
   QString render(const QTextBlock &b) {
-    if (BlockWriter::preformatted(b)) return b.text();
+    if (code(b)) return b.text();
     if (!pure) result = paragraphStyle(b);
     for (const auto &id : b.blockFormat().property(BlockMeta::Anchors).toStringList())
       result += "<a id=\"" + id.toHtmlEscaped() + "\"></a>";
@@ -192,7 +193,7 @@ public:
           text += part.text();
           it = next;
         }
-        markup(styleSpan(style, codeSpan(text, cell)));
+        markup(styleSpan(style, codeSpan(text)));
       } else if (f.boolProperty(InlineMeta::Escaped) && !special(f)) {
         link();
         markup(literal(frag.text(), cell, true, result.isEmpty(), false));
@@ -209,6 +210,10 @@ public:
     }
     link();
     flush();
+    // Markdown discards blank lines containing only padding. Keep the
+    // last authored space visible without altering structural indentation.
+    if (!cell && result.endsWith(u' ') && b.text().trimmed().isEmpty())
+      result.replace(result.size()-1, 1, "&#32;");
     return result;
   }
 };

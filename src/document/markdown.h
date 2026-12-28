@@ -10,6 +10,7 @@
 #include <QtWidgets>
 #include "document/qtboundary.h"
 #include <limits>
+#include <atomic>
 
 namespace MonoMeta {
 constexpr int Cjk = QTextFormat::UserProperty + 110;
@@ -152,6 +153,10 @@ inline void readColors(QTextCharFormat &format, const QJsonArray &run, int offse
 }
 
 namespace BlockMeta {
+// Local to the document model. Inserting another row copies its owner's
+// property. A separate opener always starts a different range, even when
+// the marker and language are identical. Never serialize the token.
+constexpr int FenceOwner = QTextFormat::UserProperty + 156;
 constexpr int Anchors = QTextFormat::UserProperty + 119;
 constexpr int ChineseIndent = QTextFormat::UserProperty + 92;
 // Serialize one LF instead of a blank line. Both use normal paragraph spacing.
@@ -685,16 +690,35 @@ inline QTextBlockFormat withoutParagraphDefault(QTextBlockFormat f, const QTextD
   }
   return f;
 }
+// The parser and the explicit code-block command own the fence marker.
+// Neither a language name nor any visual formatting grants block semantics.
+constexpr bool fenceMarker(QStringView value) {
+  return value.size() == 1 && (value.front() == u'`' || value.front() == u'~');
+}
+static_assert(fenceMarker(u"`") && fenceMarker(u"~") &&
+              !fenceMarker(u"") && !fenceMarker(u"cpp") && !fenceMarker(u"    "));
+inline QTextBlockFormat openFence(const QString &marker, const QString &language) {
+  QTextBlockFormat format;
+  if (!fenceMarker(marker)) return format;
+  static std::atomic<quint64> serial{0};
+  format.setProperty(QTextFormat::BlockCodeFence, marker);
+  format.setProperty(QTextFormat::BlockCodeLanguage, language);
+  format.setProperty(BlockMeta::FenceOwner, serial.fetch_add(1, std::memory_order_relaxed) + 1);
+  return format;
+}
 inline bool code(const QTextBlock &b) {
-  return b.isValid() &&
-         (b.blockFormat().hasProperty(QTextFormat::BlockCodeLanguage) ||
-          b.blockFormat().hasProperty(QTextFormat::BlockCodeFence));
+  if (!b.isValid()) return false;
+  const auto f = b.blockFormat();
+  return f.hasProperty(QTextFormat::BlockCodeFence) &&
+         fenceMarker(f.stringProperty(QTextFormat::BlockCodeFence));
 }
 inline bool sameCodeBlock(const QTextBlock &a, const QTextBlock &b) {
   if (!code(a) || !code(b))
     return false;
-  if (a.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage) !=
-      b.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage))
+  const auto left = a.blockFormat(), right = b.blockFormat();
+  if (left.property(BlockMeta::FenceOwner) != right.property(BlockMeta::FenceOwner) ||
+      left.stringProperty(QTextFormat::BlockCodeFence) != right.stringProperty(QTextFormat::BlockCodeFence) ||
+      left.stringProperty(QTextFormat::BlockCodeLanguage) != right.stringProperty(QTextFormat::BlockCodeLanguage))
     return false;
   const auto *table = QTextCursor(a).currentTable();
   return table == QTextCursor(b).currentTable() &&

@@ -106,10 +106,14 @@ int run(int argc, char **argv) {
           if (auto *button = qobject_cast<QToolButton *>(control)) {
             if (button->toolButtonStyle() == Qt::ToolButtonTextOnly)
               checkLabel(button);
-          } else if (control->objectName() == "formulaOptions") {
-            for (auto *field : control->findChildren<QWidget *>(Qt::FindDirectChildrenOnly))
-              checkLabel(field);
           }
+        }
+        if (group->objectName() == "formulaToolGroup") {
+          auto *options = group->findChild<QWidget *>("formulaOptions");
+          check(options && options->isVisible(), "formula options visible in their context group");
+          const auto fields = options->findChildren<QWidget *>(Qt::FindDirectChildrenOnly);
+          check(!fields.isEmpty(), "formula options contain fields");
+          for (auto *field : fields) checkLabel(field);
         }
       }
     }

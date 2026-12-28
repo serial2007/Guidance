@@ -288,9 +288,8 @@ class Reader final {
     }
     case MD_BLOCK_CODE: {
       const auto &code = *static_cast<MD_BLOCK_CODE_DETAIL *>(detail);
-      QTextBlockFormat f;
-      f.setProperty(QTextFormat::BlockCodeLanguage, attribute(code.lang));
-      if (code.fence_char) f.setProperty(QTextFormat::BlockCodeFence, QString(QChar::fromLatin1(code.fence_char)));
+      auto f = openFence(QString(QChar::fromLatin1(code.fence_char)), attribute(code.lang));
+      if (!f.hasProperty(QTextFormat::BlockCodeFence)) return 1;
       f.setNonBreakableLines(true);
       QTextCharFormat font;
       codeFace(font);
@@ -349,6 +348,9 @@ class Reader final {
     case MD_BLOCK_HTML:
       if (!html.trimmed().startsWith("<!--")) {
         block();
+        // MD4C terminates an HTML block with a source line ending. The
+        // paragraph owns that boundary. Passing it to Qt creates a space.
+        if (html.endsWith(u'\n')) html.chop(1);
         cursor.insertHtml(html);
       }
       html.clear();
@@ -429,7 +431,8 @@ public:
   bool parse(const QByteArray &bytes) {
     if (bytes.size() > std::numeric_limits<MD_SIZE>::max()) return false;
     MD_PARSER parser{};
-    parser.flags = MD_FLAG_PERMISSIVEAUTOLINKS | MD_FLAG_TABLES | MD_FLAG_STRIKETHROUGH |
+    parser.flags = MD_FLAG_NOINDENTEDCODEBLOCKS | MD_FLAG_PERMISSIVEAUTOLINKS |
+                   MD_FLAG_TABLES | MD_FLAG_STRIKETHROUGH |
                    MD_FLAG_TASKLISTS | MD_FLAG_UNDERLINE;
     parser.enter_block = [](MD_BLOCKTYPE t, void *d, void *self) { return static_cast<Reader *>(self)->enter(t,d); };
     parser.leave_block = [](MD_BLOCKTYPE t, void *, void *self) { static_cast<Reader *>(self)->leave(t); return 0; };
@@ -492,8 +495,7 @@ void read(QTextDocument *doc, QString source,
   while (source.contains(marker))
     marker += QChar(0xe004);
   const auto rubyMarker = marker + "ruby";
-  QStringList indentedRuby;
-  const auto rubyNotes = Ruby::prepare(source, rubyMarker, indentedRuby);
+  const auto rubyNotes = Ruby::prepare(source, rubyMarker);
   // A GFM row must occupy one source line. Protect code cells from the
   // Markdown parser, then restore real code paragraphs inside their cells.
   static const QRegularExpression codeCell(
@@ -603,7 +605,7 @@ void read(QTextDocument *doc, QString source,
     }
   }
   if (progress) progress(33);
-  Ruby::restore(doc, rubyMarker, rubyNotes, indentedRuby);
+  Ruby::restore(doc, rubyMarker, rubyNotes);
   if (preparedSource.contains(tabToken)) {
     QTextCursor tab(doc);
     while (!(tab = doc->find(tabToken, tab)).isNull())
@@ -659,8 +661,7 @@ void read(QTextDocument *doc, QString source,
           .replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&");
       c.removeSelectedText();
       QTextBlockFormat bf = c.blockFormat();
-      bf.setProperty(QTextFormat::BlockCodeLanguage, m.captured(1));
-      bf.setProperty(QTextFormat::BlockCodeFence, "`");
+      bf.merge(openFence("`", m.captured(1)));
       c.setBlockFormat(bf);
       QTextCharFormat cf;
       cf.setFontFixedPitch(true);

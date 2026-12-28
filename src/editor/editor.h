@@ -2012,6 +2012,9 @@ private:
     const int n = md.size();
     int i = 0;
     bool lineStart = !inlineCell;
+    SourceFormat::InlineContext context;
+    const bool indented = !inlineCell && !forStyles &&
+        (md.startsWith(u' ') || md.startsWith(u'\t') || md.contains("\n ") || md.contains("\n\t"));
     bool inFence = false;
     QChar fenceChar;
     int fenceLen = 0;
@@ -2042,6 +2045,20 @@ private:
         int lineEnd = md.indexOf('\n', i);
         if (lineEnd < 0)
           lineEnd = n;
+        // Consume list and quote prefixes in the same coordinate space
+        // as the reader. Any remaining prose indentation is authored text.
+        if (indented) {
+          const auto line = QStringView(md).sliced(i, lineEnd-i);
+          const int column = int(context.scan(line).prefix);
+          if (column && (inFence || column < line.size())) {
+            i += column;
+            if (!inFence) {
+              const auto prefix = line.first(column).trimmed();
+              if (!prefix.isEmpty() && prefix.back() != u'>') skipTask(i, lineEnd);
+              if (i == lineEnd) continue;
+            }
+          }
+        }
         int p = i;
         int spaces = 0;
         while (p < lineEnd && md[p] == ' ' && spaces < 3) {
@@ -2094,7 +2111,12 @@ private:
           lineStart = true;
           continue;
         }
+        // The three-space limit belongs to fence recognition. Deeper
+        // indentation can precede a structural marker or literal prose.
         int q = p;
+        if (indented)
+          while (q < lineEnd && (md[q] == u' ' || md[q] == u'\t')) ++q;
+        const int marker = q;
         while (q < lineEnd && md[q] == '>') {
           ++q;
           if (q < lineEnd && md[q] == ' ')
@@ -2136,7 +2158,7 @@ private:
           lineStart = false;
           continue;
         }
-        if (q > p) {
+        if (q > marker) {
           i = q;
           lineStart = false;
           continue;
@@ -2150,20 +2172,15 @@ private:
           lineStart = true;
           continue;
         }
-        int j = i + 1;
-        while (j < n && (md[j] == '\r' || md[j] == ' ' || md[j] == '\t'))
-          ++j;
-        const bool nextIsNewline = j < n && md[j] == '\n';
         if (!out.plain.isEmpty() && out.plain.back() != '\n')
           add('\n', i);
-        if (nextIsNewline) {
-          while (j < n &&
-                 (md[j] == '\n' || md[j] == '\r' || md[j] == ' ' ||
-                  md[j] == '\t'))
-            ++j;
-          i = j;
-        } else {
-          i = j;
+        // Collapse blank rows, stopping at the start of the first row
+        // with content so its literal spaces and tabs keep their offsets.
+        ++i;
+        for (int j = i; j < n; ++j) {
+          const auto unit = md[j];
+          if (unit == '\n') i = j+1;
+          else if (unit != '\r' && unit != ' ' && unit != '\t') break;
         }
         lineStart = true;
         continue;
@@ -2346,24 +2363,38 @@ private:
     mutable Logical::CursorContext body, plain;
     mutable bool indexed = false;
     bool aligned = false;
-    void alignEnd() {
-      // Interior blank runs can fold into a single paragraph boundary.
-      // Match the actual terminal paragraphs to the source from the end,
-      // leaving any structural separator outside the editable suffix.
-      qsizetype source = sourceText.size(), bodyEnd = bodyText.size();
-      while (source && bodyEnd && sourceText[source-1] == '\n' && bodyText[bodyEnd-1] == '\n') {
-        --source;
-        --bodyEnd;
+    void alignParagraphs() {
+      // The lexical map collapses runs of newlines. Resolve them against
+      // the real paragraphs, including the final one. Never count blank
+      // rows inside a fence twice or assign a character to a missing LF.
+      auto sameUnit = [](QChar body, QChar plain) {
+        return body == plain || (body == u' ' && plain == u'\n');
+      };
+      if (bodyText.size() == map.plain.size()) {
+        aligned = std::equal(bodyText.cbegin(), bodyText.cend(), map.plain.cbegin(), sameUnit);
+        return;
       }
-      while (!map.sourceStart.isEmpty() && map.sourceStart.last() >= source) {
-        map.sourceStart.removeLast();
-        map.plain.chop(1);
+      MarkdownCursorMap exact;
+      qsizetype i = 0;
+      for (qsizetype pos = 0; pos < bodyText.size(); ++pos) {
+        if (i < map.plain.size() && sameUnit(bodyText[pos], map.plain[i])) {
+          exact.plain += map.plain[i];
+          exact.sourceStart.append(map.sourceStart[i++]);
+          continue;
+        }
+        if (bodyText[pos] != u'\n' || (pos && bodyText[pos-1] != u'\n')) return;
+        const int at = pos ? exact.sourceStart.back()+1 : 0;
+        const auto limit = i < map.sourceStart.size() ? map.sourceStart[i] : sourceText.size();
+        if (at >= limit || sourceText[at] != u'\n') return;
+        exact.plain += u'\n';
+        exact.sourceStart.append(at);
       }
-      for (; source < sourceText.size(); ++source) {
-        map.sourceStart.append(int(source));
-        map.plain += u'\n';
+      // A structural closer may consume the final source break.
+      while (i < map.plain.size() && map.plain[i] == u'\n') ++i;
+      if (i == map.plain.size()) {
+        map = std::move(exact);
+        aligned = true;
       }
-      aligned = bodyText == map.plain;
     }
     int mapPosition(bool toSource, int pos) const {
       const auto &target = toSource ? map.plain : bodyText;
@@ -2390,7 +2421,7 @@ private:
       navigation.sourceText = text;
       navigation.bodyText = visible;
       navigation.map = buildMarkdownCursorMap(text);
-      navigation.alignEnd();
+      navigation.alignParagraphs();
     }
     return navigation;
   }
@@ -3025,6 +3056,16 @@ private:
                     : draftStyles(target) != draftStyles(prior)))
         return {};
     }
+    if (interior) {
+      // Parsing a slice used temporary delimiters. Only the real opener
+      // owns these rows, including when an edit split one row into many.
+      QTextBlockFormat owner;
+      owner.setProperty(BlockMeta::FenceOwner,
+                        doc->findBlockByNumber(start).blockFormat().property(BlockMeta::FenceOwner));
+      QTextCursor range(next.get());
+      range.select(QTextCursor::Document);
+      range.mergeBlockFormat(owner);
+    }
     SectionReplacement result{start, last, next, std::move(after)};
     // Between prose blocks the importer preserves every extra line
     // beyond the ordinary separator. A heading or fence consumes it.
@@ -3060,8 +3101,7 @@ private:
         // Use the same ruby prepass as a complete import. Valid ruby
         // starts a prose run while an unrecognized HTML tag does not.
         if (raw.contains(u"<ruby", Qt::CaseInsensitive)) {
-          QStringList indented;
-          Ruby::prepare(raw, QString(QChar(0xe003)), indented);
+          Ruby::prepare(raw, QString(QChar(0xe003)));
         }
         if (!SourceFormat::proseLine(raw)) return true;
       }
@@ -4143,15 +4183,14 @@ private:
     bool turnOn =
         code ? !Markdown::code(first)
              : !first.blockFormat().intProperty(QTextFormat::BlockQuoteLevel);
+    const auto fence = code && turnOn ? Markdown::openFence("`", lang) : QTextBlockFormat();
     for (auto b = first; b.isValid() && b.position() <= end; b = b.next()) {
       QTextCursor line(b);
       auto f = Markdown::withoutParagraphDefault(b.blockFormat(), page->document());
       if (code) {
         if (turnOn) {
-          f = QTextBlockFormat();
+          f = fence;
           codeAppearance(f);
-          f.setProperty(QTextFormat::BlockCodeLanguage, lang);
-          f.setProperty(QTextFormat::BlockCodeFence, QString("`"));
           Formatting::rememberProseFont(f, c.hasSelection() ? line.charFormat() : input, b);
         } else {
           const auto original = f;
@@ -7404,8 +7443,8 @@ public:
       page->paragraphDefault = office->paragraphDefault();
       page->reflowLayout();
     };
-    office->insertCodeBlock = [this](const QString &code, const QString &lang) {
-      page->insertTextAsMarkdown(RawCode::fenced(code, lang), false);
+    office->insertMarkdown = [this](const QString &source) {
+      page->insertTextAsMarkdown(source, true);
     };
     office->setFitLargeTables = [this](bool on) { page->setFitLargeTables(on); };
     office->setSourceNumbers = [this](bool on) { source->setLineNumberEnabled(on); };

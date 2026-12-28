@@ -1,5 +1,6 @@
 #pragma once
 #include "document/rawcode.h"
+#include <QRegularExpression>
 #include <QTextDocument>
 #include <QTextList>
 

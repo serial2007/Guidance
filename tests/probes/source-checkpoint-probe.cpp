@@ -333,12 +333,16 @@ int run(int argc, char **argv) {
   }
   // Both soft breaks exist at import, before any local section projection.
   // Identical paragraphs on either side must keep their occurrence ranks.
-  body = line.repeated(60) + "First\n    continued\n\n- Item\n  continued\n\n" + line.repeated(60);
+  body = line.repeated(60) + "First\n<em>continued</em>\n\n- Item\n  continued\n\n"
+                             "Second\n    indented\n\n" + line.repeated(60);
   load();
   auto *same = page->document();
   const auto prose = same->find("First continued"), item = same->find("Item continued");
   if (prose.isNull() || prose.currentList() || item.isNull() || !item.currentList())
     qFatal("missing soft-wrapped prose or list item");
+  const auto indented = same->find("Second").block().next();
+  if (!Markdown::bodyLine(indented) || indented.text() != "    indented")
+    qFatal("literal indentation must remain visible and independent of list indentation");
   const auto changed = rawEdit(body, body.lastIndexOf("Windows")+2, 0, "y");
   const auto expected = bodyType(changed);
   const auto work = frame([&] { editor->showSource(true); });
@@ -348,6 +352,30 @@ int run(int argc, char **argv) {
     qFatal("an untouched soft break forced a full projection");
   equal("soft breaks", source->toPlainText(), expected);
   save(expected);
+
+  // A continuation owns its list prefix, while ordinary indentation
+  // remains visible. Move the source cursor before returning so a saved
+  // selection cannot mask an incorrect mapping in either direction.
+  editor->showSource(false);
+  for (const auto &prefix : QStringList{"    ", "\t", "    - ", "\t- ", "    > ",
+                                       "- item\n  ", "1.  item\n    "}) {
+    const auto raw = "Before\n\n" + prefix + "cursor target\n\nAfter.";
+    editor->loadFile(raw, {});
+    auto hit = page->document()->find("cursor");
+    if (hit.isNull()) qFatal("missing indented cursor target");
+    const int visual = hit.selectionStart() + 3;
+    const int physical = raw.indexOf("cursor") + 3;
+    hit.setPosition(visual);
+    editor->setEditingCursor(hit);
+    editor->showSource(true);
+    if (source->textCursor().position() != physical) qFatal("incorrect indented source offset");
+    QTextCursor moved(source->document());
+    moved.setPosition(physical+1);
+    editor->setEditingCursor(moved);
+    editor->showSource(false);
+    if (page->textCursor().position() != visual+1 || editor->currentMarkdown() != raw)
+      qFatal("incorrect indented body offset or source changed");
+  }
 
   // A collapsed navigation map alone cannot prove a soft break.
   Logical::DraftLines pairs;

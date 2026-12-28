@@ -38,7 +38,7 @@ static_assert([] {
 
 inline BlockKind blockKind(const QTextBlock &block) {
   const auto f = block.blockFormat();
-  if (code(block) || f.nonBreakableLines()) return BlockKind::Code;
+  if (code(block)) return BlockKind::Code;
   if (horizontalRule(block)) return BlockKind::Rule;
   if (block.textList()) return BlockKind::Item;
   if (f.headingLevel()) return BlockKind::Heading;
@@ -118,20 +118,14 @@ class BlockWriter final {
     return text;
   }
   static bool continuesFence(const QTextBlock &first, const QTextBlock &next) {
-    const bool same = code(first) ? sameCodeBlock(first, next)
-        : next.isValid() && !code(next) && preformatted(next);
-    return same && !next.textList() &&
+    return sameCodeBlock(first, next) && !next.textList() &&
            first.blockFormat().intProperty(QTextFormat::BlockQuoteLevel) ==
-               next.blockFormat().intProperty(QTextFormat::BlockQuoteLevel) &&
-           first.blockFormat().stringProperty(QTextFormat::BlockCodeFence) ==
-               next.blockFormat().stringProperty(QTextFormat::BlockCodeFence);
+               next.blockFormat().intProperty(QTextFormat::BlockQuoteLevel);
   }
   static QString delimiter(const QTextBlock &first) {
     const auto f = first.blockFormat();
     const auto hint = f.stringProperty(QTextFormat::BlockCodeFence);
     const auto language = f.stringProperty(QTextFormat::BlockCodeLanguage);
-    if (code(first) && hint.isEmpty() && language.isEmpty())
-      return {};
     const bool tilde = hint.startsWith('~') || language.contains('`');
     int width = 3;
     // A literal delimiter in the payload must not close the outer fence.
@@ -145,11 +139,6 @@ class BlockWriter final {
 
 public:
   QString result;
-
-  // HTML preformatted paragraphs have no Markdown fence attributes.
-  static bool preformatted(const QTextBlock &b) {
-    return code(b) || b.blockFormat().nonBreakableLines();
-  }
 
   static QString listPrefix(const QTextBlock &b, int *column = nullptr) {
     auto *list = b.textList();
@@ -194,13 +183,8 @@ public:
       auto start = prefix(b, depth);
       codePrefix = b.textList() ? quoted(depth) + QString(columns.last(), ' ') : start;
       fence = delimiter(b);
-      if (fence.isEmpty()) {
-        codePrefix += "    ";
-        result += start + "    " + inlineText;
-      } else {
-        result += start + fence + format.stringProperty(QTextFormat::BlockCodeLanguage) +
-                  u'\n' + codePrefix + inlineText;
-      }
+      result += start + fence + format.stringProperty(QTextFormat::BlockCodeLanguage) +
+                u'\n' + codePrefix + inlineText;
       return;
     }
     const bool rule = kind == Kind::Rule;

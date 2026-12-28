@@ -93,7 +93,7 @@ public:
     return preparedLength < 0 && tree && count(tree) == doc->blockCount() &&
            !tree->total.syntax.paths[SourceSyntax::Start].unsafe;
   }
-  struct Restart { int previous, opener; bool continuesIndent = false; };
+  struct Restart { int previous, opener; };
   Restart before(const QTextBlock &first) const {
     const int row = first.blockNumber();
     const auto p = query(tree, 0, row).syntax.paths[SourceSyntax::Start];
@@ -106,8 +106,7 @@ public:
     }
     const int active = p.spans.apply(0, closersFrom(row));
     const int previous = active ? MarkdownHighlighter::continuation(active) : p.previous();
-    return {previous, p.named() ? p.opener : -1,
-            p.state == SourceSyntax::Indent || p.state == SourceSyntax::IndentGap};
+    return {previous, p.named() ? p.opener : -1};
   }
   enum class Change { None, Local, Structural };
   Change change(const QTextDocument *doc, int pos, int added) {

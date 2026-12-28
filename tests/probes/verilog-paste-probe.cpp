@@ -4,7 +4,6 @@
 
 namespace verilog_paste_probe {
 static void req(bool c,const char*m){if(!c){std::cerr<<"FAIL "<<m<<"\n";exit(1);}}
-static void dump(QTextDocument*doc,const char*tag){std::cerr<<"== "<<tag<<" blocks="<<doc->blockCount()<<"\n";for(auto b=doc->begin();b.isValid();b=b.next()){std::cerr<<"["<<b.text().left(40).toStdString()<<"] code="<<Markdown::code(b)<<" lang="<<b.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage).toStdString()<<" lm="<<b.blockFormat().leftMargin()<<" bg="<<(b.blockFormat().hasProperty(QTextFormat::BackgroundBrush))<<" fixed="<<QTextCursor(b).charFormat().fontFixedPitch()<<"\n";}}
 int run(int argc,char**argv){
  QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
  QTemporaryDir cfg;qputenv("XDG_CONFIG_HOME",cfg.path().toUtf8());QTemporaryDir data;qputenv("XDG_DATA_HOME",data.path().toUtf8());QApplication app(argc,argv);app.setApplicationName("Test");
@@ -13,17 +12,12 @@ int run(int argc,char**argv){
  NotebookWindow d(dir);d.start();d.resize(1100,700);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
  auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());req(ed&&page,"widgets");
- QString raw="module cd74hc670 (\n    input D0, D1, D2, D3,\n    input WE, RE,\n    output Q0, Q1, Q2, Q3\n);\n    wire [3:0] din = {D3, D2, D1, D0};";
- QString fenced="```verilog\n"+raw+"\n```\n";
- for(auto pair:QList<QPair<QString,QString>>{{"raw",raw},{"fenced",fenced}}){
-  ed->load("","");page->setTextCursor(QTextCursor(page->document()));app.processEvents();
-  QApplication::clipboard()->setText(pair.second);page->pasteRich();app.processEvents();
-  dump(page->document(),pair.first.toUtf8().constData());
-  QString md=Markdown::write(page->document());std::cerr<<"md=["<<md.toStdString()<<"]\n";
-  req(md.contains("```verilog") && md.contains("wire [3:0] din"),"verilog text retained");
- }
- // Ctrl+V on the default profile used to parse the port declarations as
- // prose and split off the indented statements as unrelated code blocks.
+ auto prose = [](QTextDocument *doc) {
+   for (auto b=doc->begin(); b.isValid(); b=b.next())
+     req(!Markdown::code(b), "program text without a fence must remain prose");
+   const auto saved = Markdown::write(doc);
+   req(!saved.contains("```") && !saved.contains("~~~"), "export invented a code fence");
+ };
  const QString program = QStringLiteral(R"v(module cd74hc670 (
     input  wire [3:0] D,
     input  wire [1:0] WA,
@@ -44,6 +38,47 @@ int run(int argc,char**argv){
 
 endmodule)v");
  const auto lines = program.split('\n');
+ // The same payload must not be classified by indentation, file syntax,
+ // HTML highlighting, or the user's preferred paste mode.
+ for (const auto mode : {"markdown", "rich"}) {
+   preferences().setValue("pasteMode", mode);
+   for (int flavor=0; flavor<3; ++flavor) {
+     ed->load("", {});
+     ed->setPureMarkdownMode(false);
+     page->setFocus();
+     auto *mime = new QMimeData;
+     mime->setText(program);
+     if (flavor==1) mime->setData("text/markdown", program.toUtf8());
+     if (flavor==2) mime->setHtml("<pre><code class='language-verilog'>"+program.toHtmlEscaped()+"</code></pre>");
+     app.clipboard()->setMimeData(mime);
+     QTest::keyClick(page, Qt::Key_V, Qt::ControlModifier);
+     app.processEvents();
+     prose(page->document());
+     const auto saved = ed->currentMarkdown();
+     req(!ed->hasPendingEdits() && !saved.contains("```"), "unfenced paste on disk");
+     QTextDocument reopened;
+     Markdown::read(&reopened, saved);
+     prose(&reopened);
+     if (!flavor) {
+       QStringList actual;
+       for (auto b=page->document()->begin(); b.isValid(); b=b.next())
+         if (!b.text().isEmpty()) actual << b.text();
+       req(actual == program.split('\n', Qt::SkipEmptyParts), "ordinary lines and indent preserved");
+     }
+   }
+   // Literal insertion in an existing block takes its language solely
+   // from the existing fence, including an intentionally empty language.
+   for (const auto &tag : QStringList{"", "text", "cpp"}) {
+     ed->load("~~~"+tag+"\nreplace\n~~~", {});
+     ed->setEditingCursor(page->document()->find("replace"));
+     app.clipboard()->setText(program);
+     QTest::keyClick(page, Qt::Key_V, Qt::ControlModifier);
+     req(page->toPlainText()==program, "literal insertion in fence");
+     for (auto b=page->document()->begin(); b.isValid(); b=b.next())
+       req(Markdown::code(b) && b.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage)==tag,
+           "destination owns the language");
+   }
+ }
  struct Target { QString before, selected, after; };
  const Target targets[] = {{}, {"left", {}, {}}, {{}, {}, "right"},
                            {"left", {}, "right"}, {"left", "replace", "right"}};
@@ -60,10 +95,10 @@ endmodule)v");
        at.setPosition(target.before.size()+target.selected.size(), QTextCursor::KeepAnchor);
        ed->setEditingCursor(at);
        auto *mime = new QMimeData;
-       mime->setText(flavor == 1 ? program + "\n" : program);
-       if (flavor == 1) mime->setHtml("<pre><code>"+program.toHtmlEscaped()+"</code></pre>");
-       if (flavor == 2) mime->setData("text/markdown", program.toUtf8());
-       if (flavor == 3) mime->setData("text/markdown", ("```verilog\n"+program+"\n```").toUtf8());
+       const auto wrapped = RawCode::fenced(program, "verilog");
+       mime->setText(flavor == 3 ? program : wrapped);
+       if (flavor == 1) mime->setHtml("<span>"+wrapped.toHtmlEscaped()+"</span>");
+       if (flavor >= 2) mime->setData("text/markdown", wrapped.toUtf8());
        app.clipboard()->setMimeData(mime);
        QTest::keyClick(page, Qt::Key_V, Qt::ControlModifier);
        app.processEvents();
@@ -104,6 +139,8 @@ endmodule)v");
  preferences().setValue("pasteMode", "markdown");
  struct Sample { QString file,language,body; };
  const QList<Sample> samples={
+   {"test.v","verilog",program},
+   {"sample.txt","text",program},
    {"test.sv","systemverilog","module top;\nlogic clk;\nendmodule"},
    {"test.vhd","vhdl","library ieee;\nentity top is\nend entity;"},
    {"test.py","python","def run():\n    return 42"},
@@ -117,19 +154,9 @@ endmodule)v");
  for(auto *a:d.findChildren<QAction *>())
    if(a->text()=="插入文档…") insert=a;
  req(insert,"insert action");
- for(const auto &sample:samples) {
-   auto verify=[&]{
-     const auto block=page->document()->begin();
-     req(Markdown::code(block) && block.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage)==sample.language &&
-         page->toPlainText().contains(sample.body),qPrintable(sample.file));
-   };
-   ed->load("","");
-   QApplication::clipboard()->setText(sample.body);
-   QTest::keyClick(page, Qt::Key_V, Qt::ControlModifier);
-   verify();
-   ed->load("","");
-   const auto name=data.filePath(sample.file);
-   req(MdStore::writeBytes(name,sample.body.toUtf8()),"write sample");
+ auto insertFile = [&](const QString &file, const QString &contents) {
+   const auto name=data.filePath(file);
+   req(MdStore::writeBytes(name,contents.toUtf8()),"write sample");
    QTimer::singleShot(0,&d,[name] {
      auto *dialog=qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
      req(dialog,"insert file dialog");
@@ -137,7 +164,28 @@ endmodule)v");
      QMetaObject::invokeMethod(dialog,"accept");
    });
    insert->trigger();
-   verify();
+ };
+ const auto html = QStringLiteral("<b>literal</b>\n<div>unchanged</div>");
+ ed->load("~~~text\nreplace\n~~~", {});
+ ed->setEditingCursor(page->document()->find("replace"));
+ insertFile("example.html",html);
+ req(page->toPlainText()==html && Markdown::code(page->document()->begin()) &&
+     Markdown::code(page->document()->lastBlock()), "file insertion preserves literal code");
+ for(const auto &sample:samples) {
+   ed->load("", {});
+   app.clipboard()->setText(sample.body);
+   QTest::keyClick(page, Qt::Key_V, Qt::ControlModifier);
+   prose(page->document());
+   ed->load("", {});
+   insertFile(sample.file, sample.body);
+   prose(page->document());
+   req(page->toPlainText()==sample.body, qPrintable(sample.file));
+   ed->load("", {});
+   app.clipboard()->setText(RawCode::fenced(sample.body, sample.language));
+   QTest::keyClick(page, Qt::Key_V, Qt::ControlModifier);
+   const auto first=page->document()->begin();
+   req(Markdown::code(first) && first.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage)==sample.language &&
+       page->toPlainText()==sample.body, "only explicit fences select code and language");
  }
  return 0;}
 } // namespace verilog_paste_probe
