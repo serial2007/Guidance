@@ -193,7 +193,7 @@ public:
     if (!textCursor().hasSelection())
       return;
     auto *data = new QMimeData;
-    const auto value = textCursor().selectedText().replace(QChar::ParagraphSeparator,'\n');
+    const auto value = EditHistory::captureSelection(textCursor());
     data->setText(value);
     if (formatted)
       data->setData("text/markdown",value.toUtf8());
@@ -390,7 +390,7 @@ protected:
   }
   QMimeData *createMimeDataFromSelection() const override {
     auto *mime = new QMimeData;
-    mime->setText(textCursor().selectedText().replace(QChar::ParagraphSeparator, '\n'));
+    mime->setText(EditHistory::captureSelection(textCursor()));
     if (preferences().value("copyRichByDefault", true).toBool())
       mime->setData("text/markdown", mime->text().toUtf8());
     return mime;

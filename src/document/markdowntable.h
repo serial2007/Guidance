@@ -1,0 +1,49 @@
+#pragma once
+#include "document/markdownblocks.h"
+
+namespace Markdown {
+template<class Inline>
+QString writeTable(QTextTable *table, Inline render) {
+  QList<QStringList> rows;
+  rows.reserve(table->rows());
+  for (int row = 0; row < table->rows(); ++row) {
+    QStringList fields(table->columns());
+    for (int col = 0; col < table->columns(); ++col) {
+      // GFM needs a field at every coordinate. Only the owning cell has
+      // contents. The stylesheet carries its spans separately.
+      const auto cell = table->cellAt(row, col);
+      if (cell.row() != row || cell.column() != col) continue;
+      auto &field = fields[col];
+      const auto first = cell.firstCursorPosition().block();
+      if (code(first)) {
+        field = codeCellSource(cell);
+        if (!field.isEmpty()) continue;
+      }
+      const auto end = cell.lastCursorPosition().block().next();
+      for (auto block = first; block != end; block = block.next()) {
+        if (block != first) field += "&#x2029;";
+        if (block.textList()) {
+          auto prefix = BlockWriter::listPrefix(block);
+          if (block.length() == 1 && prefix.endsWith(' ')) prefix.chop(1);
+          field += prefix;
+        }
+        field += render(block);
+      }
+      // Preserve literal checkbox labels across export and reimport.
+      if (!first.textList() && SourceFormat::tableTaskPrefix(field))
+        field.replace(field.indexOf('['), 1, "&#91;");
+      // Protect actual edge whitespace before adding the column padding.
+      // A single escaped unit at each end also preserves interior spaces.
+      auto protect = [&](qsizetype at) {
+        const auto ch = field.at(at);
+        if (ch.isSpace())
+          field.replace(at, 1, "&#" + QString::number(ch.unicode()) + ";");
+      };
+      if (field.size() > 1) protect(field.size() - 1);
+      if (!field.isEmpty()) protect(0);
+    }
+    rows.append(std::move(fields));
+  }
+  return SourceFormat::formatTable(rows, columnAlignment(table));
+}
+} // namespace Markdown

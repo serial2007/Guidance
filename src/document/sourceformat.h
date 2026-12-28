@@ -8,7 +8,9 @@ namespace TextDiff { struct Change; }
 namespace SourceFormat {
 // The cursor map and its inverse must agree on the width of an entity.
 inline constexpr int entityLimit = 34;
-QString cursorEntity(QStringView name, bool inlineCell);
+QString cursorEntity(QStringView name);
+// One pass over unescaped HTML text or attribute values. Unknown references stay literal.
+QString decodeEntities(QStringView text);
 struct CursorMap {
   QString plain;
   QList<int> sourceStart;
@@ -183,6 +185,14 @@ struct Origins {
 };
 
 bool proseLine(QStringView s);
+// Track the current content column. A continuation paragraph can start
+// four spaces into the line without being an indented code block.
+class InlineContext {
+  QList<int> columns;
+  int quoteDepth = 0, fence = 0;
+public:
+  bool allowsMarkup(QStringView line);
+};
 // Coordinates in the original Markdown, before inserting parser markers.
 struct TableRows { int first, rows, columns; };
 QList<TableRows> tableRows(const QString &text);
@@ -192,6 +202,20 @@ struct BlockSources {
 };
 BlockSources blockSources(const QString &text);
 QList<QPair<int, int>> tableCells(const QString &line);
+// A bare checkbox occupies its whole field. A task with a label needs
+// a list prefix and a space after the closing bracket.
+constexpr int tableTaskPrefix(QStringView field) {
+  const bool bullet = field.size() >= 5 && field[0] == u'-' && field[1] == u' ';
+  const int at = bullet ? 2 : 0;
+  if (field.size() < at+3 || field[at] != u'[' || field[at+2] != u']') return 0;
+  const auto mark = field[at+1];
+  if (mark != u'x' && mark != u'X' && mark != u' ') return 0;
+  if (field.size() == at+3) return at+3;
+  return bullet && field[at+3] == u' ' ? at+4 : 0;
+}
+static_assert(tableTaskPrefix(u"[ ]") == 3 && tableTaskPrefix(u"- [X]") == 5 &&
+              tableTaskPrefix(u"- [x] label") == 6 && !tableTaskPrefix(u"[x](target)") &&
+              !tableTaskPrefix(u"- [x]label") && !tableTaskPrefix(u"&#91;x&#93;"));
 // Markdown padding is horizontal ASCII whitespace. Other spaces, in
 // particular NBSP and U+3000, are authored content even in an empty cell.
 inline void trimCellPadding(QStringView line, int &left, int &right) {
@@ -204,26 +228,33 @@ inline bool trailingEmptyCell(QStringView line) {
   return !text.startsWith(u'|') && text.endsWith(u'|') && !text.endsWith(u"\\|");
 }
 QList<int> tableStarts(const QString &text);
+QStringList declarations(QString css);
 QString withoutProperty(const QString &css, const QString &property);
 QString anchorId(const QString &tag);
 // Punctuation at both ends keeps adjacent Markdown emphasis delimiters valid.
 inline QString tabToken(const QString &marker) { return ":" + marker + "tab:"; }
 bool balancedStyles(const QString &text);
-QString splitStyles(const QString &text, const QString &marker = {}, QStringList *extra = nullptr,
-                    QStringList *anchors = nullptr, const QString &tab = {},
+QString splitStyles(const QString &text, const QString &marker = {}, QStringList *anchors = nullptr,
                     QStringList *paragraphs = nullptr);
 // Empty marker = unspecified, L/C/R = explicit Markdown alignment.
 struct TableLayout {
   QString alignment;
   int blankLines;
   bool joinsNext = false;
+  // A literal task prefix is syntax only in the original GFM field.
+  // A code span, escape or entity can render as exactly the same text.
+  struct Task { int row, column; QString prefix; };
+  QList<Task> tasks;
 };
 // A frame inserted *within* a paragraph shares its closing boundary
 // with the text that follows. A regular GFM table always ends a block.
 inline constexpr QStringView tableContinuation = u"<!--guidance-table-continues-->";
 using Columns = QList<TableLayout>;
+// Already serialized fields, one per column. The first row is the header.
+QString formatTable(const QList<QStringList> &rows, const QString &alignment,
+                    const QString &indent = {});
 QString format(const QString &text, bool formulas = false,
                const Columns &alignments = {}, int first = 0, int last = -1);
 QString prepareTables(const QString &text, const QString &marker, const QString &lineBreak = {},
-                      Columns *columns = nullptr);
+                      Columns *columns = nullptr, int *terminalFeeds = nullptr);
 }

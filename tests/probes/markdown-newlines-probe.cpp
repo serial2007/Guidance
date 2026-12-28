@@ -28,11 +28,95 @@ static QString readFile(const QString &path) {
   return QString::fromUtf8(file.readAll());
 }
 
+static void terminalParagraphs() {
+  // The source separator and the obligatory root paragraph are different
+  // things. List the real content blocks without the latter in each case.
+  struct Sample {
+    QString source;
+    QStringList blocks;
+    int structuralLF, implicitBlocks;
+  };
+  const Sample samples[] = {
+      {"", {}, 0, 1},
+      {"正文", {"正文"}, 0, 0},
+      {"- 列表\n\n正文", {"列表", "正文"}, 0, 0},
+      {"- 列表\n\n上行\n下行", {"列表", "上行", "下行"}, 0, 0},
+      {"1.  列表\n\n    续段", {"列表", "续段"}, 0, 0},
+      {"<b>强调</b>", {"强调"}, 0, 0},
+      {"![图](a.png)", {QString(QChar::ObjectReplacementCharacter)}, 0, 0},
+      {"- 列表", {"列表"}, 1, 0},
+      {"- [x] ", {""}, 1, 0},
+      {"# 标题", {"标题"}, 2, 0},
+      {"> 引用", {"引用"}, 2, 0},
+      {"~~~cpp\nx\n~~~", {"x"}, 2, 0},
+      {"    code", {"code"}, 2, 0},
+      {"---", {""}, 2, 1},
+      {"正文\n\n---", {"正文", ""}, 2, 1},
+      {"| A | B |\n|---|---|\n| 1 | 2 |", {"", "A", "B", "1", "2"}, 2, 1},
+  };
+  for (const auto &sample : samples) {
+    for (int n = 0; n <= 6; ++n) {
+      const auto input = sample.source + QString(n, '\n');
+      const int empty = sample.implicitBlocks + qMax(0, n - sample.structuralLF);
+      auto verify = [&](QTextDocument &doc) {
+        auto b = doc.begin();
+        for (const auto &text : sample.blocks) {
+          if (!b.isValid() || b.text() != text) return false;
+          b = b.next();
+        }
+        for (int i = 0; i < empty; ++i, b = b.next())
+          if (!Markdown::bodyLine(b) || !b.text().isEmpty() || b.blockFormat().indent() ||
+              QTextCursor(b).currentFrame() != doc.rootFrame()) return false;
+        return !b.isValid();
+      };
+      QTextDocument doc;
+      Markdown::read(&doc, input);
+      if (!verify(doc))
+        qFatal() << "EOF blocks on input" << input << dumpBlocks(doc);
+      for (bool pure : {false, true}) {
+        const auto saved = Markdown::write(&doc, pure);
+        int lf = 0;
+        while (lf < saved.size() && saved.at(saved.size() - lf - 1) == '\n') ++lf;
+        QTextDocument reopened;
+        Markdown::read(&reopened, saved);
+        if (lf != qMax(n, sample.structuralLF) || !verify(reopened) ||
+            reopened.toRawText() != doc.toRawText() || Markdown::write(&reopened, pure) != saved)
+          qFatal() << "EOF round trip" << pure << input << saved << dumpBlocks(reopened);
+      }
+    }
+  }
+
+  // A final LF terminates the code line. Following empty lines still
+  // belong to the fence, even when the document ends before its closer.
+  for (bool closed : {false, true}) {
+    for (int blanks = 0; blanks <= 4; ++blanks) {
+      auto source = QStringLiteral("~~~cpp\nx\n") + QString(blanks, '\n');
+      if (closed) source += "~~~\n\n\n";
+      for (int pass = 0; pass < 2; ++pass) {
+        QTextDocument doc;
+        Markdown::read(&doc, source);
+        auto b = doc.begin();
+        for (int i = 0; i <= blanks; ++i, b = b.next())
+          check(Markdown::code(b) && b.text() == (i ? "" : "x") &&
+                b.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage) == "cpp",
+                "empty code line became an ordinary trailing paragraph");
+        if (closed) {
+          check(Markdown::bodyLine(b) && b.text().isEmpty(), "blank after closing fence missing");
+          b = b.next();
+        }
+        check(!b.isValid(), "code line counted twice at EOF");
+        source = Markdown::write(&doc, true);
+      }
+    }
+  }
+}
+
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir root;
   dataDirectory() = root.path();
   initializePreferences(preferences());
+  terminalParagraphs();
 
   const QString mixed =
       "alpha\nbeta\n\n"

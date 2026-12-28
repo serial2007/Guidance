@@ -23,7 +23,7 @@ class ReadingEdit final : public Rendering::OverlayWidget<Rendering::ViewportCon
       return;
     const auto at = page->readingAnchor(range.selectionStart());
     auto f = range.charFormat();
-    f.setProperty(Ruby::Reading, toPlainText());
+    f.setProperty(Ruby::Reading, EditHistory::captureUnits(document()));
     f.setProperty(Ruby::Style, css);
     auto *doc = page->document();
     Ruby::preview(doc, f);
@@ -63,7 +63,7 @@ class ReadingEdit final : public Rendering::OverlayWidget<Rendering::ViewportCon
     if (!page->isReadOnly()) {
       const auto intent = page->inputRange.bind(range);
       const auto local = page->history.expectReading(range);
-      if (Ruby::change(range, {toPlainText().trimmed(), css}))
+      if (Ruby::change(range, {EditHistory::captureUnits(document()).trimmed(), css}))
         page->history.setUndoSelection(cursor.anchor(), cursor.position(), at.position);
     }
     page->finishLayout();

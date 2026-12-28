@@ -1,0 +1,243 @@
+#pragma once
+#include "document/markdown.h"
+
+namespace Markdown {
+// A source separator and a paragraph supplied by the document structure
+// are different units. Only the remaining line feeds own editable rows.
+enum class BlockKind { Start, Body, Continuation, Item, Quote, Heading, Code, Rule, Table };
+struct BlockBoundary final {
+  int separators;
+  int implicit;
+  constexpr int additional(int feeds) const { return feeds > separators ? feeds - separators : 0; }
+  constexpr int lineFeeds(int blocks) const { return separators + (blocks > implicit ? blocks - implicit : 0); }
+
+  static constexpr BlockBoundary end(BlockKind kind) {
+    switch (kind) {
+    case BlockKind::Start: return {0, 1}; // The root always owns a paragraph.
+    case BlockKind::Body:
+    case BlockKind::Continuation: return {0, 0};
+    case BlockKind::Item: return {1, 0};
+    case BlockKind::Table:
+    case BlockKind::Rule: return {2, 1}; // The closing edge supplies a paragraph.
+    case BlockKind::Heading:
+    case BlockKind::Quote:
+    case BlockKind::Code: return {2, 0};
+    }
+    Q_UNREACHABLE();
+  }
+};
+static_assert([] {
+  for (auto kind : {BlockKind::Start, BlockKind::Body, BlockKind::Continuation, BlockKind::Item,
+                    BlockKind::Table, BlockKind::Rule, BlockKind::Heading, BlockKind::Quote, BlockKind::Code}) {
+    const auto boundary = BlockBoundary::end(kind);
+    for (int extra = 0; extra < 32; ++extra)
+      if (boundary.additional(boundary.lineFeeds(boundary.implicit + extra)) != extra) return false;
+  }
+  return BlockBoundary::end(BlockKind::Body).additional(1) == 1;
+}(), "End-of-document spacing must round-trip every editable paragraph");
+
+inline BlockKind blockKind(const QTextBlock &block) {
+  const auto f = block.blockFormat();
+  if (code(block) || f.nonBreakableLines()) return BlockKind::Code;
+  if (horizontalRule(block)) return BlockKind::Rule;
+  if (block.textList()) return BlockKind::Item;
+  if (f.headingLevel()) return BlockKind::Heading;
+  if (f.intProperty(QTextFormat::BlockQuoteLevel)) return BlockKind::Quote;
+  return f.indent() ? BlockKind::Continuation : BlockKind::Body;
+}
+
+void appendEmptyParagraphs(QTextDocument *doc, int count);
+
+
+// A block owns its structural prefix. Inline runs have no access to the
+// current list, quote or fence, even when a paragraph changes fonts.
+class BlockWriter final {
+  using Kind = BlockKind;
+  Kind previous = Kind::Start;
+  int blanks = 0, quote = 0;
+  bool hard = false;
+  QVector<int> columns;
+  QString fence, codePrefix;
+
+  static constexpr int separator(Kind before, Kind after, bool hardBreak, bool sameQuote, int empty) {
+    if (empty) return BlockBoundary{2, 0}.lineFeeds(empty);
+    if (sameQuote && before == Kind::Item && after == Kind::Item) return 1;
+    // A single LF only separates top-level prose. Within a list Markdown
+    // would fold it into a space, including when leaving an indented block.
+    return hardBreak && before == Kind::Body && after == Kind::Body ? 1 : 2;
+  }
+  static QString quoted(int depth) {
+    return QStringLiteral("> ").repeated(depth);
+  }
+  void closeFence() {
+    if (!fence.isEmpty()) {
+      result += u'\n' + codePrefix + fence;
+      fence.clear();
+    }
+  }
+  void begin(Kind kind, int depth = 0, bool nextHard = false) {
+    static_assert(separator(Kind::Body, Kind::Body, true, true, 0) == 1 &&
+                  separator(Kind::Body, Kind::Body, true, true, 1) == 3 &&
+                  separator(Kind::Continuation, Kind::Body, true, true, 0) == 2 &&
+                  separator(Kind::Body, Kind::Continuation, true, true, 0) == 2 &&
+                  separator(Kind::Item, Kind::Item, false, true, 0) == 1);
+    closeFence();
+    if (previous == Kind::Start) {
+      // There is always an opening root block before the first frame.
+      result += QString(qMax(0, blanks - int(kind == Kind::Table)), '\n');
+    } else {
+      // Adjacent frames share a mandatory empty paragraph. A nonempty
+      // closing frame block is part of the table's own source boundary.
+      if (previous == Kind::Table && !blanks && kind != Kind::Table)
+        result += u'\n' + SourceFormat::tableContinuation.toString();
+      const int empty = previous == Kind::Table && kind == Kind::Table ? qMax(0, blanks-1) : blanks;
+      const int count = separator(previous, kind, hard, depth == quote, empty);
+      result += u'\n';
+      if (count > 1)
+        result += (quoted(qMin(depth, quote)) + u'\n').repeated(count-1);
+    }
+    previous = kind;
+    quote = depth;
+    blanks = 0;
+    hard = nextHard;
+  }
+  // Follow the actual parent marker, including multi-digit numbers. Tabs
+  // precede nested markers but continuation lines use their content column.
+  QString prefix(const QTextBlock &b, int depth) {
+    QString text = quoted(depth);
+    if (auto *list = b.textList()) {
+      const int level = qMax(1, list->format().indent());
+      columns.resize(level);
+      return text + listPrefix(b, &columns.last());
+    }
+    const int level = b.blockFormat().indent();
+    if (level > 0 && level <= columns.size())
+      text += QString(columns.at(level-1), ' ');
+    else if (level <= 0)
+      columns.clear();
+    return text;
+  }
+  static bool continuesFence(const QTextBlock &first, const QTextBlock &next) {
+    const bool same = code(first) ? sameCodeBlock(first, next)
+        : next.isValid() && !code(next) && preformatted(next);
+    return same && !next.textList() &&
+           first.blockFormat().intProperty(QTextFormat::BlockQuoteLevel) ==
+               next.blockFormat().intProperty(QTextFormat::BlockQuoteLevel) &&
+           first.blockFormat().stringProperty(QTextFormat::BlockCodeFence) ==
+               next.blockFormat().stringProperty(QTextFormat::BlockCodeFence);
+  }
+  static QString delimiter(const QTextBlock &first) {
+    const auto f = first.blockFormat();
+    const auto hint = f.stringProperty(QTextFormat::BlockCodeFence);
+    const auto language = f.stringProperty(QTextFormat::BlockCodeLanguage);
+    if (code(first) && hint.isEmpty() && language.isEmpty())
+      return {};
+    const bool tilde = hint.startsWith('~') || language.contains('`');
+    int width = 3;
+    // A literal delimiter in the payload must not close the outer fence.
+    for (auto b = first; b == first || continuesFence(first, b); b = b.next()) {
+      const auto boundary = RawCode::FenceBoundary::read(b.text());
+      if (boundary.closes(tilde ? -width : width))
+        width = qAbs(boundary.marker)+1;
+    }
+    return QString(width, tilde ? '~' : '`');
+  }
+
+public:
+  QString result;
+
+  // HTML preformatted paragraphs have no Markdown fence attributes.
+  static bool preformatted(const QTextBlock &b) {
+    return code(b) || b.blockFormat().nonBreakableLines();
+  }
+
+  static QString listPrefix(const QTextBlock &b, int *column = nullptr) {
+    auto *list = b.textList();
+    if (!list) return {};
+    const auto f = list->format();
+    const int tabs = qMax(0, f.indent()-1);
+    QString marker;
+    switch (f.style()) {
+    case QTextListFormat::ListDisc: marker += "- "; break;
+    case QTextListFormat::ListCircle: marker += "* "; break;
+    case QTextListFormat::ListSquare: marker += "+ "; break;
+    default: {
+      const int rank = ListMarkers::rank(list, b);
+      const auto number = qint64(ListMarkers::start(f)) + rank;
+      if (f.style() == QTextListFormat::ListDecimal && rank >= 0)
+        marker += f.numberPrefix() + QString::number(number) +
+                  (f.numberSuffix().isEmpty() ? QStringLiteral(".") : f.numberSuffix());
+      else
+        marker += list->itemText(b);
+      marker += number < 10 ? "  " : " ";
+      break;
+    }
+    }
+    // A checkbox belongs to the item text, outside the structural indent.
+    if (column) *column = 4*tabs + int(marker.size());
+    using Mark = QTextBlockFormat::MarkerType;
+    if (b.blockFormat().marker() == Mark::Checked) marker += "[x] ";
+    if (b.blockFormat().marker() == Mark::Unchecked) marker += "[ ] ";
+    return QString(tabs, '\t') + marker;
+  }
+
+  void append(const QTextBlock &b, const QString &inlineText) {
+    const auto format = b.blockFormat();
+    const int depth = format.intProperty(QTextFormat::BlockQuoteLevel);
+    const auto kind = blockKind(b);
+    if (kind == Kind::Code) {
+      if (previous == Kind::Code && continuesFence(b.previous(), b)) {
+        result += u'\n' + codePrefix + inlineText;
+        return;
+      }
+      begin(Kind::Code, depth);
+      auto start = prefix(b, depth);
+      codePrefix = b.textList() ? quoted(depth) + QString(columns.last(), ' ') : start;
+      fence = delimiter(b);
+      if (fence.isEmpty()) {
+        codePrefix += "    ";
+        result += start + "    " + inlineText;
+      } else {
+        result += start + fence + format.stringProperty(QTextFormat::BlockCodeLanguage) +
+                  u'\n' + codePrefix + inlineText;
+      }
+      return;
+    }
+    const bool rule = kind == Kind::Rule;
+    const int heading = format.headingLevel();
+    // Markdown consumes blank lines within lists and quotes. Use the
+    // existing empty paragraph spelling to keep them in their container.
+    const bool explicitEmpty = b.length() == 1 &&
+        (format.boolProperty(BlockMeta::LegacyEmpty) || kind == Kind::Continuation || kind == Kind::Quote);
+    if (kind == Kind::Body && !explicitEmpty && inlineText.isEmpty() && b.length() == 1) {
+      // Only count real empty paragraphs here. The following block or
+      // EOF determines whether a separator or a frame already owns one.
+      ++blanks;
+      return;
+    }
+    begin(kind, depth, explicitEmpty || format.boolProperty(BlockMeta::HardBreak));
+    result += prefix(b, depth);
+    if (rule) {
+      result += "---";
+      return;
+    }
+    if (heading)
+      result += QString(heading, '#') + u' ';
+    if (explicitEmpty && inlineText.isEmpty())
+      result += "<span data-guidance-block style=\"\"></span>";
+    else
+      result += inlineText;
+  }
+
+  void appendTable(const QString &table) {
+    begin(Kind::Table);
+    columns.clear();
+    result += table;
+  }
+
+  void finish() {
+    closeFence();
+    result += QString(BlockBoundary::end(previous).lineFeeds(blanks), '\n');
+  }
+};
+} // namespace Markdown

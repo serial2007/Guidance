@@ -30,12 +30,16 @@ set(APP "${stage}/Guidance.exe")
 run("${DEPLOY}" --release --no-compiler-runtime --no-opengl-sw --translations zh_CN,en "${APP}")
 get_filename_component(TOOLCHAIN_DIR "${DEPLOY}" DIRECTORY)
 include("${CMAKE_CURRENT_LIST_DIR}/DeployWindows.cmake")
-foreach(pair IN ITEMS ICU:icu ARCHIVE:libarchive ZLIB:zlib)
+foreach(pair IN ITEMS ICU:icu ARCHIVE:libarchive ZLIB:zlib MD4C:md4c)
   string(REPLACE ":" ";" pair "${pair}")
   list(GET pair 0 dep)
   list(GET pair 1 name)
   get_filename_component(prefix "${${dep}_DIR}" DIRECTORY)
-  foreach(notice IN ITEMS "${prefix}/share/${name}/copyright" "${prefix}/LICENSE")
+  # vcpkg stores copyright; MD4C distributions also ship LICENSE.md.
+  foreach(notice IN ITEMS "${prefix}/share/${name}/copyright"
+                          "${prefix}/share/licenses/${name}/LICENSE.md"
+                          "${prefix}/share/${name}/LICENSE.md"
+                          "${prefix}/LICENSE.md" "${prefix}/LICENSE")
     if(EXISTS "${notice}")
       file(COPY "${notice}" DESTINATION "${stage}/licenses/${name}")
       break()

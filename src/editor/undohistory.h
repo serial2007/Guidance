@@ -3,6 +3,7 @@
 #include "document/edit.h"
 #include "document/editversion.h"
 #include "editor/semanticlines.h"
+#include "editor/textunits.h"
 #include "editor/cursorhost.h"
 #include <QtWidgets>
 #include <deque>
@@ -13,34 +14,6 @@
 namespace Logical { struct FrozenDraft; }
 
 namespace EditHistory {
-// Both input and replay capture the exact changed UTF-16 range at the
-// change boundary. A rectangular QTextCursor is not a linear selection.
-// Never retain the widget or borrow its buffer for later serialization.
-inline QString captureUnits(const QTextDocument *doc, int at, int count) {
-  QString value;
-  if (!doc || at < 0 || count <= 0 || count > doc->characterCount()-at) return value;
-  value.reserve(count);
-  const int end = at+count;
-  for (auto b = doc->findBlock(at); b.isValid() && at < end; b = b.next()) {
-    const int boundary = b.position()+b.length()-1;
-    const int stop = qMin(boundary, end);
-    if (at < stop) {
-      if (stop-at >= (b.length()/2)) {
-        const auto text = b.text();
-        value += QStringView(text).sliced(at-b.position(), stop-at);
-        at = stop;
-      } else {
-        while (at < stop) value += doc->characterAt(at++);
-      }
-    }
-    if (at < end) {
-      const auto separator = doc->characterAt(at++);
-      value += separator == QChar::ParagraphSeparator ? QChar(u'\n') : separator;
-    }
-  }
-  return value;
-}
-
 // Source history is independent of highlighting. Inserting a newline near
 // the start must not shift every line in the unchanged suffix.
 class SourceLines {
@@ -672,8 +645,7 @@ private:
     std::shared_ptr<QTextDocument> materialize() const {
       if (inverse.empty())
         return original;
-      std::shared_ptr<QTextDocument> copy = Markdown::cloneDocument(original.get());
-      copy->setProperty("guidanceZoomFactor", original->property("guidanceZoomFactor"));
+      std::shared_ptr<QTextDocument> copy = Markdown::snapshotDocument(original.get());
       for (auto it = inverse.crbegin(); it != inverse.crend(); ++it)
         it->restore(copy.get());
       return copy;
@@ -728,8 +700,7 @@ private:
       sourceLines.reset(doc->toRawText().split(QChar::ParagraphSeparator));
       return;
     }
-    mirror = Markdown::cloneDocument(doc);
-    mirror->setProperty("guidanceZoomFactor", doc->property("guidanceZoomFactor"));
+    mirror = Markdown::snapshotDocument(doc);
   }
   void syncSource(int block, int before, int after) {
     if (!sourceLines.replace(block, before, doc->findBlockByNumber(block), after)) sync();

@@ -1,48 +1,85 @@
 #include "document/sourceformat.h"
+#include "document/htmlentities.h"
 #include "document/textdiff.h"
 #include "document/fenceboundary.h"
 #include <algorithm>
+#include <iterator>
 #include <limits>
 #include "editor/monometrics.h"
 #include <QRegularExpression>
-#include <QTextDocumentFragment>
-#include <QHash>
 
 namespace SourceFormat {
-QString cursorEntity(QStringView name, bool inlineCell) {
-  if (name == u"amp") return QStringLiteral("&");
-  if (name == u"lt") return QStringLiteral("<");
-  if (name == u"gt") return QStringLiteral(">");
-  if (name == u"quot") return QString(QChar(34));
-  if (name == u"apos") return QStringLiteral("'");
-  if (name == u"nbsp") return QString(inlineCell ? QChar(QChar::Nbsp) : QChar(u' '));
-  if (name.startsWith(u'#')) {
-    const bool hex = name.startsWith(u"#x", Qt::CaseInsensitive);
-    const auto digits = name.mid(hex ? 2 : 1);
-    // The Markdown tokenizer accepts at most six hex or seven decimal digits.
-    if (digits.isEmpty() || digits.size() > (hex ? 6 : 7) ||
-        digits.trimmed() != digits || digits.startsWith(u'+')) return {};
-    bool ok = false;
-    const char32_t v = digits.toUInt(&ok, hex ? 16 : 10);
-    if (!ok || !v || v > 0x10ffff || QChar::isSurrogate(v)) return {};
-    return QString::fromUcs4(&v, 1);
+namespace {
+// MD4C reports raw references, including unknown names. A zero first point
+// tells both the reader and the cursor map to leave the entire token literal.
+constexpr std::array<char32_t, 2> decodeEntity(std::u16string_view name) {
+  if (name.empty() || name.size() > entityLimit - 2) return {};
+  if (name.front() == u'#') {
+    const bool hex = name.size() > 1 && (name[1] == u'x' || name[1] == u'X');
+    const auto digits = name.substr(hex ? 2 : 1);
+    if (digits.empty() || digits.size() > (hex ? 6u : 7u)) return {};
+    char32_t point = 0;
+    for (auto c : digits) {
+      point *= hex ? 16 : 10;
+      if (c >= u'0' && c <= u'9') point += c - u'0';
+      else if (hex && c >= u'A' && c <= u'F') point += c - u'A' + 10;
+      else if (hex && c >= u'a' && c <= u'f') point += c - u'a' + 10;
+      else return {};
+    }
+    if (point > 0x10ffff || QChar::isSurrogate(point)) return {};
+    return {point, 0};
   }
-  // Less common names must agree with the actual Markdown reader. Ask
-  // about a single bounded token, never the owning cell or document.
-  if (!inlineCell || name.isEmpty() || name.size()+2 > entityLimit) return {};
-  for (auto c : name)
-    if (c.unicode() > 127 || !c.isLetterOrNumber()) return {};
-  static thread_local QHash<QString, QString> names;
-  const auto key = name.toString();
-  const auto found = names.constFind(key);
-  if (found != names.cend()) return *found;
-  const auto token = u'&' + key + u';';
-  const auto text = QTextDocumentFragment::fromMarkdown(token).toRawText();
-  const auto decoded = text != token && text.size() <= 4 ? text : QString{};
-  if (names.size() >= 256) names.clear();
-  names.insert(key, decoded);
-  return decoded;
+  size_t first = 0, last = std::size(Html5::named);
+  while (first < last) {
+    const auto mid = first + (last - first) / 2;
+    const auto &entry = Html5::named[mid];
+    const auto order = name.compare(entry.name);
+    if (order == 0) return entry.points;
+    if (order < 0) last = mid;
+    else first = mid + 1;
+  }
+  return {};
 }
+static_assert(decodeEntity(u"amp")[0] == u'&' && !decodeEntity(u"Amp")[0] &&
+              decodeEntity(u"nbsp")[0] == 0x00a0 && decodeEntity(u"#160")[0] == 0x00a0 &&
+              decodeEntity(u"CounterClockwiseContourIntegral")[0] == 0x2233 &&
+              decodeEntity(u"NotEqualTilde")[0] == 0x2242 && decodeEntity(u"NotEqualTilde")[1] == 0x338 &&
+              decodeEntity(u"Afr")[0] == 0x1d504 && !decodeEntity(u"amp;")[0]);
+static_assert(decodeEntity(u"#X1f680")[0] == 0x1f680 && decodeEntity(u"#1114111")[0] == 0x10ffff &&
+              !decodeEntity(u"#0")[0] && !decodeEntity(u"#xD800")[0] && !decodeEntity(u"#1114112")[0] &&
+              !decodeEntity(u"#x0000041")[0] && !decodeEntity(u"#00000065")[0] &&
+              !decodeEntity(u"#+65")[0] && !decodeEntity(u"#x0x41")[0]);
+} // namespace
+
+QString cursorEntity(QStringView name) {
+  const auto points = decodeEntity({name.utf16(), size_t(name.size())});
+  if (!points[0]) return {};
+  // Each code point is text, even U+FEFF. A stream decoder consumes it as a BOM.
+  QString value;
+  value.append(QChar::fromUcs4(points[0]));
+  if (points[1]) value.append(QChar::fromUcs4(points[1]));
+  return value;
+}
+
+QString decodeEntities(QStringView text) {
+  QString result;
+  qsizetype copied = 0;
+  for (auto at = text.indexOf(u'&'); at >= 0; at = text.indexOf(u'&', at + 1)) {
+    const auto token = text.mid(at, entityLimit);
+    const auto end = token.indexOf(u';');
+    if (end < 3) continue;
+    const auto decoded = cursorEntity(token.sliced(1, end - 1));
+    if (decoded.isEmpty()) continue;
+    result += text.sliced(copied, at - copied);
+    result += decoded;
+    at += end;
+    copied = at + 1;
+  }
+  if (!copied) return text.toString();
+  result += text.sliced(copied);
+  return result;
+}
+
 void Origins::reset(const QString &source, const QString &html) {
   *this = {};
   if (html.isEmpty() && !source.contains("<!--guidance-"))
@@ -593,6 +630,62 @@ bool proseLine(QStringView s) {
 }
 
 namespace {
+const QRegularExpression listItem(R"(^(\t*)(?:[-+*]|(\d{1,9})[.)])(?:[ \t]+|$))");
+const QRegularExpression quotePrefix(R"(^ {0,3}>[ \t]?)");
+int nextColumn(int column, QChar ch) {
+  return ch == u'\t' ? column + 4 - column % 4 : column + 1;
+}
+// More than four padding columns after a marker start indented code.
+int contentColumn(int start, QStringView prefix, bool &code) {
+  int width = start, markerEnd = start;
+  for (auto ch : prefix) {
+    width = nextColumn(width, ch);
+    if (!ch.isSpace()) markerEnd = width;
+  }
+  code = width - markerEnd > 4;
+  return code || width == markerEnd ? markerEnd + 1 : width;
+}
+} // namespace
+
+bool InlineContext::allowsMarkup(QStringView line) {
+  if (line.isEmpty()) return false;
+  int depth = 0;
+  // Inside a fence, any '>' beyond its existing quote prefix is code.
+  while ((!fence || depth < quoteDepth) && line.left(4).contains(u'>')) {
+    const auto quote = quotePrefix.matchView(line);
+    if (!quote.hasMatch()) break;
+    ++depth;
+    line = line.sliced(quote.capturedEnd());
+  }
+  if (depth != quoteDepth) {
+    columns.clear();
+    fence = 0;
+    quoteDepth = depth;
+  }
+  int indent = 0;
+  while (!line.isEmpty() && (line.front() == u' ' || line.front() == u'\t')) {
+    indent = nextColumn(indent, line.front());
+    line = line.sliced(1);
+  }
+  if (line.isEmpty()) return false;
+  while (!columns.isEmpty() && indent < columns.last()) {
+    columns.removeLast();
+    fence = 0;
+  }
+  if (indent >= (columns.isEmpty() ? 0 : columns.last()) + 4) return false;
+  if (!fence && (line.front().isDigit() || QStringView(u"-+*").contains(line.front()))) {
+    const auto marker = listItem.matchView(line);
+    if (marker.hasMatch()) {
+      bool code;
+      columns.append(contentColumn(indent, marker.capturedView(), code));
+      if (code) return false;
+      line = line.sliced(marker.capturedEnd());
+    }
+  }
+  return !RawCode::FenceBoundary::read(line).consume(fence);
+}
+
+namespace {
 int width(const QString &text) {
   int cells = 0;
   for (const auto cp : text.toUcs4()) {
@@ -645,13 +738,16 @@ QString separator(const QStringList &cells, bool exported) {
   }
   return result;
 }
+} // namespace
 
 QString formatTable(const QList<QStringList> &rows, const QString &alignment,
                     const QString &indent) {
   QList<int> widths(alignment.size(), 3);
-  for (const auto &cells : rows)
+  for (const auto &cells : rows) {
+    if (cells.size() != alignment.size()) return {};
     for (int col = 0; col < cells.size(); ++col)
       widths[col] = qMax(widths[col], width(cells[col]));
+  }
   QStringList result;
   for (int r = 0; r < rows.size(); ++r) {
     QString line = indent + '|';
@@ -679,10 +775,12 @@ QString formatTable(const QList<QStringList> &rows, const QString &alignment,
   return result.join('\n');
 }
 
+namespace {
 QString transform(const QString &text, bool formulas, const Columns &alignments,
                   int first, int last, const QString &marker, const QString &lineBreak = {},
                   QList<TableRows> *tables = nullptr, BlockSources *index = nullptr,
-                  Columns *columns = nullptr) {
+                  Columns *columns = nullptr, int *terminalFeeds = nullptr) {
+  if (terminalFeeds) *terminalFeeds = 0;
   const bool tabs = !marker.isEmpty() && text.contains('\t');
   const auto tab = tabToken(marker);
   const bool tasks = !marker.isEmpty() && text.contains('[');
@@ -701,8 +799,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
   if (last < 0)
     last = lines.size() - 1;
   QStringList output;
-  static const QRegularExpression item(R"(^(\t*)(?:[-+*]|(\d{1,9})[.)])(?:[ \t]+|$))");
-  static const QRegularExpression emptyItem(R"(^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]*$)");
+  const auto &item = listItem;
   static const QRegularExpression headingOrQuote(R"(^(\t*)((?:> *)+(?:#{1,6} +)?|#{1,6} +)(\t*))");
   auto prose = [tabs](const QString &s) {
     if (tabs && s.startsWith('\t'))
@@ -710,31 +807,79 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
     return proseLine(s);
   };
   int delimiter = 0;
+  // A marker following a list or quote prefix opens a fence relative to
+  // that container. Keep the original source line. Strip only the owning
+  // prefix when checking a closer, never the indentation of the payload.
+  // A zero entry is a quote, a positive one is the list's content column.
+  QList<int> containers;
+  auto stripContainers = [&](QStringView &line) {
+    for (int width : std::as_const(containers)) {
+      if (!width) {
+        const auto quote = quotePrefix.matchView(line);
+        if (!quote.hasMatch()) return false;
+        line = line.sliced(quote.capturedEnd());
+      } else {
+        int column = 0;
+        while (column < width && !line.isEmpty() && (line.front() == ' ' || line.front() == '\t')) {
+          column = nextColumn(column, line.front());
+          line = line.sliced(1);
+        }
+        if (column < width && !line.isEmpty()) return false;
+      }
+    }
+    return true;
+  };
+  auto openContainer = [&](QStringView line) {
+    if (!line.contains(u"```") && !line.contains(u"~~~")) return;
+    while (!line.isEmpty()) {
+      const auto quote = quotePrefix.matchView(line);
+      if (quote.hasMatch()) {
+        containers.append(0);
+        line = line.sliced(quote.capturedEnd());
+      } else {
+        int spaces = 0;
+        while (spaces < 3 && spaces < line.size() && line[spaces] == ' ') ++spaces;
+        const auto list = item.matchView(line.sliced(spaces));
+        if (!list.hasMatch()) break;
+        bool code;
+        const int width = contentColumn(spaces, list.capturedView(), code);
+        if (code) break;
+        containers.append(width);
+        line = line.sliced(spaces + list.capturedEnd());
+      }
+      if (RawCode::FenceBoundary::read(line).consume(delimiter)) return;
+    }
+    containers.clear();
+  };
   int listDepth = -1;
   int table = 0;
   for (int i = 0; i < lines.size(); ++i) {
     auto line = lines[i];
     const auto trimmed = line.trimmed();
-    if (RawCode::FenceBoundary::read(line).consume(delimiter)) {
+    // Leaving a list or quote ends its unclosed fence. The same physical
+    // line can start a fresh block (including another top-level fence).
+    auto payload = QStringView(line);
+    if (!containers.isEmpty() && !stripContainers(payload)) {
+      containers.clear();
+      delimiter = 0;
+      payload = QStringView(line);
+    }
+    if (RawCode::FenceBoundary::read(payload).consume(delimiter)) {
+      if (!delimiter) containers.clear();
       output << line;
       continue;
     }
     if (index && !trimmed.isEmpty() && item.match(trimmed).hasMatch())
       index->items.append(i);
-    // Qt skips an empty item between siblings. Keep the marker in the
-    // parser input only, and don't reinterpret a Setext heading underline.
-    if (!marker.isEmpty() && emptyItem.match(line).hasMatch() &&
-        (!i || lines[i - 1].trimmed().isEmpty() || item.match(lines[i - 1].trimmed()).hasMatch())) {
-      line.truncate(line.indexOf(trimmed) + trimmed.size());
-      line += " " + marker + "empty";
-    }
+    // Let an opening item establish its list level as usual.
+    openContainer(line);
     if (tasks && trimmed.endsWith(']')) {
       static const QRegularExpression emptyTask(R"(^[ \t]*(?:[-+*]|\d{1,9}[.)])\h+\[[ xX]\]\h*$)");
       if (emptyTask.match(line).hasMatch())
         line += " " + marker + "empty";
     }
     if (tabs && !line.isEmpty()) {
-      // Qt drops trailing whitespace and consumes whitespace following
+      // Markdown drops trailing whitespace and consumes whitespace following
       // heading/quote markers. Hide literal tabs only in the parser input.
       if (line.back().isSpace() && !trimmed.isEmpty()) {
         int end = line.size();
@@ -753,13 +898,13 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       }
       const auto m = item.match(line);
       const int depth = m.hasMatch() ? m.capturedLength(1) : -1;
-      // Without a parent Qt parses a leading tab as indented code. Supply
+      // Without a parent Markdown parses a leading tab as indented code. Supply
       // missing levels only to the parser; Markdown::read removes them.
       if (depth > 0 && depth <= 32) {
         for (int level = listDepth + 1; level < depth; ++level)
           output << QString(level, '\t') + "- " + marker + "parent";
         // A number other than 1 cannot interrupt a Markdown paragraph.
-        // Separate the first nested item from its parent for Qt only.
+        // Separate the first nested item from its parent in the parser input.
         if (depth > listDepth && m.hasCaptured(2) && m.captured(2).toInt() != 1)
           output << QString();
         output << (m.capturedEnd() == line.size() ? line + " " + marker + "empty" : line);
@@ -767,7 +912,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
         continue;
       }
       listDepth = depth;
-      // Guidance uses literal tabs for body indentation. Qt would otherwise
+      // Guidance uses literal tabs for body indentation. Markdown would otherwise
       // expand them into spaces or treat the whole paragraph as code.
       if (depth < 0 && line.startsWith('\t')) {
         int n = 1;
@@ -775,6 +920,10 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
           ++n;
         line.replace(0, n, tab.repeated(n));
       }
+    }
+    if (delimiter) {
+      output << line;
+      continue;
     }
     if (trimmed.startsWith("$$") || trimmed.startsWith("\\[")) {
       const auto open = trimmed.left(2);
@@ -804,24 +953,15 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
         int next = i+2;
         while (next <= last && lines[next].isEmpty())
           ++next;
-        // Markdown collapses repeated blank lines. Carry the extra body
-        // lines through Qt as empty hard breaks, never inside a fence/table.
-        if (next > last || (next > i+2 && prose(lines[next]) &&
+        // Only the interior of a prose run needs parser markers. At EOF
+        // the actual block type determines how many breaks are structural.
+        if (next <= last && next > i+2 && prose(lines[next]) &&
             !(next < last && lines[next].contains('|') &&
-              !separator(row(lines[next+1]), false).isEmpty()))) {
+              !separator(row(lines[next+1]), false).isEmpty())) {
           output << line + lineBreak + "  ";
-          if (next > last) {
-            // At EOF every additional LF is one trailing empty paragraph.
-            for (++i; i < next; ++i)
-              output << (i == last ? lineBreak : lineBreak + "  ");
-            --i;
-          } else {
-            // Between prose paragraphs, "\n\n" is the ordinary separator
-            // and each extra LF is one empty paragraph.
-            for (int n = next - i - 2; n > 0; --n)
-              output << lineBreak + "  ";
-            i = next - 1;
-          }
+          for (int n = next - i - 2; n > 0; --n)
+            output << lineBreak + "  ";
+          i = next - 1;
           continue;
         }
       }
@@ -829,7 +969,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
           prose(line) && prose(lines[i+1]) &&
           !(i + 2 <= last && lines[i+1].contains('|') &&
             !separator(row(lines[i+2]), false).isEmpty())) {
-        // Only Qt's in-memory parser input needs a hard-break suffix.
+        // Only the in-memory parser input needs a hard-break suffix.
         auto body = line;
         while (body.endsWith(' '))
           body.chop(1);
@@ -842,85 +982,39 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
     const auto indent = line.left(line.indexOf(trimmed));
     if (!marker.isEmpty()) {
       // One empty line separates Markdown blocks. Preserve additional
-      // editable paragraphs through Qt's whitespace collapsing.
+      // editable paragraphs when Markdown collapses blank lines.
       if (!lineBreak.isEmpty()) {
         int start = i;
         while (start > 0 && lines[start - 1].trimmed().isEmpty())
           --start;
-        // Qt needs a block boundary before a GFM header. Without it the
-        // synthetic header can become literal text at the end of prose.
+        // GFM tables need a block boundary before the header. Without it the
+        // header can become literal text at the end of prose.
         if (start == i && i > 0 && prose(lines.at(i-1)))
           output << QString();
         for (int n = start + 1; n < i; ++n)
           output << lineBreak << QString();
       }
-      // Qt forces bold on the first row, losing explicit **...** boundaries.
-      // Parse every user row as body data and discard this sentinel afterwards.
-      // Qt coalesces consecutive empty cells in individual rows. Give
-      // each a nonempty parser token, including in the discarded header.
-      // Preserve explicit edge spaces through the same parser-only path.
-      // Neither these tokens nor the header ever enter the saved source.
-      const auto parserRow = [&](const QString &input) {
-        QString result;
-        int copied = 0;
-        visitCells(input, [&](int first, int end) {
-          int left = first, right = end;
-          trimCellPadding(input, left, right);
-          const auto value = QStringView(input).sliced(left, right-left);
-          if (value.isEmpty()) {
-            result += QStringView(input).sliced(copied, first-copied);
-            result += marker + "empty";
-            copied = end;
-            return;
-          }
-          // Qt drops whitespace entities even inside styled inline text.
-          // Qt can also end emphasis early at a punctuation entity. Protect
-          // the literal writer's escapes, skipping code spans and link URLs.
-          if (!value.contains(u'&')) return;
-          const int start = int(value.data()-input.constData());
-          for (int p = 0; p < value.size(); ++p) {
-            const auto ch = value.at(p);
-            if (ch == u'\\') { ++p; continue; }
-            if (ch == QChar(96) || ch == u'$') {
-              const int at = p;
-              while (p+1 < value.size() && value.at(p+1) == ch) ++p;
-              const auto token = value.sliced(at, p-at+1);
-              const auto close = value.indexOf(token, p+1);
-              if (close >= 0) p = int(close+token.size()-1);
-              continue;
-            }
-            if (ch == u'<' || (ch == u'(' && p && value.at(p-1) == u']')) {
-              const auto close = value.indexOf(ch == u'<' ? u'>' : u')', p+1);
-              if (close >= 0) p = int(close);
-              continue;
-            }
-            if (ch != u'&') continue;
-            const auto entity = value.mid(p, entityLimit);
-            const int semi = int(entity.indexOf(u';'));
-            if (semi < 3) continue;
-            const auto decoded = cursorEntity(entity.sliced(1, semi-1), true);
-            if (decoded.isEmpty() || decoded.contains(u'\r') || decoded.contains(u'\n') ||
-                decoded.contains(QChar::ParagraphSeparator) || decoded.contains(QChar::LineSeparator) ||
-                decoded.contains(QChar::ObjectReplacementCharacter)) continue;
-            result += QStringView(input).sliced(copied, start+p-copied);
-            result += marker + "ws";
-            for (auto unit : decoded) result += QString::number(unit.unicode(), 16).rightJustified(4, u'0');
-            result += marker;
-            copied = start+p+semi+1;
-            p += semi;
-          }
-        });
-        if (!copied) return input;
-        result += QStringView(input).mid(copied);
-        return result;
+      // The parser emits one event per cell, including empty ones.
+      TableLayout layout{alignment, 0, false, {}};
+      auto recordTasks = [&](const QStringList &fields, int r) {
+        if (!columns || !tasks) return;
+        for (int col = 0; col < fields.size(); ++col) {
+          if (const int length = tableTaskPrefix(fields[col]))
+            layout.tasks.append({r, col, fields[col].left(length)});
+        }
       };
-      output << indent + '|' + (marker + '|').repeated(header.size())
-             << lines[i+1] << parserRow(line);
+      recordTasks(header, 0);
+      output << line << lines.at(i+1);
       ++i;
-      while (i < last && !row(lines[i+1]).isEmpty())
-        output << parserRow(lines[++i]);
+      while (i < last) {
+        const auto fields = row(lines[i+1]);
+        if (fields.isEmpty()) break;
+        recordTasks(fields, i - firstRow);
+        output << lines[++i];
+      }
       const bool joins = columns && i < last && QStringView(lines[i+1]) == tableContinuation;
-      if (columns) columns->append({alignment, 0, joins});
+      layout.joinsNext = joins;
+      if (columns) columns->append(std::move(layout));
       if (joins) {
         ++i;
         // Spaces on the far side of an inline frame are content, not
@@ -968,7 +1062,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
     ++i;
     while (i < last) {
       auto cells = row(lines[i+1]);
-      // In an open-sided GFM row, Qt still creates a final empty cell.
+      // In an open-sided GFM row, MD4C still creates a final empty cell.
       // Only the structural index needs it. Never change the source row.
       if (tables && cells.size()+1 == header.size() && trailingEmptyCell(lines[i+1]))
         cells.append(QString());
@@ -984,6 +1078,12 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       if (table <= alignments.size() && alignments.at(table-1).joinsNext)
         output << tableContinuation.toString();
     }
+  }
+  // An open fence owns its whole payload, including any trailing LFs.
+  if (terminalFeeds && !delimiter) {
+    int end = last;
+    while (end > 0 && lines[end].isEmpty()) --end;
+    *terminalFeeds = last - end;
   }
   return tables ? QString() : output.join('\n');
 }
@@ -1020,7 +1120,7 @@ QList<int> tableStarts(const QString &text) {
 }
 
 // CSS strings and functions can contain literal semicolons.
-static QStringList declarations(QString css) {
+QStringList declarations(QString css) {
   QStringList rules;
   int start = 0, depth = 0;
   QChar quote;
@@ -1056,41 +1156,6 @@ QString withoutProperty(const QString &css, const QString &property) {
   return rules.join(';');
 }
 
-// Keep declarations the Markdown writer does not generate.
-static QString extraCss(QString &tag, bool preserveSpaces) {
-  static const QRegularExpression attribute(R"rx(\sstyle\s*=\s*(["'])(.*?)\1)rx",
-                                            QRegularExpression::CaseInsensitiveOption);
-  const auto attr = attribute.match(tag);
-  auto css = attr.captured(2);
-  css.replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<")
-     .replace("&gt;", ">").replace("&amp;", "&");
-  static const QRegularExpression native(
-      R"(^(?:font-family:\s*.+|font-size:\s*[\d.]+pt|font-weight:\s*(?:700|bold)|font-style:\s*italic|(?:background-)?color:\s*(?:#[\da-f]{3,8}|[a-z]+)|vertical-align:\s*(?:sub|super)|text-decoration:\s*(?:none|underline|line-through|underline line-through))$)",
-      QRegularExpression::CaseInsensitiveOption);
-  QStringList keep, render;
-  for (const auto &rule : declarations(css)) {
-    // Qt rejects the entire style attribute on a CSS variable.
-    const bool variable = rule.startsWith("--") || rule.contains("var(", Qt::CaseInsensitive);
-    if (!variable)
-      render << rule;
-    if (variable || !native.match(rule).hasMatch())
-      keep << rule;
-  }
-  // Only the parser copy gets this rule. Qt would otherwise drop a
-  // leading space and collapse repeated spaces inside each HTML fragment.
-  if (preserveSpaces) {
-    if (!attr.hasMatch()) {
-      tag.insert(tag.size() - 1, " style=\"white-space:pre-wrap\"");
-      return {};
-    }
-    render << "white-space:pre-wrap";
-  }
-  if (preserveSpaces || !keep.isEmpty())
-    tag.replace(attr.capturedStart(2), attr.capturedLength(2),
-                render.join(';').toHtmlEscaped().replace('\'', "&#39;"));
-  return keep.join(';');
-}
-
 QString anchorId(const QString &tag) {
   static const QRegularExpression anchor(
       R"rx(^<(?:a|span)\s+(?:id|name)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))\s*>)rx",
@@ -1100,12 +1165,10 @@ QString anchorId(const QString &tag) {
       .replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
 }
 
-// Qt buffers inline HTML until the closing tag. A Markdown hard break
-// inside that buffer moves ahead of the text, and an orphan opener can
-// swallow the rest of the document. Balance each physical line for Qt
-// only; leave the editable source and code samples untouched.
-static QString processStyles(const QString &text, const QString &marker, QStringList *extra, QStringList *anchors,
-                             const QString &tab, QStringList *paragraphs, bool *balanced) {
+// A style spanning physical lines must also survive separate paragraph
+// imports. Preserve paragraph metadata and anchors without adding visible text.
+static QString processStyles(const QString &text, const QString &marker, QStringList *anchors,
+                             QStringList *paragraphs, bool *balanced) {
   if (!text.contains('<') || (!balanced && !text.contains("style", Qt::CaseInsensitive) &&
       !text.contains("</span", Qt::CaseInsensitive) && !text.contains("</a>", Qt::CaseInsensitive)))
     return text;
@@ -1115,7 +1178,6 @@ static QString processStyles(const QString &text, const QString &marker, QString
   static const QRegularExpression style(R"(\sstyle\s*=)", QRegularExpression::CaseInsensitiveOption);
   QString fence;
   QList<QRegularExpressionMatch> stack;
-  QRegularExpressionMatch lastCode;
   struct Edit { int start, length; QString replacement; };
   QList<Edit> edits;
   auto discardOpeners = [&] {
@@ -1138,7 +1200,6 @@ static QString processStyles(const QString &text, const QString &marker, QString
         fence.clear();
       continue;
     }
-    if (m.hasCaptured(3)) lastCode = m;
     if (!fence.isEmpty() || !m.hasCaptured(5))
       continue;
     if (m.captured(4).isEmpty()) {
@@ -1157,8 +1218,6 @@ static QString processStyles(const QString &text, const QString &marker, QString
     const auto open = stack.takeLast();
     if (balanced)
       continue;
-    // Qt drops empty HTML anchors. Pass their IDs through the Markdown
-    // importer without interpreting code samples as destinations.
     if (anchors && open.capturedEnd() == m.capturedStart()) {
       if (paragraphs && open.captured().startsWith("<span data-guidance-block style=\"")) {
         const auto css = open.captured().section('"', 1, 1);
@@ -1176,42 +1235,10 @@ static QString processStyles(const QString &text, const QString &marker, QString
       }
     }
     const auto body = text.mid(open.capturedEnd(), m.capturedStart() - open.capturedEnd());
-    // Qt resets the char format inside a Markdown code fence. Parse
-    // the wrapper on a temporary text marker, leaving the literal to Qt.
-    if (extra && lastCode.hasMatch() && lastCode.capturedStart() == open.capturedEnd() &&
-        lastCode.capturedEnd() == m.capturedStart() && open.captured(5) == "span" &&
-        style.match(open.captured()).hasMatch()) {
-      const auto token = marker + QString::number(extra->size()) + marker;
-      extra->append(QString()); // Null marks a native code span, not additional CSS.
-      edits.append({int(open.capturedStart()), int(m.capturedEnd() - open.capturedStart()),
-                    open.captured() + token + m.captured() + body + token});
-      continue;
-    }
-    // Qt's inline HTML importer collapses tabs to spaces, including inside links.
-    const bool protectTabs = !tab.isEmpty() && body.contains('\t');
-    // A shared style can move full-width spaces from the start of a
-    // span into its interior. Qt collapses them there as well.
-    const bool protectSpaces = extra && (body.startsWith(' ') || body.contains("  ") ||
-                                         body.contains("\n ") || body.contains(u'\u3000'));
-    if (!protectSpaces && !protectTabs && !style.match(open.captured()).hasMatch())
-      continue;
-    auto tag = open.captured();
-    const auto css = extra ? extraCss(tag, protectSpaces) : QString();
-    if ((!protectSpaces && !protectTabs && css.isEmpty() && !body.isEmpty() && !body.contains('\n')) || body.contains('<'))
-      continue;
+    if (!body.contains('\n') || body.contains('<')) continue;
     auto lines = body.split('\n');
-    for (auto &line : lines) {
-      if (line.isEmpty())
-        continue;
-      if (protectTabs)
-        line.replace('\t', tab);
-      if (!css.isEmpty()) {
-        const auto token = marker + QString::number(extra->size()) + marker;
-        extra->append(css);
-        line = token + line + token;
-      }
-      line = tag + line + m.captured();
-    }
+    for (auto &line : lines)
+      if (!line.isEmpty()) line = open.captured() + line + m.captured();
     edits.append({int(open.capturedStart()), int(m.capturedEnd() - open.capturedStart()), lines.join('\n')});
   }
   discardOpeners();
@@ -1222,14 +1249,13 @@ static QString processStyles(const QString &text, const QString &marker, QString
   return result;
 }
 
-QString splitStyles(const QString &text, const QString &marker, QStringList *extra, QStringList *anchors,
-                    const QString &tab, QStringList *paragraphs) {
-  return processStyles(text, marker, extra, anchors, tab, paragraphs, nullptr);
+QString splitStyles(const QString &text, const QString &marker, QStringList *anchors, QStringList *paragraphs) {
+  return processStyles(text, marker, anchors, paragraphs, nullptr);
 }
 
 bool balancedStyles(const QString &text) {
   bool balanced = true;
-  processStyles(text, {}, nullptr, nullptr, {}, nullptr, &balanced);
+  processStyles(text, {}, nullptr, nullptr, &balanced);
   return balanced;
 }
 
@@ -1238,7 +1264,8 @@ QString format(const QString &text, bool formulas, const Columns &alignments,
   return transform(text, formulas, alignments, first, last, {});
 }
 
-QString prepareTables(const QString &text, const QString &marker, const QString &lineBreak, Columns *columns) {
-  return transform(text, false, {}, 0, -1, marker, lineBreak, nullptr, nullptr, columns);
+QString prepareTables(const QString &text, const QString &marker, const QString &lineBreak,
+                      Columns *columns, int *terminalFeeds) {
+  return transform(text, false, {}, 0, -1, marker, lineBreak, nullptr, nullptr, columns, terminalFeeds);
 }
 }

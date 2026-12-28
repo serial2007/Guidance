@@ -228,6 +228,20 @@ int run(int argc, char **argv) {
         "source selection preserves other CSS and links");
   QTest::keyClick(source, Qt::Key_Z, Qt::ControlModifier);
   check(source->toPlainText() == original, "undo conversion");
+  const auto keep = QStringLiteral("甲\u00a0乙\u2028丙\u2029丁\n\n");
+  const auto styled = QStringLiteral("<span style=\"font-weight:700\">示例</span>");
+  const auto tail = QStringLiteral(" 戊\u202f己");
+  const auto input = keep + styled + tail;
+  editor->load(input, {});
+  QTextCursor range(source->document());
+  range.setPosition(keep.size() + styled.size());
+  range.setPosition(0, QTextCursor::KeepAnchor);
+  editor->setEditingCursor(range);
+  convert(source);
+  const auto converted = keep + "**示例**" + tail;
+  check(editor->currentMarkdown() == converted, "source conversion preserves selected literal whitespace");
+  check(editor->stepHistory(false) && editor->currentMarkdown() == input, "undo retains source separators");
+  check(editor->stepHistory(true) && editor->currentMarkdown() == converted, "redo retains source separators");
   return 0;
 }
 } // namespace link_format_probe

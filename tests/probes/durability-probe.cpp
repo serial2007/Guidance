@@ -18,6 +18,41 @@ static QByteArray bytes(const QString &path) {
   return result;
 }
 
+static void legacyEndings() {
+  const auto rich = QStringLiteral("<html><body><b>original</b></body></html>\n<!--Guidance:W10=-->");
+  const auto extra = QStringLiteral("<html><body><p><b>original</b></p>"
+                                    "<p style=\"-qt-paragraph-type:empty;\"><br /></p></body></html>\n<!--Guidance:W10=-->");
+  for (const auto ending : {u"", u"\n", u"\r", u"\r\n", u"\n\n", u"\r\n\n\r\r\n"}) {
+    const auto suffix = QString::fromUtf16(ending);
+    const auto expected = QStringLiteral("**original**") + suffix;
+    for (const auto &style : {rich, extra}) {
+      auto body = QStringLiteral("original") + suffix;
+      QString error;
+      check(mergeLegacy(body, style, error), error);
+      check(body == expected, "legacy merge changed the physical newline suffix");
+      check(mergeLegacy(body, style, error) && body == expected, "legacy merge changed a second time");
+    }
+  }
+  {
+    const auto paragraphs = QStringLiteral("<html><body><p><b>original</b></p><p>next</p><p>last</p>"
+                                         "</body></html>\n<!--Guidance:W10=-->");
+    auto body = QStringLiteral("original\r\n\r\nnext\n\nlast\r\n\n");
+    QString error;
+    check(mergeLegacy(body, paragraphs, error) && body == "**original**\r\n\r\nnext\n\nlast\r\n\n",
+          "legacy merge rewrote mixed physical line endings");
+  }
+  // Parsing Markdown can discard indentation and spaces at the right edge.
+  // A matching visible word alone cannot authorize their removal.
+  for (const auto &original : {QStringLiteral(" original\n"), QStringLiteral("original  \r\n"),
+                               QStringLiteral("original\t\n"), QStringLiteral("other\n"),
+                               QStringLiteral("original\nother\n")}) {
+    auto body = original;
+    QString error;
+    check(!mergeLegacy(body, rich, error) && !error.isEmpty() && body == original,
+          "conflicting legacy content was accepted or changed");
+  }
+}
+
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
   auto encoded = [](const QByteArray &bytes) {
@@ -41,6 +76,7 @@ int run(int argc, char **argv) {
     return 2;
   }
 
+  legacyEndings();
   QTemporaryDir temp;
   check(temp.isValid(), "create fixture");
   const QDir book(temp.path());

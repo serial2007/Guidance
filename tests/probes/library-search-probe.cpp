@@ -45,6 +45,17 @@ int run(int argc, char **argv) {
   auto *panel = window.findChild<QWidget *>("librarySearch");
   check(inner && panel && scope && scope->isVisible() && inner->indexOf(panel) == 1 &&
         inner->count() == 3 && inner->widget(0)->isAncestorOf(outline), "search next to outline");
+  {
+    auto *search = dynamic_cast<LibrarySearch *>(panel);
+    const auto needle = QStringLiteral("a\u00a0b");
+    const auto raw = QStringLiteral("a b\n\na&nbsp;b\u2028") + needle;
+    QTextDocument source;
+    source.setPlainText(raw);
+    check(search, "library search control");
+    const auto found = search->locate({{}, {}, {}, needle, 3, 2}, &source, true);
+    check(!found.isNull() && found.selectionStart() == raw.lastIndexOf(needle) &&
+          found.selectedText() == needle, "source search keeps nonbreaking spaces and entity offsets");
+  }
   check(panel->findChild<QToolBar *>()->height() == 43, "shared header");
   check(outline->isVisible() && panel->x() > inner->widget(0)->x() &&
         panel->x() < inner->widget(2)->x() &&

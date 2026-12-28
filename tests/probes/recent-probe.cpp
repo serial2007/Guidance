@@ -159,7 +159,7 @@ int run(int argc,char **argv) {
     auto *page = d.findChild<QTextEdit *>();
     {
       QTextEdit *links=page;
-      links->setMarkdown("[example](https://example.org) plain");
+      Markdown::read(links->document(), "[example](https://example.org) plain");
       links->setFocus();
       app.processEvents();
       auto *view=links->viewport();

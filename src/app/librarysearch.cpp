@@ -1,4 +1,5 @@
 #include "app/librarysearch.h"
+#include "editor/textunits.h"
 #include "storage/fulltext.h"
 #include "storage/appcache.h"
 #include "storage/mdstore.h"
@@ -349,7 +350,7 @@ QTextCursor LibrarySearch::locate(const Hit &hit, QTextDocument *document, bool 
     }
     return found;
   }
-  const auto text = document->toPlainText();
+  const auto text = EditHistory::captureUnits(document);
   // The source editor may have reformatted tables or hidden HTML since
   // the snapshot. Map its current text rather than using stale columns.
   const auto map = project(text);

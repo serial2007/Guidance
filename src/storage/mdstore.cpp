@@ -1,6 +1,7 @@
 #include "storage/mdstore.h"
 #include "storage/byteio.h"
 #include "document/edit.h"
+#include "document/sourceedit.h"
 #include "storage/appcache.h"
 #include <limits>
 #include "document/document.h"
@@ -433,6 +434,27 @@ bool readEntry(const QDir &dir, const QString &file, QString &body,
   return true;
 }
 
+namespace {
+// The file owns all physical line endings at EOF. A legacy HTML companion
+// may have omitted them or supplied its own empty terminal paragraphs.
+constexpr qsizetype legacyContentLength(QStringView value) {
+  while (!value.isEmpty() && (value.back() == u'\r' || value.back() == u'\n'))
+    value.chop(1);
+  return value.size();
+}
+static_assert(legacyContentLength(u"a\r\n\n\r") == 1 && legacyContentLength(u"\r\n") == 0 &&
+              legacyContentLength(u"\na \t\r\n") == 4 && legacyContentLength(u"a\u00a0") == 2);
+
+// A Markdown parser can consume indentation and trailing spaces. Check
+// those edges verbatim before comparing content across different markup.
+auto legacyPadding(QStringView value) {
+  qsizetype first = 0, last = value.size();
+  while (first < last && value[first].isSpace()) ++first;
+  while (last > first && value[last-1].isSpace()) --last;
+  return std::pair{value.first(first), value.sliced(last)};
+}
+} // namespace
+
 // Only legacy inputs need conversion. Never serialize the editor's transient
 // HTML snapshot over an authored source edit.
 bool mergeLegacy(QString &body, const QString &rich, QString &error) {
@@ -444,25 +466,32 @@ bool mergeLegacy(QString &body, const QString &rich, QString &error) {
     error = "无法读取旧排版。";
     return false;
   }
+  const auto end = legacyContentLength(body);
+  const auto raw = body.left(end);
+  const auto source = RawCode::normalized(raw);
   auto styled = Markdown::write(&doc, false);
-  const auto source = RawCode::normalized(body);
-  if (source.trimmed() == styled.trimmed())
+  styled.truncate(legacyContentLength(styled));
+  if (source == styled)
     return true;
-  const auto plain = Markdown::write(&doc, true);
-  if (source.trimmed() != plain.trimmed()) {
+  auto plain = Markdown::write(&doc, true);
+  plain.truncate(legacyContentLength(plain));
+  if (source != plain) {
     QTextDocument original;
     original.setLayoutEnabled(false);
     Markdown::read(&original, source);
-    if (original.toRawText() != doc.toRawText()) {
+    auto content = [](const QTextDocument &document) {
+      auto text = document.toRawText();
+      while (text.endsWith(QChar::ParagraphSeparator)) text.chop(1);
+      return text;
+    };
+    if (legacyPadding(source) != legacyPadding(styled) || content(original) != content(doc)) {
       error = "旧排版和 Markdown 内容不一致，已保留原文件。";
       return false;
     }
   }
-  if (source.endsWith('\n') && !styled.endsWith('\n'))
-    styled += '\n';
-  if (body.contains("\r\n"))
-    styled.replace("\n", "\r\n");
-  body = styled;
+  auto merged = SourceEdit::preserveEndings(raw, source, styled, body.contains("\r\n"));
+  merged += QStringView(body).sliced(end);
+  body = std::move(merged);
   return true;
 }
 

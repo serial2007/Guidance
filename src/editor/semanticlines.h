@@ -87,10 +87,8 @@ struct Lines {
     const auto s = view();
     nonSpace = 0;
     for (const auto ch : s) nonSpace += !ch.isSpace();
-    // QTextDocument::toPlainText normalizes these characters. Only a
-    // snapshot containing one needs to be read back after first attachment.
-    specialSeparators = s.contains(u'\u00a0') || s.contains(u'\u2028') ||
-                        s.contains(u'\u2029') || s.contains(QChar(0xfdd0)) || s.contains(QChar(0xfdd1));
+    // Only structural markers can change row coordinates on attachment.
+    specialSeparators = s.contains(u'\u2029') || s.contains(QChar(0xfdd0)) || s.contains(QChar(0xfdd1));
     int first = 0;
     while (first < s.size() && s[first] == u' ') ++first;
     if (first == s.size() || s[first].isSpace()) {

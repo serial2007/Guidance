@@ -166,6 +166,31 @@ int run(int argc, char **argv) {
     for (int row : {2, 1})
       for (bool backward : {false, true})
         mixed(crlfFirst, row, backward);
+  {
+    const auto raw = QStringLiteral("甲\u00a0乙\u2028丙\r\n丁\u2029戊\n己");
+    check(MdStore::writeBytes(file, raw.toUtf8()), "write Unicode separators");
+    NotebookWindow window(temp.path(), file);
+    check(window.start(), "open Unicode separators");
+    Editor *editor = nullptr;
+    for (auto *widget : window.findChildren<QWidget *>())
+      if ((editor = dynamic_cast<Editor *>(widget))) break;
+    auto *source = window.findChild<QMarkdownTextEdit *>();
+    check(editor && source, "Unicode separator editor");
+    editor->showSource(true);
+    source->moveCursor(QTextCursor::End);
+    const auto addition = QStringLiteral("\u00a0庚\u2028辛");
+    source->insertPlainText(addition);
+    auto verify = [&](const QString &expected) {
+      editor->fileActions().save->trigger();
+      check(disk() == expected.toUtf8(), "source preserves soft breaks, real paragraphs and mixed endings");
+    };
+    verify(raw + addition);
+    check(editor->stepHistory(false), "undo mixed Unicode input");
+    verify(raw);
+    check(editor->stepHistory(true), "redo mixed Unicode input");
+    verify(raw + addition);
+    check(window.close(), "close Unicode separators");
+  }
   std::cerr << "ok\n";
   return 0;
 }

@@ -22,6 +22,13 @@ static Editor *findEditor(NotebookWindow &window) {
   return nullptr;
 }
 
+static bool trailingParagraphs(const QTextDocument *doc, QStringView lastText, int count) {
+  auto block = doc->lastBlock();
+  for (int n = 0; n < count; ++n, block = block.previous())
+    if (!block.isValid() || !Markdown::bodyLine(block) || block.length() != 1) return false;
+  return block.isValid() && Markdown::bodyLine(block) && block.text() == lastText;
+}
+
 static void saveBeforeSource(QApplication &app, QTemporaryDir &root) {
   const auto file = root.filePath("cold-save.md");
   auto text = QStringLiteral("First 1 paragraph\r\n\r\n") +
@@ -39,6 +46,7 @@ static void saveBeforeSource(QApplication &app, QTemporaryDir &root) {
   check(editor && page && source && !editor->inSource(), "cold file views");
   page->setFocus();
   auto *doc = page->document();
+  check(trailingParagraphs(doc, u"Last 2 paragraph", 1), "one terminal CRLF must create one empty paragraph");
   auto replace = [&](QChar digit, Qt::Key key, QChar replacement) {
     auto cursor = doc->find(QString(digit));
     check(!cursor.isNull(), "missing plain edit target");
@@ -73,11 +81,11 @@ static void saveBeforeSource(QApplication &app, QTemporaryDir &root) {
   }
   check(editor->stepHistory(false), "cold saved edit has no undo");
   app.processEvents();
-  check(doc->begin().text() == "First y paragraph" && doc->lastBlock().text() == "Last 2 paragraph" &&
+  check(doc->begin().text() == "First y paragraph" && trailingParagraphs(doc, u"Last 2 paragraph", 1) &&
         source->document()->isEmpty(), "undo lost a preceding saved edit or populated source");
   check(editor->stepHistory(true), "cold saved edit has no redo");
   app.processEvents();
-  check(doc->lastBlock().text() == "Last z paragraph" && editor->currentMarkdown() == text &&
+  check(trailingParagraphs(doc, u"Last z paragraph", 1) && editor->currentMarkdown() == text &&
         source->document()->isEmpty(), "redo did not restore the saved version");
   editor->showSource(true);
   app.processEvents();
@@ -467,13 +475,14 @@ static void sourceGapSwitch(QApplication &app, QTemporaryDir &root) {
   const auto plain = QStringLiteral("Plain paragraph.");
   const auto code = QStringLiteral("```cpp\nint x = 1;\n```");
   const auto padding = QStringLiteral("Untouched paragraph.\n\n").repeated(480);
-  enum class Boundary { Prose, End, Html, Ruby };
-  for (const auto kind : {Boundary::Prose, Boundary::End, Boundary::Html, Boundary::Ruby}) {
+  enum class Boundary { Prose, End, Html, Ruby, SingleLf };
+  for (const auto kind : {Boundary::Prose, Boundary::End, Boundary::Html, Boundary::Ruby, Boundary::SingleLf}) {
     const auto file = root.filePath(QString("source-gap-%1.md").arg(int(kind)));
     const auto neighbour = kind == Boundary::Ruby ? QStringLiteral("<ruby>台<rt>tái</rt></ruby>") :
         kind == Boundary::Html ? QStringLiteral("<em>abc</em>") : QStringLiteral("Border.");
-    const auto head = kind == Boundary::End ? padding+"# Before\n\n" : neighbour+"\n\n\n";
-    const auto tail = kind == Boundary::End ? QStringLiteral("\n\n") : "\n\n\n"+neighbour+"\n\n"+padding+"Last.";
+    const int endings = kind == Boundary::SingleLf ? 1 : kind == Boundary::End ? 2 : 0;
+    const auto head = endings ? padding+"# Before\n\n" : neighbour+"\n\n\n";
+    const auto tail = endings ? QString(endings, '\n') : "\n\n\n"+neighbour+"\n\n"+padding+"Last.";
     auto current = plain;
     check(MdStore::writeBytes(file, (head+current+tail).toUtf8()), "write source gap fixture");
     NotebookWindow window(root.path(), file);
@@ -486,8 +495,10 @@ static void sourceGapSwitch(QApplication &app, QTemporaryDir &root) {
     auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
     auto *source = window.findChild<QMarkdownTextEdit *>();
     check(editor && page && source, "source gap views");
-    // Only prose-to-prose gaps keep extra blank rows. At EOF the same
-    // newline run also represents the trailing empty paragraph.
+    auto *body = page->document();
+    if (endings) check(trailingParagraphs(body, plain, endings), "wrong number of trailing paragraphs at open");
+    // At EOF each LF after prose owns one empty paragraph. A structural
+    // replacement must retire those rows and restore them on the reverse edit.
     for (const auto &next : {code, plain, QStringLiteral("# Section"), plain}) {
       editor->showSource(true);
       app.processEvents();
@@ -498,8 +509,19 @@ static void sourceGapSwitch(QApplication &app, QTemporaryDir &root) {
       editor->setEditingCursor(cursor);
       source->insertPlainText(next);
       app.processEvents();
-      editor->showSource(false);
-      app.processEvents();
+      LayoutTrace::Sample work;
+      {
+        QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current, &work);
+        work.event.start();
+        editor->showSource(false);
+        app.processEvents();
+      }
+      if (kind == Boundary::SingleLf)
+        check(page->document() == body && !work.parse && !work.clones && !work.navigationBuilds &&
+              !work.fullTexts && !work.fullFragments && !work.partitions && !work.sourceResets &&
+              work.grids < 64, "single terminal LF forced a full projection");
+      if (endings && next == plain)
+        check(trailingParagraphs(page->document(), plain, endings), "local edit lost trailing empty paragraphs");
       const auto expected = head+next+tail;
       QTextDocument fresh;
       Markdown::read(&fresh, expected);
@@ -658,7 +680,8 @@ int run(int argc, char **argv) {
     auto cold = [&] {
       return !editor->inSource() && source->document()->isEmpty() && source->document()->blockCount() == 1;
     };
-    check(cold() && !editor->hasPendingEdits() && editor->currentMarkdown() == disk,
+    check(cold() && !editor->hasPendingEdits() && editor->currentMarkdown() == disk &&
+          trailingParagraphs(page->document(), u"Last paragraph", 1),
           "opening the body built a hidden source document or changed the original");
     const auto *body = page->document();
     if (reload) {
@@ -671,7 +694,8 @@ int run(int argc, char **argv) {
             "automatic reload did not reach the body");
       check(cold() && !editor->hasPendingEdits() && editor->currentMarkdown() == disk &&
             page->document() == body && !work.parse && !work.clones && !work.partitions &&
-            !page->document()->find("Updated last paragraph").isNull(),
+            !page->document()->find("Updated last paragraph").isNull() &&
+            trailingParagraphs(page->document(), u"Updated last paragraph", 1),
             "external edits rebuilt the body, populated hidden source or lost line endings");
     }
     const auto untouched = disk.toUtf8();

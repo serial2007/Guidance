@@ -1,6 +1,8 @@
 #include "document/ruby.h"
 #include "document/markdown.h"
+#include "document/sourceformat.h"
 #include "editor/formatting.h"
+#include "editor/textunits.h"
 #include <atomic>
 
 namespace Ruby {
@@ -21,7 +23,8 @@ QList<Annotation> prepare(QString &source, const QString &marker, QStringList &i
       R"rx(\\.|`+([^`\n]*)`+|<!--.*?-->|<ruby\b([^>\n]*)>((?:(?!<ruby\b).)+?)</ruby\s*>|<[^<>\n]*>)rx",
       QRegularExpression::CaseInsensitiveOption);
   static const QRegularExpression pair(
-      R"rx((?:<rb\s*>)?((?:[^<]|</?span\b[^>]*>)+?)(?:</rb\s*>)?(?:<rp>[^<]*</rp>)?<rt\b([^>]*)>([^<]*)</rt\s*>(?:<rp>[^<]*</rp>)?)rx",
+      R"rx((?:<rb\s*>)?((?:[^<]|</?span\b[^>]*>)+?)(?:</rb\s*>)?(?:<rp>[^<]*</rp>)?<rt\b([^>]*)>)rx"
+      R"rx(((?:[^<]|<(?!/?(?:rt|rp|rb|ruby)\b)[^>]*>)*)</rt\s*>(?:<rp>[^<]*</rp>)?)rx",
       QRegularExpression::CaseInsensitiveOption);
   QString output, fence;
   qsizetype copied = 0;
@@ -42,7 +45,11 @@ QList<Annotation> prepare(QString &source, const QString &marker, QStringList &i
                                   QRegularExpression::AnchorAtOffsetMatchOption);
         if (!m.hasMatch())
           break;
-        const auto text = QTextDocumentFragment::fromHtml(m.captured(3)).toPlainText();
+        const auto reading = m.capturedView(3);
+        const auto text = reading.contains(u'<')
+            ? EditHistory::textUnits(QTextDocumentFragment::fromHtml(reading.toString()).toRawText(),
+                                     EditHistory::TextSpace::Content)
+            : SourceFormat::decodeEntities(reading);
         QString key;
         if (!text.trimmed().isEmpty()) {
           key = marker + QString::number(notes.size()) + marker;
@@ -110,12 +117,15 @@ void restore(QTextDocument *doc, const QString &marker, const QList<Annotation> 
       auto end = doc->find(key, run);
       if (end.isNull() || end.block() != run.block()) {
         run.removeSelectedText();
-      } else if (run.block().textList() && !Markdown::code(run.block())) {
+      } else if (!Markdown::code(run.block()) &&
+                 (run.block().textList() || run.blockFormat().indent() > 0)) {
+        // Both list items and their continuation paragraphs have a
+        // structural owner for the indentation.
         end.removeSelectedText();
         run.removeSelectedText();
       } else {
         // A preserved tab may have become ordinary text in the parser.
-        // Only a list item is positive evidence for a nested reading.
+        // Without structural indentation it remains a literal example.
         run.setPosition(end.selectionEnd(), QTextCursor::KeepAnchor);
         run.insertText(indented.at(index));
       }
@@ -146,7 +156,7 @@ QString markup(QTextBlock::iterator &it, bool heading, bool pure, QStringList *o
     const auto cf = part.charFormat();
     QStringList css;
     auto text = Markdown::spanContent(part, heading, {}, cf.fontItalic() || cf.fontStrikeOut() ||
-                                       (!heading && cf.fontWeight() >= QFont::Bold), css);
+                                       (!heading && cf.fontWeight() >= QFont::Bold), css, pure);
     if (text.isEmpty())
       text = part.text().toHtmlEscaped().replace('|', "&#124;");
     if (uniform && label.isEmpty())
@@ -185,7 +195,7 @@ QString toHtml(const QTextDocument *doc, bool fragment) {
   };
   if (replacements.isEmpty())
     return exportHtml(doc);
-  auto copy = Markdown::cloneDocument(doc);
+  auto copy = Markdown::snapshotDocument(doc);
   QTextCursor cursor(copy.get());
   QString marker = QChar(0xe003);
   const auto raw = doc->toRawText();

@@ -218,6 +218,13 @@ int run(int argc, char **argv) {
     check(page->toPlainText() == web.text() && page->document()->find("正文").charFormat().fontWeight() >= QFont::Bold,
           "respect explicit web line breaks without importing a placeholder twice");
   }
+  ed->load("```txt\nreplace\n```", {});
+  page->setTextCursor(page->document()->find("replace"));
+  QMimeData htmlCode;
+  htmlCode.setHtml("<p>A&nbsp;B<br>C</p><p>D</p>");
+  page->pasteMime(&htmlCode, WritingPage::Paste::Rich);
+  check(page->document()->toRawText() == QStringLiteral("A\u00a0B\u2029C\u2029D"),
+        "HTML-only code paste preserves NBSP and converts browser breaks to code lines");
   ed->setPureMarkdownMode(true);
   const auto from=root.filePath("from"),to=root.filePath("to");
   check(QDir().mkpath(from+"/assets") && QDir().mkpath(to),"asset roots");

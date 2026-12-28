@@ -3721,10 +3721,14 @@ public:
     }
     return {};
   }
+  static QString clipboardText(const QString &html) {
+    return EditHistory::textUnits(QTextDocumentFragment::fromHtml(html).toRawText(),
+                                  EditHistory::TextSpace::PlainClipboard);
+  }
   QString htmlVisibleText(const QString &html) const {
     if (html.isEmpty())
       return {};
-    QString text = QTextDocumentFragment::fromHtml(html).toPlainText();
+    QString text = clipboardText(html);
     text.remove(QChar::ObjectReplacementCharacter);
     text.remove(QChar(0x200b));
     text.remove(QChar(0xfeff));
@@ -3755,7 +3759,7 @@ public:
       // pattern limit on Windows. Check the marker length before parsing it.
       if (match.capturedLength(2) > 2048)
         continue;
-      const auto marker = QTextDocumentFragment::fromHtml(match.captured(2)).toPlainText().trimmed();
+      const auto marker = clipboardText(match.captured(2)).trimmed();
       const bool ordered = numbered.match(marker).hasMatch();
       if (!ordered && (marker.size() != 1 || !QStringLiteral("•·●○▪■–-\uf0b7").contains(marker)))
         continue;
@@ -4096,7 +4100,8 @@ public:
       while (n < extra && (fragment.characterAt(n) == QChar::LineSeparator ||
                            fragment.characterAt(n) == QChar::ParagraphSeparator))
         ++n;
-      if (n == extra && QStringView(fragment.toPlainText()).sliced(n) == plain) {
+      if (n == extra && QStringView(EditHistory::captureUnits(
+                            &fragment, EditHistory::TextSpace::PlainClipboard)).sliced(n) == plain) {
         QTextCursor prefix(&fragment);
         prefix.setPosition(n, QTextCursor::KeepAnchor);
         prefix.removeSelectedText();
@@ -4250,7 +4255,7 @@ public:
       Markdown::flattenNestedTables(&fragment);
       normalizeWebLinks(fragment, !fragment.baseUrl().isLocalFile());
     }
-    if (!fragment.toPlainText().contains(QChar::ObjectReplacementCharacter)) {
+    if (!fragment.toRawText().contains(QChar::ObjectReplacementCharacter)) {
       QTextCursor insert(&fragment);
       for (const auto &url : mime->urls()) {
         if ((url.isLocalFile() && !QImageReader::imageFormat(url.toLocalFile()).isEmpty()) ||
@@ -4420,7 +4425,7 @@ public:
       // Protect code before handling internal fragments, CSS or image URLs.
       auto text = RawCode::normalized(mime->text());
       if (text.isEmpty() && mime->hasHtml())
-        text = QTextDocumentFragment::fromHtml(mime->html()).toPlainText();
+        text = clipboardText(mime->html());
       if (!text.isEmpty())
         insertTextAsMarkdown(text, false);
       return;

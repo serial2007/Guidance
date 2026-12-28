@@ -315,7 +315,7 @@ inline QString write(QTextDocument *doc) {
         cleanups.append({frag.position(), frag.position() + frag.length(), cf});
     }
   }
-  auto htmlDoc = Markdown::cloneDocument(doc);
+  auto htmlDoc = Markdown::snapshotDocument(doc);
   QTextCursor batch(htmlDoc.get());
   batch.beginEditBlock();
   // The top and scroll-past-end margins belong to the viewport. Qt serializes them

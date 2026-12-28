@@ -15,6 +15,7 @@
 #include "editor/sourceoutline.h"
 #include "editor/outlinebranch.h"
 #include "document/sourceedit.h"
+#include "document/markdownblocks.h"
 #include "document/render.h"
 
 namespace EditorInput {
@@ -194,7 +195,7 @@ private:
     if (!cursor.hasSelection() || source->isReadOnly())
       return;
     const int start = cursor.selectionStart();
-    const QString text = cursor.selection().toPlainText();
+    const auto text = EditHistory::captureSelection(cursor);
     whole |= start == 0 && cursor.selectionEnd() == source->document()->characterCount() - 1;
     // Convert only complete styled runs; leave surrounding Markdown and code literal.
     static const QRegularExpression styled(
@@ -236,7 +237,7 @@ private:
     const auto cursor = source->textCursor();
     if (selectionOnly && !cursor.hasSelection())
       return;
-    const QString text = wholeText(source);
+    const auto text = sourceUnits();
     auto *doc = source->document();
     const int first = selectionOnly ? doc->findBlock(cursor.selectionStart()).blockNumber() : 0;
     const int last = selectionOnly ? doc->findBlock(cursor.selectionEnd() - 1).blockNumber()
@@ -298,21 +299,13 @@ private:
   std::optional<SourceEdit::Version> bodyBasis;
   std::function<std::shared_ptr<QTextDocument>()> uneditedBody;
   SourceFormat::Origins uneditedOrigins;
-  template<class View>
-  static QString wholeText(const View *view) {
+  QString sourceUnits() const {
     if (LayoutTrace::current) ++LayoutTrace::current->fullTexts;
-    return view->toPlainText();
+    return EditHistory::captureUnits(source->document());
   }
   static QString bodySpelling(const QTextDocument *doc) {
-    if (doc->rootFrame()->childFrames().isEmpty()) return wholeText(doc);
-    // Keep the Qt position space, including the one-unit frame boundaries.
-    // toPlainText collapses NBSP to space, hiding equal-length replacements.
     if (LayoutTrace::current) ++LayoutTrace::current->fullTexts;
-    auto value = doc->toRawText();
-    for (auto &ch : value)
-      if (ch == QChar::ParagraphSeparator || ch == QChar::LineSeparator ||
-          ch == QChar(0xfdd0) || ch == QChar(0xfdd1)) ch = u'\n';
-    return value;
+    return EditHistory::captureUnits(doc, EditHistory::TextSpace::BodyIndex);
   }
   void deferBodyExport(const QString &visible = {}, const SourceEdit::Version *restored = nullptr) {
     // Reading and zooming do not need a Markdown round trip. Keep the
@@ -445,7 +438,7 @@ private:
     const bool attaching = indexedSource && sameSnapshot(baselineMarkdown, text) &&
                            sameSnapshot(baselineHtml, html);
     bool unchangedText = attaching && indexedSource->plainRoundTrip();
-    if (!sourceLoaded || wholeText(source) != text) {
+    if (!sourceLoaded || sourceUnits() != text) {
       pairedHistory = {};
       if (!attaching) {
         draft.invalidate();
@@ -493,7 +486,7 @@ private:
     if (!nextSourceLine.isNull())
       sourceHighlightTimer.start(0);
     acceptSource(text, unchangedText && source->document()->characterCount()-1 == text.size()
-                       ? text : wholeText(source));
+                       ? text : sourceUnits());
   }
   void acceptSource(const QString &text, const QString &live) {
     sourceBaseline = live;
@@ -2177,7 +2170,7 @@ private:
       }
       if (ch == '<') {
         if (inlineCell && (QStringView(md).mid(i,5) == u"<br/>" || QStringView(md).mid(i,6) == u"<br />")) {
-          add(u'\n', i);
+          add(QChar::LineSeparator, i);
           i += md.at(i+3) == u' ' ? 6 : 5;
           continue;
         }
@@ -2230,10 +2223,10 @@ private:
         const int length = int(entity.indexOf(u';'));
         if (length > 1) {
           const int semi = i + length;
-          const auto decoded = SourceFormat::cursorEntity(entity.sliced(1, length-1), inlineCell);
+          const auto decoded = SourceFormat::cursorEntity(entity.sliced(1, length-1));
           if (!decoded.isEmpty()) {
             for (const auto ch : decoded)
-              add(inlineCell && ch == QChar::ParagraphSeparator ? QChar(u'\n') : ch, i);
+              add(inlineCell ? EditHistory::textUnit(ch) : ch, i);
             i = semi + 1;
             continue;
           }
@@ -2353,12 +2346,24 @@ private:
     mutable Logical::CursorContext body, plain;
     mutable bool indexed = false;
     bool aligned = false;
-    static bool sameCoordinates(QStringView a, QStringView b) {
-      // Qt can retain a final empty paragraph which has no Markdown glyph.
-      // Prove every shared unit equal before clamping the terminal caret.
-      if (a.size() < b.size()) std::swap(a,b);
-      if (a.size() == b.size()+1 && a.endsWith(u'\n')) a.chop(1);
-      return a == b;
+    void alignEnd() {
+      // Interior blank runs can fold into a single paragraph boundary.
+      // Match the actual terminal paragraphs to the source from the end,
+      // leaving any structural separator outside the editable suffix.
+      qsizetype source = sourceText.size(), bodyEnd = bodyText.size();
+      while (source && bodyEnd && sourceText[source-1] == '\n' && bodyText[bodyEnd-1] == '\n') {
+        --source;
+        --bodyEnd;
+      }
+      while (!map.sourceStart.isEmpty() && map.sourceStart.last() >= source) {
+        map.sourceStart.removeLast();
+        map.plain.chop(1);
+      }
+      for (; source < sourceText.size(); ++source) {
+        map.sourceStart.append(int(source));
+        map.plain += u'\n';
+      }
+      aligned = bodyText == map.plain;
     }
     int mapPosition(bool toSource, int pos) const {
       const auto &target = toSource ? map.plain : bodyText;
@@ -2385,7 +2390,7 @@ private:
       navigation.sourceText = text;
       navigation.bodyText = visible;
       navigation.map = buildMarkdownCursorMap(text);
-      navigation.aligned = Navigation::sameCoordinates(visible, navigation.map.plain);
+      navigation.alignEnd();
     }
     return navigation;
   }
@@ -2776,8 +2781,7 @@ private:
       if (!captured) return false;
       auto inserted = std::move(*captured);
       if (inserted.contains(QChar(0xfdd0)) || inserted.contains(QChar(0xfdd1))) return false;
-      if (inserted.size() != next-y || inserted.contains(QChar::LineSeparator) ||
-          inserted.contains(QChar::Nbsp) || (!inserted.isEmpty() &&
+      if (inserted.size() != next-y || (!inserted.isEmpty() &&
           (inserted.front().isLowSurrogate() || inserted.back().isHighSurrogate())))
         return false;
       snapshot->changes.append({x, end-x, std::move(inserted)});
@@ -2886,7 +2890,9 @@ private:
     std::optional<QString> literal;
     int leading = 0, trailing = 0;
     int count() const { return literal ? 1 : document->blockCount(); }
-    QString text() const { return literal ? *literal : document->toPlainText(); }
+    QString text() const {
+      return literal ? *literal : EditHistory::captureUnits(document.get(), EditHistory::TextSpace::BodyIndex);
+    }
   };
   bool independentCodeRow(int line, QStringView prior, QStringView next) const {
     const int row = draft.bodyRow(line);
@@ -3031,9 +3037,19 @@ private:
       if (priorProse == Markdown::bodyLine(replacement)) return true;
       const int boundary = before ? start : last+1;
       const auto gap = draft.gap(before ? change.first : change.first+int(change.before.size()), boundary, before);
-      if (gap.raw < 2 || (before && gap.terminal)) return true;
+      if (gap.terminal) {
+        if (before) return true;
+        const auto preceding = Markdown::BlockBoundary::end(Markdown::blockKind(original));
+        const auto following = Markdown::BlockBoundary::end(Markdown::blockKind(replacement));
+        if (gap.visible != preceding.additional(gap.raw)) return false;
+        result.last += gap.visible;
+        result.trailing = following.additional(gap.raw);
+        Markdown::appendEmptyParagraphs(next.get(), result.trailing);
+        return true;
+      }
+      if (gap.raw < 2) return true;
       const auto neighbour = doc->findBlockByNumber(before ? boundary-gap.visible-1 : boundary+gap.visible);
-      if (!gap.terminal) {
+      {
         if (!neighbour.isValid() || !Markdown::bodyLine(neighbour)) return true;
         // The rendered neighbour may be ordinary text made from a
         // structural HTML line. Use the importer's actual source rule.
@@ -3049,7 +3065,7 @@ private:
         }
         if (!SourceFormat::proseLine(raw)) return true;
       }
-      const int blanks = gap.raw - int(!gap.terminal);
+      const int blanks = gap.raw - 1;
       if (gap.visible != (priorProse ? blanks : 0)) return false;
       if (priorProse) {
         if (before) result.start -= blanks;
@@ -4199,8 +4215,7 @@ private:
       updateContext();
     });
     codeTools->addAction("复制代码", this, [this] {
-      QApplication::clipboard()->setText(
-          codeRange().selectedText().replace(QChar::ParagraphSeparator, '\n'));
+      QApplication::clipboard()->setText(EditHistory::captureSelection(codeRange()));
     });
     codeTools->addAction("退出代码块", this, &Editor::exitCode);
     codeTools->addAction("转为正文", this, [this] {
@@ -4449,7 +4464,7 @@ private:
       auto *mode = formulaPanel->mode;
       auto *scaleSpin = formulaPanel->scale;
       auto &dialog = *formulaPanel;
-      const QString src = editor->toPlainText().trimmed();
+      const auto src = EditHistory::captureUnits(editor->document()).trimmed();
       if (src.isEmpty()) {
         QMessageBox::warning(&dialog, "下载图片", "公式内容不能为空。");
         return;
@@ -4504,7 +4519,7 @@ private:
     auto c = formulaPanel->target;
     const bool create = formulaPanel->inserting;
     const bool display = formulaPanel->input->display();
-    const auto src = formulaPanel->input->toPlainText().trimmed();
+    const auto src = EditHistory::captureUnits(formulaPanel->input->document()).trimmed();
     if (c.isNull() || c.document() != page->document() ||
         (!create && (!c.hasSelection() || !FormulaMeta::isFormula(c.charFormat())))) {
       if (accept) {
@@ -7072,7 +7087,7 @@ public:
         const bool reuse = sameSnapshot(saved.text(), baselineMarkdown) &&
             sameSnapshot(saved.rich(), baselineHtml) &&
             source->document()->characterCount()-1 == sourceBaseline.size();
-        resetSourceEdits(reuse ? sourceBaseline : wholeText(source));
+        resetSourceEdits(reuse ? sourceBaseline : sourceUnits());
       }
       if (saved.text() == markdown && saved.rich() == html) {
         if (reverted)
@@ -7442,7 +7457,7 @@ public:
       auto copy = std::make_unique<QTextDocument>();
       copy->setUndoRedoEnabled(false);
       copy->setLayoutEnabled(false);
-      importBody(copy.get(), wholeText(source), {});
+      importBody(copy.get(), sourceUnits(), {});
       spaceParagraphs(copy.get());
       normalizeHeadings(copy.get(), headingSize(0), 1.0, page->pureMarkdown);
       applyDocumentZoom(currentZoomFactor(), copy.get());
@@ -7450,9 +7465,9 @@ public:
     };
     office->exportText = [this](bool md) {
       if (pages->currentWidget() == source)
-        return serializedText(wholeText(source));
+        return serializedText(sourceUnits());
       return serializedText(md ? Markdown::write(page->document(), page->pureMarkdown)
-                               : wholeText(page));
+                               : bodySpelling(page->document()));
     };
     office->sourceNonSpace = [this](const QTextDocument *doc, int first, int end) {
       return sourceHistory.sourceNonSpace(doc, first, end);
@@ -7792,7 +7807,7 @@ private:
     return result + open;
   }
 
-  static QString encodeCellText(const QTextTableCell &cell, const QTextDocument *doc, int at,
+  static QString encodeCellText(const QTextTableCell &cell, int at,
                                 QStringView value, bool styledLiteral = false) {
     // GFM cells occupy one physical row. Preserve both real paragraphs
     // and soft breaks, and keep pasted literal syntax out of the lexer.
@@ -7805,14 +7820,11 @@ private:
     QString safe;
     for (int i = 0; i < value.size(); ++i) {
       const QChar ch = value.at(i);
-      const auto original = doc->characterAt(at+i);
       if (ch == u'\n' || ch == QChar::LineSeparator)
-        safe += original == QChar::LineSeparator ? "<br/>" : "&#x2029;";
-      // toPlainText maps NBSP to ASCII space. Read its actual code
-      // point from the live edit, and protect non-ASCII whitespace and
-      // tabs from the parser's trimming of Markdown cell padding.
-      else if (original.isSpace() && original != u' ')
-        safe += "&#" + QString::number(original.unicode()) + ";";
+        safe += ch == QChar::LineSeparator ? "<br/>" : "&#x2029;";
+      // Protect authored whitespace and tabs against GFM padding removal.
+      else if (ch.isSpace() && ch != u' ')
+        safe += "&#" + QString::number(ch.unicode()) + ";";
       // The normal writer and literal source splice have already failed
       // before this last, styled-fragment fallback. Markdown can treat
       // backslash escapes next to ruby as the end of an emphasis span.
@@ -7860,7 +7872,7 @@ private:
       if (cell.isValid()) {
         // Protect the edges of a logical style run. Qt may split the
         // same style into several fragments during IME or history replay.
-        run = encodeCellText(cell, block.document(), pos, run, protectEdges || style || ambient);
+        run = encodeCellText(cell, pos, run, protectEdges || style || ambient);
       }
       result += Markdown::wrapEmphasis(run, style & 1, style & 2, style & 4);
       run.clear();
@@ -8042,7 +8054,7 @@ private:
       if (original.at(at) == u'&') {
         const auto token = QStringView(original).mid(at+1, SourceFormat::entityLimit-1);
         const int semi = int(token.indexOf(u';'));
-        if (semi > 0 && !SourceFormat::cursorEntity(token.first(semi), true).isEmpty())
+        if (semi > 0 && !SourceFormat::cursorEntity(token.first(semi)).isEmpty())
           return at+semi+2;
       }
       return at+1;
@@ -8301,7 +8313,7 @@ private:
         // Let the normal writer choose the style and keep it around the
         // literal payload. The temporary token never reaches the source.
         if (protect && !Markdown::special(format) && !format.hasProperty(Ruby::Reading)) {
-          const auto safe = encodeCellText(cell, block.document(), frag.position(), value,
+          const auto safe = encodeCellText(cell, frag.position(), value,
                                            spelling == CellSpelling::Entity);
           if (safe != value) {
             value = marker + QString::number(literals.size()) + marker;
@@ -8350,7 +8362,7 @@ private:
           } else {
             if (Markdown::special(cf) || cf.hasProperty(Ruby::Reading) || emphasis(cf) ||
                 cf.fontOverline() || (!pure && !Markdown::span(frag).isEmpty())) return {};
-            result += encodeCellText(cell, block.document(), frag.position(), frag.text(), true);
+            result += encodeCellText(cell, frag.position(), frag.text(), true);
           }
         }
         if (block == last) return result;
@@ -8874,7 +8886,7 @@ private:
       if (auto *table = QTextCursor(doc->findBlock(change.after)).currentTable()) {
         const auto cell = table->cellAt(change.after);
         if (!cell.isValid()) return {};
-        auto safe = encodeCellText(cell, doc, change.after, value);
+        auto safe = encodeCellText(cell, change.after, value);
         escaped |= safe != value;
         // The importer preserves authored Unicode whitespace. New whitespace-only
         // edits still need explicit entities so other GFM readers cannot trim them.
@@ -9153,6 +9165,7 @@ private:
           bool(b.textList()) != bool(other.textList()) ||
           b.blockFormat().headingLevel() != other.blockFormat().headingLevel() ||
           b.blockFormat().marker() != other.blockFormat().marker() ||
+          b.blockFormat().boolProperty(BlockMeta::HardBreak) != other.blockFormat().boolProperty(BlockMeta::HardBreak) ||
           b.blockFormat().intProperty(QTextFormat::BlockQuoteLevel) !=
               other.blockFormat().intProperty(QTextFormat::BlockQuoteLevel) ||
           Markdown::paragraphStyle(b) != Markdown::paragraphStyle(other))
@@ -9261,7 +9274,7 @@ private:
     if (next.markdown == markdown && next.html == html)
       return;
     SourceFormat::Origins selected;
-    selected.text = wholeText(page);
+    selected.text = bodySpelling(page->document());
     selected.runs = {{0, 0, int(selected.text.size())}};
     if (whole)
       selected.runs.clear();
@@ -9398,10 +9411,7 @@ private:
           y+gap->length != next || !put(base.runs.description(*gap))) return false;
       auto input = base.runs.text(y, next-y);
       if (!input) return false;
-      input->replace(QChar::LineSeparator, u'\n');
-      input->replace(QChar(0xfdd0), u'\n');
-      input->replace(QChar(0xfdd1), u'\n');
-      return body.replace(x, end-x, *input);
+      return body.replace(x, end-x, EditHistory::textUnits(std::move(*input), EditHistory::TextSpace::BodyIndex));
     };
     for (auto it = base.runs.begin(); it != nullptr; ++it) {
       const auto run = *it;
@@ -9541,7 +9551,7 @@ public:
         // intervals. Version rebasing cannot invalidate those original bytes.
         const auto exact = spelling(pendingSection);
         Q_ASSERT(exact);
-        commitWholeSource(exact ? *exact : wholeText(source), {});
+        commitWholeSource(exact ? *exact : sourceUnits(), {});
       }
       auto original = uneditedBody();
       bodyBasis.reset();
@@ -9566,7 +9576,7 @@ public:
       const auto local = rawMatches && (tracking || pairedBody || previousSection || projectedDraft ||
                                        sourceEdits.runs.covered() == source->document()->characterCount()-1)
           ? spelling(freezeChanges(source->document(), sourceEdits)) : std::optional<QString>();
-      const auto current = local ? *local : wholeText(source);
+      const auto current = local ? *local : sourceUnits();
       progress.set(1);
       const auto &origins = sourceHistory.origins;
       sourceChanged = current != sourceBaseline || !origins.intact() || (!hasStyles(sourceBaseline) && origins.rich != baselineHtml);
@@ -9762,7 +9772,7 @@ public:
         if (!sourceVisited)
           prepareSource(markdown);
         if (projectedDraft && draft.current(page->document(), source->document()) && !draft.changed() &&
-            wholeText(source) == markdown && html.isEmpty()) {
+            sourceUnits() == markdown && html.isEmpty()) {
           sourceBaseline = baselineMarkdown = markdown;
           baselineHtml = html;
           sourceMatchesSnapshot = true;
@@ -9975,7 +9985,7 @@ public:
     if (sourceLoaded) {
       saved->source = sourceHistory.take(source->textCursor());
       if (!saved->source.empty())
-        saved->sourceText = wholeText(source);
+        saved->sourceText = sourceUnits();
     }
     if (saved->body.empty() && saved->source.empty())
       return {};

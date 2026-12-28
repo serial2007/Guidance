@@ -53,6 +53,7 @@ if(WIN32)
               "-DDEPLOY=$<TARGET_FILE:Qt6::windeployqt>" "-DISCC=${GUIDANCE_ISCC}"
               "-DICU_DIR=$<TARGET_FILE_DIR:ICU::uc>"
               "-DARCHIVE_DIR=$<TARGET_FILE_DIR:LibArchive::LibArchive>"
+              "-DMD4C_DIR=$<TARGET_FILE_DIR:${guidance_md4c_target}>"
               "-DZLIB_DIR=$<TARGET_FILE_DIR:ZLIB::ZLIB>"
               -P "${CMAKE_CURRENT_LIST_DIR}/WindowsInstaller.cmake"
       DEPENDS Guidance VERBATIM USES_TERMINAL)

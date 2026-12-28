@@ -582,7 +582,7 @@ int run(int argc, char **argv) {
       qFatal("formula PDF must contain vector graphics and a transparent text layer");
   }
   QTextDocument outlined;
-  outlined.setMarkdown("# 开篇 & **导读**\n\n正文\n\n### 小节\n\n" +
+  Markdown::read(&outlined, "# 开篇 & **导读**\n\n正文\n\n### 小节\n\n" +
                        QString("Paragraph\n\n").repeated(100) +
                        "## 小节\n\n末段\n\n# 结尾\n\n```\n# not a title\n```");
   for (double scale : {1.0, 0.75, 1.64}) {

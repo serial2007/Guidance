@@ -61,7 +61,7 @@ int run(int argc,char**argv){
  req(txt.contains("输出为 $0.7V_{CC}$ 的阈值。"),"mixed plain includes formula source");
  req(!mime->hasImage() && htmlText(html).contains("输出为 $0.7V_{CC}$ 的阈值。"),"mixed HTML has inline LaTeX");
  // copyPlain
- page->copyPlain();app.processEvents();req(QApplication::clipboard()->text()=="输出为 $0.7V_{CC}$ 的阈值。","copyPlain formula source");
+ page->copyPlain();app.processEvents();req(QApplication::clipboard()->text()=="输出为 $0.7V_{CC}$ 的阈值。\n","copyPlain preserves the formula and selected final paragraph");
  // Display formula copy
  ed->load("$$\n\\frac{1}{2}\n$$\n","");page->reflowLayout();app.processEvents();fc=formulaCursor(page->document());req(fc.hasSelection(),"display formula");
  page->setTextCursor(fc);page->copyRich();app.processEvents();mime=QApplication::clipboard()->mimeData();

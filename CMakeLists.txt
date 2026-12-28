@@ -13,6 +13,19 @@ if(NOT GUIDANCE_FORMAT_VERSION MATCHES "^[0-9]+$")
 endif()
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Svg PrintSupport Network Qml Xml Concurrent)
 find_package(ZLIB REQUIRED)
+find_package(md4c CONFIG QUIET)
+# Older MD4C packages export the library as md4c. Qt may wrap it in an
+# INTERFACE target, which has no file directory for Windows deployment.
+set(guidance_md4c_target md4c::md4c)
+if(TARGET md4c)
+  set(guidance_md4c_target md4c)
+elseif(NOT TARGET md4c::md4c)
+  find_path(MD4C_INCLUDE_DIR md4c.h REQUIRED)
+  find_library(MD4C_LIBRARY NAMES md4c REQUIRED)
+  add_library(md4c::md4c UNKNOWN IMPORTED)
+  set_target_properties(md4c::md4c PROPERTIES IMPORTED_LOCATION "${MD4C_LIBRARY}"
+    INTERFACE_INCLUDE_DIRECTORIES "${MD4C_INCLUDE_DIR}")
+endif()
 find_package(ICU REQUIRED COMPONENTS i18n uc)
 find_package(LibArchive REQUIRED)
 find_package(Threads REQUIRED)
@@ -68,6 +81,9 @@ add_library(GuidanceSupport OBJECT
     src/document/japanesereading.cpp
     src/document/ruby.cpp
     src/document/edit.cpp
+    src/document/documentcopy.cpp
+    src/document/markdownreader.cpp
+    src/document/markdownwriter.cpp
     src/document/sourceformat.cpp
     src/document/tablecss.cpp
     src/editor/codescroll.cpp
@@ -97,7 +113,7 @@ target_include_directories(GuidanceSupport PUBLIC ${md} src)
 target_compile_definitions(GuidanceSupport PUBLIC GUIDANCE_VERSION="${GUIDANCE_VERSION}"
     GUIDANCE_FORMAT_VERSION="${GUIDANCE_FORMAT_VERSION}"
     GUIDANCE_LANGUAGE_DATA_DIR="${GUIDANCE_LANGUAGE_DATA_DIR}")
-target_link_libraries(GuidanceSupport PUBLIC GuidanceMathJax Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Network Qt6::Qml Qt6::Xml Qt6::Concurrent ICU::i18n ICU::uc Threads::Threads LibArchive::LibArchive ZLIB::ZLIB)
+target_link_libraries(GuidanceSupport PUBLIC GuidanceMathJax Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Network Qt6::Qml Qt6::Xml Qt6::Concurrent ICU::i18n ICU::uc Threads::Threads LibArchive::LibArchive ZLIB::ZLIB ${guidance_md4c_target})
 if(WIN32)
   target_link_libraries(GuidanceSupport PUBLIC shell32 shlwapi)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -108,14 +124,14 @@ target_compile_features(GuidanceSupport PUBLIC cxx_std_17)
 file(GLOB_RECURSE viewpoint_sources CONFIGURE_DEPENDS
      "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h"
      "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hpp")
-set(viewpoint_guard "${CMAKE_CURRENT_BINARY_DIR}/viewpoint-boundary.stamp")
+set(viewpoint_guard "${CMAKE_CURRENT_BINARY_DIR}/viewpoint-boundary.cpp")
 add_custom_command(OUTPUT "${viewpoint_guard}"
-    COMMAND "${CMAKE_COMMAND}" "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+    COMMAND "${CMAKE_COMMAND}" "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}" "-DCHECKS=${viewpoint_guard}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ViewpointBoundary.cmake"
-    COMMAND "${CMAKE_COMMAND}" -E touch "${viewpoint_guard}"
     DEPENDS ${viewpoint_sources} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ViewpointBoundary.cmake"
     VERBATIM)
-add_custom_target(GuidanceViewpointBoundary DEPENDS "${viewpoint_guard}")
+add_library(GuidanceViewpointBoundary OBJECT "${viewpoint_guard}")
+target_compile_features(GuidanceViewpointBoundary PRIVATE cxx_std_17)
 add_dependencies(GuidanceSupport GuidanceViewpointBoundary)
 add_executable(Guidance src/app/main.cpp)
 target_link_libraries(Guidance PRIVATE GuidanceSupport)
@@ -148,6 +164,7 @@ if(WIN32)
       COMMAND "${CMAKE_COMMAND}" "-DAPP=$<TARGET_FILE:Guidance>"
               "-DICU_DIR=$<TARGET_FILE_DIR:ICU::uc>"
               "-DARCHIVE_DIR=$<TARGET_FILE_DIR:LibArchive::LibArchive>"
+              "-DMD4C_DIR=$<TARGET_FILE_DIR:${guidance_md4c_target}>"
               "-DZLIB_DIR=$<TARGET_FILE_DIR:ZLIB::ZLIB>"
               "-DTOOLCHAIN_DIR=${compiler_dir}"
               -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/DeployWindows.cmake"

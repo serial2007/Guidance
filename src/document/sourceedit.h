@@ -125,7 +125,7 @@ inline std::optional<QString> project(const QString &source, const QString &befo
   RangeBuilder<> transaction(source);
   for (const auto &edit : TextDiff::changes(before, after)) {
     // At the end of a projection, keep source-only suffixes after the
-    // insertion. In particular a file terminator is not a visible line.
+    // insertion. Visible paragraph breaks already belong to the projection.
     const auto start = offsets.locate(edit.before, edit.before != before.size());
     const auto end = edit.removed ? offsets.locate(qsizetype(edit.before) + edit.removed, false) : start;
     if (start < 0 || end < start ||
@@ -213,7 +213,7 @@ struct Baseline {
             const auto token = QStringView(source).mid(left, SourceFormat::entityLimit);
             const int end = int(token.indexOf(u';'));
             if (end > 1 && (next < 0 || left+end < next)) {
-              const auto decoded = SourceFormat::cursorEntity(token.sliced(1, end-1), true);
+              const auto decoded = SourceFormat::cursorEntity(token.sliced(1, end-1));
               if (!decoded.isEmpty() && QStringView(visible.text).first(c.before).endsWith(decoded))
                 start = left+end+1;
             }

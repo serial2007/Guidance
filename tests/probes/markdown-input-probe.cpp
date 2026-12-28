@@ -1,0 +1,152 @@
+#include "document/markdown.h"
+
+namespace markdown_input_probe {
+int run(int argc, char **argv) {
+  QApplication app(argc, argv);
+  QTextDocument doc;
+  doc.setLayoutEnabled(false);
+  int failures = 0;
+  auto check = [&](bool ok, const char *reason) {
+    if (ok) return;
+    qWarning() << "Markdown input" << reason << doc.toRawText();
+    ++failures;
+  };
+
+  // Check the original input directly. Writing the document first could
+  // protect a token which was unprotected in the user's source.
+  Markdown::read(&doc, "&CounterClockwiseContourIntegral; &NotEqualTilde; &Afr; &#x1F680; &#65279; &nbsp;");
+  check(doc.toRawText() == QStringLiteral("\u2233 \u2242\u0338 \U0001d504 \U0001f680 \ufeff \u00a0"),
+        "full HTML names, combining marks, supplementary characters and spaces");
+  Markdown::read(&doc, "&Amp; &madeUp; &#0; &#xD800; &#1114112; &#x0x41; &amp;copy; \\&amp; `&copy;`");
+  check(doc.toRawText() == "&Amp; &madeUp; &#0; &#xD800; &#1114112; &#x0x41; &copy; &amp; &copy;",
+        "invalid, escaped and verbatim entities remain literal");
+
+  Markdown::read(&doc, "![](empty.png)![a&amp;b](label.png \"caption\")");
+  const bool twoImages = doc.toRawText() == QString(2, QChar::ObjectReplacementCharacter);
+  check(twoImages, "one object per image");
+  if (twoImages) {
+    QTextCursor image(&doc);
+    image.setPosition(1);
+    const auto first = image.charFormat();
+    check(first.isImageFormat() && first.toImageFormat().name() == "empty.png" &&
+          first.stringProperty(QTextFormat::ImageAltText).isEmpty(), "empty image label");
+    image.setPosition(2);
+    const auto second = image.charFormat();
+    check(second.isImageFormat() && second.toImageFormat().name() == "label.png" &&
+          second.stringProperty(QTextFormat::ImageAltText) == "a&b" &&
+          second.stringProperty(QTextFormat::ImageTitle) == "caption", "image label spans and title");
+  }
+
+  for (const auto &linked : {QStringLiteral("[![图](a.png)](doc.md)"),
+                             QStringLiteral("<a href=\"doc.md\"><img src=\"a.png\" /></a>")}) {
+    Markdown::read(&doc, linked);
+    for (int pass = 0; pass < 2; ++pass) {
+      const auto f = doc.begin().begin().fragment().charFormat();
+      check(f.isImageFormat() && f.toImageFormat().name() == "a.png" && f.anchorHref() == "doc.md",
+            "link covers an image, including after serialization");
+      if (!pass) Markdown::read(&doc, Markdown::write(&doc));
+    }
+  }
+  Markdown::read(&doc, "甲\n\n<!-- comment -->\n\n乙");
+  check(doc.blockCount() == 2 && doc.lastBlock().text() == "乙", "comment creates no extra paragraph");
+  Markdown::read(&doc, "<span style=\"font-weight:BOLD;color:rgb(10,20,30);letter-spacing:3px;word-spacing:5px\">"
+                       "甲<b>乙</b>丙</span>丁");
+  const auto nested = doc.find("乙").charFormat();
+  check(nested.fontLetterSpacing() == 3 && nested.fontWordSpacing() == 5 &&
+        nested.foreground().color() == QColor(10,20,30) && doc.find("甲").charFormat().fontWeight() >= QFont::Bold &&
+        doc.find("丁").charFormat().fontLetterSpacing() == 0, "nested CSS does not leak into adjacent text");
+
+  Markdown::read(&doc, "[甲<span style=\"color:#ab3456\">乙<b>丙</b></span>丁](note.md \"标题\")尾");
+  check(doc.toRawText() == "甲乙丙丁尾", "styled link text");
+  for (const auto &letter : QStringList{"甲", "乙", "丙", "丁"}) {
+    const auto f = doc.find(letter).charFormat();
+    check(f.isAnchor() && f.anchorHref() == "note.md" && f.toolTip() == "标题",
+          "link target and title cover every style run");
+    check((f.foreground().color() == QColor("#ab3456")) == (letter == "乙" || letter == "丙") &&
+          (f.fontWeight() >= QFont::Bold) == (letter == "丙"), "nested link style boundaries");
+  }
+  check(!doc.find("尾").charFormat().isAnchor(), "link ends at closing bracket");
+
+  Markdown::read(&doc, "<ruby>甲<rt>a  &Afr;&amp;lt;&unknown; &amp&amp;</rt>乙<rt><b>b</b>&amp;c</rt></ruby>");
+  check(doc.toRawText() == "甲乙" && doc.find("甲").charFormat().stringProperty(Ruby::Reading) ==
+        QStringLiteral("a  \U0001d504&lt;&unknown; &amp&") &&
+        doc.find("乙").charFormat().stringProperty(Ruby::Reading) == "b&c",
+        "plain readings decode once, nested readings still parse inline markup");
+
+  Markdown::read(&doc, "- first\n- \n- \n- last");
+  const auto *list = doc.begin().textList();
+  check(doc.blockCount() == 4 && list && list->count() == 4 &&
+        list->item(1).text().isEmpty() && list->item(2).text().isEmpty() &&
+        doc.toPlainText() == "first\n\n\nlast", "two adjacent empty list items");
+
+  for (const auto &prefix : QStringList{"- 父\n\t- ", "1.  列表\n\n    ", "> 1.  列表\n> \n>     "}) {
+    Markdown::read(&doc, prefix + "前**（甲）**后");
+    check(doc.lastBlock().text() == "前（甲）后" &&
+          doc.find("甲").charFormat().fontWeight() >= QFont::Bold, "CJK emphasis in indented list prose");
+  }
+  for (const auto &literal : QStringList{"    前**（甲）**后", "1.  列表\n\n        前**（甲）**后",
+                                        "- ~~~md\n  前**（甲）**后\n  ~~~"}) {
+    Markdown::read(&doc, literal);
+    check(Markdown::code(doc.lastBlock()) && doc.lastBlock().text() == "前**（甲）**后",
+          "inline boundary hints never enter code");
+  }
+
+  Markdown::read(&doc, "| A | | | D |\n|---|---|---|---|\n| 1 | | | &#32;x&#32; |\n"
+                       "| 2 | | | **&NotEqualTilde;&#x1F680;&#32;** |");
+  const auto grids = Markdown::tables(&doc);
+  const auto *grid = grids.value(0);
+  const bool rectangle = grids.size() == 1 && grid->rows() == 3 && grid->columns() == 4;
+  check(rectangle, "table dimensions");
+  if (rectangle) {
+    for (int row = 0; row < 3; ++row) {
+      for (int col : {1, 2}) {
+        const auto cell = grid->cellAt(row, col);
+        check(cell.row() == row && cell.column() == col && cell.columnSpan() == 1 &&
+              cell.rowSpan() == 1 && cell.firstPosition() == cell.lastPosition(), "distinct empty cells");
+      }
+    }
+    check(grid->cellAt(1, 3).firstCursorPosition().block().text() == " x ", "cell edge spaces");
+    const auto styled = grid->cellAt(2, 3).lastCursorPosition();
+    check(styled.block().text() == QStringLiteral("\u2242\u0338\U0001f680 ") &&
+          styled.charFormat().fontWeight() >= QFont::Bold, "styled cell entities");
+  }
+
+  // A full export follows the normal exclusion of emphasis edge spaces.
+  // Reading the original spelling must still give the space its authored style.
+  Markdown::read(&doc, "a**&#32;**b");
+  QTextCursor space(&doc);
+  space.setPosition(2);
+  check(doc.toRawText() == "a b" && space.charFormat().fontWeight() >= QFont::Bold &&
+        Markdown::write(&doc) == "a b" && space.charFormat().fontWeight() >= QFont::Bold,
+        "reading a styled space and exporting it leaves the document intact");
+  QString tasks = "| A | B | C |\n|---|---|---|\n| [x] | - [ ] 待办 | &#91;x&#93; |\n"
+                  "| &lbrack;x&rbrack; | \\[x] | a**&#65;**b |";
+  for (int pass = 0; pass < 2; ++pass) {
+    Markdown::read(&doc, tasks);
+    const auto *table = Markdown::tables(&doc).value(0);
+    if (!table || table->rows() != 3 || table->columns() != 3) return 2;
+    auto block = [&](int r, int c) { return table->cellAt(r, c).firstCursorPosition().block(); };
+    using Marker = QTextBlockFormat::MarkerType;
+    check(block(1, 0).blockFormat().marker() == Marker::Checked && block(1, 0).text().isEmpty() &&
+          block(1, 1).blockFormat().marker() == Marker::Unchecked && block(1, 1).text() == "待办",
+          "only original task prefixes produce markers");
+    for (const auto &literal : {block(1, 2), block(2, 0), block(2, 1)})
+      check(!literal.textList() && literal.text() == "[x]", "escaped checkbox is literal text");
+    const auto letters = block(2, 2);
+    QTextCursor middle(letters);
+    middle.setPosition(letters.position() + 2);
+    check(letters.text() == "aAb" && middle.charFormat().fontWeight() >= QFont::Bold,
+          "an emphasized entity between words retains its style");
+    tasks = Markdown::write(&doc);
+  }
+
+  Markdown::read(&doc, QStringLiteral("A\n\u200b\nB\n\n\nC"));
+  check(doc.blockCount() == 5 && doc.toPlainText() == QStringLiteral("A\n\u200b\nB\n\nC"),
+        "a literal zero-width space is distinct from a blank paragraph");
+  Markdown::read(&doc, "```cpp\n```");
+  check(doc.blockCount() == 1 && doc.begin().text().isEmpty() && Markdown::code(doc.begin()) &&
+        doc.begin().blockFormat().stringProperty(QTextFormat::BlockCodeLanguage) == "cpp",
+        "empty fenced code block retains its language");
+  return failures ? 1 : 0;
+}
+} // namespace markdown_input_probe

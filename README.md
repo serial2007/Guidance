@@ -294,7 +294,7 @@ Linux 系统安装默认将程序放在 `/usr/bin/Guidance`，应用菜单入口
 
 ## 构建与运行
 
-需要 Qt 6.5 以上（Widgets、Svg、PrintSupport、Network、Qml、Xml、Concurrent，Linux 另需 DBus）、ICU、libarchive、zlib 和 CMake 3.17 以上。在项目根目录执行：
+需要 Qt 6.5 以上（Widgets、Svg、PrintSupport、Network、Qml、Xml、Concurrent，Linux 另需 DBus）、ICU、MD4C、libarchive、zlib 和 CMake 3.17 以上。在项目根目录执行：
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -304,7 +304,7 @@ cmake --build build
 
 GCC 和 Clang 的 Release 构建默认启用 `-O3`。
 
-Windows 使用与 Qt、ICU、libarchive 和 zlib 匹配的工具链，默认无控制台。调试时可加 `-DGUIDANCE_WINDOWS_CONSOLE=ON`。构建时默认用 `windeployqt` 部署 Qt 和插件，并将 ICU、libarchive、zlib 等运行库复制到 `Guidance.exe` 旁。非标准目录的 DLL 可在构建前将所在目录加入 `PATH`。如需自行部署可用 `-DGUIDANCE_DEPLOY_WINDOWS=OFF`。
+Windows 使用与 Qt、ICU、MD4C、libarchive 和 zlib 匹配的工具链。MD4C 使用默认的 UTF-8 接口，不启用 `MD4C_USE_UTF16`。程序默认无控制台，调试时可加 `-DGUIDANCE_WINDOWS_CONSOLE=ON`。构建时默认用 `windeployqt` 部署 Qt 和插件，并将 ICU、MD4C、libarchive、zlib 等运行库复制到 `Guidance.exe` 旁。非标准目录的 DLL 可在构建前将所在目录加入 `PATH`。如需自行部署可用 `-DGUIDANCE_DEPLOY_WINDOWS=OFF`。
 
 Windows x64 默认由 CMake 下载、校验并打包 LanguageTool 的中、英、日模块和独立 Java 17 运行时。用 `-DGUIDANCE_BUNDLE_LANGUAGETOOL=OFF` 关闭下载与打包。
 
@@ -363,7 +363,7 @@ Linux 随机交互测试：`python3 tests/random_interactions.py build/tests/Gui
 
 Guidance 原创代码和文档采用 [MIT 许可证](LICENSE)。
 
-第三方代码沿用上游许可证：[QMarkdownTextEdit](third_party/qmarkdowntextedit/LICENSE) 和 [PrismJS](third_party/prismjs/LICENSE) 为 MIT，[MathJax](third_party/mathjax/LICENSE) 为 Apache-2.0。
+[QMarkdownTextEdit](third_party/qmarkdowntextedit/LICENSE)、[PrismJS](third_party/prismjs/LICENSE) 和 [MD4C](https://github.com/mity/md4c/blob/master/LICENSE.md) 采用 MIT 许可证，[MathJax](third_party/mathjax/LICENSE) 采用 Apache-2.0 许可证。
 
 图标按原作者的授权使用：
 
