@@ -62,7 +62,7 @@ if(WIN32)
 endif()
 
 set(CPACK_PACKAGE_NAME guidance)
-set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_PACKAGE_VERSION "${GUIDANCE_VERSION}")
 set(CPACK_PACKAGE_VENDOR "Guidance contributors")
 set(CPACK_PACKAGE_CONTACT "Guidance contributors <serial2007@users.noreply.github.com>")
 set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/serial2007/Guidance")

@@ -817,7 +817,7 @@ private:
     if (suffix.startsWith("htm")) {
       QTextDocument doc;
       doc.setDefaultFont(page->document()->defaultFont());
-      doc.setHtml(content);
+      Markdown::readHtml(doc,content);
       if (!acceptTableFragment(page, page->textCursor(), doc))
         return;
       for (auto *table : Markdown::tables(&doc))
@@ -3028,32 +3028,6 @@ public:
       columns->setEnabled(canFormatBody() && page->textCursor().currentTable());
     });
     table->addSeparator();
-    pureDisabledActions << table->addAction(
-        image("edit-table-cell-merge"), "合并选中单元格", this, [this] {
-          auto c = page->textCursor();
-          if (auto *t = c.currentTable(); t && c.hasComplexSelection()) {
-            c.beginEditBlock();
-            t->mergeCells(c);
-            Markdown::normalizeTable(t);
-            c.endEditBlock();
-            if (reflowPage)
-              reflowPage();
-          }
-        });
-
-    pureDisabledActions << table->addAction(image("edit-table-cell-split"), "拆分合并的单元格", this, [this] {
-      auto c = page->textCursor();
-      if (auto *t = c.currentTable()) {
-        auto cell = t->cellAt(c);
-        c.beginEditBlock();
-        t->splitCell(cell.row(), cell.column(), 1, 1);
-        Markdown::normalizeTable(t);
-        c.endEditBlock();
-        if (reflowPage)
-          reflowPage();
-      }
-    });
-
     pureDisabledActions << table->addAction("单元格底色…", this, [this] {
       auto c = page->textCursor();
       if (auto *t = c.currentTable()) {

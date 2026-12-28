@@ -283,11 +283,10 @@ int run(int argc,char**argv){
   req(QApplication::clipboard()->image().size()==photo.size(),"cell copy original pixels");
   auto selection=t->cellAt(1,0).firstCursorPosition();
   selection.setPosition(t->cellAt(1,1).lastCursorPosition().position(),QTextCursor::KeepAnchor);
-  page->setTextCursor(selection);findAction(&d,"合并选中单元格")->trigger();
-  req(t->cellAt(1,0).columnSpan()==2,"merge cells");
-  page->setTextCursor(t->cellAt(1,0).firstCursorPosition());
-  findAction(&d,"拆分合并的单元格")->trigger();
-  req(t->cellAt(1,0).columnSpan()==1&&page->toPlainText().count(QChar::ObjectReplacementCharacter)==1,"split preserves image");
+  page->setTextCursor(selection);
+  req(!findAction(&d,"合并选中单元格") && !findAction(&d,"拆分合并的单元格"),"no merge or split actions");
+  req(t->cellAt(1,0)!=t->cellAt(1,1) && page->toPlainText().count(QChar::ObjectReplacementCharacter)==1,
+      "independent cells preserve image");
   ed->load(Markdown::write(page->document()),"");app.processEvents();
   req(Markdown::tables(page->document()).first()->columns()==2&&page->toPlainText().count(QChar::ObjectReplacementCharacter)==1,"image in markdown table");
  // 7) Delete table action keeps surrounding elements alive.

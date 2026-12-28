@@ -190,7 +190,7 @@ int run(int argc, char **argv) {
   page->redoWithCursor();
   checkMiddleGap();
   const auto saved = Markdown::write(page->document());
-  check(saved.contains("。</span>\n\n<span"), "two LFs separate newly split styled paragraphs");
+  check(saved.contains(QRegularExpression(R"(。</span>(?:</p>)?\n\n(?:<p style="[^"]*">)?<span)")), "two LFs separate newly split styled paragraphs");
   ed->load(saved, RichDocument::write(page->document()));
   checkMiddleGap();
   const QString longLine = QString("the quick brown fox ").repeated(18).trimmed();

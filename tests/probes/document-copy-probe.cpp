@@ -81,8 +81,8 @@ int run(int argc, char **argv) {
   c.insertBlock({}, {});
   auto *table = c.insertTable(3, 3);
   table->setProperty("guidanceParagraphBefore", true);
-  table->mergeCells(0, 0, 2, 1);
-  table->mergeCells(0, 1, 1, 2);
+  table->cellAt(1,0).firstCursorPosition().insertText("independent");
+  table->cellAt(0,2).firstCursorPosition().insertText("separate");
   auto cell = table->cellAt(0, 0);
   auto style = cell.format().toTableCellFormat();
   style.setBackground(Qt::yellow);
@@ -128,8 +128,8 @@ int run(int argc, char **argv) {
   const auto grids = Markdown::tables(copy.get());
   check(grids.size() == 1 && grids.first() != table && grids.first()->format() == table->format() &&
         grids.first()->property("guidanceParagraphBefore").toBool() &&
-        grids.first()->cellAt(1,0).rowSpan() == 2 && grids.first()->cellAt(0,2).columnSpan() == 2,
-        "merged table");
+        grids.first()->cellAt(1,0).rowSpan() == 1 && grids.first()->cellAt(0,2).columnSpan() == 1,
+        "independent table cells");
   auto end = copy->lastBlock().end();
   const auto *local = qobject_cast<QTextFrame *>(copy->objectForFormat((--end).fragment().charFormat()));
   check(local && local != frame && local->frameFormat() == border, "independent floating image frame");

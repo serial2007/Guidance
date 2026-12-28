@@ -1187,12 +1187,12 @@ QString anchorId(const QString &tag) {
 // A style spanning physical lines must also survive separate paragraph
 // imports. Preserve paragraph metadata and anchors without adding visible text.
 static QString processStyles(const QString &text, const QString &marker, QStringList *anchors,
-                             QStringList *paragraphs, bool *balanced) {
+                             QStringList *paragraphs, bool *balanced, QSet<int> *legacy=nullptr) {
   if (!text.contains('<') || (!balanced && !text.contains("style", Qt::CaseInsensitive) &&
       !text.contains("</span", Qt::CaseInsensitive) && !text.contains("</a>", Qt::CaseInsensitive)))
     return text;
   static const QRegularExpression token(
-      R"rx((^ {0,3}(`{3,}|~{3,})[^\n]*)|\\.|(`+)[^\n]*?\3|<(/?)(span|a)\b(?:[^>"'\n]|"[^"\n]*"|'[^'\n]*')*>)rx",
+      R"rx((^ {0,3}(`{3,}|~{3,})[^\n]*)|\\.|(`+)[^\n]*?\3|<(/?)(span|a|p)\b(?:[^>"'\n]|"[^"\n]*"|'[^'\n]*')*>)rx",
       QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
   static const QRegularExpression style(R"(\sstyle\s*=)", QRegularExpression::CaseInsensitiveOption);
   QString fence;
@@ -1237,8 +1237,21 @@ static QString processStyles(const QString &text, const QString &marker, QString
     const auto open = stack.takeLast();
     if (balanced)
       continue;
+    if (open.captured(5).compare("p",Qt::CaseInsensitive)==0) {
+      static const QRegularExpression styledParagraph(
+          R"rx(^<p\s+style\s*=\s*(["'])(.*?)\1\s*>$)rx",QRegularExpression::CaseInsensitiveOption);
+      const auto tag=styledParagraph.match(open.captured());
+      if (paragraphs && tag.hasMatch()) {
+        const auto key=marker+"p"+QString::number(paragraphs->size())+marker;
+        edits.append({int(open.capturedStart()),int(open.capturedLength()),key});
+        edits.append({int(m.capturedStart()),int(m.capturedLength()),{}});
+        paragraphs->append(tag.captured(2));
+      }
+      continue;
+    }
     if (anchors && open.capturedEnd() == m.capturedStart()) {
       if (paragraphs && open.captured().startsWith("<span data-guidance-block style=\"")) {
+        if (legacy) legacy->insert(int(paragraphs->size()));
         const auto css = open.captured().section('"', 1, 1);
         edits.append({int(open.capturedStart()), int(m.capturedEnd() - open.capturedStart()),
                       marker + "p" + QString::number(paragraphs->size()) + marker});
@@ -1268,8 +1281,8 @@ static QString processStyles(const QString &text, const QString &marker, QString
   return result;
 }
 
-QString splitStyles(const QString &text, const QString &marker, QStringList *anchors, QStringList *paragraphs) {
-  return processStyles(text, marker, anchors, paragraphs, nullptr);
+QString splitStyles(const QString &text, const QString &marker, QStringList *anchors, QStringList *paragraphs, QSet<int> *legacy) {
+  return processStyles(text, marker, anchors, paragraphs, nullptr, legacy);
 }
 
 bool balancedStyles(const QString &text) {

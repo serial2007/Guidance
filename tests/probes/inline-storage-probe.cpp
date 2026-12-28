@@ -29,7 +29,7 @@ int run(int argc, char **argv) {
   const auto plainGrid = Markdown::write(&doc);
   check(!plainGrid.contains("<style") && !plainGrid.contains("guidance-tables"),
         "an unstyled table is only Markdown");
-  table->mergeCells(1, 0, 1, 2);
+  table->cellAt(1,1).firstCursorPosition().insertText("visible");
   auto cell = table->cellAt(1, 0);
   auto cf = cell.format();
   cf.setBackground(QColor("#ffe0b2"));
@@ -37,13 +37,15 @@ int run(int argc, char **argv) {
   for (int i = 0; i < 2; ++i) {
     const auto styled = Markdown::write(i ? &reopened : &doc);
     check(styled.contains("<style") && styled.contains("background-color: #ffe0b2") &&
-          styled.contains("grid-column: 1 / span 2") && !styled.contains("guidance-tables"),
+          !styled.contains("grid-column:") && !styled.contains("display: none") && !styled.contains("guidance-tables"),
           "cell CSS is beside the GFM table");
-    Markdown::read(&reopened, styled);
+    QString incoming=styled;
+    if (!i) incoming.replace("background-color: #ffe0b2","grid-column: 1 / span 2; background-color: #ffe0b2");
+    Markdown::read(&reopened, incoming);
     auto *grid = Markdown::tables(&reopened).value(0);
     check(grid && grid->rows() == 3 && grid->columns() == 3 &&
-          grid->cellAt(1, 0).columnSpan() == 2 &&
-          grid->cellAt(1, 0).format().background().color() == QColor("#ffe0b2"), "merged cell and fill");
+          grid->cellAt(1, 0).columnSpan() == 1 && grid->cellAt(1,1).firstCursorPosition().block().text()=="visible" &&
+          grid->cellAt(1, 0).format().background().color() == QColor("#ffe0b2"), "independent cell and fill");
     for (int row : {1, 2}) {
       const auto task = grid->cellAt(row, 2).firstCursorPosition().block();
       using M = QTextBlockFormat::MarkerType;

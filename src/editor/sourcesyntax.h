@@ -1,6 +1,6 @@
 #pragma once
 #include "editor/codesyntax.h"
-#include "document/fenceboundary.h"
+#include "document/formulasource.h"
 #include "markdownhighlighter.h"
 #include <QTextDocument>
 #include <algorithm>
@@ -63,7 +63,7 @@ public:
 // functions in tree order. Fences retain the rank of their opener,
 // never a QTextBlock or a generation belonging to an old frame.
 struct SourceSyntax {
-  enum State : quint32 { Start, Text, Paragraph, Header, Comment, Front, FrontEnd, TickEnd, TildeEnd,
+  enum State : quint32 { Start, Text, Paragraph, Header, Comment, Front, FrontEnd, TickEnd, TildeEnd, Dollars, Brackets,
                         Tick, Tilde, NamedTick, NamedTilde, WideTick, WideTilde, Count };
   using MH = MarkdownHighlighter;
   struct Path {
@@ -80,6 +80,8 @@ struct SourceSyntax {
     constexpr bool nativeLanguage() const { return !named() && nativeOpener; }
     int previous() const {
       switch (state) {
+        case Dollars: return MH::MathDollars;
+        case Brackets: return MH::MathBrackets;
         case Tick: return MarkdownHighlighter::CodeBlock;
         case Tilde: return MarkdownHighlighter::CodeBlockTilde;
         case Header: return MarkdownHighlighter::HeadlineEnd;
@@ -177,16 +179,18 @@ struct SourceSyntax {
     const bool paragraph = !blank && !atx && !native && MH::isParagraph(text);
     const bool html = trimmed.startsWith(u"<!--");
     const bool ignoreComment = indented || (html ? trimmed.contains(u"-->") : trimmed.contains(u"<!--"));
+    const auto syntax=native ? Formula::Syntax{text} : Formula::syntax(text);
+    const auto &prose=syntax.text;
     MH::Spans spans;
-    const bool markers = text.contains(u'*') || text.contains(u'_') || text.contains(u"~~");
+    const bool markers = prose.contains(u'*') || prose.contains(u'_') || prose.contains(u"~~");
     if (blank) result.closers.pass = 0;
     else if (markers) {
       const bool mixed = !native && text.size() <= 4000 && text.contains(u'`');
       if (mixed) {
         if (!tokens) tokens = std::make_unique<SourceTokens>();
-        tokens->read(text);
+        tokens->read(prose);
       }
-      MH::scanSpans(text, result.closers, spans, mixed ? tokens.get() : nullptr);
+      MH::scanSpans(prose, result.closers, spans, mixed ? tokens.get() : nullptr);
     }
     const bool listRow = !blank && MH::listMarkerEnd(text, int(trimmed.data()-text.constData())) >= 0;
     const int units = text.size() > 4000 ? payloadLimit+1 : int(text.size())+1;
@@ -218,6 +222,12 @@ struct SourceSyntax {
           p.nativeOpener = nativeLanguage;
         } else if (!ignoreComment && (html || (i == Comment && !trimmed.endsWith(u"-->")))) {
           p.state = Comment;
+        } else if (i==Dollars || i==Brackets) {
+          using State=Formula::Continuation;
+          const auto next=Formula::syntax(text,i==Dollars ? State::Dollars : State::Brackets).next;
+          p.state=next==State::Dollars ? Dollars : next==State::Brackets ? Brackets : Text;
+        } else if (syntax.next!=Formula::Continuation::None) {
+          p.state=syntax.next==Formula::Continuation::Dollars ? Dollars : Brackets;
         } else if (blank) p.state = Text;
         else if (atx || (setext && i == Paragraph)) p.state = Header;
         else {

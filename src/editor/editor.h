@@ -212,7 +212,7 @@ private:
               block.blockNumber(), start + m.capturedStart() - block.position())))
         continue;
       QTextDocument run;
-      run.setHtml(m.captured());
+      Markdown::readHtml(run,m.captured());
       result += text.mid(copied, m.capturedStart() - copied) + Markdown::write(&run, true);
       copied = m.capturedEnd();
     }
@@ -606,7 +606,7 @@ private:
         // A blank insertion point takes one Latin space, even after a wide glyph.
         auto format = edit->currentCharFormat();
         if constexpr (std::is_same_v<Edit, WritingPage>)
-          format.merge(edit->inputFontFormat());
+          format.merge(edit->caretFontFormat());
         const auto font = format.font().resolve(c.document()->defaultFont());
         width = qMax(1, qRound(QFontMetricsF(font, edit->viewport()).horizontalAdvance(u' ')));
       }
@@ -3592,7 +3592,7 @@ private:
     } else if (!rich) {
       static const QRegularExpression bodySize("<body\\b[^>]*>");
       QString content = html;
-      fresh->setHtml(content.replace(bodySize, "<body>"));
+      Markdown::readHtml(*fresh,content.replace(bodySize, "<body>"));
       for (auto *table : Markdown::tables(fresh))
         Markdown::normalizeTable(table);
     }
@@ -6550,7 +6550,7 @@ public:
       QTextDocument fragment;
       QMimeData mime;
       fragment.setBaseUrl(page->clipboardBase(html, &mime, url));
-      fragment.setHtml(WritingPage::webImages(html));
+      Markdown::readHtml(fragment,WritingPage::webImages(html));
       Markdown::flattenNestedTables(&fragment);
       WritingPage::normalizeWebLinks(fragment, true);
       page->preparePastedImages(fragment);
@@ -7795,8 +7795,9 @@ public:
 private:
   // Splitting a styled run must leave both outside fragments intact.
   // Close the left wrapper and reopen the right wrapper inside the edit.
-  std::optional<QString> inlineReplacement(qsizetype begin, qsizetype end, int first, int last) const {
-    const auto block = page->document()->findBlock(first);
+  std::optional<QString> inlineReplacement(qsizetype begin, qsizetype end, int first, int last,
+                                           const QTextDocument *formatted=nullptr) const {
+    const auto block = (formatted ? formatted : page->document())->findBlock(first);
     if (!block.isValid() || first >= last ||
         last >= block.position() + block.length() || Markdown::code(block))
       return {};
@@ -8446,7 +8447,9 @@ private:
         if (map.sourceStart.at(offset-1)+1 != map.sourceStart.at(offset)) return {};
         at = line->raw.first+map.sourceStart.at(offset);
         const auto tail = doc->findBlock(closing+1);
-        if (!page->pureMarkdown) prefix = Markdown::paragraphStyle(tail);
+        // A prefix-only splice cannot close a styled paragraph without
+        // touching its untouched suffix. Use the complete row writer.
+        if (!page->pureMarkdown && !Markdown::paragraphStyle(tail).isEmpty()) return {};
         if (tail.blockFormat().headingLevel())
           prefix.prepend(QString(tail.blockFormat().headingLevel(), u'#') + u' ');
       }
@@ -9307,7 +9310,19 @@ private:
       range.setPosition(cursor.anchor());
       range.setPosition(cursor.position(), QTextCursor::KeepAnchor);
       Formatting::stripLayout(range);
-      next.markdown = Markdown::write(&styled, false);
+      // Converting part of a styled run owns only its selected text.
+      // Reuse the local wrapper split so unselected CSS is not rewritten
+      // by the writer's default Markdown emphasis convention.
+      const auto map = buildMarkdownCursorMap(markdown,true);
+      const int first=range.selectionStart(), last=range.selectionEnd();
+      if (map.plain==bodySpelling(&styled) && first>0 && last<map.sourceStart.size()) {
+        const int from=map.sourceStart[first-1]+1, to=map.sourceStart[last];
+        if (from>0 && from<=to && to<=markdown.size()) {
+          if (auto local=inlineReplacement(from,to,first,last,&styled))
+            next.markdown=QString(markdown).replace(from,to-from,*local);
+        }
+      }
+      if (next.markdown.isNull()) next.markdown = Markdown::write(&styled, false);
       next.html = RichDocument::write(&styled);
     }
     if (next.markdown == markdown && next.html == html)
@@ -10266,6 +10281,25 @@ private:
     return true;
   }
 public:
+  // Windows share only an immutable, published spelling. The receiving
+  // window resolves it in its own cursor domain and keeps its own layout.
+  bool followPublished(const Editor &writer, bool file) {
+    if (!isReadOnly() || loading || contentDirty || editingInlineContent() ||
+        writer.isReadOnly() || writer.loading || writer.contentDirty || writer.editingInlineContent())
+      return false;
+    const auto version=SourceEdit::Edit::version(writer.committed);
+    const auto ending=writer.lineEndingName();
+    if (sameSnapshot(version.text(),markdown) && sameSnapshot(version.rich(),html) &&
+        ending==lineEndingName()) return true;
+    const auto wire=writer.serializedText(version.text());
+    if (markdown==version.text() && html==version.rich() && ending==lineEndingName() &&
+        serializedText(markdown)==wire) {
+      SourceEdit::Edit::reload(committed,version.text(),version.rich(),&version,!originalEndings.isNull());
+      return true;
+    }
+    installReload(wire,version.rich(),ending,file,&version);
+    return true;
+  }
   void reloadView(const QString &body, const QString &rich, const QString &ending, bool file = false,
                   bool remember = true) {
     if (!remember || page->linkPage || contentDirty || editingInlineContent()) {

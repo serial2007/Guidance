@@ -142,6 +142,9 @@ class InlineWriter {
     if (style.isEmpty()) output() += text;
     else {
       css = style;
+      if ((styled.endsWith('*') && text.startsWith('*')) ||
+          (styled.endsWith('~') && text.startsWith('~')))
+        styled += "<!---->";
       styled += text;
     }
   }
@@ -160,7 +163,7 @@ public:
 
   QString render(const QTextBlock &b) {
     if (code(b)) return b.text();
-    if (!pure) result = paragraphStyle(b);
+    const auto paragraph = pure ? QString{} : paragraphStyle(b);
     for (const auto &id : b.blockFormat().property(BlockMeta::Anchors).toStringList())
       result += "<a id=\"" + id.toHtmlEscaped() + "\"></a>";
     for (auto it = b.begin(); !it.atEnd(); ++it) {
@@ -214,7 +217,7 @@ public:
     // last authored space visible without altering structural indentation.
     if (!cell && result.endsWith(u' ') && b.text().trimmed().isEmpty())
       result.replace(result.size()-1, 1, "&#32;");
-    return result;
+    return paragraph.startsWith("<p ") ? paragraph + result + "</p>" : paragraph + result;
   }
 };
 } // namespace

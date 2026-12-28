@@ -1455,6 +1455,7 @@ class NotebookWindow : public QMainWindow {
                    AppCache::ending(markdownFilePath, markdownRevision), literal);
     savedEnding = text->lineEndingName();
     updateAccess();
+    refreshSharedView();
     text->refreshContext();
     updateContentTitle();
     // Use pre-read stamps so a concurrent change is still detected on the next tick.
@@ -2716,6 +2717,15 @@ class NotebookWindow : public QMainWindow {
       const auto target = markdownFileMode ? markdownFilePath : QFileInfo(path).absoluteDir().filePath(file);
       auto handle = MdStore::tryWriteLock(target);
       if (handle && refreshDocument()) {
+        // The newly acquired lock and reloaded disk version supersede
+        // every previously displayed peer, including a closed window.
+        if (!followedFile.isEmpty() && AppCache::samePath(followedFile,target)) {
+          followedFile.clear();
+          if (auto *entry=currentEntry())
+            text->reloadView(entry->data(0,Body).toString(),entry->data(0,Rich).toString(),
+                             entry->data(0,LineEnding).toString());
+          else text->reloadView(markdownFileContent,markdownFileRich,savedEnding,true);
+        }
         if (markdownFileMode)
           fileLock = std::move(handle);
         else
@@ -2870,6 +2880,39 @@ class NotebookWindow : public QMainWindow {
     }
     return removed.size() == existing.size();
   }
+  // The normal write lock still selects the sole author. A viewer may
+  // share that author's version only for the same accessible file, never
+  // by matching a title, file contents or a block number.
+  QString followedFile;
+  void refreshSharedView() {
+    const auto file=currentBodyPath();
+    const auto *entry=currentEntry();
+    if (file.isEmpty() || !text->isReadOnly() || currentConflict() ||
+        (entry ? entry->bodyDirty : markdownFileDirty)) {
+      followedFile.clear();
+      return;
+    }
+    for (auto *widget:QApplication::topLevelWidgets()) {
+      auto *owner=dynamic_cast<NotebookWindow *>(widget);
+      if (!owner || owner==this || !owner->isVisible() || owner->text->isReadOnly() ||
+          !AppCache::samePath(owner->currentBodyPath(),file)) continue;
+      const bool ownsFile=owner->markdownFileMode ? bool(owner->fileLock)
+          : owner->entryLocks.contains(owner->activeFile());
+      if (!ownsFile) continue;
+      if (owner->busy || owner->currentConflict() || (!privateView && owner->currentPrivate())) return;
+      if (text->followPublished(*owner->text,markdownFileMode)) followedFile=file;
+      return;
+    }
+    // A closed author may have discarded its draft without touching disk.
+    if (!followedFile.isEmpty() && AppCache::samePath(followedFile,file)) {
+      followedFile.clear();
+      if (entry)
+        text->reloadView(entry->data(0,Body).toString(),entry->data(0,Rich).toString(),
+                         entry->data(0,LineEnding).toString(),false,false);
+      else
+        text->reloadView(markdownFileContent,markdownFileRich,savedEnding,true,false);
+    }
+  }
   void refreshFromDisk() {
     if (isMinimized() || busy || QApplication::activeModalWidget() || QApplication::activePopupWidget() ||
         QApplication::mouseButtons() || text->editingInlineContent() ||
@@ -2914,6 +2957,7 @@ class NotebookWindow : public QMainWindow {
       if (!currentConflict())
         checkActiveStyle();
     }
+    refreshSharedView();
   }
   void select(Item *item, Item *batchOrigin = nullptr, bool resume = true) {
     if (hiddenEntry(item))
@@ -2968,6 +3012,7 @@ class NotebookWindow : public QMainWindow {
                  item ? item->data(0, Rich).toString() : QString(),
                  item ? item->data(0, LineEnding).toString() : QString(),
                  entry ? std::move(entry->history) : nullptr);
+      if (!temporary && entry) refreshSharedView();
       // An open cross-file search operates on one representation throughout.
       if (!batchOrigin && resume && !followingSearchHit && !text->crossFileSearchOpen())
         restoreReadingView();
@@ -3856,6 +3901,19 @@ class NotebookWindow : public QMainWindow {
   }
   bool event(QEvent *event) override {
     const bool handled = QMainWindow::event(event);
+    if (event->type()==QEvent::WindowDeactivate && isVisible() && !busy && text->hasPendingEdits() &&
+        !text->isReadOnly() && !text->editingInlineContent()) {
+      const auto file=currentBodyPath();
+      if (!file.isEmpty())
+        for (auto *widget:QApplication::topLevelWidgets()) {
+          auto *viewer=dynamic_cast<NotebookWindow *>(widget);
+          if (viewer && viewer!=this && viewer->text->isReadOnly() &&
+              AppCache::samePath(file,viewer->currentBodyPath())) {
+            text->flushContent(false);
+            break;
+          }
+        }
+    }
     if (isVisible() && (event->type() == QEvent::Resize || event->type() == QEvent::Show ||
                         event->type() == QEvent::LayoutRequest))
       reflowToolbars();

@@ -165,11 +165,36 @@ constexpr int HardBreak = QTextFormat::UserProperty + 113;
 // representation even before HardBreak is assigned or after a split.
 constexpr int EmptyParagraph = QTextFormat::UserProperty + 133;
 // Legacy source spellings that must round-trip verbatim.
+constexpr int LegacyStyle = QTextFormat::UserProperty + 783;
 constexpr int LegacyEmpty = QTextFormat::UserProperty + 134;
 constexpr int CollapsedEmpty = QTextFormat::UserProperty + 135;
 }
 
 namespace Markdown {
+// Keep the native HTML importer from collapsing table coordinates.
+// Change only attribute names on a detached input copy. Quoted values,
+// comments and the document's original Markdown are never rewritten.
+inline QString independentCells(const QString &html) {
+  if (!html.contains("span",Qt::CaseInsensitive)) return html;
+  static const QRegularExpression tags(
+      R"rx(<!--[\s\S]*?-->|<([a-z][\w:-]*)\b(?:[^>"']|"[^"]*"|'[^']*')*>)rx",
+      QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression attributes(
+      R"rx("[^"]*"|'[^']*'|\s((?:col|row)span)\s*=)rx",QRegularExpression::CaseInsensitiveOption);
+  auto result=html;
+  for (const auto &tag:tags.globalMatch(html)) {
+    const auto name=tag.capturedView(1);
+    if (name.compare(u"td",Qt::CaseInsensitive) && name.compare(u"th",Qt::CaseInsensitive)) continue;
+    for (const auto &attribute:attributes.globalMatchView(tag.capturedView())) {
+      if (attribute.hasCaptured(1)) result[tag.capturedStart()+attribute.capturedStart(1)]=u'x';
+    }
+  }
+  return result;
+}
+inline void readHtml(QTextDocument &doc,const QString &html) {
+  doc.setHtml(independentCells(html));
+}
+
 constexpr int DefaultLineHeight = 125;
 constexpr double MinLineHeight = 0.05;
 constexpr int MaxLineHeight = 1000;
@@ -1118,13 +1143,9 @@ inline void restoreTableOptions(QTextTable *table, const QJsonObject &options) {
   table->setFormat(f);
   for (const auto &value : options["cells"].toArray()) {
     const auto data = value.toArray();
+    if (data.size()<5) continue;
     const int r = data.at(0).toInt(-1), col = data.at(1).toInt(-1);
-    const int rows = data.at(2).toInt(), cols = data.at(3).toInt();
-    if (r < 0 || col < 0 || rows < 1 || cols < 1 ||
-        rows > table->rows() - r || cols > table->columns() - col)
-      continue;
-    if (rows > 1 || cols > 1)
-      table->mergeCells(r, col, rows, cols);
+    if (r<0 || col<0 || r>=table->rows() || col>=table->columns()) continue;
     const QColor color(data.at(4).toString());
     if (color.isValid()) {
       auto cell = table->cellAt(r, col);
@@ -1141,8 +1162,8 @@ inline void restoreTableOptions(QTextTable *table, const QJsonObject &options) {
       setRowExtra(table, row, qBound(0.0, i.value().toDouble(), 8192.0));
   }
 }
-// An empty inline element doesn't interrupt Markdown parsing like a <p>
-// wrapper would. Only explicit paragraph edits belong in the source.
+// Only explicit paragraph edits belong in the source. The reader
+// extracts the wrapper before MD4C can consume the body as raw HTML.
 inline QString paragraphStyle(const QTextBlock &block) {
   if (block.length() == 1)
     return {};
@@ -1164,15 +1185,19 @@ inline QString paragraphStyle(const QTextBlock &block) {
     };
     px(LayoutMeta::Left, "margin-left", LayoutMeta::baseLeft(f));
     px(LayoutMeta::Right, "margin-right", LayoutMeta::baseRight(f));
-    px(LayoutMeta::Indent, "text-indent", f.textIndent());
+    if (!f.intProperty(BlockMeta::ChineseIndent)) px(LayoutMeta::Indent, "text-indent", f.textIndent());
     px(LayoutMeta::Before, "margin-top", f.topMargin());
     px(LayoutMeta::After, "margin-bottom", f.bottomMargin());
   }
   if (const double spacing = LayoutMeta::localLineSpacing(f); spacing > 0)
     css << "line-height:" + lineHeightText(spacing) + "%";
   if (const int indent = f.intProperty(BlockMeta::ChineseIndent))
-    css << "--guidance-indent:" + QString::number(indent);
-  return css.isEmpty() ? QString() : "<span data-guidance-block style=\"" + css.join(';') + "\"></span>";
+    css << "text-indent:" + QString::number(indent) + "em";
+  // Retain the spelling of an existing paragraph when its explicitly
+  // authored declarations have not changed. New styles use standard HTML.
+  if (!css.isEmpty() && f.stringProperty(BlockMeta::LegacyStyle)==css.join(';'))
+    return "<span data-guidance-block style=\""+css.join(';')+"\"></span>";
+  return css.isEmpty() ? QString() : "<p style=\"" + css.join(';') + "\">";
 }
 
 inline void applyParagraphStyle(QTextCursor &run, const QString &css) {
@@ -1190,7 +1215,8 @@ inline void applyParagraphStyle(QTextCursor &run, const QString &css) {
       const double percent = value.chopped(1).toDouble();
       if (validLineHeight(percent))
         LayoutMeta::setLineSpacing(f, percent);
-    } else if (key == "--guidance-indent") {
+    } else if (key == "--guidance-indent" || (key == "text-indent" && value.endsWith("em"))) {
+      if (value.endsWith("em")) value.chop(2);
       f.setProperty(BlockMeta::ChineseIndent, qBound(0, value.toInt(), 100));
       fields |= LayoutMeta::Indent;
     } else if (value.endsWith("px")) {
@@ -1333,6 +1359,7 @@ inline QTextCharFormat withoutCss(QTextCharFormat f) {
 
 // Keep CSS separate from the content until adjacent document runs have
 // been grouped. Text is escaped here, while math keeps its TeX delimiters.
+inline QString wrapEmphasis(const QString &, bool, bool, bool);
 inline QString spanContent(const QTextFragment &frag, bool inHeading,
                            const QString &combined, bool explicitStyle, QStringList &css, bool pure = false) {
   auto f = pure ? withoutCss(frag.charFormat()) : frag.charFormat();
@@ -1371,12 +1398,16 @@ inline QString spanContent(const QTextFragment &frag, bool inHeading,
     css << "vertical-align:sub";
   if (css.isEmpty() && !explicitStyle)
     return {};
-  if (!inHeading && f.fontWeight() >= QFont::Bold)
-    css << "font-weight:700";
-  if (f.fontItalic())
-    css << "font-style:italic";
-  if (f.fontStrikeOut())
-    css << (f.fontUnderline() ? "text-decoration:underline line-through" : "text-decoration:line-through");
+  // HTML-only consumers (ruby and styled links) own their own text.
+  // Ordinary spans keep Markdown emphasis inside the CSS wrapper.
+  const bool htmlOnly=f.isAnchor();
+  const bool bold=!inHeading && f.fontWeight()>=QFont::Bold;
+  if (htmlOnly) {
+    if (bold) css << "font-weight:700";
+    if (f.fontItalic()) css << "font-style:italic";
+    if (f.fontStrikeOut())
+      css << (f.fontUnderline() ? "text-decoration:underline line-through" : "text-decoration:line-through");
+  }
   auto text = (combined.isNull() ? frag.text() : combined).toHtmlEscaped();
   text.replace('|', "&#124;")
       .replace('*', "&#42;")
@@ -1393,7 +1424,7 @@ inline QString spanContent(const QTextFragment &frag, bool inHeading,
     css.clear();
     return tag;
   }
-  return text;
+  return htmlOnly ? text : wrapEmphasis(text,bold,f.fontItalic(),f.fontStrikeOut());
 }
 
 inline QString span(const QTextFragment &frag, bool inHeading = false,

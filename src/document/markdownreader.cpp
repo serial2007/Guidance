@@ -517,9 +517,10 @@ void read(QTextDocument *doc, QString source,
   const QString lineBreak = ":" + marker + "br" + marker;
   const QString cssToken = marker + "css";
   QStringList anchors, paragraphs;
+  QSet<int> legacy;
   const auto tabToken = SourceFormat::tabToken(header);
   if (progress) progress(10);
-  source = SourceFormat::splitStyles(source, cssToken, &anchors, &paragraphs);
+  source = SourceFormat::splitStyles(source, cssToken, &anchors, &paragraphs, &legacy);
   const auto listToken = marker + "list" + marker;
   const auto listStyles = ListMarkers::prepare(source, listToken);
   // Markdown consumes explicit backslash escapes. Remember only those literal
@@ -584,9 +585,10 @@ void read(QTextDocument *doc, QString source,
       run.removeSelectedText();
       const auto css = paragraphs.value(index);
       applyParagraphStyle(run, css);
-      if (css.isEmpty()) {
+      if (legacy.contains(index) || css.isEmpty()) {
         auto format = run.blockFormat();
-        format.setProperty(BlockMeta::LegacyEmpty, true);
+        if (legacy.contains(index)) format.setProperty(BlockMeta::LegacyStyle,css);
+        if (css.isEmpty()) format.setProperty(BlockMeta::LegacyEmpty,true);
         run.setBlockFormat(format);
       }
     }

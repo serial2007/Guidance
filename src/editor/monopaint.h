@@ -221,8 +221,9 @@ void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF origin,
       const auto line = layout->lineAt(i);
       const auto last = qMin(stop, line.textStart() + line.textLength());
       while (start < last) {
-        // The candidate string belongs to the input method, not the document.
-        if (composing && start >= preedit && start < preedit + composing) {
+        // An authored span may cross the preedit position. Only the
+        // candidate's own grid can draw this interval, never both spans.
+        if (composing && !f.boolProperty(PreeditGrid) && start >= preedit && start < preedit + composing) {
           start = qMin(last, preedit + composing);
           continue;
         }
@@ -240,19 +241,15 @@ void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF origin,
   };
   const auto ranges = layout->formats();
   if constexpr (std::is_base_of_v<QPlainTextEdit, Edit>) {
-    for (const auto &r : ranges)
+    for (const auto &r : ranges) {
+      if (r.format.boolProperty(PreeditGrid)) continue;
       paint(r.start, r.start + r.length, r.format,
             r.format.hasProperty(QTextFormat::BackgroundBrush) ? r.format.background() : background);
+    }
   } else {
     // Both the clipping ranges and the inline backgrounds are in document order.
     auto decoration = ranges.cbegin();
-    auto draw = [&](int start, int stop, const QTextCharFormat &f, const QBrush &paper) {
-      if (composing) {
-        if (start >= preedit)
-          start += composing;
-        if (stop > preedit)
-          stop += composing;
-      }
+    auto drawPart = [&](int start, int stop, const QTextCharFormat &f, const QBrush &paper) {
       for (const auto &r : ranges) {
         if (!r.format.boolProperty(CodeSyntax::SyntaxInk) || r.start + r.length <= start)
           continue;
@@ -268,6 +265,11 @@ void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF origin,
       }
       if (start < stop)
         paint(start, stop, f, paper);
+    };
+    auto draw = [&](int start,int stop,const QTextCharFormat &f,const QBrush &paper) {
+      outsidePreedit(start,stop-start,preedit,composing,[&](int at,int count){
+        drawPart(at,at+count,f,paper);
+      });
     };
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       const auto frag = it.fragment();
@@ -297,6 +299,17 @@ void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF origin,
       }
       if (start < stop)
         draw(start, stop, f, paper);
+    }
+  }
+  // The IME owns its layout interval, never a document fragment. Replay
+  // only its own wide glyphs once, with the input method's decorations.
+  if (composing && preedit>=0) {
+    for (const auto &r:ranges) {
+      if (!r.format.boolProperty(PreeditGrid)) continue;
+      const int start=qMax(preedit,r.start),stop=qMin(preedit+composing,r.start+r.length);
+      if (start<stop)
+        paint(start,stop,r.format,r.format.hasProperty(QTextFormat::BackgroundBrush)
+              ? r.format.background() : background);
     }
   }
 }

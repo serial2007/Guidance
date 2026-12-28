@@ -1,4 +1,5 @@
 #pragma once
+#include "editor/monometrics.h"
 #include "editor/justify.h"
 #include "editor/textdecoration.h"
 #include "editor/layouttrace.h"
@@ -323,7 +324,11 @@ class FlowLeaf final {
       composing = true;
       auto *projected = row.layout();
       projected->setPreeditArea(input->preeditAreaPosition(), input->preeditAreaText());
-      projected->setFormats(input->formats());
+      // This leaf already carries its own scaled character formats.
+      // A previous native measurement may refer to a different IME length.
+      auto marks=input->formats();
+      marks.removeIf([](const auto &r){return r.format.boolProperty(MonoMetrics::ProjectedSize);});
+      projected->setFormats(marks);
       Justify::clear(row);
       if (readings)
         Ruby::space(row);
@@ -446,6 +451,8 @@ public:
     if (!scaled && !hasCode)
       return block.layout()->formats();
     QList<QTextLayout::FormatRange> ranges;
+    const int preedit=block.layout()->preeditAreaPosition();
+    const int composing=block.layout()->preeditAreaText().size();
     auto original = scaled ? QTextBlock::iterator() : live.begin();
     auto appendSize = [&](int pos, int length, const QTextCharFormat &cf) {
       // Fitting wide or styled glyphs to the monospace grid changes the
@@ -472,7 +479,10 @@ public:
         size.setFontFamilies(cf.fontFamilies().toStringList());
       }
       size.setFontPointSize(cf.fontPointSize() > 0 ? cf.fontPointSize() : paint.defaultFont().pointSizeF());
-      ranges.append({pos, length, size});
+      size.setProperty(MonoMetrics::ProjectedSize,true);
+      MonoMetrics::outsidePreedit(pos,length,preedit,composing,[&](int at,int count) {
+        ranges.append({at,count,size});
+      });
     };
     if (block.begin().atEnd())
       appendSize(0, 1, QTextCursor(block).blockCharFormat());
@@ -799,6 +809,25 @@ public:
     // Reprojecting a saved position retains the exact displacement.
     const auto delta = anchored(0., within, screenY);
     return fill(request, anchor, placement == Placement::Scroll ? -qRound(delta) : -delta, viewport);
+  }
+  // A wheel moves the previously displayed frame, independently of the
+  // scrollbar. Its estimated maximum can move as new leaves become exact.
+  struct Translation { int leaf; double top; };
+  std::optional<Translation> translation(double distance) const {
+    if (!publishedFrame() || visible.offsets.isEmpty()) return {};
+    const auto it=std::upper_bound(visible.offsets.cbegin(),visible.offsets.cend(),distance);
+    const int i=qBound(visible.span.first,visible.span.first+int(it-visible.offsets.cbegin())-1,
+                       visible.span.end-1);
+    return Translation{i,visible.local(i)-distance};
+  }
+  bool translate(Translation requested, Band viewport) {
+    FrameRequest request(*this);
+    if (!fill(request,requested.leaf,requested.top,viewport)) return false;
+    if (visible.span.end==tree.size() &&
+        visible.offsets.constLast()+tailAdjustment(qRound(viewport.bottom-viewport.top))<viewport.bottom &&
+        (visible.span.first || visible.local(0)<margin()))
+      return end(viewport);
+    return true;
   }
   // Use an estimate only to choose the first leaf. Resolve its local offset
   // against its measured height before publishing any visible coordinates.

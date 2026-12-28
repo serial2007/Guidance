@@ -1,6 +1,7 @@
 #pragma once
 #include "editor/writingpage.h"
 #include "editor/sourceoutline.h"
+#include "editor/sourcegrid.h"
 
 class MarkdownSourceEdit : public Rendering::ViewportControl<QMarkdownTextEdit> {
 public:
@@ -18,6 +19,7 @@ public:
   };
 private:
   Link pressedLink;
+  int upstream=-1;
   // Syntax, including fence state and image targets, stays in the source
   // document. Only visible rows need the current point size and CJK grid.
   Rendering::ResidentBlocks<> highlighted;
@@ -143,12 +145,29 @@ public:
   std::function<void()> selectionFinished;
   // Guidance uses Office search and Viewpoint::locate exclusively.
   MarkdownSourceEdit() : ViewportControl(nullptr, true, true) {
+    auto *doc=document();
+    doc->setDocumentLayout(new MonoMetrics::SourceLayout(doc));
+    // Reattach through the host so Qt also records its main layout view.
+    setDocument(doc);
     surface.prepareSourceRows = [this](Rendering::BlockRange range) { fitVisibleText(range); };
     surface.measureSourceRows = [this](Rendering::BlockRange range, const std::function<void()> &measure) {
-      measureHangingRows(range.first, range.end, measure);
+      measureHangingRows(range.first,range.end,[&] {
+        if (auto *grid=dynamic_cast<MonoMetrics::SourceLayout *>(document()->documentLayout())) {
+          for (auto block=document()->findBlockByNumber(range.first);
+               block.isValid() && block.blockNumber()<range.end;block=block.next())
+            grid->prepare(block);
+        }
+        measure();
+      });
     };
     connect(document(), &QTextDocument::blockCountChanged, this, [this] {
       highlighted.clear();
+    });
+    connect(this,&QPlainTextEdit::cursorPositionChanged,this,[this] {
+      if (upstream>=0 && textCursor().position()!=upstream) {
+        upstream=-1;
+        viewport()->update();
+      }
     });
     setPaperPalette(this);
     lineNumberArea()->setPalette(Markdown::paperPalette());
@@ -243,7 +262,18 @@ public:
   // 两者共用同一定位入口，不从 Qt 基类指针直接暴露光标。
   void alignToViewportTop(const QTextCursor &cursor) { surface.alignSource(cursor, false); }
   void alignToViewportCenter(const QTextCursor &cursor) { surface.alignSource(cursor, true); }
+  using ViewportControl::cursorRect;
+  QRect cursorRect(const QTextCursor &cursor) const override {
+    if (upstream>=0 && cursor.position()==upstream && cursorWidth()==1) {
+      const auto previous=surface.wrapEndCaretRect(cursor,cursorWidth());
+      if (previous.isValid()) return previous;
+    }
+    return surface.caret(cursor);
+  }
 protected:
+  QFont inputMethodFont(const QFont &) const override {
+    return MonoMetrics::inputFont(document()->defaultFont());
+  }
   void inputMethodEvent(QInputMethodEvent *event) override {
     // Qt may report both neighbouring syntax rows for a single IME
     // replacement. Capture the actual selection before dispatch, so the
@@ -261,22 +291,10 @@ protected:
     }
     const auto receipt = inputRange.bind(range, bind);
     const auto &text = event->preeditString();
-    if (text.isEmpty() || font().styleStrategy() != QFont::NoFontMerging) {
-      ViewportControl::inputMethodEvent(event);
-      return;
-    }
-    // Native input-method spans have independent styling and don't pass
-    // through the document highlighter. Keep its cursor, language, marks
-    // and selection, and supply a renderable font for every preedit run.
-    QList<QInputMethodEvent::Attribute> attributes;
-    const auto spans = EditorInput::preeditSpans(*event, attributes);
-    const auto metrics = MonoMetrics::get(font().family(), font().pointSizeF());
-    MonoMetrics::formatRuns(text, metrics, [&](int i) { return spans.at(i); },
-      [&](int i, int count, QTextCharFormat f) {
-        f.merge(spans.at(i)); // Explicit IME formatting takes precedence.
-        attributes.append({QInputMethodEvent::TextFormat, i, count, f});
-      }, MonoMetrics::Fallback::Resolve);
-    QInputMethodEvent formatted(text, attributes);
+    if (text.isEmpty() || isReadOnly())
+      return ViewportControl::inputMethodEvent(event);
+    const auto metrics = MonoMetrics::grid(document()->defaultFont());
+    QInputMethodEvent formatted(text, MonoMetrics::preedit(*event,metrics));
     formatted.setCommitString(event->commitString(), event->replacementStart(), event->replacementLength());
     ViewportControl::inputMethodEvent(&formatted);
     event->setAccepted(formatted.isAccepted());
@@ -340,9 +358,30 @@ protected:
       pressedLink = event->modifiers() == Qt::NoModifier && singleClickLinks()
                         ? linkAt(event->pos()) : Link{};
     }
-    restartTextSelection(this, event);
+    const auto pos=event->position().toPoint();
+    const auto edge=surface.visualEdge(pos);
+    const auto previous=std::exchange(upstream,-1);
     const auto keep = keepTextView(this);
-    QMarkdownTextEdit::mousePressEvent(event);
+    if (event->button()!=Qt::LeftButton || (event->modifiers() & ~Qt::ShiftModifier) ||
+        edge.position<0 || !textCursor().block().layout()->preeditAreaText().isEmpty()) {
+      restartTextSelection(this,event);
+      QMarkdownTextEdit::mousePressEvent(event);
+    } else {
+      const int anchor=textCursor().anchor();
+      QMouseEvent adjusted(event->type(),QPointF(edge.point),event->globalPosition()+QPointF(edge.point-pos),
+                           event->button(),event->buttons(),event->modifiers(),event->pointingDevice());
+      restartTextSelection(this,&adjusted);
+      QMarkdownTextEdit::mousePressEvent(&adjusted);
+      auto c=textCursor();
+      const bool extend=event->modifiers().testFlag(Qt::ShiftModifier);
+      if (extend || !c.hasSelection()) {
+        if (extend) c.setPosition(anchor);
+        c.setPosition(edge.position,extend ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor);
+        if (c!=textCursor()) setTextCursor(c);
+        if (edge.upstream && !c.hasSelection()) upstream=edge.position;
+      }
+    }
+    if (previous!=upstream) viewport()->update();
   }
   void mouseReleaseEvent(QMouseEvent *event) override {
     QMarkdownTextEdit::mouseReleaseEvent(event);
@@ -366,8 +405,10 @@ protected:
     LayoutTrace::Timer paintTime(&LayoutTrace::Sample::paint);
     const auto frame = surface.prepare();
     const auto first = firstVisibleBlock();
+    const auto endCaret=upstream>=0 && cursorWidth()==1 && textCursor().position()==upstream
+        ? surface.wrapEndCaretRect(textCursor(),cursorWidth()) : QRect{};
     surface.present(frame, [&] {
-      if (!frame.selection.ordered().empty())
+      if (endCaret.isValid() || !frame.selection.ordered().empty())
         MonoMetrics::drawUnselected(this, event->rect(), first, contentOffset(), frame);
       else
         QPlainTextEdit::paintEvent(event);
@@ -379,9 +420,11 @@ protected:
           if (_blockSelectionActive && _blockSelStartBlock >= 0)
             paintBlockSelection(p);
         }),
-        Rendering::pass<Layer::LineEndings>([this](QPainter &p) {
+        Rendering::pass<Layer::LineEndings>([this,endCaret](QPainter &p) {
           if (_lineEndingMarkersEnabled)
             paintLineEndingMarkers(p);
+          if (endCaret.isValid() && hasFocus() && getPaintContext().cursorPosition>=0)
+            p.fillRect(endCaret,palette().text());
         }));
     });
     if (auto *trace = LayoutTrace::current; trace && !trace->firstPaint &&

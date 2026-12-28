@@ -208,7 +208,8 @@ public:
     if (heading)
       result += QString(heading, '#') + u' ';
     if (explicitEmpty && inlineText.isEmpty())
-      result += "<span data-guidance-block style=\"\"></span>";
+      result += format.hasProperty(BlockMeta::LegacyStyle)
+          ? "<span data-guidance-block style=\"\"></span>" : "<p style=\"\"></p>";
     else
       result += inlineText;
   }

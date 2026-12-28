@@ -34,6 +34,18 @@ public:
   }
 
 protected:
+  QFont inputMethodFont(const QFont &) const override {
+    return MonoMetrics::inputFont(document()->defaultFont());
+  }
+  void inputMethodEvent(QInputMethodEvent *event) override {
+    if (event->preeditString().isEmpty() || isReadOnly())
+      return ViewportControl::inputMethodEvent(event);
+    const auto grid=MonoMetrics::grid(document()->defaultFont());
+    QInputMethodEvent projected(event->preeditString(),MonoMetrics::preedit(*event,grid));
+    projected.setCommitString(event->commitString(),event->replacementStart(),event->replacementLength());
+    ViewportControl::inputMethodEvent(&projected);
+    event->setAccepted(projected.isAccepted());
+  }
   void mousePressEvent(QMouseEvent *event) override {
     restartTextSelection(this, event);
     QPlainTextEdit::mousePressEvent(event);

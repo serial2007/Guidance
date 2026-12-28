@@ -131,7 +131,7 @@ class ChapterDocument : public QTextDocument {
 // associations first, including XHTML with separate rb and rt sequences.
 void readChapter(ChapterDocument &doc, QString html) {
   if (!html.contains("<ruby", Qt::CaseInsensitive)) {
-    doc.setHtml(html);
+    Markdown::readHtml(doc,html);
     return;
   }
   QString marker = QChar(0xe003);
@@ -185,7 +185,7 @@ void readChapter(ChapterDocument &doc, QString html) {
     }
     copied = match.capturedEnd();
   }
-  doc.setHtml(masked + html.mid(copied));
+  Markdown::readHtml(doc,masked + html.mid(copied));
   Ruby::restore(&doc, marker, notes);
 }
 

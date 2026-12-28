@@ -28,6 +28,7 @@
 
 #include "markdownhighlighter.h"
 #include "document/fenceboundary.h"
+#include "document/formulasource.h"
 #include "editor/monometrics.h"
 #include "editor/codesyntax.h"
 
@@ -567,7 +568,18 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
                 setFormat(range.start, range.length, range.format);
             }
         } else if (text.length() <= 4000) {
-            highlightMarkdown(text);
+            using State = Formula::Continuation;
+            const auto prior=incomingState();
+            const auto incoming=prior==MathDollars ? State::Dollars :
+                                prior==MathBrackets ? State::Brackets : State::None;
+            if (isCodeBlock(prior) || RawCode::FenceBoundary::read(text).marker) {
+                highlightMarkdown(text);
+            } else {
+                const auto syntax=Formula::syntax(text,incoming);
+                highlightMarkdown(syntax.text);
+                if (syntax.next!=State::None)
+                    setCurrentBlockState(syntax.next==State::Dollars ? MathDollars : MathBrackets);
+            }
         } else {
             // Detailed Markdown highlighting on an oversized line is too
             // costly to redo on every keystroke. Keep code fence state and

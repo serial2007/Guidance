@@ -241,7 +241,7 @@ QString anchorId(const QString &tag);
 inline QString tabToken(const QString &marker) { return ":" + marker + "tab:"; }
 bool balancedStyles(const QString &text);
 QString splitStyles(const QString &text, const QString &marker = {}, QStringList *anchors = nullptr,
-                    QStringList *paragraphs = nullptr);
+                    QStringList *paragraphs = nullptr, QSet<int> *legacy = nullptr);
 // Empty marker = unspecified, L/C/R = explicit Markdown alignment.
 struct TableLayout {
   QString alignment;

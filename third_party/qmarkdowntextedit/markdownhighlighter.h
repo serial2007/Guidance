@@ -216,6 +216,8 @@ class MarkdownHighlighter : public QSyntaxHighlighter {
         CodeBuiltIn = 1006,
 
         // internal
+        MathDollars = 95,
+        MathBrackets = 96,
         CodeBlockTildeEnd = 97,
         CodeBlockTilde = 98,
         CodeBlockTildeComment,

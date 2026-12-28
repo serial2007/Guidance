@@ -35,11 +35,8 @@ QString sheet(QTextTable *table, const QString &id) {
     root << "width: fit-content";
   if (format.boolProperty(TableMeta::ExplicitPadding))
     add(":is(th, td)", {"padding: " + px(padding)});
-  QStringList tracks;
-  bool merged = false;
   for (int col = 0; col < table->columns(); ++col) {
     const int width = widths.value(col);
-    tracks << (width ? px(width) : QStringLiteral("auto"));
     if (width)
       add(QString("tr > :nth-child(%1)").arg(col + 1), {"width: " + px(width)});
   }
@@ -48,26 +45,13 @@ QString sheet(QTextTable *table, const QString &id) {
       add(rowSelector(row) + " > *", {"padding-block: " + px(padding + extra / 2)});
     for (int col = 0; col < table->columns(); ++col) {
       const auto cell = table->cellAt(row, col);
-      if (cell.row() != row || cell.column() != col) {
-        add(cellSelector(row, col), {"display: none"});
-        continue;
-      }
       QStringList props;
-      if (cell.rowSpan() > 1 || cell.columnSpan() > 1) {
-        merged = true;
-        props << QString("grid-row: %1 / span %2").arg(row + 1).arg(cell.rowSpan())
-              << QString("grid-column: %1 / span %2").arg(col + 1).arg(cell.columnSpan());
-      }
       const auto background = cell.format().background();
       if (background.style() != Qt::NoBrush)
         props << "background-color: " + colorText(background.color());
       if (!props.isEmpty())
         add(cellSelector(row, col), props);
     }
-  }
-  if (merged) {
-    root << "display: grid" << "grid-template-columns: " + tracks.join(' ');
-    add(":is(thead, tbody, tr)", {"display: contents"});
   }
   if (!root.isEmpty())
     rules.prepend(scope + " { " + root.join("; ") + "; }");
@@ -84,11 +68,6 @@ int pixels(QString value, int limit) {
   bool ok;
   const int n = value.chopped(2).toInt(&ok);
   return ok && n >= 0 && n <= limit ? n : -1;
-}
-int span(const QString &value) {
-  bool ok;
-  const int count = value.section("span ", -1).toInt(&ok);
-  return ok && count > 0 ? count : 1;
 }
 }
 
@@ -174,7 +153,6 @@ QString resize(const QString &before, int ordinal, QTextTable *table, int row) {
       set(QString("tr > :nth-child(%1)").arg(i+1), "width", tracks.last(), true);
     }
     set({}, "width", "auto", false);
-    set({}, "grid-template-columns", tracks.join(' '), false);
   } else {
     set(rowSelector(row) + " > *", "padding-block",
         px(Markdown::basePadding(table) + Markdown::rowExtra(table, row)/2), true);
@@ -189,7 +167,7 @@ void apply(QTextTable *table, const QString &css) {
   bool explicitPadding = false, fit = false;
   Qt::Alignment alignment;
   QMap<int, double> rowPadding;
-  struct Cell { int row, column, height, width; QColor background; };
+  struct Cell { int row, column; QColor background; };
   QList<Cell> cells;
   static const QRegularExpression rule(R"(([^{}]+)\{([^{}]*)\})");
   static const QRegularExpression column(R"(^tr > :nth-child\((\d+)\)$)");
@@ -238,12 +216,12 @@ void apply(QTextTable *table, const QString &css) {
         continue;
       }
       const int col = cell.captured(2).toInt();
-      if (col < 1 || col > columns || props.value("display") == "none")
+      if (col < 1 || col > columns)
         continue;
       auto color = props.value("background-color");
       if (color.startsWith('#') && color.size() == 9)
         color = "#" + color.right(2) + color.mid(1, 6);
-      cells.append({row, col - 1, span(props.value("grid-row")), span(props.value("grid-column")), QColor(color)});
+      cells.append({row, col - 1, QColor(color)});
     }
   }
   Markdown::layoutTable(table, widths, padding, explicitPadding);
@@ -256,10 +234,6 @@ void apply(QTextTable *table, const QString &css) {
     table->setFormat(format);
   }
   for (const auto &c : cells) {
-    if (c.height > rows - c.row || c.width > columns - c.column)
-      continue;
-    if (c.height > 1 || c.width > 1)
-      table->mergeCells(c.row, c.column, c.height, c.width);
     if (c.background.isValid()) {
       auto cell = table->cellAt(c.row, c.column);
       auto f = cell.format();

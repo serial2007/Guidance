@@ -1,4 +1,6 @@
 #pragma once
+#include "editor/scrollguard.h"
+#include "editor/sourcegrid.h"
 #include "document/logicalselection.h"
 #include "document/fenceboundary.h"
 #include "document/render.h"
@@ -132,6 +134,7 @@ private:
   std::function<void(int)> syncSourceTop;
   std::function<QTextCursor(QPoint)> sourceHit;
   std::function<QRect(const QTextCursor &)> sourceCaret;
+  bool wheelActive = false;
   QObject observer;
   int inset = 0;
   // Scalar evidence only. A table may span many independently evictable
@@ -742,7 +745,9 @@ public:
   void alignSource(const QTextCursor &target, bool center) const {
     if (!source || target.isNull() || target.document() != document()) return;
     const auto block = target.block();
-    const int rows = qMax(1, source->viewport()->height() / qMax(1, source->fontMetrics().height()));
+    const auto *grid=dynamic_cast<const MonoMetrics::SourceLayout *>(document()->documentLayout());
+    const qreal pitch=grid ? grid->rowPitch() : source->fontMetrics().height();
+    const int rows = qMax(1, qCeil(source->viewport()->height()/qMax(1.,pitch)));
     const BlockRange range{qMax(0, block.blockNumber() - (center ? rows : 0)), block.blockNumber()+1};
     auto top = block;
     int row = 0;
@@ -761,7 +766,7 @@ public:
         row = qMax(0, block.layout()->lineForTextPosition(target.positionInBlock()).lineNumber());
         // Resize restores a wrapped visual line, not always the block start.
         if (!center) return;
-        qreal remaining = (source->viewport()->height() - block.layout()->lineAt(row).height()) / 2.;
+        qreal remaining = (source->viewport()->height() - (grid ? pitch : block.layout()->lineAt(row).height())) / 2.;
         while (remaining > 0) {
           auto previous = top;
           int index = row - 1;
@@ -773,7 +778,7 @@ public:
             index = previous.layout()->lineCount() - 1;
             if (index < 0) break;
           }
-          const qreal height = qMax(1., previous.layout()->lineAt(index).height());
+          const qreal height = qMax(1., grid ? pitch : previous.layout()->lineAt(index).height());
           if (remaining < height / 2.) break;
           remaining -= height;
           top = previous;
@@ -955,6 +960,16 @@ public:
     const bool atEnd = y > 0 && y == area().verticalScrollBar()->maximum();
     return moveWindow([&](ViewportLayout &layout, QSize size) { return layout.seek(size, y, atEnd); });
   }
+  // The native event handler computes speed, acceleration, orientation
+  // and any fractional remainder. Only its actual track movement may
+  // translate the displayed frame. All navigation keeps its usual seek.
+  [[nodiscard]] auto wheelScope() { return QScopedValueRollback<bool>(wheelActive,true); }
+  bool followTrack(int dy) {
+    const auto *bar=area().verticalScrollBar();
+    if (ScrollGuard::relative(wheelActive,bar->isSliderDown(),dy,area().viewport()->height()))
+      return moveWindow([&](ViewportLayout &layout,QSize size){ return layout.shift(size,-dy); });
+    return seek(bar->value());
+  }
   qsizetype pixelBytes() const { return pixels.totalCost() * 1024; }
 
   void drawReadings(QPainter &painter, const Frame &frame) const {
@@ -1015,6 +1030,88 @@ public:
   QTextCursor hit(QPoint point) const {
     if (sourceHit) return sourceHit(point);
     return body ? body->cursorForPosition(point) : source->cursorForPosition(point);
+  }
+  // Resolve the y coordinate before the x coordinate. At a soft wrap
+  // the trailing stop and the next leading stop share a logical offset.
+  // lineForTextPosition() alone cannot identify which was clicked.
+  struct EdgeHit {
+    QPoint point;
+    int position=-1;
+    bool upstream=false;
+  };
+  EdgeHit visualEdge(QPoint point) const {
+    EdgeHit result{point};
+    const auto target=hit(point);
+    if (target.isNull() || !area().viewport()->rect().contains(point)) return result;
+    const auto block=target.block();
+    if (!block.isValid() || block.textDirection()==Qt::RightToLeft) return result;
+    const int number=block.blockNumber();
+    auto resolve=[&] {
+      const auto origin=blockOrigin(block);
+      const auto local=QPointF(point)-origin;
+      const auto *layout=block.layout();
+      if (!layout || !layout->preeditAreaText().isEmpty()) return;
+      for (int i=0;i<layout->lineCount();++i) {
+        const auto line=layout->lineAt(i);
+        const auto bottom=i+1<layout->lineCount() ? layout->lineAt(i+1).y() : line.y()+line.height();
+        if (local.y()<line.y() || local.y()>=bottom) continue;
+        const int first=line.textStart();
+        const int end=qMin(first+line.textLength(),block.length()-1);
+        if (first>=end) return;
+        const auto left=line.cursorToX(first), right=line.cursorToX(end);
+        if (right<=left) return;
+        if (local.x()<=left) {
+          result={QPoint(qCeil(origin.x()+left),point.y()),block.position()+first,false};
+        } else {
+          const int previous=layout->previousCursorPosition(end);
+          if (previous<first || previous>=end) return;
+          const auto last=line.cursorToX(previous);
+          if (local.x()<(last+right)*.5 || right<=last) return;
+          const int x=qMax(qFloor(origin.x()+last)+1,qCeil(origin.x()+right)-1);
+          result={QPoint(qMin(point.x(),x),point.y()),block.position()+end,
+                  i+1<layout->lineCount() && layout->lineAt(i+1).textStart()==end};
+        }
+        return;
+      }
+    };
+    if (source) withSourceRows({number,number+1},resolve);
+    else resolve();
+    return result;
+  }
+  QRect wrapEndCaretRect(const QTextCursor &cursor, int width) const {
+    if (!document() || cursor.isNull() || cursor.document() != document() || cursor.hasSelection())
+      return {};
+    const auto block = cursor.block();
+    const auto *layout = block.layout();
+    if (!layout || layout->lineCount() < 2 || !layout->preeditAreaText().isEmpty())
+      return {};
+    const int pos = cursor.positionInBlock();
+    auto line = layout->lineForTextPosition(pos);
+    if (!line.isValid())
+      return {};
+    int row = -1;
+    if (line.textStart() == pos && line.lineNumber() > 0)
+      row = line.lineNumber() - 1;
+    else if (line.textStart() + line.textLength() == pos &&
+             line.lineNumber() + 1 < layout->lineCount() &&
+             layout->lineAt(line.lineNumber() + 1).textStart() == pos)
+      row = line.lineNumber();
+    if (row < 0 || row + 1 >= layout->lineCount())
+      return {};
+    const auto previous = layout->lineAt(row);
+    const int start = previous.textStart();
+    const int end = start + previous.textLength();
+    if (end != pos || end <= start || layout->lineAt(row + 1).textStart() != pos)
+      return {};
+    QTextCursor last(block);
+    const int prior=layout->previousCursorPosition(end);
+    if (prior<start || prior>=end) return {};
+    last.setPosition(block.position()+prior);
+    QRect rect = caret(last);
+    const qreal advance = previous.cursorToX(end) - previous.cursorToX(prior);
+    if (advance <= 0)
+      return {};
+    return QRect(qRound(blockOrigin(block).x() + previous.cursorToX(end)), rect.top(), qMax(1, width), rect.height());
   }
   // ExactHit resolves the character under either half of a glyph. A
   // nearest-caret hit on its right half would select the following word.

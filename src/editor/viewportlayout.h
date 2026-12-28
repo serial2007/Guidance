@@ -534,6 +534,18 @@ public:
     }, offset);
   }
   int trackLimit() const { return flow.trackLimit(height, viewport.height()); }
+  bool currentFor(QSize size) const { return current() && viewport == size; }
+  bool resume(QSize size) {
+    if (publishing || pendingEdit()) return false;
+    return currentFor(size) || restoreWindow(size);
+  }
+  bool shift(QSize size,int distance) {
+    if (!resume(size)) return false;
+    const auto request=flow.translation(distance);
+    // Keep the same translation across column measurement retries. A
+    // retry must not apply the wheel distance to an already moved frame.
+    return request && present(size,[&](Band band){return flow.translate(*request,band);});
+  }
   bool seek(QSize size, int y, bool atEnd = false) {
     const int previousMax = trackLimit();
     const bool sameView = current() && size == viewport;

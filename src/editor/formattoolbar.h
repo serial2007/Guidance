@@ -40,8 +40,31 @@ public:
 // A context group occupies a slot in the format row only while active.
 class ContextToolBar final : public QToolBar {
   QAction *slot = nullptr;
+  // A temporary group can consume width, never a taller row. Use the
+  // permanent controls as the sizing authority even in native (one-row)
+  // layout. Measuring another contextual group would make height depend
+  // on which command happened to appear first.
+  void matchRow() {
+    auto *host=qobject_cast<QToolBar *>(parentWidget());
+    if (!host || host->orientation()!=Qt::Horizontal) {
+      setMinimumHeight(0);
+      setMaximumHeight(QWIDGETSIZE_MAX);
+      return;
+    }
+    int height=host->iconSize().height();
+    for (auto *action:host->actions()) {
+      if (!action->isVisible() || action->isSeparator()) continue;
+      auto *item=host->widgetForAction(action);
+      if (!item || dynamic_cast<ContextToolBar *>(item)) continue;
+      height=qMax(height,item->sizeHint().expandedTo(item->minimumSize()).boundedTo(item->maximumSize()).height());
+    }
+    if (height>0 && (minimumHeight()!=height || maximumHeight()!=height)) setFixedHeight(height);
+  }
   bool event(QEvent *event) override {
     const bool handled = QToolBar::event(event);
+    if (slot && (event->type()==QEvent::Show || event->type()==QEvent::StyleChange ||
+                 event->type()==QEvent::FontChange || event->type()==QEvent::ParentChange))
+      matchRow();
     // A command label can resize an existing group without toggling its
     // parent action. During manual layout Qt no longer propagates that
     // size change, even when the group could now leave overflow.
@@ -68,9 +91,13 @@ public:
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     slot = bar->addWidget(this);
     slot->setVisible(false);
+    connect(bar,&QToolBar::iconSizeChanged,this,[this](QSize size){setIconSize(size); matchRow();});
+    connect(bar,&QToolBar::orientationChanged,this,[this]{ matchRow(); });
+    matchRow();
   }
   void setActive(bool active) {
     if (slot && slot->isVisible() != active) {
+      if (active) matchRow();
       slot->setVisible(active);
       if (!active)
         hide();

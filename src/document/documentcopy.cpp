@@ -68,10 +68,11 @@ class DocumentCopy final {
       for (int col = 0; col < source->columns(); ++col) {
         const auto cell = source->cellAt(r, col);
         if (cell.row() != r || cell.column() != col) continue;
-        if (cell.rowSpan() > 1 || cell.columnSpan() > 1)
-          table->mergeCells(r, col, cell.rowSpan(), cell.columnSpan());
         auto target = table->cellAt(r, col);
-        target.setFormat(cell.format());
+        auto style=cell.format();
+        style.clearProperty(QTextFormat::TableCellRowSpan);
+        style.clearProperty(QTextFormat::TableCellColumnSpan);
+        target.setFormat(style);
         contents(target.firstCursorPosition(), cell.begin(), cell.end());
       }
     }

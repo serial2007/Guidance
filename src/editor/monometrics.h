@@ -4,12 +4,49 @@
 #include <QFontDatabase>
 #include <QFontMetricsF>
 #include <QCache>
+#include <QInputMethodEvent>
 #include <QList>
 #include <QString>
 #include <QTextCharFormat>
+#include <QTextBlock>
+#include <QTextDocument>
+#include <QTextLayout>
 #include <limits>
 
 namespace MonoMetrics {
+
+inline constexpr int PreeditGrid=QTextFormat::UserProperty+781;
+inline constexpr int ProjectedSize=QTextFormat::UserProperty+782;
+
+// Native layout offsets include the preedit, document offsets do not.
+// A document format may cover either side but never the transient units.
+template<class Append>
+constexpr void outsidePreedit(int first,int length,int at,int count,Append append) {
+  if (length<=0) return;
+  if (at<0 || count<=0 || first+length<=at) {
+    append(first,length);
+    return;
+  }
+  if (first<at) {
+    append(first,at-first);
+    length-=at-first;
+    first=at;
+  }
+  append(first+count,length);
+}
+static_assert([] {
+  for (int a=0;a<=6;++a) for (int b=a;b<=6;++b)
+    for (int stop=0;stop<=6;++stop) for (int count=0;count<5;++count) {
+      int unit=a;
+      bool exact=true;
+      outsidePreedit(a,b-a,stop,count,[&](int start,int size) {
+        for (int i=0;i<size;++i,++unit)
+          exact &= start+i==unit+(unit>=stop?count:0);
+      });
+      if (!exact || unit!=b) return false;
+    }
+  return true;
+}(),"Preedit never borrows the adjacent glyph's grid or scaled size");
 
 constexpr bool validMetric(double value) {
   return value > 0.01 && value <= std::numeric_limits<int>::max() / 4.;
@@ -23,6 +60,8 @@ static_assert(!validMetric(-1) && !validMetric(0) && validMetric(7.125) &&
 inline qreal tabWidth(const QFont &font, const QPaintDevice *device) {
   return tabAdvance(QFontMetricsF(font, device).horizontalAdvance(u'0'));
 }
+
+static_assert(tabAdvance(7.25) == 29 && tabAdvance(0) == 1);
 
 constexpr bool isWideCodePoint(uint cp) {
   if (cp < 0x1100)
@@ -262,6 +301,11 @@ inline Metrics get(const QString &monoFamily, double pointSize) {
   return result;
 }
 
+inline Metrics grid(const QFont &base) {
+  const auto names=base.families();
+  return get(names.isEmpty()?base.family():names.front(),base.pointSizeF());
+}
+
 inline bool styled(const QTextCharFormat &format) {
   return format.fontItalic() || format.fontWeight() != QFont::Normal;
 }
@@ -304,7 +348,8 @@ inline bool fitRun(QTextCharFormat &format, const Metrics &metrics, bool wide) {
   if (wide)
     format.setFontFamilies({metrics.cjkFamily});
   format.setFontPointSize(size);
-  format.clearProperty(QTextFormat::FontStretch);
+  if (format.boolProperty(PreeditGrid)) format.setFontStretch(QFont::Unstretched);
+  else format.clearProperty(QTextFormat::FontStretch);
   format.setFontLetterSpacingType(QFont::AbsoluteSpacing);
   format.setFontLetterSpacing(spacing);
   return true;
@@ -323,7 +368,8 @@ void formatRuns(const QString &text, const Metrics &metrics, GetFormat get, SetF
     for (int start = run.start; start < run.start + run.length;) {
       auto format = get(start);
       int end = start + 1;
-      while (end < run.start + run.length && get(end) == format)
+      while (end < run.start + run.length &&
+             ((text[end].isLowSurrogate() && text[end-1].isHighSurrogate()) || get(end) == format))
         ++end;
       if (fallback == Fallback::Resolve && !format.hasProperty(QTextFormat::FontStyleStrategy))
         format.setFontStyleStrategy(QFont::PreferDefault);
@@ -334,4 +380,62 @@ void formatRuns(const QString &text, const Metrics &metrics, GetFormat get, SetF
   }
 }
 
+inline QTextCharFormat candidate(const QTextCharFormat &marks,const Metrics &metrics,
+                                 const QTextCharFormat &base={}) {
+  // Input methods supply highlights, not font metrics. An insertion point
+  // between wide cells must not lend its spacing to a narrow candidate.
+  QTextCharFormat result;
+  for (int key : {QTextFormat::ForegroundBrush,QTextFormat::BackgroundBrush,
+                  QTextFormat::TextUnderlineStyle,QTextFormat::TextUnderlineColor,
+                  QTextFormat::FontUnderline,QTextFormat::FontStrikeOut})
+    if (marks.hasProperty(key)) result.setProperty(key,marks.property(key));
+  result.setFontFamilies({metrics.monoFamily});
+  result.setFontPointSize(metrics.pointSize);
+  result.setFontFixedPitch(true);
+  result.setFontItalic(base.fontItalic());
+  result.setFontWeight(base.fontWeight());
+  result.setFontHintingPreference(QFont::PreferDefaultHinting);
+  result.setFontStyleHint(QFont::Monospace,QFont::PreferDefault);
+  result.setFontStretch(QFont::Unstretched);
+  result.setFontWordSpacing(0);
+  result.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+  result.setFontLetterSpacing(0);
+  result.setFontStyleStrategy(QFont::PreferDefault);
+  result.setProperty(PreeditGrid,true);
+  return result;
+}
+
+// A platform can send overlapping underline, selection and foreground
+// ranges. Resolve those marks first. Emit exactly one face for each unit
+// so a later IME attribute cannot reinstate the insertion point's spacing.
+using Attributes=QList<QInputMethodEvent::Attribute>;
+inline QList<QTextCharFormat> preeditSpans(const QInputMethodEvent &event,Attributes &attributes) {
+  const auto length=event.preeditString().size();
+  QList<QTextCharFormat> spans(length);
+  for (const auto &a:event.attributes()) {
+    if (a.type!=QInputMethodEvent::TextFormat) {
+      attributes.append(a);
+      continue;
+    }
+    const auto f=a.value.value<QTextFormat>().toCharFormat();
+    const auto end=qMin<qint64>(length,qint64(a.start)+a.length);
+    for (int i=qMax(0,a.start);i<end;++i) spans[i].merge(f);
+  }
+  return spans;
+}
+inline Attributes preedit(const QInputMethodEvent &event,const Metrics &metrics,
+                          const QTextCharFormat &base={}) {
+  if (event.preeditString().isEmpty()) return event.attributes();
+  Attributes attributes;
+  auto spans=preeditSpans(event,attributes);
+  for (auto &span:spans) span=candidate(span,metrics,base);
+  formatRuns(event.preeditString(),metrics,[&](int i){return spans.at(i);},
+    [&](int start,int count,const QTextCharFormat &format) {
+      attributes.append({QInputMethodEvent::TextFormat,start,count,format});
+    },Fallback::Resolve);
+  return attributes;
+}
+inline QFont inputFont(const QFont &base) {
+  return candidate({},grid(base)).font().resolve(base);
+}
 } // namespace MonoMetrics

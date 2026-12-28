@@ -91,26 +91,6 @@ inline int compositionCursor(const QInputMethodEvent &event) {
   return result;
 }
 
-// Qt resolves each preedit format against the insertion point. Overlapping
-// ranges can therefore restore the preceding glyph's font. Combine native
-// marks at their UTF-16 offsets before applying the editor's font runs.
-inline QList<QTextCharFormat> preeditSpans(const QInputMethodEvent &event,
-                                           QList<QInputMethodEvent::Attribute> &attributes) {
-  const auto length = event.preeditString().size();
-  QList<QTextCharFormat> spans(length);
-  for (const auto &a : event.attributes()) {
-    if (a.type != QInputMethodEvent::TextFormat) {
-      attributes.append(a);
-      continue;
-    }
-    const auto f = a.value.value<QTextFormat>().toCharFormat();
-    const auto end = qMin<qint64>(length, qint64(a.start) + a.length);
-    for (int i = qMax(0, a.start); i < end; ++i)
-      spans[i].merge(f);
-  }
-  return spans;
-}
-
 // ICU borrows the paragraph's UTF-16 buffer for the iterator's lifetime.
 // Both keyboard movement and mouse selection use these same boundaries.
 inline icu::LocalUBreakIteratorPointer wordBreaks(const QString &text) {
@@ -1502,37 +1482,7 @@ public:
   // right), show it after the previous line's last glyph; typing still
   // inserts at the logical boundary and wraps to the next line when full.
   QRect wrapEndCaretRect(const QTextCursor &cursor) const {
-    if (!document() || cursor.isNull() || cursor.document() != document() || cursor.hasSelection())
-      return {};
-    const auto block = cursor.block();
-    const auto *layout = block.layout();
-    if (!layout || layout->lineCount() < 2 || !layout->preeditAreaText().isEmpty())
-      return {};
-    const int pos = cursor.positionInBlock();
-    auto line = layout->lineForTextPosition(pos);
-    if (!line.isValid())
-      return {};
-    int row = -1;
-    if (line.textStart() == pos && line.lineNumber() > 0)
-      row = line.lineNumber() - 1;
-    else if (line.textStart() + line.textLength() == pos &&
-             line.lineNumber() + 1 < layout->lineCount() &&
-             layout->lineAt(line.lineNumber() + 1).textStart() == pos)
-      row = line.lineNumber();
-    if (row < 0 || row + 1 >= layout->lineCount())
-      return {};
-    const auto previous = layout->lineAt(row);
-    const int start = previous.textStart();
-    const int end = start + previous.textLength();
-    if (end != pos || end <= start || layout->lineAt(row + 1).textStart() != pos)
-      return {};
-    QTextCursor last(block);
-    last.setPosition(block.position() + end - 1);
-    QRect rect = surface.caret(last);
-    const qreal advance = previous.cursorToX(end) - previous.cursorToX(end - 1);
-    if (advance <= 0)
-      return {};
-    return QRect(qRound(surface.blockOrigin(block).x() + previous.cursorToX(end)), rect.top(), qMax(1, cursorWidth()), rect.height());
+    return surface.wrapEndCaretRect(cursor,cursorWidth());
   }
   QRect activeWrapCaretRect(const QTextCursor &cursor) const {
     if (upstreamCursorPosition < 0 || cursor.position() != upstreamCursorPosition ||
@@ -3607,7 +3557,7 @@ public:
           if (!readEmbedded) {
             readEmbedded = true;
             QTextDocument html;
-            html.setHtml(native->html());
+            Markdown::readHtml(html,native->html());
             for (auto line = html.begin(); line.isValid(); line = line.next())
               for (auto part = line.begin(); !part.atEnd(); ++part) {
                 const auto image = part.fragment();
@@ -3722,7 +3672,7 @@ public:
     return {};
   }
   static QString clipboardText(const QString &html) {
-    return EditHistory::textUnits(QTextDocumentFragment::fromHtml(html).toRawText(),
+    return EditHistory::textUnits(QTextDocumentFragment::fromHtml(Markdown::independentCells(html)).toRawText(),
                                   EditHistory::TextSpace::PlainClipboard);
   }
   QString htmlVisibleText(const QString &html) const {
@@ -4248,7 +4198,7 @@ public:
     QTextDocument fragment;
     fragment.setBaseUrl(clipboardBase(html, mime));
     if (hasImage) {
-      fragment.setHtml(html);
+      Markdown::readHtml(fragment,html);
       Markdown::flattenNestedTables(&fragment);
       normalizeWebLinks(fragment, !fragment.baseUrl().isLocalFile());
     }
@@ -4369,7 +4319,7 @@ public:
       if (!text.contains('<') && (html || !text.contains('|')))
         return true;
       if (html)
-        incoming.setHtml(text);
+        Markdown::readHtml(incoming,text);
       else
         Markdown::read(&incoming, RawCode::normalized(text));
       return acceptTableFragment(this, target, incoming);
@@ -4547,9 +4497,9 @@ public:
         static const QRegularExpression styles(
             R"rx(<style\b[^>]*>[\s\S]*?</style\s*>|(<[a-z][^<>]*?)\sstyle\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))rx",
             QRegularExpression::CaseInsensitiveOption);
-        fragment.setHtml(QString(html).replace(styles, "\\1"));
+        Markdown::readHtml(fragment,QString(html).replace(styles, "\\1"));
       } else {
-        fragment.setHtml(normalizeClipboardHtml(html));
+        Markdown::readHtml(fragment,normalizeClipboardHtml(html));
       }
       if (!acceptTableFragment(this, target, fragment))
         return;
@@ -5648,17 +5598,23 @@ public:
     else if (lineBreak)
       layoutTimer.start(0);
   }
-  QTextCharFormat inputFontFormat(bool western = true) const {
-    const auto f = inputFormat();
+  std::optional<MonoMetrics::Metrics> compositionGrid(const QTextCharFormat &f) const {
+    const auto block=textCursor().block();
+    const bool code=Markdown::code(block);
+    if (!code && (!f.fontFixedPitch() || f.isImageFormat())) return {};
+    const auto marker=QTextCursor(block).blockCharFormat();
+    const auto standard=Prose::Style::defaultPoints(document()) *
+                       guidanceHeadingScale(block.blockFormat().headingLevel());
+    const auto blockPoints=Prose::Style(marker).points(standard);
+    // Use logical points before applying this window's zoom. The fitted
+    // CJK face at the caret may have both a smaller size and extra spacing.
+    const auto points=Prose::Style(f).points(blockPoints);
+    const auto family=MonoMeta::family(f,MonoMeta::family(marker,codeFontFamily()));
+    return MonoMetrics::get(family,points*surface.displayZoom());
+  }
+  QTextCharFormat inputFontFormat(const QTextCharFormat &f,bool western) const {
     QTextCharFormat font;
-    if (f.boolProperty(MonoMeta::Cjk)) {
-      // A Latin composition after a Chinese character must not inherit its
-      // fallback family, smaller point size, or double-cell padding.
-      font.setFontFamilies({MonoMeta::family(f, codeFontFamily())});
-      font.setFontPointSize(f.doubleProperty(MonoMeta::BasePointSize) * surface.displayZoom());
-      font.setFontLetterSpacingType(QFont::AbsoluteSpacing);
-      font.setFontLetterSpacing(0);
-    } else if (!Markdown::code(textCursor().block()) && Markdown::supportsScriptFont(f)) {
+    if (Markdown::supportsScriptFont(f)) {
       if (FontMeta::hasQueue(f) || FontMeta::usesFallback(f)) {
         const auto fonts = ScriptFonts::defaults(document()->defaultFont()).forFormat(f);
         const auto families = fonts.families(western);
@@ -5668,8 +5624,13 @@ public:
     }
     return font;
   }
+  QTextCharFormat caretFontFormat() const {
+    const auto f=inputFormat();
+    const auto grid=compositionGrid(f);
+    return grid ? MonoMetrics::candidate({},*grid,f) : inputFontFormat(f,true);
+  }
   QFont inputMethodFont(const QFont &native) const override {
-    const auto format = inputFontFormat();
+    const auto format=caretFontFormat();
     return format.hasProperty(QTextFormat::FontFamilies) ? format.font().resolve(native) : native;
   }
   void updateRubyBoundary() {
@@ -5798,10 +5759,13 @@ public:
     const auto preeditText = event->preeditString();
     QList<QInputMethodEvent::Attribute> attrs;
     if (!preeditText.isEmpty()) {
-      const auto latin = inputFontFormat(true);
-      const auto primary = inputFontFormat(false);
-      if (!latin.isEmpty() || !primary.isEmpty()) {
-        const auto spans = EditorInput::preeditSpans(*event, attrs);
+      const auto base=inputFormat();
+      if (const auto grid=compositionGrid(base)) {
+        attrs=MonoMetrics::preedit(*event,*grid,base);
+      } else {
+        const auto latin = inputFontFormat(base,true);
+        const auto primary = inputFontFormat(base,false);
+        const auto spans = MonoMetrics::preeditSpans(*event, attrs);
         Formatting::scriptRuns(preeditText, 0, preeditText.size(), [&](int i, int j, bool western) {
           while (i < j) {
             auto format = spans.at(i);
@@ -6379,8 +6343,10 @@ public:
   void wheelEvent(QWheelEvent *event) override {
     if (codeScroll.scrollAt(*event))
       event->accept();
-    else
+    else {
+      const auto wheel=surface.wheelScope();
       QTextEdit::wheelEvent(event);
+    }
   }
   bool hitsTaskMarker(const QTextBlock &block, const QPoint &pos) const {
     if (isReadOnly() || !block.textList() ||
@@ -6396,35 +6362,8 @@ public:
                       ? pos.x() - first.left() : first.left() - pos.x();
     return x > 0 && x <= width && pos.y() >= marker.top() - 1 && pos.y() <= marker.bottom() + 1;
   }
-  // Qt's hit test falls off a wrapped line into the previous character when
-  // the pointer is in the blank margin to the right of the glyphs. Pull such
-  // clicks just inside the line's last glyph so the line-end cursor affinity
-  // is preserved.
   QPoint textHitPoint(const QPoint &pos) const {
-    if (pos.isNull())
-      return pos;
-    const auto hit = surface.hit(pos);
-    const auto block = hit.block();
-    if (!block.isValid() || !block.layout() || block.layout()->lineCount() < 1 ||
-        block.textDirection() == Qt::RightToLeft)
-      return pos;
-    const auto line = block.layout()->lineForTextPosition(hit.positionInBlock());
-    if (!line.isValid())
-      return pos;
-    const int lineStart = line.textStart();
-    const int lineEnd = lineStart + line.textLength();
-    if (lineEnd <= lineStart)
-      return pos;
-    const auto origin = surface.blockOrigin(block);
-    const auto top = origin.y() + line.y();
-    if (pos.y() < top || pos.y() >= top + line.height())
-      return pos;
-    const auto left = origin.x() + line.cursorToX(lineEnd - 1);
-    const auto right = origin.x() + line.cursorToX(lineEnd);
-    if (right <= left || pos.x() < right)
-      return pos;
-    const int target = qMax(qFloor(left) + 1, qCeil(right) - 1);
-    return QPoint(qMin(pos.x(), target), pos.y());
+    return surface.visualEdge(pos).point;
   }
   static QMouseEvent adjustedMouseEvent(const QMouseEvent &event, const QPoint &local) {
     const QPoint delta = local - event.position().toPoint();
@@ -6918,7 +6857,7 @@ public:
     if (!dy || surface.publishing() || changingWindow || resizing || reflowing)
       return;
     QScopedValueRollback<bool> guard(changingWindow, true);
-    if (!surface.seek(verticalScrollBar()->value()))
+    if (!surface.followTrack(dy))
       recoverWindow();
     viewport()->update();
   }

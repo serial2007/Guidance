@@ -196,7 +196,8 @@ int run(int argc,char**argv){
   select();
   for (auto *a:{left,center,right,fill,fit,findAction(&d,"尺寸")})
     req(a && !a->isEnabled(),"pure Markdown disables layout");
-  for (auto name:{"合并选中单元格","拆分合并的单元格","分页符","单元格底色…"})
+  for (auto name:{"合并选中单元格","拆分合并的单元格"}) req(!findAction(&d,name),name);
+  for (auto name:{"分页符","单元格底色…"})
     req(!findAction(&d,name)->isEnabled(),name);
   req(insertRight->isEnabled() && findAction(&d,"列居中")->isEnabled(),"keep Markdown table operations");
   const auto locked=grid();

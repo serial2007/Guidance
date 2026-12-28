@@ -49,6 +49,8 @@ inline QString write(QTextDocument *doc) {
       if ((LayoutMeta::paragraphFields(f) & LayoutMeta::After) && !f.bottomMargin())
         meta["noGap"] = true;
     }
+    if (f.hasProperty(BlockMeta::LegacyStyle))
+      meta["legacyStyle"] = f.stringProperty(BlockMeta::LegacyStyle);
     if (f.boolProperty(BlockMeta::LegacyEmpty))
       meta["legacyEmpty"] = true;
     if (f.boolProperty(BlockMeta::CollapsedEmpty))
@@ -420,7 +422,7 @@ inline bool read(QTextDocument *doc, const QString &html) {
       QJsonDocument::fromJson(
           QByteArray::fromBase64(html.mid(pos + 14).chopped(3).toLatin1()))
           .array();
-  doc->setHtml(html.left(pos));
+  Markdown::readHtml(*doc,html.left(pos));
   const auto tables = Markdown::tables(doc);
   for (auto *table : tables) {
     // Qt can copy the HTML root's implicit left alignment onto each
@@ -504,6 +506,8 @@ inline bool read(QTextDocument *doc, const QString &html) {
       f.setMarker(QTextBlockFormat::MarkerType(meta["task"].toInt()));
     if (meta["hardBreak"].toBool())
       f.setProperty(BlockMeta::HardBreak, true);
+    if (meta.contains("legacyStyle"))
+      f.setProperty(BlockMeta::LegacyStyle,meta["legacyStyle"].toString());
     if (meta["legacyEmpty"].toBool())
       f.setProperty(BlockMeta::LegacyEmpty, true);
     if (meta["collapsedEmpty"].toBool())
