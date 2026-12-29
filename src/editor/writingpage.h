@@ -1,4 +1,5 @@
 #pragma once
+#include "app/desktoplaunch.h"
 #include "document/document.h"
 #include "document/render.h"
 #include "document/edit.h"
@@ -5840,7 +5841,7 @@ public:
       ImageFiles::openWith(this, path);
     });
     menu.addAction("打开所在目录", this, [path] {
-      QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath()));
+      DesktopLaunch::open(QUrl::fromLocalFile(QFileInfo(path).absolutePath()));
     });
   }
   void contextMenuEvent(QContextMenuEvent *event) override {

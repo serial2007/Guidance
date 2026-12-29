@@ -594,10 +594,50 @@ static void imageSources(QApplication &app) {
         "other display size survives");
   check(images.forDisplay(1, 0, file, {}, {640, 480}).cacheKey() == original.cacheKey(),
         "enlargement shares the same decode");
-  images.retain([](int block) { return block == 1; });
+  images.retain([](int block, int) { return block == 1; });
   check(images.bytes() == original.sizeInBytes(), "visible duplicate keeps original");
-  images.retain([](int) { return false; });
+  images.retain([](int, int) { return false; });
   check(!images.bytes(), "last visible occurrence releases original");
+
+  // The budget applies even if all pictures share one visible paragraph.
+  // Keep their current reductions usable after the decoded pool fills.
+  QImage sheet(1600, 1024, QImage::Format_RGB32);
+  QList<QString> paths;
+  QList<qint64> keys;
+  for (int i = 0; i < 8; ++i) {
+    sheet.fill(QColor::fromHsv(i * 35, 255, 230));
+    const auto path = dir.filePath(QString::number(i) + ".png");
+    check(sheet.save(path), "contact sheet fixture");
+    paths.append(path);
+    auto tile = images.forDisplay(0, i, path, {}, {50, 32});
+    keys.append(tile.cacheKey());
+  }
+  check(images.bytes() <= 48 * 1024 * 1024, "bounded visible image cache");
+  for (int i = 0; i < paths.size(); ++i)
+    check(images.forDisplay(0, i, paths[i], {}, {50, 32}).cacheKey() == keys[i],
+          "decode pressure preserves displayed pixels");
+  images.clear();
+
+  int updates = 0;
+  images.requestRepaint([&](const QRegion &) { ++updates; });
+  bool pending = false;
+  images.forDisplay(0, 0, paths.first(), {}, {50, 32}, &pending);
+  check(pending, "interactive image miss queued");
+  images.clear();
+  check(QTest::qWaitFor([&] { return updates > 0; }) && !images.bytes(),
+        "stale decode cannot repopulate detached view");
+  auto settled = [&](QSize target) {
+    QImage result;
+    check(QTest::qWaitFor([&] {
+      result = images.forDisplay(0, 0, paths.last(), {}, target, &pending);
+      return !pending;
+    }), "background image reaches its requested size");
+    check(result.size() == target && result.pixelColor(0, 0) == sheet.pixelColor(0, 0),
+          "current image and target after background decode");
+  };
+  settled({50, 32});
+  settled({125, 80});
+  images.clear();
 
   QTextEdit edit;
   edit.resize(360, 240);

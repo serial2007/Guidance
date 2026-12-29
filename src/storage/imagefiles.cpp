@@ -1,14 +1,18 @@
 #include "storage/imagefiles.h"
+#include "app/desktoplaunch.h"
 #include "document/markdown.h"
 #include "document/render.h"
 #include <QPainter>
 #include <QImageReader>
+#include <QFutureWatcher>
+#include <QtConcurrent/QtConcurrentRun>
 #include <QFileInfo>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #include <shlobj.h>
 #elif defined(Q_OS_LINUX)
 #include <QtDBus>
+#include <sys/mman.h>
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
@@ -69,27 +73,57 @@ void accountDecodedPixels(qsizetype bytes, qsizetype budget) {
   Q_UNUSED(budget);
 #endif
 }
+// Large pixels are allocated on the decoder thread but usually freed by
+// the UI. Keep them out of the worker's long-lived malloc arena. An image
+// decoder that cannot reuse the buffer is free to replace it normally.
+QImage decodeImage(QImageReader &reader) {
+#ifdef Q_OS_LINUX
+  const auto size = reader.size();
+  const auto format = reader.imageFormat();
+  const auto pixels = qint64(size.width()) * size.height();
+  const auto limit = QImageReader::allocationLimit();
+  if (!size.isEmpty() && pixels >= 256*1024 && pixels <= 8*1024*1024 &&
+      (limit <= 0 || pixels * 4 <= (qint64(limit) << 20)) &&
+      (format == QImage::Format_RGB32 || format == QImage::Format_ARGB32 ||
+       format == QImage::Format_ARGB32_Premultiplied || format == QImage::Format_RGBA8888)) {
+    struct Pages {
+      void *address;
+      size_t bytes;
+      ~Pages() { if (address != MAP_FAILED) munmap(address, bytes); }
+    };
+    const size_t bytes = size_t(pixels) * 4;
+    auto pages = std::make_unique<Pages>();
+    pages->bytes = bytes;
+    pages->address = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (pages->address != MAP_FAILED) {
+      auto *data = static_cast<uchar *>(pages->address);
+      QImage image(data, size.width(), size.height(), format,
+                   [](void *p) { delete static_cast<Pages *>(p); }, pages.release());
+      if (!reader.read(&image)) return {};
+      return image;
+    }
+  }
+#endif
+  return reader.read();
+}
 } // namespace
 
-QImage Rendering::Render::Images::original(int block, const QString &file) {
-  const QFileInfo info(file);
-  const auto bytes = info.size();
-  const auto modified = info.lastModified().toMSecsSinceEpoch();
-  const auto changed = info.metadataChangeTime().toMSecsSinceEpoch();
-  auto found = originals.find(file);
-  if (found != originals.end()) {
-    if (found->bytes == bytes && found->modified == modified && found->changed == changed) {
-      found->blocks.insert(block);
-      return found->image;
+void Rendering::Render::Images::discard(const QString &file) {
+  decoded.remove(file);
+  encoded.remove(file);
+  sources.remove(file);
+}
+
+void Rendering::Render::Images::prune() {
+  for (auto it = sources.begin(); it != sources.end();) {
+    if (!it.value()->locations.isEmpty()) {
+      ++it;
+      continue;
     }
-    originals.erase(found);
+    decoded.remove(it.key());
+    encoded.remove(it.key());
+    it = sources.erase(it);
   }
-  auto image = QImageReader(file).read();
-  if (!image.isNull()) {
-    accountDecodedPixels(image.sizeInBytes(), scaled.maxCost() * 1024);
-    originals.insert(file, Original{bytes, modified, changed, image, {block}});
-  }
-  return image;
 }
 
 void Rendering::Render::Images::revalidate(const QTextDocument &doc) {
@@ -97,11 +131,11 @@ void Rendering::Render::Images::revalidate(const QTextDocument &doc) {
   // Check only previously drawn image rows. A native zoom can also advance
   // the document revision, so keep the originals still in use.
   scaled.clear();
-  if (originals.isEmpty()) return;
+  if (sources.isEmpty()) return;
   QSet<int> rows;
-  for (auto &source : originals) {
-    rows.unite(source.blocks);
-    source.blocks.clear();
+  for (const auto &source : std::as_const(sources)) {
+    for (const auto &key : std::as_const(source->locations)) rows.insert(key.first);
+    source->locations.clear();
   }
   for (int number : std::as_const(rows)) {
     const auto block = doc.findBlockByNumber(number);
@@ -110,32 +144,173 @@ void Rendering::Render::Images::revalidate(const QTextDocument &doc) {
       const auto format = it.fragment().charFormat();
       if (!format.isImageFormat() || FormulaMeta::isFormula(format)) continue;
       const auto path = doc.baseUrl().resolved(QUrl(format.toImageFormat().name())).toLocalFile();
-      auto found = originals.find(path);
-      if (found != originals.end()) found->blocks.insert(number);
+      auto found = sources.find(path);
+      if (found == sources.end()) continue;
+      const auto fragment = it.fragment();
+      const int offset = fragment.position() - block.position();
+      for (int i = 0; i < fragment.length(); ++i)
+        found.value()->locations.insert({number, offset + i});
     }
   }
-  originals.removeIf([](auto it) { return it.value().blocks.isEmpty(); });
+  prune();
+}
+
+Rendering::Render::Images::Result Rendering::Render::Images::render(
+    const QString &file, QSize target, QImage original, QByteArray bytes) {
+  Result result;
+  if (original.isNull() && !file.isEmpty()) {
+    if (bytes.isEmpty()) {
+      QFile input(file);
+      if (!input.open(QIODevice::ReadOnly)) return {};
+      if (input.size() > 8 * 1024 * 1024) {
+        QImageReader reader(&input);
+        original = decodeImage(reader);
+      } else {
+        bytes = input.readAll();
+        result.encoded = bytes;
+      }
+    }
+    if (!bytes.isEmpty()) {
+      QBuffer input(&bytes);
+      input.open(QIODevice::ReadOnly);
+      QImageReader reader(&input);
+      original = decodeImage(reader);
+    }
+    result.original = original;
+  }
+  if (Render::downsample(target.width(), target.height(), original.width(), original.height()))
+    result.display = original.scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+  if (result.display.isNull()) result.display = original;
+  return result;
+}
+
+void Rendering::Render::Images::store(const QString &file, const std::shared_ptr<Source> &source,
+                                      Slot key, qint64 embeddedKey, const Result &result) {
+  if (!result.original.isNull()) {
+    const auto cost = kib(result.original.sizeInBytes());
+    accountDecodedPixels(result.original.sizeInBytes(), scaled.maxCost() * 1024);
+    // Do not rotate an over-budget working set through the full-resolution
+    // cache on every paint. The encoded source is sufficient for cold slots.
+    if (cost <= decoded.maxCost() - decoded.totalCost()) {
+      encoded.remove(file);
+      decoded.insert(file, new QImage(result.original), cost);
+    } else if (!result.encoded.isEmpty() && kib(result.encoded.size()) <= encoded.maxCost()) {
+      encoded.insert(file, new QByteArray(result.encoded), kib(result.encoded.size()));
+    }
+  }
+  const auto &image = result.display;
+  if (image.isNull()) return;
+  const auto cost = kib(image.sizeInBytes());
+  scaled.remove(key);
+  const auto *native = decoded.object(file);
+  if (cost <= scaled.maxCost() - scaled.totalCost() - reserved && image.cacheKey() != embeddedKey &&
+      (!native || native->cacheKey() != image.cacheKey()))
+    scaled.insert(key, new Display{embeddedKey, source, image}, cost);
+}
+
+void Rendering::Render::Images::request(const QString &file, const std::shared_ptr<Source> &source,
+                                        Slot key, QSize target, const QImage &original,
+                                        const QByteArray &bytes, qsizetype cost) {
+  if (source->busy || running >= jobs) return;
+  source->busy = true;
+  ++running;
+  reserved += cost;
+  if (!receiver) receiver = std::make_unique<QObject>();
+  auto *watch = new QFutureWatcher<Result>(receiver.get());
+  std::weak_ptr<Source> ticket = source;
+  QObject::connect(watch, &QFutureWatcher<Result>::finished, receiver.get(),
+      [this, watch, file, key, ticket, cost] {
+    --running;
+    reserved -= cost;
+    watch->deleteLater();
+    const auto owner = ticket.lock();
+    if (owner) {
+      owner->busy = false;
+      const auto result = watch->result();
+      owner->failed = result.display.isNull();
+      if (owner->locations.contains(key)) {
+        store(file, owner, key, 0, result);
+        // Some decoders produce 64-bit pixels. Never queue the same
+        // result indefinitely if it exceeded the estimated reservation.
+        if (!scaled.contains(key)) owner->failed = true;
+      }
+    }
+    // A completed or cancelled job opens a slot for the current frame.
+    // It never draws or restores the frame that issued the request.
+    repaint(std::exchange(damage, QRegion{}));
+  });
+  // A small, dedicated pool keeps decoder allocations on the same
+  // workers, rather than spreading large arenas across the global pool.
+  static struct Decoder : QThreadPool {
+    Decoder() { setMaxThreadCount(1); }
+  } pool;
+  watch->setFuture(QtConcurrent::run(static_cast<QThreadPool *>(&pool), [file, target, original, bytes, ticket] {
+    if (ticket.expired()) return Result{};
+    return render(file, target, original, bytes);
+  }));
 }
 
 QImage Rendering::Render::Images::forDisplay(int block, int offset, const QString &file,
-                                            const QImage &embedded, QSize target) {
-  const auto key = qMakePair(block, offset);
-  const auto source = file.isEmpty() ? embedded : original(block, file);
-  if (const auto *cached = scaled.object(key)) {
-    if (cached->originalKey == source.cacheKey() && cached->image.size() == target)
-      return cached->image;
+                                            const QImage &embedded, QSize target, bool *pending) {
+  const Slot key(block, offset);
+  if (pending) *pending = false;
+  std::shared_ptr<Source> source;
+  if (!file.isEmpty()) {
+    const QFileInfo info(file);
+    const auto bytes = info.size();
+    const auto modified = info.lastModified().toMSecsSinceEpoch();
+    const auto changed = info.metadataChangeTime().toMSecsSinceEpoch();
+    source = sources.value(file);
+    if (!source || source->bytes != bytes || source->modified != modified || source->changed != changed) {
+      if (source) discard(file);
+      source = std::make_shared<Source>(Source{bytes, modified, changed, {}});
+      sources.insert(file, source);
+    }
+    source->locations.insert(key);
+  } else if (embedded.isNull()) {
     scaled.remove(key);
+    return {};
   }
-  // Never resample a previous reduction. Native and enlarged draws use
-  // the original directly so they need no second allocation.
-  if (!Render::downsample(target.width(), target.height(), source.width(), source.height()))
-    return source;
-  auto image = source.scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-  if (image.isNull()) return source;
-  const auto cost = (image.sizeInBytes() + 1023) / 1024;
-  if (cost <= scaled.maxCost())
-    scaled.insert(key, new Display{source.cacheKey(), image}, cost);
-  return image;
+  const auto embeddedKey = embedded.cacheKey();
+  QImage preview;
+  if (const auto *cached = scaled.object(key)) {
+    if (cached->source.lock() == source && cached->embeddedKey == embeddedKey) {
+      if (cached->image.size() == target) return cached->image;
+      preview = cached->image;
+    } else {
+      scaled.remove(key);
+    }
+  }
+  const auto *native = decoded.object(file);
+  const auto original = native ? *native : embedded;
+  if (!original.isNull() && !Render::downsample(target.width(), target.height(),
+                                                original.width(), original.height())) {
+    scaled.remove(key);
+    return original;
+  }
+  const auto *data = encoded.object(file);
+  const QByteArray bytes = data ? *data : QByteArray();
+  // Reserve the replacement before queueing it. If the visible working
+  // set exceeds the budget, a transient draw cannot evict another visible
+  // thumbnail and trigger a self-sustaining decode/repaint loop.
+  if (source && pending && repaint && !source->failed && !target.isEmpty()) {
+    const auto size = original.isNull() ? dimensions(file) : original.size();
+    const bool reduce = Render::downsample(target.width(), target.height(), size.width(), size.height());
+    // At native size (or enlarged), the original is itself the final
+    // drawable. It must be available on the first paint, even during a pan.
+    const qint64 count = qint64(target.width()) * target.height();
+    const auto available = scaled.maxCost() - scaled.totalCost() - reserved + kib(preview.sizeInBytes());
+    if (reduce && qint64(size.width()) * size.height() > 64 * 1024 &&
+        count > 0 && count <= available * 256) {
+      *pending = true;
+      request(file, source, key, target, original, bytes,
+              qMax<qsizetype>(0, kib(count * 4) - kib(preview.sizeInBytes())));
+      return preview.isNull() ? original : preview;
+    }
+  }
+  auto result = render(file, target, original, bytes);
+  store(file, source, key, embeddedKey, result);
+  return result.display;
 }
 
 QSizeF DocumentImages::size(const QTextDocument *doc, const QTextImageFormat &image, QSizeF authored) {
@@ -154,6 +329,8 @@ QSizeF DocumentImages::size(const QTextDocument *doc, const QTextImageFormat &im
 QSizeF DocumentImages::intrinsicSize(QTextDocument *doc, int pos, const QTextFormat &format) {
   const auto image = format.toImageFormat();
   if (!FormulaMeta::isFormula(image)) {
+    const QSizeF declared(image.width(), image.height());
+    if (!declared.isEmpty()) return declared;
     const auto file = Images::localFile(doc->baseUrl(), QUrl(image.name()));
     if (!file.isEmpty()) {
       const auto extent = size(doc, image, {image.width(), image.height()});
@@ -178,8 +355,20 @@ void DocumentImages::drawObject(QPainter *p, const QRectF &rect, QTextDocument *
                                        : QImage();
   Images transient;
   const auto block = doc->findBlock(pos);
+  // Explicit image, print and export painters require complete pixels
+  // on return, even if invoked through the same layout as the viewport.
+  const bool interactive = screen && dynamic_cast<QWidget *>(p->device());
+  bool pending = false;
   const auto image = (screen ? *screen : transient).forDisplay(
-      firstBlock + block.blockNumber(), pos - block.position(), file, embedded, target);
+      firstBlock + block.blockNumber(), pos - block.position(), file, embedded, target,
+      interactive ? &pending : nullptr);
+  if (pending) {
+    // QWidget::update consumes logical coordinates. Keep the document
+    // translation and canvas alignment, but exclude backing-store DPR.
+    // Include the whole destination even when painting a narrow strip.
+    screen->awaiting(p->worldTransform().mapRect(rect).toAlignedRect());
+    if (image.isNull()) return;
+  }
   p->save();
   p->setRenderHint(QPainter::SmoothPixmapTransform, target != image.size());
   if (image.isNull()) native->drawObject(p, rect, doc, pos, format);
@@ -230,8 +419,7 @@ void ImageFiles::openDefault(const QString &path) {
 #ifdef Q_OS_LINUX
   // Qt can route local files through a portal that prompts even when a
   // MIME default exists. Let the desktop resolve its own current default.
-  const auto opener = QStandardPaths::findExecutable("xdg-open");
-  if (!opener.isEmpty() && QProcess::startDetached(opener, {QFileInfo(path).absoluteFilePath()}))
+  if (DesktopLaunch::start(QStringLiteral("xdg-open"), {QFileInfo(path).absoluteFilePath()}))
     return;
 #endif
   QDesktopServices::openUrl(QUrl::fromLocalFile(path));
@@ -245,7 +433,7 @@ void ImageFiles::chooseProgram(QWidget *parent, const QString &path) {
 #endif
   const auto program = QFileDialog::getOpenFileName(parent, "选择程序", {}, filter);
   if (!program.isEmpty() &&
-      !QProcess::startDetached(program, {QDir::toNativeSeparators(path)}))
+      !DesktopLaunch::start(program, {QDir::toNativeSeparators(path)}))
     QMessageBox::warning(parent, "打开方式", "无法启动所选程序。");
 }
 

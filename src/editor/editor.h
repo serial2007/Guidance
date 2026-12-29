@@ -1,4 +1,5 @@
 #pragma once
+#include "app/desktoplaunch.h"
 #include "editor/choicebox.h"
 #include <future>
 #include "editor/documentprogress.h"
@@ -4902,7 +4903,7 @@ private:
       const auto folder = file.isDir() ? file.absoluteFilePath() : file.absolutePath();
       menu.addAction("打开所在文件夹", &menu, [this, folder, url] {
         if (!office->canOpenDocument || office->canOpenDocument(url.toLocalFile()))
-          QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
+          DesktopLaunch::open(QUrl::fromLocalFile(folder));
       })->setEnabled(QFileInfo(folder).isDir());
     }
     menu.addAction("复制超链接", &menu, [href] { QApplication::clipboard()->setText(href); });

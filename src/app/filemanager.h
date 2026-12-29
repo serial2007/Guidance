@@ -1,4 +1,5 @@
 #pragma once
+#include "app/desktoplaunch.h"
 #include <QDesktopServices>
 #include <QDir>
 #include <QMenu>
@@ -19,7 +20,7 @@ inline void reveal(QWidget *parent, const QString &path) {
     return;
   }
   const auto openParent = [parent, directory = target.absolutePath()] {
-    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(directory)))
+    if (!DesktopLaunch::open(QUrl::fromLocalFile(directory)))
       QMessageBox::warning(parent, "打开所在文件夹", "无法打开目录：\n" + QDir::toNativeSeparators(directory));
   };
 #ifdef Q_OS_WIN

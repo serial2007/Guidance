@@ -1309,16 +1309,8 @@ class NotebookWindow : public QMainWindow {
 #ifdef Q_OS_WIN
     if (openPdfPage(url))
       return;
-#elif defined(Q_OS_LINUX)
-    // Use the desktop MIME default and preserve URL fragments such as #page=3.
-    if (url.isLocalFile()) {
-      const auto target = url.hasFragment() || url.hasQuery() ? url.toString(QUrl::FullyEncoded)
-                                                             : url.toLocalFile();
-      if (QProcess::startDetached("gio", {"open", target}))
-        return;
-    }
 #endif
-    if (!QDesktopServices::openUrl(url))
+    if (!DesktopLaunch::open(url))
       QMessageBox::warning(this, "打开失败", "无法打开链接：\n" + url.toDisplayString());
   }
   bool readMarkdownFile(const QString &filePath, bool silent = false) {

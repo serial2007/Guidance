@@ -385,11 +385,19 @@ public:
   QFont displayFont() const { return paint.defaultFont(); }
   QTextCharFormat formatAt(int pos) const {
     if (pos < start || pos > start+limit) return {};
-    QTextCursor c(paint.begin());
-    c.setPosition(pos-start);
-    if (!c.atBlockEnd())
-      c.setPosition(c.position()+1, QTextCursor::KeepAnchor);
-    return c.charFormat();
+    // resizeInlineObject can call this while Qt is shaping the host
+    // line. Constructing/moving a cursor here requests its x coordinate
+    // and recursively shapes all neighbouring objects in the projection.
+    const int local = pos - start;
+    const auto block = paint.findBlock(local);
+    if (!block.isValid()) return {};
+    if (block.length() == 1) return block.charFormat();
+    const int unit = qMin(local, block.position() + block.length() - 2);
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+      const auto fragment = it.fragment();
+      if (fragment.contains(unit)) return fragment.charFormat();
+    }
+    return {};
   }
   qreal height() const { return advance; }
   qreal width() const { return paint.documentLayout()->documentSize().width(); }

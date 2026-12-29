@@ -4,8 +4,11 @@
 #include <initializer_list>
 #include <QCache>
 #include <QImage>
+#include <QRegion>
 #include <QHash>
 #include <QSet>
+#include <memory>
+#include <functional>
 
 namespace Rendering {
 // An owning, implicitly shared value. Renderers receive no editor handle,
@@ -18,19 +21,45 @@ public:
   // copy is specific to an occurrence. Embedded originals already belong
   // to the document and need no second owner here.
   class Images final {
-    struct Original {
+    using Slot = QPair<int, int>;
+    struct Source {
       qint64 bytes, modified, changed;
-      QImage image;
-      QSet<int> blocks;
+      QSet<Slot> locations;
+      bool busy = false, failed = false;
     };
     struct Display {
-      qint64 originalKey;
+      qint64 embeddedKey;
+      std::weak_ptr<Source> source;
       QImage image;
     };
-    QHash<QString, Original> originals;
-    QCache<QPair<int, int>, Display> scaled{16 * 1024}; // KiB
-    QImage original(int block, const QString &file);
+    struct Result {
+      QByteArray encoded;
+      QImage original, display;
+    };
+    // Large contact sheets must not pin every full-resolution bitmap.
+    // A compressed original survives eviction of its decoded pixels, so
+    // re-sampling never uses the previous reduction as its input.
+    QHash<QString, std::shared_ptr<Source>> sources;
+    QCache<QString, QByteArray> encoded{8 * 1024};
+    QCache<QString, QImage> decoded{32 * 1024};
+    QCache<Slot, Display> scaled{16 * 1024};
+    std::unique_ptr<QObject> receiver;
+    QRegion damage;
+    std::function<void(const QRegion &)> repaint;
+    int running = 0;
+    qsizetype reserved = 0;
+    static constexpr int jobs = 2;
+    static constexpr qsizetype kib(qsizetype bytes) { return (bytes + 1023) / 1024; }
+    static Result render(const QString &file, QSize target, QImage original, QByteArray bytes);
+    void store(const QString &file, const std::shared_ptr<Source> &source,
+               Slot key, qint64 embeddedKey, const Result &result);
+    void request(const QString &file, const std::shared_ptr<Source> &source, Slot key,
+                 QSize target, const QImage &original, const QByteArray &bytes, qsizetype cost);
+    void discard(const QString &file);
+    void prune();
   public:
+    void requestRepaint(std::function<void(const QRegion &)> update) { repaint = std::move(update); }
+    void awaiting(const QRect &area) { damage |= area; }
     static QString localFile(const QUrl &base, const QUrl &name);
     static QSizeF dimensions(const QString &file);
     static QSizeF resolve(QSizeF authored, QSizeF natural) {
@@ -41,23 +70,24 @@ public:
         return {authored.height() * natural.width() / natural.height(), authored.height()};
       return natural;
     }
-    QImage forDisplay(int block, int offset, const QString &file, const QImage &embedded, QSize target);
+    QImage forDisplay(int block, int offset, const QString &file, const QImage &embedded, QSize target,
+                      bool *pending = nullptr);
     void revalidate(const QTextDocument &doc);
     template<class Visible> void retain(Visible visible) {
       for (const auto &key : scaled.keys())
-        if (!visible(key.first)) scaled.remove(key);
-      originals.removeIf([&](auto it) {
-        auto &blocks = it.value().blocks;
-        blocks.removeIf([&](int block) { return !visible(block); });
-        return blocks.isEmpty();
-      });
+        if (!visible(key.first, key.second)) scaled.remove(key);
+      for (const auto &source : std::as_const(sources))
+        source->locations.removeIf([&](Slot key) { return !visible(key.first, key.second); });
+      prune();
     }
-    void clear() { scaled.clear(); originals.clear(); }
-    qsizetype bytes() const {
-      qsizetype total = scaled.totalCost() * 1024;
-      for (const auto &source : originals) total += source.image.sizeInBytes();
-      return total;
+    void clear() {
+      damage = {};
+      scaled.clear();
+      decoded.clear();
+      encoded.clear();
+      sources.clear();
     }
+    qsizetype bytes() const { return (decoded.totalCost() + scaled.totalCost()) * 1024; }
   };
   struct Object {
     int position, length;

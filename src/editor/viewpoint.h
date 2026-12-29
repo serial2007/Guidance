@@ -294,7 +294,13 @@ private:
   }
 
 public:
-  explicit Viewpoint(const QTextEdit &view) : body(&view) { observe(view); }
+  explicit Viewpoint(const QTextEdit &view) : body(&view) {
+    observe(view);
+    pixels.requestRepaint([this](const QRegion &damage) {
+      if (body && body->viewport()->isVisible() && !damage.isEmpty())
+        body->viewport()->update(damage);
+    });
+  }
   explicit Viewpoint(const QPlainTextEdit &view, std::function<QPointF(const QTextBlock &)> origin,
                      std::function<void(int)> syncTop = {},
                      std::function<QTextCursor(QPoint)> hit = {},
@@ -1511,7 +1517,21 @@ public:
       collectBodyRows(next);
     const Frame frame(std::make_shared<const Frame::Data>(std::move(next)));
     if (ticket == serial && matches(frame)) {
-      pixels.retain([&](int block) { return frame.row(block); });
+      // Only inspect the published visual line. Asking for cursor x
+      // positions would reshape the entire line for every inline object.
+      pixels.retain([&](int block, int position) {
+        const auto *row = frame.row(block);
+        if (!row) return false;
+        const auto b = document()->findBlockByNumber(block);
+        if (!b.isValid() || position >= b.length() - 1) return false;
+        const auto *layout = b.layout();
+        if (layout->preeditAreaPosition() >= 0 && position >= layout->preeditAreaPosition())
+          position += layout->preeditAreaText().size();
+        const auto line = layout->lineForTextPosition(position);
+        if (!line.isValid()) return true;
+        const auto top = row->origin.y() + line.y();
+        return top <= frame.clip().bottom() && top + line.height() >= frame.clip().top();
+      });
       resident.emplace(frame);
     }
     return frame;
