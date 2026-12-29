@@ -21,29 +21,35 @@ static_assert(!std::is_constructible_v<Encoded, QByteArray>);
 
 class Version final {
   friend class Edit;
-  QString source, cache;
+  SessionCache::Text source, cache;
   SourceFormat::PieceText spelling;
   Version(const QString &text, const QString &rich, const SourceFormat::PieceText &pieces)
       : source(text), cache(rich), spelling(pieces) { Q_ASSERT(spelling.size() == text.size()); }
   Version(const QString &text, const QString &rich)
-      : source(SourceFormat::ownedText(text)), cache(SourceFormat::ownedText(rich)), spelling(source) {}
+      : source(SourceFormat::ownedText(text)), cache(SourceFormat::ownedText(rich)), spelling(source.get()) {}
 public:
-  const QString &text() const { return source; }
-  const QString &rich() const { return cache; }
+  const QString &text() const { return source.get(); }
+  const QString &rich() const { return cache.get(); }
+  void measure(SessionCache::Usage &usage) const {
+    source.measure(usage);
+    cache.measure(usage);
+    spelling.measure(usage);
+  }
+  void park(SessionCache::Writer &writer) { source.park(writer); cache.park(writer); spelling.park(writer); }
 
   [[nodiscard]] std::optional<Encoded> encode(QStringConverter::Encoding encoding, bool bom,
                                                 const QByteArray *original = nullptr) const {
     if (original) {
       QStringDecoder decoder(encoding, QStringConverter::Flag::Stateless);
       const QString decoded = decoder.decode(*original);
-      if (!decoder.hasError() && decoded == source)
+      if (!decoder.hasError() && decoded == text())
         return Encoded(*original);
     }
     auto flags = QStringConverter::Flags(QStringConverter::Flag::Stateless);
     if (bom && encoding != QStringConverter::Utf8)
       flags |= QStringConverter::Flag::WriteBom;
     QStringEncoder encoder(encoding, flags);
-    QByteArray bytes = encoder.encode(source);
+    QByteArray bytes = encoder.encode(text());
     if (encoder.hasError())
       return {};
     if (bom && encoding == QStringConverter::Utf8)

@@ -394,8 +394,11 @@ public:
     inserting = create;
     // Re-entering a just-committed formula must leave its original pixels
     // and the draft anchor unchanged until this edit closes.
-    if (!create && Formula::pending(cursor.document(), text, display))
-      cursor.document()->setProperty("guidanceFormulaDraft", Formula::renderKey(text, display));
+    if (!create) {
+      const auto tex = FormulaMeta::typeset(cursor.charFormat());
+      if (Formula::pending(cursor.document(), tex, display))
+        cursor.document()->setProperty("guidanceFormulaDraft", Formula::renderKey(tex, display));
+    }
     auto anchor = target;
     anchor.setPosition(target.selectionStart());
     const auto rect = page->viewpoint().caret(anchor);

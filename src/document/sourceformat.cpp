@@ -1,4 +1,7 @@
 #include "document/sourceformat.h"
+#include <QDataStream>
+#include <QCache>
+#include <QMutex>
 #include "document/htmlentities.h"
 #include "document/textdiff.h"
 #include "document/fenceboundary.h"
@@ -92,9 +95,110 @@ void Origins::reset(const QString &source, const QString &html) {
 struct OriginRuns::Page {
   // Branches have children and no text, leaves have no children.
   QVector<Tree> children;
+  // Only cold leaves enter the cache. QCache evicts least recently used
+  // entries by byte cost. Returning a shared vector pins its storage for
+  // the caller even if another thread evicts the same leaf in the meantime.
+  struct Cold {
+    int count;
+    SessionCache::Slice records;
+    std::shared_ptr<const SessionCache::File> file;
+    // description() exposes a stable writeback pointer for the lifetime
+    // of the root. Keep those immutable, usually tiny annotations anchored.
+    QVector<std::shared_ptr<const Writeback>> notes;
+    struct Pool {
+      QMutex mutex;
+      QCache<const Cold *, QVector<Piece>> pages{SessionCache::leafBudget};
+    };
+    static Pool &pool() {
+      static Pool cache;
+      return cache;
+    }
+    ~Cold() {
+      auto &cache = pool();
+      QMutexLocker lock(&cache.mutex);
+      cache.pages.remove(this);
+    }
+    QVector<Piece> read() const {
+      auto &cache = pool();
+      {
+        QMutexLocker lock(&cache.mutex);
+        if (const auto *rows = cache.pages.object(this)) return *rows;
+      }
+      QDataStream in(file->view(records));
+      QVector<Piece> rows(count);
+      qsizetype cost = count*sizeof(Piece);
+      for (int i = 0; i < count; ++i) {
+        auto &item = rows[i];
+        SessionCache::Slice span;
+        in >> item.start >> item.original >> item.length >> item.bufferStart >> span.offset >> span.bytes;
+        item.buffer = file->text(span);
+        item.writing = notes.value(i);
+        cost += item.buffer.size()*2;
+      }
+      QMutexLocker lock(&cache.mutex);
+      if (cost <= cache.pages.maxCost())
+        cache.pages.insert(this, new QVector<Piece>(rows), cost);
+      return rows;
+    }
+  };
+  std::shared_ptr<Cold> cold;
   QVector<Piece> entries;
+  bool archived = false;
+  QVector<Piece> rows() const { return cold ? cold->read() : entries; }
   int height = 0, first = 0, end = 0, units = 0, originals = 0;
 };
+
+void OriginRuns::measure(SessionCache::Usage &usage) const {
+  auto visit = [&](auto &self, const Tree &edge) -> void {
+    const auto *page = edge.node.get();
+    if (!page || page->archived || !usage.first(page)) return;
+    usage.bytes += sizeof(Page) + page->children.size()*sizeof(Tree) + page->entries.size()*sizeof(Piece);
+    for (const auto &item : page->entries) {
+      usage.add(item.buffer);
+      if (item.writing) usage.add(item.writing->source);
+    }
+    for (const auto &child : page->children) self(self,child);
+  };
+  visit(visit,root);
+}
+
+void OriginRuns::park(SessionCache::Writer &writer) {
+  auto freeze = [&](auto &self, Tree &edge) -> void {
+    const auto &old = edge.node;
+    if (!old || old->archived) return;
+    const auto found = writer.pages.constFind(old.get());
+    if (found != writer.pages.cend()) {
+      edge.node = std::static_pointer_cast<const Page>(*found);
+      return;
+    }
+    auto page = std::make_shared<Page>(*old);
+    page->archived = true;
+    writer.pages.insert(old.get(), page);
+    if (old->height) {
+      for (auto &child : page->children) self(self, child);
+    } else {
+      const auto &entries = old->rows();
+      QByteArray bytes;
+      QDataStream out(&bytes, QIODevice::WriteOnly);
+      page->cold = std::make_shared<Page::Cold>();
+      for (int i = 0; i < entries.size(); ++i) {
+        const auto &item = entries.at(i);
+        const auto span = writer.put(item.buffer);
+        out << item.start << item.original << item.length << item.bufferStart << span.offset << span.bytes;
+        if (item.writing) {
+          page->cold->notes.resize(entries.size());
+          page->cold->notes[i] = item.writing;
+        }
+      }
+      page->cold->count = int(entries.size());
+      page->cold->records = writer.put(bytes);
+      page->cold->file = writer.backing();
+      page->entries = {};
+    }
+    edge.node = std::move(page);
+  };
+  freeze(freeze, root);
+}
 
 void OriginRuns::Piece::slice(int skip, int count) {
   Q_ASSERT(skip >= 0 && count > 0 && skip <= length-count);
@@ -116,7 +220,7 @@ void OriginRuns::Piece::slice(int skip, int count) {
 int OriginRuns::Tree::first() const { return node->first+shift; }
 int OriginRuns::Tree::end() const { return node->end+shift; }
 int OriginRuns::Tree::count() const {
-  return int(node->height ? node->children.size() : node->entries.size());
+  return node->height ? int(node->children.size()) : node->cold ? node->cold->count : int(node->entries.size());
 }
 OriginRuns::Tree OriginRuns::Tree::child(int index) const {
   auto next = node->children.at(index);
@@ -124,7 +228,7 @@ OriginRuns::Tree OriginRuns::Tree::child(int index) const {
   return next;
 }
 OriginRuns::Piece OriginRuns::Tree::piece(int index) const {
-  auto item = node->entries.at(index);
+  auto item = node->cold ? node->cold->read().at(index) : node->entries.at(index);
   item.start += shift;
   return item;
 }
@@ -132,9 +236,11 @@ OriginRuns::Piece OriginRuns::Tree::piece(int index) const {
 // legacy format maps can have holes. Complete versions have none.
 int OriginRuns::Tree::lower(int pos) const {
   int a = 0, b = count();
+  const auto pinned = node->cold ? node->cold->read() : QVector<Piece>{};
+  const auto &rows = node->cold ? pinned : node->entries;
   while (a < b) {
     const int i = a+(b-a)/2;
-    const int past = node->height ? node->children.at(i).end() : node->entries.at(i).end();
+    const int past = node->height ? node->children.at(i).end() : rows.at(i).end();
     if (past+shift <= pos) a = i+1;
     else b = i;
   }
@@ -506,7 +612,7 @@ void OriginRuns::Iterator::advance() {
   }
 }
 
-PieceText::PieceText(QString text) : basis(ownedText(std::move(text))), length(int(basis.size())) {
+PieceText::PieceText(QString text) : basis(ownedText(std::move(text))), length(int(basis.get().size())) {
   pieces = {{0, 0, length}};
 }
 bool PieceText::boundary(int at) const {
@@ -514,7 +620,7 @@ bool PieceText::boundary(int at) const {
   auto unit = [&](int i) -> QChar {
     const auto r = OriginRuns::lookup(pieces.root, i);
     Q_ASSERT(r);
-    return (r->retained() ? basis : r->buffer).at(r->offset() + i-r->start);
+    return (r->retained() ? basis.get() : r->buffer).at(r->offset() + i-r->start);
   };
   const auto a = unit(at-1);
   if (a.isHighSurrogate()) return !unit(at).isLowSurrogate();
@@ -526,7 +632,7 @@ std::optional<QString> PieceText::text(int first, int size) const {
   QString result;
   result.reserve(size);
   const int end = first+size;
-  if (!OriginRuns::read(pieces.root, first, end, result, &basis) || first != end) return {};
+  if (!OriginRuns::read(pieces.root, first, end, result, &basis.get()) || first != end) return {};
   return result;
 }
 bool PieceText::replace(int at, int removed, QString value) {

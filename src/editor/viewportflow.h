@@ -252,7 +252,9 @@ class FlowLeaf final {
             QImage clear(1, 1, QImage::Format_ARGB32_Premultiplied);
             clear.fill(Qt::transparent);
             paint.addResource(QTextDocument::ImageResource, url, clear);
-          } else {
+          } else if (Render::Images::localFile(doc->baseUrl(), url).isEmpty()) {
+            // Embedded/remote resources need their document owner. A local
+            // file needs only its URL and the scalar size until painting.
             const auto resource = doc->resource(QTextDocument::ImageResource, url);
             if (resource.isValid())
               paint.addResource(QTextDocument::ImageResource, url, resource);
@@ -505,7 +507,8 @@ public:
     return start + p;
   }
   void draw(QPainter *p, const QPalette &palette, QPointF at, const QRectF &clip,
-            const QList<QAbstractTextDocumentLayout::Selection> &ranges, int cursor) const {
+            const QList<QAbstractTextDocumentLayout::Selection> &ranges, int cursor,
+            Render::Images *images) const {
     QAbstractTextDocumentLayout::PaintContext context;
     const auto offset = at - QPointF(0, origin);
     context.palette = palette;
@@ -538,7 +541,8 @@ public:
     p->save();
     p->setClipRect(band, Qt::IntersectClip);
     p->translate(offset);
-    paint.documentLayout()->draw(p, context);
+    DocumentImages::paintWith(&paint, images, [&] { paint.documentLayout()->draw(p, context); },
+                              range.first-prefix);
     p->restore();
   }
 };
@@ -685,7 +689,7 @@ public:
     if (a == z) {
       tree.forget(a);
     } else {
-      tree.invalidate(qMax(1., width-2*style.side), zoom);
+      tree.invalidate(qMax(1., width-2*style.side), zoom, style.fitImages);
       cache.eachReady([&](int i, const auto &leaf) {
         tree.correct(i, leaf->height(), tree.generation());
       });
@@ -760,10 +764,10 @@ public:
       source = doc;
       revision = doc->revision();
       if (LayoutTrace::current) ++LayoutTrace::current->partitions;
-      tree.reset(partition(doc, ZoomMeta::factor(doc)), column, zoom);
+      tree.reset(partition(doc, ZoomMeta::factor(doc)), column, zoom, style.fitImages);
     } else {
       if (widthOnly) tree.resize(column);
-      else tree.invalidate(column, zoom);
+      else tree.invalidate(column, zoom, style.fitImages);
     }
   }
   bool current() const { return source && revision == source->revision(); }
@@ -789,7 +793,31 @@ public:
   // The position is in the logical document. It pins the same visual line
   // even when a new width moves that character to a different wrap.
   enum class Placement { Preserve, Scroll };
-  bool cover(int position, qreal screenY, Band viewport, Placement placement = Placement::Preserve) {
+  // Resolve a proportional anchor only after shaping its new line. An
+  // unchanged absolute anchor preserves the original fractional displacement.
+  static constexpr double lineTarget(double top, double before, double after) {
+    return before > 0 ? top * after / qMax(1., before) : top;
+  }
+  static constexpr double placementTop(double within, double y, Placement placement) {
+    const auto delta = anchored(0., within, y);
+    return placement == Placement::Scroll ? -qRound(delta) : -delta;
+  }
+  // A repeated alignment is a no-op only if it produces the exact same
+  // projected leaf origin. Do not compare a fractional request directly
+  // to a line translated by Qt's integer scrollbar.
+  bool alreadyPlaced(const QTextCursor &cursor, double y) const {
+    if (!publishedFrame() || restyle || tailChanged || !metricsCurrent() ||
+        cursor.document() != source || !std::isfinite(y)) return false;
+    const int n = cursor.blockNumber(), i = tree.forBlock(n);
+    if (!visible.span.contains(i)) return false;
+    const auto &leaf = visible.piece(i);
+    const auto line = leaf->lines(n)->lineForTextPosition(cursor.positionInBlock());
+    if (!line.isValid()) return false;
+    const auto within = leaf->bounds(n).top() + line.y();
+    return local(i) == placementTop(within, y, Placement::Scroll);
+  }
+  bool cover(int position, qreal screenY, Band viewport, Placement placement = Placement::Preserve,
+             qreal previousHeight = 0) {
     if (!current() || position < 0 || position >= source->characterCount() ||
         !std::isfinite(screenY) || !(viewport.bottom > viewport.top))
       return false;
@@ -805,10 +833,11 @@ public:
     if (!line.isValid())
       return false;
     const double within = pinned->bounds(n).top() + line.y();
-    // A new scrollbar move uses the same integer translation as QTextEdit.
-    // Reprojecting a saved position retains the exact displacement.
-    const auto delta = anchored(0., within, screenY);
-    return fill(request, anchor, placement == Placement::Scroll ? -qRound(delta) : -delta, viewport);
+    const auto target = lineTarget(screenY, previousHeight, line.height());
+    // Preserve the result of the original pin followed by a scroll, without
+    // publishing a provisional viewport at the unscaled displacement.
+    if (target != screenY) placement = Placement::Scroll;
+    return fill(request, anchor, placementTop(within, target, placement), viewport);
   }
   // A wheel moves the previously displayed frame, independently of the
   // scrollbar. Its estimated maximum can move as new leaves become exact.
@@ -959,11 +988,16 @@ public:
       visible.piece(i)->drawReadings(painter, {0, local(i)}, clip);
   }
   void draw(QPainter *p, const QPalette &palette, const QRectF &clip,
-            const QList<QAbstractTextDocumentLayout::Selection> &ranges = {}, int cursor = -1) const {
+            const QList<QAbstractTextDocumentLayout::Selection> &ranges = {}, int cursor = -1,
+            Render::Images *images = nullptr) const {
     if (!current())
       return;
     for (int i = visible.span.first; i < visible.span.end; ++i)
-      visible.piece(i)->draw(p, palette, {0, local(i)}, clip, ranges, cursor);
+      visible.piece(i)->draw(p, palette, {0, local(i)}, clip, ranges, cursor, images);
   }
 };
+static_assert(ViewportFlow::lineTarget(-3.75, 15, 20) == -5. &&
+              ViewportFlow::lineTarget(-3.75, 0, 20) == -3.75 &&
+              ViewportFlow::placementTop(1.25, -3.5, ViewportFlow::Placement::Preserve) == -4.75 &&
+              ViewportFlow::placementTop(1.25, -3.5, ViewportFlow::Placement::Scroll) == -5.);
 } // namespace Rendering

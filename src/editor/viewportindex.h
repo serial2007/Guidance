@@ -26,28 +26,43 @@ static_assert(anchored(0., 30.625, 0.25) + 0.25 == 30.625 &&
               anchored(0., -0.5, 0.375) + 0.375 == -0.5,
               "Pinning must preserve both fractional screen and line coordinates");
 
-// Sum height in a fixed number of logical-width classes. Each term is
-// linear in the stored coefficient, so a parent and its children agree
-// exactly at every viewport width, including after an epoch change.
-struct ImageBands {
-  static constexpr std::array<double, 6> widths{128,256,512,1024,2048,4096};
-  std::array<double, widths.size()> heights{};
-  void add(double width, double height) {
-    size_t i = 0;
-    while (i+1 < widths.size() && width > (widths[i]+widths[i+1])/2) ++i;
-    heights[i] += height;
+// Keep the actual width of each picture. Rounding it to a width class
+// changes the scrollbar when an unvisited picture becomes visible. Sums
+// share their immutable terms with the rank tree and memoize the last
+// column/zoom only. Text-only subtrees need no allocation or traversal.
+class ImageBands {
+  struct Term {
+    double width = 0, height = 0, step = 0, inset = 0;
+    std::shared_ptr<const Term> left, right;
+    mutable double column = -1, zoom = 0, extra = 0;
+    double scaled(double available, double factor) const {
+      if (available != column || factor != zoom) {
+        column = available;
+        zoom = factor;
+        if (left)
+          extra = left->scaled(available, factor) + right->scaled(available, factor);
+        else {
+          const double fitted = std::min(factor, std::max(40., available-inset)/width);
+          extra = std::max(0., height*fitted-step*factor);
+        }
+      }
+      return extra;
+    }
+  };
+  std::shared_ptr<const Term> term;
+public:
+  void add(double width, double height, double step, double inset) {
+    term = std::make_shared<Term>(Term{width,height,step,inset});
   }
-  constexpr ImageBands operator+(const ImageBands &b) const {
-    auto result = *this;
-    for (size_t i = 0; i < heights.size(); ++i)
-      result.heights[i] += b.heights[i];
-    return result;
+  ImageBands operator+(const ImageBands &b) const {
+    if (!term) return b;
+    if (!b.term) return *this;
+    ImageBands sum;
+    sum.term = std::make_shared<Term>(Term{0,0,0,0,term,b.term});
+    return sum;
   }
   double scaled(double column, double zoom) const {
-    double value = 0;
-    for (size_t i = 0; i < heights.size(); ++i)
-      if (heights[i]) value += heights[i] * std::min(zoom, column/widths[i]);
-    return value;
+    return term ? term->scaled(column,zoom) : 0.;
   }
 };
 
@@ -71,7 +86,7 @@ struct FlowExtent {
   double minimum = 0, flow = 0;
   ImageBands images;
   std::array<FlowMeasure, 2> heights{};
-  constexpr FlowExtent operator+(const FlowExtent &b) const {
+  FlowExtent operator+(const FlowExtent &b) const {
     if (!paragraphs) return b;
     if (!b.paragraphs) return *this;
     return {paragraphs+b.paragraphs, minimum+b.minimum, flow+b.flow, images+b.images,
@@ -97,9 +112,10 @@ private:
   int slot = 0;
   Epoch request = 1;
   double scale = 1;
+  bool fitImages = true;
   double estimate(const FlowExtent &n) const {
     const double width = columns[slot].width;
-    return scale * (n.minimum + n.flow * scale / width) + n.images.scaled(width, scale);
+    return scale * (n.minimum + n.flow * scale / width) + n.images.scaled(fitImages ? width : std::numeric_limits<double>::infinity(), scale);
   }
   double height(const FlowExtent &n) const {
     const auto &m = n.heights[slot];
@@ -111,7 +127,8 @@ public:
   int size() const { return count(tree); }
   int blockCount() const { return sum(tree).paragraphs; }
   Epoch generation() const { return request; }
-  void invalidate(double available, double zoom) {
+  void invalidate(double available, double zoom, bool fit = true) {
+    fitImages = fit;
     columns = {};
     slot = 0;
     columns[slot] = {std::max(1., available), ++request};
@@ -148,8 +165,8 @@ public:
     ++request;
     return true;
   }
-  void reset(const QVector<Leaf> &partition, double available, double zoom) {
-    invalidate(available, zoom);
+  void reset(const QVector<Leaf> &partition, double available, double zoom, bool fit = true) {
+    invalidate(available, zoom, fit);
     tree.reset();
     const bool ok = splice(0, 0, partition);
     Q_ASSERT(ok);

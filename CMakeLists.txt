@@ -21,7 +21,7 @@ endif()
 if(NOT GUIDANCE_FORMAT_VERSION MATCHES "^[0-9]+$")
   message(FATAL_ERROR "GUIDANCE_FORMAT_VERSION must contain only digits")
 endif()
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Svg PrintSupport Network Qml Xml Concurrent)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Svg PrintSupport Network Xml Concurrent)
 find_package(ZLIB REQUIRED)
 find_package(md4c CONFIG QUIET)
 # Older MD4C packages export the library as md4c. Qt may wrap it in an
@@ -49,18 +49,6 @@ endif()
 if(WIN32)
   add_compile_definitions(NOMINMAX)
 endif()
-# Compile MathJax once. All formula engines use the same read-only bytecode.
-set(mathjax third_party/mathjax/mathjax_bundle.mjs)
-set_source_files_properties(${mathjax} PROPERTIES QT_RESOURCE_ALIAS mathjax_bundle.mjs)
-qt_add_qml_module(GuidanceMathJax STATIC
-    URI MathJax RESOURCE_PREFIX / OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/MathJax"
-    NO_PLUGIN NO_GENERATE_QMLTYPES NO_LINT
-    QML_FILES ${mathjax})
-get_target_property(mathjax_no_cachegen GuidanceMathJax QT_QML_MODULE_NO_CACHEGEN)
-if(NOT mathjax_no_cachegen)
-  target_compile_definitions(GuidanceMathJax INTERFACE GUIDANCE_MATHJAX_CACHE)
-endif()
-
 # Language data (readings, Chinese dictionaries, syntax grammars) is bulk data:
 # keep it outside qrc and copy it beside the built executable; installed builds
 # read it from the share directory instead.
@@ -91,6 +79,11 @@ add_library(GuidanceSupport OBJECT
     src/document/japanesereading.cpp
     src/document/ruby.cpp
     src/document/edit.cpp
+    src/document/texsvg.cpp
+    src/document/texinput.cpp
+    src/document/texparser.cpp
+    src/document/texenvironments.cpp
+    src/document/texextensions.cpp
     src/document/documentcopy.cpp
     src/document/markdownreader.cpp
     src/document/markdownwriter.cpp
@@ -98,12 +91,12 @@ add_library(GuidanceSupport OBJECT
     src/document/tablecss.cpp
     src/editor/codescroll.cpp
     src/editor/codesyntax.cpp
-    src/editor/grammarcheck.cpp
     src/editor/searchpattern.cpp
     src/storage/entryarchive.cpp
     src/storage/epub.cpp
     src/storage/pdfoutline.cpp
     src/storage/imagefiles.cpp
+    src/storage/sessioncache.cpp
     src/storage/mdstore.cpp
     src/storage/durability.cpp
     src/storage/portable.cpp
@@ -123,7 +116,7 @@ target_include_directories(GuidanceSupport PUBLIC ${md} src)
 target_compile_definitions(GuidanceSupport PUBLIC GUIDANCE_VERSION="${GUIDANCE_VERSION}"
     GUIDANCE_FORMAT_VERSION="${GUIDANCE_FORMAT_VERSION}"
     GUIDANCE_LANGUAGE_DATA_DIR="${GUIDANCE_LANGUAGE_DATA_DIR}")
-target_link_libraries(GuidanceSupport PUBLIC GuidanceMathJax Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Network Qt6::Qml Qt6::Xml Qt6::Concurrent ICU::i18n ICU::uc Threads::Threads LibArchive::LibArchive ZLIB::ZLIB ${guidance_md4c_target})
+target_link_libraries(GuidanceSupport PUBLIC Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Network Qt6::Xml Qt6::Concurrent ICU::i18n ICU::uc Threads::Threads LibArchive::LibArchive ZLIB::ZLIB ${guidance_md4c_target})
 if(WIN32)
   target_link_libraries(GuidanceSupport PUBLIC shell32 shlwapi)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")

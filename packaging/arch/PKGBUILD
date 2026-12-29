@@ -2,13 +2,12 @@
 pkgname=guidance
 epoch=1
 pkgver=2026final
-pkgrel=2
+pkgrel=3
 pkgdesc='Offline Markdown notebook, dictionary and diary'
 arch=('x86_64' 'aarch64')
 url='https://github.com/serial2007/Guidance'
 license=('MIT' 'Apache-2.0' 'BSD-3-Clause' 'LGPL-3.0-or-later' 'CC-BY-SA-4.0' 'Unicode-3.0' 'Unlicense')
-depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'icu' 'md4c' 'libarchive' 'zlib' 'gcc-libs' 'glibc' 'shared-mime-info' 'desktop-file-utils' 'xdg-utils')
-optdepends=('languagetool: offline spelling and grammar checking (Chinese, English, Japanese and other languages)')
+depends=('qt6-base' 'qt6-svg' 'icu' 'md4c' 'libarchive' 'zlib' 'gcc-libs' 'glibc' 'shared-mime-info' 'desktop-file-utils' 'xdg-utils')
 makedepends=('cmake' 'ninja' 'clang')
 # Arch's default -flto=auto is a GCC driver option.
 options=('!lto')

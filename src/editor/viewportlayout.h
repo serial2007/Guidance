@@ -41,6 +41,7 @@ static_assert(LineBox::pixels({0.375, -1.25, 7.25, 11.875}).width() == 8 &&
 // is ever written back to a QTextCursor or the logical document.
 class ViewportLayout final : public QAbstractTextDocumentLayout {
   ViewportFlow flow;
+  Render::Images *screen = nullptr;
   std::unique_ptr<QTextDocument> imageMetrics;
   BlockRange installed{};
   // Keep only geometry, eligibility and generations. Never retain a QTextLine,
@@ -216,6 +217,7 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
         imageMetrics = std::make_unique<QTextDocument>();
         auto *handler = imageMetrics->documentLayout()->handlerForObject(QTextFormat::ImageObject);
         registerHandler(QTextFormat::ImageObject, dynamic_cast<QObject *>(handler));
+        new DocumentImages(this);
       }
       auto *native = b.layout();
       const int number = b.blockNumber();
@@ -496,8 +498,13 @@ public:
   Band estimate(int block) const { return current() ? flow.estimate(block) : Band{}; }
   int measuredCount() const { return flow.measuredCount(); }
   BlockRange blocks() const { return current() ? installed : BlockRange{}; }
-  bool pin(QSize size, int position, qreal y, int track = -1) {
-    return present(size, [&](Band band) { return flow.cover(position, y, band); }, track);
+  bool pin(QSize size, int position, qreal y, int track = -1, qreal previousHeight = 0) {
+    return present(size, [&](Band band) {
+      return flow.cover(position, y, band, ViewportFlow::Placement::Preserve, previousHeight);
+    }, track);
+  }
+  bool alreadyPlaced(QSize size, const QTextCursor &cursor, qreal y) const {
+    return !publishing && current() && size == viewport && flow.alreadyPlaced(cursor, y);
   }
   bool scrollLineTo(QSize size, int position, qreal y) {
     return present(size, [&](Band band) { return flow.cover(position, y, band, ViewportFlow::Placement::Scroll); });
@@ -621,6 +628,10 @@ public:
       return document()->characterCount()-1;
     return -1;
   }
+  template<class Paint> void paintWith(Render::Images &images, Paint paint) {
+    QScopedValueRollback<Render::Images *> scope(screen, &images);
+    paint();
+  }
   void draw(QPainter *p, const PaintContext &context) override {
     if (!current())
       return;
@@ -628,7 +639,7 @@ public:
     p->translate(0, offset);
     const auto clip = context.clip.isValid() ? context.clip.translated(0, -offset)
                                              : QRectF(QPointF(), QSizeF(viewport));
-    flow.draw(p, context.palette, clip, context.selections, context.cursorPosition);
+    flow.draw(p, context.palette, clip, context.selections, context.cursorPosition, screen);
     p->restore();
   }
 };

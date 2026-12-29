@@ -130,6 +130,18 @@ constexpr int HeightAt10 = QTextFormat::UserProperty + 104;
 constexpr int DescentFraction = QTextFormat::UserProperty + 105;
 constexpr int InlinePadTop = QTextFormat::UserProperty + 106;
 constexpr int InlinePadBottom = QTextFormat::UserProperty + 107;
+// A display-only expansion is scoped to this document. Editing, copying
+// and Markdown serialization always read the original Source property.
+constexpr int Expanded = QTextFormat::UserProperty + 108;
+inline QString typeset(const QTextCharFormat &f) {
+  return f.stringProperty(f.hasProperty(Expanded) ? Expanded : Source).trimmed();
+}
+
+inline QString typesetDraft(const QTextCharFormat &prior, const QString &source) {
+  if (prior.hasProperty(Expanded) && prior.stringProperty(Source).trimmed() == source)
+    return typeset(prior);
+  return source;
+}
 
 inline void appendColors(QJsonArray &run, const QTextCharFormat &format) {
   if (format.foreground().style() == Qt::NoBrush && format.background().style() == Qt::NoBrush &&

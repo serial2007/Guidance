@@ -54,7 +54,7 @@ Guidance 是一个使用 C++ / Qt 6 编写的离线交互式词典兼日记软�
 - 「任务列表」按钮依次切换待办、完成、普通列表。光标在任务项内或选区全部为任务项时，按钮显示为按下状态。
 - 在正文、源码和公式输入框中，从已选文字上按下左键即可重新拖选，不会拖走文字。按住 `Shift` 单击可从原起点扩选或缩选。
 - 只读正文和源码中，单按或按住 `↑` / `↓` 滚动视图，光标和选区保持原位。用 `Shift` 配合方向键、`Home` / `End`、`PageUp` / `PageDown` 扩选。加按 `Ctrl` 时，左右按词、上下按段，`Home` / `End` 选到文档首尾，`PageUp` / `PageDown` 选到当前视口首尾。
-- 排版和源码用内置 PrismJS 语法及 GitHub Light 配色高亮代码，支持 Bash、sh、zsh、Rust、CMake、Verilog 等。超长代码使用原生高亮器。
+- 排版和源码用 C++ 分词器、Prism 规则表和 GitHub Light 配色高亮代码，支持 Bash、sh、zsh、Rust、CMake、Verilog 等。超长代码使用原生高亮器。
 - 选择「不换行（块内横向滚动）」时，指针停在代码块上，触控板左右滑动或按住 Shift 滚动鼠标滚轮可横移该块。上下滑动仍滚动正文。
 - `Alt+Z` 切换自动换行。源码、排版中的代码块和 LaTeX 输入框各自记住设置。代码块关闭换行时恢复上次的不换行方式。
 - 双击正文按 `Ctrl+←` 和 `Ctrl+→` 的分词边界选择一个词。按住拖动可逐词扩选或缩回，三击仍选择整段。
@@ -147,9 +147,6 @@ Guidance 是一个使用 C++ / Qt 6 编写的离线交互式词典兼日记软�
 - 「文件 → 私密视图」启动时默认关闭，同一进程的所有窗口同步切换。关闭时，私密图鉴、词条及其后代都隐藏，不能通过链接、历史或查找进入。正在查看的私密页面会切回「最近的文件」，保留编辑内容。
 - 图鉴、词条、大纲可分别在栏头选项或右键菜单选择「默认展开」「默认折叠」。选定默认值后，「全部展开」「全部折叠」只临时生效。未设置时图鉴和词条按日记本记住各公开节点的开合状态。开启私密视图后，可右键设置「私密文件夹」，私密分支默认折叠。
 - `F11` 切换无边框全屏，`F12` 显示或隐藏大纲。
-- 「工具」→「语法检查」调用本机 LanguageTool，离线检查拼写和语法。首检后只检查改动段落中的新句子，保留其他段落的波浪线，跳过源码、代码和公式。只读文档默认关闭，可临时开启。关闭或不可用时底栏显示「语法检查：关」，首次检查中显示「语法检查：--」。未安装时菜单标注「语法检查（未安装 LanguageTool）」。
-- 点击底栏问题数展开「上一处、下一处、关闭」。「关闭」收起导航。右键问题数或打开「工具」菜单，可重新建立语法检查（跳过缓存）、设置语言（默认自动检测）、管理屏蔽或关闭检查。右键波浪线可应用建议、忽略此处、在本文中全部忽略或对所有文档屏蔽规则。本文的忽略记录随当前正文关闭而清除。
-- 语法检查结果保存在系统缓存目录 `grammar/`，与 `formulas/` 并列，独立沿用公式的 30 天、4096 个文件、64 MiB 上限和清理策略。私密词条不写入语法磁盘缓存。
 - 状态栏显示当前段号和总段数，例如「第 58/338 段」。双击段落或列号（Ctrl+G）可定位到指定段落和列，双击字符数打开字数统计。
 - 工具栏可拖动停靠和浮动，布局与界面样式自动保存；「视图」菜单可恢复默认布局、调整左右留白和光标样式。光标默认闪烁，关闭后重启仍保持关闭。
 - 菜单、工具栏、侧栏跟随系统配色，深色模式使用浅色图标。正文、源码和公式输入区保持浅色，保留文档自定义颜色。
@@ -290,13 +287,12 @@ Windows 安装包和 Linux 桌面软件包会把 Guidance 注册到 Markdown（.
 - Windows 默认安装到 `%LOCALAPPDATA%\Programs\Guidance`，仅当前用户可用。安装程序生成开始菜单入口，可选桌面快捷方式。再次运行新版安装程序可原位升级。在“设置 → 应用 → 已安装的应用”中卸载。便携版独立运行，卸载器不会删除外部笔记本、个人设置或便携版。
 - Debian / Ubuntu 使用 `sudo apt install ./guidance_*.deb`，卸载用 `sudo apt remove guidance`。Fedora 使用 `sudo dnf install ./guidance-*.rpm`，卸载用 `sudo dnf remove guidance`。
 - Arch Linux 在源码目录执行 `cd packaging/arch && makepkg -si`。已有软件包可用 `sudo pacman -U ./guidance-*.pkg.tar.zst`，卸载用 `sudo pacman -R guidance`。三种 Linux 安装方式都提供 `Guidance` 命令、桌面菜单和应用图标。
-- Linux 的 LanguageTool 是可选依赖。Arch 可用 `sudo pacman -S languagetool` 安装，已含中文、英文、日文等语言。使用官方解压版时，可将 `LANGUAGETOOL_HOME` 指向含 `languagetool-commandline.jar` 的目录。
 
 Linux 系统安装默认将程序放在 `/usr/bin/Guidance`，应用菜单入口放在 `/usr/share/applications/Guidance.desktop`，图标放在 `/usr/share/icons/hicolor/scalable/apps/Guidance.svg`。补充的文件类型映射位于 `/usr/share/mime/packages/guidance-mime.xml`。从源码安装时可以用 `cmake --install build --prefix 目录` 自行指定前缀。
 
 ## 构建与运行
 
-需要 Qt 6.5 以上（Widgets、Svg、PrintSupport、Network、Qml、Xml、Concurrent，Linux 另需 DBus）、ICU、MD4C、libarchive、zlib 和 CMake 3.17 以上。在项目根目录执行：
+需要 Qt 6.5 以上（Widgets、Svg、PrintSupport、Network、Xml、Concurrent，Linux 另需 DBus）、ICU、MD4C、libarchive、zlib 和 CMake 3.17 以上。在项目根目录执行：
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -308,7 +304,6 @@ Linux 本机构建和 Arch 打包优先使用 Clang，显式指定的编译器�
 
 Windows 使用与 Qt、ICU、MD4C、libarchive 和 zlib 匹配的工具链。MD4C 使用默认的 UTF-8 接口，不启用 `MD4C_USE_UTF16`。程序默认无控制台，调试时可加 `-DGUIDANCE_WINDOWS_CONSOLE=ON`。构建时默认用 `windeployqt` 部署 Qt 和插件，并将 ICU、MD4C、libarchive、zlib 等运行库复制到 `Guidance.exe` 旁。非标准目录的 DLL 可在构建前将所在目录加入 `PATH`。如需自行部署可用 `-DGUIDANCE_DEPLOY_WINDOWS=OFF`。
 
-Windows x64 默认由 CMake 下载、校验并打包 LanguageTool 的中、英、日模块和独立 Java 17 运行时。用 `-DGUIDANCE_BUNDLE_LANGUAGETOOL=OFF` 关闭下载与打包。
 
 ### 生成安装包
 
@@ -318,7 +313,9 @@ Linux 在对应发行版的原生 Qt 环境完成上面的 Release 构建后，D
 
 Windows 可执行文件的图标由 KDE Breeze 的 [KWrite 图标](https://invent.kde.org/frameworks/breeze-icons/-/blob/master/icons/apps/48/kwrite.svg) 转为多尺寸 ICO，授权见 [COPYING-ICONS](resources/icons/breeze/COPYING-ICONS)。
 
-内置 [PrismJS 1.30.0](third_party/prismjs/LICENSE) 语法组件，可用 `python3 third_party/prismjs/bundle.py prismjs-1.30.0.tgz` 从 npm 源包重新生成。
+代码高亮使用 [PrismJS 1.30.0](third_party/prismjs/LICENSE) 的静态语法数据。公式由原生 C++ 解析并输出 SVG，使用 [MathJax 的 TeX 输入映射和矢量字形](third_party/mathjax/README.md)。构建和运行均无需 JavaScript 引擎或 Qt QML。正文保留输入的 LaTeX。
+
+公式里的 `array` 环境按 TeX 规则读取列格式。单列数字可写为 `\begin{array}{c}1,2,3\\2,4,5\end{array}`。省略 `{c}` 时，紧随环境名的 `1` 会作为参数读取。只需要默认居中的矩阵时，也可以用 `\begin{matrix}1,2,3\\2,4,5\end{matrix}`。
 
 回归测试另需 Qt Test、Python 3。字体测试按字形覆盖和实际字宽从系统选取中文、比例及等宽字体。
 

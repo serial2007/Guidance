@@ -39,21 +39,6 @@ static_assert(!preferCrlf(0, 0, false, false) && preferCrlf(0, 0, false, true) &
               "Only a single-line document takes its line ending from local preferences");
 }
 
-namespace Logical {
-struct FrozenDraft final {
-private:
-  friend class ::Editor;
-  FrozenDraft() = default;
-  FrozenDraft(const FrozenDraft &) = delete;
-  FrozenDraft &operator=(const FrozenDraft &) = delete;
-  struct Change { int first, removed; QString inserted; };
-  SourceFormat::Origins origins;
-  int size;
-  QVector<Change> changes;
-};
-static_assert(!std::is_default_constructible_v<FrozenDraft> && !std::is_copy_constructible_v<FrozenDraft>);
-} // namespace Logical
-
 class Editor : public QFrame {
 public:
   using ViewPosition = UndoHistory::ViewPosition;
@@ -120,13 +105,6 @@ private:
   QAction *unorderedList, *orderedList, *taskList;
 
   bool loading = false;
-  bool grammarCheck = false;
-  GrammarCheck::Engine grammarEngine;
-  GrammarCheck::Exclusions exclusions{preferences()};
-  QList<GrammarCheck::Issue> grammarIssues;
-  QTimer grammarTimer, grammarViewportTimer;
-  Rendering::BlockRange grammarRows{};
-  bool grammarAwaitingFrame = false;
   bool applyingCodeHighlight = false;
   static_assert(!std::is_constructible_v<Rendering::Render, SourceEdit::Edit> &&
                 !std::is_constructible_v<SourceEdit::Edit, Rendering::Render> &&
@@ -3370,75 +3348,6 @@ private:
     return draft.caret(!toSource, active, mapLine);
   }
 
-  void clearGrammarSelections() {
-    grammarTimer.stop();
-    grammarViewportTimer.stop();
-    grammarEngine.stop();
-    grammarRows = {};
-    grammarAwaitingFrame = false;
-    if (grammarCheck && !inSource())
-      office->showGrammarCount(0, "语法检查：--");
-    else
-      office->showGrammarCount(-1);
-    grammarIssues.clear();
-    page->setExtraSelections({});
-  }
-  void runGrammarCheck(bool force = false) {
-    if (!grammarCheck || pages->currentWidget() != page) {
-      clearGrammarSelections();
-      return;
-    }
-    grammarTimer.stop();
-    grammarViewportTimer.stop();
-    const auto window = page->viewpoint().proseWindow();
-    grammarAwaitingFrame = !window;
-    if (!window) return;
-    const bool privateEntry = office->currentEntryPrivate && office->currentEntryPrivate();
-    grammarEngine.check(*window, preferences().value("grammarLanguage", "auto").toString(),
-                        !privateEntry && !page->linkPage, force);
-    refreshGrammarIssues();
-  }
-  void refreshGrammarIssues() {
-    grammarIssues = exclusions.filter(grammarEngine.issues());
-    office->showGrammarCount(grammarIssues.size(), grammarIssues.isEmpty() && grammarEngine.pending()
-                                                     ? QStringLiteral("语法检查：--") : QString());
-    if (grammarIssues.isEmpty())
-      page->setExtraSelections({});
-    else
-      drawGrammarIssues();
-  }
-  auto grammarAt(int pos) const {
-    auto it = std::lower_bound(grammarIssues.cbegin(), grammarIssues.cend(), pos,
-                               [](const auto &issue, int p) { return issue.start < p; });
-    while (it != grammarIssues.cbegin() && (it - 1)->end > pos)
-      --it;
-    return it;
-  }
-  void drawGrammarIssues() {
-    // Painting old results must not cancel a newer viewport request.
-    if (grammarIssues.isEmpty())
-      return;
-    auto *doc = page->document();
-    const auto rows = page->viewpoint().visibleBlocks();
-    const auto first = doc->findBlockByNumber(rows.first), last = doc->findBlockByNumber(rows.end-1);
-    if (!first.isValid() || !last.isValid()) {
-      page->setExtraSelections({});
-      return;
-    }
-    const int top = first.position(), bottom = last.position() + last.length() - 1;
-    QList<QTextEdit::ExtraSelection> selections;
-    for (auto it = grammarAt(qMin(top, bottom)); it != grammarIssues.cend() && it->start <= qMax(top, bottom); ++it) {
-      const auto &issue = *it;
-      QTextEdit::ExtraSelection sel;
-      sel.cursor = QTextCursor(doc);
-      sel.cursor.setPosition(issue.start);
-      sel.cursor.setPosition(issue.end, QTextCursor::KeepAnchor);
-      sel.format.setProperty(WritingPage::GrammarWave, QColor("#e53935"));
-      selections.append(sel);
-    }
-    page->setExtraSelections(selections);
-  }
-
   Logical::BlockSummary &blockSummary = office->blockSummary;
   void wirePageDocument(const std::function<void(int)> &advance = {}) {
     auto *doc = page->document();
@@ -3508,13 +3417,6 @@ private:
           const auto b = mirror ? mirror->findBlock(change.before) : QTextBlock();
           return b.isValid() ? b.text() : QString();
         });
-      }
-      if (grammarCheck && !isReadOnly() && pages->currentWidget() == page && (removed || added)) {
-        grammarEngine.edited(page->viewpoint().proseChange(pos, removed, added, page->history.previousBlock(pos)));
-        if (grammarEngine.pending())
-          grammarTimer.start();
-        else
-          grammarTimer.stop();
       }
     });
     if (advance) advance(74);
@@ -3640,8 +3542,7 @@ private:
     const QString snapshot = markdown;
     // QTextEdit keeps extra selections across setDocument(). Release their
     // cursors while the old document is still alive, before deleteLater().
-    clearGrammarSelections();
-    exclusions.clearDocument();
+    page->setExtraSelections({});
     codeHighlightTimer.stop();
     longFences.reset();
     pendingCode.clear();
@@ -4507,7 +4408,8 @@ private:
         return;
       }
       const bool isDisplay = mode->currentIndex() == 1;
-      const QString svg = Formula::mathjaxSvg(src, isDisplay);
+      const auto tex = dialog.inserting ? src : FormulaMeta::typesetDraft(dialog.target.charFormat(), src);
+      const QString svg = Formula::mathjaxSvg(tex, isDisplay);
       if (svg.isEmpty()) {
         QMessageBox::warning(&dialog, "下载图片", "无法渲染公式。");
         return;
@@ -4578,11 +4480,13 @@ private:
       double size = create ? ZoomMeta::basePointSize(old) : old.doubleProperty(FormulaMeta::FontSize);
       if (size <= 0.1)
         size = baseSize > 0.1 ? baseSize : 11.0;
-      // Commit the complete TeX now. Only the display metrics depend on MathJax.
+      // Commit the complete TeX now. Only the display metrics depend on the TeX renderer.
       auto *doc = page->document();
-      Formula::prefetchMarkdownFormulas({{src, display}}, doc, formulaReflow(doc),
+      const auto tex = create ? src : FormulaMeta::typesetDraft(old, src);
+      Formula::prefetchMarkdownFormulas({{tex, display}}, doc, formulaReflow(doc),
                                         Formula::RenderRequest::Edit);
-      next = Formula::makeFormat(src, display, size, zoom, doc);
+      next = Formula::makeFormat(tex, display, size, zoom, doc);
+      Formula::retainSource(next, src, tex);
       Formatting::rememberProseFont(next, input, c.block());
       if (old.boolProperty(FontMeta::AutoSize) || (create && ZoomMeta::basePointSize(old) <= 0))
         next.setProperty(FontMeta::AutoSize, true);
@@ -5721,9 +5625,6 @@ private:
         (object == page || object == source || (formulaPanel && object == formulaPanel->input)) &&
         !QApplication::mouseButtons())
       EditorInput::textPointer(static_cast<QAbstractScrollArea *>(object)->viewport());
-    if (object == page->viewport() && grammarCheck && !loading && !inSource() &&
-        (event->type() == QEvent::Show || event->type() == QEvent::Resize))
-      grammarViewportTimer.start();
     if (object == folderPane &&
         (event->type() == QEvent::ShowToParent || event->type() == QEvent::HideToParent))
       updateDocumentFrame();
@@ -5900,18 +5801,6 @@ private:
           office->toggleSearch(key->key() == Qt::Key_H);
         return true;
       }
-    }
-    if (grammarCheck && event->type() == QEvent::ToolTip && object == page->viewport()) {
-      auto *help = static_cast<QHelpEvent *>(event);
-      const int pos = page->cursorForPosition(help->pos()).position();
-      for (auto it = grammarAt(pos); it != grammarIssues.cend() && it->start <= pos; ++it) {
-        if (pos < it->end) {
-          QToolTip::showText(help->globalPos(), it->message, page->viewport());
-          return true;
-        }
-      }
-      QToolTip::hideText();
-      return true;
     }
     if (object == page->viewport() && !office->paintingSelection() &&
         event->type() == QEvent::MouseButtonDblClick) {
@@ -6151,7 +6040,6 @@ public:
     }
     if (on && !inSource() && qEnvironmentVariableIntValue("GUIDANCE_WINDOWED_READ") == 1)
       page->enterReadWindow();
-    office->resetGrammarCheck();
     lineEndings->setEnabled(!on);
     formatButton->setEnabled(!on);
     formatAll->setEnabled(!on);
@@ -6541,7 +6429,6 @@ public:
     outlineWidthTimer.setSingleShot(true);
     connect(&outlineWidthTimer, &QTimer::timeout, this, &Editor::applyOutlineWidth);
     page->pureMarkdown = preferences().value("pureMarkdown", false).toBool();
-    grammarCheck = !GrammarCheck::command().isEmpty() && preferences().value("grammarCheck", false).toBool();
     if (qApp)
       qApp->setProperty("guidanceCodeFont", codeFontFamily());
     QFont codeFont = MarkdownSourceEdit::gridFont();
@@ -6971,7 +6858,7 @@ public:
         if (!projectedDraft && !inSource() && !pendingSection && sameSnapshot(target->origins.text, markdown) &&
             draft.returningTo(target, page->document(), source->document())) return target;
       }
-      return materialize(target);
+      return materialize(target && target->cold ? target->restore() : target);
     };
     page->history.rejoined = sourceHistory.rejoined = [this](const Frozen &target) {
       // The active side just replayed the exact partner of the hidden
@@ -7114,8 +7001,6 @@ public:
       if (!contentDirty && touched)
         touched();
       contentDirty = true;
-      if (grammarCheck)
-        refreshGrammarIssues();
     });
     connect(source, &QMarkdownTextEdit::urlClicked, this, [this](const QString &href) {
       if (activateLink)
@@ -7305,12 +7190,6 @@ public:
       if (switching) switching->set(100);
       office->refreshCursorStatus();
       scheduleDictionary();
-      if (raw)
-        clearGrammarSelections();
-      else if (grammarCheck) {
-        office->showGrammarCount(0, "语法检查：--");
-        grammarTimer.start();
-      }
     });
     outlineTimer.setSingleShot(true);
     connect(&outlineTimer, &QTimer::timeout, this, &Editor::updateOutline);
@@ -7489,90 +7368,6 @@ public:
       else
         withActiveView([](auto &view) { view.setFocus(); });
     };
-    grammarViewportTimer.setSingleShot(true);
-    // Native scrolling can move the logical viewport before any paint is
-    // delivered (covered window, clipped update or a programmatic jump).
-    connect(page->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
-      if (grammarCheck && !inSource()) grammarViewportTimer.start();
-    });
-    // Only a new visible interval requests work. In particular an issue-free
-    // window must not suppress checks when the next window comes into view.
-    page->visibleRowsChanged = [this](Rendering::BlockRange rows) {
-      // Zoom can synchronously publish its only paint inside a load guard.
-      // Queue the notification now, inspect the settled document on timeout.
-      if (!grammarCheck || inSource()) return;
-      if (!grammarAwaitingFrame && rows.first == grammarRows.first && rows.end == grammarRows.end) return;
-      grammarRows = rows;
-      grammarAwaitingFrame = false;
-      grammarViewportTimer.start();
-    };
-    connect(&grammarViewportTimer, &QTimer::timeout, this, [this] {
-      if (!grammarCheck || loading || inSource()) return;
-      if (grammarTimer.isActive())
-        drawGrammarIssues();
-      else
-        runGrammarCheck();
-    });
-    grammarEngine.invalidated = [this] {
-      if (grammarCheck && !loading && !inSource()) grammarViewportTimer.start();
-    };
-    grammarEngine.finished = [this](const auto &error) {
-      if (error.isEmpty())
-        refreshGrammarIssues();
-      else
-        office->showGrammarFailure(error);
-    };
-    exclusions.changed = [] {
-      QToolTip::hideText();
-      for (auto *widget : QApplication::allWidgets())
-        if (auto *editor = dynamic_cast<Editor *>(widget); editor && !editor->grammarEngine.issues().isEmpty())
-          editor->refreshGrammarIssues();
-    };
-    page->grammarMenu = [this](QMenu &menu, int pos) {
-      if (grammarViewportTimer.isActive()) runGrammarCheck();
-      const auto it = grammarAt(pos);
-      if (it != grammarIssues.cend() && it->start <= pos && pos < it->end)
-        exclusions.addActions(menu, page, *it);
-    };
-    office->grammarSelectionActions = [this](QMenu &menu) {
-      page->grammarMenu(menu, page->textCursor().selectionStart());
-    };
-    office->manageGrammar = [this] { exclusions.manage(this); };
-    office->rebuildGrammar = [this] { runGrammarCheck(true); };
-    office->setGrammarCheck = [this](bool on) {
-      grammarCheck = on;
-      if (on)
-        runGrammarCheck();
-      else
-        clearGrammarSelections();
-    };
-    office->jumpGrammarIssue = [this](bool backwards) {
-      if (inSource() || editingFormula())
-        return;
-      if (grammarTimer.isActive() || grammarViewportTimer.isActive())
-        runGrammarCheck();
-      if (grammarIssues.isEmpty())
-        return;
-      auto c = office->activeCursor();
-      auto it = std::lower_bound(grammarIssues.cbegin(), grammarIssues.cend(),
-                                 backwards ? c.selectionStart() : c.selectionEnd(),
-                                 [](const auto &issue, int p) { return issue.start < p; });
-      if (backwards)
-        it = (it == grammarIssues.cbegin() ? grammarIssues.cend() : it) - 1;
-      else if (it == grammarIssues.cend())
-        it = grammarIssues.cbegin();
-      c.setPosition(it->start);
-      c.setPosition(it->end, QTextCursor::KeepAnchor);
-      const auto message = it->message;
-      office->jumpActive(c);
-      office->focusActive();
-      const auto rect = page->cursorRect();
-      auto *view = page->viewport();
-      QToolTip::showText(view->mapToGlobal(rect.bottomLeft()), message, view);
-    };
-    grammarTimer.setSingleShot(true);
-    grammarTimer.setInterval(700);
-    connect(&grammarTimer, &QTimer::timeout, this, [this] { runGrammarCheck(); });
     office->setPureMarkdown = [this](bool on, bool userChoice) {
       if (page->pureMarkdown == on)
         return;
@@ -9222,8 +9017,6 @@ private:
     cursor.setPosition(qBound(0, position, last), QTextCursor::KeepAnchor);
     Rendering::Viewpoint::locate(*page, cursor, Rendering::Landing::Preserve);
     page->viewpoint().scrollTo(scroll);
-    if (grammarCheck && !inSource())
-      grammarTimer.start();
   }
   bool replaceBody(const UndoHistory::Version &version, int anchor, int position) {
     if (!SourceEdit::Edit::restore(committed, version))
@@ -10112,8 +9905,6 @@ public:
   }
 private:
   void beginLoad() {
-    if (isReadOnly() && grammarCheck)
-      office->resetGrammarCheck();
     mouseOrigin.reset();
     keyOrigin.reset();
     pressedReading = {};
@@ -10157,8 +9948,6 @@ private:
     loading = false;
     office->refreshCursorStatus();
     scheduleDictionary();
-    if (grammarCheck && pages->currentWidget() == page)
-      grammarTimer.start();
   }
   static void relocateView(ViewPosition &saved, int base, const QString &before, const QString &after) {
     const int limit = qMin(before.size(), after.size());
@@ -10237,7 +10026,6 @@ private:
     if (!plan.isEmpty()) {
       // Loading suppresses user edit notifications. Never retain diagnostics
       // at an old offset when a disk patch keeps the same QTextDocument.
-      if (grammarCheck) clearGrammarSelections();
       const auto bodyGuard = page->history.refresh();
       const auto rawGuard = sourceHistory.refresh();
       bool rebuilt = false;
@@ -10329,10 +10117,10 @@ private:
     const bool rawMoved = raw.transferReload(redo, target, inverse);
     if (!bodyMoved) body = {};
     if (!rawMoved) raw = {};
-    installReload(target->raw, target->version.rich(), target->ending, target->file, &target->version);
+    installReload(target->raw.get(), target->version.rich(), target->ending, target->file, &target->version);
     if (target->view.raw == inSource()) restoreView(target->view);
     resumeReload(std::move(body), std::move(raw));
-    if (edited) edited(target->raw, target->version.rich());
+    if (edited) edited(target->raw.get(), target->version.rich());
     return true;
   }
 public:
@@ -10362,7 +10150,7 @@ public:
       return;
     }
     const auto previous = reloadPoint(file);
-    if (previous->raw == body && previous->version.rich() == rich &&
+    if (previous->raw.get() == body && previous->version.rich() == rich &&
         (ending.isEmpty() || ending == previous->ending)) return;
     auto rendered = page->history.take(page->textCursor());
     auto raw = sourceHistory.take(source->textCursor());
@@ -10416,7 +10204,7 @@ private:
     progress.set(2);
     if (saved && !saved->source.empty()) {
       sourceVisited = true;
-      showSourceText(saved->sourceText);
+      showSourceText(saved->sourceText.get());
       sourceHistory.resume(source, std::move(saved->source));
     }
     if (raw) {

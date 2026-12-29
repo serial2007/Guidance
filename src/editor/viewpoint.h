@@ -11,7 +11,6 @@
 #include "editor/viewportlayout.h"
 #include "editor/cursorhost.h"
 #include "editor/textpointer.h"
-#include "editor/prosewindow.h"
 #include <QSignalBlocker>
 #include <QCache>
 #include <QJsonArray>
@@ -120,7 +119,7 @@ private:
   // actually measured here. The windowed layout owns its own prefix tree.
   QHash<int, qreal> measured;
   std::optional<Frame> resident;
-  mutable DocumentImages::Pixels pixels{16 * 1024}; // KiB per surface
+  mutable Render::Images pixels;
   QSet<int> decorated;
   QPointer<const QTextDocument> decoratedDoc;
   int decoratedCount = -1;
@@ -181,7 +180,7 @@ private:
     bool atTop;
     std::optional<int> pan;
     qreal top(qreal height) const {
-      return original.top() * height / qMax(1., original.height());
+      return ViewportFlow::lineTarget(original.top(), original.height(), height);
     }
   };
   mutable std::optional<ZoomAnchor> zoomAnchor;
@@ -481,7 +480,7 @@ public:
   };
   [[nodiscard]] FixedTrack keepTrack() const { return FixedTrack(*this); }
 
-  // 【唯一主动跳转入口】查找、语法提示、段落定位、链接和大纲共享本流程。
+  // 【唯一主动跳转入口】查找、段落定位、链接和大纲共享本流程。
   // 先提交逻辑选区，再执行一次目标对齐。恢复历史时滚动由保存的锚点决定。
   // 不允许先调用 Qt 的 ensureCursorVisible 再居中，否则会泄露中途的位置。
   template<class Edit> static bool locate(Edit &view, const QTextCursor &target, Landing landing) {
@@ -687,11 +686,11 @@ public:
   template<class Apply> bool zoomWindow(QPoint origin, Apply apply) const {
     if (validZoomAnchor()) {
       const auto a = *zoomAnchor;
-      return apply(a.cursor, a.original.top(), a.atTop);
+      return apply(a.cursor, a.original.top(), a.atTop, a.original.height());
     }
     const auto edge = hit(origin);
     const auto top = lineTop(edge);
-    return top && apply(edge, *top, offset().y() == 0);
+    return top && apply(edge, *top, offset().y() == 0, 0.);
   }
   template<class Host> bool restoreZoom(Host &host, quint64 ticket) const {
     static_assert(std::is_base_of_v<CursorHost, Host>);
@@ -946,10 +945,15 @@ public:
       return layout->displayFormat(c.hasSelection() ? c.selectionEnd()-1 : c.position());
     return c.charFormat();
   }
-  bool pin(int position, qreal screenY, int track = -1) {
+  bool pin(int position, qreal screenY, int track = -1, qreal previousHeight = 0) {
     return moveWindow([&](ViewportLayout &layout, QSize size) {
-      return layout.pin(size, position, screenY, track);
+      return layout.pin(size, position, screenY, track, previousHeight);
     });
+  }
+  bool alreadyPlaced(const QTextCursor &cursor, qreal y) const {
+    const auto *layout = readLayout();
+    return layout && layout->scroll() == offset().y() &&
+           layout->alreadyPlaced(area().viewport()->size(), cursor, y);
   }
   bool scrollLineTo(int position, qreal y) {
     return moveWindow([&](ViewportLayout &layout, QSize size) {
@@ -970,7 +974,8 @@ public:
       return moveWindow([&](ViewportLayout &layout,QSize size){ return layout.shift(size,-dy); });
     return seek(bar->value());
   }
-  qsizetype pixelBytes() const { return pixels.totalCost() * 1024; }
+  qsizetype pixelBytes() const { return pixels.bytes(); }
+  void releasePixels() { pixels.clear(); }
 
   void drawReadings(QPainter &painter, const Frame &frame) const {
     if (!current(frame)) return;
@@ -1157,80 +1162,6 @@ public:
     }
     return {first.blockNumber(), last.blockNumber()+1};
   }
-private:
-  static void appendProse(QString &text, const QTextBlock &block, int base) {
-    if (Markdown::code(block)) return;
-    for (auto it = block.begin(); !it.atEnd(); ++it) {
-      const auto fragment = it.fragment();
-      if (fragment.charFormat().fontFixedPitch()) continue;
-      // Keep gaps for non-prose spans so offsets still refer to the document.
-      text.resize(fragment.position() - base, '\n');
-      text += fragment.text();
-    }
-  }
-  static bool sameProse(const QTextBlock &a, const QTextBlock &b) {
-    if (!a.isValid() || !b.isValid() || a.length() != b.length()) return false;
-    QString before, after;
-    appendProse(before, a, a.position());
-    appendProse(after, b, b.position());
-    return before == after;
-  }
-public:
-  // Snapshot around the real viewport, including when it contains no issues.
-  // A native table's frame may span the entire file. Use point hits rather
-  // than asking visibleTables() for every row of the enclosing table.
-  std::optional<ProseWindow> proseWindow() const {
-    if (!body || publishing()) return {};
-    const auto *doc = document();
-    const auto *layout = readLayout();
-    if (layout && (layout->pendingEdit() || !layout->current())) return {};
-    const auto rect = area().viewport()->rect();
-    auto range = layout ? layout->blocks() :
-        BlockRange{offset().y() == 0 ? 0 : hit(rect.topLeft()).blockNumber(),
-                   hit(rect.bottomRight()).blockNumber() + 1};
-    if (range.end <= range.first || range.first < 0 || range.end > doc->blockCount()) return {};
-    // Quantise the margin so small scrolls reuse an in-flight batch.
-    constexpr int padding = ProseWindow::context, step = padding / 2;
-    if (range.end-range.first > ProseWindow::maxBlocks-2*padding) {
-      const auto center = hit(rect.center()).blockNumber();
-      range.first = qMax(0, center - ProseWindow::maxBlocks / 2 + padding);
-      range.end = qMin(doc->blockCount(), range.first + ProseWindow::maxBlocks - 2*padding);
-    }
-    const int first = qMax(0, range.first / step * step - padding);
-    const int after = qMin(doc->blockCount(), qMin(first + ProseWindow::maxBlocks,
-                                                  (range.end + step-1) / step * step + padding));
-    auto block = doc->findBlockByNumber(first);
-    if (!block.isValid()) return {};
-    const int at = block.position();
-    int limit = at;
-    QString prose;
-    for (int n = first; n < after; ++n) {
-      if (!block.isValid()) return {};
-      appendProse(prose, block, at);
-      limit = block.position() + block.length();
-      if (n+1 < after) block = block.next();
-    }
-    return ProseWindow(body, first, after, at, limit, std::move(prose));
-  }
-
-  ProseChange proseChange(int pos, int removed, int added, const QTextBlock &old) const {
-    const auto *doc = document();
-    const auto first = doc->findBlock(pos);
-    const auto last = doc->findBlock(qMin(pos + added, doc->characterCount() - 1));
-    const int delta = added - removed;
-    if (!first.isValid() || !last.isValid() || pos + added > doc->characterCount())
-      return {0, doc->characterCount() - delta, delta};
-    int start = first.position(), end = last.position() + last.length();
-    // Qt reports both neighbours on split/join. Compare just those edges.
-    if (old.isValid() && old.position() == start && sameProse(old, first))
-      start += first.length();
-    if (old.isValid() && start <= last.position() && start <= last.position() - delta) {
-      const auto tail = old.document()->findBlock(last.position() - delta);
-      if (tail.isValid() && tail.position() == last.position() - delta && sameProse(tail, last))
-        end = last.position();
-    }
-    return {start, end - delta, delta};
-  }
   // 列边界命中和拖动必须取自同一个已发布的可见表格。逻辑表格保留
   // 作者的百分比/自动列宽，不能把它们当作像素，也不能为命中预排屏外行。
   TableGeometry tableGeometry(QTextTable *table) const {
@@ -1324,6 +1255,8 @@ private:
       if (format.foreground().style() != Qt::NoBrush)
         result.setForeground(format.foreground().color());
       result.setProperty(FormulaMeta::Source, format.stringProperty(FormulaMeta::Source));
+      if (format.hasProperty(FormulaMeta::Expanded))
+        result.setProperty(FormulaMeta::Expanded, format.stringProperty(FormulaMeta::Expanded));
       result.setProperty(FormulaMeta::Display, format.boolProperty(FormulaMeta::Display));
       for (const int key : {FormulaMeta::FontSize, FormulaMeta::HeightAt10, FormulaMeta::DescentFraction,
                             FormulaMeta::InlinePadTop, FormulaMeta::InlinePadBottom})
@@ -1573,9 +1506,7 @@ public:
       collectBodyRows(next);
     const Frame frame(std::make_shared<const Frame::Data>(std::move(next)));
     if (ticket == serial && matches(frame)) {
-      for (const auto &key : pixels.keys())
-        if (!frame.row(key.first))
-          pixels.remove(key);
+      pixels.retain([&](int block) { return frame.row(block); });
       resident.emplace(frame);
     }
     return frame;
@@ -1586,8 +1517,10 @@ public:
       if (body || source) area().viewport()->update();
       return;
     }
-    if (body)
-      DocumentImages::paintWith(document(), pixels, paintBody);
+    if (auto *layout = readLayout())
+      layout->paintWith(pixels, paintBody);
+    else if (body)
+      DocumentImages::paintWith(document(), &pixels, paintBody);
     else
       paintBody();
     if (current(frame))

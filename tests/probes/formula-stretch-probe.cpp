@@ -1,4 +1,5 @@
 #include "document/formula.h"
+#include <QXmlStreamReader>
 
 namespace formula_stretch_probe {
 static void check(bool ok, const char *reason) {
@@ -6,10 +7,57 @@ static void check(bool ok, const char *reason) {
     qFatal("%s", reason);
 }
 
+// Compare the actual glyphs, independently of table parsing and cell
+// transforms. A valid SVG or the right bounding box can still lose text.
+static QStringList outlines(const QString &svg) {
+  QXmlStreamReader xml(svg);
+  QStringList result;
+  while (!xml.atEnd()) {
+    xml.readNext();
+    if (xml.isStartElement() && xml.name() == u"path")
+      result.append(xml.attributes().value("d").toString());
+  }
+  check(!xml.hasError() && !result.isEmpty(), "missing or invalid formula outlines");
+  return result;
+}
+
+static void checkArrayContents() {
+  for (bool display : {false, true}) {
+    const auto svg = [display](const QString &source) { return Formula::mathjaxSvg(source, display); };
+    const auto table = [&](const QString &spec, const QString &body) {
+      return svg("\\begin{array}" + spec + "\n" + body + "\n\\end{array}");
+    };
+    const QString rows = "1,2,3\\\\\n2,4,5";
+    QStringList expected;
+    for (auto ch : QStringLiteral("1,2,32,4,5"))
+      expected += outlines(svg(QString(ch)));
+    check(outlines(table("{c}", rows)) == expected, "array changed digits or punctuation");
+    // BaseMethods.Array always calls GetArgument when no alignment was
+    // supplied by the environment. Ungrouped arguments take one token.
+    check(table({}, rows) == table("{1}", rows.mid(1)), "ungrouped array argument");
+    check(table("c", rows) == table("{c}", rows), "single-letter array argument");
+    check(table("\\alpha", rows) == table("{\\alpha}", rows), "control sequence argument");
+    check(table("{c}", "a\\\\\n[1,2]") == table("{c}", "a\\\\{[1,2]}"), "new row read as spacing");
+    for (const QString first : {"1,2,3", "0", "{1,2,3}", "{c+1}", "[1,2]", "x&y&z",
+                                "\\alpha", "\\sqrt[3]{x}", "\\frac{a}{b}", "\\text{中文}"}) {
+      const auto body = first + "\\\\\n2,4,5";
+      const auto reference = table("{c}", body);
+      QStringList cells;
+      for (const auto &cell : first.split('&'))
+        cells += outlines(svg(cell));
+      check(outlines(reference) == cells + outlines(svg("2,4,5")), "array lost cell contents");
+    }
+    const QString cells = "1&2&3\\\\4&5&6";
+    check(table("{l:r:c}", cells) != table("{l|r|c}", cells), "dashed column separators");
+    check(table("{l|r|c}", cells) != table("{ccc}", cells), "array lost column separators");
+  }
+}
+
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
   QTemporaryDir temp;
   dataDirectory() = temp.path();
+  checkArrayContents();
   const auto formula = QStringLiteral(
       R"(D_p(g)=\omega^{p(16k+r)}=\underbrace{\omega^{pr}}_{\text{seed RAM}}\cdot)"
       R"(\underbrace{(\omega^{16p})^k}_{\text{KCM 查找表}})");

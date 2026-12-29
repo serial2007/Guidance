@@ -12,6 +12,9 @@ namespace ExportLayout {
 class PdfImages final : public DocumentImages {
 public:
   using DocumentImages::DocumentImages;
+  QSizeF intrinsicSize(QTextDocument *doc, int pos, const QTextFormat &format) override {
+    return native->intrinsicSize(doc, pos, format);
+  }
   void drawObject(QPainter *p, const QRectF &rect, QTextDocument *doc,
                   int pos, const QTextFormat &format) override {
     const auto f = format.toImageFormat();

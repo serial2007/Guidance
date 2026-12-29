@@ -25,7 +25,7 @@ int run(int argc, char **argv) {
   applyCursorBlink(false);
   const auto gap = (QStringLiteral("读取正文，在换行的段落之间移动。").repeated(6) + "\n\n").repeated(192);
   const auto body = "# Start\n\n" + gap + "起点文字\n\n" + gap + "词条直达 ^key\n\n" +
-                    gap + "语法建议\n\n" + gap + "<a id=\"named\"></a>\n\n英文定位\n\n" +
+                    gap + "定位选区\n\n" + gap + "<a id=\"named\"></a>\n\n英文定位\n\n" +
                     gap + "## Destination\n\n" + gap + "需要查找的目标\n\n" + gap + "尾部书签 {#tail}\n\n" + gap;
   const auto file = root.filePath("navigation.md");
   check(MdStore::writeBytes(file, body.toUtf8()), "fixture");
@@ -135,10 +135,8 @@ int run(int argc, char **argv) {
     fragment("brace-id", "tail", "尾部书签 {#tail}");
     restore();
     if (!raw) {
-      // The grammar engine can be absent. Exercise the real issue-selection
-      // callback without requiring Java, a download or a local dictionary.
-      auto grammar = doc->find("语法建议");
-      run("issue", grammar, Center, [&] { office->jumpActive(grammar); office->focusActive(); });
+      auto target = doc->find("定位选区");
+      run("selection", target, Center, [&] { office->jumpActive(target); office->focusActive(); });
       restore();
     }
     auto at = doc->find("尾部书签");

@@ -2,6 +2,8 @@
 #include "document/markdown.h"
 #include "document/render.h"
 #include <QPainter>
+#include <QImageReader>
+#include <QFileInfo>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #include <shlobj.h>
@@ -15,7 +17,71 @@ DocumentImages::DocumentImages(QAbstractTextDocumentLayout *layout)
     layout->registerHandler(QTextFormat::ImageObject, this);
 }
 
+QString Rendering::Render::Images::localFile(const QUrl &base, const QUrl &name) {
+  const auto url = base.resolved(name);
+  if (!url.isLocalFile() || name.isEmpty()) return {};
+  const auto file = url.toLocalFile();
+  return QFileInfo(file).isFile() ? file : QString();
+}
+
+QSizeF Rendering::Render::Images::dimensions(const QString &file) {
+  // Only headers participate in the index. Keep no file handle or pixel
+  // data and invalidate geometry when an external application edits a file.
+  struct Header { qint64 bytes, modified; QSize size; };
+  static thread_local QCache<QString, Header> headers(1024);
+  const QFileInfo info(file);
+  const auto modified = info.lastModified().toMSecsSinceEpoch();
+  if (const auto *known = headers.object(file);
+      known && known->bytes == info.size() && known->modified == modified)
+    return known->size;
+  const auto size = QImageReader(file).size();
+  if (!size.isEmpty()) headers.insert(file, new Header{info.size(), modified, size});
+  return size;
+}
+
+QImage Rendering::Render::Images::forDisplay(int block, const QString &file,
+                                            const QImage &embedded, QSize target) {
+  const auto identity = file.isEmpty() ? QString::number(embedded.cacheKey()) : file;
+  const auto key = qMakePair(block, QStringLiteral("%1:%2:%3")
+      .arg(target.width()).arg(target.height()).arg(identity));
+  if (const auto *cached = pixels.object(key)) return *cached;
+  auto image = file.isEmpty() ? embedded : QImageReader(file).read();
+  if (image.isNull()) return {};
+  const bool shrink = Render::downsample(target.width(), target.height(), image.width(), image.height());
+  if (shrink) {
+    const auto reduced = image.scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    if (!reduced.isNull()) image = reduced;
+  }
+  // A memory-only resource already has a durable owner. Only its display
+  // derivative belongs here. Oversize images live for this paint alone.
+  const auto cost = (image.sizeInBytes()+1023)/1024;
+  if ((shrink || !file.isEmpty()) && cost <= pixels.maxCost())
+    pixels.insert(key, new QImage(image), cost);
+  return image;
+}
+
+QSizeF DocumentImages::size(const QTextDocument *doc, const QTextImageFormat &image, QSizeF authored) {
+  if (!authored.isEmpty()) return authored;
+  const QUrl name(image.name());
+  const auto file = Images::localFile(doc->baseUrl(), name);
+  if (!file.isEmpty()) {
+    auto natural = Images::dimensions(file);
+    if (natural.isEmpty()) natural = QImageReader(file).read().deviceIndependentSize();
+    return Images::resolve(authored, natural);
+  }
+  return Images::resolve(authored, doc->resource(QTextDocument::ImageResource, name)
+                                      .value<QImage>().deviceIndependentSize());
+}
+
 QSizeF DocumentImages::intrinsicSize(QTextDocument *doc, int pos, const QTextFormat &format) {
+  const auto image = format.toImageFormat();
+  if (!FormulaMeta::isFormula(image)) {
+    const auto file = Images::localFile(doc->baseUrl(), QUrl(image.name()));
+    if (!file.isEmpty()) {
+      const auto extent = size(doc, image, {image.width(), image.height()});
+      if (!extent.isEmpty()) return extent;
+    }
+  }
   return native->intrinsicSize(doc, pos, format);
 }
 
@@ -26,32 +92,19 @@ void DocumentImages::drawObject(QPainter *p, const QRectF &rect, QTextDocument *
     native->drawObject(p, rect, doc, pos, format);
     return;
   }
-  const auto pixels = p->deviceTransform().mapRect(rect).size().toSize();
-  const auto image = doc->resource(QTextDocument::ImageResource, QUrl(f.name())).value<QImage>();
+  if (p->hasClipping() && !p->clipBoundingRect().intersects(rect)) return;
+  const auto target = p->deviceTransform().mapRect(rect).size().toSize();
+  const QUrl name(f.name());
+  const auto file = Images::localFile(doc->baseUrl(), name);
+  const auto embedded = file.isEmpty() ? doc->resource(QTextDocument::ImageResource, name).value<QImage>()
+                                       : QImage();
+  Images transient;
+  const auto image = (screen ? *screen : transient).forDisplay(
+      firstBlock + doc->findBlock(pos).blockNumber(), file, embedded, target);
   p->save();
-  if (image.isNull()) {
-    p->setRenderHint(QPainter::SmoothPixmapTransform);
-    native->drawObject(p, rect, doc, pos, format);
-  } else if (Rendering::Render::downsample(pixels.width(), pixels.height(), image.width(), image.height())) {
-    // Bilinear sampling alone misses thin strokes on large reductions.
-    auto &scaled = screen ? *screen : output;
-    const auto key = qMakePair(screen ? doc->findBlock(pos).blockNumber() : -1,
-        QStringLiteral("%1:%2:%3").arg(image.cacheKey()).arg(pixels.width()).arg(pixels.height()));
-    if (auto *cached = scaled.object(key)) {
-      p->drawImage(rect, *cached);
-    } else {
-      auto reduced = image.scaled(pixels, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-      if (reduced.isNull()) {
-        native->drawObject(p, rect, doc, pos, format);
-      } else {
-        p->drawImage(rect, reduced);
-        scaled.insert(key, new QImage(reduced), 1 + reduced.sizeInBytes() / 1024);
-      }
-    }
-  } else {
-    p->setRenderHint(QPainter::SmoothPixmapTransform, pixels != image.size());
-    p->drawImage(rect, image);
-  }
+  p->setRenderHint(QPainter::SmoothPixmapTransform, target != image.size());
+  if (image.isNull()) native->drawObject(p, rect, doc, pos, format);
+  else p->drawImage(rect, image);
   p->restore();
 }
 

@@ -1,4 +1,5 @@
 #include "document/markdown.h"
+#include "document/render.h"
 
 namespace Markdown {
 namespace {
@@ -54,7 +55,11 @@ class DocumentCopy final {
         const auto key = doc->baseUrl().resolved(name);
         if (name.isEmpty() || images.contains(key)) continue;
         images.insert(key);
-        const auto image = doc->resource(QTextDocument::ImageResource, name);
+        // Reading a disk URL via the live document would retain every
+        // exported picture on screen. Give the output its own full image.
+        const auto file = Rendering::Render::Images::localFile(doc->baseUrl(), name);
+        const auto image = file.isEmpty() ? doc->resource(QTextDocument::ImageResource, name)
+                                          : QVariant::fromValue(QImage(file));
         if (image.isValid())
           cursor.document()->addResource(QTextDocument::ImageResource, key, image);
       }

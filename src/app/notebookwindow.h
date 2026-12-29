@@ -2186,36 +2186,8 @@ class NotebookWindow : public QMainWindow {
   }
   void showBranch(Item *owner) {
     branch->showOwner(owner);
-    // A small, replaceable queue for the visible shelf only. Do not read
-    // unopened files or send private entries to speculative rendering.
-    QList<Formula::RenderTask> tasks;
-    QSet<QString> keys;
-    int remaining = 128 * 1024;
-    for (int i = 0; i < qMin(32, branch->topLevelItemCount()) && tasks.size() < 32; ++i) {
-      const auto *entry = branch->topLevelItem(i);
-      if (entry->isHidden() || Tree::privateRoot(entry))
-        continue;
-      const auto body = entry->data(0, Body).toString();
-      if (body.size() > remaining)
-        continue;
-      remaining -= body.size();
-      if (!Formula::mayHaveFormula(body))
-        continue;
-      QList<Formula::MarkdownSource> items;
-      QString masked;
-      Formula::maskMarkdown(body, items, masked);
-      for (const auto &item : std::as_const(items)) {
-        if (tasks.size() == 32)
-          break;
-        const auto key = Formula::renderKey(item.source, item.display);
-        if (item.source.size() <= 1024 && !keys.contains(key) && !Formula::formulaSvgCache().contains(key)) {
-          keys.insert(key);
-          tasks.append({item.source, item.display});
-        }
-      }
-    }
-    if (!tasks.isEmpty() || Formula::mathjaxPoolPtr())
-      Formula::mathjaxPool().anticipate(tasks);
+    // The shelf does not draw formulas. Only the document renderer can
+    // request a missing SVG, after checking the memory and disk caches.
     watchVisibleDirectory();
     if (owner)
       restoreExpansion(branch);
@@ -2581,6 +2553,29 @@ class NotebookWindow : public QMainWindow {
     // An external version must never become the expected input for rollback.
     snapshotValid = false;
     rollbackAction->setEnabled(false);
+  }
+  // A change of selection merely updates recency. Only pressure on the
+  // byte budget parks an inactive entry. No disk revision or lock changes.
+  struct InactiveView { std::weak_ptr<Entry *> ticket; qint64 bytes; };
+  QList<InactiveView> recentViews;
+  void parkInactive(Entry *entry, Item *next) {
+    qint64 total = 0;
+    recentViews.removeIf([&](const InactiveView &view) {
+      const auto handle = view.ticket.lock();
+      if (!handle || *handle == entry || *handle == next) return true;
+      total += view.bytes;
+      return false;
+    });
+    if (entry && entry != recentPage) {
+      const auto bytes = entry->inactiveBytes();
+      if (bytes) recentViews.prepend({entry->inactiveTicket(),bytes});
+      total += bytes;
+    }
+    while (total > SessionCache::inactiveBudget && !recentViews.isEmpty()) {
+      const auto view = recentViews.takeLast();
+      if (auto handle = view.ticket.lock()) (*handle)->park();
+      total -= view.bytes;
+    }
   }
   bool ensureLoaded(Item *item) {
     return !item || revisions.value(item->data(0, EntryFile).toString()) != Unloaded || refreshEntry(item);
@@ -2987,6 +2982,7 @@ class NotebookWindow : public QMainWindow {
         entry->history = text->takeHistory();
         if (active != batchOrigin && !entry->bodyDirty && entry->text(0) == entry->data(0, EntryTitle).toString())
           entryLocks.remove(activeFile());
+        if (!batchOrigin && !markdownFileMode) parkInactive(entry, item);
       }
       if (active == recentPage) {
         text->setNotebookDirectory(QFileInfo(path).absolutePath());
@@ -3006,6 +3002,7 @@ class NotebookWindow : public QMainWindow {
       text->setLinkPage(temporary);
       text->setEnabled(item != nullptr);
       auto *entry = dynamic_cast<Entry *>(item);
+      if (entry) entry->visit();
       text->load(item ? item->data(0, Body).toString() : QString(),
                  item ? item->data(0, Rich).toString() : QString(),
                  item ? item->data(0, LineEnding).toString() : QString(),
@@ -4090,6 +4087,7 @@ class NotebookWindow : public QMainWindow {
         QFile::remove(assets.filePath(file));
   }
   void clearLibraryItems() {
+    recentViews.clear();
     restoreFailed = false;
     QSignalBlocker blockTree(tree);
     QSignalBlocker blockBranch(branch);

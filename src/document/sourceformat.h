@@ -1,5 +1,6 @@
 #pragma once
 #include <QStringList>
+#include "storage/sessioncache.h"
 #include <memory>
 #include <optional>
 
@@ -93,6 +94,8 @@ private:
   static std::optional<Piece> lookup(Tree tree, int pos);
 public:
   OriginRuns() = default;
+  void measure(SessionCache::Usage &usage) const;
+  void park(SessionCache::Writer &writer);
   OriginRuns(std::initializer_list<Run> values) : root(build(values.begin(), values.size())) {}
   OriginRuns(const QList<Run> &values) : root(build(values.constData(), values.size())) {}
   bool isEmpty() const;
@@ -148,14 +151,16 @@ inline QString ownedText(QString text) {
 class PieceText final {
   friend class SourceEdit::GapWriter;
   void splice(int at, int removed, QString value);
-  QString basis;
+  SessionCache::Text basis;
   OriginRuns pieces;
   int length = 0;
   bool boundary(int at) const;
 public:
   explicit PieceText(QString text = {});
   int size() const { return length; }
-  const QString &original() const { return basis; }
+  const QString &original() const { return basis.get(); }
+  void measure(SessionCache::Usage &usage) const { basis.measure(usage); pieces.measure(usage); }
+  void park(SessionCache::Writer &writer) { basis.park(writer); pieces.park(writer); }
   const OriginRuns &ranges() const { return pieces; }
   [[nodiscard]] bool replace(int at, int removed, QString value);
   // before is the published text paired with this root. Only the supplied

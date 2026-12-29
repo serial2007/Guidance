@@ -2,6 +2,7 @@
 
 #include <QFont>
 #include <QFontDatabase>
+#include <QGuiApplication>
 #include <QFontMetricsF>
 #include <QCache>
 #include <QInputMethodEvent>
@@ -170,7 +171,7 @@ inline bool fitsMonoMetrics(const QFontMetricsF &cjk,
          cjk.ascent() + qMax(0., cjk.leading()) <= mono.ascent() + qMax(0., mono.leading()) + eps;
 }
 
-inline double fittedScale(const QFontMetricsF &mono, QFont font, bool wide) {
+inline double fittedScale(const QFontMetricsF &mono, QFont font, bool wide, double minimum = 0) {
   const double pointSize = font.pointSizeF();
   auto fits = [&](double scale) {
     font.setPointSizeF(pointSize * scale);
@@ -187,8 +188,12 @@ inline double fittedScale(const QFontMetricsF &mono, QFont font, bool wide) {
     const double mid = (lo + hi) / 2.0;
     if (fits(mid))
       lo = mid;
-    else
+    else {
       hi = mid;
+      // The remaining binary search can only return a smaller scale.
+      // Stop when this candidate cannot beat the selected family.
+      if (hi <= minimum) return 0.;
+    }
   }
   return lo;
 }
@@ -224,6 +229,13 @@ inline const QStringList &serifCandidateFamilies() {
 
 inline Metrics get(const QString &monoFamily, double pointSize) {
   static QCache<QString, Metrics> cache(256);
+  static QStringList installed;
+  static QHash<QString, bool> coverage;
+  static const auto connection = QObject::connect(qGuiApp, &QGuiApplication::fontDatabaseChanged, [] {
+    installed.clear();
+    coverage.clear();
+    cache.clear();
+  });
   const QString key = monoFamily + QLatin1Char('|') +
                       QString::number(pointSize, 'f', 3);
   if (const auto *cached = cache.object(key))
@@ -244,20 +256,27 @@ inline Metrics get(const QString &monoFamily, double pointSize) {
     cache.insert(key, new Metrics(result));
     return result;
   }
-  static const QStringList installed = QFontDatabase::families();
+  if (installed.isEmpty()) installed = QFontDatabase::families();
   auto tryFamily = [&](const QString &family, double &bestScale,
                        QString &bestFamily) -> bool {
     if (!installed.contains(family))
       return false;
-    QFont probe = makeFont(family, pointSize);
-    probe.setStyleStrategy(QFont::NoFontMerging);
-    const QFontMetricsF probeMetrics(probe);
-    if (!probeMetrics.inFont(u'中') || !probeMetrics.inFont(u'文'))
-      return false;
-    const double scale = fittedScale(monoMetrics, makeFont(family, pointSize), true);
+    // For scalable faces, character coverage is independent of size.
+    // Keep checking size-specific faces and actual grid metrics at each size.
+    auto found = coverage.constFind(family);
+    if (found == coverage.cend()) {
+      QFont probe = makeFont(family, pointSize);
+      probe.setStyleStrategy(QFont::NoFontMerging);
+      const QFontMetricsF probeMetrics(probe);
+      const bool supported = probeMetrics.inFont(u'中') && probeMetrics.inFont(u'文');
+      if (QFontDatabase::isSmoothlyScalable(family)) coverage.insert(family, supported);
+      if (!supported) return false;
+    } else if (!found.value()) return false;
+    const double minimum = bestScale + 0.002;
+    const double scale = fittedScale(monoMetrics, makeFont(family, pointSize), true, minimum);
     if (scale <= 0.0)
       return false;
-    if (scale > bestScale + 0.002) {
+    if (scale > minimum) {
       bestScale = scale;
       bestFamily = family;
       if (bestScale >= 0.999)
@@ -380,15 +399,35 @@ void formatRuns(const QString &text, const Metrics &metrics, GetFormat get, SetF
   }
 }
 
-inline QTextCharFormat candidate(const QTextCharFormat &marks,const Metrics &metrics,
-                                 const QTextCharFormat &base={}) {
-  // Input methods supply highlights, not font metrics. An insertion point
-  // between wide cells must not lend its spacing to a narrow candidate.
+// Qt overlays preedit on the character to the left. An absent property
+// would therefore borrow that character's style even after a delimiter
+// restored the outside typing format. Resolve the whole insertion face,
+// including explicit off values, before applying the IME's own markings.
+inline QTextCharFormat insertionFace(const QTextCharFormat &base, const QFont &defaults) {
   QTextCharFormat result;
+  result.setFont(base.font().resolve(defaults), QTextCharFormat::FontPropertiesAll);
+  result.setVerticalAlignment(base.verticalAlignment());
+  result.setTextOutline(base.textOutline());
+  result.setUnderlineStyle(base.underlineStyle());
+  result.setUnderlineColor(base.underlineColor());
+  result.setForeground(base.foreground());
+  result.setBackground(base.background());
+  result.setBaselineOffset(base.baselineOffset());
+  return result;
+}
+inline QTextCharFormat marked(QTextCharFormat result, const QTextCharFormat &marks) {
   for (int key : {QTextFormat::ForegroundBrush,QTextFormat::BackgroundBrush,
                   QTextFormat::TextUnderlineStyle,QTextFormat::TextUnderlineColor,
                   QTextFormat::FontUnderline,QTextFormat::FontStrikeOut})
     if (marks.hasProperty(key)) result.setProperty(key,marks.property(key));
+  return result;
+}
+
+inline QTextCharFormat candidate(const QTextCharFormat &marks,const Metrics &metrics,
+                                 const QTextCharFormat &base={}) {
+  // Input methods supply highlights, not font metrics. An insertion point
+  // between wide cells must not lend its spacing to a narrow candidate.
+  auto result = marked(insertionFace(base, makeFont(metrics.monoFamily, metrics.pointSize)), marks);
   result.setFontFamilies({metrics.monoFamily});
   result.setFontPointSize(metrics.pointSize);
   result.setFontFixedPitch(true);

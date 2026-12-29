@@ -73,6 +73,11 @@ inline QString pronunciation(const QString &title) {
 
 class Entry : public Item {
   mutable QString sortKey;
+  std::optional<SessionCache::Text> coldBody, coldRich;
+  bool visiting = false;
+  // A detached branch can disappear without a model notification.
+  // The inactive queue keeps only a weak ticket, never a dangling Item*.
+  std::shared_ptr<Entry *> ticket;
 
 public:
   std::unique_ptr<EntryHistory> history;
@@ -80,6 +85,52 @@ public:
   bool bodyDirty = false;
   bool externalConflict = false;
   std::optional<SourceEdit::Version> pendingVersion;
+  std::weak_ptr<Entry *> inactiveTicket() {
+    if (!ticket) ticket = std::make_shared<Entry *>(this);
+    return ticket;
+  }
+  void visit() { visiting = true; }
+  qint64 inactiveBytes() const {
+    SessionCache::Usage usage;
+    if (coldBody) coldBody->measure(usage);
+    else usage.add(Item::data(0,Body).toString());
+    if (coldRich) coldRich->measure(usage);
+    else usage.add(Item::data(0,Rich).toString());
+    if (pendingVersion) pendingVersion->measure(usage);
+    if (history) {
+      history->sourceText.measure(usage);
+      history->body.measure(usage);
+      history->source.measure(usage);
+    }
+    return usage.bytes;
+  }
+  void park() {
+    const auto body = Item::data(0, Body).toString();
+    const auto rich = Item::data(0, Rich).toString();
+    SessionCache::Writer writer;
+    auto nextVersion = pendingVersion;
+    auto nextHistory = history ? std::make_unique<EntryHistory>(*history) : nullptr;
+    auto packedBody = coldBody.value_or(SessionCache::Text(body));
+    auto packedRich = coldRich.value_or(SessionCache::Text(rich));
+    packedBody.park(writer);
+    packedRich.park(writer);
+    if (nextVersion) nextVersion->park(writer);
+    if (nextHistory) nextHistory->park(writer);
+    // A missing, full or unwritable cache never consumes the original.
+    if (!writer.seal()) return;
+    QSignalBlocker block(treeWidget());
+    visiting = false;
+    if (coldBody || !body.isEmpty()) {
+      coldBody = std::move(packedBody);
+      Item::setData(0, Body, {});
+    }
+    if (coldRich || !rich.isEmpty()) {
+      coldRich = std::move(packedRich);
+      Item::setData(0, Rich, {});
+    }
+    pendingVersion = std::move(nextVersion);
+    history = std::move(nextHistory);
+  }
   QString recentKey;
   enum { RecentPage = Item::UserType };
   Entry(Item *parent, const QString &title, int type = Item::Type,
@@ -107,9 +158,13 @@ public:
       Item::setData(column, role, MdStore::documentName(value.toString()));
       return;
     }
+    if (column == 0 && role == Body) coldBody.reset();
+    if (column == 0 && role == Rich) coldRich.reset();
     Item::setData(column, role, value);
   }
   QVariant data(int column, int role) const override {
+    if (column == 0 && role == Body && coldBody) return visiting ? coldBody->get() : coldBody->copy();
+    if (column == 0 && role == Rich && coldRich) return visiting ? coldRich->get() : coldRich->copy();
     if (column == 0 && role == Qt::ToolTipRole) {
       const auto title = text(0);
       return Qt::mightBeRichText(title) ? Qt::convertFromPlainText(title) : title;

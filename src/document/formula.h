@@ -10,21 +10,14 @@
 #include <atomic>
 #include <memory>
 #include <vector>
-#include <QJSEngine>
-#include <QJSValue>
+#include "document/texsvg.h"
+#include "document/texinput.h"
 #include <QCoreApplication>
 #include <QSaveFile>
 #include <QtWidgets>
 #include <QDebug>
 #include <QSvgRenderer>
 #include <QXmlStreamReader>
-
-inline void initMathJaxCache() {
-#ifdef GUIDANCE_MATHJAX_CACHE
-  // Keep the static module's bytecode loader linked even without a QML plugin.
-  Q_INIT_RESOURCE(qmlcache_GuidanceMathJax);
-#endif
-}
 
 namespace Formula {
 struct RenderResult {
@@ -38,7 +31,7 @@ struct RenderResult {
 // from its metadata on a different machine with an empty cache.
 inline QString formulaId(const QString &source, bool display) {
   const auto hash = QCryptographicHash::hash(
-      QByteArray("v3\n") + (display ? "D" : "I") + '\n' + source.trimmed().toUtf8(),
+      QByteArray("native-tex-3\n") + (display ? "D" : "I") + '\n' + source.trimmed().toUtf8(),
       QCryptographicHash::Sha1);
   return QString::fromLatin1(hash.toHex());
 }
@@ -152,20 +145,9 @@ public:
   }
 
 private:
-  static QJSValue loadModule(QJSEngine &engine) {
-    // Qt's generated validator shares mutable state across engines during import.
-    static std::mutex importMutex;
-    std::lock_guard<std::mutex> lock(importMutex);
-    return engine.importModule(QStringLiteral(":/MathJax/mathjax_bundle.mjs"));
-  }
   void run() {
-    QJSEngine engine;
-    const auto module = loadModule(engine);
-    if (module.isError())
-      qWarning() << "Cannot load MathJax:" << module.toString();
-    auto fn = module.property(QStringLiteral("render"));
     std::unique_lock<std::mutex> lock(mutex_);
-    ready_ = fn.isCallable();
+    ready_ = true;
     cv_.notify_all();
     for (;;) {
       cv_.wait(lock, [this] { return hasRequest_ || stop_ || !queues_.isEmpty() || !upcoming_.isEmpty(); });
@@ -182,7 +164,7 @@ private:
         hasRequest_ = false;
       } else if (document) {
         job = queues_.takeFirst();
-        // Do not keep a page alive across the JS call. Two busy workers
+        // Do not keep a page alive while rendering. Two busy workers
         // could otherwise keep each other's abandoned queue alive.
         auto queue = job.lock();
         if (!queue)
@@ -205,22 +187,7 @@ private:
         lock.lock();
         continue;
       }
-      if (ready_ && fn.isCallable()) {
-        const QJSValue out =
-            fn.call(QJSValueList{QJSValue(source), QJSValue(display)});
-        const QString html = out.toString();
-        if (!html.startsWith(QLatin1String("ERROR:"))) {
-          const int start = html.indexOf(QLatin1String("<svg"));
-          const int end = html.lastIndexOf(QLatin1String("</svg>"));
-          if (start >= 0 && end >= start) {
-            svg = html.mid(start, end - start + 6);
-            static const QRegularExpression exSize(
-                QStringLiteral("\\s(?:width|height)=\"[^\"]*ex\""));
-            svg.remove(exSize);
-            svg = flattenExtenders(svg);
-          }
-        }
-      }
+      svg = TeX::svg(source, display);
       if (auto queue = job.lock()) {
         std::lock_guard<std::mutex> guard(queue->mutex);
         queue->ready.append({task, std::move(svg)});
@@ -267,7 +234,6 @@ inline void rememberSvg(const QString &key, const QString &svg) {
 class MathJaxPool {
 public:
   MathJaxPool() {
-    initMathJaxCache();
     workers_.push_back(std::make_unique<MathJaxWorker>());
   }
   static constexpr int ParallelThreshold = 16;
@@ -298,14 +264,12 @@ public:
     return workers_.front()->result();
   }
   QVector<QString> renderBatch(const QList<QPair<QString, bool>> &tasks) {
-    // The persistent engines already have their own sleeping worker threads.
-    // Only start a second engine for a substantial batch of uncached formulas.
+    // Both workers read the same immutable font and symbol tables.
     QVector<QString> results(tasks.size());
     ensureWorkers(tasks.size());
     const bool parallel = workers_.size() > 1;
     for (qsizetype i = 0; i < tasks.size();) {
-      // Imports serialize. Let the first engine keep rendering instead of
-      // blocking the whole batch on startup of the second engine.
+      // A batch can start before the second worker wakes.
       const int count = parallel && i + 1 < tasks.size() && workers_[1]->ready() ? 2 : 1;
       for (int j = 0; j < count; ++j)
         workers_[j]->submit(tasks.at(i + j).first, tasks.at(i + j).second);
@@ -593,8 +557,7 @@ inline double formulaDescentFraction(QTextDocument *doc,
                                      const QTextCharFormat &cf) {
   if (cf.hasProperty(FormulaMeta::DescentFraction))
     return cf.property(FormulaMeta::DescentFraction).toDouble();
-  const QString source =
-      cf.property(FormulaMeta::Source).toString().trimmed();
+  const QString source = FormulaMeta::typeset(cf);
   const bool display = cf.property(FormulaMeta::Display).toBool();
   const QString asset = cf.toImageFormat().name();
   const QString key = asset.isEmpty()
@@ -620,8 +583,7 @@ inline QImage displayImage(QTextDocument *doc, const QTextCharFormat &cf,
                            const QSize &target) {
   if (!FormulaMeta::isFormula(cf) || target.isEmpty())
     return {};
-  const QString source =
-      cf.property(FormulaMeta::Source).toString().trimmed();
+  const QString source = FormulaMeta::typeset(cf);
   const bool display = cf.property(FormulaMeta::Display).toBool();
   const QColor color = inkColor(cf, Markdown::paperPalette());
   const double h10 = cf.property(FormulaMeta::HeightAt10).toDouble();
@@ -692,8 +654,7 @@ inline void embedForExport(QTextDocument *doc, bool all) {
 
 inline QString formulaSvgForVector(QTextDocument *doc,
                                    const QTextCharFormat &cf) {
-  const QString source =
-      cf.property(FormulaMeta::Source).toString().trimmed();
+  const QString source = FormulaMeta::typeset(cf);
   const bool display = cf.property(FormulaMeta::Display).toBool();
   const QString asset = cf.toImageFormat().name();
   const QString key = asset.isEmpty()
@@ -723,7 +684,7 @@ inline bool paintFormulaVector(QTextDocument *doc, const QTextCharFormat &cf,
   if (!painter || !FormulaMeta::isFormula(cf) || frame.isEmpty())
     return false;
   const QString asset = cf.toImageFormat().name();
-  const QString source = cf.property(FormulaMeta::Source).toString().trimmed();
+  const QString source = FormulaMeta::typeset(cf);
   const QString key = (asset.isEmpty() ? (cf.boolProperty(FormulaMeta::Display) ?
                        QStringLiteral("D:") : QStringLiteral("I:")) + source : asset) +
                       QLatin1Char('|') + color.name();
@@ -803,8 +764,7 @@ inline QTextCharFormat normalizedFormat(QTextDocument *doc,
   double descent = cf.hasProperty(FormulaMeta::DescentFraction)
                        ? cf.property(FormulaMeta::DescentFraction).toDouble()
                        : 0.0;
-  const QString source =
-      cf.property(FormulaMeta::Source).toString().trimmed();
+  const QString source = FormulaMeta::typeset(cf);
   const bool display = cf.property(FormulaMeta::Display).toBool();
   bool intrinsic = false;
   if (!source.isEmpty() && !pending(doc, source, display)) {
@@ -1012,6 +972,13 @@ inline QString inlineStyles(QString text) {
   return result + body.mid(copied);
 }
 
+inline void retainSource(QTextCharFormat &format, const QString &source, const QString &tex) {
+  if (format.isImageFormat() && source != tex) {
+    format.setProperty(FormulaMeta::Expanded, tex);
+    format.setProperty(FormulaMeta::Source, source);
+  }
+}
+
 inline bool readMarkdown(
     QTextDocument *doc, const QString &source,
     const std::function<QTextCharFormat(const QString &, bool, double)> &factory,
@@ -1031,6 +998,18 @@ inline bool readMarkdown(
     // Avoid rendering formulas or writing assets during a read-only scan.
     Markdown::read(doc, masked.replace(placeholderRe, QString(QChar::ObjectReplacementCharacter)));
     return true;
+  }
+  // Resolve document-scoped declarations and forward references before
+  // caching. Identically spelled macros in two documents can differ.
+  QStringList authored;
+  if (mode != ReadMode::Metadata) {
+    authored.reserve(items.size());
+    for (const auto &item : std::as_const(items)) authored.append(item.source);
+    const auto expanded = TeX::expand(authored);
+    for (int i = 0; i < items.size(); ++i) {
+      const auto tex = expanded.at(i).trimmed();
+      if (!tex.isEmpty()) items[i].source = tex;
+    }
   }
   if (mode == ReadMode::Render)
     prefetchMarkdownFormulas(items, doc, reflow);
@@ -1057,6 +1036,8 @@ inline bool readMarkdown(
       const auto inherited = run.charFormat();
       const double size = Markdown::authoredPointSize(inherited);
       QTextCharFormat next = factory(items.at(index).source, items.at(index).display, size);
+      if (!authored.isEmpty())
+        retainSource(next, authored.at(index), items.at(index).source);
       if (size <= 0)
         next.setProperty(FontMeta::AutoSize, true);
       next.merge(Markdown::inlineDecorations(inherited, items.at(index).display));

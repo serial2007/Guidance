@@ -139,7 +139,9 @@ inline std::optional<QList<Change>> closedChanges(const Rows &a, const Rows &b, 
   QList<Change> result;
   int remaining = limit, previous = 0;
   for (int k = 0; k < edits->size(); ++k) {
-    auto [start, removed, after, added] = edits->at(k);
+    const auto &edit = edits->at(k);
+    int start = edit.before, after = edit.after;
+    const int removed = edit.removed, added = edit.added;
     int x = start + removed, y = after + added;
     if (removed == added && removed <= remaining/2) {
       int n = 0;

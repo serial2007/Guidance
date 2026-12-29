@@ -11,7 +11,67 @@
 #include <type_traits>
 #include <vector>
 #include <variant>
-namespace Logical { struct FrozenDraft; }
+namespace Logical {
+struct FrozenDraft final {
+private:
+  friend class ::Editor;
+  FrozenDraft() = default;
+  FrozenDraft(const FrozenDraft &) = delete;
+  FrozenDraft &operator=(const FrozenDraft &) = delete;
+  struct Change { int first, removed; QString inserted; };
+  SourceFormat::Origins origins;
+  int size;
+  QVector<Change> changes;
+  struct Payload {
+    SessionCache::Text source, rich;
+    QList<SessionCache::Text> inserted;
+  };
+  std::shared_ptr<const Payload> cold;
+  std::shared_ptr<const FrozenDraft> restore() const {
+    auto out = std::shared_ptr<FrozenDraft>(new FrozenDraft);
+    out->size = size;
+    out->origins = origins;
+    out->origins.text = cold->source.get();
+    out->origins.rich = cold->rich.get();
+    out->changes = changes;
+    for (int i=0; i<out->changes.size(); ++i)
+      out->changes[i].inserted = cold->inserted.at(i).get();
+    return out;
+  }
+public:
+  void measure(SessionCache::Usage &usage) const {
+    if (cold || !usage.first(this)) return;
+    usage.add(origins.text);
+    usage.add(origins.rich);
+    origins.runs.measure(usage);
+    for (const auto &change : changes) usage.add(change.inserted);
+  }
+  static std::shared_ptr<const FrozenDraft> park(const std::shared_ptr<const FrozenDraft> &original,
+                                                SessionCache::Writer &writer) {
+    if (!original || original->cold) return original;
+    const auto found = writer.pages.constFind(original.get());
+    if (found != writer.pages.cend()) return std::static_pointer_cast<const FrozenDraft>(*found);
+    auto out = std::shared_ptr<FrozenDraft>(new FrozenDraft);
+    writer.pages.insert(original.get(),out);
+    out->size = original->size;
+    out->origins.runs = original->origins.runs;
+    out->origins.runs.park(writer);
+    auto payload = std::make_shared<Payload>();
+    payload->source = original->origins.text;
+    payload->rich = original->origins.rich;
+    payload->source.park(writer);
+    payload->rich.park(writer);
+    for (const auto &change : original->changes) {
+      out->changes.append({change.first,change.removed,{}});
+      payload->inserted.append(SessionCache::Text(change.inserted));
+      payload->inserted.last().park(writer);
+    }
+    out->cold = std::move(payload);
+    return out;
+  }
+};
+static_assert(!std::is_default_constructible_v<FrozenDraft> && !std::is_copy_constructible_v<FrozenDraft>);
+} // namespace Logical
 
 namespace EditHistory {
 // Source history is independent of highlighting. Inserting a newline near
@@ -298,7 +358,8 @@ public:
   };
   struct Reload {
     Version version;
-    QString raw, ending;
+    SessionCache::Text raw;
+    QString ending;
     ViewPosition view;
     bool file;
   };
@@ -469,7 +530,7 @@ private:
     struct Item {
       QTextBlockFormat format;
       QTextCharFormat initial;
-      QList<QPair<QString, QTextCharFormat>> runs;
+      QList<QPair<SessionCache::Text, QTextCharFormat>> runs;
       std::optional<QTextListFormat> beginList;
     };
     QList<Item> items;
@@ -484,6 +545,109 @@ private:
     std::weak_ptr<const ProjectionId> projection;
     InputState input;
     StepRanges recorded;
+    struct Parked {
+      SessionCache::Text text, rich;
+    };
+    std::shared_ptr<const Parked> parked;
+    // A text fragment has no stable byte serialization in Qt. For text
+    // runs retain the exact formatting objects and page just their text.
+    // Never round-trip an opaque frame or resource through HTML.
+    std::shared_ptr<const QList<Item>> parkedFragment;
+    int fragmentUnits = 0;
+    void measure(SessionCache::Usage &usage) const {
+      usage.add(origins.text);
+      usage.add(origins.rich);
+      origins.runs.measure(usage);
+      input.runs.measure(usage);
+      recorded.kept.measure(usage);
+      if (!parkedFragment) usage.bytes += 2LL*fragmentUnits;
+      if (version) version->measure(usage);
+      if (serialized) {
+        if (const auto *v = std::get_if<Version>(&*serialized)) v->measure(usage);
+        else if (const auto &draft = std::get<Frozen>(*serialized)) draft->measure(usage);
+      }
+      if (reload && usage.first(reload.get())) {
+        reload->version.measure(usage);
+        reload->raw.measure(usage);
+      }
+      if (siblings && usage.first(siblings.get()))
+        for (const auto &s : *siblings) s.measure(usage);
+      for (const auto &item : items)
+        for (const auto &run : item.runs) run.first.measure(usage);
+    }
+    void park(SessionCache::Writer &writer) {
+      if (!parked && (!origins.text.isEmpty() || !origins.rich.isEmpty())) {
+        auto payload = std::make_shared<Parked>(Parked{origins.text, origins.rich});
+        payload->text.park(writer);
+        payload->rich.park(writer);
+        parked = std::move(payload);
+        origins.text.clear();
+        origins.rich.clear();
+      }
+      origins.runs.park(writer);
+      input.runs.park(writer);
+      recorded.kept.park(writer);
+      if (version) version->park(writer);
+      if (serialized) {
+        if (auto *snapshot = std::get_if<Version>(&*serialized)) snapshot->park(writer);
+        else *serialized = Logical::FrozenDraft::park(std::get<Frozen>(*serialized), writer);
+      }
+      if (reload) {
+        // Both panes must resume the very same external refresh.
+        const auto found = writer.pages.constFind(reload.get());
+        if (found != writer.pages.cend()) reload = std::static_pointer_cast<const Reload>(*found);
+        else {
+          auto copy = std::make_shared<Reload>(*reload);
+          writer.pages.insert(reload.get(), copy);
+          copy->version.park(writer);
+          copy->raw.park(writer);
+          reload = std::move(copy);
+        }
+      }
+      if (siblings) {
+        auto copy = std::make_shared<std::vector<State>>(*siblings);
+        for (auto &part : *copy) part.park(writer);
+        siblings = std::move(copy);
+      }
+      for (auto &item : items)
+        for (auto &run : item.runs) run.first.park(writer);
+      if (content.isEmpty() || parkedFragment) return;
+      QTextDocument copy;
+      copy.setLayoutEnabled(false);
+      copy.setUndoRedoEnabled(false);
+      QTextCursor(&copy).insertFragment(content);
+      if (!copy.rootFrame()->childFrames().isEmpty()) return;
+      auto blocks = std::make_shared<QList<Item>>();
+      for (auto b=copy.begin(); b.isValid(); b=b.next()) {
+        if (b.textList()) return;
+        Item item{b.blockFormat(), QTextCursor(b).blockCharFormat(), {}};
+        for (auto i=b.begin(); !i.atEnd(); ++i) {
+          const auto run=i.fragment();
+          if (run.charFormat().objectType()!=QTextFormat::NoObject) return;
+          item.runs.append({run.text(),run.charFormat()});
+        }
+        blocks->append(std::move(item));
+      }
+      for (auto &item : *blocks)
+        for (auto &run : item.runs) run.first.park(writer);
+      parkedFragment = std::move(blocks);
+      content = {};
+    }
+    QTextDocumentFragment fragment() const {
+      if (!parkedFragment) return content;
+      QTextDocument copy;
+      copy.setLayoutEnabled(false);
+      copy.setUndoRedoEnabled(false);
+      QTextCursor out(&copy);
+      for (const auto &item : *parkedFragment) {
+        if (&item == &parkedFragment->first()) {
+          out.setBlockFormat(item.format);
+          out.setBlockCharFormat(item.initial);
+        } else out.insertBlock(item.format,item.initial);
+        for (const auto &run : item.runs) out.insertText(run.first.get(),run.second);
+      }
+      return QTextDocumentFragment(&copy);
+    }
 
     static State shape(GridTarget target, QTextTable *table, int anchor, int pos) {
       State result{target.block, 1, 1, {}, {}, {}, anchor, pos};
@@ -523,8 +687,10 @@ private:
         }
         return state;
       }
-      return {block, count, replaceCount, QTextDocumentFragment(c), first.blockFormat(),
-              first.blockCharFormat(), anchor, pos, Markdown::LeadingList::capture(first.block())};
+      State result{block, count, replaceCount, QTextDocumentFragment(c), first.blockFormat(),
+                   first.blockCharFormat(), anchor, pos, Markdown::LeadingList::capture(first.block())};
+      result.fragmentUnits = c.selectionEnd()-c.selectionStart();
+      return result;
     }
     void restore(QTextDocument *doc) const {
       if (geometry)
@@ -550,13 +716,13 @@ private:
           if (item.beginList)
             group = c.createList(*item.beginList)->objectIndex();
           for (const auto &run : item.runs)
-            c.insertText(run.first, run.second);
+            c.insertText(run.first.get(), run.second);
         }
       } else {
         if (block < 0 && c.currentList())
           c.setBlockFormat(QTextBlockFormat());
-        if (!content.isEmpty())
-          c.insertFragment(content);
+        const auto saved = fragment();
+        if (!saved.isEmpty()) c.insertFragment(saved);
         QTextCursor first(block < 0 ? doc->begin() : doc->findBlockByNumber(block));
         auto bf = format;
         bf.setObjectIndex(first.blockFormat().objectIndex());
@@ -907,6 +1073,14 @@ public:
     QList<State> past, future;
     int anchor = 0, position = 0;
     bool empty() const { return past.isEmpty() && future.isEmpty(); }
+    void measure(SessionCache::Usage &usage) const {
+      for (const auto &state : past) state.measure(usage);
+      for (const auto &state : future) state.measure(usage);
+    }
+    void park(SessionCache::Writer &writer) {
+      for (auto &state : past) state.park(writer);
+      for (auto &state : future) state.park(writer);
+    }
     void checkpointReload(const External &previous) {
       future.clear();
       State entry{};
@@ -1389,6 +1563,10 @@ public:
       }
     }
     origins = state.origins;
+    if (state.parked) {
+      origins.text = state.parked->text.get();
+      origins.rich = state.parked->rich.get();
+    }
     auto restore = [&](const State &part) {
       QScopedValueRollback<GridTarget> scope(grid, part.geometry ? part.geometry->target : GridTarget{});
       ListRestore range;
@@ -1480,5 +1658,10 @@ public:
 
 struct EntryHistory {
   UndoHistory::Stack body, source;
-  QString sourceText;
+  SessionCache::Text sourceText;
+  void park(SessionCache::Writer &writer) {
+    sourceText.park(writer);
+    body.park(writer);
+    source.park(writer);
+  }
 };

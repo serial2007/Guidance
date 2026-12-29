@@ -2,6 +2,8 @@
 #include "document/style.h"
 #include "document/readonlysource.h"
 #include <initializer_list>
+#include <QCache>
+#include <QImage>
 
 namespace Rendering {
 // An owning, implicitly shared value. Renderers receive no editor handle,
@@ -10,6 +12,30 @@ namespace Rendering {
 class Render : private SourceAccess::ReadOnly<QString> {
   friend class Viewpoint;
 public:
+  // One pixel budget per surface, shared by native and projected rows.
+  // Local files are reloadable. Never give a QTextDocument their decoded
+  // pixels: its resource cache outlives all the viewport's eviction points.
+  class Images final {
+    QCache<QPair<int, QString>, QImage> pixels{16 * 1024}; // KiB
+  public:
+    static QString localFile(const QUrl &base, const QUrl &name);
+    static QSizeF dimensions(const QString &file);
+    static QSizeF resolve(QSizeF authored, QSizeF natural) {
+      if (!authored.isEmpty() || natural.isEmpty()) return authored;
+      if (authored.width() > 0)
+        return {authored.width(), authored.width() * natural.height() / natural.width()};
+      if (authored.height() > 0)
+        return {authored.height() * natural.width() / natural.height(), authored.height()};
+      return natural;
+    }
+    QImage forDisplay(int block, const QString &file, const QImage &embedded, QSize target);
+    template<class Visible> void retain(Visible visible) {
+      for (const auto &key : pixels.keys())
+        if (!visible(key.first)) pixels.remove(key);
+    }
+    void clear() { pixels.clear(); }
+    qsizetype bytes() const { return pixels.totalCost() * 1024; }
+  };
   struct Object {
     int position, length;
     QTextImageFormat format;
@@ -61,7 +87,6 @@ public:
     CodeNumbers = 20,
     Ruby = 30,
     FormulaVector = 40,
-    Grammar = 50,
     DictionaryUnderline = 55,
     Selection = 60,
     ColumnSelection = 70,

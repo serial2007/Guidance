@@ -275,14 +275,19 @@ int run(int argc, char **argv) {
     view->setTextCursor(view->document()->find("Heading"));
     const auto points = [&] { return view->viewpoint().displayFont().pointSizeF(); };
     const auto initial = points();
-    auto move = [&](QPoint delta, Qt::MouseButtons buttons) {
-      const QPointF pos = start + delta;
-      QMouseEvent event(QEvent::MouseMove, pos, vp->mapToGlobal(pos),
-                        Qt::NoButton, buttons, Qt::NoModifier);
+    // All phases must use the same floating-point screen origin. Mixing
+    // QTest's integer press with a QPointF move adds a synthetic vertical
+    // delta on fractional displays, even for a purely horizontal drag.
+    const auto origin = vp->mapToGlobal(QPointF(start));
+    auto send = [&](QEvent::Type type, QPoint delta, Qt::MouseButtons buttons) {
+      const auto global = origin + QPointF(delta);
+      const auto button = type == QEvent::MouseMove ? Qt::NoButton : Qt::MiddleButton;
+      QMouseEvent event(type, vp->mapFromGlobal(global), global, button, buttons, Qt::NoModifier);
       QApplication::sendEvent(vp, &event);
       app.processEvents();
     };
-    QTest::mousePress(vp, Qt::MiddleButton, Qt::NoModifier, start);
+    auto move = [&](QPoint delta, Qt::MouseButtons buttons) { send(QEvent::MouseMove, delta, buttons); };
+    send(QEvent::MouseButtonPress, {}, Qt::MiddleButton);
     check(vp->cursor().shape() == Qt::SizeVerCursor, "middle drag cursor");
     move({30, 0}, Qt::MiddleButton);
     check(points() == initial, "horizontal motion does not zoom");
@@ -290,7 +295,7 @@ int run(int argc, char **argv) {
     check(qAbs(points() - initial * 1.1) < 0.01, "drag up zooms in continuously");
     move({0, 0}, Qt::MiddleButton);
     check(qAbs(points() - initial * 1.1 * 0.9) < 0.01, "drag down uses previous global position");
-    QTest::mouseRelease(vp, Qt::MiddleButton, Qt::NoModifier, start);
+    send(QEvent::MouseButtonRelease, {}, Qt::NoButton);
     check(vp->cursor().shape() == cursor, "release restores cursor");
     const auto finalSize = points();
     move({0, -80}, Qt::NoButton);

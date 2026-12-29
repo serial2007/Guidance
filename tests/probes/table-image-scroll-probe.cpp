@@ -19,13 +19,8 @@ struct PaintWatch final : QObject {
 template<class Edit>
 constexpr bool canRestore = std::is_invocable_v<decltype(&Formatting::restoreSelection),
                                                Edit *, const QTextCursor &>;
-template<class Edit>
-constexpr bool canSuggest = std::is_invocable_v<decltype(&GrammarCheck::Exclusions::addActions),
-                                               GrammarCheck::Exclusions &, QMenu &, Edit *,
-                                               const GrammarCheck::Issue &>;
-static_assert(canRestore<WritingPage> && canSuggest<WritingPage>);
+static_assert(canRestore<WritingPage>);
 static_assert(!canRestore<QTextEdit> && !canRestore<QPlainTextEdit>);
-static_assert(!canSuggest<QTextEdit> && !canSuggest<QPlainTextEdit>);
 
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
@@ -169,13 +164,6 @@ int run(int argc, char **argv) {
       word.setPosition(word.position()+1, QTextCursor::KeepAnchor);
       observe("format selection", [&](auto) { Formatting::restoreSelection(page, word); });
       check(page->textCursor().selectedText()=="a", "formatting selection");
-      GrammarCheck::Exclusions grammar(preferences());
-      QMenu menu;
-      grammar.addActions(menu, page, {word.selectionStart(), word.selectionEnd(), "check", "a", {}, {"b"}});
-      observe("grammar replacement", [&](auto) { menu.actions().first()->trigger(); });
-      check(cell().block().text()=="bX科" && page->textCursor().position()==cell().position()+1, "grammar replacement");
-      key("grammar undo", Qt::Key_Z);
-      check(cell().block().text()=="aX科", "grammar undo");
       const auto before = Markdown::widths(table());
       const auto box = page->cursorRect(table()->cellAt(1,1).firstCursorPosition());
       const int x = box.left()-qRound(table()->format().cellPadding())-1;

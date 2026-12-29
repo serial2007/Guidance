@@ -95,7 +95,7 @@ int run(int argc,char **argv) {
   const auto copy = root.filePath("copy.md");
   check(MdStore::writeBytes(doc,"# Original\n\nbody"),"fixture");
   {
-    // A grammar underline on the recent list used to outlive its document.
+    // A temporary underline on the recent list used to outlive its document.
     QTemporaryDir store;
     const auto old = store.filePath("我的的笔记.md");
     const auto target = store.filePath("ans.md");
@@ -133,11 +133,11 @@ int run(int argc,char **argv) {
     QPointer<QTextDocument> recent = page->document();
     click(page,"ans.md");
     check(d.windowTitle().contains("ans.md") && page->extraSelections().isEmpty(),
-          "switch releases previous grammar cursors");
+          "switch releases previous selection cursors");
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     check(!recent, "old document released");
     for (const auto &issue : page->extraSelections())
-      check(issue.cursor.document() == page->document(), "grammar targets current document");
+      check(issue.cursor.document() == page->document(), "selection targets current document");
     check(readFile(target)==bytes, "opening a recent document preserves its bytes");
     check(d.close(), "close recent test");
   }

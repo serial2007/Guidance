@@ -13,7 +13,6 @@
 #include <cmath>
 #include "document/formula.h"
 #include "document/sourcestyles.h"
-#include "editor/grammarcheck.h"
 #include <QEventLoop>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -203,8 +202,7 @@ inline void splitHeadingImages(QTextDocument *doc) {
       const auto img = cf.toImageFormat();
       auto extent = qMax(ZoomMeta::baseImageWidth(cf), ZoomMeta::baseImageHeight(cf));
       if (extent <= 0) {
-        const auto resource = doc->resource(QTextDocument::ImageResource, QUrl(img.name()));
-        const auto size = resource.value<QImage>().deviceIndependentSize();
+        const auto size = DocumentImages::size(doc, img, {});
         extent = qMax(size.width(), size.height());
       }
       if (extent < 64)
@@ -1006,8 +1004,6 @@ public:
   std::function<void(Rendering::BlockRange)> afterPaste;
   std::function<void()> formatAsMarkdown;
   std::function<void(QTextTable *)> beforeTableResize;
-  std::function<void(QMenu &, int)> grammarMenu;
-  std::function<void(Rendering::BlockRange)> visibleRowsChanged;
   std::function<void(QMenu &, int, const QString &)> linkMenu;
   std::function<void(QMenu &, const QPoint &)> readingMenu;
   SourceEdit::InputRange inputRange;
@@ -1120,7 +1116,8 @@ public:
   void alignToViewportTop(const QTextCursor &cursor, qreal y, int track = -1) {
     auto *bar = verticalScrollBar();
     if (surface.windowed()) {
-      if ((track < 0 || track == bar->value()) && surface.lineTop(cursor) == y)
+      if (((track < 0 || track == bar->value()) && surface.lineTop(cursor) == y) ||
+          (track < 0 && surface.alreadyPlaced(cursor, y)))
         return;
       QScopedValueRollback<bool> moving(changingWindow, true);
       if (track >= 0 ? surface.pin(cursor.position(), y, track)
@@ -1212,17 +1209,9 @@ public:
       wantedH = ZoomMeta::baseImageHeight(cf);
     }
     if (wantedW <= 0 || wantedH <= 0) {
-      const QImage source = imageForFormat(cf);
-      if (!source.isNull()) {
-        if (wantedW > 0)
-          wantedH = wantedW * source.height() / source.width();
-        else if (wantedH > 0)
-          wantedW = wantedH * source.width() / source.height();
-        else {
-          wantedW = source.deviceIndependentSize().width();
-          wantedH = source.deviceIndependentSize().height();
-        }
-      }
+      const auto extent = DocumentImages::size(document(), img, {wantedW, wantedH});
+      wantedW = extent.width();
+      wantedH = extent.height();
     }
     if (wantedW <= 0 || wantedH <= 0)
       return cf;
@@ -2249,7 +2238,7 @@ public:
         const bool formula = FormulaMeta::isFormula(cf);
         auto resolved = cf;
         if (formula) {
-          if (Formula::pending(document(), cf.stringProperty(FormulaMeta::Source), cf.boolProperty(FormulaMeta::Display))) {
+          if (Formula::pending(document(), FormulaMeta::typeset(cf), cf.boolProperty(FormulaMeta::Display))) {
             pending.insert(b.blockNumber());
             continue;
           }
@@ -3014,10 +3003,10 @@ public:
     // anchored positioning and recovery must project the new font and zoom.
     windowFont = font;
     windowFactor = factor;
-    return surface.zoomWindow(contentOrigin(), [&](const QTextCursor &anchor, qreal y, bool atTop) {
+    return surface.zoomWindow(contentOrigin(), [&](const QTextCursor &anchor, qreal y, bool atTop, qreal height) {
       QScopedValueRollback<bool> guard(changingWindow, true);
       configureWindow();
-      if (!(atTop ? surface.seek(0) : surface.pin(anchor.position(), y)))
+      if (!(atTop ? surface.seek(0) : surface.pin(anchor.position(), y, -1, height)))
         return false;
       viewport()->update();
       return true;
@@ -3501,6 +3490,9 @@ public:
           format.setName(ref);
         }
         const QUrl name(format.name());
+        // External editors can replace a file already fetched by an
+        // independent Qt consumer. Invalidate both aliases for that consumer
+        // too. Ordinary screen painting never adds resources here.
         doc->addResource(QTextDocument::ImageResource, name, display);
         doc->addResource(QTextDocument::ImageResource, base.resolved(name), display);
         if (format != cf)
@@ -3509,6 +3501,7 @@ public:
     }
     if (!found)
       return;
+    surface.releasePixels();
     if (!changes.isEmpty()) {
       QTextCursor edit(doc);
       edit.beginEditBlock();
@@ -3653,7 +3646,7 @@ public:
       const auto image = images.value(url);
       const auto name = imageReference(url, image);
       const auto ref = name.isEmpty() ? url.toString(QUrl::FullyEncoded) : name;
-      if (!image.isNull()) {
+      if (!image.isNull() && Rendering::Render::Images::localFile(document()->baseUrl(), QUrl(ref)).isEmpty()) {
         const auto local = document()->baseUrl().resolved(QUrl(ref));
         document()->addResource(QTextDocument::ImageResource, local, image);
         fragment.addResource(QTextDocument::ImageResource, fragment.baseUrl().resolved(QUrl(ref)), image);
@@ -3769,6 +3762,8 @@ public:
       return QImage(url.toLocalFile());
     auto *doc = document();
     const QUrl resolved = doc->baseUrl().resolved(url);
+    const auto file = Rendering::Render::Images::localFile(doc->baseUrl(), url);
+    if (!file.isEmpty()) return ImageFiles::read(file);
     QVariant res = doc->resource(QTextDocument::ImageResource, url);
     QImage image = qvariant_cast<QImage>(res);
     if (image.isNull() && res.canConvert<QPixmap>())
@@ -4478,7 +4473,8 @@ public:
         (mime->urls().first().scheme() == "https" || mime->urls().first().scheme() == "http")) {
       const auto ref = imageReference(mime->urls().first(), image);
       if (!ref.isEmpty()) {
-        document()->addResource(QTextDocument::ImageResource, document()->baseUrl().resolved(QUrl(ref)), image);
+        if (Rendering::Render::Images::localFile(document()->baseUrl(), QUrl(ref)).isEmpty())
+          document()->addResource(QTextDocument::ImageResource, document()->baseUrl().resolved(QUrl(ref)), image);
         auto c = textCursor();
         c.insertImage(ref);
         setTextCursor(c);
@@ -5621,22 +5617,26 @@ public:
     else if (lineBreak)
       layoutTimer.start(0);
   }
-  std::optional<MonoMetrics::Metrics> compositionGrid(const QTextCharFormat &f) const {
+  double compositionPoints(const QTextCharFormat &f) const {
     const auto block=textCursor().block();
-    const bool code=Markdown::code(block);
-    if (!code && (!f.fontFixedPitch() || f.isImageFormat())) return {};
     const auto marker=QTextCursor(block).blockCharFormat();
     const auto standard=Prose::Style::defaultPoints(document()) *
                        guidanceHeadingScale(block.blockFormat().headingLevel());
     const auto blockPoints=Prose::Style(marker).points(standard);
     // Use logical points before applying this window's zoom. The fitted
     // CJK face at the caret may have both a smaller size and extra spacing.
-    const auto points=Prose::Style(f).points(blockPoints);
+    return Prose::Style(f).points(blockPoints)*surface.displayZoom();
+  }
+  std::optional<MonoMetrics::Metrics> compositionGrid(const QTextCharFormat &f) const {
+    const auto block=textCursor().block();
+    if (!Markdown::code(block) && (!f.fontFixedPitch() || f.isImageFormat())) return {};
+    const auto marker=QTextCursor(block).blockCharFormat();
     const auto family=MonoMeta::family(f,MonoMeta::family(marker,codeFontFamily()));
-    return MonoMetrics::get(family,points*surface.displayZoom());
+    return MonoMetrics::get(family,compositionPoints(f));
   }
   QTextCharFormat inputFontFormat(const QTextCharFormat &f,bool western) const {
-    QTextCharFormat font;
+    auto font = MonoMetrics::insertionFace(f, document()->defaultFont());
+    font.setFontPointSize(compositionPoints(f));
     if (Markdown::supportsScriptFont(f)) {
       if (FontMeta::hasQueue(f) || FontMeta::usesFallback(f)) {
         const auto fonts = ScriptFonts::defaults(document()->defaultFont()).forFormat(f);
@@ -5794,7 +5794,7 @@ public:
             auto format = spans.at(i);
             int end = i + 1;
             while (end < j && spans.at(end) == format) ++end;
-            format.merge(western ? latin : primary);
+            format = MonoMetrics::marked(western ? latin : primary, format);
             attrs.append({QInputMethodEvent::TextFormat, i, end - i, format});
             i = end;
           }
@@ -5845,7 +5845,7 @@ public:
   }
   void contextMenuEvent(QContextMenuEvent *event) override {
     QMenu menu(this);
-    if (grammarMenu || linkMenu) {
+    if (linkMenu) {
       auto hit = cursorForPosition(event->pos());
       // Qt returns the nearest caret, including the one after a word when
       // the right half of its last glyph is clicked.
@@ -5856,8 +5856,6 @@ public:
       if (linkMenu)
         linkMenu(menu, hit.position(), event->reason() == QContextMenuEvent::Keyboard
                                       ? hit.charFormat().anchorHref() : anchorAt(event->pos()));
-      if (grammarMenu)
-        grammarMenu(menu, hit.position());
     }
     const bool hasSelection = textCursor().hasSelection();
     auto *undoAction =
@@ -6046,7 +6044,7 @@ public:
           const auto frame = displayedFormulaFrame(pos, img);
           if (!dirty.intersects(frame.toAlignedRect()))
             continue;
-          const auto tex = cf.stringProperty(FormulaMeta::Source);
+          const auto tex = FormulaMeta::typeset(cf);
           const auto ink = Formula::inkColor(cf, palette());
           if (Formula::pending(doc, tex, cf.boolProperty(FormulaMeta::Display)) ||
               !Formula::paintFormulaVector(doc, cf, &painter, frame, ink)) {
@@ -6072,7 +6070,6 @@ public:
       }
     }
   }
-  static constexpr int GrammarWave = QTextFormat::UserProperty + 126;
 
   // Document coordinates, so the same marks follow native viewport scrolling.
   // One segment per visual line, using the final justified/ruby advances.
@@ -6133,59 +6130,6 @@ public:
       MonoMetrics::fillHorizontalLine(painter, mark.translated(-offset), palette().highlight());
   }
 
-  void drawGrammarWaves(QPainter &painter, const QRect &dirty, const Rendering::viewpoint::Frame &frame) {
-    const auto selections = extraSelections();
-    if (selections.isEmpty())
-      return;
-    const auto scroll = documentOffset();
-    painter.setRenderHint(QPainter::Antialiasing);
-    // Qt tiles a 1x pixmap for WaveUnderline. Trace the curve directly on
-    // the viewport at its native DPR, retaining the font's baseline offset.
-    for (const auto &sel : selections) {
-      if (!sel.format.hasProperty(GrammarWave) || !sel.cursor.hasSelection())
-        continue;
-      const int start = sel.cursor.selectionStart(), end = sel.cursor.selectionEnd();
-      const auto color = sel.format.property(GrammarWave).value<QColor>();
-      for (const auto &row : frame.rows) {
-        const auto b = document()->findBlockByNumber(row.number);
-        if (b.position() >= end)
-          break;
-        if (b.position()+b.length() <= start)
-          continue;
-        const auto box = row.bounds.translated(-scroll);
-        if (!box.intersects(dirty) || !b.layout()->preeditAreaText().isEmpty())
-          continue;
-        const int from = qMax(0, start - b.position());
-        const int to = qMin(b.length() - 1, end - b.position());
-        if (to <= from)
-          continue;
-        for (const auto &run : b.layout()->glyphRuns(from, to - from)) {
-          const auto bounds = run.boundingRect().translated(box.topLeft());
-          if (!bounds.intersects(dirty) || run.positions().isEmpty())
-            continue;
-          const auto font = run.rawFont();
-          const auto radius = qMax(1., qMin(qMax(font.underlinePosition(), font.lineThickness()),
-                                             (font.descent() - 1) / 2));
-          const auto half = qMax(2., radius * 1.618);
-          const auto y = box.top() + run.positions().first().y() + 1 + radius;
-          const auto pen = qMax(1. / painter.device()->devicePixelRatioF(),
-                                qMin(font.lineThickness(), .8 * radius));
-          painter.setPen(QPen(color, pen, Qt::SolidLine, Qt::FlatCap));
-          painter.save();
-          painter.setClipRect(QRectF(bounds.left(), y - radius - pen, bounds.width(), 2 * (radius + pen)),
-                              Qt::IntersectClip);
-          const auto left = qMax(bounds.left(), qreal(dirty.left()) - pen);
-          const auto right = qMin(bounds.right(), qreal(dirty.right() + 1) + pen);
-          qreal x = bounds.left() + qFloor((left - bounds.left()) / (2 * half)) * 2 * half;
-          QPainterPath wave(QPointF(x, y));
-          for (qreal dy = -radius; x < right; x += half, dy = -dy)
-            wave.quadTo(x + half / 2, y + dy, x + half, y);
-          painter.drawPath(wave);
-          painter.restore();
-        }
-      }
-    }
-  }
   void drawCodeNumbers(QPainter &p, const Rendering::viewpoint::Frame &frame) {
     const int gutter = surface.windowed() ? displayGutter() : codeGutter;
     if (!gutter)
@@ -6240,8 +6184,6 @@ public:
     const auto frame = surface.prepare();
     // 缩放、字体改变和重新排版可能露出新段落而不产生任何滚动事件。
     // 这里只通知实际行范围；读文本和更新诊断必须在绘制完成后进行。
-    if (visibleRowsChanged && surface.current(frame) && !frame.rows.isEmpty())
-      visibleRowsChanged({frame.rows.first().number, frame.rows.last().number + 1});
     if (surface.windowed()) codeScroll.finishWindow(frame.blocks.first, frame.blocks.end);
     if (mayHaveObjects)
       refreshFormulaResources(frame);
@@ -6319,7 +6261,6 @@ public:
           if (mayHaveObjects)
             drawFormulaVectorOverlay(p, damage, frame);
         }),
-        pass<Layer::Grammar>([&](QPainter &p) { drawGrammarWaves(p, damage.boundingRect(), frame); }),
         pass<Layer::DictionaryUnderline>([&](QPainter &p) { drawDictionaryUnderline(p, damage); }),
         pass<Layer::Selection>([&](QPainter &p) {
           MonoMetrics::paintSelection(this, p, selected);
@@ -6972,6 +6913,10 @@ public:
     }
     if (!resizeAnchor.cursor.isNull())
       alignToViewportTop(resizeAnchor.cursor, resizeAnchor.y);
+  }
+  void hideEvent(QHideEvent *event) override {
+    surface.releasePixels();
+    QTextEdit::hideEvent(event);
   }
   void showEvent(QShowEvent *event) override {
     QTextEdit::showEvent(event);

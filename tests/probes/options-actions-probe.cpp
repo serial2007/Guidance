@@ -65,8 +65,6 @@ int run(int argc,char**argv){
    {QStringLiteral("大纲"),"navigation"},
    {QStringLiteral("以源码形式插入"),"insertAsSource"}
  };
- if(!GrammarCheck::command().isEmpty())
-   toggles.append(ToggleCase{"语法检查","grammarCheck"});
  for(auto&tc:toggles){
    auto*a=findAction(&d,tc.action);req(a&&a->isCheckable(),"toggle action");
    bool before=a->isChecked();

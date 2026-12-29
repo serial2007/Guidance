@@ -7,7 +7,7 @@
 #include <QCache>
 #include <QElapsedTimer>
 #include <QFile>
-#include <QJSEngine>
+#include <list>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -31,7 +31,9 @@ struct Span {
 using Spans = QList<Span>;
 
 struct Registry {
-  QJsonObject grammars = QJsonDocument::fromJson(resource("grammars.json")).object();
+  const QJsonObject data = QJsonDocument::fromJson(resource("grammars.json")).object();
+  const QJsonObject grammars = data["languages"].toObject();
+  const QJsonArray groups = data["groups"].toArray(), patterns = data["patterns"].toArray();
   QHash<QString, QString> names;
   Registry() {
     for (auto it = grammars.begin(); it != grammars.end(); ++it) {
@@ -67,47 +69,126 @@ const Registry &registry() {
   return value;
 }
 
+// Native port of Prism 1.30's matchGrammar and tokenize. Grammar references
+// are numeric edges (including cycles), never executable text. All lengths
+// here and in capture groups use the editor's UTF-16 coordinates.
 class Lexer {
-  QJSEngine engine;
-  QJSValue tokenize;
-  QSet<QString> loaded;
+  struct Token {
+    int start, end, rule = -1;
+  };
+  using Tokens = std::list<Token>;
+  struct Rule {
+    int pattern, flags;
+    QRgb color;
+    int inside;
+  };
+  QHash<int, QList<Rule>> compiled;
+  QCache<int, QRegularExpression> expressions{512};
   QCache<QString, Spans> cache{2 * 1024 * 1024};
-  bool load(const QString &id) {
-    if (loaded.contains(id))
-      return true;
-    const auto grammar = registry().grammars[id].toObject();
-    if (grammar.isEmpty())
-      return false;
-    for (const auto &dep : grammar["requires"].toArray())
-      if (!load(dep.toString()))
-        return false;
-    const auto result = engine.evaluate(grammar["source"].toString(), id + ".js");
-    if (result.isError())
-      return false;
-    loaded.insert(id);
-    return true;
+
+  const QRegularExpression &expression(int id) {
+    if (auto *known = expressions.object(id)) return *known;
+    const auto def = registry().patterns.at(id).toArray();
+    const auto pattern = def.at(0).toString();
+    const int flags = def.at(1).toInt();
+    QRegularExpression::PatternOptions options;
+    if (flags & 1) options |= QRegularExpression::CaseInsensitiveOption;
+    if (flags & 2) options |= QRegularExpression::MultilineOption;
+    if (flags & 4) options |= QRegularExpression::DotMatchesEverythingOption;
+    auto *result = new QRegularExpression(pattern, options);
+    expressions.insert(id, result);
+    return *result;
   }
+  QList<Rule> rules(int id) {
+    if (compiled.contains(id)) return compiled.value(id);
+    QList<Rule> list;
+    for (const auto &v : registry().groups.at(id).toArray()) {
+      const auto vals = v.toArray();
+      list.append({vals.at(0).toInt(), vals.at(1).toInt(), QRgb(vals.at(2).toInt()), vals.at(3).toInt(-1)});
+    }
+    compiled.insert(id, list);
+    return list;
+  }
+  void match(QStringView text, Tokens &tokens, const QList<Rule> &grammar, Tokens::iterator first, int until,
+             int &reach, int depth, qint64 &budget) {
+    if (depth > 48) return;
+    // When the first token splits, the unmatched prefix becomes the
+    // first candidate for the next rule. Keep its predecessor stable.
+    const auto previous = first == tokens.begin() ? tokens.end() : std::prev(first);
+    for (int r = 0; r < until; ++r) {
+      const auto &rule = grammar.at(r);
+      const auto pattern = expression(rule.pattern);
+      if (!pattern.isValid()) continue;
+      const bool greedy = rule.flags & 2;
+      for (auto it = previous == tokens.end() ? tokens.begin() : std::next(previous);
+           it != tokens.end() && it->start < reach; ++it) {
+        if (--budget < 0) return;
+        if (it->rule >= 0) continue;
+        const auto m = greedy ? pattern.matchView(text, it->start, QRegularExpression::NormalMatch,
+                                                  QRegularExpression::DontCheckSubjectStringMatchOption)
+                              : pattern.matchView(text.sliced(it->start, it->end - it->start));
+        if (!m.hasMatch()) {
+          if (greedy) break;
+          continue;
+        }
+        const int base = greedy ? 0 : it->start;
+        const int start = base + int(m.capturedStart()) + ((rule.flags & 1) ? int(m.capturedLength(1)) : 0);
+        const int stop = base + int(m.capturedEnd());
+        if (start >= stop) continue;
+        if (greedy) {
+          while (it != tokens.end() && it->end <= start)
+            ++it;
+          if (it == tokens.end()) break;
+          if (it->rule >= 0) continue;
+        }
+        auto next = std::next(it);
+        if (greedy)
+          while (next != tokens.end() && (next->start < stop || next->rule < 0))
+            ++next;
+        const int tail = std::prev(next)->end;
+        const bool rematch = std::next(it) != next;
+        if (start > it->start) tokens.insert(it, {it->start, start});
+        // Keep the current node stable during recursive greedy rematches.
+        tokens.erase(std::next(it), next);
+        *it = {start, stop, r};
+        if (tail > stop) tokens.insert(next, {stop, tail});
+        reach = qMax(reach, tail);
+        if (rematch) {
+          int nested = tail;
+          match(text, tokens, grammar, it, r, nested, depth + 1, budget);
+          reach = qMax(reach, nested);
+        }
+      }
+    }
+  }
+  void tokenize(int id, QStringView text, int offset, QRgb inherited, Spans &spans, int depth, qint64 &budget) {
+    if (id < 0 || depth > 48 || budget <= 0 || text.isEmpty()) {
+      if (inherited && !text.isEmpty()) spans.append({offset, int(text.size()), QColor::fromRgb(inherited)});
+      return;
+    }
+    const auto grammar = rules(id);
+    int end = int(text.size());
+    Tokens tokens{{0, end}};
+    match(text, tokens, grammar, tokens.begin(), grammar.size(), end, depth, budget);
+    for (const auto &token : tokens) {
+      const auto *rule = token.rule < 0 ? nullptr : &grammar.at(token.rule);
+      tokenize(rule ? rule->inside : -1, text.sliced(token.start, token.end - token.start),
+               offset + token.start, rule && rule->color ? rule->color : inherited, spans, depth + 1, budget);
+    }
+  }
+
 public:
-  Lexer() {
-    engine.evaluate(QString::fromUtf8(resource("core.js")), "prism.js");
-    engine.evaluate(QString::fromUtf8(resource("tokens.js")), "tokens.js");
-    tokenize = engine.globalObject().property("tokenize");
-  }
   bool scan(const QString &id, const QString &code, Spans &spans) {
     const auto key = id + '\n' + code;
     if (const auto *cached = cache.object(key)) {
       spans = *cached;
       return true;
     }
-    if (!load(id))
-      return false;
-    // Only bundled grammars are evaluated. Document text is a string argument.
-    const auto result = tokenize.call({id, code});
-    if (!result.isString())
-      return false;
-    const auto items = QJsonDocument::fromJson(result.toString().toUtf8()).array();
-    for (int i = 0; i + 2 < items.size(); i += 3)
-      spans.append({items[i].toInt(), items[i+1].toInt(), QColor::fromRgb(items[i+2].toInt())});
+    const int root = registry().grammars.value(id).toObject()["grammar"].toInt(-1);
+    if (root<0) return false;
+    if (!code.isValidUtf16()) return false;
+    qint64 budget=100000 + 256*code.size();
+    tokenize(root,code,0,0,spans,0,budget);
     if (id == "bash") {
       // Prism only knows a fixed set of commands. Cover external programs
       // and command-line switches without painting over strings or comments.

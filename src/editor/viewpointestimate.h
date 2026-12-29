@@ -1,5 +1,5 @@
 #pragma once
-#include "document/markdown.h"
+#include "document/render.h"
 #include "editor/viewportindex.h"
 #include <cmath>
 
@@ -16,6 +16,7 @@ public:
     int rows = 1, columns = 1;
     double padding = 0;
     bool wraps = true;
+    double inset = 0;
   };
   struct Estimate {
     double minimum, flow;
@@ -51,7 +52,7 @@ struct Image final : ViewpointEstimator {
     const double h = m.height > 0 ? m.height : 4*m.em;
     if (m.width <= 0 || h <= m.step) return {qMax(m.step,h), 0};
     Estimate result{m.step, 0};
-    result.images.add(m.width, h-m.step);
+    result.images.add(m.width, h, m.step, m.inset);
     return result;
   }
 };
@@ -104,7 +105,20 @@ inline ViewpointEstimator::Estimate forBlock(const QTextBlock &block, double em,
       if (const double h = dimension(f.doubleProperty(ImageMeta::WantedHeight)))
         object.height = h;
     }
-    const auto extent = FormulaMeta::isFormula(f) ? formula.estimate(object) : image.estimate(object);
+    const bool math = FormulaMeta::isFormula(f);
+    if (!math) {
+      object.inset = LayoutMeta::baseLeft(format) + LayoutMeta::baseRight(format) +
+                     qMax(0.,format.textIndent());
+      if (!object.width || !object.height) {
+        const auto file = Render::Images::localFile(block.document()->baseUrl(), QUrl(f.toImageFormat().name()));
+        if (!file.isEmpty()) {
+          const auto size = Render::Images::resolve({object.width,object.height}, Render::Images::dimensions(file));
+          object.width = dimension(size.width());
+          object.height = dimension(size.height());
+        }
+      }
+    }
+    const auto extent = math ? formula.estimate(object) : image.estimate(object);
     if (const double h = qMax(extent.minimum, object.height); h > tallest) {
       tallest = h;
       largest = extent;

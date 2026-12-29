@@ -69,38 +69,5 @@ int run(int argc,char**argv){
   req(size->currentText() == "11", "inline code logical size after pinch");
   page->setTextCursor(doc->find("文字"));
   req(size->currentText() == "11", "inherited logical size after pinch");
-  {
-    WritingPage view;
-    view.resize(680, 540);
-    QFont font("宋体", 72);
-    view.document()->setDefaultFont(font);
-    view.setPlainText("これわ\ndsds");
-    view.show();
-    app.processEvents();
-    QTextEdit::ExtraSelection issue;
-    issue.cursor = view.document()->find("これわ");
-    issue.format.setProperty(WritingPage::GrammarWave, QColor("#e53935"));
-    auto second = issue;
-    second.cursor = view.document()->find("dsds");
-    view.setExtraSelections({issue, second});
-    const auto shot = view.viewport()->grab().toImage();
-    if (qEnvironmentVariableIsSet("GUIDANCE_GRID_SHOTS"))
-      shot.save(qEnvironmentVariable("GUIDANCE_GRID_SHOTS") + QString("/wave-%1.png").arg(shot.devicePixelRatio()));
-    int bands = 0;
-    bool last = false;
-    for (int y = 0; y < shot.height(); ++y) {
-      bool ink = false;
-      for (int x = 0; x < shot.width(); ++x) {
-        const auto pixel = shot.pixel(x, y);
-        if (qRed(pixel) - qGreen(pixel) > 75) {
-          ink = true;
-          break;
-        }
-      }
-      bands += ink && !last;
-      last = ink;
-    }
-    req(bands == 2, "both grammar waves painted");
-  }
   return 0;}
 } // namespace zoom_cjk_formula_probe

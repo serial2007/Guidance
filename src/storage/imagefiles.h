@@ -1,6 +1,6 @@
 #pragma once
 #include <QAbstractTextDocumentLayout>
-#include <QCache>
+#include "document/render.h"
 #include <QFileSystemWatcher>
 #include <QImage>
 #include <QSet>
@@ -15,24 +15,23 @@ class DocumentImages : public QObject, public QTextObjectInterface {
   Q_OBJECT
   Q_INTERFACES(QTextObjectInterface)
 public:
-  // Keyed by block, source image identity and device pixel size. The view
-  // owns screen pixels. Standalone output has its own independent budget.
-  using Pixels = QCache<QPair<int, QString>, QImage>;
-  template<class Paint> static void paintWith(const QTextDocument *doc, Pixels &pixels, Paint paint) {
+  using Images = Rendering::Render::Images;
+  template<class Paint> static void paintWith(const QTextDocument *doc, Images *images, Paint paint,
+                                             int blockOffset = 0) {
     auto *handler = dynamic_cast<DocumentImages *>(
         doc->documentLayout()->handlerForObject(QTextFormat::ImageObject));
-    if (!handler) {
+    if (!handler || !images) {
       paint();
       return;
     }
-    QScopedValueRollback<Pixels *> scope(handler->screen, &pixels);
+    QScopedValueRollback<Images *> scope(handler->screen, images);
+    QScopedValueRollback<int> offset(handler->firstBlock, blockOffset);
     paint();
   }
-
+  static QSizeF size(const QTextDocument *doc, const QTextImageFormat &format, QSizeF authored);
 private:
-  Pixels output{16 * 1024};
-  Pixels *screen = nullptr;
-
+  Images *screen = nullptr;
+  int firstBlock = 0;
 protected:
   QTextObjectInterface *native;
 

@@ -9,7 +9,6 @@
 #include "editor/exportlayout.h"
 #include "editor/formulalayout.h"
 #include "editor/officecontrols.h"
-#include "editor/grammarcheck.h"
 #include "storage/pdfoutline.h"
 #include <QPdfWriter>
 #include <optional>
@@ -141,12 +140,6 @@ private:
   QAction *wordCountAction = nullptr;
   int countStart = 0, countEnd = 0;
   QString linkLocation;
-  QToolButton *grammarStatus = new StatusTextButton;
-  QToolButton *grammarPrevious = new StatusTextButton, *grammarNext = new StatusTextButton,
-              *grammarCollapse = new StatusTextButton;
-  QAction *grammarAction = nullptr;
-  bool grammarOff = true;
-  const bool grammarAvailable = !GrammarCheck::command().isEmpty();
   QLineEdit *findText = new QLineEdit, *replacement = new QLineEdit;
   QCheckBox *matchCase = new QCheckBox("区分大小写");
   QCheckBox *chineseVariants = new QCheckBox("简繁通用");
@@ -2054,35 +2047,6 @@ public:
       configureUndoLimit, configureRedoLimit;
   std::function<void(bool, bool)> setPureMarkdown;
   std::function<QString(bool)> exportText;
-  std::function<void(bool)> setGrammarCheck;
-  void resetGrammarCheck() {
-    QSignalBlocker block(grammarAction);
-    grammarAction->setChecked(grammarAvailable && !page->isReadOnly() && preferences().value("grammarCheck", false).toBool());
-    setGrammarCheck(grammarAction->isChecked());
-  }
-  std::function<void(bool)> jumpGrammarIssue;
-  std::function<void()> rebuildGrammar, manageGrammar;
-  std::function<void(QMenu &)> grammarSelectionActions;
-  void expandGrammar(bool expanded) {
-    for (auto *button : {grammarPrevious, grammarNext, grammarCollapse})
-      button->setVisible(expanded);
-  }
-  void showGrammarFailure(const QString &reason) {
-    showGrammarCount(0, "语法检查：失败");
-    grammarStatus->setToolTip(reason + QStringLiteral("。点击重试"));
-    grammarOff = true;
-  }
-  void showGrammarCount(int count, const QString &status = {}) {
-    grammarOff = count < 0;
-    if (grammarOff)
-      expandGrammar(false);
-    grammarPrevious->setEnabled(count > 0);
-    grammarNext->setEnabled(count > 0);
-    grammarStatus->setText(grammarOff ? QStringLiteral("语法检查：关") :
-                           status.isEmpty() ? QString("语法检查：%1 处").arg(count) : status);
-    grammarStatus->setToolTip(grammarOff ? (grammarAvailable ? "点击开启语法检查" : "") :
-                                         "检查当前视口及附近段落。点击跳到下一处，右键设置语法检查");
-  }
   std::function<QTextDocument *()> activeDocument;
   std::function<QTextCursor()> activeCursor;
   std::function<std::optional<int>(const QTextDocument *, int, int)> sourceNonSpace;
@@ -3036,62 +3000,6 @@ public:
     tableAlignment->addActions({commands["表格左对齐"], commands["表格居中"], commands["表格右对齐"]});
     table->addSeparator();
     table->addAction(commands["删除表格"]);
-    grammarAction = tools->addAction(grammarAvailable ? "语法检查" : "语法检查（未安装 LanguageTool）");
-    grammarAction->setObjectName("grammarCheck");
-    grammarAction->setEnabled(grammarAvailable);
-    grammarAction->setCheckable(true);
-    grammarAction->setChecked(
-        grammarAvailable && preferences().value("grammarCheck", false).toBool());
-    grammarAction->setToolTip("本地 LanguageTool 拼写和语法检查");
-    auto *rebuild = tools->addAction("重新建立语法检查", this, [this] {
-      if (!grammarAction->isChecked())
-        grammarAction->setChecked(true);
-      rebuildGrammar();
-    });
-    auto *language = tools->addMenu("设置语法检查语言");
-    language->setEnabled(grammarAvailable);
-    const auto populateLanguages = [this, language] {
-      if (!grammarAvailable)
-        return;
-      GrammarCheck::loadLanguages(language, preferences().value("grammarLanguage", "auto").toString(),
-                                  [this](const QString &tag) {
-        preferences().setValue("grammarLanguage", tag);
-        if (grammarAction->isChecked() && setGrammarCheck)
-          setGrammarCheck(true);
-      });
-    };
-    connect(tools, &QMenu::aboutToShow, this, populateLanguages);
-    if (grammarAction->isChecked())
-      populateLanguages();
-    connect(grammarAction, &QAction::toggled, this, [this, populateLanguages](bool on) {
-      if (on)
-        populateLanguages();
-      if (!page->isReadOnly()) {
-        preferences().setValue("grammarCheck", on);
-      }
-      if (setGrammarCheck)
-        setGrammarCheck(on);
-    });
-    auto *manage = tools->addAction("管理语法屏蔽…", this, [this] { manageGrammar(); });
-    auto *closeGrammar = tools->addAction("关闭语法检查", this, [this] { grammarAction->setChecked(false); });
-    auto syncGrammar = [this, closeGrammar, rebuild] {
-      grammarStatus->setEnabled(grammarAction->isEnabled());
-      rebuild->setEnabled(grammarAction->isEnabled());
-      closeGrammar->setEnabled(grammarAction->isEnabled() && grammarAction->isChecked());
-    };
-    connect(grammarAction, &QAction::changed, this, syncGrammar);
-    syncGrammar();
-    grammarStatus->setContextMenuPolicy(Qt::CustomContextMenu);
-    connect(grammarStatus, &QWidget::customContextMenuRequested, this,
-            [this, populateLanguages, rebuild, language, manage, closeGrammar](QPoint pos) {
-      populateLanguages();
-      QMenu menu(grammarStatus);
-      if (grammarSelectionActions)
-        grammarSelectionActions(menu);
-      menu.addActions({rebuild, language->menuAction(), manage, closeGrammar});
-      menu.exec(grammarStatus->mapToGlobal(pos));
-    });
-    tools->addSeparator();
     wordCountAction = tools->addAction("字数统计", this, [this] {
       const auto counts = statistics(activeCursor());
       if (!counts.isEmpty()) QMessageBox::information(this, "字数统计", counts);
@@ -3109,37 +3017,7 @@ public:
     statusRow->setSpacing(3);
     layout->addLayout(statusRow);
     statusRow->addWidget(status, 1);
-    grammarPrevious->setText("上一处");
-    grammarNext->setText("下一处");
-    grammarCollapse->setText("关闭");
-    grammarCollapse->setToolTip("收起语法导航");
-    for (auto *button : {grammarPrevious, grammarNext, grammarCollapse}) {
-      button->setAutoRaise(true);
-      button->setFocusPolicy(Qt::NoFocus);
-      statusRow->addWidget(button);
-    }
-    expandGrammar(false);
-    connect(grammarPrevious, &QToolButton::clicked, this, [this] { jumpGrammarIssue(true); });
-    connect(grammarNext, &QToolButton::clicked, this, [this] { jumpGrammarIssue(false); });
-    connect(grammarCollapse, &QToolButton::clicked, this, [this] { expandGrammar(false); });
-    grammarStatus->setObjectName("grammarStatus");
-    grammarStatus->setAutoRaise(true);
-    grammarStatus->setFocusPolicy(Qt::NoFocus);
-    showGrammarCount(-1);
     statusRow->addWidget(sourceControls);
-    statusRow->addWidget(grammarStatus);
-    connect(grammarStatus, &QToolButton::clicked, this, [this] {
-      if (!grammarAction->isChecked()) {
-        grammarAction->trigger();
-        return;
-      }
-      if (grammarOff) {
-        rebuildGrammar();
-        return;
-      }
-      expandGrammar(true);
-      jumpGrammarIssue(false);
-    });
     status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
     auto *raw = view->addAction("源码", QKeySequence("Ctrl+Alt+M"),
                                 mode, &QToolButton::click);
@@ -3373,7 +3251,7 @@ public:
       bodyActions.append(menu->actions());
     for (auto *bar : {format, extra})
       bodyActions.append(bar->actions());
-    setPlainEditing = [this, insert, fmt, table, language, codeMenu,
+    setPlainEditing = [this, insert, fmt, table, codeMenu,
                        bodyActions](bool on) {
       plainEditing = on;
       const bool writable = canFormatBody();
@@ -3381,8 +3259,6 @@ public:
         action->setEnabled(writable);
       for (auto *menu : {insert, fmt, table})
         menu->setEnabled(writable);
-      grammarAction->setEnabled(grammarAvailable && !on);
-      language->setEnabled(grammarAvailable && !on);
       codeMenu->setEnabled(!on);
       codeBar->setEnabled(!on);
       for (auto *bar : {tableBar, inlineBar})
