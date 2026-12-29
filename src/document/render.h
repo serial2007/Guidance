@@ -4,6 +4,8 @@
 #include <initializer_list>
 #include <QCache>
 #include <QImage>
+#include <QHash>
+#include <QSet>
 
 namespace Rendering {
 // An owning, implicitly shared value. Renderers receive no editor handle,
@@ -12,20 +14,22 @@ namespace Rendering {
 class Render : private SourceAccess::ReadOnly<QString> {
   friend class Viewpoint;
 public:
-  // One pixel budget per surface, shared by native and projected rows.
-  // Local files are reloadable. Never give a QTextDocument their decoded
-  // pixels: its resource cache outlives all the viewport's eviction points.
+  // Visible rows share one decode per local file. Only the resampled
+  // copy is specific to an occurrence. Embedded originals already belong
+  // to the document and need no second owner here.
   class Images final {
-    // A location has one current display image. Zoom and device size
-    // select its pixels, not a new cache slot. Distinct occurrences of
-    // the same URL in one paragraph can still have different dimensions.
-    struct Image {
-      QString file;
-      qint64 embeddedKey;
-      QSize target;
-      QImage pixels;
+    struct Original {
+      qint64 bytes, modified, changed;
+      QImage image;
+      QSet<int> blocks;
     };
-    QCache<QPair<int, int>, Image> pixels{16 * 1024}; // KiB
+    struct Display {
+      qint64 originalKey;
+      QImage image;
+    };
+    QHash<QString, Original> originals;
+    QCache<QPair<int, int>, Display> scaled{16 * 1024}; // KiB
+    QImage original(int block, const QString &file);
   public:
     static QString localFile(const QUrl &base, const QUrl &name);
     static QSizeF dimensions(const QString &file);
@@ -38,12 +42,22 @@ public:
       return natural;
     }
     QImage forDisplay(int block, int offset, const QString &file, const QImage &embedded, QSize target);
+    void revalidate(const QTextDocument &doc);
     template<class Visible> void retain(Visible visible) {
-      for (const auto &key : pixels.keys())
-        if (!visible(key.first)) pixels.remove(key);
+      for (const auto &key : scaled.keys())
+        if (!visible(key.first)) scaled.remove(key);
+      originals.removeIf([&](auto it) {
+        auto &blocks = it.value().blocks;
+        blocks.removeIf([&](int block) { return !visible(block); });
+        return blocks.isEmpty();
+      });
     }
-    void clear() { pixels.clear(); }
-    qsizetype bytes() const { return pixels.totalCost() * 1024; }
+    void clear() { scaled.clear(); originals.clear(); }
+    qsizetype bytes() const {
+      qsizetype total = scaled.totalCost() * 1024;
+      for (const auto &source : originals) total += source.image.sizeInBytes();
+      return total;
+    }
   };
   struct Object {
     int position, length;

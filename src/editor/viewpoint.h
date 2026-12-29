@@ -265,7 +265,12 @@ private:
     const auto *doc = document();
     if (matches() && !topology)
       return;
-    pixels.clear();
+    // Geometry changes invalidate the frame, not the source pixels.
+    // Images validates the resource and display size independently.
+    if (bound != doc)
+      pixels.clear();
+    else if (revision != doc->revision())
+      pixels.revalidate(*doc);
     bound = doc;
     if (boundLayout != doc->documentLayout()) {
       QObject::disconnect(layoutUpdate);
@@ -302,8 +307,8 @@ public:
     if (structural) {
       decoratedDoc.clear();
       decorated.clear();
+      pixels.clear();
     }
-    pixels.clear();
     topology |= structural;
     revision = -1;
     revoke();

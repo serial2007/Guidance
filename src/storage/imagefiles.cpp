@@ -71,30 +71,70 @@ void accountDecodedPixels(qsizetype bytes, qsizetype budget) {
 }
 } // namespace
 
+QImage Rendering::Render::Images::original(int block, const QString &file) {
+  const QFileInfo info(file);
+  const auto bytes = info.size();
+  const auto modified = info.lastModified().toMSecsSinceEpoch();
+  const auto changed = info.metadataChangeTime().toMSecsSinceEpoch();
+  auto found = originals.find(file);
+  if (found != originals.end()) {
+    if (found->bytes == bytes && found->modified == modified && found->changed == changed) {
+      found->blocks.insert(block);
+      return found->image;
+    }
+    originals.erase(found);
+  }
+  auto image = QImageReader(file).read();
+  if (!image.isNull()) {
+    accountDecodedPixels(image.sizeInBytes(), scaled.maxCost() * 1024);
+    originals.insert(file, Original{bytes, modified, changed, image, {block}});
+  }
+  return image;
+}
+
+void Rendering::Render::Images::revalidate(const QTextDocument &doc) {
+  // Edits can remove or replace an object without removing its paragraph.
+  // Check only previously drawn image rows. A native zoom can also advance
+  // the document revision, so keep the originals still in use.
+  scaled.clear();
+  if (originals.isEmpty()) return;
+  QSet<int> rows;
+  for (auto &source : originals) {
+    rows.unite(source.blocks);
+    source.blocks.clear();
+  }
+  for (int number : std::as_const(rows)) {
+    const auto block = doc.findBlockByNumber(number);
+    if (!block.isValid()) continue;
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+      const auto format = it.fragment().charFormat();
+      if (!format.isImageFormat() || FormulaMeta::isFormula(format)) continue;
+      const auto path = doc.baseUrl().resolved(QUrl(format.toImageFormat().name())).toLocalFile();
+      auto found = originals.find(path);
+      if (found != originals.end()) found->blocks.insert(number);
+    }
+  }
+  originals.removeIf([](auto it) { return it.value().blocks.isEmpty(); });
+}
+
 QImage Rendering::Render::Images::forDisplay(int block, int offset, const QString &file,
                                             const QImage &embedded, QSize target) {
   const auto key = qMakePair(block, offset);
-  const auto embeddedKey = embedded.cacheKey();
-  if (const auto *cached = pixels.object(key)) {
-    if (cached->file == file && cached->embeddedKey == embeddedKey && cached->target == target)
-      return cached->pixels;
-    // Release the old resolution before decoding, even if its replacement
-    // will exceed the cache budget or the file has since disappeared.
-    pixels.remove(key);
+  const auto source = file.isEmpty() ? embedded : original(block, file);
+  if (const auto *cached = scaled.object(key)) {
+    if (cached->originalKey == source.cacheKey() && cached->image.size() == target)
+      return cached->image;
+    scaled.remove(key);
   }
-  auto image = file.isEmpty() ? embedded : QImageReader(file).read();
-  if (image.isNull()) return {};
-  if (!file.isEmpty()) accountDecodedPixels(image.sizeInBytes(), pixels.maxCost() * 1024);
-  const bool shrink = Render::downsample(target.width(), target.height(), image.width(), image.height());
-  if (shrink) {
-    const auto reduced = image.scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-    if (!reduced.isNull()) image = reduced;
-  }
-  // A memory-only resource already has a durable owner. Only its display
-  // derivative belongs here. Oversize images live for this paint alone.
-  const auto cost = (image.sizeInBytes()+1023)/1024;
-  if ((shrink || !file.isEmpty()) && cost <= pixels.maxCost())
-    pixels.insert(key, new Image{file, embeddedKey, target, image}, cost);
+  // Never resample a previous reduction. Native and enlarged draws use
+  // the original directly so they need no second allocation.
+  if (!Render::downsample(target.width(), target.height(), source.width(), source.height()))
+    return source;
+  auto image = source.scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+  if (image.isNull()) return source;
+  const auto cost = (image.sizeInBytes() + 1023) / 1024;
+  if (cost <= scaled.maxCost())
+    scaled.insert(key, new Display{source.cacheKey(), image}, cost);
   return image;
 }
 

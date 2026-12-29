@@ -571,6 +571,80 @@ static void readingFrames(QApplication &app) {
   check(!Rendering::Viewpoint(another).rowStep(word.block()), "foreign blocks cannot supply geometry");
 }
 
+static void imageSources(QApplication &app) {
+  QTemporaryDir dir;
+  const auto file = dir.filePath("viewpoint-original.png");
+  QImage input(320, 240, QImage::Format_RGB32);
+  for (int y = 0; y < input.height(); ++y)
+    for (int x = 0; x < input.width(); ++x)
+      input.setPixel(x, y, qRgb(x % 256, y, ((x+y) & 1) * 255));
+  check(input.save(file), "local image fixture");
+
+  Rendering::Render::Images images;
+  const auto original = images.forDisplay(0, 0, file, {}, input.size());
+  check(!original.isNull() && images.bytes() == original.sizeInBytes(), "native image has one owner");
+  const auto first = images.forDisplay(0, 0, file, {}, {32, 24});
+  const auto other = images.forDisplay(0, 1, file, {}, {64, 48});
+  check(images.bytes() == original.sizeInBytes() + first.sizeInBytes() + other.sizeInBytes(),
+        "two positions share one original and keep their own reductions");
+  const auto resized = images.forDisplay(0, 0, file, {}, {233, 177});
+  check(resized == original.scaled(233, 177, Qt::IgnoreAspectRatio, Qt::SmoothTransformation),
+        "always resample the original");
+  check(images.forDisplay(0, 1, file, {}, other.size()).cacheKey() == other.cacheKey(),
+        "other display size survives");
+  check(images.forDisplay(1, 0, file, {}, {640, 480}).cacheKey() == original.cacheKey(),
+        "enlargement shares the same decode");
+  images.retain([](int block) { return block == 1; });
+  check(images.bytes() == original.sizeInBytes(), "visible duplicate keeps original");
+  images.retain([](int) { return false; });
+  check(!images.bytes(), "last visible occurrence releases original");
+
+  QTextEdit edit;
+  edit.resize(360, 240);
+  auto *doc = edit.document();
+  new DocumentImages(doc->documentLayout());
+  doc->setBaseUrl(QUrl::fromLocalFile(dir.path() + "/"));
+  QTextImageFormat image;
+  image.setName(QFileInfo(file).fileName());
+  image.setWidth(64);
+  image.setHeight(48);
+  QTextCursor(doc).insertImage(image);
+  edit.show();
+  app.processEvents();
+  Rendering::Viewpoint view(edit);
+  auto draw = [&](qreal factor) {
+    const auto frame = view.prepare();
+    QImage canvas(512, 384, QImage::Format_RGB32);
+    canvas.fill(Qt::white);
+    view.present(frame, [&] {
+      QPainter paint(&canvas);
+      paint.scale(factor, factor);
+      doc->drawContents(&paint, frame.clip());
+    }, [] {});
+    return canvas.pixelColor(24, 24);
+  };
+  draw(1);
+  const auto before = view.pixelBytes();
+  check(before > original.sizeInBytes(), "display stores the original and reduction");
+  edit.resize(460, 290);
+  app.processEvents();
+  (void)view.prepare();
+  check(view.pixelBytes() >= original.sizeInBytes(), "resize retains original");
+  draw(2);
+  check(view.pixelBytes() > before, "display updates at new scale");
+  view.invalidate();
+  (void)view.prepare();
+  check(view.pixelBytes() >= original.sizeInBytes(), "device change retains original");
+  draw(1);
+  check(view.pixelBytes() == before, "restore without stale sizes");
+  input.fill(Qt::green);
+  check(input.save(file) && draw(1) == Qt::green, "replaced file invalidates both images");
+  QTextCursor cursor(doc);
+  cursor.deleteChar();
+  (void)view.prepare();
+  check(!view.pixelBytes(), "removing image from visible paragraph releases pixels");
+}
+
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
   navigationContexts();
@@ -581,6 +655,7 @@ int run(int argc, char **argv) {
   independentLayout(app);
   retainedFrames(app);
   readingFrames(app);
+  imageSources(app);
   using View = Rendering::viewpoint;
   using P = View::Precision;
   QTextEdit edit, other;
