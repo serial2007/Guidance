@@ -1505,5 +1505,6 @@ inline QString codeCellSource(const QTextTableCell &cell) {
 
 // Serialize logical structure directly. Physical font runs never own
 // indentation, separators or wrapping in the source.
+QString writeBlocks(QTextBlock first, QTextBlock last, bool pure, bool inCell = false);
 QString write(QTextDocument *doc, bool pure = false, bool inCell = false);
 } // namespace Markdown

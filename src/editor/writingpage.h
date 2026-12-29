@@ -1163,12 +1163,10 @@ public:
   }
   void setFitLargeTables(bool on) {
     preferences().setValue("fitLargeTables", on);
-    preferences().sync();
     reflowLayout();
   }
   void setFitLargeImages(bool on) {
     preferences().setValue("fitLargeImages", on);
-    preferences().sync();
     reflowLayout();
   }
   QFont codeNumberFont() const {

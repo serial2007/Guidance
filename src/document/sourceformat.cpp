@@ -533,11 +533,16 @@ bool PieceText::replace(int at, int removed, QString value) {
   if (at < 0 || removed < 0 || at > length || removed > length-at ||
       value.size() > (std::numeric_limits<int>::max)()-(length-removed) ||
       !boundary(at) || (removed && !boundary(at+removed)) || !value.isValidUtf16()) return false;
+  splice(at, removed, std::move(value));
+  return true;
+}
+// Public replacements check arbitrary coordinates above. The scoped writer
+// instead consumes a partition of the original, with no caller-supplied offsets.
+void PieceText::splice(int at, int removed, QString value) {
   const int next = length-removed+int(value.size());
   pieces.replace(at, removed, std::move(value));
   length = next;
   Q_ASSERT_X(length == pieces.covered(), "PieceText", "Each UTF-16 unit must have exactly one owner");
-  return true;
 }
 
 // A splice must be ordered in both snapshots and leave the same number

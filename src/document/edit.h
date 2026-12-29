@@ -171,6 +171,57 @@ static_assert([] {
   return !Grant{0, 3}.permits(1, std::numeric_limits<qsizetype>::max());
 }(), "No replacement may cross its original grant");
 
+// A gap is a slice of the remaining original. Only Edit constructs the
+// writer, on its private copy of the persistent root. A serializer supplies
+// just the value, never the offsets for either representation.
+class GapWriter final {
+  friend class Edit;
+  const QStringView original;
+  SourceFormat::PieceText &pieces;
+  QList<TextDiff::Change> &changes;
+  QString output;
+  int copied = 0;
+
+  GapWriter(QStringView text, SourceFormat::PieceText &root, QList<TextDiff::Change> &applied)
+      : original(text), pieces(root), changes(applied) { output.reserve(text.size()); }
+  GapWriter(const GapWriter &) = delete;
+
+  static constexpr bool boundary(QStringView s, int at) {
+    return !at || at == s.size() ||
+        (!s[at].isLowSurrogate() && !(s[at-1] == u'\r' && s[at] == u'\n'));
+  }
+  // Narrow a replacement to its changed middle, keeping entire UTF-16
+  // scalars and physical line breaks. It cannot touch an adjacent slice.
+  static constexpr TextDiff::Change middle(QStringView old, QStringView value) {
+    int a = 0, b = int(old.size()), z = int(value.size());
+    while (a < b && a < z && old[a] == value[a]) ++a;
+    while (!boundary(old, a) || !boundary(value, a)) --a;
+    while (b > a && z > a && old[b-1] == value[z-1]) { --b; --z; }
+    while (!boundary(old, b) || !boundary(value, z)) { ++b; ++z; }
+    return {a, b-a, a, z-a};
+  }
+  void append(Grant grant, const QString &value) {
+    const auto old = original.sliced(grant.first, grant.last-grant.first);
+    const auto part = middle(old, value);
+    const int from = int(grant.first)+part.before;
+    output += original.sliced(copied, from-copied);
+    if (part.removed || part.added) {
+      const int at = int(output.size());
+      const auto insert = value.mid(part.after, part.added);
+      pieces.splice(at, part.removed, insert);
+      changes.append({from, part.removed, at, part.added});
+      output += insert;
+    }
+    copied = from+part.removed;
+  }
+  QString finish() && {
+    output += original.sliced(copied);
+    return std::move(output);
+  }
+};
+static_assert(!std::is_default_constructible_v<GapWriter> && !std::is_copy_constructible_v<GapWriter> &&
+              !std::is_constructible_v<GapWriter, QStringView, SourceFormat::PieceText &, QList<TextDiff::Change> &>);
+
 // A text operation declares the selection before Qt changes the view.
 // A notification may encompass a larger layout run. Keep that run out of
 // the grant, including when a replacement is reported as delete + insert.
@@ -351,20 +402,7 @@ static_assert(!std::is_assignable_v<Document &, Document> &&
 
 /* 禁止扩大底层class: class Edit的权利，如果你遇到一个bug，应当和用户讨论并在高层的函数中修复 */
 class Edit final : private SourceAccess::ReadOnly<QString> {
-  // Editor owns the whole live view and is the only type allowed to publish
-  // a full-document replacement (used when strict source-preserving edits
-  // have no candidate). Access control is checked at compile time.
   friend class ::Editor;
-  static void publishWhole(Document &document, QString source, QString rich) {
-    Edit edit(document);
-    // Editor owns the whole view; a full-range grant makes stage/commit
-    // total while keeping Edit's validation and publishing mechanism.
-    edit.grants.append({0, edit.read().size()});
-    (void)edit.stage(source);
-    (void)std::move(edit).commit(std::move(rich));
-  }
-  static_assert(std::is_same_v<decltype(publishWhole(std::declval<Document &>(), QString{}, QString{})), void>,
-                "Whole-source publication has no failure channel");
   // The external source is already authoritative. A diff describes how
   // to share storage, never permission to rewrite a footer or whitespace.
   static void reload(Document &document, const QString &text, const QString &rich,
@@ -398,37 +436,83 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
   explicit Edit(Document &document)
       : ReadOnly(document.content), target(document), revision(document.revision), spelling(document.spelling), builder(read()) {}
 
+  struct Input {
+    TextDiff::Change change;
+    int first, last; // Original glyph positions, if present.
+    Grant grant;
+    std::shared_ptr<const SourceFormat::OriginRuns::Writeback> annotation;
+  };
+  // Recovery may only narrow a known edge. When a neighbour has no
+  // spelling, use the selected glyph on that side, or insert at the
+  // remaining boundary. Never consume an unknown region between matches.
+  static constexpr Grant recover(int left, int right, int first, int last,
+                                 bool missingLeft, bool rebase) {
+    if (rebase || missingLeft) {
+      if (first >= 0) left = first-1;
+      else if (missingLeft) return {right, right};
+    }
+    if (rebase || right < 0) right = last >= 0 ? last+1 : left+1;
+    return {left+1, right};
+  }
   // Only the editor can issue grants. No exported text enters this method.
   Edit(Document &document, const SourceFormat::Origins &origins, int currentLength,
-       const SourceFormat::CursorMap *map) : Edit(document) {
+       const SourceFormat::CursorMap *map, QList<Input> *recovery = nullptr)
+      : Edit(document) {
     const auto &source = read();
     const auto &before = origins.text;
     QList<TextDiff::Change> gaps;
-    if (map)
-      gaps = TextDiff::changes(before, map->plain);
+    const bool rebase = recovery && !map && before != source;
+    if (map || rebase)
+      gaps = TextDiff::changes(before, map ? map->plain : source);
     auto gap = gaps.cbegin();
     int offset = 0;
     auto locate = [&](int pos) -> int {
-      if (!map)
-        return pos;
       while (gap != gaps.cend() && gap->before + gap->removed <= pos) {
         offset = gap->after + gap->added - gap->before - gap->removed;
         ++gap;
       }
-      if (gap != gaps.cend() && gap->before <= pos)
+      if (gap != gaps.cend() && gap->before <= pos) {
+        // A soft break and its visible space occupy the same input unit.
+        // Recover the original anchor, without searching for matching text.
+        if (recovery && map && gap->removed == gap->added &&
+            before.at(pos).isSpace() && map->plain.at(pos+offset).isSpace())
+          return map->sourceStart.value(pos+offset, -1);
         return -1;
-      return map->sourceStart.value(pos + offset, -1);
+      }
+      return map ? map->sourceStart.value(pos + offset, -1) : pos + offset;
     };
     int x = 0, y = 0;
     auto authorize = [&](int end, int newEnd) {
       if (x == end && y == newEnd)
         return;
-      if (end < x || newEnd < y || end > before.size()) {
+      if (!recovery && (end < x || newEnd < y || end > before.size())) {
         valid = false;
         return;
       }
       int left = x ? locate(x - 1) : -1;
+      // The last-resort writer has to handle invisible neighbours too
+      // (e.g. a soft line break displayed as a space). In that case use
+      // the *inside* edge of the original selection. Never walk outwards
+      // across an unmapped character looking for a bigger grant.
+      const int first = recovery && x < before.size() ? locate(x) : -1;
+      const int last = recovery && end > x ? locate(end-1) : -1;
       int right = end < before.size() ? locate(end) : int(source.size());
+      if (recovery) {
+        // A rebased raw pane has no authority over extra source-only
+        // prefixes or suffixes. Only its actual input is replaceable.
+        static_assert(recover(3, 7, 5, 5, false, false).permits(4, 3) &&
+                      !recover(3, 7, 5, 5, false, false).permits(4, 4) &&
+                      !recover(-1, 7, -1, 5, true, false).permits(0, 7) &&
+                      !recover(3, -1, 5, -1, false, false).permits(4, 1));
+        const auto bounds = recover(left, right, first, last, x && left < 0, rebase);
+        const int floor = recovery->isEmpty() ? 0 : int(recovery->constLast().grant.last);
+        int start = qBound(floor, int(bounds.first), int(source.size()));
+        while (!GapWriter::boundary(source, start)) ++start;
+        int stop = qBound(start, int(bounds.last), int(source.size()));
+        while (!GapWriter::boundary(source, stop)) --stop;
+        recovery->append({{x, end-x, y, newEnd-y}, first, last, {start, stop}, {}});
+        return;
+      }
       // A leading/trailing frame has no visible character for locate().
       // The document edge still permits an insertion, never a deletion.
       if (map && x == end) {
@@ -450,14 +534,64 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
       if (!map)
         rawRanges.append({x, end - x, y, newEnd - y});
     };
-    for (const auto &run : origins.runs) {
+    for (auto it = origins.runs.begin(); it != nullptr; ++it) {
+      const auto run = *it;
       authorize(run.original, run.start);
+      // A format operation may change only hidden syntax. The live leaf
+      // carries its exact source grant even if another gap needs analysis.
+      if (recovery && map) {
+        if (const auto note = it.annotation(); note && note->last <= source.size()) {
+          if (!recovery->isEmpty()) {
+            auto &previous = recovery->last().grant;
+            previous.last = qBound(previous.first, qsizetype(note->first), previous.last);
+          }
+          recovery->append({{run.original, 0, run.start, 0}, -1, -1, {note->first, note->last}, note});
+        }
+      }
       x = run.original + run.length;
       y = run.start + run.length;
     }
     authorize(before.size(), currentLength);
   }
 
+  // Neither a caller of Edit nor its friends can publish a raw string.
+  // Only the two completed builders below can seal the output.
+  class Completed final {
+    friend class Edit;
+    QString text;
+    explicit Completed(QString value) : text(std::move(value)) {}
+  };
+  static_assert(!std::is_constructible_v<Completed, QString>);
+
+  // Freeze all input intervals before asking for any replacement. Analysis
+  // may inspect as much context as needed, but can only return the spelling
+  // of one gap. Retained pieces always come from the original document.
+  template<class Spell>
+  static void publishGaps(Document &document, const SourceFormat::Origins &origins,
+                          int size, const SourceFormat::CursorMap *map, QString rich, Spell spell) {
+    static_assert([] {
+      constexpr auto emoji = GapWriter::middle(u"p\U0001f600s", u"p\U0001f601s");
+      constexpr auto line = GapWriter::middle(u"p\r\ns", u"p\ns");
+      return emoji.before == 1 && emoji.removed == 2 && emoji.added == 2 &&
+             line.before == 1 && line.removed == 2 && line.added == 1;
+    }(), "Trimming a granted interval must not split a scalar or a line break");
+    QList<Input> inputs;
+    Edit edit(document, origins, size, map, &inputs);
+    edit.prepareSpelling();
+    GapWriter writer(edit.read(), edit.spelling, edit.applied);
+    for (const auto &input : std::as_const(inputs)) {
+      const auto value = input.annotation ? input.annotation->source : spell(input);
+      writer.append(input.grant, value);
+    }
+    std::move(edit).publish(Completed(std::move(writer).finish()), std::move(rich));
+  }
+
+  void prepareSpelling() {
+    if (applied.isEmpty() && !target.endingBasis.isNull() &&
+        target.endingBasis.constData() == read().constData() &&
+        spelling.original().constData() != read().constData())
+      spelling = SourceFormat::PieceText(read());
+  }
   bool replace(qsizetype pos, qsizetype count, QStringView value, const Version *version = nullptr) {
     while (index < grants.size() && grants.at(index).last < pos)
       ++index;
@@ -468,10 +602,7 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
     // spelling. No export, text diff or second set of grants participates.
     if (version) spelling = version->spelling;
     else {
-      if (applied.isEmpty() && !target.endingBasis.isNull() &&
-          target.endingBasis.constData() == read().constData() &&
-          spelling.original().constData() != read().constData())
-        spelling = SourceFormat::PieceText(read());
+      prepareSpelling();
       if (!spelling.replace(int(pos+shift), int(count), value.toString())) return valid = false;
     }
     applied.append({int(pos), int(count), int(pos + shift), int(value.size())});
@@ -569,6 +700,13 @@ private:
       return reconcileOwners(std::move(*result));
     return result;
   }
+  void publish(Completed output, QString rich) && {
+    Q_ASSERT(spelling.size() == output.text.size());
+    target.content.swap(output.text);
+    target.cache = SourceFormat::ownedText(std::move(rich));
+    target.spelling = std::move(spelling);
+    ++target.revision;
+  }
 public:
   [[nodiscard]] bool commit(QString rich) && {
     if (target.revision != revision)
@@ -576,11 +714,7 @@ public:
     auto result = std::move(*this).assemble();
     if (!result)
       return false;
-    Q_ASSERT(spelling.size() == result->size());
-    target.content.swap(*result);
-    target.cache = SourceFormat::ownedText(std::move(rich));
-    target.spelling = std::move(spelling);
-    ++target.revision;
+    std::move(*this).publish(Completed(std::move(*result)), std::move(rich));
     return true;
   }
   Edit(const Edit &) = delete;

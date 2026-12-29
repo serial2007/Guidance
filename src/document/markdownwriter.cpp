@@ -224,9 +224,13 @@ public:
 
 QString write(QTextDocument *doc, bool pure, bool inCell) {
   if (doc->isEmpty() && bodyLine(doc->begin())) return {};
+  return writeBlocks(doc->begin(), doc->lastBlock(), pure, inCell);
+}
+
+QString writeBlocks(QTextBlock first, QTextBlock last, bool pure, bool inCell) {
   BlockWriter writer;
   QList<QTextTable *> grids;
-  for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+  for (auto b = first; b.isValid() && b.position() <= last.position(); b = b.next()) {
     if (auto *table = QTextCursor(b).currentTable()) {
       grids.append(table);
       writer.appendTable(writeTable(table, [&](const QTextBlock &block) {

@@ -254,7 +254,6 @@ inline QString dataDirForLocationKey(const QString &key) {
 
 inline void applyInterfaceStyle(const QString &key) {
   preferences().setValue("style", key);
-  preferences().sync();
   const QString target = key.isEmpty() ? systemStyleName() : key;
   if (target.isEmpty())
     return;
@@ -1545,7 +1544,6 @@ public:
     const QString finalCodeFont = selectedCodeFont.trimmed();
     if (!finalCodeFont.isEmpty()) {
       preferences().setValue("codeFont", finalCodeFont);
-      preferences().sync();
     }
     if (!defaultFontMode) {
       preferences().setValue("useFontQueue", useQueue->isChecked());
@@ -1564,7 +1562,6 @@ public:
     if (result == 1) {
       saveDefaultFamily(finalQueue, finalEnglish);
       preferences().setValue("fontSize", finalSize);
-      preferences().sync();
       if (applyGlobal)
         applyGlobal();
     } else {

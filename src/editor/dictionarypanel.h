@@ -167,7 +167,6 @@ protected:
       resizeTo(event->globalPosition().toPoint());
       resizing = {};
       preferences().setValue("dictionary/size", preferred);
-      preferences().sync();
       place();
       return;
     }

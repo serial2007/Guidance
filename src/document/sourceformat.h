@@ -4,6 +4,7 @@
 #include <optional>
 
 namespace TextDiff { struct Change; }
+namespace SourceEdit { class GapWriter; }
 
 namespace SourceFormat {
 // The cursor map and its inverse must agree on the width of an entity.
@@ -145,6 +146,8 @@ inline QString ownedText(QString text) {
 // 不接受“只知道新增长度”的通知。旧版与新版共享未改的子树；删除后也
 // 必须保留初始原文坐标，不能通过内容相等猜测重复行的归属。
 class PieceText final {
+  friend class SourceEdit::GapWriter;
+  void splice(int at, int removed, QString value);
   QString basis;
   OriginRuns pieces;
   int length = 0;

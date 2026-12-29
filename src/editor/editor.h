@@ -971,7 +971,6 @@ private:
     if (!ok)
       return;
     preferences().setValue("undoLimit", value);
-    preferences().sync();
     updateHistoryLimits();
   }
   void configureRedoLimit() {
@@ -983,7 +982,6 @@ private:
     if (!ok)
       return;
     preferences().setValue("redoLimit", value);
-    preferences().sync();
     updateHistoryLimits();
   }
   void applyMarginPreset() {
@@ -1044,7 +1042,6 @@ private:
       preferences().setValue(marginPresets[i].widthKey(), widths[i]->value());
       preferences().setValue(marginPresets[i].marginKey(), margins[i]->value());
     }
-    preferences().sync();
     applyMarginPreset();
   }
   double currentZoomFactor() const {
@@ -6359,7 +6356,6 @@ public:
       action->setChecked(open == preferences().value(key, initial).toBool());
       connect(action, &QAction::triggered, menu, [key, open, apply] {
         preferences().setValue(key, open);
-        preferences().sync();
         apply(open);
       });
     }
@@ -6884,7 +6880,6 @@ public:
                   navPane->width() >= 80) {
                 savedOutlineWidth = navPane->width();
                 preferences().setValue(outlineWidthKey(), savedOutlineWidth);
-                preferences().sync();
               }
             });
     layout->addWidget(outlineSplit, 1);
@@ -7424,7 +7419,6 @@ public:
     };
     office->setMarginPreset = [this](int index) {
       preferences().setValue("editorMarginPreset", index);
-      preferences().sync();
       applyMarginPreset();
     };
     office->editMarginPresets = [this] { customizeMarginPresets(); };
@@ -7630,7 +7624,6 @@ public:
           fileMarkdownChoice = on;
         } else {
           preferences().setValue("pureMarkdown", on);
-          preferences().sync();
         }
       }
       page->clearImageSelection();
@@ -9376,63 +9369,166 @@ public:
       return {};
     return RichDocument::write(&parsed);
   }
-  // A structural node owns the whole spelling of its changed payload,
-  // never the padding, separators or unchanged neighbours. Unlike a text
-  // grant this also represents edits with no visible units (empty cells).
-  void publishOwnedBody(const QList<CellOwner> &owners, const QString &text,
-                        const QString &output, const QString &rich,
-                        const std::optional<QString> &sibling) {
-    if (!owners.isEmpty()) {
-      SourceEdit::RangeBuilder<> result(markdown);
-      const auto &before = bodyBaseline.visible.text;
-      const auto edits = bodyBaseline.edits(text);
-      bool complete = !edits.isEmpty();
-      for (const auto &change : edits) {
-        const auto it = std::find_if(owners.cbegin(), owners.cend(), [&](const CellOwner &owner) {
-          const auto cell = owner.table->cellAt(owner.row, owner.column);
-          return change.after >= cell.firstPosition() && change.after+change.added <= cell.lastPosition();
-        });
-        if (it == owners.cend() || change.before+change.removed > before.size()) {
-          complete = false;
-          break;
-        }
-      }
-      if (complete) {
-        for (const auto &owner : owners) {
-          const auto value = serializeCellMarkdown(owner.table, owner.row, owner.column,
-                                                  page->pureMarkdown, CellSpelling::Entity);
-          if (!result.replace(owner.first, owner.last-owner.first, value)) {
-            complete = false;
-            break;
-          }
-        }
-        if (complete) {
-          const auto local = std::move(result).commit();
-          if (local && rendersAsEdited(*local, output)) {
-            commitWholeSource(*local, rich);
-            return;
-          }
-        }
-      }
-    }
-    if (sibling && rendersAsEdited(*sibling, output)) {
-      commitWholeSource(*sibling, rich);
-      return;
-    }
-    // Preserve the spelling of retained blocks even when projection from
-    // body offsets failed (for example inserting a frame into a paragraph).
-    const auto merged = SourceEdit::project(markdown, bodyBaseline.exported, output);
-    const bool useMerged = merged && *merged != output && *merged != markdown &&
-        SourceFormat::balancedStyles(*merged) && rendersAsEdited(*merged, output);
-    commitWholeSource(useMerged ? *merged : output, rich);
-  }
-  // Total whole-view authorization: Editor owns the live view and may
-  // grant a full-document range through Edit::begin. Edit still validates
-  // the grant and publishes the new document itself.
-  void commitWholeSource(const QString &source, const QString &rich) {
-    SourceEdit::Edit::publishWhole(committed, source, rich);
-  }
 private:
+  // Only the recorded input gaps are writable. The surrounding rows are
+  // read-only context for pairing delimiters, even on the last attempt.
+  QString bodyGapSpelling(const SourceEdit::Edit::Input &input, const QString &text,
+                          const QList<CellOwner> &owners) {
+    const auto grant = input.grant;
+    const auto [before, removed, after, added] = input.change;
+    const auto source = QStringView(markdown);
+    const auto original = source.sliced(grant.first, grant.last-grant.first);
+    auto splice = [&](int first, int last, const QString &value) {
+      return original.toString().replace(first-grant.first, last-first, value);
+    };
+    const auto &base = bodyBaseline.visible;
+    if (const auto gap = base.runs.gapAt(after, int(base.text.size()))) {
+      if (const auto *saved = base.runs.description(*gap);
+          saved && saved->body == before && saved->consumed == removed && saved->units == added &&
+          grant.permits(saved->first, saved->last-saved->first))
+        return splice(saved->first, saved->last, saved->source);
+    }
+    auto *doc = page->document();
+    const auto first = doc->findBlock(after), last = doc->findBlock(after+added);
+    const auto cell = QTextCursor(first).currentTable();
+    if (cell) {
+      const auto current = cell->cellAt(after);
+      for (const auto &owner : owners) {
+        if (owner.table != cell || current.row() != owner.row || current.column() != owner.column ||
+            !grant.permits(owner.first, owner.last-owner.first)) continue;
+        return splice(owner.first, owner.last, serializeCellMarkdown(
+            cell, owner.row, owner.column, page->pureMarkdown, CellSpelling::Entity));
+      }
+    }
+    // Leave the original block separators in their original pieces. They
+    // can be hidden between a visible line break and the next glyph.
+    auto previous = [&](int at) { return at ? int(source.lastIndexOf(u'\n', at-1))+1 : 0; };
+    auto next = [&](int at) {
+      const int lf = int(source.indexOf(u'\n', at));
+      return lf < 0 ? int(source.size()) : lf;
+    };
+    int a = int(grant.first), z = int(grant.last);
+    if (removed && input.first >= a && input.first < z)
+      a = qMax(a, previous(input.first));
+    if (removed && input.last >= a && input.last < z)
+      z = qMin(z, next(input.last+1));
+    while (a < z && source[a] == u'\n' && a != input.first) ++a;
+    while (z > a && source[z-1] == u'\n' && z-1 != input.last) --z;
+    const int left = qBound(a, input.first < 0 ? a : input.first, z);
+    const int right = removed ? qBound(left, input.last < 0 ? z : input.last+1, z) : left;
+    const auto payload = text.mid(after, added);
+    if (cell && cell->cellAt(after).lastPosition() >= after+added)
+      return splice(left, right, encodeCellText(cell->cellAt(after), after, payload, true));
+
+    // Serialize only the live blocks intersecting this input. They provide
+    // syntax, never source positions. Start with the selected glyphs, then
+    // consider the adjacent opening and closing delimiters independently.
+    const auto rows = Markdown::writeBlocks(first, last, page->pureMarkdown);
+    const auto live = QStringView(text).sliced(first.position(),
+        last.position()+last.length()-1-first.position());
+    const auto map = buildMarkdownCursorMap(rows);
+    const auto differences = TextDiff::changes(live, map.plain);
+    auto position = [&](int at, int fallback) {
+      const int pos = at-first.position();
+      if (pos < 0 || pos >= live.size()) return fallback;
+      int offset = 0;
+      for (const auto &c : differences) {
+        if (pos < c.before) break;
+        if (pos < c.before+c.removed) return fallback;
+        offset = c.after+c.added-c.before-c.removed;
+      }
+      return map.sourceStart.value(pos+offset, fallback);
+    };
+    const int start = position(after-1, -1)+1;
+    int end = position(after+added, int(rows.size()));
+    while (end > start && rows.at(end-1) == u'\n') --end;
+    const int from = position(after, -1), to = position(after+added-1, -1)+1;
+    const bool exact = added && start <= from && from < to && to <= end;
+    const auto core = exact ? rows.mid(from, to-from) : payload;
+    QList<QString> proposals;
+    auto propose = [&](int x, int y, const QString &value) {
+      auto spelling = splice(x, y, value);
+      if (!proposals.contains(spelling)) proposals.append(std::move(spelling));
+    };
+    propose(left, right, core);
+    if (exact) {
+      propose(a, right, rows.mid(start, to-start));
+      propose(left, z, rows.mid(from, end-from));
+    }
+    if (end >= start && (end > start || !added))
+      propose(a, z, rows.mid(start, end-start));
+    if (!added) {
+      propose(left, z, {});
+      propose(a, right, {});
+      // Deleting up to retained whitespace can leave an emphasis delimiter
+      // next to a space. An empty inline element separates them without
+      // consuming or re-encoding the space on the other side of the grant.
+      if (z < source.size() && source[z].isSpace() && left > a)
+        propose(left, z, QStringLiteral("<span></span>"));
+      if (a && source[a-1].isSpace() && right < z)
+        propose(a, right, QStringLiteral("<span></span>"));
+    }
+    if (auto styled = inlineReplacement(a, z, after, after+added))
+      propose(a, z, *styled);
+
+    // A physical row can be only part of a paragraph. Grow the read window
+    // geometrically up to its surrounding blank lines. Neither endpoint
+    // of the original grant depends on this loop or on the exported rows.
+    // Other gaps in the same paragraph are still in their original form
+    // in this candidate. Compare it against this input in isolation.
+    const int row = before ? int(base.text.lastIndexOf(u'\n', before-1))+1 : 0;
+    const int lf = int(base.text.indexOf(u'\n', before+removed));
+    const auto isolated = base.text.mid(row, lf < 0 ? -1 : lf-row).replace(before-row, removed, payload);
+    int lo = previous(a), hi = next(z);
+    std::optional<QString> matchingText;
+    for (int radius = 1;; radius *= 2) {
+      for (const auto &proposal : proposals) {
+        const auto value = proposal.mid(a-grant.first, proposal.size()-(a-grant.first)-(grant.last-z));
+        auto context = markdown.mid(lo, hi-lo);
+        context.replace(a-lo, z-a, value);
+        QTextDocument parsed;
+        parsed.setLayoutEnabled(false);
+        importBody(&parsed, context, {}, Formula::ReadMode::Metadata);
+        const auto visible = bodySpelling(&parsed);
+        if (visible != isolated) continue;
+        if (!matchingText) matchingText = proposal;
+        if (visible != live) continue;
+        if (Markdown::write(&parsed, page->pureMarkdown) == rows) return proposal;
+        auto block = first;
+        auto other = parsed.begin();
+        while (other.isValid() && block.isValid() && sameInlineContent(block, other) &&
+               Markdown::code(block) == Markdown::code(other) &&
+               Markdown::paragraphStyle(block) == Markdown::paragraphStyle(other)) {
+          if (block == last && !other.next().isValid()) return proposal;
+          block = block.next();
+          other = other.next();
+        }
+      }
+      if (matchingText) return *matchingText;
+      const int begin = lo, stop = hi;
+      for (int i = 0; i < radius; ++i) {
+        if (lo > 1 && source[lo-2] != u'\n') lo = previous(lo-1);
+        if (hi+1 < source.size() && source[hi+1] != u'\n') hi = next(hi+1);
+        if ((lo <= 1 || source[lo-2] == u'\n') &&
+            (hi+1 >= source.size() || source[hi+1] == u'\n')) break;
+      }
+      if (begin == lo && stop == hi) break;
+    }
+    // Incomplete Markdown may have no round-tripping wrapper. Keep the
+    // input between the original delimiters without normalizing the row.
+    return proposals.first();
+  }
+
+  void publishOwnedBody(const QList<CellOwner> &owners, const QString &text,
+                        const MarkdownCursorMap &map, const QString &rich) {
+    SourceEdit::Edit::publishGaps(committed, bodyBaseline.visible, text.size(), &map, rich,
+        [&](const auto &input) { return bodyGapSpelling(input, text, owners); });
+  }
+
+  void publishSourceGaps(const SourceFormat::Origins &origins, const QString &current, const QString &rich) {
+    SourceEdit::Edit::publishGaps(committed, origins, current.size(), nullptr, rich,
+        [&](const auto &input) { return current.mid(input.change.after, input.change.added); });
+  }
   // Only a complete sequence is publishable here. It contains the raw
   // ranges signed at input and their spelling. No Qt text, Markdown export,
   // diff or heuristic search participates in the write.
@@ -9601,11 +9697,9 @@ public:
       // exact source and the pre-edit visible basis before reconciling it.
       Q_ASSERT(uneditedBody);
       if (!publishFrozen(committed, pendingSection)) {
-        // A section owns *all* its source slices, including the untouched
-        // intervals. Version rebasing cannot invalidate those original bytes.
         const auto exact = spelling(pendingSection);
         Q_ASSERT(exact);
-        commitWholeSource(exact ? *exact : sourceUnits(), {});
+        publishSourceGaps(pendingSection->origins, exact ? *exact : sourceUnits(), {});
       }
       auto original = uneditedBody();
       bodyBasis.reset();
@@ -9619,7 +9713,6 @@ public:
       projectedDraft = false;
       sourceMatchesSnapshot = false;
     }
-    contentDirty = false;
     if (indexedSave) {
       progress.set(3);
     } else if (inSource() || pairedBody) {
@@ -9642,7 +9735,7 @@ public:
       progress.set(3);
       auto edit = SourceEdit::Edit::begin(committed, sourceEdits, current.size(), nullptr);
       if (!edit.stage(body) || !std::move(edit).commit(rich))
-        commitWholeSource(body, rich);
+        publishSourceGaps(sourceEdits, current, rich);
       pendingSection.reset();
       if (pairedBody)
         sourceHistory.markSerialized(SourceEdit::Edit::version(committed));
@@ -9813,7 +9906,7 @@ public:
         // Both representations describe the same owned edit. Preserve
         // literal source outside its owners even when the Qt export uses
         // different syntax or has a different number of frame separators.
-        publishOwnedBody(owners, text, exported, nextHtml, sibling);
+        publishOwnedBody(owners, text, map, nextHtml);
       };
       saveBody();
       bodyBaseline.reset(text, exported);
@@ -9838,6 +9931,9 @@ public:
         draft.invalidate();
       }
     }
+    // Only a published source and its matching persistent root may
+    // advance the clean baseline, regardless of the active pane.
+    contentDirty = false;
     progress.set(4);
     projectedDraft = false;
     (inSource() ? sourceHistory : page->history).markSerialized(SourceEdit::Edit::version(committed));

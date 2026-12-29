@@ -64,7 +64,6 @@ public:
   std::function<SourceFormat::Origins *()> sourceOrigins;
   std::function<void()> paragraphDefaultsChanged, fontDefaultsChanged;
   void refreshDefaultFonts() {
-    preferences().sync();
     for (auto *widget : QApplication::allWidgets())
       if (auto *office = dynamic_cast<Office *>(widget); office && office->fontDefaultsChanged) {
         office->fontDefaultsChanged();
@@ -121,7 +120,6 @@ private:
     refreshParagraphDefaults();
   }
   void refreshParagraphDefaults() {
-    preferences().sync();
     for (auto *widget : QApplication::allWidgets())
       if (auto *office = dynamic_cast<Office *>(widget); office && office->paragraphDefaultsChanged) {
         office->paragraphDefaultsChanged();
@@ -370,7 +368,6 @@ private:
     recent.removeAll(value);
     recent.prepend(value);
     preferences().setValue("recentFonts", recent.mid(0, 10));
-    preferences().sync();
     // Never replace a live popup model from a delayed activation.
     recentFontsChanged = true;
   }
@@ -868,7 +865,6 @@ public:
       return false;
     scale = scaleSpin->value() / 100.0;
     preferences().setValue(key, scaleSpin->value());
-    preferences().sync();
     return true;
   }
   enum class ExportTarget { Odt, Html, Pdf };
@@ -2331,7 +2327,6 @@ public:
         preferences().value("insertAsSource", false).toBool());
     connect(insertSource, &QAction::toggled, this, [](bool on) {
       preferences().setValue("insertAsSource", on);
-      preferences().sync();
     });
     imports->addSeparator();
     files.importHtml = imports->addAction("导入 HTML…");
@@ -2421,7 +2416,6 @@ public:
           else
             preferences().setValue("pasteMode", mode == PasteMode::Rich ? "rich" :
                                                 mode == PasteMode::Markdown ? "markdown" : "plain");
-          preferences().sync();
         });
       }
       return menu;
@@ -2445,7 +2439,6 @@ public:
     copyPasted->setChecked(preferences().value("copyPastedImages", true).toBool());
     connect(copyPasted, &QAction::toggled, this, [](bool on) {
       preferences().setValue("copyPastedImages", on);
-      preferences().sync();
     });
     options->addSeparator();
     auto *defaultAlignment = options->addMenu("正文默认对齐");
@@ -2474,7 +2467,6 @@ public:
     });
     connect(ctrlLinks, &QAction::toggled, this, [](bool on) {
       preferences().setValue("linksRequireCtrl", on);
-      preferences().sync();
     });
     painter = new QAction(image("draw-brush"), "格式刷", fmt);
     painter->setCheckable(true);
@@ -2544,7 +2536,6 @@ public:
       languages->addAction(a);
       connect(a, &QAction::triggered, this, [a] {
         preferences().setValue("ruby/language", a->data().toString());
-        preferences().sync();
       });
     }
     auto syncLanguage = [this] {
@@ -2568,7 +2559,6 @@ public:
       connect(a, &QAction::triggered, this, [bit = item.second](bool on) {
         const int mask = preferences().value("ruby/categories", int(Readings::Han)).toInt();
         preferences().setValue("ruby/categories", on ? mask | bit : mask & ~bit);
-        preferences().sync();
       });
     }
     scope->setTitle("注音选项");
@@ -3078,7 +3068,6 @@ public:
         populateLanguages();
       if (!page->isReadOnly()) {
         preferences().setValue("grammarCheck", on);
-        preferences().sync();
       }
       if (setGrammarCheck)
         setGrammarCheck(on);
@@ -3242,7 +3231,6 @@ public:
     centerObjects->setChecked(preferences().value("centerStandaloneObjects", true).toBool());
     connect(centerObjects, &QAction::triggered, this, [](bool on) {
       preferences().setValue("centerStandaloneObjects", on);
-      preferences().sync();
       for (auto *widget : QApplication::allWidgets()) {
         auto *office = dynamic_cast<Office *>(widget);
         if (office && office->centerObjects && office->reflowPage) {
@@ -3311,7 +3299,6 @@ public:
       action->setChecked(preferences().value(key, initial).toBool());
       connect(action, &QAction::toggled, this, [this, key](bool on) {
         preferences().setValue(key, on);
-        preferences().sync();
         reflowPage();
       });
     };
@@ -3347,7 +3334,6 @@ public:
     blink->setChecked(preferences().value("cursorBlink", true).toBool());
     connect(blink, &QAction::triggered, this, [](bool on) {
       preferences().setValue("cursorBlink", on);
-      preferences().sync();
       applyCursorBlink(on);
     });
     connect(QApplication::styleHints(), &QStyleHints::cursorFlashTimeChanged, blink,

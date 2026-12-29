@@ -1483,7 +1483,6 @@ class NotebookWindow : public QMainWindow {
     if (!markdownFileMode) {
       saveLayoutState();
       preferences().setValue("window", saveGeometry());
-      preferences().sync();
     }
     return switchToMarkdownFile(file);
   }
@@ -1500,7 +1499,6 @@ class NotebookWindow : public QMainWindow {
     if (!ok)
       return;
     preferences().setValue("autoSaveIntervalMinutes", minutes);
-    preferences().sync();
     timer.setInterval(minutes * 60 * 1000);
     if (autoSave)
       timer.start();
@@ -2339,7 +2337,7 @@ class NotebookWindow : public QMainWindow {
   }
   void showRecent() {
     text->flushContent();
-    preferences().sync();
+    preferences().refresh();
     recent.refresh();
     if (!recentDraft) {
       auto draft = std::make_unique<QTemporaryDir>();
@@ -2395,7 +2393,7 @@ class NotebookWindow : public QMainWindow {
     if (active != recentPage)
       return;
     text->flushContent();
-    preferences().sync();
+    preferences().refresh();
     const auto book = notebooks.activate(href);
     if (book.startsWith("notebook:")) {
       openNotebook(book.mid(9), true);
@@ -3140,7 +3138,6 @@ class NotebookWindow : public QMainWindow {
     }
     librarySearch->privateChanged = [key](bool on) {
       preferences().setValue(key, on);
-      preferences().sync();
     };
     librarySearch->openBook(dir, privateView, preferences().value(key, false).toBool());
   }
@@ -3866,7 +3863,6 @@ class NotebookWindow : public QMainWindow {
       return;
     preferences().setValue("toolbars", toolbarLayout());
     preferences().setValue("columns", split->saveState());
-    preferences().sync();
   }
   void resetDefaultLayout() {
     setToolbarBreaks({});
@@ -3969,12 +3965,11 @@ class NotebookWindow : public QMainWindow {
   }
   void rememberNotebook() {
     auto &prefs = preferences();
-    prefs.sync();
+    prefs.refresh();
     const auto dir = QFileInfo(path).absolutePath();
     notebooks.visit("notebook:" + dir);
     prefs.setValue("customDataLocation", dir);
     prefs.setValue("dataLocation", "custom");
-    prefs.sync();
   }
   bool openNotebook(const QString &directory, bool inPlace = false) {
     const auto dir = QDir(directory).canonicalPath();
@@ -4230,7 +4225,6 @@ class NotebookWindow : public QMainWindow {
       if (active == recentPage && !folderView)
         preferences().setValue("columns", split->saveState());
       preferences().setValue("markdownToolbars", toolbarLayout());
-      preferences().sync();
       if (markdownFileDirty && !confirmSave(prompt)) {
         event->ignore();
         return;
@@ -4238,7 +4232,6 @@ class NotebookWindow : public QMainWindow {
       if (wasRecent && libraryLoaded)
         preferences().setValue(lastEntryKey(), ":recent");
       rememberView();
-      preferences().sync();
       removeSnapshot();
       fileLock.reset();
       refreshTimer.stop();
@@ -4255,7 +4248,6 @@ class NotebookWindow : public QMainWindow {
     }
     rememberLastEntry(active);
     rememberView();
-    preferences().sync();
     removeSnapshot();
     entryLocks.clear();
     refreshTimer.stop();
@@ -4368,7 +4360,6 @@ public:
       connect(files.autoSave, &QAction::toggled, this, [this](bool on) {
         autoSave = on;
         preferences().setValue("autoSave", on);
-        preferences().sync();
         if (on)
           timer.start();
         else

@@ -1,157 +1,113 @@
 #pragma once
 #include <QCoreApplication>
 #include <QHash>
+#include <QSet>
 #include <QSettings>
-#include <QThreadPool>
-#include <array>
-#include <atomic>
-#include <optional>
+#include <algorithm>
+#include <utility>
 
-// QSettings serializes all instances for an INI file under one mutex, even
-// reads. Remember keys as the GUI reads them, not by scanning the profile.
-// During a write only, a warm read can use the last observed value. A miss
-// still consults Qt (including fallbacks). Explicit sync reloads external edits.
+// QSettings::setValue may write on the next event loop turn, even without
+// sync(). The application therefore keeps a shared, in-memory change set.
+// Only changed keys are submitted at shutdown, preserving unrelated updates
+// from other processes. Independently supplied stores retain Qt semantics.
 class PreferenceStore final {
-  static QString zoomKey(bool source) {
-    return source ? QStringLiteral("sourceZoomFactor") : QStringLiteral("bodyZoomFactor");
-  }
-  struct ZoomWrites {
-    const QString path;
-    QHash<QString, std::optional<QVariant>> observed;
-    std::atomic<int> pending{0};
-    std::array<std::atomic<bool>, 2> failed{{false, false}};
-    std::array<double, 2> latest{};
-    QThreadPool queue;
-
-    explicit ZoomWrites(QString file) : path(std::move(file)) {
-      queue.setMaxThreadCount(1);
-    }
-    void drain() {
-      if (pending.load())
-        queue.waitForDone();
-    }
-    ~ZoomWrites() { drain(); }
-    void write(bool source, double value) {
-      QSettings out(path, QSettings::IniFormat);
-      out.setValue(zoomKey(source), value);
-      out.sync();
-      failed[source] = out.status() != QSettings::NoError;
-    }
-    void submit(bool source, double value) {
-      latest[source] = value;
-      observed.insert(zoomKey(source), QVariant(value));
-      ++pending;
-      // Each step owns a work item and an explicit sync. A single worker
-      // preserves command order even when the disk is slower than input.
-      queue.start([this, source, value] {
-        write(source, value);
-        --pending;
-      });
+  struct Pending {
+    QHash<QString, QVariant> values;
+    QSet<QString> removed;
+    bool deleted(QString key) const {
+      if (removed.isEmpty()) return false;
+      for (;;) {
+        if (removed.contains(key)) return true;
+        const auto slash = key.lastIndexOf('/');
+        if (slash < 0) return removed.contains(QString());
+        key.truncate(slash);
+      }
     }
   };
   QSettings &settings;
-  ZoomWrites *zoom = nullptr;
+  Pending *pending = nullptr;
   friend PreferenceStore &preferences();
-  PreferenceStore(QSettings &store, ZoomWrites &writes) : settings(store), zoom(&writes) {}
+  PreferenceStore(QSettings &store, Pending &changes) : settings(store), pending(&changes) {}
 
-  std::optional<QVariant> read(const QString &key) const {
-    if (zoom) {
-      if (zoom->pending.load()) {
-        const auto it = zoom->observed.constFind(key);
-        if (it != zoom->observed.cend())
-          return *it;
-      }
-      for (bool source : {false, true})
-        if (zoom->failed[source] && key == zoomKey(source))
-          return QVariant(zoom->latest[source]);
-    }
-    std::optional<QVariant> result = settings.value(key);
-    if (!result->isValid() && !settings.contains(key))
-      result.reset();
-    if (zoom)
-      zoom->observed.insert(key, result);
-    return result;
-  }
-  void beforeChange(const QString &key, bool removeGroup) {
-    if (!zoom)
-      return;
-    zoom->drain();
-    for (bool source : {false, true})
-      if (key == zoomKey(source) || (removeGroup && key.isEmpty()))
-        zoom->failed[source] = false;
-    if (removeGroup)
-      zoom->observed.clear();
-    else
-      zoom->observed.remove(key);
-  }
 public:
-  // An independently supplied QSettings retains its original synchronous API.
-  // Copies of the application handle share the same read state and write queue.
   PreferenceStore(QSettings &store) : settings(store) {}
   QString fileName() const { return settings.fileName(); }
   QStringList allKeys() const {
-    if (zoom)
-      zoom->drain();
-    return settings.allKeys();
+    auto keys = settings.allKeys();
+    if (!pending) return keys;
+    keys.removeIf([&](const QString &key) { return pending->deleted(key) || pending->values.contains(key); });
+    keys.append(pending->values.keys());
+    std::sort(keys.begin(), keys.end());
+    return keys;
   }
   QVariant value(const QString &key, const QVariant &fallback = {}) const {
-    return read(key).value_or(fallback);
-  }
-  bool contains(const QString &key) const { return read(key).has_value(); }
-  // Older Windows profiles hashed the spelling passed at launch. Move a
-  // known legacy key and its children once, never scan unrelated preferences.
-  void adoptGroup(const QString &from, const QString &to) {
-    if (from == to || contains(to) || !contains(from))
-      return;
-    beforeChange(from, true);
-    settings.beginGroup(from);
-    const auto children = settings.allKeys();
-    settings.endGroup();
-    settings.setValue(to, settings.value(from));
-    for (const auto &child : children) {
-      const auto key = to + '/' + child;
-      if (!settings.contains(key))
-        settings.setValue(key, settings.value(from + '/' + child));
+    if (pending) {
+      const auto it = pending->values.constFind(key);
+      if (it != pending->values.cend()) return *it;
+      if (pending->deleted(key)) return fallback;
     }
-    settings.remove(from);
+    return settings.value(key, fallback);
+  }
+  bool contains(const QString &key) const {
+    if (pending && pending->values.contains(key)) return true;
+    return (!pending || !pending->deleted(key)) && settings.contains(key);
   }
   void setValue(const QString &key, const QVariant &value) {
-    beforeChange(key, false);
-    settings.setValue(key, value);
+    if (pending)
+      pending->values.insert(key, value);
+    else
+      settings.setValue(key, value);
+  }
+  void setZoom(bool source, double value) {
+    setValue(source ? QStringLiteral("sourceZoomFactor") : QStringLiteral("bodyZoomFactor"), value);
   }
   void remove(const QString &key) {
-    beforeChange(key, true);
-    settings.remove(key);
+    if (!pending) return settings.remove(key);
+    pending->removed.insert(key);
+    const auto prefix = key + '/';
+    pending->values.removeIf([&](QHash<QString, QVariant>::iterator it) {
+      return key.isEmpty() || it.key() == key || it.key().startsWith(prefix);
+    });
   }
+  void adoptGroup(const QString &from, const QString &to) {
+    if (from == to || contains(to) || !contains(from)) return;
+    setValue(to, value(from));
+    const auto prefix = from + '/';
+    for (const auto &key : allKeys()) {
+      if (!key.startsWith(prefix)) continue;
+      const auto next = to + key.mid(from.size());
+      if (!contains(next)) setValue(next, value(key));
+    }
+    remove(from);
+  }
+  // A refresh imports other processes' preferences without committing
+  // this process's pending changes.
+  void refresh() { settings.sync(); }
   void sync() {
-    if (zoom) {
-      zoom->drain();
-      for (bool source : {false, true})
-        if (zoom->failed[source])
-          zoom->write(source, zoom->latest[source]);
-      zoom->observed.clear();
+    if (pending) {
+      for (const auto &group : std::as_const(pending->removed))
+        settings.remove(group);
+      for (auto it = pending->values.cbegin(); it != pending->values.cend(); ++it)
+        settings.setValue(it.key(), it.value());
+      pending->removed.clear();
+      pending->values.clear();
     }
     settings.sync();
   }
-  void setZoom(bool source, double value) {
-    if (zoom)
-      zoom->submit(source, value);
-    else
-      settings.setValue(zoomKey(source), value);
-  }
 };
 static_assert(!std::is_convertible_v<PreferenceStore &, QSettings &>,
-              "Settings consumers must not bypass pending zoom writes");
+              "A view must not write the preference file directly");
 
 inline PreferenceStore &preferences() {
   static QSettings settings(QSettings::IniFormat, QSettings::UserScope, "Guidance", "preferences");
-  static PreferenceStore::ZoomWrites writes(settings.fileName());
-  static PreferenceStore store(settings, writes);
-  // Runs even for command-line invocations and probes that skip app.exec().
-  static const bool drainAtExit = [] {
-    qAddPostRoutine([] { writes.drain(); });
+  static PreferenceStore::Pending changes;
+  static PreferenceStore store(settings, changes);
+  // One commit after the last window has closed. A cancelled close or
+  // the closing of one of several windows does not publish preferences.
+  static const bool atExit = [] {
+    qAddPostRoutine([] { store.sync(); });
     return true;
   }();
-  Q_UNUSED(drainAtExit);
+  Q_UNUSED(atExit);
   return store;
 }

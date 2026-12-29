@@ -104,7 +104,6 @@ void Exclusions::addActions(QMenu &menu, Rendering::BodyEdit *page, const Issue 
       for (auto it = rules.cbegin(); it != rules.cend(); ++it)
         disabled.insert(it.key(), it.value());
       settings.setValue(rulesKey, disabled);
-      settings.sync();
       changed();
     });
     action->setToolTip("对所有文档生效：\n" + issue.rules.keys().join('\n'));
@@ -165,7 +164,6 @@ void Exclusions::manage(QWidget *parent) {
       }
     }
     settings.setValue(rulesKey, disabled);
-    settings.sync();
     changed();
     reload();
   });
