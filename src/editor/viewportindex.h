@@ -146,7 +146,7 @@ public:
     if (!columns[slot].epoch || columns[slot].width != width) columns[slot] = {width, request};
   }
   bool splice(int start, int removed, const QVector<Leaf> &added) {
-    if (start < 0 || removed < 0 || start > size() || removed > size()-start)
+    if (!acceptsRanks(start,removed,added.size()))
       return false;
     int next = query(tree, 0, start).paragraphs;
     for (const auto &v : added) {
@@ -160,9 +160,7 @@ public:
       const auto &v = added[i++];
       return FlowExtent{v.blocks.end-v.blocks.first, v.minimum, v.flow, v.images};
     });
-    auto a = split(std::move(tree), start);
-    auto b = split(std::move(a.second), removed);
-    tree = join(join(std::move(a.first), std::move(incoming)), std::move(b.second));
+    if (!spliceRanks(start,removed,std::move(incoming))) return false;
     ++request;
     return true;
   }

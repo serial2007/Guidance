@@ -7,25 +7,29 @@ QString ownership and the caller's predicate are outside this translation.
 import json
 import subprocess
 if __package__:
-    from .native import ROOT, checked, strip
+    from .native import CLANG, ROOT, checked, strip
 else:
-    from native import ROOT, checked, strip
+    from native import CLANG, ROOT, checked, strip
 
 
 def form(node):
     n = strip(node)
     kind = n["kind"]
+    if kind == "CXXThisExpr":
+        return "this"
     if kind == "DeclRefExpr":
         return n["referencedDecl"]["name"]
     if kind == "UnresolvedLookupExpr":
         return n["name"]
     if kind == "IntegerLiteral":
         return int(n["value"])
+    if kind == "CXXNullPtrLiteralExpr":
+        return None
     children = tuple(map(form, n.get("inner", ())))
-    if kind == "CXXDependentScopeMemberExpr":
+    if kind in ("CXXDependentScopeMemberExpr", "MemberExpr"):
         obj, = children
-        return obj + "." + n["member"]
-    if kind == "CallExpr":
+        return obj + "." + n.get("member", n.get("name"))
+    if kind in ("CallExpr", "CXXMemberCallExpr"):
         return children
     if kind in ("UnaryOperator", "BinaryOperator"):
         return (n["opcode"], *children)
@@ -33,7 +37,7 @@ def form(node):
         return ("let", n["name"], *children)
     if kind == "CXXBoolLiteralExpr":
         return str(n["value"])
-    checked(kind in ("DeclStmt", "IfStmt", "ReturnStmt", "CompoundStmt", "InitListExpr",
+    checked(kind in ("DeclStmt", "IfStmt", "ReturnStmt", "CompoundStmt", "InitListExpr", "ConditionalOperator",
                      "CXXUnresolvedConstructExpr"), kind)
     return (kind, *children)
 
@@ -56,18 +60,25 @@ def expression(t):
     return "(" + name + " " + " ".join(map(expression, xs)) + ")"
 
 
-def extract_rank():
+def rank_methods():
     node = json.loads(subprocess.check_output([
-        "clang++", "-std=c++20", "-x", "c++", "-fsyntax-only", "-Wno-pragma-once-outside-header",
-        "-Xclang", "-ast-dump=json", "-Xclang", "-ast-dump-filter=Logical::RankTree",
+        *CLANG, "-x", "c++", "-fsyntax-only", "-Wno-pragma-once-outside-header",
+        "-I", str(ROOT/"src"), "-Xclang", "-ast-dump=json", "-Xclang", "-ast-dump-filter=Logical::RankTree",
         str(ROOT/"src/editor/ranktree.h")]))
     record, = (f for f in node["inner"] if f.get("completeDefinition"))
-    def body(name):
+    def method(name):
         f, = (m for m in record["inner"] if m.get("name") == name)
         if f["kind"] == "FunctionTemplateDecl":
             f, = (m for m in f["inner"] if m["kind"] == "CXXMethodDecl")
         code, = (n for n in f["inner"] if n["kind"] == "CompoundStmt")
-        return [form(n) for n in code["inner"]]
+        return code["inner"]
+    return method
+
+
+def extract_rank():
+    method = rank_methods()
+    def body(name):
+        return list(map(form, method(name)))
 
     h, size, total, clear = body("pull")
     checked(h == ("=", "n.height", ("+", 1, ("max", ("height", "n.left"), ("height", "n.right"))))

@@ -12,9 +12,9 @@ import shlex
 import subprocess
 
 if __package__:
-    from .native import checked
+    from .native import CLANG, checked
 else:
-    from native import checked
+    from native import CLANG, checked
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -25,7 +25,7 @@ def editor_declaration(header, qualified, kind, name):
         "pkg-config", "--cflags", "Qt6Widgets", "Qt6Svg", "Qt6PrintSupport",
         "Qt6Network", "Qt6Concurrent"], text=True))
     stream = subprocess.check_output([
-        "clang++", "-std=c++20", "-fsyntax-only", "-x", "c++", f'-DGUIDANCE_FORMAT_VERSION="{version}"',
+        *CLANG, "-fsyntax-only", "-x", "c++", f'-DGUIDANCE_FORMAT_VERSION="{version}"',
         "-I", str(ROOT / "src"), "-I", str(ROOT / "third_party/qmarkdowntextedit"),
         *flags, "-Xclang", "-ast-dump=json", "-Xclang",
         "-ast-dump-filter=" + qualified, "-"],
@@ -63,7 +63,7 @@ def expr(n):
     xs = n.get("inner", [])
     if k == "DeclRefExpr":
         return n["referencedDecl"]["name"]
-    if k == "IntegerLiteral":
+    if k in ("IntegerLiteral", "CharacterLiteral"):
         return str(n["value"])
     if k == "CXXThisExpr":
         return "this"

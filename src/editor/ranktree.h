@@ -1,6 +1,8 @@
 #pragma once
+#include "document/editkernel.h"
 #include <cstdint>
 #include <algorithm>
+#include <limits>
 #include <utility>
 #include <memory>
 #include <type_traits>
@@ -27,6 +29,7 @@ protected:
   static int height(const Tree &t) { return t ? t->height : 0; }
   static int count(const Tree &t) { return t ? t->size : 0; }
   static Value sum(const Tree &t) { return t ? t->total : Value{}; }
+private:
   static void pull(Node &n) {
     n.height = 1+std::max(height(n.left),height(n.right));
     n.size = count(n.left)+1+count(n.right);
@@ -107,8 +110,28 @@ protected:
     auto halves=split(std::move(right),k-n-1);
     return {bridge(std::move(left),std::move(t),std::move(halves.first)),std::move(halves.second)};
   }
+protected:
+  // Recover old ranges before changing their rank. Only the outline
+  // consumes the adjoining summaries. Do not query a suffix for other
+  // clients. See formal/RankSplice.v for order and work bounds.
+  struct Neighbours { Value prefix, suffix, firstAfter; };
+  bool acceptsRanks(int at, int removed, std::int64_t inserted) const {
+    return EditKernel::spliceable(count(tree),at,removed,inserted,(std::numeric_limits<int>::max)());
+  }
+  [[nodiscard]] bool spliceRanks(int at, int removed, Tree incoming, Value *previous = nullptr,
+                                 Neighbours *neighbours = nullptr) {
+    if (!acceptsRanks(at,removed,count(incoming))) return false;
+    auto left = split(std::move(tree),at);
+    auto right = split(std::move(left.second),removed);
+    if (previous) *previous = sum(right.first);
+    if (neighbours)
+      *neighbours = {sum(left.first),sum(right.second),query(right.second,0,1)};
+    tree = join(join(std::move(left.first),std::move(incoming)),std::move(right.second));
+    return true;
+  }
   // Consume the input generator in source order, once per fresh row.
   template<class Next> static Tree buildRange(int length, Next next) {
+    if (length < 0) return {};
     auto build = [&](auto &&self, int n) -> Tree {
       if (!n) return {};
       auto left=self(self,n/2);

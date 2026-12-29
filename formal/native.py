@@ -11,6 +11,9 @@ import shlex
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
+# Match the release build, including Qt overloads selected before C++20
+# introduced rewritten comparison candidates. Shared by every AST importer.
+CLANG = ("clang++", "-std=gnu++17", "-DNDEBUG", "-DQT_NO_DEBUG")
 SUGAR = {"ExprWithCleanups", "MaterializeTemporaryExpr", "CXXBindTemporaryExpr", "ParenExpr"}
 
 
@@ -22,7 +25,7 @@ def checked(test, detail):
 def declaration(qualified, complete=False):
     flags = shlex.split(subprocess.check_output(["pkg-config", "--cflags", "Qt6Widgets"], text=True))
     raw = subprocess.check_output([
-        "clang++", "-std=c++20", "-fsyntax-only", "-x", "c++", "-I", str(ROOT/"src"),
+        *CLANG, "-fsyntax-only", "-x", "c++", "-I", str(ROOT/"src"),
         *flags, "-Xclang", "-ast-dump=json", "-Xclang", "-ast-dump-filter=" + qualified,
         "-"], input='#include "document/edit.h"\n', text=True)
     while raw.strip():

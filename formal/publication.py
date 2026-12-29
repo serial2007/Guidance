@@ -12,6 +12,44 @@ else:
     from viewport import expr, lower, unique
 
 
+def rollover_program(record):
+    install = unique(x for x in record["inner"] if x.get("name") == "install")
+    statements = unique(x for x in install["inner"] if x["kind"] == "CompoundStmt")
+    *assertion, rollover, swap = statements["inner"]
+    checked(len(assertion) <= 1 and expr(swap) == ("swap","document.state","next"),
+            "atomic root swap")
+    limit, replace, bump = map(expr, rollover["inner"])
+    revision = (("operator->","document.lifetime"),"revision")
+    checked(limit == ("==",revision,("max",)) and
+            replace == ("operator=","document.lifetime",("make_shared",)) and
+            bump == ("++",revision), "revision rollover")
+    # Generations label distinct shared ownership groups in their order
+    # of allocation. They are proof data, not finite machine addresses.
+    return """Definition nextTicket (limit owner revision:nat) :=
+  if Nat.eqb revision limit then (S owner,0) else (owner,S revision).
+"""
+
+
+def extract_clock(record):
+    doc = declaration("SourceEdit::Document", complete=True)
+    lifetime = unique(x for x in doc["inner"] if x.get("name") == "Lifetime")
+    counter = unique(x for x in lifetime["inner"] if x["kind"] == "FieldDecl")
+    owner = unique(x for x in doc["inner"] if x.get("name") == "lifetime")
+    checked(counter["name"] == "revision" and counter["type"]["qualType"] == "quint64"
+            and expr(counter["inner"][0]) == "0" and owner["type"]["qualType"] == "std::shared_ptr<Lifetime>"
+            and expr(owner["inner"][0]) == ("make_shared",), "document clock initialization")
+    ctor = unique(x for x in record["inner"] if x["kind"] == "CXXConstructorDecl"
+                  and x["type"]["qualType"] == "void (Document &)")
+    bindings = {x["anyInit"]["name"]: expr(x["inner"][0]) for x in ctor["inner"]
+                if x.get("anyInit", {}).get("name") in ("target", "lifetime", "revision")}
+    handle = unique(x for x in record["inner"] if x.get("name") == "lifetime")
+    checked(bindings == {"target":"document", "lifetime":"document.lifetime",
+            "revision":(("operator->","document.lifetime"),"revision")} and
+            handle["type"]["qualType"] == "const std::weak_ptr<const Document::Lifetime>",
+            "ticket must not extend document lifetime")
+    return rollover_program(record)
+
+
 def extract_publication(record=None):
     if record is None:
         record = declaration("SourceEdit::Edit", complete=True)
@@ -34,14 +72,7 @@ def extract_publication(record=None):
 
     # Keep the pair (owner, revision) distinct. A counter wrap must
     # allocate a fresh owner, so the old weak ticket is never live again.
-    *assertion, rollover, install = method("install")
-    checked(len(assertion) <= 1 and expr(install) == ("swap","document.state","next"),
-            "atomic root swap")
-    limit, replace, bump = map(expr, rollover["inner"])
-    revision = (("operator->","document.lifetime"),"revision")
-    checked(limit == ("==",revision,("max",)) and
-            replace == ("operator=","document.lifetime",("make_shared",)) and
-            bump == ("++",revision), "revision rollover")
+    rollover_program(record)
 
     acquire, ret = method("current")
     checked(initial(acquire)==("this.lifetime.lock",), "live ticket")

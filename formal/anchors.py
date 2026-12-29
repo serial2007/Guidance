@@ -3,14 +3,16 @@ import json
 import subprocess
 
 if __package__:
+    from .native import CLANG
     from .viewport import ROOT, expr, unique, checked
 else:
+    from native import CLANG
     from viewport import ROOT, expr, unique, checked
 
 
 def extract_anchors():
     raw = subprocess.check_output([
-        "clang++", "-std=c++20", "-fsyntax-only", "-x", "c++", "-I", str(ROOT/"src"),
+        *CLANG, "-fsyntax-only", "-x", "c++", "-I", str(ROOT/"src"),
         "-Xclang", "-ast-dump=json", "-Xclang", "-ast-dump-filter=Logical", "-"],
         input='#include "document/logicalanchors.h"\n', text=True)
     namespace, _ = json.JSONDecoder().raw_decode(raw)

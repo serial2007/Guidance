@@ -114,9 +114,7 @@ public:
     const int after = old-previousEnd-query(tree,to,count(tree)).rows;
     const auto neighbour = last.blockNumber()+1 < end ? at(previousEnd-1) : FenceMeasure{};
     auto fresh = build(first, end, before, after, at(a).offset, neighbour);
-    auto left = split(std::move(tree),from);
-    auto right = split(std::move(left.second),to-from);
-    tree = join(join(std::move(left.first),std::move(fresh)),std::move(right.second));
+    if (!spliceRanks(from,to-from,std::move(fresh))) clear();
   }
   Span span(int row) const {
     const int i = rank(row);

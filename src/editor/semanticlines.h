@@ -414,10 +414,7 @@ public:
     if (stop-start == 1 && count(replacement) == 1)
       return modify(tree, start, replacement->value);
     prepare(replacement);
-    auto left = split(std::move(tree), start);
-    auto right = split(std::move(left.second), stop-start);
-    tree = join(join(std::move(left.first), std::move(replacement)), std::move(right.second));
-    return true;
+    return spliceRanks(start,stop-start,std::move(replacement));
   }
 };
 static_assert(!std::is_convertible_v<SemanticLines *, RankTree<SemanticDetail::Lines, SemanticDetail::Transitions> *>);

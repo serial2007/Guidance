@@ -133,12 +133,16 @@ public:
 private:
   Change splice(int at, int before, Tree replacement) {
     const int after = count(replacement);
-    auto left = split(std::move(tree), at);
-    auto right = split(std::move(left.second), before);
+    SourceMarks a;
+    const auto b = sum(replacement);
+    Neighbours around;
+    if (!spliceRanks(at,before,std::move(replacement),&a,&around)) {
+      clear();
+      return Change::Structural;
+    }
     // A changed opener or changed lexer input invalidates all projected
     // rows, including those across blank lines. No offscreen row is read.
-    const auto incoming = sum(left.first).syntax.paths[SourceSyntax::Start];
-    const auto a = sum(right.first), b = sum(replacement);
+    const auto incoming = around.prefix.syntax.paths[SourceSyntax::Start];
     const auto beforeState = a.syntax.paths[incoming.state], afterState = b.syntax.paths[incoming.state];
     affectsSuffix = incoming.named() || beforeState.named() || afterState.named() ||
                     incoming.nativeLanguage() || beforeState.nativeLanguage() || afterState.nativeLanguage() ||
@@ -146,9 +150,8 @@ private:
                     a.syntax.closers.pass != b.syntax.closers.pass ||
                     a.syntax.closers.found != b.syntax.closers.found;
     const auto old = a.markers, next = b.markers;
-    const int suffix = right.second ? right.second->total.markers : Ordinary;
-    const bool setext = query(right.second, 0, 1).markers == Underline;
-    tree = join(join(std::move(left.first), std::move(replacement)), std::move(right.second));
+    const int suffix = around.suffix.markers;
+    const bool setext = around.firstAfter.markers == Underline;
     if (!old && !next && !setext) return Change::None;
     // A fence can only hide or reveal candidates at or after this edit.
     // The syntax window still needs affectsSuffix. A later ATX insertion

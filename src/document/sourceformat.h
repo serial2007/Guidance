@@ -1,6 +1,9 @@
 #pragma once
+#include "document/editkernel.h"
 #include <QStringList>
 #include "storage/sessioncache.h"
+#include <array>
+#include <limits>
 #include <memory>
 #include <optional>
 
@@ -16,7 +19,50 @@ QString decodeEntities(QStringView text);
 struct CursorMap {
   QString plain;
   QList<int> sourceStart;
+
+  // Literal replacement requires one consecutive source unit per
+  // displayed unit. Equal endpoints can conceal a hole and a duplicate.
+  // The adjacent form also proves both existing insertion seams. A
+  // nonliteral span stays with the structural Markdown writer.
+  enum class Edges { Selected, Adjacent };
+  template<class Offsets>
+  static constexpr int literal(const Offsets &offsets, qsizetype visible,
+                               qsizetype raw, int pos, int count, Edges edges) {
+    constexpr int limit = (std::numeric_limits<int>::max)();
+    if (visible <= 0 || visible > limit || raw < 0 || raw > limit ||
+        qsizetype(offsets.size()) != visible || !EditKernel::permits(0,visible,pos,count))
+      return -1;
+    int start = 0;
+    if (pos == visible) {
+      const int last = offsets[pos-1];
+      if (last < 0 || last >= raw) return -1;
+      start = last+1;
+    } else {
+      start = offsets[pos];
+    }
+    if (!EditKernel::permits(0,raw,start,count)) return -1;
+    for (int j=0; j<count; ++j)
+      if (offsets[pos+j] != start+j) return -1;
+    if (edges == Edges::Adjacent) {
+      if (pos && (!start || offsets[pos-1] != start-1)) return -1;
+      if (pos+count < visible && offsets[pos+count] != start+count) return -1;
+    }
+    return start;
+  }
+  [[nodiscard]] int literalOffset(int pos, int count, qsizetype raw,
+                                  Edges edges = Edges::Selected) const {
+    return literal(sourceStart,plain.size(),raw,pos,count,edges);
+  }
 };
+static_assert([] {
+  constexpr std::array<int,4> consecutive{5,6,7,8}, hole{5,5,7,8};
+  using Edges = CursorMap::Edges;
+  return CursorMap::literal(consecutive,4,9,1,2,Edges::Adjacent)==6 &&
+         CursorMap::literal(consecutive,4,9,4,0,Edges::Adjacent)==9 &&
+         CursorMap::literal(hole,4,9,0,4,Edges::Selected)<0 &&
+         CursorMap::literal(hole,4,9,2,1,Edges::Adjacent)<0 &&
+         CursorMap::literal(consecutive,4,9,3,(std::numeric_limits<int>::max)(),Edges::Selected)<0;
+}(), "Literal input must not skip hidden source units or overrun the selection");
 
 // A persistent B+ tree shared by live draft, history and committed versions.
 // Only the leaves store pieces. Immutable child edges carry a lazy offset,

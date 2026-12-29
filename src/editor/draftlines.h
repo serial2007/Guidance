@@ -24,14 +24,23 @@ public:
   using Map = SourceFormat::CursorMap;
   struct Range {
     int start, removed, added;
-    constexpr int end() const { return start + removed; }
-    constexpr int next() const { return start + added; }
+    static constexpr int limit = (std::numeric_limits<int>::max)();
+    constexpr std::int64_t end() const { return std::int64_t(start) + removed; }
+    constexpr std::int64_t next() const { return std::int64_t(start) + added; }
+    constexpr bool valid() const {
+      return start >= 0 && removed >= 0 && added >= 0 && end() <= limit && next() <= limit;
+    }
     constexpr bool extend(Range b) {
-      if (b.start > next() || b.end() < start)
+      // Compare only in the intermediate version. Rebase the right
+      // edge to each endpoint before narrowing. See formal/Adjacent.v.
+      if (!valid() || !b.valid() || b.start > next() || b.end() < start)
         return false;
       const int left = qMin(start, b.start);
-      const int right = qMax(next(), b.end());
-      *this = {left, right-left+removed-added, right-left+b.added-b.removed};
+      const auto right = qMax(next(), b.end());
+      const auto oldEnd = right-added+removed;
+      const auto newEnd = right-b.removed+b.added;
+      if (oldEnd > limit || newEnd > limit) return false;
+      *this = {left, int(oldEnd-left), int(newEnd-left)};
       return true;
     }
   };
@@ -94,15 +103,15 @@ private:
       const int other = n ? lowerBound([&](Weight w) { return w.occupied >= n; }) : -1;
       return before ? edge-other-1 : (other < 0 ? size() : other)-edge;
     }
-    void replace(int row, int oldCount, const QVector<Row> &values) {
+    using RankTree<Weight>::acceptsRanks;
+    [[nodiscard]] bool replace(int row, int oldCount, const QVector<Row> &values) {
+      if (!acceptsRanks(row,oldCount,values.size())) return false;
       int i = 0;
       auto replacement = buildRange(values.size(), [&] {
         const auto kind = values.at(i++);
         return Weight{int(kind == Row::Start), kind, int(kind != Row::Blank), int(kind == Row::TableFirst)};
       });
-      auto first = split(std::move(tree), row);
-      auto second = split(std::move(first.second), oldCount);
-      tree = join(join(std::move(first.first), std::move(replacement)), std::move(second.second));
+      return spliceRanks(row,oldCount,std::move(replacement));
     }
   } body, source;
   static_assert(!std::is_convertible_v<Side *, RankTree<Weight> *>,
@@ -166,19 +175,6 @@ private:
   std::optional<QString> preparedSource;
   const Side &side(bool raw) const { return raw ? source : body; }
   int partner(bool raw, int row) const { return side(!raw).locate(side(raw).ordinal(row)); }
-  // An insertion at a syntax boundary cannot choose between the two
-  // styles. Only contiguous literal positions are usable for editing.
-  static int literal(const Map &map, int p, int n) {
-    if (p < 0 || p+n > map.plain.size() || map.plain.isEmpty())
-      return -1;
-    const int start = p ? map.sourceStart.at(p-1)+1 : map.sourceStart.first();
-    for (int i = p; i < p+n; ++i)
-      if (map.sourceStart.at(i) != start+i-p)
-        return -1;
-    if (p+n < map.plain.size() && map.sourceStart.at(p+n) != start+n)
-      return -1;
-    return start;
-  }
 public:
   void invalidate() {
     suspended = ready = false;
@@ -399,8 +395,7 @@ private:
     while (i < map.plain.size() && map.plain.at(i) == '\n') ++i;
     ready = table == tables.size() && i == map.plain.size();
     if (ready) {
-      body.replace(0, body.size(), richRows);
-      source.replace(0, source.size(), rawRows);
+      ready = body.replace(0, body.size(), richRows) && source.replace(0, source.size(), rawRows);
     }
     return ready;
   }
@@ -409,7 +404,8 @@ public:
   void note(bool raw, int pos, int removed, int added, Previous previous) {
     if (!ready) return;
     const auto &active = side(raw);
-    if (!active.doc) return suspend();
+    if (!active.doc || removed < 0 ||
+        !EditKernel::permits(0,active.doc->characterCount(),pos,added)) return suspend();
     const auto row = active.doc->findBlock(pos);
     if (!row.isValid()) return suspend();
     const int rank = row.blockNumber();
@@ -451,6 +447,8 @@ public:
     if (!active.current() || (!cell && active.kind(rank) != Row::Start) || pos+added >= row.position()+row.length())
       return suspend();
     const Range range{pos-row.position(), removed, added};
+    if (!range.valid() || !EditKernel::spliceable(row.length()-1,range.start,added,removed,Range::limit))
+      return suspend();
     auto existing = edits.find(row.blockNumber());
     if (existing != edits.end()) {
       if (existing->raw != raw)
@@ -500,22 +498,22 @@ private:
     const auto first = out.size();
     const auto changes = pending.ranges(now.size());
     QVector<Range> visible;
-    int shift = 0;
+    std::int64_t shift = 0;
     for (const auto r : changes) {
       if (r.start < 0 || r.removed < 0 || r.added < 0 || r.end() > old.size() ||
           r.start+shift < 0 || r.next()+shift > now.size())
         return false;
       const int p = raw ? int(std::lower_bound(map.sourceStart.cbegin(), map.sourceStart.cend(), r.start)
                                 - map.sourceStart.cbegin()) : r.start;
-      const int at = literal(map, p, r.removed);
-      if (at < 0 || (raw && at != r.start) || at+r.removed > md.size() ||
+      const int at = map.literalOffset(p, r.removed, md.size(), Map::Edges::Adjacent);
+      if (at < 0 || (raw && at != r.start) ||
           QStringView(plain).sliced(p,r.removed) != QStringView(md).sliced(at,r.removed))
         return false;
       const auto inserted = now.mid(r.start+shift, r.added);
       if (!markdown.replace(at, r.removed, inserted) || !bodyText.replace(p, r.removed, inserted))
         return false;
       visible.append({p, r.removed, r.added});
-      out.append({peer, raw ? p : at, r.removed, inserted, peerRow, b.position()+r.start+shift});
+      out.append({peer, raw ? p : at, r.removed, inserted, peerRow, b.position()+int(r.start+shift)});
       shift += r.added-r.removed;
     }
     const auto updated = std::move(markdown).commit(), text = std::move(bodyText).commit();
@@ -528,7 +526,9 @@ private:
     for (int i = 0; i < visible.size(); ++i) {
       const auto r = visible.at(i);
       const auto at = raw ? changes.at(i).start : out.at(first+i).offset;
-      if (literal(next, r.start+shift, r.added) != at+shift)
+      if (r.start+shift < 0 || r.start+shift > next.plain.size()) return false;
+      const int updatedAt = next.literalOffset(int(r.start+shift), r.added, updated->size(), Map::Edges::Adjacent);
+      if (updatedAt < 0 || updatedAt != at+shift)
         return false;
       shift += r.added-r.removed;
     }
@@ -652,11 +652,14 @@ public:
   }
   void splice(const Section &change, const QVector<Row> &rows, int firstBody, int oldCount, int newCount,
               int leading = 0, int trailing = 0) {
-    source.replace(change.first, change.before.size(), rows);
+    if (leading < 0 || trailing < 0 || newCount < leading || trailing > newCount-leading ||
+        !source.acceptsRanks(change.first,change.before.size(),rows.size()) ||
+        !body.acceptsRanks(firstBody,oldCount,newCount)) return suspend();
     QVector<Row> bodyRows(newCount, Row::Start);
     std::fill_n(bodyRows.begin(), leading, Row::Blank);
     std::fill_n(bodyRows.end()-trailing, trailing, Row::Blank);
-    body.replace(firstBody, oldCount, bodyRows);
+    if (!source.replace(change.first,change.before.size(),rows) ||
+        !body.replace(firstBody,oldCount,bodyRows)) return suspend();
     accept();
   }
   template<class Mapper>
@@ -698,4 +701,11 @@ static_assert([] {
   return a.extend({11, 0, 2}) && a.extend({9, 2, 0}) && a.start == 9 &&
          a.removed == 4 && a.added == 2 && !a.extend({12, 0, 1});
 }(), "Coalescing replacements must never consume an untouched gap");
+static_assert([] {
+  constexpr auto limit = DraftLines::Range::limit;
+  DraftLines::Range a{0,limit,limit};
+  return a.extend({0,limit,limit}) && a.removed == limit && a.added == limit &&
+         !a.extend({limit,0,1}) && !a.extend({-1,1,0}) &&
+         a.start == 0 && a.removed == limit && a.added == limit;
+}(), "An invalid notification cannot partially move the prior input range");
 } // namespace Logical

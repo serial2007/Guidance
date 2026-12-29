@@ -13,23 +13,31 @@ import shutil
 import subprocess
 import tempfile
 if __package__:
-    from .publication import extract_publication
+    from .publication import extract_publication, extract_clock
     from .anchors import extract_anchors
-    from .native import declaration, extract_program
+    from .native import CLANG, declaration, extract_program
     from .pieces import extract_pieces, extract_reload
     from .notification import extract_restriction
     from .history import extract_transfer
     from .rank import extract_rank
+    from .avl import extract_avl
+    from .rowedit import extract_rows
+    from .offsets import extract_offsets
+    from .adjacent import extract_merge
     from .clipboard import extract_clipboard
     from .viewport import extract_install
 else:
-    from publication import extract_publication
+    from publication import extract_publication, extract_clock
     from anchors import extract_anchors
-    from native import declaration, extract_program
+    from native import CLANG, declaration, extract_program
     from pieces import extract_pieces, extract_reload
     from notification import extract_restriction
     from history import extract_transfer
     from rank import extract_rank
+    from avl import extract_avl
+    from rowedit import extract_rows
+    from offsets import extract_offsets
+    from adjacent import extract_merge
     from clipboard import extract_clipboard
     from viewport import extract_install
 
@@ -92,7 +100,7 @@ def translate(node, variables, guards=()):
 
 def translate_header(path, namespace):
     ast = json.loads(subprocess.check_output([
-        "clang++", "-std=c++20", "-x", "c++", "-Wno-pragma-once-outside-header",
+        *CLANG, "-x", "c++", "-Wno-pragma-once-outside-header",
         "-fsyntax-only", "-Xclang", "-ast-dump=json", str(path)]))
     ns, = [n for n in ast["inner"] if n.get("name") == namespace]
     declarations = []
@@ -144,11 +152,16 @@ def main():
         generators = {
             "Clipboard": extract_clipboard,
             "Native": lambda: extract_program() + extract_publication(edit),
+            "ClockProgram": lambda: extract_clock(edit),
             "Kernel": lambda: extract() + extract_install(),
             "Transfer": extract_transfer,
             "Notice": extract_restriction,
             "Anchor": extract_anchors,
             "RankProgram": extract_rank,
+            "TreeProgram": extract_avl,
+            "Edges": extract_rows,
+            "OffsetProgram": extract_offsets,
+            "MergeProgram": extract_merge,
             "Pieces": lambda: extract_pieces() + extract_reload(edit),
         }
         with ThreadPoolExecutor(max_workers=3) as jobs:
@@ -159,7 +172,10 @@ def main():
                  "Schedule", "Paths", "Paste", "StringEditor", "NativeEdit", "Damage", "FenceLookup",
                  "Transfer", "IndexedRows", "Selection", "Gap", "Publication", "Notice", "Restriction",
                  "DirectUpdate", "Functions", "RankProgram", "NativeRank", "Clipboard", "BlockSlice",
-                 "Pieces", "Reload"]
+                 "Pieces", "Reload", "TreeProgram", "Balance", "Bridge", "Partitions",
+                 "BuildTree", "RankSplice", "RowIntervals", "Edges", "RetainedRows", "SourceRows",
+                 "LiteralSpan", "OffsetProgram", "MappedOffset", "MergeProgram", "Adjacent",
+                 "ClockProgram", "Lifetime"]
         for name in files:
             if name not in generators:
                 shutil.copyfile(ROOT / "formal" / (name + ".v"), out / (name + ".v"))

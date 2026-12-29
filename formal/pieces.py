@@ -3,15 +3,17 @@ import json
 import shlex
 import subprocess
 if __package__:
+    from .native import CLANG
     from .viewport import ROOT, checked, expr, unique, strip
 else:
+    from native import CLANG
     from viewport import ROOT, checked, expr, unique, strip
 
 
 def definition(name):
     flags = shlex.split(subprocess.check_output(["pkg-config", "--cflags", "Qt6Widgets"], text=True))
     raw = subprocess.check_output([
-        "clang++", "-std=c++20", "-fsyntax-only", "-I", str(ROOT/"src"), *flags,
+        *CLANG, "-fsyntax-only", "-I", str(ROOT/"src"), *flags,
         "-Xclang", "-ast-dump=json", "-Xclang", "-ast-dump-filter=SourceFormat::"+name,
         str(ROOT/"src/document/sourceformat.cpp")], text=True)
     while raw.strip():
@@ -32,11 +34,9 @@ def negative_branch(n):
 
 
 def differs(n):
-    checked(n["kind"] == "CXXRewrittenBinaryOperator", "QStringView inequality")
-    val, = n["inner"]
-    outer, eq = expr(val)
-    checked(outer == "!" and eq[0] == "operator==", "exact spelling comparison")
-    return eq[1:]
+    op, a, b = expr(n)
+    checked(op == "operator!=", "exact spelling comparison")
+    return (a, b)
 
 
 def init(stmt):

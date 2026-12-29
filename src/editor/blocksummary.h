@@ -294,13 +294,15 @@ public:
       revision = d->revision();
       return previous.any | next.any;
     }
-    auto left = split(std::move(tree), a);
-    auto right = split(std::move(left.second), before);
     auto replacement = build(first, after);
-    const auto flags = sum(right.first).any | sum(replacement).any;
-    tree = join(join(std::move(left.first), std::move(replacement)), std::move(right.second));
+    const auto incoming = sum(replacement).any;
+    Summary previous;
+    if (!spliceRanks(a,before,std::move(replacement),&previous)) {
+      revision = -1;
+      return ~0u;
+    }
     revision = d->revision();
-    return flags;
+    return previous.any | incoming;
   }
   bool bodyLines(int first, int last) const {
     Q_ASSERT(current(doc));

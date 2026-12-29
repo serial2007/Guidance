@@ -2463,10 +2463,11 @@ private:
     if (!literalParagraph(live, original)) return {};
     const auto map = buildMarkdownCursorMap(original);
     if (map.plain != plain) return {};
-    const int p = range.start, n = range.removed, at = map.sourceStart.at(p);
+    const int p = range.start, n = range.removed;
+    const int at = map.literalOffset(p,n,original.size());
+    if (n <= 0 || at < 0) return {};
     const auto selected = plain.mid(p, n);
-    if (selected.trimmed() != selected || original.mid(at, n) != selected ||
-        map.sourceStart.at(p+n-1) != at+n-1)
+    if (selected.trimmed() != selected || original.mid(at, n) != selected)
       return {};
     auto styles = [&](const QString &md) -> QByteArray {
       QTextDocument parsed;
@@ -2768,11 +2769,7 @@ private:
     auto gap = [&](int end, int next) {
       if (end == x && next == y) return true;
       if (!x || end < x || end >= before.size() || next < y || next > live.size()) return false;
-      const int start = exact.sourceStart.at(x-1);
-      if (start < 0) return false;
-      for (int p = x; p <= end; ++p)
-        if (exact.sourceStart.at(p) != start+p-x+1) return false;
-      return true;
+      return exact.literalOffset(x,end-x,markdown.size(),MarkdownCursorMap::Edges::Adjacent)>=0;
     };
     for (const auto run : bodyBaseline.visible.runs) {
       if (!gap(run.original, run.start) || run.original+run.length > before.size() ||
@@ -8278,10 +8275,8 @@ private:
       return true;
     };
     if (!safe(value) || !safe(old.mid(offset, g.removed))) return {};
-    const int at = offset < old.size() ? map.sourceStart.at(offset) : map.sourceStart.last()+1;
-    if (at < 0 || at+g.removed > raw.size() ||
-        QStringView(raw).mid(at, g.removed) != old.mid(offset, g.removed) ||
-        (g.removed && map.sourceStart.at(offset+g.removed-1) != at+g.removed-1)) return {};
+    const int at = map.literalOffset(offset,g.removed,raw.size());
+    if (at < 0 || QStringView(raw).mid(at, g.removed) != old.mid(offset, g.removed)) return {};
     if (!page->pureMarkdown) {
       for (auto it = block.begin(); !it.atEnd(); ++it) {
         const auto f = it.fragment();
@@ -8485,8 +8480,9 @@ private:
       else if (offset == visible.size())
         at = line->raw.last;
       else {
-        if (map.sourceStart.at(offset-1)+1 != map.sourceStart.at(offset)) return {};
-        at = line->raw.first+map.sourceStart.at(offset);
+        const int seam = map.literalOffset(offset,0,raw.size(),MarkdownCursorMap::Edges::Adjacent);
+        if (seam < 0) return {};
+        at = line->raw.first+seam;
         const auto tail = doc->findBlock(closing+1);
         // A prefix-only splice cannot close a styled paragraph without
         // touching its untouched suffix. Use the complete row writer.
@@ -8684,8 +8680,9 @@ private:
         return true;
       }
       if (QStringView(visible.text).mid(a, end-a) == QStringView(live).mid(b, nextPos-b)) return true;
-      const int pos = map->sourceStart.value(a, -1);
-      if (pos < 0 || (end > a && map->sourceStart.value(end-1,-1) != pos+end-a-1) ||
+      if (a == map->plain.size()) return false;
+      const int pos = map->literalOffset(a,end-a,markdown.size());
+      if (pos < 0 ||
           QStringView(markdown).mid(pos, end-a) != QStringView(visible.text).mid(a, end-a)) return false;
       changes.append({pos, end-a, live.mid(b, nextPos-b)});
       return true;
@@ -9036,10 +9033,9 @@ private:
     };
     for (const auto &edit : bodyBaseline.edits(text)) {
       if (QTextCursor(page->document()->findBlock(edit.after)).currentTable()) continue;
-      const int pos = map.sourceStart.value(edit.before, -1);
-      if (pos < 0 || (edit.removed &&
-          (map.sourceStart.value(edit.before+edit.removed-1, -1) != pos+edit.removed-1 ||
-           QStringView(markdown).mid(pos, edit.removed) != QStringView(map.plain).mid(edit.before, edit.removed))))
+      if (edit.before == map.plain.size()) return {};
+      const int pos = map.literalOffset(edit.before,edit.removed,markdown.size());
+      if (pos < 0 || QStringView(markdown).mid(pos, edit.removed) != QStringView(map.plain).mid(edit.before, edit.removed))
         return {};
       while (it != owners.cend() && it->first < pos) if (!emitCell()) return {};
       if (!replace(pos, edit.removed, QStringView(text).mid(edit.after, edit.added))) return {};
