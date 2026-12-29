@@ -220,43 +220,68 @@ inline void splitHeadingImages(QTextDocument *doc) {
   }
 }
 
-inline void normalizeHeadings(QTextDocument *doc, double body, double zoom, bool pure) {
+// Resolve the paragraph and its insertion format together. Qt retains the
+// latter on the separator even when every visible character was replaced.
+inline void resolveParagraphLevel(const QTextBlock &b, int level, double body, double zoom,
+                                  bool replace, bool pure = false) {
+  QTextCursor edit(b);
+  auto *doc = edit.document();
+  auto bf = b.blockFormat();
+  if (replace) {
+    bf = Markdown::withoutParagraphDefault(bf, doc);
+    bf.setHeadingLevel(level);
+  }
+  if (level) {
+    guidanceApplyHeadingSpacing(bf, level, doc);
+  } else if (replace) {
+    const auto standard = Markdown::standardParagraphFormat(doc);
+    bf.setTopMargin(standard.topMargin());
+    bf.setBottomMargin(standard.bottomMargin());
+    bf.setLineHeight(standard.lineHeight(), standard.lineHeightType());
+  }
+  if (bf != b.blockFormat()) edit.setBlockFormat(bf);
+  const double points = body * guidanceHeadingScale(level);
+  auto resolve = [&](QTextCharFormat f) {
+    f.clearProperty(QTextFormat::FontSizeAdjustment);
+    if (replace || (f.fontPointSize() <= 0 && !f.hasProperty(QTextFormat::FontPixelSize)))
+      ZoomMeta::setDisplayPointSize(f, points * zoom, zoom, true);
+    if (replace || !f.hasProperty(QTextFormat::FontWeight))
+      f.setFontWeight(level ? QFont::Bold : QFont::Normal);
+    return f;
+  };
+  const auto initial = edit.blockCharFormat();
+  if (initial.objectType() == QTextFormat::NoObject) {
+    const auto resolved = resolve(initial);
+    if (resolved != initial) edit.setBlockCharFormat(resolved);
+  }
+  // Applying one change can coalesce neighbouring runs. Read them first.
+  QList<Markdown::FormatChange> changes;
+  for (auto it = b.begin(); !it.atEnd(); ++it) {
+    const auto frag = it.fragment();
+    auto f = frag.charFormat();
+    if (FormulaMeta::isFormula(f)) {
+      if (!replace && !pure && !f.boolProperty(FontMeta::AutoSize)) continue;
+      FormulaMeta::setBaseFontSize(f, points, zoom, true);
+    } else if (Markdown::supportsScriptFont(f) || (!replace && f.fontFixedPitch() && !f.isImageFormat())) {
+      f = resolve(f);
+    }
+    if (f != frag.charFormat())
+      changes.append({frag.position(), frag.position()+frag.length(), f});
+  }
+  Markdown::setFormats(edit, changes);
+}
+
+inline void normalizeHeadings(QTextDocument *doc, double body, double zoom, bool pure,
+                              const QString &companionSource = {}) {
+  const auto changes = Markdown::companionHeadingChanges(doc, companionSource);
   QTextCursor edit(doc);
   edit.beginEditBlock();
   for (auto b = doc->begin(); b.isValid(); b = b.next()) {
-    auto bf = b.blockFormat();
-    const int level = bf.headingLevel();
-    if (level <= 0)
-      continue;
-    guidanceApplyHeadingSpacing(bf, level, doc);
-    QTextCursor(b).setBlockFormat(bf);
-    const double points = body * guidanceHeadingScale(level);
-    // Applying a format can merge adjacent fragments and invalidate the
-    // active QTextBlock iterator. Finish reading this heading first.
-    QList<Markdown::FormatChange> changes;
-    for (auto it = b.begin(); !it.atEnd(); ++it) {
-      const auto frag = it.fragment();
-      auto f = frag.charFormat();
-      if (FormulaMeta::isFormula(f)) {
-        if (!pure && !f.boolProperty(FontMeta::AutoSize))
-          continue;
-        FormulaMeta::setBaseFontSize(f, points, zoom, true);
-      } else if (Markdown::supportsScriptFont(f) || (f.fontFixedPitch() && !f.isImageFormat())) {
-        // Inline HTML in a Markdown heading loses Qt's inherited size and weight.
-        const auto original = f;
-        f.clearProperty(QTextFormat::FontSizeAdjustment);
-        if (f.fontPointSize() <= 0 && !f.hasProperty(QTextFormat::FontPixelSize))
-          ZoomMeta::setDisplayPointSize(f, points * zoom, zoom, true);
-        if (!f.hasProperty(QTextFormat::FontWeight))
-          f.setFontWeight(QFont::Bold);
-        if (original == f)
-          continue;
-      } else {
-        continue;
-      }
-      changes.append({frag.position(), frag.position()+frag.length(), f});
-    }
-    Markdown::setFormats(edit, changes);
+    const int level = b.blockFormat().headingLevel();
+    if (level <= 0) continue;
+    const auto next = changes.constFind(b.blockNumber());
+    const bool replace = next != changes.cend();
+    resolveParagraphLevel(b, replace ? next.value() : level, body, zoom, replace, pure);
   }
   edit.endEditBlock();
   doc->clearUndoRedoStacks();

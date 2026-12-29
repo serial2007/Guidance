@@ -4,6 +4,9 @@
 
 namespace Markdown {
 namespace {
+constexpr unsigned readerFlags = MD_FLAG_NOINDENTEDCODEBLOCKS | MD_FLAG_PERMISSIVEAUTOLINKS |
+                                 MD_FLAG_TABLES | MD_FLAG_STRIKETHROUGH |
+                                 MD_FLAG_TASKLISTS | MD_FLAG_UNDERLINE;
 // Consume structure before constructing Qt objects. A list owns its items,
 // a table owns its cell grid and an image owns all of its label events.
 QString utf8(const MD_CHAR *text, MD_SIZE size) {
@@ -431,9 +434,7 @@ public:
   bool parse(const QByteArray &bytes) {
     if (bytes.size() > std::numeric_limits<MD_SIZE>::max()) return false;
     MD_PARSER parser{};
-    parser.flags = MD_FLAG_NOINDENTEDCODEBLOCKS | MD_FLAG_PERMISSIVEAUTOLINKS |
-                   MD_FLAG_TABLES | MD_FLAG_STRIKETHROUGH |
-                   MD_FLAG_TASKLISTS | MD_FLAG_UNDERLINE;
+    parser.flags = readerFlags;
     parser.enter_block = [](MD_BLOCKTYPE t, void *d, void *self) { return static_cast<Reader *>(self)->enter(t,d); };
     parser.leave_block = [](MD_BLOCKTYPE t, void *, void *self) { static_cast<Reader *>(self)->leave(t); return 0; };
     parser.enter_span = [](MD_SPANTYPE t, void *d, void *self) { static_cast<Reader *>(self)->open(t,d); return 0; };
@@ -463,6 +464,69 @@ BlockKind endOwner(QTextDocument *doc) {
   return blockKind(last);
 }
 } // namespace
+
+// Legacy HTML can still describe an old heading after its Markdown prefix
+// was removed. Check structure at import, without building a second document.
+// Only reconcile a complete, unambiguous paragraph. Rich-only input and
+// fragments that cannot be paired retain their original formatting.
+QHash<int, int> companionHeadingChanges(const QTextDocument *doc, const QString &source) {
+  if (source.isEmpty()) return {};
+  struct Check {
+    struct Candidate { int block, level = 0, matches = 0; };
+    QHash<QString, Candidate> candidates;
+    QString text;
+    int level = 0;
+    bool supported = true;
+    void finish() {
+      if (supported && !text.isEmpty()) {
+        auto found = candidates.find(text);
+        if (found != candidates.end()) {
+          found->level = level;
+          ++found->matches;
+        }
+      }
+      text.clear();
+      level = 0;
+      supported = true;
+    }
+  } check;
+  for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+    if (!b.blockFormat().headingLevel() || b.length() <= 1) continue;
+    const auto text = b.text();
+    check.candidates.insert(text, {check.candidates.contains(text) ? -1 : b.blockNumber()});
+  }
+  if (check.candidates.isEmpty()) return {};
+  MD_PARSER parser{};
+  parser.flags = readerFlags;
+  parser.enter_block = [](MD_BLOCKTYPE type, void *detail, void *ctx) {
+    auto &state = *static_cast<Check *>(ctx);
+    state.finish();
+    if (type == MD_BLOCK_H) state.level = static_cast<MD_BLOCK_H_DETAIL *>(detail)->level;
+    state.supported = type == MD_BLOCK_P || type == MD_BLOCK_LI || type == MD_BLOCK_H;
+    return 0;
+  };
+  parser.leave_block = [](MD_BLOCKTYPE, void *, void *ctx) { static_cast<Check *>(ctx)->finish(); return 0; };
+  parser.enter_span = [](MD_SPANTYPE type, void *, void *ctx) {
+    if (type == MD_SPAN_IMG) static_cast<Check *>(ctx)->supported = false;
+    return 0;
+  };
+  parser.leave_span = [](MD_SPANTYPE, void *, void *) { return 0; };
+  parser.text = [](MD_TEXTTYPE type, const MD_CHAR *s, MD_SIZE n, void *ctx) {
+    auto &state = *static_cast<Check *>(ctx);
+    if (type == MD_TEXT_NORMAL && state.supported) state.text += utf8(s, n);
+    else if (type != MD_TEXT_HTML) state.supported = false;
+    return 0;
+  };
+  const auto bytes = source.toUtf8();
+  if (bytes.size() > std::numeric_limits<MD_SIZE>::max() ||
+      md_parse(bytes.constData(), MD_SIZE(bytes.size()), &parser, &check)) return {};
+  QHash<int, int> changes;
+  for (const auto &item : std::as_const(check.candidates))
+    if (item.block >= 0 && item.matches == 1 &&
+        doc->findBlockByNumber(item.block).blockFormat().headingLevel() != item.level)
+      changes.insert(item.block, item.level);
+  return changes;
+}
 
 void appendEmptyParagraphs(QTextDocument *doc, int count) {
   if (!count) return;

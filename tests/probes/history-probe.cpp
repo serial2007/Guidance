@@ -871,7 +871,8 @@ int run(int argc, char **argv) {
   p->moveCursor(QTextCursor::End);
   QTest::keyClicks(p, "$v");
   check(input->isVisible(), "new draft before renderer outage");
-  const QString draft = "v+1234567";
+  // Native and windowed CTest processes share the Windows formula cache.
+  const QString draft = "v+1234567" + QString::number(QCoreApplication::applicationPid());
   input->setPlainText(draft);
   const QString cacheKey = "I\n" + draft;
   Formula::rememberSvg(cacheKey, {});

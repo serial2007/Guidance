@@ -844,7 +844,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
   QStringList output;
   const auto &item = listItem;
   static const QRegularExpression headingOrQuote(R"(^(\t*)((?:> *)+(?:#{1,6} +)?|#{1,6} +)(\t*))");
-  auto prose = [tabs](const QString &s) {
+  auto prose = [tabs, &item](const QString &s) {
     if (tabs && s.startsWith('\t'))
       return !item.match(s).hasMatch() && !headingOrQuote.match(s).hasMatch();
     return proseLine(s);
@@ -860,7 +860,11 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
     if (parsed.kind == InlineContext::Close || parsed.kind == InlineContext::Payload ||
         (parsed.kind == InlineContext::Open && !parsed.prefix)) {
       const int fenceIndent = context.fenceIndent();
-      if (parsed.kind == InlineContext::Payload && !marker.isEmpty() && payload.startsWith(u"    ") &&
+      if (parsed.kind == InlineContext::Close && tabs) {
+        // MD4C 0.5.2 accepts spaces but not tabs after a closing fence.
+        // Strip only parser-side trailing padding, never the stored source.
+        while (line.endsWith(u'\t') || line.endsWith(u' ')) line.chop(1);
+      } else if (parsed.kind == InlineContext::Payload && !marker.isEmpty() && payload.startsWith(u"    ") &&
           RawCode::FenceBoundary::read(payload.trimmed()).closes(context.delimiter())) {
         // NOINDENTEDCODEBLOCKS also relaxes MD4C's closing-fence indent.
         // Keep the literal marker owned by the payload, like the source index.

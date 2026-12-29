@@ -45,6 +45,91 @@ int run(int argc,char**argv){
  QTextCursor c(page->document()->begin());page->setTextCursor(c);app.processEvents();findAction(&d,"正文")->trigger();app.processEvents();
  auto bf=page->document()->begin().blockFormat();req(bf.headingLevel()==0,"normal style resets level");
   req(bf.topMargin()<1,"normal style top margin reset");
+  // Size is resolved on both the visible runs and paragraph separators.
+  // A rich companion may still carry a heading removed from Markdown.
+  const QString plain = "- **前一项**\n- 普通段落 CPU   和   I/O\n- **后一项**\n\n正文段落";
+  auto titled = plain;
+  titled.replace("- 普通段落", "- # 普通段落").replace("正文段落", "## 正文段落");
+  auto checkLevels = [&](int listLevel, int bodyLevel) {
+    app.processEvents();
+    auto *doc = page->document();
+    for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+      const int level = b.blockNumber() == 1 ? listLevel : b == doc->lastBlock() ? bodyLevel : 0;
+      req(b.blockFormat().headingLevel() == level, "paragraph level differs from source");
+      const auto initial = b.charFormat();
+      req(!initial.hasProperty(QTextFormat::FontSizeAdjustment), "stale relative paragraph size");
+      req(qAbs(initial.font().pointSizeF() - doc->defaultFont().pointSizeF() * guidanceHeadingScale(level)) < .05,
+          "paragraph font retained another level");
+    }
+  };
+  ed->load(titled, {});
+  checkLevels(1, 2);
+  const auto prior = RichDocument::write(page->document());
+  page->setTextCursor(QTextCursor(page->document()->findBlockByNumber(1)));
+  findAction(&d,"正文")->trigger();
+  checkLevels(0, 2);
+  req(page->document()->findBlockByNumber(1).textList(), "style change removed list");
+  ed->load(plain, prior);
+  checkLevels(0, 0);
+  req(ed->currentMarkdown() == plain && !page->history.canUndo(), "opening created an edit");
+  ed->load(titled, prior);
+  checkLevels(1, 2);
+  // Exercise every ordered source/target pair, including applying a level
+  // to itself. A single selection spans four distinct paragraph containers.
+  const QStringList containers = {"", "- ", "1. ", "> "};
+  const auto makeSource = [&](int level) {
+    QStringList blocks;
+    for (int i = 0; i < containers.size(); ++i) {
+      const auto prefix = level ? QString(level, '#') + ' ' : QString();
+      blocks << containers[i] + prefix + QString("第%1段 CPU 中文").arg(i);
+    }
+    return blocks.join("\n\n");
+  };
+  const auto inspect = [&](int from, int to, int expected, const char *stage) {
+    auto *doc = page->document();
+    const double points = doc->defaultFont().pointSizeF() * guidanceHeadingScale(expected);
+    int count = 0;
+    auto fail = [&](const char *detail) {
+      qFatal("level %d -> %d, %s, block %d: %s", from, to, stage, count, detail);
+    };
+    for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+      if (b.length() == 1) continue;
+      if (b.blockFormat().headingLevel() != expected) fail("wrong level");
+      if (b.text() != QString("第%1段 CPU 中文").arg(count)) fail("text changed");
+      if (bool(b.textList()) != (count == 1 || count == 2) ||
+          bool(b.blockFormat().intProperty(QTextFormat::BlockQuoteLevel)) != (count == 3))
+        fail("container changed");
+      auto sizeMatches = [&](const QTextCharFormat &f) {
+        return !f.hasProperty(QTextFormat::FontSizeAdjustment) &&
+               qAbs(f.font().pointSizeF() - points) < .05;
+      };
+      if (!sizeMatches(b.charFormat())) fail("wrong paragraph font");
+      for (auto it = b.begin(); !it.atEnd(); ++it)
+        if (!sizeMatches(it.fragment().charFormat())) fail("wrong text font");
+      ++count;
+    }
+    if (count != containers.size()) fail("missing paragraph");
+  };
+  auto *style = d.findChild<QComboBox *>("paragraphStyle");
+  req(style && style->count() == 7, "all paragraph levels available");
+  for (int from = 0; from < style->count(); ++from) {
+    const auto source = makeSource(from);
+    for (int to = 0; to < style->count(); ++to) {
+      ed->load(source, {});
+      inspect(from, to, from, "import");
+      const auto cache = RichDocument::write(page->document());
+      QTextCursor all(page->document());
+      all.select(QTextCursor::Document);
+      page->setTextCursor(all);
+      style->activated(to);
+      app.processEvents();
+      inspect(from, to, to, "command");
+      if (from) {
+        ed->load(makeSource(to), cache);
+        inspect(from, to, to, "companion");
+      }
+    }
+  }
   const QString original =
     "**第一组**\n\n"
     "- 示例条目 `A1` 说明\n"

@@ -3678,7 +3678,8 @@ private:
       page->adoptDocument(fresh.release());
       if (!rich)
         spaceParagraphs(page->document());
-      normalizeHeadings(page->document(), headingSize(0), 1.0, page->pureMarkdown);
+      normalizeHeadings(page->document(), headingSize(0), 1.0, page->pureMarkdown,
+                        rich ? snapshot : QString());
       progress.phase("正在应用正文字体…", 100, 44);
       applyDefaultScriptFonts(true, {}, -1, advance);
       progress.phase("正在设置代码样式…", 100, 54);
@@ -4845,54 +4846,12 @@ private:
   }
   void changeHeading(const QTextCursor &c, int level) {
     const int start = c.selectionStart(), end = qMax(start, c.selectionEnd() - 1);
-    const double zoom = ZoomMeta::factor(page->document());
-    const double preset = headingSize(level) * zoom;
-    auto presetFormat = [&] {
-      QTextCharFormat f;
-      ZoomMeta::setDisplayPointSize(f, preset, zoom, true);
-      f.setFontWeight(level ? QFont::Bold : QFont::Normal);
-      return f;
-    };
     auto *doc = page->document();
-    for (auto b = doc->findBlock(start); b.isValid() && b.position() <= end;
-         b = b.next()) {
-      if (Markdown::code(b))
-        continue;
-      auto bf = Markdown::withoutParagraphDefault(b.blockFormat(), doc);
-      bf.setHeadingLevel(level);
-      if (level > 0) {
-        guidanceApplyHeadingSpacing(bf, level, doc);
-      } else {
-        const auto standard = Markdown::standardParagraphFormat(doc);
-        bf.setTopMargin(standard.topMargin());
-        bf.setBottomMargin(standard.bottomMargin());
-        bf.setLineHeight(standard.lineHeight(), standard.lineHeightType());
-      }
-      QTextCursor bcursor(doc);
-      bcursor.setPosition(b.position());
-      bcursor.setBlockFormat(bf);
-      for (auto it = b.begin(); !it.atEnd(); ++it) {
-        auto frag = it.fragment();
-        auto f = frag.charFormat();
-        if (FormulaMeta::isFormula(f)) {
-          FormulaMeta::setBaseFontSize(f, preset / zoom, zoom, true);
-        } else {
-          if (!Markdown::supportsScriptFont(f))
-            continue;
-          f.clearProperty(QTextFormat::FontSizeAdjustment);
-          ZoomMeta::setDisplayPointSize(f, preset, zoom, true);
-          f.setFontWeight(level ? QFont::Bold : QFont::Normal);
-        }
-        QTextCursor fc(doc);
-        fc.setPosition(frag.position());
-        fc.setPosition(frag.position() + frag.length(), QTextCursor::KeepAnchor);
-        fc.setCharFormat(f);
-      }
-      if (b.text().isEmpty()) {
-        QTextCursor fc(b);
-        fc.mergeBlockCharFormat(presetFormat());
-      }
-    }
+    const double zoom = ZoomMeta::factor(doc);
+    const double body = headingSize(0);
+    for (auto b = doc->findBlock(start); b.isValid() && b.position() <= end; b = b.next())
+      if (!Markdown::code(b))
+        resolveParagraphLevel(b, level, body, zoom, true);
   }
   void finishHeading(const QTextCursor &original) {
     QTextCursor restored = page->textCursor();

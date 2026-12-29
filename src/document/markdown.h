@@ -409,6 +409,9 @@ inline void setDisplayPointSize(QTextCharFormat &f, double points,
     f.setProperty(FontMeta::AutoSize, true);
   else
     f.clearProperty(FontMeta::AutoSize);
+  // A resolved point size and Qt's relative HTML size must never coexist.
+  // Qt applies the latter even after the paragraph level has changed.
+  f.clearProperty(QTextFormat::FontSizeAdjustment);
   f.clearProperty(QTextFormat::FontPixelSize);
   if (!std::isfinite(points) || points <= 0) {
     f.clearProperty(QTextFormat::FontPointSize);
@@ -1341,6 +1344,7 @@ inline QString cjkInlineBoundaries(const QString &source) {
 }
 
 void read(QTextDocument *doc, QString source, const std::function<void(int)> &progress = {});
+QHash<int, int> companionHeadingChanges(const QTextDocument *doc, const QString &source);
 
 inline QTextCharFormat withoutCss(QTextCharFormat f) {
   for (int key : QList<int>{
