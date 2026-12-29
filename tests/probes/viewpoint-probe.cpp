@@ -626,6 +626,40 @@ static void imageSources(QApplication &app) {
   images.clear();
   check(QTest::qWaitFor([&] { return updates > 0; }) && !images.bytes(),
         "stale decode cannot repopulate detached view");
+  // Keep the first file in view at a different position, then give the
+  // pending position to a second image before the event loop delivers it.
+  const int beforeReply = updates;
+  images.forDisplay(1, 3, paths.first(), {}, {50, 32}, &pending);
+  check(pending, "queued reduction before a slot change");
+  images.forDisplay(1, 4, paths.first(), {}, {100, 64});
+  const auto replacement = images.forDisplay(1, 3, paths.last(), {}, {50, 32});
+  check(QTest::qWaitFor([&] { return updates > beforeReply; }), "old file reply delivered");
+  const bool sameOwner = images.forDisplay(1, 3, paths.last(), {}, {50, 32}).cacheKey() ==
+                         replacement.cacheKey();
+  images.clear();
+  // Measuring a row can synchronously install a new view. No iterator
+  // or removal from the old measurement may affect the replacement.
+  images.forDisplay(2, 5, {}, input, {80, 60});
+  qint64 liveKey = 0;
+  images.retain([&](int block, int offset) {
+    images.clear();
+    liveKey = images.forDisplay(block, offset, {}, input, {40, 30}).cacheKey();
+    return false;
+  });
+  check(liveKey && images.forDisplay(2, 5, {}, input, {40, 30}).cacheKey() == liveKey,
+        "an interrupted visibility walk evicted the newer frame");
+  check(sameOwner, "an old request evicted the replacement at the same position");
+  const auto additional = images.forDisplay(2, 6, {}, input, {37, 22}).cacheKey();
+  check(!images.retain([](int, int) { return false; }, [] { return false; }) &&
+        images.forDisplay(2, 5, {}, input, {40, 30}).cacheKey() == liveKey &&
+        images.forDisplay(2, 6, {}, input, {37, 22}).cacheKey() == additional,
+        "a lost frame must leave ALL previously visited positions intact");
+  check(!images.retain([](int, int) { return false; }, [&] {
+          images.retain([](int, int) { return true; });
+          return true;
+        }) && images.forDisplay(2, 6, {}, input, {37, 22}).cacheKey() == additional,
+        "a nested frame in the final geometry check supersedes the old visibility walk");
+  images.clear();
   auto settled = [&](QSize target) {
     QImage result;
     check(QTest::qWaitFor([&] {
@@ -809,6 +843,10 @@ int run(int argc, char **argv) {
   check(!phases, "discard stale frame");
   view.present(middle, [&] { ++phases; view.scrollTo(0); }, [&] { ++phases; });
   check(phases == 1, "do not mix overlay and body generations");
+  const auto overlayFrame = view.prepare();
+  view.present(overlayFrame, [&] { ++phases; }, [&] { ++phases; view.scrollTo(bar->maximum()/2); });
+  check(phases == 3 && !view.current(overlayFrame), "an overlay can revoke its own frame");
+  view.scrollTo(0);
   const auto beforeResize = view.prepare();
   edit.resize(520, 410);
   check(!view.current(beforeResize) && view.precision(0) == P::Estimate, "width invalidates measurements");

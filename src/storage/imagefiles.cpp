@@ -31,18 +31,20 @@ QString Rendering::Render::Images::localFile(const QUrl &base, const QUrl &name)
   return QFileInfo(file).isFile() ? file : QString();
 }
 
+Rendering::Render::Images::FileStamp::FileStamp(const QFileInfo &info)
+    : bytes(info.size()), modified(info.lastModified().toMSecsSinceEpoch()),
+      changed(info.metadataChangeTime().toMSecsSinceEpoch()) {}
+
 QSizeF Rendering::Render::Images::dimensions(const QString &file) {
   // Only headers participate in the index. Keep no file handle or pixel
   // data and invalidate geometry when an external application edits a file.
-  struct Header { qint64 bytes, modified; QSize size; };
+  struct Header { FileStamp stamp; QSize size; };
   static thread_local QCache<QString, Header> headers(1024);
-  const QFileInfo info(file);
-  const auto modified = info.lastModified().toMSecsSinceEpoch();
-  if (const auto *known = headers.object(file);
-      known && known->bytes == info.size() && known->modified == modified)
+  const FileStamp stamp{QFileInfo(file)};
+  if (const auto *known = headers.object(file); known && known->stamp == stamp)
     return known->size;
   const auto size = QImageReader(file).size();
-  if (!size.isEmpty()) headers.insert(file, new Header{info.size(), modified, size});
+  if (!size.isEmpty()) headers.insert(file, new Header{stamp, size});
   return size;
 }
 
@@ -114,30 +116,44 @@ void Rendering::Render::Images::discard(const QString &file) {
   sources.remove(file);
 }
 
-void Rendering::Render::Images::prune() {
-  for (auto it = sources.begin(); it != sources.end();) {
-    if (!it.value()->locations.isEmpty()) {
-      ++it;
-      continue;
-    }
-    decoded.remove(it.key());
-    encoded.remove(it.key());
-    it = sources.erase(it);
+void Rendering::Render::Images::forget(Slot key) {
+  const auto old = placements.take(key);
+  if (!old) return;
+  scaled.remove(key);
+  const auto &owner = old->source;
+  if (owner && --owner->references == 0 && sources.value(owner->path) == owner)
+    discard(owner->path);
+}
+
+Rendering::Render::Images::Placement Rendering::Render::Images::bind(
+    Slot key, const std::shared_ptr<Source> &source, qint64 embeddedKey, QSize target) {
+  const auto old = placements.value(key);
+  if (old && old->source == source && old->embeddedKey == embeddedKey) {
+    if (old->target == target) return old;
+    // The last reduction of this resource may still be a useful preview.
+    // Its job cannot complete against the new target, even after an ABA.
+  } else {
+    forget(key);
+    if (source) ++source->references;
   }
+  auto next = std::make_shared<const Binding>(Binding{source,embeddedKey,target});
+  placements.insert(key,next);
+  return next;
 }
 
 void Rendering::Render::Images::revalidate(const QTextDocument &doc) {
   // Edits can remove or replace an object without removing its paragraph.
   // Check only previously drawn image rows. A native zoom can also advance
   // the document revision, so keep the originals still in use.
+  inspection.reset();
+  remaining = frameBudget;
   scaled.clear();
+  const auto previous = std::exchange(placements,{});
   if (sources.isEmpty()) return;
   QSet<int> rows;
-  for (const auto &source : std::as_const(sources)) {
-    for (const auto &key : std::as_const(source->locations)) rows.insert(key.first);
-    source->locations.clear();
-    source->wanted = {};
-  }
+  for (auto it = previous.cbegin(); it != previous.cend(); ++it)
+    if (it.value()->source) rows.insert(it.key().first);
+  for (const auto &source : std::as_const(sources)) source->references = 0;
   for (int number : std::as_const(rows)) {
     const auto block = doc.findBlockByNumber(number);
     if (!block.isValid()) continue;
@@ -150,10 +166,11 @@ void Rendering::Render::Images::revalidate(const QTextDocument &doc) {
       const auto fragment = it.fragment();
       const int offset = fragment.position() - block.position();
       for (int i = 0; i < fragment.length(); ++i)
-        found.value()->locations.insert({number, offset + i});
+        bind({number,offset+i},found.value(),0,{});
     }
   }
-  prune();
+  for (const auto &file : sources.keys())
+    if (!sources.value(file)->references) discard(file);
 }
 
 Rendering::Render::Images::Result Rendering::Render::Images::render(
@@ -185,9 +202,8 @@ Rendering::Render::Images::Result Rendering::Render::Images::render(
   return result;
 }
 
-void Rendering::Render::Images::store(const QString &file, const std::shared_ptr<Source> &source,
-                                      Slot key, qint64 embeddedKey, const Result &result) {
-  if (!result.original.isNull()) {
+void Rendering::Render::Images::storeOriginal(const QString &file, const Result &result) {
+  if (!result.original.isNull() && !decoded.contains(file)) {
     const auto cost = kib(result.original.sizeInBytes());
     accountDecodedPixels(result.original.sizeInBytes(), scaled.maxCost() * 1024);
     // Do not rotate an over-budget working set through the full-resolution
@@ -199,53 +215,57 @@ void Rendering::Render::Images::store(const QString &file, const std::shared_ptr
       encoded.insert(file, new QByteArray(result.encoded), kib(result.encoded.size()));
     }
   }
-  const auto &image = result.display;
-  if (image.isNull()) return;
-  const auto cost = kib(image.sizeInBytes());
-  scaled.remove(key);
-  const auto *native = decoded.object(file);
-  if (cost <= scaled.maxCost() - scaled.totalCost() - reserved && image.cacheKey() != embeddedKey &&
-      (!native || native->cacheKey() != image.cacheKey()))
-    scaled.insert(key, new Display{embeddedKey, source, image}, cost);
 }
 
-void Rendering::Render::Images::request(const QString &file, const std::shared_ptr<Source> &source,
-                                        Slot key, QSize target, const QImage &original,
+void Rendering::Render::Images::storeDisplay(Slot key, const Placement &placement, const QImage &image) {
+  if (image.isNull() || placements.value(key) != placement) return;
+  const auto cost = kib(image.sizeInBytes());
+  scaled.remove(key);
+  const auto *native = placement->source ? decoded.object(placement->source->path) : nullptr;
+  if (cost <= scaled.maxCost() - scaled.totalCost() - reserved && image.cacheKey() != placement->embeddedKey &&
+      (!native || native->cacheKey() != image.cacheKey()))
+    scaled.insert(key, new QImage(image), cost);
+}
+
+void Rendering::Render::Images::request(Slot key, const Placement &placement, const QImage &original,
                                         const QByteArray &bytes, qsizetype cost) {
+  const auto &source = placement->source;
   if (source->busy || running >= jobs) return;
+  const auto file = source->path;
+  const auto target = placement->target;
   source->busy = true;
-  source->pendingSlot = key;
-  source->wanted = target;
   ++running;
   reserved += cost;
   if (!receiver) receiver = std::make_unique<QObject>();
   auto *watch = new QFutureWatcher<Result>(receiver.get());
   std::weak_ptr<Source> ticket = source;
+  std::weak_ptr<const Binding> issued = placement;
   QObject::connect(watch, &QFutureWatcher<Result>::finished, receiver.get(),
-      [this, watch, file, key, target, ticket, cost] {
+      [this, watch, file, key, target, ticket, issued, cost] {
+    inspection.reset();
     --running;
     reserved -= cost;
     watch->deleteLater();
     const auto owner = ticket.lock();
     if (owner && owner == sources.value(file)) {
       owner->busy = false;
-      auto result = watch->result();
-      if (RenderKernel::deliver(owner == sources.value(file), owner->pendingSlot == key,
-                                owner->locations.contains(key), owner->wanted == target)) {
-        owner->failed = result.display.isNull();
-        store(file, owner, key, 0, result);
-        // Some decoders produce 64-bit pixels. Never queue the same
-        // result indefinitely if it exceeded the estimated reservation.
-        if (!scaled.contains(key)) owner->failed = true;
-      } else if (!result.original.isNull()) {
-        // Obsolete geometry does not make the original file stale.
-        result.display = {};
-        store(file, owner, key, 0, result);
+      if (owner->matches(QFileInfo(file))) {
+        const auto result = watch->result();
+        // A file can outlive any single occurrence. Its original has no
+        // authority to replace pixels at a former position.
+        storeOriginal(file,result);
+        const auto active = issued.lock();
+        if (active && RenderKernel::deliver(active->source == owner, active == placements.value(key),
+                                             owner == sources.value(file), active->target == target)) {
+          storeDisplay(key,active,result.display);
+          // A decoder may have exceeded its reservation (e.g. 64-bit pixels).
+          owner->failed = result.display.isNull() || !scaled.contains(key);
+        }
       }
     }
     // A completed or cancelled job opens a slot for the current frame.
     // It never draws or restores the frame that issued the request.
-    repaint(std::exchange(damage, QRegion{}));
+    if (repaint) repaint(std::exchange(damage, QRegion{}));
   }, Qt::SingleShotConnection);
   // A small, dedicated pool keeps decoder allocations on the same
   // workers, rather than spreading large arenas across the global pool.
@@ -261,34 +281,26 @@ void Rendering::Render::Images::request(const QString &file, const std::shared_p
 QImage Rendering::Render::Images::forDisplay(int block, int offset, const QString &file,
                                             const QImage &embedded, QSize target, bool *pending) {
   const Slot key(block, offset);
+  inspection.reset();
   if (pending) *pending = false;
   std::shared_ptr<Source> source;
   if (!file.isEmpty()) {
     const QFileInfo info(file);
-    const auto bytes = info.size();
-    const auto modified = info.lastModified().toMSecsSinceEpoch();
-    const auto changed = info.metadataChangeTime().toMSecsSinceEpoch();
     source = sources.value(file);
-    if (!source || source->bytes != bytes || source->modified != modified || source->changed != changed) {
+    if (!source || !source->matches(info)) {
       if (source) discard(file);
-      source = std::make_shared<Source>(Source{bytes, modified, changed, {}});
+      source = std::make_shared<Source>(Source{file,FileStamp(info)});
       sources.insert(file, source);
     }
-    source->locations.insert(key);
-    if (source->busy && source->pendingSlot == key) source->wanted = target;
   } else if (embedded.isNull()) {
-    scaled.remove(key);
+    forget(key);
     return {};
   }
-  const auto embeddedKey = embedded.cacheKey();
+  const auto placement = bind(key,source,embedded.cacheKey(),target);
   QImage preview;
   if (const auto *cached = scaled.object(key)) {
-    if (cached->source.lock() == source && cached->embeddedKey == embeddedKey) {
-      if (cached->image.size() == target) return cached->image;
-      preview = cached->image;
-    } else {
-      scaled.remove(key);
-    }
+    if (cached->size() == target) return *cached;
+    preview = *cached;
   }
   const auto *native = decoded.object(file);
   const auto original = native ? *native : embedded;
@@ -318,13 +330,14 @@ QImage Rendering::Render::Images::forDisplay(int block, int offset, const QStrin
     if (reduce && qint64(size.width()) * size.height() > 64 * 1024 &&
         count > 0 && count <= available * 256) {
       *pending = true;
-      request(file, source, key, target, original, bytes,
+      request(key, placement, original, bytes,
               qMax<qsizetype>(0, kib(count * 4) - kib(preview.sizeInBytes())));
       return preview.isNull() ? original : preview;
     }
   }
   auto result = render(file, target, original, bytes);
-  store(file, source, key, embeddedKey, result);
+  if (source && sources.value(file) == source) storeOriginal(file,result);
+  storeDisplay(key,placement,result.display);
   return result.display;
 }
 

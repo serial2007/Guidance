@@ -30,6 +30,7 @@ if __package__:
     from .projection import extract_projection
     from .clipboard import extract_clipboard
     from .viewport import extract_install
+    from .frames import extract_frames
 else:
     from publication import extract_publication, extract_clock
     from anchors import extract_anchors
@@ -48,6 +49,7 @@ else:
     from projection import extract_projection
     from clipboard import extract_clipboard
     from viewport import extract_install
+    from frames import extract_frames
 
 ROOT = Path(__file__).resolve().parents[1]
 KERNEL = ROOT / "src/document/editkernel.h"
@@ -162,6 +164,7 @@ def main():
             "Native": lambda: extract_program() + extract_publication(edit),
             "ClockProgram": lambda: extract_clock(edit),
             "Kernel": lambda: extract() + extract_install(),
+            "FrameProgram": extract_frames,
             "Transfer": extract_transfer,
             "Notice": extract_restriction,
             "Anchor": extract_anchors,

@@ -119,11 +119,11 @@ private:
   // actually measured here. The windowed layout owns its own prefix tree.
   QHash<int, qreal> measured;
   std::optional<Frame> resident;
+  std::weak_ptr<const Frame::Data> preparing;
   mutable Render::Images pixels;
   QSet<int> decorated;
   QPointer<const QTextDocument> decoratedDoc;
   int decoratedCount = -1;
-  quint64 serial = 0;
   int revision = -1, count = -1;
   QSize size;
   qreal dpr = 0, zoom = 0;
@@ -210,7 +210,7 @@ private:
   }
 
   void revoke() {
-    ++serial;
+    preparing.reset();
     resident.reset();
   }
   template<class View> void observe(const View &view) {
@@ -1251,7 +1251,11 @@ private:
   }
 public:
   bool current(const Frame &frame) const {
-    return resident && frame.data == resident->data && matches(frame);
+    // Even a geometry read can invalidate resident. Keep a value across
+    // that call and validate its identity again after the last Qt query.
+    if (!resident || frame.data != resident->data) return false;
+    const Frame pinned = frame;
+    return matches(pinned) && resident && pinned.data == resident->data;
   }
   // The returned value has no QTextBlock, cursor, document or neighbour API.
   std::optional<Render> read(const Frame &frame, int number) const {
@@ -1550,9 +1554,10 @@ public:
   // one if a Qt callback changed the viewport during measurement.
   Frame prepare() {
     revoke();
-    const auto ticket = serial;
+    auto snapshot = std::make_shared<Frame::Data>();
+    preparing = snapshot;
     synchronize();
-    Frame::Data next;
+    auto &next = *snapshot;
     next.selection = selection().endpoints();
     if (auto *layout = readLayout()) next.geometry = layout->frameGeneration();
     next.offset = offset();
@@ -1562,47 +1567,55 @@ public:
       withSourceRows(next.blocks, [&] { collectSourceRows(next); });
     else
       collectBodyRows(next);
-    const Frame frame(std::make_shared<const Frame::Data>(std::move(next)));
-    if (ticket == serial && matches(frame)) {
+    const Frame frame(std::move(snapshot));
+    const auto ready = [&] {
+      if (preparing.lock() != frame.data) return false;
+      const bool unchanged = matches(frame);
+      return RenderKernel::deliver((body || source) && bound == document(),
+                                   preparing.lock() == frame.data,!resident.has_value(),unchanged);
+    };
+    if (ready()) {
       // Only inspect the published visual line. Asking for cursor x
       // positions would reshape the entire line for every inline object.
-      pixels.retain([&](int block, int position) {
+      const bool retained = pixels.retain([&](int block, int position) {
+        if (preparing.lock() != frame.data || (!body && !source)) return false;
         const auto *row = frame.row(block);
         if (!row) return false;
         const auto b = document()->findBlockByNumber(block);
-        if (!b.isValid() || position >= b.length() - 1) return false;
+        if (!b.isValid() || position < 0 || position >= b.length() - 1) return false;
         const auto *layout = b.layout();
         if (layout->preeditAreaPosition() >= 0 && position >= layout->preeditAreaPosition())
-          position += layout->preeditAreaText().size();
+          position += int(qMin<qsizetype>(layout->preeditAreaText().size(),
+                                           (std::numeric_limits<int>::max)()-position));
         const auto line = layout->lineForTextPosition(position);
         if (!line.isValid()) return true;
         const auto top = row->origin.y() + line.y();
         return top <= frame.clip().bottom() && top + line.height() >= frame.clip().top();
-      });
-      // The visibility callback above can ask Qt for line geometry and
-      // re-enter layout. Never overwrite a newer frame on return.
-      const bool unchanged = matches(frame);
-      if (RenderKernel::deliver(bound == document(),ticket == serial,!resident.has_value(),unchanged))
+      },ready);
+      if (retained) {
+        preparing.reset();
         resident.emplace(frame);
+      }
     }
     return frame;
   }
   template<class Body, class Overlays>
   void present(const Frame &frame, Body paintBody, Overlays paintOverlays) const {
-    if (!current(frame)) {
-      if (body || source) area().viewport()->update();
-      return;
+    if (current(frame)) {
+      if (auto *layout = readLayout())
+        layout->paintWith(pixels, paintBody);
+      else if (body)
+        DocumentImages::paintWith(document(), &pixels, paintBody);
+      else
+        paintBody();
+      if (current(frame)) {
+        paintOverlays();
+        // Either pass can synchronously revoke this frame. A partial
+        // draw must never consume the last pending paint request.
+        if (current(frame)) return;
+      }
     }
-    if (auto *layout = readLayout())
-      layout->paintWith(pixels, paintBody);
-    else if (body)
-      DocumentImages::paintWith(document(), &pixels, paintBody);
-    else
-      paintBody();
-    if (current(frame))
-      paintOverlays();
-    else if (body || source)
-      area().viewport()->update();
+    if (body || source) area().viewport()->update();
   }
 };
 static_assert(!std::is_constructible_v<Viewpoint, const QPlainTextEdit &>,

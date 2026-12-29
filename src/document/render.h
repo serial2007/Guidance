@@ -3,6 +3,7 @@
 #include "document/readonlysource.h"
 #include <initializer_list>
 #include <QCache>
+#include <QFileInfo>
 #include <QImage>
 #include <QRegion>
 #include <QHash>
@@ -30,20 +31,28 @@ public:
   // to the document and need no second owner here.
   class Images final {
     using Slot = QPair<int, int>;
-    struct Source {
+    struct FileStamp {
       qint64 bytes, modified, changed;
-      QSet<Slot> locations;
+      explicit FileStamp(const QFileInfo &info);
+      bool operator==(const FileStamp &other) const {
+        return bytes == other.bytes && modified == other.modified && changed == other.changed;
+      }
+    };
+    struct Source {
+      QString path;
+      FileStamp stamp;
+      qsizetype references = 0;
       bool busy = false, failed = false;
-      // There is at most one running request per file. Its original can
-      // outlive a resize; its display pixels belong to one position/size.
-      Slot pendingSlot;
-      QSize wanted;
+      bool matches(const QFileInfo &info) const { return stamp == FileStamp(info); }
     };
-    struct Display {
+    // One binding per displayed position, including native-size images.
+    // A file can remain in use elsewhere after this binding has expired.
+    struct Binding {
+      std::shared_ptr<Source> source;
       qint64 embeddedKey;
-      std::weak_ptr<Source> source;
-      QImage image;
+      QSize target;
     };
+    using Placement = std::shared_ptr<const Binding>;
     struct Result {
       QByteArray encoded;
       QImage original, display;
@@ -52,9 +61,12 @@ public:
     // A compressed original survives eviction of its decoded pixels, so
     // re-sampling never uses the previous reduction as its input.
     QHash<QString, std::shared_ptr<Source>> sources;
+    QHash<Slot, Placement> placements;
     QCache<QString, QByteArray> encoded{8 * 1024};
     QCache<QString, QImage> decoded{32 * 1024};
-    QCache<Slot, Display> scaled{16 * 1024};
+    QCache<Slot, QImage> scaled{16 * 1024};
+    struct Inspection {};
+    std::shared_ptr<Inspection> inspection;
     std::unique_ptr<QObject> receiver;
     QRegion damage;
     std::function<void(const QRegion &)> repaint;
@@ -65,14 +77,15 @@ public:
     static constexpr qsizetype frameBudget = 8 * 1024 * 1024;
     qsizetype remaining = frameBudget;
     static constexpr int jobs = 2;
-    static constexpr qsizetype kib(qsizetype bytes) { return (bytes + 1023) / 1024; }
+    static constexpr qsizetype kib(qsizetype bytes) { return bytes / 1024 + (bytes % 1024 != 0); }
     static Result render(const QString &file, QSize target, QImage original, QByteArray bytes);
-    void store(const QString &file, const std::shared_ptr<Source> &source,
-               Slot key, qint64 embeddedKey, const Result &result);
-    void request(const QString &file, const std::shared_ptr<Source> &source, Slot key,
-                 QSize target, const QImage &original, const QByteArray &bytes, qsizetype cost);
+    Placement bind(Slot key, const std::shared_ptr<Source> &source, qint64 embeddedKey, QSize target);
+    void forget(Slot key);
+    void storeOriginal(const QString &file, const Result &result);
+    void storeDisplay(Slot key, const Placement &placement, const QImage &image);
+    void request(Slot key, const Placement &placement, const QImage &original,
+                 const QByteArray &bytes, qsizetype cost);
     void discard(const QString &file);
-    void prune();
   public:
     void requestRepaint(std::function<void(const QRegion &)> update) { repaint = std::move(update); }
     void awaiting(const QRect &area) { damage |= area; }
@@ -89,16 +102,32 @@ public:
     QImage forDisplay(int block, int offset, const QString &file, const QImage &embedded, QSize target,
                       bool *pending = nullptr);
     void revalidate(const QTextDocument &doc);
-    template<class Visible> void retain(Visible visible) {
+    // A geometry query can re-enter layout, discard this cache or install
+    // a different frame. Do not hold iterators or evict anything until the
+    // immutable key list has been measured and BOTH owners are current.
+    template<class Visible, class Current> bool retain(Visible visible, Current current) {
+      if (placements.isEmpty()) return current();
+      inspection = std::make_shared<Inspection>();
+      const std::weak_ptr<Inspection> ticket = inspection;
+      QList<Slot> hidden;
+      for (const auto key : placements.keys()) {
+        if (!visible(key.first,key.second)) hidden.append(key);
+        if (ticket.expired()) return false;
+      }
+      if (!current() || ticket.expired()) return false;
+      inspection.reset();
       remaining = frameBudget;
-      for (const auto &key : scaled.keys())
-        if (!visible(key.first, key.second)) scaled.remove(key);
-      for (const auto &source : std::as_const(sources))
-        source->locations.removeIf([&](Slot key) { return !visible(key.first, key.second); });
-      prune();
+      for (const auto key : std::as_const(hidden)) forget(key);
+      return true;
+    }
+    template<class Visible> bool retain(Visible visible) {
+      return retain(visible, [] { return true; });
     }
     void clear() {
+      inspection.reset();
+      remaining = frameBudget;
       damage = {};
+      placements.clear();
       scaled.clear();
       decoded.clear();
       encoded.clear();
