@@ -897,6 +897,16 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
         line.replace(offset, literal.size(), entity.repeated(literal.size()));
       }
     }
+    // A top-level list consumes one blank separator. Keep any additional
+    // body paragraphs as parser-only blocks, just as for table headers.
+    // Losing one makes the writer's structural spelling fail its round trip.
+    if (!lineBreak.isEmpty() && i >= 3 && lines[i-1].isEmpty() && lines[i-2].isEmpty() &&
+        !line.startsWith(u'\t') && item.match(line).hasMatch()) {
+      int start = i-2;
+      while (start && lines[start-1].isEmpty()) --start;
+      if (start)
+        for (int n=start+1; n<i; ++n) output << lineBreak << QString();
+    }
     if (tasks && trimmed.endsWith(']')) {
       static const QRegularExpression emptyTask(R"(^[ \t]*(?:[-+*]|\d{1,9}[.)])\h+\[[ xX]\]\h*$)");
       if (emptyTask.match(line).hasMatch())

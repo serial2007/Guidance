@@ -57,6 +57,29 @@ def sequence(rank, ops, alphabet, vary):
     return result[::-1]
 
 
+def fixture(commands):
+    """Prepare the first command, leaving subsequent operations stateful."""
+    first = commands[0] if commands else ""
+    text, prefix = "中文测试\n\n第二段中文", []
+    if first.startswith("表格/"):
+        text, prefix = "| A | B |\n|---|---|\n| 1 | 2 |", ["select:1:1"]
+    elif first.startswith("代码块操作/"):
+        text, prefix = "~~~\nabc\n~~~", ["select:1:1"]
+    elif first.startswith("格式/") or first == "插入/链接":
+        prefix = ["select:0:2"]
+    elif first in ("undo", "编辑/撤销", "redo", "编辑/重做"):
+        prefix = ["text:中"]
+        if first in ("redo", "编辑/重做"):
+            prefix.append("undo")
+    elif first.startswith("编辑/复制") or first == "编辑/剪切":
+        prefix = ["select:0:2"]
+    elif first == "编辑/粘贴格式":
+        prefix = ["select:0:2", "格式/文字样式/加粗", "编辑/复制格式", "select:2:4"]
+    elif first.startswith("编辑/粘贴"):
+        prefix = ["select:0:2", "编辑/复制", "end"]
+    return {"text": text, "ops": prefix + commands}
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--exe", type=Path, default=Path("build/tests/GuidanceProbes.exe"))
@@ -66,6 +89,7 @@ def main():
     source.add_argument("--text-file", type=Path)
     source.add_argument("--alphabet")
     source.add_argument("--unicode", action="store_true")
+    source.add_argument("--fixtures", action="store_true", help="prepare context for the first command")
     p.add_argument("--ops", type=json.loads, help="JSON list of operation names")
     p.add_argument("--prefix", type=json.loads, default=[], help="fixed setup operations")
     p.add_argument("--vary-input", action="store_true", help="also enumerate operation arguments")
@@ -134,7 +158,7 @@ def main():
         if total is None and args.limit is None:
             p.error("unbounded enumeration requires --limit per batch")
         signature = hashlib.sha256(json.dumps([ops, args.prefix, args.vary_input, fixed, args.alphabet, args.unicode,
-                                               args.max_text, args.depth]).encode()).hexdigest()
+                                               args.max_text, args.depth, args.fixtures]).encode()).hexdigest()
         start = args.start or 0
         cp = args.checkpoint
         if cp and cp.exists():
@@ -149,7 +173,8 @@ def main():
         for rank in range(start, end):
             t, s = split(rank, texts, sequences)
             commands = args.prefix + sequence(s, ops, args.alphabet, args.vary_input)
-            data = {"text": "".join(word(t, args.alphabet)) if varying else fixed, "ops": commands}
+            data = fixture(commands) if args.fixtures else {
+                "text": "".join(word(t, args.alphabet)) if varying else fixed, "ops": commands}
             result = probe(data)
             record = json.dumps(dict(rank=rank, **data, **result))
             if args.log:
