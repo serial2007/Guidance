@@ -8,14 +8,6 @@
 #include "document/logicalselection.h"
 #include <optional>
 
-constexpr double guidanceHeadingScale(int level) {
-  constexpr double scale[] = {2.0, 1.6, 1.35, 1.2, 1.1, 1.0};
-  return level > 0 ? scale[qMin(level, 6) - 1] : 1.0;
-}
-static_assert(guidanceHeadingScale(0) == 1 && guidanceHeadingScale(1) == 2 &&
-              guidanceHeadingScale(2) == 1.6 && guidanceHeadingScale(6) == 1 &&
-              guidanceHeadingScale(7) == guidanceHeadingScale(6));
-
 inline void initializePreferences(PreferenceStore settings) {
   // Missing keys in an existing profile can be intentional (system fonts)
   // or needed for migration (the old shared zoom).

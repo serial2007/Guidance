@@ -636,7 +636,18 @@ static void imageSources(QApplication &app) {
           "current image and target after background decode");
   };
   settled({50, 32});
+  const auto visible = [](int, int) { return true; };
+  images.retain(visible);
+  const auto exact = images.forDisplay(0, 0, paths.last(), {}, {125, 80}, &pending);
+  check(!pending && exact.size() == QSize(125, 80), "resident image reaches its final size on first paint");
   settled({125, 80});
+  images.forDisplay(0, 1, paths.last(), {}, {250, 160}, &pending);
+  check(pending, "repeated occurrences share the frame's resampling budget");
+  images.retain(visible);
+  check(QTest::qWaitFor([&] {
+    const auto result = images.forDisplay(0, 1, paths.last(), {}, {250, 160}, &pending);
+    return !pending && result.size() == QSize(250, 160);
+  }), "deferred resampling finishes");
   images.clear();
 
   QTextEdit edit;

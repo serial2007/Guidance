@@ -290,10 +290,16 @@ QImage Rendering::Render::Images::forDisplay(int block, int offset, const QStrin
   }
   const auto *data = encoded.object(file);
   const QByteArray bytes = data ? *data : QByteArray();
+  // If the original is hot, draw its final reduction once. Otherwise
+  // scaling the old thumbnail in the painter and replacing it a frame
+  // later makes text inside pictures visibly pulse. Keep cold decodes
+  // and excess resampling work off the interactive path.
+  const bool immediate = source && native && !source->busy && original.sizeInBytes() <= remaining;
+  if (immediate && pending) remaining -= original.sizeInBytes();
   // Reserve the replacement before queueing it. If the visible working
   // set exceeds the budget, a transient draw cannot evict another visible
   // thumbnail and trigger a self-sustaining decode/repaint loop.
-  if (source && pending && repaint && !source->failed && !target.isEmpty()) {
+  if (source && !immediate && pending && repaint && !source->failed && !target.isEmpty()) {
     const auto size = original.isNull() ? dimensions(file) : original.size();
     const bool reduce = Render::downsample(target.width(), target.height(), size.width(), size.height());
     // At native size (or enlarged), the original is itself the final

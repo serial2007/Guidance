@@ -237,6 +237,7 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
         native->setPosition(origin);
         continue;
       }
+      native->setCacheEnabled(true);
       native->setTextOption(exact->textOption());
       const bool scaled = flow.scaled();
       const auto formats = !scaled && row.prose ? exact->formats() : row.owner->displayFormats(b, scaled);

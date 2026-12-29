@@ -2861,7 +2861,7 @@ public:
     viewport()->update();
     scheduleReadWindow();
   }
-  std::function<void(QTextDocument *, double)> scaleLeaf;
+  std::function<double()> bodyPoints;
   std::function<void()> restoreNativeZoom;
   const Logical::BlockSummary *selectionIndex = nullptr;
   std::function<bool()> supportsWindow;
@@ -2882,6 +2882,7 @@ public:
     const int bottom = qRound(document()->rootFrame()->frameFormat().bottomMargin());
     Rendering::FlowStyle style{windowFactor, side, top, bottom};
     style.scrollLine = line;
+    if (scaled) style.basePoints = bodyPoints ? bodyPoints() : Prose::Style::defaultPoints(document());
     if (scrollCode)
       style.retainRows = [this](Rendering::BlockRange rows) {
         codeScroll.retainWindow(rows.first, rows.end);
@@ -2898,7 +2899,7 @@ public:
       copy.setProperty("guidancePendingFormulas", {});
     };
     const auto fonts = ScriptFonts::defaults(windowFont);
-    style.prepare = [this, side, top, bottom, scaled, fonts, metrics = FontGrid{viewport()}]
+    style.prepare = [this, side, top, bottom, scaled, base = style.basePoints, fonts, metrics = FontGrid{viewport()}]
         (QTextDocument &copy, Rendering::BlockRange blocks, bool hasCode, bool tabs) mutable {
       auto root = copy.rootFrame()->frameFormat();
       root.setTopMargin(top);
@@ -2906,7 +2907,8 @@ public:
       copy.rootFrame()->setFrameFormat(root);
       if (scaled) {
         copy.setDefaultFont(windowFont);
-        scaleLeaf(&copy, windowFactor);
+        copy.setProperty("guidanceBasePoints", base);
+        copy.setProperty("guidanceZoomFactor", windowFactor);
       } else if (hasCode) {
         copy.setProperty("guidanceZoomFactor", windowFactor);
         copy.setProperty("guidanceBasePoints", document()->property("guidanceBasePoints"));
@@ -2978,7 +2980,7 @@ public:
           if (!boundary && f.intProperty(BlockMeta::ChineseIndent))
             f.setTextIndent(Formatting::chineseIndentWidth(this, b));
           if (!boundary && f.hasProperty(LayoutMeta::BodyLeading)) {
-            int h = b.begin().atEnd() ? height(QTextCursor(b).blockCharFormat()) : 0;
+            int h = b.begin().atEnd() ? height(b.charFormat()) : 0;
             for (auto it = b.begin(); !it.atEnd(); ++it)
               h = qMax(h, height(it.fragment().charFormat()));
             f = Rendering::Render::lineGrid(f, h, f.doubleProperty(LayoutMeta::BodyLeading));
@@ -2998,7 +3000,7 @@ public:
     surface.styleWindow(std::move(style));
   }
   bool zoomReadWindow(const QFont &font, double factor) {
-    if (!surface.windowed() || !scaleLeaf)
+    if (!surface.windowed() || !bodyPoints)
       return false;
     // Changing the document default can invalidate the old anchor. Both
     // anchored positioning and recovery must project the new font and zoom.

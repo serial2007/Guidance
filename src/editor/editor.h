@@ -1074,125 +1074,17 @@ private:
     page->viewport()->update();
   }
   void applyDocumentZoom(double factor, QTextDocument *doc = nullptr) {
-    if (!doc)
-      doc = page->document();
-    if (!doc)
-      return;
+    if (!doc) doc = page->document();
+    if (!doc) return;
     factor = ZoomMeta::usableFactor(factor);
-    doc->setProperty("guidanceBasePoints", headingSize(0));
+    const double base = headingSize(0);
+    doc->setProperty("guidanceBasePoints", base);
     doc->setProperty("guidanceZoomFactor", factor);
-    const bool zoomed = qAbs(factor - 1.0) > 1e-6;
-    QList<Markdown::FormatChange> changes;
-    QList<QPair<int, QTextCharFormat>> blockFormats;
-    for (auto b = doc->begin(); b.isValid(); b = b.next()) {
-      for (auto it = b.begin(); !it.atEnd(); ++it) {
-        auto frag = it.fragment();
-        auto cf = frag.charFormat();
-        bool changed = false;
-        if (cf.isImageFormat() && FormulaMeta::isFormula(cf)) {
-          auto img = cf.toImageFormat();
-          if (cf.boolProperty(FontMeta::AutoSize))
-            FormulaMeta::setBaseFontSize(img, headingSize(b.blockFormat().headingLevel()), factor, true);
-          else
-            FormulaMeta::applyGeometry(img, factor);
-          cf = img;
-          changed = true;
-        } else if (cf.isImageFormat()) {
-          auto img = cf.toImageFormat();
-          const bool hasZoomW = img.hasProperty(ZoomMeta::ImageWidth);
-          const bool hasZoomH = img.hasProperty(ZoomMeta::ImageHeight);
-          double baseW = hasZoomW ? img.property(ZoomMeta::ImageWidth).toDouble()
-                                  : img.width();
-          double baseH = hasZoomH ? img.property(ZoomMeta::ImageHeight).toDouble()
-                                  : img.height();
-          if (zoomed) {
-            if (baseW > 0) {
-              img.setProperty(ZoomMeta::ImageWidth, baseW);
-              img.setWidth(baseW * factor);
-              changed = true;
-            }
-            if (baseH > 0) {
-              img.setProperty(ZoomMeta::ImageHeight, baseH);
-              img.setHeight(baseH * factor);
-              changed = true;
-            }
-          } else if (hasZoomW || hasZoomH) {
-            if (hasZoomW && baseW > 0)
-              img.setWidth(baseW);
-            if (hasZoomH && baseH > 0)
-              img.setHeight(baseH);
-            img.clearProperty(ZoomMeta::ImageWidth);
-            img.clearProperty(ZoomMeta::ImageHeight);
-            changed = true;
-          }
-          if (changed)
-            cf = img;
-        }
-        double basePoints = 0;
-        if (cf.boolProperty(FontMeta::AutoSize) && !cf.isImageFormat() && !cf.boolProperty(MonoMeta::Cjk)) {
-          const double points = headingSize(b.blockFormat().headingLevel()) * factor;
-          ZoomMeta::setDisplayPointSize(cf, points, factor, true);
-          changed = cf != frag.charFormat();
-        } else if (cf.hasProperty(ZoomMeta::PointSize)) {
-          basePoints = cf.property(ZoomMeta::PointSize).toDouble();
-          if (zoomed) {
-            cf.setFontPointSize(basePoints * factor);
-            changed = true;
-          } else {
-            if (basePoints > 0)
-              cf.setFontPointSize(basePoints);
-            else
-              cf.clearProperty(QTextFormat::FontPointSize);
-            cf.clearProperty(ZoomMeta::PointSize);
-            changed = true;
-          }
-        } else if (zoomed && cf.hasProperty(QTextFormat::FontPointSize) &&
-                   cf.fontPointSize() > 0) {
-          basePoints = cf.fontPointSize();
-          cf.setProperty(ZoomMeta::PointSize, basePoints);
-          cf.setFontPointSize(basePoints * factor);
-          changed = true;
-        }
-        if (changed)
-          changes.append({frag.position(), frag.position() + frag.length(), cf});
-      }
-    }
-    for (auto b = doc->begin(); b.isValid(); b = b.next()) {
-      QTextCursor bc(doc);
-      bc.setPosition(b.position());
-      auto bcf = bc.blockCharFormat();
-      bool changed = false;
-      if (bcf.boolProperty(FontMeta::AutoSize)) {
-        const double points = headingSize(b.blockFormat().headingLevel()) * factor;
-        ZoomMeta::setDisplayPointSize(bcf, points, factor, true);
-        changed = bcf != bc.blockCharFormat();
-      } else if (bcf.hasProperty(ZoomMeta::PointSize)) {
-        const double base = bcf.property(ZoomMeta::PointSize).toDouble();
-        if (zoomed) {
-          bcf.setFontPointSize(base * factor);
-        } else {
-          if (base > 0)
-            bcf.setFontPointSize(base);
-          else
-            bcf.clearProperty(QTextFormat::FontPointSize);
-          bcf.clearProperty(ZoomMeta::PointSize);
-        }
-        changed = true;
-      } else if (zoomed && bcf.hasProperty(QTextFormat::FontPointSize) &&
-                 bcf.fontPointSize() > 0) {
-        const double base = bcf.fontPointSize();
-        bcf.setProperty(ZoomMeta::PointSize, base);
-        bcf.setFontPointSize(base * factor);
-        changed = true;
-      }
-      if (changed)
-        blockFormats.append({b.position(), bcf});
-    }
-    if (changes.isEmpty() && blockFormats.isEmpty())
-      return;
+    const auto scaled = Rendering::Render::scaleFormats(*doc, base, factor);
+    if (scaled.runs.isEmpty() && scaled.markers.isEmpty()) return;
     QScopedValueRollback<bool> guard(loading, true);
     QScopedValueRollback<bool> layout(page->history.automatic, true);
-    Markdown::applyFormats(QTextCursor(doc), changes, blockFormats);
+    Markdown::applyFormats(QTextCursor(doc), scaled.runs, scaled.markers);
   }
   bool middleZoom(QWidget *view, QEvent *event) {
     const auto type = event->type();
@@ -1275,11 +1167,10 @@ private:
         dictionaryPanel->place(false);
     };
     restoreZoomAnchor();
-    // Publish the positioned frame before the settings backend can acquire
-    // an INI file lock. Flush only this window's posted paint, never input,
-    // timers or other documents. Persist every step, including pinch moves.
-    if (view->isVisible() && !view->viewport()->testAttribute(Qt::WA_WState_InPaintEvent))
-      QCoreApplication::sendPostedEvents(view->window(), QEvent::UpdateRequest);
+    // Geometry and hit testing already reflect this input. Let the
+    // backing store paint it in the regular update pass. Preferences stay
+    // in memory until shutdown, so no settings I/O needs a nested flush.
+    view->viewport()->update();
     preferences().setZoom(sourceActive, sourceActive ? sourceZoom : currentZoomFactor());
     QTimer::singleShot(0, this, restoreZoomAnchor);
   }
@@ -6662,10 +6553,7 @@ public:
         blockSummary.reset(page->document());
       return !blockSummary.any(Logical::Summary::NativeLayout);
     };
-    page->scaleLeaf = [this](QTextDocument *copy, double factor) {
-      Q_ASSERT(copy != page->document());
-      applyDocumentZoom(factor, copy);
-    };
+    page->bodyPoints = [this] { return headingSize(0); };
     page->restoreNativeZoom = [this] {
       auto scope = page->history.zoomScope();
       QScopedValueRollback<bool> guard(loading, true);

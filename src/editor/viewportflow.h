@@ -102,6 +102,7 @@ struct FlowStyle {
   std::function<void(QTextDocument &)> alignFormulas;
   std::function<void(BlockRange)> retainRows;
   int scrollLine = 0;
+  double basePoints = 0;
   std::function<quint64()> columnEpoch;
   bool fitImages = true, fitTables = true;
 };
@@ -208,12 +209,23 @@ class FlowLeaf final {
     QHash<const QTextList *, QTextList *> groups;
     bool objects = false, hasFormula = false;
     const auto last = doc->findBlockByNumber(blocks.end-1);
+    // A table is copied atomically with its frame markers. Otherwise
+    // resolve each format once, as the projected text is constructed.
+    bool scaleOnCopy = style.basePoints > 0;
+    if (scaleOnCopy) {
+      for (auto at = b; at.isValid() && at.blockNumber() < blocks.end; at = at.next()) {
+        if (doc->frameAt(at.position()) != doc->rootFrame()) {
+          scaleOnCopy = false;
+          break;
+        }
+      }
+    }
     BlockRange sample = blocks;
     int gridEnd = -1;
     for (int n = blocks.first; n < blocks.end; ++n, b = b.next()) {
       if (!b.isValid() || !b.isVisible()) return false;
-      if (n >= gridEnd) {
-        const auto *frame = QTextCursor(b).currentFrame();
+      if (!scaleOnCopy && n >= gridEnd) {
+        const auto *frame = doc->frameAt(b.position());
         if (frame != doc->rootFrame()) {
           const auto *table = qobject_cast<const QTextTable *>(frame);
           if (!table || !appendGrid(out, table, b, last, sample, gridEnd)) return false;
@@ -265,7 +277,10 @@ class FlowLeaf final {
       if (inGrid) continue;
       auto format = b.blockFormat();
       format.setObjectIndex(-1);
-      const auto initial = QTextCursor(b).blockCharFormat();
+      const auto inherited = style.basePoints * guidanceHeadingScale(format.headingLevel());
+      auto initial = b.charFormat();
+      if (scaleOnCopy)
+        initial = Render::scaledFormat(initial, inherited, style.factor, Render::Run::ParagraphMarker);
       if (n == blocks.first || n == gridEnd) {
         out.setBlockFormat(format);
         out.setBlockCharFormat(initial);
@@ -295,7 +310,8 @@ class FlowLeaf final {
         const auto cf = frag.charFormat();
         hasCode |= cf.fontFixedPitch();
         readings |= cf.hasProperty(Ruby::Reading);
-        out.insertText(frag.text(), cf);
+        out.insertText(frag.text(), scaleOnCopy
+            ? Render::scaledFormat(cf, inherited, style.factor, Render::Run::Text) : cf);
       }
     }
     if (paint.blockCount() != sample.end-sample.first) return false;
@@ -308,6 +324,10 @@ class FlowLeaf final {
     }
     if (readings)
       paint.setProperty("guidanceReadingDraft", doc->property("guidanceReadingDraft"));
+    if (style.basePoints > 0 && !scaleOnCopy) {
+      const auto scaled = Render::scaleFormats(paint, style.basePoints, style.factor);
+      Markdown::applyFormats(QTextCursor(&paint), scaled.runs, scaled.markers);
+    }
     if (style.prepare)
       style.prepare(paint, sample, hasCode, tabs);
     // Composition belongs to the live Qt layout. Copy it only to the
@@ -320,6 +340,7 @@ class FlowLeaf final {
                  "Viewpoint", "A projected row must preserve the logical UTF-16 range and spelling");
       if (readings)
         Ruby::space(row);
+      row.layout()->setCacheEnabled(true);
       auto *input = live.layout();
       if (input->preeditAreaText().isEmpty())
         continue;
@@ -498,7 +519,7 @@ public:
       });
     };
     if (block.begin().atEnd())
-      appendSize(0, 1, QTextCursor(block).blockCharFormat());
+      appendSize(0, 1, block.charFormat());
     for (auto it = block.begin(); !it.atEnd(); ++it) {
       const auto f = it.fragment();
       appendSize(f.position()-block.position(), f.length(), f.charFormat());
@@ -717,7 +738,8 @@ public:
   quint64 columnEpoch() const { return style.columnEpoch ? style.columnEpoch() : 0; }
   void invalidateMetrics() { restyle = true; }
   bool setStyle(FlowStyle next) {
-    restyle |= next.resolveSizes != style.resolveSizes || next.factor != style.factor || next.side != style.side || next.top != style.top ||
+    restyle |= next.resolveSizes != style.resolveSizes || next.basePoints != style.basePoints ||
+               next.factor != style.factor || next.side != style.side || next.top != style.top ||
                next.deviceRatio != style.deviceRatio || next.logicalDpi != style.logicalDpi ||
                next.fitImages != style.fitImages || next.fitTables != style.fitTables;
     // Only the final leaf includes the trailing page margin. A height-only

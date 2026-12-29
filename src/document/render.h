@@ -10,6 +10,14 @@
 #include <memory>
 #include <functional>
 
+constexpr double guidanceHeadingScale(int level) {
+  constexpr double scale[] = {2.0, 1.6, 1.35, 1.2, 1.1, 1.0};
+  return level > 0 ? scale[qMin(level, 6) - 1] : 1.0;
+}
+static_assert(guidanceHeadingScale(0) == 1 && guidanceHeadingScale(1) == 2 &&
+              guidanceHeadingScale(2) == 1.6 && guidanceHeadingScale(6) == 1 &&
+              guidanceHeadingScale(7) == guidanceHeadingScale(6));
+
 namespace Rendering {
 // An owning, implicitly shared value. Renderers receive no editor handle,
 // transaction, writable source reference or callback to publish changes.
@@ -48,6 +56,10 @@ public:
     std::function<void(const QRegion &)> repaint;
     int running = 0;
     qsizetype reserved = 0;
+    // A frame can afford one modest resample from decoded pixels. Count
+    // all source pixels read, including repeated occurrences of one file.
+    static constexpr qsizetype frameBudget = 8 * 1024 * 1024;
+    qsizetype remaining = frameBudget;
     static constexpr int jobs = 2;
     static constexpr qsizetype kib(qsizetype bytes) { return (bytes + 1023) / 1024; }
     static Result render(const QString &file, QSize target, QImage original, QByteArray bytes);
@@ -74,6 +86,7 @@ public:
                       bool *pending = nullptr);
     void revalidate(const QTextDocument &doc);
     template<class Visible> void retain(Visible visible) {
+      remaining = frameBudget;
       for (const auto &key : scaled.keys())
         if (!visible(key.first, key.second)) scaled.remove(key);
       for (const auto &source : std::as_const(sources))
@@ -106,6 +119,85 @@ public:
   using SourceAccess::ReadOnly<QString>::read;
 
   // Operate on copies. Authored properties remain separate from view overrides.
+  // Sizes are resolved from authored values, independently of the
+  // previous view. Both a copied run and an existing document use this
+  // transformation. Block character defaults carry no inline object.
+  enum class Run { Text, ParagraphMarker };
+  static QTextCharFormat scaledFormat(QTextCharFormat f, double inherited, double factor, Run kind) {
+    const bool block = kind == Run::ParagraphMarker;
+    const bool zoomed = qAbs(factor - 1.) > 1e-6;
+    if (!block && f.isImageFormat()) {
+      auto image = f.toImageFormat();
+      if (FormulaMeta::isFormula(f)) {
+        if (f.boolProperty(FontMeta::AutoSize))
+          FormulaMeta::setBaseFontSize(image, inherited, factor, true);
+        else
+          FormulaMeta::applyGeometry(image, factor);
+      } else {
+        const auto width = ZoomMeta::baseImageWidth(f), height = ZoomMeta::baseImageHeight(f);
+        if (zoomed) {
+          if (width > 0) {
+            image.setProperty(ZoomMeta::ImageWidth, width);
+            image.setWidth(width * factor);
+          }
+          if (height > 0) {
+            image.setProperty(ZoomMeta::ImageHeight, height);
+            image.setHeight(height * factor);
+          }
+        } else {
+          if (width > 0 && f.hasProperty(ZoomMeta::ImageWidth)) image.setWidth(width);
+          if (height > 0 && f.hasProperty(ZoomMeta::ImageHeight)) image.setHeight(height);
+          image.clearProperty(ZoomMeta::ImageWidth);
+          image.clearProperty(ZoomMeta::ImageHeight);
+        }
+      }
+      f = image;
+    }
+    if (f.boolProperty(FontMeta::AutoSize) &&
+        (block || (!f.isImageFormat() && !f.boolProperty(MonoMeta::Cjk)))) {
+      ZoomMeta::setDisplayPointSize(f, inherited * factor, factor, true);
+    } else if (f.hasProperty(ZoomMeta::PointSize)) {
+      const auto points = f.doubleProperty(ZoomMeta::PointSize);
+      if (zoomed) {
+        f.setFontPointSize(points * factor);
+      } else {
+        if (points > 0) f.setFontPointSize(points);
+        else f.clearProperty(QTextFormat::FontPointSize);
+        f.clearProperty(ZoomMeta::PointSize);
+      }
+    } else if (zoomed && f.fontPointSize() > 0) {
+      const auto points = f.fontPointSize();
+      f.setProperty(ZoomMeta::PointSize, points);
+      f.setFontPointSize(points * factor);
+    }
+    return f;
+  }
+
+  struct ScaledFormats {
+    QList<Markdown::FormatChange> runs;
+    QList<QPair<int, QTextCharFormat>> markers;
+  };
+
+  // Existing native layouts and copied table fragments already have
+  // their text. Describe the differences, leaving application to the host.
+  static ScaledFormats scaleFormats(const QTextDocument &doc, double base, double factor) {
+    ScaledFormats changes;
+    for (auto b = doc.begin(); b.isValid(); b = b.next()) {
+      const auto inherited = base * guidanceHeadingScale(b.blockFormat().headingLevel());
+      const auto before = b.charFormat();
+      const auto after = scaledFormat(before, inherited, factor, Run::ParagraphMarker);
+      if (after != before) changes.markers.append({b.position(), after});
+      for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const auto frag = it.fragment();
+        const auto original = frag.charFormat();
+        const auto format = scaledFormat(original, inherited, factor, Run::Text);
+        if (format != original)
+          changes.runs.append({frag.position(), frag.position() + frag.length(), format});
+      }
+    }
+    return changes;
+  }
+
   static QTextBlockFormat aligned(QTextBlockFormat view, Prose::Style::Alignment rule) {
     if (rule == Prose::Style::Alignment::Justify) {
       view.setProperty(LayoutMeta::ViewAlignment, 0);

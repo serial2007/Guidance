@@ -6,6 +6,11 @@ static void configureFontRendering() {
   // Keep the same weight across zoom levels for families without a bold face.
   if (!qEnvironmentVariableIsSet("QT_NO_SYNTHESIZED_BOLD_LIMIT"))
     qputenv("QT_NO_SYNTHESIZED_BOLD_LIMIT", "1");
+  // Avoid switching common enlarged text to per-paint outline fills.
+  // This is a physical glyph limit, independent of zoom, screen and font.
+  // Leave very large glyphs as outlines and respect platform overrides.
+  if (!qEnvironmentVariableIsSet("QT_MAX_CACHED_GLYPH_SIZE"))
+    qputenv("QT_MAX_CACHED_GLYPH_SIZE", "128");
 #endif
 }
 
