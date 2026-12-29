@@ -384,6 +384,68 @@ static void retainedFrames(QApplication &app) {
         "reflow must not overwrite either held projection");
 }
 
+static void publicationEdits() {
+  enum class Change { Insert, Erase, Replace, Undo, Redo };
+  for (bool observed : {false,true}) for (auto change :
+        {Change::Insert,Change::Erase,Change::Replace,Change::Undo,Change::Redo}) {
+    QTextDocument doc;
+    const auto initial = QStringLiteral("before\nunchanged\nafter\n").repeated(120);
+    doc.setPlainText(initial);
+    auto *layout = new Rendering::ViewportLayout(&doc);
+    doc.setDocumentLayout(layout);
+    if (observed)
+      QObject::connect(&doc,&QTextDocument::contentsChange,layout,
+          [layout](int pos, int, int added) { layout->noteChange(pos,added); });
+    const QSize size(560,320);
+    check(layout->seek(size,0), "bind before editing during a publication");
+    auto expected = initial;
+    int delivered = 0;
+    QObject::connect(layout,&QAbstractTextDocumentLayout::documentSizeChanged,&doc,[&] {
+      if (delivered) return;
+      ++delivered;
+      QTextCursor c(&doc);
+      c.setPosition(3);
+      c.insertText(QStringLiteral("new\nrow"));
+      c.setPosition(0);
+      c.insertText(QStringLiteral("prefix\n"));
+      expected.insert(3,QStringLiteral("new\nrow")).prepend(QStringLiteral("prefix\n"));
+      if (change == Change::Insert) return;
+      const auto inserted = expected;
+      c.setPosition(2);
+      c.setPosition(29,QTextCursor::KeepAnchor);
+      c.beginEditBlock();
+      c.removeSelectedText();
+      expected.remove(2,27);
+      if (change != Change::Erase) {
+        c.insertText(QStringLiteral("multi\nline\n"));
+        expected.insert(2,QStringLiteral("multi\nline\n"));
+      }
+      c.endEditBlock();
+      if (change == Change::Undo || change == Change::Redo) {
+        doc.undo();
+        if (change == Change::Redo) doc.redo();
+        else expected = inserted;
+      }
+    });
+    const QSize changed(460,320);
+    const bool placed = layout->seek(changed,0);
+    check(delivered && doc.toRawText().replace(QChar::ParagraphSeparator,'\n')==expected,
+          "edit entered through the size callback");
+    check(placed && layout->current() && !layout->pendingEdit(),
+          "size callback edits must leave a usable projection");
+    for (auto b=doc.begin(); b.isValid() && layout->blocks().contains(b.blockNumber()); b=b.next()) {
+      const auto *shaped = b.layout();
+      check(shaped->lineCount()>0, "post-callback layout has at least one line");
+      const auto lastLine = shaped->lineAt(shaped->lineCount()-1);
+      check(lastLine.isValid() && lastLine.textStart()+lastLine.textLength()==b.length()-1,
+            "shaped row must belong to the post-callback text");
+    }
+    const auto last = doc.lastBlock();
+    check(layout->pin(changed,last.position(),110) && layout->blocks().contains(last.blockNumber()),
+          "the suffix rank must include every edit made during publication");
+  }
+}
+
 static void independentLayout(QApplication &app) {
   QTextEdit edit;
   edit.resize(640, 430);
@@ -737,6 +799,7 @@ int run(int argc, char **argv) {
   structuralChanges();
   boundedRuns();
   boundedTable();
+  publicationEdits();
   independentLayout(app);
   retainedFrames(app);
   readingFrames(app);

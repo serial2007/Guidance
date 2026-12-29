@@ -105,7 +105,7 @@ Definition retry (s:Buffer) (value:Pixel) (wrote:bool) :=
          (if wrote then value else pixel s) true (orb wrote (ghostWritten s)).
 Record Attempt := attempt {
   owner:nat; entering:Observation; during:Observation;
-  leaving:Observation; clip:Region; torn:Pixel
+  leaving:Observation; clip:Region; partialWrites:Region; torn:Pixel
 }.
 Definition phases e :=
   inspected (owner e) (entering e) (during e) (leaving e).
@@ -113,7 +113,7 @@ Definition renderStep p s e :=
   match phases e with
   | (FrameProgram.Body::Overlay::[]) => finish p s (clip e)
   | [Refresh] => retry s (torn e) false
-  | _ => retry s (torn e) (coversPixel (clip e) p)
+  | _ => retry s (torn e) (andb (coversPixel (clip e) p) (coversPixel (partialWrites e) p))
   end.
 Theorem owes_refresh e :
   phases e<>(FrameProgram.Body::Overlay::[]) ->
@@ -127,6 +127,16 @@ Theorem interrupted_keeps_debt p s e :
 Proof.
   intro H. unfold renderStep. destruct (owes_refresh e H) as [A|[A|A]]; now rewrite A.
 Qed.
+Theorem interrupted_writes p s e :
+  phases e<>(FrameProgram.Body::Overlay::[]) ->
+  ghostWritten s=false -> ghostWritten (renderStep p s e)=true ->
+  coversPixel (clip e) p=true /\ coversPixel (partialWrites e) p=true.
+Proof.
+  intros H N. unfold renderStep. destruct (owes_refresh e H) as [A|[A|A]];
+    rewrite A; cbn [retry ghostWritten];rewrite N;
+    destruct (coversPixel (clip e) p),(coversPixel (partialWrites e) p);intuition discriminate.
+Qed.
+Print Assumptions interrupted_writes.
 
 Definition stepLaw broken p s t :=
   reads t=reads s /\ accurate broken p t /\
@@ -196,7 +206,7 @@ Qed.
    whose underlying content and all intermediate draws stayed current. *)
 Definition stable id region :=
   let sample:=query (Some id) true (Some id) in
-  attempt id sample sample sample region [].
+  attempt id sample sample sample region Damage.Empty [].
 Lemma stable_result p s id region :
   renderStep p s (stable id region)=finish p s region.
 Proof.

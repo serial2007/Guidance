@@ -39,6 +39,7 @@ python3 -B formal/scope.py
 | 乱序回调 | [Schedule.v](Schedule.v) 的 order_independent、reopen_after_callbacks | 同一不可变请求可以重复送达、延迟或扩大绘制范围。只有版本匹配的事件能确认覆盖。最终稳定需要当前版本的必要任务实际送达 |
 | 图片与位置 | [PixelCache.v](PixelCache.v) 的 arbitrary_replies、published_reduction、only_pruned、exact_release | 针对任意像素载荷，按文件、位置、实例和目标尺寸分别检查。新尺寸可暂时沿用同一资源的预览。旧请求不能覆盖当前位置，测量中断时不能执行任何计划中的淘汰 |
 | 可重入绘制 | [FrameLifetime.v](FrameLifetime.v) 的 publication_exact、normal_order、arbitrary_passes、converges | 区分帧的分配身份和编辑的逻辑版本。正文和叠加层都可能被中断。部分绘制可以留下任意值，后续成功绘制须覆盖尚未完成的位置。在此前提下证明稳定结果和实际写入覆盖 |
+| 发布过程中又编辑 | [Deferred.v](Deferred.v) 的 restored_window、notice_bounds 和 [EditingDuringPaint.v](EditingDuringPaint.v) 的 direct_sequence | 从原始选区和任意替换串重新计算修改范围。下一次输入可依据刚得到的文档决定。证明累计失效区间涵盖改变的物理行，在任意两次输入之间允许插入任意有限次绘制尝试。固定显示条件下，完成欠缺的绘制后结果与独立参考画面相同 |
 | 一次编辑与任意序列 | [DirectUpdate.v](DirectUpdate.v) 的 issue_refines、direct_edit、published_edit、all_direct_updates | 由原生替换程序细化字符串规约。左侧从旧缓存和实际增量操作推导，右侧由新状态独立生成参考画面。对每个位置和任意输入序列归纳 |
 | 参数化的函数调用 | [Functions.v](Functions.v) 的 call_law、arbitrary_function、every_result、commit_observable | 任意类型的实参可决定多次读取、分支、输入和异步投递。对任意执行前缀追踪屏幕上任意一点尚欠的重绘和已完成的写入。直接上屏的正向结论同时覆盖插入值、原光标和输入属性、撤销重做及重绘 |
 | 保存和重开 | [EditRender.v](EditRender.v)、[DirectUpdate.v](DirectUpdate.v) 的 reread_corollary | 源码按任意物理片段划分、读取、再合并，字符串不变。临时输入结束后，与从新建编辑状态起算的画面比较 |
@@ -63,6 +64,7 @@ python3 -B formal/scope.py
 - [clipboard.py](clipboard.py) 核对 WritingPage::selectionPlainText 中源码分支的取值范围、分隔符追加和 EditorInput::sourceMime 中的文本格式，提取 selectionMime 在富文本导出前的分派。假定 Qt 交付同一份只读文档的连续文字单元。外部接收程序、系统剪贴板、非标量字符的 UTF-8 表示和混合对象的富文本导出未由此定理覆盖。
 - [viewport.py](viewport.py) 从 ViewportLayout::install 中提取可比较条件、行框相等条件、有界更新条件和传给区域合并的两个实参。检查实际向外扩展和向外取整的调用形状。未解释的函数语句不能算作已证明。
 - [frames.py](frames.py) 读取 Viewpoint 的准备、验证、发布与绘制分支，以及 Render::Images 的绑定、可见性遍历与异步回调。核对绑定令牌、提取条件、两次可见性检查之间的回调顺序、原图与缩略图写入位置、失效后的重新请求。图片结果由所属线程一次性交付，假定弱引用区分不同所有权组。外部文件的版本依据大小、修改时间和元数据变更时间判断，三者不变的外部替换无法据此区分。单个位置的投影把资源编号和绑定编号当作不可变身份，未证明解码器、实际引用计数与全局缓存遍历之间的完整对应。
+- [deferred.py](deferred.py) 从 ViewportLayout::Unchanged 提取未动前缀、后缀和待更新长度，核对 documentChanged 收集通知、present 消费范围和重新定位的次序。重入时保留的两段取各次长度的较小值。它们之间的范围用于更新布局索引，不改变写入授权。任意源码输入的连接定理按逻辑字符串的坐标计算通知。富文本界面产生的 Qt 通知到源码范围的转换、视口树中表格分组的重新划分仍有独立的证明义务。
 - [IndexedRows.v](IndexedRows.v) 用每类裸闭符的宽度最大值计算前瞻，与参考解析器按序扫描后文的结果比较。证明可复用词法单元的条件、入口围栏何时保留原位置、何时允许共享出口以及相对位置的换算。这里的 maxima 定义给出子树摘要的数学含义，不能把它按列表递归计算的开销算成常数。
 
 ## 从源码字符串到围栏配对

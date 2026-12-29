@@ -31,6 +31,7 @@ if __package__:
     from .clipboard import extract_clipboard
     from .viewport import extract_install
     from .frames import extract_frames
+    from .deferred import extract_deferred
 else:
     from publication import extract_publication, extract_clock
     from anchors import extract_anchors
@@ -50,6 +51,7 @@ else:
     from clipboard import extract_clipboard
     from viewport import extract_install
     from frames import extract_frames
+    from deferred import extract_deferred
 
 ROOT = Path(__file__).resolve().parents[1]
 KERNEL = ROOT / "src/document/editkernel.h"
@@ -165,6 +167,7 @@ def main():
             "ClockProgram": lambda: extract_clock(edit),
             "Kernel": lambda: extract() + extract_install(),
             "FrameProgram": extract_frames,
+            "DeferredProgram": extract_deferred,
             "Transfer": extract_transfer,
             "Notice": extract_restriction,
             "Anchor": extract_anchors,

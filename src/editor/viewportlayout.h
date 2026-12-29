@@ -111,6 +111,23 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
   }
   int pendingRevision = -1, pendingPos = 0, pendingAdded = 0;
   bool pendingGeometry = false;
+  // A size or repaint notification can synchronously edit the document
+  // while a projection is being installed. The two untouched edges stay
+  // in their own coordinates, even across consecutive insertions/deletions.
+  // Only Render consumes this span. It grants no right to write the source.
+  struct Unchanged {
+    int front, back;
+    static constexpr Unchanged observed(int units, int pos, int added) {
+      const int first = int(EditKernel::noticeUnits(units, pos));
+      const int remaining = units - first;
+      return {first, remaining - int(EditKernel::noticeUnits(remaining, added))};
+    }
+    constexpr Unchanged common(Unchanged other) const {
+      return {int(EditKernel::lowerEdge(front, other.front)), int(EditKernel::lowerEdge(back, other.back))};
+    }
+    constexpr int affected(int units) const { return units - front - back; }
+  };
+  std::optional<Unchanged> deferred;
   // Only a completed document edit can advance this fence. Flow::bind may
   // observe a revision in the middle of a native edit block, so its own
   // revision is NOT authority to clear Qt's pending document changes.
@@ -293,6 +310,7 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     if (decoration >= 0 && pendingRevision < 0 && !localEdit && flow.current() &&
         settledRevision == document()->revision() && settledUnits == document()->characterCount())
       document()->markContentsDirty(decoration, 1);
+    if (deferred) return false;
     offset = scroll;
     const auto previous = documentSize();
     width = nextWidth;
@@ -320,6 +338,7 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     ready = true;
     if (documentSize() != previous)
       emit documentSizeChanged(documentSize());
+    if (deferred) return false;
     if (RenderKernel::localDamage(partial,damage.isValid(),previous.width()==width))
       emit update(QRectF(0, offset+damage.top()-4, width, damage.height()+8).toAlignedRect());
     else
@@ -339,6 +358,26 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     if (publishing || size.isEmpty())
       return false;
     QScopedValueRollback<bool> guard(publishing, true);
+    bool ok = project(size, prepare, requestedScroll);
+    // Never replay a navigation request or recurse into an active layout.
+    // Finish each pending splice before binding the next viewport. The
+    // interrupted publication may have already partially changed the screen.
+    while (deferred) {
+      const auto edges = *std::exchange(deferred, std::nullopt);
+      const int added = edges.affected(document()->characterCount()-1);
+      ready = false;
+      discardChangedLines(edges.front, added);
+      rebaseAnchor(edges.front, added);
+      release();
+      if (!flow.changed(edges.front, added)) return false;
+      ok = project(size, [&](Band band) {
+        if (offset && anchor.offset >= 0) return flow.cover(anchor.offset, anchorY, band);
+        return flow.seek(offset-flow.margin(), band);
+      }, offset);
+    }
+    return ok;
+  }
+  template<class Prepare> bool project(QSize size, Prepare prepare, int requestedScroll) {
     ++generation;
     const auto previous = size == viewport && current() ? flow.publishedFrame() : 0;
     ready = false;
@@ -373,8 +412,21 @@ protected:
     QAbstractTextDocumentLayout::resizeInlineObject(item, pos, format);
   }
   void documentChanged(int position, int, int added) override {
-    if (publishing)
+    if (publishing) {
+      // setFormats/markContentsDirty also arrive here. Only an outstanding
+      // change or a different document revision can invalidate the index.
+      if (flow.bound() && (!flow.current() || pendingRevision == document()->revision())) {
+        if (pendingRevision == document()->revision()) {
+          position = pendingPos;
+          added = pendingAdded;
+        }
+        pendingRevision = -1;
+        const auto change = Unchanged::observed(document()->characterCount()-1, position, added);
+        deferred = deferred ? deferred->common(change) : change;
+        ready = false;
+      }
       return;
+    }
     // Preedit and changes to layout defaults can both leave the text
     // untouched. Keep Qt's composition until inputMethodEvent finishes.
     if (ready && flow.current() && pendingRevision != document()->revision()) {
@@ -422,7 +474,7 @@ public:
     // Installing a layout announces the entire existing document before
     // the very first bind. It has no previous index or glyphs to invalidate.
     if (!flow.bound()) return;
-    discardChangedLines(pos, added);
+    if (!publishing) discardChangedLines(pos, added);
     pendingGeometry = geometry;
     pendingRevision = document()->revision();
     pendingPos = pos;
