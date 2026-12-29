@@ -11,73 +11,49 @@
 
 namespace Logical {
 namespace SemanticDetail {
-// Positive widths denote backticks, negative widths tildes. An incoming
-// fence that survives a subtree keeps its original opener (rank -1).
+// Positive widths denote backticks, negative widths tildes.
 struct Path {
   int marker = 0, opener = -1;
-  constexpr int slot() const {
-    return marker == 0 ? 0 : (qAbs(marker)-3)*2 + (marker < 0 ? 2 : 1);
-  }
+  static constexpr int Unknown = -2;
+  constexpr bool known() const { return opener != Unknown; }
+};
+struct Transitions {
+  // Lexical entry state is a separate question from finding a partner
+  // for an operator. Cache the reachable transitions of this subtree,
+  // never a vector proportional to the number of distinct fence widths.
+  // The index belongs to one editor thread after its initial construction.
+  struct Exit { int input = 0; Path result; };
+  Path idle{0,Path::Unknown};
+  Path leading[2]{{0,Path::Unknown},{0,Path::Unknown}};
+  std::array<Exit,2> active{};
 };
 struct Lines {
   QString storage;
   quint64 id = 0;
   int offset = 0;
-  int rows = 0, units = 0, blanks = 0, nonSpace = 0;
-  int ticks = 0, tildes = 0;
+  int units = 0, blanks = 0, nonSpace = 0;
   bool specialSeparators = false;
-  // A subtree is a transfer function on the incoming fence. Keep the
-  // common widths inline. A wider incoming fence first closes at a
-  // prefix maximum of matching bare markers. All widths between two
-  // such maxima share one exit. Never replay the intervening fences.
-  struct Cut { int width; Path exit; };
-  using Wide = std::array<QVector<Cut>, 2>;
-  std::shared_ptr<const Wide> wide;
-  std::array<Path,5> paths{{{}, {3}, {-3}, {4}, {-4}}};
-  Path advance(Path incoming, int first) const {
-    Path exit;
-    if (qAbs(incoming.marker) <= 4) {
-      exit = paths[incoming.slot()];
-    } else {
-      if (!closes(incoming.marker)) return incoming;
-      const auto &cuts = (*wide)[incoming.marker < 0];
-      const auto hit = std::lower_bound(cuts.begin(), cuts.end(), qAbs(incoming.marker),
-                                        [](const Cut &cut, int width) { return cut.width < width; });
-      Q_ASSERT(hit != cuts.end());
-      exit = hit->exit;
-    }
-    if (exit.opener >= 0) return {exit.marker, first+exit.opener};
-    return exit.marker ? incoming : Path{};
+  int marker = 0;  // Marker of a single row. For an aggregate, zero iff marker-free.
+  std::array<int,2> widest{}, firstBare{};
+  bool closes(int incoming) const {
+    return incoming && EditKernel::closerHere(widest[incoming<0],qAbs(incoming));
   }
-  bool closes(int marker) const { return marker > 0 ? ticks >= marker : tildes >= -marker; }
+  Path consume(Path incoming, int row) const {
+    if (!incoming.marker) return marker ? Path{marker,row} : Path{};
+    return closes(incoming.marker) ? Path{} : incoming;
+  }
   Lines operator+(const Lines &b) const {
     Lines out;
-    out.rows = rows+b.rows;
     out.units = units+b.units;
     out.blanks = blanks+b.blanks;
     out.nonSpace = nonSpace+b.nonSpace;
     out.specialSeparators = specialSeparators || b.specialSeparators;
-    out.ticks = qMax(ticks,b.ticks);
-    out.tildes = qMax(tildes,b.tildes);
-    for (int i = 0; i < int(paths.size()); ++i)
-      out.paths[i] = b.advance(paths[i], rows);
-    if (wide || b.wide) {
-      auto joined = std::make_shared<Wide>();
-      for (int i = 0; i < 2; ++i) {
-        auto &cuts = (*joined)[i];
-        if (wide)
-          for (const auto &cut : (*wide)[i])
-            cuts.append(Cut{cut.width, b.advance(cut.exit, rows)});
-        if (!b.wide) continue;
-        const int previous = i ? tildes : ticks;
-        for (auto cut : (*b.wide)[i]) {
-          if (cut.width <= previous) continue;
-          if (cut.exit.opener >= 0) cut.exit.opener += rows;
-          cuts.append(cut);
-        }
-      }
-      out.wide = std::move(joined);
+    out.marker = marker ? marker : b.marker;
+    for (int i=0; i<2; ++i) {
+      out.widest[i] = int(EditKernel::longestCloser(widest[i],b.widest[i]));
+      out.firstBare[i] = firstBare[i] ? firstBare[i] : b.firstBare[i];
     }
+    // Pull invalidates only this node. Its children retain their exits.
     return out;
   }
   QStringView view() const { return QStringView(storage).sliced(offset, units-1); }
@@ -97,23 +73,15 @@ struct Lines {
     }
     const auto fence = RawCode::FenceBoundary::read(s);
     if (!fence.marker) return;
-    paths[0] = {fence.marker, 0};
-    if (!fence.bare) return;
-    (fence.marker > 0 ? ticks : tildes) = qAbs(fence.marker);
-    if (qAbs(fence.marker) > 4) {
-      auto cuts = std::make_shared<Wide>();
-      (*cuts)[fence.marker < 0].append(Cut{qAbs(fence.marker), {}});
-      wide = std::move(cuts);
-    }
-    for (int i = 1; i < int(paths.size()); ++i)
-      if (closes(paths[i].marker)) paths[i] = {};
+    marker = fence.marker;
+    if (fence.bare) firstBare[marker<0] = widest[marker<0] = qAbs(marker);
   }
 };
 } // namespace SemanticDetail
 
 // A private draft index over LF-normalized UTF-16 text. It grants no
 // authority over a Document. Views refer to storage owned by the rows.
-class SemanticLines final : private RankTree<SemanticDetail::Lines> {
+class SemanticLines final : private RankTree<SemanticDetail::Lines, SemanticDetail::Transitions> {
   using Lines = SemanticDetail::Lines;
   quint64 serial = 0;
   static int units(const Tree &t) { return t ? t->total.units : 0; }
@@ -137,7 +105,6 @@ class SemanticLines final : private RankTree<SemanticDetail::Lines> {
       item.storage = owned;
       item.id = ++serial;
       item.offset = from;
-      item.rows = 1;
       item.units = ends[row++]-from+1; // Includes a virtual LF on the last row.
       item.classify();
       return item;
@@ -163,6 +130,51 @@ class SemanticLines final : private RankTree<SemanticDetail::Lines> {
     append(t->right, first-i-1, end-i-1, out);
   }
   using Path = SemanticDetail::Path;
+  // A consumed incoming marker cannot influence the exit opener. Store
+  // ranks relative to this subtree so insertion before it needs no edits.
+  // See relative_exit and empty_entry in formal/IndexedRows.v.
+  static Path advance(const Tree &t, Path in, int first, int &visited) {
+    if (!t) return in;
+    ++visited;
+    const auto &s=t->total;
+    if (!s.marker || (in.marker && !s.closes(in.marker))) return in;
+    const int kind = in.marker < 0;
+    // All widths that consume the first bare marker share one exit.
+    // A later hit is keyed by exact width (first_exit in IndexedRows.v).
+    const bool later = qAbs(in.marker) > s.firstBare[kind];
+    auto &exit = t->memo.active[kind];
+    auto &cached = later ? exit.result : in.marker ? t->memo.leading[kind] : t->memo.idle;
+    if (later ? exit.input == in.marker : cached.known()) {
+      auto out = cached;
+      if (out.opener>=0) out.opener+=first;
+      return out;
+    }
+    const int row=first+count(t->left);
+    const auto before=advance(t->left,in,first,visited);
+    const auto next=t->value.consume(before,row);
+    const auto out=advance(t->right,next,row+1,visited);
+    Path relative=out;
+    if (relative.opener>=0) relative.opener-=first;
+    cached = relative;
+    if (later) exit.input = in.marker;
+    return out;
+  }
+  // Prime both parities while constructing a fresh run. An earlier
+  // opener may turn every later opener into a closer in one edit.
+  static void prepare(const Tree &t) {
+    if (!t || !t->total.marker) return;
+    prepare(t->left);
+    prepare(t->right);
+    int visited = 0;
+    advance(t,{},0,visited);
+    for (int i=0; i<2; ++i) {
+      const int width=t->total.firstBare[i];
+      if (width) {
+        visited = 0;
+        advance(t,{i ? -width : width},0,visited);
+      }
+    }
+  }
   Path prefixState(int end, int &visited) const {
     Path state;
     int first = 0;
@@ -173,11 +185,8 @@ class SemanticLines final : private RankTree<SemanticDetail::Lines> {
         node = node->left.get();
         continue;
       }
-      if (node->left) {
-        ++visited;
-        state = node->left->total.advance(state, first);
-      }
-      state = node->value.advance(state, row);
+      state = advance(node->left, state, first, visited);
+      state = node->value.consume(state, row);
       first = row+1;
       node = node->right.get();
     }
@@ -191,17 +200,6 @@ class SemanticLines final : private RankTree<SemanticDetail::Lines> {
     if (row >= first && row < end) visit(row, t->value);
     slice(t->right, row+1, first, end, visit);
   }
-  static int close(const Tree &t, int from, int marker) {
-    if (!t || from >= t->size || !t->total.closes(marker)) return -1;
-    const int i = count(t->left);
-    if (from <= i) {
-      const int left = close(t->left, from, marker);
-      if (left >= 0) return left;
-      if (t->value.closes(marker)) return i;
-    }
-    const int right = close(t->right, from-i-1, marker);
-    return right < 0 ? -1 : i+1+right;
-  }
 public:
   struct Fence {
     int opener = -1;
@@ -213,6 +211,7 @@ public:
   void reset(const QString &text) {
     Q_ASSERT(text.size() < std::numeric_limits<int>::max());
     tree = build(text);
+    prepare(tree);
   }
   int rows() const { return count(tree); }
   int nonSpace(int first, int end) const { return query(tree, first, end).nonSpace; }
@@ -306,7 +305,9 @@ public:
   int nextClose(int from, Fence state) const {
     if (!state.active() || state.width < 3 || (state.marker != u'`' && state.marker != u'~')) return rows();
     if (state.opener >= rows()) return rows();
-    const int hit = close(tree, qMax(from,state.opener+1), state.marker == u'`' ? state.width : -state.width);
+    const int marker = state.marker == u'`' ? state.width : -state.width;
+    const int hit = firstMatching(tree,0,qMax(from,state.opener+1),
+                                  [marker](const Lines &s) { return s.closes(marker); });
     return hit < 0 ? rows() : hit;
   }
   static Fence describe(Path path) {
@@ -338,7 +339,7 @@ public:
     quint64 owner = state.marker ? id(state.opener) : 0;
     result.rows.reserve(end-first);
     auto visit = [&](int i, const Lines &value) {
-      const auto next = value.advance(state, i);
+      const auto next = value.consume(state, i);
       const auto role = state.marker ? (next.marker ? Role::Code : Role::Close)
                                      : (next.marker ? Role::Open : Role::Prose);
       if (role == Role::Open) owner = value.id;
@@ -410,11 +411,14 @@ public:
       if (!keepLast) part += b.mid(y);
       replacement = build(part);
     }
+    if (stop-start == 1 && count(replacement) == 1)
+      return modify(tree, start, replacement->value);
+    prepare(replacement);
     auto left = split(std::move(tree), start);
     auto right = split(std::move(left.second), stop-start);
     tree = join(join(std::move(left.first), std::move(replacement)), std::move(right.second));
     return true;
   }
 };
-static_assert(!std::is_convertible_v<SemanticLines *, RankTree<SemanticDetail::Lines> *>);
+static_assert(!std::is_convertible_v<SemanticLines *, RankTree<SemanticDetail::Lines, SemanticDetail::Transitions> *>);
 } // namespace Logical

@@ -256,10 +256,10 @@ private:
   bool matches() const {
     return (body || source) && bound && bound == document() && revision == bound->revision() &&
            boundLayout && boundLayout == bound->documentLayout() && bound->isLayoutEnabled() &&
-           boundViewport == area().viewport() && metrics == LayoutMetrics::of(bound) &&
-           pageSize == bound->pageSize() && size == boundViewport->size() &&
-           dpr == boundViewport->devicePixelRatioF() &&
-           zoom == ZoomMeta::factor(bound);
+           boundViewport == area().viewport() &&
+           RenderKernel::sameGeometry(metrics == LayoutMetrics::of(bound), pageSize == bound->pageSize(),
+                                      size == boundViewport->size(), dpr == boundViewport->devicePixelRatioF(),
+                                      zoom == ZoomMeta::factor(bound));
   }
   void synchronize() {
     const auto *doc = document();
@@ -1244,9 +1244,10 @@ private:
     if (!matches() || frame.offset != offset()) return false;
     const auto c = cursor();
     const auto *layout = readLayout();
-    return frame.selection.anchor == c.anchor() && frame.selection.focus == c.position() &&
-           (!layout || (layout->current() && !layout->updating() && layout->scroll() == frame.offset.y() &&
-                        frame.data->geometry == layout->frameGeneration()));
+    const bool selection = frame.selection.anchor == c.anchor() && frame.selection.focus == c.position();
+    return RenderKernel::sameView(selection, layout != nullptr, layout &&
+        RenderKernel::projected(layout->current(),layout->updating(),layout->scroll()==frame.offset.y(),
+                                frame.data->geometry==layout->frameGeneration()));
   }
 public:
   bool current(const Frame &frame) const {
@@ -1578,7 +1579,11 @@ public:
         const auto top = row->origin.y() + line.y();
         return top <= frame.clip().bottom() && top + line.height() >= frame.clip().top();
       });
-      resident.emplace(frame);
+      // The visibility callback above can ask Qt for line geometry and
+      // re-enter layout. Never overwrite a newer frame on return.
+      const bool unchanged = matches(frame);
+      if (RenderKernel::deliver(bound == document(),ticket == serial,!resident.has_value(),unchanged))
+        resident.emplace(frame);
     }
     return frame;
   }

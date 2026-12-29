@@ -136,6 +136,7 @@ void Rendering::Render::Images::revalidate(const QTextDocument &doc) {
   for (const auto &source : std::as_const(sources)) {
     for (const auto &key : std::as_const(source->locations)) rows.insert(key.first);
     source->locations.clear();
+    source->wanted = {};
   }
   for (int number : std::as_const(rows)) {
     const auto block = doc.findBlockByNumber(number);
@@ -213,32 +214,39 @@ void Rendering::Render::Images::request(const QString &file, const std::shared_p
                                         const QByteArray &bytes, qsizetype cost) {
   if (source->busy || running >= jobs) return;
   source->busy = true;
+  source->pendingSlot = key;
+  source->wanted = target;
   ++running;
   reserved += cost;
   if (!receiver) receiver = std::make_unique<QObject>();
   auto *watch = new QFutureWatcher<Result>(receiver.get());
   std::weak_ptr<Source> ticket = source;
   QObject::connect(watch, &QFutureWatcher<Result>::finished, receiver.get(),
-      [this, watch, file, key, ticket, cost] {
+      [this, watch, file, key, target, ticket, cost] {
     --running;
     reserved -= cost;
     watch->deleteLater();
     const auto owner = ticket.lock();
-    if (owner) {
+    if (owner && owner == sources.value(file)) {
       owner->busy = false;
-      const auto result = watch->result();
-      owner->failed = result.display.isNull();
-      if (owner->locations.contains(key)) {
+      auto result = watch->result();
+      if (RenderKernel::deliver(owner == sources.value(file), owner->pendingSlot == key,
+                                owner->locations.contains(key), owner->wanted == target)) {
+        owner->failed = result.display.isNull();
         store(file, owner, key, 0, result);
         // Some decoders produce 64-bit pixels. Never queue the same
         // result indefinitely if it exceeded the estimated reservation.
         if (!scaled.contains(key)) owner->failed = true;
+      } else if (!result.original.isNull()) {
+        // Obsolete geometry does not make the original file stale.
+        result.display = {};
+        store(file, owner, key, 0, result);
       }
     }
     // A completed or cancelled job opens a slot for the current frame.
     // It never draws or restores the frame that issued the request.
     repaint(std::exchange(damage, QRegion{}));
-  });
+  }, Qt::SingleShotConnection);
   // A small, dedicated pool keeps decoder allocations on the same
   // workers, rather than spreading large arenas across the global pool.
   static struct Decoder : QThreadPool {
@@ -267,6 +275,7 @@ QImage Rendering::Render::Images::forDisplay(int block, int offset, const QStrin
       sources.insert(file, source);
     }
     source->locations.insert(key);
+    if (source->busy && source->pendingSlot == key) source->wanted = target;
   } else if (embedded.isNull()) {
     scaled.remove(key);
     return {};

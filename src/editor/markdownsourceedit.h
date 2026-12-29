@@ -127,7 +127,8 @@ public:
       const auto a = document()->findBlock(pos);
       const auto z = document()->findBlock(qMin(pos+added, document()->characterCount()-1));
       if (a.isValid() && z.isValid())
-        damage = {qMax(0, a.blockNumber()-1), qMin(count, z.blockNumber()+2)};
+        damage = {int(RenderKernel::predecessor(a.blockNumber())),
+                  int(RenderKernel::successor(z.blockNumber(),count-1))+1};
     }
     if (highlighted.mark(damage, Rendering::Dirty::Content)) viewport()->update();
   }
@@ -211,12 +212,7 @@ public:
   void copySelection(bool formatted) {
     if (!textCursor().hasSelection())
       return;
-    auto *data = new QMimeData;
-    const auto value = EditHistory::captureSelection(textCursor());
-    data->setText(value);
-    if (formatted)
-      data->setData("text/markdown",value.toUtf8());
-    QApplication::clipboard()->setMimeData(data);
+    QApplication::clipboard()->setMimeData(EditorInput::sourceMime(EditHistory::captureSelection(textCursor()), formatted));
   }
   void pasteSelection(bool formatted) {
     insertSource(QApplication::clipboard()->mimeData(), formatted);
@@ -432,11 +428,8 @@ protected:
       trace->firstPaint = trace->event.nsecsElapsed();
   }
   QMimeData *createMimeDataFromSelection() const override {
-    auto *mime = new QMimeData;
-    mime->setText(EditHistory::captureSelection(textCursor()));
-    if (preferences().value("copyRichByDefault", true).toBool())
-      mime->setData("text/markdown", mime->text().toUtf8());
-    return mime;
+    return EditorInput::sourceMime(EditHistory::captureSelection(textCursor()),
+                                   preferences().value("copyRichByDefault", true).toBool());
   }
   bool canInsertFromMimeData(const QMimeData *mime) const override {
     return mime && (mime->hasImage() || mime->hasUrls() || mime->hasFormat("text/markdown") ||

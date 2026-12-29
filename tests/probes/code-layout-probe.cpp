@@ -51,6 +51,195 @@ int run(int argc, char **argv) {
     app.processEvents();
   };
   const auto ticks = QStringLiteral("```");
+  // A standalone clipboard fragment cannot decide the role of a row.
+  // Exercise actual copy -> paste (including an E source) in both directions.
+  auto pasteCycle = [&](const QString &raw, const QString &next) {
+    const auto body=page->toPlainText();
+    auto roles=[&] {
+      QString result;
+      for (auto b=page->document()->begin(); b.isValid(); b=b.next())
+        result+=Markdown::sourceLine(b) ? 'E' : Markdown::code(b) ? 'C' : '.';
+      return result;
+    };
+    const auto display=roles();
+    const auto actual=ed->currentMarkdown();
+    if (actual!=next) qWarning()<<"paste source"<<raw<<actual<<next;
+    check(actual==next,"paste changed source outside the granted span");
+    check(ed->stepHistory(false) && ed->currentMarkdown()==raw,"paste undo did not restore exact spelling");
+    check(ed->stepHistory(true) && ed->currentMarkdown()==next,"paste redo did not restore exact spelling");
+    check(roles()==display && page->toPlainText()==body,"paste redo changed the live projection");
+    load(next);
+    if (roles()!=display || body!=page->toPlainText())
+      qWarning()<<"paste projection"<<raw<<display<<body<<roles()<<page->toPlainText();
+    check(roles()==display && body==page->toPlainText(),"paste and reopen have different row roles");
+  };
+  for (const auto &f : QStringList{ticks, "~~~~", "`````"}) {
+    // Compare all physical delimiter roles before and after an arbitrary
+    // source paste. A closer is allowed to be invisible in the old view.
+    for (const auto &inside : QStringList{
+             "x", "```x\n字\n```", "|a|b|\n|--|--|\n|1|2|",
+             "x\n"+f+"\n\n"+f+"info\nz"}) {
+      const QString raw="replace\n\n"+f+"\n"+inside+"\n"+f;
+      load(raw);
+      page->setTextCursor(page->document()->find("replace"));
+      app.clipboard()->setText(f);
+      page->pasteRich();
+      app.processEvents();
+      pasteCycle(raw,f+raw.mid(7));
+    }
+    {
+      const auto raw=f+"cpp\nx\nreplace";
+      load(raw);
+      page->setTextCursor(page->document()->find("replace"));
+      const auto fragment=f+"\ny\n"+f;
+      app.clipboard()->setText(fragment);
+      page->pasteRich();
+      app.processEvents();
+      pasteCycle(raw,raw.chopped(7)+fragment);
+    }
+    for (bool reversed : {false,true}) {
+      const auto raw=reversed ? "replace\n\nx\n\n"+f : f+"\n\nx\n\nreplace";
+      load(raw);
+      page->setTextCursor(page->document()->find(f));
+      QTest::keyClick(page,Qt::Key_C,Qt::ControlModifier);
+      page->setTextCursor(page->document()->find("replace"));
+      QTest::keyClick(page,Qt::Key_V,Qt::ControlModifier);
+      app.processEvents();
+      pasteCycle(raw,f+"\n\nx\n\n"+f);
+    }
+    const auto raw=f+"cpp\nx\n"+f;
+    load(raw);
+    page->moveCursor(QTextCursor::End);
+    app.clipboard()->setText("\n"+f+"\nabc");
+    page->pasteRich();
+    app.processEvents();
+    const auto wider=f+f.front();
+    pasteCycle(raw,wider+"cpp\nx\n"+f+"\nabc\n"+wider);
+  }
+  for (const auto &raw : QStringList{"ABC","**ABC**"}) {
+    for (const auto &part : QStringList{ticks,"$bad","[foo](","**unfinished"}) {
+      load(raw);
+      auto at=page->document()->find("A");
+      at.clearSelection();
+      page->setTextCursor(at);
+      app.clipboard()->setText(part);
+      page->pasteRich();
+      app.processEvents();
+      pasteCycle(raw,QString(raw).insert(raw.indexOf('A')+1,part));
+    }
+  }
+  // All intervals of the same physical source must have the same clipboard
+  // spelling, whether selected forward or backward, partial or multiline.
+  {
+    const QString raw = QStringLiteral("a`你\t \nb`\n$");
+    load(raw);
+    for (int i=0; i<raw.size(); ++i) for (int j=i+1; j<=raw.size(); ++j) {
+      for (bool reverse : {false,true}) {
+        QTextCursor range(page->document());
+        range.setPosition(reverse ? j : i);
+        range.setPosition(reverse ? i : j, QTextCursor::KeepAnchor);
+        page->setTextCursor(range);
+        page->copyRich();
+        const auto *mime = app.clipboard()->mimeData();
+        const auto part = raw.mid(i,j-i);
+        check(mime->text()==part && mime->data("text/markdown")==part.toUtf8() &&
+              !mime->hasHtml() && !mime->hasFormat("application/x-guidance-rich"),
+              "source selection exported display formatting or changed spelling");
+      }
+    }
+    check(!page->history.canUndo() && ed->currentMarkdown()==raw,"copy must not edit source");
+    load("a`bc\n**ok**");
+    QTextCursor part(page->document());
+    part.setPosition(1);
+    part.movePosition(QTextCursor::End,QTextCursor::KeepAnchor);
+    page->setTextCursor(part);
+    QTest::keyClick(page, Qt::Key_C, Qt::ControlModifier);
+    const auto *mixed = app.clipboard()->mimeData();
+    check(mixed->text()=="`bc\nok" && mixed->data("text/markdown")=="`bc\n**ok**" &&
+          mixed->hasHtml(),"mixed clipboard lost the first partial source row or following styles");
+  }
+  load("");
+  QTest::keyClicks(page,ticks);
+  const auto emptySource=ed->currentMarkdown();
+  check(emptySource.trimmed()==ticks+"\n\n"+ticks, "an empty document can own an empty code block");
+  check(ed->stepHistory(false) && ed->currentMarkdown().isEmpty() && !Markdown::code(page->document()->begin()),
+        "undo the source endpoint, even when both versions have zero glyphs");
+  check(ed->stepHistory(true) && ed->currentMarkdown()==emptySource && Markdown::code(page->document()->begin()),
+        "redo retains the structure of a zero-glyph edit");
+  load(emptySource);
+  check(Markdown::code(page->document()->begin()), "empty code block disappeared on reopen");
+  for (const auto &marker : QStringList{ticks,"~~~~","`````"}) {
+    for (int count : {0,1,3}) {
+      const auto prefix = "before  \n\n"+marker+"cpp\n";
+      const auto suffix = marker+"  \n\n**after**";
+      const auto raw = prefix+QString(count,u'\n')+suffix;
+      load(raw);
+      auto at=page->document()->begin().next();
+      check(Markdown::code(at) && at.text().isEmpty(),"empty code fixture");
+      page->setTextCursor(QTextCursor(at));
+      QTest::keyClicks(page,"abc");
+      const auto saved=ed->currentMarkdown();
+      check(saved==prefix+"abc"+QString(qMax(count,1),u'\n')+suffix,
+            "an empty payload must retain its own opener, closer, and neighbouring source");
+      check(ed->stepHistory(false) && ed->currentMarkdown()==raw,"undo empty payload");
+      check(ed->stepHistory(true) && ed->currentMarkdown()==saved,"redo empty payload");
+      load(saved);
+      check(page->document()->blockCount()==qMax(count,1)+2 &&
+            page->document()->begin().next().text()=="abc","reopen introduced another fence");
+    }
+  }
+  for (const auto &payload : QStringList{"a", "$broken", "`", "**pending", "[open",
+                                        "|a|b|\n|--|--|\n|1|2|", "**bold**\n$x$\n$bad"}) {
+    load(ticks+"cpp\n"+payload+"\n``");
+    page->moveCursor(QTextCursor::End);
+    QTest::keyClicks(page,"`");
+    QTest::keyClick(page,Qt::Key_Return);
+    app.processEvents();
+    const auto row=page->document()->begin();
+    check(Markdown::code(row) && page->toPlainText()==payload+"\n" && !Markdown::sourceLine(row),
+          "a completed fence must own even malformed payload on departure");
+    const auto entered=ed->currentMarkdown();
+    const auto emptyTail=page->toPlainText();
+    QTextDocument fresh;
+    Markdown::read(&fresh,entered);
+    check(fresh.toPlainText()==emptyTail && fresh.blockCount()==page->document()->blockCount() &&
+          entered.startsWith(ticks+"cpp\n"+payload+"\n"+ticks),
+          "the newly inserted paragraph after a repaired fence disappeared on reopen");
+    check(ed->stepHistory(false),"undo completion plus return");
+    app.processEvents();
+    check(ed->currentMarkdown()==ticks+"cpp\n"+payload+"\n"+ticks,
+          "undo must retain the marker and remove the entered paragraph");
+    check(ed->stepHistory(true),"redo completion plus return");
+    app.processEvents();
+    check(ed->currentMarkdown()==entered && Markdown::code(page->document()->begin()),
+          "queued repair must not erase the redo branch");
+    QTest::keyClicks(page,"tail");
+    const auto stable=ed->currentMarkdown();
+    const auto visible=page->toPlainText();
+    load(stable);
+    check(page->toPlainText()==visible && Markdown::code(page->document()->begin()) &&
+          page->document()->lastBlock().text()=="tail","stable fence differs after reopening");
+  }
+  load("$start");
+  page->moveCursor(QTextCursor::End);
+  app.clipboard()->setText(" text\n**next**\nlast");
+  page->pasteRich();
+  app.processEvents();
+  const auto rawPaste=ed->currentMarkdown();
+  const auto verifyPaste = [&] {
+    auto first=page->document()->begin();
+    check(Markdown::sourceLine(first) && !Markdown::sourceLine(first.next()) &&
+          !Markdown::sourceLine(first.next().next()) && first.text()=="$start text" &&
+          first.next().text()=="next" && first.next().begin().fragment().charFormat().fontWeight()>=QFont::Bold &&
+          first.next().next().text()=="last","a source paste changed the roles of later rows");
+  };
+  check(rawPaste=="$start text\n**next**\nlast","source-only paste must preserve physical LF");
+  verifyPaste();
+  check(ed->stepHistory(false) && ed->currentMarkdown()=="$start","undo multiline literal paste");
+  check(ed->stepHistory(true) && ed->currentMarkdown()==rawPaste,"redo multiline literal paste");
+  verifyPaste();
+  load(rawPaste);
+  verifyPaste();
   // Baselines and row pitch belong to the regular monospace face, even
   // when the whole line consists of fitted CJK glyphs or no glyphs at all.
   for (const auto &sample : QStringList{ticks+"\n其\n其d\n\nWW\n"+ticks, "其`\n其d`\nWW`"}) {

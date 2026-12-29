@@ -1,84 +1,124 @@
 #pragma once
 #include <cstdint>
-#include <vector>
+#include <algorithm>
 #include <utility>
 #include <memory>
 #include <type_traits>
 
 namespace Logical {
-// An implicit treap by paragraph rank. A paste replaces one subtree
-// without shifting subsequent keys. Raw payloads need only subtree sizes.
-template<class Value, bool Aggregate = true> class RankTree {
+// AVL tree ordered by implicit paragraph rank. Split and concatenate
+// do not renumber surviving rows. formal/Rank.v bounds a lookup by height.
+struct NoMemo {};
+template<class Value, class Memo = NoMemo> class RankTree {
 protected:
   struct Node;
   using Tree = std::unique_ptr<Node>;
   struct Node {
     Tree left, right;
-    struct Empty {};
-    Value value;
-    std::conditional_t<Aggregate, Value, Empty> total;
-    std::uint32_t priority;
+    Value value, total;
+    // Derived data belongs to the exact subtree. Never propagate it in
+    // range sums, value copies or rotations that change that subtree.
+    [[no_unique_address]] Memo memo;
+    int height = 1;
     int size = 1;
-    Node(Value s, std::uint32_t p) : value(std::move(s)), priority(p) {
-      if constexpr (Aggregate) total = value;
-    }
+    explicit Node(Value s) : value(std::move(s)), total(value) {}
   };
   Tree tree;
-  std::uint32_t seed = 0x59aca341;
+  static int height(const Tree &t) { return t ? t->height : 0; }
   static int count(const Tree &t) { return t ? t->size : 0; }
   static Value sum(const Tree &t) { return t ? t->total : Value{}; }
   static void pull(Node &n) {
+    n.height = 1+std::max(height(n.left),height(n.right));
     n.size = count(n.left)+1+count(n.right);
-    if constexpr (Aggregate) n.total = sum(n.left) + n.value + sum(n.right);
+    n.total = sum(n.left) + n.value + sum(n.right);
+    n.memo = Memo{};
+  }
+  static Tree rotateRight(Tree t) {
+    auto p = std::move(t->left);
+    t->left = std::move(p->right);
+    pull(*t);
+    p->right = std::move(t);
+    pull(*p);
+    return p;
+  }
+  static Tree rotateLeft(Tree t) {
+    auto p = std::move(t->right);
+    t->right = std::move(p->left);
+    pull(*t);
+    p->left = std::move(t);
+    pull(*p);
+    return p;
+  }
+  static Tree balance(Tree t) {
+    if (height(t->left)>height(t->right)+1) {
+      if (height(t->left->right)>height(t->left->left))
+        t->left = rotateLeft(std::move(t->left));
+      return rotateRight(std::move(t));
+    }
+    if (height(t->right)>height(t->left)+1) {
+      if (height(t->right->left)>height(t->right->right))
+        t->right = rotateRight(std::move(t->right));
+      return rotateLeft(std::move(t));
+    }
+    pull(*t);
+    return t;
+  }
+  // Descend only the taller spine until the pivot can join two subtrees
+  // directly. The height can increase by at most one on return.
+  static Tree bridge(Tree left, Tree pivot, Tree right) {
+    if (height(left)>height(right)+1) {
+      left->right=bridge(std::move(left->right),std::move(pivot),std::move(right));
+      return balance(std::move(left));
+    }
+    if (height(right)>height(left)+1) {
+      right->left=bridge(std::move(left),std::move(pivot),std::move(right->left));
+      return balance(std::move(right));
+    }
+    pivot->left=std::move(left);
+    pivot->right=std::move(right);
+    pull(*pivot);
+    return pivot;
+  }
+  static Tree detachLast(Tree &t) {
+    if (!t->right) {
+      auto pivot=std::move(t);
+      t=std::move(pivot->left);
+      return pivot;
+    }
+    auto pivot=detachLast(t->right);
+    t=balance(std::move(t));
+    return pivot;
   }
   static Tree join(Tree a, Tree b) {
     if (!a) return b;
     if (!b) return a;
-    if (a->priority < b->priority) {
-      a->right = join(std::move(a->right), std::move(b));
-      pull(*a);
-      return a;
-    }
-    b->left = join(std::move(a), std::move(b->left));
-    pull(*b);
-    return b;
+    auto pivot=detachLast(a);
+    return bridge(std::move(a),std::move(pivot),std::move(b));
   }
   static std::pair<Tree,Tree> split(Tree t, int k) {
     if (k <= 0) return {nullptr, std::move(t)};
     if (k >= count(t)) return {std::move(t), nullptr};
-    const int n = count(t->left);
+    auto left=std::move(t->left), right=std::move(t->right);
+    const int n=count(left);
     if (k <= n) {
-      auto halves = split(std::move(t->left), k);
-      t->left = std::move(halves.second);
-      pull(*t);
-      return {std::move(halves.first), std::move(t)};
+      auto halves=split(std::move(left),k);
+      return {std::move(halves.first),bridge(std::move(halves.second),std::move(t),std::move(right))};
     }
-    auto halves = split(std::move(t->right), k-n-1);
-    t->right = std::move(halves.first);
-    pull(*t);
-    return {std::move(t), std::move(halves.second)};
+    auto halves=split(std::move(right),k-n-1);
+    return {bridge(std::move(left),std::move(t),std::move(halves.first)),std::move(halves.second)};
   }
-  // Cartesian tree construction. Each inserted node enters and leaves
-  // the right spine at most once, including a single 100k-line paste.
-  template<class Next> Tree buildRange(int length, Next next) {
-    Tree root;
-    std::vector<Node *> spine;
-    auto finish = [&] { pull(*spine.back()); spine.pop_back(); };
-    for (int i = 0; i < length; ++i) {
-      seed ^= seed << 13;
-      seed ^= seed >> 17;
-      seed ^= seed << 5;
-      auto n = std::make_unique<Node>(next(), seed);
-      while (!spine.empty() && spine.back()->priority > seed)
-        finish();
-      auto &slot = spine.empty() ? root : spine.back()->right;
-      n->left = std::move(slot);
-      spine.push_back(n.get());
-      slot = std::move(n);
-    }
-    while (!spine.empty())
-      finish();
-    return root;
+  // Consume the input generator in source order, once per fresh row.
+  template<class Next> static Tree buildRange(int length, Next next) {
+    auto build = [&](auto &&self, int n) -> Tree {
+      if (!n) return {};
+      auto left=self(self,n/2);
+      auto node=std::make_unique<Node>(next());
+      node->left=std::move(left);
+      node->right=self(self,n-n/2-1);
+      pull(*node);
+      return node;
+    };
+    return build(build,length);
   }
   static Value query(const Tree &t, int a, int b) {
     if (!t || b <= a || b <= 0 || a >= t->size) return {};
@@ -88,15 +128,31 @@ protected:
            query(t->right, a-n-1, b-n-1);
   }
 
-  static bool modify(Tree &t, int index, const Value &value) {
+  static bool modify(Tree &t, int index, const Value &value, Value *previous = nullptr) {
     if (!t || index < 0 || index >= t->size)
       return false;
     const int middle = count(t->left);
-    if (index == middle) t->value = value;
-    else if (index < middle) modify(t->left, index, value);
-    else modify(t->right, index-middle-1, value);
+    if (index == middle) {
+      if (previous) *previous = std::move(t->value);
+      t->value = value;
+    } else if (index < middle) modify(t->left, index, value, previous);
+    else modify(t->right, index-middle-1, value, previous);
     pull(*t);
     return true;
+  }
+  // possible(total) must be exactly the disjunction of the individual
+  // hits. Only the lower boundary and the first hit can cut a subtree.
+  // formal/FenceLookup.v counts failed descents as well as successes.
+  template<class Possible>
+  static int firstMatching(const Tree &t, int start, int from, const Possible &possible) {
+    if (!t || start+count(t)<=from || !possible(t->total)) return -1;
+    const int n=start+count(t->left);
+    if (from<n) {
+      const int hit=firstMatching(t->left,start,from,possible);
+      if (hit>=0) return hit;
+    }
+    if (from<=n && possible(t->value)) return n;
+    return firstMatching(t->right,n+1,from,possible);
   }
   // Find the first element for which a monotone prefix predicate holds.
   template<class Reached> int lowerBound(Reached reached) const {

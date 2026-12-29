@@ -808,12 +808,7 @@ void SourceLines::restore(QTextDocument *doc) const {
       QTextCursor previous(cursor.block().previous());
       markBreak(previous);
     }
-    QTextBlockFormat format;
-    format.setProperty(BlockMeta::SourceLine, true);
-    format.setProperty(QTextFormat::BlockCodeLanguage, QStringLiteral("markdown"));
-    if (line.after || cursor.blockFormat().boolProperty(BlockMeta::HardBreak))
-      format.setProperty(BlockMeta::HardBreak, true);
-    cursor.setBlockFormat(format);
+    cursor.setBlockFormat(format(line.after || cursor.blockFormat().boolProperty(BlockMeta::HardBreak)));
     cursor.setBlockCharFormat(face);
     cursor.insertText(line.text, face);
   }

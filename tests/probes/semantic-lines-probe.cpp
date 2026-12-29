@@ -211,6 +211,25 @@ static void checkDistantWindows() {
   check(lines.replace(at, 1, delimiter) && lines.id(lines.rows()-1) == last,
         "undo wide mixed closer edit");
   checkFences(lines);
+
+  // Flip every role by touching only the first line. A cold prefix must
+  // not replay a whole run of openers after an odd/even change. Include
+  // a width outside the common three- and four-character delimiters.
+  for (const auto mark : {QChar(96), QChar(u'~')}) {
+    const auto bar = QString(23, mark);
+    lines.reset("head\n" + (bar + "\n").repeated(8192) + "tail");
+    const int tailRow = lines.rows()-1;
+    const auto id = lines.id(tailRow);
+    for (int n=0; n<12; ++n) {
+      const bool active = !(n%2);
+      check(lines.replace(0,lines.line(0).size(),active ? bar : QStringLiteral("head")),
+            "change opening parity");
+      const auto tail = lines.fenceWindow(tailRow,tailRow+1);
+      check(tail.entry.active()==active && tail.rows.front().id==id &&
+            tail.entry.opener==(active ? tailRow-1 : -1) && tail.prefixNodes<=32*15,
+            "cold prefix replayed an unchanged run or reused a stale owner");
+    }
+  }
 }
 
 int run(int, char **) {

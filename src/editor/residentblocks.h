@@ -1,4 +1,5 @@
 #pragma once
+#include "document/renderkernel.h"
 #include <algorithm>
 #include <cstdint>
 #include <memory>
@@ -57,7 +58,7 @@ public:
     ++epoch; // In-flight work may not have a slot yet.
     bool changed = false;
     for (auto &[index, slot] : rows)
-      if (range.contains(index) && required(slot.work, work) != slot.work) {
+      if (RenderKernel::contains(range.first,range.end,index) && required(slot.work, work) != slot.work) {
         slot.work = work;
         changed = true;
       }
@@ -65,8 +66,8 @@ public:
   }
   Request request(int row) const { return Request(*this, row); }
   bool publish(const Request &ticket, Value value = {}) {
-    if (!owner || ticket.owner != owner || ticket.epoch != epoch ||
-        ticket.row < 0 || ticket.row == std::numeric_limits<int>::max())
+    if (!RenderKernel::admit(owner && ticket.owner == owner, ticket.epoch == epoch,
+                             ticket.row >= 0 && ticket.row != std::numeric_limits<int>::max()))
       return false;
     rows.insert_or_assign(ticket.row, Slot{std::move(value), Dirty::Clean});
     return true;

@@ -1,4 +1,5 @@
 #include "tests/probe.h"
+#include "tests/viewportpixels.h"
 #include <QtTest/QTest>
 
 namespace viewport_damage_probe {
@@ -41,17 +42,22 @@ int run(int argc, char **argv) {
   auto flush = [&] { app.processEvents(); app.processEvents(); };
   auto check = [&](const char *what, auto edit, bool local = false) {
     flush();
-    const auto before = vp->grab().toImage();
+    const auto before = viewportPixels(vp,vp->rect());
     recorder.painted = {};
     edit();
     flush();
-    // Capture the real scheduled region before grab() forces a full paint.
+    // Capture what actually reached the backing store before requesting a
+    // full paint at the same physical origin. grab() would mask stale ink.
     const auto region = recorder.painted;
-    const auto after = vp->grab().toImage();
+    const auto published = viewportPixels(vp,vp->rect());
+    vp->repaint();
+    const auto after = viewportPixels(vp,vp->rect());
+    if (published != after)
+      qFatal("%s: the published frame differs from a full paint",what);
     if (before.size() != after.size() || region.isEmpty() ||
         (local && region.boundingRect().height() >= vp->height()))
       qFatal("%s: unexpected damage height %d/%d", what, region.boundingRect().height(), vp->height());
-    const auto dpr = after.devicePixelRatio();
+    const auto dpr = vp->window()->devicePixelRatioF();
     QRegion covered;
     for (auto rect : region)
       covered += QRectF(QPointF(rect.topLeft())*dpr, QSizeF(rect.size())*dpr).toAlignedRect();

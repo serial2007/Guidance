@@ -66,7 +66,7 @@ public:
   static constexpr Alignment alignment(bool code, bool prose, bool object, bool authored, bool justify) {
     if (code)
       return Alignment::Left;
-    return prose && !object && !authored && justify ? Alignment::Justify : Alignment::Preserve;
+    return RenderKernel::justify(prose,object,authored,justify) ? Alignment::Justify : Alignment::Preserve;
   }
   static double defaultPoints(const QTextDocument *doc) {
     const double stored = doc->property("guidanceBasePoints").toDouble();

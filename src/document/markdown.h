@@ -1,4 +1,5 @@
 #pragma once
+#include "document/renderkernel.h"
 #include "editor/monometrics.h"
 #include "editor/layouttrace.h"
 #include "document/rawcode.h"
@@ -226,7 +227,7 @@ constexpr int lineAdvance(int height, double percent) {
   return whole + (pixels > whole);
 }
 constexpr bool autoCenter(bool enabled, bool markdown, bool hasAlignment) {
-  return enabled && (markdown || !hasAlignment);
+  return RenderKernel::center(enabled,markdown,hasAlignment);
 }
 static_assert([] {
   for (bool markdown : {false, true})
@@ -1399,6 +1400,13 @@ class SourceLines {
   QList<Row> rows;
 public:
   struct Range { int first, end; };
+  static QTextBlockFormat format(bool hardBreak) {
+    QTextBlockFormat result;
+    result.setProperty(BlockMeta::SourceLine, true);
+    result.setProperty(QTextFormat::BlockCodeLanguage, QStringLiteral("markdown"));
+    if (hardBreak) result.setProperty(BlockMeta::HardBreak, true);
+    return result;
+  }
   static QList<Range> damaged(const QString &source);
   void protect(QString &source);
   void restore(QTextDocument *doc) const;

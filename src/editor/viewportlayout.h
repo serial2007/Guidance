@@ -192,11 +192,16 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
                               flow.trackLimit(nextHeight, viewport.height()));
     const auto old = installed;
     const auto oldRows = std::move(installedRows);
-    // Repaint locally only when every row stays in place and every changed
-    // leaf is ordinary prose. Include glyph overhang and fractional rounding.
-    bool partial = localEdit && old.first == next.first && old.end == next.end && offset == scroll &&
-                   installedCount == document()->blockCount() && oldRows.size() == next.end-next.first;
+    // Compare only rows in the same coordinate system. A move is a write
+    // at both ends even when Qt reuses the same glyphs. See Damage.v.
+    bool partial = RenderKernel::comparable(localEdit,old.first==next.first && old.end==next.end,
+                                            offset==scroll,installedCount==document()->blockCount(),
+                                            oldRows.size()==next.end-next.first);
     QRectF damage;
+    const auto include = [&](const QRectF &box) {
+      // Include leading and fallback ink, then round outwards at emission.
+      damage |= box.adjusted(0,-box.height()/2,0,box.height()/2);
+    };
     release(next);
     installed = next;
     installedCount = document()->blockCount();
@@ -225,10 +230,18 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
       const auto previous = oldRows.value(number-old.first);
       installedRows[number-next.first] = {id, row.box, row.prose};
       if (partial) {
-        if (previous.box != row.box || (previous.id != id && (!row.prose || !previous.prose)))
-          partial = false;
-        else if (previous.id != id)
-          damage |= row.box.adjusted(0, -row.box.height()/2, 0, row.box.height()/2);
+        // QRectF equality is fuzzy. Even a subpixel phase change can
+        // affect the raster, so compare each measured coordinate exactly.
+        const bool sameBox = previous.box.x()==row.box.x() && previous.box.y()==row.box.y() &&
+                             previous.box.width()==row.box.width() && previous.box.height()==row.box.height();
+        if (!RenderKernel::samePaint(previous.id==id,sameBox)) {
+          partial = RenderKernel::boundedChange(previous.prose && previous.box.isValid(),
+                                                row.prose && row.box.isValid());
+          if (partial) {
+            include(previous.box);
+            include(row.box);
+          }
+        }
       }
       const QPointF origin = row.box.topLeft() + QPointF(0, scroll);
       if (old.contains(number) && previous.id == id &&
@@ -307,8 +320,8 @@ class ViewportLayout final : public QAbstractTextDocumentLayout {
     ready = true;
     if (documentSize() != previous)
       emit documentSizeChanged(documentSize());
-    if (partial && damage.isValid() && previous.width() == width)
-      emit update(QRectF(0, offset+damage.top()-4, width, damage.height()+8));
+    if (RenderKernel::localDamage(partial,damage.isValid(),previous.width()==width))
+      emit update(QRectF(0, offset+damage.top()-4, width, damage.height()+8).toAlignedRect());
     else
       emit update();
     return true;

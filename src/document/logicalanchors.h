@@ -1,4 +1,5 @@
 #pragma once
+#include "document/editkernel.h"
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -20,7 +21,8 @@ struct Span {
 struct Endpoints {
   int anchor, focus;
   constexpr Span ordered() const {
-    return anchor <= focus ? Span{anchor, focus} : Span{focus, anchor};
+    if (anchor<0 || focus<0) return {-1,-1};
+    return {int(EditKernel::lowerEdge(anchor,focus)),int(EditKernel::upperEdge(anchor,focus))};
   }
   constexpr bool valid(int units) const {
     return ordered().first >= 0 && ordered().end <= units;

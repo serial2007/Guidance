@@ -1,4 +1,5 @@
 #pragma once
+#include "document/editkernel.h"
 #include <QStringView>
 
 namespace RawCode {
@@ -18,7 +19,8 @@ struct FenceBoundary {
   int marker = 0;
   bool bare = false;
   constexpr bool closes(int active) const {
-    return bare && (active > 0 ? marker >= active : active < 0 && marker <= active);
+    const auto width = [](long long n) { return n < 0 ? -n : n; };
+    return active && EditKernel::closes(bare,(active<0)==(marker<0),width(active),width(marker));
   }
   // Every source consumer advances once per physical line. Delimiters
   // themselves and all payload rows are opaque to inline syntax.

@@ -1,0 +1,63 @@
+# Guidance 直接编辑与屏幕更新核验
+
+[命题](STATEMENT.md) 以一次调用为单位，重开一致性是推论。最外层的源码、输入、剪贴板和历史端点都是有限字符串。每个字符位置对应一个 UTF-16 代码单元，字符串没有隐含的末尾段落标记。允许空串、损坏语法、重复字符串和未配对的代理单元。文件系统中的字节编码另有转换边界。
+
+## 复核
+
+在仓库根目录运行以下命令。使用 Python 3、Clang、pkg-config、项目所需的 Qt 6 开发文件和 Rocq Corelib 9.3.1。无需单独安装 Stdlib。
+
+```sh
+python3 -B formal/check.py
+```
+
+脚本在临时目录生成 Kernel.v、Native.v、Anchor.v、Notice.v、Transfer.v、RankProgram.v、Clipboard.v 和 Pieces.v，然后执行 Rocq 编译和 rocq check。Closed under the global context 说明所列定理不依赖额外公理。该结论只适用于输入给内核的命题。Python 提取器、Clang 的语法树和外部库的值语义仍是可信边界。
+
+清点需要已配置好的 Ninja 构建目录 build 和 Python 的 clang.cindex 绑定。
+
+```sh
+python3 -B formal/scope.py
+```
+
+清单保存在 build/formal-scope.json。它按源码位置列出当前平台生产翻译单元的函数定义和直接调用。build/formal-writers.json 从 Edit::install 反查直接调用关系，记录每个可达函数的一条最短路径以及从类外进入发布方法的全部已知调用点。临时导入文档也在其中。同名重载会合并，定义回调的外层函数可能仅注册回调。计数不代表已验证的函数数目，模板实例、动态分派、Qt 信号槽和跨进程调用也不能靠直接调用清单穷尽。
+
+## 从一次输入到一次屏幕发布
+
+| 要核对的性质 | 证明入口 | 具体内容 |
+| --- | --- | --- |
+| 输入没有合法性预设 | [StringEditor.v](StringEditor.v) 的 input_total、next_call_unaffected、legal_edit_commits | 从任意两个带符号端点和字符串计算选区。正向、反向、空区间共用同一写入规约。非法请求不改变后续调用的起点，合法请求必须执行 |
+| 选区和原生通知 | [Restriction.v](Restriction.v) 的 no_wider_grant、wide_notification、split_notice | 对任意被接受的通知证明其写入区间包含在授权内。左右多报任意未改内容、是否报告末尾标记分别量化。以任意新旧字符串证明捕获到的实际写入值与拼接结果相同 |
+| 多段写回 | [NativeEdit.v](NativeEdit.v) 的 native_all_edits、notification_to_source | 对替换列表归纳。每个原文片段只从不可变原文读取一次。原生通知两侧可分别包含或不包含段落终止标记 |
+| 版本与所有权 | [Gap.v](Gap.v) 和 [Publication.v](Publication.v) | 对同一组授权区间证明两种写回程序产生相同的字符串。树复用共同边缘不会改变结果。内容准备前后分别校验，期间有其他提交时，旧操作不会覆盖新版本 |
+| 打开和外部刷新 | [Reload.v](Reload.v) 的 successful_reuse、all_authorized、snapshot_reload | 对任意差异列表证明成功的逐段更新恰好产生外部原文。反向从任意合法编辑构造差异列表，证明可以直接复用。恢复快照与重建存储两条路径在逻辑字符串和缓存上相同 |
+| 锚点与选区 | [Selection.v](Selection.v) 的 inside_final_string、both_endpoints | 对所有通过实际 Anchor::apply 校验的偏移，证明更新位置不超过新长度，左右亲和分别适用于替换边界。反向选区保留方向，完全被替换的选区合拢 |
+| 跨行复制及粘贴 | [BlockSlice.v](BlockSlice.v) 的 every_partition、any_clip、paste_selected_source | 任意行划分的正文线性选区中，选中的每个文字单元和段落分隔符都按次序出现一次。纯源码行的文字载荷进入可编辑文本选区后，给出粘贴结果和两次历史转移的等式 |
+| 隐藏结构、粘贴、撤销 | [Paths.v](Paths.v)、[Paste.v](Paste.v) | 检查选区、空代码块、跨边界粘贴与历史往返。repair_every_paste 从变化的词法转换开始计算，replace_whole_owner 包含旧对象剩余部分。code_paste_reopens 证明匹配宽度的外层围栏能完整保留任意载荷 |
+| 语义与布局 | [Rendering.v](Rendering.v) 的 layout_split、update_covers | 见 EditRender.v 的 incremental_parse，词法入口相同且后缀源码相同才可复用。重新计算后缀的纵坐标和编号。局部编辑的段落邻域不限制语义依赖范围 |
+| 更新范围 | [Damage.v](Damage.v) 的 row_coverage、different_pixels_are_written、delivered_frame | 在任意屏幕位置观察有序绘制指令。旧位置与新位置都参加合并。先清除，再按序叠绘。请求的区域和实际收到的绘制事件分别计算 |
+| 乱序回调 | [Schedule.v](Schedule.v) 的 order_independent、reopen_after_callbacks | 同一不可变请求可以重复送达、延迟或扩大绘制范围。只有版本匹配的事件能确认覆盖。最终稳定需要当前版本的必要任务实际送达 |
+| 一次编辑与任意序列 | [DirectUpdate.v](DirectUpdate.v) 的 issue_refines、direct_edit、published_edit、all_direct_updates | 由原生替换程序细化字符串规约。左侧从旧缓存和实际增量操作推导，右侧由新状态独立生成参考画面。对每个位置和任意输入序列归纳 |
+| 参数化的函数调用 | [Functions.v](Functions.v) 的 call_law、arbitrary_function、every_result、commit_observable | 任意类型的实参可决定多次读取、分支、输入和异步投递。对任意执行前缀追踪屏幕上任意一点尚欠的重绘和已完成的写入。直接上屏的正向结论同时覆盖插入值、原光标和输入属性、撤销重做及重绘 |
+| 保存和重开 | [EditRender.v](EditRender.v)、[DirectUpdate.v](DirectUpdate.v) 的 reread_corollary | 源码按任意物理片段划分、读取、再合并，字符串不变。临时输入结束后，与从新建编辑状态起算的画面比较 |
+
+## 生产代码怎样进入证明
+
+- [check.py](check.py) 从 Clang 语法树提取 editkernel.h 和 renderkernel.h 的纯表达式。只接收支持的表达式，检查无符号算术的短路保护。它还读取图层枚举和正文、源码视图的叠绘次序。
+- [native.py](native.py) 从 edit.h 中实际的 RangeBuilder::replace、boundary、commit、GapWriter::append、finish 和 InputRange::editableExtent 提取条件、切片、游标推进、尾段和原生长度换算。调用 appendExact 按成功的精确追加建模。共享存储和逐单元复制由实际 C++ 负责。
+- [notification.py](notification.py) 读取 Grant::permits 和 InputRange::restrictChange 的语法树，翻译负坐标、窗口包含关系、收窄、容量和回执写入。通知中授权以外的文字须确实没有被修改，不能凭长度断定文本相同。捕获和应用成功的值语义由 Restriction.v 组合。
+- [history.py](history.py) 核对 EditHistory::transfer 的模板，翻译栈顶选择、逆操作准备与两栈移动的顺序。状态端点携带字符串、光标方向及完整输入属性。transfer_roundtrip 对端点类型任意量化。各类对象如何构造正确的逆操作仍是单独的证明义务。
+- [publication.py](publication.py) 对照实际的 Edit::current、publish、publishGaps、commit 与 install，检查准备和发布的先后关系、完整状态交换和计数器回绕时更换所有者。可提交性在准备前后各自判断。这里假定同一文档在所属线程发布。
+- [pieces.py](pieces.py) 检查 Edit::load、reload、validSplice 和 PieceText::applyChanges 的控制流及坐标。只对外部输入已成为权威文本的加载操作使用这一语义，不能将它用于编辑时扩大写入范围。PieceText::replace 按成功时在指定范围拼接、失败时不发布建模。树页分裂、缓存回读、分配失败和编解码的底层实现仍需细化。
+- [anchors.py](anchors.py) 提取 logicalanchors.h 中的 Replacement::valid、Anchor::apply、BlockSlice::of、Span::intersect 和 Span::contains。对数值检查、边界位置、替换后偏移和溢出限制逐项生成定义。
+- [clipboard.py](clipboard.py) 核对 WritingPage::selectionPlainText 中源码分支的取值范围、分隔符追加和 EditorInput::sourceMime 中的文本格式，提取 selectionMime 在富文本导出前的分派。假定 Qt 交付同一份只读文档的连续文字单元。外部接收程序、系统剪贴板、非标量字符的 UTF-8 表示和混合对象的富文本导出未由此定理覆盖。
+- [viewport.py](viewport.py) 从 ViewportLayout::install 中提取可比较条件、行框相等条件、有界更新条件和传给区域合并的两个实参。检查实际向外扩展和向外取整的调用形状。未解释的函数语句不能算作已证明。
+- [IndexedRows.v](IndexedRows.v) 用每类裸闭符的宽度最大值计算前瞻，与参考解析器按序扫描后文的结果比较。证明可复用词法单元的条件、入口围栏何时保留原位置、何时允许共享出口以及相对位置的换算。这里的 maxima 定义给出子树摘要的数学含义，不能把它按列表递归计算的开销算成常数。
+- [Rank.v](Rank.v) 和 [FenceLookup.v](FenceLookup.v) 核验 AVL 高度、按序查找与剪枝。logarithmic_after_edit 从每个分支的平衡性推出单点修改后各子树仍然平衡。计入失败回溯，查询至多访问 4h + 3 个节点，单个已分词操作符的摘要变更至多 h 层。令 N 为全文长度，源码行数至多 N + 1，外部叶数至多 N + 2，故 2^⌊h/2⌋ ≤ N + 2。节点合并使用固定数量的宽度比较。原始输入的分词、建树、分裂与合并的平衡性、任意行的冷启动词法状态、重绑定源码对应关系与批量更新仍需分别核验。
+- [rank.py](rank.py) 核对 RankTree::pull 的字段和子树顺序，从 modify、firstMatching 的 Clang 语法树生成相对下标换算、边界检查、剪枝分支及开销。对给定宽度和类型，每个值投影为是否能配对。[NativeRank.v](NativeRank.v) 的 ordered_lookup 将返回值与不剪枝的顺序扫描对照，update_relative 把相对下标更新对应到绝对行号。exact_work 证明从任意逐节点平衡的已建树开始，单点更新后立即查询的实际摘要重算次数和访问次数上界。比较宽度前读取一整行的成本不属于已分词操作符的查询。
+
+## 尚未闭合的证明义务
+
+arbitrary_function 的函数类型为 Args → program，Args 可任取。program 可以按读取结果动态选择后续指令。尚未建立所有 C++ 入口到 program 的逐函数翻译。编译器清单、原生模板结构检查和 Rocq 定理分别报告，不能互相代替。ghostDirty 和 ghostWritten 是证明时用来记录义务的变量。未清空损伤时只证明义务延续。每次实际对外发布前这些义务都已履行，仍须由具体窗口系统与发布路径共同保证。
+
+目前的正向证明不等于全部 C++ 函数都已形式化。仍需把格式、表格、公式等 GUI 函数的实际参数到源码授权的转换，来源树与写回的所有分支，Qt 历史端点和异步对象生命周期逐一细化到上述机器。输入范围的证明不预设已经有一份正确补丁，但命中测试、对象身份和实际编解码器尚未全部接入。
+
+在渲染侧，当前观察量是各位置的有序绘制指令。需要进一步验证真实字形、字体回退、对象墨迹边界、缓存身份以及终端光栅化与这些指令的一致性。任意合法回调顺序不意味着操作系统会在有限时间内执行所有任务。模型分别证明过期事件的安全性和有覆盖条件时的完成性。CTest 对实际窗口后备缓冲区的检查属于运行证据，不替代以上证明。

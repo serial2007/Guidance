@@ -11,6 +11,24 @@ static void check(bool ok, const char *what) {
 
 int run(int argc, char **argv) {
   QApplication app(argc, argv);
+  {
+    using namespace SourceEdit;
+    SourceFormat::Origins origin;
+    origin.reset("old","prior");
+    origin.replace(0,3,3);
+    auto d=std::make_unique<Document>();
+    Edit::load(*d,"old","prior");
+    auto pending=Edit::begin(*d,origin,3,nullptr);
+    check(pending.stage("one"),"prepare an independent source version");
+    Edit::load(*d,"new","owner");
+    check(!std::move(pending).commit("obsolete") && d->text()=="new" && d->rich()=="owner" &&
+          d->pieces().text(0,3)==QString("new"),"reload keeps source, companion and tree paired");
+    Edit::load(*d,"old","prior");
+    auto retired=Edit::begin(*d,origin,3,nullptr);
+    check(retired.stage("two"),"stage before document retirement");
+    d.reset();
+    check(!std::move(retired).commit("retired"),"a dead document cannot receive a late edit");
+  }
   // Repeated wrappers must never authorize changes to the intervening
   // characters or either outside boundary, even with identical labels.
   {

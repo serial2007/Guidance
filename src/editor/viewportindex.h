@@ -1,4 +1,5 @@
 #pragma once
+#include "document/renderkernel.h"
 #include "editor/ranktree.h"
 #include <QVector>
 #include "editor/residentblocks.h"
@@ -13,7 +14,7 @@ namespace Rendering {
 struct Band {
   double top, bottom;
   constexpr bool intersects(Band b) const {
-    return top < bottom && b.top < b.bottom && top < b.bottom && b.top < bottom;
+    return RenderKernel::intersects(top < bottom,b.top < b.bottom,top < b.bottom,b.top < bottom);
   }
 };
 constexpr double anchored(double prefix, double within, double screen) {

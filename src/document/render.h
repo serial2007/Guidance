@@ -34,6 +34,10 @@ public:
       qint64 bytes, modified, changed;
       QSet<Slot> locations;
       bool busy = false, failed = false;
+      // There is at most one running request per file. Its original can
+      // outlive a resize; its display pixels belong to one position/size.
+      Slot pendingSlot;
+      QSize wanted;
     };
     struct Display {
       qint64 embeddedKey;
@@ -209,7 +213,7 @@ public:
     return view;
   }
   static QTextBlockFormat lineGrid(QTextBlockFormat view, int height, double percent) {
-    if (height > 0 && Markdown::validLineHeight(percent)) {
+    if (RenderKernel::grid(height > 0, Markdown::validLineHeight(percent))) {
       view.setProperty(LayoutMeta::BodyLeading, percent);
       view.setLineHeight(Markdown::lineAdvance(height, percent), QTextBlockFormat::FixedHeight);
     }

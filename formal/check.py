@@ -1,0 +1,172 @@
+"""Compile verified decisions directly from the production Clang AST.
+
+Run from any directory. Requires Python, clang++ and Rocq Corelib 9.x.
+The supported subset is deliberately total and small: pure return
+expressions over bool and nonnegative sizes, with short-circuit control.
+Reject every cast except lvalue reads, and every unchecked subtraction.
+"""
+import json
+from concurrent.futures import ThreadPoolExecutor
+import re
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+if __package__:
+    from .publication import extract_publication
+    from .anchors import extract_anchors
+    from .native import declaration, extract_program
+    from .pieces import extract_pieces, extract_reload
+    from .notification import extract_restriction
+    from .history import extract_transfer
+    from .rank import extract_rank
+    from .clipboard import extract_clipboard
+    from .viewport import extract_install
+else:
+    from publication import extract_publication
+    from anchors import extract_anchors
+    from native import declaration, extract_program
+    from pieces import extract_pieces, extract_reload
+    from notification import extract_restriction
+    from history import extract_transfer
+    from rank import extract_rank
+    from clipboard import extract_clipboard
+    from viewport import extract_install
+
+ROOT = Path(__file__).resolve().parents[1]
+KERNEL = ROOT / "src/document/editkernel.h"
+
+
+def require(condition, detail):
+    if not condition:
+        raise ValueError(detail)
+
+
+def conjuncts(node, variables, guards):
+    if node.get("opcode") == "&&":
+        a, b = node["inner"]
+        left = conjuncts(a, variables, guards)
+        return left + conjuncts(b, variables, guards + left)
+    return (translate(node, variables, guards),)
+
+
+def translate(node, variables, guards=()):
+    kind = node["kind"]
+    children = node.get("inner", [])
+    if kind == "CXXBoolLiteralExpr":
+        return "true" if node["value"] else "false"
+    if kind == "IntegerLiteral":
+        require(node["value"] in ("0", "1") and node["type"]["qualType"] == "unsigned long long", node)
+        return node["value"]
+    if kind == "ConditionalOperator":
+        test, yes, no = children
+        cond = translate(test, variables, guards)
+        lhs = translate(yes, variables, guards + (cond,))
+        rhs = translate(no, variables, guards + ("not " + cond,))
+        return f"(if {cond} then {lhs} else {rhs})"
+    if kind == "ParenExpr":
+        return translate(children[0], variables, guards)
+    if kind == "DeclRefExpr":
+        decl = node["referencedDecl"]
+        require(decl["id"] in variables, decl)
+        return decl["name"]
+    if kind == "ImplicitCastExpr" and node["castKind"] == "LValueToRValue":
+        return translate(children[0], variables, guards)
+    if kind == "UnaryOperator" and node["opcode"] == "!":
+        return "(negb " + translate(children[0], variables, guards) + ")"
+    require(kind == "BinaryOperator", node)
+    op = node["opcode"]
+    left = translate(children[0], variables, guards)
+    right = translate(children[1], variables, guards + (conjuncts(children[0], variables, guards) if op == "&&" else ()))
+    if op == "-":
+        require(f"(Nat.leb {right} {left})" in guards or
+                (right == "1" and f"not (Nat.eqb {left} 0)" in guards),
+                "unsigned subtraction may wrap")
+    if op == "+":
+        require(right == "1" and any(g.startswith(f"(Nat.ltb {left} ") for g in guards),
+                "unsigned addition may wrap")
+    name = {"&&": "andb", "||": "orb", "<=": "Nat.leb",
+            "==": "Nat.eqb", "-": "Nat.sub", "+": "Nat.add", "<": "Nat.ltb"}[op]
+    return f"({name} {left} {right})"
+
+
+def translate_header(path, namespace):
+    ast = json.loads(subprocess.check_output([
+        "clang++", "-std=c++20", "-x", "c++", "-Wno-pragma-once-outside-header",
+        "-fsyntax-only", "-Xclang", "-ast-dump=json", str(path)]))
+    ns, = [n for n in ast["inner"] if n.get("name") == namespace]
+    declarations = []
+    for f in ns["inner"]:
+        if f["kind"] == "TypeAliasDecl":
+            require(f["name"] == "Size" and f["type"]["qualType"] == "unsigned long long", f)
+            continue
+        require(f["kind"] == "FunctionDecl" and f["constexpr"] and
+                f["type"]["qualType"].startswith(("bool (", "Size (")), f)
+        *args, block = f["inner"]
+        ret, = block["inner"]
+        require(block["kind"] == "CompoundStmt" and ret["kind"] == "ReturnStmt", block)
+        expr, = ret["inner"]
+        body = translate(expr, {a["id"] for a in args})
+        params = " ".join("({} : {})".format(
+            a["name"], {"Size": "nat", "bool": "bool"}[a["type"]["qualType"]]) for a in args)
+        result = "bool" if f["type"]["qualType"].startswith("bool (") else "nat"
+        declarations.append(f'Definition {f["name"]} {params} : {result} := {body}.')
+    return "\n".join(declarations) + "\n"
+
+
+def layers():
+    # Use the actual template argument order. Plain overlays splice the
+    # caller's extra passes between Selection and Caret.
+    ids = dict(re.findall(r"(\w+)\s*=\s*(\d+)", (ROOT/"src/document/render.h").read_text()
+                          .split("enum class Layer {")[1].split("};")[0]))
+    def order(name):
+        return re.findall(r"pass<Layer::(\w+)>|(extra\.\.\.,)",
+                          (ROOT/"src/editor"/name).read_text())
+    def passes(name, extra=()):
+        return [v for layer, hole in order(name) for v in (extra if hole else [ids[layer]])]
+    body = passes("writingpage.h")
+    source = passes("monopaint.h", passes("markdownsourceedit.h"))
+    return "".join("Definition " + n + " : list nat := " + " :: ".join(order_) + " :: nil.\n"
+                   for n, order_ in [("bodyPasses", body), ("sourcePasses", source)])
+
+
+def extract():
+    return (translate_header(KERNEL, "EditKernel") +
+            translate_header(KERNEL.with_name("renderkernel.h"), "RenderKernel") + layers())
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="guidance-rocq-") as folder:
+        out = Path(folder)
+        # The same class definition supplies both the edit and external
+        # refresh paths. Parse each header in a fresh compiler invocation.
+        edit = declaration("SourceEdit::Edit", complete=True)
+        generators = {
+            "Clipboard": extract_clipboard,
+            "Native": lambda: extract_program() + extract_publication(edit),
+            "Kernel": lambda: extract() + extract_install(),
+            "Transfer": extract_transfer,
+            "Notice": extract_restriction,
+            "Anchor": extract_anchors,
+            "RankProgram": extract_rank,
+            "Pieces": lambda: extract_pieces() + extract_reload(edit),
+        }
+        with ThreadPoolExecutor(max_workers=3) as jobs:
+            results = {name: jobs.submit(make) for name, make in generators.items()}
+            for name, result in results.items():
+                (out / (name + ".v")).write_text(result.result())
+        files = ["Kernel", "EditRender", "Native", "Anchor", "Operations", "Rendering", "Rank",
+                 "Schedule", "Paths", "Paste", "StringEditor", "NativeEdit", "Damage", "FenceLookup",
+                 "Transfer", "IndexedRows", "Selection", "Gap", "Publication", "Notice", "Restriction",
+                 "DirectUpdate", "Functions", "RankProgram", "NativeRank", "Clipboard", "BlockSlice",
+                 "Pieces", "Reload"]
+        for name in files:
+            if name not in generators:
+                shutil.copyfile(ROOT / "formal" / (name + ".v"), out / (name + ".v"))
+            subprocess.run(["rocq", "compile", "-q", name + ".v"], cwd=out, check=True)
+        subprocess.run(["rocq", "check", "-silent", *reversed(files)], cwd=out, check=True)
+        print("Verified production kernel, editing and rendering models.")
+
+
+if __name__ == "__main__":
+    main()

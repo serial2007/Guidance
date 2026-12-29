@@ -5,6 +5,7 @@
 #include <array>
 #include "document/readonlysource.h"
 #include "document/editversion.h"
+#include "document/editkernel.h"
 #include "document/sourceformat.h"
 #include "document/textdiff.h"
 #include <optional>
@@ -54,20 +55,21 @@ class RangeBuilder {
     return true;
   }
 
+public:
   static constexpr bool boundary(QStringView s, qsizetype i) {
+    if (i<0 || i>s.size()) return false;
     return i == 0 || i == s.size() ||
-        !((s[i - 1].isHighSurrogate() && s[i].isLowSurrogate()) ||
-          (s[i - 1] == u'\r' && s[i] == u'\n'));
+        EditKernel::intactBoundary(s[i - 1].isHighSurrogate() && s[i].isLowSurrogate(),
+                                   s[i - 1] == u'\r' && s[i] == u'\n');
   }
 
-public:
   RangeBuilder(const RangeBuilder &) = delete;
   RangeBuilder &operator=(const RangeBuilder &) = delete;
   constexpr explicit RangeBuilder(QStringView source) : original(source) {}
   constexpr bool replace(qsizetype start, qsizetype length, QStringView replacement,
                          const Version *version = nullptr) {
-    if (cursor < 0 || start < cursor || start > original.size() ||
-        length < 0 || length > original.size() - start ||
+    if (cursor < 0 || start < 0 || length < 0 ||
+        !EditKernel::permits(cursor,original.size(),start,length) ||
         !boundary(original, start) || !boundary(original, start + length)) {
       cursor = -1;
       return false;
@@ -158,7 +160,8 @@ static_assert([] {
 struct Grant {
   qsizetype first, last;
   constexpr bool permits(qsizetype pos, qsizetype count) const {
-    return first >= 0 && first <= pos && pos <= last && count >= 0 && count <= last - pos;
+    return first >= 0 && last >= 0 && pos >= 0 && count >= 0 &&
+           EditKernel::permits(first,last,pos,count);
   }
 };
 static_assert([] {
@@ -187,8 +190,7 @@ class GapWriter final {
   GapWriter(const GapWriter &) = delete;
 
   static constexpr bool boundary(QStringView s, int at) {
-    return !at || at == s.size() ||
-        (!s[at].isLowSurrogate() && !(s[at-1] == u'\r' && s[at] == u'\n'));
+    return RangeBuilder<>::boundary(s,at);
   }
   // Narrow a replacement to its changed middle, keeping entire UTF-16
   // scalars and physical line breaks. It cannot touch an adjacent slice.
@@ -201,18 +203,20 @@ class GapWriter final {
     return {a, b-a, a, z-a};
   }
   void append(Grant grant, const QString &value) {
+    // Keep authoring independent of the amount of storage shared with
+    // the previous version. Only the piece tree consumes the trimmed delta.
+    output += original.sliced(copied, grant.first-copied);
+    const int base = int(output.size());
+    output += value;
+    copied = int(grant.last);
     const auto old = original.sliced(grant.first, grant.last-grant.first);
     const auto part = middle(old, value);
-    const int from = int(grant.first)+part.before;
-    output += original.sliced(copied, from-copied);
     if (part.removed || part.added) {
-      const int at = int(output.size());
+      const int at = base+part.after;
       const auto insert = value.mid(part.after, part.added);
       pieces.splice(at, part.removed, insert);
-      changes.append({from, part.removed, at, part.added});
-      output += insert;
+      changes.append({int(grant.first)+part.before, part.removed, at, part.added});
     }
-    copied = from+part.removed;
   }
   QString finish() && {
     output += original.sliced(copied);
@@ -246,36 +250,74 @@ class InputRange final {
 public:
   [[nodiscard]] Binding bind(const QTextCursor &cursor, bool enabled = true) {
     auto previous = active;
-    if (enabled && !cursor.hasComplexSelection())
-      active = Grant{cursor.selectionStart(), cursor.selectionEnd()};
+    if (enabled && !cursor.isNull() && !cursor.hasComplexSelection()) {
+      const int a=cursor.anchor(), b=cursor.position();
+      active = a<0 || b<0 ? Grant{-1,-1}
+                          : Grant{qsizetype(EditKernel::lowerEdge(a,b)),qsizetype(EditKernel::upperEdge(a,b))};
+    }
     return Binding(this, previous);
   }
   bool bound() const { return active.has_value(); }
+  // QTextDocument::contentsChange reports two native extents. Its
+  // uneditable terminator can occur on either side independently. Do
+  // this once, before narrowing to a selection or reading the payload.
+  static constexpr bool editableExtent(int before, int after, int pos, int &removed, int &added) {
+    if (pos<0 || pos>before || pos>after || removed<0 || added<0 ||
+        !EditKernel::noticeFits(before-pos, removed) ||
+        !EditKernel::noticeFits(after-pos, added)) return false;
+    const int take=int(EditKernel::noticeUnits(before-pos,removed));
+    const int put=int(EditKernel::noticeUnits(after-pos,added));
+    if (before-take!=after-put) return false;
+    removed=take;
+    added=put;
+    return true;
+  }
   static constexpr bool restrictChange(Grant &range, int &pos, int &removed, int &added) {
+    constexpr int limit=std::numeric_limits<int>::max()-1;
+    if (pos<0 || removed<0 || added<0 || range.first<0 || range.last<range.first ||
+        range.last>limit || removed>limit-pos) return false;
+    int outside=0;
     if (!range.permits(pos, removed)) {
       if (pos > range.first || pos + qsizetype(removed) < range.last)
         return false;
-      const int outside = removed - int(range.last - range.first);
+      outside = removed - int(range.last - range.first);
       if (added < outside)
         return false;
-      pos = int(range.first);
-      removed -= outside;
-      added -= outside;
     }
-    range.last += added - removed;
+    const int at=outside ? int(range.first) : pos;
+    if (!EditKernel::spliceable(range.last,at,removed-outside,added-outside,limit)) return false;
+    pos=at;
+    removed-=outside;
+    added-=outside;
+    range.last = range.last-removed+added;
     return true;
   }
   // Return the exact receipt for undo. It describes only the already
   // recorded operation, including any narrowing of a Qt notification.
   template<class Capture>
+  std::optional<TextDiff::Change> recordNotification(SourceFormat::Origins &origins, int after,
+                                                     int pos, int removed, int added, Capture capture) {
+    if (!editableExtent(origins.runs.covered(),after,pos,removed,added)) return {};
+    return record(origins,pos,removed,added,capture);
+  }
+  // Explicit edits (including a patch projected between the two views)
+  // use only logical units. They never receive a native terminator.
+  template<class Capture>
   std::optional<TextDiff::Change> record(SourceFormat::Origins &origins, int pos, int removed, int added,
                                         Capture capture) {
-    if (active && !restrictChange(*active, pos, removed, added)) return {};
+    // Capture and validate before advancing either ownership cursor.
+    // An invalid notification must leave the next input's grant intact.
+    const int before = origins.runs.covered();
+    auto next=active;
+    if (next && !restrictChange(*next, pos, removed, added)) return {};
+    if (!EditKernel::spliceable(before,pos,removed,added,
+                                std::numeric_limits<int>::max()-1)) return {};
     // The caller supplies only the actual, already narrowed input. The
     // returned receipt and the new immutable leaf cover the same units.
     auto value = capture(pos, added);
     if (value.size() != added) return {};
     origins.runs.replace(pos, removed, std::move(value));
+    active=next;
     return TextDiff::Change{pos, removed, pos, added};
   }
   static_assert(!std::is_copy_constructible_v<Binding> &&
@@ -283,6 +325,15 @@ public:
                 !std::is_default_constructible_v<Binding>,
                 "Structural edits must hold the InputRange binding capability");
 };
+static_assert([] {
+  for (int oldMarker : {0,1})
+    for (int newMarker : {0,1}) {
+      int take=6+oldMarker, put=4+newMarker;
+      if (!InputRange::editableExtent(9,7,3,take,put) || take!=6 || put!=4) return false;
+    }
+  int take=0,put=std::numeric_limits<int>::max();
+  return !InputRange::editableExtent(0,0,0,take,put) && !take && put==std::numeric_limits<int>::max();
+}(), "Native terminal markers never enter source ranges");
 static_assert([] {
   Grant selection{3, 5};
   int pos = 0, removed = 10, added = 8;
@@ -381,19 +432,24 @@ static_assert([] {
 // counter also rejects a stale edit after an undo back to identical text.
 class Document final {
   friend class Edit;
-  QString content, cache;
-  SourceFormat::PieceText spelling;
-  // Only a mixed-ending disk snapshot needs a fresh offset basis on
-  // the first local splice. Passive reloads keep sharing their pages.
-  QString endingBasis;
-  quint64 revision = 0;
+  struct Snapshot {
+    QString content, cache;
+    SourceFormat::PieceText spelling;
+    // Only mixed endings require a fresh offset basis on the first splice.
+    QString endingBasis;
+  } state;
+  static_assert(std::is_nothrow_swappable_v<Snapshot>);
+  // An edit carries a weak reference. Reusing a destroyed document's
+  // address or wrapping the counter cannot revive an outstanding edit.
+  struct Lifetime { quint64 revision = 0; };
+  std::shared_ptr<Lifetime> lifetime = std::make_shared<Lifetime>();
 public:
   Document() = default;
   Document(const Document &) = delete;
   Document &operator=(const Document &) = delete;
-  const QString &text() const { return content; }
-  const SourceFormat::PieceText &pieces() const { return spelling; }
-  const QString &rich() const { return cache; }
+  const QString &text() const { return state.content; }
+  const SourceFormat::PieceText &pieces() const { return state.spelling; }
+  const QString &rich() const { return state.cache; }
 };
 static_assert(!std::is_assignable_v<Document &, Document> &&
               std::is_same_v<decltype(std::declval<Document &>().text()), const QString &> &&
@@ -403,26 +459,39 @@ static_assert(!std::is_assignable_v<Document &, Document> &&
 /* 禁止扩大底层class: class Edit的权利，如果你遇到一个bug，应当和用户讨论并在高层的函数中修复 */
 class Edit final : private SourceAccess::ReadOnly<QString> {
   friend class ::Editor;
+  // The only live-state write. Everything that can allocate or invoke
+  // application code must finish before the nonthrowing swap. View and
+  // history readers keep stable references to the document's members.
+  static void install(Document &document, Document::Snapshot next) {
+    Q_ASSERT(next.content.size()==next.spelling.size());
+    if (document.lifetime->revision==std::numeric_limits<quint64>::max())
+      document.lifetime=std::make_shared<Document::Lifetime>();
+    else
+      ++document.lifetime->revision;
+    std::swap(document.state,next);
+  }
   // The external source is already authoritative. A diff describes how
   // to share storage, never permission to rewrite a footer or whitespace.
   static void reload(Document &document, const QString &text, const QString &rich,
                      const Version *saved, bool mixed) {
-    if (saved) {
-      Q_ASSERT(saved->text() == text && saved->rich() == rich);
-      document.spelling = saved->spelling;
-      document.content = saved->text();
-    } else if (document.content != text) {
-      const auto changes = TextDiff::changes(document.content, text);
-      if (!document.spelling.applyChanges(document.content, text, changes))
-        document.spelling = SourceFormat::PieceText(text);
-      document.content = SourceFormat::ownedText(text);
+    auto next=document.state;
+    if (saved && saved->text()==text && saved->rich()==rich) {
+      next.spelling = saved->spelling;
+      next.content = saved->text();
+    } else if (next.content != text) {
+      const auto changes = TextDiff::changes(next.content, text);
+      if (!next.spelling.applyChanges(next.content, text, changes))
+        next.spelling = SourceFormat::PieceText(text);
+      next.content = SourceFormat::ownedText(text);
     }
-    document.endingBasis = mixed ? document.content : QString();
-    document.cache = SourceFormat::ownedText(rich);
-    ++document.revision;
+    next.endingBasis = mixed ? next.content : QString();
+    next.cache = SourceFormat::ownedText(rich);
+    install(document,std::move(next));
   }
   Document &target;
+  const std::weak_ptr<const Document::Lifetime> lifetime;
   const quint64 revision;
+  const QString endingBasis;
   QList<Grant> grants;
   QList<TextDiff::Change> rawRanges;
   QList<TextDiff::Change> applied;
@@ -434,7 +503,13 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
   qsizetype index = 0;
 
   explicit Edit(Document &document)
-      : ReadOnly(document.content), target(document), revision(document.revision), spelling(document.spelling), builder(read()) {}
+      : ReadOnly(document.text()), target(document), lifetime(document.lifetime),
+        revision(document.lifetime->revision), endingBasis(document.state.endingBasis),
+        spelling(document.pieces()), builder(read()) {}
+  bool current(bool ready) const {
+    const auto live=lifetime.lock();
+    return live && EditKernel::publishable(valid,ready,revision,live->revision);
+  }
 
   struct Input {
     TextDiff::Change change;
@@ -552,6 +627,11 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
       y = run.start + run.length;
     }
     authorize(before.size(), currentLength);
+    // An empty document still owns one insertion point. A block command
+    // (e.g. creating a fence) can change structure without adding a glyph.
+    // This grants no original character and never applies to hidden text.
+    if (EditKernel::insertionPoint(map!=nullptr,recovery!=nullptr,source.isEmpty(),before.isEmpty(),!currentLength))
+      grants.append({0,0});
   }
 
   // Neither a caller of Edit nor its friends can publish a raw string.
@@ -567,7 +647,7 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
   // may inspect as much context as needed, but can only return the spelling
   // of one gap. Retained pieces always come from the original document.
   template<class Spell>
-  static void publishGaps(Document &document, const SourceFormat::Origins &origins,
+  [[nodiscard]] static bool publishGaps(Document &document, const SourceFormat::Origins &origins,
                           int size, const SourceFormat::CursorMap *map, QString rich, Spell spell) {
     static_assert([] {
       constexpr auto emoji = GapWriter::middle(u"p\U0001f600s", u"p\U0001f601s");
@@ -583,12 +663,12 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
       const auto value = input.annotation ? input.annotation->source : spell(input);
       writer.append(input.grant, value);
     }
-    std::move(edit).publish(Completed(std::move(writer).finish()), std::move(rich));
+    return std::move(edit).publish(Completed(std::move(writer).finish()), std::move(rich));
   }
 
   void prepareSpelling() {
-    if (applied.isEmpty() && !target.endingBasis.isNull() &&
-        target.endingBasis.constData() == read().constData() &&
+    if (applied.isEmpty() && !endingBasis.isNull() &&
+        endingBasis.constData() == read().constData() &&
         spelling.original().constData() != read().constData())
       spelling = SourceFormat::PieceText(read());
   }
@@ -616,14 +696,11 @@ public:
     return Edit(document, origins, size, map);
   }
   static void load(Document &document, QString body, QString rich) {
-    document.endingBasis.clear();
-    document.spelling = SourceFormat::PieceText(std::move(body));
-    document.content = document.spelling.original();
-    document.cache = SourceFormat::ownedText(std::move(rich));
-    ++document.revision;
+    SourceFormat::PieceText root(std::move(body));
+    install(document,{root.original(),SourceFormat::ownedText(std::move(rich)),std::move(root),{}});
   }
   static Version version(const Document &document) {
-    return Version(document.content, document.cache, document.spelling);
+    return Version(document.text(), document.rich(), document.pieces());
   }
   // Imports create a fresh document. They never grant access to a live one.
   static Version imported(const QString &initial) {
@@ -632,18 +709,18 @@ public:
     return version(fresh);
   }
   static std::optional<Version> serialized(const Document &document, const QString &text) {
-    if (document.content != text) {
+    if (document.text() != text) {
       auto logical = text;
       logical.replace("\r\n", "\n").replace('\r', '\n');
-      if (logical != document.content)
+      if (logical != document.text())
         return {};
     }
-    return Version(text, document.cache);
+    return Version(text, document.rich());
   }
 
   [[nodiscard]] static bool restore(Document &document, const Version &version) {
     Edit edit(document);
-    edit.grants.append({0, document.content.size()});
+    edit.grants.append({0, document.text().size()});
     return edit.stageProposal(version.text(), &version) && std::move(edit).commit(version.rich());
   }
   // An export proposes replacements. It never grants permission.
@@ -700,22 +777,20 @@ private:
       return reconcileOwners(std::move(*result));
     return result;
   }
-  void publish(Completed output, QString rich) && {
-    Q_ASSERT(spelling.size() == output.text.size());
-    target.content.swap(output.text);
-    target.cache = SourceFormat::ownedText(std::move(rich));
-    target.spelling = std::move(spelling);
-    ++target.revision;
+  [[nodiscard]] bool publish(Completed output, QString rich) && {
+    Document::Snapshot next{std::move(output.text),SourceFormat::ownedText(std::move(rich)),
+                            std::move(spelling),endingBasis};
+    if (!current(true)) return false;
+    install(target,std::move(next));
+    return true;
   }
 public:
   [[nodiscard]] bool commit(QString rich) && {
-    if (target.revision != revision)
-      valid = false;
+    valid = current(staged);
     auto result = std::move(*this).assemble();
     if (!result)
       return false;
-    std::move(*this).publish(Completed(std::move(*result)), std::move(rich));
-    return true;
+    return std::move(*this).publish(Completed(std::move(*result)), std::move(rich));
   }
   Edit(const Edit &) = delete;
   Edit &operator=(const Edit &) = delete;

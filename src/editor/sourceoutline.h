@@ -84,7 +84,6 @@ public:
       return false;
     }
     tree = std::move(prepared.tree);
-    seed = prepared.seed;
     prepared.preparedLength = preparedLength = -1;
     pendingFence = affectsSuffix = false;
     return true;

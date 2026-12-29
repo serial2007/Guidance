@@ -1,23 +1,18 @@
 #pragma once
 
+#include "document/fenceboundary.h"
 #include <QString>
 #include <QStringView>
 
 namespace RawCode {
 
 inline bool fencedLine(QStringView line, QString &fence) {
-  if (!fence.isEmpty()) {
-    if (line.startsWith(fence) && line.count(fence.front()) == line.size())
-      fence.clear();
-    return true;
-  }
-  if (!line.startsWith(u"```") && !line.startsWith(u"~~~"))
-    return false;
-  int count = 3;
-  while (count < line.size() && line[count] == line.front())
-    ++count;
-  fence = line.left(count).toString();
-  return true;
+  const auto token = FenceBoundary::read(line);
+  int active = fence.isEmpty() ? 0 : int(fence.size()) * (fence.front()==u'~' ? -1 : 1);
+  const bool inside = token.consume(active);
+  if (!active) fence.clear();
+  else if (fence.isEmpty()) fence = QString(qAbs(active), active < 0 ? u'~' : u'`');
+  return inside;
 }
 
 inline QString normalized(QString text) {

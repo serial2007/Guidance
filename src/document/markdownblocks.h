@@ -56,6 +56,11 @@ class BlockWriter final {
   Kind previous = Kind::Start;
   int blanks = 0, quote = 0;
   bool hard = false;
+  // Until a source-only repair is projected the opening and closing
+  // delimiters are still literal rows. The terminal separator already
+  // belongs to the newly completed construct, not to a prose paragraph.
+  int pendingDelimiter = 0;
+  bool completedFence = false;
   QVector<int> columns;
   QString fence, codePrefix;
 
@@ -216,6 +221,12 @@ public:
       ++blanks;
       return;
     }
+    completedFence = false;
+    if (sourceLine(b)) {
+      const auto boundary = RawCode::FenceBoundary::read(inlineText);
+      completedFence = boundary.closes(pendingDelimiter);
+      boundary.consume(pendingDelimiter);
+    }
     begin(kind, depth, explicitEmpty || format.boolProperty(BlockMeta::HardBreak));
     result += prefix(b, depth);
     if (rule) {
@@ -235,6 +246,7 @@ public:
   }
 
   void appendTable(const QString &table) {
+    completedFence = false;
     begin(Kind::Table);
     columns.clear();
     result += table;
@@ -242,7 +254,8 @@ public:
 
   void finish() {
     closeFence();
-    result += QString(BlockBoundary::end(previous).lineFeeds(blanks), '\n');
+    const auto owner = completedFence && blanks ? Kind::Code : previous;
+    result += QString(BlockBoundary::end(owner).lineFeeds(blanks), '\n');
   }
 };
 } // namespace Markdown

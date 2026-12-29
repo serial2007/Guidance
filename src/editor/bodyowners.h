@@ -14,14 +14,157 @@ class BodyOwners final {
   QVector<int> frameEdges;
 public:
   struct Slice { int first, last; };
-  struct Line { Slice body, raw; };
+  struct Line {
+    Slice body, raw;
+    int fence = 0;
+    // Adjacent delimiters have an editable payload of length zero but
+    // no line terminator yet. Its first insertion supplies this LF.
+    bool implicit = false;
+    int openingEnd = -1, closingEnd = -1;
+  };
+  struct Closure {
+    int matchedEnd; // end of the physical delimiter which consumed the opener
+    int sourceEnd;  // end of the whole old owner
+    int bodyEnd;    // start of its last displayed block
+  };
 private:
   QVector<Line> lines;
+  // An immutable binding has no QTextBlock handles. Bare delimiters inside
+  // a code run are source positions even when none of their glyphs are
+  // displayed. Index them together with literal rows, in source order.
+  struct Edge {
+    Closure scope;
+    int marker;
+    std::array<int,2> maxima{};
+  };
+  QVector<Edge> edges;
+  std::array<int,2> summarize(int a,int z) {
+    if (a>=z) return {};
+    const int m=a+(z-a)/2;
+    auto l=summarize(a,m), r=summarize(m+1,z);
+    auto &node=edges[m];
+    for (int i=0;i<2;++i)
+      node.maxima[i]=int(EditKernel::longestCloser(l[i],r[i]));
+    auto &width=node.maxima[node.marker<0];
+    width=int(EditKernel::longestCloser(width,qAbs(node.marker)));
+    return node.maxima;
+  }
+  const Edge *nextEdge(int a,int z,int from,int marker) const {
+    if (a>=z || edges[z-1].scope.matchedEnd<=from) return nullptr;
+    const int m=a+(z-a)/2;
+    const auto &node=edges[m];
+    if (!EditKernel::closerHere(node.maxima[marker<0],qAbs(marker))) return nullptr;
+    if (node.scope.matchedEnd>from) {
+      if (const auto *earlier=nextEdge(a,m,from,marker)) return earlier;
+      if (RawCode::FenceBoundary{node.marker,true}.closes(marker)) return &node;
+    }
+    return nextEdge(m+1,z,from,marker);
+  }
+  // Structure is bound to the projection which received the edit. A pair
+  // just completed in that projection is still two literal boundary rows
+  // until the replacement has been installed. Letting it hide intermediate
+  // frames here would destroy the positions needed to install that very
+  // replacement. Mask only in the analysis input, at unchanged offsets.
+  static QString projectedStructure(const QString &source, const QTextDocument *doc,
+                                    const BlockSummary &blocks) {
+    if (!blocks.any(Summary::SourceFence)) return source;
+    QString structure = source;
+    int cursor = 0;
+    bool valid = true;
+    auto nextBoundary = [&]() -> QStringView {
+      while (cursor < source.size()) {
+        const int start = cursor;
+        const int lf = source.indexOf(u'\n',start);
+        const int end = lf < 0 ? int(source.size()) : lf;
+        cursor = end+1;
+        const auto row = QStringView(source).sliced(start,end-start);
+        if (RawCode::FenceBoundary::read(row).marker) return row;
+      }
+      return {};
+    };
+    const bool bound = blocks.visitFences(doc,[&](const QTextBlock &block) {
+      if (!valid) return;
+      if (Markdown::sourceLine(block)) {
+        const auto value = block.text();
+        if (!RawCode::FenceBoundary::read(value).marker) return;
+        const auto row = nextBoundary();
+        if (row!=value) { valid=false; return; }
+        const auto start = row.data()-source.constData();
+        std::fill_n(structure.begin()+start,row.size(),u' ');
+      } else if (Markdown::code(block) && !Markdown::sameCodeBlock(block.previous(),block)) {
+        const auto open = RawCode::FenceBoundary::read(nextBoundary());
+        if (!open.marker) { valid=false; return; }
+        for (;;) {
+          const auto close = RawCode::FenceBoundary::read(nextBoundary());
+          if (!close.marker) { valid=false; return; }
+          if (close.closes(open.marker)) break;
+        }
+      }
+    });
+    return bound && valid && nextBoundary().isNull() ? structure : source;
+  }
+  // A code run consumes all its source rows, including rows without
+  // glyphs. Only a complete verified run publishes its insertion sites.
+  bool bindFence(QStringView raw, QStringView body, const QTextDocument *document,
+                 int marker, int &x, int &y) {
+    int at = y;
+    while (at < body.size() && body[at]==u'\n' && !Markdown::code(document->findBlock(at))) ++at;
+    auto block = document->findBlock(at);
+    if (!Markdown::code(block) || block.position()!=at) return false;
+    const auto checkpoint = lines.size();
+    const int header = int(raw.lastIndexOf(u'\n',x-2))+1;
+    const auto edgeStart=edges.size();
+    if (RawCode::FenceBoundary::read(raw.sliced(header,x-1-header)).bare)
+      edges.append({{x-1,0,0},marker});
+    int openingEnd=header;
+    while (openingEnd<x-1 && raw[openingEnd]==u' ') ++openingEnd;
+    openingEnd+=qAbs(marker);
+    for (int pos=x; pos<=raw.size();) {
+      const auto lf = raw.indexOf(u'\n',pos);
+      const int end = lf<0 ? int(raw.size()) : int(lf);
+      const auto row = raw.sliced(pos,end-pos);
+      const auto token=RawCode::FenceBoundary::read(row);
+      if (token.bare) edges.append({{end,0,0},token.marker});
+      if (token.closes(marker)) {
+        if (lines.size()==checkpoint && block.length()==1) {
+          lines.append({{at,at},{pos,pos},marker,true});
+          ++at;
+          block = block.next();
+        }
+        if (lines.size()==checkpoint || (block.isValid() && Markdown::sameCodeBlock(block.previous(),block))) break;
+        int closingEnd=end;
+        while (closingEnd>pos && raw[closingEnd-1].isSpace()) --closingEnd;
+        for (int n=checkpoint; n<lines.size(); ++n) {
+          lines[n].openingEnd=openingEnd;
+          lines[n].closingEnd=closingEnd;
+        }
+        for (auto n=edgeStart; n<edges.size(); ++n) {
+          edges[n].scope.sourceEnd=end;
+          edges[n].scope.bodyEnd=lines.last().body.first;
+        }
+        x = end+1;
+        y = at;
+        return true;
+      }
+      if (!Markdown::code(block) || block.position()!=at ||
+          (lines.size()!=checkpoint && !Markdown::sameCodeBlock(block.previous(),block)) ||
+          at+block.length()-1>body.size() || row!=body.sliced(at,block.length()-1)) break;
+      lines.append({{at,at+block.length()-1},{pos,end},marker});
+      at += block.length();
+      block = block.next();
+      pos = end+1;
+    }
+    edges.resize(edgeStart);
+    lines.resize(checkpoint);
+    return false;
+  }
   // Record ordinal pairs only where every nonempty body line has exactly
   // one source row. The actual row is checked again at the insertion seam.
   // In particular, a repeated line cannot borrow an equal neighbour.
-  void bindLines(QStringView raw, QStringView body, const QTextDocument *literal, int x = 0, int y = 0) {
+  void bindLines(QStringView raw, QStringView body, const QTextDocument *document, int x = 0, int y = 0) {
     const auto checkpoint = lines.size();
+    const auto edgeStart=edges.size();
+    const auto rollback=[&] { lines.resize(checkpoint); edges.resize(edgeStart); };
     auto next = [](QStringView input, int &at) -> std::optional<Slice> {
       while (at < input.size()) {
         const int start = at;
@@ -39,16 +182,19 @@ private:
       const bool display = line.trimmed().startsWith(u"$$") || line.trimmed().startsWith(u"\\[");
       // An unmatched opener occupies a visible row. It must not shift
       // every later owner as though it were a hidden fence delimiter.
-      if (literal && !delimiter && (boundary.marker || display)) {
+      if (document && !delimiter && (boundary.marker || display)) {
         int probe = y;
         const auto right = next(body, probe);
-        if (right && Markdown::sourceLine(literal->findBlock(right->first)) &&
+        if (right && Markdown::sourceLine(document->findBlock(right->first)) &&
             body.sliced(right->first,right->last-right->first) == line) {
           lines.append({*right,*left});
+          if (boundary.bare) edges.append({{left->last,left->last,right->first},boundary.marker});
           y = probe;
           continue;
         }
       }
+      if (document && !delimiter && boundary.marker && bindFence(raw,body,document,boundary.marker,x,y))
+        continue;
       // A fence contributes its contents but not its delimiters to the
       // logical line rank. Never drop a literal fence inside a longer one.
       const int previous = delimiter;
@@ -67,12 +213,17 @@ private:
         }
       }
       const auto right = next(body, y);
-      if (!right) { lines.resize(checkpoint); return; }
+      if (!right) { rollback(); return; }
       lines.append({*right, *left});
     }
-    if (next(body, y)) lines.resize(checkpoint);
+    if (next(body, y)) rollback();
   }
 public:
+  std::optional<Closure> nextClosure(int after,int marker) const {
+    if (marker)
+      if (const auto *edge=nextEdge(0,int(edges.size()),after,marker)) return edge->scope;
+    return {};
+  }
   std::optional<Line> lineAt(int body) const {
     const auto it = std::lower_bound(lines.cbegin(), lines.cend(), body,
         [](const Line &line, int pos) { return line.body.last < pos; });
@@ -86,11 +237,15 @@ public:
     index = {};
     const auto tables = Markdown::tables(doc);
     lines.clear();
-    const auto *literal = blocks.any(Summary::SourceLine) ? doc : nullptr;
+    edges.clear();
+    const auto *literal = blocks.any(Summary::Fence) ? doc : nullptr;
     if (tables.isEmpty()) bindLines(source, body, literal);
     const bool lists = blocks.current(doc) && blocks.any(Summary::ListItem);
-    if (!lists && tables.isEmpty()) return;
-    index = SourceFormat::blockSources(source);
+    if (!lists && tables.isEmpty()) {
+      summarize(0,int(edges.size()));
+      return;
+    }
+    index = SourceFormat::blockSources(projectedStructure(source,doc,blocks));
     if (index.tables.size() == tables.size()) {
       frameEdges.fill(-1, tables.size());
       for (int i = 0; i < tables.size(); ++i) {
@@ -118,6 +273,7 @@ public:
       }
       bindLines(source, body, literal, x, y);
     }
+    summarize(0,int(edges.size()));
     if (lists) {
       int i = 0;
       blocks.visit(Summary::ListItem, [&](const QTextBlock &b) {

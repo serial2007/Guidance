@@ -14,10 +14,15 @@ struct Summary {
     Unsupported = 2048, NonCode = 4096, ColorText = 8192, Colored = 16384,
     Highlighted = 32768, Explicit = 65536, DefaultSize = 131072, MixedFamily = 262144,
     NativeLayout = 524288, NonBody = 1048576, HasCharacters = 2097152, ListItem = 4194304,
-    Underlinable = 8388608, SourceLine = 16777216
+    Underlinable = 8388608, SourceLine = 16777216, SourceFence = 33554432
   };
   unsigned every = ~0u, any = 0;
   int nonSpace = 0, literalCount = 0;
+  struct Bounds {
+    int shortest = std::numeric_limits<int>::max();
+    int longestBare = 0;
+  };
+  Bounds fence[2];
   QString family;
   std::optional<QTextCharFormat> face;
   double minSize = 0, maxSize = 0;
@@ -53,6 +58,10 @@ struct Summary {
     out.any |= b.any;
     out.nonSpace += b.nonSpace;
     out.literalCount += b.literalCount;
+    for (int i=0; i<2; ++i) {
+      out.fence[i].shortest = int(EditKernel::shortestOpener(out.fence[i].shortest,b.fence[i].shortest));
+      out.fence[i].longestBare = int(EditKernel::longestCloser(out.fence[i].longestBare,b.fence[i].longestBare));
+    }
     out.size(b.minSize);
     out.size(b.maxSize);
     if (b.face)
@@ -80,6 +89,13 @@ struct Summary {
     if (Markdown::sourceLine(b)) {
       s.any |= SourceLine;
       s.literalCount = 1;
+      const auto token = RawCode::FenceBoundary::read(b.text());
+      if (token.marker) {
+        s.any |= SourceFence;
+        auto &bounds = s.fence[token.marker<0];
+        bounds.shortest = qAbs(token.marker);
+        if (token.bare) bounds.longestBare = bounds.shortest;
+      }
     }
     s.any |= layoutFlags(b, code);
     if (code) s.any |= Unsupported;
@@ -159,14 +175,18 @@ public:
 class BlockSummary : private RankTree<Summary> {
   QPointer<const QTextDocument> doc;
   int revision = -1;
+  static Summary readBlock(const QTextBlock &b) {
+    auto result = Summary::read(b, {b.position(), b.position()+b.length()});
+    for (const auto ch : b.text()) result.nonSpace += !ch.isSpace();
+    return result;
+  }
   Tree build(QTextBlock b, int length, const std::function<void(int)> &advance = {}) {
     if (LayoutTrace::current)
       LayoutTrace::current->summaryRows += length;
     return buildRange(length, [&] {
       if (advance && !(b.blockNumber() % 4096))
         advance(int(100LL*b.blockNumber()/length));
-      auto result = Summary::read(b, {b.position(), b.position()+b.length()});
-      for (const auto ch : b.text()) result.nonSpace += !ch.isSpace();
+      auto result = readBlock(b);
       b = b.next();
       return result;
     });
@@ -195,6 +215,41 @@ class BlockSummary : private RankTree<Summary> {
 public:
   int nonSpace(int first, int end) const { return query(tree, first, end).nonSpace; }
   bool any(unsigned flags) const { return (sum(tree).any & flags) != 0; }
+  // A display-only layout update may advance Qt's revision between the
+  // text command and projection. Ranks are hints only: recheck each live
+  // block and never accept an index belonging to another document.
+  template<class Visit>
+  bool visitFences(const QTextDocument *document, Visit visitBlock) const {
+    if (!doc || doc != document || doc->blockCount()!=count(tree)) return false;
+    auto report = [&](int n) {
+      const auto block = doc->findBlockByNumber(n);
+      if (Markdown::verbatim(block)) visitBlock(block);
+    };
+    matching(tree,0,Summary::Fence,report);
+    return true;
+  }
+  // Only unmatched delimiters can become endpoints. Syntax errors in the
+  // payload have no effect on closure. Query the tree, not the document.
+  // A font/layout revision can precede acknowledgeDisplay; revalidate each
+  // candidate on the live block instead of dropping the pending edit.
+  QTextBlock fencePeer(const QTextBlock &at, RawCode::FenceBoundary token) const {
+    if (token.marker==std::numeric_limits<int>::min() || qAbs(token.marker)<3 ||
+        qAbs(token.marker)==std::numeric_limits<int>::max() ||
+        !doc || !at.isValid() || at.document()!=doc || doc->blockCount()!=count(tree)) return {};
+    const int kind = token.marker<0, width = qAbs(token.marker), here = at.blockNumber();
+    int n = -1;
+    if (token.bare)
+      n = firstMatching(tree,0,0,[&](const Summary &s) { return EditKernel::openerHere(s.fence[kind].shortest,width); });
+    if (n<0 || n>=here)
+      n = firstMatching(tree,0,here+1,[&](const Summary &s) { return EditKernel::closerHere(s.fence[kind].longestBare,width); });
+    if (n<0) return {};
+    const auto peer = doc->findBlockByNumber(n);
+    if (!Markdown::sourceLine(peer)) return {};
+    if (revision==doc->revision()) return peer;
+    const auto other = RawCode::FenceBoundary::read(peer.text());
+    const bool matched = n<here ? token.closes(other.marker) : other.closes(token.marker);
+    return matched ? peer : QTextBlock();
+  }
   // Locate the adjacent source-only row by rank, even if thousands of
   // unrelated paragraphs are between the two delimiters.
   QTextBlock adjacentLiteral(int row, bool before) const {
@@ -230,6 +285,14 @@ public:
     if (!first.isValid() || !last.isValid() || before < 1 || after < 1 || a+before > count(tree)) {
       reset(d);
       return ~0u;
+    }
+    if (before == 1 && after == 1) {
+      if (LayoutTrace::current) ++LayoutTrace::current->summaryRows;
+      Summary previous;
+      const auto next=readBlock(first);
+      modify(tree,a,next,&previous);
+      revision = d->revision();
+      return previous.any | next.any;
     }
     auto left = split(std::move(tree), a);
     auto right = split(std::move(left.second), before);

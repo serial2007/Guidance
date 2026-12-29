@@ -284,7 +284,7 @@ inline void normalizeExtent(QTextBlock old, int &oldEnd, QTextBlock now, int &ne
 }
 
 constexpr bool needsMirror(bool displayOnly, bool automatic, bool sameLength) {
-  return !displayOnly || !automatic || !sameLength;
+  return EditKernel::mirror(displayOnly, automatic, sameLength);
 }
 static_assert(!needsMirror(true, true, true) && needsMirror(false, true, true) &&
               needsMirror(true, false, true) && needsMirror(true, true, false),
@@ -294,7 +294,7 @@ static_assert(!needsMirror(true, true, true) && needsMirror(false, true, true) &
 // use this operation, including edits which changed only the hidden cache.
 template<class Stack, class Prepare>
 constexpr bool transfer(Stack &from, Stack &to, Prepare prepare) {
-  if (from.isEmpty() || &from == &to)
+  if (!EditKernel::historyStep(from.isEmpty(), &from == &to))
     return false;
   const auto target = from.constLast();
   typename Stack::value_type inverse{};
@@ -1030,15 +1030,16 @@ public:
     const auto runs = base.runs;
     // A resize changes geometry only. Qt may invalidate the entire frame.
     // Preserve every text unit and bind the CSS to its opening separator.
-    if (!restoring && !projecting && !automatic && gridChange(removed, added) &&
+    const bool authored = acceptsInput();
+    if (authored && gridChange(removed, added) &&
         gridRecorded && gridRecorded(runs, grid.resolve(doc), grid.row)) {
       beforeInput = {inputEpoch, runs, {}};
       return {pos, 0, pos, 0};
     }
-    const auto receipt = range.record(base, pos, removed, added, [this](int at, int count) {
+    const auto receipt = range.recordNotification(base,doc->characterCount()-1,pos,removed,added,[this](int at, int count) {
       return EditHistory::captureUnits(doc, at, count);
     });
-    if (!restoring && !projecting && !automatic) {
+    if (authored) {
       beforeInput = {inputEpoch, runs, receipt};
       // Qt reports a paragraph format edit as text replacement, sometimes
       // including the next separator. A task command owns only its marker.
@@ -1098,7 +1099,19 @@ public:
           });
     }
   };
-  Stack snapshot() const { return {past, future}; }
+  // A delimiter can be consumed by a single structural action even
+  // when an autosave happened between its characters. History must
+  // resume at the original source endpoint, not only at the old glyphs.
+  struct Suspended {
+    Stack commands;
+    std::optional<Endpoint> endpoint;
+  };
+  Stack snapshot() const { return {past,future}; }
+  Suspended suspend() const { return {snapshot(),serialized}; }
+  template<class Edit> void resumeInput(Edit *edit, Suspended value) {
+    serialized = std::move(value.endpoint);
+    resume(edit, std::move(value.commands), false);
+  }
   Stack take(const QTextCursor &cursor, bool checkpoint = false) {
     if (checkpoint) {
       future.clear();
@@ -1407,6 +1420,13 @@ public:
     notify();
   }
   bool canUndo() const { return !past.isEmpty(); }
+  bool acceptsInput() const { return EditKernel::author(restoring, projecting, automatic); }
+  template<class Freeze> void preservePrevious(Freeze freeze) {
+    if (!acceptsInput() || past.isEmpty()) return;
+    auto &step=past.last();
+    if (step.serialized || step.input.epoch.lock()!=inputEpoch) return;
+    if (auto snapshot=freeze(step.input.runs)) step.serialized=std::move(snapshot);
+  }
   bool canRedo() const { return !future.isEmpty(); }
   // The last keystroke can complete a multi-row construct. Attach the
   // previous projection of that interval to the same command. Neither
@@ -1414,8 +1434,16 @@ public:
   void foldProjection(int first, int count, int nextCount) {
     if (!doc || past.isEmpty() || count < 2 || restoring) return;
     auto &prior = past.last();
-    if (prior.block < first || prior.block+prior.replaceCount > first+count ||
-        prior.geometry || prior.version || prior.reload) return;
+    if (prior.block < 0 || prior.block >= first+count || prior.block+prior.replaceCount <= first ||
+        prior.geometry || prior.version || prior.reload || prior.siblings) return;
+    // Enter can put a new paragraph just outside the reinterpreted
+    // interval. Capture the union in pre-projection block coordinates.
+    const int start = qMin(first,prior.block);
+    const int stop = qMax(first+count,prior.block+prior.replaceCount);
+    if (stop > doc->blockCount()) return;
+    nextCount += stop-start-count;
+    count = stop-start;
+    first = start;
     QTextDocument part;
     part.setLayoutEnabled(false);
     part.setUndoRedoEnabled(false);

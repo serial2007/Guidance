@@ -32,6 +32,10 @@ public:
     int body, consumed, units;
     int first, last;
     QString source;
+    // When literal input would close its containing fence, the command
+    // owns two additional zero-width sites at the ends of the markers.
+    int openingEnd = -1, closingEnd = -1, requiredWidth = 0;
+    int appendFeeds = 0;
   };
   class Gap final {
     friend class OriginRuns;

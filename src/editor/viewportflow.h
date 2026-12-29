@@ -661,8 +661,8 @@ public:
     const int oldLast = last-delta;
     if (first < 0 || oldLast < first || oldLast >= tree.blockCount())
       return false;
-    const int a = tree.forBlock(qMax(0, first-1));
-    const int z = tree.forBlock(qMin(tree.blockCount()-1, oldLast+1));
+    const int a = tree.forBlock(int(RenderKernel::predecessor(first)));
+    const int z = tree.forBlock(int(RenderKernel::successor(oldLast,tree.blockCount()-1)));
     if (a < 0 || z < a)
       return false;
     const int start = tree.blocks(a).first;

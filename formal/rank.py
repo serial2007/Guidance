@@ -1,0 +1,150 @@
+"""Translate rank-relative control flow. Explicit ranks are specification data.
+
+The value abstraction is eligibility for one arbitrary marker. The pruning
+proof for its aggregation is in Rank.v and IndexedRows.v. Node allocation,
+QString ownership and the caller's predicate are outside this translation.
+"""
+import json
+import subprocess
+if __package__:
+    from .native import ROOT, checked, strip
+else:
+    from native import ROOT, checked, strip
+
+
+def form(node):
+    n = strip(node)
+    kind = n["kind"]
+    if kind == "DeclRefExpr":
+        return n["referencedDecl"]["name"]
+    if kind == "UnresolvedLookupExpr":
+        return n["name"]
+    if kind == "IntegerLiteral":
+        return int(n["value"])
+    children = tuple(map(form, n.get("inner", ())))
+    if kind == "CXXDependentScopeMemberExpr":
+        obj, = children
+        return obj + "." + n["member"]
+    if kind == "CallExpr":
+        return children
+    if kind in ("UnaryOperator", "BinaryOperator"):
+        return (n["opcode"], *children)
+    if kind == "VarDecl":
+        return ("let", n["name"], *children)
+    if kind == "CXXBoolLiteralExpr":
+        return str(n["value"])
+    checked(kind in ("DeclStmt", "IfStmt", "ReturnStmt", "CompoundStmt", "InitListExpr",
+                     "CXXUnresolvedConstructExpr"), kind)
+    return (kind, *children)
+
+
+def expression(t):
+    if type(t) is int:
+        return str(t)
+    if isinstance(t, str):
+        return {"t": "t", "t.left": "l", "t.right": "r", "index": "i", "middle": "mid",
+                "t.size": "(nodes t)", "start": "base", "from": "low", "n": "mid",
+                "t.total": "(possible t)", "t.value": "b"}[t]
+    op, *xs = t
+    if op == "possible":
+        return expression(xs[0])
+    if op == ">=":
+        xs.reverse()
+        op = "<="
+    name = {"-": "Nat.sub", "+": "Nat.add", "<=": "Nat.leb", "==": "Nat.eqb",
+            "<": "Nat.ltb", "count": "nodes", "||": "orb", "&&": "andb", "!": "negb"}[op]
+    return "(" + name + " " + " ".join(map(expression, xs)) + ")"
+
+
+def extract_rank():
+    node = json.loads(subprocess.check_output([
+        "clang++", "-std=c++20", "-x", "c++", "-fsyntax-only", "-Wno-pragma-once-outside-header",
+        "-Xclang", "-ast-dump=json", "-Xclang", "-ast-dump-filter=Logical::RankTree",
+        str(ROOT/"src/editor/ranktree.h")]))
+    record, = (f for f in node["inner"] if f.get("completeDefinition"))
+    def body(name):
+        f, = (m for m in record["inner"] if m.get("name") == name)
+        if f["kind"] == "FunctionTemplateDecl":
+            f, = (m for m in f["inner"] if m["kind"] == "CXXMethodDecl")
+        code, = (n for n in f["inner"] if n["kind"] == "CompoundStmt")
+        return [form(n) for n in code["inner"]]
+
+    h, size, total, clear = body("pull")
+    checked(h == ("=", "n.height", ("+", 1, ("max", ("height", "n.left"), ("height", "n.right"))))
+            and size == ("=", "n.size", ("+", ("+", ("count", "n.left"), 1), ("count", "n.right")))
+            and total == ("=", "n.total", ("+", ("+", ("sum", "n.left"), "n.value"), ("sum", "n.right")))
+            and clear == ("=", "n.memo", ("CXXUnresolvedConstructExpr", ("InitListExpr",))),
+            "AVL aggregate or invalidation")
+    bad, mid, chooses, pull, ok = body("modify")
+    checked(bad[0] == "IfStmt" and bad[1][:2] == ("||", ("||", ("!", "t"), ("<", "index", 0)))
+            and bad[2] == ("ReturnStmt", "False") and pull == ("pull", ("*", "t"))
+            and ok == ("ReturnStmt", "True"), "point update")
+    checked(mid[0] == "DeclStmt" and mid[1][:2] == ("let", "middle"), "middle rank")
+    checked(chooses[0] == "IfStmt" and chooses[2] == ("CompoundStmt",
+            ("IfStmt", "previous", ("=", ("*", "previous"), ("move", "t.value"))),
+            ("=", "t.value", "value")), "rank replacement")
+    branch = chooses[3]
+    checked(branch[0] == "IfStmt" and branch[2] == ("modify", "t.left", "index", "value", "previous")
+            and branch[3][:2] == ("modify", "t.right") and branch[3][3:] == ("value", "previous"),
+            "rank descent")
+    stop, rank, left, here, tail = body("firstMatching")
+    checked(stop[0] == "IfStmt" and stop[1][0] == "||" and stop[1][1][:2] == ("||", ("!", "t"))
+            and stop[2] == ("ReturnStmt", ("-", 1)), "pruning")
+    checked(rank[0] == "DeclStmt" and rank[1][:2] == ("let", "n"), "absolute rank")
+    checked(left[0] == "IfStmt" and left[2] == ("CompoundStmt",
+            ("DeclStmt", ("let", "hit", ("firstMatching", "t.left", "start", "from", "possible"))),
+            ("IfStmt", (">=", "hit", 0), ("ReturnStmt", "hit"))), "left search")
+    checked(here[0] == "IfStmt" and here[2] == ("ReturnStmt", "n") and tail[0] == "ReturnStmt"
+            and tail[1][:2] == ("firstMatching", "t.right") and tail[1][3:] == ("from", "possible"),
+            "first match")
+    return f"""Require Import FenceLookup.
+Fixpoint nodes t :=
+  match t with Leaf => 0 | Node l _ _ r => nodes l + 1 + nodes r end.
+Fixpoint nativeModify t i value :=
+  match t with
+  | Leaf => Leaf
+  | Node l j b r =>
+    if {expression(bad[1][2])} then t else
+    let mid:={expression(mid[1][2])} in
+    if {expression(chooses[1])} then Node l j value r
+    else if {expression(branch[1])} then Node (nativeModify l i value) j b r
+         else Node l j b (nativeModify r {expression(branch[3][2])} value)
+  end.
+Fixpoint nativeSearch t base low : option nat :=
+  match t with
+  | Leaf => None
+  | Node l _ b r =>
+    if {expression(stop[1][1][2])} then None else
+    if {expression(stop[1][2])} then None else
+    let mid:={expression(rank[1][2])} in
+    match (if {expression(left[1])} then nativeSearch l base low else None) with
+    | Some hit => Some hit
+    | None => if {expression(here[1])} then Some mid
+              else nativeSearch r {expression(tail[1][2])} low
+    end
+  end.
+Fixpoint pulls t i :=
+  match t with
+  | Leaf => 0
+  | Node l _ _ r =>
+    if {expression(bad[1][2])} then 0 else
+    let mid:={expression(mid[1][2])} in
+    if {expression(chooses[1])} then 1
+    else if {expression(branch[1])} then S (pulls l i)
+         else S (pulls r {expression(branch[3][2])})
+  end.
+Fixpoint visits t base low :=
+  match t with
+  | Leaf => 1
+  | Node l _ b r =>
+    if {expression(stop[1][1][2])} then 1 else
+    if {expression(stop[1][2])} then 1 else
+    let mid:={expression(rank[1][2])} in
+    let spent:=if {expression(left[1])} then visits l base low else 0 in
+    match (if {expression(left[1])} then nativeSearch l base low else None) with
+    | Some _ => S spent
+    | None => if {expression(here[1])} then S spent
+              else S (spent + visits r {expression(tail[1][2])} low)
+    end
+  end.
+"""
