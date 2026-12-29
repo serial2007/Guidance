@@ -60,6 +60,17 @@ template<class Edit> auto keepTextView(Edit *edit) {
 }
 
 namespace EditorInput {
+// Scrolling can leave the caret outside the resident layout. Only a text
+// edit needs to bring it back. Navigation prepares its own destination.
+inline constexpr bool editsAtCaret(int key, bool hasText) {
+  return hasText || key == Qt::Key_Backspace || key == Qt::Key_Delete ||
+         key == Qt::Key_Return || key == Qt::Key_Enter ||
+         key == Qt::Key_Tab || key == Qt::Key_Backtab;
+}
+static_assert(editsAtCaret(Qt::Key_unknown, true) && editsAtCaret(Qt::Key_Delete, false) &&
+              !editsAtCaret(Qt::Key_VolumeUp, false) && !editsAtCaret(Qt::Key_VolumeDown, false) &&
+              !editsAtCaret(Qt::Key_F13, false));
+
 // Qt's empty document can still hold a rule, list marker, heading,
 // explicit paragraph break or target anchor. Only reject a bare sentinel.
 inline bool emptyPaste(const QTextDocument &fragment) {
@@ -5306,8 +5317,6 @@ public:
       const auto cursor = textCursor();
       const auto resident = surface.visibleBlocks();
       const int n = cursor.blockNumber();
-      const bool modifier = key == Qt::Key_Control || key == Qt::Key_Shift || key == Qt::Key_Alt ||
-                            key == Qt::Key_Meta || key == Qt::Key_AltGr;
       const bool start = event->matches(QKeySequence::MoveToStartOfDocument) ||
                          event->matches(QKeySequence::SelectStartOfDocument);
       const bool end = event->matches(QKeySequence::MoveToEndOfDocument) ||
@@ -5338,7 +5347,9 @@ public:
           if (!surface.prepareMotion(target, direction, page))
             recoverWindow();
         }
-      } else if (!modifier && !isReadOnly()) {
+      } else if (!isReadOnly() && (EditorInput::editsAtCaret(key, !event->text().isEmpty()) ||
+                 event->matches(QKeySequence::Paste) || event->matches(QKeySequence::Cut) ||
+                 event->matches(QKeySequence::Undo) || event->matches(QKeySequence::Redo))) {
         // The selection is logical. Only a collapsed insertion point needs
         // geometry before the key is delivered.
         if (!resident.contains(n) && !cursor.hasSelection()) {

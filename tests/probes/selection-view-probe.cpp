@@ -139,6 +139,35 @@ int run(int argc, char **argv) {
   };
   auto scrollKeys = [&](auto *edit) {
     edit->setFocus();
+    // Wheel scrolling leaves a collapsed caret outside the visible range.
+    // A remapped mouse can send both the side button and a media key.
+    edit->setTextCursor(QTextCursor(edit->document()));
+    auto *view = edit->viewport();
+    auto exercise = [&](auto send, const char *name) {
+      edit->viewpoint().scrollTo(edit->verticalScrollBar()->maximum());
+      app.processEvents();
+      const auto before = scroll(edit);
+      check(before.y()>0, "offscreen caret");
+      send();
+      stable(edit,before,name);
+      check(edit->textCursor().position()==0 && !edit->textCursor().hasSelection(),
+            "auxiliary input keeps caret");
+    };
+    for (const auto button : {Qt::BackButton,Qt::ForwardButton}) {
+      exercise([&]{ QTest::mouseClick(view,button); }, "mouse side button");
+      exercise([&]{ QTest::mouseDClick(view,button); QTest::mouseRelease(view,button); },
+               "mouse side double click");
+    }
+    for (const auto key : {Qt::Key_VolumeDown,Qt::Key_VolumeUp,Qt::Key_VolumeMute,Qt::Key_MediaPlay,
+                           Qt::Key_Back,Qt::Key_Forward,
+                           Qt::Key_unknown,Qt::Key_F13}) {
+      exercise([&]{
+        for (int i=0; i<3; ++i) {
+          QKeyEvent event(i==2 ? QEvent::KeyRelease : QEvent::KeyPress,key,Qt::NoModifier,{},i==1);
+          app.sendEvent(edit,&event);
+        }
+      }, qPrintable(QString("auxiliary key %1").arg(int(key),0,16)));
+    }
     edit->setTextCursor(edit->document()->find("abc"));
     auto *bar = edit->verticalScrollBar();
     const auto c = edit->textCursor();
