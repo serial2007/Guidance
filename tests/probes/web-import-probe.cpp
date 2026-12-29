@@ -1,4 +1,6 @@
 #include "tests/probe.h"
+#include "tests/viewportpixels.h"
+#include <QtTest/QTest>
 #include <QTcpServer>
 #include <QTcpSocket>
 
@@ -78,8 +80,11 @@ int run(int argc, char **argv) {
     auto start = cursor;
     start.setPosition(cursor.selectionStart());
     auto point = page->cursorRect(start).topLeft() + QPoint(100, 107);
-    const auto shot = page->viewport()->grab().toImage();
-    check(shot.pixelColor(point) == Qt::magenta &&
+    // A cold local thumbnail is decoded asynchronously. Check the actual
+    // backing store so a forced grab cannot hide a missed repaint.
+    check(QTest::qWaitFor([&] {
+            return viewportPixels(page->viewport(), QRectF(point, QSizeF(1,1))).pixelColor(0,0)==Qt::magenta;
+          }, 3000) &&
               page->cursorRect(doc->find("编辑")).bottom() < page->cursorRect(start).top() &&
               page->cursorRect(doc->find("示例图注")).top() > point.y(),
           "visible photo between editing controls and caption");

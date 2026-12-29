@@ -50,6 +50,159 @@ int run(int argc, char **argv) {
     page->setSideLayout(380, 45);
     app.processEvents();
   };
+  const auto ticks = QStringLiteral("```");
+  // Baselines and row pitch belong to the regular monospace face, even
+  // when the whole line consists of fitted CJK glyphs or no glyphs at all.
+  for (const auto &sample : QStringList{ticks+"\n其\n其d\n\nWW\n"+ticks, "其`\n其d`\nWW`"}) {
+    load(sample);
+    auto *doc=page->document();
+    auto *layout=doc->documentLayout();
+    auto b=doc->begin();
+    const auto row=[&](const QTextBlock &block) {
+      const auto measured=page->viewpoint().lineBox(QTextCursor(block));
+      const auto origin=layout->blockBoundingRect(block).top();
+      if (Markdown::sameVerbatim(block,block.next()))
+        check(qAbs(layout->blockBoundingRect(block.next()).top()-origin-measured.bounds.height())<.1,
+              "actual row advance disagrees with the code grid");
+      return QPointF(measured.bounds.height(),measured.bounds.top()+measured.ascent-page->viewpoint().blockOrigin(block).y());
+    };
+    const auto expected=row(b);
+    for (; b.isValid() && Markdown::verbatim(b); b=b.next()) {
+      const auto actual=row(b);
+      if (qAbs(actual.x()-expected.x())>.1 || qAbs(actual.y()-expected.y())>.1)
+        qFatal("unequal code rows at %d: height/baseline %g/%g vs %g/%g",b.blockNumber(),actual.x(),actual.y(),expected.x(),expected.y());
+    }
+  }
+  int band = -1;
+  for (const auto &text : QStringList{"其","其d","", "d"}) {
+    load(ticks+"\n"+text+"\n"+ticks);
+    const auto box=page->viewpoint().lineBox(QTextCursor(page->document())).bounds;
+    const auto pixels=page->viewport()->grab().toImage();
+    const auto ratio=pixels.devicePixelRatio();
+    const int x=qRound((box.left()+100)*ratio);
+    int count=0;
+    for (int y=0;y<pixels.height();++y)
+      if (pixels.pixelColor(x,y)==QColor("#edf1f6")) ++count;
+    check(count>0 && (band<0 || qAbs(count-band)<=1),"standalone code background changed with glyph mix");
+    band=count;
+  }
+  // A document consisting only of literal source has no inline-code or
+  // fenced siblings to turn on centering for it. Selecting another cell
+  // must not change the ink placement of the wide character.
+  load("dsds`但");
+  page->setFocus();
+  auto *vp = page->viewport();
+  auto start = page->document()->find("但");
+  start.setPosition(start.selectionStart());
+  const auto wideCell = page->viewpoint().lineBox(start,1).bounds;
+  check(Markdown::sourceLine(start.block()) && wideCell.isValid(),"source-only row has a wide cell");
+  auto wideInk = [&] {
+    app.processEvents();
+    return vp->grab(wideCell.toAlignedRect()).toImage();
+  };
+  const auto unselected = wideInk();
+  page->setTextCursor(page->document()->find("ds"));
+  const bool stable = unselected == wideInk();
+  auto saveRow = [&](const QString &name) {
+    const auto dir = qEnvironmentVariable("GUIDANCE_GRID_SHOTS");
+    if (!dir.isEmpty()) vp->grab(page->cursorRect(start).adjusted(-180,-8,100,8)).save(QDir(dir).filePath(name+".png"));
+  };
+  page->moveCursor(QTextCursor::End);
+  const auto initialHeight = page->viewpoint().lineBox(start).bounds.height();
+  saveRow("source-line");
+  QTest::mouseClick(vp,Qt::LeftButton,{},page->cursorRect().center()+QPoint(28,0));
+  QTest::keyClicks(page,"Wi");
+  auto checkGrid = [&](const char *stage) {
+    app.processEvents();
+    auto w = page->document()->find("Wi");
+    check(w.hasSelection(), stage);
+    w.setPosition(w.selectionStart());
+    const auto first = page->viewpoint().lineBox(w,1).bounds;
+    w.movePosition(QTextCursor::NextCharacter);
+    const auto second = page->viewpoint().lineBox(w,1).bounds;
+    if (qAbs(first.width()-second.width())>.1 || qAbs(first.height()-initialHeight)>.1 ||
+        qAbs(2*first.width()-wideCell.width())>.25 || !w.charFormat().fontFixedPitch())
+      qFatal("%s: W %g i %g wide %g height %g -> %g fixed %d",stage,first.width(),second.width(),
+             wideCell.width(),initialHeight,first.height(),int(w.charFormat().fontFixedPitch()));
+  };
+  saveRow("source-line-typed");
+  checkGrid("click beyond end then type");
+  check(stable,"selection changed the position of the unselected wide glyph");
+  page->selectAll();
+  QTest::keyClick(page,Qt::Key_Backspace);
+  QTest::keyClicks(page,"Wi`");
+  QInputMethodEvent han;
+  han.setCommitString("但");
+  QApplication::sendEvent(page,&han);
+  checkGrid("delete to empty then type and commit");
+  check(ed->currentMarkdown()=="Wi`但","source-only replacement retains literal spelling");
+  const auto damaged = QStringLiteral("dsds`sdsds`dssdd`\n\n---");
+  load(damaged);
+  ed->load(damaged, RichDocument::write(page->document()));
+  app.processEvents();
+  const auto literal = page->document()->begin();
+  check(Markdown::sourceLine(literal) && page->codeScroll.fences.span(0).valid() &&
+        literal.text()==damaged.section('\n',0,0) && ed->currentMarkdown()==damaged,
+        "view cache lost E or changed the source row before a rule");
+  const auto payload = QStringLiteral("#include <iostream>\nint main() {\n    \n}\n\nrerre");
+  for (const auto &start : QStringList{"", ticks+"\n"+ticks, ticks+"\n\n"+ticks}) {
+    load(start);
+    if (start.isEmpty()) QTest::keyClicks(page, ticks);
+    page->moveCursor(QTextCursor::Start);
+    QApplication::clipboard()->setText(payload);
+    page->pastePlain();
+    app.processEvents();
+    const auto saved = ed->currentMarkdown();
+    check(saved.trimmed() == ticks+"\n"+payload+"\n"+ticks, "payload must not become the fence language");
+    ed->showSource(true);
+    check(ed->editingCursor().document()->toPlainText()==saved,"source toggle moved code into language");
+    ed->showSource(false);
+    load(saved);
+    check(page->document()->begin().text()=="#include <iostream>" &&
+          page->document()->begin().blockFormat().stringProperty(QTextFormat::BlockCodeLanguage).isEmpty(),
+          "first line remains payload after reopening");
+  }
+  for (bool button : {false,true}) {
+    load("");
+    if (button) trigger("代码块");
+    else QTest::keyClicks(page,ticks);
+    QString entered;
+    for (const auto &line : payload.split('\n')) {
+      if (!entered.isEmpty()) {
+        QTest::keyClick(page,Qt::Key_Return);
+        // Replace autoindent with the intended literal payload for this row.
+        page->moveCursor(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
+        if (page->textCursor().hasSelection()) QTest::keyClick(page,Qt::Key_Backspace);
+        entered += '\n';
+      }
+      QInputMethodEvent commit;
+      commit.setCommitString(line);
+      QApplication::sendEvent(page, &commit);
+      app.processEvents();
+      entered += line;
+      check(page->toPlainText()==entered,"committed input differs from the requested code");
+      const auto current = ed->currentMarkdown();
+      if (current.trimmed()!=ticks+"\n"+entered+"\n"+ticks) {
+        qWarning() << button << line << current;
+        check(false, "saving a partially typed fence broke its structural edges");
+      }
+    }
+    ed->showSource(true);
+    check(ed->editingCursor().document()->toPlainText().trimmed()==ticks+"\n"+payload+"\n"+ticks,
+          "typing in a new code block must not consume the header newline");
+    ed->showSource(false);
+  }
+  load(ticks + "cpp\nfirst\nmiddle\nlast\n" + ticks);
+  page->setTextCursor(page->document()->find("middle"));
+  page->moveCursor(QTextCursor::EndOfBlock);
+  QTest::keyClick(page, Qt::Key_Return);
+  app.processEvents();
+  auto newRun = page->codeScroll.fences.span(3);
+  check(newRun.first==0 && newRun.end==4,"inserted code row must be numbered before another reflow");
+  page->undoWithCursor();
+  app.processEvents();
+  check(page->codeScroll.fences.span(2).end==3 && !page->codeScroll.fences.span(3).valid(),
+        "undo removes the new code number");
   load("");
   auto *vertical = page->verticalScrollBar();
   const int viewportWidth = page->viewport()->width();
@@ -454,15 +607,20 @@ int run(int argc, char **argv) {
       return page->viewport()->grab().toImage();
     };
     const auto unscrolled = snapshot();
+    const QRect originalRows[] = {rowRect(0),rowRect(1),rowRect(2),rowRect(3)};
+    const auto originalTrack = diagram->geometry();
     for (int delta : {qRound(cell),qRound(5*cell),qRound(6.5*cell),qRound(7*cell),1,0}) {
       diagram->setValue(delta);
       const auto moved = snapshot();
+      check(diagram->geometry()==originalTrack, "horizontal scrolling keeps the track fixed");
       const auto ratio = moved.devicePixelRatio();
       if (!dir.isEmpty() && (delta == 0 || delta == qRound(6.5*cell)))
         moved.save(QDir(dir).filePath("diagram-"+QString::number(delta)+".png"));
       for (int n=0; n<4; ++n) {
+        check(rowRect(n).top()==originalRows[n].top() && rowRect(n).height()==originalRows[n].height(),
+              "horizontal scrolling keeps every grid row on its original baseline");
         auto firstInk = [&](const QImage &image, int dx) {
-          const auto rect = rowRect(n);
+          const auto rect = originalRows[n];
           for (int x=qRound((left + 8.5*cell-dx)*ratio); x<qRound((left+19.5*cell-dx)*ratio); ++x)
             for (int y=qRound(rect.top()*ratio); y<qRound(rect.bottom()*ratio); ++y)
               if (image.valid(x,y) && qGray(image.pixel(x,y))<120)
@@ -470,8 +628,13 @@ int run(int argc, char **argv) {
           return -1;
         };
         const int before = firstInk(unscrolled,0), after = firstInk(moved,delta);
-        if (before<0 || after<0 || qAbs(before-after-delta*ratio)>ratio)
-          qCritical()<<"diagram row"<<n<<"cell"<<cell<<"offset"<<delta<<"ink"<<before<<after<<diagram->geometry();
+        if (before<0 || after<0 || qAbs(before-after-delta*ratio)>ratio) {
+          qCritical()<<"diagram row"<<n<<rowRect(n)<<"cell"<<cell<<"offset"<<delta<<"ink"<<before<<after<<diagram->geometry();
+          if (!dir.isEmpty()) {
+            unscrolled.save(QDir(dir).filePath("diagram-before.png"));
+            moved.save(QDir(dir).filePath("diagram-after.png"));
+          }
+        }
         check(before>=0 && after>=0 && qAbs(before-after-delta*ratio)<=ratio, "diagram moves as one grid");
       }
     }

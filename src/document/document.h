@@ -55,7 +55,11 @@ inline QString write(QTextDocument *doc) {
       meta["legacyEmpty"] = true;
     if (f.boolProperty(BlockMeta::CollapsedEmpty))
       meta["collapsedEmpty"] = true;
-    if (Markdown::code(b)) {
+    if (Markdown::sourceLine(b)) {
+      // A literal Markdown row borrows the code grid, never a code
+      // delimiter or an inline-code run. Retain this in the view cache.
+      meta["sourceLine"] = true;
+    } else if (Markdown::code(b)) {
       meta["fence"] = f.stringProperty(QTextFormat::BlockCodeFence);
       if (!Markdown::sameCodeBlock(b.previous(), b)) meta["fenceStart"] = true;
       meta["code"] = f.stringProperty(QTextFormat::BlockCodeLanguage);
@@ -122,7 +126,7 @@ inline QString write(QTextDocument *doc) {
       }
       if (frag.charFormat().boolProperty(InlineMeta::Escaped))
         escaped.append(QJsonArray{frag.position() - b.position(), frag.length()});
-      if (!Markdown::code(b) && frag.charFormat().fontFixedPitch()) {
+      if (!Markdown::verbatim(b) && frag.charFormat().fontFixedPitch()) {
         const auto cf = frag.charFormat();
         QJsonArray run{frag.position() - b.position(), frag.length()};
         if (cf.hasProperty(InlineMeta::FamilySet)) {
@@ -372,7 +376,7 @@ inline QString write(QTextDocument *doc) {
     }
     // Qt imports a code paragraph's HTML background as the whole cell's
     // fill. The editor reapplies code shading from the block metadata.
-    if (Markdown::code(b)) {
+    if (Markdown::verbatim(b)) {
       bf.clearBackground();
     }
     if (bf.hasProperty(LayoutMeta::BaseLeft) ||
@@ -487,7 +491,10 @@ inline bool read(QTextDocument *doc, const QString &html) {
     QTextCursor c(b);
     auto f = b.blockFormat();
     const auto fence = meta["fence"].toString();
-    if (Markdown::fenceMarker(fence)) {
+    if (meta["sourceLine"].toBool()) {
+      f.setProperty(BlockMeta::SourceLine, true);
+      f.setProperty(QTextFormat::BlockCodeLanguage, QStringLiteral("markdown"));
+    } else if (Markdown::fenceMarker(fence)) {
       // Qt's HTML reader inherits the preceding list's indentation on <pre>.
       // Four leading spaces turn a fenced Markdown block into literal text.
       f.setIndent(meta["codeIndent"].toInt());

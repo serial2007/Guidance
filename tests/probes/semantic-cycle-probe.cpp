@@ -233,9 +233,13 @@ int run(int argc, char **argv) {
     const auto heading = page->document()->find("尾部标题");
     const auto cell = page->document()->find("要保留");
     check(!heading.isNull() && !cell.isNull(), "offscreen tail disappeared");
-    check(closed ? heading.blockFormat().headingLevel() == 2 && cell.currentTable()
-                 : Markdown::code(heading.block()) && Markdown::code(cell.block()) && !cell.currentTable(),
-          "tail has stale Markdown semantics");
+    check(heading.blockFormat().headingLevel() == 2 && cell.currentTable(),
+          "an unmatched fence must not swallow the heading or table");
+    if (!closed) {
+      const auto open = page->document()->find(fence+"cpp").block();
+      check(Markdown::sourceLine(open) && !Markdown::code(open.next()),
+            "only the unclosed delimiter belongs to the source-only row");
+    }
   };
   open(md);
   const auto plain = page->toPlainText();
@@ -500,7 +504,11 @@ int run(int argc, char **argv) {
       const auto expected = editor->inSource()
           ? source->document()->find(title).blockNumber() + (scenario == 2 ? 2 : 0)
           : edge.blockNumber();
-      check(line.blockNumber() == expected && qAbs(view->cursorRect(QTextCursor(line)).top()) <= 1,
+      // An inline object can change the native caret ascent. The reading
+      // anchor is the measured visual line, independently of that caret.
+      const auto lineY = editor->inSource() ? std::optional<qreal>(view->cursorRect(QTextCursor(line)).top())
+                                            : page->viewpoint().lineTop(QTextCursor(line));
+      check(line.blockNumber() == expected && lineY && qAbs(*lineY) <= 1,
             "switch moved the first visible section or its first line");
     };
     top(page);

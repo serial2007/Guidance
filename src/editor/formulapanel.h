@@ -115,6 +115,26 @@ protected:
   }
 };
 
+// Some styles inset the spin frame even when the two widgets have exactly
+// the same geometry. Use the toolbar field frame and keep native step buttons.
+class ToolbarScaleBox final : public QDoubleSpinBox {
+  void paintEvent(QPaintEvent *) override {
+    QStylePainter painter(this);
+    QStyleOptionFrame frame;
+    frame.initFrom(this);
+    frame.lineWidth = style()->pixelMetric(QStyle::PM_DefaultFrameWidth, &frame, this);
+    frame.state |= QStyle::State_Sunken;
+    painter.drawPrimitive(QStyle::PE_PanelLineEdit, frame);
+    QStyleOptionSpinBox buttons;
+    initStyleOption(&buttons);
+    buttons.subControls = QStyle::SC_SpinBoxUp | QStyle::SC_SpinBoxDown;
+    buttons.frame = false;
+    painter.setClipRect(style()->subControlRect(QStyle::CC_SpinBox, &buttons, QStyle::SC_SpinBoxUp, this)
+                        | style()->subControlRect(QStyle::CC_SpinBox, &buttons, QStyle::SC_SpinBoxDown, this));
+    painter.drawComplexControl(QStyle::CC_SpinBox, buttons);
+  }
+};
+
 // A viewport child, deliberately outside QTextDocument's layout and history.
 class FormulaPanel : public Rendering::OverlayWidget<QFrame, Rendering::Overlay::Layer::Formula> {
   WritingPage *page;
@@ -163,7 +183,7 @@ public:
   std::function<void()> syncHistory;
   FormulaSourceEdit *input = new FormulaSourceEdit;
   ChoiceBox *mode = new ChoiceBox;
-  QDoubleSpinBox *scale = new QDoubleSpinBox;
+  QDoubleSpinBox *scale = new ToolbarScaleBox;
   QToolButton *download = new QToolButton;
   QTextCursor target;
   bool inserting = false;

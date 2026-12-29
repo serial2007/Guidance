@@ -339,12 +339,17 @@ static void sourceFenceSwitch(QApplication &app, QTemporaryDir &root) {
       check(window.close(), "close empty code block fixture");
       continue;
     }
-    auto verify = [&](bool code, bool crossesHeading) {
+    auto verify = [&](bool code, bool incomplete) {
       auto *doc = page->document();
       const auto first = doc->find("int x = 1;"), last = doc->find("return x+y;"), fixed = doc->find("Fixed");
-      check(!fixed.isNull() && (crossesHeading ? Markdown::code(fixed.block())
-                                              : fixed.blockFormat().headingLevel() == 1),
+      check(!fixed.isNull() && fixed.blockFormat().headingLevel() == 1,
             "fence boundary did not match the following heading");
+      if (incomplete) {
+        check(!first.isNull() && !last.isNull() && Markdown::sourceLine(first.block().previous()) &&
+              !Markdown::verbatim(first.block()) && !Markdown::verbatim(last.block()),
+              "only the unmatched fence is source-only");
+        return;
+      }
       check(doc->find(plain).isNull() == code && (code
             ? !first.isNull() && !last.isNull() && Markdown::sameCodeBlock(first.block(), last.block()) &&
               first.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage) == "cpp"

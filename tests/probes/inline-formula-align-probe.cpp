@@ -54,7 +54,7 @@ $$)";
     c.setPosition(pos);
     return c;
   };
-  auto drag=[&](int pos,bool clickFirst,bool allowed) {
+  auto drag=[&](int pos,bool clickFirst) {
     auto old=displayed(pos);
     auto r=page->cursorRect(cursor(pos));
     QPoint edge(r.x()+qRound(old.width())-2,r.center().y());
@@ -65,20 +65,33 @@ $$)";
     QTest::mouseRelease(page->viewport(),Qt::LeftButton,Qt::NoModifier,edge+QPoint(36,0));
     app.processEvents();
     auto after=displayed(pos);
-    req(allowed ? after.width()>old.width()+10 : old==after,"resize requires clicked formula and editable styling");
+    req(old==after,"formula edge drags must not change size or style");
   };
-  for(int pos:positions) drag(pos,true,false);
+  for(int pos:positions) drag(pos,true);
   req(!page->history.canUndo(),"blocked drags leave no history");
   page->setTextCursor(cursor(0));
   page->viewport()->grab().save("build/tmp/formula-roc.png");
   ed->setPureMarkdownMode(false);
-  drag(positions.first(),false,false);
+  drag(positions.first(),false);
   auto first=page->cursorRect(cursor(positions.first())).center();
   auto last=page->cursorRect(cursor(positions.first()+1)).center();
   QTest::mouseClick(page->viewport(),Qt::LeftButton,Qt::NoModifier,(first+last)/2);
-  drag(positions.last(),false,false);
+  drag(positions.last(),false);
   req(!page->history.canUndo(),"drag near another formula must not create an edit");
-  drag(positions.first(),true,true);
+  for(int pos:positions) drag(pos,true);
+  req(!page->history.canUndo() && ed->currentMarkdown()==input,"dragging a formula leaves source and history alone");
+  QTest::mouseClick(page->viewport(),Qt::LeftButton,Qt::NoModifier,(first+last)/2);
+  const auto selected=page->textCursor();
+  req(selected.selectionStart()==positions.first() && selected.selectionEnd()==positions.first()+1,
+      "single click selects only the formula for formatting");
+  const auto clicked=page->viewport()->grab().toImage();
+  page->clearImageSelection();
+  req(page->viewport()->grab().toImage()==clicked,"formula selection has no picture grips");
+  const auto before=displayed(positions.first());
+  for(auto *action:d.findChildren<QAction*>())
+    if(action->text()=="增大字号"){action->trigger();break;}
+  app.processEvents();
+  req(displayed(positions.first()).width()>before.width(),"font size still scales a selected formula");
   ed->load("H $H$ H $$H$$ H", "");
   page->reflowLayout();
   app.processEvents();

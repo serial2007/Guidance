@@ -14,10 +14,17 @@ struct MarkdownSource {
   int start = 0, end = 0;
 };
 
+// Display math can span lines, but a paragraph or a code fence starts
+// an independent parsing context. An escaped LF cannot extend inline math.
+inline bool endsMathContext(const QString &text, int lf) {
+  const auto end = text.indexOf(u'\n', lf+1);
+  const auto line = QStringView(text).mid(lf+1, end < 0 ? -1 : end-lf-1);
+  return line.trimmed().isEmpty() || RawCode::FenceBoundary::read(line).marker;
+}
 inline int findUnescapedDollar(const QString &text, int from, bool doubleDollar) {
   for (int i = from; i < text.size(); ++i) {
     if (text.at(i) == '\\') {
-      ++i;
+      if (i+1 < text.size() && text.at(i+1) != u'\n') ++i;
       continue;
     }
     if (text.at(i) == '$') {
@@ -26,7 +33,7 @@ inline int findUnescapedDollar(const QString &text, int from, bool doubleDollar)
       if (i + 1 < text.size() && text.at(i + 1) == '$')
         return i;
     }
-    if (!doubleDollar && text.at(i) == '\n')
+    if (text.at(i) == '\n' && (!doubleDollar || endsMathContext(text, i)))
       return -1;
   }
   return -1;
@@ -38,21 +45,12 @@ inline int findBackslashDelimiterClose(const QString &text, int from,
     const QChar ch = text.at(i);
     if (!allowNewline && (ch == '\n' || ch == '\r'))
       return -1;
-    if (allowNewline && ch == '\n') {
-      int j = i + 1;
-      while (j < text.size() && text.at(j) != '\n') {
-        if (text.at(j) != ' ' && text.at(j) != '\t' && text.at(j) != '\r')
-          break;
-        ++j;
-      }
-      if (j < text.size() && text.at(j) == '\n')
-        return -1;
-    }
+    if (allowNewline && ch == '\n' && endsMathContext(text, i)) return -1;
     if (ch != '\\')
       continue;
     if (text.at(i + 1) == closeChar)
       return i;
-    ++i;
+    if (text.at(i+1) != u'\n') ++i;
   }
   return -1;
 }

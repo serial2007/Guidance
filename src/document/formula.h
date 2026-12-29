@@ -983,12 +983,14 @@ inline bool readMarkdown(
     QTextDocument *doc, const QString &source,
     const std::function<QTextCharFormat(const QString &, bool, double)> &factory,
     const std::function<void()> &reflow = {}, ReadMode mode = ReadMode::Render) {
-  const auto text = inlineStyles(source);
+  auto text = inlineStyles(source);
+  Markdown::SourceLines literal;
+  literal.protect(text);
   QList<MarkdownSource> items;
   QString masked;
   QString tokenPrefix;
   if (!maskMarkdown(text, items, masked, &tokenPrefix)) {
-    Markdown::read(doc, text);
+    Markdown::read(doc, text, {}, &literal);
     return false;
   }
   const QRegularExpression placeholderRe(
@@ -996,7 +998,7 @@ inline bool readMarkdown(
   if (!factory) {
     // Searching unopened entries only needs the inline object boundary.
     // Avoid rendering formulas or writing assets during a read-only scan.
-    Markdown::read(doc, masked.replace(placeholderRe, QString(QChar::ObjectReplacementCharacter)));
+    Markdown::read(doc, masked.replace(placeholderRe, QString(QChar::ObjectReplacementCharacter)), {}, &literal);
     return true;
   }
   // Resolve document-scoped declarations and forward references before
@@ -1013,14 +1015,14 @@ inline bool readMarkdown(
   }
   if (mode == ReadMode::Render)
     prefetchMarkdownFormulas(items, doc, reflow);
-  Markdown::read(doc, masked);
+  Markdown::read(doc, masked, {}, &literal);
   struct Change {
     int from, to;
     QTextCharFormat format;
   };
   QList<Change> changes;
   for (auto b = doc->begin(); b.isValid(); b = b.next()) {
-    if (Markdown::code(b))
+    if (Markdown::verbatim(b))
       continue;
     const QString blockText = b.text();
     auto it = placeholderRe.globalMatch(blockText);

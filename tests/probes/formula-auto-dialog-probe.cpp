@@ -41,6 +41,157 @@ int run(int argc,char**argv){
  req(edit && edit->isVisible(),"editor opened on cancel test");
  QTest::keyClick(edit, Qt::Key_Escape);
  req(page->toPlainText().isEmpty() && !page->history.canUndo(),"cancel leaves no placeholder or undo");
+ const QString header = "#include <$x$$";
+ const QString fence = "```";
+ const auto sample = header+"\n"+fence+"x$dsds$\n\n\n\n"+fence;
+ ed->load(sample,{});
+ app.processEvents();
+ const auto damaged = page->document()->begin();
+ req(Markdown::sourceLine(damaged) && damaged.text()==header && !Markdown::code(damaged),
+     "trailing unmatched marker must keep the entire source line");
+ req(Markdown::code(damaged.next()) && damaged.next().blockFormat().stringProperty(QTextFormat::BlockCodeLanguage)=="x$dsds$" &&
+     page->document()->blockCount()==4 && !page->toPlainText().contains("dsds"),
+     "the next fence keeps its language and blank payload");
+
+ // The same damaged line can precede a valid fence, a formula or
+ // a heading. No syntax on the broken row can capture another row.
+ const QStringList defects{"$", "``", "before `unterminated", "**unclosed", "~~unclosed",
+     "[link](url", "![alt](path", "<span style=\"color:red\">open", "<table>",
+     "#include <$x$$", "```#include <iostream>", "~~~~cpp", "$$", "\\[", "| A | B"};
+ for (const auto &defect : defects) {
+   const QString text = defect+"\n**正常** $z$\n\n## 末尾";
+   ed->load(text,{});
+   app.processEvents();
+   const auto bad = page->document()->begin();
+   if (!Markdown::sourceLine(bad) || bad.text()!=defect || !bad.next().isValid() ||
+       Markdown::sourceLine(bad.next()) || Markdown::code(bad.next()) || findFormula(nullptr)!="z" ||
+       page->document()->lastBlock().blockFormat().headingLevel()!=2 || ed->currentMarkdown()!=text) {
+     qWarning() << "invalid line" << defect << page->toPlainText() << findFormula(nullptr);
+     req(false,"unmatched markup crossed a physical source line");
+   }
+ }
+ const QString sequence = "$\n``\n**断开\n\\$5 `$literal` $v$\n\n"+fence+"cpp\n$\n"+fence;
+ ed->load(sequence,{});
+ app.processEvents();
+ auto e = page->document()->begin();
+ req(Markdown::sameVerbatim(e,e.next()) && Markdown::sameVerbatim(e.next(),e.next().next()) &&
+     !Markdown::sourceLine(e.next().next().next()) && findFormula(nullptr)=="v" &&
+     Markdown::code(page->document()->lastBlock()), "literal rows join without absorbing escaped markup or code");
+ if (qEnvironmentVariableIsSet("GUIDANCE_LINE_SHOT"))
+   page->viewport()->grab().save(qEnvironmentVariable("GUIDANCE_LINE_SHOT"));
+ for (bool opening : {false,true}) {
+   const auto half = QStringLiteral("``");
+   const auto initial = QString("ggg\n")+(opening?half:fence)+"\ndsds\n"+(opening?fence:half)+"\n尾";
+   const auto paired = QString("ggg\n")+fence+"\ndsds\n"+fence+"\n尾";
+   ed->load(initial,{});
+   auto target=page->document()->findBlockByNumber(opening?1:3);
+   req(Markdown::sourceLine(target), "unpaired delimiter editable as source");
+   page->setTextCursor(QTextCursor(target));
+   page->moveCursor(QTextCursor::EndOfBlock);
+   QTest::keyClicks(page,"`");
+   app.processEvents();
+   req(Markdown::sourceLine(target),"typing a fence must not reparse on every key");
+   page->moveCursor(QTextCursor::End);
+   app.processEvents();
+   auto check=page->document()->find("dsds").block();
+   req(Markdown::code(check) && check.previous().text()=="ggg" && check.next().text()=="尾" &&
+       ed->currentMarkdown()==paired, "matching the other end must restore the whole fenced range");
+   req(ed->stepHistory(false) && ed->currentMarkdown()==initial &&
+       Markdown::sourceLine(page->document()->begin().next()),"undo closing a source fence");
+   req(ed->stepHistory(true) && ed->currentMarkdown()==paired &&
+       Markdown::code(page->document()->find("dsds").block()),"redo closing a source fence");
+ }
+ // Moving inside an error row never launches a source parse. Check the
+ // edit path in a long document without requiring a particular CPU speed.
+ {
+   const auto padding=QStringLiteral("normal **text**\n\n").repeated(400);
+   ed->load(padding+"$broken\n\n"+padding,{});
+   app.processEvents();
+   auto point=page->document()->find("broken");
+   point.clearSelection();
+   page->setTextCursor(point);
+   app.processEvents();
+   LayoutTrace::Sample work;
+   QScopedValueRollback<LayoutTrace::Sample *> trace(LayoutTrace::current,&work);
+   QTest::keyClicks(page,"abcd");
+   QTest::keyClick(page,Qt::Key_Left);
+   QTest::keyClick(page,Qt::Key_Right);
+   app.processEvents();
+   req(!work.parse && !work.partitions && !work.clones && !work.fullTexts &&
+       page->textCursor().block().text()=="$brokenabcd","source-only input performed document-wide work");
+ }
+ // Removing an inline delimiter in source mode must not let the next
+ // object steal it. Only that physical line loses its rich commands.
+ const QString previous = "**上行**\n", following = "\n下行 $y$";
+ const QString broken = "大多数都是$sxxx的是当时的 **重点**";
+ const QString fixed = QString(broken).replace("sxxx","sxxx$");
+ ed->load(previous + fixed + following, {});
+ ed->showSource(true);
+ auto *source = ed->findChild<QMarkdownTextEdit *>();
+ auto hole = source->document()->find("sxxx");
+ hole.clearSelection();
+ ed->setEditingCursor(hole);
+ QTest::keyClick(source, Qt::Key_Delete);
+ ed->showSource(false);
+ app.processEvents();
+ auto *bold = findAction(&d,"加粗");
+ auto row = page->document()->find("sxxx");
+ req(!row.isNull() && row.block().text()==broken, "damaged row must display its exact source");
+ row.clearSelection();
+ page->setTextCursor(row);
+ req(!inl->isEnabled() && !disp->isEnabled() && bold && !bold->isEnabled(),"damaged row must allow text only");
+ inl->trigger();
+ QTest::keyClick(page, Qt::Key_B, Qt::ControlModifier);
+ req(!ed->editingFormula() && !page->currentCharFormat().font().bold(),"commands cannot alter damaged row");
+ auto *mime = new QMimeData;
+ mime->setText("**text**");
+ mime->setHtml("<strong>text</strong>");
+ mime->setImageData(QImage(4,4,QImage::Format_RGB32));
+ app.clipboard()->setMimeData(mime);
+ page->pasteRich();
+ req(page->textCursor().block().text()==QString(broken).replace("sxxx","sxxx**text**") &&
+     !page->textCursor().block().text().contains(QChar::ObjectReplacementCharacter),
+     "rich clipboard cannot create an object on a damaged row");
+ page->undoWithCursor();
+ row=page->document()->find("sxxx");
+ row.clearSelection();
+ page->setTextCursor(row);
+ QTest::keyClicks(page, "$");
+ app.processEvents();
+ req(page->textCursor().block().text()==fixed && !inl->isEnabled(), "no conversion while typing in repaired row");
+ page->moveCursor(QTextCursor::End);
+ app.processEvents();
+ req(inl->isEnabled() && !page->document()->find("重点").isNull() &&
+     page->document()->find("重点").charFormat().fontWeight()>=QFont::Bold &&
+     page->document()->find("sxxx").isNull(), "leaving the repaired line restores rich content");
+ req(ed->currentMarkdown()==previous+fixed+following, "repair preserves the source outside the edit");
+ req(ed->stepHistory(false) && ed->currentMarkdown()==previous+broken+following &&
+     Markdown::sourceLine(page->document()->find("sxxx").block()), "single undo restores the literal line");
+ req(ed->stepHistory(true) && ed->currentMarkdown()==previous+fixed+following &&
+     !Markdown::sourceLine(page->document()->find("重点").block()), "single redo restores the repaired line");
+ ed->load(previous+broken+following, {});
+ page->setTextCursor(page->document()->find("sxxx"));
+ page->moveCursor(QTextCursor::EndOfBlock);
+ QTest::keyClicks(page,"$x$");
+ app.processEvents();
+ req(!ed->editingFormula() && page->textCursor().block().text()==broken+"$x$", "delimiters are literal inside damaged rows");
+ const auto savedBroken = ed->currentMarkdown();
+ req(savedBroken == previous+broken+"$x$"+following,"text only edit preserves delimiters");
+ ed->load(savedBroken,{});
+ req(page->document()->find("sxxx").block().text()==broken+"$x$" &&
+     page->document()->find("上行").charFormat().fontWeight()>=QFont::Bold && findFormula(nullptr)=="y",
+     "reopen retains literal and neighboring formatted rows");
+ for (const auto &pending : QStringList{"$", "``"}) {
+   ed->load("head\n\ntail",{});
+   page->setTextCursor(page->document()->find("head"));
+   page->moveCursor(QTextCursor::EndOfBlock);
+   QTest::keyClicks(page,pending);
+   req(!Markdown::sourceLine(page->textCursor().block()),"pending delimiter interrupts input");
+   page->moveCursor(QTextCursor::End);
+   app.processEvents();
+   req(Markdown::sourceLine(page->document()->begin()) &&
+       ed->currentMarkdown()=="head"+pending+"\n\ntail","abandoned delimiter becomes literal on leaving");
+ }
 
  // Verify the actual object and its two carets, including the first frame
  // after accepting a draft. The logical block need not own screen margins.

@@ -19,6 +19,69 @@ int run(int argc,char**argv){
  NotebookWindow d(dir);req(d.start(),"start");d.resize(1150,720);d.show();app.processEvents();
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
  auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());req(ed&&page,"widgets");
+ const auto multi = QStringLiteral("|     |     |     |\n|-----|-----|-----|\n|  fd&#x2029;ggg   |     |     |\n|     |     |     |");
+ auto command = [&](const QString &name) {
+   auto *action=findAction(&d,name);
+   req(action && action->isEnabled(),name);
+   action->trigger();
+   app.processEvents();
+ };
+ bool lostStyle=false;
+ for(bool pure : {false,true}) for(bool staged : {false,true}) {
+   ed->load(multi,{});
+   ed->setPureMarkdownMode(pure);
+   app.processEvents();
+   const auto current=[&] { return Markdown::tables(page->document()).value(0); };
+   auto select=[&](const QString &word) {
+     const auto c=page->document()->find(word);
+     req(c.hasSelection() && c.currentTable(),"target in a cell");
+     page->setTextCursor(c);
+     page->setFocus();
+   };
+   select("fd");
+   command("居中");
+   if (staged) ed->flushContent();
+   select("ggg");
+   if (!pure) command("右对齐");
+   command("加粗");
+   const auto verify=[&] {
+     auto *grid=current();
+     if (!grid || grid->columns()!=3 || grid->rows()!=3) return false;
+     const auto blocks=cellBlocks(grid,1,0);
+     return blocks.size()==2 && blocks[0].text()=="fd" && blocks[1].text()=="ggg" &&
+         blocks[0].blockFormat().alignment().testFlag(Qt::AlignHCenter) &&
+         blocks[1].blockFormat().alignment().testFlag(pure ? Qt::AlignHCenter : Qt::AlignRight) &&
+         blocks[1].begin().fragment().charFormat().fontWeight()>=QFont::Bold &&
+         grid->cellAt(0,0).firstCursorPosition().blockFormat().alignment().testFlag(Qt::AlignHCenter)==pure;
+   };
+   req(verify(),"live alignment and formatting");
+   const auto expected=Markdown::write(page->document(),pure);
+   const auto saved=ed->currentMarkdown();
+   const auto bytes = ed->fileVersion().encode(QStringConverter::Utf8,false);
+   const QString path = data.filePath("formatted-table.md");
+   QByteArray disk;
+   req(bytes && MdStore::writeBytes(path,bytes->bytes()) && MdStore::readBytes(path,disk) &&
+       disk==saved.toUtf8(),"written table bytes");
+   ed->load(QString::fromUtf8(disk),{});
+   app.processEvents();
+   if (!verify()) {
+     qWarning()<<"lost cell style"<<pure<<staged<<expected<<saved<<page->toPlainText();
+     lostStyle=true;
+   }
+ }
+ req(!lostStyle,"cell paragraph alignment and character style on reopen");
+ ed->setPureMarkdownMode(false);
+ const QString centered = "|Original|B|\n|:---:|---|\n|fd&#x2029;ggg|keep &amp; spaces|\n|Other|**same**|";
+ ed->load(centered,{});
+ page->setTextCursor(page->document()->find("ggg"));
+ command("右对齐");
+ const auto changed = ed->currentMarkdown();
+ req(changed == QString(centered).replace("ggg","<p style=\"text-align:right\">ggg</p>"),
+     "one paragraph must not rewrite other cells, the separator or entity spelling: "+changed);
+ ed->load(changed,{});
+ req(page->document()->find("fd").blockFormat().alignment().testFlag(Qt::AlignHCenter) &&
+     page->document()->find("ggg").blockFormat().alignment().testFlag(Qt::AlignRight),
+     "column default and individual paragraph alignment survive together");
  auto*fitTables=findAction(&d,"缩小过宽表格");req(fitTables,"fit action");
  auto*zoomIn=findAction(&d,"放大");auto*zoomReset=findAction(&d,"恢复默认大小");req(zoomIn&&zoomReset,"zoom actions");
  QToolButton*mode=nullptr;for(auto*b:d.findChildren<QToolButton*>())if(b->isCheckable()&&(b->toolTip()=="源码"||b->toolTip()=="返回排版"))mode=b;req(mode,"mode button");

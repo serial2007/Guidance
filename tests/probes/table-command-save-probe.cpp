@@ -24,6 +24,46 @@ int run(int argc, char **argv) {
     auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
     auto *source = window.findChild<QMarkdownTextEdit *>();
     if (!editor || !page || !source) qFatal("table commands: widgets");
+    bool lost = false;
+    for (const auto &initial : QStringList{"---", "\n\n---\n\n","before\n\n---\n\nafter",
+                                          "before\n\n---\n\n", "after\n\n---", ""}) {
+      for (const bool saveEmpty : {false,true}) {
+        editor->loadFile(initial, {});
+        page->setFocus();
+        app.processEvents();
+        auto rule = page->document()->begin();
+        while (rule.isValid() && !Markdown::horizontalRule(rule)) rule=rule.next();
+        page->setTextCursor(QTextCursor(rule.isValid() ? rule : page->document()->begin()));
+        QTimer::singleShot(0,&window,[] {
+          auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget());
+          if (!dialog || dialog->windowTitle()!="插入表格") qFatal("table insertion dialog missing");
+          dialog->accept();
+        });
+        for(auto *a:window.findChildren<QAction *>())
+          if (a->text()=="表格" && !a->menu() && a->isEnabled()) { a->trigger();break; }
+        app.processEvents();
+        auto *grid=Markdown::tables(page->document()).value(0);
+        if (!grid || grid->rows()!=3 || grid->columns()!=3) qFatal("empty 3x3 table missing");
+        if (saveEmpty) editor->flushContent();
+        page->setTextCursor(grid->cellAt(1,0).firstCursorPosition());
+        QTest::keyClicks(page,"ds");
+        app.processEvents();
+        const auto visible=page->document()->toRawText();
+        const auto expected=Markdown::write(page->document(),true);
+        editor->showSource(true);
+        const auto raw=source->toPlainText();
+        editor->showSource(false);
+        editor->loadFile(raw,{});
+        grid=Markdown::tables(page->document()).value(0);
+        if (!grid || grid->rows()!=3 || grid->columns()!=3 ||
+            grid->cellAt(1,0).firstCursorPosition().block().text()!="ds" ||
+            (!initial.isEmpty() && !raw.contains("---\n\n") && !raw.endsWith("---"))) {
+          qWarning() << "missing table or rule" << projected << saveEmpty << initial << visible << expected << raw;
+          lost = true;
+        }
+      }
+    }
+    if(lost) qFatal("inserted table or neighbouring rule lost in source view");
     enum class Follow { None, Replay, InsertRow, Bold };
     struct Command {
       QString name;

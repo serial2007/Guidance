@@ -1,4 +1,5 @@
 #include "document/markdownblocks.h"
+#include "document/formulasource.h"
 #include <md4c.h>
 #include <limits>
 
@@ -328,6 +329,7 @@ class Reader final {
         QTextBlockFormat f;
         f.setAlignment(align == MD_ALIGN_CENTER ? Qt::AlignHCenter :
                        align == MD_ALIGN_RIGHT ? Qt::AlignRight : Qt::AlignLeft);
+        f.setProperty(TableMeta::ColumnAlignment, int(f.alignment()));
         cursor.setBlockFormat(f);
       }
       break;
@@ -541,10 +543,291 @@ void appendEmptyParagraphs(QTextDocument *doc, int count) {
   end.endEditBlock();
 }
 
+// CSS escapes, strings and comments make their contents opaque to bracket
+// matching. Check the physical spelling only, without resolving properties.
+static constexpr char16_t cssCloser(char16_t token) {
+  return token == u'(' ? u')' : token == u'[' ? u']' : token == u'{' ? u'}' : 0;
+}
+static_assert(cssCloser(u'{') == u'}' && cssCloser(u'(') == u')' &&
+              cssCloser(u'[') == u']' && !cssCloser(u'}'));
+static bool closedCss(QStringView value) {
+  QString expected;
+  QChar quote;
+  for (qsizetype i = 0; i < value.size(); ++i) {
+    const auto c = value[i];
+    if (c == u'\\') {
+      if (++i == value.size()) return false;
+    } else if (!quote.isNull()) {
+      if (c == quote) quote = {};
+      else if (c == u'\n') return false;
+    } else if (c == u'\'' || c == u'"') quote = c;
+    else if (c == u'/' && i+1 < value.size() && value[i+1] == u'*') {
+      const auto end = value.indexOf(u"*/",i+2);
+      if (end < 0) return false;
+      i = end+1;
+    } else if (auto close = cssCloser(c.unicode())) expected += close;
+    else if (c == u')' || c == u']' || c == u'}') {
+      if (expected.isEmpty() || expected.back()!=c) return false;
+      expected.chop(1);
+    }
+  }
+  return expected.isEmpty() && quote.isNull();
+}
+// Ask the same Markdown parser which punctuation is left as text. Code,
+// escapes, URL destinations, and matched formatting do not open a second
+// construct. Markdown permits literal punctuation, so require a marker
+// at a content boundary, not an operator, numeric range or identifier.
+static bool unmatchedInline(QStringView line) {
+  // Include the start of a label even before the user types "](".
+  static const QRegularExpression possible(R"([*_$~\x60\\]|\]\(|\[|</?[a-zA-Z])");
+  if (!possible.matchView(line).hasMatch()) return false;
+  auto text = line.toString();
+  static const QRegularExpression escapes(R"rx((\x60++)[^\n]*?\1|\\(.))rx");
+  if (text.contains(u'\\')) {
+    const auto original = text;
+    for (const auto &m : escapes.globalMatch(original)) {
+      if (!m.hasCaptured(2)) continue;
+      // A backslash also quotes ordinary Markdown punctuation. A complete
+      // TeX span was already consumed before the Markdown lexer runs.
+      const auto escaped = m.capturedView(2).front();
+      if (escaped == u'(' || escaped == u'[') {
+        const auto tail = QStringView(original).sliced(m.capturedEnd());
+        const auto close = escaped == u'(' ? u')' : u']';
+        if (!tail.contains(close) && !tail.contains(u'&')) return true;
+      }
+      text[m.capturedStart()] = text[m.capturedStart()+1] = u'x';
+    }
+  }
+  const auto bytes = cjkInlineBoundaries(text).toUtf8();
+  struct Check {
+    bool damaged = false;
+    int brackets = 0;
+    void literal(QByteArrayView part) {
+      if (part.contains('$') || part.contains('`') || part.contains("](") ||
+          part.contains("![")) {
+        damaged = true;
+        return;
+      }
+      const auto underscores = part.count('_');
+      for (qsizetype i = 0; i < part.size();) {
+        const char c = part[i++];
+        if (c == '[') ++brackets;
+        if (c == ']' && brackets) --brackets;
+        if (c != '*' && c != '~' && c != '_') continue;
+        const auto start = i-1;
+        while (i < part.size() && part[i] == c) ++i;
+        if (c == '~' && i-start == 1) continue;
+        // MD4C leaves a pair literal when one edge is inside an identifier.
+        if (c == '_' && underscores > i-start) continue;
+        const bool left = start && !QChar::fromLatin1(part[start-1]).isSpace();
+        const bool right = i < part.size() && !QChar::fromLatin1(part[i]).isSpace();
+        // A delimiter run can be the entire unfinished row. Block rules
+        // and matched spans have already been consumed by the parser.
+        const bool identifier = c == '_' && left && right;
+        if (left != right || (i-start >= 2 && !identifier)) damaged = true;
+      }
+    }
+  } check;
+  MD_PARSER parser{};
+  parser.flags = readerFlags;
+  parser.enter_block = parser.leave_block = [](MD_BLOCKTYPE,void*,void*) { return 0; };
+  parser.enter_span = parser.leave_span = [](MD_SPANTYPE,void*,void*) { return 0; };
+  parser.text = [](MD_TEXTTYPE type, const char *p, MD_SIZE n, void *data) {
+    if (type == MD_TEXT_NORMAL) static_cast<Check *>(data)->literal({p, n});
+    return 0;
+  };
+  md_parse(bytes.constData(), MD_SIZE(bytes.size()), &parser, &check);
+  return check.damaged || check.brackets;
+}
+
+QList<SourceLines::Range> SourceLines::damaged(const QString &source) {
+  static const QRegularExpression syntax(R"([*_$~\x60\\<\[\]|])");
+  if (!syntax.match(source).hasMatch()) return {};
+  struct Line {
+    int first, end;
+    bool opaque = false, broken = false, table = false;
+  };
+  QVector<Line> lines;
+  for (const auto text : QStringView(source).tokenize(u'\n')) {
+    const int start = int(text.data()-source.constData());
+    lines.append({start, start+int(text.size())});
+  }
+  auto lineAt = [&](int n) {
+    const auto &r = lines.at(n);
+    return QStringView(source).sliced(r.first,r.end-r.first);
+  };
+
+  // Only a complete fence owns its payload. Once a container ends or
+  // EOF is reached, release the following lines to the normal grammar.
+  // A suffix bound avoids rescanning runs of unmatched language headers.
+  QString input = source;
+  if (source.contains(u"```") || source.contains(u"~~~")) {
+    // Use the largest remaining closer *of each kind*. Repeated
+    // unmatched openers cannot each scan to a shorter/different closer.
+    QVector<QPair<int,int>> closers(lines.size()+1);
+    for (int i = int(lines.size())-1; i >= 0; --i) {
+      closers[i] = closers[i+1];
+      const auto line = lineAt(i).trimmed();
+      if (line.isEmpty() || (line.back() != u'`' && line.back() != u'~')) continue;
+      int length = 1;
+      while (length < line.size() && line[line.size()-1-length]==line.back()) ++length;
+      auto &limit = line.back()==u'`' ? closers[i].first : closers[i].second;
+      limit = qMax(limit, length);
+    }
+    SourceFormat::InlineContext context;
+    int open = -1;
+    for (int i = 0; i <= lines.size(); ++i) {
+      const auto state = i == lines.size() ? SourceFormat::InlineContext::Prose : context.scan(lineAt(i)).kind;
+      if (state == SourceFormat::InlineContext::Payload) continue;
+      if (state == SourceFormat::InlineContext::Close) {
+        for (int j = open; j <= i; ++j) lines[j].opaque = true;
+        open = -1;
+        continue;
+      }
+      if (open < 0 && state == SourceFormat::InlineContext::Open) {
+        open = i;
+        const auto marker = context.delimiter();
+        const auto limit = marker > 0 ? closers[i+1].first : closers[i+1].second;
+        if (qAbs(marker) <= limit) continue;
+      }
+      if (open >= 0) {
+        auto &line = lines[open];
+        line.broken = true;
+        std::fill(input.begin()+line.first,input.begin()+line.end,u' ');
+        context = {};
+        i = std::exchange(open,-1);
+      }
+    }
+  }
+
+  QList<Formula::MarkdownSource> math;
+  if (Formula::mayHaveFormula(input)) {
+    QString ignored;
+    Formula::maskMarkdown(input, math, ignored);
+  }
+  // GFM permits open-sided rows. Use the table reader's real header and
+  // column boundaries before classifying an orphan pipe row.
+  if (input.contains(u'|')) {
+    for (const auto &table : SourceFormat::tableRows(input))
+      for (int n = table.first; n < lines.size() && n <= table.first+table.rows; ++n)
+        lines[n].table = true;
+  }
+  // Match supported inline HTML across source lines too. A missing end
+  // belongs to its opener only, never to all the following paragraphs.
+  static const QRegularExpression tags(
+      R"rx((\x60++)[^\n]*?\1|\\.|<!--.*?-->|<(/?)(span|font|p|a|b|i|s|del|strike|strong|em|u|ins|code|tt|sub|sup|ruby|rt|rp|table|thead|tbody|tfoot|tr|th|td|style|div|mark|pre|blockquote|ol|ul|li|h[1-6])(?=[\s/>]|$)(?:[^>"']|"[^"]*"|'[^']*')*(>|"[^"]*$|'[^']*$|$))rx",
+      QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression style(R"rx(\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))rx",
+                                        QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression endStyle(R"(</style\s*>)", QRegularExpression::CaseInsensitiveOption);
+  QList<QPair<QString,int>> stack;
+  int styleEnd = -1;
+  int index = 0;
+  for (int i = 0; i < lines.size(); ++i) {
+    auto &r = lines[i];
+    if (r.opaque || r.broken || r.first == r.end || r.first < styleEnd) continue;
+    auto line = lineAt(i);
+    if (!r.table && line.trimmed().startsWith(u'|') &&
+        SourceFormat::tableCells(line.toString()).size() >= 2)
+      r.broken = true;
+    while (index < math.size() && math[index].end <= r.first) ++index;
+    QString clean;
+    if (index < math.size() && math[index].start < r.end) {
+      clean = line.toString();
+      for (int n = index; n < math.size() && math[n].start < r.end; ++n)
+        std::fill(clean.begin()+qMax(0,math[n].start-r.first), clean.begin()+(qMin(r.end,math[n].end)-r.first), u'x');
+      line = clean;
+    }
+    if (line.contains(u'<')) {
+      for (const auto &m : tags.globalMatchView(line)) {
+        if (!m.hasCaptured(3)) continue;
+        const auto tag = m.captured(3).toLower();
+        if (m.capturedView(4) != u">") { r.broken = true; continue; }
+        if (tag == "style" && m.capturedView(2).isEmpty()) {
+          const int start = r.first + m.capturedEnd();
+          const auto close = endStyle.match(input,start);
+          if (!close.hasMatch()) { r.broken = true; continue; }
+          styleEnd = close.capturedEnd();
+          if (!closedCss(QStringView(input).sliced(start,close.capturedStart()-start))) {
+            for (int n=i; n<lines.size() && lines[n].first<styleEnd; ++n)
+              lines[n].broken = lines[n].end>lines[n].first;
+          }
+          break;
+        }
+        for (const auto &attribute : style.globalMatchView(m.capturedView()))
+          if (!closedCss(attribute.capturedView(attribute.lastCapturedIndex()))) r.broken = true;
+        if (m.capturedView().endsWith(u"/>")) continue;
+        if (m.capturedView(2).isEmpty()) stack.append({tag,i});
+        else if (stack.isEmpty() || stack.last().first != tag) r.broken = true;
+        else stack.removeLast();
+      }
+    }
+    if (styleEnd <= r.first) r.broken |= unmatchedInline(line);
+  }
+  for (const auto &tag : std::as_const(stack)) lines[tag.second].broken = true;
+
+  QList<Range> result;
+  for (const auto &line : std::as_const(lines))
+    if (line.broken) result.append({line.first,line.end});
+  return result;
+}
+
+void SourceLines::protect(QString &source) {
+  const auto ranges = damaged(source);
+  if (ranges.isEmpty()) return;
+  marker = QChar(0xe005);
+  while (source.contains(marker)) marker += QChar(0xe006);
+  QString masked;
+  int copied = 0;
+  for (const auto range : ranges) {
+    masked += QStringView(source).sliced(copied,range.first-copied);
+    // A bare token could become a continuation of the preceding list,
+    // a table cell, or the title above a setext marker. Separate parser
+    // blocks only; remember the author's single LF on both sides.
+    const bool before = range.first >= 2 && source.at(range.first-2) != u'\n';
+    const bool after = range.end+1 < source.size() && source.at(range.end+1) != u'\n';
+    if (before && range.first > copied+1) masked += u'\n';
+    masked += marker;
+    if (after) masked += u'\n';
+    rows.append({source.mid(range.first,range.end-range.first), before, after});
+    copied = range.end;
+  }
+  masked += QStringView(source).sliced(copied);
+  source = std::move(masked);
+}
+
+void SourceLines::restore(QTextDocument *doc) const {
+  if (rows.isEmpty()) return;
+  QTextCursor cursor(doc);
+  QTextCharFormat face;
+  codeFace(face);
+  for (const auto &line : rows) {
+    cursor = doc->find(marker, cursor);
+    if (cursor.isNull()) break;
+    if (line.before && bodyLine(cursor.block().previous())) {
+      QTextCursor previous(cursor.block().previous());
+      markBreak(previous);
+    }
+    QTextBlockFormat format;
+    format.setProperty(BlockMeta::SourceLine, true);
+    format.setProperty(QTextFormat::BlockCodeLanguage, QStringLiteral("markdown"));
+    if (line.after || cursor.blockFormat().boolProperty(BlockMeta::HardBreak))
+      format.setProperty(BlockMeta::HardBreak, true);
+    cursor.setBlockFormat(format);
+    cursor.setBlockCharFormat(face);
+    cursor.insertText(line.text, face);
+  }
+}
+
 void read(QTextDocument *doc, QString source,
-          const std::function<void(int)> &progress) {
+          const std::function<void(int)> &progress, const SourceLines *protectedLines) {
   const auto original = source;
   if (source.contains('\r')) source = RawCode::normalized(std::move(source));
+  SourceLines local;
+  if (!protectedLines) {
+    local.protect(source);
+    protectedLines = &local;
+  }
   // Read historical footers without emitting new ones.
   static const QRegularExpression layout(
       R"(\n*<!--guidance-tables:(\[[^\n]*\])-->\s*$)");
@@ -816,6 +1099,7 @@ void read(QTextDocument *doc, QString source,
       c.setCharFormat(f);
     }
   }
+  protectedLines->restore(doc);
   const auto owner = endOwner(doc);
   const auto boundary = BlockBoundary::end(owner);
   // QTextTable already ends in a root paragraph. A horizontal rule is

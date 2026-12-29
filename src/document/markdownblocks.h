@@ -140,6 +140,23 @@ class BlockWriter final {
 public:
   QString result;
 
+  // Inserting a frame at an empty terminal paragraph has no neighbouring
+  // glyph to locate. Count actual block edges and reuse existing final LFs.
+  static int tablePrefix(QTextBlock edge, QStringView source) {
+    int empty = 0;
+    while (bodyLine(edge) && edge.length()==1) {
+      ++empty;
+      edge = edge.previous();
+    }
+    const auto prior = edge.isValid() ? blockKind(edge) : Kind::Start;
+    const int needed = prior == Kind::Start ? qMax(0,empty-1)
+        : separator(prior,Kind::Table,false,false,qMax(0,empty-int(prior==Kind::Table)));
+    int existing = 0;
+    while (existing < needed && existing < source.size() && source.at(source.size()-existing-1)==u'\n')
+      ++existing;
+    return needed-existing;
+  }
+
   static QString listPrefix(const QTextBlock &b, int *column = nullptr) {
     auto *list = b.textList();
     if (!list) return {};
@@ -203,7 +220,10 @@ public:
     result += prefix(b, depth);
     if (rule) {
       result += "---";
-      return;
+      if (inlineText.isEmpty()) return;
+      // An imported or merged paragraph may carry both a native ruler
+      // and text. Give the content a real paragraph, never discard it.
+      begin(Kind::Body, depth);
     }
     if (heading)
       result += QString(heading, '#') + u' ';

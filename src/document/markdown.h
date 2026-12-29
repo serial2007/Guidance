@@ -165,6 +165,8 @@ inline void readColors(QTextCharFormat &format, const QJsonArray &run, int offse
 }
 
 namespace BlockMeta {
+// A literal source row has no fence and grants no rich editing rights.
+constexpr int SourceLine = QTextFormat::UserProperty + 784;
 // Local to the document model. Inserting another row copies its owner's
 // property. A separate opener always starts a different range, even when
 // the marker and language are identical. Never serialize the token.
@@ -254,6 +256,7 @@ constexpr int ScrollGap = QTextFormat::UserProperty + 97;
 constexpr int CodeDecoration = QTextFormat::UserProperty + 98;
 constexpr int ScrollTabs = QTextFormat::UserProperty + 99;
 constexpr int BodyLeading = QTextFormat::UserProperty + 114;
+constexpr int CodeAscent = QTextFormat::UserProperty + 785;
 // True for a view-only preset, false for an explicit margin edit.
 // An unmarked block has no local overrides. Qt's layout numbers are not CSS.
 constexpr int ParagraphDefault = QTextFormat::UserProperty + 118;
@@ -334,6 +337,7 @@ inline int bodyStep(const QTextBlock &block) {
 // The extra pixels belong to the screen layout, never to paragraph styles.
 inline QTextBlockFormat logicalSpacing(QTextBlockFormat f) {
   f = logicalAlignment(f);
+  f.clearProperty(CodeAscent);
   f.clearProperty(Ruby::Rows);
   if (f.hasProperty(ListMargins)) {
     const auto margins = f.property(ListMargins).toList();
@@ -381,6 +385,9 @@ inline QTextBlockFormat storedSpacing(QTextBlockFormat f) {
 }
 
 namespace TableMeta {
+// Alignment authored by the column separator, before a local paragraph
+// override. Stored on its blocks so inserting a column cannot shift it.
+constexpr int ColumnAlignment = QTextFormat::UserProperty + 786;
 constexpr int BaseWidths = QTextFormat::UserProperty + 90;
 constexpr int PercentInfo = QTextFormat::UserProperty + 95;
 constexpr int BasePadding = QTextFormat::UserProperty + 96;
@@ -752,6 +759,12 @@ inline bool code(const QTextBlock &b) {
   return f.hasProperty(QTextFormat::BlockCodeFence) &&
          fenceMarker(f.stringProperty(QTextFormat::BlockCodeFence));
 }
+inline bool sourceLine(const QTextBlock &b) {
+  return b.isValid() && b.blockFormat().boolProperty(BlockMeta::SourceLine);
+}
+inline bool verbatim(const QTextBlock &b) {
+  return sourceLine(b) || code(b);
+}
 inline bool sameCodeBlock(const QTextBlock &a, const QTextBlock &b) {
   if (!code(a) || !code(b))
     return false;
@@ -763,6 +776,10 @@ inline bool sameCodeBlock(const QTextBlock &a, const QTextBlock &b) {
   const auto *table = QTextCursor(a).currentTable();
   return table == QTextCursor(b).currentTable() &&
          (!table || table->cellAt(a.position()) == table->cellAt(b.position()));
+}
+inline bool sameVerbatim(const QTextBlock &a, const QTextBlock &b) {
+  return sourceLine(a) ? sourceLine(b) && (a.position() < b.position() ? a : b).blockFormat().boolProperty(BlockMeta::HardBreak)
+                       : sameCodeBlock(a, b);
 }
 // Display math may also appear after prose. Keep the TeX style, but use
 // paragraph geometry only when the formula occupies the block by itself.
@@ -964,30 +981,47 @@ inline void alignCells(QTextTable *table, int first, int count, Qt::Alignment al
         auto f = b.blockFormat();
         f.clearProperty(LayoutMeta::ViewAlignment);
         f.setAlignment(alignment);
+        f.setProperty(TableMeta::ColumnAlignment, int(alignment));
         QTextCursor(b).setBlockFormat(f);
       }
     }
   }
   cursor.endEditBlock();
 }
+inline QChar alignmentMarker(const QTextBlockFormat &format) {
+  const auto f = LayoutMeta::logicalAlignment(format);
+  if (!f.hasProperty(QTextFormat::BlockAlignment)) return '-';
+  if (f.alignment().testFlag(Qt::AlignRight)) return 'R';
+  if (f.alignment().testFlag(Qt::AlignHCenter)) return 'C';
+  if (f.alignment().testFlag(Qt::AlignJustify)) return 'J';
+  return 'L';
+}
 inline QString columnAlignment(QTextTable *table) {
   QString result;
   for (int col = 0; col < table->columns(); ++col) {
     QChar marker;
+    bool mixed = false;
     for (int r = 0; r < table->rows(); ++r) {
       const auto cell = table->cellAt(r, col);
       if (cell.columnSpan() != 1)
         continue;
-      const auto bf = LayoutMeta::logicalAlignment(cell.firstCursorPosition().blockFormat());
-      const auto a = bf.alignment();
-      const QChar next = a.testFlag(Qt::AlignRight) ? 'R' :
-                         a.testFlag(Qt::AlignHCenter) ? 'C' :
-                         bf.hasProperty(QTextFormat::BlockAlignment) ? 'L' : '-';
-      if (!marker.isNull() && marker != next) {
-        marker = '-';
-        break;
+      const auto last = cell.lastCursorPosition().block();
+      for (auto b = cell.firstCursorPosition().block(); b.isValid(); b = b.next()) {
+        const auto next = alignmentMarker(b.blockFormat());
+        if (next == 'J' || (!marker.isNull() && marker != next)) {
+          mixed = true;
+          break;
+        }
+        marker = next;
+        if (b == last) break;
       }
-      marker = next;
+      if (mixed) break;
+    }
+    if (mixed) {
+      const auto header = table->cellAt(0,col).firstCursorPosition().blockFormat();
+      const auto original = Qt::Alignment(header.intProperty(TableMeta::ColumnAlignment));
+      marker = original.testFlag(Qt::AlignHCenter) ? 'C' : original.testFlag(Qt::AlignRight) ? 'R' :
+               original.testFlag(Qt::AlignLeft) ? 'L' : '-';
     }
     result += marker.isNull() ? QChar('-') : marker;
   }
@@ -1179,15 +1213,17 @@ inline void restoreTableOptions(QTextTable *table, const QJsonObject &options) {
 }
 // Only explicit paragraph edits belong in the source. The reader
 // extracts the wrapper before MD4C can consume the body as raw HTML.
-inline QString paragraphStyle(const QTextBlock &block) {
-  if (block.length() == 1)
+inline QString paragraphStyle(const QTextBlock &block, QChar column = {}) {
+  if (block.length() == 1 && column.isNull())
     return {};
   const auto f = withoutParagraphDefault(block.blockFormat(), block.document());
   QStringList css;
-  if (f.hasProperty(QTextFormat::BlockAlignment) && !QTextCursor(block).currentTable() &&
-      (standaloneFormula(block)
+  // A GFM separator covers a complete column. Only a differing paragraph
+  // needs its own CSS, including an empty cell formatted before typing.
+  if (f.hasProperty(QTextFormat::BlockAlignment) && (!column.isNull() ?
+      alignmentMarker(f) != column : !QTextCursor(block).currentTable() && (standaloneFormula(block)
            ? (f.alignment().testFlag(Qt::AlignLeft) || f.alignment().testFlag(Qt::AlignRight))
-           : (proseBlock(block) || f.alignment() != Qt::AlignLeft))) {
+           : (proseBlock(block) || f.alignment() != Qt::AlignLeft)))) {
     const auto a = f.alignment();
     css << QStringLiteral("text-align:") + (a.testFlag(Qt::AlignHCenter) ? "center" :
         a.testFlag(Qt::AlignRight) ? "right" : a.testFlag(Qt::AlignJustify) ? "justify" : "left");
@@ -1355,7 +1391,20 @@ inline QString cjkInlineBoundaries(const QString &source) {
   return copied ? parsed + source.mid(copied) : source;
 }
 
-void read(QTextDocument *doc, QString source, const std::function<void(int)> &progress = {});
+// Protect complete physical lines before any object, style or link is
+// extracted. Ranges are in the unmodified source, never the masked input.
+class SourceLines {
+  QString marker;
+  struct Row { QString text; bool before, after; };
+  QList<Row> rows;
+public:
+  struct Range { int first, end; };
+  static QList<Range> damaged(const QString &source);
+  void protect(QString &source);
+  void restore(QTextDocument *doc) const;
+};
+void read(QTextDocument *doc, QString source, const std::function<void(int)> &progress = {},
+          const SourceLines *protectedLines = nullptr);
 QHash<int, int> companionHeadingChanges(const QTextDocument *doc, const QString &source);
 
 inline QTextCharFormat withoutCss(QTextCharFormat f) {

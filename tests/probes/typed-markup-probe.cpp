@@ -87,6 +87,39 @@ int run(int argc, char **argv) {
   load(divided);
   check(Markdown::horizontalRule(page->document()->begin().next()) &&
         page->toPlainText() == "before\n\nafter", "rule reopens between paragraphs");
+  for (int method : {0,1,2}) {
+    load(divided);
+    const auto divider = page->document()->begin().next();
+    const auto box = page->cursorRect(QTextCursor(divider));
+    QTest::mouseClick(page->viewport(),Qt::LeftButton,{},QPoint(page->viewport()->width()/2,box.center().y()));
+    const bool onLine = Markdown::horizontalRule(page->textCursor().block());
+    if (!method) type("X");
+    if (method==1) commit("X");
+    if (method==2) {
+      app.clipboard()->setText("X");
+      page->pastePlain();
+    }
+    const auto saved = ed->currentMarkdown();
+    if (onLine || !divider.text().isEmpty() || saved!="before\n\n---\n\nXafter")
+      qWarning()<<"divider"<<method<<onLine<<page->toPlainText()<<saved;
+    check(!onLine && divider.text().isEmpty() && saved=="before\n\n---\n\nXafter",
+          "input on a rule belongs to the following paragraph and survives saving");
+    load(saved);
+    check(page->toPlainText()=="before\n\nXafter","reopen input next to a rule");
+  }
+  load(divided);
+  page->setTextCursor(QTextCursor(page->document()->lastBlock()));
+  QTest::keyClick(page,Qt::Key_Left);
+  check(page->textCursor().block()==page->document()->begin() && page->textCursor().atBlockEnd(),
+        "left skips the rule");
+  QTest::keyClick(page,Qt::Key_Right);
+  check(page->textCursor().block()==page->document()->lastBlock() && page->textCursor().atBlockStart(),
+        "right skips the rule");
+  load("---");
+  page->moveCursor(QTextCursor::Start);
+  commit("正文");
+  check(page->toPlainText()=="\n正文" && ed->currentMarkdown().trimmed()=="---\n\n正文",
+        "an initial rule cannot consume input");
   load("");
   type("a---b");
   check(page->toPlainText() == "a---b", "embedded hyphens stay literal");

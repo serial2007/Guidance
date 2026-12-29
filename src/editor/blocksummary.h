@@ -14,10 +14,10 @@ struct Summary {
     Unsupported = 2048, NonCode = 4096, ColorText = 8192, Colored = 16384,
     Highlighted = 32768, Explicit = 65536, DefaultSize = 131072, MixedFamily = 262144,
     NativeLayout = 524288, NonBody = 1048576, HasCharacters = 2097152, ListItem = 4194304,
-    Underlinable = 8388608
+    Underlinable = 8388608, SourceLine = 16777216
   };
   unsigned every = ~0u, any = 0;
-  int nonSpace = 0;
+  int nonSpace = 0, literalCount = 0;
   QString family;
   std::optional<QTextCharFormat> face;
   double minSize = 0, maxSize = 0;
@@ -52,6 +52,7 @@ struct Summary {
     out.every &= b.every;
     out.any |= b.any;
     out.nonSpace += b.nonSpace;
+    out.literalCount += b.literalCount;
     out.size(b.minSize);
     out.size(b.maxSize);
     if (b.face)
@@ -75,7 +76,11 @@ struct Summary {
     if (b.textList()) s.any |= ListItem;
     if (!Markdown::bodyLine(b)) s.any |= NonBody;
     if (b.length() > 1) s.any |= HasCharacters;
-    const bool code = Markdown::code(b);
+    const bool code = Markdown::verbatim(b);
+    if (Markdown::sourceLine(b)) {
+      s.any |= SourceLine;
+      s.literalCount = 1;
+    }
     s.any |= layoutFlags(b, code);
     if (code) s.any |= Unsupported;
     for (auto it = b.begin(); !it.atEnd(); ++it) {
@@ -190,6 +195,14 @@ class BlockSummary : private RankTree<Summary> {
 public:
   int nonSpace(int first, int end) const { return query(tree, first, end).nonSpace; }
   bool any(unsigned flags) const { return (sum(tree).any & flags) != 0; }
+  // Locate the adjacent source-only row by rank, even if thousands of
+  // unrelated paragraphs are between the two delimiters.
+  QTextBlock adjacentLiteral(int row, bool before) const {
+    if (!doc || !any(Summary::SourceLine)) return {};
+    const int ordinal = query(tree,0,row+int(!before)).literalCount + int(!before);
+    if (ordinal < 1 || ordinal > sum(tree).literalCount) return {};
+    return doc->findBlockByNumber(lowerBound([&](const Summary &s) { return s.literalCount >= ordinal; }));
+  }
   void reset(const QTextDocument *d, const std::function<void(int)> &advance = {}) {
     doc = d;
     revision = d->revision();
@@ -229,6 +242,17 @@ public:
   bool bodyLines(int first, int last) const {
     Q_ASSERT(current(doc));
     return !(query(tree, first, last+1).any & Summary::NonBody);
+  }
+  bool textOnly(const QTextCursor &cursor) const {
+    if (cursor.isNull()) return false;
+    const auto first = cursor.document()->findBlock(cursor.selectionStart());
+    const auto last = cursor.document()->findBlock(qMax(cursor.selectionStart(),cursor.selectionEnd()-1));
+    if (first == last) return Markdown::sourceLine(first);
+    if (current(cursor.document()))
+      return query(tree, first.blockNumber(), last.blockNumber()+1).any & Summary::SourceLine;
+    for (auto b = first; b.isValid() && b.position() <= last.position(); b = b.next())
+      if (Markdown::sourceLine(b)) return true;
+    return false;
   }
   std::optional<QTextCharFormat> replacementFormat(QTextCursor c) const {
     if (c.isNull() || !c.hasSelection() || c.hasComplexSelection()) return {};

@@ -201,8 +201,12 @@ void CodeScroll::place() {
     }
     const int x = qRound(box.left() + block.layout()->lineAt(0).x()) -
                   page->horizontalScrollBar()->value();
+    // The native block box stops at the last glyph. Place the track
+    // below the same grid cell used by the caret and the background.
+    const int pitch = page->viewpoint().rowStep(block);
+    const qreal bottom = pitch > 0 ? box.top() + pitch * block.layout()->lineCount() : box.bottom();
     const int y = run.continues ? page->viewport()->height()
-                                : qRound(box.bottom()) - page->verticalScrollBar()->value();
+                                : qRound(bottom) - page->verticalScrollBar()->value();
     run.bar->setGeometry(x, y, run.width, BarHeight);
     run.bar->setVisible(run.bar->geometry().intersects(page->viewport()->rect()));
   }
@@ -211,6 +215,7 @@ void CodeScroll::place() {
 void CodeScroll::display(const Run &run) {
   // Setting tab stops can synchronously change the cursor, viewport and
   // scrollbar. Do not replace the active run in the middle of clipping it.
+  const bool rebuilding = updating;
   QScopedValueRollback<bool> rendering(updating, true);
   QScopedValueRollback<bool> guard(automatic, true);
   if (windowed) {
@@ -233,6 +238,19 @@ void CodeScroll::display(const Run &run) {
     clipLine(line.block, *line.full, offset, run.width);
   }
   batch.endEditBlock();
+  // Changing the clipped spans discards Qt's line positions, including
+  // our fixed baselines. A rebuild aligns them in stabilizeBodyLines.
+  // A track movement has no later layout pass, so finish the visible
+  // rows here before either the caret or the painter sees them.
+  if (!rebuilding) {
+    const auto visible = page->viewpoint().visibleBlocks();
+    const auto *layout = page->document()->documentLayout();
+    for (const auto &line : run.lines) {
+      if (!line.block.isValid() || !visible.contains(line.block.blockNumber())) continue;
+      layout->blockBoundingRect(line.block);
+      Rendering::alignGrid(line.block);
+    }
+  }
   page->viewport()->update();
 }
 
@@ -280,7 +298,7 @@ bool fitsLine(const QTextBlock &b, int width) {
 }
 
 bool CodeScroll::fitsWithoutScroll(const QTextBlock &block) const {
-  if (!runs.isEmpty() || !block.isValid() || !Markdown::code(block))
+  if (!runs.isEmpty() || !block.isValid() || !Markdown::verbatim(block))
     return false;
   page->document()->documentLayout()->blockBoundingRect(block);
   return block.layout()->lineCount() == 1 &&
@@ -331,7 +349,7 @@ void CodeScroll::rebuild(bool enabled) {
   auto previous = std::exchange(runs, {});
   QSet<int> ends;
   for (auto b = doc->begin(); b.isValid(); b = b.next()) {
-    if (!Markdown::code(b))
+    if (!Markdown::verbatim(b))
       continue;
     if (!enabled) {
       setClip(b, {});
@@ -350,7 +368,7 @@ void CodeScroll::rebuild(bool enabled) {
           fits = false;
           break;
         }
-        if (!Markdown::sameCodeBlock(last, last.next()))
+        if (!Markdown::sameVerbatim(last, last.next()))
           break;
         last = last.next();
       }
@@ -377,7 +395,7 @@ void CodeScroll::rebuild(bool enabled) {
       }
       full->endLayout();
       run.lines.append({b, full, b.revision()});
-      if (!Markdown::sameCodeBlock(b, b.next()))
+      if (!Markdown::sameVerbatim(b, b.next()))
         break;
       b = b.next();
     } while (b.isValid());
@@ -496,14 +514,14 @@ void CodeScroll::project(QTextDocument &copy, int first, int end, int side, int 
   auto source = page->document()->findBlockByNumber(first);
   auto block = copy.begin();
   while (block.isValid() && source.isValid() && first+block.blockNumber() < end) {
-    if (!Markdown::code(block)) {
+    if (!Markdown::verbatim(block)) {
       source = source.next();
       block = block.next();
       continue;
     }
     const auto head = block;
     const auto start = source;
-    const bool fromPrevious = Markdown::sameCodeBlock(source.previous(), source);
+    const bool fromPrevious = Markdown::sameVerbatim(source.previous(), source);
     const auto initial = block.blockFormat();
     auto *table = QTextCursor(block).currentTable();
     const qreal available = table ? Rendering::TableGeometry::cellWidth(table, block.position(), copy.textWidth())
@@ -527,8 +545,8 @@ void CodeScroll::project(QTextDocument &copy, int first, int end, int side, int 
       source = source.next();
       block = block.next();
     } while (block.isValid() && first+block.blockNumber() < end &&
-             Markdown::sameCodeBlock(block.previous(), block));
-    const bool continues = source.isValid() && Markdown::sameCodeBlock(source.previous(), source);
+             Markdown::sameVerbatim(block.previous(), block));
+    const bool continues = source.isValid() && Markdown::sameVerbatim(source.previous(), source);
     const auto span = fences.span(start.blockNumber());
     int syntaxState = fences.incomingState(span, start);
     int offset = 0;
@@ -576,7 +594,7 @@ void CodeScroll::project(QTextDocument &copy, int first, int end, int side, int 
     auto logical = start;
     for (auto b = head; b.isValid() && b != block; b = b.next(), logical = logical.next(), ++index) {
       auto f = b.blockFormat();
-      f.setBackground(fill);
+      f.setBackground(Markdown::sourceLine(b) ? QBrush(QColor("#edf1f6")) : fill);
       f.setNonBreakableLines(overflow);
       f.setLeftMargin(left);
       f.setRightMargin(overflow && longest > width && !table ? 0 : right);
@@ -617,11 +635,11 @@ void CodeScroll::retainWindow(int first, int end) {
   QScopedValueRollback<bool> guard(updating, true);
   for (auto &run : runs) {
     run.lines.removeIf([&](const Line &line) {
-      return line.row < first || line.row >= end || !Markdown::code(line.resolve(page->document()));
+      return line.row < first || line.row >= end || !Markdown::verbatim(line.resolve(page->document()));
     });
     if (!run.lines.isEmpty()) {
       const auto last = run.lines.last().resolve(page->document());
-      run.continues = Markdown::sameCodeBlock(last, last.next());
+      run.continues = Markdown::sameVerbatim(last, last.next());
     }
   }
   runs.removeIf([](const Run &run) {

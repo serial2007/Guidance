@@ -15,6 +15,56 @@ int run(int argc, char **argv) {
 
   // Check the original input directly. Writing the document first could
   // protect a token which was unprotected in the user's source.
+  for (const auto &partial : QStringList{"[", "正文 [链接", "![图", "[标题](", "**", "__", "~~"}) {
+    const auto raw = partial+"\n**下行**";
+    Markdown::read(&doc,raw);
+    check(Markdown::sourceLine(doc.begin()) && doc.begin().text()==partial &&
+          doc.lastBlock().text()=="下行" && !Markdown::sourceLine(doc.lastBlock()) &&
+          Markdown::write(&doc)==raw, "an incomplete opener must stay on its own row");
+  }
+  for (const auto &valid : QStringList{"[文本]", "[a [b] c]", "[文档](index.md)", "\\*\\*",
+                                       "a__b", "a * b", "~~~\n[\n~~~", "`[`", "---", "***"})
+    check(Markdown::SourceLines::damaged(valid).isEmpty(), "complete or literal punctuation misclassified");
+  for (const auto &middle : QStringList{"<2>","< 5","<中>","<>","<2 + 3>"}) {
+    const auto original="fd\n"+middle+"\nggg";
+    Markdown::read(&doc,original);
+    check(doc.toPlainText()==original && doc.blockCount()==3 &&
+          Markdown::write(&doc)==original,"literal comparisons preserve hard breaks on both sides");
+  }
+  for (const auto &broken : QStringList{"<span style=\"color:red>value</span>",
+          "<p style='line-height:calc(1 + 3'>open</p>","<style>p { color:blue; </style>",
+          "<style>p { color:/* open; }</style>", "<style>p { content:'open; }</style>",
+          "<style>p { color:blue; }", "<style>\np {color: blue;\n</style>"}) {
+    const auto original="**before**\n"+broken+"\n**after**";
+    Markdown::read(&doc,original);
+    check(doc.toPlainText()=="before\n"+broken+"\nafter" &&
+          Markdown::sourceLine(doc.begin().next()) && !Markdown::sourceLine(doc.lastBlock()) &&
+          doc.find("after").charFormat().fontWeight()>=QFont::Bold && Markdown::write(&doc)==original,
+          "damaged CSS must stay literal without swallowing subsequent markup");
+  }
+  for (const auto &valid : QStringList{"<span style=\"color:rgb(0,0,0)\">ok</span>",
+          "<style>\np { content:'}'; /* [ */ color:var(--x, rgb(1,2,3)); }\n</style>",
+          "`<style>p {`", "~~~css\nbody { color: var(\n~~~", "$a_{i}$"})
+    check(Markdown::SourceLines::damaged(valid).isEmpty(),"balanced or opaque CSS reported as broken");
+  // Vary both delimiters and run lengths, including a tempting but
+  // insufficient closer. The same bytes inside a completed fence are
+  // opaque even when they contain another incomplete construct.
+  for (const auto marker : {u'`',u'~'}) {
+    for (int length = 3; length <= 9; ++length) {
+      const auto open = QString(length,marker) + "md";
+      for (int extra : {-1,0,2}) {
+        const auto close = QString(length+extra,marker);
+        const auto raw = open+"\n$broken\n"+close+"\n\n**tail**";
+        Markdown::read(&doc,raw);
+        const auto first=doc.begin();
+        check(doc.find("tail").charFormat().fontWeight()>=QFont::Bold &&
+              (extra<0 ? Markdown::sourceLine(first) && first.text()==open &&
+                         Markdown::sourceLine(first.next()) && first.next().text()=="$broken"
+                       : Markdown::code(first) && first.text()=="$broken" &&
+                         !Markdown::sourceLine(first)), "fence width or opener corrupted the following paragraph");
+      }
+    }
+  }
   Markdown::read(&doc, "&CounterClockwiseContourIntegral; &NotEqualTilde; &Afr; &#x1F680; &#65279; &nbsp;");
   check(doc.toRawText() == QStringLiteral("\u2233 \u2242\u0338 \U0001d504 \U0001f680 \ufeff \u00a0"),
         "full HTML names, combining marks, supplementary characters and spaces");

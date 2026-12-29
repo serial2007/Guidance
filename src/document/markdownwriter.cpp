@@ -79,7 +79,8 @@ QString literal(QStringView text, bool cell, bool escaped, bool start, bool labe
         continue;
       }
     }
-    if (ch == '<' && i+1 < text.size() && (text[i+1].isLetter() || text[i+1] == '/' || text[i+1] == '!')) {
+    if (ch == '<' && i+1 < text.size() && ((text[i+1].unicode()<128 && text[i+1].isLetter()) ||
+                                          text[i+1] == '/' || text[i+1] == '!')) {
       out += "&lt;";
       continue;
     }
@@ -161,9 +162,9 @@ public:
   InlineWriter(const QTextBlock &b, bool plain, bool inCell)
       : pure(plain), cell(inCell), heading(b.blockFormat().headingLevel() > 0) {}
 
-  QString render(const QTextBlock &b) {
-    if (code(b)) return b.text();
-    const auto paragraph = pure ? QString{} : paragraphStyle(b);
+  QString render(const QTextBlock &b, QChar column = {}) {
+    if (verbatim(b)) return b.text();
+    const auto paragraph = pure ? QString{} : paragraphStyle(b,column);
     for (const auto &id : b.blockFormat().property(BlockMeta::Anchors).toStringList())
       result += "<a id=\"" + id.toHtmlEscaped() + "\"></a>";
     for (auto it = b.begin(); !it.atEnd(); ++it) {
@@ -233,8 +234,8 @@ QString writeBlocks(QTextBlock first, QTextBlock last, bool pure, bool inCell) {
   for (auto b = first; b.isValid() && b.position() <= last.position(); b = b.next()) {
     if (auto *table = QTextCursor(b).currentTable()) {
       grids.append(table);
-      writer.appendTable(writeTable(table, [&](const QTextBlock &block) {
-        return InlineWriter(block, pure, true).render(block);
+      writer.appendTable(writeTable(table, [&](const QTextBlock &block, QChar column) {
+        return InlineWriter(block, pure, true).render(block, column);
       }));
       b = table->lastCursorPosition().block();
     } else {

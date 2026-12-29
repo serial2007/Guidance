@@ -20,7 +20,7 @@ static void keepOutput(const QString &shots, const QString &path, bool media = t
 }
 
 // The source cursor stays at the very top. An edit in an unvisited block
-// changes the meaning of later, equally unvisited text all the way to EOF.
+// must not let an orphan fence change later, equally unvisited text.
 static void dirtyOutput(Editor *editor, Office *office, WritingPage *page, const QTemporaryDir &root,
                         const QString &shots) {
   auto *source = dynamic_cast<MarkdownSourceEdit *>(editor->findChild<QMarkdownTextEdit *>());
@@ -41,14 +41,15 @@ static void dirtyOutput(Editor *editor, Office *office, WritingPage *page, const
         if (mode == "delete")
           markdown += opener;
         markdown += "## DirtyMiddle\n\n**DirtyBold**\n\n";
-        expected << (fenced ? "## DirtyMiddle" : "DirtyMiddle") << (fenced ? "**DirtyBold**" : "DirtyBold");
+        if (fenced) expected << opener.trimmed();
+        expected << "DirtyMiddle" << "DirtyBold";
       }
       const auto name = QString("DirtyRow%1").arg(i, 3, 10, QChar('0'));
       markdown += name + "\n\n";
       expected << (!raw && i == 64 ? "DirtyEdited" : name);
     }
     markdown += "# DirtyEnd";
-    expected << (fenced ? "# DirtyEnd" : "DirtyEnd");
+    expected << "DirtyEnd";
     editor->load(markdown, {});
     editor->showSource(raw);
     QApplication::processEvents();
@@ -109,10 +110,10 @@ static void dirtyOutput(Editor *editor, Office *office, WritingPage *page, const
       const auto middle = out->find("DirtyMiddle"), bold = out->find("DirtyBold"), end = out->find("DirtyEnd");
       if (out->toPlainText().split('\n', Qt::SkipEmptyParts) != expected ||
           out->find("DirtyStart").blockFormat().headingLevel() != 1 ||
-          Markdown::code(middle.block()) != fenced || Markdown::code(bold.block()) != fenced ||
-          Markdown::code(end.block()) != fenced || middle.blockFormat().headingLevel() != (fenced ? 0 : 2) ||
-          end.blockFormat().headingLevel() != (fenced ? 0 : 1) ||
-          (bold.charFormat().fontWeight() >= QFont::Bold) == fenced)
+          Markdown::sourceLine(out->find(opener.trimmed()).block()) != fenced ||
+          Markdown::verbatim(middle.block()) || Markdown::verbatim(bold.block()) ||
+          Markdown::verbatim(end.block()) || middle.blockFormat().headingLevel() != 2 ||
+          end.blockFormat().headingLevel() != 1 || bold.charFormat().fontWeight() < QFont::Bold)
         qFatal("stale or truncated %s export", qPrintable(mode));
     };
     checkFormat(doc);
@@ -124,10 +125,10 @@ static void dirtyOutput(Editor *editor, Office *office, WritingPage *page, const
     printer.setOutputFormat(QPrinter::PdfFormat);
     printer.setOutputFileName(path + "-print.pdf");
     QList<PdfOutline::Mark> marks;
-    if (!Office::printPdfScaled(doc, printer, 1., &marks) || marks.size() != (fenced ? 1 : 3) ||
+    if (!Office::printPdfScaled(doc, printer, 1., &marks) || marks.size() != 3 ||
         marks.first().title != "DirtyStart" || marks.first().page != 0 ||
-        (!fenced && (marks[1].title != "DirtyMiddle" || marks.last().title != "DirtyEnd" ||
-                     marks[1].page <= 0 || marks.last().page <= marks[1].page)))
+        marks[1].title != "DirtyMiddle" || marks.last().title != "DirtyEnd" ||
+        marks[1].page <= 0 || marks.last().page <= marks[1].page)
       qFatal("dirty print headings in %s", qPrintable(mode));
     keepOutput(shots, printer.outputFileName(), false);
     checkSession();

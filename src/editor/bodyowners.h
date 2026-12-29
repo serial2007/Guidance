@@ -20,7 +20,7 @@ private:
   // Record ordinal pairs only where every nonempty body line has exactly
   // one source row. The actual row is checked again at the insertion seam.
   // In particular, a repeated line cannot borrow an equal neighbour.
-  void bindLines(QStringView raw, QStringView body, int x = 0, int y = 0) {
+  void bindLines(QStringView raw, QStringView body, const QTextDocument *literal, int x = 0, int y = 0) {
     const auto checkpoint = lines.size();
     auto next = [](QStringView input, int &at) -> std::optional<Slice> {
       while (at < input.size()) {
@@ -35,12 +35,26 @@ private:
     int delimiter = 0;
     while (auto left = next(raw, x)) {
       const auto line = raw.sliced(left->first, left->last-left->first);
+      const auto boundary = RawCode::FenceBoundary::read(line);
+      const bool display = line.trimmed().startsWith(u"$$") || line.trimmed().startsWith(u"\\[");
+      // An unmatched opener occupies a visible row. It must not shift
+      // every later owner as though it were a hidden fence delimiter.
+      if (literal && !delimiter && (boundary.marker || display)) {
+        int probe = y;
+        const auto right = next(body, probe);
+        if (right && Markdown::sourceLine(literal->findBlock(right->first)) &&
+            body.sliced(right->first,right->last-right->first) == line) {
+          lines.append({*right,*left});
+          y = probe;
+          continue;
+        }
+      }
       // A fence contributes its contents but not its delimiters to the
       // logical line rank. Never drop a literal fence inside a longer one.
       const int previous = delimiter;
-      RawCode::FenceBoundary::read(line).consume(delimiter);
+      boundary.consume(delimiter);
       if (previous != delimiter) continue;
-      if (!delimiter && (line.trimmed().startsWith(u"$$") || line.trimmed().startsWith(u"\\["))) {
+      if (!delimiter && display) {
         const auto text = line.trimmed();
         const auto close = text.startsWith(u"$$") ? QStringView(u"$$") : QStringView(u"\\]");
         if (text.indexOf(close, 2) < 0) {
@@ -72,7 +86,8 @@ public:
     index = {};
     const auto tables = Markdown::tables(doc);
     lines.clear();
-    if (tables.isEmpty()) bindLines(source, body);
+    const auto *literal = blocks.any(Summary::SourceLine) ? doc : nullptr;
+    if (tables.isEmpty()) bindLines(source, body, literal);
     const bool lists = blocks.current(doc) && blocks.any(Summary::ListItem);
     if (!lists && tables.isEmpty()) return;
     index = SourceFormat::blockSources(source);
@@ -97,11 +112,11 @@ public:
         const int left = TableCss::attached(source, index.starts.at(grid.first)).first;
         const int right = tables.at(i)->firstPosition()-1;
         if (left >= x && right >= y)
-          bindLines(QStringView(source).first(left), body.first(right), x, y);
+          bindLines(QStringView(source).first(left), body.first(right), literal, x, y);
         x = index.starts.at(grid.first+grid.rows+1);
         y = tables.at(i)->lastPosition()+1;
       }
-      bindLines(source, body, x, y);
+      bindLines(source, body, literal, x, y);
     }
     if (lists) {
       int i = 0;

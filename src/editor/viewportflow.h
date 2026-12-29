@@ -22,7 +22,8 @@ inline void alignGrid(const QTextBlock &block) {
   Q_ASSERT(Markdown::validLineHeight(percent));
   const auto grid = Ruby::rows(block.blockFormat());
   const int natural = percent > 100 ? qFloor(step * 100.0 / percent) : step;
-  const int baseline = qRound(natural * 0.8);
+  const int ascent = block.blockFormat().intProperty(LayoutMeta::CodeAscent);
+  const int baseline = ascent > 0 ? ascent : qRound(natural * 0.8);
   const auto *layout = block.layout();
   for (int i = 0; i < layout->lineCount(); ++i) {
     auto line = layout->lineAt(i);
@@ -240,7 +241,7 @@ class FlowLeaf final {
       // It needs the same Viewpoint projection (column, gutter, shading,
       // hit testing and caret) before the first character is entered.
       // It must also stay out of the single-prose-line rewrap shortcut.
-      hasCode |= Markdown::code(b);
+      hasCode |= Markdown::verbatim(b);
       const auto text = b.text();
       tabs |= text.contains(u'\t');
       const bool special = inGrid || text.contains(QChar::ObjectReplacementCharacter);

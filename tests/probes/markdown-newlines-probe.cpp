@@ -86,8 +86,8 @@ static void terminalParagraphs() {
     }
   }
 
-  // A final LF terminates the code line. Following empty lines still
-  // belong to the fence, even when the document ends before its closer.
+  // Only a closed fence owns empty payload lines. An unmatched opener
+  // remains source text and every trailing LF belongs to ordinary prose.
   for (bool closed : {false, true}) {
     for (int blanks = 0; blanks <= 4; ++blanks) {
       auto source = QStringLiteral("~~~cpp\nx\n") + QString(blanks, '\n');
@@ -96,14 +96,22 @@ static void terminalParagraphs() {
         QTextDocument doc;
         Markdown::read(&doc, source);
         auto b = doc.begin();
+        if (!closed) {
+          check(Markdown::sourceLine(b) && b.text()=="~~~cpp" && b.next().text()=="x",
+                "unclosed fence did not retain its opener");
+          for (b = b.next(); b.isValid(); b = b.next())
+            check(!Markdown::verbatim(b), "unclosed fence swallowed the following lines");
+          check(doc.blockCount()==blanks+3 && doc.toPlainText()==source &&
+                Markdown::write(&doc,true)==source,"unclosed fence changed the final line feeds");
+          source = Markdown::write(&doc,true);
+          continue;
+        }
         for (int i = 0; i <= blanks; ++i, b = b.next())
           check(Markdown::code(b) && b.text() == (i ? "" : "x") &&
                 b.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage) == "cpp",
                 "empty code line became an ordinary trailing paragraph");
-        if (closed) {
-          check(Markdown::bodyLine(b) && b.text().isEmpty(), "blank after closing fence missing");
-          b = b.next();
-        }
+        check(Markdown::bodyLine(b) && b.text().isEmpty(), "blank after closing fence missing");
+        b = b.next();
         check(!b.isValid(), "code line counted twice at EOF");
         source = Markdown::write(&doc, true);
       }

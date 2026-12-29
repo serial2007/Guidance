@@ -208,9 +208,15 @@ int run(int argc, char **argv) {
   src->setTextCursor(src->document()->find("</span>"));
   QTest::keyClick(src, Qt::Key_Delete);
   editor->showSource(false);
-  check(page->toPlainText() == "甲乙\n后文", "orphan opener does not swallow subsequent text");
+  auto literalFirst = [&](const QString &line) {
+    const auto first = page->document()->begin();
+    check(Markdown::sourceLine(first) && !Markdown::verbatim(first.next()) &&
+          page->toPlainText() == line + "\n后文" && editor->currentMarkdown() == line + "\n后文",
+          "orphan tag must remain visible only on its source line");
+  };
+  literalFirst(span.chopped(7));
   editor->load("甲乙</span>\n后文", {});
-  check(page->toPlainText() == "甲乙\n后文", "orphan closer does not swallow subsequent text");
+  literalFirst("甲乙</span>");
   const QString sample = "```html\n" + span + "\n```\n`" + span + "`";
   check(SourceFormat::splitStyles(sample) == sample, "literal HTML code");
   const QString css = "letter-spacing:3px;word-spacing:5px;text-decoration:overline;--custom:var(--accent)";

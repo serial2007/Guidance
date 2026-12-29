@@ -40,6 +40,8 @@ int run(int argc, char **argv) {
     return widget->isVisible() && widget->isEnabled() && !widget->visibleRegion().isEmpty();
   };
   auto interact = [&] {
+    if (qEnvironmentVariableIsSet("GUIDANCE_FORMULA_FIELDS"))
+      options->grab().save(qEnvironmentVariable("GUIDANCE_FORMULA_FIELDS"));
     check(options && available(mode) && available(scale) && available(download), "inaccessible options");
     const double before = scale->value();
     QTest::mouseClick(scale, Qt::LeftButton, {}, {scale->width()-6, scale->height()/4});

@@ -398,7 +398,7 @@ public:
     const int end = qMax(c.selectionStart(), c.selectionEnd() - 1);
     for (auto b = c.document()->findBlock(c.selectionStart());
          b.isValid() && b.position() <= end; b = b.next()) {
-      if (Markdown::code(b))
+      if (Markdown::verbatim(b))
         return true;
       for (auto it = b.begin(); !it.atEnd(); ++it)
         if (it.fragment().charFormat().boolProperty(FormulaMeta::Display))
@@ -492,7 +492,7 @@ public:
     while (range.position() < end && range.atBlockEnd())
       if (!range.movePosition(QTextCursor::NextBlock))
         return {};
-    if (range.position() >= end || Markdown::code(range.block()))
+    if (range.position() >= end || Markdown::verbatim(range.block()))
       return {};
     range.setPosition(range.position() + 1, QTextCursor::KeepAnchor);
     return Prose::Style(Markdown::textFormat(range.charFormat())).ordinary();
@@ -599,7 +599,7 @@ private:
 public:
   static QList<QPair<int, int>> inlineCodeRanges(const QTextBlock &block) {
     QList<QPair<int, int>> result;
-    if (!block.isValid() || Markdown::code(block))
+    if (!block.isValid() || Markdown::verbatim(block))
       return result;
     int start = -1, end = -1;
     for (auto it = block.begin(); !it.atEnd(); ++it) {
@@ -629,7 +629,7 @@ public:
   }
 
   bool cursorInInlineCode(const QTextCursor &cursor) const {
-    if (Markdown::code(cursor.block()))
+    if (Markdown::verbatim(cursor.block()))
       return false;
     const auto ranges = inlineCodeRanges(cursor.block());
     if (cursor.hasSelection()) {
@@ -653,11 +653,11 @@ public:
   bool codeOnly() const {
     const auto c = page->textCursor();
     if (!c.hasSelection())
-      return Markdown::code(c.block()) || c.charFormat().fontFixedPitch();
+      return Markdown::verbatim(c.block()) || c.charFormat().fontFixedPitch();
     bool code = false;
     for (auto b = page->document()->findBlock(c.selectionStart());
          b.isValid() && b.position() < c.selectionEnd(); b = b.next()) {
-      if (Markdown::code(b)) {
+      if (Markdown::verbatim(b)) {
         code = true;
         continue;
       }

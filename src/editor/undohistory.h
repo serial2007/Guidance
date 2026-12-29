@@ -1408,6 +1408,31 @@ public:
   }
   bool canUndo() const { return !past.isEmpty(); }
   bool canRedo() const { return !future.isEmpty(); }
+  // The last keystroke can complete a multi-row construct. Attach the
+  // previous projection of that interval to the same command. Neither
+  // the visual conversion nor its undo needs a second history entry.
+  void foldProjection(int first, int count, int nextCount) {
+    if (!doc || past.isEmpty() || count < 2 || restoring) return;
+    auto &prior = past.last();
+    if (prior.block < first || prior.block+prior.replaceCount > first+count ||
+        prior.geometry || prior.version || prior.reload) return;
+    QTextDocument part;
+    part.setLayoutEnabled(false);
+    part.setUndoRedoEnabled(false);
+    auto range = State::capture(doc,first,0,0,count);
+    range.block = 0;
+    range.replaceCount = 1;
+    range.restore(&part);
+    auto old = prior;
+    old.block -= first;
+    old.restore(&part);
+    auto expanded = State::capture(&part,0,prior.anchor,prior.position,part.blockCount(),nextCount);
+    expanded.block = first;
+    expanded.origins = prior.origins;
+    expanded.serialized = prior.serialized;
+    expanded.view = prior.view;
+    prior = std::move(expanded);
+  }
   // A conversion can change only the hidden companion, with no character
   // change for Qt to record. Keep both representations in one undo step.
   void checkpoint(Version version, const QTextCursor &cursor) {

@@ -54,25 +54,14 @@ int run(int argc,char**argv){
    if(!display){
      auto mode=f.cf.verticalAlignment();
      req(mode==QTextCharFormat::AlignTop||mode==QTextCharFormat::AlignBottom||mode==QTextCharFormat::AlignMiddle,"inline formula has baseline correction mode");
-     // verify corrected math baseline sits on surrounding text baseline
-     QFont base=page->document()->defaultFont();QFontMetricsF bm(base);
-     double ba=bm.ascent(),bd=bm.descent();
-     for(auto it=f.block.begin();!it.atEnd();++it){auto tcf=it.fragment().charFormat();if(tcf.isImageFormat()||it.fragment().text().isEmpty())continue;QFont q=base;if(tcf.hasProperty(QTextFormat::FontFamilies)){auto fam=tcf.fontFamilies().toStringList();if(!fam.isEmpty())q.setFamilies(fam);}if(tcf.fontPointSize()>0.01)q.setPointSizeF(tcf.fontPointSize());QFontMetricsF qm(q);ba=qMax(ba,qm.ascent());bd=qMax(bd,qm.descent());}
-     double descFrac=f.cf.property(FormulaMeta::DescentFraction).toDouble();
-     double contentH=h10*unit;
-     double formulaBaselineFromTop=padTop10*unit+contentH*(1.0-descFrac);
-     double lineBaseline=ba;
-     if(auto*lay=f.block.layout()){
-       int local=qBound(0,f.pos-f.block.position(),qMax(0,f.block.length()-1));
-       QTextLine ln=lay->lineForTextPosition(local);
-       if(ln.lineNumber()>=0) lineBaseline=ln.ascent();
-     }
-     double imgH=f.img.height();
-     double rel=0;
-     if(mode==QTextCharFormat::AlignTop) rel=-lineBaseline+formulaBaselineFromTop;
-     else if(mode==QTextCharFormat::AlignBottom) rel=(lineBaseline-ba)+bd-imgH+formulaBaselineFromTop;
-     else rel=(lineBaseline-ba)-(ba-bd)/2.0-imgH/2.0+formulaBaselineFromTop;
-     std::cerr<<label<<" baseline rel="<<rel<<" lineAsc="<<lineBaseline<<" blockAsc="<<ba<<" desc="<<bd<<" contentH="<<contentH<<" descent="<<descFrac<<"\n";
+     // The native caret line can have a different ascent. Its absolute
+     // baseline must still match the projected vector, including padding.
+     const auto line=f.block.layout()->lineForTextPosition(f.pos-f.block.position());
+     const auto box=page->formulaFrame(f.pos, f.img);
+     req(line.isValid() && box.isValid(),"formula and native line are visible");
+     const auto base=page->viewpoint().blockOrigin(f.block).y()+line.y()+line.ascent();
+     const double depth=f.cf.doubleProperty(FormulaMeta::DescentFraction);
+     const auto rel=box.top()+box.height()*(padTop10+h10*(1-depth))/(padTop10+h10+padBot10)-base;
      req(qAbs(rel)<=0.35,"inline formula baseline aligned with text");
    }
  };

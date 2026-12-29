@@ -4,6 +4,7 @@
 namespace Markdown {
 template<class Inline>
 QString writeTable(QTextTable *table, Inline render) {
+  const auto alignment = columnAlignment(table);
   QList<QStringList> rows;
   rows.reserve(table->rows());
   for (int row = 0; row < table->rows(); ++row) {
@@ -27,7 +28,7 @@ QString writeTable(QTextTable *table, Inline render) {
           if (block.length() == 1 && prefix.endsWith(' ')) prefix.chop(1);
           field += prefix;
         }
-        field += render(block);
+        field += render(block, alignment.at(col));
       }
       // Preserve literal checkbox labels across export and reimport.
       if (!first.textList() && SourceFormat::tableTaskPrefix(field))
@@ -44,6 +45,6 @@ QString writeTable(QTextTable *table, Inline render) {
     }
     rows.append(std::move(fields));
   }
-  return SourceFormat::formatTable(rows, columnAlignment(table));
+  return SourceFormat::formatTable(rows, alignment);
 }
 } // namespace Markdown

@@ -14,6 +14,7 @@ struct FenceMeasure {
   qreal width = 0;
   int units = 0;
   NativeTransition transition;
+  bool sourceLines = false;
   FenceMeasure operator+(const FenceMeasure &b) const {
     if (!rows) return b;
     if (!b.rows) return *this;
@@ -27,6 +28,7 @@ struct FenceMeasure {
     out.width = qMax(width, b.width);
     out.units = units + b.units;
     out.transition = transition + b.transition;
+    out.sourceLines = sourceLines || b.sourceLines;
     return out;
   }
 };
@@ -45,10 +47,11 @@ class FenceIndex : private Logical::RankTree<FenceMeasure> {
     QVector<FenceMeasure> items;
     int plain = before;
     for (; b.isValid() && b.blockNumber() < end; b = b.next()) {
-      if (Markdown::code(b)) {
+      if (Markdown::verbatim(b)) {
         if (plain) items.append(FenceMeasure{plain});
         plain = 0;
-        FenceMeasure m{1,1,1,1,Markdown::sameCodeBlock(b.previous(), b)};
+        FenceMeasure m{1,1,1,1,Markdown::sameVerbatim(b.previous(), b)};
+        m.sourceLines = Markdown::sourceLine(b);
         m.units = b.length();
         if (m.units > 2 && m.units <= 4001) {
           const auto text = b.text();
@@ -80,6 +83,7 @@ public:
   };
   void clear() { tree.reset(); }
   bool isEmpty() const { return !longest(); }
+  bool hasSourceLines() const { return sum(tree).sourceLines; }
   int longest() const { return sum(tree).longest; }
   void reset(QTextDocument *doc) {
     tree = build(doc->begin(), doc->blockCount(), 0, 0, 0, {});
@@ -94,14 +98,14 @@ public:
       // Initial import skips the index for prose-only documents. The first
       // pasted fence needs only its changed rows and two compressed gaps.
       auto code = first;
-      while (!Markdown::code(code)) {
+      while (!Markdown::verbatim(code)) {
         if (code == last) return;
         code = code.next();
       }
       tree = build(code, end, code.blockNumber(), total-end, 0, {});
       return;
     }
-    if (old == total && first == last && !Markdown::code(first) &&
+    if (old == total && first == last && !Markdown::verbatim(first) &&
         (isEmpty() || !at(a).longest)) return;
     const int previousEnd = end-total+old;
     if (a >= previousEnd || previousEnd > old) return;

@@ -747,7 +747,7 @@ bool proseLine(QStringView s) {
   // (including setext headings and explicit fences) keeps its own rules.
   if (!literalFence(s).isEmpty()) return true;
   static const QRegularExpression structural(
-      R"(^(#{1,6}(\s|$)|>|[-+*]\s|\d+[.)]\s|`{3,}|~{3,}|[-=*_]{2,}\s*$|<(?!(?:span|a)\b)|\[[^\]]+\]:))");
+      R"(^(#{1,6}(\s|$)|>|[-+*]\s|\d+[.)]\s|`{3,}|~{3,}|[-=*_]{2,}\s*$|<(?!(?i:span|a)\b)(?:[!?]|/?[a-zA-Z][a-zA-Z0-9-]*(?=[\s/>]))|\[[^\]]+\]:))");
   while (!s.isEmpty() && (s.front() == u' ' || s.front() == u'\t')) s = s.sliced(1);
   return !s.trimmed().isEmpty() && !structural.matchView(s).hasMatch();
 }

@@ -491,13 +491,31 @@ public:
   };
   [[nodiscard]] FixedTrack keepTrack() const { return FixedTrack(*this); }
 
+  // A rule is an empty structural paragraph. It has a hit box and can be
+  // part of a selection, but it has no insertion stop. The reader supplies
+  // an editable trailing block even when the source ends with a rule.
+  QTextCursor insertionStop(QTextCursor c, bool backward = false) const {
+    if (!body || c.isNull() || c.hasSelection() || !Markdown::horizontalRule(c.block())) return c;
+    for (bool before : {backward, !backward}) {
+      auto block = c.block();
+      do {
+        block = before ? block.previous() : block.next();
+      } while (Markdown::horizontalRule(block));
+      if (!block.isValid()) continue;
+      c.setPosition(block.position() + (before ? block.length()-1 : 0));
+      break;
+    }
+    return c;
+  }
+
   // 【唯一主动跳转入口】查找、段落定位、链接和大纲共享本流程。
   // 先提交逻辑选区，再执行一次目标对齐。恢复历史时滚动由保存的锚点决定。
   // 不允许先调用 Qt 的 ensureCursorVisible 再居中，否则会泄露中途的位置。
-  template<class Edit> static bool locate(Edit &view, const QTextCursor &target, Landing landing) {
+  template<class Edit> static bool locate(Edit &view, const QTextCursor &requested, Landing landing) {
     static_assert(std::is_base_of_v<CursorHost, Edit>,
                   "A jump requires a Viewpoint host, never a Qt base pointer");
     const auto &surface = view.viewpoint();
+    const auto target = surface.insertionStop(requested);
     if (target.isNull() || target.document() != surface.document() || surface.document() != view.document())
       return false;
     surface.cancelZoom();
@@ -1023,13 +1041,23 @@ public:
   LineBox lineBox(const QTextCursor &c, int length = 0) const {
     if (c.isNull() || c.document() != document()) return {};
     const auto b = c.block();
+    LineBox result;
     if (auto *layout = readLayout()) {
-      auto result = layout->lineBox(b.blockNumber(), c.positionInBlock(), length);
+      result = layout->lineBox(b.blockNumber(), c.positionInBlock(), length);
       result.bounds.translate(-offset().x(), layout->scroll() - offset().y());
-      return result;
+    } else {
+      result = LineBox::at(b.layout(), blockOrigin(b), c.positionInBlock(), length);
     }
-    const auto origin = blockOrigin(b);
-    return LineBox::at(b.layout(), origin, c.positionInBlock(), length);
+    if (body && result.number >= 0 && Markdown::verbatim(b)) {
+      const auto f = displayBlockFormat(b);
+      const auto ascent = f.intProperty(LayoutMeta::CodeAscent);
+      if (ascent > 0) {
+        result.bounds.translate(0, result.ascent-ascent);
+        result.bounds.setHeight(f.lineHeight());
+        result.ascent = ascent;
+      }
+    }
+    return result;
   }
   std::optional<qreal> lineTop(const QTextCursor &c) const {
     const auto line = lineBox(c);
@@ -1141,7 +1169,15 @@ public:
     if (auto *layout = readLayout(); layout && !layout->blocks().contains(c.blockNumber()))
       return {};
     if (sourceCaret) return sourceCaret(c);
-    return body ? body->cursorRect(c) : source->cursorRect(c);
+    auto rect = body ? body->cursorRect(c) : source->cursorRect(c);
+    if (body && Markdown::verbatim(c.block()) && rect.height()>0) {
+      const auto box = lineBox(c);
+      if (box.number >= 0) {
+        rect.moveTop(qRound(box.bounds.top()));
+        rect.setHeight(qRound(box.bounds.height()));
+      }
+    }
+    return rect;
   }
   QTextCursor cursor() const { return body ? body->textCursor() : source->textCursor(); }
   Logical::Selection selection() const { return Logical::Selection(cursor()); }
@@ -1354,7 +1390,7 @@ private:
   // below every baseline, including lines with no Latin glyphs.
   void collectHighlights(Frame::Data &frame, const QTextBlock &block, const QRectF &box) const {
     const auto *layout = block.layout();
-    if (layout->lineCount() < 2 || Markdown::code(block)) return;
+    if (layout->lineCount() < 2 || Markdown::verbatim(block)) return;
     const int preedit = layout->preeditAreaPosition();
     const int extra = layout->preeditAreaText().size();
     const auto position = [&](int p) {
@@ -1417,7 +1453,10 @@ private:
       const int n = b.blockNumber();
       if (!b.isVisible())
         continue;
-      const auto rect = doc->documentLayout()->blockBoundingRect(b);
+      auto rect = doc->documentLayout()->blockBoundingRect(b);
+      const bool mono = Markdown::verbatim(b);
+      const int pitch = mono ? rowStep(b) : 0;
+      if (pitch > 0) rect.setHeight(qreal(pitch)*b.layout()->lineCount());
       if (!Band{rect.top(), rect.bottom()}.intersects({clip.top(), clip.bottom()}))
         continue;
       frame.rows.append({n, rect});
@@ -1430,12 +1469,19 @@ private:
       collectDecorations(frame, b, rect);
       // Code joins are frame data. Only inspect the neighbouring block's
       // semantic identity at an edge, never request its offscreen layout.
-      if (Markdown::code(b)) {
-        const auto brush = b.blockFormat().background();
+      if (mono) {
+        const auto brush = displayBlockFormat(b).background();
         if (brush.style() != Qt::NoBrush) {
-          const auto ink = b.layout()->boundingRect().translated(rect.topLeft());
+          auto ink = b.layout()->boundingRect().translated(rect.topLeft());
+          // Native block backgrounds cover glyphs only. Include the
+          // leading of the first and last row, even for a one-line block.
+          if (pitch > 0) {
+            ink.setTop(rect.top());
+            ink.setHeight(rect.height());
+            frame.shades.append({ink,brush});
+          }
           const auto previous = b.previous();
-          if (Markdown::sameCodeBlock(previous, b) && previous.blockFormat().background() == brush) {
+          if (Markdown::sameVerbatim(previous, b) && displayBlockFormat(previous).background() == brush) {
             const bool adjacent = previousRow+1 == n;
             const auto left = adjacent ? qMax(ink.left(), previousInk.left()) : ink.left();
             const auto right = adjacent ? qMin(ink.right(), previousInk.right()) : ink.right();
@@ -1452,8 +1498,8 @@ private:
     }
     if (previousRow >= 0 && !frame.rows.isEmpty() && previousRow == frame.rows.constLast().number) {
       const auto b = doc->findBlockByNumber(previousRow);
-      const auto brush = b.blockFormat().background();
-      if (Markdown::sameCodeBlock(b, b.next()) && b.next().blockFormat().background() == brush) {
+      const auto brush = displayBlockFormat(b).background();
+      if (Markdown::sameVerbatim(b, b.next()) && displayBlockFormat(b.next()).background() == brush) {
         const auto y = previousInk.center().y();
         const QRectF tail(previousInk.left(), y, previousInk.width(), clip.bottom()-y);
         if (tail.isValid()) frame.shades.append({tail, brush});
@@ -1625,7 +1671,8 @@ public:
     return surface.inputRectangle(query, native);
   }
   void setTextCursor(const QTextCursor &c) override {
-    surface.placeCursor(c, canMoveCaret(), [&] { Base::setTextCursor(c); });
+    const auto target = surface.insertionStop(c);
+    surface.placeCursor(target, canMoveCaret(), [&] { Base::setTextCursor(target); });
   }
   void ensureCursorVisible() override {
     surface.revealCursor([&] { Base::ensureCursorVisible(); });

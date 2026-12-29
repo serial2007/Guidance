@@ -163,6 +163,7 @@ private:
   QAction *insertTable = nullptr;
   QAction *fontColorAction = nullptr, *highlightAction = nullptr;
   bool plainEditing = false;
+  bool plainView = false;
   QList<QAction *> writeActions;
   QList<QWidget *> replaceControls;
   QList<QToolButton *> painterButtons;
@@ -1788,6 +1789,10 @@ public:
     }
   }
   void sync() {
+    if (setPlainEditing && plainEditing != (plainView || blockSummary.textOnly(page->textCursor()))) {
+      setPlainEditing(plainView);
+      return;
+    }
     syncPainter();
     if (insertTable)
       insertTable->setEnabled(canFormatBody() && !page->textCursor().currentTable());
@@ -2190,7 +2195,7 @@ public:
       action->setEnabled(writable);
     for (auto *control : replaceControls)
       control->setEnabled(writable);
-    setPlainEditing(plainEditing);
+    setPlainEditing(plainView);
   }
   void build(QVBoxLayout *layout, QWidget *sourceControls, FlowToolBar *format, FlowToolBar *extra,
              QToolBar *tables, QToolBar *code, QToolBar *inlineTools,
@@ -2700,9 +2705,9 @@ public:
               setDefaultAlignment(pair.second == Qt::AlignJustify);
               return;
             }
-            if (table && (pure || (cols > 0 && row == 0 && rows == table->rows())))
+            if (table && (pure || (cols > 0 && row == 0 && rows == table->rows() && pair.second != Qt::AlignJustify)))
               return alignColumns(pair.second);
-            else if (table || c.hasComplexSelection())
+            else if (c.hasComplexSelection())
               page->setAlignment(pair.second);
             else {
               // An explicit choice can match the current display default.
@@ -3254,16 +3259,17 @@ public:
       bodyActions.append(bar->actions());
     setPlainEditing = [this, insert, fmt, table, codeMenu,
                        bodyActions](bool on) {
-      plainEditing = on;
+      plainView = on;
+      plainEditing = on || blockSummary.textOnly(page->textCursor());
       const bool writable = canFormatBody();
       for (auto *action : bodyActions)
         action->setEnabled(writable);
       for (auto *menu : {insert, fmt, table})
         menu->setEnabled(writable);
-      codeMenu->setEnabled(!on);
-      codeBar->setEnabled(!on);
+      codeMenu->setEnabled(!plainEditing);
+      codeBar->setEnabled(!plainEditing);
       for (auto *bar : {tableBar, inlineBar})
-        bar->setEnabled(!on);
+        bar->setEnabled(!plainEditing);
       updatePureMarkdownUi(markdownModeAction->isChecked());
       convertAll->setEnabled(!page->isReadOnly());
     };
