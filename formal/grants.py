@@ -84,11 +84,12 @@ def gaps(edit):
     test, writes = store["inner"]
     offset, inserted, splice, receipt = writes["inner"]
     checked(expr(test) == ("||", "part.removed", "part.added")
-            and expr(var(offset,"at")) == ("+",("construct","int","base"),"part.after")
+            and expr(var(offset,"at")) == ("construct","int",("+","base","part.after"))
             and expr(var(inserted,"insert")) == ("value.mid","part.after","part.added")
-            and expr(splice) == ("this.pieces.splice","at","part.removed","insert") and
-            expr(receipt) == ("this.changes.append",("fields",("+",("construct","int","grant.first"),
-                "part.before"),"part.removed","at","part.added")), "storage trim and receipt")
+            and expr(splice) == ("this.pieces.splice","at",("construct","int","part.removed"),"insert") and
+            expr(receipt) == ("this.changes.append",("fields",("construct","int",("+","grant.first",
+                "part.before")),("construct","int","part.removed"),"at",("construct","int","part.added"))),
+            "storage trim and receipt")
     assertion, inputs, transaction, prepare, output, loop, stage, finish = statements(edit,"publishGaps")
     checked(assertion["inner"][0]["kind"] == "StaticAssertDecl" and
             expr(var(inputs, "inputs")) == ("defaultValue", "QList<Input>") and

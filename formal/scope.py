@@ -54,6 +54,18 @@ def identifier(f):
     return '::'.join(reversed(scope))
 
 
+def signature(f):
+    # The qualified name alone erases overloads, cv/ref qualifiers and
+    # implicit receivers. A method's receiver is part of its input state.
+    params = [{'name': p.spelling, 'type': p.type.spelling}
+              for p in f.get_children() if p.kind == cx.CursorKind.PARM_DECL]
+    method = f.semantic_parent.kind in (cx.CursorKind.CLASS_DECL, cx.CursorKind.STRUCT_DECL,
+                                        cx.CursorKind.CLASS_TEMPLATE)
+    return {'symbol': f.get_usr(), 'type': f.type.spelling,
+            'receiver': identifier(f.semantic_parent) if method and not f.is_static_method() else None,
+            'parameters': params}
+
+
 def inventory():
     commands = subprocess.check_output(['ninja', '-t', 'commands', 'Guidance'], text=True)
     compiler = cx.Index.create()
@@ -80,7 +92,7 @@ def inventory():
                 ref = node.referenced
                 target = identifier(ref) if ref else None
                 calls.append([node.location.line, target])
-            records[loc] = {'name': identifier(f), 'calls': calls,
+            records[loc] = {'name': identifier(f), **signature(f), 'calls': calls,
                             'kernel': Path(f.location.file.name).name in KERNELS}
         print(path.name, len(records), flush=True)
     return records
@@ -125,10 +137,15 @@ def write_scope(records):
         for line, target in f['calls']:
             if target in source and target.startswith('SourceEdit::Edit::'):
                 boundary.append({'caller': f['name'], 'definition': loc, 'line': line, 'callee': target})
-    report = {'source': source, 'publication_boundary': boundary}
+    # Keep the conservative call graph, but give each possible overload a
+    # distinct obligation. A name-level path is not a typed call witness.
+    signatures = {loc: {k: v for k, v in f.items() if k not in ('calls', 'kernel')}
+                  for loc, f in records.items() if f['name'] in source}
+    report = {'source': source, 'publication_boundary': boundary, 'entry_signatures': signatures}
     path = BUILD/'formal-writers.json'
     path.write_text(json.dumps(report, ensure_ascii=False, indent=1))
     print('Static source closure (names):', len(source))
+    print('Candidate source definitions (overloads separated):', len(signatures))
     print('Calls entering publishing Edit methods:', len(boundary), path)
 
 

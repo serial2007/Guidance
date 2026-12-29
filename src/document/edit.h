@@ -65,8 +65,11 @@ public:
 
   // Narrow a replacement to its changed middle, keeping entire UTF-16
   // scalars and physical line breaks. It cannot touch an adjacent slice.
-  static constexpr TextDiff::Change middle(QStringView old, QStringView value) {
-    int a = 0, b = int(old.size()), z = int(value.size());
+  // A QStringView can be wider than a QTextDocument. Keep its coordinate
+  // type until the consumer has checked its own storage limit.
+  struct Middle { qsizetype before, removed, after, added; };
+  static constexpr Middle middle(QStringView old, QStringView value) {
+    qsizetype a = 0, b = old.size(), z = value.size();
     while (a < b && a < z && old[a] == value[a]) ++a;
     while (!boundary(old, a) || !boundary(value, a)) --a;
     while (b > a && z > a && old[b-1] == value[z-1]) { --b; --z; }
@@ -211,10 +214,11 @@ class GapWriter final {
     const auto old = original.sliced(grant.first,removed);
     const auto part = RangeBuilder<>::middle(old, value);
     if (part.removed || part.added) {
-      const int at = int(base)+part.after;
+      // spliceable above bounds the original and final piece coordinates.
+      const int at = int(base+part.after);
       const auto insert = value.mid(part.after, part.added);
-      pieces.splice(at, part.removed, insert);
-      changes.append({int(grant.first)+part.before, part.removed, at, part.added});
+      pieces.splice(at, int(part.removed), insert);
+      changes.append({int(grant.first+part.before), int(part.removed), at, int(part.added)});
     }
     return true;
   }

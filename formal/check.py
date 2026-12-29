@@ -32,6 +32,7 @@ if __package__:
     from .viewport import extract_install
     from .frames import extract_frames
     from .deferred import extract_deferred
+    from .middle import extract_middle
 else:
     from publication import extract_publication, extract_clock
     from anchors import extract_anchors
@@ -52,6 +53,7 @@ else:
     from viewport import extract_install
     from frames import extract_frames
     from deferred import extract_deferred
+    from middle import extract_middle
 
 ROOT = Path(__file__).resolve().parents[1]
 KERNEL = ROOT / "src/document/editkernel.h"
@@ -168,6 +170,7 @@ def main():
             "Kernel": lambda: extract() + extract_install(),
             "FrameProgram": extract_frames,
             "DeferredProgram": extract_deferred,
+            "MiddleProgram": extract_middle,
             "Transfer": extract_transfer,
             "Notice": extract_restriction,
             "Anchor": extract_anchors,

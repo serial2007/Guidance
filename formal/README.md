@@ -18,7 +18,7 @@ python3 -B formal/check.py
 python3 -B formal/scope.py
 ```
 
-清单保存在 build/formal-scope.json。它按源码位置列出当前平台生产翻译单元的函数定义和直接调用。build/formal-writers.json 从 Edit::install 反查直接调用关系，记录每个可达函数的一条最短路径以及从类外进入发布方法的全部已知调用点。临时导入文档也在其中。同名重载会合并，定义回调的外层函数可能仅注册回调。计数不代表已验证的函数数目，模板实例、动态分派、Qt 信号槽和跨进程调用也不能靠直接调用清单穷尽。
+清单保存在 build/formal-scope.json。它按源码位置列出当前平台生产翻译单元的函数定义和直接调用。build/formal-writers.json 从 Edit::install 反查直接调用关系。source 按限定名称合并同名重载，记录每个候选名称的一条最短路径。entry_signatures 按定义位置区分各个重载，列出 Clang 符号、函数类型、接收对象类型和参数名及类型。publication_boundary 列出从类外进入发布方法的已知调用点。临时导入文档也在其中。定义回调的外层函数可能仅注册回调。计数不代表已验证的函数数目，模板实例、动态分派、Qt 信号槽和跨进程调用也不能靠直接调用清单穷尽。
 
 ## 从一次输入到一次屏幕发布
 
@@ -50,6 +50,7 @@ python3 -B formal/scope.py
 
 - [check.py](check.py) 从 Clang 语法树提取 editkernel.h 和 renderkernel.h 的纯表达式。只接收支持的表达式，检查无符号算术的短路保护。它还读取图层枚举和正文、源码视图的叠绘次序。
 - [native.py](native.py) 从 edit.h 中实际的 RangeBuilder::replace、boundary、commit 和 InputRange::editableExtent 提取条件、切片、游标推进、尾段和原生长度换算。调用 appendExact 按成功的精确追加建模。共享存储和逐单元复制由实际 C++ 负责。
+- [middle.py](middle.py) 提取 RangeBuilder::middle 的四个循环条件、前后游标的移动和实际返回范围。下标读取必须出现在短路边界检查之后。[Middle.v](Middle.v) 的 every_string 对任意新旧字符串证明两个方向都能从算出的范围构建完整目标。one_source_for_both 把算出的相同两端接到持久化存储的拼接规约。receipt_fits 在原文和新存储都可由目标下标表示时，给出缩窄后位置与长度的上界。这不决定调用者是否拥有整个待比较区间。
 - [grants.py](grants.py) 检查 Edit 的源码区间构造、stageProposal、replace 与 publishGaps。GapWriter 与普通路径共用 RangeBuilder，存储层可只拼接修改的中间部分。[Gap.v](Gap.v) 证明在公共前后缀相同的条件下两个结果一致。这里尚未将所有正文解析器的语义归属、边界收缩循环和字符命中过程都接入。
 - [projection.py](projection.py) 核对 SourceOffsets 在 QList 迭代器上的实例及 project 的区间选择。源码视图的分隔符可能和文件中的拼写不同。[Projection.v](Projection.v) 的 translated_window、projection_splice、insertion_before、insertion_at_end 在已知原文归属的连续片段上，证明首尾偏移、替换结果和插入点亲和性。前提是比较返回的对应关系保留了目标片段。差异算法本身是否选中正确的重复出现位置仍需另外证明。
 - [notification.py](notification.py) 读取 Grant::permits 和 InputRange::restrictChange 的语法树，翻译负坐标、窗口包含关系、收窄、容量和回执写入。通知中授权以外的文字须确实没有被修改，不能凭长度断定文本相同。捕获和应用成功的值语义由 Restriction.v 组合。

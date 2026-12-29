@@ -9,6 +9,12 @@ namespace Cli {
 QJsonObject editBody(const QJsonObject &r, QString &body, QString &rich, const Cache &cache) {
   auto input = RawCode::normalized(r["text"].toString());
   const auto old = RawCode::normalized(body);
+  // Source coordinates fit in a Qt document including its terminator.
+  // Check before constructing any int-based origin or concatenating a
+  // replacement. In particular the untouched final tail also needs room.
+  constexpr qsizetype limit = (std::numeric_limits<int>::max)()-1;
+  const auto tooLarge = [] { return fail("编辑结果超过大小限制。"); };
+  if (old.size() > limit) return tooLarge();
   SourceFormat::Origins origins;
   origins.text = old;
   origins.rich = rich;
@@ -22,6 +28,7 @@ QJsonObject editBody(const QJsonObject &r, QString &body, QString &rich, const C
     if (!result["ok"].toBool())
       return result;
   }
+  if (input.size() > limit) return tooLarge();
   if (r["command"] == "replace") {
     const auto needle = RawCode::normalized(r["second"].toString());
     if (needle.isEmpty())
@@ -31,9 +38,11 @@ QJsonObject editBody(const QJsonObject &r, QString &body, QString &rich, const C
     // Build surviving ranges in one pass, including for many replacements.
     QList<SourceFormat::Origins::Run> surviving;
     auto keep = [&](int end) {
+      if (end - from > limit-next.size()) return false;
       if (!origins.text.isEmpty() && end > from)
         surviving.append({int(next.size()), from, end - from});
       next += QStringView(old).mid(from, end - from);
+      return true;
     };
     for (;;) {
       const int pos = old.indexOf(needle, from);
@@ -41,22 +50,19 @@ QJsonObject editBody(const QJsonObject &r, QString &body, QString &rich, const C
         break;
       if (++count > 1 && !all)
         return fail("原文不唯一，请提供更多上下文或使用 --all。", 4);
-      keep(pos);
+      if (!keep(pos) || input.size() > limit-next.size()) return tooLarge();
       next += input;
-      if (next.size() >= std::numeric_limits<int>::max())
-        return fail("替换结果超过大小限制。");
       from = pos + needle.size();
     }
     if (!count)
       return fail("未找到原文。", 3);
-    keep(old.size());
+    if (!keep(old.size())) return tooLarge();
     origins.runs = surviving;
-  } else if (r["command"] == "append") {
-    next = old + input;
-    origins.replace(old.size(), 0, input.size());
-  } else if (r["command"] == "prepend") {
-    next = input + old;
-    origins.replace(0, 0, input.size());
+  } else if (r["command"] == "append" || r["command"] == "prepend") {
+    if (input.size() > limit-old.size()) return tooLarge();
+    const bool append = r["command"] == "append";
+    next = append ? old + input : input + old;
+    origins.replace(append ? old.size() : 0, 0, input.size());
   } else {
     next = input;
     // A whole-document command supplies a new string rather than cursor

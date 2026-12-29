@@ -8674,7 +8674,8 @@ private:
         const int lower = map->sourceStart.value(a-1, -1), upper = map->sourceStart.value(end, -1);
         const int first = owner->first+part.before;
         if (lower < 0 || lower >= first || upper < first+part.removed) return false;
-        changes.append({first,part.removed,value.mid(part.after,part.added)});
+        // The removed slice is contained in the original int-sized cell.
+        changes.append({first,int(part.removed),value.mid(part.after,part.added)});
         return true;
       }
       if (QStringView(visible.text).mid(a, end-a) == QStringView(live).mid(b, nextPos-b)) return true;
