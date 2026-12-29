@@ -9,6 +9,9 @@
 #include <shlobj.h>
 #elif defined(Q_OS_LINUX)
 #include <QtDBus>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #endif
 
 DocumentImages::DocumentImages(QAbstractTextDocumentLayout *layout)
@@ -39,14 +42,49 @@ QSizeF Rendering::Render::Images::dimensions(const QString &file) {
   return size;
 }
 
-QImage Rendering::Render::Images::forDisplay(int block, const QString &file,
+namespace {
+// Large decodes mix short-lived pixel buffers with small, long-lived
+// allocations. On glibc free() may keep those pages even after eviction.
+// Request their return once a full cache budget has passed through, only
+// after decoding stops. No font, document or active pixel data is purged.
+void accountDecodedPixels(qsizetype bytes, qsizetype budget) {
+#if defined(Q_OS_LINUX) && defined(__GLIBC__)
+  if (!qApp || QThread::currentThread() != qApp->thread() || QCoreApplication::closingDown())
+    return;
+  static QPointer<QTimer> idle;
+  static qsizetype volume = 0;
+  volume += bytes;
+  if (volume < budget) return;
+  if (!idle) {
+    idle = new QTimer(qApp);
+    idle->setSingleShot(true);
+    QObject::connect(idle, &QTimer::timeout, [] {
+      volume = 0;
+      malloc_trim(0);
+    });
+  }
+  idle->start(2000);
+#else
+  Q_UNUSED(bytes);
+  Q_UNUSED(budget);
+#endif
+}
+} // namespace
+
+QImage Rendering::Render::Images::forDisplay(int block, int offset, const QString &file,
                                             const QImage &embedded, QSize target) {
-  const auto identity = file.isEmpty() ? QString::number(embedded.cacheKey()) : file;
-  const auto key = qMakePair(block, QStringLiteral("%1:%2:%3")
-      .arg(target.width()).arg(target.height()).arg(identity));
-  if (const auto *cached = pixels.object(key)) return *cached;
+  const auto key = qMakePair(block, offset);
+  const auto embeddedKey = embedded.cacheKey();
+  if (const auto *cached = pixels.object(key)) {
+    if (cached->file == file && cached->embeddedKey == embeddedKey && cached->target == target)
+      return cached->pixels;
+    // Release the old resolution before decoding, even if its replacement
+    // will exceed the cache budget or the file has since disappeared.
+    pixels.remove(key);
+  }
   auto image = file.isEmpty() ? embedded : QImageReader(file).read();
   if (image.isNull()) return {};
+  if (!file.isEmpty()) accountDecodedPixels(image.sizeInBytes(), pixels.maxCost() * 1024);
   const bool shrink = Render::downsample(target.width(), target.height(), image.width(), image.height());
   if (shrink) {
     const auto reduced = image.scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
@@ -56,7 +94,7 @@ QImage Rendering::Render::Images::forDisplay(int block, const QString &file,
   // derivative belongs here. Oversize images live for this paint alone.
   const auto cost = (image.sizeInBytes()+1023)/1024;
   if ((shrink || !file.isEmpty()) && cost <= pixels.maxCost())
-    pixels.insert(key, new QImage(image), cost);
+    pixels.insert(key, new Image{file, embeddedKey, target, image}, cost);
   return image;
 }
 
@@ -99,8 +137,9 @@ void DocumentImages::drawObject(QPainter *p, const QRectF &rect, QTextDocument *
   const auto embedded = file.isEmpty() ? doc->resource(QTextDocument::ImageResource, name).value<QImage>()
                                        : QImage();
   Images transient;
+  const auto block = doc->findBlock(pos);
   const auto image = (screen ? *screen : transient).forDisplay(
-      firstBlock + doc->findBlock(pos).blockNumber(), file, embedded, target);
+      firstBlock + block.blockNumber(), pos - block.position(), file, embedded, target);
   p->save();
   p->setRenderHint(QPainter::SmoothPixmapTransform, target != image.size());
   if (image.isNull()) native->drawObject(p, rect, doc, pos, format);

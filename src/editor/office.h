@@ -211,8 +211,9 @@ private:
     return light.isNull() ? QIcon::fromTheme(name, fallback) : light;
   }
   static QIcon colorIcon(bool highlight, const QColor &color) {
-    return InterfaceIcon::pair(colorIcon(highlight, color, Qt::black),
-                               colorIcon(highlight, color, Qt::white));
+    return InterfaceIcon::make([highlight, color](bool dark) {
+      return colorIcon(highlight, color, dark ? Qt::white : Qt::black);
+    });
   }
   static QIcon colorIcon(bool highlight, const QColor &color, const QColor &ink) {
     QPixmap pixmap(64, 64);
@@ -234,7 +235,7 @@ private:
     p.setRenderHint(QPainter::Antialiasing, false);
     p.fillRect(QRect(0,13,16,3), color);
     p.end();
-    return QIcon(pixmap);
+    return InterfaceIcon::finished(pixmap);
   }
   void setupColorButton(QAction *action, QMenu *formatMenu, bool highlight) {
     (highlight ? highlightAction : fontColorAction) = action;

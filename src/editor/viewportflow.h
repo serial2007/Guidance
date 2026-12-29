@@ -457,11 +457,15 @@ public:
     const int composing=block.layout()->preeditAreaText().size();
     auto original = scaled ? QTextBlock::iterator() : live.begin();
     auto appendSize = [&](int pos, int length, const QTextCharFormat &cf) {
+      // resizeInlineObject already reads the projected object directly.
+      // Duplicating an image format here permanently interns each zoomed
+      // copy (including the TeX source and URL) in the editing document.
+      if (cf.isImageFormat()) return;
       // Fitting wide or styled glyphs to the monospace grid changes the
       // projected font even at 100%. Only publish actual differences.
       // Adjacent fragments can merge or split when the grid is applied.
       if (!scaled) {
-        if (!cf.fontFixedPitch() || cf.isImageFormat()) return;
+        if (!cf.fontFixedPitch()) return;
         bool changed = false;
         while (!original.atEnd()) {
           const auto f = original.fragment();
@@ -473,7 +477,6 @@ public:
         if (!changed) return;
       }
       QTextCharFormat size;
-      if (cf.isImageFormat()) size = cf;
       if (cf.fontFixedPitch()) {
         size.setFontLetterSpacingType(cf.fontLetterSpacingType());
         size.setFontLetterSpacing(cf.fontLetterSpacing());

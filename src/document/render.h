@@ -16,7 +16,16 @@ public:
   // Local files are reloadable. Never give a QTextDocument their decoded
   // pixels: its resource cache outlives all the viewport's eviction points.
   class Images final {
-    QCache<QPair<int, QString>, QImage> pixels{16 * 1024}; // KiB
+    // A location has one current display image. Zoom and device size
+    // select its pixels, not a new cache slot. Distinct occurrences of
+    // the same URL in one paragraph can still have different dimensions.
+    struct Image {
+      QString file;
+      qint64 embeddedKey;
+      QSize target;
+      QImage pixels;
+    };
+    QCache<QPair<int, int>, Image> pixels{16 * 1024}; // KiB
   public:
     static QString localFile(const QUrl &base, const QUrl &name);
     static QSizeF dimensions(const QString &file);
@@ -28,7 +37,7 @@ public:
         return {authored.height() * natural.width() / natural.height(), authored.height()};
       return natural;
     }
-    QImage forDisplay(int block, const QString &file, const QImage &embedded, QSize target);
+    QImage forDisplay(int block, int offset, const QString &file, const QImage &embedded, QSize target);
     template<class Visible> void retain(Visible visible) {
       for (const auto &key : pixels.keys())
         if (!visible(key.first)) pixels.remove(key);

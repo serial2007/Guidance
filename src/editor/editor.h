@@ -1513,7 +1513,7 @@ public:
   }
 
   static QIcon tableIcon(int operation) {
-    return InterfaceIcon::pair(tableIcon(operation, false), tableIcon(operation, true));
+    return InterfaceIcon::make([operation](bool dark) { return tableIcon(operation, dark); });
   }
   static QIcon tableIcon(int operation, bool dark) {
     QPixmap pixmap(48, 48);
@@ -1545,7 +1545,7 @@ public:
       }
       p.end();
       pixmap.setDevicePixelRatio(2);
-      return QIcon(pixmap);
+      return InterfaceIcon::finished(pixmap);
     }
     if (operation == 2 || operation == 3 || operation == 5)
       p.setTransform(QTransform(0, 1, 1, 0, 0, 0), true);
@@ -1576,7 +1576,7 @@ public:
     }
     p.end();
     pixmap.setDevicePixelRatio(2);
-    return QIcon(pixmap);
+    return InterfaceIcon::finished(pixmap);
   }
 
 private:

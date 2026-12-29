@@ -5,6 +5,7 @@
 #include "cli/commands.h"
 #include "editor/searchpattern.h"
 #include <QSvgRenderer>
+#include <functional>
 #include <QtPrintSupport>
 
 class GuidanceMenuBar final : public QMenuBar {
@@ -37,14 +38,29 @@ class GuidanceMenuBar final : public QMenuBar {
 // Actions are shared by menus, toolbars and floating panels. Resolve the
 // current desktop colors when painting, even for an already copied QIcon.
 class InterfaceIcon final : public QIconEngine {
-  QIcon light, dark;
-  const QIcon &current() const {
-    return QApplication::palette().window().color().lightness() < 128 ? dark : light;
+  using Factory = std::function<QIcon(bool)>;
+  const Factory render;
+  QIcon cached;
+  bool cachedDark = false;
+  const QIcon &current() {
+    const bool dark = QApplication::palette().window().color().lightness() < 128;
+    if (cached.isNull() || dark != cachedDark) {
+      cached = render(dark);
+      cachedDark = dark;
+    }
+    return cached;
   }
-  InterfaceIcon(QIcon light, QIcon dark) : light(light), dark(dark) {}
+  explicit InterfaceIcon(Factory draw) : render(std::move(draw)) {}
 public:
-  static QIcon pair(const QIcon &light, const QIcon &dark) {
-    return QIcon(new InterfaceIcon(light, dark));
+  // Menus and inactive tool groups share the recipe. Rasterize only the
+  // current palette on first use and drop it when the palette changes.
+  static QIcon make(Factory draw) {
+    return QIcon(new InterfaceIcon(std::move(draw)));
+  }
+  static QIcon finished(const QPixmap &painted) {
+    // A painted pixmap can retain its whole raster engine and path buffers.
+    // Only keep the final pixels, at their original device pixel ratio.
+    return QIcon(painted.copy());
   }
   static QIcon atlas() {
     return svg(R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
@@ -61,19 +77,19 @@ public:
     </svg>)", 24);
   }
   static QIcon svg(const QByteArray &source, int size, QIcon light = {}) {
-    auto render = [&](const char *ink) {
-      QSvgRenderer renderer(QByteArray(source).replace("currentColor", ink));
+    return make([source, size, light](bool dark) {
+      if (!dark && !light.isNull()) return light;
+      QSvgRenderer renderer(QByteArray(source).replace("currentColor", dark ? "#fcfcfc" : "#000000"));
       QPixmap pixmap(size * 2, size * 2);
       pixmap.fill(Qt::transparent);
       QPainter painter(&pixmap);
       renderer.render(&painter);
       painter.end();
       pixmap.setDevicePixelRatio(2);
-      return QIcon(pixmap);
-    };
-    return pair(light.isNull() ? render("#000000") : light, render("#fcfcfc"));
+      return finished(pixmap);
+    });
   }
-  QIconEngine *clone() const override { return new InterfaceIcon(light, dark); }
+  QIconEngine *clone() const override { return new InterfaceIcon(render); }
   void paint(QPainter *p, const QRect &r, QIcon::Mode mode, QIcon::State state) override {
     current().paint(p, r, Qt::AlignCenter, mode, state);
   }

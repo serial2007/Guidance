@@ -819,13 +819,22 @@ int run(int argc, char **argv) {
         "an image snapshot drops mutable Qt aliases without touching the original");
   QImage target(360, 240, QImage::Format_ARGB32_Premultiplied);
   target.fill(Qt::white);
-  pictures.present(visible, [&] {
-    QPainter p(&target);
-    doc->drawContents(&p, visible.clip());
-  }, [] {});
+  auto paintAtScale = [&](qreal factor) {
+    pictures.present(visible, [&] {
+      QPainter p(&target);
+      p.scale(factor, factor);
+      doc->drawContents(&p, visible.clip());
+    }, [] {});
+  };
+  paintAtScale(1);
   check(target.pixelColor(20,20) == Qt::red, "first image must paint at native coordinates");
   check(pictures.pixelBytes() > 0 &&
         pictures.pixelBytes() <= 16*1024*1024 && !independent.pixelBytes(), "view owns reduced pixels");
+  const auto oneSize = pictures.pixelBytes();
+  paintAtScale(2);
+  check(pictures.pixelBytes() > oneSize, "higher resolution replaces the previous pixels");
+  paintAtScale(1);
+  check(pictures.pixelBytes() == oneSize, "returning to the original scale leaves no stale resolutions");
   auto *scroll = illustrated.verticalScrollBar();
   pictures.scrollTo(scroll->maximum());
   pictures.prepare();
