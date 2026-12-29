@@ -651,35 +651,17 @@ void PieceText::splice(int at, int removed, QString value) {
   Q_ASSERT_X(length == pieces.covered(), "PieceText", "Each UTF-16 unit must have exactly one owner");
 }
 
-// A splice must be ordered in both snapshots and leave the same number
-// of untouched units on either side. Subtract lengths before adding offsets.
-static constexpr bool validSplice(TextDiff::Change c, int oldAt, int newAt, int before, int after) {
-  return c.before >= oldAt && c.after >= newAt && c.removed >= 0 && c.added >= 0 &&
-         c.before <= before-c.removed && c.after <= after-c.added &&
-         c.before-oldAt == c.after-newAt;
-}
-static_assert(validSplice({3, 0, 4, 1}, 2, 3, 3, 5) &&
-              !validSplice({1, 0, 4, 1}, 2, 3, 3, 5) &&
-              !validSplice({3, 0, 3, 1}, 2, 3, 3, 5) &&
-              !validSplice({3, 1, 4, 1}, 2, 3, 3, 5));
-
 bool PieceText::applyChanges(QStringView before, QStringView after,
                              const QList<TextDiff::Change> &changes) {
-  if (before.size() != length || after.size() > (std::numeric_limits<int>::max)()) return false;
+  if (before.size() != length) return false;
   auto next = *this;
-  int oldAt = 0, newAt = 0;
-  for (const auto &c : changes) {
-    if (!validSplice(c, oldAt, newAt, length, int(after.size())) ||
-        before.sliced(oldAt, c.before-oldAt) != after.sliced(newAt, c.after-newAt)) return false;
-    const auto replacement = after.sliced(c.after, c.added);
-    // Earlier splices already moved this seam to its destination rank.
-    // replace() validates both UTF-16 boundaries before copying a path.
-    if (before.sliced(c.before, c.removed) != replacement &&
-        !next.replace(c.after, c.removed, replacement.toString())) return false;
-    oldAt = c.before+c.removed;
-    newAt = c.after+c.added;
-  }
-  if (before.sliced(oldAt) != after.sliced(newAt)) return false;
+  const bool ok = TextDiff::visitChanges(before, after, changes,
+      [&](const TextDiff::Change &c, QStringView replacement) {
+        // Earlier splices already moved this seam to its destination rank.
+        return before.sliced(c.before, c.removed) == replacement ||
+               next.replace(c.after, c.removed, replacement.toString());
+      });
+  if (!ok) return false;
   *this = std::move(next);
   return true;
 }

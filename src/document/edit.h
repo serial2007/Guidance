@@ -63,6 +63,17 @@ public:
                                    s[i - 1] == u'\r' && s[i] == u'\n');
   }
 
+  // Narrow a replacement to its changed middle, keeping entire UTF-16
+  // scalars and physical line breaks. It cannot touch an adjacent slice.
+  static constexpr TextDiff::Change middle(QStringView old, QStringView value) {
+    int a = 0, b = int(old.size()), z = int(value.size());
+    while (a < b && a < z && old[a] == value[a]) ++a;
+    while (!boundary(old, a) || !boundary(value, a)) --a;
+    while (b > a && z > a && old[b-1] == value[z-1]) { --b; --z; }
+    while (!boundary(old, b) || !boundary(value, z)) { ++b; ++z; }
+    return {a, b-a, a, z-a};
+  }
+
   RangeBuilder(const RangeBuilder &) = delete;
   RangeBuilder &operator=(const RangeBuilder &) = delete;
   constexpr explicit RangeBuilder(QStringView source) : original(source) {}
@@ -182,49 +193,35 @@ class GapWriter final {
   const QStringView original;
   SourceFormat::PieceText &pieces;
   QList<TextDiff::Change> &changes;
-  QString output;
-  int copied = 0;
+  RangeBuilder<> &builder;
 
-  GapWriter(QStringView text, SourceFormat::PieceText &root, QList<TextDiff::Change> &applied)
-      : original(text), pieces(root), changes(applied) { output.reserve(text.size()); }
+  GapWriter(QStringView text, SourceFormat::PieceText &root, QList<TextDiff::Change> &applied,
+            RangeBuilder<> &destination)
+      : original(text), pieces(root), changes(applied), builder(destination) {}
   GapWriter(const GapWriter &) = delete;
 
-  static constexpr bool boundary(QStringView s, int at) {
-    return RangeBuilder<>::boundary(s,at);
-  }
-  // Narrow a replacement to its changed middle, keeping entire UTF-16
-  // scalars and physical line breaks. It cannot touch an adjacent slice.
-  static constexpr TextDiff::Change middle(QStringView old, QStringView value) {
-    int a = 0, b = int(old.size()), z = int(value.size());
-    while (a < b && a < z && old[a] == value[a]) ++a;
-    while (!boundary(old, a) || !boundary(value, a)) --a;
-    while (b > a && z > a && old[b-1] == value[z-1]) { --b; --z; }
-    while (!boundary(old, b) || !boundary(value, z)) { ++b; ++z; }
-    return {a, b-a, a, z-a};
-  }
-  void append(Grant grant, const QString &value) {
-    // Keep authoring independent of the amount of storage shared with
-    // the previous version. Only the piece tree consumes the trimmed delta.
-    output += original.sliced(copied, grant.first-copied);
-    const int base = int(output.size());
-    output += value;
-    copied = int(grant.last);
-    const auto old = original.sliced(grant.first, grant.last-grant.first);
-    const auto part = middle(old, value);
+  [[nodiscard]] bool append(Grant grant, const QString &value) {
+    // Only RangeBuilder emits source, including the retained prefix and
+    // tail. The private root has already absorbed the previous edits.
+    if (grant.first < 0 || grant.last < grant.first || grant.last > original.size()) return false;
+    const auto removed = grant.last-grant.first;
+    const auto base = pieces.size()-(original.size()-grant.first);
+    if (!EditKernel::spliceable(pieces.size(),base,removed,value.size(),(std::numeric_limits<int>::max)()) ||
+        !builder.replace(grant.first,removed,value)) return false;
+    const auto old = original.sliced(grant.first,removed);
+    const auto part = RangeBuilder<>::middle(old, value);
     if (part.removed || part.added) {
-      const int at = base+part.after;
+      const int at = int(base)+part.after;
       const auto insert = value.mid(part.after, part.added);
       pieces.splice(at, part.removed, insert);
       changes.append({int(grant.first)+part.before, part.removed, at, part.added});
     }
-  }
-  QString finish() && {
-    output += original.sliced(copied);
-    return std::move(output);
+    return true;
   }
 };
 static_assert(!std::is_default_constructible_v<GapWriter> && !std::is_copy_constructible_v<GapWriter> &&
-              !std::is_constructible_v<GapWriter, QStringView, SourceFormat::PieceText &, QList<TextDiff::Change> &>);
+              !std::is_constructible_v<GapWriter, QStringView, SourceFormat::PieceText &,
+                                        QList<TextDiff::Change> &, RangeBuilder<> &>);
 
 // A text operation declares the selection before Qt changes the view.
 // A notification may encompass a larger layout run. Keep that run out of
@@ -351,38 +348,41 @@ static_assert([] {
 // Resolve a style by an original source anchor only. The new ordinal is
 // deliberately absent from the interface. Missing anchors have no owner.
 namespace Ownership {
+// Count the initial run for which the predicate holds. These two
+// searches use different strictness at a boundary. See BoundarySearch.v.
+template<class Test>
+constexpr int partition(int size, Test accepted) {
+  int first = 0, end = size;
+  while (first < end) {
+    const int mid = first + (end-first)/2;
+    if (accepted(mid)) first = mid+1;
+    else end = mid;
+  }
+  return first;
+}
 template<class Positions>
 constexpr int owner(const Positions &positions, int original) {
   if (original < 0)
     return -1;
-  int first = 0, end = int(positions.size());
-  while (first < end) {
-    const int mid = first + (end - first) / 2;
-    if (positions[mid] < original)
-      first = mid + 1;
-    else
-      end = mid;
-  }
+  const int first = partition(int(positions.size()), [&](int i) { return positions[i] < original; });
   return first < int(positions.size()) && positions[first] == original ? first : -1;
 }
 
 // Changes carry both old and new coordinates. A position inside an
 // insertion has no original even when its text matches the deleted object.
 template<class Changes>
-constexpr int original(const Changes &changes, int pos) {
-  int lo = 0, hi = int(changes.size());
-  while (lo < hi) {
-    const int mid = lo + (hi - lo) / 2;
-    if (changes[mid].after <= pos)
-      lo = mid + 1;
-    else
-      hi = mid;
-  }
+constexpr int original(const Changes &changes, int pos, int width = 1) {
+  if (pos < 0 || width <= 0 || width > (std::numeric_limits<int>::max)()-pos) return -1;
+  const int lo = partition(int(changes.size()), [&](int i) { return changes[i].after <= pos; });
+  // Equal text after an explicit replacement is still new input. Check
+  // the entire interval before granting access to dependent metadata.
+  if (lo < int(changes.size()) && changes[lo].after < pos+width) return -1;
   if (!lo)
     return pos;
   const auto &c = changes[lo - 1];
-  const int tail = pos - c.after - c.added;
-  return tail < 0 ? -1 : c.before + c.removed + tail;
+  const auto tail = std::int64_t(pos)-c.after-c.added;
+  const auto at = std::int64_t(c.before)+c.removed+tail;
+  return tail < 0 || at < 0 || at > (std::numeric_limits<int>::max)()-width ? -1 : int(at);
 }
 
 constexpr bool coversOutput(const TextDiff::Change &only, qsizetype size) {
@@ -421,7 +421,8 @@ static_assert([] {
         }
       }
   constexpr std::array<TextDiff::Change, 2> disjoint{{{1, 3, 1, 0}, {12, 0, 9, 2}}};
-  return inherit(positions, styles, disjoint, 4, 0) == 37 &&
+  return original(disjoint,4,5)==7 && original(disjoint,4,6)<0 &&
+         inherit(positions, styles, disjoint, 4, 0) == 37 &&
          inherit(positions, styles, disjoint, 9, 0) == 0 &&
          inherit(positions, styles, disjoint, 12, 0) == 41 &&
          inherit(positions, std::array<int, 1>{99}, disjoint, 4, 0) == 0;
@@ -494,6 +495,7 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
   const QString endingBasis;
   QList<Grant> grants;
   QList<TextDiff::Change> rawRanges;
+  int rawLength = -1;
   QList<TextDiff::Change> applied;
   qsizetype shift = 0;
   SourceFormat::PieceText spelling;
@@ -535,6 +537,15 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
       : Edit(document) {
     const auto &source = read();
     const auto &before = origins.text;
+    // Raw coordinates are valid on exactly their original string. In
+    // particular, missing origin data is not an empty selection with
+    // permission to replace a nonempty document. Rebased input uses
+    // its own mapping below, never these direct coordinates.
+    if (currentLength < 0 || (!map && !recovery && before != source)) {
+      valid = false;
+      return;
+    }
+    if (!map && !recovery) rawLength = currentLength;
     QList<TextDiff::Change> gaps;
     const bool rebase = recovery && !map && before != source;
     if (map || rebase)
@@ -560,8 +571,9 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
     auto authorize = [&](int end, int newEnd) {
       if (x == end && y == newEnd)
         return;
-      if (!recovery && (end < x || newEnd < y || end > before.size())) {
-        valid = false;
+      if (rawLength >= 0) {
+        grants.append({x,end});
+        rawRanges.append({x,end-x,y,newEnd-y});
         return;
       }
       int left = x ? locate(x - 1) : -1;
@@ -582,9 +594,9 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
         const auto bounds = recover(left, right, first, last, x && left < 0, rebase);
         const int floor = recovery->isEmpty() ? 0 : int(recovery->constLast().grant.last);
         int start = qBound(floor, int(bounds.first), int(source.size()));
-        while (!GapWriter::boundary(source, start)) ++start;
+        while (!RangeBuilder<>::boundary(source, start)) ++start;
         int stop = qBound(start, int(bounds.last), int(source.size()));
-        while (!GapWriter::boundary(source, stop)) --stop;
+        while (!RangeBuilder<>::boundary(source, stop)) --stop;
         recovery->append({{x, end-x, y, newEnd-y}, first, last, {start, stop}, {}});
         return;
       }
@@ -606,11 +618,14 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
         return;
       }
       grants.append({left + 1, right});
-      if (!map)
-        rawRanges.append({x, end - x, y, newEnd - y});
     };
     for (auto it = origins.runs.begin(); it != nullptr; ++it) {
       const auto run = *it;
+      if (!EditKernel::permits(x,before.size(),run.original,run.length) ||
+          !EditKernel::permits(y,currentLength,run.start,run.length)) {
+        valid = false;
+        return;
+      }
       authorize(run.original, run.start);
       // A format operation may change only hidden syntax. The live leaf
       // carries its exact source grant even if another gap needs analysis.
@@ -635,7 +650,7 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
   }
 
   // Neither a caller of Edit nor its friends can publish a raw string.
-  // Only the two completed builders below can seal the output.
+  // Only the completed source builder below can seal the output.
   class Completed final {
     friend class Edit;
     QString text;
@@ -650,20 +665,22 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
   [[nodiscard]] static bool publishGaps(Document &document, const SourceFormat::Origins &origins,
                           int size, const SourceFormat::CursorMap *map, QString rich, Spell spell) {
     static_assert([] {
-      constexpr auto emoji = GapWriter::middle(u"p\U0001f600s", u"p\U0001f601s");
-      constexpr auto line = GapWriter::middle(u"p\r\ns", u"p\ns");
+      constexpr auto emoji = RangeBuilder<>::middle(u"p\U0001f600s", u"p\U0001f601s");
+      constexpr auto line = RangeBuilder<>::middle(u"p\r\ns", u"p\ns");
       return emoji.before == 1 && emoji.removed == 2 && emoji.added == 2 &&
              line.before == 1 && line.removed == 2 && line.added == 1;
     }(), "Trimming a granted interval must not split a scalar or a line break");
     QList<Input> inputs;
     Edit edit(document, origins, size, map, &inputs);
     edit.prepareSpelling();
-    GapWriter writer(edit.read(), edit.spelling, edit.applied);
+    GapWriter writer(edit.read(), edit.spelling, edit.applied,edit.builder);
     for (const auto &input : std::as_const(inputs)) {
+      if (!edit.current(true)) return false;
       const auto value = input.annotation ? input.annotation->source : spell(input);
-      writer.append(input.grant, value);
+      if (!writer.append(input.grant,value)) return false;
     }
-    return std::move(edit).publish(Completed(std::move(writer).finish()), std::move(rich));
+    edit.staged = true;
+    return std::move(edit).commit(std::move(rich));
   }
 
   void prepareSpelling() {
@@ -673,7 +690,10 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
       spelling = SourceFormat::PieceText(read());
   }
   bool replace(qsizetype pos, qsizetype count, QStringView value, const Version *version = nullptr) {
-    while (index < grants.size() && grants.at(index).last < pos)
+    // An insertion point at a seam cannot own a following deletion.
+    // Advance to its neighbour, without treating their union as a grant.
+    while (index < grants.size() && (grants.at(index).last < pos ||
+           (count > 0 && grants.at(index).last == pos)))
       ++index;
     if (!valid || index >= grants.size() || !grants.at(index).permits(pos, count) ||
         !builder.replace(pos, count, value, version))
@@ -727,28 +747,15 @@ public:
   [[nodiscard]] bool stage(const QString &proposal) { return stageProposal(proposal, nullptr); }
 private:
   bool stageProposal(const QString &proposal, const Version *version) {
-    if (staged)
+    if (staged || (rawLength >= 0 && proposal.size()!=rawLength))
       return valid = false;
     staged = true;
     if (!version && proposal == read())
       return valid;
     if (!valid || grants.isEmpty())
       return valid = false;
-    if (rawRanges.size() > 1) {
-      qsizetype copied = 0;
-      const QStringView old(read()), next(proposal);
-      for (const auto &c : std::as_const(rawRanges)) {
-        const auto keep = c.before - copied;
-        if (keep < 0 || c.after < keep || c.after > next.size() - c.added ||
-            c.before > old.size() - c.removed ||
-            old.sliced(copied, keep) != next.sliced(c.after - keep, keep) ||
-            !replace(c.before, c.removed, next.sliced(c.after, c.added)))
-          return valid = false;
-        copied = c.before + c.removed;
-      }
-      const auto &last = rawRanges.constLast();
-      return valid = old.sliced(copied) == next.sliced(last.after + last.added);
-    }
+    if (rawRanges.size() > 1)
+      return stageRanges(proposal,rawRanges);
     if (grants.size() == 1) {
       const auto [first, last] = grants.front();
       if (last > read().size())
@@ -760,10 +767,14 @@ private:
         return valid = false;
       return replace(first, last - first, next.sliced(first, next.size() - first - tail), version);
     }
-    for (const auto &c : TextDiff::changes(read(), proposal))
-      if (!replace(c.before, c.removed, QStringView(proposal).sliced(c.after, c.added)))
-        return false;
-    return true;
+    return stageRanges(proposal,TextDiff::changes(read(),proposal));
+  }
+  bool stageRanges(const QString &proposal, const QList<TextDiff::Change> &ranges) {
+    return valid = TextDiff::visitChanges(read(),proposal,ranges,
+        [this](const TextDiff::Change &c, QStringView value) {
+          // Builder offsets always refer to the immutable old spelling.
+          return replace(c.before,c.removed,value);
+        });
   }
   [[nodiscard]] std::optional<QString> assemble() && {
     if (!valid || !staged)

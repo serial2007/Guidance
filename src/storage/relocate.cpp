@@ -145,10 +145,7 @@ struct FolderMove {
         link += "#" + url.fragment(QUrl::FullyEncoded);
       return link;
     });
-    auto result = text.toUtf8();
-    if (bytes.startsWith("\xef\xbb\xbf"))
-      result.prepend("\xef\xbb\xbf");
-    return result;
+    return SourceEdit::utf8Document(text.toUtf8(),bytes.startsWith("\xef\xbb\xbf"));
   }
 
   bool plan() {

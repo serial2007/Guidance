@@ -53,6 +53,29 @@ def test(exe, home):
     disk("list", "--limit", "-1", code=2)
     disk("create", "空", "--text", "a", "--stdin", code=2)
     disk("create", "空", "--stdin", stdin=b"\xff", code=2)
+    # Physical separators belong to their original occurrence, even when
+    # another line has exactly the same Markdown after normalization.
+    for initial, needle, value, expected in [
+        ("head\r\nsame\nsame\r\ntail\r\n", "head\nsame\n", "head\n", "head\r\nsame\r\ntail\r\n"),
+        ("ab\rX\ncd", "X", "", "ab\r\n\ncd"),
+        ("a😀b\r\nend\n", None, "a😁b\nend\n", "a😁b\r\nend\n"),
+        ("old\r\n相同\n相同\r\nend\n", None, "new\n相同\n相同\nfin\n", "new\r\n相同\n相同\r\nfin\n")
+    ]:
+        spelling = disk("create", "换行", "--text", initial)["file"]
+        if needle is None:
+            disk("write", spelling, "--text", value)
+        else:
+            disk("replace", spelling, needle, "--text", value)
+        assert (book / spelling).read_bytes() == expected.encode()
+        disk("delete", spelling)
+    for header in (b"", b"\xef\xbb\xbf"):
+        spelling = disk("create", "签名", "--text", "p\ufefftext")["file"]
+        path = book / spelling
+        path.write_bytes(header + "p\ufefftext".encode())
+        disk("replace", spelling, "p", "--text", "")
+        assert path.read_bytes() == b"\xef\xbb\xbf" + "\ufefftext".encode()
+        assert disk("read", spelling)["markdown"] == "\ufefftext"
+        disk("delete", spelling)
     a = disk("create", "第一章")["file"]
     b = disk("create", "第二章")["file"]
     source = "# 题目\r\n\r\n象征 abc abc\r\n"

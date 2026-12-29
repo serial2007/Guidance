@@ -3,6 +3,7 @@
 #include <QList>
 #include <QStringView>
 #include <algorithm>
+#include <limits>
 #include <utility>
 
 namespace TextDiff {
@@ -10,6 +11,41 @@ namespace TextDiff {
 struct Change {
   int before, removed, after, added;
 };
+
+namespace detail {
+// A splice must be ordered in both snapshots and leave the same number
+// of untouched units on either side. Subtract lengths before adding offsets.
+inline constexpr bool validSplice(Change c, int oldAt, int newAt, int before, int after) {
+  return c.before >= oldAt && c.after >= newAt && c.removed >= 0 && c.added >= 0 &&
+         c.before <= before-c.removed && c.after <= after-c.added &&
+         c.before-oldAt == c.after-newAt;
+}
+static_assert(validSplice({3, 0, 4, 1}, 2, 3, 3, 5) &&
+              !validSplice({1, 0, 4, 1}, 2, 3, 3, 5) &&
+              !validSplice({3, 0, 3, 1}, 2, 3, 3, 5) &&
+              !validSplice({3, 1, 4, 1}, 2, 3, 3, 5));
+
+} // namespace detail
+
+// The caller supplies a PRIVATE builder. Matching the characters alone
+// cannot prove the proposed offsets cover the entire target, especially
+// when retained runs are identical. Both frontiers start at zero.
+template<class Consume>
+[[nodiscard]] bool visitChanges(QStringView before, QStringView after,
+                                const QList<Change> &changes, Consume consume) {
+  constexpr int limit = (std::numeric_limits<int>::max)();
+  if (before.size() > limit || after.size() > limit) return false;
+  int oldAt = 0, newAt = 0;
+  for (const auto &c : changes) {
+    if (!detail::validSplice(c,oldAt,newAt,int(before.size()),int(after.size())) ||
+        before.sliced(oldAt,c.before-oldAt) != after.sliced(newAt,c.after-newAt))
+      return false;
+    if (!consume(c,after.sliced(c.after,c.added))) return false;
+    oldAt = c.before+c.removed;
+    newAt = c.after+c.added;
+  }
+  return before.sliced(oldAt) == after.sliced(newAt);
+}
 
 namespace detail {
 struct Diff {

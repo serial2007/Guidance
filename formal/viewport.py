@@ -6,7 +6,6 @@ to the union and the final update request. Other statements in install()
 are not interpreted. Stop on an unfamiliar branch or geometry expression.
 """
 import json
-import re
 from pathlib import Path
 import shlex
 import subprocess
@@ -20,12 +19,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def editor_declaration(header, qualified, kind, name):
-    version, = re.findall(r'set\(GUIDANCE_FORMAT_VERSION "(\d+)"\)', (ROOT/"CMakeLists.txt").read_text())
     flags = shlex.split(subprocess.check_output([
         "pkg-config", "--cflags", "Qt6Widgets", "Qt6Svg", "Qt6PrintSupport",
         "Qt6Network", "Qt6Concurrent"], text=True))
     stream = subprocess.check_output([
-        *CLANG, "-fsyntax-only", "-x", "c++", f'-DGUIDANCE_FORMAT_VERSION="{version}"',
+        *CLANG, "-fsyntax-only", "-x", "c++",
         "-I", str(ROOT / "src"), "-I", str(ROOT / "third_party/qmarkdowntextedit"),
         *flags, "-Xclang", "-ast-dump=json", "-Xclang",
         "-ast-dump-filter=" + qualified, "-"],

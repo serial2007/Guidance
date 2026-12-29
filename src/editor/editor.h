@@ -8669,14 +8669,12 @@ private:
         if (owner == owners.cend()) return false;
         const auto value = serializeCellMarkdown(table, cell.row(), cell.column(), page->pureMarkdown);
         const auto prior = QStringView(markdown).sliced(owner->first, owner->last-owner->first);
-        int left = 0, right = 0;
-        const int limit = qMin(prior.size(), value.size());
-        while (left < limit && prior[left] == value[left]) ++left;
-        while (right < limit-left && prior[prior.size()-right-1] == value[value.size()-right-1]) ++right;
-        if (left == prior.size() && left == value.size()) return true;
+        const auto part = SourceEdit::RangeBuilder<>::middle(prior,value);
+        if (!part.removed && !part.added) return true;
         const int lower = map->sourceStart.value(a-1, -1), upper = map->sourceStart.value(end, -1);
-        if (lower < 0 || lower >= owner->first+left || upper < owner->last-right) return false;
-        changes.append({owner->first+left, int(prior.size())-left-right, value.mid(left,value.size()-left-right)});
+        const int first = owner->first+part.before;
+        if (lower < 0 || lower >= first || upper < first+part.removed) return false;
+        changes.append({first,part.removed,value.mid(part.after,part.added)});
         return true;
       }
       if (QStringView(visible.text).mid(a, end-a) == QStringView(live).mid(b, nextPos-b)) return true;
@@ -8936,12 +8934,8 @@ private:
     int a = 0, b = 0;
     auto gap = [&](int x, int y) {
       if (x < a || y < b || x > before.size() || y > after.size()) return false;
-      int left = 0, right = 0;
-      const int limit = qMin(x-a, y-b);
-      while (left < limit && before[a+left] == after[b+left]) ++left;
-      if (left && a+left < x && before[a+left].isLowSurrogate()) --left;
-      while (right < limit-left && before[x-1-right] == after[y-1-right]) ++right;
-      if (right && before[x-right].isLowSurrogate()) --right;
+      const auto part = SourceEdit::RangeBuilder<>::middle(before.sliced(a,x-a),after.sliced(b,y-b));
+      const int left = part.before, right = x-a-left-part.removed;
       if (left) kept.append({b, a, left});
       if (right) kept.append({y-right, x-right, right});
       return true;
@@ -9594,8 +9588,22 @@ private:
   }
 
   [[nodiscard]] bool publishSourceGaps(const SourceFormat::Origins &origins, const QString &current, const QString &rich) {
+    // The source widget can have a different spelling from the file.
+    // Transfer only the logical change inside each issued interval. A
+    // selection may include unchanged, projected units at either edge.
+    const auto basis = committed.text();
+    const bool projected = basis != origins.text;
     return SourceEdit::Edit::publishGaps(committed, origins, current.size(), nullptr, rich,
-        [&](const auto &input) { return current.mid(input.change.after, input.change.added); });
+        [&](const auto &input) {
+          const auto &change = input.change;
+          const auto value = current.mid(change.after,change.added);
+          if (projected) {
+            const auto original = basis.mid(input.grant.first,input.grant.last-input.grant.first);
+            const auto before = origins.text.mid(change.before,change.removed);
+            if (const auto spelled = SourceEdit::project(original,before,value)) return *spelled;
+          }
+          return value;
+        });
   }
   // Only a complete sequence is publishable here. It contains the raw
   // ranges signed at input and their spelling. No Qt text, Markdown export,

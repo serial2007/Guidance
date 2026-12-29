@@ -6,6 +6,7 @@ assumption. Qt value operations (QStringView slices and QString appends) use
 their specified value semantics. The returned terms are checked in NativeEdit.v.
 """
 import json
+import re
 from pathlib import Path
 import shlex
 import subprocess
@@ -13,7 +14,8 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 # Match the release build, including Qt overloads selected before C++20
 # introduced rewritten comparison candidates. Shared by every AST importer.
-CLANG = ("clang++", "-std=gnu++17", "-DNDEBUG", "-DQT_NO_DEBUG")
+FORMAT, = re.findall(r'set\(GUIDANCE_FORMAT_VERSION "(\d+)"\)', (ROOT/"CMakeLists.txt").read_text())
+CLANG = ("clang++", "-std=gnu++17", "-DNDEBUG", "-DQT_NO_DEBUG", f'-DGUIDANCE_FORMAT_VERSION="{FORMAT}"')
 SUGAR = {"ExprWithCleanups", "MaterializeTemporaryExpr", "CXXBindTemporaryExpr", "ParenExpr"}
 
 
@@ -213,41 +215,6 @@ Definition nativeExtent (oldSize newSize at_ take_ put_:option nat) : option (na
 """
 
 
-def gap_program():
-    record = declaration("SourceEdit::GapWriter", complete=True)
-    def statements(method):
-        decl, = [n for n in record["inner"]
-                 if n["kind"] == "CXXMethodDecl" and n["name"] == method]
-        block, = [s for s in decl["inner"] if s["kind"] == "CompoundStmt"]
-        return block["inner"]
-
-    def emit(stmt):
-        fn, args = call(stmt)
-        checked(fn == "operator+=" and name(args[0]) == "output", "owned output append")
-        return term(args[1])
-
-    def writes_output(n):
-        if n.get("kind") == "MemberExpr" and n["name"] in {"output", "copied"}:
-            return True
-        return any(writes_output(child) for child in n.get("inner", []))
-
-    keep, offset, payload, move, *storage = statements("append")
-    local, = offset["inner"]
-    cast, = local["inner"]
-    fn, args = call(cast["inner"][0])
-    checked(fn == "size" and name(args[0]) == "output", "piece origin")
-    checked(move["opcode"] == "=" and name(move["inner"][0]) == "copied", "copy frontier")
-    checked(not any(writes_output(s) for s in storage), "storage must not author output")
-    tail, ret = statements("finish")
-    fn, args = call(ret["inner"][0])
-    checked(fn == "move" and name(args[0]) == "output", "gap result")
-    return f"""
-Definition nativeGap (src:Text) (copied a b:nat) (out value:Text) :=
-  ({term(move["inner"][1])}, (out ++ {emit(keep)}) ++ {emit(payload)}).
-Definition nativeFinish (src:Text) (copied:nat) (out:Text) := out ++ {emit(tail)}.
-"""
-
-
 def extract_program():
     f = methods()
     bounds, ret = f["boundary"]["inner"]
@@ -301,4 +268,4 @@ Definition nativeCommit (src:Text) (acc:Accumulator) : option Text :=
   | None => None
   | Some (cursor,out) => Some (out ++ {suffix})
   end.
-""" + extent_program() + gap_program()
+""" + extent_program()

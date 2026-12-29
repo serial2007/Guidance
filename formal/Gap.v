@@ -48,43 +48,15 @@ Qed.
 Print Assumptions trimmed_write.
 Print Assumptions shared_root_agrees.
 
-(* The two primitive instructions are extracted from GapWriter::append
-   and ::finish. The immutable source is passed unchanged to each one. *)
-Fixpoint writeOwned src (p:Plan) base cursor out :=
-  match p with
-  | Tail _ => nativeFinish src cursor out
-  | Change keep old value rest =>
-    let a := base + length keep in
-    let z := a + length old in
-    let '(next,written) := nativeGap src cursor a z out value in
-    writeOwned src rest z next written
-  end.
-Theorem gap_written p : forall prefix out,
-  writeOwned (prefix++before p) p (length prefix) (length prefix) out =
-  out++after p.
-Proof.
-  induction p as [t|k x v rest IH]; intros prefix out.
-  - cbn [writeOwned before after]. unfold nativeFinish. now rewrite drop_prefix.
-  - cbn [writeOwned before after]. unfold nativeGap.
-    rewrite sub_plus,drop_prefix,keep_prefix.
-    specialize (IH ((prefix++k)++x) ((out++k)++v)).
-    rewrite !length_app, <- !app_assoc in IH.
-    rewrite <- !app_assoc. exact IH.
-Qed.
-Theorem native_writers_agree p :
-  legal (before p) 0 p ->
-  submitAll (before p) 0 p (Some (0,[])) =
-  Some (writeOwned (before p) p 0 0 []).
-Proof.
-  intro L. rewrite (native_all_edits p L).
-  f_equal. symmetry. exact (gap_written p [] []).
-Qed.
+(* There is only one source assembly primitive. A gap edit and an
+   ordinary edit both use the extracted nativeReplace and nativeCommit.
+   The separate optimization shortens only the storage change. *)
 Theorem native_gap_and_spelling t :
-  writeOwned (before (full t)) (full t) 0 0 [] =
-  execute (narrow [] t) (before (full t)).
+  legal (before (full t)) 0 (full t) ->
+  submitAll (before (full t)) 0 (full t) (Some (0,[])) =
+    Some (execute (narrow [] t) (before (full t))).
 Proof.
-  rewrite shared_root_agrees, batch_preserves_unowned.
-  exact (gap_written (full t) [] []).
+  intro H. rewrite (native_all_edits _ H), shared_root_agrees,
+                  batch_preserves_unowned. reflexivity.
 Qed.
-Print Assumptions native_writers_agree.
 Print Assumptions native_gap_and_spelling.

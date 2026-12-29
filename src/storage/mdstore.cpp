@@ -699,7 +699,7 @@ bool snapshot(const QDir &from, const QDir &to, const QSet<QString> &files,
         QString body;
         if (!decode(bytes, body) || !mergeLegacy(body, style.html, error))
           return false;
-        bytes = (bytes.startsWith("\xef\xbb\xbf") ? QByteArray("\xef\xbb\xbf") : QByteArray()) + body.toUtf8();
+        bytes = SourceEdit::utf8Document(body.toUtf8(),bytes.startsWith("\xef\xbb\xbf"));
       }
     }
     const auto revision = expected->value(name);

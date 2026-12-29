@@ -98,9 +98,8 @@ def extract_publication(record=None):
     no_output = lower(expr(unavailable), {("result.operator bool",):"assembled"})
     checked(result(failure) is False and result(done) == ((self_move,"publish"),
             ("construct","Completed",("move",("operator*","result"))), ("move","rich")), "commit")
-    checked(result(method("publishGaps")[-1]) == ((("move","edit"),"publish"),
-            ("construct","Completed",((("move","writer"),"finish"),)),("move","rich")),
-            "final writer must also use publication gate")
+    checked(result(method("publishGaps")[-1]) == ((("move","edit"),"commit"), ("move","rich")),
+            "all assemblies must use the same commit")
     return f"""
 Definition nativeCurrent (alive valid ready:bool) (issued revision:nat) := {current}.
 Definition nativePublish (alive valid:bool) (issued revision:nat) :=

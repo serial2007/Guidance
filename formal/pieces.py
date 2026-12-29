@@ -3,10 +3,10 @@ import json
 import shlex
 import subprocess
 if __package__:
-    from .native import CLANG
+    from .native import CLANG, declaration
     from .viewport import ROOT, checked, expr, unique, strip
 else:
-    from native import CLANG
+    from native import CLANG, declaration
     from viewport import ROOT, checked, expr, unique, strip
 
 
@@ -43,8 +43,26 @@ def init(stmt):
     return [(v["name"], expr(v["inner"][0])) for v in stmt["inner"]]
 
 
-def extract_pieces():
-    valid, = definition("validSplice")
+def body(fn):
+    return unique(x for x in fn["inner"] if x["kind"]=="CompoundStmt")["inner"]
+
+
+def result(stmt):
+    checked(stmt["kind"] == "ReturnStmt", "return expression")
+    return expr(stmt["inner"][0])
+
+
+def consumer(n, arguments):
+    call = strip(n)
+    function, *args, callback = call["inner"]
+    checked(call["kind"] == "CallExpr" and expr(function) == "visitChanges"
+            and list(map(expr, args)) == arguments, "shared delta traversal")
+    ret, = body(strip(callback))
+    return result(ret)
+
+
+def extract_pieces(edit):
+    valid, = body(declaration("TextDiff::detail::validSplice"))
     tree = expr(valid["inner"][0])
     checks = []
     while tree[0] == "&&":
@@ -58,41 +76,69 @@ def extract_pieces():
         ("<=", "c.after", ("-", "after", "c.added")),
         ("==", ("-", "c.before", "oldAt"), ("-", "c.after", "newAt"))
     ], "monotonicity, extent and retained width")
-    head, copy, cursors, loop, tail, swap, ok = definition("PieceText::applyChanges")
-    checked(expr(negative_branch(head)) == ("||", ("!=", ("before.size",), "this.length"),
-            (">", ("after.size",), ("max",))), "native lengths")
-    checked(init(copy) == [("next", ("*", "this"))] and init(cursors) == [("oldAt", "0"), ("newAt", "0")],
-            "private copy")
+    visit = declaration("TextDiff::visitChanges")
+    generic = unique(n for n in visit["inner"] if n["kind"]=="FunctionDecl" and
+                     not any(c.get("kind")=="TemplateArgument" for c in n["inner"]))
+    limit, head, cursors, loop, tail = body(generic)
+    checked(init(limit)==[("limit",("max",))] and expr(negative_branch(head)) ==
+            ("||", (">", ("before.size",), "limit"), (">", ("after.size",), "limit")), "index limits")
+    checked(init(cursors)==[("oldAt","0"),("newAt","0")], "original and candidate frontiers")
     checked(loop["kind"] == "CXXForRangeStmt" and init(loop["inner"][1])[0][1] == "changes"
             and loop["inner"][-2]["inner"][0]["name"] == "c", "ordered change list")
-    bounds, value, change, old, new = loop["inner"][-1]["inner"]
-    cond = negative_branch(bounds)
-    a, b = cond["inner"]
-    checked(cond["opcode"] == "||" and expr(a) == ("!", ("validSplice", "c", "oldAt", "newAt",
-            "this.length", ("construct", "int", ("after.size",)))) and differs(b) ==
-            (("before.sliced", "oldAt", ("-", "c.before", "oldAt")),
-             ("after.sliced", "newAt", ("-", "c.after", "newAt"))), "kept prefix")
-    checked(init(value) == [("replacement", ("after.sliced", "c.after", "c.added"))], "inserted units")
-    test = negative_branch(change)
-    equal, call = test["inner"]
-    checked(test["opcode"] == "&&" and differs(equal) ==
-            (("before.sliced", "c.before", "c.removed"), "replacement") and
-            expr(call) == ("!", ("next.replace", "c.after", "c.removed", ("replacement.toString",))),
-            "replace at the destination rank")
+    bounds, write, old, new = loop["inner"][-1]["inner"]
+    checked(expr(negative_branch(bounds)) == ("||", ("!", ("validSplice", "c", "oldAt", "newAt",
+            ("construct", "int", ("before.size",)), ("construct", "int", ("after.size",)))),
+            ("operator!=", ("before.sliced", "oldAt", ("-", "c.before", "oldAt")),
+             ("after.sliced", "newAt", ("-", "c.after", "newAt")))), "kept prefix")
+    checked(expr(negative_branch(write)) == ("!", ("consume", "c", ("after.sliced", "c.after", "c.added"))),
+            "inserted units")
     checked(expr(old) == ("=", "oldAt", ("+", "c.before", "c.removed")) and
-            expr(new) == ("=", "newAt", ("+", "c.after", "c.added")), "advance input and output separately")
-    checked(differs(negative_branch(tail)) == (("before.sliced", "oldAt"), ("after.sliced", "newAt"))
-            and expr(swap) == ("operator=", ("*", "this"), ("move", "next"))
-            and ok["kind"] == "ReturnStmt" and expr(ok["inner"][0]) is True, "exact tail and final swap")
+            expr(new) == ("=", "newAt", ("+", "c.after", "c.added")), "advance both cursors")
+    checked(result(tail) == ("operator==", ("before.sliced", "oldAt"), ("after.sliced", "newAt")),
+            "complete tail")
+    head, copy, checked_call, abort, swap, done = definition("PieceText::applyChanges")
+    checked(expr(negative_branch(head)) == ("!=", ("before.size",), "this.length")
+            and init(copy) == [("next", ("*", "this"))], "private root")
+    var, = checked_call["inner"]
+    checked(var["name"] == "ok" and consumer(var["inner"][0],["before","after","changes"]) ==
+            ("||", ("operator==", ("before.sliced", "c.before", "c.removed"), "replacement"),
+             ("next.replace", "c.after", "c.removed", ("replacement.toString",))), "destination rank")
+    checked(expr(negative_branch(abort)) == ("!", "ok") and
+            expr(swap) == ("operator=", ("*", "this"), ("move", "next"))
+            and result(done) is True, "private root publication")
+    staged, = body(unique(f for f in edit["inner"] if f.get("name") == "stageRanges"))
+    assign = strip(staged["inner"][0])
+    valid_flag, call = assign["inner"]
+    checked(staged["kind"] == "ReturnStmt" and assign["opcode"] == "=" and
+            expr(valid_flag) == "this.valid" and
+            consumer(call,[("this.read",),"proposal","ranges"]) ==
+            ("this.replace", "c.before", "c.removed", "value", "default"), "original rank")
     # Input decoding maps any negative field to None. On nonnegative
     # operands, a <= length-n (signed C++) iff a+n <= length (unbounded).
     return """From Corelib Require Import Lists.ListDef.
-Require Import EditRender IndexedRows Kernel.
+Require Import EditRender IndexedRows Kernel Native.
 Definition Delta := option (nat*nat*nat*nat).
 Definition acceptsDelta x y a b n k oldSize newSize :=
   andb (andb (Nat.leb x a) (Nat.leb y b))
     (andb (andb (Nat.leb (a+n) oldSize) (Nat.leb (b+k) newSize))
           (Nat.eqb (a-x) (b-y))).
+Fixpoint stageRanges old new (allow:nat->nat->bool) (ds:list Delta) x y output : option Text :=
+  match ds with
+  | [] => if sameText (skipn x old) (skipn y new)
+          then nativeCommit old (Some (x,output)) else None
+  | None::_=>None
+  | Some (a,b,n,k)::rest =>
+    if acceptsDelta x y a b n k (length old) (length new) then
+      if sameText (selected old x (a-x)) (selected new y (b-y)) then
+        if allow a n then
+          match nativeReplace old (Some (x,output)) (Some a) (Some n) (selected new b k) with
+          | None => None
+          | Some (next,partial) => stageRanges old new allow rest next (b+k) partial
+          end
+        else None
+      else None
+    else None
+  end.
 Fixpoint applyDeltas old new (allowed:Text->nat->nat->Text->bool)
       (ds:list Delta) x y live : option Text :=
   match ds with

@@ -230,9 +230,7 @@ struct Export {
       for (const auto &asset : imageAssets(body))
         mapFile(QDir(from).absoluteFilePath(QUrl(asset).path()));
     rewrite(body, from, to);
-    auto bytes = body.toUtf8();
-    if (raw.startsWith("\xef\xbb\xbf"))
-      bytes.prepend("\xef\xbb\xbf");
+    const auto bytes = SourceEdit::utf8Document(body.toUtf8(),raw.startsWith("\xef\xbb\xbf"));
     if (!error.isEmpty() || !writeBytes(target, bytes, &error))
       return false;
     if (fileDigest(target) != hash(bytes))

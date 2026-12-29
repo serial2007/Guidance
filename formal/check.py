@@ -24,6 +24,10 @@ if __package__:
     from .rowedit import extract_rows
     from .offsets import extract_offsets
     from .adjacent import extract_merge
+    from .grants import extract_grants, extract_origins
+    from .metadata import extract_metadata
+    from .wire import extract_wire, extract_signature
+    from .projection import extract_projection
     from .clipboard import extract_clipboard
     from .viewport import extract_install
 else:
@@ -38,6 +42,10 @@ else:
     from rowedit import extract_rows
     from offsets import extract_offsets
     from adjacent import extract_merge
+    from grants import extract_grants, extract_origins
+    from metadata import extract_metadata
+    from wire import extract_wire, extract_signature
+    from projection import extract_projection
     from clipboard import extract_clipboard
     from viewport import extract_install
 
@@ -162,26 +170,32 @@ def main():
             "Edges": extract_rows,
             "OffsetProgram": extract_offsets,
             "MergeProgram": extract_merge,
-            "Pieces": lambda: extract_pieces() + extract_reload(edit),
+            "GrantProgram": lambda: extract_grants(edit),
+            "Origins": lambda: extract_origins(edit),
+            "Metadata": extract_metadata,
+            "WireProgram": extract_wire,
+            "Projected": extract_projection,
+            "ByteProgram": extract_signature,
+            "Pieces": lambda: extract_pieces(edit) + extract_reload(edit),
         }
         with ThreadPoolExecutor(max_workers=3) as jobs:
             results = {name: jobs.submit(make) for name, make in generators.items()}
             for name, result in results.items():
                 (out / (name + ".v")).write_text(result.result())
-        files = ["Kernel", "EditRender", "Native", "Anchor", "Operations", "Rendering", "Rank",
-                 "Schedule", "Paths", "Paste", "StringEditor", "NativeEdit", "Damage", "FenceLookup",
-                 "Transfer", "IndexedRows", "Selection", "Gap", "Publication", "Notice", "Restriction",
-                 "DirectUpdate", "Functions", "RankProgram", "NativeRank", "Clipboard", "BlockSlice",
-                 "Pieces", "Reload", "TreeProgram", "Balance", "Bridge", "Partitions",
-                 "BuildTree", "RankSplice", "RowIntervals", "Edges", "RetainedRows", "SourceRows",
-                 "LiteralSpan", "OffsetProgram", "MappedOffset", "MergeProgram", "Adjacent",
-                 "ClockProgram", "Lifetime"]
+        # Include every checked-in proof. Keeping a second list of names
+        # lets a new obligation look verified even if it was never built.
+        for proof in sorted((ROOT / "formal").glob("*.v")):
+            require(proof.stem not in generators, f"module shadowed: {proof.name}")
+            shutil.copyfile(proof, out / proof.name)
+        sources = sorted(p.name for p in out.glob("*.v"))
+        ordered = subprocess.check_output(["rocq", "dep", "-sort", *sources],
+                                          text=True, cwd=out).split()
+        require(sorted(Path(f).name for f in ordered) == sources, "missing or repeated proof")
+        files = [Path(f).stem for f in ordered]
         for name in files:
-            if name not in generators:
-                shutil.copyfile(ROOT / "formal" / (name + ".v"), out / (name + ".v"))
             subprocess.run(["rocq", "compile", "-q", name + ".v"], cwd=out, check=True)
         subprocess.run(["rocq", "check", "-silent", *reversed(files)], cwd=out, check=True)
-        print("Verified production kernel, editing and rendering models.")
+        print(f"Verified {len(files)} Rocq modules including {len(generators)} generated from C++.")
 
 
 if __name__ == "__main__":

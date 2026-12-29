@@ -39,51 +39,78 @@ class RawOffsets {
 public:
   constexpr explicit RawOffsets(QStringView text) : raw(text) {}
   constexpr qsizetype advance(qsizetype target) {
-    while (normalized < target && pos < raw.size()) {
-      if (raw[pos++] == u'\r' && pos < raw.size() && raw[pos] == u'\n')
-        ++pos;
-      ++normalized;
+    // Stage both coordinates. An earlier or out-of-range target must
+    // not move the cursor for the next request.
+    if (target < normalized || target-normalized > raw.size()-pos) return -1;
+    auto next = pos;
+    for (auto i=normalized; i<target; ++i) {
+      if (next == raw.size()) return -1;
+      if (raw[next++] == u'\r' && next < raw.size() && raw[next] == u'\n')
+        ++next;
     }
-    return normalized == target ? pos : -1;
+    pos = next;
+    normalized = target;
+    return pos;
   }
 };
 static_assert([] {
   RawOffsets offsets(u"a\r\nb\rc\n");
-  return offsets.advance(1) == 1 && offsets.advance(2) == 3 &&
+  return offsets.advance(1) == 1 && offsets.advance(7) == -1 && offsets.advance(2) == 3 &&
          offsets.advance(4) == 5 && offsets.advance(6) == 7 && offsets.advance(7) == -1;
 }(), "Existing line breaks must retain their raw spans");
 
-// Translate only the surviving ranges to physical file coordinates. Two
-// identical lines may have different line endings even after normalization.
-inline QString preserveEndings(const QString &raw, const SourceFormat::PieceText &text, bool crlf) {
-  RawOffsets offsets(raw);
-  QString result;
-  result.reserve(text.size());
-  text.visit([&](int at, int size) {
-    const auto begin = offsets.advance(at);
-    const auto end = offsets.advance(at+size);
-    Q_ASSERT(begin >= 0 && end >= begin);
-    result += QStringView(raw).sliced(begin, end-begin);
-  }, [&](QString value) {
-    if (crlf) value.replace("\n", "\r\n");
-    result += value;
-  });
-  return result;
-}
-inline QString preserveEndings(const QString &raw, const QString &before, const QString &after, bool crlf) {
-  if (before == after)
-    return raw;
-  RawOffsets offsets(raw);
-  RangeBuilder<> transaction(raw);
-  for (const auto &c : TextDiff::changes(before, after)) {
-    const auto start = offsets.advance(c.before);
-    const auto end = offsets.advance(c.before + c.removed);
-    auto inserted = after.mid(c.after, c.added);
-    if (crlf)
-      inserted.replace("\n", "\r\n");
-    transaction.replace(start, end - start, inserted);
+// At a new seam an original bare CR can land immediately before LF.
+// Without a separating unit the decoder would collapse two logical lines
+// into one. The inserted LF belongs to the join, never to a retained run.
+class PhysicalText final {
+  QStringView raw;
+  RawOffsets offsets;
+  QString out;
+  const bool crlf;
+  void append(QStringView fragment) {
+    if (out.endsWith(u'\r') && fragment.startsWith(u'\n')) out += u'\n';
+    out += fragment;
   }
-  return std::move(transaction).commit().value_or(after);
+public:
+  PhysicalText(QStringView text, qsizetype size, bool windows)
+      : raw(text), offsets(text), crlf(windows) { out.reserve(size); }
+  void keep(int at, int size) {
+    if (!size) return;
+    const auto begin = offsets.advance(at);
+    const auto end = offsets.advance(qsizetype(at)+size);
+    Q_ASSERT(begin >= 0 && end >= begin);
+    append(raw.sliced(begin,end-begin));
+  }
+  void write(QString value) {
+    if (crlf) value.replace("\n","\r\n");
+    append(value);
+  }
+  QString finish() && { return std::move(out); }
+};
+
+// When the edited root is available, it is the authority on which
+// occurrence survives. Matching equal lines in a diff loses that fact.
+inline QString preserveEndings(const QString &raw, const SourceFormat::PieceText &text, bool crlf) {
+  PhysicalText output(raw,text.size(),crlf);
+  text.visit([&](int at, int size) { output.keep(at,size); },
+             [&](QString value) { output.write(std::move(value)); });
+  return std::move(output).finish();
+}
+
+// A standalone export or legacy conversion has no associated edit root.
+// Its normalized source is the projection of raw, and changed spans have
+// logical coordinates. Neither representation can replace the raw tail.
+inline QString preserveEndings(const QString &raw, const QString &before, const QString &after, bool crlf) {
+  if (before == after) return raw;
+  PhysicalText output(raw,after.size(),crlf);
+  int previous = 0;
+  for (const auto &c : TextDiff::changes(before, after)) {
+    output.keep(previous,c.before-previous);
+    output.write(after.mid(c.after,c.added));
+    previous = c.before+c.removed;
+  }
+  output.keep(previous,int(before.size())-previous);
+  return std::move(output).finish();
 }
 
 // Translate edit boundaries, never the contents. A boundary inside a

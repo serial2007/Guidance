@@ -7,6 +7,15 @@
 #include <type_traits>
 
 namespace SourceEdit {
+// Input is the encoded *content*. A U+FEFF moved to the first position
+// would otherwise be consumed as the file signature on the next read.
+// Exactly one header protects it. See formal/Signature.v.
+inline QByteArray utf8Document(QByteArray content, bool bom) {
+  if (bom || content.startsWith("\xef\xbb\xbf"))
+    content.prepend("\xef\xbb\xbf",3);
+  return content;
+}
+
 // Only a published document can mint a history endpoint.
 class Encoded final {
   friend class Version;
@@ -52,8 +61,8 @@ public:
     QByteArray bytes = encoder.encode(text());
     if (encoder.hasError())
       return {};
-    if (bom && encoding == QStringConverter::Utf8)
-      bytes.prepend("\xef\xbb\xbf", 3);
+    if (encoding == QStringConverter::Utf8)
+      return Encoded(utf8Document(std::move(bytes),bom));
     return Encoded(std::move(bytes));
   }
 };

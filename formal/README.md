@@ -10,7 +10,7 @@
 python3 -B formal/check.py
 ```
 
-脚本使用 GNU C++17 和发布构建的 NDEBUG、QT_NO_DEBUG 宏，从 Clang 语法树生成临时 Rocq 模块，然后执行 Rocq 编译和 rocq check。生成模块和检查顺序列在 [check.py](check.py) 的 main 中。Closed under the global context 说明所列定理不依赖额外公理。该结论只适用于输入给内核的命题。Python 提取器、Clang 的语法树和外部库的值语义仍是可信边界。
+脚本使用 GNU C++17 和发布构建的 NDEBUG、QT_NO_DEBUG 宏，从 Clang 语法树生成临时 Rocq 模块。它收集 formal 目录的全部 .v 文件，用 rocq dep 排序并核对模块集合，再依次编译和运行 rocq check。生成器列在 [check.py](check.py) 的 main 中。Closed under the global context 说明所列定理不依赖额外公理。该结论只适用于输入给内核的命题。Python 提取器、Clang 的语法树和外部库的值语义仍是可信边界。
 
 清点需要已配置好的 Ninja 构建目录 build 和 Python 的 clang.cindex 绑定。
 
@@ -27,7 +27,8 @@ python3 -B formal/scope.py
 | 输入没有合法性预设 | [StringEditor.v](StringEditor.v) 的 input_total、next_call_unaffected、legal_edit_commits | 从任意两个带符号端点和字符串计算选区。正向、反向、空区间共用同一写入规约。非法请求不改变后续调用的起点，合法请求必须执行 |
 | 选区和原生通知 | [Restriction.v](Restriction.v) 的 no_wider_grant、wide_notification、split_notice | 对任意被接受的通知证明其写入区间包含在授权内。左右多报任意未改内容、是否报告末尾标记分别量化。以任意新旧字符串证明捕获到的实际写入值与拼接结果相同 |
 | 可直接写入的连续文字 | [LiteralSpan.v](LiteralSpan.v) 和 [MappedOffset.v](MappedOffset.v) 的 complete_offset、safe_offset | 允许原始映射缺失、重复和乱序。精确刻画选区内每一个位置与左右接缝何时连续，证明选区和原文的终点都不会超长 |
-| 多段写回 | [NativeEdit.v](NativeEdit.v) 的 native_all_edits、notification_to_source | 对替换列表归纳。每个原文片段只从不可变原文读取一次。原生通知两侧可分别包含或不包含段落终止标记 |
+| 多段写回 | [NativeEdit.v](NativeEdit.v) 的 native_all_edits、notification_to_source 与 [Proposal.v](Proposal.v) 的 one_authority、stage_proposal | 对替换列表归纳。证明所有成功写入都可分解为授权区间与逐单元不变的保留区间，也证明任意合法分解都能生成预期结果 |
+| 源码授权 | [KeptRuns.v](KeptRuns.v) 的 retained_safe、grant_progress、raw_selection 与 [Grants.v](Grants.v) 的 persistent_frontier、single_exact | 对保留片段核对新旧两套坐标。单次源码选区的授权来自两侧幸存片段。合法的空插入点与紧邻的非空修改可依次通过，不能吃掉中间的保留片段 |
 | 版本与所有权 | [Gap.v](Gap.v) 和 [Publication.v](Publication.v) | 对同一组授权区间证明两种写回程序产生相同的字符串。树复用共同边缘不会改变结果。内容准备前后分别校验，期间有其他提交时，旧操作不会覆盖新版本 |
 | 打开和外部刷新 | [Reload.v](Reload.v) 的 successful_reuse、all_authorized、snapshot_reload | 对任意差异列表证明成功的逐段更新恰好产生外部原文。反向从任意合法编辑构造差异列表，证明可以直接复用。恢复快照与重建存储两条路径在逻辑字符串和缓存上相同 |
 | 锚点与选区 | [Selection.v](Selection.v) 的 inside_final_string、both_endpoints | 对所有通过实际 Anchor::apply 校验的偏移，证明更新位置不超过新长度，左右亲和分别适用于替换边界。反向选区保留方向，完全被替换的选区合拢 |
@@ -39,17 +40,23 @@ python3 -B formal/scope.py
 | 一次编辑与任意序列 | [DirectUpdate.v](DirectUpdate.v) 的 issue_refines、direct_edit、published_edit、all_direct_updates | 由原生替换程序细化字符串规约。左侧从旧缓存和实际增量操作推导，右侧由新状态独立生成参考画面。对每个位置和任意输入序列归纳 |
 | 参数化的函数调用 | [Functions.v](Functions.v) 的 call_law、arbitrary_function、every_result、commit_observable | 任意类型的实参可决定多次读取、分支、输入和异步投递。对任意执行前缀追踪屏幕上任意一点尚欠的重绘和已完成的写入。直接上屏的正向结论同时覆盖插入值、原光标和输入属性、撤销重做及重绘 |
 | 保存和重开 | [EditRender.v](EditRender.v)、[DirectUpdate.v](DirectUpdate.v) 的 reread_corollary | 源码按任意物理片段划分、读取、再合并，字符串不变。临时输入结束后，与从新建编辑状态起算的画面比较 |
+| 文件换行和签名 | [Endings.v](Endings.v) 的 native_move、wire_round_trip、literal_preserved 与 [Signature.v](Signature.v) 的 round_trip、original_bytes | 按实际保留片段处理 CR、LF 和 CRLF。在输出片段的新接缝防止两个换行合并。UTF-8 文件头单独处理，正文开头的 U+FEFF 必须在解码后仍在原处 |
+| 旧样式记录 | [Fields.v](Fields.v)、[BoundarySearch.v](BoundarySearch.v) 和 [Lineage.v](Lineage.v) | 任意旧字段拼写可以原样分解与组装。二分查找按原文归属选取样式，插入对象得到空记录。记录的下标和显示内容不能冒充其原文位置 |
 
 ## 生产代码怎样进入证明
 
 - [check.py](check.py) 从 Clang 语法树提取 editkernel.h 和 renderkernel.h 的纯表达式。只接收支持的表达式，检查无符号算术的短路保护。它还读取图层枚举和正文、源码视图的叠绘次序。
-- [native.py](native.py) 从 edit.h 中实际的 RangeBuilder::replace、boundary、commit、GapWriter::append、finish 和 InputRange::editableExtent 提取条件、切片、游标推进、尾段和原生长度换算。调用 appendExact 按成功的精确追加建模。共享存储和逐单元复制由实际 C++ 负责。
+- [native.py](native.py) 从 edit.h 中实际的 RangeBuilder::replace、boundary、commit 和 InputRange::editableExtent 提取条件、切片、游标推进、尾段和原生长度换算。调用 appendExact 按成功的精确追加建模。共享存储和逐单元复制由实际 C++ 负责。
+- [grants.py](grants.py) 检查 Edit 的源码区间构造、stageProposal、replace 与 publishGaps。GapWriter 与普通路径共用 RangeBuilder，存储层可只拼接修改的中间部分。[Gap.v](Gap.v) 证明在公共前后缀相同的条件下两个结果一致。这里尚未将所有正文解析器的语义归属、边界收缩循环和字符命中过程都接入。
+- [projection.py](projection.py) 核对 SourceOffsets 在 QList 迭代器上的实例及 project 的区间选择。源码视图的分隔符可能和文件中的拼写不同。[Projection.v](Projection.v) 的 translated_window、projection_splice、insertion_before、insertion_at_end 在已知原文归属的连续片段上，证明首尾偏移、替换结果和插入点亲和性。前提是比较返回的对应关系保留了目标片段。差异算法本身是否选中正确的重复出现位置仍需另外证明。
 - [notification.py](notification.py) 读取 Grant::permits 和 InputRange::restrictChange 的语法树，翻译负坐标、窗口包含关系、收窄、容量和回执写入。通知中授权以外的文字须确实没有被修改，不能凭长度断定文本相同。捕获和应用成功的值语义由 Restriction.v 组合。
 - [offsets.py](offsets.py) 核对 CursorMap::literal 在生产 QList<int> 上的实例。按实参解码、选择起点、逐单元循环和相邻位置分派。这里证明给定偏移表是否连续。偏移表是否指向正确的原文版本及语法节点，仍要由产生它的解析器保证。
 - [adjacent.py](adjacent.py) 读取 DraftLines::Range 的合并条件与两端偏移。[Adjacent.v](Adjacent.v) 在中间版本比较前一操作的插入区与后一操作的删除区。union_no_holes 证明相接或重叠的范围中没有第三段未触及文字，merge_live 证明合并后拼接等于连续执行两次，disjoint_kept 证明中间存在空隙时不会合并。这不决定 Qt 如何划分撤销步骤。
 - [history.py](history.py) 核对 EditHistory::transfer 的模板，翻译栈顶选择、逆操作准备与两栈移动的顺序。状态端点携带字符串、光标方向及完整输入属性。transfer_roundtrip 对端点类型任意量化。各类对象如何构造正确的逆操作仍是单独的证明义务。
 - [publication.py](publication.py) 对照实际的 Edit::current、publish、publishGaps、commit 与 install，检查准备和发布的先后关系、完整状态交换和计数器回绕时更换所有者。[Lifetime.v](Lifetime.v) 的 accepted_iff_no_commit 对任意有限修订号上限、准备前和准备期间任意数量的发布证明，只有两段都没有其他提交且结果就绪才可接受。这里假定同一文档在所属线程发布，弱指针能区分独立的所有权组，原所有权组不被文档之外的强引用延寿。
-- [pieces.py](pieces.py) 检查 Edit::load、reload、validSplice 和 PieceText::applyChanges 的控制流及坐标。只对外部输入已成为权威文本的加载操作使用这一语义，不能将它用于编辑时扩大写入范围。PieceText::replace 按成功时在指定范围拼接、失败时不发布建模。树页分裂、缓存回读、分配失败和编解码的底层实现仍需细化。
+- [pieces.py](pieces.py) 核对 TextDiff::visitChanges 及其两个调用方。Edit::stageRanges 在旧坐标写入授权范围，PieceText::applyChanges 在新坐标更新私有树。两边同步推进，只接受连续覆盖原文与候选文本的变更序列。外部加载时可以从权威文本重建存储，编辑不具备这一权限。PieceText::replace 按成功时在指定范围拼接、失败时不发布建模。树页分裂、缓存回读和分配失败的底层实现仍需细化。
+- [metadata.py](metadata.py) 从 edit.cpp 的字符扫描器和真实 QList 模板实例提取状态转移，核对按序搜索、旧区间换算和字段继承条件。输入是完整、按源序记录的对象位置。JSON 合法性由 Qt 提供。旧格式的识别、对象分词及写回调用方如何生成这些位置还需要独立核验。
+- [wire.py](wire.py) 核对 RawOffsets::advance、PhysicalText 和 utf8Document。逻辑与物理片段同源，输入法和编辑入口提交 LF 逻辑文本。在两个原有片段因删除而使裸 CR 后紧接 LF 时，在接缝补一个 LF，解码仍为两次换行。签名定理的输入是已编码的字节序列，未覆盖平台编解码器内部、磁盘故障或竞争写入。
 - [anchors.py](anchors.py) 提取 logicalanchors.h 中的 Replacement::valid、Anchor::apply、BlockSlice::of、Span::intersect 和 Span::contains。对数值检查、边界位置、替换后偏移和溢出限制逐项生成定义。
 - [clipboard.py](clipboard.py) 核对 WritingPage::selectionPlainText 中源码分支的取值范围、分隔符追加和 EditorInput::sourceMime 中的文本格式，提取 selectionMime 在富文本导出前的分派。假定 Qt 交付同一份只读文档的连续文字单元。外部接收程序、系统剪贴板、非标量字符的 UTF-8 表示和混合对象的富文本导出未由此定理覆盖。
 - [viewport.py](viewport.py) 从 ViewportLayout::install 中提取可比较条件、行框相等条件、有界更新条件和传给区域合并的两个实参。检查实际向外扩展和向外取整的调用形状。未解释的函数语句不能算作已证明。

@@ -2,7 +2,7 @@
    reopening or second full paint occurs on its implementation side. *)
 From Corelib Require Import Lists.ListDef.
 Require Import Kernel EditRender Operations Rendering Schedule StringEditor Native NativeEdit Damage Transfer IndexedRows.
-Require Import Notice Restriction.
+Require Import Notice Restriction KeptRuns.
 Set Implicit Arguments.
 
 (* From arbitrary caller coordinates to native replacement instructions.
@@ -21,7 +21,11 @@ Definition issue limit d sel value :=
           if Nat.eqb (size value) put then
             match nativeCommit src (nativeReplace src (Some (0,[])) (Some p) (Some take) (units value)) with
             | None => d
-            | Some result => replace d (asString result) (p+put)
+            | Some draft =>
+              match writtenSelection src p take put draft with
+              | Some result => replace d (asString result) (p+put)
+              | None => d
+              end
             end
           else d
         end
@@ -34,9 +38,11 @@ Proof.
   destruct (spliceable _ _ _ _ _) eqn:C; [|reflexivity].
   rewrite (own_notice _ _ _ _ _ C),self_equal.
   unfold nativeReplace. pose proof (@bounds_authorized _ _ _ _ B) as P. unfold size in P. rewrite P.
-  destruct (seam _ a), (seam _ (a+n)); try reflexivity.
+  destruct (seam _ a) eqn:L, (seam _ (a+n)) eqn:R; try reflexivity.
   cbn [nativeCommit negb app skipn andb].
-  replace (a-0) with a by (destruct a; reflexivity). rewrite <-app_assoc. reflexivity.
+  replace (a-0) with a by (destruct a; reflexivity). rewrite <-app_assoc.
+  pose proof (@exact_selection _ _ _ (units v) P L R) as X.
+  unfold splice in X. rewrite X. reflexivity.
 Qed.
 
 (* The endpoint abstraction includes the whole spelling. A preparer may

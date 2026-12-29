@@ -59,13 +59,14 @@ QJsonObject editBody(const QJsonObject &r, QString &body, QString &rich, const C
     origins.replace(0, 0, input.size());
   } else {
     next = input;
-    int left = 0, right = 0;
-    const int common = qMin(old.size(), next.size());
-    while (left < common && old[left] == next[left])
-      ++left;
-    while (right < common - left && old[old.size()-right-1] == next[next.size()-right-1])
-      ++right;
-    origins.replace(left, old.size() - left - right, next.size() - left - right);
+    // A whole-document command supplies a new string rather than cursor
+    // coordinates. Narrow on complete scalars, then preserve untouched
+    // runs between its edits. Targeted commands above already know them.
+    const auto part = SourceEdit::RangeBuilder<>::middle(old,next);
+    const auto before = QStringView(old).sliced(part.before,part.removed);
+    const auto after = QStringView(next).sliced(part.after,part.added);
+    for (const auto &change : TextDiff::changes(before,after))
+      origins.replace(part.after+change.after,change.removed,change.added);
   }
   result["changed"] = next != old;
   result["replacements"] = count;
@@ -79,7 +80,7 @@ QJsonObject editBody(const QJsonObject &r, QString &body, QString &rich, const C
     if (!edit.stage(next) || !std::move(edit).commit(std::move(nextRich)))
       return fail("修改超出授权范围。");
     rich = document.rich();
-    body = SourceEdit::preserveEndings(body, old, document.text(), body.contains("\r\n"));
+    body = SourceEdit::preserveEndings(body, document.pieces(), body.contains("\r\n"));
   }
   return result;
 }
@@ -173,9 +174,7 @@ QJsonObject document(const QString &file, const QJsonObject &r, const Cache &cac
         if (!result["ok"].toBool())
           return result;
       }
-      next = markdown.toUtf8();
-      if (bytes.startsWith("\xef\xbb\xbf") && !next.startsWith("\xef\xbb\xbf"))
-        next.prepend("\xef\xbb\xbf");
+      next = SourceEdit::utf8Document(markdown.toUtf8(),bytes.startsWith("\xef\xbb\xbf"));
     }
     auto nextRev = MdStore::hash(next);
     if (html || pair) {
@@ -202,10 +201,7 @@ QJsonObject document(const QString &file, const QJsonObject &r, const Cache &cac
       auto merged = QString::fromUtf8(next);
       if (!MdStore::mergeLegacy(merged, style.html, reason))
         return warning(reason);
-      const bool bom = next.startsWith("\xef\xbb\xbf");
-      next = merged.toUtf8();
-      if (bom)
-        next.prepend("\xef\xbb\xbf");
+      next = SourceEdit::utf8Document(merged.toUtf8(),next.startsWith("\xef\xbb\xbf"));
       nextRev = MdStore::hash(next);
     }
     const auto payload = SourceEdit::Edit::imported(QString::fromUtf8(next))

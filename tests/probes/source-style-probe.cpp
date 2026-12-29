@@ -29,6 +29,28 @@ int run(int argc, char **argv) {
     d.reset();
     check(!std::move(retired).commit("retired"),"a dead document cannot receive a late edit");
   }
+  {
+    using namespace SourceEdit;
+    Document doc;
+    Edit::load(doc,"left MID right","prior");
+    auto invalid = [&](const SourceFormat::Origins &origins, int size, const QString &proposal) {
+      auto edit = Edit::begin(doc,origins,size,nullptr);
+      check(!edit.stage(proposal) && !std::move(edit).commit("wrong") &&
+            doc.text()=="left MID right" && doc.rich()=="prior" &&
+            doc.pieces().text(0,doc.text().size())==doc.text(), "invalid raw coordinates changed source");
+    };
+    invalid({},1,"x");
+    SourceFormat::Origins raw;
+    raw.reset("left OLD right","prior");
+    raw.replace(5,3,1);
+    invalid(raw,12,"left x right");
+    raw.reset(doc.text(),doc.rich());
+    raw.replace(5,3,1);
+    invalid(raw,12,"left large right");
+    auto edit = Edit::begin(doc,raw,12,nullptr);
+    check(edit.stage("left x right") && std::move(edit).commit("next") &&
+          doc.text()=="left x right", "invalid predecessor affected a legal replacement");
+  }
   // Repeated wrappers must never authorize changes to the intervening
   // characters or either outside boundary, even with identical labels.
   {
@@ -84,6 +106,43 @@ int run(int argc, char **argv) {
     Edit::load(doc, "next", {});
     check(Edit::restore(doc, borrowed) && doc.text() == "abc" && doc.text().constData() != buffer,
           "restored text cannot borrow an external buffer");
+  }
+  {
+    using namespace SourceEdit;
+    // Surviving legacy records retain their own lexical spelling.
+    const QString a = QStringLiteral(" [1.30e1, \"#ff0000\", \"\"] ");
+    const QString b = QStringLiteral(R"json(  [26.00,"#0000ff","",{"a":["x,\"y", "\u03bb"]}] )json");
+    const QString c = QStringLiteral("\t17.00 ");
+    const auto footer = [](const QString &items) {
+      return QStringLiteral("<!--guidance-formulas:[") + items + QStringLiteral("]-->");
+    };
+    const auto suffix = QStringLiteral(" \t\r\n");
+    auto edited = [](const QString &original, int start, int removed, const QString &value,
+                     const QString &expected) {
+      Document doc;
+      Edit::load(doc, original, {});
+      const auto prior = Edit::version(doc);
+      SourceFormat::Origins origins;
+      origins.reset(original, {});
+      origins.replace(start,removed,value.size());
+      auto proposal = original;
+      proposal.replace(start,removed,value);
+      auto edit = Edit::begin(doc,origins,proposal.size(),nullptr);
+      check(edit.stage(proposal) && std::move(edit).commit({}), "stage positional style change");
+      check(doc.text()==expected && doc.pieces().text(0,doc.text().size())==expected,
+            "keep surviving style lexemes and exact suffix in both source and pieces");
+      const auto saved = Edit::version(doc);
+      check(Edit::restore(doc,prior) && doc.text()==original && Edit::restore(doc,saved) &&
+            doc.text()==expected, "style edit history keeps both original spellings");
+    };
+    const QString body = "$x$ $x$ $x$\n";
+    const auto original = body+footer(a+","+b+","+c)+suffix;
+    edited(original,0,4,{}, "$x$ $x$\n"+footer(b+","+c)+suffix);
+    edited(original,4,4,{}, "$x$ $x$\n"+footer(a+","+c)+suffix);
+    edited(original,7,4,{}, "$x$ $x$\n"+footer(a+","+b)+suffix);
+    edited(original,4,0,"$y$ ", "$x$ $y$ $x$ $x$\n"+footer(a+",null,"+b+","+c)+suffix);
+    edited(original,4,3,"$z$",body.left(4)+"$z$"+body.mid(7)+footer(a+",null,"+c)+suffix);
+    edited(original,0,11,{}, "\n"+suffix);
   }
   QTemporaryDir data;
   dataDirectory() = data.path();
