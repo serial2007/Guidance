@@ -173,7 +173,7 @@ def pending(m):
     wiring = m["wirePageDocument"]
     expect(wiring[1], ("this.editedFences.clear",))
     expect(wiring[2], ("this.delimiter.reset",))
-    callback = unique(strip(n) for n in strip(wiring[6])["inner"] if strip(n)["kind"]=="LambdaExpr")
+    callback = unique(strip(n) for n in strip(wiring[7])["inner"] if strip(n)["kind"]=="LambdaExpr")
     gate, action = callback["inner"][-1]["inner"][3]["inner"]
     expect(gate, ("&&", ("!", "this.page.history.automatic"), ("||", "removed","added")))
     expect(action["inner"][0], ("this.delimiter.reset",))

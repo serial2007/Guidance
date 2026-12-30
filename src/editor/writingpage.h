@@ -592,18 +592,10 @@ class WritingPage : public Rendering::ViewportControl<QTextEdit> {
       const auto &frame = geometry.frame;
       if (frame.isEmpty())
         continue;
-      // Qt's frame starts at the first cell's text, while its width
-      // includes the frame margins. Hit-test the actual collapsed grid.
-      const auto &format = geometry.format;
       const auto &widths = geometry.columns;
-      const auto &first = geometry.firstCell;
-      const auto leftPad = first.hasProperty(QTextFormat::TableCellLeftPadding)
-                               ? first.leftPadding() : format.cellPadding();
-      const double left = frame.left() - leftPad - 1.5;
-      const auto topPad = first.hasProperty(QTextFormat::TableCellTopPadding)
-                              ? first.topPadding() : format.cellPadding();
-      const double top = frame.top() - topPad - 1.5;
-      const double bottom = top + frame.height() - 4 - format.topMargin() - format.bottomMargin();
+      const auto &format=geometry.format;
+      const auto grid=geometry.gridRect();
+      const auto left=grid.left(), top=grid.top(), bottom=grid.bottom();
       if (pos.y() < top - tolerance || pos.y() > bottom + tolerance || pos.x() < left - tolerance)
         continue;
       double right = left;
@@ -989,6 +981,7 @@ public:
   std::function<void(QTextBlock)> enforceListMarkerFonts;
   std::function<void()> beforeUndoRedo, afterUndoRedo;
   std::function<void()> leaveInline;
+  std::function<void(const QTextBlock &)> openCodeStop;
   // 逻辑位置可先提交，只有本帧有效的几何才能驱动滚动。
   bool canMoveCaret() const override { return !changingWindow && !resizing && !reflowing && !history.automatic; }
   WritingPage() {
@@ -2235,14 +2228,17 @@ public:
                       shared ? qMax(gap, QFontMetrics(doc->defaultFont()).height() + 3) : gap;
       const bool sharedBelow = after.length() == 1 && after.next().isValid() &&
                                QTextCursor(after.next()).currentTable();
-      const int bottom = sharedBelow ? 3 : (after.length() > 1 ? gap : 0);
+      // An empty frame separator has no Qt line below the table. Keep
+      // the same gap as a populated paragraph and reserve its line box.
+      const int bottom = sharedBelow ? 3 : gap +
+          (after.length()==1 ? Rendering::TableGeometry::tailHeight(doc) : 0);
       // Qt stops aligning a frame wider than its parent. Position its grid
       // explicitly on the same overflow canvas used by images and code.
       // A local projection cannot scroll into negative document space.
       // Keep both ends accessible even when this grid first appears on a jump.
       const int left = qMax(0, L + tableOrigins.value(table, side));
       const int right = tableOrigins.contains(table)
-          ? qMax(0, L + vpW - left - qRound(tf.width().rawValue()) - 4) : side;
+          ? qMax(0, L + vpW - left - qRound(tf.width().rawValue()) - Rendering::TableGeometry::rim) : side;
       if (tf.leftMargin() != left || tf.rightMargin() != right ||
           tf.topMargin() != top || tf.bottomMargin() != bottom) {
         if (!tf.hasProperty(TableMeta::BaseMargins))
@@ -2300,6 +2296,28 @@ public:
     Markdown::applyFormats(QTextCursor(doc), changes);
     return pending;
   }
+  // Before the insertion transaction is published, the new frame
+  // has no resident geometry. Resolve its auto tracks against the same
+  // column as a later layout. Never turn these pixels into authored CSS.
+  void placeNewTable(QTextTable *table) const {
+    const int count=table->columns();
+    const int width=viewport()->width();
+    const int side=desiredSideMargin(width);
+    const int available=Rendering::TableGeometry::trackBudget(width,side,count);
+    QList<int> weights(count,1);
+    Rendering::TableGeometry::distribute(weights,count,available,qMin(20,available/count));
+    auto f=table->format();
+    QStringList ratios{QStringLiteral("100")};
+    for (const auto &track : f.columnWidthConstraints())
+      ratios.append(QString::number(track.rawValue()));
+    f.setProperty(TableMeta::PercentInfo,ratios);
+    f.setProperty(TableMeta::BaseMargins,QVariant::fromValue(
+        QMarginsF(f.leftMargin(),f.topMargin(),f.rightMargin(),f.bottomMargin())));
+    f.setLeftMargin(side+surface.canvasInset());
+    f.setRightMargin(side);
+    Markdown::setColumnSizes(f,weights);
+    table->setFormat(f);
+  }
   void fitColumnWidths(QTextDocument *doc, const QList<QTextTable *> &tables, int vpW, int side,
                        QHash<QTextTable *, int> &tableOrigins, double &leftOverflow, int sourceFirst = -1) {
     // Derive display widths from the logical columns, never from a previous fit.
@@ -2337,7 +2355,7 @@ public:
           }
         continue;
       }
-      const int available = qMax(cols, vpW - 2 * side - 4);
+      const int available = Rendering::TableGeometry::trackBudget(vpW,side,cols);
       const int minimum = qMin(20, available / cols);
       const bool fitContent = old.boolProperty(TableMeta::ContentFit);
       const bool measure = fitContent || !fitTables;
@@ -2421,14 +2439,7 @@ public:
               base << QString::number(w);
             nf.setProperty(TableMeta::BaseWidths, base);
           }
-          target = qMax(minimum * cols, target);
-          for (int i = 0; i < cols; ++i) {
-            const int weight = widths[i];
-            const int share = qRound(double(target) * weight / total);
-            widths[i] = qBound(minimum, share, target - minimum * (cols - i - 1));
-            total -= weight;
-            target -= widths[i];
-          }
+          Rendering::TableGeometry::distribute(widths,total,target,minimum);
         } else {
           nf.clearProperty(TableMeta::BaseWidths);
         }
@@ -2461,7 +2472,7 @@ public:
           nf.setProperty(TableMeta::BaseWidths, base);
         }
         Markdown::setColumnSizes(nf, widths);
-        const int grid = std::accumulate(widths.cbegin(), widths.cend(), 4);
+        const int grid = std::accumulate(widths.cbegin(), widths.cend(), Rendering::TableGeometry::rim);
         // Move the grid with viewport margins, never by assigning a table
         // alignment or changing the formats of its cells.
         const bool centered = centerTable(table);
@@ -5055,6 +5066,34 @@ public:
     return false;
   }
 
+  // The table's closing marker is followed by a real paragraph, even
+  // at EOF and between two tables. A move never appends a row.
+  bool leaveTable(QTextTable *table) {
+    if (!table || table->document()!=document()) return false;
+    const int last=table->lastPosition();
+    const int end=document()->characterCount()-1;
+    if (!TypingKernel::canLand(last,end)) return false;
+    const int at=int(TypingKernel::afterFrame(last,end));
+    const auto destination=document()->findBlock(at);
+    if (!destination.isValid() || destination.position()!=at || QTextCursor(destination).currentTable())
+      return false;
+    return Rendering::Viewpoint::locate(*this,QTextCursor(destination),Rendering::Landing::Reveal);
+  }
+  bool navigateAfter(const QTextCursor &from) {
+    if (auto *table=from.currentTable()) return leaveTable(table);
+    const auto start=from.block();
+    if (!Markdown::code(start)) return false;
+    const auto run=codeScroll.fences.span(start.blockNumber());
+    auto edge=run.valid() ? document()->findBlockByNumber(run.end-1) : start;
+    if (!Markdown::sameCodeBlock(start,edge)) edge=start;
+    while (Markdown::sameCodeBlock(edge,edge.next())) edge=edge.next();
+    const auto next=edge.next();
+    if (!TypingKernel::needsStop(next.isValid(),Markdown::verbatim(next),Markdown::horizontalRule(next)))
+      return Rendering::Viewpoint::locate(*this,QTextCursor(next),Rendering::Landing::Reveal);
+    if (openCodeStop) openCodeStop(edge);
+    return true;
+  }
+
   void leaveCode(QTextBlock edge, bool before, bool removeEmptyLast = false) {
     if (!Markdown::code(edge))
       return;
@@ -5119,7 +5158,8 @@ public:
       if (!(before ? c.atBlockStart() : c.atBlockEnd()) ||
           Markdown::sameCodeBlock(b, before ? b.previous() : b.next()))
         return false;
-      leaveCode(b, before);
+      if (!before) return navigateAfter(c);
+      leaveCode(b, true);
       return true;
     }
     if (Markdown::verbatim(b) || !currentCharFormat().fontFixedPitch() || !leaveInline)
@@ -6673,12 +6713,21 @@ public:
         // Qt maps the shared empty paragraph to a cell of the next
         // table. The reserved space between the grids is editable.
         if (auto *table = hit.currentTable()) {
+          const auto after = document()->findBlock(table->lastPosition()+1);
+          if (after.length()==1) {
+            const auto line=cursorRect(QTextCursor(after));
+            if (line.isValid() && pos.y()>=line.top() && pos.y()<=line.bottom()) {
+              leaveTable(table);
+              event->accept();
+              return;
+            }
+          }
           const auto before = document()->findBlock(table->firstPosition() - 1);
           if (before.length() == 1 && before.previous().isValid() &&
               QTextCursor(before.previous()).currentTable()) {
             const auto line = cursorRect(QTextCursor(before));
-            if (pos.y() >= line.top() && pos.y() <= line.bottom()) {
-              setTextCursor(QTextCursor(before));
+            if (line.isValid() && pos.y() >= line.top() && pos.y() <= line.bottom()) {
+              leaveTable(QTextCursor(before.previous()).currentTable());
               event->accept();
               return;
             }
@@ -6689,6 +6738,18 @@ public:
                              .translated(-horizontalScrollBar()->value(), -verticalScrollBar()->value());
         const auto caret = cursorRect(hit);
         const int slop = qBound(10, caret.height(), 24);
+        // A gap may hit the first glyph of the next run. Resolve it
+        // against the two published caret rectangles, never the glyph.
+        if (Markdown::code(b.previous()) && !Markdown::sameCodeBlock(b.previous(),b)) {
+          QTextCursor previous(b.previous());
+          previous.movePosition(QTextCursor::EndOfBlock);
+          const auto left=cursorRect(previous), right=cursorRect(QTextCursor(b));
+          if (left.isValid() && right.isValid() && pos.y() > left.bottom() && pos.y() < right.top()) {
+            navigateAfter(previous);
+            event->accept();
+            return;
+          }
+        }
         if (Markdown::code(b) && b.layout()->lineCount()) {
           const auto line = b.layout()->lineForTextPosition(hit.positionInBlock());
           const qreal right = hit.currentTable() ? box.right() :
@@ -6702,7 +6763,7 @@ public:
               (pos.y() >= box.bottom() ||
                (pos.y() >= box.bottom() - slop / 3 && (b.text().isEmpty() || beyondText)));
           if (beside || below) {
-            leaveCode(b, false);
+            navigateAfter(hit);
             event->accept();
             return;
           }

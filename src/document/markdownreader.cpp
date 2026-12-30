@@ -561,16 +561,61 @@ static QBitArray inlineDamage(QStringView text, QList<InlineSpan> &spans) {
   return InlineRows(bytes).damage(spans,0);
 }
 
+// MD4C consumes an unfinished raw HTML block through EOF. Detect its
+// owner before asking MD4C for inline spans. Only the damaged opening
+// row is masked; the source and physical offsets remain unchanged.
+QString SourceLines::shieldBlocks(QString &input, QVector<Unit> &lines) {
+  if (!input.contains(u'<')) return InlineRows::shield(input);
+  // Each expression reports either the first end (capture 1) or a new
+  // owner. No speculative search retries the suffix after a new opener.
+  struct Pair { QStringView opening; QRegularExpression boundary; };
+  static const auto insensitive=QRegularExpression::CaseInsensitiveOption;
+  static const Pair raw[]={
+    {u"<!--",QRegularExpression(R"((-->)|<!--)")},
+    {u"<![CDATA[",QRegularExpression(R"((\]\]>)|<!\[CDATA\[)")},
+    {u"<?",QRegularExpression(R"((\?>)|<\?)")},
+    {u"<script",QRegularExpression(R"((</script\s*>)|<script(?=[\s>]|$))",insensitive)},
+    {u"<textarea",QRegularExpression(R"((</textarea\s*>)|<textarea(?=[\s>]|$))",insensitive)},
+    {u"<!",QRegularExpression(R"((>)|<)")}
+  };
+  SourceFormat::InlineContext context;
+  qsizetype covered=0;
+  for (int i=0; i<lines.size(); ++i) {
+    auto &row=lines[i];
+    const auto full=QStringView(input).sliced(row.first,row.end-row.first);
+    const auto prefix=context.scan(full).prefix;
+    if (row.opaque || row.broken || row.first<covered) continue;
+    const auto text=full.sliced(prefix).trimmed();
+    if (!text.startsWith(u'<')) continue;
+    for (const auto &rule:raw) {
+      if (!text.startsWith(rule.opening,Qt::CaseInsensitive)) continue;
+      const auto rest=text.sliced(rule.opening.size());
+      if (rule.opening==u"<!" && (rest.isEmpty() || !rest.front().isLetter())) continue;
+      if (rule.opening[1].isLetter() && !rest.isEmpty() && rest.front()!=u'>' && !rest.front().isSpace())
+        continue;
+      const auto stop=rule.boundary.matchView(input,rest.data()-input.constData());
+      // A closer in a fenced sample belongs to the sample. The
+      // first new owner invalidates this opener, never the sample.
+      bool crosses=false;
+      for (int n=i+1; n<lines.size() && lines[n].first<stop.capturedEnd() && !crosses; ++n)
+        crosses=lines[n].opaque || lines[n].broken;
+      if (ScopeKernel::ownsStyle(stop.hasCaptured(1),crosses)) {
+        covered=stop.capturedEnd();
+      } else {
+        row.broken=true;
+        std::fill(input.begin()+row.first,input.begin()+row.end,u' ');
+      }
+      break;
+    }
+  }
+  return InlineRows::shield(input);
+}
+
 QList<SourceLines::Range> SourceLines::damaged(const QString &source, QString *shield) {
   if (shield) *shield=source;
   static const QRegularExpression syntax(R"([*_$~\x60\\<\[\]|])");
   if (!syntax.match(source).hasMatch()) return {};
-  struct Line {
-    int first, end;
-    bool opaque = false, broken = false, table = false, stylesheet = false, unmatched = false;
-    qsizetype through = 0;
-    int columns = 0;
-  };
+  using Line = Unit;
   QVector<Line> lines;
   for (const auto text : QStringView(source).tokenize(u'\n')) {
     const int start = int(text.data()-source.constData());
@@ -635,7 +680,7 @@ QList<SourceLines::Range> SourceLines::damaged(const QString &source, QString *s
     }
   }
 
-  auto lexical=InlineRows::shield(input);
+  auto lexical=shieldBlocks(input,lines);
   if (shield) *shield=lexical;
   QList<Formula::MarkdownSource> math;
   if (Formula::mayHaveFormula(lexical)) {
@@ -695,7 +740,7 @@ QList<SourceLines::Range> SourceLines::damaged(const QString &source, QString *s
       QRegularExpression::CaseInsensitiveOption);
   static const QRegularExpression style(R"rx(\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))rx",
                                         QRegularExpression::CaseInsensitiveOption);
-  static const QRegularExpression endStyle(R"(</style\s*>)", QRegularExpression::CaseInsensitiveOption);
+  const StyleBoundary styles(lexical);
   QList<QPair<QString,int>> stack;
   int styleEnd = -1;
   int barrier = -1;
@@ -748,8 +793,11 @@ QList<SourceLines::Range> SourceLines::damaged(const QString &source, QString *s
         if (m.capturedView(4) != u">") { r.broken = true; continue; }
         if (tag == "style" && m.capturedView(2).isEmpty()) {
           const int start = r.first + m.capturedEnd();
-          const auto close = endStyle.match(lexical,start);
-          if (!close.hasMatch() || (r.table && close.capturedEnd()>r.end)) { r.broken = true; continue; }
+          const auto close=styles.close(start);
+          bool crosses=r.table && close.capturedEnd()>r.end;
+          for (int n=i+1; n<lines.size() && lines[n].first<close.capturedEnd() && !crosses; ++n)
+            crosses=lines[n].opaque || lines[n].table || lines[n].broken;
+          if (!ScopeKernel::ownsStyle(close.hasMatch(),crosses)) { r.broken=true; continue; }
           styleEnd = close.capturedEnd();
           r.stylesheet = true;
           if (!closedCss(QStringView(lexical).sliced(start,close.capturedStart()-start))) {
@@ -808,10 +856,14 @@ QList<SourceLines::Range> SourceLines::damaged(const QString &source, QString *s
   for (qsizetype i=0;i<fields.size();++i)
     lines[fields.at(i)].unmatched=damage.testBit(lines.size()+1+2*i);
 
+  return resolve(lines,spans);
+}
+
+QList<SourceLines::Range> SourceLines::resolve(QVector<Unit> &lines,const QList<InlineSpan> &spans) {
   // Removing one endpoint of a valid span would strand its peer. Compute
   // connected intervals in one sweep, including nested/overlapping spans.
   // No search from each broken row and no reparsing of shrinking suffixes.
-  for (const auto span : std::as_const(spans)) {
+  for (const auto span : spans) {
     // Appended fields have bit positions, never parent row addresses.
     if (span.last>=lines.size()) continue;
     auto &edge=lines[span.first].through;

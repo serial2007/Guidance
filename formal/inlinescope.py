@@ -174,8 +174,13 @@ def check_shield(m):
     expect(patch["inner"][1],("operator=",("operator[]","syntax","unit"),"120"))
     expect(bump,("+=","unit",("if",(">=","ch","240"),"2","1")))
     returned(result,"syntax")
-    _,_,_,origin,_,tags,result=m["mathSyntax"]
+    _,_,origin,owner,_,tags,result=m["mathSyntax"]
     expect(init(origin,"original"),"text")
+    expect(init(owner,"styles"),"original")
+    close,accept=tags["inner"][-1]["inner"][-2]["inner"][1]["inner"]
+    expect(init(close,"close"),("styles.close","stop"))
+    expect(accept["inner"][0],("close.hasMatch",))
+    expect(accept["inner"][1],("=","stop",("close.capturedEnd","default")))
     start,_,cond,step,patch=tags["inner"][-1]["inner"][-1]["inner"]
     expect(init(start,"i"),("tag.capturedStart","default"))
     expect(cond,("<","i","stop"))

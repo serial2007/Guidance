@@ -314,6 +314,69 @@ int run(int argc, char **argv) {
     app.processEvents();
   };
   referenceRepair(app,ed,page,load);
+  // A stray stylesheet opener cannot capture a later table's closing
+  // tag. Check nonempty owners as well as equality across projections.
+  const auto sheet=QStringLiteral("<style id=\"table-1\">\n#table-1 + table :is(th, td) { padding: 5px; }\n");
+  const auto gridText=QStringLiteral("|     |     |     |\n|-----|-----|-----|\n|     |     |     |\n|     |     |     |");
+  const auto styled=sheet+"</style>\n\n"+gridText;
+  const auto second=QString(styled).replace("table-1","table-2");
+  for (const auto &middle : QStringList{"","~~~html\n</style>\n~~~\n\n",
+                                        "` ``\n\n","$x$\n\n","> quoted\n\n- item\n\n"}) {
+    const auto raw=sheet+middle+styled+"\n\n\n"+second+
+        "\n<!--guidance-table-continues-->\n\nsdsds\n|      |    |     |";
+    auto snapshot=[&] {
+      auto *doc=page->document();
+      const auto grids=Markdown::tables(doc);
+      check(grids.size()==2 && doc->toPlainText().contains("sdsds"),"dangling CSS hid later content");
+      for (auto *grid : grids)
+        check(grid->columns()==3 && grid->rows()==3 && Markdown::basePadding(grid)==5,"stylesheet changed owners");
+      check(Markdown::sourceLine(doc->begin()),"incomplete stylesheet is not editable source");
+      if (middle.startsWith("~~~"))
+        check(Markdown::code(doc->find("</style>").block()),"stylesheet stole a code sample");
+      QString roles;
+      for (auto b=doc->begin();b.isValid();b=b.next())
+        roles+=Markdown::sourceLine(b) ? 'E' : Markdown::code(b) ? 'C' : QTextCursor(b).currentTable() ? 'T' : '.';
+      return qMakePair(doc->toRawText(),roles);
+    };
+    load(raw);
+    const auto expected=snapshot();
+    ed->showSource(true);
+    app.processEvents();
+    ed->showSource(false);
+    app.processEvents();
+    check(snapshot()==expected && ed->currentMarkdown()==raw,"view switch changed a damaged document");
+    load(ed->currentMarkdown());
+    check(snapshot()==expected,"reopen changed CSS, E or fence ownership");
+  }
+  // Checking equality alone would accept two blank views. Start from
+  // incomplete HTML and require independent witnesses after the fault.
+  for (const auto &opening : QStringList{"<!--","<!--open","<![CDATA[","<?xml","<script>","<textarea>","<style>"}) {
+    const auto raw=opening+"\n\n"+gridText+"\n\n~~~html\n-->\n</style>\n~~~\n\nEND";
+    load(raw);
+    const auto *doc=page->document();
+    check(Markdown::sourceLine(doc->begin()) && Markdown::tables(page->document()).size()==1 &&
+          Markdown::code(doc->find("-->").block()) && doc->lastBlock().text()=="END",
+          "incomplete raw HTML consumed an independent owner");
+    check(ed->currentMarkdown()==raw,"recovering a raw block rewrote the source");
+  }
+  // Removing the E placeholder can also remove a soft paragraph
+  // boundary. A quote continuation must return to its original owner.
+  {
+    load("> a\n> **b\n\nEND");
+    auto at=page->document()->find("**b");
+    check(!at.isNull() && Markdown::sourceLine(at.block()),"quote continuation not editable");
+    at.clearSelection();
+    page->setTextCursor(at);
+    QTest::keyClicks(page,"**");
+    page->moveCursor(QTextCursor::End);
+    app.processEvents();
+    const auto saved=ed->currentMarkdown();
+    const auto actual=page->document()->toRawText();
+    check(saved=="> a\n> **b**\n\nEND" && page->document()->begin().text()=="a b",
+          "restored continuation did not join its context");
+    load(saved);
+    check(actual==page->document()->toRawText(),"quote repair differs on reopen");
+  }
   // A malformed GFM row can split a table, including at the first or
   // separator row. The live E spellings are editable until the caret leaves.
   for (const auto &style : {QString(),QStringLiteral(

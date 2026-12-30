@@ -121,15 +121,29 @@ def peer(m):
     checked(early(branch,"other")==("&&","opening.prefix",("this.containerPair","first","last","context","end")),
             "container candidate must own its source interval")
     checked(stop["kind"]=="ContinueStmt","no invented payload after failed pairing")
-    _,candidate,valid,extent,run,room,source,owners,current,slice_,loop,done=m["containerPair"]
+    _,candidate,valid,middle,missing,tail,loop,done=m["containerPair"]
     expect(init(candidate,"candidate"),"context")
-    checked(early(valid,False)==("||",("||",("!=", (("candidate.scan","ending"),"kind"),"Close"),
-            ("!",("this.bodyBasis.operator bool",))),
-            ("!",("sameSnapshot",(arrow("this.bodyBasis","text"),),"this.markdown"))),"preflight")
+    checked(early(valid,False)==("!=", (("candidate.scan","ending"),"kind"),"Close"),"preflight")
+    expect(init(middle,"between"),("this.betweenOwners","first","last"))
+    checked(early(missing,False)==("!",("between.operator bool",)),"bound interval")
+    expect(init(tail,"text"),(arrow("between","sliced"),"1"))
+    skip_marker,raw,missing,joined,errors,ready=search["inner"][-1]["inner"][7:]
+    skip(skip_marker,"marker")
+    expect(init(raw,"between"),("this.betweenOwners","first","last"))
+    skip(missing,("!",("between.operator bool",)))
+    expect(init(joined,"source"),("operator+",("operator+","start",(arrow("between","toString"),)),"end"))
+    expect(init(errors,"faults"),("damaged","source","default"))
+    checked(early(ready,"other")==("||",("faults.isEmpty",),
+            ("&&",(">=",(("faults.first",),"first"),("start.size",)),
+            ("<=",(("faults.last",),"end"),("-",("source.size",),("end.size",))))),"both endpoints recovered")
+    valid,extent,run,room,source,owners,current,slice_=m["betweenOwners"]
+    none=("defaultValue","std::optional<QStringView>")
+    checked(early(valid,none)==("||",("!",("this.bodyBasis.operator bool",)),
+            ("!",("sameSnapshot",(arrow("this.bodyBasis","text"),),"this.markdown"))),"bound source")
     checked(bindings(extent)==[("left",("-",("+",("first.position",),("first.length",)),"1")),
                                ("right",("last.position",))],"seams")
     expect(init(run,"run"),("this.bodyBaseline.visible.runs.containing","left"))
-    checked(early(room,False)==("||",("!","run.length"),("<",("+","run.start","run.length"),"right")),
+    checked(early(room,none)==("||",("!","run.length"),("<",("+","run.start","run.length"),"right")),
             "uninterrupted grant")
     checked(bindings(source)==[(x,("+","run.original",("-",y,"run.start")))
               for x,y in (("start","left"),("stop","right"))],"source coordinates")
@@ -137,13 +151,12 @@ def peer(m):
               for x,y in (("a","start"),("z","stop"))],"physical bindings")
     a=(arrow("a","raw"),"last")
     z=(arrow("z","raw"),"first")
-    checked(early(current,False)==("||",("||",("||",("||",("||",
+    checked(early(current,none)==("||",("||",("||",("||",("||",
             ("!",("a.operator bool",)),("!",("z.operator bool",))),
             ("!=",(arrow("a","body"),"last"),"start")),
             ("!=",(arrow("z","body"),"first"),"stop")),(">=",a,z)),(">",z,("this.markdown.size",))),
             "owned and inside the source")
-    expect(init(slice_,"text"),((("construct","QStringView","this.markdown"),"sliced"),
-           ("+",a,"1"),("-",("-",z,a),"1")))
+    returned(slice_,((("construct","QStringView","this.markdown"),"sliced"),a,("-",z,a)))
     expect(loop["inner"][0],("!",("text.isEmpty",)))
     locate,check,advance=loop["inner"][1]["inner"]
     expect(init(locate,"lf"),("text.indexOf","10","default","default"))
@@ -213,7 +226,7 @@ def ranks(m):
 
 
 def extract_container_repair():
-    peer(methods("editor/editor.h","Editor",{"containerPair":4,"pairedLiteral":1}))
+    peer(methods("editor/editor.h","Editor",{"containerPair":4,"pairedLiteral":1,"betweenOwners":2}))
     ranks({**methods("editor/blocksummary.h","Logical::Summary",{
              "lane":1,"literalMarker":1,"read":2,"operator+":1}),
            **methods("editor/blocksummary.h","Logical::BlockSummary",{"adjacentLiteral":3})})

@@ -26,6 +26,84 @@ int run(int argc,char**argv){
    action->trigger();
    app.processEvents();
  };
+ // A stop after a structural block is a navigation target, never an edit.
+ const auto grid=QStringLiteral("|  |  |\n|---|---|\n|  |  |");
+ const auto fence=QStringLiteral("~~~md\nA\n\n~~~");
+ for (const auto &raw : {grid,multi,grid+"\n\n"+grid,fence,fence+"\n",fence+"\n\n"+fence}) {
+   for (int action=0;action<3;++action) {
+     ed->loadFile(raw,{});
+     page->setFocus();
+     app.processEvents();
+     auto *doc=page->document();
+     auto *table=Markdown::tables(doc).value(0);
+     auto edge=doc->firstBlock();
+     while (Markdown::sameCodeBlock(edge,edge.next())) edge=edge.next();
+     const int at=table ? table->lastPosition()+1 : edge.position()+edge.length();
+     page->setTextCursor(table ? table->firstCursorPosition() : QTextCursor(doc->firstBlock()));
+     app.processEvents();
+     if (!action) {
+       auto p=page->cursorRect(QTextCursor(edge)).bottomLeft()+QPoint(8,12);
+       if (table) p=page->cursorRect(QTextCursor(doc->findBlock(at))).center()+QPoint(8,0);
+       else if (edge.next().isValid())
+         p.setY((page->cursorRect(QTextCursor(edge)).bottom()+page->cursorRect(QTextCursor(edge.next())).top())/2);
+       QTest::mouseClick(page->viewport(),Qt::LeftButton,{},p);
+     } else QTest::keyClick(page,action==1 ? Qt::Key_Enter : Qt::Key_Return,Qt::ControlModifier);
+     app.processEvents();
+     const auto out=page->textCursor();
+     const auto tag=QString(" exit %1 %2").arg(action).arg(raw);
+     req(!out.hasSelection() && out.position()==at && out.atBlockStart() &&
+         !out.currentTable() && !Markdown::verbatim(out.block()),"outside"+tag);
+     req(!ed->hasPendingEdits() && !page->history.canUndo() && ed->currentMarkdown()==raw,"navigation"+tag);
+     QTest::keyClicks(page,"XYZ");
+     const auto written=ed->currentMarkdown();
+     const auto left=table ? (raw==multi ? multi : grid) : fence;
+     req(written.startsWith(left) && written.count("XYZ")==1 &&
+         (raw.count(left)==1 ? written.endsWith("XYZ") : written.endsWith(left)),"typed outside"+tag);
+     int steps=0;
+     while (page->history.canUndo()) {
+       req(++steps<=3 && ed->stepHistory(false),"undo"+tag);
+     }
+     req(steps && ed->currentMarkdown()==raw,"original"+tag);
+     while (steps--) req(ed->stepHistory(true),"redo"+tag);
+     req(ed->currentMarkdown()==written,"restored"+tag);
+   }
+ }
+ const auto mixedFence=QStringLiteral("~~~md\n")+grid+"\n\n~~~";
+ for (const auto &after : QStringList{"","\n\n"+mixedFence,"\n\n---"}) {
+   const auto raw="before\n\n"+mixedFence+after;
+   for (const auto &input : QStringList{"","\n","one\ntwo"}) {
+     ed->loadFile(raw,{});
+     page->setFocus();
+     app.processEvents();
+     auto display=[&]{
+       QString shape;
+       for(auto b=page->document()->begin();b.isValid();b=b.next())
+         shape+=Markdown::code(b)?'C':Markdown::sourceLine(b)?'E':Markdown::horizontalRule(b)?'H':'P';
+       return qMakePair(page->document()->toRawText(),shape);
+     };
+     const auto initial=display();
+     page->setTextCursor(QTextCursor(page->document()->begin().next()));
+     QTest::keyClick(page,Qt::Key_Return,Qt::ControlModifier);
+     app.processEvents();
+     if (input=="\n") QTest::keyClick(page,Qt::Key_Return);
+     else if (!input.isEmpty()) {
+       QApplication::clipboard()->setText(input);
+       QTest::keyClick(page,Qt::Key_V,Qt::ControlModifier);
+     }
+     app.processEvents();
+     page->moveCursor(QTextCursor::Start);
+     app.processEvents();
+     const auto saved=ed->currentMarkdown();
+     const auto stable=display();
+     if (input.isEmpty()) req(saved==raw && stable==initial && !page->history.canUndo(),"unused code stop");
+     else req(saved.startsWith("before\n\n"+mixedFence) && saved.endsWith(after),"intact fence pair");
+     ed->loadFile(saved,{});
+     app.processEvents();
+     const auto reopened=display();
+     if (stable!=reopened) qWarning()<<"stop mismatch"<<raw<<input<<saved<<stable<<reopened;
+     req(stable==reopened,"code stop differs on reopen");
+   }
+ }
  bool lostStyle=false;
  for(bool pure : {false,true}) for(bool staged : {false,true}) {
    ed->load(multi,{});

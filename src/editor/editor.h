@@ -3554,20 +3554,25 @@ private:
   // continues. Displayed paragraphs have already lost their prefixes.
   // Read the surviving interval between its two seams, never a synthetic
   // paragraph or the document outside the two indexed candidates.
+  std::optional<QStringView> betweenOwners(const QTextBlock &first,const QTextBlock &last) const {
+    if (!bodyBasis || !sameSnapshot(bodyBasis->text(),markdown)) return {};
+    const int left=first.position()+first.length()-1, right=last.position();
+    const auto run=bodyBaseline.visible.runs.containing(left);
+    if (!run.length || run.start+run.length<right) return {};
+    const int start=run.original+(left-run.start), stop=run.original+(right-run.start);
+    const auto a=bodyOwners.lineAt(start), z=bodyOwners.lineAt(stop);
+    if (!a || !z || a->body.last!=start || z->body.first!=stop ||
+        a->raw.last>=z->raw.first || z->raw.first>markdown.size()) return {};
+    return QStringView(markdown).sliced(a->raw.last,z->raw.first-a->raw.last);
+  }
   bool containerPair(const QTextBlock &first, const QTextBlock &last,
                      SourceFormat::InlineContext context, QStringView ending) const {
     using Parser = SourceFormat::InlineContext;
     auto candidate=context;
-    if (candidate.scan(ending).kind!=Parser::Close ||
-        !bodyBasis || !sameSnapshot(bodyBasis->text(),markdown)) return false;
-    const int left=first.position()+first.length()-1, right=last.position();
-    const auto run=bodyBaseline.visible.runs.containing(left);
-    if (!run.length || run.start+run.length<right) return false;
-    const int start=run.original+(left-run.start), stop=run.original+(right-run.start);
-    const auto a=bodyOwners.lineAt(start), z=bodyOwners.lineAt(stop);
-    if (!a || !z || a->body.last!=start || z->body.first!=stop ||
-        a->raw.last>=z->raw.first || z->raw.first>markdown.size()) return false;
-    auto text=QStringView(markdown).sliced(a->raw.last+1,z->raw.first-a->raw.last-1);
+    if (candidate.scan(ending).kind!=Parser::Close) return false;
+    const auto between=betweenOwners(first,last);
+    if (!between) return false;
+    auto text=between->sliced(1);
     while (!text.isEmpty()) {
       const auto lf=text.indexOf(u'\n');
       if (lf<0 || context.scan(text.first(lf)).kind!=Parser::Payload) return false;
@@ -3597,9 +3602,14 @@ private:
         continue;
       }
       if (marker) continue;
-      if (Markdown::SourceLines::damaged(start + "\nx\n" + end).isEmpty()) {
-        return other;
-      }
+      // Use the real intervening spelling for all cross-row grammars.
+      // An unrelated damaged row inside the interval may remain literal.
+      const auto between=betweenOwners(first,last);
+      if (!between) continue;
+      const auto source=start+between->toString()+end;
+      const auto faults=Markdown::SourceLines::damaged(source);
+      if (faults.isEmpty() || (faults.first().first>=start.size() &&
+                               faults.last().end<=source.size()-end.size())) return other;
     }
     return {};
   }
@@ -3876,6 +3886,36 @@ private:
     updateContext();
     return true;
   }
+  // A protected E placeholder temporarily splits the surrounding
+  // paragraph. Its removal may rejoin either side (quotes, list items,
+  // inline HTML and soft continuations). Select physical neighbours
+  // only through the committed binding. No source range is granted.
+  void expandRepair(QTextBlock &first,QTextBlock &last,QString &spelling) {
+    if (!bodyBasis || !sameSnapshot(bodyBasis->text(),markdown)) return;
+    auto a=bodyOwners.lineAt(first.position()), z=bodyOwners.lineAt(last.position());
+    if (!a || !z || a->fence || z->fence || a->body.first!=first.position() ||
+        z->body.last!=last.position()+last.length()-1 || z->raw.last<a->raw.first ||
+        QStringView(markdown).sliced(a->raw.first,z->raw.last-a->raw.first)!=spelling) return;
+    auto neighbour=[&](const QTextBlock &b) -> std::optional<Logical::BodyOwners::Line> {
+      if (!b.isValid() || b.length()==1 || QTextCursor(b).currentTable() ||
+          Markdown::verbatim(b) || Markdown::horizontalRule(b)) return {};
+      const auto owner=bodyOwners.lineAt(b.position());
+      if (!owner || owner->fence || owner->body.first!=b.position() ||
+          owner->body.last!=b.position()+b.length()-1) return {};
+      return owner;
+    };
+    while (auto earlier=neighbour(first.previous())) {
+      if (earlier->raw.last+1!=a->raw.first) break;
+      first=first.previous();
+      a=earlier;
+    }
+    while (auto later=neighbour(last.next())) {
+      if (z->raw.last+1!=later->raw.first) break;
+      last=last.next();
+      z=later;
+    }
+    spelling=markdown.mid(a->raw.first,z->raw.last-a->raw.first);
+  }
   void leaveSourceLine() {
     if (loading || inSource() || pendingSourceLine.isNull()) return;
     if (!page->history.acceptsInput()) return;
@@ -3941,6 +3981,12 @@ private:
             markdown.mid(z->raw.first,z->raw.last-z->raw.first) != last.text()) return;
         spelling = markdown.mid(a->raw.first,z->raw.last-a->raw.first);
       } else if (!literal && !incomplete) return;
+      if (literal && !grid && !incomplete) {
+        flushContent(false);
+        if (!first.isValid() || !last.isValid() || first.document()!=page->document()) return;
+        expandRepair(first,last,spelling);
+        multiple=first!=last;
+      }
       auto parsed=readRepair(first,grid ? Markdown::RepairField::encode(spelling) : spelling,grid!=nullptr);
       if (!parsed) return;
       if (!RepairKernel::replace(literal,Markdown::sourceLine(parsed->begin()),!multiple,parsed->blockCount())) return;
@@ -4002,6 +4048,7 @@ private:
     auto *doc = page->document();
     editedFences.clear();
     delimiter.reset();
+    projectedStop={};
     pendingSourceLine = {};
     pendingFences.reset();
     if (!blockSummary.current(doc)) {
@@ -4713,6 +4760,72 @@ private:
     c.setPosition(b.position() + b.length() - 1, QTextCursor::KeepAnchor);
     return c;
   }
+  // A stop is a temporary input position. Once it receives an edit it
+  // belongs to that edit. Without input it disappears on departure.
+  QTextCursor projectedStop;
+  void mirrorStop(int at, bool insert, bool terminal) {
+    auto *doc=page->document();
+    page->codeScroll.fences.change(doc,at,int(insert));
+    draft.invalidate();
+    auto visible=bodyBaseline.visible.text;
+    if (insert) visible.insert(at,u'\n');
+    else visible.remove(at,1);
+    if (terminal) {
+      uneditedBody=page->history.deferredBaseline();
+      uneditedOrigins=page->history.origins;
+      bodyBaseline.reset(std::move(visible),{});
+      bodyOwners.setTerminal(insert ? int(markdown.size()) : -1);
+    } else {
+      deferBodyExport(visible);
+    }
+  }
+  void releaseCodeStop() {
+    if (projectedStop.isNull() || loading || !page->history.acceptsInput()) return;
+    const auto current=page->textCursor();
+    if (current.hasSelection() || current.block()==projectedStop.block()) return;
+    auto old=std::exchange(projectedStop,{});
+    auto *doc=page->document();
+    if (old.document()!=doc || contentDirty || old.block().length()!=1 ||
+        !Markdown::code(old.block().previous()) || !old.atBlockStart()) return;
+    const int at=old.position()-1;
+    const bool terminal=!old.block().next().isValid();
+    const auto keep=keepTextView(page);
+    QScopedValueRollback<bool> guard(loading,true);
+    QScopedValueRollback<bool> automatic(page->history.automatic,true);
+    const bool modified=doc->isModified();
+    // Qt transfers the right format when the left run is empty.
+    // Removing the view separator must be an inverse for both formats.
+    const auto left=old.block().previous();
+    const auto paragraph=left.blockFormat();
+    const auto face=left.charFormat();
+    old.beginEditBlock();
+    old.deletePreviousChar();
+    if (old.blockFormat()!=paragraph) old.setBlockFormat(paragraph);
+    if (old.blockCharFormat()!=face) old.setBlockCharFormat(face);
+    old.endEditBlock();
+    doc->setModified(modified);
+    mirrorStop(at,false,terminal);
+  }
+  void projectCodeStop(const QTextBlock &edge) {
+    if (loading || inSource() || page->isReadOnly()) return;
+    if (contentDirty) flushContent(false);
+    auto *doc=page->document();
+    if (!edge.isValid() || edge.document()!=doc || !Markdown::code(edge) || QTextCursor(edge).currentTable()) return;
+    const bool terminal=!edge.next().isValid();
+    QTextCursor after(edge);
+    after.movePosition(QTextCursor::EndOfBlock);
+    const int end=after.position();
+    {
+      QScopedValueRollback<bool> guard(loading,true);
+      QScopedValueRollback<bool> automatic(page->history.automatic,true);
+      const bool modified=doc->isModified();
+      after.insertBlock(Markdown::standardParagraphFormat(doc),Formatting::storedProseFont(edge.blockFormat()));
+      doc->setModified(modified);
+      mirrorStop(end,true,terminal);
+      projectedStop=after;
+    }
+    Rendering::Viewpoint::locate(*page,after,Rendering::Landing::Reveal);
+  }
   void exitCode(bool removeEmptyLast = false) {
     page->leaveCode(page->textCursor().block(), false, removeEmptyLast);
     page->setFocus();
@@ -4894,7 +5007,10 @@ private:
     codeTools->addAction("复制代码", this, [this] {
       QApplication::clipboard()->setText(EditHistory::captureSelection(codeRange()));
     });
-    codeTools->addAction("退出代码块", this, &Editor::exitCode);
+    codeTools->addAction("退出代码块", this, [this] {
+      page->navigateAfter(page->textCursor());
+      page->setFocus();
+    });
     codeTools->addAction("转为正文", this, [this] {
       if (QMessageBox::question(
               this, "转为正文",
@@ -5315,6 +5431,10 @@ private:
     }
     return true;
   }
+  void tableDialog() {
+    formatting.table(page->pureMarkdown,[this](QTextTable *t) { page->placeNewTable(t); });
+    page->reflowLayout();
+  }
   void extraTools(QToolBar *bar) {
     bar->addAction(icon("M3 20L10 4h2l7 16M6 14h10M16 5h6M19 5v5"),
                    "字体和字号", this,
@@ -5362,7 +5482,7 @@ private:
                        this, [this] { formatting.picture(); page->reflowLayout(); });
     image->setToolTip("插入图片（双击打开，右键编辑尺寸和旋转）");
     bar->addAction(icon("M3 4h18v16H3zM3 10h18M3 15h18M9 4v16M15 4v16"),
-                   "表格", this, [this] { formatting.table(page->pureMarkdown); page->reflowLayout(); });
+                   "表格", this, &Editor::tableDialog);
     bar->addSeparator();
     taskList = bar->addAction(icon("M2 6l2 2 4-5M12 6h10M2 14h6v6H2zM12 17h10"),
                               "任务列表：待办 / 完成 / 普通列表", this, &Editor::task);
@@ -5442,8 +5562,7 @@ private:
     tableLayoutActions << tableTools->addAction(tableIcon(7), "尺寸", this, [this] {
       if (page->pureMarkdown)
         return;
-      formatting.table();
-      page->reflowLayout();
+      tableDialog();
       updateContext();
     });
     const QStringList layoutNames{"铺满", "自适应", "表格左对齐", "表格居中", "表格右对齐"};
@@ -5471,6 +5590,7 @@ private:
       action->setCheckable(true);
       tableLayoutActions << action;
     }
+    page->openCodeStop = [this](const QTextBlock &edge) { projectCodeStop(edge); };
     page->leaveInline = [this] {
       auto f = page->currentCharFormat();
       const auto c = page->textCursor();
@@ -6865,11 +6985,8 @@ private:
       else if (!key->text().isEmpty() && typeDelimiter(key->text()))
         return true;
     }
-    if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
-        key->modifiers().testFlag(Qt::ControlModifier) && Markdown::code(page->textCursor().block())) {
-      exitCode();
-      return true;
-    }
+    if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) && mods == Qt::ControlModifier)
+      return page->navigateAfter(page->textCursor());
     return false;
   }
 
@@ -7879,6 +7996,10 @@ public:
     connect(page, &QTextEdit::cursorPositionChanged, this, &Editor::syncTools);
     connect(page, &QTextEdit::cursorPositionChanged, this, &Editor::leaveSourceLine);
     connect(page, &QTextEdit::cursorPositionChanged, this, &Editor::leaveEditedFence);
+    connect(page, &QTextEdit::cursorPositionChanged, this, [this] {
+      if (!loading && !projectedStop.isNull() && page->textCursor().block()!=projectedStop.block())
+        QTimer::singleShot(0,this,&Editor::releaseCodeStop);
+    });
     connect(page, &QTextEdit::selectionChanged, this, &Editor::syncTools);
     connect(page, &QTextEdit::textChanged, this, [this] {
       if (page->textCursor().hasSelection())
@@ -7889,6 +8010,7 @@ public:
         return;
       if (page->history.automatic)
         return;
+      projectedStop={};
       // Saving, switching entries and entering source mode all flush
       // explicitly. Do not serialize the entire document on typing pauses.
       clearZoomAnchor();
@@ -9066,6 +9188,7 @@ private:
     if (writing && (closers.widest[0] || closers.widest[1])) noteFenceDependency(first,closers);
     if (!writing && !html.isEmpty()) return;
     if (!writing && !gap->removed) writing=writeTableInput(*gap);
+    if (!writing && !gap->removed) writing=writeAtStop(*gap,first);
     if (!writing && grid) {
       const auto cell = grid->cellAt(gap->start);
       if (!cell.isValid() || gap->start+gap->length > cell.lastPosition()) return;
@@ -9215,6 +9338,60 @@ private:
 
   // A second input at the same seam may extend an existing gap. Identify
   // a frame by its opening marker, not the last unit of the latest input.
+  // A frame seam and a projected code stop both own a zero-width
+  // insertion. In particular the second frame must never supply the
+  // address just because its opening marker shares this paragraph.
+  std::optional<Written> writeAtStop(const BodyGap &g, const QTextBlock &first) const {
+    if (!g.start || !g.before || first.position()!=g.start || !Markdown::bodyLine(first) ||
+        Markdown::sourceLine(first)) return {};
+    const int stop=g.start+g.length;
+    const auto last=page->document()->findBlock(stop);
+    if (!last.isValid() || last.position()+last.length()-1!=stop || QTextCursor(last).currentTable()) return {};
+    const auto &base=bodyBaseline.visible;
+    const auto prior=first.previous();
+    if (!prior.isValid() || base.original(g.start-1)!=g.before-1) return {};
+    auto *frame=QTextCursor(prior).currentTable();
+    int at=-1;
+    QString added;
+    if (frame && frame->lastPosition()+1==g.start) {
+      at=bodyOwners.frameEnd(base.original(frame->firstPosition()-1),*frame);
+      if (at<0 || at>=markdown.size() || markdown.at(at)!=u'\n') return {};
+      added=Markdown::writeAfterTable(first,last,page->pureMarkdown);
+    } else if (Markdown::code(prior)) {
+      const auto owner=bodyOwners.lineAt(g.before-1);
+      if (!owner || !owner->fence || owner->closingEnd<0 || owner->body.last!=g.before-1) return {};
+      int feeds=Markdown::BlockBoundary::end(Markdown::BlockKind::Code).separators;
+      if (g.before==base.text.size()) {
+        at=int(markdown.size());
+        // An additional physical LF already owns the real empty
+        // paragraph. Its replacement belongs to the normal line writer.
+        int i=at;
+        while (feeds && i && markdown.at(i-1)==u'\n') { --i; --feeds; }
+        if (i && markdown.at(i-1)==u'\n') return {};
+      } else {
+        at=int(markdown.indexOf(u'\n',owner->closingEnd));
+        if (at<0) return {};
+      }
+      added=QString(feeds,u'\n')+Markdown::writeBlocks(first,last,page->pureMarkdown);
+    } else return {};
+    // A run of empty paragraphs has no glyphs. Count its structural
+    // line feeds once, sharing the source break already at the seam.
+    if (g.length==last.blockNumber()-first.blockNumber()) {
+      const bool terminal=g.before==base.text.size();
+      const bool nextTable=last.next().isValid() && QTextCursor(last.next()).currentTable();
+      const int blanks=g.length+1;
+      const int wanted=terminal ? Markdown::BlockBoundary::end(Markdown::BlockKind::Code).lineFeeds(blanks)
+          : blanks+int(MarkupKernel::reserved(false,frame!=nullptr,nextTable))+int(!frame);
+      int existing=0;
+      while (existing<wanted) {
+        const int i=terminal ? at-1-existing : at+existing;
+        if (i<0 || i>=markdown.size() || markdown.at(i)!=u'\n') break;
+        ++existing;
+      }
+      added=QString(wanted-existing,u'\n');
+    }
+    return Written{g.before,0,g.length,at,at,std::move(added)};
+  }
   std::optional<Written> writeTableInput(const BodyGap &g) const {
     const auto *doc=page->document();
     const int stop=g.start+g.length;

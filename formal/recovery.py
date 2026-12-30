@@ -21,7 +21,7 @@ def stop(n, cause):
 
 
 def ingress(m):
-    wire=strip(m["wirePageDocument"][6])
+    wire=strip(m["wirePageDocument"][7])
     changes=unique(strip(n) for n in wire["inner"] if strip(n)["kind"]=="LambdaExpr")["inner"][-1]["inner"]
     receipt,record=changes[-3:-1]
     expect(init(receipt,"change"),("this.page.history.recordInput","this.page.inputRange",
@@ -93,7 +93,15 @@ def ingress(m):
     z=(arrow("z","raw"),"last")
     expect(seek["inner"][-1],("operator=","spelling",("this.markdown.mid",a,("-",z,a))))
     stop(rest,("&&",("!","literal"),("!","incomplete")))
-    return t
+    test,expand=t[16]["inner"]
+    expect(test,("&&",("&&","literal",("!","grid")),("!","incomplete")))
+    flush,check,call,span=expand["inner"]
+    expect(flush,("this.flushContent",False))
+    stop(check,("||",("||",("!",("first.isValid",)),("!",("last.isValid",))),
+         ("!=",("first.document",),("this.page.document",))))
+    expect(call,("this.expandRepair","first","last","spelling"))
+    expect(span,("=","multiple",("operator!=","first","last")))
+    return t[:16]+t[17:]
 
 
 def decode(t, reader):
@@ -232,9 +240,53 @@ def check_fold(steps):
     expect(steps[26],("operator=","prior",("move","expanded")))
 
 
+def verify_window(stmts):
+    # Growing an interpretation window must not grow the authorized
+    # source edit. Walk only adjacent physical owners on this version.
+    basis,ends,guard,reader,earlier,later,emit=stmts
+    stop(basis,("||",("!",("this.bodyBasis.operator bool",)),
+         ("!",("sameSnapshot",(arrow("this.bodyBasis","text"),),"this.markdown"))))
+    def extent(name):
+        return ("-",("+",(name+".position",),(name+".length",)),"1")
+    for decl,name,host in zip(ends["inner"],("a","z"),("first","last")):
+        checked(decl["name"]==name,"scope owner")
+        expect(decl["inner"][-1],("this.bodyOwners.lineAt",(host+".position",)))
+    left=(arrow("a","raw"),"first")
+    right=(arrow("z","raw"),"last")
+    validity=("||",("||",("||",("!",("a.operator bool",)),("!",("z.operator bool",))),
+                       arrow("a","fence")),arrow("z","fence"))
+    validity=("||",validity,("!=",(arrow("a","body"),"first"),("first.position",)))
+    validity=("||",validity,("!=",(arrow("z","body"),"last"),extent("last")))
+    actual=((("construct","QStringView","this.markdown"),"sliced"),left,("-",right,left))
+    stop(guard,("||",("||",validity,("<",right,left)),("operator!=",actual,"spelling")))
+    barrier,find,check,keep=init(reader,"neighbour")["inner"][-1]["inner"]
+    empty=("defaultValue","std::optional<Logical::BodyOwners::Line>")
+    checked(early(barrier,empty)==("||",("||",("||",("||",("!",("b.isValid",)),("==",("b.length",),"1")),
+            table("b")),("verbatim","b")),("horizontalRule","b")),"closed islands")
+    expect(init(find,"owner"),("this.bodyOwners.lineAt",("b.position",)))
+    checked(early(check,empty)==("||",("||",("||",("!",("owner.operator bool",)),arrow("owner","fence")),
+          ("!=",(arrow("owner","body"),"first"),("b.position",))),
+          ("!=",(arrow("owner","body"),"last"),extent("b"))),"exact body")
+    returned(keep,"owner")
+    for loop,name,host,dir_,out,l,r in [
+        (earlier,"earlier","first","previous","a","earlier","a"),
+        (later,"later","last","next","z","z","later")]:
+        decl,cond,block=loop["inner"]
+        peer=(host+"."+dir_,)
+        expect(init(decl,name),("operator()","neighbour",peer))
+        expect(cond,(name+".operator bool",))
+        gap,move,bind=block["inner"]
+        expect(gap["inner"][0],("!=",("+",(arrow(l,"raw"),"last"),"1"),(arrow(r,"raw"),"first")))
+        checked(gap["inner"][1]["kind"]=="BreakStmt","stop at nonadjacent owners")
+        expect(move,("operator=",host,peer))
+        expect(bind,("operator=",out,name))
+    expect(emit,("operator=","spelling",("this.markdown.mid",left,("-",right,left))))
+
+
 def extract_recovery():
     m=methods("editor/editor.h","Editor",{"restoreTableRows":2,"noteLiteralEdit":2,"leaveSourceLine":0,
-              "replaceSection":2,"repairNeighbour":2,"readRepair":3,"wirePageDocument":1})
+              "replaceSection":2,"repairNeighbour":2,"readRepair":3,"wirePageDocument":1,"expandRepair":3})
+    verify_window(m["expandRepair"])
     t=ingress(m)
     decode(t,m["readRepair"])
     install(t,m["replaceSection"])

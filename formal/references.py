@@ -44,8 +44,7 @@ def index(m):
         expect(fn,source+".contains")
         checked([i.get("value") for i in walk(lit) if i.get("kind")=="StringLiteral"]==['u"]:"'],"marker")
         expect(flags,"default")
-    expect(guard["inner"][0],("&&",("&&",("!","hasRepair"),("!",("source.contains","91","default"))),
-                              ("!",("source.contains","96","default"))))
+    expect(guard["inner"][0],("&&",("!","hasRepair"),("operator==",("construct","QStringView","source"),"body")))
     returned(guard["inner"][1],None)
     expect(init(copy,"input"),"source")
     expect(mask["inner"][0],"hasRepair")
@@ -211,7 +210,7 @@ def visibility(groups,rebase,size,blank):
 
 
 def owner(m):
-    expect(m["bind"][6],("this.references.bind","source",("blocks.any","SourceLine"),"retained"))
+    expect(m["bind"][6],("this.references.bind","source","body",("blocks.any","SourceLine"),"retained"))
     returned(unique(m["adjacent"]),("this.references.adjacent","lf","start"))
     returned(unique(m["contextual"]),("this.references.contextual","part"))
     line,hides=m["hides"]
@@ -296,7 +295,7 @@ def extract_references():
                               "FunctionDecl","definitionsOnly",definition=True)
     certifier(reader["inner"][-1]["inner"])
     index(methods("document/sourceformat.cpp","SourceFormat::References",
-                  {"bind":3,"skip":1,"contextual":1,"continuation":1,"hasPayload":1,"adjacent":2}))
+                  {"bind":4,"skip":1,"contextual":1,"continuation":1,"hasPayload":1,"adjacent":2}))
     owner(methods("editor/bodyowners.h","Logical::BodyOwners",
                   {"bindLines":5,"hides":1,"contextual":1,"bind":5,"adjacent":2}))
     closed=editor_declaration("undohistory.h","EditHistory::closedRun","FunctionDecl","closedRun",definition=True)

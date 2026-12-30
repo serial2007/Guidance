@@ -134,6 +134,29 @@ def check_coordinates(m):
 def check_rows(m):
     b=m["damaged"]
     check_tags(b)
+    expect(init(b[9],"lexical"),("shieldBlocks","input","lines"))
+    protected=m["shieldBlocks"]
+    scan=protected[-2]["inner"][-1]["inner"][-1]["inner"][-1]["inner"]
+    probe,prior,loop,dispatch,stop=scan[-5:]
+    expect(init(probe,"stop"),("rule.boundary.matchView","input",("-",("rest.data",),
+          ("input.constData",)),"default","default"))
+    expect(init(prior,"crosses"),False)
+    n=("operator[]","lines","n")
+    pos=("stop.capturedEnd","default")
+    begin,_,more,inc,cross=loop["inner"]
+    expect(init(begin,"n"),("+","i","1"))
+    expect(more,("&&",("&&",("<","n",("lines.size",)),("<",(n,"first"),pos)),("!","crosses")))
+    expect(inc,("++","n"))
+    expect(cross,("=","crosses",("||",(n,"opaque"),(n,"broken"))))
+    test,accept,reject=dispatch["inner"]
+    expect(test,("ownsStyle",("stop.hasCaptured","1"),"crosses"))
+    expect(unique(accept["inner"]),("=","covered",pos))
+    flag,mask=reject["inner"]
+    expect(flag,("=","row.broken",True))
+    expect(mask,("fill",("+",("input.begin",),"row.first"),("+",("input.begin",),"row.end"),"32"))
+    checked(stop["kind"]=="BreakStmt","one raw block owner")
+    returned(b[-1],("resolve","lines","spans"))
+    b=m["resolve"]
     external,edge,update=b[-6]["inner"][-1]["inner"]
     expect(external["inner"][0],(">=","span.last",("lines.size",)))
     checked(external["inner"][1]["kind"]=="ContinueStmt","synthetic fields have no parent edge")
@@ -189,9 +212,25 @@ def check_rows(m):
                        ("decode","line.text"),"line.text"),"face"))
 
 
+def check_sheet(boundary,attachment):
+    pattern,probe,result=boundary["close"]
+    expect(init(probe,"token"),("edge.matchView","this.source","body","default","default"))
+    returned(result,("if",("ownsStyle",("token.hasCaptured","1"),False),"token",("rect",)))
+    # Regex tokenization is external. Require a first-token query and
+    # check that the table consumes exactly the verified closing extent.
+    expect(init(attachment[10],"close"),((("construct","Markdown::StyleBoundary","source"),"close"),
+           ("+","start",("open.capturedEnd","default"))))
+    checked(early(attachment[11],"none")==("||",("!",("close.hasMatch",)),
+          ("!=",("close.capturedEnd","default"),"end")),"no borrowing another stylesheet")
+
+
 def extract_scopes():
+    attached=editor_declaration("../document/tablecss.cpp","TableCss::attached","FunctionDecl",
+                                "attached",definition=True)
+    check_sheet(methods("document/cssbalance.h","Markdown::StyleBoundary",{"close":1}),
+                attached["inner"][-1]["inner"])
     check_rows(methods("document/markdownreader.cpp","Markdown::SourceLines",
-                       {"damaged":2,"protect":2,"restore":1}))
+                       {"damaged":2,"resolve":2,"protect":2,"restore":1,"shieldBlocks":2}))
     check_coordinates({**methods("editor/editor.h","Editor",{"writeCellRange":3}),
                        **methods("editor/bodyowners.h","Logical::BodyOwners",{"cell":4})})
     css=editor_declaration("../document/cssbalance.h","Markdown::closedCss","FunctionDecl","closedCss")
@@ -257,7 +296,25 @@ def check_tags(b):
     expect(cross[-1],("spans.append",("fields","i","j")))
     expect(init(tag[2],"tag"),((("m.captured","3"),"toLower"),))
     expect(tag[3]["inner"][1]["inner"][0],("=","r.broken",True))
-    css=tag[4]["inner"][1]["inner"][-2]["inner"]
+    expect(init(b[20],"styles"),"lexical")
+    start,close,limit,loop,guard,end,flag,check,stop=tag[4]["inner"][1]["inner"]
+    expect(init(start,"start"),("+","r.first",("m.capturedEnd","default")))
+    expect(init(close,"close"),("styles.close","start"))
+    pos=("close.capturedEnd","default")
+    expect(init(limit,"crosses"),("&&","r.table",(">",pos,"r.end")))
+    begin,_,cond,advance,step=loop["inner"]
+    expect(init(begin,"n"),("+","i","1"))
+    nth=("operator[]","lines","n")
+    expect(cond,("&&",("&&",("<","n",("lines.size",)),("<",(nth,"first"),pos)),("!","crosses")))
+    expect(advance,("++","n"))
+    expect(step,("=","crosses",("||",("||",(nth,"opaque"),(nth,"table")),(nth,"broken"))))
+    expect(guard["inner"][0],("!",("ownsStyle",("close.hasMatch",),"crosses")))
+    reject,leave=guard["inner"][1]["inner"]
+    expect(reject,("=","r.broken",True))
+    checked(leave["kind"]=="ContinueStmt" and stop["kind"]=="BreakStmt","stylesheet boundary")
+    expect(end,("=","styleEnd",pos))
+    expect(flag,("=","r.stylesheet",True))
+    css=check["inner"]
     expect(css[0],("!",("closedCss",((("construct","QStringView","lexical"),"sliced"),
                  "start",("-",("close.capturedStart","default"),"start")))))
     loop=css[1]["inner"][0]["inner"]

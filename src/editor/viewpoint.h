@@ -450,7 +450,19 @@ public:
     native();
   }
   template<class Reveal> void revealCursor(Reveal native) {
-    if (prepareCaret(cursor(), true, true)) native();
+    const auto c=cursor();
+    if (!prepareCaret(c, true, true)) return;
+    if (body && !c.isNull() && c.block().length()==1) {
+      const auto stop=tableStop(c,body->cursorRect(c));
+      if (!stop.isEmpty()) {
+        const auto bounds=area().viewport()->rect();
+        const int dy=stop.top()<0 ? stop.top() : qMax(0,stop.bottom()-bounds.bottom());
+        if (dy) scrollTo(area().verticalScrollBar()->value()+dy);
+        if (stop.left()<0) scrollAcross(offset().x()+stop.left());
+        return;
+      }
+    }
+    native();
   }
   // Native input can also originate in QTextControl without going through
   // a virtual editor method. It still needs a published coordinate system.
@@ -1164,6 +1176,23 @@ public:
     if (!body || !area().viewport()->rect().contains(point)) return -1;
     return document()->documentLayout()->hitTest(point + offset(), Qt::ExactHit);
   }
+  // Qt can place the closing paragraph beside the final cell, at
+  // x=frame.width()+margin. Use the published grid for both the caret
+  // and the mouse target. An occupied paragraph owns its normal layout.
+  QRect tableStop(const QTextCursor &c, QRect native) const {
+    if (!body || native.isEmpty() || c.block().length()!=1 || c.currentTable()) return {};
+    const auto previous=c.block().previous();
+    auto *table=previous.isValid() ? QTextCursor(previous).currentTable() : nullptr;
+    if (!table || table->lastPosition()+1!=c.position()) return {};
+    const auto geometry=tableGeometry(table);
+    const auto grid=geometry.gridRect();
+    if (grid.isEmpty()) return {};
+    const auto format=displayBlockFormat(c.block());
+    const auto gap=qMax(0.,geometry.format.bottomMargin()-TableGeometry::tailHeight(document()));
+    native.moveLeft(qRound(format.leftMargin()+format.textIndent())-offset().x());
+    native.moveTop(qRound(grid.bottom()+TableGeometry::rim+gap));
+    return native;
+  }
   QRect caret(const QTextCursor &c) const {
     if (c.isNull() || c.document() != document())
       return {};
@@ -1171,6 +1200,7 @@ public:
       return {};
     if (sourceCaret) return sourceCaret(c);
     auto rect = body ? body->cursorRect(c) : source->cursorRect(c);
+    if (auto stop=tableStop(c,rect); !stop.isEmpty()) return stop;
     if (body && Markdown::verbatim(c.block()) && rect.height()>0) {
       const auto box = lineBox(c);
       if (box.number >= 0) {

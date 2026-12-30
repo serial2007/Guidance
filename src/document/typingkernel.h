@@ -34,7 +34,20 @@ constexpr bool clearsOwner(Size first, Size stop, Size count, Size rowStart, Siz
   return !complex && first<stop && stop<=count &&
          ((first==0ULL && stop==count) || (repair && first==rowStart && stop==rowEnd));
 }
+constexpr bool canLand(Size last, Size documentEnd) {
+  return last<documentEnd;
+}
+constexpr Size afterFrame(Size last, Size documentEnd) {
+  return last<documentEnd ? last+1ULL : last;
+}
+constexpr bool needsStop(bool valid, bool verbatim, bool rule) {
+  return !valid || verbatim || rule;
+}
 } // namespace TypingKernel
+static_assert(TypingKernel::canLand(9,10) && TypingKernel::afterFrame(9,10)==10 &&
+              !TypingKernel::canLand(10,10));
+static_assert(TypingKernel::needsStop(false,false,false) && TypingKernel::needsStop(true,true,false) &&
+              TypingKernel::needsStop(true,false,true) && !TypingKernel::needsStop(true,false,false));
 static_assert(TypingKernel::clearsOwner(0,4,4,0,2,false,false) &&
               TypingKernel::clearsOwner(2,4,6,2,4,true,false) &&
               !TypingKernel::clearsOwner(0,0,0,0,0,true,false) &&

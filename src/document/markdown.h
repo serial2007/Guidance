@@ -1401,12 +1401,27 @@ inline QString cjkInlineBoundaries(const QString &source) {
 
 // Protect complete physical lines before any object, style or link is
 // extracted. Ranges are in the unmodified source, never the masked input.
+struct InlineSpan;
 class SourceLines {
   QString marker;
   struct Row { QString text; bool before, after; };
   QList<Row> rows;
 public:
   struct Range { int first, end; bool cell = false; };
+
+private:
+  // One physical row or one paragraph within a field. All recognizers
+  // contribute evidence, none can consume a neighbour or publish a row.
+  struct Unit {
+    int first, end;
+    bool opaque = false, broken = false, table = false, stylesheet = false, unmatched = false;
+    qsizetype through = 0;
+    int columns = 0;
+  };
+  static QString shieldBlocks(QString &input, QVector<Unit> &lines);
+  static QList<Range> resolve(QVector<Unit> &lines, const QList<InlineSpan> &spans);
+
+public:
   static QTextBlockFormat format(bool hardBreak) {
     QTextBlockFormat result;
     result.setProperty(BlockMeta::SourceLine, true);

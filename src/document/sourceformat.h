@@ -283,7 +283,7 @@ class References final {
   QHash<int,int> gaps;
   QString definitions;
 public:
-  void bind(const QString &source, bool hasRepair, const OriginRuns *retained);
+  void bind(const QString &source, QStringView body, bool hasRepair, const OriginRuns *retained);
   int skip(int start) const { return past.value(start,start); }
   int continuation(int lf) const { return joined.value(lf,lf); }
   bool hasPayload(int first) const { return !silent.contains(first); }

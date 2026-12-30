@@ -41,6 +41,7 @@ if __package__:
     from .references import extract_references
     from .cellparagraph import extract_paragraphs
     from .tableappend import extract_append
+    from .blockexit import extract_exit
     from .history_entry import extract_history_entry
     from .source_call import extract_source_call
     from .scriptface import extract_script_face
@@ -93,6 +94,7 @@ else:
     from references import extract_references
     from cellparagraph import extract_paragraphs
     from tableappend import extract_append
+    from blockexit import extract_exit
     from history_entry import extract_history_entry
     from source_call import extract_source_call
     from scriptface import extract_script_face
@@ -260,6 +262,7 @@ def main():
             "ReferenceProgram": extract_references,
             "CellParagraphProgram": extract_paragraphs,
             "AppendProgram": extract_append,
+            "BlockExitProgram": extract_exit,
             "ContainerProgram": extract_container_scope,
             "InlineProgram": lambda: extract_inline_scope(translate_header),
             "MathKernel": lambda: translate_header(KERNEL.with_name("mathkernel.h"), "MathKernel"),

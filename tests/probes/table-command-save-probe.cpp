@@ -24,11 +24,26 @@ int run(int argc, char **argv) {
     auto *page = dynamic_cast<WritingPage *>(window.findChild<QTextEdit *>());
     auto *source = window.findChild<QMarkdownTextEdit *>();
     if (!editor || !page || !source) qFatal("table commands: widgets");
+    // Resolve the actual displayed cells. The frame rectangle also
+    // includes both page margins and is not the visible table border.
+    const auto checkColumn=[&](QTextTable *grid) {
+      const auto geometry=page->viewpoint().tableGeometry(grid);
+      const auto border=geometry.gridRect();
+      const int vp=page->viewport()->width();
+      const int margin=qMax(23,(vp-560)/2);
+      if (border.isEmpty() || border.left()<margin-1 || border.right()>vp-margin+1)
+        qFatal("default grid outside column: left %g right %g view %d side %d",border.left(),border.right(),vp,margin);
+      const auto stop=page->cursorRect(QTextCursor(page->document()->findBlock(grid->lastPosition()+1)));
+      if (!page->viewport()->rect().contains(stop.center()) ||
+          stop.top()<=border.bottom() || qAbs(stop.left()-margin)>1)
+        qFatal("table stop outside column: x %d y %d bottom %g",stop.left(),stop.top(),border.bottom());
+    };
     bool lost = false;
     for (const auto &initial : QStringList{"---", "\n\n---\n\n","before\n\n---\n\nafter",
                                           "before\n\n---\n\n", "after\n\n---", ""}) {
       for (const bool saveEmpty : {false,true}) {
         editor->loadFile(initial, {});
+        if (initial.isEmpty()) page->setSideLayout(560,23);
         page->setFocus();
         app.processEvents();
         auto rule = page->document()->begin();
@@ -44,6 +59,13 @@ int run(int argc, char **argv) {
         app.processEvents();
         auto *grid=Markdown::tables(page->document()).value(0);
         if (!grid || grid->rows()!=3 || grid->columns()!=3) qFatal("empty 3x3 table missing");
+        if (initial.isEmpty()) {
+          checkColumn(grid);
+          QTest::keyClick(page,Qt::Key_Return,Qt::ControlModifier);
+          app.processEvents();
+          checkColumn(grid);
+          page->setSideLayout(0,16);
+        }
         if (saveEmpty) editor->flushContent();
         page->setTextCursor(grid->cellAt(1,0).firstCursorPosition());
         QTest::keyClicks(page,"ds");

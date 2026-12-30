@@ -1,8 +1,28 @@
 #pragma once
 #include "document/scopekernel.h"
+#include <QRegularExpression>
 #include <QString>
 
 namespace Markdown {
+// Never search past a second stylesheet opener for a matching end.
+// All readers use offsets in the unmodified input. The caller can also
+// impose a stricter bound, e.g. the end of an individual cell.
+class StyleBoundary final {
+  QStringView source;
+public:
+  explicit StyleBoundary(QStringView text) : source(text) {}
+
+  QRegularExpressionMatch close(qsizetype body) const {
+    // Strings and comments can contain examples of a literal start tag.
+    // A line with a fence or grid cannot be part of the stylesheet.
+    static const QRegularExpression edge(
+        R"rx((</style\s*>)|<style(?=[\s/>]|$)|^[ \t]*(?:\x60{3,}|~{3,}|\|)|(?:/\*(?s:.*?)\*/|"(?:\\.|[^\n"\\])*"|'(?:\\.|[^\n'\\])*')(*SKIP)(*F))rx",
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::MultilineOption);
+    const auto token=edge.matchView(source,body);
+    return ScopeKernel::ownsStyle(token.hasCaptured(1),false) ? token : QRegularExpressionMatch{};
+  }
+};
+
 // CSS escapes, strings and comments make their contents opaque to bracket
 // matching. Check the physical spelling only, without resolving properties.
 inline bool closedCss(QStringView value) {

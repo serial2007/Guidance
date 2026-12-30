@@ -1,4 +1,5 @@
 #pragma once
+#include "document/cssbalance.h"
 #include "document/inlinekernel.h"
 #include "document/sourceformat.h"
 #include <QBitArray>
@@ -322,14 +323,14 @@ public:
     if (!text.contains(u'<') || (!text.contains(u'$') && !text.contains(u'\\'))) return text;
     static const QRegularExpression elements(
         R"rx(<!--(?s:.*?)-->|<([a-zA-Z][\w:-]*)(?=[\s/>])(?:[^<>"']++|"[^"]*"|'[^']*')*+>)rx");
-    static const QRegularExpression endStyle(R"(</style\s*>)",QRegularExpression::CaseInsensitiveOption);
     const auto original=text;
+    const StyleBoundary styles(original);
     qsizetype stop=0;
     for (const auto &tag:elements.globalMatch(original)) {
       if (tag.capturedStart()<stop) continue;
       stop=tag.capturedEnd();
       if (tag.capturedView(1).compare(u"style",Qt::CaseInsensitive)==0) {
-        const auto close=endStyle.match(original,stop);
+        const auto close=styles.close(stop);
         if (close.hasMatch()) stop=close.capturedEnd();
       }
       for (qsizetype i=tag.capturedStart();i<stop;++i)

@@ -1,4 +1,5 @@
 #include "document/tablecss.h"
+#include "document/cssbalance.h"
 #include "document/markdown.h"
 
 namespace TableCss {
@@ -100,6 +101,8 @@ Attachment attached(const QString &source, int table) {
   const auto text = source.mid(start, end-start-8);
   const auto open = tag.match(text);
   if (!open.hasMatch()) return none;
+  const auto close=Markdown::StyleBoundary(source).close(start+open.capturedEnd());
+  if (!close.hasMatch() || close.capturedEnd()!=end) return none;
   auto css = text.mid(open.capturedEnd()).trimmed();
   if (open.hasCaptured(1))
     css.replace("#" + open.captured(1) + " + table", "table");

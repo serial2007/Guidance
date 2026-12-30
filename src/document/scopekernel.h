@@ -35,6 +35,12 @@ constexpr bool cssEnd(Size unit) {
 constexpr bool quoted(Size unit) {
   return unit == 39ULL || unit == 34ULL;
 }
+// A new owner cuts an incomplete stylesheet. Only the next structural
+// token may close it, so an opener can never borrow a later pair.
+constexpr bool ownsStyle(bool hasEnd, bool crossesOwner) {
+  return hasEnd && !crossesOwner;
+}
+static_assert(ownsStyle(true,false) && !ownsStyle(true,true) && !ownsStyle(false,false));
 constexpr bool closesTag(bool open, bool same, bool ending) {
   return ending && open && same;
 }

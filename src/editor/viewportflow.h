@@ -9,6 +9,7 @@
 #include <QPainter>
 #include <QTextList>
 #include <memory>
+#include <numeric>
 #include <functional>
 
 namespace Rendering {
@@ -66,6 +67,40 @@ struct ListGutter {
 // Geometry is a snapshot of the published table, including its fitted margins.
 // Never combine source margins with projected rows when resolving a drag.
 struct TableGeometry {
+  // The two collapsed outer borders occupy space outside the tracks.
+  // The page column is shared by native layout, projected leaves, hit
+  // testing and the empty paragraph supplied by the closing frame.
+  static constexpr int rim = 4;
+  static constexpr int trackBudget(int viewport, int side, int count) {
+    return qMax(count, viewport - side - side - rim);
+  }
+  // Partition one integer budget. In particular a newly created table
+  // must not start life with each percentage relative to the canvas
+  // (which includes both page margins and possible horizontal overflow).
+  static void distribute(QList<int> &weights,qint64 total,int target,int minimum) {
+    const int cols=weights.size();
+    target=qMax(minimum*cols,target);
+    for (int i=0; i<cols; ++i) {
+      const int weight=weights[i];
+      const int share=qRound(double(target)*weight/total);
+      weights[i]=qBound(minimum,share,target-minimum*(cols-i-1));
+      total-=weight;
+      target-=weights[i];
+    }
+  }
+  static int tailHeight(const QTextDocument *doc) {
+    return QFontMetrics(doc->defaultFont()).height()+3;
+  }
+  QRectF gridRect() const {
+    if (frame.isEmpty()) return {};
+    const qreal left=firstCell.hasProperty(QTextFormat::TableCellLeftPadding)
+        ? firstCell.leftPadding() : format.cellPadding();
+    const qreal top=firstCell.hasProperty(QTextFormat::TableCellTopPadding)
+        ? firstCell.topPadding() : format.cellPadding();
+    return {frame.x()-left-1.5,frame.y()-top-1.5,
+            qreal(std::accumulate(columns.cbegin(),columns.cend(),0)),
+            frame.height()-rim-format.topMargin()-format.bottomMargin()};
+  }
   static qreal cellWidth(const QTextTableCell &cell, const QList<int> &widths, qreal padding, qreal fallback) {
     int width = 0;
     for (int i = 0; i < cell.columnSpan(); ++i)

@@ -1925,7 +1925,7 @@ public:
     Rendering::placeCursor(page, target);
   }
 
-  void table(bool pure = false) {
+  void table(bool pure, const std::function<void(QTextTable *)> &placeNew) {
     auto cursor = page->textCursor();
     if (Markdown::code(cursor.block()))
       return;
@@ -1968,7 +1968,8 @@ public:
                               QMessageBox::No) != QMessageBox::Yes)
       return;
     cursor.beginEditBlock();
-    if (!table)
+    const bool creating=!table;
+    if (creating)
       table = cursor.insertTable(rows->value(), columns->value());
     else
       table->resize(rows->value(), columns->value());
@@ -1994,6 +1995,7 @@ public:
       table->setFormat(f);
     }
     Markdown::layoutTable(table, widths, padding->value());
+    if (creating && !width->value()) placeNew(table);
     cursor.endEditBlock();
     Rendering::placeCursor(page, table->cellAt(0, 0).firstCursorPosition());
     page->setFocus();

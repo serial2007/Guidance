@@ -283,6 +283,8 @@ public:
            references.skip(line->raw.first)==line->raw.last+1;
   }
   int terminal() const { return terminalPoint; }
+  // Projecting the caret after a final fence moves no existing owner.
+  void setTerminal(int sourceEnd) { terminalPoint=sourceEnd; }
   int opening(const QTextBlock &block) const {
     const auto format = block.blockFormat();
     const auto group = format.property(BlockMeta::FenceOwner).toULongLong();
@@ -314,7 +316,7 @@ public:
     frames.clear();
     pairedMarkers.clear();
     extendedMarkers.clear();
-    references.bind(source,blocks.any(Summary::SourceLine),retained);
+    references.bind(source,body,blocks.any(Summary::SourceLine),retained);
     frameEdges.clear();
     items.clear();
     index = {};
@@ -399,6 +401,12 @@ public:
     const auto grid = index.tables.at(number);
     if (grid.columns != table.columns() || grid.rows != table.rows()) return {};
     return Grid{number, index.starts.at(grid.first)};
+  }
+  int frameEnd(int original, const QTextTable &table) const {
+    const auto bound=frame(original,table);
+    if (!bound) return -1;
+    const auto grid=index.tables.at(bound->ordinal);
+    return index.starts.at(grid.first+grid.rows+1)-1;
   }
   std::optional<Slice> item(int end) const {
     const int n = items.value(end, -1);

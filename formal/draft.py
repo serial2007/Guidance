@@ -100,7 +100,7 @@ def editor(m):
     lock, notify = m["setReadOnly"][6]["inner"]
     expect(lock, "this.formulaPanel")
     expect(notify, ("this.formulaPanel.setLocked", "on"))
-    wire = strip(m["wirePageDocument"][6])
+    wire = strip(m["wirePageDocument"][7])
     callback = unique(strip(n) for n in wire["inner"] if strip(n)["kind"]=="LambdaExpr")
     gate, notify = callback["inner"][-1]["inner"][8]["inner"]
     expect(gate, ("&&", "this.formulaPanel", ("!", "this.page.history.automatic")))

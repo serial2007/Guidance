@@ -33,13 +33,15 @@ static bool definitionsOnly(QStringView candidate) {
   return md_parse(bytes.constData(),MD_SIZE(bytes.size()),&parser,nullptr)==0;
 }
 
-void References::bind(const QString &source, bool hasRepair, const OriginRuns *retained) {
+void References::bind(const QString &source, QStringView body, bool hasRepair, const OriginRuns *retained) {
   past.clear();
   gaps.clear();
   const auto before=std::exchange(joined,{});
   const auto empty=std::exchange(silent,{});
   definitions.clear();
-  if (!hasRepair && !source.contains(u'[') && !source.contains(u'`')) return;
+  // Continuations and zero-glyph owners occur in every syntax family.
+  // Only a literal, unmodified projection can skip the ownership pass.
+  if (!hasRepair && QStringView(source)==body) return;
   // An E row separates parser paragraphs. Without that boundary MD4C
   // may read a following declaration as ordinary continuation text.
   // Keep physical positions in the original coordinate space.
