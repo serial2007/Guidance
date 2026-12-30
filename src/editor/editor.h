@@ -3670,13 +3670,17 @@ private:
   // A completed definition disappears. Its clients may be on either
   // side of it. Reinterpret only candidate rows, taking the spelling
   // from the bound source, never from the currently visible glyphs.
-  void installDefinition(const QTextBlock &definition) {
+  void installDefinition(const QTextBlock &definition,const QTextBlock &final) {
     auto *doc=page->document();
     const int def=definition.blockNumber();
+    const int declared=final.blockNumber()+1-def;
     QVector<SectionReplacement> updates;
-    QVector<int> rows;
+    QVector<UndoHistory::ProjectionSpan> rows;
+    int seen=-1;
     blockSummary.visitReferenceCandidates(doc,[&](const QTextBlock &b) {
-      if (b==definition || Markdown::code(b)) return;
+      if (b.blockNumber()<=seen || (b.blockNumber()>=def && b.blockNumber()<def+declared) ||
+          Markdown::code(b)) return;
+      auto start=b, stop=b;
       auto *table=QTextCursor(b).currentTable();
       Logical::BodyOwners::Slice range;
       if (table) {
@@ -3685,41 +3689,74 @@ private:
         if (!field || field->body.first!=b.position() || field->body.last!=b.position()+b.length()-1) return;
         range=field->raw;
       } else {
-        const auto line=bodyOwners.lineAt(b.position());
-        if (!line || line->fence || line->body.first!=b.position() || line->body.last!=b.position()+b.length()-1)
-          return;
-        range=line->raw;
+        auto bound=[&](const QTextBlock &row)->std::optional<Logical::BodyOwners::Slice> {
+          if (!row.isValid() || QTextCursor(row).currentTable() || Markdown::code(row) ||
+              (row.blockNumber()>=def && row.blockNumber()<def+declared)) return {};
+          const auto line=bodyOwners.lineAt(row.position());
+          if (!line || line->fence || line->body.first!=row.position() ||
+              line->body.last!=row.position()+row.length()-1) return {};
+          return line->raw;
+        };
+        auto own=bound(b);
+        if (!own) return;
+        range=*own;
+        while (auto left=bound(start.previous())) {
+          if (left->last+1!=range.first) break;
+          start=start.previous();
+          range.first=left->first;
+        }
+        while (auto right=bound(stop.next())) {
+          if (range.last+1!=right->first) break;
+          stop=stop.next();
+          range.last=right->last;
+        }
+        seen=stop.blockNumber();
       }
       const auto source=QStringView(markdown).sliced(range.first,range.last-range.first);
       if (!source.contains(u'[')) return;
-      auto next=readRepair(b,source.toString(),table!=nullptr);
-      if (!next || next->blockCount()!=1 || Markdown::sourceLine(next->begin())) return;
+      auto next=readRepair(start,source.toString(),table!=nullptr);
+      const int count=stop.blockNumber()+1-start.blockNumber();
+      if (!next || (count==1 && Markdown::sourceLine(next->begin()))) return;
       const auto fresh=next->begin();
-      if (!Markdown::sourceLine(b) && fresh.text()==b.text() && sameInlineContent(b,fresh)) return;
-      if (!Markdown::sourceLine(b)) QTextCursor(fresh).setBlockFormat(b.blockFormat());
-      rows.append(b.blockNumber());
-      updates.append({b.blockNumber(),b.blockNumber(),std::move(next),{}});
+      if (count==next->blockCount()) {
+        bool same=true;
+        auto newBlock=fresh;
+        for (auto old=start;old.isValid();old=old.next(),newBlock=newBlock.next()) {
+          if (!Markdown::sourceLine(old) && !Markdown::sourceLine(newBlock))
+            QTextCursor(newBlock).setBlockFormat(old.blockFormat());
+          if (Markdown::sourceLine(old)!=Markdown::sourceLine(newBlock) || old.text()!=newBlock.text() ||
+              !sameInlineContent(old,newBlock)) same=false;
+          if (old==stop) break;
+        }
+        if (same) return;
+      }
+      rows.append({start.blockNumber(),count,next->blockCount()});
+      updates.append({start.blockNumber(),stop.blockNumber(),std::move(next),{}});
     });
     // A real neighbour supplies the one paragraph that survives removal.
     // Never consume a table frame marker or the root's mandatory block.
-    const auto prior=definition.previous(), following=definition.next();
+    const auto prior=definition.previous(), following=final.next();
     const bool left=prior.isValid() && !QTextCursor(prior).currentTable();
     const bool right=!left && following.isValid() && !QTextCursor(following).currentTable();
-    const int start=def-int(left), count=1+int(left || right);
-    page->history.foldProjection(start,count,1,EditHistory::closedRun(doc->findBlockByNumber(start),count));
-    page->history.foldDependents(rows);
+    int shift=0;
+    for (const auto &dep : std::as_const(rows))
+      if (dep.first<def) shift+=dep.after-dep.before;
+    page->history.foldDefinition(def-int(left),declared+int(left || right),rows);
     auto visible=bodyBaseline.visible.text;
     for (auto it=updates.crbegin(); it!=updates.crend(); ++it) {
       const auto block=doc->findBlockByNumber(it->start);
-      const int at=block.position(), removed=block.length()-1;
-      replaceSection(*it,false);
+      const auto tail=doc->findBlockByNumber(it->last);
+      const int at=block.position(), removed=tail.position()+tail.length()-1-at;
+      if (!page->history.projectClosed(it->start,it->last+1-it->start,it->document.get()))
+        replaceSection(*it,false);
       visible.replace(at,removed,it->text());
       page->codeScroll.fences.change(doc,at,it->document->characterCount()-1);
     }
-    const auto current=doc->findBlockByNumber(def);
+    const auto current=doc->findBlockByNumber(def+shift);
+    const auto end=doc->findBlockByNumber(def+shift+declared-1);
     const int at=current.position()-int(left);
-    const int stop=current.position()+current.length()-1+int(right);
-    const auto retained=left ? current.previous() : current.next();
+    const int stop=end.position()+end.length()-1+int(right);
+    const auto retained=left ? current.previous() : end.next();
     const auto format=left || right ? retained.blockFormat() : Markdown::standardParagraphFormat(doc);
     const auto marker=left || right ? retained.charFormat() : QTextCharFormat();
     QTextCursor remove(doc);
@@ -3822,8 +3859,21 @@ private:
       QScopedValueRollback<bool> guard(loading, true);
       QScopedValueRollback<bool> automatic(page->history.automatic, true);
       const auto keep = keepTextView(page);
-      if (literal && !grid && !multiple && bodyOwners.hides(first))
-        return installDefinition(first);
+      if (literal && !grid && bodyOwners.hides(first)) {
+        auto end=first;
+        while (end!=last && bodyOwners.hides(end.next())) end=end.next();
+        // A trailing paragraph break in a paste belongs to the next
+        // editable paragraph. A source-less E row cannot own it.
+        for (auto row=end; row!=last; ) {
+          row=row.next();
+          if (row.length()==1 && Markdown::sourceLine(row)) {
+            QTextCursor c(row);
+            c.setBlockFormat(Markdown::standardParagraphFormat(page->document()));
+            c.setBlockCharFormat(QTextCharFormat{});
+          }
+        }
+        return installDefinition(first,end);
+      }
       const int row = first.blockNumber(), at = first.position();
       const int removed = last.position()+last.length()-1-at;
       const SectionReplacement part{row,last.blockNumber(),parsed,{}};

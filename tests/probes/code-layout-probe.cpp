@@ -183,6 +183,45 @@ static void referenceRepair(QApplication &app, Editor *ed, WritingPage *page,
     load(expected);
     check(page->document()->toRawText()==display,"multi-paragraph repair changed on reopen");
   }
+  // A previously resolved label consumes one displayed row. The broken
+  // client still occupies all its source rows, until its definition is
+  // committed and the caret leaves. Do not zip the two coordinate spaces.
+  for (bool before : {false,true}) for (int width : {2,3,9,36}) {
+    QStringList parts;
+    for (int i=0;i<width;++i) parts.append("word");
+    const auto group="["+parts.join("\n")+"][id]";
+    const auto clients="[prior\nref][old]\n\n"+group+
+            "\n\n[old]: old.md\n\n| A | B |\n|---|---|\n| [text][id] | **peer** |";
+    const auto fixture=[&](const QString &def) {
+      return QString("BEGIN\n\n")+(before ? def+"\n\n" : "")+clients+"\n\n"+
+             (before ? "" : def+"\n\n")+"SENTINEL";
+    };
+    const QString suffix=width==2 ? "\n  target.md" : " target.md";
+    const auto original=fixture("[id]:"), expected=fixture("[id]:"+suffix);
+    auto resolved=[&] {
+      auto *doc=page->document();
+      const auto link=doc->find(parts.join(' ')), cell=doc->find("text");
+      check(!link.isNull() && link.charFormat().anchorHref()=="target.md" &&
+            doc->find("prior ref").charFormat().anchorHref()=="old.md" &&
+            !cell.isNull() && cell.currentTable() && cell.charFormat().anchorHref()=="target.md",
+            "reproject a whole label and its table peer using the same declaration");
+      return doc->toRawText();
+    };
+    load(original);
+    const auto initial=page->document()->toRawText();
+    const auto def=page->document()->find("[id]:");
+    check(!def.isNull() && Markdown::sourceLine(def.block()),"missing multiline definition E");
+    complete(def.block(),width==2 ? Input::Paste : width==3 ? Input::Commit : Input::Key,suffix);
+    leave();
+    const auto visible=resolved();
+    check(ed->currentMarkdown()==expected,"source drift around a multiline reference");
+    check(ed->stepHistory(false) && ed->currentMarkdown()==original && page->document()->toRawText()==initial,
+          "undo a collapsed label, dependent cell and definition in one operation");
+    check(ed->stepHistory(true) && ed->currentMarkdown()==expected && resolved()==visible,
+          "redo did not restore the complete multiline group");
+    load(expected);
+    check(resolved()==visible,"multiline group changed on reopen");
+  }
   page->document()->setBaseUrl(base);
 }
 

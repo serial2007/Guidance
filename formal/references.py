@@ -30,8 +30,9 @@ def certifier(body):
 
 
 def index(m):
-    clear,empty,guard,copy,mask,data,seen,rows,pos,loop=m["bind"]
+    clear,forget,empty,guard,copy,mask,data,seen,rows,continuations,pos,loop,origin,edges=m["bind"]
     expect(clear,("this.past.clear",))
+    expect(forget,("this.joined.clear",))
     expect(empty,("this.definitions.clear",))
     def no_marker(n,source):
         n=strip(n)
@@ -40,7 +41,8 @@ def index(m):
         expect(fn,source+".contains")
         checked([i.get("value") for i in walk(lit) if i.get("kind")=="StringLiteral"]==['u"]:"'],"marker")
         expect(flags,"default")
-    no_marker(guard["inner"][0],"source")
+    expect(guard["inner"][0],("&&",("!",("source.contains","91","default")),
+                              ("!",("source.contains","96","default"))))
     returned(guard["inner"][1],None)
     expect(init(copy,"input"),"source")
     expect(mask["inner"][0],"hasRepair")
@@ -53,6 +55,7 @@ def index(m):
     expect(init(data,"bytes"),("input.toUtf8",))
     checked(list(map(expr,init(seen,"observed")["inner"]))==["bytes","default"],"same spelling")
     expect(init(rows,"rows"),("input.split","10","default","default"))
+    expect(init(continuations,"continued"),("observed.continuations","rows"))
     expect(init(pos,"pos"),"0")
     expect(init(loop["inner"][0],"i"),"0")
     more=("<","i",("rows.size",))
@@ -90,6 +93,30 @@ def index(m):
     expect(dest,"this.definitions")
     checked([n["value"] for n in walk(separator) if n.get("kind")=="StringLiteral"]==['u"\\n\\n"'],"separator")
     returned(unique(m["skip"]),("this.past.value","start","start"))
+    checked([(x["name"],expr(x["inner"][0])) for x in origin["inner"]]==
+            [("start","0"),("head",("-","1"))],"no pending group")
+    initial,_,limit,advance,body=edges["inner"]
+    nxt=("+","i","1")
+    expect(init(initial,"i"),"0")
+    expect(limit,("<",nxt,("rows.size",)))
+    expect(advance,("++","i"))
+    def size(i):
+        return ("construct","int",((("rows.at",i),"size"),))
+    def blank(i):
+        return ((((("rows.at",i),"trimmed"),),"isEmpty"),)
+    lf,decision,move=body["inner"]
+    expect(init(lf,"lf"),("+","start",size("i")))
+    join,yes,no=decision["inner"]
+    fields=("&&",("&&",("continued.testBit","i"),("!",("this.past.contains","start"))),
+                   ("!",("this.past.contains",("+","lf","1"))))
+    expect(join,("&&",("&&",fields,("!",blank("i"))),("!",blank(nxt))))
+    fresh,publish=yes["inner"]
+    expect(fresh["inner"][0],("<","head","0"))
+    expect(fresh["inner"][1],("=","head","lf"))
+    expect(publish,("this.joined.insert","head",("+",("+","lf","1"),size(nxt))))
+    expect(no,("=","head",("-","1")))
+    expect(move,("=","start",("+","lf","1")))
+    returned(unique(m["continuation"]),("this.joined.value","lf","lf"))
     guard,add=m["contextual"]
     checked(early(guard,"part")==("||",("this.definitions.isEmpty",),("!",("part.contains","91","default"))),
             "context for clients only")
@@ -128,6 +155,16 @@ def owner(m):
                  ("operator==",("input.sliced","start",("-",("-","past","start"),"1")),("b.text",))),
             "only the exact held E row owns a visible interval")
     checked(resume["kind"]=="ContinueStmt","hidden row consumed a display rank")
+    handle,body=scan[5]["inner"][-1]["inner"][-2]["inner"]
+    boundary=arrow("left","last")
+    expect(handle,("&&",("&&",("!","delimiter"),("!","display")),
+              ("||",("!","document"),("!",("sourceLine",("document.findBlock",arrow("right","first")))))))
+    get,accept=body["inner"]
+    expect(init(get,"end"),("this.references.continuation",boundary))
+    expect(accept["inner"][0],("&&",(">","end",boundary),("<=","end",("raw.size",))))
+    extend,advance=accept["inner"][1]["inner"]
+    expect(extend,("=",boundary,"end"))
+    expect(advance,("=","x",("+","end","1")))
 
 
 def payload_guard(body):
@@ -151,7 +188,8 @@ def extract_references():
     reader=editor_declaration("../document/sourceformat.cpp","SourceFormat::definitionsOnly",
                               "FunctionDecl","definitionsOnly",definition=True)
     certifier(reader["inner"][-1]["inner"])
-    index(methods("document/sourceformat.cpp","SourceFormat::References",{"bind":2,"skip":1,"contextual":1}))
+    index(methods("document/sourceformat.cpp","SourceFormat::References",
+                  {"bind":2,"skip":1,"contextual":1,"continuation":1}))
     owner(methods("editor/bodyowners.h","Logical::BodyOwners",
                   {"bindLines":5,"hides":1,"contextual":1,"bind":4}))
     closed=editor_declaration("undohistory.h","EditHistory::closedRun","FunctionDecl","closedRun",definition=True)
@@ -199,6 +237,30 @@ Definition keepHeld sourceLine positionOK lengthOK equalText :=
   andb (andb (andb sourceLine positionOK) lengthOK) equalText.
 Definition visiblePart held (line:Text) := if held : bool then [line] else [].
 Definition fieldBit (n i:nat) := n+1+2*i.
+(* The LF key is absolute. Walk the parser ends once, extending only
+   the head of each connected component even before it is projected. *)
+Record Edge := edge { nextRow:Text; consecutive:bool; hiddenLeft:bool;
+                      hiddenRight:bool; blankLeft:bool; blankRight:bool }.
+Definition connects e :=
+  andb (andb (andb (andb (consecutive e) (negb (hiddenLeft e)))
+                         (negb (hiddenRight e))) (negb (blankLeft e))) (negb (blankRight e)).
+Definition put (m:nat->nat) head stop point :=
+  if Nat.eqb point head then stop else m point.
+Fixpoint link (m:nat->nat) (head:option nat) lf edges :=
+  match edges with
+  | []=>m
+  | e::more=>
+     let stop:=lf+1+length (nextRow e) in
+     if connects e then
+       let first:=match head with None=>lf | Some k=>k end in
+       link (put m first stop) (Some first) stop more
+     else link m None stop more
+  end.
+Definition extend (m:nat->nat) limit lf (fence math held:bool) :=
+  if andb (andb (negb fence) (negb math)) (negb held) then
+    let stop:=m lf in
+    if andb (Nat.ltb lf stop) (Nat.leb stop limit) then stop else lf
+  else lf.
 Definition maskRow (s:Text) := map (fun _=>32) s.
 Definition receiptEnd (receipt:option (nat*nat*nat*nat)) :=
   match receipt with Some (a,_,count,_)=>Some (a+count) | None=>None end.

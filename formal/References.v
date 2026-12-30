@@ -200,7 +200,7 @@ Print Assumptions inline_payload.
    bracket from the source slice. This links the scheduled rank to the
    very same ordered reference context as an ordinary fresh parse. *)
 Require Import RefHistory RefProjectionProgram RefProjection.
-Theorem scheduled_context source pre c post names runs id :
+Theorem scheduled_context_single source pre c post names runs id :
   let schedule:=gather source 0 0 (pre++c::post) in
   member (length pre) (map index schedule) ->
   let field:=sourceField source c in
@@ -215,5 +215,29 @@ Proof.
   unfold field. rewrite S. split.
   - exact (proj1 (reparse_client names runs l r id)).
   - split;[exact (proj2 (reparse_client names runs l r id))|now repeat split].
+Qed.
+Print Assumptions scheduled_context_single.
+(* The rank used in the real call is a physical start and the read
+   covers the entire interval, including internal line breaks. A broken
+   leading line can coexist with a repaired later line in the same group. *)
+Theorem scheduled_context source pre c post names runs id :
+  let jobs:=schedule source 0 0 (pre++c::post) in
+  member (rowsBefore pre) (map (fun j=>RefHistoryProgram.left (area j)) jobs) ->
+  let field:=spelling source c in
+  contextual runs field=flat_map emitRun (catalog runs)++field /\
+  firstKey id (flat_map names (catalog runs))=firstKey id (full names runs) /\
+  wasRead c=true /\ 0<parsedWidth c /\
+  (priorWidth c=1 -> errorRow (newHead c)=false) /\
+  length (drawn source c)=parsedWidth c.
+Proof.
+  intros jobs H field.
+  pose proof (proj1 (starts_at source pre c post 0 0) H) as V.
+  destruct (group_admitted source c V) as
+    [_ [_ [_ [_ [_ [_ [_ [_ [[l [r S]] [D B]]]]]]]]]].
+  unfold field. rewrite S. split.
+  - exact (proj1 (reparse_client names runs l r id)).
+  - split;[exact (proj2 (reparse_client names runs l r id))|].
+    split;[exact D|]. split;[apply le_n_S,le_0_n|]. split;[exact B|].
+    unfold drawn. rewrite V. apply changed_height.
 Qed.
 Print Assumptions scheduled_context.

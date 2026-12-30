@@ -1566,34 +1566,61 @@ public:
     prior = std::move(expanded);
     prior.projectionWidth = count;
   }
+  // A closed reference group may become a list. QTextDocumentFragment
+  // inserts an extra paragraph before an initial list, so install the
+  // same exact block sequence used by undo and redo.
+  bool projectClosed(int first,int count,QTextDocument *next) {
+    if (!EditHistory::closedRun(next->begin(),next->blockCount()) ||
+        !EditHistory::closedRun(doc->findBlockByNumber(first),count)) return false;
+    auto part=State::capture(next,0,0,0,next->blockCount(),count,true);
+    part.block=first;
+    part.restore(doc);
+    return true;
+  }
+  // The original input notification can cover the first paragraph of a
+  // dependent. Expand only overlapping spans, never the gaps between them.
+  void foldDefinition(int first, int count, const QVector<ProjectionSpan> &rows) {
+    if (!doc || past.isEmpty() || restoring) return;
+    const auto &prior=past.last();
+    if (prior.block<0) return;
+    int start=qMin(first,prior.block), stop=qMax(first+count,prior.block+prior.replaceCount);
+    int growth=0;
+    for (const auto &row : rows) {
+      if (row.first>=stop || row.first+row.before<=start) continue;
+      start=qMin(start,row.first);
+      stop=qMax(stop,row.first+row.before);
+      growth+=row.after-row.before;
+    }
+    foldProjection(start,stop-start,1+growth+(stop-start-count),
+                   EditHistory::closedRun(doc->findBlockByNumber(start),stop-start));
+    foldDependents(rows);
+  }
   // Call directly after foldProjection, before replacing any live block.
-  // Each extra reference changes one paragraph into one paragraph. Merge
-  // in source order without capturing any of the intervening document.
-  void foldDependents(const QVector<int> &rows) {
+  // Capture nonoverlapping reference groups. An inline label can join
+  // multiple physical rows without touching the intervening document.
+  void foldDependents(const QVector<ProjectionSpan> &rows) {
     if (rows.isEmpty() || !doc || past.isEmpty() || restoring) return;
     auto &prior=past.last();
     if (prior.block<0 || prior.geometry || prior.version || prior.reload) return;
-    auto sorted=rows;
-    std::sort(sorted.begin(),sorted.end());
-    auto at=sorted.cbegin();
-    const auto last=std::unique(sorted.begin(),sorted.end());
+    auto at=rows.cbegin();
+    const auto last=rows.cend();
     auto parts=std::make_shared<std::vector<State>>();
     const auto existing=prior.siblings ? prior.siblings->size() : 0;
-    parts->reserve(existing+1+sorted.size());
+    parts->reserve(existing+1+rows.size());
     int shift=0;
     auto before=[&](int limit) {
-      while (at!=last && *at<limit) {
-        const int live=*at++;
-        if (live<0) continue;
-        auto extra=State::capture(doc,live,0,0);
-        extra.block=live-shift;
+      while (at!=last && at->first<limit) {
+        const auto span=*at++;
+        auto extra=State::capture(doc,span.first,0,0,span.before,span.after,
+            EditHistory::closedRun(doc->findBlockByNumber(span.first),span.before));
+        extra.block=span.first-shift;
         parts->push_back(std::move(extra));
       }
     };
     auto covered=[&](const State &part) {
       const int width=part.projectionWidth ? part.projectionWidth : part.replaceCount;
       const int stop=part.block+shift+width;
-      while (at!=last && *at<stop) ++at;
+      while (at!=last && at->first<stop) ++at;
       shift=stop-(part.block+part.count);
     };
     before(prior.block);

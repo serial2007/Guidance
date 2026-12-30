@@ -150,8 +150,22 @@ def install(t,part):
     for stmt,name,obj in [(22,"guard","this.loading"),(23,"automatic","this.page.history.automatic")]:
         checked(list(map(expr,init(t[stmt],name)["inner"]))==[obj,True],"only update the projection")
     expect(init(t[24],"keep"),("keepTextView","this.page"))
-    checked(early(t[25],("this.installDefinition","first"))==("&&",("&&",("&&","literal",("!","grid")),
-                ("!","multiple")),("this.bodyOwners.hides","first")),"sole hidden declaration")
+    hidden,branch=t[25]["inner"]
+    expect(hidden,("&&",("&&","literal",("!","grid")),("this.bodyOwners.hides","first")))
+    end,loop,release,project=branch["inner"]
+    expect(init(end,"end"),"first")
+    expect(loop["inner"][0],("&&",("operator!=","end","last"),("this.bodyOwners.hides",("end.next",))))
+    expect(loop["inner"][1],("operator=","end",("end.next",)))
+    expect(init(release["inner"][0],"row"),"end")
+    expect(release["inner"][2],("operator!=","row","last"))
+    advance,reset=release["inner"][-1]["inner"]
+    expect(advance,("operator=","row",("row.next",)))
+    expect(reset["inner"][0],("&&",("==",("row.length",),"1"),("sourceLine","row")))
+    cursor,style,face=reset["inner"][1]["inner"]
+    expect(init(cursor,"c"),"row")
+    expect(style,("c.setBlockFormat",("standardParagraphFormat",("this.page.document",))))
+    expect(face,("c.setBlockCharFormat",("rect",)))
+    returned(project,("this.installDefinition","first","end"))
     checked([(x["name"],expr(x["inner"][0])) for x in t[26]["inner"]]==
           [("row",("first.blockNumber",)),("at",("first.position",))],"begin on the first physical row")
     expect(init(t[27],"removed"),("-",("-",("+",("last.position",),("last.length",)),"1"),"at"))

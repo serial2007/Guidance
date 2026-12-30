@@ -35,8 +35,9 @@ static bool definitionsOnly(QStringView candidate) {
 
 void References::bind(const QString &source, bool hasRepair) {
   past.clear();
+  joined.clear();
   definitions.clear();
-  if (!source.contains(u"]:")) return;
+  if (!source.contains(u'[') && !source.contains(u'`')) return;
   // An E row separates parser paragraphs. Without that boundary MD4C
   // may read a following declaration as ordinary continuation text.
   // Keep physical positions in the original coordinate space.
@@ -50,6 +51,7 @@ void References::bind(const QString &source, bool hasRepair) {
   const auto bytes=input.toUtf8();
   const Markdown::InlineRows observed(bytes);
   const auto rows=input.split(u'\n');
+  const auto continued=observed.continuations(rows);
   int pos=0;
   for (qsizetype i=0; i<rows.size();) {
     const auto &row=rows.at(i);
@@ -78,6 +80,20 @@ void References::bind(const QString &source, bool hasRepair) {
     }
     definitions+=candidate;
     definitions+=u"\n\n";
+  }
+  // Record only the LFs swallowed by inline syntax. Hidden declaration
+  // rows have separate ownership even when they directly follow a label.
+  int start=0, head=-1;
+  for (qsizetype i=0;i+1<rows.size();++i) {
+    const int lf=start+int(rows.at(i).size());
+    if (continued.testBit(i) && !past.contains(start) && !past.contains(lf+1) &&
+        !rows.at(i).trimmed().isEmpty() && !rows.at(i+1).trimmed().isEmpty()) {
+      // A held E opener must keep every interior row until the whole
+      // group is projected. Only the first LF may authorize a join.
+      if (head<0) head=lf;
+      joined.insert(head,lf+1+int(rows.at(i+1).size()));
+    } else head=-1;
+    start=lf+1;
   }
 }
 

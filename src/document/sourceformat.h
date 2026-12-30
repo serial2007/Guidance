@@ -277,10 +277,12 @@ bool proseLine(QStringView s);
 // partial reader gets their spelling, never their write coordinates.
 class References final {
   QHash<int,int> past;
+  QHash<int,int> joined;
   QString definitions;
 public:
   void bind(const QString &source, bool hasRepair);
   int skip(int start) const { return past.value(start,start); }
+  int continuation(int lf) const { return joined.value(lf,lf); }
   QString contextual(const QString &part) const {
     if (definitions.isEmpty() || !part.contains(u'[')) return part;
     return definitions + part;

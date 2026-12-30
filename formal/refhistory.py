@@ -1,22 +1,55 @@
 """Bind the sparse inverse plan to the production snapshot/restore calls.
 
-A negative GUI rank cannot select a row. std::sort + unique are lowered
-to the canonical increasing set of the remaining ranks. The signed shift
-is represented by its two endpoints, so all proof arithmetic is on naturals.
+The caller emits ordered, disjoint projection spans. The signed shifts
+and growth are represented by their two endpoints; no intermediate
+subtraction in Rocq is used for a negative value.
 """
 if __package__:
-    from .frames import methods, init, expect, early, arrow
+    from .frames import methods, init, expect, early, arrow, returned
     from .viewport import checked, expr, strip, unique, walk
 else:
-    from frames import methods, init, expect, early, arrow
+    from frames import methods, init, expect, early, arrow, returned
     from viewport import checked, expr, strip, unique, walk
+
+
+def groups(m):
+    guard, prior, no, span, growth, loop, fold, sparse=m["foldDefinition"]
+    checked(early(guard,None)==("||",("||",("!",("this.doc.operator bool",)),("this.past.isEmpty",)),
+            "this.restoring"),"live owner")
+    expect(init(prior,"prior"),("this.past.last",))
+    checked(early(no,None)==("<","prior.block","0"),"full endpoint")
+    checked([(v["name"],expr(unique(v["inner"]))) for v in span["inner"]]==[
+        ("start",("qMin","first","prior.block")),
+        ("stop",("qMax",("+","first","count"),("+","prior.block","prior.replaceCount")))],
+        "input and definition union")
+    expect(init(growth,"growth"),"0")
+    expect(loop["inner"][1]["inner"][0]["inner"][-1],"rows")
+    skip,low,high,increment=loop["inner"][-1]["inner"]
+    end=("+","row.first","row.before")
+    expect(skip["inner"][0],("||",(">=","row.first","stop"),("<=",end,"start")))
+    checked(skip["inner"][1]["kind"]=="ContinueStmt","touching groups are separate")
+    expect(low,("=","start",("qMin","start","row.first")))
+    expect(high,("=","stop",("qMax","stop",end)))
+    expect(increment,("+=","growth",("-","row.after","row.before")))
+    width=("-","stop","start")
+    locate=arrow("this.doc","findBlockByNumber")
+    expect(fold,("this.foldProjection","start",width,("+",("+","1","growth"),("-",width,"count")),
+                 ("closedRun",(locate,"start"),width)))
+    expect(sparse,("this.foldDependents","rows"))
+    gate, capture, destination, apply, ok=m["projectClosed"]
+    checked(early(gate,False)==("||",("!",("closedRun",("next.begin",),("next.blockCount",))),
+            ("!",("closedRun",(locate,"first"),"count"))),"paired closed runs")
+    expect(init(capture,"part"),("capture","next","0","0","0",("next.blockCount",),"count",True))
+    expect(destination,("=","part.block","first"))
+    expect(apply,("part.restore",("this.doc.operator QTextDocument *",)))
+    returned(ok,True)
 
 
 def fold(m):
     transfer=m["foldProjection"]
     expect(transfer[-2],("operator=","prior",("move","expanded")))
     expect(transfer[-1],("=","prior.projectionWidth","count"))
-    (guard,head,ordinary,copy,order,begin,end,prepare,existing,reserve,shift,before,covered,
+    (guard,head,ordinary,begin,end,prepare,existing,reserve,shift,before,covered,
      prior,first,hole,keep,more,tail,unchanged,promote,drop,finish)=m["foldDependents"]
     checked(early(guard,None)==("||",("||",("||",("rows.isEmpty",),("!",("this.doc.operator bool",))),
             ("this.past.isEmpty",)),"this.restoring"),"live command")
@@ -24,10 +57,8 @@ def fold(m):
     checked(early(ordinary,None)==("||",("||",("||",("<","prior.block","0"),
            ("prior.geometry.operator bool",)),("prior.version.operator bool",)),
            ("prior.reload.operator bool",)),"only ordinary row edits")
-    expect(init(copy,"sorted"),"rows")
-    expect(order,("sort",("sorted.begin",),("sorted.end",)))
-    expect(init(begin,"at"),("sorted.cbegin",))
-    expect(init(end,"last"),("unique",("sorted.begin",),("sorted.end",)))
+    expect(init(begin,"at"),("rows.cbegin",))
+    expect(init(end,"last"),("rows.cend",))
     expect(init(prepare,"parts"),("make_shared",))
     expect(init(existing,"existing"),("if",("prior.siblings.operator bool",),
            (arrow("prior.siblings","size"),),"0"))
@@ -35,16 +66,15 @@ def fold(m):
     def through(loop, bound):
         test,action=loop["inner"]
         checked(loop["kind"]=="WhileStmt","consume each candidate once")
-        expect(test,("&&",("operator!=","at","last"),("<",("operator*","at"),bound)))
+        expect(test,("&&",("operator!=","at","last"),("<",arrow("at","first"),bound)))
         return action
     take=unique(init(before,"before")["inner"][-1]["inner"])
-    row,skip,capture,rebase,append=through(take,"limit")["inner"]
-    expect(init(row,"live"),("operator*",("operator++","at","0")))
-    expect(skip["inner"][0],("<","live","0"))
-    checked(skip["inner"][1]["kind"]=="ContinueStmt","negative ranks")
+    row,capture,rebase,append=through(take,"limit")["inner"]
+    expect(init(row,"span"),("operator*",("operator++","at","0")))
     doc=("this.doc.operator QTextDocument *",)
-    expect(init(capture,"extra"),("capture",doc,"live","0","0","default","default","default"))
-    expect(rebase,("=","extra.block",("-","live","shift")))
+    expect(init(capture,"extra"),("capture",doc,"span.first","0","0","span.before","span.after",
+            ("closedRun",(arrow("this.doc","findBlockByNumber"),"span.first"),"span.before")))
+    expect(rebase,("=","extra.block",("-","span.first","shift")))
     expect(append,(arrow("parts","push_back"),("move","extra")))
     width,stop,advance,update=init(covered,"covered")["inner"][-1]["inner"]
     expect(init(width,"width"),("if","part.projectionWidth","part.projectionWidth","part.replaceCount"))
@@ -111,8 +141,9 @@ def inverse(step):
 
 def extract_ref_history():
     m=methods("editor/undohistory.h","UndoHistory",{
-        "foldProjection":4,"foldDependents":1,"step":2})
+        "foldProjection":4,"foldDependents":1,"foldDefinition":3,"projectClosed":3,"step":2})
     m.update(methods("editor/undohistory.h","UndoHistory::State",{"swapFragment":1}))
+    groups(m)
     fold(m)
     inverse(m["step"])
     return program
@@ -121,6 +152,32 @@ def extract_ref_history():
 program="""From Corelib Require Import Lists.ListDef.
 Require Import EditRender.
 Set Implicit Arguments.
+Record Group := group { left:nat; beforeCount:nat; afterCount:nat }.
+Definition right g:=left g+beforeCount g.
+Record Cover := cover { lo:nat; hi:nat; removed:nat; produced:nat }.
+Definition seed first count prior replace :=
+  cover (Nat.min first prior) (Nat.max (first+count) (prior+replace)) 0 0.
+Definition outside c g :=
+  orb (Nat.leb (hi c) (left g)) (Nat.leb (right g) (lo c)).
+Definition widen c g :=
+  cover (Nat.min (lo c) (left g)) (Nat.max (hi c) (right g))
+        (removed c+beforeCount g) (produced c+afterCount g).
+Definition advance c g:=if outside c g then c else widen c g.
+Fixpoint folded c groups:=
+  match groups with []=>c | g::rest=>folded (advance c g) rest end.
+Definition replacementSize count c :=
+  (1+produced c+(hi c-lo c-count))-removed c.
+Definition independent c g :=
+  orb (Nat.ltb (left g) (lo c)) (Nat.leb (hi c) (left g)).
+Fixpoint retainedGroups c groups:=
+  match groups with
+  | []=>[]
+  | g::rest=>let tail:=retainedGroups c rest in
+    if independent c g then g::tail else tail
+  end.
+Definition installClosed parsed live:=andb parsed live.
+(* The one-row corollary uses a canonical set independently of the
+   caller's enumeration. The native consumer receives ordered groups. *)
 Fixpoint sortedInsert n (xs:list nat) :=
   match xs with
   | []=>[n]

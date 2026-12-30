@@ -61,7 +61,8 @@ def check_damage(m):
     expect(init(calls[6],"target"),("operator[]","this.rows","this.row"))
     checked(early(calls[8],None)==("!",("inRow","target.first","end","point")), "row half-open")
     gate, own = calls[9]["inner"]
-    expect(gate,("syntaxBreak",(">=","this.previous","0"),"this.emitted","this.opaqueAtBreak"))
+    expect(gate,("joinedBreak",("==","type","MD_TEXT_CODE"),(">","this.depth","0"),
+                 ("syntaxBreak",(">=","this.previous","0"),"this.emitted","this.opaqueAtBreak")))
     expect(own["inner"][-1],("=",(("operator[]","this.rows","i"),"opaqueBreak"),True))
     expect(calls[12],("=","target.ink",True))
     expect(calls[13],("this.include",("fields","this.row","this.row")))

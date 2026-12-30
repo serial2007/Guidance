@@ -1,6 +1,6 @@
 """Source ownership, candidate filtering and ordered projection of a
-completed reference definition. Qt observations (including the parsed
-single-block result) are explicit inputs. The target of every write and
+completed reference definition. Qt observations (including the locally
+parsed group) are explicit inputs. The target of every write and
 the chronology of all changes are checked on the actual Clang AST.
 """
 if __package__:
@@ -24,9 +24,13 @@ def candidates(visit):
     expect(selector,"this.blockSummary.visitReferenceCandidates")
     expect(doc,"doc")
     body=strip(visitor)["inner"][-1]
-    (excluded,table,region,choose,read,inspect,parse,empty,begin,same,format_,log,store)=body["inner"]
+    (excluded,initial,table,region,choose,read,inspect,parse,count,empty,begin,same,log,store)=body["inner"]
+    ordinal=("b.blockNumber",)
+    def within(rank):
+        return ("&&",(">=",rank,"def"),("<",rank,("+","def","declared")))
     excluded=lower(early(excluded,None),{
-        ("operator==","b","definition"):"isDefinition", ("code","b"):"inCode"})
+        ("<=",ordinal,"seen"):"covered",within(ordinal):"isDefinition",("code","b"):"inCode"})
+    checked(bindings(initial)==[("start","b"),("stop","b")],"initial scope")
     expect(init(table,"table"),cell("b"))
     expect(init(region,"range"),("defaultValue","Logical::BodyOwners::Slice"))
     grid,field,line=choose["inner"]
@@ -41,55 +45,105 @@ def candidates(visit):
            ("!=",(arrow("field","body"),"first"),at):"(negb begins)",
            ("!=",(arrow("field","body"),"last"),stop):"(negb ends)"})
     expect(assign,("operator=","range",arrow("field","raw")))
-    owner,gate,assign=line["inner"]
-    expect(init(owner,"line"),("this.bodyOwners.lineAt",at))
-    rejectLine=lower(early(gate,None),{("line.operator bool",):"bound",arrow("line","fence"):"fenced",
-           ("!=",(arrow("line","body"),"first"),at):"(negb begins)",
-           ("!=",(arrow("line","body"),"last"),stop):"(negb ends)"})
-    expect(assign,("operator=","range",arrow("line","raw")))
+    fn, own, emptyOwner, seed, left, right, claim=line["inner"]
+    excludedRow,owner,gate,assign=init(fn,"bound")["inner"][-1]["inner"]
+    blank=("defaultValue","std::optional<Logical::BodyOwners::Slice>")
+    excludedEdge=lower(early(excludedRow,blank),{
+        ("row.isValid",):"valid",cell("row"):"table",("code","row"):"inCode",
+        within(("row.blockNumber",)):"isDefinition"})
+    point=("row.position",)
+    expect(init(owner,"line"),("this.bodyOwners.lineAt",point))
+    rejectLine=lower(early(gate,blank),{("line.operator bool",):"bound",arrow("line","fence"):"fenced",
+           ("!=",(arrow("line","body"),"first"),point):"(negb begins)",
+           ("!=",(arrow("line","body"),"last"),("-",("+",point,("row.length",)),"1")):"(negb ends)"})
+    expect(unique(assign["inner"]),arrow("line","raw"))
+    expect(init(own,"own"),("operator()","bound","b"))
+    checked(early(emptyOwner,None)==("!",("own.operator bool",)),"empty anchor")
+    expect(seed,("operator=","range",("operator*","own")))
+    for step,name,which,adjacent,field,limit in [
+        (left,"left","start",("start.previous",),"first",
+         ("!=",("+",arrow("left","last"),"1"),"range.first")),
+        (right,"right","stop",("stop.next",),"last",
+         ("!=",("+","range.last","1"),arrow("right","first")))]:
+        find,ok,loop=step["inner"]
+        expect(init(find,name),("operator()","bound",adjacent))
+        expect(ok,(name+".operator bool",))
+        test,shift,extend=loop["inner"]
+        expect(test["inner"][0],limit)
+        checked(test["inner"][1]["kind"]=="BreakStmt","physical gap")
+        expect(shift,("operator=",which,adjacent))
+        expect(extend,("=","range."+field,arrow(name,field)))
+    expect(claim,("=","seen",("stop.blockNumber",)))
     expect(init(read,"source"),((("construct","QStringView","this.markdown"),"sliced"),
            "range.first",("-","range.last","range.first")))
     noBracket=lower(early(inspect,None),{("source.contains","91","default"):"(bracket spelling)"})
-    expect(init(parse,"next"),("this.readRepair","b",("source.toString",),("!=","table","nullptr")))
+    expect(init(parse,"next"),("this.readRepair","start",("source.toString",),("!=","table","nullptr")))
+    rank=("start.blockNumber",)
+    finish=("stop.blockNumber",)
+    expect(init(count,"count"),("-",("+",finish,"1"),rank))
     first=(arrow("next","begin"),)
     rejectResult=lower(early(empty,None),{("next.operator bool",):"decoded",
-        ("!=",(arrow("next","blockCount"),),"1"):"(negb (Nat.eqb blocks 1))",
-        ("sourceLine",first):"stillBroken"})
+        ("==","count","1"):"(Nat.eqb count 1)",("sourceLine",first):"stillBroken"})
     expect(init(begin,"fresh"),first)
-    unchanged=lower(early(same,None),{
-        ("sourceLine","b"):"wasBroken", ("operator==",("fresh.text",),("b.text",)):"equalText",
-        ("this.sameInlineContent","b","fresh"):"equalStyle"})
-    expect(format_["inner"][0],("!",("sourceLine","b")))
-    expect(format_["inner"][1],((("construct","QTextCursor","fresh"),"setBlockFormat"),("b.blockFormat",)))
-    rank=("b.blockNumber",)
-    expect(log,("rows.append",rank))
+    sameCount,whenMatched=same["inner"]
+    expect(sameCount,("==","count",(arrow("next","blockCount"),)))
+    yes,peer,iterate,abort=whenMatched["inner"]
+    expect(init(yes,"same"),True)
+    expect(init(peer,"newBlock"),"fresh")
+    start,_,ok,step,loop=iterate["inner"]
+    expect(init(start,"old"),"start")
+    expect(ok,("old.isValid",))
+    expect(step,(",",("operator=","old",("old.next",)),("operator=","newBlock",("newBlock.next",))))
+    retain,difference,stop=loop["inner"]
+    expect(retain["inner"][0],("&&",("!",("sourceLine","old")),("!",("sourceLine","newBlock"))))
+    expect(retain["inner"][1],((("construct","QTextCursor","newBlock"),"setBlockFormat"),("old.blockFormat",)))
+    expect(difference["inner"][0],("||",("||",("!=",("sourceLine","old"),("sourceLine","newBlock")),
+          ("operator!=",("old.text",),("newBlock.text",))),("!",("this.sameInlineContent","old","newBlock"))))
+    expect(difference["inner"][1],("=","same",False))
+    expect(stop["inner"][0],("operator==","old","stop"))
+    checked(stop["inner"][1]["kind"]=="BreakStmt" and early(abort,None)=="same","end owner and no-op")
+    expect(log,("rows.append",("fields",rank,"count",(arrow("next","blockCount"),))))
     write=expr(store)
-    checked(write[0]=="updates.append" and write[1][:4]==("fields",rank,rank,("move","next")) and
+    checked(write[0]=="updates.append" and write[1][:4]==("fields",rank,finish,("move","next")) and
             all(x=="fieldDefault" or x[0]=="defaultValue" for x in write[1][4:]),
-            "the sole replacement has exactly the captured row and no added paragraphs")
+            "each replacement has precisely the recorded first and last ranks")
     return f"""
 Fixpoint bracket (s:Text) :=
   match s with []=>false | x::xs=>orb (Nat.eqb x 91) (bracket xs) end.
-Definition admissible (isDefinition inCode table bound begins ends fenced:bool)
-  spelling (decoded:bool) blocks (stillBroken wasBroken equalText equalStyle:bool) :=
+Definition blockedEdge (valid table inCode isDefinition:bool) := {excludedEdge}.
+Definition neighborEdge (valid table inCode isDefinition bound begins ends fenced:bool)
+      past start := andb (negb (orb {excludedEdge} {rejectLine})) (Nat.eqb (S past) start).
+Definition groupAllowed (covered isDefinition inCode table bound begins ends fenced:bool)
+  spelling (decoded:bool) count blocks (stillBroken rolesEqual equalText equalStyle:bool) :=
   if {excluded} then false
   else if (if table then {rejectCell} else {rejectLine}) then false
   else if {noBracket} then false
   else if {rejectResult} then false
-  else negb {unchanged}.
+  else negb (andb (Nat.eqb count blocks) (andb (andb rolesEqual equalText) equalStyle)).
+(* The original one-to-one entry is a specialization. Its single observed
+   unit is one block on either side, so successful restoration has no E. *)
+Definition admissible (isDefinition inCode table bound begins ends fenced:bool)
+  spelling (decoded:bool) blocks (stillBroken wasBroken equalText equalStyle:bool) :=
+  if orb isDefinition inCode then false
+  else if (if table then {rejectCell} else {rejectLine}) then false
+  else if {noBracket} then false
+  else if orb (orb (negb decoded) (negb (Nat.eqb blocks 1))) stillBroken then false
+  else negb (andb (andb (negb wasBroken) equalText) equalStyle).
 """
 
 
 def flow(m):
-    (doc,def_,updates,rows,visit,neighbours,left,right,extent,fold,extras,mirror,loop,
-     current,start,stop,retained,style,initial,cursor,first,last,begin,cut,block,marker,
+    (doc,def_,declared,updates,rows,seen,visit,neighbours,left,right,zero,shift,fold,mirror,loop,
+     current,endRow,start,stop,retained,style,initial,cursor,first,last,begin,cut,block,marker,
      end,remove,reindex,gutter,layout,invalidate,bind,context)=m
     expect(init(doc,"doc"),("this.page.document",))
     expect(init(def_,"def"),("definition.blockNumber",))
     expect(init(updates,"updates"),("defaultValue","QVector<SectionReplacement>"))
-    expect(init(rows,"rows"),("defaultValue","QVector<int>"))
+    expect(init(declared,"declared"),("-",("+",("final.blockNumber",),"1"),"def"))
+    expect(init(rows,"rows"),("defaultValue","QVector<UndoHistory::ProjectionSpan>"))
+    expect(init(seen,"seen"),("-","1"))
     rules=candidates(visit)
-    checked(bindings(neighbours)==[("prior",("definition.previous",)),("following",("definition.next",))],
+    checked(bindings(neighbours)==[("prior",("definition.previous",)),("following",("final.next",))],
             "observe real neighbours before reflow")
     chooseLeft=lower(expr(init(left,"left")),{("prior.isValid",):"priorValid",cell("prior"):"priorCell"})
     chooseRight=lower(expr(init(right,"right")),{"left":"useLeft", ("following.isValid",):"nextValid",
@@ -97,29 +151,35 @@ def flow(m):
     bitL=("construct","int","left")
     bitR=("construct","int","right")
     either=("||","left","right")
-    checked(bindings(extent)==[("start",("-","def",bitL)),
-        ("count",("+","1",("construct","int",either)))],"snapshot the definition plus at most one neighbour")
-    expect(fold,("this.page.history.foldProjection","start","count","1",
-                 ("closedRun",("doc.findBlockByNumber","start"),"count")))
-    expect(extras,("this.page.history.foldDependents","rows"))
+    expect(init(zero,"shift"),"0")
+    expect(shift["inner"][1]["inner"][0]["inner"][-1],("as_const","rows"))
+    test,amount=shift["inner"][-1]["inner"]
+    expect(test,("<","dep.first","def"))
+    expect(amount,("+=","shift",("-","dep.after","dep.before")))
+    expect(fold,("this.page.history.foldDefinition",("-","def",bitL),
+          ("+","declared",("construct","int",either)),"rows"))
     expect(init(mirror,"visible"),"this.bodyBaseline.visible.text")
     firstIt,_,test,step,body=loop["inner"]
     expect(init(firstIt,"it"),("updates.crbegin",))
     expect(test,("operator!=","it",("updates.crend",)))
     expect(step,("operator++","it"))
-    locate,bounds,replace,text,notify=body["inner"]
+    locate,lastBlock,bounds,action,text,notify=body["inner"]
     expect(init(locate,"block"),("doc.findBlockByNumber",arrow("it","start")))
-    checked(bindings(bounds)==[("at",("block.position",)),("removed",("-",("block.length",),"1"))],
-            "replace body only, retain separator")
-    expect(replace,("this.replaceSection",("operator*","it"),False))
+    expect(init(lastBlock,"tail"),("doc.findBlockByNumber",arrow("it","last")))
+    checked(bindings(bounds)==[("at",("block.position",)),("removed",("-",("-",("+",
+        ("tail.position",),("tail.length",)),"1"),"at"))],"exclude terminator of last row")
+    expect(action["inner"][0],("!",("this.page.history.projectClosed",arrow("it","start"),
+        ("-",("+",arrow("it","last"),"1"),arrow("it","start")),( (arrow("it","document"),"get"),))))
+    expect(action["inner"][1],("this.replaceSection",("operator*","it"),False))
     expect(text,("visible.replace","at","removed",(arrow("it","text"),)))
     chars=(arrow(arrow("it","document"),"characterCount"),)
     expect(notify,("this.page.codeScroll.fences.change","doc","at",("-",chars,"1")))
-    expect(init(current,"current"),("doc.findBlockByNumber","def"))
+    expect(init(current,"current"),("doc.findBlockByNumber",("+","def","shift")))
+    expect(init(endRow,"end"),("doc.findBlockByNumber",("-",("+",("+","def","shift"),"declared"),"1")))
     pos=("current.position",)
     expect(init(start,"at"),("-",pos,bitL))
-    expect(init(stop,"stop"),("+",("-",("+",pos,("current.length",)),"1"),bitR))
-    expect(init(retained,"retained"),("if","left",("current.previous",),("current.next",)))
+    expect(init(stop,"stop"),("+",("-",("+",("end.position",),("end.length",)),"1"),bitR))
+    expect(init(retained,"retained"),("if","left",("current.previous",),("end.next",)))
     expect(init(style,"format"),("if",either,("retained.blockFormat",),("standardParagraphFormat","doc")))
     expect(init(initial,"marker"),("if",either,("retained.charFormat",),("rect",)))
     expect(init(cursor,"remove"),"doc")
@@ -272,4 +332,113 @@ Definition trace source standard edge def js position count :=
   reverseEvents js ++
   Remove a z :: SetFormat (paragraph b) (initial b) :: UpdateText a (z-a) 0 ::
   UpdateIndex a 0 :: RefreshGutter :: Reflow :: Invalidate :: Bind :: SyncTools :: [].
+"""
+# Physical groups. The scalar presentation above remains the one-row
+# specialization used by existing proofs. Here internal line breaks and
+# sparse capture widths are derived from independent old/new block lists.
+machine += """
+Record Piece := piece { frame:Block; errorRow:bool }.
+Record Section := section {
+  wasVisited:bool; alreadySeen:bool; isDefinition:bool; isCode:bool; isGrid:bool;
+  hasBinding:bool; isFenced:bool; alignedFirst:bool; alignedLast:bool;
+  fromUnit:nat; pastUnit:nat;
+  oldHead:Piece; oldRest:list Piece;
+  wasRead:bool; newHead:Piece; newRest:list Piece;
+  sameInlineGroup:bool; separatorUnit:nat
+}.
+Definition oldGroup g:=oldHead g::oldRest g.
+Definition freshGroup g:=newHead g::newRest g.
+Definition priorWidth g:=length (oldGroup g).
+Definition parsedWidth g:=length (freshGroup g).
+Definition spelling source g:=selected source (fromUnit g) (pastUnit g-fromUnit g).
+Fixpoint equalRoles (old new:list Piece) :=
+  match old,new with
+  | [],[]=>true
+  | a::xs,b::ys=>andb (if errorRow a then errorRow b else negb (errorRow b)) (equalRoles xs ys)
+  | _,_=>false end.
+Fixpoint equalBody (old new:list Piece) :=
+  match old,new with
+  | [],[]=>true
+  | a::xs,b::ys=>andb (same (units (frame a)) (units (frame b))) (equalBody xs ys)
+  | _,_=>false end.
+Definition needsUpdate source g :=
+  andb (wasVisited g)
+  (groupAllowed (alreadySeen g) (isDefinition g) (isCode g) (isGrid g)
+     (hasBinding g) (alignedFirst g) (alignedLast g) (isFenced g)
+     (spelling source g) (wasRead g) (priorWidth g) (parsedWidth g)
+     (errorRow (newHead g)) (equalRoles (oldGroup g) (freshGroup g))
+     (equalBody (oldGroup g) (freshGroup g)) (sameInlineGroup g)).
+Definition carry old new :=
+  if orb (errorRow old) (errorRow new) then new else
+  let b:=frame new in
+  piece (block (units b) (inlineData b) (paragraph (frame old)) (initial b)) false.
+Fixpoint carryAll old new :=
+  match old,new with
+  | a::xs,b::ys=>carry a b::carryAll xs ys
+  | _,_=>new end.
+Definition prepared g :=
+  if Nat.eqb (priorWidth g) (parsedWidth g)
+  then carryAll (oldGroup g) (freshGroup g)
+  else freshGroup g.
+Definition drawn source g :=
+  if needsUpdate source g then prepared g else oldGroup g.
+Definition bodyOf p:=units (frame p).
+Fixpoint joinRows (xs:list Piece) :=
+  match xs with
+  | []=>[]
+  | p::ps=>bodyOf p++(match ps with []=>[] | _=>LF::joinRows ps end)
+  end.
+Definition wireBefore g := joinRows (oldGroup g)++[separatorUnit g].
+Definition wireAfter source g := joinRows (drawn source g)++[separatorUnit g].
+Record SectionJob := sectionJob {
+   area:Group; offset:nat; erased:nat; added:Text
+}.
+Definition pending rank pos g :=
+  sectionJob (group rank (priorWidth g) (parsedWidth g)) pos
+             (length (joinRows (oldGroup g))) (joinRows (prepared g)).
+Fixpoint schedule source rank pos gs :=
+  match gs with
+  | []=>[]
+  | g::rest=>
+      let tail:=schedule source (rank+priorWidth g) (pos+length (wireBefore g)) rest in
+      if needsUpdate source g then pending rank pos g::tail else tail
+  end.
+Fixpoint applySections js visible :=
+  match js with
+  | []=>visible
+  | j::tail=>splice (applySections tail visible) (offset j) (erased j) (added j)
+  end.
+Fixpoint rowsBefore gs :=
+  match gs with []=>0 | g::tail=>priorWidth g+rowsBefore tail end.
+Fixpoint rowsAfter source gs :=
+  match gs with []=>0 | g::tail=>length (drawn source g)+rowsAfter source tail end.
+Fixpoint removedBefore first js :=
+  match js with
+  | []=>0
+  | j::tail=>let g:=area j in
+    (if Nat.ltb (left g) first then beforeCount g else 0)+removedBefore first tail end.
+Fixpoint addedBefore first js :=
+  match js with
+  | []=>0
+  | j::tail=>let g:=area j in
+    (if Nat.ltb (left g) first then afterCount g else 0)+addedBefore first tail end.
+Definition adjusted first js := (first+addedBefore first js)-removedBefore first js.
+Definition groupEvents j :=
+  ReplaceBlock (left (area j))::UpdateText (offset j) (erased j) (length (added j))::
+       UpdateIndex (offset j) (length (added j))::[].
+Fixpoint executeEvents js :=
+  match js with []=>[] | j::tail=>executeEvents tail++groupEvents j end.
+Definition foldRange first count prior replace js :=
+  folded (seed first count prior replace) (map area js).
+Definition groupTrace standard edge source def declared prior replace js at_ width :=
+  let first:=def-leftWidth edge in
+  let count:=declared+leftWidth edge+rightWidth edge in
+  let hull:=foldRange first count prior replace js in
+  let a:=at_-leftWidth edge in let z:=at_+width+rightWidth edge in
+  let b:=retained source standard edge in
+  Fold (lo hull) (hi hull-lo hull) (replacementSize count hull)::
+  Dependents (map left (retainedGroups hull (map area js)))::
+  executeEvents js++
+  Remove a z::SetFormat (paragraph b) (initial b)::UpdateText a (z-a) 0::
+  UpdateIndex a 0::RefreshGutter::Reflow::Invalidate::Bind::SyncTools::[].
 """

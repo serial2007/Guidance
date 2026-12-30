@@ -62,10 +62,14 @@ E 表示保留物理源码供用户修复。正在修改时允许暂时显示已
 | 链接、引用定义、跨行行内标记 | [InlineRepair.v](InlineRepair.v) 从真实标记事件的范围进入 E 判定。修复后重新解释相交部分，保留独立的后继行和隐藏的定义文本。 |
 | 引用在正文或表格，定义在前或在后 | [References.v](References.v) 的 `client_write`、`independent_cell` 和 `reparse_client` 分别核对隐藏行的源码长度、同一次解析中每格的错误位，以及按照原顺序提供定义。完整定义不占显示行，光标仍停留在 E 行时暂时保留原位置。 |
 | 在另一行补全定义 | [RefProjection.v](RefProjection.v) 的 `reverse_exact`、`installed_text` 检查依赖行从后往前更新，删除定义的显示行时保留相邻段或根段。[RefHistory.v](RefHistory.v) 的 `one_undo_one_redo` 和 [RefProjection.v](RefProjection.v) 的 `one_entry` 将定义与分散的依赖行纳入同一步历史。 |
+| 已有跨行链接与待恢复的 E 同时出现 | [ReferenceChain.v](ReferenceChain.v) 的 `held_or_ready` 证明同一连续区间只有首个换行拥有合并权。在 E 行暂时保留原文时，内部任意后缀都不能提前合并。`boundary` 和 `hidden_barrier` 检查隐藏声明和空行隔离。 |
+| 行内代码和围栏 | [ReferenceChain.v](ReferenceChain.v) 的 `payload_bound` 与 `span_break` 使用 C++ 中同一个 `joinedBreak` 决策。解析器对这两者都报告代码文本，只有行内代码可以合并内部的物理换行，围栏中的换行保留。 |
+| 依赖候选查询 | [RefCandidates.v](RefCandidates.v) 的 `exact_schedule` 和 `emit_occurrence` 对任意树形比较按摘要剪枝与依次读取当前行的结果。实际行里包含左方括号、链接或图片时必须保留候选资格。回调产生的片段和当前树中已记录的行是该证明的输入。 |
+| 一次更新改变多个依赖段的行数 | [RefProjection.v](RefProjection.v) 的 `reverse_groups`、`definition_position`、`update_order` 检查块组的逆序更新、定义行重定位和删除顺序。[RefHistory.v](RefHistory.v) 的 `no_partial_group`、`registered_exactly_once` 和 `projection_positive` 检查历史区间只按完整块组扩张，保留已投影的宽度。[References.v](References.v) 的 `scheduled_context` 将真实块组起点接到有序定义列表。 |
 
 [recovery.py](recovery.py) 从 C++ 检查两次光标判断、表格上下文、源码提交、已有历史的扩展、段落替换、行号、重排与重绑顺序。[RecoveryPaths.v](RecoveryPaths.v) 将各类识别结果接入这些分支。定理区分回调已到达和仍在等待，区分作用域可复用和来源已失效。对新解析结果的证明不包含操作系统必定投递某次回调这一假设，也不等于每个 Qt 字形的像素证明。
 
-引用定义的外部边界是 MD4C 的回调、标签归一化及目标值。[references.py](references.py) 核对隐藏段的识别、逐物理行索引及正文绑定。[refprojection.py](refprojection.py) 检查已有归属的单段正文和单段单元格的筛选与替换。[refhistory.py](refhistory.py) 核对历史端点的折算。这些结论没有证明任意复合容器都能找到完整的依赖集合。用 `code-layout-probe` 检查键盘、输入法和粘贴两端的实际行为，分别比较输入中、离行、撤销、重做与重开。
+引用定义的外部边界是 MD4C 的回调、标签归一化及目标值。[references.py](references.py) 核对隐藏段的识别、逐物理行索引及正文绑定。[refprojection.py](refprojection.py) 检查已绑定正文组和独立表格段的筛选与替换。[refhistory.py](refhistory.py) 核对历史端点的折算。分组证明覆盖任意数量的已定位依赖项，尚未证明任意复合容器都能完整生成这些依赖项。用 `code-layout-probe` 检查键盘、输入法和粘贴两端的实际行为，分别比较输入中、离行、撤销、重做与重开。
 
 容器内可能同时存在多种 E。普通未完成标记、反引号围栏和波浪号围栏按来源分别计数，同一棵行索引负责选出候选位置。格内 E 不参与外层围栏配对。候选只能扩大检查范围，闭符是否有效仍要用两端及其间的实际原文判断。缺少祖先、正文跨越了容器终点、同长的另一张表格或相邻的其他错误行，都不能代替原来的配对依据。
 

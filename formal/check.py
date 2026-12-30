@@ -37,6 +37,7 @@ if __package__:
     from .recovery import extract_recovery
     from .refhistory import extract_ref_history
     from .refprojection import extract_ref_projection
+    from .refcandidates import extract_candidates
     from .references import extract_references
     from .cellparagraph import extract_paragraphs
     from .history_entry import extract_history_entry
@@ -87,6 +88,7 @@ else:
     from recovery import extract_recovery
     from refhistory import extract_ref_history
     from refprojection import extract_ref_projection
+    from refcandidates import extract_candidates
     from references import extract_references
     from cellparagraph import extract_paragraphs
     from history_entry import extract_history_entry
@@ -252,6 +254,7 @@ def main():
             "RecoveryProgram": extract_recovery,
             "RefHistoryProgram": extract_ref_history,
             "RefProjectionProgram": extract_ref_projection,
+            "RefCandidatesProgram": extract_candidates,
             "ReferenceProgram": extract_references,
             "CellParagraphProgram": extract_paragraphs,
             "ContainerProgram": extract_container_scope,

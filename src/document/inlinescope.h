@@ -168,7 +168,8 @@ class InlineRows final {
     auto &target = rows[row];
     const auto end = row+1 < rows.size() ? rows.at(row+1).first-1 : bytes.size();
     if (!InlineKernel::inRow(target.first,end,point)) return;
-    if (InlineKernel::syntaxBreak(previous >= 0,emitted,opaqueAtBreak))
+    if (InlineKernel::joinedBreak(type==MD_TEXT_CODE,depth>0,
+                                 InlineKernel::syntaxBreak(previous>=0,emitted,opaqueAtBreak)))
       for (auto i=previous; i<row; ++i) rows[i].opaqueBreak=true;
     emitted=false;
     previous=row;

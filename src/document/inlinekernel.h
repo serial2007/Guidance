@@ -30,6 +30,13 @@ constexpr bool hiddenDefinition(bool visible, bool blank, bool definition) {
 constexpr bool syntaxBreak(bool sameBlock, bool emitted, bool literal) {
   return sameBlock && (!emitted || literal);
 }
+// MD4C reports a fenced payload and a code span with the same text
+// token. Only an inline span can consume the LF of the next payload.
+constexpr bool joinedBreak(bool code, bool nested, bool syntax) {
+  return syntax && (!code || nested);
+}
+static_assert(!joinedBreak(true,false,true) && joinedBreak(true,true,true) &&
+              joinedBreak(false,false,true) && !joinedBreak(false,true,false));
 static_assert(unfinished(42,2,0,false,false) &&
               !unfinished(95,1,1,true,true) && !unfinished(126,1,0,true,false));
 static_assert(!addressed(10,1,10) && !addressed(12,1,10) &&

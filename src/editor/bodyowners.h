@@ -259,6 +259,15 @@ private:
       }
       const auto right = next(body, y);
       if (!right) { rollback(); return; }
+      // A pending literal still owns one physical row until the render
+      // projection is installed. Only a rendered inline run consumes LFs.
+      if (!delimiter && !display && (!document || !Markdown::sourceLine(document->findBlock(right->first)))) {
+        const int end=references.continuation(left->last);
+        if (end>left->last && end<=raw.size()) {
+          left->last=end;
+          x=end+1;
+        }
+      }
       lines.append({*right, *left});
     }
     if (next(body, y)) rollback();
