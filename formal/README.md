@@ -10,9 +10,17 @@
 python3 -B formal/check.py
 ```
 
-### 从任意源码到稳定视图
+### 哪些结论能直接从原始字符串推出
 
-[UnifiedDisplay.v](UnifiedDisplay.v) 中的 `display_equals_reopen` 是跨样式共用的命题。任取初始字符串、有限操作序列和存储分片，左侧逐次执行 `DirectUpdate.invoke`、作用域扫描、离行恢复和缓存更新。右侧用 `StringEditor.send` 计算目标源码，按任意位置切片保存、读回字符串，再从零生成作用域组和绘制请求。右侧不能取得旧窗口的行号、E 标志或缓存。
+[RawSource.v](RawSource.v) 区分三个结论。所有结论都允许任意初始字符串、任意有限请求序列和任意保存分片，包括编辑后损坏的 Markdown。
+
+- **源码相等。** `independent_reconstruction` 允许每步收到不同的标记事件，重开时再给出一组独立事件。它从新旧视图的分段中分别拼回原文，证明两者与编辑规约计算的字符串相等。它没有推出两次显示相等。
+- **围栏结构层相等。** `raw_fence_reopen` 没有 `observe` 或预先给定的配对结果。编辑侧用提取的 `decideRows` 和缓存更新，重开侧从字符串重新分行，用 `referenceRows` 在列表和引用的容器上下文内逐行查找闭合符。两侧共用容器前缀扫描规约。`raw_roles` 证明存在后缀剪枝时每行仍与逐行查找一致。这一层只区分正文、开围栏、代码、闭围栏和失配围栏，不能据此判断单元格、公式等其余语义。
+- **全部样式的条件性结论。** `all_layers_last_call` 证明较早的不同识别结果不会通过缓存覆盖最新一轮的结果。最终判定仍依赖末次识别。`diagnostics_depend_on_scanner` 用单个美元符号证明，省略全部事件和报告普通文本分别得到无 E 与有 E，两种确定性识别器都满足下述一致性命题。
+
+### 给定同一识别函数后的稳定视图
+
+[UnifiedDisplay.v](UnifiedDisplay.v) 中的 `display_equals_reopen` 对任意固定的 `observe : Text -> list TraceRow` 成立。它没有要求识别正确，但用同一函数处理同一字符串必然得到同一组事件。真实的局部解析与完整解析能否独立得到等效事件，仍是需要单独证明的义务。任取初始字符串、有限操作序列和存储分片，左侧逐次执行 `DirectUpdate.invoke`、作用域扫描、离行恢复和缓存更新。右侧用 `StringEditor.send` 计算目标源码，按任意位置切片保存、读回字符串，再从零生成作用域组和绘制请求。右侧不能取得旧窗口的行号、E 标志或缓存。
 
 - `rowsOf` 从物理行、列表和引用容器、围栏配对开始。表格内各段分开计数。每段的证据可以叠加代码、块公式、HTML、CSS、链接定义和跨行行内格式。`exact_source` 验证切片连同所有分隔符按原顺序还原输入，`exact_layers` 验证诊断单位和样式单位逐项对应。
 - `SourceLines::resolve` 按跨度归并。相邻但没有依赖的行各自决定 E。代码载荷和表格字段形成独立边界。`snapshot_agrees` 证明逐行扫描等于先划分连通区间再归并诊断。`window_matches_components` 从替换前后两侧的真实边界推导重算区域，`analysis_only` 证明扩大分析范围不改变写入端点。
