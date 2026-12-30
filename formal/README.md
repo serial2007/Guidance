@@ -40,6 +40,9 @@ python3 -B formal/scope.py
 | 图片与位置 | [PixelCache.v](PixelCache.v) 的 arbitrary_replies、published_reduction、only_pruned、exact_release | 针对任意像素载荷，按文件、位置、实例和目标尺寸分别检查。新尺寸可暂时沿用同一资源的预览。旧请求不能覆盖当前位置，测量中断时不能执行任何计划中的淘汰 |
 | 可重入绘制 | [FrameLifetime.v](FrameLifetime.v) 的 publication_exact、normal_order、arbitrary_passes、converges | 区分帧的分配身份和编辑的逻辑版本。正文和叠加层都可能被中断。部分绘制可以留下任意值，后续成功绘制须覆盖尚未完成的位置。在此前提下证明稳定结果和实际写入覆盖 |
 | 发布过程中又编辑 | [Deferred.v](Deferred.v) 的 restored_window、notice_bounds 和 [EditingDuringPaint.v](EditingDuringPaint.v) 的 direct_sequence | 从原始选区和任意替换串重新计算修改范围。下一次输入可依据刚得到的文档决定。证明累计失效区间涵盖改变的物理行，在任意两次输入之间允许插入任意有限次绘制尝试。固定显示条件下，完成欠缺的绘制后结果与独立参考画面相同 |
+| 围栏、语言和原文 | [FenceLexer.v](FenceLexer.v) 的 physical_read、complete_code，[FenceWidth.v](FenceWidth.v) 的 inspect_only_changed、header_context，[Language.v](Language.v) 的 roundtrip | 从字符序列识别顶层围栏。构造的语言字段不能与标记连成更长的围栏。原本闭合的代码块只需检查拼接后变化的完整行即可决定安全宽度。新旧开符都与原闭符首次配对时，语言变化不影响前后的其他行 |
+| 菜单编辑 | [Commands.v](Commands.v) 的 arbitrary_slice、language_commit、not_stale | 参数有符号且不预设有效。按已绑定的开放符位置，找到第一个语言字段，显式保留两侧空白、附加属性及其余全文。检查模态对话框返回和刷新待处理输入后的两次有效性判断 |
+| 同一末尾的多次插入 | [TerminalEdit.v](TerminalEdit.v) 的 native_postscript、output_size、intermediate_version、deferred_transfer | 所有者内部的修改和闭符增长先完成，段落换行最后追加。任意可表示的合法序列得到完整结果及确切长度。对持有原版本和两套合法范围的历史步骤，恢复其中间源码和显示文字并保留逆向操作 |
 | 一次编辑与任意序列 | [DirectUpdate.v](DirectUpdate.v) 的 issue_refines、direct_edit、published_edit、all_direct_updates | 由原生替换程序细化字符串规约。左侧从旧缓存和实际增量操作推导，右侧由新状态独立生成参考画面。对每个位置和任意输入序列归纳 |
 | 参数化的函数调用 | [Functions.v](Functions.v) 的 call_law、arbitrary_function、every_result、commit_observable | 任意类型的实参可决定多次读取、分支、输入和异步投递。对任意执行前缀追踪屏幕上任意一点尚欠的重绘和已完成的写入。直接上屏的正向结论同时覆盖插入值、原光标和输入属性、撤销重做及重绘 |
 | 保存和重开 | [EditRender.v](EditRender.v)、[DirectUpdate.v](DirectUpdate.v) 的 reread_corollary | 源码按任意物理片段划分、读取、再合并，字符串不变。临时输入结束后，与从新建编辑状态起算的画面比较 |
@@ -51,12 +54,14 @@ python3 -B formal/scope.py
 - [check.py](check.py) 从 Clang 语法树提取 editkernel.h 和 renderkernel.h 的纯表达式。只接收支持的表达式，检查无符号算术的短路保护。它还读取图层枚举和正文、源码视图的叠绘次序。
 - [native.py](native.py) 从 edit.h 中实际的 RangeBuilder::replace、boundary、commit 和 InputRange::editableExtent 提取条件、切片、游标推进、尾段和原生长度换算。调用 appendExact 按成功的精确追加建模。共享存储和逐单元复制由实际 C++ 负责。
 - [middle.py](middle.py) 提取 RangeBuilder::middle 的四个循环条件、前后游标的移动和实际返回范围。下标读取必须出现在短路边界检查之后。[Middle.v](Middle.v) 的 every_string 对任意新旧字符串证明两个方向都能从算出的范围构建完整目标。one_source_for_both 把算出的相同两端接到持久化存储的拼接规约。receipt_fits 在原文和新存储都可由目标下标表示时，给出缩窄后位置与长度的上界。这不决定调用者是否拥有整个待比较区间。
+- [fences.py](fences.py) 核对 FenceBoundary 的读取、闭合及宽度更新，按剩余字符串解释扫描循环。从 languageEscape 的实际分支生成编码表，按十进制字符引用定义独立的解码器。LanguageField 按水平空白分隔字段。清空语言且后面仍有属性时，用编码后的空格占据首字段，防止下一项变成语言。证明未模拟 MD4C 的字节转换、嵌套容器及 Qt 字体绘制。
+- [commands.py](commands.py) 核对语言菜单、原始区间提交、代码行宽度更新和 recordedSpelling 写入顺序。语言编辑的源码结论以已经正确绑定的顶层代码块为起点，要求源行在逻辑坐标中已归一化换行、编码后的结果可表示。视图行号到原文起点的归属、附带独立样式缓存的文档、表格与列表容器的写入路径仍有各自的证明义务。宽度定理求出当前代码块所需的最小安全宽度，不保证加宽后周围更早的未配对标记不受影响。
 - [grants.py](grants.py) 检查 Edit 的源码区间构造、stageProposal、replace 与 publishGaps。GapWriter 与普通路径共用 RangeBuilder，存储层可只拼接修改的中间部分。[Gap.v](Gap.v) 证明在公共前后缀相同的条件下两个结果一致。这里尚未将所有正文解析器的语义归属、边界收缩循环和字符命中过程都接入。
 - [projection.py](projection.py) 核对 SourceOffsets 在 QList 迭代器上的实例及 project 的区间选择。源码视图的分隔符可能和文件中的拼写不同。[Projection.v](Projection.v) 的 translated_window、projection_splice、insertion_before、insertion_at_end 在已知原文归属的连续片段上，证明首尾偏移、替换结果和插入点亲和性。前提是比较返回的对应关系保留了目标片段。差异算法本身是否选中正确的重复出现位置仍需另外证明。
 - [notification.py](notification.py) 读取 Grant::permits 和 InputRange::restrictChange 的语法树，翻译负坐标、窗口包含关系、收窄、容量和回执写入。通知中授权以外的文字须确实没有被修改，不能凭长度断定文本相同。捕获和应用成功的值语义由 Restriction.v 组合。
 - [offsets.py](offsets.py) 核对 CursorMap::literal 在生产 QList<int> 上的实例。按实参解码、选择起点、逐单元循环和相邻位置分派。这里证明给定偏移表是否连续。偏移表是否指向正确的原文版本及语法节点，仍要由产生它的解析器保证。
 - [adjacent.py](adjacent.py) 读取 DraftLines::Range 的合并条件与两端偏移。[Adjacent.v](Adjacent.v) 在中间版本比较前一操作的插入区与后一操作的删除区。union_no_holes 证明相接或重叠的范围中没有第三段未触及文字，merge_live 证明合并后拼接等于连续执行两次，disjoint_kept 证明中间存在空隙时不会合并。这不决定 Qt 如何划分撤销步骤。
-- [history.py](history.py) 核对 EditHistory::transfer 的模板，翻译栈顶选择、逆操作准备与两栈移动的顺序。状态端点携带字符串、光标方向及完整输入属性。transfer_roundtrip 对端点类型任意量化。各类对象如何构造正确的逆操作仍是单独的证明义务。
+- [history.py](history.py) 核对 EditHistory::transfer 的模板，翻译栈顶选择、逆操作准备与两栈移动的顺序。核对 UndoHistory::step 在已提交端点、配对视图和待恢复原文之间的分派。保存前的中间编辑按原有源码和可见文字解释各自的范围，视图重连令牌保持独立。transfer_roundtrip 对端点类型任意量化。各类对象如何构造正确的逆操作仍是单独的证明义务。
 - [publication.py](publication.py) 对照实际的 Edit::current、publish、publishGaps、commit 与 install，检查准备和发布的先后关系、完整状态交换和计数器回绕时更换所有者。[Lifetime.v](Lifetime.v) 的 accepted_iff_no_commit 对任意有限修订号上限、准备前和准备期间任意数量的发布证明，只有两段都没有其他提交且结果就绪才可接受。这里假定同一文档在所属线程发布，弱指针能区分独立的所有权组，原所有权组不被文档之外的强引用延寿。
 - [pieces.py](pieces.py) 核对 TextDiff::visitChanges 及其两个调用方。Edit::stageRanges 在旧坐标写入授权范围，PieceText::applyChanges 在新坐标更新私有树。两边同步推进，只接受连续覆盖原文与候选文本的变更序列。外部加载时可以从权威文本重建存储，编辑不具备这一权限。PieceText::replace 按成功时在指定范围拼接、失败时不发布建模。树页分裂、缓存回读和分配失败的底层实现仍需细化。
 - [metadata.py](metadata.py) 从 edit.cpp 的字符扫描器和真实 QList 模板实例提取状态转移，核对按序搜索、旧区间换算和字段继承条件。输入是完整、按源序记录的对象位置。JSON 合法性由 Qt 提供。旧格式的识别、对象分词及写回调用方如何生成这些位置还需要独立核验。

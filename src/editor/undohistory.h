@@ -379,6 +379,10 @@ public:
   // validate its grants or recover the original spelling.
   using Frozen = std::shared_ptr<const Logical::FrozenDraft>;
   using Endpoint = std::variant<Version, Frozen>;
+  struct InputBasis {
+    Version source;
+    SessionCache::Text visible;
+  };
   // A view can recognise the exact local projection being replayed. The
   // history entry owns neither widgets nor callbacks into a previous editor.
   struct ProjectionId final {};
@@ -441,11 +445,14 @@ private:
   // the user changed one character. Replay damage must never become the
   // next save's input grant. Keep just the immutable run root, scoped to
   // the exact serialization generation. Never carry a view into history.
+  // The weak token admits a view rejoin only within one projection.
+  // A spelling survives a save independently of that short-lived token.
   struct InputEpoch {};
   struct InputState {
     std::weak_ptr<const InputEpoch> epoch;
     SourceFormat::OriginRuns runs;
     std::optional<TextDiff::Change> receipt;
+    std::optional<InputBasis> basis;
   };
   // A serialization can fall between an operation and its undo. In that
   // case the old baseline is invalid. Replay only that step's approved
@@ -559,6 +566,10 @@ private:
       usage.add(origins.rich);
       origins.runs.measure(usage);
       input.runs.measure(usage);
+      if (input.basis) {
+        input.basis->source.measure(usage);
+        input.basis->visible.measure(usage);
+      }
       recorded.kept.measure(usage);
       if (!parkedFragment) usage.bytes += 2LL*fragmentUnits;
       if (version) version->measure(usage);
@@ -586,6 +597,10 @@ private:
       }
       origins.runs.park(writer);
       input.runs.park(writer);
+      if (input.basis) {
+        input.basis->source.park(writer);
+        input.basis->visible.park(writer);
+      }
       recorded.kept.park(writer);
       if (version) version->park(writer);
       if (serialized) {
@@ -871,6 +886,13 @@ private:
   void syncSource(int block, int before, int after) {
     if (!sourceLines.replace(block, before, doc->findBlockByNumber(block), after)) sync();
   }
+  // A Version shares its immutable text and persistent root. Resolve
+  // uncommitted intermediate spelling only when actually replaying it.
+  void retainBasis(State &state) const {
+    if (!inputBasis || state.input.epoch.expired()) return;
+    const auto *published = state.serialized ? std::get_if<Version>(&*state.serialized) : nullptr;
+    if (!state.serialized || published) state.input.basis=inputBasis(published);
+  }
   void record(int pos, int removed, int added) {
     const auto input = std::exchange(beforeInput, InputState{});
     const bool source = !sourceLines.isEmpty();
@@ -907,6 +929,7 @@ private:
           prior.origins = origins;
           prior.input = input;
           prior.serialized = serialized;
+          retainBasis(prior);
           prior.view = doc->documentLayout();
           past.append(prior);
           if (past.size() > undoLimit) past.removeFirst();
@@ -972,6 +995,7 @@ private:
         }
         past.last().serialized = serialized;
         past.last().input = input;
+        retainBasis(past.last());
         resizeRecorded = resizing;
         if (past.size() > undoLimit)
           past.removeFirst();
@@ -1009,6 +1033,9 @@ public:
   std::function<bool(SourceFormat::OriginRuns, int, int)> markersRecorded;
   std::function<bool(SourceFormat::OriginRuns, QTextTable *, int)> gridRecorded;
   std::function<void(const SourceFormat::OriginRuns &)> restoreInput;
+  std::function<std::optional<InputBasis>(const Version *)> inputBasis;
+  std::function<std::optional<Version>(const InputBasis &, const SourceFormat::OriginRuns &,
+                                       std::optional<QString> &)> resolveInput;
   // History restores a whole fragment. Re-pair only the actual changed
   // characters when that fragment represents one verified input gap.
   TextDiff::Change draftChange(int pos, int removed, int added) const {
@@ -1067,7 +1094,7 @@ public:
   std::function<std::optional<Endpoint>(const Frozen &, bool)> resolveCheckpoint;
   // A pure divider replay between two published endpoints preserves the
   // displayed text of its starting version. Other replays offer no proof.
-  std::function<void(const Version &, const std::optional<Version> &)> restored;
+  std::function<void(const Version &, const std::optional<Version> &, const std::optional<QString> &)> restored;
   // Only the commands travel with an entry. The live document, timer and
   // mirror belong to the editor and are never shared between entries.
   struct Stack {
@@ -1518,11 +1545,13 @@ public:
     const int originalLength = doc->characterCount()-1;
     const auto activeRuns = inputRuns ? inputRuns() : SourceFormat::OriginRuns();
     std::optional<Version> version;
+    std::optional<QString> visible;
     bool rejoin = false;
     if (state.serialized && restored) {
-      if (const auto *saved = std::get_if<Version>(&*state.serialized))
+      if (const auto *saved = std::get_if<Version>(&*state.serialized)) {
         version = *saved;
-      else {
+        if (state.input.basis) visible=state.input.basis->visible.copy();
+      } else {
         const auto &target = std::get<Frozen>(*state.serialized);
         if (!target || !resolveCheckpoint) return false;
         const bool eligible = rejoined && state.view && state.view == doc->documentLayout() &&
@@ -1536,6 +1565,8 @@ public:
         else
           return false;
       }
+    } else if (state.input.basis && state.input.epoch.lock()!=inputEpoch && resolveInput && restored) {
+      version=resolveInput(*state.input.basis,state.input.runs,visible);
     }
     const auto cursor = edit->textCursor();
     if (!EditHistory::transfer(from, to, [&](const State &target, State &inverse) {
@@ -1590,6 +1621,7 @@ public:
       inverse.origins = origins;
       inverse.view = doc->documentLayout();
       inverse.serialized = serialized;
+      retainBasis(inverse);
       return true;
     }))
       return false;
@@ -1605,6 +1637,7 @@ public:
       if (const auto *base = std::get_if<Version>(&*serialized)) geometryBase = *base;
     }
     serialized = state.serialized;
+    if (!serialized && version) serialized=*version;
     // A collapsed cursor may have left a styled run without typing the
     // next character yet. Redo must restore that insertion style as well.
     if constexpr (std::is_base_of_v<QTextEdit, Edit>) {
@@ -1701,7 +1734,7 @@ public:
     if (rejoin)
       rejoined(std::get<Frozen>(*state.serialized));
     else if (version && restored)
-      restored(*version, geometryBase);
+      restored(*version, geometryBase, visible);
     else if (replay && projectionReplayed)
       projectionReplayed(redo);
     notify();

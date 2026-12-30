@@ -11,6 +11,22 @@ int run(int argc, char **argv) {
   QTemporaryDir temp;
   dataDirectory() = temp.path();
   initializePreferences(preferences());
+  {
+    const auto language = QStringLiteral("中 文\t&copy;|~`<a>\\\"");
+    QTextDocument doc;
+    QTextCursor c(&doc);
+    auto *grid = c.insertTable(1,1);
+    c = grid->cellAt(0,0).firstCursorPosition();
+    c.setBlockFormat(Markdown::openFence("`",language));
+    c.insertText("body");
+    const auto cell=Markdown::codeCellSource(grid->cellAt(0,0));
+    QTextDocument read;
+    Markdown::read(&read,"| title | peer |\n|---|---|\n| "+cell+" | end |");
+    const auto body=read.find("body");
+    check(body.currentTable() && Markdown::code(body.block()) &&
+          body.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage)==language,
+          "a code cell must preserve the label without splitting the table");
+  }
   const auto file = temp.filePath("code.md");
   const QString input =
       "本文 `plain` 此处\n\n`inline`\n\n\t`spaced`  `pair`\t\n\n"

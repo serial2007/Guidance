@@ -750,7 +750,9 @@ inline QTextBlockFormat openFence(const QString &marker, const QString &language
   if (!fenceMarker(marker)) return format;
   static std::atomic<quint64> serial{0};
   format.setProperty(QTextFormat::BlockCodeFence, marker);
-  format.setProperty(QTextFormat::BlockCodeLanguage, language);
+  // An empty label can occupy the first token before other info fields.
+  format.setProperty(QTextFormat::BlockCodeLanguage,
+                     language.trimmed().isEmpty() ? QString() : language);
   format.setProperty(BlockMeta::FenceOwner, serial.fetch_add(1, std::memory_order_relaxed) + 1);
   return format;
 }
@@ -1568,8 +1570,7 @@ inline QString codeCellSource(const QTextTableCell &cell) {
     lines << line.text();
     if (line == last) break;
   }
-  QString lang = b.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage);
-  lang.remove(QRegularExpression("[^a-zA-Z0-9_+#.-]"));
+  const auto lang = RawCode::languageToken(b.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage));
   QString body = lines.join('\n').toHtmlEscaped();
   body.replace("\n", "&#10;").replace("|", "&#124;").replace("$", "&#36;")
       .replace("`", "&#96;").replace("\\", "&#92;");

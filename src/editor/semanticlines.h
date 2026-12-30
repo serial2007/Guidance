@@ -1,6 +1,6 @@
 #pragma once
 #include "editor/ranktree.h"
-#include "document/fenceboundary.h"
+#include "document/rawcode.h"
 #include <QString>
 #include <QStringView>
 #include <algorithm>
@@ -369,7 +369,10 @@ public:
     if (context.rows.first().role != Role::Code) return false;
     const Fence inside = context.entry;
     const auto open = line(inside.opener);
-    if (!open.startsWith(inside.marker) || open.mid(inside.width).trimmed() != language) return false;
+    if (!open.startsWith(inside.marker)) return false;
+    const auto info = open.mid(inside.width);
+    const auto field = RawCode::LanguageField::read(info);
+    if (info.sliced(field.first,field.end-field.first) != field.spelling(language.toString())) return false;
     auto literal = [&](QStringView value) {
       if (value.contains(u'\n') || value.contains(u'\r') || value.contains(QChar::LineSeparator) ||
           value.contains(QChar::ParagraphSeparator) || value.contains(QChar::ObjectReplacementCharacter) ||

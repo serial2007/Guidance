@@ -213,6 +213,69 @@ int run(int argc, char **argv) {
   copy->trigger();
   check(app.clipboard()->text() == "third" && editor->currentMarkdown() == adjacent,
         "copy crossed an opening fence or modified the source");
+  // The language is a field of one owner. Its first unit must not
+  // lengthen the opening run, and none of it may become payload.
+  auto chooseLanguage = [&](const QString &value, std::function<void()> during = {}) {
+    QTimer::singleShot(0, &window, [value,during] {
+      auto *dialog = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+      check(dialog, "language picker");
+      if (during) during();
+      dialog->setTextValue(value);
+      dialog->accept();
+    });
+    language->trigger();
+    settle();
+  };
+  for (const auto &marker : QStringList{"~~~", "```", "~~~~~"}) {
+    const auto input = marker+"cpp\nfirst\nsecond\n"+marker;
+    for (const auto &value : QStringList{"~lang", "x y", "a&amp;b", "a`b", "lang\\*name", "文|本<\"x\">"}) {
+      editor->load(input,{});
+      editor->setEditingCursor(target("second"));
+      settle();
+      chooseLanguage(value);
+      const auto after = editor->currentMarkdown();
+      QTextDocument fresh;
+      Markdown::read(&fresh,after);
+      const auto first = fresh.begin();
+      if (!Markdown::code(first) || first.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage)!=value)
+        qWarning() << "language field" << value << after;
+      check(Markdown::code(first) && Markdown::sameCodeBlock(first,first.next()) &&
+            first.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage)==value &&
+            first.text()=="first" && first.next().text()=="second", "language round trip");
+      check(after==marker+RawCode::languageToken(value)+"\nfirst\nsecond\n"+marker,
+            "language edit changed delimiter or terminal whitespace");
+      check(editor->stepHistory(false) && editor->currentMarkdown()==input,"language undo");
+      check(editor->stepHistory(true) && editor->currentMarkdown()==after,"language redo");
+    }
+  }
+  const QString raw = "before  \n\n~~~~~  cpp  flags=1 \nfirst\nsecond\n~~~~~~~ \t\n\n\nafter  ";
+  editor->load(raw,{});
+  editor->setEditingCursor(target("second"));
+  settle();
+  chooseLanguage("Text Mode");
+  const QString expected=QString(raw).replace("cpp",RawCode::languageToken(u"Text Mode"));
+  check(editor->currentMarkdown()==expected,"only the selected info token may change");
+  chooseLanguage("纯文本");
+  const auto cleared=editor->currentMarkdown();
+  QTextDocument plain;
+  Markdown::read(&plain,cleared);
+  const auto first=plain.find("first").block();
+  check(Markdown::code(first) && first.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage).isEmpty()
+        && cleared==QString(raw).replace("cpp",RawCode::languageToken(u" ")),
+        "clearing language must not promote or erase other attributes");
+  check(editor->stepHistory(false) && editor->currentMarkdown()==expected,"undo cleared label");
+  settle();
+  chooseLanguage("stale",[&] { editor->load(adjacent,{}); });
+  check(editor->currentMarkdown()==adjacent && !editor->hasPendingEdits(),
+        "old language picker must not select a new owner");
+  editor->load("```\n```",{});
+  editor->setEditingCursor(QTextCursor(page->document()->begin()));
+  settle();
+  chooseLanguage("empty");
+  check(editor->currentMarkdown()=="```empty\n```" &&
+        editor->stepHistory(false) && editor->currentMarkdown()=="```\n```" &&
+        editor->stepHistory(true) && editor->currentMarkdown()=="```empty\n```",
+        "changing a hidden header needs no body character to carry the edit");
   return 0;
 }
 } // namespace code_toolbar_probe

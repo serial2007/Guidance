@@ -132,12 +132,11 @@ class BlockWriter final {
     const auto hint = f.stringProperty(QTextFormat::BlockCodeFence);
     const auto language = f.stringProperty(QTextFormat::BlockCodeLanguage);
     const bool tilde = hint.startsWith('~') || language.contains('`');
-    int width = 3;
+    qint64 width = 3;
     // A literal delimiter in the payload must not close the outer fence.
     for (auto b = first; b == first || continuesFence(first, b); b = b.next()) {
       const auto boundary = RawCode::FenceBoundary::read(b.text());
-      if (boundary.closes(tilde ? -width : width))
-        width = qAbs(boundary.marker)+1;
+      width = boundary.enclosingWidth(tilde,width);
     }
     return QString(width, tilde ? '~' : '`');
   }
@@ -205,7 +204,7 @@ public:
       auto start = prefix(b, depth);
       codePrefix = b.textList() ? quoted(depth) + QString(columns.last(), ' ') : start;
       fence = delimiter(b);
-      result += start + fence + format.stringProperty(QTextFormat::BlockCodeLanguage) +
+      result += start + fence + RawCode::languageToken(format.stringProperty(QTextFormat::BlockCodeLanguage)) +
                 u'\n' + codePrefix + inlineText;
       return;
     }

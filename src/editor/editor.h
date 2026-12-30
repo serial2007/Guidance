@@ -3260,6 +3260,22 @@ private:
   }
 
   Logical::BlockSummary &blockSummary = office->blockSummary;
+  // Only this slice is granted, even when parsing needs more rows.
+  // Keep the original and final coordinates in the document's int domain.
+  bool publishSlice(qsizetype first, qsizetype stop, const QString &value) {
+    if (first<0 || stop<first ||
+        !EditKernel::spliceable(markdown.size(), first, stop-first, value.size(),
+                                (std::numeric_limits<int>::max)()-1) ||
+        !SourceEdit::RangeBuilder<>::boundary(markdown,first) ||
+        !SourceEdit::RangeBuilder<>::boundary(markdown,stop)) return false;
+    SourceFormat::Origins command;
+    command.text=markdown;
+    command.runs={{0,0,int(markdown.size())}};
+    command.replace(first,stop-first,value.size());
+    const auto next=QString(markdown).replace(first,stop-first,value);
+    auto edit=SourceEdit::Edit::begin(committed,command,next.size(),nullptr);
+    return edit.stage(next) && std::move(edit).commit({});
+  }
   // The grant is the selected source interval, while parsing needs the
   // complete destination rows. Mixing the two lets the visual fixed-pitch
   // fallback for an E row turn into authored inline code on paste.
@@ -3361,14 +3377,8 @@ private:
     const int row=first.blockNumber(), at=first.position();
     const int priorUnits=last.position()+last.length()-1-at;
     const int caret=plainOffsetForSource(buildMarkdownCursorMap(joined),from-a->raw.first+payload.size());
-    SourceFormat::Origins command;
-    command.text=markdown;
-    command.runs={{0,0,int(markdown.size())}};
-    command.replace(from,to-from,payload.size());
-    const auto next=QString(markdown).replace(from,to-from,payload);
-    auto edit=SourceEdit::Edit::begin(committed,command,next.size(),nullptr);
     const auto previous=SourceEdit::Edit::version(committed);
-    if (!edit.stage(next) || !std::move(edit).commit({})) return false;
+    if (!publishSlice(from,to,payload)) return false;
     {
       QScopedValueRollback<bool> guard(loading,true);
       const SectionReplacement change{row,row+before-1,part,{}};
@@ -4315,9 +4325,34 @@ private:
     page->reflowLayout();
     page->setFocus();
   }
+  // A top-level fence owns its header even if its body has zero glyphs.
+  // Table cells and container code use their enclosing writer instead.
+  bool publishLanguage(const QTextCursor &range, const QString &label) {
+    if (contentDirty || !html.isEmpty() || page->linkPage || !bodyBasis ||
+        !sameSnapshot(bodyBasis->text(),markdown)) return false;
+    const auto owner = bodyOwners.lineAt(range.selectionStart());
+    if (!owner || !owner->fence || owner->body.first!=range.selectionStart() ||
+        owner->openingEnd<0 || owner->openingEnd>=markdown.size()) return false;
+    const int start = owner->openingEnd;
+    const auto end = markdown.indexOf(u'\n', start);
+    if (end<0) return false;
+    const auto info = QStringView(markdown).sliced(start,end-start);
+    const auto field = RawCode::LanguageField::read(info);
+    return publishSlice(start+field.first,start+field.end,field.spelling(label));
+  }
   void codeActions() {
     language = codeTools->addAction("语言：纯文本", this, [this] {
+      if (loading || inSource() || isReadOnly() || !Markdown::code(page->textCursor().block())) return;
+      // A modal picker runs an event loop. Its cursor may stay valid
+      // even when a reload or another edit has changed the owner.
+      const QPointer<Editor> self(this);
       auto c = codeRange();
+      const QPointer<QTextDocument> doc(c.document());
+      const int revision = doc->revision();
+      const auto current = [&] {
+        return self && doc && doc==page->document() && revision==doc->revision() &&
+               !loading && !inSource() && !isReadOnly() && !c.isNull() && Markdown::code(c.block());
+      };
       bool ok = false;
       auto list = CodeSyntax::languages();
       list.prepend("纯文本");
@@ -4328,16 +4363,31 @@ private:
           QInputDialog::getItem(this, "代码块", "语言", list,
                                 qMax(0, int(list.indexOf(old))), true, &ok)
               .trimmed();
-      if (!ok)
-        return;
+      if (lang == "纯文本") lang.clear();
+      if (!ok || lang==old || !current()) return;
+      flushContent(false);
+      if (!current()) return;
       QTextBlockFormat f;
-      f.setProperty(QTextFormat::BlockCodeLanguage,
-                    lang == "纯文本" ? QString("") : lang);
-      c.mergeBlockFormat(f);
+      f.setProperty(QTextFormat::BlockCodeLanguage,lang);
       const auto rows = Rendering::BlockRange{c.document()->findBlock(c.selectionStart()).blockNumber(),
                                                c.document()->findBlock(c.selectionEnd()).blockNumber()+1};
+      const bool published = publishLanguage(c,lang);
+      if (published) {
+        QScopedValueRollback<bool> guard(loading,true);
+        const int count = rows.end-rows.first;
+        auto projecting = page->history.projection({{rows.first,count,count}},page->textCursor(),true);
+        c.mergeBlockFormat(f);
+        draft.invalidate();
+        sourceMatchesSnapshot=false;
+        deferBodyExport(bodyBaseline.visible.text);
+        page->history.markSerialized(SourceEdit::Edit::version(committed));
+      } else {
+        c.mergeBlockFormat(f);
+      }
       applyCodeHighlighting(false,{},rows);
       updateContext();
+      if (published && touched) touched();
+      if (published && self && edited) edited(serializedText(markdown),html);
     });
     codeTools->addAction("复制代码", this, [this] {
       QApplication::clipboard()->setText(EditHistory::captureSelection(codeRange()));
@@ -7068,6 +7118,23 @@ public:
     };
     sourceHistory.inputRuns = [this] { return sourceEdits.runs; };
     page->history.restoreInput = [this](const auto &runs) { bodyBaseline.visible.runs = runs; };
+    page->history.inputBasis = [this](const SourceEdit::Version *published) -> std::optional<UndoHistory::InputBasis> {
+      if (!bodyBasis || !bodyBasis->rich().isEmpty() || pendingSection || projectedDraft ||
+          !sameSnapshot(bodyBasis->text(),markdown)) return {};
+      if (published && (!published->rich().isEmpty() || !sameSnapshot(published->text(),markdown))) return {};
+      return UndoHistory::InputBasis{*bodyBasis,bodyBaseline.visible.text};
+    };
+    page->history.resolveInput = [](const auto &basis, const auto &runs, std::optional<QString> &visible)
+        -> std::optional<SourceEdit::Version> {
+      const auto &old=basis.visible.get();
+      QString next;
+      const auto draft = recordedSpelling(basis.source.text(),int(old.size()),runs,old,&next);
+      if (!draft) return {};
+      SourceEdit::Document local;
+      if (!SourceEdit::Edit::restore(local,basis.source) || !publishFrozen(local,draft)) return {};
+      visible=std::move(next);
+      return SourceEdit::Edit::version(local);
+    };
     sourceHistory.restoreInput = [this](const auto &runs) { sourceEdits.runs = runs; };
     page->history.resolveCheckpoint = sourceHistory.resolveCheckpoint =
         [this](const Frozen &target, bool eligible) -> std::optional<UndoHistory::Endpoint> {
@@ -7112,7 +7179,8 @@ public:
       }
     };
     page->history.restored = sourceHistory.restored =
-        [this](const UndoHistory::Version &saved, const std::optional<UndoHistory::Version> &geometryBase) {
+        [this](const UndoHistory::Version &saved, const std::optional<UndoHistory::Version> &geometryBase,
+               const std::optional<QString> &recorded) {
       if (!contentDirty || loading)
         return;
       // A sparse, single-generation mirror can be reversed without
@@ -7181,7 +7249,8 @@ public:
         const bool reuse = bodyBasis && sameSnapshot(basis.text(), bodyBasis->text()) &&
             sameSnapshot(basis.rich(), bodyBasis->rich()) &&
             page->document()->characterCount()-1 == bodyBaseline.visible.text.size();
-        deferBodyExport(resumed ? *resumed : reuse ? bodyBaseline.visible.text : QString(), &saved);
+        const bool exact = recorded && recorded->size()==page->document()->characterCount()-1;
+        deferBodyExport(resumed ? *resumed : exact ? *recorded : reuse ? bodyBaseline.visible.text : QString(), &saved);
       } else {
         const bool reuse = sameSnapshot(saved.text(), baselineMarkdown) &&
             sameSnapshot(saved.rich(), baselineHtml) &&
@@ -7878,7 +7947,8 @@ private:
     const auto last = first.document()->findBlock(g.start+g.length);
     if (!last.isValid() || last.position()+last.length()-1-g.start-g.length !=
         owner->body.last-g.before-g.removed) return {};
-    int trailing = 0, width = qAbs(owner->fence);
+    int trailing = 0;
+    qint64 width = qAbs(owner->fence);
     bool leavesFence = false;
     for (auto row=first; row.isValid(); row=row.next()) {
       if (owner->fence) {
@@ -7890,7 +7960,7 @@ private:
           break;
         }
         const auto delimiter = RawCode::FenceBoundary::read(row.text());
-        if (delimiter.closes(owner->fence)) width=qMax(width,qAbs(delimiter.marker)+1);
+        width = delimiter.enclosingWidth(owner->fence<0,width);
       } else if (!Markdown::sourceLine(row)) {
         // Return can end a literal edit with a new empty body paragraph.
         // After a completed structural owner its separator is not code.
@@ -7903,7 +7973,7 @@ private:
       }
       if (row==last) break;
     }
-    const int from=owner->raw.first+g.before-owner->body.first;
+    const int from=owner->raw.first+(g.before-owner->body.first);
     auto value=EditHistory::captureUnits(first.document(),g.start,g.length);
     if (leavesFence) {
       if (!value.endsWith(u'\n')) return {};
@@ -7921,7 +7991,7 @@ private:
     if (width>qAbs(owner->fence)) {
       written.openingEnd=owner->openingEnd;
       written.closingEnd=owner->closingEnd;
-      written.requiredWidth=width;
+      written.requiredWidth=int(width);
     }
     return written;
   }
@@ -9610,23 +9680,24 @@ private:
   // ranges signed at input and their spelling. No Qt text, Markdown export,
   // diff or heuristic search participates in the write.
   Frozen freezeWrittenBody(const SourceFormat::OriginRuns &runs, QString *visible=nullptr) const {
-    const auto &base=bodyBaseline.visible;
+    const auto &base=bodyBaseline.visible.text;
+    return recordedSpelling(markdown,int(base.size()),runs,base,visible);
+  }
+  static Frozen recordedSpelling(const QString &markdown, int originalLength,
+                                  const SourceFormat::OriginRuns &runs,
+                                  QStringView original={}, QString *visible=nullptr) {
     auto snapshot = std::shared_ptr<Logical::FrozenDraft>(new Logical::FrozenDraft);
     snapshot->origins.text = markdown;
-    snapshot->size = int(markdown.size());
-    SourceEdit::RangeBuilder<> body(base.text);
+    SourceEdit::RangeBuilder<> body(original);
     QList<SourceFormat::Origins::Run> retained;
     QMap<int,int> widen;
+    int terminalFeeds = 0;
     int x = 0, y = 0;
     auto put = [&](const Written *writing) {
       if (!writing || writing->first<0 || writing->last<writing->first || writing->last>markdown.size()) return false;
       const int removed = writing->last-writing->first;
       snapshot->changes.append({writing->first, removed, writing->source});
-      snapshot->size += int(writing->source.size())-removed;
-      if (writing->appendFeeds) {
-        snapshot->changes.append({int(markdown.size()),0,QString(writing->appendFeeds,u'\n')});
-        snapshot->size+=writing->appendFeeds;
-      }
+      terminalFeeds=qMax(terminalFeeds,writing->appendFeeds);
       if (writing->requiredWidth) {
         for (int at : {writing->openingEnd,writing->closingEnd}) {
           if (at<=0 || at>markdown.size()) return false;
@@ -9637,7 +9708,7 @@ private:
     };
     auto append = [&](int end, int next) {
       if (end == x && next == y) return true;
-      const auto gap = runs.gapAt(y, int(base.text.size()));
+      const auto gap = runs.gapAt(y, originalLength);
       if (!gap || gap->before != x || x+gap->removed != end || gap->start != y ||
           y+gap->length != next || !put(runs.description(*gap))) return false;
       if (!visible) return true;
@@ -9652,7 +9723,7 @@ private:
       x = run.original+run.length;
       y = run.start+run.length;
     }
-    if (!append(int(base.text.size()), runs.covered()) || snapshot->changes.isEmpty()) return {};
+    if (!append(originalLength, runs.covered()) || snapshot->changes.isEmpty()) return {};
     if (!widen.isEmpty()) {
       for (auto it=widen.cbegin(); it!=widen.cend(); ++it) {
         const int at=it.key();
@@ -9662,25 +9733,34 @@ private:
         const int extra=it.value()-(at-start);
         if (extra<=0) continue;
         snapshot->changes.append({at,0,QString(extra,marker)});
-        snapshot->size+=extra;
       }
       std::stable_sort(snapshot->changes.begin(),snapshot->changes.end(),
                        [](const auto &a,const auto &b) {return a.first<b.first;});
     }
+    // Content, then closing syntax, then paragraphs outside the owner.
+    // Stable sorting by offset alone cannot order all three at EOF.
+    constexpr int limit=(std::numeric_limits<int>::max)()-1;
+    if (markdown.size()>limit) return {};
+    if (terminalFeeds)
+      snapshot->changes.append({int(markdown.size()),0,QString(terminalFeeds,u'\n')});
     int copied=0, emitted=0;
     for (const auto &change:std::as_const(snapshot->changes)) {
+      if (!EditKernel::permits(copied,markdown.size(),change.first,change.removed)) return {};
       const int keep=change.first-copied;
-      if (keep<0) return {};
+      if (keep>limit-emitted || change.inserted.size()>limit-emitted-keep) return {};
       if (keep) retained.append({emitted,copied,keep});
       emitted+=keep+int(change.inserted.size());
       copied=change.first+change.removed;
     }
-    if (copied<markdown.size()) retained.append({emitted,copied,int(markdown.size())-copied});
+    const int tail=int(markdown.size())-copied;
+    if (tail>limit-emitted) return {};
+    if (tail) retained.append({emitted,copied,tail});
+    snapshot->size=emitted+tail;
     snapshot->origins.runs = SourceFormat::OriginRuns(retained);
     if (!visible) return snapshot;
     auto text = std::move(body).commit();
-    Q_ASSERT(text && text->size() == runs.covered() && emitted+markdown.size()-copied == snapshot->size);
-    if (!text || text->size() != runs.covered() || emitted+markdown.size()-copied != snapshot->size) return {};
+    Q_ASSERT(text && text->size() == runs.covered());
+    if (!text || text->size() != runs.covered()) return {};
     *visible=std::move(*text);
     return snapshot;
   }

@@ -169,6 +169,53 @@ int run(int argc, char **argv) {
   load(emptySource);
   check(Markdown::code(page->document()->begin()), "empty code block disappeared on reopen");
   for (const auto &marker : QStringList{ticks,"~~~~","`````"}) {
+    // Commit the widening and leaving the block before saving either.
+    // Both writes can own the very same insertion point at EOF.
+    {
+      const auto input=marker+"cpp\n"+marker.chopped(1)+"\n"+marker;
+      load(input);
+      page->moveCursor(QTextCursor::End);
+      QTest::keyClicks(page,QString(marker.front()));
+      page->leaveCode(page->textCursor().block(),false);
+      app.processEvents();
+      const auto saved=ed->currentMarkdown();
+      const auto wider=marker+marker.front();
+      const auto expected=wider+"cpp\n"+marker+"\n"+wider+"\n\n\n";
+      if (saved!=expected) qWarning()<<"terminal join"<<input<<saved<<expected;
+      check(saved==expected,"marker growth must precede a paragraph at the same source boundary");
+      const auto display=page->toPlainText();
+      const bool undone=ed->stepHistory(false);
+      const auto intermediate=ed->currentMarkdown();
+      if (intermediate!=expected.chopped(3))
+        qWarning()<<"undo exit"<<undone<<intermediate<<expected.chopped(3)<<page->toPlainText();
+      check(undone && intermediate==expected.chopped(3),
+            "undo exit must keep the previously widened delimiter");
+      check(ed->stepHistory(false) && ed->currentMarkdown()==input,
+            "undo typing must restore both original delimiters");
+      check(ed->stepHistory(true) && ed->currentMarkdown()==expected.chopped(3) &&
+            ed->stepHistory(true) && ed->currentMarkdown()==expected,
+            "redo must replay the two writes in owner order");
+      load(saved);
+      check(page->toPlainText()==display && Markdown::code(page->document()->begin()) &&
+            Markdown::bodyLine(page->document()->lastBlock()),"terminal fence changed when reloaded");
+    }
+    // A one-unit operation becomes a structural delimiter only together
+    // with the untouched neighbours. Grow each raw edge only as needed.
+    for (int extra : {0,2}) {
+      const auto outer=marker+QString(extra,marker.front());
+      const auto before="Before.  \n\n"+marker+"cpp\n  "+marker.chopped(1)+" \t\n"+outer+" \t\n\nAfter.";
+      load(before);
+      auto c=page->document()->find(marker.chopped(1));
+      check(!c.isNull() && Markdown::code(c.block()),"literal payload before typing");
+      c.setPosition(c.selectionStart()+1);
+      page->setTextCursor(c);
+      QTest::keyClicks(page,QString(marker.front()));
+      app.processEvents();
+      const auto wider=marker+marker.front();
+      const auto expected="Before.  \n\n"+wider+"cpp\n  "+marker+" \t\n"+
+                          (extra ? outer : wider)+" \t\n\nAfter.";
+      pasteCycle(before,expected);
+    }
     for (int count : {0,1,3}) {
       const auto prefix = "before  \n\n"+marker+"cpp\n";
       const auto suffix = marker+"  \n\n**after**";

@@ -841,7 +841,7 @@ void read(QTextDocument *doc, QString source,
   // A GFM row must occupy one source line. Protect code cells from the
   // Markdown parser, then restore real code paragraphs inside their cells.
   static const QRegularExpression codeCell(
-      R"rx((?<=\|)[ \t]*<pre><code class="language-([a-zA-Z0-9_+#.-]*)">([^<\n]*)</code></pre>[ \t]*(?=\|))rx");
+      R"rx((?<=\|)[ \t]*<pre><code class="language-([^"<>|\r\n]*)">([^<\n]*)</code></pre>[ \t]*(?=\|))rx");
   QList<QRegularExpressionMatch> cells;
   if (source.contains("<pre><code class=\"language-")) {
     auto it = codeCell.globalMatch(source);
@@ -1005,7 +1005,7 @@ void read(QTextDocument *doc, QString source,
           .replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&");
       c.removeSelectedText();
       QTextBlockFormat bf = c.blockFormat();
-      bf.merge(openFence("`", m.captured(1)));
+      bf.merge(openFence("`", SourceFormat::decodeEntities(m.capturedView(1))));
       c.setBlockFormat(bf);
       QTextCharFormat cf;
       cf.setFontFixedPitch(true);

@@ -18,7 +18,7 @@ if __package__:
     from .native import CLANG, declaration, extract_program
     from .pieces import extract_pieces, extract_reload
     from .notification import extract_restriction
-    from .history import extract_transfer
+    from .history import extract_transfer, extract_replay
     from .rank import extract_rank
     from .avl import extract_avl
     from .rowedit import extract_rows
@@ -33,13 +33,15 @@ if __package__:
     from .frames import extract_frames
     from .deferred import extract_deferred
     from .middle import extract_middle
+    from .fences import extract_fence_program
+    from .commands import extract_commands
 else:
     from publication import extract_publication, extract_clock
     from anchors import extract_anchors
     from native import CLANG, declaration, extract_program
     from pieces import extract_pieces, extract_reload
     from notification import extract_restriction
-    from history import extract_transfer
+    from history import extract_transfer, extract_replay
     from rank import extract_rank
     from avl import extract_avl
     from rowedit import extract_rows
@@ -54,6 +56,8 @@ else:
     from frames import extract_frames
     from deferred import extract_deferred
     from middle import extract_middle
+    from fences import extract_fence_program
+    from commands import extract_commands
 
 ROOT = Path(__file__).resolve().parents[1]
 KERNEL = ROOT / "src/document/editkernel.h"
@@ -171,7 +175,10 @@ def main():
             "FrameProgram": extract_frames,
             "DeferredProgram": extract_deferred,
             "MiddleProgram": extract_middle,
+            "FenceProgram": extract_fence_program,
+            "CommandProgram": extract_commands,
             "Transfer": extract_transfer,
+            "ReplayProgram": extract_replay,
             "Notice": extract_restriction,
             "Anchor": extract_anchors,
             "RankProgram": extract_rank,
