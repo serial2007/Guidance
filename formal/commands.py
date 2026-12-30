@@ -191,24 +191,88 @@ def paragraph(m):
     expect(init(start,"range"), "first")
     expect(stop, ("range.setPosition",("-",("+",("last.position",),("last.length",)),"1"),"KeepAnchor"))
     returned(result, "range")
-    for name, index, change in (("blockStyle",6,("this.changeBlockStyle","c","code","lang","input")),
+    for name, index, change in (("blockStyle",7,("this.changeBlockStyle","c","code","lang","input")),
                                 ("heading",3,("this.changeHeading","c","level"))):
         issue, begin, mutate, end = m[name][index:index+4]
         expect(init(issue,"intent"), ("this.page.inputRange.bind", ("paragraphRange","c"),"default"))
         expect(begin, ("c.beginEditBlock",))
         expect(init(mutate,"insertion") if name=="blockStyle" else mutate, change)
         expect(end, ("c.endEditBlock",))
-    a,z = m["changeBlockStyle"][1]["inner"]
+    a,z = m["changeBlockStyle"][2]["inner"]
     expect(a["inner"][0], ("c.selectionStart",))
     expect(z["inner"][0], ("qMax","start",("-",("c.selectionEnd",),"1")))
     return """Definition paragraphStop first lastWidth := first+lastWidth-1.
 Definition lastSelected first stop := Nat.max first (stop-1)."""
 
 
+def prior_paragraph(m):
+    base,check,end,gap,range_,wings,sides,size,choice=m["describePriorParagraph"]
+    expect(init(base,"base"),"this.bodyBaseline.visible")
+    doc=("this.page.document",)
+    checked(early(check,None)==("||",("||",("||",("!",("this.bodyBasis.operator bool",)),
+        ("!",("sameSnapshot",(arrow("this.bodyBasis","text"),),"this.markdown"))),("!",("row.isValid",))),
+        ("!=",("base.runs.covered",),("-",((doc,"characterCount"),),"1"))),"live source basis")
+    expect(init(end,"end"),("-",("+",("row.position",),("row.length",)),"1"))
+    extent=("construct","int",("base.text.size",))
+    expect(init(gap,"gap"),("base.runs.gapAt","end",extent))
+    start,original,removed,n=(arrow("gap",v) for v in ("start","before","removed","length"))
+    checked(early(range_,None)==("||",("||",("||",("!",("gap.operator bool",)),("!=",("+",start,n),"end")),
+        ("!=",start,original)),("base.runs.description",("operator*","gap"))),"only the pending suffix")
+    checked([(v["name"],expr(unique(v["inner"]))) for v in wings["inner"]]==[
+        ("left",("base.runs.containing",("-",start,"1"))),("right",("base.runs.containing","end"))],
+        "immediate neighbours")
+    covered=("base.runs.covered",)
+    left=("||",("||",("!=","left.start","0"),("!=","left.original","0")),("!=","left.length",start))
+    right=("||",("||",("!=","right.start","end"),("!=","right.original",("+",original,removed))),
+           ("!=","right.length",("-",covered,"end")))
+    checked(early(sides,None)==("||",("&&",start,left),("&&",("<","end",covered),right)),
+            "both sides wholly retained")
+    expect(init(size,"size"),extent)
+    insert,new,erase=choice["inner"]
+    issued=lower(expr(insert),{removed:"taken",("==",n,("row.length",)):"whole",
+        ("==",("row.position",),("+",start,"1")):"adjacent",
+        (">",("row.length",),"1"):"nonempty",("operator==",((doc,"characterAt"),start),
+        "ParagraphSeparator"):"separator"})
+    site,missing,text,save=new["inner"]
+    expect(init(site,"site"),("this.bodyOwners.blankSite","row","this.markdown",n))
+    checked(early(missing,None)==("!",("site.operator bool",)),"no guessed site")
+    expect(init(text,"source"),("operator+",("operator+",arrow("site","leading"),
+           ("writeBlocks","row","row","this.page.pureMarkdown","default")),arrow("site","trailing")))
+    def describe(node,take,put,a,z,value):
+        checked(early(node,None)==("!",("base.runs.describe",("operator*","gap"),"size",
+            ("fields",original,take,put,a,z,value,*("fieldDefault",)*4))),"authorized spelling")
+    describe(save,"0",n,arrow("site","at"),arrow("site","at"),"source")
+    expect(erase["inner"][0],("&&",("!",n),removed))
+    line,guard,old,parse,offset,same,ends,reject,send=erase["inner"][1]["inner"]
+    expect(init(line,"owner"),("this.bodyOwners.lineAt",original))
+    lo,hi=[(arrow("owner","body"),s) for s in ("first","last")]
+    a,z=[(arrow("owner","raw"),s) for s in ("first","last")]
+    checked(early(guard,None)==("||",("||",("||",("!",("owner.operator bool",)),arrow("owner","fence")),
+        ("!=",lo,("row.position",))),("!=",hi,("+",original,removed))),"exact initial row")
+    expect(init(old,"old"),("this.markdown.mid",a,("-",z,a)))
+    expect(init(parse,"map"),("buildMarkdownCursorMap","old","default","default","default"))
+    expect(init(offset,"from"),("-",original,lo))
+    checked(early(same,None)==("||",("||",("operator!=","map.plain",
+        ((("construct","QStringView","base.text"),"sliced"),lo,("-",hi,lo))),("<","from","0")),
+        (">=","from",("map.plain.size",))),"pre-edit glyphs")
+    checked([(v["name"],expr(unique(v["inner"]))) for v in ends["inner"]]==[
+        ("a",(("map.at","from"),"first")),
+        ("z",("+",(("map.at",("-",("construct","int",("map.plain.size",)),"1")),"last"),"1"))],
+        "entire token including the escape")
+    refused=lower(early(reject,None),{("<","a","0"):"negative",("<=","z","a"):"(Nat.leb z a)",
+        (">","z",("old.size",)):"(Nat.ltb size z)","from":"hasLeft",
+        (">=",(("map.at",("-","from","1")),"last"),"a"):"(Nat.leb a prior)",
+        "a":"(negb (Nat.eqb a 0))",("!=","z",("old.size",)):"(negb (Nat.eqb z size))"})
+    describe(send,removed,"0",("+",a,"a"),("+",a,"z"),("defaultValue","QString"))
+    return f"""Definition freshParagraph (taken whole adjacent nonempty separator:bool) := {issued}.
+Definition acceptSuffix (negative hasLeft:bool) a z prior size := negb {refused}.
+"""
+
+
 def blank_command(m):
     # Check both call paths, the original value passed through the Qt
     # edit block, the two guards and the exact range of the commit.
-    expect(m["blockStyle"][10],("this.finishBlockStyle","c","code","insertion"))
+    expect(m["blockStyle"][11],("this.finishBlockStyle","c","code","insertion"))
     dispatch=m["typeBlockPrefix"][17]["inner"][2]["inner"]
     assign,target,call=strip(dispatch[2]["inner"][2])["inner"]
     expect(assign,"operator=")
@@ -222,41 +286,91 @@ def blank_command(m):
     expect(dispatch[3],("c.endEditBlock",))
     expect(dispatch[4]["inner"][2],("this.finishBlockStyle","c","fence","insertion"))
     style=m["changeBlockStyle"]
-    expect(init(style[2],"first"),((("this.page.document",),"findBlock"),"start"))
-    expect(init(style[4],"insertion"),("if",("&&",("&&","code","turnOn"),("!",("c.hasSelection",))),
-          ("this.prepareBlock","first","lang",("lang.contains","96","default")),("rect",)))
+    # The operation must bind the *old* row before insertBlock. Reading
+    # its successor after insertion shifts every later source binding.
+    gate=("&&",("&&","code",("!",("c.hasSelection",))),("!",("code",("c.block",))))
+    settle,action=m["blockStyle"][5]["inner"]
+    expect(settle,("&&",("&&",gate,"this.contentDirty"),("!",("this.bodyBaseline.visible.intact",))))
+    describe,store,after=action["inner"]
+    expect(describe,("this.describePriorParagraph",("c.block",)))
+    expect(store["inner"][0],("||",("this.saveIndexedDraft",),("this.saveWrittenBody",)))
+    expect(store["inner"][1],("this.page.history.markSerialized",("version","this.committed")))
+    checked(early(after,None)==("||",("||",("c.isNull",),("!=",("c.document",),("this.page.document",))),
+            ("this.inSource",)),"revalidate the cursor after settling earlier edits")
+    expect(init(style[0],"insertion"),("if",gate,
+          ("this.prepareBlock",("c.block",),"lang",("lang.contains","96","default")),("rect",)))
+    split,create=style[1]["inner"]
+    expect(split,("&&",gate,("!",((((("c.block",),"text"),),"isEmpty"),))))
+    move,add=create["inner"]
+    expect(move,("c.movePosition","EndOfBlock","default","default"))
+    expect(add,("c.insertBlock",("standardParagraphFormat",("this.page.document",)),("rect",)))
+    expect(init(style[3],"first"),((("this.page.document",),"findBlock"),"start"))
     returned(style[-1],"insertion")
-    base,guard,slot,missing,value,plan=m["prepareBlock"]
+    base,guard,edge,branch,unit,listed,slot,missing,value,plan=m["prepareBlock"]
     expect(init(base,"base"),"this.bodyBaseline.visible")
     extent=("!=",("base.text.size",),("-",((("this.page.document",),"characterCount"),),"1"))
     denied=lower(early(guard,("defaultValue","Insertion")),{
-       ("!=",("row.length",),"1"):"(negb empty)",("this.bodyBasis.operator bool",):"bound",
+       ("row.isValid",):"present",("this.bodyBasis.operator bool",):"bound",
        ("sameSnapshot",(arrow("this.bodyBasis","text"),),"this.markdown"):"same",
-       ("this.html.isEmpty",):"plain",("this.pendingSection.operator bool",):"busy",
-       "this.projectedDraft":"projected","this.page.linkPage":"link",("base.intact",):"intact",
-       extent:"(negb sized)"})
-    expect(init(slot,"slot"),("this.bodyOwners.blankSite","row","this.markdown"))
+       ("this.html.isEmpty",):"plain","this.page.pureMarkdown":"pure",
+       ("this.pendingSection.operator bool",):"busy","this.projectedDraft":"projected",
+       "this.page.linkPage":"link",("base.intact",):"intact",extent:"(negb sized)"})
+    expect(init(edge,"boundary"),("-",("+",("row.position",),("row.length",)),"1"))
+    expect(init(branch,"split"),("!=",("row.length",),"1"))
+    expect(init(unit,"unit"),("encode",("defaultValue","const QString"),"lang","wave"))
+    case,item=listed["inner"]
+    expect(case,("&&",("!","split"),("row.textList",)))
+    find,no,save=item["inner"]
+    expect(init(find,"item"),("this.bodyOwners.item","boundary"))
+    checked(early(no,("defaultValue","Insertion"))==("!",("item.operator bool",)),"missing item")
+    def emitted(stmt,a,b,split_,text):
+        returned(stmt,("construct","BlockInsertion",("fields",("this.page.document",),"this.markdown",
+                 a,b,"boundary",split_,text)))
+    emitted(save,arrow("item","first"),arrow("item","last"),False,"unit")
+    expect(init(slot,"slot"),("this.bodyOwners.blankSite","row","this.markdown","default"))
     checked(early(missing,("defaultValue","Insertion"))==("!",("slot.operator bool",)),"bound site")
-    expect(init(value,"value"),("operator+",("operator+",arrow("slot","leading"),
-           ("encode",("defaultValue","const QString"),"lang","wave")),arrow("slot","trailing")))
-    returned(plan,("construct","BlockInsertion",("fields","row","this.markdown",arrow("slot","at"),"value")))
+    expect(init(value,"value"),("operator+",("operator+",arrow("slot","leading"),"unit"),
+                               arrow("slot","trailing")))
+    emitted(plan,arrow("slot","at"),arrow("slot","at"),"split","value")
     test,publish=m["finishBlockStyle"][0]["inner"]
     expect(test,("insertion.operator bool",))
     expect(publish,("this.publishBlock",("operator*","insertion")))
-    base,guard,issue,invalidate,retire,bind,remember,clear,notify=m["publishBlock"]
+    base,doc,guard,row,check,visible,change,rich,issue,invalidate,retire,bind,remember,clear,notify=m["publishBlock"]
     expect(init(base,"base"),"this.bodyBaseline.visible")
-    stale=lower(early(guard,None),{("insertion.row.isValid",):"valid",
-         ("!=" ,("insertion.row.document",),("this.page.document",)):"(negb attached)",
+    expect(init(doc,"doc"),("this.page.document",))
+    shift=("construct","int","insertion.split")
+    stale=lower(early(guard,None),{("operator!=","insertion.document","doc"):"(negb attached)",
          ("sameSnapshot","insertion.basis","this.markdown"):"current",
-         ("base.intact",):"retained",extent:"(negb aligned)"})
-    checked(early(issue,None)==("!",("this.publishSlice","insertion.at","insertion.at","insertion.value","default")),
-            "the same insertion point and spelling must reach Edit")
+         ("!=",("+",("base.text.size",),shift),("-",("doc.characterCount",),"1")):"(negb aligned)"})
+    expect(init(row,"row"),("doc.findBlock",("+","insertion.boundary",shift)))
+    bad=lower(early(check,None),{("row.isValid",):"valid",("!=",("row.length",),"1"):"(negb empty)",
+                                 ("code","row"):"isCode"})
+    expect(init(visible,"visible"),"base.text")
+    test,splice,otherwise=change["inner"]
+    expect(test,"insertion.split")
+    separator,inspect,insert=splice["inner"]
+    checked(early(separator,None)==("operator!=",("doc.characterAt","insertion.boundary"),"ParagraphSeparator"),
+            "verify the created paragraph")
+    expect(inspect["inner"][0],("!",("base.intact",)))
+    read,guard=inspect["inner"][1]["inner"]
+    expect(init(read,"gap"),("base.runs.gapAt","insertion.boundary",("construct","int",("base.text.size",))))
+    mismatch=lower(early(guard,None),{("gap.operator bool",):"found",
+          ("!=",arrow("gap","start"),"insertion.boundary"):"(negb sameStart)",
+          ("!=",arrow("gap","before"),"insertion.boundary"):"(negb sameOld)",
+          arrow("gap","removed"):"removedAny",("!=",arrow("gap","length"),"1"):"(negb single)"})
+    expect(insert,("visible.insert","insertion.boundary","10"))
+    checked(early(otherwise,None)==("!",("base.intact",)),"no payload granted by format")
+    expect(init(rich,"rich"),("if",("this.html.isEmpty",),("rect",),("write","doc")))
+    checked(early(issue,None)==("!",("this.publishSlice","insertion.at","insertion.stop","insertion.value","rich")),
+            "the original grant and spelling must reach Edit")
     expect(invalidate,("this.draft.invalidate",))
     expect(retire,("=","this.sourceMatchesSnapshot",False))
-    expect(bind,("this.deferBodyExport","base.text","default","default"))
+    expect(bind,("this.deferBodyExport","visible","default","default"))
     expect(remember,("this.page.history.markSerialized",("version","this.committed")))
     expect(clear,("=","this.contentDirty",False))
-    site=methods("editor/bodyowners.h","Logical::BodyOwners",{"blankSite":2})["blankSite"]
+    site=methods("editor/bodyowners.h","Logical::BodyOwners",{"blankSite":3})["blankSite"]
+    expect(init(site[1],"before"),("if",("||","inserted",("==",("row.length",),"1")),("row.previous",),"row"))
+    expect(init(site[2],"after"),("row.next",))
     take,front,frame,emit=site[-4:]
     expect(init(take,"reused"),("construct","int",("gapPrefix","frame","left",("-","high","low"))))
     count,lf=init(front,"leading")["inner"]
@@ -271,9 +385,15 @@ def blank_command(m):
     returned(emit,("construct","BlockSite",("fields",("+","low","reused"),"leading",
         ("rect",("qMax","0",("-","right",("-",("-","high","low"),"reused"))),"10"))))
     return f"""Require FenceWriter MarkupProgram.
-Definition blankAdmission (empty bound same plain busy projected link intact sized:bool) :=
+{prior_paragraph(m)}
+Definition blankAdmission (present bound same plain pure busy projected link intact sized:bool) :=
   negb {denied}.
-Definition blankCurrent (valid attached current retained aligned:bool) := negb {stale}.
+Definition blankCurrent (attached current aligned valid empty isCode:bool) :=
+ andb (negb {stale}) (negb {bad}).
+Definition blankReceipt (split intact separator found sameStart sameOld removedAny single:bool) :=
+ if split then andb separator (if intact then true else negb {mismatch}) else intact.
+Definition visibleAfter (split:bool) old boundary :=
+ if split then splice old boundary 0 [LF] else old.
 Definition blankWire available left right (frame:bool) continuation lang wave :=
  let used:=MarkupProgram.gapPrefix frame left available in
  let lead:=FenceLexer.copies ((if frame then 1 else left)-used) LF++
@@ -309,7 +429,7 @@ def extract_commands():
                                              "publishTerminal":3,
                                              "blockStyle":2,"heading":1,"changeBlockStyle":4,
                                              "writeVerbatim":3,"spellVerbatim":7,"recordedSpelling":5,
-                                             "finishFenceWidths":0,"prepareBlock":3,"publishBlock":1,
+                                             "finishFenceWidths":0,"prepareBlock":3,"publishBlock":1,"describePriorParagraph":1,
                                              "finishBlockStyle":3,
                                              "pasteSourceRows":1,"prepareFenceProjection":4,
                                              "typeDelimiter":1,"typeBlockPrefix":1,"typeEmphasis":2,

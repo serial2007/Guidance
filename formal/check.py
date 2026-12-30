@@ -70,6 +70,8 @@ if __package__:
     from .middle import extract_middle
     from .fences import extract_fence_program
     from .commands import extract_commands, extract_dependencies
+    from .writeexec import extract_write_exec
+    from .editedblocks import extract_blocks
 else:
     from publication import extract_publication, extract_clock
     from anchors import extract_anchors, extract_projection_guard
@@ -127,6 +129,8 @@ else:
     from middle import extract_middle
     from fences import extract_fence_program
     from commands import extract_commands, extract_dependencies
+    from writeexec import extract_write_exec
+    from editedblocks import extract_blocks
 
 ROOT = Path(__file__).resolve().parents[1]
 KERNEL = ROOT / "src/document/editkernel.h"
@@ -296,6 +300,9 @@ def main():
             "Clipboard": extract_clipboard,
             "RenderPolicy": lambda: translate_header(KERNEL.with_name("renderpolicy.h"), "RenderPolicy"),
             "EffectProgram": lambda: translate_header(KERNEL.with_name("effectkernel.h"), "EffectKernel"),
+            "WriteExec": lambda: extract_write_exec(edit),
+            "BlockWriteProgram": lambda: translate_header(KERNEL.with_name("blockwritekernel.h"), "BlockWriteKernel"),
+            "EditedProgram": extract_blocks,
             "PasteProgram": lambda: translate_header(KERNEL.with_name("clipboardkernel.h"), "ClipboardKernel"),
             "MarkupProgram": lambda: translate_header(KERNEL.with_name("markupkernel.h"), "MarkupKernel"),
             "ScopeProgram": lambda: translate_header(KERNEL.with_name("scopekernel.h"), "ScopeKernel"),

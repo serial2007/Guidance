@@ -658,6 +658,43 @@ int run(int argc, char **argv) {
         "redo retains the structure of a zero-glyph edit");
   load(emptySource);
   check(Markdown::code(page->document()->begin()), "empty code block disappeared on reopen");
+  // End-of-paragraph conversion inserts a new body separator before the
+  // old right neighbour. Check the source *before* any payload can help
+  // the serializer, even if autosave has already seen a partial marker.
+  for (const auto &tail : QStringList{"B","**B**","---\n\nB","- next","[title](link)",
+                                       "```cpp\nQ\n```","|A|B|\n|---|---|\n|a|b|"}) {
+    const auto raw="A\n\n"+tail;
+    for (int save=0;save<4;++save) {
+      load(raw);
+      page->moveCursor(QTextCursor::Start);
+      page->moveCursor(QTextCursor::EndOfBlock);
+      if (save==3) trigger("代码块");
+      else for (int key=1;key<=3;++key) {
+        QTest::keyClicks(page,"`");
+        if (key==save) ed->currentMarkdown();
+      }
+      const auto empty="A\n\n"+ticks+"\n\n"+ticks+"\n\n"+tail;
+      check(Markdown::code(page->textCursor().block()) && ed->currentMarkdown()==empty,
+            "new owner missed its first publication or overwrote the right neighbour");
+      if (!save) {
+        check(ed->stepHistory(false) && ed->currentMarkdown()==raw,"undo inserted code structure");
+        check(ed->stepHistory(true) && ed->currentMarkdown()==empty,"redo inserted code structure");
+      }
+      load(empty);
+      const auto row=page->document()->begin().next();
+      check(Markdown::code(row) && row.text().isEmpty(),"new empty owner lost on reopening");
+      page->setTextCursor(QTextCursor(row));
+      QInputMethodEvent literal;
+      literal.setCommitString("**text** $x");
+      QApplication::sendEvent(page,&literal);
+      const auto typed="A\n\n"+ticks+"\n**text** $x\n"+ticks+"\n\n"+tail;
+      check(ed->currentMarkdown()==typed,"source markup escaped the new code owner");
+      load(typed);
+      const auto live=page->document()->begin().next();
+      check(Markdown::code(live) && !Markdown::sourceLine(live) && live.text()=="**text** $x",
+            "literal payload was reinterpreted");
+    }
+  }
   // Both entry points must create a source owner before the first glyph.
   // The old and new visible strings have exactly the same length.
   for (const auto &raw : QStringList{"A\n\n\nB","\n\nB","A\n\n\n  ~~~cpp\nx\n  ~~~",

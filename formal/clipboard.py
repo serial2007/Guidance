@@ -85,7 +85,7 @@ def check_pictures(steps,media):
 
 
 def extract_clipboard():
-    verify_input()
+    web=verify_input()
     source_flavor()
     source_capture()
     if __package__:
@@ -110,7 +110,7 @@ Definition nativeClipboard (some every formatted:bool) (text:Text) (other:Mime) 
   if copySource {names[a]} {names[b]} then
     mime text (if formatted then Some text else None) None None
   else other.
-"""
+""" + web
 
 def verify_target():
     if __package__:
@@ -213,8 +213,54 @@ def verify_input():
         from ime import wiring
     verify_target()
     body = methods("editor/writingpage.h","WritingPage",
-                   {"pasteMime":3,"cut":0,"preparePastedImages":4,"commitPaste":2,"inputMethodEvent":1})
+                   {"insertClipboard":4,"htmlVisibleText":2,"pasteMime":3,"cut":0,"preparePastedImages":4,"commitPaste":2,"inputMethodEvent":1})
     raw = methods("editor/markdownsourceedit.h","MarkdownSourceEdit",
                   {"insertSource":2,"cutSource":0,"inputMethodEvent":1})
     verify_entries(body,raw)
     wiring(body["inputMethodEvent"],raw["inputMethodEvent"])
+    return web_choice(body)
+
+
+def web_choice(body):
+    """Lower the web vs text choices after literal, private and image dispatch."""
+    if __package__:
+        from .frames import expect, init, early
+        from .viewport import lower
+    else:
+        from frames import expect, init, early
+        from viewport import lower
+    reader=body["htmlVisibleText"]
+    expect(reader[4],("readHtml","parsed","html"))
+    pointer,store=reader[5]["inner"]
+    expect(pointer,"grid")
+    expect(store,
+           ("=",("*","grid"),("!",((("tables",("&","parsed")),"isEmpty"),))))
+    s=body["insertClipboard"]
+    checked(early(s[0],None)==("!",("grant.current",)), "before MIME reads")
+    expect(init(s[12],"webGrid"),False)
+    leaves={((("this.htmlVisibleText","html",("&","webGrid")),"isEmpty"),):"emptyView",
+            "webGrid":"grid",("this.htmlHasStructuredContent","html"):"otherStructure",
+            "imageOnly":"onlyImage","markdownDefault":"defaultMD","structured":"complex",
+            ("plain.isEmpty",):"plainEmpty",("html.isEmpty",):"htmlEmpty",
+            ("==","mode","Markdown"):"md",("==","mode","Rich"):"rich",
+            "formulaSource":"formula","htmlFallback":"fallback","htmlImage":"image",
+            ("this.looksLikeMarkdown","plain"):"looks"}
+    image=lower(expr(init(s[13],"imageOnly")),leaves)
+    structure=lower(expr(init(s[15],"structured")),leaves)
+    text=lower(expr(s[22]["inner"][0]),leaves)
+    expect(init(s[23],"htmlFallback"),("externalMarkup",("==","mode","Markdown"),
+                                       ("plain.isEmpty",),"imageOnly","webGrid"))
+    gate,branch=s[24]["inner"]
+    markup=lower(expr(gate),leaves)
+    inline=lower(expr(branch["inner"][0]["inner"][0]),leaves)
+    return f"""Require Import PasteProgram.
+Inductive WebChoice := WebText | WebFragment | WebContinue.
+Definition webChoice (md rich defaultMD plainEmpty htmlEmpty emptyView grid
+                      otherStructure image formula looks:bool) :=
+ let onlyImage:={image} in
+ let complex:={structure} in
+ if {text} then WebText else
+ let fallback:=externalMarkup md plainEmpty onlyImage grid in
+ if {markup} then (if {inline} then WebText else WebFragment)
+ else WebContinue.
+"""

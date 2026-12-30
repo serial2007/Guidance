@@ -258,6 +258,49 @@ int run(int argc, char **argv) {
     const auto *grid = page->document()->find("D").currentTable();
     check(grid && grid->rows() == 2 && grid->columns() == 2, "HTML-only table retained its grid");
   }
+  // The ordinary browser clipboard offers both HTML and line-oriented
+  // text. The latter has no cell owners. It must not flatten the table
+  // or cause any untouched paragraph to become part of a cell.
+  for (bool pure : {false,true}) {
+    ed->setPureMarkdownMode(pure);
+    const auto raw=QStringLiteral("Left\n\nreplace\n\nRight");
+    ed->load(raw,{});
+    page->setTextCursor(page->document()->find("replace"));
+    QMimeData web;
+    web.setText("A\tB\nC\tD");
+    web.setHtml("<html><body><!--StartFragment--><div><table><thead><tr><th>A</th><th>B</th></tr>"
+                "</thead><tbody><tr><td><strong>C</strong></td><td>D</td></tr></tbody></table>"
+                "</div><!--EndFragment--></body></html>");
+    auto grid=[&] {
+      auto *doc=page->document();
+      const auto tables=Markdown::tables(doc);
+      check(tables.size()==1 && tables.first()->rows()==2 && tables.first()->columns()==2,
+            "HTML with a TSV alternative lost its grid");
+      auto *t=tables.first();
+      check(t->cellAt(0,0).firstCursorPosition().block().text()=="A" &&
+            t->cellAt(0,1).firstCursorPosition().block().text()=="B" &&
+            t->cellAt(1,0).firstCursorPosition().block().text()=="C" &&
+            t->cellAt(1,1).firstCursorPosition().block().text()=="D" &&
+            t->cellAt(1,0).lastCursorPosition().charFormat().fontWeight()>=QFont::Bold,
+            "imported cell contents or emphasis displaced");
+    };
+    page->pasteMime(&web,WritingPage::Paste::Markdown);
+    app.processEvents();
+    grid();
+    const auto saved=ed->currentMarkdown();
+    check(saved.startsWith("Left\n\n") && saved.endsWith("\n\nRight") && !saved.contains("replace"),
+          "web paste wrote outside the selected paragraph");
+    check(ed->stepHistory(false) && ed->currentMarkdown()==raw,"web paste undo failed");
+    check(ed->stepHistory(true) && ed->currentMarkdown()==saved,"web paste redo failed");
+    grid();
+    ed->load(saved,{});
+    grid();
+    ed->load(raw,{});
+    page->setTextCursor(page->document()->find("replace"));
+    page->pasteMime(&web,WritingPage::Paste::Plain);
+    check(Markdown::tables(page->document()).isEmpty() && page->document()->toRawText().contains("A\tB"),
+          "explicit plain paste must retain the text alternative");
+  }
   ed->setPureMarkdownMode(true);
   const auto from=root.filePath("from"),to=root.filePath("to");
   check(QDir().mkpath(from+"/assets") && QDir().mkpath(to),"asset roots");

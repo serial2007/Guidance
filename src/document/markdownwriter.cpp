@@ -284,7 +284,7 @@ QString write(QTextDocument *doc, bool pure, bool inCell) {
   return writeBlocks(doc->begin(), doc->lastBlock(), pure, inCell);
 }
 
-static QString writeSequence(QTextBlock first, QTextBlock last, bool pure, bool inCell, bool afterTable) {
+static QString writeSequence(QTextBlock first, QTextBlock last, bool pure, bool inCell, bool afterTable, bool complete=true) {
   BlockWriter writer;
   if (afterTable) writer.appendTable({});
   QList<QTextTable *> grids;
@@ -299,9 +299,12 @@ static QString writeSequence(QTextBlock first, QTextBlock last, bool pure, bool 
       writer.append(b, InlineWriter(b, pure, inCell).render(b));
     }
   }
-  writer.finish();
-  if (!pure && !grids.isEmpty()) TableCss::insert(writer.result, grids);
+  writer.finish(complete);
+  if (complete && !pure && !grids.isEmpty()) TableCss::insert(writer.result, grids);
   return writer.result;
+}
+QString writeOwner(QTextBlock first, QTextBlock last, bool pure) {
+  return writeSequence(first,last,pure,false,false,false);
 }
 QString writeBlocks(QTextBlock first, QTextBlock last, bool pure, bool inCell) {
   return writeSequence(first,last,pure,inCell,false);

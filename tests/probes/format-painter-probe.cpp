@@ -309,7 +309,10 @@ int run(int argc, char **argv) {
           const int at=part.position()+i-b.position();
           for (const auto &overlay:b.layout()->formats())
             if (overlay.start<=at && at<overlay.start+overlay.length) f.merge(overlay.format);
-          result << int(f.fontWeight()>=QFont::Bold)+2*f.fontItalic()+4*f.fontStrikeOut()+
+          // Markdown edge spaces can sit outside emphasis. Compare text
+          // exactly and ignore only the weight of an ASCII space.
+          const bool bold=document->characterAt(part.position()+i)!=u' ' && f.fontWeight()>=QFont::Bold;
+          result << int(bold)+2*f.fontItalic()+4*f.fontStrikeOut()+
               8*f.fontUnderline()+16*f.fontFixedPitch()+32*int(f.verticalAlignment());
         }
       }

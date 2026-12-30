@@ -14,6 +14,13 @@ constexpr bool preferSource(bool prefer, bool literal, bool plain, bool markdown
 constexpr bool importContent(bool prefer, bool literal, bool plain, bool markdown, bool internal) {
   return !literal && (prefer || !plain) && (!markdown || internal);
 }
+// The plain alternative of a browser grid is often TSV. Its presence
+// says nothing about whether the structured owner has been delivered.
+constexpr bool externalMarkup(bool markdownMode, bool plainEmpty, bool imageOnly, bool grid) {
+  return markdownMode && (grid || (plainEmpty && !imageOnly));
+}
+static_assert(externalMarkup(true,false,false,true) && !externalMarkup(false,false,false,true) &&
+              !externalMarkup(true,false,false,false) && !externalMarkup(true,true,true,false));
 constexpr bool hasContent(Size size) { return 0ULL < size; }
 constexpr bool multiImagePreview(Size count) { return 1ULL < count; }
 constexpr bool offerFiles(Size count, bool prose) {

@@ -698,12 +698,14 @@ int run(int argc, char **argv) {
     app.processEvents();
     check(cellSignature() == live, "reopen exposed delimiters or changed pasted character styles");
   }
-  // The pre-existing CSS is outside the insertion grant. Its closing
-  // tag must not cause a typed object to become U+FFFC or flatten styles.
+  // The edited table may normalize CSS spelling. Test the actual color
+  // and object after reimport, along with the surrounding raw owners.
   for (const auto &token : QStringList{"$x$", "**x**", "`x`"}) {
     const auto prior = QStringLiteral("<span style=\"color:red\">X</span>");
     const auto neighbour = QStringLiteral(" | **keep** &amp; &#65; |");
-    editor->loadFile(header+"| "+prior+neighbour, {});
+    const auto prefix = QStringLiteral("same &#65; &amp; **keep**\n\n");
+    const auto suffix = QStringLiteral("\n\nsame A &amp; __keep__");
+    editor->loadFile(prefix+header+"| "+prior+neighbour+suffix, {});
     page->setFocus();
     app.processEvents();
     replace(onlyGrid(),1,0,1,{},token);
@@ -715,13 +717,18 @@ int run(int argc, char **argv) {
       return token=="$x$" ? FormulaMeta::isFormula(f) && f.stringProperty(FormulaMeta::Source)=="x"
            : token=="**x**" ? f.fontWeight()>=QFont::Bold : f.fontFixedPitch();
     };
-    check(kind(),"typed cell lost its semantic object before saving");
+    auto redX = [&] {
+      auto c=onlyGrid()->cellAt(1,0).firstCursorPosition();
+      c.movePosition(QTextCursor::NextCharacter,QTextCursor::KeepAnchor);
+      return c.selectedText()=="X" && c.charFormat().foreground().color()==QColor(Qt::red);
+    };
+    check(redX() && kind(),"typed cell lost its color or semantic object before saving");
     const auto saved = editor->currentMarkdown();
-    check(!saved.contains(QChar::ObjectReplacementCharacter) && saved.startsWith(header+"| "+prior) &&
-          saved.endsWith(neighbour), "cell edit rewrote a retained owner or leaked an object replacement");
+    check(!saved.contains(QChar::ObjectReplacementCharacter) && saved.startsWith(prefix+header+"| ") &&
+          saved.endsWith(neighbour+suffix), "cell edit rewrote a retained owner or leaked an object replacement");
     editor->loadFile(saved,{});
     app.processEvents();
-    check(kind() && cellSignature()==live,"reopened cell lost object or style at a narrow grant");
+    check(redX() && kind() && cellSignature()==live,"reopened cell lost color, object or style");
   }
   for (bool ime : {false,true}) {
     const auto neighbor=QStringLiteral(" | **keep** &amp; &#65; |");

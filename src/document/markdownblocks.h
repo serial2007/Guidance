@@ -260,8 +260,9 @@ public:
     result += table;
   }
 
-  void finish() {
+  void finish(bool includeSeparators=true) {
     closeFence();
+    if (!includeSeparators) return;
     const auto owner = completedFence && blanks ? Kind::Code : previous;
     result += QString(BlockBoundary::end(owner).lineFeeds(blanks), '\n');
   }

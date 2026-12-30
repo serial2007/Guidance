@@ -306,15 +306,20 @@ public:
     if (it == lines.cend() || body < it->body.first) return {};
     return *it;
   }
-  // A blank paragraph owns an insertion point even when its character
-  // interval is empty. Only the adjacent source gaps supply separators.
+  // Compute the two neighbours in pre-command coordinates. An empty
+  // paragraph is replaced in place. A populated one stays on the left
+  // and the new paragraph will be inserted after its final character.
   struct BlockSite {
     int at;
     QString leading, trailing;
   };
-  std::optional<BlockSite> blankSite(const QTextBlock &row, QStringView raw) const {
-    if (row.length()!=1 || QTextCursor(row).currentTable()) return {};
-    auto before=row.previous(), after=row.next();
+  std::optional<BlockSite> blankSite(const QTextBlock &row, const QString &raw, int inserted=0) const {
+    if (!row.isValid() || QTextCursor(row).currentTable() || inserted<0 ||
+        (inserted && (inserted!=row.length() || !row.position()))) return {};
+    // For a draft paragraph the leading LF and all its glyphs are new.
+    // Only later neighbours need translation to pre-input coordinates.
+    auto before=inserted || row.length()==1 ? row.previous() : row;
+    auto after=row.next();
     const auto blank=[](const QTextBlock &b) {
       return b.isValid() && b.length()==1 && Markdown::bodyLine(b) &&
              !Markdown::sourceLine(b) && !QTextCursor(b).currentTable();
@@ -324,6 +329,7 @@ public:
     while (blank(after)) { ++right; after=after.next(); }
     int low=0, high=int(raw.size());
     bool frame=false;
+    bool emptyLeft=false, emptyRight=false;
     if (before.isValid()) {
       if (auto *table=QTextCursor(before).currentTable()) {
         low=frameEnd(table->firstPosition()-1,*table);
@@ -332,24 +338,51 @@ public:
         if (left) --left; // the table already owns one exit row
       } else {
         const auto line=lineAt(before.position());
-        if (!line) return {};
-        low=line->fence ? line->enclosure.last : line->raw.last;
+        if (line) low=line->fence ? line->enclosure.last : line->raw.last;
+        else if (before.length()==1) emptyLeft=true;
+        else return {};
       }
       left+=2;
     }
     if (after.isValid()) {
       if (auto *table=QTextCursor(after).currentTable()) {
-        const auto bound=this->frame(table->firstPosition()-1,*table);
+        const auto bound=this->frame(table->firstPosition()-1-inserted,*table);
         if (!bound) return {};
-        high=bound->start;
+        high=TableCss::attached(raw,bound->start).first;
       } else {
-        const auto line=lineAt(after.position());
-        if (!line) return {};
-        high=line->fence ? line->enclosure.first : line->raw.first;
+        const auto line=lineAt(after.position()-inserted);
+        if (line) high=line->fence ? line->enclosure.first : line->raw.first;
+        else if (after.length()==1) emptyRight=true;
+        else return {};
       }
       right+=2;
     } else if (right) right+=2;
-    if (low<0 || high<low || high>raw.size()) return {};
+    if (low<0 || high<low || high>raw.size() || (emptyLeft && emptyRight)) return {};
+    // A glyphless structural neighbour has no text rank. The gap ends
+    // at its first physical unit, never at the next visible glyph.
+    if (emptyRight) {
+      high=low;
+      while (high<raw.size() && raw.at(high)==u'\n') ++high;
+      if (high==raw.size() || references.hasPayload(high)) return {};
+    }
+    if (emptyLeft) {
+      low=high;
+      while (low && raw.at(low-1)==u'\n') --low;
+      if (!low || references.hasPayload(int(raw.lastIndexOf(u'\n',low-1))+1)) return {};
+    }
+    // A previous save during a partial input may have already written
+    // the frame continuation. The marker is an owner, never an empty LF.
+    if (frame) {
+      int start=low;
+      while (start<high && raw.at(start)==u'\n') ++start;
+      const auto gap=QStringView(raw).sliced(start,high-start);
+      if (gap.startsWith(SourceFormat::tableContinuation)) {
+        const int end=start+int(SourceFormat::tableContinuation.size());
+        if (end>=high || raw.at(end)!=u'\n') return {};
+        low=end;
+        frame=false;
+      }
+    }
     for (int p=low;p<high;++p) if (raw.at(p)!=u'\n') return {};
     const int reused=int(MarkupKernel::gapPrefix(frame,left,high-low));
     QString leading((frame ? 1 : left)-reused,u'\n');

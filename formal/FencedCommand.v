@@ -234,8 +234,8 @@ Theorem blank_dispatch limit s low n l r frame continuation label wave :
  low+n<=length s -> length s<=limit -> length s+length value<=limit ->
  Native.seam s p=true ->
  let next:=firstn p s++value++skipn p s in
- blankAdmission true true true true false false false true true=true /\
- blankCurrent true true true true true=true /\
+ blankAdmission true true true true false false false false true true=true /\
+ blankCurrent true true true true true true=true /\
  blankCall limit s low n l r frame continuation label wave=Some next /\
  splice next p (length value) []=s.
 Proof.

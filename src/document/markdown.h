@@ -1693,6 +1693,8 @@ inline QString codeCellSource(const QTextTableCell &cell) {
 QString quoteCode(const QString &literal);
 // Serialize logical structure directly. Physical font runs never own
 // indentation, separators or wrapping in the source.
+// A source-bound owner excludes the surrounding physical line feeds.
+QString writeOwner(QTextBlock first, QTextBlock last, bool pure);
 QString writeBlocks(QTextBlock first, QTextBlock last, bool pure, bool inCell = false);
 QString write(QTextDocument *doc, bool pure = false, bool inCell = false);
 } // namespace Markdown

@@ -3777,10 +3777,15 @@ public:
     return EditHistory::textUnits(QTextDocumentFragment::fromHtml(Markdown::independentCells(html)).toRawText(),
                                   EditHistory::TextSpace::PlainClipboard);
   }
-  QString htmlVisibleText(const QString &html) const {
+  QString htmlVisibleText(const QString &html, bool *grid=nullptr) const {
     if (html.isEmpty())
       return {};
-    QString text = clipboardText(html);
+    QTextDocument parsed;
+    parsed.setLayoutEnabled(false);
+    parsed.setUndoRedoEnabled(false);
+    Markdown::readHtml(parsed,html);
+    if (grid) *grid=!Markdown::tables(&parsed).isEmpty();
+    QString text = EditHistory::captureUnits(&parsed, EditHistory::TextSpace::PlainClipboard);
     text.remove(QChar::ObjectReplacementCharacter);
     text.remove(QChar(0x200b));
     text.remove(QChar(0xfeff));
@@ -4555,11 +4560,12 @@ public:
     }
     const QString html = webImages(officeLists(mime->html()));
     const bool htmlImage = html.contains("<img", Qt::CaseInsensitive);
-    const bool imageOnly = htmlVisibleText(html).isEmpty();
+    bool webGrid=false;
+    const bool imageOnly = htmlVisibleText(html,&webGrid).isEmpty() && !webGrid;
     const bool preferMarkdown = mode != Paste::Plain && !markdown.isEmpty() && !(htmlImage && imageOnly);
     // A language or file type never turns program text into a block.
     // Only Markdown structure or an existing code destination can do so.
-    const bool structured = htmlHasStructuredContent(html);
+    const bool structured = webGrid || htmlHasStructuredContent(html);
     if (preferMarkdown) {
       pasteMarkdownFlavor(markdown);
       return;
@@ -4607,7 +4613,8 @@ public:
     // caption. Import images from HTML even in the default Markdown mode.
     // With no text or Markdown alternative, import visible HTML through
     // the same structured path. Empty browser scaffolding is not an edit.
-    const bool htmlFallback = mode == Paste::Markdown && plain.isEmpty() && !imageOnly;
+    const bool htmlFallback = ClipboardKernel::externalMarkup(
+        mode == Paste::Markdown,plain.isEmpty(),imageOnly,webGrid);
     if (!html.isEmpty() && (mode == Paste::Rich || htmlFallback ||
                             ((imageOnly || mode == Paste::Markdown) && !formulaSource && htmlImage))) {
       if (!plain.isEmpty() && !structured && looksLikeMarkdown(plain)) {
