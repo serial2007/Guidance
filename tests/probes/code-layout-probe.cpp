@@ -201,7 +201,8 @@ int run(int argc, char **argv) {
   // All intervals of the same physical source must have the same clipboard
   // spelling, whether selected forward or backward, partial or multiline.
   {
-    const QString raw = QStringLiteral("a`你\t \nb`\n$");
+    // Different widths cannot form a valid multiline inline code span.
+    const QString raw = QStringLiteral("a`你\t \nb``\n$");
     load(raw);
     for (int i=0; i<raw.size(); ++i) for (int j=i+1; j<=raw.size(); ++j) {
       for (bool reverse : {false,true}) {
@@ -254,9 +255,10 @@ int run(int argc, char **argv) {
         check(Markdown::code(page->textCursor().block()) && page->toPlainText()==inside+ticks,
               "a shorter or foreign run triggered a fence exit");
         const auto saved = ed->currentMarkdown();
-        check(saved==header+inside+ticks+closer,"typed literal ticks changed the enclosing source");
+        const QString minimal(outer.startsWith('`') && inside!="body" ? 4 : 3,outer.front());
+        check(saved==minimal+"cpp\n"+inside+ticks+"\n"+minimal,"nonminimal or unsafe saved delimiter");
         if (outer.startsWith('`')) {
-          QTest::keyClicks(page,outer.mid(ticks.size()));
+          QTest::keyClicks(page,"`");
           check(!Markdown::code(page->textCursor().block()),"matching the full opening width did not exit");
         }
         load(saved);
@@ -330,7 +332,7 @@ int run(int argc, char **argv) {
       app.processEvents();
       const auto wider=marker+marker.front();
       const auto expected="Before.  \n\n"+wider+"cpp\n  "+marker+" \t\n"+
-                          (extra ? outer : wider)+" \t\n\nAfter.";
+                          wider+" \t\n\nAfter.";
       pasteCycle(before,expected);
     }
     for (int count : {0,1,3}) {
@@ -343,7 +345,8 @@ int run(int argc, char **argv) {
       page->setTextCursor(QTextCursor(at));
       QTest::keyClicks(page,"abc");
       const auto saved=ed->currentMarkdown();
-      check(saved==prefix+"abc"+QString(qMax(count,1),u'\n')+suffix,
+      const auto shortest=marker.first(3);
+      check(saved=="before  \n\n"+shortest+"cpp\nabc"+QString(qMax(count,1),u'\n')+shortest+"  \n\n**after**",
             "an empty payload must retain its own opener, closer, and neighbouring source");
       check(ed->stepHistory(false) && ed->currentMarkdown()==raw,"undo empty payload");
       check(ed->stepHistory(true) && ed->currentMarkdown()==saved,"redo empty payload");
@@ -351,6 +354,24 @@ int run(int argc, char **argv) {
       check(page->document()->blockCount()==qMax(count,1)+2 &&
             page->document()->begin().next().text()=="abc","reopen introduced another fence");
     }
+  }
+  for (const auto ch : {u'`',u'~'}) {
+    const QString old(7,ch), payload(4,ch), target(5,ch);
+    const auto tail = "\n\n"+old+"txt\nuntouched\n"+old;
+    const auto raw = old+"cpp\nx\n  "+payload+" \t\n"+old+ch+"  "+tail;
+    load(raw);
+    ed->showSource(true);
+    check(ed->editingCursor().document()->toPlainText()==raw,"a view switch rewrote untouched fences");
+    ed->showSource(false);
+    auto c=page->document()->find("x");
+    c.clearSelection();
+    page->setTextCursor(c);
+    QTest::keyClicks(page,"y");
+    ed->showSource(true);
+    const auto expected=target+"cpp\nxy\n  "+payload+" \t\n"+target+"  "+tail;
+    check(ed->editingCursor().document()->toPlainText()==expected,
+          "switching views must minimize only the edited pair, accounting for untouched payload");
+    ed->showSource(false);
   }
   for (const auto &payload : QStringList{"a", "$broken", "`", "**pending", "[open",
                                         "|a|b|\n|--|--|\n|1|2|", "**bold**\n$x$\n$bad"}) {
@@ -481,14 +502,19 @@ int run(int argc, char **argv) {
   saveRow("source-line-typed");
   checkGrid("click beyond end then type");
   check(stable,"selection changed the position of the unselected wide glyph");
-  page->selectAll();
+  // Keep the unmatched tick while repairing the row. Erasing its whole
+  // spelling retires the E owner and is covered by replacement-format.
+  auto repair = page->textCursor();
+  repair.setPosition(5);
+  repair.movePosition(QTextCursor::End,QTextCursor::KeepAnchor);
+  page->setTextCursor(repair);
   QTest::keyClick(page,Qt::Key_Backspace);
-  QTest::keyClicks(page,"Wi`");
+  QTest::keyClicks(page,"Wi");
   QInputMethodEvent han;
   han.setCommitString("但");
   QApplication::sendEvent(page,&han);
-  checkGrid("delete to empty then type and commit");
-  check(ed->currentMarkdown()=="Wi`但","source-only replacement retains literal spelling");
+  checkGrid("partial source repair then type and commit");
+  check(ed->currentMarkdown()=="dsds`Wi但","source-only replacement retains literal spelling");
   const auto damaged = QStringLiteral("dsds`sdsds`dssdd`\n\n---");
   load(damaged);
   ed->load(damaged, RichDocument::write(page->document()));

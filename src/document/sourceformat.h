@@ -1,5 +1,6 @@
 #pragma once
 #include "document/editkernel.h"
+#include <QHash>
 #include <QStringList>
 #include "storage/sessioncache.h"
 #include <algorithm>
@@ -270,6 +271,7 @@ struct Origins {
   bool intact() const;
 };
 
+QStringView literalFence(QStringView line, int overhang = 0);
 bool proseLine(QStringView s);
 // Track the structural column independently of authored indentation.
 class InlineContext {
@@ -279,7 +281,9 @@ class InlineContext {
   int fence = 0, openingIndent = 0;
 public:
   enum Kind { Prose, Open, Payload, Close };
-  struct Line { Kind kind; qsizetype prefix; };
+  // A tab belongs to a single source offset but its expansion can
+  // straddle the final list content column. Keep the unused columns.
+  struct Line { Kind kind; int overhang; qsizetype prefix; };
   Line scan(QStringView line);
   bool allowsMarkup(QStringView line) { return scan(line).kind == Prose; }
   int delimiter() const { return fence; }
@@ -293,7 +297,45 @@ struct BlockSources {
   QVector<int> starts, items;
 };
 BlockSources blockSources(const QString &text);
-QList<QPair<int, int>> tableCells(const QString &line);
+// Once a header is known its arity precedes optional inline syntax.
+// With no header, recognize complete inline spans in isolation.
+QList<QPair<int, int>> tableCells(const QString &line, int expected = 0);
+// A physical cell can contain several independently editable paragraphs.
+// Separators belong to neither side. Backslashes quote one unit, so a
+// pair of backslashes still exposes the following paragraph marker.
+inline QList<QPair<int,int>> cellParagraphs(QStringView field) {
+  constexpr QStringView marker=u"&#x2029;";
+  if (!field.contains(marker)) return {{0,int(field.size())}};
+  // An entity in a complete code span is literal. Pair equal runs in
+  // one reverse pass so unmatched openers never rescan later paragraphs.
+  QHash<int,int> closing;
+  if (field.contains(u'`')) {
+    QHash<int,int> next;
+    for (int i=int(field.size());i>0;) {
+      if (field[i-1]!=u'`') { --i; continue; }
+      const int past=i;
+      while (i>0 && field[i-1]==u'`') --i;
+      const int width=past-i;
+      if (next.contains(width)) closing.insert(i,next.value(width));
+      next.insert(width,past);
+    }
+  }
+  QList<QPair<int,int>> result;
+  int start=0;
+  for (int i=0; i<field.size();) {
+    if (field[i]==u'\\' && i+1<field.size()) {
+      i+=2;
+    } else if (field[i]==u'`' && closing.contains(i)) {
+      i=closing.value(i);
+    } else if (field[i]==u'&' && field.sliced(i).startsWith(marker)) {
+      result.append({start,i});
+      i+=marker.size();
+      start=i;
+    } else ++i;
+  }
+  result.append({start,int(field.size())});
+  return result;
+}
 // A bare checkbox occupies its whole field. A task with a label needs
 // a list prefix and a space after the closing bracket.
 constexpr int tableTaskPrefix(QStringView field) {

@@ -15,6 +15,128 @@ int run(int argc, char **argv) {
 
   // Check the original input directly. Writing the document first could
   // protect a token which was unprotected in the user's source.
+  // A deeply indented run is literal even when the Markdown library
+  // accepts looser fences. It must not absorb later error diagnostics.
+  for (const auto &indent : QStringList{"    ", "\t", " \t", ">     ", "- item\n\t  "}) {
+    for (const auto &marker : QStringList{"```cpp", "~~~~text"}) {
+      const auto text=indent+marker+"\n\n$broken\n\n**after**";
+      const auto rows=Markdown::SourceLines::damaged(text);
+      check(rows.size()==1 && text.mid(rows[0].first,rows[0].end-rows[0].first)=="$broken",
+            "literal fence muted diagnostics in the next paragraph");
+      Markdown::read(&doc,text);
+      check(Markdown::sourceLine(doc.find("$broken").block()) &&
+            doc.find("after").charFormat().fontWeight()>=QFont::Bold,
+            "literal fence changed the ownership of following rows");
+    }
+  }
+  for (const auto &error : QStringList{"$x", "[unfinished", "`", "**open", "<span>",
+                                      "<span style='color:rgb(1,2'>oops</span>"}) {
+    for (int row = 0; row < 2; ++row) {
+      QStringList lines{"| Left | **right** |","|:---|---:|","| body | [link](file.md) |",
+                        "| next | `x|y` |"};
+      lines[row ? 2 : 0]="| "+error+" | **right** |";
+      const auto input=lines.join('\n')+"\n\n**tail**";
+      const auto ranges=Markdown::SourceLines::damaged(input);
+      check(ranges.size()==1 && ranges.first().cell &&
+            input.mid(ranges.first().first,ranges.first().end-ranges.first().first)==error,
+            "one broken field owns neither a pipe nor a neighbouring field");
+      Markdown::read(&doc,input);
+      const auto tables=Markdown::tables(&doc);
+      check(tables.size()==1 && tables[0]->rows()==3 && tables[0]->columns()==2,
+            "a repair token must not end a table");
+      if (tables.size()!=1 || tables[0]->rows()!=3 || tables[0]->columns()!=2) continue;
+      const auto grid=tables.first();
+      const auto field=grid->cellAt(row,0).firstCursorPosition().block();
+      check(Markdown::sourceLine(field) && field.text()==error &&
+            grid->cellAt(row,1).lastCursorPosition().charFormat().fontWeight()>=QFont::Bold &&
+            grid->cellAt(2,1).firstCursorPosition().block().text()=="x|y" &&
+            doc.find("tail").charFormat().fontWeight()>=QFont::Bold, "field isolation and literal spelling");
+      const auto saved=Markdown::write(&doc);
+      check(saved.contains(error) && Markdown::SourceLines::damaged(saved).size()==1,
+            "table export styled a repair field or lost its spelling");
+    }
+  }
+  for (const auto &cells : QStringList{"<span>left | right</span>", "**left | right**", "[left | right](url)"}) {
+    const auto text="| A | B |\n|---|---|\n| "+cells+" |";
+    Markdown::read(&doc,text);
+    check(Markdown::tables(&doc).size()==1 && !Markdown::SourceLines::damaged(text).isEmpty(),
+          "unclosed markup matched across a cell boundary");
+  }
+  // Literal code owns the entire cell before Markdown damage, even for
+  // incomplete C++ and even when the following field itself needs repair.
+  for (const bool open : {false,true}) {
+    const QString header=open ? "A | B\n--- | ---\n" : "| A | B |\n|---|---|\n";
+    const QString body="<pre><code class=\"language-cpp\">int *p;&#10;arr[</code></pre>";
+    auto source=header+(open ? "" : "| ")+body+" | **unfinished"+(open ? "" : " |");
+    for (int pass=0;pass<2;++pass) {
+      const auto damaged=Markdown::SourceLines::damaged(source);
+      check(damaged.size()==1 && damaged[0].cell &&
+            source.mid(damaged[0].first,damaged[0].end-damaged[0].first)=="**unfinished",
+            "code cell opened Markdown or hid its neighbour");
+      Markdown::read(&doc,source);
+      const auto first=doc.find("int *p;"),second=doc.find("arr[");
+      check(first.currentTable() && first.currentTable()==second.currentTable() &&
+            Markdown::sameCodeBlock(first.block(),second.block()) &&
+            first.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage)=="cpp",
+            "native code field changed into a repair field");
+      source=Markdown::write(&doc);
+    }
+  }
+  for (int n=0;n<6;++n) {
+    const QString field="left"+QString(n,u'\\')+"&#x2029;right";
+    const auto parts=SourceFormat::cellParagraphs(field);
+    check(parts.size()==(n%2 ? 1 : 2) && parts.first().first==0 &&
+          parts.last().second==field.size(),"quoted paragraph marker split the wrong cell");
+  }
+  for (const auto &ticks : QStringList{"`","``"}) {
+    const auto payload=ticks+"a&#x2029;b"+ticks;
+    const auto source="|A|B|\n|---|---|\n|"+payload+"|ok|";
+    check(SourceFormat::cellParagraphs(payload).size()==1 &&
+          Markdown::SourceLines::damaged(source).isEmpty(),"code entity became a paragraph");
+    Markdown::read(&doc,source);
+    check(doc.find("a&#x2029;b").charFormat().fontFixedPitch(),"literal entity lost its inline code owner");
+  }
+  {
+    const auto raw=QStringLiteral("|A|B|\n|---|---|\n|**unfinished&#x2029;**ok**|right|");
+    const auto repairs=Markdown::SourceLines::damaged(raw);
+    check(repairs.size()==1 && raw.mid(repairs[0].first,repairs[0].end-repairs[0].first)=="**unfinished",
+          "one damaged paragraph consumed another in the same cell");
+    Markdown::read(&doc,raw);
+    const auto bad=doc.find("**unfinished"),good=doc.find("ok");
+    check(bad.currentTable() && bad.currentTable()==good.currentTable() && Markdown::sourceLine(bad.block()) &&
+          !Markdown::sourceLine(good.block()) && good.charFormat().fontWeight()>=QFont::Bold,
+          "repair crossed a cell paragraph boundary");
+  }
+  for (const auto &valid : QStringList{"**hello\nworld**","[hello\nworld](index.md)",
+                                       "`hello\nworld`","<span style='color:red'>hello\nworld</span>",
+                                       "[hello][id]\n\n[id]:\n  index.md\n  \"Title\""}) {
+    check(Markdown::SourceLines::damaged(valid).isEmpty(),"paired continuation misclassified as a repair row");
+  }
+  Markdown::read(&doc,"[hello][id]\n\n[id]:\n   index.md\n   \"Title\"");
+  check(doc.find("hello").charFormat().anchorHref()=="index.md" &&
+        doc.find("hello").charFormat().toolTip()=="Title","parser-only markers in a link definition");
+  for (const auto &text : QStringList{"<span\n style='color:red'>visible</span>",
+                                     "<span style='color:red;\n font-size:12pt'>visible</span>"}) {
+    Markdown::read(&doc,text);
+    check(doc.toPlainText()=="visible" && !Markdown::sourceLine(doc.begin()),
+          "a newline within a closed HTML attribute created a repair row");
+  }
+  for (const auto &text : QStringList{"[title\npart][id]\n\n[id]: link.md",
+                       "[cap](index.md \"title <b>\")",
+                       "`a\n<span> $x$`", "<span>**a\nb**</span>",
+                       "[link][id]\n\n[id]:\n file.md\n \"a <b> $x$ b\""}) {
+    check(Markdown::SourceLines::damaged(text).isEmpty(),"literal or matched syntax crossed a scope");
+  }
+  for (const auto &text : QStringList{"<span>first\nlast</span> $oops",
+                                      "**first\nlast** $oops","$$x\ny$$ $oops"}) {
+    const auto regions=Markdown::SourceLines::damaged(text+"\n\n**unrelated**");
+    check(regions.size()==2 && regions[0].first==0 && regions[1].end==text.size(),
+          "one damaged endpoint must not leave its peer live or cross a paragraph break");
+  }
+  Markdown::read(&doc,"**hello\nworld**\noops **fail");
+  check(doc.find("hello").charFormat().fontWeight()>=QFont::Bold &&
+        doc.find("world").charFormat().fontWeight()>=QFont::Bold &&
+        Markdown::sourceLine(doc.lastBlock()),"unrelated E broke a complete inline span");
   for (const auto &partial : QStringList{"[", "正文 [链接", "![图", "[标题](", "**", "__", "~~"}) {
     const auto raw = partial+"\n**下行**";
     Markdown::read(&doc,raw);
@@ -325,6 +447,25 @@ int run(int argc, char **argv) {
       Markdown::read(&again, saved);
       check(again.toRawText() == text && Markdown::write(&again, pure) == saved,
             "blank text in ordinary Markdown must round-trip");
+    }
+  }
+  for (const auto &marker : QStringList{"~~~","```"}) {
+    for (const auto &padding : QStringList{"\t  ","      "}) {
+      const auto raw = "- "+marker+"cpp\n"+padding+marker+"\n  after\n  "+marker+"\n\n**ok**";
+      Markdown::read(&doc,raw);
+      const auto first=doc.begin(), second=first.next();
+      check(first.text()=="    "+marker && Markdown::code(first) &&
+            second.text()=="after" && Markdown::code(second) && second.next()==doc.lastBlock() &&
+            doc.find("ok").charFormat().fontWeight()>=QFont::Bold,
+            "a partially consumed list tab still indents a literal fence");
+    }
+    for (const auto &text : QStringList{"after","**after**","[after](file.md)"}) {
+      Markdown::read(&doc,"- "+marker+"cpp\n  x\n  "+marker+"\n  "+text);
+      const auto first=doc.begin(), last=doc.lastBlock();
+      check(first.text()=="x" && Markdown::code(first) && last.text()=="after" &&
+            !Markdown::verbatim(last) && !doc.find("after").charFormat().fontFixedPitch() &&
+            last.blockFormat().indent()==1 && !last.textList(),
+            "a tight list continuation must not write back into the closed code owner");
     }
   }
   return failures ? 1 : 0;

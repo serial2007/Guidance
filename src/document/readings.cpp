@@ -81,6 +81,7 @@ QBitArray japaneseRuns(QStringView text, const QList<uint> &points, Language req
 }
 
 struct Reading { int start, length; QString text; };
+constexpr int Context = 32;
 
 QList<Reading> lookup(QStringView text, int offset, Language language, int categories, QStringView prefix = {}) {
   QList<Reading> result;
@@ -182,8 +183,10 @@ void generate(QList<Reading> &result, const QString &text, int block, int from, 
   const auto selected = QStringView(text).mid(from, to - from);
   if (typed && !affectsReading(selected))
     return;
-  const int left = qMax(0, from - 32);
-  const int right = qMin(int(text.size()), to + 32);
+  int left = qMax(0, from - Context);
+  int right = to + qMin(Context, int(text.size()) - to);
+  if (left && text.at(left).isLowSurrogate()) --left;
+  if (right < text.size() && text.at(right).isLowSurrogate()) ++right;
   auto context = QStringView(text).mid(left, right - left);
   const auto notes = categories & (Han | Digit)
       ? lookup(context, left, language, categories, QStringView(text).first(left)) : QList<Reading>();
@@ -233,23 +236,29 @@ bool affectsReading(QStringView text) {
 }
 
 bool annotate(const QTextCursor &selection, Language language, Action action, int categories) {
-  if (!selection.hasSelection() || selection.hasComplexSelection())
+  // A deletion is a replacement by an empty string. Its insertion point
+  // still has two neighbours, but grants no new text for annotation.
+  const bool typed = action == Action::Typed;
+  if (selection.isNull() || (!typed && !selection.hasSelection()) || selection.hasComplexSelection())
     return false;
   auto *doc = selection.document();
-  const bool typed = action == Action::Typed;
   if (typed)
     categories &= Han | Digit;
   const int start = selection.selectionStart(), end = selection.selectionEnd();
+  const int lookback = typed ? Context : 0;
+  const int limit = end + qMin(lookback, doc->characterCount()-1-end);
   QList<Reading> additions;
   QList<Markdown::FormatChange> removals;
-  for (auto b = doc->findBlock(start); b.isValid() && b.position() < end; b = b.next()) {
-    if (Markdown::code(b))
+  for (auto b = doc->findBlock(start); b.isValid() && b.position() < limit; b = b.next()) {
+    if (b.position() > end) break;
+    if (Markdown::verbatim(b))
       continue;
     const auto text = b.text();
     int inputStart = start;
-    const auto numbers = language == Language::Chinese ? QList<Dictionary::NumberWord>()
-                                                        : Dictionary::numberedWords(text);
-    if (typed) {
+    const bool newText = typed && start < end;
+    const auto numbers = language != Language::Chinese && (newText || action == Action::Replace)
+        ? Dictionary::numberedWords(text) : QList<Dictionary::NumberWord>();
+    if (newText) {
       for (const auto &word : numbers) {
         const int at = b.position() + word.start;
         if (at < start && at + word.length > start)
@@ -265,11 +274,12 @@ bool annotate(const QTextCursor &selection, Language language, Action action, in
     for (auto it = b.begin(); !it.atEnd(); ++it) {
       const auto frag = it.fragment();
       const int begin = frag.position(), last = begin + frag.length();
+      if (begin >= limit) break;
+      if (last <= inputStart - lookback) continue;
       auto f = frag.charFormat();
       // Context can cross the edited range, but only this session's
       // untouched automatic readings can be revised outside that range.
-      const bool revisit = typed && f.boolProperty(Ruby::Generated) &&
-                           begin < end + 32 && last > start - 32;
+      const bool revisit = typed && f.boolProperty(Ruby::Generated) && last > start - lookback;
       const int from = revisit ? begin : qMax(inputStart, begin);
       const int to = revisit ? last : qMin(end, last);
       if (from >= to || !Markdown::supportsScriptFont(f))
@@ -283,7 +293,6 @@ bool annotate(const QTextCursor &selection, Language language, Action action, in
         if (!revisit && (typed || action == Action::Add ||
             (action == Action::Replace && !(kind & categories))))
           continue;
-        Ruby::clear(f);
         removals.append({from, to, f});
       }
       if (action == Action::Clear)
@@ -296,6 +305,22 @@ bool annotate(const QTextCursor &selection, Language language, Action action, in
     }
     flush();
   }
+  // Preserve the group and exact source spelling of unchanged neighbours.
+  // Both lists are in document order, including adjacent identical readings.
+  int next = 0;
+  for (auto &old : removals) {
+    while (next < additions.size() && additions[next].start < old.from) ++next;
+    if (typed && next < additions.size() && additions[next].start == old.from &&
+        additions[next].length == old.to-old.from &&
+        additions[next].text == old.format.stringProperty(Ruby::Reading)) {
+      old.to = old.from;
+      additions[next++].length = 0;
+    } else {
+      Ruby::clear(old.format);
+    }
+  }
+  removals.removeIf([](const auto &change) { return change.from == change.to; });
+  additions.removeIf([](const auto &change) { return !change.length; });
   if (additions.isEmpty() && removals.isEmpty())
     return false;
   QTextCursor edit(doc);

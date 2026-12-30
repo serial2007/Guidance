@@ -248,13 +248,17 @@ void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF origin,
     }
   } else {
     // Both the clipping ranges and the inline backgrounds are in document order.
+    const auto *window = dynamic_cast<const Rendering::ViewportLayout *>(b.document()->documentLayout());
     auto decoration = ranges.cbegin();
+    auto syntax = ranges.cbegin();
     auto drawPart = [&](int start, int stop, const QTextCharFormat &f, const QBrush &paper) {
-      for (const auto &r : ranges) {
-        if (!r.format.boolProperty(CodeSyntax::SyntaxInk) || r.start + r.length <= start)
-          continue;
-        if (r.start >= stop)
-          break;
+      // Syntax spans and clipping spans each have their own ordered
+      // stream. Never rescan all preceding layout formats per fragment.
+      while (syntax!=ranges.cend() && (syntax->start+syntax->length<=start ||
+             !syntax->format.boolProperty(CodeSyntax::SyntaxInk))) ++syntax;
+      for (auto it=syntax; it!=ranges.cend() && it->start<stop; ++it) {
+        const auto &r=*it;
+        if (!r.format.boolProperty(CodeSyntax::SyntaxInk) || r.start+r.length<=start) continue;
         if (r.start > start)
           paint(start, r.start, f, paper);
         auto colored = f;
@@ -276,14 +280,18 @@ void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF origin,
       auto f = frag.charFormat();
       if (!f.boolProperty(MonoMeta::Cjk))
         continue;
-      if (const auto *window = dynamic_cast<const Rendering::ViewportLayout *>(b.document()->documentLayout()))
-        f = window->displayFormat(frag.position());
       int start = frag.position() - b.position();
       const int stop = start + frag.length();
-      auto paper = f.hasProperty(QTextFormat::BackgroundBrush) ? f.background() : background;
       while (decoration != ranges.cend() && (decoration->start + decoration->length <= start ||
              !decoration->format.boolProperty(LayoutMeta::CodeDecoration)))
         ++decoration;
+      if (decoration!=ranges.cend() && decoration->start<=start &&
+          decoration->start+decoration->length>=stop &&
+          decoration->format.hasProperty(QTextFormat::ForegroundBrush) &&
+          decoration->format.foreground().color().alpha()==0)
+        continue;
+      if (window) f = window->displayFormat(frag.position());
+      auto paper = f.hasProperty(QTextFormat::BackgroundBrush) ? f.background() : background;
       for (auto range = decoration; range != ranges.cend() && range->start < stop; ++range) {
         const auto &r = *range;
         if (!r.format.boolProperty(LayoutMeta::CodeDecoration))

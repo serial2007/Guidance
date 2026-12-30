@@ -1,7 +1,13 @@
 #pragma once
 #include "document/fenceboundary.h"
+#include "document/mathkernel.h"
+#include "document/inlinescope.h"
+#include "document/scopekernel.h"
+#include "document/sourceformat.h"
 #include <QList>
 #include <algorithm>
+#include <array>
+#include <utility>
 #include <QRegularExpression>
 #include <QString>
 
@@ -14,46 +20,78 @@ struct MarkdownSource {
   int start = 0, end = 0;
 };
 
-// Display math can span lines, but a paragraph or a code fence starts
-// an independent parsing context. An escaped LF cannot extend inline math.
-inline bool endsMathContext(const QString &text, int lf) {
-  const auto end = text.indexOf(u'\n', lf+1);
-  const auto line = QStringView(text).mid(lf+1, end < 0 ? -1 : end-lf-1);
-  return line.trimmed().isEmpty() || RawCode::FenceBoundary::read(line).marker;
-}
-inline int findUnescapedDollar(const QString &text, int from, bool doubleDollar) {
-  for (int i = from; i < text.size(); ++i) {
-    if (text.at(i) == '\\') {
-      if (i+1 < text.size() && text.at(i+1) != u'\n') ++i;
-      continue;
+// A bounded scanner never tests a unit in another field. Only structure
+// touches the original row offsets, never the shorter masked string.
+class MathScope {
+  struct Span { int first, stop; bool opaque; };
+  QList<Span> spans;
+  int cursor = 0;
+  std::array<int,4> failedUntil{};
+public:
+  MathScope() {}  // Single field, with no nested document scopes.
+  explicit MathScope(const QString &text) {
+    if (!text.contains(u'\n')) return;
+    const bool grids = text.contains(u'|');
+    const bool fences = text.contains(u"```") || text.contains(u"~~~");
+    if (!grids && !fences && !text.contains(u"$$") && !text.contains(u"\\[")) return;
+    const auto tables = grids ? SourceFormat::tableRows(text) : QList<SourceFormat::TableRows>{};
+    int row = 0, table = 0, opening = -1;
+    SourceFormat::InlineContext context;
+    for (auto line : QStringView(text).tokenize(u'\n')) {
+      const int first = int(line.data()-text.constData());
+      const int end = first+int(line.size());
+      const int past = end+int(end<text.size());
+      while (table < tables.size() && row > tables[table].first+tables[table].rows) ++table;
+      const bool grid = table < tables.size() && row >= tables[table].first;
+      ++row;
+      const auto kind = fences ? context.scan(line).kind : SourceFormat::InlineContext::Prose;
+      if (kind == SourceFormat::InlineContext::Open) opening = first;
+      if (kind == SourceFormat::InlineContext::Close && opening >= 0)
+        spans.append({std::exchange(opening,-1),past,true});
+      if (ScopeKernel::crossMath(true,line.trimmed().isEmpty(),
+                                 kind!=SourceFormat::InlineContext::Prose,grid)) continue;
+      if (kind != SourceFormat::InlineContext::Prose) continue;
+      if (grid) {
+        // Match the table reader, including TeX bars, escaped pipes and
+        // optional outer pipes. A bare vertical bar is not a grid.
+        for (auto [left,right] : SourceFormat::tableCells(line.toString(),tables[table].columns)) {
+          const auto field=line.sliced(left,right-left);
+          for (auto [a,z]:SourceFormat::cellParagraphs(field))
+            if (a<z) spans.append({first+left+a,first+left+z,false});
+        }
+      } else if (first<past) spans.append({first,past,true});
     }
-    if (text.at(i) == '$') {
-      if (!doubleDollar)
-        return i;
-      if (i + 1 < text.size() && text.at(i + 1) == '$')
-        return i;
+  }
+  Span at(int pos, int end) {
+    while (cursor<spans.size() && spans.at(cursor).stop<=pos) ++cursor;
+    if (cursor==spans.size()) return {pos,end,false};
+    const auto here = spans.at(cursor);
+    if (pos<here.first) return {pos,here.first,false};
+    return here;
+  }
+  static int close(QStringView text, int from, bool dollar, bool display) {
+    for (int i=from; i<text.size(); ++i) {
+      const auto unit = text.at(i).unicode();
+      const auto next = i+1<text.size() ? text.at(i+1).unicode() : 0;
+      if (MathKernel::closesMath(dollar,display,unit,next)) return i;
+      if (MathKernel::stopsInline(display,unit)) return -1;
+      if (MathKernel::quotesNext(unit,next) && i+1<text.size()) ++i;
     }
-    if (text.at(i) == '\n' && (!doubleDollar || endsMathContext(text, i)))
-      return -1;
+    return -1;
   }
-  return -1;
-}
-
-inline int findBackslashDelimiterClose(const QString &text, int from,
-                                        QChar closeChar, bool allowNewline) {
-  for (int i = from; i + 1 < text.size(); ++i) {
-    const QChar ch = text.at(i);
-    if (!allowNewline && (ch == '\n' || ch == '\r'))
-      return -1;
-    if (allowNewline && ch == '\n' && endsMathContext(text, i)) return -1;
-    if (ch != '\\')
-      continue;
-    if (text.at(i + 1) == closeChar)
-      return i;
-    if (text.at(i+1) != u'\n') ++i;
+  int search(QStringView text, int from, bool dollar, bool display) {
+    // An unmatched opener cannot find a closer by starting later in
+    // the same suffix. Never rescan it for a run of incomplete openers.
+    int &past = failedUntil[2*int(dollar)+int(display)];
+    if (from<past) return -1;
+    const int found = close(text,from,dollar,display);
+    if (found<0) {
+      past = from;
+      while (past<text.size() && !MathKernel::stopsInline(display,text.at(past).unicode())) ++past;
+    }
+    return found;
   }
-  return -1;
-}
+};
 
 inline QString formulaPlaceholder(int index,
                                   const QString &prefix =
@@ -62,7 +100,8 @@ inline QString formulaPlaceholder(int index,
 }
 
 inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
-                         QString &masked, QString *tokenPrefixOut = nullptr, int *openDisplay = nullptr) {
+                         QString &masked, QString *tokenPrefixOut = nullptr, int *openDisplay = nullptr,
+                         const QString *shield = nullptr) {
   items.clear();
   QString tokenPrefix = QStringLiteral("GuidanceFormulaToken");
   while (source.contains(tokenPrefix))
@@ -72,155 +111,86 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
   QString out;
   out.reserve(source.size());
   int i = 0;
-  int fence = 0;
+  MathScope scopes(source);
+  const auto syntax=Markdown::InlineRows::mathSyntax(
+      shield && shield->size()==source.size() ? *shield : Markdown::InlineRows::shield(source));
   while (i < source.size()) {
-    if (i == 0 || source.at(i - 1) == u'\n') {
-      const auto lf = source.indexOf(u'\n', i);
-      const int end = int(lf < 0 ? source.size() : lf);
-      if (RawCode::FenceBoundary::read(QStringView(source).sliced(i, end-i)).consume(fence)) {
-        const int past = end + int(lf >= 0);
-        out += QStringView(source).sliced(i, past-i);
-        i = past;
-        continue;
-      }
+    const auto span = scopes.at(i,int(source.size()));
+    if (span.opaque) {
+      out += QStringView(source).sliced(i,span.stop-i);
+      i = span.stop;
+      continue;
     }
-    const QChar ch = source.at(i);
-    // Escaped parentheses inside a link destination are URL syntax.
-    // They must not become an inline formula or a new opening marker.
-    if (ch==u']' && i+1<source.size() && source.at(i+1)==u'(') {
+    const auto raw = QStringView(source).first(span.stop);
+    const auto text = QStringView(syntax).first(span.stop);
+    const auto unit = text.at(i).unicode();
+    const auto next = i+1<text.size() ? text.at(i+1).unicode() : 0;
+    // A quoted parenthesis in a URL is not a formula delimiter.
+    if (unit==u']' && next==u'(') {
       int j=i+2,depth=1;
-      for (;j<source.size() && depth && source.at(j)!=u'\n';++j) {
-        if (source.at(j)==u'\\' && j+1<source.size()) ++j;
-        else if (source.at(j)==u'(') ++depth;
-        else if (source.at(j)==u')') --depth;
+      for (;j<text.size() && depth && text.at(j)!=u'\n';++j) {
+        if (text.at(j)==u'\\' && j+1<text.size() && text.at(j+1)!=u'\n') ++j;
+        else if (text.at(j)==u'(') ++depth;
+        else if (text.at(j)==u')') --depth;
       }
       if (!depth) {
-        out+=QStringView(source).sliced(i,j-i);
+        out+=raw.sliced(i,j-i);
         i=j;
         continue;
       }
     }
-    if (ch == '\\' && i + 1 < source.size()) {
-      const QChar next = source.at(i + 1);
-      if (next == '(' || next == '[') {
-        const bool display = next == '[';
-        const QChar closeChar = display ? QChar(']') : QChar(')');
-        const int close =
-            findBackslashDelimiterClose(source, i + 2, closeChar, display);
-        if (close < 0 && display && openDisplay) {
-          *openDisplay=i;
-          break;
-        }
-        if (close > i + 1) {
-          const QString src = source.mid(i + 2, close - (i + 2)).trimmed();
-          if (!src.isEmpty()) {
-            const int index = items.size();
-            items.append({src, display, i, close + 2});
-            if (display) {
-              const int afterClose = close + 2;
-              int lineStart = source.lastIndexOf('\n', i);
-              lineStart = lineStart < 0 ? 0 : lineStart + 1;
-              int lineEnd = source.indexOf('\n', afterClose);
-              if (lineEnd < 0)
-                lineEnd = source.size();
-              const QString before = source.mid(lineStart, i - lineStart);
-              const QString after =
-                  source.mid(afterClose, lineEnd - afterClose);
-              if (before.trimmed().isEmpty() && after.trimmed().isEmpty()) {
-                while (!out.isEmpty() &&
-                       (out.endsWith(' ') || out.endsWith('\t')))
-                  out.chop(1);
-                out += formulaPlaceholder(index, tokenPrefix);
-                i = lineEnd;
-                if (i < source.size() && source.at(i) == '\n') {
-                  out += QLatin1Char('\n');
-                  ++i;
-                }
-                continue;
-              }
-            }
-            out += formulaPlaceholder(index, tokenPrefix);
-            i = close + 2;
-            continue;
-          }
-        }
-      }
-      out += source.mid(i, 2);
-      i += 2;
-      continue;
-    }
-    if (ch == '`') {
-      const int runStart = i;
-      int n = 0;
-      while (i < source.size() && source.at(i) == '`') {
-        ++n;
-        ++i;
-      }
-      // A stray inline opener cannot consume a block boundary. A longer
-      // run is not a closing code span of the requested length.
+    if (unit == u'`') {
+      const int start = i++;
+      while (i < text.size() && text.at(i)==u'`') ++i;
+      const int n = i-start;
+      // A longer run is not a closing code span of this length.
       int scan = i;
-      while (scan < source.size() && source.at(scan) != u'\n') {
-        if (source.at(scan) != ch) { ++scan; continue; }
-        const int start = scan;
-        while (scan < source.size() && source.at(scan) == ch) ++scan;
-        if (scan-start == n) { i = scan; break; }
+      while (scan < text.size() && text.at(scan)!=u'\n') {
+        if (text.at(scan)!=u'`') { ++scan; continue; }
+        const int run = scan;
+        while (scan<text.size() && text.at(scan)==u'`') ++scan;
+        if (scan-run == n) { i = scan; break; }
       }
-      out += QStringView(source).sliced(runStart, i-runStart);
+      out += raw.sliced(start,i-start);
       continue;
     }
-    if (ch == '$') {
-      if (i + 1 < source.size() && source.at(i + 1) == '$') {
-        const int close = findUnescapedDollar(source, i + 2, true);
-        if (close < 0 && openDisplay) {
-          *openDisplay=i;
-          break;
-        }
-        if (close >= 0) {
-          const QString src = source.mid(i + 2, close - (i + 2)).trimmed();
-          if (!src.isEmpty()) {
-            const int index = items.size();
-            items.append({src, true, i, close + 2});
-            int lineStart = source.lastIndexOf('\n', i);
-            lineStart = lineStart < 0 ? 0 : lineStart + 1;
-            const int afterClose = close + 2;
-            int lineEnd = source.indexOf('\n', afterClose);
-            if (lineEnd < 0)
-              lineEnd = source.size();
-            const QString before = source.mid(lineStart, i - lineStart);
-            const QString after = source.mid(afterClose, lineEnd - afterClose);
-            if (before.trimmed().isEmpty() && after.trimmed().isEmpty()) {
-              while (!out.isEmpty() &&
-                     (out.endsWith(' ') || out.endsWith('\t')))
-                out.chop(1);
-              out += formulaPlaceholder(index, tokenPrefix);
-              i = lineEnd;
-              if (i < source.size() && source.at(i) == '\n') {
-                out += QLatin1Char('\n');
-                ++i;
-              }
-              continue;
-            }
-            out += formulaPlaceholder(index, tokenPrefix);
-            i = afterClose;
-            continue;
-          }
-        }
-      } else {
-        const int close = findUnescapedDollar(source, i + 1, false);
-        if (close > i + 1) {
-          const QString src = source.mid(i + 1, close - (i + 1)).trimmed();
-          if (!src.isEmpty()) {
-            const int index = items.size();
-            items.append({src, false, i, close + 1});
-            out += formulaPlaceholder(index, tokenPrefix);
-            i = close + 1;
-            continue;
-          }
-        }
-      }
+    if (!MathKernel::openMath(unit,next)) {
+      const int width = MathKernel::quotesNext(unit,next) && i+1<text.size() ? 2 : 1;
+      out += raw.sliced(i,width);
+      i += width;
+      continue;
     }
-    out += ch;
-    ++i;
+    const bool dollar = unit==u'$';
+    const bool display = MathKernel::displayMath(unit,next);
+    const int width = int(MathKernel::mathWidth(dollar,display));
+    const int from = i+width;
+    const int close = scopes.search(text,from,dollar,display);
+    if (close<0 && display && openDisplay) {
+      *openDisplay=i;
+      break;
+    }
+    const auto payload = close>from ? raw.sliced(from,close-from).trimmed() : QStringView{};
+    if (payload.isEmpty()) {
+      // Do not retry half an incomplete display opener as inline math.
+      out += raw.sliced(i,width);
+      i = from;
+      continue;
+    }
+    const int index = int(items.size());
+    const int after = close+width;
+    items.append({payload.toString(),display,i,after});
+    if (display) {
+      // Consume adjacent padding only if it is the sole non-math text
+      // on those physical lines. A field's edges are not line edges.
+      int start=i, stop=after;
+      while (start && source.at(start-1)!=u'\n' && source.at(start-1).isSpace()) --start;
+      while (stop<source.size() && source.at(stop)!=u'\n' && source.at(stop).isSpace()) ++stop;
+      if ((!start || source.at(start-1)==u'\n') && (stop==source.size() || source.at(stop)==u'\n')) {
+        while (!out.isEmpty() && (out.endsWith(' ') || out.endsWith('\t'))) out.chop(1);
+        i = stop;
+      } else i = after;
+    } else i = after;
+    out += formulaPlaceholder(index,tokenPrefix);
   }
   masked = out;
   return !items.isEmpty();
@@ -246,8 +216,7 @@ inline Syntax syntax(const QString &line,Continuation incoming={}) {
   int first=0;
   if (incoming!=Continuation::None) {
     if (line.trimmed().isEmpty()) return {line};
-    const auto end=incoming==Continuation::Dollars ? findUnescapedDollar(line,0,true)
-                                                  : findBackslashDelimiterClose(line,0,']',true);
+    const auto end=MathScope::close(line,0,incoming==Continuation::Dollars,true);
     if (end<0) {
       cover(0,line.size());
       result.next=incoming;

@@ -242,8 +242,8 @@ int run(int argc, char **argv) {
       check(Markdown::code(first) && Markdown::sameCodeBlock(first,first.next()) &&
             first.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage)==value &&
             first.text()=="first" && first.next().text()=="second", "language round trip");
-      check(after==marker+RawCode::languageToken(value)+"\nfirst\nsecond\n"+marker,
-            "language edit changed delimiter or terminal whitespace");
+      check(after==marker.first(3)+RawCode::languageToken(value)+"\nfirst\nsecond\n"+marker.first(3),
+            "language edit must minimize both ends without changing the family or terminal whitespace");
       check(editor->stepHistory(false) && editor->currentMarkdown()==input,"language undo");
       check(editor->stepHistory(true) && editor->currentMarkdown()==after,"language redo");
     }
@@ -253,15 +253,16 @@ int run(int argc, char **argv) {
   editor->setEditingCursor(target("second"));
   settle();
   chooseLanguage("Text Mode");
-  const QString expected=QString(raw).replace("cpp",RawCode::languageToken(u"Text Mode"));
-  check(editor->currentMarkdown()==expected,"only the selected info token may change");
+  const QString minimal="before  \n\n~~~  cpp  flags=1 \nfirst\nsecond\n~~~ \t\n\n\nafter  ";
+  const QString expected=QString(minimal).replace("cpp",RawCode::languageToken(u"Text Mode"));
+  check(editor->currentMarkdown()==expected,"only the label and delimiter suffixes may change");
   chooseLanguage("纯文本");
   const auto cleared=editor->currentMarkdown();
   QTextDocument plain;
   Markdown::read(&plain,cleared);
   const auto first=plain.find("first").block();
   check(Markdown::code(first) && first.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage).isEmpty()
-        && cleared==QString(raw).replace("cpp",RawCode::languageToken(u" ")),
+        && cleared==QString(minimal).replace("cpp",RawCode::languageToken(u" ")),
         "clearing language must not promote or erase other attributes");
   check(editor->stepHistory(false) && editor->currentMarkdown()==expected,"undo cleared label");
   settle();

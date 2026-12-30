@@ -107,7 +107,9 @@ def dialog(stmts):
     expect(init(issued,"published"), ("this.publishLanguage","c","lang"))
     success, branch, _ = project["inner"]
     expect(success,"published")
-    _, _, capture, display, draft, source, rebind, written = branch["inner"]
+    _, _, capture, display, draft, source, rebind, note, finish, written = branch["inner"]
+    expect(note, ("this.noteFenceEdit",("c.block",)))
+    expect(finish, ("this.finishFenceWidths",))
     expect(init(capture,"projecting")["inner"][0], "this.page.history.projection")
     expect(display, ("c.mergeBlockFormat","f"))
     expect(draft, ("this.draft.invalidate",))
@@ -227,6 +229,7 @@ def extract_commands():
                                              "publishTerminal":3,
                                              "blockStyle":2,"heading":1,"changeBlockStyle":4,
                                              "writeVerbatim":3,"spellVerbatim":7,"recordedSpelling":5,
+                                             "finishFenceWidths":0,
                                              "pasteSourceRows":1,"prepareFenceProjection":4,
                                              "typeDelimiter":1,"typeBlockPrefix":1,"typeEmphasis":2,
                                              "typeTask":1,"insertRule":1,"inputRun":2,"commitMarkup":2,
@@ -239,11 +242,33 @@ def extract_commands():
     ime_trigger(m)
     draft_editor(m)
     code_rows(m["writeVerbatim"],m["spellVerbatim"])
+    finish_widths(m["finishFenceWidths"])
     return "\n".join(["From Corelib Require Import Lists.ListDef.",
                       "Require Import EditRender Kernel StringEditor Native KeptRuns FenceProgram.",
                       source_slice(m["publishSlice"]),paragraph(m),terminal(m),publish_language(m["publishLanguage"]),
                       dialog(m["codeActions"]),final_writes(m["recordedSpelling"]),
                       fence_scope(m), projection(m), triggers(m), ""])
+def finish_widths(b):
+    groups, _, collect, _, order, _, _, _, _, writes, _, issue = b
+    expect(init(groups,"groups"),("exchange","this.editedFences",("defaultValue","QSet<unsigned long long>")))
+    lookup, guard, edges = collect["inner"][-1]["inner"]
+    expect(init(lookup,"pair"),("this.bodyOwners.extended","group"))
+    expect(guard["inner"][0],("!","pair"))
+    checked(guard["inner"][1]["kind"]=="ContinueStmt","unbound fences own no cuts")
+    sites = unique(x for x in walk(edges) if x.get("kind")=="CXXStdInitializerListExpr")
+    expect(unique(sites["inner"]),("fields","pair.opener","pair.closer"))
+    advance, append = edges["inner"][-1]["inner"]
+    expect(advance,("+=","edge.first","pair.minimum"))
+    expect(append["inner"][0],("<","edge.first","edge.last"))
+    expect(append["inner"][1],("cuts.append","edge"))
+    checked(any(n.get("opcode")==">" and [expr(x) for x in n["inner"]]==["a.first","b.first"]
+                for n in walk(order)),"reverse order cuts")
+    delta = ("-","edge.last","edge.first")
+    grant, remove = writes["inner"][-1]["inner"]
+    expect(grant,("command.replace","edge.first",delta,"0"))
+    expect(remove,("next.remove","edge.first",delta))
+    expect(issue["inner"][0],("&&",("edit.stage","next"),((("move","edit"),"commit"),"this.html")))
+
 def final_writes(b):
     """Observe collection and sealing in the very same list. A terminal
     paragraph is not a decoration of the last delimiter character."""

@@ -19,6 +19,17 @@ class BodyOwners final {
   QMap<quint64,int> pairedMarkers;
 public:
   struct Slice { int first, last; };
+  struct Fence {
+    Slice opener, closer;
+    int minimum;
+  };
+  static quint64 groupOf(const QTextBlock &b) {
+    return b.blockFormat().property(BlockMeta::FenceOwner).toULongLong();
+  }
+  const Fence *extended(quint64 group) const {
+    const auto it = extendedMarkers.constFind(group);
+    return it == extendedMarkers.cend() ? nullptr : &it.value();
+  }
   struct Line {
     Slice body, raw;
     int fence = 0;
@@ -33,6 +44,7 @@ public:
     int bodyEnd;    // start of its last displayed block
   };
 private:
+  QHash<quint64,Fence> extendedMarkers;
   QVector<Line> lines;
   // An immutable binding has no QTextBlock handles. Bare delimiters inside
   // a code run are source positions even when none of their glyphs are
@@ -127,6 +139,7 @@ private:
     int openingEnd=header;
     while (openingEnd<x-1 && raw[openingEnd]==u' ') ++openingEnd;
     openingEnd+=qAbs(marker);
+    qint64 minimum = 3;
     for (int pos=x; pos<=raw.size();) {
       const auto lf = raw.indexOf(u'\n',pos);
       const int end = lf<0 ? int(raw.size()) : int(lf);
@@ -152,9 +165,15 @@ private:
         }
         x = end+1;
         y = at;
+        if (group && qAbs(token.marker)>3)
+          extendedMarkers.insert(group, {{openingEnd-qAbs(marker),openingEnd},
+                                         {closingEnd-qAbs(token.marker),closingEnd},int(minimum)});
         if (group) pairedMarkers.insert(group,opening.marker);
         return true;
       }
+      // Already visiting the exact payload for this binding. A closing
+      // row never contributes to the width of its own container.
+      minimum = token.enclosingWidth(marker<0,minimum);
       if (!Markdown::code(block) || block.position()!=at ||
           (lines.size()!=checkpoint && !Markdown::sameCodeBlock(block.previous(),block)) ||
           at+block.length()-1>body.size() || row!=body.sliced(at,block.length()-1)) break;
@@ -258,6 +277,7 @@ public:
     }
     frames.clear();
     pairedMarkers.clear();
+    extendedMarkers.clear();
     frameEdges.clear();
     items.clear();
     index = {};
@@ -342,7 +362,7 @@ public:
     const int row = grid.first+cell.row()+int(cell.row() > 0);
     const int at = index.starts.at(row);
     const auto line = source.mid(at, index.starts.at(row+1)-1-at);
-    auto cells = SourceFormat::tableCells(line);
+    auto cells = SourceFormat::tableCells(line,grid.columns);
     if (cells.size()+1 == grid.columns && SourceFormat::trailingEmptyCell(line))
       cells.append({int(line.lastIndexOf(u'|'))+1, int(line.size())});
     if (cells.size() != grid.columns) return {};

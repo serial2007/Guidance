@@ -18,7 +18,7 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def editor_declaration(header, qualified, kind, name):
+def editor_declaration(header, qualified, kind, name, *, definition=False):
     flags = shlex.split(subprocess.check_output([
         "pkg-config", "--cflags", "Qt6Widgets", "Qt6Svg", "Qt6PrintSupport",
         "Qt6Network", "Qt6Concurrent"], text=True))
@@ -32,7 +32,8 @@ def editor_declaration(header, qualified, kind, name):
     while stream.strip():
         stream = stream.lstrip()
         node, stop = parser.raw_decode(stream)
-        if node["kind"] == kind and node["name"] == name:
+        if node["kind"] == kind and node["name"] == name and (
+                not definition or any(child.get("kind")=="CompoundStmt" for child in node.get("inner",()))):
             return node
         stream = stream[stop:]
     raise ValueError("No definition of " + qualified)

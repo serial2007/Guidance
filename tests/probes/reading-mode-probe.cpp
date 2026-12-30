@@ -251,6 +251,13 @@ int run(int argc, char **argv) {
   load("日本語の银行で");
   select("行");
   check(read("行") == "háng" && read("银").isEmpty(), "word evidence outside selection");
+  load("");
+  automatic->trigger();
+  commit("日本の米国");
+  check(read("米") == "べい", "Japanese compound before deletion");
+  QTest::keyClick(page, Qt::Key_Backspace);
+  check(page->toPlainText() == "日本の米" && read("米") == "こめ",
+        "Japanese compound did not release the standalone noun");
   load("日本語の");
   automatic->trigger();
   commit("重");
@@ -366,16 +373,70 @@ int run(int argc, char **argv) {
   check(read("重") == "chóng", "redo contextual reading");
   QTest::keyClick(page, Qt::Key_Escape);
   check(!autoMode->isVisible() && !page->automaticReading, "exit automatic mode");
+  auto removal = [&](auto erase) {
+    load("");
+    automatic->trigger();
+    commit("重庆");
+    const auto before = ed->currentMarkdown();
+    check(read("重") == "chóng", "word before context deletion");
+    erase();
+    app.processEvents();
+    const auto after = ed->currentMarkdown();
+    check(page->toPlainText() == "重" && read("重") == "zhòng" &&
+          after.contains("<rt>zhòng</rt>") && !after.contains("庆"),
+          "deletion did not revise a surviving automatic reading");
+    page->undoWithCursor();
+    check(read("重") == "chóng" && ed->currentMarkdown() == before,
+          "context deletion and reading must undo together");
+    page->redoWithCursor();
+    check(read("重") == "zhòng" && ed->currentMarkdown() == after,
+          "context deletion and reading must redo together");
+  };
+  removal([&] { QTest::keyClick(page, Qt::Key_Backspace); });
+  removal([&] {
+    page->moveCursor(QTextCursor::PreviousCharacter);
+    QTest::keyClick(page, Qt::Key_Delete);
+  });
+  removal([&] {
+    page->moveCursor(QTextCursor::PreviousCharacter, QTextCursor::KeepAnchor);
+    page->cut();
+  });
+  removal([&] {
+    QInputMethodEvent ime;
+    ime.setCommitString({}, -1, 1);
+    QApplication::sendEvent(page, &ime);
+  });
+  load("");
+  automatic->trigger();
+  commit("重，庆");
+  page->setTextCursor(page->document()->find("，"));
+  QTest::keyClick(page, Qt::Key_Delete);
+  check(read("重") == "chóng" && page->textCursor().position() == 1,
+        "joining both sides of a selection");
+  QTest::keyClick(page, Qt::Key_Return);
+  check(read("重") == "zhòng", "splitting the word did not revisit the first paragraph");
+  QTest::keyClick(page, Qt::Key_Backspace);
+  check(read("重") == "chóng", "erasing the separator did not join the contexts");
+  clickReading("重");
+  input->setPlainText("custom");
+  finish();
+  page->moveCursor(QTextCursor::End);
+  QTest::keyClick(page, Qt::Key_Backspace);
+  check(read("重") == "custom", "deletion overwrote a manually edited reading");
   load("<ruby>重<rt>original</rt></ruby>");
   automatic->trigger();
   commit("庆");
   check(read("重") == "original", "reopened reading changed");
+  QTest::keyClick(page, Qt::Key_Backspace);
+  check(read("重") == "original", "deletion overwrote a reopened annotation");
   load("重");
   select("重");
   page->moveCursor(QTextCursor::End);
   automatic->trigger();
   commit("庆");
   check(read("重") == "zhòng", "manual reading changed");
+  QTest::keyClick(page, Qt::Key_Backspace);
+  check(read("重") == "zhòng", "deletion overwrote a toolbar annotation");
   load("重");
   automatic->trigger();
   select("重");

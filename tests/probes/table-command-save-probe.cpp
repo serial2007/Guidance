@@ -64,6 +64,59 @@ int run(int argc, char **argv) {
       }
     }
     if(lost) qFatal("inserted table or neighbouring rule lost in source view");
+    // The same display text has different spellings at each coordinate.
+    // A new cell has no predecessor, even if every cell is empty.
+    const QStringList lines={"|A    |  &#65; |  A    |", "|---|------|----|",
+      "| x\\* |&#120;\\*     |x&#42; |", "|  x&#42;  |x\\*   | x&#x2a; |", "|   | |       |"};
+    const QString head="before  \n\n", tail="\n\nafter";
+    const auto rawGrid=head+lines.join(u'\n')+tail;
+    auto invoke=[&](int row,int col,const QString &name){
+      auto *grid=Markdown::tables(page->document()).value(0);
+      if (!grid) qFatal("grid owner missing");
+      editor->setEditingCursor(grid->cellAt(row,col).firstCursorPosition());
+      app.processEvents();
+      for (auto *a:window.findChildren<QAction *>())
+        if (!a->menu() && a->text()==name && a->isEnabled()) {
+          a->trigger();
+          app.processEvents();
+          return;
+        }
+      qFatal("missing grid action: %s",qPrintable(name));
+    };
+    for (const bool vertical : {true,false}) {
+      for (const bool cancel : {true,false}) {
+        editor->loadFile(rawGrid,{});
+        page->setFocus();
+        app.processEvents();
+        invoke(2,1,vertical ? "下方插行" : "右侧插列");
+        invoke(cancel ? 3 : 1,cancel ? 2 : 0,vertical ? "删行" : "删列");
+        const auto visible=page->document()->toRawText();
+        const auto result=editor->currentMarkdown();
+        if (!result.startsWith(head) || !result.endsWith(tail) || (cancel && result!=rawGrid))
+          qFatal("balanced command changed outside text or left a redundant edit");
+        const auto next=result.mid(head.size(),result.size()-head.size()-tail.size()).split(u'\n');
+        if (next.size()!=lines.size()) qFatal("same shape lost a row");
+        if (!cancel && vertical && (next[0]!=lines[0] || next[1]!=lines[1] ||
+            next[2]!=lines[3] || next[4]!=lines[4])) qFatal("equal-looking row changed ownership");
+        if (!cancel && !vertical) {
+          for (int n=0;n<lines.size();++n) {
+            const auto old=lines[n].split(u'|'), fields=next[n].split(u'|');
+            if (fields.size()!=old.size() || fields[1]!=old[2] || fields[3]!=old[3])
+              qFatal("equal-looking column changed ownership: %s",qPrintable(result));
+          }
+        }
+        editor->loadFile(result,{});
+        if (page->document()->toRawText()!=visible) qFatal("same-shape command failed on reopen");
+      }
+    }
+    editor->loadFile(rawGrid,{});
+    invoke(1,1,"左侧插列");
+    if (!editor->stepHistory(false)) qFatal("column undo missing");
+    invoke(1,0,"删列");
+    QStringList expected;
+    for (const auto &line:lines) expected.append(line.mid(line.indexOf(u'|',1)));
+    if (editor->currentMarkdown()!=head+expected.join(u'\n')+tail)
+      qFatal("a cancelled insertion leaked into the next column operation");
     enum class Follow { None, Replay, InsertRow, Bold };
     struct Command {
       QString name;

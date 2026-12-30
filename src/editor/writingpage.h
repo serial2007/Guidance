@@ -3,6 +3,7 @@
 #include "document/document.h"
 #include "document/render.h"
 #include "document/edit.h"
+#include "document/typingkernel.h"
 #include "editor/monopaint.h"
 #include "editor/batchprogress.h"
 #include "editor/inputmethod.h"
@@ -960,7 +961,7 @@ public:
   std::function<void(Rendering::BlockRange)> afterPaste;
   std::function<void()> formatAsMarkdown;
   std::function<bool(const QString &)> pasteSourceRows;
-  std::function<void(QTextTable *)> beforeTableResize;
+  std::function<void(QTextTable *,bool,int,int)> beforeTableResize;
   std::function<void(QMenu &, int, const QString &)> linkMenu;
   std::function<void(QMenu &, const QPoint &)> readingMenu;
   SourceEdit::InputRange inputRange;
@@ -2910,11 +2911,15 @@ public:
       // Inline code shading is a layout decoration. Rebuild it only on
       // this leaf, including the CJK cell advances at the displayed size.
       if (hasCode) {
-        auto mono = codeFont();
-        mono.setPointSizeF(copy.defaultFont().pointSizeF());
-        auto option = copy.defaultTextOption();
-        option.setTabStopDistance(MonoMetrics::tabWidth(mono, viewport()));
-        copy.setDefaultTextOption(option);
+        // A leaf without tabs cannot consume a tab advance. Constructing
+        // this otherwise unused font also opens a new engine at each size.
+        if (tabs) {
+          auto mono = codeFont();
+          mono.setPointSizeF(copy.defaultFont().pointSizeF());
+          auto option = copy.defaultTextOption();
+          option.setTabStopDistance(MonoMetrics::tabWidth(mono, viewport()));
+          copy.setDefaultTextOption(option);
+        }
         applyMonoMetrics({}, &copy);
       }
       const bool tablesPresent = !copy.rootFrame()->childFrames().isEmpty();
@@ -2988,7 +2993,7 @@ public:
           QTextCursor(b).setBlockFormat(f);
       }
       if (hasCode)
-        codeScroll.project(copy, blocks.first, blocks.end, side, displayGutter(),
+        codeScroll.project(copy, blocks.first, blocks.end, side, gutter,
                            codeWrapMode() == CodeWrap::Overflow,
                            preferences().value("codeBlockShading", false).toBool(), outer);
     };
@@ -4147,6 +4152,7 @@ public:
   // with earlier layout damage from zoom, links or inline objects.
   void insertPlainText(const QString &text) override {
     const auto range = textCursor();
+    if (text.isEmpty() && !isReadOnly() && (clearsOwner(range) || automaticDeletion(range))) return eraseText(range);
     if (range.hasComplexSelection() || text.isEmpty())
       return ViewportControl::insertPlainText(text);
     const auto typing = history.expectTyping(surface.windowed() ? range.selectionStart() : -1,
@@ -5061,12 +5067,10 @@ public:
   bool removeWholeInline(QTextCursor c) {
     if (!c.hasSelection() || c.hasComplexSelection() || !leaveInline || isReadOnly())
       return false;
-    const auto inlineIntent = inputRange.bind(c);
     for (const auto &range : Formatting::inlineCodeRanges(c.block())) {
       if (range.first != c.selectionStart() || range.second != c.selectionEnd())
         continue;
-      c.removeSelectedText();
-      setTextCursor(c);
+      eraseText(c);
       if (currentCharFormat().fontFixedPitch())
         leaveInline();
       return true;
@@ -5285,7 +5289,9 @@ public:
     // A structural removal is not a zero-width keystroke in the active
     // cell. Qt may report several disjoint deletions (one per row). Keep
     // the frame as the outer bound and record only actual notifications.
-    if (!whole && beforeTableResize) beforeTableResize(table);
+    if (!whole && beforeTableResize)
+      beforeTableResize(table,target==TableRemoval::Rows,target==TableRemoval::Rows ? row : col,
+                        target==TableRemoval::Rows ? -rows : -cols);
     QTextCursor extent(document());
     extent.setPosition(table->firstPosition()-1);
     extent.setPosition(table->lastPosition()+1, QTextCursor::KeepAnchor);
@@ -5317,12 +5323,46 @@ public:
     ensureCursorVisible();
     return true;
   }
+  static bool clearsOwner(const QTextCursor &range) {
+    if (range.isNull() || !range.hasSelection()) return false;
+    const auto row = range.document()->findBlock(range.selectionStart());
+    return TypingKernel::clearsOwner(range.selectionStart(),range.selectionEnd(),
+        range.document()->characterCount()-1,row.position(),row.position()+row.length()-1,
+        Markdown::sourceLine(row),range.hasComplexSelection());
+  }
+  bool automaticDeletion(const QTextCursor &c) const {
+    return automaticReading && c.hasSelection() && !c.hasComplexSelection() &&
+           !Markdown::verbatim(c.block()) &&
+           (c.block() == document()->findBlock(c.anchor()) || selectedBodyLines(c));
+  }
   void eraseText(QTextCursor c) {
-    const auto intent = inputRange.bind(c);
+    if (isReadOnly() || c.isNull() || c.document()!=document() || !c.hasSelection()) return;
+    const auto intent = inputRange.bind(c, !automaticReading);
     const auto original = textCursor();
     const int anchor = original.anchor(), position = original.position();
-    const auto input = replacementFormat(c);
+    const bool release = clearsOwner(c);
+    auto input = replacementFormat(c);
+    if (release && !input) {
+      const auto first = document()->findBlock(c.selectionStart());
+      const auto format = first.blockFormat();
+      input = format.hasProperty(Formatting::ProseFont)
+          ? Formatting::proseFont(Formatting::storedProseFont(format),first)
+          : QTextCharFormat{};
+    }
     beginReplacement(c);
+    if (release && c.block().length()==1) {
+      // QTextDocument preserves the block at the join and the character
+      // format at the opposite edge. Clear both in this same undo step.
+      if (Markdown::verbatim(c.block()) || Markdown::horizontalRule(c.block())) {
+        auto plain = Markdown::standardParagraphFormat(document());
+        if (!document()->isEmpty()) copySeparator(plain,c.blockFormat());
+        c.setBlockFormat(plain);
+      }
+      if (!c.currentTable() || c.blockCharFormat().objectType()==QTextFormat::NoObject)
+        c.setBlockCharFormat(*input);
+    }
+    if (automaticReading && !release && !c.hasSelection())
+      Readings::annotate(c, readingLanguage(), Readings::Action::Typed, readingCategories());
     c.endEditBlock();
     history.setUndoSelection(anchor, position);
     if (input && !c.hasSelection())
@@ -5341,7 +5381,7 @@ public:
     else
       copyPlain();
     if (!target.current()) return;
-    if (!removeCodeBlock(c) && !removeWholeInline(c))
+    if (clearsOwner(c) || (!removeCodeBlock(c) && !removeWholeInline(c)))
       eraseText(c);
   }
   void keyPressEvent(QKeyEvent *event) override {
@@ -5440,21 +5480,25 @@ public:
       event->accept();
       return;
     }
-    if ((event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete) &&
-        lineMods == Qt::NoModifier && textCursor().hasSelection() &&
-        (removeTablePart(TableRemoval::Selection) ||
-         removeCodeBlock(textCursor()) || removeWholeInline(textCursor()))) {
-      event->accept();
-      return;
-    }
-    if (lineMods == Qt::NoModifier &&
+    if ((lineMods == Qt::NoModifier || lineMods == Qt::ControlModifier) &&
         (event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete)) {
       auto c = textCursor();
       const bool back = event->key() == Qt::Key_Backspace;
-      if (!c.hasSelection() && (back ? c.atBlockStart() : c.atBlockEnd()))
-        c.movePosition(back ? QTextCursor::PreviousCharacter : QTextCursor::NextCharacter,
-                       QTextCursor::KeepAnchor);
-      if (selectedBodyLines(c) || (textCursor().hasSelection() && replacementFormat(c))) {
+      const bool word = lineMods==Qt::ControlModifier;
+      if (!c.hasSelection() && !Markdown::code(c.block())) {
+        const auto unit = word ? (back ? QTextCursor::PreviousWord : QTextCursor::NextWord)
+                               : (back ? QTextCursor::PreviousCharacter : QTextCursor::NextCharacter);
+        c.movePosition(unit,QTextCursor::KeepAnchor);
+      }
+      const bool release = clearsOwner(c);
+      if (!release && textCursor().hasSelection() &&
+          (removeTablePart(TableRemoval::Selection) ||
+           removeCodeBlock(textCursor()) || removeWholeInline(textCursor()))) {
+        event->accept();
+        return;
+      }
+      if (release || (!word && selectedBodyLines(c)) ||
+          (automaticDeletion(c) || (textCursor().hasSelection() && replacementFormat(c)))) {
         eraseText(c);
         finishLayout();
         ensureCursorVisible();
@@ -5534,7 +5578,7 @@ public:
                                              selected.selectionEnd()-selected.selectionStart());
     const auto intent = inputRange.bind(selected, (plainInput || erase || splitList) && !automaticReading);
     if (plainInput) {
-      if (automaticReading && Readings::affectsReading(event->text()) && !Markdown::verbatim(textCursor().block())) {
+      if (automaticReading && !Markdown::verbatim(textCursor().block())) {
         auto edit = textCursor();
         const int anchor = edit.anchor(), position = edit.position();
         edit.beginEditBlock();
@@ -5565,7 +5609,7 @@ public:
              document()->findBlock(textCursor().selectionEnd()) || selectedBodyLines(textCursor()));
     if (splitBody) {
       auto c = textCursor();
-      const auto splitIntent = inputRange.bind(c);
+      const auto splitIntent = inputRange.bind(c, !automaticReading);
       const int anchor = c.anchor(), position = c.position();
       const auto indent = lineMods == Qt::NoModifier ? paragraphTabIndent(c) : QString();
       if (exitEmptyTabLine(c, indent)) {
@@ -5609,6 +5653,13 @@ public:
           empty.setProperty(BlockMeta::EmptyParagraph, true);
           QTextCursor(emptyBlock).setBlockFormat(empty);
         }
+      }
+      if (automaticReading) {
+        auto seam = c;
+        // QTextCursor follows insertions. The original directed endpoints
+        // retain the pre-split position even when the selection was empty.
+        seam.setPosition(qMin(anchor, position), QTextCursor::KeepAnchor);
+        Readings::annotate(seam, readingLanguage(), Readings::Action::Typed, readingCategories());
       }
       c.endEditBlock();
       history.setUndoSelection(anchor, position);
@@ -5785,6 +5836,18 @@ public:
       return;
     }
     auto input = replacementFormat(logical);
+    if (committing && event->commitString().isEmpty() && event->preeditString().isEmpty() &&
+        !plan->separate()) {
+      auto range = logical;
+      range.setPosition(plan->firstCut());
+      range.setPosition(plan->endCut(),QTextCursor::KeepAnchor);
+      if (clearsOwner(range)) {
+        eraseText(range);
+        finishLayout();
+        event->accept();
+        return;
+      }
+    }
     if (step==Step::Start) {
       if (input) replacement.setCharFormat(*input);
       setTextCursor(replacement);
@@ -5804,7 +5867,7 @@ public:
     // Updating a composition marks the entire block dirty in Qt even
     // though no document text or line-height preference has changed.
     const bool preeditOnly = !committing;
-    const bool annotate = automaticReading && Readings::affectsReading(event->commitString()) &&
+    const bool annotate = automaticReading && committing &&
                           !Markdown::verbatim(replacement.block());
     const bool linear = committing && !annotate && !logical.hasComplexSelection();
     const auto insertion = history.expectTyping(surface.windowed() && linear ? plan->firstCut() : -1,
@@ -5862,8 +5925,16 @@ public:
       deliverInputMethod(&composition);
       event->setAccepted(composition.isAccepted());
     }
-    if (annotate)
+    if (annotate) {
       annotateCommit(event->commitString(),plan->target());
+      if (plan->separate()) {
+        // A replacement may also remove the original selection away from
+        // the IME target. Revisit that join without claiming the text between.
+        const auto seam = plan->start() + (plan->target() < plan->start()
+            ? event->commitString().size() - plan->erased() : 0);
+        annotateCommit({},seam);
+      }
+    }
     if (join || annotate)
       replacement.endEditBlock();
     if (join && surface.windowed()) {

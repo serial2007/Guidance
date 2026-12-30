@@ -985,11 +985,12 @@ inline bool readMarkdown(
     const std::function<void()> &reflow = {}, ReadMode mode = ReadMode::Render) {
   auto text = inlineStyles(source);
   Markdown::SourceLines literal;
-  literal.protect(text);
+  QString syntax;
+  literal.protect(text,&syntax);
   QList<MarkdownSource> items;
   QString masked;
   QString tokenPrefix;
-  if (!maskMarkdown(text, items, masked, &tokenPrefix)) {
+  if (!maskMarkdown(text,items,masked,&tokenPrefix,nullptr,&syntax)) {
     Markdown::read(doc, text, {}, &literal);
     return false;
   }

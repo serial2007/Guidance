@@ -58,8 +58,11 @@ public:
       offsets.clear();
   }
   bool empty() const { return offsets.isEmpty(); }
+  // build_morphology.py rounds each connection to the nearest multiple
+  // of this unit. Two incident edges can lose one unit of precision.
+  static constexpr int connectionUnit = 128;
   int transition(int previous, int next) const {
-    return 128 * static_cast<qint8>(data.at(8 + next * size + previous));
+    return connectionUnit * static_cast<qint8>(data.at(8 + next * size + previous));
   }
   template<class Visit>
   void prefixes(const QList<uint> &points, int at, int end, Visit visit) const {
@@ -226,7 +229,10 @@ QList<Token> segment(const QList<uint> &points, int begin, int end, int quantity
   }
   QList<Token> result(end - begin);
   int pos = end - begin;
+  int following = 0;
   for (int n = nodes.last().previous; n > 0 && pos > 0; n = nodes[n].previous) {
+    const int right = following;
+    following = nodes.at(n).context;
     const auto &token = nodes.at(n).token;
     pos -= token.length;
     if (nodes.at(n).context) {
@@ -251,6 +257,15 @@ QList<Token> segment(const QList<uint> &points, int begin, int end, int quantity
       // Change only the reading. Both analyses must cover exactly this
       // morpheme with the same part of speech and the same left path.
       const auto &chosen = nodes.at(n);
+      // A lexical neighbour (including a kana prefix or a loanword)
+      // carries evidence of its own. Only use the isolated headword at
+      // run boundaries or beside uninflected, single-kana particles.
+      const auto particle = [](const Token &t, uint ch) {
+        return t.length == 1 && t.role == Role::Independent && t.parts.isEmpty() &&
+               t.lemma.isEmpty() && QChar::script(ch) == QChar::Script_Hiragana;
+      };
+      const bool standalone = (at == start || particle(prev.token, points.at(at-1))) &&
+                              (at+1 == end || particle(result.at(pos+1), points.at(at+1)));
       for (int alt : std::as_const(ending[at - start + 1])) {
         const auto &other = nodes.at(alt);
         if (other.previous != chosen.previous || other.token.role != Role::Noun ||
@@ -258,11 +273,17 @@ QList<Token> segment(const QList<uint> &points, int begin, int end, int quantity
             other.token.parts == word.parts)
           continue;
         auto evidence = expression(points, at, prev.token, result, pos);
-        if (evidence.isEmpty()) {
-          if (other.cost - lexicon.transition(prev.context, other.context) >=
-              chosen.cost - lexicon.transition(prev.context, chosen.context))
-            continue;
+        if (evidence.isEmpty() && other.cost - lexicon.transition(prev.context, other.context) <
+                                  chosen.cost - lexicon.transition(prev.context, chosen.context))
           evidence = earlierHead(points, at);
+        // Compare complete paths, including the successor already chosen
+        // during backtracking. Break unresolved ties with the standalone
+        // headword, without splitting a compound or changing segmentation.
+        if (evidence.isEmpty() && standalone &&
+            other.cost + lexicon.transition(other.context, right) <=
+                chosen.cost + lexicon.transition(chosen.context, right) + Lexicon::connectionUnit) {
+          const char32_t ch = points.at(at);
+          evidence = Dictionary::readingParts(QString::fromUcs4(&ch,1).toUtf8(), true);
         }
         if (evidence == other.token.parts) {
           word.parts = evidence;

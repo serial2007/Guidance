@@ -1,0 +1,313 @@
+"""Verify the concrete CSS scanner and the ownership of repair markers.
+Only the parser input receives the private marker. Qt values are sequences
+of logical UTF-16 units. The first occurrence of */ terminates a comment.
+"""
+if __package__:
+    from .viewport import editor_declaration, checked, expr, unique, walk
+    from .frames import methods, expect, init, returned, early
+else:
+    from viewport import editor_declaration, checked, expr, unique, walk
+    from frames import methods, expect, init, returned, early
+
+
+def css_program(b):
+    stack, quote, loop, answer = b
+    expect(init(stack,"expected"), ("defaultValue","QString"))
+    expect(init(quote,"quote"), ("defaultValue","QChar"))
+    begin,_,cond,step,body = loop["inner"]
+    expect(init(begin,"i"),"0")
+    size = ("value.size",)
+    expect(cond, ("<","i",size))
+    expect(step, ("++","i"))
+    char,choice = body["inner"]
+    expect(init(char,"c"), ("operator[]","value","i"))
+    slash, skip, quoted = choice["inner"]
+    expect(slash, ("operator==","c","92"))
+    checked(early(unique(skip["inner"]),False)==("==",("++","i"),size),"escaped unit")
+    test, string, normal = quoted["inner"]
+    expect(test,("!",("quote.isNull",)))
+    close, reset, newline = unique(string["inner"])["inner"]
+    expect(close,("operator==","c","quote"))
+    expect(reset, ("operator=","quote",("defaultValue","QChar")))
+    checked(early(newline,False)==("operator==","c","10"),"unterminated string")
+    test, start, comment = normal["inner"]
+    expect(test, ("quoted",("c.unicode",)))
+    expect(start, ("operator=","quote","c"))
+    test, branch, bracket = comment["inner"]
+    nxt=("+","i","1")
+    expect(test, ("&&",("&&",("operator==","c","47"),("<",nxt,size)),
+                  ("operator==",("operator[]","value",nxt),"42")))
+    find,missing,jump=branch["inner"]
+    method,token,offset,default=init(find,"end")["inner"]
+    expect(method,"value.indexOf")
+    checked([n["value"] for n in walk(token) if n["kind"]=="StringLiteral"]==['u"*/"'] and
+            default["kind"]=="CXXDefaultArgExpr","first literal comment terminator")
+    expect(offset,("+","i","2"))
+    checked(early(missing,False)==("<","end","0"),"missing comment close")
+    expect(jump,("=","i",("+","end","1")))
+    declare,cond,push,pop=bracket["inner"]
+    expect(init(declare,"close"),("cssCloser",("c.unicode",)))
+    expect(cond,"close")
+    expect(push,("operator+=","expected",("construct","QChar",("construct","char16_t","close"))))
+    test,branch=pop["inner"]
+    expect(test,("cssEnd",("c.unicode",)))
+    reject,remove=branch["inner"]
+    checked(early(reject,False)==("||",("expected.isEmpty",),("operator!=",("expected.back",),"c")),
+            "popping the wrong closer")
+    expect(remove, ("expected.chop","1"))
+    returned(answer,("&&",("expected.isEmpty",),("quote.isNull",)))
+    return """From Corelib Require Import Lists.ListDef.
+Require Import EditRender ScopeProgram.
+Inductive CssState :=
+  | Plain (closers:Text) (quote:nat)
+  | Escape (closers:Text) (quote:nat)
+  | Slash (closers:Text)
+  | Comment (closers:Text) (star:bool)
+  | Failed.
+Definition cssNormal (stack:Text) (quote c:nat) :=
+  if Nat.eqb c 92 then Escape stack quote else
+  if negb (Nat.eqb quote 0) then
+    if Nat.eqb quote c then Plain stack 0 else
+    if Nat.eqb c LF then Failed else Plain stack quote
+  else if quoted c then Plain stack c else
+  if Nat.eqb c 47 then Slash stack else
+  if negb (Nat.eqb (cssCloser c) 0) then Plain (cssCloser c::stack) 0 else
+  if cssEnd c then match stack with
+    | []=>Failed
+    | d::ds=>if Nat.eqb d c then Plain ds 0 else Failed
+    end
+  else Plain stack 0.
+Definition cssNext state c :=
+  match state with
+  | Plain stack q=>cssNormal stack q c
+  | Escape stack q=>Plain stack q
+  | Slash stack=>if Nat.eqb c 42 then Comment stack false else cssNormal stack 0 c
+  | Comment stack star=>if andb star (Nat.eqb c 47) then Plain stack 0
+                         else Comment stack (Nat.eqb c 42)
+  | Failed=>Failed
+  end.
+Fixpoint cssRun st (input:Text) :=
+  match input with []=>st | c::rest=>cssRun (cssNext st c) rest end.
+Definition closed st :=
+  match st with Plain [] 0 | Slash []=>true | _=>false end.
+Definition closedCss text := closed (cssRun (Plain [] 0) text).
+"""
+
+def check_coordinates(m):
+    # Structural table indexing and the E-only publication path. No zip by
+    # content: position, header separator and field are separate operations.
+    owner=m["cell"]
+    expect(init(owner[5],"row"),("+",("+","grid.first",("cell.row",)),
+                                 ("construct","int",(">",("cell.row",),"0"))))
+    expect(init(owner[6],"at"),("this.index.starts.at","row"))
+    expect(init(owner[7],"line"),("source.mid","at",("-",("-",("this.index.starts.at",("+","row","1")),"1"),"at")))
+    expect(init(owner[8],"cells"),("tableCells","line","grid.columns"))
+    expect(owner[-3],("trimCellPadding","line","left","right"))
+    returned(owner[-1],("construct","Slice",("fields",("+","at","left"),("+","at","right"))))
+    write=m["writeCellRange"]
+    expect(write[9]["inner"][0],("!",("inside","first","last",("cell.firstPosition",),("cell.lastPosition",))))
+    condition, body=write[10]["inner"]
+    cursor=((("cell.firstCursorPosition",),"block"),)
+    expect(condition,("&&",("sourceLine",cursor),("operator==",cursor,((("cell.lastCursorPosition",),"block"),))))
+    verify,local,patch,encode,shrink,dest,done=body["inner"]
+    expect(verify["inner"][0],("operator!=",("decode","old"),"original"))
+    expect(init(local,"next"),("original.toString",))
+    expect(patch,("next.replace",("-","g.before","begin"),"g.removed",
+                  ("captureUnits",("grid.document",),"first","g.length")))
+    expect(init(encode,"encoded"),("encode","next"))
+    expect(init(shrink,"part"),("middle","old","encoded"))
+    expect(init(dest,"at"),("+",(("operator->","owner"),"first"),("construct","int","part.before")))
+    returned(done,("construct","Written",("fields","g.before","g.removed","g.length","at",
+                         ("+","at",("construct","int","part.removed")),
+                         ("encoded.mid","part.after","part.added"), *("fieldDefault",)*4)))
+
+
+def check_rows(m):
+    b=m["damaged"]
+    check_tags(b)
+    edge,update=b[-6]["inner"][-1]["inner"]
+    expect(init(edge,"edge"),(("operator[]","lines","span.first"),"through"))
+    expect(update,("=","edge",("reach","edge","span.last")))
+    item,span,flag,boundary,stop,issue,advance,forget,reset=b[-2]["inner"][-1]["inner"]
+    expect(init(item,"r"), ("lines.at","i"))
+    expect(span,("=","through",("reach","through","r.through")))
+    expect(flag,("|=","fault",("literal","r.opaque","r.broken","r.unmatched")))
+    successor=("lines.at",("+","i","1"))
+    expect(init(boundary,"boundary"),("||",("||",("==",("+","i","1"),("lines.size",)),
+            (successor,"table")),(successor,"opaque")))
+    expect(stop["inner"][0],("!",("cut",("||",("||","boundary","r.table"),"r.opaque"),"i","through")))
+    checked(stop["inner"][1]["kind"]=="ContinueStmt","do not publish inside a connected group")
+    enabled,visit=issue["inner"]
+    expect(enabled,"fault")
+    start,_,cond,step,output=visit["inner"]
+    expect(init(start,"j"),"first")
+    expect(cond,("<=","j","i"))
+    expect(step,("++","j"))
+    row,emit=output["inner"]
+    expect(init(row,"line"),("lines.at","j"))
+    expect(emit["inner"][0],("report","fault","line.opaque",("==","line.first","line.end")))
+    expect(emit["inner"][1],("result.append",("fields","line.first","line.end","line.table")))
+    expect(advance,("=","first",("+","i","1")))
+    expect(forget,("=","through","0"))
+    expect(reset,("=","fault",False))
+    p=m["protect"]
+    expect(init(p[0],"ranges"),("damaged","source","syntax"))
+    expect(init(p[5],"copied"),"0")
+    copy,shadow,point,before,after,lead,token,tail,mirror,save,move=p[6]["inner"][-1]["inner"]
+    source=(("construct","QStringView","source"),"sliced")
+    expect(copy,("operator+=","masked",(source,"copied",("-","range.first","copied"))))
+    for node,name in ((before,"before"),(after,"after")):
+        checked(expr(init(node,name))[:2]==("separate","range.cell"),"no paragraph boundary inside a cell")
+    expect(lead["inner"][0],("&&","before",(">","range.first",("+","copied","1"))))
+    expect(lead["inner"][1],("operator+=","masked","10"))
+    expect(token,("operator+=","masked","this.marker"))
+    expect(tail["inner"][0],"after")
+    expect(tail["inner"][1],("operator+=","masked","10"))
+    expect(save,("this.rows.append",("fields",("source.mid","range.first",("-","range.end","range.first")),"before","after")))
+    expect(move,("=","copied","range.end"))
+    projected=(("construct","QStringView",("*","syntax")),"sliced")
+    expect(shadow["inner"][1],("operator+=","shadow",(projected,"copied",("-","range.first","copied"))))
+    expect(init(point,"point"),("masked.size",))
+    expect(mirror["inner"][1],("operator+=","shadow",((("construct","QStringView","masked"),"sliced"),"point")))
+    expect(p[-3],("operator+=","masked",(source,"copied")))
+    expect(p[-2]["inner"][1]["inner"][0],("operator+=","shadow",(projected,"copied")))
+    expect(p[-1],("operator=","source",("move","masked")))
+    restore=m["restore"][-1]["inner"][-1]["inner"]
+    expect(restore[0],("operator=","cursor",("doc.find","this.marker","cursor","default")))
+    expect(restore[-1],("cursor.insertText",("if",("cursor.currentTable",),
+                       ("decode","line.text"),"line.text"),"face"))
+
+
+def extract_scopes():
+    check_rows(methods("document/markdownreader.cpp","Markdown::SourceLines",
+                       {"damaged":2,"protect":2,"restore":1}))
+    check_coordinates({**methods("editor/editor.h","Editor",{"writeCellRange":3}),
+                       **methods("editor/bodyowners.h","Logical::BodyOwners",{"cell":4})})
+    css=editor_declaration("../document/cssbalance.h","Markdown::closedCss","FunctionDecl","closedCss")
+    return css_program(css["inner"][-1]["inner"])+assembly()+tag_program()
+
+
+def assembly():
+    return """
+Record Unit := unitOf {
+  raw:Text; code:bool; grid:bool; structuralFault:bool; inlineFault:bool; last:nat
+}.
+Definition damaged u := literal (code u) (structuralFault u) (inlineFault u).
+Definition output fault u := report fault (code u) (Nat.eqb (length (raw u)) 0).
+Definition isolated u := orb (grid u) (code u).
+Definition edge xs := match xs with []=>true | u::_=>isolated u end.
+Definition stopAt i bound u xs := cut (orb (edge xs) (isolated u)) i (reach bound (last u)).
+Fixpoint sweep i bound fault (pending xs:list Unit) :=
+  match xs with
+  | []=>[]
+  | u::us=>
+    let all:=pending++[u] in
+    let d:=orb fault (damaged u) in
+    if stopAt i bound u us
+    then map (fun a=>(a,output d a)) all ++ sweep (S i) 0 false [] us
+    else sweep (S i) (reach bound (last u)) d all us
+  end.
+Definition sourceRow header n := header+n+(if Nat.ltb 0 n then 1 else 0).
+Definition fieldEdit text start before first removed value :=
+  splice text (start+(before-first)) removed value.
+"""
+
+def check_tags(b):
+    # Tags are matches in original input coordinates, not generated HTML.
+    units=b[14]["inner"][1]["inner"][2]["inner"][-1]["inner"][-1]["inner"][-1]["inner"]
+    expect(units[0],("trimCellPadding","raw","a","z"))
+    expect(init(units[1],"field"),((("construct","QStringView","raw"),"sliced"),"a",("-","z","a")))
+    expect(init(units[2],"code"),("owns","field"))
+    code,whole,children=units[3]["inner"]
+    expect(code,"code")
+    checked(expr(whole)[0]=="units.append" and expr(whole)[1][:6]==
+            ("fields",("+","row.first","a"),("+","row.first","z"),True,False,True),"opaque field")
+    expect(children["inner"][1]["inner"][0]["inner"][0],("cellParagraphs","field"))
+    entry=expr(children["inner"][-1])
+    checked(entry[0]=="units.append" and entry[1][:6]==("fields",("+",("+","row.first","a"),"p"),
+            ("+",("+","row.first","a"),"q"),False,False,True),"paragraph extent")
+    math=b[17]["inner"][-1]["inner"]
+    expect(math[3]["inner"][0],("<","first","rowIndex"))
+    expect(math[3]["inner"][1],("spans.append",("fields","first","rowIndex")))
+    scan=b[25]["inner"][-1]["inner"]
+    expect(init(scan[6],"floor"),("if","r.table",("stack.size",),"0"))
+    tag=scan[7]["inner"][1]["inner"][0]["inner"][-1]["inner"]
+    cross=tag[1]["inner"][1]["inner"][-1]["inner"][1]["inner"]
+    expect(cross[-1],("spans.append",("fields","i","j")))
+    expect(init(tag[2],"tag"),((("m.captured","3"),"toLower"),))
+    expect(tag[3]["inner"][1]["inner"][0],("=","r.broken",True))
+    css=tag[4]["inner"][1]["inner"][-2]["inner"]
+    expect(css[0],("!",("closedCss",((("construct","QStringView","lexical"),"sliced"),
+                 "start",("-",("close.capturedStart","default"),"start")))))
+    loop=css[1]["inner"][0]["inner"]
+    expect(init(loop[0],"n"),"i")
+    nth=("operator[]","lines","n")
+    expect(loop[2],("&&",("<","n",("lines.size",)),("<",(nth,"first"),"styleEnd")))
+    expect(loop[-1],("=",(nth,"broken"),(">",(nth,"end"),(nth,"first"))))
+    test,damage=tag[5]["inner"][-1]["inner"]
+    expect(test,("!",("closedCss",("attribute.capturedView",("attribute.lastCapturedIndex",)))))
+    expect(damage,("=","r.broken",True))
+    open_,push,close=tag[-1]["inner"]
+    expect(open_,((("m.capturedView","2"),"isEmpty"),))
+    checked(any(x.get("name")=="append" for x in walk(push)) and
+            [x["referencedDecl"]["name"] for x in walk(push) if x["kind"]=="DeclRefExpr"]==
+            ["stack","tag","i"],"tag name and row saved together")
+    cond,fail,accept=close["inner"]
+    expect(cond,("!",("closesTag",(">",("stack.size",),"floor"),
+                ("&&",("!",("stack.isEmpty",)),("operator==",(("stack.last",),"first"),"tag")),True)))
+    expect(fail,("=","r.broken",True))
+    pop,emit=accept["inner"]
+    expect(init(pop,"first"),(("stack.takeLast",),"second"))
+    expect(emit["inner"][0],("&&",(">","first","barrier"),("<","first","i")))
+    expect(emit["inner"][1],("spans.append",("fields","first","i")))
+    cond,reset=scan[-1]["inner"]
+    expect(cond,("&&","r.table",(">",("stack.size",),"floor")))
+    expect(reset["inner"][0],("=","r.broken",True))
+    expect(reset["inner"][1],("stack.resize","floor"))
+    expect(b[26]["inner"][-1],("=",(("operator[]","lines","tag.second"),"broken"),True))
+    returned(b[27]["inner"][0]["inner"][0]["inner"][-1]["inner"][0],
+        ("continuous",("==","r.first","r.end"),"r.opaque","r.broken","r.table","r.stylesheet"))
+    enabled,keep,local=b[30]["inner"][-1]["inner"][-1]["inner"]
+    expect(enabled,("operator()","continuous","r"))
+    expect(keep,("operator+=","ordinary","line"))
+    expect(local["inner"][1],("=","r.unmatched",((("inlineDamage","line",True,"spans","i"),"testBit"),"0")))
+    expect(init(b[31],"damage"),("inlineDamage","ordinary",False,"spans","0"))
+    expect(b[32]["inner"][-1]["inner"][1],("=",(("operator[]","lines","i"),"unmatched"),
+                                           ("damage.testBit","i")))
+
+
+def tag_program():
+    return """
+(* Tags have already been matched and case-folded. Identifiers are interned
+   by equality; i is a row in the split field stream. A table's saved
+   outer stack is never examined below its entry depth. *)
+Inductive Tag := OpenTag (name i:nat) | EndTag (name i:nat)
+  | BadTag (i:nat) | Attribute (i:nat) (attr:Text).
+Record Tags := tags { pendingTags:list (nat*nat); faults:list nat; links:list (nat*nat) }.
+Definition tagStep barrier st token :=
+  let '(tags stack bad pairs):=st in
+  match token with
+  | OpenTag name i=>tags ((name,i)::stack) bad pairs
+  | EndTag name i=>
+    match stack with
+    | []=>tags [] (i::bad) pairs
+    | (top,origin)::xs=>
+      if closesTag true (Nat.eqb top name) true
+      then tags xs bad
+         (if andb (Nat.ltb barrier origin) (Nat.ltb origin i)
+          then (origin,i)::pairs else pairs)
+      else tags stack (i::bad) pairs
+    end
+  | BadTag i=>tags stack (i::bad) pairs
+  | Attribute i attr=>if closedCss attr then st else tags stack (i::bad) pairs
+  end.
+Fixpoint tagRun barrier st tokens :=
+  match tokens with
+  | []=>st
+  | x::xs=>tagRun barrier (tagStep barrier st x) xs
+  end.
+Definition unfinished st := map (@snd nat nat) (pendingTags st)++faults st.
+Definition cellTags barrier outer tokens :=
+  let local:=tagRun barrier (tags [] [] []) tokens in
+  tags (pendingTags outer) (unfinished local++faults outer) (links outer).
+"""

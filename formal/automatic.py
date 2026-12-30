@@ -171,8 +171,9 @@ def pending(m):
             ("if","spent","0",("if",("==","action","Extend"),("+","pending","1"),"1")),
             "dollar",("move","original"),group("c")))))
     wiring = m["wirePageDocument"]
-    expect(wiring[1], ("this.delimiter.reset",))
-    callback = unique(strip(n) for n in strip(wiring[5])["inner"] if strip(n)["kind"]=="LambdaExpr")
+    expect(wiring[1], ("this.editedFences.clear",))
+    expect(wiring[2], ("this.delimiter.reset",))
+    callback = unique(strip(n) for n in strip(wiring[6])["inner"] if strip(n)["kind"]=="LambdaExpr")
     gate, action = callback["inner"][-1]["inner"][3]["inner"]
     expect(gate, ("&&", ("!", "this.page.history.automatic"), ("||", "removed","added")))
     expect(action["inner"][0], ("this.delimiter.reset",))
@@ -192,14 +193,21 @@ def code_owners():
     expect(init(bind[6],"header"),("+",("construct","int",("raw.lastIndexOf","10",("-","x","2"),"default")),"1"))
     expect(init(bind[8],"opening"),("read",("raw.sliced","header",("-",("-","x","1"),"header"))))
     checked(early(bind[9],False)==("!=","opening.marker","marker"), "opener changed")
-    scan = bind[14]["inner"][-1]["inner"]
+    expect(init(bind[14],"minimum","qint64"),"3")
+    scan = bind[15]["inner"][-1]["inner"]
     expect(init(scan[0],"lf"),("raw.indexOf","10","pos","default"))
     expect(init(scan[1],"end"),("if",("<","lf","0"),("construct","int",("raw.size",)),("construct","int","lf")))
     expect(init(scan[2],"row"),("raw.sliced","pos",("-","end","pos")))
     expect(init(scan[3],"token"),("read","row"))
     test, accept = scan[5]["inner"]
     expect(test, ("token.closes","marker"))
-    store, done = accept["inner"][-2:]
+    save,store,done = accept["inner"][-3:]
+    expect(save["inner"][0],("&&","group",(">",("qAbs","token.marker"),"3")))
+    expect(save["inner"][1],("this.extendedMarkers.insert","group",("fields",
+        ("fields",("-","openingEnd",("qAbs","marker")),"openingEnd"),
+        ("fields",("-","closingEnd",("qAbs","token.marker")),"closingEnd"),
+        ("construct","int","minimum"))))
+    expect(scan[6],("=","minimum",("token.enclosingWidth",("<","marker","0"),"minimum")))
     expect(store["inner"][0], "group")
     expect(store["inner"][1], ("this.pairedMarkers.insert","group","opening.marker"))
     returned(done,True)

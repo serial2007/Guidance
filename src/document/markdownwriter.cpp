@@ -85,7 +85,14 @@ QString literal(QStringView text, bool cell, bool escaped, bool start, bool labe
       out += "&lt;";
       continue;
     }
-    if (escaped && ch == ']') {
+    // The same glyph can be either authored text or the beginning of
+    // an incomplete link. Protect it at the field boundary even if a
+    // paragraph marker or style run separated it from the other end.
+    if (cell && !label && ch=='[') {
+      out += "&#91;";
+      continue;
+    }
+    if ((escaped || (cell && !label && linkSyntax)) && ch == ']') {
       out += "&#93;";
       continue;
     }
@@ -113,6 +120,12 @@ class InlineWriter {
   QList<EmphasisRun> runs;
 
   QString &output() { return href.isEmpty() ? result : label; }
+  static void appendRun(QString &dest, const QString &text) {
+    if (!dest.isEmpty() && !text.isEmpty() && dest.back()==text.front() &&
+        QStringView(u"*`~").contains(text.front()))
+      dest+="<!---->";
+    dest+=text;
+  }
   void flush() {
     if (!styled.isEmpty()) {
       output() += styleSpan(css, styled);
@@ -123,7 +136,7 @@ class InlineWriter {
     if (runs.size() == 1 && !runs.first().style)
       output() += literal(runs.first().text, cell, false, output().isEmpty(), !href.isEmpty());
     else
-      output() += nestedEmphasis(runs, 0, runs.size()).replace(QChar::LineSeparator, QStringLiteral("<br/>"));
+      appendRun(output(),nestedEmphasis(runs, 0, runs.size()).replace(QChar::LineSeparator, QStringLiteral("<br/>")));
     runs.clear();
   }
   void link(const QString &next = {}, const QString &tooltip = {}) {
@@ -144,19 +157,19 @@ class InlineWriter {
   }
   void markup(const QString &text, const QStringList &style = {}) {
     if (!runs.isEmpty() || css != style) flush();
-    if (style.isEmpty()) output() += text;
+    if (style.isEmpty()) appendRun(output(),text);
     else {
       css = style;
-      if ((styled.endsWith('*') && text.startsWith('*')) ||
-          (styled.endsWith('~') && text.startsWith('~')))
-        styled += "<!---->";
-      styled += text;
+      appendRun(styled,text);
     }
   }
-  void prose(const QString &text, const QTextCharFormat &f) {
-    const int style = (!heading && f.fontWeight() >= QFont::Bold ? EmphasisRun::Bold : 0) |
+  int emphasis(const QTextCharFormat &f) const {
+    return (!heading && f.fontWeight() >= QFont::Bold ? EmphasisRun::Bold : 0) |
                       (f.fontItalic() ? EmphasisRun::Italic : 0) |
                       (f.fontStrikeOut() ? EmphasisRun::Strike : 0);
+  }
+  void prose(const QString &text, const QTextCharFormat &f) {
+    const int style = emphasis(f);
     if (!styled.isEmpty() || (!runs.isEmpty() && bool(style) != bool(runs.last().style))) flush();
     if (runs.isEmpty() || runs.last().style != style) runs.append(EmphasisRun{style, {}});
     runs.last().text += text;
@@ -190,18 +203,22 @@ public:
       } else if (f.fontFixedPitch()) {
         link(f.anchorHref(), f.toolTip());
         if (!pure) style = inlineCss(f);
+        const auto marks=emphasis(f);
         auto text = frag.text();
         auto next = it;
         while (!(++next).atEnd()) {
           const auto part = next.fragment();
           const auto other = part.charFormat();
           if (!other.fontFixedPitch() || other.isImageFormat() || other.hasProperty(Ruby::Reading) ||
-              other.anchorHref() != f.anchorHref() || other.toolTip() != f.toolTip() ||
+              emphasis(other)!=marks || other.anchorHref() != f.anchorHref() || other.toolTip() != f.toolTip() ||
               (!pure && inlineCss(other) != style)) break;
           text += part.text();
           it = next;
         }
-        markup(styleSpan(style, codeSpan(text)));
+        // Code quotes its payload, not its enclosing emphasis. Coalesce
+        // only equal runs so a style transition survives re-import.
+        markup(wrapEmphasis(codeSpan(text),marks & EmphasisRun::Bold,
+                            marks & EmphasisRun::Italic,marks & EmphasisRun::Strike),style);
       } else if (f.boolProperty(InlineMeta::Escaped) && !special(f)) {
         link();
         markup(literal(frag.text(), cell, true, result.isEmpty(), false));

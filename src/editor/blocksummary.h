@@ -90,7 +90,7 @@ struct Summary {
       s.any |= SourceLine;
       s.literalCount = 1;
       const auto token = RawCode::FenceBoundary::read(b.text());
-      if (token.marker) {
+      if (token.marker && !QTextCursor(b).currentTable()) {
         s.any |= SourceFence;
         auto &bounds = s.fence[token.marker<0];
         bounds.shortest = qAbs(token.marker);

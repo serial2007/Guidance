@@ -1,5 +1,7 @@
 #pragma once
 #include "document/renderkernel.h"
+#include "document/scopekernel.h"
+#include "document/repairfield.h"
 #include "editor/monometrics.h"
 #include "editor/layouttrace.h"
 #include "document/rawcode.h"
@@ -1404,7 +1406,7 @@ class SourceLines {
   struct Row { QString text; bool before, after; };
   QList<Row> rows;
 public:
-  struct Range { int first, end; };
+  struct Range { int first, end; bool cell = false; };
   static QTextBlockFormat format(bool hardBreak) {
     QTextBlockFormat result;
     result.setProperty(BlockMeta::SourceLine, true);
@@ -1412,8 +1414,8 @@ public:
     if (hardBreak) result.setProperty(BlockMeta::HardBreak, true);
     return result;
   }
-  static QList<Range> damaged(const QString &source);
-  void protect(QString &source);
+  static QList<Range> damaged(const QString &source, QString *syntax=nullptr);
+  void protect(QString &source, QString *syntax=nullptr);
   void restore(QTextDocument *doc) const;
 };
 void read(QTextDocument *doc, QString source, const std::function<void(int)> &progress = {},

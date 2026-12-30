@@ -41,6 +41,39 @@ void setClip(QTextBlock block, const QList<QTextLayout::FormatRange> &ranges,
   const_cast<QTextDocument *>(block.document())->markContentsDirty(block.position(), block.length());
 }
 
+// QTextLine::cursorToX walks the shaped prefix. Asking twice per hidden
+// cluster makes one view update quadratic. Read pen positions together
+// from this exact unwrapped line instead. Missing, ambiguous or reordered
+// stops still need the layout's caret affinity (ligatures, bidi, tabs).
+class LineStops final {
+  const QTextLine &line;
+  QVector<qreal> positions;
+public:
+  LineStops(const QTextLine &line, int end) : line(line), positions(end+1, -1) {
+    const auto runs = line.glyphRuns(0,end,QTextLayout::RetrieveGlyphPositions |
+                                         QTextLayout::RetrieveStringIndexes);
+    for (const auto &run : runs) {
+      const auto ids = run.stringIndexes();
+      const auto points = run.positions();
+      if (run.isRightToLeft() || ids.size()!=points.size()) {
+        positions.clear();
+        return;
+      }
+      for (qsizetype j=0; j<ids.size(); ++j) {
+        const auto i = ids[j];
+        if (i<0 || i>=end) continue;
+        auto &x = positions[i];
+        x = x == -1 ? points.at(j).x() : -2;
+      }
+    }
+  }
+  qreal at(int i) const {
+    if (!positions.isEmpty() && i>=0 && i<positions.size() && positions.at(i)>=0)
+      return positions.at(i);
+    return line.cursorToX(i);
+  }
+};
+
 // Collapse the off-screen runs in the display layout only. Qt still owns
 // the text, selection, IME, hit testing and syntax colors for visible glyphs.
 void clipLine(const QTextBlock &block, const QTextLayout &full, int offset, int width) {
@@ -56,6 +89,11 @@ void clipLine(const QTextBlock &block, const QTextLayout &full, int offset, int 
   if (last > first && line.cursorToX(last) > offset + width)
     last = full.previousCursorPosition(last);
   last = qMax(first, last);
+  if (!first && last == end) {
+    setClip(block, {});
+    return;
+  }
+  const LineStops stops(line,end);
   // Qt expands tabs independently of glyph spacing. Give offscreen tabs
   // minimal stops and translate visible stops from the uncut line.
   QList<QTextOption::Tab> tabs;
@@ -68,17 +106,13 @@ void clipLine(const QTextBlock &block, const QTextLayout &full, int offset, int 
       if (i < first)
         x = qMax(x + 1.0 / 64, i + 1 == first ? inset : 0.0);
       else if (i >= last)
-        x = qMax(x, line.cursorToX(last) - offset) + 1.0 / 64;
+        x = qMax(x, stops.at(last) - offset) + 1.0 / 64;
       else
-        x = line.cursorToX(i + 1) - offset;
+        x = stops.at(i + 1) - offset;
       tabs.append(QTextOption::Tab(x, QTextOption::LeftTab));
     }
   }
   QList<QTextLayout::FormatRange> ranges;
-  if (!first && last == end) {
-    setClip(block, {});
-    return;
-  }
   int clusterEnd = 0;
   for (auto it = block.begin(); !it.atEnd(); ++it) {
     const auto fragment = it.fragment();
@@ -92,7 +126,6 @@ void clipLine(const QTextBlock &block, const QTextLayout &full, int offset, int 
                               ? format.fontLetterSpacing() : 0;
     // Script runs may split a grapheme. Its inset belongs to the whole
     // cluster and must not be applied to a combining mark a second time.
-    qreal ascii[128] = {};
     for (int i = qMax(start, clusterEnd); i < stop;) {
       if (i >= first && i < last) {
         i = last;
@@ -105,13 +138,7 @@ void clipLine(const QTextBlock &block, const QTextLayout &full, int offset, int 
       const auto ch = text.at(i - start);
       // Use the actual shaped advance even for ASCII. A generic fixed
       // face can resolve differently in QFontMetrics and the text layout.
-      const bool cache = count == 1 && ch.unicode() < 128 && ch != '\t';
-      qreal advance = cache ? ascii[ch.unicode()] : 0;
-      if (!advance) {
-        advance = line.cursorToX(clusterEnd) - line.cursorToX(i) - padding;
-        if (cache)
-          ascii[ch.unicode()] = advance;
-      }
+      qreal advance = stops.at(clusterEnd) - stops.at(i) - padding;
       // Leave the visible tail of the clipped cluster as transparent space.
       // Tabs use their explicit stop above instead of font letter spacing.
       if (i + count == first && ch != '\t')
@@ -386,6 +413,7 @@ void CodeScroll::rebuild(bool enabled) {
         opt.setTabStopDistance(step);
       opt.setWrapMode(QTextOption::NoWrap);
       opt.setAlignment(Qt::AlignLeft);
+      full->setCacheEnabled(true);
       full->setTextOption(opt);
       full->beginLayout();
       auto line = full->createLine();
@@ -497,6 +525,9 @@ std::shared_ptr<QTextLayout> shapeRow(const QTextBlock &b) {
     opt.setTabStopDistance(step);
   opt.setWrapMode(QTextOption::NoWrap);
   opt.setAlignment(Qt::AlignLeft);
+  // Clipping reads advances, visual cursor positions and glyph runs
+  // from this one uncut line. Retain its shaping until the row retires.
+  full->setCacheEnabled(true);
   full->setTextOption(opt);
   full->beginLayout();
   auto line = full->createLine();

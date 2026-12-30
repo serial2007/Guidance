@@ -10,8 +10,8 @@ QString writeTable(QTextTable *table, Inline render) {
   for (int row = 0; row < table->rows(); ++row) {
     QStringList fields(table->columns());
     for (int col = 0; col < table->columns(); ++col) {
-      // GFM needs a field at every coordinate. Only the owning cell has
-      // contents. The stylesheet carries its spans separately.
+      // GFM needs one field at every coordinate. A repair field is raw
+      // source. Its display-only monospace face is never authored code.
       const auto cell = table->cellAt(row, col);
       if (cell.row() != row || cell.column() != col) continue;
       auto &field = fields[col];
@@ -23,6 +23,10 @@ QString writeTable(QTextTable *table, Inline render) {
       const auto end = cell.lastCursorPosition().block().next();
       for (auto block = first; block != end; block = block.next()) {
         if (block != first) field += "&#x2029;";
+        if (sourceLine(block)) {
+          field += RepairField::encode(block.text());
+          continue;
+        }
         if (block.textList()) {
           auto prefix = BlockWriter::listPrefix(block);
           if (block.length() == 1 && prefix.endsWith(' ')) prefix.chop(1);

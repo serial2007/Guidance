@@ -94,6 +94,41 @@ int run(int argc, char **argv) {
     QTest::keyClicks(page, "X");
     verify(action);
   }
+  for (const QString &raw : QStringList{"`","$","a`","[x](url","```","**oops",
+        "```cpp\na\n```","a`\n\nother","```\na\n```\n\nb","b\n\n```\na\n```",
+        "~~~\na\n~~~\n\n```\nb\n```","`abc`\n\n$"}) {
+    for (const QString action : {"backspace","delete","cut","word","line","ime","empty input"}) {
+      load(raw);
+      page->selectAll();
+      if (action=="cut") page->cut();
+      else if (action=="word") QTest::keyClick(page,Qt::Key_Backspace,Qt::ControlModifier);
+      else if (action=="line") QTest::keyClick(page,Qt::Key_K,Qt::ControlModifier|Qt::ShiftModifier);
+      else if (action=="empty input") page->insertPlainText({});
+      else QTest::keyClick(page,action=="delete" ? Qt::Key_Delete : Qt::Key_Backspace);
+      app.processEvents();
+      const auto label=action+" in "+raw;
+      check(page->document()->isEmpty() && !page->textOnly() &&
+            !Markdown::verbatim(page->textCursor().block()) &&
+            !page->currentCharFormat().fontFixedPitch() &&
+            !page->textCursor().blockCharFormat().fontFixedPitch(),label+" left a special owner");
+      if (action=="delete") {
+        check(editor->currentMarkdown().isEmpty(),label+" stale source");
+        check(editor->stepHistory(false) && editor->currentMarkdown()==raw,label+" undo");
+        check(editor->stepHistory(true) && editor->currentMarkdown().isEmpty(),label+" redo");
+      }
+      if (action=="ime") { ime("x",{}); ime({},"X"); }
+      else QTest::keyClicks(page,"X");
+      app.processEvents();
+      const auto saved=editor->currentMarkdown();
+      check(!page->document()->find("X").charFormat().fontFixedPitch() &&
+            !page->textOnly() && saved=="X",label+" leaked into ["+saved+"]");
+    }
+  }
+  load("bad`\n\nunchanged");
+  select("bad`",true);
+  QTest::keyClick(page,Qt::Key_Delete);
+  check(!page->textOnly() && page->document()->lastBlock().text()=="unchanged",
+        "erasing a complete repair row changed its neighbour");
   for (bool reverse : {false, true}) {
     for (const QString action : {"type", "ime", "preedit", "paste", "delete then type"}) {
       const auto original = "L" + styled + "cR";

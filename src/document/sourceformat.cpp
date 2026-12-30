@@ -1,5 +1,8 @@
 #include "document/sourceformat.h"
 #include "document/markupkernel.h"
+#include "document/inlinescope.h"
+#include "document/formulasource.h"
+#include "document/scopekernel.h"
 #include <QDataStream>
 #include <QCache>
 #include <QMutex>
@@ -730,10 +733,10 @@ void Origins::reformat(const QString &before, const QString &after) {
 
 // The first four indentation columns can be spaces, a tab or a mixture.
 // A marker beyond this point is text, even with NOINDENTEDCODEBLOCKS.
-static QStringView literalFence(QStringView line) {
+QStringView literalFence(QStringView line, int overhang) {
   int n = 0;
   while (n < line.size() && (line[n] == u' ' || line[n] == u'\t')) ++n;
-  if (n < 4 && !line.first(n).contains(u'\t')) return {};
+  if (n + overhang < 4 && !line.first(n).contains(u'\t')) return {};
   line = line.sliced(n);
   return line.first(qAbs(RawCode::FenceBoundary::read(line).marker));
 }
@@ -751,6 +754,13 @@ bool proseLine(QStringView s) {
 namespace {
 const QRegularExpression listItem(R"(^(\t*)(?:[-+*]|(\d{1,9})[.)])(?:[ \t]+|$))");
 const QRegularExpression quotePrefix(R"(^ {0,3}>[ \t]?)");
+// RawCode::FenceBoundary sees only the unconsumed characters. Include
+// any columns contributed by a tab already consumed by the parent list.
+bool deepIndent(QStringView line, int overhang) {
+  int spaces = 0;
+  while (spaces < 4 && spaces < line.size() && line[spaces] == u' ') ++spaces;
+  return overhang + spaces >= 4;
+}
 int nextColumn(int column, QChar ch) {
   return ch == u'\t' ? column + 4 - column % 4 : column + 1;
 }
@@ -770,6 +780,7 @@ InlineContext::Line InlineContext::scan(QStringView line) {
   int depth = 0, base = 0, overhang = 0;
   for (int width : std::as_const(containers)) {
     if (!width) {
+      if (deepIndent(line, overhang)) break;
       const auto quote = quotePrefix.matchView(line);
       if (!quote.hasMatch()) break;
       line = line.sliced(quote.capturedEnd());
@@ -792,8 +803,9 @@ InlineContext::Line InlineContext::scan(QStringView line) {
     fence = 0;
   }
   if (fence) {
-    RawCode::FenceBoundary::read(line).consume(fence);
-    return {fence ? Payload : Close, size - line.size()};
+    if (!deepIndent(line, overhang))
+      RawCode::FenceBoundary::read(line).consume(fence);
+    return {fence ? Payload : Close, overhang, size - line.size()};
   }
 
   // Alternating list and quote prefixes are ordered; a quote inside an
@@ -805,6 +817,7 @@ InlineContext::Line InlineContext::scan(QStringView line) {
     if (spaces == line.size()) break;
     const auto ch = line[spaces];
     if (ch == u'>') {
+      if (deepIndent(line, overhang)) break;
       const auto quote = quotePrefix.matchView(line);
       if (!quote.hasMatch()) break;
       containers.append(0);
@@ -819,14 +832,14 @@ InlineContext::Line InlineContext::scan(QStringView line) {
       overhang = 0;
       line = line.sliced(spaces + marker.capturedEnd());
     } else {
-      if (RawCode::FenceBoundary::read(line).consume(fence)) {
-        openingIndent = spaces;
-        return {Open, size - line.size()};
+      if (!deepIndent(line, overhang) && RawCode::FenceBoundary::read(line).consume(fence)) {
+        openingIndent = overhang + spaces;
+        return {Open, overhang, size - line.size()};
       }
       break;
     }
   }
-  return {Prose, size - line.size()};
+  return {Prose, overhang, size - line.size()};
 }
 
 namespace {
@@ -842,33 +855,88 @@ int width(const QString &text) {
 
 // Parsing, editing and formatting must agree on the original cell edges.
 // Preserve indentation and optional outer pipes as absolute row offsets.
-template<class Emit> void visitCells(const QString &line, Emit emitCell) {
+QList<QPair<int,int>> fieldsOf(const QString &line, bool spans) {
   const auto text = QStringView(line).trimmed();
   if (!text.contains('|') || line.startsWith("    ") || line.startsWith('\t') ||
-      RawCode::FenceBoundary::read(line).marker) return;
+      RawCode::FenceBoundary::read(line).marker) return {};
   const int offset = int(text.data()-line.constData());
+  QList<QPair<int,int>> fields;
+  Formula::MathScope math;
   int start = text.startsWith('|') ? 1 : 0;
   for (int i = start; i < text.size(); ++i) {
-    if (text[i] == '\\') {
+    const auto unit = text.at(i).unicode();
+    const auto next = i+1<text.size() ? text.at(i+1).unicode() : 0;
+    if (spans && MathKernel::openMath(unit,next)) {
+      const bool dollar = unit==u'$';
+      const bool display = MathKernel::displayMath(unit,next);
+      const int width = int(MathKernel::mathWidth(dollar,display));
+      const int close = math.search(text,i+width,dollar,display);
+      if (close>i+width && !text.sliced(i+width,close-i-width).trimmed().isEmpty())
+        i = close+width-1;
+      else
+        i += width-1;
+    } else if (text[i] == '\\') {
       ++i;
-    } else if (text[i] == '`' || text[i] == '$') {
+    } else if (spans && text[i] == '`') {
       const int from = i;
       while (i + 1 < text.size() && text[i + 1] == text[from]) ++i;
       const auto delim = text.mid(from, i - from + 1);
       const int end = text.indexOf(delim, i + 1);
       if (end > i) i = end + delim.size() - 1;
     } else if (text[i] == '|') {
-      emitCell(offset+start, offset+i);
+      fields.append({offset+start, offset+i});
       start = i + 1;
     }
   }
-  if (start < text.size()) emitCell(offset+start, offset+int(text.size()));
+  if (start < text.size()) fields.append({offset+start, offset+int(text.size())});
+  return fields;
 }
-QStringList row(const QString &line) {
+// A dollar that could close a malformed field may instead open a
+// complete neighbouring formula. Reserve complete field-sized spans
+// before considering inlines. Search and end-field cursors only move
+// forward, independently for the four possible closing tokens.
+using Fields = QList<QPair<int,int>>;
+Fields wholeFields(const QString &line, const Fields &raw, int expected) {
+  Fields result;
+  Formula::MathScope math;
+  struct Candidate { int close=-1, field=0; bool atEdge=false; };
+  std::array<Candidate,4> ends{};
+  const auto text = QStringView(line);
+  for (int field=0; field<raw.size(); ++field) {
+    const int first = raw.at(field).first;
+    int start = first, end = raw.at(field).second;
+    trimCellPadding(text,start,end);
+    const auto unit = start<end ? text.at(start).unicode() : 0;
+    const auto next = start+1<end ? text.at(start+1).unicode() : 0;
+    if (MathKernel::openMath(unit,next)) {
+      const bool dollar = unit==u'$';
+      const bool display = MathKernel::displayMath(unit,next);
+      const int width = int(MathKernel::mathWidth(dollar,display));
+      const int from = start+width;
+      auto &hit = ends[2*int(dollar)+int(display)];
+      if (from>hit.close) {
+        hit.close = math.search(text,from,dollar,display);
+        hit.atEdge = false;
+        if (hit.close>=0) {
+          const int past = hit.close+width;
+          while (hit.field+1<raw.size() && raw.at(hit.field).second<past) ++hit.field;
+          int last = raw.at(hit.field).second, left = past;
+          trimCellPadding(text,left,last);
+          hit.atEdge = left==last;
+        }
+      }
+      if (hit.atEdge && hit.field>field && hit.field-field<=raw.size()-expected)
+        field = hit.field;
+    }
+    result.append({first,raw.at(field).second});
+  }
+  return result;
+}
+
+QStringList row(const QString &line, int expected = 0) {
   QStringList cells;
-  visitCells(line, [&](int first, int end) {
+  for (auto [first,end] : tableCells(line,expected))
     cells.append(QStringView(line).sliced(first, end-first).trimmed().toString());
-  });
   return cells;
 }
 
@@ -933,6 +1001,13 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
   if (!index && !tabs && !spaces && !tasks && !text.contains('|') && !formulas && (lineBreak.isEmpty() || !text.contains('\n')))
     return text;
   const auto lines = text.split('\n');
+  QBitArray inlineRows;
+  if (!lineBreak.isEmpty() && lines.size()>1 &&
+      (text.contains(u"]:") || text.contains(u"](") || text.contains(u"][") ||
+       text.contains(u'`') || text.contains(u'<'))) {
+    const auto bytes=text.toUtf8();
+    inlineRows=Markdown::InlineRows(bytes).continuations(lines);
+  }
   if (index) {
     index->starts.reserve(lines.size()+1);
     int pos = 0;
@@ -953,6 +1028,26 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
     return proseLine(s);
   };
   InlineContext context;
+  // Only the explicit formatting command may replace formula whitespace.
+  // The table index must be independent of math pairing: it supplies the
+  // very boundaries on which the formula scanner relies.
+  QList<QPair<int,int>> blocks;
+  int math = 0;
+  if (formulas && Formula::mayHaveFormula(text)) {
+    QList<Formula::MarkdownSource> ranges;
+    QString masked;
+    Formula::maskMarkdown(text,ranges,masked);
+    int row = 0, at = 0;
+    for (const auto &item : std::as_const(ranges)) {
+      if (!item.display) continue;
+      while (at+lines.at(row).size()<item.start) at+=int(lines.at(row++).size())+1;
+      const int start = row;
+      if (!QStringView(text).sliced(at,item.start-at).trimmed().isEmpty()) continue;
+      while (at+lines.at(row).size()<item.end) at+=int(lines.at(row++).size())+1;
+      if (QStringView(text).sliced(item.end,at+lines.at(row).size()-item.end).trimmed().isEmpty())
+        blocks.append({start,row});
+    }
+  }
   int listDepth = -1;
   int table = 0;
   int blankRun = 0, lastFrame = -2;
@@ -994,16 +1089,16 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
         // MD4C 0.5.2 accepts spaces but not tabs after a closing fence.
         // Strip only parser-side trailing padding, never the stored source.
         while (line.endsWith(u'\t') || line.endsWith(u' ')) line.chop(1);
-      } else if (parsed.kind == InlineContext::Payload && !marker.isEmpty() && payload.startsWith(u"    ") &&
+      } else if (parsed.kind == InlineContext::Payload && !marker.isEmpty() && deepIndent(payload, parsed.overhang) &&
           RawCode::FenceBoundary::read(payload.trimmed()).closes(context.delimiter())) {
         // NOINDENTEDCODEBLOCKS also relaxes MD4C's closing-fence indent.
         // Keep the literal marker owned by the payload, like the source index.
-        line.replace(line.size() - payload.size() + fenceIndent, 1, marker + "ws0020" + marker);
+        line.replace(parsed.prefix + qMax(0, fenceIndent - parsed.overhang), 1, marker + "ws0020" + marker);
       } else if (parsed.kind == InlineContext::Payload && tabs && payload.contains(u'\t')) {
         // MD4C expands a line's indentation to spaces. Leave the container
         // and opening fence indentation to the parser. Once the first
         // payload tab is protected, all following tabs are literal text.
-        int column = 0;
+        int column = parsed.overhang;
         for (int p = 0; p < payload.size(); ++p) {
           const auto ch = payload[p];
           if (ch != u' ' && ch != u'\t') break;
@@ -1017,10 +1112,17 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       output << line;
       continue;
     }
+    // Parser-only line markers and indentation entities would otherwise
+    // enter a multiline destination, title, reference label or code span.
+    if (!inlineRows.isEmpty() && inlineRows.testBit(i)) {
+      output << line;
+      continue;
+    }
+    const bool continued = i>0 && !inlineRows.isEmpty() && inlineRows.testBit(i-1);
     if (index && !trimmed.isEmpty() && item.match(trimmed).hasMatch())
       index->items.append(i);
     if (!marker.isEmpty()) {
-      const auto literal = literalFence(payload);
+      const auto literal = literalFence(payload, parsed.overhang);
       if (!literal.isEmpty()) {
         const auto offset = literal.data() - lines[i].constData();
         const auto entity = literal.front() == u'~' ? QStringLiteral("&#126;") : QStringLiteral("&#96;");
@@ -1032,7 +1134,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       if (emptyTask.match(line).hasMatch())
         line += " " + marker + "empty";
     }
-    if (tabs && !line.isEmpty()) {
+    if (!continued && tabs && !line.isEmpty()) {
       // Markdown drops trailing whitespace and consumes whitespace following
       // heading/quote markers. Hide literal tabs only in the parser input.
       if (line.back().isSpace() && !trimmed.isEmpty()) {
@@ -1078,34 +1180,25 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       output << line;
       continue;
     }
-    if (trimmed.startsWith("$$") || trimmed.startsWith("\\[")) {
-      const auto open = trimmed.left(2);
-      const QString close = open == "$$" ? "$$" : "\\]";
-      int end = i;
-      while (end < lines.size() && lines[end].indexOf(close, end == i ? line.indexOf(open) + 2 : 0) < 0)
-        ++end;
-      if (end < lines.size() && lines[end].trimmed().endsWith(close)) {
-        const auto block = lines.mid(i, end - i + 1).join('\n');
-        if (formulas && i >= first && end <= last && !line.startsWith("    ")) {
-          const auto body = block.trimmed().mid(2).chopped(2).trimmed();
-          if (!body.isEmpty() && !body.contains(close)) {
-            const auto indent = line.left(line.indexOf(open));
-            output << indent + open << body << indent + close;
-          } else
-            output << block;
-        } else
-          output << block;
-        i = end;
-        continue;
-      }
+    if (math < blocks.size() && blocks[math].first == i) {
+      const auto [start,end] = blocks[math++];
+      const auto block = lines.mid(start,end-start+1).join(u'\n');
+      if (start>=first && end<=last && !line.startsWith("    ")) {
+        const auto indent = line.left(line.indexOf(trimmed));
+        const auto body = block.trimmed();
+        output << indent+body.first(2) << body.mid(2,body.size()-4).trimmed() << indent+body.last(2);
+      } else output << block;
+      i = end;
+      continue;
     }
-    const auto header = i >= first && i < last ? row(line) : QStringList();
-    auto alignment = header.isEmpty() ? QString() : separator(row(lines[i+1]), !alignments.isEmpty());
+    auto alignment = i>=first && i<last && line.contains(u'|')
+        ? separator(row(lines[i+1]), !alignments.isEmpty()) : QString();
+    const auto header = alignment.isEmpty() ? QStringList() : row(line,int(alignment.size()));
     if (alignment.isEmpty() || alignment.size() != header.size()) {
       // Let the parser consume the list's structural indentation. An
       // initial space reference keeps the remaining indentation literal.
       const auto column = parsed.prefix;
-      if (spaces && column < line.size() && line.at(column) == ' ' &&
+      if (!continued && spaces && column < line.size() && line.at(column) == ' ' &&
           QStringView(line).first(column).trimmed().isEmpty() && prose(line))
         line.replace(column, 1, "&#32;");
       if (!lineBreak.isEmpty() && prose(line) && i+2 <= last && lines[i+1].isEmpty()) {
@@ -1155,8 +1248,8 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       output << line << lines.at(i+1);
       ++i;
       while (i < last) {
-        const auto fields = row(lines[i+1]);
-        if (fields.isEmpty()) break;
+        const auto fields = row(lines[i+1],int(header.size()));
+        if (!ScopeKernel::fieldCount(header.size(),fields.size(),trailingEmptyCell(lines[i+1]))) break;
         recordTasks(fields, i - firstRow);
         output << lines[++i];
       }
@@ -1204,13 +1297,12 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
     QList<QStringList> rows{header};
     ++i;
     while (i < last) {
-      auto cells = row(lines[i+1]);
+      auto cells = row(lines[i+1],int(header.size()));
       // In an open-sided GFM row, MD4C still creates a final empty cell.
       // Only the structural index needs it. Never change the source row.
-      if (tables && cells.size()+1 == header.size() && trailingEmptyCell(lines[i+1]))
+      if (!ScopeKernel::fieldCount(header.size(),cells.size(),trailingEmptyCell(lines[i+1]))) break;
+      if (cells.size()+1 == header.size())
         cells.append(QString());
-      if (cells.size() != header.size())
-        break;
       rows << cells;
       ++i;
     }
@@ -1238,10 +1330,18 @@ BlockSources blockSources(const QString &text) {
   return index;
 }
 
-QList<QPair<int, int>> tableCells(const QString &line) {
-  QList<QPair<int, int>> cells;
-  visitCells(line, [&](int first, int end) { cells.append({first, end}); });
-  return cells;
+QList<QPair<int, int>> tableCells(const QString &line, int expected) {
+  if (!expected) return fieldsOf(line,true);
+  // No two incomplete delimiters may consume a required separator.
+  // Only extra unescaped bars can be data, for instance in P(A|B).
+  auto fields = fieldsOf(line,false);
+  if (fields.size()<=expected) return fields;
+  const auto whole = wholeFields(line,fields,expected);
+  if (whole.size()==expected) return whole;
+  // If complete groups conflict with the declared shape, expose the
+  // oversized literal row. Do not invent a separator inside a formula.
+  if (whole.size()<expected && !trailingEmptyCell(line)) return fields;
+  return fieldsOf(line,true);
 }
 
 QList<TableRows> tableRows(const QString &text) {

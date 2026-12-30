@@ -29,6 +29,55 @@ static QStringList formulas(QTextTable *table) {
 }
 
 static void fencedFormulas() {
+  auto expect = [](const QString &raw, const QStringList &expected) {
+    QList<Formula::MarkdownSource> items;
+    QString masked;
+    Formula::maskMarkdown(raw, items, masked);
+    QStringList payloads;
+    for (const auto &item : items) payloads << item.source;
+    check(payloads==expected,"formula crossed an independent source owner");
+  };
+  for (const bool dollars : {true,false}) {
+    const QString open = dollars ? "$$" : "\\[";
+    const QString close = dollars ? "$$" : "\\]";
+    for (const auto &table : QStringList{"|A|B|\n|---|---|\n|$x$|$y$|", "A|B\n---|---\n$x$|$y$"}) {
+      const auto raw = open+"\n"+table+"\n"+close;
+      expect(raw, {"x","y"});
+      const auto bad = Markdown::SourceLines::damaged(raw);
+      check(!bad.isEmpty() && bad.first().first==0 && bad.first().end==open.size() &&
+            (!dollars || (bad.size()==2 && bad.last().first==raw.size()-close.size())),
+            "unpaired display swallowed table or did not remain literal");
+    }
+    expect("|A|B|\n|---|---|\n|"+open+"|x|\n|"+close+"|$y$|", {"y"});
+    expect(open+"\nx\\\n|y|\n"+close, {"x\\\n|y|"});
+    expect(open+"\nx\\\n\n$y$\n"+close, {"y"});
+    for (const auto &code : QStringList{"> ~~~\n> $hidden$\n> ~~~", "- ~~~\n  $hidden$\n  ~~~"}) {
+      expect(open+"\n"+code+"\n"+close, {});
+      expect(code+"\n$y$", {"y"});
+    }
+  }
+  expect("\\[x\\\\]y\\]", {"x\\\\]y"});
+  expect("$x\\$y$", {"x\\$y"});
+  expect("<style> .a{content:'$foo$'} </style>\n$x$", {"x"});
+  expect("[cap](index.md\n \"title $x$\") $outside$", {"outside"});
+  expect("`abc\n<span> $x$`\n$outside$", {"outside"});
+  expect("$x\\\nend$\n$z$", {"z"});
+  for (auto pair : {qMakePair("$","$"), qMakePair("$$","$$"),
+                    qMakePair("\\(","\\)"), qMakePair("\\[","\\]")}) {
+    const QString start = "|A|B|\n|---|---|\n|";
+    expect(start+pair.first+"a|b"+pair.second+"|", {});
+    expect(start+pair.first+"unclosed|$y$|", {"y"});
+    expect(start+pair.first+"unclosed|"+pair.first+"P(A|B)"+pair.second+"|", {"P(A|B)"});
+    expect(start+pair.first+"P(A|B)"+pair.second+"|$y$|", {"P(A|B)","y"});
+  }
+  {
+    const QString header = "|A|B|C|\n|---|---|---|\n";
+    const QString conflict = "|$a|b$|$P(A|B)$|";
+    const auto damaged = Markdown::SourceLines::damaged(header+conflict);
+    check(damaged.size()==1 && damaged.first().first==header.size() &&
+          damaged.first().end==header.size()+conflict.size(),
+          "ambiguous separators must preserve the entire literal row");
+  }
   const auto grid = QStringLiteral("| left | middle | right |\n|:---|:---:|---:|\n"
                                    "| $$P(A|B)$$ | $x^2$ | first&#x2029;second |\n");
   for (const QChar marker : {QChar('~'), QChar('`')}) {

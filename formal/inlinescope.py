@@ -1,0 +1,345 @@
+"""Inline ownership after MD4C has recognized spans.
+
+External lexer events (including byte pointers, whitespace classes and
+the fact that a link definition produced no visible text) are observations.
+Check the actual C++ consumers of those events, rather than assuming that
+a per-line parser has independently recovered all the same spans.
+"""
+import json
+import re
+if __package__:
+    from .frames import methods, expect, init, early, returned
+    from .viewport import editor_declaration, walk, expr, checked, unique, strip, ROOT
+else:
+    from frames import methods, expect, init, early, returned
+    from viewport import editor_declaration, walk, expr, checked, unique, strip, ROOT
+
+
+def literals(node):
+    return [n["value"] for n in walk(node) if n.get("kind") == "StringLiteral"]
+
+
+def check_span(m):
+    enter, close, update, text = (next(t for t in walk(row) if t.get("kind") == "LambdaExpr")
+                                  for row in m["InlineRows"][4:8])
+    expect(m["InlineRows"][3], ("=", "parser.flags", "readerFlags"))
+    # No block (list, quote, table) may push a paired inline endpoint.
+    checked(not any(n.get("name")=="active" for n in walk(enter)), "block in inline stack")
+    checked([n.get("name") for n in walk(close["inner"][-1]["inner"][0])
+             if n.get("kind")=="MemberExpr"]==["append","active"], "open span")
+    checked(any(n.get("name")=="close" for n in walk(update["inner"][-1]["inner"][0])), "close span")
+    checked(any(n.get("name")=="text" for n in walk(text["inner"][-1]["inner"][0])), "text event")
+
+    guarded, = m["include"]
+    condition, actions = guarded["inner"]
+    expect(condition,("!",("this.active.isEmpty",)))
+    owner, start, finish = actions["inner"]
+    expect(init(owner,"p"),("this.active.last",))
+    checked(list(map(expr,start["inner"]))==[("<","p.first","0"),("=","p.first","s.first")],
+            "first observed row")
+    expect(finish,("=","p.last","s.last"))
+    take, skip, pair, merge = m["close"]
+    expect(init(take,"s"),("this.active.takeLast",))
+    checked(early(skip,None)==("<","s.first","0"), "empty span")
+    checked(list(map(expr,pair["inner"]))==[("<","s.first","s.last"),("this.spans.append","s")],
+            "multi-row only")
+    expect(merge,("this.include","s"))
+    _, scan, shift, result = m["damage"]
+    row, label = scan["inner"][-1]["inner"]
+    expect(init(row,"r"),("this.rows.at","i"))
+    expect(label,("result.setBit","i",("unfinishedLabel","r.brackets","r.fault")))
+    expect(shift["inner"][1]["inner"][0]["inner"][-1],"this.spans")
+    expect(shift["inner"][-1],("paired.append",("fields",("+","offset","span.first"),("+","offset","span.last"))))
+    returned(result,"result")
+
+
+def check_damage(m):
+    calls=m["text"]
+    checked(early(calls[2],None)==("!",("addressed","offset","count",("this.bytes.size",))),
+            "synthetic event has no source address")
+    expect(init(calls[3],"point"),("construct","qsizetype","offset"))
+    expect(init(calls[6],"target"),("operator[]","this.rows","this.row"))
+    checked(early(calls[8],None)==("!",("inRow","target.first","end","point")), "row half-open")
+    gate, own = calls[9]["inner"]
+    expect(gate,("syntaxBreak",(">=","this.previous","0"),"this.emitted","this.opaqueAtBreak"))
+    expect(own["inner"][-1],("=",(("operator[]","this.rows","i"),"opaqueBreak"),True))
+    expect(calls[12],("=","target.ink",True))
+    expect(calls[13],("this.include",("fields","this.row","this.row")))
+    condition, mark=calls[14]["inner"]
+    expect(condition,("&&",("||",("!=","type","MD_TEXT_CODE"),("!","this.depth")),
+                      ("!",("this.literalBytes.isEmpty",))))
+    first, fill=mark["inner"]
+    expect(init(first,"first"),("-","point",("construct","int",("&&",(">","point","target.first"),
+            ("==",("operator[]","this.bytes",("-","point","1")),"92")))))
+    expect(fill,("this.literalBytes.fill",False,"first",("+","point","count")))
+    checked(early(calls[15],None)==("!=","type","MD_TEXT_NORMAL"), "only normal text can open punctuation")
+    checked(literals(calls[18])==['"]:"'], "empty definition spelling")
+    expect(calls[18]["inner"][1],("=","target.fault",True))
+    expect(calls[19],("target.literal","part"))
+    seen, underscores, scan = m["literal"]
+    checked(literals(seen)==['"]("','"!["'], "raw link and image delimiters")
+    expect(init(underscores,"underscores"),("part.count","95"))
+    _, left, right, skip, _, _, _, _, flag = scan["inner"][-1]["inner"]
+    checked(list(map(expr,left["inner"]))==[("==","c","91"),("++","this.brackets")], "opening bracket")
+    checked(list(map(expr,right["inner"]))==[("&&",("==","c","93"),"this.brackets"),
+            ("--","this.brackets")], "closing bracket")
+    expect(skip["inner"][0],("!",("punctuation","c")))
+    checked(skip["inner"][1]["kind"]=="ContinueStmt", "non-run")
+    expect(flag["inner"][0],("unfinished","c",("-","i","start"),"underscores","left","right"))
+    expect(flag["inner"][1],("=","this.fault",True))
+
+
+def check_definitions(m, transform):
+    _, scan, _ = m["continuations"]
+    checked(literals(scan)==['u"]:"','u"]("','u"]["'], "reference and destination fields")
+    protect, _, first, flag, _, _, batch, target=scan["inner"][-1]["inner"]
+    expect(protect["inner"][1],("result.setBit","i"))
+    expect(init(first,"start"),"i")
+    expect(init(flag,"definition"),False)
+    col=("operator[]","lines","n")
+    condition, mark=batch["inner"][-1]["inner"]
+    expect(condition,("hiddenDefinition",(("operator[]","this.rows","n"),"ink"),
+                      ((((col,"trimmed"),),"isEmpty"),),("||","definition","target")))
+    expect(mark,("result.setBit","n"))
+    expect(target["inner"][1],("result.setBit",("-","start","1")))
+    # A parsed definition must leave the preparation loop before the
+    # parser-only hard-break token can be appended to the URL or title.
+    def contains(node):
+        return any(n.get("referencedDecl",{}).get("name")=="inlineRows" for n in walk(node))
+    use = unique(n for n in walk(transform) if n.get("kind")=="CXXOperatorCallExpr" and contains(n))
+    op, dest, value=use["inner"]
+    expect(op,"operator=")
+    expect(dest,"inlineRows")
+    method, rows=strip(value)["inner"]
+    checked(method.get("name")=="continuations","definition consumer")
+    ctor=unique(n for n in walk(method) if n.get("kind")=="CXXConstructExpr" and
+                n["type"]["qualType"]=="Markdown::InlineRows")
+    checked(list(map(expr,ctor["inner"]))==["bytes","default"],"same parser input")
+    expect(rows,"lines")
+    branch = unique(n for n in walk(transform) if n.get("kind")=="IfStmt" and contains(n["inner"][0]))
+    cond, raw = branch["inner"]
+    expect(cond,("&&",("!",("inlineRows.isEmpty",)),("inlineRows.testBit","i")))
+    emit, skip=raw["inner"]
+    expect(emit,("operator<<","output","line"))
+    checked(skip["kind"]=="ContinueStmt","raw row must bypass indentation and break markers")
+
+
+def check_shield(m):
+    refs,copy,cells,_,bytes_,_,unit,loop,result=m["shield"]
+    checked(literals(refs)==['u"]:"','u"]("'],"inspect reference definitions and link targets")
+    expect(cells["inner"][1]["inner"][0]["inner"][-1],("collect","source"))
+    expect(cells["inner"][-1],("fill_n",("+",("syntax.begin",),"cell.start"),("cell.spelling.size",),"120"))
+    expect(init(bytes_,"raw"),("syntax.toUtf8",))
+    expect(init(copy,"syntax"),"source")
+    expect(init(unit,"unit"),"0")
+    start,_,cond,step,body=loop["inner"]
+    expect(init(start,"pos"),"0")
+    expect(cond,("<","pos",("raw.size",)))
+    expect(step,("++","pos"))
+    byte,more,patch,bump=body["inner"]
+    expect(init(byte,"ch")["inner"][0],("operator[]","raw","pos"))
+    expect(more["inner"][0],("==",("&","ch","192"),"128"))
+    checked(more["inner"][1]["kind"]=="ContinueStmt","skip UTF-8 continuation byte")
+    expect(patch["inner"][0],("&&",("||",("||",("==","ch","60"),("==","ch","36")),("==","ch","92")),
+            ("scan.literalBytes.testBit","pos")))
+    expect(patch["inner"][1],("operator=",("operator[]","syntax","unit"),"120"))
+    expect(bump,("+=","unit",("if",(">=","ch","240"),"2","1")))
+    returned(result,"syntax")
+    _,_,_,origin,_,tags,result=m["mathSyntax"]
+    expect(init(origin,"original"),"text")
+    start,_,cond,step,patch=tags["inner"][-1]["inner"][-1]["inner"]
+    expect(init(start,"i"),("tag.capturedStart","default"))
+    expect(cond,("<","i","stop"))
+    expect(step,("++","i"))
+    point=("operator[]","original","i")
+    expect(patch["inner"][0],("||",("operator==",point,"36"),("operator==",point,"92")))
+    expect(patch["inner"][1],("operator=",("operator[]","text","i"),"120"))
+    returned(result,"text")
+
+
+def extract_inline_scope(translate_header):
+    hd="document/inlinescope.h"
+    m=methods(hd,"Markdown::InlineRows",{"damage":2,"continuations":1,"close":0,"include":1,"text":3,
+              "InlineRows":2,"shield":1,"mathSyntax":1})
+    m.update(methods(hd,"Markdown::InlineRows::Row",{"literal":1}))
+    transform=editor_declaration("../document/sourceformat.cpp","SourceFormat::(anonymous namespace)::transform",
+                                 "FunctionDecl","transform")
+    check_span(m)
+    check_damage(m)
+    check_definitions(m,transform)
+    check_shield(m)
+    kernel=translate_header(ROOT/"src/document/inlinekernel.h","InlineKernel")
+    return """From Corelib Require Import Lists.ListDef.
+Require Import EditRender.
+""" + kernel + code_program() + """
+Definition Span := (nat*nat)%type.
+Definition includeRow (prior:option Span) (s:Span) : option Span :=
+  Some (match prior with None=>fst s | Some p=>fst p end,snd s).
+Definition closeRow (s:Span) (out:list Span) :=
+  if Nat.ltb (fst s) (snd s) then out++[s] else out.
+Definition movePair n (s:Span) := (n+fst s,n+snd s).
+Definition accepted offset count total rowStart rowEnd :=
+  andb (addressed offset count total) (inRow rowStart rowEnd offset).
+Definition bracket (u count:nat) :=
+  if Nat.eqb u 91 then S count else if Nat.eqb u 93 then Nat.pred count else count.
+Definition literalFault u size underscores left right prior :=
+  orb prior (andb (punctuation u) (unfinished u size underscores left right)).
+Definition protectField ink empty colon destination :=
+  hiddenDefinition ink empty (orb colon destination).
+Definition prepareRow (protected:bool) (original decorated:Text) :=
+  if protected then original else decorated.
+Definition mathToken c:=orb (Nat.eqb c 36) (Nat.eqb c 92).
+Definition syntaxUnit (literal html:bool) (c:nat) :=
+  if andb literal (orb (Nat.eqb c 60) (mathToken c)) then 120
+  else if andb html (mathToken c) then 120 else c.
+Definition claimed (code nested:bool) := orb (negb code) (negb nested).
+Definition exposed first pos count slash :=
+  (pos-(if andb (Nat.ltb first pos) slash then 1 else 0), pos+count).
+Definition byteStep (continuation:bool) (ch:nat) :=
+  if continuation then 0 else if Nat.leb 240 ch then 2 else 1.
+"""
+
+
+def check_cells(m, paragraphs):
+    guard, stop, scan, reject=m["separator"]
+    missing=("-", "1")
+    checked(early(guard,missing)==("||",("!",("field.startsWith","opening","default")),
+            ("!",("field.endsWith","closing","default"))),"code owns a complete field")
+    expect(init(stop,"stop"),("-",("field.size",),("closing.size",)))
+    start,_,cond,step,body=scan["inner"]
+    expect(init(start,"i"),("opening.size",))
+    expect(cond,("<","i","stop"))
+    expect(step,("++","i"))
+    ch,quote,test=body["inner"]
+    expect(init(ch,"c"),("field.at","i"))
+    expect(quote["inner"][0],("operator==","c","34"))
+    close,payload,invalid,found=quote["inner"][1]["inner"]
+    checked(early(close,missing)==("||",(">=",("+","i","1"),"stop"),
+            ("operator!=",("field.at",("+","i","1")),"62")),"quote must end a code opening")
+    expect(init(payload,"text"),("field.sliced",("+","i","2"),("-",("-","stop","i"),"2")))
+    checked(early(invalid,missing)==("||",("text.contains","60","default"),
+            ("text.contains","10","default")),"opaque code payload")
+    returned(found,"i")
+    bad=("operator==","c","60")
+    for u in ("62","124","13","10"):
+        bad=("||",bad,("operator==","c",u))
+    checked(early(test,missing)==bad,"language exclusions")
+    returned(reject,missing)
+    returned(unique(m["owns"]),(">=",("separator","field"),"0"))
+    _,_,index,tables,_=m["collect"]
+    expect(init(index,"index"),("blockSources","source"))
+    loop=unique(tables["inner"][-1]["inner"])["inner"][-1]["inner"]
+    fields=loop[-1]
+    expect(fields["inner"][1]["inner"][0]["inner"][-1],("tableCells","line","table.columns"))
+    trim,field,split,skip,append=fields["inner"][-1]["inner"]
+    expect(trim,("trimCellPadding","line","a","z"))
+    expect(init(field,"field"),((("construct","QStringView","line"),"sliced"),"a",("-","z","a")))
+    expect(init(split,"at"),("separator","field"))
+    expect(skip["inner"][0],("<","at","0"))
+    checked(skip["inner"][1]["kind"]=="ContinueStmt","only recognized code")
+    language=("field.sliced",("opening.size",),("-","at",("opening.size",)))
+    code=("field.sliced",("+","at","2"),("-",("-",("-",("field.size",),("closing.size",)),"at"),"2"))
+    expect(append,("result.append",("fields",("+","start","a"),("field.toString",),
+                                  ((language,"toString"),),((code,"toString"),))))
+    marker,quick,_,paired,_,first,forward,last,result=paragraphs
+    checked(literals(marker)==['u"&#x2029;"'],"paragraph spelling")
+    expect(quick["inner"][0],("!",("field.contains","marker","default")))
+    reverse=paired["inner"][1]["inner"][1]["inner"][-1]["inner"]
+    expect(init(reverse[3],"width"),("-","past","i"))
+    expect(reverse[4]["inner"][0],("next.contains","width"))
+    expect(reverse[4]["inner"][1],("closing.insert","i",("next.value","width")))
+    expect(reverse[5],("next.insert","width","past"))
+    expect(init(first,"start"),"0")
+    slash,skip,tick=forward["inner"][-1]["inner"][0]["inner"]
+    ch=("operator[]","field","i")
+    expect(slash,("&&",("operator==",ch,"92"),("<",("+","i","1"),("field.size",))))
+    expect(unique(skip["inner"]),("+=","i","2"))
+    expect(tick["inner"][0],("&&",("operator==",ch,"96"),("closing.contains","i")))
+    expect(unique(tick["inner"][1]["inner"]),("=","i",("closing.value","i")))
+    boundary,emit,next_=tick["inner"][2]["inner"]
+    expect(boundary,("&&",("operator==",ch,"38"),((("field.sliced","i"),"startsWith"),"marker","default")))
+    put,advance,copy=emit["inner"]
+    for node,end in ((put,"i"),(last,("construct","int",("field.size",)))):
+        push,value=strip(node)["inner"]
+        expect(push,"result.append")
+        checked(list(map(expr,strip(value)["inner"]))==["start",end],"paragraph endpoints")
+    expect(advance,("+=","i",("marker.size",)))
+    expect(copy,("=","start","i"))
+    expect(next_,("++","i"))
+    returned(result,"result")
+
+
+def code_program():
+    hd="document/inlinescope.h"
+    m=methods(hd,"Markdown::CodeCell",{"owns":1,"separator":1,"collect":1})
+    paragraphs=editor_declaration("../document/sourceformat.h","SourceFormat::cellParagraphs",
+                                  "FunctionDecl","cellParagraphs")
+    check_cells(m,unique(n for n in paragraphs["inner"] if n.get("kind")=="CompoundStmt")["inner"])
+    code=(ROOT/"src"/hd).read_text()
+    def units(s):
+        return "::".join(map(str,map(ord,s)))+"::[]"
+    decls=[]
+    edges=[]
+    for k in ("opening","closing"):
+        value=json.loads(unique(re.findall(r'static constexpr QStringView '+k+r'=u(".*");',code)))
+        edges.append(value)
+        decls.append("Definition code"+k.title()+" : Text := "+units(value)+".")
+    writer=editor_declaration("../document/markdown.h","Markdown::codeCellSource","FunctionDecl","codeCellSource")
+    _,_,_,_,lang,body,replacements,emit=unique(n for n in writer["inner"]
+                                               if n.get("kind")=="CompoundStmt")["inner"]
+    expect(init(lang,"lang"),("languageToken",((("b.blockFormat",),"stringProperty"),"BlockCodeLanguage")))
+    expect(init(body,"body"),((("lines.join","10"),"toHtmlEscaped"),))
+    checked([json.loads(s) for s in literals(emit)]==[edges[0],'">',edges[1]] and
+            [n["referencedDecl"]["name"] for n in walk(emit) if n.get("kind")=="DeclRefExpr"]==
+            ["operator+"]*4+["lang","body"],"writer and reader code wrappers")
+    # The Qt HTML escape function maps these four units before the
+    # table-specific replacements. The latter must never rescan a token.
+    names={"<":"&lt;",">":"&gt;",'"':"&quot;","&":"&amp;"}
+    parts=[json.loads(s) for s in literals(replacements)]
+    checked(len(parts)==2*sum(n.get("name")=="replace" for n in walk(replacements)),
+            "literal code substitutions")
+    for c,value in zip(parts[::2],parts[1::2]):
+        checked(len(c)==1 and value and c not in names and all(c not in old for old in names.values()),
+                "code substitutions act per unit")
+        names[c]=value
+    decls.append("Definition encodeCodeUnit (c:nat) : Text := match c with")
+    for c,value in names.items():
+        decls.append(f"  | {ord(c)}=>{units(value)}")
+    decls.append("  | _=>[c] end.")
+    return "\n".join(decls)+"""
+Definition languageByte c :=
+  negb (orb (orb (orb (orb (orb (Nat.eqb c 34) (Nat.eqb c 60))
+    (Nat.eqb c 62)) (Nat.eqb c 124)) (Nat.eqb c 13)) (Nat.eqb c 10)).
+Definition bodyByte c := negb (orb (Nat.eqb c 60) (Nat.eqb c 10)).
+Fixpoint admitted (f:nat->bool) (s:Text) :=
+  match s with []=>true | c::tail=>andb (f c) (admitted f tail) end.
+Fixpoint stripStart (prefix field:Text) : option Text :=
+  match prefix with
+  | []=>Some field
+  | c::more=>match field with
+    | []=>None
+    | d::rest=>if Nat.eqb c d then stripStart more rest else None
+    end
+  end.
+Fixpoint scanName (s:Text) : option (Text*Text) :=
+  match s with
+  | []=>None
+  | c::tail=>if Nat.eqb c 34 then
+      match tail with
+      | 62::value=>if admitted bodyByte value then Some ([],value) else None
+      | _=>None end
+    else if languageByte c then
+      match scanName tail with Some (l,b)=>Some (c::l,b) | _=>None end
+    else None
+  end.
+Definition codeCell (s:Text) :=
+  match stripStart codeOpening s with
+  | Some payload=>
+    let n:=length payload - length codeClosing in
+    match stripStart codeClosing (skipn n payload) with
+    | Some []=>scanName (firstn n payload)
+    | _=>None end
+  | _=>None end.
+Definition cellOpaque s := match codeCell s with Some _=>true|None=>false end.
+Definition paragraphMarker : Text := 38::35::120::50::48::50::57::59::[].
+"""

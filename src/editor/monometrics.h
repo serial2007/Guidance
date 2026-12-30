@@ -180,6 +180,11 @@ inline double fittedScale(const QFontMetricsF &mono, QFont font, bool wide, doub
            (!wide || metrics.horizontalAdvance(u'中') <= 2 * mono.horizontalAdvance(u'0') + 0.01);
   };
   double lo = 0.35, hi = 1.0;
+  // A candidate has to beat the current choice. Probe that boundary
+  // before constructing font engines at intermediate sizes. Keep the
+  // original search interval and precision for all viable families.
+  if (minimum >= lo && (minimum >= hi || !fits(minimum)))
+    return 0.;
   if (!fits(lo))
     return 0.0;
   if (fits(hi))

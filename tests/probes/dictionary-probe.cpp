@@ -59,6 +59,10 @@ static void contextualNouns() {
   verify("門の呼び出し音に気付く。", "音", "おん");
   verify("テレビの電子音と、海辺の波の音。", "音", "おと");
   verify("昨年は特別な年だった。", "年", "とし");
+  verify("日本の米", "米", "こめ");
+  verify("日本の米を買う。", "米", "こめ");
+  verify("初めて米国を訪ねる。", "米", "べい", "米国", "べいこく");
+  verify("この日米の関係", "米", "べい", "日米", "にちべい");
 
   QTextDocument doc(story);
   auto manual = doc.find("術", story.lastIndexOf("術"));

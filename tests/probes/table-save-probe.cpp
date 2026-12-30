@@ -58,6 +58,57 @@ int run(int argc, char **argv) {
     QCoreApplication::sendEvent(page, &event);
     app.processEvents();
   };
+  {
+    const auto damaged=QStringLiteral("| A | B |\n| :--- | ---: |\n| **bad | **right** |\n| tail | `x|y` |\n\n");
+    open(damaged);
+    auto *grid=table();
+    check(grid->rows()==3 && Markdown::sourceLine(grid->cellAt(1,0).firstCursorPosition().block()),
+          "damaged cell stays in the logical frame");
+    replace(grid,1,0,5,{},"**");
+    check(Markdown::sourceLine(grid->cellAt(1,0).firstCursorPosition().block()),
+          "repair should wait for the cursor to leave");
+    page->setTextCursor(grid->cellAt(1,1).firstCursorPosition());
+    app.processEvents();
+    const auto fixed=QString(damaged).replace("**bad","**bad**");
+    check(editor->currentMarkdown()==prefix+fixed+suffix,"repair exceeded the edited cell");
+    check(!Markdown::sourceLine(table()->cellAt(1,0).firstCursorPosition().block()) &&
+          table()->cellAt(1,0).lastCursorPosition().charFormat().fontWeight()>=QFont::Bold,
+          "leaving repaired field did not restore inline semantics");
+    check(editor->stepHistory(false) && editor->currentMarkdown()==prefix+damaged+suffix,"undo cell repair");
+    check(editor->stepHistory(true) && editor->currentMarkdown()==prefix+fixed+suffix,"redo cell repair");
+    open(fixed);
+    check(table()->rows()==3 && table()->cellAt(1,0).lastCursorPosition().charFormat().fontWeight()>=QFont::Bold,
+          "cell repair changed on reopen");
+  }
+  for (const auto &broken : QStringList{"**bad", "$bad", "[bad"}) {
+    for (const auto &payload : QStringList{"|","\\","A|B","\\|","&&","a\nb"}) {
+      const QString left="|A|B|\n|---|---|\n|";
+      const QString right="|**right**|\n|tail|end|\n\n";
+      const auto raw=left+broken+right;
+      open(raw);
+      auto *grid=table();
+      page->setTextCursor(grid->cellAt(1,0).lastCursorPosition());
+      QMimeData in;
+      in.setText(payload);
+      page->pasteMime(&in,PasteMode::Plain);
+      app.processEvents();
+      page->setTextCursor(grid->cellAt(1,1).firstCursorPosition());
+      app.processEvents();
+      auto shown=page->document()->toRawText();
+      const auto saved=editor->currentMarkdown();
+      check(saved.startsWith(prefix+left+broken) && saved.endsWith(right+suffix),
+            "repair field escaped its source grant");
+      check(editor->stepHistory(false) && editor->currentMarkdown()==prefix+raw+suffix,"undo literal field");
+      check(editor->stepHistory(true) && editor->currentMarkdown()==saved,"redo literal field");
+      open(saved.mid(prefix.size(),saved.size()-prefix.size()-suffix.size()));
+      if (table()->rows()!=3 || page->document()->toRawText()!=shown)
+        qWarning()<<"repair payload"<<broken<<payload<<saved.mid(prefix.size(),100);
+      check(table()->rows()==3 && page->document()->toRawText()==shown &&
+            Markdown::sourceLine(table()->cellAt(1,0).firstCursorPosition().block()) &&
+            table()->cellAt(1,1).lastCursorPosition().charFormat().fontWeight()>=QFont::Bold,
+            "literal content changed the table shape or sibling on reopen");
+    }
+  }
   auto writeDocument = [&](const QString &expected) {
     const auto version = editor->fileVersion();
     check(!editor->hasPendingEdits(), "table edit still pending after save");
@@ -581,6 +632,78 @@ int run(int argc, char **argv) {
     editor->loadFile(saved, {});
     app.processEvents();
     check(cellSignature() == live, "reopen exposed delimiters or changed pasted character styles");
+  }
+  // The pre-existing CSS is outside the insertion grant. Its closing
+  // tag must not cause a typed object to become U+FFFC or flatten styles.
+  for (const auto &token : QStringList{"$x$", "**x**", "`x`"}) {
+    const auto prior = QStringLiteral("<span style=\"color:red\">X</span>");
+    const auto neighbour = QStringLiteral(" | **keep** &amp; &#65; |");
+    editor->loadFile(header+"| "+prior+neighbour, {});
+    page->setFocus();
+    app.processEvents();
+    replace(onlyGrid(),1,0,1,{},token);
+    editor->setEditingCursor(onlyGrid()->cellAt(1,1).firstCursorPosition());
+    app.processEvents();
+    const auto live = cellSignature();
+    auto kind = [&] {
+      const auto f=onlyGrid()->cellAt(1,0).lastCursorPosition().charFormat();
+      return token=="$x$" ? FormulaMeta::isFormula(f) && f.stringProperty(FormulaMeta::Source)=="x"
+           : token=="**x**" ? f.fontWeight()>=QFont::Bold : f.fontFixedPitch();
+    };
+    check(kind(),"typed cell lost its semantic object before saving");
+    const auto saved = editor->currentMarkdown();
+    check(!saved.contains(QChar::ObjectReplacementCharacter) && saved.startsWith(header+"| "+prior) &&
+          saved.endsWith(neighbour), "cell edit rewrote a retained owner or leaked an object replacement");
+    editor->loadFile(saved,{});
+    app.processEvents();
+    check(kind() && cellSignature()==live,"reopened cell lost object or style at a narrow grant");
+  }
+  for (bool ime : {false,true}) {
+    const auto neighbor=QStringLiteral(" | **keep** &amp; &#65; |");
+    editor->loadFile(header+"| **X**"+neighbor,{});
+    page->setFocus();
+    editor->setEditingCursor(onlyGrid()->cellAt(1,0).lastCursorPosition());
+    if (ime) {
+      QInputMethodEvent event;
+      event.setCommitString("x`y");
+      QCoreApplication::sendEvent(page,&event);
+    } else QTest::keyClicks(page,"x`y");
+    editor->setEditingCursor(onlyGrid()->cellAt(1,1).firstCursorPosition());
+    app.processEvents();
+    auto marked=[&] {
+      const auto cell=onlyGrid()->cellAt(1,0);
+      const auto last=cell.lastCursorPosition().charFormat();
+      return cell.firstCursorPosition().block().text()=="Xxy" &&
+          last.fontFixedPitch() && last.fontWeight()>=QFont::Bold;
+    };
+    check(marked(),"code at an emphasis boundary lost its input style");
+    const auto saved=editor->currentMarkdown();
+    check(saved.startsWith(header) && saved.endsWith(neighbor),"emphasized code changed another cell");
+    editor->loadFile(saved,{});
+    app.processEvents();
+    check(marked(),"code inside emphasis must reopen with both properties");
+  }
+  for (const auto &literal : QStringList{"[","]("}) {
+    const auto neighbour = QStringLiteral(" | **keep** &amp; &#65; |");
+    editor->loadFile(header+"| X&#x2029;Y"+neighbour,{});
+    page->setFocus();
+    app.processEvents();
+    replace(onlyGrid(),1,0,3,{},literal);
+    editor->setEditingCursor(onlyGrid()->cellAt(1,1).firstCursorPosition());
+    app.processEvents();
+    auto valid = [&] {
+      const auto field=onlyGrid()->cellAt(1,0);
+      const auto x=field.firstCursorPosition().block(), y=field.lastCursorPosition().block();
+      return x.next()==y && x.text()=="X" && y.text()=="Y"+literal &&
+             !Markdown::sourceLine(x) && !Markdown::sourceLine(y);
+    };
+    check(valid(),"typing literal brackets changed body cell ownership");
+    const auto saved=editor->currentMarkdown();
+    check(saved.startsWith(header+"| X&#x2029;Y") && saved.endsWith(neighbour),
+          "literal cell edit changed paragraph seam or neighbouring field");
+    editor->loadFile(saved,{});
+    app.processEvents();
+    check(valid(),"literal text became an E paragraph on reopening");
   }
   return 0;
 }

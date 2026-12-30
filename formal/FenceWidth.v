@@ -164,3 +164,38 @@ Proof.
   now split.
 Qed.
 Print Assumptions header_context.
+(* Finishing a rich edit forgets the old width. The fold starts at
+   exactly three, even for an originally longer, asymmetric pair. *)
+Theorem least_safe_payload wave xs m :
+  ahead boundary (mark wave m true) xs=false <->
+  Nat.leb (widthFor wave 0 xs) m=true.
+Proof.
+  split;[|exact (selected_width_safe wave 0 xs m)].
+  intro H.
+  pose proof (@unchanged wave m xs H m (le_n m)) as E.
+  rewrite native_minimum in E. injection E as E.
+  assert (I:longestCloser m 0=m) by (rewrite commute;reflexivity).
+  pose proof (through_rows wave xs m 0) as Z. rewrite I, E, commute in Z.
+  unfold longestCloser in Z.
+  destruct (Nat.leb (widthFor wave 0 xs) m) eqn:C;[reflexivity|].
+  rewrite <-Z,leb_refl in C. discriminate.
+Qed.
+Theorem finish_minimal wave xs m n :
+  ahead boundary (mark wave m true) xs=false ->
+  Nat.leb m n=true ->
+  let k := widthFor wave 0 xs in
+  enclose wave 3 xs=3+k /\
+  Nat.leb k m=true /\ Nat.leb k n=true /\
+  ahead boundary (mark wave k true) xs=false /\
+  (forall smaller, Nat.ltb smaller k=true ->
+     ahead boundary (mark wave smaller true) xs=true).
+Proof.
+  intros H L k. apply least_safe_payload in H.
+  split;[exact (native_minimum wave xs 0)|].
+  split;[exact H|]. split;[exact (leb_chain _ _ _ H L)|].
+  split;[apply arbitrary_code_paste|].
+  intros smaller LT. destruct (ahead _ _ _) eqn:A;[reflexivity|].
+  apply least_safe_payload in A. unfold Nat.ltb,k in LT.
+  rewrite strict_invert,A in LT. discriminate.
+Qed.
+Print Assumptions finish_minimal.

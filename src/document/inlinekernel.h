@@ -1,0 +1,37 @@
+#pragma once
+namespace InlineKernel {
+using Size = unsigned long long;
+
+// Callback bytes belong to the actual UTF-8 buffer or to parser-owned
+// synthetic storage. Never use the latter as a source coordinate.
+constexpr bool addressed(Size offset, Size count, Size extent) {
+  return 0ULL < count && offset <= extent && count <= extent - offset;
+}
+constexpr bool inRow(Size first, Size stop, Size point) {
+  return first <= point && point < stop;
+}
+constexpr bool punctuation(Size symbol) {
+  return symbol == 42ULL || symbol == 95ULL || symbol == 126ULL;
+}
+constexpr bool unfinished(Size symbol, Size width, Size underscores, bool left, bool right) {
+  return !(symbol == 126ULL && width == 1ULL) &&
+         !(symbol == 95ULL && width < underscores) &&
+         ((left && !right) || (!left && right) ||
+          (2ULL <= width && !(symbol == 95ULL && left && right)));
+}
+constexpr bool unfinishedLabel(Size brackets, bool fault) {
+  return fault || 0ULL < brackets;
+}
+// Synthetic paragraph breaks must never become bytes of a URL, an
+// image label, a code span or an invisible reference definition.
+constexpr bool hiddenDefinition(bool visible, bool blank, bool definition) {
+  return !visible && !blank && definition;
+}
+constexpr bool syntaxBreak(bool sameBlock, bool emitted, bool literal) {
+  return sameBlock && (!emitted || literal);
+}
+static_assert(unfinished(42,2,0,false,false) &&
+              !unfinished(95,1,1,true,true) && !unfinished(126,1,0,true,false));
+static_assert(!addressed(10,1,10) && !addressed(12,1,10) &&
+              addressed(8,2,10) && !inRow(2,5,5) && inRow(5,8,5));
+} // namespace InlineKernel

@@ -306,6 +306,9 @@ class FlowLeaf final {
           local->add(out.block());
         }
       }
+      // Build the row in one edit block. Finishing a cursor insertion
+      // after each font change asks Qt to shape every partial prefix.
+      out.beginEditBlock();
       for (auto it = b.begin(); !it.atEnd(); ++it) {
         auto frag = it.fragment();
         const auto cf = frag.charFormat();
@@ -314,6 +317,7 @@ class FlowLeaf final {
         out.insertText(frag.text(), scaleOnCopy
             ? Render::scaledFormat(cf, inherited, style.factor, Render::Run::Text) : cf);
       }
+      out.endEditBlock();
     }
     if (paint.blockCount() != sample.end-sample.first) return false;
     Q_ASSERT(blocks.first == sample.first + prefix && blocks.end <= sample.end);

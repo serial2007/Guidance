@@ -27,4 +27,15 @@ constexpr bool restoreSelection(bool current, bool writing, bool preview) {
 constexpr bool activeSelection(bool holding, bool attached, bool empty, bool same, bool showing) {
   return holding && attached && empty && same && showing;
 }
+// The native terminal paragraph is not a surviving character. A repair
+// row also has no formatting owner once its entire spelling is erased.
+constexpr bool clearsOwner(Size first, Size stop, Size count, Size rowStart, Size rowEnd,
+                           bool repair, bool complex) {
+  return !complex && first<stop && stop<=count &&
+         ((first==0ULL && stop==count) || (repair && first==rowStart && stop==rowEnd));
+}
 } // namespace TypingKernel
+static_assert(TypingKernel::clearsOwner(0,4,4,0,2,false,false) &&
+              TypingKernel::clearsOwner(2,4,6,2,4,true,false) &&
+              !TypingKernel::clearsOwner(0,0,0,0,0,true,false) &&
+              !TypingKernel::clearsOwner(0,1,2,0,2,true,false));

@@ -23,6 +23,16 @@ if __package__:
     from .delimiter import extract_delimiter
     from .entries import extract_entries
     from .planned import extract_planned
+    from .erasure import extract_erasure
+    from .scopes import extract_scopes
+    from .mathscope import extract_math_scope
+    from .containerscope import extract_container_scope
+    from .inlinescope import extract_inline_scope
+    from .gridcommand import extract_grid_command
+    from .fields import extract_field
+    from .tableframe import extract_table_frame
+    from .cellspelling import extract_cell_spelling
+    from .emphasis import extract_emphasis
     from .history_entry import extract_history_entry
     from .source_call import extract_source_call
     from .scriptface import extract_script_face
@@ -57,6 +67,16 @@ else:
     from delimiter import extract_delimiter
     from entries import extract_entries
     from planned import extract_planned
+    from erasure import extract_erasure
+    from scopes import extract_scopes
+    from mathscope import extract_math_scope
+    from containerscope import extract_container_scope
+    from inlinescope import extract_inline_scope
+    from gridcommand import extract_grid_command
+    from fields import extract_field
+    from tableframe import extract_table_frame
+    from cellspelling import extract_cell_spelling
+    from emphasis import extract_emphasis
     from history_entry import extract_history_entry
     from source_call import extract_source_call
     from scriptface import extract_script_face
@@ -116,8 +136,17 @@ def translate(node, variables, guards=()):
         return translate(children[0], variables, guards)
     if kind == "DeclRefExpr":
         decl = node["referencedDecl"]
-        require(decl["id"] in variables, decl)
+        require(decl["kind"]=="ParmVarDecl" and decl["id"] in variables, decl)
         return decl["name"]
+    if kind == "CallExpr":
+        callee,*args=children
+        require(callee.get("castKind")=="FunctionToPointerDecay",callee)
+        ref,=callee["inner"]
+        decl=ref["referencedDecl"]
+        # Only earlier, completely translated definitions in this header
+        # are admissible. No external helper becomes an uninterpreted axiom.
+        require(decl["kind"]=="FunctionDecl" and decl["id"] in variables,decl)
+        return "("+decl["name"]+" "+" ".join(translate(a,variables,guards) for a in args)+")"
     if kind == "ImplicitCastExpr" and node["castKind"] == "LValueToRValue":
         return translate(children[0], variables, guards)
     if kind == "UnaryOperator" and node["opcode"] == "!":
@@ -144,6 +173,7 @@ def translate_header(path, namespace):
         "-fsyntax-only", "-Xclang", "-ast-dump=json", str(path)]))
     ns, = [n for n in ast["inner"] if n.get("name") == namespace]
     declarations = []
+    translated = set()
     for f in ns["inner"]:
         if f["kind"] == "StaticAssertDecl":
             # Evaluated by the same clang -fsyntax-only invocation.
@@ -157,7 +187,8 @@ def translate_header(path, namespace):
         ret, = block["inner"]
         require(block["kind"] == "CompoundStmt" and ret["kind"] == "ReturnStmt", block)
         expr, = ret["inner"]
-        body = translate(expr, {a["id"] for a in args})
+        body = translate(expr, translated | {a["id"] for a in args})
+        translated.add(f["id"])
         params = " ".join("({} : {})".format(
             a["name"], {"Size": "nat", "bool": "bool"}[a["type"]["qualType"]]) for a in args)
         result = "bool" if f["type"]["qualType"].startswith("bool (") else "nat"
@@ -197,11 +228,23 @@ def main():
             "Clipboard": extract_clipboard,
             "PasteProgram": lambda: translate_header(KERNEL.with_name("clipboardkernel.h"), "ClipboardKernel"),
             "MarkupProgram": lambda: translate_header(KERNEL.with_name("markupkernel.h"), "MarkupKernel"),
+            "ScopeProgram": lambda: translate_header(KERNEL.with_name("scopekernel.h"), "ScopeKernel"),
+            "ScopeNative": extract_scopes,
+            "GridCommandProgram": extract_grid_command,
+            "FieldProgram": lambda: extract_field(translate_header),
+            "TableFrameProgram": extract_table_frame,
+            "CellSpellingProgram": extract_cell_spelling,
+            "EmphasisProgram": extract_emphasis,
+            "ContainerProgram": extract_container_scope,
+            "InlineProgram": lambda: extract_inline_scope(translate_header),
+            "MathKernel": lambda: translate_header(KERNEL.with_name("mathkernel.h"), "MathKernel"),
+            "MathProgram": extract_math_scope,
             "TypingProgram": lambda: translate_header(KERNEL.with_name("typingkernel.h"), "TypingKernel"),
             "DraftProgram": lambda: translate_header(KERNEL.with_name("draftkernel.h"), "DraftKernel"),
             "DraftMove": extract_draft,
             "DelimiterProgram": extract_delimiter,
             "PlanProgram": extract_planned,
+            "ErasureProgram": extract_erasure,
             "HistoryEntryProgram": extract_history_entry,
             "SourceCallProgram": extract_source_call,
             "ScriptFaceProgram": extract_script_face,

@@ -10,6 +10,42 @@
 python3 -B formal/check.py
 ```
 
+### 编辑区域外的原文
+
+原位置和新位置可以不同。例如在第一行插入一个字符，后文的绝对偏移会增加。证明要追踪每个幸存位置的来源，并检查字值和次序。比较两段文字的显示效果无法发现等价改写。
+
+- [Outside.v](Outside.v) 的 `from_retained` 把实际保留区间生成的授权接到多段写入。对于通过检查的任意替换序列，所有保留的原文单元在新字符串中都有对应位置，值相等，次序严格递增。`during_session` 把这条性质沿多次编辑传递，下一步使用上一步映射后的位置。
+- [FenceFinish.v](FenceFinish.v) 的 `finished_body` 从三枚标记开始，结合 [FenceWidth.v](FenceWidth.v) 的 `least_safe_payload`，证明选出的标记能包住全部载荷，任何更短的合法标记都会提前闭合。两个标记原来的长度可以不同。收窄的写入只删除各自多出的尾段。语言字段、缩进、行尾空格、内部载荷和外部段落都保留。两个切口的字符边界从实际标记推导。正文内改过的块在离开、保存或切换到源码前结束编辑，单纯切换视图和源码模式里手写的宽度不触发收窄。
+- [Scopes.v](Scopes.v) 的 `change_field` 证明一个已经定位的单元格内替换只影响该子串，逆替换恢复原文。`isolated_replacement` 证明改变一个格子的损坏状态不会改变两侧解析单元的错误标记。两者分别处理源码和显示。
+
+### 从表格原文推导写入位置
+
+只证明子串替换保留两侧字符，会漏掉重新分格的错误。在 `|$|a|` 第一格末尾插入竖线或反斜线，原来的分隔符和第二格仍逐单元不变，旧写法重读却分别得到三格和一格。[TableInput.v](TableInput.v) 保留这两个命题，随后对新写入规则给出正向证明。
+
+| 路径 | 证明与前提 |
+| --- | --- |
+| 首行、列分隔行、任意数据行 | [TableFrame.v](TableFrame.v) 的 `frame_edges` 从前缀和实际物理行求边界，`cursor_from_wire` 把解析器产生的第几列与原文位置相连。`located_edit` 证明在修复格编码下，任意载荷的替换与重读不改变相邻格和首尾段。 |
+| 修复格 | [fields.py](fields.py) 检查实际编码循环和反转义分支。[TableInput.v](TableInput.v) 的 `arbitrary_repair_arity` 对任意输入证明编码后所需的列边界均保留，`literal_roundtrip` 证明转义和段落标记可还原。定理中的行有显式外侧竖线，格内使用修复格编码。任意现存 Markdown 的原始字段先要按其实际语法分格。 |
+| 修改表格结构 | [GridCommand.v](GridCommand.v) 覆盖工具栏动作、整行与整列的选择、插删位置、幸存的行列归属及尺寸相同时的来源检查。[tableframe.py](tableframe.py) 核对结构命令绑定的对象或幸存边界、原有尺寸、发布顺序和相对偏移。命令对象和位置由 Qt 提供。 |
+| 格内对象与格式 | [CellSpelling.v](CellSpelling.v) 的 `exact_fragments` 和 `object_in_field` 对任意片段划分检查选中的字符与元数据。该结论止于送入 Markdown 写入器的参数和对象分派。公式、图片、代码、注音各自内部的全部编码规则仍有独立的证明义务。 |
+| 格内代码叠加粗体、斜体、删除线 | [Emphasis.v](Emphasis.v) 中 `cannot_swallow` 证明不同强调组合不能共用同一组标记。`direct_code_in_table` 从表格重读得到原列位置，写入带强调的行内代码，验证前后原文、起止标记及三个属性位。`reread_native_column` 在没有额外裸分隔符的原生字段上重新分列，再从新列的两侧读回强调标记。`table_code_roundtrip` 单独覆盖修复格编码，避免将其转义规则套给原生代码。 |
+| 格内代码与多个段落 | [InlineScope.v](InlineScope.v) 核对完整代码格的所有权、段落实体的转义奇偶和等长反引号配对。[MathScope.v](MathScope.v) 的 `required_edges`、`complete_fields`、`ambiguous_fields` 区分必要分隔符、含竖线的公式及列数冲突。 |
+
+这里的原文单元是逻辑字符串的 UTF-16 单元。授权正确、显示命中正确、物理编码及换行还原正确是不同命题。上述结果没有证明每个 GUI 入口都把用户意图转成了恰好的保留区间，也没有把文件编码器的所有分支作为定理前提暗中放行。
+
+### 跨行结构与修复行
+
+| 证明文件 | 机器检查的边界 |
+| --- | --- |
+| [ContainerScope.v](ContainerScope.v) | 列表、引用的祖先栈与缩进，制表符跨列余量，父容器结束时释放围栏，紧凑列表在块对象后恢复普通行。比较局部重接与重新解析时使用完整上下文。 |
+| [MathScope.v](MathScope.v) | 行内及块公式的闭符、转义、缓存、表格列数、整格公式候选及隔离范围。表格和围栏作为边界阻断跨行扫描。 |
+| [InlineScope.v](InlineScope.v) | MD4C 事件的字节归属、嵌套标记、损坏检测、跨行链接和引用定义。诊断用的屏蔽串保留长度和换行位置。 |
+| [Scopes.v](Scopes.v) | 跨行 HTML 标签的压栈弹栈、CSS 引号与注释、括号栈、单元格局部标签、错误行占位和跨类型区间闭包。`joined_damage` 对任意输入区间流证明逐行扫描和按连通分组统一判定相同。`all_units` 证明每个单元恰好出现一次。 |
+
+程序内核的布尔和自然数表达式由 [check.py](check.py) 从 Clang 语法树转换。[scopes.py](scopes.py)、[containerscope.py](containerscope.py)、[mathscope.py](mathscope.py) 和 [inlinescope.py](inlinescope.py) 核对使用这些表达式的分支、参数、切片、状态推进和调用次序。Qt 字符串操作按值语义解释，正则匹配结果和 MD4C 的事件是外部观测。证明覆盖这些事件进入程序之后的规则。它不验证 MD4C 自身的完整文法、所有界面回调的实际投递、任意复杂表格命令生成的授权或平台像素。
+
+[emphasis.py](emphasis.py) 另行核对行内代码的 C++ 标记位、合并条件、反引号选择及强调包装顺序。强调读回是对实际写出字符串两端的独立分析，不使用 Qt 字体和渲染结果作前提。反引号宽度和加垫后的载荷任意。定理保证强调标记不丢失，不推定每一种外部 Markdown 方言都会按相同优先级解释内部载荷。
+
 ### 函数入口与证明范围
 
 [entries.py](entries.py) 从 Linux 主程序编译单元中提取函数、重载及其内部回调。接收对象占第一项，回调的参数单独记录。源码、构建命令或工具链变化会触发重新扫描。每次核验自动生成 `build/formal/NativeEntries.v`，直接把同一份内容交给 Rocq。单独查看入口可运行 `python3 -B formal/entries.py`，生成文件不入库。
@@ -26,6 +62,9 @@ python3 -B formal/check.py
 | `Editor::publishSlice`、`publishFrozen` | [SourceCall.v](SourceCall.v) 覆盖候选拼接、存储检查、版本校验、冻结拼写、多个区间的授权和保留 | 旧元数据的 `reconcileOwners` 函数体、对象解码与实际绘制未全部接入。存储层会拒绝包含未配对代理单元的新片段 |
 | `Editor::stepHistory`、`UndoHistory::step`、`SourceEdit::Edit::restore` | [HistoryEntry.v](HistoryEntry.v) 的 editor_checkpoint_frame 串接活动视图分派、完整检查点栈和画面模型。preflight_from_call 核对混合栈准备 | 完整版本栈的结论不能直接推广到普通片段、表格、注音历史或加载器回调 |
 | `ScriptFonts`、`Formatting::appendTextFormats`、`resolveInput`、`insertProse` | [ScriptFace.v](ScriptFace.v) 验证继承、UTF-16 遍历、切片拼接、非重叠区间和目标字体，并检查向 Qt 提交的参数和顺序 | 输入文本按调用期间的只读快照解释。访问者重入改写文本、Qt 的实际格式落地和字形绘制不在这组定理内 |
+| `WritingPage::eraseText`、`clearsOwner` | [Erasure.v](Erasure.v) 核对整篇或整条错误行的选区、普通属性继承、段落标记与输入格式。[ErasureFrame.v](ErasureFrame.v) 的 erase_from_invocation、clear_frames 连接清空、后续输入、撤销重做和逐点更新 | 整篇转移针对非空的连续显示根、原导出非空、清空后导出为空且授权覆盖原文的情形。可见长度与原文长度独立。尚未证明每一种富格式输出及原生回调均满足这组条件 |
+
+清空操作的提取器 [erasure.py](erasure.py) 检查段落和插入点在同一个编辑单元中的恢复顺序，并核对 `OriginRuns` 全范围删除时的叶片拼接、外侧裁剪和空根分支。lower_exact 比较实际二分查找与逐片计数，覆盖任意数量、任意正长度的连续片段。页的范围使用已经加上偏移的逻辑位置。稀疏历史映射、冷页解码、任意中间区间的物理重平衡以及 Qt 读回的布局值仍需单独验证。
 
 已知文字输入统一按原始文档、选择范围、载荷和版本生成计划。对已绑定的单个字面行，`Edit::applyText` 先生成并发布持久化草稿，`UndoHistory::projectInput` 保留旧根并启动显示，匹配的回调仅确认原先的修改范围。连续文件字节在读取时生成。检查器同时核对先后顺序和参数。当前尚有富格式、复杂选区及未绑定行使用原生通知记录更改，不能由此宣称所有界面编辑已统一。
 

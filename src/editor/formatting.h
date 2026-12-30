@@ -196,8 +196,7 @@ inline const QStringList &monospaceFamilies(bool cachedOnly = false) {
   return families;
 }
 
-inline QString codeFontFamily() {
-  const QString chosen = preferences().value("codeFont").toString().trimmed();
+inline QString resolveCodeFontFamily(const QString &chosen) {
   if (!chosen.isEmpty() && QFontDatabase::hasFamily(chosen))
     return chosen;
   const auto system = QFontDatabase::systemFont(QFontDatabase::FixedFont);
@@ -213,6 +212,20 @@ inline QString codeFontFamily() {
     if (QFontDatabase::isFixedPitch(family))
       return family;
   return available.first();
+}
+
+// Wide mixed-script rows have many fragments. Probing the system font
+// database for each fragment would repeat the same lookup on every paint.
+inline QString codeFontFamily() {
+  static QString requested, resolved;
+  static const auto connection = QObject::connect(qApp, &QGuiApplication::fontDatabaseChanged,
+                                                  [] { resolved.clear(); });
+  const QString chosen = preferences().value("codeFont").toString().trimmed();
+  if (resolved.isEmpty() || requested != chosen) {
+    requested = chosen;
+    resolved = resolveCodeFontFamily(chosen);
+  }
+  return resolved;
 }
 
 inline QFont codeFont() {
