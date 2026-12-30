@@ -105,9 +105,52 @@ def verify_helpers(h):
     checked(code["inner"][-1]["kind"] == "ContinueStmt", "opaque rows never reach the table parser")
 
 
+    # Reader and binding consume identical rows. A query may not advance
+    # the caller's context before its own scope and arity are known.
+    nextRow=("operator[]","lines",("+","i","1"))
+    at=("context.tableContinuation",nextRow)
+    alignment, header=body[11:13]
+    expect(init(alignment,"alignment"),("if",("&&",("&&",("&&",("&&",("&&",("&&",
+        (">=","i","first"),("<","i","last")),("==","parsed.kind","Prose")),
+        ("!",("deepIndent","payload","parsed.overhang"))),("!",("payload.startsWith","9"))),
+        ("payload.contains","124","default")),at),
+        ("separator",("row",nextRow,"default"),("!",("alignments.isEmpty",))),("rect",)))
+    expect(init(header,"header"),("if",("alignment.isEmpty",),("rect",),
+                                      ("row","line",("construct","int",("alignment.size",)))))
+    loops=[n for n in walk(rows) if n.get("kind")=="WhileStmt" and
+           any(x.get("name")=="tableContinuation" for x in walk(n["inner"][0]))]
+    checked(len(loops)==2,"both table readers must test container continuity")
+    for loop,name in zip(loops,("fields","cells")):
+        test, scan=loop["inner"]
+        expect(test,("&&",("<","i","last"),at))
+        fields,end=scan["inner"][:2]
+        expect(init(fields,name),("row",nextRow,("construct","int",("header.size",))))
+        stop(end,("!",("fieldCount",("header.size",),(name+".size",),("trailingEmptyCell",nextRow))))
+    formatLoop=body[-1]["inner"][-1]["inner"][1]
+    original,cut,write=formatLoop["inner"][-1]["inner"]
+    expect(init(original,"original"),("lines.at",("+","firstRow","r")))
+    expect(init(cut,"column"),("-",((((("tablePayload","original"),"trimmed"),),"data"),),
+                               ("original.constData",)))
+    expect(write,("operator<<","output",("operator+",("original.left","column"),("formatted.at","r"))))
+
+
 def verify_scan(m):
     returned(unique(m["allowsMarkup"]), ("==", (("this.scan", "line"), "kind"), "Prose"))
-    size, columns, parents, truncate, active, extend, final = m["scan"]
+    setup, scan=m["scan"]
+    expect(init(setup,"intact"),False)
+    returned(scan,("this.scanWithParents","line","intact"))
+    size, columns, parents, outcome, truncate, active, extend, final = m["scanWithParents"]
+    expect(outcome,("=","intact",("==","depth",("this.containers.size",))))
+    gate, copy, flag, read, payload, answer = m["tableContinuation"]
+    expect(gate["inner"][0],("!",("line.contains","124","default")))
+    returned(gate["inner"][1],False)
+    expect(init(copy,"next"),("*","this"))
+    expect(init(flag,"intact"),False)
+    expect(init(read,"parsed"),("next.scanWithParents","line","intact"))
+    expect(init(payload,"payload"),("line.sliced","parsed.prefix"))
+    returned(answer,("&&",("&&",("&&",("&&","intact",("==","parsed.kind","Prose")),
+            ("==",("next.containers.size",),("this.containers.size",))),
+            ("!",("deepIndent","payload","parsed.overhang"))),("!",("payload.startsWith","9"))))
     expect(init(size, "size"), ("line.size",))
     checked(initializers(columns) == [("depth", "0"), ("base", "0"), ("overhang", "0")], "start of row")
     checked(parents["kind"] == "CXXForRangeStmt", "ordered ancestors")
@@ -228,7 +271,7 @@ def reader(m):
 def extract_container_scope():
     verify_helpers(helpers())
     verify_scan(methods("document/sourceformat.cpp","SourceFormat::InlineContext",
-                        {"scan":1, "allowsMarkup":1}))
+                        {"scan":1,"scanWithParents":2,"tableContinuation":1,"allowsMarkup":1}))
     gate = reader(methods("document/markdownreader.cpp","Markdown::(anonymous namespace)::Reader",
                           {"leave":1,"text":2,"open":2,"ensureInlineOwner":0,
                            "block":2,"itemPending":0,"paragraph":0,"enter":2}))
@@ -363,4 +406,19 @@ Definition scan ctx s :=
   end.
 Definition prefixLength (s:Text) obs := length s-length (pendingText (body obs)).
 Definition markup o := match kind o with Prose=>true | _=>false end.
+Fixpoint pipeIn (s:Text) :=
+  match s with []=>false | x::xs=>orb (Nat.eqb x 124) (pipeIn xs) end.
+Definition allowGrid p :=
+  andb (negb (deep (pendingText p) (spare p)))
+       (match pendingText p with 9::_=>false | _=>true end).
+Definition tableContinuation ctx line :=
+  let retained:=stay (parents ctx) (pos line 0 0) in
+  let parsed:=scan ctx line in
+  andb (pipeIn line)
+    (andb (andb (andb (Nat.eqb (length (kept retained)) (length (parents ctx)))
+       (markup parsed)) (Nat.eqb (length (parents (next parsed))) (length (parents ctx))))
+       (allowGrid (body parsed))).
+Definition tablePayload (trimmed:Text) :=
+  match trimmed with 124::_=>trimmed
+  | _=>skipn (prefixLength trimmed (scan beginScope trimmed)) trimmed end.
 """ + gate

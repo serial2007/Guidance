@@ -20,9 +20,15 @@ def literals(node):
 
 
 def check_span(m):
-    enter, close, update, text = (next(t for t in walk(row) if t.get("kind") == "LambdaExpr")
-                                  for row in m["InlineRows"][4:8])
+    enter, leave, close, update, text = (next(t for t in walk(row) if t.get("kind") == "LambdaExpr")
+                                  for row in m["InlineRows"][4:9])
     expect(m["InlineRows"][3], ("=", "parser.flags", "readerFlags"))
+    for event,value in ((enter,True),(leave,False)):
+        call,done=event["inner"][-1]["inner"]
+        checked(call["inner"][0]["name"]=="blockEdge","delimit the outer list")
+        expect(call["inner"][1],"kind")
+        expect(call["inner"][2],value)
+        returned(done,"0")
     # No block (list, quote, table) may push a paired inline endpoint.
     checked(not any(n.get("name")=="active" for n in walk(enter)), "block in inline stack")
     checked([n.get("name") for n in walk(close["inner"][-1]["inner"][0])
@@ -65,17 +71,17 @@ def check_damage(m):
                  ("syntaxBreak",(">=","this.previous","0"),"this.emitted","this.opaqueAtBreak")))
     expect(own["inner"][-1],("=",(("operator[]","this.rows","i"),"opaqueBreak"),True))
     expect(calls[12],("=","target.ink",True))
-    expect(calls[13],("this.include",("fields","this.row","this.row")))
-    condition, mark=calls[14]["inner"]
+    expect(calls[15],("this.include",("fields","this.row","this.row")))
+    condition, mark=calls[16]["inner"]
     expect(condition,("&&",("||",("!=","type","MD_TEXT_CODE"),("!","this.depth")),
                       ("!",("this.literalBytes.isEmpty",))))
     first, fill=mark["inner"]
     expect(init(first,"first"),("-","point",("construct","int",("&&",(">","point","target.first"),
             ("==",("operator[]","this.bytes",("-","point","1")),"92")))))
     expect(fill,("this.literalBytes.fill",False,"first",("+","point","count")))
-    checked(early(calls[15],None)==("!=","type","MD_TEXT_NORMAL"), "only normal text can open punctuation")
-    checked(literals(calls[18])==['"]:"'], "empty definition spelling")
-    definition=strip(calls[18]["inner"][0])
+    checked(early(calls[17],None)==("!=","type","MD_TEXT_NORMAL"), "only normal text can open punctuation")
+    checked(literals(calls[20])==['"]:"'], "empty definition spelling")
+    definition=strip(calls[20]["inner"][0])
     right=[]
     for _ in range(4):
         checked(definition.get("opcode")=="&&","all five reference conditions")
@@ -90,8 +96,8 @@ def check_damage(m):
         return (((("this.bytes.sliced",first,size),"trimmed"),),"isEmpty"),
     expect(right[1],blank("target.first",("-","point","target.first")))
     expect(right[0],blank(("+","point","count"),("-",("-","end","point"),"count")))
-    expect(calls[18]["inner"][1],("=","target.fault",True))
-    expect(calls[19],("target.literal","part"))
+    expect(calls[20]["inner"][1],("=","target.fault",True))
+    expect(calls[21],("target.literal","part"))
     seen, underscores, scan = m["literal"]
     checked(literals(seen)==['"]("','"!["'], "raw link and image delimiters")
     condition, action=seen["inner"]

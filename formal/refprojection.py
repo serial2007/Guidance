@@ -62,9 +62,9 @@ def candidates(visit):
     expect(seed,("operator=","range",("operator*","own")))
     for step,name,which,adjacent,field,limit in [
         (left,"left","start",("start.previous",),"first",
-         ("!=",("+",arrow("left","last"),"1"),"range.first")),
+         ("!",("this.bodyOwners.adjacent",arrow("left","last"),"range.first"))),
         (right,"right","stop",("stop.next",),"last",
-         ("!=",("+","range.last","1"),arrow("right","first")))]:
+         ("!",("this.bodyOwners.adjacent","range.last",arrow("right","first"))))]:
         find,ok,loop=step["inner"]
         expect(init(find,name),("operator()","bound",adjacent))
         expect(ok,(name+".operator bool",))
@@ -95,8 +95,9 @@ def candidates(visit):
     expect(ok,("old.isValid",))
     expect(step,(",",("operator=","old",("old.next",)),("operator=","newBlock",("newBlock.next",))))
     retain,difference,stop=loop["inner"]
-    expect(retain["inner"][0],("&&",("!",("sourceLine","old")),("!",("sourceLine","newBlock"))))
-    expect(retain["inner"][1],((("construct","QTextCursor","newBlock"),"setBlockFormat"),("old.blockFormat",)))
+    expect(retain["inner"][0],("&&",("&&",("!",("sourceLine","old")),("!",("sourceLine","newBlock"))),
+                               ("!",("retainReferenceFormat","old","start","newBlock"))))
+    expect(retain["inner"][1],("=","same",False))
     expect(difference["inner"][0],("||",("||",("!=",("sourceLine","old"),("sourceLine","newBlock")),
           ("operator!=",("old.text",),("newBlock.text",))),("!",("this.sameInlineContent","old","newBlock"))))
     expect(difference["inner"][1],("=","same",False))
@@ -112,7 +113,8 @@ Fixpoint bracket (s:Text) :=
   match s with []=>false | x::xs=>orb (Nat.eqb x 91) (bracket xs) end.
 Definition blockedEdge (valid table inCode isDefinition:bool) := {excludedEdge}.
 Definition neighborEdge (valid table inCode isDefinition bound begins ends fenced:bool)
-      past start := andb (negb (orb {excludedEdge} {rejectLine})) (Nat.eqb (S past) start).
+      (listGap:bool) past start := andb (negb (orb {excludedEdge} {rejectLine}))
+        (orb (Nat.eqb (S past) start) listGap).
 Definition groupAllowed (covered isDefinition inCode table bound begins ends fenced:bool)
   spelling (decoded:bool) count blocks (stillBroken rolesEqual equalText equalStyle:bool) :=
   if {excluded} then false
@@ -196,7 +198,7 @@ def flow(m):
     expect(gutter,("this.page.updateCodeGutter",))
     expect(layout,("this.page.reflowLayout",))
     expect(invalidate,("this.draft.invalidate",))
-    expect(bind,("this.deferBodyExport","visible","default"))
+    expect(bind,("this.deferBodyExport","visible","default","default"))
     expect(context,("this.updateContext",))
     return """From Corelib Require Import Lists.ListDef.
 Require Import EditRender Operations RefHistoryProgram RefHistory.
@@ -337,7 +339,7 @@ Definition trace source standard edge def js position count :=
 # specialization used by existing proofs. Here internal line breaks and
 # sparse capture widths are derived from independent old/new block lists.
 machine += """
-Record Piece := piece { frame:Block; errorRow:bool }.
+Record Piece := piece { frame:Block; errorRow:bool; sameStructure:bool }.
 Record Section := section {
   wasVisited:bool; alreadySeen:bool; isDefinition:bool; isCode:bool; isGrid:bool;
   hasBinding:bool; isFenced:bool; alignedFirst:bool; alignedLast:bool;
@@ -361,17 +363,23 @@ Fixpoint equalBody (old new:list Piece) :=
   | [],[]=>true
   | a::xs,b::ys=>andb (same (units (frame a)) (units (frame b))) (equalBody xs ys)
   | _,_=>false end.
+Fixpoint compatible (old new:list Piece) :=
+  match old,new with
+  | [],[]=>true
+  | a::xs,b::ys=>andb (orb (orb (errorRow a) (errorRow b)) (sameStructure b)) (compatible xs ys)
+  | _,_=>false end.
 Definition needsUpdate source g :=
   andb (wasVisited g)
   (groupAllowed (alreadySeen g) (isDefinition g) (isCode g) (isGrid g)
      (hasBinding g) (alignedFirst g) (alignedLast g) (isFenced g)
      (spelling source g) (wasRead g) (priorWidth g) (parsedWidth g)
      (errorRow (newHead g)) (equalRoles (oldGroup g) (freshGroup g))
-     (equalBody (oldGroup g) (freshGroup g)) (sameInlineGroup g)).
+     (equalBody (oldGroup g) (freshGroup g))
+     (andb (sameInlineGroup g) (compatible (oldGroup g) (freshGroup g)))).
 Definition carry old new :=
-  if orb (errorRow old) (errorRow new) then new else
+  if orb (orb (errorRow old) (errorRow new)) (negb (sameStructure new)) then new else
   let b:=frame new in
-  piece (block (units b) (inlineData b) (paragraph (frame old)) (initial b)) false.
+  piece (block (units b) (inlineData b) (paragraph (frame old)) (initial b)) false true.
 Fixpoint carryAll old new :=
   match old,new with
   | a::xs,b::ys=>carry a b::carryAll xs ys

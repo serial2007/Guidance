@@ -449,15 +449,18 @@ Proof.
     | |- context[if ?b then _ else _] => destruct b eqn:?
     end;now destruct dec,(Nat.eqb k 1),broken.
 Qed.
-Lemma extends_only_adjacent valid table inCode hidden bound begins ends fenced past start :
-  neighborEdge valid table inCode hidden bound begins ends fenced past start=true <->
+Lemma extends_only_adjacent valid table inCode hidden bound begins ends fenced listGap past start :
+  neighborEdge valid table inCode hidden bound begins ends fenced listGap past start=true <->
    valid=true /\ table=false /\ inCode=false /\ hidden=false /\ bound=true /\
-   begins=true /\ ends=true /\ fenced=false /\ start=S past.
+   begins=true /\ ends=true /\ fenced=false /\ (start=S past \/ listGap=true).
 Proof.
   unfold neighborEdge.
   destruct valid,table,inCode,hidden,bound,begins,ends,fenced;cbn [andb orb negb];
     try solve [intuition discriminate].
-  split;[intro E;apply eqb_true in E;now subst|intros [_ [_ [_ [_ [_ [_ [_ [_ ->]]]]]]]];apply self_equal].
+  destruct (Nat.eqb (S past) start) eqn:E.
+  - apply eqb_true in E. subst. intuition.
+  - assert (N:start<>S past) by (intro Q;subst;rewrite self_equal in E;discriminate).
+    cbn [orb]. intuition.
 Qed.
 Theorem group_admitted source g :
   needsUpdate source g=true ->
@@ -495,9 +498,13 @@ Proof.
 Qed.
 Lemma unchanged_role old new :
   errorRow (carry old new)=errorRow new /\
-  (errorRow old=false -> errorRow new=false ->
+  (errorRow old=false -> errorRow new=false -> sameStructure new=true ->
    paragraph (frame (carry old new))=paragraph (frame old)).
-Proof. destruct old as [x []],new as [y []];cbn;intuition discriminate. Qed.
+Proof. destruct old as [x [] a],new as [y [] []];cbn;intuition discriminate. Qed.
+Theorem changed_context old new :
+  sameStructure new=false -> carry old new=new.
+Proof. unfold carry. intros ->. now destruct (errorRow old), (errorRow new). Qed.
+Print Assumptions changed_context.
 
 Definition priorBody := flat_map wireBefore.
 Definition afterBody source := flat_map (wireAfter source).

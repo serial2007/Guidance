@@ -114,7 +114,7 @@ def dialog(stmts):
     expect(display, ("c.mergeBlockFormat","f"))
     expect(draft, ("this.draft.invalidate",))
     expect(source, ("=","this.sourceMatchesSnapshot",False))
-    expect(rebind, ("this.deferBodyExport","this.bodyBaseline.visible.text","default"))
+    expect(rebind, ("this.deferBodyExport","this.bodyBaseline.visible.text","default","default"))
     expect(written, ("this.page.history.markSerialized",("version","this.committed")))
     expect(highlight, ("this.applyCodeHighlighting",False,("defaultValue","const SyntaxColors"),"rows","default"))
     expect(context, ("this.updateContext",))

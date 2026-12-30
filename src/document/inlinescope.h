@@ -76,6 +76,8 @@ class InlineRows final {
     bool fault = false;
     bool ink = false;
     bool opaqueBreak = false;
+    bool soft = false;
+    bool glyph = false;
     void literal(QByteArrayView part) {
       if (part.contains('$') || part.contains('`') || part.contains("](") || part.contains("![")) {
         fault = true;
@@ -145,12 +147,26 @@ class InlineRows final {
   }
   qsizetype row = 0, previous = -1;
   int depth = 0;
+  int listDepth = 0;
+  InlineSpan outerList;
+  QList<InlineSpan> lists;
+  void blockEdge(MD_BLOCKTYPE kind,bool enter) {
+    previous=-1;
+    emitted=false;
+    if (kind!=MD_BLOCK_OL && kind!=MD_BLOCK_UL) return;
+    if (enter) {
+      if (++listDepth==1) outerList={};
+    } else if (--listDepth==0 && outerList.first>=0) {
+      lists.append(outerList);
+    }
+  }
   bool emitted = false, opaqueAtBreak = false;
   static bool opaque(MD_SPANTYPE span) {
     return span == MD_SPAN_A || span == MD_SPAN_IMG || span == MD_SPAN_CODE;
   }
   void text(MD_TEXTTYPE type, const char *p, MD_SIZE count) {
     if (type == MD_TEXT_BR || type == MD_TEXT_SOFTBR) {
+      if (type==MD_TEXT_SOFTBR && previous>=0) rows[previous].soft=true;
       emitted = true;
       opaqueAtBreak = depth>0;
       return;
@@ -174,6 +190,11 @@ class InlineRows final {
     emitted=false;
     previous=row;
     target.ink=true;
+    if (type!=MD_TEXT_HTML) target.glyph=true;
+    if (listDepth>0) {
+      if (outerList.first<0) outerList.first=row;
+      outerList.last=row;
+    }
     include({row,row});
     if ((type != MD_TEXT_CODE || !depth) && !literalBytes.isEmpty()) {
       // Unclaimed source bytes belong to hidden syntax (including
@@ -211,10 +232,12 @@ public:
       if (bytes[i]=='\n') rows.append(Row{i+1});
     MD_PARSER parser{};
     parser.flags=readerFlags;
-    parser.enter_block=parser.leave_block=[](MD_BLOCKTYPE,void*,void *self) {
-      auto &s=*static_cast<InlineRows *>(self);
-      s.previous=-1;
-      s.emitted=false;
+    parser.enter_block=[](MD_BLOCKTYPE kind,void*,void *self) {
+      static_cast<InlineRows *>(self)->blockEdge(kind,true);
+      return 0;
+    };
+    parser.leave_block=[](MD_BLOCKTYPE kind,void*,void *self) {
+      static_cast<InlineRows *>(self)->blockEdge(kind,false);
       return 0;
     };
     parser.enter_span=[](MD_SPANTYPE kind,void*,void *self) {
@@ -246,6 +269,9 @@ public:
     return result;
   }
   bool visible(qsizetype index) const { return rows.at(index).ink; }
+  bool softBreak(qsizetype index) const { return rows.at(index).soft; }
+  bool glyph(qsizetype index) const { return rows.at(index).glyph; }
+  const QList<InlineSpan> &listScopes() const { return lists; }
   QBitArray continuations(const QStringList &lines) const {
     QBitArray result(rows.size());
     for (qsizetype i=0; i<rows.size();) {

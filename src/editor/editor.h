@@ -356,14 +356,15 @@ private:
     if (LayoutTrace::current) ++LayoutTrace::current->fullTexts;
     return EditHistory::captureUnits(doc, EditHistory::TextSpace::BodyIndex);
   }
-  void deferBodyExport(const QString &visible = {}, const SourceEdit::Version *restored = nullptr) {
+  void deferBodyExport(const QString &visible = {}, const SourceEdit::Version *restored = nullptr,
+                       const SourceFormat::OriginRuns *retained=nullptr) {
     // Reading and zooming do not need a Markdown round trip. Keep the
     // existing undo mirror until a real edit needs comparison on save.
     uneditedBody = page->history.deferredBaseline();
     uneditedOrigins = page->history.origins;
     bodyBasis = restored ? *restored : SourceEdit::Edit::version(committed);
     bodyBaseline.reset(visible.isNull() ? bodySpelling(page->document()) : visible, {});
-    bodyOwners.bind(bodyBasis->text(), page->document(), blockSummary, bodyBaseline.visible.text);
+    bodyOwners.bind(bodyBasis->text(), page->document(), blockSummary, bodyBaseline.visible.text,retained);
   }
   // Saving the source advances its baseline even when no body projection
   // has been published. Only the version represented by the body proves
@@ -3667,6 +3668,26 @@ private:
     applyDocumentZoom(ZoomMeta::factor(page->document()), parsed.get());
     return parsed;
   }
+  // Compare memberships by the first item relative to this projection.
+  // Two lists can have identical bullets and text while numbering their
+  // items independently. Native object indices belong to one document.
+  static bool retainReferenceFormat(const QTextBlock &old,const QTextBlock &start,const QTextBlock &fresh) {
+    const auto *a=old.textList(), *b=fresh.textList();
+    if (bool(a)!=bool(b)) return false;
+    if (a && (a->count()!=b->count() || a->format()!=b->format() ||
+              a->item(0).blockNumber()-start.blockNumber()!=b->item(0).blockNumber()))
+      return false;
+    auto format=old.blockFormat();
+    const auto local=fresh.blockFormat();
+    if (format.indent()!=local.indent() || format.marker()!=local.marker() ||
+        format.headingLevel()!=local.headingLevel() ||
+        format.intProperty(QTextFormat::BlockQuoteLevel)!=local.intProperty(QTextFormat::BlockQuoteLevel) ||
+        Markdown::horizontalRule(old)!=Markdown::horizontalRule(fresh) ||
+        Markdown::code(old)!=Markdown::code(fresh)) return false;
+    format.setObjectIndex(local.objectIndex());
+    QTextCursor(fresh).setBlockFormat(format);
+    return true;
+  }
   // A completed definition disappears. Its clients may be on either
   // side of it. Reinterpret only candidate rows, taking the spelling
   // from the bound source, never from the currently visible glyphs.
@@ -3701,12 +3722,12 @@ private:
         if (!own) return;
         range=*own;
         while (auto left=bound(start.previous())) {
-          if (left->last+1!=range.first) break;
+          if (!bodyOwners.adjacent(left->last,range.first)) break;
           start=start.previous();
           range.first=left->first;
         }
         while (auto right=bound(stop.next())) {
-          if (range.last+1!=right->first) break;
+          if (!bodyOwners.adjacent(range.last,right->first)) break;
           stop=stop.next();
           range.last=right->last;
         }
@@ -3722,8 +3743,8 @@ private:
         bool same=true;
         auto newBlock=fresh;
         for (auto old=start;old.isValid();old=old.next(),newBlock=newBlock.next()) {
-          if (!Markdown::sourceLine(old) && !Markdown::sourceLine(newBlock))
-            QTextCursor(newBlock).setBlockFormat(old.blockFormat());
+          if (!Markdown::sourceLine(old) && !Markdown::sourceLine(newBlock) &&
+              !retainReferenceFormat(old,start,newBlock)) same=false;
           if (Markdown::sourceLine(old)!=Markdown::sourceLine(newBlock) || old.text()!=newBlock.text() ||
               !sameInlineContent(old,newBlock)) same=false;
           if (old==stop) break;
@@ -10487,7 +10508,7 @@ private:
     if (!published) return false;
     draft.invalidate();
     sourceMatchesSnapshot = false;
-    deferBodyExport(text);
+    deferBodyExport(text,nullptr,&snapshot->origins.runs);
     // A native import can enter the windowed view after loading. Give
     // that first save the same read-only draft as a windowed import,
     // without replacing a live source view or its undo history.

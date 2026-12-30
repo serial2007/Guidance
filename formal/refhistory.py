@@ -6,10 +6,10 @@ subtraction in Rocq is used for a negative value.
 """
 if __package__:
     from .frames import methods, init, expect, early, arrow, returned
-    from .viewport import checked, expr, strip, unique, walk
+    from .viewport import checked, expr, strip, unique, walk, editor_declaration, lower
 else:
     from frames import methods, init, expect, early, arrow, returned
-    from viewport import checked, expr, strip, unique, walk
+    from viewport import checked, expr, strip, unique, walk, editor_declaration, lower
 
 
 def groups(m):
@@ -47,6 +47,8 @@ def groups(m):
 
 def fold(m):
     transfer=m["foldProjection"]
+    expect(init(transfer[13],"range"),("capture",("this.doc.operator QTextDocument *",),
+           "first","0","0","count","1","closed"))
     expect(transfer[-2],("operator=","prior",("move","expanded")))
     expect(transfer[-1],("=","prior.projectionWidth","count"))
     (guard,head,ordinary,begin,end,prepare,existing,reserve,shift,before,covered,
@@ -139,14 +141,130 @@ def inverse(step):
     expect(loop[-1],("restore","part"))
 
 
+def local_lists(scan,m):
+    # List membership is ordered by document rank. At the first hit in
+    # this window, the first/last queries therefore test for occurrences
+    # on either outside edge. Only an accepted owner enters the set.
+    guard,root,start,owners,loop,result=scan
+    checked(early(guard,False)==("||",("!",("first.isValid",)),("<=","count","0")),
+            "nonempty range")
+    expect(init(root,"root"),((("first.document",),"rootFrame"),))
+    expect(init(start,"start"),("first.blockNumber",))
+    expect(init(owners,"owners"),("defaultValue","QSet<const QTextList *>"))
+    index,_,limit,step,body=loop["inner"]
+    expect(init(index,"i"),"0")
+    expect(limit,("<","i","count"))
+    expect(step,(",",("++","i"),("operator=","first",("first.next",))))
+    frame,images,owner,host=body["inner"]
+    checked(early(frame,False)==("||",("!",("first.isValid",)),
+           ("!=",((("construct","QTextCursor","first"),"currentFrame"),),"root")),"root rows only")
+    expect(images["inner"][0],((("first.text",),"contains"),"ObjectReplacementCharacter","default"))
+    image=unique(images["inner"][1]["inner"])["inner"][-1]["inner"]
+    expect(init(image[0],"f"),((("it.fragment",),"charFormat"),))
+    bad=lower(early(image[1],False),{(">=",("f.objectIndex",),"0"):"indexed",
+           ("!=",("f.objectType",),"NoObject"):"object",("f.isImageFormat",):"image"})
+    expect(init(owner,"list"),("first.textList",))
+    test,range_,other=host["inner"]
+    expect(test,"list")
+    skip,deny,add=range_["inner"]
+    expect(skip["inner"][0],("owners.contains","list"))
+    checked(skip["inner"][1]["kind"]=="ContinueStmt","owner checked once")
+    last=((("list.item",("-",("list.count",),"1")),"blockNumber"),)
+    overlap=lower(early(deny,False),{("operator!=",("list.item","0"),"first"):"earlier",
+               (">=",("-",last,"start"),"count"):"later"})
+    expect(add,("owners.insert","list"))
+    expect(other["inner"][0],(">=",((("first.blockFormat",),"objectIndex"),),"0"))
+    returned(unique(other["inner"][1]["inner"]),False)
+    returned(result,True)
+    save=m["capture"][3]["inner"][1]["inner"][3]["inner"][-1]["inner"]
+    item,mark,runs,write=save
+    checked(expr(init(item,"item"))[:3]==("fields",("b.blockFormat",),
+            ((("construct","QTextCursor","b"),"blockCharFormat"),)),"all paragraph properties")
+    expect(mark["inner"][0],"closed")
+    name,first,format_=unique(mark["inner"][1]["inner"])["inner"]
+    expect(init(name,"list"),("b.textList",))
+    expect(first,("&&","list",("operator==",("list.item","0"),"b")))
+    expect(format_,("operator=","item.beginList",("list.format",)))
+    append,pair=strip(runs["inner"][-1])["inner"]
+    expect(append,"item.runs.append")
+    checked(list(map(expr,strip(pair)["inner"]))==[((("it.fragment",),"text"),),
+            ((("it.fragment",),"charFormat"),)],"text and style together")
+    expect(write,("state.items.append",("move","item")))
+    test,rebuild,_=m["restore"][5]["inner"]
+    expect(test,("!",("this.items.isEmpty",)))
+    table,entries=rebuild["inner"]
+    expect(init(table,"groups"),("defaultValue","QHash<int, int>"))
+    expect(entries["inner"][1]["inner"][0]["inner"][-1],"this.items")
+    props,key,route,first,create,ink=entries["inner"][-1]["inner"]
+    expect(init(props,"bf"),"item.format")
+    expect(init(key,"owner"),("bf.objectIndex",))
+    expect(route,("bf.setObjectIndex",("if","this.closed",("groups.value","owner",("-","1")),"index")))
+    guard,initial,more=first["inner"]
+    expect(guard,("==",("&","item"),("&",("this.items.first",))))
+    checked(list(map(expr,initial["inner"]))==[("c.setBlockFormat","bf"),
+            ("c.setBlockCharFormat","item.initial")],"initial paragraph")
+    expect(unique(more["inner"]),("c.insertBlock","bf","item.initial"))
+    expect(create["inner"][0],("item.beginList.operator bool",))
+    expect(create["inner"][1],("groups.insert","owner",
+           ((("c.createList",("operator*","item.beginList")),"objectIndex"),)))
+    expect(ink["inner"][1]["inner"][0]["inner"][-1],"item.runs")
+    expect(ink["inner"][-1],("c.insertText",("run.first.get",),"run.second"))
+    return f"""Module LocalLists.
+Definition badObject (indexed object image:bool) := {bad}.
+Definition crosses (earlier later:bool) := {overlap}.
+""" + list_program
+
+
+def reference_format(body):
+    # Comparing owner indices across documents is meaningless. Normalize
+    # the first item relative to the old window; a negative difference
+    # cannot match a rank in the detached destination.
+    groups,kind,identity,old,fresh,role,local,update,ok=body
+    checked([(v["name"],expr(unique(v["inner"]))) for v in groups["inner"]]==[
+        ("a",("old.textList",)),("b",("fresh.textList",))],"two local memberships")
+    checked(early(kind,False)==("!=",("construct","bool","a"),("construct","bool","b")),
+        "both rows have the same list role")
+    first=lambda owner: (((owner+".item","0"),"blockNumber"),)
+    changed=lower(early(identity,False),{"a":"listed",
+           ("!=",("a.count",),("b.count",)):"(negb sameSize)",
+           ("operator!=",("a.format",),("b.format",)):"(negb sameStyle)",
+           ("!=",("-",first("a"),("start.blockNumber",)),first("b")):
+                "(negb (Nat.eqb oldFirst (base+newFirst)))"})
+    expect(init(old,"format"),("old.blockFormat",))
+    expect(init(fresh,"local"),("fresh.blockFormat",))
+    tests={("!=" ,("format."+key,),("local."+key,)):"(negb same"+key.title()+")"
+           for key in ("indent","marker","headingLevel")}
+    tests[("!=",("format.intProperty","BlockQuoteLevel"),("local.intProperty","BlockQuoteLevel"))]="(negb sameQuote)"
+    for key in ("horizontalRule","code"):
+        tests[("!=",(key,"old"),(key,"fresh"))]="(negb same"+key.title()+")"
+    structural=lower(early(role,False),tests)
+    expect(local,("format.setObjectIndex",("local.objectIndex",)))
+    expect(update,((("construct","QTextCursor","fresh"),"setBlockFormat"),"format"))
+    returned(ok,True)
+    return f"""
+Module ReferenceFormat.
+Definition structure (listed alsoListed:bool) oldFirst base newFirst
+    (sameSize sameStyle sameIndent sameMarker sameHeadinglevel sameQuote sameHorizontalrule sameCode:bool) :=
+  if (if listed then alsoListed else negb alsoListed) then
+    if {changed} then false else negb {structural}
+  else false.
+Definition retained (compatible:bool) (old fresh:Text) (local:option nat) :=
+  (if compatible then old else fresh,local).
+End ReferenceFormat.
+"""
+
+
 def extract_ref_history():
     m=methods("editor/undohistory.h","UndoHistory",{
         "foldProjection":4,"foldDependents":1,"foldDefinition":3,"projectClosed":3,"step":2})
-    m.update(methods("editor/undohistory.h","UndoHistory::State",{"swapFragment":1}))
+    m.update(methods("editor/undohistory.h","UndoHistory::State",{"swapFragment":1,"capture":7,"restore":1}))
+    scan=editor_declaration("undohistory.h","EditHistory::closedRun","FunctionDecl","closedRun")
     groups(m)
     fold(m)
     inverse(m["step"])
-    return program
+    context=editor_declaration("editor.h","Editor::retainReferenceFormat","CXXMethodDecl","retainReferenceFormat")
+    return (program+local_lists(unique(n["inner"] for n in scan["inner"] if n["kind"]=="CompoundStmt"),m)
+            +reference_format(unique(n["inner"] for n in context["inner"] if n["kind"]=="CompoundStmt")))
 
 
 program="""From Corelib Require Import Lists.ListDef.
@@ -223,4 +341,58 @@ Definition attach {A Meta:Type} (meta:Meta) (head:A) (earlier later:list A) :=
   | []=>(meta,head,later)
   | x::rest=>(meta,x,rest++head::later)
   end.
+"""
+
+list_program="""(* Qt orders a list's members by document rank. Earlier and later
+   below mean membership in the complementary prefix and suffix.
+   Each fresh object's name is its creation rank. Absolute Qt indices
+   remain private to the owning document. *)
+Record Item := item {
+  groupKey : option nat; paragraphStyle : Text; markerStyle : Text;
+  fragments : list (Text*Text); validRoot : bool; foreignObject : bool
+}.
+Fixpoint has key (keys:list nat) :=
+  match keys with []=>false | k::ks=>orb (Nat.eqb key k) (has key ks) end.
+Fixpoint keys (xs:list Item) :=
+  match xs with []=>[] | x::tail=>match groupKey x with
+  | None=>keys tail | Some k=>k::keys tail end end.
+Definition localTo pre post k := negb (crosses (has k (keys pre)) (has k (keys post))).
+Definition safeItem u := andb (validRoot u) (negb (foreignObject u)).
+Fixpoint inspect pre post seen xs :=
+  match xs with []=>true | x::rest=>
+    if safeItem x then
+      match groupKey x with
+      | None=>inspect pre post seen rest
+      | Some k=>if has k seen then inspect pre post seen rest
+                else if localTo pre post k then inspect pre post (k::seen) rest
+                     else false
+      end
+    else false
+  end.
+Definition complete pre xs post :=
+  match xs with []=>false | _=>inspect pre post [] xs end.
+Record Entry := entry { saved:Item; create:bool }.
+Fixpoint capture seen xs :=
+  match xs with []=>[] | x::rest=>
+    match groupKey x with
+    | None=>entry x false::capture seen rest
+    | Some k=>if has k seen then entry x false::capture seen rest
+              else entry x true::capture (k::seen) rest
+    end
+  end.
+Fixpoint lookup k names : option nat :=
+  match names with []=>None | x::rest=>
+    if Nat.eqb k x then Some (length rest) else lookup k rest end.
+Definition assign x k :=
+  item k (paragraphStyle x) (markerStyle x) (fragments x) (validRoot x) (foreignObject x).
+Fixpoint restore names entries : list nat*list Item :=
+  match entries with []=>(names,[]) | e::tail=>
+    let x:=saved e in
+    let '(table,slot):=match groupKey x with
+      | None=>(names,None)
+      | Some k=>if create e then (k::names,Some (length names)) else (names,lookup k names)
+      end in
+    let '(final,output):=restore table tail in (final,assign x slot::output)
+  end.
+End LocalLists.
 """

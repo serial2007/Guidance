@@ -186,7 +186,7 @@ def install(t,part):
     prev,update,rebind=t[37]["inner"][1]["inner"]
     expect(init(prev,"visible"),"this.bodyBaseline.visible.text")
     expect(update,("visible.replace","at","removed",("part.text",)))
-    expect(rebind,("this.deferBodyExport","visible","default"))
+    expect(rebind,("this.deferBodyExport","visible","default","default"))
     expect(t[38],("this.updateContext",))
     expect(init(part[0],"doc"),("this.page.document",))
     expect(init(part[2],"next"),("operator*","part.document"))

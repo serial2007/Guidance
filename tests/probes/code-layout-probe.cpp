@@ -222,6 +222,53 @@ static void referenceRepair(QApplication &app, Editor *ed, WritingPage *page,
     load(expected);
     check(resolved()==visible,"multiline group changed on reopen");
   }
+  // Definition updates must not depend on the number of source rows a
+  // neighbour happens to occupy. Keep the exact list ownership as well
+  // as text, links and E status across undo and a separate import.
+  const QStringList containers={
+    "> [word][id]\n> next", "> first\n>\n> [word][id]",
+    "- parent\n  [word][id]\n  tail", "1. before\n\n   [word][id]\n\n2. after",
+    "- first\n  - [word][id]\n  - two\n- third",
+    "<div>\n\n[word][id]\n\n</div>", "[word][id]\n\n<!--hidden-->\n\n---",
+    "[word][id]\n\n<style>\nbody {color:red}\n</style>", "[word][id]\n\nTitle\n=====",
+    "> | A | B |\n> |---|---|\n> | [word][id] | peer |",
+    "- top\n\n\t| A | B |\n\t|---|---|\n\t| [word][id] | peer |",
+    "    A | B\n    ---|---\n    [word][id] | peer\n    end | tail"
+  };
+  auto structure=[&] {
+    QStringList result;
+    for (auto b=page->document()->begin(); b.isValid(); b=b.next()) {
+      const auto *l=b.textList();
+      const auto f=b.blockFormat();
+      result<<b.text()<<QString::number(Markdown::sourceLine(b))<<QString::number(f.indent())
+            <<QString::number(f.intProperty(QTextFormat::BlockQuoteLevel))
+            <<QString::number(l ? l->item(0).blockNumber() : -1)
+            <<QString::number(l ? l->count() : 0)<<QString::number(l ? l->itemNumber(b) : -1);
+    }
+    return result;
+  };
+  for (const auto &client : containers) for (bool before : {false,true}) {
+    const auto source=QString("BEGIN\n\n")+(before ? "[id]:\n\n" : "")+client+
+                      (before ? "" : "\n\n[id]:")+"\n\nSENTINEL";
+    const auto target=QString(source).replace("[id]:","[id]: target.md");
+    load(source);
+    const auto prior=structure();
+    const auto def=page->document()->find("[id]:");
+    check(!def.isNull() && Markdown::sourceLine(def.block()),"missing container definition");
+    complete(def.block(),Input::Commit," target.md");
+    leave();
+    const auto ready=structure();
+    auto correct=[&] {
+      return page->document()->find("word").charFormat().anchorHref()=="target.md" &&
+             ed->currentMarkdown()==target && structure()==ready;
+    };
+    check(correct(),"container definition escaped its owner or missed its client");
+    check(ed->stepHistory(false) && ed->currentMarkdown()==source && structure()==prior,
+          "container definition undo lost a list or E row");
+    check(ed->stepHistory(true) && correct(),"container definition redo moved a list");
+    load(target);
+    check(correct(),"container identity changed on reopen");
+  }
   page->document()->setBaseUrl(base);
 }
 

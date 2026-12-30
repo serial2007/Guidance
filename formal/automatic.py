@@ -181,7 +181,7 @@ def pending(m):
 
 def code_owners():
     owners = methods("editor/bodyowners.h", "Logical::BodyOwners",
-                     {"bind":4, "opening":1, "bindFence":6})
+                     {"bind":5, "opening":1, "bindFence":6})
     expect(owners["bind"][4], ("this.pairedMarkers.clear",))
     fmt, group, result = owners["opening"]
     expect(init(fmt,"format"),("block.blockFormat",))

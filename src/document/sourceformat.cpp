@@ -33,11 +33,13 @@ static bool definitionsOnly(QStringView candidate) {
   return md_parse(bytes.constData(),MD_SIZE(bytes.size()),&parser,nullptr)==0;
 }
 
-void References::bind(const QString &source, bool hasRepair) {
+void References::bind(const QString &source, bool hasRepair, const OriginRuns *retained) {
   past.clear();
-  joined.clear();
+  gaps.clear();
+  const auto before=std::exchange(joined,{});
+  const auto empty=std::exchange(silent,{});
   definitions.clear();
-  if (!source.contains(u'[') && !source.contains(u'`')) return;
+  if (!hasRepair && !source.contains(u'[') && !source.contains(u'`')) return;
   // An E row separates parser paragraphs. Without that boundary MD4C
   // may read a following declaration as ordinary continuation text.
   // Keep physical positions in the original coordinate space.
@@ -52,6 +54,23 @@ void References::bind(const QString &source, bool hasRepair) {
   const Markdown::InlineRows observed(bytes);
   const auto rows=input.split(u'\n');
   const auto continued=observed.continuations(rows);
+  // A loose list may continue over blank source rows. Let the reader's
+  // actual outer list delimit the analysis, even when resolving a
+  // reference joins two previously separate visual lists.
+  int at=0;
+  qsizetype rank=0;
+  for (const auto &span : observed.listScopes()) {
+    int previous=-1;
+    while (rank<=span.last) {
+      const auto &row=rows.at(rank);
+      if (rank>=span.first && !row.trimmed().isEmpty()) {
+        if (previous>=0 && previous+1<at) gaps.insert(previous,at);
+        previous=at+int(row.size());
+      }
+      at+=int(row.size())+1;
+      ++rank;
+    }
+  }
   int pos=0;
   for (qsizetype i=0; i<rows.size();) {
     const auto &row=rows.at(i);
@@ -86,7 +105,8 @@ void References::bind(const QString &source, bool hasRepair) {
   int start=0, head=-1;
   for (qsizetype i=0;i+1<rows.size();++i) {
     const int lf=start+int(rows.at(i).size());
-    if (continued.testBit(i) && !past.contains(start) && !past.contains(lf+1) &&
+    const bool soft=observed.softBreak(i) && (!proseLine(rows.at(i)) || !proseLine(rows.at(i+1)));
+    if ((continued.testBit(i) || soft) && !past.contains(start) && !past.contains(lf+1) &&
         !rows.at(i).trimmed().isEmpty() && !rows.at(i+1).trimmed().isEmpty()) {
       // A held E opener must keep every interior row until the whole
       // group is projected. Only the first LF may authorize a join.
@@ -94,6 +114,73 @@ void References::bind(const QString &source, bool hasRepair) {
       joined.insert(head,lf+1+int(rows.at(i+1).size()));
     } else head=-1;
     start=lf+1;
+  }
+  // A block event can have no glyphs (a divider), and an object can have
+  // no text callback (an image with an empty label). Query the same reader
+  // for ambiguous markup only. Its output never supplies source spelling.
+  std::unique_ptr<QTextDocument> fragment;
+  start=0;
+  for (qsizetype i=0;i<rows.size();) {
+    const int lf=start+int(rows.at(i).size());
+    const int last=continuation(lf);
+    const bool literal=rows.at(i).trimmed().isEmpty();
+    bool glyph=false, markup=false;
+    int end=start;
+    do {
+      glyph |= observed.glyph(i);
+      // The preparation pass can turn leading whitespace into real
+      // glyphs even when the raw parser saw a structural delimiter.
+      const auto &part=rows.at(i);
+      markup |= observed.visible(i) || part.contains(u'[') ||
+                (!part.isEmpty() && part.front().isSpace());
+      end+=int(rows.at(i).size())+1;
+      ++i;
+    } while (end<=last);
+    if (!literal && !glyph && !past.contains(start)) {
+      if (markup) {
+        if (!fragment) {
+          fragment=std::make_unique<QTextDocument>();
+          fragment->setLayoutEnabled(false);
+          fragment->setUndoRedoEnabled(false);
+        }
+        // The outer scanner already classified errors. Classifying the
+        // fragment again would turn a paired, invisible block boundary
+        // into a standalone E line with visible characters.
+        const Markdown::SourceLines classified;
+        Markdown::read(fragment.get(),contextual(source.mid(start,last-start)),{},&classified);
+        glyph=fragment->characterCount()>1;
+      }
+      if (!glyph)
+        for (int at=start; at<=last;) {
+          silent.insert(at);
+          const auto nl=source.indexOf(u'\n',at);
+          if (nl<0) break;
+          at=int(nl)+1;
+        }
+    }
+    start=end;
+  }
+  // The source commit precedes projection. Existing rows still occupy
+  // their old slots until the projection publishes the changed groups.
+  // Translate only complete retained intervals. No glyph comparison.
+  if (retained && hasRepair) {
+    for (int pos=0; pos<source.size();) {
+      const int nl=int(source.indexOf(u'\n',pos));
+      const int end=nl<0 ? int(source.size()) : nl;
+      const auto run=retained->containing(pos);
+      if (run.length && end<=run.start+run.length) {
+        const int original=run.original+(pos-run.start);
+        const int lf=original+(end-pos);
+        const int stop=before.value(lf,lf);
+        if (stop<=run.original+run.length) {
+          if (stop==lf) joined.remove(end);
+          else joined.insert(end,end+(stop-lf));
+        }
+        if (empty.contains(original)) silent.insert(pos);
+        else silent.remove(pos);
+      }
+      pos=end+1;
+    }
   }
 }
 
@@ -857,6 +944,11 @@ int contentColumn(int start, QStringView prefix) {
 } // namespace
 
 InlineContext::Line InlineContext::scan(QStringView line) {
+  bool intact=false;
+  return scanWithParents(line,intact);
+}
+
+InlineContext::Line InlineContext::scanWithParents(QStringView line,bool &intact) {
   const auto size = line.size();
   int depth = 0, base = 0, overhang = 0;
   for (int width : std::as_const(containers)) {
@@ -879,6 +971,7 @@ InlineContext::Line InlineContext::scan(QStringView line) {
     }
     ++depth;
   }
+  intact=depth==containers.size();
   if (depth < containers.size()) {
     containers.resize(depth);
     fence = 0;
@@ -923,6 +1016,29 @@ InlineContext::Line InlineContext::scan(QStringView line) {
   return {Prose, overhang, size - line.size()};
 }
 
+// A quote or list marker is outside the first column. Slice the original
+// input, so every caller keeps absolute character positions in this row.
+QStringView tablePayload(QStringView line) {
+  line=line.trimmed();
+  if (line.startsWith(u'|')) return line;
+  InlineContext context;
+  const auto parsed=context.scan(line);
+  return line.sliced(parsed.prefix);
+}
+
+// Probe the next physical row using the live list/quote stack. A
+// lookahead must neither consume an unrelated fence nor bind a row of
+// the same arity from a different container.
+bool InlineContext::tableContinuation(QStringView line) const {
+  if (!line.contains(u'|')) return false;
+  auto next=*this;
+  bool intact=false;
+  const auto parsed=next.scanWithParents(line,intact);
+  const auto payload=line.sliced(parsed.prefix);
+  return intact && parsed.kind==Prose && next.containers.size()==containers.size() &&
+         !deepIndent(payload,parsed.overhang) && !payload.startsWith(u'\t');
+}
+
 namespace {
 int width(const QString &text) {
   int cells = 0;
@@ -937,9 +1053,9 @@ int width(const QString &text) {
 // Parsing, editing and formatting must agree on the original cell edges.
 // Preserve indentation and optional outer pipes as absolute row offsets.
 QList<QPair<int,int>> fieldsOf(const QString &line, bool spans) {
-  const auto text = QStringView(line).trimmed();
-  if (!text.contains('|') || line.startsWith("    ") || line.startsWith('\t') ||
-      RawCode::FenceBoundary::read(line).marker) return {};
+  const auto payload=tablePayload(line);
+  const auto text=payload.trimmed();
+  if (!text.contains('|') || RawCode::FenceBoundary::read(payload).marker) return {};
   const int offset = int(text.data()-line.constData());
   QList<QPair<int,int>> fields;
   Formula::MathScope math;
@@ -1213,7 +1329,14 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       if (emptyTask.match(line).hasMatch())
         line += " " + marker + "empty";
     }
-    if (!continued && tabs && !line.isEmpty()) {
+    // Check table ownership before parser-only indentation escaping. In a
+    // continuation a tab belongs to the list, not to its first field.
+    auto alignment = i>=first && i<last && parsed.kind==InlineContext::Prose &&
+        !deepIndent(payload,parsed.overhang) && !payload.startsWith(u'\t') &&
+        payload.contains(u'|') && context.tableContinuation(lines[i+1])
+        ? separator(row(lines[i+1]), !alignments.isEmpty()) : QString();
+    const auto header = alignment.isEmpty() ? QStringList() : row(line,int(alignment.size()));
+    if (!continued && tabs && !line.isEmpty() && (header.isEmpty() || header.size()!=alignment.size())) {
       // Markdown drops trailing whitespace and consumes whitespace following
       // heading/quote markers. Hide literal tabs only in the parser input.
       if (line.back().isSpace() && !trimmed.isEmpty()) {
@@ -1270,9 +1393,6 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       i = end;
       continue;
     }
-    auto alignment = i>=first && i<last && line.contains(u'|')
-        ? separator(row(lines[i+1]), !alignments.isEmpty()) : QString();
-    const auto header = alignment.isEmpty() ? QStringList() : row(line,int(alignment.size()));
     if (alignment.isEmpty() || alignment.size() != header.size()) {
       // Let the parser consume the list's structural indentation. An
       // initial space reference keeps the remaining indentation literal.
@@ -1310,7 +1430,6 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       continue;
     }
     const int firstRow = i;
-    const auto indent = line.left(line.indexOf(trimmed));
     if (!marker.isEmpty()) {
       // GFM tables need a block boundary before the header.
       if (!lineBreak.isEmpty() && i > 0 && prose(lines.at(i-1))) output << QString();
@@ -1326,7 +1445,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
       recordTasks(header, 0);
       output << line << lines.at(i+1);
       ++i;
-      while (i < last) {
+      while (i<last && context.tableContinuation(lines[i+1])) {
         const auto fields = row(lines[i+1],int(header.size()));
         if (!ScopeKernel::fieldCount(header.size(),fields.size(),trailingEmptyCell(lines[i+1]))) break;
         recordTasks(fields, i - firstRow);
@@ -1375,7 +1494,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
     ++table;
     QList<QStringList> rows{header};
     ++i;
-    while (i < last) {
+    while (i<last && context.tableContinuation(lines[i+1])) {
       auto cells = row(lines[i+1],int(header.size()));
       // In an open-sided GFM row, MD4C still creates a final empty cell.
       // Only the structural index needs it. Never change the source row.
@@ -1388,7 +1507,12 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
     if (tables)
       tables->append({firstRow, int(rows.size()), int(header.size())});
     else {
-      output << formatTable(rows, alignment, indent);
+      const auto formatted=formatTable(rows, alignment).split(u'\n');
+      for (int r=0; r<formatted.size(); ++r) {
+        const auto &original=lines.at(firstRow+r);
+        const auto column=tablePayload(original).trimmed().data()-original.constData();
+        output << original.left(column)+formatted.at(r);
+      }
       if (table <= alignments.size() && alignments.at(table-1).joinsNext)
         output << tableContinuation.toString();
     }

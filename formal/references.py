@@ -30,9 +30,12 @@ def certifier(body):
 
 
 def index(m):
-    clear,forget,empty,guard,copy,mask,data,seen,rows,continuations,pos,loop,origin,edges=m["bind"]
+    (clear,gaps,before,emptySet,empty,guard,copy,mask,data,seen,rows,continuations,
+     at,rank,lists,pos,loop,origin,edges,scratch,reset,groups,rebase)=m["bind"]
     expect(clear,("this.past.clear",))
-    expect(forget,("this.joined.clear",))
+    expect(gaps,("this.gaps.clear",))
+    expect(init(before,"before"),("exchange","this.joined",("defaultValue","QHash<int, int>")))
+    expect(init(emptySet,"empty"),("exchange","this.silent",("defaultValue","QSet<int>")))
     expect(empty,("this.definitions.clear",))
     def no_marker(n,source):
         n=strip(n)
@@ -41,7 +44,7 @@ def index(m):
         expect(fn,source+".contains")
         checked([i.get("value") for i in walk(lit) if i.get("kind")=="StringLiteral"]==['u"]:"'],"marker")
         expect(flags,"default")
-    expect(guard["inner"][0],("&&",("!",("source.contains","91","default")),
+    expect(guard["inner"][0],("&&",("&&",("!","hasRepair"),("!",("source.contains","91","default"))),
                               ("!",("source.contains","96","default"))))
     returned(guard["inner"][1],None)
     expect(init(copy,"input"),"source")
@@ -104,10 +107,12 @@ def index(m):
         return ("construct","int",((("rows.at",i),"size"),))
     def blank(i):
         return ((((("rows.at",i),"trimmed"),),"isEmpty"),)
-    lf,decision,move=body["inner"]
+    lf,soft,decision,move=body["inner"]
+    expect(init(soft,"soft"),("&&",("observed.softBreak","i"),("||",("!",("proseLine",("rows.at","i"))),
+                     ("!",("proseLine",("rows.at",nxt))))))
     expect(init(lf,"lf"),("+","start",size("i")))
     join,yes,no=decision["inner"]
-    fields=("&&",("&&",("continued.testBit","i"),("!",("this.past.contains","start"))),
+    fields=("&&",("&&",("||",("continued.testBit","i"),"soft"),("!",("this.past.contains","start"))),
                    ("!",("this.past.contains",("+","lf","1"))))
     expect(join,("&&",("&&",fields,("!",blank("i"))),("!",blank(nxt))))
     fresh,publish=yes["inner"]
@@ -117,14 +122,97 @@ def index(m):
     expect(no,("=","head",("-","1")))
     expect(move,("=","start",("+","lf","1")))
     returned(unique(m["continuation"]),("this.joined.value","lf","lf"))
+    returned(unique(m["hasPayload"]),("!",("this.silent.contains","first")))
+    returned(unique(m["adjacent"]),("||",("==",("+","lf","1"),"start"),
+            ("==",("this.gaps.value","lf",("-","1")),"start")))
+    expect(init(at,"at"),"0")
+    expect(init(rank,"rank"),"0")
+    expect(lists["inner"][1]["inner"][0]["inner"][-1],("observed.listScopes",))
+    previous,scan=lists["inner"][-1]["inner"]
+    expect(init(previous,"previous"),("-","1"))
+    expect(scan["inner"][0],("<=","rank","span.last"))
+    row,live,step,advance=scan["inner"][1]["inner"]
+    expect(init(row,"row"),("rows.at","rank"))
+    expect(live["inner"][0],("&&",(">=","rank","span.first"),("!",((("row.trimmed",),"isEmpty"),))))
+    bridge,save=live["inner"][1]["inner"]
+    expect(bridge["inner"][0],("&&",(">=","previous","0"),("<",("+","previous","1"),"at")))
+    expect(bridge["inner"][1],("this.gaps.insert","previous","at"))
+    width=("construct","int",("row.size",))
+    expect(save,("=","previous",("+","at",width)))
+    expect(step,("+=","at",("+",width,"1")))
+    expect(advance,("++","rank"))
+    expect(reset,("=","start","0"))
+    visibility(groups,rebase,size,blank)
     guard,add=m["contextual"]
     checked(early(guard,"part")==("||",("this.definitions.isEmpty",),("!",("part.contains","91","default"))),
             "context for clients only")
     returned(add,("operator+","this.definitions","part"))
 
 
+def visibility(groups,rebase,size,blank):
+    lf,last,literal,flags,position,cycle,check,move=groups["inner"][-1]["inner"]
+    expect(init(lf,"lf"),("+","start",size("i")))
+    expect(init(last,"last"),("this.continuation","lf"))
+    expect(init(literal,"literal"),blank("i"))
+    checked([(n["name"],expr(n["inner"][0])) for n in flags["inner"]]==
+            [("glyph",False),("markup",False)],"new event group")
+    expect(init(position,"end"),"start")
+    held,limit=cycle["inner"]
+    glyph,part,markup,take,step=held["inner"]
+    expect(glyph,("|=","glyph",("observed.glyph","i")))
+    expect(init(part,"part"),("rows.at","i"))
+    expect(markup,("|=","markup",("||",("||",("observed.visible","i"),("part.contains","91","default")),
+           ("&&",("!",("part.isEmpty",)),((("part.front",),"isSpace"),)))))
+    expect(take,("+=","end",("+",size("i"),"1")))
+    expect(step,("++","i"))
+    expect(limit,("<=","end","last"))
+    expect(check["inner"][0],("&&",("&&",("!","literal"),("!","glyph")),("!",("this.past.contains","start"))))
+    query,hide=check["inner"][1]["inner"]
+    expect(query["inner"][0],"markup")
+    _,classified,read,observed=query["inner"][1]["inner"]
+    expect(init(classified,"classified"),("defaultValue","const Markdown::SourceLines"))
+    expect(read,("read",("fragment.get",),("this.contextual",("source.mid","start",("-","last","start"))),
+           ("defaultValue","const std::function<void (int)>"),("&","classified")))
+    expect(observed,("=","glyph",(">",(arrow("fragment","characterCount"),),"1")))
+    expect(hide["inner"][0],("!","glyph"))
+    start,_,bounds,_,body=hide["inner"][1]["inner"]
+    expect(init(start,"at"),"start")
+    expect(bounds,("<=","at","last"))
+    put,nl,stop,next_=body["inner"]
+    expect(put,("this.silent.insert","at"))
+    expect(init(nl,"nl"),("source.indexOf","10","at","default"))
+    expect(stop["inner"][0],("<","nl","0"))
+    checked(stop["inner"][1]["kind"]=="BreakStmt","terminal row")
+    expect(next_,("=","at",("+",("construct","int","nl"),"1")))
+    expect(move,("=","start","end"))
+    expect(rebase["inner"][0],("&&","retained","hasRepair"))
+    scan=unique(rebase["inner"][1]["inner"])
+    start,_,bounds,_,body=scan["inner"]
+    expect(init(start,"pos"),"0")
+    expect(bounds,("<","pos",("source.size",)))
+    newline,end,owner,carry,step=body["inner"]
+    expect(init(newline,"nl"),("construct","int",("source.indexOf","10","pos","default")))
+    expect(init(end,"end"),("if",("<","nl","0"),("construct","int",("source.size",)),"nl"))
+    expect(init(owner,"run"),("retained.containing","pos"))
+    expect(carry["inner"][0],("&&","run.length",("<=","end",("+","run.start","run.length"))))
+    original,lf,stop,check,empty=carry["inner"][1]["inner"]
+    expect(init(original,"original"),("+","run.original",("-","pos","run.start")))
+    expect(init(lf,"lf"),("+","original",("-","end","pos")))
+    expect(init(stop,"stop"),("before.value","lf","lf"))
+    expect(check["inner"][0],("<=","stop",("+","run.original","run.length")))
+    direct,erase,put=unique(check["inner"][1]["inner"])["inner"]
+    expect(direct,("==","stop","lf"))
+    expect(erase,("this.joined.remove","end"))
+    expect(put,("this.joined.insert","end",("+","end",("-","stop","lf"))))
+    expect(empty["inner"][0],("empty.contains","original"))
+    expect(empty["inner"][1],("this.silent.insert","pos"))
+    expect(empty["inner"][2],("this.silent.remove","pos"))
+    expect(step,("=","pos",("+","end","1")))
+
+
 def owner(m):
-    expect(m["bind"][6],("this.references.bind","source",("blocks.any","SourceLine")))
+    expect(m["bind"][6],("this.references.bind","source",("blocks.any","SourceLine"),"retained"))
+    returned(unique(m["adjacent"]),("this.references.adjacent","lf","start"))
     returned(unique(m["contextual"]),("this.references.contextual","part"))
     line,hides=m["hides"]
     expect(init(line,"line"),("this.lineAt",("block.position",)))
@@ -155,7 +243,26 @@ def owner(m):
                  ("operator==",("input.sliced","start",("-",("-","past","start"),"1")),("b.text",))),
             "only the exact held E row owns a visible interval")
     checked(resume["kind"]=="ContinueStmt","hidden row consumed a display rank")
-    handle,body=scan[5]["inner"][-1]["inner"][-2]["inner"]
+    rows=scan[5]["inner"][-1]["inner"]
+    expect(init(rows[3],"silent"),("!",("this.references.hasPayload",arrow("left","first"))))
+    expect(rows[4]["inner"][0],("&&",("&&","document",("!","delimiter")),
+           ("||",("||","boundary.marker","display"),"silent")))
+    peek,take,held=rows[4]["inner"][1]["inner"]
+    expect(init(peek,"probe"),"y")
+    expect(init(take,"right"),("operator()","next","body","probe","default"))
+    a,z=arrow("right","first"),arrow("right","last")
+    expect(held["inner"][0],("&&",("&&",("right.operator bool",),("sourceLine",("document.findBlock",a))),
+        ("operator==",("body.sliced",a,("-",z,a)),"line")))
+    capture,_,move,resume=held["inner"][1]["inner"]
+    pair=("this.lines.append",("fields",("operator*","right"),("operator*","left"),*("fieldDefault",)*4))
+    expect(capture,pair)
+    expect(move,("=","y","probe"))
+    checked(resume["kind"]=="ContinueStmt","held row counted twice")
+    expect(rows[9]["inner"][0],("&&",("&&",("!","delimiter"),("!","display")),"silent"))
+    checked(rows[9]["inner"][1]["kind"]=="ContinueStmt","invisible markup consumed a body row")
+    expect(init(rows[-4],"right"),("operator()","next","body","y","default"))
+    expect(rows[-1],pair)
+    handle,body=rows[-2]["inner"]
     boundary=arrow("left","last")
     expect(handle,("&&",("&&",("!","delimiter"),("!","display")),
               ("||",("!","document"),("!",("sourceLine",("document.findBlock",arrow("right","first")))))))
@@ -189,9 +296,9 @@ def extract_references():
                               "FunctionDecl","definitionsOnly",definition=True)
     certifier(reader["inner"][-1]["inner"])
     index(methods("document/sourceformat.cpp","SourceFormat::References",
-                  {"bind":2,"skip":1,"contextual":1,"continuation":1}))
+                  {"bind":3,"skip":1,"contextual":1,"continuation":1,"hasPayload":1,"adjacent":2}))
     owner(methods("editor/bodyowners.h","Logical::BodyOwners",
-                  {"bindLines":5,"hides":1,"contextual":1,"bind":4}))
+                  {"bindLines":5,"hides":1,"contextual":1,"bind":5,"adjacent":2}))
     closed=editor_declaration("undohistory.h","EditHistory::closedRun","FunctionDecl","closedRun",definition=True)
     return program+payload_guard(closed["inner"][-1]["inner"])+".\n"
 

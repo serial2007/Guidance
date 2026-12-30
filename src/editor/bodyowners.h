@@ -225,9 +225,10 @@ private:
       const auto line = raw.sliced(left->first, left->last-left->first);
       const auto boundary = RawCode::FenceBoundary::read(line);
       const bool display = line.trimmed().startsWith(u"$$") || line.trimmed().startsWith(u"\\[");
-      // An unmatched opener occupies a visible row. It must not shift
-      // every later owner as though it were a hidden fence delimiter.
-      if (document && !delimiter && (boundary.marker || display)) {
+      // A pending E row still owns its physical source even if the
+      // freshly committed spelling will be silent in the next projection.
+      const bool silent=!references.hasPayload(left->first);
+      if (document && !delimiter && (boundary.marker || display || silent)) {
         int probe = y;
         const auto right = next(body, probe);
         if (right && Markdown::sourceLine(document->findBlock(right->first)) &&
@@ -245,6 +246,7 @@ private:
       const int previous = delimiter;
       boundary.consume(delimiter);
       if (previous != delimiter) continue;
+      if (!delimiter && !display && silent) continue;
       if (!delimiter && display) {
         const auto text = line.trimmed();
         const auto close = text.startsWith(u"$$") ? QStringView(u"$$") : QStringView(u"\\]");
@@ -274,6 +276,7 @@ private:
   }
 public:
   QString contextual(const QString &part) const { return references.contextual(part); }
+  bool adjacent(int lf,int start) const { return references.adjacent(lf,start); }
   bool hides(const QTextBlock &block) const {
     const auto line=lineAt(block.position());
     return line && line->body.first==block.position() && line->body.last==block.position()+block.length()-1 &&
@@ -296,7 +299,8 @@ public:
     if (it == lines.cend() || body < it->body.first) return {};
     return *it;
   }
-  void bind(const QString &source, QTextDocument *doc, const BlockSummary &blocks, QStringView body) {
+  void bind(const QString &source, QTextDocument *doc, const BlockSummary &blocks, QStringView body,
+            const SourceFormat::OriginRuns *retained=nullptr) {
     // Bind before any command runs. Padding can occupy physical space
     // past the final empty caret. It belongs to the original spelling.
     terminalPoint = -1;
@@ -310,7 +314,7 @@ public:
     frames.clear();
     pairedMarkers.clear();
     extendedMarkers.clear();
-    references.bind(source,blocks.any(Summary::SourceLine));
+    references.bind(source,blocks.any(Summary::SourceLine),retained);
     frameEdges.clear();
     items.clear();
     index = {};

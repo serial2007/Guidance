@@ -1,6 +1,7 @@
 #pragma once
 #include "document/editkernel.h"
 #include <QHash>
+#include <QSet>
 #include <QStringList>
 #include "storage/sessioncache.h"
 #include <algorithm>
@@ -278,11 +279,15 @@ bool proseLine(QStringView s);
 class References final {
   QHash<int,int> past;
   QHash<int,int> joined;
+  QSet<int> silent;
+  QHash<int,int> gaps;
   QString definitions;
 public:
-  void bind(const QString &source, bool hasRepair);
+  void bind(const QString &source, bool hasRepair, const OriginRuns *retained);
   int skip(int start) const { return past.value(start,start); }
   int continuation(int lf) const { return joined.value(lf,lf); }
+  bool hasPayload(int first) const { return !silent.contains(first); }
+  bool adjacent(int lf,int start) const { return lf+1==start || gaps.value(lf,-1)==start; }
   QString contextual(const QString &part) const {
     if (definitions.isEmpty() || !part.contains(u'[')) return part;
     return definitions + part;
@@ -299,7 +304,11 @@ public:
   // A tab belongs to a single source offset but its expansion can
   // straddle the final list content column. Keep the unused columns.
   struct Line { Kind kind; int overhang; qsizetype prefix; };
+private:
+  Line scanWithParents(QStringView line,bool &intact);
+public:
   Line scan(QStringView line);
+  bool tableContinuation(QStringView row) const;
   bool allowsMarkup(QStringView line) { return scan(line).kind == Prose; }
   int delimiter() const { return fence; }
   int fenceIndent() const { return openingIndent; }
@@ -307,6 +316,7 @@ public:
 // Coordinates in the original Markdown, before inserting parser markers.
 struct TableRows { int first, rows, columns; };
 QList<TableRows> tableRows(const QString &text);
+QStringView tablePayload(QStringView line);
 struct BlockSources {
   QList<TableRows> tables;
   QVector<int> starts, items;
@@ -391,7 +401,7 @@ inline void trimCellPadding(QStringView line, int &left, int &right) {
   while (right > left && padding(line.at(right-1))) --right;
 }
 inline bool trailingEmptyCell(QStringView line) {
-  const auto text = line.trimmed();
+  const auto text = tablePayload(line).trimmed();
   return !text.startsWith(u'|') && text.endsWith(u'|') && !text.endsWith(u"\\|");
 }
 QList<int> tableStarts(const QString &text);

@@ -203,8 +203,8 @@ inline bool sameGroup(QTextBlock old, int before, QTextBlock now, int after) {
 inline bool closedRun(QTextBlock first, int count) {
   if (!first.isValid() || count <= 0) return false;
   const auto *root = first.document()->rootFrame();
-  const QTextList *group = nullptr;
-  int remaining = 0;
+  const int start = first.blockNumber();
+  QSet<const QTextList *> owners;
   for (int i = 0; i < count; ++i, first = first.next()) {
     if (!first.isValid() || QTextCursor(first).currentFrame() != root) return false;
     if (first.text().contains(QChar::ObjectReplacementCharacter)) {
@@ -215,18 +215,18 @@ inline bool closedRun(QTextBlock first, int count) {
       }
     }
     const auto *list = first.textList();
-    if (remaining) {
-      if (list != group) return false;
-      --remaining;
-    } else if (list) {
-      if (list->item(0) != first || list->count() > count-i) return false;
-      group = list;
-      remaining = list->count()-1;
+    if (list) {
+      // Child lists and continuation paragraphs interleave a parent's
+      // items. Check the two boundaries once for each distinct owner.
+      if (owners.contains(list)) continue;
+      if (list->item(0) != first || list->item(list->count()-1).blockNumber()-start >= count)
+        return false;
+      owners.insert(list);
     } else if (first.blockFormat().objectIndex() >= 0) {
       return false;
     }
   }
-  return !remaining;
+  return true;
 }
 
 // A list item's implicit character format lives on the preceding separator.
@@ -761,13 +761,15 @@ private:
       c.beginEditBlock();
       c.removeSelectedText();
       if (!items.isEmpty()) {
-        // Inserting a list fragment would start a new list, resetting the
-        // numbering and detaching siblings outside the edited range.
-        int group = index;
+        // A closed fragment creates one new local object per source
+        // list. Returning from a child must resume the parent even when
+        // both have the same formatting. A partial edit still uses the
+        // surviving host list; its siblings are outside the edit.
+        QHash<int,int> groups;
         for (const auto &item : items) {
           auto bf = item.format;
-          if (closed && (item.beginList || bf.objectIndex() < 0)) group = -1;
-          bf.setObjectIndex(group);
+          const int owner = bf.objectIndex();
+          bf.setObjectIndex(closed ? groups.value(owner,-1) : index);
           if (&item == &items.first()) {
             c.setBlockFormat(bf);
             c.setBlockCharFormat(item.initial);
@@ -775,7 +777,7 @@ private:
             c.insertBlock(bf, item.initial);
           }
           if (item.beginList)
-            group = c.createList(*item.beginList)->objectIndex();
+            groups.insert(owner, c.createList(*item.beginList)->objectIndex());
           for (const auto &run : item.runs)
             c.insertText(run.first.get(), run.second);
         }
@@ -1549,7 +1551,9 @@ public:
     QTextDocument part;
     part.setLayoutEnabled(false);
     part.setUndoRedoEnabled(false);
-    auto range = State::capture(doc,first,0,0,count);
+    // The temporary document has no external list to borrow. Preserve
+    // the verified ownership graph through both captures.
+    auto range = State::capture(doc,first,0,0,count,1,closed);
     range.block = 0;
     range.replaceCount = 1;
     range.restore(&part);

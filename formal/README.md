@@ -65,6 +65,9 @@ E 表示保留物理源码供用户修复。正在修改时允许暂时显示已
 | 已有跨行链接与待恢复的 E 同时出现 | [ReferenceChain.v](ReferenceChain.v) 的 `held_or_ready` 证明同一连续区间只有首个换行拥有合并权。在 E 行暂时保留原文时，内部任意后缀都不能提前合并。`boundary` 和 `hidden_barrier` 检查隐藏声明和空行隔离。 |
 | 行内代码和围栏 | [ReferenceChain.v](ReferenceChain.v) 的 `payload_bound` 与 `span_break` 使用 C++ 中同一个 `joinedBreak` 决策。解析器对这两者都报告代码文本，只有行内代码可以合并内部的物理换行，围栏中的换行保留。 |
 | 依赖候选查询 | [RefCandidates.v](RefCandidates.v) 的 `exact_schedule` 和 `emit_occurrence` 对任意树形比较按摘要剪枝与依次读取当前行的结果。实际行里包含左方括号、链接或图片时必须保留候选资格。回调产生的片段和当前树中已记录的行是该证明的输入。 |
+| 源码与可见位置 | [OwnerCursor.v](OwnerCursor.v) 的 `physical_rank_is_not_body_rank` 说明只要有一个不产生文字的前置组，按物理行序号配对就能选错源码。`address` 和 `exact_repair` 由有序解析事件和 E 行内位置导出编辑地址，证明写入只替换目标区间、逆写恢复原文，覆盖空内容和重复文本。输入事件中的可见文字、暂留状态和 HTML 片段输出来自外部解析及当前视图。 |
+| 列表与引用中的表格 | [GridScope.v](GridScope.v) 的 `same_owners`、`broken_owner` 检查表格续行的祖先关系。`absolute_column` 和 `arbitrary_nested_cells` 将剥离结构缩进后的列位置换回原始行的位置。 |
+| 列表编辑的撤销与重做 | [ListHistory.v](ListHistory.v) 的 `exact_groups`、`folded_and_replayed` 核对完整列表的父子交错与回放。`compatible_roles` 和 `preserves_local_binding` 检查结构变化时使用新列表格式，相容时保留段落样式和新文档的本地归属。 |
 | 一次更新改变多个依赖段的行数 | [RefProjection.v](RefProjection.v) 的 `reverse_groups`、`definition_position`、`update_order` 检查块组的逆序更新、定义行重定位和删除顺序。[RefHistory.v](RefHistory.v) 的 `no_partial_group`、`registered_exactly_once` 和 `projection_positive` 检查历史区间只按完整块组扩张，保留已投影的宽度。[References.v](References.v) 的 `scheduled_context` 将真实块组起点接到有序定义列表。 |
 
 [recovery.py](recovery.py) 从 C++ 检查两次光标判断、表格上下文、源码提交、已有历史的扩展、段落替换、行号、重排与重绑顺序。[RecoveryPaths.v](RecoveryPaths.v) 将各类识别结果接入这些分支。定理区分回调已到达和仍在等待，区分作用域可复用和来源已失效。对新解析结果的证明不包含操作系统必定投递某次回调这一假设，也不等于每个 Qt 字形的像素证明。

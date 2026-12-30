@@ -153,9 +153,13 @@ def field_selection(choose, fields):
         expect(first,("+","offset","start"))
         expect(last,("+","offset",end))
 
-    text, _, offset, _, _, code_index, start, scan, trailing, done = fields
+    payload, text, skip_, offset, _, _, code_index, start, scan, trailing, done = fields
+    expect(init(payload,"payload"),("tablePayload","line"))
+    checked(early(skip_,("defaultValue","QList<QPair<int, int>>"))==
+            ("||",("!",("text.contains","124","default")),(("read","payload"),"marker")),
+            "container payload, not the full row, determines a table field")
     expect(init(code_index,"code"),("if","spans","text",("rect",)))
-    expect(init(text,"text"),((("construct","QStringView","line"),"trimmed"),))
+    expect(init(text,"text"),("payload.trimmed",))
     expect(init(offset,"offset"),("construct","int",("-",("text.data",),("line.constData",))))
     expect(init(start,"start"),("if",("text.startsWith","124"),"1","0"))
     begin, _, upper, advance, body = scan["inner"]
@@ -252,7 +256,7 @@ def repair_path(m):
     condition,out=m["literal"][0]["inner"]
     expect(condition["inner"][0]["inner"][0],("||",("part.contains","36"),("part.contains","96")))
     expect(out["inner"][0],("=","this.fault",True))
-    escaped=m["text"][16]["inner"][1]["inner"][-1]["inner"][1]["inner"][0]
+    escaped=m["text"][18]["inner"][1]["inner"][-1]["inner"][1]["inner"][0]
     expect(escaped["inner"][0],("||",("==",("*","p"),"40"),("==",("*","p"),"91")))
     guard,flag=unique(escaped["inner"][1]["inner"])["inner"]
     expect(guard,("!",("this.pairedEscape","target.first","end","point")))
@@ -280,6 +284,11 @@ def extract_math_scope():
     scopes(m)
     mask=editor_declaration("../"+src,"Formula::maskMarkdown","FunctionDecl","maskMarkdown")
     invocation(unique(n for n in mask["inner"] if n["kind"]=="CompoundStmt")["inner"])
+    trim, plain, _, parsed, view=definition("tablePayload")
+    expect(trim,("operator=","line",("line.trimmed",)))
+    checked(early(plain,"line")==("line.startsWith","124"),"an outer pipe has no enclosing marker")
+    expect(init(parsed,"parsed"),("context.scan","line"))
+    returned(view,("line.sliced","parsed.prefix"))
     field_selection(definition("tableCells"),definition("(anonymous namespace)::fieldsOf"))
     complete_group(definition("(anonymous namespace)::wholeFields"))
     rows=methods("document/markdownreader.cpp","Markdown::SourceLines",{"damaged":2})
