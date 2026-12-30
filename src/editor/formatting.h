@@ -6,6 +6,7 @@
 #include "document/markdown.h"
 #include "document/style.h"
 #include "document/logicalselection.h"
+#include <limits>
 #include <optional>
 
 inline void initializePreferences(PreferenceStore settings) {
@@ -394,6 +395,17 @@ public:
 
   // Structural commands such as createList operate on the whole selection.
   // Do not let them turn a code block or a display formula into a paragraph.
+  // Paragraph formatting in Qt can announce the preceding separator
+  // as replaced. Its spelling belongs to the neighbour. Bind exactly
+  // the affected paragraphs before issuing the first native command.
+  static QTextCursor paragraphRange(const QTextCursor &c) {
+    if (c.isNull() || c.hasComplexSelection()) return {};
+    const auto first = c.document()->findBlock(c.selectionStart());
+    const auto last = c.document()->findBlock(qMax(c.selectionStart(),c.selectionEnd()-1));
+    QTextCursor range(first);
+    range.setPosition(last.position()+last.length()-1, QTextCursor::KeepAnchor);
+    return range;
+  }
   static bool protectedBlocks(const QTextCursor &c) {
     const int end = qMax(c.selectionStart(), c.selectionEnd() - 1);
     for (auto b = c.document()->findBlock(c.selectionStart());
@@ -562,6 +574,9 @@ public:
   // Resolve the destination slice before publishing any format changes.
   static void appendTextFormats(QList<Markdown::FormatChange> &runs, const ScriptFonts &defaults,
                                 const QTextFragment &frag, int from, int to, const QTextCharFormat &f) {
+    if (!frag.isValid()) return;
+    const int base = frag.position();
+    if (base < 0 || from < base || from >= to || to-base > frag.length()) return;
     const auto before = frag.charFormat();
     if (!Markdown::supportsScriptFont(f) || (!FontMeta::hasQueue(f) && !FontMeta::usesFallback(f))) {
       if (f != before)
@@ -569,12 +584,42 @@ public:
       return;
     }
     const auto fonts = defaults.forFormat(f);
-    const int base = frag.position();
     scriptRuns(frag.text(), from-base, to-base, [&](int i, int j, bool western) {
       auto resolved = f;
       fonts.apply(resolved, western);
       if (resolved != before)
         runs.append({base+i, base+j, resolved});
+    });
+  }
+  // Text without a fragment yet (links, typing, replacements) resolves
+  // the same logical style before any document mutation. Adjacent hits
+  // can reuse this plan without another query to the preference store.
+  template<class Emit>
+  static void resolveInput(const QString &text, const QTextCharFormat &style,
+                           const ScriptFonts &defaults, Emit emitRun) {
+    // QTextDocument uses signed positions and counts a final separator.
+    if (text.size() >= (std::numeric_limits<int>::max)()) return;
+    if (text.isEmpty() || !Markdown::supportsScriptFont(style) ||
+        (!FontMeta::usesFallback(style) && !FontMeta::hasQueue(style))) {
+      emitRun(0,int(text.size()),style);
+      return;
+    }
+    const auto fonts = defaults.forFormat(style);
+    scriptRuns(text,0,text.size(),[&](int first,int stop,bool western) {
+      auto resolved = style;
+      fonts.apply(resolved,western);
+      emitRun(first,stop,resolved);
+    });
+  }
+  static void insertProse(QTextCursor &cursor, const QString &text, const QTextCharFormat &style) {
+    if (!cursor.document()) return;
+    const auto defaults = ScriptFonts::defaults(cursor.document()->defaultFont());
+    resolveInput(text,style,defaults,[&](int first,int stop,const QTextCharFormat &format) {
+      cursor.insertText(text.mid(first,stop-first),format);
+      // At a paragraph start charFormat() may describe the unedited
+      // suffix. The separator owns the block character format.
+      Q_ASSERT(stop==first || (cursor.atBlockStart() ? cursor.blockCharFormat()
+                                                    : cursor.charFormat())==format);
     });
   }
   void changeSelection(const std::function<void(QTextCharFormat &)> &update) {
@@ -1007,6 +1052,7 @@ public:
   }
   template<class Visit>
   static void scriptRuns(const QString &text, int start, int end, Visit visit) {
+    if (start < 0 || start >= end || end > text.size()) return;
     auto classify = [&](int at, int *width) {
       uint cp = text.at(at).unicode();
       int count = 1;
@@ -1049,6 +1095,7 @@ public:
   }
   static void stripLayout(const QTextCursor &range) {
     auto *doc = range.document();
+    const auto fonts = ScriptFonts::defaults(doc->defaultFont());
     QList<Markdown::FormatChange> changes;
     auto clear = [&](int start, int end) {
       for (auto b = doc->findBlock(start); b.isValid() && b.position() < end; b = b.next()) {
@@ -1081,8 +1128,7 @@ public:
           if (FormulaMeta::isFormula(f))
             FormulaMeta::setBaseFontSize(f, doc->defaultFont().pointSizeF() *
                                          guidanceHeadingScale(b.blockFormat().headingLevel()), 1, true);
-          if (f != frag.charFormat())
-            changes.append({from, to, f});
+          appendTextFormats(changes,fonts,frag,from,to,f);
         }
       }
     };

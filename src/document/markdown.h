@@ -172,6 +172,9 @@ constexpr int SourceLine = QTextFormat::UserProperty + 784;
 // property. A separate opener always starts a different range, even when
 // the marker and language are identical. Never serialize the token.
 constexpr int FenceOwner = QTextFormat::UserProperty + 156;
+// Only locally created, not-yet-serialized groups have a proposed
+// opener. Imported code takes its width from the validated source pair.
+constexpr int NewFence = QTextFormat::UserProperty + 157;
 constexpr int Anchors = QTextFormat::UserProperty + 119;
 constexpr int ChineseIndent = QTextFormat::UserProperty + 92;
 // Serialize one LF instead of a blank line. Both use normal paragraph spacing.

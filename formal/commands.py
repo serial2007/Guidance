@@ -8,12 +8,14 @@ if __package__:
     from .frames import methods, init, expect, early, returned, arrow
     from .resident import source_notification
     from .automatic import triggers
+    from .draft import editor as draft_editor
     from .ime import trigger as ime_trigger
     from .viewport import expr, strip, checked, walk, lower, unique
 else:
     from frames import methods, init, expect, early, returned, arrow
     from resident import source_notification
     from automatic import triggers
+    from draft import editor as draft_editor
     from ime import trigger as ime_trigger
     from viewport import expr, strip, checked, walk, lower, unique
 
@@ -40,7 +42,7 @@ def source_slice(stmts):
     checked(list(map(expr,[begin,doc,source,extent])) ==
             ["begin","this.committed","command",("next.size",)] and strip(raw)["kind"]=="CXXNullPtrLiteralExpr",
             "exclusive source coordinates")
-    returned(commit, ("&&",("edit.stage","next"),((("move","edit"),"commit"),("defaultValue","QString"))))
+    returned(commit, ("&&",("edit.stage","next"),((("move","edit"),"commit"),("move","rich"))))
     return """Definition publishSlice limit (s:Text) (first stop:Argument) value :=
   match first,stop with
   | Offset p,Offset z=>
@@ -68,7 +70,7 @@ def publish_language(stmts):
                               "start",("-","end","start")))
     expect(init(field,"field"), ("read","info"))
     returned(apply, ("this.publishSlice",("+","start","field.first"),("+","start","field.end"),
-                     ("field.spelling","label")))
+                     ("field.spelling","label"),"default"))
     return f"""Definition ownerSource (dirty plain link bound same:bool) := negb {fresh}.
 Definition ownerLine (found fenced begins negative outside:bool) := negb {bad}.
 Definition headerCall limit s start info label :=
@@ -120,7 +122,7 @@ Definition observed (editor liveDoc attached sameVersion loading sourceMode lock
 Definition canApply (confirmed unchanged afterChoice afterFlush:bool) := andb (negb {skip}) afterFlush."""
 
 
-def code_rows(write):
+def code_rows(write, spell):
     """Verify the production paths that compute the two width folds."""
     if __package__:
         from .viewport import editor_declaration
@@ -158,38 +160,88 @@ def code_rows(write):
     expect(grow, ("=","width",("delimiter.enclosingWidth",("<",fence,"0"),"width")))
     expect(stop["inner"][0], ("operator==","row","last"))
     checked(stop["inner"][1]["kind"]=="BreakStmt","last owned row")
-    expect(init(write[11],"from"), ("+",(arrow("owner","raw"),"first"),
-                                   ("-","g.before",(arrow("owner","body"),"first"))))
-    expect(init(write[12],"value"), ("captureUnits",("first.document",),"g.start","g.length"))
-    checked(list(map(expr,write[15]["inner"]))==[
-        ("supplyLF",arrow("owner","implicit"),("!",("value.isEmpty",))),
+    returned(write[11],("this.spellVerbatim","g",("operator*","owner"),
+             ("captureUnits",("first.document",),"g.start","g.length"),
+             "width","trailing","leavesFence","closers"))
+    expect(init(spell[0],"from"), ("+","owner.raw.first",("-","g.before","owner.body.first")))
+    checked(list(map(expr,spell[3]["inner"]))==[
+        ("supplyLF","owner.implicit",("!",("value.isEmpty",))),
         ("operator+=","value","10")],"empty fence supplies one LF")
-    cond, report = write[-2]["inner"]
+    fence = "owner.fence"
+    cond, report = spell[-2]["inner"]
     expect(cond, (">","width",("qAbs",fence)))
     checked(list(map(expr,report["inner"]))==[
-            ("=","written.openingEnd",arrow("owner","openingEnd")),
-            ("=","written.closingEnd",arrow("owner","closingEnd")),
+            ("=","written.openingEnd","owner.openingEnd"),
+            ("=","written.closingEnd","owner.closingEnd"),
             ("=","written.requiredWidth",("construct","int","width")),
             ("closers.include",("fields",("if",("<",fence,"0"),("-",("construct","int","width")),
                                          ("construct","int","width")),True))], "both fence ends")
 
 
+def paragraph(m):
+    source = methods("editor/formatting.h","Formatting",{"paragraphRange":1})["paragraphRange"]
+    guard, left, right, start, stop, result = source
+    checked(early(guard,("defaultValue","QTextCursor")) ==
+            ("||",("c.isNull",),("c.hasComplexSelection",)), "single range only")
+    block = (("c.document",),"findBlock")
+    expect(init(left,"first"), (block,("c.selectionStart",)))
+    expect(init(right,"last"), (block,("qMax",("c.selectionStart",),("-",("c.selectionEnd",),"1"))))
+    expect(init(start,"range"), "first")
+    expect(stop, ("range.setPosition",("-",("+",("last.position",),("last.length",)),"1"),"KeepAnchor"))
+    returned(result, "range")
+    for name, index, change in (("blockStyle",6,("this.changeBlockStyle","c","code","lang","input")),
+                                ("heading",3,("this.changeHeading","c","level"))):
+        issue, begin, mutate, end = m[name][index:index+4]
+        expect(init(issue,"intent"), ("this.page.inputRange.bind", ("paragraphRange","c"),"default"))
+        expect(begin, ("c.beginEditBlock",))
+        expect(mutate, change)
+        expect(end, ("c.endEditBlock",))
+    a,z = m["changeBlockStyle"][1]["inner"]
+    expect(a["inner"][0], ("c.selectionStart",))
+    expect(z["inner"][0], ("qMax","start",("-",("c.selectionEnd",),"1")))
+    return """Definition paragraphStop first lastWidth := first+lastWidth-1.
+Definition lastSelected first stop := Nat.max first (stop-1)."""
+
+
+def terminal(m):
+    gate, note = m["describeBodyInput"][5]["inner"]
+    expect(gate, ("&&",("gap.operator bool",),("emptyOwner",(">=",("this.bodyOwners.terminal",),"0"),
+           ("base.text.size",),arrow("gap","before"),arrow("gap","start"),arrow("gap","removed"))))
+    expect(note, ("base.runs.noteTerminal",("operator*","gap")))
+    method = m["publishTerminal"]
+    expect(init(method[1],"point"), ("this.bodyOwners.terminal",))
+    expect(init(method[-3],"candidate"), ((("construct","QString","this.markdown"),"insert"),"point","added"))
+    checked(early(method[-2],False)==("!",("this.rendersAsEdited","candidate","exported")),
+            "only a stable equivalent spelling can supply the value")
+    ret, = method[-1]["inner"]
+    op, lo, hi, value, rich = expr(ret)
+    checked(method[-1]["kind"]=="ReturnStmt" and (op,value,rich)==("this.publishSlice","added","rich"),
+            "publish exactly the new markup at the issued point")
+    lower = {"point":"point"}
+    return f"""Definition insertAt limit s point value :=
+  publishSlice limit s (Offset {lower[lo]}) (Offset {lower[hi]}) value."""
+
+
 def extract_commands():
-    m = methods("editor/editor.h", "Editor", {"Editor":0,"publishSlice":3,"publishLanguage":2,"codeActions":0,
-                                             "writeVerbatim":3,"recordedSpelling":5,
+    m = methods("editor/editor.h", "Editor", {"Editor":0,"publishSlice":4,"publishLanguage":2,"codeActions":0,
+                                             "publishTerminal":3,
+                                             "blockStyle":2,"heading":1,"changeBlockStyle":4,
+                                             "writeVerbatim":3,"spellVerbatim":7,"recordedSpelling":5,
                                              "pasteSourceRows":1,"prepareFenceProjection":4,
                                              "typeDelimiter":1,"typeBlockPrefix":1,"typeEmphasis":2,
                                              "typeTask":1,"insertRule":1,"inputRun":2,"commitMarkup":2,
                                              "buildMarkdownCursorMap":4,"wirePageDocument":1,
+                                             "finishFormula":4,"canInsertFormula":1,"setReadOnly":2,
                                              "noteFenceDependency":2,"describeBodyInput":1,"sourceBoundary":3,
                                              "installFenceProjection":3,"reconcileFences":0})
-    m.update(methods("editor/editor.h","Editor::PendingDelimiter",{"matches":1}))
+    m.update(methods("editor/editor.h","Editor::PendingDelimiter",{"matches":2}))
     source_notification(m["Editor"])
     ime_trigger(m)
-    code_rows(m["writeVerbatim"])
+    draft_editor(m)
+    code_rows(m["writeVerbatim"],m["spellVerbatim"])
     return "\n".join(["From Corelib Require Import Lists.ListDef.",
                       "Require Import EditRender Kernel StringEditor Native KeptRuns FenceProgram.",
-                      source_slice(m["publishSlice"]),publish_language(m["publishLanguage"]),
+                      source_slice(m["publishSlice"]),paragraph(m),terminal(m),publish_language(m["publishLanguage"]),
                       dialog(m["codeActions"]),final_writes(m["recordedSpelling"]),
                       fence_scope(m), projection(m), triggers(m), ""])
 def final_writes(b):
@@ -277,7 +329,7 @@ def fence_scope(m):
     expect(expand, ("joined.prepend",((("construct","QStringView","this.markdown"),"sliced"),
             read("owner"),("-",read("a"),read("owner")))))
     expect(init(p[22],"change"), ("this.prepareFenceProjection","first","last",stop,"joined"))
-    checked(early(p[27],False)==("!",("this.publishSlice","from","to","payload")),
+    checked(early(p[27],False)==("!",("this.publishSlice","from","to","payload","default")),
             "analysis bounds cannot expand source permissions")
     expect(p[28], ("this.installFenceProjection",("operator*","change"),("fields","caret","caret"),("&","previous")))
     extension = m["prepareFenceProjection"][2]["inner"][-1]["inner"]
@@ -286,7 +338,7 @@ def fence_scope(m):
     expect(extension[7], ("=","sourceEnd",arrow("edge","sourceEnd")))
     expect(init(m["noteFenceDependency"][0],"first"),
            ("this.blockSummary.affectedOpener","witness","closers"))
-    issue, note = m["describeBodyInput"][8:10]
+    issue, note = m["describeBodyInput"][9:11]
     expect(init(issue,"writing"), ("if", ("&&",("verbatim","first"),("!","grid")),
             ("this.writeVerbatim",("operator*","gap"),"first","closers"),("rect",)))
     expect(note["inner"][1], ("this.noteFenceDependency","first","closers"))

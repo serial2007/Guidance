@@ -466,9 +466,11 @@ OriginRuns::Tree OriginRuns::splice(Tree t, int pos, int removed, int added, con
   return join(join(left, middle), right);
 }
 void OriginRuns::replace(int pos, int removed, int added) {
+  editedEnd = false;
   root = splice(root, pos, removed, added, {});
 }
 void OriginRuns::replace(int pos, int removed, QString inserted) {
+  editedEnd = false;
   const int size = int(inserted.size());
   root = splice(root, pos, removed, size, ownedText(std::move(inserted)));
 }
@@ -482,7 +484,9 @@ bool OriginRuns::read(Tree t, int &at, int end, QString &out, const QString *bas
       if (at < r.start || (!basis && r.retained())) return false;
       const int past = qMin(end, r.end());
       const auto &buffer = r.retained() ? *basis : r.buffer;
-      out += QStringView(buffer).sliced(r.offset()+at-r.start, past-at);
+      const auto offset = qint64(r.offset())+(at-r.start);
+      if (offset<0 || offset>buffer.size() || past-at>buffer.size()-offset) return false;
+      out += QStringView(buffer).sliced(offset, past-at);
       at = past;
     }
   }
@@ -494,6 +498,13 @@ std::optional<QString> OriginRuns::text(int first, int length) const {
   const int end = first+length;
   if (!read(root, first, end, result, nullptr) || first != end) return {};
   return result;
+}
+std::optional<QString> OriginRuns::materialize(const QString &basis, int first, int length) const {
+  if (first<0 || length<0 || first>covered() || length>covered()-first) return {};
+  QString value;
+  const int end=first+length;
+  if (!read(root,first,end,value,&basis) || first!=end) return {};
+  return value;
 }
 int OriginRuns::covered() const { return root.node ? root.node->units : 0; }
 bool OriginRuns::isEmpty() const { return !root.node || !root.node->originals; }
@@ -578,7 +589,7 @@ std::shared_ptr<const OriginRuns::Writeback> OriginRuns::annotationAt(int pos) c
 }
 bool OriginRuns::annotate(int position, int original, Writeback writing) {
   const auto owner = lookup(root, position);
-  if (!owner || !owner->retained() || owner->original+position-owner->start != original ||
+  if (!owner || !owner->retained() || owner->original+(position-owner->start) != original ||
       writing.units || writing.consumed || writing.body != original || writing.first < 0 ||
       writing.last < writing.first || !writing.source.isValidUtf16()) return false;
   auto unit = *owner;
@@ -621,7 +632,9 @@ bool PieceText::boundary(int at) const {
   auto unit = [&](int i) -> QChar {
     const auto r = OriginRuns::lookup(pieces.root, i);
     Q_ASSERT(r);
-    return (r->retained() ? basis.get() : r->buffer).at(r->offset() + i-r->start);
+    // Both absolute offsets can approach INT_MAX. Only their local
+    // difference fits in the remaining extent of the backing string.
+    return (r->retained() ? basis.get() : r->buffer).at(r->offset() + (i-r->start));
   };
   const auto a = unit(at-1);
   if (a.isHighSurrogate()) return !unit(at).isLowSurrogate();
@@ -679,7 +692,7 @@ bool PieceText::sharesLeafWith(int at, const PieceText &other, int there) const 
 void Origins::replace(int pos, int removed, int added) { runs.replace(pos, removed, added); }
 int Origins::original(int pos) const {
   const auto r = runs.containing(pos);
-  return r.length ? r.original + pos - r.start : -1;
+  return r.length ? r.original + (pos - r.start) : -1;
 }
 bool Origins::intact() const { return runs.intact(text.size()); }
 
@@ -943,6 +956,11 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
   int listDepth = -1;
   int table = 0;
   int blankRun = 0, lastFrame = -2;
+  // A row of ASCII padding has no Markdown glyph. Count its boundary
+  // everywhere, including at EOF. Tabs and code payloads are literal.
+  auto blank = [](QStringView row) {
+    return std::all_of(row.begin(), row.end(), [](QChar c) { return c == u' '; });
+  };
   for (int i = 0; i < lines.size(); ++i) {
     auto line = lines[i];
     const auto trimmed = line.trimmed();
@@ -953,7 +971,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
     // list, a quote or a fenced block. Never inspect literal code rows.
     if (!lineBreak.isEmpty() && parsed.kind != InlineContext::Payload &&
         parsed.kind != InlineContext::Close) {
-      if (line.isEmpty()) {
+      if (blank(line)) {
         ++blankRun;
         output << line;
         continue;
@@ -1207,7 +1225,7 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
   // An open fence owns its whole payload, including any trailing LFs.
   if (terminalFeeds && !context.delimiter()) {
     int end = last;
-    while (end > 0 && lines[end].isEmpty()) --end;
+    while (end > 0 && blank(lines[end])) --end;
     *terminalFeeds = last - end;
   }
   return tables ? QString() : output.join('\n');

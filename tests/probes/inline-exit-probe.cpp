@@ -277,6 +277,38 @@ int run(int argc, char **argv) {
   shaded(true,true);
   trigger("代码块底纹");
   shaded(true,false);
+  // Resolve scripts before applying a conversion. Looking only at
+  // FontFixedPitch misses an entire row rendered in the first family.
+  preferences().setValue("fontQueue", QStringList{"DejaVu Serif"});
+  preferences().setValue("englishFontOverride", QString("DejaVu Sans"));
+  auto resolved = [&] {
+    for (const auto &part : QStringList{"中","western","文","abc"}) {
+      auto text = page->document()->find(part);
+      const auto fmt = text.charFormat();
+      const auto expected = Formatting::isWesternCharacter(part.front()) ? "DejaVu Sans" : "DejaVu Serif";
+      if (!text.hasSelection() || fmt.fontFixedPitch() || !FontMeta::inheritedFamily(fmt) ||
+          fmt.fontFamilies().toStringList().value(0)!=expected) {
+        qWarning()<<part<<expected<<fmt.fontFamilies()<<fmt.fontFixedPitch()<<page->toPlainText();
+        check(false,"missing inherited script font after conversion");
+      }
+    }
+  };
+  for (bool block : {true,false}) {
+    const QString raw = block ? "```cpp\n中western\n文abc\n```" : "`中western文abc`";
+    load(raw);
+    page->moveCursor(QTextCursor::NextCharacter);
+    trigger(block ? "代码块" : "转为正文");
+    resolved();
+    page->undoWithCursor();
+    check(block ? Markdown::code(page->document()->begin())
+                : !Formatting::inlineCodeRanges(page->document()->begin()).isEmpty(), "undo code conversion");
+    page->redoWithCursor();
+    resolved();
+    const auto saved = ed->currentMarkdown();
+    check(!saved.contains("font-family"),"inherited script fonts became authored CSS");
+    load(saved);
+    resolved();
+  }
   return 0;
 }
 } // namespace inline_exit_probe

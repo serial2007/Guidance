@@ -12,6 +12,11 @@ class BodyOwners final {
   SourceFormat::BlockSources index;
   QHash<int, int> frames, items;
   QVector<int> frameEdges;
+  int terminalPoint = -1;
+  // The native reader preserves the character but discards its count.
+  // Bind the *paired source* width to the existing code group. A
+  // subsequent paragraph split retains the group, not its old rank.
+  QMap<quint64,int> pairedMarkers;
 public:
   struct Slice { int first, last; };
   struct Line {
@@ -111,10 +116,13 @@ private:
     while (at < body.size() && body[at]==u'\n' && !Markdown::code(document->findBlock(at))) ++at;
     auto block = document->findBlock(at);
     if (!Markdown::code(block) || block.position()!=at) return false;
+    const auto group = block.blockFormat().property(BlockMeta::FenceOwner).toULongLong();
     const auto checkpoint = lines.size();
     const int header = int(raw.lastIndexOf(u'\n',x-2))+1;
     const auto edgeStart=edges.size();
-    if (RawCode::FenceBoundary::read(raw.sliced(header,x-1-header)).bare)
+    const auto opening = RawCode::FenceBoundary::read(raw.sliced(header,x-1-header));
+    if (opening.marker!=marker) return false;
+    if (opening.bare)
       edges.append({{x-1,0,0},marker});
     int openingEnd=header;
     while (openingEnd<x-1 && raw[openingEnd]==u' ') ++openingEnd;
@@ -144,6 +152,7 @@ private:
         }
         x = end+1;
         y = at;
+        if (group) pairedMarkers.insert(group,opening.marker);
         return true;
       }
       if (!Markdown::code(block) || block.position()!=at ||
@@ -219,6 +228,12 @@ private:
     if (next(body, y)) rollback();
   }
 public:
+  int terminal() const { return terminalPoint; }
+  int opening(const QTextBlock &block) const {
+    const auto format = block.blockFormat();
+    const auto group = format.property(BlockMeta::FenceOwner).toULongLong();
+    return pairedMarkers.value(group,format.intProperty(BlockMeta::NewFence));
+  }
   std::optional<Closure> nextClosure(int after,int marker) const {
     if (marker)
       if (const auto *edge=nextEdge(0,int(edges.size()),after,marker)) return edge->scope;
@@ -231,7 +246,18 @@ public:
     return *it;
   }
   void bind(const QString &source, QTextDocument *doc, const BlockSummary &blocks, QStringView body) {
+    // Bind before any command runs. Padding can occupy physical space
+    // past the final empty caret. It belongs to the original spelling.
+    terminalPoint = -1;
+    const auto last = doc->lastBlock();
+    if (last.length()==1 && Markdown::bodyLine(last) && !Markdown::sourceLine(last)) {
+      int at = int(source.size());
+      while (at && source[at-1]==u' ') --at;
+      if (!at || source[at-1]==u'\n') terminalPoint = at;
+      else if (!body.isEmpty()) terminalPoint = int(source.size());
+    }
     frames.clear();
+    pairedMarkers.clear();
     frameEdges.clear();
     items.clear();
     index = {};

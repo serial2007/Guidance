@@ -164,7 +164,7 @@ def trigger(editor):
     cursor, code, spacing, loop, whole = editor["inputRun"]
     expect(init(cursor,"cursor"),destination)
     expect(init(code,"code"), ("&&",("!","math"),("||",("code",("cursor.block",)),
-          ((("this.page.currentCharFormat",),"fontFixedPitch"),))))
+          ((("this.page.inputFormat",),"fontFixedPitch"),))))
     expect(init(spacing,"inspectSpace"),("&&",("!","math"),("!","code")))
     begin, _, condition, step, body = loop["inner"]
     expect(init(begin,"i"),"0")
@@ -197,7 +197,8 @@ def trigger(editor):
     checked(early(allowed,False)==("!", ("eligible",("cursor.hasSelection",),
             ("this.page.isReadOnly",),("!",((("event.preeditString",),"isEmpty"),)),
             ("||",("event.replacementLength",),("event.replacementStart",)),
-            ("&&",("!","math"),("this.page.textOnly",)))),"preedit or selection cannot enter conversion")
+            ("&&",("!","math"),("||",("this.page.textOnly",),("this.editingFormula",))))),
+            "preedit or selection cannot enter conversion")
     check, runs = many["inner"]
     expect(check,(">",("text.size",),"1"))
     read, split = runs["inner"]

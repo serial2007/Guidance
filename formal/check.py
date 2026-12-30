@@ -19,6 +19,13 @@ if __package__:
     from .pieces import extract_pieces, extract_reload
     from .notification import extract_restriction
     from .ime import extract_ime
+    from .draft import extract_draft
+    from .delimiter import extract_delimiter
+    from .entries import extract_entries
+    from .planned import extract_planned
+    from .history_entry import extract_history_entry
+    from .source_call import extract_source_call
+    from .scriptface import extract_script_face
     from .history import extract_transfer, extract_replay
     from .rank import extract_rank
     from .prefix import extract_prefix
@@ -46,6 +53,13 @@ else:
     from pieces import extract_pieces, extract_reload
     from notification import extract_restriction
     from ime import extract_ime
+    from draft import extract_draft
+    from delimiter import extract_delimiter
+    from entries import extract_entries
+    from planned import extract_planned
+    from history_entry import extract_history_entry
+    from source_call import extract_source_call
+    from scriptface import extract_script_face
     from history import extract_transfer, extract_replay
     from rank import extract_rank
     from prefix import extract_prefix
@@ -131,6 +145,9 @@ def translate_header(path, namespace):
     ns, = [n for n in ast["inner"] if n.get("name") == namespace]
     declarations = []
     for f in ns["inner"]:
+        if f["kind"] == "StaticAssertDecl":
+            # Evaluated by the same clang -fsyntax-only invocation.
+            continue
         if f["kind"] == "TypeAliasDecl":
             require(f["name"] == "Size" and f["type"]["qualType"] == "unsigned long long", f)
             continue
@@ -176,10 +193,18 @@ def main():
         # refresh paths. Parse each header in a fresh compiler invocation.
         edit = declaration("SourceEdit::Edit", complete=True)
         generators = {
+            "NativeEntries": extract_entries,
             "Clipboard": extract_clipboard,
             "PasteProgram": lambda: translate_header(KERNEL.with_name("clipboardkernel.h"), "ClipboardKernel"),
             "MarkupProgram": lambda: translate_header(KERNEL.with_name("markupkernel.h"), "MarkupKernel"),
             "TypingProgram": lambda: translate_header(KERNEL.with_name("typingkernel.h"), "TypingKernel"),
+            "DraftProgram": lambda: translate_header(KERNEL.with_name("draftkernel.h"), "DraftKernel"),
+            "DraftMove": extract_draft,
+            "DelimiterProgram": extract_delimiter,
+            "PlanProgram": extract_planned,
+            "HistoryEntryProgram": extract_history_entry,
+            "SourceCallProgram": extract_source_call,
+            "ScriptFaceProgram": extract_script_face,
             "Native": lambda: extract_program() + extract_publication(edit),
             "ClockProgram": lambda: extract_clock(edit),
             "Kernel": lambda: extract() + extract_install(),

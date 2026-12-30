@@ -6,6 +6,7 @@ verified just because it invokes a checked function.
 """
 from pathlib import Path
 import collections
+import hashlib
 import json
 import os
 import shlex
@@ -17,7 +18,21 @@ from clang import cindex as cx
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'src'
 BUILD = ROOT / 'build'
-KERNELS = {'editkernel.h', 'renderkernel.h'}
+KERNELS = {'editkernel.h', 'renderkernel.h', 'typingkernel.h', 'markupkernel.h',
+           'clipboardkernel.h', 'delimiterkernel.h', 'draftkernel.h'}
+
+
+def source_stamp():
+    digest = hashlib.sha256()
+    digest.update(Path(__file__).read_bytes())
+    digest.update((ROOT/"CMakeLists.txt").read_bytes())
+    for path in sorted(SOURCE.rglob("*")):
+        if path.is_file() and path.suffix in {".h",".hpp",".inl",".inc",".cpp",".cc",".c"}:
+            digest.update(str(path.relative_to(ROOT)).encode())
+            digest.update(path.read_bytes())
+    digest.update(subprocess.check_output(["ninja","-t","commands","Guidance"], cwd=BUILD))
+    digest.update(subprocess.check_output(["clang++","--version"]))
+    return digest.hexdigest()
 
 
 def belongs(node):
@@ -66,6 +81,40 @@ def signature(f):
             'parameters': params}
 
 
+def calls_in(f, owner, symbol):
+    # A callback's arguments are independent of the arguments of the
+    # function registering it. Keep the old aggregate for comparison and
+    # also give each lambda its own signature and direct calls.
+    children = []
+    direct = []
+    aggregate = []
+
+    def visit(node):
+        if node.kind == cx.CursorKind.LAMBDA_EXPR and belongs(node):
+            index = len(children)
+            name = f'{owner}::callback_{index}'
+            key = f'{symbol}/lambda/{index}'
+            nested = calls_in(node, name, key)
+            args = [p for p in node.get_children() if p.kind == cx.CursorKind.PARM_DECL]
+            nested.update(name=name, symbol=key, receiver=name, definition=location(node),
+                          type=node.type.spelling,
+                          parameters=[{'name': p.spelling, 'type': p.type.spelling} for p in args])
+            children.append(nested)
+            aggregate.extend(nested['calls'])
+            return
+        if node.kind == cx.CursorKind.CALL_EXPR:
+            ref = node.referenced
+            entry = [node.location.line, identifier(ref) if ref else None]
+            direct.append(entry)
+            aggregate.append(entry)
+        for child in node.get_children():
+            visit(child)
+
+    for child in f.get_children():
+        visit(child)
+    return {'calls': aggregate, 'direct': direct, 'callbacks': children}
+
+
 def inventory():
     commands = subprocess.check_output(['ninja', '-t', 'commands', 'Guidance'], text=True)
     compiler = cx.Index.create()
@@ -85,14 +134,8 @@ def inventory():
             loc = location(f)
             if loc in records:
                 continue
-            calls = []
-            for node in f.walk_preorder():
-                if node.kind != cx.CursorKind.CALL_EXPR:
-                    continue
-                ref = node.referenced
-                target = identifier(ref) if ref else None
-                calls.append([node.location.line, target])
-            records[loc] = {'name': identifier(f), **signature(f), 'calls': calls,
+            name = identifier(f)
+            records[loc] = {'name': name, **signature(f), **calls_in(f, name, f.get_usr()),
                             'kernel': Path(f.location.file.name).name in KERNELS}
         print(path.name, len(records), flush=True)
     return records
@@ -139,7 +182,7 @@ def write_scope(records):
                 boundary.append({'caller': f['name'], 'definition': loc, 'line': line, 'callee': target})
     # Keep the conservative call graph, but give each possible overload a
     # distinct obligation. A name-level path is not a typed call witness.
-    signatures = {loc: {k: v for k, v in f.items() if k not in ('calls', 'kernel')}
+    signatures = {loc: {k: v for k, v in f.items() if k not in ('calls', 'direct', 'callbacks', 'kernel')}
                   for loc, f in records.items() if f['name'] in source}
     report = {'source': source, 'publication_boundary': boundary, 'entry_signatures': signatures}
     path = BUILD/'formal-writers.json'
@@ -151,6 +194,7 @@ def write_scope(records):
 
 if __name__ == '__main__':
     os.chdir(BUILD)
+    stamp = source_stamp()
     records = inventory()
     if not records:
         raise RuntimeError('No C++ bodies found')
@@ -161,3 +205,6 @@ if __name__ == '__main__':
     print('Direct kernel definitions:', sum(x['kernel'] for x in records.values()))
     print('All project definitions in the native target:', len(records), path)
     write_scope(records)
+    if source_stamp()!=stamp:
+        raise RuntimeError("The source changed during native entry extraction")
+    (BUILD/"formal-scope.stamp").write_text(stamp+" "+hashlib.sha256(path.read_bytes()).hexdigest())

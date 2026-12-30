@@ -144,6 +144,9 @@ private:
     Piece piece(int index) const;
   };
   Tree root;
+  // A zero-width structural input has no leaf to annotate. This point
+  // travels with the same immutable history endpoint as the run tree.
+  bool editedEnd = false;
   static Tree leaf(QVector<Piece> entries);
   static Tree branch(QVector<Tree> children);
   static Tree build(const Run *runs, qsizetype size);
@@ -169,10 +172,15 @@ public:
   OriginRuns(std::initializer_list<Run> values) : root(build(values.begin(), values.size())) {}
   OriginRuns(const QList<Run> &values) : root(build(values.constData(), values.size())) {}
   bool isEmpty() const;
-  void clear() { root = {}; }
+  void clear() { root = {}; editedEnd = false; }
+  void noteTerminal(const Gap &gap) {
+    editedEnd = gap.revision.lock()==root.node && gap.start+gap.length==covered();
+  }
+  bool terminalEdited() const { return editedEnd; }
   void replace(int pos, int removed, int added);
   void replace(int pos, int removed, QString inserted);
   std::optional<QString> text(int first, int length) const;
+  std::optional<QString> materialize(const QString &basis, int first, int length) const;
   int covered() const;
   std::optional<Gap> gapAt(int at, int originalLength) const;
   [[nodiscard]] bool describe(Gap gap, int originalLength, Writeback writing);

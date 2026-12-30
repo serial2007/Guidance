@@ -5,10 +5,10 @@ effect of a font/style on Qt glyphs are independent of these text cuts.
 """
 if __package__:
     from .viewport import editor_declaration, walk, unique, strip, expr, checked
-    from .frames import expect, init, returned, early, arrow
+    from .frames import expect, init, returned, early, arrow, methods
 else:
     from viewport import editor_declaration, walk, unique, strip, expr, checked
-    from frames import expect, init, returned, early, arrow
+    from frames import expect, init, returned, early, arrow, methods
 
 
 def escape_pair(m):
@@ -41,36 +41,72 @@ def escape_pair(m):
     checked(resume["kind"] == "ContinueStmt", "quoted punctuation reached a second parser")
 
 
+def token(n):
+    """Decode only the ASCII constants used by the staged key recognizer."""
+    n = strip(n)
+    if n["kind"] == "StringLiteral":
+        return ("string", n["value"])
+    if n["kind"] == "ConditionalOperator":
+        return ("if", *map(token, n["inner"]))
+    if n["kind"] == "UnaryOperator":
+        return (n["opcode"],token(n["inner"][0]))
+    if n["kind"] == "BinaryOperator":
+        return (n["opcode"],*map(token,n["inner"]))
+    if n["kind"] in ("CXXOperatorCallExpr","CXXMemberCallExpr"):
+        return tuple(map(token, n["inner"]))
+    return expr(n)
+
+
 def pending(m):
-    column, result = m["matches"]
+    column, owner, attach, spent, result = m["matches"]
+    group = lambda name: (((((name+".blockFormat",), "property"), "FenceOwner"), "toULongLong"), "default")
+    checked(early(owner,False)==("!=","this.group",group("cursor")), "pending group")
     expect(init(column,"column"), ("cursor.positionInBlock",))
-    text = ((("cursor.block",), "text"),)
-    returned(result, ("consecutive", ("cursor.position",), "this.end", ("this.text.size",), "column",
-                      ("&&", ("this.document.operator bool",), ("operator==", "this.document", ("cursor.document",))),
-                      ("!", ("cursor.hasSelection",)), ((((text,"left"), "column"), "endsWith"),
-                      "this.text", "default")))
+    expect(init(attach,"attached"),("&&",("this.document.operator bool",),
+                                  ("operator==","this.document",("cursor.document",))))
+    checked(early(spent,("&&",("&&",("&&","tick","attached"),("!",("cursor.hasSelection",))),
+           ("==",("cursor.position",),"this.end")))==("!","this.width"),"finished command")
+    returned(result, ("consecutive",("cursor.position",),"this.end","this.width","column","attached",
+             ("!",("cursor.hasSelection",)),("&&",("&&","attached",(">","this.end","0")),
+             ("operator==",(arrow("this.document","characterAt"),("-","this.end","1")),
+              ("if","this.money","36","96")))))
     body = m["typeDelimiter"]
     source, cancel = body[0]["inner"]
-    expect(source, ("this.page.textOnly",))
+    expect(source, ("||", ("this.page.textOnly",), ("this.editingFormula",)))
     clear, skip = cancel["inner"]
     expect(clear, ("this.delimiter.reset",))
     returned(skip, False)
     test, reject = body[1]["inner"]
     ptr = "this.delimiter"
-    expect(test, ("&&", (ptr+".operator bool",),
-                  ("!", (arrow(ptr,"matches"), ("this.page.textCursor",)))))
+    live=(ptr+".operator bool",)
+    checked(token(test)==("&&",live,("!",(arrow(ptr,"matches"),("this.page.textCursor",),
+            ("operator==","text",("string",'u"`"'))))),"one continuing tick")
     expect(reject, ("this.delimiter.reset",))
-    for i, var, field in ((11,"pending","text"),(12,"original","history")):
-        cond = expr(init(body[i],var))
-        checked(cond[:3] == ("if", (ptr+".operator bool",), ("move", arrow(ptr,field))),
-                "marker and history must come from the same token")
-    expect(body[13], ("this.delimiter.reset",))
-    start, erase, move, restore = init(body[14],"consume")["inner"][-1]["inner"]
-    expect(start, ("c.setPosition", ("-", ("c.position",), ("pending.size",)), "KeepAnchor"))
-    expect(erase, ("c.removeSelectedText",))
+    expect(init(body[10],"column"),("c.positionInBlock",))
+    expect(init(body[11],"pending"),("if",live,arrow(ptr,"width"),"0"))
+    expect(init(body[12],"money"),("&&",live,arrow(ptr,"money")))
+    expect(init(body[13],"spent"),("&&",live,("!","pending")))
+    saved=expr(init(body[14],"original"))
+    checked(saved[:3]==("if",live,("move",arrow(ptr,"history"))),"same marker and history")
+    expect(body[15], ("this.delimiter.reset",))
+    start, erase, move, restore = init(body[16],"consume")["inner"][-1]["inner"]
+    expect(start, ("c.setPosition", ("-", ("c.position",), "pending"), "KeepAnchor"))
+    def via_input(node, text, projection):
+        method, target, value, render = strip(node)["inner"]
+        expect(method, "this.page.history.applyText")
+        expect(target,"c")
+        expect(value,text)
+        callback = unique(x for x in walk(render) if x["kind"]=="LambdaExpr")
+        paint, = callback["inner"][-1]["inner"]
+        expect(paint,projection)
+    via_input(erase, ("defaultValue","const QString"), ("c.removeSelectedText",))
     expect(move, ("this.page.setTextCursor","c"))
     expect(restore, ("this.page.history.resumeInput","this.page",("move","original")))
-    name, block, cell, end, final = strip(init(body[18],"edge"))["inner"]
+    expect(init(body[9],"input"), ("this.page.inputFormat",))
+    checked(token(init(body[17],"tick"))==("operator==","text",("string",'"`"')) and
+            token(init(body[18],"dollar"))==("operator==","text",("string",'"$"')), "typed units")
+    expect(body[19]["inner"][0], ("&&", ("input.fontFixedPitch",), ("!", "block")))
+    name, block, cell, end, final = strip(init(body[20],"edge"))["inner"]
     expect(name, "fenceAtCaret")
     expect(block, "block")
     checked(strip(cell).get("opcode")=="!=" and strip(cell["inner"][1])["kind"]=="CXXNullPtrLiteralExpr",
@@ -78,14 +114,62 @@ def pending(m):
     expect(cell["inner"][0], ("c.currentTable",))
     expect(end, ("c.atBlockEnd",))
     expect(final, ("||",("!","block"),("!",("sameCodeBlock", ("c.block",), ((("c.block",),"next"),)))))
-    fence = body[26]["inner"][1]["inner"]
-    checked(early(fence[0], False)==("!","edge"), "do not jump past surviving text")
-    expect(fence[-3], ("operator()","consume"))
-    gate, leave, enter = fence[-2]["inner"]
+    expect(init(body[22],"stage"), ("if","money","Money",("if",("==","pending","1"),"Single",
+            ("if",(">=","pending","2"),"Double","Idle"))))
+    expect(init(body[23],"key"), ("if","tick","Backtick",("if","dollar","Dollar","TextKey")))
+    expect(init(body[24],"opening"), ("if","block",("this.bodyOwners.opening",("c.block",)),"0"))
+    checked(early(body[25],False)==("&&","block",("<","opening","3")), "only positive tick openers")
+    expect(init(body[26],"slash"),"column")
+    scan, step = body[27]["inner"]
+    char = ((("c.document",),"characterAt"),("-",("+",((("c.block",),"position"),),"slash"),"1"))
+    expect(scan, ("&&", ("&&","slash",("operator==", char,"92")),
+                  ("||","block",("!",("literalMarkup",("c.block",),("-","slash","1"))))))
+    expect(step, ("--","slash"))
+    expect(init(body[28],"requested"), ("decide","stage","key","block","edge",
+           ("&&",("!","block"),("special","input")), ("%",("-","column","slash"),"2"),
+           ("&&",("==","stage","Money"),("this.canInsertFormula","c"))))
+    mark=("construct","RawCode::FenceBoundary",("fields",("+","pending","1"),True))
+    expect(init(body[29],"action"), ("authorize","requested","block",
+           ("&&",("&&","block",("==","requested","Fence")),((mark,"closes"),"opening"))))
+    for n, action in enumerate(("Literal","Inline","Math","Fence"), 30):
+        expect(body[n]["inner"][0], ("==","action",action))
+    returned(body[30]["inner"][1],False)
+    inline = body[31]["inner"][1]["inner"]
+    expect(inline[1], ("operator()","consume"))
+    expect(inline[6], ("c.insertText","text","format"))
+    returned(inline[-1], True)
+    consume, fmt, launch, exit_ = body[32]["inner"][1]["inner"]
+    expect(consume, ("operator()","consume"))
+    expect(fmt, ("this.page.setCurrentCharFormat","input"))
+    call, cursor, create, display, source, select, end = strip(launch)["inner"]
+    checked(tuple(map(expr, (call,cursor,create,display,select,end)))==
+            ("this.formulaPanel.open","c",True,"dollar",False,True), "formula target")
+    test, empty, text = strip(source)["inner"]
+    expect(test, "dollar")
+    expect(text, "text")
+    checked([s["value"] for s in walk(empty) if s["kind"]=="StringLiteral"]==['u""'], "display draft")
+    returned(exit_, True)
+    fence = body[33]["inner"][1]["inner"]
+    expect(fence[-5], ("operator()","consume"))
+    gate, leave, enter = fence[-4]["inner"]
     expect(gate,"block")
     expect(enter, ("this.blockStyle", True,"default"))
     expect(leave, ("this.exitCode", ("&&", ("c.atBlockStart",),
                   ("sameCodeBlock", ("c.block",), ((("c.block",),"previous"),)))))
+    expect(init(fence[-3],"at"),("this.page.textCursor",))
+    expect(fence[-2],("operator=",ptr,("construct","PendingDelimiter",("fields",
+           ("at.document",),("at.position",),"0",False,saved[3][-1],group("at")))))
+    returned(fence[-1], True)
+    guard, suspend = body[34]["inner"]
+    expect(guard, ("&&",("!","spent"),("==","action","Begin")))
+    expect(suspend, ("operator=","original",("this.page.history.suspend",)))
+    guard, write = body[35]["inner"]
+    expect(guard,("!",("this.page.insertTextWithScriptFonts","text")))
+    via_input(write["inner"][0], "text", ("c.insertText","text","input"))
+    expect(body[36], ("operator=",ptr,("construct","PendingDelimiter",("fields",
+            ("this.page.document",),((("this.page.textCursor",),"position"),),
+            ("if","spent","0",("if",("==","action","Extend"),("+","pending","1"),"1")),
+            "dollar",("move","original"),group("c")))))
     wiring = m["wirePageDocument"]
     expect(wiring[1], ("this.delimiter.reset",))
     callback = unique(strip(n) for n in strip(wiring[5])["inner"] if strip(n)["kind"]=="LambdaExpr")
@@ -94,12 +178,42 @@ def pending(m):
     expect(action["inner"][0], ("this.delimiter.reset",))
 
 
+def code_owners():
+    owners = methods("editor/bodyowners.h", "Logical::BodyOwners",
+                     {"bind":4, "opening":1, "bindFence":6})
+    expect(owners["bind"][4], ("this.pairedMarkers.clear",))
+    fmt, group, result = owners["opening"]
+    expect(init(fmt,"format"),("block.blockFormat",))
+    expect(init(group,"group"),((("format.property","FenceOwner"),"toULongLong"),"default"))
+    returned(result,("this.pairedMarkers.value","group",("format.intProperty","NewFence")))
+    bind = owners["bindFence"]
+    expect(init(bind[4],"group"),(((((("block.blockFormat",),"property"),"FenceOwner"),
+                                  "toULongLong"),"default")))
+    expect(init(bind[6],"header"),("+",("construct","int",("raw.lastIndexOf","10",("-","x","2"),"default")),"1"))
+    expect(init(bind[8],"opening"),("read",("raw.sliced","header",("-",("-","x","1"),"header"))))
+    checked(early(bind[9],False)==("!=","opening.marker","marker"), "opener changed")
+    scan = bind[14]["inner"][-1]["inner"]
+    expect(init(scan[0],"lf"),("raw.indexOf","10","pos","default"))
+    expect(init(scan[1],"end"),("if",("<","lf","0"),("construct","int",("raw.size",)),("construct","int","lf")))
+    expect(init(scan[2],"row"),("raw.sliced","pos",("-","end","pos")))
+    expect(init(scan[3],"token"),("read","row"))
+    test, accept = scan[5]["inner"]
+    expect(test, ("token.closes","marker"))
+    store, done = accept["inner"][-2:]
+    expect(store["inner"][0], "group")
+    expect(store["inner"][1], ("this.pairedMarkers.insert","group","opening.marker"))
+    returned(done,True)
+    expect(scan[-1],("=","pos",("+","end","1")))
+
+
 def triggers(m):
     escape_pair(m)
+    code_owners()
     pending(m)
     # These three paths all delete [block start, point) in one edit block.
     for name, i in (("typeBlockPrefix",13),("typeTask",8),("insertRule",4)):
-        start, select, remove = m[name][i:i+3]
+        intent, start, select, remove = m[name][i:i+4]
+        expect(init(intent,"intent"), ("this.page.inputRange.bind", ("paragraphRange","c"),"default"))
         expect(start, ("c.beginEditBlock",))
         expect(select, ("c.movePosition","StartOfBlock","KeepAnchor","default"))
         expect(remove, ("c.removeSelectedText",))

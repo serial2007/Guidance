@@ -238,6 +238,53 @@ int run(int argc, char **argv) {
         "redo retains the structure of a zero-glyph edit");
   load(emptySource);
   check(Markdown::code(page->document()->begin()), "empty code block disappeared on reopen");
+  for (const auto &outer : QStringList{"~~~", "~~~~", "````", "`````"}) {
+    for (bool ime : {false,true}) {
+      for (const auto &inside : QStringList{"","body","header\n"}) {
+        const auto header = outer+"cpp\n";
+        const auto closer = "\n"+outer;
+        load(header+inside+closer);
+        page->moveCursor(QTextCursor::End);
+        if (ime) {
+          QInputMethodEvent event;
+          event.setCommitString(ticks);
+          QApplication::sendEvent(page,&event);
+        } else QTest::keyClicks(page,ticks);
+        app.processEvents();
+        check(Markdown::code(page->textCursor().block()) && page->toPlainText()==inside+ticks,
+              "a shorter or foreign run triggered a fence exit");
+        const auto saved = ed->currentMarkdown();
+        check(saved==header+inside+ticks+closer,"typed literal ticks changed the enclosing source");
+        if (outer.startsWith('`')) {
+          QTest::keyClicks(page,outer.mid(ticks.size()));
+          check(!Markdown::code(page->textCursor().block()),"matching the full opening width did not exit");
+        }
+        load(saved);
+        check(page->toPlainText()==inside+ticks && Markdown::code(page->document()->lastBlock()),
+              "literal ticks escaped after reopening");
+      }
+    }
+  }
+  // Runs longer than the command never bounce between code and prose.
+  for (const auto &prefix : QStringList{"", "~~~txt\nX\n~~~", "```txt\nX\n```"}) {
+    load(prefix);
+    page->moveCursor(QTextCursor::End);
+    const QString sequence(96, u'`');
+    QInputMethodEvent input;
+    input.setCommitString(sequence);
+    QApplication::sendEvent(page,&input);
+    app.processEvents();
+    const auto live = page->toPlainText();
+    const auto at = page->textCursor().block();
+    const bool code = Markdown::code(at);
+    check(prefix.isEmpty() ? code && live==sequence.mid(3)
+          : prefix.front()==u'~' ? code && live=="X"+sequence
+          : !code && live=="X\n"+sequence.mid(3), "one run must issue at most one command");
+    const auto saved = ed->currentMarkdown();
+    load(saved);
+    check(page->toPlainText()==live && Markdown::code(page->document()->lastBlock())==code,
+          "repeating the delimiter changed the payload on reopen");
+  }
   for (const auto &marker : QStringList{ticks,"~~~~","`````"}) {
     // Commit the widening and leaving the block before saving either.
     // Both writes can own the very same insertion point at EOF.

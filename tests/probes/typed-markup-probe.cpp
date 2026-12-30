@@ -522,6 +522,63 @@ int run(int argc, char **argv) {
   type("\\`literal \\$5");
   check(page->toPlainText()=="`literal $5" && !ed->editingFormula() &&
         !page->currentCharFormat().fontFixedPitch(), "escaped delimiters stay literal");
+  for (bool batch : {false,true}) {
+    for (const QString &span : QStringList{"$a$","`b`","*c*"}) {
+      load("");
+      const QString keys = QStringLiteral("a\\\\")+span;
+      if (batch) commit(keys); else type(keys);
+      check(!ed->editingFormula() && Markdown::write(page->document(),true)==keys,
+            "a quoted backslash cannot quote its successor a second time");
+    }
+  }
+  load("ab");
+  page->moveCursor(QTextCursor::End);
+  type("$x");
+  ed->setReadOnly(true);
+  type("y$");
+  QTest::keyClick(input,Qt::Key_Return,Qt::ControlModifier);
+  check(ed->editingFormula() && input->isReadOnly() && input->toPlainText()=="x" &&
+        page->toPlainText()=="ab", "locked formula changed the draft or document");
+  ed->setReadOnly(false);
+  QTextCursor(page->document()).insertText("first");
+  type("$");
+  check(!ed->editingFormula() && Markdown::write(page->document(),true)=="firstab$x$",
+        "unrelated prefix edit invalidated the original draft anchor");
+  load("ab");
+  page->moveCursor(QTextCursor::End);
+  type("$$xy$");
+  auto competing = page->textCursor();
+  competing.insertText("changed");
+  commit("$");
+  check(input->toPlainText()=="xy$$" && ed->editingFormula() && page->toPlainText()=="abchanged",
+        "closing a stale display draft consumed part of the delimiter or retargeted the edit");
+  QTest::keyClick(input,Qt::Key_Escape);
+  load("abc");
+  page->moveCursor(QTextCursor::End);
+  type("$active");
+  QTest::keyClicks(page,"$lost");
+  check(page->toPlainText()=="abc$lost" && input->toPlainText()=="active",
+        "body input while a draft is open must remain literal");
+  QTest::keyClick(input,Qt::Key_Escape);
+  for (bool batch : {false,true}) {
+    for (const auto &keys : QStringList{"```", "`body`", "$y$"}) {
+      load("$x$");
+      page->moveCursor(QTextCursor::End);
+      if (batch) commit(keys); else type(keys);
+      const auto first = page->document()->begin();
+      check(first.text().startsWith(QChar::ObjectReplacementCharacter) && !ed->editingFormula(),
+            "a conversion after a formula must preserve the original object");
+      if (keys=="```")
+        check(first.length()==2 && Markdown::code(first.next()) && first.next().text().isEmpty(),
+              "the first of three backticks inherited its neighbour's image format");
+      else if (keys.startsWith('`'))
+        check(first.length()==6 && page->document()->find("body").charFormat().fontFixedPitch(),
+              "inline marker after an object was ignored");
+      else
+        check(first.length()==3 && first.text().endsWith(QChar::ObjectReplacementCharacter),
+              "adjacent typed formula did not start on the first dollar");
+    }
+  }
   load("");
   type("`a`$b$`c`");
   std::cerr << "adjacent: " << Markdown::write(page->document(), true).toStdString() << '\n';
@@ -545,6 +602,26 @@ int run(int argc, char **argv) {
   type("```bar");
   check(page->toPlainText()=="foo\nbar" && !Markdown::code(page->textCursor().block()),
         "fence on own line does not leave an empty code line");
+  // A terminal paragraph can have a caret but no character in the
+  // retained run tree. Structural changes still have a source owner.
+  for (const auto &before : QStringList{"    ","\n    ","a\n","\n\n","---","a\n\n    ","\n   \n"}) {
+    for (const auto &keys : QStringList{"```","~~~ ","## ","- ","[x] ","$$x$$"}) {
+      load(before);
+      page->moveCursor(QTextCursor::End);
+      type(keys);
+      const auto expected = Markdown::write(page->document(),true);
+      const auto visible = page->toPlainText();
+      const auto saved = ed->currentMarkdown();
+      const auto site = before.endsWith("    ") ? before.size()-4 : before.size();
+      check(saved.size()>before.size() && saved.startsWith(before.left(site)) &&
+            saved.endsWith(before.mid(site)) && !saved.contains(QChar::ObjectReplacementCharacter),
+            qPrintable(QString("lost structural input or touched original: %1 + %2 -> %3").arg(before,keys,saved)));
+      load(saved);
+      check(Markdown::write(page->document(),true)==expected && page->toPlainText()==visible,
+            qPrintable(QString("terminal command %1 in %2 reopened as %3, expected %4 (source %5)")
+              .arg(keys,before,Markdown::write(page->document(),true),expected,saved)));
+    }
+  }
   // A save is an observation, never an extra input key. Compare every
   // prefix with a fresh projection, including styled and repeated text.
   for (const auto &original : QStringList{"same\n\nsame", "**same**\n\nsame"}) {

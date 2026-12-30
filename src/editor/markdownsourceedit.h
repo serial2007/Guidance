@@ -135,6 +135,16 @@ public:
       fitVisibleText();
   }
   SourceEdit::InputRange inputRange;
+  QPointer<UndoHistory> inputHistory;
+  void applyText(const QTextCursor &range,const QString &text,const UndoHistory::ProjectText &paint) {
+    if (inputHistory) inputHistory->applyText(range,text,paint);
+    else paint();
+  }
+  void insertPlainText(const QString &text) override {
+    const auto c = textCursor();
+    const auto intent = inputRange.bind(c);
+    applyText(c,text,[&]{ ViewportControl::insertPlainText(text); });
+  }
   bool linkPage = false;
   bool singleClickLinks() const { return linkPage || !linksRequireCtrl(); }
   void cancelLinkPress() { pressedLink = {}; }
@@ -238,7 +248,7 @@ public:
     c.setPosition(b.position() + open.capturedStart());
     c.setPosition(b.position() + last + 7, QTextCursor::KeepAnchor);
     const auto intent = inputRange.bind(c);
-    c.removeSelectedText();
+    applyText(c,{},[&]{ c.removeSelectedText(); });
     setTextCursor(c);
     return true;
   }
@@ -249,7 +259,7 @@ public:
     if (!target.current()) return;
     auto c = textCursor();
     const auto intent = inputRange.bind(c);
-    c.removeSelectedText();
+    applyText(c,{},[&]{ c.removeSelectedText(); });
     setTextCursor(c);
   }
   QPoint contentOrigin() const {
@@ -269,6 +279,16 @@ public:
     return surface.caret(cursor);
   }
 protected:
+  void keyPressEvent(QKeyEvent *event) override {
+    const auto text = event->text();
+    const auto mods = event->modifiers();
+    if (isReadOnly() || overwriteMode() || text.isEmpty() || !text.front().isPrint() ||
+        (mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)))
+      return ViewportControl::keyPressEvent(event);
+    const auto c = textCursor();
+    const auto intent = inputRange.bind(c);
+    applyText(c,text,[&]{ ViewportControl::keyPressEvent(event); });
+  }
   QFont inputMethodFont(const QFont &) const override {
     return MonoMetrics::inputFont(document()->defaultFont());
   }
@@ -281,6 +301,12 @@ protected:
     const bool bind = !event->commitString().isEmpty() || plan->erased();
     const auto receipt = inputRange.bindCommit(*plan, bind);
     const auto &text = event->preeditString();
+    if (bind && !isReadOnly() && text.isEmpty() && !plan->separate()) {
+      auto range = inputCursor();
+      range.setPosition(plan->firstCut());
+      range.setPosition(plan->endCut(),QTextCursor::KeepAnchor);
+      return applyText(range,event->commitString(),[&]{ ViewportControl::inputMethodEvent(event); });
+    }
     if (text.isEmpty() || isReadOnly())
       return ViewportControl::inputMethodEvent(event);
     const auto metrics = MonoMetrics::grid(document()->defaultFont());

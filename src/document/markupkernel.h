@@ -25,4 +25,11 @@ constexpr Size reserved(bool start, bool tableBefore, bool tableAfter) {
 constexpr Size additional(Size blank, Size structural) {
   return structural <= blank ? blank - structural : 0ULL;
 }
+// A structural insertion into the final empty paragraph has no
+// text leaf. Its original and current boundaries must still agree.
+constexpr bool emptyOwner(bool eligible, Size basis, Size origin, Size start, Size removed) {
+  return eligible && basis == origin && basis == start && removed == 0ULL;
+}
+static_assert(emptyOwner(true, 2, 2, 2, 0) && !emptyOwner(true, 2, 1, 2, 0) &&
+              !emptyOwner(true, 2, 2, 2, 1));
 } // namespace MarkupKernel

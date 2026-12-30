@@ -1,4 +1,5 @@
 #pragma once
+#include "document/draftinterval.h"
 #include "editor/overlay.h"
 #include "editor/choicebox.h"
 #include "editor/writingpage.h"
@@ -7,30 +8,26 @@
 class FormulaSourceEdit : public Rendering::ViewportControl<QPlainTextEdit> {
 public:
   std::function<void(int)> zoomStep;
-  std::function<void(bool, bool)> finish;
+  std::function<bool(bool, bool, bool)> finish;
   std::function<bool()> display;
   explicit FormulaSourceEdit(QWidget *parent = nullptr)
       : ViewportControl(parent) {
     setPaperPalette(this);
   }
   bool closeDelimiter() {
-    auto c = textCursor();
-    if (c.hasSelection() || !c.atEnd())
-      return false;
+    const auto c = inputCursor();
     const auto line = c.block().text();
     const bool paired = display();
-    if (paired && !line.endsWith('$'))
-      return false;
-    const int end = line.size() - int(paired);
+    const bool tail = line.endsWith('$');
+    const int end = line.size() - int(paired && tail);
     int i = end;
     while (i > 0 && line[i - 1] == '\\')
       --i;
-    if ((end - i) % 2)
+    if (!DraftKernel::closeDraft(isReadOnly(),c.hasSelection(),c.atEnd(),paired,tail,(end-i)%2))
       return false;
-    if (paired)
-      c.deletePreviousChar();
-    finish(true, false);
-    return true;
+    // A closing token is removed from the submitted copy. A stale or
+    // locked target cannot consume text or modify the draft's undo stack.
+    return finish(true, false, paired);
   }
 
 protected:
@@ -85,17 +82,17 @@ protected:
       return;
     }
     if (key == Qt::Key_Escape) {
-      finish(false, false);
+      finish(false, false, false);
       return;
     }
     if ((key == Qt::Key_Return || key == Qt::Key_Enter) &&
         (ctrl || (!display() && mods == Qt::NoModifier))) {
-      finish(true, false);
+      finish(true, false, false);
       return;
     }
     if (!c.hasSelection() && mods == Qt::NoModifier &&
         ((key == Qt::Key_Left && c.atStart()) || (key == Qt::Key_Right && c.atEnd()))) {
-      finish(true, key == Qt::Key_Left);
+      finish(true, key == Qt::Key_Left, false);
       return;
     }
     if (!ctrl && event->text() == "$" && closeDelimiter())
@@ -137,6 +134,21 @@ class ToolbarScaleBox final : public QDoubleSpinBox {
 
 // A viewport child, deliberately outside QTextDocument's layout and history.
 class FormulaPanel : public Rendering::OverlayWidget<QFrame, Rendering::Overlay::Layer::Formula> {
+  // QTextCursor automatically follows replacement text, even when an
+  // original object has been removed. Keep the authorized old range
+  // independently. Its owner is renewed for every opening of the panel.
+  struct Draft {
+    QPointer<QTextDocument> document;
+    std::optional<DraftKernel::Interval> range;
+    int size;
+    const bool reversed, inserting;
+    bool publishing = false;
+    Draft(const QTextCursor &c, bool create)
+        : document(c.document()), range(DraftKernel::Interval{c.selectionStart(),c.selectionEnd()}),
+          size(document->characterCount()-1), reversed(c.anchor()>c.position()), inserting(create) {}
+  };
+  std::shared_ptr<Draft> active;
+  QPushButton *done = nullptr;
   WritingPage *page;
   ContextToolBar *controls;
   ZoomPercentEdit *percent = new ZoomPercentEdit;
@@ -185,8 +197,40 @@ public:
   ChoiceBox *mode = new ChoiceBox;
   QDoubleSpinBox *scale = new ToolbarScaleBox;
   QToolButton *download = new QToolButton;
-  QTextCursor target;
-  bool inserting = false;
+  using Ticket = std::shared_ptr<const Draft>;
+  Ticket ticket() const { return active; }
+  bool inserting() const { return active && active->inserting; }
+  bool publishing() const { return active && active->publishing; }
+  [[nodiscard]] auto reserve() {
+    // Check the old view before the authorized replacement increments
+    // the document revision. The new range is for view restoration only.
+    if (originalRevision != page->document()->revision()) originalY = -1;
+    return QScopedValueRollback<bool>(active->publishing,true);
+  }
+  QTextCursor target() const {
+    if (!active || !active->range || !active->document || active->document!=page->document() ||
+        active->size!=active->document->characterCount()-1) return {};
+    const auto [a,z]=*active->range;
+    QTextCursor c(active->document);
+    c.setPosition(active->reversed ? z : a);
+    c.setPosition(active->reversed ? a : z, QTextCursor::KeepAnchor);
+    return c;
+  }
+  void observe(QTextDocument *doc, int pos, int removed, int added) {
+    if (!active || !active->range || active->document!=doc || (!removed && !added)) return;
+    const int size = doc->characterCount()-1;
+    if (!SourceEdit::InputRange::editableExtent(active->size,size,pos,removed,added)) {
+      active->range.reset();
+      return;
+    }
+    active->range = active->range->follow(pos,removed,added);
+    active->size = size;
+  }
+  void setLocked(bool locked) {
+    input->setReadOnly(locked);
+    mode->setEnabled(!locked);
+    done->setEnabled(!locked);
+  }
   FormulaPanel(WritingPage *view, ContextToolBar *bar)
       : OverlayWidget(view->viewport()), page(view), controls(bar) {
     hide();
@@ -250,6 +294,7 @@ public:
       b->setFixedWidth(qMax(26, b->fontMetrics().horizontalAdvance(name) + 14));
       group->addWidget(b);
       connect(b, &QPushButton::clicked, this, action);
+      return b;
     };
     input->display = [this] { return mode->currentIndex() == 1; };
     input->zoomStep = [this](int step) {
@@ -262,8 +307,8 @@ public:
     zoomButtons->addWidget(percent);
     button(zoomButtons, "+", [this] { input->zoomStep(1); });
     button(zoomButtons, "重置", [this] { input->zoomStep(0); });
-    button(actions, "完成", [this] { input->finish(true, false); });
-    button(actions, "取消", [this] { input->finish(false, false); });
+    done = button(actions, "完成", [this] { input->finish(true, false, false); });
+    button(actions, "取消", [this] { input->finish(false, false, false); });
     for (auto *scroll : {page->verticalScrollBar(), page->horizontalScrollBar()})
       connect(scroll, &QScrollBar::valueChanged, this, [this] { place(false); });
     connect(page->verticalScrollBar(), &QScrollBar::actionTriggered, this,
@@ -283,6 +328,8 @@ public:
     place(originalY >= 0);
   }
   void place(bool ensureVisible = true) {
+    const auto target = this->target();
+    const bool inserting = this->inserting();
     if (placing || isHidden() || target.isNull() || target.document() != page->document())
       return;
     QScopedValueRollback<bool> guard(placing, true);
@@ -410,8 +457,8 @@ public:
   }
   void open(const QTextCursor &cursor, bool create, bool display, const QString &text,
             bool select, bool fromRight) {
-    target = cursor;
-    inserting = create;
+    active = std::make_shared<Draft>(cursor,create);
+    const auto target = cursor;
     // Re-entering a just-committed formula must leave its original pixels
     // and the draft anchor unchanged until this edit closes.
     if (!create) {
@@ -447,22 +494,28 @@ public:
     syncHistory();
     // A toolbar wrap can resize the viewport and reset the scroll range
     // after the first placement. Reveal the panel in the settled layout.
-    QTimer::singleShot(0, this, [this] { place(); });
+    QTimer::singleShot(0, this, [this,issued=std::weak_ptr<const Draft>(active)] {
+      if (const auto ticket=issued.lock(); ticket && ticket==active) place();
+    });
   }
-  void dismiss() {
+  void dismiss(const QTextCursor &published = {}) {
     const auto points = input->font().pointSizeF();
     if (!qFuzzyCompare(points, preferences().value("formulaEditorFontSize", BasePoints).toDouble()))
       preferences().setValue("formulaEditorFontSize", points);
-    const auto edited = target;
-    if (!edited.isNull())
-      edited.document()->setProperty("guidanceFormulaDraft", {});
-    target = QTextCursor();
+    const auto edited = published.isNull() ? target() : published;
+    if (!published.isNull() && published.document()==page->document())
+      originalRevision = published.document()->revision();
+    const auto old = std::exchange(active,{});
+    if (old && old->document)
+      old->document->setProperty("guidanceFormulaDraft", {});
     hide();
+    if (active) return;
     auto caret = input->textCursor();
     caret.clearSelection();
     input->setTextCursor(caret);
     controls->setActive(false);
-    restoreRange(edited);
+    if (!edited.isNull()) restoreRange(edited);
+    else if (extended && old && old->document==page->document()) page->viewpoint().restoreTrackLimit();
     syncHistory();
   }
 };

@@ -4147,12 +4147,13 @@ public:
   // with earlier layout damage from zoom, links or inline objects.
   void insertPlainText(const QString &text) override {
     const auto range = textCursor();
-    if (!surface.windowed() || range.hasComplexSelection() || text.isEmpty())
+    if (range.hasComplexSelection() || text.isEmpty())
       return ViewportControl::insertPlainText(text);
-    const auto typing = history.expectTyping(range.selectionStart(),
+    const auto typing = history.expectTyping(surface.windowed() ? range.selectionStart() : -1,
                                              range.selectionEnd()-range.selectionStart());
     const auto intent = inputRange.bind(range);
-    ViewportControl::insertPlainText(text);
+    if (!insertTextWithScriptFonts(text))
+      history.applyText(range,text,[&]{ ViewportControl::insertPlainText(text); });
   }
   bool insertTextAsMarkdown(const QString &pasted, bool forceMarkdown,
                             bool imagesPrepared = false) {
@@ -4172,9 +4173,13 @@ public:
         preferences().value("insertAsSource", false).toBool();
     if (literalCode || insertAsSource) {
       commitPaste(grant, [&] {
-        beginReplacement(c);
-        c.insertText(pasted);
-        c.endEditBlock();
+        history.applyText(c,pasted,[&] {
+          const auto style = inputFormat();
+          beginReplacement(c);
+          if (literalCode) c.insertText(pasted);
+          else Formatting::insertProse(c,pasted,style);
+          c.endEditBlock();
+        });
         setTextCursor(c);
         if (!literalCode)
           finishPaste(start);
@@ -4611,7 +4616,7 @@ public:
             const auto frag = it.fragment();
             const auto cf = frag.charFormat();
             if (!cf.isImageFormat()) {
-              c.insertText(frag.text(), format);
+              Formatting::insertProse(c,frag.text(),format);
               continue;
             }
             QTextImageFormat imageFormat;
@@ -4675,20 +4680,7 @@ public:
       return false;
     const auto anchor = c.anchor(), pos = c.position();
     beginReplacement(c);
-    if (resolve) {
-      const auto fonts = ScriptFonts::defaults(document()->defaultFont()).forFormat(f);
-      Formatting::scriptRuns(text, 0, text.size(), [&](int i, int j, bool western) {
-        auto next = f;
-        fonts.apply(next, western);
-        c.insertText(text.mid(i, j - i), next);
-        // At a paragraph start charFormat() can describe the untouched
-        // suffix. The inserted separator owns the block character format.
-        Q_ASSERT((c.atBlockStart() ? c.blockCharFormat() : c.charFormat()) == next);
-      });
-    } else {
-      c.insertText(text, f);
-      Q_ASSERT((c.atBlockStart() ? c.blockCharFormat() : c.charFormat()) == f);
-    }
+    Formatting::insertProse(c,text,f);
     c.endEditBlock();
     if (anchor != pos)
       history.setUndoSelection(anchor, pos);
@@ -5636,7 +5628,10 @@ public:
       const bool taskSplit = surface.windowed() && lineBreak && previous.textList();
       if (taskSplit)
         removed.beginEditBlock();
-      QTextEdit::keyPressEvent(event);
+      if (plainInput && !overwriteMode())
+        history.applyText(selected,event->text(),[&]{ QTextEdit::keyPressEvent(event); });
+      else
+        QTextEdit::keyPressEvent(event);
       if (taskSplit)
         removed.endEditBlock();
       if (input && previous == textCursor().block() && previous.length() == 1 && !textCursor().hasSelection())
@@ -5855,7 +5850,11 @@ public:
       }
     }
     if (attrs.isEmpty()) {
-      deliverInputMethod(event);
+      if (linear && !join && !plan->separate() && event->replacementStart()==0 &&
+          event->replacementLength()==0)
+        history.applyText(logical,event->commitString(),[&]{ deliverInputMethod(event); });
+      else
+        deliverInputMethod(event);
     } else {
       QInputMethodEvent composition(event->preeditString(), attrs);
       composition.setCommitString(event->commitString(), event->replacementStart(),

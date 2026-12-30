@@ -1202,6 +1202,7 @@ public:
     struct FormatRun {
       int first;
       std::optional<QTextCharFormat> value;
+      QList<Markdown::FormatChange> runs;
     };
     QVector<FormatRun> formats;
     std::optional<SourceFormat::Origins> mapped;
@@ -1213,6 +1214,7 @@ public:
     const auto &hits = plan.hits;
     auto *doc = activeDocument();
     if (doc == page->document()) {
+      const auto defaults = ScriptFonts::defaults(doc->defaultFont());
       for (int i = 0; i < hits.size(); ++i) {
         if (!(i % 128) && !advance(i))
           return false;
@@ -1221,8 +1223,14 @@ public:
         range.setPosition(hit.first);
         range.setPosition(hit.end, QTextCursor::KeepAnchor);
         auto format = Formatting::replacementFormat(range);
-        if (plan.formats.isEmpty() || plan.formats.constLast().value != format)
-          plan.formats.append({i, std::move(format)});
+        if (plan.formats.isEmpty() || plan.formats.constLast().value != format) {
+          plan.formats.append({i, format, {}});
+          if (format)
+            Formatting::resolveInput(value,*format,defaults,
+              [&](int first, int stop, const QTextCharFormat &f) {
+                plan.formats.last().runs.append({first,stop,f});
+              });
+        }
       }
     } else if (const auto *origins = sourceOrigins()) {
       plan.mapped = *origins;
@@ -1283,9 +1291,10 @@ public:
         ++run;
       c.setPosition(hit.first + delta);
       c.setPosition(hit.end + delta, QTextCursor::KeepAnchor);
-      if (run >= 0 && plan.formats[run].value)
-        c.insertText(value, *plan.formats[run].value);
-      else
+      if (run >= 0 && plan.formats[run].value) {
+        for (const auto &part : std::as_const(plan.formats[run].runs))
+          c.insertText(value.mid(part.from,part.to-part.from),part.format);
+      } else
         c.insertText(value);
       delta = c.position() - hit.end;
     }

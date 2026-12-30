@@ -1,0 +1,25 @@
+#pragma once
+
+// Positions are half-open and have passed the editor's extent check.
+// A collapsed insertion point is owned too. A new edit at that exact
+// seam must not retarget a pending draft to either side of the change.
+namespace DraftKernel {
+using Size = unsigned long long;
+constexpr bool earlier(Size a, Size z, Size pos, Size stop) {
+  return stop<=a && (pos<a || a<z);
+}
+constexpr bool later(Size a, Size z, Size pos) {
+  return z<=pos && (z<pos || a<z);
+}
+constexpr bool authorized(bool live, bool bound, bool exclusive, bool writable, bool active) {
+  return live && bound && exclusive && writable && active;
+}
+constexpr bool allowNew(bool writable, bool body, bool available, bool protectedBlock,
+                        bool inlineCode, bool complex) {
+  return writable && body && available && !protectedBlock && !inlineCode && !complex;
+}
+constexpr bool closeDraft(bool locked, bool selected, bool atEnd, bool paired,
+                          bool tailDollar, bool escaped) {
+  return !locked && !selected && atEnd && (!paired || tailDollar) && !escaped;
+}
+} // namespace DraftKernel

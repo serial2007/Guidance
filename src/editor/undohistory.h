@@ -528,6 +528,12 @@ private:
   };
   std::shared_ptr<const InputEpoch> inputEpoch = std::make_shared<InputEpoch>();
   InputState beforeInput;
+  struct ProjectionInput {
+    const SourceFormat::Origins *destination;
+    SourceEdit::PlannedInput plan;
+    InputState prior;
+  };
+  ProjectionInput *issuedInput = nullptr;
   std::optional<TextDiff::Change> replayRange;
   StepRanges *restoringRanges = nullptr;
   struct State {
@@ -1041,6 +1047,18 @@ public:
   SourceFormat::Origins origins;
   std::function<SourceFormat::OriginRuns()> inputRuns;
   std::function<void(const TextDiff::Change &)> inputRecorded;
+  using ProjectText = std::function<void()>;
+  std::function<bool(const QTextCursor &,const QString &,const ProjectText &)> authorText;
+  void applyText(const QTextCursor &target,const QString &value,const ProjectText &paint) {
+    if (acceptsInput() && authorText && authorText(target,value,paint)) return;
+    paint();
+  }
+  void projectInput(const SourceFormat::Origins &target, SourceFormat::OriginRuns prior,
+                    SourceEdit::PlannedInput plan, const ProjectText &paint) {
+    ProjectionInput active{&target,plan,{inputEpoch,std::move(prior),plan.change()}};
+    QScopedValueRollback<ProjectionInput *> dispatch(issuedInput,&active);
+    paint();
+  }
   std::function<bool(SourceFormat::OriginRuns, int, int)> markersRecorded;
   std::function<bool(SourceFormat::OriginRuns, QTextTable *, int)> gridRecorded;
   std::function<void(const SourceFormat::OriginRuns &)> restoreInput;
@@ -1059,6 +1077,13 @@ public:
   }
   TextDiff::Change recordInput(SourceEdit::InputRange &range, SourceFormat::Origins &base,
                                int pos, int removed, int added) {
+    if (issuedInput && issuedInput->destination==&base &&
+        issuedInput->prior.epoch.lock()==inputEpoch &&
+        issuedInput->plan.acknowledges(doc->characterCount()-1,pos,removed,added)) {
+      auto *delivery=std::exchange(issuedInput,nullptr);
+      beforeInput=std::move(delivery->prior);
+      return delivery->plan.change();
+    }
     if (restoringRanges && !range.bound()) {
       // A fragment restore can notify all frames. Record its extents only.
       // The immutable endpoint or the approved step supplies actual units.

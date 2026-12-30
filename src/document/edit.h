@@ -463,6 +463,34 @@ static_assert([] {
 }(), "Deletion, insertion or replacement must never transfer another owner's style");
 } // namespace Ownership
 
+// The selector belongs to the original logical string. Both the native
+// result and the undo receipt derive from this one immutable instruction.
+// Only the notification's extent is consulted. It never supplies text.
+class PlannedInput final {
+  int size;
+  TextDiff::Change delta;
+  PlannedInput(int size, TextDiff::Change change) : size(size), delta(change) {}
+public:
+  static std::optional<PlannedInput> prepare(int size, int anchor, int focus, qsizetype units) {
+    if (size < 0 || anchor < 0 || focus < 0 || units < 0) return {};
+    const int first = int(EditKernel::lowerEdge(anchor,focus));
+    const int last = int(EditKernel::upperEdge(anchor,focus));
+    if (!EditKernel::spliceable(size,first,last-first,units,(std::numeric_limits<int>::max)()-1))
+      return {};
+    return PlannedInput(size,{first,last-first,first,int(units)});
+  }
+  TextDiff::Change change() const { return delta; }
+  int before() const { return size; }
+  bool acknowledges(int extent, int pos, int removed, int added) const {
+    if (!InputRange::editableExtent(size,extent,pos,removed,added)) return false;
+    Grant window{delta.before,delta.before+delta.removed};
+    return InputRange::restrictChange(window,pos,removed,added) &&
+           pos==delta.before && removed==delta.removed && added==delta.added;
+  }
+};
+static_assert(!std::is_default_constructible_v<PlannedInput> &&
+              !std::is_constructible_v<PlannedInput,int,TextDiff::Change>);
+
 // The owner has no public mutation API, including assignment. A revision
 // counter also rejects a stale edit after an undo back to identical text.
 class Document final {
@@ -553,6 +581,23 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
     Grant grant;
     std::shared_ptr<const SourceFormat::OriginRuns::Writeback> annotation;
   };
+  // Publish the persistent draft before projecting a known input. The
+  // immutable source is still shared, and contiguous file bytes are only
+  // materialized by an actual reader. Neither a layout nor a Qt text
+  // callback determines the inserted value.
+  template<class Encode, class Project>
+  [[nodiscard]] static bool applyText(Document &document, SourceFormat::Origins &base,
+                                      const PlannedInput &plan, QString value, Encode encode, Project project) {
+    const Edit issued(document);
+    const auto delta = plan.change();
+    if (plan.before()!=base.runs.covered() || value.size()!=delta.added) return false;
+    auto next = base.runs;
+    next.replace(delta.before,delta.removed,std::move(value));
+    if (!encode(next) || !issued.current(true)) return false;
+    auto prior = std::exchange(base.runs,std::move(next));
+    project(std::move(prior));
+    return true;
+  }
   // Recovery may only narrow a known edge. When a neighbour has no
   // spelling, use the selected glyph on that side, or insert at the
   // remaining boundary. Never consume an unknown region between matches.

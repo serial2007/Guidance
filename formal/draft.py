@@ -1,0 +1,145 @@
+"""Read the formula draft's cursor transport and verify the two commit gates.
+
+Positions here are editable units after normalizing the native sentinel.
+The glyph produced by TeX, whitespace trimming and Markdown serialization
+are separate from the transport and submission of the untrimmed payload.
+"""
+if __package__:
+    from .frames import methods, expect, init, returned, early, arrow
+    from .viewport import checked, expr, strip, unique
+else:
+    from frames import methods, expect, init, returned, early, arrow
+    from viewport import checked, expr, strip, unique
+
+
+def move(m):
+    left, right, gone = m["follow"]
+    test, shifted = left["inner"]
+    expect(test, ("earlier", "this.first", "this.limit", "pos", ("+", "pos", "removed")))
+    new, = shifted["inner"]
+    kind, name, values = expr(new)
+    checked(shifted["kind"] == "ReturnStmt" and (kind, name, values[0]) ==
+            ("construct", "Interval", "fields"), "expected a single shifted target")
+    test, same = right["inner"]
+    expect(test, ("later", "this.first", "this.limit", "pos"))
+    returned(same, ("*", "this"))
+    returned(gone, ("defaultValue", "std::optional<Interval>"))
+
+    def arithmetic(x):
+        if isinstance(x, str):
+            return {"this.first":"first t", "this.limit":"limit t",
+                    "removed":"removed", "added":"added"}[x]
+        op, a, b = x
+        checked(op in ("+", "-"), x)
+        return f"({arithmetic(a)}{op}{arithmetic(b)})"
+
+    start, finish = map(arithmetic, values[1:])
+    return f"""Require Import DraftProgram.
+Record Interval := interval {{ first:nat; limit:nat }}.
+Definition follow (t:Interval) (pos removed added:nat) : option Interval :=
+  if earlier (first t) (limit t) pos (pos+removed)
+  then Some (interval {start} {finish})
+  else if later (first t) (limit t) pos then Some t else None.
+"""
+
+
+def submission(m):
+    c, line, pair, tail, end, i, loop, gate, submit = m["closeDelimiter"]
+    expect(init(c, "c"), ("this.inputCursor",))
+    expect(init(line, "line"), ((("c.block",), "text"),))
+    expect(init(pair, "paired"), ("operator()", "this.display"))
+    expect(init(tail, "tail"), ("line.endsWith", "36", "default"))
+    expect(init(end, "end"), ("-", ("line.size",), ("construct", "int", ("&&", "paired", "tail"))))
+    expect(init(i, "i"), "end")
+    test, step = loop["inner"]
+    checked(loop["kind"] == "WhileStmt", "slash scan")
+    expect(test, ("&&", (">", "i", "0"), ("operator==", ("operator[]", "line", ("-", "i", "1")), "92")))
+    expect(step, ("--", "i"))
+    checked(early(gate, False) == ("!", ("closeDraft", ("this.isReadOnly",), ("c.hasSelection",),
+            ("c.atEnd",), "paired", "tail", ("%", ("-", "end", "i"), "2"))), "closing eligibility")
+    returned(submit, ("operator()", "this.finish", True, False, "paired"))
+
+
+def observe(m):
+    target = arrow("this.active", "range")
+    doc = arrow("this.active", "document")
+    size = arrow("this.active", "size")
+    missing = ("||", ("!", ("this.active.operator bool",)), ("!", ((target, "operator bool"),)))
+    ignore, read, invalid, follow, update = m["observe"]
+    checked(early(ignore, None) == ("||", ("||", missing, ("operator!=", doc, "doc")),
+            ("&&", ("!", "removed"), ("!", "added"))), "foreign notification")
+    expect(init(read, "size"), ("-", ("doc.characterCount",), "1"))
+    test, lose = invalid["inner"]
+    expect(test, ("!", ("editableExtent", size, "size", "pos", "removed", "added")))
+    reset, stop = lose["inner"]
+    expect(reset, ((target, "reset"),))
+    returned(stop, None)
+    expect(follow, ("operator=", target, (arrow(target, "follow"), "pos", "removed", "added")))
+    expect(update, ("=", size, "size"))
+    guard, split, cursor, first, second, result = m["target"]
+    checked(early(guard, ("defaultValue", "QTextCursor")) == ("||", ("||",
+            ("||", missing, ("!", ((doc, "operator bool"),))),
+            ("operator!=", doc, ("this.page.document",))),
+            ("!=", size, ("-", (arrow(doc, "characterCount"),), "1"))), "draft owner")
+    binding, = split["inner"]
+    read, a, z = binding["inner"]
+    expect(read, ("operator*", target))
+    checked((a["name"], z["name"]) == ("a", "z"), "directional endpoints")
+    expect(init(cursor, "c"), ((doc, "operator QTextDocument *"),))
+    flip = arrow("this.active", "reversed")
+    expect(first, ("c.setPosition", ("if", flip, "z", "a"), "default"))
+    expect(second, ("c.setPosition", ("if", flip, "a", "z"), "KeepAnchor"))
+    returned(result, "c")
+    lock, mode, button = m["setLocked"]
+    expect(lock, ("this.input.setReadOnly", "locked"))
+    expect(mode, ("this.mode.setEnabled", ("!", "locked")))
+    expect(button, ("this.done.setEnabled", ("!", "locked")))
+
+
+def editor(m):
+    lock, notify = m["setReadOnly"][6]["inner"]
+    expect(lock, "this.formulaPanel")
+    expect(notify, ("this.formulaPanel.setLocked", "on"))
+    wire = strip(m["wirePageDocument"][5])
+    callback = unique(strip(n) for n in wire["inner"] if strip(n)["kind"]=="LambdaExpr")
+    gate, notify = callback["inner"][-1]["inner"][8]["inner"]
+    expect(gate, ("&&", "this.formulaPanel", ("!", "this.page.history.automatic")))
+    expect(notify, ("this.formulaPanel.observe", "doc", "pos", "removed", "added"))
+    guard, = m["canInsertFormula"]
+    returned(guard, ("allowNew", ("!", ("this.page.isReadOnly",)), ("!", ("this.inSource",)),
+                     ("this.formulaPanel.isHidden",), ("protectedBlocks", "c"),
+                     ("this.hasInlineCode",), ("c.hasComplexSelection",)))
+    body = m["finishFormula"]
+    expect(init(body[1], "ticket"), ("this.formulaPanel.ticket",))
+    checked(early(body[2], False) == ("||", ("!", ("ticket.operator bool",)),
+            ("this.formulaPanel.publishing",)), "no recursive publication")
+    expect(init(body[5], "create"), ("this.formulaPanel.inserting",))
+    exists, read, allowed = init(body[7], "current")["inner"][-1]["inner"]
+    checked(early(exists, False) == ("!", ("self.operator bool",)), "window lifetime")
+    expect(read, ("operator=", "c", ("this.formulaPanel.target",)))
+    returned(allowed, ("authorized", ("operator==", "ticket", ("this.formulaPanel.ticket",)),
+            ("&&", ("!", ("c.isNull",)), ("||", "create", ("&&", ("c.hasSelection",),
+            ("isFormula", ("c.charFormat",))))), ("!", ("this.formulaPanel.publishing",)),
+            ("!", ("this.page.isReadOnly",)), ("!", ("this.inSource",))))
+    expired = ("!", ("operator()", "current"))
+    expect(body[8]["inner"][0], expired)
+    expect(init(body[9], "draft"), ("captureUnits", ("this.formulaPanel.input.document",), "default"))
+    checked(early(body[10], False) == ("&&", "paired", ("||", ("!", "display"),
+            ("!", ("draft.endsWith", "36", "default")))), "only consume a closing delimiter")
+    expect(init(body[11], "src"), ((("if", "paired", ("draft.chopped", "1"), "draft"), "trimmed"),))
+    checked(early(body[18], False) == expired, "authorization after preparing the glyph")
+    expect(init(body[19], "publishing"), ("this.formulaPanel.reserve",))
+    gate, write = body[20]["inner"]
+    expect(gate, "changed")
+    steps = write["inner"]
+    expect(init(steps[1],"intent"), ("this.page.inputRange.bind","c","default"))
+    expect(steps[3], ("c.beginEditBlock",))
+    expect(steps[-4], ("c.endEditBlock",))
+    expect(body[22], ("this.formulaPanel.dismiss", "c"))
+
+
+def extract_draft():
+    source = "editor/formulapanel.h"
+    submission(methods(source, "FormulaSourceEdit", {"closeDelimiter":0}))
+    observe(methods(source, "FormulaPanel", {"observe":4, "target":0, "setLocked":1}))
+    return move(methods("document/draftinterval.h", "DraftKernel::Interval", {"follow":3}))

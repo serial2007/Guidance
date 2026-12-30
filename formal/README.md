@@ -4,11 +4,30 @@
 
 ## 复核
 
-在仓库根目录运行以下命令。使用 Python 3、Clang、pkg-config、项目所需的 Qt 6 开发文件和 Rocq Corelib 9.3.1。无需单独安装 Stdlib。
+在仓库根目录运行以下命令。使用 Python 3 和 clang.cindex、Clang、CMake、Ninja、pkg-config、项目所需的 Qt 6 开发文件和 Rocq Corelib 9.3.1。无需单独安装 Stdlib。
 
 ```sh
 python3 -B formal/check.py
 ```
+
+### 函数入口与证明范围
+
+[entries.py](entries.py) 从 Linux 主程序编译单元中提取函数、重载及其内部回调。接收对象占第一项，回调的参数单独记录。源码、构建命令或工具链变化会触发重新扫描。每次核验自动生成 `build/formal/NativeEntries.v`，直接把同一份内容交给 Rocq。单独查看入口可运行 `python3 -B formal/entries.py`，生成文件不入库。
+
+[UnifiedEdit.v](UnifiedEdit.v) 的 Invocation 将入口和对应参数类型绑定，every_argument 检查参数编解码。布尔值、带符号位置、可空字符串、光标和部分枚举有专用表示，其他原生对象保留类型标签和未解释的状态。slice_from_call 把 publishSlice 的真实形参接到源码区间验证。request_frame 验证已归约为 Request 的操作的直接更新和差异覆盖。尚未归约的调用没有默认的空实现。
+
+`build/formal-entries.json` 给出入口的定义位置、签名和直接调用。候选集合从 Edit 发布、持久化草稿与 Qt 正文写入反向查找。回调在外层候选中也记一次，两个计数不可直接相加。`mentioned_in` 只列出手写证明中直接提及此名称的文件。入口存在、被引用、某个分支得到证明和整函数得到证明是四种不同的结果。外部动态调用、模板展开以及平台接口的完整行为仍需分别核验。
+
+### 逐函数验证
+
+| 实现入口 | 已核验的命题 | 当前边界 |
+| --- | --- | --- |
+| `Editor::authorText`、`PlannedInput::prepare`、`acknowledges` | [PlannedInput.v](PlannedInput.v) 的 plan_from_editor、prepare_from_call、wide_ack、prepared_undo_and_frame 连接有符号参数、选择方向、原文切口、历史端点和逐点更新。backing_coordinate 检查先求片段内偏移再加存储基址 | 直接计划用于源码和有原文位置的字面行。协议以 Qt 只读观察值为输入。多段结构编辑、未匹配通知的后续处理和所有未归约的调用仍须验证 |
+| `Editor::publishSlice`、`publishFrozen` | [SourceCall.v](SourceCall.v) 覆盖候选拼接、存储检查、版本校验、冻结拼写、多个区间的授权和保留 | 旧元数据的 `reconcileOwners` 函数体、对象解码与实际绘制未全部接入。存储层会拒绝包含未配对代理单元的新片段 |
+| `Editor::stepHistory`、`UndoHistory::step`、`SourceEdit::Edit::restore` | [HistoryEntry.v](HistoryEntry.v) 的 editor_checkpoint_frame 串接活动视图分派、完整检查点栈和画面模型。preflight_from_call 核对混合栈准备 | 完整版本栈的结论不能直接推广到普通片段、表格、注音历史或加载器回调 |
+| `ScriptFonts`、`Formatting::appendTextFormats`、`resolveInput`、`insertProse` | [ScriptFace.v](ScriptFace.v) 验证继承、UTF-16 遍历、切片拼接、非重叠区间和目标字体，并检查向 Qt 提交的参数和顺序 | 输入文本按调用期间的只读快照解释。访问者重入改写文本、Qt 的实际格式落地和字形绘制不在这组定理内 |
+
+已知文字输入统一按原始文档、选择范围、载荷和版本生成计划。对已绑定的单个字面行，`Edit::applyText` 先生成并发布持久化草稿，`UndoHistory::projectInput` 保留旧根并启动显示，匹配的回调仅确认原先的修改范围。连续文件字节在读取时生成。检查器同时核对先后顺序和参数。当前尚有富格式、复杂选区及未绑定行使用原生通知记录更改，不能由此宣称所有界面编辑已统一。
 
 脚本使用 GNU C++17 和发布构建的 NDEBUG、QT_NO_DEBUG 宏，从 Clang 语法树生成临时 Rocq 模块。它收集 formal 目录的全部 .v 文件，用 rocq dep 排序并核对模块集合，再依次编译和运行 rocq check。生成器列在 [check.py](check.py) 的 main 中。Closed under the global context 说明所列定理不依赖额外公理。该结论只适用于输入给内核的命题。Python 提取器、Clang 的语法树和外部库的值语义仍是可信边界。
 
@@ -101,6 +120,12 @@ python3 -B formal/scope.py
 这里的字符串输入是 Qt 交付的逻辑单元。自动转换和输入法分段分别验证。分段无损本身不能证明每一种快捷操作都实现了正确的格式。非线性表格选区、输入法属性、嵌套视图的实际事件投递，以及 Qt 返回的图形与光标位置仍需要独立核验。
 
 ### 正文自动转换
+
+[Delimiter.v](Delimiter.v) 核对识别器提出的命令。[CodeExit.v](CodeExit.v) 的 command_iff 从字符串、行列和按键历史计算围栏归属与退出条件。[RunBound.v](RunBound.v) 对连续输入次数归纳，验证计数器与实际反引号序列的等价和单次转换上界。Clang 提取命令分支、核对原文宽度绑定与消费顺序。源码扫描与 Qt 段落的定位、容器内的归属、嵌套通知和所有临时状态的对应尚未全部接通。
+
+[FormulaDraft.v](FormulaDraft.v) 的 successful_write 与 lost_once 针对任意修改序列验证原目标的保留、移动和失效。坐标为编辑视图逻辑单元。exact_display 针对提交前尚未裁剪空白的草稿副本。它不证明 TeX 排版或 Qt 回调一定提供了完整通知。
+
+[BlankOwner.v](BlankOwner.v) 说明零可见增量仍可拥有一次非空的源码插入。zero_visual_delta 验证逆操作，structural_frame 核对该原文插入对应的渲染模型与损伤区域。原生段落提供的实际位置及其序列化内容仍由绑定和解析器确定。
 
 [Automatic.v](Automatic.v) 检查转换的几项独立条件。arbitrary_spelling 说明连续写出的文字转义能按原顺序读回。consume_span 和 end_is_caret 要求暂存符号确实属于当前输入，移到行尾的操作不得越过右侧文字。exact_history 针对暂存期间的编辑、离开和更换文档事件验证旧历史何时仍可用。block_preserves_right 与 emphasis_scope 验证删除行前缀或成对标记的实际顺序，连同撤销前的文字和剩余格式范围。paragraph_inverse 核对结构分隔和可编辑空段的计数。
 
