@@ -17,16 +17,6 @@ struct Path {
   static constexpr int Unknown = -2;
   constexpr bool known() const { return opener != Unknown; }
 };
-struct Transitions {
-  // Lexical entry state is a separate question from finding a partner
-  // for an operator. Cache the reachable transitions of this subtree,
-  // never a vector proportional to the number of distinct fence widths.
-  // The index belongs to one editor thread after its initial construction.
-  struct Exit { int input = 0; Path result; };
-  Path idle{0,Path::Unknown};
-  Path leading[2]{{0,Path::Unknown},{0,Path::Unknown}};
-  std::array<Exit,2> active{};
-};
 struct Lines {
   QString storage;
   quint64 id = 0;
@@ -53,7 +43,6 @@ struct Lines {
       out.widest[i] = int(EditKernel::longestCloser(widest[i],b.widest[i]));
       out.firstBare[i] = firstBare[i] ? firstBare[i] : b.firstBare[i];
     }
-    // Pull invalidates only this node. Its children retain their exits.
     return out;
   }
   QStringView view() const { return QStringView(storage).sliced(offset, units-1); }
@@ -65,16 +54,65 @@ struct Lines {
     for (const auto ch : s) nonSpace += !ch.isSpace();
     // Only structural markers can change row coordinates on attachment.
     specialSeparators = s.contains(u'\u2029') || s.contains(QChar(0xfdd0)) || s.contains(QChar(0xfdd1));
-    int first = 0;
-    while (first < s.size() && s[first] == u' ') ++first;
-    if (first == s.size() || s[first].isSpace()) {
-      blanks = s.mid(first).trimmed().isEmpty();
-      return;
-    }
+    blanks = nonSpace == 0;
+    // Only the shared lexer decides whether indentation permits a fence.
     const auto fence = RawCode::FenceBoundary::read(s);
     if (!fence.marker) return;
     marker = fence.marker;
     if (fence.bare) firstBare[marker<0] = widest[marker<0] = qAbs(marker);
+  }
+};
+
+// Entries describe the lexical state on exit, never row identities or
+// absolute coordinates. All widths consuming the first eligible bare row
+// share one entry. A later hit must match its signed width exactly.
+struct Transitions {
+  struct Exit { int input = 0; Path result; };
+  Path idle{0,Path::Unknown};
+  Path leading[2]{{0,Path::Unknown},{0,Path::Unknown}};
+  std::array<Exit,2> active{};
+
+  static bool equivalent(const Lines &a, const Lines &b) {
+    return a.marker == b.marker && a.firstBare == b.firstBare;
+  }
+
+  Path lookup(const Lines &s, Path in, int first) const {
+    if (!s.marker || (in.marker && !s.closes(in.marker))) return in;
+    const int kind = in.marker < 0;
+    Path out = in.marker ? leading[kind] : idle;
+    if (qAbs(in.marker) > s.firstBare[kind]) {
+      if (active[kind].input != in.marker) return {0,Path::Unknown};
+      out = active[kind].result;
+    }
+    if (out.opener >= 0) out.opener += first;
+    return out;
+  }
+  void remember(const Lines &s, Path in, int first, Path out) {
+    if (out.opener >= 0) out.opener -= first;
+    const int kind = in.marker < 0;
+    if (!in.marker) idle = out;
+    else if (qAbs(in.marker) <= s.firstBare[kind]) leading[kind] = out;
+    else active[kind] = {in.marker,out};
+  }
+
+  // A pull may read only the two child summaries. Even a genuine change
+  // of delimiter must never trigger a recursive prefix scan on update.
+  // Unknown is distinct from a proven idle exit. See Prefix.v, rebuild.
+  template<class Node> void rebuild(const Node &n) {
+    *this = {};
+    if (!n.total.marker) return;
+    const int row = n.left ? n.left->size : 0;
+    auto combine = [&](Path in) -> Path {
+      const auto before = n.left ? n.left->memo.lookup(n.left->total,in,0) : in;
+      if (!before.known()) return before;
+      const auto next = n.value.consume(before,row);
+      return n.right ? n.right->memo.lookup(n.right->total,next,row+1) : next;
+    };
+    idle = combine({});
+    for (int i=0; i<2; ++i) {
+      const int width = n.total.firstBare[i];
+      if (width) leading[i] = combine({i ? -width : width});
+    }
   }
 };
 } // namespace SemanticDetail
@@ -136,27 +174,13 @@ class SemanticLines final : private RankTree<SemanticDetail::Lines, SemanticDeta
   static Path advance(const Tree &t, Path in, int first, int &visited) {
     if (!t) return in;
     ++visited;
-    const auto &s=t->total;
-    if (!s.marker || (in.marker && !s.closes(in.marker))) return in;
-    const int kind = in.marker < 0;
-    // All widths that consume the first bare marker share one exit.
-    // A later hit is keyed by exact width (first_exit in IndexedRows.v).
-    const bool later = qAbs(in.marker) > s.firstBare[kind];
-    auto &exit = t->memo.active[kind];
-    auto &cached = later ? exit.result : in.marker ? t->memo.leading[kind] : t->memo.idle;
-    if (later ? exit.input == in.marker : cached.known()) {
-      auto out = cached;
-      if (out.opener>=0) out.opener+=first;
-      return out;
-    }
+    const auto cached = t->memo.lookup(t->total,in,first);
+    if (cached.known()) return cached;
     const int row=first+count(t->left);
     const auto before=advance(t->left,in,first,visited);
     const auto next=t->value.consume(before,row);
     const auto out=advance(t->right,next,row+1,visited);
-    Path relative=out;
-    if (relative.opener>=0) relative.opener-=first;
-    cached = relative;
-    if (later) exit.input = in.marker;
+    t->memo.remember(t->total,in,first,out);
     return out;
   }
   // Prime both parities while constructing a fresh run. An earlier

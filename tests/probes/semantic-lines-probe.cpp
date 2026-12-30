@@ -212,6 +212,33 @@ static void checkDistantWindows() {
         "undo wide mixed closer edit");
   checkFences(lines);
 
+  // No intermediate query may prime the prefix. Exercise both payload-only
+  // changes and actual changes to closing eligibility, including first-hit
+  // widths that vary independently of the marker kind.
+  for (const int count : {128, 8192}) {
+    QString src;
+    for (int i=0; i<count; ++i) {
+      const QString delimiter(3+(7*i)%41, i%2 ? QChar(96) : QChar(126));
+      src += delimiter+"cpp\n"+delimiter+"\n";
+    }
+    lines.reset(src+"end");
+    const auto tail = lines.id(2*count);
+    int height = 1;
+    for (int n = lines.rows(); n>1; n/=2) ++height;
+    for (const QString &language : {QStringLiteral("language"), QString(), QStringLiteral("cpp")}) {
+      for (int i=0; i<count; ++i) {
+        const int row = i*2, width = lines.line(row+1).size();
+        check(lines.replace(lines.position(row)+width, lines.line(row).size()-width, language),
+              "change fence field");
+      }
+      const auto suffix = lines.fenceWindow(2*count-1,2*count+1);
+      check(suffix.prefixNodes <= 2*height+1 && suffix.entry.opener == 2*count-2 &&
+            suffix.rows.front().role == Role::Close && suffix.rows.front().owner == lines.id(2*count-2) &&
+            suffix.rows.back().role == Role::Prose && suffix.rows.back().id == tail &&
+            !suffix.exit.active(), "cold exit disagrees with updated opener or revisits the prefix");
+    }
+  }
+
   // Flip every role by touching only the first line. A cold prefix must
   // not replay a whole run of openers after an odd/even change. Include
   // a width outside the common three- and four-character delimiters.

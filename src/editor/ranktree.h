@@ -10,7 +10,10 @@
 namespace Logical {
 // AVL tree ordered by implicit paragraph rank. Split and concatenate
 // do not renumber surviving rows. formal/Rank.v bounds a lookup by height.
-struct NoMemo {};
+struct NoMemo {
+  template<class V> static bool equivalent(const V &, const V &) { return true; }
+  template<class N> void rebuild(const N &) {}
+};
 template<class Value, class Memo = NoMemo> class RankTree {
 protected:
   struct Node;
@@ -30,11 +33,11 @@ protected:
   static int count(const Tree &t) { return t ? t->size : 0; }
   static Value sum(const Tree &t) { return t ? t->total : Value{}; }
 private:
-  static void pull(Node &n) {
+  static void pull(Node &n, bool refresh = true) {
     n.height = 1+std::max(height(n.left),height(n.right));
     n.size = count(n.left)+1+count(n.right);
     n.total = sum(n.left) + n.value + sum(n.right);
-    n.memo = Memo{};
+    if (refresh) n.memo.rebuild(n);
   }
   static Tree rotateRight(Tree t) {
     auto p = std::move(t->left);
@@ -151,16 +154,27 @@ protected:
            query(t->right, a-n-1, b-n-1);
   }
 
+private:
+  // The return bit describes the dependency of the subtree memo only.
+  // Always install the new value and refresh aggregate counts. Topology
+  // changes never use this shortcut (formal/PrefixPath.v, point_ok).
+  static bool replaceAt(Tree &t, int index, const Value &value, Value *previous) {
+    bool changed;
+    const int middle = count(t->left);
+    if (index == middle) {
+      changed = !t->memo.equivalent(t->value, value);
+      if (previous) *previous = std::move(t->value);
+      t->value = value;
+    } else if (index < middle) changed = replaceAt(t->left, index, value, previous);
+    else changed = replaceAt(t->right, index-middle-1, value, previous);
+    pull(*t, changed);
+    return changed;
+  }
+protected:
   static bool modify(Tree &t, int index, const Value &value, Value *previous = nullptr) {
     if (!t || index < 0 || index >= t->size)
       return false;
-    const int middle = count(t->left);
-    if (index == middle) {
-      if (previous) *previous = std::move(t->value);
-      t->value = value;
-    } else if (index < middle) modify(t->left, index, value, previous);
-    else modify(t->right, index-middle-1, value, previous);
-    pull(*t);
+    replaceAt(t, index, value, previous);
     return true;
   }
   // possible(total) must be exactly the disjunction of the individual

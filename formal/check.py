@@ -20,6 +20,7 @@ if __package__:
     from .notification import extract_restriction
     from .history import extract_transfer, extract_replay
     from .rank import extract_rank
+    from .prefix import extract_prefix
     from .avl import extract_avl
     from .rowedit import extract_rows
     from .address import extract_address
@@ -44,6 +45,7 @@ else:
     from notification import extract_restriction
     from history import extract_transfer, extract_replay
     from rank import extract_rank
+    from prefix import extract_prefix
     from avl import extract_avl
     from rowedit import extract_rows
     from address import extract_address
@@ -186,6 +188,7 @@ def main():
             "Anchor": extract_anchors,
             "ProjectionGuard": extract_projection_guard,
             "RankProgram": extract_rank,
+            "PrefixProgram": extract_prefix,
             "WeightProgram": lambda: extract_rank(weighted=True),
             "TreeProgram": extract_avl,
             "Edges": extract_rows,

@@ -49,9 +49,12 @@ def extract_address():
     make, size, f = strip(build["inner"][0])["inner"]
     expect(make,"buildRange")
     expect(size,("construct","int",("ends.size",)))
-    origin, _, _, _, offset, length, _, _ = f["inner"][-1]["inner"]
+    origin, _, storage, _, offset, length, classify, result = f["inner"][-1]["inner"]
     expect(init(origin,"from"),("if","row",("+",("operator[]","ends",("-","row","1")),"1"),"0"))
     expect(offset,("=","item.offset","from"))
+    expect(storage,("operator=","item.storage","owned"))
+    expect(classify,("item.classify",))
+    returned(result,"item")
     expect(length,("=","item.units",("+",("-",("operator[]","ends",("++","row")),"from"),"1")))
     # The accessor consumes ends[row] and increments afterwards.
     subscript = strip(length["inner"][1]["inner"][0])["inner"][0]

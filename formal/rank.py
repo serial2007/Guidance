@@ -70,6 +70,10 @@ def rank_methods():
         f, = (m for m in record["inner"] if m.get("name") == name)
         if f["kind"] == "FunctionTemplateDecl":
             f, = (m for m in f["inner"] if m["kind"] == "CXXMethodDecl")
+        if name == "pull":
+            _, flag = (p for p in f["inner"] if p["kind"] == "ParmVarDecl")
+            checked(flag["name"] == "refresh" and list(map(form, flag["inner"])) == ["True"],
+                    "a changed tree shape must rebuild derived summaries")
         code, = (n for n in f["inner"] if n["kind"] == "CompoundStmt")
         return code["inner"]
     return method
@@ -80,23 +84,29 @@ def extract_rank(weighted=False):
     def body(name):
         return list(map(form, method(name)))
 
-    h, size, total, clear = body("pull")
+    h, size, total, refresh = body("pull")
     checked(h == ("=", "n.height", ("+", 1, ("max", ("height", "n.left"), ("height", "n.right"))))
             and size == ("=", "n.size", ("+", ("+", ("count", "n.left"), 1), ("count", "n.right")))
             and total == ("=", "n.total", ("+", ("+", ("sum", "n.left"), "n.value"), ("sum", "n.right")))
-            and clear == ("=", "n.memo", ("CXXUnresolvedConstructExpr", ("InitListExpr",))),
+            and refresh == ("IfStmt", "refresh", ("n.memo.rebuild", "n")),
             "AVL aggregate or invalidation")
-    bad, mid, chooses, pull, ok = body("modify")
+    bad, change, ok = body("modify")
+    flag, mid, chooses, pull, propagate = body("replaceAt")
     checked(bad[0] == "IfStmt" and bad[1][:2] == ("||", ("||", ("!", "t"), ("<", "index", 0)))
-            and bad[2] == ("ReturnStmt", "False") and pull == ("pull", ("*", "t"))
+            and bad[2] == ("ReturnStmt", "False") and pull == ("pull", ("*", "t"), "changed")
+            and change == ("replaceAt", "t", "index", "value", "previous")
+            and flag == ("DeclStmt", ("let", "changed")) and propagate == ("ReturnStmt", "changed")
             and ok == ("ReturnStmt", "True"), "point update")
     checked(mid[0] == "DeclStmt" and mid[1][:2] == ("let", "middle"), "middle rank")
     checked(chooses[0] == "IfStmt" and chooses[2] == ("CompoundStmt",
+            ("=", "changed", ("!", ("t.memo.equivalent", "t.value", "value"))),
             ("IfStmt", "previous", ("=", ("*", "previous"), ("move", "t.value"))),
             ("=", "t.value", "value")), "rank replacement")
     branch = chooses[3]
-    checked(branch[0] == "IfStmt" and branch[2] == ("modify", "t.left", "index", "value", "previous")
-            and branch[3][:2] == ("modify", "t.right") and branch[3][3:] == ("value", "previous"),
+    checked(branch[0] == "IfStmt" and branch[2] ==
+            ("=", "changed", ("replaceAt", "t.left", "index", "value", "previous"))
+            and branch[3][:2] == ("=", "changed")
+            and branch[3][2][:2] == ("replaceAt", "t.right") and branch[3][2][3:] == ("value", "previous"),
             "rank descent")
     stop, rank, left, here, tail = body("firstMatching")
     checked(stop[0] == "IfStmt" and stop[1][0] == "||" and stop[1][1][:2] == ("||", ("!", "t"))
@@ -119,7 +129,7 @@ def extract_rank(weighted=False):
     let mid:={expression(mid[1][2])} in
     if {expression(chooses[1])} then Node l {label} {flag} r
     else if {expression(branch[1])} then Node ({name} l i value) j b r
-         else Node l j b ({name} r {expression(branch[3][2])} value)
+         else Node l j b ({name} r {expression(branch[3][2][2])} value)
   end.
 """
     if weighted:
@@ -149,7 +159,7 @@ Fixpoint pulls t i :=
     let mid:={expression(mid[1][2])} in
     if {expression(chooses[1])} then 1
     else if {expression(branch[1])} then S (pulls l i)
-         else S (pulls r {expression(branch[3][2])})
+         else S (pulls r {expression(branch[3][2][2])})
   end.
 Fixpoint visits t base low :=
   match t with

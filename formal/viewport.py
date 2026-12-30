@@ -59,18 +59,23 @@ def expr(n):
     n = strip(n)
     k = n["kind"]
     xs = n.get("inner", [])
+    if k == "UnresolvedLookupExpr":
+        return n["name"]
     if k == "DeclRefExpr":
         return n["referencedDecl"]["name"]
     if k in ("IntegerLiteral", "CharacterLiteral"):
         return str(n["value"])
     if k == "CXXThisExpr":
         return "this"
-    if k == "MemberExpr":
+    if k in ("MemberExpr", "CXXDependentScopeMemberExpr"):
         base = expr(xs[0])
-        return base + "." + n["name"] if isinstance(base, str) else (base, n["name"])
+        name = n["name"] if k == "MemberExpr" else n["member"]
+        return base + "." + name if isinstance(base, str) else (base, name)
+    if k == "ArraySubscriptExpr":
+        return ("subscript", *map(expr, xs))
     if k == "UnaryOperator":
         return (n["opcode"], expr(xs[0]))
-    if k == "BinaryOperator":
+    if k in ("BinaryOperator", "CompoundAssignOperator"):
         return (n["opcode"], expr(xs[0]), expr(xs[1]))
     if k == "ConditionalOperator":
         return ("if", *map(expr, xs))

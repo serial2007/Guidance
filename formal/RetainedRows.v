@@ -233,7 +233,7 @@ Qed.
 (* The flags translate typed endpoint facts. keepFirst and keepLast
    determine both which existing rows remain and which inserted LFs are
    excluded from the input to buildRange. *)
-Definition applyRows {A:Type} (applyChange:nat->Tree->nat->nat->list A->option Tree)
+Definition applyRows {A T:Type} (applyChange:nat->T->nat->nat->list A->option T)
     (pred:Text->A) limit t l old v r :=
   let a:=snd (startAt l) in let b:=headRow (split r) in
   let '(first,last):=edges a old b v in
@@ -252,18 +252,18 @@ Proof. now rewrite <- !app_assoc. Qed.
 (* Lengths and marker eligibility are observations of the same edit.
    Parameterize the proof over the stored value, keeping one definition
    of the physical cuts and the insertion program. *)
-Theorem preserve_rows {A:Type} (contents:Tree->list A)
-    (applyChange:nat->Tree->nat->nat->list A->option Tree)
+Theorem preserve_rows {A Representation:Type} (invariant:Representation->Prop) (contents:Representation->list A)
+    (applyChange:nat->Representation->nat->nat->list A->option Representation)
     (pred:Text->A) limit t l old v r :
   (forall pre removed fresh post,
-    balanced t -> contents t=pre++removed++post ->
+    invariant t -> contents t=pre++removed++post ->
     length (pre++removed++post)<=limit -> length (pre++fresh++post)<=limit ->
     exists result,applyChange limit t (length pre) (length removed) fresh=Some result /\
-       balanced result /\ contents result=pre++fresh++post) ->
-  (balanced t /\ contents t=map pred (physical (l++old++r))) ->
+       invariant result /\ contents result=pre++fresh++post) ->
+  (invariant t /\ contents t=map pred (physical (l++old++r))) ->
   S (length (l++old++r))<=limit -> S (length (l++v++r))<=limit ->
   exists result,applyRows applyChange pred limit t l old v r=Some result /\
-      (balanced result /\ contents result=map pred (physical (l++v++r))).
+      (invariant result /\ contents result=map pred (physical (l++v++r))).
 Proof.
   intros local [B O] M N. pose proof (trans (physical_length _) M) as L.
   pose proof (trans (physical_length _) N) as R.
@@ -293,7 +293,7 @@ Theorem retained_update pred limit t l old v r :
   exists result, retainedIndex pred limit t l old v r=Some result /\
                 indexes pred (l++v++r) result.
 Proof.
-  apply (@preserve_rows bool flags changeRows pred limit t l old v r).
+  apply (@preserve_rows bool Tree balanced flags changeRows pred limit t l old v r).
   intros. now apply update_exact.
 Qed.
 Print Assumptions retained_update.

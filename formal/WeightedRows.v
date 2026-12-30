@@ -134,7 +134,7 @@ Theorem after_splice pred limit t l old v r :
   S (length (l++old++r))<=limit -> S (length (l++v++r))<=limit ->
   exists result, updated pred limit t l old v r=Some result /\ holds pred (l++v++r) result.
 Proof.
-  apply (@preserve_rows Item order replaceRows (item pred) limit t l old v r).
+  apply (@preserve_rows Item Tree balanced order replaceRows (item pred) limit t l old v r).
   intros. now apply local_replace.
 Qed.
 

@@ -212,6 +212,18 @@ Qed.
 (* Explicitly separate the public call from internal preconditions.
    Out-of-bounds or malformed arguments do not consume the next step.
    Equal input can retain the physical root, independent of its contents. *)
+(* Quantify over observations of the same row surgery. Each must
+   independently establish the complete local-installation lemma. *)
+Section ObserveIndex.
+Context {Tag Representation:Type}.
+Variable describesIndex : Tag->Text->Representation->Prop.
+Variable updateIndex : Tag->nat->Representation->Text->Text->Text->Text->option Representation.
+Hypothesis update_exact : forall pred limit t l old v r,
+  describesIndex pred (l++old++r) t ->
+  S (length (l++old++r))<=limit -> S (length (l++v++r))<=limit ->
+  exists u,updateIndex pred limit t l old v r=Some u /\
+           describesIndex pred (l++v++r) u.
+
 Definition addressed pred limit d sel v tree :=
   let s:=units (source d) in
   match bounds (source d) sel with
@@ -219,13 +231,13 @@ Definition addressed pred limit d sel v tree :=
   | Some (a,n)=>
     if admit limit s a n (units v) then
       if sameText (selected s a n) (units v) then Some tree else
-      updated pred (S limit) tree (firstn a s) (selected s a n) (units v) (skipn (a+n) s)
+      updateIndex pred (S limit) tree (firstn a s) (selected s a n) (units v) (skipn (a+n) s)
     else Some tree
   end.
 Definition respond limit d sel v :=
   if fitInput (units v) then issue limit d sel v else d.
 Definition ready pred limit d tree :=
-  holds pred (units (source d)) tree /\ size (source d)<=limit /\ includesCR (units (source d))=false.
+  describesIndex pred (units (source d)) tree /\ size (source d)<=limit /\ includesCR (units (source d))=false.
 Lemma no_cr_join a b : includesCR (a++b)=orb (includesCR a) (includesCR b).
 Proof. induction a;[reflexivity|]. cbn [app includesCR]. rewrite IHa. now destruct (Nat.eqb a 13). Qed.
 Lemma rest_clear s n : includesCR s=false -> includesCR (skipn n s)=false.
@@ -256,9 +268,9 @@ Proof.
   - exists t. rewrite <-Y,<-J. split;[reflexivity|]. exact (conj I (conj L C)).
   - unfold writable in W. apply Damage.andb_iff in W. destruct W as [G _].
     pose proof (@size_at a n s z limit G) as Z. fold l r in Z.
-    assert (O:holds pred (l++x++r) t) by (now rewrite <-J).
+    assert (O:describesIndex pred (l++x++r) t) by (now rewrite <-J).
     assert (P:S(length (l++x++r))<=S limit) by (rewrite <-J; now apply le_n_S).
-    destruct (@after_splice pred (S limit) t l x z r O P (le_n_S _ _ Z)) as [next [D N]].
+    destruct (@update_exact pred (S limit) t l x z r O P (le_n_S _ _ Z)) as [next [D N]].
     exists next. split;[exact D|]. split;[exact N|]. split;[assumption|].
     unfold fitInput in F. unfold l,r. rewrite !no_cr_join,(cleared _ C),(rest_clear _ _ C).
     now destruct (includesCR z).
@@ -294,13 +306,14 @@ Proof.
   - destruct (@raw_call pred limit d sel payload t H) as [u [E R]].
     cbn [applyIndex result]. rewrite E. apply IH. assumption.
 Qed.
+End ObserveIndex.
 Theorem position_and_pair m limit d commands :
   size (source d)<=limit -> includesCR (units (source d))=false ->
   let pred:=closesLine boundary m in
   let out:=units (source (result limit d commands)) in
   exists tree next,
     build (map (item pred) (physical (units (source d))))=Some tree /\
-    applyIndex pred limit d tree commands=Some next /\
+    applyIndex updated pred limit d tree commands=Some next /\
     floorBound (levels next) <= S(S(length out)) /\
     forall l r, out=l++r ->
       let k:=length (fst (startAt l)) in
@@ -311,7 +324,7 @@ Theorem position_and_pair m limit d commands :
         <= levels next+levels next+four (levels next).
 Proof.
   intros L C pred out. destruct (started pred (units (source d))) as [t [A I]].
-  destruct (@after_inputs pred limit commands d t (conj I (conj L C))) as [u [B [U _]]].
+  destruct (@after_inputs _ _ holds updated after_splice pred limit commands d t (conj I (conj L C))) as [u [B [U _]]].
   fold out in U. destruct (coherent U) as [D [Bal F]].
   exists t,u. split;[assumption|]. split;[assumption|]. split.
   - pose proof (height_bound (full_height _ Bal)) as H.
