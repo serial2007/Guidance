@@ -3332,7 +3332,7 @@ private:
     auto part=std::make_shared<QTextDocument>();
     part->setLayoutEnabled(false);
     part->setBaseUrl(doc->baseUrl());
-    importBody(part.get(),joined,{});
+    importBody(part.get(),bodyOwners.contextual(joined),{});
     spaceParagraphs(part.get());
     normalizeHeadings(part.get(),headingSize(0),1.,page->pureMarkdown);
     applyDocumentZoom(ZoomMeta::factor(doc),part.get());
@@ -3638,6 +3638,108 @@ private:
     return RepairKernel::adjacent(true,QTextCursor(peer).currentTable()!=nullptr,
                                   Logical::Summary::literalMarker(peer.text())!=0);
   }
+  std::shared_ptr<QTextDocument> readRepair(const QTextBlock &first,const QString &spelling,bool grid) {
+    auto parsed = std::make_shared<QTextDocument>();
+    parsed->setLayoutEnabled(false);
+    if (grid) {
+      // Cell content is inline. Parsing it as a standalone document
+      // would promote e.g. a literal list prefix to a block command.
+      QTextDocument host;
+      host.setLayoutEnabled(false);
+      importBody(&host, bodyOwners.contextual("| h |\n|---|\n| "+spelling+" |"), {});
+      const auto tables=Markdown::tables(&host);
+      if (tables.isEmpty() || !RepairKernel::cellReady(tables.size(),tables.first()->rows(),tables.first()->columns())) return {};
+      const auto cell=tables.first()->cellAt(1,0);
+      const auto block=cell.firstCursorPosition().block();
+      if (!RepairKernel::cellResolved(block==cell.lastCursorPosition().block(),Markdown::sourceLine(block))) return {};
+      QTextCursor out(parsed.get());
+      auto format=block.blockFormat();
+      format.setAlignment(first.blockFormat().alignment());
+      if (first.blockFormat().hasProperty(TableMeta::ColumnAlignment))
+        format.setProperty(TableMeta::ColumnAlignment,first.blockFormat().property(TableMeta::ColumnAlignment));
+      out.setBlockFormat(format);
+      for (auto it=block.begin(); !it.atEnd(); ++it)
+        out.insertText(it.fragment().text(),it.fragment().charFormat());
+    } else importBody(parsed.get(), bodyOwners.contextual(spelling), {});
+    spaceParagraphs(parsed.get());
+    normalizeHeadings(parsed.get(), headingSize(0), 1., page->pureMarkdown);
+    Markdown::applyFormats(QTextCursor(parsed.get()), scriptFontChanges(parsed.get(), defaultScriptFonts()));
+    applyDocumentZoom(ZoomMeta::factor(page->document()), parsed.get());
+    return parsed;
+  }
+  // A completed definition disappears. Its clients may be on either
+  // side of it. Reinterpret only candidate rows, taking the spelling
+  // from the bound source, never from the currently visible glyphs.
+  void installDefinition(const QTextBlock &definition) {
+    auto *doc=page->document();
+    const int def=definition.blockNumber();
+    QVector<SectionReplacement> updates;
+    QVector<int> rows;
+    blockSummary.visitReferenceCandidates(doc,[&](const QTextBlock &b) {
+      if (b==definition || Markdown::code(b)) return;
+      auto *table=QTextCursor(b).currentTable();
+      Logical::BodyOwners::Slice range;
+      if (table) {
+        const auto cell=table->cellAt(b.position());
+        auto field=bodyOwners.cell(markdown,bodyBaseline.visible,*table,cell);
+        if (!field || cell.firstPosition()!=b.position() || cell.lastPosition()!=b.position()+b.length()-1) return;
+        range=*field;
+      } else {
+        const auto line=bodyOwners.lineAt(b.position());
+        if (!line || line->fence || line->body.first!=b.position() || line->body.last!=b.position()+b.length()-1)
+          return;
+        range=line->raw;
+      }
+      const auto source=QStringView(markdown).sliced(range.first,range.last-range.first);
+      if (!source.contains(u'[')) return;
+      auto next=readRepair(b,source.toString(),table!=nullptr);
+      if (!next || next->blockCount()!=1 || Markdown::sourceLine(next->begin())) return;
+      const auto fresh=next->begin();
+      if (!Markdown::sourceLine(b) && fresh.text()==b.text() && sameInlineContent(b,fresh)) return;
+      if (!Markdown::sourceLine(b)) QTextCursor(fresh).setBlockFormat(b.blockFormat());
+      rows.append(b.blockNumber());
+      updates.append({b.blockNumber(),b.blockNumber(),std::move(next),{}});
+    });
+    // A real neighbour supplies the one paragraph that survives removal.
+    // Never consume a table frame marker or the root's mandatory block.
+    const auto prior=definition.previous(), following=definition.next();
+    const bool left=prior.isValid() && !QTextCursor(prior).currentTable();
+    const bool right=!left && following.isValid() && !QTextCursor(following).currentTable();
+    const int start=def-int(left), count=1+int(left || right);
+    page->history.foldProjection(start,count,1,EditHistory::closedRun(doc->findBlockByNumber(start),count));
+    page->history.foldDependents(rows);
+    auto visible=bodyBaseline.visible.text;
+    for (auto it=updates.crbegin(); it!=updates.crend(); ++it) {
+      const auto block=doc->findBlockByNumber(it->start);
+      const int at=block.position(), removed=block.length()-1;
+      replaceSection(*it,false);
+      visible.replace(at,removed,it->text());
+      page->codeScroll.fences.change(doc,at,it->document->characterCount()-1);
+    }
+    const auto current=doc->findBlockByNumber(def);
+    const int at=current.position()-int(left);
+    const int stop=current.position()+current.length()-1+int(right);
+    const auto retained=left ? current.previous() : current.next();
+    const auto format=left || right ? retained.blockFormat() : Markdown::standardParagraphFormat(doc);
+    const auto marker=left || right ? retained.charFormat() : QTextCharFormat();
+    QTextCursor remove(doc);
+    remove.setPosition(at);
+    remove.setPosition(stop,QTextCursor::KeepAnchor);
+    remove.beginEditBlock();
+    remove.removeSelectedText();
+    // At an empty seam Qt can keep the deleted E row's marker even
+    // when it retained the neighbouring paragraph's characters.
+    if (remove.blockFormat()!=format) remove.setBlockFormat(format);
+    if (remove.blockCharFormat()!=marker) remove.setBlockCharFormat(marker);
+    remove.endEditBlock();
+    visible.remove(at,stop-at);
+    page->codeScroll.fences.change(doc,at,0);
+    page->updateCodeGutter();
+    page->reflowLayout();
+    draft.invalidate();
+    deferBodyExport(visible);
+    updateContext();
+  }
   void leaveSourceLine() {
     if (loading || inSource() || pendingSourceLine.isNull()) return;
     if (!page->history.acceptsInput()) return;
@@ -3681,7 +3783,7 @@ private:
         }
       }
       const bool incomplete = RepairKernel::inspectAlone(grid!=nullptr,multiple) &&
-                              !Markdown::SourceLines::damaged(spelling).isEmpty();
+                              !Markdown::SourceLines::damaged(bodyOwners.contextual(spelling)).isEmpty();
       if (literal && incomplete) {
         const auto other = pairedLiteral(b);
         if (!other.isValid() || QTextCursor(other).currentTable()) return;
@@ -3702,33 +3804,9 @@ private:
             markdown.mid(z->raw.first,z->raw.last-z->raw.first) != last.text()) return;
         spelling = markdown.mid(a->raw.first,z->raw.last-a->raw.first);
       } else if (!literal && !incomplete) return;
-      auto parsed = std::make_shared<QTextDocument>();
-      parsed->setLayoutEnabled(false);
-      if (grid) {
-        // Cell content is inline. Parsing it as a standalone document
-        // would promote e.g. a literal list prefix to a block command.
-        QTextDocument host;
-        host.setLayoutEnabled(false);
-        importBody(&host, "| h |\n|---|\n| "+Markdown::RepairField::encode(spelling)+" |", {});
-        const auto tables=Markdown::tables(&host);
-        if (tables.isEmpty() || !RepairKernel::cellReady(tables.size(),tables.first()->rows(),tables.first()->columns())) return;
-        const auto cell=tables.first()->cellAt(1,0);
-        const auto block=cell.firstCursorPosition().block();
-        if (!RepairKernel::cellResolved(block==cell.lastCursorPosition().block(),Markdown::sourceLine(block))) return;
-        QTextCursor out(parsed.get());
-        auto format=block.blockFormat();
-        format.setAlignment(first.blockFormat().alignment());
-        if (first.blockFormat().hasProperty(TableMeta::ColumnAlignment))
-          format.setProperty(TableMeta::ColumnAlignment,first.blockFormat().property(TableMeta::ColumnAlignment));
-        out.setBlockFormat(format);
-        for (auto it=block.begin(); !it.atEnd(); ++it)
-          out.insertText(it.fragment().text(),it.fragment().charFormat());
-      } else importBody(parsed.get(), spelling, {});
+      auto parsed=readRepair(first,grid ? Markdown::RepairField::encode(spelling) : spelling,grid!=nullptr);
+      if (!parsed) return;
       if (!RepairKernel::replace(literal,Markdown::sourceLine(parsed->begin()),!multiple,parsed->blockCount())) return;
-      spaceParagraphs(parsed.get());
-      normalizeHeadings(parsed.get(), headingSize(0), 1., page->pureMarkdown);
-      Markdown::applyFormats(QTextCursor(parsed.get()), scriptFontChanges(parsed.get(), defaultScriptFonts()));
-      applyDocumentZoom(ZoomMeta::factor(page->document()), parsed.get());
       if (last.blockFormat().boolProperty(BlockMeta::HardBreak) && !Markdown::code(parsed->lastBlock())) {
         QTextBlockFormat edge;
         edge.setProperty(BlockMeta::HardBreak, true);
@@ -3744,6 +3822,8 @@ private:
       QScopedValueRollback<bool> guard(loading, true);
       QScopedValueRollback<bool> automatic(page->history.automatic, true);
       const auto keep = keepTextView(page);
+      if (literal && !grid && !multiple && bodyOwners.hides(first))
+        return installDefinition(first);
       const int row = first.blockNumber(), at = first.position();
       const int removed = last.position()+last.length()-1-at;
       const SectionReplacement part{row,last.blockNumber(),parsed,{}};
@@ -3843,11 +3923,13 @@ private:
         for (auto b=doc->findBlock(pos); b.isValid() && b.position()<=last; b=b.next())
           if (Markdown::code(b)) noteFenceEdit(b);
       }
-      if (page->history.acceptsInput() && (affected & Logical::Summary::SourceLine) &&
-          Markdown::sourceLine(doc->findBlock(pos))) {
-        noteLiteralEdit(doc->findBlock(pos), pos+added);
-      }
       const auto change = page->history.recordInput(page->inputRange, bodyBaseline.visible, pos, removed, added);
+      // An IME notification can include the following paragraph marker.
+      // Only the text owned by the command can release a pending E row.
+      if (page->history.acceptsInput() && (affected & Logical::Summary::SourceLine) &&
+          Markdown::sourceLine(doc->findBlock(change.after))) {
+        noteLiteralEdit(doc->findBlock(change.after), change.after+change.added);
+      }
       if (!replayingPair(false)) {
         pairedHistory = {};
         draft.note(false, change.before, change.removed, change.added, [&](int) {
@@ -9805,10 +9887,15 @@ private:
             (!page->pureMarkdown && (Markdown::authoredPointSize(f) != Markdown::authoredPointSize(g) ||
              f.foreground() != g.foreground() || f.background() != g.background() || f.fontUnderline() != g.fontUnderline())))
           return false;
+      } else if (f.isImageFormat() && g.isImageFormat() &&
+                 (f.toImageFormat().name()!=g.toImageFormat().name() ||
+                  f.stringProperty(QTextFormat::ImageAltText)!=g.stringProperty(QTextFormat::ImageAltText) ||
+                  f.stringProperty(QTextFormat::ImageTitle)!=g.stringProperty(QTextFormat::ImageTitle))) {
+        return false;
       }
       if (f.stringProperty(Ruby::Reading) != g.stringProperty(Ruby::Reading) ||
           f.stringProperty(Ruby::Style) != g.stringProperty(Ruby::Style) ||
-          f.isImageFormat() != g.isImageFormat() || f.anchorHref() != g.anchorHref() ||
+          f.isImageFormat() != g.isImageFormat() || f.anchorHref() != g.anchorHref() || f.toolTip()!=g.toolTip() ||
           (!Markdown::code(b) && !f.isImageFormat() &&
            ((f.fontWeight() >= QFont::Bold) != (g.fontWeight() >= QFont::Bold) ||
             f.fontItalic() != g.fontItalic() || f.fontStrikeOut() != g.fontStrikeOut() ||
@@ -10164,7 +10251,7 @@ private:
         context.replace(a-lo, z-a, value);
         QTextDocument parsed;
         parsed.setLayoutEnabled(false);
-        importBody(&parsed, context, {}, Formula::ReadMode::Metadata);
+        importBody(&parsed, bodyOwners.contextual(context), {}, Formula::ReadMode::Metadata);
         const auto visible = bodySpelling(&parsed);
         if (visible != isolated) continue;
         if (!matchingText) matchingText = proposal;

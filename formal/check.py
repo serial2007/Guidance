@@ -35,6 +35,9 @@ if __package__:
     from .emphasis import extract_emphasis
     from .containerrepair import extract_container_repair
     from .recovery import extract_recovery
+    from .refhistory import extract_ref_history
+    from .refprojection import extract_ref_projection
+    from .references import extract_references
     from .history_entry import extract_history_entry
     from .source_call import extract_source_call
     from .scriptface import extract_script_face
@@ -81,6 +84,9 @@ else:
     from emphasis import extract_emphasis
     from containerrepair import extract_container_repair
     from recovery import extract_recovery
+    from refhistory import extract_ref_history
+    from refprojection import extract_ref_projection
+    from references import extract_references
     from history_entry import extract_history_entry
     from source_call import extract_source_call
     from scriptface import extract_script_face
@@ -242,6 +248,9 @@ def main():
             "ContainerRepairProgram": extract_container_repair,
             "RepairKernel": lambda: translate_header(KERNEL.with_name("repairkernel.h"), "RepairKernel"),
             "RecoveryProgram": extract_recovery,
+            "RefHistoryProgram": extract_ref_history,
+            "RefProjectionProgram": extract_ref_projection,
+            "ReferenceProgram": extract_references,
             "ContainerProgram": extract_container_scope,
             "InlineProgram": lambda: extract_inline_scope(translate_header),
             "MathKernel": lambda: translate_header(KERNEL.with_name("mathkernel.h"), "MathKernel"),

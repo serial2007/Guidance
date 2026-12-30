@@ -56,6 +56,9 @@ public:
   void changedWindow(int position, int added);
   void project(QTextDocument &copy, int first, int end, int side, int gutter,
                bool overflow, bool shaded, int gap);
+  // Retain only complete visible fences. Restoring a shaped run also
+  // restores its logical advances and scroll track, never a pixel image.
+  std::function<bool()> reusable(int first, int end, double factor);
   void retainWindow(int first, int end);
   void finishWindow(int first, int end);
 };

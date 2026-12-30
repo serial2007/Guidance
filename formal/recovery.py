@@ -19,6 +19,15 @@ def stop(n, cause):
 
 
 def ingress(m):
+    wire=strip(m["wirePageDocument"][6])
+    changes=unique(strip(n) for n in wire["inner"] if strip(n)["kind"]=="LambdaExpr")["inner"][-1]["inner"]
+    receipt,record=changes[-3:-1]
+    expect(init(receipt,"change"),("this.page.history.recordInput","this.page.inputRange",
+           "this.bodyBaseline.visible","pos","removed","added"))
+    startBlock=("doc.findBlock","change.after")
+    expect(record["inner"][0],("&&",("&&",("this.page.history.acceptsInput",),("&","affected","SourceLine")),
+                                  ("sourceLine",startBlock)))
+    expect(unique(record["inner"][1]["inner"]),("this.noteLiteralEdit",startBlock,("+","change.after","change.added")))
     start,advance,issue,more,keep,leave=m["noteLiteralEdit"]
     expect(init(start,"last"),"first")
     peer=("last.next",)
@@ -69,7 +78,7 @@ def ingress(m):
     expect(init(t[11],"spelling"),("if","multiple",("captureUnits",("first.document",),("first.position",),
          ("-",("-",("+",("last.position",),("last.length",)),"1"),("first.position",))),("first.text",)))
     expect(init(t[14],"incomplete"),("&&",("inspectAlone",("!=","grid","nullptr"),"multiple"),
-          ("!",((("damaged","spelling","default"),"isEmpty"),))))
+          ("!",((("damaged",("this.bodyOwners.contextual","spelling"),"default"),"isEmpty"),))))
     gate,seek,rest=t[15]["inner"]
     expect(gate,("&&","literal","incomplete"))
     expect(init(seek["inner"][0],"other"),("this.pairedLiteral","b"))
@@ -83,10 +92,13 @@ def ingress(m):
     return t
 
 
-def decode(t):
-    gate,branch,plain=t[18]["inner"]
+def decode(t, reader):
+    expect(init(t[16],"parsed"),("this.readRepair","first",("if","grid",("encode","spelling"),"spelling"),
+         ("!=","grid","nullptr")))
+    stop(t[17],("!",("parsed.operator bool",)))
+    gate,branch,plain=reader[2]["inner"]
     expect(gate,"grid")
-    expect(plain,("this.importBody",("parsed.get",),"spelling",("defaultValue","const QString"),
+    expect(plain,("this.importBody",("parsed.get",),("this.bodyOwners.contextual","spelling"),("defaultValue","const QString"),
                   "default","default","default","default"))
     b=branch["inner"]
     checked(len(b)==14,"cell decode steps")
@@ -95,15 +107,19 @@ def decode(t):
     expect(call[1],("&","host"))
     checked([n["value"] for n in walk(call[2]) if n["kind"]=="StringLiteral"]==
             ['"| h |\\n|---|\\n| "','\" |\"'],"one-cell inline host")
-    plus,left,right=strip(call[2])["inner"]
+    context,host=strip(call[2])["inner"]
+    expect(context,"this.bodyOwners.contextual")
+    plus,left,right=strip(host)["inner"]
     expect(plus,"operator+")
-    expect(strip(left)["inner"][-1],("encode","spelling"))
+    expect(strip(left)["inner"][-1],"spelling")
+    def unresolved(node,cause):
+        checked(early(node,("defaultValue","std::shared_ptr<QTextDocument>"))==cause,"unresolved cell")
     expect(init(b[3],"tables"),("tables",("&","host")))
-    stop(b[4],("||",("tables.isEmpty",),("!",("cellReady",("tables.size",),
+    unresolved(b[4],("||",("tables.isEmpty",),("!",("cellReady",("tables.size",),
              ((("tables.first",),"rows"),),((("tables.first",),"columns"),)))))
     expect(init(b[5],"cell"),((("tables.first",),"cellAt"),"1","0"))
     expect(init(b[6],"block"),((("cell.firstCursorPosition",),"block"),))
-    stop(b[7],("!",("cellResolved",("operator==","block",((("cell.lastCursorPosition",),"block"),)),
+    unresolved(b[7],("!",("cellResolved",("operator==","block",((("cell.lastCursorPosition",),"block"),)),
           ("sourceLine","block"))))
     expect(b[10],("format.setAlignment",((("first.blockFormat",),"alignment"),)))
     expect(b[11]["inner"][1],("format.setProperty","ColumnAlignment",((("first.blockFormat",),"property"),"ColumnAlignment")))
@@ -114,45 +130,50 @@ def decode(t):
     expect(step,("operator++","it"))
     expect(write,("out.insertText",((("it.fragment",),"text"),),((("it.fragment",),"charFormat"),)))
 
+    expect(reader[3],("this.spaceParagraphs",("parsed.get",)))
+    expect(strip(reader[4])["inner"][0],"normalizeHeadings")
+    expect(reader[5],("applyFormats",("construct","QTextCursor",("parsed.get",)),
+        ("this.scriptFontChanges",("parsed.get",),("this.defaultScriptFonts",),"default","default","default"),"default"))
+    expect(reader[6],("this.applyDocumentZoom",("factor",("this.page.document",)),("parsed.get",)))
+    returned(reader[7],"parsed")
+
 def install(t,part):
     parsed=arrow("parsed","begin")
-    stop(t[19],("!",("replace","literal",("sourceLine",(parsed,)),("!","multiple"),(arrow("parsed","blockCount"),))))
-    expect(t[20],("this.spaceParagraphs",("parsed.get",)))
-    expect(strip(t[21])["inner"][0],"normalizeHeadings")
-    expect(t[22],("applyFormats",("construct","QTextCursor",("parsed.get",)),
-        ("this.scriptFontChanges",("parsed.get",),("this.defaultScriptFonts",),"default","default","default"),"default"))
-    expect(t[23],("this.applyDocumentZoom",("factor",("this.page.document",)),("parsed.get",)))
-    expect(t[25]["inner"][0],"literal")
-    expect(t[25]["inner"][1],("this.flushContent",False))
+    stop(t[18],("!",("replace","literal",("sourceLine",(parsed,)),("!","multiple"),(arrow("parsed","blockCount"),))))
+    expect(t[20]["inner"][0],"literal")
+    expect(t[20]["inner"][1],("this.flushContent",False))
     caret=((("this.page.textCursor",),"block"),)
-    stop(t[26],("||",("||",("!",("first.isValid",)),("!",("last.isValid",))),
+    stop(t[21],("||",("||",("!",("first.isValid",)),("!",("last.isValid",))),
        ("!",("current",("==",("first.document",),("this.page.document",)),("==","grid",table("first")),
        ("||","multiple",("operator==",("first.text",),"spelling")),
        ("&&",("!","multiple"),("operator==","first",caret))))))
-    for stmt,name,obj in [(27,"guard","this.loading"),(28,"automatic","this.page.history.automatic")]:
+    for stmt,name,obj in [(22,"guard","this.loading"),(23,"automatic","this.page.history.automatic")]:
         checked(list(map(expr,init(t[stmt],name)["inner"]))==[obj,True],"only update the projection")
-    checked([(x["name"],expr(x["inner"][0])) for x in t[30]["inner"]]==
+    expect(init(t[24],"keep"),("keepTextView","this.page"))
+    checked(early(t[25],("this.installDefinition","first"))==("&&",("&&",("&&","literal",("!","grid")),
+                ("!","multiple")),("this.bodyOwners.hides","first")),"sole hidden declaration")
+    checked([(x["name"],expr(x["inner"][0])) for x in t[26]["inner"]]==
           [("row",("first.blockNumber",)),("at",("first.position",))],"begin on the first physical row")
-    expect(init(t[31],"removed"),("-",("-",("+",("last.position",),("last.length",)),"1"),"at"))
-    checked(expr(init(t[32],"part"))[:4]==("fields","row",("last.blockNumber",),"parsed"),"target interval")
-    expect(init(t[33],"affected"),("fields","row",("+","row",("part.count",))))
-    expect(t[34],("this.page.history.foldProjection","row",("+",("-","part.last","row"),"1"),("part.count",),
+    expect(init(t[27],"removed"),("-",("-",("+",("last.position",),("last.length",)),"1"),"at"))
+    checked(expr(init(t[28],"part"))[:4]==("fields","row",("last.blockNumber",),"parsed"),"target interval")
+    expect(init(t[29],"affected"),("fields","row",("+","row",("part.count",))))
+    expect(t[30],("this.page.history.foldProjection","row",("+",("-","part.last","row"),"1"),("part.count",),
             ("&&",("!","grid"),("closedRun",(parsed,),("part.count",)))))
-    expect(t[35],("this.replaceSection","part",False))
-    expect(t[36],("this.page.codeScroll.fences.change",("this.page.document",),"at",
+    expect(t[31],("this.replaceSection","part",False))
+    expect(t[32],("this.page.codeScroll.fences.change",("this.page.document",),"at",
          ("-",(arrow("parsed","characterCount"),),"1")))
-    expect(t[37],("this.page.updateCodeGutter",))
-    expect(t[38]["inner"][0],("||","multiple",("verbatim",(parsed,))))
-    checked([expr(n)[0] for n in t[38]["inner"][1]["inner"]]==
+    expect(t[33],("this.page.updateCodeGutter",))
+    expect(t[34]["inner"][0],("||","multiple",("verbatim",(parsed,))))
+    checked([expr(n)[0] for n in t[34]["inner"][1]["inner"]]==
             ["this.applyCodeFont","this.normalizeBlockBackgrounds","this.applyCodeHighlighting"],"update order")
-    expect(t[39],("this.page.reflowLayout",))
-    expect(t[40],("this.draft.invalidate",))
-    expect(t[41]["inner"][0],"literal")
-    prev,update,rebind=t[41]["inner"][1]["inner"]
+    expect(t[35],("this.page.reflowLayout",))
+    expect(t[36],("this.draft.invalidate",))
+    expect(t[37]["inner"][0],"literal")
+    prev,update,rebind=t[37]["inner"][1]["inner"]
     expect(init(prev,"visible"),"this.bodyBaseline.visible.text")
     expect(update,("visible.replace","at","removed",("part.text",)))
     expect(rebind,("this.deferBodyExport","visible","default"))
-    expect(t[42],("this.updateContext",))
+    expect(t[38],("this.updateContext",))
     expect(init(part[0],"doc"),("this.page.document",))
     expect(init(part[2],"next"),("operator*","part.document"))
     expect(init(part[4],"c"),("doc.findBlockByNumber","start"))
@@ -195,9 +216,9 @@ def check_fold(steps):
 
 def extract_recovery():
     m=methods("editor/editor.h","Editor",{"noteLiteralEdit":2,"leaveSourceLine":0,
-              "replaceSection":2,"repairNeighbour":2})
+              "replaceSection":2,"repairNeighbour":2,"readRepair":3,"wirePageDocument":1})
     t=ingress(m)
-    decode(t)
+    decode(t,m["readRepair"])
     install(t,m["replaceSection"])
     check_fold(methods("editor/undohistory.h","UndoHistory",{"foldProjection":4})["foldProjection"])
     return program

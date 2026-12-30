@@ -554,13 +554,11 @@ void appendEmptyParagraphs(QTextDocument *doc, int count) {
 
 // One event stream per connected run, never one parser per physical
 // line. Cell contents cannot open headings, lists or fenced blocks.
-static QBitArray inlineDamage(QStringView text, bool cell, QList<InlineSpan> &spans, qsizetype offset) {
+static QBitArray inlineDamage(QStringView text, QList<InlineSpan> &spans) {
   static const QRegularExpression possible(R"([*_$~\x60\\]|\]\(|\[|</?[a-zA-Z])");
   if (!possible.matchView(text).hasMatch()) return QBitArray(text.count(u'\n')+1);
-  auto prepared=cjkInlineBoundaries(text.toString());
-  if (cell) prepared.prepend(u"x ");
-  const auto bytes=prepared.toUtf8();
-  return InlineRows(bytes).damage(spans,offset);
+  const auto bytes=cjkInlineBoundaries(text.toString()).toUtf8();
+  return InlineRows(bytes).damage(spans,0);
 }
 
 QList<SourceLines::Range> SourceLines::damaged(const QString &source, QString *shield) {
@@ -784,27 +782,38 @@ QList<SourceLines::Range> SourceLines::damaged(const QString &source, QString *s
   auto continuous = [&](const Line &r) {
     return ScopeKernel::continuous(r.first==r.end,r.opaque,r.broken,r.table,r.stylesheet);
   };
-  // Blank rows terminate inline pairing but not link definitions. Retain
-  // their ranks in one document-level parse. A real table cell is its own
-  // inline document; its placeholder is an empty row in the parent.
+  // Blank rows terminate inline pairing but not link definitions. Keep
+  // the original row ranks and append each field as its own paragraph.
+  // The same reference environment is thus used for every cell without
+  // rescanning the definition list once per field.
   QString ordinary;
   ordinary.reserve(input.size());
+  QVector<qsizetype> fields;
   for (qsizetype i=0; i<lines.size();++i) {
     auto &r=lines[i];
     if (i) ordinary+=u'\n';
     const auto line=QStringView(input).sliced(r.first,r.end-r.first);
     if (continuous(r)) ordinary+=line;
     else if (r.table && !r.opaque && !r.broken && !r.stylesheet && r.first<r.end)
-      r.unmatched=inlineDamage(line,true,spans,i).testBit(0);
+      fields.append(i);
   }
-  const auto damage=inlineDamage(ordinary,false,spans,0);
+  for (auto i : std::as_const(fields)) {
+    const auto &r=lines.at(i);
+    ordinary+=u"\n\nx ";
+    ordinary+=QStringView(input).sliced(r.first,r.end-r.first);
+  }
+  const auto damage=inlineDamage(ordinary,spans);
   for (qsizetype i=0;i<lines.size();++i)
     if (continuous(lines[i])) lines[i].unmatched=damage.testBit(i);
+  for (qsizetype i=0;i<fields.size();++i)
+    lines[fields.at(i)].unmatched=damage.testBit(lines.size()+1+2*i);
 
   // Removing one endpoint of a valid span would strand its peer. Compute
   // connected intervals in one sweep, including nested/overlapping spans.
   // No search from each broken row and no reparsing of shrinking suffixes.
   for (const auto span : std::as_const(spans)) {
+    // Appended fields have bit positions, never parent row addresses.
+    if (span.last>=lines.size()) continue;
     auto &edge=lines[span.first].through;
     edge=ScopeKernel::reach(edge,span.last);
   }

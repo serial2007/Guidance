@@ -6,6 +6,7 @@
 #include "editor/textunits.h"
 #include "editor/cursorhost.h"
 #include <QtWidgets>
+#include <algorithm>
 #include <deque>
 #include <optional>
 #include <type_traits>
@@ -196,17 +197,23 @@ inline bool sameGroup(QTextBlock old, int before, QTextBlock now, int after) {
 }
 
 // A list created or removed in its entirety has no external siblings to
-// reconnect. Admit only contiguous, complete lists and ordinary root blocks.
-// A partial list, nested list, table, or embedded object keeps the fallback.
+// reconnect. Inline images (including rendered formulas) store their
+// complete payload in the character format. A frame or indexed object
+// would instead require an owner outside the captured runs.
 inline bool closedRun(QTextBlock first, int count) {
   if (!first.isValid() || count <= 0) return false;
   const auto *root = first.document()->rootFrame();
   const QTextList *group = nullptr;
   int remaining = 0;
   for (int i = 0; i < count; ++i, first = first.next()) {
-    if (!first.isValid() || QTextCursor(first).currentFrame() != root ||
-        first.text().contains(QChar::ObjectReplacementCharacter))
-      return false;
+    if (!first.isValid() || QTextCursor(first).currentFrame() != root) return false;
+    if (first.text().contains(QChar::ObjectReplacementCharacter)) {
+      for (auto it=first.begin(); !it.atEnd(); ++it) {
+        const auto f=it.fragment().charFormat();
+        if (f.objectIndex()>=0 || (f.objectType()!=QTextFormat::NoObject && !f.isImageFormat()))
+          return false;
+      }
+    }
     const auto *list = first.textList();
     if (remaining) {
       if (list != group) return false;
@@ -578,6 +585,28 @@ private:
     // Never round-trip an opaque frame or resource through HTML.
     std::shared_ptr<const QList<Item>> parkedFragment;
     int fragmentUnits = 0;
+    // Of the three coordinate systems (before typing, after typing,
+    // after projection), count and replaceCount name the two endpoints.
+    // Dependent blocks are captured from the middle one.
+    int projectionWidth = 0;
+    void swapFragment(State &other) {
+      // The head owns the command's directed selection, source version,
+      // view, input grant and history metadata, regardless of which
+      // fragment happens to have the lowest physical rank.
+      using std::swap;
+      swap(block,other.block);
+      swap(count,other.count);
+      swap(replaceCount,other.replaceCount);
+      swap(projectionWidth,other.projectionWidth);
+      swap(content,other.content);
+      swap(format,other.format);
+      swap(initial,other.initial);
+      swap(leadingList,other.leadingList);
+      swap(items,other.items);
+      swap(closed,other.closed);
+      swap(parkedFragment,other.parkedFragment);
+      swap(fragmentUnits,other.fragmentUnits);
+    }
     void measure(SessionCache::Usage &usage) const {
       usage.add(origins.text);
       usage.add(origins.rich);
@@ -1535,6 +1564,57 @@ public:
     expanded.input = prior.input;
     expanded.view = prior.view;
     prior = std::move(expanded);
+    prior.projectionWidth = count;
+  }
+  // Call directly after foldProjection, before replacing any live block.
+  // Each extra reference changes one paragraph into one paragraph. Merge
+  // in source order without capturing any of the intervening document.
+  void foldDependents(const QVector<int> &rows) {
+    if (rows.isEmpty() || !doc || past.isEmpty() || restoring) return;
+    auto &prior=past.last();
+    if (prior.block<0 || prior.geometry || prior.version || prior.reload) return;
+    auto sorted=rows;
+    std::sort(sorted.begin(),sorted.end());
+    auto at=sorted.cbegin();
+    const auto last=std::unique(sorted.begin(),sorted.end());
+    auto parts=std::make_shared<std::vector<State>>();
+    const auto existing=prior.siblings ? prior.siblings->size() : 0;
+    parts->reserve(existing+1+sorted.size());
+    int shift=0;
+    auto before=[&](int limit) {
+      while (at!=last && *at<limit) {
+        const int live=*at++;
+        if (live<0) continue;
+        auto extra=State::capture(doc,live,0,0);
+        extra.block=live-shift;
+        parts->push_back(std::move(extra));
+      }
+    };
+    auto covered=[&](const State &part) {
+      const int width=part.projectionWidth ? part.projectionWidth : part.replaceCount;
+      const int stop=part.block+shift+width;
+      while (at!=last && *at<stop) ++at;
+      shift=stop-(part.block+part.count);
+    };
+    before(prior.block);
+    const auto primary=parts->size();
+    parts->emplace_back(); // reserve the head's position, without copying its metadata
+    covered(prior);
+    if (prior.siblings) {
+      for (const auto &part : *prior.siblings) {
+        before(part.block+shift);
+        parts->push_back(part);
+        covered(part);
+      }
+    }
+    before(doc->blockCount());
+    if (parts->size()==existing+1) return;
+    if (primary) {
+      prior.swapFragment(parts->at(primary));
+      prior.swapFragment(parts->front());
+    }
+    parts->erase(parts->begin());
+    prior.siblings=std::move(parts);
   }
   // A conversion can change only the hidden companion, with no character
   // change for Qt to record. Keep both representations in one undo step.

@@ -1,6 +1,7 @@
 #include "document/sourceformat.h"
 #include "document/markupkernel.h"
 #include "document/inlinescope.h"
+#include "document/markdown.h"
 #include "document/formulasource.h"
 #include "document/scopekernel.h"
 #include <QDataStream>
@@ -16,6 +17,70 @@
 #include <QRegularExpression>
 
 namespace SourceFormat {
+// A sequence of rows with no text is not necessarily a definition:
+// rules, empty lists and fences also have invisible source. Ask the
+// actual reader to certify that a candidate emits no block of its own.
+static bool definitionsOnly(QStringView candidate) {
+  const auto bytes=candidate.toUtf8();
+  if (bytes.isEmpty() || bytes.size()>std::numeric_limits<MD_SIZE>::max()) return false;
+  MD_PARSER parser{};
+  parser.flags=Markdown::readerFlags;
+  parser.enter_block=parser.leave_block=[](MD_BLOCKTYPE type,void*,void*) {
+    return int(type!=MD_BLOCK_DOC);
+  };
+  parser.enter_span=parser.leave_span=[](MD_SPANTYPE,void*,void*) {return 1;};
+  parser.text=[](MD_TEXTTYPE,const MD_CHAR*,MD_SIZE,void*) {return 1;};
+  return md_parse(bytes.constData(),MD_SIZE(bytes.size()),&parser,nullptr)==0;
+}
+
+void References::bind(const QString &source, bool hasRepair) {
+  past.clear();
+  definitions.clear();
+  if (!source.contains(u"]:")) return;
+  // An E row separates parser paragraphs. Without that boundary MD4C
+  // may read a following declaration as ordinary continuation text.
+  // Keep physical positions in the original coordinate space.
+  QString input=source;
+  if (hasRepair) {
+    for (const auto range : Markdown::SourceLines::damaged(source)) {
+      if (range.cell) continue;
+      std::fill_n(input.begin()+range.first,range.end-range.first,u' ');
+    }
+  }
+  const auto bytes=input.toUtf8();
+  const Markdown::InlineRows observed(bytes);
+  const auto rows=input.split(u'\n');
+  int pos=0;
+  for (qsizetype i=0; i<rows.size();) {
+    const auto &row=rows.at(i);
+    const auto trimmed=QStringView(row).trimmed();
+    if (observed.visible(i) || !trimmed.startsWith(u'[')) {
+      pos+=int(row.size())+1;
+      ++i;
+      continue;
+    }
+    const int first=pos;
+    // Keep multiline labels, destinations and titles together. A new
+    // block or an empty physical row always ends a hidden run.
+    while (i<rows.size() && !observed.visible(i) && !rows.at(i).trimmed().isEmpty()) {
+      pos+=int(rows.at(i).size())+1;
+      ++i;
+    }
+    const auto candidate=QStringView(source).sliced(first,pos-first-1);
+    if (!candidate.contains(u"]:") || !definitionsOnly(candidate)) continue;
+    // Keep the context intact, but assign each physical row its own
+    // extent. An adjacent declaration can still be displaying its E row.
+    for (int at=first;at<pos;) {
+      const auto lf=source.indexOf(u'\n',at);
+      const int end=lf<0 ? pos : int(lf)+1;
+      past.insert(at,end);
+      at=end;
+    }
+    definitions+=candidate;
+    definitions+=u"\n\n";
+  }
+}
+
 namespace {
 // MD4C reports raw references, including unknown names. A zero first point
 // tells both the reader and the cursor map to leave the entire token literal.

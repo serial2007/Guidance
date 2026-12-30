@@ -125,7 +125,9 @@ def check_coordinates(m):
 def check_rows(m):
     b=m["damaged"]
     check_tags(b)
-    edge,update=b[-6]["inner"][-1]["inner"]
+    external,edge,update=b[-6]["inner"][-1]["inner"]
+    expect(external["inner"][0],(">=","span.last",("lines.size",)))
+    checked(external["inner"][1]["kind"]=="ContinueStmt","synthetic fields have no parent edge")
     expect(init(edge,"edge"),(("operator[]","lines","span.first"),"through"))
     expect(update,("=","edge",("reach","edge","span.last")))
     item,span,flag,boundary,stop,issue,advance,forget,reset=b[-2]["inner"][-1]["inner"]
@@ -279,13 +281,31 @@ def check_tags(b):
     expect(b[26]["inner"][-1],("=",(("operator[]","lines","tag.second"),"broken"),True))
     returned(b[27]["inner"][0]["inner"][0]["inner"][-1]["inner"][0],
         ("continuous",("==","r.first","r.end"),"r.opaque","r.broken","r.table","r.stylesheet"))
-    enabled,keep,local=b[30]["inner"][-1]["inner"][-1]["inner"]
+    row,lf,spelling,branch=b[31]["inner"][-1]["inner"]
+    expect(init(row,"r"),("operator[]","lines","i"))
+    expect(lf["inner"][0],"i")
+    expect(lf["inner"][1],("operator+=","ordinary","10"))
+    part=((("construct","QStringView","input"),"sliced"),"r.first",("-","r.end","r.first"))
+    expect(init(spelling,"line"),part)
+    enabled,keep,local=branch["inner"]
     expect(enabled,("operator()","continuous","r"))
     expect(keep,("operator+=","ordinary","line"))
-    expect(local["inner"][1],("=","r.unmatched",((("inlineDamage","line",True,"spans","i"),"testBit"),"0")))
-    expect(init(b[31],"damage"),("inlineDamage","ordinary",False,"spans","0"))
-    expect(b[32]["inner"][-1]["inner"][1],("=",(("operator[]","lines","i"),"unmatched"),
+    expect(local["inner"][0],("&&",("&&",("&&",("&&","r.table",("!","r.opaque")),("!","r.broken")),
+                                    ("!","r.stylesheet")),("<","r.first","r.end")))
+    expect(local["inner"][1],("fields.append","i"))
+    expect(b[32]["inner"][1]["inner"][0]["inner"][-1],("as_const","fields"))
+    selected,prefix,append=b[32]["inner"][-1]["inner"]
+    expect(init(selected,"r"),("lines.at","i"))
+    checked([n["value"] for n in walk(prefix) if n.get("kind")=="StringLiteral"]==['u"\\n\\nx "'],
+            "one separate paragraph per cell")
+    expect(prefix["inner"][0],"operator+=")
+    expect(prefix["inner"][1],"ordinary")
+    expect(append,("operator+=","ordinary",part))
+    expect(init(b[33],"damage"),("inlineDamage","ordinary","spans"))
+    expect(b[34]["inner"][-1]["inner"][1],("=",(("operator[]","lines","i"),"unmatched"),
                                            ("damage.testBit","i")))
+    expect(b[35]["inner"][-1],("=",(("operator[]","lines",("fields.at","i")),"unmatched"),
+                  ("damage.testBit",("+",("+",("lines.size",),"1"),("*","2","i")))))
 
 
 def tag_program():

@@ -162,7 +162,8 @@ def history(m):
     expect(init(f[20],"expanded"),("capture",("&","part"),"0","prior.anchor","prior.position",
            ("part.blockCount",),"nextCount",("&&","closed",("closedRun",("part.begin",),("part.blockCount",)))))
     expect(f[23],("operator=","expanded.serialized","prior.serialized"))
-    expect(f[-1],("operator=","prior",("move","expanded")))
+    expect(f[-2],("operator=","prior",("move","expanded")))
+    expect(f[-1],("=","prior.projectionWidth","count"))
     collect,case=m["capture"][3]["inner"]
     expect(collect,("&&",(">=","block","0"),("||","closed",("first.currentList",))))
     expect(case["inner"][1],("=","state.closed","closed"))

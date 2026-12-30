@@ -244,6 +244,7 @@ public:
       paired.append({offset+span.first,offset+span.last});
     return result;
   }
+  bool visible(qsizetype index) const { return rows.at(index).ink; }
   QBitArray continuations(const QStringList &lines) const {
     QBitArray result(rows.size());
     for (qsizetype i=0; i<rows.size();) {

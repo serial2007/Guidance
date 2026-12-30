@@ -273,6 +273,19 @@ struct Origins {
 
 QStringView literalFence(QStringView line, int overhang = 0);
 bool proseLine(QStringView s);
+// Reference definitions consume source units but produce no text. A
+// partial reader gets their spelling, never their write coordinates.
+class References final {
+  QHash<int,int> past;
+  QString definitions;
+public:
+  void bind(const QString &source, bool hasRepair);
+  int skip(int start) const { return past.value(start,start); }
+  QString contextual(const QString &part) const {
+    if (definitions.isEmpty() || !part.contains(u'[')) return part;
+    return definitions + part;
+  }
+};
 // Track the structural column independently of authored indentation.
 class InlineContext {
   // Zero denotes a quote prefix. Positive widths are relative list

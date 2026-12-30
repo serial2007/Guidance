@@ -9,6 +9,152 @@ static void check(bool ok, const char *reason) {
   }
 }
 
+// Reference definitions have no glyphs. A local E projection still has to
+// resolve them in the current document, including definitions after the
+// repaired row. An earlier code example must not define the same label.
+static void referenceRepair(QApplication &app, Editor *ed, WritingPage *page,
+                            const std::function<void(const QString &)> &load) {
+  QTemporaryDir files;
+  const auto base=page->document()->baseUrl();
+  QImage image(7,5,QImage::Format_RGB32);
+  image.fill(Qt::green);
+  check(files.isValid() && image.save(files.filePath("image.png")),"reference fixture");
+  ed->setAssetDirectory(files.path());
+  enum class Input { Key, Commit, Paste };
+  const auto host=[](bool grid,const QString &text) {
+    return grid ? "| A | B |\n|---|---|\n| "+text+" | **right** |\n|after|end|" : text;
+  };
+  const auto complete=[&](const QTextBlock &row,Input input,const QString &suffix) {
+    QTextCursor c(row);
+    c.movePosition(QTextCursor::EndOfBlock);
+    page->setTextCursor(c);
+    if (input==Input::Key) QTest::keyClicks(page,suffix);
+    else if (input==Input::Commit) {
+      QInputMethodEvent event;
+      event.setCommitString(suffix);
+      QApplication::sendEvent(page,&event);
+    } else {
+      QMimeData mime;
+      mime.setText(suffix);
+      page->pasteMime(&mime,PasteMode::Plain);
+    }
+    app.processEvents();
+  };
+  const auto leave=[&] {
+    auto outside=page->document()->find("SENTINEL");
+    outside.clearSelection();
+    page->setTextCursor(outside);
+    app.processEvents();
+  };
+  for (bool grid : {false,true}) for (bool before : {false,true})
+    for (const auto &form : QStringList{"[text][id]","![alt][id]","[id][]","[id]","[**text**][id]"})
+      for (auto input : {Input::Key,Input::Commit,Input::Paste}) {
+        const bool picture=form.startsWith('!');
+        const QString target=picture ? "image.png" : "target.md";
+        const QString label=picture ? QString(QChar::ObjectReplacementCharacter) :
+                            form.contains("text") ? "text" : "id";
+        const bool multi=input==Input::Paste;
+        const auto definition=multi ? "[id]:\n  "+target+"\n  \"Title\"" : "[id]: "+target+" \"Title\"";
+        const auto fixture=[&](const QString &text) {
+          const QString example=multi ? "```md\n[id]: wrong.md \"Trap\"\n```\n\n" : "";
+          return example+"BEGIN\n\n"+(before ? definition+"\n\n" : "")+host(grid,text)+
+                 "\n\nSENTINEL"+(before ? "" : "\n\n"+definition);
+        };
+        const auto incomplete=form.chopped(1);
+        const auto original=fixture(incomplete), expected=fixture(form);
+        auto verify=[&](bool ok,const char *stage) {
+          if (!ok) qWarning()<<"reference"<<form<<"grid"<<grid<<"before"<<before<<"input"<<int(input);
+          check(ok,stage);
+        };
+        auto row=[&] {
+          auto *doc=page->document();
+          if (!grid) return doc->find("SENTINEL").block().previous();
+          const auto tables=Markdown::tables(doc);
+          verify(tables.size()==1 && tables.first()->columns()==2 && tables.first()->rows()==3,
+                 "reference repair damaged its table");
+          return tables.first()->cellAt(1,0).firstCursorPosition().block();
+        };
+        auto repaired=[&] {
+          const auto b=row();
+          verify(b.isValid() && !Markdown::sourceLine(b),"a complete reference remained in E");
+          verify(b.text()==label,"reference syntax leaked into the rendered text");
+          const auto f=QTextCursor(b).charFormat();
+          if (picture) {
+            verify(f.isImageFormat() && f.toImageFormat().name()==target &&
+                   f.stringProperty(QTextFormat::ImageAltText)=="alt" &&
+                   f.stringProperty(QTextFormat::ImageTitle)=="Title","reference image lost its object or metadata");
+          } else {
+            verify(f.isAnchor() && f.anchorHref()==target && f.toolTip()=="Title" &&
+                   (f.fontWeight()>=QFont::Bold)==form.contains("**"),"reference target or inline style changed");
+          }
+        };
+        load(original);
+        verify(Markdown::sourceLine(row()) && row().text()==incomplete,"unfinished reference must start in E");
+        complete(row(),input,"]");
+        verify(Markdown::sourceLine(row()) && row().text()==form,"reference converted before leaving E");
+        leave();
+        repaired();
+        const auto visible=page->document()->toRawText();
+        verify(ed->currentMarkdown()==expected,"repair edited outside the reference");
+        verify(ed->stepHistory(false) && ed->currentMarkdown()==original &&
+               Markdown::sourceLine(row()) && row().text()==incomplete,"undo failed to restore reference E");
+        verify(ed->stepHistory(true) && ed->currentMarkdown()==expected,"redo changed reference spelling");
+        repaired();
+        load(expected);
+        repaired();
+        verify(page->document()->toRawText()==visible,"reference projection changed on reopen");
+      }
+  // Conversely, repairing a definition removes its own visible row and
+  // changes the reference at a different offset, possibly inside a table.
+  for (bool grid : {false,true}) for (bool before : {false,true})
+    for (const auto &neighbours : QStringList{"","\n[other]: other.md","\n\n![alt][id]\n\n**[bold][id]**"})
+    for (auto input : {Input::Key,Input::Commit,Input::Paste}) {
+      const auto fixture=[&](const QString &definition) {
+        const auto declarations=definition+neighbours+"\n\n";
+        return QString("BEGIN\n\n")+(before ? declarations : "")+host(grid,"[text][id]")+
+               "\n\n"+(before ? "" : declarations)+"SENTINEL";
+      };
+      const auto original=fixture("[id]:"), expected=fixture("[id]: image.png");
+      auto definition=[&] {
+        const auto found=page->document()->find("[id]:");
+        return found.isNull() ? QTextBlock{} : found.block();
+      };
+      auto resolved=[&] {
+        auto *doc=page->document();
+        const auto link=doc->find("text");
+        check(!link.isNull() && link.block().text()=="text" && !Markdown::sourceLine(link.block()) &&
+              bool(link.currentTable())==grid && link.charFormat().isAnchor() &&
+              link.charFormat().anchorHref()=="image.png" && !definition().isValid(),
+              "definition repair failed to resolve a dependent reference");
+        if (neighbours.contains("![alt]")) {
+          auto object=doc->find(QString(QChar::ObjectReplacementCharacter));
+          const auto bold=doc->find("bold").charFormat();
+          check(!object.isNull() && object.charFormat().toImageFormat().name()=="image.png" &&
+                bold.anchorHref()=="image.png" && bold.fontWeight()>=QFont::Bold,
+                "dependent image or emphasized link remained stale");
+        }
+        return doc->toRawText();
+      };
+      load(original);
+      const auto initial=page->document()->toRawText();
+      check(Markdown::sourceLine(definition()),"missing destination must start in E");
+      complete(definition(),input," image.png");
+      check(Markdown::sourceLine(definition()) && definition().text()=="[id]: image.png",
+            "active definition left E before the caret moved");
+      leave();
+      const auto visible=resolved();
+      check(ed->currentMarkdown()==expected,"definition repair edited another source interval");
+      check(ed->stepHistory(false) && ed->currentMarkdown()==original &&
+            page->document()->toRawText()==initial && Markdown::sourceLine(definition()),
+            "undo did not restore the definition and unresolved reference together");
+      check(ed->stepHistory(true) && ed->currentMarkdown()==expected && resolved()==visible,
+            "redo changed the definition or dependent reference");
+      load(expected);
+      check(resolved()==visible,"definition left a phantom paragraph or moved a dependent reference");
+    }
+  page->document()->setBaseUrl(base);
+}
+
 int run(int argc, char **argv) {
   qputenv("QT_FORCE_STDERR_LOGGING", "1");
   qputenv("QT_LOGGING_RULES", "qt.qml.*=false;qt.qpa.*=false");
@@ -50,6 +196,7 @@ int run(int argc, char **argv) {
     page->setSideLayout(380, 45);
     app.processEvents();
   };
+  referenceRepair(app,ed,page,load);
   const auto ticks = QStringLiteral("```");
   for (const auto &edges : QList<QPair<QString,QString>>{{"**start","end**"},
          {"<span style='color:red'>start","end</span>"},{"[start","end](link.md)"}}) {

@@ -16,6 +16,7 @@
 #include <QTextLayout>
 #include <limits>
 #include <atomic>
+#include <cmath>
 
 namespace MonoMetrics {
 
@@ -248,7 +249,11 @@ inline double fittedScale(const QFontMetricsF &mono, QFont font, bool wide, doub
       // Probe only; both an unmet family threshold and the final
       // search bounds are decided at the actual fractional point sizes.
       const auto [lower,upper]=search([&](double scale) {
-        return estimate(qMax(1,qRound(pixels*scale)));
+        // Some font engines quantize to hundredths of a pixel before
+        // choosing the raster size. Predict that grid to avoid searching
+        // twice at half-pixel boundaries. Only fits() can authorize it.
+        const double em = std::round(pixels * scale * 100.) / 100.;
+        return estimate(qMax(1,qRound(em)));
       });
       // Verify both endpoints at their exact logical point sizes. Backends
       // with fractional metrics or different hinting use the same full

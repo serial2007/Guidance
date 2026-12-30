@@ -10,6 +10,7 @@ namespace Logical {
 // equal neighbouring text, live Qt object addresses or current table ranks.
 class BodyOwners final {
   SourceFormat::BlockSources index;
+  SourceFormat::References references;
   QHash<int, int> frames, items;
   QVector<int> frameEdges;
   int terminalPoint = -1;
@@ -193,8 +194,24 @@ private:
     const auto checkpoint = lines.size();
     const auto edgeStart=edges.size();
     const auto rollback=[&] { lines.resize(checkpoint); edges.resize(edgeStart); };
-    auto next = [](QStringView input, int &at) -> std::optional<Slice> {
+    auto next = [this,document,&y,body](QStringView input, int &at, bool physical=false) -> std::optional<Slice> {
       while (at < input.size()) {
+        if (physical) {
+          const auto past=references.skip(at);
+          if (past!=at) {
+            // The definition can still be visible while leaving its E
+            // row. Only that literal projection retains a body interval.
+            int probe=y;
+            while (probe<body.size() && body[probe]==u'\n') ++probe;
+            const int start=std::exchange(at,past);
+            if (document && probe<body.size()) {
+              const auto b=document->findBlock(probe);
+              if (Markdown::sourceLine(b) && b.position()==probe && b.length()==past-start &&
+                  input.sliced(start,past-start-1)==b.text()) return Slice{start,past-1};
+            }
+            continue;
+          }
+        }
         const int start = at;
         const int lf = int(input.indexOf(u'\n', start));
         const int end = lf < 0 ? int(input.size()) : lf;
@@ -204,7 +221,7 @@ private:
       return {};
     };
     int delimiter = 0;
-    while (auto left = next(raw, x)) {
+    while (auto left = next(raw, x, true)) {
       const auto line = raw.sliced(left->first, left->last-left->first);
       const auto boundary = RawCode::FenceBoundary::read(line);
       const bool display = line.trimmed().startsWith(u"$$") || line.trimmed().startsWith(u"\\[");
@@ -247,6 +264,12 @@ private:
     if (next(body, y)) rollback();
   }
 public:
+  QString contextual(const QString &part) const { return references.contextual(part); }
+  bool hides(const QTextBlock &block) const {
+    const auto line=lineAt(block.position());
+    return line && line->body.first==block.position() && line->body.last==block.position()+block.length()-1 &&
+           references.skip(line->raw.first)==line->raw.last+1;
+  }
   int terminal() const { return terminalPoint; }
   int opening(const QTextBlock &block) const {
     const auto format = block.blockFormat();
@@ -278,6 +301,7 @@ public:
     frames.clear();
     pairedMarkers.clear();
     extendedMarkers.clear();
+    references.bind(source,blocks.any(Summary::SourceLine));
     frameEdges.clear();
     items.clear();
     index = {};

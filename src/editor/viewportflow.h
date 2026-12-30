@@ -102,6 +102,8 @@ struct FlowStyle {
   std::function<void(const QTextBlock &)> align;
   std::function<void(QTextDocument &)> alignFormulas;
   std::function<void(BlockRange)> retainRows;
+  using Replay = std::function<bool()>;
+  std::function<Replay(BlockRange)> recall;
   int scrollLine = 0;
   double basePoints = 0;
   std::function<quint64()> columnEpoch;
@@ -130,6 +132,23 @@ struct LayoutMetrics {
 // Qt shapes only this complete structural unit. The final empty block, when
 // needed, contributes the following margin, never the following text.
 class FlowLeaf final {
+  FlowStyle::Replay replay;
+  int shapedRevision = -1;
+  struct DisplayKey {
+    double factor, points;
+    int side, top, bottom;
+    qreal dpr;
+    int dpi;
+    bool resolve;
+    static DisplayKey of(const FlowStyle &s) {
+      return {s.factor, s.basePoints, s.side, s.top, s.bottom, s.deviceRatio, s.logicalDpi, s.resolveSizes};
+    }
+    bool operator==(const DisplayKey &other) const {
+      return factor == other.factor && points == other.points && side == other.side &&
+             top == other.top && bottom == other.bottom && dpr == other.dpr &&
+             dpi == other.dpi && resolve == other.resolve;
+    }
+  } settings{};
   QTextDocument paint;
   quint64 buildId = 0, columnsAtBuild = 0;
   BlockRange range{};
@@ -364,6 +383,16 @@ class FlowLeaf final {
     canRewrap = !frames && !tabs && !composing && !readings && !hasCode && !objects && !hasFormula &&
                 range.end == range.first+1 && !localBlock(range.first).textList() &&
                 !localBlock(range.first).text().contains(QChar::ObjectReplacementCharacter) && paint.textWidth() == width;
+    // Only pure, bounded code leaves can carry a reusable shaped run.
+    // Partial fences, embedded objects and composing rows use normal layout.
+    if (hasCode && style.recall && !frames && !composing && !readings && !objects && !hasFormula &&
+        range.end - range.first <= 64 && limit < 4096 && Markdown::code(paint.begin())) {
+      replay = style.recall(range);
+      if (replay) {
+        settings = DisplayKey::of(style);
+        shapedRevision = doc->revision();
+      }
+    }
     paint.setLayoutEnabled(true);
     if (hasFormula && style.alignFormulas)
       style.alignFormulas(paint);
@@ -592,6 +621,29 @@ class ViewportFlow final {
   qreal width = 0;
   ViewportIndex tree;
   ResidentBlocks<std::shared_ptr<FlowLeaf>> cache;
+  // Alternate layouts of currently resident code only. Re-entering a scale
+  // reuses shaping, not rasterization. The live painter still selects, clips
+  // and draws at the current device phase. Evict on edits and viewport exit.
+  struct Leased {
+    int index;
+    qreal width;
+    LayoutMetrics metrics;
+    std::shared_ptr<FlowLeaf> leaf;
+  };
+  QList<Leased> hot;
+  bool restoreShape(const Leased &item, int index) const {
+    if (item.index != index || item.width != width || !(item.metrics == metrics) ||
+        item.leaf->shapedRevision != revision || !style.recall || !item.leaf->replay ||
+        !(item.leaf->settings == FlowLeaf::DisplayKey::of(style))) return false;
+    const auto span = item.leaf->blocks();
+    const auto live = tree.blocks(index);
+    if (live.first != span.first || live.end != span.end) return false;
+    auto b = source->findBlockByNumber(span.first);
+    if (!b.isValid() || b.position() != item.leaf->start) return false;
+    for (int i = span.first; i < span.end; ++i, b = b.next())
+      if (!b.isValid() || !b.layout()->preeditAreaText().isEmpty()) return false;
+    return item.leaf->replay();
+  }
   // 【整帧发布】缓存只负责复用。命中、绘制和光标共用已完成的连续映射，
   // 不得逐行回查正在淘汰或替换的缓存，更不能先清空上一帧再拼下一帧。
   struct Frame {
@@ -624,6 +676,7 @@ class ViewportFlow final {
     FrameRequest(const FrameRequest &) = delete;
     ~FrameRequest() {
       flow.cache.retain(flow.visible.span);
+      flow.hot.removeIf([&](const Leased &item) { return !flow.visible.span.contains(item.index); });
       if (flow.style.retainRows) flow.style.retainRows(flow.blocks());
     }
   };
@@ -636,6 +689,14 @@ class ViewportFlow final {
     }
     const auto ticket = cache.request(i);
     const auto generation = tree.generation();
+    for (auto it = hot.begin(); it != hot.end(); ++it) {
+      if (!restoreShape(*it, i)) continue;
+      auto restored = it->leaf;
+      hot.erase(it);
+      if (!current() || !tree.correct(i, restored->height(), generation)) return nullptr;
+      if (!cache.publish(ticket, restored)) return nullptr;
+      return restored.get();
+    }
     auto leaf = cache.takeForLayout(i);
     const bool reuse = leaf && leaf->canRewrap && leaf.use_count() == 1 && leaf->paint.textWidth() != width;
     if (!reuse) leaf = std::make_shared<FlowLeaf>();
@@ -657,6 +718,7 @@ public:
   // Replace the touched structural leaves plus their joins. An unchanged
   // list family on either side can become part of the edited family.
   bool changed(int position, int added) {
+    hot.clear();
     if (!source || !tree.size())
       return false;
     const int first = source->findBlock(position).blockNumber();
@@ -715,6 +777,7 @@ public:
   // boundaries. Retain neighbouring projections even when Qt reports
   // broad damage. Never enumerate offscreen bands.
   bool geometryChanged(int position, int added) {
+    hot.clear();
     if (!source || tree.blockCount() != source->blockCount()) return false;
     const int a = tree.forBlock(source->findBlock(position).blockNumber());
     const int end = qMin(position + added, source->characterCount()-1);
@@ -734,6 +797,7 @@ public:
     return true;
   }
   bool refreshRow(int block) {
+    hot.clear();
     const int index = tree.forBlock(block);
     if (!current() || !visible.span.contains(index))
       return false;
@@ -741,7 +805,10 @@ public:
     return ensure(FrameRequest(*this), index) != nullptr;
   }
   quint64 columnEpoch() const { return style.columnEpoch ? style.columnEpoch() : 0; }
-  void invalidateMetrics() { restyle = true; }
+  void invalidateMetrics() {
+    hot.clear();
+    restyle = true;
+  }
   bool setStyle(FlowStyle next) {
     restyle |= next.resolveSizes != style.resolveSizes || next.basePoints != style.basePoints ||
                next.factor != style.factor || next.side != style.side || next.top != style.top ||
@@ -762,6 +829,7 @@ public:
   void bind(const QTextDocument *doc, qreal available) {
     // Only a new document can seed a partition. Edits must go through
     // changed(), never a paint-time scan to recover a missed notification.
+    const bool unchanged = doc && doc == source && current() && width == available;
     if (doc && doc == source && !current()) {
       // Qt increments revision for an empty edit block as well. In that
       // case there is no contentsChange span to splice. Retain the tree
@@ -787,6 +855,15 @@ public:
     width = available;
     // A live row lease must keep its old geometry. Retain only private
     // prose projections, and rewrap lazily if the new frame needs them.
+    if (unchanged && style.recall && metrics == nextMetrics && zoom != factor) {
+      cache.eachReady([&](int n, const auto &leaf) {
+        if (!leaf->replay || leaf->shapedRevision != revision) return;
+        if (hot.size() >= 16) hot.removeLast();
+        hot.prepend(Leased{n, available, metrics, leaf});
+      });
+    } else {
+      hot.clear();
+    }
     if (doc != source) cache.clear();
     else cache.mark({0,tree.size()}, widthOnly ? Dirty::Layout : Dirty::Content);
     visible = {};

@@ -14,7 +14,7 @@ struct Summary {
     Unsupported = 2048, NonCode = 4096, ColorText = 8192, Colored = 16384,
     Highlighted = 32768, Explicit = 65536, DefaultSize = 131072, MixedFamily = 262144,
     NativeLayout = 524288, NonBody = 1048576, HasCharacters = 2097152, ListItem = 4194304,
-    Underlinable = 8388608, SourceLine = 16777216, SourceFence = 33554432
+    Underlinable = 8388608, SourceLine = 16777216, SourceFence = 33554432, MayReference = 67108864
   };
   unsigned every = ~0u, any = 0;
   int nonSpace = 0;
@@ -116,6 +116,7 @@ struct Summary {
       if (part.position()+part.length() <= span.first)
         continue;
       const auto cf = part.charFormat();
+      if (cf.isAnchor() || cf.isImageFormat()) s.any |= MayReference;
       const bool formula = FormulaMeta::isFormula(cf);
       if (!cf.isImageFormat() || formula) {
         const auto points = Prose::Style(cf).points(0);
@@ -187,7 +188,10 @@ class BlockSummary : private RankTree<Summary> {
   int revision = -1;
   static Summary readBlock(const QTextBlock &b) {
     auto result = Summary::read(b, {b.position(), b.position()+b.length()});
-    for (const auto ch : b.text()) result.nonSpace += !ch.isSpace();
+    for (const auto ch : b.text()) {
+      result.nonSpace += !ch.isSpace();
+      if (ch==u'[') result.any |= Summary::MayReference;
+    }
     return result;
   }
   Tree build(QTextBlock b, int length, const std::function<void(int)> &advance = {}) {
@@ -225,6 +229,15 @@ class BlockSummary : private RankTree<Summary> {
 public:
   int nonSpace(int first, int end) const { return query(tree, first, end).nonSpace; }
   bool any(unsigned flags) const { return (sum(tree).any & flags) != 0; }
+  // A layout-only revision can occur after the content notification.
+  // A rank is only a candidate: the caller rechecks the current frame,
+  // source interval and payload before changing its presentation.
+  template<class Visit>
+  void visitReferenceCandidates(const QTextDocument *document, Visit visitBlock) const {
+    if (!doc || doc!=document || doc->blockCount()!=count(tree)) return;
+    auto report = [&](int n) { visitBlock(doc->findBlockByNumber(n)); };
+    matching(tree,0,Summary::MayReference,report);
+  }
   // A display-only layout update may advance Qt's revision between the
   // text command and projection. Ranks are hints only: recheck each live
   // block and never accept an index belonging to another document.

@@ -221,7 +221,8 @@ if(GUIDANCE_BUILD_TESTS)
   # regression runner cheap to build and independent of performance runs.
   guidance_probe_runner(GuidanceBench tests/probes/interaction-latency-probe.cpp
                                       tests/probes/long-document-probe.cpp
-                                      tests/probes/source-checkpoint-probe.cpp)
+                                      tests/probes/source-checkpoint-probe.cpp
+                                      tests/zoom-benchmark.cpp)
   set_property(TARGET GuidanceBench PROPERTY EXCLUDE_FROM_ALL TRUE)
   target_compile_definitions(GuidanceProbes PRIVATE QT_FORCE_ASSERTS)
   if(MSVC)

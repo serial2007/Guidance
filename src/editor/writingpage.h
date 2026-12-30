@@ -2891,10 +2891,34 @@ public:
     Rendering::FlowStyle style{windowFactor, side, top, bottom};
     style.scrollLine = line;
     if (scaled) style.basePoints = bodyPoints ? bodyPoints() : Prose::Style::defaultPoints(document());
-    if (scrollCode)
+    if (scrollCode) {
       style.retainRows = [this](Rendering::BlockRange rows) {
         codeScroll.retainWindow(rows.first, rows.end);
       };
+      style.recall = [this](Rendering::BlockRange run) {
+        if (textCursor().hasSelection()) return Rendering::FlowStyle::Replay{};
+        auto old = codeScroll.reusable(run.first, run.end, windowFactor);
+        if (!old) return old;
+        const auto family = codeFontFamily();
+        const int gutter = displayGutter();
+        const auto fill = preferences().value("codeBlockShading", false).toBool();
+        const auto revision = MonoMetrics::fontRevision();
+        const auto paletteKey = palette().cacheKey();
+        const auto previous = windowFont;
+        const auto paragraph = paragraphDefault;
+        const auto inset = surface.canvasInset();
+        const bool defaults = resolveWindowDefaults;
+        return std::function<bool()>([this, life = QPointer<WritingPage>(this), old, family, gutter, fill,
+                                      revision, paletteKey, previous, paragraph, inset, defaults]() {
+          return life && defaults == resolveWindowDefaults && inset == surface.canvasInset() &&
+                 paragraph == paragraphDefault && !textCursor().hasSelection() &&
+                 codeWrapMode() == CodeWrap::Scroll && family == codeFontFamily() &&
+                 gutter == displayGutter() && previous == windowFont &&
+                 revision == MonoMetrics::fontRevision() && paletteKey == palette().cacheKey() &&
+                 fill == preferences().value("codeBlockShading", false).toBool() && old();
+        });
+      };
+    }
     style.resolveSizes = resolveWindowSizes;
     style.deviceRatio = viewport()->devicePixelRatioF();
     style.align = [this](const QTextBlock &b) { alignBodyBaselines(b); };

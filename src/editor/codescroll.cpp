@@ -3,6 +3,7 @@
 #include "document/markdown.h"
 #include "editor/overlay.h"
 #include "editor/viewpoint.h"
+#include <QPointer>
 #include <QWheelEvent>
 #include <QScopedValueRollback>
 #include <QTextTable>
@@ -535,6 +536,43 @@ std::shared_ptr<QTextLayout> shapeRow(const QTextBlock &b) {
   full->endLayout();
   return full;
 }
+}
+
+std::function<bool()> CodeScroll::reusable(int first, int end, double factor) {
+  if (!windowed || !windowScroll || first >= end || !(factor > 0)) return {};
+  const auto s = fences.span(first);
+  if (s.first != first || s.end != end) return {};
+  for (const auto &run : runs) {
+    if (!run.bar || run.lines.size() != end - first || run.lines.first().row != first ||
+        run.lines.last().row + 1 != end || run.continues)
+      continue;
+    const int offset = run.bar->value();
+    const auto shapes = run.lines;
+    const int width = run.width, longest = run.longest;
+    if (offset != fences.offset(first)) continue;
+    return [this, life = QPointer<CodeScroll>(this), first, end, offset, shapes, width, longest, factor]() {
+      if (!life || !windowed || !windowScroll || updating || offset != fences.offset(first)) return false;
+      const auto span = fences.span(first);
+      if (span.first != first || span.end != end) return false;
+      for (auto &run : runs) {
+        if (!run.bar || run.bar->value() != offset || run.lines.size() != end - first ||
+            run.lines.first().row != first || run.lines.last().row + 1 != end || run.continues)
+          continue;
+        QScopedValueRollback<bool> guard(updating, true);
+        run.lines = shapes;
+        run.width = width;
+        run.longest = longest;
+        for (const auto &line : shapes) {
+          const int advance = line.full->lineCount() ? qCeil(line.full->lineAt(0).horizontalAdvance()) : 0;
+          fences.measure(line.row, advance / factor);
+        }
+        setBar(run, longest);
+        return true;
+      }
+      return false;
+    };
+  }
+  return {};
 }
 
 void CodeScroll::project(QTextDocument &copy, int first, int end, int side, int gutter,
