@@ -9,11 +9,11 @@ their actual coordinates and cannot widen the issued view.
 if __package__:
     from .pieces import definition
     from .frames import methods, init, returned, early, expect
-    from .viewport import checked, expr, editor_declaration, unique, strip
+    from .viewport import checked, expr, editor_declaration, unique, strip, walk
 else:
     from pieces import definition
     from frames import methods, init, returned, early, expect
-    from viewport import checked, expr, editor_declaration, unique, strip
+    from viewport import checked, expr, editor_declaration, unique, strip, walk
 
 
 def peeks(unit, following):
@@ -230,6 +230,44 @@ def complete_group(body):
     returned(done,"result")
 
 
+def repair_path(m):
+    # Verify both branches of the grammar handoff. Masked intervals
+    # preserve LF. A surviving slash needs a real literal pair, not
+    # an arbitrary ampersand or a closer inside a child expression.
+    ctor=m["damaged"]
+    loop=unique(x for x in ctor if x["kind"]=="CXXForRangeStmt" and
+                any(v.get("referencedDecl",{}).get("name")=="math" for v in walk(x)))
+    init_,_,bound,inc,body=loop["inner"][-1]["inner"][-1]["inner"]
+    expect(init(init_,"j"),"item.start")
+    expect(bound,("<","j","item.end"))
+    expect(inc,("++","j"))
+    p=("subscript","p","j")
+    expect(body["inner"][0],("operator!=",p,"10"))
+    expect(body["inner"][1],("operator=",p,("operator=",("subscript","q","j"),"120")))
+    condition,out=m["literal"][0]["inner"]
+    expect(condition["inner"][0]["inner"][0],("||",("part.contains","36"),("part.contains","96")))
+    expect(out["inner"][0],("=","this.fault",True))
+    escaped=m["text"][16]["inner"][1]["inner"][-1]["inner"][1]["inner"][0]
+    expect(escaped["inner"][0],("||",("==",("*","p"),"40"),("==",("*","p"),"91")))
+    guard,flag=unique(escaped["inner"][1]["inner"])["inner"]
+    expect(guard,("!",("this.pairedEscape","target.first","end","point")))
+    expect(flag,("=","target.fault",True))
+    prepare,result=m["pairedEscape"]
+    stack=prepare["inner"][1]["inner"][-1]["inner"][-1]["inner"][-1]
+    begin,push,ending=stack["inner"]
+    expect(begin,("||",("==","c","40"),("==","c","91")))
+    append,pair=strip(push)["inner"]
+    expect(append,"stack.append")
+    checked([expr(n) for n in strip(pair)["inner"]]==["i","c"],"decoded opening with its original address")
+    expect(ending["inner"][0],("&&",("||",("==","c","41"),("==","c","93")),("!",("stack.isEmpty",))))
+    pop,branch=ending["inner"][1]["inner"]
+    expect(init(pop,"open"),("stack.takeLast",))
+    expect(branch["inner"][0],("==","open.second",("if",("==","c","41"),"40","91")))
+    expect(branch["inner"][1],("this.literalPairs.setBit",("-","open.first","first")))
+    expect(branch["inner"][2],("stack.clear",))
+    returned(result,("this.literalPairs.testBit",("-","point","first")))
+
+
 def extract_math_scope():
     src="document/formulasource.h"
     m=methods(src,"Formula::MathScope",{"MathScope":1,"at":2,"close":4,"search":4})
@@ -239,6 +277,11 @@ def extract_math_scope():
     invocation(unique(n for n in mask["inner"] if n["kind"]=="CompoundStmt")["inner"])
     field_selection(definition("tableCells"),definition("(anonymous namespace)::fieldsOf"))
     complete_group(definition("(anonymous namespace)::wholeFields"))
+    rows=methods("document/markdownreader.cpp","Markdown::SourceLines",{"damaged":2})
+    inline="document/inlinescope.h"
+    rows.update(methods(inline,"Markdown::InlineRows",{"pairedEscape":3,"text":3}))
+    rows.update(methods(inline,"Markdown::InlineRows::Row",{"literal":1}))
+    repair_path(rows)
     return program
 
 
@@ -303,5 +346,21 @@ Definition gridChoice (columns:nat) (raw whole rich:list Span) (trailing:bool) :
 Definition groupEnd (edge:bool) (field right total columns:nat) :=
   if andb (andb edge (Nat.ltb field right)) (Nat.leb (right-field) (total-columns))
   then right else field.
+Definition maskUnit c := if Nat.eqb c 10 then c else 120.
+Fixpoint pairedTail (stack:Text) (s:Text) :=
+  match s with
+  | []=>false
+  | c::xs=>
+    if orb (Nat.eqb c 40) (Nat.eqb c 91) then pairedTail (c::stack) xs else
+    if orb (Nat.eqb c 41) (Nat.eqb c 93) then
+      match stack with
+      | []=>false
+      | x::rest=>if Nat.eqb x (if Nat.eqb c 41 then 40 else 91)
+        then match rest with []=>true | _=>pairedTail rest xs end else false
+      end
+    else pairedTail stack xs
+  end.
+Definition mathFault (dollar display:bool) (suffix:Text) :=
+  if dollar then true else negb (pairedTail [if display then 91 else 40] suffix).
 
 """

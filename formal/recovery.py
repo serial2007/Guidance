@@ -1,0 +1,247 @@
+"""Actual path from a repair edit through both dispatches to installation.
+A fresh Qt observation after the posted callback or after flush is never
+identified with an earlier observation. Coordinates use half-open units.
+"""
+if __package__:
+    from .frames import methods, init, expect, early, returned, arrow
+    from .viewport import checked, expr, walk, strip, unique, lower
+else:
+    from frames import methods, init, expect, early, returned, arrow
+    from viewport import checked, expr, walk, strip, unique, lower
+
+
+def table(b):
+    return ((("construct","QTextCursor",b),"currentTable"),)
+
+
+def stop(n, cause):
+    checked(early(n,None)==cause,("unexpected return",expr(n["inner"][0]),cause))
+
+
+def ingress(m):
+    start,advance,issue,more,keep,leave=m["noteLiteralEdit"]
+    expect(init(start,"last"),"first")
+    peer=("last.next",)
+    expect(advance["inner"][0],("&&",("&&",("&&",("<=",("+",("last.position",),("last.length",)),"end"),
+        ("sourceLine",peer)),("!",table("last"))),("!",table(peer))))
+    expect(advance["inner"][1],("operator=","last",peer))
+    expect(issue,("operator=","this.pendingSourceLine",("construct","QTextCursor","first")))
+    expect(more["inner"][1],("this.pendingSourceLine.setPosition",("last.position",),"KeepAnchor"))
+    expect(keep,("this.pendingSourceLine.setKeepPositionOnInsert",True))
+    expect(leave,("this.leaveSourceLine",))
+    neighbor,yes=m["repairNeighbour"]
+    checked(early(neighbor,False)==("!",("sameVerbatim","row","peer")),"joined repair rows")
+    returned(yes,("adjacent",True,("!=",table("peer"),"nullptr"),("!=", (("read",("peer.text",)),"marker"),"0")))
+    blocked,inactive,detached,here,capture,post=m["leaveSourceLine"]
+    stop(blocked,("||",("||","this.loading",("this.inSource",)),("this.pendingSourceLine.isNull",)))
+    stop(inactive,("!",("this.page.history.acceptsInput",)))
+    expect(detached["inner"][0],("!=",("this.pendingSourceLine.document",),("this.page.document",)))
+    returned(detached["inner"][1]["inner"][-1],None)
+    caret=((("this.page.textCursor",),"block"),)
+    stop(here,("hold",("!",("this.pendingSourceLine.hasSelection",)),("operator==",("this.pendingSourceLine.block",),caret)))
+    expect(init(capture,"left"),("exchange","this.pendingSourceLine",("defaultValue","QTextCursor")))
+    fn,delay,receiver,action=strip(post)["inner"]
+    expect(fn,"singleShot")
+    expect(delay,"0")
+    expect(receiver,"this")
+    t=strip(action)["inner"][-1]["inner"]
+    stop(t[0],("||",("||",("||","this.loading",("this.inSource",)),("left.isNull",)),
+               ("!=",("left.document",),("this.page.document",))))
+    find=(("left.document",),"findBlock")
+    expect(init(t[1],"b"),(find,("left.selectionStart",)))
+    expect(init(t[2],"tail"),(find,("left.selectionEnd",)))
+    stop(t[3],("||",("!",("b.isValid",)),("!",("tail.isValid",))))
+    test,rearm=t[4]["inner"]
+    expect(test,("hold",("operator==","b","tail"),("operator==","b",caret)))
+    expect(rearm["inner"][0],("operator=","this.pendingSourceLine","left"))
+    returned(rearm["inner"][1],None)
+    expect(init(t[6],"grid"),table("first"))
+    stop(t[7],("!",("canRestore",("!=","grid","nullptr"),("operator!=","first","last"),("!=","grid",table("last")))))
+    expect(init(t[8],"literal"),("sourceLine","b"))
+    cond,adj=t[9]["inner"]
+    expect(cond,("&&",("&&",("&&","literal",("!","grid")),("operator==","first","last")),
+                 ("!",(("read",("b.text",)),"marker"))))
+    for loop,(name,direction) in zip(adj["inner"],(("first","previous"),("last","next"))):
+        test,move=loop["inner"]
+        expect(test,("repairNeighbour",name,(name+"."+direction,)))
+        expect(move,("operator=",name,(name+"."+direction,)))
+    expect(init(t[10],"multiple"),("operator!=","first","last"))
+    expect(init(t[11],"spelling"),("if","multiple",("captureUnits",("first.document",),("first.position",),
+         ("-",("-",("+",("last.position",),("last.length",)),"1"),("first.position",))),("first.text",)))
+    expect(init(t[14],"incomplete"),("&&",("inspectAlone",("!=","grid","nullptr"),"multiple"),
+          ("!",((("damaged","spelling","default"),"isEmpty"),))))
+    gate,seek,rest=t[15]["inner"]
+    expect(gate,("&&","literal","incomplete"))
+    expect(init(seek["inner"][0],"other"),("this.pairedLiteral","b"))
+    stop(seek["inner"][1],("||",("!",("other.isValid",)),table("other")))
+    expect(seek["inner"][4],("=","multiple",True))
+    expect(seek["inner"][5],("this.flushContent",False))
+    a=(arrow("a","raw"),"first")
+    z=(arrow("z","raw"),"last")
+    expect(seek["inner"][-1],("operator=","spelling",("this.markdown.mid",a,("-",z,a))))
+    stop(rest,("&&",("!","literal"),("!","incomplete")))
+    return t
+
+
+def decode(t):
+    gate,branch,plain=t[18]["inner"]
+    expect(gate,"grid")
+    expect(plain,("this.importBody",("parsed.get",),"spelling",("defaultValue","const QString"),
+                  "default","default","default","default"))
+    b=branch["inner"]
+    checked(len(b)==14,"cell decode steps")
+    call=strip(b[2])["inner"]
+    expect(call[0],"this.importBody")
+    expect(call[1],("&","host"))
+    checked([n["value"] for n in walk(call[2]) if n["kind"]=="StringLiteral"]==
+            ['"| h |\\n|---|\\n| "','\" |\"'],"one-cell inline host")
+    plus,left,right=strip(call[2])["inner"]
+    expect(plus,"operator+")
+    expect(strip(left)["inner"][-1],("encode","spelling"))
+    expect(init(b[3],"tables"),("tables",("&","host")))
+    stop(b[4],("||",("tables.isEmpty",),("!",("cellReady",("tables.size",),
+             ((("tables.first",),"rows"),),((("tables.first",),"columns"),)))))
+    expect(init(b[5],"cell"),((("tables.first",),"cellAt"),"1","0"))
+    expect(init(b[6],"block"),((("cell.firstCursorPosition",),"block"),))
+    stop(b[7],("!",("cellResolved",("operator==","block",((("cell.lastCursorPosition",),"block"),)),
+          ("sourceLine","block"))))
+    expect(b[10],("format.setAlignment",((("first.blockFormat",),"alignment"),)))
+    expect(b[11]["inner"][1],("format.setProperty","ColumnAlignment",((("first.blockFormat",),"property"),"ColumnAlignment")))
+    expect(b[12],("out.setBlockFormat","format"))
+    start,_,valid,step,write=b[13]["inner"]
+    expect(init(start,"it"),("block.begin",))
+    expect(valid,("!",("it.atEnd",)))
+    expect(step,("operator++","it"))
+    expect(write,("out.insertText",((("it.fragment",),"text"),),((("it.fragment",),"charFormat"),)))
+
+def install(t,part):
+    parsed=arrow("parsed","begin")
+    stop(t[19],("!",("replace","literal",("sourceLine",(parsed,)),("!","multiple"),(arrow("parsed","blockCount"),))))
+    expect(t[20],("this.spaceParagraphs",("parsed.get",)))
+    expect(strip(t[21])["inner"][0],"normalizeHeadings")
+    expect(t[22],("applyFormats",("construct","QTextCursor",("parsed.get",)),
+        ("this.scriptFontChanges",("parsed.get",),("this.defaultScriptFonts",),"default","default","default"),"default"))
+    expect(t[23],("this.applyDocumentZoom",("factor",("this.page.document",)),("parsed.get",)))
+    expect(t[25]["inner"][0],"literal")
+    expect(t[25]["inner"][1],("this.flushContent",False))
+    caret=((("this.page.textCursor",),"block"),)
+    stop(t[26],("||",("||",("!",("first.isValid",)),("!",("last.isValid",))),
+       ("!",("current",("==",("first.document",),("this.page.document",)),("==","grid",table("first")),
+       ("||","multiple",("operator==",("first.text",),"spelling")),
+       ("&&",("!","multiple"),("operator==","first",caret))))))
+    for stmt,name,obj in [(27,"guard","this.loading"),(28,"automatic","this.page.history.automatic")]:
+        checked(list(map(expr,init(t[stmt],name)["inner"]))==[obj,True],"only update the projection")
+    checked([(x["name"],expr(x["inner"][0])) for x in t[30]["inner"]]==
+          [("row",("first.blockNumber",)),("at",("first.position",))],"begin on the first physical row")
+    expect(init(t[31],"removed"),("-",("-",("+",("last.position",),("last.length",)),"1"),"at"))
+    checked(expr(init(t[32],"part"))[:4]==("fields","row",("last.blockNumber",),"parsed"),"target interval")
+    expect(init(t[33],"affected"),("fields","row",("+","row",("part.count",))))
+    expect(t[34],("this.page.history.foldProjection","row",("+",("-","part.last","row"),"1"),("part.count",),
+            ("&&",("!","grid"),("closedRun",(parsed,),("part.count",)))))
+    expect(t[35],("this.replaceSection","part",False))
+    expect(t[36],("this.page.codeScroll.fences.change",("this.page.document",),"at",
+         ("-",(arrow("parsed","characterCount"),),"1")))
+    expect(t[37],("this.page.updateCodeGutter",))
+    expect(t[38]["inner"][0],("||","multiple",("verbatim",(parsed,))))
+    checked([expr(n)[0] for n in t[38]["inner"][1]["inner"]]==
+            ["this.applyCodeFont","this.normalizeBlockBackgrounds","this.applyCodeHighlighting"],"update order")
+    expect(t[39],("this.page.reflowLayout",))
+    expect(t[40],("this.draft.invalidate",))
+    expect(t[41]["inner"][0],"literal")
+    prev,update,rebind=t[41]["inner"][1]["inner"]
+    expect(init(prev,"visible"),"this.bodyBaseline.visible.text")
+    expect(update,("visible.replace","at","removed",("part.text",)))
+    expect(rebind,("this.deferBodyExport","visible","default"))
+    expect(t[42],("this.updateContext",))
+    expect(init(part[0],"doc"),("this.page.document",))
+    expect(init(part[2],"next"),("operator*","part.document"))
+    expect(init(part[4],"c"),("doc.findBlockByNumber","start"))
+    expect(init(part[5],"end"),("doc.findBlockByNumber","last"))
+    expect(part[6],("c.setPosition",("-",("+",("end.position",),("end.length",)),"1"),"KeepAnchor"))
+    expect(init(part[7],"section"),("this.page.history.expectSection","c","next"))
+    expect(part[8],("c.beginEditBlock",))
+    expect(part[9],("c.removeSelectedText",))
+    gate,structured,flat=part[11]["inner"]
+    expect(gate,"structured")
+    expect(structured["inner"][-1],("c.insertFragment",("construct","QTextDocumentFragment",("&","next"))))
+    expect(flat["inner"][-1]["inner"][-1]["inner"][-1]["inner"][-1],
+           ("c.insertText",("run.text",),("run.charFormat",)))
+    expect(part[12],("c.endEditBlock",))
+    stop(part[13],("!","finish"))
+
+
+def check_fold(steps):
+    stop(steps[0],("||",("||",("||",("||",("!",("this.doc.operator bool",)),("this.past.isEmpty",)),
+        ("<","count","1")),("&&",("==","count","1"),("!","closed"))),"this.restoring"))
+    expect(init(steps[1],"prior"),("this.past.last",))
+    expect(init(steps[3],"start"),("qMin","first","prior.block"))
+    expect(init(steps[4],"stop"),("qMax",("+","first","count"),("+","prior.block","prior.replaceCount")))
+    stop(steps[5],(">","stop",(arrow("this.doc","blockCount"),)))
+    width=("-","stop","start")
+    expect(steps[6],("=","closed",("&&","closed",("closedRun",(arrow("this.doc","findBlockByNumber"),"start"),width))))
+    expect(steps[7],("+=","nextCount",("-",width,"count")))
+    expect(steps[8],("=","count",width))
+    expect(steps[9],("=","first","start"))
+    expect(steps[12],("part.setUndoRedoEnabled",False))
+    expect(steps[16],("range.restore",("&","part")))
+    expect(steps[18],("-=","old.block","first"))
+    expect(steps[19],("old.restore",("&","part")))
+    expect(init(steps[20],"expanded"),("capture",("&","part"),"0","prior.anchor","prior.position",
+        ("part.blockCount",),"nextCount",("&&","closed",("closedRun",("part.begin",),("part.blockCount",)))))
+    for copy,name in zip(steps[22:26],["origins","serialized","input","view"]):
+        expect(copy,("operator=","expanded."+name,"prior."+name))
+    expect(steps[26],("operator=","prior",("move","expanded")))
+
+
+def extract_recovery():
+    m=methods("editor/editor.h","Editor",{"noteLiteralEdit":2,"leaveSourceLine":0,
+              "replaceSection":2,"repairNeighbour":2})
+    t=ingress(m)
+    decode(t)
+    install(t,m["replaceSection"])
+    check_fold(methods("editor/undohistory.h","UndoHistory",{"foldProjection":4})["foldProjection"])
+    return program
+
+
+program="""From Corelib Require Import Lists.ListDef.
+Require Import EditRender ScopeProgram ScopeNative RepairKernel.
+Inductive Result := Wait | Stale | Stay | Install.
+Inductive Effect := Parse | Flush | Fold | Replace | Index | Gutter
+  | Font | Background | Highlight | Layout | Invalidate | Bind | Context.
+Definition effects (literal code multiple:bool) :=
+  [Parse]++(if literal then [Flush] else [])++
+  (Fold::Replace::Index::Gutter::[])++
+  (if orb multiple code then Font::Background::Highlight::[] else [])++
+  (Layout::Invalidate::[])++(if literal then [Bind] else [])++[Context].
+Record Event := event {
+  live:bool; single:bool; onRow:bool; delivered:bool; backOnRow:bool;
+  cell:bool; otherFrame:bool; detached:bool;
+  owner:bool; unchanged:bool; refocused:bool
+}.
+Definition admission e :=
+  if negb (live e) then Stale else
+  if hold (single e) (onRow e) then Wait else
+  if negb (delivered e) then Stale else
+  if hold (single e) (backOnRow e) then Wait else
+  if negb (canRestore (cell e) (negb (single e)) (otherFrame e)) then Stale else Install.
+Definition fresh e := current (negb (detached e)) (owner e)
+            (orb (negb (single e)) (unchanged e)) (andb (single e) (refocused e)).
+Definition install e wasLiteral nowLiteral count :=
+  if replace wasLiteral nowLiteral (single e) count
+  then if fresh e then Install else Stale else Stay.
+Definition revisit e (incomplete paired:bool) tables rows columns singleton nowLiteral count :=
+  match admission e with
+  | Install=>
+    if andb (inspectAlone (cell e) (negb (single e))) incomplete
+    then if paired then
+           if current (negb (detached e)) (owner e) true false then Install else Stale
+         else Stay
+    else if cell e then
+           if andb (cellReady tables rows columns) (cellResolved singleton nowLiteral)
+           then install e true nowLiteral count else Stay
+         else install e true nowLiteral count
+  | other=>other end.
+Definition bodySlice first lastPos lastLen := (first,lastPos+lastLen-1-first).
+Definition mirror (s:Text) first lastPos lastLen fresh :=
+  let '(pos,n):=bodySlice first lastPos lastLen in splice s pos n fresh.
+"""

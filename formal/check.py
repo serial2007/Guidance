@@ -33,6 +33,8 @@ if __package__:
     from .tableframe import extract_table_frame
     from .cellspelling import extract_cell_spelling
     from .emphasis import extract_emphasis
+    from .containerrepair import extract_container_repair
+    from .recovery import extract_recovery
     from .history_entry import extract_history_entry
     from .source_call import extract_source_call
     from .scriptface import extract_script_face
@@ -77,6 +79,8 @@ else:
     from tableframe import extract_table_frame
     from cellspelling import extract_cell_spelling
     from emphasis import extract_emphasis
+    from containerrepair import extract_container_repair
+    from recovery import extract_recovery
     from history_entry import extract_history_entry
     from source_call import extract_source_call
     from scriptface import extract_script_face
@@ -235,6 +239,9 @@ def main():
             "TableFrameProgram": extract_table_frame,
             "CellSpellingProgram": extract_cell_spelling,
             "EmphasisProgram": extract_emphasis,
+            "ContainerRepairProgram": extract_container_repair,
+            "RepairKernel": lambda: translate_header(KERNEL.with_name("repairkernel.h"), "RepairKernel"),
+            "RecoveryProgram": extract_recovery,
             "ContainerProgram": extract_container_scope,
             "InlineProgram": lambda: extract_inline_scope(translate_header),
             "MathKernel": lambda: translate_header(KERNEL.with_name("mathkernel.h"), "MathKernel"),

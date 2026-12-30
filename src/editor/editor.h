@@ -3,6 +3,7 @@
 #include "document/delimiterkernel.h"
 #include "document/markupkernel.h"
 #include "document/typingkernel.h"
+#include "document/repairkernel.h"
 #include "editor/choicebox.h"
 #include <future>
 #include "editor/documentprogress.h"
@@ -3364,7 +3365,7 @@ private:
     {
       QScopedValueRollback<bool> guard(loading,true);
       if (!previous) {
-        page->history.foldProjection(row,before,after);
+        page->history.foldProjection(row,before,after,EditHistory::closedRun(part->begin(),after));
         QScopedValueRollback<bool> automatic(page->history.automatic,true);
         replaceSection(change,false);
       } else if (rowsOnly) {
@@ -3548,17 +3549,52 @@ private:
     pendingSourceLine.setKeepPositionOnInsert(true);
     leaveSourceLine();
   }
+  // A container fence can only close while every enclosing list/quote
+  // continues. Displayed paragraphs have already lost their prefixes.
+  // Read the surviving interval between its two seams, never a synthetic
+  // paragraph or the document outside the two indexed candidates.
+  bool containerPair(const QTextBlock &first, const QTextBlock &last,
+                     SourceFormat::InlineContext context, QStringView ending) const {
+    using Parser = SourceFormat::InlineContext;
+    auto candidate=context;
+    if (candidate.scan(ending).kind!=Parser::Close ||
+        !bodyBasis || !sameSnapshot(bodyBasis->text(),markdown)) return false;
+    const int left=first.position()+first.length()-1, right=last.position();
+    const auto run=bodyBaseline.visible.runs.containing(left);
+    if (!run.length || run.start+run.length<right) return false;
+    const int start=run.original+(left-run.start), stop=run.original+(right-run.start);
+    const auto a=bodyOwners.lineAt(start), z=bodyOwners.lineAt(stop);
+    if (!a || !z || a->body.last!=start || z->body.first!=stop ||
+        a->raw.last>=z->raw.first || z->raw.first>markdown.size()) return false;
+    auto text=QStringView(markdown).sliced(a->raw.last+1,z->raw.first-a->raw.last-1);
+    while (!text.isEmpty()) {
+      const auto lf=text.indexOf(u'\n');
+      if (lf<0 || context.scan(text.first(lf)).kind!=Parser::Payload) return false;
+      text=text.sliced(lf+1);
+    }
+    return context.scan(ending).kind==Parser::Close;
+  }
   // Only a compatible pair can request an interval. The rank summary
   // avoids walking the intervening document to find the other edge.
   QTextBlock pairedLiteral(const QTextBlock &changed) const {
     const auto token = RawCode::FenceBoundary::read(changed.text());
-    if (token.marker) return blockSummary.fencePeer(changed, token);
+    if (token.marker) {
+      const auto indexed = blockSummary.fencePeer(changed,token);
+      if (indexed.isValid()) return indexed;
+    }
     if (!blockSummary.current(changed.document())) return {};
     for (bool before : {true,false}) {
       const auto other = blockSummary.adjacentLiteral(changed.blockNumber(),before);
-      if (!other.isValid()) continue;
-      const auto start = (before ? other : changed).text();
-      const auto end = (before ? changed : other).text();
+      if (!other.isValid() || QTextCursor(other).currentTable()) continue;
+      const auto first=before ? other : changed, last=before ? changed : other;
+      const auto start=first.text(), end=last.text();
+      SourceFormat::InlineContext context;
+      const auto opening=context.scan(start);
+      if (opening.kind==SourceFormat::InlineContext::Open) {
+        if (opening.prefix && containerPair(first,last,context,end)) return other;
+        continue;
+      }
+      if (token.marker) continue;
       if (Markdown::SourceLines::damaged(start + "\nx\n" + end).isEmpty()) {
         return other;
       }
@@ -3592,6 +3628,15 @@ private:
     }
     return true;
   }
+  // SourceLines can isolate several physical rows for one failed
+  // cross-line span. Keep their spelling together when a middle row
+  // changes. A cell is an independent document and a code fence uses
+  // the indexed owner lookup below, not a walk to the other end.
+  static bool repairNeighbour(const QTextBlock &row,const QTextBlock &peer) {
+    if (!Markdown::sameVerbatim(row,peer)) return false;
+    return RepairKernel::adjacent(true,QTextCursor(peer).currentTable()!=nullptr,
+                                  RawCode::FenceBoundary::read(peer.text()).marker!=0);
+  }
   void leaveSourceLine() {
     if (loading || inSource() || pendingSourceLine.isNull()) return;
     if (!page->history.acceptsInput()) return;
@@ -3599,7 +3644,7 @@ private:
       pendingSourceLine = {};
       return;
     }
-    if (!pendingSourceLine.hasSelection() && pendingSourceLine.block() == page->textCursor().block()) return;
+    if (RepairKernel::hold(!pendingSourceLine.hasSelection(), pendingSourceLine.block()==page->textCursor().block())) return;
     const auto left = std::exchange(pendingSourceLine, {});
     // Let Qt finish the move/IME commit before replacing a displayed row.
     QTimer::singleShot(0, this, [this, left] {
@@ -3607,17 +3652,21 @@ private:
       const auto b = left.document()->findBlock(left.selectionStart());
       const auto tail = left.document()->findBlock(left.selectionEnd());
       if (!b.isValid() || !tail.isValid()) return;
-      if (b == tail && b == page->textCursor().block()) {
+      if (RepairKernel::hold(b==tail,b==page->textCursor().block())) {
         pendingSourceLine = left;
         return;
       }
       auto first = b, last = tail;
-      const bool multiple = first!=last;
       auto *grid = QTextCursor(first).currentTable();
-      if (!ScopeKernel::canRestore(grid!=nullptr,multiple,grid!=QTextCursor(last).currentTable())) return;
-      auto spelling = multiple ? EditHistory::captureUnits(b.document(),b.position(),
-          last.position()+last.length()-1-b.position()) : b.text();
+      if (!ScopeKernel::canRestore(grid!=nullptr,first!=last,grid!=QTextCursor(last).currentTable())) return;
       const bool literal = Markdown::sourceLine(b);
+      if (literal && !grid && first==last && !RawCode::FenceBoundary::read(b.text()).marker) {
+        while (repairNeighbour(first,first.previous())) first=first.previous();
+        while (repairNeighbour(last,last.next())) last=last.next();
+      }
+      bool multiple = first!=last;
+      auto spelling = multiple ? EditHistory::captureUnits(first.document(),first.position(),
+          last.position()+last.length()-1-first.position()) : first.text();
       if (multiple && !literal) return;
       if (!literal) {
         // Only pending literal input may become a source row. Visible
@@ -3630,11 +3679,11 @@ private:
               !Markdown::span(it.fragment()).isEmpty()) return;
         }
       }
-      const bool incomplete = !multiple && !Markdown::SourceLines::damaged(spelling).isEmpty();
+      const bool incomplete = RepairKernel::inspectAlone(grid!=nullptr,multiple) &&
+                              !Markdown::SourceLines::damaged(spelling).isEmpty();
       if (literal && incomplete) {
-        if (grid) return;
         const auto other = pairedLiteral(b);
-        if (!other.isValid()) return;
+        if (!other.isValid() || QTextCursor(other).currentTable()) return;
         // Before committing the new spelling freeze the previous command's
         // typed source ranges. Its inverse may cover a different number of
         // blocks once a fence hides objects, lists or complete table frames.
@@ -3643,6 +3692,7 @@ private:
         });
         if (other.position() < b.position()) first = other;
         else last = other;
+        multiple=true;
         flushContent(false);
         if (!first.isValid() || !last.isValid() || b.text()!=spelling) return;
         const auto a = bodyOwners.lineAt(first.position()), z = bodyOwners.lineAt(last.position());
@@ -3660,10 +3710,10 @@ private:
         host.setLayoutEnabled(false);
         importBody(&host, "| h |\n|---|\n| "+Markdown::RepairField::encode(spelling)+" |", {});
         const auto tables=Markdown::tables(&host);
-        if (tables.size()!=1 || tables.first()->rows()!=2 || tables.first()->columns()!=1) return;
+        if (tables.isEmpty() || !RepairKernel::cellReady(tables.size(),tables.first()->rows(),tables.first()->columns())) return;
         const auto cell=tables.first()->cellAt(1,0);
         const auto block=cell.firstCursorPosition().block();
-        if (block!=cell.lastCursorPosition().block() || Markdown::sourceLine(block)) return;
+        if (!RepairKernel::cellResolved(block==cell.lastCursorPosition().block(),Markdown::sourceLine(block))) return;
         QTextCursor out(parsed.get());
         auto format=block.blockFormat();
         format.setAlignment(first.blockFormat().alignment());
@@ -3673,8 +3723,7 @@ private:
         for (auto it=block.begin(); !it.atEnd(); ++it)
           out.insertText(it.fragment().text(),it.fragment().charFormat());
       } else importBody(parsed.get(), spelling, {});
-      if ((!multiple && Markdown::sourceLine(parsed->begin()) == literal) ||
-          (first==last && parsed->blockCount()!=1)) return;
+      if (!RepairKernel::replace(literal,Markdown::sourceLine(parsed->begin()),!multiple,parsed->blockCount())) return;
       spaceParagraphs(parsed.get());
       normalizeHeadings(parsed.get(), headingSize(0), 1., page->pureMarkdown);
       Markdown::applyFormats(QTextCursor(parsed.get()), scriptFontChanges(parsed.get(), defaultScriptFonts()));
@@ -3686,9 +3735,11 @@ private:
       }
       // Publish the typed spelling before changing the projection. The
       // replacement below has no input grant and no undo command of its own.
-      if (literal && (multiple || first==last)) flushContent(false);
-      if (!first.isValid() || first.document() != page->document() || !last.isValid() ||
-          (first==last && first.text() != spelling)) return;
+      if (literal) flushContent(false);
+      if (!first.isValid() || !last.isValid() ||
+          !RepairKernel::current(first.document()==page->document(),grid==QTextCursor(first).currentTable(),
+                                 multiple || first.text()==spelling,
+                                 !multiple && first==page->textCursor().block())) return;
       QScopedValueRollback<bool> guard(loading, true);
       QScopedValueRollback<bool> automatic(page->history.automatic, true);
       const auto keep = keepTextView(page);
@@ -3696,7 +3747,8 @@ private:
       const int removed = last.position()+last.length()-1-at;
       const SectionReplacement part{row,last.blockNumber(),parsed,{}};
       const Rendering::BlockRange affected{row,row+part.count()};
-      page->history.foldProjection(row,part.last-row+1,part.count());
+      page->history.foldProjection(row,part.last-row+1,part.count(),
+                                   !grid && EditHistory::closedRun(parsed->begin(),part.count()));
       replaceSection(part, false);
       page->codeScroll.fences.change(page->document(), at, parsed->characterCount()-1);
       page->updateCodeGutter();

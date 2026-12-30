@@ -230,6 +230,16 @@ def check_tags(b):
     expect(math[3]["inner"][0],("<","first","rowIndex"))
     expect(math[3]["inner"][1],("spans.append",("fields","first","rowIndex")))
     scan=b[25]["inner"][-1]["inner"]
+    boundary,release=scan[1]["inner"]
+    extent=((("construct","QStringView","lexical"),"sliced"),"r.first",("-","r.end","r.first"))
+    expect(boundary,("||",("||","r.table","r.opaque"),((((extent,"trimmed"),),"isEmpty"),)))
+    edge,definition,pop=release["inner"]
+    expect(edge,("=","barrier","i"))
+    checked([x["value"] for x in walk(definition) if x.get("kind")=="StringLiteral"]==
+            ['"^(?:div|blockquote|pre|table|thead|tbody|tfoot|tr|th|td|ol|ul|li)$"'],"HTML block boundary")
+    expect(pop["inner"][0],("&&",("!",("stack.isEmpty",)),
+        ("!",((("blockTag.match",(("stack.last",),"first"),"default","default","default"),"hasMatch"),))))
+    expect(pop["inner"][1],("=",(("operator[]","lines",(("stack.takeLast",),"second")),"broken"),True))
     expect(init(scan[6],"floor"),("if","r.table",("stack.size",),"0"))
     tag=scan[7]["inner"][1]["inner"][0]["inner"][-1]["inner"]
     cross=tag[1]["inner"][1]["inner"][-1]["inner"][1]["inner"]
@@ -249,8 +259,10 @@ def check_tags(b):
     expect(damage,("=","r.broken",True))
     open_,push,close=tag[-1]["inner"]
     expect(open_,((("m.capturedView","2"),"isEmpty"),))
-    checked(any(x.get("name")=="append" for x in walk(push)) and
-            [x["referencedDecl"]["name"] for x in walk(push) if x["kind"]=="DeclRefExpr"]==
+    gate,append=unique(push["inner"])["inner"]
+    expect(gate,("!","r.broken"))
+    checked(any(x.get("name")=="append" for x in walk(append)) and
+            [x["referencedDecl"]["name"] for x in walk(append) if x["kind"]=="DeclRefExpr"]==
             ["stack","tag","i"],"tag name and row saved together")
     cond,fail,accept=close["inner"]
     expect(cond,("!",("closesTag",(">",("stack.size",),"floor"),
@@ -310,4 +322,12 @@ Definition unfinished st := map (@snd nat nat) (pendingTags st)++faults st.
 Definition cellTags barrier outer tokens :=
   let local:=tagRun barrier (tags [] [] []) tokens in
   tags (pendingTags outer) (unfinished local++faults outer) (links outer).
+Fixpoint releaseTags (block:nat->bool) (stack:list (nat*nat)) (bad:list nat) :=
+  match stack with
+  | []=>([],bad)
+  | (name,origin)::more=>if block name then (stack,bad)
+                         else releaseTags block more (origin::bad)
+  end.
+Definition noteOpen barrier st (invalid:bool) name i :=
+  if invalid then st else tagStep barrier st (OpenTag name i).
 """

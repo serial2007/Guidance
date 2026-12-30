@@ -74,10 +74,32 @@ def check_damage(m):
     expect(fill,("this.literalBytes.fill",False,"first",("+","point","count")))
     checked(early(calls[15],None)==("!=","type","MD_TEXT_NORMAL"), "only normal text can open punctuation")
     checked(literals(calls[18])==['"]:"'], "empty definition spelling")
+    definition=strip(calls[18]["inner"][0])
+    right=[]
+    for _ in range(4):
+        checked(definition.get("opcode")=="&&","all five reference conditions")
+        a,b=definition["inner"]
+        right.append(b)
+        definition=strip(a)
+    expect(definition,("<=","count",("-","end","point")))
+    expect(right[3],("part.startsWith","91"))
+    checked([n.get("name") for n in walk(right[2]) if n.get("kind")=="MemberExpr"]==
+            ["endsWith","trimmed"], "reference suffix")
+    def blank(first,size):
+        return (((("this.bytes.sliced",first,size),"trimmed"),),"isEmpty"),
+    expect(right[1],blank("target.first",("-","point","target.first")))
+    expect(right[0],blank(("+","point","count"),("-",("-","end","point"),"count")))
     expect(calls[18]["inner"][1],("=","target.fault",True))
     expect(calls[19],("target.literal","part"))
     seen, underscores, scan = m["literal"]
     checked(literals(seen)==['"]("','"!["'], "raw link and image delimiters")
+    condition, action=seen["inner"]
+    checked([n.get("opcode") for n in walk(condition) if n.get("kind")=="BinaryOperator"]==["||"]*3
+            and [n["value"] for n in walk(condition) if n.get("kind")=="CharacterLiteral"]==[36,96]
+            and [n.get("name") for n in walk(condition) if n.get("kind")=="MemberExpr"]==["contains"]*4,
+            "all unmatched literal events")
+    expect(action["inner"][0],("=","this.fault",True))
+    returned(action["inner"][1],None)
     expect(init(underscores,"underscores"),("part.count","95"))
     _, left, right, skip, _, _, _, _, flag = scan["inner"][-1]["inner"]
     checked(list(map(expr,left["inner"]))==[("==","c","91"),("++","this.brackets")], "opening bracket")
@@ -184,6 +206,18 @@ Definition bracket (u count:nat) :=
   if Nat.eqb u 91 then S count else if Nat.eqb u 93 then Nat.pred count else count.
 Definition literalFault u size underscores left right prior :=
   orb prior (andb (punctuation u) (unfinished u size underscores left right)).
+Fixpoint rawFault (s:Text) : bool :=
+  match s with
+  | []=>false
+  | x::tail=>
+    orb (orb (Nat.eqb x 36) (Nat.eqb x 96))
+        (orb (match tail with
+              | y::_=>orb (andb (Nat.eqb x 93) (Nat.eqb y 40))
+                          (andb (Nat.eqb x 33) (Nat.eqb y 91))
+              | []=>false end) (rawFault tail))
+  end.
+Definition definitionFault (fits startsLabel endsColon leftEmpty rightEmpty:bool) :=
+  andb (andb (andb (andb fits startsLabel) endsColon) leftEmpty) rightEmpty.
 Definition protectField ink empty colon destination :=
   hiddenDefinition ink empty (orb colon destination).
 Definition prepareRow (protected:bool) (original decorated:Text) :=

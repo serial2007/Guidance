@@ -29,6 +29,17 @@ static QStringList formulas(QTextTable *table) {
 }
 
 static void fencedFormulas() {
+  for (const auto &text : QStringList{"\\[x&y","\\(x &amp; y","\\(x(y)","\\[x[y]","\\[x&#41;"}) {
+    for (const auto &prefix : QStringList{"","|a|b|\n|---|---|\n| "}) {
+      const auto raw=prefix+text+(prefix.isEmpty() ? "" : " | right |");
+      const auto damage=Markdown::SourceLines::damaged(raw);
+      check(damage.size()==1 && raw.mid(damage.first().first,damage.first().end-damage.first().first)==text,
+            "unmatched math borrowed an unrelated closer or entity");
+    }
+  }
+  for (const auto &text : QStringList{"\\[x]","\\[x&#93;","\\[&#91;x&#93;]","\\(x(y))","\\(x\\)","\\[x\\]"}) {
+    check(Markdown::SourceLines::damaged(text).isEmpty(), "balanced escape reported as damage");
+  }
   auto expect = [](const QString &raw, const QStringList &expected) {
     QList<Formula::MarkdownSource> items;
     QString masked;

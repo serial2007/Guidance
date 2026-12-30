@@ -99,6 +99,37 @@ class InlineRows final {
   QList<Row> rows;
   QList<InlineSpan> active, spans;
   QBitArray literalBytes;
+  // A paired TeX span has already been masked. A surviving \[ or \(
+  // can quote literal Markdown, but only a matching ordinary closer at
+  // the same depth supports that reading. Keep one row of matches, not
+  // a fresh suffix search for each incomplete opener.
+  QBitArray literalPairs;
+  qsizetype pairStart = -1;
+  bool pairedEscape(qsizetype first, qsizetype end, qsizetype point) {
+    if (pairStart!=first) {
+      pairStart=first;
+      literalPairs.fill(false,end-first);
+      QList<QPair<qsizetype,char>> stack;
+      for (auto i=first; i<end; ++i) {
+        auto c=bytes[i];
+        if (c=='&') {
+          const auto token=bytes.sliced(i,qMin<qsizetype>(end-i,SourceFormat::entityLimit));
+          const auto semi=token.indexOf(';');
+          if (semi>1) {
+            const auto decoded=SourceFormat::cursorEntity(QString::fromLatin1(token.sliced(1,semi-1)));
+            if (decoded.size()==1) c=decoded.front().toLatin1();
+          }
+        }
+        if (c=='(' || c=='[') stack.append({i,c});
+        else if ((c==')' || c==']') && !stack.isEmpty()) {
+          const auto open=stack.takeLast();
+          if (open.second==(c==')' ? '(' : '[')) literalPairs.setBit(open.first-first);
+          else stack.clear();
+        }
+      }
+    }
+    return literalPairs.testBit(point-first);
+  }
   void include(const InlineSpan &s) {
     if (!active.isEmpty()) {
       auto &p=active.last();
@@ -158,8 +189,7 @@ class InlineRows final {
       while (from>target.first && bytes[from-1]=='\\') --from;
       if ((point-from)%2) {
         if (*p=='(' || *p=='[') {
-          const auto tail=bytes.sliced(point+1,end-point-1);
-          if (!tail.contains(*p=='(' ? ')' : ']') && !tail.contains('&')) target.fault=true;
+          if (!pairedEscape(target.first,end,point)) target.fault=true;
         }
         return;
       }

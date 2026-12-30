@@ -1500,8 +1500,8 @@ public:
   // The last keystroke can complete a multi-row construct. Attach the
   // previous projection of that interval to the same command. Neither
   // the visual conversion nor its undo needs a second history entry.
-  void foldProjection(int first, int count, int nextCount) {
-    if (!doc || past.isEmpty() || count < 2 || restoring) return;
+  void foldProjection(int first, int count, int nextCount, bool closed) {
+    if (!doc || past.isEmpty() || count < 1 || (count==1 && !closed) || restoring) return;
     auto &prior = past.last();
     if (prior.block < 0 || prior.block >= first+count || prior.block+prior.replaceCount <= first ||
         prior.geometry || prior.version || prior.reload || prior.siblings) return;
@@ -1510,6 +1510,10 @@ public:
     const int start = qMin(first,prior.block);
     const int stop = qMax(first+count,prior.block+prior.replaceCount);
     if (stop > doc->blockCount()) return;
+    // A literal row can become the first item of a newly constructed
+    // list. Redo cannot borrow that list from the old E row. Capture
+    // both complete owners, including any paragraph added by Return.
+    closed = closed && EditHistory::closedRun(doc->findBlockByNumber(start),stop-start);
     nextCount += stop-start-count;
     count = stop-start;
     first = start;
@@ -1523,7 +1527,8 @@ public:
     auto old = prior;
     old.block -= first;
     old.restore(&part);
-    auto expanded = State::capture(&part,0,prior.anchor,prior.position,part.blockCount(),nextCount);
+    auto expanded = State::capture(&part,0,prior.anchor,prior.position,part.blockCount(),nextCount,
+                                   closed && EditHistory::closedRun(part.begin(),part.blockCount()));
     expanded.block = first;
     expanded.origins = prior.origins;
     expanded.serialized = prior.serialized;

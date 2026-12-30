@@ -166,7 +166,7 @@ inline CodeWrap codeWrapMode() {
   return value.toBool() ? CodeWrap::Wrap : CodeWrap::Overflow;
 }
 
-inline bool isMonospaceFamily(const QString &family) {
+inline bool measureMonospaceFamily(const QString &family) {
   if (family.trimmed().isEmpty())
     return false;
   // Dual-width fonts such as OpenMono may not have the fixed-pitch flag.
@@ -183,6 +183,16 @@ inline bool isMonospaceFamily(const QString &family) {
     if (!metrics.inFont(ch) || qAbs(metrics.horizontalAdvance(ch) - zero) > 0.1)
       return false;
   return true;
+}
+
+inline bool isMonospaceFamily(const QString &family) {
+  static QCache<QString,bool> fixed(128);
+  static const auto connection = QObject::connect(qApp, &QGuiApplication::fontDatabaseChanged,
+                                                  [] { fixed.clear(); });
+  if (const auto *result=fixed.object(family)) return *result;
+  const bool result=measureMonospaceFamily(family);
+  fixed.insert(family,new bool(result));
+  return result;
 }
 
 inline const QStringList &monospaceFamilies(bool cachedOnly = false) {

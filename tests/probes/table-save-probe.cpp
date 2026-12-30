@@ -80,6 +80,31 @@ int run(int argc, char **argv) {
     check(table()->rows()==3 && table()->cellAt(1,0).lastCursorPosition().charFormat().fontWeight()>=QFont::Bold,
           "cell repair changed on reopen");
   }
+  {
+    // Decoded text alone begins with a pipe. Revalidating this cell
+    // as a standalone Markdown row would keep it in E after repair.
+    const QString left="| A | B |\n|---|---|\n| \\|left \\| **bad";
+    const QString right=" | **right** |\n| tail | end |\n\n";
+    open(left+right);
+    auto *grid=table();
+    auto cell=grid->cellAt(1,0);
+    check(Markdown::sourceLine(cell.firstCursorPosition().block()),"pipe field must begin in repair mode");
+    page->setTextCursor(cell.lastCursorPosition());
+    QTest::keyClicks(page,"**");
+    app.processEvents();
+    check(Markdown::sourceLine(cell.firstCursorPosition().block()),"stability while completing field");
+    page->setTextCursor(grid->cellAt(1,1).firstCursorPosition());
+    page->setTextCursor(cell.lastCursorPosition());
+    app.processEvents();
+    check(Markdown::sourceLine(cell.firstCursorPosition().block()),"returning before callback must postpone repair");
+    page->setTextCursor(grid->cellAt(1,1).firstCursorPosition());
+    app.processEvents();
+    check(!Markdown::sourceLine(cell.firstCursorPosition().block()) &&
+          cell.lastCursorPosition().charFormat().fontWeight()>=QFont::Bold &&
+          cell.firstCursorPosition().block().text()=="|left | bad" &&
+          editor->currentMarkdown()==prefix+left+"**"+right+suffix,
+          "repair must obey cell grammar and preserve the physical field");
+  }
   for (const auto &broken : QStringList{"**bad", "$bad", "[bad"}) {
     for (const auto &payload : QStringList{"|","\\","A|B","\\|","&&","a\nb"}) {
       const QString left="|A|B|\n|---|---|\n|";

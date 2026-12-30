@@ -4,6 +4,7 @@
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QFontMetricsF>
+#include <QRawFont>
 #include <QCache>
 #include <QInputMethodEvent>
 #include <QList>
@@ -163,7 +164,8 @@ inline QFont makeFont(const QString &family, double pointSize) {
   return font;
 }
 
-inline bool fitsMonoMetrics(const QFontMetricsF &cjk,
+template<class MetricsFace>
+inline bool fitsMonoMetrics(const MetricsFace &cjk,
                             const QFontMetricsF &mono) {
   const double eps = 0.02;
   return cjk.ascent() <= mono.ascent() + eps &&
@@ -179,28 +181,64 @@ inline double fittedScale(const QFontMetricsF &mono, QFont font, bool wide, doub
     return fitsMonoMetrics(metrics, mono) &&
            (!wide || metrics.horizontalAdvance(u'中') <= 2 * mono.horizontalAdvance(u'0') + 0.01);
   };
-  double lo = 0.35, hi = 1.0;
-  // A candidate has to beat the current choice. Probe that boundary
-  // before constructing font engines at intermediate sizes. Keep the
-  // original search interval and precision for all viable families.
-  if (minimum >= lo && (minimum >= hi || !fits(minimum)))
-    return 0.;
-  if (!fits(lo))
-    return 0.0;
-  if (fits(hi))
-    return 1.0;
-  for (int i = 0; i < 18; ++i) {
-    const double mid = (lo + hi) / 2.0;
-    if (fits(mid))
-      lo = mid;
-    else {
-      hi = mid;
-      // The remaining binary search can only return a smaller scale.
-      // Stop when this candidate cannot beat the selected family.
-      if (hi <= minimum) return 0.;
+  constexpr double lo = .35, hi = 1.;
+  if (minimum >= hi || (minimum >= lo && !fits(minimum))) return 0.;
+  // Each family is measured at a succession of sizes. Resolve its
+  // scalable face once to avoid constructing font engines for
+  // the intermediate probes of viable candidates.
+  auto search = [&](auto measure) {
+    double lower = lo, upper = hi;
+    if (!measure(lo)) return qMakePair(0.,0.);
+    if (measure(hi)) return qMakePair(hi,hi);
+    for (int i=0; i<18; ++i) {
+      const double mid = (lower+upper)/2.;
+      if (measure(mid)) lower=mid;
+      else {
+        upper=mid;
+        if (upper<=minimum) return qMakePair(0.,0.);
+      }
+    }
+    return qMakePair(lower,upper);
+  };
+  if (wide) {
+    struct Probe { QRawFont face; QList<quint32> glyph; };
+    static QCache<QFont, Probe> faces(24);
+    static const auto connection = QObject::connect(qGuiApp, &QGuiApplication::fontDatabaseChanged,
+                                                    [] { faces.clear(); });
+    QFont key = font;
+    key.setPointSizeF(12.);
+    key.setStyleStrategy(QFont::NoFontMerging);
+    auto *probe = faces.object(key);
+    if (!probe) {
+      probe = new Probe;
+      if (QFontDatabase::isSmoothlyScalable(key.family())) {
+        probe->face = QRawFont::fromFont(key);
+        if (probe->face.isValid())
+          probe->glyph = probe->face.glyphIndexesForString(QStringLiteral("中"));
+      }
+      faces.insert(key,probe);
+    }
+    if (probe->face.isValid() && probe->glyph.size()==1 && probe->glyph.front()) {
+      const double capacity = 2 * mono.horizontalAdvance(u'0') + .01;
+      const double pixels = pointSize * mono.fontDpi() / 72.;
+      auto estimate = [&](double em) {
+        probe->face.setPixelSize(em);
+        if (!probe->face.isValid() || !fitsMonoMetrics(probe->face,mono)) return false;
+        const auto advances = probe->face.advancesForGlyphIndexes(probe->glyph);
+        return !advances.isEmpty() && advances.first().x()<=capacity;
+      };
+      // Probe only; both an unmet family threshold and the final
+      // search bounds are decided at the actual fractional point sizes.
+      const auto [lower,upper]=search([&](double scale) {
+        return estimate(qMax(1,qRound(pixels*scale)));
+      });
+      // Verify both endpoints at their exact logical point sizes. Backends
+      // with fractional metrics or different hinting use the same full
+      // search as bitmap fonts.
+      if (lower>0 && fits(lower) && (lower==upper || !fits(upper))) return lower;
     }
   }
-  return lo;
+  return search(fits).first;
 }
 
 inline const QStringList &candidateFamilies() {

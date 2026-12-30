@@ -68,6 +68,8 @@ def expr(n):
         return str(n["value"])
     if k == "CXXThisExpr":
         return "this"
+    if k == "CXXNullPtrLiteralExpr":
+        return "nullptr"
     if k in ("MemberExpr", "CXXDependentScopeMemberExpr"):
         base = expr(xs[0])
         name = n["name"] if k == "MemberExpr" else n["member"]

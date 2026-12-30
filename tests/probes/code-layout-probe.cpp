@@ -51,6 +51,26 @@ int run(int argc, char **argv) {
     app.processEvents();
   };
   const auto ticks = QStringLiteral("```");
+  for (const auto &edges : QList<QPair<QString,QString>>{{"**start","end**"},
+         {"<span style='color:red'>start","end</span>"},{"[start","end](link.md)"}}) {
+    const auto raw=edges.first+"\nmid $x\n"+edges.second+"\n\nTail";
+    load(raw);
+    auto c=page->document()->find("mid $x");
+    check(!c.isNull() && Markdown::sourceLine(c.block()),"mixed scope not in E");
+    c.clearSelection();
+    page->setTextCursor(c);
+    QTest::keyClicks(page,"$");
+    app.processEvents();
+    check(Markdown::sourceLine(c.block()),"reparsed the active repair line");
+    page->moveCursor(QTextCursor::End);
+    app.processEvents();
+    const auto saved=ed->currentMarkdown();
+    const auto visible=page->document()->toRawText();
+    check(saved==QString(raw).replace("mid $x","mid $x$"),"repair changed unrelated spelling");
+    check(!Markdown::sourceLine(page->document()->begin()),"repair left an unmatched peer");
+    load(saved);
+    check(page->document()->toRawText()==visible,"stable repair differs after reopening");
+  }
   // A standalone clipboard fragment cannot decide the role of a row.
   // Exercise actual copy -> paste (including an E source) in both directions.
   auto pasteCycle = [&](const QString &raw, const QString &next) {
@@ -404,6 +424,39 @@ int run(int argc, char **argv) {
     load(stable);
     check(page->toPlainText()==visible && Markdown::code(page->document()->begin()) &&
           page->document()->lastBlock().text()=="tail","stable fence differs after reopening");
+  }
+  // Replacing the actual payload by a synthetic 'x' loses its ancestors.
+  // The same bare marker must stop matching once either ancestor ends.
+  for (const auto &prefix : QStringList{"> ","- ","> - "}) {
+    const auto indent=QString(prefix).replace(u'-',u' ');
+    for (const auto &marker : QStringList{ticks,"~~~"}) {
+      for (const bool belongs : {true,false}) {
+        const auto middle=belongs ? indent+"x" : QStringLiteral("x");
+        const auto opening=prefix+marker+"cpp\n"+middle+"\n"+indent;
+        const auto old=opening+marker.chopped(1)+"\n\nend";
+        const auto fresh=opening+marker+"\n\nend";
+        load(old);
+        auto closing=page->document()->find("x").block().next();
+        check(Markdown::sourceLine(closing),"container repair fixture");
+        auto here=QTextCursor(closing);
+        here.movePosition(QTextCursor::EndOfBlock);
+        page->setTextCursor(here);
+        QTest::keyClicks(page,QString(marker.front()));
+        page->moveCursor(QTextCursor::End);
+        app.processEvents();
+        const auto view=page->toPlainText();
+        check(Markdown::code(page->document()->begin())==belongs &&
+              Markdown::sourceLine(page->document()->begin())!=belongs &&
+              ed->currentMarkdown()==fresh,"container peer used the wrong source interval");
+        check(ed->stepHistory(false) && ed->currentMarkdown()==old &&
+              Markdown::sourceLine(page->document()->begin()),"undo did not restore the orphan");
+        check(ed->stepHistory(true) && ed->currentMarkdown()==fresh &&
+              page->toPlainText()==view,"redo changed the container");
+        load(fresh);
+        check(Markdown::code(page->document()->begin())==belongs &&
+              page->toPlainText()==view,"container recovery differed after reopening");
+      }
+    }
   }
   load("$start");
   page->moveCursor(QTextCursor::End);

@@ -15,6 +15,14 @@ int run(int argc, char **argv) {
 
   // Check the original input directly. Writing the document first could
   // protect a token which was unprotected in the user's source.
+  for (const auto &name : QStringList{"span","ruby","b","a"}) {
+    const auto broken="</"+name+"><"+name+">orphan";
+    const auto last="suffix</"+name+">";
+    const auto text=broken+"\n# Heading\n\n**safe**\n\n"+last;
+    const auto ranges=Markdown::SourceLines::damaged(text);
+    check(ranges.size()==2 && ranges.first().end==broken.size() &&
+          ranges.last().first==text.size()-last.size(),"dangling inline tag poisoned independent paragraphs");
+  }
   // A deeply indented run is literal even when the Markdown library
   // accepts looser fences. It must not absorb later error diagnostics.
   for (const auto &indent : QStringList{"    ", "\t", " \t", ">     ", "- item\n\t  "}) {

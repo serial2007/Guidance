@@ -704,7 +704,16 @@ QList<SourceLines::Range> SourceLines::damaged(const QString &source, QString *s
   int tagEnd = -1;
   for (int i = 0; i < lines.size(); ++i) {
     auto &r = lines[i];
-    if (r.table || r.opaque) barrier=i;
+    // Inline tags end at the block boundary, just as Reader::block
+    // discards its inline stack. A distant closer must not turn every
+    // intervening paragraph into repair text. Blocks may contain blanks.
+    if (r.table || r.opaque || QStringView(lexical).sliced(r.first,r.end-r.first).trimmed().isEmpty()) {
+      barrier=i;
+      static const QRegularExpression blockTag(
+        R"(^(?:div|blockquote|pre|table|thead|tbody|tfoot|tr|th|td|ol|ul|li)$)");
+      while (!stack.isEmpty() && !blockTag.match(stack.last().first).hasMatch())
+        lines[stack.takeLast().second].broken=true;
+    }
     r.stylesheet = r.first < styleEnd;
     if (r.opaque || r.broken || r.first == r.end || r.stylesheet) continue;
     const auto line = QStringView(lexical).sliced(r.first,r.end-r.first);
@@ -754,7 +763,9 @@ QList<SourceLines::Range> SourceLines::damaged(const QString &source, QString *s
         for (const auto &attribute : style.globalMatchView(m.capturedView()))
           if (!closedCss(attribute.capturedView(attribute.lastCapturedIndex()))) r.broken = true;
         if (m.capturedView().endsWith(u"/>")) continue;
-        if (m.capturedView(2).isEmpty()) stack.append({tag,i});
+        if (m.capturedView(2).isEmpty()) {
+          if (!r.broken) stack.append({tag,i});
+        }
         else if (!ScopeKernel::closesTag(stack.size()>floor,!stack.isEmpty() && stack.last().first==tag,true))
           r.broken = true;
         else {
