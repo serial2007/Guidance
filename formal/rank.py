@@ -75,7 +75,7 @@ def rank_methods():
     return method
 
 
-def extract_rank():
+def extract_rank(weighted=False):
     method = rank_methods()
     def body(name):
         return list(map(form, method(name)))
@@ -108,20 +108,27 @@ def extract_rank():
     checked(here[0] == "IfStmt" and here[2] == ("ReturnStmt", "n") and tail[0] == "ReturnStmt"
             and tail[1][:2] == ("firstMatching", "t.right") and tail[1][3:] == ("from", "possible"),
             "first match")
-    return f"""Require Import FenceLookup.
-Fixpoint nodes t :=
-  match t with Leaf => 0 | Node l _ _ r => nodes l + 1 + nodes r end.
-Fixpoint nativeModify t i value :=
+    # Two projections of the very same assignment: preserve a rank when
+    # observing eligibility alone, or store the full (length, flag) pair.
+    def point(name, label, flag):
+        return f"""Fixpoint {name} t i value :=
   match t with
   | Leaf => Leaf
   | Node l j b r =>
     if {expression(bad[1][2])} then t else
     let mid:={expression(mid[1][2])} in
-    if {expression(chooses[1])} then Node l j value r
-    else if {expression(branch[1])} then Node (nativeModify l i value) j b r
-         else Node l j b (nativeModify r {expression(branch[3][2])} value)
+    if {expression(chooses[1])} then Node l {label} {flag} r
+    else if {expression(branch[1])} then Node ({name} l i value) j b r
+         else Node l j b ({name} r {expression(branch[3][2])} value)
   end.
-Fixpoint nativeSearch t base low : option nat :=
+"""
+    if weighted:
+        return "Require Import FenceLookup RankProgram.\n" + point(
+            "assignRow", "(fst value)", "(snd value)")
+    return f"""Require Import FenceLookup.
+Fixpoint nodes t :=
+  match t with Leaf => 0 | Node l _ _ r => nodes l + 1 + nodes r end.
+{point("nativeModify","j","value")}Fixpoint nativeSearch t base low : option nat :=
   match t with
   | Leaf => None
   | Node l _ b r =>

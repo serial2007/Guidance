@@ -32,6 +32,7 @@ python3 -B formal/scope.py
 | 版本与所有权 | [Gap.v](Gap.v) 和 [Publication.v](Publication.v) | 对同一组授权区间证明两种写回程序产生相同的字符串。树复用共同边缘不会改变结果。内容准备前后分别校验，期间有其他提交时，旧操作不会覆盖新版本 |
 | 打开和外部刷新 | [Reload.v](Reload.v) 的 successful_reuse、all_authorized、snapshot_reload | 对任意差异列表证明成功的逐段更新恰好产生外部原文。反向从任意合法编辑构造差异列表，证明可以直接复用。恢复快照与重建存储两条路径在逻辑字符串和缓存上相同 |
 | 锚点与选区 | [Selection.v](Selection.v) 的 inside_final_string、both_endpoints | 对所有通过实际 Anchor::apply 校验的偏移，证明更新位置不超过新长度，左右亲和分别适用于替换边界。反向选区保留方向，完全被替换的选区合拢 |
+| 延迟重排的选区 | [ProjectionSelection.v](ProjectionSelection.v) 的 actual_direction、retained_reverse、owner_bound | 在重排真正发生时分别取得锚点和活动端点。证明映射后的位置不超出文档，反向选区不会翻转。已知的内部位置按源码映射，其余位置按原有亲和规则移动。行内写入端点只接受原行范围内严格递增的原始偏移 |
 | 跨行复制及粘贴 | [BlockSlice.v](BlockSlice.v) 的 every_partition、any_clip、paste_selected_source | 任意行划分的正文线性选区中，选中的每个文字单元和段落分隔符都按次序出现一次。纯源码行的文字载荷进入可编辑文本选区后，给出粘贴结果和两次历史转移的等式 |
 | 隐藏结构、粘贴、撤销 | [Paths.v](Paths.v)、[Paste.v](Paste.v) | 检查选区、空代码块、跨边界粘贴与历史往返。repair_every_paste 从变化的词法转换开始计算，replace_whole_owner 包含旧对象剩余部分。code_paste_reopens 证明匹配宽度的外层围栏能完整保留任意载荷 |
 | 语义与布局 | [Rendering.v](Rendering.v) 的 layout_split、update_covers | 见 EditRender.v 的 incremental_parse，词法入口相同且后缀源码相同才可复用。重新计算后缀的纵坐标和编号。局部编辑的段落邻域不限制语义依赖范围 |
@@ -55,7 +56,7 @@ python3 -B formal/scope.py
 - [native.py](native.py) 从 edit.h 中实际的 RangeBuilder::replace、boundary、commit 和 InputRange::editableExtent 提取条件、切片、游标推进、尾段和原生长度换算。调用 appendExact 按成功的精确追加建模。共享存储和逐单元复制由实际 C++ 负责。
 - [middle.py](middle.py) 提取 RangeBuilder::middle 的四个循环条件、前后游标的移动和实际返回范围。下标读取必须出现在短路边界检查之后。[Middle.v](Middle.v) 的 every_string 对任意新旧字符串证明两个方向都能从算出的范围构建完整目标。one_source_for_both 把算出的相同两端接到持久化存储的拼接规约。receipt_fits 在原文和新存储都可由目标下标表示时，给出缩窄后位置与长度的上界。这不决定调用者是否拥有整个待比较区间。
 - [fences.py](fences.py) 核对 FenceBoundary 的读取、闭合及宽度更新，按剩余字符串解释扫描循环。从 languageEscape 的实际分支生成编码表，按十进制字符引用定义独立的解码器。LanguageField 按水平空白分隔字段。清空语言且后面仍有属性时，用编码后的空格占据首字段，防止下一项变成语言。证明未模拟 MD4C 的字节转换、嵌套容器及 Qt 字体绘制。
-- [commands.py](commands.py) 核对语言菜单、原始区间提交、代码行宽度更新和 recordedSpelling 写入顺序。语言编辑的源码结论以已经正确绑定的顶层代码块为起点，要求源行在逻辑坐标中已归一化换行、编码后的结果可表示。视图行号到原文起点的归属、附带独立样式缓存的文档、表格与列表容器的写入路径仍有各自的证明义务。宽度定理求出当前代码块所需的最小安全宽度，不保证加宽后周围更早的未配对标记不受影响。
+- [commands.py](commands.py) 核对语言菜单、原始区间提交、代码行宽度更新和 recordedSpelling 写入顺序。语言编辑的源码结论以已经正确绑定的顶层代码块为起点，要求源行在逻辑坐标中已归一化换行、编码后的结果可表示。视图行号到原文起点的归属、附带独立样式缓存的文档、表格与列表容器的写入路径仍有各自的证明义务。宽度定理求出当前代码块所需的最小安全宽度。更早的开符能否重新配对由 Dependency.v 单独验证。
 - [grants.py](grants.py) 检查 Edit 的源码区间构造、stageProposal、replace 与 publishGaps。GapWriter 与普通路径共用 RangeBuilder，存储层可只拼接修改的中间部分。[Gap.v](Gap.v) 证明在公共前后缀相同的条件下两个结果一致。这里尚未将所有正文解析器的语义归属、边界收缩循环和字符命中过程都接入。
 - [projection.py](projection.py) 核对 SourceOffsets 在 QList 迭代器上的实例及 project 的区间选择。源码视图的分隔符可能和文件中的拼写不同。[Projection.v](Projection.v) 的 translated_window、projection_splice、insertion_before、insertion_at_end 在已知原文归属的连续片段上，证明首尾偏移、替换结果和插入点亲和性。前提是比较返回的对应关系保留了目标片段。差异算法本身是否选中正确的重复出现位置仍需另外证明。
 - [notification.py](notification.py) 读取 Grant::permits 和 InputRange::restrictChange 的语法树，翻译负坐标、窗口包含关系、收窄、容量和回执写入。通知中授权以外的文字须确实没有被修改，不能凭长度断定文本相同。捕获和应用成功的值语义由 Restriction.v 组合。
@@ -75,13 +76,20 @@ python3 -B formal/scope.py
 
 ## 从源码字符串到围栏配对
 
+- [Dependency.v](Dependency.v) 的 prefix_closed 从旧前缀以空闲状态结束这一事实出发。若其中没有原先未配对、现在能被新行闭合的开符，所有前缀行的词法转移都可复用。first_dependency 对表示旧行角色的平衡索引验证第一次命中及访问开销。两类标记分别保存最小开符和最大裸闭符，包含加宽后的隐藏闭符。wider_analysis 区分重读的窗口和粘贴授权。isolate_cells 说明在已知表格行范围、读取器在空行停下时，解析副本的分隔行能保住后续内容。此引理不覆盖外部 MD4C 的内部实现。
+- [address.py](address.py) 从 SemanticLines 的构建、position 和 rowAt 读取每行计数、游标推进和分支，核对长度摘要的相加顺序。[Address.v](Address.v) 的 endpoints 把任意字符串切口对应到行号和行内位置，包括空行、分隔符和文末。both_edges 给出一次替换两个端点共四次下降的上界 4h。最后一行的虚拟换行只计入索引总量，光标不能越过文末。
+- [WeightedRows.v](WeightedRows.v) 在同一行节点同时观察长度和配对资格。始建时按读取顺序绑定两项，修改时连同未变的子树一起检查。两种观察共用 RetainedRows.v 的物理分行证明。[SemanticInput.v](SemanticInput.v) 的 position_and_pair 从任意初始逻辑字符串和自适应输入序列出发，在结果的任意切口检查行号、行首位置及从该行开始的首个可用闭符。这里的目标是已给定开符的后继查找，不要求遍历周围的代码块。
+- 此索引接受归一化的 LF 文本。已有的孤立代理单元仍占据一个位置。新片段须符合实际接口的 UTF-16 检查且不含 CR。admissible 与 checks 分别核对原生范围、容量、输入检查和切口。被拒绝的参数保持原索引。空操作与等值替换可以复用原树。字符串相等、换行归一化和代理对谓词按 Qt 正常值语义解释。
+
 - [Rank.v](Rank.v) 和 [FenceLookup.v](FenceLookup.v) 核验 AVL 高度、按序查找与剪枝。计入失败回溯，查询至多访问 4h + 3 个节点，单个已分词操作符的摘要变更至多 h 层。令 N 为全文长度，源码行数至多 N + 1，外部叶数至多 N + 2，故 2^⌊h/2⌋ ≤ N + 2。节点合并使用固定数量的宽度比较。
 - [rank.py](rank.py) 核对 RankTree::pull 的字段和子树顺序，从 modify、firstMatching 的 Clang 语法树生成相对下标换算、边界检查、剪枝分支及开销。对给定宽度和类型，每个值投影为是否能配对。[NativeRank.v](NativeRank.v) 的 ordered_lookup 将返回值与不剪枝的顺序扫描对照，update_relative 把相对下标更新对应到绝对行号。exact_work 证明从任意逐节点平衡的已建树开始，单点更新后立即查询的实际摘要重算次数和访问次数上界。比较宽度前读取一整行的成本不属于已分词操作符的查询。
 - [avl.py](avl.py) 识别独占子树的移动、旋转、建树、分裂和拼接语句。生成的 TreeProgram 将每个节点投影为原始身份和配对资格。[BuildTree.v](BuildTree.v) 从任意行数和输入流证明建树的顺序、数量及平衡性。[Balance.v](Balance.v) 和 [Bridge.v](Bridge.v) 证明单旋、双旋、取末节点与拼接不会移动任何行在中序序列中的相对位置。给定高度差，bridge 至多调用自身及基例共 1 + |h₁ − h₂| 次。
 - [Partitions.v](Partitions.v) 对路径上的每次拼接都计费。把拼接的高度差转移到返回的两棵子树高度上，得到分裂至多 5h + 1 次分裂与桥接调用。[RankSplice.v](RankSplice.v) 的 splice_correct 组合两次分裂和两次合并，精确给出保留和移出区间。indexed_calls 允许任意有限的建树后操作序列。计数针对索引结构，移动智能指针按常数时间计，未把回收 k 个删除节点或输出 k 行误计为对数工作。
 - [RowIntervals.v](RowIntervals.v) 从任意字符串推导跨行替换的区间。[rowedit.py](rowedit.py) 核对 SemanticLines::replace 的保留端点、分行和单行更新分支。[RetainedRows.v](RetainedRows.v) 验证空行、单独一个换行、左右同时保留及单行快速路径。[SourceRows.v](SourceRows.v) 的 first_closer_after_call 连接带符号选区、实际写入原语、旧行索引和新字符串。对任意起始行，查到的闭符之前没有更早的合格闭符。无结果时，余下部分确实没有匹配。
 
-以上使用 LF 逻辑坐标，输入行在索引中按原序一一对应。Qt 坐标到源码的完整投影、rowAt 和 position 的路径累计、任意行首次取得词法入口状态、重新绑定正文对象以及带容器的 Markdown 识别尚未全部接入。给定开符查找闭符与从某个正文行恢复全部词法上下文是两个不同操作。
+以上使用 LF 逻辑坐标，输入行在索引中按原序一一对应。Qt 坐标到源码的完整投影、任意行首次取得词法入口状态、重新绑定正文对象以及带容器的 Markdown 识别尚未全部接入。给定开符查找闭符与从某个正文行恢复全部词法上下文是两个不同操作。
+
+重排代码与原文写回的边界见 [commands.py](commands.py) 的 fence_scope 与 projection。已核对读取候选标记、扩展两侧解析窗口、使用原选区发布、先锚点后活动端点设置选区等调用。延迟回调触发之前的撤销会先完成这一编辑的结构投影。原始字符到显示字符的所有映射、表格结构重建以及 Qt 事件投递和光标移动的完整实现仍须独立核验。
 
 ## 尚未闭合的证明义务
 

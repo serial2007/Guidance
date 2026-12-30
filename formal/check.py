@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 if __package__:
     from .publication import extract_publication, extract_clock
-    from .anchors import extract_anchors
+    from .anchors import extract_anchors, extract_projection_guard
     from .native import CLANG, declaration, extract_program
     from .pieces import extract_pieces, extract_reload
     from .notification import extract_restriction
@@ -22,6 +22,7 @@ if __package__:
     from .rank import extract_rank
     from .avl import extract_avl
     from .rowedit import extract_rows
+    from .address import extract_address
     from .offsets import extract_offsets
     from .adjacent import extract_merge
     from .grants import extract_grants, extract_origins
@@ -34,10 +35,10 @@ if __package__:
     from .deferred import extract_deferred
     from .middle import extract_middle
     from .fences import extract_fence_program
-    from .commands import extract_commands
+    from .commands import extract_commands, extract_dependencies
 else:
     from publication import extract_publication, extract_clock
-    from anchors import extract_anchors
+    from anchors import extract_anchors, extract_projection_guard
     from native import CLANG, declaration, extract_program
     from pieces import extract_pieces, extract_reload
     from notification import extract_restriction
@@ -45,6 +46,7 @@ else:
     from rank import extract_rank
     from avl import extract_avl
     from rowedit import extract_rows
+    from address import extract_address
     from offsets import extract_offsets
     from adjacent import extract_merge
     from grants import extract_grants, extract_origins
@@ -57,7 +59,7 @@ else:
     from deferred import extract_deferred
     from middle import extract_middle
     from fences import extract_fence_program
-    from commands import extract_commands
+    from commands import extract_commands, extract_dependencies
 
 ROOT = Path(__file__).resolve().parents[1]
 KERNEL = ROOT / "src/document/editkernel.h"
@@ -177,13 +179,17 @@ def main():
             "MiddleProgram": extract_middle,
             "FenceProgram": extract_fence_program,
             "CommandProgram": extract_commands,
+            "DependencyProgram": extract_dependencies,
             "Transfer": extract_transfer,
             "ReplayProgram": extract_replay,
             "Notice": extract_restriction,
             "Anchor": extract_anchors,
+            "ProjectionGuard": extract_projection_guard,
             "RankProgram": extract_rank,
+            "WeightProgram": lambda: extract_rank(weighted=True),
             "TreeProgram": extract_avl,
             "Edges": extract_rows,
+            "AddressProgram": extract_address,
             "OffsetProgram": extract_offsets,
             "MergeProgram": extract_merge,
             "GrantProgram": lambda: extract_grants(edit),

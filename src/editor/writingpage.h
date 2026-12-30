@@ -931,6 +931,9 @@ public:
     alignToViewportTop(base, at.y, at.track);
   }
   bool stepWithCursor(bool redo) {
+    // A delayed structural change belongs to the input that caused it.
+    // Finish its inverse before capturing the opposite stack endpoint.
+    if (beforeUndoRedo) beforeUndoRedo();
     const auto at = readingAnchor(history.readingBase(redo));
     if (!history.step(this, redo))
       return false;
@@ -971,7 +974,7 @@ public:
   }
   std::function<void(const QTextBlock &)> afterInput;
   std::function<void(QTextBlock)> enforceListMarkerFonts;
-  std::function<void()> afterUndoRedo;
+  std::function<void()> beforeUndoRedo, afterUndoRedo;
   std::function<void()> leaveInline;
   // 逻辑位置可先提交，只有本帧有效的几何才能驱动滚动。
   bool canMoveCaret() const override { return !changingWindow && !resizing && !reflowing && !history.automatic; }

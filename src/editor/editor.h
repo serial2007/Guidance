@@ -3276,6 +3276,177 @@ private:
     auto edit=SourceEdit::Edit::begin(committed,command,next.size(),nullptr);
     return edit.stage(next) && std::move(edit).commit({});
   }
+  // End the local parse at an owner boundary, never at an interior
+  // delimiter. Its right edge is in the OLD source coordinate system.
+  std::optional<SectionReplacement> prepareFenceProjection(
+      QTextBlock first, QTextBlock last, int sourceEnd, QString &joined) {
+    auto *doc=page->document();
+    // The newly consumed row and the end of its old owner are distinct.
+    // Resume only in the part of the old owner after the actual match.
+    // A subsequent pair may enlarge the read interval again. Each step
+    // advances the right frontier; no previous payload is scanned twice.
+    auto residual=joined;
+    while (!residual.isEmpty()) {
+      std::optional<Logical::BodyOwners::Closure> edge;
+      for (const auto &r : Markdown::SourceLines::damaged(residual)) {
+        const auto line=QStringView(residual).sliced(r.first,r.end-r.first);
+        const auto token=RawCode::FenceBoundary::read(line);
+        if (token.marker && (edge=bodyOwners.nextClosure(sourceEnd,token.marker))) break;
+      }
+      if (!edge) break;
+      const auto endBlock=doc->findBlock(edge->bodyEnd);
+      if (!endBlock.isValid() || endBlock.position()<=last.position() ||
+          edge->matchedEnd<=sourceEnd || edge->sourceEnd>markdown.size()) return {};
+      joined+=QStringView(markdown).sliced(sourceEnd,edge->sourceEnd-sourceEnd);
+      last=endBlock;
+      sourceEnd=edge->sourceEnd;
+      if (edge->matchedEnd==edge->sourceEnd) break;
+      residual=markdown.mid(edge->matchedEnd+1,edge->sourceEnd-edge->matchedEnd-1);
+    }
+    auto part=std::make_shared<QTextDocument>();
+    part->setLayoutEnabled(false);
+    part->setBaseUrl(doc->baseUrl());
+    importBody(part.get(),joined,{});
+    spaceParagraphs(part.get());
+    normalizeHeadings(part.get(),headingSize(0),1.,page->pureMarkdown);
+    applyDocumentZoom(ZoomMeta::factor(doc),part.get());
+    if (last.blockFormat().boolProperty(BlockMeta::HardBreak)) {
+      QTextBlockFormat edge;
+      edge.setProperty(BlockMeta::HardBreak,true);
+      QTextCursor(part->lastBlock()).mergeBlockFormat(edge);
+    }
+    return SectionReplacement{first.blockNumber(),last.blockNumber(),std::move(part),{}};
+  }
+
+  // A paste issues an edit. A dependent reparse only enlarges that
+  // existing step's presentation and inverse, never its source grant.
+  void installFenceProjection(const SectionReplacement &change, Logical::Endpoints interior,
+                              const SourceEdit::Version *previous) {
+    auto *doc=page->document();
+    const auto c=page->textCursor();
+    const auto first=doc->findBlockByNumber(change.start);
+    const auto last=doc->findBlockByNumber(change.last);
+    const auto &part=change.document;
+    const int before=change.last-change.start+1;
+    const int after=part->blockCount();
+    const bool rowsOnly = (before==1 && after==1) || (EditHistory::closedRun(first,before) &&
+                                                       EditHistory::closedRun(part->begin(),after));
+    const int row=first.blockNumber(), at=first.position();
+    const int priorUnits=last.position()+last.length()-1-at;
+    auto selection=Logical::AnchoredSelection::from({c.anchor(),c.position()});
+    const bool located=selection.apply({{at,at+priorUnits},part->characterCount()-1},
+                                       doc->characterCount()-1,interior);
+    {
+      QScopedValueRollback<bool> guard(loading,true);
+      if (!previous) {
+        page->history.foldProjection(row,before,after);
+        QScopedValueRollback<bool> automatic(page->history.automatic,true);
+        replaceSection(change,false);
+      } else if (rowsOnly) {
+        auto projecting=page->history.projection({{row,before,after}},c,true);
+        replaceSection(change,false);
+      } else {
+        page->history.checkpoint(*previous,c);
+        QScopedValueRollback<bool> automatic(page->history.automatic,true);
+        replaceSection(change,false);
+      }
+      page->codeScroll.fences.change(doc,at,part->characterCount()-1);
+      page->updateCodeGutter();
+      page->afterPaste({row,row+after});
+      page->reflowLayout();
+      if (located && selection.endpoints().valid(doc->characterCount()-1)) {
+        QTextCursor end(doc);
+        end.setPosition(selection.anchor.offset);
+        end.setPosition(selection.focus.offset,QTextCursor::KeepAnchor);
+        page->setTextCursor(end);
+      }
+      auto visible=bodyBaseline.visible.text;
+      visible.replace(at,priorUnits,change.text());
+      draft.invalidate();
+      sourceMatchesSnapshot=false;
+      deferBodyExport(visible);
+    }
+  }
+
+  // A displayed line can hide delimiters, but neither a cursor nor an
+  // edit command may use it to address a different source line.
+  int sourceBoundary(const QTextBlock &b, Logical::BodyOwners::Line owner, int pos) const {
+    if (!b.isValid() || owner.body.first!=b.position() || pos<b.position() ||
+        pos>owner.body.last || owner.raw.first<0 || owner.raw.last<owner.raw.first ||
+        owner.raw.last>markdown.size()) return -1;
+    const int index=pos-b.position();
+    const int length=owner.raw.last-owner.raw.first;
+    if (Markdown::verbatim(b))
+      return index<=length && b.length()-1==length ? owner.raw.first+index : -1;
+    const auto map=buildMarkdownCursorMap(markdown.mid(owner.raw.first,length));
+    if (index>map.plain.size() || map.plain!=b.text()) return -1;
+    if (!index) return owner.raw.first;
+    if (index==map.plain.size()) return owner.raw.last;
+    const int at=map.sourceStart.value(index,-1), prior=map.sourceStart.value(index-1,-1);
+    return prior>=0 && prior<at && at<length ? owner.raw.first+at : -1;
+  }
+
+  // Logical cursors track the existing projection until the input has
+  // its own history step. A replaced request cannot flush a later edit.
+  std::shared_ptr<QTextCursor> pendingFences;
+  void settleProjection() {
+    if (!pendingFences || loading || inSource() || !page->history.acceptsInput()) return;
+    if (contentDirty) flushContent(false);
+    else pendingFences.reset();
+  }
+  void noteFenceDependency(QTextBlock witness, const RawCode::Closers &closers) {
+    const auto first=blockSummary.affectedOpener(witness,closers);
+    if (!first.isValid()) return;
+    const int start=first.position(), stop=witness.position();
+    if (pendingFences && pendingFences->document()==page->document()) {
+      const int from=qMin(start,pendingFences->selectionStart());
+      const int to=qMax(stop,pendingFences->selectionEnd());
+      pendingFences->setPosition(from);
+      pendingFences->setPosition(to,QTextCursor::KeepAnchor);
+      return;
+    }
+    pendingFences=std::make_shared<QTextCursor>(first);
+    pendingFences->setPosition(stop,QTextCursor::KeepAnchor);
+    pendingFences->setKeepPositionOnInsert(true);
+    QTimer::singleShot(0,this,[this,issued=std::weak_ptr<QTextCursor>(pendingFences)] {
+      if (const auto ticket=issued.lock(); ticket && ticket==pendingFences) settleProjection();
+    });
+  }
+  void reconcileFences() {
+    const auto span=std::exchange(pendingFences,{});
+    auto *doc=page->document();
+    if (!span || span->isNull() || span->document()!=doc || inSource() ||
+        !bodyRepresents(markdown,html)) return;
+    const auto first=doc->findBlock(span->selectionStart());
+    const auto witness=doc->findBlock(span->selectionEnd());
+    if (!Markdown::sourceLine(first) || !Markdown::code(witness)) return;
+    const auto run=page->codeScroll.fences.span(witness.blockNumber());
+    const auto a=bodyOwners.lineAt(first.position()), z=bodyOwners.lineAt(witness.position());
+    if (!run.valid() || !a || !z || !z->fence || z->closingEnd<=a->raw.first ||
+        z->closingEnd>markdown.size() ||
+        markdown.mid(a->raw.first,a->raw.last-a->raw.first)!=first.text()) return;
+    const auto last=doc->findBlockByNumber(run.end-1);
+    if (!last.isValid()) return;
+    const int lf=int(markdown.indexOf(u'\n',z->closingEnd));
+    const int stop=lf<0 ? int(markdown.size()) : lf;
+    auto joined=markdown.mid(a->raw.first,stop-a->raw.first);
+    const auto change=prepareFenceProjection(first,last,stop,joined);
+    if (!change || !Markdown::code(change->document->begin())) return;
+    const auto cursor=page->textCursor();
+    std::optional<MarkdownCursorMap> map;
+    const auto image=[&](int position) {
+      const auto block=doc->findBlock(position);
+      if (!block.isValid() || block.blockNumber()<change->start || block.blockNumber()>change->last) return -1;
+      const auto line=bodyOwners.lineAt(position);
+      if (!line) return -1;
+      const int raw=sourceBoundary(block,*line,position);
+      if (raw<a->raw.first || raw-a->raw.first>joined.size()) return -1;
+      if (!map) map=buildMarkdownCursorMap(joined);
+      return plainOffsetForSource(*map,raw-a->raw.first);
+    };
+    const int anchor=image(cursor.anchor());
+    installFenceProjection(*change,{anchor,cursor.hasSelection()?image(cursor.position()):anchor},nullptr);
+  }
   // The grant is the selected source interval, while parsing needs the
   // complete destination rows. Mixing the two lets the visual fixed-pitch
   // fallback for an E row turn into authored inline code on paste.
@@ -3307,103 +3478,29 @@ private:
     };
     auto a=endpoint(first), z=endpoint(last);
     if (!a || !z || a->body.first!=first.position() || z->body.first!=last.position()) return false;
-    auto boundary = [&](const QTextBlock &b, Logical::BodyOwners::Line owner, int pos) -> int {
-      const auto raw=markdown.mid(owner.raw.first,owner.raw.last-owner.raw.first);
-      const auto map=buildMarkdownCursorMap(raw);
-      const int index=pos-b.position();
-      if (index<0 || index>map.plain.size() || map.plain!=b.text()) return -1;
-      if (!index) return owner.raw.first;
-      if (index==map.plain.size()) return owner.raw.last;
-      const auto at=map.sourceStart.value(index,-1);
-      return at<0 || map.sourceStart.value(index-1)==at ? -1 : owner.raw.first+at;
-    };
-    const int from=boundary(first,*a,c.selectionStart()), to=boundary(last,*z,c.selectionEnd());
+    const int from=sourceBoundary(first,*a,c.selectionStart()), to=sourceBoundary(last,*z,c.selectionEnd());
     if (from<0 || to<from || to>z->raw.last) return false;
     // Grow only the analysis span. The input grant [from,to) above
     // cannot change when the peer is outside the current selection.
     auto joined=markdown.mid(a->raw.first,from-a->raw.first)+payload+markdown.mid(to,z->raw.last-to);
-    for (auto line : QStringView(joined).tokenize(u'\n')) {
-      const auto marker=RawCode::FenceBoundary::read(line);
-      if (!marker.marker) continue;
-      const auto other=blockSummary.fencePeer(first,marker);
-      // Left context is an unpaired opener. On the right the first
-      // compatible row can also be hidden inside a complete code block.
-      if (!other.isValid() || other.position()>=first.position()) continue;
+    RawCode::Closers candidates;
+    for (auto line : QStringView(joined).tokenize(u'\n'))
+      candidates.include(RawCode::FenceBoundary::read(line));
+    const auto other=blockSummary.affectedOpener(first,candidates);
+    if (other.isValid()) {
       const auto owner=bodyOwners.lineAt(other.position());
-      if (!owner || markdown.mid(owner->raw.first,owner->raw.last-owner->raw.first)!=other.text()) continue;
+      if (!owner || markdown.mid(owner->raw.first,owner->raw.last-owner->raw.first)!=other.text()) return false;
+      joined.prepend(QStringView(markdown).sliced(owner->raw.first,a->raw.first-owner->raw.first));
       first=other;
       a=owner;
-    }
-    if (!broken && first==doc->findBlock(c.selectionStart())) return false;
-    joined=markdown.mid(a->raw.first,from-a->raw.first)+payload+markdown.mid(to,z->raw.last-to);
-    // The newly consumed row and the end of its old owner are distinct.
-    // Resume only in the part of the old owner after the actual match.
-    // A subsequent pair may enlarge the read interval again. Each step
-    // advances the right frontier; no previous payload is scanned twice.
-    auto residual=joined;
-    while (!residual.isEmpty()) {
-      std::optional<Logical::BodyOwners::Closure> edge;
-      for (const auto &r : Markdown::SourceLines::damaged(residual)) {
-        const auto line=QStringView(residual).sliced(r.first,r.end-r.first);
-        const auto token=RawCode::FenceBoundary::read(line);
-        if (token.marker && (edge=bodyOwners.nextClosure(z->raw.last,token.marker))) break;
-      }
-      if (!edge) break;
-      const auto endBlock=doc->findBlock(edge->bodyEnd);
-      if (!endBlock.isValid() || endBlock.position()<=last.position() ||
-          edge->matchedEnd<=z->raw.last || edge->sourceEnd>markdown.size()) return false;
-      joined+=QStringView(markdown).sliced(z->raw.last,edge->sourceEnd-z->raw.last);
-      last=endBlock;
-      z->raw.last=edge->sourceEnd;
-      if (edge->matchedEnd==edge->sourceEnd) break;
-      residual=markdown.mid(edge->matchedEnd+1,edge->sourceEnd-edge->matchedEnd-1);
-    }
-    auto part=std::make_shared<QTextDocument>();
-    part->setLayoutEnabled(false);
-    part->setBaseUrl(doc->baseUrl());
-    importBody(part.get(),joined,{});
-    const int before=last.blockNumber()-first.blockNumber()+1;
-    const int after=part->blockCount();
-    const bool rowsOnly = (before==1 && after==1) || (EditHistory::closedRun(first,before) &&
-                                                       EditHistory::closedRun(part->begin(),after));
-    spaceParagraphs(part.get());
-    normalizeHeadings(part.get(),headingSize(0),1.,page->pureMarkdown);
-    applyDocumentZoom(ZoomMeta::factor(doc),part.get());
-    if (last.blockFormat().boolProperty(BlockMeta::HardBreak)) {
-      QTextBlockFormat edge;
-      edge.setProperty(BlockMeta::HardBreak,true);
-      QTextCursor(part->lastBlock()).mergeBlockFormat(edge);
-    }
-    const int row=first.blockNumber(), at=first.position();
-    const int priorUnits=last.position()+last.length()-1-at;
+    } else if (!broken) return false;
+    const auto change=prepareFenceProjection(first,last,z->raw.last,joined);
+    if (!change) return false;
     const int caret=plainOffsetForSource(buildMarkdownCursorMap(joined),from-a->raw.first+payload.size());
     const auto previous=SourceEdit::Edit::version(committed);
     if (!publishSlice(from,to,payload)) return false;
-    {
-      QScopedValueRollback<bool> guard(loading,true);
-      const SectionReplacement change{row,row+before-1,part,{}};
-      if (rowsOnly) {
-        auto projecting=page->history.projection({{row,before,after}},c,true);
-        replaceSection(change,false);
-      } else {
-        page->history.checkpoint(previous,c);
-        QScopedValueRollback<bool> automatic(page->history.automatic,true);
-        replaceSection(change,false);
-      }
-      page->codeScroll.fences.change(doc,at,part->characterCount()-1);
-      page->updateCodeGutter();
-      page->afterPaste({row,row+after});
-      page->reflowLayout();
-      QTextCursor end(doc);
-      end.setPosition(at+qBound(0,caret,part->characterCount()-1));
-      page->setTextCursor(end);
-      auto visible=bodyBaseline.visible.text;
-      visible.replace(at,priorUnits,change.text());
-      draft.invalidate();
-      sourceMatchesSnapshot=false;
-      deferBodyExport(visible);
-      page->history.markSerialized(SourceEdit::Edit::version(committed));
-    }
+    installFenceProjection(*change,{caret,caret},&previous);
+    page->history.markSerialized(SourceEdit::Edit::version(committed));
     updateContext();
     if (touched) touched();
     if (edited) edited(serializedText(markdown),html);
@@ -3542,6 +3639,7 @@ private:
   void wirePageDocument(const std::function<void(int)> &advance = {}) {
     auto *doc = page->document();
     pendingSourceLine = {};
+    pendingFences.reset();
     if (!blockSummary.current(doc)) {
       if (advance)
         blockSummary.reset(doc, [&](int percent) { advance(70 + percent/25); });
@@ -6895,6 +6993,7 @@ public:
       page->updateChineseIndents(rows);
       applyCodeHighlighting(false, {}, rows);
     };
+    page->beforeUndoRedo = [this] { settleProjection(); };
     page->afterUndoRedo = [this] {
       QScopedValueRollback<bool> guard(page->history.automatic, true);
       if (page->finishLocalRestore()) {
@@ -7935,7 +8034,8 @@ private:
   using Written = SourceFormat::OriginRuns::Writeback;
   // The body interval and source interval were paired before this edit.
   // Empty and nonempty payloads have the same local coordinate system.
-  std::optional<Written> writeVerbatim(const BodyGap &g, const QTextBlock &first) const {
+  std::optional<Written> writeVerbatim(const BodyGap &g, const QTextBlock &first,
+                                        RawCode::Closers &closers) const {
     const auto owner = bodyOwners.lineAt(g.before);
     if (!owner || g.before+g.removed > owner->body.last ||
         owner->raw.last-owner->raw.first != owner->body.last-owner->body.first ||
@@ -7960,6 +8060,7 @@ private:
           break;
         }
         const auto delimiter = RawCode::FenceBoundary::read(row.text());
+        closers.include(delimiter);
         width = delimiter.enclosingWidth(owner->fence<0,width);
       } else if (!Markdown::sourceLine(row)) {
         // Return can end a literal edit with a new empty body paragraph.
@@ -7992,6 +8093,7 @@ private:
       written.openingEnd=owner->openingEnd;
       written.closingEnd=owner->closingEnd;
       written.requiredWidth=int(width);
+      closers.include({owner->fence<0 ? -int(width) : int(width), true});
     }
     return written;
   }
@@ -8391,7 +8493,9 @@ private:
     const auto gap = base.runs.gapAt(receipt.after, int(base.text.size()));
     if (!gap || (!gap->length && !gap->removed) || gap->start+gap->length < receipt.after+receipt.added) return;
     const auto first = page->document()->findBlock(gap->start);
-    auto writing = Markdown::verbatim(first) && !grid ? writeVerbatim(*gap,first) : std::optional<Written>();
+    RawCode::Closers closers;
+    auto writing = Markdown::verbatim(first) && !grid ? writeVerbatim(*gap,first,closers) : std::optional<Written>();
+    if (writing && (closers.widest[0] || closers.widest[1])) noteFenceDependency(first,closers);
     if (!writing && !html.isEmpty()) return;
     // New frames include the two structural markers, which belong to
     // neither of their neighbouring paragraphs nor to any individual cell.
@@ -9873,6 +9977,8 @@ public:
       finishFormula(true, false, false);
     if (!contentDirty)
       return;
+    if (pendingFences && !inSource())
+      page->history.preservePrevious([&](const auto &runs) { return freezeWrittenBody(runs); });
     DocumentProgress::Scope progress("正在整理文档更改…", 5, this);
     // Keep local view switches free of serialization. At a real save,
     // prefer the exact raw draft if the paired body still agrees with it.
@@ -10128,6 +10234,7 @@ public:
     }
     // Only a published source and its matching persistent root may
     // advance the clean baseline, regardless of the active pane.
+    if (pendingFences) reconcileFences();
     contentDirty = false;
     progress.set(4);
     projectedDraft = false;

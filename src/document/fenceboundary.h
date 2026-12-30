@@ -1,6 +1,7 @@
 #pragma once
 #include "document/editkernel.h"
 #include <QStringView>
+#include <array>
 #include <limits>
 
 namespace RawCode {
@@ -58,6 +59,26 @@ struct FenceBoundary {
     return {tick ? width : -width, end == line.size()};
   }
 };
+
+// A newly inserted *bare* row can satisfy the lookahead of an earlier
+// unpaired opener. Each kind has its own width threshold. Hidden closing
+// delimiters take part in exactly the same reduction as visible rows.
+struct Closers {
+  std::array<int,2> widest{};
+  constexpr void include(FenceBoundary b) {
+    if (!b.bare || b.marker == (std::numeric_limits<int>::min)()) return;
+    auto &width = widest[b.marker < 0];
+    width = int(EditKernel::longestCloser(width,b.marker < 0 ? -b.marker : b.marker));
+  }
+};
+static_assert([] {
+  Closers r;
+  r.include({-5,true});
+  r.include({4,true});
+  r.include({-6,false});
+  r.include({3,true});
+  return r.widest[0]==4 && r.widest[1]==5;
+}(), "Language headers cannot close an orphan and marker families cannot cross");
 static_assert(FenceBoundary{4, true}.closes(3) && !FenceBoundary{3, true}.closes(4) &&
               !FenceBoundary{-3, true}.closes(3) && !FenceBoundary{3, false}.closes(3));
 static_assert([] {

@@ -147,34 +147,34 @@ Print Assumptions assemble_exact.
 (* The fast path modifies one preclassified row without changing tree
    shape. Its result has the same flags as the full cut-and-join path. *)
 Require Import Rendering Rank FenceLookup RankProgram Balance Bridge Partitions BuildTree RankSplice.
-Fixpoint writeFlag (xs:list bool) i b :=
+Fixpoint writeItem {A:Type} (xs:list A) i (b:A) :=
   match xs,i with
   | [],_ => []
   | _::rest,0=>b::rest
-  | h::rest,S j=>h::writeFlag rest j b
+  | h::rest,S j=>h::writeItem rest j b
   end.
-Lemma write_beyond xs b : forall i, length xs <= i -> writeFlag xs i b=xs.
+Lemma write_beyond {A:Type} (xs:list A) b : forall i, length xs <= i -> writeItem xs i b=xs.
 Proof.
   induction xs as [|x xs IH]; intros [|i] K; try reflexivity;[inversion K|].
-  cbn [writeFlag]. now rewrite IH by exact (le_S_n _ _ K).
+  cbn [writeItem]. now rewrite IH by exact (le_S_n _ _ K).
 Qed.
-Lemma write_before xs x r b : forall i, i<length xs ->
-  writeFlag (xs++x::r) i b=writeFlag xs i b++x::r.
+Lemma write_before {A:Type} (xs:list A) x r b : forall i, i<length xs ->
+  writeItem (xs++x::r) i b=writeItem xs i b++x::r.
 Proof.
   induction xs as [|a xs IH];intros [|i] K;try solve [reflexivity|inversion K].
-  cbn [app writeFlag]. rewrite IH;[reflexivity|exact (le_S_n _ _ K)].
+  cbn [app writeItem]. rewrite IH;[reflexivity|exact (le_S_n _ _ K)].
 Qed.
-Lemma write_here xs x r b :
-  writeFlag (xs++x::r) (length xs) b=xs++b::r.
-Proof. induction xs;cbn [app length writeFlag];[reflexivity|now rewrite IHxs]. Qed.
-Lemma write_later xs x r b j :
-  writeFlag (xs++x::r) (S (length xs)+j) b=xs++x::writeFlag r j b.
-Proof. induction xs;cbn [app length writeFlag Nat.add];[reflexivity|f_equal;exact IHxs]. Qed.
+Lemma write_here {A:Type} (xs:list A) x r b :
+  writeItem (xs++x::r) (length xs) b=xs++b::r.
+Proof. induction xs;cbn [app length writeItem];[reflexivity|now rewrite IHxs]. Qed.
+Lemma write_later {A:Type} (xs:list A) x r b j :
+  writeItem (xs++x::r) (S (length xs)+j) b=xs++x::writeItem r j b.
+Proof. induction xs;cbn [app length writeItem Nat.add];[reflexivity|f_equal;exact IHxs]. Qed.
 Lemma flags_of_node l i b r :
   flags (Node l i b r)=flags l++b::flags r.
 Proof. unfold flags. cbn [order]. now rewrite map_join. Qed.
 Theorem modify_flags t b : forall i,
-  flags (nativeModify t i b)=writeFlag (flags t) i b.
+  flags (nativeModify t i b)=writeItem (flags t) i b.
 Proof.
   induction t as [|l L j p r R];intro i;[now destruct i|].
   cbn [nativeModify]. destruct (Nat.leb (nodes _) i) eqn:Z.
@@ -233,12 +233,14 @@ Qed.
 (* The flags translate typed endpoint facts. keepFirst and keepLast
    determine both which existing rows remain and which inserted LFs are
    excluded from the input to buildRange. *)
-Definition retainedIndex pred limit t l old v r :=
+Definition applyRows {A:Type} (applyChange:nat->Tree->nat->nat->list A->option Tree)
+    (pred:Text->A) limit t l old v r :=
   let a:=snd (startAt l) in let b:=headRow (split r) in
   let '(first,last):=edges a old b v in
-  changeRows limit t (length (fst (startAt l))+asCount first)
+  applyChange limit t (length (fst (startAt l))+asCount first)
     (length (affected old l r)-asCount first-asCount last)
     (map pred (assembledRows a v b first last)).
+Definition retainedIndex := applyRows changeRows.
 Lemma length_kept a t : length (kept a t)=asCount a.
 Proof. now destruct a. Qed.
 Lemma removed_length l mid r a z :
@@ -247,15 +249,25 @@ Proof. now rewrite !length_app,!length_kept, sub_plus,cancel_end. Qed.
 Lemma combine_rows (p x y z s:list Text) :
   p++(x++y++z)++s=(p++x)++y++(z++s).
 Proof. now rewrite <- !app_assoc. Qed.
-Theorem retained_update pred limit t l old v r :
-  indexes pred (l++old++r) t ->
+(* Lengths and marker eligibility are observations of the same edit.
+   Parameterize the proof over the stored value, keeping one definition
+   of the physical cuts and the insertion program. *)
+Theorem preserve_rows {A:Type} (contents:Tree->list A)
+    (applyChange:nat->Tree->nat->nat->list A->option Tree)
+    (pred:Text->A) limit t l old v r :
+  (forall pre removed fresh post,
+    balanced t -> contents t=pre++removed++post ->
+    length (pre++removed++post)<=limit -> length (pre++fresh++post)<=limit ->
+    exists result,applyChange limit t (length pre) (length removed) fresh=Some result /\
+       balanced result /\ contents result=pre++fresh++post) ->
+  (balanced t /\ contents t=map pred (physical (l++old++r))) ->
   S (length (l++old++r))<=limit -> S (length (l++v++r))<=limit ->
-  exists result, retainedIndex pred limit t l old v r=Some result /\
-                indexes pred (l++v++r) result.
+  exists result,applyRows applyChange pred limit t l old v r=Some result /\
+      (balanced result /\ contents result=map pred (physical (l++v++r))).
 Proof.
-  intros [B O] M N. pose proof (trans (physical_length _) M) as L.
+  intros local [B O] M N. pose proof (trans (physical_length _) M) as L.
   pose proof (trans (physical_length _) N) as R.
-  unfold retainedIndex. pose proof (decoded_edges (snd (startAt l)) old (headRow (split r)) v) as E.
+  unfold applyRows. pose proof (decoded_edges (snd (startAt l)) old (headRow (split r)) v) as E.
   destruct (edges _ _ _ _) as [a z]. destruct E as [X Y].
   assert (P : affected old l r=kept a (snd (startAt l)) ++
     assembledRows (snd (startAt l)) old (headRow (split r)) a z ++ kept z (headRow (split r))).
@@ -268,11 +280,20 @@ Proof.
   assert (U:forall x y z, length (x++y++z)<=limit ->
       length (map pred x++map pred y++map pred z)<=limit).
   { intros p q s H. now rewrite <- !map_join,map_length. }
-  pose proof (U _ _ _ L) as A. pose proof (U _ _ _ R) as D.
-  rewrite !map_join in A. rewrite !map_join in D.
-  destruct (@update_exact limit t _ _ _ _ B O A D) as [out [I [T F]]].
+  pose proof (U _ _ _ L) as P0. pose proof (U _ _ _ R) as D.
+  rewrite !map_join in P0. rewrite !map_join in D.
+  destruct (local _ _ _ _ B O P0 D) as [out [I [T F]]].
   exists out. split.
   - rewrite P,removed_length. rewrite !length_app,!map_length,length_kept in I. exact I.
   - split;[exact T|]. now rewrite exactly_local,Q,combine_rows,!map_join.
+Qed.
+Theorem retained_update pred limit t l old v r :
+  indexes pred (l++old++r) t ->
+  S (length (l++old++r))<=limit -> S (length (l++v++r))<=limit ->
+  exists result, retainedIndex pred limit t l old v r=Some result /\
+                indexes pred (l++v++r) result.
+Proof.
+  apply (@preserve_rows bool flags changeRows pred limit t l old v r).
+  intros. now apply update_exact.
 Qed.
 Print Assumptions retained_update.

@@ -128,6 +128,76 @@ int run(int argc, char **argv) {
       pasteCycle(raw,QString(raw).insert(raw.indexOf('A')+1,part));
     }
   }
+  // The lookahead of an earlier orphan can extend into an already
+  // rendered code owner. Compare a one-unit input and its raw replay.
+  for (const QString &marker : QStringList{ticks,"~~~"}) {
+    const auto wider=marker+marker.front();
+    const QString other=marker==ticks ? "~~~" : ticks;
+    for (const bool same : {true,false}) {
+      const QString block=same ? marker : other;
+      for (const auto &middle : QStringList{"**inside**", "|a|b|\n|--|--|\n|1|2|", "- left\n- right"}) {
+        for (const auto &language : QStringList{"cpp",""}) {
+          const QString head="head\n\n"+(same ? wider : marker)+"earlier\n"+middle+"\n";
+          const QString end="\n\n# After";
+          const auto input=head+block+language+"\n"+marker.chopped(1)+"\n"+block+end;
+          load(input);
+          auto b=page->document()->begin();
+          while (b.isValid() && !Markdown::code(b)) b=b.next();
+          if (!b.isValid() || b.text()!=marker.chopped(1))
+            qWarning()<<"orphan input"<<input<<page->toPlainText()<<b.text();
+          check(b.isValid() && b.text()==marker.chopped(1),"independent fence after an orphan");
+          QTextCursor at(b);
+          at.movePosition(QTextCursor::EndOfBlock);
+          page->setTextCursor(at);
+          if (language.isEmpty()) {
+            app.clipboard()->setText(QString(marker.front()));
+            page->pasteRich();
+          } else QTest::keyClicks(page,QString(marker.front()));
+          app.processEvents();
+          const auto grown=same ? wider : block;
+          pasteCycle(input,head+grown+language+"\n"+marker+"\n"+grown+end);
+        }
+      }
+    }
+  }
+  // History or a reload may run before Qt delivers a queued projection.
+  // Never transfer that work to another document at the same address.
+  {
+    const auto input=QStringLiteral("````earlier\n**literal**\n```cpp\n``\n```");
+    const auto after=QStringLiteral("````earlier\n**literal**\n````cpp\n```\n````");
+    auto finish=[&] {
+      load(input);
+      page->moveCursor(QTextCursor::End);
+      QTest::keyClicks(page,"`");
+    };
+    finish();
+    check(ed->stepHistory(false),"early undo");
+    app.processEvents();
+    check(Markdown::sourceLine(page->document()->begin()) && ed->currentMarkdown()==input,
+          "a superseded projection changed undo");
+    check(ed->stepHistory(true),"early redo");
+    app.processEvents();
+    check(Markdown::code(page->document()->begin()) && ed->currentMarkdown()==after,
+          "redo did not restore the dependent projection");
+    finish();
+    ed->load("unrelated\n\n```cpp\n``\n```",{});
+    app.processEvents();
+    check(ed->currentMarkdown()=="unrelated\n\n```cpp\n``\n```" &&
+          page->document()->begin().text()=="unrelated","a queued projection crossed a reload");
+    finish();
+    QTest::keyClicks(page,"x");
+    app.processEvents();
+    check(ed->currentMarkdown()==QString(input).replace("\n``\n","\n```x\n") &&
+          Markdown::sourceLine(page->document()->begin()),"cancelled delimiter remained active");
+    finish();
+    auto cursor=page->textCursor();
+    cursor.setPosition(cursor.position()-2,QTextCursor::KeepAnchor);
+    page->setTextCursor(cursor);
+    app.processEvents();
+    const auto projected=page->textCursor();
+    check(projected.block()==page->document()->lastBlock() && projected.selectedText()=="``" &&
+          projected.anchor()>projected.position(),"queued projection discarded or reversed a later selection");
+  }
   // All intervals of the same physical source must have the same clipboard
   // spelling, whether selected forward or backward, partial or multiline.
   {

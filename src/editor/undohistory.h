@@ -1485,6 +1485,7 @@ public:
     expanded.block = first;
     expanded.origins = prior.origins;
     expanded.serialized = prior.serialized;
+    expanded.input = prior.input;
     expanded.view = prior.view;
     prior = std::move(expanded);
   }

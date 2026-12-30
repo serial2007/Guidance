@@ -830,7 +830,8 @@ int width(const QString &text) {
 // Preserve indentation and optional outer pipes as absolute row offsets.
 template<class Emit> void visitCells(const QString &line, Emit emitCell) {
   const auto text = QStringView(line).trimmed();
-  if (!text.contains('|') || line.startsWith("    ") || line.startsWith('\t')) return;
+  if (!text.contains('|') || line.startsWith("    ") || line.startsWith('\t') ||
+      RawCode::FenceBoundary::read(line).marker) return;
   const int offset = int(text.data()-line.constData());
   int start = text.startsWith('|') ? 1 : 0;
   for (int i = start; i < text.size(); ++i) {
@@ -1160,6 +1161,10 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
           output << literal + text.mid(length);
         }
       } else if (!lineBreak.isEmpty()) {
+        // MD4C accepts lines without a pipe as further table rows.
+        // The structural reader has already ended this table. Pin the
+        // same boundary in parser input, without consuming any source.
+        if (i < last && !lines.at(i+1).isEmpty()) output << QString();
         // Qt already creates one empty block at the closing frame edge.
         // Preserve additional blank paragraphs before the following prose.
         int next = i + 1;

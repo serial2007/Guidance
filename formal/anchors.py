@@ -115,3 +115,52 @@ Definition nativeAnchor (limit:nat) (size pos a b k:option nat) (right:bool) :=
   | _,_,_,_,_ => None
   end.
 """
+
+def extract_projection_guard():
+    if __package__:
+        from .frames import methods, init, expect, returned, early
+    else:
+        from frames import methods, init, expect, returned, early
+    old, guard, map_inside, ok = methods("document/logicalanchors.h", "Logical::Anchor",
+                                         {"project":3})["project"]
+    expect(init(old,"prior"), "this.offset")
+    checked(early(guard,False)==("!",("this.apply","change","units")), "ordinary shift first")
+    predicate, put = map_inside["inner"]
+    expect(predicate, ("&&",("&&",("&&",(">=","prior","change.removed.first"),
+            ("<=","prior","change.removed.end")),(">=","local","0")),("<=","local","change.inserted")))
+    expect(put, ("=", "this.offset", ("+", "change.removed.first","local")))
+    returned(ok,True)
+    host = methods("document/logicalanchors.h", "Logical::AnchoredSelection", {"apply":3})
+    saved, test, direction, low, high, collapse, commit, ok = host["apply"]
+    expect(init(saved,"next"), ("*","this"))
+    checked(early(test,False)==("||", ("!",("next.anchor.project","change","units","inside.anchor")),
+            ("!",("next.focus.project","change","units","inside.focus"))), "both points before assignment")
+    expect(init(direction,"forward"), ("<","this.anchor.offset","this.focus.offset"))
+    expect(init(low,"low"), ("if","forward","next.anchor","next.focus"))
+    expect(init(high,"high"), ("if","forward","next.focus","next.anchor"))
+    checked(list(map(expr,collapse["inner"]))==[
+        ("&&",("&&",("!=","this.anchor.offset","this.focus.offset"),("==","low.affinity","Right")),
+              (">=","low.offset","high.offset")),("operator=","high","low")], "inward affinity")
+    expect(commit, ("operator=",("*","this"),"next"))
+    returned(ok,True)
+    return """Require Import Kernel Anchor.
+Definition insideImage limit n pos a b k right local :=
+  match nativeAnchor limit (Some n) (Some pos) (Some a) (Some b) (Some k) right with
+  | None=>None
+  | Some fallback=>
+    match local with
+    | None=>Some fallback
+    | Some i=>if andb (andb (Nat.leb a pos) (Nat.leb pos b)) (Nat.leb i k)
+              then Some (a+i) else Some fallback
+    end
+  end.
+Definition mappedSelection limit n a b k anchor focus x y :=
+  match insideImage limit n anchor a b k (Nat.leb anchor focus) x,
+        insideImage limit n focus a b k (Nat.leb focus anchor) y with
+  | Some i,Some j=>
+    if Nat.eqb anchor focus then Some (i,j)
+    else if Nat.ltb anchor focus then Some (i,upperEdge i j)
+    else Some (upperEdge j i,j)
+  | _,_=>None
+  end.
+"""

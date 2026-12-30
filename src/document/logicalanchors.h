@@ -97,6 +97,17 @@ struct Anchor {
       offset = change.removed.first + (affinity == Affinity::Right ? change.inserted : 0);
     return true;
   }
+  // Structural display replacement can keep an interior source point.
+  // Only accept a local image within its owner. Outside points and
+  // missing images use the ordinary shift and edge-affinity rules.
+  [[nodiscard]] constexpr bool project(Replacement change, int units, int local) {
+    const int prior=offset;
+    if (!apply(change,units)) return false;
+    if (prior>=change.removed.first && prior<=change.removed.end &&
+        local>=0 && local<=change.inserted)
+      offset=change.removed.first+local;
+    return true;
+  }
 };
 
 struct AnchoredSelection {
@@ -115,9 +126,10 @@ struct AnchoredSelection {
     const Anchor first{0, Affinity::Left}, last{units, Affinity::Right};
     return reverse ? AnchoredSelection{last, first} : AnchoredSelection{first, last};
   }
-  [[nodiscard]] constexpr bool apply(Replacement change, int units) {
+  [[nodiscard]] constexpr bool apply(Replacement change, int units, Endpoints inside={-1,-1}) {
     auto next = *this;
-    if (!next.anchor.apply(change, units) || !next.focus.apply(change, units)) return false;
+    if (!next.anchor.project(change, units, inside.anchor) ||
+        !next.focus.project(change, units, inside.focus)) return false;
     // When the entire original selection was consumed, the inward anchors
     // meet or cross. Collapse at the insertion end, never invert the range.
     const bool forward = anchor.offset < focus.offset;
@@ -129,6 +141,14 @@ struct AnchoredSelection {
     return true;
   }
 };
+static_assert([] {
+  auto reverse=AnchoredSelection::from({16,11});
+  auto across=AnchoredSelection::from({3,19});
+  return reverse.apply({{8,17},12},25,{11,4}) &&
+         reverse.anchor.offset==19 && reverse.focus.offset==12 &&
+         across.apply({{8,17},12},25,{5,7}) &&
+         across.anchor.offset==3 && across.focus.offset==22;
+}(), "Projection retains both directed endpoints without moving outside points into the owner");
 
 class AnchorSnapshot final {
   VersionStamp stamp;

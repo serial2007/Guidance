@@ -145,9 +145,10 @@ def code_rows(write):
     choose, stop = block["inner"]
     tag, literal, _ = choose["inner"]
     expect(tag, fence)
-    belongs, read, grow = literal["inner"]
+    belongs, read, report, grow = literal["inner"]
     expect(belongs["inner"][0], ("!",("sameCodeBlock","first","row")))
     expect(init(read,"delimiter"), ("read",("row.text",)))
+    expect(report, ("closers.include","delimiter"))
     expect(grow, ("=","width",("delimiter.enclosingWidth",("<",fence,"0"),"width")))
     expect(stop["inner"][0], ("operator==","row","last"))
     checked(stop["inner"][1]["kind"]=="BreakStmt","last owned row")
@@ -162,16 +163,23 @@ def code_rows(write):
     checked(list(map(expr,report["inner"]))==[
             ("=","written.openingEnd",arrow("owner","openingEnd")),
             ("=","written.closingEnd",arrow("owner","closingEnd")),
-            ("=","written.requiredWidth",("construct","int","width"))], "both fence ends")
+            ("=","written.requiredWidth",("construct","int","width")),
+            ("closers.include",("fields",("if",("<",fence,"0"),("-",("construct","int","width")),
+                                         ("construct","int","width")),True))], "both fence ends")
 
 
 def extract_commands():
     m = methods("editor/editor.h", "Editor", {"publishSlice":3,"publishLanguage":2,"codeActions":0,
-                                             "writeVerbatim":2,"recordedSpelling":5})
+                                             "writeVerbatim":3,"recordedSpelling":5,
+                                             "pasteSourceRows":1,"prepareFenceProjection":4,
+                                             "noteFenceDependency":2,"describeBodyInput":1,"sourceBoundary":3,
+                                             "installFenceProjection":3,"reconcileFences":0})
     code_rows(m["writeVerbatim"])
-    return "\n".join(["Require Import EditRender Kernel StringEditor Native KeptRuns FenceProgram.",
+    return "\n".join(["From Corelib Require Import Lists.ListDef.",
+                      "Require Import EditRender Kernel StringEditor Native KeptRuns FenceProgram.",
                       source_slice(m["publishSlice"]),publish_language(m["publishLanguage"]),
-                      dialog(m["codeActions"]),final_writes(m["recordedSpelling"]), ""])
+                      dialog(m["codeActions"]),final_writes(m["recordedSpelling"]),
+                      fence_scope(m), projection(m), ""])
 def final_writes(b):
     """Observe collection and sealing in the very same list. A terminal
     paragraph is not a decoration of the last delimiter character."""
@@ -229,3 +237,153 @@ Fixpoint outputSize limit emitted p :=
     if fieldRoom limit emitted (length k) (length value)
     then outputSize limit (emitted+(length k+length value)) rest else None
   end."""
+
+def fence_scope(m):
+    # The range used to reparse may grow in either direction. In the
+    # spelling writer both actual arguments must stay at their input sites.
+    p = m["pasteSourceRows"]
+    read = lambda var: (arrow(var,"raw"),"first")
+    stop = (arrow("z","raw"),"last")
+    before = ("this.markdown.mid",read("a"),("-","from",read("a")))
+    after = ("this.markdown.mid","to",("-",stop,"to"))
+    cuts = p[13]["inner"]
+    checked([(c["name"],expr(c["inner"][0])) for c in cuts] == [
+        ("from",("this.sourceBoundary","first",("operator*","a"),("c.selectionStart",))),
+        ("to",("this.sourceBoundary","last",("operator*","z"),("c.selectionEnd",)))],
+        "two independent source cuts")
+    expect(init(p[15],"joined"),("operator+",("operator+",before,"payload"),after))
+    loop = p[17]["inner"]
+    expect(loop[1]["inner"][0]["inner"][-1],((("construct","QStringView","joined"),"tokenize"),"10"))
+    expect(loop[-1], ("candidates.include",("read","line")))
+    expect(init(p[18],"other"), ("this.blockSummary.affectedOpener","first","candidates"))
+    expand = p[19]["inner"][1]["inner"][2]
+    expect(expand, ("joined.prepend",((("construct","QStringView","this.markdown"),"sliced"),
+            read("owner"),("-",read("a"),read("owner")))))
+    expect(init(p[20],"change"), ("this.prepareFenceProjection","first","last",stop,"joined"))
+    checked(early(p[24],False)==("!",("this.publishSlice","from","to","payload")),
+            "analysis bounds cannot expand source permissions")
+    expect(p[25], ("this.installFenceProjection",("operator*","change"),("fields","caret","caret"),("&","previous")))
+    extension = m["prepareFenceProjection"][2]["inner"][-1]["inner"]
+    expect(extension[5], ("operator+=","joined",((("construct","QStringView","this.markdown"),"sliced"),
+           "sourceEnd",("-",arrow("edge","sourceEnd"),"sourceEnd"))))
+    expect(extension[7], ("=","sourceEnd",arrow("edge","sourceEnd")))
+    expect(init(m["noteFenceDependency"][0],"first"),
+           ("this.blockSummary.affectedOpener","witness","closers"))
+    issue, note = m["describeBodyInput"][8:10]
+    expect(init(issue,"writing"), ("if", ("&&",("verbatim","first"),("!","grid")),
+            ("this.writeVerbatim",("operator*","gap"),"first","closers"),("rect",)))
+    expect(note["inner"][1], ("this.noteFenceDependency","first","closers"))
+    return """
+Definition parseWindow (leftExtension localBefore payload localAfter rightExtension:Text) :=
+  leftExtension ++ ((localBefore ++ payload) ++ localAfter) ++ rightExtension.
+Definition publishPayload limit s first last payload :=
+  publishSlice limit s (Offset first) (Offset last) payload.
+"""
+
+def extract_dependencies():
+    # Shortest opener summaries and the payload maxima have the same
+    # lane order. Empty lanes cannot match the sentinel of an empty tree.
+    capture = methods("document/fenceboundary.h","RawCode::Closers",{"include":1})["include"]
+    test, width, add = capture
+    checked(early(test,None)==("||",("!","b.bare"),("==","b.marker",("min",))), "bare marker only")
+    negative = ("<","b.marker","0")
+    expect(init(width,"width"), ("operator[]","this.widest",negative))
+    expect(add, ("=","width",("construct","int",("longestCloser","width",
+                 ("if",negative,("-","b.marker"),"b.marker")))))
+    branch = methods("editor/blocksummary.h","Logical::BlockSummary",{"affectedOpener":2})["affectedOpener"]
+    call, tree, start, low, check = init(branch[1],"n")["inner"]
+    checked(list(map(expr,[call,tree,start,low]))==["firstMatching","this.tree","0","0"],
+            "start at the first unpaired row")
+    loop, no = strip(check)["inner"][-1]["inner"]
+    kind, _, guard, step, body = loop["inner"]
+    expect(init(kind,"kind"),"0")
+    expect(guard,("<","kind","2"))
+    expect(step,("++","kind"))
+    value, match = body["inner"]
+    expect(init(value,"width"),("operator[]","added.widest","kind"))
+    condition, accept = match["inner"]
+    checked(condition["opcode"]=="&&","threshold guard")
+    limits, possible = condition["inner"]
+    expect(limits,("&&",(">=","width","3"),("<","width",("max",))))
+    predicate, member, rhs = strip(possible)["inner"]
+    expect(predicate,"openerHere")
+    checked(strip(member)["name"]=="shortest" and
+            list(map(expr,strip(member)["inner"][0]["inner"]))==["s.fence","kind"],
+            "query the same marker family")
+    expect(rhs,"width")
+    returned(accept,True)
+    returned(no,False)
+    checked(early(branch[2],("defaultValue","QTextBlock"))==
+            ("||",("<","n","0"),(">=","n",("at.blockNumber",))), "only earlier ranks")
+    return """Require Import EditRender Kernel IndexedRows.
+Definition register (w:Widths) (x:option Marker) : Widths :=
+  match x with
+  | None=>w
+  | Some m=>if bare m then
+       if tilde m then (fst w,longestCloser (snd w) (level m))
+       else (longestCloser (fst w) (level m),snd w)
+     else w
+  end.
+Definition threshold limit shortest width :=
+  andb (andb (Nat.leb 3 width) (Nat.ltb width limit)) (openerHere shortest width).
+Definition canReach limit (shortest added:Widths) :=
+  orb (threshold limit (fst shortest) (fst added))
+      (threshold limit (snd shortest) (snd added)).
+"""
+
+def projection(m):
+    # A new selection made after typing belongs to the frame being
+    # replaced. Never restore the collapsed cursor from the queued input.
+    setup = m["reconcileFences"]
+    expect(init(setup[-2],"anchor"), ("operator()","image",("cursor.anchor",)))
+    _, change, points, previous = setup[-1]["inner"]
+    expect(change, ("operator*","change"))
+    expect(points, ("fields","anchor",("if",("cursor.hasSelection",),
+                    ("operator()","image",("cursor.position",)),"anchor")))
+    checked(strip(previous)["kind"]=="CXXNullPtrLiteralExpr","dependent projection")
+    draw = m["installFenceProjection"]
+    expect(init(draw[10],"selection"), ("from",("fields",("c.anchor",),("c.position",)),"default"))
+    live = ("-",("doc.characterCount",),"1")
+    expect(init(draw[11],"located"), ("selection.apply",("fields",("fields","at",("+","at","priorUnits")),
+           ("-",(arrow("part","characterCount"),),"1")),live,"interior"))
+    output = draw[-1]["inner"][6]
+    gate, apply = output["inner"]
+    expect(gate, ("&&","located",((("selection.endpoints",),"valid"),live)))
+    checked(list(map(expr, apply["inner"][1:]))==[
+        ("end.setPosition","selection.anchor.offset","default"),
+        ("end.setPosition","selection.focus.offset","KeepAnchor"),
+        ("this.page.setTextCursor","end")], "both endpoints in the actual selection")
+
+    # Source offsets are relative to their bound input line. Negative
+    # Qt sentinels become None. Hidden markup can split adjacent offsets,
+    # but neither an unmapped unit nor a repeated offset is a new seam.
+    guard, idx, length, literal, _, check, first, last, offsets, done = m["sourceBoundary"]
+    neg = ("-","1")
+    tests = ("!",("b.isValid",))
+    for test in [("!=","owner.body.first",("b.position",)),("<","pos",("b.position",)),
+                 (">","pos","owner.body.last"),("<","owner.raw.first","0"),
+                 ("<","owner.raw.last","owner.raw.first"),(">","owner.raw.last",("this.markdown.size",))]:
+        tests = ("||",tests,test)
+    checked(early(guard,neg)==tests,"source ownership bounds")
+    expect(init(idx,"index"),("-","pos",("b.position",)))
+    expect(init(length,"length"),("-","owner.raw.last","owner.raw.first"))
+    checked(early(literal,("if",("&&",("<=","index","length"),
+            ("==",("-",("b.length",),"1"),"length")),("+","owner.raw.first","index"),neg)) ==
+            ("verbatim","b"), "verbatim offset")
+    checked(early(check,neg)==("||",(">","index",("map.plain.size",)),
+                                ("operator!=","map.plain",("b.text",))) and
+            early(first,"owner.raw.first")==("!","index") and
+            early(last,"owner.raw.last")==("==","index",("map.plain.size",)), "line edges")
+    checked([(x["name"],expr(x["inner"][0])) for x in offsets["inner"]] == [
+        ("at",("map.sourceStart.value","index",neg)),
+        ("prior",("map.sourceStart.value",("-","index","1"),neg))], "adjacent offsets")
+    returned(done, ("if",("&&",("&&",(">=","prior","0"),("<","prior","at")),
+                   ("<","at","length")),("+","owner.raw.first","at"),neg))
+    return """
+Definition innerBoundary base length (prior at_:option nat) :=
+  match prior,at_ with
+  | Some p, Some q =>
+      if andb (Nat.ltb p q) (Nat.ltb q length) then Some (base+q) else None
+  | _,_=>None
+  end.
+"""

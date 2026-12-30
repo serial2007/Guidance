@@ -228,27 +228,46 @@ public:
     matching(tree,0,Summary::Fence,report);
     return true;
   }
-  // Only unmatched delimiters can become endpoints. Syntax errors in the
-  // payload have no effect on closure. Query the tree, not the document.
-  // A font/layout revision can precede acknowledgeDisplay; revalidate each
-  // candidate on the live block instead of dropping the pending edit.
+  // The first changed transition can precede a whole code owner.
+  // The subtree minimum for each kind is sufficient for one descent.
+  QTextBlock affectedOpener(const QTextBlock &at, const RawCode::Closers &added) const {
+    if (!doc || !at.isValid() || at.document()!=doc || doc->blockCount()!=count(tree) ||
+        !any(Summary::SourceFence)) return {};
+    const int n=firstMatching(tree,0,0,[&](const Summary &s) {
+      for (int kind=0; kind<2; ++kind) {
+        const int width=added.widest[kind];
+        if (width>=3 && width<(std::numeric_limits<int>::max)() &&
+            EditKernel::openerHere(s.fence[kind].shortest,width)) return true;
+      }
+      return false;
+    });
+    if (n<0 || n>=at.blockNumber()) return {};
+    const auto peer=doc->findBlockByNumber(n);
+    if (!Markdown::sourceLine(peer)) return {};
+    if (revision==doc->revision()) return peer;
+    const auto other=RawCode::FenceBoundary::read(peer.text());
+    const int width=added.widest[other.marker<0];
+    return RawCode::FenceBoundary{other.marker<0 ? -width : width,true}.closes(other.marker)
+        ? peer : QTextBlock();
+  }
   QTextBlock fencePeer(const QTextBlock &at, RawCode::FenceBoundary token) const {
     if (token.marker==std::numeric_limits<int>::min() || qAbs(token.marker)<3 ||
         qAbs(token.marker)==std::numeric_limits<int>::max() ||
         !doc || !at.isValid() || at.document()!=doc || doc->blockCount()!=count(tree)) return {};
     const int kind = token.marker<0, width = qAbs(token.marker), here = at.blockNumber();
-    int n = -1;
-    if (token.bare)
-      n = firstMatching(tree,0,0,[&](const Summary &s) { return EditKernel::openerHere(s.fence[kind].shortest,width); });
-    if (n<0 || n>=here)
-      n = firstMatching(tree,0,here+1,[&](const Summary &s) { return EditKernel::closerHere(s.fence[kind].longestBare,width); });
+    if (token.bare) {
+      RawCode::Closers added;
+      added.include(token);
+      const auto earlier=affectedOpener(at,added);
+      if (earlier.isValid()) return earlier;
+    }
+    const int n = firstMatching(tree,0,here+1,[&](const Summary &s) { return EditKernel::closerHere(s.fence[kind].longestBare,width); });
     if (n<0) return {};
     const auto peer = doc->findBlockByNumber(n);
     if (!Markdown::sourceLine(peer)) return {};
     if (revision==doc->revision()) return peer;
     const auto other = RawCode::FenceBoundary::read(peer.text());
-    const bool matched = n<here ? token.closes(other.marker) : other.closes(token.marker);
-    return matched ? peer : QTextBlock();
+    return other.closes(token.marker) ? peer : QTextBlock();
   }
   // Locate the adjacent source-only row by rank, even if thousands of
   // unrelated paragraphs are between the two delimiters.
