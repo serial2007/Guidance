@@ -230,8 +230,11 @@ public:
     const auto open = opener.match(b.text().left(first));
     if (!open.hasMatch() || c.selectedText().contains('<'))
       return false;
-    if (cut)
+    if (cut) {
+      const ClipboardInput::Target target(this);
       copy();
+      if (!target.current()) return true;
+    }
     c.setPosition(b.position() + open.capturedStart());
     c.setPosition(b.position() + last + 7, QTextCursor::KeepAnchor);
     const auto intent = inputRange.bind(c);
@@ -240,8 +243,14 @@ public:
     return true;
   }
   void cutSource() {
-    if (!removeStyledText(true))
-      cut();
+    if (isReadOnly() || !textCursor().hasSelection() || removeStyledText(true)) return;
+    const ClipboardInput::Target target(this);
+    copy();
+    if (!target.current()) return;
+    auto c = textCursor();
+    const auto intent = inputRange.bind(c);
+    c.removeSelectedText();
+    setTextCursor(c);
   }
   QPoint contentOrigin() const {
     // At y=0 Qt can hit the bottom edge of the preceding wrapped line.
@@ -436,28 +445,26 @@ protected:
   }
 private:
   void insertSource(const QMimeData *mime, bool preferMarkdown) {
+    const ClipboardInput::Target target(this);
     QMimeData prepared;
-    {
-      // A progress dialog can process a pending repaint from e.g. undo.
-      // Keep syntax-only revisions outside the clipboard snapshot guard.
-      QScopedValueRollback<bool> defer(refreshing, true);
-      mime = BatchProgress::preparePaste(this, mime, prepared);
-    }
-    if (!mime)
-      return;
-    const auto markdown = preferMarkdown ? QString::fromUtf8(mime->data("text/markdown")) : QString();
+    if (!BatchProgress::preparePaste(this, mime, prepared, target)) return;
+    const auto plain = prepared.text();
+    const auto markdown = ClipboardInput::markdown(&prepared);
+    const bool literal = codeBlock(textCursor().block());
+    if (!target.current()) return;
     QString text;
-    if ((markdown.isEmpty() || mime->hasFormat("application/x-guidance-rich")) &&
-        clipboardMarkdown && (preferMarkdown || !mime->hasText()) &&
-        !codeBlock(textCursor().block()))
-      text = clipboardMarkdown(mime);
+    if (clipboardMarkdown && ClipboardKernel::importContent(preferMarkdown, literal,
+        !plain.isEmpty(), !markdown.isEmpty(), prepared.hasFormat("application/x-guidance-rich"))) {
+      const auto convert = clipboardMarkdown;
+      text = convert(&prepared);
+    }
     if (text.isEmpty())
-      text = RawCode::normalized(markdown.isEmpty() ? mime->text() : markdown);
+      text = ClipboardKernel::preferSource(preferMarkdown, literal, !plain.isEmpty(), !markdown.isEmpty())
+                 ? markdown : plain;
     // Qt removes a selection even when insertPlainText receives no text.
     // A missing or undecodable clipboard flavor is not a deletion command.
-    if (text.isEmpty())
-      return;
+    if (!target.current() || !ClipboardKernel::hasContent(text.size())) return;
     const auto intent = inputRange.bind(textCursor());
-    insertPlainText(text);
+    insertPlainText(RawCode::normalized(text));
   }
 };

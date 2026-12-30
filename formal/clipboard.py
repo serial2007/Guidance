@@ -1,4 +1,4 @@
-"""Import the source-row branch only, leaving rich serialization external."""
+"""Check clipboard ownership, source MIME and delivery of text decisions."""
 if __package__:
     from .viewport import editor_declaration, expr, unique, checked, walk, strip
 else:
@@ -56,6 +56,7 @@ def source_capture():
 
 
 def extract_clipboard():
+    verify_input()
     source_flavor()
     source_capture()
     cursor, document, value, dispatch, *_ = statements("WritingPage::selectionMime")
@@ -74,3 +75,105 @@ Definition nativeClipboard (some every formatted:bool) (text:Text) (other:Mime) 
     mime text (if formatted then Some text else None) None None
   else other.
 """
+
+def verify_target():
+    if __package__:
+        from .frames import early, expect, init, returned
+    else:
+        from frames import early, expect, init, returned
+    decl = editor_declaration("clipboardinput.h", "ClipboardInput::Target", "ClassTemplateDecl", "Target")
+    record = unique(n for n in decl["inner"] if n.get("completeDefinition"))
+    ctor = unique(n for n in record["inner"] if n["kind"] == "CXXConstructorDecl")
+    args = {n["anyInit"]["name"]: expr(unique(unique(n["inner"])["inner"]))
+            for n in ctor["inner"] if n["kind"] == "CXXCtorInitializer"}
+    checked(args == {"editor":"view", "original":("view.document",),
+                     "anchor":((("view.textCursor",), "anchor"),),
+                     "position":((("view.textCursor",), "position"),),
+                     "visible":("view.isVisible",), "unchanged":("!", ("view.isReadOnly",))},
+            "capture both directed endpoints before external reads")
+    _, sender, signal, context, callback = unique(ctor["inner"][-1]["inner"])["inner"]
+    expect(sender, "this.original")
+    expect(signal, ("&", "contentsChange"))
+    expect(context, ("&", "this.observer"))
+    cond, revoke = unique(callback["inner"][-1]["inner"])["inner"]
+    expect(cond, ("||", "removed", "added"))
+    expect(revoke, ("=", "this.unchanged", False))
+    current = unique(n for n in record["inner"] if n.get("name") == "current")
+    valid, cursor, commit = current["inner"][-1]["inner"]
+    checked(early(valid,False)==("||", ("!", "this.editor"), ("!", ("this.original.operator bool",))),
+            "owner and document must outlive the command")
+    expect(init(cursor,"cursor"), ("this.editor.textCursor",))
+    returned(commit, ("clipboardTarget", ("==", "this.original", ("this.editor.document",)),
+                      "this.unchanged", ("!", ("this.editor.isReadOnly",)),
+                      ("==", "this.visible", ("this.editor.isVisible",)),
+                      ("==", "this.anchor", ("cursor.anchor",)), ("==", "this.position", ("cursor.position",))))
+
+
+def verify_entries(body, raw):
+    if __package__:
+        from .frames import early, expect, init, returned
+    else:
+        from frames import early, expect, init, returned
+    for method in (body["pasteMime"],raw["insertSource"]):
+        target, prepared, guard = method[:3]
+        expect(init(target,"target"),"this")
+        expect(init(prepared,"prepared"),("defaultValue","QMimeData"))
+        checked(early(guard,None)==("!",("preparePaste","this","mime","prepared","target")),
+                "preparation must finish before any mutation")
+    snapshot, destination, _, call = body["pasteMime"][3:]
+    expect(snapshot, ("=","mime",("&","prepared")))
+    expect(init(destination,"destination"),("this.textCursor",))
+    expect(call, ("this.insertClipboard","target","mime","mode","origin"))
+    gate, capture, intent, replacement, branch, edit, _, begin, insert, _, _, _, end, _, _ = body["commitPaste"]
+    checked(early(gate,None)==("!",("grant.current",)), "body grant")
+    expect(init(capture,"destination"),("this.textCursor",))
+    expect(init(intent,"intent"), ("this.inputRange.bind","destination",("!","this.automaticReading")))
+    expect(init(replacement,"replacement"), ("this.history.expectReplacement","destination"))
+    returned(branch["inner"][1],("operator()","insert"))
+    expect(init(edit,"edit"), "destination")
+    expect(begin,("edit.beginEditBlock",))
+    expect(insert, ("operator()","insert"))
+    expect(end, ("edit.endEditBlock",))
+    check = body["preparePastedImages"][-3]["inner"][-1]["inner"]
+    expect(check[-2], ("loop.exec","ExcludeUserInputEvents"))
+    checked(early(check[-1],False)==("||",("!",("self.operator bool",)),("!",("target.current",))),
+            "remote image completion must reacquire its original destination")
+    plain, md, code, gate, empty, convert, fallback, guard, receipt, put = raw["insertSource"][3:]
+    expect(init(plain,"plain"),("prepared.text",))
+    expect(init(md,"markdown"), ("markdown",("&","prepared")))
+    expect(init(code,"literal"), ("this.codeBlock",((("this.textCursor",),"block"),)))
+    checked(early(gate,None)==("!",("target.current",)), "target before conversion")
+    expect(init(empty,"text"), ("defaultValue","QString"))
+    test, apply = convert["inner"]
+    available, condition = strip(test)["inner"]
+    expect(available, ("this.clipboardMarkdown.operator bool",))
+    *decision, flavor = strip(condition)["inner"]
+    inputs=("preferMarkdown","literal",("!",("plain.isEmpty",)),("!",("markdown.isEmpty",)))
+    checked(tuple(map(expr,decision)) == ("importContent",*inputs), "conversion policy")
+    expect(strip(flavor)["inner"][0],"prepared.hasFormat")
+    checked(unique(n for n in walk(flavor) if n.get("kind")=="StringLiteral")["value"] ==
+            '"application/x-guidance-rich"', "native clipboard flavor")
+    callback, invoke = apply["inner"]
+    expect(init(callback,"convert"), "this.clipboardMarkdown")
+    expect(invoke, ("operator=","text",("operator()","convert",("&","prepared"))))
+    blank, assign = fallback["inner"]
+    expect(blank,("text.isEmpty",))
+    expect(assign, ("operator=","text",("if",("preferSource",*inputs),"markdown","plain")))
+    checked(early(guard,None)==("||",("!",("target.current",)),("!",("hasContent",("text.size",)))),
+            "final source gate")
+    expect(init(receipt,"intent"),("this.inputRange.bind",("this.textCursor",),"default"))
+    expect(put, ("this.insertPlainText",("normalized","text")))
+    for f in (raw["cutSource"],body["cut"]):
+        checked(early(f[3 if f is raw["cutSource"] else 4],None)==("!",("target.current",)),
+                "cut must recheck the target after clipboard delivery")
+
+
+def verify_input():
+    if __package__:
+        from .frames import methods
+    else:
+        from frames import methods
+    verify_target()
+    verify_entries(methods("editor/writingpage.h","WritingPage",
+                           {"pasteMime":3,"cut":0,"preparePastedImages":4,"commitPaste":2}),
+                   methods("editor/markdownsourceedit.h","MarkdownSourceEdit",{"insertSource":2,"cutSource":0}))

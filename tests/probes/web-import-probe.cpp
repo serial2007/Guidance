@@ -37,6 +37,7 @@ int run(int argc, char **argv) {
   QTcpServer server;
   check(server.listen(QHostAddress::LocalHost), "local server");
   int photos = 0;
+  std::function<void()> whileFetching;
   QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
     auto *socket = server.nextPendingConnection();
     QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
@@ -44,6 +45,7 @@ int run(int argc, char **argv) {
         return;
       const auto path = socket->readLine().split(' ').value(1);
       socket->readAll();
+      if (whileFetching) std::exchange(whileFetching,{})();
       if (path == "/index") {
         socket->write(
             "HTTP/1.1 302 Found\r\nLocation: /book/page.htm\r\nContent-Length: 0\r\n\r\n");
@@ -133,6 +135,30 @@ int run(int argc, char **argv) {
             page->textCursor().selectedText() == "保留",
         "script-only page leaves selection intact");
   preferences().setValue("copyPastedImages", true);
+  {
+    const auto raw = page->document()->toRawText();
+    bool intervened = false;
+    auto move = [&] {
+      intervened = true;
+      page->setTextCursor(QTextCursor(page->document()));
+    };
+    whileFetching = move;
+    check(!edit.importWebPage(QUrl(host + "/index"), error) && intervened &&
+          page->document()->toRawText()==raw && !page->history.canUndo(),
+          "late page download used a different selection");
+    for (bool reading : {false,true}) {
+      page->selectAll();
+      QMimeData remote;
+      remote.setHtml("<p>新内容<img src='" + host + "/pending.png'></p>");
+      intervened = false;
+      whileFetching = move;
+      QScopedValueRollback<bool> autoMode(page->automaticReading,reading);
+      page->pasteMime(&remote, WritingPage::Paste::Rich);
+      check(intervened && page->document()->toRawText()==raw &&
+            page->textCursor().position()==0 && !page->history.canUndo(),
+            "image completion published into a different selection or left a history step");
+    }
+  }
   auto *clip = new QMimeData;
   clip->setHtml(QString::fromUtf8(html).replace("../media/", host + "/media/"));
   clip->setText("前文 相关\n成因\n示例图注");

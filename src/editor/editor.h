@@ -3466,8 +3466,10 @@ private:
       if (!Markdown::bodyLine(b) || Markdown::verbatim(b)) return false;
       if (b==last) break;
     }
+    const ClipboardInput::Target target(page);
     flushContent(false);
-    if (doc!=page->document() || inSource() || !first.isValid() || !last.isValid()) return false;
+    if (!target.current() || inSource()) return true;
+    if (!first.isValid() || !last.isValid()) return false;
     auto endpoint = [&](const QTextBlock &b) -> std::optional<Logical::BodyOwners::Line> {
       if (const auto line=bodyOwners.lineAt(b.position())) return line;
       if (b.length()!=1 || markdown.isEmpty()) return {};
@@ -3497,6 +3499,7 @@ private:
     const auto change=prepareFenceProjection(first,last,z->raw.last,joined);
     if (!change) return false;
     const int caret=plainOffsetForSource(buildMarkdownCursorMap(joined),from-a->raw.first+payload.size());
+    if (!target.current() || inSource()) return true;
     const auto previous=SourceEdit::Edit::version(committed);
     if (!publishSlice(from,to,payload)) return false;
     installFenceProjection(*change,{caret,caret},&previous);
@@ -6701,6 +6704,10 @@ public:
       error = "请先选择可编辑的正文。";
       return false;
     }
+    const bool raw = inSource();
+    const ClipboardInput::Target bodyTarget(page);
+    const ClipboardInput::Target sourceTarget(source);
+    const QPointer<Editor> owner(this);
     constexpr qint64 limit = 32LL << 20;
     QByteArray bytes, charset;
     error = "无法读取网页：" + url.toDisplayString();
@@ -6715,11 +6722,13 @@ public:
       request.setTransferTimeout(15000);
       auto *reply = manager.get(request);
       QEventLoop loop;
-      QProgressDialog progress("正在读取网页…", "取消", 0, 0, this);
-      progress.setWindowModality(Qt::WindowModal);
-      progress.setMinimumDuration(0);
-      progress.setValue(0);
-      connect(&progress, &QProgressDialog::canceled, reply, &QNetworkReply::abort);
+      QPointer<QProgressDialog> progress = new QProgressDialog("正在读取网页…", "取消", 0, 0, this);
+      const auto cleanup = qScopeGuard([&] { delete progress.data(); });
+      progress->setWindowModality(Qt::WindowModal);
+      progress->setMinimumDuration(0);
+      progress->setValue(0);
+      connect(progress, &QProgressDialog::canceled, reply, &QNetworkReply::abort);
+      connect(progress, &QObject::destroyed, reply, &QNetworkReply::abort);
       connect(reply, &QNetworkReply::readyRead, reply, [reply] {
         if (reply->bytesAvailable() > limit)
           reply->abort();
@@ -6728,7 +6737,7 @@ public:
       QTimer::singleShot(30000, reply, &QNetworkReply::abort);
       if (!reply->isFinished())
         loop.exec();
-      if (progress.wasCanceled()) {
+      if (!progress || progress->wasCanceled()) {
         error.clear();
         return false;
       }
@@ -6749,6 +6758,10 @@ public:
                                                 QRegularExpression::CaseInsensitiveOption);
       charset = encoding.match(QString::fromLatin1(type)).captured(1).toLatin1();
     }
+    if (!owner || raw != inSource() || !(raw ? sourceTarget.current() : bodyTarget.current())) {
+      error.clear();
+      return false;
+    }
     if (bytes.isEmpty() || bytes.size() > limit)
       return false;
     auto decoder = charset.isEmpty() ? QStringDecoder::decoderForHtml(bytes) : QStringDecoder(charset);
@@ -6765,7 +6778,10 @@ public:
       Markdown::readHtml(fragment,WritingPage::webImages(html));
       Markdown::flattenNestedTables(&fragment);
       WritingPage::normalizeWebLinks(fragment, true);
-      page->preparePastedImages(fragment);
+      if (!page->preparePastedImages(sourceTarget, fragment)) {
+        error.clear();
+        return false;
+      }
       splitHeadingImages(&fragment);
       source->insertPlainText(Markdown::write(&fragment, true));
     } else {
@@ -6939,7 +6955,7 @@ public:
     source->bindFenceLookup([this](const QTextBlock &block) { return sourceHistory.sourceFence(block); });
     source->openImage = [this](const QString &name) { openImage(name); };
     source->clipboardMarkdown = [this](const QMimeData *mime) {
-      return page->sourceClipboardMarkdown(mime);
+      return page->sourceClipboardMarkdown(ClipboardInput::Target(source), mime);
     };
     page->zoomFragment = [this](QTextDocument *fragment) {
       applyDocumentZoom(currentZoomFactor(), fragment);

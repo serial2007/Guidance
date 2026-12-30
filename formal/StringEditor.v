@@ -129,18 +129,23 @@ Definition change limit d selection v :=
   end.
 Definition pick limit d selection (cut:bool) :=
   match bounds (source d) selection with
-  | None => d
-  | Some (a,n) =>
+  | None | Some (_,0) => d
+  | Some (a,S k) =>
+      let n:=S k in
       if andb cut (negb (writable limit (source d) a n EmptyString)) then d else
       let changed := if cut then replace d (spliceString (source d) a n EmptyString) (a+size EmptyString) else d in
       document (currentEnd changed) (undoStack changed) (redoStack changed)
                (selectString (source d) a n) (composition changed)
   end.
+(* Deletion requires a write or cut. The absence of a clipboard payload
+   never authorizes removing a selection or creating a history step. *)
+Definition paste limit d selection :=
+  match clip d with EmptyString=>d | value=>change limit d selection value end.
 Definition send limit d req :=
   match req with
   | Write sel value => change limit d sel value
   | CommitText value => change limit d (focused d) value
-  | PasteHere => change limit d (focused d) (clip d)
+  | PasteHere => paste limit d (focused d)
   | Select sel =>
     match anchor sel,focus sel with
     | Offset a,Offset b =>
@@ -152,7 +157,7 @@ Definition send limit d req :=
       pointAt d (attention (origin (attentionAt d)) (caret (attentionAt d)) values)
   | CopyRange sel => pick limit d sel false
   | CutRange sel => pick limit d sel true
-  | PasteRange sel => change limit d sel (clip d)
+  | PasteRange sel => paste limit d sel
   | ComposeText payload => document (currentEnd d) (undoStack d) (redoStack d) (clip d) (Some payload)
   | DropComposition | LeaveRow => document (currentEnd d) (undoStack d) (redoStack d) (clip d) None
   | StepBack =>
@@ -220,8 +225,15 @@ Proof.
   - repeat split.
 Qed.
 Theorem paste_is_input limit d sel :
+  clip d<>EmptyString ->
   send limit d (PasteRange sel) = send limit d (Write sel (clip d)).
-Proof. reflexivity. Qed.
+Proof. cbn [send]. unfold paste. destruct (clip d);[contradiction|reflexivity]. Qed.
+Theorem empty_paste limit d sel : clip d=EmptyString ->
+  send limit d PasteHere=d /\ send limit d (PasteRange sel)=d.
+Proof. cbn [send]. unfold paste. intro E. now rewrite E. Qed.
+Theorem empty_selection limit d sel a : bounds (source d) sel=Some (a,0) ->
+  send limit d (CopyRange sel)=d /\ send limit d (CutRange sel)=d.
+Proof. cbn [send]. unfold pick. intro E. now rewrite E. Qed.
 
 Definition storeString damage cuts s :=
   saveFile boundary damage cuts (units s).

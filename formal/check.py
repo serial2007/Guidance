@@ -175,6 +175,7 @@ def main():
         edit = declaration("SourceEdit::Edit", complete=True)
         generators = {
             "Clipboard": extract_clipboard,
+            "PasteProgram": lambda: translate_header(KERNEL.with_name("clipboardkernel.h"), "ClipboardKernel"),
             "Native": lambda: extract_program() + extract_publication(edit),
             "ClockProgram": lambda: extract_clock(edit),
             "Kernel": lambda: extract() + extract_install(),

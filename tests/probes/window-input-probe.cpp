@@ -2,6 +2,22 @@
 #include <QtTest/QTest>
 
 namespace window_input_probe {
+// A clipboard owner may compute a flavor on demand and dispatch events
+// while doing so. The destination and payload must predate those events.
+class DeferredText final : public QMimeData {
+public:
+  mutable int requests = 0;
+  std::function<void()> onRead;
+  explicit DeferredText(const QString &value) { setText(value); }
+  QVariant retrieveData(const QString &type, QMetaType preferred) const override {
+    if (type == "text/plain") {
+      if (++requests > 1) return QStringLiteral("another clipboard");
+      if (onRead) onRead();
+    }
+    return QMimeData::retrieveData(type, preferred);
+  }
+};
+
 static void check(bool ok, const char *why) {
   if (!ok)
     qFatal("Window input: %s", why);
@@ -201,6 +217,35 @@ int run(int argc, char **argv) {
     open();
   }
   // A real keyboard paste goes through Markdown detection by default.
+  for (const auto &payload : {QStringLiteral("文字\r\n```"), QString(33000, 'q')}) {
+    select(b,a);
+    DeferredText moved(payload);
+    moved.onRead = [&] { page->setTextCursor(QTextCursor(page->document())); };
+    page->pasteMime(&moved, PasteMode::Plain);
+    check(moved.requests == 1 && matches(0,0) && page->toPlainText() == plain &&
+          editor->currentMarkdown() == source && !page->history.canUndo(),
+          "paste reentered during the first flavor read used an unowned selection");
+    select(b,a);
+    DeferredText stable(payload);
+    page->pasteMime(&stable, PasteMode::Plain);
+    check(stable.requests == 1 &&
+          page->toPlainText() == plain.left(a)+RawCode::normalized(payload)+plain.mid(b),
+          "a single paste read more than one clipboard generation");
+    page->undoWithCursor();
+    check(editor->currentMarkdown() == source, "undo a lazy clipboard paste");
+    open();
+  }
+  {
+    select(b,a);
+    auto *clipboard = QApplication::clipboard();
+    const auto nested = QObject::connect(clipboard,&QClipboard::dataChanged,page,[&] {
+      page->setTextCursor(QTextCursor(page->document()));
+    });
+    page->cut();
+    QObject::disconnect(nested);
+    check(matches(0,0) && page->toPlainText()==plain && !page->history.canUndo() &&
+          editor->currentMarkdown()==source, "clipboard publication retargeted a pending cut");
+  }
   // Replacing the clipboard while the modal dialog is open must be safe.
   const auto large = QString(8191, 'a') + "\r\n" + QStringLiteral("批量输入 A🌱\r\n").repeated(4096);
   for (bool shift : {false,true}) {
@@ -290,6 +335,19 @@ int run(int argc, char **argv) {
     auto *markdown = dynamic_cast<MarkdownSourceEdit *>(raw);
     check(markdown, "Markdown clipboard target");
     const auto text = raw->toPlainText();
+    {
+      const auto previous = raw->textCursor();
+      QApplication::clipboard()->setText("delayed");
+      QScopedValueRollback<decltype(markdown->clipboardMarkdown)> restore(markdown->clipboardMarkdown,
+          [&](const QMimeData *) {
+            raw->setTextCursor(QTextCursor(raw->document()));
+            return QStringLiteral("processed");
+          });
+      markdown->pasteSelection(true);
+      check(raw->toPlainText() == text && raw->textCursor().position() == 0 &&
+            editor->currentMarkdown() == source, "paste used a different destination after conversion");
+      raw->setTextCursor(previous);
+    }
     const int revision = raw->document()->revision();
     for (int kind = 0; kind < 3; ++kind) {
       auto *empty = new QMimeData;

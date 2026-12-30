@@ -164,6 +164,7 @@ Definition useClipboard d text :=
   document (currentEnd d) (undoStack d) (redoStack d) text (composition d).
 Theorem paste_selected_source rows left payload right rich foreign
     limit d l x r rev :
+  payload<>EmptyString ->
   spellRows rows = left ++ units payload ++ right ->
   units (source d)=l++x++r ->
   focused d=choose rev (length l) (length l+length x) ->
@@ -180,7 +181,7 @@ Theorem paste_selected_source rows left payload right rich foreign
   currentEnd (invoke limit next StepBack)=currentEnd d /\
   invoke limit (invoke limit next StepBack) StepForward=next.
 Proof.
-  intros H T F E O N. cbn zeta.
+  intros Nonempty H T F E O N. cbn zeta.
   pose proof (proj1 (selected_source_mime _ _ _ _ rich foreign H)) as P.
   unfold size. rewrite P,exact_string.
   rewrite !implemented_request. cbn [send].
@@ -188,6 +189,8 @@ Proof.
   assert (C:change limit copied (focused copied) (clip copied)=exactCommit copied l r payload).
   { change (change limit copied (focused d) payload=exactCommit copied l r payload).
     rewrite F. exact (legal_edit_commits copied l x r payload rev limit T E O N). }
-  rewrite C. repeat split.
+  assert (R:paste limit copied (focused copied)=exactCommit copied l r payload).
+  { unfold paste. destruct payload;[contradiction|exact C]. }
+  rewrite R. repeat split.
 Qed.
 Print Assumptions paste_selected_source.

@@ -34,6 +34,7 @@ python3 -B formal/scope.py
 | 锚点与选区 | [Selection.v](Selection.v) 的 inside_final_string、both_endpoints | 对所有通过实际 Anchor::apply 校验的偏移，证明更新位置不超过新长度，左右亲和分别适用于替换边界。反向选区保留方向，完全被替换的选区合拢 |
 | 延迟重排的选区 | [ProjectionSelection.v](ProjectionSelection.v) 的 actual_direction、retained_reverse、owner_bound | 在重排真正发生时分别取得锚点和活动端点。证明映射后的位置不超出文档，反向选区不会翻转。已知的内部位置按源码映射，其余位置按原有亲和规则移动。行内写入端点只接受原行范围内严格递增的原始偏移 |
 | 跨行复制及粘贴 | [BlockSlice.v](BlockSlice.v) 的 every_partition、any_clip、paste_selected_source | 任意行划分的正文线性选区中，选中的每个文字单元和段落分隔符都按次序出现一次。纯源码行的文字载荷进入可编辑文本选区后，给出粘贴结果和两次历史转移的等式 |
+| 剪贴板取值和交付 | [PasteInput.v](PasteInput.v) 的 target_iff、selection_exact、expired、paste_frame、current_cut | 选区方向、文档、编辑权限和显示状态在取值前绑定。过期操作不会被撤销或空通知重新激活。空粘贴以及空选区复制、剪切保持原状态。非空文字载荷接入源码、历史和更新模型 |
 | 隐藏结构、粘贴、撤销 | [Paths.v](Paths.v)、[Paste.v](Paste.v) | 检查选区、空代码块、跨边界粘贴与历史往返。repair_every_paste 从变化的词法转换开始计算，replace_whole_owner 包含旧对象剩余部分。code_paste_reopens 证明匹配宽度的外层围栏能完整保留任意载荷 |
 | 语义与布局 | [Rendering.v](Rendering.v) 的 layout_split、update_covers | 见 EditRender.v 的 incremental_parse，词法入口相同且后缀源码相同才可复用。重新计算后缀的纵坐标和编号。局部编辑的段落邻域不限制语义依赖范围 |
 | 更新范围 | [Damage.v](Damage.v) 的 row_coverage、different_pixels_are_written、delivered_frame | 在任意屏幕位置观察有序绘制指令。旧位置与新位置都参加合并。先清除，再按序叠绘。请求的区域和实际收到的绘制事件分别计算 |
@@ -69,6 +70,7 @@ python3 -B formal/scope.py
 - [wire.py](wire.py) 核对 RawOffsets::advance、PhysicalText 和 utf8Document。逻辑与物理片段同源，输入法和编辑入口提交 LF 逻辑文本。在两个原有片段因删除而使裸 CR 后紧接 LF 时，在接缝补一个 LF，解码仍为两次换行。签名定理的输入是已编码的字节序列，未覆盖平台编解码器内部、磁盘故障或竞争写入。
 - [anchors.py](anchors.py) 提取 logicalanchors.h 中的 Replacement::valid、Anchor::apply、BlockSlice::of、Span::intersect 和 Span::contains。对数值检查、边界位置、替换后偏移和溢出限制逐项生成定义。
 - [clipboard.py](clipboard.py) 核对 WritingPage::selectionPlainText 中源码分支的取值范围、分隔符追加和 EditorInput::sourceMime 中的文本格式，提取 selectionMime 在富文本导出前的分派。假定 Qt 交付同一份只读文档的连续文字单元。外部接收程序、系统剪贴板、非标量字符的 UTF-8 表示和混合对象的富文本导出未由此定理覆盖。
+- [clipboardkernel.h](../src/document/clipboardkernel.h) 生成 PasteProgram。提取器另核对获取载荷前绑定目标、转换之后的最终核验、剪切发布后的复查、图片等待结束到写入的顺序。剪贴板返回的文字和转换器输出各自可以任意。paste_frame 验证已选择的文字进入逻辑输入后的效果，依赖窗口投递相应的内容变更通知。富文本解析、系统 MIME 实现和每条 Qt 实际插入路径的等价性仍需分别证明。
 - [viewport.py](viewport.py) 从 ViewportLayout::install 中提取可比较条件、行框相等条件、有界更新条件和传给区域合并的两个实参。检查实际向外扩展和向外取整的调用形状。未解释的函数语句不能算作已证明。
 - [frames.py](frames.py) 读取 Viewpoint 的准备、验证、发布与绘制分支，以及 Render::Images 的绑定、可见性遍历与异步回调。核对绑定令牌、提取条件、两次可见性检查之间的回调顺序、原图与缩略图写入位置、失效后的重新请求。图片结果由所属线程一次性交付，假定弱引用区分不同所有权组。外部文件的版本依据大小、修改时间和元数据变更时间判断，三者不变的外部替换无法据此区分。单个位置的投影把资源编号和绑定编号当作不可变身份，未证明解码器、实际引用计数与全局缓存遍历之间的完整对应。
 - [deferred.py](deferred.py) 从 ViewportLayout::Unchanged 提取未动前缀、后缀和待更新长度，核对 documentChanged 收集通知、present 消费范围和重新定位的次序。重入时保留的两段取各次长度的较小值。它们之间的范围用于更新布局索引，不改变写入授权。任意源码输入的连接定理按逻辑字符串的坐标计算通知。富文本界面产生的 Qt 通知到源码范围的转换、视口树中表格分组的重新划分仍有独立的证明义务。

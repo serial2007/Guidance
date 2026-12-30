@@ -1,5 +1,6 @@
 #pragma once
 #include "document/rawcode.h"
+#include "editor/clipboardinput.h"
 #include <QApplication>
 #include <QMimeData>
 #include <QTextDocument>
@@ -12,7 +13,8 @@
 // inside an edit block, while holding a writable cursor or between files
 // that have already been changed.
 class BatchProgress {
-  std::unique_ptr<QProgressDialog> dialog;
+  QPointer<QProgressDialog> dialog;
+  bool started = false;
   QElapsedTimer elapsed;
   QPointer<QWidget> previousFocus;
 public:
@@ -21,7 +23,8 @@ public:
     if (!enabled)
       return;
     previousFocus = QApplication::focusWidget();
-    dialog = std::make_unique<QProgressDialog>(label, QStringLiteral("取消"), 0, qMax(1, size), owner);
+    started = true;
+    dialog = new QProgressDialog(label, QStringLiteral("取消"), 0, qMax(1, size), owner);
     dialog->setObjectName("guidanceBatchProgress");
     dialog->setWindowTitle(title);
     dialog->setWindowModality(Qt::WindowModal);
@@ -37,7 +40,7 @@ public:
     if (!dialog)
       return;
     QPointer<QWidget> owner = dialog->parentWidget();
-    dialog.reset();
+    delete dialog.data();
     if (owner && owner->isVisible())
       owner->window()->activateWindow();
     if (previousFocus && previousFocus->isVisible() && previousFocus->isEnabled())
@@ -47,71 +50,81 @@ public:
   // activation notification while the preflight revision guard is still live.
   bool finish() {
     if (!dialog)
-      return true;
+      return !started;
     const bool ready = advance(dialog->maximum(), true);
     close();
     QApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 4);
     return ready;
   }
-  // The clipboard belongs to the OS. Snapshot every flavor used by the
-  // paste handlers before a dialog can process a clipboardChanged event.
-  // No image storage, input grant or undo block is opened during preparation.
+  // QMimeData may fetch data lazily and pump events, even for a single
+  // character. Never return a borrowed clipboard pointer to a consumer.
   template<class Edit>
-  static const QMimeData *preparePaste(Edit *editor, const QMimeData *mime, QMimeData &copy) {
-    if (!mime || editor->isReadOnly())
-      return nullptr;
+  static bool preparePaste(Edit *editor, const QMimeData *input, QMimeData &copy,
+                           const ClipboardInput::Target<Edit> &target) {
+    QPointer<const QMimeData> mime(input);
+    if (!mime || !target.current()) return false;
+    const auto formats = mime->formats();
+    if (!mime) return false;
     const bool hasText = mime->hasText();
+    if (!mime) return false;
     const auto plain = hasText ? mime->text() : QString();
-    const auto html = mime->hasHtml() ? mime->html() : QString();
+    if (!mime) return false;
+    const bool hasHtml = mime->hasHtml();
+    if (!mime) return false;
+    const auto html = hasHtml ? mime->html() : QString();
+    if (!mime) return false;
     const auto md = mime->data("text/markdown");
+    if (!mime) return false;
     const auto rich = mime->data("application/x-guidance-rich");
-    const qint64 size = plain.size()+html.size()+md.size()+rich.size();
-    if (size < 32768)
-      return mime;
-    QPointer<QTextDocument> original = editor->document();
-    const int revision = original->revision();
-    const int anchor = editor->textCursor().anchor(), position = editor->textCursor().position();
-    if (mime->hasUrls())
-      copy.setUrls(mime->urls());
-    if (mime->hasImage())
-      copy.setImageData(mime->imageData());
-    if (mime->hasFormat("text/markdown"))
+    if (!mime) return false;
+    const bool urls = mime->hasUrls();
+    if (!mime) return false;
+    if (urls) copy.setUrls(mime->urls());
+    if (!mime) return false;
+    const bool pixels = mime->hasImage();
+    if (!mime) return false;
+    if (pixels) copy.setImageData(mime->imageData());
+    if (!mime) return false;
+    if (!md.isEmpty() || formats.contains("text/markdown"))
       copy.setData("text/markdown", md);
-    if (mime->hasFormat("application/x-guidance-rich"))
+    if (!rich.isEmpty() || formats.contains("application/x-guidance-rich"))
       copy.setData("application/x-guidance-rich", rich);
-    for (const auto &format : mime->formats()) {
+    for (const auto &format : formats) {
       if (format.startsWith("image/", Qt::CaseInsensitive) || format == "application/x-guidance-base" ||
           !format.compare("application/x-qt-windows-mime;value=\"PNG\"", Qt::CaseInsensitive) ||
-          !format.compare("application/x-qt-windows-mime;value=\"HTML Format\"", Qt::CaseInsensitive))
+          !format.compare("application/x-qt-windows-mime;value=\"HTML Format\"", Qt::CaseInsensitive)) {
         copy.setData(format, mime->data(format));
+        if (!mime) return false;
+      }
     }
-    if (mime->hasHtml())
-      copy.setHtml(html);
-    {
+    if (hasHtml) copy.setHtml(html);
+    if (!target.current()) return false;
+
+    // Saturate before adding. No int conversion of a clipboard length.
+    constexpr qsizetype threshold = 32768;
+    const bool large = qMin(threshold,plain.size()) + qMin(threshold,html.size()) +
+                       qMin(threshold,md.size()) + qMin(threshold,rich.size()) >= threshold;
+    if (!large) {
+      if (hasText) copy.setText(plain);
+    } else {
       BatchProgress progress(editor->window(), "正在准备粘贴文本…", 1000, true, "粘贴");
-      if (!progress.advance(0, true))
-        return nullptr;
+      if (!progress.advance(0, true)) return false;
       if (hasText) {
         QString normalized;
         normalized.reserve(plain.size());
-        for (int i = 0; i < plain.size();) {
-          int end = qMin(i+8192, int(plain.size()));
+        for (qsizetype i = 0; i < plain.size();) {
+          qsizetype end = i + qMin(qsizetype(8192),plain.size()-i);
           if (end < plain.size() && plain.at(end-1) == '\r' && plain.at(end) == '\n')
             ++end;
           normalized += RawCode::normalized(plain.mid(i, end-i));
           i = end;
-          if (!progress.advance(int(qint64(i)*999 / plain.size())))
-            return nullptr;
+          if (!progress.advance(int(999.0 * i / plain.size()))) return false;
         }
         copy.setText(normalized);
       }
-      if (!progress.advance(1000, true))
-        return nullptr;
+      if (!progress.advance(1000, true)) return false;
     }
-    if (!original || original != editor->document() || revision != original->revision() ||
-        editor->isReadOnly() || editor->textCursor().anchor() != anchor || editor->textCursor().position() != position)
-      return nullptr;
-    return &copy;
+    return target.current();
   }
   void setLabel(const QString &label) {
     if (dialog)
@@ -119,7 +132,7 @@ public:
   }
   bool advance(int value, bool force = false) {
     if (!dialog)
-      return true;
+      return !started;
     if (dialog->wasCanceled())
       return false;
     if (!force && elapsed.elapsed() < 12)
@@ -127,6 +140,6 @@ public:
     dialog->setValue(qMin(dialog->maximum(), value));
     QApplication::processEvents(QEventLoop::AllEvents, 4);
     elapsed.restart();
-    return !dialog->wasCanceled();
+    return dialog && !dialog->wasCanceled();
   }
 };

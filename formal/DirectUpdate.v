@@ -91,21 +91,31 @@ Proof.
     + now rewrite (leb_chain _ _ _ L X).
     + reflexivity.
 Qed.
+Definition insertClip limit d sel :=
+  if Nat.eqb (size (clip d)) 0 then d else issue limit d sel (clip d).
+Lemma clip_refines limit d sel : insertClip limit d sel = paste limit d sel.
+Proof.
+  unfold insertClip,paste. destruct (clip d);[reflexivity|apply issue_refines].
+Qed.
 Definition invoke limit d op :=
   match op with
   | Write sel payload => issue limit d sel payload
   | CommitText value => issue limit d (focused d) value
-  | PasteHere => issue limit d (focused d) (clip d)
+  | PasteHere => insertClip limit d (focused d)
   | Select sel => setSelection d sel
   | SetAttributes values =>
     let a:=attentionAt d in pointAt d (attention (origin a) (caret a) values)
-  | PasteRange sel => issue limit d sel (clip d)
+  | PasteRange sel => insertClip limit d sel
   | CutRange sel =>
-    let changed := issue limit d sel EmptyString in
-    if accepted limit d sel EmptyString then
-      let selection := pick limit d sel false in
-      document (currentEnd changed) (undoStack changed) (redoStack changed) (clip selection) (composition changed)
-    else d
+    match bounds (source d) sel with
+    | Some (_,S _) =>
+      let changed := issue limit d sel EmptyString in
+      if accepted limit d sel EmptyString then
+        let selection := pick limit d sel false in
+        document (currentEnd changed) (undoStack changed) (redoStack changed) (clip selection) (composition changed)
+      else d
+    | _=>d
+    end
   | CopyRange sel => pick limit d sel false
   | StepBack => recall d false
   | StepForward => recall d true
@@ -119,9 +129,10 @@ Definition invoke limit d op :=
   end.
 Theorem implemented_request limit d e : invoke limit d e=send limit d e.
 Proof.
-  destruct e; try reflexivity; try apply select_refines; cbn [invoke send]; try apply issue_refines.
+  destruct e; try reflexivity; try apply select_refines; cbn [invoke send];
+    try apply issue_refines; try apply clip_refines.
   - rewrite issue_refines. unfold change, accepted, pick.
-    destruct (bounds _ _) as [[a n]|]; [|reflexivity].
+    destruct (bounds _ _) as [[a [|n]]|];try reflexivity.
     destruct (writable _ _ _ _ _); reflexivity.
   - unfold recall. destruct (undoStack d);reflexivity.
   - unfold recall. destruct (redoStack d);reflexivity.

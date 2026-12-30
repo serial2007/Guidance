@@ -3535,8 +3535,11 @@ public:
       });
     }
   }
-  void preparePastedImages(QTextDocument &fragment, const QImage &pixels = {},
-                           const QMimeData *native = nullptr) {
+  template<class Edit>
+  [[nodiscard]] bool preparePastedImages(const ClipboardInput::Target<Edit> &target,
+                                        QTextDocument &fragment, const QImage &pixels = {},
+                                        const QMimeData *native = nullptr) {
+    if (!target.current()) return false;
     struct Run { int pos, length; QTextImageFormat format; };
     QList<Run> runs;
     // Only pictures consume an HTML image slot. Formulas are LaTeX in
@@ -3575,8 +3578,7 @@ public:
         }
         runs.append({f.position(), f.length(), format});
       }
-    if (runs.isEmpty())
-      return;
+    if (runs.isEmpty()) return true;
     const bool web = fragment.baseUrl().scheme() == "https" || fragment.baseUrl().scheme() == "http";
     auto imageUrl = [&](const QTextImageFormat &format) {
       auto url = QUrl(format.name());
@@ -3622,8 +3624,12 @@ public:
       });
     }
     if (pending) {
+      const QPointer<WritingPage> self(this);
       QTimer::singleShot(8000, &loop, &QEventLoop::quit);
       loop.exec(QEventLoop::ExcludeUserInputEvents);
+      // The page may have been closed or retargeted. In particular,
+      // never write the pending images into a different entry's assets.
+      if (!self || !target.current()) return false;
     }
     for (auto &run : runs) {
       const auto url = imageUrl(run.format);
@@ -3643,6 +3649,7 @@ public:
       c.setPosition(run.pos + run.length, QTextCursor::KeepAnchor);
       c.setCharFormat(run.format);
     }
+    return true;
   }
   QImage clipboardImageFromMime(const QMimeData *data) const {
     if (!data)
@@ -4137,31 +4144,39 @@ public:
   }
   bool insertTextAsMarkdown(const QString &pasted, bool forceMarkdown,
                             bool imagesPrepared = false) {
+    return pasteText(ClipboardInput::Target(this), pasted, forceMarkdown, imagesPrepared);
+  }
+  using PasteTarget = ClipboardInput::Target<WritingPage>;
+  bool pasteText(const PasteTarget &grant, const QString &pasted, bool forceMarkdown,
+                 bool imagesPrepared = false) {
     if (pasted.isEmpty())
       return false;
+    if (!grant.current()) return true;
     auto c = textCursor();
-    const auto replacement = history.expectReplacement(c);
     const int start = c.selectionStart();
     const bool literalCode = textOnly() || Markdown::code(c.block()) || c.charFormat().fontFixedPitch();
     const bool insertAsSource =
         !forceMarkdown &&
         preferences().value("insertAsSource", false).toBool();
     if (literalCode || insertAsSource) {
-      beginReplacement(c);
-      c.insertText(pasted);
-      c.endEditBlock();
-      setTextCursor(c);
-      if (!literalCode)
-        finishPaste(start);
-      else if (codeCheckTimer.isActive() && !layoutTimer.isActive())
-        applyMonoMetrics(c.block());
-      else
-        reflowLayout();
+      commitPaste(grant, [&] {
+        beginReplacement(c);
+        c.insertText(pasted);
+        c.endEditBlock();
+        setTextCursor(c);
+        if (!literalCode)
+          finishPaste(start);
+        else if (codeCheckTimer.isActive() && !layoutTimer.isActive())
+          applyMonoMetrics(c.block());
+        else
+          reflowLayout();
+      });
       return true;
     }
     // A source preview is not a styled fragment. Parse at the destination
     // before any CSS stripping or QTextDocumentFragment conversion.
     if (pasteSourceRows && pasteSourceRows(pasted)) return true;
+    if (!grant.current()) return true;
     QString markdownText = pasted;
     static const QRegularExpression styledTag(
         R"(<[a-z][^>]*\sstyle\s*=)", QRegularExpression::CaseInsensitiveOption);
@@ -4201,14 +4216,14 @@ public:
     if (!pureMarkdown && styledTag.match(pasted).hasMatch())
       WebMeta::importColors(&temp);
     normalizeHeadings(&temp, baseFont, 1, pureMarkdown);
-    if (!imagesPrepared)
-      preparePastedImages(temp);
+    if (!imagesPrepared && !preparePastedImages(grant, temp)) return true;
     if (EditorInput::emptyPaste(temp))
       return false;
-    insertBodyFragment(temp, false);
+    commitPaste(grant, [&] { insertBodyFragment(temp, false); });
     return true;
   }
-  QString sourceClipboardMarkdown(const QMimeData *mime) {
+  template<class Edit>
+  QString sourceClipboardMarkdown(const ClipboardInput::Target<Edit> &target, const QMimeData *mime) {
     if (mime->hasFormat("application/x-guidance-rich")) {
       const auto base = QUrl::fromEncoded(mime->data("application/x-guidance-base"));
       const bool relocate = base.isLocalFile() && base != document()->baseUrl() &&
@@ -4220,8 +4235,7 @@ public:
       if (!RichDocument::read(&fragment, QString::fromUtf8(mime->data("application/x-guidance-rich"))))
         return {};
       Markdown::flattenNestedTables(&fragment);
-      if (relocate)
-        preparePastedImages(fragment, {}, mime);
+      if (relocate && !preparePastedImages(target, fragment, {}, mime)) return {};
       return Markdown::write(&fragment, pureMarkdown);
     }
     const QString html = webImages(mime->html());
@@ -4257,7 +4271,7 @@ public:
         return Markdown::write(&fragment, true).trimmed();
       }
     }
-    preparePastedImages(fragment, pixels);
+    if (!preparePastedImages(target, fragment, pixels)) return {};
     splitHeadingImages(&fragment);
     return Markdown::write(&fragment, true).trimmed();
   }
@@ -4366,30 +4380,38 @@ public:
       return false;
     // The plain alternative of a code block omits its fences. Only parse
     // that alternative when it is actually the source of Markdown.
-    const auto markdown = QString::fromUtf8(mime->data("text/markdown"));
+    const auto markdown = ClipboardInput::markdown(mime);
     if (!markdown.isEmpty())
       return allowed(markdown, false);
     return !rich.isEmpty() || (mode == Paste::Rich && htmlHasStructuredContent(html)) ||
            allowed(mime->text(), false);
   }
   void pasteMime(const QMimeData *mime, Paste mode, const QUrl &origin = {}) {
+    const ClipboardInput::Target target(this);
     QMimeData prepared;
-    mime = BatchProgress::preparePaste(this, mime, prepared);
-    if (!mime)
-      return;
+    if (!BatchProgress::preparePaste(this, mime, prepared, target)) return;
+    mime = &prepared;
     const auto destination = textCursor();
     if (destination.currentTable() && !acceptsTableMime(mime, mode, destination))
       return;
+    insertClipboard(target, mime, mode, origin);
+  }
+  // Resolve clipboard formats, prompts and remote resources before an
+  // input range or history block is opened. Only a completed insertion
+  // and its optional readings may share the replacement's undo unit.
+  void commitPaste(const PasteTarget &grant, const std::function<void()> &insert) {
+    if (!grant.current()) return;
+    const auto destination = textCursor();
     const auto intent = inputRange.bind(destination, !automaticReading);
     const auto replacement = history.expectReplacement(destination);
-    if (!automaticReading || textOnly() || Markdown::code(textCursor().block()) || currentCharFormat().fontFixedPitch())
-      return insertClipboard(mime, mode, origin);
+    if (!automaticReading || textOnly() || Markdown::code(destination.block()) || currentCharFormat().fontFixedPitch())
+      return insert();
     // Track what was actually inserted after parsing Markdown or rich text.
     // A replacement, its generated readings and context updates undo together.
-    auto edit = textCursor();
+    auto edit = destination;
     const int anchor = edit.anchor(), position = edit.position(), start = edit.selectionStart();
     edit.beginEditBlock();
-    insertClipboard(mime, mode, origin);
+    insert();
     auto pasted = textCursor();
     const bool inserted = !pasted.hasSelection() && pasted.position() > start;
     if (inserted) {
@@ -4401,7 +4423,8 @@ public:
       history.setUndoSelection(anchor, position);
     finishLayout();
   }
-  void insertClipboard(const QMimeData *mime, Paste mode, const QUrl &origin) {
+  void insertClipboard(const PasteTarget &grant, const QMimeData *mime, Paste mode, const QUrl &origin) {
+    if (!grant.current()) return;
     const auto target = textCursor();
     const int pasteStart = target.selectionStart();
     if (textOnly() || Markdown::code(target.block()) || currentCharFormat().fontFixedPitch()) {
@@ -4412,21 +4435,24 @@ public:
       // A Markdown-only clipboard still offers literal source. The
       // destination owns both the fence and its language.
       if (text.isEmpty() && mime->hasFormat("text/markdown"))
-        text = RawCode::normalized(QString::fromUtf8(mime->data("text/markdown")));
+        text = RawCode::normalized(ClipboardInput::markdown(mime));
       if (!text.isEmpty())
-        insertTextAsMarkdown(text, false);
+        pasteText(grant, text, false);
       return;
     }
-    const auto plain = RawCode::normalized(mime->text());
+    const auto markdown = RawCode::normalized(ClipboardInput::markdown(mime));
+    const auto plain = mode == Paste::Plain && mime->text().isEmpty()
+        ? markdown : RawCode::normalized(mime->text());
     auto pasteFallback = [&] {
       if (plain.isEmpty())
         return;
-      if (!insertTextWithScriptFonts(plain))
-        insertPlainText(plain);
-      finishLayout();
+      commitPaste(grant, [&] {
+        if (!insertTextWithScriptFonts(plain)) insertPlainText(plain);
+        finishLayout();
+      });
     };
     auto pasteMarkdownFlavor = [&](const QString &text, bool imagesPrepared = false) {
-      if (!insertTextAsMarkdown(text, true, imagesPrepared))
+      if (!pasteText(grant, text, true, imagesPrepared))
         pasteFallback();
     };
     const bool markdownDefault = mode == Paste::Rich && pureMarkdown;
@@ -4449,15 +4475,12 @@ public:
                 break;
               }
             }
-          if (!hasAssets && mime->hasFormat("text/markdown")) {
-            const auto md = QString::fromUtf8(mime->data("text/markdown"));
-            if (!md.isEmpty()) {
-              pasteMarkdownFlavor(RawCode::normalized(md));
-              return;
-            }
+          if (!hasAssets && !markdown.isEmpty()) {
+            pasteMarkdownFlavor(markdown);
+            return;
           }
         }
-        preparePastedImages(temp, {}, mime);
+        if (!preparePastedImages(grant, temp, {}, mime)) return;
         if (EditorInput::emptyPaste(temp))
           return pasteFallback();
         if (markdownDefault || mode == Paste::Markdown) {
@@ -4465,14 +4488,13 @@ public:
           return;
         }
         normalizeHeadings(&temp, document()->defaultFont().pointSizeF() / ZoomMeta::factor(document()), 1, false);
-        insertBodyFragment(temp, true);
+        commitPaste(grant, [&] { insertBodyFragment(temp, true); });
         return;
       }
     }
     const QString html = webImages(officeLists(mime->html()));
     const bool htmlImage = html.contains("<img", Qt::CaseInsensitive);
     const bool imageOnly = htmlVisibleText(html).isEmpty();
-    const auto markdown = RawCode::normalized(QString::fromUtf8(mime->data("text/markdown")));
     const bool preferMarkdown = mode != Paste::Plain && !markdown.isEmpty() && !(htmlImage && imageOnly);
     // A language or file type never turns program text into a block.
     // Only Markdown structure or an existing code destination can do so.
@@ -4484,8 +4506,11 @@ public:
     const QImage image = clipboardImageFromMime(mime);
     const bool formulaSource = (mode != Paste::Rich || markdownDefault) &&
                                Formula::containsFormula(plain);
-    if (mime->hasUrls() && imageOnly && pasteImageFiles(mime->urls()))
-      return;
+    if (mime->hasUrls() && imageOnly) {
+      bool handled = false;
+      commitPaste(grant, [&] { handled = pasteImageFiles(mime->urls()); });
+      if (handled || !grant.current()) return;
+    }
     if (!image.isNull() && imageOnly && !formulaSource && !htmlImage &&
         mime->urls().size() == 1 &&
         (mime->urls().first().scheme() == "https" || mime->urls().first().scheme() == "http")) {
@@ -4493,25 +4518,28 @@ public:
       if (!ref.isEmpty()) {
         if (Rendering::Render::Images::localFile(document()->baseUrl(), QUrl(ref)).isEmpty())
           document()->addResource(QTextDocument::ImageResource, document()->baseUrl().resolved(QUrl(ref)), image);
-        auto c = textCursor();
-        c.insertImage(ref);
-        setTextCursor(c);
-        reflowLayout();
+        commitPaste(grant, [&] {
+          auto c = textCursor();
+          c.insertImage(ref);
+          setTextCursor(c);
+          reflowLayout();
+        });
         return;
       }
     }
     if (!image.isNull() && imageOnly && !formulaSource && !htmlImage && insertPicture) {
-      insertPicture(image);
+      commitPaste(grant, [&] { insertPicture(image); });
       return;
     }
     if (markdownDefault && !plain.isEmpty() &&
         (!structured || (imageOnly && formulaSource))) {
       if (looksLikeMarkdown(plain)) {
-        insertTextAsMarkdown(plain, false);
+        pasteText(grant, plain, false);
         return;
       }
-      if (!insertTextWithScriptFonts(plain))
-        insertPlainText(plain);
+      commitPaste(grant, [&] {
+        if (!insertTextWithScriptFonts(plain)) insertPlainText(plain);
+      });
       return;
     }
     // The text flavor of a browser selection often contains only the
@@ -4522,7 +4550,7 @@ public:
     if (!html.isEmpty() && (mode == Paste::Rich || htmlFallback ||
                             ((imageOnly || mode == Paste::Markdown) && !formulaSource && htmlImage))) {
       if (!plain.isEmpty() && !structured && looksLikeMarkdown(plain)) {
-        insertTextAsMarkdown(plain, false);
+        pasteText(grant, plain, false);
         return;
       }
       QTextDocument fragment;
@@ -4543,7 +4571,7 @@ public:
       normalizeWebBody(fragment, plain);
       normalizeWebLinks(fragment, !origin.isEmpty() || !fragment.baseUrl().isLocalFile());
       if (asMarkdown) {
-        preparePastedImages(fragment, image);
+        if (!preparePastedImages(grant, fragment, image)) return;
         splitHeadingImages(&fragment);
         pasteMarkdownFlavor(Markdown::write(&fragment, true), true);
         return;
@@ -4551,13 +4579,13 @@ public:
       WebMeta::importColors(&fragment);
       for (auto *table : Markdown::tables(&fragment))
         Markdown::normalizeTable(table);
-      preparePastedImages(fragment, image);
+      if (!preparePastedImages(grant, fragment, image)) return;
       if (EditorInput::emptyPaste(fragment))
         return pasteFallback();
       if (mode == Paste::Rich && !markdownDefault)
-        return insertBodyFragment(fragment, true);
-      auto c = textCursor();
-      {
+        return commitPaste(grant, [&] { insertBodyFragment(fragment, true); });
+      commitPaste(grant, [&] {
+        auto c = textCursor();
         // Use the destination's text style. Only the image reference and alt
         // text survive a paste from HTML into Markdown mode.
         auto format = Markdown::textFormat(c.charFormat());
@@ -4583,15 +4611,15 @@ public:
           }
         }
         c.endEditBlock();
-      }
-      setTextCursor(c);
-      finishPaste(pasteStart);
+        setTextCursor(c);
+        finishPaste(pasteStart);
+      });
       return;
     }
     if (plain.isEmpty())
       return;
     if (mode != Paste::Plain) {
-      insertTextAsMarkdown(plain, mode == Paste::Markdown);
+      pasteText(grant, plain, mode == Paste::Markdown);
       return;
     }
     pasteFallback();
@@ -5303,10 +5331,12 @@ public:
     auto c = textCursor();
     if (!c.hasSelection() || isReadOnly())
       return;
+    const ClipboardInput::Target target(this);
     if (preferences().value("copyRichByDefault", true).toBool())
       copyRich();
     else
       copyPlain();
+    if (!target.current()) return;
     if (!removeCodeBlock(c) && !removeWholeInline(c))
       eraseText(c);
   }

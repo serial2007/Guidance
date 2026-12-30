@@ -249,23 +249,28 @@ def fence_scope(m):
     stop = (arrow("z","raw"),"last")
     before = ("this.markdown.mid",read("a"),("-","from",read("a")))
     after = ("this.markdown.mid","to",("-",stop,"to"))
-    cuts = p[13]["inner"]
+    expect(init(p[8],"target"),"this.page")
+    expect(p[9], ("this.flushContent",False))
+    for guard in (p[10],p[25]):
+        checked(early(guard,True)==("||",("!",("target.current",)),("this.inSource",)),
+                "flush or projection cannot retarget a paste")
+    cuts = p[15]["inner"]
     checked([(c["name"],expr(c["inner"][0])) for c in cuts] == [
         ("from",("this.sourceBoundary","first",("operator*","a"),("c.selectionStart",))),
         ("to",("this.sourceBoundary","last",("operator*","z"),("c.selectionEnd",)))],
         "two independent source cuts")
-    expect(init(p[15],"joined"),("operator+",("operator+",before,"payload"),after))
-    loop = p[17]["inner"]
+    expect(init(p[17],"joined"),("operator+",("operator+",before,"payload"),after))
+    loop = p[19]["inner"]
     expect(loop[1]["inner"][0]["inner"][-1],((("construct","QStringView","joined"),"tokenize"),"10"))
     expect(loop[-1], ("candidates.include",("read","line")))
-    expect(init(p[18],"other"), ("this.blockSummary.affectedOpener","first","candidates"))
-    expand = p[19]["inner"][1]["inner"][2]
+    expect(init(p[20],"other"), ("this.blockSummary.affectedOpener","first","candidates"))
+    expand = p[21]["inner"][1]["inner"][2]
     expect(expand, ("joined.prepend",((("construct","QStringView","this.markdown"),"sliced"),
             read("owner"),("-",read("a"),read("owner")))))
-    expect(init(p[20],"change"), ("this.prepareFenceProjection","first","last",stop,"joined"))
-    checked(early(p[24],False)==("!",("this.publishSlice","from","to","payload")),
+    expect(init(p[22],"change"), ("this.prepareFenceProjection","first","last",stop,"joined"))
+    checked(early(p[27],False)==("!",("this.publishSlice","from","to","payload")),
             "analysis bounds cannot expand source permissions")
-    expect(p[25], ("this.installFenceProjection",("operator*","change"),("fields","caret","caret"),("&","previous")))
+    expect(p[28], ("this.installFenceProjection",("operator*","change"),("fields","caret","caret"),("&","previous")))
     extension = m["prepareFenceProjection"][2]["inner"][-1]["inner"]
     expect(extension[5], ("operator+=","joined",((("construct","QStringView","this.markdown"),"sliced"),
            "sourceEnd",("-",arrow("edge","sourceEnd"),"sourceEnd"))))
