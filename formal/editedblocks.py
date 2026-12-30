@@ -17,11 +17,14 @@ def blocks(editor,owners):
     plan=owners["plan"]
     add=init(plan[3],"add")["inner"][-1]["inner"]
     checked(early(add[1],True)==("!",("edited","x","z","y","q")),"skip empty receipts")
-    expect(init(add[3],"block"),("resolve","base","owners","doc","x","y"))
-    expect(init(add[5],"low"),("if",("plan.ranges.isEmpty",),"0",((("plan.ranges.last",),"raw"),"last")))
+    expect(init(add[3],"block"),("replacement","base","owners","doc","x","z","y","q"))
+    test,resolve=add[4]["inner"]
+    expect(test,("!",("block.operator bool",)))
+    expect(resolve,("operator=","block",("resolve","base","owners","doc","x","y","q")))
+    expect(init(add[6],"low"),("if",("plan.ranges.isEmpty",),"0",((("plan.ranges.last",),"raw"),"last")))
     raw=(("operator->","block"),"raw")
-    checked(early(add[6],False)==("!",("ordered","low",(raw,"first"),(raw,"last"),"size")),"old bounds")
-    expect(add[7],("plan.ranges.append",("operator*","block")))
+    checked(early(add[7],False)==("!",("ordered","low",(raw,"first"),(raw,"last"),"size")),"old bounds")
+    expect(add[8],("plan.ranges.append",("operator*","block")))
     s=editor["freezeEditedBlocks"]
     expect(init(s[4],"plan"),("plan","base","this.bodyOwners","doc",("construct","int",("this.markdown.size",))))
     expect(init(s[6],"revision"),("doc.revision",))

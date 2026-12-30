@@ -267,7 +267,7 @@ Theorem step_exact width t locked resize different undo redo active h forward :
   bookStep width (issued t) (atAssembly t) (atPublish t) locked resize different undo redo active h forward =
   expectedStep width t locked resize different undo redo active h forward.
 Proof.
-  unfold bookStep, expectedStep, sides, stepGate. cbn [fst snd].
+  unfold bookStep, expectedStep, sides, stepGate,checkedGate. cbn [fst snd].
   destruct (if forward then snd h else fst h) as [|target rest].
   - now destruct locked,resize.
   - destruct locked,resize;try reflexivity. destruct different as [[]|];try reflexivity.
@@ -780,7 +780,7 @@ Definition expectStart width r different (h:Stacks StateHead) (forward:bool) :=
 Theorem start_exact width r different h forward :
   startStep width r different h forward=expectStart width r different h forward.
 Proof.
-  unfold startStep,stepGate,sides,expectStart. cbn [fst].
+  unfold startStep,stepGate,checkedGate,sides,expectStart. cbn [fst].
   destruct (orb (restoring r) (performingResize r));[reflexivity|].
   destruct (if forward then snd h else fst h) as [|s rest];[reflexivity|].
   destruct different as [[]|];try reflexivity.
@@ -908,7 +908,7 @@ Lemma checkpoint_gate width r different h forward :
   | Stop=>Halt | HostRead=>MissingHost | Ready=>Prepare PreparePlain
   end.
 Proof.
-  rewrite start_exact. unfold expectStart,stepGate,sides,versionHeaders.
+  rewrite start_exact. unfold expectStart,stepGate,checkedGate,sides,versionHeaders.
   destruct (orb (restoring r) (performingResize r));[reflexivity|].
   destruct forward; cbn [fst snd];[destruct (snd h)|destruct (fst h)];try reflexivity;
     destruct different as [[]|];try reflexivity;unfold expectHead;now destruct (restoredBound r).

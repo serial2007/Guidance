@@ -203,7 +203,7 @@ int run(int argc,char**argv){
  Editor*ed=nullptr;for(auto*w:d.findChildren<QWidget*>())if((ed=dynamic_cast<Editor*>(w)))break;
  auto*page=static_cast<WritingPage*>(ed->findChild<QTextEdit*>());req(ed&&page,"widgets");
  {auto m0=MonoMetrics::get(codeFontFamily(),11);std::cerr<<"before load metrics valid="<<m0.valid<<" cjk="<<m0.cjkFamily.toStdString()<<" scale="<<m0.scale<<" cell="<<m0.cell<<" ls="<<m0.letterSpacing<<" codeFam="<<codeFontFamily().toStdString()<<"\n";}
- ed->load("正文 `A中中AB` 结束\n\n```cpp\nA中中AB\nAAB\n```\n","");page->reflowLayout();app.processEvents();
+ ed->load("正文 `A中中AB` 结束\n\n```cpp\nA中中AB\nAAB\n```\n\n⑴⑵⑶⑷⑸⑹⑺⒇A\n","");page->reflowLayout();app.processEvents();
  {auto m0=MonoMetrics::get(codeFontFamily(),11);std::cerr<<"after load metrics valid="<<m0.valid<<" cjk="<<m0.cjkFamily.toStdString()<<" scale="<<m0.scale<<" cell="<<m0.cell<<" ls="<<m0.letterSpacing<<" codeFam="<<codeFontFamily().toStdString()<<"\n";}
  QFont mono(codeFontFamily());mono.setPointSizeF(11);QFontMetricsF mm(mono);
  std::cerr<<"mono "<<codeFontFamily().toStdString()<<" cell="<<mm.horizontalAdvance('0')<<" h="<<mm.height()<<" sp="<<mm.lineSpacing()<<"\n";
@@ -267,6 +267,13 @@ int run(int argc,char**argv){
   src->moveCursor(QTextCursor::Start);
   checkPlainInk(src,sb);
   sourceGlyphs(src);
+  const auto numbered = src->document()->find("⑴⑵").block();
+  req(numbered.isValid(),"enclosed numerals present");
+  const auto digits = srcLine(numbered);
+  for (int i=0; i<8; ++i)
+    req(qAbs(digits.cursorToX(i+1)-digits.cursorToX(i)-2*sc)<0.1,
+        "parenthesized numbers must occupy two source columns");
+  req(qAbs(digits.height()-sal.height())<0.1,"numbered rows share the ASCII grid");
  mode->click();app.processEvents();
  // Formula editor check
  ed->load("$$\n\\text{中文}\n$$\n","");page->reflowLayout();app.processEvents();

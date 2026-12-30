@@ -13,7 +13,7 @@ def extract_exit():
     rows=methods("editor/writingpage.h","WritingPage",
                  {"leaveTable":1,"navigateAfter":1,"mousePressEvent":1})
     rows.update(methods("editor/editor.h","Editor",
-                {"eventFilter":2,"extraTools":1,"projectCodeStop":1,"mirrorStop":3,"releaseCodeStop":0,"writeAtStop":2,"describeBodyInput":1}))
+                {"eventFilter":2,"extraTools":1,"projectCodeStop":1,"mirrorStop":3,"releaseCodeStop":1,"writeAtStop":2,"describeBodyInput":1}))
     return verify(rows)
 
 
@@ -113,7 +113,8 @@ def verify(m):
     expect(restore,("doc.setModified","modified"))
     expect(sync,("this.mirrorStop","end",True,"terminal"))
     expect(save,("operator=","this.projectedStop","after"))
-    document,change,drop,visible,insert,mirror=m["mirrorStop"]
+    document,stop,change,drop,visible,insert,mirror=m["mirrorStop"]
+    expect(stop,("this.page.history.noteStop","at","insert"))
     expect(init(document,"doc"),("this.page.document",))
     expect(change,("this.page.codeScroll.fences.change","doc","at",("construct","int","insert")))
     expect(drop,("this.draft.invalidate",))
@@ -131,13 +132,16 @@ def verify(m):
     expect(inside["inner"][0],("this.deferBodyExport","visible","default","default"))
     expect(reveal,("locate",("*","this.page"),"after","Reveal"))
     checks=m["releaseCodeStop"]
-    checked(len(checks)==22,"one display-only removal")
+    checked(len(checks)==24,"one display-only removal")
+    checked(early(checks[7],None)==("!=", "at", ("this.page.history.currentStop",)), "matching display offset")
+    expect(checks[8],("operator=","this.projectedStop",("defaultValue","QTextCursor")))
+    checks=checks[:7]+checks[9:]
     checked(early(checks[0],None)==("||",("||",("this.projectedStop.isNull",),"this.loading"),
           ("!",("this.page.history.acceptsInput",))),"attached caret")
     expect(init(checks[1],"current"),("this.page.textCursor",))
-    checked(early(checks[2],None)==("||",("current.hasSelection",),
-        ("operator==",("current.block",),("this.projectedStop.block",))),"hold caret")
-    expect(init(checks[3],"old"),("exchange","this.projectedStop",("defaultValue","QTextCursor")))
+    checked(early(checks[2],None)==("&&",("!","replay"),("||",("current.hasSelection",),
+        ("operator==",("current.block",),("this.projectedStop.block",)))),"hold caret")
+    expect(init(checks[3],"old"),"this.projectedStop")
     expect(init(checks[4],"doc"),("this.page.document",))
     block=("old.block",)
     checked(early(checks[5],None)==("||",("||",("||",("||",("!=",("old.document",),"doc"),
@@ -162,7 +166,7 @@ def verify(m):
     expect(checks[19],("old.endEditBlock",))
     expect(checks[20],("doc.setModified","modified"))
     expect(checks[21],("this.mirrorStop","at",False,"terminal"))
-    gate,store=m["describeBodyInput"][13]["inner"]
+    gate,store=m["describeBodyInput"][12]["inner"]
     expect(gate,("&&",("!",("writing.operator bool",)),("!",arrow("gap","removed"))))
     expect(store,("operator=","writing",("this.writeAtStop",("operator*","gap"),"first")))
     guards=m["writeAtStop"]

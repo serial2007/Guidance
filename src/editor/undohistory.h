@@ -589,6 +589,10 @@ private:
     // after projection), count and replaceCount name the two endpoints.
     // Dependent blocks are captured from the middle one.
     int projectionWidth = 0;
+    // The editable stop after a fence is not a source paragraph. A
+    // fragment is meaningful only in the projection in which it was
+    // captured. Both positions are UTF-16 offsets of the preceding LF.
+    int restoredStop = -1, requiredStop = -1;
     void swapFragment(State &other) {
       // The head owns the command's directed selection, source version,
       // view, input grant and history metadata, regardless of which
@@ -902,6 +906,7 @@ private:
   EditHistory::SourceLines sourceLines;
   QList<State> past, future;
   int undoLimit = 50, redoLimit = 50;
+  int activeStop = -1;
   bool newCommand = true, restoring = false;
   bool resizing = false, resizeRecorded = false;
   int resizeAnchor = -1, resizePosition = -1;
@@ -1042,6 +1047,7 @@ private:
           past.last().position = typing.first;
         }
         past.last().serialized = serialized;
+        past.last().restoredStop = std::exchange(activeStop, -1);
         past.last().input = input;
         retainBasis(past.last());
         resizeRecorded = resizing;
@@ -1199,10 +1205,12 @@ public:
   struct Suspended {
     Stack commands;
     std::optional<Endpoint> endpoint;
+    int stop = -1;
   };
   Stack snapshot() const { return {past,future}; }
-  Suspended suspend() const { return {snapshot(),serialized}; }
+  Suspended suspend() const { return {snapshot(),serialized,activeStop}; }
   template<class Edit> void resumeInput(Edit *edit, Suspended value) {
+    activeStop = value.stop;
     serialized = std::move(value.endpoint);
     resume(edit, std::move(value.commands), false);
   }
@@ -1408,6 +1416,7 @@ public:
     past.clear();
     future.clear();
     serialized.reset();
+    activeStop = -1;
     newCommand = true;
     return QScopedValueRollback<bool>(projecting, true);
   }
@@ -1434,6 +1443,7 @@ public:
       }
       state.view = doc->documentLayout();
       state.projection = id;
+      state.restoredStop = std::exchange(activeStop, -1);
       state.serialized = serialized;
       state.origins = origins;
       past.append(std::move(state));
@@ -1477,6 +1487,7 @@ public:
       disconnect(doc, nullptr, this, nullptr);
     cleanup.stop();
     doc.clear();
+    activeStop = -1;
     past.clear();
     future.clear();
     mirror.reset();
@@ -1518,6 +1529,15 @@ public:
     while (future.size() > redoLimit)
       future.removeFirst();
     notify();
+  }
+  int currentStop() const { return activeStop; }
+  void noteStop(int at, bool insert) {
+    activeStop = insert ? at : -1;
+    newCommand = true;
+  }
+  int requiredStop(bool redo) const {
+    const auto &from = redo ? future : past;
+    return from.isEmpty() ? activeStop : from.constLast().requiredStop;
   }
   bool canUndo() const { return !past.isEmpty(); }
   bool acceptsInput() const { return EditKernel::author(restoring, projecting, automatic); }
@@ -1565,6 +1585,8 @@ public:
     expanded.block = first;
     expanded.origins = prior.origins;
     expanded.serialized = prior.serialized;
+    expanded.restoredStop = prior.restoredStop;
+    expanded.requiredStop = prior.requiredStop;
     expanded.input = prior.input;
     expanded.view = prior.view;
     prior = std::move(expanded);
@@ -1690,7 +1712,8 @@ public:
                   "History requires a Viewpoint host. Qt base pointers bypass cursor routing.");
     auto &from = redo ? future : past;
     auto &to = redo ? past : future;
-    if (restoring || resizing || from.isEmpty() || doc != edit->document())
+    if (restoring || resizing || from.isEmpty() || doc != edit->document() ||
+        from.constLast().requiredStop != activeStop)
       return false;
     // A disk snapshot can replace either Qt document. Transfer the detached
     // stacks together, never retain a reference into a stack across bind().
@@ -1774,6 +1797,8 @@ public:
         inverse.siblings = std::move(others);
       }
       if (inputRuns) inverse.input = {inputEpoch, activeRuns, {}};
+      inverse.requiredStop = target.restoredStop;
+      inverse.restoredStop = target.requiredStop;
       inverse.recorded = target.recorded;
       inverse.projection = target.projection;
       inverse.readingBase = target.readingBase;
@@ -1807,6 +1832,7 @@ public:
           to.last().typingFormat = edit->currentCharFormat();
       }
     }
+    activeStop = state.restoredStop;
     origins = state.origins;
     if (state.parked) {
       origins.text = state.parked->text.get();

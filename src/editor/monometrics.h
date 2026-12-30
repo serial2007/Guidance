@@ -75,6 +75,11 @@ constexpr bool isWideCodePoint(uint cp) {
     return true;
   if (cp == 0x2329 || cp == 0x232A)
     return true;
+  // Circled, parenthesized and full-stop numbers 1..20 are printed
+  // as one CJK cell. A Latin fallback can otherwise switch both the
+  // advance and the baseline in the middle of a numbered sequence.
+  if (cp >= 0x2460 && cp <= 0x249B)
+    return true;
   if (cp >= 0x2E80 && cp <= 0x303E)
     return true;
   if (cp >= 0x3040 && cp <= 0xA4CF) {
@@ -102,6 +107,8 @@ constexpr bool isWideCodePoint(uint cp) {
 }
 
 static_assert(tabAdvance(7.25) == 29 && tabAdvance(0) == 1);
+static_assert(isWideCodePoint(U'⑴') && isWideCodePoint(U'⒇') &&
+              !isWideCodePoint(U'(') && !isWideCodePoint(U'1'));
 static_assert(isWideCodePoint(U'中') && isWideCodePoint(U'あ') && isWideCodePoint(U'Ａ') &&
               isWideCodePoint(0x20000) && !isWideCodePoint(0x3099) && !isWideCodePoint(0x309a) &&
               !isWideCodePoint(U'A') && !isWideCodePoint(0xff76),

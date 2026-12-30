@@ -5,6 +5,7 @@
 #include "document/render.h"
 #include "document/edit.h"
 #include "document/typingkernel.h"
+#include "document/markdownblocks.h"
 #include "editor/monopaint.h"
 #include "editor/batchprogress.h"
 #include "editor/selectionmime.h"
@@ -939,7 +940,7 @@ public:
   bool stepWithCursor(bool redo) {
     // A delayed structural change belongs to the input that caused it.
     // Finish its inverse before capturing the opposite stack endpoint.
-    if (beforeUndoRedo) beforeUndoRedo();
+    if (beforeUndoRedo && !beforeUndoRedo(redo)) return false;
     const auto at = readingAnchor(history.readingBase(redo));
     if (!history.step(this, redo))
       return false;
@@ -980,7 +981,8 @@ public:
   }
   std::function<void(const QTextBlock &)> afterInput;
   std::function<void(QTextBlock)> enforceListMarkerFonts;
-  std::function<void()> beforeUndoRedo, afterUndoRedo;
+  std::function<bool(bool)> beforeUndoRedo;
+  std::function<void()> afterUndoRedo;
   std::function<void()> leaveInline;
   std::function<void(const QTextBlock &)> openCodeStop;
   // 逻辑位置可先提交，只有本帧有效的几何才能驱动滚动。
@@ -4158,6 +4160,20 @@ public:
         prefix.removeSelectedText();
       }
     }
+    // Markdown table fields have inline grammar. Materialize list labels
+    // before inserting the fragment so that the live and reloaded cell
+    // have the same text. Work backwards to preserve earlier item numbers.
+    for (auto b = fragment.lastBlock(); b.isValid(); b = b.previous()) {
+      if (!b.textList() || !QTextCursor(b).currentTable()) continue;
+      const auto prefix = Markdown::BlockWriter::listPrefix(b);
+      auto f = b.blockFormat();
+      f.setObjectIndex(-1);
+      f.setIndent(0);
+      f.clearProperty(QTextFormat::BlockMarker);
+      QTextCursor item(b);
+      item.setBlockFormat(f);
+      item.insertText(prefix, QTextCharFormat());
+    }
     // Browser defaults such as text-align:left should not override the
     // notebook's paragraph preference. Keep deliberate right/center alignment.
     for (auto b = fragment.begin(); b.isValid(); b = b.next()) {
@@ -5079,6 +5095,13 @@ public:
     auto *table = QTextCursor(edge).currentTable();
     const bool sameContainer = outside.isValid() && QTextCursor(outside).currentTable() == table &&
         (!table || table->cellAt(edge.position()) == table->cellAt(outside.position()));
+    // After consuming a closing delimiter, a temporary stop outside
+    // this container must never become part of the code transaction.
+    if (!before && !table && outside.isValid() && (!sameContainer || Markdown::horizontalRule(outside)) && openCodeStop) {
+      if (removeEmptyLast) transaction.endEditBlock();
+      openCodeStop(edge);
+      return;
+    }
     QTextCursor target(edge);
     if (sameContainer) {
       target = QTextCursor(outside);

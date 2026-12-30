@@ -361,6 +361,17 @@ int run(int argc, char **argv) {
       check(doc->find("first").charFormat().fontWeight()>=QFont::Bold,"first fence row was skipped");
     check(ed->stepHistory(false) && ed->currentMarkdown()==input,"undo restores exact syntax");
   }
+  for (const auto &v : QStringList{"!","&","&#65;","[x](y)","<b>"}) {
+    ed->loadFile("**a**b",{});page->setFocus();
+    auto pos=page->document()->find("a");
+    pos.clearSelection();
+    page->setTextCursor(pos);
+    QMimeData text;
+    text.setText(v);
+    page->pasteMime(&text,WritingPage::Paste::Plain);
+    check(page->document()->toPlainText()=="a"+v+"b","literal paste at bold edge");
+    verifyWire();
+  }
   for (auto typed:{"**a `data` z**","**a `data`** z","**a** `data` **z**"}) {
     ed->loadFile("",{});page->setFocus();QTest::keyClicks(page,typed);verifyWire();
   }

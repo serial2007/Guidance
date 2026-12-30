@@ -383,7 +383,13 @@ public:
         frame=false;
       }
     }
-    for (int p=low;p<high;++p) if (raw.at(p)!=u'\n') return {};
+    for (int p=low;p<high;++p) {
+      if (raw.at(p)==u'\n') continue;
+      if (p-low<left || (references.hasPayload(p) && references.skip(p)==p)) return {};
+      high=p;
+      right=2;
+      break;
+    }
     const int reused=int(MarkupKernel::gapPrefix(frame,left,high-low));
     QString leading((frame ? 1 : left)-reused,u'\n');
     if (frame) leading+=SourceFormat::tableContinuation.toString()+QStringLiteral("\n\n");

@@ -47,8 +47,10 @@ def dispatch(editor, page, reading):
     expect(detach, ("this.targets.clear",))
 
     before, at, apply, after, restore, ok = page["stepWithCursor"]
-    for stmt, name in ((before, "this.beforeUndoRedo"), (after, "this.afterUndoRedo")):
-        checked(list(map(expr, stmt["inner"])) == [(name + ".operator bool",), ("operator()", name)], name)
+    denied=lower(early(before,False),{("this.beforeUndoRedo.operator bool",):"before",
+                 ("operator()", "this.beforeUndoRedo", "redo"):"aligned"})
+    checked(list(map(expr,after["inner"]))==[("this.afterUndoRedo.operator bool",),
+                       ("operator()","this.afterUndoRedo")],"after replay")
     expect(init(at, "at"), ("this.readingAnchor", ("this.history.readingBase", "redo")))
     checked(early(apply, False) == ("!", ("this.history.step", "this", "redo")), "body step")
     expect(restore, ("this.restoreReading", "at"))
@@ -72,10 +74,13 @@ Definition editorCall (locked panel hidden active undoAvailable redoAvailable ra
   end.
 Inductive PageEvent := BeforeUndoRedo | ReadAnchor (redo:bool)
   | CallStep (redo:bool) | AfterUndoRedo | RestoreAnchor.
-Definition pageTrace (before after redo ok:bool) :=
+Definition pageAttempt (before aligned after redo ok:bool) :=
   (if before then [BeforeUndoRedo] else []) ++
-  ReadAnchor redo::CallStep redo::
-    (if ok then (if after then [AfterUndoRedo] else []) ++ [RestoreAnchor] else []).
+  (if {denied} then [] else
+   ReadAnchor redo::CallStep redo::
+    (if ok then (if after then [AfterUndoRedo] else []) ++ [RestoreAnchor] else [])).
+(* Existing pageTrace theorems start at the completed preflight. *)
+Definition pageTrace before after redo ok := pageAttempt before true after redo ok.
 Definition pageUndo := false.
 Definition pageRedo := true.
 """
@@ -220,6 +225,9 @@ def stacks(history, stack):
     expect(init(step[1], "from"), forward)
     expect(init(step[2], "to"), backward)
     guard = early(step[3], False)
+    checked(guard[0]=="||" and guard[2]==("!=", (("from.constLast",),"requiredStop"),"this.activeStop"),
+            "wrong projection must not consume history")
+    guard=guard[1]
     checked(guard[:1] == ("||",) and guard[2] == ("operator!=", "this.doc", ("edit.document",)),
             "only dereference the host after local guards")
     local = lower(guard[1], {"this.restoring": "busy", "this.resizing": "resize",
@@ -296,9 +304,11 @@ Definition checkpoint cap (h:Stacks Bookmark) v a p : Stacks Bookmark :=
     if Nat.ltb cap (length next) then removeOldest next else next
    else past, []).
 Inductive StepGate := Stop | HostRead | Ready.
-Definition stepGate {{A}} (busy resize:bool) (src:list A) (different:option bool) :=
+Definition checkedGate {{A}} (busy resize:bool) (src:list A) (different:option bool) (aligned:bool) :=
   if {local} then Stop else
-  match different with None=>HostRead | Some true=>Stop | Some false=>Ready end.
+  match different with None=>HostRead | Some true=>Stop | Some false=>if aligned then Ready else Stop end.
+(* Whole-version checkpoints have no temporary row on either side. *)
+Definition stepGate {{A}} busy resize (src:list A) different := checkedGate busy resize src different true.
 (* The State created by checkpoint and its inverse both have block=-1,
    no external reload and no serialized, deferred or fragment fields. *)
 Inductive StepEffect := Refused | UnknownHost | WiderReceipt | Applied (now:Bookmark).

@@ -3,6 +3,7 @@
 #include "document/effectkernel.h"
 #include "document/scopekernel.h"
 #include "document/repairfield.h"
+#include "document/linktext.h"
 #include "editor/monometrics.h"
 #include "editor/layouttrace.h"
 #include "document/rawcode.h"
@@ -1585,24 +1586,28 @@ inline QString spanContent(const QTextFragment &frag, bool inHeading,
     if (f.fontStrikeOut())
       css << (f.fontUnderline() ? "text-decoration:underline line-through" : "text-decoration:line-through");
   }
-  auto text = (combined.isNull() ? frag.text() : combined).toHtmlEscaped();
-  text.replace('|', "&#124;")
-      .replace('$', "&#36;")
-      .replace('*', "&#42;")
-      .replace('_', "&#95;")
-      .replace('`', "&#96;");
-  if (f.isAnchor()) {
+  const auto payload = combined.isNull() ? frag.text() : combined;
+  if (htmlOnly) {
+    const auto text = LinkText::encode(payload);
     // Keep a styled link, its title and its text in a single wrapper.
     if (!f.fontUnderline() && !f.fontStrikeOut())
       css << "text-decoration:none";
-    auto tag = "<a href=\"" + f.anchorHref().toHtmlEscaped() + "\"";
+    auto tag = "<a href=\"" + f.anchorHref().toHtmlEscaped().replace('|', "&#124;") + "\"";
     if (!f.toolTip().isEmpty())
-      tag += " title=\"" + f.toolTip().toHtmlEscaped() + "\"";
+      tag += " title=\"" + f.toolTip().toHtmlEscaped().replace('|', "&#124;") + "\"";
     tag += " style=\"" + css.join(';') + "\">" + text + "</a>";
     css.clear();
     return tag;
   }
-  return htmlOnly ? text : wrapEmphasis(text,bold,f.fontItalic(),f.fontStrikeOut());
+  auto text = payload.toHtmlEscaped();
+  // A Markdown escape before an HTML reference would consume its '&'.
+  text.replace('\\', "&#92;")
+      .replace('|', "&#124;")
+      .replace('$', "&#36;")
+      .replace('*', "&#42;")
+      .replace('_', "&#95;")
+      .replace('`', "&#96;");
+  return wrapEmphasis(text,bold,f.fontItalic(),f.fontStrikeOut());
 }
 
 inline QString span(const QTextFragment &frag, bool inHeading = false,
@@ -1695,6 +1700,8 @@ QString quoteCode(const QString &literal);
 // indentation, separators or wrapping in the source.
 // A source-bound owner excludes the surrounding physical line feeds.
 QString writeOwner(QTextBlock first, QTextBlock last, bool pure);
+// New frames own their style data but not adjacent paragraph separators.
+QString writeInsertedFrames(QTextBlock first, QTextBlock last, bool pure);
 QString writeBlocks(QTextBlock first, QTextBlock last, bool pure, bool inCell = false);
 QString write(QTextDocument *doc, bool pure = false, bool inCell = false);
 } // namespace Markdown

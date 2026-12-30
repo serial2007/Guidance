@@ -72,6 +72,8 @@ if __package__:
     from .commands import extract_commands, extract_dependencies
     from .writeexec import extract_write_exec
     from .editedblocks import extract_blocks
+    from .receiptplan import extract_receipt_plan
+    from .authoring import extract_authoring
 else:
     from publication import extract_publication, extract_clock
     from anchors import extract_anchors, extract_projection_guard
@@ -131,6 +133,8 @@ else:
     from commands import extract_commands, extract_dependencies
     from writeexec import extract_write_exec
     from editedblocks import extract_blocks
+    from receiptplan import extract_receipt_plan
+    from authoring import extract_authoring
 
 ROOT = Path(__file__).resolve().parents[1]
 KERNEL = ROOT / "src/document/editkernel.h"
@@ -303,6 +307,8 @@ def main():
             "WriteExec": lambda: extract_write_exec(edit),
             "BlockWriteProgram": lambda: translate_header(KERNEL.with_name("blockwritekernel.h"), "BlockWriteKernel"),
             "EditedProgram": extract_blocks,
+            "ReceiptProgram": extract_receipt_plan,
+            "AuthoringProgram": extract_authoring,
             "PasteProgram": lambda: translate_header(KERNEL.with_name("clipboardkernel.h"), "ClipboardKernel"),
             "MarkupProgram": lambda: translate_header(KERNEL.with_name("markupkernel.h"), "MarkupKernel"),
             "ScopeProgram": lambda: translate_header(KERNEL.with_name("scopekernel.h"), "ScopeKernel"),

@@ -1050,6 +1050,25 @@ int run(int argc, char **argv) {
   check(Markdown::sourceLine(literal) && page->codeScroll.fences.span(0).valid() &&
         literal.text()==damaged.section('\n',0,0) && ed->currentMarkdown()==damaged,
         "view cache lost E or changed the source row before a rule");
+  for (const auto &suffix : QStringList{"|A|B|\n|---|---|\n|a|b|", "<!--comment-->\n\nb"}) {
+    load("a\n\n\n"+suffix);
+    page->setTextCursor(QTextCursor(page->document()->begin().next()));
+    page->setFocus();
+    for (int i=0; i<3; ++i) {
+      QTest::keyClicks(page,"`");
+      app.processEvents();
+      if (suffix.startsWith("<")) ed->currentMarkdown();
+    }
+    QTest::keyClicks(page,"X");
+    QTest::keyClick(page,Qt::Key_Return);
+    QTest::keyClicks(page,ticks);
+    app.processEvents();
+    const auto saved=ed->currentMarkdown();
+    QTextDocument cold;
+    Markdown::read(&cold,saved);
+    check(saved.endsWith(suffix) && Markdown::code(cold.find("X").block()),
+          "an explicit close must keep its payload inside the fence before another owner");
+  }
   const auto payload = QStringLiteral("#include <iostream>\nint main() {\n    \n}\n\nrerre");
   for (const auto &start : QStringList{"", ticks+"\n"+ticks, ticks+"\n\n"+ticks}) {
     load(start);

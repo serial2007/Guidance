@@ -557,6 +557,77 @@ int run(int argc, char **argv) {
     QTest::keyClick(p, k, Qt::ControlModifier);
     app.processEvents();
   };
+  // A display-only caret after a fence is not an authored paragraph.
+  // Capture the roles of the neighbouring rows as well as the text:
+  // duplicate empty rules or a second copy of a code row are observable.
+  auto roles=[](QTextDocument *d) {
+    QStringList result;
+    for (auto b=d->begin();b.isValid();b=b.next()) {
+      if (Markdown::code(b)) result << "C:"+b.text();
+      else if (Markdown::horizontalRule(b)) result << "R";
+      else if (QTextCursor(b).currentTable()) result << "T:"+b.text();
+      else if (!b.text().isEmpty()) result << "P:"+b.text();
+    }
+    return result;
+  };
+  const auto marker=QString(3,QChar(96));
+  for (const auto &tail:QStringList{"---","~~~cpp\nneighbor\n~~~","<!--hidden-->\n\n~~~cpp\nneighbor\n~~~",
+                                    "|A|B|\n|---|---|\n|&#65;|**b**|",""}) {
+    const auto raw="a\n\n\n"+tail;
+    editor->loadFile(raw,{});
+    p->history.setLimits(32,32);
+    p->setFocus();
+    p->setTextCursor(QTextCursor(p->document()->begin().next()));
+    auto verify=[&] {
+      const auto saved=editor->currentMarkdown();
+      QTextDocument cold;
+      cold.setLayoutEnabled(false);
+      Markdown::read(&cold,saved);
+      check(roles(p->document())==roles(&cold),"fence endpoint changed adjacent structure");
+      check(tail.isEmpty() || saved.endsWith(tail),"fence replay rewrote a retained suffix");
+      return saved;
+    };
+    for (int i=0;i<2;++i) {
+      QTest::keyClicks(p,marker);
+      QTest::keyClicks(p,i ? "Y" : "X");
+      if (tail.isEmpty()) verify();
+      if (tail.startsWith("<") || tail.startsWith("~")) key(Qt::Key_Return);
+      else {
+        QTest::keyClick(p,Qt::Key_Return);
+        QTest::keyClicks(p,marker);
+      }
+      app.processEvents();
+    }
+    QTest::keyClicks(p,"P");
+    const auto written=verify();
+    int steps=0;
+    while (steps<32 && editor->stepHistory(false)) {
+      ++steps;
+      app.processEvents();
+      verify();
+    }
+    check(steps && editor->currentMarkdown()==raw,"undo lost the starting fence version");
+    while (steps--) {
+      check(editor->stepHistory(true),"missing inverse endpoint");
+      app.processEvents();
+      verify();
+    }
+    check(editor->currentMarkdown()==written,"redo lost the authored fence version");
+  }
+  editor->loadFile("a\n\n\n[lab]: link.md\n\n[Ab][lab]",{});
+  p->setTextCursor(QTextCursor(p->document()->begin().next()));
+  QTest::keyClicks(p,marker+"X");
+  QTest::keyClick(p,Qt::Key_Return);
+  QTest::keyClicks(p,marker+"m");
+  QTest::keyClick(p,Qt::Key_Return);
+  QTest::keyClicks(p,"z");
+  app.processEvents();
+  const auto split=editor->currentMarkdown();
+  check(split.contains("[lab]: link.md"),"paragraph split removed the adjacent hidden definition");
+  editor->loadFile(split,{});
+  check(p->document()->find("Ab").charFormat().anchorHref()=="link.md",
+        "split link lost its target");
+  p->history.setLimits(3,2);
   editor->load("", "");
   auto append = [](auto *page, const QString &s) {
     auto c = page->textCursor();

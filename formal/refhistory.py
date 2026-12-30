@@ -133,7 +133,7 @@ def inverse(step):
     expect(advance,("+=","shift",("-","part.replaceCount","part.count")))
     expect(stop,("=","end",("+","part.block","part.count")))
     expect(issue,("operator=","inverse.siblings",("move","others")))
-    restore,more=step[33]["inner"][-2:]
+    restore,more=step[34]["inner"][-2:]
     expect(restore,("restore","state"))
     expect(more["inner"][0],("state.siblings.operator bool",))
     loop=more["inner"][1]["inner"]

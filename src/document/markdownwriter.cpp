@@ -7,10 +7,17 @@ namespace Markdown {
 namespace {
 // Only logical markup creates boundaries. In particular, changing the
 // display font within a word cannot restart a paragraph or a link.
-QString linkTarget(QString path, QString title) {
+QString linkTarget(QString path, QString title, bool cell) {
+  // MD4C decodes both attributes. Quote authored syntax before
+  // appending the optional title or introducing table references.
+  path.replace('&', "&amp;").replace('\\', "&#92;");
+  title.replace('&', "&amp;");
   path.replace(' ', "%20").replace('(', "%28").replace(')', "%29");
   if (!title.isEmpty())
     path += " \"" + title.replace('\\', "\\\\").replace('"', "\\\"") + "\"";
+  // Table fields are separated before link attributes are decoded.
+  // Both the destination and the optional title must remain one field.
+  if (cell) path.replace('|', "&#124;");
   return path;
 }
 
@@ -36,7 +43,7 @@ QString imageMarkup(const QTextCharFormat &f, bool pure, bool cell) {
   if (!pure && !original.isEmpty() && img.doubleProperty(ImageMeta::Rotation))
     title = "guidance:rotate=" + QString::number(img.doubleProperty(ImageMeta::Rotation)) +
             ";original=" + QString::fromLatin1(QUrl::toPercentEncoding(original, "/"));
-  return "![" + alt + "](" + linkTarget(img.name(), title) + ")";
+  return "![" + alt + "](" + linkTarget(img.name(), title, cell) + ")";
 }
 
 // Table parsing already respects matching backticks. Backslashes within
@@ -51,18 +58,19 @@ QString codeSpan(QString text) {
 }
 
 QString literal(QStringView text, bool cell, bool escaped, bool start, bool label) {
+  if (label) return LinkText::encode(text);
   QString out;
   out.reserve(text.size());
   static const QRegularExpression prefix(R"(^ {0,3}(?:[#]{1,6}(?=\s|$)|>|[+-](?=\s|$)|[0-9]{1,9}[.)](?=\s)|-(?=--+\s*$)))");
   int marker = -1;
-  if (start && !label) {
+  if (start) {
     const auto match = prefix.matchView(text);
     if (match.hasMatch()) {
       marker = match.capturedEnd()-1;
       while (marker > 0 && text[marker] == '#' && text[marker-1] == '#') --marker;
     }
   }
-  const bool linkSyntax = !label && text.contains(u"](");
+  const bool linkSyntax = text.contains(u"](");
   for (int i = 0; i < text.size(); ++i) {
     const QChar ch = text[i];
     if (ch == QChar::LineSeparator) {
@@ -88,11 +96,11 @@ QString literal(QStringView text, bool cell, bool escaped, bool start, bool labe
     // The same glyph can be either authored text or the beginning of
     // an incomplete link. Protect it at the field boundary even if a
     // paragraph marker or style run separated it from the other end.
-    if (cell && !label && ch=='[') {
+    if ((cell || linkSyntax) && ch=='[') {
       out += "&#91;";
       continue;
     }
-    if ((escaped || (cell && !label && linkSyntax)) && ch == ']') {
+    if ((escaped || linkSyntax) && ch == ']') {
       out += "&#93;";
       continue;
     }
@@ -102,8 +110,7 @@ QString literal(QStringView text, bool cell, bool escaped, bool start, bool labe
     const bool protect = i == marker || ch == '*' || ch == '`' || ch == '$' || (cell && ch == '|') ||
         (escaped && QStringView(u"[_~-+#.>)").contains(ch)) ||
         (ch == '_' && !inside) ||
-        (ch == '~' && !(inside && text[i-1].isDigit() && text[i+1].isDigit())) ||
-        (linkSyntax && ch == '[');
+        (ch == '~' && !(inside && text[i-1].isDigit() && text[i+1].isDigit()));
     if (ch == '\\' || (protect && MarkupKernel::punctuation(ch.unicode())))
       out += '\\';
     out += ch;
@@ -121,9 +128,23 @@ class InlineWriter {
 
   QString &output() { return href.isEmpty() ? result : label; }
   static void appendRun(QString &dest, const QString &text) {
-    if (!dest.isEmpty() && !text.isEmpty() && dest.back()==text.front() &&
-        QStringView(u"*`~").contains(text.front()))
-      dest+="<!---->";
+    if (!dest.isEmpty() && !text.isEmpty()) {
+      // A delimiter touching punctuation on the inside and a word
+      // on the outside cannot flank its payload in CommonMark.
+      const auto word = [](QChar c) { return c.isLetterOrNumber() && c.script()!=QChar::Script_Han; };
+      const auto punct = [](QChar c) { return MarkupKernel::punctuation(c.unicode()); };
+      auto i = dest.size(), j = qsizetype(0);
+      while (i && dest[i-1]==u'*') --i;
+      while (j<text.size() && text[j]==u'*') ++j;
+      auto escape = i;
+      while (escape && dest[escape-1]==u'\\') --escape;
+      const bool escapedStar = i+1==dest.size() && (i-escape)%2;
+      const bool escapedPrevious = dest.size()>=2 && dest[dest.size()-2]==u'\\';
+      if ((dest.back()==text.front() && QStringView(u"*`~").contains(text.front())) ||
+          (i && i<dest.size() && !escapedStar && punct(dest[i-1]) && word(text.front())) ||
+          (j && j<text.size() && punct(text[j]) && (word(dest.back()) || escapedPrevious)))
+        dest+="<!---->";
+    }
     dest+=text;
   }
   void flush() {
@@ -134,9 +155,15 @@ class InlineWriter {
     }
     if (runs.isEmpty()) return;
     if (runs.size() == 1 && !runs.first().style)
-      output() += literal(runs.first().text, cell, false, output().isEmpty(), !href.isEmpty());
-    else
-      appendRun(output(),nestedEmphasis(runs, 0, runs.size()).replace(QChar::LineSeparator, QStringLiteral("<br/>")));
+      appendRun(output(),literal(runs.first().text, cell, false, output().isEmpty(), !href.isEmpty()));
+    else {
+      for (auto &run : runs) {
+        if (run.quoted) continue;
+        run.text=literal(run.text, cell, false, false, !href.isEmpty());
+        run.quoted=true;
+      }
+      appendRun(output(),nestedEmphasis(runs, 0, runs.size()));
+    }
     runs.clear();
   }
   void link(const QString &next = {}, const QString &tooltip = {}) {
@@ -149,7 +176,7 @@ class InlineWriter {
         else if (c == ']' && --depth < 0) break;
       }
       if (depth) label.replace('[', "\\[").replace(']', "\\]");
-      result += "[" + label + "](" + linkTarget(href, title) + ")";
+      result += "[" + label + "](" + linkTarget(href, title, cell) + ")";
       label.clear();
     }
     href = next;
@@ -284,7 +311,8 @@ QString write(QTextDocument *doc, bool pure, bool inCell) {
   return writeBlocks(doc->begin(), doc->lastBlock(), pure, inCell);
 }
 
-static QString writeSequence(QTextBlock first, QTextBlock last, bool pure, bool inCell, bool afterTable, bool complete=true) {
+static QString writeSequence(QTextBlock first, QTextBlock last, bool pure, bool inCell, bool afterTable,
+                             bool complete=true, bool attachStyles=true) {
   BlockWriter writer;
   if (afterTable) writer.appendTable({});
   QList<QTextTable *> grids;
@@ -300,11 +328,14 @@ static QString writeSequence(QTextBlock first, QTextBlock last, bool pure, bool 
     }
   }
   writer.finish(complete);
-  if (complete && !pure && !grids.isEmpty()) TableCss::insert(writer.result, grids);
+  if (attachStyles && !pure && !grids.isEmpty()) TableCss::insert(writer.result, grids);
   return writer.result;
 }
 QString writeOwner(QTextBlock first, QTextBlock last, bool pure) {
-  return writeSequence(first,last,pure,false,false,false);
+  return writeSequence(first,last,pure,false,false,false,false);
+}
+QString writeInsertedFrames(QTextBlock first, QTextBlock last, bool pure) {
+  return writeSequence(first,last,pure,false,false,false,true);
 }
 QString writeBlocks(QTextBlock first, QTextBlock last, bool pure, bool inCell) {
   return writeSequence(first,last,pure,inCell,false);

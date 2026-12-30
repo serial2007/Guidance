@@ -301,6 +301,49 @@ int run(int argc, char **argv) {
     check(Markdown::tables(page->document()).isEmpty() && page->document()->toRawText().contains("A\tB"),
           "explicit plain paste must retain the text alternative");
   }
+  for (const auto &field : QStringList{"<code>\\|</code>", "<a href='https://x.org/a|b'>x</a>",
+                                         "<a href='https://x.org/a|b'>[abc](de)</a>",
+                                         "<br>", "<ul><li>B</li></ul>"}) {
+    for (bool pure : {false,true}) {
+      ed->setPureMarkdownMode(pure);
+      const auto left=QStringLiteral("左 &#65; &amp; __bold__\n\n");
+      const auto right=QStringLiteral("\n\n右 A &amp; **bold**");
+      ed->load(left+"target"+right,{});
+      page->setTextCursor(page->document()->find("target"));
+      QMimeData web;
+      web.setHtml("<table><tr><th>L</th><th>R</th></tr><tr><td>"+field+"</td><td>Last</td></tr></table>");
+      web.setText("L\tR\n"+QTextDocumentFragment::fromHtml(field).toPlainText()+"\tLast");
+      page->pasteMime(&web,WritingPage::Paste::Rich);
+      app.processEvents();
+      auto cell=[&] {
+        const auto tables=Markdown::tables(page->document());
+        check(tables.size()==1 && tables.first()->rows()==2 && tables.first()->columns()==2,
+              "replacement lost the external table");
+        return tables.first()->cellAt(1,0).lastCursorPosition();
+      };
+      for (int step=0;step<2;++step) {
+        auto pos=cell();
+        if (step) {
+          page->setTextCursor(pos);
+          QInputMethodEvent ev;
+          ev.setCommitString("Z");
+          QApplication::sendEvent(page,&ev);
+          app.processEvents();
+          check(cell().block().text().endsWith("Z"),"cell input rejected");
+        }
+        if (field.contains("[abc]"))
+          check(cell().block().text()==(step ? "[abc](de)Z" : "[abc](de)"),
+                "literal link label became a nested link");
+        const auto live=page->document()->toRawText();
+        const auto wire=ed->currentMarkdown();
+        check(wire.startsWith(left) && wire.endsWith(right),"web replacement overwrote another paragraph");
+        ed->load(wire,{});
+        check(page->document()->toRawText()==live,"table replacement failed to round trip");
+        if (!step && field.startsWith("<a "))
+          check(cell().charFormat().anchorHref()=="https://x.org/a|b","link in table changed target");
+      }
+    }
+  }
   ed->setPureMarkdownMode(true);
   const auto from=root.filePath("from"),to=root.filePath("to");
   check(QDir().mkpath(from+"/assets") && QDir().mkpath(to),"asset roots");

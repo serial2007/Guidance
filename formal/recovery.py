@@ -239,9 +239,10 @@ def check_fold(steps):
     expect(steps[19],("old.restore",("&","part")))
     expect(init(steps[20],"expanded"),("capture",("&","part"),"0","prior.anchor","prior.position",
         ("part.blockCount",),"nextCount",("&&","closed",("closedRun",("part.begin",),("part.blockCount",)))))
-    for copy,name in zip(steps[22:26],["origins","serialized","input","view"]):
-        expect(copy,("operator=","expanded."+name,"prior."+name))
-    expect(steps[26],("operator=","prior",("move","expanded")))
+    for copy,name in zip(steps[22:28],["origins","serialized","restoredStop","requiredStop","input","view"],strict=True):
+        op="=" if name in ("restoredStop","requiredStop") else "operator="
+        expect(copy,(op,"expanded."+name,"prior."+name))
+    expect(steps[28],("operator=","prior",("move","expanded")))
 
 
 def verify_window(stmts):

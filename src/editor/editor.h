@@ -2139,8 +2139,11 @@ private:
       }
       if (ch == '<') {
         if (inlineCell && (QStringView(md).mid(i,5) == u"<br/>" || QStringView(md).mid(i,6) == u"<br />")) {
+          // The single displayed break owns the complete source token.
+          const int width = md.at(i+3) == u' ' ? 6 : 5;
+          out.compounds.append({i,i,i+width-1});
           add(QChar::LineSeparator, i);
-          i += md.at(i+3) == u' ' ? 6 : 5;
+          i += width;
           continue;
         }
         if (search && QStringView(md).mid(i, 4) == u"<!--") {
@@ -4793,6 +4796,7 @@ private:
   QTextCursor projectedStop;
   void mirrorStop(int at, bool insert, bool terminal) {
     auto *doc=page->document();
+    page->history.noteStop(at,insert);
     page->codeScroll.fences.change(doc,at,int(insert));
     draft.invalidate();
     auto visible=bodyBaseline.visible.text;
@@ -4807,15 +4811,17 @@ private:
       deferBodyExport(visible);
     }
   }
-  void releaseCodeStop() {
+  void releaseCodeStop(bool replay = false) {
     if (projectedStop.isNull() || loading || !page->history.acceptsInput()) return;
     const auto current=page->textCursor();
-    if (current.hasSelection() || current.block()==projectedStop.block()) return;
-    auto old=std::exchange(projectedStop,{});
+    if (!replay && (current.hasSelection() || current.block()==projectedStop.block())) return;
+    auto old=projectedStop;
     auto *doc=page->document();
     if (old.document()!=doc || contentDirty || old.block().length()!=1 ||
         !Markdown::code(old.block().previous()) || !old.atBlockStart()) return;
     const int at=old.position()-1;
+    if (at!=page->history.currentStop()) return;
+    projectedStop={};
     const bool terminal=!old.block().next().isValid();
     const auto keep=keepTextView(page);
     QScopedValueRollback<bool> guard(loading,true);
@@ -4853,6 +4859,27 @@ private:
       projectedStop=after;
     }
     Rendering::Viewpoint::locate(*page,after,Rendering::Landing::Reveal);
+  }
+  // View-only movement must not become an undo step. Normalize the
+  // current projection before any block ordinal is used for capture.
+  bool prepareReplayStop(bool redo) {
+    const int desired=page->history.requiredStop(redo);
+    if (page->history.currentStop()==desired) return true;
+    if (page->history.currentStop()>=0) releaseCodeStop(true);
+    if (page->history.currentStop()>=0) return false;
+    if (desired<0) return true;
+    const auto edge=page->document()->findBlock(desired);
+    if (!edge.isValid() || edge.position()+edge.length()-1!=desired || !Markdown::code(edge)) return false;
+    projectCodeStop(edge);
+    return page->history.currentStop()==desired;
+  }
+  void rememberReplayStop() {
+    projectedStop={};
+    const int at=page->history.currentStop();
+    if (at<0) return;
+    const auto b=page->document()->findBlock(at+1);
+    if (b.isValid() && b.position()==at+1 && b.length()==1 && Markdown::code(b.previous()))
+      projectedStop=QTextCursor(b);
   }
   void exitCode(bool removeEmptyLast = false) {
     page->leaveCode(page->textCursor().block(), false, removeEmptyLast);
@@ -4970,6 +4997,9 @@ private:
   Insertion changeBlockStyle(QTextCursor &c, bool code, const QString &lang, const QTextCharFormat &input) {
     const auto insertion=code && !c.hasSelection() && !Markdown::code(c.block())
         ? prepareBlock(c.block(),lang,lang.contains(u'`')) : Insertion{};
+    // Resolving a pending delimiter may have cancelled the last change
+    // without a save. Bind the verified pre-conversion spelling for undo.
+    if (insertion) page->history.markSerialized(SourceEdit::Edit::version(committed));
     if (code && !c.hasSelection() && !Markdown::code(c.block()) &&
         !c.block().text().isEmpty()) {
       c.movePosition(QTextCursor::EndOfBlock);
@@ -6573,7 +6603,9 @@ private:
       else
         blockStyle(true);
       const auto at = page->textCursor();
-      delimiter = PendingDelimiter{at.document(),at.position(),0,false,{},
+      // The spent run belongs to the opener. A closing command moves
+      // to another paragraph, where the next delimiter starts afresh.
+      if (!block) delimiter = PendingDelimiter{at.document(),at.position(),0,false,{},
           at.blockFormat().property(BlockMeta::FenceOwner).toULongLong()};
       return true;
     }
@@ -7751,8 +7783,12 @@ public:
       page->updateChineseIndents(rows);
       applyCodeHighlighting(false, {}, rows);
     };
-    page->beforeUndoRedo = [this] { settleProjection(); };
+    page->beforeUndoRedo = [this](bool redo) {
+      settleProjection();
+      return prepareReplayStop(redo);
+    };
     page->afterUndoRedo = [this] {
+      rememberReplayStop();
       QScopedValueRollback<bool> guard(page->history.automatic, true);
       if (page->finishLocalRestore()) {
         updateContext();
@@ -8140,7 +8176,7 @@ public:
     connect(page, &QTextEdit::cursorPositionChanged, this, &Editor::leaveEditedFence);
     connect(page, &QTextEdit::cursorPositionChanged, this, [this] {
       if (!loading && !projectedStop.isNull() && page->textCursor().block()!=projectedStop.block())
-        QTimer::singleShot(0,this,&Editor::releaseCodeStop);
+        QTimer::singleShot(0,this,[this]{releaseCodeStop();});
     });
     connect(page, &QTextEdit::selectionChanged, this, &Editor::syncTools);
     connect(page, &QTextEdit::textChanged, this, [this] {
@@ -9377,9 +9413,13 @@ private:
     RawCode::Closers closers;
     auto writing = Markdown::verbatim(first) && !grid ? writeVerbatim(*gap,first,closers) : std::optional<Written>();
     if (writing && (closers.widest[0] || closers.widest[1])) noteFenceDependency(first,closers);
-    if (!writing && !html.isEmpty()) return;
+    // A projected stop owns an insertion even when the preceding save
+    // paired the source with a rich cache. Its position comes from the
+    // previous structural owner, never from the cached HTML.
+    // A complete frame and its suffix take priority over a bare stop.
     if (!writing && !gap->removed) writing=writeTableInput(*gap);
     if (!writing && !gap->removed) writing=writeAtStop(*gap,first);
+    if (!writing && !html.isEmpty()) return;
     if (!writing && grid) {
       const auto cell = grid->cellAt(gap->start);
       if (!cell.isValid() || gap->start+gap->length > cell.lastPosition()) return;
@@ -9528,7 +9568,13 @@ private:
         // paragraph. Its replacement belongs to the normal line writer.
         int i=at;
         while (feeds && i && markdown.at(i-1)==u'\n') { --i; --feeds; }
-        if (i && markdown.at(i-1)==u'\n') return {};
+        if (i && markdown.at(i-1)==u'\n') {
+          // The last physical LF belongs to the terminal blank paragraph.
+          // Earlier edits can shift its live position but not this source edge.
+          if (bodyOwners.terminal()!=at || stop!=base.runs.covered() ||
+              g.length<=last.blockNumber()-first.blockNumber()) return {};
+          return Written{g.before,0,g.length,at-1,at,Markdown::writeBlocks(first,last,page->pureMarkdown)};
+        }
       } else {
         at=int(markdown.indexOf(u'\n',owner->closingEnd));
         if (at<0) return {};
@@ -11015,6 +11061,13 @@ private:
   // and token spelling. A failed compaction never chooses a wider range.
   QString exportEditedBlock(const Logical::EditedBlocks::Block &block) {
     const bool pure=page->pureMarkdown;
+    if (block.replacesParagraph) {
+      // A table supplies its closing root paragraph. Preserve the next
+      // paragraph by adding its separating break inside the replacement.
+      auto value=Markdown::writeInsertedFrames(block.first,block.last,pure);
+      if (block.now.last<page->document()->characterCount()-1) value+=u'\n';
+      return value;
+    }
     const auto written=Markdown::writeOwner(block.first,block.last,pure);
     const auto old=markdown.mid(block.raw.first,block.raw.last-block.raw.first);
     if (written==old) return old;

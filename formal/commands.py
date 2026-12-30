@@ -198,7 +198,7 @@ def paragraph(m):
         expect(begin, ("c.beginEditBlock",))
         expect(init(mutate,"insertion") if name=="blockStyle" else mutate, change)
         expect(end, ("c.endEditBlock",))
-    a,z = m["changeBlockStyle"][2]["inner"]
+    a,z = m["changeBlockStyle"][3]["inner"]
     expect(a["inner"][0], ("c.selectionStart",))
     expect(z["inner"][0], ("qMax","start",("-",("c.selectionEnd",),"1")))
     return """Definition paragraphStop first lastWidth := first+lastWidth-1.
@@ -299,12 +299,15 @@ def blank_command(m):
             ("this.inSource",)),"revalidate the cursor after settling earlier edits")
     expect(init(style[0],"insertion"),("if",gate,
           ("this.prepareBlock",("c.block",),"lang",("lang.contains","96","default")),("rect",)))
-    split,create=style[1]["inner"]
+    seal,mark=style[1]["inner"]
+    expect(seal,("insertion.operator bool",))
+    expect(mark,("this.page.history.markSerialized",("version","this.committed")))
+    split,create=style[2]["inner"]
     expect(split,("&&",gate,("!",((((("c.block",),"text"),),"isEmpty"),))))
     move,add=create["inner"]
     expect(move,("c.movePosition","EndOfBlock","default","default"))
     expect(add,("c.insertBlock",("standardParagraphFormat",("this.page.document",)),("rect",)))
-    expect(init(style[3],"first"),((("this.page.document",),"findBlock"),"start"))
+    expect(init(style[4],"first"),((("this.page.document",),"findBlock"),"start"))
     returned(style[-1],"insertion")
     base,guard,edge,branch,unit,listed,slot,missing,value,plan=m["prepareBlock"]
     expect(init(base,"base"),"this.bodyBaseline.visible")

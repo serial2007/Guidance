@@ -157,7 +157,9 @@ def pending(m):
     expect(leave, ("this.exitCode", ("&&", ("c.atBlockStart",),
                   ("sameCodeBlock", ("c.block",), ((("c.block",),"previous"),)))))
     expect(init(fence[-3],"at"),("this.page.textCursor",))
-    expect(fence[-2],("operator=",ptr,("construct","PendingDelimiter",("fields",
+    begin,consume=fence[-2]["inner"]
+    expect(begin,("!","block"))
+    expect(consume,("operator=",ptr,("construct","PendingDelimiter",("fields",
            ("at.document",),("at.position",),"0",False,saved[3][-1],group("at")))))
     returned(fence[-1], True)
     guard, suspend = body[34]["inner"]

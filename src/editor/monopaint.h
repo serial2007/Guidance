@@ -164,12 +164,19 @@ void paintSelection(Edit *view, QPainter &painter, const QRegion &area) {
 // wrapping, selection and hit testing; move only the ink by half the padding.
 inline void centerRun(QPainter &p, const QTextLine &line, QPointF origin,
                       int from, int to, qreal padding, const QBrush &background,
-                      const QBrush &foreground, const QTextLayout *styled = nullptr) {
+                      const QBrush &foreground, const QTextLayout *styled = nullptr,
+                      qreal gridPitch = 0) {
   const auto left = line.cursorToX(from);
   const auto right = line.cursorToX(to);
   if (right <= left || padding < 1.0)
     return;
   QRectF rect(origin.x() + left, origin.y() + line.y(), right - left, line.height());
+  // The fallback face for one symbol may extend beyond the regular
+  // baseline grid. Never erase ink in an adjacent row when centering.
+  if (gridPitch > 0) {
+    const auto top = origin.y() + line.lineNumber()*gridPitch;
+    rect = rect.intersected(QRectF(rect.left(), top, rect.width(), gridPitch));
+  }
   if (!rect.intersects(p.viewport()) || (p.hasClipping() && !rect.intersects(p.clipBoundingRect())))
     return;
   p.save();
@@ -197,7 +204,7 @@ inline void centerRun(QPainter &p, const QTextLine &line, QPointF origin,
 
 template <typename Edit>
 void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF origin,
-                 const QBrush &background, QRect *centeredCaret) {
+                 const QBrush &background, QRect *centeredCaret, qreal gridPitch) {
   const auto *layout = b.layout();
   if (!layout || !layout->lineCount())
     return;
@@ -230,7 +237,7 @@ void centerBlock(Edit *view, QPainter &p, const QTextBlock &b, QPointF origin,
         int next = last;
         if (composing && start < preedit)
           next = qMin(next, preedit);
-        centerRun(p, line, origin, start, next, f.fontLetterSpacing(), paper, ink, styled ? layout : nullptr);
+        centerRun(p, line, origin, start, next, f.fontLetterSpacing(), paper, ink, styled ? layout : nullptr, gridPitch);
         // Centering replaced the native block cursor. Restore it exactly
         // once, in the caret layer after all glyphs and decorations.
         if (blockCursor && start <= begin && begin < next)
@@ -370,6 +377,11 @@ QRegion centerVisible(Edit *view, QPainter &painter, const Rendering::viewpoint:
       frame.row(selection.blockNumber()))
     painter.setClipRegion(dirty.subtracted(view->cursorRect()), Qt::IntersectClip);
   const auto bottom = dirty.boundingRect().bottom();
+  qreal gridPitch = 0;
+  if constexpr (std::is_base_of_v<QPlainTextEdit,Edit>) {
+    if (auto *grid = dynamic_cast<const SourceLayout *>(view->document()->documentLayout()))
+      gridPitch = grid->rowPitch();
+  }
   for (const auto &row : frame.rows) {
     const auto b = view->document()->findBlockByNumber(row.number);
     const auto origin = row.origin - frame.offset;
@@ -381,7 +393,7 @@ QRegion centerVisible(Edit *view, QPainter &painter, const Rendering::viewpoint:
       if (b.length() == 1 && Markdown::horizontalRule(b))
         drawRule(view, painter, b, origin);
     }
-    centerBlock(view, painter, b, origin, paper, centeredCaret);
+    centerBlock(view, painter, b, origin, paper, centeredCaret, gridPitch);
     if (selection.hasSelection())
       addSelection(selected, b, origin, logical);
   }

@@ -293,6 +293,36 @@ python3 -B formal/scope.py
 
 这些结论区分输入字符串、原文范围、存储拼接和 Qt 对象。块导出内容作为任意值参与范围证明，因此该证明本身不能判断导出器是否漏字或产生了错误的标记。
 
+## 从编辑回执到提交
+
+[receiptplan.py](receiptplan.py) 通过 Clang 读取 `BodyOwners::lineAt/frame/frameEnd` 和 `EditedBlocks::Block::contains/replacement/resolve/plan`。生成的 ReceiptProgram 从保留段序列计算两侧间隙，检查旧文档、现文档中的覆盖和原文顺序。它先尝试整段替换为表格，再尝试按已有段落、代码块或表格定位。没有改动的间隙不触发导出。带独立格式记录的输入留给其他路径。
+
+- [ReceiptSelection.v](ReceiptSelection.v) 的 `replacement_iff` 给出整段替换为表格的充要条件，授权取自旧段的原文区间。即使 Qt 消耗了前一个显示换行，也不能凭这个换行取得前一段的原文。`plan_provenance` 证明每项授权都来自实际变化的间隙。`covers_all` 证明成功的计划覆盖所有变化，允许多个间隙合用一个块。`no_input_no_plan` 排除没有差异时的重导出。
+- [ReceiptPublication.v](ReceiptPublication.v) 从冻结结果的保留段计算 rawGrants 和 rawDeltas。`derived_does_not_guess` 证明本路径的结果与备用差异算法无关。[ReceiptAuthority.v](ReceiptAuthority.v) 的 `keep_occurrences` 从旧行、围栏和表格索引限定可能触及的区间，证明其余 UTF-16 单元均按原次序保留，即使原字符相同也不会合并位置。这个范围上界可以大于实际写入区间。
+- [ReceiptProgress.v](ReceiptProgress.v) 的 `admitted_edit` 从计划的区间次序和容量条件推出冻结成功。对有保留内容分隔的改动，在切口合法、各次树替换可容纳且两次版本检查均有效的前提下，最终结果是按位置写入的目标串。[FramePublication.v](FramePublication.v) 的 `replace_with_frames` 还去掉了预先存在成功计划的前提。对一个完整段落被一个或多个表格替代的输入，直接从两侧保留段、旧行匹配和 Qt 帧边界推出最终内容为原前缀、导出值、原后缀的拼接。
+
+这些定理针对普通正文块冻结路径，排除了需联动改写旧式位置记录的原文。宿主提供的行索引应满足 lower_bound 的分区条件，帧索引、保留段查找、Qt 读取结果和连续代码块的端点仍是观察边界。规划器用自然数表示已经有效的容器位置，缺失值通过选项表示。Clang 读取器核对部分控制流并按模板翻译，尚无 C++ 语言语义到翻译器的可信性证明。导出回调可返回任意字符串，因而这些结论不能保证块内文字和格式的读写往返。撤销、直接记录写回与兜底保存也没有自动取得这份保证。
+
+## 反例对应的写入与恢复条件
+
+下列定理与 GUI 的验证分开。原文区间以 UTF-16 单元计，显示行号不授予源码权限。下列文件通过 [authoring.py](authoring.py)、[receiptplan.py](receiptplan.py)、[history_entry.py](history_entry.py) 和 [blockexit.py](blockexit.py) 读取生产实现中的分支、字段和返回值。
+
+### 围栏退出和历史
+
+退出围栏有时需要插入一个只供光标停留的空段。它没有原文，下一条命令却可能在包含它的坐标系下记录。若把该命令之前的片段直接套到多一行的文档上，恢复区间可能落在相邻的分隔线或代码块内。
+
+[StopReplay.v](StopReplay.v) 记录片段要求的停留位置和恢复后的位置，缺席与位置零有不同表示。构造逆命令时交换这两个字段。preflight_safe 验证回调后的实际位置，cannot_cross_wrong_rows 排除在错误位置消耗栈顶。release_then_restore 验证去除临时换行后按原下标恢复片段，左右文本任意。undo_redo_stacks 给出回调可用时的正向多步结论。arbitrary_callbacks 不假设回调一定可用，在两次等长、成功的正反向回放中证明位置记录的两栈复原。旧的 pageTrace 和 stepGate 只用于准备完成、位置已匹配的分支。准备失败和位置不符分别由 pageAttempt 和 checkedGate 处理。
+
+上述结果没有将 Qt 片段的完整格式、会话持久化或任意异步重入简化为已证明的栈操作。实际光标移动、插入与删除能否为每一个状态产生所需位置，仍依赖宿主。自动分隔符的待定命令与历史一起保存临时位置，关闭后进入另一段落时不再沿用上一个开启命令的输入状态。
+
+### 跨段与隐藏原文
+
+[SplitOwnership.v](SplitOwnership.v) 的 split_scan 刻画遍历停止的第一行。新增行必须位于同一输入的终点以内且属于正文。split_grant 验证跨行时仍使用同一旧段的完整边界。该结论与 ReceiptAuthority 的原文范围上界同时成立。hidden_cut 允许已有左分隔恰好结束于隐藏记录之前，insert_before_hidden 证明在这个位置插入不删除右侧原文。final_blank 在已扫描到额外尾换行的分支验证真正的末尾输入只替换最后一个换行。尚未据此证明任意外部 Markdown 的全部隐藏记录都能被索引正确识别。
+
+### 链接文字
+
+[LinkLabel.v](LinkLabel.v) 使用从 [LinkText::encode](../src/document/linktext.h) 取得的逐字符输出。独立读取器从左向右读十进制字符引用，不把解出的字面字符重新放回词法分析。atomic_label 允许任意后缀，label_is_not_structure 排除裸露的左右方括号、竖线和反斜杠。link_round_trip 在没有期望长度的条件下恢复整个文字并停在真正的闭括号。普通和带样式的链接共用这一步，标题、目标、代码片段和装饰标记有各自的生成步骤。定理只针对该文字通道，实际 MD4C、Qt、URL 和样式的组合仍须另行核对。
+
 ## 尚未闭合的证明义务
 
 arbitrary_function 的函数类型为 Args → program，Args 可任取。program 可以按读取结果动态选择后续指令。尚未建立所有 C++ 入口到 program 的逐函数翻译。编译器清单、原生模板结构检查和 Rocq 定理分别报告，不能互相代替。ghostDirty 和 ghostWritten 是证明时用来记录义务的变量。未清空损伤时只证明义务延续。每次实际对外发布前这些义务都已履行，仍须由具体窗口系统与发布路径共同保证。

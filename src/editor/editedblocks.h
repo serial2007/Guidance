@@ -12,6 +12,7 @@ public:
     BodyOwners::Slice raw;
     BodyOwners::Slice before, now;
     QTextBlock first,last;
+    bool replacesParagraph=false;
     bool contains(int a,int z,int p,int q) const {
       return BlockWriteKernel::inside(a,z,before.first,before.last) &&
              BlockWriteKernel::inside(p,q,now.first,now.last);
@@ -19,10 +20,27 @@ public:
   };
 private:
   QVector<Block> ranges;
+  // Replacing a selected paragraph with a frame consumes the preceding
+  // visible paragraph separator. That separator has no authority over the
+  // preceding raw line. Both frame edges must belong to this one receipt.
+  static std::optional<Block> replacement(const SourceFormat::Origins &base,const BodyOwners &owners,
+                                          QTextDocument *doc,int a,int z,int p,int q) {
+    if (a>=z || q-p<2 || doc->characterAt(p)!=QChar(0xfdd0) ||
+        doc->characterAt(q-1)!=QChar(0xfdd1)) return {};
+    const int start=a+int(base.text.at(a)==u'\n');
+    const auto old=owners.lineAt(start);
+    if (!old || old->fence || start>=z || old->body.first!=start || old->body.last!=z) return {};
+    const auto first=doc->findBlock(p+1), last=doc->findBlock(q-1);
+    auto *left=QTextCursor(first).currentTable(), *right=QTextCursor(last).currentTable();
+    if (!left || !right || left->firstPosition()!=p+1 || right->lastPosition()!=q-1 ||
+        left->parentFrame()!=doc->rootFrame() || right->parentFrame()!=doc->rootFrame()) return {};
+    return Block{old->raw,{a,z},{p,q},first,last,true};
+  }
   static std::optional<Block> resolve(const SourceFormat::Origins &base,const BodyOwners &owners,
-                                      QTextDocument *doc,int oldPoint,int point) {
+                                      QTextDocument *doc,int oldPoint,int point,int newEnd) {
     auto first=doc->findBlock(point);
-    if (!first.isValid() || Markdown::sourceLine(first)) return {};
+    if (!first.isValid() || (Markdown::sourceLine(first) &&
+        (QTextCursor(first).currentTable() || first.position()+first.length()-1>=newEnd))) return {};
     if (auto *table=QTextCursor(first).currentTable()) {
       const int left=table->firstPosition()-1, right=table->lastPosition();
       const int edge=base.original(left), limit=base.original(right);
@@ -42,7 +60,16 @@ private:
     if (code) {
       while (Markdown::sameCodeBlock(first.previous(),first)) first=first.previous();
       while (Markdown::sameCodeBlock(last,last.next())) last=last.next();
-    } else if (first.length()==1) return {};
+    } else {
+      // A paragraph can split into several current rows. A new break
+      // cannot establish a source boundary. Keep expanding inside this
+      // receipt until the surviving right edge of the original paragraph.
+      while (last.position()+last.length()-1<newEnd) {
+        last=last.next();
+        if (!last.isValid() || last.position()>newEnd || !Markdown::bodyLine(last)) return {};
+      }
+      if (first.length()==1 || last.length()==1 || (first!=last && line->fence)) return {};
+    }
     const int left=first.position(), right=last.position()+last.length()-1;
     const int a=left ? base.original(left-1)+1 : 0;
     const int z=right==doc->characterCount()-1 ? int(base.text.size()) : base.original(right);
@@ -68,7 +95,8 @@ public:
       if (!BlockWriteKernel::edited(x,z,y,q)) return true;
       // Several disjoint receipts in the same table cost one export.
       if (!plan.ranges.isEmpty() && plan.ranges.last().contains(x,z,y,q)) return true;
-      const auto block=resolve(base,owners,doc,x,y);
+      auto block=replacement(base,owners,doc,x,z,y,q);
+      if (!block) block=resolve(base,owners,doc,x,y,q);
       if (!block || !block->contains(x,z,y,q)) return false;
       const int low=plan.ranges.isEmpty() ? 0 : plan.ranges.last().raw.last;
       if (!BlockWriteKernel::ordered(low,block->raw.first,block->raw.last,size)) return false;
