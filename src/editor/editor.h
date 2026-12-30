@@ -3583,8 +3583,9 @@ private:
       if (indexed.isValid()) return indexed;
     }
     if (!blockSummary.current(changed.document())) return {};
+    const int marker = token.marker ? token.marker : Logical::Summary::literalMarker(changed.text());
     for (bool before : {true,false}) {
-      const auto other = blockSummary.adjacentLiteral(changed.blockNumber(),before);
+      const auto other = blockSummary.adjacentLiteral(changed.blockNumber(),before,marker);
       if (!other.isValid() || QTextCursor(other).currentTable()) continue;
       const auto first=before ? other : changed, last=before ? changed : other;
       const auto start=first.text(), end=last.text();
@@ -3594,7 +3595,7 @@ private:
         if (opening.prefix && containerPair(first,last,context,end)) return other;
         continue;
       }
-      if (token.marker) continue;
+      if (marker) continue;
       if (Markdown::SourceLines::damaged(start + "\nx\n" + end).isEmpty()) {
         return other;
       }
@@ -3635,7 +3636,7 @@ private:
   static bool repairNeighbour(const QTextBlock &row,const QTextBlock &peer) {
     if (!Markdown::sameVerbatim(row,peer)) return false;
     return RepairKernel::adjacent(true,QTextCursor(peer).currentTable()!=nullptr,
-                                  RawCode::FenceBoundary::read(peer.text()).marker!=0);
+                                  Logical::Summary::literalMarker(peer.text())!=0);
   }
   void leaveSourceLine() {
     if (loading || inSource() || pendingSourceLine.isNull()) return;
@@ -3660,7 +3661,7 @@ private:
       auto *grid = QTextCursor(first).currentTable();
       if (!ScopeKernel::canRestore(grid!=nullptr,first!=last,grid!=QTextCursor(last).currentTable())) return;
       const bool literal = Markdown::sourceLine(b);
-      if (literal && !grid && first==last && !RawCode::FenceBoundary::read(b.text()).marker) {
+      if (literal && !grid && first==last && !Logical::Summary::literalMarker(b.text())) {
         while (repairNeighbour(first,first.previous())) first=first.previous();
         while (repairNeighbour(last,last.next())) last=last.next();
       }

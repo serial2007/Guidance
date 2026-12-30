@@ -5,6 +5,7 @@
 #include <QGuiApplication>
 #include <QFontMetricsF>
 #include <QRawFont>
+#include <QPointer>
 #include <QCache>
 #include <QInputMethodEvent>
 #include <QList>
@@ -14,6 +15,7 @@
 #include <QTextDocument>
 #include <QTextLayout>
 #include <limits>
+#include <atomic>
 
 namespace MonoMetrics {
 
@@ -173,6 +175,18 @@ inline bool fitsMonoMetrics(const MetricsFace &cjk,
          cjk.ascent() + qMax(0., cjk.leading()) <= mono.ascent() + qMax(0., mono.leading()) + eps;
 }
 
+inline quint64 fontRevision() {
+  static std::atomic<quint64> version{1};
+  // The GUI initializes this generation before a cache worker can run.
+  static QPointer<QGuiApplication> owner;
+  if (!owner) {
+    owner = qGuiApp;
+    ++version;
+    QObject::connect(qGuiApp, &QGuiApplication::fontDatabaseChanged, [] { ++version; });
+  }
+  return version.load();
+}
+
 inline double fittedScale(const QFontMetricsF &mono, QFont font, bool wide, double minimum = 0) {
   const double pointSize = font.pointSizeF();
   auto fits = [&](double scale) {
@@ -202,9 +216,13 @@ inline double fittedScale(const QFontMetricsF &mono, QFont font, bool wide, doub
   };
   if (wide) {
     struct Probe { QRawFont face; QList<quint32> glyph; };
-    static QCache<QFont, Probe> faces(24);
-    static const auto connection = QObject::connect(qGuiApp, &QGuiApplication::fontDatabaseChanged,
-                                                    [] { faces.clear(); });
+    static thread_local QCache<QFont, Probe> faces(24);
+    static thread_local quint64 version = 0;
+    const auto revision = fontRevision();
+    if (version != revision) {
+      faces.clear();
+      version = revision;
+    }
     QFont key = font;
     key.setPointSizeF(12.);
     key.setStyleStrategy(QFont::NoFontMerging);
@@ -270,17 +288,29 @@ inline const QStringList &serifCandidateFamilies() {
   return families;
 }
 
+struct StoredMetrics {
+  quint64 version = 0;
+  QCache<QPair<QString,double>, Metrics> cache{256};
+  QStringList installed;
+  QHash<QString, bool> coverage;
+};
+inline StoredMetrics &store() {
+  static thread_local StoredMetrics memo;
+  const auto revision = fontRevision();
+  if (memo.version != revision) {
+    memo.installed.clear();
+    memo.coverage.clear();
+    memo.cache.clear();
+    memo.version = revision;
+  }
+  return memo;
+}
 inline Metrics get(const QString &monoFamily, double pointSize) {
-  static QCache<QString, Metrics> cache(256);
-  static QStringList installed;
-  static QHash<QString, bool> coverage;
-  static const auto connection = QObject::connect(qGuiApp, &QGuiApplication::fontDatabaseChanged, [] {
-    installed.clear();
-    coverage.clear();
-    cache.clear();
-  });
-  const QString key = monoFamily + QLatin1Char('|') +
-                      QString::number(pointSize, 'f', 3);
+  auto &memo = store();
+  auto &installed = memo.installed;
+  auto &coverage = memo.coverage;
+  auto &cache = memo.cache;
+  const auto key = qMakePair(monoFamily, pointSize);
   if (const auto *cached = cache.object(key))
     return *cached;
   Metrics result;

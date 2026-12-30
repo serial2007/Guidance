@@ -31,7 +31,7 @@ def ingress(m):
     expect(leave,("this.leaveSourceLine",))
     neighbor,yes=m["repairNeighbour"]
     checked(early(neighbor,False)==("!",("sameVerbatim","row","peer")),"joined repair rows")
-    returned(yes,("adjacent",True,("!=",table("peer"),"nullptr"),("!=", (("read",("peer.text",)),"marker"),"0")))
+    returned(yes,("adjacent",True,("!=",table("peer"),"nullptr"),("!=", ("literalMarker",("peer.text",)),"0")))
     blocked,inactive,detached,here,capture,post=m["leaveSourceLine"]
     stop(blocked,("||",("||","this.loading",("this.inSource",)),("this.pendingSourceLine.isNull",)))
     stop(inactive,("!",("this.page.history.acceptsInput",)))
@@ -60,7 +60,7 @@ def ingress(m):
     expect(init(t[8],"literal"),("sourceLine","b"))
     cond,adj=t[9]["inner"]
     expect(cond,("&&",("&&",("&&","literal",("!","grid")),("operator==","first","last")),
-                 ("!",(("read",("b.text",)),"marker"))))
+                 ("!",("literalMarker",("b.text",)))))
     for loop,(name,direction) in zip(adj["inner"],(("first","previous"),("last","next"))):
         test,move=loop["inner"]
         expect(test,("repairNeighbour",name,(name+"."+direction,)))

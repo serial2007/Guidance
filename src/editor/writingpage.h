@@ -1,4 +1,5 @@
 #pragma once
+#include "editor/monowarmup.h"
 #include "app/desktoplaunch.h"
 #include "document/document.h"
 #include "document/render.h"
@@ -348,6 +349,7 @@ struct ResizeAnchor {
 };
 
 class WritingPage : public Rendering::ViewportControl<QTextEdit> {
+  std::unique_ptr<MonoMetrics::Warmup> monoWarmup;
   bool changingWindow = false;
   bool windowCheckPending = false;
   double windowFactor = 0;
@@ -1246,7 +1248,7 @@ public:
       viewport()->update();
   }
   void applyMonoMetrics(const QTextBlock &onlyBlock = QTextBlock(), QTextDocument *projection = nullptr,
-                        const QVector<int> *importRows = nullptr) {
+                        const QVector<int> *importRows = nullptr, int firstRow = -1) {
     if (applyingMonoMetrics && !projection)
       return;
     auto *doc = projection ? projection : document();
@@ -1254,6 +1256,7 @@ public:
       return;
     const double zoom = qMax(0.01, ZoomMeta::factor(doc));
     const bool zoomed = qAbs(zoom - 1.0) > 1e-6;
+    bool offered = false;
     const QString codeFamily = codeFontFamily();
     const bool shading = preferences().value("codeShading", true).toBool();
     const double defaultBase = Prose::Style::defaultPoints(doc);
@@ -1402,6 +1405,16 @@ public:
         const double display = base * zoom;
         const MonoMetrics::Metrics metrics =
             MonoMetrics::get(MonoMeta::family(cf, codeFamily), display);
+        if (projection && !offered && firstRow >= 0 && metrics.valid && isVisible() && bodyPoints) {
+          offered = true;
+          if (!monoWarmup) monoWarmup = std::make_unique<MonoMetrics::Warmup>();
+          const int row = firstRow + b.blockNumber();
+          const QPointer<QTextDocument> owner = document();
+          monoWarmup->offer(metrics, base / bodyPoints(), [this, owner, row, revision = owner->revision()] {
+            return owner && isVisible() && document() == owner && owner->revision() == revision &&
+                   surface.windowed() && surface.visibleBlocks().contains(row);
+          });
+        }
         for (const auto &run : runList) {
           QTextCharFormat nf = hadMeta ? monoBaseFormat(cf, base) : cf;
           if (syncHinting)
@@ -2920,7 +2933,7 @@ public:
           option.setTabStopDistance(MonoMetrics::tabWidth(mono, viewport()));
           copy.setDefaultTextOption(option);
         }
-        applyMonoMetrics({}, &copy);
+        applyMonoMetrics({}, &copy, nullptr, blocks.first);
       }
       const bool tablesPresent = !copy.rootFrame()->childFrames().isEmpty();
       if (tablesPresent) {
@@ -3362,6 +3375,7 @@ public:
     });
   }
   void adoptDocument(QTextDocument *newDocument) {
+    monoWarmup.reset();
     layoutTimer.stop();
     dirtyFirst = dirtyLast = {};
     baselineStart = -1;
@@ -7017,6 +7031,7 @@ public:
       alignToViewportTop(resizeAnchor.cursor, resizeAnchor.y);
   }
   void hideEvent(QHideEvent *event) override {
+    monoWarmup.reset();
     surface.releasePixels();
     QTextEdit::hideEvent(event);
   }

@@ -638,3 +638,36 @@ Print Assumptions candidate_exact.
 Print Assumptions accepted_peers_restore.
 Print Assumptions nested_peers.
 Print Assumptions closed_list_transition.
+
+(* A damaged row in a different lane cannot mask the candidate. The
+   two ordinal equations hold for every prefix, including repeated text
+   and arbitrary interleavings of noncandidates and opposite markers. *)
+Lemma tally_join index l r :
+  tally index (l++r)=tally index l+tally index r.
+Proof.
+  induction l as [|[i|] xs IH];[reflexivity| |exact IH].
+  cbn [app tally]. rewrite IH. now destruct (Nat.eqb i index).
+Qed.
+Theorem lane_neighbours index pre middle current :
+  tally index middle=0 ->
+  ordinal index (pre++Some index::middle) true current=S (tally index pre) /\
+  ordinal index pre false current=S (tally index (pre++current::middle)).
+Proof.
+  intro H. unfold ordinal. rewrite !tally_join. cbn [tally].
+  rewrite H,self_equal,<-!plus_n_Sm,<-!plus_n_O.
+  destruct current;repeat split.
+Qed.
+Theorem skip_ordinary wave width bare middle :
+  let index:=lane (Some (mark wave width bare)) in
+  tally index (Some 0::None::Some (lane (Some (mark (negb wave) width bare)))::middle)
+  =tally index middle.
+Proof. now destruct wave. Qed.
+Theorem rank_header depth wave width :
+  candidateLane (header depth wave width)=lane (Some (mark wave width true)).
+Proof.
+  unfold candidateLane.
+  assert (R:readFence (header depth wave width)=None) by (rewrite physical_read;destruct depth;reflexivity).
+  rewrite R,opening_child. reflexivity.
+Qed.
+Print Assumptions lane_neighbours.
+Print Assumptions rank_header.

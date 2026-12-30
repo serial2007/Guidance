@@ -17,7 +17,15 @@ struct Summary {
     Underlinable = 8388608, SourceLine = 16777216, SourceFence = 33554432
   };
   unsigned every = ~0u, any = 0;
-  int nonSpace = 0, literalCount = 0;
+  int nonSpace = 0;
+  // Ordinary repair rows and each fence family have independent ranks.
+  // The candidate is verified against its container before projection.
+  int literalCount[3]{};
+  static constexpr int lane(int marker) { return marker ? 1+int(marker<0) : 0; }
+  static int literalMarker(QStringView text) {
+    SourceFormat::InlineContext context;
+    return context.scan(text).kind==SourceFormat::InlineContext::Open ? context.delimiter() : 0;
+  }
   struct Bounds {
     int shortest = std::numeric_limits<int>::max();
     int longestBare = 0;
@@ -57,7 +65,7 @@ struct Summary {
     out.every &= b.every;
     out.any |= b.any;
     out.nonSpace += b.nonSpace;
-    out.literalCount += b.literalCount;
+    for (int i=0; i<3; ++i) out.literalCount[i]+=b.literalCount[i];
     for (int i=0; i<2; ++i) {
       out.fence[i].shortest = int(EditKernel::shortestOpener(out.fence[i].shortest,b.fence[i].shortest));
       out.fence[i].longestBare = int(EditKernel::longestCloser(out.fence[i].longestBare,b.fence[i].longestBare));
@@ -88,9 +96,11 @@ struct Summary {
     const bool code = Markdown::verbatim(b);
     if (Markdown::sourceLine(b)) {
       s.any |= SourceLine;
-      s.literalCount = 1;
-      const auto token = RawCode::FenceBoundary::read(b.text());
-      if (token.marker && !QTextCursor(b).currentTable()) {
+      const auto text=b.text();
+      const auto token = RawCode::FenceBoundary::read(text);
+      const bool cell=QTextCursor(b).currentTable()!=nullptr;
+      if (!cell) s.literalCount[lane(token.marker ? token.marker : literalMarker(text))]=1;
+      if (token.marker && !cell) {
         s.any |= SourceFence;
         auto &bounds = s.fence[token.marker<0];
         bounds.shortest = qAbs(token.marker);
@@ -271,11 +281,12 @@ public:
   }
   // Locate the adjacent source-only row by rank, even if thousands of
   // unrelated paragraphs are between the two delimiters.
-  QTextBlock adjacentLiteral(int row, bool before) const {
+  QTextBlock adjacentLiteral(int row, bool before, int marker) const {
     if (!doc || !any(Summary::SourceLine)) return {};
-    const int ordinal = query(tree,0,row+int(!before)).literalCount + int(!before);
-    if (ordinal < 1 || ordinal > sum(tree).literalCount) return {};
-    return doc->findBlockByNumber(lowerBound([&](const Summary &s) { return s.literalCount >= ordinal; }));
+    const int index=Summary::lane(marker);
+    const int ordinal = query(tree,0,row+int(!before)).literalCount[index] + int(!before);
+    if (ordinal < 1 || ordinal > sum(tree).literalCount[index]) return {};
+    return doc->findBlockByNumber(lowerBound([&](const Summary &s) { return s.literalCount[index] >= ordinal; }));
   }
   void reset(const QTextDocument *d, const std::function<void(int)> &advance = {}) {
     doc = d;

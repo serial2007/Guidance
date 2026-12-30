@@ -430,13 +430,14 @@ int run(int argc, char **argv) {
   for (const auto &prefix : QStringList{"> ","- ","> - "}) {
     const auto indent=QString(prefix).replace(u'-',u' ');
     for (const auto &marker : QStringList{ticks,"~~~"}) {
-      for (const bool belongs : {true,false}) {
-        const auto middle=belongs ? indent+"x" : QStringLiteral("x");
+      for (const auto &middle : QStringList{indent+"x",indent+"x\n"+indent+"$broken\n"+indent+"y",
+                                           indent+"x\n"+indent+"$broken", "x"}) {
+        const bool belongs=middle!="x";
         const auto opening=prefix+marker+"cpp\n"+middle+"\n"+indent;
         const auto old=opening+marker.chopped(1)+"\n\nend";
         const auto fresh=opening+marker+"\n\nend";
         load(old);
-        auto closing=page->document()->find("x").block().next();
+        auto closing=page->document()->lastBlock().previous();
         check(Markdown::sourceLine(closing),"container repair fixture");
         auto here=QTextCursor(closing);
         here.movePosition(QTextCursor::EndOfBlock);

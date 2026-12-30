@@ -94,7 +94,7 @@ def extract_matching(b):
 
 
 def peer(m):
-    token,fast,stale,search,none=m["pairedLiteral"]
+    token,fast,stale,lane,search,none=m["pairedLiteral"]
     expect(init(token,"token"),("read",("changed.text",)))
     expect(fast["inner"][0],"token.marker")
     capture,hit=fast["inner"][1]["inner"]
@@ -102,11 +102,12 @@ def peer(m):
     checked(early(hit,"indexed")==("indexed.isValid",),"only a real indexed match ends lookup")
     empty=("defaultValue","QTextBlock")
     checked(early(stale,empty)==("!",("this.blockSummary.current",("changed.document",))),"stale peer")
+    expect(init(lane,"marker"),("if","token.marker","token.marker",("literalMarker",("changed.text",))))
     returned(none,empty)
     order=unique(x for x in walk(search) if x.get("kind")=="CXXStdInitializerListExpr")
     expect(unique(order["inner"]),("fields",True,False))
     other,reject,hosts,texts,create,read,header,*_=search["inner"][-1]["inner"]
-    expect(init(other,"other"),("this.blockSummary.adjacentLiteral",("changed.blockNumber",),"before"))
+    expect(init(other,"other"),("this.blockSummary.adjacentLiteral",("changed.blockNumber",),"before","marker"))
     skip(reject,("||",("!",("other.isValid",)),((("construct","QTextCursor","other"),"currentTable"),)))
     def bindings(n):
         return [(d["name"],expr(d["inner"][0])) for d in n["inner"]]
@@ -177,8 +178,44 @@ def history(m):
            ("cursor.anchor",),("cursor.position",),"target.replaceCount","target.count","target.closed")))
 
 
+def ranks(m):
+    returned(unique(m["lane"]),("if","marker",("+","1",("construct","int",("<","marker","0"))),"0"))
+    create,result=m["literalMarker"]
+    expect(init(create,"context"),("defaultValue","SourceFormat::InlineContext"))
+    returned(result,("if",("==",(("context.scan","text"),"kind"),"Open"),("context.delimiter",),"0"))
+    test,record=m["read"][11]["inner"]
+    expect(test,("sourceLine","b"))
+    _,read,token,cell,tally,_=record["inner"]
+    expect(init(read,"text"),("b.text",))
+    expect(init(token,"token"),("read","text"))
+    expect(init(cell,"cell"),("!=",((("construct","QTextCursor","b"),"currentTable"),),"nullptr"))
+    expect(tally["inner"][0],("!","cell"))
+    lane=("lane",("if","token.marker","token.marker",("literalMarker","text")))
+    expect(tally["inner"][1],("=" ,("subscript","s.literalCount",lane),"1"))
+    start,_,cond,step,add=m["operator+"][4]["inner"]
+    expect(init(start,"i"),"0")
+    expect(cond,("<","i","3"))
+    expect(step,("++","i"))
+    expect(add,("+=",("subscript","out.literalCount","i"),("subscript","b.literalCount","i")))
+    _,index,ordinal,guard,answer=m["adjacentLiteral"]
+    expect(init(index,"index"),("lane","marker"))
+    after=("construct","int",("!","before"))
+    partial=("query","this.tree","0",("+","row",after))
+    expect(init(ordinal,"ordinal"),("+",("subscript",(partial,"literalCount"),"index"),after))
+    expect(guard["inner"][0],("||",("<","ordinal","1"),
+           (">","ordinal",("subscript",(("sum","this.tree"),"literalCount"),"index"))))
+    find,call=strip(answer["inner"][0])["inner"]
+    expect(find,arrow("this.doc","findBlockByNumber"))
+    seek,fn=strip(call)["inner"]
+    expect(seek,"this.lowerBound")
+    returned(unique(strip(fn)["inner"][-1]["inner"]),(">=",("subscript","s.literalCount","index"),"ordinal"))
+
+
 def extract_container_repair():
     peer(methods("editor/editor.h","Editor",{"containerPair":4,"pairedLiteral":1}))
+    ranks({**methods("editor/blocksummary.h","Logical::Summary",{
+             "lane":1,"literalMarker":1,"read":2,"operator+":1}),
+           **methods("editor/blocksummary.h","Logical::BlockSummary",{"adjacentLiteral":3})})
     history({**methods("editor/undohistory.h","UndoHistory",{"foldProjection":4,"step":2}),
              **methods("editor/undohistory.h","UndoHistory::State",{"capture":7})})
     m=methods("document/markdownreader.cpp","Markdown::SourceLines",{"damaged":2})
@@ -260,4 +297,20 @@ Definition folded (parsed current previous:bool) :=
 Definition collectItems closed listHead := orb closed listHead.
 Definition listAllowed (items closed:bool) whole hasList sameExtent :=
   if items then if closed then whole else andb hasList sameExtent else true.
+
+(* Zero is the non-fence rank. Positive and negative marker families
+   occupy ranks one and two, independently of the width threshold. *)
+Definition lane (value:option Marker) :=
+  match value with None=>0 | Some m=>1+(if tilde m then 1 else 0) end.
+Definition candidateLane s :=
+  match readFence s with
+  | Some m=>lane (Some m)
+  | None=>let o:=ContainerProgram.scan beginScope s in
+          match kind o with Open=>lane (active (next o)) | _=>0 end
+  end.
+Fixpoint tally index (items:list (option nat)) :=
+  match items with []=>0 | None::xs=>tally index xs
+    | Some slot::xs=>(if Nat.eqb slot index then 1 else 0)+tally index xs end.
+Definition ordinal index earlier (before:bool) current :=
+  if before then tally index earlier else tally index (earlier++[current])+1.
 """

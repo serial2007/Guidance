@@ -75,7 +75,13 @@ int run(int argc, char **argv) {
           table()->cellAt(1,0).lastCursorPosition().charFormat().fontWeight()>=QFont::Bold,
           "leaving repaired field did not restore inline semantics");
     check(editor->stepHistory(false) && editor->currentMarkdown()==prefix+damaged+suffix,"undo cell repair");
+    check(Markdown::sourceLine(table()->cellAt(1,0).firstCursorPosition().block()) &&
+          table()->cellAt(1,0).firstCursorPosition().block().text()=="**bad",
+          "undo restored source but not the literal field");
     check(editor->stepHistory(true) && editor->currentMarkdown()==prefix+fixed+suffix,"redo cell repair");
+    check(!Markdown::sourceLine(table()->cellAt(1,0).firstCursorPosition().block()) &&
+          table()->cellAt(1,0).lastCursorPosition().charFormat().fontWeight()>=QFont::Bold,
+          "redo restored source but not the recovered field");
     open(fixed);
     check(table()->rows()==3 && table()->cellAt(1,0).lastCursorPosition().charFormat().fontWeight()>=QFont::Bold,
           "cell repair changed on reopen");
