@@ -23,6 +23,16 @@ constexpr bool fieldCount(Size expected, Size actual, bool trailing) {
   return 0ULL < actual &&
          (expected == actual || (trailing && 1ULL <= expected && actual == expected - 1ULL));
 }
+// A damaged row retains its parent grid. A lone bar in prose or
+// a protected span does not establish a row without an outer pipe.
+constexpr bool repairRow(Size actual, bool leading) {
+  return leading || 1ULL < actual;
+}
+static_assert(repairRow(3,false) && repairRow(1,true) && !repairRow(1,false));
+constexpr bool spanning(Size rows, Size columns) {
+  return 1ULL < rows || 1ULL < columns;
+}
+static_assert(!spanning(1,1) && spanning(1,2) && spanning(2,1));
 constexpr bool inside(Size first, Size stop, Size left, Size right) {
   return left <= first && first <= stop && stop <= right;
 }

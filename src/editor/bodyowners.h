@@ -1,6 +1,7 @@
 #pragma once
 #include "document/sourceformat.h"
 #include "document/fenceboundary.h"
+#include "document/markupkernel.h"
 #include "document/tablecss.h"
 #include "editor/blocksummary.h"
 
@@ -38,6 +39,9 @@ public:
     // no line terminator yet. Its first insertion supplies this LF.
     bool implicit = false;
     int openingEnd = -1, closingEnd = -1;
+    // The whole delimiter line owns its indentation and trailing spaces.
+    // Only the marker interval may change when minimizing the width.
+    Slice enclosure{-1,-1};
   };
   struct Closure {
     int matchedEnd; // end of the physical delimiter which consumed the opener
@@ -159,6 +163,7 @@ private:
         for (int n=checkpoint; n<lines.size(); ++n) {
           lines[n].openingEnd=openingEnd;
           lines[n].closingEnd=closingEnd;
+          lines[n].enclosure={header,end};
         }
         for (auto n=edgeStart; n<edges.size(); ++n) {
           edges[n].scope.sourceEnd=end;
@@ -301,6 +306,56 @@ public:
     if (it == lines.cend() || body < it->body.first) return {};
     return *it;
   }
+  // A blank paragraph owns an insertion point even when its character
+  // interval is empty. Only the adjacent source gaps supply separators.
+  struct BlockSite {
+    int at;
+    QString leading, trailing;
+  };
+  std::optional<BlockSite> blankSite(const QTextBlock &row, QStringView raw) const {
+    if (row.length()!=1 || QTextCursor(row).currentTable()) return {};
+    auto before=row.previous(), after=row.next();
+    const auto blank=[](const QTextBlock &b) {
+      return b.isValid() && b.length()==1 && Markdown::bodyLine(b) &&
+             !Markdown::sourceLine(b) && !QTextCursor(b).currentTable();
+    };
+    int left=0, right=0;
+    while (blank(before)) { ++left; before=before.previous(); }
+    while (blank(after)) { ++right; after=after.next(); }
+    int low=0, high=int(raw.size());
+    bool frame=false;
+    if (before.isValid()) {
+      if (auto *table=QTextCursor(before).currentTable()) {
+        low=frameEnd(table->firstPosition()-1,*table);
+        if (low<0) return {};
+        frame=!left;
+        if (left) --left; // the table already owns one exit row
+      } else {
+        const auto line=lineAt(before.position());
+        if (!line) return {};
+        low=line->fence ? line->enclosure.last : line->raw.last;
+      }
+      left+=2;
+    }
+    if (after.isValid()) {
+      if (auto *table=QTextCursor(after).currentTable()) {
+        const auto bound=this->frame(table->firstPosition()-1,*table);
+        if (!bound) return {};
+        high=bound->start;
+      } else {
+        const auto line=lineAt(after.position());
+        if (!line) return {};
+        high=line->fence ? line->enclosure.first : line->raw.first;
+      }
+      right+=2;
+    } else if (right) right+=2;
+    if (low<0 || high<low || high>raw.size()) return {};
+    for (int p=low;p<high;++p) if (raw.at(p)!=u'\n') return {};
+    const int reused=int(MarkupKernel::gapPrefix(frame,left,high-low));
+    QString leading((frame ? 1 : left)-reused,u'\n');
+    if (frame) leading+=SourceFormat::tableContinuation.toString()+QStringLiteral("\n\n");
+    return BlockSite{low+reused,leading,QString(qMax(0,right-(high-low-reused)),u'\n')};
+  }
   void bind(const QString &source, QTextDocument *doc, const BlockSummary &blocks, QStringView body,
             const SourceFormat::OriginRuns *retained=nullptr) {
     // Bind before any command runs. Padding can occupy physical space
@@ -385,6 +440,27 @@ public:
     }
   }
   bool empty() const { return frames.isEmpty() && items.isEmpty(); }
+  // A retained frame marker belongs to the first physical source unit,
+  // even when diff alignment only found the text of the first cell.
+  // Restrict the right edge of the preceding edit before Edit stages it.
+  void constrainFrameStarts(const QString &source,const SourceFormat::OriginRuns &runs,
+                            SourceFormat::CursorMap &map) const {
+    if (frames.isEmpty()) return;
+    int oldStop=0, newStop=0;
+    for (const auto run : runs) {
+      const int edge=run.original;
+      if ((edge!=oldStop || run.start!=newStop) && edge>=0 && edge<map.sourceStart.size()) {
+        const int ordinal=frames.value(edge,-1);
+        if (ordinal>=0) {
+          const int first=index.starts.at(index.tables.at(ordinal).first);
+          const int limit=TableCss::attached(source,first).first;
+          map.sourceStart[edge]=qMin(map.sourceStart.at(edge),limit);
+        }
+      }
+      oldStop=edge+run.length;
+      newStop=run.start+run.length;
+    }
+  }
   struct Grid { int ordinal, start; };
   // Only an unchanged snapshot can use these original coordinates. The
   // caller verifies the live frame again before navigating to a cell.
@@ -401,6 +477,14 @@ public:
     const auto grid = index.tables.at(number);
     if (grid.columns != table.columns() || grid.rows != table.rows()) return {};
     return Grid{number, index.starts.at(grid.first)};
+  }
+  // A row with ambiguous separators has one literal owner. No individual
+  // field can borrow this grant. The live marker survives a save until leave.
+  std::optional<Slice> physicalRow(int original, const QTextTable &table, int row) const {
+    const auto bound=frame(original,table);
+    if (!bound || row<=0 || row>=table.rows()) return {};
+    const int n=index.tables.at(bound->ordinal).first+1+row;
+    return Slice{index.starts.at(n),index.starts.at(n+1)-1};
   }
   int frameEnd(int original, const QTextTable &table) const {
     const auto bound=frame(original,table);

@@ -83,10 +83,10 @@ int run(int argc, char **argv) {
               continue;
             const auto f = frag.charFormat();
             const bool selected = frag.position() < qMax(a, b) && frag.position()+frag.length() > qMin(a, b);
-            const bool unit = !Markdown::code(block) && (f.fontFixedPitch() ||
-                              (FormulaMeta::isFormula(f) && !f.boolProperty(FormulaMeta::Display)));
-            check(active(f) == (selected && unit && name == "下划线"),
-                  "only selected inline units share underline with text");
+            const bool code=Markdown::code(block) || (f.fontFixedPitch() && !f.isImageFormat());
+            const bool inlineFormula=FormulaMeta::isFormula(f) && !f.boolProperty(FormulaMeta::Display);
+            check(active(f)==(selected && (code || (inlineFormula && name=="下划线"))),
+                  "selected code follows text effects, inline formula accepts underline only");
           }
         press();
         check(!active(doc->find("目标").charFormat()) && !action->isChecked() &&

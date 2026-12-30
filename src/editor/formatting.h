@@ -345,23 +345,35 @@ public:
     const QColor color(preferences().value(highlight ? "highlightColor" : "fontColor").toString());
     return color.isValid() ? color : QColor(highlight ? Qt::yellow : Qt::red);
   }
-  // Only the endpoints can cut through an inline code unit. A formula
-  // already occupies one document position, even next to an identical one.
-  QTextCursor decorationRange() const {
+  using Effect = Markdown::Effect;
+  // Expand the two cut units, preserving the direction and rectangular
+  // table selection. Interior units are already wholly inside the range.
+  QTextCursor decorationRange(Effect effect) const {
     auto c = page->textCursor();
-    if (c.hasComplexSelection() || (!c.hasSelection() && !page->currentCharFormat().fontFixedPitch()))
-      return c;
-    int a = c.selectionStart(), z = c.selectionEnd();
-    const auto expand = [&](const QTextBlock &block) {
+    if (effect == Effect::Family || c.hasComplexSelection()) return c;
+    const int left = c.selectionStart(), right = c.selectionEnd();
+    const bool inside = !c.hasSelection() && page->currentCharFormat().fontFixedPitch();
+    int a = left, z = right;
+    const auto expand = [&](QTextBlock block) {
+      if (Markdown::sourceLine(block)) return;
+      if (Markdown::code(block)) {
+        if (!Markdown::acceptsEffect({},true,effect)) return;
+        auto tail = block;
+        while (Markdown::sameCodeBlock(block,block.previous())) block = block.previous();
+        while (Markdown::sameCodeBlock(tail,tail.next())) tail = tail.next();
+        a = qMin(a,block.position());
+        z = qMax(z,tail.position()+tail.length()-1);
+        return;
+      }
+      if (left == right && !inside) return;
       for (const auto &[start, end] : inlineCodeRanges(block)) {
-        if (c.hasSelection() ? (start >= z || end <= a) : (start > a || end < a))
-          continue;
-        a = qMin(a, start);
-        z = qMax(z, end);
+        if (!EffectKernel::touchesCode(start,end,left,right,inside)) continue;
+        a = qMin(a,start);
+        z = qMax(z,end);
       }
     };
-    const auto first = c.document()->findBlock(a);
-    const auto last = c.document()->findBlock(z);
+    const auto first = c.document()->findBlock(left);
+    const auto last = c.document()->findBlock(qMax(left,right-1));
     expand(first);
     if (last != first) expand(last);
     if (a != c.selectionStart() || z != c.selectionEnd()) {
@@ -374,7 +386,7 @@ public:
   void applyColor(bool highlight, const QColor &color, bool toggle = false) {
     if (page->isReadOnly())
       return;
-    const auto c = highlight ? decorationRange() : page->textCursor();
+    const auto c = decorationRange(Effect::Ink);
     const int property = highlight ? QTextFormat::BackgroundBrush : QTextFormat::ForegroundBrush;
     auto matches = [&](const QTextCharFormat &f) {
       const auto brush = f.brushProperty(property);
@@ -386,16 +398,15 @@ public:
       remove = brush.style() != Qt::NoBrush && brush.color().alpha() > 0;
     } else if (toggle) {
       selectedTextRuns(c, [&](int, int, const QTextCharFormat &f) {
-        if ((highlight || (!f.isAnchor() && !f.fontFixedPitch())) && !matches(f)) remove = false;
-      }, true);
+        if ((highlight || !f.isAnchor() || f.fontFixedPitch()) && !matches(f)) remove = false;
+      }, Effect::Ink);
     }
     changeRange(c, [&](QTextCharFormat &f) {
-      if (!highlight && f.fontFixedPitch()) return;
       if (remove || !color.isValid())
         f.clearProperty(property);
       else
         f.setProperty(property, QBrush(color));
-    }, true);
+    }, Effect::Ink);
   }
 
   // Select the table first; a second Select All extends to the document.
@@ -548,14 +559,15 @@ public:
     }
     return f.objectType() == QTextFormat::NoObject ? f : resumeProse(page->textCursor(), f);
   }
-  void changeText(std::function<void(QTextCharFormat &)> update, bool includeInline = false) {
-    changeRange(includeInline ? decorationRange() : page->textCursor(), update, includeInline);
+  void changeText(std::function<void(QTextCharFormat &)> update, Effect effect = Effect::Family) {
+    changeRange(decorationRange(effect), update, effect);
   }
-  void changeRange(const QTextCursor &c, const std::function<void(QTextCharFormat &)> &update, bool includeInline) {
-    if (c.hasSelection())
-      return changeSelectionIn(c, update, includeInline);
+  void changeRange(const QTextCursor &c, const std::function<void(QTextCharFormat &)> &update, Effect effect) {
+    if (page->isReadOnly()) return;
+    if (c.hasSelection() || Markdown::code(c.block()))
+      return changeSelectionIn(c, update, effect);
     auto f = textInputFormat(page);
-    if (page->isReadOnly() || Markdown::code(c.block()) || !Markdown::supportsScriptFont(f))
+    if (Markdown::sourceLine(c.block()) || !Markdown::supportsScriptFont(f))
       return;
     const auto before = f;
     update(f);
@@ -565,32 +577,40 @@ public:
   // Both button state and edits must inspect exactly the same characters.
   // The active end can be outside the selection or on a protected object.
   template<class Visit>
-  static void selectedTextRuns(const QTextCursor &c, Visit visit, bool includeInline = false) {
-    selectedFragments(c, [&](int from, int to, const QTextFragment &frag) {
+  static void selectedTextRuns(const QTextCursor &c, Visit visit, Effect effect = Effect::Family) {
+    selectedFragments(c, [&](int from, int to, const QTextFragment &frag, bool) {
       visit(from, to, frag.charFormat());
-    }, includeInline);
+    }, effect, [](const QTextBlock &) {});
   }
 private:
-  template<class Visit>
-  static void selectedFragments(const QTextCursor &c, Visit visit, bool includeInline) {
-    if (!c.hasSelection())
-      return;
+  template<class Visit, class Marker>
+  static void selectedFragments(const QTextCursor &c, Visit visit, Effect effect, Marker marker) {
+    const bool fences = Markdown::acceptsEffect({},true,effect);
     Logical::Selection(c).visit([&](const QTextBlock &b, Logical::BlockSlice slice) {
-      if (slice.text.empty() || Markdown::code(b))
-        return;
+      if (Markdown::sourceLine(b)) return;
+      const bool fence = Markdown::code(b);
+      if (fence && !fences) return;
+      if (fence) marker(b);
+      if (slice.text.empty()) return;
       const auto [start, end] = slice.text;
       for (auto i = b.begin(); !i.atEnd(); ++i) {
         auto frag = i.fragment();
         auto f = frag.charFormat();
-        if (!Markdown::supportsScriptFont(f) && !(includeInline && Markdown::inlineObject(f)))
+        if (!Markdown::acceptsEffect(f,fence,effect))
           continue;
         int from = qMax(start, frag.position()),
             to = qMin(end, frag.position() + frag.length());
         if (from >= to)
           continue;
-        visit(from, to, frag);
+        visit(from, to, frag, fence);
       }
     });
+    // A trailing empty row has a marker but no character interval.
+    if (!fences || c.hasComplexSelection()) return;
+    const auto tail = c.document()->findBlock(c.selectionEnd());
+    if (tail.length() == 1 && Markdown::code(tail) && !Markdown::sourceLine(tail) &&
+        (!c.hasSelection() || Markdown::sameCodeBlock(tail.previous(),tail)))
+      marker(tail);
   }
 public:
   // A physical family is valid only for the text it was resolved against.
@@ -646,23 +666,35 @@ public:
     });
   }
   void changeSelection(const std::function<void(QTextCharFormat &)> &update) {
-    changeSelectionIn(page->textCursor(), update, false);
+    changeSelectionIn(page->textCursor(), update, Effect::Family);
   }
 private:
-  void changeSelectionIn(const QTextCursor &c, const std::function<void(QTextCharFormat &)> &update, bool includeInline) {
-    if (!c.hasSelection() || page->isReadOnly())
-      return;
+  void changeSelectionIn(const QTextCursor &c, const std::function<void(QTextCharFormat &)> &update, Effect effect) {
+    if (page->isReadOnly()) return;
     QList<Markdown::FormatChange> runs;
+    QList<QPair<int,QTextCharFormat>> markers;
     const auto fonts = ScriptFonts::defaults(c.document()->defaultFont());
-    selectedFragments(c, [&](int from, int to, const QTextFragment &frag) {
-      const auto before = frag.charFormat();
+    const auto changed = [&](const QTextCharFormat &before, bool fence) {
       auto f = before;
       update(f);
-      preserveLink(before, f);
+      if (fence || (before.fontFixedPitch() && !before.isImageFormat()))
+        f = Markdown::codeEffects(before,f,fence);
+      if (!before.fontFixedPitch()) preserveLink(before, f);
+      else if (before.isAnchor() && !f.hasProperty(QTextFormat::ForegroundBrush))
+        f.setForeground(Markdown::paperPalette().link());
+      return f;
+    };
+    selectedFragments(c, [&](int from, int to, const QTextFragment &frag, bool fence) {
+      const auto before = frag.charFormat();
+      const auto f = changed(before,fence);
       if (f != before)
         appendTextFormats(runs, fonts, frag, from, to, f);
-    }, includeInline);
-    Markdown::applyFormats(c, runs);
+    }, effect, [&](const QTextBlock &b) {
+      const auto before = QTextCursor(b).blockCharFormat();
+      const auto f = changed(before,true);
+      if (f != before) markers.append({b.position(),f});
+    });
+    Markdown::applyFormats(c, runs, markers);
   }
 public:
   static QList<QPair<int, int>> inlineCodeRanges(const QTextBlock &block) {
@@ -740,48 +772,6 @@ public:
       }
     }
     return code;
-  }
-
-  void changeCodeFamily(const QString &name) {
-    const auto original = page->textCursor();
-    const auto resolved = name.isEmpty() ? codeFontFamily() : name;
-    auto *doc = page->document();
-    auto first = doc->findBlock(original.selectionStart());
-    auto last = doc->findBlock(qMax(original.selectionStart(), original.selectionEnd() - 1));
-    while (Markdown::sameCodeBlock(first, first.previous()))
-      first = first.previous();
-    while (Markdown::sameCodeBlock(last, last.next()))
-      last = last.next();
-    QTextCharFormat font;
-    font.setFontFamilies({resolved});
-    font.setFontFixedPitch(true);
-    font.setProperty(MonoMeta::Family, name);
-    QTextCursor edit(doc);
-    edit.beginEditBlock();
-    for (auto b = first; b.isValid() && b.position() <= last.position(); b = b.next()) {
-      if (Markdown::code(b)) {
-        edit.setPosition(b.position());
-        edit.mergeBlockCharFormat(font);
-        edit.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
-        if (edit.hasSelection())
-          edit.mergeCharFormat(font);
-        continue;
-      }
-      for (const auto &range : inlineCodeRanges(b)) {
-        if (original.hasSelection() ? (range.second <= original.selectionStart() ||
-                                       range.first >= original.selectionEnd())
-                                    : (range.first > original.position() ||
-                                       range.second < original.position()))
-          continue;
-        edit.setPosition(range.first);
-        edit.setPosition(range.second, QTextCursor::KeepAnchor);
-        edit.mergeCharFormat(font);
-      }
-    }
-    edit.endEditBlock();
-    Rendering::placeCursor(page, original);
-    if (!original.hasSelection())
-      page->mergeCurrentCharFormat(font);
   }
 
   bool cursorInFormula(const QTextCursor &cursor) const {
@@ -982,11 +972,8 @@ public:
     QList<QPair<QTextBlock, QPair<int, int>>> inlineSegments;
     auto addInlineSegments = [&](QTextBlock block) {
       for (const auto &range : inlineCodeRanges(block)) {
-        const bool touched =
-            hasSelection ? (range.second > selStart && range.first < selEnd)
-                         : ((selStart >= range.first && selStart < range.second) ||
-                            (selStart == range.second &&
-                             original.charFormat().fontFixedPitch()));
+        const bool touched = EffectKernel::touchesCode(range.first,range.second,selStart,selEnd,
+                                                        page->currentCharFormat().fontFixedPitch());
         if (touched)
           inlineSegments.append({block, range});
       }
@@ -1293,15 +1280,9 @@ public:
     };
     if (!defaultsOnly && codeOnly()) {
       QDialog dialog(page);
-      dialog.setWindowTitle("代码字体和字号");
+      dialog.setWindowTitle("代码字号");
       QFormLayout form(&dialog);
-      ChoiceBox family;
-      family.addItem("<默认>");
-      family.addItems(monospaceFamilies());
       const auto f = page->textCursor().charFormat();
-      family.setCurrentText(MonoMeta::family(f, "<默认>"));
-      const int initialFamily = family.currentIndex();
-      form.addRow("等宽字体", &family);
       QDoubleSpinBox points;
       points.setRange(5, 200);
       points.setValue(logicalSize(f));
@@ -1314,8 +1295,6 @@ public:
       if (dialog.exec() == QDialog::Accepted) {
         auto edit = page->textCursor();
         edit.beginEditBlock();
-        if (family.currentIndex() != initialFamily)
-          changeCodeFamily(family.currentIndex() ? family.currentText() : QString());
         if (reset->isChecked() || points.value() != initial)
           changeCodeFontSizes({}, reset->isChecked() ? 0 : points.value());
         edit.endEditBlock();

@@ -3,10 +3,11 @@
 Run from any directory. Requires Python, clang++ and Rocq Corelib 9.x.
 The supported subset is deliberately total and small: pure return
 expressions over bool and nonnegative sizes, with short-circuit control.
-Reject every cast except lvalue reads, and every unchecked subtraction.
+Reject casts except lvalue reads and paired boolean promotions in equality.
+Reject every unchecked subtraction.
 """
 import json
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import re
 from pathlib import Path
 import shutil
@@ -22,9 +23,12 @@ if __package__:
     from .draft import extract_draft
     from .delimiter import extract_delimiter
     from .entries import extract_entries
+    from .lvs import extract_wiring
     from .planned import extract_planned
     from .erasure import extract_erasure
     from .scopes import extract_scopes
+    from .fencedinput import extract_fence_writer
+    from .syntaxsource import extract_entities, extract_vocabulary
     from .mathscope import extract_math_scope
     from .containerscope import extract_container_scope
     from .inlinescope import extract_inline_scope
@@ -61,6 +65,7 @@ if __package__:
     from .clipboard import extract_clipboard
     from .viewport import extract_install
     from .frames import extract_frames
+    from .placement import extract_placement
     from .deferred import extract_deferred
     from .middle import extract_middle
     from .fences import extract_fence_program
@@ -75,9 +80,12 @@ else:
     from draft import extract_draft
     from delimiter import extract_delimiter
     from entries import extract_entries
+    from lvs import extract_wiring
     from planned import extract_planned
     from erasure import extract_erasure
     from scopes import extract_scopes
+    from fencedinput import extract_fence_writer
+    from syntaxsource import extract_entities, extract_vocabulary
     from mathscope import extract_math_scope
     from containerscope import extract_container_scope
     from inlinescope import extract_inline_scope
@@ -114,6 +122,7 @@ else:
     from clipboard import extract_clipboard
     from viewport import extract_install
     from frames import extract_frames
+    from placement import extract_placement
     from deferred import extract_deferred
     from middle import extract_middle
     from fences import extract_fence_program
@@ -154,7 +163,7 @@ def translate(node, variables, guards=()):
         return translate(children[0], variables, guards)
     if kind == "DeclRefExpr":
         decl = node["referencedDecl"]
-        require(decl["kind"]=="ParmVarDecl" and decl["id"] in variables, decl)
+        require(decl["kind"] in ("ParmVarDecl","EnumConstantDecl") and decl["id"] in variables, decl)
         return decl["name"]
     if kind == "CallExpr":
         callee,*args=children
@@ -171,6 +180,13 @@ def translate(node, variables, guards=()):
         return "(negb " + translate(children[0], variables, guards) + ")"
     require(kind == "BinaryOperator", node)
     op = node["opcode"]
+    # C++ promotes both bool operands to int before equality. This is
+    # injective on {false,true}. Do not generalize to other conversions.
+    if op=="==" and all(x.get("castKind")=="IntegralCast" and
+            x["type"]["qualType"]=="int" and len(x["inner"])==1 and
+            x["inner"][0]["type"]["qualType"]=="bool" for x in children):
+        a,b=(translate(x["inner"][0],variables,guards) for x in children)
+        return f"(if {a} then {b} else negb {b})"
     left = translate(children[0], variables, guards)
     right = translate(children[1], variables, guards + (conjuncts(children[0], variables, guards) if op == "&&" else ()))
     if op == "-":
@@ -192,6 +208,7 @@ def translate_header(path, namespace):
     ns, = [n for n in ast["inner"] if n.get("name") == namespace]
     declarations = []
     translated = set()
+    result_types = {"bool":"bool", "Size":"nat"}
     for f in ns["inner"]:
         if f["kind"] == "StaticAssertDecl":
             # Evaluated by the same clang -fsyntax-only invocation.
@@ -199,8 +216,17 @@ def translate_header(path, namespace):
         if f["kind"] == "TypeAliasDecl":
             require(f["name"] == "Size" and f["type"]["qualType"] == "unsigned long long", f)
             continue
-        require(f["kind"] == "FunctionDecl" and f["constexpr"] and
-                f["type"]["qualType"].startswith(("bool (", "Size (")), f)
+        if f["kind"] == "EnumDecl":
+            # Only distinct constructors with no assigned values or aliases.
+            cases=f["inner"]
+            require(f.get("scopedEnumTag")=="class" and cases and
+                    all(k["kind"]=="EnumConstantDecl" and not k.get("inner") for k in cases), f)
+            declarations.append("Inductive "+f["name"]+" := "+" | ".join(k["name"] for k in cases)+".")
+            translated.update(k["id"] for k in cases)
+            result_types[f["name"]]=f["name"]
+            continue
+        result_name=f["type"]["qualType"].partition(" (")[0]
+        require(f["kind"] == "FunctionDecl" and f["constexpr"] and result_name in result_types, f)
         *args, block = f["inner"]
         ret, = block["inner"]
         require(block["kind"] == "CompoundStmt" and ret["kind"] == "ReturnStmt", block)
@@ -209,7 +235,7 @@ def translate_header(path, namespace):
         translated.add(f["id"])
         params = " ".join("({} : {})".format(
             a["name"], {"Size": "nat", "bool": "bool"}[a["type"]["qualType"]]) for a in args)
-        result = "bool" if f["type"]["qualType"].startswith("bool (") else "nat"
+        result = result_types[result_name]
         declarations.append(f'Definition {f["name"]} {params} : {result} := {body}.')
     return "\n".join(declarations) + "\n"
 
@@ -235,19 +261,47 @@ def extract():
             translate_header(KERNEL.with_name("renderkernel.h"), "RenderKernel") + layers())
 
 
+def check_isolation(out):
+    """Examine reachable executable terms, not the text of the theorem."""
+    shutil.copyfile(ROOT/"formal/compare/Independence.v",out/"Independence.v")
+    subprocess.run(["rocq","compile","-q","Independence.v"],cwd=out,check=True)
+    forbidden={"send","intent","expectPayload","reopen","referenceRows","coldInk","requireAll"}
+    for name in ("live_only","rows_only"):
+        interface=(out/(name+".mli")).read_text()
+        names=set(re.findall(r"^val (\w+)\s*:",interface,re.M))
+        required={"windowRows","spliceRows","localWrite","imeRows"}
+        if name=="live_only":
+            required.update({"changeRoot","performAll","receive","repaint","openFile"})
+        else:
+            forbidden.update({"changeRoot","encode","blockString"})
+        require(required<=names, ("missing live projection",required-names))
+        require(not names & forbidden, ("reference dependency",names & forbidden))
+    print("Live program and row projection have no dependency on the reference answers.",flush=True)
+
+
 def main():
+    import argparse
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compare",action="store_true",
+                        help="after checking, compare the extracted parser with GuidanceReader")
+    options=parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="guidance-rocq-") as folder:
         out = Path(folder)
         # The same class definition supplies both the edit and external
         # refresh paths. Parse each header in a fresh compiler invocation.
         edit = declaration("SourceEdit::Edit", complete=True)
         generators = {
+            "FenceWriter": extract_fence_writer,
             "NativeEntries": extract_entries,
             "Clipboard": extract_clipboard,
+            "RenderPolicy": lambda: translate_header(KERNEL.with_name("renderpolicy.h"), "RenderPolicy"),
+            "EffectProgram": lambda: translate_header(KERNEL.with_name("effectkernel.h"), "EffectKernel"),
             "PasteProgram": lambda: translate_header(KERNEL.with_name("clipboardkernel.h"), "ClipboardKernel"),
             "MarkupProgram": lambda: translate_header(KERNEL.with_name("markupkernel.h"), "MarkupKernel"),
             "ScopeProgram": lambda: translate_header(KERNEL.with_name("scopekernel.h"), "ScopeKernel"),
             "ScopeNative": extract_scopes,
+            "NativeSyntax": extract_vocabulary,
+            "NativeEntities": extract_entities,
             "GridCommandProgram": extract_grid_command,
             "FieldProgram": lambda: extract_field(translate_header),
             "TableFrameProgram": extract_table_frame,
@@ -280,6 +334,7 @@ def main():
             "ClockProgram": lambda: extract_clock(edit),
             "Kernel": lambda: extract() + extract_install(),
             "FrameProgram": extract_frames,
+            "PlacementProgram": extract_placement,
             "DeferredProgram": extract_deferred,
             "MiddleProgram": extract_middle,
             "FenceProgram": extract_fence_program,
@@ -310,12 +365,24 @@ def main():
         }
         with ThreadPoolExecutor(max_workers=3) as jobs:
             results = {name: jobs.submit(make) for name, make in generators.items()}
-            for name, result in results.items():
-                (out / (name + ".v")).write_text(result.result())
+            # Both views use the same stamped Clang inventory. Do not race
+            # two scans or read an old inventory during generation.
+            def wires():
+                results["NativeEntries"].result()
+                return extract_wiring()
+            results["WriteNative"] = jobs.submit(wires)
+            pending = {result:name for name,result in results.items()}
+            try:
+                for result in as_completed(pending):
+                    (out / (pending[result] + ".v")).write_text(result.result())
+            except BaseException:
+                for future in pending:
+                    future.cancel()
+                raise
         # Include every checked-in proof. Keeping a second list of names
         # lets a new obligation look verified even if it was never built.
         for proof in sorted((ROOT / "formal").glob("*.v")):
-            require(proof.stem not in generators, f"module shadowed: {proof.name}")
+            require(proof.stem not in results, f"module shadowed: {proof.name}")
             shutil.copyfile(proof, out / proof.name)
         sources = sorted(p.name for p in out.glob("*.v"))
         ordered = subprocess.check_output(["rocq", "dep", "-sort", *sources],
@@ -324,8 +391,15 @@ def main():
         files = [Path(f).stem for f in ordered]
         for name in files:
             subprocess.run(["rocq", "compile", "-q", name + ".v"], cwd=out, check=True)
+        check_isolation(out)
         subprocess.run(["rocq", "check", "-silent", *reversed(files)], cwd=out, check=True)
-        print(f"Verified {len(files)} Rocq modules including {len(generators)} generated from C++.")
+        print(f"Verified {len(files)} Rocq modules including {len(results)} generated from C++.",flush=True)
+        if options.compare:
+            if __package__:
+                from .compare_readers import verify
+            else:
+                from compare_readers import verify
+            verify(out)
 
 
 if __name__ == "__main__":

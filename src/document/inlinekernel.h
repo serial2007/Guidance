@@ -13,6 +13,26 @@ constexpr bool inRow(Size first, Size stop, Size point) {
 constexpr bool punctuation(Size symbol) {
   return symbol == 42ULL || symbol == 95ULL || symbol == 126ULL;
 }
+// Only the first unclaimed unit is classified. A region already owned
+// by a fence, cell, formula, link target or code span is never rescanned.
+enum class Lead {
+  LineStart, HtmlStart, CodeStart, ImageStart, LabelStart, DestinationStart,
+  MathStart, EscapeStart, EmphasisStart, FieldEdge, PlainUnit
+};
+constexpr Lead leading(Size symbol, Size following, bool formula) {
+  return symbol==10ULL ? Lead::LineStart :
+         symbol==60ULL ? Lead::HtmlStart :
+         symbol==96ULL ? Lead::CodeStart :
+         symbol==33ULL && following==91ULL ? Lead::ImageStart :
+         symbol==91ULL ? Lead::LabelStart :
+         symbol==93ULL && following==40ULL ? Lead::DestinationStart :
+         formula ? Lead::MathStart :
+         symbol==92ULL ? Lead::EscapeStart :
+         punctuation(symbol) ? Lead::EmphasisStart :
+         symbol==124ULL ? Lead::FieldEdge : Lead::PlainUnit;
+}
+static_assert(leading(92,91,true)==Lead::MathStart && leading(92,124,false)==Lead::EscapeStart &&
+              leading(96,36,false)==Lead::CodeStart && leading(124,36,false)==Lead::FieldEdge);
 constexpr bool unfinished(Size symbol, Size width, Size underscores, bool left, bool right) {
   return !(symbol == 126ULL && width == 1ULL) &&
          !(symbol == 95ULL && width < underscores) &&

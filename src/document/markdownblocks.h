@@ -211,8 +211,10 @@ public:
       auto start = prefix(b, depth);
       codePrefix = b.textList() ? quoted(depth) + QString(columns.last(), ' ') : start;
       fence = delimiter(b);
-      result += start + fence + RawCode::languageToken(format.stringProperty(QTextFormat::BlockCodeLanguage)) +
-                u'\n' + codePrefix + inlineText;
+      const auto css = fenceCss(b);
+      const auto label = format.stringProperty(QTextFormat::BlockCodeLanguage);
+      result += start + fence + FenceStyle::write(RawCode::languageToken(label),css);
+      result += u'\n' + codePrefix + inlineText;
       return;
     }
     const bool rule = kind == Kind::Rule;

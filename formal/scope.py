@@ -13,6 +13,10 @@ import shlex
 import subprocess
 
 from clang import cindex as cx
+if __package__:
+    from . import circuit
+else:
+    import circuit
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,6 +29,7 @@ KERNELS = {'editkernel.h', 'renderkernel.h', 'typingkernel.h', 'markupkernel.h',
 def source_stamp():
     digest = hashlib.sha256()
     digest.update(Path(__file__).read_bytes())
+    digest.update(Path(circuit.__file__).read_bytes())
     digest.update((ROOT/"CMakeLists.txt").read_bytes())
     for path in sorted(SOURCE.rglob("*")):
         if path.is_file() and path.suffix in {".h",".hpp",".inl",".inc",".cpp",".cc",".c"}:
@@ -137,6 +142,9 @@ def inventory():
             name = identifier(f)
             records[loc] = {'name': name, **signature(f), **calls_in(f, name, f.get_usr()),
                             'kernel': Path(f.location.file.name).name in KERNELS}
+            if not name.startswith("SourceEdit::Edit::") and any(
+                    circuit.port_name(t) for _,t in records[loc]["calls"]):
+                records[loc]["wires"]=circuit.connections(f,identifier)
         print(path.name, len(records), flush=True)
     return records
 

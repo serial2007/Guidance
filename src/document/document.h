@@ -59,6 +59,7 @@ inline QString write(QTextDocument *doc) {
       // A literal Markdown row borrows the code grid, never a code
       // delimiter or an inline-code run. Retain this in the view cache.
       meta["sourceLine"] = true;
+      if (Markdown::literalTableRow(b)) meta["literalTableRow"] = true;
     } else if (Markdown::code(b)) {
       meta["fence"] = f.stringProperty(QTextFormat::BlockCodeFence);
       if (!Markdown::sameCodeBlock(b.previous(), b)) meta["fenceStart"] = true;
@@ -493,6 +494,8 @@ inline bool read(QTextDocument *doc, const QString &html) {
     const auto fence = meta["fence"].toString();
     if (meta["sourceLine"].toBool()) {
       f.setProperty(BlockMeta::SourceLine, true);
+      if (meta["literalTableRow"].toBool() && c.currentTable())
+        f.setProperty(BlockMeta::LiteralTableRow,true);
       f.setProperty(QTextFormat::BlockCodeLanguage, QStringLiteral("markdown"));
     } else if (Markdown::fenceMarker(fence)) {
       // Qt's HTML reader inherits the preceding list's indentation on <pre>.

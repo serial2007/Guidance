@@ -125,9 +125,24 @@ def verify_helpers(h):
         expect(test,("&&",("<","i","last"),at))
         fields,end=scan["inner"][:2]
         expect(init(fields,name),("row",nextRow,("construct","int",("header.size",))))
-        stop(end,("!",("fieldCount",("header.size",),(name+".size",),("trailingEmptyCell",nextRow))))
+        mismatch=("!",("fieldCount",("header.size",),(name+".size",),("trailingEmptyCell",nextRow)))
+        if name=="fields":
+            # After literal protection, the reader must see full-width rows.
+            stop(end,mismatch)
+        else:
+            expect(end["inner"][0],mismatch)
+            reject,hold,reserve,advance=end["inner"][1]["inner"]
+            trimmed=((("tablePayload",nextRow),"trimmed"),)
+            stop(reject,("!",("repairRow",("cells.size",),((trimmed,"startsWith"),"124"))))
+            expect(hold,("literalRows.insert",("++","i")))
+            expect(reserve,("rows.append",("construct","QStringList",("header.size",))))
+            checked(advance["kind"]=="ContinueStmt","retain the active header")
     formatLoop=body[-1]["inner"][-1]["inner"][1]
-    original,cut,write=formatLoop["inner"][-1]["inner"]
+    original,retain,cut,write=formatLoop["inner"][-1]["inner"]
+    expect(retain["inner"][0],("literalRows.contains",("+","firstRow","r")))
+    keep,skip=retain["inner"][1]["inner"]
+    expect(keep,("operator<<","output","original"))
+    checked(skip["kind"]=="ContinueStmt","no formatting of damaged rows")
     expect(init(original,"original"),("lines.at",("+","firstRow","r")))
     expect(init(cut,"column"),("-",((((("tablePayload","original"),"trimmed"),),"data"),),
                                ("original.constData",)))

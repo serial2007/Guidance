@@ -314,7 +314,10 @@ public:
   int fenceIndent() const { return openingIndent; }
 };
 // Coordinates in the original Markdown, before inserting parser markers.
-struct TableRows { int first, rows, columns; };
+struct TableRows {
+  int first, rows, columns;
+  QSet<int> literalRows; // physical line numbers, including the full original spelling
+};
 QList<TableRows> tableRows(const QString &text);
 QStringView tablePayload(QStringView line);
 struct BlockSources {
@@ -429,7 +432,7 @@ inline constexpr QStringView tableContinuation = u"<!--guidance-table-continues-
 using Columns = QList<TableLayout>;
 // Already serialized fields, one per column. The first row is the header.
 QString formatTable(const QList<QStringList> &rows, const QString &alignment,
-                    const QString &indent = {});
+                    const QString &indent = {}, const QHash<int,QString> &literal = {});
 QString format(const QString &text, bool formulas = false,
                const Columns &alignments = {}, int first = 0, int last = -1);
 QString prepareTables(const QString &text, const QString &marker, const QString &lineBreak = {},

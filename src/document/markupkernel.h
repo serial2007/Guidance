@@ -25,6 +25,15 @@ constexpr Size reserved(bool start, bool tableBefore, bool tableAfter) {
 constexpr Size additional(Size blank, Size structural) {
   return structural <= blank ? blank - structural : 0ULL;
 }
+// A frame exit owns one physical break before its continuation marker.
+// A normal block reuses the left separators in order. Never move the
+// insertion site past the right edge of the original gap.
+constexpr Size gapPrefix(bool frame, Size left, Size available) {
+  return frame ? (available == 0ULL ? 0ULL : 1ULL) :
+                 (left <= available ? left : available);
+}
+static_assert(gapPrefix(true,2,3)==1 && gapPrefix(true,2,0)==0 &&
+              gapPrefix(false,3,2)==2 && gapPrefix(false,2,4)==2);
 // A structural insertion into the final empty paragraph has no
 // text leaf. Its original and current boundaries must still agree.
 constexpr bool emptyOwner(bool eligible, Size basis, Size origin, Size start, Size removed) {

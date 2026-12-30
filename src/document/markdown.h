@@ -1,5 +1,6 @@
 #pragma once
 #include "document/renderkernel.h"
+#include "document/effectkernel.h"
 #include "document/scopekernel.h"
 #include "document/repairfield.h"
 #include "editor/monometrics.h"
@@ -169,6 +170,7 @@ inline void readColors(QTextCharFormat &format, const QJsonArray &run, int offse
 
 namespace BlockMeta {
 // A literal source row has no fence and grants no rich editing rights.
+constexpr int LiteralTableRow = QTextFormat::UserProperty + 810;
 constexpr int SourceLine = QTextFormat::UserProperty + 784;
 // Local to the document model. Inserting another row copies its owner's
 // property. A separate opener always starts a different range, even when
@@ -570,6 +572,8 @@ namespace Markdown {
 inline double authoredPointSize(const QTextCharFormat &f) {
   if (f.boolProperty(FontMeta::AutoSize))
     return 0;
+  if (f.fontFixedPitch() && f.hasProperty(MonoMeta::BasePointSize))
+    return f.doubleProperty(MonoMeta::BasePointSize);
   return FormulaMeta::isFormula(f) ? f.doubleProperty(FormulaMeta::FontSize) : ZoomMeta::basePointSize(f);
 }
 inline void appendPointSize(QStringList &css, const QTextCharFormat &f) {
@@ -587,19 +591,82 @@ inline QString styleSpan(const QStringList &css, const QString &content) {
 }
 // Code and math keep their own font and geometry. Only copy authored
 // decorations from the wrapper or from the object being edited.
+// A link owns the destination even if its entire label is an inline
+// object. Replacing a parser placeholder must retain that outer owner.
+inline void inheritLink(QTextCharFormat &object,const QTextCharFormat &from) {
+  if (!from.isAnchor()) return;
+  object.setAnchor(true);
+  object.setAnchorHref(from.anchorHref());
+  object.setToolTip(from.toolTip());
+}
 inline QTextCharFormat inlineDecorations(const QTextCharFormat &from, bool display = false) {
   QTextCharFormat style;
+  inheritLink(style,from);
   if (from.foreground().style() != Qt::NoBrush) style.setForeground(from.foreground());
   if (from.background().style() != Qt::NoBrush) style.setBackground(from.background());
   if (!display && from.fontUnderline()) style.setFontUnderline(true);
   return style;
 }
-inline QStringList inlineCss(const QTextCharFormat &f) {
+// The unit owns its face, language, links and grid metrics. Formatting
+// commands and fence attributes may replace only authored effects.
+inline QTextCharFormat codeEffects(QTextCharFormat base, const QTextCharFormat &edited, bool fence) {
+  const auto copy = [&](int key) {
+    if (edited.hasProperty(key)) base.setProperty(key, edited.property(key));
+    else base.clearProperty(key);
+  };
+  for (const auto key : {QTextFormat::FontWeight,QTextFormat::FontItalic,QTextFormat::FontStrikeOut,
+                         QTextFormat::FontUnderline,QTextFormat::TextUnderlineStyle,QTextFormat::FontOverline,
+                         QTextFormat::TextVerticalAlignment})
+    copy(key);
+  if (EffectKernel::acceptsCode(false,fence,false,true)) {
+    copy(QTextFormat::BackgroundBrush);
+    copy(QTextFormat::ForegroundBrush);
+  }
+  return base;
+}
+inline const QPalette &paperPalette();
+inline QStringList inlineCss(const QTextCharFormat &f, bool fence = false) {
   QStringList css;
-  if (FormulaMeta::isFormula(f) || !f.fontFixedPitch()) appendPointSize(css, f);
-  if (f.fontUnderline()) css << "text-decoration:underline";
-  appendColors(css, f, !f.fontFixedPitch());
+  appendPointSize(css, f);
+  if (fence && f.fontWeight() >= QFont::Bold) css << "font-weight:700";
+  if (fence && f.fontItalic()) css << "font-style:italic";
+  QStringList lines;
+  if (f.fontUnderline()) lines << "underline";
+  if (f.fontOverline()) lines << "overline";
+  if (fence && f.fontStrikeOut()) lines << "line-through";
+  if (!lines.isEmpty()) css << "text-decoration:" + lines.join(' ');
+  if (f.verticalAlignment() == QTextCharFormat::AlignSuperScript) css << "vertical-align:super";
+  if (f.verticalAlignment() == QTextCharFormat::AlignSubScript) css << "vertical-align:sub";
+  if (!fence) appendColors(css, f, !f.isAnchor() || FormulaMeta::isFormula(f) ||
+                                  (f.fontFixedPitch() && f.foreground() != paperPalette().link()));
   return css;
+}
+// An optional final attribute belongs to the opening fence only. The
+// language and pre-existing info fields do not participate in the edit.
+struct FenceStyle {
+  static QRegularExpressionMatch find(const QString &info) {
+    static const QRegularExpression style(R"css(([ \t])\{style="([^"]*)"\}(?=[ \t]*$))css");
+    return style.match(info);
+  }
+  static QString field(const QString &css) {
+    return css.isEmpty() ? QString() : " {style=\"" + css + "\"}";
+  }
+  static QString write(QString info, const QString &css) {
+    const auto match = find(info);
+    if (match.hasMatch()) {
+      if (!css.isEmpty()) return info.replace(match.capturedStart(2),match.capturedLength(2),css);
+      info.remove(match.capturedStart(),match.capturedLength());
+      const auto blank = RawCode::languageToken(u" ");
+      if (info.trimmed() == blank) info.remove(info.indexOf(blank),blank.size());
+    } else if (!css.isEmpty()) {
+      if (info.trimmed().isEmpty()) info += RawCode::languageToken(u" ");
+      info += field(css);
+    }
+    return info;
+  }
+};
+inline QString fenceCss(const QTextBlock &block) {
+  return inlineCss(QTextCursor(block).blockCharFormat(), true).join(';');
 }
 inline QString headingTitle(const QTextBlock &block) {
   QString title;
@@ -767,6 +834,9 @@ inline bool code(const QTextBlock &b) {
   return f.hasProperty(QTextFormat::BlockCodeFence) &&
          fenceMarker(f.stringProperty(QTextFormat::BlockCodeFence));
 }
+inline bool literalTableRow(const QTextBlock &b) {
+  return b.isValid() && b.blockFormat().boolProperty(BlockMeta::LiteralTableRow);
+}
 inline bool sourceLine(const QTextBlock &b) {
   return b.isValid() && b.blockFormat().boolProperty(BlockMeta::SourceLine);
 }
@@ -899,6 +969,15 @@ inline bool supportsScriptFont(const QTextCharFormat &f) {
 }
 inline bool inlineObject(const QTextCharFormat &f) {
   return (f.fontFixedPitch() && !f.isImageFormat()) || FormulaMeta::isFormula(f);
+}
+enum class Effect { Family, Emphasis, Underline, Ink, Clear };
+inline bool acceptsEffect(const QTextCharFormat &f, bool fence, Effect effect) {
+  if (fence || (f.fontFixedPitch() && !f.isImageFormat()))
+    return EffectKernel::acceptsCode(false,fence,effect == Effect::Family,effect == Effect::Ink);
+  if (FormulaMeta::isFormula(f))
+    return effect == Effect::Ink || effect == Effect::Clear ||
+           (effect == Effect::Underline && !f.boolProperty(FormulaMeta::Display));
+  return supportsScriptFont(f);
 }
 inline bool special(const QTextCharFormat &f) {
   return f.isAnchor() || !supportsScriptFont(f);
@@ -1404,10 +1483,10 @@ inline QString cjkInlineBoundaries(const QString &source) {
 struct InlineSpan;
 class SourceLines {
   QString marker;
-  struct Row { QString text; bool before, after; };
+  struct Row { QString text; bool before, after; int rowColumns; };
   QList<Row> rows;
 public:
-  struct Range { int first, end; bool cell = false; };
+  struct Range { int first, end; bool cell = false; int rowColumns = 0; };
 
 private:
   // One physical row or one paragraph within a field. All recognizers
@@ -1418,6 +1497,7 @@ private:
     qsizetype through = 0;
     int columns = 0;
   };
+  static QList<Range> damaged(const QString &source,QString *syntax,QList<int> *tagBreaks);
   static QString shieldBlocks(QString &input, QVector<Unit> &lines);
   static QList<Range> resolve(QVector<Unit> &lines, const QList<InlineSpan> &spans);
 
@@ -1429,7 +1509,9 @@ public:
     if (hardBreak) result.setProperty(BlockMeta::HardBreak, true);
     return result;
   }
-  static QList<Range> damaged(const QString &source, QString *syntax=nullptr);
+  static QList<Range> damaged(const QString &source, QString *syntax=nullptr) {
+    return damaged(source,syntax,nullptr);
+  }
   void protect(QString &source, QString *syntax=nullptr);
   void restore(QTextDocument *doc) const;
 };
@@ -1552,6 +1634,7 @@ struct EmphasisRun {
   enum { Bold = 1, Italic = 2, Strike = 4 };
   int style;
   QString text;
+  bool quoted = false;
 };
 inline QString nestedEmphasis(const QList<EmphasisRun> &runs, int first, int stop, int outer = 0) {
   QString result;
@@ -1564,9 +1647,16 @@ inline QString nestedEmphasis(const QList<EmphasisRun> &runs, int first, int sto
         ++last;
       part = wrapEmphasis(nestedEmphasis(runs, first, last, EmphasisRun::Strike), false, false, true);
     } else {
-      part = runs[first].text;
-      part.replace('\\', "\\\\").replace('*', "\\*").replace('~', "\\~")
-          .replace('_', "\\_").replace('`', "\\`").replace('|', "\\|").replace('$', "\\$");
+      // Backticks already quote their payload. Surrounding text still
+      // needs escaping, but the outer emphasis owns both as one run.
+      while (last < stop && (runs[last].style & ~outer)==style) ++last;
+      for (int i=first;i<last;++i) {
+        auto payload=runs[i].text;
+        if (!runs[i].quoted)
+          payload.replace('\\', "\\\\").replace('*', "\\*").replace('~', "\\~")
+              .replace('_', "\\_").replace('`', "\\`").replace('|', "\\|").replace('$', "\\$");
+        part += payload;
+      }
       part = wrapEmphasis(part, style & EmphasisRun::Bold, style & EmphasisRun::Italic, false);
     }
     // Crossing ranges need separate closing and opening markers. A
@@ -1591,13 +1681,16 @@ inline QString codeCellSource(const QTextTableCell &cell) {
     lines << line.text();
     if (line == last) break;
   }
-  const auto lang = RawCode::languageToken(b.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage));
+  auto lang = RawCode::languageToken(b.blockFormat().stringProperty(QTextFormat::BlockCodeLanguage));
+  const auto css = fenceCss(b);
+  if (!css.isEmpty()) lang += "\" style=\"" + css;
   QString body = lines.join('\n').toHtmlEscaped();
   body.replace("\n", "&#10;").replace("|", "&#124;").replace("$", "&#36;")
       .replace("`", "&#96;").replace("\\", "&#92;");
   return "<pre><code class=\"language-" + lang + "\">" + body + "</code></pre>";
 }
 
+QString quoteCode(const QString &literal);
 // Serialize logical structure directly. Physical font runs never own
 // indentation, separators or wrapping in the source.
 QString writeBlocks(QTextBlock first, QTextBlock last, bool pure, bool inCell = false);

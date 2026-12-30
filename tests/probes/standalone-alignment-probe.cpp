@@ -155,6 +155,72 @@ int run(int argc, char **argv) {
   editor->setPureMarkdownMode(false);
   checkImage(Qt::AlignRight);
   checkTable(Qt::AlignRight);
+  // A viewport can synthesize both an empty leading and an empty trailing
+  // paragraph. Neither is evidence about the placement of the owning grid.
+  {
+    const auto oldSize=w.size();
+    w.resize(1500,1540);
+    page->setSideLayout(0,45);
+    const int n=2*Rendering::maxRunRows+2;
+    const auto rows=grid+QString("\n| a | b |").repeated(n-2);
+    for (bool attached : {false,true}) {
+      const auto md=rows+(attached ? "\n<!--guidance-table-continues-->\n\nTail" : "\n\nTail")+
+                    "\n<!--guidance-tables:[[4,104,116]]-->\n";
+      editor->loadFile(md,{});
+      pump();
+      auto verify=[&](bool centered) {
+        auto *t=table();
+        if (t->rows()!=n || page->centerTable(t)!=centered)
+          qFatal("Table context rows %d, center %d expected %d, before %s, after %s, paragraph %d",
+                 t->rows(),int(page->centerTable(t)),int(centered),
+                 qPrintable(t->document()->findBlock(t->firstPosition()-1).text()),
+                 qPrintable(t->document()->findBlock(t->lastPosition()+1).text()),
+                 int(t->property("guidanceParagraphBefore").toBool()));
+        const auto first=page->cursorRect(t->cellAt(0,0).firstCursorPosition());
+        check(!first.isEmpty() && (centered ? first.x()>100 : first.x()<100),"first table origin");
+        for (int r=1;r<n;++r) {
+          const auto here=page->cursorRect(t->cellAt(r,0).firstCursorPosition());
+          check(!here.isEmpty() && here.x()==first.x(),"projected table changed horizontal origin");
+          const auto edge=page->cursorRect(t->cellAt(r,1).lastCursorPosition());
+          if (centered)
+            check(!edge.isEmpty() && qAbs(here.x()+edge.x()-page->viewport()->width())<=3,
+                  "whole grid must have equal outer margins");
+        }
+      };
+      verify(!attached);
+      check(editor->currentMarkdown()==md,"projection changed source");
+      if (!attached) {
+        page->setTextCursor(QTextCursor(page->document()));
+        QTest::keyClicks(page,"Lead");
+        pump();
+        verify(false);
+        // Check each individual user command. Only the final inverse
+        // removes the entire prefix and changes the placement decision.
+        for (int remaining=3;remaining>=0;--remaining) {
+          check(editor->stepHistory(false),"undo table neighbour");
+          pump();
+          check(page->document()->begin().text()==QStringLiteral("Lead").left(remaining),
+                "neighbour undo skipped an input");
+          verify(remaining==0);
+        }
+        page->setTextCursor(QTextCursor(page->document()));
+        QTest::keyClicks(page,"# ");
+        QInputMethodEvent title;
+        title.setCommitString("Heading");
+        QApplication::sendEvent(page,&title);
+        pump();
+        check(page->document()->begin().blockFormat().headingLevel()==1,"live structural boundary");
+        verify(true);
+        const auto saved=editor->currentMarkdown();
+        check(saved=="# Heading\n\n"+md,"heading write must retain the entire table and its layout record");
+        editor->loadFile(saved,{});
+        pump();
+        verify(true);
+      }
+    }
+    w.resize(oldSize);
+    pump();
+  }
   // A display object occupying a cell follows the column alignment, not
   // the independent-page default. Check both image edges against text.
   const auto cellMath = QStringLiteral("| Left | Right |\n|:---|---:|\n| $$a+b$$ | $$c+d$$ |");

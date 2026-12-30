@@ -43,9 +43,90 @@ def held_binding(steps):
     expect(second[-2],("=","x",("this.index.starts.at",("+",("+","grid.first","grid.rows"),"1"))))
 
 
+def literal_row(m):
+    test,dispatch,_=m["describeBodyInput"][14]["inner"][1]["inner"][2]["inner"]
+    expect(test,("literalTableRow","first"))
+    expect(unique(dispatch["inner"]),("operator=","writing",("this.writeLiteralRow",("operator*","gap"),("*","grid"),"cell")))
+    base,row,valid,start,stop,bounds,offset,result=m["writeLiteralRow"]
+    expect(init(base,"base"),"this.bodyBaseline.visible")
+    expect(init(row,"owner"),("this.bodyOwners.physicalRow",("base.original",("-",("grid.firstPosition",),"1")),"grid",("cell.row",)))
+    expect(valid["inner"][0],("||",("||",("!",("owner.operator bool",)),("!=",("cell.column",),"0")),
+                               ("!=",("cell.columnSpan",),("grid.columns",))))
+    expect(init(start,"begin"),("+",("base.original",("-",("cell.firstPosition",),"1")),"1"))
+    expect(init(stop,"end"),("base.original",("cell.lastPosition",)))
+    left,right=arrow("owner","first"),arrow("owner","last")
+    section=lambda s,a,z:((("construct","QStringView",s),"sliced"),a,("-",z,a))
+    expect(bounds["inner"][0],("||",("||",("||",("||",("<=","begin","0"),(">","begin","g.before")),
+        (">",("+","g.before","g.removed"),"end")),(">","end",("base.text.size",))),
+        ("operator!=",section("this.markdown",left,right),section("base.text","begin","end"))))
+    for check in (valid,bounds):
+        returned(check["inner"][1],("defaultValue","std::optional<Written>"))
+    expect(init(offset,"at"),("+",left,("-","g.before","begin")))
+    returned(result,("construct","Written",("fields","g.before","g.removed","g.length","at",
+        ("+","at","g.removed"),("captureUnits",("grid.document",),"g.start","g.length"),*("fieldDefault",)*4)))
+    cell,at,edge,frame,raw,end,guard,attach,local,read,check,frames,shape,install=m["restoreLiteralRow"]
+    expect(init(cell,"cell"),("grid.cellAt",("first.position",)))
+    expect(init(at,"at"),("-",("grid.firstPosition",),"1"))
+    expect(init(edge,"edge"),("this.bodyBaseline.visible.original","at"))
+    expect(init(frame,"frame"),("this.bodyOwners.frame","edge","grid"))
+    expect(init(raw,"raw"),("this.bodyOwners.physicalRow","edge","grid",("cell.row",)))
+    expect(init(end,"end"),("this.bodyOwners.frameEnd","edge","grid"))
+    a,z=arrow("raw","first"),arrow("raw","last")
+    checked(early(guard,None)==("||",("||",("||",("!",("frame.operator bool",)),("!",("raw.operator bool",))),
+       ("<","end",z)),("operator!=","first",((("cell.lastCursorPosition",),"block"),))),"the entire bound row")
+    expect(init(attach,"attachment"),(("attached","this.markdown",arrow("frame","start")),"first"))
+    expect(init(local,"local"),("operator+",("operator+",("this.markdown.mid","attachment",("-",a,"attachment")),
+            ("first.text",)),("this.markdown.mid",z,("-","end",z))))
+    expect(init(read,"parsed"),("this.readRepair","first","local",False))
+    checked(early(check,None)==("!",("parsed.operator bool",)),"no unparsed install")
+    expect(init(frames,"frames"),("tables",("parsed.get",)))
+    first=("frames.first",)
+    slot=((first,"cellAt"),("cell.row",),"0")
+    checked(early(shape,None)==("||",("||",("||",("!=",("frames.size",),"1"),
+          ("!=",((first,"rows"),),("grid.rows",))),("!=",((first,"columns"),),("grid.columns",))),
+          ("literalTableRow",((((slot,"firstCursorPosition"),),"block"),))),"repaired row in same grid")
+    expect(install,("this.installTableRows","first",((("grid.document",),"findBlock"),
+                   ("+",("grid.lastPosition",),"1")),"at","attachment","local","parsed"))
+
+
+def frame_grant(m):
+    # Check on the old runs, before publication. An estimate from the
+    # next visible character cannot own the first pipe or the stylesheet.
+    gate,limit=m["documentCursorMap"][-2]["inner"]
+    expect(gate,("&&",("this.bodyBasis.operator bool",),
+                ("sameSnapshot",(arrow("this.bodyBasis","text"),),"this.markdown")))
+    expect(limit,("this.bodyOwners.constrainFrameStarts","this.markdown","this.bodyBaseline.visible.runs","out"))
+    returned(m["documentCursorMap"][-1],"out")
+    skip,stops,loop=m["constrainFrameStarts"]
+    checked(early(skip,None)==("this.frames.isEmpty",),"only a bound frame has a structural boundary")
+    checked([(v["name"],expr(unique(v["inner"]))) for v in stops["inner"]]==
+            [("oldStop","0"),("newStop","0")],"two origins")
+    expect(loop["inner"][1]["inner"][0]["inner"][-1],"runs")
+    edge,check,old,new=loop["inner"][-1]["inner"]
+    expect(init(edge,"edge"),"run.original")
+    guard,scope=check["inner"]
+    expect(guard,("&&",("&&",("||",("!=","edge","oldStop"),("!=","run.start","newStop")),
+                               (">=","edge","0")),("<","edge",("map.sourceStart.size",))))
+    lookup,accept=scope["inner"]
+    expect(init(lookup,"ordinal"),("this.frames.value","edge",("-","1")))
+    expect(accept["inner"][0],(">=","ordinal","0"))
+    first,css,assign=accept["inner"][1]["inner"]
+    expect(init(first,"first"),("this.index.starts.at",(("this.index.tables.at","ordinal"),"first")))
+    expect(init(css,"limit"),(("attached","source","first"),"first"))
+    expect(assign,("=",("operator[]","map.sourceStart","edge"),("qMin",("map.sourceStart.at","edge"),"limit")))
+    expect(old,("=","oldStop",("+","edge","run.length")))
+    expect(new,("=","newStop",("+","run.start","run.length")))
+
+
 def grid_program(m):
+    frame_grant(m)
     held_binding(m["bind"])
     t=m["restoreTableRows"]
+    returned(t[-1],("this.installTableRows","first","last","at","attachment","local","parsed"))
+    install=m["installTableRows"]
+    expect(init(install[0],"doc"),("this.page.document",))
+    t=t[:-1]+install[1:]
+    literal_row(m)
     checked(len(t)==58,"table projection sequence")
     def var(n,name,value):
         expect(init(t[n],name),value)
@@ -142,6 +223,7 @@ def grid_program(m):
     expect(t[56],("this.updateContext",))
     returned(t[57],True)
     return f"""
+Definition frameLimit (estimate attachment:nat) := Nat.min estimate attachment.
 Definition gridJoin (hasFrame touch:bool) (raw before:nat) := {join}.
 Definition gridCandidate (s:Text) (header raw:nat) (live:Text) :=
   selected s header (raw-header) ++ live.

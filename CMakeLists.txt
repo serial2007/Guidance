@@ -178,6 +178,10 @@ endif()
 option(GUIDANCE_BUILD_TESTS "Build editor regression tests" OFF)
 if(GUIDANCE_BUILD_TESTS)
   enable_testing()
+  # A separate reader for the Rocq/native comparison. It links the same
+  # document objects and does not participate in constructing any proof.
+  add_executable(GuidanceReader EXCLUDE_FROM_ALL formal/native_reader.cpp)
+  target_link_libraries(GuidanceReader PRIVATE GuidanceSupport)
   find_package(Qt6 REQUIRED COMPONENTS Test)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   add_test(NAME cli COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli.py"

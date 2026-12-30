@@ -79,18 +79,25 @@ static_assert([] {
          LanguageField::read(u"\t").first == 1 && LanguageField::read(u"").end == 0;
 }());
 
+// The grammar owns a pair of delimiters even for an empty body. A
+// complete unit is constructed before a view or a source patch sees it.
+class FencedUnit final {
+public:
+  static QString encode(const QString &body, QStringView language, bool tilde) {
+    qint64 width = 3;
+    for (auto line : QStringView(body).tokenize(u'\n'))
+      width = FenceBoundary::read(line).enclosingWidth(tilde,width);
+    const QString edge(width, tilde ? u'~' : u'`');
+    return edge + languageToken(language) + u'\n' + body + u'\n' + edge;
+  }
+};
 inline QString fenced(const QString &input, const QString &language) {
   QString code = normalized(input);
   // The newline preceding the closer terminates the last source line.
   // Any earlier line feeds are empty lines within the code block.
   if (code.endsWith('\n'))
     code.chop(1);
-  qint64 width = 3;
-  for (const auto line : QStringView(code).tokenize(u'\n'))
-    width = FenceBoundary::read(line).enclosingWidth(false,width);
-  const QString fence(width, QLatin1Char('`'));
-  return fence + languageToken(language) + QLatin1Char('\n') + code + QLatin1Char('\n') +
-         fence + QLatin1Char('\n');
+  return FencedUnit::encode(code,language,false) + u'\n';
 }
 
 } // namespace RawCode

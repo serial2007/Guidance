@@ -1,5 +1,6 @@
 #pragma once
 #include "editor/monometrics.h"
+#include "document/renderpolicy.h"
 #include "editor/justify.h"
 #include "editor/textdecoration.h"
 #include "editor/layouttrace.h"
@@ -122,6 +123,34 @@ struct TableGeometry {
   }
 };
 
+// A fragment has synthetic empty edges at each cut. Its owner is the only
+// authority for isolation. Cache the decision, never a writable table.
+struct TablePlacement {
+  int owner;
+  bool standalone;
+  static bool read(const QTextTable *table) {
+    const auto *doc=table->document();
+    const auto before=doc->findBlock(table->firstPosition()-1);
+    const auto after=doc->findBlock(table->lastPosition()+1);
+    return RenderPolicy::standaloneTable(table->property("guidanceParagraphBefore").toBool(),
+                                         Markdown::bodyLine(before),before.text().trimmed().isEmpty(),
+                                         Markdown::bodyLine(after),after.text().trimmed().isEmpty());
+  }
+  static TablePlacement project(const QTextTable *table,QTextTable *slice) {
+    const bool value=read(table);
+    slice->setProperty("guidanceStandaloneFrame",value);
+    return {table->objectIndex(),value};
+  }
+  static bool resolve(const QTextTable *table) {
+    const auto value=table->property("guidanceStandaloneFrame");
+    return value.isValid() ? value.toBool() : read(table);
+  }
+  bool current(const QTextDocument *source) const {
+    const auto *table=qobject_cast<const QTextTable *>(source->object(owner));
+    return RenderPolicy::reuseTable(table!=nullptr,standalone,table && read(table));
+  }
+};
+
 // Applied exclusively to a private, unlaid-out leaf. Zoom and gutters are
 // view state. The logical document keeps its original fonts and revision.
 struct FlowStyle {
@@ -143,6 +172,7 @@ struct FlowStyle {
   double basePoints = 0;
   std::function<quint64()> columnEpoch;
   bool fitImages = true, fitTables = true;
+  bool centerObjects = true, pureMarkdown = false;
 };
 
 // Qt can change font and paint-device metrics without a text revision.
@@ -192,6 +222,12 @@ class FlowLeaf final {
   qreal origin = 0, advance = 0;
   bool composing = false, readings = false, hasFormula = false;
   bool frames = false, canRewrap = false, tabs = false, hasCode = false;
+  QVector<TablePlacement> placements;
+  bool matchesTables(const QTextDocument *source) const {
+    for (const auto &placement : placements)
+      if (!placement.current(source)) return false;
+    return true;
+  }
   QTextBlock localBlock(int n) const {
     return paint.findBlockByNumber(n-range.first+prefix);
   }
@@ -237,7 +273,7 @@ class FlowLeaf final {
     auto *grid = QTextCursor(firstCell).currentTable();
     if (!grid || grid->rows() != to-from || grid->columns() != table->columns()) return false;
     grid->setFormat(table->format());
-    grid->setProperty("guidanceParagraphBefore", table->property("guidanceParagraphBefore"));
+    placements.append(TablePlacement::project(table,grid));
     out.setPosition(grid->lastPosition()+1);
     return out.blockNumber() == before+1+rowBlock(table,to)-rowBlock(table,from);
   }
@@ -734,7 +770,8 @@ class ViewportFlow final {
   const FlowLeaf *ensure(const FrameRequest &request, int i) {
     Q_ASSERT(&request.flow == this);
     if (auto leaf = cache.value(i)) {
-      if (!leaf->frames || !style.columnEpoch || leaf->columnsAtBuild == style.columnEpoch())
+      if (!leaf->frames || ((!style.columnEpoch || leaf->columnsAtBuild == style.columnEpoch()) &&
+                            leaf->matchesTables(source)))
         return leaf.get();
       cache.mark({i,i+1}, Dirty::Layout);
     }
@@ -864,7 +901,8 @@ public:
     restyle |= next.resolveSizes != style.resolveSizes || next.basePoints != style.basePoints ||
                next.factor != style.factor || next.side != style.side || next.top != style.top ||
                next.deviceRatio != style.deviceRatio || next.logicalDpi != style.logicalDpi ||
-               next.fitImages != style.fitImages || next.fitTables != style.fitTables;
+               next.fitImages != style.fitImages || next.fitTables != style.fitTables ||
+               next.centerObjects != style.centerObjects || next.pureMarkdown != style.pureMarkdown;
     // Only the final leaf includes the trailing page margin. A height-only
     // resize retains all other wrapped lines and their measured advances.
     tailChanged |= next.bottom != style.bottom;

@@ -15,4 +15,10 @@ constexpr bool importContent(bool prefer, bool literal, bool plain, bool markdow
   return !literal && (prefer || !plain) && (!markdown || internal);
 }
 constexpr bool hasContent(Size size) { return 0ULL < size; }
+constexpr bool multiImagePreview(Size count) { return 1ULL < count; }
+constexpr bool offerFiles(Size count, bool prose) {
+  return multiImagePreview(count) || (count==1ULL && prose);
+}
+static_assert(!offerFiles(0,true) && !offerFiles(1,false) && offerFiles(1,true) &&
+              !multiImagePreview(1) && multiImagePreview(2) && offerFiles(2,false));
 } // namespace ClipboardKernel

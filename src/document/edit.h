@@ -521,7 +521,16 @@ static_assert(!std::is_assignable_v<Document &, Document> &&
 
 /* 禁止扩大底层class: class Edit的权利，如果你遇到一个bug，应当和用户讨论并在高层的函数中修复 */
 class Edit final : private SourceAccess::ReadOnly<QString> {
-  friend class ::Editor;
+public:
+  // The editor can request the three host operations but cannot write
+  // grants, assemble arbitrary output, or reach the root swap.
+  class Host final {
+    friend class ::Editor;
+    Host() {}
+  };
+  static_assert(!std::is_default_constructible_v<Host> && !std::is_aggregate_v<Host>);
+private:
+  // EditMethods.install, publish and commit cover the two revision checks.
   // The only live-state write. Everything that can allocate or invoke
   // application code must finish before the nonthrowing swap. View and
   // history readers keep stable references to the document's members.
@@ -535,7 +544,8 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
   }
   // The external source is already authoritative. A diff describes how
   // to share storage, never permission to rewrite a footer or whitespace.
-  static void reload(Document &document, const QString &text, const QString &rich,
+public:
+  static void reload(Host, Document &document, const QString &text, const QString &rich,
                      const Version *saved, bool mixed) {
     auto next=document.state;
     if (saved && saved->text()==text && saved->rich()==rich) {
@@ -551,6 +561,7 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
     next.cache = SourceFormat::ownedText(rich);
     install(document,std::move(next));
   }
+private:
   Document &target;
   const std::weak_ptr<const Document::Lifetime> lifetime;
   const quint64 revision;
@@ -575,18 +586,20 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
     return live && EditKernel::publishable(valid,ready,revision,live->revision);
   }
 
+public:
   struct Input {
     TextDiff::Change change;
     int first, last; // Original glyph positions, if present.
     Grant grant;
     std::shared_ptr<const SourceFormat::OriginRuns::Writeback> annotation;
   };
+  // EditMethods.applyText and PlannedInput.one_owned_step.
   // Publish the persistent draft before projecting a known input. The
   // immutable source is still shared, and contiguous file bytes are only
   // materialized by an actual reader. Neither a layout nor a Qt text
   // callback determines the inserted value.
   template<class Encode, class Project>
-  [[nodiscard]] static bool applyText(Document &document, SourceFormat::Origins &base,
+  [[nodiscard]] static bool applyText(Host, Document &document, SourceFormat::Origins &base,
                                       const PlannedInput &plan, QString value, Encode encode, Project project) {
     const Edit issued(document);
     const auto delta = plan.change();
@@ -598,6 +611,7 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
     project(std::move(prior));
     return true;
   }
+private:
   // Recovery may only narrow a known edge. When a neighbour has no
   // spelling, use the selected glyph on that side, or insert at the
   // remaining boundary. Never consume an unknown region between matches.
@@ -742,11 +756,13 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
   };
   static_assert(!std::is_constructible_v<Completed, QString>);
 
+public:
+  // EditMethods.publish_gaps and Outside.from_retained.
   // Freeze all input intervals before asking for any replacement. Analysis
   // may inspect as much context as needed, but can only return the spelling
   // of one gap. Retained pieces always come from the original document.
   template<class Spell>
-  [[nodiscard]] static bool publishGaps(Document &document, const SourceFormat::Origins &origins,
+  [[nodiscard]] static bool publishGaps(Host, Document &document, const SourceFormat::Origins &origins,
                           int size, const SourceFormat::CursorMap *map, QString rich, Spell spell) {
     static_assert([] {
       constexpr auto emoji = RangeBuilder<>::middle(u"p\U0001f600s", u"p\U0001f601s");
@@ -767,6 +783,7 @@ class Edit final : private SourceAccess::ReadOnly<QString> {
     return std::move(edit).commit(std::move(rich));
   }
 
+private:
   void prepareSpelling() {
     if (applied.isEmpty() && !endingBasis.isNull() &&
         endingBasis.constData() == read().constData() &&
@@ -826,6 +843,12 @@ public:
     Edit edit(document);
     edit.grants.append({0, document.text().size()});
     return edit.stageProposal(version.text(), &version) && std::move(edit).commit(version.rich());
+  }
+  // A mapped selection may suggest disjoint changes. Each replacement
+  // still has to pass the immutable grants built by the constructor.
+  [[nodiscard]] bool stageMapped(Host, const QString &proposal, const QList<TextDiff::Change> &hints) {
+    if (rawLength < 0 && hints.size() > 1) rawRanges = hints;
+    return stageProposal(proposal, nullptr);
   }
   // An export proposes replacements. It never grants permission.
   [[nodiscard]] bool stage(const QString &proposal) { return stageProposal(proposal, nullptr); }

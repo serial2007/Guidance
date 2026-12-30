@@ -144,3 +144,38 @@ Print Assumptions grid_local_edit.
 Print Assumptions grid_on_leave.
 Print Assumptions grid_bind_held.
 Print Assumptions grid_single_command.
+
+Require Import Lineage Rank.
+(* Projected whitespace can place the first visible field beyond the
+   first delimiter. Even in that case, a neighbour has no write right
+   over the table's anchor or the CSS preceding it. *)
+Theorem frame_limit_sound estimate attachment :
+ frameLimit estimate attachment<=estimate /\ frameLimit estimate attachment<=attachment.
+Proof. split;[apply RefHistory.minL|apply RefHistory.minR]. Qed.
+
+Theorem preceding_change_keeps_layout
+ (prefix removed input css rest:Text) first pos earlier style later limit estimate :
+ let attachment:=length prefix+length removed in
+ let anchor:=attachment+length css in
+ let moved:=length prefix+length input+length css in
+ let edit:=EditRender.Change prefix removed input (Tail (css++first::rest)) in
+ attachment<=estimate ->
+ ascending pos (length (earlier++style::later)) ->
+ pos (length earlier)=anchor -> anchor+1<=limit ->
+ frameLimit estimate attachment=attachment /\
+ EditRender.after edit=prefix++input++css++first::rest /\
+ inheritAt pos (earlier++style::later) edit moved limit=style.
+Proof.
+ intros attachment anchor moved edit H A I B.
+ split.
+ - assert (eq:forall i j:nat, i<=j -> j<=i -> i=j).
+   { induction i;intros [|j] U V;try reflexivity;try solve [inversion U|inversion V].
+     f_equal. apply IHi;now apply le_S_n. }
+   apply eq;[apply RefHistory.minR|apply RefHistory.lowerMin;auto].
+ - split;[reflexivity|].
+   apply surviving_spelling;[assumption|now rewrite I|].
+   rewrite I. unfold edit,anchor,attachment,moved.
+   apply Beyond,TailRun. rewrite length_app. apply Rank.plus_both;[apply le_n|].
+   cbn [length]. apply le_n_S,le_0_n.
+Qed.
+Print Assumptions preceding_change_keeps_layout.

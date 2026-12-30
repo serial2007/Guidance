@@ -81,7 +81,10 @@ public:
     if (!mime) return false;
     if (urls) copy.setUrls(mime->urls());
     if (!mime) return false;
-    const bool pixels = mime->hasImage();
+    // A native mixed selection already has its individual files and
+    // embedded HTML. Do not rasterize the single-image fallback on paste.
+    const bool portable = !rich.isEmpty() && copy.urls().size()>1;
+    const bool pixels = !portable && mime->hasImage();
     if (!mime) return false;
     if (pixels) copy.setImageData(mime->imageData());
     if (!mime) return false;
@@ -90,7 +93,7 @@ public:
     if (!rich.isEmpty() || formats.contains("application/x-guidance-rich"))
       copy.setData("application/x-guidance-rich", rich);
     for (const auto &format : formats) {
-      if (format.startsWith("image/", Qt::CaseInsensitive) || format == "application/x-guidance-base" ||
+      if ((!portable && format.startsWith("image/", Qt::CaseInsensitive)) || format == "application/x-guidance-base" ||
           !format.compare("application/x-qt-windows-mime;value=\"PNG\"", Qt::CaseInsensitive) ||
           !format.compare("application/x-qt-windows-mime;value=\"HTML Format\"", Qt::CaseInsensitive)) {
         copy.setData(format, mime->data(format));

@@ -367,8 +367,6 @@ private:
     recentFontsChanged = true;
   }
   bool recentFontsChanged = false;
-  bool showingCodeFonts = false;
-  bool pendingCodeFonts = false;
   bool useDefaults() const {
     return page->isReadOnly() || (markdownModeAction && markdownModeAction->isChecked());
   }
@@ -381,19 +379,7 @@ private:
     QSignalBlocker block(family);
     auto value = family->currentText();
     auto recent = preferences().value("recentFonts").toStringList();
-    showingCodeFonts = !useDefaults() && formatting->codeOnly();
-    // Probing glyph advances for every installed family takes hundreds of
-    // milliseconds. Only the font picker needs the full dual-width list.
-    pendingCodeFonts = showingCodeFonts && !expand && !family->hasFocus() &&
-                       monospaceFamilies(true).isEmpty();
-    auto installed = showingCodeFonts && !pendingCodeFonts
-                         ? monospaceFamilies() : QFontDatabase::families();
-    if (pendingCodeFonts) {
-      const auto current = codeFontFamily();
-      installed.removeIf([&](const QString &name) {
-        return name != current && !QFontDatabase::isFixedPitch(name);
-      });
-    }
+    const auto installed = QFontDatabase::families();
     family->clear();
     family->addItem("<默认>");
     family->addItem("字体选项…");
@@ -402,7 +388,7 @@ private:
     for (const auto &s : recent) {
       QStringList primary;
       QString english;
-      if (installed.contains(s) || (!showingCodeFonts && parseScriptFont(s, primary, english))) {
+      if (installed.contains(s) || parseScriptFont(s, primary, english)) {
         family->addItem(s);
         recentAdded = true;
       }
@@ -456,23 +442,7 @@ private:
       return;
     }
     auto c = page->textCursor();
-    if (!changeSize && formatting->codeOnly()) {
-      const auto input = chosen.trimmed();
-      const auto &fonts = monospaceFamilies();
-      const auto index = fonts.indexOf(input, 0, Qt::CaseInsensitive);
-      if (index >= 0 || input == "<默认>") {
-        const auto name = fonts.value(index);
-        const auto old = c.charFormat().stringProperty(MonoMeta::Family);
-        if (c.hasSelection() || old != name) {
-          formatting->changeCodeFamily(name);
-          if (reflowPage)
-            reflowPage();
-        }
-      }
-      page->setFocus();
-      sync();
-      return;
-    }
+    if (!changeSize && formatting->codeOnly()) return;
     if (!changeSize && chosen.trimmed() == "<默认>") {
       formatting->applyDefaultFont();
       sync();
@@ -1748,7 +1718,7 @@ public:
       target.setFontWeight(brush.fontWeight());
       target.setFontItalic(brush.fontItalic());
       target.setFontStrikeOut(brush.fontStrikeOut());
-    });
+    }, Markdown::Effect::Emphasis);
   }
   void applyBrush() {
     if (plainEditing || brush.isEmpty() || page->isReadOnly())
@@ -1773,14 +1743,14 @@ public:
     if (edit.hasSelection() || Markdown::code(edit.block()) ||
         edit.charFormat().fontFixedPitch() || FormulaMeta::isFormula(edit.charFormat()))
       formatting->changeCodeFontSizes({}, brushPoints);
-    if (edit.hasSelection() || canCopyFormat())
+    if (edit.hasSelection() || canCopyFormat() || formatting->codeOnly())
       formatting->changeText([&](QTextCharFormat &f) {
         auto painted = style;
         for (int key : {Ruby::Reading, Ruby::Group, Ruby::Style, Ruby::Generated})
           if (f.hasProperty(key))
             painted.setProperty(key, f.property(key));
         f = painted;
-      });
+      }, Markdown::Effect::Emphasis);
     edit.endEditBlock();
     if (reflowPage)
       reflowPage();
@@ -1813,12 +1783,10 @@ public:
         : formatting->codeOnly();
     updateAlignments(pure);
     const bool global = useDefaults() && !plainEditing;
-    if (showingCodeFonts != (!useDefaults() && code))
-      fillFonts();
     const bool allowFont = global || (canFormatBody() && !pure);
     family->setToolTip(global ? "字体（全局默认值）" : "字体");
     size->setToolTip(global ? "字号（全局默认值）" : "字号");
-    family->setEnabled(allowFont);
+    family->setEnabled(allowFont && (global || !code));
     size->setEnabled(allowFont);
     if (editingReading()) {
       const auto css = readingStyle();
@@ -1848,13 +1816,12 @@ public:
     }
     auto f = page->currentCharFormat();
     auto *doc = page->document();
-    bool hasText = false, colored = true, highlighted = true, inlineCode = false;
+    bool hasText = false, colored = true, highlighted = true;
     auto sampleColors = [&](const QTextCharFormat &format) {
       const auto text = Markdown::textFormat(format);
       if (Markdown::special(text) && !Markdown::inlineObject(text))
         return;
-      inlineCode = text.fontFixedPitch();
-      hasText = !inlineCode;
+      hasText = true;
       colored &= text.foreground().style() != Qt::NoBrush && text.foreground().color().alpha() > 0;
       highlighted &= text.background().style() != Qt::NoBrush && text.background().color().alpha() > 0;
     };
@@ -1879,7 +1846,6 @@ public:
     const bool selected = !global && c.hasSelection();
     if (selected) {
       hasText = selection.any & Logical::Summary::ColorText;
-      inlineCode = selection.any & Logical::Summary::Inline;
       colored = selection.every & Logical::Summary::Colored;
       highlighted = selection.every & Logical::Summary::Highlighted;
       if (sizes.any & Logical::Summary::DefaultSize)
@@ -1889,7 +1855,7 @@ public:
     const bool mixedSizes = qRound64(sizes.minSize * 10) != qRound64(sizes.maxSize * 10);
     const bool colorAllowed = !plainEditing && !pure;
     fontColorAction->setChecked(colorAllowed && hasText && colored);
-    highlightAction->setChecked(colorAllowed && (hasText || inlineCode) && highlighted);
+    highlightAction->setChecked(colorAllowed && hasText && highlighted);
     if (!family->hasFocus()) {
       const auto input = f.isImageFormat() && !c.hasSelection() ? Formatting::textInputFormat(page) : f;
       const auto *sample = !c.hasSelection() ? &input :
@@ -2123,14 +2089,11 @@ public:
   explicit Office(Rendering::BodyEdit *p, Formatting *f) : page(p), formatting(f) {
     family->installEventFilter(this);
     family->beforeOpen = [this] {
-      if (recentFontsChanged || pendingCodeFonts)
+      if (recentFontsChanged)
         fillFonts(true);
     };
   }
   bool eventFilter(QObject *watched, QEvent *event) override {
-    if (watched == family && pendingCodeFonts &&
-        (event->type() == QEvent::FocusIn || event->type() == QEvent::MouseButtonPress))
-      fillFonts(true);
     const auto type = event->type();
     if (watched == status && (type == QEvent::MouseMove || type == QEvent::MouseButtonDblClick)) {
       auto *mouse = static_cast<QMouseEvent *>(event);
@@ -2929,7 +2892,7 @@ public:
                 page->currentCharFormat().verticalAlignment() == type
                     ? QTextCharFormat::AlignNormal
                     : type);
-            formatting->changeText([&](auto &target) { target.merge(f); });
+            formatting->changeText([&](auto &target) { target.merge(f); }, Markdown::Effect::Emphasis);
           });
       a->setShortcut(up ? QKeySequence("Ctrl+Alt+Shift+=")
                         : QKeySequence("Ctrl+Alt+="));

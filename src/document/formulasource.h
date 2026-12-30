@@ -96,7 +96,9 @@ public:
 inline QString formulaPlaceholder(int index,
                                   const QString &prefix =
                                       QStringLiteral("GuidanceFormulaToken")) {
-  return prefix + QString::number(index) + QStringLiteral("End");
+  // A placeholder represents punctuation at both edges. A word would
+  // fuse with '_' and '~' on either side before span recognition.
+  return u':' + prefix + QString::number(index) + QStringLiteral("End:");
 }
 
 inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
@@ -125,8 +127,9 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
     const auto text = QStringView(syntax).first(span.stop);
     const auto unit = text.at(i).unicode();
     const auto next = i+1<text.size() ? text.at(i+1).unicode() : 0;
+    const auto lead=InlineKernel::leading(unit,next,MathKernel::openMath(unit,next));
     // A quoted parenthesis in a URL is not a formula delimiter.
-    if (unit==u']' && next==u'(') {
+    if (lead==InlineKernel::Lead::DestinationStart) {
       int j=i+2,depth=1;
       for (;j<text.size() && depth && text.at(j)!=u'\n';++j) {
         if (text.at(j)==u'\\' && j+1<text.size() && text.at(j+1)!=u'\n') ++j;
@@ -139,7 +142,7 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
         continue;
       }
     }
-    if (unit == u'`') {
+    if (lead==InlineKernel::Lead::CodeStart) {
       const int start = i++;
       while (i < text.size() && text.at(i)==u'`') ++i;
       const int n = i-start;
@@ -154,7 +157,7 @@ inline bool maskMarkdown(const QString &source, QList<MarkdownSource> &items,
       out += raw.sliced(start,i-start);
       continue;
     }
-    if (!MathKernel::openMath(unit,next)) {
+    if (lead!=InlineKernel::Lead::MathStart) {
       const int width = MathKernel::quotesNext(unit,next) && i+1<text.size() ? 2 : 1;
       out += raw.sliced(i,width);
       i += width;

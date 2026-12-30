@@ -134,6 +134,14 @@ def check_coordinates(m):
 def check_rows(m):
     b=m["damaged"]
     check_tags(b)
+    span=b[13]["inner"][1]["inner"][0]["inner"][-1]["inner"]
+    expect(span[2],("&&",("<","n",("lines.size",)),("<=","n",("+","table.first","table.rows"))))
+    owner,columns,broken=span[-1]["inner"]
+    row=("operator[]","lines","n")
+    expect(owner,("=",(row,"table"),True))
+    expect(columns,("=",(row,"columns"),"table.columns"))
+    expect(broken["inner"][0],("table.literalRows.contains","n"))
+    expect(broken["inner"][1],("=",(row,"broken"),True))
     expect(init(b[9],"lexical"),("shieldBlocks","input","lines"))
     protected=m["shieldBlocks"]
     scan=protected[-2]["inner"][-1]["inner"][-1]["inner"][-1]["inner"]
@@ -180,12 +188,26 @@ def check_rows(m):
     row,emit=output["inner"]
     expect(init(row,"line"),("lines.at","j"))
     expect(emit["inner"][0],("report","fault","line.opaque",("==","line.first","line.end")))
-    expect(emit["inner"][1],("result.append",("fields","line.first","line.end","line.table")))
+    expect(emit["inner"][1],("result.append",("fields","line.first","line.end","line.table","line.columns")))
     expect(advance,("=","first",("+","i","1")))
     expect(forget,("=","through","0"))
     expect(reset,("=","fault",False))
     p=m["protect"]
-    expect(init(p[0],"ranges"),("damaged","source","syntax"))
+    expect(init(p[1],"ranges"),("damaged","source","syntax",("&","tagBreaks")))
+    expect(init(p[2],"error"),"0")
+    loop=p[3]["inner"]
+    expect(loop[1]["inner"][0]["inner"][-1],("as_const","tagBreaks"))
+    advance,hold,fold,shadow=loop[-1]["inner"]
+    r=("operator[]","ranges","error")
+    valid=("<","error",("ranges.size",))
+    expect(advance["inner"][0],("&&",valid,("<",(r,"end"),"at")))
+    expect(advance["inner"][1],("++","error"))
+    expect(hold["inner"][0],("&&",valid,("<=",(r,"first"),"at")))
+    checked(hold["inner"][1]["kind"]=="ContinueStmt","literal tag break")
+    expect(fold,("operator=",("operator[]","source","at"),"32"))
+    expect(shadow["inner"][0],"syntax")
+    expect(shadow["inner"][1],("operator=",("operator[]",("*","syntax"),"at"),"32"))
+    p=p[3:]
     expect(init(p[5],"copied"),"0")
     copy,shadow,point,before,after,lead,token,tail,mirror,save,move=p[6]["inner"][-1]["inner"]
     source=(("construct","QStringView","source"),"sliced")
@@ -194,10 +216,17 @@ def check_rows(m):
         checked(expr(init(node,name))[:2]==("separate","range.cell"),"no paragraph boundary inside a cell")
     expect(lead["inner"][0],("&&","before",(">","range.first",("+","copied","1"))))
     expect(lead["inner"][1],("operator+=","masked","10"))
-    expect(token,("operator+=","masked","this.marker"))
+    whole,group,one=token["inner"]
+    expect(whole,"range.rowColumns")
+    raw,lead,shape=group["inner"]
+    expect(init(raw,"raw"),(source,"range.first",("-","range.end","range.first")))
+    expect(lead,("operator+=","masked",("raw.first",("-",((("tablePayload","raw"),"data"),),("raw.data",)))))
+    expect(shape,("operator+=","masked",("operator+",("operator+","124","this.marker"),
+                                         ("rect","range.rowColumns","124"))))
+    expect(one,("operator+=","masked","this.marker"))
     expect(tail["inner"][0],"after")
     expect(tail["inner"][1],("operator+=","masked","10"))
-    expect(save,("this.rows.append",("fields",("source.mid","range.first",("-","range.end","range.first")),"before","after")))
+    expect(save,("this.rows.append",("fields",("source.mid","range.first",("-","range.end","range.first")),"before","after","range.rowColumns")))
     expect(move,("=","copied","range.end"))
     projected=(("construct","QStringView",("*","syntax")),"sliced")
     expect(shadow["inner"][1],("operator+=","shadow",(projected,"copied",("-","range.first","copied"))))
@@ -208,7 +237,21 @@ def check_rows(m):
     expect(p[-1],("operator=","source",("move","masked")))
     restore=m["restore"][-1]["inner"][-1]["inner"]
     expect(restore[0],("operator=","cursor",("doc.find","this.marker","cursor","default")))
-    expect(restore[-1],("cursor.insertText",("if",("cursor.currentTable",),
+    guard,group=restore[-4]["inner"]
+    expect(guard,"line.rowColumns")
+    table,merge,flag=group["inner"]
+    expect(init(table,"grid"),("cursor.currentTable",))
+    expect(merge["inner"][0],("&&",("&&","grid",("==",("grid.columns",),"line.rowColumns")),
+                               (">",("grid.columns",),"1")))
+    row,join,first,select=merge["inner"][1]["inner"]
+    expect(init(row,"row"),((("grid.cellAt",("cursor.position",)),"row"),))
+    expect(join,("grid.mergeCells","row","0","1",("grid.columns",)))
+    expect(first,("operator=","cursor",((("grid.cellAt","row","0"),"firstCursorPosition"),)))
+    expect(select,("cursor.movePosition","EndOfBlock","KeepAnchor","default"))
+    expect(flag,("repair.setProperty","LiteralTableRow",True))
+    expect(restore[-3],("cursor.setBlockFormat","repair"))
+    expect(restore[-2],("cursor.mergeBlockCharFormat","face"))
+    expect(restore[-1],("cursor.insertText",("if",("&&",("cursor.currentTable",),("!","line.rowColumns")),
                        ("decode","line.text"),"line.text"),"face"))
 
 
@@ -224,13 +267,39 @@ def check_sheet(boundary,attachment):
           ("!=",("close.capturedEnd","default"),"end")),"no borrowing another stylesheet")
 
 
+def check_snapshot():
+    # The undo mirror consumes one anchor per owned rectangle. Clearing
+    # span properties on a copied format does not merge physical cells.
+    grid=methods("document/documentcopy.cpp","Markdown::(anonymous namespace)::DocumentCopy",{"grid":2})["grid"]
+    outer=grid[2]["inner"]
+    inner=unique(outer[-1]["inner"])["inner"]
+    for loop,v,n in ((outer,"r","rows"),(inner,"col","columns")):
+        expect(init(loop[0],v),"0")
+        expect(loop[2],("<",v,("source."+n,)))
+        expect(loop[3],("++",v))
+    anchor,skip,merge,target,style,row,col,apply,copy=inner[-1]["inner"]
+    expect(init(anchor,"cell"),("source.cellAt","r","col"))
+    expect(skip["inner"][0],("||",("!=",("cell.row",),"r"),("!=",("cell.column",),"col")))
+    checked(skip["inner"][1]["kind"]=="ContinueStmt","only copy an anchor once")
+    spans=(("cell.rowSpan",),("cell.columnSpan",))
+    expect(merge["inner"][0],("spanning",*spans))
+    expect(merge["inner"][1],("table.mergeCells","r","col",*spans))
+    expect(init(target,"target"),("table.cellAt","r","col"))
+    expect(init(style,"style"),("cell.format",))
+    expect(row,("style.clearProperty","TableCellRowSpan"))
+    expect(col,("style.clearProperty","TableCellColumnSpan"))
+    expect(apply,("target.setFormat","style"))
+    expect(copy,("this.contents",("target.firstCursorPosition",),("cell.begin",),("cell.end",)))
+
+
 def extract_scopes():
+    check_snapshot()
     attached=editor_declaration("../document/tablecss.cpp","TableCss::attached","FunctionDecl",
                                 "attached",definition=True)
     check_sheet(methods("document/cssbalance.h","Markdown::StyleBoundary",{"close":1}),
                 attached["inner"][-1]["inner"])
     check_rows(methods("document/markdownreader.cpp","Markdown::SourceLines",
-                       {"damaged":2,"resolve":2,"protect":2,"restore":1,"shieldBlocks":2}))
+                       {"damaged":3,"resolve":2,"protect":2,"restore":1,"shieldBlocks":2}))
     check_coordinates({**methods("editor/editor.h","Editor",{"writeCellRange":3}),
                        **methods("editor/bodyowners.h","Logical::BodyOwners",{"cell":4})})
     css=editor_declaration("../document/cssbalance.h","Markdown::closedCss","FunctionDecl","closedCss")
@@ -293,6 +362,13 @@ def check_tags(b):
     expect(init(scan[6],"floor"),("if","r.table",("stack.size",),"0"))
     tag=scan[7]["inner"][1]["inner"][0]["inner"][-1]["inner"]
     cross=tag[1]["inner"][1]["inner"][-1]["inner"][1]["inner"]
+    guard,loop=cross[-2]["inner"]
+    expect(guard,"tagBreaks")
+    start,_,keep,inc,record=loop["inner"]
+    expect(init(start,"n"),"i")
+    expect(keep,("<","n","j"))
+    expect(inc,("++","n"))
+    expect(record,("tagBreaks.append",(("lines.at","n"),"end")))
     expect(cross[-1],("spans.append",("fields","i","j")))
     expect(init(tag[2],"tag"),((("m.captured","3"),"toLower"),))
     expect(tag[3]["inner"][1]["inner"][0],("=","r.broken",True))

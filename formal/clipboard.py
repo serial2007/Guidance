@@ -55,11 +55,47 @@ def source_capture():
             "selected paragraph separator")
 
 
+def check_pictures(steps,media):
+    if __package__:
+        from .frames import expect, early, returned
+    else:
+        from frames import expect, early, returned
+    send=unique(s for s in steps if any(n.get("name")=="publish" for n in walk(s)))
+    expect(send,("mime.publish","images","firstImage","fragmentDoc",
+        ("&&",("!","oneImage"),("!",((("plain.trimmed",),"isEmpty"),)))))
+    empty,choice,bundle=media["publish"]
+    checked(early(empty,None)==("images.isEmpty",),"empty image offer")
+    test,retain,single=choice["inner"]
+    expect(test,("multiImagePreview",("images.size",)))
+    expect(retain,("operator=","this.pictures","images"))
+    png,pixels=single["inner"]
+    fn,kind,value=strip(png)["inner"]
+    expect(fn,"this.setData")
+    checked(unique(n for n in walk(kind) if n["kind"]=="StringLiteral")["value"]=='"image/png"',
+            "single PNG")
+    expect(value,(("images.first",),"png"))
+    expect(pixels,("this.setImageData",("first.operator QVariant",)))
+    expect(bundle["inner"][0],("offerFiles",("images.size",),"mixed"))
+    expect(bundle["inner"][1],("this.offerFiles","images","fragment","mixed"))
+    _,offer,result=media["formats"]
+    expect(offer["inner"][0],("!",("this.pictures.isEmpty",)))
+    checked([n["value"] for n in walk(offer) if n["kind"]=="StringLiteral"]==
+            ['"image/png"','"application/x-qt-image"'],"raster clients")
+    returned(result,"offered")
+
+
 def extract_clipboard():
     verify_input()
     source_flavor()
     source_capture()
-    cursor, document, value, dispatch, *_ = statements("WritingPage::selectionMime")
+    if __package__:
+        from .frames import methods
+    else:
+        from frames import methods
+    steps = statements("WritingPage::selectionMime")
+    check_pictures(steps,methods("editor/selectionmime.h","ClipboardOutput::Selection",
+                                 {"publish":4,"formats":0}))
+    cursor, document, value, dispatch, *_ = steps
     checked(expr(var(cursor, "c")) == ("this.textCursor",) and
             expr(var(document, "doc")) == ("this.document",) and
             expr(var(value, "selection")) == ("this.selectionPlainText", "c"), "clipboard selection")

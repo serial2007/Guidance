@@ -1066,7 +1066,8 @@ QList<QPair<int,int>> fieldsOf(const QString &line, bool spans) {
   for (int i = start; i < text.size(); ++i) {
     const auto unit = text.at(i).unicode();
     const auto next = i+1<text.size() ? text.at(i+1).unicode() : 0;
-    if (spans && MathKernel::openMath(unit,next)) {
+    const auto lead=InlineKernel::leading(unit,next,spans && MathKernel::openMath(unit,next));
+    if (lead==InlineKernel::Lead::MathStart) {
       const bool dollar = unit==u'$';
       const bool display = MathKernel::displayMath(unit,next);
       const int width = int(MathKernel::mathWidth(dollar,display));
@@ -1075,12 +1076,12 @@ QList<QPair<int,int>> fieldsOf(const QString &line, bool spans) {
         i = close+width-1;
       else
         i += width-1;
-    } else if (text[i] == '\\') {
+    } else if (lead==InlineKernel::Lead::EscapeStart) {
       ++i;
-    } else if (spans && text[i] == '`') {
+    } else if (spans && lead==InlineKernel::Lead::CodeStart) {
       const int end=code.end(i);
       if (end>i) i=end-1;
-    } else if (text[i] == '|') {
+    } else if (lead==InlineKernel::Lead::FieldEdge) {
       fields.append({offset+start, offset+i});
       start = i + 1;
     }
@@ -1151,7 +1152,7 @@ QString separator(const QStringList &cells, bool exported) {
 } // namespace
 
 QString formatTable(const QList<QStringList> &rows, const QString &alignment,
-                    const QString &indent) {
+                    const QString &indent, const QHash<int,QString> &literal) {
   QList<int> widths(alignment.size(), 3);
   for (const auto &cells : rows) {
     if (cells.size() != alignment.size()) return {};
@@ -1160,6 +1161,7 @@ QString formatTable(const QList<QStringList> &rows, const QString &alignment,
   }
   QStringList result;
   for (int r = 0; r < rows.size(); ++r) {
+    if (literal.contains(r)) { result << literal.value(r); continue; }
     QString line = indent + '|';
     for (int c = 0; c < widths.size(); ++c) {
       const auto a = alignment[c];
@@ -1498,23 +1500,30 @@ QString transform(const QString &text, bool formulas, const Columns &alignments,
     }
     ++table;
     QList<QStringList> rows{header};
+    QSet<int> literalRows;
     ++i;
     while (i<last && context.tableContinuation(lines[i+1])) {
       auto cells = row(lines[i+1],int(header.size()));
       // In an open-sided GFM row, MD4C still creates a final empty cell.
       // Only the structural index needs it. Never change the source row.
-      if (!ScopeKernel::fieldCount(header.size(),cells.size(),trailingEmptyCell(lines[i+1]))) break;
+      if (!ScopeKernel::fieldCount(header.size(),cells.size(),trailingEmptyCell(lines[i+1]))) {
+        if (!ScopeKernel::repairRow(cells.size(),tablePayload(lines[i+1]).trimmed().startsWith(u'|'))) break;
+        literalRows.insert(++i);
+        rows.append(QStringList(header.size()));
+        continue;
+      }
       if (cells.size()+1 == header.size())
         cells.append(QString());
       rows << cells;
       ++i;
     }
     if (tables)
-      tables->append({firstRow, int(rows.size()), int(header.size())});
+      tables->append({firstRow, int(rows.size()), int(header.size()), std::move(literalRows)});
     else {
       const auto formatted=formatTable(rows, alignment).split(u'\n');
       for (int r=0; r<formatted.size(); ++r) {
         const auto &original=lines.at(firstRow+r);
+        if (literalRows.contains(firstRow+r)) { output << original; continue; }
         const auto column=tablePayload(original).trimmed().data()-original.constData();
         output << original.left(column)+formatted.at(r);
       }

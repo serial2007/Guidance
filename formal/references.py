@@ -253,7 +253,7 @@ def owner(m):
     expect(held["inner"][0],("&&",("&&",("right.operator bool",),("sourceLine",("document.findBlock",a))),
         ("operator==",("body.sliced",a,("-",z,a)),"line")))
     capture,_,move,resume=held["inner"][1]["inner"]
-    pair=("this.lines.append",("fields",("operator*","right"),("operator*","left"),*("fieldDefault",)*4))
+    pair=("this.lines.append",("fields",("operator*","right"),("operator*","left"),*("fieldDefault",)*5))
     expect(capture,pair)
     expect(move,("=","y","probe"))
     checked(resume["kind"]=="ContinueStmt","held row counted twice")

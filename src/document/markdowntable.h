@@ -7,8 +7,15 @@ QString writeTable(QTextTable *table, Inline render) {
   const auto alignment = columnAlignment(table);
   QList<QStringList> rows;
   rows.reserve(table->rows());
+  QHash<int,QString> literal;
   for (int row = 0; row < table->rows(); ++row) {
     QStringList fields(table->columns());
+    const auto head=table->cellAt(row,0).firstCursorPosition().block();
+    if (literalTableRow(head)) {
+      literal.insert(row,head.text());
+      rows.append(std::move(fields));
+      continue;
+    }
     for (int col = 0; col < table->columns(); ++col) {
       // GFM needs one field at every coordinate. A repair field is raw
       // source. Its display-only monospace face is never authored code.
@@ -49,6 +56,6 @@ QString writeTable(QTextTable *table, Inline render) {
     }
     rows.append(std::move(fields));
   }
-  return SourceFormat::formatTable(rows, alignment);
+  return SourceFormat::formatTable(rows, alignment, {}, literal);
 }
 } // namespace Markdown

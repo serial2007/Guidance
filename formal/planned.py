@@ -97,7 +97,7 @@ def projection(edit, history):
 def extract_planned():
     src="document/edit.h"
     m=methods(src,"SourceEdit::PlannedInput",{"prepare":4,"acknowledges":4})
-    projection(methods(src,"SourceEdit::Edit",{"applyText":6})["applyText"],
+    projection(methods(src,"SourceEdit::Edit",{"applyText":7})["applyText"],
                methods("editor/undohistory.h","UndoHistory",{"recordInput":5,"applyText":3,"projectInput":4}))
     return plan(m)+editor_gate(methods("editor/editor.h","Editor",{"authorText":3})["authorText"])
 
@@ -137,7 +137,8 @@ def editor_gate(body):
     expect(init(delta,"change"), ((("operator->","plan"),"change"),))
     first = init(encode,"encode")["inner"][-1]["inner"][0]
     checked(early(first,True)=="raw","source pane already owns the raw spelling")
-    fn, doc, root, plan_, text, transform, callback = strip(dispatch["inner"][0])["inner"]
+    fn, host, doc, root, plan_, text, transform, callback = strip(dispatch["inner"][0])["inner"]
+    checked("Host" in host["type"]["qualType"], "only the editing host can issue a draft")
     checked(tuple(map(expr,(fn,doc,root,plan_,text,transform)))==
             ("applyText","this.committed","base",("operator*","plan"),("move","value"),"encode"),
             "the same input and plan must reach Edit")

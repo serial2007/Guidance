@@ -73,6 +73,10 @@ class DocumentCopy final {
       for (int col = 0; col < source->columns(); ++col) {
         const auto cell = source->cellAt(r, col);
         if (cell.row() != r || cell.column() != col) continue;
+        // Rebuild ownership before copying the anchor. A format alone
+        // cannot remove the extra cell boundaries from the undo mirror.
+        if (ScopeKernel::spanning(cell.rowSpan(),cell.columnSpan()))
+          table->mergeCells(r,col,cell.rowSpan(),cell.columnSpan());
         auto target = table->cellAt(r, col);
         auto style=cell.format();
         style.clearProperty(QTextFormat::TableCellRowSpan);

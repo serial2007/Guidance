@@ -995,7 +995,7 @@ inline bool readMarkdown(
     return false;
   }
   const QRegularExpression placeholderRe(
-      QRegularExpression::escape(tokenPrefix) + QStringLiteral("(\\d+)End"));
+      u':' + QRegularExpression::escape(tokenPrefix) + QStringLiteral("(\\d+)End:"));
   if (!factory) {
     // Searching unopened entries only needs the inline object boundary.
     // Avoid rendering formulas or writing assets during a read-only scan.

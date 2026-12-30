@@ -279,6 +279,11 @@ int run(int argc, char **argv) {
           data->html().count("data:image/png;base64,") == 2 &&
           data->text().contains("$a<b$") && data->text().contains("$z$"),
           "multiple images should be separate from TeX in the text and HTML formats");
+    const auto preview=QImage::fromData(data->data("image/png"));
+    check(data->hasImage() && !preview.isNull() &&
+          preview.pixelColor(preview.width()/2,preview.height()/4)==QColor(Qt::green) &&
+          preview.pixelColor(preview.width()/2,preview.height()-1)==QColor(Qt::blue),
+          "an image-only reader must see both images in order");
     check(QImage(urls.at(0).toLocalFile()).convertToFormat(original.format()) == original &&
           QImage(urls.at(1).toLocalFile()).convertToFormat(second.format()) == second,
           "clipboard file order and pixels");
@@ -298,6 +303,22 @@ int run(int argc, char **argv) {
           roundTrip.count("![") == 2, "native paste lost pictures or editable formulas");
     app.clipboard()->clear();
     check(!QFileInfo::exists(urls.first().toLocalFile()), "clipboard temp files outlived their owner");
+  }
+  {
+    const auto paragraph=QStringLiteral("outer paragraphs ").repeated(120)+"\n\n";
+    const auto large=paragraph.repeated(35)+"![a](assets/green.png)\n\n"+paragraph.repeated(35)+
+                     "![b](assets/blue.png)\n\nend";
+    ed->load(large,{});
+    page->selectAll();
+    key(Qt::Key_C);
+    const auto *mime=app.clipboard()->mimeData();
+    const auto bitmap=QImage::fromData(mime->data("image/png"));
+    check(mime->text().endsWith("end") && mime->html().count("data:image/png;base64,")==2 &&
+          mime->urls().size()==3 && !bitmap.isNull() &&
+          bitmap.pixelColor(bitmap.width()/2,bitmap.height()/4)==QColor(Qt::green) &&
+          bitmap.pixelColor(bitmap.width()/2,bitmap.height()*3/4)==QColor(Qt::blue),
+          "offscreen images must survive both file and raster clipboard formats");
+    check(ed->currentMarkdown()==large,"copy modified a large selection");
   }
   ed->load("**green** ![pixel](assets/green.png) $x+1$","");
   page->selectAll();

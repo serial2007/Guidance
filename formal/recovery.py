@@ -76,6 +76,10 @@ def ingress(m):
         test,move=loop["inner"]
         expect(test,("repairNeighbour",name,(name+"."+direction,)))
         expect(move,("operator=",name,(name+"."+direction,)))
+    dispatch,call=t[10]["inner"]
+    expect(dispatch,("&&",("&&","literal","grid"),("literalTableRow","first")))
+    returned(call,("this.restoreLiteralRow",("*","grid"),"first"))
+    t=t[:10]+t[11:]
     stop(t[10],("&&",("&&","literal",("!","grid")),("this.restoreTableRows","first","last")))
     t=t[:10]+t[11:]
     expect(init(t[10],"multiple"),("operator!=","first","last"))
@@ -284,14 +288,15 @@ def verify_window(stmts):
 
 
 def extract_recovery():
-    m=methods("editor/editor.h","Editor",{"restoreTableRows":2,"noteLiteralEdit":2,"leaveSourceLine":0,
+    m=methods("editor/editor.h","Editor",{"restoreTableRows":2,"installTableRows":6,"restoreLiteralRow":2,
+              "writeLiteralRow":3,"describeBodyInput":1,"documentCursorMap":0,"noteLiteralEdit":2,"leaveSourceLine":0,
               "replaceSection":2,"repairNeighbour":2,"readRepair":3,"wirePageDocument":1,"expandRepair":3})
     verify_window(m["expandRepair"])
     t=ingress(m)
     decode(t,m["readRepair"])
     install(t,m["replaceSection"])
     check_fold(methods("editor/undohistory.h","UndoHistory",{"foldProjection":4})["foldProjection"])
-    m.update(methods("editor/bodyowners.h","Logical::BodyOwners",{"bind":5}))
+    m.update(methods("editor/bodyowners.h","Logical::BodyOwners",{"bind":5,"constrainFrameStarts":3}))
     return program+grid_program(m)
 
 

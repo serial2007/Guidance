@@ -77,7 +77,7 @@ struct Summary {
     return out;
   }
   constexpr bool style(unsigned flag) const {
-    return (any & (flag == Underline ? Underlinable : Text)) && (every & flag);
+    return EffectKernel::checked(any & (flag == Underline ? Underlinable : Text),every & flag);
   }
   static unsigned layoutFlags(const QTextBlock &b, bool code) {
     return (code ? Fence : 0u) | (b.isVisible() ? 0u : NativeLayout);
@@ -128,29 +128,24 @@ struct Summary {
         if (!cf.isImageFormat() && !(s.any & MixedFamily))
           s.addFace(signature(cf), cf);
       }
-      if (code)
-        continue;
-      if (cf.fontFixedPitch()) s.any |= Inline;
-      else s.any |= NonCode;
+      if (s.any & SourceLine) continue;
+      if (!code) s.any |= cf.fontFixedPitch() ? Inline : NonCode;
       const auto text = Markdown::textFormat(cf);
-      if (!Markdown::special(text) || formula) {
+      if (Markdown::acceptsEffect(cf,code,Markdown::Effect::Ink)) {
         s.any |= ColorText;
         if (text.foreground().style() == Qt::NoBrush || !text.foreground().color().alpha())
           s.every &= ~Colored;
+        if (text.background().style() == Qt::NoBrush || !text.background().color().alpha())
+          s.every &= ~Highlighted;
       }
-      if ((!Markdown::special(text) || Markdown::inlineObject(text)) &&
-          (text.background().style() == Qt::NoBrush || !text.background().color().alpha()))
-        s.every &= ~Highlighted;
-      if (Markdown::supportsScriptFont(cf) || (Markdown::inlineObject(cf) && !cf.boolProperty(FormulaMeta::Display))) {
+      if (Markdown::acceptsEffect(cf,code,Markdown::Effect::Underline)) {
         s.any |= Underlinable;
         if (!cf.fontUnderline()) s.every &= ~Underline;
       }
-      if (!Markdown::supportsScriptFont(cf)) {
-        s.any |= Unsupported;
-        continue;
-      }
+      if (!Markdown::supportsScriptFont(cf)) s.any |= Unsupported;
+      if (!Markdown::acceptsEffect(cf,code,Markdown::Effect::Emphasis)) continue;
       s.any |= Text;
-      if (cf.fontWeight() < QFont::Bold) s.every &= ~Bold;
+      if (!EffectKernel::heavy(cf.fontWeight(),QFont::Bold)) s.every &= ~Bold;
       if (!cf.fontItalic()) s.every &= ~Italic;
       if (!cf.fontStrikeOut()) s.every &= ~Strike;
     }

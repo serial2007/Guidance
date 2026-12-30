@@ -106,7 +106,7 @@ def invocation(b):
         ("source.size",))),("*","shield"),("shield","source"))))
     check, body = b[-3]["inner"]
     expect(check,("<","i",("source.size",)))
-    (span, copy, original, bound, unit, following, _, _, plain, dollar, display, width, start,
+    (span, copy, original, bound, unit, following, lead, destination, code, plain, dollar, display, width, start,
      close, _, content, empty, _, stop, issue, _, _) = body["inner"]
     expect(init(span,"span"),("scopes.at","i",("construct","int",("source.size",))))
     expect(copy["inner"][0],"span.opaque")
@@ -117,7 +117,10 @@ def invocation(b):
     expect(init(original,"raw"),((("construct","QStringView","source"),"first"),"span.stop"))
     expect(init(bound,"text"),((("construct","QStringView","syntax"),"first"),"span.stop"))
     peeks(unit,following)
-    expect(plain["inner"][0],("!",("openMath","unit","next")))
+    expect(init(lead,"lead"),("leading","unit","next",("openMath","unit","next")))
+    expect(destination["inner"][0],("==","lead","DestinationStart"))
+    expect(code["inner"][0],("==","lead","CodeStart"))
+    expect(plain["inner"][0],("!=","lead","MathStart"))
     expect(init(dollar,"dollar"),("==","unit","36"))
     expect(init(display,"display"),("displayMath","unit","next"))
     expect(init(width,"width"),("construct","int",("mathWidth","dollar","display")))
@@ -166,10 +169,11 @@ def field_selection(choose, fields):
     expect(init(begin,"i"),"start")
     expect(upper,("<","i",("text.size",)))
     expect(advance,("++","i"))
-    unit, following, branch = body["inner"]
+    unit, following, lead, branch = body["inner"]
     peeks(unit,following)
+    expect(init(lead,"lead"),("leading","unit","next",("&&","spans",("openMath","unit","next"))))
     test, formula, rest = branch["inner"]
-    expect(test,("&&","spans",("openMath","unit","next")))
+    expect(test,("==","lead","MathStart"))
     dollar,display,width,find,accept = formula["inner"]
     expect(init(dollar,"dollar"),("==","unit","36"))
     expect(init(display,"display"),("displayMath","unit","next"))
@@ -178,16 +182,15 @@ def field_selection(choose, fields):
     expect(accept["inner"][1],("=","i",("-",("+","close","width"),"1")))
     expect(accept["inner"][2],("+=","i",("-","width","1")))
     slash,skip,mixed = rest["inner"]
-    current = ("operator[]","text","i")
-    expect(slash,("operator==",current,"92"))
+    expect(slash,("==","lead","EscapeStart"))
     expect(unique(skip["inner"]),("++","i"))
     code, active, sep = mixed["inner"]
-    expect(code,("&&","spans",("operator==",current,"96")))
+    expect(code,("&&","spans",("==","lead","CodeStart")))
     read,skip=active["inner"]
     expect(init(read,"end"),("code.end","i"))
     expect(skip["inner"][0],(">","end","i"))
     expect(skip["inner"][1],("=","i",("-","end","1")))
-    expect(sep["inner"][0],("operator==",current,"124"))
+    expect(sep["inner"][0],("==","lead","FieldEdge"))
     emit,save=sep["inner"][1]["inner"]
     append(emit,"i")
     expect(save,("=","start",("+","i","1")))
@@ -291,7 +294,7 @@ def extract_math_scope():
     returned(view,("line.sliced","parsed.prefix"))
     field_selection(definition("tableCells"),definition("(anonymous namespace)::fieldsOf"))
     complete_group(definition("(anonymous namespace)::wholeFields"))
-    rows=methods("document/markdownreader.cpp","Markdown::SourceLines",{"damaged":2})
+    rows=methods("document/markdownreader.cpp","Markdown::SourceLines",{"damaged":3})
     inline="document/inlinescope.h"
     rows.update(methods(inline,"Markdown::InlineRows",{"pairedEscape":3,"text":3}))
     rows.update(methods(inline,"Markdown::InlineRows::Row",{"literal":1}))

@@ -10,26 +10,51 @@
 python3 -B formal/check.py
 ```
 
-### 哪些结论能直接从原始字符串推出
+### 主入口 · 从字符串到所有格式的稳定显示
 
-[RawSource.v](RawSource.v) 区分三个结论。所有结论都允许任意初始字符串、任意有限请求序列和任意保存分片，包括编辑后损坏的 Markdown。
+主定理是 [EditClosure.v](EditClosure.v) 的 `local_equals_reopened`。它对同一个任意字符串同时处理单行和多行格式，包含表格、围栏、公式、CSS、链接、注音、图片和损坏行。不同格式没有分开假设，也不要求调用者事先指出文本中的范围。每一步可改变视图配置。结论包含实际提交的模型文档、重读字符串、结构与整帧相等，以及每个区间的逐位置样式和粗体按钮状态与独立遍历一致。
 
-- **源码相等。** `independent_reconstruction` 允许每步收到不同的标记事件，重开时再给出一组独立事件。它从新旧视图的分段中分别拼回原文，证明两者与编辑规约计算的字符串相等。它没有推出两次显示相等。
-- **围栏结构层相等。** `raw_fence_reopen` 没有 `observe` 或预先给定的配对结果。编辑侧用提取的 `decideRows` 和缓存更新，重开侧从字符串重新分行，用 `referenceRows` 在列表和引用的容器上下文内逐行查找闭合符。两侧共用容器前缀扫描规约。`raw_roles` 证明存在后缀剪枝时每行仍与逐行查找一致。这一层只区分正文、开围栏、代码、闭围栏和失配围栏，不能据此判断单元格、公式等其余语义。
-- **全部样式的条件性结论。** `all_layers_last_call` 证明较早的不同识别结果不会通过缓存覆盖最新一轮的结果。最终判定仍依赖末次识别。`diagnostics_depend_on_scanner` 用单个美元符号证明，省略全部事件和报告普通文本分别得到无 E 与有 E，两种确定性识别器都满足下述一致性命题。
+[SourceEffects.v](SourceEffects.v) 从嵌套栈计算实际属性。内层显式声明优先，同一组 CSS 中后写的声明优先，缺省才向外查找。`after_strong` 证明关闭粗体后紧随的代码继承弹栈后的环境。仍有效的外层样式保留。`reset_is_final` 证明显式取消粗体压过外层。闭合运算、按钮判断和切片命中分别有独立的局部引理，最终定理不接收这些引理的结果作为参数。`EffectProgram` 从 [effectkernel.h](../src/document/effectkernel.h) 的 Clang 语法树提取。实际编辑器从选择范围到源码替换的所有 Qt 信号与文件编码过程尚未逐指令验证。
 
-### 给定同一识别函数后的稳定视图
+交互路径同时生成字形序列和格式序列，按序合并。`no_truncation` 与 `exact_glyphs` 证明两者不会因错长而少交一段。重开路径直接遍历解析后的行、格子和片段，不消费旧绘制键。`all_paint` 连接两条路径。源码模式按物理行显示完整原文，独立由 `source_view_all_rows` 验证。几何使用 [Rendering.v](Rendering.v) 的逻辑度量，结论不延伸到原生字体光栅化或平台像素。
 
-[UnifiedDisplay.v](UnifiedDisplay.v) 中的 `display_equals_reopen` 对任意固定的 `observe : Text -> list TraceRow` 成立。它没有要求识别正确，但用同一函数处理同一字符串必然得到同一组事件。真实的局部解析与完整解析能否独立得到等效事件，仍是需要单独证明的义务。任取初始字符串、有限操作序列和存储分片，左侧逐次执行 `DirectUpdate.invoke`、作用域扫描、离行恢复和缓存更新。右侧用 `StringEditor.send` 计算目标源码，按任意位置切片保存、读回字符串，再从零生成作用域组和绘制请求。右侧不能取得旧窗口的行号、E 标志或缓存。
+[EditClosure.v](EditClosure.v) 的入口接受初始字符串、编辑请求序列、存储切分位置、显示配置和大小上限。源码可以为空、损坏或未完成。没有词法观察函数、错误标签、正确配对、单元格数量、目标视图或更新范围参数。量词覆盖 [StringEditor.v](StringEditor.v) 中的所有请求。观察时机是已提交输入后的稳定显示，输入法预编辑、尚未离开的 E 行与临时光标单独处理。
 
-- `rowsOf` 从物理行、列表和引用容器、围栏配对开始。表格内各段分开计数。每段的证据可以叠加代码、块公式、HTML、CSS、链接定义和跨行行内格式。`exact_source` 验证切片连同所有分隔符按原顺序还原输入，`exact_layers` 验证诊断单位和样式单位逐项对应。
-- `SourceLines::resolve` 按跨度归并。相邻但没有依赖的行各自决定 E。代码载荷和表格字段形成独立边界。`snapshot_agrees` 证明逐行扫描等于先划分连通区间再归并诊断。`window_matches_components` 从替换前后两侧的真实边界推导重算区域，`analysis_only` 证明扩大分析范围不改变写入端点。
-- `overlay_recovers` 和 `field_after_repair` 区分一个错误消失与整个作用域恢复。即使旧行数和新行数不同，旧位置的 E 也不能直接代替新判定。新开标签或代码中的闭合样例不能替此前的损坏样式闭合。`cannot_borrow`、`missing_end_visible` 和 `sheet_cannot_consume_cell` 分别验证配对、错误行及相邻单元格。仅比较两次显示有可能把两次空白判作成功，回归另查公式、表格、代码和剩余正文是否仍可见。
-- [BlockExit.v](BlockExit.v) 和 [blockexit.py](blockexit.py) 核验表格和代码块的块外行首。表格复用关闭标记后的段落。代码块缺少普通后继时，视图提供临时输入位置。`leave_unused` 验证离开未输入的临时行后完整恢复原投影，`navigation_reopen` 保持源码和历史，`outside_insert` 验证实际输入的零宽写入和撤销。用户主动退格是独立编辑命令。
+交互侧从 `DirectUpdate.invoke` 的实际结果开始。每步重新计算结构和定义环境，按上下文及行组键复用解析结果。[SourceWindow.v](SourceWindow.v) 比较新旧判定单元，先找公共前后缀，再检查后缀的远端依赖是否可平移。按 `beforeRegion` 和 `afterRegion` 扩大分析区间后，只对中段执行 `sweep`，从旧判定中保留未受影响的两翼。当前输入与后文的链接定义可以相距任意远。任何结果为 E 的单元都显示原始内容，不能留下部分成功解析的对象。
 
-**证明边界**
+重开侧只从存储片段拼回字符串，按容器路径逐行配对围栏，重新建组，按连通分量归并错误，重新生成绘制指令。两侧共用可执行的格式语法。定理比较编辑目标、读回字符串、原文覆盖及整个逻辑帧，包含表格位置、文字装饰、对象载荷、错误行、行框与绘制键。该命题证明同一套语法在两种执行路径下一致，无法替代对语法本身的规范审查。
 
-`observe` 只接收当前字符串。定理对任意固定的词法观察接口成立，重开时重新调用它。该接口提供 MD4C、正则匹配、单元格分段及样式事件。Rocq 没有验证这些外部识别器自身的正确性。Clang 检查覆盖所列生产函数的分支、坐标和效果顺序，未把整个 C++ 应用编译成 Rocq。视图等式比较模型中的源码归属、诊断、样式、逻辑行和绘制请求。Qt 的字体测量、命中矩形、实际绘制、操作系统文件 I/O 和每个 GUI 入口到请求的映射仍需独立验证。正在输入的预编辑、未离开的 E 行和临时光标不计入稳定画面。
+`source_view_all_rows` 验证源码模式下的物理行覆盖，表格分列、隐藏定义和围栏均不能减少源码行。`local_equals_reopened` 允许每一次请求都使用不同的显示配置，改变配置后不复用上一配置的绘制结果。最后的参考画面只取得重读字符串和最后的配置。
+
+#### 解析顺序
+
+1. [SourceBlocks.v](SourceBlocks.v) 从物理行和完整的列表、引用路径判定围栏。已配对的代码载荷不参与内部标记识别，未配对的起始行单独判 E。表格须有表头和分隔行，字段按实际列数和转义、代码、公式占用范围分配。各单元格的段落独立处理。
+2. 只在允许的范围内识别跨行对象。已闭合公式等对象的载荷优先于内部看似标题或列表的字符。先收集链接定义再解析引用，前向引用也可定位。无配对的起始标记不能吞掉后续独立结构。
+3. [SourceMarkup.v](SourceMarkup.v) 对尚未占用的位置使用从 `InlineKernel::leading` 提取的分派。先区分换行、HTML、反引号、图片、标签与目标，公式先于普通反斜线转义，然后是强调、字段分隔符与普通字符。字符串、注释和嵌套属性按各自的闭合规则消费。HTML 实体名来自工程中的 `htmlentities.h`，数字实体按 Unicode 标量范围检查。多行标签属性里的换行只在解析副本上折叠，已损坏行和代码载荷保留原始换行。[SourcePriority.v](SourcePriority.v) 证明所选分支是顺序中第一个成立的分支，并核对全部词元拼回原文。
+4. [SourceLayers.v](SourceLayers.v) 保留外层归属，处理嵌套、代码与公式、图片、链接、注音及 CSS。跨行依赖先归并再发布，活跃错误只影响所属作用域。正常文字和 E 文字不能混合成为同一单元的输出。
+
+#### 生产代码核对
+
+`formal/check.py` 从 C++ 提取纯决策，检查控制流和数据来源。`syntaxsource.py` 从原生读取器取得支持的标签、原始 HTML 边界、文字装饰及属性词汇。下面的附加核对需 OCaml 编译器和带测试目标的构建目录。它在 Rocq 内核校验成功后运行。
+
+```sh
+cmake -S . -B build -G Ninja -DGUIDANCE_BUILD_TESTS=ON
+python3 -B formal/check.py --compare
+```
+
+[SourceReport.v](SourceReport.v) 只读取模型结果。`native_probe_connection` 验证用于对照的报告来自相同逻辑帧。原生 `GuidanceReader` 使用应用本身的 `GuidanceSupport`。两者分别接收相同原文，比较去除换行后的文字、逐 UTF-16 位置的七个字符效果位、E 原文、表格和单元格计数、代码、标题、引用、列表、公式载荷、图片与链接。相邻同格式对象即使被合到一个 Qt 片段也按出现次数比较。没有将原生输出输入 Rocq 或作为定理前提。数学定理覆盖任意有限字符串，原生对照只覆盖实际运行的输入与所列字段。MD4C 和 Qt 的全部实现、字体栅格化、TeX 像素以及每个 GUI 事件的调用绑定没有得到逐函数等价证明。
+
+剪贴板使用完整编辑片段及其原图引用进行内部粘贴。外部客户可选 HTML、独立文件或单张位图。`picture_delivery` 检查单张位图与文件的提供条件，`clipboard.py` 核对应用发布分支。文件系统资源和目标客户端最终选择的 MIME 类型属于外部行为。
+
+### 规约、实现和未闭合的连接
+
+- [MarkdownGrammar.v](MarkdownGrammar.v) 定义方言的词法与块级推导。隐藏行仍占据原文位置。[RawSource.v](RawSource.v) 从物理行重算容器和围栏归属。
+- [LocalRows.v](LocalRows.v) 从旧帧和操作实参构造更新。[LiveEdit.v](LiveEdit.v) 组合实时路径。[EditSpecification.v](EditSpecification.v) 定义参考语义。`formal/compare/Independence.v` 提取可达计算项，`check_isolation` 检查实时路径是否依赖参考答案。
+- [FencedCommand.v](FencedCommand.v) 的 `blank_site_call` 和 `blank_dispatch` 从旧源码区间、物理换行数量和段落参数计算插入点与两端拼写。[BlockClosure.v](BlockClosure.v) 的 `command_frame` 把这一命令接到实时更新、读回、撤销与重做。[commands.py](commands.py) 核对段落样式、前缀转换、空段命令的准备和发布。仍需证明原生所有者索引总能找到正确的区间、Qt 总会投递合法操作，及提交失败时视图不会与旧版本脱节。
+- [WriteSpec.v](WriteSpec.v) 独立列出直接写入端口的预期接线。总检查从同一份有源码指纹的 Clang 清单生成 `NativeEntries` 与 `WriteNative`，生成后者时不读取规约。[WriteClosure.v](WriteClosure.v) 分调用方验证完整有序列表相等，覆盖接收对象、参数表达式和已提取的条件。`python3 -B formal/lvs.py` 提供逐项诊断。这个结论不保证变量运行时的值、早退条件、间接调用和回调可达性。
+- [RowOwnership.v](RowOwnership.v) 验证整行错误的原文、列覆盖、快照与字段重新分配后的错误隔离。一个列数冲突的数据行在表内按整行保留，后续行仍使用原表头。`arity_conflict` 用原生门以外的列数条件描述损坏，`matching_arity` 在任意后缀上证明正常行仍按原表头分列。离开修复行时只把所属表格与附属 CSS 用于重新解释，写入仍以原文中被编辑的行内区间为限。[IMEFrame.v](IMEFrame.v) 的 `empty_commit_preserves_selection` 区分取消预编辑和真正的删除。
+- [TablePlacement.v](TablePlacement.v) 对同一表格所有切片证明自动居中判定一致。给定相同视口宽度、列宽总和及非居中位置，任意缓存命中与重建组合都给出相同横坐标。[placement.py](placement.py) 核对实际源表前后段、投影视图的属性传输、宽度计算入口与缓存拒绝条件。标题等结构独占一行，不能因为刚输入时还没有导入标记就让整张表靠左。普通同行文字仍会取消自动居中。原生列宽求解、字形度量和 Qt 提供的文档边界仍属外部观测。
+- 尚需核验实际编辑命令到模型、语法和排版结果到绘制指令的精化关系。只有完全由 Render 决定的像素输出被排除在目标之外。当前模型的定理不能直接外推到完整程序。
 
 ### 编辑区域外的原文
 
@@ -79,6 +104,7 @@ E 表示保留物理源码供用户修复。正在修改时允许暂时显示已
 | 恢复路径 | 接回与重读 |
 | --- | --- |
 | 完整数据行脱离表格 | [GridDeletion.v](GridDeletion.v) 的 `arbitrary_corruption` 从原始字符串的任意区间构造损坏和复原，允许插入、删除、替换及重复的空格子。重读字段数并计算随后可以接回的连续行数。`restore_from_caret` 另验证行尾多一个星号的退格场景。星号只出现在这一类回归定理中，生产判断只读结构。 |
+| 表前编辑与列宽 | [GridRepair.v](GridRepair.v) 的 `frame_limit_sound` 证明既有表格及附属 CSS 限制前一笔编辑的右端点。`preceding_change_keeps_layout` 把新位置连接到旧表格首字符的来源，证明原有列宽记录跟随幸存表格。该结论依赖事前索引绑定到了正确的原始帧。 |
 | 表格离行发布 | [gridrepair.py](gridrepair.py) 提取 `restoreTableRows` 及原表与暂留 E 行的绑定。[GridRepair.v](GridRepair.v) 检查 CSS 与表头的只读上下文、帧尺寸相符、投影窗口、撤销和重做。表格需要恢复成同一容器内连续且列数相符的行，解析器和 Qt 返回的实际行列数是独立观测。 |
 | 表外追加输入 | [tableappend.py](tableappend.py) 检查新增表格开闭位置和表外输入授权。`retained_frame` 与 `append_owned` 证明后续输入不掩盖表格闭边，尾部插入有原样逆操作。 |
 | 围栏、列表、引用续行 | [ContainerRejoin.v](ContainerRejoin.v) 核对嵌套结构、内容切片、续行归属和撤销重做，见 `inserted_rejoins`、`bounded_delivery`。 |

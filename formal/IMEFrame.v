@@ -81,3 +81,19 @@ Print Assumptions invalid.
 Print Assumptions temporary.
 Print Assumptions committed.
 Print Assumptions commit_screen.
+
+(* With a nonempty, possibly reversed selection the plan describes the
+   tentative deletion of that selection. An empty commit with zero
+   replacement length MUST NOT execute that tentative deletion. *)
+Theorem empty_commit_preserves_selection limit d delta draft :
+ let next:=invoke limit d (InputMethodCommit delta (Offset 0) EmptyString draft) in
+ currentEnd next=currentEnd d /\ undoStack next=undoStack d /\
+ redoStack next=redoStack d /\ clip next=clip d.
+Proof.
+ rewrite implemented_request. cbn [send]. unfold relativeInput.
+ destruct (Nat.leb _ _);[|now repeat split].
+ destruct (bounds _ _) as [[a n]|];[|now repeat split].
+ destruct (relativePosition _ _) as [p|];[|now repeat split].
+ destruct (andb _ _);now repeat split.
+Qed.
+Print Assumptions empty_commit_preserves_selection.

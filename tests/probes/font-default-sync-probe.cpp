@@ -310,33 +310,38 @@ int run(int argc,char**argv){
    c.setPosition(1);
    page->setTextCursor(c);
    app.processEvents();
-   req(family->findText(mono)>=0 && family->findText(fonts.latin)<0,"code font filter");
-   choose(fonts.latin);
-   req(!doc->begin().begin().fragment().charFormat().hasProperty(MonoMeta::Family),"reject proportional");
-   choose(mono);
+   req(!family->isEnabled() && size->isEnabled(),"only size can be changed on a code unit");
+   const auto initial = doc->begin().begin().fragment().charFormat().fontFamilies();
    auto verify=[&]{
      auto *current=page->document();
      auto b=current->begin();
      current->documentLayout()->blockBoundingRect(b);
      auto line=b.layout()->lineAt(0);
      auto f=b.begin().fragment().charFormat();
-     req(f.stringProperty(MonoMeta::Family)==mono && f.fontFamilies().toStringList().first()==mono,"custom code family");
+     req(!f.hasProperty(MonoMeta::Family) && f.fontFixedPitch() && f.fontFamilies()==initial,"code keeps configured family");
      req(qAbs((line.cursorToX(3)-line.cursorToX(2))-(line.cursorToX(2)-line.cursorToX(0)))<0.15,"CJK exactly two cells");
-     if(block)req(b.next().begin().fragment().charFormat().stringProperty(MonoMeta::Family)==mono,"whole block");
+     if(block)req(b.next().begin().fragment().charFormat().fontFamilies()==initial,"whole block");
      else req(!current->find("body").charFormat().fontFixedPitch(),"ordinary text unaffected");
    };
    verify();
-   page->undoWithCursor();app.processEvents();
-   req(!doc->begin().begin().fragment().charFormat().hasProperty(MonoMeta::Family),"undo code font");
-   page->redoWithCursor();app.processEvents();
-   verify();
+   auto mixed=doc->find("AB");
+   mixed.setPosition(doc->characterCount()-1,QTextCursor::KeepAnchor);
+   page->setTextCursor(mixed);app.processEvents();
+   if(!block) {
+     choose(fonts.latin);
+     req(doc->find("body").charFormat().fontFamilies().toStringList().contains(fonts.latin),"only the ordinary part accepts a family");
+     verify();
+     page->undoWithCursor();app.processEvents();
+     verify();
+     page->redoWithCursor();app.processEvents();
+     verify();
+   }
    const auto cache=RichDocument::write(doc);
    const auto source=Markdown::write(doc);
    ed->load(source, cache);app.processEvents();
    verify();
    c=QTextCursor(page->document());c.setPosition(1);page->setTextCursor(c);
-   choose("<默认>");
-   req(page->document()->begin().begin().fragment().charFormat().stringProperty(MonoMeta::Family).isEmpty(),"reset code family");
+   req(!family->isEnabled(),"reloaded code family is still protected");
  }
  ed->setPureMarkdownMode(true);
  ed->load("```\n\n```\n", "");

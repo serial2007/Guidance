@@ -7,6 +7,7 @@
 #include "document/typingkernel.h"
 #include "editor/monopaint.h"
 #include "editor/batchprogress.h"
+#include "editor/selectionmime.h"
 #include "editor/inputmethod.h"
 #include "editor/codescroll.h"
 #include "editor/justify.h"
@@ -1614,13 +1615,10 @@ public:
   // when importing a Markdown table. A new inline insertion, in contrast,
   // can share its logical line with content on either side.
   bool centerTable(QTextTable *table) const {
-    if (table->format().position() != QTextFrameFormat::InFlow ||
-        !Markdown::autoCenter(centerObjects, pureMarkdown, table->format().hasProperty(QTextFormat::BlockAlignment)))
-      return false;
-    const auto before = table->document()->findBlock(table->firstPosition() - 1);
-    const auto after = table->document()->findBlock(table->lastPosition() + 1);
-    return (table->property("guidanceParagraphBefore").toBool() || before.text().trimmed().isEmpty()) &&
-           after.text().trimmed().isEmpty();
+    const auto f=table->format();
+    return RenderPolicy::tableCenter(f.position()==QTextFrameFormat::InFlow,
+        Markdown::autoCenter(centerObjects,pureMarkdown,f.hasProperty(QTextFormat::BlockAlignment)),
+        Rendering::TablePlacement::resolve(table));
   }
   void alignBodyBaselines(const QTextBlock &block) const {
     if (centerImage(block)) {
@@ -3078,6 +3076,8 @@ public:
     };
     style.fitImages = preferences().value("fitLargeImages", true).toBool();
     style.fitTables = preferences().value("fitLargeTables", true).toBool();
+    style.centerObjects = centerObjects;
+    style.pureMarkdown = pureMarkdown;
     surface.styleWindow(std::move(style));
   }
   bool zoomReadWindow(const QFont &font, double factor) {
@@ -3916,43 +3916,6 @@ public:
     return value;
   }
   enum class CopyTarget { Formatted, Default, Picture };
-  struct ClipboardImage { int position; QByteArray png; };
-  // A MIME type has one payload. For multiple pictures, supply independent
-  // files and a companion document for clients that only expose the files.
-  class SelectionData final : public QMimeData {
-    std::unique_ptr<QTemporaryDir> directory;
-  public:
-    void offerFiles(const QList<ClipboardImage> &images, QTextDocument &fragment, bool withText) {
-      auto temp = std::make_unique<QTemporaryDir>();
-      if (!temp->isValid())
-        return;
-      QList<QUrl> urls;
-      auto append = [&](const QString &name, const QByteArray &bytes) {
-        QFile file(temp->filePath(name));
-        if (!file.open(QIODevice::NewOnly | QIODevice::WriteOnly) ||
-            file.write(bytes) != bytes.size() || !file.flush())
-          return false;
-        urls.append(QUrl::fromLocalFile(file.fileName()));
-        return true;
-      };
-      QTextCursor cursor(&fragment);
-      for (const auto &image : images) {
-        const auto name = QString("image-%1.png").arg(urls.size() + 1);
-        if (!append(name, image.png))
-          return;
-        cursor.setPosition(image.position);
-        cursor.setPosition(image.position + 1, QTextCursor::KeepAnchor);
-        auto format = cursor.charFormat().toImageFormat();
-        format.setName(name);
-        format.clearProperty(ImageMeta::Original);
-        cursor.setCharFormat(format);
-      }
-      if (withText && !append("正文.md", Markdown::write(&fragment, false).toUtf8()))
-        return;
-      directory = std::move(temp);
-      setUrls(urls);
-    }
-  };
   QMimeData *selectionMime(bool rich, CopyTarget target = CopyTarget::Formatted) const {
     const auto c = textCursor();
     auto *doc = document();
@@ -3960,7 +3923,7 @@ public:
     if (EditKernel::copySource(selection.hasSource,selection.onlySource))
       return EditorInput::sourceMime(selection.text, rich);
     const auto &plain = selection.text;
-    auto *mime = new SelectionData;
+    auto *mime = new ClipboardOutput::Selection;
     const bool oneImage = c.selectedText().trimmed() == QString(QChar::ObjectReplacementCharacter);
     if (!rich && (!oneImage || FormulaMeta::isFormula(c.charFormat()))) {
       mime->setText(plain);
@@ -4010,7 +3973,7 @@ public:
     fragmentDoc.setDefaultFont(baseFont);
     struct Replacement { int position, length; QTextCharFormat format; QString text; };
     QList<Replacement> replacements;
-    QList<ClipboardImage> images;
+    QList<ClipboardOutput::Image> images;
     QImage firstImage;
     for (auto b = fragmentDoc.begin(); b.isValid(); b = b.next()) {
       auto block = LayoutMeta::logicalSpacing(b.blockFormat());
@@ -4098,7 +4061,7 @@ public:
         if (images.isEmpty())
           firstImage = image;
         for (int i = 0; i < frag.length(); ++i)
-          images.append({frag.position() + i, bytes});
+          images.append({frag.position() + i, bytes, image.size()});
         auto nf = cf.toImageFormat();
         if (nf.width() > 0)
           nf.setWidth(ZoomMeta::baseImageWidth(cf));
@@ -4110,12 +4073,7 @@ public:
         replacements.append({frag.position(), frag.length(), nf});
       }
     }
-    if (images.size() == 1) {
-      mime->setData("image/png", images.first().png);
-      mime->setImageData(firstImage);
-    } else if (!images.isEmpty()) {
-      mime->offerFiles(images, fragmentDoc, !plain.trimmed().isEmpty());
-    }
+    mime->publish(images,firstImage,fragmentDoc,!oneImage && !plain.trimmed().isEmpty());
     // Work backwards so a longer LaTeX replacement cannot shift another run.
     fc.beginEditBlock();
     for (auto it = replacements.crbegin(); it != replacements.crend(); ++it) {

@@ -168,10 +168,38 @@ class InlineWriter {
                       (f.fontItalic() ? EmphasisRun::Italic : 0) |
                       (f.fontStrikeOut() ? EmphasisRun::Strike : 0);
   }
+  // A star against a backtick cannot open after a word, or close
+  // before one. In that case write an HTML emphasis boundary. Otherwise
+  // adjacent prose and code can share a Markdown delimiter pair.
+  bool joinCode(const QTextFragment &frag, const QString &text, const QStringList &style,
+                int marks, const QTextBlock &b, const QTextBlock::iterator &next) {
+    if (!marks) return false;
+    const auto before = frag.position()-1, after = int(frag.position()+text.size());
+    const bool left = !runs.isEmpty() && runs.last().style == marks;
+    const bool right = !next.atEnd() && emphasis(next.fragment().charFormat()) == marks &&
+                       Markdown::supportsScriptFont(next.fragment().charFormat());
+    const auto word = [&](int p) {
+      if (p < b.position() || p >= b.position()+b.length()-1) return false;
+      const auto c = b.document()->characterAt(p);
+      return !c.isSpace() && !c.isPunct();
+    };
+    if ((!word(before) || left) && (!word(after) || right)) {
+      if (!style.isEmpty() || (!left && !right)) return false;
+      if (!styled.isEmpty() || (!runs.isEmpty() && !runs.last().style)) flush();
+      runs.append({marks,codeSpan(text),true});
+      return true;
+    }
+    auto marked = codeSpan(text);
+    if (marks & EmphasisRun::Bold) marked = "<strong>" + marked + "</strong>";
+    if (marks & EmphasisRun::Italic) marked = "<em>" + marked + "</em>";
+    if (marks & EmphasisRun::Strike) marked = "<del>" + marked + "</del>";
+    markup(marked,style);
+    return true;
+  }
   void prose(const QString &text, const QTextCharFormat &f) {
     const int style = emphasis(f);
     if (!styled.isEmpty() || (!runs.isEmpty() && bool(style) != bool(runs.last().style))) flush();
-    if (runs.isEmpty() || runs.last().style != style) runs.append(EmphasisRun{style, {}});
+    if (runs.isEmpty() || runs.last().style != style || runs.last().quoted) runs.append(EmphasisRun{style, {}});
     runs.last().text += text;
   }
 
@@ -217,7 +245,8 @@ public:
         }
         // Code quotes its payload, not its enclosing emphasis. Coalesce
         // only equal runs so a style transition survives re-import.
-        markup(wrapEmphasis(codeSpan(text),marks & EmphasisRun::Bold,
+        if (!joinCode(frag,text,style,marks,b,next))
+          markup(wrapEmphasis(codeSpan(text),marks & EmphasisRun::Bold,
                             marks & EmphasisRun::Italic,marks & EmphasisRun::Strike),style);
       } else if (f.boolProperty(InlineMeta::Escaped) && !special(f)) {
         link();
@@ -247,6 +276,8 @@ public:
   }
 };
 } // namespace
+
+QString quoteCode(const QString &literal) { return codeSpan(literal); }
 
 QString write(QTextDocument *doc, bool pure, bool inCell) {
   if (doc->isEmpty() && bodyLine(doc->begin())) return {};

@@ -147,8 +147,8 @@ def code_rows(write, spell):
     returned(result, ("rect","width",("if","tilde","126","96")))
 
     fence = arrow("owner","fence")
-    expect(init(write[8],"width","qint64"), ("qAbs",fence))
-    start, _, cond, step, block = write[10]["inner"]
+    expect(init(write[9],"width","qint64"), ("qAbs",fence))
+    start, _, cond, step, block = write[11]["inner"]
     expect(init(start,"row"), "first")
     expect(cond, ("row.isValid",))
     expect(step, ("operator=","row",("row.next",)))
@@ -162,7 +162,7 @@ def code_rows(write, spell):
     expect(grow, ("=","width",("delimiter.enclosingWidth",("<",fence,"0"),"width")))
     expect(stop["inner"][0], ("operator==","row","last"))
     checked(stop["inner"][1]["kind"]=="BreakStmt","last owned row")
-    returned(write[11],("this.spellVerbatim","g",("operator*","owner"),
+    returned(write[12],("this.spellVerbatim","g",("operator*","owner"),
              ("captureUnits",("first.document",),"g.start","g.length"),
              "width","trailing","leavesFence","closers"))
     expect(init(spell[0],"from"), ("+","owner.raw.first",("-","g.before","owner.body.first")))
@@ -196,13 +196,93 @@ def paragraph(m):
         issue, begin, mutate, end = m[name][index:index+4]
         expect(init(issue,"intent"), ("this.page.inputRange.bind", ("paragraphRange","c"),"default"))
         expect(begin, ("c.beginEditBlock",))
-        expect(mutate, change)
+        expect(init(mutate,"insertion") if name=="blockStyle" else mutate, change)
         expect(end, ("c.endEditBlock",))
     a,z = m["changeBlockStyle"][1]["inner"]
     expect(a["inner"][0], ("c.selectionStart",))
     expect(z["inner"][0], ("qMax","start",("-",("c.selectionEnd",),"1")))
     return """Definition paragraphStop first lastWidth := first+lastWidth-1.
 Definition lastSelected first stop := Nat.max first (stop-1)."""
+
+
+def blank_command(m):
+    # Check both call paths, the original value passed through the Qt
+    # edit block, the two guards and the exact range of the commit.
+    expect(m["blockStyle"][10],("this.finishBlockStyle","c","code","insertion"))
+    dispatch=m["typeBlockPrefix"][17]["inner"][2]["inner"]
+    assign,target,call=strip(dispatch[2]["inner"][2])["inner"]
+    expect(assign,"operator=")
+    expect(target,"insertion")
+    fn,c,fence,language,face=strip(call)["inner"]
+    expect(fn,"this.changeBlockStyle")
+    expect(c,"c")
+    expect(fence,"fence")
+    expect(face,"input")
+    checked([v["value"] for v in walk(language) if v["kind"]=="StringLiteral"]==['"language"'],"language group")
+    expect(dispatch[3],("c.endEditBlock",))
+    expect(dispatch[4]["inner"][2],("this.finishBlockStyle","c","fence","insertion"))
+    style=m["changeBlockStyle"]
+    expect(init(style[2],"first"),((("this.page.document",),"findBlock"),"start"))
+    expect(init(style[4],"insertion"),("if",("&&",("&&","code","turnOn"),("!",("c.hasSelection",))),
+          ("this.prepareBlock","first","lang",("lang.contains","96","default")),("rect",)))
+    returned(style[-1],"insertion")
+    base,guard,slot,missing,value,plan=m["prepareBlock"]
+    expect(init(base,"base"),"this.bodyBaseline.visible")
+    extent=("!=",("base.text.size",),("-",((("this.page.document",),"characterCount"),),"1"))
+    denied=lower(early(guard,("defaultValue","Insertion")),{
+       ("!=",("row.length",),"1"):"(negb empty)",("this.bodyBasis.operator bool",):"bound",
+       ("sameSnapshot",(arrow("this.bodyBasis","text"),),"this.markdown"):"same",
+       ("this.html.isEmpty",):"plain",("this.pendingSection.operator bool",):"busy",
+       "this.projectedDraft":"projected","this.page.linkPage":"link",("base.intact",):"intact",
+       extent:"(negb sized)"})
+    expect(init(slot,"slot"),("this.bodyOwners.blankSite","row","this.markdown"))
+    checked(early(missing,("defaultValue","Insertion"))==("!",("slot.operator bool",)),"bound site")
+    expect(init(value,"value"),("operator+",("operator+",arrow("slot","leading"),
+           ("encode",("defaultValue","const QString"),"lang","wave")),arrow("slot","trailing")))
+    returned(plan,("construct","BlockInsertion",("fields","row","this.markdown",arrow("slot","at"),"value")))
+    test,publish=m["finishBlockStyle"][0]["inner"]
+    expect(test,("insertion.operator bool",))
+    expect(publish,("this.publishBlock",("operator*","insertion")))
+    base,guard,issue,invalidate,retire,bind,remember,clear,notify=m["publishBlock"]
+    expect(init(base,"base"),"this.bodyBaseline.visible")
+    stale=lower(early(guard,None),{("insertion.row.isValid",):"valid",
+         ("!=" ,("insertion.row.document",),("this.page.document",)):"(negb attached)",
+         ("sameSnapshot","insertion.basis","this.markdown"):"current",
+         ("base.intact",):"retained",extent:"(negb aligned)"})
+    checked(early(issue,None)==("!",("this.publishSlice","insertion.at","insertion.at","insertion.value","default")),
+            "the same insertion point and spelling must reach Edit")
+    expect(invalidate,("this.draft.invalidate",))
+    expect(retire,("=","this.sourceMatchesSnapshot",False))
+    expect(bind,("this.deferBodyExport","base.text","default","default"))
+    expect(remember,("this.page.history.markSerialized",("version","this.committed")))
+    expect(clear,("=","this.contentDirty",False))
+    site=methods("editor/bodyowners.h","Logical::BodyOwners",{"blankSite":2})["blankSite"]
+    take,front,frame,emit=site[-4:]
+    expect(init(take,"reused"),("construct","int",("gapPrefix","frame","left",("-","high","low"))))
+    count,lf=init(front,"leading")["inner"]
+    expect(count,("-",("if","frame","1","left"),"reused"))
+    expect(lf,"10")
+    expect(frame["inner"][0],"frame")
+    checked(any(n.get("name")=="toString" for n in walk(frame)) and
+            any(n.get("referencedDecl",{}).get("name")=="tableContinuation" for n in walk(frame)),
+            "frame continuation")
+    checked([x["value"] for x in walk(frame) if x.get("kind")=="StringLiteral"]==['u"\\n\\n"'],
+            "two physical breaks after the frame marker")
+    returned(emit,("construct","BlockSite",("fields",("+","low","reused"),"leading",
+        ("rect",("qMax","0",("-","right",("-",("-","high","low"),"reused"))),"10"))))
+    return f"""Require FenceWriter MarkupProgram.
+Definition blankAdmission (empty bound same plain busy projected link intact sized:bool) :=
+  negb {denied}.
+Definition blankCurrent (valid attached current retained aligned:bool) := negb {stale}.
+Definition blankWire available left right (frame:bool) continuation lang wave :=
+ let used:=MarkupProgram.gapPrefix frame left available in
+ let lead:=FenceLexer.copies ((if frame then 1 else left)-used) LF++
+             (if frame then continuation++[LF]++[LF] else []) in
+ let trail:=FenceLexer.copies (right-(available-used)) LF in
+ (lead++FenceWriter.encode [] lang wave)++trail.
+Definition blankCall limit s low available left right frame continuation lang wave :=
+ let used:=MarkupProgram.gapPrefix frame left available in
+ insertAt limit s (low+used) (blankWire available left right frame continuation lang wave)."""
 
 
 def terminal(m):
@@ -229,7 +309,8 @@ def extract_commands():
                                              "publishTerminal":3,
                                              "blockStyle":2,"heading":1,"changeBlockStyle":4,
                                              "writeVerbatim":3,"spellVerbatim":7,"recordedSpelling":5,
-                                             "finishFenceWidths":0,
+                                             "finishFenceWidths":0,"prepareBlock":3,"publishBlock":1,
+                                             "finishBlockStyle":3,
                                              "pasteSourceRows":1,"prepareFenceProjection":4,
                                              "typeDelimiter":1,"typeBlockPrefix":1,"typeEmphasis":2,
                                              "typeTask":1,"insertRule":1,"inputRun":2,"commitMarkup":2,
@@ -245,7 +326,8 @@ def extract_commands():
     finish_widths(m["finishFenceWidths"])
     return "\n".join(["From Corelib Require Import Lists.ListDef.",
                       "Require Import EditRender Kernel StringEditor Native KeptRuns FenceProgram.",
-                      source_slice(m["publishSlice"]),paragraph(m),terminal(m),publish_language(m["publishLanguage"]),
+                      source_slice(m["publishSlice"]),paragraph(m),terminal(m),blank_command(m),
+                      publish_language(m["publishLanguage"]),
                       dialog(m["codeActions"]),final_writes(m["recordedSpelling"]),
                       fence_scope(m), projection(m), triggers(m), ""])
 def finish_widths(b):

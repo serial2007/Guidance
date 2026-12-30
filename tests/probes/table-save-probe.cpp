@@ -58,6 +58,35 @@ int run(int argc, char **argv) {
     QCoreApplication::sendEvent(page, &event);
     app.processEvents();
   };
+  for (const bool saveFirst : {false,true}) {
+    const auto bad=QStringLiteral("|A|B|\n|---|---|\n|a|b|c|\n|**d**|e|\n\n");
+    const auto good=QString(bad).replace("|a|b|c|","|a|b|");
+    open(bad);
+    auto *grid=table();
+    check(grid->rows()==3 && grid->cellAt(1,0).columnSpan()==2 &&
+          Markdown::literalTableRow(grid->cellAt(1,0).firstCursorPosition().block()) &&
+          grid->cellAt(1,0).firstCursorPosition().block().text()=="|a|b|c|" &&
+          grid->cellAt(2,0).firstCursorPosition().block().text()=="d" &&
+          grid->cellAt(2,0).lastCursorPosition().charFormat().fontWeight()>=QFont::Bold,
+          "malformed row consumed its valid successor");
+    // An empty IME event cancels composition. It is not a deletion.
+    replace(grid,1,0,5,"c|","");
+    check(grid->cellAt(1,0).firstCursorPosition().block().text()=="|a|b|c|" &&
+          editor->editingCursor().selectedText()=="c|","empty IME changed a selected literal");
+    QTest::keyClick(page,Qt::Key_Backspace);
+    app.processEvents();
+    check(grid->cellAt(1,0).firstCursorPosition().block().text()=="|a|b|",
+          "selection deletion must keep the literal row until leave");
+    if (saveFirst) check(editor->currentMarkdown()==prefix+good+suffix,"premature row rewrite");
+    page->setTextCursor(grid->cellAt(0,0).firstCursorPosition());
+    app.processEvents();
+    check(editor->currentMarkdown()==prefix+good+suffix && table()->cellAt(1,0).columnSpan()==1 &&
+          table()->cellAt(1,1).firstCursorPosition().block().text()=="b","repair row boundaries");
+    check(editor->stepHistory(false) && editor->currentMarkdown()==prefix+bad+suffix &&
+          table()->cellAt(1,0).columnSpan()==2,"undo lost the literal row span");
+    check(editor->stepHistory(true) && editor->currentMarkdown()==prefix+good+suffix &&
+          table()->cellAt(1,0).columnSpan()==1,"redo left the old merge in place");
+  }
   {
     const auto damaged=QStringLiteral("| A | B |\n| :--- | ---: |\n| **bad | **right** |\n| tail | `x|y` |\n\n");
     open(damaged);
@@ -463,13 +492,18 @@ int run(int argc, char **argv) {
   QTest::keyClick(page, Qt::Key_B, Qt::ControlModifier);
   app.processEvents();
   replace(grid, 1, 1, 2, "abc", "`k`");
-  const auto adjacent = QString(twoRows).replace("abc", ruby + "**&#96;k&#96;**");
+  // Backticks newly typed as literal text use the normal Markdown
+  // escape. The ruby placeholder must no longer force an entity fallback.
+  const auto adjacent = QString(twoRows).replace("abc", ruby + "**\\`k\\`**");
   save(adjacent);
-  open(adjacent);
-  label = table()->cellAt(1, 1).lastCursorPosition();
-  check(label.block().text() == "今日`k`" && label.charFormat().fontWeight() >= QFont::Bold &&
-        label.block().begin().fragment().charFormat().stringProperty(Ruby::Reading) == "きょう",
-        "editing beside ruby lost the reading or interpreted the literal delimiter");
+  for (const auto &spelling : {adjacent,QString(twoRows).replace("abc",ruby+"**&#96;k&#96;**")}) {
+    open(spelling);
+    label = table()->cellAt(1, 1).lastCursorPosition();
+    check(label.block().text() == "今日`k`" && label.charFormat().fontWeight() >= QFont::Bold &&
+          label.block().begin().fragment().charFormat().stringProperty(Ruby::Reading) == "きょう",
+          "editing beside ruby lost the reading or interpreted the literal delimiter");
+    save(spelling);
+  }
   startBold();
   replace(grid, 1, 0, 0, "1", "X|Y");
   check(editor->stepHistory(false) && editor->stepHistory(true), "replay adjacent cell");

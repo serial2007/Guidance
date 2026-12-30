@@ -359,6 +359,31 @@ int run(int argc, char **argv) {
           "incomplete raw HTML consumed an independent owner");
     check(ed->currentMarkdown()==raw,"recovering a raw block rewrote the source");
   }
+  // A logical tag may contain a physical LF. Only the parser spelling
+  // may be folded. A literal owner must keep the original LF as well.
+  {
+    const auto raw=QStringLiteral("<span\nstyle='font-weight:700'>word</span> "
+                                  "<a\nhref='path'>target</a>\n\n~~~html\n"
+                                  "<a\nhref='path'>literal</a>\n~~~");
+    load(raw);
+    auto verify=[&] {
+      auto *doc=page->document();
+      check(doc->find("word").charFormat().fontWeight()>=QFont::Bold &&
+            doc->find("target").charFormat().anchorHref()=="path","multiline attributes lost");
+      const auto literal=doc->find("literal").block();
+      check(Markdown::code(literal) && Markdown::sameCodeBlock(literal.previous(),literal) &&
+            literal.previous().text()=="<a","a raw tag folded the code payload");
+      check(ed->currentMarkdown()==raw,"folding HTML changed the source");
+    };
+    verify();
+    ed->showSource(true);
+    app.processEvents();
+    ed->showSource(false);
+    app.processEvents();
+    verify();
+    load(raw);
+    verify();
+  }
   // Removing the E placeholder can also remove a soft paragraph
   // boundary. A quote continuation must return to its original owner.
   {
@@ -633,6 +658,43 @@ int run(int argc, char **argv) {
         "redo retains the structure of a zero-glyph edit");
   load(emptySource);
   check(Markdown::code(page->document()->begin()), "empty code block disappeared on reopen");
+  // Both entry points must create a source owner before the first glyph.
+  // The old and new visible strings have exactly the same length.
+  for (const auto &raw : QStringList{"A\n\n\nB","\n\nB","A\n\n\n  ~~~cpp\nx\n  ~~~",
+                                     "|A|B|\n|---|---|\n|a|b|\n\n\nB"}) {
+    load(raw);
+    const auto count=page->document()->blockCount();
+    for (int i=0;i<count;++i) for (bool button : {false,true}) {
+      load(raw);
+      auto *doc=page->document();
+      const auto row=doc->findBlockByNumber(i);
+      if (!Markdown::bodyLine(row) || row.length()!=1 || QTextCursor(row).currentTable()) continue;
+      page->setTextCursor(QTextCursor(row));
+      if (button) trigger("代码块"); else QTest::keyClicks(page,ticks);
+      const auto immediate=ed->currentMarkdown();
+      check(immediate.contains(ticks+"\n\n"+ticks) && Markdown::code(page->textCursor().block()),
+            "missing source owner for empty block");
+      const auto visible=doc->toRawText();
+      QInputMethodEvent commit;
+      commit.setCommitString("abc");
+      QApplication::sendEvent(page,&commit);
+      QTest::keyClick(page,Qt::Key_Return);
+      QTest::keyClicks(page,"def");
+      const auto authored=ed->currentMarkdown();
+      check(authored==QString(immediate).replace(ticks+"\n\n"+ticks,ticks+"\nabc\ndef\n"+ticks),
+            "payload edited outside the new fence");
+      QTest::keyClick(page,Qt::Key_Return,Qt::ControlModifier);
+      app.processEvents();
+      check(!Markdown::code(page->textCursor().block()) && ed->currentMarkdown()==authored,
+            "navigation must not author the temporary exit row");
+      load(immediate);
+      check(page->document()->toRawText()==visible && Markdown::code(page->document()->findBlockByNumber(i)),
+            "empty block changed position on reopen");
+      load(authored);
+      check(Markdown::code(page->document()->find("def").block()) && ed->currentMarkdown()==authored,
+            "committed code lost its owner on reopen");
+    }
+  }
   for (const auto &outer : QStringList{"~~~", "~~~~", "````", "`````"}) {
     for (bool ime : {false,true}) {
       for (const auto &inside : QStringList{"","body","header\n"}) {

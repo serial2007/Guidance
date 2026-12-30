@@ -1,5 +1,6 @@
 #pragma once
 #include "document/style.h"
+#include "document/renderpolicy.h"
 #include "document/readonlysource.h"
 #include <initializer_list>
 #include <QCache>
@@ -159,7 +160,7 @@ public:
   static QTextCharFormat scaledFormat(QTextCharFormat f, double inherited, double factor, Run kind) {
     const bool block = kind == Run::ParagraphMarker;
     const bool zoomed = qAbs(factor - 1.) > 1e-6;
-    if (!block && f.isImageFormat()) {
+    if (RenderPolicy::objectRun(block,f.isImageFormat())) {
       auto image = f.toImageFormat();
       if (FormulaMeta::isFormula(f)) {
         if (f.boolProperty(FontMeta::AutoSize))
@@ -186,8 +187,8 @@ public:
       }
       f = image;
     }
-    if (f.boolProperty(FontMeta::AutoSize) &&
-        (block || (!f.isImageFormat() && !f.boolProperty(MonoMeta::Cjk)))) {
+    if (RenderPolicy::inheritedSize(f.boolProperty(FontMeta::AutoSize), block,
+                                    f.isImageFormat(), f.boolProperty(MonoMeta::Cjk))) {
       ZoomMeta::setDisplayPointSize(f, inherited * factor, factor, true);
     } else if (f.hasProperty(ZoomMeta::PointSize)) {
       const auto points = f.doubleProperty(ZoomMeta::PointSize);
@@ -232,10 +233,12 @@ public:
   }
 
   static QTextBlockFormat aligned(QTextBlockFormat view, Prose::Style::Alignment rule) {
-    if (rule == Prose::Style::Alignment::Justify) {
+    const auto align = RenderPolicy::alignment(rule == Prose::Style::Alignment::Justify,
+        rule == Prose::Style::Alignment::Left,view.alignment() == Qt::AlignLeft);
+    if (align == RenderPolicy::Alignment::Justify) {
       view.setProperty(LayoutMeta::ViewAlignment, 0);
       view.setAlignment(Qt::AlignJustify);
-    } else if (rule == Prose::Style::Alignment::Left && view.alignment() != Qt::AlignLeft) {
+    } else if (align == RenderPolicy::Alignment::Left) {
       view.setProperty(LayoutMeta::ViewAlignment, int(view.alignment()));
       view.setAlignment(Qt::AlignLeft);
     }
@@ -249,11 +252,11 @@ public:
     return view;
   }
   static constexpr bool downsample(int width, int height, int nativeWidth, int nativeHeight) {
-    return width > 0 && height > 0 && width < nativeWidth && height < nativeHeight;
+    return RenderPolicy::canReduce(width>0,height>0,width<nativeWidth,height<nativeHeight);
   }
   static constexpr bool ready(double width, double height) {
     constexpr auto limit = std::numeric_limits<double>::max();
-    return width > 0 && height > 0 && width <= limit && height <= limit;
+    return RenderPolicy::dimensions(width>0,height>0,width<=limit,height<=limit);
   }
 };
 // Qt composites children after their parent's paint event. Keep the two

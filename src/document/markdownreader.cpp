@@ -126,6 +126,13 @@ void inlineStyle(QTextCharFormat &format, const QString &css) {
   if (!extra.isEmpty()) format.setProperty(InlineMeta::ExtraCss, extra.join(';'));
 }
 
+void applyFenceCss(QTextCharFormat &font, const QString &css) {
+  QTextCharFormat parsed;
+  inlineStyle(parsed,css);
+  font = codeEffects(font,parsed,true);
+  if (parsed.fontPointSize() > 0) font.setFontPointSize(parsed.fontPointSize());
+}
+
 class Reader final {
   QTextCursor cursor;
   bool started = false;
@@ -150,15 +157,17 @@ class Reader final {
   bool inlineClosed = false;
 
   bool itemPending() const { return !lists.isEmpty() && lists.last().pending; }
+  void inheritQuote(QTextBlockFormat &f) const {
+    if (!quotes) return;
+    f.setProperty(QTextFormat::BlockQuoteLevel, quotes);
+    f.setLeftMargin(40 * quotes);
+    f.setRightMargin(40 * quotes);
+  }
   void block(QTextBlockFormat f = {}, const QTextCharFormat &initial = {}) {
     inlineClosed = false;
     tags.clear();
     face = initial;
-    if (quotes) {
-      f.setProperty(QTextFormat::BlockQuoteLevel, quotes);
-      f.setLeftMargin(40 * quotes);
-      f.setRightMargin(40 * quotes);
-    }
+    inheritQuote(f);
     if (itemPending()) f.setMarker(lists.last().marker);
     else if (!lists.isEmpty()) f.setIndent(lists.size());
     if (started) cursor.insertBlock(f, initial);
@@ -194,11 +203,7 @@ class Reader final {
   }
 
   void insertImage(QTextImageFormat object) {
-    if (face.isAnchor()) {
-      object.setAnchor(true);
-      object.setAnchorHref(face.anchorHref());
-      object.setToolTip(face.toolTip());
-    }
+    inheritLink(object,face);
     cursor.insertImage(object);
   }
 
@@ -304,6 +309,9 @@ class Reader final {
       f.setNonBreakableLines(true);
       QTextCharFormat font;
       codeFace(font);
+      const auto info = utf8(code.info.text,code.info.size);
+      const auto match = FenceStyle::find(info);
+      if (match.hasMatch()) applyFenceCss(font,match.captured(2));
       block(f, font);
       literalCode = true;
       codeBreak = false;
@@ -363,7 +371,19 @@ class Reader final {
         // MD4C terminates an HTML block with a source line ending. The
         // paragraph owns that boundary. Passing it to Qt creates a space.
         if (html.endsWith(u'\n')) html.chop(1);
+        // Qt can replace the initial block format when the fragment
+        // starts with an object. Reapply only the outer Markdown owner.
+        const int start=cursor.position();
         cursor.insertHtml(html);
+        if (quotes) {
+          auto b=cursor.document()->findBlock(start);
+          for (;b.isValid() && b.position()<=cursor.position();b=b.next()) {
+            if (QTextCursor(b).currentTable()) continue;
+            auto f=b.blockFormat();
+            inheritQuote(f);
+            if (f!=b.blockFormat()) QTextCursor(b).setBlockFormat(f);
+          }
+        }
       }
       html.clear();
       htmlBlock = false;
@@ -611,7 +631,7 @@ QString SourceLines::shieldBlocks(QString &input, QVector<Unit> &lines) {
   return InlineRows::shield(input);
 }
 
-QList<SourceLines::Range> SourceLines::damaged(const QString &source, QString *shield) {
+QList<SourceLines::Range> SourceLines::damaged(const QString &source,QString *shield,QList<int> *tagBreaks) {
   if (shield) *shield=source;
   static const QRegularExpression syntax(R"([*_$~\x60\\<\[\]|])");
   if (!syntax.match(source).hasMatch()) return {};
@@ -694,6 +714,7 @@ QList<SourceLines::Range> SourceLines::damaged(const QString &source, QString *s
       for (int n = table.first; n < lines.size() && n <= table.first+table.rows; ++n) {
         lines[n].table = true;
         lines[n].columns = table.columns;
+        if (table.literalRows.contains(n)) lines[n].broken = true;
       }
   }
   // Expand the table into its real field ranges before scanning any
@@ -786,6 +807,8 @@ QList<SourceLines::Range> SourceLines::damaged(const QString &source, QString *s
             m=std::move(match);
             tagEnd=r.first+m.capturedEnd();
             while (j>i && lines[j].first>=tagEnd) --j;
+            if (tagBreaks)
+              for (int n=i;n<j;++n) tagBreaks->append(lines.at(n).end);
             spans.append({i,j});
           }
         }
@@ -883,7 +906,7 @@ QList<SourceLines::Range> SourceLines::resolve(QVector<Unit> &lines,const QList<
     if (fault) for (auto j=first; j<=i; ++j) {
       const auto &line=lines.at(j);
       if (ScopeKernel::report(fault,line.opaque,line.first==line.end))
-        result.append({line.first,line.end,line.table});
+        result.append({line.first,line.end,line.table,line.columns});
     }
     first=i+1;
     through=0;
@@ -893,7 +916,19 @@ QList<SourceLines::Range> SourceLines::resolve(QVector<Unit> &lines,const QList<
 }
 
 void SourceLines::protect(QString &source,QString *syntax) {
-  const auto ranges = damaged(source,syntax);
+  QList<int> tagBreaks;
+  const auto ranges=damaged(source,syntax,&tagBreaks);
+  // A physical break inside a confirmed tag is HTML whitespace. MD4C
+  // streams it as separate callbacks and the block writer would otherwise
+  // see only a partial tag. Fold once, on parser copies only. Do not
+  // touch a broken group, including the LF right after its last unit.
+  qsizetype error=0;
+  for (const auto at:std::as_const(tagBreaks)) {
+    while (error<ranges.size() && ranges[error].end<at) ++error;
+    if (error<ranges.size() && ranges[error].first<=at) continue;
+    source[at]=u' ';
+    if (syntax) (*syntax)[at]=u' ';
+  }
   if (ranges.isEmpty()) return;
   marker = QChar(0xe005);
   while (source.contains(marker)) marker += QChar(0xe006);
@@ -909,10 +944,16 @@ void SourceLines::protect(QString &source,QString *syntax) {
     const bool before = ScopeKernel::separate(range.cell,range.first >= 2 && source.at(range.first-2) != u'\n');
     const bool after = ScopeKernel::separate(range.cell,range.end+1 < source.size() && source.at(range.end+1) != u'\n');
     if (before && range.first > copied+1) masked += u'\n';
-    masked += marker;
+    // The placeholder only supplies the existing row's shape to MD4C.
+    // Its contents are never scanned as cell markup or exported as padding.
+    if (range.rowColumns) {
+      const auto raw=QStringView(source).sliced(range.first,range.end-range.first);
+      masked += raw.first(SourceFormat::tablePayload(raw).data()-raw.data());
+      masked += u'|' + marker + QString(range.rowColumns,u'|');
+    } else masked += marker;
     if (after) masked += u'\n';
     if (syntax) shadow+=QStringView(masked).sliced(point);
-    rows.append({source.mid(range.first,range.end-range.first), before, after});
+    rows.append({source.mid(range.first,range.end-range.first), before, after, range.rowColumns});
     copied = range.end;
   }
   masked += QStringView(source).sliced(copied);
@@ -942,9 +983,21 @@ void SourceLines::restore(QTextDocument *doc) const {
       if (f.hasProperty(TableMeta::ColumnAlignment))
         repair.setProperty(TableMeta::ColumnAlignment,f.property(TableMeta::ColumnAlignment));
     }
+    if (line.rowColumns) {
+      auto *grid=cursor.currentTable();
+      if (grid && grid->columns()==line.rowColumns && grid->columns()>1) {
+        const int row=grid->cellAt(cursor.position()).row();
+        grid->mergeCells(row,0,1,grid->columns());
+        cursor=grid->cellAt(row,0).firstCursorPosition();
+        cursor.movePosition(QTextCursor::EndOfBlock,QTextCursor::KeepAnchor);
+      }
+      repair.setProperty(BlockMeta::LiteralTableRow,true);
+    }
     cursor.setBlockFormat(repair);
-    cursor.setBlockCharFormat(face);
-    cursor.insertText(cursor.currentTable() ? RepairField::decode(line.text) : line.text, face);
+    // A cell's paragraph marker also carries its span and padding.
+    // Replacing that marker makes its physical boundaries disagree with Qt.
+    cursor.mergeBlockCharFormat(face);
+    cursor.insertText(cursor.currentTable() && !line.rowColumns ? RepairField::decode(line.text) : line.text, face);
   }
 }
 
@@ -970,7 +1023,9 @@ void read(QTextDocument *doc, QString source,
   QString marker = QChar(0xe003);
   while (source.contains(marker))
     marker += QChar(0xe004);
-  const auto rubyMarker = marker + "ruby";
+  // Like formula anchors, the surrogate must expose the same delimiter
+  // boundaries as the opening and closing HTML tags.
+  const auto rubyMarker = u':' + marker + "ruby:";
   const auto rubyNotes = Ruby::prepare(source, rubyMarker);
   // A GFM row must occupy one source line. Protect code cells from the
   // Markdown parser, then restore real code paragraphs inside their cells.
@@ -1131,10 +1186,14 @@ void read(QTextDocument *doc, QString source,
           .replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&");
       c.removeSelectedText();
       QTextBlockFormat bf = c.blockFormat();
-      bf.merge(openFence("`", SourceFormat::decodeEntities(m.language)));
+      const auto at = m.language.indexOf(CodeCell::style);
+      const auto lang = at<0 ? m.language : m.language.left(at);
+      bf.merge(openFence("`", SourceFormat::decodeEntities(lang)));
       c.setBlockFormat(bf);
       QTextCharFormat cf;
-      cf.setFontFixedPitch(true);
+      codeFace(cf);
+      if (at>=0) applyFenceCss(cf,m.language.mid(at+CodeCell::style.size()));
+      c.setBlockCharFormat(cf);
       c.insertText(text, cf);
     }
   }

@@ -116,12 +116,18 @@ int run(int argc, char **argv) {
     select(name);
     check(!brush->isEnabled() && !copy->isEnabled(), "no code source");
     const auto before = page->textCursor().charFormat();
-    auto expected = before;
-    ZoomMeta::setDisplayPointSize(expected, 18, 1);
-    expected.clearProperty(QTextFormat::FontSizeAdjustment);
     paste->trigger();
     app.processEvents();
-    check(doc->find(name).charFormat() == expected, "paste only compatible size");
+    const auto applied=doc->find(name).charFormat();
+    check(applied.fontWeight()>=QFont::Bold && applied.fontFixedPitch() &&
+          applied.fontFamilies()==before.fontFamilies() &&
+          Prose::Style(applied).points(0)==18, "painter applies effects without replacing code face");
+    if (QString(name)=="inline")
+      check(applied.background().color()==Qt::yellow && applied.foreground().color()==Qt::red,
+            "inline code accepts ink");
+    else
+      check(applied.background()==before.background() && applied.foreground()==before.foreground(),
+            "fence owns syntax colors");
     if (QString(name) == "int x;")
       check(doc->find("int y;").charFormat().fontPointSize() == 18, "whole code run");
     page->undoWithCursor();
@@ -161,7 +167,7 @@ int run(int argc, char **argv) {
   app.processEvents();
   const auto code = doc->find("inline").charFormat();
   check(!brush->isChecked() && code.fontFixedPitch() && code.fontPointSize() == 18 &&
-            code.background().color() != Qt::yellow, "mouse painter protects inline code");
+            code.background().color() == Qt::yellow && code.fontWeight()>=QFont::Bold, "mouse painter styles inline code");
   select("source");
   brush->trigger();
   select("今日の外勤");
@@ -195,19 +201,20 @@ int run(int argc, char **argv) {
     const auto block = doc->find("int x;").blockFormat();
     action(name)->trigger();
     app.processEvents();
-    // Only authored highlighter and underline can change on inline code.
-    // Compare every other property, including foreground and code identity.
-    auto &expected = protectedText.last();
-    if (QString(name) == "下划线")
-      expected.setFontUnderline(true);
-    else if (QString(name) == "高亮")
-      expected.setBackground(Formatting::textColor(true));
-    else if (QString(name) == "清除选中格式") {
-      expected.clearBackground();
-      expected.clearProperty(QTextFormat::TextUnderlineStyle);
-      expected.clearProperty(QTextFormat::FontUnderline);
+    const auto current=snapshot();
+    check(current.first().background()==protectedText.first().background() &&
+          current.first().foreground()==protectedText.first().foreground() &&
+          doc->find("int x;").blockFormat()==block, name);
+    for (int i=0;i<2;++i) {
+      const auto &f=current.at(i);
+      check(f.fontFixedPitch() && f.fontFamilies()==protectedText.at(i).fontFamilies(),name);
+      if(QString(name)=="清除选中格式")
+        check(f.fontWeight()==QFont::Normal && !f.fontItalic() && !f.fontUnderline() &&
+              !f.fontStrikeOut() && f.verticalAlignment()==QTextCharFormat::AlignNormal,name);
+      if(QString(name)=="上标") check(f.verticalAlignment()==QTextCharFormat::AlignSuperScript,name);
+      if(QString(name)=="下标") check(f.verticalAlignment()==QTextCharFormat::AlignSubScript,name);
     }
-    check(snapshot() == protectedText && doc->find("int x;").blockFormat() == block, name);
+    protectedText=current;
   }
   select("source");
   page->mergeCurrentCharFormat(style);
@@ -229,7 +236,10 @@ int run(int argc, char **argv) {
     select(name);
     QTest::mouseRelease(page->viewport(), Qt::LeftButton, Qt::NoModifier, page->cursorRect().center());
     app.processEvents();
-    check(brush->isChecked() && snapshot() == protectedText, "locked painter");
+    const auto applied=doc->find(name).charFormat();
+    check(brush->isChecked() && applied.fontFixedPitch() && applied.fontWeight()>=QFont::Bold &&
+          (QString(name)=="inline" ? applied.foreground().color()==Qt::red :
+           applied.foreground()==protectedText.first().foreground()), "locked painter respects code policy");
   }
   brush->trigger();
   check(!brush->isChecked(), "cancel locked painter");
@@ -271,8 +281,11 @@ int run(int argc, char **argv) {
   select("literal");
   const auto literal = page->textCursor().charFormat();
   paste->trigger();
-  check(literal==doc->find("literal").charFormat() && !doc->find("literal").currentList() &&
-        !copy->isEnabled(), "no CSS size or numbering on code");
+  const auto marked=doc->find("literal").charFormat();
+  check(marked.fontFixedPitch() && marked.fontFamilies()==literal.fontFamilies() &&
+        marked.fontWeight()>=QFont::Bold && marked.fontItalic() && marked.fontStrikeOut() &&
+        marked.background()==literal.background() && !doc->find("literal").currentList() &&
+        !copy->isEnabled(), "Markdown painter applies emphasis only");
   select("header");
   copy->trigger();
   select("ending");
@@ -284,6 +297,77 @@ int run(int argc, char **argv) {
   paste->trigger();
   check(doc->find("plain").blockFormat().intProperty(QTextFormat::BlockQuoteLevel)==1,
         "paint Markdown quote");
+  // Compare the live run at every position before asking for the
+  // source. A row-wide "contains bold" check misses a shifted boundary.
+  const auto effects=[](QTextDocument *document) {
+    QList<int> result;
+    for (auto b=document->begin();b.isValid();b=b.next()) {
+      for (auto it=b.begin();!it.atEnd();++it) {
+        const auto part=it.fragment();
+        for (int i=0;i<part.length();++i) {
+          auto f=part.charFormat();
+          const int at=part.position()+i-b.position();
+          for (const auto &overlay:b.layout()->formats())
+            if (overlay.start<=at && at<overlay.start+overlay.length) f.merge(overlay.format);
+          result << int(f.fontWeight()>=QFont::Bold)+2*f.fontItalic()+4*f.fontStrikeOut()+
+              8*f.fontUnderline()+16*f.fontFixedPitch()+32*int(f.verticalAlignment());
+        }
+      }
+      result << -1;
+    }
+    return result;
+  };
+  const auto verifyWire=[&] {
+    app.processEvents();
+    const auto live=effects(page->document());
+    const auto text=page->document()->toPlainText();
+    const auto wire=ed->currentMarkdown();
+    QTextDocument fresh;
+    Markdown::read(&fresh,wire);
+    if (fresh.toPlainText()!=text || effects(&fresh)!=live) {
+      qWarning()<<wire<<text<<live<<fresh.toPlainText()<<effects(&fresh);
+      check(false,"live formatting differs from reopened source");
+    }
+    return wire;
+  };
+  for (const auto &input:QStringList{
+           "**题目** **`data`** **依次含 `char x`。**", "**a `data` z**","**a `data`** z",
+           "| A | B |\n|---|---|\n| **`data`** | **other** |",
+           "before\n\n~~~cpp flag\nfirst\ndata\nlast\n~~~\n\nafter",
+           "before\n\n~~~\ndata\n~~~\n\nafter",
+           "| A | B |\n|---|---|\n| <pre><code class=\"language-cpp\">first&#10;data</code></pre> | other |"}) {
+    ed->loadFile(input,{});ed->setPureMarkdownMode(false);
+    doc=page->document();
+    auto c=doc->find("data");
+    check(!c.isNull(),"code payload");
+    const bool fenced=Markdown::code(c.block());
+    const int pos=c.selectionStart();
+    c.setPosition(pos+3);c.setPosition(pos+2,QTextCursor::KeepAnchor);
+    page->setTextCursor(c);app.processEvents();
+    check(action("加粗")->isChecked()==!fenced,"selection reads code weight");
+    action("加粗")->trigger();
+    const auto wire=verifyWire();
+    for (int i=0;i<4;++i) {
+      c.setPosition(pos+1+i);
+      check(c.charFormat().fontFixedPitch() && (c.charFormat().fontWeight()>=QFont::Bold)==fenced,
+            "all or nothing code selection");
+    }
+    if (input.contains("flag")) check(wire.startsWith("before\n\n~~~cpp flag ") &&
+       wire.endsWith("\nfirst\ndata\nlast\n~~~\n\nafter"),"only the opening attribute may change");
+    if (fenced && !doc->find("first").isNull())
+      check(doc->find("first").charFormat().fontWeight()>=QFont::Bold,"first fence row was skipped");
+    check(ed->stepHistory(false) && ed->currentMarkdown()==input,"undo restores exact syntax");
+  }
+  for (auto typed:{"**a `data` z**","**a `data`** z","**a** `data` **z**"}) {
+    ed->loadFile("",{});page->setFocus();QTest::keyClicks(page,typed);verifyWire();
+  }
+  for (auto input:{"**a**b","**a**`data`Z","**a** **`data`** **z**"}) {
+    ed->loadFile(input,{});page->setFocus();
+    auto c=page->document()->find("a");
+    c.setPosition(c.selectionEnd()); page->setTextCursor(c);
+    if (QString(input).contains("data")) QTest::keyClick(page,Qt::Key_Right);
+    QTest::keyClicks(page,"`foo`");verifyWire();
+  }
   return 0;
 }
 } // namespace format_painter_probe

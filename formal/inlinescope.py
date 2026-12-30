@@ -247,7 +247,8 @@ Definition byteStep (continuation:bool) (ch:nat) :=
 
 
 def check_cells(m, paragraphs):
-    guard, stop, scan, reject=m["separator"]
+    guard, stop, init_style, scan, reject=m["separator"]
+    expect(init(init_style,"styled"),False)
     missing=("-", "1")
     checked(early(guard,missing)==("||",("!",("field.startsWith","opening","default")),
             ("!",("field.endsWith","closing","default"))),"code owns a complete field")
@@ -259,7 +260,12 @@ def check_cells(m, paragraphs):
     ch,quote,test=body["inner"]
     expect(init(ch,"c"),("field.at","i"))
     expect(quote["inner"][0],("operator==","c","34"))
-    close,payload,invalid,found=quote["inner"][1]["inner"]
+    optional,close,payload,invalid,found=quote["inner"][1]["inner"]
+    expect(optional["inner"][0],("&&",("!","styled"),((("field.sliced","i",("-","stop","i")),"startsWith"),"style","default")))
+    record,advance,skip=optional["inner"][1]["inner"]
+    expect(record,("=","styled",True))
+    expect(advance,("+=","i",("-",("style.size",),"1")))
+    checked(skip["kind"]=="ContinueStmt","one optional CSS attribute")
     checked(early(close,missing)==("||",(">=",("+","i","1"),"stop"),
             ("operator!=",("field.at",("+","i","1")),"62")),"quote must end a code opening")
     expect(init(payload,"text"),("field.sliced",("+","i","2"),("-",("-","stop","i"),"2")))
@@ -326,9 +332,15 @@ def code_program():
         edges.append(value)
         decls.append("Definition code"+k.title()+" : Text := "+units(value)+".")
     writer=editor_declaration("../document/markdown.h","Markdown::codeCellSource","FunctionDecl","codeCellSource")
-    _,_,_,_,lang,body,replacements,emit=unique(n for n in writer["inner"]
+    _,_,_,_,lang,css,style,body,replacements,emit=unique(n for n in writer["inner"]
                                                if n.get("kind")=="CompoundStmt")["inner"]
     expect(init(lang,"lang"),("languageToken",((("b.blockFormat",),"stringProperty"),"BlockCodeLanguage")))
+    expect(init(css,"css"),("fenceCss","b"))
+    expect(style["inner"][0],("!",("css.isEmpty",)))
+    marker=json.loads(unique(re.findall(r'static constexpr QStringView style=u(".*");',code)))
+    checked(marker=='" style="' and [json.loads(s) for s in literals(style)]==[marker],
+            "code cell style wrapper")
+    decls.append("Definition cellStyleMarker : Text := "+units(marker)+".")
     expect(init(body,"body"),((("lines.join","10"),"toHtmlEscaped"),))
     checked([json.loads(s) for s in literals(emit)]==[edges[0],'">',edges[1]] and
             [n["referencedDecl"]["name"] for n in walk(emit) if n.get("kind")=="DeclRefExpr"]==
@@ -362,13 +374,27 @@ Fixpoint stripStart (prefix field:Text) : option Text :=
     | d::rest=>if Nat.eqb c d then stripStart more rest else None
     end
   end.
-Fixpoint scanName (s:Text) : option (Text*Text) :=
+Fixpoint scanAttribute (s:Text) : option (Text*Text) :=
   match s with
   | []=>None
   | c::tail=>if Nat.eqb c 34 then
       match tail with
       | 62::value=>if admitted bodyByte value then Some ([],value) else None
       | _=>None end
+    else if languageByte c then
+      match scanAttribute tail with Some (l,b)=>Some (c::l,b) | _=>None end
+    else None
+  end.
+Fixpoint scanName (s:Text) : option (Text*Text) :=
+  match s with
+  | []=>None
+  | c::tail=>if Nat.eqb c 34 then
+      match tail with
+      | 62::value=>if admitted bodyByte value then Some ([],value) else None
+      | _=>match stripStart cellStyleMarker s with
+           | None=>None
+           | Some attr=>match scanAttribute attr with
+             | None=>None | Some (css,b)=>Some (cellStyleMarker++css,b) end end end
     else if languageByte c then
       match scanName tail with Some (l,b)=>Some (c::l,b) | _=>None end
     else None

@@ -26,13 +26,20 @@ struct CodeCell {
   QString spelling, language, body;
   static constexpr QStringView opening=u"<pre><code class=\"language-";
   static constexpr QStringView closing=u"</code></pre>";
+  static constexpr QStringView style=u"\" style=\"";
 
   static qsizetype separator(QStringView field) {
     if (!field.startsWith(opening) || !field.endsWith(closing)) return -1;
     const auto stop=field.size()-closing.size();
+    bool styled=false;
     for (auto i=opening.size(); i<stop; ++i) {
       const auto c=field.at(i);
       if (c==u'"') {
+        if (!styled && field.sliced(i,stop-i).startsWith(style)) {
+          styled=true;
+          i+=style.size()-1;
+          continue;
+        }
         if (i+1>=stop || field.at(i+1)!=u'>') return -1;
         const auto text=field.sliced(i+2,stop-i-2);
         if (text.contains(u'<') || text.contains(u'\n')) return -1;
@@ -286,7 +293,9 @@ public:
         definition |= lines[i].contains(u"]:");
         ++i;
       }
-      const bool target=start>0 && (lines[start-1].contains(u"](") || lines[start-1].contains(u"]["));
+      // A reported soft break proves the preceding link already ended.
+      // A visible object can have no text callback (e.g. empty alt text).
+      const bool target=start>0 && !rows[start-1].soft && (lines[start-1].contains(u"](") || lines[start-1].contains(u"]["));
       for (auto n=start;n<i;++n)
         if (InlineKernel::hiddenDefinition(rows[n].ink,lines[n].trimmed().isEmpty(),definition||target))
           result.setBit(n);

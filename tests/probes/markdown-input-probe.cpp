@@ -1,5 +1,6 @@
 #include "document/markdown.h"
 #include "document/document.h"
+#include "document/formula.h"
 
 namespace markdown_input_probe {
 int run(int argc, char **argv) {
@@ -226,6 +227,28 @@ int run(int argc, char **argv) {
       check(f.isImageFormat() && f.toImageFormat().name() == "a.png" && f.anchorHref() == "doc.md",
             "link covers an image, including after serialization");
       if (!pass) Markdown::read(&doc, Markdown::write(&doc));
+    }
+  }
+  for (const auto &nested : QStringList{"> <img src=\"plot.png\">","> ![figure](plot.png)"}) {
+    Markdown::read(&doc,nested);
+    check(doc.begin().blockFormat().intProperty(QTextFormat::BlockQuoteLevel)==1 &&
+          doc.begin().begin().fragment().charFormat().isImageFormat(),
+          "the outer quote must survive insertion of the first object");
+  }
+  {
+    QString text="[$x$](doc.md)";
+    for (int pass=0;pass<2;++pass) {
+      Formula::readMarkdown(&doc,text,[](const QString &tex,bool display,double) {
+        QTextImageFormat object;
+        object.setName("fixture");
+        object.setProperty(FormulaMeta::Source,tex);
+        object.setProperty(FormulaMeta::Display,display);
+        return object;
+      },{},Formula::ReadMode::Metadata);
+      const auto label=doc.begin().begin().fragment().charFormat();
+      check(FormulaMeta::isFormula(label) && label.anchorHref()=="doc.md",
+            "formula replaced the outer link");
+      text=Markdown::write(&doc);
     }
   }
   Markdown::read(&doc, "甲\n\n<!-- comment -->\n\n乙");
